@@ -1,0 +1,229 @@
+package client
+
+import "time"
+
+// HostKind distinguishes the local desktop Engine from a remote Engine reached
+// over the user's private network.
+type HostKind string
+
+const (
+	HostLocal  HostKind = "local"
+	HostRemote HostKind = "remote"
+)
+
+// ConnState models transport connectivity independently of Agent turn states.
+type ConnState string
+
+const (
+	ConnConnected    ConnState = "connected"
+	ConnConnecting   ConnState = "connecting"
+	ConnReconnecting ConnState = "reconnecting"
+	ConnOffline      ConnState = "offline"
+	ConnAuthFailed   ConnState = "auth_failed"
+)
+
+// Host represents a single Engine instance. Every Engine owns its own data;
+// Client Core isolates all state by Host.ID.
+type Host struct {
+	ID            string
+	Name          string
+	Kind          HostKind
+	Address       string
+	OS            string
+	ConnState     ConnState
+	EngineVersion string
+	LatencyMS     int
+	ErrorMessage  string
+	LastSyncedAt  time.Time
+}
+
+// Workspace represents a project directory managed on a specific Host.
+type Workspace struct {
+	ID            string
+	HostID        string
+	Name          string
+	RootPath      string
+	Branch        string
+	DirtyCount    int
+	WorktreeCount int
+}
+
+// Provider identifies an Agent backend supported by Shoal.
+type Provider string
+
+const (
+	ProviderClaude Provider = "claude"
+	ProviderCodex  Provider = "codex"
+)
+
+// PermissionMode controls how the Agent requests approval on the target Host.
+type PermissionMode string
+
+const (
+	PermAsk            PermissionMode = "ask"
+	PermWorkspaceWrite PermissionMode = "workspace-write"
+	PermReadOnly       PermissionMode = "read-only"
+)
+
+// SessionState tracks the authoritative runtime state of a Session.
+type SessionState string
+
+const (
+	SessionIdle            SessionState = "idle"
+	SessionRunning         SessionState = "running"
+	SessionWaitingApproval SessionState = "waiting_approval"
+	SessionError           SessionState = "error"
+)
+
+// SessionKey uniquely addresses a session across multiple hosts.
+type SessionKey struct {
+	HostID    string
+	SessionID string
+}
+
+// Session summarizes an Agent conversation owned by a Host and Workspace.
+type Session struct {
+	ID             string
+	HostID         string
+	WorkspaceID    string
+	Title          string
+	Provider       Provider
+	Model          string
+	PermissionMode PermissionMode
+	State          SessionState
+	ElapsedLabel   string
+	UpdatedAt      time.Time
+	Draft          string
+	ErrorMessage   string
+}
+
+// Key returns the composite multi-host identifier for the session.
+func (s Session) Key() SessionKey {
+	return SessionKey{HostID: s.HostID, SessionID: s.ID}
+}
+
+// ItemKind identifies the type of timeline entry rendered in a transcript.
+type ItemKind string
+
+const (
+	ItemUserMessage      ItemKind = "user_message"
+	ItemAssistantMessage ItemKind = "assistant_message"
+	ItemToolCall         ItemKind = "tool_call"
+	ItemApproval         ItemKind = "approval"
+	ItemStatusNotice     ItemKind = "status_notice"
+)
+
+// ToolStatus represents the lifecycle of a single tool invocation.
+type ToolStatus string
+
+const (
+	ToolRunning ToolStatus = "running"
+	ToolDone    ToolStatus = "done"
+	ToolFailed  ToolStatus = "failed"
+)
+
+// ToolCall holds collapsible structured details for an Agent tool execution.
+type ToolCall struct {
+	Name     string
+	Summary  string
+	Status   ToolStatus
+	Duration string
+	Command  string
+	FilePath string
+	Output   string
+}
+
+// ApprovalRisk indicates the severity of a pending Agent action.
+type ApprovalRisk string
+
+const (
+	RiskMedium ApprovalRisk = "medium"
+	RiskHigh   ApprovalRisk = "high"
+)
+
+// ApprovalDecision records the lifecycle state of an approval request.
+type ApprovalDecision string
+
+const (
+	ApprovalPending  ApprovalDecision = "pending"
+	ApprovalApproved ApprovalDecision = "approved"
+	ApprovalDenied   ApprovalDecision = "denied"
+)
+
+// Approval describes an explicit user permission gate before a host action runs.
+type Approval struct {
+	ID            string
+	SessionID     string
+	HostID        string
+	HostName      string
+	WorkspaceName string
+	WorkspacePath string
+	ToolName      string
+	Command       string
+	Reason        string
+	Risk          ApprovalRisk
+	Decision      ApprovalDecision
+}
+
+// StatusNotice communicates non-chat lifecycle notes (e.g. turn cancelled, catch-up).
+type StatusNotice struct {
+	Title   string
+	Detail  string
+	IsError bool
+}
+
+// Item is a single entry in a session's transcript.
+type Item struct {
+	ID        string
+	SessionID string
+	TurnID    string
+	Kind      ItemKind
+	Markdown  string
+	Streaming bool
+	Tool      *ToolCall
+	Approval  *Approval
+	Notice    *StatusNotice
+	CreatedAt time.Time
+}
+
+// DiffFile represents a modified file in the session's workspace for native Diff inspection.
+type DiffFile struct {
+	Path      string
+	Status    string // "M", "A", "D"
+	Additions int
+	Deletions int
+	OldText   string
+	NewText   string
+}
+
+// SendOptions carries per-turn Agent overrides chosen in the composer.
+type SendOptions struct {
+	Provider       Provider
+	Model          string
+	PermissionMode PermissionMode
+}
+
+// EventKind identifies asynchronous updates pushed from Client Core to the UI.
+type EventKind string
+
+const (
+	EventHostChanged    EventKind = "host_changed"
+	EventSessionUpdated EventKind = "session_updated"
+	EventItemAdded      EventKind = "item_added"
+	EventItemDelta      EventKind = "item_delta"
+	EventItemCompleted  EventKind = "item_completed"
+	EventApprovalUpdate EventKind = "approval_update"
+)
+
+// Event is an asynchronous state notification scoped to a specific Host (and optionally Session).
+// EventItemDelta carries the updated authoritative Item snapshot in Item (Delta is informational).
+type Event struct {
+	Kind      EventKind
+	HostID    string
+	SessionID string
+	ItemID    string
+	Delta     string
+	Host      *Host
+	Session   *Session
+	Item      *Item
+}

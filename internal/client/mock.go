@@ -1,0 +1,992 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	ErrHostNotFound    = errors.New("host not found")
+	ErrSessionNotFound = errors.New("session not found")
+	ErrHostOffline     = errors.New("host is not connected")
+	ErrSessionBusy     = errors.New("session already has an active turn")
+	ErrApprovalMissing = errors.New("approval not found or already resolved")
+)
+
+// MockOptions tunes MockClient timing for interactive previews vs deterministic tests.
+type MockOptions struct {
+	// InstantStreaming completes streamed replies synchronously without wall-clock delays.
+	InstantStreaming bool
+	// StreamInterval controls the cadence of simulated token chunks when InstantStreaming is false.
+	StreamInterval time.Duration
+}
+
+// MockClient is an in-memory implementation of Client with realistic multi-host
+// workspaces, streaming Markdown, tool events, approvals, and a 1,000-item session.
+type MockClient struct {
+	mu           sync.Mutex
+	opts         MockOptions
+	hosts        []Host
+	workspaces   map[string][]Workspace
+	sessions     map[SessionKey]*Session
+	sessionOrder []SessionKey
+	items        map[SessionKey][]*Item
+	diffs        map[SessionKey][]DiffFile
+	activeCancel map[SessionKey]context.CancelFunc
+	subs         map[uint64]func(Event)
+	nextSub      uint64
+	nextID       atomic.Int64
+}
+
+// NewMockClient builds a populated Phase 1 prototype data store.
+func NewMockClient(opts MockOptions) *MockClient {
+	if opts.StreamInterval <= 0 {
+		opts.StreamInterval = 32 * time.Millisecond
+	}
+	m := &MockClient{
+		opts:         opts,
+		workspaces:   make(map[string][]Workspace),
+		sessions:     make(map[SessionKey]*Session),
+		items:        make(map[SessionKey][]*Item),
+		diffs:        make(map[SessionKey][]DiffFile),
+		activeCancel: make(map[SessionKey]context.CancelFunc),
+		subs:         make(map[uint64]func(Event)),
+	}
+	m.nextID.Store(5000)
+	m.seed()
+	return m
+}
+
+func (m *MockClient) Hosts() []Host {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Host, len(m.hosts))
+	copy(out, m.hosts)
+	return out
+}
+
+func (m *MockClient) Workspaces(hostID string) []Workspace {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ws := m.workspaces[hostID]
+	out := make([]Workspace, len(ws))
+	copy(out, ws)
+	return out
+}
+
+func (m *MockClient) Sessions(hostID, workspaceID string) []Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Session
+	for _, key := range m.sessionOrder {
+		if key.HostID != hostID {
+			continue
+		}
+		s := m.sessions[key]
+		if s == nil {
+			continue
+		}
+		if workspaceID != "" && s.WorkspaceID != workspaceID {
+			continue
+		}
+		out = append(out, *s)
+	}
+	return out
+}
+
+func (m *MockClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFile, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[key]
+	if !ok {
+		return Session{}, nil, nil, ErrSessionNotFound
+	}
+	rawItems := m.items[key]
+	items := make([]Item, len(rawItems))
+	for i, it := range rawItems {
+		items[i] = cloneItem(it)
+	}
+	rawDiffs := m.diffs[key]
+	diffs := make([]DiffFile, len(rawDiffs))
+	copy(diffs, rawDiffs)
+	return *s, items, diffs, nil
+}
+
+func (m *MockClient) SaveDraft(key SessionKey, draft string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.sessions[key]; ok {
+		s.Draft = draft
+	}
+}
+
+func (m *MockClient) CreateSession(_ context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error) {
+	m.mu.Lock()
+	host, ok := m.hostLocked(hostID)
+	if !ok {
+		m.mu.Unlock()
+		return Session{}, ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return Session{}, ErrHostOffline
+	}
+	if provider == "" {
+		provider = ProviderClaude
+	}
+	if model == "" {
+		if provider == ProviderCodex {
+			model = "gpt-5.4"
+		} else {
+			model = "claude-sonnet-4.6"
+		}
+	}
+	id := fmt.Sprintf("sess-%d", m.nextID.Add(1))
+	now := time.Now()
+	s := &Session{
+		ID:             id,
+		HostID:         hostID,
+		WorkspaceID:    workspaceID,
+		Title:          "新会话 / New session",
+		Provider:       provider,
+		Model:          model,
+		PermissionMode: PermAsk,
+		State:          SessionIdle,
+		ElapsedLabel:   "刚刚",
+		UpdatedAt:      now,
+	}
+	key := s.Key()
+	m.sessions[key] = s
+	m.sessionOrder = append([]SessionKey{key}, m.sessionOrder...)
+	m.items[key] = nil
+	copySess := *s
+	m.mu.Unlock()
+
+	m.emit(Event{
+		Kind:      EventSessionUpdated,
+		HostID:    hostID,
+		SessionID: id,
+		Session:   &copySess,
+	})
+	return copySess, nil
+}
+
+func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content string, opts SendOptions) error {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return nil
+	}
+
+	m.mu.Lock()
+	host, ok := m.hostLocked(key.HostID)
+	if !ok {
+		m.mu.Unlock()
+		return ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return ErrHostOffline
+	}
+	s, ok := m.sessions[key]
+	if !ok {
+		m.mu.Unlock()
+		return ErrSessionNotFound
+	}
+	if s.State == SessionRunning || s.State == SessionWaitingApproval || m.hasPendingApprovalLocked(key) {
+		m.mu.Unlock()
+		return ErrSessionBusy
+	}
+
+	if opts.Provider != "" {
+		s.Provider = opts.Provider
+	}
+	if opts.Model != "" {
+		s.Model = opts.Model
+	}
+	if opts.PermissionMode != "" {
+		s.PermissionMode = opts.PermissionMode
+	}
+	if strings.HasPrefix(s.Title, "新会话") {
+		runes := []rune(trimmed)
+		if len(runes) > 28 {
+			s.Title = string(runes[:28]) + "…"
+		} else {
+			s.Title = trimmed
+		}
+	}
+	s.Draft = ""
+	s.State = SessionRunning
+	s.ElapsedLabel = "运行中"
+	s.UpdatedAt = time.Now()
+	s.ErrorMessage = ""
+
+	turnID := fmt.Sprintf("turn-%d", m.nextID.Add(1))
+	userItem := &Item{
+		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
+		SessionID: key.SessionID,
+		TurnID:    turnID,
+		Kind:      ItemUserMessage,
+		Markdown:  trimmed,
+		CreatedAt: time.Now(),
+	}
+	toolItem := &Item{
+		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
+		SessionID: key.SessionID,
+		TurnID:    turnID,
+		Kind:      ItemToolCall,
+		Tool: &ToolCall{
+			Name:     "Inspect workspace",
+			Summary:  fmt.Sprintf("Scanning symbols on %s", host.Name),
+			Status:   ToolRunning,
+			Duration: "0.2s",
+			Command:  "rg --files internal/ui internal/client",
+			Output:   "internal/client/client.go\ninternal/ui/app.go\ninternal/ui/transcript.go",
+		},
+		CreatedAt: time.Now(),
+	}
+	replyItem := &Item{
+		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
+		SessionID: key.SessionID,
+		TurnID:    turnID,
+		Kind:      ItemAssistantMessage,
+		Markdown:  "",
+		Streaming: true,
+		CreatedAt: time.Now(),
+	}
+	m.items[key] = append(m.items[key], userItem, toolItem, replyItem)
+
+	turnCtx, cancel := context.WithCancel(context.Background())
+	m.activeCancel[key] = cancel
+
+	sessCopy := *s
+	userCopy := cloneItem(userItem)
+	toolCopy := cloneItem(toolItem)
+	replyCopy := cloneItem(replyItem)
+	replyText := buildMockReply(host, s, trimmed)
+	instant := m.opts.InstantStreaming
+	interval := m.opts.StreamInterval
+	m.mu.Unlock()
+
+	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sessCopy})
+	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: userCopy.ID, Item: &userCopy})
+	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: toolCopy.ID, Item: &toolCopy})
+	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: replyCopy.ID, Item: &replyCopy})
+
+	if instant {
+		m.finishStream(key, toolCopy.ID, replyCopy.ID, replyText)
+		return nil
+	}
+
+	go m.runStream(turnCtx, key, toolCopy.ID, replyCopy.ID, replyText, interval)
+	return nil
+}
+
+func (m *MockClient) runStream(ctx context.Context, key SessionKey, toolID, replyID, fullText string, interval time.Duration) {
+	chunks := splitChunks(fullText, 18)
+	toolCompleted := false
+
+	for i, chunk := range chunks {
+		select {
+		case <-ctx.Done():
+			m.markCancelled(key, toolID, replyID)
+			return
+		case <-time.After(interval):
+		}
+
+		if !toolCompleted && i >= 2 {
+			toolCompleted = true
+			m.completeTool(key, toolID, ToolDone, "0.6s")
+		}
+
+		m.mu.Lock()
+		item := m.findItemLocked(key, replyID)
+		if item == nil {
+			m.mu.Unlock()
+			return
+		}
+		item.Markdown += chunk
+		copyItem := cloneItem(item)
+		m.mu.Unlock()
+
+		m.emit(Event{
+			Kind:      EventItemDelta,
+			HostID:    key.HostID,
+			SessionID: key.SessionID,
+			ItemID:    replyID,
+			Delta:     chunk,
+			Item:      &copyItem,
+		})
+	}
+
+	if !toolCompleted {
+		m.completeTool(key, toolID, ToolDone, "0.4s")
+	}
+	m.finishStream(key, toolID, replyID, fullText)
+}
+
+func (m *MockClient) completeTool(key SessionKey, toolID string, status ToolStatus, duration string) {
+	m.mu.Lock()
+	item := m.findItemLocked(key, toolID)
+	if item == nil || item.Tool == nil {
+		m.mu.Unlock()
+		return
+	}
+	item.Tool.Status = status
+	item.Tool.Duration = duration
+	copyItem := cloneItem(item)
+	m.mu.Unlock()
+
+	m.emit(Event{
+		Kind:      EventItemCompleted,
+		HostID:    key.HostID,
+		SessionID: key.SessionID,
+		ItemID:    toolID,
+		Item:      &copyItem,
+	})
+}
+
+func (m *MockClient) finishStream(key SessionKey, toolID, replyID, fullText string) {
+	m.mu.Lock()
+	if tool := m.findItemLocked(key, toolID); tool != nil && tool.Tool != nil && tool.Tool.Status == ToolRunning {
+		tool.Tool.Status = ToolDone
+		tool.Tool.Duration = "0.4s"
+	}
+	item := m.findItemLocked(key, replyID)
+	var itemCopy Item
+	if item != nil {
+		item.Markdown = fullText
+		item.Streaming = false
+		itemCopy = cloneItem(item)
+	}
+	delete(m.activeCancel, key)
+	var sessCopy Session
+	if s, ok := m.sessions[key]; ok {
+		s.State = m.idleOrWaitingStateLocked(key)
+		s.ElapsedLabel = "刚刚"
+		s.UpdatedAt = time.Now()
+		sessCopy = *s
+	}
+	m.mu.Unlock()
+
+	if itemCopy.ID != "" {
+		m.emit(Event{
+			Kind:      EventItemCompleted,
+			HostID:    key.HostID,
+			SessionID: key.SessionID,
+			ItemID:    replyID,
+			Item:      &itemCopy,
+		})
+	}
+	if sessCopy.ID != "" {
+		m.emit(Event{
+			Kind:      EventSessionUpdated,
+			HostID:    key.HostID,
+			SessionID: key.SessionID,
+			Session:   &sessCopy,
+		})
+	}
+}
+
+func (m *MockClient) markCancelled(key SessionKey, toolID, replyID string) {
+	m.mu.Lock()
+	if tool := m.findItemLocked(key, toolID); tool != nil && tool.Tool != nil && tool.Tool.Status == ToolRunning {
+		tool.Tool.Status = ToolFailed
+		tool.Tool.Duration = "已取消"
+	}
+	var replyCopy Item
+	if item := m.findItemLocked(key, replyID); item != nil {
+		item.Streaming = false
+		if strings.TrimSpace(item.Markdown) == "" {
+			item.Markdown = "_已取消本轮输出。_"
+		}
+		replyCopy = cloneItem(item)
+	}
+	notice := &Item{
+		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
+		SessionID: key.SessionID,
+		Kind:      ItemStatusNotice,
+		Notice: &StatusNotice{
+			Title:  "Turn cancelled",
+			Detail: "Stopped by user before completion.",
+		},
+		CreatedAt: time.Now(),
+	}
+	m.items[key] = append(m.items[key], notice)
+	noticeCopy := cloneItem(notice)
+
+	delete(m.activeCancel, key)
+	var sessCopy Session
+	if s, ok := m.sessions[key]; ok {
+		s.State = m.idleOrWaitingStateLocked(key)
+		s.ElapsedLabel = "已取消"
+		s.UpdatedAt = time.Now()
+		sessCopy = *s
+	}
+	m.mu.Unlock()
+
+	if replyCopy.ID != "" {
+		m.emit(Event{Kind: EventItemCompleted, HostID: key.HostID, SessionID: key.SessionID, ItemID: replyID, Item: &replyCopy})
+	}
+	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: noticeCopy.ID, Item: &noticeCopy})
+	if sessCopy.ID != "" {
+		m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sessCopy})
+	}
+}
+
+func (m *MockClient) CancelTurn(_ context.Context, key SessionKey) error {
+	m.mu.Lock()
+	cancel, ok := m.activeCancel[key]
+	m.mu.Unlock()
+	if ok {
+		cancel()
+	}
+	return nil
+}
+
+func (m *MockClient) ResolveApproval(_ context.Context, key SessionKey, approvalID string, approve bool) error {
+	m.mu.Lock()
+	host, ok := m.hostLocked(key.HostID)
+	if !ok {
+		m.mu.Unlock()
+		return ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return ErrHostOffline
+	}
+	s, ok := m.sessions[key]
+	if !ok {
+		m.mu.Unlock()
+		return ErrSessionNotFound
+	}
+
+	var target *Item
+	for _, it := range m.items[key] {
+		if it.Kind == ItemApproval && it.Approval != nil && it.Approval.ID == approvalID && it.Approval.Decision == ApprovalPending {
+			target = it
+			break
+		}
+	}
+	if target == nil {
+		m.mu.Unlock()
+		return ErrApprovalMissing
+	}
+
+	if approve {
+		target.Approval.Decision = ApprovalApproved
+	} else {
+		target.Approval.Decision = ApprovalDenied
+	}
+	targetCopy := cloneItem(target)
+
+	var followUp *Item
+	if approve {
+		followUp = &Item{
+			ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
+			SessionID: key.SessionID,
+			Kind:      ItemAssistantMessage,
+			Markdown: fmt.Sprintf(
+				"已获得批准并在 **%s** 上执行：`%s`。\n\n"+
+					"测试全部通过（`internal/ui`、`internal/client` 均无回归），下一步可以整理构建产物并更新 `docs/STATUS.md`。",
+				target.Approval.HostName,
+				target.Approval.Command,
+			),
+			CreatedAt: time.Now(),
+		}
+	} else {
+		followUp = &Item{
+			ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
+			SessionID: key.SessionID,
+			Kind:      ItemAssistantMessage,
+			Markdown: fmt.Sprintf(
+				"已按你的决定**拒绝**在 **%s** 执行 `%s`。\n\n"+
+					"未改动目标工作区文件。如果需要只读检查方案，可以直接告诉我。",
+				target.Approval.HostName,
+				target.Approval.Command,
+			),
+			CreatedAt: time.Now(),
+		}
+	}
+	m.items[key] = append(m.items[key], followUp)
+	followCopy := cloneItem(followUp)
+
+	if s.State != SessionRunning {
+		s.State = m.idleOrWaitingStateLocked(key)
+	}
+	s.ElapsedLabel = "刚刚"
+	s.UpdatedAt = time.Now()
+	sessCopy := *s
+	m.mu.Unlock()
+
+	m.emit(Event{Kind: EventApprovalUpdate, HostID: key.HostID, SessionID: key.SessionID, ItemID: targetCopy.ID, Item: &targetCopy})
+	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: followCopy.ID, Item: &followCopy})
+	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sessCopy})
+	return nil
+}
+
+func (m *MockClient) ReconnectHost(_ context.Context, hostID string) error {
+	return m.SetHostConnState(hostID, ConnConnected, "")
+}
+
+func (m *MockClient) SetHostConnState(hostID string, state ConnState, errMsg string) error {
+	m.mu.Lock()
+	var updated *Host
+	for i := range m.hosts {
+		if m.hosts[i].ID == hostID {
+			m.hosts[i].ConnState = state
+			m.hosts[i].ErrorMessage = errMsg
+			if state == ConnConnected {
+				m.hosts[i].LastSyncedAt = time.Now()
+			}
+			cp := m.hosts[i]
+			updated = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if updated == nil {
+		return ErrHostNotFound
+	}
+	m.emit(Event{
+		Kind:   EventHostChanged,
+		HostID: hostID,
+		Host:   updated,
+	})
+	return nil
+}
+
+func (m *MockClient) Subscribe(fn func(Event)) func() {
+	m.mu.Lock()
+	m.nextSub++
+	id := m.nextSub
+	m.subs[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.subs, id)
+		m.mu.Unlock()
+	}
+}
+
+func (m *MockClient) emit(ev Event) {
+	m.mu.Lock()
+	subs := make([]func(Event), 0, len(m.subs))
+	for _, fn := range m.subs {
+		subs = append(subs, fn)
+	}
+	m.mu.Unlock()
+	for _, fn := range subs {
+		fn(ev)
+	}
+}
+
+func (m *MockClient) hasPendingApprovalLocked(key SessionKey) bool {
+	for _, it := range m.items[key] {
+		if it.Kind == ItemApproval && it.Approval != nil && it.Approval.Decision == ApprovalPending {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *MockClient) idleOrWaitingStateLocked(key SessionKey) SessionState {
+	if m.hasPendingApprovalLocked(key) {
+		return SessionWaitingApproval
+	}
+	return SessionIdle
+}
+
+func (m *MockClient) hostLocked(hostID string) (Host, bool) {
+	for _, h := range m.hosts {
+		if h.ID == hostID {
+			return h, true
+		}
+	}
+	return Host{}, false
+}
+
+func (m *MockClient) findItemLocked(key SessionKey, itemID string) *Item {
+	for _, it := range m.items[key] {
+		if it.ID == itemID {
+			return it
+		}
+	}
+	return nil
+}
+
+func cloneItem(it *Item) Item {
+	cp := *it
+	if it.Tool != nil {
+		t := *it.Tool
+		cp.Tool = &t
+	}
+	if it.Approval != nil {
+		a := *it.Approval
+		cp.Approval = &a
+	}
+	if it.Notice != nil {
+		n := *it.Notice
+		cp.Notice = &n
+	}
+	return cp
+}
+
+func splitChunks(s string, maxRunes int) []string {
+	runes := []rune(s)
+	var out []string
+	for len(runes) > 0 {
+		n := min(len(runes), maxRunes)
+		out = append(out, string(runes[:n]))
+		runes = runes[n:]
+	}
+	return out
+}
+
+func buildMockReply(host Host, s *Session, prompt string) string {
+	return fmt.Sprintf(
+		"已在 **%s**（`%s` · `%s`）收到请求：\n\n"+
+			"> %s\n\n"+
+			"### 初步方案\n\n"+
+			"1. 保持 UI 组件仅依赖 `client.Client`，不把任何 mock 或底层传输细节写入视图。\n"+
+			"2. 按 `(hostID, sessionID)` 复合键隔离消息流与草稿，切换主机时不串数据。\n"+
+			"3. 桌面使用可拖拽分栏，窄屏自动切入系统导航栈与底部 Sheet。\n\n"+
+			"```go\nkey := client.SessionKey{HostID: %q, SessionID: %q}\n```\n\n"+
+			"如需查看完整变更，可展开右侧 **Diff** 面板，或点击 [Shoal 设计规范](https://example.invalid/shoal-spec)（外链默认拦截不自动打开）。",
+		host.Name, s.Provider, s.Model, strings.ReplaceAll(prompt, "\n", " "), host.ID, s.ID,
+	)
+}
+
+func (m *MockClient) seed() {
+	now := time.Now()
+
+	m.hosts = []Host{
+		{
+			ID:            "local-mac",
+			Name:          "Local · macOS",
+			Kind:          HostLocal,
+			Address:       "unix://~/Library/Application Support/Shoal/shoald.sock",
+			OS:            "darwin/arm64",
+			ConnState:     ConnConnected,
+			EngineVersion: "0.1.0-phase1",
+			LatencyMS:     1,
+			LastSyncedAt:  now,
+		},
+		{
+			ID:            "nas-linux",
+			Name:          "homelab-nas",
+			Kind:          HostRemote,
+			Address:       "wss://100.64.0.18:7420",
+			OS:            "linux/arm64",
+			ConnState:     ConnConnected,
+			EngineVersion: "0.1.0-phase1",
+			LatencyMS:     24,
+			LastSyncedAt:  now.Add(-12 * time.Second),
+		},
+	}
+
+	m.workspaces["local-mac"] = []Workspace{
+		{
+			ID:            "ws-shoal",
+			HostID:        "local-mac",
+			Name:          "Shoal",
+			RootPath:      "/Users/dev/workspace/Shoal",
+			Branch:        "main",
+			DirtyCount:    2,
+			WorktreeCount: 2,
+		},
+		{
+			ID:            "ws-infra",
+			HostID:        "local-mac",
+			Name:          "infra-tools",
+			RootPath:      "/Users/dev/workspace/infra-tools",
+			Branch:        "feat/wss-pinning",
+			DirtyCount:    0,
+			WorktreeCount: 1,
+		},
+	}
+	m.workspaces["nas-linux"] = []Workspace{
+		{
+			ID:            "ws-edge",
+			HostID:        "nas-linux",
+			Name:          "edge-gateway",
+			RootPath:      "/srv/repos/edge-gateway",
+			Branch:        "release/2.4",
+			DirtyCount:    1,
+			WorktreeCount: 1,
+		},
+	}
+
+	addSess := func(s *Session, items []*Item, diffs []DiffFile) {
+		key := s.Key()
+		m.sessions[key] = s
+		m.sessionOrder = append(m.sessionOrder, key)
+		m.items[key] = items
+		m.diffs[key] = diffs
+	}
+
+	// 1. Primary local session: Markdown + collapsible tool cards + pending approval + Diffs.
+	addSess(
+		&Session{
+			ID:             "sess-shoal-ui",
+			HostID:         "local-mac",
+			WorkspaceID:    "ws-shoal",
+			Title:          "原生界面主题与自适应布局",
+			Provider:       ProviderClaude,
+			Model:          "claude-sonnet-4.6",
+			PermissionMode: PermAsk,
+			State:          SessionWaitingApproval,
+			ElapsedLabel:   "2m",
+			UpdatedAt:      now.Add(-2 * time.Minute),
+			Draft:          "",
+		},
+		[]*Item{
+			{
+				ID:        "it-101",
+				SessionID: "sess-shoal-ui",
+				TurnID:    "t-1",
+				Kind:      ItemUserMessage,
+				Markdown:  "按 Phase 1 规范搭一套 Shoal 原生界面原型：支持浅深主题、桌面三栏、手机原生导航，以及可折叠工具卡和审批确认。",
+				CreatedAt: now.Add(-4 * time.Minute),
+			},
+			{
+				ID:        "it-102",
+				SessionID: "sess-shoal-ui",
+				TurnID:    "t-1",
+				Kind:      ItemToolCall,
+				Tool: &ToolCall{
+					Name:     "Read",
+					Summary:  "docs/05-ui-ux.md · 84 lines",
+					Status:   ToolDone,
+					Duration: "0.14s",
+					FilePath: "docs/05-ui-ux.md",
+					Output:   "桌面三栏可折叠、窄屏列表到详情导航、语义 Token、审批不单靠颜色区分。",
+				},
+				CreatedAt: now.Add(-3*time.Minute - 50*time.Second),
+			},
+			{
+				ID:        "it-103",
+				SessionID: "sess-shoal-ui",
+				TurnID:    "t-1",
+				Kind:      ItemToolCall,
+				Tool: &ToolCall{
+					Name:     "Edit",
+					Summary:  "internal/ui/theme.go (+42 -6)",
+					Status:   ToolDone,
+					Duration: "0.31s",
+					FilePath: "internal/ui/theme.go",
+					Output:   "Updated light/dark palette tokens and semantic status colors.",
+				},
+				CreatedAt: now.Add(-3*time.Minute - 10*time.Second),
+			},
+			{
+				ID:        "it-104",
+				SessionID: "sess-shoal-ui",
+				TurnID:    "t-1",
+				Kind:      ItemAssistantMessage,
+				Markdown: "已完成共享主题 Token 与响应式壳层设计，核心决策如下：\n\n" +
+					"| 视口宽度 | 布局模式 | 工作区检查器 |\n" +
+					"|---|---|---|\n" +
+					"| `>= 960 DIP` | 桌面三栏（可拖拽 `ui.Split`） | 右侧常驻 / 可折叠 |\n" +
+					"| `640–959 DIP` | 平板双栏 | 底部 Sheet 抽屉 |\n" +
+					"| `< 640 DIP` | 手机 `ui.Router` 原生导航栈 | 底部 Sheet 抽屉 |\n\n" +
+					"接下来需要在本机工作区运行跨平台校验脚本，确认 macOS、Windows 与 iOS 16 构建通过。请先确认下方命令权限：",
+				CreatedAt: now.Add(-2*time.Minute - 20*time.Second),
+			},
+			{
+				ID:        "it-105",
+				SessionID: "sess-shoal-ui",
+				TurnID:    "t-1",
+				Kind:      ItemApproval,
+				Approval: &Approval{
+					ID:            "apr-901",
+					SessionID:     "sess-shoal-ui",
+					HostID:        "local-mac",
+					HostName:      "Local · macOS",
+					WorkspaceName: "Shoal",
+					WorkspacePath: "/Users/dev/workspace/Shoal",
+					ToolName:      "Shell",
+					Command:       "go test -race ./... && go tool mygo build -platform darwin/arm64 -skip-dmg",
+					Reason:        "需要写入临时构建目录并执行竞态检测，验证原生 UI 回归。",
+					Risk:          RiskMedium,
+					Decision:      ApprovalPending,
+				},
+				CreatedAt: now.Add(-2 * time.Minute),
+			},
+		},
+		[]DiffFile{
+			{
+				Path:      "internal/ui/theme.go",
+				Status:    "M",
+				Additions: 11,
+				Deletions: 3,
+				OldText:   "package ui\n\nfunc defaultAccent(dark bool) string {\n\tif dark {\n\t\treturn \"#3b82f6\"\n\t}\n\treturn \"#2563eb\"\n}\n",
+				NewText:   "package ui\n\n// Shoal uses a calm maritime-indigo accent tuned for both light paper and dark surfaces.\nfunc defaultAccent(dark bool) string {\n\tif dark {\n\t\treturn \"#6898f5\"\n\t}\n\treturn \"#2c5cc5\"\n}\n\nfunc statusApprovalColor(dark bool) string {\n\tif dark {\n\t\treturn \"#f5b942\"\n\t}\n\treturn \"#b4690e\"\n}\n",
+			},
+			{
+				Path:      "internal/client/types.go",
+				Status:    "A",
+				Additions: 14,
+				Deletions: 0,
+				OldText:   "",
+				NewText:   "package client\n\n// SessionKey isolates multi-host sessions so events never bleed across Engines.\ntype SessionKey struct {\n\tHostID    string\n\tSessionID string\n}\n\ntype ConnState string\n\nconst (\n\tConnConnected    ConnState = \"connected\"\n\tConnReconnecting ConnState = \"reconnecting\"\n\tConnOffline      ConnState = \"offline\"\n)\n",
+			},
+		},
+	)
+
+	// 2. Codex interactive streaming session.
+	addSess(
+		&Session{
+			ID:             "sess-codex-stream",
+			HostID:         "local-mac",
+			WorkspaceID:    "ws-shoal",
+			Title:          "Codex 流式输出与取消验证",
+			Provider:       ProviderCodex,
+			Model:          "gpt-5.4",
+			PermissionMode: PermWorkspaceWrite,
+			State:          SessionIdle,
+			ElapsedLabel:   "14m",
+			UpdatedAt:      now.Add(-14 * time.Minute),
+			Draft:          "帮我检查列表虚拟化与中文输入法组合提交",
+		},
+		[]*Item{
+			{
+				ID:        "it-201",
+				SessionID: "sess-codex-stream",
+				TurnID:    "t-2",
+				Kind:      ItemUserMessage,
+				Markdown:  "总结一下 `ui.List` 在流式回复时的自动跟随规则。",
+				CreatedAt: now.Add(-15 * time.Minute),
+			},
+			{
+				ID:        "it-202",
+				SessionID: "sess-codex-stream",
+				TurnID:    "t-2",
+				Kind:      ItemAssistantMessage,
+				Markdown: "在 MyGo `v1.0.0-beta.10` 中，可以直接组合 `FollowEnd()` 与 `AtEnd()`：\n\n" +
+					"- 用户停留在列表底部时，新增消息或最后一条 Markdown 增高会自动平顺跟随。\n" +
+					"- 用户向上手动滚离底部后，停止抢夺滚动位置，同时在右下角浮出**回到底部**按钮。\n" +
+					"- 发送新消息或点击按钮时调用 `ScrollToEnd()` 重新锁定底部。\n\n" +
+					"你可以直接发送下方预填草稿，观察实时流式 Markdown 和可随时中止的工具调用。",
+				CreatedAt: now.Add(-14 * time.Minute),
+			},
+		},
+		[]DiffFile{
+			{
+				Path:      "internal/ui/transcript.go",
+				Status:    "M",
+				Additions: 6,
+				Deletions: 2,
+				OldText:   "list := ui.List(items, keyFn, rowFn)\n",
+				NewText:   "list := ui.List(items, keyFn, rowFn).\n\tFollowEnd().\n\tOverscan(4)\n",
+			},
+		},
+	)
+
+	// 3. 1,000-item long session in infra-tools workspace to verify virtualization.
+	longItems := make([]*Item, 0, 1000)
+	for i := 1; i <= 1000; i++ {
+		if i%2 == 1 {
+			longItems = append(longItems, &Item{
+				ID:        fmt.Sprintf("long-%04d", i),
+				SessionID: "sess-long-history",
+				TurnID:    fmt.Sprintf("lt-%d", i),
+				Kind:      ItemUserMessage,
+				Markdown:  fmt.Sprintf("第 %d 条压力测试消息：核对长会话虚拟化与内存占用。", i),
+				CreatedAt: now.Add(-time.Duration(1001-i) * time.Second),
+			})
+		} else {
+			longItems = append(longItems, &Item{
+				ID:        fmt.Sprintf("long-%04d", i),
+				SessionID: "sess-long-history",
+				TurnID:    fmt.Sprintf("lt-%d", i-1),
+				Kind:      ItemAssistantMessage,
+				Markdown:  fmt.Sprintf("已确认第 **%d** 条历史记录渲染正常，仅视口内节点参与布局与绘制。", i),
+				CreatedAt: now.Add(-time.Duration(1001-i) * time.Second),
+			})
+		}
+	}
+	addSess(
+		&Session{
+			ID:             "sess-long-history",
+			HostID:         "local-mac",
+			WorkspaceID:    "ws-infra",
+			Title:          "1000 条长会话虚拟化样本",
+			Provider:       ProviderClaude,
+			Model:          "claude-sonnet-4.6",
+			PermissionMode: PermReadOnly,
+			State:          SessionIdle,
+			ElapsedLabel:   "1h",
+			UpdatedAt:      now.Add(-1 * time.Hour),
+		},
+		longItems,
+		nil,
+	)
+
+	// 4. Remote Linux Engine session (isolated under nas-linux).
+	addSess(
+		&Session{
+			ID:             "sess-remote-edge",
+			HostID:         "nas-linux",
+			WorkspaceID:    "ws-edge",
+			Title:          "WSS 证书轮换与断线补齐",
+			Provider:       ProviderCodex,
+			Model:          "gpt-5.4",
+			PermissionMode: PermAsk,
+			State:          SessionIdle,
+			ElapsedLabel:   "6m",
+			UpdatedAt:      now.Add(-6 * time.Minute),
+			Draft:          "检查 systemd 服务重启后的事件游标恢复",
+		},
+		[]*Item{
+			{
+				ID:        "it-401",
+				SessionID: "sess-remote-edge",
+				TurnID:    "t-4",
+				Kind:      ItemUserMessage,
+				Markdown:  "确认 `homelab-nas` 上的 Headless Engine 在客户端断网后是否继续完成当前任务。",
+				CreatedAt: now.Add(-8 * time.Minute),
+			},
+			{
+				ID:        "it-402",
+				SessionID: "sess-remote-edge",
+				TurnID:    "t-4",
+				Kind:      ItemToolCall,
+				Tool: &ToolCall{
+					Name:     "Shell",
+					Summary:  "systemctl status shoald --no-pager",
+					Status:   ToolDone,
+					Duration: "0.09s",
+					Command:  "systemctl status shoald --no-pager",
+					Output:   "● shoald.service - Shoal Headless Engine\n   Active: active (running) · linux/arm64",
+				},
+				CreatedAt: now.Add(-7 * time.Minute),
+			},
+			{
+				ID:        "it-403",
+				SessionID: "sess-remote-edge",
+				TurnID:    "t-4",
+				Kind:      ItemAssistantMessage,
+				Markdown: "已核对远程主机 **homelab-nas**（`linux/arm64`）：\n\n" +
+					"- 任务生命周期归属 Engine，不随移动端前后台切换中止。\n" +
+					"- 断网时客户端保留草稿、显示缓存提示并禁用写入类操作。\n" +
+					"- 可在右上角设置或右侧面板点击**模拟断网 / 重连**验证 UI 状态反馈。",
+				CreatedAt: now.Add(-6 * time.Minute),
+			},
+		},
+		[]DiffFile{
+			{
+				Path:      "deploy/shoald.service",
+				Status:    "M",
+				Additions: 4,
+				Deletions: 1,
+				OldText:   "[Service]\nExecStart=/usr/local/bin/shoald\n",
+				NewText:   "[Service]\nExecStart=/usr/local/bin/shoald --listen 100.64.0.18:7420\nRestart=on-failure\nRestartSec=3\n",
+			},
+		},
+	)
+}
