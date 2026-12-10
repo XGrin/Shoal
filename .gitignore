@@ -1,0 +1,6 @@
+AGENTS.md
+docs/
+
+.DS_Store
+/.mygo/
+*.syso
