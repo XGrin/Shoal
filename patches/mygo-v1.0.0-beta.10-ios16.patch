@@ -1,0 +1,123 @@
+--- a/internal/mobile/ios/Sources/MyGoHost/App.swift
++++ b/internal/mobile/ios/Sources/MyGoHost/App.swift
+@@ -123,28 +123,48 @@
+     static func open(_ w: HostWindow) {
+         unwanted.remove(w.id)
+         if pending.contains(w.id) { return }
+-        let request: UISceneSessionActivationRequest
+-        if let s = sessions[w.id] {
+-            request = UISceneSessionActivationRequest(session: s)
+-        } else {
++        let session = sessions[w.id]
++        var userActivity: NSUserActivity?
++        if session == nil {
+             let a = NSUserActivity(activityType: activity)
+             a.userInfo = ["window": w.id]
+-            request = UISceneSessionActivationRequest(role: .windowApplication, userActivity: a)
++            userActivity = a
+             pending.insert(w.id)
+         }
+-        UIApplication.shared.activateSceneSession(for: request) { error in
++        activate(session, userActivity: userActivity) { error in
+             pending.remove(w.id)
+             FileHandle.standardError.write(Data("mygo: opening a window: \(error)\n".utf8))
+         }
+     }
+ 
++    private static func activate(_ session: UISceneSession?, userActivity: NSUserActivity? = nil,
++                                 onError: @escaping (Error) -> Void) {
++        if #available(iOS 17.0, *) {
++            let request = if let session {
++                UISceneSessionActivationRequest(session: session)
++            } else {
++                UISceneSessionActivationRequest(role: .windowApplication, userActivity: userActivity)
++            }
++            UIApplication.shared.activateSceneSession(for: request, errorHandler: onError)
++        } else {
++            activateLegacy(session, userActivity: userActivity, onError: onError)
++        }
++    }
++
++    @available(iOS, deprecated: 17.0)
++    private static func activateLegacy(_ session: UISceneSession?, userActivity: NSUserActivity?,
++                                       onError: @escaping (Error) -> Void) {
++        UIApplication.shared.requestSceneSessionActivation(session, userActivity: userActivity,
++                                                            options: nil, errorHandler: onError)
++    }
++
+     static func close(_ id: Int) {
+         if pending.contains(id) { unwanted.insert(id) }
+         guard let s = sessions.removeValue(forKey: id) else { return }
+         // Back to the app's first, rather than out of the app, where iPadOS would
+         // go from the only window on screen.
+         if let main = Host.shared.window?.windowScene?.session {
+-            UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: main)) { _ in }
++            activate(main) { _ in }
+         }
+         UIApplication.shared.requestSceneSessionDestruction(s, options: nil)
+     }
+@@ -296,11 +316,22 @@
+         nc.addObserver(self, selector: #selector(settingsChanged), name: UIContentSizeCategory.didChangeNotification, object: nil)
+         nc.addObserver(self, selector: #selector(localeChanged), name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+         nc.addObserver(self, selector: #selector(timeZoneChanged), name: .NSSystemTimeZoneDidChange, object: nil)
+-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (_: RootViewController, _) in
+-            Go.send(Event.themeChanged())
++        if #available(iOS 17.0, *) {
++            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (_: RootViewController, _) in
++                Go.send(Event.themeChanged())
++            }
+         }
+     }
+ 
++    @available(iOS, deprecated: 17.0)
++    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
++        super.traitCollectionDidChange(previousTraitCollection)
++        if #available(iOS 17.0, *) { return }
++        guard let previousTraitCollection,
++              previousTraitCollection.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
++        settingsChanged()
++    }
++
+     func scrollViewShouldScrollToTop(_ s: UIScrollView) -> Bool {
+         Go.send(Event.statusBarTapped())
+         return false
+--- a/internal/mobile/ios/Sources/MyGoHost/SurfaceWindow.swift
++++ b/internal/mobile/ios/Sources/MyGoHost/SurfaceWindow.swift
+@@ -695,11 +695,13 @@
+ 
+     // The system's magnifier, while a finger drags a handle.
+ 
+-    private var loupe: UITextLoupeSession?
++    private var loupe: AnyObject?
+ 
+     func showMagnifier(_ c: ShowMagnifierCall) {
++        // The loupe is optional feedback for dragging the selection handles.
++        guard #available(iOS 17.0, *) else { return }
+         let at = CGPoint(x: c.x, y: c.y)
+-        if let l = loupe {
++        if let l = loupe as? UITextLoupeSession {
+             l.move(to: at, withCaretRect: caret, trackingCaret: true)
+         } else {
+             loupe = UITextLoupeSession.begin(at: at, fromSelectionWidgetView: nil, in: self)
+@@ -707,7 +709,9 @@
+     }
+ 
+     func hideMagnifier() {
+-        loupe?.invalidate()
++        if #available(iOS 17.0, *) {
++            (loupe as? UITextLoupeSession)?.invalidate()
++        }
+         loupe = nil
+     }
+ }
+--- a/internal/mobile/ios/Sources/MyGoHost/WebWindow.swift
++++ b/internal/mobile/ios/Sources/MyGoHost/WebWindow.swift
+@@ -31,7 +31,7 @@
+         webView.navigationDelegate = self
+         webView.uiDelegate = self
+         webView.allowsBackForwardNavigationGestures = c.swipeNavigation
+-        webView.isInspectable = c.inspectable
++        if #available(iOS 16.4, *) { webView.isInspectable = c.inspectable }
+         if !c.userAgent.isEmpty { webView.customUserAgent = c.userAgent }
+         pinchZoom = c.pinchZoom
+         addSubview(webView)
