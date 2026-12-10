@@ -1,0 +1,529 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/XGrin/Shoal/internal/client"
+	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
+)
+
+// layoutMode partitions window width into three responsive tiers without branching on GOOS.
+type layoutMode int
+
+const (
+	layoutDesktop layoutMode = iota // >= 960 DIP
+	layoutTablet                    // 640..959 DIP
+	layoutMobile                    // < 640 DIP
+)
+
+func classifyWidth(w float32) layoutMode {
+	switch {
+	case w >= 960:
+		return layoutDesktop
+	case w >= 640:
+		return layoutTablet
+	default:
+		return layoutMobile
+	}
+}
+
+// transcriptRow wraps a client.Item with per-item signals so streaming deltas and
+// tool/approval updates repaint only the affected row.
+type transcriptRow struct {
+	id         string
+	kind       client.ItemKind
+	text       *myui.Signal[string]
+	done       *myui.Signal[bool]
+	tool       *client.ToolCall
+	toolStatus *myui.Signal[client.ToolStatus]
+	toolDur    *myui.Signal[string]
+	expanded   *myui.Signal[bool]
+	approval   *client.Approval
+	decision   *myui.Signal[client.ApprovalDecision]
+	notice     *client.StatusNotice
+}
+
+func newTranscriptRow(it client.Item) *transcriptRow {
+	r := &transcriptRow{
+		id:     it.ID,
+		kind:   it.Kind,
+		text:   myui.NewSignal(it.Markdown),
+		done:   myui.NewSignal(!it.Streaming),
+		notice: it.Notice,
+	}
+	if it.Tool != nil {
+		tc := *it.Tool
+		r.tool = &tc
+		r.toolStatus = myui.NewSignal(tc.Status)
+		r.toolDur = myui.NewSignal(tc.Duration)
+		r.expanded = myui.NewSignal(false)
+	}
+	if it.Approval != nil {
+		ap := *it.Approval
+		r.approval = &ap
+		r.decision = myui.NewSignal(ap.Decision)
+	}
+	return r
+}
+
+type diffEntry struct {
+	file  client.DiffFile
+	state *editor.DiffState
+}
+
+// Options configures initial UI preferences.
+type Options struct {
+	Theme ThemeMode
+	Lang  Lang
+}
+
+// App owns the shared native UI view model backed strictly by client.Client.
+type App struct {
+	client client.Client
+	ctx    *myui.Context
+
+	// Preferences
+	themeMode *myui.Signal[ThemeMode]
+	lang      *myui.Signal[Lang]
+
+	// Multi-host & session state
+	hosts         *myui.Signal[[]client.Host]
+	hostFilter    *myui.Signal[string] // "" = all hosts, or specific hostID
+	workspacesByH *myui.Signal[map[string][]client.Workspace]
+	sessionsByH   *myui.Signal[map[string][]client.Session]
+	activeHost    *myui.Signal[string]
+	activeKey     *myui.Signal[client.SessionKey]
+	activeSess    *myui.Signal[client.Session]
+	rows          *myui.Signal[[]*transcriptRow]
+	rowByID       map[string]*transcriptRow
+	diffs         *myui.Signal[[]*diffEntry]
+	selectedDif   *myui.Signal[string]
+	diffLayout    *myui.Signal[int] // 0 unified, 1 split
+
+	// Composer state
+	draft      *myui.Signal[string]
+	provider   *myui.Signal[string]
+	model      *myui.Signal[string]
+	permission *myui.Signal[string]
+	composerEl *myui.TextAreaElement
+
+	// Layout & overlays
+	sidebarOpen       *myui.Signal[bool]
+	inspectorOpen     *myui.Signal[bool]
+	inspectorTab      *myui.Signal[int] // 0 Diff, 1 Host
+	settingsOpen      *myui.Signal[bool]
+	settingsSection   *myui.Signal[int] // 0 Appearance, 1 Hosts, 2 Shortcuts
+	mobileInspector   *myui.Signal[bool]
+	mobileSettings    *myui.Signal[bool]
+	sidebarWidth      *myui.Signal[float32]
+	inspectorWidth    *myui.Signal[float32]
+	router            *myui.Router
+	listEl            *myui.ListElement[*transcriptRow, string]
+	unseenSinceScroll *myui.Signal[int]
+	bannerErr         *myui.Signal[string]
+
+	// Popover states
+	hostFilterOpen *myui.Signal[bool]
+	permMenuOpen   *myui.Signal[bool]
+	modelMenuOpen  *myui.Signal[bool]
+
+	mdOpts   markdown.Options
+	light    *myui.Theme
+	dark     *myui.Theme
+	unsubEvt func()
+}
+
+// NewApp creates a Shoal UI instance wired strictly to c.
+func NewApp(c client.Client, opts Options) *App {
+	a := &App{
+		client:            c,
+		themeMode:         myui.NewSignal(opts.Theme),
+		lang:              myui.NewSignal(opts.Lang),
+		hosts:             myui.NewSignalFunc[[]client.Host](nil, nil),
+		hostFilter:        myui.NewSignal(""),
+		workspacesByH:     myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
+		sessionsByH:       myui.NewSignalFunc[map[string][]client.Session](nil, nil),
+		activeHost:        myui.NewSignal(""),
+		activeKey:         myui.NewSignal(client.SessionKey{}),
+		activeSess:        myui.NewSignalFunc(client.Session{}, nil),
+		rows:              myui.NewSignalFunc[[]*transcriptRow](nil, nil),
+		rowByID:           make(map[string]*transcriptRow),
+		diffs:             myui.NewSignalFunc[[]*diffEntry](nil, nil),
+		selectedDif:       myui.NewSignal(""),
+		diffLayout:        myui.NewSignal(0),
+		draft:             myui.NewSignal(""),
+		provider:          myui.NewSignal(string(client.ProviderClaude)),
+		model:             myui.NewSignal("claude-sonnet-4.6"),
+		permission:        myui.NewSignal(string(client.PermAsk)),
+		sidebarOpen:       myui.NewSignal(true),
+		inspectorOpen:     myui.NewSignal(false),
+		inspectorTab:      myui.NewSignal(0),
+		settingsOpen:      myui.NewSignal(false),
+		settingsSection:   myui.NewSignal(0),
+		mobileInspector:   myui.NewSignal(false),
+		mobileSettings:    myui.NewSignal(false),
+		sidebarWidth:      myui.NewSignal[float32](252),
+		inspectorWidth:    myui.NewSignal[float32](368),
+		router:            myui.NewRouter("/hosts"),
+		unseenSinceScroll: myui.NewSignal(0),
+		bannerErr:         myui.NewSignal(""),
+		hostFilterOpen:    myui.NewSignal(false),
+		permMenuOpen:      myui.NewSignal(false),
+		modelMenuOpen:     myui.NewSignal(false),
+		light:             LightTheme(),
+		dark:              DarkTheme(),
+	}
+
+	// External Markdown never auto-loads remote images (LoadImage stays nil)
+	// and links are intercepted safely without auto-executing.
+	a.mdOpts = markdown.Options{
+		WrapCode: true,
+		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
+		OnLink: func(url string) {
+			cp := stringsFor(a.lang.Peek())
+			a.bannerErr.Set(cp.LinkBlockedNotice + url)
+			if a.ctx != nil {
+				a.ctx.Toast(cp.LinkBlockedNotice + url)
+			}
+		},
+	}
+
+	a.refreshDirectory()
+	hosts := a.hosts.Peek()
+	if len(hosts) > 0 {
+		sMap := a.sessionsByH.Peek()
+		if ss := sMap[hosts[0].ID]; len(ss) > 0 {
+			a.selectSession(ss[0].Key(), false)
+		} else {
+			a.activeHost.Set(hosts[0].ID)
+		}
+	}
+	return a
+}
+
+func (a *App) refreshDirectory() {
+	hosts := a.client.Hosts()
+	wsMap := make(map[string][]client.Workspace, len(hosts))
+	sessMap := make(map[string][]client.Session, len(hosts))
+	for _, h := range hosts {
+		wsMap[h.ID] = a.client.Workspaces(h.ID)
+		sessMap[h.ID] = a.client.Sessions(h.ID, "")
+	}
+	a.hosts.Set(hosts)
+	a.workspacesByH.Set(wsMap)
+	a.sessionsByH.Set(sessMap)
+}
+
+func (a *App) str() copySet {
+	return stringsFor(a.lang.Get())
+}
+
+func (a *App) strPeek() copySet {
+	return stringsFor(a.lang.Peek())
+}
+
+func (a *App) currentHost() client.Host {
+	id := a.activeHost.Get()
+	for _, h := range a.hosts.Get() {
+		if h.ID == id {
+			return h
+		}
+	}
+	return client.Host{}
+}
+
+func (a *App) currentHostPeek() client.Host {
+	id := a.activeHost.Peek()
+	for _, h := range a.hosts.Peek() {
+		if h.ID == id {
+			return h
+		}
+	}
+	return client.Host{}
+}
+
+func (a *App) workspaceFor(hostID, wsID string) client.Workspace {
+	for _, ws := range a.workspacesByH.Get()[hostID] {
+		if ws.ID == wsID {
+			return ws
+		}
+	}
+	return client.Workspace{}
+}
+
+func (a *App) currentWorkspace() client.Workspace {
+	sess := a.activeSess.Get()
+	return a.workspaceFor(sess.HostID, sess.WorkspaceID)
+}
+
+func (a *App) pendingApproval() *transcriptRow {
+	for _, r := range a.rows.Get() {
+		if r.kind == client.ItemApproval && r.approval != nil && r.decision != nil && r.decision.Get() == client.ApprovalPending {
+			return r
+		}
+	}
+	return nil
+}
+
+func (a *App) pendingApprovalPeek() *transcriptRow {
+	for _, r := range a.rows.Peek() {
+		if r.kind == client.ItemApproval && r.approval != nil && r.decision != nil && r.decision.Peek() == client.ApprovalPending {
+			return r
+		}
+	}
+	return nil
+}
+
+func (a *App) setClientErr(err error) {
+	if err == nil {
+		a.bannerErr.Set("")
+		return
+	}
+	a.bannerErr.Set(formatClientErr(a.strPeek(), err))
+}
+
+func (a *App) setDiffLayout(layoutIdx int) {
+	layout := editor.DiffUnified
+	if layoutIdx == 1 {
+		layout = editor.DiffSplit
+	}
+	for _, e := range a.diffs.Peek() {
+		if e != nil && e.state != nil {
+			e.state.Layout = layout
+		}
+	}
+	a.diffLayout.Set(layoutIdx)
+}
+
+// selectSession loads a specific (hostID, sessionID) pair while preserving the previous draft.
+func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
+	if prev := a.activeKey.Peek(); prev.SessionID != "" && prev != key {
+		a.client.SaveDraft(prev, a.draft.Peek())
+	}
+	sess, items, diffs, err := a.client.SessionDetail(key)
+	if err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.bannerErr.Set("")
+	a.settingsOpen.Set(false)
+	a.activeHost.Set(key.HostID)
+	a.activeKey.Set(key)
+	a.activeSess.Set(sess)
+	a.draft.Set(sess.Draft)
+	a.provider.Set(string(sess.Provider))
+	a.model.Set(sess.Model)
+	a.permission.Set(string(sess.PermissionMode))
+	a.unseenSinceScroll.Set(0)
+
+	rows := make([]*transcriptRow, len(items))
+	byID := make(map[string]*transcriptRow, len(items))
+	for i, it := range items {
+		r := newTranscriptRow(it)
+		rows[i] = r
+		byID[r.id] = r
+	}
+	a.rowByID = byID
+	a.rows.Set(rows)
+
+	diffEntries := make([]*diffEntry, len(diffs))
+	for i, df := range diffs {
+		diffEntries[i] = buildDiffEntry(df, a.diffLayout.Peek())
+	}
+	a.diffs.Set(diffEntries)
+	if len(diffEntries) > 0 {
+		a.selectedDif.Set(diffEntries[0].file.Path)
+	} else {
+		a.selectedDif.Set("")
+	}
+
+	target := fmt.Sprintf("/session/%s/%s", key.HostID, key.SessionID)
+	if pushMobile {
+		if a.router.Path() != target {
+			a.router.Push(target)
+		}
+	} else if strings.HasPrefix(a.router.Path(), "/session/") && a.router.Path() != target {
+		// Keep mobile router aligned with desktop/tablet selection so narrowing the window
+		// never reverts to a stale session route.
+		a.router.Replace(target)
+	}
+}
+
+func buildDiffEntry(df client.DiffFile, layoutIdx int) *diffEntry {
+	oldBuf := editor.NewBuffer(df.OldText)
+	newBuf := editor.NewBuffer(df.NewText)
+	lang := editor.LanguageForText(df.Path, df.NewText)
+	if lang == nil {
+		lang = editor.LanguageForText(df.Path, df.OldText)
+	}
+	oldBuf.SetLanguage(lang)
+	newBuf.SetLanguage(lang)
+	layout := editor.DiffUnified
+	if layoutIdx == 1 {
+		layout = editor.DiffSplit
+	}
+	return &diffEntry{
+		file: df,
+		state: &editor.DiffState{
+			Old:          oldBuf,
+			New:          newBuf,
+			Layout:       layout,
+			Wrap:         true,
+			ContextLines: 3,
+			Indicators:   editor.DiffBars,
+		},
+	}
+}
+
+func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
+	if hostID == "" {
+		hostID = a.activeHost.Peek()
+	}
+	if workspaceID == "" {
+		if ws := a.workspacesByH.Peek()[hostID]; len(ws) > 0 {
+			workspaceID = ws[0].ID
+		}
+	}
+	prov := client.Provider(a.provider.Peek())
+	sess, err := a.client.CreateSession(context.Background(), hostID, workspaceID, prov, a.model.Peek())
+	if err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.refreshDirectory()
+	a.selectSession(sess.Key(), pushMobile)
+	if a.composerEl != nil && a.composerEl.Valid() {
+		a.composerEl.Focus()
+	}
+}
+
+func (a *App) sendMessage() {
+	if a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Composing() {
+		return
+	}
+	text := strings.TrimSpace(a.draft.Peek())
+	if text == "" {
+		return
+	}
+	key := a.activeKey.Peek()
+	if key.SessionID == "" {
+		return
+	}
+	opts := client.SendOptions{
+		Provider:       client.Provider(a.provider.Peek()),
+		Model:          a.model.Peek(),
+		PermissionMode: client.PermissionMode(a.permission.Peek()),
+	}
+	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.bannerErr.Set("")
+	a.draft.Set("")
+	a.unseenSinceScroll.Set(0)
+	if a.listEl != nil && a.listEl.Valid() {
+		a.listEl.ScrollToEnd()
+	}
+}
+
+func (a *App) cancelTurn() {
+	key := a.activeKey.Peek()
+	if key.SessionID == "" {
+		return
+	}
+	if err := a.client.CancelTurn(context.Background(), key); err != nil {
+		a.setClientErr(err)
+	}
+}
+
+func (a *App) resolveApproval(approvalID string, approve bool) {
+	key := a.activeKey.Peek()
+	if key.SessionID == "" {
+		return
+	}
+	if err := a.client.ResolveApproval(context.Background(), key, approvalID, approve); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.bannerErr.Set("")
+}
+
+func (a *App) reconnectHost(hostID string) {
+	if err := a.client.ReconnectHost(context.Background(), hostID); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.bannerErr.Set("")
+}
+
+func (a *App) setHostState(hostID string, state client.ConnState, errMsg string) {
+	if err := a.client.SetHostConnState(hostID, state, errMsg); err != nil {
+		a.setClientErr(err)
+	}
+}
+
+func (a *App) applyEvent(ev client.Event) {
+	switch ev.Kind {
+	case client.EventHostChanged:
+		a.refreshDirectory()
+
+	case client.EventSessionUpdated:
+		a.refreshDirectory()
+		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
+			a.activeSess.Set(*ev.Session)
+		}
+
+	case client.EventItemAdded:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil {
+			return
+		}
+		if _, exists := a.rowByID[ev.Item.ID]; exists {
+			return
+		}
+		r := newTranscriptRow(*ev.Item)
+		a.rowByID[r.id] = r
+		a.rows.Update(func(prev []*transcriptRow) []*transcriptRow {
+			return append(prev, r)
+		})
+		if a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+			a.unseenSinceScroll.Update(func(n int) int { return n + 1 })
+		}
+
+	case client.EventItemDelta:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil {
+			return
+		}
+		if r, ok := a.rowByID[ev.ItemID]; ok {
+			r.text.Set(ev.Item.Markdown)
+		}
+
+	case client.EventItemCompleted:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil {
+			return
+		}
+		if r, ok := a.rowByID[ev.ItemID]; ok {
+			r.text.Set(ev.Item.Markdown)
+			r.done.Set(!ev.Item.Streaming)
+			if ev.Item.Tool != nil && r.toolStatus != nil {
+				r.toolStatus.Set(ev.Item.Tool.Status)
+				r.toolDur.Set(ev.Item.Tool.Duration)
+			}
+		}
+
+	case client.EventApprovalUpdate:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil || ev.Item.Approval == nil {
+			return
+		}
+		if r, ok := a.rowByID[ev.ItemID]; ok && r.decision != nil {
+			r.decision.Set(ev.Item.Approval.Decision)
+		}
+	}
+}
