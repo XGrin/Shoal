@@ -3,4 +3,6 @@ docs/
 
 .DS_Store
 /.mygo/
+/.dev/
+/build/
 *.syso
