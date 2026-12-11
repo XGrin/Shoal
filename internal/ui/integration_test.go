@@ -317,3 +317,297 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Errorf("unexpected untracked signal reads in app2: %v", u)
 	}
 }
+
+func TestMobileRemoteWSSPairingFlow(t *testing.T) {
+	ad := &uiFakeAdapter{provider: protocol.ProviderCodex}
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{ad},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tok, _ := transport.GenerateToken()
+	ts := transport.NewTokenStore()
+	ts.AddToken("mobile-test", tok)
+
+	cert, fp, err := transport.LoadOrGenerateTLS(t.TempDir(), "", "", []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("LoadOrGenerateTLS: %v", err)
+	}
+	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: false})
+	wssURL, err := srv.StartTLS("127.0.0.1:0", cert)
+	if err != nil {
+		t.Fatalf("StartTLS: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Close(ctx)
+		cancel()
+	}()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "nas-repo", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Title:       "远程手机会话验证",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Fresh mobile EngineClient with zero hosts (mirrors iOS first launch).
+	ec := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer ec.Close()
+
+	app := NewApp(ec, Options{Theme: ThemeDark, Lang: LangZH})
+	tt := myui.NewTester(app.View, 390, 844)
+	defer tt.Close()
+	tt.SetInsets(59, 0, 34, 0)
+	tt.Frame()
+
+	if !tt.HasText("连接远程 Engine") {
+		t.Fatalf("expected mobile zero-host onboarding view; texts=%q", tt.Texts())
+	}
+
+	// Open mobile settings sheet via empty-state CTA.
+	if err := tt.Click("添加远程主机"); err != nil {
+		t.Fatalf("click Add remote host: %v", err)
+	}
+	tt.Frame()
+
+	// Fill remote pairing form and connect over real WSS with pinned SHA-256 fingerprint.
+	if err := tt.Focus("Remote host name"); err != nil {
+		t.Fatalf("focus host name: %v", err)
+	}
+	tt.Type("Homelab")
+	if err := tt.Focus("Remote WSS URL"); err != nil {
+		t.Fatalf("focus URL: %v", err)
+	}
+	tt.Type(wssURL)
+	if err := tt.Focus("Remote bearer token"); err != nil {
+		t.Fatalf("focus token: %v", err)
+	}
+	tt.Type(tok)
+	if err := tt.Focus("Remote certificate fingerprint"); err != nil {
+		t.Fatalf("focus fingerprint: %v", err)
+	}
+	tt.Type(fp)
+	tt.Frame()
+
+	if err := tt.Click("连接"); err != nil {
+		t.Fatalf("click Connect: %v", err)
+	}
+
+	waitForUI(t, tt, 4*time.Second, "mobile paired remote WSS host", func() bool {
+		hs := ec.Hosts()
+		return !app.pairingBusy.Peek() && len(hs) == 1 && hs[0].ConnState == client.ConnConnected
+	})
+
+	// Bearer token MUST be wiped from UI signal immediately after pairing.
+	if got := app.remoteToken.Peek(); got != "" {
+		t.Fatalf("expected remoteToken cleared from UI state after pairing, got %q", got)
+	}
+
+	// Dismiss sheet and verify mobile feed lists the remote session from Engine.
+	app.mobileSettings.Set(false)
+	tt.Frame()
+	if !tt.HasText("远程手机会话验证") {
+		t.Fatalf("expected remote session listed on mobile home feed; texts=%q", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads on mobile pairing flow: %v", u)
+	}
+}
+
+func TestMobilePairingErrorsCertPinVerificationAndHostRemoval(t *testing.T) {
+	ad := &uiFakeAdapter{provider: protocol.ProviderCodex}
+	engA, err := engine.Open(engine.Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{ad}})
+	if err != nil {
+		t.Fatalf("engine.Open A: %v", err)
+	}
+	defer engA.Close()
+	engB, err := engine.Open(engine.Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{ad}})
+	if err != nil {
+		t.Fatalf("engine.Open B: %v", err)
+	}
+	defer engB.Close()
+
+	tokA, _ := transport.GenerateToken()
+	tsA := transport.NewTokenStore()
+	tsA.AddToken("dev-a", tokA)
+	certA1, fpA1, err := transport.LoadOrGenerateTLS(t.TempDir(), "", "", []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("LoadOrGenerateTLS A1: %v", err)
+	}
+	srvA1 := transport.NewServer(engA, tsA, transport.ServerOptions{LoopbackOnly: false})
+	urlA, err := srvA1.StartTLS("127.0.0.1:0", certA1)
+	if err != nil {
+		t.Fatalf("StartTLS A1: %v", err)
+	}
+	addrA := srvA1.Addr()
+
+	tokB, _ := transport.GenerateToken()
+	tsB := transport.NewTokenStore()
+	tsB.AddToken("dev-b", tokB)
+	certB, fpB, err := transport.LoadOrGenerateTLS(t.TempDir(), "", "", []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("LoadOrGenerateTLS B: %v", err)
+	}
+	srvB := transport.NewServer(engB, tsB, transport.ServerOptions{LoopbackOnly: false})
+	urlB, err := srvB.StartTLS("127.0.0.1:0", certB)
+	if err != nil {
+		t.Fatalf("StartTLS B: %v", err)
+	}
+	defer func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srvB.Close(sctx)
+		scancel()
+	}()
+
+	wsA, err := engA.AddWorkspace(protocol.WorkspaceAddParams{Name: "repo-a", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace A: %v", err)
+	}
+	if _, err := engA.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: wsA.ID,
+		Provider:    protocol.ProviderCodex,
+		Title:       "主机A唯一会话",
+	}); err != nil {
+		t.Fatalf("CreateSession A: %v", err)
+	}
+
+	ec := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer ec.Close()
+
+	app := NewApp(ec, Options{Theme: ThemeDark, Lang: LangZH})
+	tt := myui.NewTester(app.View, 390, 844)
+	defer tt.Close()
+	tt.SetInsets(59, 0, 34, 0)
+	tt.Frame()
+
+	// P2-6: Open mobile settings sheet and submit an invalid plaintext URL -> inline pairing error shown inside sheet.
+	if err := tt.Click("添加远程主机"); err != nil {
+		t.Fatalf("open mobile settings: %v", err)
+	}
+	tt.Frame()
+	app.remoteURL.Set("ws://127.0.0.1:8443/rpc")
+	app.remoteToken.Set(tokA)
+	tt.Frame()
+	if err := tt.Click("连接"); err != nil {
+		t.Fatalf("click Connect invalid URL: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "inline pairingErr displayed in sheet", func() bool {
+		return !app.pairingBusy.Peek() && app.pairingErr.Peek() != "" && tt.HasText(app.pairingErr.Peek())
+	})
+
+	// Pair both Host A (has 1 session) and Host B (has 0 sessions).
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	hostA, err := ec.AddRemoteHost(ctx, client.RemoteHostRequest{
+		Name:            "Host-A",
+		URL:             urlA,
+		Token:           tokA,
+		CertFingerprint: fpA1,
+	})
+	if err != nil {
+		t.Fatalf("AddRemoteHost A: %v", err)
+	}
+	if _, err := ec.AddRemoteHost(ctx, client.RemoteHostRequest{
+		Name:            "Host-B-Empty",
+		URL:             urlB,
+		Token:           tokB,
+		CertFingerprint: fpB,
+	}); err != nil {
+		t.Fatalf("AddRemoteHost B: %v", err)
+	}
+	waitForUI(t, tt, 4*time.Second, "Host A session selected", func() bool {
+		return app.activeKey.Peek().HostID == hostA.ID && app.activeKey.Peek().SessionID != ""
+	})
+
+	// P1-2: Rotate Host A's cert on the same port -> verify UI requires typing the console-verified fingerprint.
+	certA2, fpA2, err := transport.LoadOrGenerateTLS(t.TempDir(), "", "", []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("LoadOrGenerateTLS A2: %v", err)
+	}
+	cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = srvA1.Close(cctx)
+	ccancel()
+
+	srvA2 := transport.NewServer(engA, tsA, transport.ServerOptions{LoopbackOnly: false})
+	if _, err := srvA2.StartTLS(addrA, certA2); err != nil {
+		t.Fatalf("StartTLS A2: %v", err)
+	}
+	defer func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srvA2.Close(sctx)
+		scancel()
+	}()
+
+	waitForUI(t, tt, 5*time.Second, "Host A flagged ConnTLSFailed with pinned+observed fingerprints", func() bool {
+		return tt.HasText(fpA1) && tt.HasText(fpA2) && tt.HasText("确认新指纹")
+	})
+
+	// Typing a mismatched fingerprint MUST be rejected and NOT update the pin.
+	app.certPinDraftFor(hostA.ID).Set("sha256:" + strings.Repeat("a", 64))
+	tt.Frame()
+	if err := tt.Click("确认新指纹"); err != nil {
+		t.Fatalf("click Confirm with wrong fingerprint: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("输入的指纹与对端当前证书不一致，已拒绝替换。") {
+		t.Fatalf("expected fingerprint mismatch error shown; texts=%q", tt.Texts())
+	}
+	if h := app.hostByIDPeek(hostA.ID); h.ConnState != client.ConnTLSFailed {
+		t.Fatalf("expected host A still ConnTLSFailed after wrong fingerprint, got %v", h.ConnState)
+	}
+
+	// Typing the verified fingerprint MUST update the pin and reconnect Host A.
+	app.certPinDraftFor(hostA.ID).Set(fpA2)
+	tt.Frame()
+	if err := tt.Click("确认新指纹"); err != nil {
+		t.Fatalf("click Confirm with verified fingerprint: %v", err)
+	}
+	waitForUI(t, tt, 4*time.Second, "Host A reconnected after verified pin confirmation", func() bool {
+		h := app.hostByIDPeek(hostA.ID)
+		return h.ConnState == client.ConnConnected && h.CertFingerprint == fpA2
+	})
+
+	// P2-6: Remove Host A while active session + hostFilter + draft + mobile session route point to it;
+	// remaining Host B has 0 sessions, so all stale Host A UI state MUST be cleared.
+	app.hostFilter.Set(hostA.ID)
+	app.draft.Set("unsent draft on host A")
+	app.router.Push("/session/" + hostA.ID + "/" + app.activeKey.Peek().SessionID)
+	tt.Frame()
+
+	app.removeRemoteHost(hostA.ID)
+	tt.Frame()
+
+	if got := app.hostFilter.Peek(); got != "" {
+		t.Fatalf("expected hostFilter cleared after removing filtered host, got %q", got)
+	}
+	if got := app.activeKey.Peek(); got.SessionID != "" || got.HostID != "" {
+		t.Fatalf("expected activeKey cleared when remaining host has 0 sessions, got %+v", got)
+	}
+	if got := app.activeSess.Peek().ID; got != "" {
+		t.Fatalf("expected activeSess cleared, got %q", got)
+	}
+	if got := len(app.rows.Peek()); got != 0 {
+		t.Fatalf("expected 0 transcript rows after removing active host, got %d", got)
+	}
+	if got := app.draft.Peek(); got != "" {
+		t.Fatalf("expected draft cleared, got %q", got)
+	}
+	if got := app.router.Path(); got != "/hosts" {
+		t.Fatalf("expected mobile router reset to /hosts, got %q", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+}

@@ -3,6 +3,9 @@
 package main
 
 import (
+	"context"
+	"time"
+
 	"github.com/XGrin/Shoal/internal/client"
 	shoalui "github.com/XGrin/Shoal/internal/ui"
 )
@@ -14,11 +17,21 @@ func maybeRunEngineDaemon() {}
 func registerBackendFlags() backendFlags { return backendFlags{} }
 
 // Mobile clients never bundle Engine, SQLite, PTY, or local Agent subprocesses.
-// Phase 4 populates remote WSS hosts via user pairing; start cleanly with an empty client.
+// Saved remote WSS hosts are restored from PathUserData + OS Keychain/Keystore and connected asynchronously.
 func initClient(_ backendFlags, _ *shoalui.Options) (client.Client, func()) {
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-mobile",
 		ClientVersion: "0.1.0",
+		HostStore:     newPlatformHostStore(),
 	})
+	savedIDs, _ := ec.LoadSavedHosts()
+	for _, rid := range savedIDs {
+		rid := rid
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			_ = ec.ConnectHost(ctx, rid)
+		}()
+	}
 	return ec, func() { _ = ec.Close() }
 }

@@ -20,7 +20,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 			a.desktopHeader(mode)
 		}
 
-		a.connectionBanner()
+		a.connectionBanner(mode)
 
 		// Transient error / intercepted-link strip
 		myui.Show(func() bool { return a.bannerErr.Get() != "" }, func() {
@@ -201,7 +201,7 @@ func (a *App) desktopHeader(mode layoutMode) {
 	})
 }
 
-func (a *App) connectionBanner() {
+func (a *App) connectionBanner(mode layoutMode) {
 	myui.Show(func() bool {
 		h := a.currentHost()
 		return h.ID != "" && h.ConnState != client.ConnConnected
@@ -231,6 +231,16 @@ func (a *App) connectionBanner() {
 				})
 			})
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				myui.Show(func() bool {
+					h := a.currentHost()
+					return h.ConnState == client.ConnTLSFailed && h.ObservedCertFingerprint != "" && !a.supportsConnSimulation()
+				}, func() {
+					myui.Dynamic(func() {
+						quietActionPill(a.str().VerifyNewCert, true, func() {
+							a.openHostSettings(mode)
+						})
+					})
+				})
 				myui.Show(func() bool {
 					h := a.currentHost()
 					return h.ConnState == client.ConnAuthFailed && !a.supportsConnSimulation()

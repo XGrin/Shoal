@@ -14,7 +14,7 @@ func connColor(st client.ConnState) s.Color {
 		return s.Palette.Success
 	case client.ConnConnecting, client.ConnReconnecting:
 		return s.Palette.Warning
-	case client.ConnAuthFailed, client.ConnOffline:
+	case client.ConnAuthFailed, client.ConnTLSFailed, client.ConnVersionMismatch, client.ConnOffline:
 		return s.Palette.Danger
 	default:
 		return colTextTertiary
@@ -31,6 +31,10 @@ func connLabel(cp copySet, st client.ConnState) string {
 		return cp.Reconnecting
 	case client.ConnAuthFailed:
 		return cp.AuthFailed
+	case client.ConnTLSFailed:
+		return cp.TLSFailed
+	case client.ConnVersionMismatch:
+		return cp.VersionMismatch
 	default:
 		return cp.Offline
 	}
@@ -351,6 +355,21 @@ func (a *App) mobileHomeView() {
 				cp := a.str()
 
 				myui.Column().Style(s.Padding(4, 16, 24, 16), s.Gap(2)).Children(func() {
+					if len(hosts) == 0 {
+						myui.Column().Style(
+							s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+							s.Padding(64, 18), s.Gap(10),
+						).Children(func() {
+							myui.Text(cp.MobileNoHostsTitle).Style(s.FontSize(17), s.FontWeight(s.Semibold))
+							myui.Text(cp.MobileNoHostsBody).Style(
+								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center),
+							)
+							quietActionPill(cp.AddRemoteHost, true, func() {
+								a.mobileSettings.Set(true)
+							})
+						})
+						return
+					}
 					for _, h := range hosts {
 						if filter != "" && h.ID != filter {
 							continue

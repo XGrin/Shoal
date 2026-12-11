@@ -6,7 +6,10 @@
   "main": "./cmd/shoal",
   "out": "build",
   "ios": {
-    "minimumSystemVersion": "16.0"
+    "minimumSystemVersion": "16.0",
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "Shoal connects directly to your Shoal Engine hosts over your local or private network."
+    }
   },
   "android": {
     "minSdk": 26

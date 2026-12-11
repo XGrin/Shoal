@@ -91,6 +91,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-desktop",
 		ClientVersion: "0.1.0",
+		HostStore:     newPlatformHostStore(),
 	})
 	ec.AddHost(client.HostConfig{
 		ID:   "local",
@@ -103,6 +104,17 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 			return ep.URL, ep.Token, nil
 		},
 	})
+
+	// Restore any previously paired remote WSS hosts (tokens loaded from OS credential store).
+	savedRemoteIDs, _ := ec.LoadSavedHosts()
+	for _, rid := range savedRemoteIDs {
+		rid := rid
+		go func() {
+			rctx, rcancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer rcancel()
+			_ = ec.ConnectHost(rctx, rid)
+		}()
+	}
 
 	// Connect off the main thread with budget exceeding EnsureRunning's worst-case startup (lock wait + spawn + probe),
 	// waiting briefly (up to 1.5s) so warm already-running daemons paint with zero flash while slow cold starts

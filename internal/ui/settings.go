@@ -68,10 +68,13 @@ func (a *App) desktopSettingsView() {
 }
 
 // mobileSettingsContent renders the stacked grouped settings inside a mobile bottom Sheet.
+// Hosts come first on mobile so remote WSS pairing is immediately visible without scrolling.
 func (a *App) mobileSettingsContent() {
-	myui.Column().Style(s.Width(s.Fill), s.Gap(20)).Children(func() {
-		a.settingsAppearanceSection()
-		a.settingsHostsSection()
+	myui.Dynamic(func() {
+		myui.Column().Style(s.Width(s.Fill), s.Gap(20)).Children(func() {
+			a.settingsHostsSection()
+			a.settingsAppearanceSection()
+		})
 	})
 }
 
@@ -153,10 +156,15 @@ func (a *App) settingsHostsSection() {
 		).Children(func() {
 			for i, h := range hosts {
 				h := h
+				sub := fmt.Sprintf("%s · %s · %s", h.OS, connLabel(cp, h.ConnState), h.Address)
+				if h.SessionOnlyToken {
+					sub += " · " + cp.SessionOnlyTokenNote
+				}
+				hasCertMismatch := !canSim && h.ConnState == client.ConnTLSFailed && h.ObservedCertFingerprint != ""
 				settingsGroupRow(
 					h.Name,
-					fmt.Sprintf("%s · %s · %s", h.OS, connLabel(cp, h.ConnState), h.Address),
-					i < len(hosts)-1,
+					sub,
+					i < len(hosts)-1 && !hasCertMismatch,
 					func() {
 						if canSim {
 							if h.ConnState == client.ConnConnected {
@@ -169,14 +177,108 @@ func (a *App) settingsHostsSection() {
 								})
 							}
 						} else {
-							quietActionPill(cp.Reconnect, h.ConnState != client.ConnConnected, func() {
-								a.reconnectHost(h.ID)
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
+								quietActionPill(cp.Reconnect, h.ConnState != client.ConnConnected, func() {
+									a.reconnectHost(h.ID)
+								})
+								if h.Kind == client.HostRemote {
+									quietActionPill(cp.RemoveHost, false, func() {
+										a.removeRemoteHost(h.ID)
+									})
+								}
 							})
 						}
 					},
 				)
+				if hasCertMismatch {
+					draftSig := a.certPinDraftFor(h.ID)
+					errSig := a.certPinErrFor(h.ID)
+					bw := float32(0)
+					if i < len(hosts)-1 {
+						bw = 1
+					}
+					myui.Column().Style(
+						s.Width(s.Fill), s.Padding(10, 16, 14, 16), s.Gap(6),
+						s.Background(colWarnWash),
+						s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
+					).Children(func() {
+						myui.Text(cp.CertMismatchHint).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+						if h.CertFingerprint != "" {
+							myui.Text(cp.PinnedCertLabel+": "+h.CertFingerprint).Selectable().Style(
+								s.Font("monospace"), s.FontSize(11), s.TextColor(colTextTertiary),
+							)
+						}
+						myui.Text(cp.ObservedCertLabel+": "+h.ObservedCertFingerprint).Selectable().Style(
+							s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text),
+						)
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+							pinIn := myui.TextInput(draftSig).
+								Placeholder(cp.ConfirmCertPinHint).
+								OnSubmit(func() { a.confirmHostCertPin(h.ID) })
+							pinIn.Label("Confirm certificate fingerprint "+h.ID).Style(
+								s.Grow(1), s.MinWidth(180), s.Height(32), s.Padding(0, 10), s.Radius(8),
+								s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+								s.Font("monospace"), s.FontSize(11.5),
+							)
+							quietActionPill(cp.ConfirmCertPin, true, func() {
+								a.confirmHostCertPin(h.ID)
+							})
+						})
+						if errMsg := errSig.Get(); errMsg != "" {
+							myui.Text(errMsg).Style(s.FontSize(11.5), s.TextColor(s.Palette.Danger))
+						}
+					})
+				}
 			}
 		})
+
+		// Pair remote WSS Engine host (real EngineClient only)
+		if _, canManageRemote := a.client.(client.RemoteHostManager); canManageRemote {
+			myui.Column().Style(s.Gap(8)).Children(func() {
+				myui.Text(cp.AddRemoteHost).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
+				myui.Column().Style(
+					s.Width(s.Fill), s.Padding(12, 14), s.Radius(12), s.Gap(8),
+					s.Background(colSurfaceSubtle),
+					s.BorderWidth(1), s.BorderColor(colHairline),
+				).Children(func() {
+					nameIn := myui.TextInput(a.remoteName).Placeholder(cp.HostNameHint)
+					nameIn.Label("Remote host name").Style(
+						s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(8),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.FontSize(12.5),
+					)
+					urlIn := myui.TextInput(a.remoteURL).Placeholder(cp.HostURLHint)
+					urlIn.Label("Remote WSS URL").Style(
+						s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(8),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Font("monospace"), s.FontSize(12),
+					)
+					tokIn := myui.TextInput(a.remoteToken).Placeholder(cp.HostTokenHint).Password(true)
+					tokIn.Label("Remote bearer token").Style(
+						s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(8),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Font("monospace"), s.FontSize(12),
+					)
+					fpIn := myui.TextInput(a.remoteFingerprint).Placeholder(cp.HostFingerprintHint).OnSubmit(a.addRemoteHost)
+					fpIn.Label("Remote certificate fingerprint").Style(
+						s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(8),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Font("monospace"), s.FontSize(12),
+					)
+					if errMsg := a.pairingErr.Get(); errMsg != "" {
+						myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+					}
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true)).Children(func() {
+						myui.Text(cp.RemoteTrustNotice).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.Grow(1), s.MinWidth(180))
+						btnLabel := cp.ConnectHost
+						if a.pairingBusy.Get() {
+							btnLabel = cp.Connecting
+						}
+						quietActionPill(btnLabel, true, a.addRemoteHost)
+					})
+				})
+			})
+		}
 
 		// Real Agent runtimes & workspace management on active host
 		if curHost := a.currentHost(); curHost.ID != "" {

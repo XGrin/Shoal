@@ -108,6 +108,16 @@ type App struct {
 	diffLayout    *myui.Signal[int] // 0 unified, 1 split
 	wsPathDraft   *myui.Signal[string]
 
+	// Remote host pairing form & out-of-band certificate verification state
+	remoteName        *myui.Signal[string]
+	remoteURL         *myui.Signal[string]
+	remoteToken       *myui.Signal[string]
+	remoteFingerprint *myui.Signal[string]
+	pairingBusy       *myui.Signal[bool]
+	pairingErr        *myui.Signal[string]
+	certPinDrafts     map[string]*myui.Signal[string]
+	certPinErrs       map[string]*myui.Signal[string]
+
 	// Composer state
 	draft      *myui.Signal[string]
 	provider   *myui.Signal[string]
@@ -162,6 +172,14 @@ func NewApp(c client.Client, opts Options) *App {
 		selectedDif:       myui.NewSignal(""),
 		diffLayout:        myui.NewSignal(0),
 		wsPathDraft:       myui.NewSignal(""),
+		remoteName:        myui.NewSignal(""),
+		remoteURL:         myui.NewSignal(""),
+		remoteToken:       myui.NewSignal(""),
+		remoteFingerprint: myui.NewSignal(""),
+		pairingBusy:       myui.NewSignal(false),
+		pairingErr:        myui.NewSignal(""),
+		certPinDrafts:     make(map[string]*myui.Signal[string]),
+		certPinErrs:       make(map[string]*myui.Signal[string]),
 		draft:             myui.NewSignal(""),
 		provider:          myui.NewSignal(string(client.ProviderClaude)),
 		model:             myui.NewSignal("claude-sonnet-4.6"),
@@ -645,6 +663,187 @@ func (a *App) repairHost(hostID string) {
 		resetter.ResetHostIdentity(hostID)
 	}
 	a.reconnectHost(hostID)
+}
+
+func (a *App) certPinDraftFor(hostID string) *myui.Signal[string] {
+	if sig, ok := a.certPinDrafts[hostID]; ok {
+		return sig
+	}
+	sig := myui.NewSignal("")
+	a.certPinDrafts[hostID] = sig
+	return sig
+}
+
+func (a *App) certPinErrFor(hostID string) *myui.Signal[string] {
+	if sig, ok := a.certPinErrs[hostID]; ok {
+		return sig
+	}
+	sig := myui.NewSignal("")
+	a.certPinErrs[hostID] = sig
+	return sig
+}
+
+func (a *App) openHostSettings(mode layoutMode) {
+	if mode == layoutMobile {
+		a.mobileSettings.Set(true)
+		return
+	}
+	a.settingsSection.Set(1)
+	a.settingsOpen.Set(true)
+}
+
+func (a *App) clearActiveSession() {
+	a.activeKey.Set(client.SessionKey{})
+	a.activeSess.Set(client.Session{})
+	a.activeSeq = 0
+	a.draft.Set("")
+	a.rowByID = make(map[string]*transcriptRow)
+	a.rows.Set(nil)
+	a.hasMoreItems.Set(false)
+	a.diffs.Set(nil)
+	a.selectedDif.Set("")
+	a.unseenSinceScroll.Set(0)
+	if a.router != nil && strings.HasPrefix(a.router.Path(), "/session/") {
+		a.router.Replace("/hosts")
+	}
+}
+
+func normalizeUIFingerprint(fp string) string {
+	s := strings.TrimSpace(strings.ToLower(fp))
+	s = strings.TrimPrefix(s, "sha256:")
+	return strings.ReplaceAll(s, ":", "")
+}
+
+func (a *App) addRemoteHost() {
+	mgr, ok := a.client.(client.RemoteHostManager)
+	if !ok || a.pairingBusy.Peek() {
+		return
+	}
+	req := client.RemoteHostRequest{
+		Name:            strings.TrimSpace(a.remoteName.Peek()),
+		URL:             strings.TrimSpace(a.remoteURL.Peek()),
+		Token:           strings.TrimSpace(a.remoteToken.Peek()),
+		CertFingerprint: strings.TrimSpace(a.remoteFingerprint.Peek()),
+	}
+	if req.URL == "" || req.Token == "" {
+		a.pairingErr.Set(a.strPeek().PairingFieldsRequired)
+		return
+	}
+	a.pairingBusy.Set(true)
+	a.pairingErr.Set("")
+	a.bannerErr.Set("")
+
+	finish := func(h client.Host, err error) {
+		a.pairingBusy.Set(false)
+		if err != nil {
+			msg := formatClientErr(a.strPeek(), err)
+			a.pairingErr.Set(msg)
+			return
+		}
+		// Clear sensitive bearer token immediately from UI memory after successful pairing.
+		a.remoteName.Set("")
+		a.remoteURL.Set("")
+		a.remoteToken.Set("")
+		a.remoteFingerprint.Set("")
+		a.pairingErr.Set("")
+		a.bannerErr.Set("")
+		a.refreshDirectory()
+		if a.activeHost.Peek() == "" {
+			a.activeHost.Set(h.ID)
+		}
+		if h.SessionOnlyToken {
+			a.bannerErr.Set(a.strPeek().SessionOnlyTokenNote)
+		}
+	}
+
+	if a.ctx == nil {
+		h, err := mgr.AddRemoteHost(context.Background(), req)
+		finish(h, err)
+		return
+	}
+	go func() {
+		h, err := mgr.AddRemoteHost(context.Background(), req)
+		if a.ctx != nil {
+			a.ctx.Post(func() { finish(h, err) })
+		}
+	}()
+}
+
+func (a *App) removeRemoteHost(hostID string) {
+	mgr, ok := a.client.(client.RemoteHostManager)
+	if !ok || hostID == "" {
+		return
+	}
+	if err := mgr.RemoveHost(context.Background(), hostID); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	delete(a.certPinDrafts, hostID)
+	delete(a.certPinErrs, hostID)
+	a.bannerErr.Set("")
+	if a.hostFilter.Peek() == hostID {
+		a.hostFilter.Set("")
+	}
+	a.refreshDirectory()
+
+	removedActive := a.activeHost.Peek() == hostID || a.activeKey.Peek().HostID == hostID
+	if a.router != nil && strings.HasPrefix(a.router.Path(), "/session/"+hostID+"/") {
+		a.router.Replace("/hosts")
+	}
+	if !removedActive {
+		return
+	}
+	if hs := a.hosts.Peek(); len(hs) > 0 {
+		next := hs[0]
+		a.activeHost.Set(next.ID)
+		a.syncDefaultProviderForHost(next)
+		if ss := a.sessionsByH.Peek()[next.ID]; len(ss) > 0 {
+			a.selectSession(ss[0].Key(), false)
+		} else {
+			a.clearActiveSession()
+		}
+	} else {
+		a.activeHost.Set("")
+		a.clearActiveSession()
+	}
+}
+
+// confirmHostCertPin updates a host's pinned certificate ONLY after the user enters
+// an out-of-band verified fingerprint that matches the observed peer certificate.
+func (a *App) confirmHostCertPin(hostID string) {
+	mgr, ok := a.client.(client.RemoteHostManager)
+	if !ok || hostID == "" {
+		return
+	}
+	h := a.hostByIDPeek(hostID)
+	draftSig := a.certPinDraftFor(hostID)
+	errSig := a.certPinErrFor(hostID)
+	typed := strings.TrimSpace(draftSig.Peek())
+	if typed == "" || h.ObservedCertFingerprint == "" ||
+		normalizeUIFingerprint(typed) != normalizeUIFingerprint(h.ObservedCertFingerprint) {
+		errSig.Set(a.strPeek().CertPinMismatchErr)
+		return
+	}
+	errSig.Set("")
+	finish := func(err error) {
+		if err != nil {
+			errSig.Set(formatClientErr(a.strPeek(), err))
+			return
+		}
+		draftSig.Set("")
+		errSig.Set("")
+		a.bannerErr.Set("")
+	}
+	if a.ctx == nil {
+		finish(mgr.UpdateHostCertPin(context.Background(), hostID, typed))
+		return
+	}
+	go func() {
+		err := mgr.UpdateHostCertPin(context.Background(), hostID, typed)
+		if a.ctx != nil {
+			a.ctx.Post(func() { finish(err) })
+		}
+	}()
 }
 
 func (a *App) setHostState(hostID string, state client.ConnState, errMsg string) {

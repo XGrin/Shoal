@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"strings"
 
+	"github.com/XGrin/Shoal/internal/client"
 	shoalui "github.com/XGrin/Shoal/internal/ui"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -38,6 +40,15 @@ func main() {
 	c, cleanup := initClient(bf, &opts)
 	if cleanup != nil {
 		mygo.App.OnQuit(cleanup)
+	}
+	if mgr, ok := c.(client.RemoteHostManager); ok {
+		// Reconnect & catch up events whenever returning from iOS background or system sleep.
+		mygo.App.OnActivate(func(_ bool) {
+			mgr.ResumeAllHosts(context.Background())
+		})
+		mygo.Power.OnResume(func() {
+			mgr.ResumeAllHosts(context.Background())
+		})
 	}
 	app := shoalui.NewApp(c, opts)
 

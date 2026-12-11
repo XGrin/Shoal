@@ -26,6 +26,8 @@ type copySet struct {
 	Reconnecting           string
 	Offline                string
 	AuthFailed             string
+	TLSFailed              string
+	VersionMismatch        string
 	Reconnect              string
 	CachedBanner           string
 	OfflineComposerTip     string
@@ -101,6 +103,25 @@ type copySet struct {
 	EngineRunningNote      string
 	WorkspacePathHint      string
 	RepairHost             string
+	AddRemoteHost          string
+	RemoveHost             string
+	HostNameHint           string
+	HostURLHint            string
+	HostTokenHint          string
+	HostFingerprintHint    string
+	ConnectHost            string
+	VerifyNewCert          string
+	PinnedCertLabel        string
+	ObservedCertLabel      string
+	CertMismatchHint       string
+	ConfirmCertPinHint     string
+	ConfirmCertPin         string
+	CertPinMismatchErr     string
+	PairingFieldsRequired  string
+	RemoteTrustNotice      string
+	SessionOnlyTokenNote   string
+	MobileNoHostsTitle     string
+	MobileNoHostsBody      string
 }
 
 var copyZH = copySet{
@@ -115,6 +136,8 @@ var copyZH = copySet{
 	Reconnecting:           "重连中",
 	Offline:                "已断开",
 	AuthFailed:             "认证失效",
+	TLSFailed:              "TLS 校验失败",
+	VersionMismatch:        "协议版本不兼容",
 	Reconnect:              "重新连接",
 	CachedBanner:           "显示缓存快照 · 写入与审批已暂停，草稿已保留",
 	OfflineComposerTip:     "主机未连接，草稿已保存在本机。",
@@ -190,6 +213,25 @@ var copyZH = copySet{
 	EngineRunningNote:      "本地 Engine 独立运行：关闭窗口不会中断正在执行的 Agent 任务，重新打开将自动恢复。",
 	WorkspacePathHint:      "输入本机目录路径，例如 /Users/you/project",
 	RepairHost:             "重新配对",
+	AddRemoteHost:          "添加远程主机",
+	RemoveHost:             "移除主机",
+	HostNameHint:           "主机名称（可选，如 homelab）",
+	HostURLHint:            "wss://192.168.1.10:8443/rpc",
+	HostTokenHint:          "Bearer Token（由 shoalctl token create 生成）",
+	HostFingerprintHint:    "证书指纹 sha256:...（自签名证书必填）",
+	ConnectHost:            "连接",
+	VerifyNewCert:          "核对新证书",
+	PinnedCertLabel:        "已固定指纹",
+	ObservedCertLabel:      "对端呈现指纹",
+	CertMismatchHint:       "证书已变化。请先在目标主机终端核对 shoald 输出的新指纹，再粘贴或输入确认替换。",
+	ConfirmCertPinHint:     "输入主机终端核对后的 sha256:... 指纹",
+	ConfirmCertPin:         "确认新指纹",
+	CertPinMismatchErr:     "输入的指纹与对端当前证书不一致，已拒绝替换。",
+	PairingFieldsRequired:  "请填写 WSS 地址与 Bearer Token。",
+	RemoteTrustNotice:      "已配对的远程主机授予目标机器 OS 用户级 Agent 权限，仅连接你信任的主机。",
+	SessionOnlyTokenNote:   "系统凭据库不可用，令牌仅保留在本次会话内存中。",
+	MobileNoHostsTitle:     "连接远程 Engine",
+	MobileNoHostsBody:      "在电脑或服务器运行 shoald -remote-listen 后，填入 WSS 地址、证书指纹与令牌即可接入。",
 }
 
 var copyEN = copySet{
@@ -204,6 +246,8 @@ var copyEN = copySet{
 	Reconnecting:           "Reconnecting",
 	Offline:                "Offline",
 	AuthFailed:             "Auth failed",
+	TLSFailed:              "TLS error",
+	VersionMismatch:        "Version mismatch",
 	Reconnect:              "Reconnect",
 	CachedBanner:           "Cached snapshot · Writes & approvals paused, drafts preserved",
 	OfflineComposerTip:     "Host disconnected — draft preserved locally.",
@@ -279,6 +323,25 @@ var copyEN = copySet{
 	EngineRunningNote:      "Local Engine runs independently: closing this window never interrupts active Agent turns.",
 	WorkspacePathHint:      "Enter a local folder path, e.g. /Users/you/project",
 	RepairHost:             "Re-pair",
+	AddRemoteHost:          "Add remote host",
+	RemoveHost:             "Remove",
+	HostNameHint:           "Host name (optional, e.g. homelab)",
+	HostURLHint:            "wss://192.168.1.10:8443/rpc",
+	HostTokenHint:          "Bearer token (from shoalctl token create)",
+	HostFingerprintHint:    "Cert fingerprint sha256:... (required for self-signed)",
+	ConnectHost:            "Connect",
+	VerifyNewCert:          "Verify new cert",
+	PinnedCertLabel:        "Pinned",
+	ObservedCertLabel:      "Observed",
+	CertMismatchHint:       "Certificate changed. Verify the new fingerprint on the host console before entering it below.",
+	ConfirmCertPinHint:     "Enter console-verified sha256:... fingerprint",
+	ConfirmCertPin:         "Confirm new pin",
+	CertPinMismatchErr:     "Entered fingerprint does not match the peer certificate; pin unchanged.",
+	PairingFieldsRequired:  "Enter both WSS URL and bearer token.",
+	RemoteTrustNotice:      "Paired hosts grant OS-user Agent access on that machine. Only pair hosts you trust.",
+	SessionOnlyTokenNote:   "OS credential store unavailable — token kept in memory for this session only.",
+	MobileNoHostsTitle:     "Connect a remote Engine",
+	MobileNoHostsBody:      "Run shoald -remote-listen on your desktop or server, then pair its WSS URL, fingerprint, and token.",
 }
 
 func stringsFor(l Lang) copySet {
