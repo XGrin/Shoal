@@ -1,0 +1,240 @@
+package transport
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/engine"
+	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/coder/websocket"
+)
+
+type stubAdapter struct{}
+
+func (stubAdapter) Provider() protocol.Provider { return protocol.ProviderCodex }
+func (stubAdapter) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{Provider: protocol.ProviderCodex, Available: true, Streaming: true, Approvals: true, Cancel: true}
+}
+func (stubAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
+	return &stubSession{events: make(chan harness.Event, 32), approvalCh: make(chan bool, 1)}, nil
+}
+func (stubAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	return stubAdapter{}.Start(ctx, opts.StartOptions)
+}
+
+type stubSession struct {
+	events     chan harness.Event
+	approvalCh chan bool
+	once       sync.Once
+}
+
+func (s *stubSession) ProviderSessionID() string      { return "stub-1" }
+func (s *stubSession) Events() <-chan harness.Event   { return s.events }
+func (s *stubSession) Cancel(_ context.Context) error { return nil }
+func (s *stubSession) RespondApproval(_ context.Context, _ string, approve bool) error {
+	s.approvalCh <- approve
+	return nil
+}
+func (s *stubSession) Close() error {
+	s.once.Do(func() { close(s.events) })
+	return nil
+}
+func (s *stubSession) Prompt(_ context.Context, input harness.PromptInput) error {
+	go func() {
+		s.events <- harness.Event{
+			Kind: harness.EventApprovalRequested,
+			Approval: &harness.ApprovalRequest{
+				CorrelationID: "c1",
+				ToolName:      "Bash",
+				Command:       input.Text,
+				Risk:          "medium",
+			},
+		}
+		ok := <-s.approvalCh
+		// Slight delay so a client can disconnect before completion to prove Engine keeps running!
+		time.Sleep(40 * time.Millisecond)
+		msg := "denied"
+		if ok {
+			msg = "ran:" + input.Text
+		}
+		s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: msg}
+		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: msg}
+		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+	}()
+	return nil
+}
+
+func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	clientID := tokens.AddToken("test-cli", tok)
+
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Missing token rejected (401)
+	if _, resp, err := websocket.Dial(ctx, wsURL, nil); err == nil || (resp != nil && resp.StatusCode != http.StatusUnauthorized) {
+		t.Fatalf("expected 401 without token, got err=%v resp=%v", err, resp)
+	}
+
+	// 2. Wrong token rejected (401)
+	if _, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer wrong-token"}},
+	}); err == nil || (resp != nil && resp.StatusCode != http.StatusUnauthorized) {
+		t.Fatalf("expected 401 with bad token, got err=%v resp=%v", err, resp)
+	}
+
+	// 3. Cross-origin browser Origin header rejected (403)
+	if _, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Authorization": []string{"Bearer " + tok},
+			"Origin":        []string{"https://evil.example"},
+		},
+	}); err == nil || (resp != nil && resp.StatusCode != http.StatusForbidden) {
+		t.Fatalf("expected 403 for cross-origin header, got err=%v resp=%v", err, resp)
+	}
+
+	// 4. Authenticated RPC + version mismatch check
+	c, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+
+	var rpcErr *protocol.RPCError
+	if _, err := c.Hello(ctx, protocol.HelloParams{ProtocolMajor: 99}); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeVersionMismatch {
+		t.Fatalf("expected ErrCodeVersionMismatch, got %v", err)
+	}
+
+	hello, err := c.Hello(ctx, protocol.HelloParams{ProtocolMajor: 1, ClientName: "shoal-test"})
+	if err != nil || hello.EngineID != eng.EngineID() {
+		t.Fatalf("Hello failed: %+v err=%v", hello, err)
+	}
+
+	ws, err := c.AddWorkspace(ctx, protocol.WorkspaceAddParams{Name: "Shoal", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := c.CreateSession(ctx, protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := c.Subscribe(ctx, sess.ID, 0); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if _, err := c.StartTurn(ctx, protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "op-1",
+		Input:     protocol.TurnInput{Text: "echo ok"},
+	}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	// Wait for approval.requested, approve, then IMMEDIATELY disconnect client!
+	var seqBeforeDisconnect int64
+	for {
+		ev := <-c.Events()
+		seqBeforeDisconnect = ev.Seq
+		if ev.Kind == protocol.EventApprovalRequested {
+			snap, err := c.GetSession(ctx, protocol.SessionGetParams{SessionID: sess.ID})
+			if err != nil || len(snap.PendingApprovals) != 1 {
+				t.Fatalf("GetSession pending approval: %+v err=%v", snap.PendingApprovals, err)
+			}
+			if _, err := c.RespondApproval(ctx, protocol.ApprovalRespondParams{
+				SessionID:  sess.ID,
+				ApprovalID: snap.PendingApprovals[0].ID,
+				Approve:    true,
+			}); err != nil {
+				t.Fatalf("RespondApproval: %v", err)
+			}
+			break
+		}
+	}
+	_ = c.Close()
+
+	// Reconnect and catch up from seqBeforeDisconnect -> Engine MUST have finished the turn despite disconnect!
+	c2, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("reconnect Dial: %v", err)
+	}
+	defer c2.Close()
+	if _, err := c2.Subscribe(ctx, sess.ID, seqBeforeDisconnect); err != nil {
+		t.Fatalf("catchup Subscribe: %v", err)
+	}
+	sawFinished := false
+	for !sawFinished {
+		select {
+		case ev := <-c2.Events():
+			if ev.Kind == protocol.EventTurnFinished {
+				sawFinished = true
+			}
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for caught-up turn.finished after reconnect")
+		}
+	}
+
+	// 5. Revoking token disconnects live client and blocks subsequent Dial.
+	tokens.Revoke(clientID)
+	select {
+	case _, open := <-c2.Events():
+		if open {
+			// Drain until closed
+			for range c2.Events() {
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("revoked client was not disconnected")
+	}
+	if _, err := Dial(ctx, wsURL, tok); err == nil {
+		t.Fatal("expected Dial with revoked token to fail")
+	}
+
+	// 6. Verify DNS rebinding Host header is rejected on loopback listener.
+	if _, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Host:       "evil.attacker.example:1234",
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+	}); err == nil || (resp != nil && resp.StatusCode != http.StatusForbidden) {
+		t.Fatalf("expected 403 for non-loopback Host header, got err=%v resp=%v", err, resp)
+	}
+
+	// 7. Verify LoadOrCreateTokenFile persists token and deterministic AddToken clientID survives restart.
+	tokFile := t.TempDir() + "/engine.token"
+	t1, err := LoadOrCreateTokenFile(tokFile)
+	if err != nil || len(t1) < 32 {
+		t.Fatalf("LoadOrCreateTokenFile create: err=%v len=%d", err, len(t1))
+	}
+	t2, err := LoadOrCreateTokenFile(tokFile)
+	if err != nil || t2 != t1 {
+		t.Fatalf("LoadOrCreateTokenFile reload mismatch: err=%v", err)
+	}
+	tsA, tsB := NewTokenStore(), NewTokenStore()
+	if tsA.AddToken("a", t1) != tsB.AddToken("b", t2) {
+		t.Fatal("expected deterministic clientID across restarts for same bearer token")
+	}
+}

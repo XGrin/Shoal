@@ -1,0 +1,580 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/storage"
+)
+
+type fakeAdapter struct {
+	provider protocol.Provider
+	mu       sync.Mutex
+	sessions []*fakeSession
+}
+
+func (a *fakeAdapter) Provider() protocol.Provider { return a.provider }
+func (a *fakeAdapter) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		Provider:  a.provider,
+		Available: true,
+		Resume:    true,
+		Cancel:    true,
+		Approvals: true,
+		Streaming: true,
+	}
+}
+func (a *fakeAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
+	s := &fakeSession{
+		id:         "fake-prov-1",
+		events:     make(chan harness.Event, 64),
+		approvalCh: make(chan bool, 1),
+		cancelCh:   make(chan struct{}, 1),
+	}
+	a.mu.Lock()
+	a.sessions = append(a.sessions, s)
+	a.mu.Unlock()
+	return s, nil
+}
+func (a *fakeAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	s, err := a.Start(ctx, opts.StartOptions)
+	if err != nil {
+		return nil, err
+	}
+	s.(*fakeSession).id = opts.ProviderSessionID
+	return s, nil
+}
+
+type fakeSession struct {
+	id         string
+	events     chan harness.Event
+	approvalCh chan bool
+	cancelCh   chan struct{}
+	closeOnce  sync.Once
+}
+
+func (s *fakeSession) ProviderSessionID() string    { return s.id }
+func (s *fakeSession) Events() <-chan harness.Event { return s.events }
+func (s *fakeSession) Prompt(_ context.Context, input harness.PromptInput) error {
+	go func() {
+		switch input.Text {
+		case "approve-flow":
+			s.events <- harness.Event{
+				Kind:   harness.EventToolStarted,
+				ItemID: "t1",
+				Tool:   &harness.ToolInfo{ToolCallID: "t1", Name: "Bash", Command: "go test ./...", Status: "running"},
+			}
+			s.events <- harness.Event{
+				Kind: harness.EventApprovalRequested,
+				Approval: &harness.ApprovalRequest{
+					CorrelationID: "corr-1",
+					ToolName:      "Bash",
+					Command:       "go test ./...",
+					Risk:          "high",
+				},
+			}
+			select {
+			case ok := <-s.approvalCh:
+				status := "failed"
+				msg := "denied"
+				if ok {
+					status = "completed"
+					msg = "approved-and-done"
+				}
+				s.events <- harness.Event{
+					Kind:   harness.EventToolCompleted,
+					ItemID: "t1",
+					Tool:   &harness.ToolInfo{ToolCallID: "t1", Name: "Bash", Command: "go test ./...", Status: status},
+				}
+				s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: msg}
+				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: msg}
+				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			case <-s.cancelCh:
+				s.events <- harness.Event{Kind: harness.EventTurnCancelled}
+			}
+		default:
+			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "echo:"}
+			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: input.Text}
+			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "echo:" + input.Text}
+			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		}
+	}()
+	return nil
+}
+func (s *fakeSession) Cancel(_ context.Context) error {
+	select {
+	case s.cancelCh <- struct{}{}:
+	default:
+	}
+	return nil
+}
+func (s *fakeSession) RespondApproval(_ context.Context, _ string, approve bool) error {
+	select {
+	case s.approvalCh <- approve:
+	default:
+	}
+	return nil
+}
+func (s *fakeSession) Close() error {
+	s.closeOnce.Do(func() { close(s.events) })
+	return nil
+}
+
+func TestEngineLockTurnApprovalIdempotencyAndZeroGapReplay(t *testing.T) {
+	dataDir := t.TempDir()
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+
+	eng, err := Open(Config{DataDir: dataDir, Adapters: []harness.Adapter{ad}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	// Second Engine on same dataDir must fail due to InstanceLock.
+	if _, err := Open(Config{DataDir: dataDir, Adapters: []harness.Adapter{ad}}); err == nil {
+		t.Fatalf("expected second Engine on same DataDir to fail instance lock")
+	}
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Shoal", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	ctx := context.Background()
+	turnRes, err := eng.StartTurn(ctx, "client-1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-approve-1",
+		Input:     protocol.TurnInput{Text: "approve-flow"},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	// Idempotent duplicate request returns same turn.
+	dupRes, err := eng.StartTurn(ctx, "client-1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-approve-1",
+		Input:     protocol.TurnInput{Text: "approve-flow"},
+	})
+	if err != nil || dupRes.Turn.ID != turnRes.Turn.ID {
+		t.Fatalf("idempotent replay failed: res=%+v err=%v", dupRes, err)
+	}
+
+	// Concurrent second turn while active must fail with ErrSessionBusy.
+	if _, err := eng.StartTurn(ctx, "client-2", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-other",
+		Input:     protocol.TurnInput{Text: "overlap"},
+	}); !errors.Is(err, storage.ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy, got %v", err)
+	}
+
+	// Consume events until approval.requested, then race two clients approving -> exactly one wins.
+	var lastSeq int64
+	var approvalID string
+	for approvalID == "" {
+		select {
+		case ev := <-sub.Events:
+			if ev.Seq != lastSeq+1 {
+				t.Fatalf("event gap: prev=%d got=%d", lastSeq, ev.Seq)
+			}
+			lastSeq = ev.Seq
+			if ev.Kind == protocol.EventApprovalRequested {
+				snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+				if err != nil || len(snap.PendingApprovals) != 1 {
+					t.Fatalf("expected 1 pending approval in snapshot, got %+v err=%v", snap.PendingApprovals, err)
+				}
+				approvalID = snap.PendingApprovals[0].ID
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for approval.requested")
+		}
+	}
+
+	var wg sync.WaitGroup
+	var wins, conflicts int
+	var resMu sync.Mutex
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(approve bool) {
+			defer wg.Done()
+			_, err := eng.RespondApproval(ctx, "client-race", protocol.ApprovalRespondParams{
+				SessionID:  sess.ID,
+				ApprovalID: approvalID,
+				Approve:    approve,
+			})
+			resMu.Lock()
+			if err == nil {
+				wins++
+			} else if errors.Is(err, storage.ErrApprovalConflict) {
+				conflicts++
+			}
+			resMu.Unlock()
+		}(true)
+	}
+	wg.Wait()
+	if wins != 1 || conflicts != 1 {
+		t.Fatalf("expected exactly 1 approval winner and 1 conflict, got wins=%d conflicts=%d", wins, conflicts)
+	}
+
+	// Wait for turn.finished with strictly continuous seq.
+	finished := false
+	for !finished {
+		select {
+		case ev := <-sub.Events:
+			if ev.Seq != lastSeq+1 {
+				t.Fatalf("event gap after approval: prev=%d got=%d", lastSeq, ev.Seq)
+			}
+			lastSeq = ev.Seq
+			if ev.Kind == protocol.EventTurnFinished {
+				finished = true
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for turn.finished")
+		}
+	}
+
+	// Late subscriber catching up from afterSeq=2 must receive continuous seq 3..lastSeq with zero gaps.
+	catchup, err := eng.Subscribe(sess.ID, 2)
+	if err != nil {
+		t.Fatalf("catchup Subscribe: %v", err)
+	}
+	defer catchup.Close()
+
+	expected := int64(3)
+	for expected <= lastSeq {
+		select {
+		case ev := <-catchup.Events:
+			if ev.Seq != expected {
+				t.Fatalf("catchup seq mismatch: want %d got %d", expected, ev.Seq)
+			}
+			expected++
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for catchup seq %d", expected)
+		}
+	}
+}
+
+type scriptAdapter struct {
+	provider   protocol.Provider
+	startDelay time.Duration
+	promptErr  error
+	wedge      bool
+	prompted   chan struct{}
+}
+
+func (a *scriptAdapter) Provider() protocol.Provider { return a.provider }
+func (a *scriptAdapter) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{Provider: a.provider, Available: true, Cancel: true, Streaming: true}
+}
+func (a *scriptAdapter) Start(ctx context.Context, _ harness.StartOptions) (harness.Session, error) {
+	if a.startDelay > 0 {
+		select {
+		case <-time.After(a.startDelay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &scriptSession{
+		events:    make(chan harness.Event, 32),
+		promptErr: a.promptErr,
+		wedge:     a.wedge,
+		prompted:  a.prompted,
+	}, nil
+}
+func (a *scriptAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	return a.Start(ctx, opts.StartOptions)
+}
+
+type scriptSession struct {
+	events    chan harness.Event
+	promptErr error
+	wedge     bool
+	prompted  chan struct{}
+	once      sync.Once
+}
+
+func (s *scriptSession) ProviderSessionID() string    { return "script-1" }
+func (s *scriptSession) Events() <-chan harness.Event { return s.events }
+func (s *scriptSession) Prompt(_ context.Context, _ harness.PromptInput) error {
+	if s.prompted != nil {
+		select {
+		case s.prompted <- struct{}{}:
+		default:
+		}
+	}
+	if s.promptErr != nil {
+		return s.promptErr
+	}
+	return nil
+}
+func (s *scriptSession) Cancel(_ context.Context) error {
+	// If wedge == true, intentionally ignore cancel so watchdog must escalate!
+	return nil
+}
+func (s *scriptSession) RespondApproval(_ context.Context, _ string, _ bool) error { return nil }
+func (s *scriptSession) Close() error {
+	s.once.Do(func() { close(s.events) })
+	return nil
+}
+
+func TestEngineEarlyCancelWatchdogPromptErrorAndCloseInterrupt(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Early cancel before slow Start completes -> cancelled without calling Prompt.
+	prompted := make(chan struct{}, 1)
+	eng1, err := Open(Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{&scriptAdapter{provider: protocol.ProviderCodex, startDelay: 120 * time.Millisecond, prompted: prompted}},
+	})
+	if err != nil {
+		t.Fatalf("Open eng1: %v", err)
+	}
+	defer eng1.Close()
+
+	ws1, _ := eng1.AddWorkspace(protocol.WorkspaceAddParams{Name: "W1", RootPath: t.TempDir()})
+	s1, _ := eng1.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws1.ID, Provider: protocol.ProviderCodex})
+	sub1, _ := eng1.Subscribe(s1.ID, 0)
+	defer sub1.Close()
+
+	if _, err := eng1.StartTurn(ctx, "c1", protocol.TurnStartParams{SessionID: s1.ID, Input: protocol.TurnInput{Text: "slow start"}}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	if _, err := eng1.CancelTurn(ctx, s1.ID, ""); err != nil {
+		t.Fatalf("early CancelTurn: %v", err)
+	}
+	for {
+		select {
+		case ev := <-sub1.Events:
+			if ev.Kind == protocol.EventTurnCancelled {
+				goto doneEarlyCancel
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for early cancel")
+		}
+	}
+doneEarlyCancel:
+	select {
+	case <-prompted:
+		t.Fatal("Prompt should not have been invoked after early cancel")
+	default:
+	}
+
+	// 2. Cancel watchdog escalates when provider ignores Cancel().
+	prompted2 := make(chan struct{}, 1)
+	eng2, err := Open(Config{
+		DataDir:     t.TempDir(),
+		Adapters:    []harness.Adapter{&scriptAdapter{provider: protocol.ProviderCodex, wedge: true, prompted: prompted2}},
+		CancelGrace: 80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("Open eng2: %v", err)
+	}
+	defer eng2.Close()
+
+	ws2, _ := eng2.AddWorkspace(protocol.WorkspaceAddParams{Name: "W2", RootPath: t.TempDir()})
+	s2, _ := eng2.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws2.ID, Provider: protocol.ProviderCodex})
+	sub2, _ := eng2.Subscribe(s2.ID, 0)
+	defer sub2.Close()
+
+	if _, err := eng2.StartTurn(ctx, "c1", protocol.TurnStartParams{SessionID: s2.ID, Input: protocol.TurnInput{Text: "wedge"}}); err != nil {
+		t.Fatalf("StartTurn wedge: %v", err)
+	}
+	<-prompted2
+	if _, err := eng2.CancelTurn(ctx, s2.ID, ""); err != nil {
+		t.Fatalf("CancelTurn wedge: %v", err)
+	}
+	for {
+		select {
+		case ev := <-sub2.Events:
+			if ev.Kind == protocol.EventTurnCancelled {
+				goto doneWatchdog
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for cancel watchdog escalation")
+		}
+	}
+doneWatchdog:
+
+	// 3. Synchronous Prompt error fails turn AND Engine.Close() returns promptly (no leaked goroutine).
+	eng3, err := Open(Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{&scriptAdapter{provider: protocol.ProviderCodex, promptErr: errors.New("invalid model")}},
+	})
+	if err != nil {
+		t.Fatalf("Open eng3: %v", err)
+	}
+	ws3, _ := eng3.AddWorkspace(protocol.WorkspaceAddParams{Name: "W3", RootPath: t.TempDir()})
+	s3, _ := eng3.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws3.ID, Provider: protocol.ProviderCodex})
+	sub3, _ := eng3.Subscribe(s3.ID, 0)
+	if _, err := eng3.StartTurn(ctx, "c1", protocol.TurnStartParams{SessionID: s3.ID, Input: protocol.TurnInput{Text: "bad"}}); err != nil {
+		t.Fatalf("StartTurn bad: %v", err)
+	}
+	for {
+		select {
+		case ev := <-sub3.Events:
+			if ev.Kind == protocol.EventTurnFailed {
+				goto donePromptErr
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for turn.failed on prompt error")
+		}
+	}
+donePromptErr:
+	sub3.Close()
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- eng3.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("eng3.Close: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("eng3.Close hung after synchronous Prompt failure")
+	}
+
+	// 4. Engine.Close() during active turn marks turn interrupted cleanly.
+	dataDir4 := t.TempDir()
+	prompted4 := make(chan struct{}, 1)
+	eng4, err := Open(Config{
+		DataDir:  dataDir4,
+		Adapters: []harness.Adapter{&scriptAdapter{provider: protocol.ProviderCodex, wedge: true, prompted: prompted4}},
+	})
+	if err != nil {
+		t.Fatalf("Open eng4: %v", err)
+	}
+	ws4, _ := eng4.AddWorkspace(protocol.WorkspaceAddParams{Name: "W4", RootPath: t.TempDir()})
+	s4, _ := eng4.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws4.ID, Provider: protocol.ProviderCodex})
+	if _, err := eng4.StartTurn(ctx, "c1", protocol.TurnStartParams{SessionID: s4.ID, Input: protocol.TurnInput{Text: "run"}}); err != nil {
+		t.Fatalf("StartTurn eng4: %v", err)
+	}
+	<-prompted4
+	if err := eng4.Close(); err != nil {
+		t.Fatalf("eng4.Close during active turn: %v", err)
+	}
+	eng4Reopen, err := Open(Config{DataDir: dataDir4})
+	if err != nil {
+		t.Fatalf("reopen eng4: %v", err)
+	}
+	defer eng4Reopen.Close()
+	snap4, err := eng4Reopen.GetSessionSnapshot(protocol.SessionGetParams{SessionID: s4.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot eng4: %v", err)
+	}
+	if snap4.ActiveTurn != nil {
+		t.Fatalf("expected no active turn after graceful shutdown, got %+v", snap4.ActiveTurn)
+	}
+}
+
+func TestEnginePaginatedReplayOver2000EventsAndSlowSubscriberEviction(t *testing.T) {
+	eng, err := Open(Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{&fakeAdapter{provider: protocol.ProviderCodex}},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, _ := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Big", RootPath: t.TempDir()})
+	sess, _ := eng.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
+
+	// Seed 2,150 persisted events (> 4 pages of replayPageSize=500).
+	const totalEvents = 2150
+	for i := 1; i <= totalEvents; i++ {
+		ev, err := eng.Store().UpsertItemAndEventTx(protocol.Item{
+			ID:        "item-bulk",
+			SessionID: sess.ID,
+			Kind:      protocol.ItemAssistantMessage,
+			Status:    "streaming",
+			Payload:   []byte(`{"text":"x"}`),
+		}, protocol.EventMessageDelta, []byte(`{"delta":"x"}`))
+		if err != nil || ev.Seq != int64(i) {
+			t.Fatalf("seed event %d: ev=%+v err=%v", i, ev, err)
+		}
+	}
+
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe bulk: %v", err)
+	}
+	defer sub.Close()
+
+	for want := int64(1); want <= totalEvents; want++ {
+		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatalf("subscription closed early at seq %d (evicted=%v)", want, sub.Evicted())
+			}
+			if ev.Seq != want {
+				t.Fatalf("paginated replay seq gap: want %d got %d", want, ev.Seq)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out reading paginated replay at seq %d", want)
+		}
+	}
+
+	// Slow subscriber that never drains gets evicted without blocking a healthy subscriber.
+	slow, err := eng.Subscribe(sess.ID, totalEvents)
+	if err != nil {
+		t.Fatalf("Subscribe slow: %v", err)
+	}
+	defer slow.Close()
+	fast, err := eng.Subscribe(sess.ID, totalEvents)
+	if err != nil {
+		t.Fatalf("Subscribe fast: %v", err)
+	}
+	defer fast.Close()
+
+	fastGot := make(chan int, 1)
+	go func() {
+		count := 0
+		for range fast.Events {
+			count++
+			if count == 600 {
+				fastGot <- count
+				return
+			}
+		}
+	}()
+
+	for i := 1; i <= 600; i++ {
+		ev := protocol.SessionEvent{
+			SessionID: sess.ID,
+			Seq:       int64(totalEvents + i),
+			Kind:      protocol.EventMessageDelta,
+		}
+		eng.publish(ev)
+	}
+
+	select {
+	case n := <-fastGot:
+		if n != 600 {
+			t.Fatalf("fast subscriber got %d, want 600", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("healthy fast subscriber was blocked by slow subscriber")
+	}
+
+	if !slow.Evicted() {
+		t.Fatalf("expected slow subscriber Evicted() == true")
+	}
+}
