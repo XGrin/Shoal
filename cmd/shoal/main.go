@@ -5,17 +5,21 @@ import (
 	"log"
 	"strings"
 
-	"github.com/XGrin/Shoal/internal/client"
 	shoalui "github.com/XGrin/Shoal/internal/ui"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
 func main() {
+	// On desktop builds, re-execing self with --shoal-engine-daemon runs the headless Engine
+	// and exits before initializing MyGo or any native GUI toolkit.
+	maybeRunEngineDaemon()
+
 	width := flag.Int("width", 1240, "initial window width in DIPs")
 	height := flag.Int("height", 800, "initial window height in DIPs")
 	themeFlag := flag.String("theme", "system", "initial theme: system, light, dark")
 	langFlag := flag.String("lang", "zh", "initial language: zh, en")
+	bf := registerBackendFlags()
 	flag.Parse()
 
 	// Skip persisted window geometry when explicit dimensions are requested via CLI flags.
@@ -31,8 +35,11 @@ func main() {
 		Lang:  parseLang(*langFlag),
 	}
 
-	mock := client.NewMockClient(client.MockOptions{})
-	app := shoalui.NewApp(mock, opts)
+	c, cleanup := initClient(bf, &opts)
+	if cleanup != nil {
+		mygo.App.OnQuit(cleanup)
+	}
+	app := shoalui.NewApp(c, opts)
 
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{

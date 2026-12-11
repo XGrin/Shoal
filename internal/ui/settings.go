@@ -137,6 +137,9 @@ func (a *App) settingsAppearanceSection() {
 func (a *App) settingsHostsSection() {
 	cp := a.str()
 	hosts := a.hosts.Get()
+	wsMap := a.workspacesByH.Get()
+	canSim := a.supportsConnSimulation()
+
 	myui.Column().Style(s.Gap(16)).Children(func() {
 		myui.Column().Style(s.Gap(4)).Children(func() {
 			myui.Text(cp.Devices).Style(s.FontSize(18), s.FontWeight(s.Semibold))
@@ -155,12 +158,18 @@ func (a *App) settingsHostsSection() {
 					fmt.Sprintf("%s · %s · %s", h.OS, connLabel(cp, h.ConnState), h.Address),
 					i < len(hosts)-1,
 					func() {
-						if h.ConnState == client.ConnConnected {
-							quietActionPill(cp.SimulateOffline, false, func() {
-								a.setHostState(h.ID, client.ConnOffline, "network unreachable")
-							})
+						if canSim {
+							if h.ConnState == client.ConnConnected {
+								quietActionPill(cp.SimulateOffline, false, func() {
+									a.setHostState(h.ID, client.ConnOffline, "network unreachable")
+								})
+							} else {
+								quietActionPill(cp.RestoreOnline, true, func() {
+									a.reconnectHost(h.ID)
+								})
+							}
 						} else {
-							quietActionPill(cp.RestoreOnline, true, func() {
+							quietActionPill(cp.Reconnect, h.ConnState != client.ConnConnected, func() {
 								a.reconnectHost(h.ID)
 							})
 						}
@@ -169,7 +178,89 @@ func (a *App) settingsHostsSection() {
 			}
 		})
 
-		myui.Text(cp.PrototypeNote).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+		// Real Agent runtimes & workspace management on active host
+		if curHost := a.currentHost(); curHost.ID != "" {
+			if len(curHost.Providers) > 0 {
+				myui.Column().Style(s.Gap(6)).Children(func() {
+					myui.Text(cp.Agents).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
+					myui.Column().Style(
+						s.Width(s.Fill), s.Radius(12),
+						s.Background(colSurfaceSubtle),
+						s.BorderWidth(1), s.BorderColor(colHairline),
+					).Children(func() {
+						for i, p := range curHost.Providers {
+							sub := cp.Available
+							if !p.Available {
+								sub = cp.Unavailable
+								if p.Detail != "" {
+									sub += " · " + p.Detail
+								}
+							}
+							settingsGroupRow(string(p.Provider), sub, i < len(curHost.Providers)-1, func() {
+								statusCol := colTextTertiary
+								if p.Available {
+									statusCol = s.Palette.Success
+								}
+								statusDot(statusCol, 7)
+							})
+						}
+					})
+				})
+			}
+
+			myui.Column().Style(s.Gap(8)).Children(func() {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					myui.Text(cp.Workspaces).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
+					if a.pickDirectory != nil && curHost.ConnState == client.ConnConnected {
+						quietActionPill(cp.AddWorkspace, false, func() {
+							a.pickAndAddWorkspace(curHost.ID, false, false)
+						})
+					}
+				})
+
+				wss := wsMap[curHost.ID]
+				if len(wss) > 0 {
+					myui.Column().Style(
+						s.Width(s.Fill), s.Radius(12),
+						s.Background(colSurfaceSubtle),
+						s.BorderWidth(1), s.BorderColor(colHairline),
+					).Children(func() {
+						for i, ws := range wss {
+							ws := ws
+							settingsGroupRow(ws.Name, ws.RootPath, i < len(wss)-1, func() {
+								quietActionPill(cp.RemoveWorkspace, false, func() {
+									a.removeWorkspace(curHost.ID, ws.ID)
+								})
+							})
+						}
+					})
+				}
+
+				if curHost.ConnState == client.ConnConnected {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+						inp := myui.TextInput(a.wsPathDraft).
+							Placeholder(cp.WorkspacePathHint).
+							OnSubmit(func() {
+								a.addWorkspacePath(curHost.ID, a.wsPathDraft.Peek(), false, false)
+							})
+						inp.Label("Workspace path").Style(
+							s.Grow(1), s.MinWidth(0), s.Height(34), s.Padding(0, 10), s.Radius(8),
+							s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+							s.FontSize(12.5),
+						)
+						quietActionPill(cp.AddWorkspace, true, func() {
+							a.addWorkspacePath(curHost.ID, a.wsPathDraft.Peek(), false, false)
+						})
+					})
+				}
+			})
+		}
+
+		if canSim {
+			myui.Text(cp.PrototypeNote).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+		} else {
+			myui.Text(cp.EngineRunningNote).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+		}
 	})
 }
 

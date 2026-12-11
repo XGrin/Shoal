@@ -237,18 +237,92 @@ func (a *App) modelTrigger() {
 		myui.Dynamic(func() {
 			agentMark(client.Provider(a.provider.Get()), 13.5)
 		})
-		myui.Text(a.model).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+		myui.Text(func() string {
+			m := a.model.Get()
+			if m != "" {
+				return m
+			}
+			p := a.provider.Get()
+			if p == string(client.ProviderCodex) {
+				return "Codex"
+			}
+			return "Claude Code"
+		}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
 	})
 
 	myui.Popover(anchor, a.modelMenuOpen, func(panel myui.Element) {
 		panel.Style(
-			s.Width(220), s.Padding(4), s.Radius(12), s.Gap(2),
+			s.Width(240), s.Padding(4), s.Radius(12), s.Gap(2),
 			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colMenuShadow),
 		)
+		curProv := client.Provider(a.provider.Peek())
 		curModel := a.model.Peek()
+		activeSess := a.activeSess.Peek()
+		lockedProvider := client.Provider("")
+		if activeSess.ID != "" {
+			// A live session's Provider is fixed at creation time; only models of that Provider can be picked.
+			lockedProvider = activeSess.Provider
+		}
+		h := a.currentHostPeek()
+		cp := a.strPeek()
+
+		if len(h.Providers) > 0 {
+			for _, cap := range h.Providers {
+				cap := cap
+				if lockedProvider != "" && cap.Provider != lockedProvider {
+					continue
+				}
+				provLabel := "Claude Code"
+				if cap.Provider == client.ProviderCodex {
+					provLabel = "Codex"
+				} else if cap.Provider != client.ProviderClaude {
+					provLabel = string(cap.Provider)
+				}
+				if !cap.Available {
+					sub := cp.Unavailable
+					if cap.Detail != "" {
+						sub += " · " + cap.Detail
+					}
+					popDisabledRow(provLabel, sub)
+					continue
+				}
+				models := cap.Models
+				if len(models) == 0 {
+					models = []string{""}
+				}
+				for _, mdl := range models {
+					mdl := mdl
+					title := mdl
+					if title == "" {
+						title = provLabel
+					}
+					checked := curProv == cap.Provider && curModel == mdl
+					popOptionRow(title, provLabel, checked, func() {
+						a.provider.Set(string(cap.Provider))
+						a.model.Set(mdl)
+						a.modelMenuOpen.Set(false)
+					})
+				}
+			}
+			return
+		}
+
+		// On a live EngineClient with no reported capabilities yet (e.g. offline), never show fake prototype models.
+		if !a.supportsConnSimulation() {
+			label := string(curProv)
+			if label == "" {
+				label = cp.Agents
+			}
+			popDisabledRow(label, connLabel(cp, h.ConnState))
+			return
+		}
+
 		for _, mc := range modelChoices {
 			mc := mc
+			if lockedProvider != "" && mc.provider != lockedProvider {
+				continue
+			}
 			sub := "Claude Code"
 			if mc.provider == client.ProviderCodex {
 				sub = "Codex"
@@ -260,6 +334,20 @@ func (a *App) modelTrigger() {
 			})
 		}
 	}, myui.Placement{Side: myui.SideTop, Offset: 8})
+}
+
+func popDisabledRow(title, subtitle string) {
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Padding(7, 10), s.Radius(7), s.Gap(10), s.Opacity(0.55),
+	).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1))
+			if subtitle != "" {
+				myui.Text(subtitle).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(2))
+			}
+		})
+	})
 }
 
 func (a *App) sendCircleButton() {
@@ -275,8 +363,10 @@ func (a *App) sendCircleButton() {
 		btn.Children(func() { glyph(icStop, 13, colPrimaryInk) })
 	}, func() {
 		canSend := func() bool {
+			st := a.activeSess.Get().State
 			return a.currentHost().ConnState == client.ConnConnected &&
-				a.activeSess.Get().State == client.SessionIdle &&
+				a.activeKey.Get().SessionID != "" &&
+				(st == client.SessionIdle || st == client.SessionError) &&
 				strings.TrimSpace(a.draft.Get()) != ""
 		}
 		btn := myui.Row().Style(s.Dynamic(func() s.Attr {

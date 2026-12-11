@@ -39,18 +39,63 @@ func (a *App) transcriptPane(mode layoutMode) {
 		// Virtualized message timeline
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative)).Children(func() {
 			myui.Show(func() bool { return len(a.rows.Get()) == 0 }, func() {
-				myui.Column().Style(
-					s.Grow(1), s.Align(s.Center), s.Justify(s.Center),
-					s.Padding(32), s.Gap(6),
-				).Children(func() {
-					myui.Text(func() string { return a.str().EmptySessionTitle }).Style(
-						s.FontSize(16), s.FontWeight(s.Semibold),
-					)
-					myui.Text(func() string { return a.str().EmptySessionBody }).Style(
-						s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center),
-					)
+				myui.Dynamic(func() {
+					h := a.currentHost()
+					wss := a.workspacesByH.Get()[h.ID]
+					hasSess := a.activeKey.Get().SessionID != ""
+					cp := a.str()
+
+					myui.Column().Style(
+						s.Grow(1), s.Align(s.Center), s.Justify(s.Center),
+						s.Padding(32), s.Gap(10),
+					).Children(func() {
+						switch {
+						case h.ID != "" && len(wss) == 0:
+							myui.Text(cp.NoWorkspacesTitle).Style(
+								s.FontSize(16), s.FontWeight(s.Semibold),
+							)
+							myui.Text(cp.NoWorkspacesBody).Style(
+								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxWidth(420),
+							)
+							if h.ConnState == client.ConnConnected {
+								quietActionPill(cp.AddWorkspace, true, func() {
+									a.pickAndAddWorkspace(h.ID, true, mode == layoutMobile)
+								})
+							}
+						case !hasSess:
+							myui.Text(cp.NoSessionsTitle).Style(
+								s.FontSize(16), s.FontWeight(s.Semibold),
+							)
+							myui.Text(cp.NoSessionsBody).Style(
+								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center),
+							)
+							if h.ConnState == client.ConnConnected {
+								quietActionPill(cp.NewSession, true, func() {
+									a.createSession(h.ID, "", mode == layoutMobile)
+								})
+							}
+						default:
+							myui.Text(cp.EmptySessionTitle).Style(
+								s.FontSize(16), s.FontWeight(s.Semibold),
+							)
+							myui.Text(cp.EmptySessionBody).Style(
+								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center),
+							)
+						}
+					})
 				})
 			}, func() {
+				myui.Show(func() bool { return a.hasMoreItems.Get() }, func() {
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.Center),
+						s.Padding(6, 16, 2, 16), s.NoShrink(true),
+					).Children(func() {
+						myui.Dynamic(func() {
+							quietActionPill(a.str().LoadEarlier, false, a.loadEarlierItems)
+						})
+					})
+				})
+
 				padX := float32(28)
 				if mode == layoutMobile {
 					padX = 14
@@ -185,15 +230,38 @@ func (a *App) connectionBanner() {
 					)
 				})
 			})
-			reBtn := myui.Row().Style(
-				s.Padding(5, 11), s.Radius(7), s.NoShrink(true),
-				s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-			).Focusable().Role(myui.RoleButton).
-				Label(func() string { return a.str().Reconnect }).
-				OnClick(func() { a.reconnectHost(a.activeHost.Peek()) })
-			reBtn.Children(func() {
-				myui.Text(func() string { return a.str().Reconnect }).Style(s.FontSize(12), s.FontWeight(s.Medium))
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				myui.Show(func() bool {
+					h := a.currentHost()
+					return h.ConnState == client.ConnAuthFailed && !a.supportsConnSimulation()
+				}, func() {
+					myui.Dynamic(func() {
+						quietActionPill(a.str().RepairHost, false, func() {
+							a.repairHost(a.activeHost.Peek())
+						})
+					})
+				})
+				busy := func() bool {
+					st := a.currentHost().ConnState
+					return st == client.ConnConnecting || st == client.ConnReconnecting
+				}
+				reBtn := myui.Row().Style(s.Dynamic(func() s.Attr {
+					op := float32(1)
+					if busy() {
+						op = 0.45
+					}
+					return s.Of(
+						s.Padding(5, 11), s.Radius(7), s.NoShrink(true),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Hover(s.Background(colRowHover)), s.Opacity(op), s.Cursor(s.CursorPointer),
+					)
+				})).Focusable().Role(myui.RoleButton).
+					Label(func() string { return a.str().Reconnect }).
+					Disabled(busy).
+					OnClick(func() { a.reconnectHost(a.activeHost.Peek()) })
+				reBtn.Children(func() {
+					myui.Text(func() string { return a.str().Reconnect }).Style(s.FontSize(12), s.FontWeight(s.Medium))
+				})
 			})
 		})
 	})
@@ -243,16 +311,18 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 }
 
 // renderToolActivity renders a borderless Zeron-style collapsible tree row
-// instead of heavy bordered boxes.
+// instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
-	if r.tool == nil {
+	if !r.hasTool || r.tool == nil {
 		return
 	}
-	tc := r.tool
 	myui.Column().Style(s.Width(s.Fill), s.Padding(1, 0)).Children(func() {
 		co := myui.CollapsibleBase(r.expanded)
 		co.Trigger.
-			Label(fmt.Sprintf("%s %s", tc.Name, tc.Summary)).
+			Label(func() string {
+				tc := r.tool.Get()
+				return fmt.Sprintf("%s %s", tc.Name, tc.Summary)
+			}).
 			Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
 				s.Padding(4, 4), s.Radius(6),
@@ -267,34 +337,35 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				}
 			})
 			myui.Dynamic(func() {
+				tc := r.tool.Get()
 				icCol := colTextTertiary
-				if r.toolStatus.Get() == client.ToolFailed {
+				if tc.Status == client.ToolFailed {
 					icCol = s.Palette.Danger
 				}
 				glyph(toolGlyph(tc.Name), 13, icCol)
 			})
-			myui.Text(tc.Name).Style(s.Dynamic(func() s.Attr {
+			myui.Text(func() string { return r.tool.Get().Name }).Style(s.Dynamic(func() s.Attr {
 				col := colTextSecondary
-				if r.toolStatus.Get() == client.ToolFailed {
+				if r.tool.Get().Status == client.ToolFailed {
 					col = s.Palette.Danger
 				}
 				return s.Of(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(col), s.NoShrink(true))
 			}))
-			myui.Text(tc.Summary).Style(
+			myui.Text(func() string { return r.tool.Get().Summary }).Style(
 				s.FontSize(12.5), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 			)
 			myui.Text(func() string {
-				st := r.toolStatus.Get()
-				if st == client.ToolRunning {
+				tc := r.tool.Get()
+				if tc.Status == client.ToolRunning {
 					return a.str().ToolRunning
 				}
-				if st == client.ToolFailed {
+				if tc.Status == client.ToolFailed {
 					return a.str().ToolFailed
 				}
-				return r.toolDur.Get()
+				return tc.Duration
 			}).Style(s.Dynamic(func() s.Attr {
 				col := colTextTertiary
-				if r.toolStatus.Get() == client.ToolFailed {
+				if r.tool.Get().Status == client.ToolFailed {
 					col = s.Palette.Danger
 				}
 				return s.Of(s.FontSize(11.5), s.TextColor(col), s.NoShrink(true))
@@ -307,21 +378,24 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				s.Margin(2, 0, 4, 10), s.Padding(4, 0, 4, 14), s.Gap(4),
 				s.BorderWidth(0, 0, 0, 1), s.BorderColor(colHairlineFirm),
 			)
-			if tc.Command != "" {
-				myui.Text(tc.Command).Selectable().Style(
-					s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-				)
-			}
-			if tc.FilePath != "" {
-				myui.Text(tc.FilePath).Selectable().Style(
-					s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-				)
-			}
-			if tc.Output != "" {
-				myui.Text(tc.Output).Selectable().Style(
-					s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary),
-				)
-			}
+			myui.Dynamic(func() {
+				tc := r.tool.Get()
+				if tc.Command != "" {
+					myui.Text(tc.Command).Selectable().Style(
+						s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+					)
+				}
+				if tc.FilePath != "" {
+					myui.Text(tc.FilePath).Selectable().Style(
+						s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+					)
+				}
+				if tc.Output != "" {
+					myui.Text(tc.Output).Selectable().Style(
+						s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary),
+					)
+				}
+			})
 		})
 	})
 }
@@ -359,12 +433,14 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 				return "→ " + cp.Approved
 			case client.ApprovalDenied:
 				return "→ " + cp.Denied
+			case client.ApprovalExpired:
+				return "→ " + cp.Expired
 			default:
 				return cp.AwaitingDecision
 			}
 		}).Style(s.Dynamic(func() s.Attr {
 			col := colTextTertiary
-			if r.decision.Get() == client.ApprovalDenied {
+			if r.decision.Get() == client.ApprovalDenied || r.decision.Get() == client.ApprovalExpired {
 				col = s.Palette.Danger
 			} else if r.decision.Get() == client.ApprovalApproved {
 				col = s.Palette.Text

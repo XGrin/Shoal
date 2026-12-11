@@ -168,26 +168,58 @@ func (a *App) hostInspectorTab() {
 					}
 				})
 
-				// Prototype connection-state actions
-				myui.Column().Style(s.Gap(6)).Children(func() {
-					myui.Text(cp.Devices).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary))
-					myui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
-						quietActionPill(cp.SimulateOffline, false, func() {
-							a.setHostState(h.ID, client.ConnOffline, "network unreachable")
-						})
-						quietActionPill(cp.SimulateReconnect, false, func() {
-							a.setHostState(h.ID, client.ConnReconnecting, "catching up")
-						})
-						quietActionPill(cp.SimulateAuthErr, false, func() {
-							a.setHostState(h.ID, client.ConnAuthFailed, "token revoked")
-						})
-						quietActionPill(cp.RestoreOnline, true, func() {
-							a.reconnectHost(h.ID)
+				// Host agent runtimes (when reported by real Engine)
+				if len(h.Providers) > 0 {
+					myui.Column().Style(s.Gap(6)).Children(func() {
+						myui.Text(cp.Agents).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary))
+						myui.Column().Style(
+							s.Radius(10), s.Background(colSurfaceSubtle),
+							s.BorderWidth(1), s.BorderColor(colHairline),
+						).Children(func() {
+							for i, p := range h.Providers {
+								status := cp.Unavailable
+								if p.Available {
+									status = cp.Available
+								}
+								kvRow(string(p.Provider), status, i < len(h.Providers)-1)
+							}
 						})
 					})
-				})
+				}
 
-				myui.Text(cp.PrototypeNote).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+				if a.supportsConnSimulation() {
+					// Prototype connection-state actions (MockClient only)
+					myui.Column().Style(s.Gap(6)).Children(func() {
+						myui.Text(cp.Devices).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary))
+						myui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
+							quietActionPill(cp.SimulateOffline, false, func() {
+								a.setHostState(h.ID, client.ConnOffline, "network unreachable")
+							})
+							quietActionPill(cp.SimulateReconnect, false, func() {
+								a.setHostState(h.ID, client.ConnReconnecting, "catching up")
+							})
+							quietActionPill(cp.SimulateAuthErr, false, func() {
+								a.setHostState(h.ID, client.ConnAuthFailed, "token revoked")
+							})
+							quietActionPill(cp.RestoreOnline, true, func() {
+								a.reconnectHost(h.ID)
+							})
+						})
+					})
+					myui.Text(cp.PrototypeNote).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+				} else {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
+						quietActionPill(cp.Reconnect, h.ConnState != client.ConnConnected, func() {
+							a.reconnectHost(h.ID)
+						})
+						if h.ConnState == client.ConnConnected {
+							quietActionPill(cp.AddWorkspace, false, func() {
+								a.pickAndAddWorkspace(h.ID, false, false)
+							})
+						}
+					})
+					myui.Text(cp.EngineRunningNote).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+				}
 			})
 		})
 	})

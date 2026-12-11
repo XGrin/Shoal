@@ -83,8 +83,13 @@ func (a *App) desktopSidebar() {
 			iconBtn(icPanelLeft, func() string { return a.str().SidebarToggle }, func() {
 				a.sidebarOpen.Set(false)
 			})
-			iconBtn(icPlus, func() string { return a.str().NewSession }, func() {
-				a.createSession("", "", false)
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2)).Children(func() {
+				iconBtn(icFolder, func() string { return a.str().AddWorkspace }, func() {
+					a.pickAndAddWorkspace("", false, false)
+				})
+				iconBtn(icPlus, func() string { return a.str().NewSession }, func() {
+					a.createSession("", "", false)
+				})
 			})
 		})
 
