@@ -1,0 +1,215 @@
+package harness
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+const (
+	// DefaultOutputCap matches Zeron's 16 KiB per-tool output truncation budget.
+	DefaultOutputCap = 16 * 1024
+	// DefaultStderrCap keeps a bounded diagnostic tail without blocking child stderr.
+	DefaultStderrCap = 8 * 1024
+)
+
+var (
+	ErrNotInstalled      = errors.New("agent binary not found")
+	ErrResumeUnsupported = errors.New("provider does not support session resume")
+	ErrApprovalUnknown   = errors.New("unknown or already answered approval correlation")
+)
+
+// StartOptions configures a new provider session subprocess.
+type StartOptions struct {
+	CWD            string
+	Model          string
+	PermissionMode protocol.PermissionMode
+	ExtraEnv       []string
+}
+
+// ResumeOptions configures resuming an existing provider session.
+type ResumeOptions struct {
+	StartOptions
+	ProviderSessionID string
+}
+
+// PromptInput carries user input for a single turn.
+type PromptInput struct {
+	Text string
+}
+
+// Adapter is the narrow provider boundary implemented by Codex, Claude ACP, and generic ACP.
+type Adapter interface {
+	Provider() protocol.Provider
+	Capabilities() protocol.Capabilities
+	Start(ctx context.Context, opts StartOptions) (Session, error)
+	Resume(ctx context.Context, opts ResumeOptions) (Session, error)
+}
+
+// Session represents a live provider session managed by an Adapter.
+type Session interface {
+	ProviderSessionID() string
+	Prompt(ctx context.Context, input PromptInput) error
+	Cancel(ctx context.Context) error
+	RespondApproval(ctx context.Context, correlationID string, approve bool) error
+	Events() <-chan Event
+	Close() error
+}
+
+// EventKind identifies normalized provider events delivered to the Engine session service.
+type EventKind string
+
+const (
+	EventSessionReady      EventKind = "session_ready"
+	EventMessageDelta      EventKind = "message_delta"
+	EventMessageCompleted  EventKind = "message_completed"
+	EventToolStarted       EventKind = "tool_started"
+	EventToolUpdated       EventKind = "tool_updated"
+	EventToolCompleted     EventKind = "tool_completed"
+	EventApprovalRequested EventKind = "approval_requested"
+	EventTurnCompleted     EventKind = "turn_completed"
+	EventTurnCancelled     EventKind = "turn_cancelled"
+	EventTurnFailed        EventKind = "turn_failed"
+)
+
+// ToolInfo is normalized structured tool metadata.
+type ToolInfo struct {
+	ToolCallID string
+	Name       string
+	Category   string
+	Title      string
+	Summary    string
+	Command    string
+	FilePath   string
+	Output     string
+	Truncated  bool
+	Status     string // "running", "completed", "failed"
+}
+
+// ApprovalRequest is a normalized server-to-client permission gate emitted by an adapter.
+type ApprovalRequest struct {
+	CorrelationID string
+	ToolName      string
+	Command       string
+	Reason        string
+	Risk          string // "medium", "high"
+}
+
+// Event is a normalized event emitted by an Adapter Session.
+type Event struct {
+	Kind              EventKind
+	ProviderSessionID string
+	ItemID            string
+	Text              string
+	Tool              *ToolInfo
+	Approval          *ApprovalRequest
+	Error             string
+}
+
+// CapOutput truncates text to at most maxBytes on a valid UTF-8 boundary.
+func CapOutput(text string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 || len(text) <= maxBytes {
+		return text, false
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + "\n… [truncated]", true
+}
+
+// StderrTail implements io.Writer and retains the last maxBytes of stderr output safely.
+type StderrTail struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func NewStderrTail(maxBytes int) *StderrTail {
+	if maxBytes <= 0 {
+		maxBytes = DefaultStderrCap
+	}
+	return &StderrTail{max: maxBytes}
+}
+
+func (t *StderrTail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(p) >= t.max {
+		t.buf.Reset()
+		t.buf.Write(p[len(p)-t.max:])
+		return len(p), nil
+	}
+	if overflow := t.buf.Len() + len(p) - t.max; overflow > 0 {
+		t.buf.Next(overflow)
+	}
+	t.buf.Write(p)
+	return len(p), nil
+}
+
+func (t *StderrTail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(t.buf.String())
+}
+
+// ResolveExecutable locates an agent binary from explicit config, env override, PATH, or common install dirs.
+func ResolveExecutable(explicitPath, envVar, binaryName string, extraPaths []string) string {
+	if p := strings.TrimSpace(explicitPath); p != "" {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+		if found, err := exec.LookPath(p); err == nil {
+			return found
+		}
+		return ""
+	}
+	if envVar != "" {
+		if p := strings.TrimSpace(os.Getenv(envVar)); p != "" {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+			if found, err := exec.LookPath(p); err == nil {
+				return found
+			}
+		}
+	}
+	if binaryName != "" {
+		if found, err := exec.LookPath(binaryName); err == nil {
+			return found
+		}
+	}
+	for _, candidate := range extraPaths {
+		if candidate == "" {
+			continue
+		}
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// CommonBinPaths returns standard user and Homebrew binary locations for binaryName.
+func CommonBinPaths(binaryName string) []string {
+	var paths []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths,
+			filepath.Join(home, ".local", "bin", binaryName),
+			filepath.Join(home, ".npm-global", "bin", binaryName),
+		)
+	}
+	paths = append(paths,
+		filepath.Join("/opt/homebrew/bin", binaryName),
+		filepath.Join("/usr/local/bin", binaryName),
+	)
+	return paths
+}

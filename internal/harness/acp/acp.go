@@ -1,0 +1,580 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/platform"
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+// Config configures an ACP v1 adapter (used for Claude Agent ACP and generic ACP agents).
+type Config struct {
+	Provider protocol.Provider
+	Binary   string
+	EnvVar   string
+	Args     []string
+	Models   []string
+}
+
+// Adapter implements harness.Adapter over ACP v1 JSON-RPC stdio (modeled on Zeron's ACP harness).
+type Adapter struct {
+	cfg Config
+}
+
+func NewClaudeAdapter(binary string) *Adapter {
+	return &Adapter{
+		cfg: Config{
+			Provider: protocol.ProviderClaude,
+			Binary:   binary,
+			EnvVar:   "SHOAL_ACP_BIN",
+			Models:   []string{"claude-sonnet-4.6", "claude-opus-4.6"},
+		},
+	}
+}
+
+func NewGenericAdapter(cfg Config) *Adapter {
+	if cfg.Provider == "" {
+		cfg.Provider = protocol.ProviderACP
+	}
+	return &Adapter{cfg: cfg}
+}
+
+func (a *Adapter) Provider() protocol.Provider {
+	return a.cfg.Provider
+}
+
+func (a *Adapter) resolveBin() string {
+	defName := "claude-agent-acp"
+	if a.cfg.Provider != protocol.ProviderClaude {
+		defName = ""
+	}
+	return harness.ResolveExecutable(a.cfg.Binary, a.cfg.EnvVar, defName, harness.CommonBinPaths("claude-agent-acp"))
+}
+
+func (a *Adapter) Capabilities() protocol.Capabilities {
+	bin := a.resolveBin()
+	caps := protocol.Capabilities{
+		Provider:  a.cfg.Provider,
+		Available: bin != "",
+		Resume:    true,
+		Cancel:    true,
+		Approvals: true,
+		Streaming: true,
+		Models:    a.cfg.Models,
+	}
+	if bin == "" {
+		caps.Detail = "ACP binary not found (configure claude-agent-acp or SHOAL_ACP_BIN)"
+	}
+	return caps
+}
+
+func (a *Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.Session, error) {
+	return a.spawn(ctx, opts, "")
+}
+
+func (a *Adapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	if strings.TrimSpace(opts.ProviderSessionID) == "" {
+		return nil, fmt.Errorf("acp resume requires provider session id")
+	}
+	return a.spawn(ctx, opts.StartOptions, opts.ProviderSessionID)
+}
+
+func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSessionID string) (*session, error) {
+	bin := a.resolveBin()
+	if bin == "" {
+		return nil, fmt.Errorf("%w: %s", harness.ErrNotInstalled, a.cfg.Provider)
+	}
+
+	cmd := exec.Command(bin, a.cfg.Args...)
+	if opts.CWD != "" {
+		cmd.Dir = opts.CWD
+	}
+	cmd.Env = platform.SanitizedEnv(nil, opts.ExtraEnv)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp stdout pipe: %w", err)
+	}
+	stderrTail := harness.NewStderrTail(harness.DefaultStderrCap)
+	cmd.Stderr = stderrTail
+
+	mp, err := platform.StartManagedProcess(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("start acp agent: %w", err)
+	}
+
+	rpc, incoming := harness.NewStdioRPC(stdin, stdout)
+	s := &session{
+		proc:             mp,
+		rpc:              rpc,
+		stderr:           stderrTail,
+		events:           make(chan harness.Event, 256),
+		pendingApprovals: make(map[string]pendingPerm),
+	}
+
+	initCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	initRaw, err := rpc.Request(initCtx, "initialize", map[string]any{
+		"protocolVersion": 1,
+		"clientInfo": map[string]any{
+			"name":    "shoal",
+			"version": "0.1.0",
+		},
+		"clientCapabilities": map[string]any{},
+	})
+	if err != nil {
+		_ = s.Close()
+		return nil, s.wrapErr("acp initialize", err)
+	}
+
+	var initResp struct {
+		AgentCapabilities struct {
+			LoadSession bool `json:"loadSession"`
+		} `json:"agentCapabilities"`
+	}
+	_ = json.Unmarshal(initRaw, &initResp)
+	s.canLoadSession = initResp.AgentCapabilities.LoadSession
+
+	cwd := opts.CWD
+	if cwd == "" {
+		cwd = "."
+	}
+
+	if resumeSessionID != "" {
+		if !s.canLoadSession {
+			_ = s.Close()
+			return nil, harness.ErrResumeUnsupported
+		}
+		if _, err := rpc.Request(initCtx, "session/load", map[string]any{
+			"sessionId":  resumeSessionID,
+			"cwd":        cwd,
+			"mcpServers": []any{},
+		}); err != nil {
+			_ = s.Close()
+			return nil, s.wrapErr("acp session/load", err)
+		}
+		s.sessionID = resumeSessionID
+	} else {
+		newRaw, err := rpc.Request(initCtx, "session/new", map[string]any{
+			"cwd":        cwd,
+			"mcpServers": []any{},
+		})
+		if err != nil {
+			_ = s.Close()
+			return nil, s.wrapErr("acp session/new", err)
+		}
+		var newResp struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(newRaw, &newResp)
+		if newResp.SessionID == "" {
+			_ = s.Close()
+			return nil, fmt.Errorf("acp session/new returned empty sessionId")
+		}
+		s.sessionID = newResp.SessionID
+	}
+
+	go s.consumeLoop(incoming)
+	s.emit(harness.Event{Kind: harness.EventSessionReady, ProviderSessionID: s.sessionID})
+	return s, nil
+}
+
+type permOption struct {
+	OptionID string `json:"optionId"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+}
+
+type pendingPerm struct {
+	rpcID   json.RawMessage
+	options []permOption
+}
+
+type session struct {
+	proc           *platform.ManagedProcess
+	rpc            *harness.StdioRPC
+	stderr         *harness.StderrTail
+	sessionID      string
+	canLoadSession bool
+	events         chan harness.Event
+	nextCorrID     atomic.Int64
+	nextMsgSeq     atomic.Int64
+
+	mu               sync.Mutex
+	activePromptID   int64
+	curMsgID         string
+	curMsgBuf        strings.Builder
+	turnActive       bool
+	pendingApprovals map[string]pendingPerm
+	closed           bool
+}
+
+func (s *session) ProviderSessionID() string    { return s.sessionID }
+func (s *session) Events() <-chan harness.Event { return s.events }
+
+func (s *session) Prompt(_ context.Context, input harness.PromptInput) error {
+	reqID := s.rpc.ReserveID()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return fmt.Errorf("acp session closed")
+	}
+	s.turnActive = true
+	s.activePromptID = reqID
+	s.curMsgID = fmt.Sprintf("acp-msg-%d", s.nextMsgSeq.Add(1))
+	s.curMsgBuf.Reset()
+	s.mu.Unlock()
+
+	// Send session/prompt as a barrier request with pre-assigned ID so its response is handled
+	// strictly after all preceding session/update chunks on stdout and never collides with stale IDs.
+	if err := s.rpc.SendBarrierRequestWithID(reqID, "session/prompt", map[string]any{
+		"sessionId": s.sessionID,
+		"prompt": []map[string]any{
+			{"type": "text", "text": input.Text},
+		},
+	}); err != nil {
+		s.mu.Lock()
+		s.turnActive = false
+		s.activePromptID = 0
+		s.mu.Unlock()
+		return s.wrapErr("acp session/prompt", err)
+	}
+	return nil
+}
+
+func (s *session) Cancel(_ context.Context) error {
+	return s.rpc.Notify("session/cancel", map[string]any{
+		"sessionId": s.sessionID,
+	})
+}
+
+// RespondApproval follows Zeron's strict ACP permission selection:
+// Approve selects ONLY allow_once (never allow_always); Deny selects reject_once -> reject_always -> cancelled.
+func (s *session) RespondApproval(_ context.Context, correlationID string, approve bool) error {
+	s.mu.Lock()
+	pp, ok := s.pendingApprovals[correlationID]
+	delete(s.pendingApprovals, correlationID)
+	s.mu.Unlock()
+	if !ok {
+		return harness.ErrApprovalUnknown
+	}
+	return s.rpc.Respond(pp.rpcID, selectPermissionOutcome(pp.options, approve))
+}
+
+func selectPermissionOutcome(options []permOption, allow bool) map[string]any {
+	var preferredKinds []string
+	if allow {
+		preferredKinds = []string{"allow_once"}
+	} else {
+		preferredKinds = []string{"reject_once", "reject_always"}
+	}
+	for _, want := range preferredKinds {
+		for _, opt := range options {
+			if opt.Kind == want && opt.OptionID != "" {
+				return map[string]any{
+					"outcome": map[string]any{
+						"outcome":  "selected",
+						"optionId": opt.OptionID,
+					},
+				}
+			}
+		}
+	}
+	return map[string]any{
+		"outcome": map[string]any{
+			"outcome": "cancelled",
+		},
+	}
+}
+
+func (s *session) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	_ = s.rpc.CloseStdin()
+	return s.proc.Shutdown(1500 * time.Millisecond)
+}
+
+func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg) {
+	defer close(s.events)
+	for msg := range incoming {
+		switch msg.Kind {
+		case harness.IncomingNotification:
+			if msg.Method == "session/update" {
+				s.handleSessionUpdate(msg.Params)
+			}
+		case harness.IncomingRequest:
+			s.handleServerRequest(msg.ID, msg.Method, msg.Params)
+		case harness.IncomingResponse:
+			s.handlePromptResponse(msg)
+		case harness.IncomingEOF:
+			s.mu.Lock()
+			wasActive := s.turnActive
+			s.turnActive = false
+			closed := s.closed
+			s.mu.Unlock()
+			if wasActive && !closed {
+				detail := "acp agent exited unexpectedly"
+				if tail := s.stderr.String(); tail != "" {
+					detail += ": " + tail
+				}
+				s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: detail})
+			}
+			return
+		}
+	}
+}
+
+func (s *session) handlePromptResponse(msg harness.IncomingMsg) {
+	s.mu.Lock()
+	if !s.turnActive || (s.activePromptID != 0 && msg.RequestID != s.activePromptID) {
+		s.mu.Unlock()
+		return
+	}
+	s.turnActive = false
+	s.activePromptID = 0
+	msgID := s.curMsgID
+	fullText := s.curMsgBuf.String()
+	s.mu.Unlock()
+
+	if msg.Err != nil {
+		s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: s.wrapErr("acp session/prompt", msg.Err).Error()})
+		return
+	}
+	if fullText != "" {
+		s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: msgID, Text: fullText})
+	}
+	var resp struct {
+		StopReason string `json:"stopReason"`
+	}
+	_ = json.Unmarshal(msg.Result, &resp)
+	if resp.StopReason == "cancelled" {
+		s.emit(harness.Event{Kind: harness.EventTurnCancelled})
+	} else {
+		s.emit(harness.Event{Kind: harness.EventTurnCompleted})
+	}
+}
+
+func (s *session) handleSessionUpdate(raw json.RawMessage) {
+	var env struct {
+		SessionID string         `json:"sessionId"`
+		Update    map[string]any `json:"update"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || env.Update == nil {
+		return
+	}
+	if env.SessionID != "" && env.SessionID != s.sessionID {
+		return
+	}
+	kind, _ := env.Update["sessionUpdate"].(string)
+	switch kind {
+	case "agent_message_chunk":
+		text := extractContentText(env.Update["content"])
+		if text == "" {
+			return
+		}
+		s.mu.Lock()
+		if s.curMsgID == "" {
+			s.curMsgID = fmt.Sprintf("acp-msg-%d", s.nextMsgSeq.Add(1))
+		}
+		s.curMsgBuf.WriteString(text)
+		msgID := s.curMsgID
+		s.mu.Unlock()
+		s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: msgID, Text: text})
+
+	case "tool_call", "tool_call_update":
+		callID, _ := env.Update["toolCallId"].(string)
+		title, _ := env.Update["title"].(string)
+		toolKind, _ := env.Update["kind"].(string)
+		rawStatus, _ := env.Update["status"].(string)
+		out, trunc := extractToolOutput(env.Update["content"])
+		cmdStr, filePath := extractRawInput(env.Update["rawInput"])
+
+		evKind := harness.EventToolUpdated
+		status := "running"
+		if kind == "tool_call" {
+			evKind = harness.EventToolStarted
+		}
+		switch rawStatus {
+		case "completed":
+			evKind = harness.EventToolCompleted
+			status = "completed"
+		case "failed", "error":
+			evKind = harness.EventToolCompleted
+			status = "failed"
+		}
+		name := title
+		if name == "" {
+			name = toolKind
+		}
+		if name == "" {
+			name = "Tool"
+		}
+		summary := cmdStr
+		if summary == "" {
+			summary = filePath
+		}
+		if summary == "" {
+			summary = title
+		}
+		s.emit(harness.Event{
+			Kind:   evKind,
+			ItemID: callID,
+			Tool: &harness.ToolInfo{
+				ToolCallID: callID,
+				Name:       name,
+				Category:   toolKind,
+				Title:      title,
+				Summary:    summary,
+				Command:    cmdStr,
+				FilePath:   filePath,
+				Output:     out,
+				Truncated:  trunc,
+				Status:     status,
+			},
+		})
+	}
+}
+
+func (s *session) handleServerRequest(id json.RawMessage, method string, raw json.RawMessage) {
+	if method != "session/request_permission" {
+		_ = s.rpc.RespondError(id, -32601, "unsupported server request: "+method)
+		return
+	}
+
+	var req struct {
+		ToolCall struct {
+			ToolCallID string         `json:"toolCallId"`
+			Title      string         `json:"title"`
+			Kind       string         `json:"kind"`
+			RawInput   map[string]any `json:"rawInput"`
+		} `json:"toolCall"`
+		Options []permOption `json:"options"`
+	}
+	_ = json.Unmarshal(raw, &req)
+
+	corrID := fmt.Sprintf("acp-apr-%d", s.nextCorrID.Add(1))
+	s.mu.Lock()
+	s.pendingApprovals[corrID] = pendingPerm{
+		rpcID:   id,
+		options: req.Options,
+	}
+	s.mu.Unlock()
+
+	cmdStr, filePath := extractRawInput(req.ToolCall.RawInput)
+	target := cmdStr
+	if target == "" {
+		target = filePath
+	}
+	if target == "" {
+		target = req.ToolCall.Title
+	}
+	risk := "medium"
+	if req.ToolCall.Kind == "execute" || req.ToolCall.Kind == "delete" {
+		risk = "high"
+	}
+	toolName := req.ToolCall.Title
+	if toolName == "" {
+		toolName = req.ToolCall.Kind
+	}
+	if toolName == "" {
+		toolName = "Tool"
+	}
+
+	s.emit(harness.Event{
+		Kind: harness.EventApprovalRequested,
+		Approval: &harness.ApprovalRequest{
+			CorrelationID: corrID,
+			ToolName:      toolName,
+			Command:       target,
+			Risk:          risk,
+		},
+	})
+}
+
+func (s *session) emit(ev harness.Event) {
+	select {
+	case s.events <- ev:
+	default:
+		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested {
+			s.events <- ev
+		}
+	}
+}
+
+func (s *session) wrapErr(op string, err error) error {
+	if tail := s.stderr.String(); tail != "" {
+		return fmt.Errorf("%s: %w (stderr: %s)", op, err, tail)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+func extractContentText(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if t, _ := m["type"].(string); t != "text" {
+		return ""
+	}
+	s, _ := m["text"].(string)
+	return s
+}
+
+func extractToolOutput(v any) (string, bool) {
+	arr, ok := v.([]any)
+	if !ok {
+		return "", false
+	}
+	var parts []string
+	for _, entry := range arr {
+		em, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t := extractContentText(em["content"]); t != "" {
+			parts = append(parts, t)
+		} else if t := extractContentText(em); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return harness.CapOutput(strings.Join(parts, "\n"), harness.DefaultOutputCap)
+}
+
+func extractRawInput(v any) (command, path string) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return "", ""
+	}
+	if c, ok := m["command"].(string); ok {
+		command = c
+	}
+	for _, key := range []string{"path", "file_path", "filePath"} {
+		if p, ok := m[key].(string); ok && p != "" {
+			path = p
+			break
+		}
+	}
+	return command, path
+}

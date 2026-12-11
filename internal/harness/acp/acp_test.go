@@ -1,0 +1,265 @@
+package acp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+// TestHelperFakeACP runs as a fake ACP v1 subprocess when GO_WANT_FAKE_ACP=1.
+func TestHelperFakeACP(t *testing.T) {
+	if os.Getenv("GO_WANT_FAKE_ACP") != "1" {
+		return
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	enc := json.NewEncoder(os.Stdout)
+	write := func(v any) { _ = enc.Encode(v) }
+
+	allowLoad := os.Getenv("FAKE_ACP_LOAD") != "0"
+	permResp := make(chan map[string]any, 1)
+	cancelCh := make(chan struct{}, 1)
+
+	for sc.Scan() {
+		var msg map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+			continue
+		}
+		method, _ := msg["method"].(string)
+		id := msg["id"]
+		params, _ := msg["params"].(map[string]any)
+
+		if method == "" && id != nil {
+			res, _ := msg["result"].(map[string]any)
+			select {
+			case permResp <- res:
+			default:
+			}
+			continue
+		}
+
+		switch method {
+		case "initialize":
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      id,
+				"result": map[string]any{
+					"protocolVersion":   1,
+					"agentCapabilities": map[string]any{"loadSession": allowLoad},
+				},
+			})
+		case "session/new":
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": "acp-s1"}})
+		case "session/load":
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+		case "session/cancel":
+			select {
+			case cancelCh <- struct{}{}:
+			default:
+			}
+		case "session/prompt":
+			text := ""
+			if arr, ok := params["prompt"].([]any); ok && len(arr) > 0 {
+				if first, ok := arr[0].(map[string]any); ok {
+					text, _ = first["text"].(string)
+				}
+			}
+			reqID := id
+			go func() {
+				switch text {
+				case "cancel-me":
+					write(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": "acp-s1",
+							"update": map[string]any{
+								"sessionUpdate": "agent_message_chunk",
+								"content":       map[string]any{"type": "text", "text": "working"},
+							},
+						},
+					})
+					<-cancelCh
+					write(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "cancelled"}})
+				case "need-perm":
+					write(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": "acp-s1",
+							"update": map[string]any{
+								"sessionUpdate": "tool_call",
+								"toolCallId":    "tc-1",
+								"kind":          "execute",
+								"title":         "Run git status",
+								"status":        "pending",
+								"rawInput":      map[string]any{"command": "git status"},
+							},
+						},
+					})
+					// Put allow_always FIRST to verify adapter still selects allow_once (never allow_always)!
+					write(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      "perm-1",
+						"method":  "session/request_permission",
+						"params": map[string]any{
+							"sessionId": "acp-s1",
+							"toolCall":  map[string]any{"toolCallId": "tc-1", "kind": "execute", "title": "Run git status", "rawInput": map[string]any{"command": "git status"}},
+							"options": []map[string]any{
+								{"optionId": "always", "kind": "allow_always"},
+								{"optionId": "once", "kind": "allow_once"},
+								{"optionId": "deny", "kind": "reject_once"},
+							},
+						},
+					})
+					res := <-permResp
+					out, _ := res["outcome"].(map[string]any)
+					picked, _ := out["optionId"].(string)
+					write(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": "acp-s1",
+							"update": map[string]any{
+								"sessionUpdate": "tool_call_update",
+								"toolCallId":    "tc-1",
+								"status":        "completed",
+								"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": "picked=" + picked}}},
+							},
+						},
+					})
+					write(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": "acp-s1",
+							"update": map[string]any{
+								"sessionUpdate": "agent_message_chunk",
+								"content":       map[string]any{"type": "text", "text": "picked:" + picked},
+							},
+						},
+					})
+					write(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
+				default:
+					write(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "session/update",
+						"params": map[string]any{
+							"sessionId": "acp-s1",
+							"update": map[string]any{
+								"sessionUpdate": "agent_message_chunk",
+								"content":       map[string]any{"type": "text", "text": "hello acp"},
+							},
+						},
+					})
+					write(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
+				}
+			}()
+		}
+	}
+	os.Exit(0)
+}
+
+func fakeACPAdapter(t *testing.T) *Adapter {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	return NewGenericAdapter(Config{
+		Provider: protocol.ProviderClaude,
+		Binary:   exe,
+		Args:     []string{"-test.run=^TestHelperFakeACP$"},
+	})
+}
+
+func TestACPAdapterPermissionNeverPicksAllowAlwaysCancelAndResume(t *testing.T) {
+	ad := fakeACPAdapter(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:      t.TempDir(),
+		ExtraEnv: []string{"GO_WANT_FAKE_ACP=1"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+	if sess.ProviderSessionID() != "acp-s1" {
+		t.Fatalf("expected acp-s1, got %q", sess.ProviderSessionID())
+	}
+
+	if err := sess.Prompt(ctx, harness.PromptInput{Text: "need-perm"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+
+	var finalText string
+	var done bool
+	for !done {
+		select {
+		case ev := <-sess.Events():
+			switch ev.Kind {
+			case harness.EventApprovalRequested:
+				if ev.Approval.Risk != "high" {
+					t.Fatalf("expected execute tool risk=high, got %q", ev.Approval.Risk)
+				}
+				if err := sess.RespondApproval(ctx, ev.Approval.CorrelationID, true); err != nil {
+					t.Fatalf("RespondApproval: %v", err)
+				}
+			case harness.EventMessageCompleted:
+				finalText = ev.Text
+			case harness.EventTurnCompleted:
+				done = true
+			case harness.EventTurnFailed:
+				t.Fatalf("unexpected failure: %s", ev.Error)
+			}
+		case <-ctx.Done():
+			t.Fatal("timeout waiting for ACP approval turn")
+		}
+	}
+	if finalText != "picked:once" {
+		t.Fatalf("expected allow_once (never allow_always), got %q", finalText)
+	}
+
+	// Cancel turn
+	if err := sess.Prompt(ctx, harness.PromptInput{Text: "cancel-me"}); err != nil {
+		t.Fatalf("Prompt cancel-me: %v", err)
+	}
+	for {
+		ev := <-sess.Events()
+		if ev.Kind == harness.EventMessageDelta {
+			if err := sess.Cancel(ctx); err != nil {
+				t.Fatalf("Cancel: %v", err)
+			}
+		}
+		if ev.Kind == harness.EventTurnCancelled {
+			break
+		}
+	}
+
+	// Resume when agent does NOT support loadSession -> explicit ErrResumeUnsupported.
+	if _, err := ad.Resume(ctx, harness.ResumeOptions{
+		StartOptions:      harness.StartOptions{CWD: t.TempDir(), ExtraEnv: []string{"GO_WANT_FAKE_ACP=1", "FAKE_ACP_LOAD=0"}},
+		ProviderSessionID: "acp-s1",
+	}); !errors.Is(err, harness.ErrResumeUnsupported) {
+		t.Fatalf("expected ErrResumeUnsupported, got %v", err)
+	}
+
+	// Resume when agent supports loadSession -> succeeds.
+	resumed, err := ad.Resume(ctx, harness.ResumeOptions{
+		StartOptions:      harness.StartOptions{CWD: t.TempDir(), ExtraEnv: []string{"GO_WANT_FAKE_ACP=1", "FAKE_ACP_LOAD=1"}},
+		ProviderSessionID: "acp-s1",
+	})
+	if err != nil {
+		t.Fatalf("Resume supported: %v", err)
+	}
+	defer resumed.Close()
+}
