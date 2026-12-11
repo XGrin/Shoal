@@ -12,13 +12,15 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
-	"github.com/XGrin/Shoal/internal/transport"
+	"github.com/XGrin/Shoal/internal/rpcclient"
 )
 
 type discoveryInfo struct {
-	EngineID string `json:"engine_id"`
-	URL      string `json:"url"`
-	PID      int    `json:"pid"`
+	EngineID        string `json:"engine_id"`
+	URL             string `json:"url"`
+	RemoteURL       string `json:"remote_url,omitempty"`
+	CertFingerprint string `json:"cert_fingerprint,omitempty"`
+	PID             int    `json:"pid"`
 }
 
 func defaultDataDir() string {
@@ -33,36 +35,47 @@ func defaultDataDir() string {
 
 func main() {
 	var (
-		dataDir   = flag.String("data-dir", defaultDataDir(), "Engine data directory containing engine.json and engine.token")
-		wsURL     = flag.String("url", "", "Override Engine WebSocket URL")
-		tokenFile = flag.String("token-file", "", "Override bearer token file path")
-		timeout   = flag.Duration("timeout", 30*time.Second, "RPC request timeout")
+		dataDir         = flag.String("data-dir", defaultDataDir(), "Engine data directory containing engine.json and engine.token")
+		wsURL           = flag.String("url", "", "Override Engine WebSocket URL")
+		tokenFile       = flag.String("token-file", "", "Override bearer token file path")
+		certFingerprint = flag.String("cert-fingerprint", "", "Optional pinned SHA-256 certificate fingerprint for remote WSS")
+		timeout         = flag.Duration("timeout", 30*time.Second, "RPC request timeout")
 	)
 	flag.Parse()
 
 	args := flag.Args()
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: shoalctl [flags] <hello|stop|workspace|session|turn|approval|watch> ...")
+		fmt.Fprintln(os.Stderr, "usage: shoalctl [flags] <hello|stop|token|workspace|session|turn|approval|watch> ...")
 		os.Exit(2)
 	}
 
-	url := *wsURL
-	if url == "" {
+	rawURL := *wsURL
+	var disc discoveryInfo
+	if rawURL == "" {
 		b, err := os.ReadFile(filepath.Join(*dataDir, "engine.json"))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "shoalctl: read engine.json: %v\n", err)
 			os.Exit(1)
 		}
-		var info discoveryInfo
-		if err := json.Unmarshal(b, &info); err != nil || info.URL == "" {
+		if err := json.Unmarshal(b, &disc); err != nil || disc.URL == "" {
 			fmt.Fprintf(os.Stderr, "shoalctl: invalid engine.json\n")
 			os.Exit(1)
 		}
-		url = info.URL
+		rawURL = disc.URL
+	}
+
+	isLoopbackTarget := rpcclient.IsLoopbackURL(rawURL)
+	if (args[0] == "stop" || args[0] == "token") && !isLoopbackTarget {
+		fmt.Fprintf(os.Stderr, "shoalctl: %q is a local-only admin command and cannot target a non-loopback URL\n", args[0])
+		os.Exit(2)
 	}
 
 	tokPath := *tokenFile
 	if tokPath == "" {
+		if !isLoopbackTarget {
+			fmt.Fprintln(os.Stderr, "shoalctl: refusing to send local admin engine.token to a non-loopback URL; pass -token-file with a device token")
+			os.Exit(2)
+		}
 		tokPath = filepath.Join(*dataDir, "engine.token")
 	}
 	tokBytes, err := os.ReadFile(tokPath)
@@ -75,7 +88,10 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	c, err := transport.Dial(ctx, url, token)
+	c, err := rpcclient.DialWithOptions(ctx, rawURL, rpcclient.DialOptions{
+		Token:           token,
+		CertFingerprint: *certFingerprint,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "shoalctl: connect: %v\n", err)
 		os.Exit(1)
@@ -104,6 +120,50 @@ func main() {
 			fatal(err)
 		}
 		printJSON(map[string]bool{"stopped": true})
+
+	case "token":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("usage: shoalctl token <create|list|revoke> [label|credential_id]"))
+		}
+		switch args[1] {
+		case "create":
+			label := "remote-device"
+			if len(args) >= 3 {
+				label = strings.Join(args[2:], " ")
+			}
+			res, err := c.CreateToken(ctx, label)
+			if err != nil {
+				fatal(err)
+			}
+			out := map[string]any{
+				"credential": res.Credential,
+				"token":      res.Token,
+				"note":       "Save this token securely; it is shown only once.",
+			}
+			if disc.RemoteURL != "" {
+				out["remote_url"] = disc.RemoteURL
+			}
+			if disc.CertFingerprint != "" {
+				out["cert_fingerprint"] = disc.CertFingerprint
+			}
+			printJSON(out)
+		case "list":
+			res, err := c.ListTokens(ctx)
+			if err != nil {
+				fatal(err)
+			}
+			printJSON(res)
+		case "revoke":
+			if len(args) < 3 {
+				fatal(fmt.Errorf("usage: shoalctl token revoke <credential_id>"))
+			}
+			if err := c.RevokeToken(ctx, args[2]); err != nil {
+				fatal(err)
+			}
+			printJSON(map[string]any{"revoked": true, "credential_id": args[2]})
+		default:
+			fatal(fmt.Errorf("unknown token subcommand %q", args[1]))
+		}
 
 	case "workspace":
 		if len(args) < 2 {

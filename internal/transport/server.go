@@ -2,11 +2,13 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -22,21 +24,27 @@ const (
 	MaxFrameBytes           = rpcclient.MaxFrameBytes
 	ClientSendQueueSize     = 256
 	MaxSubscriptionsPerConn = 32
+	DefaultMaxConnections   = 64
 	PingInterval            = 30 * time.Second
 )
 
-// Server exposes an Engine over authenticated JSON-RPC 2.0 WebSocket.
+// Server exposes an Engine over authenticated JSON-RPC 2.0 WebSocket (loopback ws:// or remote wss://).
 type Server struct {
 	eng          *engine.Engine
 	tokens       *TokenStore
 	loopbackOnly bool
 	onShutdown   func()
+	maxConns     int
+	authLimiter  *AuthRateLimiter
 
-	mu    sync.Mutex
-	conns map[*clientConn]struct{}
+	mu          sync.Mutex
+	closing     bool
+	activeConns int
+	conns       map[*clientConn]struct{}
 
-	httpSrv *http.Server
-	ln      net.Listener
+	httpSrv    *http.Server
+	ln         net.Listener
+	serveErrCh chan error
 }
 
 // ServerOptions configures the WebSocket RPC server.
@@ -44,27 +52,68 @@ type ServerOptions struct {
 	LoopbackOnly bool
 	// OnShutdown is invoked on authenticated local loopback system.shutdown requests.
 	OnShutdown func()
+	// MaxConnections caps concurrent WebSocket RPC clients (defaults to DefaultMaxConnections).
+	MaxConnections int
+	// AuthFailLimit caps auth failures per IP per minute (defaults to 10; <0 disables).
+	AuthFailLimit int
 }
 
 // NewServer constructs a WebSocket JSON-RPC server backed by eng and tokens.
 func NewServer(eng *engine.Engine, tokens *TokenStore, opts ServerOptions) *Server {
+	maxConns := opts.MaxConnections
+	if maxConns <= 0 {
+		maxConns = DefaultMaxConnections
+	}
+	var limiter *AuthRateLimiter
+	if opts.AuthFailLimit >= 0 {
+		limit := opts.AuthFailLimit
+		if limit == 0 {
+			limit = 10
+		}
+		limiter = NewAuthRateLimiter(limit, time.Minute)
+	}
 	s := &Server{
 		eng:          eng,
 		tokens:       tokens,
 		loopbackOnly: opts.LoopbackOnly,
 		onShutdown:   opts.OnShutdown,
+		maxConns:     maxConns,
+		authLimiter:  limiter,
 		conns:        make(map[*clientConn]struct{}),
+		serveErrCh:   make(chan error, 1),
 	}
-	tokens.SetRevokeHook(s.disconnectClient)
+	tokens.AddRevokeHook(s.disconnectClient)
 	return s
 }
 
-// Start listens on addr (e.g. "127.0.0.1:0") and serves WebSocket RPC at /rpc.
+// Start listens on addr (e.g. "127.0.0.1:0") and serves plaintext WebSocket RPC at /rpc.
+// Plaintext Start is strictly restricted to loopback addresses.
 func (s *Server) Start(addr string) (string, error) {
+	if !IsLoopbackAddr(addr) {
+		return "", fmt.Errorf("refusing plaintext ws:// listener on non-loopback address %q (use StartTLS for remote WSS)", addr)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return "", err
 	}
+	return s.serveListener(ln, "ws")
+}
+
+// StartTLS listens on addr over TLS 1.2+ and serves authenticated WSS RPC at /rpc.
+func (s *Server) StartTLS(addr string, cert tls.Certificate) (string, error) {
+	rawLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", err
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{cert},
+	}
+	tlsLn := tls.NewListener(rawLn, tlsCfg)
+	return s.serveListener(tlsLn, "wss")
+}
+
+func (s *Server) serveListener(ln net.Listener, scheme string) (string, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", s.handleRPC)
 
@@ -74,9 +123,25 @@ func (s *Server) Start(addr string) (string, error) {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
-		_ = s.httpSrv.Serve(ln)
+		err := s.httpSrv.Serve(ln)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			select {
+			case s.serveErrCh <- err:
+			default:
+			}
+		}
 	}()
-	return "ws://" + ln.Addr().String() + "/rpc", nil
+	u := &url.URL{
+		Scheme: scheme,
+		Host:   ln.Addr().String(),
+		Path:   "/rpc",
+	}
+	return u.String(), nil
+}
+
+// ServeErr receives an error if the underlying HTTP/TLS listener terminates unexpectedly.
+func (s *Server) ServeErr() <-chan error {
+	return s.serveErrCh
 }
 
 // Addr returns the bound listener address, or empty if not started.
@@ -87,14 +152,21 @@ func (s *Server) Addr() string {
 	return s.ln.Addr().String()
 }
 
-// Close stops accepting new connections and closes active RPC sessions cleanly.
+// Close immediately stops accepting new connections, closes active WebSocket clients,
+// and drains the HTTP server cleanly within ctx.
 func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
+	s.closing = true
+	ln := s.ln
 	active := make([]*clientConn, 0, len(s.conns))
 	for cc := range s.conns {
 		active = append(active, cc)
 	}
 	s.mu.Unlock()
+
+	if ln != nil {
+		_ = ln.Close()
+	}
 	for _, cc := range active {
 		cc.close(websocket.StatusGoingAway, "engine shutting down")
 	}
@@ -131,17 +203,52 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Authenticate strictly via Authorization: Bearer header (never query string).
+	remoteIP := remoteHostIP(r.RemoteAddr)
+	if !s.authLimiter.Allow(remoteIP) {
+		http.Error(w, "too many authentication failures", http.StatusTooManyRequests)
+		return
+	}
 	authHeader := r.Header.Get("Authorization")
 	const prefix = "Bearer "
 	if !strings.HasPrefix(authHeader, prefix) {
+		s.authLimiter.RecordFailure(remoteIP)
 		http.Error(w, "missing bearer token", http.StatusUnauthorized)
 		return
 	}
-	clientID, ok := s.tokens.Verify(strings.TrimSpace(strings.TrimPrefix(authHeader, prefix)))
+	clientID, isAdmin, ok := s.tokens.VerifyForListener(strings.TrimSpace(strings.TrimPrefix(authHeader, prefix)), s.loopbackOnly)
 	if !ok {
+		s.authLimiter.RecordFailure(remoteIP)
 		http.Error(w, "invalid bearer token", http.StatusUnauthorized)
 		return
 	}
+	s.authLimiter.Reset(remoteIP)
+
+	// Atomically check closing state and reserve a connection slot before upgrading.
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		http.Error(w, "engine shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	if s.activeConns >= s.maxConns {
+		s.mu.Unlock()
+		http.Error(w, "connection limit reached", http.StatusServiceUnavailable)
+		return
+	}
+	s.activeConns++
+	s.mu.Unlock()
+
+	slotReleased := false
+	releaseSlot := func() {
+		if slotReleased {
+			return
+		}
+		slotReleased = true
+		s.mu.Lock()
+		s.activeConns--
+		s.mu.Unlock()
+	}
+	defer releaseSlot()
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// Origin was explicitly rejected above.
@@ -156,6 +263,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	cc := &clientConn{
 		srv:      s,
 		clientID: clientID,
+		isAdmin:  isAdmin,
 		ws:       ws,
 		ctx:      connCtx,
 		cancel:   connCancel,
@@ -163,7 +271,21 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		subs:     make(map[string]*engine.Subscription),
 	}
 
+	// Re-verify closing state and token revocation under s.mu before registering cc so a
+	// revoke/shutdown racing with websocket.Accept can never miss this connection.
 	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		connCancel()
+		_ = ws.Close(websocket.StatusGoingAway, "engine shutting down")
+		return
+	}
+	if !s.tokens.IsActive(clientID) {
+		s.mu.Unlock()
+		connCancel()
+		_ = ws.Close(websocket.StatusPolicyViolation, "token revoked")
+		return
+	}
 	s.conns[cc] = struct{}{}
 	s.mu.Unlock()
 
@@ -182,6 +304,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 type clientConn struct {
 	srv      *Server
 	clientID string
+	isAdmin  bool
 	ws       *websocket.Conn
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -288,6 +411,10 @@ func (c *clientConn) readLoop() {
 }
 
 func (c *clientConn) dispatch(req protocol.RPCMessage) {
+	if !c.srv.tokens.IsActive(c.clientID) {
+		c.close(websocket.StatusPolicyViolation, "token revoked")
+		return
+	}
 	switch req.Method {
 	case protocol.MethodSystemHello:
 		var p protocol.HelloParams
@@ -305,8 +432,8 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 		c.sendResult(req.ID, c.srv.eng.Hello())
 
 	case protocol.MethodSystemShutdown:
-		if !c.srv.loopbackOnly || c.srv.onShutdown == nil {
-			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "shutdown is only available on local loopback engines")
+		if !c.srv.loopbackOnly || !c.isAdmin || c.srv.onShutdown == nil {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "shutdown requires local loopback admin credentials")
 			return
 		}
 		c.sendResult(req.ID, map[string]bool{"ok": true})
@@ -315,6 +442,56 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			time.Sleep(30 * time.Millisecond)
 			c.srv.onShutdown()
 		}()
+
+	case protocol.MethodAuthTokenCreate:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "token management requires local loopback admin credentials")
+			return
+		}
+		var p protocol.TokenCreateParams
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid auth.token.create params")
+				return
+			}
+		}
+		cred, plaintext, err := c.srv.tokens.CreatePersisted(c.srv.eng.Store(), p.Label)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, protocol.TokenCreateResult{
+			Credential: cred,
+			Token:      plaintext,
+		})
+
+	case protocol.MethodAuthTokenList:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "token management requires local loopback admin credentials")
+			return
+		}
+		creds, err := c.srv.eng.Store().ListCredentials()
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, protocol.TokenListResult{Credentials: creds})
+
+	case protocol.MethodAuthTokenRevoke:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "token management requires local loopback admin credentials")
+			return
+		}
+		var p protocol.TokenRevokeParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.CredentialID) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid auth.token.revoke params")
+			return
+		}
+		if err := c.srv.tokens.RevokePersisted(c.srv.eng.Store(), p.CredentialID); err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, map[string]bool{"revoked": true})
 
 	case protocol.MethodWorkspaceList:
 		list, err := c.srv.eng.ListWorkspaces()
@@ -572,6 +749,13 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 // IsLoopbackAddr reports whether hostport targets a loopback address (127.0.0.1, ::1, localhost).
 func IsLoopbackAddr(hostport string) bool {
 	return isLoopbackHost(hostport)
+}
+
+func remoteHostIP(remoteAddr string) string {
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		return h
+	}
+	return remoteAddr
 }
 
 func isLoopbackHost(hostport string) bool {

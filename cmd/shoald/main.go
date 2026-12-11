@@ -5,27 +5,47 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/XGrin/Shoal/internal/daemon"
 )
 
 func main() {
 	var (
-		dataDir   = flag.String("data-dir", daemon.DefaultDataDir(), "Engine data directory (holds SQLite DB, lock, discovery metadata)")
-		listen    = flag.String("listen", "127.0.0.1:0", "WebSocket RPC listen address (default loopback ephemeral port)")
-		tokenFile = flag.String("token-file", "", "Path to 0600 bearer token file (default <data-dir>/engine.token)")
-		codexBin  = flag.String("codex-bin", "", "Optional explicit path to codex executable")
-		acpBin    = flag.String("acp-bin", "", "Optional explicit path to claude-agent-acp executable")
+		dataDir         = flag.String("data-dir", daemon.DefaultDataDir(), "Engine data directory (holds SQLite DB, lock, discovery metadata)")
+		listen          = flag.String("listen", "127.0.0.1:0", "Local loopback WebSocket RPC listen address")
+		remoteListen    = flag.String("remote-listen", "", "Optional explicit remote WSS listen address (e.g. 192.168.1.10:8443 or [::]:8443); disabled by default")
+		remoteAdvertise = flag.String("remote-advertise", "", "Optional client-reachable host[:port] to advertise when -remote-listen binds 0.0.0.0 or [::]")
+		tlsCert         = flag.String("tls-cert", "", "Optional PEM certificate path for -remote-listen (auto-generates self-signed ECDSA cert if omitted)")
+		tlsKey          = flag.String("tls-key", "", "Optional PEM private key path for -remote-listen")
+		tlsHosts        = flag.String("tls-hosts", "", "Optional comma-separated extra DNS/IP SANs for auto-generated TLS certificate")
+		tokenFile       = flag.String("token-file", "", "Path to 0600 bearer token file (default <data-dir>/engine.token)")
+		codexBin        = flag.String("codex-bin", "", "Optional explicit path to codex executable")
+		acpBin          = flag.String("acp-bin", "", "Optional explicit path to claude-agent-acp executable")
 	)
 	flag.Parse()
 
+	var hosts []string
+	if strings.TrimSpace(*tlsHosts) != "" {
+		for _, part := range strings.Split(*tlsHosts, ",") {
+			if h := strings.TrimSpace(part); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+	}
+
 	err := daemon.Run(context.Background(), daemon.Options{
-		DataDir:        *dataDir,
-		Listen:         *listen,
-		TokenFile:      *tokenFile,
-		CodexBin:       *codexBin,
-		ACPBin:         *acpBin,
-		PrintDiscovery: true,
+		DataDir:         *dataDir,
+		Listen:          *listen,
+		RemoteListen:    *remoteListen,
+		RemoteAdvertise: *remoteAdvertise,
+		TLSCert:         *tlsCert,
+		TLSKey:          *tlsKey,
+		TLSHosts:        hosts,
+		TokenFile:       *tokenFile,
+		CodexBin:        *codexBin,
+		ACPBin:          *acpBin,
+		PrintDiscovery:  true,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "shoald: %v\n", err)

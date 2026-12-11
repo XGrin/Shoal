@@ -16,6 +16,9 @@ const (
 const (
 	MethodSystemHello        = "system.hello"
 	MethodSystemShutdown     = "system.shutdown"
+	MethodAuthTokenCreate    = "auth.token.create"
+	MethodAuthTokenList      = "auth.token.list"
+	MethodAuthTokenRevoke    = "auth.token.revoke"
 	MethodWorkspaceList      = "workspace.list"
 	MethodWorkspaceAdd       = "workspace.add"
 	MethodWorkspaceRemove    = "workspace.remove"
@@ -413,4 +416,30 @@ type SessionSubscribeResult struct {
 
 type SessionUnsubscribeParams struct {
 	SubscriptionID string `json:"subscription_id"`
+}
+
+// Credential summarizes a persisted per-device bearer credential (never contains token or hash).
+type Credential struct {
+	ID        string     `json:"id"`
+	Label     string     `json:"label"`
+	CreatedAt time.Time  `json:"created_at"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+}
+
+type TokenCreateParams struct {
+	Label string `json:"label"`
+}
+
+// TokenCreateResult returns the initial plaintext bearer token ONCE alongside credential metadata.
+type TokenCreateResult struct {
+	Credential Credential `json:"credential"`
+	Token      string     `json:"token"`
+}
+
+type TokenListResult struct {
+	Credentials []Credential `json:"credentials"`
+}
+
+type TokenRevokeParams struct {
+	CredentialID string `json:"credential_id"`
 }

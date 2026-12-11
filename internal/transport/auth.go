@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/storage"
 )
 
 // GenerateToken returns a 32-byte cryptographically random bearer token.
@@ -69,17 +72,20 @@ func LoadOrCreateTokenFile(path string) (string, error) {
 }
 
 type tokenEntry struct {
-	id      string
-	label   string
-	hash    [32]byte
-	revoked bool
+	id        string
+	label     string
+	hash      [32]byte
+	localOnly bool
+	revoked   bool
 }
 
-// TokenStore validates bearer tokens in constant time using SHA-256 digests and supports live revocation.
+// TokenStore validates bearer tokens in constant time using SHA-256 digests and supports live revocation
+// across one or more RPC listeners (local loopback + optional remote WSS).
 type TokenStore struct {
-	mu       sync.RWMutex
-	entries  map[string]*tokenEntry
-	onRevoke func(clientID string)
+	credMu      sync.Mutex // serializes SQLite+memory credential create/revoke pairs
+	mu          sync.RWMutex
+	entries     map[string]*tokenEntry
+	revokeHooks []func(clientID string)
 }
 
 func NewTokenStore() *TokenStore {
@@ -88,9 +94,49 @@ func NewTokenStore() *TokenStore {
 	}
 }
 
+// CreatePersisted generates a 32-byte bearer token, persists its SHA-256 hash in st, and registers
+// it in memory atomically under credMu so a concurrent revoke cannot race with creation.
+func (s *TokenStore) CreatePersisted(st *storage.Store, label string) (protocol.Credential, string, error) {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+
+	plaintext, err := GenerateToken()
+	if err != nil {
+		return protocol.Credential{}, "", err
+	}
+	digest := HashToken(plaintext)
+	cred, err := st.CreateCredential(label, hex.EncodeToString(digest[:]))
+	if err != nil {
+		return protocol.Credential{}, "", err
+	}
+	s.AddHash(cred.ID, cred.Label, digest)
+	return cred, plaintext, nil
+}
+
+// RevokePersisted marks credentialID revoked in SQLite and immediately disconnects all active
+// sessions using it across every attached listener under credMu.
+func (s *TokenStore) RevokePersisted(st *storage.Store, credentialID string) error {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+
+	if err := st.RevokeCredential(credentialID); err != nil {
+		return err
+	}
+	s.Revoke(credentialID)
+	return nil
+}
+
 func (s *TokenStore) SetRevokeHook(fn func(clientID string)) {
+	s.AddRevokeHook(fn)
+}
+
+// AddRevokeHook registers a listener callback triggered whenever a credential is revoked.
+func (s *TokenStore) AddRevokeHook(fn func(clientID string)) {
+	if fn == nil {
+		return
+	}
 	s.mu.Lock()
-	s.onRevoke = fn
+	s.revokeHooks = append(s.revokeHooks, fn)
 	s.mu.Unlock()
 }
 
@@ -99,6 +145,28 @@ func (s *TokenStore) SetRevokeHook(fn func(clientID string)) {
 func (s *TokenStore) AddToken(label, plaintext string) string {
 	digest := HashToken(plaintext)
 	id := "tok-" + hex.EncodeToString(digest[:8])
+	s.AddHash(id, label, digest)
+	return id
+}
+
+// AddLocalOnlyToken registers a bearer token restricted strictly to local loopback listeners
+// (e.g. shoald's local-default engine.token, which must never be accepted on remote WSS ports).
+func (s *TokenStore) AddLocalOnlyToken(label, plaintext string) string {
+	digest := HashToken(plaintext)
+	id := "tok-" + hex.EncodeToString(digest[:8])
+	s.mu.Lock()
+	s.entries[id] = &tokenEntry{
+		id:        id,
+		label:     label,
+		hash:      digest,
+		localOnly: true,
+	}
+	s.mu.Unlock()
+	return id
+}
+
+// AddHash registers an already-hashed credential under an explicit ID (e.g. loaded from SQLite).
+func (s *TokenStore) AddHash(id, label string, digest [32]byte) {
 	s.mu.Lock()
 	s.entries[id] = &tokenEntry{
 		id:    id,
@@ -106,43 +174,199 @@ func (s *TokenStore) AddToken(label, plaintext string) string {
 		hash:  digest,
 	}
 	s.mu.Unlock()
-	return id
+}
+
+// LoadFromStore loads all active (non-revoked) persisted credentials from SQLite into TokenStore.
+func (s *TokenStore) LoadFromStore(st *storage.Store) error {
+	recs, err := st.ListActiveCredentialRecords()
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		raw, err := hex.DecodeString(r.TokenHash)
+		if err != nil || len(raw) != 32 {
+			continue
+		}
+		var digest [32]byte
+		copy(digest[:], raw)
+		s.AddHash(r.ID, r.Label, digest)
+	}
+	return nil
 }
 
 // Verify checks Authorization bearer token in constant time and returns the client ID if valid.
 func (s *TokenStore) Verify(plaintext string) (string, bool) {
+	id, _, ok := s.VerifyForListener(plaintext, true)
+	return id, ok
+}
+
+// VerifyForListener checks Authorization bearer token in constant time, rejecting local-only
+// admin tokens on non-loopback remote WSS listeners. Returns (clientID, isAdmin, ok).
+func (s *TokenStore) VerifyForListener(plaintext string, isLoopbackListener bool) (string, bool, bool) {
 	if plaintext == "" {
-		return "", false
+		return "", false, false
 	}
 	got := HashToken(plaintext)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	var matchedID string
+	var isAdmin bool
 	matched := 0
 	for _, e := range s.entries {
-		if e.revoked {
+		if e.revoked || (e.localOnly && !isLoopbackListener) {
 			continue
 		}
 		if subtle.ConstantTimeCompare(got[:], e.hash[:]) == 1 {
 			matched = 1
 			matchedID = e.id
+			isAdmin = e.localOnly
 		}
 	}
-	return matchedID, matched == 1
+	return matchedID, isAdmin, matched == 1
 }
 
-// Revoke marks a client token revoked and triggers active connection termination.
+// IsActive reports whether clientID is currently registered and not revoked.
+func (s *TokenStore) IsActive(clientID string) bool {
+	s.mu.RLock()
+	e, ok := s.entries[clientID]
+	active := ok && !e.revoked
+	s.mu.RUnlock()
+	return active
+}
+
+// Revoke marks a client token revoked and triggers active connection termination on all attached servers.
 func (s *TokenStore) Revoke(clientID string) bool {
 	s.mu.Lock()
 	e, ok := s.entries[clientID]
 	if ok {
 		e.revoked = true
 	}
-	hook := s.onRevoke
+	hooks := make([]func(string), len(s.revokeHooks))
+	copy(hooks, s.revokeHooks)
 	s.mu.Unlock()
-	if ok && hook != nil {
-		hook(clientID)
+	if ok {
+		for _, hook := range hooks {
+			hook(clientID)
+		}
 	}
 	return ok
+}
+
+// AuthRateLimiter bounds failed authentication attempts per remote IP within a sliding window.
+type AuthRateLimiter struct {
+	mu       sync.Mutex
+	maxFails int
+	window   time.Duration
+	fails    map[string][]time.Time
+}
+
+func NewAuthRateLimiter(maxFails int, window time.Duration) *AuthRateLimiter {
+	if maxFails <= 0 {
+		maxFails = 10
+	}
+	if window <= 0 {
+		window = time.Minute
+	}
+	return &AuthRateLimiter{
+		maxFails: maxFails,
+		window:   window,
+		fails:    make(map[string][]time.Time),
+	}
+}
+
+func (l *AuthRateLimiter) Allow(ip string) bool {
+	if l == nil {
+		return true
+	}
+	now := time.Now()
+	cutoff := now.Add(-l.window)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	list := l.pruneLocked(ip, cutoff)
+	return len(list) < l.maxFails
+}
+
+func (l *AuthRateLimiter) RecordFailure(ip string) {
+	if l == nil {
+		return
+	}
+	now := time.Now()
+	cutoff := now.Add(-l.window)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// Bound total tracked IP keys while preserving active rate-limited blocks.
+	if len(l.fails) >= 4096 {
+		for k := range l.fails {
+			if len(l.pruneLocked(k, cutoff)) == 0 {
+				delete(l.fails, k)
+			}
+		}
+		// If still full, evict non-blocked entries with oldest last-failure timestamp first.
+		for len(l.fails) >= 4096 {
+			var victim string
+			var oldest time.Time
+			for k, v := range l.fails {
+				if len(v) >= l.maxFails {
+					continue
+				}
+				last := v[len(v)-1]
+				if victim == "" || last.Before(oldest) {
+					victim = k
+					oldest = last
+				}
+			}
+			if victim == "" {
+				// All entries are actively blocked; evict single oldest block rather than wiping all.
+				for k, v := range l.fails {
+					last := v[len(v)-1]
+					if victim == "" || last.Before(oldest) {
+						victim = k
+						oldest = last
+					}
+				}
+			}
+			if victim == "" {
+				break
+			}
+			delete(l.fails, victim)
+		}
+	}
+	list := l.pruneLocked(ip, cutoff)
+	if len(list) < l.maxFails {
+		l.fails[ip] = append(list, now)
+	} else {
+		// Keep slice bounded at maxFails while sliding the window forward.
+		copy(list, list[1:])
+		list[len(list)-1] = now
+		l.fails[ip] = list
+	}
+}
+
+func (l *AuthRateLimiter) Reset(ip string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	delete(l.fails, ip)
+	l.mu.Unlock()
+}
+
+func (l *AuthRateLimiter) pruneLocked(ip string, cutoff time.Time) []time.Time {
+	list := l.fails[ip]
+	i := 0
+	for i < len(list) && list[i].Before(cutoff) {
+		i++
+	}
+	if i > 0 {
+		list = append([]time.Time(nil), list[i:]...)
+		if len(list) == 0 {
+			delete(l.fails, ip)
+			return nil
+		}
+		l.fails[ip] = list
+	}
+	return list
 }

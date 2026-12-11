@@ -42,18 +42,26 @@ type rpcResult struct {
 
 // Dial connects to a shoald WebSocket endpoint using Authorization: Bearer <token>.
 func Dial(ctx context.Context, wsURL, token string) (*Client, error) {
-	hdr := http.Header{}
-	if token != "" {
-		hdr.Set("Authorization", "Bearer "+token)
+	return DialWithOptions(ctx, wsURL, DialOptions{Token: token})
+}
+
+// DialWithOptions connects to a local loopback ws:// or remote wss:// shoald Engine with strict
+// TLS verification (standard CA chain or explicit SHA-256 certificate fingerprint pinning).
+func DialWithOptions(ctx context.Context, wsURL string, opts DialOptions) (*Client, error) {
+	cleanURL, httpClient, err := validateAndBuildHTTPClient(wsURL, opts)
+	if err != nil {
+		return nil, err
 	}
-	ws, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+	hdr := http.Header{}
+	if opts.Token != "" {
+		hdr.Set("Authorization", "Bearer "+opts.Token)
+	}
+	ws, resp, err := websocket.Dial(ctx, cleanURL, &websocket.DialOptions{
+		HTTPClient: httpClient,
 		HTTPHeader: hdr,
 	})
 	if err != nil {
-		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return nil, fmt.Errorf("%w: HTTP %d", ErrAuthFailed, resp.StatusCode)
-		}
-		return nil, err
+		return nil, classifyDialError(err, resp)
 	}
 	ws.SetReadLimit(MaxFrameBytes)
 
@@ -150,11 +158,37 @@ func (c *Client) Hello(ctx context.Context, params protocol.HelloParams) (protoc
 	}
 	var out protocol.HelloResult
 	err := c.Call(ctx, protocol.MethodSystemHello, params, &out)
-	return out, err
+	if err != nil {
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeVersionMismatch {
+			return out, fmt.Errorf("%w: %w", ErrVersionMismatch, rpcErr)
+		}
+		return out, err
+	}
+	if out.ProtocolMajor != protocol.ProtocolMajor {
+		return out, fmt.Errorf("%w: engine=%d client=%d", ErrVersionMismatch, out.ProtocolMajor, protocol.ProtocolMajor)
+	}
+	return out, nil
 }
 
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.Call(ctx, protocol.MethodSystemShutdown, nil, nil)
+}
+
+func (c *Client) CreateToken(ctx context.Context, label string) (protocol.TokenCreateResult, error) {
+	var out protocol.TokenCreateResult
+	err := c.Call(ctx, protocol.MethodAuthTokenCreate, protocol.TokenCreateParams{Label: label}, &out)
+	return out, err
+}
+
+func (c *Client) ListTokens(ctx context.Context) ([]protocol.Credential, error) {
+	var out protocol.TokenListResult
+	err := c.Call(ctx, protocol.MethodAuthTokenList, nil, &out)
+	return out.Credentials, err
+}
+
+func (c *Client) RevokeToken(ctx context.Context, credentialID string) error {
+	return c.Call(ctx, protocol.MethodAuthTokenRevoke, protocol.TokenRevokeParams{CredentialID: credentialID}, nil)
 }
 
 func (c *Client) AddWorkspace(ctx context.Context, params protocol.WorkspaceAddParams) (protocol.Workspace, error) {
