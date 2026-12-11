@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -554,6 +556,7 @@ func TestEnginePaginatedReplayOver2000EventsAndSlowSubscriberEviction(t *testing
 				return
 			}
 		}
+		fastGot <- count
 	}()
 
 	for i := 1; i <= 600; i++ {
@@ -563,6 +566,9 @@ func TestEnginePaginatedReplayOver2000EventsAndSlowSubscriberEviction(t *testing
 			Kind:      protocol.EventMessageDelta,
 		}
 		eng.publish(ev)
+		if i%64 == 0 {
+			time.Sleep(time.Millisecond)
+		}
 	}
 
 	select {
@@ -576,5 +582,132 @@ func TestEnginePaginatedReplayOver2000EventsAndSlowSubscriberEviction(t *testing
 
 	if !slow.Evicted() {
 		t.Fatalf("expected slow subscriber Evicted() == true")
+	}
+}
+
+type configurableFakeAdapter struct {
+	fakeAdapter
+	bin string
+}
+
+func (a *configurableFakeAdapter) BinaryOverride() string        { return a.bin }
+func (a *configurableFakeAdapter) SetBinaryOverride(path string) { a.bin = path }
+func (a *configurableFakeAdapter) Capabilities() protocol.Capabilities {
+	caps := a.fakeAdapter.Capabilities()
+	caps.BinaryPath = a.bin
+	caps.Available = a.bin != ""
+	return caps
+}
+
+func TestEngineConfigureAndInstallProviderValidation(t *testing.T) {
+	dataDir := t.TempDir()
+	ad1 := &configurableFakeAdapter{fakeAdapter: fakeAdapter{provider: protocol.ProviderCodex}}
+	eng, err := Open(Config{
+		DataDir:  dataDir,
+		Adapters: []harness.Adapter{ad1},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// Reject directory, nonexistent path, and non-executable file as executable path.
+	if _, err := eng.ConfigureProvider(protocol.ProviderConfigureParams{
+		Provider:   protocol.ProviderCodex,
+		BinaryPath: dataDir,
+	}); err == nil {
+		t.Fatalf("expected error when configuring a directory as executable path")
+	}
+	if _, err := eng.ConfigureProvider(protocol.ProviderConfigureParams{
+		Provider:   protocol.ProviderCodex,
+		BinaryPath: filepath.Join(dataDir, "does-not-exist"),
+	}); err == nil {
+		t.Fatalf("expected error when configuring nonexistent executable path")
+	}
+	nonExec := filepath.Join(dataDir, "plain.txt")
+	if err := os.WriteFile(nonExec, []byte("not-exec"), 0o600); err != nil {
+		t.Fatalf("write nonExec: %v", err)
+	}
+	if _, err := eng.ConfigureProvider(protocol.ProviderConfigureParams{
+		Provider:   protocol.ProviderCodex,
+		BinaryPath: nonExec,
+	}); err == nil {
+		t.Fatalf("expected error when configuring non-executable file")
+	}
+
+	// Reject unknown provider on install.
+	if _, err := eng.InstallProvider(context.Background(), protocol.Provider("evil-shell")); err == nil {
+		t.Fatalf("expected InstallProvider to reject non-catalog provider")
+	}
+
+	// Persist valid executable path and verify restoration across Engine restart.
+	customBin := filepath.Join(dataDir, "custom-codex")
+	if err := os.WriteFile(customBin, []byte("#!/bin/sh\necho 0.177.0\n"), 0o755); err != nil {
+		t.Fatalf("write customBin: %v", err)
+	}
+	cap, err := eng.ConfigureProvider(protocol.ProviderConfigureParams{
+		Provider:   protocol.ProviderCodex,
+		BinaryPath: customBin,
+	})
+	if err != nil {
+		t.Fatalf("ConfigureProvider: %v", err)
+	}
+	if !cap.Available || cap.BinaryPath != customBin {
+		t.Fatalf("unexpected capabilities after configure: %+v", cap)
+	}
+
+	// Verify DeleteSession closes active subscriptions and fires AddSessionDeletedHook.
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Del", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	deletedCh := make(chan string, 1)
+	unreg := eng.AddSessionDeletedHook(func(id string) { deletedCh <- id })
+	defer unreg()
+
+	if err := eng.DeleteSession(sess.ID); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	select {
+	case got := <-deletedCh:
+		if got != sess.ID {
+			t.Fatalf("deleted hook got %q, want %q", got, sess.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for session deleted hook")
+	}
+	select {
+	case _, open := <-sub.Events:
+		if open {
+			t.Fatalf("expected subscription channel closed after DeleteSession")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for subscription to close after DeleteSession")
+	}
+
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	ad2 := &configurableFakeAdapter{fakeAdapter: fakeAdapter{provider: protocol.ProviderCodex}}
+	eng2, err := Open(Config{
+		DataDir:  dataDir,
+		Adapters: []harness.Adapter{ad2},
+	})
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer eng2.Close()
+
+	list := eng2.ListProviders()
+	if len(list) != 1 || list[0].BinaryPath != customBin {
+		t.Fatalf("expected persisted custom binary path %q after reopen, got %+v", customBin, list)
 	}
 }

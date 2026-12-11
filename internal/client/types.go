@@ -26,14 +26,17 @@ const (
 
 // ProviderCapability advertises an Agent backend registered on a Host Engine.
 type ProviderCapability struct {
-	Provider  Provider
-	Available bool
-	Resume    bool
-	Cancel    bool
-	Approvals bool
-	Streaming bool
-	Models    []string
-	Detail    string
+	Provider        Provider
+	Available       bool
+	Version         string
+	BinaryPath      string
+	Resume          bool
+	Cancel          bool
+	Approvals       bool
+	Streaming       bool
+	ReasoningEffort bool
+	Models          []string
+	Detail          string
 }
 
 // Host represents a single Engine instance. Every Engine owns its own data;
@@ -226,9 +229,10 @@ type DiffFile struct {
 
 // SendOptions carries per-turn Agent overrides chosen in the composer.
 type SendOptions struct {
-	Provider       Provider
-	Model          string
-	PermissionMode PermissionMode
+	Provider        Provider
+	Model           string
+	PermissionMode  PermissionMode
+	ReasoningEffort string
 }
 
 // EventKind identifies asynchronous updates pushed from Client Core to the UI.

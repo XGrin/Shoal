@@ -1,0 +1,213 @@
+package client
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// LocalEnginePrefs controls whether the desktop client automatically starts the bundled local
+// shoald Engine on launch and whether it stops the local Engine when the client exits.
+type LocalEnginePrefs struct {
+	AutoStartOnLaunch bool `json:"auto_start_on_launch"`
+	StopOnExit        bool `json:"stop_on_exit"`
+}
+
+// AgentPrefs persists user enable/disable toggles for Agents and individual models,
+// plus optional custom model IDs added in Settings -> Agent.
+type AgentPrefs struct {
+	DisabledProviders map[string]bool     `json:"disabled_providers,omitempty"`
+	DisabledModels    map[string]bool     `json:"disabled_models,omitempty"`
+	CustomModels      map[string][]string `json:"custom_models,omitempty"`
+}
+
+// DefaultAgentPrefs returns an initialized empty AgentPrefs (all installed Agents & models enabled).
+func DefaultAgentPrefs() AgentPrefs {
+	return AgentPrefs{
+		DisabledProviders: map[string]bool{},
+		DisabledModels:    map[string]bool{},
+		CustomModels:      map[string][]string{},
+	}
+}
+
+// ModelPrefKey builds the stable composite key "<provider>:<model>" used in DisabledModels.
+func ModelPrefKey(prov Provider, model string) string {
+	return string(prov) + ":" + strings.TrimSpace(model)
+}
+
+// IsProviderEnabled reports whether prov is enabled (default true unless explicitly disabled).
+func (p AgentPrefs) IsProviderEnabled(prov Provider) bool {
+	if p.DisabledProviders == nil {
+		return true
+	}
+	return !p.DisabledProviders[string(prov)]
+}
+
+// IsModelEnabled reports whether model under prov is enabled (default true unless explicitly disabled).
+func (p AgentPrefs) IsModelEnabled(prov Provider, model string) bool {
+	if p.DisabledModels == nil {
+		return true
+	}
+	return !p.DisabledModels[ModelPrefKey(prov, model)]
+}
+
+// Clone returns a deep copy safe for immutable signal updates.
+func (p AgentPrefs) Clone() AgentPrefs {
+	out := DefaultAgentPrefs()
+	for k, v := range p.DisabledProviders {
+		if v {
+			out.DisabledProviders[k] = true
+		}
+	}
+	for k, v := range p.DisabledModels {
+		if v {
+			out.DisabledModels[k] = true
+		}
+	}
+	for k, list := range p.CustomModels {
+		if len(list) > 0 {
+			cp := make([]string, len(list))
+			copy(cp, list)
+			out.CustomModels[k] = cp
+		}
+	}
+	return out
+}
+
+// DefaultLocalEnginePrefs returns the default desktop lifecycle policy: start with client and stop on exit.
+func DefaultLocalEnginePrefs() LocalEnginePrefs {
+	return LocalEnginePrefs{
+		AutoStartOnLaunch: true,
+		StopOnExit:        true,
+	}
+}
+
+type prefsFile struct {
+	AutoStartOnLaunch *bool               `json:"auto_start_on_launch,omitempty"`
+	StopOnExit        *bool               `json:"stop_on_exit,omitempty"`
+	DisabledProviders map[string]bool     `json:"disabled_providers,omitempty"`
+	DisabledModels    map[string]bool     `json:"disabled_models,omitempty"`
+	CustomModels      map[string][]string `json:"custom_models,omitempty"`
+}
+
+// PrefsStore persists non-secret client preferences to <dir>/prefs.json with atomic rename.
+type PrefsStore struct {
+	mu   sync.Mutex
+	path string
+}
+
+// NewPrefsStore creates a PrefsStore backed by <dir>/prefs.json.
+func NewPrefsStore(dir string) *PrefsStore {
+	p := ""
+	if dir != "" {
+		p = filepath.Join(dir, "prefs.json")
+	}
+	return &PrefsStore{path: p}
+}
+
+func (s *PrefsStore) readFileLocked() prefsFile {
+	var pf prefsFile
+	if s == nil || s.path == "" {
+		return pf
+	}
+	b, err := os.ReadFile(s.path)
+	if err != nil {
+		return pf
+	}
+	_ = json.Unmarshal(b, &pf)
+	return pf
+}
+
+func (s *PrefsStore) writeFileLocked(pf prefsFile) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(pf, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	var renameErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		renameErr = os.Rename(tmp, s.path)
+		if renameErr == nil {
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	_ = os.Remove(tmp)
+	return renameErr
+}
+
+// Load returns persisted LocalEnginePrefs, falling back to defaults if the file does not exist.
+func (s *PrefsStore) Load() LocalEnginePrefs {
+	def := DefaultLocalEnginePrefs()
+	if s == nil || s.path == "" {
+		return def
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf := s.readFileLocked()
+	if pf.AutoStartOnLaunch != nil {
+		def.AutoStartOnLaunch = *pf.AutoStartOnLaunch
+	}
+	if pf.StopOnExit != nil {
+		def.StopOnExit = *pf.StopOnExit
+	}
+	return def
+}
+
+// Save atomically persists LocalEnginePrefs while preserving other preference sections.
+func (s *PrefsStore) Save(p LocalEnginePrefs) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf := s.readFileLocked()
+	autoStart := p.AutoStartOnLaunch
+	stopOnExit := p.StopOnExit
+	pf.AutoStartOnLaunch = &autoStart
+	pf.StopOnExit = &stopOnExit
+	return s.writeFileLocked(pf)
+}
+
+// LoadAgentPrefs returns persisted AgentPrefs, falling back to empty defaults.
+func (s *PrefsStore) LoadAgentPrefs() AgentPrefs {
+	def := DefaultAgentPrefs()
+	if s == nil || s.path == "" {
+		return def
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf := s.readFileLocked()
+	return AgentPrefs{
+		DisabledProviders: pf.DisabledProviders,
+		DisabledModels:    pf.DisabledModels,
+		CustomModels:      pf.CustomModels,
+	}.Clone()
+}
+
+// SaveAgentPrefs atomically persists AgentPrefs while preserving LocalEnginePrefs.
+func (s *PrefsStore) SaveAgentPrefs(p AgentPrefs) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf := s.readFileLocked()
+	cp := p.Clone()
+	pf.DisabledProviders = cp.DisabledProviders
+	pf.DisabledModels = cp.DisabledModels
+	pf.CustomModels = cp.CustomModels
+	return s.writeFileLocked(pf)
+}

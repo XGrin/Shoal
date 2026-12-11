@@ -30,21 +30,25 @@ const (
 
 // Server exposes an Engine over authenticated JSON-RPC 2.0 WebSocket (loopback ws:// or remote wss://).
 type Server struct {
-	eng          *engine.Engine
-	tokens       *TokenStore
-	loopbackOnly bool
-	onShutdown   func()
-	maxConns     int
-	authLimiter  *AuthRateLimiter
+	eng             *engine.Engine
+	tokens          *TokenStore
+	loopbackOnly    bool
+	onShutdown      func()
+	remoteStatus    func() protocol.RemoteAccessStatus
+	setRemoteAccess func(ctx context.Context, enabled bool, listenAddr string) (protocol.RemoteAccessStatus, error)
+	maxConns        int
+	authLimiter     *AuthRateLimiter
 
 	mu          sync.Mutex
 	closing     bool
 	activeConns int
 	conns       map[*clientConn]struct{}
 
-	httpSrv    *http.Server
-	ln         net.Listener
-	serveErrCh chan error
+	httpSrv      *http.Server
+	ln           net.Listener
+	unregRevoke  func()
+	unregDeleted func()
+	serveErrCh   chan error
 }
 
 // ServerOptions configures the WebSocket RPC server.
@@ -52,6 +56,9 @@ type ServerOptions struct {
 	LoopbackOnly bool
 	// OnShutdown is invoked on authenticated local loopback system.shutdown requests.
 	OnShutdown func()
+	// RemoteStatus / SetRemoteAccess optionally let local loopback admins toggle remote WSS access live.
+	RemoteStatus    func() protocol.RemoteAccessStatus
+	SetRemoteAccess func(ctx context.Context, enabled bool, listenAddr string) (protocol.RemoteAccessStatus, error)
 	// MaxConnections caps concurrent WebSocket RPC clients (defaults to DefaultMaxConnections).
 	MaxConnections int
 	// AuthFailLimit caps auth failures per IP per minute (defaults to 10; <0 disables).
@@ -73,16 +80,17 @@ func NewServer(eng *engine.Engine, tokens *TokenStore, opts ServerOptions) *Serv
 		limiter = NewAuthRateLimiter(limit, time.Minute)
 	}
 	s := &Server{
-		eng:          eng,
-		tokens:       tokens,
-		loopbackOnly: opts.LoopbackOnly,
-		onShutdown:   opts.OnShutdown,
-		maxConns:     maxConns,
-		authLimiter:  limiter,
-		conns:        make(map[*clientConn]struct{}),
-		serveErrCh:   make(chan error, 1),
+		eng:             eng,
+		tokens:          tokens,
+		loopbackOnly:    opts.LoopbackOnly,
+		onShutdown:      opts.OnShutdown,
+		remoteStatus:    opts.RemoteStatus,
+		setRemoteAccess: opts.SetRemoteAccess,
+		maxConns:        maxConns,
+		authLimiter:     limiter,
+		conns:           make(map[*clientConn]struct{}),
+		serveErrCh:      make(chan error, 1),
 	}
-	tokens.AddRevokeHook(s.disconnectClient)
 	return s
 }
 
@@ -117,11 +125,19 @@ func (s *Server) serveListener(ln net.Listener, scheme string) (string, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", s.handleRPC)
 
+	s.mu.Lock()
+	if s.unregRevoke == nil && s.tokens != nil {
+		s.unregRevoke = s.tokens.AddRevokeHook(s.disconnectClient)
+	}
+	if s.unregDeleted == nil && s.eng != nil {
+		s.unregDeleted = s.eng.AddSessionDeletedHook(s.broadcastSessionDeleted)
+	}
 	s.ln = ln
 	s.httpSrv = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	s.mu.Unlock()
 	go func() {
 		err := s.httpSrv.Serve(ln)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
@@ -158,12 +174,22 @@ func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
 	s.closing = true
 	ln := s.ln
+	unreg := s.unregRevoke
+	s.unregRevoke = nil
+	unregDel := s.unregDeleted
+	s.unregDeleted = nil
 	active := make([]*clientConn, 0, len(s.conns))
 	for cc := range s.conns {
 		active = append(active, cc)
 	}
 	s.mu.Unlock()
 
+	if unreg != nil {
+		unreg()
+	}
+	if unregDel != nil {
+		unregDel()
+	}
 	if ln != nil {
 		_ = ln.Close()
 	}
@@ -187,6 +213,31 @@ func (s *Server) disconnectClient(clientID string) {
 	s.mu.Unlock()
 	for _, cc := range targets {
 		cc.close(websocket.StatusPolicyViolation, "token revoked")
+	}
+}
+
+func (s *Server) broadcastSessionDeleted(sessionID string) {
+	raw, err := json.Marshal(protocol.SessionEvent{
+		SessionID: sessionID,
+		Kind:      protocol.EventSessionDeleted,
+		Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		return
+	}
+	msg := protocol.RPCMessage{
+		JSONRPC: protocol.JSONRPCVersion,
+		Method:  protocol.MethodSessionEvent,
+		Params:  raw,
+	}
+	s.mu.Lock()
+	targets := make([]*clientConn, 0, len(s.conns))
+	for cc := range s.conns {
+		targets = append(targets, cc)
+	}
+	s.mu.Unlock()
+	for _, cc := range targets {
+		cc.enqueue(msg)
 	}
 }
 
@@ -443,6 +494,40 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			c.srv.onShutdown()
 		}()
 
+	case protocol.MethodRemoteAccessStatus:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "remote access management requires local loopback admin credentials")
+			return
+		}
+		var st protocol.RemoteAccessStatus
+		if c.srv.remoteStatus != nil {
+			st = c.srv.remoteStatus()
+		}
+		c.sendResult(req.ID, st)
+
+	case protocol.MethodRemoteAccessSet:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "remote access management requires local loopback admin credentials")
+			return
+		}
+		if c.srv.setRemoteAccess == nil {
+			c.sendError(req.ID, protocol.ErrCodeInternal, "runtime remote access toggle unavailable")
+			return
+		}
+		var p protocol.RemoteAccessSetParams
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid system.remote.set params")
+				return
+			}
+		}
+		st, err := c.srv.setRemoteAccess(c.ctx, p.Enabled, p.ListenAddr)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, st)
+
 	case protocol.MethodAuthTokenCreate:
 		if !c.srv.loopbackOnly || !c.isAdmin {
 			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "token management requires local loopback admin credentials")
@@ -526,6 +611,50 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 		}
 		c.sendResult(req.ID, map[string]bool{"ok": true})
 
+	case protocol.MethodProviderList:
+		c.sendResult(req.ID, protocol.ProviderListResult{
+			Providers: c.srv.eng.ListProviders(),
+		})
+
+	case protocol.MethodProviderConfigure:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "provider configuration requires local loopback admin credentials")
+			return
+		}
+		var p protocol.ProviderConfigureParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(string(p.Provider)) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid provider.configure params")
+			return
+		}
+		cap, err := c.srv.eng.ConfigureProvider(p)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, cap)
+
+	case protocol.MethodProviderInstall:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "provider installation requires local loopback admin credentials")
+			return
+		}
+		var p protocol.ProviderInstallParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(string(p.Provider)) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid provider.install params")
+			return
+		}
+		// Run long-running package installation asynchronously so this RPC connection stays responsive.
+		reqID := req.ID
+		prov := p.Provider
+		go func() {
+			cap, err := c.srv.eng.InstallProvider(c.ctx, prov)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, cap)
+		}()
+
 	case protocol.MethodSessionList:
 		var p protocol.SessionListParams
 		if len(req.Params) > 0 {
@@ -566,6 +695,18 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			return
 		}
 		c.sendResult(req.ID, sess)
+
+	case protocol.MethodSessionDelete:
+		var p protocol.SessionDeleteParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.delete params")
+			return
+		}
+		if err := c.srv.eng.DeleteSession(p.SessionID); err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, map[string]bool{"deleted": true})
 
 	case protocol.MethodSessionGet:
 		var p protocol.SessionGetParams

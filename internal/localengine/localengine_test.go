@@ -184,4 +184,12 @@ func TestEnsureRunningRecoversFromStaleDiscoveryHitBy401Server(t *testing.T) {
 	if !spawned || ep.EngineID == "dead-engine-id" || ep.URL == wsURL {
 		t.Fatalf("expected fresh spawned daemon replacing stale 401 URL, got %+v spawned=%v", ep, spawned)
 	}
+
+	// Verify localengine.Stop shuts down the spawned daemon cleanly and releases engine.lock.
+	if err := Stop(ctx, dataDir, ""); err != nil {
+		t.Fatalf("Stop local engine: %v", err)
+	}
+	if _, err := Probe(ctx, dataDir, ""); err == nil {
+		t.Fatalf("expected Probe to fail after Stop")
+	}
 }

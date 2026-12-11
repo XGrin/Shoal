@@ -1,13 +1,16 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -115,8 +118,12 @@ type Engine struct {
 	live          map[string]*liveSession
 	cancelPending map[string]bool // turnID -> cancelled before live prompt started
 
-	pubMu sync.Mutex
-	subs  map[string]map[string]*subscriber
+	installMu sync.Mutex // serializes host-wide global package installs
+
+	pubMu               sync.Mutex
+	subs                map[string]map[string]*subscriber
+	nextDeleteHookID    uint64
+	sessionDeletedHooks map[uint64]func(sessionID string)
 }
 
 // Open acquires the data directory instance lock, opens SQLite, runs crash recovery,
@@ -157,6 +164,12 @@ func Open(cfg Config) (*Engine, error) {
 	adapters := make(map[protocol.Provider]harness.Adapter, len(cfg.Adapters))
 	for _, ad := range cfg.Adapters {
 		if ad != nil {
+			// Restore persisted executable path override when no explicit CLI override was passed.
+			if ca, ok := ad.(harness.ConfigurableAdapter); ok && ca.BinaryOverride() == "" {
+				if savedBin, err := st.GetHostMeta(providerBinMetaKey(ad.Provider())); err == nil && strings.TrimSpace(savedBin) != "" {
+					ca.SetBinaryOverride(savedBin)
+				}
+			}
 			adapters[ad.Provider()] = ad
 		}
 	}
@@ -172,19 +185,20 @@ func Open(cfg Config) (*Engine, error) {
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
-		dataDir:         cfg.DataDir,
-		engineID:        engineID,
-		hostname:        hostname,
-		lock:            lock,
-		store:           st,
-		adapters:        adapters,
-		cancelGrace:     cancelGrace,
-		approvalTimeout: approvalTimeout,
-		baseCtx:         baseCtx,
-		baseCancel:      baseCancel,
-		live:            make(map[string]*liveSession),
-		cancelPending:   make(map[string]bool),
-		subs:            make(map[string]map[string]*subscriber),
+		dataDir:             cfg.DataDir,
+		engineID:            engineID,
+		hostname:            hostname,
+		lock:                lock,
+		store:               st,
+		adapters:            adapters,
+		cancelGrace:         cancelGrace,
+		approvalTimeout:     approvalTimeout,
+		baseCtx:             baseCtx,
+		baseCancel:          baseCancel,
+		live:                make(map[string]*liveSession),
+		cancelPending:       make(map[string]bool),
+		subs:                make(map[string]map[string]*subscriber),
+		sessionDeletedHooks: make(map[uint64]func(sessionID string)),
 	}, nil
 }
 
@@ -239,10 +253,6 @@ func (e *Engine) Close() error {
 
 // Hello returns Engine identity, host OS metadata, protocol version, and adapter capabilities.
 func (e *Engine) Hello() protocol.HelloResult {
-	providers := make([]protocol.Capabilities, 0, len(e.adapters))
-	for _, ad := range e.adapters {
-		providers = append(providers, ad.Capabilities())
-	}
 	return protocol.HelloResult{
 		EngineID:      e.engineID,
 		Hostname:      e.hostname,
@@ -251,8 +261,149 @@ func (e *Engine) Hello() protocol.HelloResult {
 		PathSeparator: string(os.PathSeparator),
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
-		Providers:     providers,
+		Providers:     e.ListProviders(),
 	}
+}
+
+func providerBinMetaKey(p protocol.Provider) string {
+	return "provider_bin:" + string(p)
+}
+
+// ListProviders probes all registered adapters in deterministic order (codex, claude, others).
+func (e *Engine) ListProviders() []protocol.Capabilities {
+	order := func(p protocol.Provider) int {
+		switch p {
+		case protocol.ProviderCodex:
+			return 0
+		case protocol.ProviderClaude:
+			return 1
+		default:
+			return 2
+		}
+	}
+	providers := make([]protocol.Capabilities, 0, len(e.adapters))
+	for _, ad := range e.adapters {
+		providers = append(providers, ad.Capabilities())
+	}
+	sort.Slice(providers, func(i, j int) bool {
+		oi, oj := order(providers[i].Provider), order(providers[j].Provider)
+		if oi != oj {
+			return oi < oj
+		}
+		return providers[i].Provider < providers[j].Provider
+	})
+	return providers
+}
+
+// ConfigureProvider updates and persists a provider's executable path override, then re-probes.
+func (e *Engine) ConfigureProvider(params protocol.ProviderConfigureParams) (protocol.Capabilities, error) {
+	ad, ok := e.adapters[params.Provider]
+	if !ok {
+		return protocol.Capabilities{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, params.Provider)
+	}
+	ca, ok := ad.(harness.ConfigurableAdapter)
+	if !ok {
+		return protocol.Capabilities{}, fmt.Errorf("provider %s does not support runtime path configuration", params.Provider)
+	}
+	cleanPath := strings.TrimSpace(params.BinaryPath)
+	if strings.ContainsRune(cleanPath, 0) {
+		return protocol.Capabilities{}, fmt.Errorf("invalid executable path")
+	}
+	if cleanPath != "" {
+		resolved := harness.ResolveExecutable(cleanPath, "", "", nil)
+		if resolved == "" {
+			return protocol.Capabilities{}, fmt.Errorf("executable not found: %s", cleanPath)
+		}
+		st, err := os.Stat(resolved)
+		if err != nil || st.IsDir() {
+			return protocol.Capabilities{}, fmt.Errorf("invalid executable target: %s", cleanPath)
+		}
+		if runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0 {
+			return protocol.Capabilities{}, fmt.Errorf("file is not executable: %s", cleanPath)
+		}
+		cleanPath = resolved
+	}
+	if err := e.store.SetHostMeta(providerBinMetaKey(params.Provider), cleanPath); err != nil {
+		return protocol.Capabilities{}, fmt.Errorf("persist provider path: %w", err)
+	}
+	ca.SetBinaryOverride(cleanPath)
+	return ad.Capabilities(), nil
+}
+
+// InstallProvider executes the fixed curated, version-pinned package installer for a supported
+// provider (never accepts arbitrary shell strings), serialized host-wide and bound to Engine lifecycle.
+func (e *Engine) InstallProvider(ctx context.Context, provider protocol.Provider) (protocol.Capabilities, error) {
+	ad, ok := e.adapters[provider]
+	if !ok {
+		return protocol.Capabilities{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, provider)
+	}
+	var npmPackages []string
+	switch provider {
+	case protocol.ProviderCodex:
+		npmPackages = []string{"@openai/codex@0.177.0"}
+	case protocol.ProviderClaude:
+		npmPackages = []string{"@anthropic-ai/claude-code@2.1.337", "@agentclientprotocol/claude-agent-acp@0.116.0"}
+	default:
+		return protocol.Capabilities{}, fmt.Errorf("one-click install is not supported for provider %s", provider)
+	}
+
+	if !e.installMu.TryLock() {
+		return protocol.Capabilities{}, fmt.Errorf("another agent installation is already in progress")
+	}
+	defer e.installMu.Unlock()
+
+	if e.baseCtx.Err() != nil {
+		return protocol.Capabilities{}, fmt.Errorf("engine is shutting down")
+	}
+
+	npmBin := harness.ResolveExecutable("", "", "npm", harness.CommonBinPaths("npm"))
+	if npmBin == "" {
+		return protocol.Capabilities{}, fmt.Errorf("npm not found in PATH (install Node.js first)")
+	}
+
+	e.wg.Add(1)
+	defer e.wg.Done()
+
+	installCtx, cancel := context.WithTimeout(e.baseCtx, 3*time.Minute)
+	defer cancel()
+	stopCancel := context.AfterFunc(ctx, cancel)
+	defer stopCancel()
+
+	args := append([]string{"install", "-g"}, npmPackages...)
+	cmd := exec.CommandContext(installCtx, npmBin, args...)
+	env := platform.SanitizedEnv(nil, nil)
+	npmDir := filepath.Dir(npmBin)
+	if npmDir != "" && npmDir != "." {
+		pathUpdated := false
+		for i, kv := range env {
+			if strings.HasPrefix(kv, "PATH=") {
+				cur := strings.TrimPrefix(kv, "PATH=")
+				if !strings.Contains(cur, npmDir) {
+					env[i] = "PATH=" + npmDir + string(os.PathListSeparator) + cur
+				}
+				pathUpdated = true
+				break
+			}
+		}
+		if !pathUpdated {
+			env = append(env, "PATH="+npmDir)
+		}
+	}
+	cmd.Env = env
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		tail := strings.TrimSpace(out.String())
+		if len(tail) > 320 {
+			tail = tail[len(tail)-320:]
+		}
+		if tail != "" {
+			return protocol.Capabilities{}, fmt.Errorf("install %s failed: %s", provider, tail)
+		}
+		return protocol.Capabilities{}, fmt.Errorf("install %s failed: %w", provider, err)
+	}
+	return ad.Capabilities(), nil
 }
 
 func (e *Engine) AddWorkspace(params protocol.WorkspaceAddParams) (protocol.Workspace, error) {
@@ -287,6 +438,60 @@ func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Se
 	return sess, nil
 }
 
+// AddSessionDeletedHook registers a listener invoked whenever DeleteSession removes a session,
+// returning an idempotent unregister callback.
+func (e *Engine) AddSessionDeletedHook(fn func(sessionID string)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	e.pubMu.Lock()
+	if e.sessionDeletedHooks == nil {
+		e.sessionDeletedHooks = make(map[uint64]func(sessionID string))
+	}
+	e.nextDeleteHookID++
+	id := e.nextDeleteHookID
+	e.sessionDeletedHooks[id] = fn
+	e.pubMu.Unlock()
+	return func() {
+		e.pubMu.Lock()
+		delete(e.sessionDeletedHooks, id)
+		e.pubMu.Unlock()
+	}
+}
+
+func (e *Engine) DeleteSession(sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return fmt.Errorf("session_id is required")
+	}
+	if err := e.store.DeleteSession(sessionID); err != nil {
+		return err
+	}
+	e.liveMu.Lock()
+	ls := e.live[sessionID]
+	delete(e.live, sessionID)
+	e.liveMu.Unlock()
+	if ls != nil && ls.providerSess != nil {
+		_ = ls.providerSess.Close()
+	}
+	// Close all subscriptions for the deleted session so connection quotas are freed immediately,
+	// and broadcast the deletion to all connected clients across every attached listener.
+	e.pubMu.Lock()
+	group := e.subs[sessionID]
+	delete(e.subs, sessionID)
+	hooks := make([]func(string), 0, len(e.sessionDeletedHooks))
+	for _, fn := range e.sessionDeletedHooks {
+		hooks = append(hooks, fn)
+	}
+	e.pubMu.Unlock()
+	for _, sub := range group {
+		sub.stop()
+	}
+	for _, fn := range hooks {
+		fn(sessionID)
+	}
+	return nil
+}
+
 func (e *Engine) GetSessionSnapshot(params protocol.SessionGetParams) (protocol.SessionSnapshot, error) {
 	return e.store.GetSessionSnapshotWithParams(params)
 }
@@ -313,7 +518,7 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		e.executeTurn(params.SessionID, res.Turn.ID, params.Input.Text)
+		e.executeTurn(params.SessionID, res.Turn.ID, params.Input.Text, params.ReasoningEffort)
 	}()
 	return res, nil
 }
@@ -577,7 +782,7 @@ func (e *Engine) clearCancelPending(turnID string) {
 	e.liveMu.Unlock()
 }
 
-func (e *Engine) executeTurn(sessionID, turnID, text string) {
+func (e *Engine) executeTurn(sessionID, turnID, text, reasoningEffort string) {
 	if e.consumeCancelPending(turnID) {
 		e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
 		return
@@ -622,7 +827,7 @@ func (e *Engine) executeTurn(sessionID, turnID, text string) {
 		e.publish(ev)
 	}
 
-	if err := ps.Prompt(e.baseCtx, harness.PromptInput{Text: text}); err != nil {
+	if err := ps.Prompt(e.baseCtx, harness.PromptInput{Text: text, ReasoningEffort: reasoningEffort}); err != nil {
 		e.failTurn(ls, sessionID, turnID, err.Error())
 		// Close provider subprocess so consumeProviderEvents exits cleanly (no orphan or Close() hang).
 		_ = ps.Close()

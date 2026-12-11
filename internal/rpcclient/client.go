@@ -175,6 +175,21 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	return c.Call(ctx, protocol.MethodSystemShutdown, nil, nil)
 }
 
+func (c *Client) RemoteAccessStatus(ctx context.Context) (protocol.RemoteAccessStatus, error) {
+	var out protocol.RemoteAccessStatus
+	err := c.Call(ctx, protocol.MethodRemoteAccessStatus, nil, &out)
+	return out, err
+}
+
+func (c *Client) SetRemoteAccess(ctx context.Context, enabled bool, listenAddr string) (protocol.RemoteAccessStatus, error) {
+	var out protocol.RemoteAccessStatus
+	err := c.Call(ctx, protocol.MethodRemoteAccessSet, protocol.RemoteAccessSetParams{
+		Enabled:    enabled,
+		ListenAddr: listenAddr,
+	}, &out)
+	return out, err
+}
+
 func (c *Client) CreateToken(ctx context.Context, label string) (protocol.TokenCreateResult, error) {
 	var out protocol.TokenCreateResult
 	err := c.Call(ctx, protocol.MethodAuthTokenCreate, protocol.TokenCreateParams{Label: label}, &out)
@@ -209,6 +224,29 @@ func (c *Client) RemoveWorkspace(ctx context.Context, workspaceID string) error 
 	}, nil)
 }
 
+func (c *Client) ListProviders(ctx context.Context) ([]protocol.Capabilities, error) {
+	var out protocol.ProviderListResult
+	err := c.Call(ctx, protocol.MethodProviderList, nil, &out)
+	return out.Providers, err
+}
+
+func (c *Client) ConfigureProvider(ctx context.Context, provider protocol.Provider, binaryPath string) (protocol.Capabilities, error) {
+	var out protocol.Capabilities
+	err := c.Call(ctx, protocol.MethodProviderConfigure, protocol.ProviderConfigureParams{
+		Provider:   provider,
+		BinaryPath: binaryPath,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) InstallProvider(ctx context.Context, provider protocol.Provider) (protocol.Capabilities, error) {
+	var out protocol.Capabilities
+	err := c.Call(ctx, protocol.MethodProviderInstall, protocol.ProviderInstallParams{
+		Provider: provider,
+	}, &out)
+	return out, err
+}
+
 func (c *Client) CreateSession(ctx context.Context, params protocol.SessionCreateParams) (protocol.Session, error) {
 	var out protocol.Session
 	err := c.Call(ctx, protocol.MethodSessionCreate, params, &out)
@@ -219,6 +257,10 @@ func (c *Client) UpdateSession(ctx context.Context, params protocol.SessionUpdat
 	var out protocol.Session
 	err := c.Call(ctx, protocol.MethodSessionUpdate, params, &out)
 	return out, err
+}
+
+func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
+	return c.Call(ctx, protocol.MethodSessionDelete, protocol.SessionDeleteParams{SessionID: sessionID}, nil)
 }
 
 func (c *Client) ListSessions(ctx context.Context, params protocol.SessionListParams) ([]protocol.Session, error) {

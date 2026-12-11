@@ -23,6 +23,7 @@ type Config struct {
 
 // Adapter runs Codex via `codex app-server --stdio` (referencing Zeron's Codex harness protocol).
 type Adapter struct {
+	mu  sync.RWMutex
 	cfg Config
 }
 
@@ -34,20 +35,43 @@ func (a *Adapter) Provider() protocol.Provider {
 	return protocol.ProviderCodex
 }
 
+func (a *Adapter) BinaryOverride() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.cfg.Binary
+}
+
+func (a *Adapter) SetBinaryOverride(path string) {
+	a.mu.Lock()
+	a.cfg.Binary = strings.TrimSpace(path)
+	a.mu.Unlock()
+}
+
 func (a *Adapter) resolveBin() string {
-	return harness.ResolveExecutable(a.cfg.Binary, "CODEX_EXECUTABLE", "codex", harness.CommonBinPaths("codex"))
+	a.mu.RLock()
+	override := a.cfg.Binary
+	a.mu.RUnlock()
+	return harness.ResolveExecutable(override, "CODEX_EXECUTABLE", "codex", harness.CommonBinPaths("codex"))
 }
 
 func (a *Adapter) Capabilities() protocol.Capabilities {
 	bin := a.resolveBin()
+	override := a.BinaryOverride()
+	binPath := bin
+	if binPath == "" {
+		binPath = override
+	}
 	caps := protocol.Capabilities{
-		Provider:  protocol.ProviderCodex,
-		Available: bin != "",
-		Resume:    true,
-		Cancel:    true,
-		Approvals: true,
-		Streaming: true,
-		Models:    []string{"gpt-5.4", "o3"},
+		Provider:        protocol.ProviderCodex,
+		Available:       bin != "",
+		Version:         harness.ProbeBinaryVersion(bin),
+		BinaryPath:      binPath,
+		Resume:          true,
+		Cancel:          true,
+		Approvals:       true,
+		Streaming:       true,
+		ReasoningEffort: true,
+		Models:          []string{"gpt-5.4", "gpt-5.4-mini"},
 	}
 	if bin == "" {
 		caps.Detail = "codex binary not found in PATH or CODEX_EXECUTABLE"
@@ -219,12 +243,16 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	}
 	s.mu.Unlock()
 
-	raw, err := s.rpc.Request(ctx, "turn/start", map[string]any{
+	turnParams := map[string]any{
 		"threadId": s.threadID,
 		"input": []map[string]any{
 			{"type": "text", "text": input.Text},
 		},
-	})
+	}
+	if eff := strings.ToLower(strings.TrimSpace(input.ReasoningEffort)); eff != "" {
+		turnParams["effort"] = eff
+	}
+	raw, err := s.rpc.Request(ctx, "turn/start", turnParams)
 	if err != nil {
 		s.mu.Lock()
 		s.turnActive = false

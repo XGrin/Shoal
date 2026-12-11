@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/engine"
+	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/rpcclient"
 	"github.com/coder/websocket"
@@ -424,4 +425,111 @@ func makeTestCert(t *testing.T, notBefore, notAfter time.Time) (tls.Certificate,
 		t.Fatalf("ParseCertificate: %v", err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, CertFingerprint(der)
+}
+
+func TestRemoteProviderAdminGatesHookCleanupAndDeleteBroadcast(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	dataDir := t.TempDir()
+	eng, err := engine.Open(engine.Config{
+		DataDir:  dataDir,
+		Adapters: []harness.Adapter{&stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	localTok, _ := GenerateToken()
+	tokens.AddLocalOnlyToken("local-default", localTok)
+	_, remoteTok, err := tokens.CreatePersisted(eng.Store(), "iphone")
+	if err != nil {
+		t.Fatalf("CreatePersisted: %v", err)
+	}
+
+	localSrv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	localURL, err := localSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("localSrv.Start: %v", err)
+	}
+	defer localSrv.Close(context.Background())
+
+	cert, fp, err := LoadOrGenerateTLS(dataDir, "", "", []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("LoadOrGenerateTLS: %v", err)
+	}
+	remoteSrv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: false})
+	remoteURL, err := remoteSrv.StartTLS("127.0.0.1:0", cert)
+	if err != nil {
+		t.Fatalf("remoteSrv.StartTLS: %v", err)
+	}
+
+	// 1. Remote paired device MUST be rejected from provider.configure and provider.install.
+	rc, err := rpcclient.DialWithOptions(ctx, remoteURL, rpcclient.DialOptions{
+		Token:           remoteTok,
+		CertFingerprint: fp,
+	})
+	if err != nil {
+		t.Fatalf("Dial remote: %v", err)
+	}
+	defer rc.Close()
+
+	if _, err := rc.ConfigureProvider(ctx, protocol.ProviderCodex, "/bin/sh"); err == nil {
+		t.Fatalf("expected remote paired credential rejected on provider.configure")
+	}
+	if _, err := rc.InstallProvider(ctx, protocol.ProviderCodex); err == nil {
+		t.Fatalf("expected remote paired credential rejected on provider.install")
+	}
+
+	// 2. Deleting a session from local client broadcasts session.deleted to connected remote client.
+	lc, err := rpcclient.Dial(ctx, localURL, localTok)
+	if err != nil {
+		t.Fatalf("Dial local: %v", err)
+	}
+	defer lc.Close()
+
+	ws, err := lc.AddWorkspace(ctx, protocol.WorkspaceAddParams{Name: "Repo", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := lc.CreateSession(ctx, protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := rc.Subscribe(ctx, sess.ID, 0); err != nil {
+		t.Fatalf("remote Subscribe: %v", err)
+	}
+	if err := lc.DeleteSession(ctx, sess.ID); err != nil {
+		t.Fatalf("local DeleteSession: %v", err)
+	}
+
+	gotDeleted := false
+	deadline := time.After(3 * time.Second)
+	for !gotDeleted {
+		select {
+		case ev, ok := <-rc.Events():
+			if !ok {
+				t.Fatalf("remote events closed before receiving session.deleted")
+			}
+			if ev.Kind == protocol.EventSessionDeleted && ev.SessionID == sess.ID {
+				gotDeleted = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for session.deleted broadcast on remote client")
+		}
+	}
+
+	// 3. Closing remoteSrv unregisters its TokenStore revoke hook (no leak across toggles).
+	beforeHooks := len(tokens.revokeHooks)
+	if err := remoteSrv.Close(context.Background()); err != nil {
+		t.Fatalf("remoteSrv.Close: %v", err)
+	}
+	tokens.mu.RLock()
+	afterHooks := len(tokens.revokeHooks)
+	tokens.mu.RUnlock()
+	if afterHooks != beforeHooks-1 {
+		t.Fatalf("expected revokeHooks count to drop from %d to %d after Server.Close, got %d", beforeHooks, beforeHooks-1, afterHooks)
+	}
 }

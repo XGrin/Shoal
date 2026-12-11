@@ -1,6 +1,9 @@
 package client
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Client defines the UI-facing contract of Shoal's Client Core.
 // Views depend only on this interface so mock prototypes and real Engine
@@ -18,6 +21,7 @@ type Client interface {
 	RemoveWorkspace(ctx context.Context, hostID, workspaceID string) error
 
 	CreateSession(ctx context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error)
+	DeleteSession(ctx context.Context, key SessionKey) error
 	// SendMessage submits a user turn. Real transports honor ctx for request admission/timeout;
 	// running turns are stopped asynchronously via CancelTurn (MockClient starts a mock turn immediately).
 	SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error
@@ -26,6 +30,7 @@ type Client interface {
 	SaveDraft(key SessionKey, draft string)
 
 	ReconnectHost(ctx context.Context, hostID string) error
+	RenameHost(hostID, name string) error
 	// SetHostConnState updates a host's connection state; used by prototype controls
 	// and tests to exercise offline, reconnecting, and auth-failure UX paths.
 	SetHostConnState(hostID string, state ConnState, errMsg string) error
@@ -52,4 +57,44 @@ type RemoteHostManager interface {
 	RemoveHost(ctx context.Context, hostID string) error
 	UpdateHostCertPin(ctx context.Context, hostID, newFingerprint string) error
 	ResumeAllHosts(ctx context.Context)
+}
+
+// RemoteAccessState summarizes whether a local Engine's remote WSS listener is active.
+type RemoteAccessState struct {
+	Enabled         bool
+	RemoteURL       string
+	CertFingerprint string
+}
+
+// PairedCredential summarizes a revocable device token issued by the local Engine.
+type PairedCredential struct {
+	ID        string
+	Label     string
+	CreatedAt time.Time
+	RevokedAt *time.Time
+}
+
+// PairingCodeResult returns a one-click copyable pairing code and its issued credential metadata.
+type PairingCodeResult struct {
+	Code       string
+	RemoteURL  string
+	Credential PairedCredential
+}
+
+// HostSharingManager is optionally implemented by EngineClient so desktop users can toggle
+// remote access, generate one-click pairing codes, and revoke paired devices in Settings.
+type HostSharingManager interface {
+	RemoteAccessStatus(ctx context.Context, hostID string) (RemoteAccessState, error)
+	SetRemoteAccess(ctx context.Context, hostID string, enabled bool) (RemoteAccessState, error)
+	CreatePairingCode(ctx context.Context, hostID, label string) (PairingCodeResult, error)
+	ListPairedCredentials(ctx context.Context, hostID string) ([]PairedCredential, error)
+	RevokePairedCredential(ctx context.Context, hostID, credentialID string) error
+}
+
+// ProviderManager is optionally implemented by EngineClient so Settings -> Agent can
+// re-probe installed runtimes, update custom executable paths, and trigger curated installs.
+type ProviderManager interface {
+	RefreshProviders(ctx context.Context, hostID string) ([]ProviderCapability, error)
+	ConfigureProvider(ctx context.Context, hostID string, provider Provider, binaryPath string) (ProviderCapability, error)
+	InstallProvider(ctx context.Context, hostID string, provider Provider) (ProviderCapability, error)
 }

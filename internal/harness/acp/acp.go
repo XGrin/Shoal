@@ -26,6 +26,7 @@ type Config struct {
 
 // Adapter implements harness.Adapter over ACP v1 JSON-RPC stdio (modeled on Zeron's ACP harness).
 type Adapter struct {
+	mu  sync.RWMutex
 	cfg Config
 }
 
@@ -51,24 +52,48 @@ func (a *Adapter) Provider() protocol.Provider {
 	return a.cfg.Provider
 }
 
+func (a *Adapter) BinaryOverride() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.cfg.Binary
+}
+
+func (a *Adapter) SetBinaryOverride(path string) {
+	a.mu.Lock()
+	a.cfg.Binary = strings.TrimSpace(path)
+	a.mu.Unlock()
+}
+
 func (a *Adapter) resolveBin() string {
+	a.mu.RLock()
+	override := a.cfg.Binary
+	envVar := a.cfg.EnvVar
+	prov := a.cfg.Provider
+	a.mu.RUnlock()
 	defName := "claude-agent-acp"
-	if a.cfg.Provider != protocol.ProviderClaude {
+	if prov != protocol.ProviderClaude {
 		defName = ""
 	}
-	return harness.ResolveExecutable(a.cfg.Binary, a.cfg.EnvVar, defName, harness.CommonBinPaths("claude-agent-acp"))
+	return harness.ResolveExecutable(override, envVar, defName, harness.CommonBinPaths("claude-agent-acp"))
 }
 
 func (a *Adapter) Capabilities() protocol.Capabilities {
 	bin := a.resolveBin()
+	override := a.BinaryOverride()
+	binPath := bin
+	if binPath == "" {
+		binPath = override
+	}
 	caps := protocol.Capabilities{
-		Provider:  a.cfg.Provider,
-		Available: bin != "",
-		Resume:    true,
-		Cancel:    true,
-		Approvals: true,
-		Streaming: true,
-		Models:    a.cfg.Models,
+		Provider:   a.cfg.Provider,
+		Available:  bin != "",
+		Version:    harness.ProbeBinaryVersion(bin),
+		BinaryPath: binPath,
+		Resume:     true,
+		Cancel:     true,
+		Approvals:  true,
+		Streaming:  true,
+		Models:     a.cfg.Models,
 	}
 	if bin == "" {
 		caps.Detail = "ACP binary not found (configure claude-agent-acp or SHOAL_ACP_BIN)"

@@ -18,12 +18,13 @@ type SecretStore interface {
 	Delete(key string) error
 }
 
-// SavedHost stores non-secret remote Engine profile metadata in <appDataDir>/hosts.json.
+// SavedHost stores non-secret Engine profile metadata in <appDataDir>/hosts.json.
 // Bearer tokens are NEVER stored in this file.
 type SavedHost struct {
 	ID               string `json:"id"`
 	Name             string `json:"name"`
-	URL              string `json:"url"`
+	Local            bool   `json:"local,omitempty"`
+	URL              string `json:"url,omitempty"`
 	CertFingerprint  string `json:"cert_fingerprint,omitempty"`
 	ExpectedEngineID string `json:"expected_engine_id,omitempty"`
 }

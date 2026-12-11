@@ -77,6 +77,10 @@ func TestHelperFakeCodex(t *testing.T) {
 		case "thread/unarchive":
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "turn/start":
+			tid, _ := params["threadId"].(string)
+			if tid == "" {
+				tid = "th-1"
+			}
 			text := ""
 			if inputs, ok := params["input"].([]any); ok && len(inputs) > 0 {
 				if first, ok := inputs[0].(map[string]any); ok {
@@ -88,7 +92,7 @@ func TestHelperFakeCodex(t *testing.T) {
 			msgID := fmt.Sprintf("msg-%d", turnSeq)
 			curTurn := activeTurn
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"turn": map[string]any{"id": curTurn}}})
-			write(map[string]any{"jsonrpc": "2.0", "method": "turn/started", "params": map[string]any{"threadId": "th-1", "turn": map[string]any{"id": curTurn}}})
+			write(map[string]any{"jsonrpc": "2.0", "method": "turn/started", "params": map[string]any{"threadId": tid, "turn": map[string]any{"id": curTurn}}})
 
 			switch text {
 			case "crash":
@@ -96,11 +100,11 @@ func TestHelperFakeCodex(t *testing.T) {
 				os.Exit(2)
 			case "cancel-me":
 				waitingCancel = true
-				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": "th-1", "itemId": msgID, "delta": "starting..."}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "starting..."}})
 			case "need-approval":
 				waitingApproval = true
 				write(map[string]any{"jsonrpc": "2.0", "method": "item/started", "params": map[string]any{
-					"threadId": "th-1",
+					"threadId": tid,
 					"item":     map[string]any{"id": "cmd-1", "type": "commandExecution", "command": "go test ./...", "status": "inProgress"},
 				}})
 				// Server-to-client approval request
@@ -111,19 +115,24 @@ func TestHelperFakeCodex(t *testing.T) {
 				go func() {
 					dec := <-approvalRespCh
 					write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{
-						"threadId": "th-1",
+						"threadId": tid,
 						"item":     map[string]any{"id": "cmd-1", "type": "commandExecution", "command": "go test ./...", "aggregatedOutput": "decision=" + dec, "status": "completed"},
 					}})
-					write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": "th-1", "itemId": msgID, "delta": "done:" + dec}})
-					write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"threadId": "th-1", "item": map[string]any{"id": msgID, "type": "agentMessage", "text": "done:" + dec}}})
-					write(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"threadId": "th-1", "turn": map[string]any{"id": curTurn, "status": "completed"}}})
+					write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "done:" + dec}})
+					write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"threadId": tid, "item": map[string]any{"id": msgID, "type": "agentMessage", "text": "done:" + dec}}})
+					write(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"threadId": tid, "turn": map[string]any{"id": curTurn, "status": "completed"}}})
 				}()
 			default:
+				effort, _ := params["effort"].(string)
+				reply := "hello codex"
+				if effort != "" {
+					reply = "hello codex effort=" + effort
+				}
 				fmt.Fprintln(os.Stdout, "harmless log line")
-				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": "th-1", "itemId": msgID, "delta": "hello "}})
-				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": "th-1", "itemId": msgID, "delta": "codex"}})
-				write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"threadId": "th-1", "item": map[string]any{"id": msgID, "type": "agentMessage", "text": "hello codex"}}})
-				write(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"threadId": "th-1", "turn": map[string]any{"id": curTurn, "status": "completed"}}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "hello "}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": reply[len("hello "):]}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"threadId": tid, "item": map[string]any{"id": msgID, "type": "agentMessage", "text": reply}}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"threadId": tid, "turn": map[string]any{"id": curTurn, "status": "completed"}}})
 			}
 		case "turn/interrupt":
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
@@ -226,6 +235,23 @@ func TestCodexAdapterStreamApprovalCancelResumeAndCrash(t *testing.T) {
 	defer resumed.Close()
 	if resumed.ProviderSessionID() != "th-archived" {
 		t.Fatalf("expected resumed id th-archived, got %q", resumed.ProviderSessionID())
+	}
+
+	// 3b. Verify ReasoningEffort is forwarded to codex turn/start ("effort": "max")
+	if err := resumed.Prompt(ctx, harness.PromptInput{Text: "hello", ReasoningEffort: "max"}); err != nil {
+		t.Fatalf("Prompt with reasoning effort: %v", err)
+	}
+	var gotEffortMsg string
+	for ev := range resumed.Events() {
+		if ev.Kind == harness.EventMessageCompleted {
+			gotEffortMsg = ev.Text
+		}
+		if ev.Kind == harness.EventTurnCompleted {
+			break
+		}
+	}
+	if gotEffortMsg != "hello codex effort=max" {
+		t.Fatalf("expected effort=max echoed from codex turn/start, got %q", gotEffortMsg)
 	}
 
 	// 4. Crash emits EventTurnFailed with stderr tail

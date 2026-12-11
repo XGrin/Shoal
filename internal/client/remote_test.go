@@ -486,3 +486,109 @@ func TestRemoteClientSecurityAndLifecycleRegressions(t *testing.T) {
 		t.Fatalf("expected secret deleted after RemoveHost, got err=%v", err)
 	}
 }
+
+func TestEngineClientRenameHostPersistsLocal(t *testing.T) {
+	storeDir := t.TempDir()
+	store := client.NewHostStore(storeDir, newMemSecretStore(false))
+
+	ec1 := client.NewEngineClient(client.EngineClientOptions{HostStore: store})
+	defer ec1.Close()
+	ec1.AddHost(client.HostConfig{ID: "local", Kind: client.HostLocal})
+
+	hs := ec1.Hosts()
+	if len(hs) != 1 || strings.HasPrefix(hs[0].Name, "Local") {
+		t.Fatalf("expected concise OS default local host name without 'Local' prefix, got %+v", hs)
+	}
+
+	if err := ec1.RenameHost("local", "M4 Studio"); err != nil {
+		t.Fatalf("RenameHost local: %v", err)
+	}
+	if got := ec1.Hosts()[0].Name; got != "M4 Studio" {
+		t.Fatalf("expected renamed local host 'M4 Studio', got %q", got)
+	}
+
+	// Simulate app restart: restored local host picks up persisted custom name without creating a remote host.
+	ec2 := client.NewEngineClient(client.EngineClientOptions{HostStore: store})
+	defer ec2.Close()
+	ec2.AddHost(client.HostConfig{ID: "local", Kind: client.HostLocal})
+	remoteIDs, err := ec2.LoadSavedHosts()
+	if err != nil {
+		t.Fatalf("LoadSavedHosts: %v", err)
+	}
+	if len(remoteIDs) != 0 {
+		t.Fatalf("expected local rename record not treated as remote host, got remoteIDs=%v", remoteIDs)
+	}
+	if hs2 := ec2.Hosts(); len(hs2) != 1 || hs2[0].Name != "M4 Studio" {
+		t.Fatalf("expected persisted local host name 'M4 Studio' across restart, got %+v", hs2)
+	}
+}
+
+func TestPairingCodeEndToEndConnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	_, _, wssURL, tok, fp := startRemoteWSSEngine(t, ad)
+
+	code, err := protocol.EncodePairingCode(protocol.PairingPayload{
+		Name:            "Studio-Mac",
+		URL:             wssURL,
+		Token:           tok,
+		CertFingerprint: fp,
+	})
+	if err != nil {
+		t.Fatalf("EncodePairingCode: %v", err)
+	}
+
+	req, err := client.ParsePairingCode(code)
+	if err != nil {
+		t.Fatalf("ParsePairingCode: %v", err)
+	}
+
+	ec := client.NewEngineClient(client.EngineClientOptions{
+		PageSize:      50,
+		DeltaCoalesce: -1,
+		HostStore:     client.NewHostStore(t.TempDir(), newMemSecretStore(false)),
+	})
+	defer ec.Close()
+
+	h, err := ec.AddRemoteHost(ctx, req)
+	if err != nil {
+		t.Fatalf("AddRemoteHost via pairing code: %v", err)
+	}
+	if h.Name != "Studio-Mac" || h.ConnState != client.ConnConnected || h.CertFingerprint != fp {
+		t.Fatalf("unexpected paired host state: %+v", h)
+	}
+
+	// Malformed pairing code errors must never echo secret text.
+	if _, err := client.ParsePairingCode("shoal-pair:!!!supersecret!!!"); err == nil || strings.Contains(err.Error(), "supersecret") {
+		t.Fatalf("expected safe parse error without secret echo, got %v", err)
+	}
+}
+
+func TestPrefsStoreLocalEngineLifecyclePersistence(t *testing.T) {
+	dir := t.TempDir()
+	store := client.NewPrefsStore(dir)
+
+	// Defaults: start with client and stop on quit.
+	got := store.Load()
+	if !got.AutoStartOnLaunch || !got.StopOnExit {
+		t.Fatalf("expected default prefs {true, true}, got %+v", got)
+	}
+
+	want := client.LocalEnginePrefs{AutoStartOnLaunch: false, StopOnExit: true}
+	if err := store.Save(want); err != nil {
+		t.Fatalf("Save prefs: %v", err)
+	}
+	if reloaded := client.NewPrefsStore(dir).Load(); reloaded != want {
+		t.Fatalf("expected persisted prefs %+v, got %+v", want, reloaded)
+	}
+
+	want2 := client.LocalEnginePrefs{AutoStartOnLaunch: true, StopOnExit: false}
+	if err := store.Save(want2); err != nil {
+		t.Fatalf("Save prefs 2: %v", err)
+	}
+	if reloaded := client.NewPrefsStore(dir).Load(); reloaded != want2 {
+		t.Fatalf("expected persisted prefs %+v, got %+v", want2, reloaded)
+	}
+}

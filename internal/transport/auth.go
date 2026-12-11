@@ -85,12 +85,14 @@ type TokenStore struct {
 	credMu      sync.Mutex // serializes SQLite+memory credential create/revoke pairs
 	mu          sync.RWMutex
 	entries     map[string]*tokenEntry
-	revokeHooks []func(clientID string)
+	nextHookID  uint64
+	revokeHooks map[uint64]func(clientID string)
 }
 
 func NewTokenStore() *TokenStore {
 	return &TokenStore{
-		entries: make(map[string]*tokenEntry),
+		entries:     make(map[string]*tokenEntry),
+		revokeHooks: make(map[uint64]func(clientID string)),
 	}
 }
 
@@ -127,17 +129,28 @@ func (s *TokenStore) RevokePersisted(st *storage.Store, credentialID string) err
 }
 
 func (s *TokenStore) SetRevokeHook(fn func(clientID string)) {
-	s.AddRevokeHook(fn)
+	_ = s.AddRevokeHook(fn)
 }
 
-// AddRevokeHook registers a listener callback triggered whenever a credential is revoked.
-func (s *TokenStore) AddRevokeHook(fn func(clientID string)) {
+// AddRevokeHook registers a listener callback triggered whenever a credential is revoked
+// and returns an idempotent unregister function that should be called when the listener closes.
+func (s *TokenStore) AddRevokeHook(fn func(clientID string)) func() {
 	if fn == nil {
-		return
+		return func() {}
 	}
 	s.mu.Lock()
-	s.revokeHooks = append(s.revokeHooks, fn)
+	if s.revokeHooks == nil {
+		s.revokeHooks = make(map[uint64]func(clientID string))
+	}
+	s.nextHookID++
+	id := s.nextHookID
+	s.revokeHooks[id] = fn
 	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.revokeHooks, id)
+		s.mu.Unlock()
+	}
 }
 
 // AddToken hashes and registers a bearer token under a deterministic client ID derived from
@@ -242,8 +255,10 @@ func (s *TokenStore) Revoke(clientID string) bool {
 	if ok {
 		e.revoked = true
 	}
-	hooks := make([]func(string), len(s.revokeHooks))
-	copy(hooks, s.revokeHooks)
+	hooks := make([]func(string), 0, len(s.revokeHooks))
+	for _, hook := range s.revokeHooks {
+		hooks = append(hooks, hook)
+	}
 	s.mu.Unlock()
 	if ok {
 		for _, hook := range hooks {

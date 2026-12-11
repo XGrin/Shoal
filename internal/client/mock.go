@@ -260,6 +260,43 @@ func (m *MockClient) CreateSession(_ context.Context, hostID, workspaceID string
 	return copySess, nil
 }
 
+func (m *MockClient) DeleteSession(_ context.Context, key SessionKey) error {
+	m.mu.Lock()
+	host, ok := m.hostLocked(key.HostID)
+	if !ok {
+		m.mu.Unlock()
+		return ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return ErrHostOffline
+	}
+	s, ok := m.sessions[key]
+	if !ok {
+		m.mu.Unlock()
+		return ErrSessionNotFound
+	}
+	if s.State == SessionRunning || s.State == SessionWaitingApproval {
+		m.mu.Unlock()
+		return ErrSessionBusy
+	}
+	delete(m.sessions, key)
+	delete(m.items, key)
+	delete(m.diffs, key)
+	filtered := m.sessionOrder[:0]
+	for _, k := range m.sessionOrder {
+		if k != key {
+			filtered = append(filtered, k)
+		}
+	}
+	m.sessionOrder = filtered
+	hostCopy := host
+	m.mu.Unlock()
+
+	m.emit(Event{Kind: EventHostChanged, HostID: key.HostID, Host: &hostCopy})
+	return nil
+}
+
 func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content string, opts SendOptions) error {
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
@@ -644,6 +681,35 @@ func (m *MockClient) SetHostConnState(hostID string, state ConnState, errMsg str
 	return nil
 }
 
+func (m *MockClient) RenameHost(hostID, name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return errors.New("host name cannot be empty")
+	}
+	m.mu.Lock()
+	idx := -1
+	for i := range m.hosts {
+		if m.hosts[i].ID == hostID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.mu.Unlock()
+		return ErrHostNotFound
+	}
+	m.hosts[idx].Name = trimmed
+	hCopy := m.hosts[idx]
+	m.mu.Unlock()
+
+	m.emit(Event{
+		Kind:   EventHostChanged,
+		HostID: hostID,
+		Host:   &hCopy,
+	})
+	return nil
+}
+
 func (m *MockClient) Subscribe(fn func(Event)) func() {
 	m.mu.Lock()
 	m.nextSub++
@@ -731,10 +797,26 @@ func buildMockReply(host Host, s *Session, prompt string) string {
 func (m *MockClient) seed() {
 	now := time.Now()
 
+	defaultProviders := []ProviderCapability{
+		{
+			Provider:        ProviderCodex,
+			Available:       true,
+			ReasoningEffort: true,
+			Models:          []string{"gpt-5.4", "gpt-5.4-mini"},
+			Detail:          "codex app-server",
+		},
+		{
+			Provider:  ProviderClaude,
+			Available: true,
+			Models:    []string{"claude-sonnet-4.6", "claude-opus-4.6"},
+			Detail:    "claude-agent-acp",
+		},
+	}
+
 	m.hosts = []Host{
 		{
 			ID:            "local-mac",
-			Name:          "Local · macOS",
+			Name:          "macOS",
 			Kind:          HostLocal,
 			Address:       "unix://~/Library/Application Support/Shoal/shoald.sock",
 			OS:            "darwin/arm64",
@@ -742,6 +824,7 @@ func (m *MockClient) seed() {
 			EngineVersion: "0.1.0-phase1",
 			LatencyMS:     1,
 			LastSyncedAt:  now,
+			Providers:     defaultProviders,
 		},
 		{
 			ID:            "nas-linux",
@@ -753,6 +836,7 @@ func (m *MockClient) seed() {
 			EngineVersion: "0.1.0-phase1",
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
+			Providers:     defaultProviders,
 		},
 	}
 
@@ -873,7 +957,7 @@ func (m *MockClient) seed() {
 					ID:            "apr-901",
 					SessionID:     "sess-shoal-ui",
 					HostID:        "local-mac",
-					HostName:      "Local · macOS",
+					HostName:      "macOS",
 					WorkspaceName: "Shoal",
 					WorkspacePath: "/Users/dev/workspace/Shoal",
 					ToolName:      "Shell",

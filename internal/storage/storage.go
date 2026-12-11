@@ -89,6 +89,30 @@ func (s *Store) EnsureEngineUUID() (string, error) {
 	return id, nil
 }
 
+// GetHostMeta reads a persisted key-value entry from host_meta (empty string when missing).
+func (s *Store) GetHostMeta(key string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM host_meta WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return val, err
+}
+
+// SetHostMeta writes or clears a persisted key-value entry in host_meta.
+func (s *Store) SetHostMeta(key, value string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.TrimSpace(value) == "" {
+		_, err := s.db.Exec(`DELETE FROM host_meta WHERE key = ?`, key)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO host_meta(key, value) VALUES (?, ?)`, key, value)
+	return err
+}
+
 // RecoverInterruptedOnStartup marks any active turns and pending approvals left over from
 // an unclean shutdown as interrupted/expired in a single transaction per session.
 func (s *Store) RecoverInterruptedOnStartup() (int, error) {
@@ -382,6 +406,39 @@ VALUES (?, ?, ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
 		return protocol.Session{}, err
 	}
 	return sess, nil
+}
+
+// DeleteSession permanently deletes an idle session and cascades to its turns, items, events, and approvals.
+func (s *Store) DeleteSession(sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var activeCount int
+	if err := tx.QueryRow(`
+SELECT COUNT(*) FROM turns
+WHERE session_id = ? AND state IN (?, ?, ?)`,
+		sessionID, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
+	).Scan(&activeCount); err != nil {
+		return err
+	}
+	if activeCount > 0 {
+		return ErrSessionBusy
+	}
+
+	res, err := tx.Exec(`DELETE FROM sessions WHERE id = ?`, sessionID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
 }
 
 // UpdateSession updates mutable session fields and appends a session.updated event.

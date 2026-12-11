@@ -7,10 +7,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
+	"github.com/XGrin/Shoal/internal/platform"
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
@@ -43,7 +46,8 @@ type ResumeOptions struct {
 
 // PromptInput carries user input for a single turn.
 type PromptInput struct {
-	Text string
+	Text            string
+	ReasoningEffort string
 }
 
 // Adapter is the narrow provider boundary implemented by Codex, Claude ACP, and generic ACP.
@@ -52,6 +56,14 @@ type Adapter interface {
 	Capabilities() protocol.Capabilities
 	Start(ctx context.Context, opts StartOptions) (Session, error)
 	Resume(ctx context.Context, opts ResumeOptions) (Session, error)
+}
+
+// ConfigurableAdapter is optionally implemented by adapters whose executable path can be
+// configured at runtime without restarting the Engine.
+type ConfigurableAdapter interface {
+	Adapter
+	BinaryOverride() string
+	SetBinaryOverride(path string)
 }
 
 // Session represents a live provider session managed by an Adapter.
@@ -212,4 +224,53 @@ func CommonBinPaths(binaryName string) []string {
 		filepath.Join("/usr/local/bin", binaryName),
 	)
 	return paths
+}
+
+type versionCacheEntry struct {
+	modTime int64
+	version string
+}
+
+var (
+	versionCacheMu sync.Mutex
+	versionCache   = make(map[string]versionCacheEntry)
+	semverRe       = regexp.MustCompile(`v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
+)
+
+// ProbeBinaryVersion runs `<bin> --version` with a short bounded timeout and extracts a clean
+// semantic version string (e.g. "v0.118.0"), caching the result per (path, modTime).
+func ProbeBinaryVersion(bin string) string {
+	if strings.TrimSpace(bin) == "" {
+		return ""
+	}
+	st, err := os.Stat(bin)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	modTime := st.ModTime().UnixNano()
+	versionCacheMu.Lock()
+	if ent, ok := versionCache[bin]; ok && ent.modTime == modTime {
+		versionCacheMu.Unlock()
+		return ent.version
+	}
+	versionCacheMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.Env = platform.SanitizedEnv(nil, nil)
+	out, err := cmd.CombinedOutput()
+	ver := ""
+	if err == nil {
+		if m := semverRe.FindString(string(out)); m != "" {
+			if !strings.HasPrefix(m, "v") {
+				m = "v" + m
+			}
+			ver = m
+		}
+	}
+	versionCacheMu.Lock()
+	versionCache[bin] = versionCacheEntry{modTime: modTime, version: ver}
+	versionCacheMu.Unlock()
+	return ver
 }

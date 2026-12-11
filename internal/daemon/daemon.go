@@ -19,6 +19,7 @@ import (
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/harness/acp"
 	"github.com/XGrin/Shoal/internal/harness/codex"
+	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/transport"
 )
 
@@ -122,64 +123,148 @@ func Run(ctx context.Context, opts Options) error {
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 
+	var (
+		remoteMu        sync.Mutex
+		remoteSrv       *transport.Server
+		remoteURL       string
+		certFingerprint string
+	)
+	discPath := filepath.Join(opts.DataDir, "engine.json")
+	startedAt := time.Now().UTC().Format(time.RFC3339)
+
+	writeDiscLocked := func(wsURL string) error {
+		info := DiscoveryInfo{
+			EngineID:        eng.EngineID(),
+			URL:             wsURL,
+			RemoteURL:       remoteURL,
+			CertFingerprint: certFingerprint,
+			PID:             os.Getpid(),
+			StartedAt:       startedAt,
+		}
+		return writeDiscoveryAtomic(discPath, info)
+	}
+
+	var localWSURL string
+
+	startRemoteLocked := func(listenAddr, advertise string, autoDetectLAN bool) (protocol.RemoteAccessStatus, error) {
+		if remoteSrv != nil {
+			return protocol.RemoteAccessStatus{
+				Enabled:         true,
+				RemoteURL:       remoteURL,
+				CertFingerprint: certFingerprint,
+			}, nil
+		}
+		addr := strings.TrimSpace(listenAddr)
+		if addr == "" {
+			addr = "0.0.0.0:8443"
+		}
+		extraHosts := append([]string{addr}, opts.TLSHosts...)
+		if autoDetectLAN {
+			if lanIP := detectPreferredLANIP(); lanIP != "" {
+				extraHosts = append(extraHosts, lanIP)
+			}
+		}
+		cert, fp, err := transport.LoadOrGenerateTLS(opts.DataDir, opts.TLSCert, opts.TLSKey, extraHosts)
+		if err != nil {
+			return protocol.RemoteAccessStatus{}, fmt.Errorf("configure remote TLS: %w", err)
+		}
+		srv := transport.NewServer(eng, tokens, transport.ServerOptions{
+			LoopbackOnly: false,
+		})
+		boundURL, err := srv.StartTLS(addr, cert)
+		if err != nil && listenAddr == "" {
+			// Port 8443 busy: fall back to an ephemeral port automatically so UI toggle always succeeds.
+			boundURL, err = srv.StartTLS("0.0.0.0:0", cert)
+		}
+		if err != nil {
+			return protocol.RemoteAccessStatus{}, fmt.Errorf("remote WSS listen %s: %w", addr, err)
+		}
+		adv := advertise
+		if adv == "" && autoDetectLAN {
+			adv = detectPreferredLANIP()
+		}
+		remoteSrv = srv
+		remoteURL = formatAdvertisedRemoteURL(boundURL, adv)
+		certFingerprint = fp
+		if localWSURL != "" {
+			_ = writeDiscLocked(localWSURL)
+		}
+		return protocol.RemoteAccessStatus{
+			Enabled:         true,
+			RemoteURL:       remoteURL,
+			CertFingerprint: certFingerprint,
+		}, nil
+	}
+
 	localSrv := transport.NewServer(eng, tokens, transport.ServerOptions{
 		LoopbackOnly: true,
 		OnShutdown:   runCancel,
+		RemoteStatus: func() protocol.RemoteAccessStatus {
+			remoteMu.Lock()
+			defer remoteMu.Unlock()
+			return protocol.RemoteAccessStatus{
+				Enabled:         remoteSrv != nil,
+				RemoteURL:       remoteURL,
+				CertFingerprint: certFingerprint,
+			}
+		},
+		SetRemoteAccess: func(callCtx context.Context, enabled bool, listenAddr string) (protocol.RemoteAccessStatus, error) {
+			remoteMu.Lock()
+			defer remoteMu.Unlock()
+			if enabled {
+				return startRemoteLocked(listenAddr, opts.RemoteAdvertise, true)
+			}
+			if remoteSrv != nil {
+				closeCtx, cancel := context.WithTimeout(callCtx, 3*time.Second)
+				_ = remoteSrv.Close(closeCtx)
+				cancel()
+				remoteSrv = nil
+				remoteURL = ""
+				certFingerprint = ""
+				if localWSURL != "" {
+					_ = writeDiscLocked(localWSURL)
+				}
+			}
+			return protocol.RemoteAccessStatus{Enabled: false}, nil
+		},
 	})
 	wsURL, err := localSrv.Start(opts.Listen)
 	if err != nil {
 		_ = eng.Close()
 		return fmt.Errorf("listen %s: %w", opts.Listen, err)
 	}
-
-	var (
-		remoteSrv       *transport.Server
-		remoteURL       string
-		certFingerprint string
-	)
+	remoteMu.Lock()
+	localWSURL = wsURL
 	if addr := strings.TrimSpace(opts.RemoteListen); addr != "" {
-		extraHosts := append([]string{addr}, opts.TLSHosts...)
-		cert, fp, err := transport.LoadOrGenerateTLS(opts.DataDir, opts.TLSCert, opts.TLSKey, extraHosts)
-		if err != nil {
+		if _, err := startRemoteLocked(addr, opts.RemoteAdvertise, false); err != nil {
+			remoteMu.Unlock()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = localSrv.Close(shutdownCtx)
 			cancel()
 			_ = eng.Close()
-			return fmt.Errorf("configure remote TLS: %w", err)
+			return err
 		}
-		remoteSrv = transport.NewServer(eng, tokens, transport.ServerOptions{
-			LoopbackOnly: false,
-		})
-		remoteURL, err = remoteSrv.StartTLS(addr, cert)
-		if err != nil {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = localSrv.Close(shutdownCtx)
-			cancel()
-			_ = eng.Close()
-			return fmt.Errorf("remote WSS listen %s: %w", addr, err)
-		}
-		remoteURL = formatAdvertisedRemoteURL(remoteURL, opts.RemoteAdvertise)
-		certFingerprint = fp
 	}
-
 	info := DiscoveryInfo{
 		EngineID:        eng.EngineID(),
 		URL:             wsURL,
 		RemoteURL:       remoteURL,
 		CertFingerprint: certFingerprint,
 		PID:             os.Getpid(),
-		StartedAt:       time.Now().UTC().Format(time.RFC3339),
+		StartedAt:       startedAt,
 	}
-	discPath := filepath.Join(opts.DataDir, "engine.json")
-	if err := writeDiscoveryAtomic(discPath, info); err != nil {
+	discErr := writeDiscoveryAtomic(discPath, info)
+	initialRemoteSrv := remoteSrv
+	remoteMu.Unlock()
+	if discErr != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if remoteSrv != nil {
-			_ = remoteSrv.Close(shutdownCtx)
+		if initialRemoteSrv != nil {
+			_ = initialRemoteSrv.Close(shutdownCtx)
 		}
 		_ = localSrv.Close(shutdownCtx)
 		cancel()
 		_ = eng.Close()
-		return fmt.Errorf("write discovery metadata: %w", err)
+		return fmt.Errorf("write discovery metadata: %w", discErr)
 	}
 	defer removeDiscoveryIfOwned(discPath, info.PID)
 
@@ -198,8 +283,8 @@ func Run(ctx context.Context, opts Options) error {
 	defer signal.Stop(sigCh)
 
 	var remoteErrCh <-chan error
-	if remoteSrv != nil {
-		remoteErrCh = remoteSrv.ServeErr()
+	if initialRemoteSrv != nil {
+		remoteErrCh = initialRemoteSrv.ServeErr()
 	}
 
 	var serveErr error
@@ -213,12 +298,16 @@ func Run(ctx context.Context, opts Options) error {
 	// Shut down both listeners concurrently within a shared deadline before closing Engine.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	remoteMu.Lock()
+	activeRemoteSrv := remoteSrv
+	remoteSrv = nil
+	remoteMu.Unlock()
 	var closeWG sync.WaitGroup
-	if remoteSrv != nil {
+	if activeRemoteSrv != nil {
 		closeWG.Add(1)
 		go func() {
 			defer closeWG.Done()
-			_ = remoteSrv.Close(shutdownCtx)
+			_ = activeRemoteSrv.Close(shutdownCtx)
 		}()
 	}
 	closeWG.Add(1)
@@ -287,4 +376,47 @@ func removeDiscoveryIfOwned(path string, pid int) {
 	if json.Unmarshal(b, &cur) == nil && cur.PID == pid {
 		_ = os.Remove(path)
 	}
+}
+
+// detectPreferredLANIP picks the best reachable non-loopback IPv4 address for pairing codes,
+// preferring Tailscale CGNAT (100.64.0.0/10) and private LAN interfaces over link-local addresses.
+func detectPreferredLANIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var tailscaleIP, privateIP, fallbackIP string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 && tailscaleIP == "" {
+				tailscaleIP = ip4.String()
+			} else if ip4.IsPrivate() && privateIP == "" {
+				privateIP = ip4.String()
+			} else if fallbackIP == "" {
+				fallbackIP = ip4.String()
+			}
+		}
+	}
+	if tailscaleIP != "" {
+		return tailscaleIP
+	}
+	if privateIP != "" {
+		return privateIP
+	}
+	return fallbackIP
 }

@@ -16,16 +16,22 @@ const (
 const (
 	MethodSystemHello        = "system.hello"
 	MethodSystemShutdown     = "system.shutdown"
+	MethodRemoteAccessStatus = "system.remote.status"
+	MethodRemoteAccessSet    = "system.remote.set"
 	MethodAuthTokenCreate    = "auth.token.create"
 	MethodAuthTokenList      = "auth.token.list"
 	MethodAuthTokenRevoke    = "auth.token.revoke"
 	MethodWorkspaceList      = "workspace.list"
 	MethodWorkspaceAdd       = "workspace.add"
 	MethodWorkspaceRemove    = "workspace.remove"
+	MethodProviderList       = "provider.list"
+	MethodProviderConfigure  = "provider.configure"
+	MethodProviderInstall    = "provider.install"
 	MethodSessionList        = "session.list"
 	MethodSessionGet         = "session.get"
 	MethodSessionCreate      = "session.create"
 	MethodSessionUpdate      = "session.update"
+	MethodSessionDelete      = "session.delete"
 	MethodTurnStart          = "turn.start"
 	MethodTurnCancel         = "turn.cancel"
 	MethodApprovalRespond    = "approval.respond"
@@ -167,18 +173,22 @@ const (
 	EventApprovalResolved  EventKind = "approval.resolved"
 	EventApprovalExpired   EventKind = "approval.expired"
 	EventSessionUpdated    EventKind = "session.updated"
+	EventSessionDeleted    EventKind = "session.deleted"
 )
 
 // Capabilities advertises what a provider adapter supports on this Engine.
 type Capabilities struct {
-	Provider  Provider `json:"provider"`
-	Available bool     `json:"available"`
-	Resume    bool     `json:"resume"`
-	Cancel    bool     `json:"cancel"`
-	Approvals bool     `json:"approvals"`
-	Streaming bool     `json:"streaming"`
-	Models    []string `json:"models,omitempty"`
-	Detail    string   `json:"detail,omitempty"`
+	Provider        Provider `json:"provider"`
+	Available       bool     `json:"available"`
+	Version         string   `json:"version,omitempty"`
+	BinaryPath      string   `json:"binary_path,omitempty"`
+	Resume          bool     `json:"resume"`
+	Cancel          bool     `json:"cancel"`
+	Approvals       bool     `json:"approvals"`
+	Streaming       bool     `json:"streaming"`
+	ReasoningEffort bool     `json:"reasoning_effort,omitempty"`
+	Models          []string `json:"models,omitempty"`
+	Detail          string   `json:"detail,omitempty"`
 }
 
 // HelloParams is sent by clients on system.hello for protocol version negotiation.
@@ -320,6 +330,10 @@ type WorkspaceListResult struct {
 	Workspaces []Workspace `json:"workspaces"`
 }
 
+type SessionDeleteParams struct {
+	SessionID string `json:"session_id"`
+}
+
 type SessionListParams struct {
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	Limit       int    `json:"limit,omitempty"`
@@ -370,11 +384,12 @@ type TurnInput struct {
 }
 
 type TurnStartParams struct {
-	SessionID      string         `json:"session_id"`
-	RequestID      string         `json:"request_id,omitempty"`
-	Input          TurnInput      `json:"input"`
-	Model          string         `json:"model,omitempty"`
-	PermissionMode PermissionMode `json:"permission_mode,omitempty"`
+	SessionID       string         `json:"session_id"`
+	RequestID       string         `json:"request_id,omitempty"`
+	Input           TurnInput      `json:"input"`
+	Model           string         `json:"model,omitempty"`
+	PermissionMode  PermissionMode `json:"permission_mode,omitempty"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
 }
 
 type TurnStartResult struct {
@@ -442,4 +457,29 @@ type TokenListResult struct {
 
 type TokenRevokeParams struct {
 	CredentialID string `json:"credential_id"`
+}
+
+// RemoteAccessStatus reports whether the Engine's remote WSS listener is active.
+type RemoteAccessStatus struct {
+	Enabled         bool   `json:"enabled"`
+	RemoteURL       string `json:"remote_url,omitempty"`
+	CertFingerprint string `json:"cert_fingerprint,omitempty"`
+}
+
+type RemoteAccessSetParams struct {
+	Enabled    bool   `json:"enabled"`
+	ListenAddr string `json:"listen_addr,omitempty"`
+}
+
+type ProviderListResult struct {
+	Providers []Capabilities `json:"providers"`
+}
+
+type ProviderConfigureParams struct {
+	Provider   Provider `json:"provider"`
+	BinaryPath string   `json:"binary_path"`
+}
+
+type ProviderInstallParams struct {
+	Provider Provider `json:"provider"`
 }

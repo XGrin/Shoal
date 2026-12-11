@@ -1,0 +1,56 @@
+package client
+
+import (
+	"testing"
+)
+
+func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
+	dir := t.TempDir()
+	st := NewPrefsStore(dir)
+
+	// Defaults when file is absent
+	if got := st.Load(); !got.AutoStartOnLaunch || !got.StopOnExit {
+		t.Fatalf("unexpected default LocalEnginePrefs: %+v", got)
+	}
+	if got := st.LoadAgentPrefs(); !got.IsProviderEnabled(ProviderCodex) || !got.IsModelEnabled(ProviderCodex, "gpt-5.4") {
+		t.Fatalf("unexpected default AgentPrefs: %+v", got)
+	}
+
+	// Save LocalEnginePrefs first, then AgentPrefs; neither must clobber the other.
+	if err := st.Save(LocalEnginePrefs{AutoStartOnLaunch: false, StopOnExit: true}); err != nil {
+		t.Fatalf("save local engine prefs: %v", err)
+	}
+	ap := DefaultAgentPrefs()
+	ap.DisabledProviders[string(ProviderClaude)] = true
+	ap.DisabledModels[ModelPrefKey(ProviderCodex, "gpt-5.4-mini")] = true
+	ap.CustomModels[string(ProviderCodex)] = []string{"gpt-5.4-codex"}
+	if err := st.SaveAgentPrefs(ap); err != nil {
+		t.Fatalf("save agent prefs: %v", err)
+	}
+
+	// Re-read from a fresh PrefsStore instance.
+	st2 := NewPrefsStore(dir)
+	le := st2.Load()
+	if le.AutoStartOnLaunch || !le.StopOnExit {
+		t.Fatalf("LocalEnginePrefs clobbered after SaveAgentPrefs: %+v", le)
+	}
+	ap2 := st2.LoadAgentPrefs()
+	if ap2.IsProviderEnabled(ProviderClaude) || !ap2.IsProviderEnabled(ProviderCodex) {
+		t.Fatalf("provider enabled state mismatch: %+v", ap2)
+	}
+	if ap2.IsModelEnabled(ProviderCodex, "gpt-5.4-mini") || !ap2.IsModelEnabled(ProviderCodex, "gpt-5.4") {
+		t.Fatalf("model enabled state mismatch: %+v", ap2)
+	}
+	if len(ap2.CustomModels[string(ProviderCodex)]) != 1 || ap2.CustomModels[string(ProviderCodex)][0] != "gpt-5.4-codex" {
+		t.Fatalf("custom models mismatch: %+v", ap2.CustomModels)
+	}
+
+	// Saving LocalEnginePrefs again must preserve AgentPrefs.
+	if err := st2.Save(LocalEnginePrefs{AutoStartOnLaunch: true, StopOnExit: false}); err != nil {
+		t.Fatalf("resave local engine prefs: %v", err)
+	}
+	ap3 := st2.LoadAgentPrefs()
+	if ap3.IsProviderEnabled(ProviderClaude) || len(ap3.CustomModels[string(ProviderCodex)]) != 1 {
+		t.Fatalf("AgentPrefs clobbered after Save: %+v", ap3)
+	}
+}

@@ -187,6 +187,9 @@ func EnsureRunning(ctx context.Context, cfg Config) (Endpoint, bool, error) {
 	}
 
 	// 2. Resolve shoald command (standalone shoald preferred; self-daemon fallback for packaged desktop bundles).
+	if err := ctx.Err(); err != nil {
+		return Endpoint{}, false, err
+	}
 	bin, args, err := ResolveCommand(cfg)
 	if err != nil {
 		return Endpoint{}, false, err
@@ -194,6 +197,9 @@ func EnsureRunning(ctx context.Context, cfg Config) (Endpoint, bool, error) {
 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return Endpoint{}, false, fmt.Errorf("create engine data dir: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return Endpoint{}, false, err
 	}
 	logPath := filepath.Join(cfg.DataDir, "engine.log")
 	childPID, err := spawnDetached(bin, args, cfg.ExtraEnv, logPath)
@@ -209,6 +215,52 @@ func EnsureRunning(ctx context.Context, cfg Config) (Endpoint, bool, error) {
 		return Endpoint{}, false, fmt.Errorf("local shoald did not become ready within %s (check %s): %w", cfg.ReadyTimeout, logPath, err)
 	}
 	return ep, true, nil
+}
+
+// Stop gracefully shuts down the local shoald Engine for dataDir via authenticated loopback
+// system.shutdown and waits briefly for it to release its instance lock. Returns nil if no
+// Engine is currently running for dataDir.
+func Stop(ctx context.Context, dataDir, tokenFile string) error {
+	if dataDir == "" {
+		dataDir = DefaultDataDir()
+	}
+	if _, held := platform.HolderPID(dataDir); !held {
+		return nil
+	}
+	ep, err := Probe(ctx, dataDir, tokenFile)
+	if err != nil {
+		return err
+	}
+	c, err := rpcclient.Dial(ctx, ep.URL, ep.Token)
+	if err != nil {
+		return err
+	}
+	shutErr := c.Shutdown(ctx)
+	_ = c.Close()
+
+	// Wait for the daemon to exit and release its instance lock before reporting success.
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, held := platform.HolderPID(dataDir); !held {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			if shutErr != nil {
+				return shutErr
+			}
+			return fmt.Errorf("local engine did not release lock before context cancelled: %w", ctx.Err())
+		case <-deadline.C:
+			if shutErr != nil {
+				return shutErr
+			}
+			return fmt.Errorf("local engine did not release instance lock within 3s")
+		case <-ticker.C:
+		}
+	}
 }
 
 // ResolveCommand finds the local shoald executable and builds its startup argument vector.
