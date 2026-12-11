@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // GenerateToken returns a 32-byte cryptographically random bearer token.
@@ -42,13 +43,27 @@ func LoadOrCreateTokenFile(path string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	tmp := path + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
 	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	var renameErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		renameErr = os.Rename(tmp, path)
+		if renameErr == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if renameErr != nil {
 		_ = os.Remove(tmp)
-		return "", err
+		return "", renameErr
+	}
+	// Re-read after rename to confirm on-disk token matches what the daemon registers.
+	if b, err := os.ReadFile(path); err == nil {
+		if persisted := strings.TrimSpace(string(b)); len(persisted) >= 32 {
+			return persisted, nil
+		}
 	}
 	return tok, nil
 }

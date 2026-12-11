@@ -288,7 +288,7 @@ func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Se
 }
 
 func (e *Engine) GetSessionSnapshot(params protocol.SessionGetParams) (protocol.SessionSnapshot, error) {
-	return e.store.GetSessionSnapshot(params.SessionID, params.ItemLimit, params.ItemOffset)
+	return e.store.GetSessionSnapshotWithParams(params)
 }
 
 // StartTurn persists the accepted turn + user message atomically (honoring request_id idempotency),

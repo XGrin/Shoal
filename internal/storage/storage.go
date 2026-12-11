@@ -630,7 +630,12 @@ func (s *Store) StartTurnTx(
 		return res, userItem, nil, false, err
 	}
 
-	acceptPayload, _ := json.Marshal(map[string]any{"turn": turn})
+	acceptPayload, _ := json.Marshal(map[string]any{
+		"turn":            turn,
+		"title":           newTitle,
+		"model":           newModel,
+		"permission_mode": newPerm,
+	})
 	ev1, err := appendEventTx(tx, sess.ID, turn.ID, "", protocol.EventTurnAccepted, acceptPayload, now)
 	if err != nil {
 		return res, userItem, nil, false, err
@@ -695,12 +700,45 @@ func (s *Store) TransitionTurnTx(sessionID, turnID string, next protocol.TurnSta
 		return protocol.SessionEvent{}, ErrNotFound
 	}
 
-	payload, _ := json.Marshal(map[string]any{
+	payloadMap := map[string]any{
 		"turn_id": turnID,
 		"state":   next,
 		"error":   errMsg,
-	})
-	ev, err := appendEventTx(tx, sessionID, turnID, "", kind, payload, now)
+	}
+	itemID := ""
+	if next == protocol.TurnFailed || next == protocol.TurnCancelled {
+		np := protocol.NoticePayload{
+			Title:   "Turn cancelled",
+			Detail:  "Stopped by user",
+			IsError: false,
+		}
+		if next == protocol.TurnFailed {
+			np = protocol.NoticePayload{
+				Title:   "Turn failed",
+				Detail:  errMsg,
+				IsError: true,
+			}
+		}
+		noticeBytes, _ := json.Marshal(np)
+		itemID = "item-" + uuid.NewString()[:8]
+		noticeItem := protocol.Item{
+			ID:        itemID,
+			SessionID: sessionID,
+			TurnID:    turnID,
+			Kind:      protocol.ItemStatusNotice,
+			Status:    string(next),
+			Payload:   noticeBytes,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if _, err := insertItemTx(tx, noticeItem); err != nil {
+			return protocol.SessionEvent{}, err
+		}
+		payloadMap["notice_item"] = noticeItem
+	}
+
+	payload, _ := json.Marshal(payloadMap)
+	ev, err := appendEventTx(tx, sessionID, turnID, itemID, kind, payload, now)
 	if err != nil {
 		return protocol.SessionEvent{}, err
 	}
@@ -986,12 +1024,25 @@ func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.Sess
 // GetSessionSnapshot returns a consistent read snapshot (session, active turn, paginated items,
 // pending approvals, and authoritative last_seq) in a single transaction.
 func (s *Store) GetSessionSnapshot(sessionID string, itemLimit, itemOffset int) (protocol.SessionSnapshot, error) {
+	return s.GetSessionSnapshotWithParams(protocol.SessionGetParams{
+		SessionID:  sessionID,
+		ItemLimit:  itemLimit,
+		ItemOffset: itemOffset,
+	})
+}
+
+// GetSessionSnapshotWithParams returns a consistent read snapshot supporting either forward offset
+// pagination (legacy/default) or cursor-based reverse-tail pagination (Tail=true or BeforeOrder>0)
+// so live tail appends never shift page boundaries while loading earlier history.
+func (s *Store) GetSessionSnapshotWithParams(params protocol.SessionGetParams) (protocol.SessionSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	itemLimit := params.ItemLimit
 	if itemLimit <= 0 || itemLimit > 1000 {
 		itemLimit = 200
 	}
+	itemOffset := params.ItemOffset
 	if itemOffset < 0 {
 		itemOffset = 0
 	}
@@ -1002,7 +1053,7 @@ func (s *Store) GetSessionSnapshot(sessionID string, itemLimit, itemOffset int) 
 	}
 	defer tx.Rollback()
 
-	sess, err := getSessionTx(tx, sessionID)
+	sess, err := getSessionTx(tx, params.SessionID)
 	if err != nil {
 		return protocol.SessionSnapshot{}, err
 	}
@@ -1015,37 +1066,106 @@ func (s *Store) GetSessionSnapshot(sessionID string, itemLimit, itemOffset int) 
 		}
 	}
 
-	itemRows, err := tx.Query(`
-SELECT id, session_id, turn_id, kind, status, payload, created_at, updated_at
-FROM items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
-		sessionID, itemLimit, itemOffset,
-	)
-	if err != nil {
+	var totalItems int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM items WHERE session_id = ?`, params.SessionID).Scan(&totalItems); err != nil {
 		return protocol.SessionSnapshot{}, err
 	}
-	items := make([]protocol.Item, 0)
-	for itemRows.Next() {
-		var it protocol.Item
-		var payload string
-		var createdMS, updatedMS int64
-		if err := itemRows.Scan(&it.ID, &it.SessionID, &it.TurnID, &it.Kind, &it.Status, &payload, &createdMS, &updatedMS); err != nil {
-			itemRows.Close()
+
+	var (
+		items         []protocol.Item
+		hasMoreBefore bool
+		oldestOrder   int64
+	)
+	if params.Tail || params.BeforeOrder > 0 {
+		var itemRows *sql.Rows
+		if params.BeforeOrder > 0 {
+			itemRows, err = tx.Query(`
+SELECT id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at
+FROM items WHERE session_id = ? AND seq_order < ? ORDER BY seq_order DESC LIMIT ?`,
+				params.SessionID, params.BeforeOrder, itemLimit+1,
+			)
+		} else {
+			itemRows, err = tx.Query(`
+SELECT id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at
+FROM items WHERE session_id = ? ORDER BY seq_order DESC LIMIT ?`,
+				params.SessionID, itemLimit+1,
+			)
+		}
+		if err != nil {
 			return protocol.SessionSnapshot{}, err
 		}
-		it.Payload = json.RawMessage(payload)
-		it.CreatedAt = time.UnixMilli(createdMS).UTC()
-		it.UpdatedAt = time.UnixMilli(updatedMS).UTC()
-		items = append(items, it)
-	}
-	itemRows.Close()
-	if err := itemRows.Err(); err != nil {
-		return protocol.SessionSnapshot{}, err
+		type orderedItem struct {
+			item  protocol.Item
+			order int64
+		}
+		desc := make([]orderedItem, 0, itemLimit+1)
+		for itemRows.Next() {
+			var it protocol.Item
+			var payload string
+			var order, createdMS, updatedMS int64
+			if err := itemRows.Scan(&it.ID, &it.SessionID, &it.TurnID, &it.Kind, &it.Status, &payload, &order, &createdMS, &updatedMS); err != nil {
+				itemRows.Close()
+				return protocol.SessionSnapshot{}, err
+			}
+			it.Payload = json.RawMessage(payload)
+			it.CreatedAt = time.UnixMilli(createdMS).UTC()
+			it.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+			desc = append(desc, orderedItem{item: it, order: order})
+		}
+		itemRows.Close()
+		if err := itemRows.Err(); err != nil {
+			return protocol.SessionSnapshot{}, err
+		}
+		if len(desc) > itemLimit {
+			hasMoreBefore = true
+			desc = desc[:itemLimit]
+		}
+		items = make([]protocol.Item, len(desc))
+		for i := range desc {
+			items[i] = desc[len(desc)-1-i].item
+		}
+		if len(desc) > 0 {
+			oldestOrder = desc[len(desc)-1].order
+		}
+	} else {
+		itemRows, err := tx.Query(`
+SELECT id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at
+FROM items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
+			params.SessionID, itemLimit, itemOffset,
+		)
+		if err != nil {
+			return protocol.SessionSnapshot{}, err
+		}
+		items = make([]protocol.Item, 0)
+		first := true
+		for itemRows.Next() {
+			var it protocol.Item
+			var payload string
+			var order, createdMS, updatedMS int64
+			if err := itemRows.Scan(&it.ID, &it.SessionID, &it.TurnID, &it.Kind, &it.Status, &payload, &order, &createdMS, &updatedMS); err != nil {
+				itemRows.Close()
+				return protocol.SessionSnapshot{}, err
+			}
+			it.Payload = json.RawMessage(payload)
+			it.CreatedAt = time.UnixMilli(createdMS).UTC()
+			it.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+			if first {
+				oldestOrder = order
+				first = false
+			}
+			items = append(items, it)
+		}
+		itemRows.Close()
+		if err := itemRows.Err(); err != nil {
+			return protocol.SessionSnapshot{}, err
+		}
+		hasMoreBefore = itemOffset > 0
 	}
 
 	apRows, err := tx.Query(`
 SELECT id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at
 FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
-		sessionID, string(protocol.ApprovalPending),
+		params.SessionID, string(protocol.ApprovalPending),
 	)
 	if err != nil {
 		return protocol.SessionSnapshot{}, err
@@ -1072,6 +1192,9 @@ FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
 		Items:            items,
 		PendingApprovals: approvals,
 		LastSeq:          sess.LastSeq,
+		TotalItems:       totalItems,
+		HasMoreBefore:    hasMoreBefore,
+		OldestOrder:      oldestOrder,
 	}, nil
 }
 

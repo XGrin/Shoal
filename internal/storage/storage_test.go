@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -207,5 +209,100 @@ func TestResolveApprovalSingleWinner(t *testing.T) {
 	}
 	if snap, err := st.GetSessionSnapshot(sess.ID, 50, 0); err != nil || len(snap.Items) == 0 {
 		t.Fatalf("expected session history preserved after workspace removal, got items=%d err=%v", len(snap.Items), err)
+	}
+}
+
+func TestTailAndCursorPaginationWithConcurrentAppend(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "engine.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ws, err := st.AddWorkspace("repo", dir, "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	const total = 125
+	for i := 1; i <= total; i++ {
+		payload, _ := json.Marshal(protocol.MessagePayload{Text: fmt.Sprintf("msg-%03d", i)})
+		if _, err := st.UpsertItemAndEventTx(protocol.Item{
+			ID:        fmt.Sprintf("item-%03d", i),
+			SessionID: sess.ID,
+			Kind:      protocol.ItemAssistantMessage,
+			Status:    "completed",
+			Payload:   payload,
+		}, protocol.EventMessageCompleted, nil); err != nil {
+			t.Fatalf("seed item %d: %v", i, err)
+		}
+	}
+
+	// Fetch latest 50 items (76..125).
+	p1, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{
+		SessionID: sess.ID,
+		ItemLimit: 50,
+		Tail:      true,
+	})
+	if err != nil {
+		t.Fatalf("tail page 1: %v", err)
+	}
+	if len(p1.Items) != 50 || !p1.HasMoreBefore || p1.TotalItems != total {
+		t.Fatalf("unexpected page 1: len=%d hasMore=%v total=%d", len(p1.Items), p1.HasMoreBefore, p1.TotalItems)
+	}
+	if p1.Items[0].ID != "item-076" || p1.Items[49].ID != "item-125" {
+		t.Fatalf("unexpected page 1 bounds: %s .. %s", p1.Items[0].ID, p1.Items[49].ID)
+	}
+
+	// Append a new live item at the tail while user pages backwards — BeforeOrder must stay immune.
+	livePayload, _ := json.Marshal(protocol.MessagePayload{Text: "msg-126"})
+	if _, err := st.UpsertItemAndEventTx(protocol.Item{
+		ID:        "item-126",
+		SessionID: sess.ID,
+		Kind:      protocol.ItemAssistantMessage,
+		Status:    "completed",
+		Payload:   livePayload,
+	}, protocol.EventMessageCompleted, nil); err != nil {
+		t.Fatalf("append live item: %v", err)
+	}
+
+	// Page 2 before page 1's oldest order (26..75).
+	p2, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{
+		SessionID:   sess.ID,
+		ItemLimit:   50,
+		BeforeOrder: p1.OldestOrder,
+	})
+	if err != nil {
+		t.Fatalf("page 2: %v", err)
+	}
+	if len(p2.Items) != 50 || !p2.HasMoreBefore {
+		t.Fatalf("unexpected page 2: len=%d hasMore=%v", len(p2.Items), p2.HasMoreBefore)
+	}
+	if p2.Items[0].ID != "item-026" || p2.Items[49].ID != "item-075" {
+		t.Fatalf("unexpected page 2 bounds: %s .. %s", p2.Items[0].ID, p2.Items[49].ID)
+	}
+
+	// Page 3 before page 2's oldest order (1..25), HasMoreBefore must become false.
+	p3, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{
+		SessionID:   sess.ID,
+		ItemLimit:   50,
+		BeforeOrder: p2.OldestOrder,
+	})
+	if err != nil {
+		t.Fatalf("page 3: %v", err)
+	}
+	if len(p3.Items) != 25 || p3.HasMoreBefore {
+		t.Fatalf("unexpected page 3: len=%d hasMore=%v", len(p3.Items), p3.HasMoreBefore)
+	}
+	if p3.Items[0].ID != "item-001" || p3.Items[24].ID != "item-025" {
+		t.Fatalf("unexpected page 3 bounds: %s .. %s", p3.Items[0].ID, p3.Items[24].ID)
 	}
 }

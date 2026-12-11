@@ -13,12 +13,13 @@ import (
 
 	"github.com/XGrin/Shoal/internal/engine"
 	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/rpcclient"
 	"github.com/XGrin/Shoal/internal/storage"
 	"github.com/coder/websocket"
 )
 
 const (
-	MaxFrameBytes           = 4 * 1024 * 1024
+	MaxFrameBytes           = rpcclient.MaxFrameBytes
 	ClientSendQueueSize     = 256
 	MaxSubscriptionsPerConn = 32
 	PingInterval            = 30 * time.Second
@@ -29,6 +30,7 @@ type Server struct {
 	eng          *engine.Engine
 	tokens       *TokenStore
 	loopbackOnly bool
+	onShutdown   func()
 
 	mu    sync.Mutex
 	conns map[*clientConn]struct{}
@@ -40,6 +42,8 @@ type Server struct {
 // ServerOptions configures the WebSocket RPC server.
 type ServerOptions struct {
 	LoopbackOnly bool
+	// OnShutdown is invoked on authenticated local loopback system.shutdown requests.
+	OnShutdown func()
 }
 
 // NewServer constructs a WebSocket JSON-RPC server backed by eng and tokens.
@@ -48,6 +52,7 @@ func NewServer(eng *engine.Engine, tokens *TokenStore, opts ServerOptions) *Serv
 		eng:          eng,
 		tokens:       tokens,
 		loopbackOnly: opts.LoopbackOnly,
+		onShutdown:   opts.OnShutdown,
 		conns:        make(map[*clientConn]struct{}),
 	}
 	tokens.SetRevokeHook(s.disconnectClient)
@@ -298,6 +303,18 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			return
 		}
 		c.sendResult(req.ID, c.srv.eng.Hello())
+
+	case protocol.MethodSystemShutdown:
+		if !c.srv.loopbackOnly || c.srv.onShutdown == nil {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "shutdown is only available on local loopback engines")
+			return
+		}
+		c.sendResult(req.ID, map[string]bool{"ok": true})
+		go func() {
+			// Give writeLoop a brief moment to flush the RPC response before tearing down listener.
+			time.Sleep(30 * time.Millisecond)
+			c.srv.onShutdown()
+		}()
 
 	case protocol.MethodWorkspaceList:
 		list, err := c.srv.eng.ListWorkspaces()

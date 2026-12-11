@@ -42,7 +42,7 @@ func main() {
 
 	args := flag.Args()
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: shoalctl [flags] <hello|workspace|session|turn|approval|watch> ...")
+		fmt.Fprintln(os.Stderr, "usage: shoalctl [flags] <hello|stop|workspace|session|turn|approval|watch> ...")
 		os.Exit(2)
 	}
 
@@ -98,6 +98,12 @@ func main() {
 			fatal(err)
 		}
 		printJSON(res)
+
+	case "stop":
+		if err := c.Shutdown(ctx); err != nil {
+			fatal(err)
+		}
+		printJSON(map[string]bool{"stopped": true})
 
 	case "workspace":
 		if len(args) < 2 {

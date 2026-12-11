@@ -15,6 +15,7 @@ const (
 // RPC method names (v1 Shoal wire contract, strictly separate from provider protocols).
 const (
 	MethodSystemHello        = "system.hello"
+	MethodSystemShutdown     = "system.shutdown"
 	MethodWorkspaceList      = "workspace.list"
 	MethodWorkspaceAdd       = "workspace.add"
 	MethodWorkspaceRemove    = "workspace.remove"
@@ -343,9 +344,11 @@ type SessionUpdateParams struct {
 }
 
 type SessionGetParams struct {
-	SessionID  string `json:"session_id"`
-	ItemLimit  int    `json:"item_limit,omitempty"`
-	ItemOffset int    `json:"item_offset,omitempty"`
+	SessionID   string `json:"session_id"`
+	ItemLimit   int    `json:"item_limit,omitempty"`
+	ItemOffset  int    `json:"item_offset,omitempty"`
+	Tail        bool   `json:"tail,omitempty"`
+	BeforeOrder int64  `json:"before_order,omitempty"`
 }
 
 type SessionSnapshot struct {
@@ -354,6 +357,9 @@ type SessionSnapshot struct {
 	Items            []Item     `json:"items"`
 	PendingApprovals []Approval `json:"pending_approvals"`
 	LastSeq          int64      `json:"last_seq"`
+	TotalItems       int        `json:"total_items,omitempty"`
+	HasMoreBefore    bool       `json:"has_more_before,omitempty"`
+	OldestOrder      int64      `json:"oldest_order,omitempty"`
 }
 
 type TurnInput struct {
