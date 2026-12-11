@@ -1,0 +1,211 @@
+package storage
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "engine.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	id1, err := st.EnsureEngineUUID()
+	if err != nil || id1 == "" {
+		t.Fatalf("EnsureEngineUUID: id=%q err=%v", id1, err)
+	}
+
+	ws, err := st.AddWorkspace("Shoal", "/tmp/shoal-repo", "git:main")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Model:       "gpt-5.4",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Start turn with idempotency key.
+	turnParams := protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-1",
+		Input:     protocol.TurnInput{Text: "Inspect storage recovery"},
+	}
+	res1, _, evs, dup, err := st.StartTurnTx("client-a", turnParams)
+	if err != nil || dup || len(evs) != 2 {
+		t.Fatalf("StartTurnTx: res=%+v evs=%d dup=%v err=%v", res1, len(evs), dup, err)
+	}
+	if evs[0].Seq != 1 || evs[1].Seq != 2 {
+		t.Fatalf("expected monotonic seq 1,2 got %d,%d", evs[0].Seq, evs[1].Seq)
+	}
+
+	// Same client + request_id + payload returns idempotent cached result.
+	res2, _, _, dup, err := st.StartTurnTx("client-a", turnParams)
+	if err != nil || !dup || res2.Turn.ID != res1.Turn.ID {
+		t.Fatalf("expected idempotent replay: res=%+v dup=%v err=%v", res2, dup, err)
+	}
+
+	// Same client + request_id + DIFFERENT payload returns ErrIdempotencyConflict.
+	badParams := turnParams
+	badParams.Input.Text = "Different text"
+	if _, _, _, _, err := st.StartTurnTx("client-a", badParams); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("expected ErrIdempotencyConflict, got %v", err)
+	}
+
+	// Second concurrent turn on same session returns ErrSessionBusy.
+	if _, _, _, _, err := st.StartTurnTx("client-b", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-2",
+		Input:     protocol.TurnInput{Text: "concurrent"},
+	}); !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy, got %v", err)
+	}
+
+	// Create pending approval and simulate unclean Engine crash (Close without finishing turn).
+	ap, apEv, err := st.CreateApprovalTx(protocol.Approval{
+		SessionID: sess.ID,
+		TurnID:    res1.Turn.ID,
+		ToolName:  "bash",
+		Command:   "rm -rf /tmp/test",
+		Risk:      "high",
+	})
+	if err != nil || apEv.Seq != 3 {
+		t.Fatalf("CreateApprovalTx: ap=%+v seq=%d err=%v", ap, apEv.Seq, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopen DB (simulating Engine restart) and verify UUID stability + crash recovery.
+	st2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+
+	id2, err := st2.EnsureEngineUUID()
+	if err != nil || id2 != id1 {
+		t.Fatalf("Engine UUID changed across restart: %q != %q (err=%v)", id2, id1, err)
+	}
+
+	recovered, err := st2.RecoverInterruptedOnStartup()
+	if err != nil || recovered != 1 {
+		t.Fatalf("expected 1 recovered turn, got %d (err=%v)", recovered, err)
+	}
+
+	snap, err := st2.GetSessionSnapshot(sess.ID, 50, 0)
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if snap.ActiveTurn != nil {
+		t.Fatalf("expected no active turn after recovery, got %+v", snap.ActiveTurn)
+	}
+	if len(snap.PendingApprovals) != 0 {
+		t.Fatalf("expected pending approvals expired after recovery, got %d", len(snap.PendingApprovals))
+	}
+
+	// Replaying original StartTurn request_id after restart must reflect actual interrupted state.
+	replayed, _, _, dupAfterRestart, err := st2.StartTurnTx("client-a", turnParams)
+	if err != nil || !dupAfterRestart || replayed.Turn.State != protocol.TurnInterrupted {
+		t.Fatalf("expected interrupted state on post-restart idempotent replay, got turn=%+v dup=%v err=%v", replayed.Turn, dupAfterRestart, err)
+	}
+
+	// TransitionTurnTx CAS must reject overwriting a terminal turn.
+	if _, err := st2.TransitionTurnTx(sess.ID, res1.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when overwriting terminal turn, got %v", err)
+	}
+
+	// Attempting to resolve an expired approval must return ErrApprovalConflict.
+	if _, _, _, err := st2.ResolveApprovalTx("client-a", "", sess.ID, ap.ID, true); !errors.Is(err, ErrApprovalConflict) {
+		t.Fatalf("expected ErrApprovalConflict for expired approval, got %v", err)
+	}
+
+	// Verify event continuity and cursor expiration after compaction.
+	allEvs, err := st2.ListEventsAfter(sess.ID, 0, 100)
+	if err != nil || len(allEvs) != 5 {
+		t.Fatalf("expected 5 continuous events, got %d (err=%v)", len(allEvs), err)
+	}
+	for i, ev := range allEvs {
+		if ev.Seq != int64(i+1) {
+			t.Fatalf("event %d has seq %d, expected %d", i, ev.Seq, i+1)
+		}
+	}
+
+	if err := st2.CompactEventsBefore(sess.ID, 3); err != nil {
+		t.Fatalf("CompactEventsBefore: %v", err)
+	}
+	if _, err := st2.ListEventsAfter(sess.ID, 2, 100); !errors.Is(err, ErrCursorExpired) {
+		t.Fatalf("expected ErrCursorExpired for compacted cursor, got %v", err)
+	}
+	tailEvs, err := st2.ListEventsAfter(sess.ID, 3, 100)
+	if err != nil || len(tailEvs) != 2 || tailEvs[0].Seq != 4 {
+		t.Fatalf("expected tail events starting at seq 4, got %+v (err=%v)", tailEvs, err)
+	}
+}
+
+func TestResolveApprovalSingleWinner(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ws, _ := st.AddWorkspace("Repo", "/tmp/repo", "")
+	sess, _ := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderClaude})
+	res, _, _, _, err := st.StartTurnTx("c1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "run check"},
+	})
+	if err != nil {
+		t.Fatalf("StartTurnTx: %v", err)
+	}
+	ap, _, err := st.CreateApprovalTx(protocol.Approval{
+		SessionID: sess.ID,
+		TurnID:    res.Turn.ID,
+		Command:   "go test ./...",
+	})
+	if err != nil {
+		t.Fatalf("CreateApprovalTx: %v", err)
+	}
+
+	// RemoveWorkspace must refuse while an active turn exists.
+	if err := st.RemoveWorkspace(ws.ID); !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy removing workspace with active turn, got %v", err)
+	}
+
+	resolved, _, dup, err := st.ResolveApprovalTx("c1", "apr-req-1", sess.ID, ap.ID, true)
+	if err != nil || dup || resolved.Status != protocol.ApprovalApproved {
+		t.Fatalf("first ResolveApprovalTx failed: %+v dup=%v err=%v", resolved, dup, err)
+	}
+	// Same client + request_id + same decision replays idempotently.
+	replayed, _, dup2, err := st.ResolveApprovalTx("c1", "apr-req-1", sess.ID, ap.ID, true)
+	if err != nil || !dup2 || replayed.Status != protocol.ApprovalApproved {
+		t.Fatalf("idempotent approval replay failed: %+v dup=%v err=%v", replayed, dup2, err)
+	}
+	// Different client without matching request_id gets ErrApprovalConflict.
+	if _, _, _, err := st.ResolveApprovalTx("c2", "", sess.ID, ap.ID, false); !errors.Is(err, ErrApprovalConflict) {
+		t.Fatalf("expected ErrApprovalConflict on second decision, got %v", err)
+	}
+
+	// Finish turn, then RemoveWorkspace soft-deletes without wiping session history.
+	if _, err := st.TransitionTurnTx(sess.ID, res.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+		t.Fatalf("TransitionTurnTx: %v", err)
+	}
+	if err := st.RemoveWorkspace(ws.ID); err != nil {
+		t.Fatalf("RemoveWorkspace after turn completed: %v", err)
+	}
+	if list, _ := st.ListWorkspaces(); len(list) != 0 {
+		t.Fatalf("expected removed workspace hidden from ListWorkspaces, got %d", len(list))
+	}
+	if snap, err := st.GetSessionSnapshot(sess.ID, 50, 0); err != nil || len(snap.Items) == 0 {
+		t.Fatalf("expected session history preserved after workspace removal, got items=%d err=%v", len(snap.Items), err)
+	}
+}

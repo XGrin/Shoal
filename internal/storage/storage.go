@@ -1,0 +1,1278 @@
+package storage
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+)
+
+var (
+	ErrNotFound            = errors.New("not found")
+	ErrSessionBusy         = errors.New("session already has an active turn")
+	ErrIdempotencyConflict = errors.New("request_id reused with different payload")
+	ErrApprovalConflict    = errors.New("approval is no longer pending")
+	ErrCursorExpired       = errors.New("event cursor expired; reload snapshot")
+)
+
+// Store owns the Engine's SQLite database and provides transactional state/event updates.
+type Store struct {
+	db *sql.DB
+	mu sync.Mutex
+}
+
+// Open opens (or creates) the Engine SQLite database in WAL mode and runs versioned migrations.
+func Open(dbPath string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return nil, fmt.Errorf("create db dir: %w", err)
+	}
+	// Pass connection-level PRAGMAs in DSN so they remain enforced even if database/sql
+	// opens a fresh underlying connection after driver.ErrBadConn.
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", filepath.ToSlash(dbPath))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Serialize SQLite writes through one connection to avoid SQLITE_BUSY under concurrent goroutines.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+	if err := runMigrations(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the underlying SQLite connection.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// EnsureEngineUUID returns the persistent Engine UUID, generating and storing one on first run.
+func (s *Store) EnsureEngineUUID() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var id string
+	err := s.db.QueryRow(`SELECT value FROM host_meta WHERE key = 'engine_uuid'`).Scan(&id)
+	if err == nil && id != "" {
+		return id, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	id = uuid.NewString()
+	if _, err := s.db.Exec(
+		`INSERT OR REPLACE INTO host_meta(key, value) VALUES ('engine_uuid', ?)`, id,
+	); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// RecoverInterruptedOnStartup marks any active turns and pending approvals left over from
+// an unclean shutdown as interrupted/expired in a single transaction per session.
+func (s *Store) RecoverInterruptedOnStartup() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`
+SELECT id, session_id, state
+FROM turns
+WHERE state IN (?, ?, ?)`,
+		string(protocol.TurnAccepted),
+		string(protocol.TurnRunning),
+		string(protocol.TurnAwaitingUser),
+	)
+	if err != nil {
+		return 0, err
+	}
+	type staleTurn struct {
+		id        string
+		sessionID string
+		state     string
+	}
+	var stale []staleTurn
+	for rows.Next() {
+		var st staleTurn
+		if err := rows.Scan(&st.id, &st.sessionID, &st.state); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		stale = append(stale, st)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+
+	for _, st := range stale {
+		// Expire any pending approvals tied to this interrupted turn.
+		appRows, err := tx.Query(`SELECT id FROM approvals WHERE turn_id = ? AND status = ?`, st.id, string(protocol.ApprovalPending))
+		if err != nil {
+			return 0, err
+		}
+		var appIDs []string
+		for appRows.Next() {
+			var aid string
+			if err := appRows.Scan(&aid); err != nil {
+				appRows.Close()
+				return 0, err
+			}
+			appIDs = append(appIDs, aid)
+		}
+		appRows.Close()
+		for _, aid := range appIDs {
+			if _, err := tx.Exec(`UPDATE approvals SET status = ?, resolved_at = ? WHERE id = ?`,
+				string(protocol.ApprovalExpired), nowMS, aid); err != nil {
+				return 0, err
+			}
+			payload, _ := json.Marshal(map[string]any{"approval_id": aid, "status": protocol.ApprovalExpired})
+			if _, err := appendEventTx(tx, st.sessionID, st.id, "", protocol.EventApprovalExpired, payload, now); err != nil {
+				return 0, err
+			}
+		}
+
+		if _, err := tx.Exec(
+			`UPDATE turns SET state = ?, error = ?, updated_at = ?, completed_at = ? WHERE id = ?`,
+			string(protocol.TurnInterrupted), "engine restarted while turn was active", nowMS, nowMS, st.id,
+		); err != nil {
+			return 0, err
+		}
+
+		noticePayload, _ := json.Marshal(protocol.NoticePayload{
+			Title:   "Turn interrupted",
+			Detail:  "Engine restarted while this turn was active.",
+			IsError: true,
+		})
+		itemID := "item-" + uuid.NewString()[:8]
+		if _, err := insertItemTx(tx, protocol.Item{
+			ID:        itemID,
+			SessionID: st.sessionID,
+			TurnID:    st.id,
+			Kind:      protocol.ItemStatusNotice,
+			Status:    "interrupted",
+			Payload:   noticePayload,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return 0, err
+		}
+
+		evPayload, _ := json.Marshal(map[string]any{
+			"turn_id": st.id,
+			"state":   protocol.TurnInterrupted,
+			"reason":  "engine restarted while turn was active",
+		})
+		if _, err := appendEventTx(tx, st.sessionID, st.id, itemID, protocol.EventTurnInterrupted, evPayload, now); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(stale), nil
+}
+
+// AddWorkspace registers a host directory (or returns the existing record for the same root_path).
+func (s *Store) AddWorkspace(name, rootPath, repoMeta string) (protocol.Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	clean := filepath.Clean(strings.TrimSpace(rootPath))
+	if clean == "" || clean == "." {
+		return protocol.Workspace{}, fmt.Errorf("invalid root_path")
+	}
+	if strings.TrimSpace(name) == "" {
+		name = filepath.Base(clean)
+	}
+
+	var existing protocol.Workspace
+	var createdMS, updatedMS int64
+	var removedMS sql.NullInt64
+	err := s.db.QueryRow(
+		`SELECT id, name, root_path, repo_meta, removed_at, created_at, updated_at FROM workspaces WHERE root_path = ?`, clean,
+	).Scan(&existing.ID, &existing.Name, &existing.RootPath, &existing.RepoMeta, &removedMS, &createdMS, &updatedMS)
+	if err == nil {
+		if removedMS.Valid {
+			now := time.Now().UTC()
+			if _, uerr := s.db.Exec(`UPDATE workspaces SET removed_at = NULL, name = ?, updated_at = ? WHERE id = ?`,
+				strings.TrimSpace(name), now.UnixMilli(), existing.ID); uerr != nil {
+				return protocol.Workspace{}, uerr
+			}
+			existing.Name = strings.TrimSpace(name)
+			updatedMS = now.UnixMilli()
+		}
+		existing.CreatedAt = time.UnixMilli(createdMS).UTC()
+		existing.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return protocol.Workspace{}, err
+	}
+
+	now := time.Now().UTC()
+	ws := protocol.Workspace{
+		ID:        "ws-" + uuid.NewString()[:8],
+		Name:      strings.TrimSpace(name),
+		RootPath:  clean,
+		RepoMeta:  repoMeta,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if _, err := s.db.Exec(
+		`INSERT INTO workspaces(id, name, root_path, repo_meta, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		ws.ID, ws.Name, ws.RootPath, ws.RepoMeta, now.UnixMilli(), now.UnixMilli(),
+	); err != nil {
+		return protocol.Workspace{}, err
+	}
+	return ws, nil
+}
+
+// GetWorkspace fetches a workspace by ID.
+func (s *Store) GetWorkspace(id string) (protocol.Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var ws protocol.Workspace
+	var createdMS, updatedMS int64
+	err := s.db.QueryRow(
+		`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE id = ?`, id,
+	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.RepoMeta, &createdMS, &updatedMS)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Workspace{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Workspace{}, err
+	}
+	ws.CreatedAt = time.UnixMilli(createdMS).UTC()
+	ws.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+	return ws, nil
+}
+
+// ListWorkspaces returns all active (non-removed) workspaces ordered by most recently updated.
+func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE removed_at IS NULL ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]protocol.Workspace, 0)
+	for rows.Next() {
+		var ws protocol.Workspace
+		var createdMS, updatedMS int64
+		if err := rows.Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.RepoMeta, &createdMS, &updatedMS); err != nil {
+			return nil, err
+		}
+		ws.CreatedAt = time.UnixMilli(createdMS).UTC()
+		ws.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+		out = append(out, ws)
+	}
+	return out, rows.Err()
+}
+
+// RemoveWorkspace unlinks a workspace without deleting session history or files on disk.
+// Returns ErrSessionBusy if any session in the workspace currently has an active turn.
+func (s *Store) RemoveWorkspace(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var activeCount int
+	if err := tx.QueryRow(`
+SELECT COUNT(*) FROM turns t
+JOIN sessions s ON s.id = t.session_id
+WHERE s.workspace_id = ? AND t.state IN (?, ?, ?)`,
+		id, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
+	).Scan(&activeCount); err != nil {
+		return err
+	}
+	if activeCount > 0 {
+		return ErrSessionBusy
+	}
+
+	nowMS := time.Now().UTC().UnixMilli()
+	res, err := tx.Exec(`UPDATE workspaces SET removed_at = ?, updated_at = ? WHERE id = ? AND removed_at IS NULL`, nowMS, nowMS, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+// CreateSession inserts a new durable session owned by workspaceID.
+func (s *Store) CreateSession(params protocol.SessionCreateParams) (protocol.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var wsExists int
+	if err := s.db.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND removed_at IS NULL`, params.WorkspaceID).Scan(&wsExists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return protocol.Session{}, ErrNotFound
+		}
+		return protocol.Session{}, err
+	}
+
+	perm := params.PermissionMode
+	if perm == "" {
+		perm = protocol.PermAsk
+	}
+	title := strings.TrimSpace(params.Title)
+	if title == "" {
+		title = "New session"
+	}
+	now := time.Now().UTC()
+	sess := protocol.Session{
+		ID:             "sess-" + uuid.NewString()[:8],
+		WorkspaceID:    params.WorkspaceID,
+		Provider:       params.Provider,
+		Model:          params.Model,
+		PermissionMode: perm,
+		Title:          title,
+		Status:         protocol.SessionReady,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if _, err := s.db.Exec(`
+INSERT INTO sessions(id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, compacted_before_seq, created_at, updated_at)
+VALUES (?, ?, ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
+		sess.ID, sess.WorkspaceID, string(sess.Provider), sess.Model, string(sess.PermissionMode),
+		sess.Title, string(sess.Status), now.UnixMilli(), now.UnixMilli(),
+	); err != nil {
+		return protocol.Session{}, err
+	}
+	return sess, nil
+}
+
+// UpdateSession updates mutable session fields and appends a session.updated event.
+func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, protocol.SessionEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.Session{}, protocol.SessionEvent{}, err
+	}
+	defer tx.Rollback()
+
+	sess, err := getSessionTx(tx, params.SessionID)
+	if err != nil {
+		return protocol.Session{}, protocol.SessionEvent{}, err
+	}
+	if params.Title != nil {
+		sess.Title = strings.TrimSpace(*params.Title)
+	}
+	if params.Status != nil {
+		sess.Status = *params.Status
+	}
+	if params.Model != nil {
+		sess.Model = *params.Model
+	}
+	if params.PermissionMode != nil {
+		sess.PermissionMode = *params.PermissionMode
+	}
+	now := time.Now().UTC()
+	sess.UpdatedAt = now
+
+	if _, err := tx.Exec(
+		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, updated_at = ? WHERE id = ?`,
+		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), now.UnixMilli(), sess.ID,
+	); err != nil {
+		return protocol.Session{}, protocol.SessionEvent{}, err
+	}
+	payload, _ := json.Marshal(sess)
+	ev, err := appendEventTx(tx, sess.ID, "", "", protocol.EventSessionUpdated, payload, now)
+	if err != nil {
+		return protocol.Session{}, protocol.SessionEvent{}, err
+	}
+	sess.LastSeq = ev.Seq
+	if err := tx.Commit(); err != nil {
+		return protocol.Session{}, protocol.SessionEvent{}, err
+	}
+	return sess, ev, nil
+}
+
+// SetProviderSessionID records the external thread/session ID assigned by the provider adapter.
+func (s *Store) SetProviderSessionID(sessionID, providerSessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(
+		`UPDATE sessions SET provider_session_id = ?, updated_at = ? WHERE id = ?`,
+		providerSessionID, time.Now().UnixMilli(), sessionID,
+	)
+	return err
+}
+
+// GetSession returns the session metadata including any currently active turn summary.
+func (s *Store) GetSession(sessionID string) (protocol.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	defer tx.Rollback()
+	return getSessionTx(tx, sessionID)
+}
+
+// ListSessions returns paginated sessions optionally filtered by workspaceID.
+func (s *Store) ListSessions(workspaceID string, limit, offset int) ([]protocol.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if workspaceID != "" {
+		rows, err = s.db.Query(`
+SELECT id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
+FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
+			workspaceID, limit, offset,
+		)
+	} else {
+		rows, err = s.db.Query(`
+SELECT id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
+FROM sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
+			limit, offset,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]protocol.Session, 0)
+	for rows.Next() {
+		sess, err := scanSessionRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Populate active turn metadata for each returned session.
+	for i := range out {
+		var tid, tstate string
+		err := s.db.QueryRow(`
+SELECT id, state FROM turns
+WHERE session_id = ? AND state IN (?, ?, ?)
+ORDER BY created_at DESC LIMIT 1`,
+			out[i].ID,
+			string(protocol.TurnAccepted),
+			string(protocol.TurnRunning),
+			string(protocol.TurnAwaitingUser),
+		).Scan(&tid, &tstate)
+		if err == nil {
+			out[i].ActiveTurnID = tid
+			out[i].ActiveTurnState = protocol.TurnState(tstate)
+		}
+	}
+	return out, nil
+}
+
+// StartTurnTx atomically verifies single active turn, enforces request_id idempotency,
+// persists the accepted turn + user message item + journal events, and returns them.
+// If duplicate is true, the request was already accepted and cached result is returned without new events.
+func (s *Store) StartTurnTx(
+	clientID string,
+	params protocol.TurnStartParams,
+) (res protocol.TurnStartResult, userItem protocol.Item, events []protocol.SessionEvent, duplicate bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return res, userItem, nil, false, err
+	}
+	defer tx.Rollback()
+
+	reqHash := hashRequest(params)
+	if params.RequestID != "" {
+		var existingHash, resultJSON string
+		err := tx.QueryRow(
+			`SELECT request_hash, result_json FROM request_dedup WHERE client_id = ? AND request_id = ?`,
+			clientID, params.RequestID,
+		).Scan(&existingHash, &resultJSON)
+		if err == nil {
+			if existingHash != reqHash {
+				return res, userItem, nil, false, ErrIdempotencyConflict
+			}
+			if err := json.Unmarshal([]byte(resultJSON), &res); err != nil {
+				return res, userItem, nil, false, err
+			}
+			// Refresh Turn state from live DB so replays after restart reflect actual state (e.g. interrupted/completed).
+			if liveTurn, terr := getTurnTx(tx, res.Turn.ID); terr == nil {
+				res.Turn = liveTurn
+			}
+			return res, userItem, nil, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return res, userItem, nil, false, err
+		}
+	}
+
+	sess, err := getSessionTx(tx, params.SessionID)
+	if err != nil {
+		return res, userItem, nil, false, err
+	}
+	if sess.ActiveTurnID != "" {
+		return res, userItem, nil, false, ErrSessionBusy
+	}
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+	turn := protocol.Turn{
+		ID:        "turn-" + uuid.NewString()[:8],
+		SessionID: sess.ID,
+		State:     protocol.TurnAccepted,
+		RequestID: params.RequestID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	if _, err := tx.Exec(
+		`INSERT INTO turns(id, session_id, state, request_id, error, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?)`,
+		turn.ID, turn.SessionID, string(turn.State), turn.RequestID, nowMS, nowMS,
+	); err != nil {
+		return res, userItem, nil, false, err
+	}
+
+	// Update session title on first prompt if still default.
+	newTitle := sess.Title
+	if newTitle == "New session" || strings.HasPrefix(newTitle, "新会话") {
+		runes := []rune(strings.TrimSpace(params.Input.Text))
+		if len(runes) > 36 {
+			newTitle = string(runes[:36]) + "…"
+		} else if len(runes) > 0 {
+			newTitle = string(runes)
+		}
+	}
+	newModel := sess.Model
+	if params.Model != "" {
+		newModel = params.Model
+	}
+	newPerm := sess.PermissionMode
+	if params.PermissionMode != "" {
+		newPerm = params.PermissionMode
+	}
+	if _, err := tx.Exec(
+		`UPDATE sessions SET title = ?, model = ?, permission_mode = ?, updated_at = ? WHERE id = ?`,
+		newTitle, newModel, string(newPerm), nowMS, sess.ID,
+	); err != nil {
+		return res, userItem, nil, false, err
+	}
+
+	msgPayload, _ := json.Marshal(protocol.MessagePayload{Text: params.Input.Text})
+	userItem = protocol.Item{
+		ID:        "item-" + uuid.NewString()[:8],
+		SessionID: sess.ID,
+		TurnID:    turn.ID,
+		Kind:      protocol.ItemUserMessage,
+		Status:    "completed",
+		Payload:   msgPayload,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if _, err := insertItemTx(tx, userItem); err != nil {
+		return res, userItem, nil, false, err
+	}
+
+	acceptPayload, _ := json.Marshal(map[string]any{"turn": turn})
+	ev1, err := appendEventTx(tx, sess.ID, turn.ID, "", protocol.EventTurnAccepted, acceptPayload, now)
+	if err != nil {
+		return res, userItem, nil, false, err
+	}
+	ev2, err := appendEventTx(tx, sess.ID, turn.ID, userItem.ID, protocol.EventMessageCreated, marshalItem(userItem), now)
+	if err != nil {
+		return res, userItem, nil, false, err
+	}
+	events = []protocol.SessionEvent{ev1, ev2}
+	res = protocol.TurnStartResult{
+		Turn:    turn,
+		LastSeq: ev2.Seq,
+	}
+
+	if params.RequestID != "" {
+		resBytes, _ := json.Marshal(res)
+		if _, err := tx.Exec(
+			`INSERT INTO request_dedup(client_id, request_id, request_hash, status, result_json, created_at) VALUES (?, ?, ?, 'accepted', ?, ?)`,
+			clientID, params.RequestID, reqHash, string(resBytes), nowMS,
+		); err != nil {
+			return res, userItem, nil, false, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return res, userItem, nil, false, err
+	}
+	return res, userItem, events, false, nil
+}
+
+// TransitionTurnTx updates a turn's state and appends a corresponding journal event atomically.
+func (s *Store) TransitionTurnTx(sessionID, turnID string, next protocol.TurnState, errMsg string, kind protocol.EventKind) (protocol.SessionEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+
+	var completedAt any
+	if next.IsTerminal() {
+		completedAt = nowMS
+	}
+	// Only transition non-terminal turns so a completed/failed/cancelled/interrupted turn
+	// can never be overwritten or emit a duplicate terminal journal event.
+	res, err := tx.Exec(
+		`UPDATE turns SET state = ?, error = ?, updated_at = ?, completed_at = COALESCE(?, completed_at)
+		 WHERE id = ? AND session_id = ? AND state IN (?, ?, ?)`,
+		string(next), errMsg, nowMS, completedAt, turnID, sessionID,
+		string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
+	)
+	if err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return protocol.SessionEvent{}, ErrNotFound
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"turn_id": turnID,
+		"state":   next,
+		"error":   errMsg,
+	})
+	ev, err := appendEventTx(tx, sessionID, turnID, "", kind, payload, now)
+	if err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	return ev, nil
+}
+
+// UpsertItemAndEventTx inserts or updates an item and appends its matching journal event in one transaction.
+func (s *Store) UpsertItemAndEventTx(item protocol.Item, eventKind protocol.EventKind, eventPayload json.RawMessage) (protocol.SessionEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	if item.CreatedAt.IsZero() {
+		item.CreatedAt = now
+	}
+	item.UpdatedAt = now
+
+	var exists int
+	err = tx.QueryRow(`SELECT 1 FROM items WHERE id = ?`, item.ID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := insertItemTx(tx, item); err != nil {
+			return protocol.SessionEvent{}, err
+		}
+	} else if err == nil {
+		if _, err := tx.Exec(
+			`UPDATE items SET status = ?, payload = ?, updated_at = ? WHERE id = ?`,
+			item.Status, string(item.Payload), now.UnixMilli(), item.ID,
+		); err != nil {
+			return protocol.SessionEvent{}, err
+		}
+	} else {
+		return protocol.SessionEvent{}, err
+	}
+
+	if len(eventPayload) == 0 {
+		eventPayload = marshalItem(item)
+	}
+	ev, err := appendEventTx(tx, item.SessionID, item.TurnID, item.ID, eventKind, eventPayload, now)
+	if err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	return ev, nil
+}
+
+// CreateApprovalTx persists a pending approval, creates its transcript item, moves the turn
+// to awaiting_user, and appends an approval.requested event in one transaction.
+func (s *Store) CreateApprovalTx(ap protocol.Approval) (protocol.Approval, protocol.SessionEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	if ap.ID == "" {
+		ap.ID = "apr-" + uuid.NewString()[:8]
+	}
+	if ap.Risk == "" {
+		ap.Risk = "medium"
+	}
+	ap.Status = protocol.ApprovalPending
+	ap.CreatedAt = now
+
+	if _, err := tx.Exec(`
+INSERT INTO approvals(id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ap.ID, ap.SessionID, ap.TurnID, ap.ProviderCorrelation, ap.ToolName, ap.Command, ap.Reason, ap.Risk, string(ap.Status), now.UnixMilli(),
+	); err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, err
+	}
+	if _, err := tx.Exec(
+		`UPDATE turns SET state = ?, updated_at = ? WHERE id = ? AND session_id = ?`,
+		string(protocol.TurnAwaitingUser), now.UnixMilli(), ap.TurnID, ap.SessionID,
+	); err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, err
+	}
+
+	apPayload, _ := json.Marshal(ap)
+	item := protocol.Item{
+		ID:        "item-" + ap.ID,
+		SessionID: ap.SessionID,
+		TurnID:    ap.TurnID,
+		Kind:      protocol.ItemApproval,
+		Status:    string(ap.Status),
+		Payload:   apPayload,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if _, err := insertItemTx(tx, item); err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, err
+	}
+
+	ev, err := appendEventTx(tx, ap.SessionID, ap.TurnID, item.ID, protocol.EventApprovalRequested, apPayload, now)
+	if err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, err
+	}
+	return ap, ev, nil
+}
+
+// ResolveApprovalTx atomically resolves a pending approval (CAS on status='pending') so concurrent
+// clients can never double-resolve the same approval. Optional (clientID, requestID) enables idempotent retries.
+func (s *Store) ResolveApprovalTx(clientID, requestID, sessionID, approvalID string, approve bool) (protocol.Approval, protocol.SessionEvent, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, err
+	}
+	defer tx.Rollback()
+
+	reqHash := hashRequest(map[string]any{"session_id": sessionID, "approval_id": approvalID, "approve": approve})
+	if requestID != "" {
+		var existingHash, resultJSON string
+		err := tx.QueryRow(
+			`SELECT request_hash, result_json FROM request_dedup WHERE client_id = ? AND request_id = ?`,
+			clientID, requestID,
+		).Scan(&existingHash, &resultJSON)
+		if err == nil {
+			if existingHash != reqHash {
+				return protocol.Approval{}, protocol.SessionEvent{}, false, ErrIdempotencyConflict
+			}
+			var cached protocol.Approval
+			if err := json.Unmarshal([]byte(resultJSON), &cached); err != nil {
+				return protocol.Approval{}, protocol.SessionEvent{}, false, err
+			}
+			return cached, protocol.SessionEvent{}, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return protocol.Approval{}, protocol.SessionEvent{}, false, err
+		}
+	}
+
+	var ap protocol.Approval
+	var createdMS int64
+	var resolvedMS sql.NullInt64
+	err = tx.QueryRow(`
+SELECT id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at, resolved_at
+FROM approvals WHERE id = ? AND session_id = ?`,
+		approvalID, sessionID,
+	).Scan(
+		&ap.ID, &ap.SessionID, &ap.TurnID, &ap.ProviderCorrelation,
+		&ap.ToolName, &ap.Command, &ap.Reason, &ap.Risk, &ap.Status,
+		&createdMS, &resolvedMS,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, err
+	}
+	if ap.Status != protocol.ApprovalPending {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, ErrApprovalConflict
+	}
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+	nextStatus := protocol.ApprovalDenied
+	if approve {
+		nextStatus = protocol.ApprovalApproved
+	}
+	res, err := tx.Exec(
+		`UPDATE approvals SET status = ?, resolved_at = ? WHERE id = ? AND session_id = ? AND status = ?`,
+		string(nextStatus), nowMS, approvalID, sessionID, string(protocol.ApprovalPending),
+	)
+	if err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, ErrApprovalConflict
+	}
+
+	ap.Status = nextStatus
+	ap.CreatedAt = time.UnixMilli(createdMS).UTC()
+	ap.ResolvedAt = &now
+
+	apPayload, _ := json.Marshal(ap)
+	itemID := "item-" + ap.ID
+	_, _ = tx.Exec(
+		`UPDATE items SET status = ?, payload = ?, updated_at = ? WHERE id = ?`,
+		string(ap.Status), string(apPayload), nowMS, itemID,
+	)
+
+	var remaining int
+	_ = tx.QueryRow(
+		`SELECT COUNT(*) FROM approvals WHERE turn_id = ? AND status = ?`,
+		ap.TurnID, string(protocol.ApprovalPending),
+	).Scan(&remaining)
+	if remaining == 0 {
+		_, _ = tx.Exec(
+			`UPDATE turns SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
+			string(protocol.TurnRunning), nowMS, ap.TurnID, string(protocol.TurnAwaitingUser),
+		)
+	}
+
+	ev, err := appendEventTx(tx, ap.SessionID, ap.TurnID, itemID, protocol.EventApprovalResolved, apPayload, now)
+	if err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, err
+	}
+	if requestID != "" {
+		if _, err := tx.Exec(
+			`INSERT INTO request_dedup(client_id, request_id, request_hash, status, result_json, created_at) VALUES (?, ?, ?, 'resolved', ?, ?)`,
+			clientID, requestID, reqHash, string(apPayload), nowMS,
+		); err != nil {
+			return protocol.Approval{}, protocol.SessionEvent{}, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, err
+	}
+	return ap, ev, false, nil
+}
+
+// ExpireTurnApprovalsTx marks any still-pending approvals for a turn as expired (e.g. on cancel/failure).
+func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.SessionEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`SELECT id FROM approvals WHERE session_id = ? AND turn_id = ? AND status = ?`,
+		sessionID, turnID, string(protocol.ApprovalPending))
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+	events := make([]protocol.SessionEvent, 0, len(ids))
+	for _, id := range ids {
+		if _, err := tx.Exec(`UPDATE approvals SET status = ?, resolved_at = ? WHERE id = ?`,
+			string(protocol.ApprovalExpired), nowMS, id); err != nil {
+			return nil, err
+		}
+		payload, _ := json.Marshal(map[string]any{"approval_id": id, "status": protocol.ApprovalExpired})
+		ev, err := appendEventTx(tx, sessionID, turnID, "item-"+id, protocol.EventApprovalExpired, payload, now)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// GetSessionSnapshot returns a consistent read snapshot (session, active turn, paginated items,
+// pending approvals, and authoritative last_seq) in a single transaction.
+func (s *Store) GetSessionSnapshot(sessionID string, itemLimit, itemOffset int) (protocol.SessionSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if itemLimit <= 0 || itemLimit > 1000 {
+		itemLimit = 200
+	}
+	if itemOffset < 0 {
+		itemOffset = 0
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.SessionSnapshot{}, err
+	}
+	defer tx.Rollback()
+
+	sess, err := getSessionTx(tx, sessionID)
+	if err != nil {
+		return protocol.SessionSnapshot{}, err
+	}
+
+	var activeTurn *protocol.Turn
+	if sess.ActiveTurnID != "" {
+		t, err := getTurnTx(tx, sess.ActiveTurnID)
+		if err == nil {
+			activeTurn = &t
+		}
+	}
+
+	itemRows, err := tx.Query(`
+SELECT id, session_id, turn_id, kind, status, payload, created_at, updated_at
+FROM items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
+		sessionID, itemLimit, itemOffset,
+	)
+	if err != nil {
+		return protocol.SessionSnapshot{}, err
+	}
+	items := make([]protocol.Item, 0)
+	for itemRows.Next() {
+		var it protocol.Item
+		var payload string
+		var createdMS, updatedMS int64
+		if err := itemRows.Scan(&it.ID, &it.SessionID, &it.TurnID, &it.Kind, &it.Status, &payload, &createdMS, &updatedMS); err != nil {
+			itemRows.Close()
+			return protocol.SessionSnapshot{}, err
+		}
+		it.Payload = json.RawMessage(payload)
+		it.CreatedAt = time.UnixMilli(createdMS).UTC()
+		it.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+		items = append(items, it)
+	}
+	itemRows.Close()
+	if err := itemRows.Err(); err != nil {
+		return protocol.SessionSnapshot{}, err
+	}
+
+	apRows, err := tx.Query(`
+SELECT id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at
+FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
+		sessionID, string(protocol.ApprovalPending),
+	)
+	if err != nil {
+		return protocol.SessionSnapshot{}, err
+	}
+	approvals := make([]protocol.Approval, 0)
+	for apRows.Next() {
+		var ap protocol.Approval
+		var createdMS int64
+		if err := apRows.Scan(
+			&ap.ID, &ap.SessionID, &ap.TurnID, &ap.ProviderCorrelation,
+			&ap.ToolName, &ap.Command, &ap.Reason, &ap.Risk, &ap.Status, &createdMS,
+		); err != nil {
+			apRows.Close()
+			return protocol.SessionSnapshot{}, err
+		}
+		ap.CreatedAt = time.UnixMilli(createdMS).UTC()
+		approvals = append(approvals, ap)
+	}
+	apRows.Close()
+
+	return protocol.SessionSnapshot{
+		Session:          sess,
+		ActiveTurn:       activeTurn,
+		Items:            items,
+		PendingApprovals: approvals,
+		LastSeq:          sess.LastSeq,
+	}, nil
+}
+
+// ListEventsAfter returns persisted session events with seq > afterSeq in strictly ascending order.
+// Returns ErrCursorExpired if events up to afterSeq were compacted.
+func (s *Store) ListEventsAfter(sessionID string, afterSeq int64, limit int) ([]protocol.SessionEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+
+	var compactedBefore int64
+	err := s.db.QueryRow(`SELECT compacted_before_seq FROM sessions WHERE id = ?`, sessionID).Scan(&compactedBefore)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if afterSeq < compactedBefore {
+		return nil, ErrCursorExpired
+	}
+
+	rows, err := s.db.Query(`
+SELECT session_id, seq, turn_id, item_id, kind, payload, schema_version, created_at
+FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+		sessionID, afterSeq, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]protocol.SessionEvent, 0)
+	for rows.Next() {
+		var ev protocol.SessionEvent
+		var payload string
+		var createdMS int64
+		if err := rows.Scan(&ev.SessionID, &ev.Seq, &ev.TurnID, &ev.ItemID, &ev.Kind, &payload, &ev.SchemaVersion, &createdMS); err != nil {
+			return nil, err
+		}
+		ev.Payload = json.RawMessage(payload)
+		ev.Timestamp = time.UnixMilli(createdMS).UTC()
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// CompactEventsBefore deletes events with seq <= beforeSeq and records compacted_before_seq
+// so stale cursors receive ErrCursorExpired cleanly.
+func (s *Store) CompactEventsBefore(sessionID string, beforeSeq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM events WHERE session_id = ? AND seq <= ?`, sessionID, beforeSeq); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE sessions SET compacted_before_seq = MAX(compacted_before_seq, ?) WHERE id = ?`, beforeSeq, sessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Internal transaction helpers
+
+func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
+	var sess protocol.Session
+	var createdMS, updatedMS int64
+	err := tx.QueryRow(`
+SELECT id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
+FROM sessions WHERE id = ?`, sessionID,
+	).Scan(
+		&sess.ID, &sess.WorkspaceID, &sess.Provider, &sess.ProviderSessionID,
+		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
+		&sess.LastSeq, &createdMS, &updatedMS,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Session{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	sess.CreatedAt = time.UnixMilli(createdMS).UTC()
+	sess.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+
+	var tid, tstate string
+	err = tx.QueryRow(`
+SELECT id, state FROM turns
+WHERE session_id = ? AND state IN (?, ?, ?)
+ORDER BY created_at DESC LIMIT 1`,
+		sess.ID,
+		string(protocol.TurnAccepted),
+		string(protocol.TurnRunning),
+		string(protocol.TurnAwaitingUser),
+	).Scan(&tid, &tstate)
+	if err == nil {
+		sess.ActiveTurnID = tid
+		sess.ActiveTurnState = protocol.TurnState(tstate)
+	}
+	return sess, nil
+}
+
+func getTurnTx(tx *sql.Tx, turnID string) (protocol.Turn, error) {
+	var t protocol.Turn
+	var createdMS, updatedMS int64
+	var completedMS sql.NullInt64
+	err := tx.QueryRow(`
+SELECT id, session_id, state, request_id, error, created_at, updated_at, completed_at
+FROM turns WHERE id = ?`, turnID,
+	).Scan(&t.ID, &t.SessionID, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Turn{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Turn{}, err
+	}
+	t.CreatedAt = time.UnixMilli(createdMS).UTC()
+	t.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+	if completedMS.Valid {
+		ct := time.UnixMilli(completedMS.Int64).UTC()
+		t.CompletedAt = &ct
+	}
+	return t, nil
+}
+
+func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
+	var sess protocol.Session
+	var createdMS, updatedMS int64
+	if err := rows.Scan(
+		&sess.ID, &sess.WorkspaceID, &sess.Provider, &sess.ProviderSessionID,
+		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
+		&sess.LastSeq, &createdMS, &updatedMS,
+	); err != nil {
+		return protocol.Session{}, err
+	}
+	sess.CreatedAt = time.UnixMilli(createdMS).UTC()
+	sess.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+	return sess, nil
+}
+
+func insertItemTx(tx *sql.Tx, it protocol.Item) (int64, error) {
+	var maxOrder int64
+	_ = tx.QueryRow(`SELECT COALESCE(MAX(seq_order), 0) FROM items WHERE session_id = ?`, it.SessionID).Scan(&maxOrder)
+	nextOrder := maxOrder + 1
+	_, err := tx.Exec(`
+INSERT INTO items(id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		it.ID, it.SessionID, it.TurnID, string(it.Kind), it.Status, string(it.Payload),
+		nextOrder, it.CreatedAt.UnixMilli(), it.UpdatedAt.UnixMilli(),
+	)
+	return nextOrder, err
+}
+
+func appendEventTx(tx *sql.Tx, sessionID, turnID, itemID string, kind protocol.EventKind, payload json.RawMessage, now time.Time) (protocol.SessionEvent, error) {
+	var lastSeq int64
+	if err := tx.QueryRow(`SELECT last_seq FROM sessions WHERE id = ?`, sessionID).Scan(&lastSeq); err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	nextSeq := lastSeq + 1
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{}`)
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO events(session_id, seq, turn_id, item_id, kind, payload, schema_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		sessionID, nextSeq, turnID, itemID, string(kind), string(payload), protocol.EventSchemaV1, now.UnixMilli(),
+	); err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	if _, err := tx.Exec(
+		`UPDATE sessions SET last_seq = ?, updated_at = ? WHERE id = ?`,
+		nextSeq, now.UnixMilli(), sessionID,
+	); err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	return protocol.SessionEvent{
+		SessionID:     sessionID,
+		Seq:           nextSeq,
+		TurnID:        turnID,
+		ItemID:        itemID,
+		Kind:          kind,
+		Payload:       payload,
+		SchemaVersion: protocol.EventSchemaV1,
+		Timestamp:     now,
+	}, nil
+}
+
+func marshalItem(it protocol.Item) json.RawMessage {
+	b, _ := json.Marshal(it)
+	return b
+}
+
+func hashRequest(v any) string {
+	b, _ := json.Marshal(v)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}

@@ -1,0 +1,410 @@
+package protocol
+
+import (
+	"encoding/json"
+	"time"
+)
+
+const (
+	JSONRPCVersion = "2.0"
+	ProtocolMajor  = 1
+	ProtocolMinor  = 0
+	EventSchemaV1  = 1
+)
+
+// RPC method names (v1 Shoal wire contract, strictly separate from provider protocols).
+const (
+	MethodSystemHello        = "system.hello"
+	MethodWorkspaceList      = "workspace.list"
+	MethodWorkspaceAdd       = "workspace.add"
+	MethodWorkspaceRemove    = "workspace.remove"
+	MethodSessionList        = "session.list"
+	MethodSessionGet         = "session.get"
+	MethodSessionCreate      = "session.create"
+	MethodSessionUpdate      = "session.update"
+	MethodTurnStart          = "turn.start"
+	MethodTurnCancel         = "turn.cancel"
+	MethodApprovalRespond    = "approval.respond"
+	MethodSessionSubscribe   = "session.subscribe"
+	MethodSessionUnsubscribe = "session.unsubscribe"
+
+	// Server-to-client notification carrying a persisted session event.
+	MethodSessionEvent = "session.event"
+)
+
+// Standard JSON-RPC 2.0 + Shoal stable application error codes.
+const (
+	ErrCodeParseError          = -32700
+	ErrCodeInvalidRequest      = -32600
+	ErrCodeMethodNotFound      = -32601
+	ErrCodeInvalidParams       = -32602
+	ErrCodeInternal            = -32603
+	ErrCodeUnauthorized        = -32001
+	ErrCodeVersionMismatch     = -32002
+	ErrCodeNotFound            = -32003
+	ErrCodeSessionBusy         = -32004
+	ErrCodeIdempotencyConflict = -32005
+	ErrCodeCursorExpired       = -32006
+	ErrCodeApprovalConflict    = -32007
+	ErrCodeProviderUnavailable = -32008
+)
+
+// RPCMessage is a JSON-RPC 2.0 envelope (request, response, or notification).
+type RPCMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+// RPCError carries a stable machine error code and safe human-readable summary.
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *RPCError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+// Provider identifies an Agent adapter registered on an Engine.
+type Provider string
+
+const (
+	ProviderCodex  Provider = "codex"
+	ProviderClaude Provider = "claude"
+	ProviderACP    Provider = "acp"
+)
+
+// PermissionMode controls how the Engine and provider gate host actions.
+type PermissionMode string
+
+const (
+	PermAsk            PermissionMode = "ask"
+	PermWorkspaceWrite PermissionMode = "workspace-write"
+	PermReadOnly       PermissionMode = "read-only"
+)
+
+// SessionStatus represents the durable session lifecycle state.
+type SessionStatus string
+
+const (
+	SessionReady       SessionStatus = "ready"
+	SessionArchived    SessionStatus = "archived"
+	SessionUnavailable SessionStatus = "unavailable"
+)
+
+// TurnState represents the explicit turn state machine.
+type TurnState string
+
+const (
+	TurnAccepted     TurnState = "accepted"
+	TurnRunning      TurnState = "running"
+	TurnAwaitingUser TurnState = "awaiting_user"
+	TurnCompleted    TurnState = "completed"
+	TurnFailed       TurnState = "failed"
+	TurnCancelled    TurnState = "cancelled"
+	TurnInterrupted  TurnState = "interrupted"
+)
+
+// IsTerminal reports whether a turn state cannot transition further.
+func (s TurnState) IsTerminal() bool {
+	switch s {
+	case TurnCompleted, TurnFailed, TurnCancelled, TurnInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApprovalStatus tracks the lifecycle of a pending user permission gate.
+type ApprovalStatus string
+
+const (
+	ApprovalPending  ApprovalStatus = "pending"
+	ApprovalApproved ApprovalStatus = "approved"
+	ApprovalDenied   ApprovalStatus = "denied"
+	ApprovalExpired  ApprovalStatus = "expired"
+)
+
+// ItemKind identifies structured transcript items persisted in SQLite.
+type ItemKind string
+
+const (
+	ItemUserMessage      ItemKind = "user_message"
+	ItemAssistantMessage ItemKind = "assistant_message"
+	ItemToolCall         ItemKind = "tool_call"
+	ItemApproval         ItemKind = "approval"
+	ItemStatusNotice     ItemKind = "status_notice"
+)
+
+// EventKind identifies durable session journal events.
+type EventKind string
+
+const (
+	EventTurnAccepted      EventKind = "turn.accepted"
+	EventTurnStarted       EventKind = "turn.started"
+	EventTurnFinished      EventKind = "turn.finished"
+	EventTurnFailed        EventKind = "turn.failed"
+	EventTurnCancelled     EventKind = "turn.cancelled"
+	EventTurnInterrupted   EventKind = "turn.interrupted"
+	EventMessageCreated    EventKind = "message.created"
+	EventMessageDelta      EventKind = "message.delta"
+	EventMessageCompleted  EventKind = "message.completed"
+	EventToolStarted       EventKind = "tool.started"
+	EventToolUpdated       EventKind = "tool.updated"
+	EventToolFinished      EventKind = "tool.finished"
+	EventApprovalRequested EventKind = "approval.requested"
+	EventApprovalResolved  EventKind = "approval.resolved"
+	EventApprovalExpired   EventKind = "approval.expired"
+	EventSessionUpdated    EventKind = "session.updated"
+)
+
+// Capabilities advertises what a provider adapter supports on this Engine.
+type Capabilities struct {
+	Provider  Provider `json:"provider"`
+	Available bool     `json:"available"`
+	Resume    bool     `json:"resume"`
+	Cancel    bool     `json:"cancel"`
+	Approvals bool     `json:"approvals"`
+	Streaming bool     `json:"streaming"`
+	Models    []string `json:"models,omitempty"`
+	Detail    string   `json:"detail,omitempty"`
+}
+
+// HelloParams is sent by clients on system.hello for protocol version negotiation.
+type HelloParams struct {
+	ProtocolMajor int    `json:"protocol_major"`
+	ProtocolMinor int    `json:"protocol_minor"`
+	ClientName    string `json:"client_name,omitempty"`
+	ClientVersion string `json:"client_version,omitempty"`
+}
+
+// HelloResult identifies the Engine host, protocol version, and registered adapters.
+type HelloResult struct {
+	EngineID      string         `json:"engine_id"`
+	Hostname      string         `json:"hostname"`
+	OS            string         `json:"os"`
+	Arch          string         `json:"arch"`
+	PathSeparator string         `json:"path_separator"`
+	ProtocolMajor int            `json:"protocol_major"`
+	ProtocolMinor int            `json:"protocol_minor"`
+	Providers     []Capabilities `json:"providers"`
+}
+
+// Workspace represents a host directory registered on an Engine.
+type Workspace struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	RootPath  string    `json:"root_path"`
+	RepoMeta  string    `json:"repo_meta,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Session represents a persisted conversation owned by one Workspace and Provider.
+type Session struct {
+	ID                string         `json:"id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	Provider          Provider       `json:"provider"`
+	ProviderSessionID string         `json:"provider_session_id,omitempty"`
+	Model             string         `json:"model,omitempty"`
+	PermissionMode    PermissionMode `json:"permission_mode"`
+	Title             string         `json:"title"`
+	Status            SessionStatus  `json:"status"`
+	ActiveTurnID      string         `json:"active_turn_id,omitempty"`
+	ActiveTurnState   TurnState      `json:"active_turn_state,omitempty"`
+	LastSeq           int64          `json:"last_seq"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
+}
+
+// Turn records a single user-submitted execution lifecycle within a Session.
+type Turn struct {
+	ID          string     `json:"id"`
+	SessionID   string     `json:"session_id"`
+	State       TurnState  `json:"state"`
+	RequestID   string     `json:"request_id,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+}
+
+// Item is a structured timeline record stored in SQLite.
+type Item struct {
+	ID        string          `json:"id"`
+	SessionID string          `json:"session_id"`
+	TurnID    string          `json:"turn_id,omitempty"`
+	Kind      ItemKind        `json:"kind"`
+	Status    string          `json:"status"`
+	Payload   json.RawMessage `json:"payload"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// MessagePayload is the structured payload for user_message and assistant_message items.
+type MessagePayload struct {
+	Text string `json:"text"`
+}
+
+// ToolPayload is the structured payload for tool_call items.
+type ToolPayload struct {
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	Name       string `json:"name"`
+	Category   string `json:"category,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	Command    string `json:"command,omitempty"`
+	FilePath   string `json:"file_path,omitempty"`
+	Output     string `json:"output,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	Status     string `json:"status"`
+}
+
+// Approval represents an explicit user permission request persisted in SQLite.
+type Approval struct {
+	ID                  string         `json:"id"`
+	SessionID           string         `json:"session_id"`
+	TurnID              string         `json:"turn_id"`
+	ProviderCorrelation string         `json:"provider_correlation,omitempty"`
+	ToolName            string         `json:"tool_name,omitempty"`
+	Command             string         `json:"command,omitempty"`
+	Reason              string         `json:"reason,omitempty"`
+	Risk                string         `json:"risk,omitempty"`
+	Status              ApprovalStatus `json:"status"`
+	CreatedAt           time.Time      `json:"created_at"`
+	ResolvedAt          *time.Time     `json:"resolved_at,omitempty"`
+}
+
+// NoticePayload is the structured payload for status_notice items.
+type NoticePayload struct {
+	Title   string `json:"title"`
+	Detail  string `json:"detail,omitempty"`
+	IsError bool   `json:"is_error,omitempty"`
+}
+
+// SessionEvent is a persisted, strictly ordered per-session journal entry.
+type SessionEvent struct {
+	SessionID     string          `json:"session_id"`
+	Seq           int64           `json:"seq"`
+	TurnID        string          `json:"turn_id,omitempty"`
+	ItemID        string          `json:"item_id,omitempty"`
+	Kind          EventKind       `json:"kind"`
+	Payload       json.RawMessage `json:"payload"`
+	SchemaVersion int             `json:"schema_version"`
+	Timestamp     time.Time       `json:"timestamp"`
+}
+
+// RPC parameter and result structs.
+
+type WorkspaceAddParams struct {
+	Name     string `json:"name,omitempty"`
+	RootPath string `json:"root_path"`
+}
+
+type WorkspaceRemoveParams struct {
+	WorkspaceID string `json:"workspace_id"`
+}
+
+type WorkspaceListResult struct {
+	Workspaces []Workspace `json:"workspaces"`
+}
+
+type SessionListParams struct {
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
+	Offset      int    `json:"offset,omitempty"`
+}
+
+type SessionListResult struct {
+	Sessions []Session `json:"sessions"`
+}
+
+type SessionCreateParams struct {
+	WorkspaceID    string         `json:"workspace_id"`
+	Provider       Provider       `json:"provider"`
+	Model          string         `json:"model,omitempty"`
+	PermissionMode PermissionMode `json:"permission_mode,omitempty"`
+	Title          string         `json:"title,omitempty"`
+}
+
+type SessionUpdateParams struct {
+	SessionID      string          `json:"session_id"`
+	Title          *string         `json:"title,omitempty"`
+	Status         *SessionStatus  `json:"status,omitempty"`
+	Model          *string         `json:"model,omitempty"`
+	PermissionMode *PermissionMode `json:"permission_mode,omitempty"`
+}
+
+type SessionGetParams struct {
+	SessionID  string `json:"session_id"`
+	ItemLimit  int    `json:"item_limit,omitempty"`
+	ItemOffset int    `json:"item_offset,omitempty"`
+}
+
+type SessionSnapshot struct {
+	Session          Session    `json:"session"`
+	ActiveTurn       *Turn      `json:"active_turn,omitempty"`
+	Items            []Item     `json:"items"`
+	PendingApprovals []Approval `json:"pending_approvals"`
+	LastSeq          int64      `json:"last_seq"`
+}
+
+type TurnInput struct {
+	Text string `json:"text"`
+}
+
+type TurnStartParams struct {
+	SessionID      string         `json:"session_id"`
+	RequestID      string         `json:"request_id,omitempty"`
+	Input          TurnInput      `json:"input"`
+	Model          string         `json:"model,omitempty"`
+	PermissionMode PermissionMode `json:"permission_mode,omitempty"`
+}
+
+type TurnStartResult struct {
+	Turn    Turn  `json:"turn"`
+	LastSeq int64 `json:"last_seq"`
+}
+
+type TurnCancelParams struct {
+	SessionID string `json:"session_id"`
+	TurnID    string `json:"turn_id,omitempty"`
+}
+
+type TurnCancelResult struct {
+	TurnID string    `json:"turn_id"`
+	State  TurnState `json:"state"`
+}
+
+type ApprovalRespondParams struct {
+	SessionID  string `json:"session_id"`
+	ApprovalID string `json:"approval_id"`
+	Approve    bool   `json:"approve"`
+	RequestID  string `json:"request_id,omitempty"`
+}
+
+type ApprovalRespondResult struct {
+	Approval Approval `json:"approval"`
+}
+
+type SessionSubscribeParams struct {
+	SessionID string `json:"session_id"`
+	AfterSeq  int64  `json:"after_seq"`
+}
+
+type SessionSubscribeResult struct {
+	SubscriptionID string `json:"subscription_id"`
+	SessionID      string `json:"session_id"`
+	StartAfterSeq  int64  `json:"start_after_seq"`
+}
+
+type SessionUnsubscribeParams struct {
+	SubscriptionID string `json:"subscription_id"`
+}
