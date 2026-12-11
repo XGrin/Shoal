@@ -1171,6 +1171,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			ls.mu.Unlock()
 
 			tp := protocol.ToolPayload{
+				AddedLines: ev.Tool.AddedLines,
 				ToolCallID: ev.Tool.ToolCallID,
 				Name:       ev.Tool.Name,
 				Category:   ev.Tool.Category,

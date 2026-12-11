@@ -952,6 +952,9 @@ func (s *session) handleToolEnd(raw json.RawMessage) {
 		status = "failed"
 	}
 	info := buildPiToolInfo(msg.ToolCallID, msg.ToolName, args, extractPiToolOutput(msg.Result), status)
+	if !msg.IsError {
+		info.AddedLines = piAddedLines(msg.ToolName, args, msg.Result)
+	}
 	s.emit(harness.Event{Kind: harness.EventToolCompleted, ItemID: msg.ToolCallID, Tool: info})
 }
 
@@ -1100,6 +1103,41 @@ func buildPiToolInfo(id, name string, args map[string]any, output, status string
 		Truncated:  trunc,
 		Status:     status,
 	}
+}
+
+// Pi returns a unified patch for edits and the written content in the input for writes.
+func piAddedLines(tool string, args map[string]any, result any) *int {
+	count := 0
+	switch strings.ToLower(tool) {
+	case "write":
+		content, ok := args["content"].(string)
+		if !ok {
+			return nil
+		}
+		count = strings.Count(content, "\n")
+		if content != "" && !strings.HasSuffix(content, "\n") {
+			count++
+		}
+	case "edit":
+		obj, _ := result.(map[string]any)
+		details, _ := obj["details"].(map[string]any)
+		patch, ok := details["patch"].(string)
+		if !ok {
+			return nil
+		}
+		inHunk := false
+		for line := range strings.SplitSeq(patch, "\n") {
+			if strings.HasPrefix(line, "@@") {
+				inHunk = true
+			}
+			if inHunk && strings.HasPrefix(line, "+") {
+				count++
+			}
+		}
+	default:
+		return nil
+	}
+	return &count
 }
 
 func extractPiToolOutput(v any) string {

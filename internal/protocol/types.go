@@ -285,6 +285,7 @@ type MessagePayload struct {
 
 // ToolPayload is the structured payload for tool_call items.
 type ToolPayload struct {
+	AddedLines *int   `json:"added_lines,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	Name       string `json:"name"`
 	Category   string `json:"category,omitempty"`

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,42 +36,33 @@ func classifyWidth(w float32) layoutMode {
 // transcriptRow wraps a client.Item with per-item signals so streaming deltas and
 // tool/approval updates repaint only the affected row.
 type transcriptRow struct {
-	id         string
-	kind       client.ItemKind
-	text       *myui.Signal[string]
-	done       *myui.Signal[bool]
-	durationMS *myui.Signal[int64]
-	startedAt  time.Time
-	tool       *myui.Signal[client.ToolCall]
-	hasTool    bool
-	expanded   *myui.Signal[bool]
-	approval   *client.Approval
-	decision   *myui.Signal[client.ApprovalDecision]
-	notice     *client.StatusNotice
+	turnID   string
+	id       string
+	kind     client.ItemKind
+	text     *myui.Signal[string]
+	done     *myui.Signal[bool]
+	tool     *myui.Signal[client.ToolCall]
+	expanded *myui.Signal[bool]
+	approval *client.Approval
+	decision *myui.Signal[client.ApprovalDecision]
+	notice   *client.StatusNotice
+	group    *activityGroup
 }
 
 func newTranscriptRow(it client.Item) *transcriptRow {
-	started := it.CreatedAt
-	if started.IsZero() {
-		started = time.Now()
-	}
 	r := &transcriptRow{
-		id:         it.ID,
-		kind:       it.Kind,
-		text:       myui.NewSignal(it.Markdown),
-		done:       myui.NewSignal(!it.Streaming),
-		durationMS: myui.NewSignal(it.DurationMS),
-		startedAt:  started,
-		notice:     it.Notice,
+		turnID: it.TurnID,
+		id:     it.ID,
+		kind:   it.Kind,
+		text:   myui.NewSignal(it.Markdown),
+		done:   myui.NewSignal(!it.Streaming),
+		notice: it.Notice,
 	}
-	if it.Kind == client.ItemThinking {
+	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall {
 		r.expanded = myui.NewSignal(false)
 	}
 	if it.Tool != nil {
-		tc := *it.Tool
-		r.hasTool = true
-		r.tool = myui.NewSignal(tc)
-		r.expanded = myui.NewSignal(false)
+		r.tool = myui.NewSignal(*it.Tool)
 	}
 	if it.Approval != nil {
 		ap := *it.Approval
@@ -78,6 +70,53 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 		r.decision = myui.NewSignal(ap.Decision)
 	}
 	return r
+}
+
+type activityDisclosure uint8
+
+const (
+	activityAutomatic activityDisclosure = iota
+	activityExpanded
+	activityCollapsed
+)
+
+type activityGroup struct {
+	header  *transcriptRow
+	members *myui.Signal[[]*transcriptRow]
+	choice  *myui.Signal[activityDisclosure]
+}
+
+func (g *activityGroup) open(sess client.Session) bool {
+	switch g.choice.Get() {
+	case activityExpanded:
+		return true
+	case activityCollapsed:
+		return false
+	default:
+		return g.header.belongsToActiveTurn(sess) &&
+			(sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval)
+	}
+}
+
+func (r *transcriptRow) belongsToActiveTurn(sess client.Session) bool {
+	return r.turnID != "" && r.turnID == sess.ActiveTurnID
+}
+
+func (r *transcriptRow) isActivity() bool {
+	return r.kind == client.ItemThinking || (r.kind == client.ItemToolCall && r.tool != nil)
+}
+
+// updateTool reports when a tool becomes renderable and needs to join its activity group.
+func (r *transcriptRow) updateTool(tool *client.ToolCall) bool {
+	if tool == nil {
+		return false
+	}
+	if r.tool == nil {
+		r.tool = myui.NewSignal(*tool)
+		return true
+	}
+	r.tool.Set(*tool)
+	return false
 }
 
 type diffEntry struct {
@@ -148,9 +187,9 @@ type App struct {
 	activeSeq        int64
 	rows             *myui.Signal[[]*transcriptRow]
 	rowByID          map[string]*transcriptRow
+	activityGroups   map[string]*activityGroup
 	pendingThinkRow  *transcriptRow
-	thinkingClock    *myui.Signal[int64]
-	thinkTickRunning bool
+	turnObservedAt   *myui.Signal[time.Time]
 	hasMoreItems     *myui.Signal[bool]
 	diffs            *myui.Signal[[]*diffEntry]
 	selectedDif      *myui.Signal[string]
@@ -292,90 +331,83 @@ func NewApp(c client.Client, opts Options) *App {
 		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
 		rows:                 myui.NewSignalFunc[[]*transcriptRow](nil, nil),
 		rowByID:              make(map[string]*transcriptRow),
-		pendingThinkRow: &transcriptRow{
-			id:         "__thinking_pending__",
-			kind:       client.ItemThinking,
-			text:       myui.NewSignal(""),
-			done:       myui.NewSignal(false),
-			durationMS: myui.NewSignal[int64](0),
-			startedAt:  time.Now(),
-			expanded:   myui.NewSignal(false),
-		},
-		thinkingClock:       myui.NewSignal[int64](0),
-		hasMoreItems:        myui.NewSignal(false),
-		diffs:               myui.NewSignalFunc[[]*diffEntry](nil, nil),
-		selectedDif:         myui.NewSignal(""),
-		diffLayout:          myui.NewSignal(0),
-		wsPathDraft:         myui.NewSignal(""),
-		pairingMode:         myui.NewSignal(0),
-		pairingCodeDraft:    myui.NewSignal(""),
-		showManualPin:       myui.NewSignal(false),
-		remoteName:          myui.NewSignal(""),
-		remoteURL:           myui.NewSignal(""),
-		remoteToken:         myui.NewSignal(""),
-		remoteFingerprint:   myui.NewSignal(""),
-		pairingBusy:         myui.NewSignal(false),
-		pairingErr:          myui.NewSignal(""),
-		certPinDrafts:       make(map[string]*myui.Signal[string]),
-		certPinErrs:         make(map[string]*myui.Signal[string]),
-		renamingHostID:      myui.NewSignal(""),
-		renameHostDraft:     myui.NewSignal(""),
-		sharingBusy:         myui.NewSignal(false),
-		sharingEnabled:      myui.NewSignal(false),
-		sharingState:        myui.NewSignal(client.RemoteAccessState{}),
-		sharingCode:         myui.NewSignal(""),
-		sharingCreds:        myui.NewSignalFunc[[]client.PairedCredential](nil, nil),
-		sharingErr:          myui.NewSignal(""),
-		pairingDialogHostID: myui.NewSignal(""),
-		sharingDeviceLabel:  myui.NewSignal(""),
-		draft:               myui.NewSignal(""),
-		provider:            myui.NewSignal(string(client.ProviderClaude)),
-		model:               myui.NewSignal("claude-sonnet-4.6"),
-		permission:          myui.NewSignal(string(client.PermAsk)),
-		reasoningEffort:     myui.NewSignal(2.0), // High default matching Zeron
-		modelListExpanded:   myui.NewSignal(false),
-		modelPickerTab:      myui.NewSignal(""),
-		modelSearchQuery:    myui.NewSignal(""),
-		selectedProvider:    myui.NewSignal(string(client.ProviderCodex)),
-		copiedCmdNotice:     myui.NewSignal(""),
-		installingProvider:  myui.NewSignal(""),
-		refreshingProviders: myui.NewSignal(false),
-		configProviderID:    myui.NewSignal(""),
-		configBinPath:       myui.NewSignal(""),
-		configBinSaving:     myui.NewSignal(false),
-		configNewModel:      myui.NewSignal(""),
-		paletteOpen:         myui.NewSignal(false),
-		paletteMode:         myui.NewSignal(0),
-		paletteQuery:        myui.NewSignal(""),
-		paletteScope:        myui.NewSignal(0),
-		pickerHostID:        myui.NewSignal(""),
-		pickerStep:          myui.NewSignal(0),
-		pickerDir:           myui.NewSignal(""),
-		pickerErr:           myui.NewSignal(""),
-		settingsSearch:      myui.NewSignal(""),
-		remoteAddFormOpen:   myui.NewSignal(false),
-		sidebarOpen:         myui.NewSignal(true),
-		inspectorOpen:       myui.NewSignal(false),
-		inspectorTab:        myui.NewSignal(0),
-		settingsOpen:        myui.NewSignal(false),
-		settingsSection:     myui.NewSignal(0),
-		mobileInspector:     myui.NewSignal(false),
-		mobileSettings:      myui.NewSignal(false),
-		sidebarWidth:        myui.NewSignal[float32](252),
-		inspectorWidth:      myui.NewSignal[float32](368),
-		router:              myui.NewRouter("/hosts"),
-		unseenSinceScroll:   myui.NewSignal(0),
-		bannerErr:           myui.NewSignal(""),
-		hostFilterOpen:      myui.NewSignal(false),
-		permMenuOpen:        myui.NewSignal(false),
-		modelMenuOpen:       myui.NewSignal(false),
-		light:               LightTheme(),
-		dark:                DarkTheme(),
+		pendingThinkRow:      &transcriptRow{id: "__thinking_pending__"},
+		turnObservedAt:       myui.NewSignal(time.Time{}),
+		hasMoreItems:         myui.NewSignal(false),
+		diffs:                myui.NewSignalFunc[[]*diffEntry](nil, nil),
+		selectedDif:          myui.NewSignal(""),
+		diffLayout:           myui.NewSignal(0),
+		wsPathDraft:          myui.NewSignal(""),
+		pairingMode:          myui.NewSignal(0),
+		pairingCodeDraft:     myui.NewSignal(""),
+		showManualPin:        myui.NewSignal(false),
+		remoteName:           myui.NewSignal(""),
+		remoteURL:            myui.NewSignal(""),
+		remoteToken:          myui.NewSignal(""),
+		remoteFingerprint:    myui.NewSignal(""),
+		pairingBusy:          myui.NewSignal(false),
+		pairingErr:           myui.NewSignal(""),
+		certPinDrafts:        make(map[string]*myui.Signal[string]),
+		certPinErrs:          make(map[string]*myui.Signal[string]),
+		renamingHostID:       myui.NewSignal(""),
+		renameHostDraft:      myui.NewSignal(""),
+		sharingBusy:          myui.NewSignal(false),
+		sharingEnabled:       myui.NewSignal(false),
+		sharingState:         myui.NewSignal(client.RemoteAccessState{}),
+		sharingCode:          myui.NewSignal(""),
+		sharingCreds:         myui.NewSignalFunc[[]client.PairedCredential](nil, nil),
+		sharingErr:           myui.NewSignal(""),
+		pairingDialogHostID:  myui.NewSignal(""),
+		sharingDeviceLabel:   myui.NewSignal(""),
+		draft:                myui.NewSignal(""),
+		provider:             myui.NewSignal(string(client.ProviderClaude)),
+		model:                myui.NewSignal("claude-sonnet-4.6"),
+		permission:           myui.NewSignal(string(client.PermAsk)),
+		reasoningEffort:      myui.NewSignal(2.0), // High default matching Zeron
+		modelListExpanded:    myui.NewSignal(false),
+		modelPickerTab:       myui.NewSignal(""),
+		modelSearchQuery:     myui.NewSignal(""),
+		selectedProvider:     myui.NewSignal(string(client.ProviderCodex)),
+		copiedCmdNotice:      myui.NewSignal(""),
+		installingProvider:   myui.NewSignal(""),
+		refreshingProviders:  myui.NewSignal(false),
+		configProviderID:     myui.NewSignal(""),
+		configBinPath:        myui.NewSignal(""),
+		configBinSaving:      myui.NewSignal(false),
+		configNewModel:       myui.NewSignal(""),
+		paletteOpen:          myui.NewSignal(false),
+		paletteMode:          myui.NewSignal(0),
+		paletteQuery:         myui.NewSignal(""),
+		paletteScope:         myui.NewSignal(0),
+		pickerHostID:         myui.NewSignal(""),
+		pickerStep:           myui.NewSignal(0),
+		pickerDir:            myui.NewSignal(""),
+		pickerErr:            myui.NewSignal(""),
+		settingsSearch:       myui.NewSignal(""),
+		remoteAddFormOpen:    myui.NewSignal(false),
+		sidebarOpen:          myui.NewSignal(true),
+		inspectorOpen:        myui.NewSignal(false),
+		inspectorTab:         myui.NewSignal(0),
+		settingsOpen:         myui.NewSignal(false),
+		settingsSection:      myui.NewSignal(0),
+		mobileInspector:      myui.NewSignal(false),
+		mobileSettings:       myui.NewSignal(false),
+		sidebarWidth:         myui.NewSignal[float32](252),
+		inspectorWidth:       myui.NewSignal[float32](368),
+		router:               myui.NewRouter("/hosts"),
+		unseenSinceScroll:    myui.NewSignal(0),
+		bannerErr:            myui.NewSignal(""),
+		hostFilterOpen:       myui.NewSignal(false),
+		permMenuOpen:         myui.NewSignal(false),
+		modelMenuOpen:        myui.NewSignal(false),
+		light:                LightTheme(),
+		dark:                 DarkTheme(),
 	}
 
 	// External Markdown never auto-loads remote images (LoadImage stays nil)
 	// and links are intercepted safely without auto-executing.
 	a.mdOpts = markdown.Options{
+		Theme:    &markdown.Theme{FontSize: 14, LineHeight: 1.45, CodeLineHeight: 1.35, CodeBlockRadius: 10, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairlineFirm, CodeBackground: colSurfaceSubtle},
 		WrapCode: true,
 		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
 		OnLink: func(url string) {
@@ -719,7 +751,8 @@ func (a *App) setDiffLayout(layoutIdx int) {
 
 // selectSession loads a specific (hostID, sessionID) pair while preserving the previous draft.
 func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
-	if prev := a.activeKey.Peek(); prev.SessionID != "" && prev != key {
+	prev := a.activeKey.Peek()
+	if prev.SessionID != "" && prev != key {
 		a.client.SaveDraft(prev, a.draft.Peek())
 	}
 	sess, items, diffs, err := a.client.SessionDetail(key)
@@ -731,7 +764,10 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	a.settingsOpen.Set(false)
 	a.activeHost.Set(key.HostID)
 	a.activeKey.Set(key)
-	a.activeSess.Set(sess)
+	if prev != key {
+		a.activityGroups = nil
+	}
+	a.setActiveSession(sess)
 	a.draft.Set(sess.Draft)
 	if sess.Provider != "" {
 		a.provider.Set(string(sess.Provider))
@@ -756,11 +792,7 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 		byID[r.id] = r
 	}
 	a.rowByID = byID
-	a.rows.Set(rows)
-	if sess.State == client.SessionRunning {
-		a.pendingThinkRow.startedAt = time.Now()
-		a.ensureThinkingTicker()
-	}
+	a.setTranscriptRows(rows)
 
 	diffEntries := make([]*diffEntry, len(diffs))
 	for i, df := range diffs {
@@ -963,12 +995,7 @@ func (a *App) loadEarlierItems() {
 		prepended = append(prepended, r)
 	}
 	if len(prepended) > 0 {
-		a.rows.Update(func(prev []*transcriptRow) []*transcriptRow {
-			out := make([]*transcriptRow, 0, len(prepended)+len(prev))
-			out = append(out, prepended...)
-			out = append(out, prev...)
-			return out
-		})
+		a.setTranscriptRows(append(prepended, a.rows.Peek()...))
 	}
 }
 
@@ -1019,8 +1046,6 @@ func (a *App) sendMessage() {
 	}
 	a.bannerErr.Set("")
 	a.draft.Set("")
-	a.pendingThinkRow.startedAt = time.Now()
-	a.ensureThinkingTicker()
 	a.unseenSinceScroll.Set(0)
 	if a.listEl != nil && a.listEl.Valid() {
 		a.listEl.ScrollToEnd()
@@ -1119,7 +1144,7 @@ func (a *App) clearActiveSession() {
 	a.activeSeq = 0
 	a.draft.Set("")
 	a.rowByID = make(map[string]*transcriptRow)
-	a.rows.Set(nil)
+	a.setTranscriptRows(nil)
 	a.hasMoreItems.Set(false)
 	a.diffs.Set(nil)
 	a.selectedDif.Set("")
@@ -1249,59 +1274,85 @@ func (a *App) saveEnterToSend(v bool) {
 	a.lastSavedEnterToSend = v
 }
 
-func (a *App) ensureThinkingTicker() {
-	if a.thinkTickRunning || a.ctx == nil {
-		return
+func (a *App) setActiveSession(sess client.Session) {
+	prev := a.activeSess.Peek()
+	if sess.ActiveTurnID != "" && (sess.ActiveTurnID != prev.ActiveTurnID || sess.Key() != prev.Key()) {
+		// The local monotonic clock also works for an Engine on a different host.
+		a.turnObservedAt.Set(time.Now())
 	}
-	a.thinkTickRunning = true
-	var scheduleNext func()
-	scheduleNext = func() {
-		time.AfterFunc(1*time.Second, func() {
-			a.postUI(func() {
-				if a.activeSess.Peek().State != client.SessionRunning && !a.hasStreamingThinkingPeek() {
-					a.thinkTickRunning = false
-					return
-				}
-				a.thinkingClock.Set(time.Now().Unix())
-				scheduleNext()
-			})
-		})
-	}
-	scheduleNext()
+	a.activeSess.Set(sess)
 }
 
-func (a *App) hasStreamingThinkingPeek() bool {
-	for _, r := range a.rows.Peek() {
-		if r.kind == client.ItemThinking && !r.done.Peek() {
-			return true
+func (a *App) setTranscriptRows(rows []*transcriptRow) {
+	groups := make(map[string]*activityGroup)
+	members := make(map[*activityGroup][]*transcriptRow)
+	legacyKey := ""
+	for _, row := range slices.Backward(rows) {
+		if !row.isActivity() {
+			legacyKey = ""
+			continue
 		}
+		key := "activity-turn:" + row.turnID
+		if row.turnID == "" {
+			// Older snapshots lack turn IDs. Key contiguous activities by their last
+			// item so loading older activities does not replace the visible header.
+			if legacyKey == "" {
+				legacyKey = "activity:" + row.id
+			}
+			key = legacyKey
+		} else {
+			legacyKey = ""
+		}
+		group := groups[key]
+		if group == nil {
+			group = a.activityGroups[key]
+			if group == nil {
+				group = &activityGroup{
+					choice:  myui.NewSignal(activityAutomatic),
+					members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
+				}
+				group.header = &transcriptRow{id: key, turnID: row.turnID, group: group}
+			}
+			groups[key] = group
+		}
+		row.group = group
+		members[group] = append(members[group], row)
 	}
-	return false
+	for group, activity := range members {
+		slices.Reverse(activity)
+		group.members.Set(activity)
+	}
+	a.activityGroups = groups
+	a.rows.Set(rows)
 }
 
-// displayRows returns the transcript rows plus a quiet synthetic Zeron thinking row while the
-// active turn is running and waiting for the next thinking/tool/message item.
 func (a *App) displayRows() []*transcriptRow {
 	rows := a.rows.Get()
 	sess := a.activeSess.Get()
-	if sess.State != client.SessionRunning {
-		return rows
+	out := make([]*transcriptRow, 0, len(rows)+1)
+	for _, row := range rows {
+		if group := row.group; group != nil {
+			if row == group.members.Peek()[0] {
+				out = append(out, group.header)
+			}
+			if !group.open(sess) {
+				continue
+			}
+		} else if row.kind == client.ItemToolCall {
+			// A historical record may have no decodable tool payload.
+			continue
+		}
+		out = append(out, row)
 	}
-	if len(rows) > 0 {
-		last := rows[len(rows)-1]
-		if last.kind == client.ItemThinking && !last.done.Get() {
-			return rows
+	if sess.State == client.SessionRunning {
+		if len(rows) > 0 {
+			last := rows[len(rows)-1]
+			if last.belongsToActiveTurn(sess) && last.kind == client.ItemAssistantMessage && !last.done.Get() {
+				return out
+			}
 		}
-		if last.kind == client.ItemAssistantMessage && !last.done.Get() {
-			return rows
-		}
-		if last.kind == client.ItemToolCall && last.tool != nil && last.tool.Get().Status == client.ToolRunning {
-			return rows
-		}
+		out = append(out, a.pendingThinkRow)
 	}
-	out := make([]*transcriptRow, len(rows)+1)
-	copy(out, rows)
-	out[len(rows)] = a.pendingThinkRow
 	return out
 }
 
@@ -1391,7 +1442,7 @@ func (a *App) stopLocalEngineNow() {
 				a.activeKey.Set(client.SessionKey{})
 				a.activeSess.Set(client.Session{})
 				a.draftWorkspaceID.Set("")
-				a.rows.Set(nil)
+				a.setTranscriptRows(nil)
 				a.rowByID = make(map[string]*transcriptRow)
 				a.diffs.Set(nil)
 				a.draft.Set("")
@@ -1751,7 +1802,7 @@ func (a *App) applyEvent(ev client.Event) {
 			if !stillExists {
 				a.activeKey.Set(client.SessionKey{})
 				a.activeSess.Set(client.Session{})
-				a.rows.Set(nil)
+				a.setTranscriptRows(nil)
 				a.rowByID = make(map[string]*transcriptRow)
 				a.diffs.Set(nil)
 				curKey = client.SessionKey{}
@@ -1771,16 +1822,9 @@ func (a *App) applyEvent(ev client.Event) {
 	case client.EventSessionUpdated:
 		a.refreshDirectory()
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
-			prevState := a.activeSess.Peek().State
-			a.activeSess.Set(*ev.Session)
-			if ev.Session.State == client.SessionRunning {
-				if prevState != client.SessionRunning {
-					a.pendingThinkRow.startedAt = time.Now()
-				}
-				a.ensureThinkingTicker()
-			} else {
-				// Any terminal or idle transition guarantees no orphaned streaming thinking row
-				// keeps spinning or holding the ticker alive.
+			a.setActiveSession(*ev.Session)
+			switch ev.Session.State {
+			case client.SessionIdle, client.SessionError:
 				for _, r := range a.rows.Peek() {
 					if r.kind == client.ItemThinking && !r.done.Peek() {
 						r.done.Set(true)
@@ -1799,7 +1843,7 @@ func (a *App) applyEvent(ev client.Event) {
 		if err != nil {
 			return
 		}
-		a.activeSess.Set(sess)
+		a.setActiveSession(sess)
 		a.activeSeq = a.client.SessionSeq(cur)
 		a.hasMoreItems.Set(a.client.SessionHasMore(cur))
 		// Update existing rows in place so expanded tool panels and scroll anchors survive resync.
@@ -1809,12 +1853,7 @@ func (a *App) applyEvent(ev client.Event) {
 			if existing, ok := a.rowByID[it.ID]; ok {
 				existing.text.Set(it.Markdown)
 				existing.done.Set(!it.Streaming)
-				if existing.durationMS != nil && it.DurationMS > 0 {
-					existing.durationMS.Set(it.DurationMS)
-				}
-				if it.Tool != nil && existing.hasTool && existing.tool != nil {
-					existing.tool.Set(*it.Tool)
-				}
+				existing.updateTool(it.Tool)
 				if it.Approval != nil && existing.decision != nil {
 					existing.decision.Set(it.Approval.Decision)
 				}
@@ -1827,7 +1866,7 @@ func (a *App) applyEvent(ev client.Event) {
 			byID[r.id] = r
 		}
 		a.rowByID = byID
-		a.rows.Set(rows)
+		a.setTranscriptRows(rows)
 
 	case client.EventItemAdded:
 		cur := a.activeKey.Peek()
@@ -1842,12 +1881,7 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		r := newTranscriptRow(*ev.Item)
 		a.rowByID[r.id] = r
-		if r.kind == client.ItemThinking && !r.done.Peek() {
-			a.ensureThinkingTicker()
-		}
-		a.rows.Update(func(prev []*transcriptRow) []*transcriptRow {
-			return append(prev, r)
-		})
+		a.setTranscriptRows(append(a.rows.Peek(), r))
 		if a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
 			a.unseenSinceScroll.Update(func(n int) int { return n + 1 })
 		}
@@ -1879,15 +1913,8 @@ func (a *App) applyEvent(ev client.Event) {
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
 			r.done.Set(!ev.Item.Streaming)
-			if r.durationMS != nil && ev.Item.DurationMS > 0 {
-				r.durationMS.Set(ev.Item.DurationMS)
-			}
-			if ev.Item.Tool != nil && r.hasTool && r.tool != nil {
-				r.tool.Set(*ev.Item.Tool)
-			}
-			if r.kind == client.ItemToolCall && ev.Item.Tool != nil && ev.Item.Tool.Status != client.ToolRunning {
-				// Reset pending thinking timer for the next post-tool model step.
-				a.pendingThinkRow.startedAt = time.Now()
+			if r.updateTool(ev.Item.Tool) {
+				a.setTranscriptRows(a.rows.Peek())
 			}
 		}
 

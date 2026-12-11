@@ -100,7 +100,7 @@ func TestHelperFakePi(t *testing.T) {
 			case "multi-step":
 				// Simulate a realistic multi-step Pi turn:
 				// 1) assistant message with thinking + pre-tool text
-				// 2) two bash tool calls whose tool_execution_end omits args (as real Pi does)
+				// 2) bash and write calls whose tool_execution_end omits the original args
 				// 3) second assistant message with thinking + final answer
 				write(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
 				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "thinking_delta", "contentIndex": 0, "delta": "Step 1: check file"}})
@@ -111,6 +111,8 @@ func TestHelperFakePi(t *testing.T) {
 				write(map[string]any{"type": "tool_execution_end", "toolCallId": "tc-trash", "toolName": "bash", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "trashed"}}}, "isError": false})
 				write(map[string]any{"type": "tool_execution_start", "toolCallId": "tc-ls", "toolName": "bash", "args": map[string]any{"command": "ls -la test.txt"}})
 				write(map[string]any{"type": "tool_execution_end", "toolCallId": "tc-ls", "toolName": "bash", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "No such file"}}}, "isError": false})
+				write(map[string]any{"type": "tool_execution_start", "toolCallId": "tc-write", "toolName": "write", "args": map[string]any{"path": "note.txt", "content": "first\nsecond\n"}})
+				write(map[string]any{"type": "tool_execution_end", "toolCallId": "tc-write", "toolName": "write", "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "Written"}}}, "isError": false})
 				write(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
 				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "thinking_delta", "contentIndex": 0, "delta": "File removed."}})
 				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "thinking_end", "contentIndex": 0, "content": "File removed."}})
@@ -287,6 +289,9 @@ func TestPiMultiStepOrderingToolArgsAndThinking(t *testing.T) {
 			if ev.Tool != nil {
 				toolCmdOnEnd[ev.ItemID] = ev.Tool.Command + "|" + ev.Tool.Summary
 			}
+			if ev.ItemID == "tc-write" && (ev.Tool == nil || ev.Tool.AddedLines == nil || *ev.Tool.AddedLines != 2) {
+				t.Fatalf("write completion did not retain the two lines from its start event: %+v", ev.Tool)
+			}
 		case harness.EventTurnCompleted:
 			goto done
 		}
@@ -304,14 +309,14 @@ done:
 	if toolCmdOnEnd["tc-ls"] != "ls -la test.txt|ls -la test.txt" {
 		t.Fatalf("second tool command clobbered on tool_execution_end: got %q", toolCmdOnEnd["tc-ls"])
 	}
-	// Verify strict chronological order: think1 -> msg1 -> tc-trash -> tc-ls -> think2 -> msg2
-	if len(completedKinds) != 6 ||
+	if len(completedKinds) != 7 ||
 		!strings.HasPrefix(completedKinds[0], "think:") ||
 		!strings.HasPrefix(completedKinds[1], "msg:") ||
 		completedKinds[2] != "tool:tc-trash" ||
 		completedKinds[3] != "tool:tc-ls" ||
-		!strings.HasPrefix(completedKinds[4], "think:") ||
-		!strings.HasPrefix(completedKinds[5], "msg:") {
+		completedKinds[4] != "tool:tc-write" ||
+		!strings.HasPrefix(completedKinds[5], "think:") ||
+		!strings.HasPrefix(completedKinds[6], "msg:") {
 		t.Fatalf("unexpected chronological completion sequence: %v", completedKinds)
 	}
 }
@@ -498,5 +503,24 @@ done:
 	}
 	if _, err := os.Stat(dir + "/denied_marker.txt"); !os.IsNotExist(err) {
 		t.Fatalf("denied bash command still created denied_marker.txt!")
+	}
+}
+
+func TestPiAddedLines(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want int
+	}{{"", 0}, {"one", 1}, {"one\ntwo\n", 2}} {
+		got := piAddedLines("write", map[string]any{"content": tc.text}, nil)
+		if got == nil || *got != tc.want {
+			t.Fatalf("write %q: %v", tc.text, got)
+		}
+	}
+	result := map[string]any{"details": map[string]any{"patch": "--- a\n+++ b\n@@ -1 +1,2 @@\n-before\n+after\n+++ literal content\n"}}
+	if got := piAddedLines("edit", nil, result); got == nil || *got != 2 {
+		t.Fatalf("edit count = %v", got)
+	}
+	if piAddedLines("edit", nil, nil) != nil {
+		t.Fatal("missing patch produced a line count")
 	}
 }

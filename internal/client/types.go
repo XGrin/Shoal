@@ -133,6 +133,7 @@ type Session struct {
 	Model          string
 	PermissionMode PermissionMode
 	State          SessionState
+	ActiveTurnID   string
 	ElapsedLabel   string
 	UpdatedAt      time.Time
 	Draft          string
@@ -167,13 +168,14 @@ const (
 
 // ToolCall holds collapsible structured details for an Agent tool execution.
 type ToolCall struct {
-	Name     string
-	Summary  string
-	Status   ToolStatus
-	Duration string
-	Command  string
-	FilePath string
-	Output   string
+	AddedLines *int
+	Name       string
+	Summary    string
+	Status     ToolStatus
+	Duration   string
+	Command    string
+	FilePath   string
+	Output     string
 }
 
 // ApprovalRisk indicates the severity of a pending Agent action.
@@ -280,6 +282,10 @@ func cloneItem(it *Item) Item {
 	cp := *it
 	if it.Tool != nil {
 		t := *it.Tool
+		if t.AddedLines != nil {
+			n := *t.AddedLines
+			t.AddedLines = &n
+		}
 		cp.Tool = &t
 	}
 	if it.Approval != nil {

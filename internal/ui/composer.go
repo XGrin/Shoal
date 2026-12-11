@@ -99,7 +99,7 @@ func (a *App) composerView(mode layoutMode, centered bool) {
 		s.Width(s.Fill), s.Align(s.Center), s.NoShrink(true),
 		s.Padding(padTop, padX, padBottom, padX),
 	).Children(func() {
-		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(680), s.Gap(8)).Children(func() {
+		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth), s.Gap(8)).Children(func() {
 			// Zeron-style structured approval dock (supervised-approval.png)
 			myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
 				a.approvalDock()

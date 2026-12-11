@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,119 @@ import (
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
+
+type transcriptHistoryClient struct {
+	client.Client
+	earlier []client.Item
+}
+
+func (c transcriptHistoryClient) LoadEarlierItems(context.Context, client.SessionKey) ([]client.Item, bool, error) {
+	return c.earlier, false, nil
+}
+
+func TestTranscriptPaginationKeepsExpandedActivity(t *testing.T) {
+	for _, test := range []struct{ name, turnID string }{{"identified turn", "turn"}, {"legacy items", ""}} {
+		t.Run(test.name, func(t *testing.T) {
+			tail := client.Item{ID: "tail", TurnID: test.turnID, Kind: client.ItemThinking, Markdown: "Last thought"}
+			first := client.Item{ID: "first", TurnID: test.turnID, Kind: client.ItemThinking, Markdown: "First thought"}
+			app := NewApp(transcriptHistoryClient{
+				Client:  client.NewMockClient(client.MockOptions{}),
+				earlier: []client.Item{first},
+			}, Options{Lang: LangEN})
+			key := app.activeKey.Peek()
+			app.setTranscriptRows(nil)
+			app.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, Item: &tail})
+			tailRow := app.rowByID[tail.ID]
+			if tailRow.group == nil {
+				t.Fatal("activity header missing")
+			}
+			header := tailRow.group.header
+			tailRow.group.choice.Set(activityExpanded)
+			app.loadEarlierItems()
+			rows := app.displayRows()
+			if tailRow.group.header != header || !slices.Contains(rows, header) || !slices.Contains(rows, app.rowByID[first.ID]) {
+				t.Fatal("loading earlier items replaced the expanded activity header")
+			}
+		})
+	}
+}
+
+func TestTranscriptApprovalDoesNotCollapseCurrentActivity(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	key := app.activeKey.Peek()
+	apply := func(event client.Event) {
+		event.HostID, event.SessionID = key.HostID, key.SessionID
+		app.applyEvent(event)
+	}
+	sess := app.activeSess.Peek()
+	sess.ActiveTurnID = "live-turn"
+	sess.State = client.SessionRunning
+	apply(client.Event{Kind: client.EventSessionUpdated, Session: &sess})
+	item := client.Item{ID: "live-thought", TurnID: "live-turn", Kind: client.ItemThinking, Markdown: "Approval context", Streaming: true}
+	apply(client.Event{Kind: client.EventItemAdded, Item: &item})
+	liveThought := app.rowByID[item.ID]
+	start := app.turnObservedAt.Peek()
+	sess.State = client.SessionWaitingApproval
+	apply(client.Event{Kind: client.EventSessionUpdated, Session: &sess})
+	rows := app.displayRows()
+	if !slices.Contains(rows, liveThought) || liveThought.done.Peek() || slices.Contains(rows, app.pendingThinkRow) {
+		t.Fatal("awaiting approval must keep the active thought visible and pause the progress indicator")
+	}
+	sess.State = client.SessionRunning
+	apply(client.Event{Kind: client.EventSessionUpdated, Session: &sess})
+	if app.turnObservedAt.Peek() != start {
+		t.Fatal("resuming after an approval reset the turn clock")
+	}
+	sess.ActiveTurnID = "next-turn"
+	apply(client.Event{Kind: client.EventSessionUpdated, Session: &sess})
+	if rows := app.displayRows(); slices.Contains(rows, liveThought) || rows[len(rows)-1] != app.pendingThinkRow || !app.turnObservedAt.Peek().After(start) {
+		t.Fatal("accepting a new turn before its user message must start a fresh clock and leave older activities folded")
+	}
+}
+
+func TestTranscriptDisclosureKeepsScrollPosition(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangEN})
+	app.setActiveSession(client.Session{State: client.SessionIdle})
+	rows := make([]*transcriptRow, 0, 40)
+	for i := range 24 {
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID: fmt.Sprintf("history-%d", i), Kind: client.ItemAssistantMessage, Markdown: "An earlier reply.",
+		}))
+	}
+	for i := range 12 {
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID: fmt.Sprintf("thought-%d", i), TurnID: "last", Kind: client.ItemThinking,
+			Markdown: "A thought recorded while preparing the latest response.",
+		}))
+	}
+	missing := newTranscriptRow(client.Item{ID: "missing-tool", TurnID: "last", Kind: client.ItemToolCall})
+	rows = append(rows, missing, newTranscriptRow(client.Item{
+		ID: "answer", TurnID: "last", Kind: client.ItemAssistantMessage, Markdown: "Latest reply.",
+	}))
+	app.setTranscriptRows(rows)
+	tt := myui.NewTester(app.View, 1040, 620)
+	defer tt.Close()
+	tt.Frame()
+	app.listEl.ScrollToEnd()
+	tt.Frame()
+
+	const label = "Thought 12 times"
+	before, ok := tt.Find(label)
+	if !ok || !app.listEl.AtEnd() {
+		t.Fatal("the latest activity header should be visible at the end")
+	}
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	after, ok := tt.Find(label)
+	if !ok || after.Y < before.Y-1 || after.Y > before.Y+1 || app.listEl.AtEnd() {
+		t.Fatalf("expanding changed the header position from %v to %v", before, after)
+	}
+	if slices.Contains(app.displayRows(), missing) {
+		t.Fatal("tool item without a payload should not mount an empty activity row")
+	}
+}
 
 func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
@@ -38,7 +154,7 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 		t.Fatalf("expected Diff inspector file entry; texts=%q", tt.Texts())
 	}
 
-	// Expand a collapsed inline tool activity row and verify detail output.
+	// The tool row is available while the turn is waiting for approval.
 	if err := tt.Click("Read docs/05-ui-ux.md · 84 lines"); err != nil {
 		t.Fatalf("click tool disclosure: %v", err)
 	}
@@ -827,6 +943,7 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	// Simulate active turn with a streaming ItemThinking row.
 	sess := app.activeSess.Peek()
 	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "think-turn"
 	app.applyEvent(client.Event{
 		Kind:      client.EventSessionUpdated,
 		HostID:    key.HostID,
@@ -842,6 +959,7 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 		Item: &client.Item{
 			ID:        "think-1",
 			SessionID: key.SessionID,
+			TurnID:    sess.ActiveTurnID,
 			Kind:      client.ItemThinking,
 			Markdown:  "Checking repository layout before editing.",
 			Streaming: true,
@@ -849,11 +967,13 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("构思…") {
-		t.Fatalf("expected live streaming thinking indicator '构思…'; texts=%q", tt.Texts())
+	if !tt.HasText("Checking repository layout before editing.") || !tt.HasText("思考 1 次") {
+		t.Fatal("live activity must show its summary and thought together")
 	}
-
-	// Complete the thinking block and turn -> collapses to Zeron's "思考过程" row.
+	if rows := app.displayRows(); rows[len(rows)-1] != app.pendingThinkRow {
+		t.Fatal("missing turn progress")
+	}
+	// Complete the thinking block and turn -> collapses to Zeron's "思考 1 次" row.
 	app.applyEvent(client.Event{
 		Kind:      client.EventItemCompleted,
 		HostID:    key.HostID,
@@ -870,6 +990,7 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 		},
 	})
 	sess.State = client.SessionIdle
+	sess.ActiveTurnID = ""
 	app.applyEvent(client.Event{
 		Kind:      client.EventSessionUpdated,
 		HostID:    key.HostID,
@@ -878,13 +999,13 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("思考过程") {
-		t.Fatalf("expected completed thinking row '思考过程'; texts=%q", tt.Texts())
+	if !tt.HasText("思考 1 次") {
+		t.Fatalf("expected completed thinking row '思考 1 次'; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Checking repository layout before editing.") {
 		t.Fatalf("expected thought process content collapsed by default")
 	}
-	if err := tt.Click("思考过程"); err != nil {
+	if err := tt.Click("思考 1 次"); err != nil {
 		t.Fatalf("click thought process disclosure: %v", err)
 	}
 	tt.Frame()
@@ -960,5 +1081,41 @@ func TestModelCatalogReasoningEffortDefaultsAndUnsupportedModel(t *testing.T) {
 	}
 	if !app.modelSupportsEffort(h, client.ProviderPi, "pi/reasoner") {
 		t.Fatalf("expected catalog model with SupportedReasoningEffort to report modelSupportsEffort=true")
+	}
+}
+
+func TestActivityProjectionKeepsTurnOrderAndDisclosure(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	items := []client.Item{
+		{ID: "old", TurnID: "t1", Kind: client.ItemThinking},
+		{ID: "user", TurnID: "t2", Kind: client.ItemUserMessage},
+		{ID: "thought", TurnID: "t2", Kind: client.ItemThinking},
+		{ID: "progress", TurnID: "t2", Kind: client.ItemAssistantMessage},
+		{ID: "run", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "Shell", Status: client.ToolRunning}},
+		{ID: "approval", TurnID: "t2", Kind: client.ItemApproval},
+	}
+	var rows []*transcriptRow
+	for _, item := range items {
+		rows = append(rows, newTranscriptRow(item))
+	}
+	app.setTranscriptRows(rows)
+	app.setActiveSession(client.Session{State: client.SessionRunning, ActiveTurnID: "t2"})
+	check := func(want string) {
+		t.Helper()
+		var ids []string
+		for _, r := range app.displayRows() {
+			ids = append(ids, r.id)
+		}
+		if got := strings.Join(ids, " "); got != want {
+			t.Fatalf("projection = %q, want %q", got, want)
+		}
+	}
+	check("activity-turn:t1 user activity-turn:t2 thought progress run approval __thinking_pending__")
+	app.setActiveSession(client.Session{State: client.SessionIdle})
+	check("activity-turn:t1 user activity-turn:t2 progress approval")
+	rows[2].group.choice.Set(activityExpanded)
+	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
+	if got := activitySummary(rows[2:], LangEN); got != "Thought 1 time · Ran 1 command" {
+		t.Fatal(got)
 	}
 }

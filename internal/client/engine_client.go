@@ -67,7 +67,6 @@ type sessionCache struct {
 	lastAppliedSeq   int64
 	oldestOrder      int64
 	hasMoreBefore    bool
-	activeTurnID     string
 	pendingApprovals map[string]bool
 }
 
@@ -1057,7 +1056,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	activeSessID := hc.activeSessionID
 	var activeTurnSessIDs []string
 	for _, sid := range hc.sessionOrder {
-		if sc := hc.sessions[sid]; sc != nil && sc.activeTurnID != "" && sid != activeSessID {
+		if sc := hc.sessions[sid]; sc != nil && sc.session.ActiveTurnID != "" && sid != activeSessID {
 			activeTurnSessIDs = append(activeTurnSessIDs, sid)
 			if len(activeTurnSessIDs) >= maxBackgroundSubs {
 				break
@@ -1245,7 +1244,7 @@ func (c *EngineClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFil
 	prevActive := hc.activeSessionID
 	prevSubID := ""
 	if prevActive != "" && prevActive != key.SessionID {
-		if prevSC := hc.sessions[prevActive]; prevSC != nil && prevSC.activeTurnID == "" {
+		if prevSC := hc.sessions[prevActive]; prevSC != nil && prevSC.session.ActiveTurnID == "" {
 			prevSubID = hc.subs[prevActive]
 			delete(hc.subs, prevActive)
 		}
@@ -1897,7 +1896,6 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		lastAppliedSeq:   snap.LastSeq,
 		oldestOrder:      oldestOrder,
 		hasMoreBefore:    hasMoreBefore,
-		activeTurnID:     snap.Session.ActiveTurnID,
 		pendingApprovals: pending,
 	}
 }
@@ -2159,9 +2157,6 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			PermissionMode protocol.PermissionMode `json:"permission_mode"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil {
-			if p.Turn.ID != "" {
-				sc.activeTurnID = p.Turn.ID
-			}
 			if p.Title != "" {
 				sc.session.Title = p.Title
 			}
@@ -2172,6 +2167,10 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				sc.session.PermissionMode = PermissionMode(p.PermissionMode)
 			}
 		}
+		sc.session.ActiveTurnID = ev.TurnID
+		if sc.session.ActiveTurnID == "" {
+			sc.session.ActiveTurnID = p.Turn.ID
+		}
 		sc.session.State = SessionRunning
 		sc.session.ErrorMessage = ""
 		sCopy := sc.session
@@ -2179,7 +2178,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	case protocol.EventTurnStarted:
 		if ev.TurnID != "" {
-			sc.activeTurnID = ev.TurnID
+			sc.session.ActiveTurnID = ev.TurnID
 		}
 		if len(sc.pendingApprovals) == 0 {
 			sc.session.State = SessionRunning
@@ -2192,7 +2191,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			NoticeItem *protocol.Item `json:"notice_item"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
-		sc.activeTurnID = ""
+		sc.session.ActiveTurnID = ""
 		sc.pendingApprovals = make(map[string]bool)
 		sc.session.State = SessionIdle
 		sc.session.ErrorMessage = ""
@@ -2215,7 +2214,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			NoticeItem *protocol.Item `json:"notice_item"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
-		sc.activeTurnID = ""
+		sc.session.ActiveTurnID = ""
 		sc.pendingApprovals = make(map[string]bool)
 		sc.session.State = SessionError
 		sc.session.ErrorMessage = p.Error
@@ -2424,7 +2423,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				cp := cloneItem(existing)
 				out = append(out, Event{Kind: EventApprovalUpdate, HostID: hostID, SessionID: ev.SessionID, ItemID: itemID, Item: &cp})
 			}
-			if len(sc.pendingApprovals) == 0 && sc.activeTurnID != "" {
+			if len(sc.pendingApprovals) == 0 && sc.session.ActiveTurnID != "" {
 				sc.session.State = SessionRunning
 			} else if len(sc.pendingApprovals) == 0 {
 				sc.session.State = SessionIdle
@@ -2448,7 +2447,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				cp := cloneItem(existing)
 				out = append(out, Event{Kind: EventApprovalUpdate, HostID: hostID, SessionID: ev.SessionID, ItemID: itemID, Item: &cp})
 			}
-			if len(sc.pendingApprovals) == 0 && sc.activeTurnID != "" {
+			if len(sc.pendingApprovals) == 0 && sc.session.ActiveTurnID != "" {
 				sc.session.State = SessionRunning
 			} else if len(sc.pendingApprovals) == 0 {
 				sc.session.State = SessionIdle
@@ -2508,14 +2507,12 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 		if existing, ok := hc.sessions[ps.ID]; ok {
 			sess.Draft = existing.session.Draft
 			existing.session = sess
-			existing.activeTurnID = ps.ActiveTurnID
 			nextMap[ps.ID] = existing
 		} else {
 			nextMap[ps.ID] = &sessionCache{
 				session:          sess,
 				itemByID:         make(map[string]*Item),
 				lastAppliedSeq:   ps.LastSeq,
-				activeTurnID:     ps.ActiveTurnID,
 				pendingApprovals: make(map[string]bool),
 			}
 		}
@@ -2589,6 +2586,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		Model:          ps.Model,
 		PermissionMode: PermissionMode(ps.PermissionMode),
 		State:          state,
+		ActiveTurnID:   ps.ActiveTurnID,
 		ElapsedLabel:   formatElapsed(ps.UpdatedAt),
 		UpdatedAt:      ps.UpdatedAt,
 	}
@@ -2621,6 +2619,9 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 				status = ToolFailed
 			}
 			name := tp.Name
+			if strings.EqualFold(tp.Title, "write") {
+				name = "Write"
+			}
 			if name == "" {
 				name = tp.Title
 			}
@@ -2638,12 +2639,13 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 				summary = tp.FilePath
 			}
 			it.Tool = &ToolCall{
-				Name:     name,
-				Summary:  summary,
-				Status:   status,
-				Command:  tp.Command,
-				FilePath: tp.FilePath,
-				Output:   tp.Output,
+				AddedLines: tp.AddedLines,
+				Name:       name,
+				Summary:    summary,
+				Status:     status,
+				Command:    tp.Command,
+				FilePath:   tp.FilePath,
+				Output:     tp.Output,
 			}
 		}
 	case protocol.ItemApproval:

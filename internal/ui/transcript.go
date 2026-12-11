@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"path"
 	"strings"
 	"time"
 
@@ -135,8 +136,9 @@ func (a *App) transcriptPane(mode layoutMode) {
 						a.renderTranscriptRow(r)
 					}).
 						FollowEnd().
+						MoveAnimation(myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}).
 						Overscan(4).
-						RowStyle(s.Padding(6, padX)).
+						RowStyle(s.Padding(0, padX)).
 						Style(s.Grow(1), s.Width(s.Fill))
 					a.listEl = list
 
@@ -176,13 +178,46 @@ func (a *App) transcriptPane(mode layoutMode) {
 	})
 }
 
+const conversationWidth = 680
+
 func (a *App) renderTranscriptRow(r *transcriptRow) {
 	myui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(680)).Children(func() {
+		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth)).Children(func() {
+			if r == a.pendingThinkRow {
+				a.renderTurnProgress()
+				return
+			}
+			if r.group != nil && r == r.group.header {
+				a.renderActivityHeader(r.group)
+				return
+			}
+			if r.isActivity() {
+				myui.Column().Style(s.Width(s.Fill), s.Position(s.Relative), s.Padding(1, 0, 1, 24), s.Enter(s.Opacity(0), s.Y(-6)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 360 * time.Millisecond}})).Children(func() {
+					myui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(21)).Draw(func(p *myui.Painter, rc myui.Rect) {
+						var line myui.Path
+						x := rc.X + 8
+						line.MoveTo(x, rc.Y).LineTo(x, rc.Y+rc.H)
+						if r.kind == client.ItemToolCall {
+							y := rc.Y + rc.H/2
+							if r.expanded.Get() {
+								y = rc.Y + 13
+							}
+							line.MoveTo(x, y-6).QuadTo(x, y, x+6, y).LineTo(x+12, y)
+						}
+						p.StrokePath(&line, 1, colHairlineFirm)
+					})
+					if r.kind == client.ItemThinking {
+						a.renderThought(r)
+					} else {
+						a.renderToolActivity(r)
+					}
+				})
+				return
+			}
 			switch r.kind {
 			case client.ItemUserMessage:
 				// Zeron-style neutral right-aligned pill (zero border, zero blue cast)
-				myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Padding(4, 0)).Children(func() {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0)).Children(func() {
 					myui.Text(r.text).Selectable().Style(
 						s.Padding(9, 15), s.Radius(18),
 						s.Background(colUserBubble),
@@ -194,12 +229,6 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 				myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0)).Children(func() {
 					markdown.Stream(r.text, r.done, &a.mdOpts)
 				})
-
-			case client.ItemThinking:
-				a.renderThinkingRow(r)
-
-			case client.ItemToolCall:
-				a.renderToolActivity(r)
 
 			case client.ItemApproval:
 				a.renderApprovalRecord(r)
@@ -222,155 +251,289 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 	})
 }
 
-// renderThinkingRow mirrors Zeron's thinking UX:
-// while streaming, shows a smooth purple dashed rotating ring + "构思… 2秒" / "Thinking… 2s";
-// once complete, collapses into a quiet disclosure row ("› 思考过程" / "› Thought process")
-// that expands inline to reveal the model's reasoning text.
-func (a *App) renderThinkingRow(r *transcriptRow) {
-	if r.expanded == nil {
-		r.expanded = myui.NewSignal(false)
+func (a *App) renderTurnProgress() {
+	ctx := myui.Current()
+	now := myui.NewSignal(time.Now())
+	var cancel func()
+	var tick func()
+	tick = func() {
+		now.Set(time.Now())
+		cancel = ctx.After(time.Second, tick)
 	}
-	myui.Column().Style(s.Width(s.Fill), s.Padding(2, 0)).Children(func() {
-		co := myui.CollapsibleBase(r.expanded)
-		co.Trigger.
-			Label(func() string {
-				cp := a.str()
-				if !r.done.Get() && a.activeSess.Get().State == client.SessionRunning {
-					return cp.ThinkingProgress
+	cancel = ctx.After(time.Second, tick)
+	myui.OnCleanup(func() { cancel() })
+
+	elapsed := func() int {
+		start := a.turnObservedAt.Get()
+		if start.IsZero() {
+			return 0
+		}
+		return max(0, int(now.Get().Sub(start).Seconds()))
+	}
+	myui.Row().Style(s.Height(26), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+		thinkingSpinner()
+		myui.DynamicOn(func() string { return workingWord(elapsed(), a.lang.Get()) }, func(word string) {
+			letters := []rune(word)
+			myui.Row().Style(s.Direction(s.Horizontal), s.Overflow(s.Clip)).Label(word).Children(func() {
+				for i, ch := range letters {
+					delay := 165 * time.Millisecond * time.Duration(i) / time.Duration(max(1, len(letters)-1))
+					myui.Text(string(ch)).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.Enter(s.Y(4.55), s.Scale(.6), s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 550 * time.Millisecond, Delay: delay, Ease: myui.CubicBezier(.22, 1, .36, 1)}}))
 				}
-				return cp.ThoughtProcess
-			}).
-			Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-				s.Padding(4, 2), s.Radius(6),
-				s.Hover(s.Background(colRowHover)),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-			myui.Dynamic(func() {
-				cp := a.str()
-				streaming := !r.done.Get() && a.activeSess.Get().State == client.SessionRunning
-				if streaming {
-					// Read thinkingClock so elapsed seconds tick smoothly once per second.
-					_ = a.thinkingClock.Get()
-					sec := int(time.Since(r.startedAt).Seconds())
-					if sec < 0 {
-						sec = 0
-					}
-					thinkingSpinner()
-					myui.Text(cp.ThinkingProgress).Style(
-						s.FontSize(13.5), s.FontWeight(s.Regular), s.TextColor(colTextSecondary), s.NoWrap(true),
-					)
-					myui.Text(fmt.Sprintf("%d%s", sec, cp.SecondUnit)).Style(
-						s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(colTextTertiary), s.NoWrap(true),
-					)
-					return
-				}
-				if r.expanded.Get() {
-					glyph(icChevDown, 12, colTextTertiary)
-				} else {
-					glyph(icChevRight, 12, colTextTertiary)
-				}
-				myui.Text(cp.ThoughtProcess).Style(
-					s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(colTextSecondary), s.NoWrap(true),
-				)
 			})
 		})
+		myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(s.FontSize(13), s.TextColor(colTextTertiary))
+	})
+}
 
-		co.Panel(func(panel myui.Element) {
-			panel.Style(
-				s.Margin(2, 0, 6, 7), s.Padding(4, 0, 4, 14), s.Gap(4),
-				s.BorderWidth(0, 0, 0, 1.5), s.BorderColor(colHairlineFirm),
-			)
-			myui.Dynamic(func() {
-				txt := strings.TrimSpace(r.text.Get())
-				if txt == "" {
-					return
+func (a *App) renderThought(r *transcriptRow) {
+	body := myui.Text(r.text).Selectable().Style(s.Width(s.Fill), s.Padding(4, 0, 4, 22), s.FontSize(14), s.TextColor(colTextSecondary), s.Dynamic(func() s.Attr {
+		if r.expanded.Get() {
+			return s.Of()
+		}
+		return s.MaxLines(4)
+	}))
+	cut := body.Truncated()
+	myui.Effect(func() {
+		if cut.Get() && !r.expanded.Get() {
+			body.Mask(myui.Mask{Image: myui.LinearGradient{Angle: 180, From: s.RGB(0, 0, 0), To: s.Transparent, Start: .625, End: 1}})
+		} else {
+			body.Mask()
+		}
+	})
+	myui.Show(func() bool { return cut.Get() || r.expanded.Get() }, func() {
+		myui.Dynamic(func() {
+			label := "展开全文"
+			if a.lang.Get() == LangEN {
+				label = "Show more"
+			}
+			if r.expanded.Get() {
+				label = "收起"
+				if a.lang.Get() == LangEN {
+					label = "Show less"
 				}
-				myui.Text(txt).Selectable().Style(
-					s.FontSize(12.5), s.TextColor(colTextSecondary),
-				)
+			}
+			quietActionPill(label, false, func() {
+				a.holdTranscriptPlace()
+				r.expanded.Set(!r.expanded.Peek())
 			})
 		})
 	})
 }
 
-// thinkingSpinner paints Zeron's 6-segment dashed purple ring rotating smoothly on the GPU.
+func (a *App) holdTranscriptPlace() {
+	if a.listEl != nil {
+		a.listEl.HoldPlace()
+	}
+}
+
+func (a *App) renderActivityHeader(group *activityGroup) {
+	summary := myui.NewMemo(func() string { return activitySummary(group.members.Get(), a.lang.Get()) })
+	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(summary.Get).OnClick(func() {
+		a.holdTranscriptPlace()
+		if group.open(a.activeSess.Peek()) {
+			group.choice.Set(activityCollapsed)
+		} else {
+			group.choice.Set(activityExpanded)
+		}
+	}).Children(func() {
+		myui.DynamicOn(func() *myui.SVG {
+			sess := a.activeSess.Get()
+			if sess.State == client.SessionRunning && group.header.belongsToActiveTurn(sess) {
+				return nil
+			}
+			if group.open(sess) {
+				return icChevDown
+			}
+			return icChevRight
+		}, func(icon *myui.SVG) {
+			if icon == nil {
+				thinkingSpinner()
+			} else {
+				glyph(icon, 14, colTextSecondary)
+			}
+		})
+		myui.Text(summary.Get).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+	})
+}
+
+type activityPhrase struct{ zh, one, many string }
+
+func activitySummary(rows []*transcriptRow, lang Lang) string {
+	phrases := []activityPhrase{
+		{"思考 %d 次", "Thought %d time", "Thought %d times"},
+		{"运行 %d 条命令", "Ran %d command", "Ran %d commands"},
+		{"编辑 %d 次", "Edited %d file", "Edited %d files"},
+		{"写入 %d 次", "Wrote %d file", "Wrote %d files"},
+		{"读取 %d 次", "Read %d file", "Read %d files"},
+		{"调用 %d 次工具", "Used %d tool", "Used %d tools"},
+	}
+	counts := make([]int, len(phrases))
+	failed := 0
+	for _, r := range rows {
+		if !r.isActivity() {
+			continue
+		}
+		index := 0
+		if r.kind == client.ItemToolCall {
+			index = 5
+			if r.tool != nil {
+				tool := r.tool.Get()
+				if tool.Status == client.ToolFailed {
+					failed++
+				}
+				switch strings.ToLower(tool.Name) {
+				case "bash", "shell", "exec", "command", "run":
+					index = 1
+				case "edit":
+					index = 2
+				case "write":
+					index = 3
+				case "read":
+					index = 4
+				}
+			}
+		}
+		counts[index]++
+	}
+	var parts []string
+	for i, count := range counts {
+		if count == 0 {
+			continue
+		}
+		format := phrases[i].zh
+		if lang == LangEN {
+			format = phrases[i].one
+			if count > 1 {
+				format = phrases[i].many
+			}
+		}
+		parts = append(parts, fmt.Sprintf(format, count))
+	}
+	if failed > 0 {
+		format := "%d 次失败"
+		if lang == LangEN {
+			format = "%d failed"
+		}
+		parts = append(parts, fmt.Sprintf(format, failed))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func thinkingSpinner() {
 	myui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true)).Draw(func(p *myui.Painter, rc myui.Rect) {
-		p.AnimationFrame()
-		cx := rc.X + rc.W*0.5
-		cy := rc.Y + rc.H*0.5
-		rad := float32(math.Min(float64(rc.W), float64(rc.H)))*0.5 - 1.5
-		phase := float64(time.Now().UnixNano()%int64(1800*time.Millisecond)) / float64(1800*time.Millisecond) * 2 * math.Pi
-
-		const segs = 6
-		const stepsPerSeg = 6
-		const segSpan = (2 * math.Pi / segs) * 0.54
-		for i := 0; i < segs; i++ {
-			a0 := phase + float64(i)*(2*math.Pi/segs)
+		phase := 0.0
+		if !p.ReduceMotion() {
+			p.AnimationFrame()
+			phase = math.Min(3.9, float64(time.Now().UnixMilli()%4800)/1000)
+		}
+		t := phase / 3.9
+		pull := 360*(1-math.Cos(math.Pi*t)) - 14*math.Sin(math.Pi*t)
+		smooth := func(x float64) float64 { x = max(0, min(1, x)); return x * x * (3 - 2*x) }
+		amp := smooth(phase/.55) * smooth((3.9-phase)/.75)
+		unit := math.Min(float64(rc.W), float64(rc.H)) / 24
+		for i := 0; i < 8; i++ {
+			center := float64(45 * i)
+			delta := math.Remainder(pull-center, 360)
+			width := 40.0
+			if delta < 0 {
+				width = 26
+			}
+			stretch := amp * math.Exp(-delta*delta/(width*width))
+			center += math.Copysign(9*stretch, delta)
+			half := 10.95 * (1 + 1.3*stretch)
 			var path myui.Path
 			path.Cap(myui.RoundCap)
-			for j := 0; j <= stepsPerSeg; j++ {
-				ang := a0 + segSpan*float64(j)/float64(stepsPerSeg)
-				x := cx + rad*float32(math.Cos(ang))
-				y := cy + rad*float32(math.Sin(ang))
+			for j := 0; j <= 8; j++ {
+				angle := (center - half + 2*half*float64(j)/8) * math.Pi / 180
+				x := rc.X + rc.W/2 + float32(10*unit*math.Sin(angle))
+				y := rc.Y + rc.H/2 - float32(10*unit*math.Cos(angle))
 				if j == 0 {
 					path.MoveTo(x, y)
 				} else {
 					path.LineTo(x, y)
 				}
 			}
-			// Subtle trailing fade around the ring matching Zeron's dashed purple spinner.
-			alpha := 0.35 + 0.65*float32(i+1)/float32(segs)
-			p.StrokePath(&path, 1.8, colAccentTint.Alpha(alpha))
+			p.StrokePath(&path, float32(unit*2), colAccentTint.Mix(s.LightDark(s.Hex("#000000"), s.Hex("#ffffff")), float32(.6*stretch)))
 		}
 	})
+}
+
+func toolVerb(name string, status client.ToolStatus, lang Lang) string {
+	if status != client.ToolDone {
+		return name
+	}
+	switch name {
+	case "Shell", "Run", "Bash":
+		return [2]string{"已运行", "Ran"}[lang]
+	case "Read":
+		return [2]string{"已读取", "Read"}[lang]
+	case "Write":
+		return [2]string{"已写入", "Wrote"}[lang]
+	case "Edit":
+		return [2]string{"已编辑", "Edited"}[lang]
+	}
+	return name
 }
 
 // renderToolActivity renders a borderless Zeron-style collapsible tree row
 // instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
-	if !r.hasTool || r.tool == nil {
-		return
-	}
 	myui.Column().Style(s.Width(s.Fill), s.Padding(1, 0)).Children(func() {
 		co := myui.CollapsibleBase(r.expanded)
 		co.Trigger.
+			OnClick(func() {
+				a.holdTranscriptPlace()
+				r.expanded.Set(!r.expanded.Peek())
+			}).
 			Label(func() string {
 				tc := r.tool.Get()
 				return fmt.Sprintf("%s %s", tc.Name, tc.Summary)
 			}).
 			Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-				s.Padding(4, 4), s.Radius(6),
+				s.Width(s.Fill), s.MinHeight(26), s.Padding(4, 0), s.Radius(6),
 				s.Hover(s.Background(colRowHover)),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-			myui.Dynamic(func() {
-				if r.expanded.Get() {
-					glyph(icChevDown, 12, colTextTertiary)
-				} else {
-					glyph(icChevRight, 12, colTextTertiary)
-				}
-			})
 			myui.Dynamic(func() {
 				tc := r.tool.Get()
 				icCol := colTextTertiary
 				if tc.Status == client.ToolFailed {
 					icCol = s.Palette.Danger
 				}
-				glyph(toolGlyph(tc.Name), 13, icCol)
+				sess := a.activeSess.Get()
+				if tc.Status == client.ToolRunning && sess.State == client.SessionRunning && r.belongsToActiveTurn(sess) {
+					thinkingSpinner()
+				} else {
+					glyph(toolGlyph(tc.Name), 16, icCol)
+				}
 			})
-			myui.Text(func() string { return r.tool.Get().Name }).Style(s.Dynamic(func() s.Attr {
+			myui.Text(func() string { tc := r.tool.Get(); return toolVerb(tc.Name, tc.Status, a.lang.Get()) }).Style(s.Dynamic(func() s.Attr {
 				col := colTextSecondary
 				if r.tool.Get().Status == client.ToolFailed {
 					col = s.Palette.Danger
 				}
 				return s.Of(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(col), s.NoShrink(true))
 			}))
-			myui.Text(func() string { return r.tool.Get().Summary }).Style(
-				s.FontSize(12.5), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+			myui.Text(func() string {
+				tc := r.tool.Get()
+				if tc.FilePath != "" && tc.FilePath == tc.Summary {
+					return path.Base(strings.ReplaceAll(tc.FilePath, "\\", "/"))
+				}
+				return tc.Summary
+			}).Style(
+				s.Font("monospace"), s.FontSize(12.5), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0),
 			)
+			myui.Show(func() bool { return r.tool.Get().AddedLines != nil }, func() {
+				myui.Text(func() string {
+					n := r.tool.Get().AddedLines
+					if n == nil {
+						return ""
+					}
+					return fmt.Sprintf("+%d", *n)
+				}).Style(s.Font("monospace"), s.TextColor(s.Palette.Success), s.FontSize(12), s.NoShrink(true), s.NoWrap(true))
+			})
+			myui.Box().Style(s.Grow(1))
 			myui.Text(func() string {
 				tc := r.tool.Get()
 				if tc.Status == client.ToolRunning {
@@ -387,6 +550,14 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				}
 				return s.Of(s.FontSize(11.5), s.TextColor(col), s.NoShrink(true))
 			}))
+			myui.Dynamic(func() {
+				if r.expanded.Get() {
+					glyph(icChevDown, 12, colTextTertiary)
+				} else {
+					glyph(icChevRight, 12, colTextTertiary)
+				}
+			})
+
 		})
 
 		// Vertical tree-line detail block (matches Zeron mobile-tools.png)

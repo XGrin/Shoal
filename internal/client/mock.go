@@ -347,6 +347,7 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	s.ErrorMessage = ""
 
 	turnID := fmt.Sprintf("turn-%d", m.nextID.Add(1))
+	s.ActiveTurnID = turnID
 	userItem := &Item{
 		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
 		SessionID: key.SessionID,
@@ -488,6 +489,7 @@ func (m *MockClient) finishStream(key SessionKey, toolID, replyID, fullText stri
 	var sessCopy Session
 	if s, ok := m.sessions[key]; ok {
 		s.State = m.idleOrWaitingStateLocked(key)
+		s.ActiveTurnID = ""
 		s.ElapsedLabel = "刚刚"
 		s.UpdatedAt = time.Now()
 		sessCopy = *s
@@ -544,6 +546,7 @@ func (m *MockClient) markCancelled(key SessionKey, toolID, replyID string) {
 	var sessCopy Session
 	if s, ok := m.sessions[key]; ok {
 		s.State = m.idleOrWaitingStateLocked(key)
+		s.ActiveTurnID = ""
 		s.ElapsedLabel = "已取消"
 		s.UpdatedAt = time.Now()
 		sessCopy = *s
@@ -638,6 +641,9 @@ func (m *MockClient) ResolveApproval(_ context.Context, key SessionKey, approval
 
 	if s.State != SessionRunning {
 		s.State = m.idleOrWaitingStateLocked(key)
+		if s.State == SessionIdle {
+			s.ActiveTurnID = ""
+		}
 	}
 	s.ElapsedLabel = "刚刚"
 	s.UpdatedAt = time.Now()
@@ -906,6 +912,7 @@ func (m *MockClient) seed() {
 			Model:          "claude-sonnet-4.6",
 			PermissionMode: PermAsk,
 			State:          SessionWaitingApproval,
+			ActiveTurnID:   "t-1",
 			ElapsedLabel:   "2m",
 			UpdatedAt:      now.Add(-2 * time.Minute),
 			Draft:          "",

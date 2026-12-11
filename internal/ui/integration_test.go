@@ -14,6 +14,7 @@ import (
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/transport"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -126,6 +127,19 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 					Status:     "completed",
 				},
 			}
+			addedLines := 0
+			s.events <- harness.Event{
+				Kind: harness.EventToolCompleted,
+				Tool: &harness.ToolInfo{
+					ToolCallID: "write",
+					Name:       "Edit",
+					Title:      "write",
+					FilePath:   "empty.txt",
+					Summary:    "empty.txt",
+					Status:     "completed",
+					AddedLines: &addedLines,
+				},
+			}
 			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "a1", Text: "实时流式回复："}
 			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "a1", Text: "实时流式回复：全部通过"}
 			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "a1", Text: "实时流式回复：全部通过"}
@@ -221,7 +235,9 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 
 	// Wait for structured high-risk approval dock to appear from real Engine event stream.
 	waitForUI(t, tt1, 4*time.Second, "real approval dock", func() bool {
-		return tt1.HasText("命令权限确认") && tt1.HasText("高风险") && tt1.HasText("go test ./internal/client")
+		sess := app1.activeSess.Peek()
+		return sess.State == client.SessionWaitingApproval && sess.ActiveTurnID != "" &&
+			tt1.HasText("命令权限确认") && tt1.HasText("高风险") && tt1.HasText("Run go test ./internal/client")
 	})
 
 	// Approve and verify streaming assistant reply + live tool completion output.
@@ -233,12 +249,19 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	})
 
 	// Expand the completed tool row and confirm live output updated reactively.
+	if err := tt1.Click("运行 1 条命令 · 写入 1 次"); err != nil {
+		t.Fatal(err)
+	}
+	tt1.Frame()
 	if err := tt1.Click("Run go test ./internal/client"); err != nil {
 		t.Fatalf("expand tool row: %v", err)
 	}
 	tt1.Frame()
 	if !tt1.HasText("ok github.com/XGrin/Shoal/internal/client") {
 		t.Fatalf("expected live updated tool output; texts=%q", tt1.Texts())
+	}
+	if !tt1.HasText("+0") {
+		t.Fatal("an empty write should render a zero line count")
 	}
 
 	// Verify separated Settings pages: Hosts (lifecycle notice) and dedicated Agent Runtimes page.
@@ -303,9 +326,9 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Errorf("unexpected untracked signal reads in app1: %v", u)
 	}
 
-	// Seed 30 more items into the session so pagination kicks in when reopened with PageSize=20.
+	// Leave the write and the reply on the latest page, with the first tool on the previous page.
 	sessID := app1.activeKey.Peek().SessionID
-	for i := 1; i <= 30; i++ {
+	for i := 1; i <= 18; i++ {
 		payload, _ := json.Marshal(protocol.MessagePayload{Text: fmt.Sprintf("历史条目-%02d", i)})
 		if _, err := eng.Store().UpsertItemAndEventTx(protocol.Item{
 			ID:        fmt.Sprintf("hist-%02d", i),
@@ -345,11 +368,20 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if got := len(app2.rows.Peek()); got != 20 {
 		t.Fatalf("expected initial tail page of 20 items, got %d", got)
 	}
-	if !tt2.HasText("加载更早消息") || !tt2.HasText("历史条目-30") {
+	if !tt2.HasText("加载更早消息") || !tt2.HasText("历史条目-18") {
 		t.Fatalf("expected Load earlier button and latest item; texts=%q", tt2.Texts())
 	}
+	app2.listEl.ScrollTo(0, s.Start)
+	tt2.Frame()
+	if err := tt2.Click("写入 1 次"); err != nil {
+		t.Fatalf("expand partial history group: %v", err)
+	}
+	tt2.Frame()
+	if !tt2.HasText("+0") {
+		t.Fatal("reopening must restore the empty write's line count")
+	}
 
-	// Click "加载更早消息" and verify earlier items (including original reply) prepend cleanly.
+	// The earlier page completes the group and shares its existing disclosure.
 	if err := tt2.Click("加载更早消息"); err != nil {
 		t.Fatalf("click Load earlier: %v", err)
 	}
@@ -357,15 +389,8 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if got := len(app2.rows.Peek()); got <= 20 {
 		t.Fatalf("expected more than 20 rows after loading earlier page, got %d", got)
 	}
-	foundOriginal := false
-	for _, r := range app2.rows.Peek() {
-		if strings.Contains(r.text.Peek(), "实时流式回复：全部通过") {
-			foundOriginal = true
-			break
-		}
-	}
-	if !foundOriginal {
-		t.Fatalf("expected original persisted reply recovered after loading earlier page")
+	if !tt2.HasText("运行 1 条命令 · 写入 1 次") || !tt2.HasText("+0") || !tt2.HasText("Run go test ./internal/client") {
+		t.Fatalf("earlier history should complete the open group and preserve the line count; texts=%q", tt2.Texts())
 	}
 
 	// Verify real Engine session.delete removes session cleanly from SQLite and UI.

@@ -97,7 +97,7 @@ func toolGlyph(name string) *myui.SVG {
 	switch name {
 	case "Shell", "Bash":
 		return icTerminal
-	case "Edit":
+	case "Edit", "Write":
 		return icPencil
 	case "Read":
 		return icFile
