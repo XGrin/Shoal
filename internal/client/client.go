@@ -44,3 +44,12 @@ type ConnStateSimulator interface {
 type IdentityResetter interface {
 	ResetHostIdentity(hostID string)
 }
+
+// RemoteHostManager is optionally implemented by EngineClient for pairing, pinning,
+// removing, and resuming remote WSS Engine hosts.
+type RemoteHostManager interface {
+	AddRemoteHost(ctx context.Context, req RemoteHostRequest) (Host, error)
+	RemoveHost(ctx context.Context, hostID string) error
+	UpdateHostCertPin(ctx context.Context, hostID, newFingerprint string) error
+	ResumeAllHosts(ctx context.Context)
+}

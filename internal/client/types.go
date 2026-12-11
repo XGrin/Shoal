@@ -15,11 +15,13 @@ const (
 type ConnState string
 
 const (
-	ConnConnected    ConnState = "connected"
-	ConnConnecting   ConnState = "connecting"
-	ConnReconnecting ConnState = "reconnecting"
-	ConnOffline      ConnState = "offline"
-	ConnAuthFailed   ConnState = "auth_failed"
+	ConnConnected       ConnState = "connected"
+	ConnConnecting      ConnState = "connecting"
+	ConnReconnecting    ConnState = "reconnecting"
+	ConnOffline         ConnState = "offline"
+	ConnAuthFailed      ConnState = "auth_failed"
+	ConnTLSFailed       ConnState = "tls_failed"
+	ConnVersionMismatch ConnState = "version_mismatch"
 )
 
 // ProviderCapability advertises an Agent backend registered on a Host Engine.
@@ -37,18 +39,29 @@ type ProviderCapability struct {
 // Host represents a single Engine instance. Every Engine owns its own data;
 // Client Core isolates all state by Host.ID.
 type Host struct {
-	ID            string
-	EngineID      string
-	Name          string
-	Kind          HostKind
-	Address       string
-	OS            string
-	ConnState     ConnState
-	EngineVersion string
-	LatencyMS     int
-	ErrorMessage  string
-	LastSyncedAt  time.Time
-	Providers     []ProviderCapability
+	ID                      string
+	EngineID                string
+	Name                    string
+	Kind                    HostKind
+	Address                 string
+	OS                      string
+	ConnState               ConnState
+	EngineVersion           string
+	LatencyMS               int
+	ErrorMessage            string
+	LastSyncedAt            time.Time
+	Providers               []ProviderCapability
+	CertFingerprint         string
+	ObservedCertFingerprint string
+	SessionOnlyToken        bool
+}
+
+// RemoteHostRequest specifies parameters to pair and connect a remote WSS Engine.
+type RemoteHostRequest struct {
+	Name            string
+	URL             string
+	Token           string
+	CertFingerprint string
 }
 
 // Workspace represents a project directory managed on a specific Host.

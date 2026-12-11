@@ -2,10 +2,12 @@ package client
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -34,18 +36,27 @@ type HostConfig struct {
 	// Static endpoint fields (used when ResolveEndpoint is nil).
 	URL   string
 	Token string
+	// CertFingerprint optionally pins the remote server's leaf certificate SHA-256 fingerprint.
+	CertFingerprint string
+	// ExpectedEngineID optionally pins the expected persisted Engine UUID across restarts.
+	ExpectedEngineID string
+	// RootCAs optionally overrides system RootCAs (primarily for tests).
+	RootCAs *x509.CertPool
+	// SessionOnlyToken indicates the bearer token is kept in memory only (OS secret store unavailable).
+	SessionOnlyToken bool
 	// ResolveEndpoint dynamically locates or launches the target Engine (e.g. localengine.EnsureRunning).
 	// Invoked on initial connect and reconnect so ephemeral loopback ports are re-discovered safely.
 	ResolveEndpoint func(ctx context.Context) (wsURL string, token string, err error)
 }
 
-// EngineClientOptions tunes pagination, timeouts, and delta coalescing on EngineClient.
+// EngineClientOptions tunes pagination, timeouts, persistence, and delta coalescing on EngineClient.
 type EngineClientOptions struct {
 	PageSize      int
 	RPCTimeout    time.Duration
 	DeltaCoalesce time.Duration
 	ClientName    string
 	ClientVersion string
+	HostStore     *HostStore
 }
 
 type sessionCache struct {
@@ -72,6 +83,8 @@ type hostConn struct {
 	sessionOrder     []string
 	activeSessionID  string
 	subs             map[string]string // sessionID -> subscriptionID
+	gen              uint64
+	connectCancel    context.CancelFunc
 	connecting       bool
 	reconnecting     bool
 }
@@ -84,12 +97,13 @@ type EngineClient struct {
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 
-	mu        sync.Mutex
-	closed    bool
-	hosts     map[string]*hostConn
-	hostOrder []string
-	subs      map[uint64]func(Event)
-	nextSub   uint64
+	mu         sync.Mutex
+	closed     bool
+	lastResume time.Time
+	hosts      map[string]*hostConn
+	hostOrder  []string
+	subs       map[uint64]func(Event)
+	nextSub    uint64
 
 	wg sync.WaitGroup
 }
@@ -136,6 +150,10 @@ func (c *EngineClient) Close() error {
 	c.baseCancel()
 	var conns []*rpcclient.Client
 	for _, hc := range c.hosts {
+		if hc.connectCancel != nil {
+			hc.connectCancel()
+			hc.connectCancel = nil
+		}
 		if hc.rpc != nil {
 			conns = append(conns, hc.rpc)
 			hc.rpc = nil
@@ -169,15 +187,19 @@ func (c *EngineClient) AddHost(cfg HostConfig) {
 		c.hostOrder = append(c.hostOrder, cfg.ID)
 	}
 	c.hosts[cfg.ID] = &hostConn{
-		cfg:           cfg,
-		hasCustomName: hasCustomName,
+		cfg:              cfg,
+		hasCustomName:    hasCustomName,
+		expectedEngineID: cfg.ExpectedEngineID,
 		host: Host{
-			ID:        cfg.ID,
-			Name:      cfg.Name,
-			Kind:      cfg.Kind,
-			Address:   cfg.URL,
-			OS:        runtime.GOOS + "/" + runtime.GOARCH,
-			ConnState: ConnConnecting,
+			ID:               cfg.ID,
+			EngineID:         cfg.ExpectedEngineID,
+			Name:             cfg.Name,
+			Kind:             cfg.Kind,
+			Address:          cfg.URL,
+			OS:               runtime.GOOS + "/" + runtime.GOARCH,
+			ConnState:        ConnConnecting,
+			CertFingerprint:  cfg.CertFingerprint,
+			SessionOnlyToken: cfg.SessionOnlyToken,
 		},
 		workspaces: make(map[string]Workspace),
 		sessions:   make(map[string]*sessionCache),
@@ -187,6 +209,326 @@ func (c *EngineClient) AddHost(cfg HostConfig) {
 	c.mu.Unlock()
 
 	c.emit(Event{Kind: EventHostChanged, HostID: cfg.ID, Host: &hCopy})
+}
+
+// LoadSavedHosts restores persisted remote host profiles from HostStore and loads their
+// bearer tokens from the OS SecretStore. Returns the list of loaded remote host IDs.
+func (c *EngineClient) LoadSavedHosts() ([]string, error) {
+	if c.opts.HostStore == nil {
+		return nil, nil
+	}
+	saved, err := c.opts.HostStore.List()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(saved))
+	for _, sh := range saved {
+		cleanURL, uerr := rpcclient.SanitizeAndValidateURL(sh.URL, false)
+		tok, terr := c.opts.HostStore.LoadToken(sh.ID)
+		c.AddHost(HostConfig{
+			ID:               sh.ID,
+			Name:             sh.Name,
+			Kind:             HostRemote,
+			URL:              cleanURL,
+			Token:            tok,
+			CertFingerprint:  sh.CertFingerprint,
+			ExpectedEngineID: sh.ExpectedEngineID,
+		})
+		if uerr != nil {
+			c.mu.Lock()
+			if hc, ok := c.hosts[sh.ID]; ok {
+				hc.host.ConnState = ConnTLSFailed
+				hc.host.ErrorMessage = uerr.Error()
+				hCopy := cloneHost(hc.host)
+				c.mu.Unlock()
+				c.emit(Event{Kind: EventHostChanged, HostID: sh.ID, Host: &hCopy})
+			} else {
+				c.mu.Unlock()
+			}
+		} else if terr != nil || strings.TrimSpace(tok) == "" {
+			c.mu.Lock()
+			if hc, ok := c.hosts[sh.ID]; ok {
+				hc.host.ConnState = ConnAuthFailed
+				hc.host.ErrorMessage = "bearer token missing from OS credential store; re-pair required"
+				hCopy := cloneHost(hc.host)
+				c.mu.Unlock()
+				c.emit(Event{Kind: EventHostChanged, HostID: sh.ID, Host: &hCopy})
+			} else {
+				c.mu.Unlock()
+			}
+		} else {
+			ids = append(ids, sh.ID)
+		}
+	}
+	return ids, nil
+}
+
+// AddRemoteHost validates a remote WSS Engine endpoint (strictly wss:// with no embedded
+// userinfo, query parameters, or fragments), stores its bearer token strictly in the platform
+// OS SecretStore (falling back to session-only memory if unsupported), persists non-secret
+// host metadata, and initiates an authenticated WSS handshake.
+func (c *EngineClient) AddRemoteHost(ctx context.Context, req RemoteHostRequest) (Host, error) {
+	cleanURL, err := rpcclient.SanitizeAndValidateURL(req.URL, false)
+	if err != nil {
+		return Host{}, err
+	}
+	u, _ := url.Parse(cleanURL)
+
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		return Host{}, fmt.Errorf("bearer token is required")
+	}
+	pin, err := rpcclient.NormalizeFingerprint(req.CertFingerprint)
+	if err != nil {
+		return Host{}, err
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = u.Hostname()
+	}
+	hostID := "remote-" + uuid.NewString()[:8]
+
+	sessionOnly := true
+	if c.opts.HostStore != nil {
+		var saveErr error
+		sessionOnly, saveErr = c.opts.HostStore.SaveToken(hostID, token)
+		if saveErr != nil {
+			return Host{}, fmt.Errorf("store host token: %w", saveErr)
+		}
+	}
+
+	c.AddHost(HostConfig{
+		ID:               hostID,
+		Name:             name,
+		Kind:             HostRemote,
+		URL:              cleanURL,
+		Token:            token,
+		CertFingerprint:  pin,
+		SessionOnlyToken: sessionOnly,
+	})
+
+	connCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	connErr := c.connectHost(connCtx, hostID, false)
+
+	c.mu.Lock()
+	hc, ok := c.hosts[hostID]
+	var h Host
+	if ok {
+		h = cloneHost(hc.host)
+	}
+	c.mu.Unlock()
+
+	if connErr != nil {
+		// Remove failed initial pairing from store/memory unless user explicitly retries.
+		_ = c.RemoveHost(context.Background(), hostID)
+		return Host{}, connErr
+	}
+	if !ok {
+		return Host{}, ErrHostNotFound
+	}
+
+	if c.opts.HostStore != nil {
+		// Verify host was not concurrently removed before writing hosts.json.
+		c.mu.Lock()
+		_, stillPresent := c.hosts[hostID]
+		c.mu.Unlock()
+		if !stillPresent {
+			return Host{}, ErrHostNotFound
+		}
+		if err := c.opts.HostStore.Upsert(SavedHost{
+			ID:               hostID,
+			Name:             h.Name,
+			URL:              cleanURL,
+			CertFingerprint:  pin,
+			ExpectedEngineID: h.EngineID,
+		}); err != nil {
+			_ = c.RemoveHost(context.Background(), hostID)
+			return Host{}, fmt.Errorf("persist remote host profile: %w", err)
+		}
+	}
+	return h, nil
+}
+
+// RemoveHost cancels any in-flight connect, disconnects, and removes a remote host profile
+// along with its stored credential.
+func (c *EngineClient) RemoveHost(_ context.Context, hostID string) error {
+	c.mu.Lock()
+	hc, ok := c.hosts[hostID]
+	if !ok {
+		c.mu.Unlock()
+		return ErrHostNotFound
+	}
+	if hc.cfg.Kind == HostLocal {
+		c.mu.Unlock()
+		return errors.New("local host cannot be removed")
+	}
+	hc.gen++
+	cancelDial := hc.connectCancel
+	hc.connectCancel = nil
+	oldRPC := hc.rpc
+	hc.rpc = nil
+	delete(c.hosts, hostID)
+	nextOrder := make([]string, 0, len(c.hostOrder))
+	for _, id := range c.hostOrder {
+		if id != hostID {
+			nextOrder = append(nextOrder, id)
+		}
+	}
+	c.hostOrder = nextOrder
+	c.mu.Unlock()
+
+	if cancelDial != nil {
+		cancelDial()
+	}
+	if oldRPC != nil {
+		_ = oldRPC.Close()
+	}
+	var storeErr error
+	if c.opts.HostStore != nil {
+		storeErr = c.opts.HostStore.Delete(hostID)
+	}
+	c.emit(Event{Kind: EventHostChanged, HostID: hostID})
+	return storeErr
+}
+
+// UpdateHostCertPin updates a remote host's explicitly verified SHA-256 certificate fingerprint
+// after out-of-band user confirmation, cancels any in-flight dial with the old pin, persists
+// the new pin, and reconnects.
+func (c *EngineClient) UpdateHostCertPin(ctx context.Context, hostID, newFingerprint string) error {
+	pin, err := rpcclient.NormalizeFingerprint(newFingerprint)
+	if err != nil {
+		return err
+	}
+	if pin == "" {
+		return errors.New("certificate fingerprint is required")
+	}
+	c.mu.Lock()
+	hc, ok := c.hosts[hostID]
+	if !ok {
+		c.mu.Unlock()
+		return ErrHostNotFound
+	}
+	hc.gen++
+	cancelDial := hc.connectCancel
+	hc.connectCancel = nil
+	hc.connecting = false
+	oldRPC := hc.rpc
+	hc.rpc = nil
+	hc.subs = make(map[string]string)
+
+	hc.cfg.CertFingerprint = pin
+	hc.host.CertFingerprint = pin
+	hc.host.ObservedCertFingerprint = ""
+	if hc.host.ConnState == ConnTLSFailed {
+		hc.host.ConnState = ConnOffline
+		hc.host.ErrorMessage = ""
+	}
+	sh := SavedHost{
+		ID:               hostID,
+		Name:             hc.host.Name,
+		URL:              hc.cfg.URL,
+		CertFingerprint:  pin,
+		ExpectedEngineID: hc.expectedEngineID,
+	}
+	isRemote := hc.cfg.Kind == HostRemote
+	c.mu.Unlock()
+
+	if cancelDial != nil {
+		cancelDial()
+	}
+	if oldRPC != nil {
+		_ = oldRPC.Close()
+	}
+	if isRemote && c.opts.HostStore != nil {
+		if err := c.opts.HostStore.Upsert(sh); err != nil {
+			return fmt.Errorf("persist updated certificate pin: %w", err)
+		}
+	}
+	return c.ReconnectHost(ctx, hostID)
+}
+
+// ResumeAllHosts checks every configured host after app foreground/wake (e.g. iOS background resume),
+// reconnects dropped or stale sockets, and restores any missing active-session subscriptions without
+// disturbing permanent auth/TLS/version errors.
+func (c *EngineClient) ResumeAllHosts(ctx context.Context) {
+	type hostSnap struct {
+		id              string
+		state           ConnState
+		rpc             *rpcclient.Client
+		activeSessionID string
+		missingSub      bool
+	}
+	c.mu.Lock()
+	if c.closed || time.Since(c.lastResume) < time.Second {
+		c.mu.Unlock()
+		return
+	}
+	c.lastResume = time.Now()
+	snaps := make([]hostSnap, 0, len(c.hostOrder))
+	for _, id := range c.hostOrder {
+		if hc, ok := c.hosts[id]; ok {
+			missingSub := hc.activeSessionID != "" && hc.subs[hc.activeSessionID] == ""
+			snaps = append(snaps, hostSnap{
+				id:              id,
+				state:           hc.host.ConnState,
+				rpc:             hc.rpc,
+				activeSessionID: hc.activeSessionID,
+				missingSub:      missingSub,
+			})
+		}
+	}
+
+	// Register all goroutines with c.wg BEFORE releasing c.mu so Close()'s wg.Wait cannot race.
+	tasks := make([]func(), 0, len(snaps))
+	for _, hs := range snaps {
+		hs := hs
+		switch hs.state {
+		case ConnOffline, ConnReconnecting:
+			c.wg.Add(1)
+			tasks = append(tasks, func() {
+				defer c.wg.Done()
+				rctx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+				defer cancel()
+				_ = c.ConnectHost(rctx, hs.id)
+			})
+		case ConnConnected:
+			if hs.rpc == nil {
+				continue
+			}
+			c.wg.Add(1)
+			tasks = append(tasks, func() {
+				defer c.wg.Done()
+				pctx, cancel := context.WithTimeout(c.baseCtx, 2500*time.Millisecond)
+				_, err := hs.rpc.Hello(pctx, protocol.HelloParams{
+					ClientName:    c.opts.ClientName,
+					ClientVersion: c.opts.ClientVersion,
+				})
+				cancel()
+				if err != nil {
+					_ = hs.rpc.Close()
+					rctx, rcancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+					defer rcancel()
+					_ = c.ConnectHost(rctx, hs.id)
+					return
+				}
+				// Even when Hello succeeds, restore any active-session subscription lost earlier.
+				if hs.missingSub && hs.activeSessionID != "" {
+					sctx, scancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
+					if rerr := c.reloadAndSubscribe(sctx, hs.id, hs.activeSessionID, hs.rpc); rerr == nil {
+						c.emit(Event{Kind: EventSessionReloaded, HostID: hs.id, SessionID: hs.activeSessionID})
+					}
+					scancel()
+				}
+			})
+		}
+	}
+	c.mu.Unlock()
+
+	for _, fn := range tasks {
+		go fn()
+	}
 }
 
 // ResetHostIdentity clears the remembered Engine UUID for hostID so an explicit user re-pair
@@ -225,7 +567,10 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 		c.mu.Unlock()
 		return nil
 	}
+	dialCtx, dialCancel := context.WithCancel(ctx)
+	myGen := hc.gen
 	hc.connecting = true
+	hc.connectCancel = dialCancel
 	cfg := hc.cfg
 	oldRPC := hc.rpc
 	hc.rpc = nil
@@ -239,9 +584,11 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 	c.mu.Unlock()
 
 	defer func() {
+		dialCancel()
 		c.mu.Lock()
-		if hc, ok := c.hosts[hostID]; ok {
+		if hc, ok := c.hosts[hostID]; ok && hc.gen == myGen {
 			hc.connecting = false
+			hc.connectCancel = nil
 		}
 		c.mu.Unlock()
 	}()
@@ -255,26 +602,30 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 	wsURL, token := cfg.URL, cfg.Token
 	if cfg.ResolveEndpoint != nil {
 		var err error
-		wsURL, token, err = cfg.ResolveEndpoint(ctx)
+		wsURL, token, err = cfg.ResolveEndpoint(dialCtx)
 		if err != nil {
-			c.markConnectFailure(hostID, err, scheduleRetryOnErr)
+			c.markConnectFailureGen(hostID, myGen, err, scheduleRetryOnErr)
 			return err
 		}
 	}
 	if strings.TrimSpace(wsURL) == "" {
 		err := errors.New("engine endpoint URL is empty")
-		c.markConnectFailure(hostID, err, scheduleRetryOnErr)
+		c.markConnectFailureGen(hostID, myGen, err, scheduleRetryOnErr)
 		return err
 	}
 
 	start := time.Now()
-	rpc, err := rpcclient.Dial(ctx, wsURL, token)
+	rpc, err := rpcclient.DialWithOptions(dialCtx, wsURL, rpcclient.DialOptions{
+		Token:           token,
+		CertFingerprint: cfg.CertFingerprint,
+		RootCAs:         cfg.RootCAs,
+	})
 	if err != nil {
-		c.markConnectFailure(hostID, err, scheduleRetryOnErr)
+		c.markConnectFailureGen(hostID, myGen, err, scheduleRetryOnErr)
 		return err
 	}
 
-	hello, err := rpc.Hello(ctx, protocol.HelloParams{
+	hello, err := rpc.Hello(dialCtx, protocol.HelloParams{
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		ClientName:    c.opts.ClientName,
@@ -282,32 +633,26 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 	})
 	if err != nil {
 		_ = rpc.Close()
-		c.markConnectFailure(hostID, err, scheduleRetryOnErr)
-		return err
-	}
-	if hello.ProtocolMajor != protocol.ProtocolMajor {
-		_ = rpc.Close()
-		err := fmt.Errorf("protocol major mismatch: engine=%d client=%d", hello.ProtocolMajor, protocol.ProtocolMajor)
-		c.markConnectFailure(hostID, err, false)
+		c.markConnectFailureGen(hostID, myGen, err, scheduleRetryOnErr)
 		return err
 	}
 	if expectedEngineID != "" && hello.EngineID != "" && expectedEngineID != hello.EngineID {
 		_ = rpc.Close()
 		err := fmt.Errorf("%w (%s -> %s)", ErrEngineIdentityChanged, expectedEngineID, hello.EngineID)
-		c.markConnectFailure(hostID, err, false)
+		c.markConnectFailureGen(hostID, myGen, err, false)
 		return err
 	}
 
-	wss, err := rpc.ListWorkspaces(ctx)
+	wss, err := rpc.ListWorkspaces(dialCtx)
 	if err != nil {
 		_ = rpc.Close()
-		c.markConnectFailure(hostID, err, scheduleRetryOnErr)
+		c.markConnectFailureGen(hostID, myGen, err, scheduleRetryOnErr)
 		return err
 	}
-	sessList, err := rpc.ListSessions(ctx, protocol.SessionListParams{Limit: 200})
+	sessList, err := rpc.ListSessions(dialCtx, protocol.SessionListParams{Limit: 200})
 	if err != nil {
 		_ = rpc.Close()
-		c.markConnectFailure(hostID, err, scheduleRetryOnErr)
+		c.markConnectFailureGen(hostID, myGen, err, scheduleRetryOnErr)
 		return err
 	}
 
@@ -321,15 +666,19 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 		return errors.New("client closed")
 	}
 	hc, ok = c.hosts[hostID]
-	if !ok {
+	if !ok || hc.gen != myGen {
 		c.mu.Unlock()
 		_ = rpc.Close()
-		return ErrHostNotFound
+		return context.Canceled
 	}
 	prevRPC := hc.rpc
 	hc.rpc = rpc
 	hc.subs = make(map[string]string)
+	persistIdentity := false
 	if hello.EngineID != "" {
+		if hc.expectedEngineID == "" && hc.cfg.Kind == HostRemote {
+			persistIdentity = true
+		}
 		hc.expectedEngineID = hello.EngineID
 	}
 	hc.host.EngineID = hello.EngineID
@@ -339,10 +688,18 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 	hc.host.ConnState = ConnConnected
 	hc.host.LatencyMS = latencyMS
 	hc.host.ErrorMessage = ""
+	hc.host.ObservedCertFingerprint = ""
 	hc.host.LastSyncedAt = now
 	hc.host.Providers = convertCapabilities(hello.Providers)
 	if !hc.hasCustomName && hc.cfg.Kind == HostRemote && hello.Hostname != "" {
 		hc.host.Name = hello.Hostname
+	}
+	savedRemote := SavedHost{
+		ID:               hostID,
+		Name:             hc.host.Name,
+		URL:              hc.cfg.URL,
+		CertFingerprint:  hc.cfg.CertFingerprint,
+		ExpectedEngineID: hc.expectedEngineID,
 	}
 
 	c.replaceWorkspacesLocked(hc, wss)
@@ -359,14 +716,24 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 		}
 	}
 	hConnected := cloneHost(hc.host)
+	// Register readEventsLoop under c.mu so Close()'s wg.Wait cannot race.
+	c.wg.Add(1)
 	c.mu.Unlock()
 
 	if prevRPC != nil && prevRPC != rpc {
 		_ = prevRPC.Close()
 	}
+	if persistIdentity && c.opts.HostStore != nil {
+		// Re-check generation before writing so a removed host is never resurrected.
+		c.mu.Lock()
+		stillSame := c.hosts[hostID] != nil && c.hosts[hostID].gen == myGen
+		c.mu.Unlock()
+		if stillSame {
+			_ = c.opts.HostStore.Upsert(savedRemote)
+		}
+	}
 
 	// Start reading session.event notifications for this connection.
-	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		c.readEventsLoop(hostID, rpc)
@@ -374,36 +741,52 @@ func (c *EngineClient) connectHost(ctx context.Context, hostID string, scheduleR
 
 	c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hConnected})
 
-	// Resync active session and re-subscribe background active turns cleanly.
+	// Resync active session and re-subscribe background active turns with a fresh RPC timeout
+	// so slow directory fetches never starve post-connect subscription recovery.
 	if activeSessID != "" {
-		if err := c.reloadAndSubscribe(ctx, hostID, activeSessID, rpc); err == nil {
+		subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
+		if err := c.reloadAndSubscribe(subCtx, hostID, activeSessID, rpc); err == nil {
 			c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: activeSessID})
 		}
+		subCancel()
 	}
 	for _, sid := range activeTurnSessIDs {
-		_ = c.subscribeSessionLockedRPC(ctx, hostID, sid, rpc)
+		subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
+		_ = c.subscribeSessionLockedRPC(subCtx, hostID, sid, rpc)
+		subCancel()
 	}
 	return nil
 }
 
-func (c *EngineClient) markConnectFailure(hostID string, err error, scheduleRetry bool) {
+func (c *EngineClient) markConnectFailureGen(hostID string, gen uint64, err error, scheduleRetry bool) {
 	c.mu.Lock()
 	hc, ok := c.hosts[hostID]
-	if !ok {
+	if !ok || hc.gen != gen {
 		c.mu.Unlock()
 		return
 	}
-	isAuthOrIdentity := errors.Is(err, rpcclient.ErrAuthFailed) || errors.Is(err, ErrEngineIdentityChanged)
 	shouldStartLoop := false
-	if isAuthOrIdentity {
+	hc.host.ObservedCertFingerprint = ""
+	var mismatch *rpcclient.CertMismatchError
+	switch {
+	case errors.As(err, &mismatch):
+		hc.host.ConnState = ConnTLSFailed
+		hc.host.ObservedCertFingerprint = mismatch.Actual
+	case errors.Is(err, rpcclient.ErrTLSVerifyFailed), errors.Is(err, rpcclient.ErrPlaintextRefused), errors.Is(err, rpcclient.ErrRedirectRefused):
+		hc.host.ConnState = ConnTLSFailed
+	case errors.Is(err, rpcclient.ErrVersionMismatch):
+		hc.host.ConnState = ConnVersionMismatch
+	case errors.Is(err, rpcclient.ErrAuthFailed), errors.Is(err, ErrEngineIdentityChanged):
 		hc.host.ConnState = ConnAuthFailed
-	} else if scheduleRetry && !c.closed {
+	case scheduleRetry && !c.closed:
+		// Includes transient network errors and HTTP 429 rate-limit cooldowns.
 		hc.host.ConnState = ConnReconnecting
 		if !hc.reconnecting {
 			hc.reconnecting = true
 			shouldStartLoop = true
+			c.wg.Add(1)
 		}
-	} else {
+	default:
 		hc.host.ConnState = ConnOffline
 	}
 	hc.host.ErrorMessage = err.Error()
@@ -412,7 +795,6 @@ func (c *EngineClient) markConnectFailure(hostID string, err error, scheduleRetr
 
 	c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
 	if shouldStartLoop {
-		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
 			c.reconnectLoop(hostID)
@@ -1227,7 +1609,7 @@ func (c *EngineClient) handleDisconnect(hostID string, dropped *rpcclient.Client
 	}
 	hc.rpc = nil
 	hc.subs = make(map[string]string)
-	if hc.host.ConnState == ConnAuthFailed {
+	if isTerminalConnState(hc.host.ConnState) {
 		c.mu.Unlock()
 		return
 	}
@@ -1273,7 +1655,7 @@ func (c *EngineClient) reconnectLoop(hostID string) {
 
 		c.mu.Lock()
 		hc, ok := c.hosts[hostID]
-		if c.closed || !ok || hc.host.ConnState == ConnConnected || hc.host.ConnState == ConnAuthFailed {
+		if c.closed || !ok || hc.host.ConnState == ConnConnected || isTerminalConnState(hc.host.ConnState) {
 			c.mu.Unlock()
 			return
 		}
@@ -1283,7 +1665,7 @@ func (c *EngineClient) reconnectLoop(hostID string) {
 		attemptCtx, cancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
 		err := c.connectHost(attemptCtx, hostID, false)
 		cancel()
-		if err == nil || errors.Is(err, rpcclient.ErrAuthFailed) || errors.Is(err, ErrEngineIdentityChanged) {
+		if err == nil || isTerminalConnectErr(err) {
 			return
 		}
 
@@ -1297,7 +1679,7 @@ func (c *EngineClient) reconnectLoop(hostID string) {
 	c.mu.Lock()
 	var hCopy Host
 	notify := false
-	if hc, ok := c.hosts[hostID]; ok && !c.closed && hc.host.ConnState != ConnConnected && hc.host.ConnState != ConnAuthFailed {
+	if hc, ok := c.hosts[hostID]; ok && !c.closed && hc.host.ConnState != ConnConnected && !isTerminalConnState(hc.host.ConnState) {
 		hc.host.ConnState = ConnOffline
 		hCopy = cloneHost(hc.host)
 		notify = true
@@ -1306,6 +1688,20 @@ func (c *EngineClient) reconnectLoop(hostID string) {
 	if notify {
 		c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
 	}
+}
+
+func isTerminalConnState(st ConnState) bool {
+	return st == ConnAuthFailed || st == ConnTLSFailed || st == ConnVersionMismatch
+}
+
+func isTerminalConnectErr(err error) bool {
+	return errors.Is(err, rpcclient.ErrAuthFailed) ||
+		errors.Is(err, ErrEngineIdentityChanged) ||
+		errors.Is(err, rpcclient.ErrCertMismatch) ||
+		errors.Is(err, rpcclient.ErrTLSVerifyFailed) ||
+		errors.Is(err, rpcclient.ErrPlaintextRefused) ||
+		errors.Is(err, rpcclient.ErrRedirectRefused) ||
+		errors.Is(err, rpcclient.ErrVersionMismatch)
 }
 
 func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, ev protocol.SessionEvent) ([]Event, bool) {
