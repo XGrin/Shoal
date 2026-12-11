@@ -319,6 +319,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		ctx:      connCtx,
 		cancel:   connCancel,
 		sendCh:   make(chan []byte, ClientSendQueueSize),
+		asyncSem: make(chan struct{}, maxAsyncRPCsPerConn),
 		subs:     make(map[string]*engine.Subscription),
 	}
 
@@ -352,6 +353,8 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	cc.readLoop()
 }
 
+const maxAsyncRPCsPerConn = 8
+
 type clientConn struct {
 	srv      *Server
 	clientID string
@@ -360,10 +363,23 @@ type clientConn struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	sendCh   chan []byte
+	asyncSem chan struct{}
 
 	subMu     sync.Mutex
 	subs      map[string]*engine.Subscription
 	closeOnce sync.Once
+}
+
+func (c *clientConn) runAsync(reqID json.RawMessage, fn func()) {
+	select {
+	case c.asyncSem <- struct{}{}:
+		go func() {
+			defer func() { <-c.asyncSem }()
+			fn()
+		}()
+	default:
+		c.sendError(reqID, protocol.ErrCodeInternal, "too many concurrent requests on this connection")
+	}
 }
 
 func (c *clientConn) close(code websocket.StatusCode, reason string) {
@@ -665,6 +681,26 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			c.sendResult(reqID, cap)
 		}()
 
+	case protocol.MethodWorkspaceWorktrees:
+		var p struct {
+			WorkspaceID string `json:"workspace_id"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.WorkspaceID == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid workspace.worktrees params")
+			return
+		}
+		// Run Git worktree/branch queries asynchronously so readLoop keeps processing Pongs and sibling RPCs.
+		reqID := req.ID
+		wsID := p.WorkspaceID
+		c.runAsync(reqID, func() {
+			list, err := c.srv.eng.Worktrees(c.ctx, wsID)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, list)
+		})
+
 	case protocol.MethodSessionList:
 		var p protocol.SessionListParams
 		if len(req.Params) > 0 {
@@ -686,12 +722,17 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.create params")
 			return
 		}
-		sess, err := c.srv.eng.CreateSession(p)
-		if err != nil {
-			c.sendMappedError(req.ID, err)
-			return
-		}
-		c.sendResult(req.ID, sess)
+		// Run session creation asynchronously because NewWorktree invokes git worktree add.
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			sess, err := c.srv.eng.CreateSession(params)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, sess)
+		})
 
 	case protocol.MethodSessionUpdate:
 		var p protocol.SessionUpdateParams
@@ -717,6 +758,24 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			return
 		}
 		c.sendResult(req.ID, map[string]bool{"deleted": true})
+
+	case protocol.MethodSessionDelegate:
+		var p protocol.DelegateParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.ParentSessionID == "" || strings.TrimSpace(p.Task) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.delegate params")
+			return
+		}
+		// Run delegation asynchronously because it may probe provider capabilities and create a Git worktree.
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			sess, err := c.srv.eng.Delegate(c.ctx, c.clientID, params)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, sess)
+		})
 
 	case protocol.MethodSessionGet:
 		var p protocol.SessionGetParams
@@ -891,6 +950,8 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeCursorExpired, err.Error())
 	case errors.Is(err, engine.ErrProviderUnavailable):
 		c.sendError(id, protocol.ErrCodeProviderUnavailable, err.Error())
+	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission):
+		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:
 		// Never leak raw OS paths, subprocess stderr, or internal stack traces over RPC.
 		c.sendError(id, protocol.ErrCodeInternal, "internal engine error")

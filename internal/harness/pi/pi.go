@@ -74,8 +74,39 @@ function summarizeCall(toolName, input) {
 }
 
 export default function shoalPermissionGate(pi) {
+  const delegation = process.env.SHOAL_DELEGATION === "1";
+  const delegationTools = new Set();
+  if (delegation) {
+    const register = (name, description, parameters) => {
+      delegationTools.add(name);
+      pi.registerTool({
+        name, label: name, description, parameters,
+        async execute(_id, params, signal, _onUpdate, ctx) {
+          const value = await ctx.ui.input("shoal:" + name + " " + JSON.stringify(params), undefined, {signal});
+          return { content: [{ type: "text", text: value ?? "Delegation request cancelled." }], details: {} };
+        },
+      });
+    };
+    const task = Type.Object({
+      provider: Type.Optional(Type.String()), model: Type.Optional(Type.String({description:"Call shoal_list_models for the provider and copy the exact id. Omit for the default."})),
+      mode: Type.Optional(Type.Union([Type.Literal("async"),Type.Literal("wait")])),
+      permission_mode: Type.Optional(Type.String({description:"Omit to inherit. Only restrict if requested: read-only, ask, workspace-write or full-access."})),
+      task: Type.String(), new_worktree: Type.Optional(Type.Boolean()),
+    });
+    register("shoal_delegate", "Start a child with the complete task. It shares your directory and inherits your permissions by default. Use new_worktree only for an isolated Git checkout. Default async: continue or end your turn, results arrive automatically. Never poll. Use mode wait only for a short blocking task.", task);
+    register("shoal_delegate_many", "Start several independent subagents at once. Results are delivered automatically.",
+      Type.Object({ requests: Type.Array(task, { minItems: 1, maxItems: 8 }) }));
+    register("shoal_list_models", "List exact model IDs, labels and reasoning levels for a subagent provider.", Type.Object({provider: Type.String()}));
+    register("shoal_subagent_agents", "List available subagent providers and models.", Type.Object({}));
+  }
   pi.on("tool_call", async (event, ctx) => {
+    if (mode === "full-access") {
+      return;
+    }
     const tool = String(event?.toolName || "").toLowerCase();
+    if (delegationTools.has(tool)) {
+      return;
+    }
     if (readOnlyTools.has(tool)) {
       return;
     }
@@ -93,7 +124,7 @@ export default function shoalPermissionGate(pi) {
       return { block: true, reason: "Approval UI unavailable for Shoal permission gate" };
     }
     const detail = summarizeCall(tool, input);
-    const ok = await ctx.ui.confirm(tool + ": " + detail, "Allow " + tool + " in " + rawRoot + "?");
+    const ok = await ctx.ui.confirm(tool + ": " + detail, "Allow " + tool + " in " + rawRoot + "?", {signal: ctx.signal});
     if (!ok) {
       return { block: true, reason: "Denied by user in Shoal" };
     }
@@ -176,6 +207,7 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		Resume:          true,
 		Cancel:          true,
 		Approvals:       true,
+		FullAccess:      true,
 		Streaming:       true,
 		ReasoningEffort: true,
 	}
@@ -415,20 +447,27 @@ func normalizePiPermMode(mode protocol.PermissionMode) (protocol.PermissionMode,
 	switch mode {
 	case "", protocol.PermAsk:
 		return protocol.PermAsk, nil
-	case protocol.PermWorkspaceWrite, protocol.PermReadOnly:
+	case protocol.PermWorkspaceWrite, protocol.PermReadOnly, protocol.PermFullAccess:
 		return mode, nil
 	default:
 		return "", fmt.Errorf("pi unsupported permission mode: %q", mode)
 	}
 }
 
-func writePermissionGateExtension() (dir, filePath string, err error) {
+func writePermissionGateExtension(delegation bool) (dir, filePath string, err error) {
 	dir, err = os.MkdirTemp("", "shoal-pi-gate-*")
 	if err != nil {
 		return "", "", fmt.Errorf("create pi permission gate dir: %w", err)
 	}
-	filePath = filepath.Join(dir, "shoal-permission-gate.mjs")
-	if err := os.WriteFile(filePath, []byte(permissionGateExtensionJS), 0o600); err != nil {
+	fileName := "shoal-permission-gate.mjs"
+	source := permissionGateExtensionJS
+	if delegation {
+		// Pi's TypeScript extension loader resolves the bundled schema package.
+		fileName = "shoal-permission-gate.ts"
+		source = "import { Type } from \"typebox\";\n" + source
+	}
+	filePath = filepath.Join(dir, fileName)
+	if err := os.WriteFile(filePath, []byte(source), 0o600); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", "", fmt.Errorf("write pi permission gate extension: %w", err)
 	}
@@ -458,7 +497,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		args = customArgs
 	} else {
 		var gatePath string
-		gateDir, gatePath, err = writePermissionGateExtension()
+		gateDir, gatePath, err = writePermissionGateExtension(opts.Delegation != nil)
 		if err != nil {
 			return nil, err
 		}
@@ -477,6 +516,9 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 			"SHOAL_PI_PERM_MODE="+string(permMode),
 			"SHOAL_PI_WORKSPACE_ROOT="+wsRoot,
 		)
+		if opts.Delegation != nil {
+			extraEnv = append(extraEnv, "SHOAL_DELEGATION=1")
+		}
 	}
 	cleanupGate := func() {
 		if gateDir != "" {
@@ -510,6 +552,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 	}
 
 	rpc := newPiRPC(stdin, stdout)
+	sessCtx, sessCancel := context.WithCancel(ctx)
 	s := &session{
 		proc:             mp,
 		rpc:              rpc,
@@ -520,6 +563,9 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		pendingApprovals: make(map[string]struct{}),
 		toolArgs:         make(map[string]map[string]any),
 		startedBlocks:    make(map[string]bool),
+		delegation:       opts.Delegation,
+		ctx:              sessCtx,
+		cancel:           sessCancel,
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -574,6 +620,10 @@ type session struct {
 	sessionRef string
 	events     chan harness.Event
 	done       chan struct{}
+	delegation   *harness.DelegationTools
+	ctx          context.Context
+	cancel       context.CancelFunc
+	delegationWG sync.WaitGroup
 
 	mu               sync.Mutex
 	activeModel      string
@@ -708,11 +758,16 @@ func (s *session) Close() error {
 	}
 	s.closed = true
 	close(s.done)
+	cancel := s.cancel
 	gateDir := s.gateDir
 	s.gateDir = ""
 	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	_ = s.rpc.Close()
 	err := s.proc.Shutdown(1500 * time.Millisecond)
+	s.delegationWG.Wait()
 	if gateDir != "" {
 		_ = os.RemoveAll(gateDir)
 	}
@@ -736,7 +791,12 @@ func (s *session) wrapErr(op string, err error) error {
 }
 
 func (s *session) consumeLoop() {
-	defer close(s.events)
+	defer func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		close(s.events)
+	}()
 	s.emit(harness.Event{Kind: harness.EventSessionReady, ProviderSessionID: s.sessionRef})
 	for raw := range s.rpc.Events() {
 		var env struct {
@@ -968,6 +1028,20 @@ func (s *session) handleExtensionUIRequest(raw json.RawMessage) {
 	if json.Unmarshal(raw, &req) != nil || req.ID == "" {
 		return
 	}
+	if req.Method == "input" && s.delegation != nil {
+		if name, args, found := strings.Cut(req.Title, " "); found && strings.HasPrefix(name, "shoal:shoal_") {
+			s.mu.Lock()
+			if !s.closed {
+				s.delegationWG.Add(1)
+				go func(id, name, args string) {
+					defer s.delegationWG.Done()
+					s.handleDelegationRequest(id, name, args)
+				}(req.ID, name, args)
+			}
+			s.mu.Unlock()
+			return
+		}
+	}
 	switch req.Method {
 	case "confirm":
 		s.mu.Lock()
@@ -1070,6 +1144,8 @@ func buildPiToolInfo(id, name string, args map[string]any, output, status string
 		cat = "Read"
 	case "edit", "write":
 		cat = "Edit"
+	case "shoal_delegate", "shoal_delegate_many":
+		cat = "Delegation"
 	}
 	cmdStr, _ := args["command"].(string)
 	pathStr, _ := args["path"].(string)

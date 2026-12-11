@@ -306,3 +306,83 @@ func TestTailAndCursorPaginationWithConcurrentAppend(t *testing.T) {
 		t.Fatalf("unexpected page 3 bounds: %s .. %s", p3.Items[0].ID, p3.Items[24].ID)
 	}
 }
+
+func TestDelegationResultIsRetainedAcrossConcurrentParentTurn(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ws, err := st.AddWorkspace("Repo", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID, Provider: protocol.ProviderCodex, ParentSessionID: parent.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordProviderThread(parent.ID, parent.Provider, "pi-thread", true); err != nil {
+		t.Fatal(err)
+	}
+	start := func(sessionID, text string) string {
+		t.Helper()
+		res, _, _, _, err := st.StartTurnTx("client", protocol.TurnStartParams{
+			SessionID: sessionID, Input: protocol.TurnInput{Text: text},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Turn.ID
+	}
+	finish := func(sessionID, turnID, reply string) {
+		t.Helper()
+		payload, _ := json.Marshal(protocol.MessagePayload{Text: reply})
+		if _, err := st.UpsertItemAndEventTx(protocol.Item{
+			ID: turnID + "-reply", SessionID: sessionID, TurnID: turnID,
+			Kind: protocol.ItemAssistantMessage, Status: "completed", Payload: payload,
+		}, protocol.EventMessageCompleted, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.FinishTurnTx(sessionID, turnID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handoff := func(turnID string) bool {
+		t.Helper()
+		_, seenOrder, err := st.ProviderThread(parent.ID, parent.Provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := st.HandoffItems(parent.ID, turnID, seenOrder, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.Kind == protocol.ItemStatusNotice {
+				return true
+			}
+		}
+		return false
+	}
+	parentTurn := start(parent.ID, "Keep working")
+	childTurn := start(child.ID, "Inspect the project")
+	finish(child.ID, childTurn, "The child found the answer.")
+	if handoff(parentTurn) {
+		t.Fatal("a reply arriving after acceptance must remain pending for the next turn")
+	}
+	finish(parent.ID, parentTurn, "Other parent work finished")
+	nextTurn := start(parent.ID, "Continue")
+	if !handoff(nextTurn) {
+		t.Fatal("the parent's later reply advanced its message cursor past an unseen child reply")
+	}
+	finish(parent.ID, nextTurn, "Result integrated")
+	if handoff(start(parent.ID, "Continue again")) {
+		t.Fatal("the same provider received a child reply twice")
+	}
+}

@@ -524,3 +524,51 @@ func TestPiAddedLines(t *testing.T) {
 		t.Fatal("missing patch produced a line count")
 	}
 }
+
+func TestRealPiDelegationTool(t *testing.T) {
+	if os.Getenv("SHOAL_SMOKE_PI_DELEGATION") != "1" {
+		t.Skip("set SHOAL_SMOKE_PI_DELEGATION=1 to use an installed Pi and its configured model")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	requests := make(chan protocol.DelegateParams, 1)
+	ad := NewAdapter(Config{})
+	session, err := ad.Start(ctx, harness.StartOptions{
+		CWD: t.TempDir(), PermissionMode: protocol.PermAsk,
+		Delegation: &harness.DelegationTools{
+			Start: func(_ context.Context, request protocol.DelegateParams) (protocol.Session, error) {
+				select {
+				case requests <- request:
+				default:
+				}
+				return protocol.Session{ID: "smoke-child"}, nil
+			},
+			Wait: func(context.Context, string) (string, error) { return "Smoke test result", nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.Prompt(ctx, harness.PromptInput{
+		Model: os.Getenv("SHOAL_TEST_PI_MODEL"), ReasoningEffort: "low",
+		Text: "I authorize delegation. Call the shoal_delegate tool once with task 'Summarize the word orchard' and provider 'pi'. This is a test of the tool. Do not use files or shell commands.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case request := <-requests:
+			if request.Provider != protocol.ProviderPi || request.Task == "" {
+				t.Fatalf("unexpected delegation request: %+v", request)
+			}
+			return
+		case ev, ok := <-session.Events():
+			if !ok || ev.Kind == harness.EventTurnFailed {
+				t.Fatalf("turn ended before the delegation call: %s", ev.Error)
+			}
+		case <-ctx.Done():
+			t.Fatal("Pi did not invoke the delegation tool")
+		}
+	}
+}

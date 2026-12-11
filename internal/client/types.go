@@ -43,6 +43,7 @@ type ProviderCapability struct {
 	Resume          bool
 	Cancel          bool
 	Approvals       bool
+	FullAccess      bool
 	Streaming       bool
 	ReasoningEffort bool
 	Models          []string
@@ -53,21 +54,24 @@ type ProviderCapability struct {
 // Host represents a single Engine instance. Every Engine owns its own data;
 // Client Core isolates all state by Host.ID.
 type Host struct {
-	ID                      string
-	EngineID                string
-	Name                    string
-	Kind                    HostKind
-	Address                 string
-	OS                      string
-	ConnState               ConnState
-	EngineVersion           string
-	LatencyMS               int
-	ErrorMessage            string
-	LastSyncedAt            time.Time
-	Providers               []ProviderCapability
-	CertFingerprint         string
-	ObservedCertFingerprint string
-	SessionOnlyToken        bool
+	ID                       string
+	EngineID                 string
+	Name                     string
+	Kind                     HostKind
+	Address                  string
+	OS                       string
+	ConnState                ConnState
+	EngineVersion            string
+	SupportsProviderSwitch   bool
+	SupportsSessionLocations bool
+	SupportsDelegation       bool
+	LatencyMS                int
+	ErrorMessage             string
+	LastSyncedAt             time.Time
+	Providers                []ProviderCapability
+	CertFingerprint          string
+	ObservedCertFingerprint  string
+	SessionOnlyToken         bool
 }
 
 // RemoteHostRequest specifies parameters to pair and connect a remote WSS Engine.
@@ -105,16 +109,18 @@ const (
 	PermAsk            PermissionMode = "ask"
 	PermWorkspaceWrite PermissionMode = "workspace-write"
 	PermReadOnly       PermissionMode = "read-only"
+	PermFullAccess     PermissionMode = "full-access"
 )
 
 // SessionState tracks the authoritative runtime state of a Session.
 type SessionState string
 
 const (
-	SessionIdle            SessionState = "idle"
-	SessionRunning         SessionState = "running"
-	SessionWaitingApproval SessionState = "waiting_approval"
-	SessionError           SessionState = "error"
+	SessionIdle             SessionState = "idle"
+	SessionRunning          SessionState = "running"
+	SessionWaitingApproval  SessionState = "waiting_approval"
+	SessionWaitingSubagents SessionState = "waiting_subagents"
+	SessionError            SessionState = "error"
 )
 
 // SessionKey uniquely addresses a session across multiple hosts.
@@ -125,19 +131,21 @@ type SessionKey struct {
 
 // Session summarizes an Agent conversation owned by a Host and Workspace.
 type Session struct {
-	ID             string
-	HostID         string
-	WorkspaceID    string
-	Title          string
-	Provider       Provider
-	Model          string
-	PermissionMode PermissionMode
-	State          SessionState
-	ActiveTurnID   string
-	ElapsedLabel   string
-	UpdatedAt      time.Time
-	Draft          string
-	ErrorMessage   string
+	ID              string
+	HostID          string
+	WorkspaceID     string
+	CWD             string
+	ParentSessionID string
+	Title           string
+	Provider        Provider
+	Model           string
+	PermissionMode  PermissionMode
+	State           SessionState
+	ActiveTurnID    string
+	ElapsedLabel    string
+	UpdatedAt       time.Time
+	Draft           string
+	ErrorMessage    string
 }
 
 // Key returns the composite multi-host identifier for the session.
@@ -213,9 +221,13 @@ type Approval struct {
 
 // StatusNotice communicates non-chat lifecycle notes (e.g. turn cancelled, catch-up).
 type StatusNotice struct {
-	Title   string
-	Detail  string
-	IsError bool
+	Provider        Provider
+	ChildApprovalID string
+	ChildCommand    string
+	Title           string
+	Detail          string
+	IsError         bool
+	ChildSessionID  string
 }
 
 // Item is a single entry in a session's transcript.

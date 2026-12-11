@@ -35,7 +35,14 @@ type StartOptions struct {
 	CWD            string
 	Model          string
 	PermissionMode protocol.PermissionMode
+	Delegation     *DelegationTools
 	ExtraEnv       []string
+}
+
+type DelegationTools struct {
+	Start  func(context.Context, protocol.DelegateParams) (protocol.Session, error)
+	Wait   func(context.Context, string) (string, error)
+	Agents func() []protocol.Capabilities
 }
 
 // ResumeOptions configures resuming an existing provider session.

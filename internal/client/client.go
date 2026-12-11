@@ -98,3 +98,34 @@ type ProviderManager interface {
 	ConfigureProvider(ctx context.Context, hostID string, provider Provider, binaryPath string) (ProviderCapability, error)
 	InstallProvider(ctx context.Context, hostID string, provider Provider) (ProviderCapability, error)
 }
+
+type SessionLocation struct {
+	NoProject    bool
+	NewWorktree  bool
+	WorktreePath string
+	WorktreeBase string
+}
+
+type Worktree struct {
+	Branches []string
+	Path     string
+	Branch   string
+}
+
+// SessionLocationManager exposes Engine-side directory and checkout selection.
+type SessionLocationManager interface {
+	CreateSessionAt(ctx context.Context, hostID, workspaceID string, provider Provider, model string, location SessionLocation) (Session, error)
+	Worktrees(ctx context.Context, hostID, workspaceID string) ([]Worktree, error)
+}
+
+type DelegationOptions struct {
+	PermissionMode PermissionMode
+	Provider       Provider
+	Model          string
+	Task           string
+	NewWorktree    bool
+}
+
+type DelegationManager interface {
+	Delegate(ctx context.Context, parent SessionKey, opts DelegationOptions) (Session, error)
+}

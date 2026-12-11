@@ -305,6 +305,8 @@ type scriptAdapter struct {
 	promptErr  error
 	wedge      bool
 	prompted   chan struct{}
+	opened     chan *scriptSession
+	prompts    chan string
 }
 
 func (a *scriptAdapter) Provider() protocol.Provider { return a.provider }
@@ -319,12 +321,17 @@ func (a *scriptAdapter) Start(ctx context.Context, _ harness.StartOptions) (harn
 			return nil, ctx.Err()
 		}
 	}
-	return &scriptSession{
+	s := &scriptSession{
 		events:    make(chan harness.Event, 32),
 		promptErr: a.promptErr,
 		wedge:     a.wedge,
 		prompted:  a.prompted,
-	}, nil
+		prompts:   a.prompts,
+	}
+	if a.opened != nil {
+		a.opened <- s
+	}
+	return s, nil
 }
 func (a *scriptAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
 	return a.Start(ctx, opts.StartOptions)
@@ -335,12 +342,16 @@ type scriptSession struct {
 	promptErr error
 	wedge     bool
 	prompted  chan struct{}
+	prompts   chan string
 	once      sync.Once
 }
 
 func (s *scriptSession) ProviderSessionID() string    { return "script-1" }
 func (s *scriptSession) Events() <-chan harness.Event { return s.events }
-func (s *scriptSession) Prompt(_ context.Context, _ harness.PromptInput) error {
+func (s *scriptSession) Prompt(_ context.Context, input harness.PromptInput) error {
+	if s.prompts != nil {
+		s.prompts <- input.Text
+	}
 	if s.prompted != nil {
 		select {
 		case s.prompted <- struct{}{}:

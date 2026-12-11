@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ type fakeAdapter struct {
 	provider protocol.Provider
 	mu       sync.Mutex
 	onPrompt func(ctx context.Context, s *fakeSession, text string)
+	onResume func(string)
 }
 
 func (a *fakeAdapter) Provider() protocol.Provider { return a.provider }
@@ -44,11 +46,14 @@ func (a *fakeAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.
 		events:   make(chan harness.Event, 64),
 		approval: make(chan bool, 4),
 		cancelCh: make(chan struct{}, 4),
-		id:       "fake-thread-1",
+		id:       string(a.provider) + "-thread",
 	}, nil
 }
 
 func (a *fakeAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	if a.onResume != nil {
+		a.onResume(opts.ProviderSessionID)
+	}
 	return a.Start(ctx, opts.StartOptions)
 }
 
@@ -96,11 +101,11 @@ func (s *fakeSession) Close() error {
 	return nil
 }
 
-func startTestEngineServer(t *testing.T, ad harness.Adapter) (*engine.Engine, *transport.Server, string, string) {
+func startTestEngineServer(t *testing.T, adapters ...harness.Adapter) (*engine.Engine, *transport.Server, string, string) {
 	t.Helper()
 	eng, err := engine.Open(engine.Config{
 		DataDir:  t.TempDir(),
-		Adapters: []harness.Adapter{ad},
+		Adapters: adapters,
 	})
 	if err != nil {
 		t.Fatalf("engine.Open: %v", err)
@@ -136,6 +141,138 @@ func waitFor(t *testing.T, timeout time.Duration, desc string, cond func() bool)
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestEngineClientSwitchesProviderInOneConversation(t *testing.T) {
+	type prompt struct {
+		provider protocol.Provider
+		text     string
+	}
+	prompts := make(chan prompt, 4)
+	resumed := make(chan string, 2)
+	adapter := func(provider protocol.Provider) *fakeAdapter {
+		return &fakeAdapter{provider: provider, onResume: func(id string) { resumed <- id }, onPrompt: func(_ context.Context, s *fakeSession, text string) {
+			prompts <- prompt{provider, text}
+			if provider == protocol.ProviderPi {
+				s.events <- harness.Event{Kind: harness.EventToolCompleted, ItemID: "read", Tool: &harness.ToolInfo{
+					ToolCallID: "read", Name: "Read", Output: "RAW_TOOL_OUTPUT", Status: "completed",
+				}}
+				s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "thought", Text: "RAW_REASONING"}
+			}
+			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply from " + string(provider)}
+			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		}}
+	}
+	eng, _, url, token := startTestEngineServer(t, adapter(protocol.ProviderPi), adapter(protocol.ProviderCodex))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{ID: "local", Name: "Test", Kind: client.HostLocal, URL: url, Token: token})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "test", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := session.Key()
+	send := func(provider client.Provider, text string, count int) string {
+		t.Helper()
+		if err := c.SendMessage(ctx, key, text, client.SendOptions{Provider: provider}); err != nil {
+			t.Fatal(err)
+		}
+		var got prompt
+		select {
+		case got = <-prompts:
+		case <-ctx.Done():
+			t.Fatal("target Agent did not receive the prompt")
+		}
+		if client.Provider(got.provider) != provider {
+			t.Fatalf("prompt went to %s, want %s", got.provider, provider)
+		}
+		waitFor(t, 2*time.Second, "completed provider turn", func() bool {
+			sess, items, _, err := c.SessionDetail(key)
+			if err != nil || sess.State != client.SessionIdle || sess.Provider != provider {
+				return false
+			}
+			n := 0
+			for _, item := range items {
+				if item.Kind == client.ItemUserMessage {
+					n++
+				}
+			}
+			return n == count
+		})
+		return got.text
+	}
+	if got := send(client.ProviderPi, "first user message", 1); got != "first user message" {
+		t.Fatal("an empty conversation should start without extra context")
+	}
+	got := send(client.ProviderCodex, "question for Codex", 2)
+	if !strings.Contains(got, "first user message") || !strings.Contains(got, "reply from pi") ||
+		strings.Contains(got, "RAW_TOOL_OUTPUT") || strings.Contains(got, "RAW_REASONING") {
+		t.Fatalf("unexpected handoff to Codex: %q", got)
+	}
+	got = send(client.ProviderPi, "question for Pi", 3)
+	if !strings.Contains(got, "question for Codex") || !strings.Contains(got, "reply from codex") ||
+		strings.Contains(got, "first user message") {
+		t.Fatalf("unexpected catch-up on return to Pi: %q", got)
+	}
+	select {
+	case id := <-resumed:
+		if id != "pi-thread" {
+			t.Fatalf("resumed native thread %q, want Pi thread", id)
+		}
+	default:
+		t.Fatal("Pi did not resume its previous thread")
+	}
+	if id, seen, err := eng.Store().ProviderThread(key.SessionID, protocol.ProviderCodex); err != nil || id != "codex-thread" || seen == 0 {
+		t.Fatalf("Codex thread not retained: id=%q seen=%d err=%v", id, seen, err)
+	}
+	if sessions := c.Sessions("local", ws.ID); len(sessions) != 1 || sessions[0].ID != key.SessionID {
+		t.Fatalf("provider switch changed the conversation: %+v", sessions)
+	}
+	child, err := c.Delegate(ctx, key, client.DelegationOptions{
+		Provider: client.ProviderCodex, Task: "Summarize the workspace", PermissionMode: client.PermReadOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ParentSessionID != key.SessionID || child.PermissionMode != client.PermReadOnly {
+		t.Fatalf("unexpected delegated conversation: %+v", child)
+	}
+	select {
+	case turn := <-prompts:
+		if turn.provider != protocol.ProviderCodex || !strings.Contains(turn.text, "question for Pi") ||
+			!strings.HasSuffix(turn.text, "Summarize the workspace") {
+			t.Fatalf("unexpected delegated prompt: %+v", turn)
+		}
+	case <-ctx.Done():
+		t.Fatal("delegated prompt did not reach the child runtime")
+	}
+	waitFor(t, 2*time.Second, "delegation completion in parent", func() bool {
+		_, items, _, err := c.SessionDetail(key)
+		if err != nil {
+			return false
+		}
+		for _, item := range items {
+			if item.Notice != nil && item.Notice.ChildSessionID == child.ID && item.Notice.Detail == "completed" {
+				return true
+			}
+		}
+		return false
+	})
+	if sessions := c.Sessions("local", ws.ID); len(sessions) != 2 {
+		t.Fatalf("expected one parent and one child directory entry, got %+v", sessions)
+	}
+	if got := send(client.ProviderPi, "Use the delegated result", 4); !strings.Contains(got, "Delegated task") {
+		t.Fatalf("parent's next turn did not receive the delegated result: %q", got)
+	}
 }
 
 func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
@@ -561,5 +698,58 @@ func TestEngineClientFailedTurnPersistsAndIdentityRepairFlow(t *testing.T) {
 	}
 	if hs := c.Hosts(); len(hs) != 1 || hs[0].ConnState != client.ConnConnected {
 		t.Fatalf("expected ConnConnected after explicit re-pair, got %+v", hs)
+	}
+}
+
+func TestEngineClientBlocksSendWhileWaitingSubagentsAndChecksDelegationSupport(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	eng, _, wsURL, tok := startTestEngineServer(t, ad)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{ID: "local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "repo", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	parent, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	// Set parent into WaitingForSubagents in store and reload detail on client.
+	child, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID, ParentSessionID: parent.ID, Provider: protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession child: %v", err)
+	}
+	pt, _, _, _, err := eng.Store().StartTurnTx("test", protocol.TurnStartParams{
+		SessionID: parent.ID, Input: protocol.TurnInput{Text: "parent"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Store().TransitionTurnTx(parent.ID, pt.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := eng.Store().StartSubagentTurnTx("test", pt.Turn.ID, protocol.TurnStartParams{
+		SessionID: child.ID, Input: protocol.TurnInput{Text: "child"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Store().FinishTurnTx(parent.ID, pt.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ReconnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SendMessage(ctx, parent.Key(), "overlap turn", client.SendOptions{}); !errors.Is(err, client.ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy while waiting for subagents, got %v", err)
 	}
 }

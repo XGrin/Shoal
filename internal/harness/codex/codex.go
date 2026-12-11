@@ -94,6 +94,7 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		Resume:          true,
 		Cancel:          true,
 		Approvals:       true,
+		FullAccess:      true,
 		Streaming:       true,
 		ReasoningEffort: true,
 	}
@@ -339,6 +340,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 	}
 
 	rpc, incoming := harness.NewStdioRPC(stdin, stdout)
+	sessCtx, sessCancel := context.WithCancel(ctx)
 	s := &session{
 		proc:             mp,
 		rpc:              rpc,
@@ -348,18 +350,25 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 		completedItems:   make(map[string]struct{}),
 		completedTurns:   make(map[string]struct{}),
 		startedThinking:  make(map[string]bool),
+		delegation:       opts.Delegation,
+		ctx:              sessCtx,
+		cancel:           sessCancel,
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	if _, err := rpc.Request(initCtx, "initialize", map[string]any{
+	initParams := map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "shoal",
 			"title":   "Shoal",
 			"version": "0.1.0",
 		},
-	}); err != nil {
+	}
+	if opts.Delegation != nil {
+		initParams["capabilities"] = map[string]any{"experimentalApi": true}
+	}
+	if _, err := rpc.Request(initCtx, "initialize", initParams); err != nil {
 		_ = s.Close()
 		return nil, s.wrapErr("codex initialize", err)
 	}
@@ -394,6 +403,9 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 			return nil, s.wrapErr("codex thread/resume", err)
 		}
 	} else {
+		if opts.Delegation != nil {
+			startParams["dynamicTools"] = delegationTools()
+		}
 		threadRaw, err = rpc.Request(initCtx, "thread/start", startParams)
 		if err != nil {
 			_ = s.Close()
@@ -435,6 +447,10 @@ type session struct {
 	threadID   string
 	events     chan harness.Event
 	nextCorrID atomic.Int64
+	delegation   *harness.DelegationTools
+	ctx          context.Context
+	cancel       context.CancelFunc
+	delegationWG sync.WaitGroup
 
 	mu               sync.Mutex
 	activeTurnID     string
@@ -566,14 +582,25 @@ func (s *session) Close() error {
 		return nil
 	}
 	s.closed = true
+	cancel := s.cancel
 	s.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	_ = s.rpc.CloseStdin()
-	return s.proc.Shutdown(1500 * time.Millisecond)
+	err := s.proc.Shutdown(1500 * time.Millisecond)
+	s.delegationWG.Wait()
+	return err
 }
 
 func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg) {
-	defer close(s.events)
+	defer func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		close(s.events)
+	}()
 	for msg := range incoming {
 		switch msg.Kind {
 		case harness.IncomingNotification:
@@ -743,12 +770,26 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 					Status:     status,
 				},
 			})
-		case "mcpToolCall", "mcp_tool_call":
+		case "mcpToolCall", "mcp_tool_call", "dynamicToolCall":
 			toolName := strField(item, "tool", "name")
 			if toolName == "" {
 				toolName = "MCP"
 			}
 			status := mapCodexToolStatus(strField(item, "status"), phaseCompleted)
+			var detail []string
+			if itemType == "dynamicToolCall" {
+				if success, ok := item["success"].(bool); ok && !success {
+					status = "failed"
+				}
+				content, _ := item["contentItems"].([]any)
+				for _, part := range content {
+					block, _ := part.(map[string]any)
+					if text := strField(block, "text"); text != "" {
+						detail = append(detail, text)
+					}
+				}
+			}
+			out, truncated := harness.CapOutput(strings.Join(detail, "\n"), harness.DefaultOutputCap)
 			kind := harness.EventToolStarted
 			if phaseCompleted {
 				kind = harness.EventToolCompleted
@@ -762,7 +803,8 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 					Category:   "tool",
 					Title:      toolName,
 					Summary:    strField(item, "server"),
-					Status:     status,
+					Output:     out, Truncated: truncated,
+					Status: status,
 				},
 			})
 		}
@@ -821,6 +863,16 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 	_ = json.Unmarshal(raw, &params)
 
 	switch method {
+	case "item/tool/call":
+		s.mu.Lock()
+		if !s.closed {
+			s.delegationWG.Add(1)
+			go func() {
+				defer s.delegationWG.Done()
+				s.handleDelegationTool(id, raw)
+			}()
+		}
+		s.mu.Unlock()
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval":
 		corrID := fmt.Sprintf("codex-apr-%d", s.nextCorrID.Add(1))
 		s.mu.Lock()
@@ -879,18 +931,16 @@ func (s *session) wrapErr(op string, err error) error {
 }
 
 func approvalPolicyFor(mode protocol.PermissionMode) string {
-	switch mode {
-	case protocol.PermReadOnly:
-		return "on-request"
-	case protocol.PermWorkspaceWrite:
-		return "on-request"
-	default:
-		return "on-request"
+	if mode == protocol.PermFullAccess {
+		return "never"
 	}
+	return "on-request"
 }
 
 func sandboxFor(mode protocol.PermissionMode) string {
 	switch mode {
+	case protocol.PermFullAccess:
+		return "danger-full-access"
 	case protocol.PermReadOnly:
 		return "read-only"
 	case protocol.PermWorkspaceWrite:

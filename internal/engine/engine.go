@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,8 @@ import (
 const (
 	defaultCancelGrace     = 8 * time.Second
 	defaultApprovalTimeout = 15 * time.Minute
+	defaultWakeRetryDelay  = 2 * time.Second
+	maxWakeRetries         = 3
 	replayPageSize         = 500
 	subscriberQueueCap     = 256
 	maxLiveBacklog         = 2048
@@ -33,6 +36,7 @@ const (
 
 var (
 	ErrProviderUnavailable = errors.New("provider adapter is not available on this engine")
+	ErrPermissionMode      = errors.New("permission mode is unsupported by the selected Agent")
 	ErrNoActiveTurn        = errors.New("session has no active turn")
 )
 
@@ -90,6 +94,10 @@ type liveSession struct {
 	mu              sync.Mutex
 	sessionID       string
 	providerSess    harness.Session
+	provider        protocol.Provider
+	permissionMode  protocol.PermissionMode
+	cwd             string
+	done            chan struct{}
 	activeTurnID    string
 	msgItemIDs      map[string]string
 	msgBuffers      map[string]*strings.Builder
@@ -103,6 +111,12 @@ type liveSession struct {
 	cancelRequested bool
 }
 
+type wakeRetryState struct {
+	count     int
+	nextRetry time.Time
+	exhausted bool
+}
+
 // Engine is the authoritative Headless Shoal service managing SQLite state,
 // Agent subprocess lifecycles, and ordered per-session event fanout.
 type Engine struct {
@@ -114,10 +128,16 @@ type Engine struct {
 	adapters        map[protocol.Provider]harness.Adapter
 	cancelGrace     time.Duration
 	approvalTimeout time.Duration
+	wakeRetryDelay  time.Duration
 
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
-	wg         sync.WaitGroup
+	baseCtx      context.Context
+	baseCancel   context.CancelFunc
+	wg           sync.WaitGroup
+	subagentWake chan struct{}
+
+	wakeMu       sync.Mutex
+	wakeFailures map[string]wakeRetryState
+	wakeTurns    map[string]bool
 
 	liveMu        sync.Mutex
 	live          map[string]*liveSession
@@ -189,7 +209,7 @@ func Open(cfg Config) (*Engine, error) {
 	}
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
-	return &Engine{
+	e := &Engine{
 		dataDir:             cfg.DataDir,
 		engineID:            engineID,
 		hostname:            hostname,
@@ -198,13 +218,21 @@ func Open(cfg Config) (*Engine, error) {
 		adapters:            adapters,
 		cancelGrace:         cancelGrace,
 		approvalTimeout:     approvalTimeout,
+		wakeRetryDelay:      defaultWakeRetryDelay,
 		baseCtx:             baseCtx,
 		baseCancel:          baseCancel,
+		subagentWake:        make(chan struct{}, 1),
+		wakeFailures:        make(map[string]wakeRetryState),
+		wakeTurns:           make(map[string]bool),
 		live:                make(map[string]*liveSession),
 		cancelPending:       make(map[string]bool),
 		subs:                make(map[string]map[string]*subscriber),
 		sessionDeletedHooks: make(map[uint64]func(sessionID string)),
-	}, nil
+	}
+	e.wg.Add(1)
+	go e.superviseSubagents()
+	e.scheduleSubagentWake()
+	return e, nil
 }
 
 // EngineID returns the persistent UUID of this Engine.
@@ -451,7 +479,32 @@ func (e *Engine) CreateSession(params protocol.SessionCreateParams) (protocol.Se
 	if _, ok := e.adapters[params.Provider]; !ok {
 		return protocol.Session{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, params.Provider)
 	}
-	return e.store.CreateSession(params)
+	if err := e.validatePermission(params.Provider, params.PermissionMode); err != nil {
+		return protocol.Session{}, err
+	}
+	sess, _, err := e.createSessionAt(params, "")
+	return sess, err
+}
+
+func (e *Engine) validatePermission(provider protocol.Provider, mode protocol.PermissionMode) error {
+	if mode == "" {
+		return nil
+	}
+	if !mode.Valid() {
+		return ErrPermissionMode
+	}
+	if mode != protocol.PermFullAccess {
+		return nil
+	}
+	ad := e.adapters[provider]
+	if ad == nil {
+		return ErrProviderUnavailable
+	}
+	fast, ok := ad.(harness.FastCapabilitiesProvider)
+	if ok && fast.StaticCapabilities().FullAccess || !ok && ad.Capabilities().FullAccess {
+		return nil
+	}
+	return ErrPermissionMode
 }
 
 func (e *Engine) ListSessions(params protocol.SessionListParams) ([]protocol.Session, error) {
@@ -459,6 +512,15 @@ func (e *Engine) ListSessions(params protocol.SessionListParams) ([]protocol.Ses
 }
 
 func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, error) {
+	if params.PermissionMode != nil {
+		sess, err := e.store.GetSession(params.SessionID)
+		if err != nil {
+			return protocol.Session{}, err
+		}
+		if err := e.validatePermission(sess.Provider, *params.PermissionMode); err != nil {
+			return protocol.Session{}, err
+		}
+	}
 	sess, ev, err := e.store.UpdateSession(params)
 	if err != nil {
 		return protocol.Session{}, err
@@ -532,6 +594,34 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	if strings.TrimSpace(params.Input.Text) == "" {
 		return protocol.TurnStartResult{}, fmt.Errorf("turn input text is empty")
 	}
+	sess, err := e.store.GetSession(params.SessionID)
+	if err != nil {
+		return protocol.TurnStartResult{}, err
+	}
+	provider := sess.Provider
+	if params.Provider != "" {
+		provider = params.Provider
+	}
+	if e.adapters[provider] == nil {
+		return protocol.TurnStartResult{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, provider)
+	}
+	effectivePerm := sess.PermissionMode
+	if params.PermissionMode != "" {
+		effectivePerm = params.PermissionMode
+	} else if provider != sess.Provider && sess.ParentSessionID == "" {
+		effectivePerm = protocol.PermAsk
+	}
+	if err := e.validatePermission(provider, effectivePerm); err != nil {
+		return protocol.TurnStartResult{}, err
+	}
+	if sess.ParentSessionID != "" {
+		if !sess.PermissionMode.AllowsChild(effectivePerm) {
+			return protocol.TurnStartResult{}, storage.ErrDelegationPermission
+		}
+		if effectivePerm == protocol.PermReadOnly && !supportsReadOnlyDelegation(provider) {
+			return protocol.TurnStartResult{}, ErrPermissionMode
+		}
+	}
 
 	res, _, events, dup, err := e.store.StartTurnTx(clientID, params)
 	if err != nil {
@@ -540,6 +630,12 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	if dup {
 		return res, nil
 	}
+	e.clearWakeFailures(params.SessionID)
+	e.launchTurn(res, events, params.Input.Text, params.Model, params.ReasoningEffort)
+	return res, nil
+}
+
+func (e *Engine) launchTurn(res protocol.TurnStartResult, events []protocol.SessionEvent, text, model, reasoningEffort string) {
 	for _, ev := range events {
 		e.publish(ev)
 	}
@@ -547,9 +643,8 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		e.executeTurn(params.SessionID, res.Turn.ID, params.Input.Text, params.Model, params.ReasoningEffort)
+		e.executeTurn(res.Turn.SessionID, res.Turn.ID, text, model, reasoningEffort)
 	}()
-	return res, nil
 }
 
 // CancelTurn requests cancellation of a session's active turn. Records early cancellation even
@@ -560,13 +655,46 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (prot
 	if err != nil {
 		return protocol.TurnCancelResult{}, err
 	}
-	if sess.ActiveTurnID == "" {
+	if sess.ActiveTurnID == "" && !sess.WaitingForSubagents {
 		return protocol.TurnCancelResult{}, ErrNoActiveTurn
 	}
 	if turnID != "" && turnID != sess.ActiveTurnID {
 		return protocol.TurnCancelResult{}, storage.ErrNotFound
 	}
 	targetTurnID := sess.ActiveTurnID
+	if sess.ParentSessionID == "" {
+		stopped, err := e.store.StopSubagentsTx(sessionID, turnID)
+		if err != nil {
+			return protocol.TurnCancelResult{}, err
+		}
+		sess = stopped.Parent
+		targetTurnID = sess.ActiveTurnID
+		if stopped.Event.SessionID != "" {
+			e.publish(stopped.Event)
+		}
+		e.clearWakeFailures(sessionID)
+		defer func() {
+			if len(stopped.ChildIDs) == 0 {
+				return
+			}
+			childCtx, cancel := context.WithTimeout(e.baseCtx, 8*time.Second)
+			defer cancel()
+			var wg sync.WaitGroup
+			for _, childID := range stopped.ChildIDs {
+				wg.Add(1)
+				go func(id string) {
+					defer wg.Done()
+					if _, err := e.CancelTurn(childCtx, id, ""); err != nil && !errors.Is(err, ErrNoActiveTurn) && !errors.Is(err, storage.ErrNotFound) {
+						slog.Error("stop subagent", "error", err)
+					}
+				}(childID)
+			}
+			wg.Wait()
+		}()
+	}
+	if targetTurnID == "" {
+		return protocol.TurnCancelResult{State: protocol.TurnCancelled}, nil
+	}
 
 	e.liveMu.Lock()
 	e.cancelPending[targetTurnID] = true
@@ -627,6 +755,7 @@ func (e *Engine) RespondApproval(ctx context.Context, clientID string, params pr
 		return ap, nil
 	}
 	e.publish(ev)
+	e.publishSubagentApproval(ap.TurnID)
 
 	e.liveMu.Lock()
 	ls := e.live[params.SessionID]
@@ -822,19 +951,39 @@ func (e *Engine) executeTurn(sessionID, turnID, text, model, reasoningEffort str
 	if err != nil {
 		return
 	}
-	ws, err := e.store.GetWorkspace(sess.WorkspaceID)
-	if err != nil {
-		e.failTurn(nil, sessionID, turnID, "workspace missing: "+err.Error())
+	if err := e.validatePermission(sess.Provider, sess.PermissionMode); err != nil {
+		e.failTurn(nil, sessionID, turnID, err.Error())
 		return
 	}
+	if sess.ParentSessionID != "" && sess.PermissionMode == protocol.PermReadOnly && !supportsReadOnlyDelegation(sess.Provider) {
+		e.failTurn(nil, sessionID, turnID, ErrPermissionMode.Error())
+		return
+	}
+	cwd := sess.CWD
+	if cwd == "" {
+		ws, err := e.store.GetWorkspace(sess.WorkspaceID)
+		if err != nil {
+			e.failTurn(nil, sessionID, turnID, "workspace missing: "+err.Error())
+			return
+		}
+		cwd = ws.RootPath
+	}
 
-	ls, err := e.ensureLiveSession(sess, ws)
+	ls, err := e.ensureLiveSession(sess, cwd)
 	if err != nil {
 		if e.consumeCancelPending(turnID) {
 			e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
 			return
 		}
 		e.failTurn(nil, sessionID, turnID, err.Error())
+		return
+	}
+	_, seenOrder, err := e.store.ProviderThread(sessionID, sess.Provider)
+	if err == nil {
+		text, err = e.handoffPrompt(sessionID, sess.ParentSessionID, turnID, cwd, text, seenOrder)
+	}
+	if err != nil {
+		e.failTurn(nil, sessionID, turnID, fmt.Sprintf("prepare conversation context: %v", err))
 		return
 	}
 
@@ -863,6 +1012,9 @@ func (e *Engine) executeTurn(sessionID, turnID, text, model, reasoningEffort str
 	}
 
 	if err := ps.Prompt(e.baseCtx, harness.PromptInput{Text: text, Model: model, ReasoningEffort: reasoningEffort}); err != nil {
+		if e.isWakeTurn(turnID) {
+			_ = e.store.ReleaseSubagentDelivery(turnID)
+		}
 		e.failTurn(ls, sessionID, turnID, err.Error())
 		// Close provider subprocess so consumeProviderEvents exits cleanly (no orphan or Close() hang).
 		_ = ps.Close()
@@ -883,13 +1035,25 @@ func (e *Engine) executeTurn(sessionID, turnID, text, model, reasoningEffort str
 	}
 }
 
-func (e *Engine) ensureLiveSession(sess protocol.Session, ws protocol.Workspace) (*liveSession, error) {
+func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSession, error) {
 	e.liveMu.Lock()
-	if existing, ok := e.live[sess.ID]; ok {
-		e.liveMu.Unlock()
-		return existing, nil
-	}
+	existing := e.live[sess.ID]
 	e.liveMu.Unlock()
+	if existing != nil {
+		if existing.provider == sess.Provider && existing.permissionMode == sess.PermissionMode && existing.cwd == cwd {
+			return existing, nil
+		}
+		if err := existing.providerSess.Close(); err != nil {
+			return nil, fmt.Errorf("stop previous Agent runtime: %w", err)
+		}
+		select {
+		case <-existing.done:
+		case <-e.baseCtx.Done():
+			return nil, e.baseCtx.Err()
+		case <-time.After(5 * time.Second):
+			return nil, fmt.Errorf("previous Agent runtime did not stop")
+		}
+	}
 
 	ad, ok := e.adapters[sess.Provider]
 	if !ok {
@@ -897,33 +1061,46 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, ws protocol.Workspace)
 	}
 
 	startOpts := harness.StartOptions{
-		CWD:            ws.RootPath,
+		CWD:            cwd,
 		Model:          sess.Model,
 		PermissionMode: sess.PermissionMode,
+	}
+	if sess.ParentSessionID == "" {
+		startOpts.Delegation = e.delegationTools(sess.ID)
 	}
 	var (
 		ps             harness.Session
 		err            error
 		resumeFallback string
+		fresh          bool
 	)
-	if sess.ProviderSessionID != "" && harness.SupportsResume(ad) {
+	nativeID, _, err := e.store.ProviderThread(sess.ID, sess.Provider)
+	if err != nil {
+		return nil, err
+	}
+	if nativeID != "" && harness.SupportsResume(ad) {
 		ps, err = ad.Resume(e.baseCtx, harness.ResumeOptions{
 			StartOptions:      startOpts,
-			ProviderSessionID: sess.ProviderSessionID,
+			ProviderSessionID: nativeID,
 		})
 		if err != nil {
 			resumeFallback = err.Error()
+			fresh = true
 			ps, err = ad.Start(e.baseCtx, startOpts)
 		}
 	} else {
+		fresh = true
 		ps, err = ad.Start(e.baseCtx, startOpts)
 	}
 	if err != nil {
 		return nil, err
 	}
 
-	if pid := ps.ProviderSessionID(); pid != "" && pid != sess.ProviderSessionID {
-		_ = e.store.SetProviderSessionID(sess.ID, pid)
+	if pid := ps.ProviderSessionID(); fresh || (pid != "" && pid != nativeID) {
+		if err := e.store.RecordProviderThread(sess.ID, sess.Provider, pid, fresh); err != nil {
+			_ = ps.Close()
+			return nil, fmt.Errorf("record Agent thread: %w", err)
+		}
 	}
 
 	if resumeFallback != "" {
@@ -946,6 +1123,10 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, ws protocol.Workspace)
 	ls := &liveSession{
 		sessionID:      sess.ID,
 		providerSess:   ps,
+		provider:       sess.Provider,
+		permissionMode: sess.PermissionMode,
+		cwd:            cwd,
+		done:           make(chan struct{}),
 		msgItemIDs:     make(map[string]string),
 		msgBuffers:     make(map[string]*strings.Builder),
 		msgCompleted:   make(map[string]bool),
@@ -975,6 +1156,7 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, ws protocol.Workspace)
 }
 
 func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
+	defer close(ls.done)
 	defer e.dropLiveSession(ls.sessionID, ls)
 
 	for ev := range ps.Events() {
@@ -985,7 +1167,9 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 		switch ev.Kind {
 		case harness.EventSessionReady:
 			if ev.ProviderSessionID != "" {
-				_ = e.store.SetProviderSessionID(ls.sessionID, ev.ProviderSessionID)
+				if err := e.store.RecordProviderThread(ls.sessionID, ls.provider, ev.ProviderSessionID, false); err != nil && turnID != "" {
+					e.failTurn(ls, ls.sessionID, turnID, fmt.Sprintf("record Agent thread: %v", err))
+				}
 			}
 
 		case harness.EventThinkingDelta:
@@ -1219,6 +1403,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				ls.approvalCorr[ap.ID] = ev.Approval.CorrelationID
 				ls.mu.Unlock()
 				e.publish(committed)
+				e.publishSubagentApproval(turnID)
 				e.armApprovalDeadline(ls, ps, turnID, ap.ID, ev.Approval.CorrelationID)
 			}
 
@@ -1293,6 +1478,7 @@ func (e *Engine) armApprovalDeadline(ls *liveSession, ps harness.Session, turnID
 				e.publish(ev)
 			}
 		}
+		e.publishSubagentApproval(turnID)
 		// Decline on provider so the turn unblocks cleanly instead of hanging forever.
 		_ = ps.RespondApproval(e.baseCtx, corrID, false)
 	}()
@@ -1360,6 +1546,7 @@ func (e *Engine) finishTurn(ls *liveSession, turnID string, state protocol.TurnS
 
 func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnState, errMsg string, kind protocol.EventKind) {
 	e.clearCancelPending(turnID)
+	isWake := e.takeWakeTurn(turnID)
 	if sessionID == "" {
 		return
 	}
@@ -1368,9 +1555,95 @@ func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnSta
 			e.publish(ev)
 		}
 	}
-	if ev, err := e.store.TransitionTurnTx(sessionID, turnID, state, errMsg, kind); err == nil {
-		e.publish(ev)
+	if events, err := e.store.FinishTurnTx(sessionID, turnID, state, errMsg, kind); err == nil {
+		for _, ev := range events {
+			e.publish(ev)
+			if ev.SessionID != sessionID {
+				e.clearWakeFailures(ev.SessionID)
+			}
+		}
+		if isWake {
+			switch state {
+			case protocol.TurnCompleted:
+				e.clearWakeFailures(sessionID)
+				e.scheduleSubagentWake()
+			case protocol.TurnFailed:
+				e.recordWakeFailure(sessionID)
+			default:
+				e.scheduleSubagentWake()
+			}
+		} else {
+			e.scheduleSubagentWake()
+		}
 	}
+}
+
+func (e *Engine) markWakeTurn(turnID string) {
+	e.wakeMu.Lock()
+	e.wakeTurns[turnID] = true
+	e.wakeMu.Unlock()
+}
+
+func (e *Engine) isWakeTurn(turnID string) bool {
+	e.wakeMu.Lock()
+	defer e.wakeMu.Unlock()
+	return e.wakeTurns[turnID]
+}
+
+func (e *Engine) takeWakeTurn(turnID string) bool {
+	e.wakeMu.Lock()
+	defer e.wakeMu.Unlock()
+	v := e.wakeTurns[turnID]
+	delete(e.wakeTurns, turnID)
+	return v
+}
+
+func (e *Engine) canWakeParent(parentID string) bool {
+	e.wakeMu.Lock()
+	defer e.wakeMu.Unlock()
+	st, ok := e.wakeFailures[parentID]
+	if !ok {
+		return true
+	}
+	if st.exhausted {
+		return false
+	}
+	return !time.Now().Before(st.nextRetry)
+}
+
+func (e *Engine) clearWakeFailures(parentID string) {
+	e.wakeMu.Lock()
+	delete(e.wakeFailures, parentID)
+	e.wakeMu.Unlock()
+}
+
+func (e *Engine) recordWakeFailure(parentID string) {
+	e.wakeMu.Lock()
+	st := e.wakeFailures[parentID]
+	st.count++
+	if st.count >= maxWakeRetries {
+		st.exhausted = true
+		e.wakeFailures[parentID] = st
+		e.wakeMu.Unlock()
+		return
+	}
+	delay := e.wakeRetryDelay * time.Duration(1<<(st.count-1))
+	st.nextRetry = time.Now().Add(delay)
+	e.wakeFailures[parentID] = st
+	e.wakeMu.Unlock()
+
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-e.baseCtx.Done():
+			return
+		case <-timer.C:
+			e.scheduleSubagentWake()
+		}
+	}()
 }
 
 func (e *Engine) failTurn(ls *liveSession, sessionID, turnID, errMsg string) {

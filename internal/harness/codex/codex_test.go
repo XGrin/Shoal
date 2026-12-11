@@ -385,3 +385,12 @@ func TestRealCodexAppServerHandshake(t *testing.T) {
 	}
 	t.Logf("real codex app-server started thread_id=%s", sess.ProviderSessionID())
 }
+
+func TestFailedDelegateDetail(t *testing.T) {
+	s := &session{events: make(chan harness.Event, 1)}
+	s.handleNotification("item/completed", json.RawMessage(`{"item":{"type":"dynamicToolCall","id":"call","tool":"shoal_delegate","status":"failed","success":false,"contentItems":[{"type":"inputText","text":"permission denied"},{"type":"inputText","text":"read-only"}]}}`))
+	ev := <-s.events
+	if ev.Tool == nil || ev.Tool.Status != "failed" || ev.Tool.Output != "permission denied\nread-only" {
+		t.Fatalf("missing error detail: %+v", ev.Tool)
+	}
+}

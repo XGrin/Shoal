@@ -19,11 +19,12 @@ import (
 )
 
 var (
-	ErrNotFound            = errors.New("not found")
-	ErrSessionBusy         = errors.New("session already has an active turn")
-	ErrIdempotencyConflict = errors.New("request_id reused with different payload")
-	ErrApprovalConflict    = errors.New("approval is no longer pending")
-	ErrCursorExpired       = errors.New("event cursor expired; reload snapshot")
+	ErrNotFound             = errors.New("not found")
+	ErrSessionBusy          = errors.New("session already has an active turn")
+	ErrIdempotencyConflict  = errors.New("request_id reused with different payload")
+	ErrApprovalConflict     = errors.New("approval is no longer pending")
+	ErrCursorExpired        = errors.New("event cursor expired; reload snapshot")
+	ErrDelegationPermission = errors.New("a delegated conversation cannot increase its permissions")
 )
 
 // Store owns the Engine's SQLite database and provides transactional state/event updates.
@@ -219,6 +220,20 @@ WHERE state IN (?, ?, ?)`,
 		if _, err := appendEventTx(tx, st.sessionID, st.id, itemID, protocol.EventTurnInterrupted, evPayload, now); err != nil {
 			return 0, err
 		}
+		if st.state == string(protocol.TurnAccepted) {
+			if _, err := tx.Exec(`UPDATE subagent_tasks SET delivered_turn_id = NULL WHERE delivered_turn_id = ?`, st.id); err != nil {
+				return 0, err
+			}
+		}
+		_, managed, err := updateSubagentTx(tx, st.id, protocol.TurnInterrupted, now)
+		if err != nil {
+			return 0, err
+		}
+		if !managed {
+			if _, err := delegationResultTx(tx, st.sessionID, st.id, protocol.TurnInterrupted, now); err != nil {
+				return 0, err
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -282,15 +297,19 @@ func (s *Store) AddWorkspace(name, rootPath, repoMeta string) (protocol.Workspac
 	return ws, nil
 }
 
-// GetWorkspace fetches a workspace by ID.
+// GetWorkspace fetches an active (non-removed) user workspace by ID.
 func (s *Store) GetWorkspace(id string) (protocol.Workspace, error) {
+	if id == "" || id == scratchWorkspaceID {
+		return protocol.Workspace{}, ErrNotFound
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var ws protocol.Workspace
 	var createdMS, updatedMS int64
 	err := s.db.QueryRow(
-		`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE id = ?`, id,
+		`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL AND id <> ?`,
+		id, scratchWorkspaceID,
 	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.RepoMeta, &createdMS, &updatedMS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Workspace{}, ErrNotFound
@@ -304,11 +323,13 @@ func (s *Store) GetWorkspace(id string) (protocol.Workspace, error) {
 }
 
 // ListWorkspaces returns all active (non-removed) workspaces ordered by most recently updated.
+const scratchWorkspaceID = "shoal-internal-scratch"
+
 func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE removed_at IS NULL ORDER BY updated_at DESC`)
+	rows, err := s.db.Query(`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE removed_at IS NULL AND id <> ? ORDER BY updated_at DESC`, scratchWorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +352,9 @@ func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 // RemoveWorkspace unlinks a workspace without deleting session history or files on disk.
 // Returns ErrSessionBusy if any session in the workspace currently has an active turn.
 func (s *Store) RemoveWorkspace(id string) error {
+	if id == scratchWorkspaceID {
+		return ErrNotFound
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -366,11 +390,29 @@ WHERE s.workspace_id = ? AND t.state IN (?, ?, ?)`,
 
 // CreateSession inserts a new durable session owned by workspaceID.
 func (s *Store) CreateSession(params protocol.SessionCreateParams) (protocol.Session, error) {
+	return s.CreateSessionAt(params, "", "")
+}
+
+// CreateSessionAt persists the Engine-selected directory with the conversation.
+func (s *Store) CreateSessionAt(params protocol.SessionCreateParams, cwd, scratchRoot string) (protocol.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	workspaceID := params.WorkspaceID
+	if workspaceID == scratchWorkspaceID {
+		return protocol.Session{}, ErrNotFound
+	}
+	if workspaceID == "" && scratchRoot != "" {
+		now := time.Now().UnixMilli()
+		if _, err := s.db.Exec(`INSERT INTO workspaces(id, name, root_path, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`, scratchWorkspaceID, "Scratch", scratchRoot, now, now); err != nil {
+			return protocol.Session{}, err
+		}
+		workspaceID = scratchWorkspaceID
+	}
+
 	var wsExists int
-	if err := s.db.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND removed_at IS NULL`, params.WorkspaceID).Scan(&wsExists); err != nil {
+	if err := s.db.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND removed_at IS NULL`, workspaceID).Scan(&wsExists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return protocol.Session{}, ErrNotFound
 		}
@@ -387,20 +429,22 @@ func (s *Store) CreateSession(params protocol.SessionCreateParams) (protocol.Ses
 	}
 	now := time.Now().UTC()
 	sess := protocol.Session{
-		ID:             "sess-" + uuid.NewString()[:8],
-		WorkspaceID:    params.WorkspaceID,
-		Provider:       params.Provider,
-		Model:          params.Model,
-		PermissionMode: perm,
-		Title:          title,
-		Status:         protocol.SessionReady,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:              "sess-" + uuid.NewString()[:8],
+		WorkspaceID:     params.WorkspaceID,
+		CWD:             cwd,
+		ParentSessionID: params.ParentSessionID,
+		Provider:        params.Provider,
+		Model:           params.Model,
+		PermissionMode:  perm,
+		Title:           title,
+		Status:          protocol.SessionReady,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if _, err := s.db.Exec(`
-INSERT INTO sessions(id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, compacted_before_seq, created_at, updated_at)
-VALUES (?, ?, ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
-		sess.ID, sess.WorkspaceID, string(sess.Provider), sess.Model, string(sess.PermissionMode),
+INSERT INTO sessions(id, workspace_id, cwd, parent_session_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, compacted_before_seq, created_at, updated_at)
+VALUES (?, ?, ?, NULLIF(?, ''), ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
+		sess.ID, workspaceID, cwd, params.ParentSessionID, string(sess.Provider), sess.Model, string(sess.PermissionMode),
 		sess.Title, string(sess.Status), now.UnixMilli(), now.UnixMilli(),
 	); err != nil {
 		return protocol.Session{}, err
@@ -466,6 +510,9 @@ func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Ses
 		sess.Model = *params.Model
 	}
 	if params.PermissionMode != nil {
+		if err := checkChildPermission(sess, *params.PermissionMode); err != nil {
+			return protocol.Session{}, protocol.SessionEvent{}, err
+		}
 		sess.PermissionMode = *params.PermissionMode
 	}
 	now := time.Now().UTC()
@@ -489,16 +536,81 @@ func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Ses
 	return sess, ev, nil
 }
 
-// SetProviderSessionID records the external thread/session ID assigned by the provider adapter.
-func (s *Store) SetProviderSessionID(sessionID, providerSessionID string) error {
+// ProviderThread reads the resume reference and the transcript position already seen by it.
+func (s *Store) ProviderThread(sessionID string, provider protocol.Provider) (nativeID string, seenOrder int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	err = s.db.QueryRow(`SELECT native_id, seen_order FROM provider_threads WHERE session_id = ? AND provider = ?`,
+		sessionID, provider).Scan(&nativeID, &seenOrder)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return nativeID, seenOrder, err
+}
 
-	_, err := s.db.Exec(
-		`UPDATE sessions SET provider_session_id = ?, updated_at = ? WHERE id = ?`,
-		providerSessionID, time.Now().UnixMilli(), sessionID,
-	)
-	return err
+// RecordProviderThread binds the adapter's native thread to its provider.
+// Starting fresh resets its checkpoint even if the adapter has not supplied an ID yet.
+func (s *Store) RecordProviderThread(sessionID string, provider protocol.Provider, nativeID string, fresh bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`
+INSERT INTO provider_threads(session_id, provider, native_id) VALUES (?, ?, ?)
+ON CONFLICT(session_id, provider) DO UPDATE SET native_id = excluded.native_id,
+	seen_order = CASE WHEN ? OR provider_threads.native_id <> excluded.native_id THEN 0 ELSE provider_threads.seen_order END,
+	seen_delegations = CASE WHEN ? OR provider_threads.native_id <> excluded.native_id THEN 0 ELSE provider_threads.seen_delegations END`,
+		sessionID, provider, nativeID, fresh, fresh); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE sessions SET provider_session_id = ? WHERE id = ? AND provider = ?`,
+		nativeID, sessionID, provider); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// HandoffItems returns recent visible history in reverse order, excluding the prompt
+// being sent. Reasoning, approvals, raw commands and tool output stay in the journal.
+func (s *Store) HandoffItems(sessionID, turnID string, after int64, limit int) ([]protocol.Item, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`
+SELECT kind, CASE WHEN kind = ? THEN json_object(
+	'name', json_extract(payload, '$.name'),
+	'status', json_extract(payload, '$.status'),
+	'file_path', substr(json_extract(payload, '$.file_path'), 1, 512))
+	ELSE json_object('text', substr(COALESCE(json_extract(payload, '$.text'), json_extract(payload, '$.delegation_result')), 1, 4096)) END
+FROM items
+WHERE session_id = ? AND (? = '' OR turn_id <> ?)
+  AND json_valid(payload) AND status <> 'streaming'
+  AND ((kind IN (?, ?, ?) AND seq_order > ?) OR
+       (kind = ? AND CASE WHEN json_valid(payload) THEN json_type(payload, '$.delegation_result') = 'text' END AND
+        (? = '' OR (seq_order <= (SELECT context_before_order FROM turns WHERE id = ?) AND
+         seq_order > COALESCE((SELECT pt.seen_delegations FROM turns t
+           JOIN provider_threads pt ON pt.session_id = t.session_id AND pt.provider = t.provider
+           WHERE t.id = ?), 0)))))
+ORDER BY seq_order DESC LIMIT ?`, protocol.ItemToolCall, sessionID, turnID, turnID,
+		protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemToolCall, after, protocol.ItemStatusNotice,
+		turnID, turnID, turnID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []protocol.Item
+	for rows.Next() {
+		var item protocol.Item
+		var payload string
+		if err := rows.Scan(&item.Kind, &payload); err != nil {
+			return nil, err
+		}
+		item.Payload = json.RawMessage(payload)
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 // GetSession returns the session metadata including any currently active turn summary.
@@ -516,6 +628,9 @@ func (s *Store) GetSession(sessionID string) (protocol.Session, error) {
 
 // ListSessions returns paginated sessions optionally filtered by workspaceID.
 func (s *Store) ListSessions(workspaceID string, limit, offset int) ([]protocol.Session, error) {
+	if workspaceID == scratchWorkspaceID {
+		return nil, ErrNotFound
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -526,22 +641,34 @@ func (s *Store) ListSessions(workspaceID string, limit, offset int) ([]protocol.
 		offset = 0
 	}
 
+	const selectPrefix = `
+SELECT
+	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), s.provider, s.provider_session_id,
+	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at,
+	COALESCE((SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
+	COALESCE((SELECT t.state FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
+	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL)
+FROM sessions s`
+
+	activeArgs := []any{
+		string(protocol.TurnAccepted),
+		string(protocol.TurnRunning),
+		string(protocol.TurnAwaitingUser),
+		string(protocol.TurnAccepted),
+		string(protocol.TurnRunning),
+		string(protocol.TurnAwaitingUser),
+	}
+
 	var (
 		rows *sql.Rows
 		err  error
 	)
 	if workspaceID != "" {
-		rows, err = s.db.Query(`
-SELECT id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
-FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
-			workspaceID, limit, offset,
-		)
+		args := append(activeArgs, workspaceID, limit, offset)
+		rows, err = s.db.Query(selectPrefix+` WHERE s.workspace_id = ? ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
 	} else {
-		rows, err = s.db.Query(`
-SELECT id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
-FROM sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
-			limit, offset,
-		)
+		args := append(activeArgs, limit, offset)
+		rows, err = s.db.Query(selectPrefix+` ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
 	}
 	if err != nil {
 		return nil, err
@@ -559,24 +686,6 @@ FROM sessions ORDER BY updated_at DESC LIMIT ? OFFSET ?`,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
-	// Populate active turn metadata for each returned session.
-	for i := range out {
-		var tid, tstate string
-		err := s.db.QueryRow(`
-SELECT id, state FROM turns
-WHERE session_id = ? AND state IN (?, ?, ?)
-ORDER BY created_at DESC LIMIT 1`,
-			out[i].ID,
-			string(protocol.TurnAccepted),
-			string(protocol.TurnRunning),
-			string(protocol.TurnAwaitingUser),
-		).Scan(&tid, &tstate)
-		if err == nil {
-			out[i].ActiveTurnID = tid
-			out[i].ActiveTurnState = protocol.TurnState(tstate)
-		}
-	}
 	return out, nil
 }
 
@@ -586,6 +695,19 @@ ORDER BY created_at DESC LIMIT 1`,
 func (s *Store) StartTurnTx(
 	clientID string,
 	params protocol.TurnStartParams,
+) (protocol.TurnStartResult, protocol.Item, []protocol.SessionEvent, bool, error) {
+	return s.startTurnTx(clientID, params, turnOrigin{})
+}
+
+type turnOrigin struct {
+	parentTurnID string
+	wakePrompt   *string
+}
+
+func (s *Store) startTurnTx(
+	clientID string,
+	params protocol.TurnStartParams,
+	origin turnOrigin,
 ) (res protocol.TurnStartResult, userItem protocol.Item, events []protocol.SessionEvent, duplicate bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -628,12 +750,20 @@ func (s *Store) StartTurnTx(
 	if sess.ActiveTurnID != "" {
 		return res, userItem, nil, false, ErrSessionBusy
 	}
+	if origin.wakePrompt != nil && sess.Status != protocol.SessionReady {
+		return res, userItem, nil, false, ErrNotFound
+	}
 
 	now := time.Now().UTC()
 	nowMS := now.UnixMilli()
+	provider := sess.Provider
+	if params.Provider != "" {
+		provider = params.Provider
+	}
 	turn := protocol.Turn{
 		ID:        "turn-" + uuid.NewString()[:8],
 		SessionID: sess.ID,
+		Provider:  provider,
 		State:     protocol.TurnAccepted,
 		RequestID: params.RequestID,
 		CreatedAt: now,
@@ -641,15 +771,24 @@ func (s *Store) StartTurnTx(
 	}
 
 	if _, err := tx.Exec(
-		`INSERT INTO turns(id, session_id, state, request_id, error, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, ?)`,
-		turn.ID, turn.SessionID, string(turn.State), turn.RequestID, nowMS, nowMS,
+		`INSERT INTO turns(id, session_id, provider, state, request_id, error, created_at, updated_at, context_before_order)
+		 VALUES (?, ?, ?, ?, ?, '', ?, ?, (SELECT COALESCE(MAX(seq_order), 0) FROM items WHERE session_id = ?))`,
+		turn.ID, turn.SessionID, provider, string(turn.State), turn.RequestID, nowMS, nowMS, turn.SessionID,
 	); err != nil {
 		return res, userItem, nil, false, err
 	}
 
+	if origin.wakePrompt != nil {
+		prompt, err := claimSubagentResults(tx, sess.ID, turn.ID)
+		if err != nil {
+			return res, userItem, nil, false, err
+		}
+		*origin.wakePrompt = prompt
+	}
+
 	// Update session title on first prompt if still default.
 	newTitle := sess.Title
-	if newTitle == "New session" || strings.HasPrefix(newTitle, "新会话") {
+	if origin.wakePrompt == nil && (newTitle == "New session" || strings.HasPrefix(newTitle, "新会话")) {
 		runes := []rune(strings.TrimSpace(params.Input.Text))
 		if len(runes) > 36 {
 			newTitle = string(runes[:36]) + "…"
@@ -658,21 +797,41 @@ func (s *Store) StartTurnTx(
 		}
 	}
 	newModel := sess.Model
-	if params.Model != "" {
+	if params.Model != "" || provider != sess.Provider {
 		newModel = params.Model
 	}
 	newPerm := sess.PermissionMode
 	if params.PermissionMode != "" {
 		newPerm = params.PermissionMode
+	} else if provider != sess.Provider && sess.ParentSessionID == "" {
+		newPerm = protocol.PermAsk
+	}
+	if err := checkChildPermission(sess, newPerm); err != nil {
+		return res, userItem, nil, false, err
 	}
 	if _, err := tx.Exec(
-		`UPDATE sessions SET title = ?, model = ?, permission_mode = ?, updated_at = ? WHERE id = ?`,
-		newTitle, newModel, string(newPerm), nowMS, sess.ID,
+		`UPDATE sessions SET title = ?, model = ?, permission_mode = ?, updated_at = ?, provider = ?,
+		 provider_session_id = COALESCE((SELECT native_id FROM provider_threads WHERE session_id = ? AND provider = ?), '')
+		 WHERE id = ?`,
+		newTitle, newModel, string(newPerm), nowMS, provider, sess.ID, provider, sess.ID,
 	); err != nil {
 		return res, userItem, nil, false, err
 	}
 
 	msgPayload, _ := json.Marshal(protocol.MessagePayload{Text: params.Input.Text})
+	var switchItem *protocol.Item
+	if provider != sess.Provider {
+		payload, _ := json.Marshal(protocol.NoticePayload{
+			Title: "Agent switched", Detail: fmt.Sprintf("%s → %s", sess.Provider, provider),
+		})
+		switchItem = &protocol.Item{
+			ID: "item-" + uuid.NewString()[:8], SessionID: sess.ID, TurnID: turn.ID,
+			Kind: protocol.ItemStatusNotice, Status: "info", Payload: payload, CreatedAt: now, UpdatedAt: now,
+		}
+		if _, err := insertItemTx(tx, *switchItem); err != nil {
+			return res, userItem, nil, false, err
+		}
+	}
 	userItem = protocol.Item{
 		ID:        "item-" + uuid.NewString()[:8],
 		SessionID: sess.ID,
@@ -683,8 +842,10 @@ func (s *Store) StartTurnTx(
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if _, err := insertItemTx(tx, userItem); err != nil {
-		return res, userItem, nil, false, err
+	if origin.wakePrompt == nil {
+		if _, err := insertItemTx(tx, userItem); err != nil {
+			return res, userItem, nil, false, err
+		}
 	}
 
 	acceptPayload, _ := json.Marshal(map[string]any{
@@ -697,14 +858,44 @@ func (s *Store) StartTurnTx(
 	if err != nil {
 		return res, userItem, nil, false, err
 	}
-	ev2, err := appendEventTx(tx, sess.ID, turn.ID, userItem.ID, protocol.EventMessageCreated, marshalItem(userItem), now)
-	if err != nil {
-		return res, userItem, nil, false, err
+	events = append(events, ev1)
+	if switchItem != nil {
+		ev, err := appendEventTx(tx, sess.ID, turn.ID, switchItem.ID, protocol.EventSessionUpdated, marshalItem(*switchItem), now)
+		if err != nil {
+			return res, userItem, nil, false, err
+		}
+		events = append(events, ev)
 	}
-	events = []protocol.SessionEvent{ev1, ev2}
+	if origin.wakePrompt == nil {
+		ev, err := appendEventTx(tx, sess.ID, turn.ID, userItem.ID, protocol.EventMessageCreated, marshalItem(userItem), now)
+		if err != nil {
+			return res, userItem, nil, false, err
+		}
+		events = append(events, ev)
+	}
+	lastSeq := events[len(events)-1].Seq
+	if origin.parentTurnID != "" {
+		ev, err := registerSubagentTx(tx, sess, origin.parentTurnID, turn.ID, newTitle, now)
+		if err != nil {
+			return res, userItem, nil, false, err
+		}
+		events = append(events, ev)
+	} else if origin.wakePrompt == nil && sess.ParentSessionID != "" && sess.Title == "New session" {
+		parent, err := getSessionTx(tx, sess.ParentSessionID)
+		if err != nil {
+			return res, userItem, nil, false, err
+		}
+		ev, err := appendDelegationNoticeTx(tx, parent.ID, parent.ActiveTurnID, protocol.NoticePayload{
+			Title: newTitle, Detail: "delegated", ChildSessionID: sess.ID,
+		}, now)
+		if err != nil {
+			return res, userItem, nil, false, err
+		}
+		events = append(events, ev)
+	}
 	res = protocol.TurnStartResult{
 		Turn:    turn,
-		LastSeq: ev2.Seq,
+		LastSeq: lastSeq,
 	}
 
 	if params.RequestID != "" {
@@ -725,6 +916,24 @@ func (s *Store) StartTurnTx(
 
 // TransitionTurnTx updates a turn's state and appends a corresponding journal event atomically.
 func (s *Store) TransitionTurnTx(sessionID, turnID string, next protocol.TurnState, errMsg string, kind protocol.EventKind) (protocol.SessionEvent, error) {
+	return s.transitionTurnTx(sessionID, turnID, next, errMsg, kind, nil)
+}
+
+// FinishTurnTx commits a terminal event and any parent result together.
+func (s *Store) FinishTurnTx(sessionID, turnID string, next protocol.TurnState, errMsg string, kind protocol.EventKind) ([]protocol.SessionEvent, error) {
+	var parent protocol.SessionEvent
+	ev, err := s.transitionTurnTx(sessionID, turnID, next, errMsg, kind, &parent)
+	if err != nil {
+		return nil, err
+	}
+	events := []protocol.SessionEvent{ev}
+	if parent.SessionID != "" {
+		events = append(events, parent)
+	}
+	return events, nil
+}
+
+func (s *Store) transitionTurnTx(sessionID, turnID string, next protocol.TurnState, errMsg string, kind protocol.EventKind, parentEvent *protocol.SessionEvent) (protocol.SessionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -741,6 +950,13 @@ func (s *Store) TransitionTurnTx(sessionID, turnID string, next protocol.TurnSta
 	if next.IsTerminal() {
 		completedAt = nowMS
 	}
+	if next == protocol.TurnInterrupted || next == protocol.TurnFailed || next == protocol.TurnCancelled {
+		if _, err := tx.Exec(`UPDATE subagent_tasks SET delivered_turn_id = NULL
+			WHERE delivered_turn_id = ? AND EXISTS (SELECT 1 FROM turns WHERE id = ? AND state = ?)`,
+			turnID, turnID, protocol.TurnAccepted); err != nil {
+			return protocol.SessionEvent{}, err
+		}
+	}
 	// Only transition non-terminal turns so a completed/failed/cancelled/interrupted turn
 	// can never be overwritten or emit a duplicate terminal journal event.
 	res, err := tx.Exec(
@@ -756,11 +972,29 @@ func (s *Store) TransitionTurnTx(sessionID, turnID string, next protocol.TurnSta
 	if n == 0 {
 		return protocol.SessionEvent{}, ErrNotFound
 	}
+	if next == protocol.TurnCompleted {
+		if _, err := tx.Exec(`
+UPDATE provider_threads
+SET seen_order = (SELECT COALESCE(MAX(seq_order), seen_order) FROM items WHERE session_id = ? AND turn_id = ?),
+	seen_delegations = MAX(seen_delegations, (SELECT context_before_order FROM turns WHERE id = ?))
+WHERE session_id = ? AND provider = (SELECT provider FROM turns WHERE id = ?)`, sessionID, turnID, turnID, sessionID, turnID); err != nil {
+			return protocol.SessionEvent{}, err
+		}
+	}
 
 	payloadMap := map[string]any{
 		"turn_id": turnID,
 		"state":   next,
 		"error":   errMsg,
+	}
+	if next.IsTerminal() {
+		waiting, err := waitingForSubagents(tx, sessionID)
+		if err != nil {
+			return protocol.SessionEvent{}, err
+		}
+		if waiting {
+			payloadMap["waiting_for_subagents"] = true
+		}
 	}
 	itemID := ""
 	if next == protocol.TurnFailed || next == protocol.TurnCancelled {
@@ -799,10 +1033,60 @@ func (s *Store) TransitionTurnTx(sessionID, turnID string, next protocol.TurnSta
 	if err != nil {
 		return protocol.SessionEvent{}, err
 	}
+	if parentEvent != nil {
+		var managed bool
+		*parentEvent, managed, err = updateSubagentTx(tx, turnID, next, now)
+		if err == nil && !managed {
+			*parentEvent, err = delegationResultTx(tx, sessionID, turnID, next, now)
+		}
+		if err != nil {
+			return protocol.SessionEvent{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return protocol.SessionEvent{}, err
 	}
 	return ev, nil
+}
+
+func delegationResultTx(tx *sql.Tx, childID, turnID string, state protocol.TurnState, now time.Time) (protocol.SessionEvent, error) {
+	var parentID, title string
+	if err := tx.QueryRow(`SELECT COALESCE(parent_session_id, ''), title FROM sessions
+		WHERE id = ? AND NOT EXISTS (SELECT 1 FROM subagent_tasks WHERE child_session_id = ?)`, childID, childID).Scan(&parentID, &title); errors.Is(err, sql.ErrNoRows) {
+		return protocol.SessionEvent{}, nil
+	} else if err != nil || parentID == "" {
+		return protocol.SessionEvent{}, err
+	}
+	var payload string
+	err := tx.QueryRow(`SELECT payload FROM items
+		WHERE session_id = ? AND turn_id = ? AND kind = ? AND status = 'completed'
+		ORDER BY seq_order DESC LIMIT 1`, childID, turnID, protocol.ItemAssistantMessage).Scan(&payload)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return protocol.SessionEvent{}, err
+	}
+	var message protocol.MessagePayload
+	if payload != "" {
+		_ = json.Unmarshal([]byte(payload), &message)
+	}
+	result := fmt.Sprintf("Delegated task %q ended with status %s.", title, state)
+	if message.Text != "" {
+		result += "\n" + message.Text
+	}
+	return appendDelegationNoticeTx(tx, parentID, "", protocol.NoticePayload{
+		Title: title, Detail: string(state), ChildSessionID: childID, DelegationResult: result,
+	}, now)
+}
+
+func appendDelegationNoticeTx(tx *sql.Tx, sessionID, turnID string, notice protocol.NoticePayload, now time.Time) (protocol.SessionEvent, error) {
+	payload, _ := json.Marshal(notice)
+	item := protocol.Item{
+		ID: "item-" + uuid.NewString()[:8], SessionID: sessionID, TurnID: turnID, Kind: protocol.ItemStatusNotice,
+		Status: "info", Payload: payload, CreatedAt: now, UpdatedAt: now,
+	}
+	if _, err := insertItemTx(tx, item); err != nil {
+		return protocol.SessionEvent{}, err
+	}
+	return appendEventTx(tx, sessionID, turnID, item.ID, protocol.EventSessionUpdated, marshalItem(item), now)
 }
 
 // UpsertItemAndEventTx inserts or updates an item and appends its matching journal event in one transaction.
@@ -1065,12 +1349,21 @@ func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.Sess
 			string(protocol.ApprovalExpired), nowMS, id); err != nil {
 			return nil, err
 		}
+		itemID := "item-" + id
+		_, _ = tx.Exec(`UPDATE items SET status = ?, updated_at = ? WHERE id = ?`,
+			string(protocol.ApprovalExpired), nowMS, itemID)
 		payload, _ := json.Marshal(map[string]any{"approval_id": id, "status": protocol.ApprovalExpired})
-		ev, err := appendEventTx(tx, sessionID, turnID, "item-"+id, protocol.EventApprovalExpired, payload, now)
+		ev, err := appendEventTx(tx, sessionID, turnID, itemID, protocol.EventApprovalExpired, payload, now)
 		if err != nil {
 			return nil, err
 		}
 		events = append(events, ev)
+	}
+	if _, err := tx.Exec(
+		`UPDATE turns SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
+		string(protocol.TurnRunning), nowMS, turnID, string(protocol.TurnAwaitingUser),
+	); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -1329,10 +1622,10 @@ func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
 	err := tx.QueryRow(`
-SELECT id, workspace_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
+SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
 FROM sessions WHERE id = ?`, sessionID,
 	).Scan(
-		&sess.ID, &sess.WorkspaceID, &sess.Provider, &sess.ProviderSessionID,
+		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS,
 	)
@@ -1341,6 +1634,9 @@ FROM sessions WHERE id = ?`, sessionID,
 	}
 	if err != nil {
 		return protocol.Session{}, err
+	}
+	if sess.WorkspaceID == scratchWorkspaceID {
+		sess.WorkspaceID = ""
 	}
 	sess.CreatedAt = time.UnixMilli(createdMS).UTC()
 	sess.UpdatedAt = time.UnixMilli(updatedMS).UTC()
@@ -1358,8 +1654,17 @@ ORDER BY created_at DESC LIMIT 1`,
 	if err == nil {
 		sess.ActiveTurnID = tid
 		sess.ActiveTurnState = protocol.TurnState(tstate)
+	} else if errors.Is(err, sql.ErrNoRows) {
+		sess.WaitingForSubagents, err = waitingForSubagents(tx, sessionID)
 	}
-	return sess, nil
+	return sess, err
+}
+
+func checkChildPermission(sess protocol.Session, mode protocol.PermissionMode) error {
+	if sess.ParentSessionID != "" && !sess.PermissionMode.AllowsChild(mode) {
+		return ErrDelegationPermission
+	}
+	return nil
 }
 
 func getTurnTx(tx *sql.Tx, turnID string) (protocol.Turn, error) {
@@ -1367,9 +1672,9 @@ func getTurnTx(tx *sql.Tx, turnID string) (protocol.Turn, error) {
 	var createdMS, updatedMS int64
 	var completedMS sql.NullInt64
 	err := tx.QueryRow(`
-SELECT id, session_id, state, request_id, error, created_at, updated_at, completed_at
+SELECT id, session_id, provider, state, request_id, error, created_at, updated_at, completed_at
 FROM turns WHERE id = ?`, turnID,
-	).Scan(&t.ID, &t.SessionID, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS)
+	).Scan(&t.ID, &t.SessionID, &t.Provider, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Turn{}, ErrNotFound
 	}
@@ -1388,15 +1693,27 @@ FROM turns WHERE id = ?`, turnID,
 func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
+	var activeTurnID, activeTurnState string
+	var waiting bool
 	if err := rows.Scan(
-		&sess.ID, &sess.WorkspaceID, &sess.Provider, &sess.ProviderSessionID,
+		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS,
+		&activeTurnID, &activeTurnState, &waiting,
 	); err != nil {
 		return protocol.Session{}, err
 	}
+	if sess.WorkspaceID == scratchWorkspaceID {
+		sess.WorkspaceID = ""
+	}
 	sess.CreatedAt = time.UnixMilli(createdMS).UTC()
 	sess.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+	if activeTurnID != "" {
+		sess.ActiveTurnID = activeTurnID
+		sess.ActiveTurnState = protocol.TurnState(activeTurnState)
+	} else {
+		sess.WaitingForSubagents = waiting
+	}
 	return sess, nil
 }
 

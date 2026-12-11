@@ -6,10 +6,13 @@ import (
 )
 
 const (
-	JSONRPCVersion = "2.0"
-	ProtocolMajor  = 1
-	ProtocolMinor  = 0
-	EventSchemaV1  = 1
+	JSONRPCVersion       = "2.0"
+	ProtocolMajor        = 1
+	ProtocolMinor        = 3
+	ProviderSwitchMinor  = 1
+	SessionLocationMinor = 2
+	DelegationMinor      = 3
+	EventSchemaV1        = 1
 )
 
 // RPC method names (v1 Shoal wire contract, strictly separate from provider protocols).
@@ -22,6 +25,7 @@ const (
 	MethodAuthTokenList      = "auth.token.list"
 	MethodAuthTokenRevoke    = "auth.token.revoke"
 	MethodWorkspaceList      = "workspace.list"
+	MethodWorkspaceWorktrees = "workspace.worktrees"
 	MethodWorkspaceAdd       = "workspace.add"
 	MethodWorkspaceRemove    = "workspace.remove"
 	MethodProviderList       = "provider.list"
@@ -30,6 +34,7 @@ const (
 	MethodSessionList        = "session.list"
 	MethodSessionGet         = "session.get"
 	MethodSessionCreate      = "session.create"
+	MethodSessionDelegate    = "session.delegate"
 	MethodSessionUpdate      = "session.update"
 	MethodSessionDelete      = "session.delete"
 	MethodTurnStart          = "turn.start"
@@ -99,7 +104,25 @@ const (
 	PermAsk            PermissionMode = "ask"
 	PermWorkspaceWrite PermissionMode = "workspace-write"
 	PermReadOnly       PermissionMode = "read-only"
+	PermFullAccess     PermissionMode = "full-access"
 )
+
+func (m PermissionMode) Valid() bool {
+	switch m {
+	case PermAsk, PermWorkspaceWrite, PermReadOnly, PermFullAccess:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowsChild bounds explicit requests by the current parent session.
+func (m PermissionMode) AllowsChild(child PermissionMode) bool {
+	if !m.Valid() || !child.Valid() {
+		return false
+	}
+	return m == child || m == PermFullAccess || child == PermReadOnly || (m == PermWorkspaceWrite && child == PermAsk)
+}
 
 // SessionStatus represents the durable session lifecycle state.
 type SessionStatus string
@@ -199,6 +222,7 @@ type Capabilities struct {
 	Resume          bool        `json:"resume"`
 	Cancel          bool        `json:"cancel"`
 	Approvals       bool        `json:"approvals"`
+	FullAccess      bool        `json:"full_access,omitempty"`
 	Streaming       bool        `json:"streaming"`
 	ReasoningEffort bool        `json:"reasoning_effort,omitempty"`
 	Models          []string    `json:"models,omitempty"`
@@ -236,27 +260,37 @@ type Workspace struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Session represents a persisted conversation owned by one Workspace and Provider.
+type Worktree struct {
+	Branches []string `json:"branches,omitempty"`
+	Path     string   `json:"path"`
+	Branch   string   `json:"branch,omitempty"`
+}
+
+// Session represents a persisted conversation and its most recently selected provider.
 type Session struct {
-	ID                string         `json:"id"`
-	WorkspaceID       string         `json:"workspace_id"`
-	Provider          Provider       `json:"provider"`
-	ProviderSessionID string         `json:"provider_session_id,omitempty"`
-	Model             string         `json:"model,omitempty"`
-	PermissionMode    PermissionMode `json:"permission_mode"`
-	Title             string         `json:"title"`
-	Status            SessionStatus  `json:"status"`
-	ActiveTurnID      string         `json:"active_turn_id,omitempty"`
-	ActiveTurnState   TurnState      `json:"active_turn_state,omitempty"`
-	LastSeq           int64          `json:"last_seq"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ID                  string         `json:"id"`
+	WorkspaceID         string         `json:"workspace_id"`
+	CWD                 string         `json:"cwd,omitempty"`
+	ParentSessionID     string         `json:"parent_session_id,omitempty"`
+	Provider            Provider       `json:"provider"`
+	ProviderSessionID   string         `json:"provider_session_id,omitempty"`
+	Model               string         `json:"model,omitempty"`
+	PermissionMode      PermissionMode `json:"permission_mode"`
+	Title               string         `json:"title"`
+	Status              SessionStatus  `json:"status"`
+	ActiveTurnID        string         `json:"active_turn_id,omitempty"`
+	ActiveTurnState     TurnState      `json:"active_turn_state,omitempty"`
+	WaitingForSubagents bool           `json:"waiting_for_subagents,omitempty"`
+	LastSeq             int64          `json:"last_seq"`
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
 // Turn records a single user-submitted execution lifecycle within a Session.
 type Turn struct {
 	ID          string     `json:"id"`
 	SessionID   string     `json:"session_id"`
+	Provider    Provider   `json:"provider,omitempty"`
 	State       TurnState  `json:"state"`
 	RequestID   string     `json:"request_id,omitempty"`
 	Error       string     `json:"error,omitempty"`
@@ -315,9 +349,14 @@ type Approval struct {
 
 // NoticePayload is the structured payload for status_notice items.
 type NoticePayload struct {
-	Title   string `json:"title"`
-	Detail  string `json:"detail,omitempty"`
-	IsError bool   `json:"is_error,omitempty"`
+	Provider         Provider `json:"provider,omitempty"`
+	ChildApprovalID  string   `json:"child_approval_id,omitempty"`
+	ChildCommand     string   `json:"child_command,omitempty"`
+	Title            string   `json:"title"`
+	Detail           string   `json:"detail,omitempty"`
+	IsError          bool     `json:"is_error,omitempty"`
+	ChildSessionID   string   `json:"child_session_id,omitempty"`
+	DelegationResult string   `json:"delegation_result,omitempty"`
 }
 
 // SessionEvent is a persisted, strictly ordered per-session journal entry.
@@ -362,11 +401,24 @@ type SessionListResult struct {
 }
 
 type SessionCreateParams struct {
-	WorkspaceID    string         `json:"workspace_id"`
-	Provider       Provider       `json:"provider"`
-	Model          string         `json:"model,omitempty"`
-	PermissionMode PermissionMode `json:"permission_mode,omitempty"`
-	Title          string         `json:"title,omitempty"`
+	WorkspaceID     string         `json:"workspace_id"`
+	NewWorktree     bool           `json:"new_worktree,omitempty"`
+	WorktreeBase    string         `json:"worktree_base,omitempty"`
+	WorktreePath    string         `json:"worktree_path,omitempty"`
+	Provider        Provider       `json:"provider"`
+	Model           string         `json:"model,omitempty"`
+	PermissionMode  PermissionMode `json:"permission_mode,omitempty"`
+	Title           string         `json:"title,omitempty"`
+	ParentSessionID string         `json:"-"`
+}
+
+type DelegateParams struct {
+	PermissionMode  PermissionMode `json:"permission_mode,omitempty"`
+	ParentSessionID string         `json:"parent_session_id"`
+	Provider        Provider       `json:"provider"`
+	Model           string         `json:"model,omitempty"`
+	Task            string         `json:"task"`
+	NewWorktree     bool           `json:"new_worktree,omitempty"`
 }
 
 type SessionUpdateParams struct {
@@ -402,6 +454,7 @@ type TurnInput struct {
 
 type TurnStartParams struct {
 	SessionID       string         `json:"session_id"`
+	Provider        Provider       `json:"provider,omitempty"`
 	RequestID       string         `json:"request_id,omitempty"`
 	Input           TurnInput      `json:"input"`
 	Model           string         `json:"model,omitempty"`

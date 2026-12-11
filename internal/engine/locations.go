@@ -1,0 +1,216 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/google/uuid"
+)
+
+var ErrSessionLocation = errors.New("invalid conversation location")
+
+// Worktrees lists existing checkouts on the Engine that owns the repository.
+func (e *Engine) Worktrees(ctx context.Context, workspaceID string) ([]protocol.Worktree, error) {
+	workspace, err := e.store.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	trees, err := worktrees(ctx, workspace.RootPath)
+	if err != nil || len(trees) == 0 {
+		return trees, err
+	}
+	refs, err := exec.CommandContext(ctx, "git", "-C", workspace.RootPath,
+		"for-each-ref", "--format=%(refname:strip=2)", "refs/heads/").Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot read Git branches", ErrSessionLocation)
+	}
+	trees[0].Branches = strings.Fields(string(refs))
+	return trees, nil
+}
+
+func worktrees(ctx context.Context, root string) ([]protocol.Worktree, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "worktree", "list", "--porcelain", "-z")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "not a git repository") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: unable to list Git worktrees", ErrSessionLocation)
+	}
+	var trees []protocol.Worktree
+	for _, entry := range strings.Split(string(out), "\x00\x00") {
+		var tree protocol.Worktree
+		for _, field := range strings.Split(entry, "\x00") {
+			if value, ok := strings.CutPrefix(field, "worktree "); ok {
+				tree.Path = value
+			}
+			if value, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
+				tree.Branch = value
+			}
+		}
+		if tree.Path != "" {
+			if info, err := os.Stat(tree.Path); err == nil && info.IsDir() {
+				trees = append(trees, tree)
+			}
+		}
+	}
+	return trees, nil
+}
+
+func (e *Engine) emptyHooksDir() (string, error) {
+	dir := filepath.Join(e.dataDir, "empty-hooks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScratchDir string) (protocol.Session, func(), error) {
+	ctx, cancel := context.WithTimeout(e.baseCtx, 30*time.Second)
+	defer cancel()
+	if (params.NewWorktree && params.WorktreePath != "") || (!params.NewWorktree && params.WorktreeBase != "") {
+		return protocol.Session{}, nil, ErrSessionLocation
+	}
+	if params.WorkspaceID == "" {
+		if params.NewWorktree || params.WorktreePath != "" {
+			return protocol.Session{}, nil, ErrSessionLocation
+		}
+		root := filepath.Join(e.dataDir, "scratch")
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return protocol.Session{}, nil, err
+		}
+		if sharedScratchDir != "" {
+			canonicalRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				return protocol.Session{}, nil, err
+			}
+			canonicalShared, err := filepath.EvalSymlinks(sharedScratchDir)
+			if err != nil {
+				return protocol.Session{}, nil, fmt.Errorf("%w: scratch directory no longer exists", ErrSessionLocation)
+			}
+			info, err := os.Stat(canonicalShared)
+			if err != nil || !info.IsDir() {
+				return protocol.Session{}, nil, fmt.Errorf("%w: scratch directory no longer exists", ErrSessionLocation)
+			}
+			rel, err := filepath.Rel(canonicalRoot, canonicalShared)
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return protocol.Session{}, nil, fmt.Errorf("%w: invalid scratch directory", ErrSessionLocation)
+			}
+			session, err := e.store.CreateSessionAt(params, canonicalShared, root)
+			return session, nil, err
+		}
+		dir, err := os.MkdirTemp(root, "chat-")
+		if err != nil {
+			return protocol.Session{}, nil, err
+		}
+		cleanup := func() {
+			_ = os.Remove(dir) // The folder is still empty before a turn starts.
+		}
+		session, err := e.store.CreateSessionAt(params, dir, root)
+		if err != nil {
+			cleanup()
+			return protocol.Session{}, nil, err
+		}
+		return session, cleanup, nil
+	}
+	if !params.NewWorktree && params.WorktreePath == "" {
+		session, err := e.store.CreateSession(params)
+		return session, nil, err
+	}
+	workspace, err := e.store.GetWorkspace(params.WorkspaceID)
+	if err != nil {
+		return protocol.Session{}, nil, err
+	}
+	if params.WorktreePath != "" {
+		path, err := filepath.EvalSymlinks(params.WorktreePath)
+		if err != nil || !filepath.IsAbs(path) {
+			return protocol.Session{}, nil, fmt.Errorf("%w: checkout no longer exists", ErrSessionLocation)
+		}
+		checkouts, err := worktrees(ctx, workspace.RootPath)
+		if err != nil {
+			return protocol.Session{}, nil, err
+		}
+		for _, checkout := range checkouts {
+			if canonical, err := filepath.EvalSymlinks(checkout.Path); err == nil && canonical == path {
+				session, err := e.store.CreateSessionAt(params, checkout.Path, "")
+				return session, nil, err
+			}
+		}
+		return protocol.Session{}, nil, fmt.Errorf("%w: checkout no longer exists", ErrSessionLocation)
+	}
+
+	base := params.WorktreeBase
+	if base == "" {
+		base = "HEAD"
+	}
+	commit, err := exec.CommandContext(ctx, "git", "-C", workspace.RootPath,
+		"rev-parse", "--verify", "--end-of-options", base+"^{commit}").Output()
+	if err != nil {
+		return protocol.Session{}, nil, fmt.Errorf("%w: Git base must resolve to a commit", ErrSessionLocation)
+	}
+	root := filepath.Join(e.dataDir, "worktrees")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return protocol.Session{}, nil, err
+	}
+	name := uuid.NewString()
+	dir := filepath.Join(root, name)
+	branch := "shoal/" + name
+	var args []string
+	var gitSafetyFlags []string
+	if params.ParentSessionID != "" {
+		hooksDir, err := e.emptyHooksDir()
+		if err != nil {
+			return protocol.Session{}, nil, err
+		}
+		// Never run untrusted repository hooks or fsmonitor during agent-initiated worktree creation.
+		gitSafetyFlags = []string{"-c", "core.hooksPath=" + hooksDir, "-c", "core.fsmonitor=false"}
+		args = append([]string{"-C", workspace.RootPath}, gitSafetyFlags...)
+		// Read-only and approval-gated subagents get a detached checkout so they cannot
+		// mutate refs/heads/ without explicit user approval.
+		if params.PermissionMode == protocol.PermReadOnly || params.PermissionMode == protocol.PermAsk {
+			branch = ""
+			args = append(args, "worktree", "add", "--detach")
+		} else {
+			args = append(args, "worktree", "add", "-b", branch)
+		}
+	} else {
+		args = []string{"-C", workspace.RootPath, "worktree", "add", "-b", branch}
+	}
+	cleanupWorktree := func() {
+		cleanup, cancel := context.WithTimeout(e.baseCtx, 8*time.Second)
+		defer cancel()
+		rmArgs := append([]string{"-C", workspace.RootPath}, gitSafetyFlags...)
+		rmArgs = append(rmArgs, "worktree", "remove", "--force", "--", dir)
+		if exec.CommandContext(cleanup, "git", rmArgs...).Run() == nil && branch != "" {
+			brArgs := append([]string{"-C", workspace.RootPath}, gitSafetyFlags...)
+			brArgs = append(brArgs, "branch", "-d", "--", branch)
+			_ = exec.CommandContext(cleanup, "git", brArgs...).Run()
+		}
+	}
+	args = append(args, "--", dir, strings.TrimSpace(string(commit)))
+	if err := exec.CommandContext(ctx, "git", args...).Run(); err != nil {
+		cleanupWorktree()
+		return protocol.Session{}, nil, fmt.Errorf("%w: Git could not create the worktree", ErrSessionLocation)
+	}
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	var session protocol.Session
+	if err == nil {
+		session, err = e.store.CreateSessionAt(params, canonicalDir, "")
+	}
+	if err != nil {
+		cleanupWorktree()
+		return protocol.Session{}, nil, err
+	}
+	return session, cleanupWorktree, nil
+}

@@ -10,6 +10,7 @@ type migration struct {
 	version int
 	name    string
 	sql     string
+	apply   func(*sql.Tx) error
 }
 
 var migrations = []migration{
@@ -119,6 +120,92 @@ CREATE TABLE IF NOT EXISTS credentials (
 );
 `,
 	},
+	{
+		version: 2,
+		name:    "provider_threads",
+		sql: `
+ALTER TABLE turns ADD COLUMN provider TEXT NOT NULL DEFAULT '';
+UPDATE turns SET provider = (SELECT provider FROM sessions WHERE id = turns.session_id);
+CREATE TABLE provider_threads (
+	session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	provider TEXT NOT NULL,
+	native_id TEXT NOT NULL,
+	seen_order INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (session_id, provider)
+);
+INSERT INTO provider_threads(session_id, provider, native_id, seen_order)
+SELECT id, provider, provider_session_id,
+       (SELECT COALESCE(MAX(seq_order), 0) FROM items WHERE session_id = sessions.id)
+FROM sessions WHERE provider_session_id <> '';
+`,
+	},
+	{
+		version: 3,
+		name:    "session_location",
+		sql:     `ALTER TABLE sessions ADD COLUMN cwd TEXT NOT NULL DEFAULT '';`,
+	},
+	{
+		version: 4,
+		name:    "session_delegation",
+		sql:     `ALTER TABLE sessions ADD COLUMN parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL;`,
+	},
+	{
+		version: 5,
+		name:    "delegation_context_checkpoints",
+		sql: `
+ALTER TABLE turns ADD COLUMN context_before_order INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE provider_threads ADD COLUMN seen_delegations INTEGER NOT NULL DEFAULT 0;`,
+	},
+	{
+		version: 6,
+		name:    "subagent_tasks",
+		sql: `
+ALTER TABLE turns ADD COLUMN subagents_stopped INTEGER NOT NULL DEFAULT 0;
+` + subagentSchema,
+	},
+	{version: 7, name: "subagent_stop_and_history", apply: upgradeSubagentTasks},
+}
+
+const subagentSchema = `CREATE TABLE subagent_tasks (
+	child_session_id TEXT PRIMARY KEY,
+	child_turn_id TEXT NOT NULL,
+	parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	parent_turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+	item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+	outcome TEXT NOT NULL DEFAULT '',
+	reply TEXT NOT NULL DEFAULT '',
+	delivered_turn_id TEXT,
+	dismissed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_subagent_tasks_parent ON subagent_tasks(parent_session_id, dismissed, delivered_turn_id);
+CREATE UNIQUE INDEX idx_subagent_tasks_child_turn ON subagent_tasks(child_turn_id);
+`
+
+// Early v6 databases predate the stop flag and cascaded child turn deletion
+// into the parent's task history. Keep existing stop decisions intact.
+func upgradeSubagentTasks(tx *sql.Tx) error {
+	var hasStop, childFK bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('turns') WHERE name='subagents_stopped'),
+ EXISTS(SELECT 1 FROM pragma_foreign_key_list('subagent_tasks') WHERE "from"='child_turn_id')`).Scan(&hasStop, &childFK)
+	if err != nil {
+		return err
+	}
+	if !hasStop {
+		if _, err := tx.Exec("ALTER TABLE turns ADD COLUMN subagents_stopped INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	if childFK {
+		_, err = tx.Exec(`ALTER TABLE subagent_tasks RENAME TO subagent_tasks_v6;
+ DROP INDEX IF EXISTS idx_subagent_tasks_parent;
+ DROP INDEX IF EXISTS idx_subagent_tasks_child_turn;` + subagentSchema + `
+ INSERT INTO subagent_tasks(child_session_id,child_turn_id,parent_session_id,parent_turn_id,item_id,outcome,reply,delivered_turn_id,dismissed)
+ SELECT child_session_id,child_turn_id,parent_session_id,parent_turn_id,item_id,outcome,reply,delivered_turn_id,dismissed FROM subagent_tasks_v6;
+ DROP TABLE subagent_tasks_v6;`)
+		return err
+	}
+	_, err = tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_subagent_tasks_child_turn ON subagent_tasks(child_turn_id)")
+	return err
 }
 
 func runMigrations(db *sql.DB) error {
@@ -145,7 +232,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		if err != nil {
 			return fmt.Errorf("begin migration %d: %w", m.version, err)
 		}
-		if _, err := tx.Exec(m.sql); err != nil {
+		if m.apply != nil {
+			err = m.apply(tx)
+		} else {
+			_, err = tx.Exec(m.sql)
+		}
+		if err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("apply migration %d (%s): %w", m.version, m.name, err)
 		}

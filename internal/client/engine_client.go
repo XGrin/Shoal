@@ -1033,6 +1033,9 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	hc.host.Address = wsURL
 	hc.host.OS = formatHostOS(hello.OS, hello.Arch)
 	hc.host.EngineVersion = fmt.Sprintf("v%d.%d", hello.ProtocolMajor, hello.ProtocolMinor)
+	hc.host.SupportsProviderSwitch = hello.ProtocolMinor >= protocol.ProviderSwitchMinor
+	hc.host.SupportsSessionLocations = hello.ProtocolMinor >= protocol.SessionLocationMinor
+	hc.host.SupportsDelegation = hello.ProtocolMinor >= protocol.DelegationMinor
 	hc.host.ConnState = ConnConnected
 	hc.host.LatencyMS = latencyMS
 	hc.host.ErrorMessage = ""
@@ -1056,7 +1059,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	activeSessID := hc.activeSessionID
 	var activeTurnSessIDs []string
 	for _, sid := range hc.sessionOrder {
-		if sc := hc.sessions[sid]; sc != nil && sc.session.ActiveTurnID != "" && sid != activeSessID {
+		if sc := hc.sessions[sid]; sc != nil && sessionHasBackgroundWork(sc.session) && sid != activeSessID {
 			activeTurnSessIDs = append(activeTurnSessIDs, sid)
 			if len(activeTurnSessIDs) >= maxBackgroundSubs {
 				break
@@ -1244,7 +1247,7 @@ func (c *EngineClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFil
 	prevActive := hc.activeSessionID
 	prevSubID := ""
 	if prevActive != "" && prevActive != key.SessionID {
-		if prevSC := hc.sessions[prevActive]; prevSC != nil && prevSC.session.ActiveTurnID == "" {
+		if prevSC := hc.sessions[prevActive]; prevSC != nil && !sessionHasBackgroundWork(prevSC.session) {
 			prevSubID = hc.subs[prevActive]
 			delete(hc.subs, prevActive)
 		}
@@ -1451,6 +1454,28 @@ func (c *EngineClient) RemoveWorkspace(ctx context.Context, hostID, workspaceID 
 }
 
 func (c *EngineClient) CreateSession(ctx context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error) {
+	return c.CreateSessionAt(ctx, hostID, workspaceID, provider, model, SessionLocation{})
+}
+
+func (c *EngineClient) Worktrees(ctx context.Context, hostID, workspaceID string) ([]Worktree, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var trees []protocol.Worktree
+	if err := rpc.Call(callCtx, protocol.MethodWorkspaceWorktrees, map[string]string{"workspace_id": workspaceID}, &trees); err != nil {
+		return nil, mapRPCError(err)
+	}
+	out := make([]Worktree, len(trees))
+	for i, tree := range trees {
+		out[i] = Worktree{Path: tree.Path, Branch: tree.Branch, Branches: tree.Branches}
+	}
+	return out, nil
+}
+
+func (c *EngineClient) CreateSessionAt(ctx context.Context, hostID, workspaceID string, provider Provider, model string, location SessionLocation) (Session, error) {
 	c.mu.Lock()
 	hc, ok := c.hosts[hostID]
 	if !ok {
@@ -1462,7 +1487,13 @@ func (c *EngineClient) CreateSession(ctx context.Context, hostID, workspaceID st
 		return Session{}, ErrHostOffline
 	}
 	rpc := hc.rpc
-	if workspaceID == "" && len(hc.workspaceOrder) > 0 {
+	if location != (SessionLocation{}) && !hc.host.SupportsSessionLocations {
+		c.mu.Unlock()
+		return Session{}, errors.New("update the Engine to choose a conversation location")
+	}
+	if location.NoProject {
+		workspaceID = ""
+	} else if workspaceID == "" && len(hc.workspaceOrder) > 0 {
 		workspaceID = hc.workspaceOrder[0]
 	}
 	if provider == "" {
@@ -1470,7 +1501,7 @@ func (c *EngineClient) CreateSession(ctx context.Context, hostID, workspaceID st
 	}
 	c.mu.Unlock()
 
-	if workspaceID == "" {
+	if workspaceID == "" && !location.NoProject {
 		return Session{}, ErrWorkspaceRequired
 	}
 
@@ -1478,18 +1509,63 @@ func (c *EngineClient) CreateSession(ctx context.Context, hostID, workspaceID st
 	defer cancel()
 
 	psess, err := rpc.CreateSession(callCtx, protocol.SessionCreateParams{
-		WorkspaceID: workspaceID,
-		Provider:    protocol.Provider(provider),
-		Model:       model,
+		WorkspaceID:  workspaceID,
+		Provider:     protocol.Provider(provider),
+		Model:        model,
+		NewWorktree:  location.NewWorktree,
+		WorktreePath: location.WorktreePath,
+		WorktreeBase: location.WorktreeBase,
 	})
 	if err != nil {
 		return Session{}, mapRPCError(err)
 	}
 
+	return c.rememberCreatedSession(hostID, psess), nil
+}
+
+func (c *EngineClient) Delegate(ctx context.Context, parent SessionKey, opts DelegationOptions) (Session, error) {
+	c.mu.Lock()
+	hc, ok := c.hosts[parent.HostID]
+	if !ok {
+		c.mu.Unlock()
+		return Session{}, ErrHostNotFound
+	}
+	if hc.host.ConnState != ConnConnected || hc.rpc == nil {
+		c.mu.Unlock()
+		return Session{}, ErrHostOffline
+	}
+	if !hc.host.SupportsDelegation {
+		c.mu.Unlock()
+		return Session{}, errors.New("update the Engine to delegate tasks")
+	}
+	rpc := hc.rpc
+	c.mu.Unlock()
+
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var child protocol.Session
+	if err := rpc.Call(callCtx, protocol.MethodSessionDelegate, protocol.DelegateParams{
+		PermissionMode: protocol.PermissionMode(opts.PermissionMode), ParentSessionID: parent.SessionID, Provider: protocol.Provider(opts.Provider),
+		Model: opts.Model, Task: opts.Task, NewWorktree: opts.NewWorktree,
+	}, &child); err != nil {
+		return Session{}, mapRPCError(err)
+	}
+	sess := c.rememberCreatedSession(parent.HostID, child)
+	// Subscribe after creation so child updates are visible in the parent view.
+	// SessionDetail and reconnect can reload the child if the host disconnects now.
+	_ = c.reloadAndSubscribe(callCtx, parent.HostID, child.ID, rpc)
+	return sess, nil
+}
+
+func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Session) Session {
 	sess := convertProtocolSession(hostID, psess)
 	c.mu.Lock()
 	if hc, ok := c.hosts[hostID]; ok {
-		if _, exists := hc.sessions[sess.ID]; !exists {
+		if current := hc.sessions[sess.ID]; current != nil && current.loaded && current.lastAppliedSeq >= psess.LastSeq {
+			sess = current.session
+			c.mu.Unlock()
+			return sess
+		} else if current == nil {
 			hc.sessionOrder = append([]string{sess.ID}, hc.sessionOrder...)
 		}
 		hc.sessions[sess.ID] = &sessionCache{
@@ -1504,7 +1580,7 @@ func (c *EngineClient) CreateSession(ctx context.Context, hostID, workspaceID st
 
 	sCopy := sess
 	c.emit(Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: sess.ID, Session: &sCopy})
-	return sess, nil
+	return sess
 }
 
 func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error {
@@ -1575,9 +1651,17 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		c.mu.Unlock()
 		return ErrSessionNotFound
 	}
-	if sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingApprovals) > 0 {
+	if sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || sc.session.State == SessionWaitingSubagents || len(sc.pendingApprovals) > 0 {
 		c.mu.Unlock()
 		return ErrSessionBusy
+	}
+	var provider protocol.Provider
+	if opts.Provider != "" && opts.Provider != sc.session.Provider {
+		if !hc.host.SupportsProviderSwitch {
+			c.mu.Unlock()
+			return errors.New("update the Engine to switch Agent providers in an existing conversation")
+		}
+		provider = protocol.Provider(opts.Provider)
 	}
 	needSub := hc.subs[key.SessionID] == ""
 	c.mu.Unlock()
@@ -1593,6 +1677,7 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 
 	_, err = rpc.StartTurn(callCtx, protocol.TurnStartParams{
 		SessionID:       key.SessionID,
+		Provider:        provider,
 		RequestID:       "req-" + uuid.NewString(),
 		Input:           protocol.TurnInput{Text: content},
 		Model:           opts.Model,
@@ -1943,7 +2028,94 @@ func (c *EngineClient) readEventsLoop(hostID string, targetHC *hostConn, rpc *rp
 		}
 	}
 
+	// Offload follow-up RPCs (resync reloads, child subscriptions, idle unsubscribes)
+	// to a dedicated worker so readEventsLoop always keeps draining rpc.Events() and
+	// can never deadlock with rpcclient.Client.readLoop().
+	workerCtx, workerCancel := context.WithCancel(c.baseCtx)
+	var (
+		workMu        sync.Mutex
+		reloadSet     = make(map[string]struct{})
+		reloadQueue   []string
+		unsubQueue    []string
+		workNotify    = make(chan struct{}, 1)
+	)
+	notifyWorker := func() {
+		select {
+		case workNotify <- struct{}{}:
+		default:
+		}
+	}
+	enqueueReload := func(sessionID string) {
+		if sessionID == "" {
+			return
+		}
+		workMu.Lock()
+		if _, exists := reloadSet[sessionID]; !exists {
+			reloadSet[sessionID] = struct{}{}
+			reloadQueue = append(reloadQueue, sessionID)
+		}
+		workMu.Unlock()
+		notifyWorker()
+	}
+	enqueueUnsub := func(subID string) {
+		if subID == "" {
+			return
+		}
+		workMu.Lock()
+		unsubQueue = append(unsubQueue, subID)
+		workMu.Unlock()
+		notifyWorker()
+	}
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		for {
+			for {
+				workMu.Lock()
+				var reloadID, unsubID string
+				if len(reloadQueue) > 0 {
+					reloadID = reloadQueue[0]
+					reloadQueue = reloadQueue[1:]
+					delete(reloadSet, reloadID)
+				} else if len(unsubQueue) > 0 {
+					unsubID = unsubQueue[0]
+					unsubQueue = unsubQueue[1:]
+				}
+				workMu.Unlock()
+
+				if reloadID != "" {
+					if workerCtx.Err() != nil {
+						return
+					}
+					ctx, cancel := context.WithTimeout(workerCtx, c.opts.RPCTimeout)
+					if err := c.reloadAndSubscribe(ctx, hostID, reloadID, rpc); err == nil {
+						c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: reloadID})
+					}
+					cancel()
+					continue
+				}
+				if unsubID != "" {
+					if workerCtx.Err() != nil {
+						return
+					}
+					ctx, cancel := context.WithTimeout(workerCtx, 2*time.Second)
+					_ = rpc.Unsubscribe(ctx, unsubID)
+					cancel()
+					continue
+				}
+				break
+			}
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-workNotify:
+			}
+		}
+	}()
+
 	defer func() {
+		workerCancel()
 		flushSession("")
 		if flushTimer != nil {
 			flushTimer.Stop()
@@ -1965,11 +2137,7 @@ func (c *EngineClient) readEventsLoop(hostID string, targetHC *hostConn, rpc *rp
 			emitted, needResync := c.applyProtocolEvent(hostID, rpc, ev)
 			if needResync {
 				flushSession(ev.SessionID)
-				resyncCtx, cancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
-				if err := c.reloadAndSubscribe(resyncCtx, hostID, ev.SessionID, rpc); err == nil {
-					c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: ev.SessionID})
-				}
-				cancel()
+				enqueueReload(ev.SessionID)
 				continue
 			}
 			for _, ce := range emitted {
@@ -1986,9 +2154,36 @@ func (c *EngineClient) readEventsLoop(hostID string, targetHC *hostConn, rpc *rp
 				// Preserve strict causality: flush buffered deltas before any non-delta event for this session.
 				flushSession(ce.SessionID)
 				c.emit(ce)
+				if ce.Kind == EventItemAdded && ce.Item != nil && ce.Item.Notice != nil &&
+					ce.Item.Notice.ChildSessionID != "" && (ce.Item.Notice.Detail == "delegated" || ce.Item.Notice.Detail == "running") {
+					enqueueReload(ce.Item.Notice.ChildSessionID)
+				}
+			}
+			switch ev.Kind {
+			case protocol.EventTurnFinished, protocol.EventTurnCancelled, protocol.EventTurnInterrupted, protocol.EventTurnFailed, protocol.EventSessionUpdated:
+				if subID := c.claimIdleSubscription(hostID, ev.SessionID, rpc); subID != "" {
+					enqueueUnsub(subID)
+				}
 			}
 		}
 	}
+}
+
+func sessionHasBackgroundWork(session Session) bool {
+	return session.ActiveTurnID != "" || session.State == SessionWaitingSubagents
+}
+
+func (c *EngineClient) claimIdleSubscription(hostID, sessionID string, rpc *rpcclient.Client) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if hc := c.hosts[hostID]; hc != nil && hc.rpc == rpc && hc.activeSessionID != sessionID {
+		if sc := hc.sessions[sessionID]; sc != nil && !sessionHasBackgroundWork(sc.session) {
+			subscription := hc.subs[sessionID]
+			delete(hc.subs, sessionID)
+			return subscription
+		}
+	}
+	return ""
 }
 
 func (c *EngineClient) handleDisconnect(hostID string, targetHC *hostConn, dropped *rpcclient.Client) {
@@ -2157,6 +2352,12 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			PermissionMode protocol.PermissionMode `json:"permission_mode"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil {
+			if p.Turn.Provider != "" {
+				if sc.session.Provider != Provider(p.Turn.Provider) {
+					sc.session.Model = p.Model
+				}
+				sc.session.Provider = Provider(p.Turn.Provider)
+			}
 			if p.Title != "" {
 				sc.session.Title = p.Title
 			}
@@ -2188,12 +2389,16 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	case protocol.EventTurnFinished, protocol.EventTurnCancelled, protocol.EventTurnInterrupted:
 		var p struct {
-			NoticeItem *protocol.Item `json:"notice_item"`
+			NoticeItem          *protocol.Item `json:"notice_item"`
+			WaitingForSubagents bool           `json:"waiting_for_subagents"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
 		sc.session.ActiveTurnID = ""
 		sc.pendingApprovals = make(map[string]bool)
 		sc.session.State = SessionIdle
+		if p.WaitingForSubagents {
+			sc.session.State = SessionWaitingSubagents
+		}
 		sc.session.ErrorMessage = ""
 		if p.NoticeItem != nil && p.NoticeItem.ID != "" {
 			if _, exists := sc.itemByID[p.NoticeItem.ID]; !exists {
@@ -2210,13 +2415,17 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	case protocol.EventTurnFailed:
 		var p struct {
-			Error      string         `json:"error"`
-			NoticeItem *protocol.Item `json:"notice_item"`
+			Error               string         `json:"error"`
+			NoticeItem          *protocol.Item `json:"notice_item"`
+			WaitingForSubagents bool           `json:"waiting_for_subagents"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
 		sc.session.ActiveTurnID = ""
 		sc.pendingApprovals = make(map[string]bool)
 		sc.session.State = SessionError
+		if p.WaitingForSubagents {
+			sc.session.State = SessionWaitingSubagents
+		}
 		sc.session.ErrorMessage = p.Error
 		if p.NoticeItem != nil && p.NoticeItem.ID != "" {
 			if _, exists := sc.itemByID[p.NoticeItem.ID]; !exists {
@@ -2461,7 +2670,11 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			var pit protocol.Item
 			if json.Unmarshal(ev.Payload, &pit) == nil && pit.ID != "" {
 				ci := convertProtocolItem(pit, hc.host, ws)
-				if _, exists := sc.itemByID[ci.ID]; !exists {
+				if existing, exists := sc.itemByID[ci.ID]; exists {
+					existing.Notice = ci.Notice
+					em := cloneItem(existing)
+					out = append(out, Event{Kind: EventItemCompleted, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &em})
+				} else {
 					cp := ci
 					sc.items = append(sc.items, &cp)
 					sc.itemByID[ci.ID] = &cp
@@ -2550,6 +2763,7 @@ func convertCapabilities(in []protocol.Capabilities) []ProviderCapability {
 			Resume:          cap.Resume,
 			Cancel:          cap.Cancel,
 			Approvals:       cap.Approvals,
+			FullAccess:      cap.FullAccess,
 			Streaming:       cap.Streaming,
 			ReasoningEffort: cap.ReasoningEffort,
 			Models:          models,
@@ -2571,6 +2785,9 @@ func convertProtocolWorkspace(hostID string, ws protocol.Workspace) Workspace {
 
 func convertProtocolSession(hostID string, ps protocol.Session) Session {
 	state := SessionIdle
+	if ps.WaitingForSubagents {
+		state = SessionWaitingSubagents
+	}
 	switch ps.ActiveTurnState {
 	case protocol.TurnAwaitingUser:
 		state = SessionWaitingApproval
@@ -2578,17 +2795,19 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		state = SessionRunning
 	}
 	return Session{
-		ID:             ps.ID,
-		HostID:         hostID,
-		WorkspaceID:    ps.WorkspaceID,
-		Title:          ps.Title,
-		Provider:       Provider(ps.Provider),
-		Model:          ps.Model,
-		PermissionMode: PermissionMode(ps.PermissionMode),
-		State:          state,
-		ActiveTurnID:   ps.ActiveTurnID,
-		ElapsedLabel:   formatElapsed(ps.UpdatedAt),
-		UpdatedAt:      ps.UpdatedAt,
+		ID:              ps.ID,
+		HostID:          hostID,
+		WorkspaceID:     ps.WorkspaceID,
+		CWD:             ps.CWD,
+		ParentSessionID: ps.ParentSessionID,
+		Title:           ps.Title,
+		Provider:        Provider(ps.Provider),
+		Model:           ps.Model,
+		PermissionMode:  PermissionMode(ps.PermissionMode),
+		State:           state,
+		ActiveTurnID:    ps.ActiveTurnID,
+		ElapsedLabel:    formatElapsed(ps.UpdatedAt),
+		UpdatedAt:       ps.UpdatedAt,
 	}
 }
 
@@ -2658,9 +2877,13 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 		var np protocol.NoticePayload
 		if json.Unmarshal(pit.Payload, &np) == nil {
 			it.Notice = &StatusNotice{
-				Title:   np.Title,
-				Detail:  np.Detail,
-				IsError: np.IsError,
+				Provider:        Provider(np.Provider),
+				ChildApprovalID: np.ChildApprovalID,
+				ChildCommand:    np.ChildCommand,
+				ChildSessionID:  np.ChildSessionID,
+				Title:           np.Title,
+				Detail:          np.Detail,
+				IsError:         np.IsError,
 			}
 		}
 	}
