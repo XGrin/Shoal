@@ -93,6 +93,11 @@ type liveSession struct {
 	activeTurnID    string
 	msgItemIDs      map[string]string
 	msgBuffers      map[string]*strings.Builder
+	msgCompleted    map[string]bool
+	thinkItemIDs    map[string]string
+	thinkBuffers    map[string]*strings.Builder
+	thinkStartedAt  map[string]time.Time
+	thinkCompleted  map[string]bool
 	toolItemIDs     map[string]string
 	approvalCorr    map[string]string // approvalID -> provider correlationID
 	cancelRequested bool
@@ -269,7 +274,7 @@ func providerBinMetaKey(p protocol.Provider) string {
 	return "provider_bin:" + string(p)
 }
 
-// ListProviders probes all registered adapters in deterministic order (codex, claude, others).
+// ListProviders probes all registered adapters in deterministic order (codex, claude, pi, others).
 func (e *Engine) ListProviders() []protocol.Capabilities {
 	order := func(p protocol.Provider) int {
 		switch p {
@@ -277,14 +282,26 @@ func (e *Engine) ListProviders() []protocol.Capabilities {
 			return 0
 		case protocol.ProviderClaude:
 			return 1
-		default:
+		case protocol.ProviderPi:
 			return 2
+		default:
+			return 3
 		}
 	}
-	providers := make([]protocol.Capabilities, 0, len(e.adapters))
+	providers := make([]protocol.Capabilities, len(e.adapters))
+	adapters := make([]harness.Adapter, 0, len(e.adapters))
 	for _, ad := range e.adapters {
-		providers = append(providers, ad.Capabilities())
+		adapters = append(adapters, ad)
 	}
+	var wg sync.WaitGroup
+	for i, ad := range adapters {
+		wg.Add(1)
+		go func(idx int, a harness.Adapter) {
+			defer wg.Done()
+			providers[idx] = a.Capabilities()
+		}(i, ad)
+	}
+	wg.Wait()
 	sort.Slice(providers, func(i, j int) bool {
 		oi, oj := order(providers[i].Provider), order(providers[j].Provider)
 		if oi != oj {
@@ -293,6 +310,16 @@ func (e *Engine) ListProviders() []protocol.Capabilities {
 		return providers[i].Provider < providers[j].Provider
 	})
 	return providers
+}
+
+// RefreshProviders clears cached model catalogs across all adapters and re-probes live capabilities.
+func (e *Engine) RefreshProviders() []protocol.Capabilities {
+	for _, ad := range e.adapters {
+		if inv, ok := ad.(harness.CacheInvalidator); ok {
+			inv.InvalidateCache()
+		}
+	}
+	return e.ListProviders()
 }
 
 // ConfigureProvider updates and persists a provider's executable path override, then re-probes.
@@ -343,6 +370,8 @@ func (e *Engine) InstallProvider(ctx context.Context, provider protocol.Provider
 		npmPackages = []string{"@openai/codex@0.177.0"}
 	case protocol.ProviderClaude:
 		npmPackages = []string{"@anthropic-ai/claude-code@2.1.337", "@agentclientprotocol/claude-agent-acp@0.116.0"}
+	case protocol.ProviderPi:
+		npmPackages = []string{"@earendil-works/pi-coding-agent@1.9.1"}
 	default:
 		return protocol.Capabilities{}, fmt.Errorf("one-click install is not supported for provider %s", provider)
 	}
@@ -518,7 +547,7 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		e.executeTurn(params.SessionID, res.Turn.ID, params.Input.Text, params.ReasoningEffort)
+		e.executeTurn(params.SessionID, res.Turn.ID, params.Input.Text, params.Model, params.ReasoningEffort)
 	}()
 	return res, nil
 }
@@ -553,10 +582,11 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (prot
 		}
 		ls.mu.Unlock()
 		if ps != nil {
+			// Arm watchdog BEFORE forwarding Cancel so a blocked stdin pipe still escalates cleanly.
+			e.armCancelWatchdog(ls, targetTurnID, ps)
 			cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			_ = ps.Cancel(cancelCtx)
-			e.armCancelWatchdog(ls, targetTurnID, ps)
 		}
 	}
 	return protocol.TurnCancelResult{
@@ -782,7 +812,7 @@ func (e *Engine) clearCancelPending(turnID string) {
 	e.liveMu.Unlock()
 }
 
-func (e *Engine) executeTurn(sessionID, turnID, text, reasoningEffort string) {
+func (e *Engine) executeTurn(sessionID, turnID, text, model, reasoningEffort string) {
 	if e.consumeCancelPending(turnID) {
 		e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
 		return
@@ -819,6 +849,11 @@ func (e *Engine) executeTurn(sessionID, turnID, text, reasoningEffort string) {
 	ls.cancelRequested = false
 	ls.msgItemIDs = make(map[string]string)
 	ls.msgBuffers = make(map[string]*strings.Builder)
+	ls.msgCompleted = make(map[string]bool)
+	ls.thinkItemIDs = make(map[string]string)
+	ls.thinkBuffers = make(map[string]*strings.Builder)
+	ls.thinkStartedAt = make(map[string]time.Time)
+	ls.thinkCompleted = make(map[string]bool)
 	ls.toolItemIDs = make(map[string]string)
 	ps := ls.providerSess
 	ls.mu.Unlock()
@@ -827,7 +862,7 @@ func (e *Engine) executeTurn(sessionID, turnID, text, reasoningEffort string) {
 		e.publish(ev)
 	}
 
-	if err := ps.Prompt(e.baseCtx, harness.PromptInput{Text: text, ReasoningEffort: reasoningEffort}); err != nil {
+	if err := ps.Prompt(e.baseCtx, harness.PromptInput{Text: text, Model: model, ReasoningEffort: reasoningEffort}); err != nil {
 		e.failTurn(ls, sessionID, turnID, err.Error())
 		// Close provider subprocess so consumeProviderEvents exits cleanly (no orphan or Close() hang).
 		_ = ps.Close()
@@ -841,10 +876,10 @@ func (e *Engine) executeTurn(sessionID, turnID, text, reasoningEffort string) {
 			ls.cancelRequested = true
 		}
 		ls.mu.Unlock()
+		e.armCancelWatchdog(ls, turnID, ps)
 		cancelCtx, cancel := context.WithTimeout(e.baseCtx, 5*time.Second)
 		_ = ps.Cancel(cancelCtx)
 		cancel()
-		e.armCancelWatchdog(ls, turnID, ps)
 	}
 }
 
@@ -871,7 +906,7 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, ws protocol.Workspace)
 		err            error
 		resumeFallback string
 	)
-	if sess.ProviderSessionID != "" && ad.Capabilities().Resume {
+	if sess.ProviderSessionID != "" && harness.SupportsResume(ad) {
 		ps, err = ad.Resume(e.baseCtx, harness.ResumeOptions{
 			StartOptions:      startOpts,
 			ProviderSessionID: sess.ProviderSessionID,
@@ -909,12 +944,17 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, ws protocol.Workspace)
 	}
 
 	ls := &liveSession{
-		sessionID:    sess.ID,
-		providerSess: ps,
-		msgItemIDs:   make(map[string]string),
-		msgBuffers:   make(map[string]*strings.Builder),
-		toolItemIDs:  make(map[string]string),
-		approvalCorr: make(map[string]string),
+		sessionID:      sess.ID,
+		providerSess:   ps,
+		msgItemIDs:     make(map[string]string),
+		msgBuffers:     make(map[string]*strings.Builder),
+		msgCompleted:   make(map[string]bool),
+		thinkItemIDs:   make(map[string]string),
+		thinkBuffers:   make(map[string]*strings.Builder),
+		thinkStartedAt: make(map[string]time.Time),
+		thinkCompleted: make(map[string]bool),
+		toolItemIDs:    make(map[string]string),
+		approvalCorr:   make(map[string]string),
 	}
 
 	e.liveMu.Lock()
@@ -948,6 +988,90 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				_ = e.store.SetProviderSessionID(ls.sessionID, ev.ProviderSessionID)
 			}
 
+		case harness.EventThinkingDelta:
+			if turnID == "" || ev.Text == "" {
+				continue
+			}
+			key := ev.ItemID
+			if key == "" {
+				key = turnID + "-think"
+			}
+			ls.mu.Lock()
+			if ls.thinkCompleted[key] {
+				ls.mu.Unlock()
+				continue
+			}
+			itemID, ok := ls.thinkItemIDs[key]
+			if !ok {
+				itemID = "item-" + uuid.NewString()[:8]
+				ls.thinkItemIDs[key] = itemID
+				ls.thinkStartedAt[key] = time.Now()
+			}
+			buf := ls.thinkBuffers[key]
+			if buf == nil {
+				buf = &strings.Builder{}
+				ls.thinkBuffers[key] = buf
+			}
+			buf.WriteString(ev.Text)
+			fullText := buf.String()
+			ls.mu.Unlock()
+
+			payload, _ := json.Marshal(protocol.MessagePayload{Text: fullText})
+			deltaPayload, _ := json.Marshal(map[string]any{"delta": ev.Text, "text": fullText})
+			if committed, err := e.store.UpsertItemAndEventTx(protocol.Item{
+				ID:        itemID,
+				SessionID: ls.sessionID,
+				TurnID:    turnID,
+				Kind:      protocol.ItemThinking,
+				Status:    "streaming",
+				Payload:   payload,
+			}, protocol.EventThinkingDelta, deltaPayload); err == nil {
+				e.publish(committed)
+			}
+
+		case harness.EventThinkingCompleted:
+			if turnID == "" {
+				continue
+			}
+			key := ev.ItemID
+			if key == "" {
+				key = turnID + "-think"
+			}
+			ls.mu.Lock()
+			if ls.thinkCompleted[key] {
+				ls.mu.Unlock()
+				continue
+			}
+			itemID, ok := ls.thinkItemIDs[key]
+			if !ok {
+				itemID = "item-" + uuid.NewString()[:8]
+				ls.thinkItemIDs[key] = itemID
+			}
+			finalText := ev.Text
+			if finalText == "" {
+				if buf, ok := ls.thinkBuffers[key]; ok && buf != nil {
+					finalText = buf.String()
+				}
+			}
+			var durMS int64
+			if st, ok := ls.thinkStartedAt[key]; ok && !st.IsZero() {
+				durMS = time.Since(st).Milliseconds()
+			}
+			ls.thinkCompleted[key] = true
+			ls.mu.Unlock()
+
+			payload, _ := json.Marshal(protocol.MessagePayload{Text: finalText, DurationMS: durMS})
+			if committed, err := e.store.UpsertItemAndEventTx(protocol.Item{
+				ID:        itemID,
+				SessionID: ls.sessionID,
+				TurnID:    turnID,
+				Kind:      protocol.ItemThinking,
+				Status:    "completed",
+				Payload:   payload,
+			}, protocol.EventThinkingCompleted, nil); err == nil {
+				e.publish(committed)
+			}
+
 		case harness.EventMessageDelta:
 			if turnID == "" || ev.Text == "" {
 				continue
@@ -957,13 +1081,20 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				key = turnID + "-msg"
 			}
 			ls.mu.Lock()
+			if ls.msgCompleted[key] {
+				ls.mu.Unlock()
+				continue
+			}
 			itemID, ok := ls.msgItemIDs[key]
 			if !ok {
 				itemID = "item-" + uuid.NewString()[:8]
 				ls.msgItemIDs[key] = itemID
-				ls.msgBuffers[key] = &strings.Builder{}
 			}
 			buf := ls.msgBuffers[key]
+			if buf == nil {
+				buf = &strings.Builder{}
+				ls.msgBuffers[key] = buf
+			}
 			buf.WriteString(ev.Text)
 			fullText := buf.String()
 			ls.mu.Unlock()
@@ -990,6 +1121,10 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				key = turnID + "-msg"
 			}
 			ls.mu.Lock()
+			if ls.msgCompleted[key] {
+				ls.mu.Unlock()
+				continue
+			}
 			itemID, ok := ls.msgItemIDs[key]
 			if !ok {
 				itemID = "item-" + uuid.NewString()[:8]
@@ -997,10 +1132,11 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			}
 			finalText := ev.Text
 			if finalText == "" {
-				if buf, ok := ls.msgBuffers[key]; ok {
+				if buf, ok := ls.msgBuffers[key]; ok && buf != nil {
 					finalText = buf.String()
 				}
 			}
+			ls.msgCompleted[key] = true
 			ls.mu.Unlock()
 
 			payload, _ := json.Marshal(protocol.MessagePayload{Text: finalText})
@@ -1105,13 +1241,19 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 		}
 	}
 
-	// If provider exited while a turn was still open, transition it cleanly rather than leaving it stuck.
+	// If provider exited while a turn was still open, finalize any streaming thinking items and
+	// transition the turn cleanly rather than leaving it stuck.
 	ls.mu.Lock()
 	leftoverTurn := ls.activeTurnID
 	cancelReq := ls.cancelRequested
-	ls.activeTurnID = ""
 	ls.mu.Unlock()
 	if leftoverTurn != "" {
+		e.finalizeOpenThinking(ls, leftoverTurn)
+		ls.mu.Lock()
+		if ls.activeTurnID == leftoverTurn {
+			ls.activeTurnID = ""
+		}
+		ls.mu.Unlock()
 		if cancelReq || e.consumeCancelPending(leftoverTurn) {
 			e.finishTurnByID(ls.sessionID, leftoverTurn, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
 		} else if e.baseCtx.Err() != nil {
@@ -1155,9 +1297,56 @@ func (e *Engine) armApprovalDeadline(ls *liveSession, ps harness.Session, turnID
 	}()
 }
 
+func (e *Engine) finalizeOpenThinking(ls *liveSession, turnID string) {
+	if ls == nil || turnID == "" {
+		return
+	}
+	type pendingThink struct {
+		itemID string
+		text   string
+		durMS  int64
+	}
+	var pending []pendingThink
+	ls.mu.Lock()
+	if ls.activeTurnID != turnID {
+		ls.mu.Unlock()
+		return
+	}
+	for key, itemID := range ls.thinkItemIDs {
+		if ls.thinkCompleted[key] {
+			continue
+		}
+		ls.thinkCompleted[key] = true
+		var txt string
+		if buf, ok := ls.thinkBuffers[key]; ok && buf != nil {
+			txt = buf.String()
+		}
+		var durMS int64
+		if st, ok := ls.thinkStartedAt[key]; ok && !st.IsZero() {
+			durMS = time.Since(st).Milliseconds()
+		}
+		pending = append(pending, pendingThink{itemID: itemID, text: txt, durMS: durMS})
+	}
+	ls.mu.Unlock()
+	for _, pt := range pending {
+		payload, _ := json.Marshal(protocol.MessagePayload{Text: pt.text, DurationMS: pt.durMS})
+		if committed, err := e.store.UpsertItemAndEventTx(protocol.Item{
+			ID:        pt.itemID,
+			SessionID: ls.sessionID,
+			TurnID:    turnID,
+			Kind:      protocol.ItemThinking,
+			Status:    "completed",
+			Payload:   payload,
+		}, protocol.EventThinkingCompleted, nil); err == nil {
+			e.publish(committed)
+		}
+	}
+}
+
 func (e *Engine) finishTurn(ls *liveSession, turnID string, state protocol.TurnState, errMsg string, kind protocol.EventKind) {
 	sessionID := ""
 	if ls != nil {
+		e.finalizeOpenThinking(ls, turnID)
 		sessionID = ls.sessionID
 		ls.mu.Lock()
 		if ls.activeTurnID == turnID {
@@ -1185,6 +1374,7 @@ func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnSta
 
 func (e *Engine) failTurn(ls *liveSession, sessionID, turnID, errMsg string) {
 	if ls != nil {
+		e.finalizeOpenThinking(ls, turnID)
 		ls.mu.Lock()
 		if ls.activeTurnID == turnID {
 			ls.activeTurnID = ""

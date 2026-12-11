@@ -64,6 +64,29 @@ func TestHelperFakeCodex(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"serverInfo": map[string]any{"name": "fake-codex"}}})
 		case "initialized":
 			// notification
+		case "model/list":
+			write(map[string]any{
+				"jsonrpc": "2.0", "id": id,
+				"result": map[string]any{
+					"data": []map[string]any{
+						{
+							"id": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true, "hidden": false,
+							"defaultReasoningEffort": "low",
+							"supportedReasoningEfforts": []map[string]any{
+								{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"},
+								{"reasoningEffort": "xhigh"}, {"reasoningEffort": "max"}, {"reasoningEffort": "ultra"},
+							},
+						},
+						{
+							"id": "gpt-6.2-astra", "displayName": "GPT-6.2-Astra", "isDefault": false, "hidden": false,
+							"defaultReasoningEffort": "low",
+							"supportedReasoningEfforts": []map[string]any{
+								{"reasoningEffort": "low"}, {"reasoningEffort": "high"}, {"reasoningEffort": "max"},
+							},
+						},
+					},
+				},
+			})
 		case "thread/start":
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"thread": map[string]any{"id": "th-1"}}})
 		case "thread/resume":
@@ -95,6 +118,17 @@ func TestHelperFakeCodex(t *testing.T) {
 			write(map[string]any{"jsonrpc": "2.0", "method": "turn/started", "params": map[string]any{"threadId": tid, "turn": map[string]any{"id": curTurn}}})
 
 			switch text {
+			case "with-reasoning":
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/reasoning/summaryTextDelta", "params": map[string]any{"threadId": tid, "itemId": "rs-1", "delta": "Inspecting workspace"}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/reasoning/summaryPartAdded", "params": map[string]any{"threadId": tid, "itemId": "rs-1"}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/reasoning/summaryTextDelta", "params": map[string]any{"threadId": tid, "itemId": "rs-1", "delta": "Planning response"}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{
+					"threadId": tid,
+					"item":     map[string]any{"id": "rs-1", "type": "reasoning", "summary": []string{"Inspecting workspace", "Planning response"}},
+				}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "final codex answer"}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"threadId": tid, "item": map[string]any{"id": msgID, "type": "agentMessage", "text": "final codex answer"}}})
+				write(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"threadId": tid, "turn": map[string]any{"id": curTurn, "status": "completed"}}})
 			case "crash":
 				fmt.Fprintln(os.Stderr, "simulated fatal crash")
 				os.Exit(2)
@@ -161,6 +195,16 @@ func TestCodexAdapterStreamApprovalCancelResumeAndCrash(t *testing.T) {
 	ad := fakeCodexAdapter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	// 0. Dynamic model/list discovery
+	exe, _ := os.Executable()
+	models, err := probeCodexModels(ctx, exe, []string{"-test.run=^TestHelperFakeCodex$"}, []string{"GO_WANT_FAKE_CODEX=1"})
+	if err != nil {
+		t.Fatalf("probeCodexModels: %v", err)
+	}
+	if len(models) != 2 || models[0].ID != "gpt-6.2-sol" || !models[0].IsDefault || len(models[0].SupportedReasoningEffort) != 6 {
+		t.Fatalf("unexpected probed codex models: %+v", models)
+	}
 
 	// 1. Start + approval + streaming completion
 	sess, err := ad.Start(ctx, harness.StartOptions{
@@ -267,6 +311,52 @@ func TestCodexAdapterStreamApprovalCancelResumeAndCrash(t *testing.T) {
 		}
 	}
 	t.Fatal("expected EventTurnFailed on subprocess crash")
+}
+
+func TestCodexReasoningSummaryStreamingAndCompletion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ad := fakeCodexAdapter(t)
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermReadOnly,
+		ExtraEnv:       []string{"GO_WANT_FAKE_CODEX=1"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.Prompt(ctx, harness.PromptInput{Text: "with-reasoning"}); err != nil {
+		t.Fatalf("Prompt with-reasoning: %v", err)
+	}
+
+	var thinkDeltas strings.Builder
+	var thinkFinal, msgFinal string
+	for ev := range sess.Events() {
+		switch ev.Kind {
+		case harness.EventThinkingDelta:
+			thinkDeltas.WriteString(ev.Text)
+		case harness.EventThinkingCompleted:
+			thinkFinal = ev.Text
+		case harness.EventMessageCompleted:
+			msgFinal = ev.Text
+		case harness.EventTurnCompleted:
+			goto done
+		}
+	}
+done:
+	want := "Inspecting workspace\n\nPlanning response"
+	if thinkDeltas.String() != want {
+		t.Fatalf("unexpected thinking deltas: got %q, want %q", thinkDeltas.String(), want)
+	}
+	if thinkFinal != want {
+		t.Fatalf("unexpected thinking final: got %q, want %q", thinkFinal, want)
+	}
+	if msgFinal != "final codex answer" {
+		t.Fatalf("unexpected final message: %q", msgFinal)
+	}
 }
 
 // TestRealCodexAppServerHandshake runs an opt-in smoke check against the installed codex CLI

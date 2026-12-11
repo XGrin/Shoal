@@ -16,11 +16,24 @@ type LocalEnginePrefs struct {
 	StopOnExit        bool `json:"stop_on_exit"`
 }
 
+// InputPrefs controls composer keyboard submission behavior.
+type InputPrefs struct {
+	EnterToSend bool `json:"enter_to_send"`
+}
+
+// DefaultInputPrefs enables Enter to send (with Cmd/Ctrl+Enter inserting a newline) by default.
+func DefaultInputPrefs() InputPrefs {
+	return InputPrefs{
+		EnterToSend: true,
+	}
+}
+
 // AgentPrefs persists user enable/disable toggles for Agents and individual models,
-// plus optional custom model IDs added in Settings -> Agent.
+// favorite models, plus optional custom model IDs added in Settings -> Agent.
 type AgentPrefs struct {
 	DisabledProviders map[string]bool     `json:"disabled_providers,omitempty"`
 	DisabledModels    map[string]bool     `json:"disabled_models,omitempty"`
+	FavoriteModels    map[string]bool     `json:"favorite_models,omitempty"`
 	CustomModels      map[string][]string `json:"custom_models,omitempty"`
 }
 
@@ -29,6 +42,7 @@ func DefaultAgentPrefs() AgentPrefs {
 	return AgentPrefs{
 		DisabledProviders: map[string]bool{},
 		DisabledModels:    map[string]bool{},
+		FavoriteModels:    map[string]bool{},
 		CustomModels:      map[string][]string{},
 	}
 }
@@ -54,6 +68,14 @@ func (p AgentPrefs) IsModelEnabled(prov Provider, model string) bool {
 	return !p.DisabledModels[ModelPrefKey(prov, model)]
 }
 
+// IsModelFavorite reports whether model under prov is starred in the model picker.
+func (p AgentPrefs) IsModelFavorite(prov Provider, model string) bool {
+	if p.FavoriteModels == nil {
+		return false
+	}
+	return p.FavoriteModels[ModelPrefKey(prov, model)]
+}
+
 // Clone returns a deep copy safe for immutable signal updates.
 func (p AgentPrefs) Clone() AgentPrefs {
 	out := DefaultAgentPrefs()
@@ -65,6 +87,11 @@ func (p AgentPrefs) Clone() AgentPrefs {
 	for k, v := range p.DisabledModels {
 		if v {
 			out.DisabledModels[k] = true
+		}
+	}
+	for k, v := range p.FavoriteModels {
+		if v {
+			out.FavoriteModels[k] = true
 		}
 	}
 	for k, list := range p.CustomModels {
@@ -88,8 +115,10 @@ func DefaultLocalEnginePrefs() LocalEnginePrefs {
 type prefsFile struct {
 	AutoStartOnLaunch *bool               `json:"auto_start_on_launch,omitempty"`
 	StopOnExit        *bool               `json:"stop_on_exit,omitempty"`
+	EnterToSend       *bool               `json:"enter_to_send,omitempty"`
 	DisabledProviders map[string]bool     `json:"disabled_providers,omitempty"`
 	DisabledModels    map[string]bool     `json:"disabled_models,omitempty"`
+	FavoriteModels    map[string]bool     `json:"favorite_models,omitempty"`
 	CustomModels      map[string][]string `json:"custom_models,omitempty"`
 }
 
@@ -193,6 +222,7 @@ func (s *PrefsStore) LoadAgentPrefs() AgentPrefs {
 	return AgentPrefs{
 		DisabledProviders: pf.DisabledProviders,
 		DisabledModels:    pf.DisabledModels,
+		FavoriteModels:    pf.FavoriteModels,
 		CustomModels:      pf.CustomModels,
 	}.Clone()
 }
@@ -208,6 +238,35 @@ func (s *PrefsStore) SaveAgentPrefs(p AgentPrefs) error {
 	cp := p.Clone()
 	pf.DisabledProviders = cp.DisabledProviders
 	pf.DisabledModels = cp.DisabledModels
+	pf.FavoriteModels = cp.FavoriteModels
 	pf.CustomModels = cp.CustomModels
+	return s.writeFileLocked(pf)
+}
+
+// LoadInputPrefs returns persisted composer input preferences, defaulting to EnterToSend=true.
+func (s *PrefsStore) LoadInputPrefs() InputPrefs {
+	def := DefaultInputPrefs()
+	if s == nil || s.path == "" {
+		return def
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf := s.readFileLocked()
+	if pf.EnterToSend != nil {
+		def.EnterToSend = *pf.EnterToSend
+	}
+	return def
+}
+
+// SaveInputPrefs atomically persists composer input preferences while preserving other sections.
+func (s *PrefsStore) SaveInputPrefs(p InputPrefs) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf := s.readFileLocked()
+	v := p.EnterToSend
+	pf.EnterToSend = &v
 	return s.writeFileLocked(pf)
 }

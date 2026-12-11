@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -15,6 +16,20 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
+const (
+	modelCatalogCacheTTL     = 60 * time.Second
+	modelCatalogFailCacheTTL = 15 * time.Second
+	modelCatalogProbeTimeout = 4 * time.Second
+)
+
+type modelCatalogCache struct {
+	bin       string
+	modTime   int64
+	fetchedAt time.Time
+	failed    bool
+	catalog   []protocol.ModelInfo
+}
+
 // Config configures the Codex App Server adapter.
 type Config struct {
 	Binary string
@@ -23,8 +38,11 @@ type Config struct {
 
 // Adapter runs Codex via `codex app-server --stdio` (referencing Zeron's Codex harness protocol).
 type Adapter struct {
-	mu  sync.RWMutex
-	cfg Config
+	mu      sync.RWMutex
+	cfg     Config
+	probeMu sync.Mutex
+	probing chan struct{}
+	cache   modelCatalogCache
 }
 
 func NewAdapter(cfg Config) *Adapter {
@@ -45,6 +63,13 @@ func (a *Adapter) SetBinaryOverride(path string) {
 	a.mu.Lock()
 	a.cfg.Binary = strings.TrimSpace(path)
 	a.mu.Unlock()
+	a.InvalidateCache()
+}
+
+func (a *Adapter) InvalidateCache() {
+	a.probeMu.Lock()
+	a.cache = modelCatalogCache{}
+	a.probeMu.Unlock()
 }
 
 func (a *Adapter) resolveBin() string {
@@ -54,7 +79,8 @@ func (a *Adapter) resolveBin() string {
 	return harness.ResolveExecutable(override, "CODEX_EXECUTABLE", "codex", harness.CommonBinPaths("codex"))
 }
 
-func (a *Adapter) Capabilities() protocol.Capabilities {
+// StaticCapabilities reports Codex's static capability flags without spawning a live probe subprocess.
+func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 	bin := a.resolveBin()
 	override := a.BinaryOverride()
 	binPath := bin
@@ -64,19 +90,209 @@ func (a *Adapter) Capabilities() protocol.Capabilities {
 	caps := protocol.Capabilities{
 		Provider:        protocol.ProviderCodex,
 		Available:       bin != "",
-		Version:         harness.ProbeBinaryVersion(bin),
 		BinaryPath:      binPath,
 		Resume:          true,
 		Cancel:          true,
 		Approvals:       true,
 		Streaming:       true,
 		ReasoningEffort: true,
-		Models:          []string{"gpt-5.4", "gpt-5.4-mini"},
 	}
 	if bin == "" {
 		caps.Detail = "codex binary not found in PATH or CODEX_EXECUTABLE"
 	}
 	return caps
+}
+
+func (a *Adapter) Capabilities() protocol.Capabilities {
+	bin := a.resolveBin()
+	caps := a.StaticCapabilities()
+	caps.Version = harness.ProbeBinaryVersion(bin)
+	if bin == "" {
+		return caps
+	}
+	a.mu.RLock()
+	hasCustomArgs := len(a.cfg.Args) > 0
+	a.mu.RUnlock()
+	if !hasCustomArgs {
+		catalog := a.cachedModelCatalog(bin)
+		if len(catalog) > 0 {
+			caps.ModelCatalog = catalog
+			ids := make([]string, len(catalog))
+			for i, m := range catalog {
+				ids[i] = m.ID
+			}
+			caps.Models = ids
+		}
+	}
+	return caps
+}
+
+func (a *Adapter) cachedModelCatalog(bin string) []protocol.ModelInfo {
+	var modTime int64
+	if st, err := os.Stat(bin); err == nil {
+		modTime = st.ModTime().UnixNano()
+	}
+	for {
+		a.probeMu.Lock()
+		if a.cache.bin == bin && a.cache.modTime == modTime {
+			if !a.cache.failed && len(a.cache.catalog) > 0 && time.Since(a.cache.fetchedAt) < modelCatalogCacheTTL {
+				out := make([]protocol.ModelInfo, len(a.cache.catalog))
+				copy(out, a.cache.catalog)
+				a.probeMu.Unlock()
+				return out
+			}
+			if a.cache.failed && time.Since(a.cache.fetchedAt) < modelCatalogFailCacheTTL {
+				out := make([]protocol.ModelInfo, len(a.cache.catalog))
+				copy(out, a.cache.catalog)
+				a.probeMu.Unlock()
+				return out
+			}
+		}
+		if a.probing != nil {
+			waitCh := a.probing
+			a.probeMu.Unlock()
+			<-waitCh
+			continue
+		}
+		done := make(chan struct{})
+		a.probing = done
+		a.probeMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), modelCatalogProbeTimeout)
+		catalog, err := probeCodexModels(ctx, bin, []string{"app-server", "--stdio"}, nil)
+		cancel()
+
+		a.probeMu.Lock()
+		if err != nil || len(catalog) == 0 {
+			prev := a.cache.catalog
+			if a.cache.bin != bin {
+				prev = nil
+			}
+			a.cache = modelCatalogCache{
+				bin:       bin,
+				modTime:   modTime,
+				fetchedAt: time.Now(),
+				failed:    true,
+				catalog:   prev,
+			}
+			out := make([]protocol.ModelInfo, len(prev))
+			copy(out, prev)
+			a.probing = nil
+			close(done)
+			a.probeMu.Unlock()
+			return out
+		}
+		a.cache = modelCatalogCache{
+			bin:       bin,
+			modTime:   modTime,
+			fetchedAt: time.Now(),
+			failed:    false,
+			catalog:   catalog,
+		}
+		out := make([]protocol.ModelInfo, len(catalog))
+		copy(out, catalog)
+		a.probing = nil
+		close(done)
+		a.probeMu.Unlock()
+		return out
+	}
+}
+
+// probeCodexModels queries the signed-in account's authoritative visible model catalog via
+// `codex app-server --stdio` `model/list` (mirroring Zeron's Codex harness discovery).
+func probeCodexModels(ctx context.Context, bin string, args []string, extraEnv []string) ([]protocol.ModelInfo, error) {
+	if len(args) == 0 {
+		args = []string{"app-server", "--stdio"}
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = platform.SanitizedEnv(nil, extraEnv)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = harness.NewStderrTail(4096)
+	mp, err := platform.StartManagedProcess(cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = mp.Shutdown(1500 * time.Millisecond) }()
+
+	rpc, _ := harness.NewStdioRPC(stdin, stdout)
+	defer func() { _ = rpc.CloseStdin() }()
+
+	if _, err := rpc.Request(ctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{
+			"name":    "shoal",
+			"title":   "Shoal",
+			"version": "0.1.0",
+		},
+	}); err != nil {
+		return nil, err
+	}
+	if err := rpc.Notify("initialized", map[string]any{}); err != nil {
+		return nil, err
+	}
+	raw, err := rpc.Request(ctx, "model/list", map[string]any{"includeHidden": false})
+	if err != nil {
+		return nil, err
+	}
+	return parseModelListResult(raw)
+}
+
+func parseModelListResult(raw json.RawMessage) ([]protocol.ModelInfo, error) {
+	var resp struct {
+		Data []struct {
+			ID                        string `json:"id"`
+			Model                     string `json:"model"`
+			DisplayName               string `json:"displayName"`
+			Hidden                    bool   `json:"hidden"`
+			IsDefault                 bool   `json:"isDefault"`
+			DefaultReasoningEffort    string `json:"defaultReasoningEffort"`
+			SupportedReasoningEfforts []struct {
+				ReasoningEffort string `json:"reasoningEffort"`
+			} `json:"supportedReasoningEfforts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	var out []protocol.ModelInfo
+	seen := make(map[string]bool)
+	for _, item := range resp.Data {
+		if item.Hidden {
+			continue
+		}
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			id = strings.TrimSpace(item.Model)
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		var efforts []string
+		for _, e := range item.SupportedReasoningEfforts {
+			if ev := strings.TrimSpace(e.ReasoningEffort); ev != "" {
+				efforts = append(efforts, ev)
+			}
+		}
+		display := strings.TrimSpace(item.DisplayName)
+		if display == "" {
+			display = id
+		}
+		out = append(out, protocol.ModelInfo{
+			ID:                       id,
+			DisplayName:              display,
+			IsDefault:                item.IsDefault,
+			SupportedReasoningEffort: efforts,
+			DefaultReasoningEffort:   strings.TrimSpace(item.DefaultReasoningEffort),
+		})
+	}
+	return out, nil
 }
 
 func (a *Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.Session, error) {
@@ -131,6 +347,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 		pendingApprovals: make(map[string]pendingApproval),
 		completedItems:   make(map[string]struct{}),
 		completedTurns:   make(map[string]struct{}),
+		startedThinking:  make(map[string]bool),
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -225,6 +442,7 @@ type session struct {
 	pendingApprovals map[string]pendingApproval
 	completedItems   map[string]struct{}
 	completedTurns   map[string]struct{}
+	startedThinking  map[string]bool
 	closed           bool
 }
 
@@ -241,6 +459,7 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	if len(s.completedTurns) > 512 {
 		s.completedTurns = make(map[string]struct{})
 	}
+	s.startedThinking = make(map[string]bool)
 	s.mu.Unlock()
 
 	turnParams := map[string]any{
@@ -248,6 +467,9 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 		"input": []map[string]any{
 			{"type": "text", "text": input.Text},
 		},
+	}
+	if mdl := strings.TrimSpace(input.Model); mdl != "" {
+		turnParams["model"] = mdl
 	}
 	if eff := strings.ToLower(strings.TrimSpace(input.ReasoningEffort)); eff != "" {
 		turnParams["effort"] = eff
@@ -394,6 +616,36 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 			s.mu.Unlock()
 		}
 
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		itemID := strField(params, "itemId", "item_id")
+		delta := strField(params, "delta", "textDelta")
+		if delta == "" {
+			return
+		}
+		s.mu.Lock()
+		_, done := s.completedItems[itemID]
+		if !done && itemID != "" {
+			s.startedThinking[itemID] = true
+		}
+		s.mu.Unlock()
+		if itemID != "" && done {
+			return
+		}
+		s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: itemID, Text: delta})
+
+	case "item/reasoning/summaryPartAdded":
+		itemID := strField(params, "itemId", "item_id")
+		if itemID == "" {
+			return
+		}
+		s.mu.Lock()
+		_, done := s.completedItems[itemID]
+		hadPrior := s.startedThinking[itemID]
+		s.mu.Unlock()
+		if !done && hadPrior {
+			s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: itemID, Text: "\n\n"})
+		}
+
 	case "item/agentMessage/delta":
 		itemID := strField(params, "itemId", "item_id")
 		delta := strField(params, "delta", "textDelta")
@@ -417,6 +669,24 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 		itemID := strField(item, "id")
 		itemType := strField(item, "type")
 		switch itemType {
+		case "reasoning":
+			if phaseCompleted {
+				var hadPrior bool
+				if itemID != "" {
+					s.mu.Lock()
+					s.completedItems[itemID] = struct{}{}
+					hadPrior = s.startedThinking[itemID]
+					s.mu.Unlock()
+				}
+				txt := extractCodexReasoningText(item)
+				if txt != "" || hadPrior {
+					s.emit(harness.Event{
+						Kind:   harness.EventThinkingCompleted,
+						ItemID: itemID,
+						Text:   txt,
+					})
+				}
+			}
 		case "agentMessage", "agent_message":
 			if phaseCompleted {
 				if itemID != "" {
@@ -660,6 +930,36 @@ func firstChangePath(m map[string]any) string {
 		}
 	}
 	return strField(m, "path")
+}
+
+func extractCodexReasoningText(item map[string]any) string {
+	joinList := func(key string) string {
+		raw, ok := item[key].([]any)
+		if !ok || len(raw) == 0 {
+			return ""
+		}
+		var parts []string
+		for _, el := range raw {
+			switch v := el.(type) {
+			case string:
+				if t := strings.TrimSpace(v); t != "" {
+					parts = append(parts, t)
+				}
+			case map[string]any:
+				if t := strings.TrimSpace(strField(v, "text", "summary")); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		return strings.Join(parts, "\n\n")
+	}
+	if s := joinList("summary"); s != "" {
+		return s
+	}
+	if s := joinList("content"); s != "" {
+		return s
+	}
+	return strings.TrimSpace(strField(item, "text", "summary"))
 }
 
 func strField(m map[string]any, keys ...string) string {

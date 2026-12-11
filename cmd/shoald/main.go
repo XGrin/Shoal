@@ -22,6 +22,7 @@ func main() {
 		tokenFile       = flag.String("token-file", "", "Path to 0600 bearer token file (default <data-dir>/engine.token)")
 		codexBin        = flag.String("codex-bin", "", "Optional explicit path to codex executable")
 		acpBin          = flag.String("acp-bin", "", "Optional explicit path to claude-agent-acp executable")
+		piBin           = flag.String("pi-bin", "", "Optional explicit path to pi executable")
 	)
 	flag.Parse()
 
@@ -45,6 +46,7 @@ func main() {
 		TokenFile:       *tokenFile,
 		CodexBin:        *codexBin,
 		ACPBin:          *acpBin,
+		PiBin:           *piBin,
 		PrintDiscovery:  true,
 	})
 	if err != nil {

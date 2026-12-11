@@ -1,0 +1,1371 @@
+package pi
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/platform"
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+const (
+	modelCatalogCacheTTL     = 60 * time.Second
+	modelCatalogFailCacheTTL = 15 * time.Second
+	modelCatalogProbeTimeout = 4 * time.Second
+	maxRPCLineBytes          = 64 * 1024 * 1024
+)
+
+// permissionGateExtensionJS is loaded explicitly via `--no-extensions --no-mcp --no-approve -e <file>`
+// so Shoal's ask / workspace-write / read-only permission boundaries are enforced inside Pi's
+// native tool_call preflight hook before any shell command or file edit executes.
+const permissionGateExtensionJS = `import fs from "node:fs";
+import path from "node:path";
+
+const mode = (process.env.SHOAL_PI_PERM_MODE || "ask").trim().toLowerCase();
+const rawRoot = (process.env.SHOAL_PI_WORKSPACE_ROOT || process.cwd()).trim();
+const readOnlyTools = new Set(["read", "grep", "find", "ls"]);
+
+function canonicalize(target) {
+  const abs = path.resolve(rawRoot, target);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    const parts = [];
+    let cur = abs;
+    while (true) {
+      const parent = path.dirname(cur);
+      parts.unshift(path.basename(cur));
+      if (parent === cur) return abs;
+      try {
+        return path.join(fs.realpathSync(parent), ...parts);
+      } catch {
+        cur = parent;
+      }
+    }
+  }
+}
+
+const rootReal = canonicalize(rawRoot);
+
+function isInsideWorkspace(targetPath) {
+  if (typeof targetPath !== "string" || !targetPath.trim()) return false;
+  const resolved = canonicalize(targetPath);
+  return resolved === rootReal || resolved.startsWith(rootReal + path.sep);
+}
+
+function summarizeCall(toolName, input) {
+  if (input && typeof input === "object") {
+    if (typeof input.command === "string" && input.command.trim()) return input.command.trim();
+    if (typeof input.path === "string" && input.path.trim()) return input.path.trim();
+    if (typeof input.file_path === "string" && input.file_path.trim()) return input.file_path.trim();
+  }
+  return toolName;
+}
+
+export default function shoalPermissionGate(pi) {
+  pi.on("tool_call", async (event, ctx) => {
+    const tool = String(event?.toolName || "").toLowerCase();
+    if (readOnlyTools.has(tool)) {
+      return;
+    }
+    if (mode === "read-only") {
+      return { block: true, reason: "Blocked by Shoal read-only permission mode" };
+    }
+    const input = event?.input || {};
+    if (mode === "workspace-write" && (tool === "edit" || tool === "write")) {
+      const target = typeof input.path === "string" ? input.path : input.file_path;
+      if (isInsideWorkspace(target)) {
+        return;
+      }
+    }
+    if (!ctx?.hasUI || !ctx?.ui?.confirm) {
+      return { block: true, reason: "Approval UI unavailable for Shoal permission gate" };
+    }
+    const detail = summarizeCall(tool, input);
+    const ok = await ctx.ui.confirm(tool + ": " + detail, "Allow " + tool + " in " + rawRoot + "?");
+    if (!ok) {
+      return { block: true, reason: "Denied by user in Shoal" };
+    }
+  });
+}
+`
+
+var canonicalThinkingOrder = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+type modelCatalogCache struct {
+	bin       string
+	modTime   int64
+	fetchedAt time.Time
+	failed    bool
+	catalog   []protocol.ModelInfo
+}
+
+// Config configures the Pi Coding Agent RPC adapter (`pi --mode rpc`).
+type Config struct {
+	Binary string
+	Args   []string
+}
+
+// Adapter drives Pi via its native JSONL RPC protocol (`pi --mode rpc`),
+// mirroring Zeron's Pi harness discovery, model switching, thinking levels, and streaming.
+type Adapter struct {
+	mu      sync.RWMutex
+	cfg     Config
+	probeMu sync.Mutex
+	probing chan struct{}
+	cache   modelCatalogCache
+}
+
+func NewAdapter(cfg Config) *Adapter {
+	return &Adapter{cfg: cfg}
+}
+
+func (a *Adapter) Provider() protocol.Provider {
+	return protocol.ProviderPi
+}
+
+func (a *Adapter) BinaryOverride() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.cfg.Binary
+}
+
+func (a *Adapter) SetBinaryOverride(path string) {
+	a.mu.Lock()
+	a.cfg.Binary = strings.TrimSpace(path)
+	a.mu.Unlock()
+	a.InvalidateCache()
+}
+
+func (a *Adapter) InvalidateCache() {
+	a.probeMu.Lock()
+	a.cache = modelCatalogCache{}
+	a.probeMu.Unlock()
+}
+
+func (a *Adapter) resolveBin() string {
+	a.mu.RLock()
+	override := a.cfg.Binary
+	a.mu.RUnlock()
+	return harness.ResolveExecutable(override, "SHOAL_PI_BIN", "pi", harness.CommonBinPaths("pi"))
+}
+
+// StaticCapabilities reports Pi's static capability flags without spawning a live probe subprocess.
+func (a *Adapter) StaticCapabilities() protocol.Capabilities {
+	bin := a.resolveBin()
+	override := a.BinaryOverride()
+	binPath := bin
+	if binPath == "" {
+		binPath = override
+	}
+	caps := protocol.Capabilities{
+		Provider:        protocol.ProviderPi,
+		Available:       bin != "",
+		BinaryPath:      binPath,
+		Resume:          true,
+		Cancel:          true,
+		Approvals:       true,
+		Streaming:       true,
+		ReasoningEffort: true,
+	}
+	if bin == "" {
+		caps.Detail = "pi binary not found in PATH or SHOAL_PI_BIN"
+	}
+	return caps
+}
+
+func (a *Adapter) Capabilities() protocol.Capabilities {
+	bin := a.resolveBin()
+	caps := a.StaticCapabilities()
+	caps.Version = harness.ProbeBinaryVersion(bin)
+	if bin == "" {
+		return caps
+	}
+	a.mu.RLock()
+	hasCustomArgs := len(a.cfg.Args) > 0
+	a.mu.RUnlock()
+	if !hasCustomArgs {
+		catalog := a.cachedModelCatalog(bin)
+		if len(catalog) > 0 {
+			caps.ModelCatalog = catalog
+			ids := make([]string, len(catalog))
+			for i, m := range catalog {
+				ids[i] = m.ID
+			}
+			caps.Models = ids
+		}
+	}
+	return caps
+}
+
+func (a *Adapter) cachedModelCatalog(bin string) []protocol.ModelInfo {
+	var modTime int64
+	if st, err := os.Stat(bin); err == nil {
+		modTime = st.ModTime().UnixNano()
+	}
+	for {
+		a.probeMu.Lock()
+		if a.cache.bin == bin && a.cache.modTime == modTime {
+			if !a.cache.failed && len(a.cache.catalog) > 0 && time.Since(a.cache.fetchedAt) < modelCatalogCacheTTL {
+				out := make([]protocol.ModelInfo, len(a.cache.catalog))
+				copy(out, a.cache.catalog)
+				a.probeMu.Unlock()
+				return out
+			}
+			if a.cache.failed && time.Since(a.cache.fetchedAt) < modelCatalogFailCacheTTL {
+				out := make([]protocol.ModelInfo, len(a.cache.catalog))
+				copy(out, a.cache.catalog)
+				a.probeMu.Unlock()
+				return out
+			}
+		}
+		if a.probing != nil {
+			waitCh := a.probing
+			a.probeMu.Unlock()
+			<-waitCh
+			continue
+		}
+		done := make(chan struct{})
+		a.probing = done
+		a.probeMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), modelCatalogProbeTimeout)
+		catalog, err := probePiModels(ctx, bin, nil, nil)
+		cancel()
+
+		a.probeMu.Lock()
+		if err != nil || len(catalog) == 0 {
+			prev := a.cache.catalog
+			if a.cache.bin != bin {
+				prev = nil
+			}
+			a.cache = modelCatalogCache{
+				bin:       bin,
+				modTime:   modTime,
+				fetchedAt: time.Now(),
+				failed:    true,
+				catalog:   prev,
+			}
+			out := make([]protocol.ModelInfo, len(prev))
+			copy(out, prev)
+			a.probing = nil
+			close(done)
+			a.probeMu.Unlock()
+			return out
+		}
+		a.cache = modelCatalogCache{
+			bin:       bin,
+			modTime:   modTime,
+			fetchedAt: time.Now(),
+			failed:    false,
+			catalog:   catalog,
+		}
+		out := make([]protocol.ModelInfo, len(catalog))
+		copy(out, catalog)
+		a.probing = nil
+		close(done)
+		a.probeMu.Unlock()
+		return out
+	}
+}
+
+// probePiModels runs a short-lived `pi --mode rpc --no-session --no-extensions --no-mcp --no-approve`
+// to query `get_state` and `get_available_models` for the host's currently configured Pi models.
+func probePiModels(ctx context.Context, bin string, customArgs []string, extraEnv []string) ([]protocol.ModelInfo, error) {
+	args := customArgs
+	if len(args) == 0 {
+		args = []string{"--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp", "--no-approve"}
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = platform.SanitizedEnv(nil, extraEnv)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = harness.NewStderrTail(4096)
+	mp, err := platform.StartManagedProcess(cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = mp.Shutdown(1500 * time.Millisecond) }()
+
+	rpc := newPiRPC(stdin, stdout)
+	defer rpc.Close()
+
+	var defaultID, defaultEffort string
+	if stateRaw, err := rpc.Call(ctx, map[string]any{"type": "get_state"}); err == nil {
+		var st struct {
+			Model *struct {
+				Provider string `json:"provider"`
+				ID       string `json:"id"`
+			} `json:"model"`
+			ThinkingLevel string `json:"thinkingLevel"`
+		}
+		if json.Unmarshal(stateRaw, &st) == nil && st.Model != nil {
+			defaultID = formatPiModelID(st.Model.Provider, st.Model.ID)
+			defaultEffort = strings.TrimSpace(st.ThinkingLevel)
+		}
+	}
+
+	raw, err := rpc.Call(ctx, map[string]any{"type": "get_available_models"})
+	if err != nil {
+		return nil, err
+	}
+	return parsePiModels(raw, defaultID, defaultEffort)
+}
+
+func parsePiModels(raw json.RawMessage, defaultID, defaultEffort string) ([]protocol.ModelInfo, error) {
+	var resp struct {
+		Models []struct {
+			ID               string             `json:"id"`
+			Name             string             `json:"name"`
+			Provider         string             `json:"provider"`
+			Reasoning        bool               `json:"reasoning"`
+			ThinkingLevelMap map[string]*string `json:"thinkingLevelMap"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	var out []protocol.ModelInfo
+	seen := make(map[string]bool)
+	for _, m := range resp.Models {
+		fullID := formatPiModelID(m.Provider, m.ID)
+		if fullID == "" || seen[fullID] {
+			continue
+		}
+		seen[fullID] = true
+		display := strings.TrimSpace(m.Name)
+		if display == "" {
+			display = m.ID
+		}
+		var efforts []string
+		if len(m.ThinkingLevelMap) > 0 {
+			for _, lvl := range canonicalThinkingOrder {
+				if v, ok := m.ThinkingLevelMap[lvl]; ok && v != nil {
+					efforts = append(efforts, lvl)
+				}
+			}
+		} else if m.Reasoning {
+			efforts = []string{"low", "medium", "high", "xhigh", "max"}
+		}
+		defEff := ""
+		if fullID == defaultID {
+			defEff = defaultEffort
+		}
+		out = append(out, protocol.ModelInfo{
+			ID:                       fullID,
+			DisplayName:              display,
+			Provider:                 strings.TrimSpace(m.Provider),
+			IsDefault:                fullID == defaultID,
+			SupportedReasoningEffort: efforts,
+			DefaultReasoningEffort:   defEff,
+		})
+	}
+	return out, nil
+}
+
+func formatPiModelID(provider, id string) string {
+	p := strings.TrimSpace(provider)
+	m := strings.TrimSpace(id)
+	if m == "" {
+		return ""
+	}
+	if p == "" {
+		return m
+	}
+	return p + "/" + m
+}
+
+func splitPiModelID(full string) (provider, modelID string) {
+	s := strings.TrimSpace(full)
+	if p, m, ok := strings.Cut(s, "/"); ok && p != "" && m != "" {
+		return p, m
+	}
+	return "", s
+}
+
+func (a *Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.Session, error) {
+	return a.spawn(ctx, opts, "")
+}
+
+func (a *Adapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	if strings.TrimSpace(opts.ProviderSessionID) == "" {
+		return nil, fmt.Errorf("pi resume requires provider session id or path")
+	}
+	return a.spawn(ctx, opts.StartOptions, opts.ProviderSessionID)
+}
+
+func normalizePiPermMode(mode protocol.PermissionMode) (protocol.PermissionMode, error) {
+	switch mode {
+	case "", protocol.PermAsk:
+		return protocol.PermAsk, nil
+	case protocol.PermWorkspaceWrite, protocol.PermReadOnly:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("pi unsupported permission mode: %q", mode)
+	}
+}
+
+func writePermissionGateExtension() (dir, filePath string, err error) {
+	dir, err = os.MkdirTemp("", "shoal-pi-gate-*")
+	if err != nil {
+		return "", "", fmt.Errorf("create pi permission gate dir: %w", err)
+	}
+	filePath = filepath.Join(dir, "shoal-permission-gate.mjs")
+	if err := os.WriteFile(filePath, []byte(permissionGateExtensionJS), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", fmt.Errorf("write pi permission gate extension: %w", err)
+	}
+	return dir, filePath, nil
+}
+
+func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSession string) (*session, error) {
+	bin := a.resolveBin()
+	if bin == "" {
+		return nil, fmt.Errorf("%w: pi", harness.ErrNotInstalled)
+	}
+	permMode, err := normalizePiPermMode(opts.PermissionMode)
+	if err != nil {
+		return nil, err
+	}
+
+	a.mu.RLock()
+	customArgs := append([]string(nil), a.cfg.Args...)
+	a.mu.RUnlock()
+
+	var (
+		args     []string
+		gateDir  string
+		extraEnv = append([]string(nil), opts.ExtraEnv...)
+	)
+	if len(customArgs) > 0 {
+		args = customArgs
+	} else {
+		var gatePath string
+		gateDir, gatePath, err = writePermissionGateExtension()
+		if err != nil {
+			return nil, err
+		}
+		args = []string{"--mode", "rpc", "--no-extensions", "--no-mcp", "--no-approve", "-e", gatePath}
+		if resumeSession != "" {
+			args = append(args, "--session", resumeSession)
+		}
+		if permMode == protocol.PermReadOnly {
+			args = append(args, "--tools", "read,grep,find,ls")
+		}
+		wsRoot := opts.CWD
+		if wsRoot == "" {
+			wsRoot, _ = os.Getwd()
+		}
+		extraEnv = append(extraEnv,
+			"SHOAL_PI_PERM_MODE="+string(permMode),
+			"SHOAL_PI_WORKSPACE_ROOT="+wsRoot,
+		)
+	}
+	cleanupGate := func() {
+		if gateDir != "" {
+			_ = os.RemoveAll(gateDir)
+		}
+	}
+
+	cmd := exec.Command(bin, args...)
+	if opts.CWD != "" {
+		cmd.Dir = opts.CWD
+	}
+	cmd.Env = platform.SanitizedEnv(nil, extraEnv)
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cleanupGate()
+		return nil, fmt.Errorf("pi stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cleanupGate()
+		return nil, fmt.Errorf("pi stdout pipe: %w", err)
+	}
+	stderrTail := harness.NewStderrTail(harness.DefaultStderrCap)
+	cmd.Stderr = stderrTail
+
+	mp, err := platform.StartManagedProcess(cmd)
+	if err != nil {
+		cleanupGate()
+		return nil, fmt.Errorf("start pi rpc: %w", err)
+	}
+
+	rpc := newPiRPC(stdin, stdout)
+	s := &session{
+		proc:             mp,
+		rpc:              rpc,
+		stderr:           stderrTail,
+		gateDir:          gateDir,
+		events:           make(chan harness.Event, 256),
+		done:             make(chan struct{}),
+		pendingApprovals: make(map[string]struct{}),
+		toolArgs:         make(map[string]map[string]any),
+		startedBlocks:    make(map[string]bool),
+	}
+
+	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	stateRaw, err := rpc.Call(initCtx, map[string]any{"type": "get_state"})
+	if err != nil {
+		_ = s.Close()
+		return nil, s.wrapErr("pi get_state", err)
+	}
+	var st struct {
+		SessionFile   string `json:"sessionFile"`
+		SessionID     string `json:"sessionId"`
+		ThinkingLevel string `json:"thinkingLevel"`
+		Model         *struct {
+			Provider string `json:"provider"`
+			ID       string `json:"id"`
+		} `json:"model"`
+	}
+	if json.Unmarshal(stateRaw, &st) == nil {
+		if st.SessionFile != "" {
+			s.sessionRef = st.SessionFile
+		} else {
+			s.sessionRef = st.SessionID
+		}
+		if st.Model != nil {
+			s.activeModel = formatPiModelID(st.Model.Provider, st.Model.ID)
+		}
+		s.activeEffort = strings.TrimSpace(st.ThinkingLevel)
+	}
+	if s.sessionRef == "" {
+		s.sessionRef = resumeSession
+	}
+
+	if opts.Model != "" && opts.Model != s.activeModel {
+		if err := s.applyModel(initCtx, opts.Model); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+	}
+
+	// consumeLoop is the sole sender and closer of s.events, eliminating any send-on-closed race.
+	go s.consumeLoop()
+	return s, nil
+}
+
+type session struct {
+	proc       *platform.ManagedProcess
+	rpc        *piRPC
+	stderr     *harness.StderrTail
+	gateDir    string
+	sessionRef string
+	events     chan harness.Event
+	done       chan struct{}
+
+	mu               sync.Mutex
+	activeModel      string
+	activeEffort     string
+	turnActive       bool
+	cancelRequested  bool
+	turnSeq          int64
+	msgSeq           int64
+	lastErrMsg       string
+	lastStopReason   string
+	pendingApprovals map[string]struct{}
+	toolArgs         map[string]map[string]any
+	startedBlocks    map[string]bool
+	closed           bool
+}
+
+func (s *session) ProviderSessionID() string    { return s.sessionRef }
+func (s *session) Events() <-chan harness.Event { return s.events }
+
+func (s *session) applyModel(ctx context.Context, fullModel string) error {
+	prov, mid := splitPiModelID(fullModel)
+	if prov == "" || mid == "" {
+		return nil
+	}
+	if _, err := s.rpc.Call(ctx, map[string]any{
+		"type":     "set_model",
+		"provider": prov,
+		"modelId":  mid,
+	}); err != nil {
+		return s.wrapErr("pi set_model", err)
+	}
+	s.mu.Lock()
+	s.activeModel = fullModel
+	// Pi resets thinking level to the newly selected model's default; invalidate cached effort
+	// so the next Prompt always applies the requested level explicitly.
+	s.activeEffort = ""
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
+	if mdl := strings.TrimSpace(input.Model); mdl != "" {
+		s.mu.Lock()
+		cur := s.activeModel
+		s.mu.Unlock()
+		if mdl != cur {
+			if err := s.applyModel(ctx, mdl); err != nil {
+				return err
+			}
+		}
+	}
+	if eff := strings.ToLower(strings.TrimSpace(input.ReasoningEffort)); eff != "" {
+		s.mu.Lock()
+		curEff := s.activeEffort
+		s.mu.Unlock()
+		if eff != curEff {
+			if _, err := s.rpc.Call(ctx, map[string]any{
+				"type":  "set_thinking_level",
+				"level": eff,
+			}); err != nil {
+				return s.wrapErr("pi set_thinking_level", err)
+			}
+			effective := eff
+			// Read back Pi's effective (possibly clamped) thinkingLevel so future turns never drift.
+			if stateRaw, err := s.rpc.Call(ctx, map[string]any{"type": "get_state"}); err == nil {
+				var st struct {
+					ThinkingLevel string `json:"thinkingLevel"`
+				}
+				if json.Unmarshal(stateRaw, &st) == nil && strings.TrimSpace(st.ThinkingLevel) != "" {
+					effective = strings.ToLower(strings.TrimSpace(st.ThinkingLevel))
+				}
+			}
+			s.mu.Lock()
+			s.activeEffort = effective
+			s.mu.Unlock()
+		}
+	}
+
+	s.mu.Lock()
+	s.turnSeq++
+	s.msgSeq = 0
+	s.turnActive = true
+	s.cancelRequested = false
+	s.toolArgs = make(map[string]map[string]any)
+	s.startedBlocks = make(map[string]bool)
+	s.lastErrMsg = ""
+	s.lastStopReason = ""
+	s.mu.Unlock()
+
+	if _, err := s.rpc.Call(ctx, map[string]any{
+		"type":    "prompt",
+		"message": input.Text,
+	}); err != nil {
+		s.mu.Lock()
+		s.turnActive = false
+		s.mu.Unlock()
+		return s.wrapErr("pi prompt", err)
+	}
+	return nil
+}
+
+func (s *session) Cancel(ctx context.Context) error {
+	s.mu.Lock()
+	s.cancelRequested = true
+	s.mu.Unlock()
+	_, err := s.rpc.Call(ctx, map[string]any{"type": "abort"})
+	return err
+}
+
+func (s *session) RespondApproval(ctx context.Context, correlationID string, approve bool) error {
+	s.mu.Lock()
+	_, ok := s.pendingApprovals[correlationID]
+	if ok {
+		delete(s.pendingApprovals, correlationID)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return harness.ErrApprovalUnknown
+	}
+	return s.rpc.Send(ctx, map[string]any{
+		"type":      "extension_ui_response",
+		"id":        correlationID,
+		"confirmed": approve,
+	})
+}
+
+func (s *session) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	close(s.done)
+	gateDir := s.gateDir
+	s.gateDir = ""
+	s.mu.Unlock()
+	_ = s.rpc.Close()
+	err := s.proc.Shutdown(1500 * time.Millisecond)
+	if gateDir != "" {
+		_ = os.RemoveAll(gateDir)
+	}
+	return err
+}
+
+// emit must ONLY be called from consumeLoop so s.events has a single sender and closer,
+// and blocks cleanly on s.done rather than silently dropping approvals or terminal events.
+func (s *session) emit(ev harness.Event) {
+	select {
+	case s.events <- ev:
+	case <-s.done:
+	}
+}
+
+func (s *session) wrapErr(op string, err error) error {
+	if tail := s.stderr.String(); tail != "" {
+		return fmt.Errorf("%s: %w (stderr: %s)", op, err, tail)
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
+func (s *session) consumeLoop() {
+	defer close(s.events)
+	s.emit(harness.Event{Kind: harness.EventSessionReady, ProviderSessionID: s.sessionRef})
+	for raw := range s.rpc.Events() {
+		var env struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &env) != nil {
+			continue
+		}
+		switch env.Type {
+		case "message_start":
+			s.handleMessageStart(raw)
+		case "message_update":
+			s.handleMessageUpdate(raw)
+		case "tool_execution_start":
+			s.handleToolStart(raw)
+		case "tool_execution_update":
+			s.handleToolUpdate(raw)
+		case "tool_execution_end":
+			s.handleToolEnd(raw)
+		case "extension_ui_request":
+			s.handleExtensionUIRequest(raw)
+		case "agent_end":
+			s.handleAgentEnd(raw)
+		}
+	}
+
+	s.mu.Lock()
+	wasActive := s.turnActive
+	wasCancel := s.cancelRequested
+	s.turnActive = false
+	closed := s.closed
+	s.mu.Unlock()
+	if wasActive && !closed {
+		if wasCancel {
+			s.emit(harness.Event{Kind: harness.EventTurnCancelled})
+			return
+		}
+		msg := "pi process exited unexpectedly"
+		if rerr := s.rpc.ReadError(); rerr != nil {
+			msg = "pi rpc stream error: " + rerr.Error()
+		}
+		if tail := s.stderr.String(); tail != "" {
+			msg += ": " + tail
+		}
+		s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: msg})
+	}
+}
+
+func (s *session) handleMessageStart(raw json.RawMessage) {
+	var msg struct {
+		Message struct {
+			Role string `json:"role"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	if msg.Message.Role == "" || msg.Message.Role == "assistant" {
+		s.mu.Lock()
+		s.msgSeq++
+		s.mu.Unlock()
+	}
+}
+
+func (s *session) handleMessageUpdate(raw json.RawMessage) {
+	var msg struct {
+		AssistantMessageEvent struct {
+			Type         string `json:"type"`
+			ContentIndex int    `json:"contentIndex"`
+			Delta        string `json:"delta"`
+			Content      string `json:"content"`
+			Reason       string `json:"reason"`
+			Error        *struct {
+				ErrorMessage string `json:"errorMessage"`
+			} `json:"error"`
+		} `json:"assistantMessageEvent"`
+	}
+	if json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	ev := msg.AssistantMessageEvent
+	s.mu.Lock()
+	if s.msgSeq == 0 {
+		s.msgSeq = 1
+	}
+	turnSeq := s.turnSeq
+	msgSeq := s.msgSeq
+	s.mu.Unlock()
+
+	msgItemID := fmt.Sprintf("pi-msg-%d-%d-%d", turnSeq, msgSeq, ev.ContentIndex)
+	thinkItemID := fmt.Sprintf("pi-think-%d-%d-%d", turnSeq, msgSeq, ev.ContentIndex)
+
+	switch ev.Type {
+	case "thinking_delta":
+		if ev.Delta == "" {
+			return
+		}
+		s.mu.Lock()
+		started := s.startedBlocks[thinkItemID]
+		if !started && strings.TrimSpace(ev.Delta) == "" {
+			s.mu.Unlock()
+			return
+		}
+		s.startedBlocks[thinkItemID] = true
+		s.mu.Unlock()
+		s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: thinkItemID, Text: ev.Delta})
+	case "thinking_end":
+		s.mu.Lock()
+		started := s.startedBlocks[thinkItemID]
+		s.mu.Unlock()
+		if strings.TrimSpace(ev.Content) != "" || started {
+			s.emit(harness.Event{Kind: harness.EventThinkingCompleted, ItemID: thinkItemID, Text: strings.TrimSpace(ev.Content)})
+		}
+	case "text_delta":
+		if ev.Delta == "" {
+			return
+		}
+		s.mu.Lock()
+		started := s.startedBlocks[msgItemID]
+		if !started && strings.TrimSpace(ev.Delta) == "" {
+			s.mu.Unlock()
+			return
+		}
+		s.startedBlocks[msgItemID] = true
+		s.mu.Unlock()
+		s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: msgItemID, Text: ev.Delta})
+	case "text_end":
+		s.mu.Lock()
+		started := s.startedBlocks[msgItemID]
+		s.mu.Unlock()
+		if strings.TrimSpace(ev.Content) != "" || started {
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: msgItemID, Text: ev.Content})
+		}
+	case "error":
+		s.mu.Lock()
+		s.lastStopReason = ev.Reason
+		if ev.Error != nil && ev.Error.ErrorMessage != "" {
+			s.lastErrMsg = ev.Error.ErrorMessage
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *session) handleToolStart(raw json.RawMessage) {
+	var msg struct {
+		ToolCallID string         `json:"toolCallId"`
+		ToolName   string         `json:"toolName"`
+		Args       map[string]any `json:"args"`
+	}
+	if json.Unmarshal(raw, &msg) != nil || msg.ToolCallID == "" {
+		return
+	}
+	if len(msg.Args) > 0 {
+		cp := make(map[string]any, len(msg.Args))
+		for k, v := range msg.Args {
+			cp[k] = v
+		}
+		s.mu.Lock()
+		if s.toolArgs == nil {
+			s.toolArgs = make(map[string]map[string]any)
+		}
+		s.toolArgs[msg.ToolCallID] = cp
+		s.mu.Unlock()
+	}
+	info := buildPiToolInfo(msg.ToolCallID, msg.ToolName, msg.Args, "", "running")
+	s.emit(harness.Event{Kind: harness.EventToolStarted, ItemID: msg.ToolCallID, Tool: info})
+}
+
+func (s *session) handleToolUpdate(raw json.RawMessage) {
+	var msg struct {
+		ToolCallID    string         `json:"toolCallId"`
+		ToolName      string         `json:"toolName"`
+		Args          map[string]any `json:"args"`
+		PartialResult any            `json:"partialResult"`
+	}
+	if json.Unmarshal(raw, &msg) != nil || msg.ToolCallID == "" {
+		return
+	}
+	args := msg.Args
+	s.mu.Lock()
+	if len(args) > 0 {
+		if s.toolArgs == nil {
+			s.toolArgs = make(map[string]map[string]any)
+		}
+		s.toolArgs[msg.ToolCallID] = args
+	} else {
+		args = s.toolArgs[msg.ToolCallID]
+	}
+	s.mu.Unlock()
+	info := buildPiToolInfo(msg.ToolCallID, msg.ToolName, args, extractPiToolOutput(msg.PartialResult), "running")
+	s.emit(harness.Event{Kind: harness.EventToolUpdated, ItemID: msg.ToolCallID, Tool: info})
+}
+
+func (s *session) handleToolEnd(raw json.RawMessage) {
+	var msg struct {
+		ToolCallID string `json:"toolCallId"`
+		ToolName   string `json:"toolName"`
+		Result     any    `json:"result"`
+		IsError    bool   `json:"isError"`
+	}
+	if json.Unmarshal(raw, &msg) != nil || msg.ToolCallID == "" {
+		return
+	}
+	s.mu.Lock()
+	args := s.toolArgs[msg.ToolCallID]
+	delete(s.toolArgs, msg.ToolCallID)
+	// Advance msgSeq after tool execution so any subsequent assistant reply always creates a
+	// new timeline item ordered AFTER the tool call even if a Pi build omits message_start.
+	s.msgSeq++
+	s.mu.Unlock()
+	status := "completed"
+	if msg.IsError {
+		status = "failed"
+	}
+	info := buildPiToolInfo(msg.ToolCallID, msg.ToolName, args, extractPiToolOutput(msg.Result), status)
+	s.emit(harness.Event{Kind: harness.EventToolCompleted, ItemID: msg.ToolCallID, Tool: info})
+}
+
+func (s *session) handleExtensionUIRequest(raw json.RawMessage) {
+	var req struct {
+		ID      string `json:"id"`
+		Method  string `json:"method"`
+		Title   string `json:"title"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &req) != nil || req.ID == "" {
+		return
+	}
+	switch req.Method {
+	case "confirm":
+		s.mu.Lock()
+		s.pendingApprovals[req.ID] = struct{}{}
+		s.mu.Unlock()
+		toolName := "Pi"
+		cmdStr := req.Title
+		risk := "medium"
+		lowerTitle := strings.ToLower(strings.TrimSpace(req.Title))
+		switch {
+		case strings.HasPrefix(lowerTitle, "bash:"):
+			toolName = "Command"
+			cmdStr = strings.TrimSpace(req.Title[len("bash:"):])
+			risk = "high"
+		case strings.HasPrefix(lowerTitle, "powershell:"):
+			toolName = "Command"
+			cmdStr = strings.TrimSpace(req.Title[len("powershell:"):])
+			risk = "high"
+		case strings.HasPrefix(lowerTitle, "edit:"):
+			toolName = "File edit"
+			cmdStr = strings.TrimSpace(req.Title[len("edit:"):])
+		case strings.HasPrefix(lowerTitle, "write:"):
+			toolName = "File edit"
+			cmdStr = strings.TrimSpace(req.Title[len("write:"):])
+		}
+		s.emit(harness.Event{
+			Kind: harness.EventApprovalRequested,
+			Approval: &harness.ApprovalRequest{
+				CorrelationID: req.ID,
+				ToolName:      toolName,
+				Command:       cmdStr,
+				Reason:        req.Message,
+				Risk:          risk,
+			},
+		})
+	case "select", "input", "editor":
+		// Headless Shoal does not render arbitrary extension TUI dialogs yet; cancel immediately
+		// so the Pi agent never deadlocks waiting for a response.
+		sendCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.rpc.Send(sendCtx, map[string]any{
+			"type":      "extension_ui_response",
+			"id":        req.ID,
+			"cancelled": true,
+		})
+		cancel()
+	}
+}
+
+func (s *session) handleAgentEnd(raw json.RawMessage) {
+	var msg struct {
+		Messages []struct {
+			Role         string `json:"role"`
+			StopReason   string `json:"stopReason"`
+			ErrorMessage string `json:"errorMessage"`
+		} `json:"messages"`
+	}
+	_ = json.Unmarshal(raw, &msg)
+
+	s.mu.Lock()
+	wasCancel := s.cancelRequested
+	stopReason := s.lastStopReason
+	errMsg := s.lastErrMsg
+	s.turnActive = false
+	s.cancelRequested = false
+	s.mu.Unlock()
+
+	for i := len(msg.Messages) - 1; i >= 0; i-- {
+		if msg.Messages[i].Role == "assistant" {
+			if msg.Messages[i].StopReason != "" {
+				stopReason = msg.Messages[i].StopReason
+			}
+			if msg.Messages[i].ErrorMessage != "" {
+				errMsg = msg.Messages[i].ErrorMessage
+			}
+			break
+		}
+	}
+
+	if wasCancel || stopReason == "aborted" {
+		s.emit(harness.Event{Kind: harness.EventTurnCancelled})
+		return
+	}
+	if stopReason == "error" || errMsg != "" {
+		if errMsg == "" {
+			errMsg = "pi turn failed"
+		}
+		s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: errMsg})
+		return
+	}
+	s.emit(harness.Event{Kind: harness.EventTurnCompleted})
+}
+
+func buildPiToolInfo(id, name string, args map[string]any, output, status string) *harness.ToolInfo {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	cat := "Search"
+	switch lower {
+	case "bash", "shell":
+		cat = "Shell"
+	case "read":
+		cat = "Read"
+	case "edit", "write":
+		cat = "Edit"
+	}
+	cmdStr, _ := args["command"].(string)
+	pathStr, _ := args["path"].(string)
+	if pathStr == "" {
+		pathStr, _ = args["file_path"].(string)
+	}
+	patternStr, _ := args["pattern"].(string)
+	if patternStr == "" {
+		patternStr, _ = args["query"].(string)
+	}
+	summary := strings.TrimSpace(cmdStr)
+	if summary == "" {
+		summary = strings.TrimSpace(pathStr)
+	}
+	if summary == "" {
+		summary = strings.TrimSpace(patternStr)
+	}
+	if summary == "" {
+		summary = name
+	}
+	capped, trunc := harness.CapOutput(output, harness.DefaultOutputCap)
+	return &harness.ToolInfo{
+		ToolCallID: id,
+		Name:       cat,
+		Category:   cat,
+		Title:      name,
+		Summary:    summary,
+		Command:    cmdStr,
+		FilePath:   pathStr,
+		Output:     capped,
+		Truncated:  trunc,
+		Status:     status,
+	}
+}
+
+func extractPiToolOutput(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return val
+	case map[string]any:
+		if content, ok := val["content"].([]any); ok {
+			var sb strings.Builder
+			for _, part := range content {
+				if m, ok := part.(map[string]any); ok {
+					if txt, ok := m["text"].(string); ok {
+						if sb.Len() > 0 {
+							sb.WriteByte('\n')
+						}
+						sb.WriteString(txt)
+					}
+				}
+			}
+			if sb.Len() > 0 {
+				return sb.String()
+			}
+		}
+		b, _ := json.Marshal(val)
+		return string(b)
+	default:
+		b, _ := json.Marshal(val)
+		return string(b)
+	}
+}
+
+// piRPC implements Pi's newline-delimited JSON RPC framing on stdin/stdout with
+// context-bounded writes and non-dropping, cancellable event delivery.
+type piRPC struct {
+	w          io.WriteCloser
+	closeWOnce sync.Once
+	writeCh    chan piWriteReq
+	done       chan struct{}
+	nextID     atomic.Int64
+	mu         sync.Mutex
+	pending    map[string]chan piRPCResult
+	events     chan json.RawMessage
+	readErr    error
+	closed     bool
+}
+
+type piWriteReq struct {
+	data []byte
+	res  chan error
+}
+
+type piRPCResult struct {
+	data json.RawMessage
+	err  error
+}
+
+func newPiRPC(w io.WriteCloser, r io.Reader) *piRPC {
+	c := &piRPC{
+		w:       w,
+		writeCh: make(chan piWriteReq, 32),
+		done:    make(chan struct{}),
+		pending: make(map[string]chan piRPCResult),
+		events:  make(chan json.RawMessage, 256),
+	}
+	go c.writeLoop()
+	go c.readLoop(r)
+	return c
+}
+
+func (c *piRPC) Events() <-chan json.RawMessage { return c.events }
+
+func (c *piRPC) ReadError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.readErr
+}
+
+func (c *piRPC) writeLoop() {
+	for {
+		select {
+		case req := <-c.writeCh:
+			_, err := c.w.Write(req.data)
+			req.res <- err
+		case <-c.done:
+			return
+		}
+	}
+}
+
+func (c *piRPC) Send(ctx context.Context, payload map[string]any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	req := piWriteReq{data: b, res: make(chan error, 1)}
+	select {
+	case c.writeCh <- req:
+	case <-c.done:
+		return io.EOF
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-req.res:
+		return err
+	case <-c.done:
+		return io.EOF
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *piRPC) Call(ctx context.Context, payload map[string]any) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id := fmt.Sprintf("shoal-%d", c.nextID.Add(1))
+	payload["id"] = id
+	ch := make(chan piRPCResult, 1)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, io.EOF
+	}
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	if err := c.Send(ctx, payload); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, err
+	}
+	select {
+	case res := <-ch:
+		return res.data, res.err
+	case <-c.done:
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, io.EOF
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (c *piRPC) closeStdin() error {
+	var err error
+	c.closeWOnce.Do(func() {
+		err = c.w.Close()
+	})
+	return err
+}
+
+func (c *piRPC) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return c.closeStdin()
+	}
+	c.closed = true
+	close(c.done)
+	pending := c.pending
+	c.pending = make(map[string]chan piRPCResult)
+	c.mu.Unlock()
+	for _, ch := range pending {
+		ch <- piRPCResult{err: io.EOF}
+	}
+	return c.closeStdin()
+}
+
+func (c *piRPC) readLoop(r io.Reader) {
+	defer close(c.events)
+	br := bufio.NewReaderSize(r, 64*1024)
+	for {
+		line, err := readBoundedJSONLine(br, maxRPCLineBytes)
+		if err != nil {
+			if err != io.EOF {
+				c.mu.Lock()
+				if c.readErr == nil {
+					c.readErr = err
+				}
+				c.mu.Unlock()
+			}
+			c.failAll(err)
+			return
+		}
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+			continue
+		}
+		var env struct {
+			ID      string          `json:"id"`
+			Type    string          `json:"type"`
+			Success bool            `json:"success"`
+			Data    json.RawMessage `json:"data"`
+			Error   string          `json:"error"`
+		}
+		if json.Unmarshal([]byte(trimmed), &env) != nil {
+			continue
+		}
+		if env.Type == "response" && env.ID != "" {
+			c.mu.Lock()
+			ch, ok := c.pending[env.ID]
+			delete(c.pending, env.ID)
+			c.mu.Unlock()
+			if ok {
+				if !env.Success {
+					msg := env.Error
+					if msg == "" {
+						msg = "pi rpc command failed"
+					}
+					ch <- piRPCResult{err: fmt.Errorf("%s", msg)}
+				} else {
+					ch <- piRPCResult{data: env.Data}
+				}
+			}
+			continue
+		}
+		// Never silently drop session events (approvals, messages, agent_end): block cleanly until
+		// consumed or until the RPC session closes.
+		select {
+		case c.events <- json.RawMessage(trimmed):
+		case <-c.done:
+			return
+		}
+	}
+}
+
+func (c *piRPC) failAll(err error) {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.done)
+	}
+	pending := c.pending
+	c.pending = make(map[string]chan piRPCResult)
+	c.mu.Unlock()
+	for _, ch := range pending {
+		ch <- piRPCResult{err: err}
+	}
+	_ = c.closeStdin()
+}
+
+func readBoundedJSONLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, isPrefix, err := br.ReadLine()
+		if err != nil {
+			return nil, err
+		}
+		if len(out)+len(frag) > maxBytes {
+			return nil, fmt.Errorf("pi rpc frame exceeded %d byte limit", maxBytes)
+		}
+		out = append(out, frag...)
+		if !isPrefix {
+			return out, nil
+		}
+	}
+}

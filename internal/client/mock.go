@@ -803,13 +803,28 @@ func (m *MockClient) seed() {
 			Available:       true,
 			ReasoningEffort: true,
 			Models:          []string{"gpt-5.4", "gpt-5.4-mini"},
-			Detail:          "codex app-server",
+			ModelCatalog: []ModelInfo{
+				{ID: "gpt-5.4", DisplayName: "gpt-5.4", IsDefault: true, SupportedReasoningEffort: []string{"low", "medium", "high", "max"}, DefaultReasoningEffort: "high"},
+				{ID: "gpt-5.4-mini", DisplayName: "gpt-5.4-mini", SupportedReasoningEffort: []string{"low", "medium", "high", "max"}, DefaultReasoningEffort: "medium"},
+			},
+			Detail: "codex app-server",
 		},
 		{
 			Provider:  ProviderClaude,
 			Available: true,
 			Models:    []string{"claude-sonnet-4.6", "claude-opus-4.6"},
 			Detail:    "claude-agent-acp",
+		},
+		{
+			Provider:        ProviderPi,
+			Available:       true,
+			Version:         "v1.9.1",
+			ReasoningEffort: true,
+			Models:          []string{"magpie/nas/zhipu/glm-5.4"},
+			ModelCatalog: []ModelInfo{
+				{ID: "magpie/nas/zhipu/glm-5.4", DisplayName: "GLM-5.4", Provider: "magpie", IsDefault: true, SupportedReasoningEffort: []string{"low", "high", "max"}, DefaultReasoningEffort: "high"},
+			},
+			Detail: "pi rpc",
 		},
 	}
 

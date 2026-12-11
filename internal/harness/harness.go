@@ -47,6 +47,7 @@ type ResumeOptions struct {
 // PromptInput carries user input for a single turn.
 type PromptInput struct {
 	Text            string
+	Model           string
 	ReasoningEffort string
 }
 
@@ -66,6 +67,29 @@ type ConfigurableAdapter interface {
 	SetBinaryOverride(path string)
 }
 
+// CacheInvalidator is optionally implemented by adapters that cache dynamic model catalogs
+// so explicit provider refresh/re-probe calls fetch fresh runtime metadata.
+type CacheInvalidator interface {
+	InvalidateCache()
+}
+
+// FastCapabilitiesProvider is optionally implemented by adapters that can report static
+// capabilities (such as Resume/Cancel/Approvals) without spawning a live model-discovery subprocess.
+type FastCapabilitiesProvider interface {
+	StaticCapabilities() protocol.Capabilities
+}
+
+// SupportsResume reports whether ad supports resuming sessions without triggering live model discovery.
+func SupportsResume(ad Adapter) bool {
+	if ad == nil {
+		return false
+	}
+	if fast, ok := ad.(FastCapabilitiesProvider); ok {
+		return fast.StaticCapabilities().Resume
+	}
+	return ad.Capabilities().Resume
+}
+
 // Session represents a live provider session managed by an Adapter.
 type Session interface {
 	ProviderSessionID() string
@@ -83,6 +107,8 @@ const (
 	EventSessionReady      EventKind = "session_ready"
 	EventMessageDelta      EventKind = "message_delta"
 	EventMessageCompleted  EventKind = "message_completed"
+	EventThinkingDelta     EventKind = "thinking_delta"
+	EventThinkingCompleted EventKind = "thinking_completed"
 	EventToolStarted       EventKind = "tool_started"
 	EventToolUpdated       EventKind = "tool_updated"
 	EventToolCompleted     EventKind = "tool_completed"

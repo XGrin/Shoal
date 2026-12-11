@@ -23,6 +23,7 @@ func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
 	ap := DefaultAgentPrefs()
 	ap.DisabledProviders[string(ProviderClaude)] = true
 	ap.DisabledModels[ModelPrefKey(ProviderCodex, "gpt-5.4-mini")] = true
+	ap.FavoriteModels[ModelPrefKey(ProviderPi, "magpie/deepseek-v4.1-flash")] = true
 	ap.CustomModels[string(ProviderCodex)] = []string{"gpt-5.4-codex"}
 	if err := st.SaveAgentPrefs(ap); err != nil {
 		t.Fatalf("save agent prefs: %v", err)
@@ -41,6 +42,9 @@ func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
 	if ap2.IsModelEnabled(ProviderCodex, "gpt-5.4-mini") || !ap2.IsModelEnabled(ProviderCodex, "gpt-5.4") {
 		t.Fatalf("model enabled state mismatch: %+v", ap2)
 	}
+	if !ap2.IsModelFavorite(ProviderPi, "magpie/deepseek-v4.1-flash") {
+		t.Fatalf("favorite model not persisted: %+v", ap2.FavoriteModels)
+	}
 	if len(ap2.CustomModels[string(ProviderCodex)]) != 1 || ap2.CustomModels[string(ProviderCodex)][0] != "gpt-5.4-codex" {
 		t.Fatalf("custom models mismatch: %+v", ap2.CustomModels)
 	}
@@ -52,5 +56,20 @@ func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
 	ap3 := st2.LoadAgentPrefs()
 	if ap3.IsProviderEnabled(ProviderClaude) || len(ap3.CustomModels[string(ProviderCodex)]) != 1 {
 		t.Fatalf("AgentPrefs clobbered after Save: %+v", ap3)
+	}
+
+	// InputPrefs defaults to EnterToSend=true and persists independently of other sections.
+	if in := st2.LoadInputPrefs(); !in.EnterToSend {
+		t.Fatalf("expected default EnterToSend=true, got %+v", in)
+	}
+	if err := st2.SaveInputPrefs(InputPrefs{EnterToSend: false}); err != nil {
+		t.Fatalf("save input prefs: %v", err)
+	}
+	st3 := NewPrefsStore(dir)
+	if in := st3.LoadInputPrefs(); in.EnterToSend {
+		t.Fatalf("expected persisted EnterToSend=false, got %+v", in)
+	}
+	if le := st3.Load(); !le.AutoStartOnLaunch || le.StopOnExit {
+		t.Fatalf("LocalEnginePrefs clobbered after SaveInputPrefs: %+v", le)
 	}
 }

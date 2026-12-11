@@ -612,8 +612,18 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 		c.sendResult(req.ID, map[string]bool{"ok": true})
 
 	case protocol.MethodProviderList:
+		var p protocol.ProviderListParams
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &p)
+		}
+		var providers []protocol.Capabilities
+		if p.Refresh {
+			providers = c.srv.eng.RefreshProviders()
+		} else {
+			providers = c.srv.eng.ListProviders()
+		}
 		c.sendResult(req.ID, protocol.ProviderListResult{
-			Providers: c.srv.eng.ListProviders(),
+			Providers: providers,
 		})
 
 	case protocol.MethodProviderConfigure:

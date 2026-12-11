@@ -24,6 +24,16 @@ const (
 	ConnVersionMismatch ConnState = "version_mismatch"
 )
 
+// ModelInfo describes a model advertised dynamically by a Host Engine provider.
+type ModelInfo struct {
+	ID                       string
+	DisplayName              string
+	Provider                 string
+	IsDefault                bool
+	SupportedReasoningEffort []string
+	DefaultReasoningEffort   string
+}
+
 // ProviderCapability advertises an Agent backend registered on a Host Engine.
 type ProviderCapability struct {
 	Provider        Provider
@@ -36,6 +46,7 @@ type ProviderCapability struct {
 	Streaming       bool
 	ReasoningEffort bool
 	Models          []string
+	ModelCatalog    []ModelInfo
 	Detail          string
 }
 
@@ -84,6 +95,7 @@ type Provider string
 const (
 	ProviderClaude Provider = "claude"
 	ProviderCodex  Provider = "codex"
+	ProviderPi     Provider = "pi"
 )
 
 // PermissionMode controls how the Agent requests approval on the target Host.
@@ -138,6 +150,7 @@ type ItemKind string
 const (
 	ItemUserMessage      ItemKind = "user_message"
 	ItemAssistantMessage ItemKind = "assistant_message"
+	ItemThinking         ItemKind = "thinking"
 	ItemToolCall         ItemKind = "tool_call"
 	ItemApproval         ItemKind = "approval"
 	ItemStatusNotice     ItemKind = "status_notice"
@@ -205,16 +218,17 @@ type StatusNotice struct {
 
 // Item is a single entry in a session's transcript.
 type Item struct {
-	ID        string
-	SessionID string
-	TurnID    string
-	Kind      ItemKind
-	Markdown  string
-	Streaming bool
-	Tool      *ToolCall
-	Approval  *Approval
-	Notice    *StatusNotice
-	CreatedAt time.Time
+	ID         string
+	SessionID  string
+	TurnID     string
+	Kind       ItemKind
+	Markdown   string
+	DurationMS int64
+	Streaming  bool
+	Tool       *ToolCall
+	Approval   *Approval
+	Notice     *StatusNotice
+	CreatedAt  time.Time
 }
 
 // DiffFile represents a modified file in the session's workspace for native Diff inspection.

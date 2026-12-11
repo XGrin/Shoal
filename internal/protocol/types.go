@@ -88,6 +88,7 @@ type Provider string
 const (
 	ProviderCodex  Provider = "codex"
 	ProviderClaude Provider = "claude"
+	ProviderPi     Provider = "pi"
 	ProviderACP    Provider = "acp"
 )
 
@@ -148,6 +149,7 @@ type ItemKind string
 const (
 	ItemUserMessage      ItemKind = "user_message"
 	ItemAssistantMessage ItemKind = "assistant_message"
+	ItemThinking         ItemKind = "thinking"
 	ItemToolCall         ItemKind = "tool_call"
 	ItemApproval         ItemKind = "approval"
 	ItemStatusNotice     ItemKind = "status_notice"
@@ -166,6 +168,8 @@ const (
 	EventMessageCreated    EventKind = "message.created"
 	EventMessageDelta      EventKind = "message.delta"
 	EventMessageCompleted  EventKind = "message.completed"
+	EventThinkingDelta     EventKind = "thinking.delta"
+	EventThinkingCompleted EventKind = "thinking.completed"
 	EventToolStarted       EventKind = "tool.started"
 	EventToolUpdated       EventKind = "tool.updated"
 	EventToolFinished      EventKind = "tool.finished"
@@ -176,19 +180,30 @@ const (
 	EventSessionDeleted    EventKind = "session.deleted"
 )
 
+// ModelInfo describes a single model discovered dynamically from an Agent runtime.
+type ModelInfo struct {
+	ID                       string   `json:"id"`
+	DisplayName              string   `json:"display_name,omitempty"`
+	Provider                 string   `json:"provider,omitempty"`
+	IsDefault                bool     `json:"is_default,omitempty"`
+	SupportedReasoningEffort []string `json:"supported_reasoning_effort,omitempty"`
+	DefaultReasoningEffort   string   `json:"default_reasoning_effort,omitempty"`
+}
+
 // Capabilities advertises what a provider adapter supports on this Engine.
 type Capabilities struct {
-	Provider        Provider `json:"provider"`
-	Available       bool     `json:"available"`
-	Version         string   `json:"version,omitempty"`
-	BinaryPath      string   `json:"binary_path,omitempty"`
-	Resume          bool     `json:"resume"`
-	Cancel          bool     `json:"cancel"`
-	Approvals       bool     `json:"approvals"`
-	Streaming       bool     `json:"streaming"`
-	ReasoningEffort bool     `json:"reasoning_effort,omitempty"`
-	Models          []string `json:"models,omitempty"`
-	Detail          string   `json:"detail,omitempty"`
+	Provider        Provider    `json:"provider"`
+	Available       bool        `json:"available"`
+	Version         string      `json:"version,omitempty"`
+	BinaryPath      string      `json:"binary_path,omitempty"`
+	Resume          bool        `json:"resume"`
+	Cancel          bool        `json:"cancel"`
+	Approvals       bool        `json:"approvals"`
+	Streaming       bool        `json:"streaming"`
+	ReasoningEffort bool        `json:"reasoning_effort,omitempty"`
+	Models          []string    `json:"models,omitempty"`
+	ModelCatalog    []ModelInfo `json:"model_catalog,omitempty"`
+	Detail          string      `json:"detail,omitempty"`
 }
 
 // HelloParams is sent by clients on system.hello for protocol version negotiation.
@@ -262,9 +277,10 @@ type Item struct {
 	UpdatedAt time.Time       `json:"updated_at"`
 }
 
-// MessagePayload is the structured payload for user_message and assistant_message items.
+// MessagePayload is the structured payload for user_message, assistant_message, and thinking items.
 type MessagePayload struct {
-	Text string `json:"text"`
+	Text       string `json:"text"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
 }
 
 // ToolPayload is the structured payload for tool_call items.
@@ -469,6 +485,10 @@ type RemoteAccessStatus struct {
 type RemoteAccessSetParams struct {
 	Enabled    bool   `json:"enabled"`
 	ListenAddr string `json:"listen_addr,omitempty"`
+}
+
+type ProviderListParams struct {
+	Refresh bool `json:"refresh,omitempty"`
 }
 
 type ProviderListResult struct {

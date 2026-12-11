@@ -19,6 +19,7 @@ import (
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/harness/acp"
 	"github.com/XGrin/Shoal/internal/harness/codex"
+	"github.com/XGrin/Shoal/internal/harness/pi"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/transport"
 )
@@ -47,6 +48,7 @@ type Options struct {
 	TokenFile       string
 	CodexBin        string
 	ACPBin          string
+	PiBin           string
 	Adapters        []harness.Adapter
 	Stdout          io.Writer
 	PrintDiscovery  bool
@@ -88,6 +90,7 @@ func Run(ctx context.Context, opts Options) error {
 		adapters = []harness.Adapter{
 			codex.NewAdapter(codex.Config{Binary: opts.CodexBin}),
 			acp.NewClaudeAdapter(opts.ACPBin),
+			pi.NewAdapter(pi.Config{Binary: opts.PiBin}),
 		}
 	}
 

@@ -307,8 +307,8 @@ func TestTwoRemoteEnginesIsolationMultiClientApprovalRaceAndCertRotation(t *test
 	}
 
 	waitFor(t, 4*time.Second, "both clients see turn completed after approval", func() bool {
-		_, dItems, _, _ := desktop.SessionDetail(sessA.Key())
-		_, mItems, _, _ := mobile.SessionDetail(mKeyA)
+		dSess, dItems, _, _ := desktop.SessionDetail(sessA.Key())
+		mSess, mItems, _, _ := mobile.SessionDetail(mKeyA)
 		has := func(items []client.Item) bool {
 			for _, it := range items {
 				if it.Markdown == "Host A approved once" {
@@ -317,7 +317,7 @@ func TestTwoRemoteEnginesIsolationMultiClientApprovalRaceAndCertRotation(t *test
 			}
 			return false
 		}
-		return has(dItems) && has(mItems)
+		return dSess.State == client.SessionIdle && mSess.State == client.SessionIdle && has(dItems) && has(mItems)
 	})
 
 	// Simulate Mobile backgrounding (closing its client) while a turn runs on Engine A,

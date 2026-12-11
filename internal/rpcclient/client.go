@@ -230,6 +230,12 @@ func (c *Client) ListProviders(ctx context.Context) ([]protocol.Capabilities, er
 	return out.Providers, err
 }
 
+func (c *Client) RefreshProviders(ctx context.Context) ([]protocol.Capabilities, error) {
+	var out protocol.ProviderListResult
+	err := c.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{Refresh: true}, &out)
+	return out.Providers, err
+}
+
 func (c *Client) ConfigureProvider(ctx context.Context, provider protocol.Provider, binaryPath string) (protocol.Capabilities, error) {
 	var out protocol.Capabilities
 	err := c.Call(ctx, protocol.MethodProviderConfigure, protocol.ProviderConfigureParams{

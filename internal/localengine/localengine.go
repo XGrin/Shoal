@@ -54,6 +54,7 @@ type Config struct {
 	ShoaldPath      string
 	CodexBin        string
 	ACPBin          string
+	PiBin           string
 	AllowSelfDaemon bool
 	ReadyTimeout    time.Duration
 	// ExtraEnv is optionally appended to the spawned daemon environment (used by tests).
@@ -330,6 +331,9 @@ func ResolveCommand(cfg Config) (string, []string, error) {
 	}
 	if cfg.ACPBin != "" {
 		args = append(args, "-acp-bin", cfg.ACPBin)
+	}
+	if cfg.PiBin != "" {
+		args = append(args, "-pi-bin", cfg.PiBin)
 	}
 	return bin, args, nil
 }

@@ -611,7 +611,7 @@ func (c *EngineClient) RefreshProviders(ctx context.Context, hostID string) ([]P
 	if err != nil {
 		return nil, err
 	}
-	raw, err := rpc.ListProviders(ctx)
+	raw, err := rpc.RefreshProviders(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2249,6 +2249,62 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			}
 		}
 
+	case protocol.EventThinkingDelta:
+		var p struct {
+			Delta string `json:"delta"`
+			Text  string `json:"text"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && ev.ItemID != "" {
+			if existing, ok := sc.itemByID[ev.ItemID]; ok {
+				if p.Text != "" {
+					existing.Markdown = p.Text
+				} else {
+					existing.Markdown += p.Delta
+				}
+				existing.Streaming = true
+				cp := cloneItem(existing)
+				out = append(out, Event{Kind: EventItemDelta, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, ItemID: ev.ItemID, Delta: p.Delta, Item: &cp})
+			} else {
+				text := p.Text
+				if text == "" {
+					text = p.Delta
+				}
+				it := &Item{
+					ID:        ev.ItemID,
+					SessionID: ev.SessionID,
+					TurnID:    ev.TurnID,
+					Kind:      ItemThinking,
+					Markdown:  text,
+					Streaming: true,
+					CreatedAt: ev.Timestamp,
+				}
+				sc.items = append(sc.items, it)
+				sc.itemByID[it.ID] = it
+				cp := cloneItem(it)
+				out = append(out, Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: it.ID, Item: &cp})
+			}
+		}
+
+	case protocol.EventThinkingCompleted:
+		var pit protocol.Item
+		if json.Unmarshal(ev.Payload, &pit) == nil && pit.ID != "" {
+			ci := convertProtocolItem(pit, hc.host, ws)
+			ci.Streaming = false
+			if existing, ok := sc.itemByID[ci.ID]; ok {
+				existing.Markdown = ci.Markdown
+				existing.DurationMS = ci.DurationMS
+				existing.Streaming = false
+				cp := cloneItem(existing)
+				out = append(out, Event{Kind: EventItemCompleted, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &cp})
+			} else {
+				cp := ci
+				sc.items = append(sc.items, &cp)
+				sc.itemByID[ci.ID] = &cp
+				em := cloneItem(&cp)
+				out = append(out, Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &em})
+			}
+		}
+
 	case protocol.EventMessageDelta:
 		var p struct {
 			Delta string `json:"delta"`
@@ -2475,6 +2531,20 @@ func convertCapabilities(in []protocol.Capabilities) []ProviderCapability {
 	out := make([]ProviderCapability, len(in))
 	for i, cap := range in {
 		models := append([]string(nil), cap.Models...)
+		var catalog []ModelInfo
+		if len(cap.ModelCatalog) > 0 {
+			catalog = make([]ModelInfo, len(cap.ModelCatalog))
+			for j, m := range cap.ModelCatalog {
+				catalog[j] = ModelInfo{
+					ID:                       m.ID,
+					DisplayName:              m.DisplayName,
+					Provider:                 m.Provider,
+					IsDefault:                m.IsDefault,
+					SupportedReasoningEffort: append([]string(nil), m.SupportedReasoningEffort...),
+					DefaultReasoningEffort:   m.DefaultReasoningEffort,
+				}
+			}
+		}
 		out[i] = ProviderCapability{
 			Provider:        Provider(cap.Provider),
 			Available:       cap.Available,
@@ -2486,6 +2556,7 @@ func convertCapabilities(in []protocol.Capabilities) []ProviderCapability {
 			Streaming:       cap.Streaming,
 			ReasoningEffort: cap.ReasoningEffort,
 			Models:          models,
+			ModelCatalog:    catalog,
 			Detail:          cap.Detail,
 		}
 	}
@@ -2533,10 +2604,11 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 		CreatedAt: pit.CreatedAt,
 	}
 	switch pit.Kind {
-	case protocol.ItemUserMessage, protocol.ItemAssistantMessage:
+	case protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemThinking:
 		var mp protocol.MessagePayload
 		if json.Unmarshal(pit.Payload, &mp) == nil {
 			it.Markdown = mp.Text
+			it.DurationMS = mp.DurationMS
 		}
 	case protocol.ItemToolCall:
 		var tp protocol.ToolPayload
@@ -2668,6 +2740,14 @@ func cloneHost(h Host) Host {
 		cp.Providers = make([]ProviderCapability, len(h.Providers))
 		for i, p := range h.Providers {
 			p.Models = append([]string(nil), p.Models...)
+			if len(p.ModelCatalog) > 0 {
+				cat := make([]ModelInfo, len(p.ModelCatalog))
+				for j, m := range p.ModelCatalog {
+					m.SupportedReasoningEffort = append([]string(nil), m.SupportedReasoningEffort...)
+					cat[j] = m
+				}
+				p.ModelCatalog = cat
+			}
 			cp.Providers[i] = p
 		}
 	}

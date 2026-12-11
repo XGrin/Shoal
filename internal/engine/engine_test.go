@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,6 +66,29 @@ func (s *fakeSession) Events() <-chan harness.Event { return s.events }
 func (s *fakeSession) Prompt(_ context.Context, input harness.PromptInput) error {
 	go func() {
 		switch input.Text {
+		case "thinking-idempotent":
+			// Completed before delta + late delta + duplicate completion must not panic or revert to streaming.
+			s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-idem", Text: "final thought"}
+			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-idem", Text: "late delta"}
+			s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-idem", Text: "dup thought"}
+			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		case "thinking-eof-crash":
+			// Emit streaming thinking delta then crash/close channel without EventThinkingCompleted or EventTurnFailed.
+			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-crash", Text: "halfway thinking"}
+			_ = s.Close()
+		case "thinking-flow":
+			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-1", Text: "Plan: "}
+			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-1", Text: "remove test.txt"}
+			s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-1", Text: "Plan: remove test.txt"}
+			s.events <- harness.Event{Kind: harness.EventToolStarted, ItemID: "tc-1", Tool: &harness.ToolInfo{
+				ToolCallID: "tc-1", Name: "Shell", Category: "Shell", Summary: "trash test.txt", Command: "trash test.txt", Status: "running",
+			}}
+			s.events <- harness.Event{Kind: harness.EventToolCompleted, ItemID: "tc-1", Tool: &harness.ToolInfo{
+				ToolCallID: "tc-1", Name: "Shell", Category: "Shell", Summary: "trash test.txt", Command: "trash test.txt", Output: "ok", Status: "completed",
+			}}
+			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "msg-after", Text: "Deleted test.txt."}
+			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "msg-after", Text: "Deleted test.txt."}
+			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
 		case "approve-flow":
 			s.events <- harness.Event{
 				Kind:   harness.EventToolStarted,
@@ -709,5 +733,180 @@ func TestEngineConfigureAndInstallProviderValidation(t *testing.T) {
 	list := eng2.ListProviders()
 	if len(list) != 1 || list[0].BinaryPath != customBin {
 		t.Fatalf("expected persisted custom binary path %q after reopen, got %+v", customBin, list)
+	}
+}
+
+func TestEngineThinkingPersistenceAndOrder(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderPi}
+
+	eng, err := Open(Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{ad},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	if _, err := eng.StartTurn(context.Background(), "cli-1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "thinking-flow"},
+	}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	var sawThinkDelta, sawThinkDone, sawTurnDone bool
+	timeout := time.After(4 * time.Second)
+	for !sawTurnDone {
+		select {
+		case ev := <-sub.Events:
+			switch ev.Kind {
+			case protocol.EventThinkingDelta:
+				sawThinkDelta = true
+			case protocol.EventThinkingCompleted:
+				sawThinkDone = true
+			case protocol.EventTurnFinished:
+				sawTurnDone = true
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for turn with thinking to finish")
+		}
+	}
+	if !sawThinkDelta || !sawThinkDone {
+		t.Fatalf("expected EventThinkingDelta and EventThinkingCompleted, got delta=%v done=%v", sawThinkDelta, sawThinkDone)
+	}
+
+	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if len(snap.Items) != 4 {
+		t.Fatalf("expected 4 items (user, thinking, tool, assistant), got %d: %+v", len(snap.Items), snap.Items)
+	}
+	wantKinds := []protocol.ItemKind{
+		protocol.ItemUserMessage,
+		protocol.ItemThinking,
+		protocol.ItemToolCall,
+		protocol.ItemAssistantMessage,
+	}
+	for i, wk := range wantKinds {
+		if snap.Items[i].Kind != wk {
+			t.Fatalf("item[%d] kind=%s, want %s", i, snap.Items[i].Kind, wk)
+		}
+	}
+	var mp protocol.MessagePayload
+	if err := json.Unmarshal(snap.Items[1].Payload, &mp); err != nil || mp.Text != "Plan: remove test.txt" {
+		t.Fatalf("unexpected thinking payload: %q err=%v", string(snap.Items[1].Payload), err)
+	}
+}
+
+func TestEngineThinkingIdempotentCompletionAndEOFReconciliation(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderPi}
+	eng, err := Open(Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{ad},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	// 1. Completed thinking item absorbs late delta & duplicate completion without panic or reverting to streaming.
+	if _, err := eng.StartTurn(context.Background(), "cli-1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "thinking-idempotent"},
+	}); err != nil {
+		t.Fatalf("StartTurn thinking-idempotent: %v", err)
+	}
+	for {
+		select {
+		case ev := <-sub.Events:
+			if ev.Kind == protocol.EventTurnFinished {
+				goto checkIdem
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timeout waiting for thinking-idempotent")
+		}
+	}
+checkIdem:
+	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	var thinkItem protocol.Item
+	for _, it := range snap.Items {
+		if it.Kind == protocol.ItemThinking {
+			thinkItem = it
+		}
+	}
+	if thinkItem.Status != "completed" {
+		t.Fatalf("expected completed thinking status, got %q", thinkItem.Status)
+	}
+	var mp protocol.MessagePayload
+	if err := json.Unmarshal(thinkItem.Payload, &mp); err != nil || mp.Text != "final thought" {
+		t.Fatalf("late delta or dup completion overwrote thinking text: %q", mp.Text)
+	}
+
+	// 2. Unexpected EOF mid-thinking must finalize open thinking item to "completed" (never stuck "streaming").
+	if _, err := eng.StartTurn(context.Background(), "cli-1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "thinking-eof-crash"},
+	}); err != nil {
+		t.Fatalf("StartTurn thinking-eof-crash: %v", err)
+	}
+	for {
+		select {
+		case ev := <-sub.Events:
+			if ev.Kind == protocol.EventTurnFailed {
+				goto checkEOF
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timeout waiting for thinking-eof-crash")
+		}
+	}
+checkEOF:
+	snap2, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot after EOF: %v", err)
+	}
+	for _, it := range snap2.Items {
+		if it.Kind == protocol.ItemThinking && it.Status == "streaming" {
+			t.Fatalf("thinking item %s left stuck in streaming after provider EOF", it.ID)
+		}
 	}
 }
