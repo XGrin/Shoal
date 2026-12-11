@@ -2,6 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"math"
+	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
@@ -121,44 +124,48 @@ func (a *App) transcriptPane(mode layoutMode) {
 					})
 				})
 
-				padX := float32(28)
-				if mode == layoutMobile {
-					padX = 14
-				}
-				list := myui.List(a.rows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
-					a.renderTranscriptRow(r)
-				}).
-					FollowEnd().
-					Overscan(4).
-					RowStyle(s.Padding(6, padX)).
-					Style(s.Grow(1), s.Width(s.Fill))
-				a.listEl = list
+				// Keep the virtualized list and its floating "Jump to latest" pill in their own
+				// relative container above the composer so the pill never overlaps composer controls.
+				myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative)).Children(func() {
+					padX := float32(28)
+					if mode == layoutMobile {
+						padX = 14
+					}
+					list := myui.List(a.displayRows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
+						a.renderTranscriptRow(r)
+					}).
+						FollowEnd().
+						Overscan(4).
+						RowStyle(s.Padding(6, padX)).
+						Style(s.Grow(1), s.Width(s.Fill))
+					a.listEl = list
 
-				// Subtle floating "Jump to latest" pill when scrolled up
-				myui.Show(func() bool { return !list.AtEnd() }, func() {
-					myui.Row().Style(
-						s.Position(s.Absolute), s.Bottom(12), s.Right(20),
-					).Children(func() {
-						pill := myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-							s.Padding(6, 12), s.Radius(16),
-							s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-							s.Shadow(colComposerLift), s.Hover(s.Background(colRowHover)),
-							s.Cursor(s.CursorPointer),
-						).Focusable().Role(myui.RoleButton).
-							Label(func() string { return a.str().JumpToLatest }).
-							OnClick(func() {
-								a.unseenSinceScroll.Set(0)
-								list.ScrollToEnd()
+					// Subtle floating "Jump to latest" pill anchored cleanly above the composer
+					myui.Show(func() bool { return !list.AtEnd() }, func() {
+						myui.Row().Style(
+							s.Position(s.Absolute), s.Bottom(10), s.Right(20),
+						).Children(func() {
+							pill := myui.Row().Style(
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+								s.Padding(6, 12), s.Radius(16),
+								s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+								s.Shadow(colComposerLift), s.Hover(s.Background(colRowHover)),
+								s.Cursor(s.CursorPointer),
+							).Focusable().Role(myui.RoleButton).
+								Label(func() string { return a.str().JumpToLatest }).
+								OnClick(func() {
+									a.unseenSinceScroll.Set(0)
+									list.ScrollToEnd()
+								})
+							pill.Children(func() {
+								myui.Text(func() string {
+									cp := a.str()
+									if n := a.unseenSinceScroll.Get(); n > 0 {
+										return fmt.Sprintf("↓ %s (%d)", cp.JumpToLatest, n)
+									}
+									return "↓ " + cp.JumpToLatest
+								}).Style(s.FontSize(12), s.FontWeight(s.Medium))
 							})
-						pill.Children(func() {
-							myui.Text(func() string {
-								cp := a.str()
-								if n := a.unseenSinceScroll.Get(); n > 0 {
-									return fmt.Sprintf("↓ %s (%d)", cp.JumpToLatest, n)
-								}
-								return "↓ " + cp.JumpToLatest
-							}).Style(s.FontSize(12), s.FontWeight(s.Medium))
 						})
 					})
 				})
@@ -188,6 +195,9 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 					markdown.Stream(r.text, r.done, &a.mdOpts)
 				})
 
+			case client.ItemThinking:
+				a.renderThinkingRow(r)
+
 			case client.ItemToolCall:
 				a.renderToolActivity(r)
 
@@ -209,6 +219,111 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 				}
 			}
 		})
+	})
+}
+
+// renderThinkingRow mirrors Zeron's thinking UX:
+// while streaming, shows a smooth purple dashed rotating ring + "构思… 2秒" / "Thinking… 2s";
+// once complete, collapses into a quiet disclosure row ("› 思考过程" / "› Thought process")
+// that expands inline to reveal the model's reasoning text.
+func (a *App) renderThinkingRow(r *transcriptRow) {
+	if r.expanded == nil {
+		r.expanded = myui.NewSignal(false)
+	}
+	myui.Column().Style(s.Width(s.Fill), s.Padding(2, 0)).Children(func() {
+		co := myui.CollapsibleBase(r.expanded)
+		co.Trigger.
+			Label(func() string {
+				cp := a.str()
+				if !r.done.Get() && a.activeSess.Get().State == client.SessionRunning {
+					return cp.ThinkingProgress
+				}
+				return cp.ThoughtProcess
+			}).
+			Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+				s.Padding(4, 2), s.Radius(6),
+				s.Hover(s.Background(colRowHover)),
+				s.Cursor(s.CursorPointer),
+			).Children(func() {
+			myui.Dynamic(func() {
+				cp := a.str()
+				streaming := !r.done.Get() && a.activeSess.Get().State == client.SessionRunning
+				if streaming {
+					// Read thinkingClock so elapsed seconds tick smoothly once per second.
+					_ = a.thinkingClock.Get()
+					sec := int(time.Since(r.startedAt).Seconds())
+					if sec < 0 {
+						sec = 0
+					}
+					thinkingSpinner()
+					myui.Text(cp.ThinkingProgress).Style(
+						s.FontSize(13.5), s.FontWeight(s.Regular), s.TextColor(colTextSecondary), s.NoWrap(true),
+					)
+					myui.Text(fmt.Sprintf("%d%s", sec, cp.SecondUnit)).Style(
+						s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(colTextTertiary), s.NoWrap(true),
+					)
+					return
+				}
+				if r.expanded.Get() {
+					glyph(icChevDown, 12, colTextTertiary)
+				} else {
+					glyph(icChevRight, 12, colTextTertiary)
+				}
+				myui.Text(cp.ThoughtProcess).Style(
+					s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(colTextSecondary), s.NoWrap(true),
+				)
+			})
+		})
+
+		co.Panel(func(panel myui.Element) {
+			panel.Style(
+				s.Margin(2, 0, 6, 7), s.Padding(4, 0, 4, 14), s.Gap(4),
+				s.BorderWidth(0, 0, 0, 1.5), s.BorderColor(colHairlineFirm),
+			)
+			myui.Dynamic(func() {
+				txt := strings.TrimSpace(r.text.Get())
+				if txt == "" {
+					return
+				}
+				myui.Text(txt).Selectable().Style(
+					s.FontSize(12.5), s.TextColor(colTextSecondary),
+				)
+			})
+		})
+	})
+}
+
+// thinkingSpinner paints Zeron's 6-segment dashed purple ring rotating smoothly on the GPU.
+func thinkingSpinner() {
+	myui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true)).Draw(func(p *myui.Painter, rc myui.Rect) {
+		p.AnimationFrame()
+		cx := rc.X + rc.W*0.5
+		cy := rc.Y + rc.H*0.5
+		rad := float32(math.Min(float64(rc.W), float64(rc.H)))*0.5 - 1.5
+		phase := float64(time.Now().UnixNano()%int64(1800*time.Millisecond)) / float64(1800*time.Millisecond) * 2 * math.Pi
+
+		const segs = 6
+		const stepsPerSeg = 6
+		const segSpan = (2 * math.Pi / segs) * 0.54
+		for i := 0; i < segs; i++ {
+			a0 := phase + float64(i)*(2*math.Pi/segs)
+			var path myui.Path
+			path.Cap(myui.RoundCap)
+			for j := 0; j <= stepsPerSeg; j++ {
+				ang := a0 + segSpan*float64(j)/float64(stepsPerSeg)
+				x := cx + rad*float32(math.Cos(ang))
+				y := cy + rad*float32(math.Sin(ang))
+				if j == 0 {
+					path.MoveTo(x, y)
+				} else {
+					path.LineTo(x, y)
+				}
+			}
+			// Subtle trailing fade around the ring matching Zeron's dashed purple spinner.
+			alpha := 0.35 + 0.65*float32(i+1)/float32(segs)
+			p.StrokePath(&path, 1.8, colAccentTint.Alpha(alpha))
+		}
 	})
 }
 

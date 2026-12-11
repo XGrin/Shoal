@@ -23,6 +23,8 @@ func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
 	if opts != nil {
 		opts.GetAgentPrefs = prefsStore.LoadAgentPrefs
 		opts.SetAgentPrefs = prefsStore.SaveAgentPrefs
+		opts.GetInputPrefs = prefsStore.LoadInputPrefs
+		opts.SetInputPrefs = prefsStore.SaveInputPrefs
 	}
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-mobile",

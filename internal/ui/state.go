@@ -35,25 +35,36 @@ func classifyWidth(w float32) layoutMode {
 // transcriptRow wraps a client.Item with per-item signals so streaming deltas and
 // tool/approval updates repaint only the affected row.
 type transcriptRow struct {
-	id       string
-	kind     client.ItemKind
-	text     *myui.Signal[string]
-	done     *myui.Signal[bool]
-	tool     *myui.Signal[client.ToolCall]
-	hasTool  bool
-	expanded *myui.Signal[bool]
-	approval *client.Approval
-	decision *myui.Signal[client.ApprovalDecision]
-	notice   *client.StatusNotice
+	id         string
+	kind       client.ItemKind
+	text       *myui.Signal[string]
+	done       *myui.Signal[bool]
+	durationMS *myui.Signal[int64]
+	startedAt  time.Time
+	tool       *myui.Signal[client.ToolCall]
+	hasTool    bool
+	expanded   *myui.Signal[bool]
+	approval   *client.Approval
+	decision   *myui.Signal[client.ApprovalDecision]
+	notice     *client.StatusNotice
 }
 
 func newTranscriptRow(it client.Item) *transcriptRow {
+	started := it.CreatedAt
+	if started.IsZero() {
+		started = time.Now()
+	}
 	r := &transcriptRow{
-		id:     it.ID,
-		kind:   it.Kind,
-		text:   myui.NewSignal(it.Markdown),
-		done:   myui.NewSignal(!it.Streaming),
-		notice: it.Notice,
+		id:         it.ID,
+		kind:       it.Kind,
+		text:       myui.NewSignal(it.Markdown),
+		done:       myui.NewSignal(!it.Streaming),
+		durationMS: myui.NewSignal(it.DurationMS),
+		startedAt:  started,
+		notice:     it.Notice,
+	}
+	if it.Kind == client.ItemThinking {
+		r.expanded = myui.NewSignal(false)
 	}
 	if it.Tool != nil {
 		tc := *it.Tool
@@ -88,6 +99,9 @@ type Options struct {
 	// GetAgentPrefs / SetAgentPrefs persist Agent/model enablement and custom models.
 	GetAgentPrefs func() client.AgentPrefs
 	SetAgentPrefs func(client.AgentPrefs) error
+	// GetInputPrefs / SetInputPrefs persist composer Enter-to-send behavior.
+	GetInputPrefs func() client.InputPrefs
+	SetInputPrefs func(client.InputPrefs) error
 	// StartLocalEngine / StopLocalEngine control the bundled desktop local Engine on demand.
 	StartLocalEngine func(context.Context) error
 	StopLocalEngine  func(context.Context) error
@@ -102,20 +116,24 @@ type App struct {
 	setLocalEnginePrefs func(client.LocalEnginePrefs) error
 	getAgentPrefs       func() client.AgentPrefs
 	setAgentPrefs       func(client.AgentPrefs) error
+	getInputPrefs       func() client.InputPrefs
+	setInputPrefs       func(client.InputPrefs) error
 	startLocalEngine    func(context.Context) error
 	stopLocalEngine     func(context.Context) error
 	ctx                 *myui.Context
 
 	// Preferences
-	themeMode          *myui.Signal[ThemeMode]
-	lang               *myui.Signal[Lang]
-	localAutoStart     *myui.Signal[bool]
-	localStopOnExit    *myui.Signal[bool]
-	localEngineBusy    *myui.Signal[bool]
-	lastSavedEngPrefs  client.LocalEnginePrefs
-	agentPrefs         *myui.Signal[client.AgentPrefs]
-	providerEnableSigs map[client.Provider]*myui.Signal[bool]
-	modelEnableSigs    map[string]*myui.Signal[bool]
+	themeMode            *myui.Signal[ThemeMode]
+	lang                 *myui.Signal[Lang]
+	enterToSend          *myui.Signal[bool]
+	lastSavedEnterToSend bool
+	localAutoStart       *myui.Signal[bool]
+	localStopOnExit      *myui.Signal[bool]
+	localEngineBusy      *myui.Signal[bool]
+	lastSavedEngPrefs    client.LocalEnginePrefs
+	agentPrefs           *myui.Signal[client.AgentPrefs]
+	providerEnableSigs   map[client.Provider]*myui.Signal[bool]
+	modelEnableSigs      map[string]*myui.Signal[bool]
 
 	// Multi-host & session state
 	hosts            *myui.Signal[[]client.Host]
@@ -130,6 +148,9 @@ type App struct {
 	activeSeq        int64
 	rows             *myui.Signal[[]*transcriptRow]
 	rowByID          map[string]*transcriptRow
+	pendingThinkRow  *transcriptRow
+	thinkingClock    *myui.Signal[int64]
+	thinkTickRunning bool
 	hasMoreItems     *myui.Signal[bool]
 	diffs            *myui.Signal[[]*diffEntry]
 	selectedDif      *myui.Signal[string]
@@ -169,6 +190,8 @@ type App struct {
 	permission        *myui.Signal[string]
 	reasoningEffort   *myui.Signal[float64] // 0=Low, 1=Medium, 2=High, 3=Max (driven by ui.SliderBase)
 	modelListExpanded *myui.Signal[bool]
+	modelPickerTab    *myui.Signal[string] // "favorites" or provider id ("codex", "pi", "claude")
+	modelSearchQuery  *myui.Signal[string]
 	composerEl        *myui.TextAreaElement
 
 	// Settings Providers detail selection, install state & config modal state
@@ -231,36 +254,54 @@ func NewApp(c client.Client, opts Options) *App {
 	if opts.GetAgentPrefs != nil {
 		initAgentPrefs = opts.GetAgentPrefs().Clone()
 	}
+	initInputPrefs := client.DefaultInputPrefs()
+	if opts.GetInputPrefs != nil {
+		initInputPrefs = opts.GetInputPrefs()
+	}
 	a := &App{
-		client:              c,
-		pickDirectory:       opts.PickDirectory,
-		onThemeChange:       opts.OnThemeChange,
-		getLocalEnginePrefs: opts.GetLocalEnginePrefs,
-		setLocalEnginePrefs: opts.SetLocalEnginePrefs,
-		getAgentPrefs:       opts.GetAgentPrefs,
-		setAgentPrefs:       opts.SetAgentPrefs,
-		startLocalEngine:    opts.StartLocalEngine,
-		stopLocalEngine:     opts.StopLocalEngine,
-		themeMode:           myui.NewSignal(opts.Theme),
-		lang:                myui.NewSignal(opts.Lang),
-		localAutoStart:      myui.NewSignal(initEngPrefs.AutoStartOnLaunch),
-		localStopOnExit:     myui.NewSignal(initEngPrefs.StopOnExit),
-		localEngineBusy:     myui.NewSignal(false),
-		lastSavedEngPrefs:   initEngPrefs,
-		agentPrefs:          myui.NewSignalFunc(initAgentPrefs, nil),
-		providerEnableSigs:  make(map[client.Provider]*myui.Signal[bool]),
-		modelEnableSigs:     make(map[string]*myui.Signal[bool]),
-		hosts:               myui.NewSignalFunc[[]client.Host](nil, nil),
-		hostFilter:          myui.NewSignal(""),
-		workspacesByH:       myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
-		sessionsByH:         myui.NewSignalFunc[map[string][]client.Session](nil, nil),
-		activeHost:          myui.NewSignal(""),
-		settingsHost:        myui.NewSignal(""),
-		draftWorkspaceID:    myui.NewSignal(""),
-		activeKey:           myui.NewSignal(client.SessionKey{}),
-		activeSess:          myui.NewSignalFunc(client.Session{}, nil),
-		rows:                myui.NewSignalFunc[[]*transcriptRow](nil, nil),
-		rowByID:             make(map[string]*transcriptRow),
+		client:               c,
+		pickDirectory:        opts.PickDirectory,
+		onThemeChange:        opts.OnThemeChange,
+		getLocalEnginePrefs:  opts.GetLocalEnginePrefs,
+		setLocalEnginePrefs:  opts.SetLocalEnginePrefs,
+		getAgentPrefs:        opts.GetAgentPrefs,
+		setAgentPrefs:        opts.SetAgentPrefs,
+		getInputPrefs:        opts.GetInputPrefs,
+		setInputPrefs:        opts.SetInputPrefs,
+		startLocalEngine:     opts.StartLocalEngine,
+		stopLocalEngine:      opts.StopLocalEngine,
+		themeMode:            myui.NewSignal(opts.Theme),
+		lang:                 myui.NewSignal(opts.Lang),
+		enterToSend:          myui.NewSignal(initInputPrefs.EnterToSend),
+		lastSavedEnterToSend: initInputPrefs.EnterToSend,
+		localAutoStart:       myui.NewSignal(initEngPrefs.AutoStartOnLaunch),
+		localStopOnExit:      myui.NewSignal(initEngPrefs.StopOnExit),
+		localEngineBusy:      myui.NewSignal(false),
+		lastSavedEngPrefs:    initEngPrefs,
+		agentPrefs:           myui.NewSignalFunc(initAgentPrefs, nil),
+		providerEnableSigs:   make(map[client.Provider]*myui.Signal[bool]),
+		modelEnableSigs:      make(map[string]*myui.Signal[bool]),
+		hosts:                myui.NewSignalFunc[[]client.Host](nil, nil),
+		hostFilter:           myui.NewSignal(""),
+		workspacesByH:        myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
+		sessionsByH:          myui.NewSignalFunc[map[string][]client.Session](nil, nil),
+		activeHost:           myui.NewSignal(""),
+		settingsHost:         myui.NewSignal(""),
+		draftWorkspaceID:     myui.NewSignal(""),
+		activeKey:            myui.NewSignal(client.SessionKey{}),
+		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
+		rows:                 myui.NewSignalFunc[[]*transcriptRow](nil, nil),
+		rowByID:              make(map[string]*transcriptRow),
+		pendingThinkRow: &transcriptRow{
+			id:         "__thinking_pending__",
+			kind:       client.ItemThinking,
+			text:       myui.NewSignal(""),
+			done:       myui.NewSignal(false),
+			durationMS: myui.NewSignal[int64](0),
+			startedAt:  time.Now(),
+			expanded:   myui.NewSignal(false),
+		},
+		thinkingClock:       myui.NewSignal[int64](0),
 		hasMoreItems:        myui.NewSignal(false),
 		diffs:               myui.NewSignalFunc[[]*diffEntry](nil, nil),
 		selectedDif:         myui.NewSignal(""),
@@ -293,6 +334,8 @@ func NewApp(c client.Client, opts Options) *App {
 		permission:          myui.NewSignal(string(client.PermAsk)),
 		reasoningEffort:     myui.NewSignal(2.0), // High default matching Zeron
 		modelListExpanded:   myui.NewSignal(false),
+		modelPickerTab:      myui.NewSignal(""),
+		modelSearchQuery:    myui.NewSignal(""),
 		selectedProvider:    myui.NewSignal(string(client.ProviderCodex)),
 		copiedCmdNotice:     myui.NewSignal(""),
 		installingProvider:  myui.NewSignal(""),
@@ -362,27 +405,64 @@ func (a *App) supportsConnSimulation() bool {
 	return ok && sim.SupportsConnSimulation()
 }
 
+func defaultModelForCap(p client.ProviderCapability) string {
+	for _, m := range p.ModelCatalog {
+		if m.IsDefault && m.ID != "" {
+			return m.ID
+		}
+	}
+	if len(p.ModelCatalog) > 0 && p.ModelCatalog[0].ID != "" {
+		return p.ModelCatalog[0].ID
+	}
+	if len(p.Models) > 0 {
+		return p.Models[0]
+	}
+	return ""
+}
+
+func capHasModel(p client.ProviderCapability, id string, custom []string) bool {
+	if id == "" {
+		return false
+	}
+	for _, m := range p.ModelCatalog {
+		if m.ID == id {
+			return true
+		}
+	}
+	for _, m := range p.Models {
+		if m == id {
+			return true
+		}
+	}
+	for _, m := range custom {
+		if m == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) syncDefaultProviderForHost(h client.Host) {
 	if len(h.Providers) == 0 {
 		return
 	}
+	prefs := a.agentPrefs.Peek()
 	cur := client.Provider(a.provider.Peek())
+	curMdl := a.model.Peek()
 	for _, p := range h.Providers {
-		if p.Provider == cur && p.Available {
-			if a.model.Peek() == "" && len(p.Models) > 0 {
-				a.model.Set(p.Models[0])
+		if p.Provider == cur && p.Available && prefs.IsProviderEnabled(p.Provider) {
+			if !capHasModel(p, curMdl, prefs.CustomModels[string(p.Provider)]) {
+				if def := defaultModelForCap(p); def != "" {
+					a.model.Set(def)
+				}
 			}
 			return
 		}
 	}
 	for _, p := range h.Providers {
-		if p.Available {
+		if p.Available && prefs.IsProviderEnabled(p.Provider) {
 			a.provider.Set(string(p.Provider))
-			if len(p.Models) > 0 {
-				a.model.Set(p.Models[0])
-			} else {
-				a.model.Set("")
-			}
+			a.model.Set(defaultModelForCap(p))
 			return
 		}
 	}
@@ -677,6 +757,10 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	}
 	a.rowByID = byID
 	a.rows.Set(rows)
+	if sess.State == client.SessionRunning {
+		a.pendingThinkRow.startedAt = time.Now()
+		a.ensureThinkingTicker()
+	}
 
 	diffEntries := make([]*diffEntry, len(diffs))
 	for i, df := range diffs {
@@ -925,8 +1009,9 @@ func (a *App) sendMessage() {
 		Model:          a.model.Peek(),
 		PermissionMode: client.PermissionMode(a.permission.Peek()),
 	}
-	if a.providerSupportsEffort(a.hostByIDPeek(key.HostID), prov) {
-		opts.ReasoningEffort = effortProtocolValue(a.reasoningEffort.Peek())
+	if a.modelSupportsEffort(a.hostByIDPeek(key.HostID), prov, a.model.Peek()) {
+		levels := a.effortLevelsFor(a.hostByIDPeek(key.HostID), prov, a.model.Peek())
+		opts.ReasoningEffort = effortValueAt(levels, a.reasoningEffort.Peek())
 	}
 	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
 		a.setClientErr(err)
@@ -934,6 +1019,8 @@ func (a *App) sendMessage() {
 	}
 	a.bannerErr.Set("")
 	a.draft.Set("")
+	a.pendingThinkRow.startedAt = time.Now()
+	a.ensureThinkingTicker()
 	a.unseenSinceScroll.Set(0)
 	if a.listEl != nil && a.listEl.Valid() {
 		a.listEl.ScrollToEnd()
@@ -1145,6 +1232,77 @@ func (a *App) saveLocalEnginePrefs(next client.LocalEnginePrefs) {
 		}
 	}
 	a.lastSavedEngPrefs = next
+}
+
+func (a *App) saveEnterToSend(v bool) {
+	prev := a.lastSavedEnterToSend
+	if v == prev {
+		return
+	}
+	if a.setInputPrefs != nil {
+		if err := a.setInputPrefs(client.InputPrefs{EnterToSend: v}); err != nil {
+			a.enterToSend.Set(prev)
+			a.setClientErr(err)
+			return
+		}
+	}
+	a.lastSavedEnterToSend = v
+}
+
+func (a *App) ensureThinkingTicker() {
+	if a.thinkTickRunning || a.ctx == nil {
+		return
+	}
+	a.thinkTickRunning = true
+	var scheduleNext func()
+	scheduleNext = func() {
+		time.AfterFunc(1*time.Second, func() {
+			a.postUI(func() {
+				if a.activeSess.Peek().State != client.SessionRunning && !a.hasStreamingThinkingPeek() {
+					a.thinkTickRunning = false
+					return
+				}
+				a.thinkingClock.Set(time.Now().Unix())
+				scheduleNext()
+			})
+		})
+	}
+	scheduleNext()
+}
+
+func (a *App) hasStreamingThinkingPeek() bool {
+	for _, r := range a.rows.Peek() {
+		if r.kind == client.ItemThinking && !r.done.Peek() {
+			return true
+		}
+	}
+	return false
+}
+
+// displayRows returns the transcript rows plus a quiet synthetic Zeron thinking row while the
+// active turn is running and waiting for the next thinking/tool/message item.
+func (a *App) displayRows() []*transcriptRow {
+	rows := a.rows.Get()
+	sess := a.activeSess.Get()
+	if sess.State != client.SessionRunning {
+		return rows
+	}
+	if len(rows) > 0 {
+		last := rows[len(rows)-1]
+		if last.kind == client.ItemThinking && !last.done.Get() {
+			return rows
+		}
+		if last.kind == client.ItemAssistantMessage && !last.done.Get() {
+			return rows
+		}
+		if last.kind == client.ItemToolCall && last.tool != nil && last.tool.Get().Status == client.ToolRunning {
+			return rows
+		}
+	}
+	out := make([]*transcriptRow, len(rows)+1)
+	copy(out, rows)
+	out[len(rows)] = a.pendingThinkRow
+	return out
 }
 
 func (a *App) startLocalEngineNow() {
@@ -1613,7 +1771,22 @@ func (a *App) applyEvent(ev client.Event) {
 	case client.EventSessionUpdated:
 		a.refreshDirectory()
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
+			prevState := a.activeSess.Peek().State
 			a.activeSess.Set(*ev.Session)
+			if ev.Session.State == client.SessionRunning {
+				if prevState != client.SessionRunning {
+					a.pendingThinkRow.startedAt = time.Now()
+				}
+				a.ensureThinkingTicker()
+			} else {
+				// Any terminal or idle transition guarantees no orphaned streaming thinking row
+				// keeps spinning or holding the ticker alive.
+				for _, r := range a.rows.Peek() {
+					if r.kind == client.ItemThinking && !r.done.Peek() {
+						r.done.Set(true)
+					}
+				}
+			}
 		}
 
 	case client.EventSessionReloaded:
@@ -1636,6 +1809,9 @@ func (a *App) applyEvent(ev client.Event) {
 			if existing, ok := a.rowByID[it.ID]; ok {
 				existing.text.Set(it.Markdown)
 				existing.done.Set(!it.Streaming)
+				if existing.durationMS != nil && it.DurationMS > 0 {
+					existing.durationMS.Set(it.DurationMS)
+				}
 				if it.Tool != nil && existing.hasTool && existing.tool != nil {
 					existing.tool.Set(*it.Tool)
 				}
@@ -1666,6 +1842,9 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		r := newTranscriptRow(*ev.Item)
 		a.rowByID[r.id] = r
+		if r.kind == client.ItemThinking && !r.done.Peek() {
+			a.ensureThinkingTicker()
+		}
 		a.rows.Update(func(prev []*transcriptRow) []*transcriptRow {
 			return append(prev, r)
 		})
@@ -1700,8 +1879,15 @@ func (a *App) applyEvent(ev client.Event) {
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
 			r.done.Set(!ev.Item.Streaming)
+			if r.durationMS != nil && ev.Item.DurationMS > 0 {
+				r.durationMS.Set(ev.Item.DurationMS)
+			}
 			if ev.Item.Tool != nil && r.hasTool && r.tool != nil {
 				r.tool.Set(*ev.Item.Tool)
+			}
+			if r.kind == client.ItemToolCall && ev.Item.Tool != nil && ev.Item.Tool.Status != client.ToolRunning {
+				// Reset pending thinking timer for the next post-tool model step.
+				a.pendingThinkRow.startedAt = time.Now()
 			}
 		}
 
@@ -1772,6 +1958,17 @@ func (a *App) setModelEnabled(p client.Provider, model string, enabled bool) {
 	}
 	if sig, ok := a.modelEnableSigs[key]; ok && sig.Peek() != enabled {
 		sig.Set(enabled)
+	}
+	a.persistAgentPrefs(prefs)
+}
+
+func (a *App) toggleFavoriteModel(p client.Provider, model string) {
+	prefs := a.agentPrefs.Peek().Clone()
+	key := client.ModelPrefKey(p, model)
+	if prefs.FavoriteModels[key] {
+		delete(prefs.FavoriteModels, key)
+	} else {
+		prefs.FavoriteModels[key] = true
 	}
 	a.persistAgentPrefs(prefs)
 }
@@ -1855,7 +2052,7 @@ func (a *App) providerStatusForHost(h client.Host, prov client.Provider) (bool, 
 				return true, client.ProviderCapability{
 					Provider:        prov,
 					Available:       true,
-					ReasoningEffort: prov == client.ProviderCodex,
+					ReasoningEffort: prov == client.ProviderCodex || prov == client.ProviderPi,
 					Models:          spec.defaultModels,
 				}
 			}
@@ -1864,42 +2061,138 @@ func (a *App) providerStatusForHost(h client.Host, prov client.Provider) (bool, 
 	return false, client.ProviderCapability{Provider: prov}
 }
 
-func (a *App) providerSupportsEffort(h client.Host, prov client.Provider) bool {
-	installed, cap := a.providerStatusForHost(h, prov)
-	return installed && cap.ReasoningEffort
+func (a *App) lookupModelInfo(h client.Host, prov client.Provider, modelID string) (client.ModelInfo, bool) {
+	_, cap := a.providerStatusForHost(h, prov)
+	for _, m := range cap.ModelCatalog {
+		if m.ID == modelID {
+			return m, true
+		}
+	}
+	return client.ModelInfo{ID: modelID, DisplayName: modelID}, false
 }
 
-func effortProtocolValue(v float64) string {
-	switch effortIndex(v) {
-	case 0:
-		return "low"
-	case 1:
-		return "medium"
-	case 3:
-		return "max"
-	default:
-		return "high"
+func (a *App) modelInfoFor(h client.Host, prov client.Provider, modelID string) client.ModelInfo {
+	mi, _ := a.lookupModelInfo(h, prov, modelID)
+	return mi
+}
+
+func (a *App) modelSupportsEffort(h client.Host, prov client.Provider, modelID string) bool {
+	installed, cap := a.providerStatusForHost(h, prov)
+	if !installed {
+		return false
 	}
+	if mi, found := a.lookupModelInfo(h, prov, modelID); found {
+		return len(mi.SupportedReasoningEffort) > 0
+	}
+	return cap.ReasoningEffort
+}
+
+func (a *App) effortLevelsFor(h client.Host, prov client.Provider, modelID string) []string {
+	if mi, found := a.lookupModelInfo(h, prov, modelID); found {
+		if len(mi.SupportedReasoningEffort) == 0 {
+			return nil
+		}
+		return mi.SupportedReasoningEffort
+	}
+	_, cap := a.providerStatusForHost(h, prov)
+	if !cap.ReasoningEffort {
+		return nil
+	}
+	return []string{"low", "medium", "high", "max"}
+}
+
+func effortIndexForName(levels []string, name string) int {
+	want := strings.ToLower(strings.TrimSpace(name))
+	if want == "" {
+		return -1
+	}
+	for i, lvl := range levels {
+		if strings.ToLower(strings.TrimSpace(lvl)) == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// resolveEffortIndexForModel preserves the user's current effort level by name when the new
+// model supports it; otherwise applies the model's declared default effort (or high / index 0).
+func resolveEffortIndexForModel(levels []string, currentName, defaultName string) int {
+	if len(levels) == 0 {
+		return 0
+	}
+	if idx := effortIndexForName(levels, currentName); idx >= 0 {
+		return idx
+	}
+	if idx := effortIndexForName(levels, defaultName); idx >= 0 {
+		return idx
+	}
+	if idx := effortIndexForName(levels, "high"); idx >= 0 {
+		return idx
+	}
+	return 0
+}
+
+func effortIndexForLevels(v float64, levels []string) int {
+	maxIdx := len(levels) - 1
+	if maxIdx < 0 {
+		return 0
+	}
+	i := int(v + 0.5)
+	if i < 0 {
+		return 0
+	}
+	if i > maxIdx {
+		return maxIdx
+	}
+	return i
+}
+
+func effortValueAt(levels []string, v float64) string {
+	if len(levels) == 0 {
+		return ""
+	}
+	return levels[effortIndexForLevels(v, levels)]
+}
+
+func (a *App) allModelInfosForProvider(spec providerSpec, cap client.ProviderCapability, prefs client.AgentPrefs) []client.ModelInfo {
+	seen := make(map[string]bool)
+	var out []client.ModelInfo
+	if len(cap.ModelCatalog) > 0 {
+		for _, m := range cap.ModelCatalog {
+			if m.ID != "" && !seen[m.ID] {
+				seen[m.ID] = true
+				if m.DisplayName == "" {
+					m.DisplayName = m.ID
+				}
+				out = append(out, m)
+			}
+		}
+	} else {
+		base := cap.Models
+		if len(base) == 0 && !cap.Available {
+			base = spec.defaultModels
+		}
+		for _, id := range base {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, client.ModelInfo{ID: id, DisplayName: id})
+			}
+		}
+	}
+	for _, id := range prefs.CustomModels[string(spec.provider)] {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, client.ModelInfo{ID: id, DisplayName: id})
+		}
+	}
+	return out
 }
 
 func (a *App) allModelsForProvider(spec providerSpec, cap client.ProviderCapability, prefs client.AgentPrefs) []string {
-	seen := make(map[string]bool)
-	var out []string
-	base := cap.Models
-	if len(base) == 0 {
-		base = spec.defaultModels
-	}
-	for _, m := range base {
-		if m != "" && !seen[m] {
-			seen[m] = true
-			out = append(out, m)
-		}
-	}
-	for _, m := range prefs.CustomModels[string(spec.provider)] {
-		if m != "" && !seen[m] {
-			seen[m] = true
-			out = append(out, m)
-		}
+	infos := a.allModelInfosForProvider(spec, cap, prefs)
+	out := make([]string, len(infos))
+	for i, m := range infos {
+		out[i] = m.ID
 	}
 	return out
 }

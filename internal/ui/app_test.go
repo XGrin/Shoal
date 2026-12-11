@@ -2,10 +2,12 @@ package ui
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -191,19 +193,28 @@ func TestChineseIMECompositionDoesNotPrematurelySubmit(t *testing.T) {
 
 	tt.Compose("zhongwen", 8)
 	tt.Frame()
-	tt.Key(myui.Cmd, myui.KeyEnter)
+	tt.Key(0, myui.KeyEnter)
 	tt.Frame()
 	if got := len(app.rows.Peek()); got != beforeCount {
 		t.Fatalf("message submitted during active IME composition: before=%d after=%d", beforeCount, got)
 	}
 
 	tt.Compose("", 0)
-	tt.Type("中文输入法确认后发送")
+	tt.Type("第一行")
 	tt.Frame()
+	// With default EnterToSend=true, Cmd/Ctrl+Enter inserts a newline instead of sending.
 	tt.Key(myui.Cmd, myui.KeyEnter)
 	tt.Frame()
-	if !tt.HasText("中文输入法确认后发送") {
-		t.Fatalf("committed Chinese text was not sent; texts=%q", tt.Texts())
+	if got := len(app.rows.Peek()); got != beforeCount {
+		t.Fatalf("Cmd/Ctrl+Enter should insert newline when EnterToSend=true, not submit")
+	}
+	tt.Type("中文输入法确认后发送")
+	tt.Frame()
+	// Plain Enter submits when not IME-composing.
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if !tt.HasText("第一行\n中文输入法确认后发送") {
+		t.Fatalf("committed multiline Chinese text was not sent via Enter; texts=%q", tt.Texts())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -442,13 +453,43 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	// 1. Open redesigned Model Selector popover: Claude hides Reasoning Effort; switching to Codex shows it and supports keyboard/drag.
+	// 1. Open Zeron-style tabbed & searchable Model Selector popover:
+	// Claude tab shows only Claude models and hides unsupported reasoning effort slider.
 	if err := tt.Click("Model"); err != nil {
 		t.Fatalf("click Model trigger: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("推理强度") || !tt.HasText("claude-opus-4.6") || !tt.HasText("gpt-5.4") {
-		t.Fatalf("expected Claude to hide unsupported reasoning effort slider while listing models; texts=%q", tt.Texts())
+	if tt.HasText("推理强度") || !tt.HasText("claude-opus-4.6") || tt.HasText("gpt-5.4") {
+		t.Fatalf("expected Claude tab to isolate Claude models and hide reasoning effort; texts=%q", tt.Texts())
+	}
+	// Switch to Codex tab -> isolates Codex models, supports live search & starring into Favorites.
+	if err := tt.Click("Codex"); err != nil {
+		t.Fatalf("switch to Codex tab in model picker: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("gpt-5.4") || !tt.HasText("gpt-5.4-mini") || tt.HasText("claude-opus-4.6") {
+		t.Fatalf("expected Codex tab to list only Codex models; texts=%q", tt.Texts())
+	}
+	if err := tt.Focus("Search models"); err != nil {
+		t.Fatalf("focus Search models input: %v", err)
+	}
+	tt.Type("mini")
+	tt.Frame()
+	if !tt.HasText("gpt-5.4-mini") || slices.Contains(tt.Texts(), "Favorite gpt-5.4") {
+		t.Fatalf("expected model search 'mini' to filter list; texts=%q", tt.Texts())
+	}
+	app.modelSearchQuery.Set("")
+	tt.Frame()
+	if err := tt.Click("Favorite gpt-5.4"); err != nil {
+		t.Fatalf("star gpt-5.4 favorite: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("收藏"); err != nil {
+		t.Fatalf("open Favorites tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("gpt-5.4") || tt.HasText("gpt-5.4-mini") {
+		t.Fatalf("expected Favorites tab to show starred gpt-5.4 only; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("gpt-5.4"); err != nil {
 		t.Fatalf("switch to Codex gpt-5.4: %v", err)
@@ -508,6 +549,10 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	if got := effortIndex(app.reasoningEffort.Peek()); got != 0 {
 		t.Fatalf("expected reasoningEffort=0 (Low) after pointer drag left, got %d", got)
 	}
+	if err := tt.Click("Claude Code"); err != nil {
+		t.Fatalf("switch back to Claude Code tab: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("claude-opus-4.6"); err != nil {
 		t.Fatalf("pick model: %v", err)
 	}
@@ -609,6 +654,10 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 		t.Fatalf("open Model popover after Agent prefs update: %v", err)
 	}
 	tt.Frame()
+	if err := tt.Click("Codex"); err != nil {
+		t.Fatalf("switch to Codex tab after Agent prefs update: %v", err)
+	}
+	tt.Frame()
 	if !tt.HasText("gpt-5.4-codex") || tt.HasText("gpt-5.4-mini") {
 		t.Fatalf("expected Model Selector to include custom model and hide disabled model; texts=%q", tt.Texts())
 	}
@@ -698,5 +747,218 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestSettingsEnterToSendToggleSwapsSubmitAndNewline(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	saved := client.DefaultInputPrefs()
+	app := NewApp(mock, Options{
+		Theme:         ThemeLight,
+		Lang:          LangZH,
+		GetInputPrefs: func() client.InputPrefs { return saved },
+		SetInputPrefs: func(p client.InputPrefs) error { saved = p; return nil },
+	})
+
+	tt := myui.NewTester(app.View, 1180, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	// Select an idle session first.
+	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
+		t.Fatalf("select idle session: %v", err)
+	}
+	tt.Frame()
+
+	// Open Settings -> Shortcuts and disable Enter-to-send.
+	tt.Key(myui.Cmd, myui.KeyComma)
+	tt.Frame()
+	if err := tt.Click("快捷键"); err != nil {
+		t.Fatalf("open Shortcuts settings: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("回车发送"); err != nil {
+		t.Fatalf("toggle Enter-to-send switch: %v", err)
+	}
+	tt.Frame()
+	if saved.EnterToSend {
+		t.Fatalf("expected EnterToSend persisted as false")
+	}
+
+	// Return to chat and verify plain Enter inserts newline while Cmd/Ctrl+Enter sends.
+	if err := tt.Click("返回对话"); err != nil {
+		t.Fatalf("return to chat: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	beforeCount := len(app.rows.Peek())
+	tt.Type("line1")
+	tt.Frame()
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if got := len(app.rows.Peek()); got != beforeCount {
+		t.Fatalf("plain Enter should insert newline when EnterToSend=false, not send")
+	}
+	tt.Type("line2")
+	tt.Frame()
+	tt.Key(myui.Cmd, myui.KeyEnter)
+	tt.Frame()
+	if !tt.HasText("line1\nline2") {
+		t.Fatalf("expected Cmd/Ctrl+Enter to send multiline text when EnterToSend=false; texts=%q", tt.Texts())
+	}
+}
+
+func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
+
+	tt := myui.NewTester(app.View, 1180, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
+		t.Fatalf("select idle session: %v", err)
+	}
+	tt.Frame()
+
+	key := app.activeKey.Peek()
+	// Simulate active turn with a streaming ItemThinking row.
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    key.HostID,
+		SessionID: key.SessionID,
+		Session:   &sess,
+	})
+	app.applyEvent(client.Event{
+		Kind:      client.EventItemAdded,
+		HostID:    key.HostID,
+		SessionID: key.SessionID,
+		Seq:       app.activeSeq + 1,
+		ItemID:    "think-1",
+		Item: &client.Item{
+			ID:        "think-1",
+			SessionID: key.SessionID,
+			Kind:      client.ItemThinking,
+			Markdown:  "Checking repository layout before editing.",
+			Streaming: true,
+		},
+	})
+	tt.Frame()
+
+	if !tt.HasText("构思…") {
+		t.Fatalf("expected live streaming thinking indicator '构思…'; texts=%q", tt.Texts())
+	}
+
+	// Complete the thinking block and turn -> collapses to Zeron's "思考过程" row.
+	app.applyEvent(client.Event{
+		Kind:      client.EventItemCompleted,
+		HostID:    key.HostID,
+		SessionID: key.SessionID,
+		Seq:       app.activeSeq + 1,
+		ItemID:    "think-1",
+		Item: &client.Item{
+			ID:         "think-1",
+			SessionID:  key.SessionID,
+			Kind:       client.ItemThinking,
+			Markdown:   "Checking repository layout before editing.",
+			DurationMS: 2100,
+			Streaming:  false,
+		},
+	})
+	sess.State = client.SessionIdle
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    key.HostID,
+		SessionID: key.SessionID,
+		Session:   &sess,
+	})
+	tt.Frame()
+
+	if !tt.HasText("思考过程") {
+		t.Fatalf("expected completed thinking row '思考过程'; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Checking repository layout before editing.") {
+		t.Fatalf("expected thought process content collapsed by default")
+	}
+	if err := tt.Click("思考过程"); err != nil {
+		t.Fatalf("click thought process disclosure: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Checking repository layout before editing.") {
+		t.Fatalf("expected thought process content visible after expanding; texts=%q", tt.Texts())
+	}
+}
+
+func TestJumpToLatestPillNeverOverlapsComposerControls(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
+
+	tt := myui.NewTester(app.View, 1180, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	// Select the 1000-item session and scroll upward so the "回到底部" pill appears.
+	if err := tt.Click("1000 条长会话虚拟化样本 · claude · 空闲"); err != nil {
+		t.Fatalf("select 1000-item session: %v", err)
+	}
+	tt.Frame()
+	app.listEl.ScrollTo(100, s.Start)
+	tt.Frame()
+
+	jumpRect, ok := tt.Find("回到底部")
+	if !ok {
+		t.Fatalf("expected Jump-to-latest pill visible when scrolled up; texts=%q", tt.Texts())
+	}
+	composerRect, ok := tt.Find("Message composer")
+	if !ok {
+		t.Fatalf("expected Message composer rect")
+	}
+	modelRect, ok := tt.Find("Model")
+	if !ok {
+		t.Fatalf("expected Model trigger rect")
+	}
+	if jumpRect.Y+jumpRect.H > composerRect.Y {
+		t.Fatalf("Jump-to-latest pill overlaps composer: jump=%+v composer=%+v", jumpRect, composerRect)
+	}
+	if jumpRect.Y+jumpRect.H > modelRect.Y {
+		t.Fatalf("Jump-to-latest pill overlaps model selector: jump=%+v model=%+v", jumpRect, modelRect)
+	}
+}
+
+func TestModelCatalogReasoningEffortDefaultsAndUnsupportedModel(t *testing.T) {
+	// Verify name-preserving effort resolution & default fallback.
+	if got := resolveEffortIndexForModel([]string{"low", "medium", "high"}, "ultra", "medium"); got != 1 {
+		t.Fatalf("expected fallback to model default 'medium' (idx 1), got %d", got)
+	}
+	if got := resolveEffortIndexForModel([]string{"low", "medium", "high", "max"}, "max", "low"); got != 3 {
+		t.Fatalf("expected preserved 'max' (idx 3), got %d", got)
+	}
+
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
+	h := client.Host{
+		ID: "h1",
+		Providers: []client.ProviderCapability{{
+			Provider:        client.ProviderPi,
+			Available:       true,
+			ReasoningEffort: true,
+			ModelCatalog: []client.ModelInfo{
+				{ID: "pi/plain", DisplayName: "Plain", SupportedReasoningEffort: nil},
+				{ID: "pi/reasoner", DisplayName: "Reasoner", SupportedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "low"},
+			},
+		}},
+	}
+	if app.modelSupportsEffort(h, client.ProviderPi, "pi/plain") {
+		t.Fatalf("expected catalog model with empty SupportedReasoningEffort to report modelSupportsEffort=false")
+	}
+	if lvls := app.effortLevelsFor(h, client.ProviderPi, "pi/plain"); len(lvls) != 0 {
+		t.Fatalf("expected nil effort levels for non-reasoning catalog model, got %v", lvls)
+	}
+	if !app.modelSupportsEffort(h, client.ProviderPi, "pi/reasoner") {
+		t.Fatalf("expected catalog model with SupportedReasoningEffort to report modelSupportsEffort=true")
 	}
 }

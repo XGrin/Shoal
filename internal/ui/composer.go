@@ -119,8 +119,29 @@ func (a *App) composerView(mode layoutMode, centered bool) {
 							return a.str().ComposerHintShort
 						}
 						return a.str().ComposerHint
-					}).
-					OnSubmit(a.sendMessage)
+					})
+				area.OnTextKey(func(k myui.TextKey) bool {
+					if k.Key != myui.KeyEnter {
+						return false
+					}
+					if a.enterToSend.Peek() {
+						if k.Mods == 0 {
+							a.sendMessage()
+							return true
+						}
+						if k.Mods == myui.Cmd || k.Mods == myui.Shift {
+							start, end := area.TextSelection()
+							area.ReplaceText(start, end, "\n")
+							return true
+						}
+						return false
+					}
+					if k.Mods == myui.Cmd {
+						a.sendMessage()
+						return true
+					}
+					return false
+				})
 				area.Label("Message composer").Style(
 					s.Width(s.Fill), s.MinHeight(34),
 					s.Background(s.Transparent), s.BorderWidth(0),
@@ -435,13 +456,25 @@ func (a *App) modelTrigger() {
 			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Model").
-		OnClick(func() { a.modelMenuOpen.Set(!a.modelMenuOpen.Peek()) })
+		OnClick(func() {
+			nextOpen := !a.modelMenuOpen.Peek()
+			if nextOpen {
+				a.modelSearchQuery.Set("")
+				a.modelPickerTab.Set(a.provider.Peek())
+			}
+			a.modelMenuOpen.Set(nextOpen)
+		})
 
-	effortIdx := myui.NewMemo(func() int {
-		return effortIndex(a.reasoningEffort.Get())
-	})
 	supportsEffort := myui.NewMemo(func() bool {
-		return a.providerSupportsEffort(a.chatTargetHost(), client.Provider(a.provider.Get()))
+		return a.modelSupportsEffort(a.chatTargetHost(), client.Provider(a.provider.Get()), a.model.Get())
+	})
+	effortLevelsSig := myui.NewMemo(func() string {
+		levels := a.effortLevelsFor(a.chatTargetHost(), client.Provider(a.provider.Get()), a.model.Get())
+		return strings.Join(levels, ",")
+	})
+	effortIdx := myui.NewMemo(func() int {
+		levels := strings.Split(effortLevelsSig.Get(), ",")
+		return effortIndexForLevels(a.reasoningEffort.Get(), levels)
 	})
 
 	anchor.Children(func() {
@@ -449,120 +482,282 @@ func (a *App) modelTrigger() {
 			agentMark(client.Provider(a.provider.Get()), 13.5)
 		})
 		myui.Text(func() string {
+			prov := client.Provider(a.provider.Get())
 			m := a.model.Get()
 			if m != "" {
+				mi := a.modelInfoFor(a.chatTargetHost(), prov, m)
+				if mi.DisplayName != "" {
+					return mi.DisplayName
+				}
 				return m
 			}
-			if a.provider.Get() == string(client.ProviderCodex) {
-				return "Codex"
-			}
-			return "Claude Code"
+			return providerDisplayName(prov)
 		}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
 		myui.Show(supportsEffort.Get, func() {
 			myui.Text(func() string {
-				return effortLabel(a.str(), float64(effortIdx.Get()))
+				levels := strings.Split(effortLevelsSig.Get(), ",")
+				return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
 			}).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true))
 		})
 	})
 
 	myui.Popover(anchor, a.modelMenuOpen, func(panel myui.Element) {
 		panel.Style(
-			s.Width(272), s.Padding(8), s.Radius(13), s.Gap(6),
+			s.Width(316), s.Padding(0), s.Radius(14), s.Overflow(s.Clip),
 			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colMenuShadow),
 		)
 
-		// Reactive model list (kept separate from the effort slider so dragging the slider
-		// NEVER tears down or rebuilds the slider element mid-drag).
+		type agentGroup struct {
+			spec   providerSpec
+			models []client.ModelInfo
+		}
+		collectGroups := func(h client.Host, prefs client.AgentPrefs) []agentGroup {
+			var groups []agentGroup
+			for _, spec := range supportedProvidersCatalog {
+				if !prefs.IsProviderEnabled(spec.provider) {
+					continue
+				}
+				installed, cap := a.providerStatusForHost(h, spec.provider)
+				if !installed {
+					continue
+				}
+				var enabled []client.ModelInfo
+				for _, mi := range a.allModelInfosForProvider(spec, cap, prefs) {
+					if prefs.IsModelEnabled(spec.provider, mi.ID) {
+						enabled = append(enabled, mi)
+					}
+				}
+				if len(enabled) > 0 {
+					groups = append(groups, agentGroup{spec: spec, models: enabled})
+				}
+			}
+			return groups
+		}
+		resolveTab := func(tab string, groups []agentGroup) string {
+			if tab == "favorites" {
+				return "favorites"
+			}
+			for _, g := range groups {
+				if string(g.spec.provider) == tab {
+					return tab
+				}
+			}
+			if len(groups) > 0 {
+				return string(groups[0].spec.provider)
+			}
+			return "favorites"
+		}
+
+		// 1. Zeron-style top Agent icon tab bar (☆ Favorites | Codex | Pi | Claude) with purple active underline.
 		myui.Dynamic(func() {
-			curProv := client.Provider(a.provider.Get())
-			curModel := a.model.Get()
-			activeSess := a.activeSess.Get()
-			hasMessages := len(a.rows.Get()) > 0
 			h := a.chatTargetHost()
 			prefs := a.agentPrefs.Get()
 			cp := a.str()
+			groups := collectGroups(h, prefs)
+			if len(groups) == 0 {
+				return
+			}
+			activeTab := resolveTab(a.modelPickerTab.Get(), groups)
 
-			pickModel := func(prov client.Provider, mdl string) {
-				a.provider.Set(string(prov))
-				a.model.Set(mdl)
-				a.modelMenuOpen.Set(false)
-				// Until Engine-side mid-session provider handoff is implemented, switching providers
-				// on an already-started live session cleanly starts a new draft session on that provider.
-				if !a.supportsConnSimulation() && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
-					a.createSession(activeSess.HostID, activeSess.WorkspaceID, false)
-					a.provider.Set(string(prov))
-					a.model.Set(mdl)
+			tabBtn := func(tabID, label string, active bool, icon func()) {
+				barCol := s.Transparent
+				if active {
+					barCol = colAccentTint
 				}
+				btn := myui.Column().Style(
+					s.Width(38), s.Height(40), s.Align(s.Center), s.Justify(s.SpaceBetween),
+					s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+				).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+					a.modelPickerTab.Set(tabID)
+				})
+				btn.Children(func() {
+					myui.Box().Style(s.Height(2))
+					myui.Row().Style(s.Align(s.Center), s.Justify(s.Center)).Children(icon)
+					myui.Box().Style(s.Width(22), s.Height(2), s.Radius(1), s.Background(barCol))
+				})
 			}
 
-			myui.Column().Style(s.Gap(2)).Children(func() {
-				if len(h.Providers) > 0 || a.supportsConnSimulation() {
-					shownGroups := 0
-					for _, spec := range supportedProvidersCatalog {
-						spec := spec
-						if !prefs.IsProviderEnabled(spec.provider) {
-							continue
-						}
-						installed, cap := a.providerStatusForHost(h, spec.provider)
-						if !installed {
-							continue
-						}
-						var enabledModels []string
-						for _, mdl := range a.allModelsForProvider(spec, cap, prefs) {
-							if prefs.IsModelEnabled(spec.provider, mdl) {
-								enabledModels = append(enabledModels, mdl)
-							}
-						}
-						if len(enabledModels) == 0 {
-							continue
-						}
-						if shownGroups > 0 {
-							myui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(3, 4), s.Background(colHairline))
-						}
-						shownGroups++
-						startsNew := !a.supportsConnSimulation() && activeSess.ID != "" && hasMessages && activeSess.Provider != spec.provider
-						for _, mdl := range enabledModels {
-							mdl := mdl
-							checked := curProv == spec.provider && curModel == mdl
-							badge := ""
-							if startsNew {
-								badge = cp.NewChatOnSwitch
-							}
-							compactModelRow(spec.provider, mdl, badge, checked, func() {
-								pickModel(spec.provider, mdl)
-							})
-						}
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
+				s.Width(s.Fill), s.Height(40), s.Padding(0, 10),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+			).Children(func() {
+				tabBtn("favorites", cp.Favorites, activeTab == "favorites", func() {
+					col := colTextTertiary
+					if activeTab == "favorites" {
+						col = s.Palette.Text
 					}
-					if shownGroups == 0 {
-						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", false, func() {
-							a.modelMenuOpen.Set(false)
-							a.settingsSection.Set(settingsSecProviders)
-							a.settingsOpen.Set(true)
-						})
-					}
-				} else {
-					label := providerDisplayName(curProv)
-					if label == "" {
-						label = cp.Agents
-					}
-					compactDisabledModelRow(curProv, label, connLabel(cp, h.ConnState))
+					glyph(icStar, 15.5, col)
+				})
+				for _, g := range groups {
+					g := g
+					id := string(g.spec.provider)
+					tabBtn(id, g.spec.name, activeTab == id, func() {
+						agentMark(g.spec.provider, 16)
+					})
 				}
 			})
 		})
 
-		// Stable Zeron-style GPU-painted draggable Reasoning Effort Slider (never rebuilt on drag;
+		// 2. Zeron-style model search bar (stays mounted across tab switches so typing never loses focus).
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+			s.Width(s.Fill), s.Height(38), s.Padding(0, 12),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+		).Children(func() {
+			glyph(icSearch, 13.5, colTextTertiary)
+			searchIn := myui.TextInput(a.modelSearchQuery).
+				Placeholder(func() string {
+					cp := a.str()
+					groups := collectGroups(a.chatTargetHost(), a.agentPrefs.Get())
+					tab := resolveTab(a.modelPickerTab.Get(), groups)
+					if tab == "favorites" {
+						return cp.SearchFavModels
+					}
+					return fmt.Sprintf(cp.SearchModelsFmt, providerDisplayName(client.Provider(tab)))
+				})
+			searchIn.Label("Search models").Style(
+				s.Grow(1), s.MinWidth(0), s.Height(28),
+				s.Background(s.Transparent), s.BorderWidth(0),
+				s.Padding(0, 2), s.FontSize(13),
+			)
+		})
+
+		// 3. Scrollable model list for the selected Agent tab (kept separate from the effort slider
+		// so dragging the slider NEVER tears down or rebuilds the slider element mid-drag).
+		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(252)).Children(func() {
+			myui.Dynamic(func() {
+				curProv := client.Provider(a.provider.Get())
+				curModel := a.model.Get()
+				activeSess := a.activeSess.Get()
+				hasMessages := len(a.rows.Get()) > 0
+				h := a.chatTargetHost()
+				prefs := a.agentPrefs.Get()
+				cp := a.str()
+				q := strings.ToLower(strings.TrimSpace(a.modelSearchQuery.Get()))
+
+				pickModel := func(prov client.Provider, mi client.ModelInfo) {
+					prevLevels := a.effortLevelsFor(h, curProv, curModel)
+					prevName := effortValueAt(prevLevels, a.reasoningEffort.Peek())
+					a.provider.Set(string(prov))
+					a.model.Set(mi.ID)
+					nextLevels := a.effortLevelsFor(h, prov, mi.ID)
+					if len(nextLevels) > 0 {
+						idx := resolveEffortIndexForModel(nextLevels, prevName, mi.DefaultReasoningEffort)
+						a.reasoningEffort.Set(float64(idx))
+					}
+					a.modelMenuOpen.Set(false)
+					// Until Engine-side mid-session provider handoff is implemented, switching providers
+					// on an already-started live session cleanly starts a new draft session on that provider.
+					if !a.supportsConnSimulation() && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
+						a.createSession(activeSess.HostID, activeSess.WorkspaceID, false)
+						a.provider.Set(string(prov))
+						a.model.Set(mi.ID)
+					}
+				}
+
+				myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
+					if len(h.Providers) == 0 && !a.supportsConnSimulation() {
+						label := providerDisplayName(curProv)
+						if label == "" {
+							label = cp.Agents
+						}
+						compactDisabledModelRow(curProv, label, connLabel(cp, h.ConnState))
+						return
+					}
+
+					groups := collectGroups(h, prefs)
+					if len(groups) == 0 {
+						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", "", false, false, func() {
+							a.modelMenuOpen.Set(false)
+							a.settingsSection.Set(settingsSecProviders)
+							a.settingsOpen.Set(true)
+						}, nil)
+						return
+					}
+
+					activeTab := resolveTab(a.modelPickerTab.Get(), groups)
+					type rowEntry struct {
+						prov client.Provider
+						mi   client.ModelInfo
+					}
+					var visible []rowEntry
+					for _, g := range groups {
+						if activeTab != "favorites" && string(g.spec.provider) != activeTab {
+							continue
+						}
+						for _, mi := range g.models {
+							if activeTab == "favorites" && !prefs.IsModelFavorite(g.spec.provider, mi.ID) {
+								continue
+							}
+							if q != "" {
+								hay := strings.ToLower(mi.DisplayName + " " + mi.ID + " " + mi.Provider + " " + g.spec.name)
+								if !strings.Contains(hay, q) {
+									continue
+								}
+							}
+							visible = append(visible, rowEntry{prov: g.spec.provider, mi: mi})
+						}
+					}
+
+					if len(visible) == 0 {
+						emptyTxt := cp.NoMatchingModels
+						if activeTab == "favorites" && q == "" {
+							emptyTxt = cp.NoFavoriteModels
+						}
+						myui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(18, 8)).Children(func() {
+							myui.Text(emptyTxt).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
+						})
+						return
+					}
+
+					for _, ent := range visible {
+						ent := ent
+						checked := curProv == ent.prov && curModel == ent.mi.ID
+						startsNew := !a.supportsConnSimulation() && activeSess.ID != "" && hasMessages && activeSess.Provider != ent.prov
+						badge := ""
+						if startsNew {
+							badge = cp.NewChatOnSwitch
+						}
+						title := ent.mi.DisplayName
+						if title == "" {
+							title = ent.mi.ID
+						}
+						subProv := formatSubProvider(ent.mi.Provider)
+						fav := prefs.IsModelFavorite(ent.prov, ent.mi.ID)
+						compactModelRow(ent.prov, title, subProv, badge, checked, fav, func() {
+							pickModel(ent.prov, ent.mi)
+						}, func() {
+							a.toggleFavoriteModel(ent.prov, ent.mi.ID)
+						})
+					}
+				})
+			})
+		})
+
+		// 4. Stable Zeron-style GPU-painted draggable Reasoning Effort Slider (never rebuilt on drag;
 		// hidden automatically for providers that do not support reasoning effort).
 		myui.Show(supportsEffort.Get, func() {
-			a.reasoningEffortSection(effortIdx)
+			a.reasoningEffortSection(effortIdx, effortLevelsSig)
 		})
 	}, myui.Placement{Side: myui.SideTop, Align: s.End, Offset: 8})
+}
+
+func formatSubProvider(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	return strings.ToUpper(t[:1]) + t[1:]
 }
 
 func providerDisplayName(p client.Provider) string {
 	switch p {
 	case client.ProviderCodex:
 		return "Codex"
+	case client.ProviderPi:
+		return "Pi"
 	case client.ProviderClaude:
 		return "Claude Code"
 	default:
@@ -570,29 +765,79 @@ func providerDisplayName(p client.Provider) string {
 	}
 }
 
-func compactModelRow(prov client.Provider, title, badge string, active bool, onClick func()) {
+func formatEffortName(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "off":
+		return "Off"
+	case "minimal":
+		return "Minimal"
+	case "low":
+		return "Low"
+	case "medium":
+		return "Medium"
+	case "high":
+		return "High"
+	case "xhigh":
+		return "XHigh"
+	case "max":
+		return "Max"
+	case "ultra":
+		return "Ultra"
+	default:
+		if raw == "" {
+			return "High"
+		}
+		return raw
+	}
+}
+
+func compactModelRow(prov client.Provider, title, subProvider, badge string, active, favorite bool, onClick, onToggleFav func()) {
 	bg := s.Transparent
 	if active {
 		bg = colRowSelected
 	}
-	r := myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-		s.Height(31), s.Padding(0, 9), s.Radius(8),
-		s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
-	r.Children(func() {
-		agentMark(prov, 14)
-		myui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.MaxLines(1), s.Grow(1), s.MinWidth(0))
-		if badge != "" && !active {
-			myui.Row().Style(
-				s.Padding(1, 6), s.Radius(5), s.Background(colSurfaceSubtle),
-				s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
-			).Children(func() {
-				myui.Text(badge).Style(s.FontSize(10), s.TextColor(colTextTertiary))
+	weight := s.Regular
+	if active {
+		weight = s.Medium
+	}
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+		s.Height(34), s.Padding(0, 6, 0, 10), s.Radius(8),
+		s.Background(bg), s.Hover(s.Background(colRowHover)),
+	).Children(func() {
+		body := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+			s.Cursor(s.CursorPointer),
+		).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
+		body.Children(func() {
+			agentMark(prov, 14.5)
+			myui.Text(title).Style(s.FontSize(13), s.FontWeight(weight), s.MaxLines(1), s.NoShrink(false))
+			if subProvider != "" {
+				myui.Text(subProvider).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.NoShrink(true))
+			}
+			myui.Box().Style(s.Grow(1), s.MinWidth(0))
+			if badge != "" && !active {
+				myui.Row().Style(
+					s.Padding(1, 6), s.Radius(5), s.Background(colSurfaceSubtle),
+					s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
+				).Children(func() {
+					myui.Text(badge).Style(s.FontSize(10), s.TextColor(colTextTertiary))
+				})
+			}
+		})
+		if onToggleFav != nil {
+			starBtn := myui.Row().Style(
+				s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+			).Focusable().Role(myui.RoleButton).Label("Favorite " + title).OnClick(onToggleFav)
+			starBtn.Children(func() {
+				if favorite {
+					glyph(icStarFilled, 13, colAccentTint)
+				} else {
+					glyph(icStar, 13, colTextTertiary)
+				}
 			})
-		}
-		if active {
-			glyph(icCheck, 13.5, s.Palette.Text)
 		}
 	})
 }
@@ -612,15 +857,25 @@ func compactDisabledModelRow(prov client.Provider, title, status string) {
 // zero-Signal-during-drag GPU paint pattern (see mygo examples/effort-slider):
 // pointer moves update local held state and call slider.Repaint() directly with zero reactive
 // relayout overhead; releasing eases smoothly into the nearest stop via p.AnimationFrame().
-func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
+func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int], effortLevelsSig *myui.Memo[string]) {
+	getLevels := func() []string {
+		raw := effortLevelsSig.Peek()
+		if raw == "" {
+			return []string{"low", "medium", "high", "max"}
+		}
+		return strings.Split(raw, ",")
+	}
 	myui.Column().Style(
-		s.Padding(8, 2, 2, 2), s.Gap(7),
+		s.Width(s.Fill), s.Padding(10, 14, 12, 14), s.Gap(8),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 	).Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(0, 4)).Children(func() {
 			myui.Column().Style(s.Gap(1)).Children(func() {
 				myui.Text(func() string { return a.str().ReasoningEffort }).Style(s.FontSize(11), s.TextColor(colTextTertiary))
-				myui.Text(func() string { return effortLabel(a.str(), float64(effortIdx.Get())) }).Style(s.FontSize(13.5), s.FontWeight(s.Semibold))
+				myui.Text(func() string {
+					levels := strings.Split(effortLevelsSig.Get(), ",")
+					return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
+				}).Style(s.FontSize(13.5), s.FontWeight(s.Semibold))
 			})
 			glyph(icBolt, 14, colTextTertiary)
 		})
@@ -635,12 +890,12 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 			return time.Now()
 		}
 
-		level := effortIndex(a.reasoningEffort.Peek())
+		level := effortIndexForLevels(a.reasoningEffort.Peek(), getLevels())
 		holding := false
 		held := float64(level)
 		from := float64(level)
 		var movedAt time.Time
-		lastW := float32(252)
+		lastW := float32(268)
 
 		thumbAt := func(t time.Time) (float64, bool) {
 			if holding {
@@ -661,7 +916,8 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 		var slider myui.Element
 
 		stepTo := func(next int) {
-			next = max(0, min(next, 3))
+			maxIdx := max(len(getLevels())-1, 1)
+			next = max(0, min(next, maxIdx))
 			if next == level {
 				return
 			}
@@ -676,6 +932,8 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 		slider = myui.Box().
 			Focusable().Role(myui.RoleSlider).Label("Reasoning effort slider").
 			OnPointer(func(ev myui.PointerEvent) {
+				levels := getLevels()
+				maxIdx := max(len(levels)-1, 1)
 				switch ev.Kind {
 				case myui.PointerPress, myui.PointerMove:
 					if ev.Button != 0 {
@@ -683,10 +941,10 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 					}
 					usableW := max(lastW-trackPadX*2, 1)
 					frac := float64(max(0, min((ev.X-trackPadX)/usableW, 1)))
-					pos := frac * 3.0
+					pos := frac * float64(maxIdx)
 					holding = true
 					held = pos
-					lvl := effortIndex(pos)
+					lvl := effortIndexForLevels(pos, levels)
 					if lvl != level {
 						level = lvl
 						a.reasoningEffort.Set(float64(lvl))
@@ -698,7 +956,7 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 						holding = false
 						from = held
 						movedAt = t
-						lvl := effortIndex(held)
+						lvl := effortIndexForLevels(held, levels)
 						if lvl != level {
 							level = lvl
 							a.reasoningEffort.Set(float64(lvl))
@@ -711,6 +969,7 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 				if k.Mods != 0 {
 					return false
 				}
+				maxIdx := max(len(getLevels())-1, 1)
 				switch k.Key {
 				case myui.KeyLeft, myui.KeyDown:
 					stepTo(level - 1)
@@ -722,7 +981,7 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 					stepTo(0)
 					return true
 				case myui.KeyEnd:
-					stepTo(3)
+					stepTo(maxIdx)
 					return true
 				}
 				return false
@@ -732,8 +991,9 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 				s.Cursor(s.CursorPointer),
 			)
 
-		// Sync visual state when effort changes externally (e.g., switching sessions).
+		// Sync visual state when effort or model levels change externally.
 		myui.Effect(func() {
+			_ = effortLevelsSig.Get()
 			ext := effortIdx.Get()
 			if !holding && ext != level {
 				t := nowTime()
@@ -748,11 +1008,13 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 			if r.W > 0 {
 				lastW = r.W
 			}
+			levels := getLevels()
+			maxIdx := max(len(levels)-1, 1)
 			pos, moving := thumbAt(p.Now())
 			if moving {
 				p.AnimationFrame()
 			}
-			frac := float32(max(0.0, min(pos, 3.0)) / 3.0)
+			frac := float32(max(0.0, min(pos, float64(maxIdx))) / float64(maxIdx))
 
 			trackBg := s.LightDark(s.Hex("#e8e8ed"), s.Hex("#16161a"))
 			trackEdge := s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(255, 255, 255, 0.09))
@@ -782,8 +1044,8 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int]) {
 						0,
 					)
 				}
-				for i := 0; i < 4; i++ {
-					tx := inner.X + padX + usableW*(float32(i)/3.0)
+				for i := 0; i <= maxIdx; i++ {
+					tx := inner.X + padX + usableW*(float32(i)/float32(maxIdx))
 					p.Line(tx, inner.Y+inner.H*0.36, tx, inner.Y+inner.H*0.64, 1.15, tickCol)
 				}
 			})

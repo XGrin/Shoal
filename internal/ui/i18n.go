@@ -222,6 +222,16 @@ type copySet struct {
 	DeviceName             string
 	Done                   string
 	LocalDeviceMeta        string
+	ThinkingProgress       string
+	ThoughtProcess         string
+	SecondUnit             string
+	EnterToSend            string
+	NewLine                string
+	Favorites              string
+	SearchModelsFmt        string
+	SearchFavModels        string
+	NoFavoriteModels       string
+	NoMatchingModels       string
 }
 
 var copyZH = copySet{
@@ -432,6 +442,16 @@ var copyZH = copySet{
 	DeviceName:             "设备名称",
 	Done:                   "完成",
 	LocalDeviceMeta:        "本机 · 127.0.0.1",
+	ThinkingProgress:       "构思…",
+	ThoughtProcess:         "思考过程",
+	SecondUnit:             "秒",
+	EnterToSend:            "回车发送",
+	NewLine:                "换行",
+	Favorites:              "收藏",
+	SearchModelsFmt:        "搜索 %s 模型…",
+	SearchFavModels:        "搜索收藏模型…",
+	NoFavoriteModels:       "暂无收藏模型",
+	NoMatchingModels:       "无匹配模型",
 }
 
 var copyEN = copySet{
@@ -642,6 +662,16 @@ var copyEN = copySet{
 	DeviceName:             "Device name",
 	Done:                   "Done",
 	LocalDeviceMeta:        "Local · 127.0.0.1",
+	ThinkingProgress:       "Thinking…",
+	ThoughtProcess:         "Thought process",
+	SecondUnit:             "s",
+	EnterToSend:            "Enter to send",
+	NewLine:                "New line",
+	Favorites:              "Favorites",
+	SearchModelsFmt:        "Search %s models…",
+	SearchFavModels:        "Search favorite models…",
+	NoFavoriteModels:       "No favorite models",
+	NoMatchingModels:       "No matching models",
 }
 
 func stringsFor(l Lang) copySet {

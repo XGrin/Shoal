@@ -713,7 +713,7 @@ func (a *App) hostDialogs() {
 			installed, cap := a.providerStatusForHost(h, prov)
 			saving := a.configBinSaving.Get()
 			installing := a.installingProvider.Get() == rawProv
-			models := a.allModelsForProvider(spec, cap, prefs)
+			modelInfos := a.allModelInfosForProvider(spec, cap, prefs)
 
 			isCustom := make(map[string]bool)
 			for _, cm := range prefs.CustomModels[rawProv] {
@@ -798,52 +798,66 @@ func (a *App) hostDialogs() {
 				})
 			}
 
-			// Section 2: Models (flat hairline-divided list with individual switches + custom model input)
+			// Section 2: Models (scrollable hairline-divided list with display name + ID + individual switches + custom model input)
 			myui.Column().Style(
 				s.Gap(10), s.Padding(14, 0, 0, 0),
 				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 			).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 					myui.Text(cp.ModelsSection).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
-					myui.Text(fmt.Sprintf("%d", len(models))).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+					myui.Text(fmt.Sprintf("%d", len(modelInfos))).Style(s.FontSize(12), s.TextColor(colTextTertiary))
 				})
 
-				myui.Column().Style(s.Width(s.Fill)).Children(func() {
-					for i, mdl := range models {
-						mdl := mdl
-						sig := a.modelEnableSig(prov, mdl)
-						myui.Watch(sig.Get, func(on, _ bool) {
-							if on != a.agentPrefs.Peek().IsModelEnabled(prov, mdl) {
-								a.setModelEnabled(prov, mdl, on)
+				myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(260)).Children(func() {
+					myui.Column().Style(s.Width(s.Fill)).Children(func() {
+						for i, mi := range modelInfos {
+							mdl := mi.ID
+							display := mi.DisplayName
+							if display == "" {
+								display = mdl
 							}
-						})
-						bw := float32(0)
-						if i < len(models)-1 {
-							bw = 1
-						}
-						textCol := s.Palette.Text
-						if !prefs.IsModelEnabled(prov, mdl) {
-							textCol = colTextTertiary
-						}
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-							s.MinHeight(38), s.Padding(6, 2), s.Gap(8),
-							s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-						).Children(func() {
-							myui.Text(mdl).Style(
-								s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium),
-								s.TextColor(textCol), s.Grow(1), s.MinWidth(0), s.MaxLines(1),
-							)
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-								if isCustom[mdl] {
-									iconBtn(icClose, cp.RemoveHost+" "+mdl, func() {
-										a.removeCustomModel(prov, mdl)
-									}).Tooltip(cp.RemoveHost)
+							sig := a.modelEnableSig(prov, mdl)
+							myui.Watch(sig.Get, func(on, _ bool) {
+								if on != a.agentPrefs.Peek().IsModelEnabled(prov, mdl) {
+									a.setModelEnabled(prov, mdl, on)
 								}
-								myui.Switch(sig, "").Label(mdl)
 							})
-						})
-					}
+							bw := float32(0)
+							if i < len(modelInfos)-1 {
+								bw = 1
+							}
+							textCol := s.Palette.Text
+							if !prefs.IsModelEnabled(prov, mdl) {
+								textCol = colTextTertiary
+							}
+							myui.Row().Style(
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+								s.MinHeight(40), s.Padding(6, 2), s.Gap(8),
+								s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
+							).Children(func() {
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+									myui.Text(display).Style(
+										s.FontSize(12.5), s.FontWeight(s.Medium),
+										s.TextColor(textCol), s.MaxLines(1),
+									)
+									if display != mdl {
+										myui.Text(mdl).Style(
+											s.Font("monospace"), s.FontSize(10.5),
+											s.TextColor(colTextTertiary), s.MaxLines(1),
+										)
+									}
+								})
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+									if isCustom[mdl] {
+										iconBtn(icClose, cp.RemoveHost+" "+mdl, func() {
+											a.removeCustomModel(prov, mdl)
+										}).Tooltip(cp.RemoveHost)
+									}
+									myui.Switch(sig, "").Label(mdl)
+								})
+							})
+						}
+					})
 				})
 
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -1281,17 +1295,22 @@ type providerSpec struct {
 
 var supportedProvidersCatalog = []providerSpec{
 	{
-		provider:      client.ProviderCodex,
-		name:          "Codex",
-		defaultBin:    "codex",
-		installCmd:    "npm install -g @openai/codex",
-		defaultModels: []string{"gpt-5.4", "gpt-5.4-mini"},
+		provider:   client.ProviderCodex,
+		name:       "Codex",
+		defaultBin: "codex",
+		installCmd: "npm install -g @openai/codex@0.177.0",
+	},
+	{
+		provider:   client.ProviderPi,
+		name:       "Pi",
+		defaultBin: "pi",
+		installCmd: "npm install -g @earendil-works/pi-coding-agent@1.9.1",
 	},
 	{
 		provider:      client.ProviderClaude,
 		name:          "Claude Code",
 		defaultBin:    "claude-agent-acp",
-		installCmd:    "npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp",
+		installCmd:    "npm install -g @anthropic-ai/claude-code@2.1.337 @agentclientprotocol/claude-agent-acp@0.116.0",
 		defaultModels: []string{"claude-sonnet-4.6", "claude-opus-4.6"},
 	},
 }
@@ -1598,25 +1617,62 @@ func (a *App) settingsWorkspacesSection() {
 	})
 }
 
+func primaryModKeycap() string {
+	if myui.Cmd == myui.Super {
+		return "⌘"
+	}
+	return "Ctrl"
+}
+
 func (a *App) settingsShortcutsSection() {
 	cp := a.str()
+	mod := primaryModKeycap()
+	enterSends := a.enterToSend.Get()
+
+	myui.Watch(a.enterToSend.Get, func(on, _ bool) {
+		if on != a.lastSavedEnterToSend {
+			a.saveEnterToSend(on)
+		}
+	})
+
+	sendKeys := "↵"
+	newLineKeys := mod + " ↵"
+	if !enterSends {
+		sendKeys = mod + " ↵"
+		newLineKeys = "↵"
+	}
+
 	myui.Column().Style(s.Gap(18)).Children(func() {
 		myui.Column().Style(s.Gap(4)).Children(func() {
 			myui.Text(cp.Shortcuts).Style(s.FontSize(20), s.FontWeight(s.Semibold))
 			myui.Text(cp.ShortcutsSub).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 		})
 		myui.Column().Style(
+			s.Width(s.Fill), s.Radius(12), s.Overflow(s.Clip),
+			s.Background(colSurfaceSubtle),
+			s.BorderWidth(1), s.BorderColor(colHairline),
+		).Children(func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+				s.Padding(13, 16),
+			).Children(func() {
+				myui.Text(cp.EnterToSend).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+				myui.Switch(a.enterToSend, "").Label(cp.EnterToSend)
+			})
+		})
+		myui.Column().Style(
 			s.Width(s.Fill), s.Radius(12),
 			s.Background(colSurfaceSubtle),
 			s.BorderWidth(1), s.BorderColor(colHairline),
 		).Children(func() {
-			shortcutRow(cp.Search, "⌘ K", true)
-			shortcutRow(cp.NewSession, "⌘ N", true)
-			shortcutRow(cp.AddProject, "⇧ ⌘ N", true)
-			shortcutRow(cp.SidebarToggle, "⌘ B", true)
-			shortcutRow(cp.InspectorToggle, "⌘ I", true)
-			shortcutRow(cp.Settings, "⌘ ,", true)
-			shortcutRow(cp.Send, "⌘ ↵", false)
+			shortcutRow(cp.Send, sendKeys, true)
+			shortcutRow(cp.NewLine, newLineKeys, true)
+			shortcutRow(cp.Search, mod+" K", true)
+			shortcutRow(cp.NewSession, mod+" N", true)
+			shortcutRow(cp.AddProject, "⇧ "+mod+" N", true)
+			shortcutRow(cp.SidebarToggle, mod+" B", true)
+			shortcutRow(cp.InspectorToggle, mod+" I", true)
+			shortcutRow(cp.Settings, mod+" ,", false)
 		})
 	})
 }

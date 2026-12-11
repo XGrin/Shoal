@@ -24,6 +24,7 @@ type backendFlags struct {
 	shoaldBin *string
 	codexBin  *string
 	acpBin    *string
+	piBin     *string
 	workspace *string
 }
 
@@ -37,6 +38,7 @@ func maybeRunEngineDaemon() {
 	tokenFile := fs.String("token-file", "", "Path to bearer token file")
 	codexBin := fs.String("codex-bin", "", "Optional explicit path to codex executable")
 	acpBin := fs.String("acp-bin", "", "Optional explicit path to claude-agent-acp executable")
+	piBin := fs.String("pi-bin", "", "Optional explicit path to pi executable")
 	_ = fs.Parse(os.Args[2:])
 
 	if err := daemon.Run(context.Background(), daemon.Options{
@@ -45,6 +47,7 @@ func maybeRunEngineDaemon() {
 		TokenFile: *tokenFile,
 		CodexBin:  *codexBin,
 		ACPBin:    *acpBin,
+		PiBin:     *piBin,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "shoal engine daemon: %v\n", err)
 		os.Exit(1)
@@ -59,6 +62,7 @@ func registerBackendFlags() backendFlags {
 		shoaldBin: flag.String("shoald", "", "optional explicit path to standalone shoald binary"),
 		codexBin:  flag.String("codex-bin", "", "optional explicit path to codex executable"),
 		acpBin:    flag.String("acp-bin", "", "optional explicit path to claude-agent-acp executable"),
+		piBin:     flag.String("pi-bin", "", "optional explicit path to pi executable"),
 		workspace: flag.String("workspace", "", "optional workspace folder path to register on startup"),
 	}
 }
@@ -85,6 +89,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		ShoaldPath:      *bf.shoaldBin,
 		CodexBin:        *bf.codexBin,
 		ACPBin:          *bf.acpBin,
+		PiBin:           *bf.piBin,
 		AllowSelfDaemon: true,
 		ReadyTimeout:    10 * time.Second,
 	}
@@ -94,6 +99,8 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 	opts.SetLocalEnginePrefs = prefsStore.Save
 	opts.GetAgentPrefs = prefsStore.LoadAgentPrefs
 	opts.SetAgentPrefs = prefsStore.SaveAgentPrefs
+	opts.GetInputPrefs = prefsStore.LoadInputPrefs
+	opts.SetInputPrefs = prefsStore.SaveInputPrefs
 
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-desktop",
