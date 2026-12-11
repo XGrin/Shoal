@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -124,6 +126,32 @@ func TestTranscriptDisclosureKeepsScrollPosition(t *testing.T) {
 	}
 	if slices.Contains(app.displayRows(), missing) {
 		t.Fatal("tool item without a payload should not mount an empty activity row")
+	}
+}
+
+func TestMobileNewSessionOpensDraftComposer(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Theme: ThemeLight, Lang: LangZH})
+	tt := myui.NewTester(app.View, 390, 760)
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Click("新建会话"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.router.Path() != "/draft" {
+		t.Fatalf("mobile draft route = %q", app.router.Path())
+	}
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("移动端新建测试")
+	tt.Frame()
+	if err := tt.Click("发送"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !strings.HasPrefix(app.router.Path(), "/session/") {
+		t.Fatalf("created conversation route = %q", app.router.Path())
 	}
 }
 
@@ -1117,5 +1145,219 @@ func TestActivityProjectionKeepsTurnOrderAndDisclosure(t *testing.T) {
 	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
 	if got := activitySummary(rows[2:], LangEN); got != "Thought 1 time · Ran 1 command" {
 		t.Fatal(got)
+	}
+}
+
+func TestSubagentActivityReplacesSuccessfulToolRow(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	tool := newTranscriptRow(client.Item{
+		ID: "call", TurnID: "turn", Kind: client.ItemToolCall, Tool: &client.ToolCall{
+			Name: "Search", Summary: "shoal_delegate", Status: client.ToolDone,
+		},
+	})
+	child := newTranscriptRow(client.Item{
+		ID: "child", TurnID: "turn", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{
+			ChildSessionID: "subagent", Title: "Inspect tests", Detail: "running",
+		},
+	})
+	sess := app.activeSess.Peek()
+	sess.ActiveTurnID = ""
+	sess.State = client.SessionWaitingSubagents
+	app.setActiveSession(sess)
+	app.setTranscriptRows([]*transcriptRow{tool, child})
+	rows := app.displayRows()
+	if slices.Contains(rows, tool) || !slices.Contains(rows, child) || !slices.Contains(rows, app.pendingThinkRow) {
+		t.Fatal("waiting parent should show the child activity without a second invocation row")
+	}
+	if got := activitySummary(child.group.members.Peek(), LangEN); got != "Started 1 subagent" {
+		t.Fatalf("unexpected activity summary %q", got)
+	}
+}
+
+func TestApprovalDigitsInComposer(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, key := range []myui.Key{myui.Key1, myui.Key2} {
+		tt.Key(0, key)
+		tt.Frame()
+		if app.pendingApprovalPeek() == nil {
+			t.Fatal("editing resolved approval")
+		}
+	}
+	tt.Type("deepseek v4.12")
+	tt.Frame()
+	if got := app.draft.Peek(); got != "deepseek v4.12" {
+		t.Fatalf("draft=%q", got)
+	}
+}
+
+func TestToolDisclosureRequiresDetails(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	tc := client.ToolCall{Name: "shoal_delegate", Summary: "Pi", Status: client.ToolFailed}
+	row := newTranscriptRow(client.Item{ID: "call", Kind: client.ItemToolCall, Tool: &tc})
+	tt := myui.NewTester(func() { app.renderToolActivity(row) }, 680, 240)
+	defer tt.Close()
+	tt.Frame()
+	_ = tt.Click("shoal_delegate Pi")
+	tt.Frame()
+	if row.expanded.Peek() {
+		t.Fatal("empty failure expanded")
+	}
+	tc.Output = "permission denied"
+	row.tool.Set(tc)
+	tt.Frame()
+	if err := tt.Click("shoal_delegate Pi"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(tc.Output) {
+		t.Fatalf("missing failure details: %v", tt.Texts())
+	}
+}
+
+// A cold Engine populates the session directory only after the handshake.
+type startingHostClient struct{ *client.MockClient }
+
+func (c startingHostClient) Sessions(hostID, workspaceID string) []client.Session {
+	for _, h := range c.Hosts() {
+		if h.ID == hostID && h.ConnState != client.ConnConnected {
+			return nil
+		}
+	}
+	return c.MockClient.Sessions(hostID, workspaceID)
+}
+
+func TestHostHandshakeBeforeFirstFrame(t *testing.T) {
+	for _, state := range []client.ConnState{client.ConnConnected, client.ConnOffline} {
+		t.Run(string(state), func(t *testing.T) {
+			c := startingHostClient{client.NewMockClient(client.MockOptions{})}
+			const id = "local-mac"
+			if err := c.SetHostConnState(id, client.ConnConnecting, ""); err != nil {
+				t.Fatal(err)
+			}
+			app := NewApp(c, Options{Lang: LangZH})
+			if err := c.SetHostConnState(id, state, ""); err != nil {
+				t.Fatal(err)
+			}
+			tt := myui.NewTester(app.View, 1200, 800)
+			defer tt.Close()
+			tt.Frame()
+			if got := app.hostByIDPeek(id).ConnState; got != state {
+				t.Fatalf("first frame: host=%s, client=%s", got, state)
+			}
+			if state == client.ConnConnected && app.activeKey.Peek() != c.Sessions(id, "")[0].Key() {
+				t.Fatal("missed startup session directory")
+			}
+		})
+	}
+}
+
+func TestSubagentDockDisclosure(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn"
+	app.setActiveSession(sess)
+	child := newTranscriptRow(client.Item{ID: "task", TurnID: "turn", CreatedAt: time.Now().Add(-17 * time.Second), Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{ChildSessionID: "child", Title: "子代理自检", Detail: "running", Provider: client.ProviderPi}})
+	app.setTranscriptRows([]*transcriptRow{child})
+	tt := myui.NewTester(app.View, 1160, 720)
+	defer tt.Close()
+	tt.Frame()
+	before, ok := tt.Find("子代理")
+	if !ok {
+		t.Fatal("missing subagent pill")
+	}
+	if err := tt.Click("子代理"); err != nil {
+		t.Fatal(err)
+	}
+	for range 24 {
+		tt.Frame()
+	}
+	after, ok := tt.Find("子代理")
+	if !ok || after.W <= before.W {
+		t.Fatalf("dock did not expand: %v -> %v", before, after)
+	}
+	if err := tt.Click("子代理"); err != nil {
+		t.Fatal(err)
+	}
+	for range 24 {
+		tt.Frame()
+	}
+	n := child.notice.Peek()
+	n.Detail = "awaiting_user"
+	n.ChildApprovalID = "approval"
+	n.ChildCommand = "write example.txt"
+	child.notice.Set(n)
+	for range 24 {
+		tt.Frame()
+	}
+	if !tt.HasText("允许一次") || !tt.HasText("write example.txt") {
+		t.Fatal("approval not revealed")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	// Opening remoteAddFormOpen (mounted outside root) must disable 1/2 approval shortcuts.
+	app.remoteAddFormOpen.Set(true)
+	tt.Frame()
+	for _, key := range []myui.Key{myui.Key1, myui.Key2} {
+		tt.Key(0, key)
+		tt.Frame()
+		if app.pendingApprovalPeek() == nil {
+			t.Fatalf("key %v resolved approval while remoteAddFormOpen was open", key)
+		}
+	}
+	app.remoteAddFormOpen.Set(false)
+	app.permMenuOpen.Set(true)
+	tt.Frame()
+	tt.Key(0, myui.Key1)
+	tt.Frame()
+	if app.pendingApprovalPeek() == nil {
+		t.Fatal("key 1 resolved approval while permMenuOpen was open")
+	}
+	app.permMenuOpen.Set(false)
+
+	// Live running/approval child session state takes precedence over older "completed" notice detail.
+	if got := subagentState("completed", client.SessionRunning); got != client.SessionRunning {
+		t.Fatalf("subagentState(completed, running) = %v, want running", got)
+	}
+	if got := subagentState("completed", client.SessionWaitingApproval); got != client.SessionWaitingApproval {
+		t.Fatalf("subagentState(completed, awaiting_user) = %v, want awaiting_user", got)
+	}
+	if got := subagentState("running", client.SessionIdle); got != client.SessionRunning {
+		t.Fatalf("subagentState(running, idle) = %v, want running", got)
+	}
+
+	// sendMessage must ignore Enter when session is waiting for subagents.
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionWaitingSubagents
+	app.setActiveSession(sess)
+	app.draft.Set("should not send while waiting")
+	app.sendMessage()
+	if app.draft.Peek() != "should not send while waiting" {
+		t.Fatalf("sendMessage sent draft while SessionWaitingSubagents: draft=%q", app.draft.Peek())
+	}
+
+	// sameLocationPath handles symlinked paths cleanly.
+	realDir := t.TempDir()
+	linkDir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, linkDir); err == nil {
+		if !sameLocationPath(realDir, linkDir) {
+			t.Fatalf("sameLocationPath failed to match symlink %q -> %q", linkDir, realDir)
+		}
 	}
 }

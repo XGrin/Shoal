@@ -49,6 +49,18 @@ func (a *App) View() {
 		}
 	})
 
+	// The Engine can finish connecting between NewApp's snapshot and View.
+	// Subscribe first so a concurrent transition is either observed here or posted.
+	before := make(map[string]client.ConnState)
+	for _, h := range a.hosts.Peek() {
+		before[h.ID] = h.ConnState
+	}
+	for _, h := range a.client.Hosts() {
+		if prev, ok := before[h.ID]; !ok || prev != h.ConnState {
+			a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: h.ID, Host: &h})
+		}
+	}
+
 	winSize := c.Size()
 	safeArea := c.SafeArea()
 	modeMemo := myui.NewMemo(func() layoutMode {
@@ -69,7 +81,8 @@ func (a *App) View() {
 			return false
 		}
 		if a.settingsOpen.Peek() || a.mobileSettings.Peek() || a.mobileInspector.Peek() || a.paletteOpen.Peek() ||
-			a.remoteAddFormOpen.Peek() || a.renamingHostID.Peek() != "" {
+			a.remoteAddFormOpen.Peek() || a.renamingHostID.Peek() != "" ||
+			a.locationMenuOpen.Peek() || a.modelMenuOpen.Peek() || a.permMenuOpen.Peek() {
 			return false
 		}
 		if modeMemo.Peek() == layoutMobile && !strings.HasPrefix(a.router.Path(), "/session/") {
@@ -106,21 +119,30 @@ func (a *App) View() {
 		myui.Shortcut(myui.Cmd, myui.KeyK, func() {
 			a.openSearchPalette()
 		})
-		myui.Shortcut(0, myui.Key1, func() {
-			if !canUseApprovalShortcut() {
-				return
+		// A registered window shortcut consumes the native text event even if
+		// its callback returns early. Let focused editors receive the key.
+		approveKey := func(key myui.Key) bool {
+			if (key != myui.Key1 && key != myui.Key2) || !canUseApprovalShortcut() {
+				return false
 			}
-			if row := a.pendingApprovalPeek(); row != nil && row.approval != nil {
-				a.resolveApproval(row.approval.ID, true)
+			row := a.pendingApprovalPeek()
+			if row == nil || row.approval == nil {
+				return false
 			}
+			a.resolveApproval(row.approval.ID, key == myui.Key1)
+			return true
+		}
+		root.OnKey(func(k myui.KeyEvent) bool {
+			return k.Mods == 0 && !k.Repeat && approveKey(k.Key)
 		})
-		myui.Shortcut(0, myui.Key2, func() {
-			if !canUseApprovalShortcut() {
-				return
-			}
-			if row := a.pendingApprovalPeek(); row != nil && row.approval != nil {
-				a.resolveApproval(row.approval.ID, false)
-			}
+		myui.Show(func() bool {
+			return a.pendingApproval() != nil && !root.FocusWithin() &&
+				!a.settingsOpen.Get() && !a.mobileSettings.Get() && !a.mobileInspector.Get() &&
+				!a.paletteOpen.Get() && !a.remoteAddFormOpen.Get() && a.renamingHostID.Get() == "" &&
+				!a.locationMenuOpen.Get() && !a.modelMenuOpen.Get() && !a.permMenuOpen.Get()
+		}, func() {
+			myui.Shortcut(0, myui.Key1, func() { approveKey(myui.Key1) })
+			myui.Shortcut(0, myui.Key2, func() { approveKey(myui.Key2) })
 		})
 
 		myui.Dynamic(func() {
@@ -405,6 +427,10 @@ func (a *App) mobileLayout() {
 		case r.Match("/hosts"):
 			r.Title("Shoal")
 			a.mobileHomeView()
+
+		case r.Match("/draft"):
+			r.Title(a.strPeek().NewSession)
+			a.transcriptPane(layoutMobile)
 
 		case r.Match("/session/{host}/{id}"):
 			hostID := r.Param("host")

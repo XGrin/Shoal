@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,84 +101,96 @@ func (a *App) composerView(mode layoutMode, centered bool) {
 		s.Padding(padTop, padX, padBottom, padX),
 	).Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth), s.Gap(8)).Children(func() {
+			open := myui.NewSignal(false)
 			// Zeron-style structured approval dock (supervised-approval.png)
 			myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
 				a.approvalDock()
 			})
 
-			// Floating Zeron composer card
-			myui.Column().Style(
-				s.Width(s.Fill), s.Radius(18), s.Padding(12, 12, 10, 16), s.Gap(8),
-				s.Background(colComposerBg),
-				s.BorderWidth(1), s.BorderColor(colComposerEdge),
-				s.Shadow(colComposerLift),
-			).Children(func() {
-				area := myui.TextArea(a.draft).
-					Lines(1, 6).
-					Placeholder(func() string {
-						if mode == layoutMobile {
-							return a.str().ComposerHintShort
-						}
-						return a.str().ComposerHint
-					})
-				area.OnTextKey(func(k myui.TextKey) bool {
-					if k.Key != myui.KeyEnter {
-						return false
+			myui.Column().Style(s.Width(s.Fill), s.Gap(7), s.When(open.Get, s.Gap(0), s.Background(colComposerBg), s.Radius(23), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift))).Children(func() {
+				a.delegationDock(open)
+				compact := !centered && mode != layoutMobile
+				myui.Column().Style(
+					s.Width(s.Fill), s.Radius(25), s.Padding(15, 11, 11, 11), s.Gap(8),
+					s.Background(colComposerBg),
+					s.BorderWidth(1), s.BorderColor(colComposerEdge),
+					s.Shadow(colComposerLift),
+					s.When(compact, s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(9, 10)),
+					s.When(open.Get, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)),
+				).Children(func() {
+					add := func() {
+						addBtn := myui.Row().Style(
+							s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
+							s.Background(colSurfaceSubtle),
+							s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						).Focusable().Role(myui.RoleButton).
+							Label(func() string { return a.str().AddProject }).
+							OnClick(func() { a.openProjectPicker("", true, mode == layoutMobile) })
+						addBtn.Children(func() { glyph(icPlus, 20, s.Palette.Text) })
+
 					}
-					if a.enterToSend.Peek() {
-						if k.Mods == 0 {
+					if compact {
+						add()
+					}
+					area := myui.TextArea(a.draft).
+						Lines(1, 6).
+						Placeholder(func() string {
+							if mode == layoutMobile {
+								return a.str().ComposerHintShort
+							}
+							return a.str().ComposerHint
+						})
+					area.OnTextKey(func(k myui.TextKey) bool {
+						if k.Key != myui.KeyEnter {
+							return false
+						}
+						if a.enterToSend.Peek() {
+							if k.Mods == 0 {
+								a.sendMessage()
+								return true
+							}
+							if k.Mods == myui.Cmd || k.Mods == myui.Shift {
+								start, end := area.TextSelection()
+								area.ReplaceText(start, end, "\n")
+								return true
+							}
+							return false
+						}
+						if k.Mods == myui.Cmd {
 							a.sendMessage()
 							return true
 						}
-						if k.Mods == myui.Cmd || k.Mods == myui.Shift {
-							start, end := area.TextSelection()
-							area.ReplaceText(start, end, "\n")
-							return true
-						}
 						return false
-					}
-					if k.Mods == myui.Cmd {
-						a.sendMessage()
-						return true
-					}
-					return false
-				})
-				area.Label("Message composer").Style(
-					s.Width(s.Fill), s.MinHeight(34),
-					s.Background(s.Transparent), s.BorderWidth(0),
-					s.Padding(2, 2), s.FontSize(14),
-				)
-				a.composerEl = area
-
-				myui.Show(func() bool { return a.currentHost().ConnState != client.ConnConnected }, func() {
-					myui.Text(func() string { return a.str().OfflineComposerTip }).Style(
-						s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2),
-					)
-				})
-
-				// Clean bottom action row inside card: left [+] quick project/action, right [↑ Send / ■ Stop]
-				myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-				).Children(func() {
-					addBtn := myui.Row().Style(
-						s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-						s.Background(colSurfaceSubtle),
-						s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-						s.Cursor(s.CursorPointer), s.NoShrink(true),
-					).Focusable().Role(myui.RoleButton).
-						Label(func() string { return a.str().AddProject }).
-						OnClick(func() { a.openProjectPicker("", true, mode == layoutMobile) })
-					addBtn.Children(func() { glyph(icPlus, 14, colBarInk) })
-
-					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-						if mode == layoutMobile {
-							a.modelTrigger()
-						}
-						a.sendCircleButton()
 					})
+					area.Label("Message composer").Style(
+						s.Width(s.Fill), s.MinHeight(55), s.When(compact, s.MinHeight(24), s.Grow(1), s.MinWidth(0)),
+						s.Background(s.Transparent), s.BorderWidth(0),
+						s.Padding(2, 5), s.FontSize(14),
+					)
+					a.composerEl = area
+
+					myui.Show(func() bool { return a.currentHost().ConnState != client.ConnConnected }, func() {
+						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(
+							s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2),
+						)
+					})
+
+					if compact {
+						a.sendCircleButton()
+					} else {
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							add()
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+								if mode == layoutMobile {
+									a.modelTrigger()
+								}
+								a.sendCircleButton()
+							})
+						})
+					}
 				})
 			})
-
 			// Zeron-style quiet context & controls bar directly underneath the composer card:
 			// [🔒 Permission]  [📁 Host › Project › Branch]  ..............  [✦ Model · High]
 			if mode != layoutMobile {
@@ -187,44 +200,17 @@ func (a *App) composerView(mode layoutMode, centered bool) {
 				).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1)).Children(func() {
 						a.permissionTrigger()
-						a.composerContextBreadcrumb()
+						a.composerLocationButton()
 						a.composerOfflineAction(mode)
 					})
 					a.modelTrigger()
 				})
+			} else {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true)).Children(func() {
+					a.permissionTrigger()
+					a.composerLocationButton()
+				})
 			}
-		})
-	})
-}
-
-func (a *App) composerContextBreadcrumb() {
-	myui.Dynamic(func() {
-		h := a.currentHost()
-		ws := a.currentWorkspace()
-		if h.Name == "" && ws.Name == "" {
-			return
-		}
-		parts := make([]string, 0, 3)
-		if h.Name != "" {
-			parts = append(parts, h.Name)
-		}
-		if ws.Name != "" {
-			parts = append(parts, ws.Name)
-		}
-		if ws.Branch != "" {
-			parts = append(parts, ws.Branch)
-		}
-		crumb := myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-			s.Height(26), s.Padding(0, 7), s.Radius(7), s.MinWidth(0),
-			s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-		).Focusable().Role(myui.RoleButton).Label(strings.Join(parts, " › ")).
-			OnClick(func() { a.openProjectPicker(h.ID, true, false) })
-		crumb.Children(func() {
-			glyph(icFolder, 12.5, colTextTertiary)
-			myui.Text(strings.Join(parts, "  ›  ")).Style(
-				s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0),
-			)
 		})
 	})
 }
@@ -403,17 +389,37 @@ func (a *App) permissionTrigger() {
 		)
 		cp := a.strPeek()
 		cur := a.permission.Peek()
-		zeronPermOption(icShield, cp.PermAsk, cp.PermAskDesc, cur == string(client.PermAsk), func() {
-			a.permission.Set(string(client.PermAsk))
-			a.permMenuOpen.Set(false)
-		})
-		zeronPermOption(icPencil, cp.PermWrite, cp.PermWriteDesc, cur == string(client.PermWorkspaceWrite), func() {
-			a.permission.Set(string(client.PermWorkspaceWrite))
-			a.permMenuOpen.Set(false)
-		})
+		session := a.activeSess.Peek()
+		if session.ParentSessionID == "" || session.PermissionMode != client.PermReadOnly {
+			zeronPermOption(icShield, cp.PermAsk, cp.PermAskDesc, cur == string(client.PermAsk), func() {
+				a.permission.Set(string(client.PermAsk))
+				a.permMenuOpen.Set(false)
+			})
+		}
+		if session.ParentSessionID == "" || session.PermissionMode == client.PermFullAccess || session.PermissionMode == client.PermWorkspaceWrite {
+			zeronPermOption(icPencil, cp.PermWrite, cp.PermWriteDesc, cur == string(client.PermWorkspaceWrite), func() {
+				a.permission.Set(string(client.PermWorkspaceWrite))
+				a.permMenuOpen.Set(false)
+			})
+		}
 		zeronPermOption(icEye, cp.PermReadOnly, cp.PermReadOnlyDesc, cur == string(client.PermReadOnly), func() {
 			a.permission.Set(string(client.PermReadOnly))
 			a.permMenuOpen.Set(false)
+		})
+		myui.Show(func() bool {
+			if child := a.activeSess.Get(); child.ParentSessionID != "" && child.PermissionMode != client.PermFullAccess {
+				return false
+			}
+			host := a.chatTargetHost()
+			provider := client.Provider(a.provider.Get())
+			return slices.ContainsFunc(host.Providers, func(cap client.ProviderCapability) bool {
+				return cap.Provider == provider && cap.Available && cap.FullAccess
+			})
+		}, func() {
+			zeronPermOption(icShield, cp.PermFullAccess, cp.PermFullAccessDesc, cur == string(client.PermFullAccess), func() {
+				a.permission.Set(string(client.PermFullAccess))
+				a.permMenuOpen.Set(false)
+			})
 		})
 	}, myui.Placement{Side: myui.SideTop, Offset: 8})
 }
@@ -633,6 +639,7 @@ func (a *App) modelTrigger() {
 				activeSess := a.activeSess.Get()
 				hasMessages := len(a.rows.Get()) > 0
 				h := a.chatTargetHost()
+				canSwitchProvider := h.SupportsProviderSwitch || a.supportsConnSimulation()
 				prefs := a.agentPrefs.Get()
 				cp := a.str()
 				q := strings.ToLower(strings.TrimSpace(a.modelSearchQuery.Get()))
@@ -640,6 +647,9 @@ func (a *App) modelTrigger() {
 				pickModel := func(prov client.Provider, mi client.ModelInfo) {
 					prevLevels := a.effortLevelsFor(h, curProv, curModel)
 					prevName := effortValueAt(prevLevels, a.reasoningEffort.Peek())
+					if curProv != prov && a.permission.Peek() == string(client.PermFullAccess) {
+						a.permission.Set(string(client.PermAsk))
+					}
 					a.provider.Set(string(prov))
 					a.model.Set(mi.ID)
 					nextLevels := a.effortLevelsFor(h, prov, mi.ID)
@@ -648,9 +658,8 @@ func (a *App) modelTrigger() {
 						a.reasoningEffort.Set(float64(idx))
 					}
 					a.modelMenuOpen.Set(false)
-					// Until Engine-side mid-session provider handoff is implemented, switching providers
-					// on an already-started live session cleanly starts a new draft session on that provider.
-					if !a.supportsConnSimulation() && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
+					// Older Engines still require a separate session for each provider.
+					if !canSwitchProvider && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
 						a.createSession(activeSess.HostID, activeSess.WorkspaceID, false)
 						a.provider.Set(string(prov))
 						a.model.Set(mi.ID)
@@ -715,7 +724,7 @@ func (a *App) modelTrigger() {
 					for _, ent := range visible {
 						ent := ent
 						checked := curProv == ent.prov && curModel == ent.mi.ID
-						startsNew := !a.supportsConnSimulation() && activeSess.ID != "" && hasMessages && activeSess.Provider != ent.prov
+						startsNew := !canSwitchProvider && activeSess.ID != "" && hasMessages && activeSess.Provider != ent.prov
 						badge := ""
 						if startsNew {
 							badge = cp.NewChatOnSwitch
@@ -1085,7 +1094,10 @@ func popDisabledRow(title, subtitle string) {
 }
 
 func (a *App) sendCircleButton() {
-	isRunning := func() bool { return a.activeSess.Get().State == client.SessionRunning }
+	isRunning := func() bool {
+		state := a.activeSess.Get().State
+		return state == client.SessionRunning || state == client.SessionWaitingApproval || state == client.SessionWaitingSubagents
+	}
 	myui.Show(isRunning, func() {
 		btn := myui.Row().Style(
 			s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
@@ -1094,15 +1106,14 @@ func (a *App) sendCircleButton() {
 		).Focusable().Role(myui.RoleButton).
 			Label(func() string { return a.str().Stop }).
 			OnClick(a.cancelTurn)
-		btn.Children(func() { glyph(icStop, 12, colPrimaryInk) })
+		btn.Children(func() { glyph(icStop, 20, colPrimaryInk) })
 	}, func() {
 		canSend := func() bool {
 			if a.currentHost().ConnState != client.ConnConnected || strings.TrimSpace(a.draft.Get()) == "" {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {
-				// Ephemeral draft-compose mode: allow sending whenever a workspace is targeted.
-				return a.currentWorkspace().ID != ""
+				return !a.creatingWorktree.Get() && (a.draftLocation.Get().NoProject || a.currentWorkspace().ID != "")
 			}
 			st := a.activeSess.Get().State
 			return st == client.SessionIdle || st == client.SessionError
@@ -1110,7 +1121,7 @@ func (a *App) sendCircleButton() {
 		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
 			op := float32(1)
 			if !canSend() {
-				op = 0.28
+				op = 0.4
 			}
 			return s.Of(
 				s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),

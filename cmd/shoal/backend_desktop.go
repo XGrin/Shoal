@@ -165,7 +165,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		}
 	}
 
-	startLocalAsync := func(wsPath string) (chan struct{}, error) {
+	startLocalAsync := func(wsPath string) <-chan struct{} {
 		localMu.Lock()
 		if startDone != nil {
 			prevCancel := startCancel
@@ -186,7 +186,6 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		localMu.Unlock()
 
 		ensureLocalRegistered()
-		var startErr error
 		go func() {
 			defer func() {
 				runCancel()
@@ -199,7 +198,6 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 				close(done)
 			}()
 			if err := ec.ConnectHost(runCtx, "local"); err != nil {
-				startErr = err
 				if runCtx.Err() == nil {
 					fmt.Fprintf(os.Stderr, "shoal: local engine connect failed: %v\n", err)
 				}
@@ -211,7 +209,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 				}
 			}
 		}()
-		return done, startErr
+		return done
 	}
 
 	opts.StartLocalEngine = func(ctx context.Context) error {
@@ -268,7 +266,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 	wsFlag := strings.TrimSpace(*bf.workspace)
 	launchPrefs := prefsStore.Load()
 	if launchPrefs.AutoStartOnLaunch || wsFlag != "" {
-		ready, _ := startLocalAsync(wsFlag)
+		ready := startLocalAsync(wsFlag)
 		select {
 		case <-ready:
 		case <-time.After(1500 * time.Millisecond):

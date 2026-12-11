@@ -63,7 +63,7 @@ func (s *uiFakeSession) Prompt(_ context.Context, input harness.PromptInput) err
 	}
 	return nil
 }
-func (s *uiFakeSession) Cancel(_ context.Context) error { return nil }
+func (s *uiFakeSession) Cancel(_ context.Context) error { s.approval <- false; return nil }
 func (s *uiFakeSession) RespondApproval(_ context.Context, _ string, approve bool) error {
 	s.approval <- approve
 	return nil
@@ -216,7 +216,8 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Fatalf("click AddCurrentDir in project picker: %v", err)
 	}
 	waitForUI(t, tt1, 4*time.Second, "workspace added & draft composer ready without empty session", func() bool {
-		return len(ec1.Workspaces("local")) == 1 && tt1.HasText("随时开始")
+		_, ready := tt1.Find("Message composer")
+		return len(ec1.Workspaces("local")) == 1 && ready
 	})
 	// Adding a project MUST NOT prematurely persist an empty session in SQLite.
 	if got := len(ec1.Sessions("local", "")); got != 0 {
@@ -260,6 +261,18 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if !tt1.HasText("ok github.com/XGrin/Shoal/internal/client") {
 		t.Fatalf("expected live updated tool output; texts=%q", tt1.Texts())
 	}
+	if err := tt1.Click("复制命令"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt1.Clipboard(); got != "go test ./internal/client" {
+		t.Fatalf("copied command = %q", got)
+	}
+	if err := tt1.Click("复制输出"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt1.Clipboard(); got != "ok github.com/XGrin/Shoal/internal/client" {
+		t.Fatalf("copied output = %q", got)
+	}
 	if !tt1.HasText("+0") {
 		t.Fatal("an empty write should render a zero line count")
 	}
@@ -283,6 +296,9 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if !tt1.HasText("远程访问") || !tt1.HasText("已授权设备") || !tt1.HasText("此设备") || !tt1.HasText("+ 创建配对码") {
 		t.Fatalf("expected T3-style Sharing & Authorized Devices cards on Hosts settings page; texts=%q", tt1.Texts())
 	}
+	waitForUI(t, tt1, 4*time.Second, "host sharing settings loaded", func() bool {
+		return !app1.sharingBusy.Peek()
+	})
 	if err := tt1.Click("+ 创建配对码"); err != nil {
 		t.Fatalf("open create pairing code modal: %v", err)
 	}
@@ -355,11 +371,12 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		URL:   wsURL,
 		Token: tok,
 	})
+	// During a dev restart the handshake can finish before the first window mounts.
+	app2 := NewApp(ec2, Options{Theme: ThemeDark, Lang: LangZH})
 	if err := ec2.ConnectHost(ctx, "local"); err != nil {
 		t.Fatalf("ConnectHost ec2: %v", err)
 	}
 
-	app2 := NewApp(ec2, Options{Theme: ThemeDark, Lang: LangZH})
 	tt2 := myui.NewTester(app2.View, 1280, 800)
 	defer tt2.Close()
 	tt2.Frame()
@@ -400,6 +417,42 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if got := len(ec2.Sessions("local", "")); got != 0 {
 		t.Fatalf("expected 0 sessions after DeleteSession on real Engine, got %d", got)
 	}
+	a := app2
+	a.draftWithoutProject("local", false)
+	tt2.Frame()
+	if err := tt2.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Type("无项目回归")
+	tt2.Frame()
+	if err := tt2.Click("发送"); err != nil {
+		t.Fatalf("send in projectless draft: %v", err)
+	}
+	waitForUI(t, tt2, 4*time.Second, "projectless turn", func() bool {
+		sess := a.activeSess.Peek()
+		return sess.ID != "" && sess.WorkspaceID == "" && sess.CWD != "" && sess.State == client.SessionWaitingApproval
+	})
+	if err := tt2.Click("拒绝"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt2, 4*time.Second, "projectless denial", func() bool { return a.activeSess.Peek().State == client.SessionIdle })
+	if err := tt2.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt2.Type("停止审批中的对话")
+	tt2.Frame()
+	if err := tt2.Click("发送"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt2, 4*time.Second, "second approval", func() bool {
+		return a.activeSess.Peek().State == client.SessionWaitingApproval && a.pendingApprovalPeek() != nil
+	})
+	if err := tt2.Click("停止"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt2, 4*time.Second, "projectless turn cancellation", func() bool {
+		return a.activeSess.Peek().State == client.SessionIdle
+	})
 
 	if u := tt2.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads in app2: %v", u)

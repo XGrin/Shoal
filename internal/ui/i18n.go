@@ -17,6 +17,13 @@ const (
 
 type copySet struct {
 	AllHosts               string
+	NoProject              string
+	ProjectDirectory       string
+	NewWorktree            string
+	DelegatedAgents        string
+	ParentConversation     string
+	SubagentAllowOnce      string
+	SubagentDeny           string
 	NewSession             string
 	Sessions               string
 	Settings               string
@@ -32,7 +39,6 @@ type copySet struct {
 	Reconnect              string
 	CachedBanner           string
 	OfflineComposerTip     string
-	EmptySessionTitle      string
 	EmptySessionBody       string
 	ComposerHint           string
 	ComposerHintShort      string
@@ -50,6 +56,10 @@ type copySet struct {
 	ToolRunning            string
 	ToolFailed             string
 	JumpToLatest           string
+	NewReply               string
+	ShowMoreLines          string
+	ShowFewerLines         string
+	CopyOutput             string
 	DiffTab                string
 	HostTab                string
 	DiffUnified            string
@@ -76,6 +86,7 @@ type copySet struct {
 	StateIdle              string
 	StateRunning           string
 	StateApproval          string
+	StateWaitingSubagents  string
 	StateError             string
 	PermAsk                string
 	PermAskDesc            string
@@ -83,6 +94,8 @@ type copySet struct {
 	PermWriteDesc          string
 	PermReadOnly           string
 	PermReadOnlyDesc       string
+	PermFullAccess         string
+	PermFullAccessDesc     string
 	HostFilterTitle        string
 	ErrHostOffline         string
 	ErrSessionBusy         string
@@ -233,6 +246,13 @@ type copySet struct {
 }
 
 var copyZH = copySet{
+	NoProject:              "无项目",
+	ProjectDirectory:       "项目目录",
+	NewWorktree:            "新工作树",
+	DelegatedAgents:        "子代理",
+	ParentConversation:     "返回主会话",
+	SubagentAllowOnce:      "允许一次",
+	SubagentDeny:           "拒绝",
 	AllHosts:               "全部主机",
 	NewSession:             "新建会话",
 	Sessions:               "会话",
@@ -249,9 +269,8 @@ var copyZH = copySet{
 	Reconnect:              "重新连接",
 	CachedBanner:           "显示缓存快照 · 写入与审批已暂停，草稿已保留",
 	OfflineComposerTip:     "主机未连接，草稿已保存在本机。",
-	EmptySessionTitle:      "随时开始",
 	EmptySessionBody:       "选择模型与权限策略，按 Cmd/Ctrl+Enter 发送。",
-	ComposerHint:           "输入任何指令…",
+	ComposerHint:           "随便问…",
 	ComposerHintShort:      "发消息…",
 	Send:                   "发送",
 	Stop:                   "停止",
@@ -267,6 +286,10 @@ var copyZH = copySet{
 	ToolRunning:            "运行中",
 	ToolFailed:             "失败",
 	JumpToLatest:           "回到底部",
+	NewReply:               "新回复",
+	ShowMoreLines:          "显示更多行",
+	ShowFewerLines:         "显示更少行",
+	CopyOutput:             "复制输出",
 	DiffTab:                "变更",
 	HostTab:                "主机",
 	DiffUnified:            "单栏",
@@ -293,6 +316,7 @@ var copyZH = copySet{
 	StateIdle:              "空闲",
 	StateRunning:           "运行中",
 	StateApproval:          "待审批",
+	StateWaitingSubagents:  "等待子代理",
 	StateError:             "异常",
 	PermAsk:                "受控审批",
 	PermAskDesc:            "执行命令或修改文件前询问确认。",
@@ -300,6 +324,8 @@ var copyZH = copySet{
 	PermWriteDesc:          "自动接受工作区内编辑，危险命令仍询问。",
 	PermReadOnly:           "只读",
 	PermReadOnlyDesc:       "仅读取与分析，禁止写入工作区。",
+	PermFullAccess:         "完全访问",
+	PermFullAccessDesc:     "直接运行命令和修改文件，包括工作区之外。",
 	HostFilterTitle:        "筛选主机",
 	ErrHostOffline:         "主机未连接，请先恢复连接后再操作。",
 	ErrSessionBusy:         "当前会话正在运行或等待审批，请先完成或停止当前步骤。",
@@ -450,6 +476,13 @@ var copyZH = copySet{
 }
 
 var copyEN = copySet{
+	NoProject:              "No project",
+	ProjectDirectory:       "Project directory",
+	NewWorktree:            "New worktree",
+	DelegatedAgents:        "Subagents",
+	ParentConversation:     "Return to parent chat",
+	SubagentAllowOnce:      "Allow once",
+	SubagentDeny:           "Deny",
 	AllHosts:               "All hosts",
 	NewSession:             "New session",
 	Sessions:               "Sessions",
@@ -466,7 +499,6 @@ var copyEN = copySet{
 	Reconnect:              "Reconnect",
 	CachedBanner:           "Cached snapshot · Writes & approvals paused, drafts preserved",
 	OfflineComposerTip:     "Host disconnected — draft preserved locally.",
-	EmptySessionTitle:      "Start a session",
 	EmptySessionBody:       "Choose a model and access mode, then press Cmd/Ctrl+Enter.",
 	ComposerHint:           "Do anything…",
 	ComposerHintShort:      "Message",
@@ -484,6 +516,10 @@ var copyEN = copySet{
 	ToolRunning:            "Running",
 	ToolFailed:             "Failed",
 	JumpToLatest:           "Jump to latest",
+	NewReply:               "New reply",
+	ShowMoreLines:          "Show more lines",
+	ShowFewerLines:         "Show fewer lines",
+	CopyOutput:             "Copy output",
 	DiffTab:                "Changes",
 	HostTab:                "Host",
 	DiffUnified:            "Unified",
@@ -510,6 +546,7 @@ var copyEN = copySet{
 	StateIdle:              "Idle",
 	StateRunning:           "Working",
 	StateApproval:          "Approval",
+	StateWaitingSubagents:  "Waiting for subagents",
 	StateError:             "Error",
 	PermAsk:                "Supervised",
 	PermAskDesc:            "Ask before commands and file changes.",
@@ -517,6 +554,8 @@ var copyEN = copySet{
 	PermWriteDesc:          "Apply workspace edits, ask before other actions.",
 	PermReadOnly:           "Read only",
 	PermReadOnlyDesc:       "Inspect and analyze without modifying files.",
+	PermFullAccess:         "Full access",
+	PermFullAccessDesc:     "Run commands and edit files, including outside the workspace.",
 	HostFilterTitle:        "Filter host",
 	ErrHostOffline:         "Host is disconnected. Reconnect before sending or approving.",
 	ErrSessionBusy:         "Session is busy or waiting for approval.",
@@ -674,17 +713,17 @@ func stringsFor(l Lang) copySet {
 }
 
 func permissionLabel(cp copySet, mode string) string {
-	switch clientPerm(mode) {
-	case "workspace-write":
+	switch client.PermissionMode(mode) {
+	case client.PermFullAccess:
+		return cp.PermFullAccess
+	case client.PermWorkspaceWrite:
 		return cp.PermWrite
-	case "read-only":
+	case client.PermReadOnly:
 		return cp.PermReadOnly
 	default:
 		return cp.PermAsk
 	}
 }
-
-func clientPerm(s string) string { return s }
 
 func formatClientErr(cp copySet, err error) string {
 	switch {

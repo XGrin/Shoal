@@ -36,27 +36,32 @@ func classifyWidth(w float32) layoutMode {
 // transcriptRow wraps a client.Item with per-item signals so streaming deltas and
 // tool/approval updates repaint only the affected row.
 type transcriptRow struct {
-	turnID   string
-	id       string
-	kind     client.ItemKind
-	text     *myui.Signal[string]
-	done     *myui.Signal[bool]
-	tool     *myui.Signal[client.ToolCall]
-	expanded *myui.Signal[bool]
-	approval *client.Approval
-	decision *myui.Signal[client.ApprovalDecision]
-	notice   *client.StatusNotice
-	group    *activityGroup
+	createdAt  time.Time
+	turnID     string
+	id         string
+	kind       client.ItemKind
+	text       *myui.Signal[string]
+	done       *myui.Signal[bool]
+	tool       *myui.Signal[client.ToolCall]
+	expanded   *myui.Signal[bool]
+	approval   *client.Approval
+	decision   *myui.Signal[client.ApprovalDecision]
+	notice     *myui.Signal[client.StatusNotice]
+	delegation bool
+	group      *activityGroup
 }
 
 func newTranscriptRow(it client.Item) *transcriptRow {
 	r := &transcriptRow{
-		turnID: it.TurnID,
-		id:     it.ID,
-		kind:   it.Kind,
-		text:   myui.NewSignal(it.Markdown),
-		done:   myui.NewSignal(!it.Streaming),
-		notice: it.Notice,
+		turnID: it.TurnID, createdAt: it.CreatedAt,
+		id:   it.ID,
+		kind: it.Kind,
+		text: myui.NewSignal(it.Markdown),
+		done: myui.NewSignal(!it.Streaming),
+	}
+	if it.Notice != nil {
+		r.notice = myui.NewSignal(*it.Notice)
+		r.delegation = it.Notice.ChildSessionID != "" && it.TurnID != ""
 	}
 	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall {
 		r.expanded = myui.NewSignal(false)
@@ -93,6 +98,16 @@ func (g *activityGroup) open(sess client.Session) bool {
 	case activityCollapsed:
 		return false
 	default:
+		if sess.State == client.SessionWaitingSubagents {
+			for _, row := range g.members.Get() {
+				if row.delegation {
+					switch row.notice.Get().Detail {
+					case "running", "awaiting_user":
+						return true
+					}
+				}
+			}
+		}
 		return g.header.belongsToActiveTurn(sess) &&
 			(sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval)
 	}
@@ -103,7 +118,7 @@ func (r *transcriptRow) belongsToActiveTurn(sess client.Session) bool {
 }
 
 func (r *transcriptRow) isActivity() bool {
-	return r.kind == client.ItemThinking || (r.kind == client.ItemToolCall && r.tool != nil)
+	return r.kind == client.ItemThinking || (r.kind == client.ItemToolCall && r.tool != nil) || r.delegation
 }
 
 // updateTool reports when a tool becomes renderable and needs to join its activity group.
@@ -182,6 +197,10 @@ type App struct {
 	activeHost       *myui.Signal[string]
 	settingsHost     *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
 	draftWorkspaceID *myui.Signal[string] // target workspace when composing an ephemeral new session
+	draftLocation    *myui.Signal[client.SessionLocation]
+	locationMenuOpen *myui.Signal[bool]
+	locationTrees    *myui.Signal[[]client.Worktree]
+	creatingWorktree *myui.Signal[bool]
 	activeKey        *myui.Signal[client.SessionKey]
 	activeSess       *myui.Signal[client.Session]
 	activeSeq        int64
@@ -327,6 +346,10 @@ func NewApp(c client.Client, opts Options) *App {
 		activeHost:           myui.NewSignal(""),
 		settingsHost:         myui.NewSignal(""),
 		draftWorkspaceID:     myui.NewSignal(""),
+		draftLocation:        myui.NewSignal(client.SessionLocation{}),
+		locationMenuOpen:     myui.NewSignal(false),
+		locationTrees:        myui.NewSignalFunc[[]client.Worktree](nil, nil),
+		creatingWorktree:     myui.NewSignal(false),
 		activeKey:            myui.NewSignal(client.SessionKey{}),
 		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
 		rows:                 myui.NewSignalFunc[[]*transcriptRow](nil, nil),
@@ -684,6 +707,9 @@ func (a *App) currentWorkspace() client.Workspace {
 	if sess.ID != "" {
 		return a.workspaceFor(sess.HostID, sess.WorkspaceID)
 	}
+	if a.draftLocation.Get().NoProject {
+		return client.Workspace{}
+	}
 	hostID := a.activeHost.Get()
 	wsID := a.draftWorkspaceID.Get()
 	if wsID != "" {
@@ -806,11 +832,12 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	}
 
 	target := fmt.Sprintf("/session/%s/%s", key.HostID, key.SessionID)
+	currentPath := myui.Untrack(a.router.Path)
 	if pushMobile {
-		if a.router.Path() != target {
+		if currentPath != target {
 			a.router.Push(target)
 		}
-	} else if strings.HasPrefix(a.router.Path(), "/session/") && a.router.Path() != target {
+	} else if currentPath == "/draft" || (strings.HasPrefix(currentPath, "/session/") && currentPath != target) {
 		// Keep mobile router aligned with desktop/tablet selection so narrowing the window
 		// never reverts to a stale session route.
 		a.router.Replace(target)
@@ -880,10 +907,29 @@ func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
 	a.settingsOpen.Set(false)
 	a.activeHost.Set(hostID)
 	a.draftWorkspaceID.Set(workspaceID)
+	a.draftLocation.Set(client.SessionLocation{})
 	a.clearActiveSession()
 	a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
+	if pushMobile && a.router.Path() != "/draft" {
+		a.router.Push("/draft")
+	}
 	if a.composerEl != nil && a.composerEl.Valid() {
 		a.composerEl.Focus()
+	}
+}
+
+func (a *App) draftWithoutProject(hostID string, pushMobile bool) {
+	if prev := a.activeKey.Peek(); prev.SessionID != "" {
+		a.client.SaveDraft(prev, a.draft.Peek())
+	}
+	a.activeHost.Set(hostID)
+	a.draftWorkspaceID.Set("")
+	a.draftLocation.Set(client.SessionLocation{NoProject: true})
+	a.clearActiveSession()
+	a.paletteOpen.Set(false)
+	a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
+	if pushMobile && a.router.Path() != "/draft" {
+		a.router.Push("/draft")
 	}
 }
 
@@ -1003,44 +1049,60 @@ func (a *App) sendMessage() {
 	if a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Composing() {
 		return
 	}
-	text := strings.TrimSpace(a.draft.Peek())
+	draft := a.draft.Peek()
+	text := strings.TrimSpace(draft)
 	if text == "" {
 		return
 	}
 	key := a.activeKey.Peek()
+	if key.SessionID != "" {
+		st := a.activeSess.Peek().State
+		if st == client.SessionRunning || st == client.SessionWaitingApproval || st == client.SessionWaitingSubagents {
+			return
+		}
+	}
 	if key.SessionID == "" {
+		if a.creatingWorktree.Peek() {
+			return
+		}
 		hostID := a.activeHost.Peek()
 		wsID := a.draftWorkspaceID.Peek()
-		if wsID == "" {
+		location := a.draftLocation.Peek()
+		if wsID == "" && !location.NoProject {
 			if wss := a.workspacesByH.Peek()[hostID]; len(wss) > 0 {
 				wsID = wss[0].ID
 			}
 		}
-		if hostID == "" || wsID == "" {
+		if hostID == "" || (wsID == "" && !location.NoProject) {
 			a.openProjectPicker(hostID, true, false)
 			return
 		}
 		a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
-		sess, err := a.client.CreateSession(context.Background(), hostID, wsID, client.Provider(a.provider.Peek()), a.model.Peek())
+		provider, model := client.Provider(a.provider.Peek()), a.model.Peek()
+		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
+		var sess client.Session
+		var err error
+		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) {
+			if location.NewWorktree {
+				a.sendInNewWorktree(manager, hostID, wsID, draft, text, location)
+				return
+			}
+			sess, err = manager.CreateSessionAt(context.Background(), hostID, wsID, provider, model, location)
+		} else {
+			sess, err = a.client.CreateSession(context.Background(), hostID, wsID, provider, model)
+		}
 		if err != nil {
 			a.setClientErr(err)
 			return
 		}
 		a.refreshDirectory()
 		a.selectSession(sess.Key(), false)
+		a.draft.Set(draft)
+		a.permission.Set(permission)
+		a.reasoningEffort.Set(effort)
 		key = sess.Key()
 	}
-	prov := client.Provider(a.provider.Peek())
-	opts := client.SendOptions{
-		Provider:       prov,
-		Model:          a.model.Peek(),
-		PermissionMode: client.PermissionMode(a.permission.Peek()),
-	}
-	if a.modelSupportsEffort(a.hostByIDPeek(key.HostID), prov, a.model.Peek()) {
-		levels := a.effortLevelsFor(a.hostByIDPeek(key.HostID), prov, a.model.Peek())
-		opts.ReasoningEffort = effortValueAt(levels, a.reasoningEffort.Peek())
-	}
-	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
+	if err := a.client.SendMessage(context.Background(), key, text, a.composerSendOptions(key.HostID)); err != nil {
 		a.setClientErr(err)
 		return
 	}
@@ -1052,14 +1114,62 @@ func (a *App) sendMessage() {
 	}
 }
 
+func (a *App) composerSendOptions(hostID string) client.SendOptions {
+	opts := client.SendOptions{
+		Provider:       client.Provider(a.provider.Peek()),
+		Model:          a.model.Peek(),
+		PermissionMode: client.PermissionMode(a.permission.Peek()),
+	}
+	host := a.hostByIDPeek(hostID)
+	if a.modelSupportsEffort(host, opts.Provider, opts.Model) {
+		levels := a.effortLevelsFor(host, opts.Provider, opts.Model)
+		opts.ReasoningEffort = effortValueAt(levels, a.reasoningEffort.Peek())
+	}
+	return opts
+}
+
+func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, workspaceID, draft, text string, location client.SessionLocation) {
+	opts := a.composerSendOptions(hostID)
+	a.creatingWorktree.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		sess, err := manager.CreateSessionAt(ctx, hostID, workspaceID, opts.Provider, opts.Model, location)
+		if err == nil {
+			err = a.client.SendMessage(ctx, sess.Key(), text, opts)
+			if err != nil {
+				a.client.SaveDraft(sess.Key(), draft)
+			}
+		}
+		a.postUI(func() {
+			a.creatingWorktree.Set(false)
+			a.refreshDirectory()
+			if sess.ID != "" &&
+				a.activeKey.Peek().SessionID == "" && a.activeHost.Peek() == hostID &&
+				a.currentWorkspace().ID == workspaceID && a.draftLocation.Peek() == location && a.draft.Peek() == draft {
+				a.selectSession(sess.Key(), false)
+			}
+			if err != nil {
+				a.setClientErr(err)
+			}
+		})
+	}()
+}
+
 func (a *App) cancelTurn() {
 	key := a.activeKey.Peek()
 	if key.SessionID == "" {
 		return
 	}
-	if err := a.client.CancelTurn(context.Background(), key); err != nil {
-		a.setClientErr(err)
-	}
+	go func() {
+		if err := a.client.CancelTurn(context.Background(), key); err != nil {
+			a.postUI(func() {
+				if a.activeKey.Peek() == key {
+					a.setClientErr(err)
+				}
+			})
+		}
+	}()
 }
 
 func (a *App) resolveApproval(approvalID string, approve bool) {
@@ -1338,11 +1448,17 @@ func (a *App) displayRows() []*transcriptRow {
 			if !group.open(sess) {
 				continue
 			}
+			if row.tool != nil && isCompletedDelegationCall(row.tool.Get()) && containsDelegation(group.members.Peek()) {
+				continue
+			}
 		} else if row.kind == client.ItemToolCall {
 			// A historical record may have no decodable tool payload.
 			continue
 		}
 		out = append(out, row)
+	}
+	if sess.State == client.SessionWaitingSubagents {
+		return append(out, a.pendingThinkRow)
 	}
 	if sess.State == client.SessionRunning {
 		if len(rows) > 0 {
@@ -1822,9 +1938,15 @@ func (a *App) applyEvent(ev client.Event) {
 	case client.EventSessionUpdated:
 		a.refreshDirectory()
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
+			prev := a.activeSess.Peek()
+			if prev.Provider != ev.Session.Provider && prev.Provider == client.Provider(a.provider.Peek()) {
+				a.provider.Set(string(ev.Session.Provider))
+				a.model.Set(ev.Session.Model)
+				a.permission.Set(string(ev.Session.PermissionMode))
+			}
 			a.setActiveSession(*ev.Session)
 			switch ev.Session.State {
-			case client.SessionIdle, client.SessionError:
+			case client.SessionIdle, client.SessionError, client.SessionWaitingSubagents:
 				for _, r := range a.rows.Peek() {
 					if r.kind == client.ItemThinking && !r.done.Peek() {
 						r.done.Set(true)
@@ -1854,6 +1976,9 @@ func (a *App) applyEvent(ev client.Event) {
 				existing.text.Set(it.Markdown)
 				existing.done.Set(!it.Streaming)
 				existing.updateTool(it.Tool)
+				if it.Notice != nil && existing.notice != nil {
+					existing.notice.Set(*it.Notice)
+				}
 				if it.Approval != nil && existing.decision != nil {
 					existing.decision.Set(it.Approval.Decision)
 				}
@@ -1882,8 +2007,8 @@ func (a *App) applyEvent(ev client.Event) {
 		r := newTranscriptRow(*ev.Item)
 		a.rowByID[r.id] = r
 		a.setTranscriptRows(append(a.rows.Peek(), r))
-		if a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
-			a.unseenSinceScroll.Update(func(n int) int { return n + 1 })
+		if r.kind == client.ItemAssistantMessage && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+			a.unseenSinceScroll.Set(1)
 		}
 
 	case client.EventItemDelta:
@@ -1900,6 +2025,9 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
+			if r.kind == client.ItemAssistantMessage && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+				a.unseenSinceScroll.Set(1)
+			}
 		}
 
 	case client.EventItemCompleted:
@@ -1913,6 +2041,9 @@ func (a *App) applyEvent(ev client.Event) {
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
 			r.done.Set(!ev.Item.Streaming)
+			if ev.Item.Notice != nil && r.notice != nil {
+				r.notice.Set(*ev.Item.Notice)
+			}
 			if r.updateTool(ev.Item.Tool) {
 				a.setTranscriptRows(a.rows.Peek())
 			}

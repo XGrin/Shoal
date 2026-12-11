@@ -42,7 +42,7 @@ func connLabel(cp copySet, st client.ConnState) string {
 
 func sessionDotColor(st client.SessionState) s.Color {
 	switch st {
-	case client.SessionRunning:
+	case client.SessionRunning, client.SessionWaitingSubagents:
 		return colTextSecondary
 	case client.SessionWaitingApproval:
 		return s.Palette.Warning
@@ -55,6 +55,8 @@ func sessionDotColor(st client.SessionState) s.Color {
 
 func sessionStatusText(cp copySet, st client.SessionState) string {
 	switch st {
+	case client.SessionWaitingSubagents:
+		return cp.StateWaitingSubagents
 	case client.SessionRunning:
 		return cp.StateRunning
 	case client.SessionWaitingApproval:

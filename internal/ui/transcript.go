@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/syntax"
 )
 
 // transcriptPane renders Zeron-style empty states / centered new-session composer,
@@ -64,7 +65,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						return
 					}
 
-					if h.ID != "" && len(wss) == 0 {
+					if h.ID != "" && len(wss) == 0 && !a.draftLocation.Get().NoProject && a.activeSess.Get().ID == "" {
 						// Exact Zeron empty-workbench state (zeron-04-empty-workbench.png):
 						// single calm focal action, no competing bottom composer.
 						myui.Column().Style(
@@ -97,6 +98,9 @@ func (a *App) transcriptPane(mode layoutMode) {
 									glyph(icPlus, 13.5, colTextSecondary)
 									myui.Text(cp.AddProject).Style(s.FontSize(13), s.FontWeight(s.Medium))
 								})
+								if h.SupportsSessionLocations {
+									quietActionPill(cp.NoProject, false, func() { a.draftWithoutProject(h.ID, mode == layoutMobile) })
+								}
 							}
 						})
 						return
@@ -107,9 +111,6 @@ func (a *App) transcriptPane(mode layoutMode) {
 						s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
 						s.Gap(14),
 					).Children(func() {
-						myui.Text(cp.EmptySessionTitle).Style(
-							s.FontSize(15), s.FontWeight(s.Medium), s.TextColor(colTextTertiary),
-						)
 						a.composerView(mode, true)
 					})
 				})
@@ -127,7 +128,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 
 				// Keep the virtualized list and its floating "Jump to latest" pill in their own
 				// relative container above the composer so the pill never overlaps composer controls.
-				myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative)).Children(func() {
+				myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative), s.Overflow(s.Clip)).Children(func() {
 					padX := float32(28)
 					if mode == layoutMobile {
 						padX = 14
@@ -141,18 +142,26 @@ func (a *App) transcriptPane(mode layoutMode) {
 						RowStyle(s.Padding(0, padX)).
 						Style(s.Grow(1), s.Width(s.Fill))
 					a.listEl = list
+					myui.Watch(list.AtEnd, func(atEnd, _ bool) {
+						if atEnd {
+							a.unseenSinceScroll.Set(0)
+						}
+					})
 
 					// Subtle floating "Jump to latest" pill anchored cleanly above the composer
 					myui.Show(func() bool { return !list.AtEnd() }, func() {
 						myui.Row().Style(
-							s.Position(s.Absolute), s.Bottom(10), s.Right(20),
+							s.Position(s.Absolute), s.Bottom(10), s.Right(18),
+							s.Direction(s.Horizontal), s.Justify(s.End),
 						).Children(func() {
 							pill := myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-								s.Padding(6, 12), s.Radius(16),
+								s.Height(30), s.Padding(0, 12), s.Radius(16),
 								s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-								s.Shadow(colComposerLift), s.Hover(s.Background(colRowHover)),
+								s.Shadow(colComposerLift), s.Hover(s.Background(colComposerBg)),
 								s.Cursor(s.CursorPointer),
+								s.Enter(s.Y(8), s.Opacity(0)), s.Exit(s.Y(8), s.Opacity(0)),
+								myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond}, ExitDuration: 120 * time.Millisecond}),
 							).Focusable().Role(myui.RoleButton).
 								Label(func() string { return a.str().JumpToLatest }).
 								OnClick(func() {
@@ -160,13 +169,18 @@ func (a *App) transcriptPane(mode layoutMode) {
 									list.ScrollToEnd()
 								})
 							pill.Children(func() {
+								glyph(icArrowDown, 14, s.Palette.Text)
+								myui.Show(func() bool { return a.unseenSinceScroll.Get() > 0 }, func() {
+									statusDot(colAccentTint, 6)
+								})
 								myui.Text(func() string {
 									cp := a.str()
-									if n := a.unseenSinceScroll.Get(); n > 0 {
-										return fmt.Sprintf("↓ %s (%d)", cp.JumpToLatest, n)
+									if a.unseenSinceScroll.Get() > 0 {
+										return cp.NewReply
 									}
-									return "↓ " + cp.JumpToLatest
+									return cp.JumpToLatest
 								}).Style(s.FontSize(12), s.FontWeight(s.Medium))
+
 							})
 						})
 					})
@@ -178,13 +192,18 @@ func (a *App) transcriptPane(mode layoutMode) {
 	})
 }
 
-const conversationWidth = 680
+const conversationWidth = 660
 
 func (a *App) renderTranscriptRow(r *transcriptRow) {
 	myui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth)).Children(func() {
 			if r == a.pendingThinkRow {
-				a.renderTurnProgress()
+				myui.Show(func() bool { return a.activeSess.Get().State == client.SessionWaitingSubagents }, func() {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinHeight(26)).Children(func() {
+						glyph(icPanelRight, 14, colTextTertiary)
+						myui.Text(func() string { return a.str().StateWaitingSubagents }).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+					})
+				}, a.renderTurnProgress)
 				return
 			}
 			if r.group != nil && r == r.group.header {
@@ -192,14 +211,14 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 				return
 			}
 			if r.isActivity() {
-				myui.Column().Style(s.Width(s.Fill), s.Position(s.Relative), s.Padding(1, 0, 1, 24), s.Enter(s.Opacity(0), s.Y(-6)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 360 * time.Millisecond}})).Children(func() {
+				myui.Column().Style(s.Width(s.Fill), s.Position(s.Relative), s.Padding(1, 0, 1, 24), s.Enter(s.Opacity(0), s.Y(-6)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 360 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}})).Children(func() {
 					myui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(21)).Draw(func(p *myui.Painter, rc myui.Rect) {
 						var line myui.Path
 						x := rc.X + 8
 						line.MoveTo(x, rc.Y).LineTo(x, rc.Y+rc.H)
-						if r.kind == client.ItemToolCall {
+						if r.kind == client.ItemToolCall || r.delegation {
 							y := rc.Y + rc.H/2
-							if r.expanded.Get() {
+							if r.expanded != nil && r.expanded.Get() {
 								y = rc.Y + 13
 							}
 							line.MoveTo(x, y-6).QuadTo(x, y, x+6, y).LineTo(x+12, y)
@@ -208,6 +227,8 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 					})
 					if r.kind == client.ItemThinking {
 						a.renderThought(r)
+					} else if r.delegation {
+						a.renderDelegation(r)
 					} else {
 						a.renderToolActivity(r)
 					}
@@ -235,14 +256,19 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 
 			case client.ItemStatusNotice:
 				if r.notice != nil {
+					notice := r.notice.Peek()
+					if notice.ChildSessionID != "" {
+						a.renderDelegation(r)
+						return
+					}
 					textCol := colTextTertiary
-					if r.notice.IsError {
+					if notice.IsError {
 						textCol = s.Palette.Danger
 					}
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Padding(2, 0)).Children(func() {
-						myui.Text(r.notice.Title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol))
-						if r.notice.Detail != "" {
-							myui.Text("· "+r.notice.Detail).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+						myui.Text(notice.Title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol))
+						if notice.Detail != "" {
+							myui.Text("· "+notice.Detail).Style(s.FontSize(12), s.TextColor(colTextTertiary))
 						}
 					})
 				}
@@ -251,7 +277,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 	})
 }
 
-func (a *App) renderTurnProgress() {
+func secondClock() *myui.Signal[time.Time] {
 	ctx := myui.Current()
 	now := myui.NewSignal(time.Now())
 	var cancel func()
@@ -263,6 +289,11 @@ func (a *App) renderTurnProgress() {
 	cancel = ctx.After(time.Second, tick)
 	myui.OnCleanup(func() { cancel() })
 
+	return now
+}
+
+func (a *App) renderTurnProgress() {
+	now := secondClock()
 	elapsed := func() int {
 		start := a.turnObservedAt.Get()
 		if start.IsZero() {
@@ -301,22 +332,21 @@ func (a *App) renderThought(r *transcriptRow) {
 		}
 	})
 	myui.Show(func() bool { return cut.Get() || r.expanded.Get() }, func() {
-		myui.Dynamic(func() {
-			label := "展开全文"
-			if a.lang.Get() == LangEN {
-				label = "Show more"
-			}
+		label := func() string {
+			cp := a.str()
 			if r.expanded.Get() {
-				label = "收起"
-				if a.lang.Get() == LangEN {
-					label = "Show less"
-				}
+				return cp.ShowFewerLines
 			}
-			quietActionPill(label, false, func() {
-				a.holdTranscriptPlace()
-				r.expanded.Set(!r.expanded.Peek())
-			})
+			return cp.ShowMoreLines
+		}
+		button := myui.ButtonBase().Label(label).Style(
+			s.AlignSelf(s.Start), s.Height(20), s.Margin(0, 0, 3, 22), s.Padding(0, 6), s.Radius(5),
+			s.Background(colSurfaceSubtle), s.Hover(s.Background(colRowHover)),
+		).OnClick(func() {
+			a.holdTranscriptPlace()
+			r.expanded.Set(!r.expanded.Peek())
 		})
+		button.Children(func() { myui.Text(label).Style(s.FontSize(11), s.TextColor(colTextSecondary)) })
 	})
 }
 
@@ -366,18 +396,26 @@ func activitySummary(rows []*transcriptRow, lang Lang) string {
 		{"写入 %d 次", "Wrote %d file", "Wrote %d files"},
 		{"读取 %d 次", "Read %d file", "Read %d files"},
 		{"调用 %d 次工具", "Used %d tool", "Used %d tools"},
+		{"启动 %d 个子代理", "Started %d subagent", "Started %d subagents"},
 	}
 	counts := make([]int, len(phrases))
 	failed := 0
+	hasDelegation := containsDelegation(rows)
 	for _, r := range rows {
 		if !r.isActivity() {
 			continue
 		}
 		index := 0
+		if r.delegation {
+			index = 6
+		}
 		if r.kind == client.ItemToolCall {
 			index = 5
 			if r.tool != nil {
 				tool := r.tool.Get()
+				if hasDelegation && isCompletedDelegationCall(tool) {
+					continue
+				}
 				if tool.Status == client.ToolFailed {
 					failed++
 				}
@@ -459,6 +497,16 @@ func thinkingSpinner() {
 }
 
 func toolVerb(name string, status client.ToolStatus, lang Lang) string {
+	switch name {
+	case "shoal_delegation_result":
+		return [2]string{"等待子代理结果", "Awaiting subagent"}[lang]
+	case "shoal_list_models":
+		return [2]string{"查看模型", "List models"}[lang]
+	case "shoal_subagent_agents":
+		return [2]string{"查看可用代理", "List agents"}[lang]
+	case "Delegation", "shoal_delegate", "shoal_delegate_many":
+		return [2]string{"委派子任务", "Delegate"}[lang]
+	}
 	if status != client.ToolDone {
 		return name
 	}
@@ -475,114 +523,200 @@ func toolVerb(name string, status client.ToolStatus, lang Lang) string {
 	return name
 }
 
+func containsDelegation(rows []*transcriptRow) bool {
+	for _, row := range rows {
+		if row.delegation {
+			return true
+		}
+	}
+	return false
+}
+
+func isCompletedDelegationCall(tool client.ToolCall) bool {
+	return tool.Status == client.ToolDone &&
+		(tool.Name == "Delegation" || tool.Name == "shoal_delegate" || tool.Name == "shoal_delegate_many" ||
+			(tool.Name == "Search" && (tool.Summary == "shoal_delegate" || tool.Summary == "shoal_delegate_many")))
+}
+
+var commandColors = markdown.DefaultCodeColors()
+
+func commandSpans(command string) []myui.Span {
+	command = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(command)
+	tokens, _ := syntax.LanguageNamed("shell").Tokenizer.Tokenize(command, 0, nil)
+	spans := make([]myui.Span, 0, len(tokens)+1)
+	start := 0
+	for _, token := range tokens {
+		color := commandColors.Tokens[token.Kind].Color
+		spans = append(spans, myui.Span{Text: command[start:token.End], Style: s.TextColor(color)})
+		start = token.End
+	}
+	if start < len(command) {
+		spans = append(spans, myui.Span{Text: command[start:]})
+	}
+	return spans
+}
+
 // renderToolActivity renders a borderless Zeron-style collapsible tree row
 // instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
-	myui.Column().Style(s.Width(s.Fill), s.Padding(1, 0)).Children(func() {
-		co := myui.CollapsibleBase(r.expanded)
-		co.Trigger.
-			OnClick(func() {
-				a.holdTranscriptPlace()
-				r.expanded.Set(!r.expanded.Peek())
-			}).
-			Label(func() string {
+	command := func() string { return r.tool.Get().Command }
+	myui.Column().Style(s.Width(s.Fill), s.Padding(1, 0),
+		s.When(func() bool { return r.expanded.Get() && command() != "" },
+			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Radius(8), s.Overflow(s.Clip), s.Padding(0)),
+	).Children(func() {
+		myui.DynamicOn(func() bool {
+			tc := r.tool.Get()
+			return strings.TrimSpace(tc.Output) != "" || strings.TrimSpace(tc.FilePath) != ""
+		}, func(hasDetails bool) {
+			var co *myui.CollapsibleParts
+			var row myui.Element
+			if hasDetails {
+				co = myui.CollapsibleBase(r.expanded)
+				row = co.Trigger.OnClick(func() {
+					a.holdTranscriptPlace()
+					r.expanded.Set(!r.expanded.Peek())
+				}).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
+			} else {
+				row = myui.Row()
+			}
+			row.Label(func() string {
 				tc := r.tool.Get()
 				return fmt.Sprintf("%s %s", tc.Name, tc.Summary)
 			}).
-			Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-				s.Width(s.Fill), s.MinHeight(26), s.Padding(4, 0), s.Radius(6),
-				s.Hover(s.Background(colRowHover)),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-			myui.Dynamic(func() {
-				tc := r.tool.Get()
-				icCol := colTextTertiary
-				if tc.Status == client.ToolFailed {
-					icCol = s.Palette.Danger
-				}
-				sess := a.activeSess.Get()
-				if tc.Status == client.ToolRunning && sess.State == client.SessionRunning && r.belongsToActiveTurn(sess) {
-					thinkingSpinner()
-				} else {
-					glyph(toolGlyph(tc.Name), 16, icCol)
-				}
-			})
-			myui.Text(func() string { tc := r.tool.Get(); return toolVerb(tc.Name, tc.Status, a.lang.Get()) }).Style(s.Dynamic(func() s.Attr {
-				col := colTextSecondary
-				if r.tool.Get().Status == client.ToolFailed {
-					col = s.Palette.Danger
-				}
-				return s.Of(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(col), s.NoShrink(true))
-			}))
-			myui.Text(func() string {
-				tc := r.tool.Get()
-				if tc.FilePath != "" && tc.FilePath == tc.Summary {
-					return path.Base(strings.ReplaceAll(tc.FilePath, "\\", "/"))
-				}
-				return tc.Summary
-			}).Style(
-				s.Font("monospace"), s.FontSize(12.5), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0),
-			)
-			myui.Show(func() bool { return r.tool.Get().AddedLines != nil }, func() {
-				myui.Text(func() string {
-					n := r.tool.Get().AddedLines
-					if n == nil {
-						return ""
+				Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+					s.Width(s.Fill), s.MinHeight(26), s.Padding(4, 0), s.Radius(6),
+					s.When(func() bool { return r.expanded.Get() && command() != "" },
+						s.Background(colComposerBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairlineFirm), s.Radius(0), s.Padding(0, 8)),
+				).Children(func() {
+				myui.Dynamic(func() {
+					tc := r.tool.Get()
+					icCol := colTextTertiary
+					if tc.Status == client.ToolFailed {
+						icCol = s.Palette.Danger
 					}
-					return fmt.Sprintf("+%d", *n)
-				}).Style(s.Font("monospace"), s.TextColor(s.Palette.Success), s.FontSize(12), s.NoShrink(true), s.NoWrap(true))
-			})
-			myui.Box().Style(s.Grow(1))
-			myui.Text(func() string {
-				tc := r.tool.Get()
-				if tc.Status == client.ToolRunning {
-					return a.str().ToolRunning
-				}
-				if tc.Status == client.ToolFailed {
-					return a.str().ToolFailed
-				}
-				return tc.Duration
-			}).Style(s.Dynamic(func() s.Attr {
-				col := colTextTertiary
-				if r.tool.Get().Status == client.ToolFailed {
-					col = s.Palette.Danger
-				}
-				return s.Of(s.FontSize(11.5), s.TextColor(col), s.NoShrink(true))
-			}))
-			myui.Dynamic(func() {
-				if r.expanded.Get() {
-					glyph(icChevDown, 12, colTextTertiary)
-				} else {
-					glyph(icChevRight, 12, colTextTertiary)
-				}
+					sess := a.activeSess.Get()
+					if tc.Status == client.ToolRunning && sess.State == client.SessionRunning && r.belongsToActiveTurn(sess) {
+						thinkingSpinner()
+					} else {
+						glyph(toolGlyph(tc.Name), 16, icCol)
+					}
+				})
+				myui.Text(func() string { tc := r.tool.Get(); return toolVerb(tc.Name, tc.Status, a.lang.Get()) }).Style(s.Dynamic(func() s.Attr {
+					col := colTextSecondary
+					if r.tool.Get().Status == client.ToolFailed {
+						col = s.Palette.Danger
+					}
+					return s.Of(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(col), s.NoShrink(true))
+				}))
+				myui.Show(func() bool { return command() != "" }, func() {
+					myui.RichText(func() {
+						myui.Spans(func() []myui.Span { return commandSpans(command()) })
+					}).Style(s.Font("monospace"), s.FontSize(12.5), s.MaxLines(1), s.MinWidth(0))
+				}, func() {
+					myui.Text(func() string {
+						tc := r.tool.Get()
+						if tc.Name == tc.Summary && strings.HasPrefix(tc.Name, "shoal_") {
+							return ""
+						}
+						if tc.FilePath != "" && tc.FilePath == tc.Summary {
+							return path.Base(strings.ReplaceAll(tc.FilePath, "\\", "/"))
+						}
+						return tc.Summary
+					}).Style(s.Font("monospace"), s.FontSize(12.5), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
+				})
+				myui.Show(func() bool { return r.tool.Get().AddedLines != nil }, func() {
+					myui.Text(func() string {
+						n := r.tool.Get().AddedLines
+						if n == nil {
+							return ""
+						}
+						return fmt.Sprintf("+%d", *n)
+					}).Style(s.Font("monospace"), s.TextColor(s.Palette.Success), s.FontSize(12), s.NoShrink(true), s.NoWrap(true))
+				})
+				myui.Box().Style(s.Grow(1))
+				myui.Show(func() bool { return r.expanded.Get() && command() != "" }, func() {
+					iconBtn(icCopy, func() string { return a.str().CopyCommand }, func() {
+						myui.Current().WriteClipboard(r.tool.Peek().Command)
+					})
+				})
+				myui.Text(func() string {
+					tc := r.tool.Get()
+					if tc.Status == client.ToolRunning {
+						return a.str().ToolRunning
+					}
+					if tc.Status == client.ToolFailed {
+						return a.str().ToolFailed
+					}
+					return tc.Duration
+				}).Style(s.Dynamic(func() s.Attr {
+					col := colTextTertiary
+					if r.tool.Get().Status == client.ToolFailed {
+						col = s.Palette.Danger
+					}
+					return s.Of(s.FontSize(11.5), s.TextColor(col), s.NoShrink(true))
+				}))
+				myui.Dynamic(func() {
+					if !hasDetails {
+						return
+					}
+					if r.expanded.Get() {
+						glyph(icChevDown, 12, colTextTertiary)
+					} else {
+						glyph(icChevRight, 12, colTextTertiary)
+					}
+				})
+
 			})
 
-		})
-
-		// Vertical tree-line detail block (matches Zeron mobile-tools.png)
-		co.Panel(func(panel myui.Element) {
-			panel.Style(
-				s.Margin(2, 0, 4, 10), s.Padding(4, 0, 4, 14), s.Gap(4),
-				s.BorderWidth(0, 0, 0, 1), s.BorderColor(colHairlineFirm),
-			)
-			myui.Dynamic(func() {
-				tc := r.tool.Get()
-				if tc.Command != "" {
-					myui.Text(tc.Command).Selectable().Style(
-						s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-					)
-				}
-				if tc.FilePath != "" {
-					myui.Text(tc.FilePath).Selectable().Style(
-						s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-					)
-				}
-				if tc.Output != "" {
-					myui.Text(tc.Output).Selectable().Style(
-						s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary),
-					)
-				}
+			if !hasDetails {
+				return
+			}
+			// Vertical tree-line detail block (matches Zeron mobile-tools.png)
+			co.Panel(func(panel myui.Element) {
+				panel.Style(
+					s.Margin(2, 0, 4, 10), s.Padding(4, 0, 4, 14), s.Gap(4),
+					s.BorderWidth(0, 0, 0, 1), s.BorderColor(colHairlineFirm),
+					s.When(func() bool { return command() != "" }, s.Margin(0), s.Padding(0), s.Gap(0), s.BorderWidth(0), s.Width(s.Fill)),
+				)
+				myui.Dynamic(func() {
+					tc := r.tool.Get()
+					if tc.FilePath != "" {
+						myui.Text(tc.FilePath).Selectable().Style(
+							s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+						)
+					}
+					if tc.Output != "" {
+						myui.Text(strings.TrimSuffix(tc.Output, "\n")).Selectable().Style(
+							s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
+							s.When(func() bool { return tc.Command != "" }, s.Padding(10, 12)),
+						)
+						if tc.Command != "" {
+							cp := a.str()
+							n := strings.Count(strings.TrimSuffix(tc.Output, "\n"), "\n") + 1
+							lines := fmt.Sprintf("%d 行", n)
+							if a.lang.Get() == LangEN {
+								lines = fmt.Sprintf("%d lines", n)
+								if n == 1 {
+									lines = "1 line"
+								}
+							}
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill),
+								s.Padding(4, 10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline)).Children(func() {
+								myui.Text(lines).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+								copyButton := myui.ButtonBase().Label(cp.CopyOutput).Style(
+									s.Direction(s.Horizontal), s.Gap(4), s.Padding(2, 4), s.Radius(5),
+									s.Hover(s.Background(colRowHover)),
+								).OnClick(func() { myui.Current().WriteClipboard(tc.Output) })
+								copyButton.Children(func() {
+									glyph(icCopy, 12, colTextTertiary)
+									myui.Text(cp.Copy).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
+								})
+							})
+						}
+					}
+				})
 			})
 		})
 	})

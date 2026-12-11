@@ -16,9 +16,13 @@ var (
 	icPlus       = parseIcon(`<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>`)
 	icSettings   = parseIcon(`<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>`)
 	icFolder     = parseIcon(`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`)
+	icSubagent   = parseIcon(`<path d="M3 4 21 11 12 14 9 22 Z" />`)
+	icDone       = parseIcon(`<circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/>`)
+	icChevUp     = parseIcon(`<polyline points="6 15 12 9 18 15"/>`)
 	icChevDown   = parseIcon(`<polyline points="6 9 12 15 18 9"/>`)
 	icChevRight  = parseIcon(`<polyline points="9 6 15 12 9 18"/>`)
 	icChevLeft   = parseIcon(`<polyline points="15 6 9 12 15 18"/>`)
+	icArrowDown  = parseIcon(`<line x1="12" y1="5" x2="12" y2="19"/><polyline points="6 13 12 19 18 13"/>`)
 	icArrowUp    = parseIcon(`<line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/>`)
 	icStop       = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>`))
 	icTerminal   = parseIcon(`<rect x="3" y="4" width="18" height="16" rx="2.5"/><polyline points="7 9 10 12 7 15"/><line x1="13" y1="15" x2="17" y2="15"/>`)
@@ -95,6 +99,8 @@ func agentMark(p client.Provider, size float32) {
 
 func toolGlyph(name string) *myui.SVG {
 	switch name {
+	case "Delegation", "shoal_delegate", "shoal_delegate_many":
+		return icPanelRight
 	case "Shell", "Bash":
 		return icTerminal
 	case "Edit", "Write":
