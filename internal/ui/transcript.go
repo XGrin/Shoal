@@ -9,79 +9,104 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// transcriptPane renders the borderless chrome header, quiet connection banner,
-// editorial virtualized transcript, and floating composer dock.
+// transcriptPane renders Zeron-style empty states / centered new-session composer,
+// editorial virtualized transcript, and floating composer dock (zero top alert banners).
 func (a *App) transcriptPane(mode layoutMode) {
 	myui.Column().Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 		s.Background(colCanvasBg),
 	).Children(func() {
-		if mode != layoutMobile {
-			a.desktopHeader(mode)
-		}
-
-		a.connectionBanner(mode)
-
-		// Transient error / intercepted-link strip
-		myui.Show(func() bool { return a.bannerErr.Get() != "" }, func() {
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-				s.Margin(4, 16, 0, 16), s.Padding(7, 12), s.Radius(9), s.Gap(10), s.NoShrink(true),
-				s.Background(colDangerWash), s.BorderWidth(1), s.BorderColor(colHairline),
-			).Children(func() {
-				myui.Text(a.bannerErr).Style(
-					s.FontSize(12), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0),
-				)
-				iconBtn(icClose, "Dismiss notice", func() { a.bannerErr.Set("") })
-			})
-		})
-
-		// Virtualized message timeline
+		// Main transcript or Zeron-style centered empty/new-chat canvas
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative)).Children(func() {
 			myui.Show(func() bool { return len(a.rows.Get()) == 0 }, func() {
 				myui.Dynamic(func() {
+					hosts := a.hosts.Get()
 					h := a.currentHost()
 					wss := a.workspacesByH.Get()[h.ID]
-					hasSess := a.activeKey.Get().SessionID != ""
 					cp := a.str()
 
+					// Thin-shell / zero-host state: calm centered actions to add a remote host or start bundled local Engine.
+					if len(hosts) == 0 || h.ID == "" {
+						myui.Column().Style(
+							s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+							s.Padding(32), s.Gap(14),
+						).Children(func() {
+							myui.Row().Style(
+								s.Width(44), s.Height(44), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
+								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+							).Children(func() {
+								glyph(icServer, 20, colTextSecondary)
+							})
+							myui.Text(cp.NoHostsConnected).Style(
+								s.FontSize(15.5), s.FontWeight(s.Semibold),
+							)
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+								if _, canManageRemote := a.client.(client.RemoteHostManager); canManageRemote {
+									hostActionBtn(cp.AddRemoteHost, true, func() {
+										a.pairingErr.Set("")
+										a.showManualPin.Set(false)
+										a.remoteAddFormOpen.Set(true)
+									})
+								}
+								if a.startLocalEngine != nil {
+									lbl := cp.StartLocalEngine
+									if a.localEngineBusy.Get() {
+										lbl = cp.Connecting
+									}
+									hostActionBtn(lbl, false, a.startLocalEngineNow)
+								}
+							})
+						})
+						return
+					}
+
+					if h.ID != "" && len(wss) == 0 {
+						// Exact Zeron empty-workbench state (zeron-04-empty-workbench.png):
+						// single calm focal action, no competing bottom composer.
+						myui.Column().Style(
+							s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+							s.Padding(32), s.Gap(12),
+						).Children(func() {
+							myui.Row().Style(
+								s.Width(44), s.Height(44), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
+								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+							).Children(func() {
+								glyph(icFolder, 20, colTextSecondary)
+							})
+							myui.Column().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+								myui.Text(cp.AddProjectTitle).Style(
+									s.FontSize(15.5), s.FontWeight(s.Semibold),
+								)
+								myui.Text(cp.AddProjectBody).Style(
+									s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxWidth(360),
+								)
+							})
+							if h.ConnState == client.ConnConnected {
+								addBtn := myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+									s.Margin(4, 0, 0, 0), s.Padding(7, 14), s.Radius(8),
+									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+									s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+								).Focusable().Role(myui.RoleButton).Label(cp.AddProject).
+									OnClick(func() { a.openProjectPicker(h.ID, true, mode == layoutMobile) })
+								addBtn.Children(func() {
+									glyph(icPlus, 13.5, colTextSecondary)
+									myui.Text(cp.AddProject).Style(s.FontSize(13), s.FontWeight(s.Medium))
+								})
+							}
+						})
+						return
+					}
+
+					// Zeron-style vertically centered draft / empty-session composer (zeron-06-project-empty.png)
 					myui.Column().Style(
-						s.Grow(1), s.Align(s.Center), s.Justify(s.Center),
-						s.Padding(32), s.Gap(10),
+						s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+						s.Gap(14),
 					).Children(func() {
-						switch {
-						case h.ID != "" && len(wss) == 0:
-							myui.Text(cp.NoWorkspacesTitle).Style(
-								s.FontSize(16), s.FontWeight(s.Semibold),
-							)
-							myui.Text(cp.NoWorkspacesBody).Style(
-								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxWidth(420),
-							)
-							if h.ConnState == client.ConnConnected {
-								quietActionPill(cp.AddWorkspace, true, func() {
-									a.pickAndAddWorkspace(h.ID, true, mode == layoutMobile)
-								})
-							}
-						case !hasSess:
-							myui.Text(cp.NoSessionsTitle).Style(
-								s.FontSize(16), s.FontWeight(s.Semibold),
-							)
-							myui.Text(cp.NoSessionsBody).Style(
-								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center),
-							)
-							if h.ConnState == client.ConnConnected {
-								quietActionPill(cp.NewSession, true, func() {
-									a.createSession(h.ID, "", mode == layoutMobile)
-								})
-							}
-						default:
-							myui.Text(cp.EmptySessionTitle).Style(
-								s.FontSize(16), s.FontWeight(s.Semibold),
-							)
-							myui.Text(cp.EmptySessionBody).Style(
-								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center),
-							)
-						}
+						myui.Text(cp.EmptySessionTitle).Style(
+							s.FontSize(15), s.FontWeight(s.Medium), s.TextColor(colTextTertiary),
+						)
+						a.composerView(mode, true)
 					})
 				})
 			}, func() {
@@ -137,141 +162,8 @@ func (a *App) transcriptPane(mode layoutMode) {
 						})
 					})
 				})
-			})
-		})
 
-		a.composerView(mode)
-	})
-}
-
-// desktopHeader matches Zeron's chrome-free top bar: inline agent mark + session title +
-// muted "workspace @ host", with a single borderless panel toggle icon on the right.
-func (a *App) desktopHeader(mode layoutMode) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Height(42), s.Padding(0, 14), s.Gap(10), s.NoShrink(true),
-	).Children(func() {
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
-			myui.Show(func() bool { return !a.sidebarOpen.Get() }, func() {
-				iconBtn(icPanelLeft, func() string { return a.str().SidebarToggle }, func() {
-					a.sidebarOpen.Set(true)
-				})
-			})
-
-			myui.Dynamic(func() {
-				sess := a.activeSess.Get()
-				agentMark(sess.Provider, 14)
-			})
-
-			myui.Text(func() string {
-				if title := a.activeSess.Get().Title; title != "" {
-					return title
-				}
-				return a.str().Sessions
-			}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.MaxLines(1), s.NoShrink(true))
-
-			myui.Text(func() string {
-				h := a.currentHost()
-				ws := a.currentWorkspace()
-				if h.Name == "" {
-					return ""
-				}
-				if ws.Name == "" {
-					return "@ " + h.Name
-				}
-				return fmt.Sprintf("%s @ %s", ws.Name, h.Name)
-			}).Style(s.FontSize(12.5), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
-		})
-
-		// Right-side quiet Diff/Host inspector toggle icon
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-			myui.Show(func() bool { return len(a.diffs.Get()) > 0 }, func() {
-				myui.Text(func() string {
-					return fmt.Sprintf("%d", len(a.diffs.Get()))
-				}).Style(s.FontSize(11), s.TextColor(colTextTertiary))
-			})
-			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
-				if mode == layoutDesktop {
-					a.inspectorOpen.Update(func(v bool) bool { return !v })
-				} else {
-					a.mobileInspector.Set(true)
-				}
-			})
-		})
-	})
-}
-
-func (a *App) connectionBanner(mode layoutMode) {
-	myui.Show(func() bool {
-		h := a.currentHost()
-		return h.ID != "" && h.ConnState != client.ConnConnected
-	}, func() {
-		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Margin(2, 18, 4, 18), s.Padding(8, 12), s.Radius(10), s.Gap(12), s.NoShrink(true),
-			s.Background(colWarnWash), s.BorderWidth(1), s.BorderColor(colHairline),
-		).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
-				myui.Box().Style(s.Dynamic(func() s.Attr {
-					return s.Of(s.Width(6), s.Height(6), s.Radius(3), s.Background(connColor(a.currentHost().ConnState)), s.NoShrink(true))
-				}))
-				myui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(1)).Children(func() {
-					myui.Text(func() string {
-						h := a.currentHost()
-						cp := a.str()
-						msg := fmt.Sprintf("%s · %s", h.Name, connLabel(cp, h.ConnState))
-						if h.ErrorMessage != "" {
-							msg += " — " + h.ErrorMessage
-						}
-						return msg
-					}).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-					myui.Text(func() string { return a.str().CachedBanner }).Style(
-						s.FontSize(11.5), s.TextColor(colTextSecondary),
-					)
-				})
-			})
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				myui.Show(func() bool {
-					h := a.currentHost()
-					return h.ConnState == client.ConnTLSFailed && h.ObservedCertFingerprint != "" && !a.supportsConnSimulation()
-				}, func() {
-					myui.Dynamic(func() {
-						quietActionPill(a.str().VerifyNewCert, true, func() {
-							a.openHostSettings(mode)
-						})
-					})
-				})
-				myui.Show(func() bool {
-					h := a.currentHost()
-					return h.ConnState == client.ConnAuthFailed && !a.supportsConnSimulation()
-				}, func() {
-					myui.Dynamic(func() {
-						quietActionPill(a.str().RepairHost, false, func() {
-							a.repairHost(a.activeHost.Peek())
-						})
-					})
-				})
-				busy := func() bool {
-					st := a.currentHost().ConnState
-					return st == client.ConnConnecting || st == client.ConnReconnecting
-				}
-				reBtn := myui.Row().Style(s.Dynamic(func() s.Attr {
-					op := float32(1)
-					if busy() {
-						op = 0.45
-					}
-					return s.Of(
-						s.Padding(5, 11), s.Radius(7), s.NoShrink(true),
-						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-						s.Hover(s.Background(colRowHover)), s.Opacity(op), s.Cursor(s.CursorPointer),
-					)
-				})).Focusable().Role(myui.RoleButton).
-					Label(func() string { return a.str().Reconnect }).
-					Disabled(busy).
-					OnClick(func() { a.reconnectHost(a.activeHost.Peek()) })
-				reBtn.Children(func() {
-					myui.Text(func() string { return a.str().Reconnect }).Style(s.FontSize(12), s.FontWeight(s.Medium))
-				})
+				a.composerView(mode, false)
 			})
 		})
 	})

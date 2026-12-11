@@ -122,6 +122,106 @@ type copySet struct {
 	SessionOnlyTokenNote   string
 	MobileNoHostsTitle     string
 	MobileNoHostsBody      string
+	Search                 string
+	SearchPaletteHint      string
+	AddProject             string
+	AddProjectTitle        string
+	AddProjectBody         string
+	SearchHostHint         string
+	BrowseDirHint          string
+	RemoteDirHint          string
+	AddCurrentDir          string
+	UseSystemPicker        string
+	ParentDir              string
+	GitRepoBadge           string
+	NoMatches              string
+	ScopeAll               string
+	ScopeCommands          string
+	BackToChat             string
+	SearchSettingsHint     string
+	SettingsGroupPersonal  string
+	SettingsGroupDevices   string
+	ProvidersSectionSub    string
+	WorkspacesSectionSub   string
+	ThemeModeTitle         string
+	ThemeModeSub           string
+	ReasoningEffort        string
+	SessionProviderLocked  string
+	EffortLow              string
+	EffortMedium           string
+	EffortHigh             string
+	EffortMax              string
+	NewSessionDefaultTitle string
+	ToggleRemoteForm       string
+	SelectHostStep         string
+	OpenDirHint            string
+	CloseHint              string
+	InstallGuide           string
+	InstallCommand         string
+	CopyCommand            string
+	Copied                 string
+	RecheckRuntime         string
+	RuntimeEnvHint         string
+	SupportedModels        string
+	ProviderHostLabel      string
+	ProviderInstalled      string
+	ProviderNotInstalled   string
+	NewChatOnSwitch        string
+	DeleteSession          string
+	SwitchHost             string
+	NoSessionsYetHint      string
+	RenameHost             string
+	HostRenameHint         string
+	Save                   string
+	Cancel                 string
+	FieldName              string
+	FieldAddress           string
+	FieldToken             string
+	FieldFingerprint       string
+	PairingCodeTab         string
+	ManualTab              string
+	ShareHost              string
+	RemoteAccess           string
+	GeneratePairingCode    string
+	PairedDevices          string
+	Revoke                 string
+	Enable                 string
+	Disable                string
+	LocalEngineSection     string
+	LocalEngineAutoStart   string
+	LocalEngineStopOnExit  string
+	RemoteHosts            string
+	EngineRunning          string
+	EngineStopped          string
+	StartEngine            string
+	StopEngine             string
+	StartLocalEngine       string
+	NoHostsConnected       string
+	EngineStatus           string
+	MoreAgents             string
+	Install                string
+	Installing             string
+	AgentDisabled          string
+	AgentReady             string
+	Configure              string
+	ExecutablePath         string
+	ModelsSection          string
+	AddModel               string
+	AddModelHint           string
+	RuntimeSection         string
+	NoHostForAgent         string
+	PathSaved              string
+	OpenAgentSettings      string
+	Copy                   string
+	AuthorizedDevices      string
+	ThisDevice             string
+	DeviceCountFmt         string
+	RevokeAccess           string
+	RevokeOtherDevices     string
+	CreatePairingCode      string
+	DeviceName             string
+	Done                   string
+	LocalDeviceMeta        string
 }
 
 var copyZH = copySet{
@@ -172,7 +272,7 @@ var copyZH = copySet{
 	Language:               "界面语言",
 	LanguageSub:            "立即切换所有界面文案。",
 	Devices:                "主机",
-	DevicesSub:             "管理已连接的 Engine 实例、工作区与 Agent 运行时。",
+	DevicesSub:             "管理本机与远程主机。",
 	Shortcuts:              "快捷键",
 	ShortcutsSub:           "键盘优先的高效操作。",
 	SimulateOffline:        "模拟断网",
@@ -205,7 +305,7 @@ var copyZH = copySet{
 	NoWorkspacesBody:       "本地 Engine 已就绪。选择一个本机代码目录，即可发起 Codex 或 Claude 会话。",
 	NoSessionsTitle:        "还没有会话",
 	NoSessionsBody:         "在当前工作区中新建会话以开始协作。",
-	Agents:                 "Agent 运行时",
+	Agents:                 "Agent",
 	Available:              "可用",
 	Unavailable:            "未安装",
 	LoadEarlier:            "加载更早消息",
@@ -214,11 +314,11 @@ var copyZH = copySet{
 	WorkspacePathHint:      "输入本机目录路径，例如 /Users/you/project",
 	RepairHost:             "重新配对",
 	AddRemoteHost:          "添加远程主机",
-	RemoveHost:             "移除主机",
-	HostNameHint:           "主机名称（可选，如 homelab）",
-	HostURLHint:            "wss://192.168.1.10:8443/rpc",
-	HostTokenHint:          "Bearer Token（由 shoalctl token create 生成）",
-	HostFingerprintHint:    "证书指纹 sha256:...（自签名证书必填）",
+	RemoveHost:             "移除",
+	HostNameHint:           "",
+	HostURLHint:            "wss://...",
+	HostTokenHint:          "",
+	HostFingerprintHint:    "sha256:...",
 	ConnectHost:            "连接",
 	VerifyNewCert:          "核对新证书",
 	PinnedCertLabel:        "已固定指纹",
@@ -232,6 +332,106 @@ var copyZH = copySet{
 	SessionOnlyTokenNote:   "系统凭据库不可用，令牌仅保留在本次会话内存中。",
 	MobileNoHostsTitle:     "连接远程 Engine",
 	MobileNoHostsBody:      "在电脑或服务器运行 shoald -remote-listen 后，填入 WSS 地址、证书指纹与令牌即可接入。",
+	Search:                 "搜索",
+	SearchPaletteHint:      "搜索会话、项目、命令与设置…",
+	AddProject:             "添加项目",
+	AddProjectTitle:        "添加项目以开始使用",
+	AddProjectBody:         "项目是你的一台设备上的文件夹。",
+	SearchHostHint:         "选择目标设备…",
+	BrowseDirHint:          "筛选子目录，或直接粘贴绝对路径…",
+	RemoteDirHint:          "输入目标主机上的绝对路径，例如 /srv/repo",
+	AddCurrentDir:          "添加此目录",
+	UseSystemPicker:        "系统选择器…",
+	ParentDir:              "上级目录",
+	GitRepoBadge:           "Git",
+	NoMatches:              "没有匹配的目录或项目",
+	ScopeAll:               "全部",
+	ScopeCommands:          "操作",
+	BackToChat:             "返回对话",
+	SearchSettingsHint:     "搜索设置",
+	SettingsGroupPersonal:  "个人",
+	SettingsGroupDevices:   "设备",
+	ProvidersSectionSub:    "检测当前主机上已安装的 Agent 运行时与可用模型。",
+	WorkspacesSectionSub:   "管理每台主机上的代码目录与项目上下文。",
+	ThemeModeTitle:         "模式",
+	ThemeModeSub:           "浅色、深色或跟随系统。",
+	ReasoningEffort:        "推理强度",
+	SessionProviderLocked:  "当前会话已锁定运行时，新建会话可切换",
+	EffortLow:              "Low",
+	EffortMedium:           "Medium",
+	EffortHigh:             "High",
+	EffortMax:              "Max",
+	NewSessionDefaultTitle: "新会话",
+	ToggleRemoteForm:       "配对远程主机",
+	SelectHostStep:         "选择主机",
+	OpenDirHint:            "打开",
+	CloseHint:              "关闭",
+	InstallGuide:           "安装与运行环境",
+	InstallCommand:         "安装命令",
+	CopyCommand:            "复制命令",
+	Copied:                 "已复制",
+	RecheckRuntime:         "重新检测",
+	RuntimeEnvHint:         "自定义路径环境变量",
+	SupportedModels:        "支持的模型",
+	ProviderHostLabel:      "运行于主机",
+	ProviderInstalled:      "已安装",
+	ProviderNotInstalled:   "未安装",
+	NewChatOnSwitch:        "新会话",
+	DeleteSession:          "删除会话",
+	SwitchHost:             "切换主机",
+	NoSessionsYetHint:      "暂无会话",
+	RenameHost:             "重命名",
+	HostRenameHint:         "输入主机名称",
+	Save:                   "保存",
+	Cancel:                 "取消",
+	FieldName:              "名称",
+	FieldAddress:           "地址",
+	FieldToken:             "Token",
+	FieldFingerprint:       "证书指纹",
+	PairingCodeTab:         "配对码",
+	ManualTab:              "手动",
+	ShareHost:              "共享",
+	RemoteAccess:           "远程访问",
+	GeneratePairingCode:    "生成配对码",
+	PairedDevices:          "已配对设备",
+	Revoke:                 "撤销",
+	Enable:                 "开启",
+	Disable:                "关闭",
+	LocalEngineSection:     "本地 Engine",
+	LocalEngineAutoStart:   "启动客户端时启动",
+	LocalEngineStopOnExit:  "关闭客户端时退出",
+	RemoteHosts:            "远程主机",
+	EngineRunning:          "运行中",
+	EngineStopped:          "未启动",
+	StartEngine:            "启动",
+	StopEngine:             "停止",
+	StartLocalEngine:       "启动本地 Engine",
+	NoHostsConnected:       "未连接主机",
+	EngineStatus:           "状态",
+	MoreAgents:             "更多 Agent",
+	Install:                "安装",
+	Installing:             "安装中…",
+	AgentDisabled:          "已停用",
+	AgentReady:             "已就绪",
+	Configure:              "配置",
+	ExecutablePath:         "可执行文件路径",
+	ModelsSection:          "模型",
+	AddModel:               "添加",
+	AddModelHint:           "模型 ID",
+	RuntimeSection:         "运行环境",
+	NoHostForAgent:         "请先连接主机",
+	PathSaved:              "已保存",
+	OpenAgentSettings:      "配置 Agent…",
+	Copy:                   "复制",
+	AuthorizedDevices:      "已授权设备",
+	ThisDevice:             "此设备",
+	DeviceCountFmt:         "%d 台设备",
+	RevokeAccess:           "撤销授权",
+	RevokeOtherDevices:     "撤销其他设备",
+	CreatePairingCode:      "创建配对码",
+	DeviceName:             "设备名称",
+	Done:                   "完成",
+	LocalDeviceMeta:        "本机 · 127.0.0.1",
 }
 
 var copyEN = copySet{
@@ -282,7 +482,7 @@ var copyEN = copySet{
 	Language:               "Language",
 	LanguageSub:            "Updates every visible label immediately.",
 	Devices:                "Hosts",
-	DevicesSub:             "Manage connected Engines, workspaces, and Agent runtimes.",
+	DevicesSub:             "Manage local and remote hosts.",
 	Shortcuts:              "Shortcuts",
 	ShortcutsSub:           "Keyboard-first navigation.",
 	SimulateOffline:        "Offline",
@@ -315,7 +515,7 @@ var copyEN = copySet{
 	NoWorkspacesBody:       "Local Engine is ready. Pick a local project folder to start a Codex or Claude session.",
 	NoSessionsTitle:        "No sessions yet",
 	NoSessionsBody:         "Create a new session in this workspace to start working.",
-	Agents:                 "Agent runtimes",
+	Agents:                 "Agent",
 	Available:              "Available",
 	Unavailable:            "Unavailable",
 	LoadEarlier:            "Load earlier messages",
@@ -325,10 +525,10 @@ var copyEN = copySet{
 	RepairHost:             "Re-pair",
 	AddRemoteHost:          "Add remote host",
 	RemoveHost:             "Remove",
-	HostNameHint:           "Host name (optional, e.g. homelab)",
-	HostURLHint:            "wss://192.168.1.10:8443/rpc",
-	HostTokenHint:          "Bearer token (from shoalctl token create)",
-	HostFingerprintHint:    "Cert fingerprint sha256:... (required for self-signed)",
+	HostNameHint:           "",
+	HostURLHint:            "wss://...",
+	HostTokenHint:          "",
+	HostFingerprintHint:    "sha256:...",
 	ConnectHost:            "Connect",
 	VerifyNewCert:          "Verify new cert",
 	PinnedCertLabel:        "Pinned",
@@ -342,6 +542,106 @@ var copyEN = copySet{
 	SessionOnlyTokenNote:   "OS credential store unavailable — token kept in memory for this session only.",
 	MobileNoHostsTitle:     "Connect a remote Engine",
 	MobileNoHostsBody:      "Run shoald -remote-listen on your desktop or server, then pair its WSS URL, fingerprint, and token.",
+	Search:                 "Search",
+	SearchPaletteHint:      "Search sessions, projects, commands, and settings…",
+	AddProject:             "Add project",
+	AddProjectTitle:        "Add a project to begin",
+	AddProjectBody:         "A project is a folder on one of your hosts.",
+	SearchHostHint:         "Search hosts…",
+	BrowseDirHint:          "Filter folders or paste an absolute path…",
+	RemoteDirHint:          "Enter absolute path on remote host, e.g. /srv/repo",
+	AddCurrentDir:          "Add this folder",
+	UseSystemPicker:        "System dialog…",
+	ParentDir:              "Parent folder",
+	GitRepoBadge:           "Git",
+	NoMatches:              "No matching folders or items",
+	ScopeAll:               "All",
+	ScopeCommands:          "Actions",
+	BackToChat:             "Back to chat",
+	SearchSettingsHint:     "Search settings",
+	SettingsGroupPersonal:  "PERSONAL",
+	SettingsGroupDevices:   "DEVICE",
+	ProvidersSectionSub:    "Detected Agent runtimes and available models on the active host.",
+	WorkspacesSectionSub:   "Manage project directories across your connected hosts.",
+	ThemeModeTitle:         "Mode",
+	ThemeModeSub:           "Light, dark, or match your system.",
+	ReasoningEffort:        "Reasoning effort",
+	SessionProviderLocked:  "Provider is fixed for this session — start a new session to switch",
+	EffortLow:              "Low",
+	EffortMedium:           "Medium",
+	EffortHigh:             "High",
+	EffortMax:              "Max",
+	NewSessionDefaultTitle: "New session",
+	ToggleRemoteForm:       "Pair remote host",
+	SelectHostStep:         "Choose host",
+	OpenDirHint:            "Open",
+	CloseHint:              "Close",
+	InstallGuide:           "Installation & Runtime",
+	InstallCommand:         "Install command",
+	CopyCommand:            "Copy",
+	Copied:                 "Copied",
+	RecheckRuntime:         "Re-check",
+	RuntimeEnvHint:         "Custom binary env var",
+	SupportedModels:        "Models",
+	ProviderHostLabel:      "Host environment",
+	ProviderInstalled:      "Installed",
+	ProviderNotInstalled:   "Not installed",
+	NewChatOnSwitch:        "New chat",
+	DeleteSession:          "Delete session",
+	SwitchHost:             "Switch host",
+	NoSessionsYetHint:      "No conversations yet",
+	RenameHost:             "Rename",
+	HostRenameHint:         "Enter host name",
+	Save:                   "Save",
+	Cancel:                 "Cancel",
+	FieldName:              "Name",
+	FieldAddress:           "Address",
+	FieldToken:             "Token",
+	FieldFingerprint:       "Fingerprint",
+	PairingCodeTab:         "Pairing code",
+	ManualTab:              "Manual",
+	ShareHost:              "Share",
+	RemoteAccess:           "Remote access",
+	GeneratePairingCode:    "New pairing code",
+	PairedDevices:          "Paired devices",
+	Revoke:                 "Revoke",
+	Enable:                 "Enable",
+	Disable:                "Disable",
+	LocalEngineSection:     "Local Engine",
+	LocalEngineAutoStart:   "Start on launch",
+	LocalEngineStopOnExit:  "Stop on quit",
+	RemoteHosts:            "Remote hosts",
+	EngineRunning:          "Running",
+	EngineStopped:          "Stopped",
+	StartEngine:            "Start",
+	StopEngine:             "Stop",
+	StartLocalEngine:       "Start local Engine",
+	NoHostsConnected:       "No connected host",
+	EngineStatus:           "Status",
+	MoreAgents:             "More Agents",
+	Install:                "Install",
+	Installing:             "Installing…",
+	AgentDisabled:          "Disabled",
+	AgentReady:             "Ready",
+	Configure:              "Configure",
+	ExecutablePath:         "Executable path",
+	ModelsSection:          "Models",
+	AddModel:               "Add",
+	AddModelHint:           "Model ID",
+	RuntimeSection:         "Runtime",
+	NoHostForAgent:         "Connect a host first",
+	PathSaved:              "Saved",
+	OpenAgentSettings:      "Configure Agents…",
+	Copy:                   "Copy",
+	AuthorizedDevices:      "Authorized devices",
+	ThisDevice:             "This device",
+	DeviceCountFmt:         "%d devices",
+	RevokeAccess:           "Revoke",
+	RevokeOtherDevices:     "Revoke others",
+	CreatePairingCode:      "Create pairing code",
+	DeviceName:             "Device name",
+	Done:                   "Done",
+	LocalDeviceMeta:        "Local · 127.0.0.1",
 }
 
 func stringsFor(l Lang) copySet {

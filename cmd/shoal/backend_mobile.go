@@ -18,7 +18,12 @@ func registerBackendFlags() backendFlags { return backendFlags{} }
 
 // Mobile clients never bundle Engine, SQLite, PTY, or local Agent subprocesses.
 // Saved remote WSS hosts are restored from PathUserData + OS Keychain/Keystore and connected asynchronously.
-func initClient(_ backendFlags, _ *shoalui.Options) (client.Client, func()) {
+func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
+	prefsStore := newPlatformPrefsStore()
+	if opts != nil {
+		opts.GetAgentPrefs = prefsStore.LoadAgentPrefs
+		opts.SetAgentPrefs = prefsStore.SaveAgentPrefs
+	}
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-mobile",
 		ClientVersion: "0.1.0",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	myui "github.com/egoist/mygo/ui"
@@ -79,36 +80,66 @@ type Options struct {
 	Lang  Lang
 	// PickDirectory optionally opens a native directory picker (injected by desktop main; nil on mobile/tests).
 	PickDirectory func() (string, error)
+	// OnThemeChange optionally syncs OS window chrome appearance (e.g. mygo.Theme.SetSource).
+	OnThemeChange func(ThemeMode)
+	// GetLocalEnginePrefs / SetLocalEnginePrefs persist desktop-only local Engine lifecycle switches.
+	GetLocalEnginePrefs func() client.LocalEnginePrefs
+	SetLocalEnginePrefs func(client.LocalEnginePrefs) error
+	// GetAgentPrefs / SetAgentPrefs persist Agent/model enablement and custom models.
+	GetAgentPrefs func() client.AgentPrefs
+	SetAgentPrefs func(client.AgentPrefs) error
+	// StartLocalEngine / StopLocalEngine control the bundled desktop local Engine on demand.
+	StartLocalEngine func(context.Context) error
+	StopLocalEngine  func(context.Context) error
 }
 
 // App owns the shared native UI view model backed strictly by client.Client.
 type App struct {
-	client        client.Client
-	pickDirectory func() (string, error)
-	ctx           *myui.Context
+	client              client.Client
+	pickDirectory       func() (string, error)
+	onThemeChange       func(ThemeMode)
+	getLocalEnginePrefs func() client.LocalEnginePrefs
+	setLocalEnginePrefs func(client.LocalEnginePrefs) error
+	getAgentPrefs       func() client.AgentPrefs
+	setAgentPrefs       func(client.AgentPrefs) error
+	startLocalEngine    func(context.Context) error
+	stopLocalEngine     func(context.Context) error
+	ctx                 *myui.Context
 
 	// Preferences
-	themeMode *myui.Signal[ThemeMode]
-	lang      *myui.Signal[Lang]
+	themeMode          *myui.Signal[ThemeMode]
+	lang               *myui.Signal[Lang]
+	localAutoStart     *myui.Signal[bool]
+	localStopOnExit    *myui.Signal[bool]
+	localEngineBusy    *myui.Signal[bool]
+	lastSavedEngPrefs  client.LocalEnginePrefs
+	agentPrefs         *myui.Signal[client.AgentPrefs]
+	providerEnableSigs map[client.Provider]*myui.Signal[bool]
+	modelEnableSigs    map[string]*myui.Signal[bool]
 
 	// Multi-host & session state
-	hosts         *myui.Signal[[]client.Host]
-	hostFilter    *myui.Signal[string] // "" = all hosts, or specific hostID
-	workspacesByH *myui.Signal[map[string][]client.Workspace]
-	sessionsByH   *myui.Signal[map[string][]client.Session]
-	activeHost    *myui.Signal[string]
-	activeKey     *myui.Signal[client.SessionKey]
-	activeSess    *myui.Signal[client.Session]
-	activeSeq     int64
-	rows          *myui.Signal[[]*transcriptRow]
-	rowByID       map[string]*transcriptRow
-	hasMoreItems  *myui.Signal[bool]
-	diffs         *myui.Signal[[]*diffEntry]
-	selectedDif   *myui.Signal[string]
-	diffLayout    *myui.Signal[int] // 0 unified, 1 split
-	wsPathDraft   *myui.Signal[string]
+	hosts            *myui.Signal[[]client.Host]
+	hostFilter       *myui.Signal[string] // "" = all hosts, or specific hostID
+	workspacesByH    *myui.Signal[map[string][]client.Workspace]
+	sessionsByH      *myui.Signal[map[string][]client.Session]
+	activeHost       *myui.Signal[string]
+	settingsHost     *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
+	draftWorkspaceID *myui.Signal[string] // target workspace when composing an ephemeral new session
+	activeKey        *myui.Signal[client.SessionKey]
+	activeSess       *myui.Signal[client.Session]
+	activeSeq        int64
+	rows             *myui.Signal[[]*transcriptRow]
+	rowByID          map[string]*transcriptRow
+	hasMoreItems     *myui.Signal[bool]
+	diffs            *myui.Signal[[]*diffEntry]
+	selectedDif      *myui.Signal[string]
+	diffLayout       *myui.Signal[int] // 0 unified, 1 split
+	wsPathDraft      *myui.Signal[string]
 
 	// Remote host pairing form & out-of-band certificate verification state
+	pairingMode       *myui.Signal[int] // 0=Pairing Code, 1=Manual
+	pairingCodeDraft  *myui.Signal[string]
+	showManualPin     *myui.Signal[bool]
 	remoteName        *myui.Signal[string]
 	remoteURL         *myui.Signal[string]
 	remoteToken       *myui.Signal[string]
@@ -117,13 +148,52 @@ type App struct {
 	pairingErr        *myui.Signal[string]
 	certPinDrafts     map[string]*myui.Signal[string]
 	certPinErrs       map[string]*myui.Signal[string]
+	renamingHostID    *myui.Signal[string]
+	renameHostDraft   *myui.Signal[string]
+
+	// Local host sharing & pairing code state
+	sharingLoadedHost   string
+	sharingBusy         *myui.Signal[bool]
+	sharingEnabled      *myui.Signal[bool]
+	sharingState        *myui.Signal[client.RemoteAccessState]
+	sharingCode         *myui.Signal[string]
+	sharingCreds        *myui.Signal[[]client.PairedCredential]
+	sharingErr          *myui.Signal[string]
+	pairingDialogHostID *myui.Signal[string]
+	sharingDeviceLabel  *myui.Signal[string]
 
 	// Composer state
-	draft      *myui.Signal[string]
-	provider   *myui.Signal[string]
-	model      *myui.Signal[string]
-	permission *myui.Signal[string]
-	composerEl *myui.TextAreaElement
+	draft             *myui.Signal[string]
+	provider          *myui.Signal[string]
+	model             *myui.Signal[string]
+	permission        *myui.Signal[string]
+	reasoningEffort   *myui.Signal[float64] // 0=Low, 1=Medium, 2=High, 3=Max (driven by ui.SliderBase)
+	modelListExpanded *myui.Signal[bool]
+	composerEl        *myui.TextAreaElement
+
+	// Settings Providers detail selection, install state & config modal state
+	selectedProvider    *myui.Signal[string]
+	copiedCmdNotice     *myui.Signal[string]
+	installingProvider  *myui.Signal[string]
+	refreshingProviders *myui.Signal[bool]
+	configProviderID    *myui.Signal[string]
+	configBinPath       *myui.Signal[string]
+	configBinSaving     *myui.Signal[bool]
+	configNewModel      *myui.Signal[string]
+
+	// Command & Project Picker palette state
+	paletteOpen       *myui.Signal[bool]
+	paletteMode       *myui.Signal[int] // 0=Search/Commands, 1=Project Picker
+	paletteQuery      *myui.Signal[string]
+	paletteScope      *myui.Signal[int] // 0=All, 1=Sessions, 2=Projects, 3=Commands, 4=Settings
+	pickerHostID      *myui.Signal[string]
+	pickerStep        *myui.Signal[int] // 0=Choose Host, 1=Browse/Enter Directory
+	pickerDir         *myui.Signal[string]
+	pickerErr         *myui.Signal[string]
+	pickerAutoSession bool
+	pickerPushMobile  bool
+	settingsSearch    *myui.Signal[string]
+	remoteAddFormOpen *myui.Signal[bool]
 
 	// Layout & overlays
 	sidebarOpen       *myui.Signal[bool]
@@ -153,54 +223,111 @@ type App struct {
 
 // NewApp creates a Shoal UI instance wired strictly to c.
 func NewApp(c client.Client, opts Options) *App {
+	initEngPrefs := client.DefaultLocalEnginePrefs()
+	if opts.GetLocalEnginePrefs != nil {
+		initEngPrefs = opts.GetLocalEnginePrefs()
+	}
+	initAgentPrefs := client.DefaultAgentPrefs()
+	if opts.GetAgentPrefs != nil {
+		initAgentPrefs = opts.GetAgentPrefs().Clone()
+	}
 	a := &App{
-		client:            c,
-		pickDirectory:     opts.PickDirectory,
-		themeMode:         myui.NewSignal(opts.Theme),
-		lang:              myui.NewSignal(opts.Lang),
-		hosts:             myui.NewSignalFunc[[]client.Host](nil, nil),
-		hostFilter:        myui.NewSignal(""),
-		workspacesByH:     myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
-		sessionsByH:       myui.NewSignalFunc[map[string][]client.Session](nil, nil),
-		activeHost:        myui.NewSignal(""),
-		activeKey:         myui.NewSignal(client.SessionKey{}),
-		activeSess:        myui.NewSignalFunc(client.Session{}, nil),
-		rows:              myui.NewSignalFunc[[]*transcriptRow](nil, nil),
-		rowByID:           make(map[string]*transcriptRow),
-		hasMoreItems:      myui.NewSignal(false),
-		diffs:             myui.NewSignalFunc[[]*diffEntry](nil, nil),
-		selectedDif:       myui.NewSignal(""),
-		diffLayout:        myui.NewSignal(0),
-		wsPathDraft:       myui.NewSignal(""),
-		remoteName:        myui.NewSignal(""),
-		remoteURL:         myui.NewSignal(""),
-		remoteToken:       myui.NewSignal(""),
-		remoteFingerprint: myui.NewSignal(""),
-		pairingBusy:       myui.NewSignal(false),
-		pairingErr:        myui.NewSignal(""),
-		certPinDrafts:     make(map[string]*myui.Signal[string]),
-		certPinErrs:       make(map[string]*myui.Signal[string]),
-		draft:             myui.NewSignal(""),
-		provider:          myui.NewSignal(string(client.ProviderClaude)),
-		model:             myui.NewSignal("claude-sonnet-4.6"),
-		permission:        myui.NewSignal(string(client.PermAsk)),
-		sidebarOpen:       myui.NewSignal(true),
-		inspectorOpen:     myui.NewSignal(false),
-		inspectorTab:      myui.NewSignal(0),
-		settingsOpen:      myui.NewSignal(false),
-		settingsSection:   myui.NewSignal(0),
-		mobileInspector:   myui.NewSignal(false),
-		mobileSettings:    myui.NewSignal(false),
-		sidebarWidth:      myui.NewSignal[float32](252),
-		inspectorWidth:    myui.NewSignal[float32](368),
-		router:            myui.NewRouter("/hosts"),
-		unseenSinceScroll: myui.NewSignal(0),
-		bannerErr:         myui.NewSignal(""),
-		hostFilterOpen:    myui.NewSignal(false),
-		permMenuOpen:      myui.NewSignal(false),
-		modelMenuOpen:     myui.NewSignal(false),
-		light:             LightTheme(),
-		dark:              DarkTheme(),
+		client:              c,
+		pickDirectory:       opts.PickDirectory,
+		onThemeChange:       opts.OnThemeChange,
+		getLocalEnginePrefs: opts.GetLocalEnginePrefs,
+		setLocalEnginePrefs: opts.SetLocalEnginePrefs,
+		getAgentPrefs:       opts.GetAgentPrefs,
+		setAgentPrefs:       opts.SetAgentPrefs,
+		startLocalEngine:    opts.StartLocalEngine,
+		stopLocalEngine:     opts.StopLocalEngine,
+		themeMode:           myui.NewSignal(opts.Theme),
+		lang:                myui.NewSignal(opts.Lang),
+		localAutoStart:      myui.NewSignal(initEngPrefs.AutoStartOnLaunch),
+		localStopOnExit:     myui.NewSignal(initEngPrefs.StopOnExit),
+		localEngineBusy:     myui.NewSignal(false),
+		lastSavedEngPrefs:   initEngPrefs,
+		agentPrefs:          myui.NewSignalFunc(initAgentPrefs, nil),
+		providerEnableSigs:  make(map[client.Provider]*myui.Signal[bool]),
+		modelEnableSigs:     make(map[string]*myui.Signal[bool]),
+		hosts:               myui.NewSignalFunc[[]client.Host](nil, nil),
+		hostFilter:          myui.NewSignal(""),
+		workspacesByH:       myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
+		sessionsByH:         myui.NewSignalFunc[map[string][]client.Session](nil, nil),
+		activeHost:          myui.NewSignal(""),
+		settingsHost:        myui.NewSignal(""),
+		draftWorkspaceID:    myui.NewSignal(""),
+		activeKey:           myui.NewSignal(client.SessionKey{}),
+		activeSess:          myui.NewSignalFunc(client.Session{}, nil),
+		rows:                myui.NewSignalFunc[[]*transcriptRow](nil, nil),
+		rowByID:             make(map[string]*transcriptRow),
+		hasMoreItems:        myui.NewSignal(false),
+		diffs:               myui.NewSignalFunc[[]*diffEntry](nil, nil),
+		selectedDif:         myui.NewSignal(""),
+		diffLayout:          myui.NewSignal(0),
+		wsPathDraft:         myui.NewSignal(""),
+		pairingMode:         myui.NewSignal(0),
+		pairingCodeDraft:    myui.NewSignal(""),
+		showManualPin:       myui.NewSignal(false),
+		remoteName:          myui.NewSignal(""),
+		remoteURL:           myui.NewSignal(""),
+		remoteToken:         myui.NewSignal(""),
+		remoteFingerprint:   myui.NewSignal(""),
+		pairingBusy:         myui.NewSignal(false),
+		pairingErr:          myui.NewSignal(""),
+		certPinDrafts:       make(map[string]*myui.Signal[string]),
+		certPinErrs:         make(map[string]*myui.Signal[string]),
+		renamingHostID:      myui.NewSignal(""),
+		renameHostDraft:     myui.NewSignal(""),
+		sharingBusy:         myui.NewSignal(false),
+		sharingEnabled:      myui.NewSignal(false),
+		sharingState:        myui.NewSignal(client.RemoteAccessState{}),
+		sharingCode:         myui.NewSignal(""),
+		sharingCreds:        myui.NewSignalFunc[[]client.PairedCredential](nil, nil),
+		sharingErr:          myui.NewSignal(""),
+		pairingDialogHostID: myui.NewSignal(""),
+		sharingDeviceLabel:  myui.NewSignal(""),
+		draft:               myui.NewSignal(""),
+		provider:            myui.NewSignal(string(client.ProviderClaude)),
+		model:               myui.NewSignal("claude-sonnet-4.6"),
+		permission:          myui.NewSignal(string(client.PermAsk)),
+		reasoningEffort:     myui.NewSignal(2.0), // High default matching Zeron
+		modelListExpanded:   myui.NewSignal(false),
+		selectedProvider:    myui.NewSignal(string(client.ProviderCodex)),
+		copiedCmdNotice:     myui.NewSignal(""),
+		installingProvider:  myui.NewSignal(""),
+		refreshingProviders: myui.NewSignal(false),
+		configProviderID:    myui.NewSignal(""),
+		configBinPath:       myui.NewSignal(""),
+		configBinSaving:     myui.NewSignal(false),
+		configNewModel:      myui.NewSignal(""),
+		paletteOpen:         myui.NewSignal(false),
+		paletteMode:         myui.NewSignal(0),
+		paletteQuery:        myui.NewSignal(""),
+		paletteScope:        myui.NewSignal(0),
+		pickerHostID:        myui.NewSignal(""),
+		pickerStep:          myui.NewSignal(0),
+		pickerDir:           myui.NewSignal(""),
+		pickerErr:           myui.NewSignal(""),
+		settingsSearch:      myui.NewSignal(""),
+		remoteAddFormOpen:   myui.NewSignal(false),
+		sidebarOpen:         myui.NewSignal(true),
+		inspectorOpen:       myui.NewSignal(false),
+		inspectorTab:        myui.NewSignal(0),
+		settingsOpen:        myui.NewSignal(false),
+		settingsSection:     myui.NewSignal(0),
+		mobileInspector:     myui.NewSignal(false),
+		mobileSettings:      myui.NewSignal(false),
+		sidebarWidth:        myui.NewSignal[float32](252),
+		inspectorWidth:      myui.NewSignal[float32](368),
+		router:              myui.NewRouter("/hosts"),
+		unseenSinceScroll:   myui.NewSignal(0),
+		bannerErr:           myui.NewSignal(""),
+		hostFilterOpen:      myui.NewSignal(false),
+		permMenuOpen:        myui.NewSignal(false),
+		modelMenuOpen:       myui.NewSignal(false),
+		light:               LightTheme(),
+		dark:                DarkTheme(),
 	}
 
 	// External Markdown never auto-loads remote images (LoadImage stays nil)
@@ -210,10 +337,9 @@ func NewApp(c client.Client, opts Options) *App {
 		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
 		OnLink: func(url string) {
 			cp := stringsFor(a.lang.Peek())
-			a.bannerErr.Set(cp.LinkBlockedNotice + url)
-			if a.ctx != nil {
-				a.ctx.Toast(cp.LinkBlockedNotice + url)
-			}
+			msg := cp.LinkBlockedNotice + url
+			a.bannerErr.Set(msg)
+			a.notifyToast(msg, "info")
 		},
 	}
 
@@ -283,6 +409,63 @@ func (a *App) strPeek() copySet {
 	return stringsFor(a.lang.Peek())
 }
 
+func displaySessionTitle(cp copySet, title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" || strings.EqualFold(t, "New session") {
+		return cp.NewSessionDefaultTitle
+	}
+	return t
+}
+
+func (a *App) openSearchPalette() {
+	a.paletteMode.Set(0)
+	a.paletteScope.Set(0)
+	a.paletteQuery.Set("")
+	a.pickerErr.Set("")
+	a.paletteOpen.Set(true)
+}
+
+func (a *App) openProjectPicker(hostID string, autoCreateSession, pushMobile bool) {
+	a.pickerAutoSession = autoCreateSession
+	a.pickerPushMobile = pushMobile
+	a.paletteMode.Set(1)
+	a.paletteQuery.Set("")
+	a.pickerErr.Set("")
+
+	connected := a.connectedHostsPeek()
+	if hostID == "" && len(connected) == 1 {
+		hostID = connected[0].ID
+	}
+	if hostID != "" {
+		a.pickerHostID.Set(hostID)
+		a.pickerStep.Set(1)
+		a.initPickerDirForHost(hostID)
+	} else {
+		a.pickerHostID.Set("")
+		a.pickerStep.Set(0)
+	}
+	a.paletteOpen.Set(true)
+}
+
+func (a *App) connectedHostsPeek() []client.Host {
+	var out []client.Host
+	for _, h := range a.hosts.Peek() {
+		if h.ConnState == client.ConnConnected {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (a *App) initPickerDirForHost(hostID string) {
+	h := a.hostByIDPeek(hostID)
+	if h.Kind == client.HostRemote {
+		a.pickerDir.Set("")
+		return
+	}
+	a.pickerDir.Set(defaultLocalBrowseDir())
+}
+
 func (a *App) currentHost() client.Host {
 	id := a.activeHost.Get()
 	for _, h := range a.hosts.Get() {
@@ -303,6 +486,78 @@ func (a *App) currentHostPeek() client.Host {
 	return client.Host{}
 }
 
+// chatTargetHost resolves the authoritative host for the composer and model selector:
+// activeKey.HostID when viewing an existing session, otherwise activeHost for drafts.
+func (a *App) chatTargetHost() client.Host {
+	id := a.activeKey.Get().HostID
+	if id == "" {
+		id = a.activeHost.Get()
+	}
+	hosts := a.hosts.Get()
+	for _, h := range hosts {
+		if h.ID == id {
+			return h
+		}
+	}
+	if len(hosts) > 0 {
+		return hosts[0]
+	}
+	return client.Host{}
+}
+
+func (a *App) chatTargetHostPeek() client.Host {
+	id := a.activeKey.Peek().HostID
+	if id == "" {
+		id = a.activeHost.Peek()
+	}
+	hosts := a.hosts.Peek()
+	for _, h := range hosts {
+		if h.ID == id {
+			return h
+		}
+	}
+	if len(hosts) > 0 {
+		return hosts[0]
+	}
+	return client.Host{}
+}
+
+// settingsTargetHost resolves the host being configured inside Settings -> Agent / Workspaces
+// without mutating or desyncing the active chat session's host.
+func (a *App) settingsTargetHost() client.Host {
+	id := a.settingsHost.Get()
+	if id == "" {
+		id = a.activeHost.Get()
+	}
+	hosts := a.hosts.Get()
+	for _, h := range hosts {
+		if h.ID == id {
+			return h
+		}
+	}
+	if len(hosts) > 0 {
+		return hosts[0]
+	}
+	return client.Host{}
+}
+
+func (a *App) settingsTargetHostPeek() client.Host {
+	id := a.settingsHost.Peek()
+	if id == "" {
+		id = a.activeHost.Peek()
+	}
+	hosts := a.hosts.Peek()
+	for _, h := range hosts {
+		if h.ID == id {
+			return h
+		}
+	}
+	if len(hosts) > 0 {
+		return hosts[0]
+	}
+	return client.Host{}
+}
+
 func (a *App) workspaceFor(hostID, wsID string) client.Workspace {
 	for _, ws := range a.workspacesByH.Get()[hostID] {
 		if ws.ID == wsID {
@@ -314,7 +569,20 @@ func (a *App) workspaceFor(hostID, wsID string) client.Workspace {
 
 func (a *App) currentWorkspace() client.Workspace {
 	sess := a.activeSess.Get()
-	return a.workspaceFor(sess.HostID, sess.WorkspaceID)
+	if sess.ID != "" {
+		return a.workspaceFor(sess.HostID, sess.WorkspaceID)
+	}
+	hostID := a.activeHost.Get()
+	wsID := a.draftWorkspaceID.Get()
+	if wsID != "" {
+		if ws := a.workspaceFor(hostID, wsID); ws.ID != "" {
+			return ws
+		}
+	}
+	if wss := a.workspacesByH.Get()[hostID]; len(wss) > 0 {
+		return wss[0]
+	}
+	return client.Workspace{}
 }
 
 func (a *App) pendingApproval() *transcriptRow {
@@ -335,12 +603,25 @@ func (a *App) pendingApprovalPeek() *transcriptRow {
 	return nil
 }
 
+func (a *App) notifyToast(msg, kind string) {
+	if msg == "" || a.ctx == nil {
+		return
+	}
+	a.ctx.AddToast(myui.Toast{
+		ID:    msg,
+		Title: msg,
+		Type:  kind,
+	})
+}
+
 func (a *App) setClientErr(err error) {
 	if err == nil {
 		a.bannerErr.Set("")
 		return
 	}
-	a.bannerErr.Set(formatClientErr(a.strPeek(), err))
+	msg := formatClientErr(a.strPeek(), err)
+	a.bannerErr.Set(msg)
+	a.notifyToast(msg, "error")
 }
 
 func (a *App) setDiffLayout(layoutIdx int) {
@@ -446,6 +727,8 @@ func buildDiffEntry(df client.DiffFile, layoutIdx int) *diffEntry {
 	}
 }
 
+// createSession enters an ephemeral draft-compose state targeted at (hostID, workspaceID)
+// without persisting an empty session to SQLite until the user actually sends a message.
 func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
 	if hostID == "" {
 		hostID = a.activeHost.Peek()
@@ -456,29 +739,57 @@ func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
 		}
 	}
 	if workspaceID == "" {
-		if ws := a.workspacesByH.Peek()[hostID]; len(ws) > 0 {
-			workspaceID = ws[0].ID
+		if cur := a.draftWorkspaceID.Peek(); cur != "" {
+			for _, ws := range a.workspacesByH.Peek()[hostID] {
+				if ws.ID == cur {
+					workspaceID = cur
+					break
+				}
+			}
+		}
+		if workspaceID == "" {
+			if ws := a.workspacesByH.Peek()[hostID]; len(ws) > 0 {
+				workspaceID = ws[0].ID
+			}
 		}
 	}
 	if workspaceID == "" {
-		if a.pickDirectory != nil {
-			a.pickAndAddWorkspace(hostID, true, pushMobile)
-			return
-		}
-		a.setClientErr(client.ErrWorkspaceRequired)
+		a.openProjectPicker(hostID, true, pushMobile)
 		return
 	}
+	if prev := a.activeKey.Peek(); prev.SessionID != "" {
+		a.client.SaveDraft(prev, a.draft.Peek())
+	}
+	a.bannerErr.Set("")
+	a.settingsOpen.Set(false)
+	a.activeHost.Set(hostID)
+	a.draftWorkspaceID.Set(workspaceID)
+	a.clearActiveSession()
 	a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
-	prov := client.Provider(a.provider.Peek())
-	sess, err := a.client.CreateSession(context.Background(), hostID, workspaceID, prov, a.model.Peek())
-	if err != nil {
+	if a.composerEl != nil && a.composerEl.Valid() {
+		a.composerEl.Focus()
+	}
+}
+
+func (a *App) deleteSession(key client.SessionKey) {
+	if key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	if err := a.client.DeleteSession(context.Background(), key); err != nil {
 		a.setClientErr(err)
 		return
 	}
+	a.bannerErr.Set("")
 	a.refreshDirectory()
-	a.selectSession(sess.Key(), pushMobile)
-	if a.composerEl != nil && a.composerEl.Valid() {
-		a.composerEl.Focus()
+	if a.activeKey.Peek() == key {
+		if ss := a.sessionsByH.Peek()[key.HostID]; len(ss) > 0 {
+			a.selectSession(ss[0].Key(), false)
+		} else {
+			a.clearActiveSession()
+			if wss := a.workspacesByH.Peek()[key.HostID]; len(wss) > 0 {
+				a.draftWorkspaceID.Set(wss[0].ID)
+			}
+		}
 	}
 }
 
@@ -587,12 +898,35 @@ func (a *App) sendMessage() {
 	}
 	key := a.activeKey.Peek()
 	if key.SessionID == "" {
-		return
+		hostID := a.activeHost.Peek()
+		wsID := a.draftWorkspaceID.Peek()
+		if wsID == "" {
+			if wss := a.workspacesByH.Peek()[hostID]; len(wss) > 0 {
+				wsID = wss[0].ID
+			}
+		}
+		if hostID == "" || wsID == "" {
+			a.openProjectPicker(hostID, true, false)
+			return
+		}
+		a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
+		sess, err := a.client.CreateSession(context.Background(), hostID, wsID, client.Provider(a.provider.Peek()), a.model.Peek())
+		if err != nil {
+			a.setClientErr(err)
+			return
+		}
+		a.refreshDirectory()
+		a.selectSession(sess.Key(), false)
+		key = sess.Key()
 	}
+	prov := client.Provider(a.provider.Peek())
 	opts := client.SendOptions{
-		Provider:       client.Provider(a.provider.Peek()),
+		Provider:       prov,
 		Model:          a.model.Peek(),
 		PermissionMode: client.PermissionMode(a.permission.Peek()),
+	}
+	if a.providerSupportsEffort(a.hostByIDPeek(key.HostID), prov) {
+		opts.ReasoningEffort = effortProtocolValue(a.reasoningEffort.Peek())
 	}
 	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
 		a.setClientErr(err)
@@ -719,15 +1053,33 @@ func (a *App) addRemoteHost() {
 	if !ok || a.pairingBusy.Peek() {
 		return
 	}
-	req := client.RemoteHostRequest{
-		Name:            strings.TrimSpace(a.remoteName.Peek()),
-		URL:             strings.TrimSpace(a.remoteURL.Peek()),
-		Token:           strings.TrimSpace(a.remoteToken.Peek()),
-		CertFingerprint: strings.TrimSpace(a.remoteFingerprint.Peek()),
-	}
-	if req.URL == "" || req.Token == "" {
-		a.pairingErr.Set(a.strPeek().PairingFieldsRequired)
-		return
+	var req client.RemoteHostRequest
+	codeDraft := strings.TrimSpace(a.pairingCodeDraft.Peek())
+	urlDraft := strings.TrimSpace(a.remoteURL.Peek())
+	tokDraft := strings.TrimSpace(a.remoteToken.Peek())
+
+	if a.pairingMode.Peek() == 0 && (codeDraft != "" || (urlDraft == "" && tokDraft == "")) {
+		if codeDraft == "" {
+			a.pairingErr.Set(a.strPeek().PairingFieldsRequired)
+			return
+		}
+		parsed, err := client.ParsePairingCode(codeDraft)
+		if err != nil {
+			a.pairingErr.Set(err.Error())
+			return
+		}
+		req = parsed
+	} else {
+		req = client.RemoteHostRequest{
+			Name:            strings.TrimSpace(a.remoteName.Peek()),
+			URL:             urlDraft,
+			Token:           tokDraft,
+			CertFingerprint: strings.TrimSpace(a.remoteFingerprint.Peek()),
+		}
+		if req.URL == "" || req.Token == "" {
+			a.pairingErr.Set(a.strPeek().PairingFieldsRequired)
+			return
+		}
 	}
 	a.pairingBusy.Set(true)
 	a.pairingErr.Set("")
@@ -738,21 +1090,31 @@ func (a *App) addRemoteHost() {
 		if err != nil {
 			msg := formatClientErr(a.strPeek(), err)
 			a.pairingErr.Set(msg)
+			// Only surface the manual fingerprint input on demand when a self-signed cert requires pinning.
+			low := strings.ToLower(err.Error())
+			if strings.Contains(low, "certificate") || strings.Contains(low, "x509") || strings.Contains(low, "fingerprint") || strings.Contains(low, "tls") {
+				a.showManualPin.Set(true)
+			}
 			return
 		}
-		// Clear sensitive bearer token immediately from UI memory after successful pairing.
+		// Clear sensitive pairing code & token immediately from UI memory after successful pairing.
+		a.pairingCodeDraft.Set("")
+		a.showManualPin.Set(false)
 		a.remoteName.Set("")
 		a.remoteURL.Set("")
 		a.remoteToken.Set("")
 		a.remoteFingerprint.Set("")
 		a.pairingErr.Set("")
 		a.bannerErr.Set("")
+		a.remoteAddFormOpen.Set(false)
 		a.refreshDirectory()
 		if a.activeHost.Peek() == "" {
 			a.activeHost.Set(h.ID)
 		}
 		if h.SessionOnlyToken {
-			a.bannerErr.Set(a.strPeek().SessionOnlyTokenNote)
+			msg := a.strPeek().SessionOnlyTokenNote
+			a.bannerErr.Set(msg)
+			a.notifyToast(msg, "info")
 		}
 	}
 
@@ -767,6 +1129,369 @@ func (a *App) addRemoteHost() {
 			a.ctx.Post(func() { finish(h, err) })
 		}
 	}()
+}
+
+func (a *App) saveLocalEnginePrefs(next client.LocalEnginePrefs) {
+	prev := a.lastSavedEngPrefs
+	if next == prev {
+		return
+	}
+	if a.setLocalEnginePrefs != nil {
+		if err := a.setLocalEnginePrefs(next); err != nil {
+			a.localAutoStart.Set(prev.AutoStartOnLaunch)
+			a.localStopOnExit.Set(prev.StopOnExit)
+			a.setClientErr(err)
+			return
+		}
+	}
+	a.lastSavedEngPrefs = next
+}
+
+func (a *App) startLocalEngineNow() {
+	if a.startLocalEngine == nil || a.localEngineBusy.Peek() {
+		return
+	}
+	a.localEngineBusy.Set(true)
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+		defer cancel()
+		err := a.startLocalEngine(ctx)
+		finish := func() {
+			a.localEngineBusy.Set(false)
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.sharingLoadedHost = ""
+			a.refreshDirectory()
+			if a.activeHost.Peek() == "" {
+				for _, h := range a.hosts.Peek() {
+					if h.Kind == client.HostLocal {
+						a.activeHost.Set(h.ID)
+						a.syncDefaultProviderForHost(h)
+						if ss := a.sessionsByH.Peek()[h.ID]; len(ss) > 0 {
+							a.selectSession(ss[0].Key(), false)
+						}
+						break
+					}
+				}
+			}
+		}
+		if a.ctx != nil {
+			a.ctx.Post(finish)
+		} else {
+			finish()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
+func (a *App) stopLocalEngineNow() {
+	if a.stopLocalEngine == nil || a.localEngineBusy.Peek() {
+		return
+	}
+	a.localEngineBusy.Set(true)
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		err := a.stopLocalEngine(ctx)
+		finish := func() {
+			a.localEngineBusy.Set(false)
+			a.sharingLoadedHost = ""
+			a.sharingState.Set(client.RemoteAccessState{})
+			a.sharingEnabled.Set(false)
+			a.sharingCode.Set("")
+			a.sharingCreds.Set(nil)
+			if err != nil {
+				a.setClientErr(err)
+			}
+			a.refreshDirectory()
+			curActive := a.activeHost.Peek()
+			stillPresent := false
+			for _, h := range a.hosts.Peek() {
+				if h.ID == curActive {
+					stillPresent = true
+					break
+				}
+			}
+			if !stillPresent {
+				if hs := a.hosts.Peek(); len(hs) > 0 {
+					next := hs[0]
+					a.activeHost.Set(next.ID)
+					a.syncDefaultProviderForHost(next)
+					if ss := a.sessionsByH.Peek()[next.ID]; len(ss) > 0 {
+						a.selectSession(ss[0].Key(), false)
+						return
+					}
+				} else {
+					a.activeHost.Set("")
+				}
+				a.activeKey.Set(client.SessionKey{})
+				a.activeSess.Set(client.Session{})
+				a.draftWorkspaceID.Set("")
+				a.rows.Set(nil)
+				a.rowByID = make(map[string]*transcriptRow)
+				a.diffs.Set(nil)
+				a.draft.Set("")
+			}
+		}
+		if a.ctx != nil {
+			a.ctx.Post(finish)
+		} else {
+			finish()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
+func (a *App) ensureSharingLoaded(hostID string) {
+	if hostID == "" || a.sharingLoadedHost == hostID {
+		return
+	}
+	a.sharingLoadedHost = hostID
+	if a.ctx != nil {
+		a.ctx.Post(func() { a.refreshSharingState(hostID) })
+		return
+	}
+	a.refreshSharingState(hostID)
+}
+
+func (a *App) refreshSharingState(hostID string) {
+	mgr, ok := a.client.(client.HostSharingManager)
+	if !ok || hostID == "" {
+		return
+	}
+	a.sharingBusy.Set(true)
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		st, err := mgr.RemoteAccessStatus(ctx, hostID)
+		creds, _ := mgr.ListPairedCredentials(ctx, hostID)
+		apply := func() {
+			a.sharingBusy.Set(false)
+			if err != nil {
+				a.sharingErr.Set(formatClientErr(a.strPeek(), err))
+				return
+			}
+			a.sharingErr.Set("")
+			a.sharingState.Set(st)
+			a.sharingEnabled.Set(st.Enabled)
+			a.sharingCreds.Set(creds)
+		}
+		if a.ctx != nil {
+			a.ctx.Post(apply)
+		} else {
+			apply()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
+func (a *App) toggleRemoteAccess(hostID string, enabled bool) {
+	mgr, ok := a.client.(client.HostSharingManager)
+	if !ok || hostID == "" || a.sharingBusy.Peek() {
+		return
+	}
+	a.sharingBusy.Set(true)
+	a.sharingErr.Set("")
+	if !enabled {
+		a.sharingCode.Set("")
+	}
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		st, err := mgr.SetRemoteAccess(ctx, hostID, enabled)
+		creds, _ := mgr.ListPairedCredentials(ctx, hostID)
+		apply := func() {
+			a.sharingBusy.Set(false)
+			if err != nil {
+				a.sharingEnabled.Set(a.sharingState.Peek().Enabled)
+				a.sharingErr.Set(formatClientErr(a.strPeek(), err))
+				return
+			}
+			a.sharingState.Set(st)
+			a.sharingEnabled.Set(st.Enabled)
+			a.sharingCreds.Set(creds)
+		}
+		if a.ctx != nil {
+			a.ctx.Post(apply)
+		} else {
+			apply()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
+func (a *App) openPairingDialog(hostID string) {
+	a.sharingCode.Set("")
+	a.sharingErr.Set("")
+	a.sharingDeviceLabel.Set("")
+	a.pairingDialogHostID.Set(hostID)
+}
+
+func (a *App) closePairingDialog() {
+	a.pairingDialogHostID.Set("")
+	a.sharingCode.Set("")
+	a.sharingDeviceLabel.Set("")
+	a.sharingErr.Set("")
+}
+
+func (a *App) generatePairingCode(hostID, label string) {
+	mgr, ok := a.client.(client.HostSharingManager)
+	if !ok || hostID == "" || a.sharingBusy.Peek() {
+		return
+	}
+	a.sharingBusy.Set(true)
+	a.sharingErr.Set("")
+	cleanLabel := strings.TrimSpace(label)
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		res, err := mgr.CreatePairingCode(ctx, hostID, cleanLabel)
+		st, _ := mgr.RemoteAccessStatus(ctx, hostID)
+		creds, _ := mgr.ListPairedCredentials(ctx, hostID)
+		apply := func() {
+			a.sharingBusy.Set(false)
+			if err != nil {
+				a.sharingErr.Set(formatClientErr(a.strPeek(), err))
+				return
+			}
+			a.sharingState.Set(st)
+			a.sharingEnabled.Set(st.Enabled)
+			a.sharingCode.Set(res.Code)
+			a.sharingCreds.Set(creds)
+			if a.ctx != nil {
+				a.ctx.Clipboard().SetText(res.Code)
+				a.notifyToast(a.strPeek().Copied, "success")
+			}
+		}
+		if a.ctx != nil {
+			a.ctx.Post(apply)
+		} else {
+			apply()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
+func (a *App) revokeAllOtherCredentials(hostID string) {
+	mgr, ok := a.client.(client.HostSharingManager)
+	if !ok || hostID == "" || a.sharingBusy.Peek() {
+		return
+	}
+	var ids []string
+	for _, cr := range a.sharingCreds.Peek() {
+		if cr.RevokedAt == nil && cr.ID != "" {
+			ids = append(ids, cr.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	a.sharingBusy.Set(true)
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		var firstErr error
+		for _, id := range ids {
+			if err := mgr.RevokePairedCredential(ctx, hostID, id); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		creds, _ := mgr.ListPairedCredentials(ctx, hostID)
+		apply := func() {
+			a.sharingBusy.Set(false)
+			if firstErr != nil {
+				a.notifyToast(formatClientErr(a.strPeek(), firstErr), "error")
+			}
+			a.sharingCreds.Set(creds)
+		}
+		if a.ctx != nil {
+			a.ctx.Post(apply)
+		} else {
+			apply()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
+func (a *App) revokePairedCredential(hostID, credID string) {
+	mgr, ok := a.client.(client.HostSharingManager)
+	if !ok || hostID == "" || credID == "" || a.sharingBusy.Peek() {
+		return
+	}
+	a.sharingBusy.Set(true)
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err := mgr.RevokePairedCredential(ctx, hostID, credID)
+		creds, _ := mgr.ListPairedCredentials(ctx, hostID)
+		apply := func() {
+			a.sharingBusy.Set(false)
+			if err != nil {
+				a.sharingErr.Set(formatClientErr(a.strPeek(), err))
+				return
+			}
+			a.sharingCreds.Set(creds)
+		}
+		if a.ctx != nil {
+			a.ctx.Post(apply)
+		} else {
+			apply()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
+func (a *App) startRenameHost(h client.Host) {
+	a.renamingHostID.Set(h.ID)
+	a.renameHostDraft.Set(h.Name)
+}
+
+func (a *App) cancelRenameHost() {
+	a.renamingHostID.Set("")
+	a.renameHostDraft.Set("")
+}
+
+func (a *App) commitRenameHost(hostID string) {
+	if hostID == "" {
+		return
+	}
+	if err := a.client.RenameHost(hostID, a.renameHostDraft.Peek()); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.renamingHostID.Set("")
+	a.renameHostDraft.Set("")
+	a.refreshDirectory()
 }
 
 func (a *App) removeRemoteHost(hostID string) {
@@ -856,14 +1581,32 @@ func (a *App) applyEvent(ev client.Event) {
 	switch ev.Kind {
 	case client.EventHostChanged:
 		a.refreshDirectory()
-		if a.activeKey.Peek().SessionID == "" {
+		curKey := a.activeKey.Peek()
+		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
+			stillExists := false
+			for _, ss := range a.sessionsByH.Peek()[ev.HostID] {
+				if ss.ID == curKey.SessionID {
+					stillExists = true
+					break
+				}
+			}
+			if !stillExists {
+				a.activeKey.Set(client.SessionKey{})
+				a.activeSess.Set(client.Session{})
+				a.rows.Set(nil)
+				a.rowByID = make(map[string]*transcriptRow)
+				a.diffs.Set(nil)
+				curKey = client.SessionKey{}
+			}
+		}
+		if curKey.SessionID == "" {
 			if ss := a.sessionsByH.Peek()[ev.HostID]; len(ss) > 0 {
 				a.selectSession(ss[0].Key(), false)
 			} else if ev.Host != nil && (a.activeHost.Peek() == "" || a.activeHost.Peek() == ev.HostID) {
 				a.activeHost.Set(ev.HostID)
 				a.syncDefaultProviderForHost(*ev.Host)
 			}
-		} else if ev.Host != nil && ev.HostID == a.activeHost.Peek() {
+		} else if ev.Host != nil && ev.HostID == curKey.HostID {
 			a.syncDefaultProviderForHost(*ev.Host)
 		}
 
@@ -974,4 +1717,303 @@ func (a *App) applyEvent(ev client.Event) {
 			r.decision.Set(ev.Item.Approval.Decision)
 		}
 	}
+}
+
+func (a *App) providerEnableSig(p client.Provider) *myui.Signal[bool] {
+	if sig, ok := a.providerEnableSigs[p]; ok {
+		return sig
+	}
+	sig := myui.NewSignal(a.agentPrefs.Peek().IsProviderEnabled(p))
+	a.providerEnableSigs[p] = sig
+	return sig
+}
+
+func (a *App) modelEnableSig(p client.Provider, model string) *myui.Signal[bool] {
+	key := client.ModelPrefKey(p, model)
+	if sig, ok := a.modelEnableSigs[key]; ok {
+		return sig
+	}
+	sig := myui.NewSignal(a.agentPrefs.Peek().IsModelEnabled(p, model))
+	a.modelEnableSigs[key] = sig
+	return sig
+}
+
+func (a *App) persistAgentPrefs(next client.AgentPrefs) {
+	cp := next.Clone()
+	a.agentPrefs.Set(cp)
+	if a.setAgentPrefs != nil {
+		if err := a.setAgentPrefs(cp); err != nil {
+			a.notifyToast(err.Error(), "error")
+		}
+	}
+	a.syncActiveModelAfterPrefChange()
+}
+
+func (a *App) setProviderEnabled(p client.Provider, enabled bool) {
+	prefs := a.agentPrefs.Peek().Clone()
+	if enabled {
+		delete(prefs.DisabledProviders, string(p))
+	} else {
+		prefs.DisabledProviders[string(p)] = true
+	}
+	if sig, ok := a.providerEnableSigs[p]; ok && sig.Peek() != enabled {
+		sig.Set(enabled)
+	}
+	a.persistAgentPrefs(prefs)
+}
+
+func (a *App) setModelEnabled(p client.Provider, model string, enabled bool) {
+	prefs := a.agentPrefs.Peek().Clone()
+	key := client.ModelPrefKey(p, model)
+	if enabled {
+		delete(prefs.DisabledModels, key)
+	} else {
+		prefs.DisabledModels[key] = true
+	}
+	if sig, ok := a.modelEnableSigs[key]; ok && sig.Peek() != enabled {
+		sig.Set(enabled)
+	}
+	a.persistAgentPrefs(prefs)
+}
+
+func (a *App) addCustomModel(p client.Provider, raw string) {
+	mdl := strings.TrimSpace(raw)
+	if mdl == "" {
+		return
+	}
+	prefs := a.agentPrefs.Peek().Clone()
+	existing := prefs.CustomModels[string(p)]
+	for _, m := range existing {
+		if m == mdl {
+			a.configNewModel.Set("")
+			return
+		}
+	}
+	prefs.CustomModels[string(p)] = append(existing, mdl)
+	delete(prefs.DisabledModels, client.ModelPrefKey(p, mdl))
+	if sig, ok := a.modelEnableSigs[client.ModelPrefKey(p, mdl)]; ok {
+		sig.Set(true)
+	}
+	a.configNewModel.Set("")
+	a.persistAgentPrefs(prefs)
+}
+
+func (a *App) removeCustomModel(p client.Provider, mdl string) {
+	prefs := a.agentPrefs.Peek().Clone()
+	list := prefs.CustomModels[string(p)]
+	next := make([]string, 0, len(list))
+	for _, m := range list {
+		if m != mdl {
+			next = append(next, m)
+		}
+	}
+	if len(next) == 0 {
+		delete(prefs.CustomModels, string(p))
+	} else {
+		prefs.CustomModels[string(p)] = next
+	}
+	delete(prefs.DisabledModels, client.ModelPrefKey(p, mdl))
+	a.persistAgentPrefs(prefs)
+}
+
+func (a *App) syncActiveModelAfterPrefChange() {
+	prefs := a.agentPrefs.Peek()
+	curProv := client.Provider(a.provider.Peek())
+	curMdl := a.model.Peek()
+	if prefs.IsProviderEnabled(curProv) && (curMdl == "" || prefs.IsModelEnabled(curProv, curMdl)) {
+		return
+	}
+	h := a.currentHostPeek()
+	for _, spec := range supportedProvidersCatalog {
+		if !prefs.IsProviderEnabled(spec.provider) {
+			continue
+		}
+		installed, cap := a.providerStatusForHost(h, spec.provider)
+		if !installed {
+			continue
+		}
+		for _, mdl := range a.allModelsForProvider(spec, cap, prefs) {
+			if prefs.IsModelEnabled(spec.provider, mdl) {
+				a.provider.Set(string(spec.provider))
+				a.model.Set(mdl)
+				return
+			}
+		}
+	}
+}
+
+func (a *App) providerStatusForHost(h client.Host, prov client.Provider) (bool, client.ProviderCapability) {
+	for _, cap := range h.Providers {
+		if cap.Provider == prov {
+			return cap.Available, cap
+		}
+	}
+	if a.supportsConnSimulation() {
+		// Prototype mock mode treats catalog providers as installed so switches and model toggles can be tested smoothly.
+		for _, spec := range supportedProvidersCatalog {
+			if spec.provider == prov {
+				return true, client.ProviderCapability{
+					Provider:        prov,
+					Available:       true,
+					ReasoningEffort: prov == client.ProviderCodex,
+					Models:          spec.defaultModels,
+				}
+			}
+		}
+	}
+	return false, client.ProviderCapability{Provider: prov}
+}
+
+func (a *App) providerSupportsEffort(h client.Host, prov client.Provider) bool {
+	installed, cap := a.providerStatusForHost(h, prov)
+	return installed && cap.ReasoningEffort
+}
+
+func effortProtocolValue(v float64) string {
+	switch effortIndex(v) {
+	case 0:
+		return "low"
+	case 1:
+		return "medium"
+	case 3:
+		return "max"
+	default:
+		return "high"
+	}
+}
+
+func (a *App) allModelsForProvider(spec providerSpec, cap client.ProviderCapability, prefs client.AgentPrefs) []string {
+	seen := make(map[string]bool)
+	var out []string
+	base := cap.Models
+	if len(base) == 0 {
+		base = spec.defaultModels
+	}
+	for _, m := range base {
+		if m != "" && !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	for _, m := range prefs.CustomModels[string(spec.provider)] {
+		if m != "" && !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (a *App) openProviderConfig(p client.Provider) {
+	h := a.settingsTargetHostPeek()
+	_, cap := a.providerStatusForHost(h, p)
+	a.configBinPath.Set(cap.BinaryPath)
+	a.configNewModel.Set("")
+	a.configBinSaving.Set(false)
+	a.configProviderID.Set(string(p))
+}
+
+func (a *App) closeProviderConfig() {
+	a.configProviderID.Set("")
+	a.configNewModel.Set("")
+}
+
+func (a *App) postUI(fn func()) {
+	if a.ctx != nil {
+		a.ctx.Post(fn)
+	} else {
+		fn()
+	}
+}
+
+func (a *App) saveProviderBinaryPath(p client.Provider) {
+	if a.configBinSaving.Peek() {
+		return
+	}
+	h := a.settingsTargetHostPeek()
+	if h.ID == "" {
+		a.notifyToast(a.strPeek().NoHostForAgent, "error")
+		return
+	}
+	pm, ok := a.client.(client.ProviderManager)
+	if !ok {
+		a.notifyToast(a.strPeek().PathSaved, "success")
+		return
+	}
+	binPath := strings.TrimSpace(a.configBinPath.Peek())
+	a.configBinSaving.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cap, err := pm.ConfigureProvider(ctx, h.ID, p, binPath)
+		a.postUI(func() {
+			a.configBinSaving.Set(false)
+			if err != nil {
+				a.notifyToast(err.Error(), "error")
+				return
+			}
+			a.configBinPath.Set(cap.BinaryPath)
+			a.notifyToast(a.strPeek().PathSaved, "success")
+		})
+	}()
+}
+
+func (a *App) installProviderNow(p client.Provider) {
+	if a.installingProvider.Peek() != "" {
+		return
+	}
+	h := a.settingsTargetHostPeek()
+	if h.ID == "" || h.ConnState != client.ConnConnected {
+		a.notifyToast(a.strPeek().NoHostForAgent, "error")
+		return
+	}
+	pm, ok := a.client.(client.ProviderManager)
+	if !ok {
+		a.notifyToast(a.strPeek().InstallCommand, "info")
+		return
+	}
+	a.installingProvider.Set(string(p))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		cap, err := pm.InstallProvider(ctx, h.ID, p)
+		a.postUI(func() {
+			a.installingProvider.Set("")
+			if err != nil {
+				a.notifyToast(err.Error(), "error")
+				return
+			}
+			if a.configProviderID.Peek() == string(p) {
+				a.configBinPath.Set(cap.BinaryPath)
+			}
+			if cap.Available {
+				a.notifyToast(providerDisplayName(p)+" "+a.strPeek().ProviderInstalled, "success")
+			} else {
+				a.notifyToast(a.strPeek().ErrProviderUnavailable, "warning")
+			}
+		})
+	}()
+}
+
+func (a *App) refreshProvidersNow(hostID string) {
+	if hostID == "" || a.refreshingProviders.Peek() {
+		return
+	}
+	pm, ok := a.client.(client.ProviderManager)
+	if !ok {
+		a.reconnectHost(hostID)
+		return
+	}
+	a.refreshingProviders.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := pm.RefreshProviders(ctx, hostID)
+		a.postUI(func() {
+			a.refreshingProviders.Set(false)
+			if err != nil {
+				a.reconnectHost(hostID)
+			}
+		})
+	}()
 }

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log"
 	"strings"
+	"sync"
 
 	"github.com/XGrin/Shoal/internal/client"
 	shoalui "github.com/XGrin/Shoal/internal/ui"
@@ -32,14 +33,21 @@ func main() {
 		}
 	})
 
+	initialTheme := parseTheme(*themeFlag)
+	applyNativeTheme(initialTheme)
+
 	opts := shoalui.Options{
-		Theme: parseTheme(*themeFlag),
-		Lang:  parseLang(*langFlag),
+		Theme:         initialTheme,
+		Lang:          parseLang(*langFlag),
+		OnThemeChange: applyNativeTheme,
 	}
 
 	c, cleanup := initClient(bf, &opts)
 	if cleanup != nil {
-		mygo.App.OnQuit(cleanup)
+		var once sync.Once
+		runCleanup := func() { once.Do(cleanup) }
+		mygo.App.OnQuit(runCleanup)
+		defer runCleanup()
 	}
 	if mgr, ok := c.(client.RemoteHostManager); ok {
 		// Reconnect & catch up events whenever returning from iOS background or system sleep.
@@ -54,18 +62,33 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Shoal",
-			Width:     *width,
-			Height:    *height,
-			MinWidth:  360,
-			MinHeight: 540,
-			StateKey:  stateKey,
-			Content:   ui.View(app.View),
+			Title:                "Shoal",
+			Width:                *width,
+			Height:               *height,
+			MinWidth:             360,
+			MinHeight:            540,
+			StateKey:             stateKey,
+			TitleBarStyle:        mygo.TitleBarHiddenInset,
+			TrafficLightPosition: &mygo.Point{X: 16, Y: 13},
+			TitleBarHeight:       40,
+			BackgroundColor:      "light-dark(#e8e8eb, #222225)",
+			Content:              ui.View(app.View),
 		})
 	})
 
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func applyNativeTheme(mode shoalui.ThemeMode) {
+	switch mode {
+	case shoalui.ThemeLight:
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	case shoalui.ThemeDark:
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	default:
+		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
 }
 

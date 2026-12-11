@@ -73,86 +73,73 @@ func statusDot(col s.Color, size float32) {
 	)
 }
 
-// desktopSidebar renders Zeron-inspired quiet, dense, borderless sidebar grouped by Host.
+// desktopSidebar renders Zeron-inspired quiet, dense, labeled navigation grouped by Host.
 func (a *App) desktopSidebar() {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colSidebarBg),
 	).Children(func() {
-		// Minimal top icon strip (zero boxed text buttons)
-		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Height(42), s.Padding(0, 10), s.NoShrink(true),
-		).Children(func() {
-			iconBtn(icPanelLeft, func() string { return a.str().SidebarToggle }, func() {
-				a.sidebarOpen.Set(false)
+		// Zeron-style labeled top actions with keyboard shortcut hints (zeron-06-project-empty.png).
+		// Host switching lives cleanly in the bottom-left device bar, never cluttering the top nav.
+		myui.Column().Style(s.Padding(10, 8, 8, 8), s.Gap(2), s.NoShrink(true)).Children(func() {
+			sidebarActionRow(icPlus, func() string { return a.str().NewSession }, "⌘N", func() {
+				a.createSession("", "", false)
 			})
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2)).Children(func() {
-				iconBtn(icFolder, func() string { return a.str().AddWorkspace }, func() {
-					a.pickAndAddWorkspace("", false, false)
-				})
-				iconBtn(icPlus, func() string { return a.str().NewSession }, func() {
-					a.createSession("", "", false)
-				})
+			sidebarActionRow(icSearch, func() string { return a.str().Search }, "⌘K", func() {
+				a.openSearchPalette()
+			})
+			sidebarActionRow(icFolderPlus, func() string { return a.str().AddProject }, "⇧⌘N", func() {
+				a.openProjectPicker("", true, false)
 			})
 		})
 
-		// Scope filter row: [folder] All hosts ▾
-		a.hostFilterRow()
-
-		// Grouped session rows (grouped by Host so local vs remote is immediately clear)
+		// Unified session feed across all hosts (T3-style: no sidebar host switcher; host management lives in Settings)
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			myui.Dynamic(func() {
 				hosts := a.hosts.Get()
-				filter := a.hostFilter.Get()
 				sessMap := a.sessionsByH.Get()
 				cp := a.str()
 
-				myui.Column().Style(s.Padding(4, 8, 16, 8), s.Gap(12)).Children(func() {
+				myui.Column().Style(s.Padding(2, 8, 16, 8), s.Gap(10)).Children(func() {
+					totalShown := 0
 					for _, h := range hosts {
-						if filter != "" && h.ID != filter {
-							continue
-						}
 						h := h
 						sessions := sessMap[h.ID]
+						totalShown += len(sessions)
+						if len(sessions) == 0 {
+							continue
+						}
 						myui.Column().Style(s.Gap(2)).Children(func() {
-							// Quiet host section header (no card box)
-							myui.Row().Style(
-								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.Padding(4, 8, 4, 8), s.Gap(6),
-							).Children(func() {
-								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
-									myui.Text(h.Name).Style(
-										s.FontSize(11.5), s.FontWeight(s.Medium),
-										s.TextColor(colTextTertiary), s.MaxLines(1),
-									)
-									if h.ConnState != client.ConnConnected {
-										statusDot(connColor(h.ConnState), 5)
-										myui.Text(connLabel(cp, h.ConnState)).Style(
-											s.FontSize(10.5), s.TextColor(connColor(h.ConnState)),
+							// Show subtle host label only when multiple hosts exist; single host stays ultra-clean
+							if len(hosts) > 1 {
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+									s.Padding(4, 8, 2, 8), s.Gap(6),
+								).Children(func() {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
+										myui.Text(h.Name).Style(
+											s.FontSize(11), s.FontWeight(s.Medium),
+											s.TextColor(colTextTertiary), s.MaxLines(1),
 										)
-									} else if h.Kind == client.HostRemote {
-										myui.Text(fmt.Sprintf("%dms", h.LatencyMS)).Style(
-											s.FontSize(10.5), s.TextColor(colTextTertiary),
-										)
-									}
+										if h.ConnState != client.ConnConnected {
+											statusDot(connColor(h.ConnState), 5)
+											myui.Text(connLabel(cp, h.ConnState)).Style(
+												s.FontSize(10.5), s.TextColor(connColor(h.ConnState)),
+											)
+										} else if h.Kind == client.HostRemote {
+											myui.Text(fmt.Sprintf("%dms", h.LatencyMS)).Style(
+												s.FontSize(10.5), s.TextColor(colTextTertiary),
+											)
+										}
+									})
 								})
-								if h.ConnState == client.ConnConnected {
-									plusEl := myui.Row().Style(
-										s.Align(s.Center), s.Justify(s.Center),
-										s.Width(20), s.Height(20), s.Radius(5),
-										s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer),
-									).Focusable().Role(myui.RoleButton).
-										Label(cp.NewSession + " " + h.Name).
-										OnClick(func() { a.createSession(h.ID, "", false) })
-									plusEl.Children(func() { glyph(icPlus, 12, colTextTertiary) })
-								}
-							})
+							}
 
-							// Single-line compact session rows (selection is reactive per row so focus stays intact)
+							// Single-line compact session rows with native right-click context menu
 							for _, sess := range sessions {
 								sess := sess
 								sKey := sess.Key()
+								sessTitle := displaySessionTitle(cp, sess.Title)
 								row := myui.Row().Style(s.Dynamic(func() s.Attr {
 									bg := s.Transparent
 									if a.activeKey.Get() == sKey && !a.settingsOpen.Get() {
@@ -166,14 +153,22 @@ func (a *App) desktopSidebar() {
 										s.Cursor(s.CursorPointer),
 									)
 								})).Focusable().Role(myui.RoleButton).
-									Label(fmt.Sprintf("%s · %s · %s", sess.Title, sess.Provider, sessionStatusText(cp, sess.State))).
-									OnClick(func() { a.selectSession(sKey, false) })
+									Label(fmt.Sprintf("%s · %s · %s", sessTitle, sess.Provider, sessionStatusText(cp, sess.State))).
+									OnClick(func() { a.selectSession(sKey, false) }).
+									ContextMenu(func(m *myui.Menu) {
+										busy := sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval
+										it := m.Item(cp.DeleteSession).OnClick(func() {
+											a.deleteSession(sKey)
+										})
+										if busy {
+											it.Disabled(true)
+										}
+									})
 
 								row.Children(func() {
-									// Tiny 5px status dot (amber for approval, subtle gray for idle)
 									statusDot(sessionDotColor(sess.State), 5)
 									agentMark(sess.Provider, 12.5)
-									myui.Text(sess.Title).Style(s.Dynamic(func() s.Attr {
+									myui.Text(sessTitle).Style(s.Dynamic(func() s.Attr {
 										col := colTextSecondary
 										if a.activeKey.Get() == sKey && !a.settingsOpen.Get() {
 											col = s.Palette.Text
@@ -187,89 +182,99 @@ func (a *App) desktopSidebar() {
 							}
 						})
 					}
+					if totalShown == 0 {
+						myui.Text(cp.NoSessionsYetHint).Style(
+							s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(8, 10),
+						)
+					}
 				})
 			})
 		})
 
-		// Quiet bottom footer bar (matches Zeron's bottom-left device/runtime + gear)
-		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Height(44), s.Padding(0, 12), s.NoShrink(true),
-			s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-		).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9), s.MinWidth(0), s.Grow(1)).Children(func() {
-				// Monochrome circular emblem
-				myui.Row().Style(
-					s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(colPrimaryBg), s.NoShrink(true),
-				).Children(func() {
-					myui.Text("S").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(colPrimaryInk))
-				})
-				myui.Text(func() string {
-					h := a.currentHost()
-					if h.Name == "" {
-						return "Shoal"
+		// Quiet bottom footer bar: brand/status on left + Settings gear on right (no sidebar host switcher)
+		a.sidebarFooterBar()
+	})
+}
+
+// sidebarFooterBar renders a minimal bottom bar: Settings on the left (with a subtle status dot
+// if any host is disconnected) and a quick Light/Dark toggle on the right.
+func (a *App) sidebarFooterBar() {
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Height(42), s.Padding(0, 10), s.Gap(4), s.NoShrink(true),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+	).Children(func() {
+		// Left: single Settings icon (keeps Hosts / Agents / Workspaces cleanly inside Settings)
+		settingsBtn := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+			s.Position(s.Relative),
+			s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer),
+		).Focusable().Role(myui.RoleButton).
+			Label(func() string { return a.str().Settings }).
+			Tooltip(func() string { return a.str().Settings }).
+			OnClick(func() { a.settingsOpen.Set(true) })
+		settingsBtn.Children(func() {
+			glyph(icSettings, 15, colBarInk)
+			myui.Show(func() bool {
+				for _, h := range a.hosts.Get() {
+					if h.ConnState != client.ConnConnected {
+						return true
 					}
-					return h.Name
-				}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1))
+				}
+				return false
+			}, func() {
+				myui.Box().Style(
+					s.Position(s.Absolute), s.Top(5), s.Right(5),
+					s.Width(5.5), s.Height(5.5), s.Radius(3),
+					s.Background(s.Palette.Warning),
+				)
 			})
-			iconBtn(icSettings, func() string { return a.str().Settings }, func() {
-				a.settingsOpen.Set(true)
+		})
+
+		// Right: quick Light/Dark theme toggle
+		themeBtn := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Width(28), s.Height(28), s.Radius(14), s.NoShrink(true),
+			s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer),
+		).Focusable().Role(myui.RoleButton).
+			Label(func() string { return a.str().Appearance }).
+			Tooltip(func() string { return a.str().Appearance }).
+			OnClick(func() {
+				if a.themeMode.Peek() == ThemeDark {
+					a.themeMode.Set(ThemeLight)
+				} else {
+					a.themeMode.Set(ThemeDark)
+				}
+			})
+		themeBtn.Children(func() {
+			myui.Dynamic(func() {
+				if a.themeMode.Get() == ThemeDark {
+					glyph(icSun, 14.5, colBarInk)
+				} else {
+					glyph(icMoon, 14.5, colBarInk)
+				}
 			})
 		})
 	})
 }
 
-func (a *App) hostFilterRow() {
-	anchor := myui.Row().Style(
+func sidebarActionRow(ic *myui.SVG, label func() string, shortcut string, onClick func()) {
+	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Margin(0, 8, 6, 8), s.Padding(6, 8), s.Radius(7), s.Gap(8), s.NoShrink(true),
-		s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).
-		Label(func() string { return a.str().HostFilterTitle }).
-		OnClick(func() { a.hostFilterOpen.Set(!a.hostFilterOpen.Peek()) })
-
-	anchor.Children(func() {
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
-			glyph(icFolder, 14, colBarInk)
-			myui.Text(func() string {
-				f := a.hostFilter.Get()
-				if f == "" {
-					return a.str().AllHosts
-				}
-				for _, h := range a.hosts.Get() {
-					if h.ID == f {
-						return h.Name
-					}
-				}
-				return a.str().AllHosts
-			}).Style(s.FontSize(13), s.FontWeight(s.Medium), s.MaxLines(1))
+		s.Height(31), s.Padding(0, 8), s.Radius(7), s.Gap(8),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
+	r.Children(func() {
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
+			glyph(ic, 14, colBarInk)
+			myui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1))
 		})
-		glyph(icChevDown, 13, colTextTertiary)
-	})
-
-	myui.Popover(anchor, a.hostFilterOpen, func(panel myui.Element) {
-		panel.Style(
-			s.MinWidth(216), s.Padding(4), s.Radius(10), s.Gap(2),
-			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-			s.Shadow(colMenuShadow),
-		)
-		cp := a.strPeek()
-		cur := a.hostFilter.Peek()
-		popOptionRow(cp.AllHosts, "", cur == "", func() {
-			a.hostFilter.Set("")
-			a.hostFilterOpen.Set(false)
-		})
-		for _, h := range a.hosts.Peek() {
-			h := h
-			sub := connLabel(cp, h.ConnState)
-			if h.Kind == client.HostRemote && h.ConnState == client.ConnConnected {
-				sub = fmt.Sprintf("%s · %dms", sub, h.LatencyMS)
-			}
-			popOptionRow(h.Name, sub, cur == h.ID, func() {
-				a.hostFilter.Set(h.ID)
-				a.hostFilterOpen.Set(false)
-			})
+		if shortcut != "" {
+			myui.Text(shortcut).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
 		}
 	})
 }
@@ -280,55 +285,19 @@ func (a *App) mobileHomeView() {
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colCanvasBg),
 	).Children(func() {
-		// Floating pill header strip (matches Zeron mobile-polish/home-glass.png)
+		// Unified header strip (T3-style: all hosts' sessions shown together; host management in Settings)
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 			s.Padding(10, 14, 8, 14), s.NoShrink(true),
 		).Children(func() {
-			// Left scope pill: All ▾
-			scopePill := myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-				s.Height(34), s.Padding(0, 12), s.Radius(17),
-				s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-				s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer),
-			).Focusable().Role(myui.RoleButton).
-				Label(func() string { return a.str().HostFilterTitle }).
-				OnClick(func() { a.hostFilterOpen.Set(!a.hostFilterOpen.Peek()) })
-			scopePill.Children(func() {
-				myui.Text(func() string {
-					f := a.hostFilter.Get()
-					if f == "" {
-						return a.str().AllHosts
-					}
-					for _, h := range a.hosts.Get() {
-						if h.ID == f {
-							return h.Name
-						}
-					}
-					return a.str().AllHosts
-				}).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
-				glyph(icChevDown, 13, colTextSecondary)
-			})
-
-			myui.Popover(scopePill, a.hostFilterOpen, func(panel myui.Element) {
-				panel.Style(
-					s.MinWidth(210), s.Padding(4), s.Radius(12), s.Gap(2),
-					s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-					s.Shadow(colMenuShadow),
-				)
-				cp := a.strPeek()
-				cur := a.hostFilter.Peek()
-				popOptionRow(cp.AllHosts, "", cur == "", func() {
-					a.hostFilter.Set("")
-					a.hostFilterOpen.Set(false)
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+				myui.Row().Style(
+					s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(colPrimaryBg), s.NoShrink(true),
+				).Children(func() {
+					myui.Text("S").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(colPrimaryInk))
 				})
-				for _, h := range a.hosts.Peek() {
-					h := h
-					popOptionRow(h.Name, connLabel(cp, h.ConnState), cur == h.ID, func() {
-						a.hostFilter.Set(h.ID)
-						a.hostFilterOpen.Set(false)
-					})
-				}
+				myui.Text("Shoal").Style(s.FontSize(16), s.FontWeight(s.Semibold))
 			})
 
 			// Right grouped action pill: [ +  |  ⚙ ]
@@ -346,11 +315,10 @@ func (a *App) mobileHomeView() {
 			})
 		})
 
-		// Clean borderless mobile session feed
+		// Clean borderless mobile session feed (all hosts unified)
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			myui.Dynamic(func() {
 				hosts := a.hosts.Get()
-				filter := a.hostFilter.Get()
 				sessMap := a.sessionsByH.Get()
 				cp := a.str()
 
@@ -371,9 +339,6 @@ func (a *App) mobileHomeView() {
 						return
 					}
 					for _, h := range hosts {
-						if filter != "" && h.ID != filter {
-							continue
-						}
 						h := h
 						for _, sess := range sessMap[h.ID] {
 							sess := sess

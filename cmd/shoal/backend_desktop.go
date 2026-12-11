@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -88,22 +89,163 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		ReadyTimeout:    10 * time.Second,
 	}
 
+	prefsStore := newPlatformPrefsStore()
+	opts.GetLocalEnginePrefs = prefsStore.Load
+	opts.SetLocalEnginePrefs = prefsStore.Save
+	opts.GetAgentPrefs = prefsStore.LoadAgentPrefs
+	opts.SetAgentPrefs = prefsStore.SaveAgentPrefs
+
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-desktop",
 		ClientVersion: "0.1.0",
 		HostStore:     newPlatformHostStore(),
 	})
-	ec.AddHost(client.HostConfig{
+
+	var (
+		localMu      sync.Mutex
+		startCancel  context.CancelFunc
+		startDone    chan struct{}
+		stopGen      uint64
+		localStopped bool
+	)
+
+	localHostCfg := client.HostConfig{
 		ID:   "local",
 		Kind: client.HostLocal,
 		ResolveEndpoint: func(ctx context.Context) (string, string, error) {
+			localMu.Lock()
+			if localStopped {
+				localMu.Unlock()
+				return "", "", context.Canceled
+			}
+			myGen := stopGen
+			localMu.Unlock()
 			ep, _, err := localengine.EnsureRunning(ctx, engCfg)
 			if err != nil {
 				return "", "", err
 			}
+			localMu.Lock()
+			aborted := localStopped || stopGen != myGen
+			localMu.Unlock()
+			if aborted {
+				// A Stop/Quit raced with EnsureRunning; do not hand back a stale endpoint.
+				return "", "", context.Canceled
+			}
 			return ep.URL, ep.Token, nil
 		},
-	})
+	}
+	ensureLocalRegistered := func() {
+		for _, h := range ec.Hosts() {
+			if h.ID == "local" {
+				return
+			}
+		}
+		ec.AddHost(localHostCfg)
+	}
+
+	cancelAndWaitStart := func() {
+		localMu.Lock()
+		localStopped = true
+		stopGen++
+		cancel := startCancel
+		done := startDone
+		localMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if done != nil {
+			<-done
+		}
+	}
+
+	startLocalAsync := func(wsPath string) (chan struct{}, error) {
+		localMu.Lock()
+		if startDone != nil {
+			prevCancel := startCancel
+			prevDone := startDone
+			localMu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
+			<-prevDone
+			localMu.Lock()
+		}
+		localStopped = false
+		stopGen++
+		runCtx, runCancel := context.WithTimeout(context.Background(), 18*time.Second)
+		done := make(chan struct{})
+		startCancel = runCancel
+		startDone = done
+		localMu.Unlock()
+
+		ensureLocalRegistered()
+		var startErr error
+		go func() {
+			defer func() {
+				runCancel()
+				localMu.Lock()
+				if startDone == done {
+					startCancel = nil
+					startDone = nil
+				}
+				localMu.Unlock()
+				close(done)
+			}()
+			if err := ec.ConnectHost(runCtx, "local"); err != nil {
+				startErr = err
+				if runCtx.Err() == nil {
+					fmt.Fprintf(os.Stderr, "shoal: local engine connect failed: %v\n", err)
+				}
+				return
+			}
+			if wsPath != "" {
+				if _, err := ec.AddWorkspace(runCtx, "local", "", wsPath); err != nil {
+					fmt.Fprintf(os.Stderr, "shoal: add startup workspace %q: %v\n", wsPath, err)
+				}
+			}
+		}()
+		return done, startErr
+	}
+
+	opts.StartLocalEngine = func(ctx context.Context) error {
+		localMu.Lock()
+		if startDone != nil {
+			prevDone := startDone
+			localMu.Unlock()
+			select {
+			case <-prevDone:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			localMu.Lock()
+		}
+		localStopped = false
+		stopGen++
+		runCtx, runCancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		startCancel = runCancel
+		startDone = done
+		localMu.Unlock()
+
+		defer func() {
+			runCancel()
+			localMu.Lock()
+			if startDone == done {
+				startCancel = nil
+				startDone = nil
+			}
+			localMu.Unlock()
+			close(done)
+		}()
+
+		ensureLocalRegistered()
+		return ec.ConnectHost(runCtx, "local")
+	}
+	opts.StopLocalEngine = func(ctx context.Context) error {
+		cancelAndWaitStart()
+		ec.DetachLocalHost("local")
+		return localengine.Stop(ctx, engCfg.DataDir, engCfg.TokenFile)
+	}
 
 	// Restore any previously paired remote WSS hosts (tokens loaded from OS credential store).
 	savedRemoteIDs, _ := ec.LoadSavedHosts()
@@ -116,33 +258,26 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		}()
 	}
 
-	// Connect off the main thread with budget exceeding EnsureRunning's worst-case startup (lock wait + spawn + probe),
-	// waiting briefly (up to 1.5s) so warm already-running daemons paint with zero flash while slow cold starts
-	// never block the native window from appearing.
 	wsFlag := strings.TrimSpace(*bf.workspace)
-	ready := make(chan struct{})
-	go func() {
-		defer close(ready)
-		connCtx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
-		defer cancel()
-		if err := ec.ConnectHost(connCtx, "local"); err != nil {
-			fmt.Fprintf(os.Stderr, "shoal: initial local engine connect failed (auto-retrying): %v\n", err)
-			return
+	launchPrefs := prefsStore.Load()
+	if launchPrefs.AutoStartOnLaunch || wsFlag != "" {
+		ready, _ := startLocalAsync(wsFlag)
+		select {
+		case <-ready:
+		case <-time.After(1500 * time.Millisecond):
 		}
-		if wsFlag != "" {
-			if _, err := ec.AddWorkspace(connCtx, "local", "", wsFlag); err != nil {
-				fmt.Fprintf(os.Stderr, "shoal: add startup workspace %q: %v\n", wsFlag, err)
-			}
-		}
-	}()
-	select {
-	case <-ready:
-	case <-time.After(1500 * time.Millisecond):
 	}
 
-	// Closing desktop UI only disconnects WebSocket RPC; shoald keeps running independently.
 	cleanup := func() {
+		cancelAndWaitStart()
 		_ = ec.Close()
+		if prefsStore.Load().StopOnExit {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+			defer cancel()
+			if err := localengine.Stop(shutCtx, engCfg.DataDir, engCfg.TokenFile); err != nil {
+				fmt.Fprintf(os.Stderr, "shoal: stop local engine on exit: %v\n", err)
+			}
+		}
 	}
 	return ec, cleanup
 }

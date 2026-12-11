@@ -161,7 +161,9 @@ func (a *App) hostInspectorTab() {
 				).Children(func() {
 					kvRow(h.Name, connLabel(cp, h.ConnState), true)
 					kvRow("OS", h.OS, true)
-					kvRow("Endpoint", h.Address, true)
+					if h.Kind == client.HostRemote && h.Address != "" {
+						kvRow("Endpoint", h.Address, true)
+					}
 					kvRow("Engine", h.EngineVersion, ws.Name != "")
 					if ws.Name != "" {
 						kvRow("Workspace", ws.RootPath, false)

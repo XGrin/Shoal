@@ -16,9 +16,14 @@ func (a *App) View() {
 	a.ctx = c
 
 	c.SetThemes(a.light, a.dark)
+	a.setupToastViewport()
 
 	myui.Effect(func() {
-		switch a.themeMode.Get() {
+		mode := a.themeMode.Get()
+		if a.onThemeChange != nil {
+			a.onThemeChange(mode)
+		}
+		switch mode {
 		case ThemeLight:
 			c.SetTheme(a.light)
 		case ThemeDark:
@@ -52,7 +57,7 @@ func (a *App) View() {
 
 	root := myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(colCanvasBg),
+		s.Background(colShellBg),
 		s.Dynamic(func() s.Attr {
 			in := safeArea.Get()
 			return s.Padding(in.Top, in.Right, in.Bottom, in.Left)
@@ -63,7 +68,8 @@ func (a *App) View() {
 		if c.FocusTakesText() {
 			return false
 		}
-		if a.settingsOpen.Peek() || a.mobileSettings.Peek() || a.mobileInspector.Peek() {
+		if a.settingsOpen.Peek() || a.mobileSettings.Peek() || a.mobileInspector.Peek() || a.paletteOpen.Peek() ||
+			a.remoteAddFormOpen.Peek() || a.renamingHostID.Peek() != "" {
 			return false
 		}
 		if modeMemo.Peek() == layoutMobile && !strings.HasPrefix(a.router.Path(), "/session/") {
@@ -94,6 +100,12 @@ func (a *App) View() {
 		myui.Shortcut(myui.Cmd, myui.KeyN, func() {
 			a.createSession("", "", modeMemo.Peek() == layoutMobile)
 		})
+		myui.Shortcut(myui.Cmd|myui.Shift, myui.KeyN, func() {
+			a.openProjectPicker("", true, modeMemo.Peek() == layoutMobile)
+		})
+		myui.Shortcut(myui.Cmd, myui.KeyK, func() {
+			a.openSearchPalette()
+		})
 		myui.Shortcut(0, myui.Key1, func() {
 			if !canUseApprovalShortcut() {
 				return
@@ -121,7 +133,11 @@ func (a *App) View() {
 				a.mobileLayout()
 			}
 		})
+
+		a.paletteOverlay()
 	})
+
+	a.hostDialogs()
 
 	// Mobile / tablet Diff & Host bottom sheet
 	mobile.Sheet(a.mobileInspector, mobile.SheetOptions{
@@ -146,61 +162,240 @@ func (a *App) View() {
 	})
 }
 
-func (a *App) desktopLayout() {
-	myui.Dynamic(func() {
-		if a.settingsOpen.Get() {
-			a.desktopSettingsView()
-			return
+// setupToastViewport installs a restrained native floating toast layer anchored at the
+// bottom-right corner so transient errors and action feedback never inject full-width alert cards.
+func (a *App) setupToastViewport() {
+	myui.ToastViewportBase(func(v myui.Element) {
+		v.Style(
+			s.Position(s.Absolute), s.Bottom(16), s.Right(16),
+			s.Gap(8), s.Align(s.End), s.MaxWidth(360),
+		)
+	}, func(t myui.ToastParts) {
+		dotCol := colTextSecondary
+		switch t.Type {
+		case "error":
+			dotCol = s.Palette.Danger
+		case "success":
+			dotCol = s.Palette.Success
 		}
-		showSide := a.sidebarOpen.Get()
-		showInsp := a.inspectorOpen.Get()
-
-		mainAndInspector := func() {
-			if showInsp {
-				myui.Split(a.inspectorWidth,
-					func() { a.transcriptPane(layoutDesktop) },
-					func() { a.inspectorView() },
-				).Second().
-					Limits(myui.SplitLimits{FirstMin: 440, SecondMin: 300, SecondMax: 560}).
-					Reset(368).
-					Style(s.Width(s.Fill), s.Height(s.Fill))
-			} else {
-				a.transcriptPane(layoutDesktop)
+		t.Root.Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
+			s.Padding(9, 12), s.Radius(10), s.MaxWidth(360),
+			s.Background(colSurfaceRaised),
+			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Shadow(colMenuShadow),
+		)
+		statusDot(dotCol, 6.5)
+		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			myui.Text(t.Title).Style(
+				s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+			)
+			if t.Description != "" {
+				myui.Text(t.Description).Style(
+					s.FontSize(11.5), s.TextColor(colTextSecondary),
+				)
 			}
+		})
+		if t.Action != "" {
+			t.ActionButton().Style(
+				s.Padding(3, 8), s.Radius(6),
+				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+			).Children(func() {
+				myui.Text(t.Action).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+			})
 		}
+		t.CloseButton().Label("Dismiss notice").Style(
+			s.Width(20), s.Height(20), s.Radius(5),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+		).Children(func() {
+			glyph(icClose, 11.5, colTextTertiary)
+		})
+	})
+}
 
-		if showSide {
-			myui.Split(a.sidebarWidth,
-				func() { a.desktopSidebar() },
-				mainAndInspector,
-			).
-				Limits(myui.SplitLimits{FirstMin: 210, FirstMax: 340, SecondMin: 480}).
-				Reset(252).
-				Style(s.Width(s.Fill), s.Height(s.Fill))
-		} else {
-			mainAndInspector()
+// desktopTitleBar draws the single unified Zeron-style top bar shared by macOS traffic lights,
+// Windows/Linux window buttons, sidebar toggle, subtle session context, and inspector toggle.
+func (a *App) desktopTitleBar(mode layoutMode) {
+	bar := a.ctx.TitleBar()
+	myui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		h := b.Height
+		if h < 40 {
+			h = 40
 		}
+		padL := b.Left
+		if padL < 12 {
+			padL = 12
+		} else {
+			padL += 8
+		}
+		padR := b.Right
+		if padR < 10 {
+			padR = 10
+		} else {
+			padR += 8
+		}
+		return s.Of(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Width(s.Fill), s.Height(h), s.Padding(0, padR, 0, padL), s.Gap(10),
+			s.NoShrink(true),
+		)
+	})).Children(func() {
+		// Left: sidebar toggle + subtle active context
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+			iconBtn(icPanelLeft, func() string { return a.str().SidebarToggle }, func() {
+				if a.settingsOpen.Peek() {
+					a.settingsOpen.Set(false)
+					return
+				}
+				a.sidebarOpen.Update(func(v bool) bool { return !v })
+			})
+
+			myui.Dynamic(func() {
+				cp := a.str()
+				if a.settingsOpen.Get() {
+					myui.Text(cp.Settings).Style(
+						s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+					)
+					return
+				}
+				sess := a.activeSess.Get()
+				if sess.ID == "" {
+					return
+				}
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+					agentMark(sess.Provider, 13)
+					myui.Text(displaySessionTitle(cp, sess.Title)).Style(
+						s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+					)
+				})
+			})
+		})
+
+		// Right: search quick button + diff count + inspector panel toggle
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+			myui.Show(func() bool { return !a.settingsOpen.Get() && len(a.diffs.Get()) > 0 }, func() {
+				myui.Text(func() string {
+					return fmt.Sprintf("%d", len(a.diffs.Get()))
+				}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.Padding(0, 2))
+			})
+			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
+				if a.settingsOpen.Peek() {
+					a.settingsOpen.Set(false)
+				}
+				if mode == layoutDesktop {
+					a.inspectorOpen.Update(func(v bool) bool { return !v })
+				} else {
+					a.mobileInspector.Set(true)
+				}
+			})
+		})
+	})
+}
+
+func (a *App) desktopLayout() {
+	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
+		a.desktopTitleBar(layoutDesktop)
+
+		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 8, 8, 8)).Children(func() {
+			myui.Dynamic(func() {
+				if a.settingsOpen.Get() {
+					a.desktopSettingsView()
+					return
+				}
+				showSide := a.sidebarOpen.Get()
+				showInsp := a.inspectorOpen.Get()
+
+				mainAndInspector := func() {
+					if showInsp {
+						myui.Split(a.inspectorWidth,
+							func() {
+								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 3, 0, 0)).Children(func() {
+									a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
+								})
+							},
+							func() {
+								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 3)).Children(func() {
+									a.framedSurface(colPanelBg, func() { a.inspectorView() })
+								})
+							},
+						).Second().
+							Limits(myui.SplitLimits{FirstMin: 440, SecondMin: 300, SecondMax: 560}).
+							Reset(368).
+							Style(s.Width(s.Fill), s.Height(s.Fill))
+					} else {
+						a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
+					}
+				}
+
+				if showSide {
+					myui.Split(a.sidebarWidth,
+						func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 3, 0, 0)).Children(func() {
+								a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
+							})
+						},
+						func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 3)).Children(func() {
+								mainAndInspector()
+							})
+						},
+					).
+						Limits(myui.SplitLimits{FirstMin: 210, FirstMax: 320, SecondMin: 480}).
+						Reset(244).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+				} else {
+					mainAndInspector()
+				}
+			})
+		})
 	})
 }
 
 func (a *App) tabletLayout() {
-	myui.Dynamic(func() {
-		if a.settingsOpen.Get() {
-			a.desktopSettingsView()
-			return
-		}
-		if a.sidebarOpen.Get() {
-			myui.Split(a.sidebarWidth,
-				func() { a.desktopSidebar() },
-				func() { a.transcriptPane(layoutTablet) },
-			).
-				Limits(myui.SplitLimits{FirstMin: 200, FirstMax: 310, SecondMin: 360}).
-				Reset(244).
-				Style(s.Width(s.Fill), s.Height(s.Fill))
-		} else {
-			a.transcriptPane(layoutTablet)
-		}
+	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
+		a.desktopTitleBar(layoutTablet)
+
+		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 8, 8, 8)).Children(func() {
+			myui.Dynamic(func() {
+				if a.settingsOpen.Get() {
+					a.desktopSettingsView()
+					return
+				}
+				if a.sidebarOpen.Get() {
+					myui.Split(a.sidebarWidth,
+						func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 3, 0, 0)).Children(func() {
+								a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
+							})
+						},
+						func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 3)).Children(func() {
+								a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })
+							})
+						},
+					).
+						Limits(myui.SplitLimits{FirstMin: 200, FirstMax: 300, SecondMin: 360}).
+						Reset(236).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+				} else {
+					a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })
+				}
+			})
+		})
 	})
+}
+
+// framedSurface wraps a major workbench pane in Zeron's uniform 12px rounded container
+// with a whisper-quiet hairline edge floating inside the unified shell background.
+func (a *App) framedSurface(bg s.Color, content func()) {
+	myui.Column().Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Radius(12), s.Overflow(s.Clip),
+		s.Background(bg),
+		s.BorderWidth(1), s.BorderColor(colHairline),
+	).Children(content)
 }
 
 func (a *App) mobileLayout() {

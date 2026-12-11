@@ -183,20 +183,33 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	defer tt1.Close()
 	tt1.Frame()
 
-	// Fresh Engine starts with zero workspaces and prompts user cleanly to add one.
-	if !tt1.HasText("添加项目目录以开始") {
+	// Fresh Engine starts with zero workspaces and prompts user cleanly to add one (no competing composer).
+	if !tt1.HasText("添加项目以开始使用") {
 		t.Fatalf("expected empty workspace onboarding state; texts=%q", tt1.Texts())
 	}
 
-	// Click "添加项目目录": invokes PickDirectory -> AddWorkspace -> CreateSession.
-	if err := tt1.Click("添加项目目录"); err != nil {
-		t.Fatalf("click AddWorkspace: %v", err)
+	// Click "添加项目": opens Zeron-style in-app Project Picker palette, navigate to projDir and add it.
+	if err := tt1.Click("添加项目"); err != nil {
+		t.Fatalf("click AddProject: %v", err)
 	}
-	waitForUI(t, tt1, 4*time.Second, "workspace & initial session created", func() bool {
-		return app1.activeKey.Peek().SessionID != "" && tt1.HasText("随时开始")
+	tt1.Frame()
+	if !app1.paletteOpen.Peek() || app1.paletteMode.Peek() != 1 {
+		t.Fatalf("expected in-app project picker palette to open")
+	}
+	app1.paletteQuery.Set(projDir)
+	tt1.Frame()
+	if err := tt1.Click("添加此目录"); err != nil {
+		t.Fatalf("click AddCurrentDir in project picker: %v", err)
+	}
+	waitForUI(t, tt1, 4*time.Second, "workspace added & draft composer ready without empty session", func() bool {
+		return len(ec1.Workspaces("local")) == 1 && tt1.HasText("随时开始")
 	})
+	// Adding a project MUST NOT prematurely persist an empty session in SQLite.
+	if got := len(ec1.Sessions("local", "")); got != 0 {
+		t.Fatalf("expected 0 persisted sessions before first message, got %d", got)
+	}
 
-	// Send real prompt through composer.
+	// Send real prompt through draft composer -> lazily creates Engine session & runs turn.
 	if err := tt1.Focus("Message composer"); err != nil {
 		t.Fatalf("focus composer: %v", err)
 	}
@@ -228,7 +241,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Fatalf("expected live updated tool output; texts=%q", tt1.Texts())
 	}
 
-	// Verify real Engine host settings hides mock simulate controls and shows real Agent runtime.
+	// Verify separated Settings pages: Hosts (lifecycle notice) and dedicated Agent Runtimes page.
 	if err := tt1.Click("设置"); err != nil {
 		t.Fatalf("open settings: %v", err)
 	}
@@ -240,8 +253,50 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if tt1.HasText("模拟断网") {
 		t.Fatalf("real EngineClient should not display mock simulate-offline control")
 	}
-	if !tt1.HasText("Agent 运行时") || !tt1.HasText("本地 Engine 独立运行") {
-		t.Fatalf("expected real Engine agent runtime & lifecycle notice; texts=%q", tt1.Texts())
+	if !tt1.HasText("重新连接") || !tt1.HasText("添加远程主机") {
+		t.Fatalf("expected real Engine host controls in Hosts settings; texts=%q", tt1.Texts())
+	}
+	// Verify T3-style sharing & authorized devices cards directly on Hosts settings page.
+	if !tt1.HasText("远程访问") || !tt1.HasText("已授权设备") || !tt1.HasText("此设备") || !tt1.HasText("+ 创建配对码") {
+		t.Fatalf("expected T3-style Sharing & Authorized Devices cards on Hosts settings page; texts=%q", tt1.Texts())
+	}
+	if err := tt1.Click("+ 创建配对码"); err != nil {
+		t.Fatalf("open create pairing code modal: %v", err)
+	}
+	tt1.Frame()
+	if !tt1.HasText("设备名称") || !tt1.HasText("生成配对码") {
+		t.Fatalf("expected create pairing code modal with Device Name input; texts=%q", tt1.Texts())
+	}
+	tt1.Key(0, myui.KeyEscape)
+	tt1.Frame()
+	if tt1.HasText("手动") {
+		t.Fatalf("pairing modal should stay closed until opened")
+	}
+	if err := tt1.Click("添加远程主机"); err != nil {
+		t.Fatalf("open add remote host modal: %v", err)
+	}
+	tt1.Frame()
+	if !tt1.HasText("配对码") || !tt1.HasText("手动") {
+		t.Fatalf("expected add remote host modal dialog with Pairing Code / Manual tabs; texts=%q", tt1.Texts())
+	}
+	if err := tt1.Click("手动"); err != nil {
+		t.Fatalf("switch to Manual tab: %v", err)
+	}
+	tt1.Frame()
+	if !tt1.HasText("Token") || tt1.HasText("Bearer Token") || tt1.HasText("证书指纹") {
+		t.Fatalf("expected clean Manual tab with Token (no Bearer Token, no upfront fingerprint); texts=%q", tt1.Texts())
+	}
+	tt1.Key(0, myui.KeyEscape)
+	tt1.Frame()
+	if tt1.HasText("手动") {
+		t.Fatalf("expected Escape to dismiss add remote host modal dialog")
+	}
+	if err := tt1.Click("Agent"); err != nil {
+		t.Fatalf("open Providers settings section: %v", err)
+	}
+	tt1.Frame()
+	if !tt1.HasText("Codex") {
+		t.Fatalf("expected real Codex runtime on dedicated Agent page; texts=%q", tt1.Texts())
 	}
 
 	if u := tt1.Untracked(); len(u) > 0 {
@@ -313,6 +368,14 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Fatalf("expected original persisted reply recovered after loading earlier page")
 	}
 
+	// Verify real Engine session.delete removes session cleanly from SQLite and UI.
+	delKey := app2.activeKey.Peek()
+	app2.deleteSession(delKey)
+	tt2.Frame()
+	if got := len(ec2.Sessions("local", "")); got != 0 {
+		t.Fatalf("expected 0 sessions after DeleteSession on real Engine, got %d", got)
+	}
+
 	if u := tt2.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads in app2: %v", u)
 	}
@@ -380,23 +443,20 @@ func TestMobileRemoteWSSPairingFlow(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Fill remote pairing form and connect over real WSS with pinned SHA-256 fingerprint.
-	if err := tt.Focus("Remote host name"); err != nil {
-		t.Fatalf("focus host name: %v", err)
+	// Paste a single self-contained pairing code (carries host name, WSS URL, token, and pinned SHA-256 fingerprint).
+	code, err := protocol.EncodePairingCode(protocol.PairingPayload{
+		Name:            "Homelab",
+		URL:             wssURL,
+		Token:           tok,
+		CertFingerprint: fp,
+	})
+	if err != nil {
+		t.Fatalf("EncodePairingCode: %v", err)
 	}
-	tt.Type("Homelab")
-	if err := tt.Focus("Remote WSS URL"); err != nil {
-		t.Fatalf("focus URL: %v", err)
+	if err := tt.Focus("Pairing code"); err != nil {
+		t.Fatalf("focus pairing code: %v", err)
 	}
-	tt.Type(wssURL)
-	if err := tt.Focus("Remote bearer token"); err != nil {
-		t.Fatalf("focus token: %v", err)
-	}
-	tt.Type(tok)
-	if err := tt.Focus("Remote certificate fingerprint"); err != nil {
-		t.Fatalf("focus fingerprint: %v", err)
-	}
-	tt.Type(fp)
+	tt.Type(code)
 	tt.Frame()
 
 	if err := tt.Click("连接"); err != nil {
@@ -408,7 +468,10 @@ func TestMobileRemoteWSSPairingFlow(t *testing.T) {
 		return !app.pairingBusy.Peek() && len(hs) == 1 && hs[0].ConnState == client.ConnConnected
 	})
 
-	// Bearer token MUST be wiped from UI signal immediately after pairing.
+	// Pairing code & token MUST be wiped from UI signals immediately after pairing.
+	if got := app.pairingCodeDraft.Peek(); got != "" {
+		t.Fatalf("expected pairingCodeDraft cleared from UI state after pairing, got %q", got)
+	}
 	if got := app.remoteToken.Peek(); got != "" {
 		t.Fatalf("expected remoteToken cleared from UI state after pairing, got %q", got)
 	}
