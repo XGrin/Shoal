@@ -1,0 +1,565 @@
+package client_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/engine"
+	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/transport"
+)
+
+// fakeAdapter drives deterministic streaming, tool calls, approvals, and long-running turns
+// without invoking external agent binaries or cloud APIs.
+type fakeAdapter struct {
+	provider protocol.Provider
+	mu       sync.Mutex
+	onPrompt func(ctx context.Context, s *fakeSession, text string)
+}
+
+func (a *fakeAdapter) Provider() protocol.Provider { return a.provider }
+
+func (a *fakeAdapter) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		Provider:  a.provider,
+		Available: true,
+		Resume:    true,
+		Cancel:    true,
+		Approvals: true,
+		Streaming: true,
+		Models:    []string{"gpt-5.4"},
+	}
+}
+
+func (a *fakeAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
+	return &fakeSession{
+		adapter:  a,
+		events:   make(chan harness.Event, 64),
+		approval: make(chan bool, 4),
+		cancelCh: make(chan struct{}, 4),
+		id:       "fake-thread-1",
+	}, nil
+}
+
+func (a *fakeAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	return a.Start(ctx, opts.StartOptions)
+}
+
+type fakeSession struct {
+	adapter  *fakeAdapter
+	id       string
+	events   chan harness.Event
+	approval chan bool
+	cancelCh chan struct{}
+	once     sync.Once
+}
+
+func (s *fakeSession) ProviderSessionID() string { return s.id }
+
+func (s *fakeSession) Prompt(ctx context.Context, input harness.PromptInput) error {
+	s.adapter.mu.Lock()
+	fn := s.adapter.onPrompt
+	s.adapter.mu.Unlock()
+	if fn != nil {
+		go fn(ctx, s, input.Text)
+	}
+	return nil
+}
+
+func (s *fakeSession) Cancel(_ context.Context) error {
+	select {
+	case s.cancelCh <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (s *fakeSession) RespondApproval(_ context.Context, _ string, approve bool) error {
+	select {
+	case s.approval <- approve:
+	default:
+	}
+	return nil
+}
+
+func (s *fakeSession) Events() <-chan harness.Event { return s.events }
+
+func (s *fakeSession) Close() error {
+	s.once.Do(func() { close(s.events) })
+	return nil
+}
+
+func startTestEngineServer(t *testing.T, ad harness.Adapter) (*engine.Engine, *transport.Server, string, string) {
+	t.Helper()
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{ad},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	tok, err := transport.GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	ts := transport.NewTokenStore()
+	ts.AddToken("test-desktop", tok)
+	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		_ = eng.Close()
+		t.Fatalf("srv.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = srv.Close(ctx)
+		cancel()
+		_ = eng.Close()
+	})
+	return eng, srv, wsURL, tok
+}
+
+func waitFor(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
+	continueAfterClose := make(chan struct{})
+	turnStarted := make(chan struct{}, 2)
+
+	ad := &fakeAdapter{
+		provider: protocol.ProviderCodex,
+		onPrompt: func(_ context.Context, s *fakeSession, text string) {
+			if strings.Contains(text, "approval-flow") {
+				s.events <- harness.Event{
+					Kind: harness.EventToolStarted,
+					Tool: &harness.ToolInfo{
+						ToolCallID: "tool-1",
+						Name:       "Run",
+						Summary:    "go test ./...",
+						Command:    "go test ./...",
+						Status:     "running",
+					},
+				}
+				s.events <- harness.Event{
+					Kind: harness.EventApprovalRequested,
+					Approval: &harness.ApprovalRequest{
+						CorrelationID: "corr-1",
+						ToolName:      "Run",
+						Command:       "go test ./...",
+						Reason:        "Verify workspace tests",
+						Risk:          "high",
+					},
+				}
+				approved := <-s.approval
+				if !approved {
+					s.events <- harness.Event{Kind: harness.EventTurnCancelled}
+					return
+				}
+				s.events <- harness.Event{
+					Kind: harness.EventToolCompleted,
+					Tool: &harness.ToolInfo{
+						ToolCallID: "tool-1",
+						Name:       "Run",
+						Summary:    "go test ./...",
+						Command:    "go test ./...",
+						Output:     "PASS ok 1.2s",
+						Status:     "completed",
+					},
+				}
+				s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "Hello "}
+				s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "world!"}
+				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "Hello world!"}
+				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				return
+			}
+
+			// Long-running turn that finishes AFTER the first UI client closes.
+			turnStarted <- struct{}{}
+			<-continueAfterClose
+			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m2", Text: "Completed while UI was closed."}
+			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m2", Text: "Completed while UI was closed."}
+			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		},
+	}
+
+	_, _, wsURL, tok := startTestEngineServer(t, ad)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Client 1: connect, add workspace, create session, run streaming + tool + approval turn.
+	c1 := client.NewEngineClient(client.EngineClientOptions{
+		PageSize:      50,
+		DeltaCoalesce: -1, // immediate delivery for deterministic assertions
+	})
+	c1.AddHost(client.HostConfig{
+		ID:    "local",
+		Name:  "Local Test",
+		Kind:  client.HostLocal,
+		URL:   wsURL,
+		Token: tok,
+	})
+	if err := c1.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost c1: %v", err)
+	}
+
+	hosts := c1.Hosts()
+	if len(hosts) != 1 || hosts[0].ConnState != client.ConnConnected || len(hosts[0].Providers) != 1 || !hosts[0].Providers[0].Available {
+		t.Fatalf("unexpected connected host metadata: %+v", hosts)
+	}
+
+	ws, err := c1.AddWorkspace(ctx, "local", "shoal", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := c1.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "gpt-5.4")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	key := sess.Key()
+
+	if _, _, _, err := c1.SessionDetail(key); err != nil {
+		t.Fatalf("SessionDetail: %v", err)
+	}
+	if err := c1.SendMessage(ctx, key, "run approval-flow", client.SendOptions{
+		Provider:       client.ProviderCodex,
+		Model:          "gpt-5.4",
+		PermissionMode: client.PermAsk,
+	}); err != nil {
+		t.Fatalf("SendMessage 1: %v", err)
+	}
+
+	// Wait for pending approval to arrive.
+	var approvalID string
+	waitFor(t, 4*time.Second, "pending approval", func() bool {
+		s, items, _, err := c1.SessionDetail(key)
+		if err != nil || s.State != client.SessionWaitingApproval {
+			return false
+		}
+		for _, it := range items {
+			if it.Kind == client.ItemApproval && it.Approval != nil && it.Approval.Decision == client.ApprovalPending {
+				approvalID = it.Approval.ID
+				return true
+			}
+		}
+		return false
+	})
+
+	// Approve command and verify tool output + assistant reply complete cleanly.
+	if err := c1.ResolveApproval(ctx, key, approvalID, true); err != nil {
+		t.Fatalf("ResolveApproval: %v", err)
+	}
+
+	waitFor(t, 4*time.Second, "turn 1 completed", func() bool {
+		s, items, _, err := c1.SessionDetail(key)
+		if err != nil || s.State != client.SessionIdle {
+			return false
+		}
+		var sawToolOutput, sawAssistant bool
+		for _, it := range items {
+			if it.Kind == client.ItemToolCall && it.Tool != nil && it.Tool.Output == "PASS ok 1.2s" && it.Tool.Status == client.ToolDone {
+				sawToolOutput = true
+			}
+			if it.Kind == client.ItemAssistantMessage && it.Markdown == "Hello world!" && !it.Streaming {
+				sawAssistant = true
+			}
+		}
+		return sawToolOutput && sawAssistant
+	})
+
+	// Start turn 2, then CLOSE Client 1 (simulating closing the desktop app window).
+	if err := c1.SendMessage(ctx, key, "background-after-close", client.SendOptions{Provider: client.ProviderCodex}); err != nil {
+		t.Fatalf("SendMessage 2: %v", err)
+	}
+	<-turnStarted
+	if err := c1.Close(); err != nil {
+		t.Fatalf("c1.Close: %v", err)
+	}
+
+	// Engine MUST keep running after UI closed and finish turn 2 cleanly.
+	close(continueAfterClose)
+
+	// Reopen a fresh Client 2 against the same running Engine and verify all history is intact.
+	c2 := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c2.Close()
+	c2.AddHost(client.HostConfig{
+		ID:    "local",
+		Name:  "Local Test",
+		Kind:  client.HostLocal,
+		URL:   wsURL,
+		Token: tok,
+	})
+	if err := c2.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost c2: %v", err)
+	}
+
+	waitFor(t, 4*time.Second, "reopened client sees background turn completion", func() bool {
+		s, items, _, err := c2.SessionDetail(key)
+		if err != nil || s.State != client.SessionIdle {
+			return false
+		}
+		for _, it := range items {
+			if it.Kind == client.ItemAssistantMessage && it.Markdown == "Completed while UI was closed." {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func TestEngineClientPaginationAndAutoReconnect(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	eng, srv1, wsURL1, tok := startTestEngineServer(t, ad)
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "big", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Seed 120 persisted items into SQLite.
+	for i := 1; i <= 120; i++ {
+		payload, _ := json.Marshal(protocol.MessagePayload{Text: fmt.Sprintf("entry-%03d", i)})
+		if _, err := eng.Store().UpsertItemAndEventTx(protocol.Item{
+			ID:        fmt.Sprintf("item-%03d", i),
+			SessionID: sess.ID,
+			Kind:      protocol.ItemAssistantMessage,
+			Status:    "completed",
+			Payload:   payload,
+		}, protocol.EventMessageCompleted, nil); err != nil {
+			t.Fatalf("seed item %d: %v", i, err)
+		}
+	}
+
+	var mu sync.Mutex
+	currentURL := wsURL1
+
+	c := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{
+		ID:   "local",
+		Name: "Local",
+		Kind: client.HostLocal,
+		ResolveEndpoint: func(_ context.Context) (string, string, error) {
+			mu.Lock()
+			u := currentURL
+			mu.Unlock()
+			return u, tok, nil
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	key := client.SessionKey{HostID: "local", SessionID: sess.ID}
+	c.SaveDraft(key, "preserve-this-draft")
+
+	// Initial SessionDetail loads the latest 50 items (71..120) and marks HasMore=true.
+	_, items, _, err := c.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("SessionDetail: %v", err)
+	}
+	if len(items) != 50 || !c.SessionHasMore(key) {
+		t.Fatalf("expected 50 tail items with hasMore=true, got len=%d hasMore=%v", len(items), c.SessionHasMore(key))
+	}
+	if items[0].ID != "item-071" || items[49].ID != "item-120" {
+		t.Fatalf("unexpected tail items range: %s..%s", items[0].ID, items[49].ID)
+	}
+
+	// Page backwards twice to load all 120 items cleanly with zero duplicates.
+	p2, more2, err := c.LoadEarlierItems(ctx, key)
+	if err != nil || len(p2) != 50 || !more2 || p2[0].ID != "item-021" {
+		t.Fatalf("page 2 unexpected: len=%d more=%v err=%v", len(p2), more2, err)
+	}
+	p3, more3, err := c.LoadEarlierItems(ctx, key)
+	if err != nil || len(p3) != 20 || more3 || p3[0].ID != "item-001" {
+		t.Fatalf("page 3 unexpected: len=%d more=%v err=%v", len(p3), more3, err)
+	}
+	_, allItems, _, err := c.SessionDetail(key)
+	if err != nil || len(allItems) != 120 {
+		t.Fatalf("expected 120 merged items, got %d err=%v", len(allItems), err)
+	}
+
+	// Simulate transport drop and replacement listener on a new ephemeral port (same Engine UUID).
+	ts2 := transport.NewTokenStore()
+	ts2.AddToken("test-desktop", tok)
+	srv2 := transport.NewServer(eng, ts2, transport.ServerOptions{LoopbackOnly: true})
+	wsURL2, err := srv2.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv2.Start: %v", err)
+	}
+	defer func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv2.Close(sctx)
+		scancel()
+	}()
+
+	mu.Lock()
+	currentURL = wsURL2
+	mu.Unlock()
+
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = srv1.Close(closeCtx)
+	closeCancel()
+
+	// EngineClient must automatically reconnect to wsURL2 and preserve the session's draft.
+	waitFor(t, 5*time.Second, "automatic reconnect to new ephemeral endpoint", func() bool {
+		hs := c.Hosts()
+		return len(hs) == 1 && hs[0].ConnState == client.ConnConnected && hs[0].Address == wsURL2
+	})
+	sAfter, _, _, err := c.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("SessionDetail after reconnect: %v", err)
+	}
+	if sAfter.Draft != "preserve-this-draft" {
+		t.Fatalf("expected draft preserved across reconnect, got %q", sAfter.Draft)
+	}
+	// Earlier paginated items (all 120) must survive reconnect resync rather than collapsing to 50.
+	_, itemsAfterReconnect, _, err := c.SessionDetail(key)
+	if err != nil || len(itemsAfterReconnect) != 120 {
+		t.Fatalf("expected 120 paginated items preserved across reconnect, got %d err=%v", len(itemsAfterReconnect), err)
+	}
+}
+
+func TestEngineClientFailedTurnPersistsAndIdentityRepairFlow(t *testing.T) {
+	ad := &fakeAdapter{
+		provider: protocol.ProviderCodex,
+		onPrompt: func(_ context.Context, s *fakeSession, _ string) {
+			s.events <- harness.Event{Kind: harness.EventTurnFailed, Error: "simulated sandbox refusal"}
+		},
+	}
+	_, srv1, wsURL1, tok1 := startTestEngineServer(t, ad)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Start with an unreachable port first -> ConnectHost fails AND schedules auto-reconnect (P2-1).
+	var mu sync.Mutex
+	url := "ws://127.0.0.1:1/rpc"
+	tok := tok1
+
+	c := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{
+		ID:   "local",
+		Name: "Local",
+		Kind: client.HostLocal,
+		ResolveEndpoint: func(_ context.Context) (string, string, error) {
+			mu.Lock()
+			u, tk := url, tok
+			mu.Unlock()
+			return u, tk, nil
+		},
+	})
+	if err := c.ConnectHost(ctx, "local"); err == nil {
+		t.Fatalf("expected initial connect to dead port to fail")
+	}
+
+	// Point resolver at real server; background reconnect loop should recover automatically.
+	mu.Lock()
+	url = wsURL1
+	mu.Unlock()
+	waitFor(t, 4*time.Second, "auto-reconnect after initial connect failure", func() bool {
+		hs := c.Hosts()
+		return len(hs) == 1 && hs[0].ConnState == client.ConnConnected
+	})
+
+	ws, err := c.AddWorkspace(ctx, "local", "err-repo", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "gpt-5.4")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	key := sess.Key()
+	if _, _, _, err := c.SessionDetail(key); err != nil {
+		t.Fatalf("SessionDetail: %v", err)
+	}
+	if err := c.SendMessage(ctx, key, "trigger failure", client.SendOptions{Provider: client.ProviderCodex}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	waitFor(t, 4*time.Second, "failed turn notice persisted", func() bool {
+		_, items, _, err := c.SessionDetail(key)
+		if err != nil {
+			return false
+		}
+		for _, it := range items {
+			if it.Kind == client.ItemStatusNotice && it.Notice != nil && it.Notice.IsError && strings.Contains(it.Notice.Detail, "simulated sandbox refusal") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Fresh client opening same Engine must also see the persisted failure notice (P2-3).
+	cCheck := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer cCheck.Close()
+	cCheck.AddHost(client.HostConfig{ID: "local", Kind: client.HostLocal, URL: wsURL1, Token: tok1})
+	if err := cCheck.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost cCheck: %v", err)
+	}
+	_, persistedItems, _, err := cCheck.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("SessionDetail cCheck: %v", err)
+	}
+	foundNotice := false
+	for _, it := range persistedItems {
+		if it.Kind == client.ItemStatusNotice && it.Notice != nil && it.Notice.IsError && strings.Contains(it.Notice.Detail, "simulated sandbox refusal") {
+			foundNotice = true
+			break
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("expected persisted turn failure notice on reopen, got %+v", persistedItems)
+	}
+
+	// Swap to a second Engine with a DIFFERENT UUID -> must refuse with ConnAuthFailed until ResetHostIdentity (P2-11).
+	_, _, wsURL2, tok2 := startTestEngineServer(t, ad)
+	mu.Lock()
+	url = wsURL2
+	tok = tok2
+	mu.Unlock()
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = srv1.Close(closeCtx)
+	closeCancel()
+
+	waitFor(t, 4*time.Second, "ConnAuthFailed on Engine UUID mismatch", func() bool {
+		hs := c.Hosts()
+		return len(hs) == 1 && hs[0].ConnState == client.ConnAuthFailed && strings.Contains(hs[0].ErrorMessage, "identity changed")
+	})
+
+	// Explicit user re-pair clears expected Engine UUID and connects cleanly.
+	c.ResetHostIdentity("local")
+	if err := c.ReconnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ReconnectHost after ResetHostIdentity: %v", err)
+	}
+	if hs := c.Hosts(); len(hs) != 1 || hs[0].ConnState != client.ConnConnected {
+		t.Fatalf("expected ConnConnected after explicit re-pair, got %+v", hs)
+	}
+}

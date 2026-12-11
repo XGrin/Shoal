@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,11 +12,14 @@ import (
 )
 
 var (
-	ErrHostNotFound    = errors.New("host not found")
-	ErrSessionNotFound = errors.New("session not found")
-	ErrHostOffline     = errors.New("host is not connected")
-	ErrSessionBusy     = errors.New("session already has an active turn")
-	ErrApprovalMissing = errors.New("approval not found or already resolved")
+	ErrHostNotFound          = errors.New("host not found")
+	ErrSessionNotFound       = errors.New("session not found")
+	ErrHostOffline           = errors.New("host is not connected")
+	ErrSessionBusy           = errors.New("session already has an active turn")
+	ErrApprovalMissing       = errors.New("approval not found or already resolved")
+	ErrProviderUnavailable   = errors.New("provider adapter is not available on this host")
+	ErrWorkspaceRequired     = errors.New("add a project workspace before creating a session")
+	ErrEngineIdentityChanged = errors.New("engine identity changed; re-pair required")
 )
 
 // MockOptions tunes MockClient timing for interactive previews vs deterministic tests.
@@ -123,6 +127,86 @@ func (m *MockClient) SaveDraft(key SessionKey, draft string) {
 	if s, ok := m.sessions[key]; ok {
 		s.Draft = draft
 	}
+}
+
+func (m *MockClient) SupportsConnSimulation() bool { return true }
+
+func (m *MockClient) SessionSeq(_ SessionKey) int64 { return 0 }
+
+func (m *MockClient) SessionHasMore(_ SessionKey) bool { return false }
+
+func (m *MockClient) LoadEarlierItems(_ context.Context, _ SessionKey) ([]Item, bool, error) {
+	return nil, false, nil
+}
+
+func (m *MockClient) AddWorkspace(_ context.Context, hostID, name, rootPath string) (Workspace, error) {
+	m.mu.Lock()
+	host, ok := m.hostLocked(hostID)
+	if !ok {
+		m.mu.Unlock()
+		return Workspace{}, ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return Workspace{}, ErrHostOffline
+	}
+	clean := filepath.Clean(strings.TrimSpace(rootPath))
+	if clean == "" || clean == "." {
+		m.mu.Unlock()
+		return Workspace{}, fmt.Errorf("invalid workspace path")
+	}
+	if strings.TrimSpace(name) == "" {
+		name = filepath.Base(clean)
+	}
+	for _, existing := range m.workspaces[hostID] {
+		if existing.RootPath == clean {
+			m.mu.Unlock()
+			return existing, nil
+		}
+	}
+	ws := Workspace{
+		ID:       fmt.Sprintf("ws-%d", m.nextID.Add(1)),
+		HostID:   hostID,
+		Name:     strings.TrimSpace(name),
+		RootPath: clean,
+	}
+	m.workspaces[hostID] = append([]Workspace{ws}, m.workspaces[hostID]...)
+	hCopy := host
+	m.mu.Unlock()
+	m.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
+	return ws, nil
+}
+
+func (m *MockClient) RemoveWorkspace(_ context.Context, hostID, workspaceID string) error {
+	m.mu.Lock()
+	host, ok := m.hostLocked(hostID)
+	if !ok {
+		m.mu.Unlock()
+		return ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return ErrHostOffline
+	}
+	list := m.workspaces[hostID]
+	next := make([]Workspace, 0, len(list))
+	removed := false
+	for _, ws := range list {
+		if ws.ID == workspaceID {
+			removed = true
+			continue
+		}
+		next = append(next, ws)
+	}
+	if !removed {
+		m.mu.Unlock()
+		return ErrSessionNotFound
+	}
+	m.workspaces[hostID] = next
+	hCopy := host
+	m.mu.Unlock()
+	m.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
+	return nil
 }
 
 func (m *MockClient) CreateSession(_ context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error) {
@@ -617,23 +701,6 @@ func (m *MockClient) findItemLocked(key SessionKey, itemID string) *Item {
 		}
 	}
 	return nil
-}
-
-func cloneItem(it *Item) Item {
-	cp := *it
-	if it.Tool != nil {
-		t := *it.Tool
-		cp.Tool = &t
-	}
-	if it.Approval != nil {
-		a := *it.Approval
-		cp.Approval = &a
-	}
-	if it.Notice != nil {
-		n := *it.Notice
-		cp.Notice = &n
-	}
-	return cp
 }
 
 func splitChunks(s string, maxRunes int) []string {

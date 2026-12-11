@@ -22,10 +22,23 @@ const (
 	ConnAuthFailed   ConnState = "auth_failed"
 )
 
+// ProviderCapability advertises an Agent backend registered on a Host Engine.
+type ProviderCapability struct {
+	Provider  Provider
+	Available bool
+	Resume    bool
+	Cancel    bool
+	Approvals bool
+	Streaming bool
+	Models    []string
+	Detail    string
+}
+
 // Host represents a single Engine instance. Every Engine owns its own data;
 // Client Core isolates all state by Host.ID.
 type Host struct {
 	ID            string
+	EngineID      string
 	Name          string
 	Kind          HostKind
 	Address       string
@@ -35,6 +48,7 @@ type Host struct {
 	LatencyMS     int
 	ErrorMessage  string
 	LastSyncedAt  time.Time
+	Providers     []ProviderCapability
 }
 
 // Workspace represents a project directory managed on a specific Host.
@@ -148,6 +162,7 @@ const (
 	ApprovalPending  ApprovalDecision = "pending"
 	ApprovalApproved ApprovalDecision = "approved"
 	ApprovalDenied   ApprovalDecision = "denied"
+	ApprovalExpired  ApprovalDecision = "expired"
 )
 
 // Approval describes an explicit user permission gate before a host action runs.
@@ -207,12 +222,13 @@ type SendOptions struct {
 type EventKind string
 
 const (
-	EventHostChanged    EventKind = "host_changed"
-	EventSessionUpdated EventKind = "session_updated"
-	EventItemAdded      EventKind = "item_added"
-	EventItemDelta      EventKind = "item_delta"
-	EventItemCompleted  EventKind = "item_completed"
-	EventApprovalUpdate EventKind = "approval_update"
+	EventHostChanged     EventKind = "host_changed"
+	EventSessionUpdated  EventKind = "session_updated"
+	EventSessionReloaded EventKind = "session_reloaded"
+	EventItemAdded       EventKind = "item_added"
+	EventItemDelta       EventKind = "item_delta"
+	EventItemCompleted   EventKind = "item_completed"
+	EventApprovalUpdate  EventKind = "approval_update"
 )
 
 // Event is an asynchronous state notification scoped to a specific Host (and optionally Session).
@@ -221,9 +237,27 @@ type Event struct {
 	Kind      EventKind
 	HostID    string
 	SessionID string
+	Seq       int64
 	ItemID    string
 	Delta     string
 	Host      *Host
 	Session   *Session
 	Item      *Item
+}
+
+func cloneItem(it *Item) Item {
+	cp := *it
+	if it.Tool != nil {
+		t := *it.Tool
+		cp.Tool = &t
+	}
+	if it.Approval != nil {
+		a := *it.Approval
+		cp.Approval = &a
+	}
+	if it.Notice != nil {
+		n := *it.Notice
+		cp.Notice = &n
+	}
+	return cp
 }
