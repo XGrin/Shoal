@@ -807,6 +807,8 @@ func workingElapsed(seconds int, lang Lang) string {
 // Sidebar labels follow the LangZH, LangEN order.
 var (
 	sideActivity               = [2]string{"动态", "Activity"}
+	sideActivitySettings       = [2]string{"动态设置…", "Activity settings…"}
+	sideWorking                = [2]string{"进行中", "Working"}
 	sideAddProject             = [2]string{"添加项目", "Add project"}
 	sideAllProjects            = [2]string{"全部项目", "All projects"}
 	sideArchive                = [2]string{"归档", "Archive"}
@@ -847,11 +849,40 @@ var (
 	sideSectionAlreadyExists   = [2]string{"分区已存在", "Section already exists"}
 	sideShow                   = [2]string{"显示", "Show"}
 	sideSidebarViewOptions     = [2]string{"侧边栏显示选项", "Sidebar view options"}
-	sideSnooze                 = [2]string{"休眠", "Snooze"}
-	sideSnoozed                = [2]string{"休眠", "Snoozed"}
+	sideSnooze                 = [2]string{"休眠", "Sleep"}
+	sideSnoozed                = [2]string{"已休眠", "Asleep"}
 	sideSort                   = [2]string{"排序", "Sort"}
 	sideTitle                  = [2]string{"标题", "Title"}
 	sideUnarchive              = [2]string{"取消归档", "Unarchive"}
 	sideUnpin                  = [2]string{"取消置顶", "Unpin"}
 	sideWake                   = [2]string{"唤醒", "Wake"}
+
+	// Activity (Feed) settings copy aligned with Zeron.
+	actSettingsDesc   = [2]string{"把需要你处理的会话放在一个列表里，最新的在最上面。进行中、休眠和已归档的会话收起在列表末尾。", "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end."}
+	actViewLabel      = [2]string{"动态侧边栏", "Activity sidebar"}
+	actViewDesc       = [2]string{"以动态方式显示侧边栏，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。", "Show the sidebar as Activity instead of grouped by project or device. Also in the sidebar's … menu."}
+	actWorkingLabel   = [2]string{"将进行中的会话收进“进行中”", "Fold working chats into Working"}
+	actWorkingDesc    = [2]string{"代理运行时，或在等待会唤醒它的后台任务时，会话移入“进行中”；完成或需要你时，回到列表顶部。", "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it's done or needs you."}
+	actSleepLabel     = [2]string{"休眠", "Sleep"}
+	actSleepDesc      = [2]string{"右键点击会话并选择“休眠”，它会进入“已休眠”直到你选的时间。如果它需要批准或失败，会提前唤醒并回到顶部。", "Right-click a chat and choose Sleep to put it in Asleep until a time you pick. It wakes early if it needs an approval or fails, and comes back to the top."}
+	actArchiveSection = [2]string{"归档", "Archiving"}
+	actArchiveLabel   = [2]string{"归档闲置会话", "Archive idle chats"}
+	actArchiveDesc    = [2]string{"在这段时间内没有新动态的会话会移入“已归档”。已置顶、进行中、休眠以及等待你处理的会话不受影响。", "Chats with nothing new for this long move to Archived. Pinned, working and asleep chats stay, as do chats waiting on you."}
+	actArchiveNever   = [2]string{"从不", "Never"}
+	actSearchTerms    = [2]string{"动态 收件箱 侧边栏 进行中 休眠 稍后 归档 自动归档 闲置", "activity inbox sidebar working sleep asleep snooze archive auto-archive idle"}
 )
+
+var activityArchiveAfterOptions = []int{0, 1, 3, 7, 14, 30}
+
+func archiveAfterLabel(lang Lang, days int) string {
+	if days <= 0 {
+		return actArchiveNever[lang]
+	}
+	if lang == LangEN {
+		if days == 1 {
+			return "After 1 day"
+		}
+		return fmt.Sprintf("After %d days", days)
+	}
+	return fmt.Sprintf("%d 天后", days)
+}

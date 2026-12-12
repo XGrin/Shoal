@@ -178,7 +178,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 			if id != "" {
 				myui.Row().PassThrough(true).Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 					btn := myui.ButtonBase().Label(func() string { return a.str().ParentConversation }).
-						OnClick(func() { a.selectSession(client.SessionKey{HostID: parent.HostID, SessionID: id}, false) }).
+						OnClick(func() { a.openAndRevealSession(client.SessionKey{HostID: parent.HostID, SessionID: id}, false) }).
 						Style(dockPill(), s.X(pillShiftX), pillShiftAnim)
 					if metrics != nil {
 						bsz := btn.Size()
@@ -217,7 +217,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 						return !open.Get() && pendingSubagentApprovalID(children.Get()) != ""
 					}, func(needsApproval bool) {
 						if needsApproval {
-							statusDot(s.Palette.Warning, 7)
+							glyph(icStatusApproval, 14, s.Palette.Warning)
 						} else {
 							glyph(icSubagent, 14, colTextSecondary)
 						}
@@ -341,7 +341,7 @@ func (a *App) subagentTrayRow(child subagentEntry) {
 		switch child.State {
 		case client.SessionWaitingApproval:
 			if child.notice.ChildApprovalID == "" {
-				quietActionPill(cp.StateApproval, false, func() { a.selectSession(child.Key(), false) })
+				quietActionPill(cp.StateApproval, false, func() { a.openAndRevealSession(child.Key(), false) })
 			}
 			fallthrough
 		case client.SessionRunning:
@@ -422,20 +422,20 @@ func (a *App) subagentLink(key client.SessionKey, title string, provider client.
 		)
 	}
 	myui.Row().Style(linkStyle).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
-		a.selectSession(key, false)
+		a.openAndRevealSession(key, false)
 	}).Children(func() {
 		switch state {
 		case client.SessionRunning, client.SessionWaitingSubagents:
-			thinkingSpinner()
+			thinkingSpinnerSized(14)
 		case client.SessionWaitingApproval:
-			glyph(icShield, 14, s.Palette.Warning)
+			glyph(icStatusApproval, 14, s.Palette.Warning)
 		case client.SessionError:
-			glyph(icAlert, 14, s.Palette.Danger)
+			glyph(icStatusFailed, 14, s.Palette.Danger)
 		default:
 			if detail == "cancelled" || detail == "interrupted" {
 				glyph(icClose, 14, colTextTertiary)
 			} else {
-				glyph(icDone, 14, s.Palette.Success)
+				glyph(icStatusDone, 14, s.Palette.Success)
 			}
 		}
 		myui.Text(title).Style(s.MinWidth(0), s.MaxLines(1), s.FontSize(13), s.TextColor(colTextSecondary))

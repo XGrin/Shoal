@@ -9,16 +9,26 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+func (a *App) setSidebarPrefs(p client.SidebarPrefs) {
+	a.sidebarPrefs.Set(p)
+	if a.activityRecentSig != nil && a.activityRecentSig.Peek() != p.Recent {
+		a.activityRecentSig.Set(p.Recent)
+	}
+	if a.activityWorkingSig != nil && a.activityWorkingSig.Peek() != p.WorkingShelf {
+		a.activityWorkingSig.Set(p.WorkingShelf)
+	}
+}
+
 func (a *App) saveSidebar(p client.SidebarPrefs) {
 	if a.sidebarStore == nil || a.ctx == nil {
 		if err := a.sidebarStore.SaveSidebar(p); err != nil {
 			a.setClientErr(err)
 			return
 		}
-		a.sidebarPrefs.Set(p)
+		a.setSidebarPrefs(p)
 		return
 	}
-	a.sidebarPrefs.Set(p)
+	a.setSidebarPrefs(p)
 	if a.sidebarWrite != nil {
 		a.sidebarPending = true
 		return
@@ -48,7 +58,7 @@ func (a *App) writeSidebar(p client.SidebarPrefs) {
 				return
 			}
 			if err != nil {
-				a.sidebarPrefs.Set(a.sidebarSaved)
+				a.setSidebarPrefs(a.sidebarSaved)
 				a.setClientErr(err)
 			}
 		})
@@ -84,6 +94,7 @@ func (a *App) forgetSidebarScope(host, workspace string) {
 		p.Pinned = slices.DeleteFunc(slices.Clone(p.Pinned), gone)
 		p.Archived = slices.DeleteFunc(slices.Clone(p.Archived), gone)
 		p.Snoozed = slices.DeleteFunc(slices.Clone(p.Snoozed), func(v client.SidebarSnooze) bool { return gone(v.Key) })
+		p.Unarchived = slices.DeleteFunc(slices.Clone(p.Unarchived), func(v client.SidebarUnarchived) bool { return gone(v.Key) })
 		p.Sections = slices.Clone(p.Sections)
 		for i, sec := range p.Sections {
 			p.Sections[i].Sessions = slices.DeleteFunc(slices.Clone(sec.Sessions), gone)
@@ -96,45 +107,180 @@ func withoutKey[T comparable](list []T, key T) []T {
 	return slices.DeleteFunc(slices.Clone(list), func(v T) bool { return v == key })
 }
 
+func withoutUnarchived(list []client.SidebarUnarchived, key client.SessionKey) []client.SidebarUnarchived {
+	return slices.DeleteFunc(slices.Clone(list), func(v client.SidebarUnarchived) bool { return v.Key == key })
+}
+
 func (a *App) removeSidebarPlacement(key client.SessionKey) {
 	p := a.sidebarPrefs.Peek()
-	if slices.Contains(p.Pinned, key) || slices.Contains(p.Archived, key) || slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return slices.Contains(sec.Sessions, key) }) || slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key }) {
-		a.placeSession(key, "")
+	if slices.Contains(p.Pinned, key) || slices.Contains(p.Archived, key) || slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return slices.Contains(sec.Sessions, key) }) || slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key }) || slices.ContainsFunc(p.Unarchived, func(v client.SidebarUnarchived) bool { return v.Key == key }) {
+		p.Snoozed = withoutSnooze(p.Snoozed, key)
+		p.Sections = detachSection(p.Sections, key)
+		p.Pinned = withoutKey(p.Pinned, key)
+		p.Archived = withoutKey(p.Archived, key)
+		p.Unarchived = withoutUnarchived(p.Unarchived, key)
+		a.saveSidebar(p)
 	}
 }
 
 func (a *App) placeSession(key client.SessionKey, section string) {
 	p := a.sidebarPrefs.Peek()
+	wasArchived := slices.Contains(p.Archived, key)
 	p.Snoozed = withoutSnooze(p.Snoozed, key)
 	p.Sections = detachSection(p.Sections, key)
 	p.Pinned = withoutKey(p.Pinned, key)
 	p.Archived = withoutKey(p.Archived, key)
+	p.Unarchived = withoutUnarchived(p.Unarchived, key)
 	switch section {
 	case "pinned":
 		p.Pinned = append([]client.SessionKey{key}, p.Pinned...)
 	case "archived":
 		p.Archived = append(p.Archived, key)
+	default:
+		if wasArchived {
+			p.Unarchived = append(p.Unarchived, client.SidebarUnarchived{Key: key, At: time.Now()})
+		}
 	}
 	a.saveSidebar(p)
+}
+
+func sidebarNeedsUser(sess client.Session, childNeedsApproval bool) bool {
+	return sess.State == client.SessionWaitingApproval || sess.State == client.SessionError || childNeedsApproval
+}
+
+func sidebarWorking(sess client.Session, subs int, childNeedsApproval bool) bool {
+	return !sidebarNeedsUser(sess, childNeedsApproval) && (sess.State == client.SessionRunning || sess.State == client.SessionWaitingSubagents || subs > 0)
+}
+
+func parentNeedsApprovalMap(sessions []client.Session) map[string]bool {
+	var out map[string]bool
+	for _, sess := range sessions {
+		if sess.ParentSessionID != "" && sess.State == client.SessionWaitingApproval {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[sess.ParentSessionID] = true
+		}
+	}
+	return out
 }
 
 func sidebarBusy(sess client.Session, subs int) bool {
 	return isSubagentActive(sess.State) || sess.State == client.SessionWaitingSubagents || subs > 0
 }
 
+// sweepAutoArchive moves idle non-pinned, non-open, non-working, non-snoozed, non-attention sessions
+// into Archived when Activity mode and ArchiveAfterDays > 0 are enabled (matching Zeron).
+func (a *App) sweepAutoArchive(now time.Time) bool {
+	p := a.sidebarPrefs.Peek()
+	if !p.Recent || p.ArchiveAfterDays <= 0 {
+		return false
+	}
+	hosts := a.hosts.Peek()
+	byHost := a.sessionsByH.Peek()
+	cutoff := now.AddDate(0, 0, -p.ArchiveAfterDays)
+
+	pinned := make(map[client.SessionKey]bool, len(p.Pinned))
+	for _, k := range p.Pinned {
+		pinned[k] = true
+	}
+	archived := make(map[client.SessionKey]bool, len(p.Archived))
+	for _, k := range p.Archived {
+		archived[k] = true
+	}
+	snoozed := make(map[client.SessionKey]bool, len(p.Snoozed))
+	for _, s := range p.Snoozed {
+		if s.Until.After(now) {
+			snoozed[s.Key] = true
+		}
+	}
+	unarchivedAt := make(map[client.SessionKey]time.Time, len(p.Unarchived))
+	for _, u := range p.Unarchived {
+		if u.At.After(unarchivedAt[u.Key]) {
+			unarchivedAt[u.Key] = u.At
+		}
+	}
+	openKey := a.activeKey.Peek()
+	if parentID := a.activeSess.Peek().ParentSessionID; parentID != "" && openKey.HostID != "" {
+		openKey = client.SessionKey{HostID: openKey.HostID, SessionID: parentID}
+	}
+
+	present := make(map[client.SessionKey]bool)
+	connectedHosts := make(map[string]bool, len(hosts))
+	changed := false
+	for _, h := range hosts {
+		if h.ConnState == client.ConnConnected {
+			connectedHosts[h.ID] = true
+		}
+		top, counts := partitionSidebarSessions(byHost[h.ID])
+		needsApproval := parentNeedsApprovalMap(byHost[h.ID])
+		for _, sess := range top {
+			key := sess.Key()
+			present[key] = true
+			if pinned[key] || archived[key] || key == openKey || snoozed[key] {
+				continue
+			}
+			childApproval := needsApproval[sess.ID]
+			if sidebarNeedsUser(sess, childApproval) || sidebarWorking(sess, counts[sess.ID], childApproval) {
+				continue
+			}
+			idleSince := sess.UpdatedAt
+			if ua := unarchivedAt[key]; ua.After(idleSince) {
+				idleSince = ua
+			}
+			if !idleSince.IsZero() && idleSince.Before(cutoff) {
+				p.Archived = append(slices.Clone(p.Archived), key)
+				p.Sections = detachSection(p.Sections, key)
+				p.Unarchived = withoutUnarchived(p.Unarchived, key)
+				archived[key] = true
+				changed = true
+			}
+		}
+	}
+	if len(p.Unarchived) > 0 {
+		pruned := slices.DeleteFunc(slices.Clone(p.Unarchived), func(u client.SidebarUnarchived) bool {
+			return archived[u.Key] || (connectedHosts[u.Key.HostID] && !present[u.Key])
+		})
+		if len(pruned) != len(p.Unarchived) {
+			p.Unarchived = pruned
+			changed = true
+		}
+	}
+	if changed {
+		a.saveSidebar(p)
+	}
+	return changed
+}
+
+func sidebarRowStatus(sess client.Session, subs int, childNeedsApproval bool) client.SessionState {
+	switch {
+	case sess.State == client.SessionWaitingApproval || childNeedsApproval:
+		return client.SessionWaitingApproval
+	case sess.State == client.SessionError:
+		return client.SessionError
+	case sess.State == client.SessionWaitingSubagents:
+		return client.SessionWaitingSubagents
+	case sess.State == client.SessionRunning || subs > 0:
+		return client.SessionRunning
+	default:
+		return client.SessionIdle
+	}
+}
+
 type sidebarView struct {
-	prefs             client.SidebarPrefs
-	cp                copySet
-	lang              Lang
-	names             map[string]string
-	ws                map[client.SidebarGroupKey]client.Workspace
-	subs              map[client.SessionKey]int
-	groups            []sidebarGroup
-	archive, sleeping []client.Session
+	prefs                      client.SidebarPrefs
+	cp                         copySet
+	lang                       Lang
+	names                      map[string]string
+	ws                         map[client.SidebarGroupKey]client.Workspace
+	subs                       map[client.SessionKey]int
+	needsApproval              map[client.SessionKey]bool
+	groups                     []sidebarGroup
+	working, archive, sleeping []client.Session
 }
 
 func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace, sessions map[string][]client.Session, p client.SidebarPrefs, lang Lang, now time.Time) sidebarView {
-	v := sidebarView{prefs: p, lang: lang, cp: stringsFor(lang), names: map[string]string{}, ws: map[client.SidebarGroupKey]client.Workspace{}, subs: map[client.SessionKey]int{}}
+	v := sidebarView{prefs: p, lang: lang, cp: stringsFor(lang), names: map[string]string{}, ws: map[client.SidebarGroupKey]client.Workspace{}, subs: map[client.SessionKey]int{}, needsApproval: map[client.SessionKey]bool{}}
 	for _, h := range hosts {
 		v.names[h.ID] = h.Name
 		for _, ws := range workspaces[h.ID] {
@@ -168,6 +314,7 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 	var flat []client.Session
 	for _, h := range hosts {
 		top, counts := partitionSidebarSessions(sessions[h.ID])
+		needsApproval := parentNeedsApprovalMap(sessions[h.ID])
 		regular := top[:0]
 		for _, sess := range top {
 			if filter && (h.ID != p.Filter.Host || sess.WorkspaceID != p.Filter.Workspace) {
@@ -175,29 +322,41 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 			}
 			key := sess.Key()
 			v.subs[key] = counts[sess.ID]
+			childApproval := needsApproval[sess.ID]
+			if childApproval {
+				v.needsApproval[key] = true
+			}
+			needsUser := sidebarNeedsUser(sess, childApproval)
+			working := sidebarWorking(sess, counts[sess.ID], childApproval)
 			busy := sidebarBusy(sess, counts[sess.ID])
 			idx, custom := sections[key]
 			_, pinned := order[key]
 			switch {
-			case snoozed[key] && !busy:
+			case snoozed[key] && !busy && !needsUser:
 				v.sleeping = append(v.sleeping, sess)
 			case archived[key] && !busy:
-				if p.ShowArchived {
+				if p.Recent || p.ShowArchived {
 					v.archive = append(v.archive, sess)
 				}
 			case pinned:
 				pins.sessions = append(pins.sessions, sess)
+			case p.Recent && p.WorkingShelf && working:
+				v.working = append(v.working, sess)
 			case custom:
 				v.groups[idx].sessions = append(v.groups[idx].sessions, sess)
-			case p.Recent && p.HideDevice:
+			case p.Recent || (p.SkipProject && p.HideDevice):
 				flat = append(flat, sess)
 			default:
 				regular = append(regular, sess)
 			}
 		}
-		if p.Recent {
+		if p.Recent || (p.SkipProject && p.HideDevice) {
+			continue
+		}
+		device := sidebarGroup{key: client.SidebarGroupKey{Host: h.ID, Section: "device"}, name: h.Name, sessions: regular}
+		if p.SkipProject {
 			if len(regular) > 0 {
-				v.groups = append(v.groups, sidebarGroup{key: client.SidebarGroupKey{Host: h.ID}, sessions: regular})
+				v.groups = append(v.groups, device)
 			}
 			continue
 		}
@@ -214,23 +373,45 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 				}
 			}
 		}
-		v.groups = append(v.groups, groups...)
+		if !p.HideDevice && p.DeviceFirst {
+			if len(groups) > 0 {
+				device.children = groups
+				v.groups = append(v.groups, device)
+			}
+		} else {
+			if !p.HideDevice {
+				for i, g := range groups {
+					if len(g.sessions) == 0 {
+						continue
+					}
+					child := device
+					child.key.Workspace = g.key.Workspace
+					child.sessions = g.sessions
+					groups[i].children = []sidebarGroup{child}
+				}
+			}
+			v.groups = append(v.groups, groups...)
+		}
 	}
 	if len(flat) > 0 {
 		v.groups = append(v.groups, sidebarGroup{sessions: flat})
 	}
 	compare := func(a, b client.Session) int {
-		if p.ByCreated {
+		if !p.Recent && p.ByCreated {
 			return b.CreatedAt.Compare(a.CreatedAt)
 		}
-		if p.ByTitle {
+		if !p.Recent && p.ByTitle {
 			return strings.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title))
 		}
 		return b.UpdatedAt.Compare(a.UpdatedAt)
 	}
 	for _, g := range v.groups {
 		slices.SortStableFunc(g.sessions, compare)
+		for _, child := range g.children {
+			slices.SortStableFunc(child.sessions, compare)
+		}
 	}
+	slices.SortStableFunc(v.working, compare)
 	slices.SortStableFunc(v.archive, compare)
 	slices.SortStableFunc(v.sleeping, compare)
 	if len(pins.sessions) > 0 {
@@ -240,7 +421,7 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 	return v
 }
 
-func (a *App) placementMenu(m *myui.Menu, sess client.Session, busy bool, lang Lang) {
+func (a *App) placementMenu(m *myui.Menu, sess client.Session, busy, needsUser bool, lang Lang) {
 	key := sess.Key()
 	p := a.sidebarPrefs.Peek()
 	archived := slices.Contains(p.Archived, key)
@@ -272,7 +453,7 @@ func (a *App) placementMenu(m *myui.Menu, sess client.Session, busy bool, lang L
 			sub.Item(sideRemoveFromSection[lang]).OnClick(func() { a.assignSection(key, "") })
 		})
 	}
-	a.sidebarCopyMenu(m, sess, lang, busy || archived)
+	a.sidebarCopyMenu(m, sess, lang, busy || archived || needsUser)
 	m.Separator()
 	if archived {
 		m.Item(sideUnarchive[lang]).Icon(sidebarIcons[icArchive]).OnClick(func() { a.placeSession(key, "") })
@@ -334,4 +515,195 @@ func (a *App) assignSection(key client.SessionKey, name string) {
 
 func withoutSnooze(list []client.SidebarSnooze, key client.SessionKey) []client.SidebarSnooze {
 	return slices.DeleteFunc(slices.Clone(list), func(v client.SidebarSnooze) bool { return v.Key == key })
+}
+
+func sidebarMainHeadingID(p client.SidebarPrefs) string {
+	switch {
+	case p.Recent:
+		return "activity"
+	case p.SkipProject && p.HideDevice:
+		return "sessions"
+	case p.SkipProject || (p.DeviceFirst && !p.HideDevice):
+		return "devices"
+	default:
+		return "projects"
+	}
+}
+
+func findSessionInList(list []client.Session, id string) (client.Session, bool) {
+	for _, sess := range list {
+		if sess.ID == id {
+			return sess, true
+		}
+	}
+	return client.Session{}, false
+}
+
+func findSessionFoldPath(g sidebarGroup, target client.SessionKey) ([]client.SidebarGroupKey, bool) {
+	if len(g.children) > 0 {
+		for _, child := range g.children {
+			if path, ok := findSessionFoldPath(child, target); ok {
+				if g.name != "" {
+					return append([]client.SidebarGroupKey{g.key}, path...), true
+				}
+				return path, true
+			}
+		}
+		return nil, false
+	}
+	if slices.ContainsFunc(g.sessions, func(s client.Session) bool { return s.Key() == target }) {
+		if g.name != "" {
+			return []client.SidebarGroupKey{g.key}, true
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func (a *App) cancelSidebarScroll() {
+	if a.sidebarScrollCancel != nil {
+		a.sidebarScrollCancel()
+		a.sidebarScrollCancel = nil
+	}
+}
+
+// openAndRevealSession selects a session and ensures its containing sidebar shelf or group is unfolded.
+func (a *App) openAndRevealSession(key client.SessionKey, pushMobile bool) {
+	a.selectSession(key, pushMobile)
+	if a.activeKey.Peek() == key {
+		a.revealSessionInSidebar(key)
+	}
+}
+
+// revealSessionInSidebar unfolds any collapsed shelf, heading, group, or hidden archive/filter
+// containing key (or its parent top-level session) and scrolls its sidebar row into view.
+func (a *App) revealSessionInSidebar(key client.SessionKey) {
+	if key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	byHost := a.sessionsByH.Peek()
+	sess, ok := findSessionInList(byHost[key.HostID], key.SessionID)
+	if !ok {
+		return
+	}
+	targetKey := key
+	if sess.ParentSessionID != "" {
+		targetKey = client.SessionKey{HostID: key.HostID, SessionID: sess.ParentSessionID}
+		parent, ok := findSessionInList(byHost[targetKey.HostID], targetKey.SessionID)
+		if !ok {
+			return
+		}
+		sess = parent
+	}
+
+	p := a.sidebarPrefs.Peek()
+	hosts := a.hosts.Peek()
+	workspaces := a.workspacesByH.Peek()
+	changed := false
+
+	// Clear active project filter if it hides the navigated session.
+	if p.ShowFilter && p.Filter.Host != "" {
+		wsValid := slices.ContainsFunc(workspaces[p.Filter.Host], func(ws client.Workspace) bool {
+			return ws.ID == p.Filter.Workspace
+		})
+		if wsValid && (sess.HostID != p.Filter.Host || sess.WorkspaceID != p.Filter.Workspace) {
+			p.Filter = client.SidebarGroupKey{}
+			changed = true
+		}
+	}
+
+	// Probe with ShowArchived enabled so archived sessions in non-Activity mode can be located and revealed.
+	probe := p
+	probe.ShowArchived = true
+	v := buildSidebar(hosts, workspaces, byHost, probe, a.lang.Peek(), time.Now())
+
+	hasTarget := func(list []client.Session) bool {
+		return slices.ContainsFunc(list, func(s client.Session) bool { return s.Key() == targetKey })
+	}
+	openShelf := func(id string) {
+		if !slices.Contains(p.OpenShelves, id) {
+			p.OpenShelves = append(slices.Clone(p.OpenShelves), id)
+			changed = true
+		}
+	}
+
+	switch {
+	case hasTarget(v.working):
+		openShelf("working")
+	case hasTarget(v.sleeping):
+		openShelf("sleep")
+	case hasTarget(v.archive):
+		if !p.Recent && !p.ShowArchived {
+			p.ShowArchived = true
+			changed = true
+		}
+		openShelf("archived")
+	default:
+		var path []client.SidebarGroupKey
+		underHeading := false
+		found := false
+		i := 0
+		for i < len(v.groups) && (v.groups[i].key.Section == "pinned" || strings.HasPrefix(v.groups[i].key.Section, "custom:")) {
+			if pth, ok := findSessionFoldPath(v.groups[i], targetKey); ok {
+				path = pth
+				found = true
+				break
+			}
+			i++
+		}
+		if !found {
+			for ; i < len(v.groups); i++ {
+				if pth, ok := findSessionFoldPath(v.groups[i], targetKey); ok {
+					path = pth
+					underHeading = true
+					found = true
+					break
+				}
+			}
+		}
+		if found {
+			if underHeading {
+				path = append([]client.SidebarGroupKey{{Section: "heading:" + sidebarMainHeadingID(p)}}, path...)
+			}
+			for _, fk := range path {
+				if slices.Contains(p.Folded, fk) {
+					p.Folded = withoutKey(p.Folded, fk)
+					changed = true
+				}
+			}
+		}
+	}
+
+	if changed {
+		a.saveSidebar(p)
+	}
+
+	a.cancelSidebarScroll()
+	if !changed {
+		if el, ok := a.sidebarRows[targetKey]; ok && el.Valid() {
+			a.pendingSidebarScroll = client.SessionKey{}
+			el.ScrollIntoView(myui.ScrollIntoViewOptions{})
+			return
+		}
+	}
+	a.pendingSidebarScroll = targetKey
+	if changed && a.ctx != nil {
+		// Re-ensure visibility after sidebarReveal finishes its 260ms expand animation.
+		a.sidebarScrollCancel = a.ctx.After(280*time.Millisecond, func() {
+			a.sidebarScrollCancel = nil
+			if a.pendingSidebarScroll == targetKey {
+				a.pendingSidebarScroll = client.SessionKey{}
+			}
+			cur := a.activeKey.Peek()
+			if parentID := a.activeSess.Peek().ParentSessionID; parentID != "" && cur.HostID != "" {
+				cur = client.SessionKey{HostID: cur.HostID, SessionID: parentID}
+			}
+			if cur != targetKey {
+				return
+			}
+			if el, ok := a.sidebarRows[targetKey]; ok && el.Valid() {
+				el.ScrollIntoView(myui.ScrollIntoViewOptions{})
+			}
+		})
+	}
 }

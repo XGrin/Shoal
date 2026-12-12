@@ -126,7 +126,7 @@ func (a *App) userText(r *transcriptRow) myui.Element {
 				title := unescapeChat.Replace(text[m[2]:m[3]])
 				myui.Row().Focusable().Role(myui.RoleButton).Label(title).Style(s.Align(s.Center), s.Gap(2), s.Padding(1, chipPad), s.Radius(chatRadius), s.Background(chatBackground), s.Cursor(s.CursorPointer), s.MaxWidth(460)).OnClick(func() {
 					if slices.ContainsFunc(a.sessionsByH.Peek()[key.HostID], func(sess client.Session) bool { return sess.Key() == key && sess.ParentSessionID == "" }) {
-						a.selectSession(key, false)
+						a.openAndRevealSession(key, false)
 					} else {
 						a.notifyToast([2]string{"会话已不可用", "Conversation unavailable"}[a.lang.Peek()], "error")
 					}

@@ -116,6 +116,12 @@ type SidebarSnooze struct {
 	Key   SessionKey `json:"key"`
 	Until time.Time  `json:"until"`
 }
+
+type SidebarUnarchived struct {
+	Key SessionKey `json:"key"`
+	At  time.Time  `json:"at"`
+}
+
 type SidebarGroupKey struct {
 	Host      string `json:"host"`
 	Workspace string `json:"workspace"`
@@ -128,35 +134,51 @@ type SidebarSection struct {
 }
 
 type SidebarPrefs struct {
-	Recent       bool              `json:"recent"`
-	ShowArchived bool              `json:"showArchived"`
-	ByTitle      bool              `json:"byTitle"`
-	ByCreated    bool              `json:"byCreated"`
-	HideDevice   bool              `json:"hideDevice"`
-	HideProvider bool              `json:"hideProvider"`
-	HideProject  bool              `json:"hideProject"`
-	HideActive   bool              `json:"hideActive"`
-	HideBranch   bool              `json:"hideBranch"`
-	HideLocation bool              `json:"hideLocation"`
-	Expanded     bool              `json:"expanded"`
-	ShowEmpty    bool              `json:"showEmpty"`
-	ShowFilter   bool              `json:"showFilter"`
-	Filter       SidebarGroupKey   `json:"filter"`
-	Sections     []SidebarSection  `json:"sections"`
-	Snoozed      []SidebarSnooze   `json:"snoozed"`
-	OpenShelves  []string          `json:"openShelves"`
-	Folded       []SidebarGroupKey `json:"folded"`
-	Pinned       []SessionKey      `json:"pinned"`
-	Archived     []SessionKey      `json:"archived"`
+	Recent           bool                `json:"recent"`
+	WorkingShelf     bool                `json:"workingShelf"`
+	ArchiveAfterDays int                 `json:"archiveAfterDays"`
+	ShowArchived     bool                `json:"showArchived"`
+	ByTitle          bool                `json:"byTitle"`
+	ByCreated        bool                `json:"byCreated"`
+	SkipProject      bool                `json:"skipProject"`
+	DeviceFirst      bool                `json:"deviceFirst"`
+	HideDevice       bool                `json:"hideDevice"`
+	HideProvider     bool                `json:"hideProvider"`
+	HideProject      bool                `json:"hideProject"`
+	HideActive       bool                `json:"hideActive"`
+	HideBranch       bool                `json:"hideBranch"`
+	HideLocation     bool                `json:"hideLocation"`
+	Expanded         bool                `json:"expanded"`
+	ShowEmpty        bool                `json:"showEmpty"`
+	ShowFilter       bool                `json:"showFilter"`
+	Filter           SidebarGroupKey     `json:"filter"`
+	Sections         []SidebarSection    `json:"sections"`
+	Snoozed          []SidebarSnooze     `json:"snoozed"`
+	Unarchived       []SidebarUnarchived `json:"unarchived,omitempty"`
+	OpenShelves      []string            `json:"openShelves"`
+	Folded           []SidebarGroupKey   `json:"folded"`
+	Pinned           []SessionKey        `json:"pinned"`
+	Archived         []SessionKey        `json:"archived"`
 }
 
-func DefaultSidebarPrefs() SidebarPrefs { return SidebarPrefs{Recent: true, ShowArchived: true} }
+func DefaultSidebarPrefs() SidebarPrefs {
+	return SidebarPrefs{
+		Recent:       true,
+		WorkingShelf: true,
+		ShowArchived: true,
+	}
+}
 
 func (p *SidebarPrefs) UnmarshalJSON(data []byte) error {
 	type raw SidebarPrefs
 	v := raw(DefaultSidebarPrefs())
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
+	}
+	if v.ArchiveAfterDays < 0 {
+		v.ArchiveAfterDays = 0
+	} else if v.ArchiveAfterDays > 3650 {
+		v.ArchiveAfterDays = 3650
 	}
 	// Earlier sidebar builds encoded open drawers inside folded project keys.
 	groups := v.Folded[:0]

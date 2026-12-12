@@ -593,7 +593,7 @@ func (a *App) renderSearchPaletteContent() {
 					subtitle: sub,
 					run: func() {
 						a.paletteOpen.Set(false)
-						a.selectSession(sess.Key(), false)
+						a.openAndRevealSession(sess.Key(), false)
 					},
 				})
 			}

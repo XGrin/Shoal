@@ -294,12 +294,20 @@ type App struct {
 
 	// Layout & overlays
 	sidebarOpen                 *myui.Signal[bool]
+	sectionEditing              *myui.Signal[string]
+	sectionEditName             *myui.Signal[string]
+	sectionEditFresh            bool
 	sidebarPrefs                *myui.Signal[client.SidebarPrefs]
+	activityRecentSig           *myui.Signal[bool]
+	activityWorkingSig          *myui.Signal[bool]
 	sidebarStore                *client.PrefsStore
 	sidebarWrite                chan error
 	sidebarPending              bool
 	sidebarSaved                client.SidebarPrefs
 	sidebarStepping             bool
+	sidebarRows                 map[client.SessionKey]myui.Element
+	pendingSidebarScroll        client.SessionKey
+	sidebarScrollCancel         func()
 	inspectorOpen               *myui.Signal[bool]
 	inspectorTab                *myui.Signal[int] // 0 Diff, 1 Host
 	settingsOpen                *myui.Signal[bool]
@@ -339,6 +347,7 @@ func NewApp(c client.Client, opts Options) *App {
 	if opts.GetInputPrefs != nil {
 		initInputPrefs = opts.GetInputPrefs()
 	}
+	initSidebarPrefs := opts.SidebarStore.LoadSidebar()
 	a := &App{
 		client:               c,
 		compose:              newComposerState(),
@@ -440,7 +449,11 @@ func NewApp(c client.Client, opts Options) *App {
 		remoteAddFormOpen:    myui.NewSignal(false),
 		sidebarOpen:          myui.NewSignal(true),
 		sidebarStore:         opts.SidebarStore,
-		sidebarPrefs:         myui.NewSignalFunc(opts.SidebarStore.LoadSidebar(), nil),
+		sectionEditing:       myui.NewSignal(""),
+		sectionEditName:      myui.NewSignal(""),
+		sidebarPrefs:         myui.NewSignalFunc(initSidebarPrefs, nil),
+		activityRecentSig:    myui.NewSignal(initSidebarPrefs.Recent),
+		activityWorkingSig:   myui.NewSignal(initSidebarPrefs.WorkingShelf),
 		inspectorOpen:        myui.NewSignal(false),
 		inspectorTab:         myui.NewSignal(0),
 		settingsOpen:         myui.NewSignal(false),
@@ -820,6 +833,8 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 		a.setClientErr(err)
 		return
 	}
+	a.pendingSidebarScroll = client.SessionKey{}
+	a.cancelSidebarScroll()
 	a.bannerErr.Set("")
 	a.settingsOpen.Set(false)
 	a.activeHost.Set(key.HostID)
@@ -2271,6 +2286,13 @@ func (a *App) applyEvent(ev client.Event) {
 	case client.EventSessionUpdated:
 		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
 			defer a.advanceQueue(*ev.Session)
+			if ev.Session.State == client.SessionWaitingApproval || ev.Session.State == client.SessionError {
+				wakeKey := ev.Session.Key()
+				if ev.Session.ParentSessionID != "" {
+					wakeKey = client.SessionKey{HostID: ev.HostID, SessionID: ev.Session.ParentSessionID}
+				}
+				a.snooze(wakeKey, time.Time{})
+			}
 		}
 		a.refreshDirectory()
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {

@@ -65,8 +65,26 @@ func TestComposerAcrossEngine(t *testing.T) {
 	if _, err = c.Complete(ctx, "local", p); err == nil {
 		t.Fatal("mixed workspaces accepted")
 	}
-	if err = c.RenameSession(ctx, sess.Key(), "renamed"); err != nil {
+	renamed := make(chan struct{}, 1)
+	unsubscribe := c.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventSessionUpdated && ev.Session != nil && ev.Session.Key() == sess.Key() && ev.Session.Title == "renamed" {
+			select {
+			case renamed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsubscribe()
+	if err = c.RenameSession(ctx, sess.Key(), " renamed "); err != nil {
 		t.Fatal(err)
+	}
+	if rows := c.Sessions("local", ws.ID); len(rows) != 1 || rows[0].Title != "renamed" {
+		t.Fatal("idle session title did not refresh after rename")
+	}
+	select {
+	case <-renamed:
+	case <-ctx.Done():
+		t.Fatal("missing rename notification")
 	}
 	opts := client.SendOptions{Attachments: []protocol.Attachment{{Name: "ref.txt", MIME: "text/plain", Data: []byte("private attachment body")}}}
 	if err = c.SendMessage(ctx, sess.Key(), "inspect", opts); err != nil {

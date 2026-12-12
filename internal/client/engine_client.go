@@ -65,6 +65,7 @@ type sessionCache struct {
 	itemByID         map[string]*Item
 	loaded           bool
 	lastAppliedSeq   int64
+	titleSeq         int64 // Rename replies can arrive ahead of the ordered transcript stream.
 	oldestOrder      int64
 	hasMoreBefore    bool
 	pendingApprovals map[string]bool
@@ -1918,6 +1919,7 @@ func (c *EngineClient) subscribeSessionLockedRPC(ctx context.Context, hostID, se
 }
 
 func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSnapshot) {
+	titleSeq := snap.LastSeq
 	var (
 		prevDraft   string
 		prevItems   []*Item
@@ -1927,6 +1929,10 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 	)
 	if existing, ok := hc.sessions[snap.Session.ID]; ok {
 		prevDraft = existing.session.Draft
+		if snap.LastSeq < existing.titleSeq {
+			snap.Session.Title = existing.session.Title
+			titleSeq = existing.titleSeq
+		}
 		if existing.loaded && existing.oldestOrder > 0 && snap.OldestOrder > existing.oldestOrder {
 			prevItems = existing.items
 			prevOldest = existing.oldestOrder
@@ -1994,6 +2000,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		itemByID:         byID,
 		loaded:           true,
 		lastAppliedSeq:   snap.LastSeq,
+		titleSeq:         titleSeq,
 		oldestOrder:      oldestOrder,
 		hasMoreBefore:    hasMoreBefore,
 		pendingApprovals: pending,
@@ -2373,7 +2380,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				}
 				sc.session.Provider = Provider(p.Turn.Provider)
 			}
-			if p.Title != "" {
+			if p.Title != "" && ev.Seq >= sc.titleSeq {
 				sc.session.Title = p.Title
 			}
 			if p.Model != "" {
@@ -2702,6 +2709,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			if json.Unmarshal(ev.Payload, &ps) == nil && ps.ID != "" {
 				updated := convertProtocolSession(hostID, ps)
 				updated.Draft = sc.session.Draft
+				if ev.Seq < sc.titleSeq {
+					updated.Title = sc.session.Title
+				}
 				sc.session = updated
 				sCopy := sc.session
 				out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
@@ -2734,6 +2744,11 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 		sess := convertProtocolSession(hc.host.ID, ps)
 		if existing, ok := hc.sessions[ps.ID]; ok {
 			sess.Draft = existing.session.Draft
+			if ps.LastSeq < existing.titleSeq {
+				sess.Title = existing.session.Title
+			} else {
+				existing.titleSeq = ps.LastSeq
+			}
 			existing.session = sess
 			nextMap[ps.ID] = existing
 		} else {
@@ -3080,6 +3095,29 @@ func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title 
 	}
 	ctx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()
-	_, err = rpc.UpdateSession(ctx, protocol.SessionUpdateParams{SessionID: key.SessionID, Title: &title})
-	return mapRPCError(err)
+	updated, err := rpc.UpdateSession(ctx, protocol.SessionUpdateParams{SessionID: key.SessionID, Title: &title})
+	if err != nil {
+		return mapRPCError(err)
+	}
+	// Idle sessions may have no subscription. Apply only the confirmed title
+	// without skipping any transcript events still in flight.
+	c.mu.Lock()
+	hc := c.hosts[key.HostID]
+	if hc == nil || hc.rpc != rpc {
+		c.mu.Unlock()
+		return nil
+	}
+	sc := hc.sessions[key.SessionID]
+	if sc == nil || updated.LastSeq <= max(sc.lastAppliedSeq, sc.titleSeq) {
+		c.mu.Unlock()
+		return nil
+	}
+	sc.titleSeq = updated.LastSeq
+	sc.session.Title = updated.Title
+	sc.session.UpdatedAt = updated.UpdatedAt
+	sc.session.ElapsedLabel = formatElapsed(updated.UpdatedAt)
+	sess := sc.session
+	c.mu.Unlock()
+	c.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
+	return nil
 }

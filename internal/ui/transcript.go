@@ -677,7 +677,11 @@ func activitySummary(rows []*transcriptRow, lang Lang) string {
 }
 
 func thinkingSpinner() {
-	myui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true)).Draw(func(p *myui.Painter, rc myui.Rect) {
+	thinkingSpinnerSized(16)
+}
+
+func thinkingSpinnerSized(size float32) {
+	myui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true)).Draw(func(p *myui.Painter, rc myui.Rect) {
 		phase := 0.0
 		if !p.ReduceMotion() {
 			p.AnimationFrame()
@@ -713,6 +717,18 @@ func thinkingSpinner() {
 			p.StrokePath(&path, float32(unit*2), colAccentTint.Mix(s.LightDark(s.Hex("#000000"), s.Hex("#ffffff")), float32(.6*stretch)))
 		}
 	})
+}
+
+// agentStatusIcon renders Zeron's StatusIcon for active/attention agent states.
+func agentStatusIcon(state client.SessionState, size float32) {
+	switch state {
+	case client.SessionRunning, client.SessionWaitingSubagents:
+		thinkingSpinnerSized(size)
+	case client.SessionWaitingApproval:
+		glyph(icStatusApproval, size, s.Palette.Warning)
+	case client.SessionError:
+		glyph(icStatusFailed, size, s.Palette.Danger)
+	}
 }
 
 func toolVerb(name string, status client.ToolStatus, lang Lang) string {

@@ -13,7 +13,10 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type sidebarLevel bool
+
 var (
+	icGrip       = parseIcon(`<path stroke-width="3" d="M9 5h.1M15 5h.1M9 12h.1M15 12h.1M9 19h.1M15 19h.1"/>`)
 	icDots       = parseIcon(`<path stroke-width="2.8" d="M4 12h.1M12 12h.1M20 12h.1"/>`)
 	icPull       = parseIcon(`<circle cx="5" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M5 8v8M19 16V8q0-3-3-3h-4m3-3-3 3 3 3"/>`)
 	icPointer    = parseIcon(`<path d="M4 3 21 10 13 13 10 21Z"/>`)
@@ -23,7 +26,7 @@ var (
 	icNext       = parseIcon(`<path d="M3 12h18M13 4l8 8-8 8"/>`)
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icPencil, icPin, icCopy, icMoon, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icGlobe, icArrowDown, icPointer, icPull} {
+		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icGlobe, icArrowDown, icPointer, icPull} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)
@@ -34,7 +37,10 @@ var (
 	}()
 )
 
-func sidebarProjectIcon() {
+func sidebarProjectIcon(p client.SidebarPrefs) {
+	if p.HideProject {
+		return
+	}
 	myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icPointer, 10, colTextSecondary) })
 }
 
@@ -48,7 +54,7 @@ func (a *App) stepSidebar(from, to *[]client.SessionKey) {
 			continue
 		}
 		a.sidebarStepping = true
-		a.selectSession(key, false)
+		a.openAndRevealSession(key, false)
 		a.sidebarStepping = false
 		if a.activeKey.Peek() == key && cur.SessionID != "" {
 			*to = append(*to, cur)
@@ -69,34 +75,6 @@ func (a *App) sidebarControls() {
 			a.placeSession(key, "pinned")
 		}
 	})
-	creating := myui.NewSignal(false)
-	myui.DialogBase(creating, func(backdrop, panel myui.Element) {
-		backdrop.Style(s.Background(s.RGBA(0, 0, 0, .12)))
-		panel.Style(s.Width(320), s.Radius(14), s.Padding(18), s.Gap(14), s.Background(colSurfaceRaised), s.Shadow(colMenuShadow))
-		name := myui.NewSignal("")
-		save := func() {
-			value := strings.TrimSpace(name.Peek())
-			if value == "" {
-				return
-			}
-			p := a.sidebarPrefs.Peek()
-			if slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return sec.Name == value }) {
-				a.notifyToast(sideSectionAlreadyExists[a.lang.Peek()], "error")
-				return
-			}
-			p.Sections = append(slices.Clone(p.Sections), client.SidebarSection{Name: value})
-			a.saveSidebar(p)
-			creating.Set(false)
-		}
-		cp := a.strPeek()
-		myui.Text(sideCreateSection[a.lang.Peek()]).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-		myui.TextInput(name).OnSubmit(save).Label(cp.FieldName).Style(s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(8), s.Background(colSurfaceSubtle))
-		myui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-			hostActionBtn(cp.Cancel, false, func() { creating.Set(false) })
-			hostActionBtn(cp.Save, true, save)
-		})
-	})
-
 	iconBtn(icBack, func() string { return sideBack[a.lang.Get()] }, func() { a.stepSidebar(&a.sidebarBack, &a.sidebarForward) }).Style(s.Width(24))
 	iconBtn(icNext, func() string { return sideForward[a.lang.Get()] }, func() { a.stepSidebar(&a.sidebarForward, &a.sidebarBack) }).Style(s.Width(24))
 	myui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center), s.Radius(6), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return sideSidebarViewOptions[a.lang.Get()] }).PopoverMenuButton(func(m *myui.Menu) {
@@ -105,33 +83,75 @@ func (a *App) sidebarControls() {
 		item := func(text [2]string, ic *myui.SVG) *myui.MenuItem {
 			return m.Item(text[lang]).Icon(sidebarIcons[ic])
 		}
-		toggle := func(text [2]string, ic *myui.SVG, v *bool, invert bool) {
-			item(text, ic).Trailing(checkMark(*v != invert)).OnClick(func() { p = a.sidebarPrefs.Peek(); *v = !*v; a.saveSidebar(p) })
+		toggle := func(text [2]string, ic *myui.SVG, v *bool, invert bool) *myui.MenuItem {
+			return item(text, ic).Trailing(checkMark(*v != invert)).OnClick(func() { p = a.sidebarPrefs.Peek(); *v = !*v; a.saveSidebar(p) })
 		}
 		heading := func(text [2]string) { m.Separator(); m.Item(text[lang]).Disabled(true) }
 		styleSidebarMenu(m)
-		item(sideActivity, icArchive).Trailing(checkMark(p.Recent)).OnClick(func() { p = a.sidebarPrefs.Peek(); p.Recent = true; a.saveSidebar(p) })
+		item(sideActivity, icArchive).Trailing(checkMark(p.Recent)).OnClick(func() {
+			next := a.sidebarPrefs.Peek()
+			next.Recent = !next.Recent
+			a.saveSidebar(next)
+			if next.Recent {
+				a.sweepAutoArchive(time.Now())
+			}
+		})
+		item(sideActivitySettings, icSettings).OnClick(func() {
+			a.settingsSection.Set(settingsSecActivity)
+			a.settingsOpen.Set(true)
+		})
 		item(sideAddProject, icPlus).OnClick(func() { a.openProjectPicker("", true, false) })
 		heading(sideOrganize)
-		item(sideByProject, icFolder).Trailing(checkMark(!p.Recent)).OnClick(func() { p = a.sidebarPrefs.Peek(); p.Recent = !p.Recent; a.saveSidebar(p) })
-		toggle(sideByDevice, icLaptop, &p.HideDevice, true)
-		item(sideNone, icArrowDown).Trailing(checkMark(p.Recent && p.HideDevice)).OnClick(func() { p = a.sidebarPrefs.Peek(); p.Recent = true; p.HideDevice = true; a.saveSidebar(p) })
+		for _, device := range []bool{p.DeviceFirst, !p.DeviceFirst} {
+			label, icon, hidden := sideByProject, icFolder, p.SkipProject
+			if device {
+				label, icon, hidden = sideByDevice, icLaptop, p.HideDevice
+			}
+			if !p.Recent {
+				icon = icGrip
+			}
+			entry := item(label, icon).Trailing(checkMark(!hidden)).Disabled(p.Recent).OnClick(func() {
+				next := a.sidebarPrefs.Peek()
+				if device {
+					next.HideDevice = !next.HideDevice
+				} else {
+					next.SkipProject = !next.SkipProject
+				}
+				a.saveSidebar(next)
+			})
+			if !p.Recent {
+				entry.Content(func(myui.MenuItemContent) {
+					myui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center)).Drag(sidebarLevel(device)).OnDrop(func(from sidebarLevel, _ myui.Point) {
+						if bool(from) != device {
+							next := a.sidebarPrefs.Peek()
+							next.DeviceFirst = !next.DeviceFirst
+							a.saveSidebar(next)
+						}
+					}).Children(func() { myui.Text(label[lang]).Style(s.FontSize(13)) })
+				})
+			}
+		}
+		item(sideNone, icArrowDown).Trailing(checkMark(p.SkipProject && p.HideDevice)).Disabled(p.Recent).OnClick(func() { p = a.sidebarPrefs.Peek(); p.SkipProject = true; p.HideDevice = true; a.saveSidebar(p) })
 		heading(sideSort)
-		item(sideLastUpdated, icArrowDown).Trailing(checkMark(!p.ByCreated && !p.ByTitle)).OnClick(func() { p = a.sidebarPrefs.Peek(); p.ByCreated = false; p.ByTitle = false; a.saveSidebar(p) })
-		item(sideCreated, icPlus).Trailing(checkMark(p.ByCreated)).OnClick(func() { p = a.sidebarPrefs.Peek(); p.ByCreated = true; p.ByTitle = false; a.saveSidebar(p) })
-		item(sideTitle, icPencil).Trailing(checkMark(p.ByTitle)).OnClick(func() { p = a.sidebarPrefs.Peek(); p.ByTitle = true; p.ByCreated = false; a.saveSidebar(p) })
+		item(sideLastUpdated, icArrowDown).Trailing(checkMark(!p.ByCreated && !p.ByTitle)).Disabled(p.Recent).OnClick(func() { p = a.sidebarPrefs.Peek(); p.ByCreated = false; p.ByTitle = false; a.saveSidebar(p) })
+		item(sideCreated, icPlus).Trailing(checkMark(p.ByCreated)).Disabled(p.Recent).OnClick(func() { p = a.sidebarPrefs.Peek(); p.ByCreated = true; p.ByTitle = false; a.saveSidebar(p) })
+		item(sideTitle, icPencil).Trailing(checkMark(p.ByTitle)).Disabled(p.Recent).OnClick(func() { p = a.sidebarPrefs.Peek(); p.ByTitle = true; p.ByCreated = false; a.saveSidebar(p) })
 		heading(sideShow)
 		toggle(sideBranch, icGitBranch, &p.HideBranch, true)
 		toggle(sideProvider, icCpu, &p.HideProvider, true)
 		toggle(sideProjectIcon, icPointer, &p.HideProject, true)
 		toggle(sideLocation, icGlobe, &p.HideLocation, true)
-		toggle(sideKeepActiveChatsVisible, icEye, &p.HideActive, true)
+		toggle(sideKeepActiveChatsVisible, icEye, &p.HideActive, true).Disabled(p.Recent)
 		toggle(sideProjectFilter, icFolder, &p.ShowFilter, false)
-		toggle(sideArchived, icArchive, &p.ShowArchived, false)
-		toggle(sideEmptyProjects, icFolder, &p.ShowEmpty, false)
+		if p.Recent {
+			item(sideArchived, icArchive).Trailing(checkMark(true)).Disabled(true)
+		} else {
+			toggle(sideArchived, icArchive, &p.ShowArchived, false)
+		}
+		toggle(sideEmptyProjects, icFolder, &p.ShowEmpty, false).Disabled(p.Recent)
 		m.Separator()
 		toggle(sideCompact, icArrowDown, &p.Expanded, true)
-		item(sideCreateSection, icPlus).OnClick(func() { creating.Set(true) })
+		item(sideCreateSection, icPlus).OnClick(a.createSidebarSection)
 	}).Children(func() { glyph(icDots, 15, colTextSecondary) })
 }
 
@@ -154,8 +174,11 @@ func (a *App) snooze(key client.SessionKey, until time.Time) {
 	p := a.sidebarPrefs.Peek()
 	now := time.Now()
 	if !until.IsZero() {
-		for _, sess := range a.sessionsByH.Peek()[key.HostID] {
-			if sess.Key() == key && sidebarBusy(sess, 0) || sess.ParentSessionID == key.SessionID && isSubagentActive(sess.State) {
+		sessions := a.sessionsByH.Peek()[key.HostID]
+		childApproval := parentNeedsApprovalMap(sessions)[key.SessionID]
+		for _, sess := range sessions {
+			if sess.Key() == key && (sidebarBusy(sess, 0) || sidebarNeedsUser(sess, childApproval)) ||
+				sess.ParentSessionID == key.SessionID && isSubagentActive(sess.State) {
 				return
 			}
 		}

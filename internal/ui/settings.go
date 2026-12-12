@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
@@ -15,6 +16,7 @@ const (
 	settingsSecProviders  = 2
 	settingsSecWorkspaces = 3
 	settingsSecShortcuts  = 4
+	settingsSecActivity   = 5
 )
 
 // desktopSettingsView mirrors Zeron's full-pane framed settings layout (zeron-10-settings-appearance.png),
@@ -58,6 +60,7 @@ func (a *App) desktopSettingsView() {
 						myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 							myui.Dynamic(func() {
 								cp := a.str()
+								lang := a.lang.Get()
 								q := strings.ToLower(strings.TrimSpace(a.settingsSearch.Get()))
 								matches := func(terms ...string) bool {
 									if q == "" {
@@ -73,13 +76,19 @@ func (a *App) desktopSettingsView() {
 
 								myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
 									showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language")
+									showActivity := matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
 									showKeys := matches(cp.Shortcuts, "shortcuts", "keyboard")
-									if showApp || showKeys {
+									if showApp || showActivity || showKeys {
 										myui.Column().Style(s.Gap(2)).Children(func() {
 											settingsGroupLabel(cp.SettingsGroupPersonal)
 											if showApp {
 												settingsNavRow(icPalette, func() string { return a.str().Appearance }, func() bool { return a.settingsSection.Get() == settingsSecAppearance }, func() {
 													a.settingsSection.Set(settingsSecAppearance)
+												})
+											}
+											if showActivity {
+												settingsNavRow(icInbox, func() string { return sideActivity[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecActivity }, func() {
+													a.settingsSection.Set(settingsSecActivity)
 												})
 											}
 											if showKeys {
@@ -128,6 +137,8 @@ func (a *App) desktopSettingsView() {
 							myui.Column().Style(s.Width(s.Fill), s.MaxWidth(620), s.Gap(22)).Children(func() {
 								myui.Dynamic(func() {
 									switch a.settingsSection.Get() {
+									case settingsSecActivity:
+										a.settingsActivitySection()
 									case settingsSecHosts:
 										a.settingsHostsSection(false)
 									case settingsSecProviders:
@@ -243,6 +254,102 @@ func (a *App) settingsAppearanceSection() {
 				segmentedPillTrack(func() {
 					segmentedPillChoice("简体中文", curLang == LangZH, func() { a.lang.Set(LangZH) })
 					segmentedPillChoice("English", curLang == LangEN, func() { a.lang.Set(LangEN) })
+				})
+			})
+		})
+	})
+}
+
+func (a *App) settingsActivitySection() {
+	lang := a.lang.Get()
+	myui.Watch(a.activityRecentSig.Get, func(on, _ bool) {
+		p := a.sidebarPrefs.Peek()
+		if on != p.Recent {
+			p.Recent = on
+			a.saveSidebar(p)
+			if on {
+				a.sweepAutoArchive(time.Now())
+			}
+		}
+	})
+	myui.Watch(a.activityWorkingSig.Get, func(on, _ bool) {
+		p := a.sidebarPrefs.Peek()
+		if on != p.WorkingShelf {
+			p.WorkingShelf = on
+			a.saveSidebar(p)
+		}
+	})
+
+	isOff := func() bool { return !a.activityRecentSig.Get() }
+
+	myui.Column().Style(s.Gap(22)).Children(func() {
+		myui.Column().Style(s.Gap(4)).Children(func() {
+			myui.Text(sideActivity[lang]).Style(s.FontSize(20), s.FontWeight(s.Semibold))
+			myui.Text(actSettingsDesc[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+		})
+
+		// Card 1: Activity sidebar master switch
+		myui.Column().Style(
+			s.Width(s.Fill), s.Radius(12), s.Overflow(s.Clip),
+			s.Background(colSurfaceSubtle),
+			s.BorderWidth(1), s.BorderColor(colHairline),
+		).Children(func() {
+			settingsGroupRow(actViewLabel[lang], actViewDesc[lang], false, func() {
+				myui.Switch(a.activityRecentSig, "").Label(actViewLabel[lang])
+			})
+		})
+
+		// Section 2: Activity list behavior (Working shelf + Sleep info)
+		myui.Column().Style(s.Gap(8)).Children(func() {
+			myui.Text(sideActivity[lang]).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.Padding(0, 2))
+			myui.Column().Style(
+				s.Width(s.Fill), s.Radius(12), s.Overflow(s.Clip),
+				s.Background(colSurfaceSubtle),
+				s.BorderWidth(1), s.BorderColor(colHairline),
+			).Disabled(isOff).Children(func() {
+				settingsGroupRow(actWorkingLabel[lang], actWorkingDesc[lang], true, func() {
+					myui.Switch(a.activityWorkingSig, "").Label(actWorkingLabel[lang])
+				})
+				settingsGroupRow(actSleepLabel[lang], actSleepDesc[lang], false, func() {})
+			})
+		})
+
+		// Section 3: Archiving (Auto-archive idle chats)
+		myui.Column().Style(s.Gap(8)).Children(func() {
+			myui.Text(actArchiveSection[lang]).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.Padding(0, 2))
+			myui.Column().Style(
+				s.Width(s.Fill), s.Radius(12), s.Overflow(s.Clip),
+				s.Background(colSurfaceSubtle),
+				s.BorderWidth(1), s.BorderColor(colHairline),
+			).Disabled(isOff).Children(func() {
+				settingsGroupRow(actArchiveLabel[lang], actArchiveDesc[lang], false, func() {
+					sel := myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+						s.Width(160), s.Height(34), s.Padding(0, 12), s.Radius(9), s.NoShrink(true),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+					).Focusable().Role(myui.RoleButton).Label(actArchiveLabel[lang]).PopoverMenuButton(func(m *myui.Menu) {
+						curLang := a.lang.Peek()
+						curDays := a.sidebarPrefs.Peek().ArchiveAfterDays
+						styleSidebarMenu(m)
+						for _, days := range activityArchiveAfterOptions {
+							days := days
+							m.Item(archiveAfterLabel(curLang, days)).Trailing(checkMark(curDays == days)).OnClick(func() {
+								p := a.sidebarPrefs.Peek()
+								if p.ArchiveAfterDays != days {
+									p.ArchiveAfterDays = days
+									a.saveSidebar(p)
+									a.sweepAutoArchive(time.Now())
+								}
+							})
+						}
+					})
+					sel.Children(func() {
+						myui.Text(func() string {
+							return archiveAfterLabel(a.lang.Get(), a.sidebarPrefs.Get().ArchiveAfterDays)
+						}).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.NoWrap(true))
+						glyph(icChevDown, 13, colTextSecondary)
+					})
 				})
 			})
 		})
