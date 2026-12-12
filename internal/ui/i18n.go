@@ -24,6 +24,7 @@ type copySet struct {
 	ParentConversation     string
 	SubagentAllowOnce      string
 	SubagentDeny           string
+	SubagentFinished       string
 	NewSession             string
 	Sessions               string
 	Settings               string
@@ -253,6 +254,7 @@ var copyZH = copySet{
 	ParentConversation:     "返回主会话",
 	SubagentAllowOnce:      "允许一次",
 	SubagentDeny:           "拒绝",
+	SubagentFinished:       "已完成",
 	AllHosts:               "全部主机",
 	NewSession:             "新建会话",
 	Sessions:               "会话",
@@ -483,6 +485,7 @@ var copyEN = copySet{
 	ParentConversation:     "Return to parent chat",
 	SubagentAllowOnce:      "Allow once",
 	SubagentDeny:           "Deny",
+	SubagentFinished:       "Finished",
 	AllHosts:               "All hosts",
 	NewSession:             "New session",
 	Sessions:               "Sessions",

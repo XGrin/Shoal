@@ -1167,8 +1167,8 @@ func TestSubagentActivityReplacesSuccessfulToolRow(t *testing.T) {
 	app.setActiveSession(sess)
 	app.setTranscriptRows([]*transcriptRow{tool, child})
 	rows := app.displayRows()
-	if slices.Contains(rows, tool) || !slices.Contains(rows, child) || !slices.Contains(rows, app.pendingThinkRow) {
-		t.Fatal("waiting parent should show the child activity without a second invocation row")
+	if slices.Contains(rows, tool) || !slices.Contains(rows, child) || slices.Contains(rows, app.pendingThinkRow) {
+		t.Fatal("waiting parent should show the child activity without a second invocation row or a waiting-subagents placeholder row")
 	}
 	if got := activitySummary(child.group.members.Peek(), LangEN); got != "Started 1 subagent" {
 		t.Fatalf("unexpected activity summary %q", got)
@@ -1343,14 +1343,18 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 		t.Fatalf("subagentState(running, idle) = %v, want running", got)
 	}
 
-	// sendMessage must ignore Enter when session is waiting for subagents.
+	// Matching Zeron: waiting on background subagents does NOT show a Stop button or block sending a new message.
+	if ap := app.pendingApprovalPeek(); ap != nil && ap.approval != nil {
+		app.resolveApproval(ap.approval.ID, true)
+		tt.Frame()
+	}
 	sess := app.activeSess.Peek()
 	sess.State = client.SessionWaitingSubagents
 	app.setActiveSession(sess)
-	app.draft.Set("should not send while waiting")
+	app.draft.Set("follow-up while waiting")
 	app.sendMessage()
-	if app.draft.Peek() != "should not send while waiting" {
-		t.Fatalf("sendMessage sent draft while SessionWaitingSubagents: draft=%q", app.draft.Peek())
+	if app.draft.Peek() != "" {
+		t.Fatalf("sendMessage should allow sending while SessionWaitingSubagents (matching Zeron): draft=%q", app.draft.Peek())
 	}
 
 	// sameLocationPath handles symlinked paths cleanly.
@@ -1460,7 +1464,11 @@ func TestFloatingComposerOverlayDoesNotClipTranscriptAndPassesScrollThrough(t *t
 		t.Fatalf("wheel scroll beside collapsed subagent pill was blocked (pt=%+v)", openMarginPt)
 	}
 
-	// 3. Collapsed Subagents pill and Jump-to-latest pill must share the exact same height and vertical baseline.
+	// 3. Collapsed Subagents pill and Jump-to-latest pill must share the exact same height and vertical baseline,
+	// and pair symmetrically centered around the transcript pane center with an 8pt gap (matching Zeron).
+	// Advance past the 220ms horizontal pairing transition before asserting geometry.
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
 	pillRect, ok = tt.Find("子代理")
 	if !ok {
 		t.Fatal("missing subagent pill after scroll")
@@ -1474,6 +1482,14 @@ func TestFloatingComposerOverlayDoesNotClipTranscriptAndPassesScrollThrough(t *t
 	}
 	if rectsOverlap(pillRect, jumpRect) {
 		t.Fatalf("wide desktop pills unexpectedly overlap: subagent=%+v jump=%+v", pillRect, jumpRect)
+	}
+	pairCenter := (jumpRect.X + pillRect.X + pillRect.W) / 2
+	paneCenter := listRect.X + listRect.W/2
+	if math.Abs(float64(pairCenter-paneCenter)) > 2.5 {
+		t.Fatalf("paired floating pills not centered: pairCenter=%.1f paneCenter=%.1f jump=%+v sub=%+v", pairCenter, paneCenter, jumpRect, pillRect)
+	}
+	if gap := pillRect.X - (jumpRect.X + jumpRect.W); math.Abs(float64(gap-composerDockGap)) > 2.5 {
+		t.Fatalf("paired floating pill gap = %.1f, want %.1f (jump=%+v sub=%+v)", gap, composerDockGap, jumpRect, pillRect)
 	}
 
 	// 4. Scrolling over the empty middle of the footer metadata bar forwards scroll to the transcript list.
@@ -1545,20 +1561,22 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		w, h       float32
-		withParent bool
+		name        string
+		w, h        float32
+		withParent  bool
+		expectAbove bool
 	}{
-		{name: "mobile_390", w: 390, h: 760, withParent: false},
-		{name: "narrow_desktop_with_sidebar", w: 720, h: 760, withParent: false},
-		{name: "wide_desktop_stacked_parent_and_subagent_pills", w: 1160, h: 760, withParent: true},
+		{name: "mobile_390", w: 390, h: 760, withParent: false, expectAbove: true},
+		{name: "narrow_desktop_with_sidebar", w: 720, h: 760, withParent: false, expectAbove: false},
+		{name: "ultra_narrow_tablet_overflow_fallback", w: 640, h: 760, withParent: false, expectAbove: false},
+		{name: "wide_desktop_stacked_parent_and_subagent_pills", w: 1160, h: 760, withParent: true, expectAbove: true},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			app := makeApp(tc.withParent)
 			sess := app.activeSess.Peek()
-			if tc.w < 680 {
+			if tc.w < 640 {
 				app.router.Replace(fmt.Sprintf("/session/%s/%s", sess.HostID, sess.ID))
 			}
 			tt := myui.NewTester(app.View, tc.w, tc.h)
@@ -1567,6 +1585,7 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 
 			listRect := app.listEl.Bounds()
 			tt.Scroll(myui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}, 0, -280)
+			tt.Advance(300 * time.Millisecond)
 			settleFrames(tt)
 
 			if app.listEl.AtEnd() {
@@ -1583,8 +1602,23 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 			if rectsOverlap(jumpRect, subRect) {
 				t.Fatalf("jump-to-latest pill overlaps subagent pill: jump=%+v sub=%+v", jumpRect, subRect)
 			}
-			if jumpRect.Y+jumpRect.H > subRect.Y+1 {
-				t.Fatalf("expected jump-to-latest pill above subagent pill on %s: jump=%+v sub=%+v", tc.name, jumpRect, subRect)
+			paneCenter := listRect.X + listRect.W/2
+			if tc.expectAbove {
+				if jumpRect.Y+jumpRect.H > subRect.Y+1 {
+					t.Fatalf("expected jump-to-latest pill above subagent pill on %s: jump=%+v sub=%+v", tc.name, jumpRect, subRect)
+				}
+				jumpCenter := jumpRect.X + jumpRect.W/2
+				if math.Abs(float64(jumpCenter-paneCenter)) > 2.5 {
+					t.Fatalf("stacked jump-to-latest pill not centered on %s: jumpCenter=%.1f paneCenter=%.1f", tc.name, jumpCenter, paneCenter)
+				}
+			} else {
+				pairCenter := (jumpRect.X + subRect.X + subRect.W) / 2
+				if math.Abs(float64(pairCenter-paneCenter)) > 2.5 {
+					t.Fatalf("paired pills not centered on %s: pairCenter=%.1f paneCenter=%.1f", tc.name, pairCenter, paneCenter)
+				}
+				if gap := subRect.X - (jumpRect.X + jumpRect.W); math.Abs(float64(gap-composerDockGap)) > 2.5 {
+					t.Fatalf("paired pill gap on %s = %.1f, want %.1f", tc.name, gap, composerDockGap)
+				}
 			}
 			if tc.withParent {
 				parentRect, ok := tt.Find("返回主会话")
@@ -1683,6 +1717,315 @@ func TestFloatingComposerShortWindowAndExpandedDockKeepAtEndAlive(t *testing.T) 
 	settleFrames(tt)
 	if !app.listEl.AtEnd() {
 		t.Fatal("ScrollToEnd failed to restore AtEnd on short viewport")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestSubagentDockVisibilityMatchesZeron(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionIdle
+	sess.ActiveTurnID = "turn-vis"
+	app.setActiveSession(sess)
+
+	done1 := newTranscriptRow(client.Item{
+		ID: "done-1", TurnID: "turn-vis", CreatedAt: time.Now().Add(-30 * time.Second),
+		Kind: client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			ChildSessionID: "c-done-1", Title: "已完成任务一", Detail: "completed", Provider: client.ProviderPi,
+		},
+	})
+	done2 := newTranscriptRow(client.Item{
+		ID: "done-2", TurnID: "turn-vis", CreatedAt: time.Now().Add(-20 * time.Second),
+		Kind: client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			ChildSessionID: "c-done-2", Title: "失败任务二", Detail: "failed", Provider: client.ProviderCodex,
+		},
+	})
+	app.setTranscriptRows([]*transcriptRow{done1, done2})
+
+	tt := myui.NewTester(app.View, 1160, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. When all subagents are already finished and tray is collapsed, Zeron hides the Subagents pill completely.
+	if _, ok := tt.Find("子代理"); ok {
+		t.Fatal("expected Subagents pill to be hidden when all subagents are finished")
+	}
+
+	// 2. Adding an active subagent shows the pill with active count (1, not total 3),
+	// and folds the 2 finished subagents behind a collapsible "已完成 2" toggle when expanded.
+	activeRow := newTranscriptRow(client.Item{
+		ID: "run-1", TurnID: "turn-vis", CreatedAt: time.Now().Add(-5 * time.Second),
+		Kind: client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			ChildSessionID: "c-run-1", Title: "运行中任务", Detail: "running", Provider: client.ProviderPi,
+		},
+	})
+	app.setTranscriptRows([]*transcriptRow{done1, done2, activeRow})
+	settleFrames(tt)
+
+	if _, ok := tt.Find("子代理"); !ok {
+		t.Fatal("expected Subagents pill to appear while a subagent is running")
+	}
+	if err := tt.Click("子代理"); err != nil {
+		t.Fatalf("expand subagent dock failed: %v", err)
+	}
+	for range 20 {
+		tt.Frame()
+	}
+	if !tt.HasText("已完成 2") {
+		t.Fatalf("expected folded finished-subagents toggle '已完成 2', texts=%v", tt.Texts())
+	}
+	if err := tt.Click("已完成 2"); err != nil {
+		t.Fatalf("clicking finished toggle failed: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("已完成任务一") {
+		t.Fatal("expected finished subagent row to appear after expanding finished toggle")
+	}
+
+	// 3. When the last running subagent finishes while the tray is open, keep the tray open until collapsed;
+	// collapsing it must immediately hide the Subagents pill.
+	n := activeRow.notice.Peek()
+	n.Detail = "completed"
+	activeRow.notice.Set(n)
+	settleFrames(tt)
+
+	if _, ok := tt.Find("子代理"); !ok {
+		t.Fatal("expected expanded Subagents tray to remain open after last active subagent finishes")
+	}
+	if err := tt.Click("子代理"); err != nil {
+		t.Fatalf("collapse subagent dock failed: %v", err)
+	}
+	for range 20 {
+		tt.Frame()
+	}
+	if _, ok := tt.Find("子代理"); ok {
+		t.Fatal("expected Subagents pill to disappear immediately after collapsing when all subagents are finished")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestSubagentSessionsHiddenFromSidebarMobileAndPalette(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	parent := app.activeSess.Peek()
+	parent.Title = "主会话任务"
+	app.setActiveSession(parent)
+
+	runningChild := client.Session{
+		ID:              "child-hidden-run",
+		HostID:          parent.HostID,
+		ParentSessionID: parent.ID,
+		Title:           "隐藏子代理运行中",
+		Provider:        client.ProviderPi,
+		State:           client.SessionRunning,
+		UpdatedAt:       time.Now(),
+	}
+	doneChild := client.Session{
+		ID:              "child-hidden-done",
+		HostID:          parent.HostID,
+		ParentSessionID: parent.ID,
+		Title:           "隐藏子代理已完成",
+		Provider:        client.ProviderCodex,
+		State:           client.SessionIdle,
+		UpdatedAt:       time.Now().Add(-time.Minute),
+	}
+
+	// Put child sessions first to also verify firstTopLevelSession skips them.
+	all := []client.Session{runningChild, doneChild, parent}
+	first, ok := firstTopLevelSession(all)
+	if !ok || first.ID != parent.ID {
+		t.Fatalf("firstTopLevelSession picked %+v (ok=%v), want parent %q", first, ok, parent.ID)
+	}
+
+	app.sessionsByH.Set(map[string][]client.Session{parent.HostID: all})
+	app.setTranscriptRows(nil)
+
+	// 1. Desktop sidebar must show only top-level sessions and never show child subagent sessions.
+	tt := myui.NewTester(app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if !tt.HasText("主会话任务") {
+		t.Fatal("expected parent session in desktop sidebar")
+	}
+	if tt.HasText("隐藏子代理运行中") || tt.HasText("隐藏子代理已完成") {
+		t.Fatalf("subagent session leaked into desktop sidebar: %v", tt.Texts())
+	}
+	// Parent session row displays active subagent count badge ("1").
+	if !tt.HasText("1") {
+		t.Fatalf("expected active subagent count badge on parent sidebar row, texts=%v", tt.Texts())
+	}
+
+	// Deleting a parent while viewing its child session must navigate away cleanly (not stay on orphaned child).
+	mock := client.NewMockClient(client.MockOptions{})
+	delApp := NewApp(mock, Options{Lang: LangZH, Theme: ThemeLight})
+	delParent := delApp.activeSess.Peek()
+	if ap := delApp.pendingApprovalPeek(); ap != nil && ap.approval != nil {
+		delApp.resolveApproval(ap.approval.ID, true)
+	}
+	delChild := client.Session{
+		ID:              "orphan-child",
+		HostID:          delParent.HostID,
+		ParentSessionID: delParent.ID,
+		Title:           "已完成子会话",
+		Provider:        client.ProviderPi,
+		State:           client.SessionIdle,
+	}
+	delApp.setActiveSession(delChild)
+	delApp.deleteSession(delParent.Key())
+	if delApp.activeKey.Peek().SessionID == delChild.ID {
+		t.Fatal("deleting parent session left active view stranded on orphaned child session")
+	}
+
+	// 2. Command/search palette must also hide subagent sessions.
+	app.openSearchPalette()
+	settleFrames(tt)
+	if tt.HasText("隐藏子代理运行中") || tt.HasText("隐藏子代理已完成") {
+		t.Fatalf("subagent session leaked into command palette: %v", tt.Texts())
+	}
+	app.paletteOpen.Set(false)
+	tt.Frame()
+
+	// 3. Mobile home feed must hide subagent sessions as well.
+	app.router.Replace("/hosts")
+	ttMobile := myui.NewTester(app.View, 390, 760)
+	defer ttMobile.Close()
+	settleFrames(ttMobile)
+
+	if !ttMobile.HasText("主会话任务") {
+		t.Fatal("expected parent session in mobile home list")
+	}
+	if ttMobile.HasText("隐藏子代理运行中") || ttMobile.HasText("隐藏子代理已完成") {
+		t.Fatalf("subagent session leaked into mobile home list: %v", ttMobile.Texts())
+	}
+}
+
+func TestWaitingSubagentsComposerButtonAndCenteredJumpAndLoadEarlierRow(t *testing.T) {
+	earlier := make([]client.Item, 0, 12)
+	for i := range 12 {
+		earlier = append(earlier, client.Item{
+			ID:       fmt.Sprintf("older-%02d", i),
+			TurnID:   "turn-older",
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("Older historical message %02d\n\nExtra line to occupy height.", i),
+		})
+	}
+	hc := transcriptHistoryClient{Client: client.NewMockClient(client.MockOptions{}), earlier: earlier}
+	app := NewApp(hc, Options{Lang: LangZH, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionWaitingSubagents
+	sess.ActiveTurnID = ""
+	app.setActiveSession(sess)
+	app.hasMoreItems.Set(true)
+
+	rows := make([]*transcriptRow, 0, 20)
+	for i := range 20 {
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID:       fmt.Sprintf("wmsg-%02d", i),
+			TurnID:   "turn-w",
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("Conversation message %02d with enough text to scroll.", i),
+		}))
+	}
+	app.setTranscriptRows(rows)
+
+	tt := myui.NewTester(app.View, 1160, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. Waiting for subagents must NOT render "等待子代理" in transcript, and composer button must be Send (not Stop).
+	if tt.HasText("等待子代理") {
+		t.Fatal("transcript should not show '等待子代理' placeholder row")
+	}
+	if _, ok := tt.Find("停止"); ok {
+		t.Fatal("composer button must be Send (not Stop) when session is only waiting on background subagents")
+	}
+	if _, ok := tt.Find("发送"); !ok {
+		t.Fatal("expected Send button in composer while waiting on background subagents")
+	}
+
+	// 1b. While parent turn is actively running or awaiting approval, typing draft text MUST keep Stop clickable.
+	sess.State = client.SessionRunning
+	app.setActiveSession(sess)
+	app.draft.Set("draft typed while running")
+	settleFrames(tt)
+	if _, ok := tt.Find("停止"); !ok {
+		t.Fatal("Stop button disappeared when draft was non-empty during SessionRunning")
+	}
+	sess.State = client.SessionWaitingApproval
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	if _, ok := tt.Find("停止"); !ok {
+		t.Fatal("Stop button disappeared when draft was non-empty during SessionWaitingApproval")
+	}
+	app.draft.Set("")
+	sess.State = client.SessionWaitingSubagents
+	app.setActiveSession(sess)
+	settleFrames(tt)
+
+	// 2. When no subagent pill is shown, scrolling up centers "回到底部" dead-center in the transcript pane.
+	listRect := app.listEl.Bounds()
+	tt.Scroll(myui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}, 0, -260)
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+
+	jumpRect, ok := tt.Find("回到底部")
+	if !ok {
+		t.Fatal("missing centered jump-to-latest pill")
+	}
+	jumpCenter := jumpRect.X + jumpRect.W/2
+	paneCenter := listRect.X + listRect.W/2
+	if math.Abs(float64(jumpCenter-paneCenter)) > 2.5 {
+		t.Fatalf("alone jump-to-latest pill not centered: jumpCenter=%.1f paneCenter=%.1f rect=%+v list=%+v", jumpCenter, paneCenter, jumpRect, listRect)
+	}
+
+	// 3. "加载更早消息" lives at the top of the transcript list, and clicking it keeps the previously first
+	// visible real message ("Conversation message 00") anchored in view instead of jumping to "Older historical message 00".
+	app.listEl.ScrollTo(0, s.Start)
+	settleFrames(tt)
+	loadRect, ok := tt.Find("加载更早消息")
+	if !ok {
+		t.Fatal("missing '加载更早消息' pill at top of transcript list")
+	}
+	if loadRect.Y < listRect.Y {
+		t.Fatalf("'加载更早消息' rendered outside transcript list above top edge: load=%+v list=%+v", loadRect, listRect)
+	}
+	loadCenter := loadRect.X + loadRect.W/2
+	if math.Abs(float64(loadCenter-paneCenter)) > 2.5 {
+		t.Fatalf("'加载更早消息' pill not centered: loadCenter=%.1f paneCenter=%.1f", loadCenter, paneCenter)
+	}
+	if err := tt.Click("加载更早消息"); err != nil {
+		t.Fatalf("clicking '加载更早消息' failed: %v", err)
+	}
+	settleFrames(tt)
+	firstVisible, _ := app.listEl.Visible()
+	if firstVisible < len(earlier)-1 {
+		t.Fatalf("loading earlier items lost scroll anchor: firstVisible=%d (jumped into oldest prepended items, want around %d)", firstVisible, len(earlier))
+	}
+
+	// 4. Verify width-overflow fallback in pairedDockPillWidth cleanly disables side-by-side pairing on narrow panes.
+	narrowMetrics := &composerDockMetrics{
+		paneWidth:       myui.NewSignal(float32(210)),
+		jumpVisible:     myui.NewSignal(true),
+		jumpWidth:       myui.NewSignal(float32(96)),
+		hasParentPill:   myui.NewSignal(false),
+		parentPillWidth: myui.NewSignal(float32(0)),
+		hasSubagentPill: myui.NewSignal(true),
+		subagentPillW:   myui.NewSignal(float32(96)),
+		dockOpen:        myui.NewSignal(false),
+	}
+	if _, paired := pairedDockPillWidth(layoutDesktop, narrowMetrics, false); paired {
+		t.Fatal("expected pairedDockPillWidth to fall back to stacked layout when paneWidth < jumpW+pillW+gap+36")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

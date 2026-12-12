@@ -96,6 +96,16 @@ func (a *App) desktopSidebar() {
 		})
 
 		// Unified session feed across all hosts (T3-style: no sidebar host switcher; host management lives in Settings)
+		selectedKey := myui.NewMemo(func() client.SessionKey {
+			if a.settingsOpen.Get() {
+				return client.SessionKey{}
+			}
+			curKey := a.activeKey.Get()
+			if parentID := a.activeSess.Get().ParentSessionID; parentID != "" && curKey.HostID != "" {
+				return client.SessionKey{HostID: curKey.HostID, SessionID: parentID}
+			}
+			return curKey
+		})
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			myui.Dynamic(func() {
 				hosts := a.hosts.Get()
@@ -106,7 +116,7 @@ func (a *App) desktopSidebar() {
 					totalShown := 0
 					for _, h := range hosts {
 						h := h
-						sessions := sessMap[h.ID]
+						sessions, runningSubs := partitionSidebarSessions(sessMap[h.ID])
 						totalShown += len(sessions)
 						if len(sessions) == 0 {
 							continue
@@ -141,10 +151,11 @@ func (a *App) desktopSidebar() {
 							for _, sess := range sessions {
 								sess := sess
 								sKey := sess.Key()
+								activeSubs := runningSubs[sess.ID]
 								sessTitle := displaySessionTitle(cp, sess.Title)
 								row := myui.Row().Style(s.Dynamic(func() s.Attr {
 									bg := s.Transparent
-									if a.activeKey.Get() == sKey && !a.settingsOpen.Get() {
+									if selectedKey.Get() == sKey {
 										bg = colRowSelected
 									}
 									return s.Of(
@@ -158,7 +169,10 @@ func (a *App) desktopSidebar() {
 									Label(fmt.Sprintf("%s · %s · %s", sessTitle, sess.Provider, sessionStatusText(cp, sess.State))).
 									OnClick(func() { a.selectSession(sKey, false) }).
 									ContextMenu(func(m *myui.Menu) {
-										busy := sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval
+										busy := sess.State == client.SessionRunning ||
+											sess.State == client.SessionWaitingApproval ||
+											sess.State == client.SessionWaitingSubagents ||
+											activeSubs > 0
 										it := m.Item(cp.DeleteSession).OnClick(func() {
 											a.deleteSession(sKey)
 										})
@@ -172,11 +186,14 @@ func (a *App) desktopSidebar() {
 									agentMark(sess.Provider, 12.5)
 									myui.Text(sessTitle).Style(s.Dynamic(func() s.Attr {
 										col := colTextSecondary
-										if a.activeKey.Get() == sKey && !a.settingsOpen.Get() {
+										if selectedKey.Get() == sKey {
 											col = s.Palette.Text
 										}
 										return s.Of(s.FontSize(13), s.TextColor(col), s.MaxLines(1), s.Grow(1), s.MinWidth(0))
 									}))
+									if activeSubs > 0 {
+										sidebarSubagentBadge(activeSubs)
+									}
 									myui.Text(sess.ElapsedLabel).Style(
 										s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true),
 									)
@@ -342,8 +359,10 @@ func (a *App) mobileHomeView() {
 					}
 					for _, h := range hosts {
 						h := h
-						for _, sess := range sessMap[h.ID] {
+						topSessions, runningSubs := partitionSidebarSessions(sessMap[h.ID])
+						for _, sess := range topSessions {
 							sess := sess
+							activeSubs := runningSubs[sess.ID]
 							ws := a.workspaceFor(h.ID, sess.WorkspaceID)
 							wsLabel := ws.Name
 							if wsLabel == "" {
@@ -363,6 +382,9 @@ func (a *App) mobileHomeView() {
 									myui.Text(fmt.Sprintf("%s @ %s", wsLabel, h.Name)).Style(
 										s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 									)
+									if activeSubs > 0 {
+										sidebarSubagentBadge(activeSubs)
+									}
 									if sess.State == client.SessionWaitingApproval {
 										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
 											statusDot(s.Palette.Warning, 6)
@@ -395,6 +417,52 @@ func (a *App) mobileHomeView() {
 				})
 			})
 		})
+	})
+}
+
+// partitionSidebarSessions hides delegated subagent sessions from top-level sidebar lists
+// (matching Zeron) and aggregates active subagent counts per parent session.
+func partitionSidebarSessions(sessions []client.Session) (topLevel []client.Session, runningByParent map[string]int) {
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	topLevel = make([]client.Session, 0, len(sessions))
+	for _, sess := range sessions {
+		if sess.ParentSessionID != "" {
+			if isSubagentActive(sess.State) {
+				if runningByParent == nil {
+					runningByParent = make(map[string]int)
+				}
+				runningByParent[sess.ParentSessionID]++
+			}
+			continue
+		}
+		topLevel = append(topLevel, sess)
+	}
+	return topLevel, runningByParent
+}
+
+func firstTopLevelSession(sessions []client.Session) (client.Session, bool) {
+	for _, sess := range sessions {
+		if sess.ParentSessionID == "" {
+			return sess, true
+		}
+	}
+	return client.Session{}, false
+}
+
+func sidebarSubagentBadge(count int) {
+	label := fmt.Sprint(count)
+	if count > 99 {
+		label = "99+"
+	}
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+		s.Height(16), s.Padding(0, 5), s.Radius(8), s.NoShrink(true),
+		s.Background(colAccentTint.Alpha(0.11)),
+	).Children(func() {
+		statusDot(colAccentTint, 5)
+		myui.Text(label).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colAccentTint))
 	})
 }
 

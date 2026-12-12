@@ -82,13 +82,50 @@ func effortLabel(cp copySet, v float64) string {
 }
 
 type composerDockMetrics struct {
-	dockHeight    *myui.Signal[float32]
-	baseHeight    *myui.Signal[float32]
-	footerHeight  *myui.Signal[float32]
-	paneWidth     *myui.Signal[float32]
-	paneHeight    *myui.Signal[float32]
-	dockOpen      *myui.Signal[bool]
-	forwardScroll func(myui.ScrollEvent) bool
+	dockHeight      *myui.Signal[float32]
+	baseHeight      *myui.Signal[float32]
+	footerHeight    *myui.Signal[float32]
+	paneWidth       *myui.Signal[float32]
+	paneHeight      *myui.Signal[float32]
+	jumpVisible     *myui.Signal[bool]
+	jumpWidth       *myui.Signal[float32]
+	hasParentPill   *myui.Signal[bool]
+	parentPillWidth *myui.Signal[float32]
+	hasSubagentPill *myui.Signal[bool]
+	subagentPillW   *myui.Signal[float32]
+	dockOpen        *myui.Signal[bool]
+	forwardScroll   func(myui.ScrollEvent) bool
+}
+
+// pairedDockPillWidth reports whether the "Jump to latest" pill should pair horizontally
+// beside a single collapsed dock pill ("Subagents" or "Return to parent chat"), returning
+// that collapsed pill's measured width. Visibility signals are decoupled from cached widths
+// so state toggles never drop measured widths or rely on fragile height heuristics.
+func pairedDockPillWidth(mode layoutMode, m *composerDockMetrics, hasApproval bool) (float32, bool) {
+	if m == nil || mode == layoutMobile || m.dockOpen.Get() || hasApproval || !m.jumpVisible.Get() {
+		return 0, false
+	}
+	hasParent := m.hasParentPill.Get()
+	hasSub := m.hasSubagentPill.Get()
+	if hasParent == hasSub {
+		// Either zero collapsed pills or two stacked pills: Jump pill centers alone.
+		return 0, false
+	}
+	var pillW float32
+	if hasSub {
+		pillW = m.subagentPillW.Get()
+	} else {
+		pillW = m.parentPillWidth.Get()
+	}
+	jumpW := m.jumpWidth.Get()
+	if pillW <= 0 || jumpW <= 0 {
+		return 0, false
+	}
+	paneW := m.paneWidth.Get()
+	if paneW > 0 && jumpW+pillW+composerDockGap+36 > paneW {
+		return 0, false
+	}
+	return pillW, true
 }
 
 func setFloatIfChanged(sig *myui.Signal[float32], v float32) {
@@ -154,7 +191,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				stack.PassThrough(func() bool { return !open.Get() })
 			}
 			stack.Children(func() {
-				a.delegationDock(open)
+				a.delegationDock(open, metrics, mode)
 				compact := !centered && mode != layoutMobile
 				cardEl = myui.Column().Style(
 					s.Width(s.Fill), s.Radius(25), s.Padding(15, 11, 11, 11), s.Gap(8),
@@ -1174,11 +1211,14 @@ func popDisabledRow(title, subtitle string) {
 }
 
 func (a *App) sendCircleButton() {
-	isRunning := func() bool {
+	// Show Stop whenever the parent turn itself is running or awaiting approval (even if the
+	// user has typed draft text, since mid-turn message queueing is not yet supported). When
+	// merely waiting on background subagents, show the Send arrow so follow-up messages work.
+	isStopping := func() bool {
 		state := a.activeSess.Get().State
-		return state == client.SessionRunning || state == client.SessionWaitingApproval || state == client.SessionWaitingSubagents
+		return state == client.SessionRunning || state == client.SessionWaitingApproval
 	}
-	myui.Show(isRunning, func() {
+	myui.Show(isStopping, func() {
 		btn := myui.Row().Style(
 			s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
 			s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)),
@@ -1186,7 +1226,9 @@ func (a *App) sendCircleButton() {
 		).Focusable().Role(myui.RoleButton).
 			Label(func() string { return a.str().Stop }).
 			OnClick(a.cancelTurn)
-		btn.Children(func() { glyph(icStop, 20, colPrimaryInk) })
+		btn.Children(func() {
+			myui.Box().Style(s.Width(10), s.Height(10), s.Radius(3), s.Background(colPrimaryInk))
+		})
 	}, func() {
 		canSend := func() bool {
 			if a.currentHost().ConnState != client.ConnConnected || strings.TrimSpace(a.draft.Get()) == "" {
@@ -1196,7 +1238,7 @@ func (a *App) sendCircleButton() {
 				return !a.creatingWorktree.Get() && (a.draftLocation.Get().NoProject || a.currentWorkspace().ID != "")
 			}
 			st := a.activeSess.Get().State
-			return st == client.SessionIdle || st == client.SessionError
+			return st == client.SessionIdle || st == client.SessionError || st == client.SessionWaitingSubagents
 		}
 		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
 			op := float32(1)

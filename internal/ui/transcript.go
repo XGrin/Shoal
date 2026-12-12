@@ -115,17 +115,6 @@ func (a *App) transcriptPane(mode layoutMode) {
 					})
 				})
 			}, func() {
-				myui.Show(func() bool { return a.hasMoreItems.Get() }, func() {
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.Center),
-						s.Padding(6, 16, 2, 16), s.NoShrink(true),
-					).Children(func() {
-						myui.Dynamic(func() {
-							quietActionPill(a.str().LoadEarlier, false, a.loadEarlierItems)
-						})
-					})
-				})
-
 				// Full-height virtualized transcript with a floating Zeron-style composer overlay
 				// and soft edge fades so scrolled content glides smoothly behind the composer
 				// rather than stopping at a hard opaque blank band.
@@ -138,12 +127,18 @@ func (a *App) transcriptPane(mode layoutMode) {
 						defaultBase = 128
 					}
 					metrics := &composerDockMetrics{
-						dockHeight:   myui.NewSignal(defaultBase),
-						baseHeight:   myui.NewSignal(defaultBase),
-						footerHeight: myui.NewSignal(float32(36)),
-						paneWidth:    myui.NewSignal(float32(0)),
-						paneHeight:   myui.NewSignal(float32(0)),
-						dockOpen:     myui.NewSignal(a.hasPendingSubagentApproval()),
+						dockHeight:      myui.NewSignal(defaultBase),
+						baseHeight:      myui.NewSignal(defaultBase),
+						footerHeight:    myui.NewSignal(float32(36)),
+						paneWidth:       myui.NewSignal(float32(0)),
+						paneHeight:      myui.NewSignal(float32(0)),
+						jumpVisible:     myui.NewSignal(false),
+						jumpWidth:       myui.NewSignal(float32(0)),
+						hasParentPill:   myui.NewSignal(a.activeSess.Peek().ParentSessionID != ""),
+						parentPillWidth: myui.NewSignal(float32(0)),
+						hasSubagentPill: myui.NewSignal(a.hasActiveSubagentPeek()),
+						subagentPillW:   myui.NewSignal(float32(0)),
+						dockOpen:        myui.NewSignal(a.hasPendingSubagentApproval()),
 					}
 					paneSize := pane.Size()
 					myui.Watch(paneSize.Get, func(sz, _ myui.Size) {
@@ -191,6 +186,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						return list.ScrollBy(ev.DY)
 					}
 					myui.Watch(list.AtEnd, func(atEnd, _ bool) {
+						metrics.jumpVisible.Set(!atEnd)
 						if atEnd {
 							a.unseenSinceScroll.Set(0)
 						}
@@ -248,38 +244,44 @@ func (a *App) transcriptPane(mode layoutMode) {
 
 					a.composerView(mode, false, metrics)
 
-					// Subtle floating "Jump to latest" pill mounted above the composer dock in Z-order
-					// and aligned to the exact same height and baseline as a single collapsed pill on wide screens.
+					// Subtle floating "Jump to latest" pill centered above the composer (matching Zeron):
+					// sits dead-center when alone or above an expanded/approval/stacked dock, and pairs
+					// symmetrically beside a single collapsed pill with an 8pt gap when viewport width permits.
 					myui.Show(func() bool { return !list.AtEnd() }, func() {
 						myui.Row().PassThrough(true).Style(
 							s.Position(s.Absolute),
 							s.Bottom(func() float32 {
-								dockH := metrics.dockHeight.Get()
-								baseH := metrics.baseHeight.Get()
-								paneW := metrics.paneWidth.Get()
-								if mode == layoutMobile ||
-									(paneW > 0 && paneW < 560) ||
-									metrics.dockOpen.Get() ||
-									a.pendingApproval() != nil ||
-									dockH-baseH > floatingPillHeight+composerDockGap+6 {
-									return dockH + composerDockGap
+								if _, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil); paired {
+									return metrics.baseHeight.Get() + composerDockGap
 								}
-								return baseH + composerDockGap
+								return metrics.dockHeight.Get() + composerDockGap
 							}),
-							s.Right(18),
-							s.Direction(s.Horizontal), s.Justify(s.End),
+							s.Left(0), s.Right(0),
+							s.Direction(s.Horizontal), s.Justify(s.Center),
 						).Children(func() {
 							pill := myui.Row().Style(
 								dockPill(),
 								s.Gap(5),
+								s.X(func() float32 {
+									if pillW, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil); paired {
+										return -(pillW + composerDockGap) / 2
+									}
+									return 0
+								}),
 								s.Enter(s.Y(8), s.Opacity(0)), s.Exit(s.Y(8), s.Opacity(0)),
-								myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond}, ExitDuration: 120 * time.Millisecond}),
+								myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}, ExitDuration: 120 * time.Millisecond}),
 							).Focusable().Role(myui.RoleButton).
 								Label(func() string { return a.str().JumpToLatest }).
 								OnClick(func() {
 									a.unseenSinceScroll.Set(0)
 									list.ScrollToEnd()
 								})
+							psz := pill.Size()
+							myui.Watch(psz.Get, func(sz, _ myui.Size) {
+								if sz.Width > 0 {
+									setFloatIfChanged(metrics.jumpWidth, sz.Width)
+								}
+							})
 							pill.Children(func() {
 								glyph(icArrowDown, 14, s.Palette.Text)
 								myui.Show(func() bool { return a.unseenSinceScroll.Get() > 0 }, func() {
@@ -319,13 +321,29 @@ func transcriptBottomPadding(dockH, paneH float32) float32 {
 func (a *App) renderTranscriptRow(r *transcriptRow) {
 	myui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth)).Children(func() {
-			if r == a.pendingThinkRow {
-				myui.Show(func() bool { return a.activeSess.Get().State == client.SessionWaitingSubagents }, func() {
-					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinHeight(26)).Children(func() {
-						glyph(icPanelRight, 14, colTextTertiary)
-						myui.Text(func() string { return a.str().StateWaitingSubagents }).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+			if r == a.loadEarlierRow {
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.Center),
+					s.Padding(4, 0, 14, 0),
+				).Children(func() {
+					btn := myui.ButtonBase().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+						s.Height(28), s.Padding(0, 12), s.Radius(14),
+						s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairline),
+						s.Shadow(colComposerLift), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(colSurfaceRaised), s.BorderColor(colHairlineFirm)),
+					).Label(func() string { return a.str().LoadEarlier }).OnClick(a.loadEarlierItems)
+					btn.Children(func() {
+						glyph(icChevUp, 12, colTextTertiary)
+						myui.Text(func() string { return a.str().LoadEarlier }).Style(
+							s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+						)
 					})
-				}, a.renderTurnProgress)
+				})
+				return
+			}
+			if r == a.pendingThinkRow {
+				a.renderTurnProgress()
 				return
 			}
 			if r.group != nil && r == r.group.header {

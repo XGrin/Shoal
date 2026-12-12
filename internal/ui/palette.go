@@ -575,6 +575,9 @@ func (a *App) renderSearchPaletteContent() {
 	for _, h := range hosts {
 		h := h
 		for _, sess := range sessMap[h.ID] {
+			if sess.ParentSessionID != "" {
+				continue
+			}
 			sess := sess
 			title := displaySessionTitle(cp, sess.Title)
 			ws := a.workspaceFor(h.ID, sess.WorkspaceID)

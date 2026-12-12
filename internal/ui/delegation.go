@@ -13,6 +13,21 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+func isSubagentActive(state client.SessionState) bool {
+	return state == client.SessionRunning || state == client.SessionWaitingApproval
+}
+
+func splitSubagents(children []subagentEntry) (active, finished []subagentEntry) {
+	for _, c := range children {
+		if isSubagentActive(c.State) {
+			active = append(active, c)
+		} else {
+			finished = append(finished, c)
+		}
+	}
+	return active, finished
+}
+
 func collectSubagents(parent client.SessionKey, hostSessions []client.Session, rows []*transcriptRow, reactive bool) []subagentEntry {
 	if parent.SessionID == "" {
 		return nil
@@ -73,13 +88,24 @@ func pendingSubagentApprovalID(children []subagentEntry) string {
 	return ""
 }
 
+func (a *App) hasActiveSubagentPeek() bool {
+	parent := a.activeKey.Peek()
+	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.rows.Peek(), false)
+	for _, c := range children {
+		if isSubagentActive(c.State) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) hasPendingSubagentApproval() bool {
 	parent := a.activeKey.Peek()
 	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.rows.Peek(), false)
 	return pendingSubagentApprovalID(children) != ""
 }
 
-func (a *App) delegationDock(open *myui.Signal[bool]) {
+func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetrics, mode layoutMode) {
 	type dockTriggerState struct {
 		parent      client.SessionKey
 		hasChildren bool
@@ -89,6 +115,23 @@ func (a *App) delegationDock(open *myui.Signal[bool]) {
 		parent := a.activeKey.Get()
 		return collectSubagents(parent, a.sessionsByH.Get()[parent.HostID], a.rows.Get(), true)
 	}, slices.Equal[[]subagentEntry])
+	hasActiveChildren := func() bool {
+		for _, c := range children.Get() {
+			if isSubagentActive(c.State) {
+				return true
+			}
+		}
+		return false
+	}
+	// Align with Zeron's composer_dock.luau `present()`: show the Subagents dock only while
+	// at least one subagent is active, or while the user still has the tray expanded after
+	// subagents finish (collapsing it hides the pill cleanly).
+	dockVisible := func() bool {
+		if hasActiveChildren() {
+			return true
+		}
+		return len(children.Get()) > 0 && open.Get()
+	}
 	myui.Watch(func() dockTriggerState {
 		list := children.Get()
 		return dockTriggerState{
@@ -106,38 +149,86 @@ func (a *App) delegationDock(open *myui.Signal[bool]) {
 			open.Set(true)
 		}
 	})
+	if metrics != nil {
+		myui.Watch(func() bool {
+			return a.activeSess.Get().ParentSessionID != ""
+		}, func(hasParent, _ bool) {
+			metrics.hasParentPill.Set(hasParent)
+		})
+		myui.Watch(dockVisible, func(visible, _ bool) {
+			metrics.hasSubagentPill.Set(visible)
+		})
+	}
+	pillShiftX := func() float32 {
+		if _, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil); paired {
+			return (metrics.jumpWidth.Get() + composerDockGap) / 2
+		}
+		return 0
+	}
+	pillShiftAnim := myui.Animate(&myui.Transition{
+		Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)},
+		Pose:      true,
+	})
 	myui.DynamicOn(a.activeKey.Get, func(parent client.SessionKey) {
 		if parent.SessionID == "" {
 			return
 		}
-		cp := a.strPeek()
+		showFinished := myui.NewSignal(false)
 		myui.DynamicOn(func() string { return a.activeSess.Get().ParentSessionID }, func(id string) {
 			if id != "" {
 				myui.Row().PassThrough(true).Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-					myui.ButtonBase().Label(cp.ParentConversation).OnClick(func() { a.selectSession(client.SessionKey{HostID: parent.HostID, SessionID: id}, false) }).Style(dockPill()).Children(func() {
+					btn := myui.ButtonBase().Label(func() string { return a.str().ParentConversation }).
+						OnClick(func() { a.selectSession(client.SessionKey{HostID: parent.HostID, SessionID: id}, false) }).
+						Style(dockPill(), s.X(pillShiftX), pillShiftAnim)
+					if metrics != nil {
+						bsz := btn.Size()
+						myui.Watch(bsz.Get, func(sz, _ myui.Size) {
+							if sz.Width > 0 {
+								setFloatIfChanged(metrics.parentPillWidth, sz.Width)
+							}
+						})
+					}
+					btn.Children(func() {
 						glyph(icArrowLeft, 14, colTextSecondary)
-						myui.Text(cp.ParentConversation).Style(s.FontSize(12), s.FontWeight(s.Medium))
+						myui.Text(func() string { return a.str().ParentConversation }).Style(s.FontSize(12), s.FontWeight(s.Medium))
 					})
 				})
 			}
 		})
-		myui.Show(func() bool { return len(children.Get()) > 0 }, func() {
+		myui.Show(dockVisible, func() {
 			myui.Column().PassThrough(func() bool { return !open.Get() }).Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				co := myui.CollapsibleBase(open)
-				co.Trigger.Label(cp.DelegatedAgents).Style(dockPill(), s.When(open.Get, s.Width(s.Fill), s.Height(s.Auto), s.Padding(9, 16, 5), s.Shadow([]s.BoxShadow(nil)), s.Background(s.Transparent), s.BorderWidth(0))).Children(func() {
-					glyph(icSubagent, 14, colTextSecondary)
-					myui.Text(cp.DelegatedAgents).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+				co.Trigger.Label(func() string { return a.str().DelegatedAgents }).Style(
+					dockPill(),
+					s.X(pillShiftX),
+					pillShiftAnim,
+					s.When(open.Get, s.Width(s.Fill), s.Height(s.Auto), s.X(0), s.Padding(9, 16, 5), s.Shadow([]s.BoxShadow(nil)), s.Background(s.Transparent), s.BorderWidth(0)),
+				)
+				if metrics != nil {
+					tsz := co.Trigger.Size()
+					myui.Watch(tsz.Get, func(sz, _ myui.Size) {
+						if sz.Width > 0 && !open.Peek() {
+							setFloatIfChanged(metrics.subagentPillW, sz.Width)
+						}
+					})
+				}
+				co.Trigger.Children(func() {
+					myui.DynamicOn(func() bool {
+						return !open.Get() && pendingSubagentApprovalID(children.Get()) != ""
+					}, func(needsApproval bool) {
+						if needsApproval {
+							statusDot(s.Palette.Warning, 7)
+						} else {
+							glyph(icSubagent, 14, colTextSecondary)
+						}
+					})
+					myui.Text(func() string { return a.str().DelegatedAgents }).Style(s.FontSize(12), s.FontWeight(s.Semibold))
 					myui.Text(func() string {
-						n := 0
-						for _, c := range children.Get() {
-							if c.State == client.SessionRunning || c.State == client.SessionWaitingApproval {
-								n++
-							}
+						active, finished := splitSubagents(children.Get())
+						if len(active) > 0 {
+							return fmt.Sprint(len(active))
 						}
-						if n == 0 {
-							n = len(children.Get())
-						}
-						return fmt.Sprint(n)
+						return fmt.Sprint(len(finished))
 					}).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 					myui.DynamicOn(open.Get, func(expanded bool) {
 						if expanded {
@@ -149,13 +240,45 @@ func (a *App) delegationDock(open *myui.Signal[bool]) {
 					})
 				})
 				co.Panel(func(panel myui.Element) {
-					panel.Style(s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Padding(2, 12, 8),
+					panel.Style(s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Padding(2, 10, 8),
 						s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4)), s.Exit(s.Collapse(true), s.Opacity(0), s.Y(4)),
 						myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}}))
 					myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
 						myui.Dynamic(func() {
-							for _, child := range children.Get() {
+							cp := a.str()
+							active, finished := splitSubagents(children.Get())
+							for _, child := range active {
 								a.subagentTrayRow(child)
+							}
+							if len(finished) == 0 {
+								return
+							}
+							if len(active) == 0 {
+								for _, child := range finished {
+									a.subagentTrayRow(child)
+								}
+								return
+							}
+							expanded := showFinished.Get()
+							toggleLabel := fmt.Sprintf("%s %d", cp.SubagentFinished, len(finished))
+							myui.ButtonBase().Label(toggleLabel).OnClick(func() {
+								showFinished.Update(func(v bool) bool { return !v })
+							}).Style(
+								s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(7),
+								s.Justify(s.Start), s.Gap(6), s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(colRowHover)),
+							).Children(func() {
+								if expanded {
+									glyph(icChevDown, 11, colTextTertiary)
+								} else {
+									glyph(icChevRight, 11, colTextTertiary)
+								}
+								myui.Text(toggleLabel).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+							})
+							if expanded {
+								for _, child := range finished {
+									a.subagentTrayRow(child)
+								}
 							}
 						})
 					})
@@ -208,9 +331,13 @@ func subagentState(detail string, current client.SessionState) client.SessionSta
 }
 
 func (a *App) subagentTrayRow(child subagentEntry) {
-	cp := a.strPeek()
-	myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-		a.subagentLink(child.Key(), child.Title, child.Provider, child.State, child.notice.Detail)
+	cp := a.str()
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+		s.MinHeight(30), s.Padding(0, 4, 0, 6), s.Gap(4), s.Radius(8),
+		s.Hover(s.Background(colRowHover)),
+	).Children(func() {
+		a.subagentLink(child.Key(), child.Title, child.Provider, child.State, child.notice.Detail, true)
 		switch child.State {
 		case client.SessionWaitingApproval:
 			if child.notice.ChildApprovalID == "" {
@@ -222,7 +349,7 @@ func (a *App) subagentTrayRow(child subagentEntry) {
 				now := secondClock()
 				myui.Text(func() string {
 					return workingElapsed(max(0, int(now.Get().Sub(child.started).Seconds())), a.lang.Get())
-				}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+				}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
 			}
 			iconBtn(icStop, cp.Stop, func() {
 				go func() {
@@ -235,12 +362,24 @@ func (a *App) subagentTrayRow(child subagentEntry) {
 			})
 		}
 	})
+	// Align with Zeron ds/composer_dock.luau: indent cleanly under the row title,
+	// box ONLY the command snippet with a crisp 1pt hairline border, and place
+	// Deny / Allow once buttons directly on the card background underneath.
 	if child.notice.ChildApprovalID != "" {
-		myui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Gap(8), s.Background(colSurfaceSubtle), s.Radius(9)).Children(func() {
-			myui.Text(child.notice.ChildCommand).Selectable().Style(s.Font("monospace"), s.FontSize(12))
+		myui.Column().Style(s.Width(s.Fill), s.Padding(2, 6, 8, 28), s.Gap(8)).Children(func() {
+			if strings.TrimSpace(child.notice.ChildCommand) != "" {
+				myui.Column().Style(
+					s.Width(s.Fill), s.Padding(7, 10), s.Radius(8),
+					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+				).Children(func() {
+					myui.Text(child.notice.ChildCommand).Selectable().Style(
+						s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text),
+					)
+				})
+			}
 			myui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-				quietActionPill(cp.SubagentAllowOnce, true, func() { a.resolveSubagentApproval(child, true) })
 				quietActionPill(cp.SubagentDeny, false, func() { a.resolveSubagentApproval(child, false) })
+				quietActionPill(cp.SubagentAllowOnce, true, func() { a.resolveSubagentApproval(child, true) })
 			})
 		})
 	}
@@ -267,19 +406,26 @@ func (a *App) renderDelegation(r *transcriptRow) {
 				break
 			}
 		}
-		a.subagentLink(key, notice.Title, notice.Provider, subagentState(notice.Detail, state), notice.Detail)
+		a.subagentLink(key, notice.Title, notice.Provider, subagentState(notice.Detail, state), notice.Detail, false)
 	})
 }
 
-func (a *App) subagentLink(key client.SessionKey, title string, provider client.Provider, state client.SessionState, detail string) {
-	myui.Row().Style(
+func (a *App) subagentLink(key client.SessionKey, title string, provider client.Provider, state client.SessionState, detail string, inTray bool) {
+	linkStyle := s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.MinHeight(30),
 		s.Gap(8), s.Padding(3, 6), s.Radius(6), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
+	)
+	if inTray {
+		linkStyle = s.Of(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.MinHeight(28),
+			s.Gap(8), s.Padding(2, 0), s.Cursor(s.CursorPointer),
+		)
+	}
+	myui.Row().Style(linkStyle).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
 		a.selectSession(key, false)
 	}).Children(func() {
 		switch state {
-		case client.SessionRunning:
+		case client.SessionRunning, client.SessionWaitingSubagents:
 			thinkingSpinner()
 		case client.SessionWaitingApproval:
 			glyph(icShield, 14, s.Palette.Warning)
@@ -298,7 +444,7 @@ func (a *App) subagentLink(key client.SessionKey, title string, provider client.
 		}
 		myui.Box().Style(s.Grow(1))
 		if state == client.SessionIdle && detail == "completed" {
-			myui.Text([2]string{"完成", "done"}[a.lang.Peek()]).Style(s.FontSize(11), s.TextColor(colTextSecondary))
+			myui.Text(func() string { return [2]string{"完成", "done"}[a.lang.Get()] }).Style(s.FontSize(11), s.TextColor(colTextSecondary))
 		}
 	})
 }

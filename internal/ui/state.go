@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -207,6 +208,7 @@ type App struct {
 	rows             *myui.Signal[[]*transcriptRow]
 	rowByID          map[string]*transcriptRow
 	activityGroups   map[string]*activityGroup
+	loadEarlierRow   *transcriptRow
 	pendingThinkRow  *transcriptRow
 	turnObservedAt   *myui.Signal[time.Time]
 	hasMoreItems     *myui.Signal[bool]
@@ -354,6 +356,7 @@ func NewApp(c client.Client, opts Options) *App {
 		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
 		rows:                 myui.NewSignalFunc[[]*transcriptRow](nil, nil),
 		rowByID:              make(map[string]*transcriptRow),
+		loadEarlierRow:       &transcriptRow{id: "__load_earlier__"},
 		pendingThinkRow:      &transcriptRow{id: "__thinking_pending__"},
 		turnObservedAt:       myui.NewSignal(time.Time{}),
 		hasMoreItems:         myui.NewSignal(false),
@@ -445,8 +448,8 @@ func NewApp(c client.Client, opts Options) *App {
 	hosts := a.hosts.Peek()
 	if len(hosts) > 0 {
 		sMap := a.sessionsByH.Peek()
-		if ss := sMap[hosts[0].ID]; len(ss) > 0 {
-			a.selectSession(ss[0].Key(), false)
+		if first, ok := firstTopLevelSession(sMap[hosts[0].ID]); ok {
+			a.selectSession(first.Key(), false)
 		} else {
 			a.activeHost.Set(hosts[0].ID)
 			a.syncDefaultProviderForHost(hosts[0])
@@ -943,9 +946,12 @@ func (a *App) deleteSession(key client.SessionKey) {
 	}
 	a.bannerErr.Set("")
 	a.refreshDirectory()
-	if a.activeKey.Peek() == key {
-		if ss := a.sessionsByH.Peek()[key.HostID]; len(ss) > 0 {
-			a.selectSession(ss[0].Key(), false)
+	curKey := a.activeKey.Peek()
+	deletedActiveOrParent := curKey == key ||
+		(curKey.HostID == key.HostID && a.activeSess.Peek().ParentSessionID == key.SessionID)
+	if deletedActiveOrParent {
+		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[key.HostID]); ok {
+			a.selectSession(first.Key(), false)
 		} else {
 			a.clearActiveSession()
 			if wss := a.workspacesByH.Peek()[key.HostID]; len(wss) > 0 {
@@ -1041,7 +1047,29 @@ func (a *App) loadEarlierItems() {
 		prepended = append(prepended, r)
 	}
 	if len(prepended) > 0 {
+		// Record the first real visible row before prepending so we re-anchor directly to it;
+		// relying on List's anchorKey would keep "__load_earlier__" (index 0) and jump to the oldest item.
+		var anchorID string
+		if existing := a.rows.Peek(); len(existing) > 0 {
+			if existing[0].group != nil && existing[0].group.header != nil {
+				anchorID = existing[0].group.header.id
+			} else {
+				anchorID = existing[0].id
+			}
+		}
+		if a.listEl != nil && a.listEl.Valid() {
+			a.listEl.HoldPlace()
+		}
 		a.setTranscriptRows(append(prepended, a.rows.Peek()...))
+		if anchorID != "" && a.listEl != nil && a.listEl.Valid() {
+			display := myui.Untrack(a.displayRows)
+			for i, r := range display {
+				if r.id == anchorID {
+					a.listEl.ScrollTo(i, s.Start)
+					break
+				}
+			}
+		}
 	}
 }
 
@@ -1057,7 +1085,7 @@ func (a *App) sendMessage() {
 	key := a.activeKey.Peek()
 	if key.SessionID != "" {
 		st := a.activeSess.Peek().State
-		if st == client.SessionRunning || st == client.SessionWaitingApproval || st == client.SessionWaitingSubagents {
+		if st == client.SessionRunning || st == client.SessionWaitingApproval {
 			return
 		}
 	}
@@ -1439,7 +1467,10 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 func (a *App) displayRows() []*transcriptRow {
 	rows := a.rows.Get()
 	sess := a.activeSess.Get()
-	out := make([]*transcriptRow, 0, len(rows)+1)
+	out := make([]*transcriptRow, 0, len(rows)+2)
+	if a.hasMoreItems.Get() && len(rows) > 0 {
+		out = append(out, a.loadEarlierRow)
+	}
 	for _, row := range rows {
 		if group := row.group; group != nil {
 			if row == group.members.Peek()[0] {
@@ -1456,9 +1487,6 @@ func (a *App) displayRows() []*transcriptRow {
 			continue
 		}
 		out = append(out, row)
-	}
-	if sess.State == client.SessionWaitingSubagents {
-		return append(out, a.pendingThinkRow)
 	}
 	if sess.State == client.SessionRunning {
 		if len(rows) > 0 {
@@ -1494,8 +1522,8 @@ func (a *App) startLocalEngineNow() {
 					if h.Kind == client.HostLocal {
 						a.activeHost.Set(h.ID)
 						a.syncDefaultProviderForHost(h)
-						if ss := a.sessionsByH.Peek()[h.ID]; len(ss) > 0 {
-							a.selectSession(ss[0].Key(), false)
+						if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[h.ID]); ok {
+							a.selectSession(first.Key(), false)
 						}
 						break
 					}
@@ -1548,8 +1576,8 @@ func (a *App) stopLocalEngineNow() {
 					next := hs[0]
 					a.activeHost.Set(next.ID)
 					a.syncDefaultProviderForHost(next)
-					if ss := a.sessionsByH.Peek()[next.ID]; len(ss) > 0 {
-						a.selectSession(ss[0].Key(), false)
+					if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[next.ID]); ok {
+						a.selectSession(first.Key(), false)
 						return
 					}
 				} else {
@@ -1847,8 +1875,8 @@ func (a *App) removeRemoteHost(hostID string) {
 		next := hs[0]
 		a.activeHost.Set(next.ID)
 		a.syncDefaultProviderForHost(next)
-		if ss := a.sessionsByH.Peek()[next.ID]; len(ss) > 0 {
-			a.selectSession(ss[0].Key(), false)
+		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[next.ID]); ok {
+			a.selectSession(first.Key(), false)
 		} else {
 			a.clearActiveSession()
 		}
@@ -1925,8 +1953,8 @@ func (a *App) applyEvent(ev client.Event) {
 			}
 		}
 		if curKey.SessionID == "" {
-			if ss := a.sessionsByH.Peek()[ev.HostID]; len(ss) > 0 {
-				a.selectSession(ss[0].Key(), false)
+			if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[ev.HostID]); ok {
+				a.selectSession(first.Key(), false)
 			} else if ev.Host != nil && (a.activeHost.Peek() == "" || a.activeHost.Peek() == ev.HostID) {
 				a.activeHost.Set(ev.HostID)
 				a.syncDefaultProviderForHost(*ev.Host)
