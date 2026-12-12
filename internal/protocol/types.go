@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -105,16 +106,35 @@ type PermissionMode string
 const (
 	PermAsk            PermissionMode = "ask"
 	PermWorkspaceWrite PermissionMode = "workspace-write"
+	PermAuto           PermissionMode = "auto"
 	PermReadOnly       PermissionMode = "read-only"
 	PermFullAccess     PermissionMode = "full-access"
 )
 
 func (m PermissionMode) Valid() bool {
 	switch m {
-	case PermAsk, PermWorkspaceWrite, PermReadOnly, PermFullAccess:
+	case PermAsk, PermWorkspaceWrite, PermAuto, PermReadOnly, PermFullAccess:
 		return true
 	default:
 		return false
+	}
+}
+
+// Rank returns the monotonic privilege order of a permission mode (matching T3 Code).
+func (m PermissionMode) Rank() int {
+	switch m {
+	case PermReadOnly:
+		return -1
+	case PermAsk:
+		return 0
+	case PermWorkspaceWrite:
+		return 1
+	case PermAuto:
+		return 2
+	case PermFullAccess:
+		return 3
+	default:
+		return -100
 	}
 }
 
@@ -123,7 +143,80 @@ func (m PermissionMode) AllowsChild(child PermissionMode) bool {
 	if !m.Valid() || !child.Valid() {
 		return false
 	}
-	return m == child || m == PermFullAccess || child == PermReadOnly || (m == PermWorkspaceWrite && child == PermAsk)
+	return child.Rank() <= m.Rank()
+}
+
+// DefaultPermissionModes synthesizes supported runtime modes when a legacy Engine
+// or test double omits Capabilities.PermissionModes.
+func DefaultPermissionModes(fullAccess bool) []PermissionMode {
+	if fullAccess {
+		return []PermissionMode{PermAsk, PermWorkspaceWrite, PermFullAccess}
+	}
+	return []PermissionMode{PermAsk, PermWorkspaceWrite}
+}
+
+func lowestPermissionMode(supported []PermissionMode) PermissionMode {
+	var lowest PermissionMode
+	lowestRank := 1000
+	for _, candidate := range supported {
+		if !candidate.Valid() {
+			continue
+		}
+		if r := candidate.Rank(); r < lowestRank {
+			lowest = candidate
+			lowestRank = r
+		}
+	}
+	if lowest != "" {
+		return lowest
+	}
+	return PermAsk
+}
+
+// DowngradePermissionMode resolves mode against a provider's supported modes without ever
+// escalating privileges. Returns ("", false) if no supported mode has Rank() <= mode.Rank().
+func DowngradePermissionMode(mode PermissionMode, supported []PermissionMode) (PermissionMode, bool) {
+	if !mode.Valid() {
+		return "", false
+	}
+	if len(supported) == 0 {
+		return mode, true
+	}
+	if slices.Contains(supported, mode) {
+		return mode, true
+	}
+	var best PermissionMode
+	bestRank := -1000
+	for _, candidate := range supported {
+		if !candidate.Valid() {
+			continue
+		}
+		r := candidate.Rank()
+		if r <= mode.Rank() && r > bestRank {
+			best = candidate
+			bestRank = r
+		}
+	}
+	if best != "" {
+		return best, true
+	}
+	return "", false
+}
+
+// NormalizePermissionMode resolves mode against a provider's supported modes, preferring
+// the highest-ranked supported mode <= mode.Rank(), and falling back to the lowest-ranked
+// supported mode if mode is empty/invalid or narrower than all supported modes.
+func NormalizePermissionMode(mode PermissionMode, supported []PermissionMode) PermissionMode {
+	if len(supported) == 0 {
+		if mode.Valid() {
+			return mode
+		}
+		return PermAsk
+	}
+	if next, ok := DowngradePermissionMode(mode, supported); ok {
+		return next
+	}
+	return lowestPermissionMode(supported)
 }
 
 // SessionStatus represents the durable session lifecycle state.
@@ -217,19 +310,46 @@ type ModelInfo struct {
 
 // Capabilities advertises what a provider adapter supports on this Engine.
 type Capabilities struct {
-	Provider        Provider    `json:"provider"`
-	Available       bool        `json:"available"`
-	Version         string      `json:"version,omitempty"`
-	BinaryPath      string      `json:"binary_path,omitempty"`
-	Resume          bool        `json:"resume"`
-	Cancel          bool        `json:"cancel"`
-	Approvals       bool        `json:"approvals"`
-	FullAccess      bool        `json:"full_access,omitempty"`
-	Streaming       bool        `json:"streaming"`
-	ReasoningEffort bool        `json:"reasoning_effort,omitempty"`
-	Models          []string    `json:"models,omitempty"`
-	ModelCatalog    []ModelInfo `json:"model_catalog,omitempty"`
-	Detail          string      `json:"detail,omitempty"`
+	Provider        Provider         `json:"provider"`
+	Available       bool             `json:"available"`
+	Version         string           `json:"version,omitempty"`
+	BinaryPath      string           `json:"binary_path,omitempty"`
+	Resume          bool             `json:"resume"`
+	Cancel          bool             `json:"cancel"`
+	Approvals       bool             `json:"approvals"`
+	FullAccess      bool             `json:"full_access,omitempty"`
+	PermissionModes []PermissionMode `json:"permission_modes,omitempty"`
+	Streaming       bool             `json:"streaming"`
+	ReasoningEffort bool             `json:"reasoning_effort,omitempty"`
+	Models          []string         `json:"models,omitempty"`
+	ModelCatalog    []ModelInfo      `json:"model_catalog,omitempty"`
+	Detail          string           `json:"detail,omitempty"`
+}
+
+// EffectivePermissionModes returns the provider's advertised interactive runtime modes,
+// falling back to provider/FullAccess-derived modes for legacy Engines that omit permission_modes.
+func (c Capabilities) EffectivePermissionModes() []PermissionMode {
+	if len(c.PermissionModes) > 0 {
+		out := make([]PermissionMode, len(c.PermissionModes))
+		copy(out, c.PermissionModes)
+		return out
+	}
+	if c.Provider == ProviderClaude || c.Provider == ProviderACP {
+		return []PermissionMode{PermAsk}
+	}
+	return DefaultPermissionModes(c.FullAccess)
+}
+
+// SupportsPermissionMode reports whether this provider enforces mode (including internal
+// read-only subagent/legacy sessions on providers that support read-only isolation).
+func (c Capabilities) SupportsPermissionMode(mode PermissionMode) bool {
+	if !mode.Valid() {
+		return false
+	}
+	if mode == PermReadOnly {
+		return slices.Contains(c.PermissionModes, PermReadOnly) || c.Provider == ProviderCodex || c.Provider == ProviderPi
+	}
+	return slices.Contains(c.EffectivePermissionModes(), mode)
 }
 
 // HelloParams is sent by clients on system.hello for protocol version negotiation.

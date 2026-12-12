@@ -89,13 +89,19 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		binPath = override
 	}
 	caps := protocol.Capabilities{
-		Provider:        protocol.ProviderCodex,
-		Available:       bin != "",
-		BinaryPath:      binPath,
-		Resume:          true,
-		Cancel:          true,
-		Approvals:       true,
-		FullAccess:      true,
+		Provider:   protocol.ProviderCodex,
+		Available:  bin != "",
+		BinaryPath: binPath,
+		Resume:     true,
+		Cancel:     true,
+		Approvals:  true,
+		FullAccess: true,
+		PermissionModes: []protocol.PermissionMode{
+			protocol.PermAsk,
+			protocol.PermWorkspaceWrite,
+			protocol.PermAuto,
+			protocol.PermFullAccess,
+		},
 		Streaming:       true,
 		ReasoningEffort: true,
 	}
@@ -353,6 +359,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 		startedThinking:  make(map[string]bool),
 		delegation:       opts.Delegation,
 		sessionTools:     opts.SessionTools,
+		permissionMode:   opts.PermissionMode,
 		ctx:              sessCtx,
 		cancel:           sessCancel,
 	}
@@ -380,8 +387,9 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 	}
 
 	startParams := map[string]any{
-		"approvalPolicy": approvalPolicyFor(opts.PermissionMode),
-		"sandbox":        sandboxFor(opts.PermissionMode),
+		"approvalPolicy":    approvalPolicyFor(opts.PermissionMode),
+		"approvalsReviewer": approvalsReviewerFor(opts.PermissionMode),
+		"sandbox":           sandboxFor(opts.PermissionMode),
 	}
 	if opts.CWD != "" {
 		startParams["cwd"] = opts.CWD
@@ -450,17 +458,18 @@ type pendingApproval struct {
 }
 
 type session struct {
-	proc         *platform.ManagedProcess
-	rpc          *harness.StdioRPC
-	stderr       *harness.StderrTail
-	threadID     string
-	events       chan harness.Event
-	nextCorrID   atomic.Int64
-	delegation   *harness.DelegationTools
-	sessionTools *harness.SessionTools
-	ctx          context.Context
-	cancel       context.CancelFunc
-	delegationWG sync.WaitGroup
+	proc           *platform.ManagedProcess
+	rpc            *harness.StdioRPC
+	stderr         *harness.StderrTail
+	threadID       string
+	events         chan harness.Event
+	nextCorrID     atomic.Int64
+	delegation     *harness.DelegationTools
+	sessionTools   *harness.SessionTools
+	permissionMode protocol.PermissionMode
+	ctx            context.Context
+	cancel         context.CancelFunc
+	delegationWG   sync.WaitGroup
 
 	mu               sync.Mutex
 	activeTurnID     string
@@ -898,6 +907,16 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 		}
 		s.mu.Unlock()
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval":
+		if s.permissionMode == protocol.PermReadOnly {
+			switch method {
+			case "item/fileChange/requestApproval":
+				_ = s.rpc.Respond(id, map[string]any{"decision": "decline"})
+				return
+			case "item/permissions/requestApproval":
+				_ = s.rpc.Respond(id, map[string]any{"permissions": map[string]any{}, "scope": "turn"})
+				return
+			}
+		}
 		corrID := fmt.Sprintf("codex-apr-%d", s.nextCorrID.Add(1))
 		s.mu.Lock()
 		s.pendingApprovals[corrID] = pendingApproval{
@@ -954,23 +973,36 @@ func (s *session) wrapErr(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
+// approvalPolicyFor, approvalsReviewerFor, and sandboxFor map Shoal permission modes
+// to Codex App Server parameters aligned with T3 Code's codexRuntimeModeTurnDefaults.
 func approvalPolicyFor(mode protocol.PermissionMode) string {
-	if mode == protocol.PermFullAccess {
+	switch mode {
+	case protocol.PermFullAccess:
 		return "never"
+	case protocol.PermWorkspaceWrite, protocol.PermAuto:
+		return "on-request"
+	default:
+		// PermAsk ("Supervised") and PermReadOnly ask before untrusted commands.
+		return "untrusted"
 	}
-	return "on-request"
+}
+
+func approvalsReviewerFor(mode protocol.PermissionMode) string {
+	if mode == protocol.PermAuto {
+		return "auto_review"
+	}
+	return "user"
 }
 
 func sandboxFor(mode protocol.PermissionMode) string {
 	switch mode {
 	case protocol.PermFullAccess:
 		return "danger-full-access"
-	case protocol.PermReadOnly:
-		return "read-only"
-	case protocol.PermWorkspaceWrite:
+	case protocol.PermWorkspaceWrite, protocol.PermAuto:
 		return "workspace-write"
 	default:
-		return "workspace-write"
+		// PermAsk and PermReadOnly keep the workspace sandbox read-only by default.
+		return "read-only"
 	}
 }
 

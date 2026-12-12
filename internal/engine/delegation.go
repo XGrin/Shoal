@@ -73,11 +73,25 @@ func (e *Engine) delegate(ctx context.Context, clientID string, req protocol.Del
 		}
 	}
 	mode := req.PermissionMode
-	if mode == "" {
+	inherited := mode == ""
+	if inherited {
 		mode = parent.PermissionMode
+	} else if !mode.Valid() {
+		return protocol.Session{}, ErrPermissionMode
 	}
 	if !parent.PermissionMode.AllowsChild(mode) {
 		return protocol.Session{}, storage.ErrDelegationPermission
+	}
+	if inherited && !caps.SupportsPermissionMode(mode) {
+		// Downgrade inherited modes across providers to the highest supported mode <= parent rank (never escalate).
+		downgraded, ok := protocol.DowngradePermissionMode(mode, caps.EffectivePermissionModes())
+		if !ok || !parent.PermissionMode.AllowsChild(downgraded) {
+			return protocol.Session{}, ErrPermissionMode
+		}
+		mode = downgraded
+	}
+	if err := e.validatePermission(provider, mode); err != nil {
+		return protocol.Session{}, err
 	}
 	params := protocol.SessionCreateParams{
 		ParentSessionID: parent.ID, WorkspaceID: parent.WorkspaceID,
@@ -107,12 +121,6 @@ func (e *Engine) delegate(ctx context.Context, clientID string, req protocol.Del
 	case parent.CWD != "":
 		sharedScratchDir = parent.CWD
 	}
-	if params.PermissionMode == protocol.PermReadOnly && !supportsReadOnlyDelegation(provider) {
-		return protocol.Session{}, ErrPermissionMode
-	}
-	if err := e.validatePermission(provider, params.PermissionMode); err != nil {
-		return protocol.Session{}, err
-	}
 	child, cleanup, err := e.createSessionAt(params, sharedScratchDir)
 	if err != nil {
 		return protocol.Session{}, err
@@ -139,10 +147,6 @@ func (e *Engine) delegate(ctx context.Context, clientID string, req protocol.Del
 		return protocol.Session{}, errors.Join(err, delErr)
 	}
 	return e.store.GetSession(child.ID)
-}
-
-func supportsReadOnlyDelegation(provider protocol.Provider) bool {
-	return provider == protocol.ProviderCodex || provider == protocol.ProviderPi
 }
 
 func (e *Engine) delegationTools(parentID string) *harness.DelegationTools {

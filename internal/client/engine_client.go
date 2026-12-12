@@ -2770,6 +2770,11 @@ func convertCapabilities(in []protocol.Capabilities) []ProviderCapability {
 				}
 			}
 		}
+		rawModes := cap.EffectivePermissionModes()
+		permModes := make([]PermissionMode, len(rawModes))
+		for j, m := range rawModes {
+			permModes[j] = PermissionMode(m)
+		}
 		out[i] = ProviderCapability{
 			Provider:        Provider(cap.Provider),
 			Available:       cap.Available,
@@ -2779,6 +2784,7 @@ func convertCapabilities(in []protocol.Capabilities) []ProviderCapability {
 			Cancel:          cap.Cancel,
 			Approvals:       cap.Approvals,
 			FullAccess:      cap.FullAccess,
+			PermissionModes: permModes,
 			Streaming:       cap.Streaming,
 			ReasoningEffort: cap.ReasoningEffort,
 			Models:          models,
@@ -2980,6 +2986,7 @@ func cloneHost(h Host) Host {
 		cp.Providers = make([]ProviderCapability, len(h.Providers))
 		for i, p := range h.Providers {
 			p.Models = append([]string(nil), p.Models...)
+			p.PermissionModes = append([]PermissionMode(nil), p.PermissionModes...)
 			if len(p.ModelCatalog) > 0 {
 				cat := make([]ModelInfo, len(p.ModelCatalog))
 				for j, m := range p.ModelCatalog {

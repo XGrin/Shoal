@@ -536,6 +536,10 @@ WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`,
 
 // UpdateSession updates mutable session fields and appends a session.updated event.
 func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, protocol.SessionEvent, error) {
+	return s.UpdateSessionValidated(params, nil)
+}
+
+func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, validate func(protocol.Session) error) (protocol.Session, protocol.SessionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -549,6 +553,11 @@ func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Ses
 	if err != nil {
 		return protocol.Session{}, protocol.SessionEvent{}, err
 	}
+	if validate != nil {
+		if err := validate(sess); err != nil {
+			return protocol.Session{}, protocol.SessionEvent{}, err
+		}
+	}
 	if params.Title != nil {
 		sess.Title = strings.TrimSpace(*params.Title)
 	}
@@ -559,6 +568,9 @@ func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Ses
 		sess.Model = *params.Model
 	}
 	if params.PermissionMode != nil {
+		if !(*params.PermissionMode).Valid() {
+			return protocol.Session{}, protocol.SessionEvent{}, fmt.Errorf("invalid permission mode: %q", *params.PermissionMode)
+		}
 		if err := checkChildPermission(sess, *params.PermissionMode); err != nil {
 			return protocol.Session{}, protocol.SessionEvent{}, err
 		}

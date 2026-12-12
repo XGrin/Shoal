@@ -479,29 +479,35 @@ func (e *Engine) CreateSession(params protocol.SessionCreateParams) (protocol.Se
 	if _, ok := e.adapters[params.Provider]; !ok {
 		return protocol.Session{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, params.Provider)
 	}
-	if err := e.validatePermission(params.Provider, params.PermissionMode); err != nil {
-		return protocol.Session{}, err
+	if params.PermissionMode != "" {
+		if err := e.validatePermission(params.Provider, params.PermissionMode); err != nil {
+			return protocol.Session{}, err
+		}
 	}
 	sess, _, err := e.createSessionAt(params, "")
 	return sess, err
 }
 
-func (e *Engine) validatePermission(provider protocol.Provider, mode protocol.PermissionMode) error {
-	if mode == "" {
-		return nil
+func (e *Engine) providerStaticCaps(provider protocol.Provider) (protocol.Capabilities, error) {
+	ad := e.adapters[provider]
+	if ad == nil {
+		return protocol.Capabilities{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, provider)
 	}
+	if fast, ok := ad.(harness.FastCapabilitiesProvider); ok {
+		return fast.StaticCapabilities(), nil
+	}
+	return ad.Capabilities(), nil
+}
+
+func (e *Engine) validatePermission(provider protocol.Provider, mode protocol.PermissionMode) error {
 	if !mode.Valid() {
 		return ErrPermissionMode
 	}
-	if mode != protocol.PermFullAccess {
-		return nil
+	caps, err := e.providerStaticCaps(provider)
+	if err != nil {
+		return err
 	}
-	ad := e.adapters[provider]
-	if ad == nil {
-		return ErrProviderUnavailable
-	}
-	fast, ok := ad.(harness.FastCapabilitiesProvider)
-	if ok && fast.StaticCapabilities().FullAccess || !ok && ad.Capabilities().FullAccess {
+	if caps.SupportsPermissionMode(mode) {
 		return nil
 	}
 	return ErrPermissionMode
@@ -512,16 +518,14 @@ func (e *Engine) ListSessions(params protocol.SessionListParams) ([]protocol.Ses
 }
 
 func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, error) {
+	var validate func(protocol.Session) error
 	if params.PermissionMode != nil {
-		sess, err := e.store.GetSession(params.SessionID)
-		if err != nil {
-			return protocol.Session{}, err
-		}
-		if err := e.validatePermission(sess.Provider, *params.PermissionMode); err != nil {
-			return protocol.Session{}, err
+		mode := *params.PermissionMode
+		validate = func(sess protocol.Session) error {
+			return e.validatePermission(sess.Provider, mode)
 		}
 	}
-	sess, ev, err := e.store.UpdateSession(params)
+	sess, ev, err := e.store.UpdateSessionValidated(params, validate)
 	if err != nil {
 		return protocol.Session{}, err
 	}
@@ -631,21 +635,28 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 		return protocol.TurnStartResult{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, provider)
 	}
 	effectivePerm := sess.PermissionMode
+	if effectivePerm == "" {
+		effectivePerm = protocol.PermAsk
+	}
 	if params.PermissionMode != "" {
 		effectivePerm = params.PermissionMode
 	} else if provider != sess.Provider && sess.ParentSessionID == "" {
 		effectivePerm = protocol.PermAsk
+	} else if provider == sess.Provider {
+		// Safely downgrade legacy persisted modes that a provider no longer advertises
+		// (e.g., historical Claude workspace-write -> ask) without ever escalating.
+		if caps, capsErr := e.providerStaticCaps(provider); capsErr == nil && !caps.SupportsPermissionMode(effectivePerm) {
+			if downgraded, ok := protocol.DowngradePermissionMode(effectivePerm, caps.EffectivePermissionModes()); ok {
+				effectivePerm = downgraded
+				params.PermissionMode = downgraded
+			}
+		}
 	}
 	if err := e.validatePermission(provider, effectivePerm); err != nil {
 		return protocol.TurnStartResult{}, err
 	}
-	if sess.ParentSessionID != "" {
-		if !sess.PermissionMode.AllowsChild(effectivePerm) {
-			return protocol.TurnStartResult{}, storage.ErrDelegationPermission
-		}
-		if effectivePerm == protocol.PermReadOnly && !supportsReadOnlyDelegation(provider) {
-			return protocol.TurnStartResult{}, ErrPermissionMode
-		}
+	if sess.ParentSessionID != "" && !sess.PermissionMode.AllowsChild(effectivePerm) {
+		return protocol.TurnStartResult{}, storage.ErrDelegationPermission
 	}
 
 	res, _, events, dup, err := e.store.StartTurnTx(clientID, params)
@@ -988,13 +999,23 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 	if err != nil {
 		return
 	}
-	if err := e.validatePermission(sess.Provider, sess.PermissionMode); err != nil {
-		e.failTurn(nil, sessionID, turnID, err.Error())
-		return
+	if sess.PermissionMode == "" {
+		sess.PermissionMode = protocol.PermAsk
 	}
-	if sess.ParentSessionID != "" && sess.PermissionMode == protocol.PermReadOnly && !supportsReadOnlyDelegation(sess.Provider) {
-		e.failTurn(nil, sessionID, turnID, ErrPermissionMode.Error())
-		return
+	if err := e.validatePermission(sess.Provider, sess.PermissionMode); err != nil {
+		// Legacy persisted sessions (e.g., Claude workspace-write woken by subagent completion)
+		// safely downgrade to a narrower supported mode; read-only still fails closed.
+		if caps, capsErr := e.providerStaticCaps(sess.Provider); capsErr == nil {
+			if downgraded, ok := protocol.DowngradePermissionMode(sess.PermissionMode, caps.EffectivePermissionModes()); ok && caps.SupportsPermissionMode(downgraded) {
+				sess.PermissionMode = downgraded
+			} else {
+				e.failTurn(nil, sessionID, turnID, err.Error())
+				return
+			}
+		} else {
+			e.failTurn(nil, sessionID, turnID, err.Error())
+			return
+		}
 	}
 	cwd := sess.CWD
 	if cwd == "" {

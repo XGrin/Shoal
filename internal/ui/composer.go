@@ -411,7 +411,14 @@ func (a *App) approvalDock() {
 				s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium),
 			)
 			if ap.Reason != "" {
-				myui.Text(ap.Reason).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+				myui.ScrollView().Style(
+					s.Width(s.Fill), s.MaxHeight(140), s.Padding(8, 10), s.Radius(8),
+					s.Background(colSurfaceSubtle),
+				).Children(func() {
+					myui.Text(ap.Reason).Selectable().Style(
+						s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
+					)
+				})
 			}
 
 			myui.Column().Style(s.Gap(5)).Children(func() {
@@ -475,13 +482,96 @@ func keycapBadge(label string) {
 }
 
 func permIconFor(mode string) *myui.SVG {
-	switch mode {
-	case string(client.PermWorkspaceWrite):
+	switch client.PermissionMode(mode) {
+	case client.PermWorkspaceWrite:
 		return icPencil
-	case string(client.PermReadOnly):
+	case client.PermAuto:
+		return icShieldCheck
+	case client.PermFullAccess:
+		return icShieldOff
+	case client.PermReadOnly:
 		return icEye
 	default:
-		return icShield
+		return icLock
+	}
+}
+
+func permMeta(cp copySet, mode client.PermissionMode) (*myui.SVG, string, string) {
+	switch mode {
+	case client.PermWorkspaceWrite:
+		return icPencil, cp.PermWrite, cp.PermWriteDesc
+	case client.PermAuto:
+		return icShieldCheck, cp.PermAuto, cp.PermAutoDesc
+	case client.PermFullAccess:
+		return icShieldOff, cp.PermFullAccess, cp.PermFullAccessDesc
+	case client.PermReadOnly:
+		return icEye, cp.PermReadOnly, cp.PermReadOnlyDesc
+	default:
+		return icLock, cp.PermAsk, cp.PermAskDesc
+	}
+}
+
+func (a *App) supportedPermissionModes(h client.Host, prov client.Provider) []client.PermissionMode {
+	for _, cap := range h.Providers {
+		if cap.Provider == prov {
+			return cap.EffectivePermissionModes()
+		}
+	}
+	switch prov {
+	case client.ProviderCodex:
+		return []client.PermissionMode{client.PermAsk, client.PermWorkspaceWrite, client.PermAuto, client.PermFullAccess}
+	case client.ProviderPi:
+		return []client.PermissionMode{client.PermAsk, client.PermWorkspaceWrite, client.PermFullAccess}
+	default:
+		return []client.PermissionMode{client.PermAsk}
+	}
+}
+
+func (a *App) availablePermissionModes(h client.Host, prov client.Provider, session client.Session) []client.PermissionMode {
+	supported := a.supportedPermissionModes(h, prov)
+	if session.ParentSessionID != "" {
+		var candidates []client.PermissionMode
+		if (prov == client.ProviderCodex || prov == client.ProviderPi) && !slices.Contains(supported, client.PermReadOnly) {
+			candidates = append(candidates, client.PermReadOnly)
+		}
+		candidates = append(candidates, supported...)
+		out := make([]client.PermissionMode, 0, len(candidates))
+		for _, m := range candidates {
+			if session.PermissionMode.AllowsChild(m) {
+				out = append(out, m)
+			}
+		}
+		if len(out) == 0 && session.PermissionMode != "" {
+			return []client.PermissionMode{session.PermissionMode}
+		}
+		return out
+	}
+	if session.PermissionMode == client.PermReadOnly &&
+		(prov == client.ProviderCodex || prov == client.ProviderPi) &&
+		!slices.Contains(supported, client.PermReadOnly) {
+		return append([]client.PermissionMode{client.PermReadOnly}, supported...)
+	}
+	return supported
+}
+
+func (a *App) resolveComposerPermission(h client.Host, prov client.Provider, session client.Session, cur client.PermissionMode) client.PermissionMode {
+	modes := a.availablePermissionModes(h, prov, session)
+	if next, ok := client.DowngradePermissionMode(cur, modes); ok {
+		return next
+	}
+	// Never silently escalate an active read-only selection (e.g., narrowed subagent)
+	// when switching to a provider that cannot enforce read-only isolation.
+	if cur == client.PermReadOnly && session.ID != "" {
+		return cur
+	}
+	return client.NormalizePermissionMode(cur, modes)
+}
+
+func (a *App) normalizePermissionFor(h client.Host, prov client.Provider, session client.Session) {
+	cur := client.PermissionMode(a.permission.Peek())
+	next := a.resolveComposerPermission(h, prov, session, cur)
+	if next != cur {
+		a.permission.Set(string(next))
 	}
 }
 
@@ -514,39 +604,21 @@ func (a *App) permissionTrigger() {
 			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colMenuShadow),
 		)
-		cp := a.strPeek()
-		cur := a.permission.Peek()
-		session := a.activeSess.Peek()
-		if session.ParentSessionID == "" || session.PermissionMode != client.PermReadOnly {
-			zeronPermOption(icShield, cp.PermAsk, cp.PermAskDesc, cur == string(client.PermAsk), func() {
-				a.permission.Set(string(client.PermAsk))
-				a.permMenuOpen.Set(false)
-			})
-		}
-		if session.ParentSessionID == "" || session.PermissionMode == client.PermFullAccess || session.PermissionMode == client.PermWorkspaceWrite {
-			zeronPermOption(icPencil, cp.PermWrite, cp.PermWriteDesc, cur == string(client.PermWorkspaceWrite), func() {
-				a.permission.Set(string(client.PermWorkspaceWrite))
-				a.permMenuOpen.Set(false)
-			})
-		}
-		zeronPermOption(icEye, cp.PermReadOnly, cp.PermReadOnlyDesc, cur == string(client.PermReadOnly), func() {
-			a.permission.Set(string(client.PermReadOnly))
-			a.permMenuOpen.Set(false)
-		})
-		myui.Show(func() bool {
-			if child := a.activeSess.Get(); child.ParentSessionID != "" && child.PermissionMode != client.PermFullAccess {
-				return false
+		myui.Dynamic(func() {
+			cp := a.str()
+			h := a.chatTargetHost()
+			prov := client.Provider(a.provider.Get())
+			session := a.activeSess.Get()
+			cur := client.PermissionMode(a.permission.Get())
+			modes := a.availablePermissionModes(h, prov, session)
+			for _, mode := range modes {
+				mode := mode
+				ic, title, desc := permMeta(cp, mode)
+				zeronPermOption(ic, title, desc, cur == mode, func() {
+					a.permission.Set(string(mode))
+					a.permMenuOpen.Set(false)
+				})
 			}
-			host := a.chatTargetHost()
-			provider := client.Provider(a.provider.Get())
-			return slices.ContainsFunc(host.Providers, func(cap client.ProviderCapability) bool {
-				return cap.Provider == provider && cap.Available && cap.FullAccess
-			})
-		}, func() {
-			zeronPermOption(icShield, cp.PermFullAccess, cp.PermFullAccessDesc, cur == string(client.PermFullAccess), func() {
-				a.permission.Set(string(client.PermFullAccess))
-				a.permMenuOpen.Set(false)
-			})
 		})
 	}, myui.Placement{Side: myui.SideTop, Offset: 8})
 }
@@ -774,11 +846,11 @@ func (a *App) modelTrigger() {
 				pickModel := func(prov client.Provider, mi client.ModelInfo) {
 					prevLevels := a.effortLevelsFor(h, curProv, curModel)
 					prevName := effortValueAt(prevLevels, a.reasoningEffort.Peek())
-					if curProv != prov && a.permission.Peek() == string(client.PermFullAccess) {
-						a.permission.Set(string(client.PermAsk))
-					}
 					a.provider.Set(string(prov))
 					a.model.Set(mi.ID)
+					if curProv != prov {
+						a.normalizePermissionFor(h, prov, activeSess)
+					}
 					nextLevels := a.effortLevelsFor(h, prov, mi.ID)
 					if len(nextLevels) > 0 {
 						idx := resolveEffortIndexForModel(nextLevels, prevName, mi.DefaultReasoningEffort)
@@ -787,9 +859,11 @@ func (a *App) modelTrigger() {
 					a.modelMenuOpen.Set(false)
 					// Older Engines still require a separate session for each provider.
 					if !canSwitchProvider && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
+						nextPerm := a.resolveComposerPermission(h, prov, client.Session{}, client.PermissionMode(a.permission.Peek()))
 						a.createSession(activeSess.HostID, activeSess.WorkspaceID, false)
 						a.provider.Set(string(prov))
 						a.model.Set(mi.ID)
+						a.permission.Set(string(nextPerm))
 					}
 				}
 

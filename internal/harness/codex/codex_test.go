@@ -88,8 +88,16 @@ func TestHelperFakeCodex(t *testing.T) {
 				},
 			})
 		case "thread/start":
+			if f := os.Getenv("FAKE_CODEX_START_LOG"); f != "" {
+				b, _ := json.Marshal(params)
+				_ = os.WriteFile(f, b, 0o600)
+			}
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"thread": map[string]any{"id": "th-1"}}})
 		case "thread/resume":
+			if f := os.Getenv("FAKE_CODEX_RESUME_LOG"); f != "" {
+				b, _ := json.Marshal(params)
+				_ = os.WriteFile(f, b, 0o600)
+			}
 			tid, _ := params["threadId"].(string)
 			if tid == "th-archived" && archivedOnce {
 				archivedOnce = false
@@ -419,3 +427,121 @@ func TestCodexToolSchemasAndDynamicSessionToolDispatch(t *testing.T) {
 		t.Fatalf("tool names = %v, want %v", names, want)
 	}
 }
+
+func TestCodexPermissionModesAndStartParams(t *testing.T) {
+	ad := fakeCodexAdapter(t)
+	caps := ad.StaticCapabilities()
+	wantModes := []protocol.PermissionMode{
+		protocol.PermAsk,
+		protocol.PermWorkspaceWrite,
+		protocol.PermAuto,
+		protocol.PermFullAccess,
+	}
+	if len(caps.PermissionModes) != len(wantModes) {
+		t.Fatalf("codex permission modes = %v, want %v", caps.PermissionModes, wantModes)
+	}
+	for i := range wantModes {
+		if caps.PermissionModes[i] != wantModes[i] {
+			t.Fatalf("codex permission modes[%d] = %q, want %q", i, caps.PermissionModes[i], wantModes[i])
+		}
+	}
+
+	cases := []struct {
+		mode     protocol.PermissionMode
+		policy   string
+		reviewer string
+		sandbox  string
+	}{
+		{protocol.PermAsk, "untrusted", "user", "read-only"},
+		{protocol.PermWorkspaceWrite, "on-request", "user", "workspace-write"},
+		{protocol.PermAuto, "on-request", "auto_review", "workspace-write"},
+		{protocol.PermFullAccess, "never", "user", "danger-full-access"},
+		{protocol.PermReadOnly, "untrusted", "user", "read-only"},
+	}
+	for _, tc := range cases {
+		if got := approvalPolicyFor(tc.mode); got != tc.policy {
+			t.Fatalf("approvalPolicyFor(%s) = %q, want %q", tc.mode, got, tc.policy)
+		}
+		if got := approvalsReviewerFor(tc.mode); got != tc.reviewer {
+			t.Fatalf("approvalsReviewerFor(%s) = %q, want %q", tc.mode, got, tc.reviewer)
+		}
+		if got := sandboxFor(tc.mode); got != tc.sandbox {
+			t.Fatalf("sandboxFor(%s) = %q, want %q", tc.mode, got, tc.sandbox)
+		}
+	}
+
+	// Verify PermAuto transmits approvalsReviewer=auto_review in both thread/start and thread/resume.
+	logPath := t.TempDir() + "/start.json"
+	resumeLogPath := t.TempDir() + "/resume.json"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermAuto,
+		ExtraEnv:       []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_START_LOG=" + logPath},
+	})
+	if err != nil {
+		t.Fatalf("Start(PermAuto): %v", err)
+	}
+	_ = sess.Close()
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read start log: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal start log: %v", err)
+	}
+	if got["approvalPolicy"] != "on-request" || got["approvalsReviewer"] != "auto_review" || got["sandbox"] != "workspace-write" {
+		t.Fatalf("unexpected thread/start params for PermAuto: %+v", got)
+	}
+
+	resumed, err := ad.Resume(ctx, harness.ResumeOptions{
+		StartOptions: harness.StartOptions{
+			CWD:            t.TempDir(),
+			PermissionMode: protocol.PermAsk,
+			ExtraEnv:       []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_RESUME_LOG=" + resumeLogPath},
+		},
+		ProviderSessionID: "th-1",
+	})
+	if err != nil {
+		t.Fatalf("Resume(PermAsk): %v", err)
+	}
+	_ = resumed.Close()
+	rawResume, err := os.ReadFile(resumeLogPath)
+	if err != nil {
+		t.Fatalf("read resume log: %v", err)
+	}
+	var gotResume map[string]any
+	if err := json.Unmarshal(rawResume, &gotResume); err != nil {
+		t.Fatalf("unmarshal resume log: %v", err)
+	}
+	if gotResume["approvalPolicy"] != "untrusted" || gotResume["approvalsReviewer"] != "user" || gotResume["sandbox"] != "read-only" {
+		t.Fatalf("unexpected thread/resume params for PermAsk: %+v", gotResume)
+	}
+
+	// Verify PermReadOnly automatically declines fileChange and permissions approval requests.
+	var outBuf strings.Builder
+	rpc, _ := harness.NewStdioRPC(&writeCloserBuf{Builder: &outBuf}, strings.NewReader(""))
+	roSess := &session{
+		rpc:              rpc,
+		permissionMode:   protocol.PermReadOnly,
+		events:           make(chan harness.Event, 4),
+		pendingApprovals: make(map[string]pendingApproval),
+	}
+	roSess.handleRequest(json.RawMessage(`"fc-1"`), "item/fileChange/requestApproval", json.RawMessage(`{"path":"foo.go"}`))
+	roSess.handleRequest(json.RawMessage(`"pm-1"`), "item/permissions/requestApproval", json.RawMessage(`{"permissions":{"write":true}}`))
+	if len(roSess.events) != 0 {
+		t.Fatalf("expected PermReadOnly to decline write/permissions without prompting user, got %d events", len(roSess.events))
+	}
+	out := outBuf.String()
+	if !strings.Contains(out, `"decision":"decline"`) || !strings.Contains(out, `"permissions":{}`) {
+		t.Fatalf("expected decline and empty permissions responses, got: %s", out)
+	}
+}
+
+type writeCloserBuf struct {
+	*strings.Builder
+}
+
+func (w *writeCloserBuf) Close() error { return nil }

@@ -93,6 +93,8 @@ type copySet struct {
 	PermAskDesc            string
 	PermWrite              string
 	PermWriteDesc          string
+	PermAuto               string
+	PermAutoDesc           string
 	PermReadOnly           string
 	PermReadOnlyDesc       string
 	PermFullAccess         string
@@ -321,14 +323,16 @@ var copyZH = copySet{
 	StateApproval:          "待审批",
 	StateWaitingSubagents:  "等待子代理",
 	StateError:             "异常",
-	PermAsk:                "受控审批",
-	PermAskDesc:            "执行命令或修改文件前询问确认。",
-	PermWrite:              "工作区写入",
-	PermWriteDesc:          "自动接受工作区内编辑，危险命令仍询问。",
+	PermAsk:                "需审批",
+	PermAskDesc:            "执行命令和修改文件前询问。",
+	PermWrite:              "自动接受编辑",
+	PermWriteDesc:          "自动批准编辑，其他操作前询问。",
+	PermAuto:               "自动",
+	PermAutoDesc:           "沙箱内自动审核并批准常规操作。",
 	PermReadOnly:           "只读",
 	PermReadOnlyDesc:       "仅读取与分析，禁止写入工作区。",
 	PermFullAccess:         "完全访问",
-	PermFullAccessDesc:     "直接运行命令和修改文件，包括工作区之外。",
+	PermFullAccessDesc:     "允许执行命令和编辑，无需确认。",
 	HostFilterTitle:        "筛选主机",
 	ErrHostOffline:         "主机未连接，请先恢复连接后再操作。",
 	ErrSessionBusy:         "当前会话正在运行或等待审批，请先完成或停止当前步骤。",
@@ -556,11 +560,13 @@ var copyEN = copySet{
 	PermAsk:                "Supervised",
 	PermAskDesc:            "Ask before commands and file changes.",
 	PermWrite:              "Auto-accept edits",
-	PermWriteDesc:          "Apply workspace edits, ask before other actions.",
+	PermWriteDesc:          "Auto-approve edits, ask before other actions.",
+	PermAuto:               "Auto",
+	PermAutoDesc:           "Auto-review and approve routine actions in the sandbox.",
 	PermReadOnly:           "Read only",
 	PermReadOnlyDesc:       "Inspect and analyze without modifying files.",
 	PermFullAccess:         "Full access",
-	PermFullAccessDesc:     "Run commands and edit files, including outside the workspace.",
+	PermFullAccessDesc:     "Allow commands and edits without prompts.",
 	HostFilterTitle:        "Filter host",
 	ErrHostOffline:         "Host is disconnected. Reconnect before sending or approving.",
 	ErrSessionBusy:         "Session is busy or waiting for approval.",
@@ -722,6 +728,8 @@ func permissionLabel(cp copySet, mode string) string {
 	switch client.PermissionMode(mode) {
 	case client.PermFullAccess:
 		return cp.PermFullAccess
+	case client.PermAuto:
+		return cp.PermAuto
 	case client.PermWorkspaceWrite:
 		return cp.PermWrite
 	case client.PermReadOnly:

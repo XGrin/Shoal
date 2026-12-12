@@ -533,6 +533,7 @@ func (a *App) syncDefaultProviderForHost(h client.Host) {
 					a.model.Set(def)
 				}
 			}
+			a.normalizePermissionFor(h, p.Provider, a.activeSess.Peek())
 			return
 		}
 	}
@@ -540,6 +541,7 @@ func (a *App) syncDefaultProviderForHost(h client.Host) {
 		if p.Available && prefs.IsProviderEnabled(p.Provider) {
 			a.provider.Set(string(p.Provider))
 			a.model.Set(defaultModelForCap(p))
+			a.normalizePermissionFor(h, p.Provider, a.activeSess.Peek())
 			return
 		}
 	}
@@ -829,7 +831,10 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	}
 	if sess.PermissionMode != "" {
 		a.permission.Set(string(sess.PermissionMode))
+	} else {
+		a.permission.Set(string(client.PermAsk))
 	}
+	a.normalizePermissionFor(a.currentHostPeek(), client.Provider(a.provider.Peek()), sess)
 	a.unseenSinceScroll.Set(0)
 	a.activeSeq = a.client.SessionSeq(key)
 	a.hasMoreItems.Set(a.client.SessionHasMore(key))
@@ -981,6 +986,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 			if wss := a.workspacesByH.Peek()[key.HostID]; len(wss) > 0 {
 				a.draftWorkspaceID.Set(wss[0].ID)
 			}
+			a.normalizePermissionFor(a.hostByIDPeek(key.HostID), client.Provider(a.provider.Peek()), client.Session{})
 		}
 	}
 }
@@ -1072,13 +1078,13 @@ func (a *App) loadEarlierItems() {
 	}
 	if len(prepended) > 0 {
 		// Record the first real visible row before prepending so we re-anchor directly to it;
-		// relying on List's anchorKey would keep "__load_earlier__" (index 0) and jump to the oldest item.
+		// relying on List's anchorKey would keep "__load_earlier__" (index 0) and jump to the oldest item,
+		// while inspecting raw rows could pick a hidden approved ItemApproval row.
 		var anchorID string
-		if existing := a.rows.Peek(); len(existing) > 0 {
-			if existing[0].group != nil && existing[0].group.header != nil {
-				anchorID = existing[0].group.header.id
-			} else {
-				anchorID = existing[0].id
+		for _, r := range myui.Untrack(a.displayRows) {
+			if r != nil && r != a.loadEarlierRow && r != a.runwayRow {
+				anchorID = r.id
+				break
 			}
 		}
 		if a.listEl != nil && a.listEl.Valid() {
@@ -1192,13 +1198,15 @@ func (a *App) sendMessage() {
 }
 
 func (a *App) composerSendOptions(hostID string) client.SendOptions {
+	host := a.hostByIDPeek(hostID)
+	prov := client.Provider(a.provider.Peek())
+	perm := a.resolveComposerPermission(host, prov, a.activeSess.Peek(), client.PermissionMode(a.permission.Peek()))
 	opts := client.SendOptions{
 		Attachments:    a.compose.files.Peek(),
-		Provider:       client.Provider(a.provider.Peek()),
+		Provider:       prov,
 		Model:          a.model.Peek(),
-		PermissionMode: client.PermissionMode(a.permission.Peek()),
+		PermissionMode: perm,
 	}
-	host := a.hostByIDPeek(hostID)
 	if a.modelSupportsEffort(host, opts.Provider, opts.Model) {
 		levels := a.effortLevelsFor(host, opts.Provider, opts.Model)
 		opts.ReasoningEffort = effortValueAt(levels, a.reasoningEffort.Peek())
@@ -1542,6 +1550,9 @@ func (a *App) displayRows() []*transcriptRow {
 			}
 		} else if row.kind == client.ItemToolCall {
 			// A historical record may have no decodable tool payload.
+			continue
+		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Get() == client.ApprovalApproved {
+			// Hide approved permission rows from the transcript (executed tool calls already live in the activity block), matching Zeron.
 			continue
 		}
 		out = append(out, row)
@@ -2248,7 +2259,16 @@ func (a *App) applyEvent(ev client.Event) {
 			if prev.Provider != ev.Session.Provider && prev.Provider == client.Provider(a.provider.Peek()) {
 				a.provider.Set(string(ev.Session.Provider))
 				a.model.Set(ev.Session.Model)
-				a.permission.Set(string(ev.Session.PermissionMode))
+				if ev.Session.PermissionMode != "" {
+					a.permission.Set(string(ev.Session.PermissionMode))
+				}
+				a.normalizePermissionFor(a.hostByIDPeek(ev.HostID), ev.Session.Provider, *ev.Session)
+			} else if ev.Session.PermissionMode != "" && prev.PermissionMode != ev.Session.PermissionMode {
+				curPerm := client.PermissionMode(a.permission.Peek())
+				if curPerm == prev.PermissionMode || (ev.Session.ParentSessionID != "" && !ev.Session.PermissionMode.AllowsChild(curPerm)) {
+					a.permission.Set(string(ev.Session.PermissionMode))
+					a.normalizePermissionFor(a.hostByIDPeek(ev.HostID), client.Provider(a.provider.Peek()), *ev.Session)
+				}
 			}
 			a.setActiveSession(*ev.Session)
 			switch ev.Session.State {
@@ -2529,6 +2549,7 @@ func (a *App) syncActiveModelAfterPrefChange() {
 			if prefs.IsModelEnabled(spec.provider, mdl) {
 				a.provider.Set(string(spec.provider))
 				a.model.Set(mdl)
+				a.normalizePermissionFor(h, spec.provider, a.activeSess.Peek())
 				return
 			}
 		}

@@ -77,27 +77,38 @@ func (a *Adapter) resolveBin() string {
 	return harness.ResolveExecutable(override, envVar, defName, harness.CommonBinPaths("claude-agent-acp"))
 }
 
-func (a *Adapter) Capabilities() protocol.Capabilities {
-	bin := a.resolveBin()
+func (a *Adapter) staticCapabilities(bin string) protocol.Capabilities {
 	override := a.BinaryOverride()
 	binPath := bin
 	if binPath == "" {
 		binPath = override
 	}
 	caps := protocol.Capabilities{
-		Provider:   a.cfg.Provider,
-		Available:  bin != "",
-		Version:    harness.ProbeBinaryVersion(bin),
-		BinaryPath: binPath,
-		Resume:     true,
-		Cancel:     true,
-		Approvals:  true,
-		Streaming:  true,
-		Models:     a.cfg.Models,
+		Provider:        a.cfg.Provider,
+		Available:       bin != "",
+		BinaryPath:      binPath,
+		Resume:          true,
+		Cancel:          true,
+		Approvals:       true,
+		PermissionModes: []protocol.PermissionMode{protocol.PermAsk},
+		Streaming:       true,
+		Models:          a.cfg.Models,
 	}
 	if bin == "" {
 		caps.Detail = "ACP binary not found (configure claude-agent-acp or SHOAL_ACP_BIN)"
 	}
+	return caps
+}
+
+// StaticCapabilities reports ACP's static capability flags without spawning a version probe.
+func (a *Adapter) StaticCapabilities() protocol.Capabilities {
+	return a.staticCapabilities(a.resolveBin())
+}
+
+func (a *Adapter) Capabilities() protocol.Capabilities {
+	bin := a.resolveBin()
+	caps := a.staticCapabilities(bin)
+	caps.Version = harness.ProbeBinaryVersion(bin)
 	return caps
 }
 
@@ -113,6 +124,9 @@ func (a *Adapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harne
 }
 
 func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSessionID string) (*session, error) {
+	if opts.PermissionMode != "" && opts.PermissionMode != protocol.PermAsk {
+		return nil, fmt.Errorf("acp unsupported permission mode: %q", opts.PermissionMode)
+	}
 	bin := a.resolveBin()
 	if bin == "" {
 		return nil, fmt.Errorf("%w: %s", harness.ErrNotInstalled, a.cfg.Provider)

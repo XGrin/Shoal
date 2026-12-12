@@ -821,6 +821,8 @@ func (m *MockClient) seed() {
 		{
 			Provider:        ProviderCodex,
 			Available:       true,
+			FullAccess:      true,
+			PermissionModes: []PermissionMode{PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess},
 			ReasoningEffort: true,
 			Models:          []string{"gpt-5.4", "gpt-5.4-mini"},
 			ModelCatalog: []ModelInfo{
@@ -830,15 +832,18 @@ func (m *MockClient) seed() {
 			Detail: "codex app-server",
 		},
 		{
-			Provider:  ProviderClaude,
-			Available: true,
-			Models:    []string{"claude-sonnet-4.6", "claude-opus-4.6"},
-			Detail:    "claude-agent-acp",
+			Provider:        ProviderClaude,
+			Available:       true,
+			PermissionModes: []PermissionMode{PermAsk},
+			Models:          []string{"claude-sonnet-4.6", "claude-opus-4.6"},
+			Detail:          "claude-agent-acp",
 		},
 		{
 			Provider:        ProviderPi,
 			Available:       true,
 			Version:         "v1.9.1",
+			FullAccess:      true,
+			PermissionModes: []PermissionMode{PermAsk, PermWorkspaceWrite, PermFullAccess},
 			ReasoningEffort: true,
 			Models:          []string{"magpie/nas/zhipu/glm-5.4"},
 			ModelCatalog: []ModelInfo{

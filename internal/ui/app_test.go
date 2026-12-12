@@ -192,13 +192,16 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 		t.Fatalf("expected expanded tool detail; texts=%q", tt.Texts())
 	}
 
-	// Approve pending command via tactile option row.
+	// Approve pending command via tactile option row: dock closes and approved entry stays hidden in transcript (Zeron alignment).
 	if err := tt.Click("允许执行"); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("已允许") {
-		t.Fatalf("expected approved state; texts=%q", tt.Texts())
+	if app.pendingApprovalPeek() != nil {
+		t.Fatalf("expected pending approval cleared after click; texts=%q", tt.Texts())
+	}
+	if tt.HasText("已允许") || tt.HasText("允许执行") {
+		t.Fatalf("approved permission entry should be hidden from transcript; texts=%q", tt.Texts())
 	}
 
 	// Type into composer and submit.
@@ -1143,6 +1146,11 @@ func TestActivityProjectionKeepsTurnOrderAndDisclosure(t *testing.T) {
 	app.setActiveSession(client.Session{State: client.SessionIdle})
 	check("activity-turn:t1 user activity-turn:t2 progress approval")
 	rows[2].group.choice.Set(activityExpanded)
+	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
+	// Approving the permission row hides it from displayRows (matching Zeron), while denied remains visible.
+	rows[5].decision = myui.NewSignal(client.ApprovalApproved)
+	check("activity-turn:t1 user activity-turn:t2 thought progress run")
+	rows[5].decision.Set(client.ApprovalDenied)
 	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
 	if got := activitySummary(rows[2:], LangEN); got != "Thought 1 time · Ran 1 command" {
 		t.Fatal(got)
@@ -2495,6 +2503,205 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	settleFrames(tt)
 	if !tt.HasText(wantStamp) {
 		t.Fatalf("expected timestamp %q always visible in tablet layout without hover", wantStamp)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH, Theme: ThemeLight})
+	tt := myui.NewTester(app.View, 1180, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Start a fresh draft on local-mac so provider switching is clean.
+	app.createSession("local-mac", "ws-shoal", false)
+	settleFrames(tt)
+
+	// 1. Codex exposes all 4 T3 modes (需审批 / 自动接受编辑 / 自动 / 完全访问).
+	app.provider.Set(string(client.ProviderCodex))
+	app.model.Set("gpt-5.4")
+	app.permission.Set(string(client.PermAuto))
+	app.permMenuOpen.Set(true)
+	settleFrames(tt)
+	for _, want := range []string{"需审批", "自动接受编辑", "自动", "完全访问"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Codex permission popover to include %q", want)
+		}
+	}
+	if tt.HasText("只读") {
+		t.Fatal("top-level Codex permission popover should not show 只读")
+	}
+
+	// 2. Switching from Codex(auto) -> Pi downgrades to 自动接受编辑 and exposes 3 modes (no 自动).
+	app.permMenuOpen.Set(false)
+	settleFrames(tt)
+	app.modelMenuOpen.Set(true)
+	app.modelPickerTab.Set(string(client.ProviderPi))
+	settleFrames(tt)
+	if err := tt.Click("GLM-5.4"); err != nil {
+		t.Fatalf("click Pi model GLM-5.4 failed: %v", err)
+	}
+	settleFrames(tt)
+	if got := app.permission.Peek(); got != string(client.PermWorkspaceWrite) {
+		t.Fatalf("switching Codex(auto) -> Pi: permission = %q, want %q", got, client.PermWorkspaceWrite)
+	}
+	app.permMenuOpen.Set(true)
+	settleFrames(tt)
+	for _, want := range []string{"需审批", "自动接受编辑", "完全访问"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Pi permission popover to include %q", want)
+		}
+	}
+	if tt.HasText("沙箱内自动审核并批准常规操作。") {
+		t.Fatal("Pi permission popover must not show 自动 mode")
+	}
+
+	// 3. Switching to Claude ACP downgrades to 需审批 and exposes 1 mode.
+	app.permMenuOpen.Set(false)
+	settleFrames(tt)
+	app.modelMenuOpen.Set(true)
+	app.modelPickerTab.Set(string(client.ProviderClaude))
+	settleFrames(tt)
+	if err := tt.Click("claude-sonnet-4.6"); err != nil {
+		t.Fatalf("click Claude model failed: %v", err)
+	}
+	settleFrames(tt)
+	if got := app.permission.Peek(); got != string(client.PermAsk) {
+		t.Fatalf("switching Pi(workspace-write) -> Claude: permission = %q, want %q", got, client.PermAsk)
+	}
+	app.permMenuOpen.Set(true)
+	settleFrames(tt)
+	if !tt.HasText("执行命令和修改文件前询问。") {
+		t.Fatal("expected Claude permission popover to include 需审批")
+	}
+	if tt.HasText("自动批准编辑，其他操作前询问。") || tt.HasText("允许执行命令和编辑，无需确认。") {
+		t.Fatal("Claude ACP permission popover must only expose 需审批")
+	}
+
+	// 4. Subagent ceiling: Codex child in workspace-write cannot see 自动 or 完全访问, but can narrow to 只读.
+	app.permMenuOpen.Set(false)
+	app.provider.Set(string(client.ProviderCodex))
+	app.permission.Set(string(client.PermWorkspaceWrite))
+	app.setActiveSession(client.Session{
+		ID:              "child-1",
+		HostID:          "local-mac",
+		ParentSessionID: "parent-1",
+		Provider:        client.ProviderCodex,
+		PermissionMode:  client.PermWorkspaceWrite,
+	})
+	app.permMenuOpen.Set(true)
+	settleFrames(tt)
+	for _, want := range []string{"只读", "需审批", "自动接受编辑"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Codex child permission popover to include %q", want)
+		}
+	}
+	if tt.HasText("沙箱内自动审核并批准常规操作。") || tt.HasText("允许执行命令和编辑，无需确认。") {
+		t.Fatal("Codex child in workspace-write must not expose 自动 or 完全访问")
+	}
+
+	// 5. H1: Narrowing a child session to 只读 and switching to Claude MUST NOT silently escalate to 需审批.
+	app.permission.Set(string(client.PermReadOnly))
+	app.permMenuOpen.Set(false)
+	settleFrames(tt)
+	app.modelMenuOpen.Set(true)
+	app.modelPickerTab.Set(string(client.ProviderClaude))
+	settleFrames(tt)
+	if err := tt.Click("claude-sonnet-4.6"); err != nil {
+		t.Fatalf("click Claude from read-only child failed: %v", err)
+	}
+	settleFrames(tt)
+	if got := app.permission.Peek(); got != string(client.PermReadOnly) {
+		t.Fatalf("switching read-only child to Claude silently escalated permission to %q", got)
+	}
+	if opts := app.composerSendOptions("local-mac"); opts.PermissionMode != client.PermReadOnly {
+		t.Fatalf("composerSendOptions escalated read-only child to %q", opts.PermissionMode)
+	}
+
+	// 6. M1: Legacy top-level read-only session switching to Claude must NOT show 只读 in Claude's menu.
+	app.setActiveSession(client.Session{
+		ID:             "legacy-ro",
+		HostID:         "local-mac",
+		Provider:       client.ProviderCodex,
+		PermissionMode: client.PermReadOnly,
+	})
+	app.provider.Set(string(client.ProviderClaude))
+	if modes := app.availablePermissionModes(app.hostByIDPeek("local-mac"), client.ProviderClaude, app.activeSess.Peek()); slices.Contains(modes, client.PermReadOnly) {
+		t.Fatalf("Claude top-level menu leaked PermReadOnly: %v", modes)
+	}
+
+	// 7. M2: EventSessionUpdated for same-provider permission update (e.g. sendInNewWorktree ask -> auto) syncs a.permission.
+	app.activeKey.Set(client.SessionKey{HostID: "local-mac", SessionID: "wt-sess"})
+	app.setActiveSession(client.Session{
+		ID:             "wt-sess",
+		HostID:         "local-mac",
+		Provider:       client.ProviderCodex,
+		PermissionMode: client.PermAsk,
+	})
+	app.provider.Set(string(client.ProviderCodex))
+	app.permission.Set(string(client.PermAsk))
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    "local-mac",
+		SessionID: "wt-sess",
+		Session: &client.Session{
+			ID:             "wt-sess",
+			HostID:         "local-mac",
+			Provider:       client.ProviderCodex,
+			PermissionMode: client.PermAuto,
+		},
+	})
+	settleFrames(tt)
+	if got := app.permission.Peek(); got != string(client.PermAuto) {
+		t.Fatalf("EventSessionUpdated failed to sync same-provider permission change: got %q, want %q", got, client.PermAuto)
+	}
+
+	// 8. M2: Disabling Codex in prefs auto-switches provider and downgrades PermAuto -> PermWorkspaceWrite / PermAsk.
+	prefs := app.agentPrefs.Peek()
+	prefs.DisabledProviders[string(client.ProviderCodex)] = true
+	app.agentPrefs.Set(prefs)
+	app.syncActiveModelAfterPrefChange()
+	settleFrames(tt)
+	if got := app.permission.Peek(); got == string(client.PermAuto) {
+		t.Fatalf("syncActiveModelAfterPrefChange left unsupported PermAuto after disabling Codex (provider=%s)", app.provider.Peek())
+	}
+
+	// 9. H3: Oversized 4000-char Pi toolInputSummary in approvalDock stays bounded and does not overflow window.
+	longReason := strings.Repeat("{\"content\": \"line of json payload\"}\n", 120)
+	app.setTranscriptRows([]*transcriptRow{
+		newTranscriptRow(client.Item{
+			ID:        "apr-long-1",
+			SessionID: "wt-sess",
+			Kind:      client.ItemApproval,
+			Approval: &client.Approval{
+				ID:            "apr-long",
+				SessionID:     "wt-sess",
+				HostID:        "local-mac",
+				HostName:      "macOS",
+				WorkspaceName: "Shoal",
+				ToolName:      "write",
+				Command:       "write: large.go",
+				Reason:        longReason,
+				Risk:          client.RiskHigh,
+				Decision:      client.ApprovalPending,
+			},
+		}),
+	})
+	settleFrames(tt)
+	eyebrowRect, ok := tt.Find("命令权限确认")
+	if !ok {
+		t.Fatal("approval dock header not found for oversized Pi approval reason")
+	}
+	approveRect, ok := tt.Find("允许执行")
+	if !ok {
+		t.Fatal("approval choice button not found for oversized Pi approval reason")
+	}
+	if eyebrowRect.Y < 300 || approveRect.Y-eyebrowRect.Y > 280 || approveRect.Y+approveRect.H > 820 {
+		t.Fatalf("approvalDock overflowed window with long reason: eyebrowRect=%+v approveRect=%+v", eyebrowRect, approveRect)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

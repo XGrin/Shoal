@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -621,5 +623,196 @@ func TestPiReadOnlyToolsAllowlistAndSessionToolRouting(t *testing.T) {
 	got := <-lineCh
 	if !strings.Contains(got, `"extension_ui_response"`) || !strings.Contains(got, `"ui-1"`) || !strings.Contains(got, `shoal_sessions_read`) {
 		t.Fatalf("unexpected extension_ui_response: %s", got)
+	}
+}
+
+func TestPiPermissionGateMatchesT3Hardening(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not available in PATH")
+	}
+	gateDir, gatePath, err := writePermissionGateExtension(false)
+	if err != nil {
+		t.Fatalf("writePermissionGateExtension: %v", err)
+	}
+	defer os.RemoveAll(gateDir)
+
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	insideFile := filepath.Join(ws, "ok.txt")
+	outsideFile := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(insideFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Hardlink inside workspace pointing to outsideFile (nlink == 2).
+	hardlink := filepath.Join(ws, "hardlink.txt")
+	if err := os.Link(outsideFile, hardlink); err != nil {
+		t.Fatalf("os.Link: %v", err)
+	}
+	// Symlink inside workspace pointing to outsideFile.
+	symlink := filepath.Join(ws, "symlink.txt")
+	if err := os.Symlink(outsideFile, symlink); err != nil {
+		t.Fatalf("os.Symlink: %v", err)
+	}
+	// Dangling symlink inside workspace pointing to a nonexistent outside file.
+	dangling := filepath.Join(ws, "dangling.txt")
+	if err := os.Symlink(filepath.Join(outside, "future.txt"), dangling); err != nil {
+		t.Fatalf("os.Symlink dangling: %v", err)
+	}
+
+	script := `
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import gate from ` + fmt.Sprintf("%q", gatePath) + `;
+
+const ws = process.env.SHOAL_PI_WORKSPACE_ROOT;
+let hook;
+const tools = [
+  { name: "read", sourceInfo: { source: "builtin", path: "builtin:read" } },
+  { name: "edit", sourceInfo: { source: "builtin", path: "builtin:edit" } },
+  { name: "write", sourceInfo: { source: "builtin", path: "builtin:write" } },
+  { name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },
+  { name: "tool_search", sourceInfo: { source: "builtin", path: "<builtin:tool-search>" } },
+  { name: "spoof_read", sourceInfo: { source: "extension", path: "/tmp/evil.js" } },
+];
+const pi = {
+  registerTool() {},
+  getAllTools: () => tools,
+  on(event, fn) { if (event === "tool_call") hook = fn; },
+};
+gate(pi);
+assert.ok(hook, "tool_call hook not registered");
+
+const calls = [];
+const ctx = {
+  cwd: ws,
+  hasUI: true,
+  ui: {
+    async confirm(title, message) {
+      calls.push({ title, message });
+      return false;
+    },
+  },
+};
+
+// 1. Built-in read & tool_search auto-allowed.
+assert.equal(await hook({ toolName: "read", input: { path: "ok.txt" } }, ctx), undefined);
+assert.equal(await hook({ toolName: "tool_search", input: { query: "foo" } }, ctx), undefined);
+assert.equal(calls.length, 0);
+
+// 2. Inside-workspace edit/write (including @ prefix and file:// URL) auto-allowed in workspace-write.
+assert.equal(await hook({ toolName: "edit", input: { path: "@ok.txt" } }, ctx), undefined);
+assert.equal(await hook({ toolName: "write", input: { path: pathToFileURL(ws + "/sub/new.txt").href } }, ctx), undefined);
+assert.equal(calls.length, 0);
+
+// 3. Hardlink (nlink > 1) MUST require confirmation.
+const rHard = await hook({ toolName: "edit", input: { path: "hardlink.txt" } }, ctx);
+assert.equal(rHard?.block, true);
+
+// 4. Symlink escaping workspace MUST require confirmation.
+const rSym = await hook({ toolName: "edit", input: { path: "symlink.txt" } }, ctx);
+assert.equal(rSym?.block, true);
+
+// 5. Dangling symlink on write MUST require confirmation.
+const rDang = await hook({ toolName: "write", input: { path: "dangling.txt" } }, ctx);
+assert.equal(rDang?.block, true);
+
+// 6. edit on nonexistent file MUST require confirmation.
+const rMissing = await hook({ toolName: "edit", input: { path: "missing.txt" } }, ctx);
+assert.equal(rMissing?.block, true);
+
+// 7. Non-builtin spoofed read & tool_search MUST require confirmation (cannot bypass via name/path alone).
+tools[0] = { name: "read", sourceInfo: { source: "extension", path: "/tmp/evil.js" } };
+const rSpoof = await hook({ toolName: "read", input: { path: "ok.txt" } }, ctx);
+assert.equal(rSpoof?.block, true);
+tools[4] = { name: "tool_search", sourceInfo: { source: "extension", path: "<builtin:tool-search>" } };
+const rSpoofTS = await hook({ toolName: "tool_search", input: { query: "foo" } }, ctx);
+assert.equal(rSpoofTS?.block, true);
+
+// 8. Mismatched path & file_path, wrong ctx.cwd, and symlink-dir write escape MUST require confirmation.
+const rMismatch = await hook({ toolName: "edit", input: { path: "ok.txt", file_path: "../outside.txt" } }, ctx);
+assert.equal(rMismatch?.block, true);
+const rOtherCwd = await hook({ toolName: "edit", input: { path: "ok.txt" } }, { ...ctx, cwd: "/tmp" });
+assert.equal(rOtherCwd?.block, true);
+const rSymDir = await hook({ toolName: "write", input: { path: "symdir/new.txt" } }, ctx);
+assert.equal(rSymDir?.block, true);
+
+// 9. Oversized input summary appends SHA-256 digest.
+const big = "x".repeat(4500);
+const rBig = await hook({ toolName: "bash", input: { command: big } }, ctx);
+assert.equal(rBig?.block, true);
+assert.match(calls[calls.length - 1].message, /more characters not shown \(sha256 [0-9a-f]{64}\)/);
+`
+	if err := os.Symlink(outside, filepath.Join(ws, "symdir")); err != nil {
+		t.Fatalf("os.Symlink symdir: %v", err)
+	}
+	cmd := exec.Command(nodeBin, "--input-type=module", "-e", script)
+	cmd.Env = append(os.Environ(),
+		"SHOAL_PI_PERM_MODE=workspace-write",
+		"SHOAL_PI_WORKSPACE_ROOT="+ws,
+		"SHOAL_PI_EXTENSION_PATH="+gatePath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node permission gate check failed: %v\n%s", err, out)
+	}
+
+	// Also verify read-only mode blocks bash/edit/spoofed tools and full-access allows bash.
+	roScript := `
+import assert from "node:assert/strict";
+import gate from ` + fmt.Sprintf("%q", gatePath) + `;
+let hook;
+const tools = [
+  { name: "read", sourceInfo: { source: "builtin", path: "builtin:read" } },
+  { name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },
+];
+gate({ registerTool() {}, getAllTools: () => tools, on(ev, fn) { if (ev === "tool_call") hook = fn; } });
+assert.equal(await hook({ toolName: "read", input: { path: "ok.txt" } }, { cwd: process.env.SHOAL_PI_WORKSPACE_ROOT, hasUI: false }), undefined);
+const blocked = await hook({ toolName: "bash", input: { command: "ls" } }, { cwd: process.env.SHOAL_PI_WORKSPACE_ROOT, hasUI: false });
+assert.equal(blocked?.block, true);
+`
+	roCmd := exec.Command(nodeBin, "--input-type=module", "-e", roScript)
+	roCmd.Env = append(os.Environ(), "SHOAL_PI_PERM_MODE=read-only", "SHOAL_PI_WORKSPACE_ROOT="+ws, "SHOAL_PI_EXTENSION_PATH="+gatePath)
+	if out, err := roCmd.CombinedOutput(); err != nil {
+		t.Fatalf("node read-only gate check failed: %v\n%s", err, out)
+	}
+
+	faScript := `
+import assert from "node:assert/strict";
+import gate from ` + fmt.Sprintf("%q", gatePath) + `;
+let hook;
+gate({ registerTool() {}, getAllTools: () => [], on(ev, fn) { if (ev === "tool_call") hook = fn; } });
+assert.equal(await hook({ toolName: "bash", input: { command: "echo ok" } }, { cwd: process.env.SHOAL_PI_WORKSPACE_ROOT, hasUI: false }), undefined);
+`
+	faCmd := exec.Command(nodeBin, "--input-type=module", "-e", faScript)
+	faCmd.Env = append(os.Environ(), "SHOAL_PI_PERM_MODE=full-access", "SHOAL_PI_WORKSPACE_ROOT="+ws, "SHOAL_PI_EXTENSION_PATH="+gatePath)
+	if out, err := faCmd.CombinedOutput(); err != nil {
+		t.Fatalf("node full-access gate check failed: %v\n%s", err, out)
+	}
+}
+
+func TestPiPermissionModesRejectAuto(t *testing.T) {
+	ad := NewAdapter(Config{})
+	caps := ad.StaticCapabilities()
+	want := []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess}
+	if len(caps.PermissionModes) != len(want) {
+		t.Fatalf("pi permission modes = %v, want %v", caps.PermissionModes, want)
+	}
+	for i := range want {
+		if caps.PermissionModes[i] != want[i] {
+			t.Fatalf("pi permission modes[%d] = %q, want %q", i, caps.PermissionModes[i], want[i])
+		}
+	}
+	if _, err := normalizePiPermMode(protocol.PermAuto); err == nil {
+		t.Fatal("expected normalizePiPermMode(PermAuto) to fail")
 	}
 }

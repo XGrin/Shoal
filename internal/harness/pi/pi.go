@@ -27,41 +27,117 @@ const (
 )
 
 // permissionGateExtensionJS is loaded explicitly via `--no-extensions --no-mcp --no-approve -e <file>`
-// so Shoal's ask / workspace-write / read-only permission boundaries are enforced inside Pi's
-// native tool_call preflight hook before any shell command or file edit executes.
-const permissionGateExtensionJS = `import fs from "node:fs";
+// so Shoal's read-only / ask / workspace-write / full-access permission boundaries are enforced inside
+// Pi's native tool_call preflight hook (aligned with T3 Code's hardened workspace-edit, tool-origin,
+// and SHA-256 summary checks) before any shell command or file edit executes.
+const permissionGateExtensionJS = `import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import url from "node:url";
 
 const mode = (process.env.SHOAL_PI_PERM_MODE || "ask").trim().toLowerCase();
 const rawRoot = (process.env.SHOAL_PI_WORKSPACE_ROOT || process.cwd()).trim();
+const extensionPath = (process.env.SHOAL_PI_EXTENSION_PATH || "").trim();
 const readOnlyTools = new Set(["read", "grep", "find", "ls"]);
+const fileChangeTools = new Set(["edit", "write"]);
+const builtinToolSearchPaths = new Set(["builtin:tool-search", "<builtin:tool-search>"]);
 
-function canonicalize(target) {
-  const abs = path.resolve(rawRoot, target);
+const realpathSyncNative = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
+const realpathNative = typeof fsp.realpath.native === "function" ? fsp.realpath.native : fsp.realpath;
+
+function pathKey(p) {
+  return process.platform === "win32" ? p.toLowerCase() : p;
+}
+
+function canonicalPath(target) {
+  const abs = path.resolve(target);
   try {
-    return fs.realpathSync(abs);
+    return realpathSyncNative(abs);
   } catch {
-    const parts = [];
-    let cur = abs;
-    while (true) {
-      const parent = path.dirname(cur);
-      parts.unshift(path.basename(cur));
-      if (parent === cur) return abs;
-      try {
-        return path.join(fs.realpathSync(parent), ...parts);
-      } catch {
-        cur = parent;
-      }
-    }
+    return abs;
   }
 }
 
-const rootReal = canonicalize(rawRoot);
+function isInside(root, target) {
+  const r = pathKey(root);
+  const t = pathKey(target);
+  const prefix = r.endsWith(path.sep) ? r : r + path.sep;
+  return t.startsWith(prefix) && t !== r;
+}
 
-function isInsideWorkspace(targetPath) {
-  if (typeof targetPath !== "string" || !targetPath.trim()) return false;
-  const resolved = canonicalize(targetPath);
-  return resolved === rootReal || resolved.startsWith(rootReal + path.sep);
+// Pi's built-in edit/write normalize these forms before resolving against cwd.
+// Leave Windows shell aliases, device paths, and ambiguous names for confirmation.
+function resolveEditPath(input, cwd) {
+  if (typeof input !== "string") return undefined;
+  let target = input.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+  if (target.startsWith("@")) target = target.slice(1);
+  if (target === "~") {
+    target = os.homedir();
+  } else if (target.startsWith("~/") || (process.platform === "win32" && target.startsWith("~\\"))) {
+    target = path.join(os.homedir(), target.slice(2));
+  }
+  if (target.startsWith("file://")) {
+    try {
+      target = url.fileURLToPath(target);
+    } catch {
+      return undefined;
+    }
+  }
+  if (target.length === 0 || target.includes("\0")) return undefined;
+  if (process.platform === "win32") {
+    if (target.startsWith("/") || target.startsWith("\\") || /^[a-z]:(?![\\/])/i.test(target)) return undefined;
+    const segments = target.replace(/^[a-z]:/i, "").split(/[\\/]/);
+    if (segments.some((segment) => segment !== "." && segment !== ".." &&
+      (/[. ]$/.test(segment) || /[:<>"|?*]/.test(segment) ||
+        /^(con|conin\$|conout\$|prn|aux|nul|com[1-9\u00B9\u00B2\u00B3]|lpt[1-9\u00B9\u00B2\u00B3]) *(?:\.|$)/i.test(segment)))) {
+      return undefined;
+    }
+  }
+  return path.resolve(cwd, target);
+}
+
+async function isWorkspaceEdit(toolName, input, ctxCwd) {
+  if (typeof input !== "object" || input === null) return false;
+  const hasPath = typeof input.path === "string";
+  const hasFilePath = typeof input.file_path === "string";
+  if (!hasPath && !hasFilePath) return false;
+  if (hasPath && hasFilePath && input.path !== input.file_path) return false;
+  const rawTarget = hasPath ? input.path : input.file_path;
+  const cwd = typeof ctxCwd === "string" && path.isAbsolute(ctxCwd) ? ctxCwd : rawRoot;
+  if (!path.isAbsolute(cwd)) return false;
+  try {
+    const root = await realpathNative(rawRoot);
+    if (pathKey(cwd) !== pathKey(rawRoot) && pathKey(await realpathNative(cwd)) !== pathKey(root)) return false;
+    const target = resolveEditPath(rawTarget, cwd);
+    if (target === undefined || (!isInside(cwd, target) && !isInside(root, target))) return false;
+    let candidate = target;
+    for (;;) {
+      const real = await realpathNative(candidate).catch((error) => {
+        if (toolName === "write" && error?.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (real !== undefined) {
+        if (candidate === target) {
+          if (!isInside(root, real)) return false;
+          const st = await fsp.stat(real);
+          return st.isFile() && st.nlink === 1;
+        }
+        return (pathKey(real) === pathKey(root) || isInside(root, real)) && (await fsp.stat(real)).isDirectory();
+      }
+      // A dangling symlink is an existing entry even though realpath returned ENOENT.
+      const exists = await fsp.lstat(candidate).then(() => true, (error) => {
+        if (error?.code === "ENOENT") return false;
+        throw error;
+      });
+      const parent = path.dirname(candidate);
+      if (exists || parent === candidate) return false;
+      candidate = parent;
+    }
+  } catch {
+    return false;
+  }
 }
 
 function summarizeCall(toolName, input) {
@@ -73,10 +149,26 @@ function summarizeCall(toolName, input) {
   return toolName;
 }
 
+// Truncated approval summaries end with the full input's SHA-256 digest so calls differing
+// only past the cutoff remain distinct.
+function toolInputSummary(input) {
+  let text;
+  try {
+    text = JSON.stringify(input, null, 2) ?? String(input);
+  } catch {
+    text = String(input);
+  }
+  if (text.length <= 4000) return text;
+  const hash = crypto.createHash("sha256").update(text, "utf16le").digest("hex");
+  return text.slice(0, 4000) + "\n... " + (text.length - 4000) +
+    " more characters not shown (sha256 " + hash + ")";
+}
+
 export default function shoalPermissionGate(pi) {
   const delegation = process.env.SHOAL_DELEGATION === "1";
   const sessionTools = process.env.SHOAL_SESSION_TOOLS === "1";
   const shoalTools = new Set();
+  const ownExtCanonical = extensionPath ? canonicalPath(extensionPath) : "";
   const register = (name, description, parameters) => {
     shoalTools.add(name);
     pi.registerTool({
@@ -91,7 +183,7 @@ export default function shoalPermissionGate(pi) {
     const task = Type.Object({
       provider: Type.Optional(Type.String()), model: Type.Optional(Type.String({description:"Call shoal_models_list for the provider and copy the exact id. Omit for the default."})),
       mode: Type.Optional(Type.Union([Type.Literal("async"),Type.Literal("wait")])),
-      permission_mode: Type.Optional(Type.String({description:"Omit to inherit. Only restrict if requested: read-only, ask, workspace-write or full-access."})),
+      permission_mode: Type.Optional(Type.String({description:"Omit to inherit. Only restrict if requested: read-only, ask, workspace-write, auto or full-access."})),
       task: Type.String(), new_worktree: Type.Optional(Type.Boolean()),
     });
     register("shoal_subagents_start", "Start a child subagent with the complete task. It shares your directory and inherits your permissions by default. Use new_worktree only for an isolated Git checkout. Default async: continue or end your turn, results arrive automatically. Never poll. Use mode wait only for a short blocking task.", task);
@@ -132,34 +224,67 @@ export default function shoalPermissionGate(pi) {
         text_offset: Type.Optional(Type.Integer({minimum: 0})),
       }));
   }
+
+  const hasBuiltinToolSearch = () =>
+    typeof pi.getAllTools === "function" &&
+    pi.getAllTools().some((t) =>
+      t.name === "tool_search" &&
+      t.sourceInfo?.source === "builtin" &&
+      builtinToolSearchPaths.has(t.sourceInfo?.path ?? ""),
+    );
+  const isBuiltinTool = (name) => {
+    if (typeof pi.getAllTools !== "function") return true;
+    return pi.getAllTools().some((t) =>
+      t.name === name &&
+      t.sourceInfo?.source === "builtin" &&
+      (t.sourceInfo.path === "builtin:" + name || t.sourceInfo.path === "<builtin:" + name + ">"),
+    );
+  };
+  const isOwnShoalTool = (name) => {
+    if (!shoalTools.has(name)) return false;
+    if (!ownExtCanonical || typeof pi.getAllTools !== "function") return true;
+    const ownKey = pathKey(ownExtCanonical);
+    return pi.getAllTools().some((t) =>
+      t.name === name &&
+      typeof t.sourceInfo?.path === "string" &&
+      pathKey(canonicalPath(t.sourceInfo.path)) === ownKey,
+    );
+  };
+
   pi.on("tool_call", async (event, ctx) => {
     if (mode === "full-access") {
       return;
     }
-    const tool = String(event?.toolName || "").toLowerCase();
-    if (shoalTools.has(tool)) {
+    const rawName = String(event?.toolName || "");
+    const tool = rawName.toLowerCase();
+    if (isOwnShoalTool(rawName)) {
       return;
     }
-    if (readOnlyTools.has(tool)) {
+    if (rawName === "tool_search" && hasBuiltinToolSearch()) {
+      return;
+    }
+    if (readOnlyTools.has(tool) && isBuiltinTool(rawName)) {
       return;
     }
     if (mode === "read-only") {
       return { block: true, reason: "Blocked by Shoal read-only permission mode" };
     }
     const input = event?.input || {};
-    if (mode === "workspace-write" && (tool === "edit" || tool === "write")) {
-      const target = typeof input.path === "string" ? input.path : input.file_path;
-      if (isInsideWorkspace(target)) {
-        return;
-      }
+    if (
+      mode === "workspace-write" &&
+      fileChangeTools.has(tool) &&
+      isBuiltinTool(rawName) &&
+      await isWorkspaceEdit(tool, input, ctx?.cwd)
+    ) {
+      return;
     }
     if (!ctx?.hasUI || !ctx?.ui?.confirm) {
       return { block: true, reason: "Approval UI unavailable for Shoal permission gate" };
     }
     const detail = summarizeCall(tool, input);
-    const ok = await ctx.ui.confirm(tool + ": " + detail, "Allow " + tool + " in " + rawRoot + "?", {signal: ctx.signal});
+    const ok = await ctx.ui.confirm(tool + ": " + detail, toolInputSummary(input), {signal: ctx.signal});
     if (!ok) {
-      return { block: true, reason: "Denied by user in Shoal" };
+      return { block: true, reason: rawName + " was declined in Shoal." };
     }
   });
 }
@@ -256,13 +381,18 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		binPath = override
 	}
 	caps := protocol.Capabilities{
-		Provider:        protocol.ProviderPi,
-		Available:       bin != "",
-		BinaryPath:      binPath,
-		Resume:          true,
-		Cancel:          true,
-		Approvals:       true,
-		FullAccess:      true,
+		Provider:   protocol.ProviderPi,
+		Available:  bin != "",
+		BinaryPath: binPath,
+		Resume:     true,
+		Cancel:     true,
+		Approvals:  true,
+		FullAccess: true,
+		PermissionModes: []protocol.PermissionMode{
+			protocol.PermAsk,
+			protocol.PermWorkspaceWrite,
+			protocol.PermFullAccess,
+		},
 		Streaming:       true,
 		ReasoningEffort: true,
 	}
@@ -607,6 +737,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		extraEnv = append(extraEnv,
 			"SHOAL_PI_PERM_MODE="+string(permMode),
 			"SHOAL_PI_WORKSPACE_ROOT="+wsRoot,
+			"SHOAL_PI_EXTENSION_PATH="+gatePath,
 		)
 		if opts.Delegation != nil {
 			extraEnv = append(extraEnv, "SHOAL_DELEGATION=1")

@@ -262,4 +262,16 @@ func TestACPAdapterPermissionNeverPicksAllowAlwaysCancelAndResume(t *testing.T) 
 		t.Fatalf("Resume supported: %v", err)
 	}
 	defer resumed.Close()
+
+	caps := ad.StaticCapabilities()
+	if len(caps.PermissionModes) != 1 || caps.PermissionModes[0] != protocol.PermAsk {
+		t.Fatalf("acp permission modes = %v, want [%s]", caps.PermissionModes, protocol.PermAsk)
+	}
+	if _, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermWorkspaceWrite,
+		ExtraEnv:       []string{"GO_WANT_FAKE_ACP=1"},
+	}); err == nil {
+		t.Fatal("expected ACP Start to reject unsupported PermWorkspaceWrite")
+	}
 }

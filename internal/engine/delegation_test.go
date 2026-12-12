@@ -407,3 +407,155 @@ func TestSubagentApprovalExpiryClearsParentNotice(t *testing.T) {
 		t.Fatalf("expected parent subagent notice to show then clear expired approval (saw=%v cleared=%v)", sawApproval, clearedApproval)
 	}
 }
+
+type modesScript struct {
+	*scriptAdapter
+	modes      []protocol.PermissionMode
+	fullAccess bool
+}
+
+func (a modesScript) Capabilities() protocol.Capabilities {
+	caps := a.scriptAdapter.Capabilities()
+	caps.FullAccess = a.fullAccess
+	caps.PermissionModes = append([]protocol.PermissionMode(nil), a.modes...)
+	return caps
+}
+
+func TestProviderSpecificPermissionModesAndCrossProviderDowngrade(t *testing.T) {
+	codexAd := &scriptAdapter{provider: protocol.ProviderCodex, prompts: make(chan string, 4)}
+	piAd := &scriptAdapter{provider: protocol.ProviderPi, prompts: make(chan string, 4)}
+	claudeAd := &scriptAdapter{provider: protocol.ProviderClaude, prompts: make(chan string, 4)}
+	e, err := Open(Config{
+		DataDir: t.TempDir(),
+		Adapters: []harness.Adapter{
+			modesScript{scriptAdapter: codexAd, fullAccess: true, modes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermAuto, protocol.PermFullAccess}},
+			modesScript{scriptAdapter: piAd, fullAccess: true, modes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess}},
+			modesScript{scriptAdapter: claudeAd, fullAccess: false, modes: []protocol.PermissionMode{protocol.PermAsk}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	// Pi and Claude reject PermAuto; Claude also rejects PermWorkspaceWrite and PermFullAccess.
+	if _, err := e.CreateSession(protocol.SessionCreateParams{Provider: protocol.ProviderPi, PermissionMode: protocol.PermAuto}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("expected ErrPermissionMode for Pi PermAuto, got %v", err)
+	}
+	if _, err := e.CreateSession(protocol.SessionCreateParams{Provider: protocol.ProviderClaude, PermissionMode: protocol.PermWorkspaceWrite}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("expected ErrPermissionMode for Claude PermWorkspaceWrite, got %v", err)
+	}
+
+	// Codex supports PermAuto.
+	codexParent, err := e.CreateSession(protocol.SessionCreateParams{Provider: protocol.ProviderCodex, PermissionMode: protocol.PermAuto})
+	if err != nil {
+		t.Fatalf("CreateSession(Codex, PermAuto): %v", err)
+	}
+
+	// Inherited delegation from Codex(auto) -> Pi downgrades to workspace-write (never escalates to full-access).
+	childPi, err := e.Delegate(context.Background(), "test", protocol.DelegateParams{
+		ParentSessionID: codexParent.ID,
+		Provider:        protocol.ProviderPi,
+		Task:            "check workspace",
+	})
+	if err != nil {
+		t.Fatalf("Delegate Codex(auto) -> Pi inherit: %v", err)
+	}
+	readSubagentTestValue(t, piAd.prompts)
+	if childPi.PermissionMode != protocol.PermWorkspaceWrite {
+		t.Fatalf("expected downgraded child mode workspace-write, got %q", childPi.PermissionMode)
+	}
+
+	// Explicit unsupported mode on target provider is rejected.
+	if _, err := e.Delegate(context.Background(), "test", protocol.DelegateParams{
+		ParentSessionID: codexParent.ID,
+		Provider:        protocol.ProviderPi,
+		PermissionMode:  protocol.PermAuto,
+		Task:            "explicit auto on pi",
+	}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("expected ErrPermissionMode for explicit Pi PermAuto delegation, got %v", err)
+	}
+
+	// Read-only parent must never escalate to ask when delegating to Claude.
+	roParent, err := e.CreateSession(protocol.SessionCreateParams{Provider: protocol.ProviderPi, PermissionMode: protocol.PermReadOnly})
+	if err != nil {
+		t.Fatalf("CreateSession(Pi, PermReadOnly): %v", err)
+	}
+	if _, err := e.Delegate(context.Background(), "test", protocol.DelegateParams{
+		ParentSessionID: roParent.ID,
+		Provider:        protocol.ProviderClaude,
+		Task:            "must not escalate",
+	}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("expected ErrPermissionMode when read-only parent delegates to Claude, got %v", err)
+	}
+
+	// Inherited delegation from Codex(auto) -> Claude downgrades to PermAsk.
+	childClaude, err := e.Delegate(context.Background(), "test", protocol.DelegateParams{
+		ParentSessionID: codexParent.ID,
+		Provider:        protocol.ProviderClaude,
+		Task:            "check claude downgrade",
+	})
+	if err != nil {
+		t.Fatalf("Delegate Codex(auto) -> Claude inherit: %v", err)
+	}
+	readSubagentTestValue(t, claudeAd.prompts)
+	if childClaude.PermissionMode != protocol.PermAsk {
+		t.Fatalf("expected downgraded Claude child mode ask, got %q", childClaude.PermissionMode)
+	}
+
+	// Bogus explicit permission mode returns ErrPermissionMode (not ErrDelegationPermission).
+	if _, err := e.Delegate(context.Background(), "test", protocol.DelegateParams{
+		ParentSessionID: codexParent.ID,
+		Provider:        protocol.ProviderCodex,
+		PermissionMode:  protocol.PermissionMode("bogus"),
+		Task:            "invalid mode",
+	}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("expected ErrPermissionMode for bogus permission mode, got %v", err)
+	}
+
+	// UpdateSession rejects empty permission_mode and unsupported mode for provider.
+	emptyPerm := protocol.PermissionMode("")
+	if _, err := e.UpdateSession(protocol.SessionUpdateParams{SessionID: codexParent.ID, PermissionMode: &emptyPerm}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("expected ErrPermissionMode for empty UpdateSession permission_mode, got %v", err)
+	}
+	autoPerm := protocol.PermAuto
+	if _, err := e.UpdateSession(protocol.SessionUpdateParams{SessionID: childPi.ID, PermissionMode: &autoPerm}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("expected ErrPermissionMode for Pi UpdateSession PermAuto, got %v", err)
+	}
+
+	// shoal_agents_list exposes per-provider permission_modes.
+	agentsJSON, err := e.delegationTools(codexParent.ID).Call(context.Background(), "shoal_agents_list", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("shoal_agents_list: %v", err)
+	}
+	if !strings.Contains(agentsJSON, `"permission_modes":["ask","workspace-write","auto","full-access"]`) ||
+		!strings.Contains(agentsJSON, `"permission_modes":["ask","workspace-write","full-access"]`) ||
+		!strings.Contains(agentsJSON, `"permission_modes":["ask"]`) {
+		t.Fatalf("shoal_agents_list missing per-provider permission_modes: %s", agentsJSON)
+	}
+
+	// Legacy persisted Claude session with workspace-write safely downgrades to ask on StartTurn.
+	ws, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "legacy", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace legacy: %v", err)
+	}
+	legacyClaude, err := e.Store().CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:    ws.ID,
+		Provider:       protocol.ProviderClaude,
+		PermissionMode: protocol.PermWorkspaceWrite,
+	})
+	if err != nil {
+		t.Fatalf("Store.CreateSession legacy Claude: %v", err)
+	}
+	if _, err := e.StartTurn(context.Background(), "test", protocol.TurnStartParams{
+		SessionID: legacyClaude.ID,
+		Input:     protocol.TurnInput{Text: "hello legacy"},
+	}); err != nil {
+		t.Fatalf("StartTurn on legacy Claude workspace-write session failed: %v", err)
+	}
+	readSubagentTestValue(t, claudeAd.prompts)
+	afterLegacy, err := e.Store().GetSession(legacyClaude.ID)
+	if err != nil || afterLegacy.PermissionMode != protocol.PermAsk {
+		t.Fatalf("expected legacy Claude session downgraded to ask, got %+v (%v)", afterLegacy, err)
+	}
+}

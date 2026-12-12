@@ -92,13 +92,18 @@ func (d *DelegationTools) Call(ctx context.Context, name string, args json.RawMe
 			return "", fmt.Errorf("subagent catalog is unavailable")
 		}
 		type agent struct {
-			Provider protocol.Provider `json:"provider"`
-			Models   []string          `json:"models,omitempty"`
+			Provider        protocol.Provider         `json:"provider"`
+			PermissionModes []protocol.PermissionMode `json:"permission_modes,omitempty"`
+			Models          []string                  `json:"models,omitempty"`
 		}
 		var agents []agent
 		for _, catalog := range d.Agents() {
 			if catalog.Available {
-				agents = append(agents, agent{catalog.Provider, catalog.Models})
+				agents = append(agents, agent{
+					Provider:        catalog.Provider,
+					PermissionModes: catalog.EffectivePermissionModes(),
+					Models:          catalog.Models,
+				})
 			}
 		}
 		b, err := json.Marshal(agents)
