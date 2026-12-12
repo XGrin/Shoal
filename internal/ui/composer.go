@@ -81,12 +81,28 @@ func effortLabel(cp copySet, v float64) string {
 	}
 }
 
+type composerDockMetrics struct {
+	dockHeight    *myui.Signal[float32]
+	baseHeight    *myui.Signal[float32]
+	footerHeight  *myui.Signal[float32]
+	paneWidth     *myui.Signal[float32]
+	paneHeight    *myui.Signal[float32]
+	dockOpen      *myui.Signal[bool]
+	forwardScroll func(myui.ScrollEvent) bool
+}
+
+func setFloatIfChanged(sig *myui.Signal[float32], v float32) {
+	if math.Abs(float64(v-sig.Peek())) > 0.5 {
+		sig.Set(v)
+	}
+}
+
 // composerView renders Zeron-inspired approval prompt dock (when pending), the floating rounded
 // composer card, and the quiet contextual metadata + selector strip directly underneath it.
-func (a *App) composerView(mode layoutMode, centered bool) {
+func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDockMetrics) {
 	padX := float32(28)
-	padBottom := float32(14)
-	padTop := float32(4)
+	padBottom := float32(12)
+	padTop := float32(0)
 	if mode == layoutMobile {
 		padX = 14
 		padBottom = 10
@@ -96,28 +112,59 @@ func (a *App) composerView(mode layoutMode, centered bool) {
 		padBottom = 0
 	}
 
-	myui.Column().Style(
+	floating := !centered && metrics != nil
+	outer := myui.Column().Style(
 		s.Width(s.Fill), s.Align(s.Center), s.NoShrink(true),
 		s.Padding(padTop, padX, padBottom, padX),
-	).Children(func() {
-		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth), s.Gap(8)).Children(func() {
-			open := myui.NewSignal(false)
+	)
+	if floating {
+		outer.PassThrough(true).Style(
+			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
+		)
+		dockSize := outer.Size()
+		myui.Watch(dockSize.Get, func(sz, _ myui.Size) {
+			if sz.Height > 0 {
+				setFloatIfChanged(metrics.dockHeight, sz.Height)
+			}
+		})
+	}
+	outer.Children(func() {
+		inner := myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth), s.Gap(composerInnerGap))
+		if floating {
+			inner.PassThrough(true)
+		}
+		inner.Children(func() {
+			var open *myui.Signal[bool]
+			if metrics != nil && metrics.dockOpen != nil {
+				open = metrics.dockOpen
+			} else {
+				open = myui.NewSignal(false)
+			}
 			// Zeron-style structured approval dock (supervised-approval.png)
 			myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
 				a.approvalDock()
 			})
 
-			myui.Column().Style(s.Width(s.Fill), s.Gap(7), s.When(open.Get, s.Gap(0), s.Background(colComposerBg), s.Radius(23), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift))).Children(func() {
+			var cardEl, footerEl myui.Element
+			stack := myui.Column().Style(
+				s.Width(s.Fill), s.Gap(composerDockGap),
+				s.When(open.Get, s.Gap(0), s.Background(colComposerBg), s.Radius(23), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift)),
+			)
+			if floating {
+				stack.PassThrough(func() bool { return !open.Get() })
+			}
+			stack.Children(func() {
 				a.delegationDock(open)
 				compact := !centered && mode != layoutMobile
-				myui.Column().Style(
+				cardEl = myui.Column().Style(
 					s.Width(s.Fill), s.Radius(25), s.Padding(15, 11, 11, 11), s.Gap(8),
 					s.Background(colComposerBg),
 					s.BorderWidth(1), s.BorderColor(colComposerEdge),
 					s.Shadow(colComposerLift),
 					s.When(compact, s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(9, 10)),
 					s.When(open.Get, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)),
-				).Children(func() {
+				)
+				cardEl.Children(func() {
 					add := func() {
 						addBtn := myui.Row().Style(
 							s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
@@ -194,11 +241,22 @@ func (a *App) composerView(mode layoutMode, centered bool) {
 			// Zeron-style quiet context & controls bar directly underneath the composer card:
 			// [🔒 Permission]  [📁 Host › Project › Branch]  ..............  [✦ Model · High]
 			if mode != layoutMobile {
-				myui.Row().Style(
+				footerEl = myui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 					s.Padding(0, 4), s.Gap(10),
-				).Children(func() {
-					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1)).Children(func() {
+				)
+				if floating {
+					footerEl.PassThrough(true)
+					if metrics.forwardScroll != nil {
+						footerEl.OnScroll(metrics.forwardScroll)
+					}
+				}
+				footerEl.Children(func() {
+					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
+					if floating {
+						leftGroup.PassThrough(true)
+					}
+					leftGroup.Children(func() {
 						a.permissionTrigger()
 						a.composerLocationButton()
 						a.composerOfflineAction(mode)
@@ -206,9 +264,31 @@ func (a *App) composerView(mode layoutMode, centered bool) {
 					a.modelTrigger()
 				})
 			} else {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true)).Children(func() {
+				footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true))
+				if floating {
+					footerEl.PassThrough(true)
+					if metrics.forwardScroll != nil {
+						footerEl.OnScroll(metrics.forwardScroll)
+					}
+				}
+				footerEl.Children(func() {
 					a.permissionTrigger()
 					a.composerLocationButton()
+				})
+			}
+			if floating {
+				cardSize := cardEl.Size()
+				footerSize := footerEl.Size()
+				myui.Watch(func() [2]float32 {
+					return [2]float32{cardSize.Get().Height, footerSize.Get().Height}
+				}, func(v, _ [2]float32) {
+					ch, fh := v[0], v[1]
+					if fh > 0 {
+						setFloatIfChanged(metrics.footerHeight, fh+padBottom)
+					}
+					if ch > 0 && fh > 0 {
+						setFloatIfChanged(metrics.baseHeight, ch+fh+composerInnerGap+padBottom)
+					}
 				})
 			}
 		})

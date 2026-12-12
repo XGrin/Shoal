@@ -13,86 +13,118 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+func collectSubagents(parent client.SessionKey, hostSessions []client.Session, rows []*transcriptRow, reactive bool) []subagentEntry {
+	if parent.SessionID == "" {
+		return nil
+	}
+	byID := make(map[string]subagentEntry)
+	for _, child := range hostSessions {
+		if child.ParentSessionID == parent.SessionID {
+			byID[child.ID] = subagentEntry{Session: child}
+		}
+	}
+	for _, row := range rows {
+		if row.notice == nil {
+			continue
+		}
+		var notice client.StatusNotice
+		if reactive {
+			notice = row.notice.Get()
+		} else {
+			notice = row.notice.Peek()
+		}
+		if notice.ChildSessionID == "" {
+			continue
+		}
+		child := byID[notice.ChildSessionID]
+		child.ID = notice.ChildSessionID
+		child.HostID = parent.HostID
+		child.Title = notice.Title
+		if notice.Provider != "" {
+			child.Provider = notice.Provider
+		}
+		child.State = subagentState(notice.Detail, child.State)
+		child.started = row.createdAt
+		child.notice = notice
+		byID[child.ID] = child
+	}
+	children := slices.Collect(maps.Values(byID))
+	slices.SortFunc(children, func(left, right subagentEntry) int {
+		if left.State == client.SessionWaitingApproval && right.State != client.SessionWaitingApproval {
+			return -1
+		}
+		if right.State == client.SessionWaitingApproval && left.State != client.SessionWaitingApproval {
+			return 1
+		}
+		if order := right.UpdatedAt.Compare(left.UpdatedAt); order != 0 {
+			return order
+		}
+		return strings.Compare(left.ID, right.ID)
+	})
+	return children
+}
+
+func pendingSubagentApprovalID(children []subagentEntry) string {
+	for _, c := range children {
+		if c.State == client.SessionWaitingApproval {
+			return c.ID
+		}
+	}
+	return ""
+}
+
+func (a *App) hasPendingSubagentApproval() bool {
+	parent := a.activeKey.Peek()
+	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.rows.Peek(), false)
+	return pendingSubagentApprovalID(children) != ""
+}
+
 func (a *App) delegationDock(open *myui.Signal[bool]) {
+	type dockTriggerState struct {
+		parent      client.SessionKey
+		hasChildren bool
+		pendingID   string
+	}
+	children := myui.NewMemoFunc(func() []subagentEntry {
+		parent := a.activeKey.Get()
+		return collectSubagents(parent, a.sessionsByH.Get()[parent.HostID], a.rows.Get(), true)
+	}, slices.Equal[[]subagentEntry])
+	myui.Watch(func() dockTriggerState {
+		list := children.Get()
+		return dockTriggerState{
+			parent:      a.activeKey.Get(),
+			hasChildren: len(list) > 0,
+			pendingID:   pendingSubagentApprovalID(list),
+		}
+	}, func(cur, prev dockTriggerState) {
+		switch {
+		case cur.parent != prev.parent:
+			open.Set(cur.pendingID != "")
+		case !cur.hasChildren:
+			open.Set(false)
+		case cur.pendingID != "" && cur.pendingID != prev.pendingID:
+			open.Set(true)
+		}
+	})
 	myui.DynamicOn(a.activeKey.Get, func(parent client.SessionKey) {
-		open.Set(false)
 		if parent.SessionID == "" {
 			return
 		}
 		cp := a.strPeek()
-		children := myui.NewMemoFunc(func() []subagentEntry {
-			byID := make(map[string]subagentEntry)
-			for _, child := range a.sessionsByH.Get()[parent.HostID] {
-				if child.ParentSessionID == parent.SessionID {
-					byID[child.ID] = subagentEntry{Session: child}
-				}
-			}
-			for _, row := range a.rows.Get() {
-				if row.notice == nil {
-					continue
-				}
-				notice := row.notice.Get()
-				if notice.ChildSessionID == "" {
-					continue
-				}
-				child := byID[notice.ChildSessionID]
-				child.ID = notice.ChildSessionID
-				child.HostID = parent.HostID
-				child.Title = notice.Title
-				if notice.Provider != "" {
-					child.Provider = notice.Provider
-				}
-				child.State = subagentState(notice.Detail, child.State)
-				child.started = row.createdAt
-				child.notice = notice
-				byID[child.ID] = child
-			}
-			children := slices.Collect(maps.Values(byID))
-			slices.SortFunc(children, func(left, right subagentEntry) int {
-				if left.State == client.SessionWaitingApproval && right.State != client.SessionWaitingApproval {
-					return -1
-				}
-				if right.State == client.SessionWaitingApproval && left.State != client.SessionWaitingApproval {
-					return 1
-				}
-				if order := right.UpdatedAt.Compare(left.UpdatedAt); order != 0 {
-					return order
-				}
-				return strings.Compare(left.ID, right.ID)
-			})
-			return children
-		}, slices.Equal[[]subagentEntry])
 		myui.DynamicOn(func() string { return a.activeSess.Get().ParentSessionID }, func(id string) {
 			if id != "" {
-				myui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+				myui.Row().PassThrough(true).Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 					myui.ButtonBase().Label(cp.ParentConversation).OnClick(func() { a.selectSession(client.SessionKey{HostID: parent.HostID, SessionID: id}, false) }).Style(dockPill()).Children(func() {
 						glyph(icArrowLeft, 14, colTextSecondary)
-						myui.Text(cp.ParentConversation).Style(s.FontSize(12))
+						myui.Text(cp.ParentConversation).Style(s.FontSize(12), s.FontWeight(s.Medium))
 					})
 				})
 			}
 		})
 		myui.Show(func() bool { return len(children.Get()) > 0 }, func() {
-			myui.OnCleanup(func() { open.Set(false) })
-			pending := func() string {
-				for _, c := range children.Get() {
-					if c.State == client.SessionWaitingApproval {
-						return c.ID
-					}
-				}
-				return ""
-			}
-			if myui.Untrack(pending) != "" {
-				open.Set(true)
-			}
-			myui.Watch(pending, func(id, _ string) {
-				if id != "" {
-					open.Set(true)
-				}
-			})
-			myui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			myui.Column().PassThrough(func() bool { return !open.Get() }).Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				co := myui.CollapsibleBase(open)
-				co.Trigger.Label(cp.DelegatedAgents).Style(dockPill(), s.When(open.Get, s.Width(s.Fill), s.Padding(9, 16, 5), s.Shadow([]s.BoxShadow(nil)), s.Background(s.Transparent), s.BorderWidth(0))).Children(func() {
+				co.Trigger.Label(cp.DelegatedAgents).Style(dockPill(), s.When(open.Get, s.Width(s.Fill), s.Height(s.Auto), s.Padding(9, 16, 5), s.Shadow([]s.BoxShadow(nil)), s.Background(s.Transparent), s.BorderWidth(0))).Children(func() {
 					glyph(icSubagent, 14, colTextSecondary)
 					myui.Text(cp.DelegatedAgents).Style(s.FontSize(12), s.FontWeight(s.Semibold))
 					myui.Text(func() string {
@@ -133,8 +165,20 @@ func (a *App) delegationDock(open *myui.Signal[bool]) {
 	})
 }
 
+const (
+	floatingPillHeight = float32(30)
+	composerDockGap    = float32(8)
+	composerInnerGap   = float32(8)
+)
+
 func dockPill() s.Attr {
-	return s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinHeight(29), s.Padding(5, 11), s.Radius(16), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colComposerLift), s.Cursor(s.CursorPointer), s.Hover(s.Background(colSurfaceRaised)))
+	return s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		s.Height(floatingPillHeight), s.Padding(0, 12), s.Radius(floatingPillHeight/2),
+		s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.Shadow(colComposerLift), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(colSurfaceRaised)),
+	)
 }
 
 type subagentEntry struct {

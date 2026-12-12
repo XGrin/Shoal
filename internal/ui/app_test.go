@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1360,4 +1361,332 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 			t.Fatalf("sameLocationPath failed to match symlink %q -> %q", linkDir, realDir)
 		}
 	}
+}
+
+func rectsOverlap(a, b myui.Rect) bool {
+	return a.X < b.X+b.W && a.X+a.W > b.X && a.Y < b.Y+b.H && a.Y+a.H > b.Y
+}
+
+func assertNoFloatingOwnedWrites(t *testing.T, tt *myui.Tester) {
+	t.Helper()
+	for _, w := range tt.OwnedWrites() {
+		if strings.Contains(w, "transcript.go") || strings.Contains(w, "composer.go") || strings.Contains(w, "delegation.go") {
+			t.Fatalf("unexpected owned write in floating composer files: %s", w)
+		}
+	}
+}
+
+func settleFrames(tt *myui.Tester) {
+	// Advance enough layout/afterFrame passes for Element.Size() watchers and transitions to settle.
+	for range 6 {
+		tt.Frame()
+	}
+}
+
+func TestFloatingComposerOverlayDoesNotClipTranscriptAndPassesScrollThrough(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	parentSess := app.activeSess.Peek()
+	parentSess.State = client.SessionRunning
+	parentSess.ActiveTurnID = "turn-scroll"
+	app.setActiveSession(parentSess)
+
+	childSess := client.Session{
+		ID:              "child-1",
+		HostID:          parentSess.HostID,
+		ParentSessionID: parentSess.ID,
+		Title:           "子代理任务",
+		Provider:        client.ProviderPi,
+		State:           client.SessionRunning,
+		UpdatedAt:       time.Now(),
+	}
+	byH := map[string][]client.Session{
+		parentSess.HostID: {parentSess, childSess},
+	}
+	app.sessionsByH.Set(byH)
+
+	rows := make([]*transcriptRow, 0, 28)
+	for i := range 22 {
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID:       fmt.Sprintf("msg-%02d", i),
+			TurnID:   "turn-scroll",
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("Line block %02d\n\n```go\npackage example%02d\nfunc fn%02d() {}\n```", i, i, i),
+		}))
+	}
+	// Place clickable subagent notice rows near the bottom so scrolling positions them inside
+	// the opaque bottom fade band behind the footer bar.
+	for i := range 4 {
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID:        fmt.Sprintf("sub-%d", i),
+			TurnID:    "turn-scroll",
+			CreatedAt: time.Now().Add(-5 * time.Second),
+			Kind:      client.ItemStatusNotice,
+			Notice: &client.StatusNotice{
+				ChildSessionID: childSess.ID,
+				Title:          "子代理任务",
+				Detail:         "running",
+				Provider:       client.ProviderPi,
+			},
+		}))
+	}
+	app.setTranscriptRows(rows)
+
+	tt := myui.NewTester(app.View, 1160, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if app.listEl == nil || !app.listEl.Valid() {
+		t.Fatal("missing transcript list")
+	}
+	listRect := app.listEl.Bounds()
+	pillRect, ok := tt.Find("子代理")
+	if !ok {
+		t.Fatal("missing subagent pill")
+	}
+	// 1. The transcript list must extend behind the floating composer & subagent pill to the pane bottom.
+	if listRect.Y+listRect.H <= pillRect.Y+pillRect.H+40 {
+		t.Fatalf("transcript list clipped above composer: list=%+v pill=%+v", listRect, pillRect)
+	}
+	if !app.listEl.AtEnd() {
+		t.Fatal("expected list to start at end")
+	}
+
+	// 2. Scrolling over the open margin beside the collapsed Subagents pill passes through to the list.
+	openMarginPt := myui.Point{X: pillRect.X - 80, Y: pillRect.Y + pillRect.H/2}
+	tt.MoveTo(openMarginPt)
+	tt.Scroll(openMarginPt, 0, -240)
+	settleFrames(tt)
+	if app.listEl.AtEnd() {
+		t.Fatalf("wheel scroll beside collapsed subagent pill was blocked (pt=%+v)", openMarginPt)
+	}
+
+	// 3. Collapsed Subagents pill and Jump-to-latest pill must share the exact same height and vertical baseline.
+	pillRect, ok = tt.Find("子代理")
+	if !ok {
+		t.Fatal("missing subagent pill after scroll")
+	}
+	jumpRect, ok := tt.Find("回到底部")
+	if !ok {
+		t.Fatal("missing jump-to-latest pill after scrolling up")
+	}
+	if math.Abs(float64(pillRect.H-jumpRect.H)) > 0.5 || math.Abs(float64(pillRect.Y-jumpRect.Y)) > 0.5 {
+		t.Fatalf("collapsed subagent pill and jump-to-latest pill misaligned: subagent=%+v jump=%+v", pillRect, jumpRect)
+	}
+	if rectsOverlap(pillRect, jumpRect) {
+		t.Fatalf("wide desktop pills unexpectedly overlap: subagent=%+v jump=%+v", pillRect, jumpRect)
+	}
+
+	// 4. Scrolling over the empty middle of the footer metadata bar forwards scroll to the transcript list.
+	footerPt := myui.Point{X: pillRect.X + pillRect.W/2, Y: listRect.Y + listRect.H - 22}
+	tt.MoveTo(footerPt)
+	tt.Scroll(footerPt, 0, 600)
+	settleFrames(tt)
+	if !app.listEl.AtEnd() {
+		t.Fatalf("wheel scroll over composer footer bar did not scroll transcript back to end (pt=%+v)", footerPt)
+	}
+
+	// 5. Clicking inside the 100% opaque bottom fade band must NOT leak through to hidden subagentLink rows.
+	tt.Scroll(openMarginPt, 0, -110)
+	settleFrames(tt)
+	// Click across the opaque bottom strip (padding below footer and gap above footer) where hidden rows lie.
+	for _, y := range []float32{listRect.Y + listRect.H - 6, listRect.Y + listRect.H - 36} {
+		pt := myui.Point{X: pillRect.X + pillRect.W/2, Y: y}
+		tt.ClickAt(pt)
+		tt.Frame()
+		if got := app.activeKey.Peek().SessionID; got != parentSess.ID {
+			t.Fatalf("click at %+v inside opaque bottom band leaked to hidden subagent row (active session changed to %q)", pt, got)
+		}
+	}
+
+	// 6. Switching to dark theme repaints cleanly without untracked reads or owned writes.
+	app.themeMode.Set(ThemeDark)
+	settleFrames(tt)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
+	makeApp := func(withParent bool) *App {
+		app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+		sess := app.activeSess.Peek()
+		sess.State = client.SessionRunning
+		sess.ActiveTurnID = "turn-narrow"
+		if withParent {
+			sess.ParentSessionID = "parent-sess"
+		}
+		app.setActiveSession(sess)
+
+		rows := make([]*transcriptRow, 0, 22)
+		for i := range 20 {
+			rows = append(rows, newTranscriptRow(client.Item{
+				ID:       fmt.Sprintf("nmsg-%02d", i),
+				TurnID:   "turn-narrow",
+				Kind:     client.ItemAssistantMessage,
+				Markdown: fmt.Sprintf("Narrow viewport message %02d\n\nDetails line for scrolling.", i),
+			}))
+		}
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID:        "nsub-1",
+			TurnID:    "turn-narrow",
+			CreatedAt: time.Now().Add(-3 * time.Second),
+			Kind:      client.ItemStatusNotice,
+			Notice: &client.StatusNotice{
+				ChildSessionID: "nchild-1",
+				Title:          "子任务",
+				Detail:         "running",
+				Provider:       client.ProviderPi,
+			},
+		}))
+		app.setTranscriptRows(rows)
+		return app
+	}
+
+	cases := []struct {
+		name       string
+		w, h       float32
+		withParent bool
+	}{
+		{name: "mobile_390", w: 390, h: 760, withParent: false},
+		{name: "narrow_desktop_with_sidebar", w: 720, h: 760, withParent: false},
+		{name: "wide_desktop_stacked_parent_and_subagent_pills", w: 1160, h: 760, withParent: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := makeApp(tc.withParent)
+			sess := app.activeSess.Peek()
+			if tc.w < 680 {
+				app.router.Replace(fmt.Sprintf("/session/%s/%s", sess.HostID, sess.ID))
+			}
+			tt := myui.NewTester(app.View, tc.w, tc.h)
+			defer tt.Close()
+			settleFrames(tt)
+
+			listRect := app.listEl.Bounds()
+			tt.Scroll(myui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}, 0, -280)
+			settleFrames(tt)
+
+			if app.listEl.AtEnd() {
+				t.Fatal("expected list to scroll away from end")
+			}
+			jumpRect, ok := tt.Find("回到底部")
+			if !ok {
+				t.Fatal("missing jump-to-latest pill")
+			}
+			subRect, ok := tt.Find("子代理")
+			if !ok {
+				t.Fatal("missing subagent pill")
+			}
+			if rectsOverlap(jumpRect, subRect) {
+				t.Fatalf("jump-to-latest pill overlaps subagent pill: jump=%+v sub=%+v", jumpRect, subRect)
+			}
+			if jumpRect.Y+jumpRect.H > subRect.Y+1 {
+				t.Fatalf("expected jump-to-latest pill above subagent pill on %s: jump=%+v sub=%+v", tc.name, jumpRect, subRect)
+			}
+			if tc.withParent {
+				parentRect, ok := tt.Find("返回主会话")
+				if !ok {
+					t.Fatal("missing parent conversation pill")
+				}
+				if rectsOverlap(jumpRect, parentRect) || jumpRect.Y+jumpRect.H > parentRect.Y+1 {
+					t.Fatalf("expected jump-to-latest pill above parent conversation pill: jump=%+v parent=%+v", jumpRect, parentRect)
+				}
+			}
+			// Jump-to-latest must be unobscured and clickable.
+			if err := tt.Click("回到底部"); err != nil {
+				t.Fatalf("click jump-to-latest failed: %v", err)
+			}
+			settleFrames(tt)
+			if !app.listEl.AtEnd() {
+				t.Fatal("clicking jump-to-latest did not return list to end")
+			}
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Fatalf("unexpected untracked reads: %v", u)
+			}
+			assertNoFloatingOwnedWrites(t, tt)
+		})
+	}
+}
+
+func TestFloatingComposerShortWindowAndExpandedDockKeepAtEndAlive(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionWaitingApproval
+	sess.ActiveTurnID = "turn-short"
+	app.setActiveSession(sess)
+	app.draft.Set("line 1\nline 2\nline 3\nline 4\nline 5\nline 6")
+
+	rows := make([]*transcriptRow, 0, 25)
+	for i := range 20 {
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID:       fmt.Sprintf("smsg-%02d", i),
+			TurnID:   "turn-short",
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("Short window item %02d", i),
+		}))
+	}
+	rows = append(rows, newTranscriptRow(client.Item{
+		ID:     "appr-short",
+		TurnID: "turn-short",
+		Kind:   client.ItemApproval,
+		Approval: &client.Approval{
+			ID:        "appr-short",
+			SessionID: sess.ID,
+			HostID:    sess.HostID,
+			ToolName:  "bash",
+			Command:   "go test ./...",
+			Reason:    "Run test suite",
+			Risk:      client.RiskMedium,
+			Decision:  client.ApprovalPending,
+		},
+	}))
+	rows = append(rows, newTranscriptRow(client.Item{
+		ID:        "ssub-1",
+		TurnID:    "turn-short",
+		CreatedAt: time.Now().Add(-2 * time.Second),
+		Kind:      client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			ChildSessionID: "schild-1",
+			Title:          "审批子代理",
+			Detail:         "awaiting_user",
+			Provider:       client.ProviderPi,
+		},
+	}))
+	app.setTranscriptRows(rows)
+
+	// Simulate a short window / mobile viewport with soft keyboard where dockHeight > paneHeight.
+	app.router.Replace(fmt.Sprintf("/session/%s/%s", sess.HostID, sess.ID))
+	tt := myui.NewTester(app.View, 390, 300)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if app.listEl == nil || !app.listEl.Valid() {
+		t.Fatal("missing transcript list")
+	}
+	if !app.listEl.AtEnd() {
+		t.Fatal("AtEnd collapsed to false on short viewport with tall dock + approval + multiline input")
+	}
+
+	// Scroll up and jump back to end to confirm clamped logical viewport remains positive and interactive
+	// even when the dock exceeds the short viewport height.
+	if !app.listEl.ScrollBy(-200) {
+		t.Fatal("expected list ScrollBy to move on short viewport with clamped bottom padding")
+	}
+	settleFrames(tt)
+	if app.listEl.AtEnd() {
+		t.Fatal("expected list to scroll up on short viewport")
+	}
+	app.listEl.ScrollToEnd()
+	settleFrames(tt)
+	if !app.listEl.AtEnd() {
+		t.Fatal("ScrollToEnd failed to restore AtEnd on short viewport")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
 }

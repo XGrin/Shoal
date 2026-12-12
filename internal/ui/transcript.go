@@ -111,7 +111,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
 						s.Gap(14),
 					).Children(func() {
-						a.composerView(mode, true)
+						a.composerView(mode, true, nil)
 					})
 				})
 			}, func() {
@@ -126,40 +126,152 @@ func (a *App) transcriptPane(mode layoutMode) {
 					})
 				})
 
-				// Keep the virtualized list and its floating "Jump to latest" pill in their own
-				// relative container above the composer so the pill never overlaps composer controls.
-				myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative), s.Overflow(s.Clip)).Children(func() {
+				// Full-height virtualized transcript with a floating Zeron-style composer overlay
+				// and soft edge fades so scrolled content glides smoothly behind the composer
+				// rather than stopping at a hard opaque blank band.
+				pane := myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative), s.Overflow(s.Clip))
+				pane.Children(func() {
 					padX := float32(28)
+					defaultBase := float32(94)
 					if mode == layoutMobile {
 						padX = 14
+						defaultBase = 128
 					}
+					metrics := &composerDockMetrics{
+						dockHeight:   myui.NewSignal(defaultBase),
+						baseHeight:   myui.NewSignal(defaultBase),
+						footerHeight: myui.NewSignal(float32(36)),
+						paneWidth:    myui.NewSignal(float32(0)),
+						paneHeight:   myui.NewSignal(float32(0)),
+						dockOpen:     myui.NewSignal(a.hasPendingSubagentApproval()),
+					}
+					paneSize := pane.Size()
+					myui.Watch(paneSize.Get, func(sz, _ myui.Size) {
+						if sz.Width > 0 {
+							setFloatIfChanged(metrics.paneWidth, sz.Width)
+						}
+						if sz.Height > 0 {
+							setFloatIfChanged(metrics.paneHeight, sz.Height)
+						}
+					})
 					list := myui.List(a.displayRows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
 						a.renderTranscriptRow(r)
 					}).
 						FollowEnd().
 						MoveAnimation(myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}).
-						Overscan(4).
+						Overscan(16).
 						RowStyle(s.Padding(0, padX)).
-						Style(s.Grow(1), s.Width(s.Fill))
+						Style(
+							s.Grow(1), s.Width(s.Fill),
+							s.PaddingTop(12),
+							s.PaddingBottom(func() float32 {
+								return transcriptBottomPadding(metrics.dockHeight.Get(), metrics.paneHeight.Get())
+							}),
+						)
+					applyScrollbarInsets := func(baseH, paneH float32) {
+						bottom := baseH + 4
+						if paneH > 0 {
+							if maxInset := max(paneH-80, 18); bottom > maxInset {
+								bottom = maxInset
+							}
+						}
+						list.ScrollbarInsets(s.Pad(18, 0, bottom, 0))
+					}
+					applyScrollbarInsets(defaultBase, 0)
+					myui.Watch(func() [2]float32 {
+						return [2]float32{metrics.baseHeight.Get(), metrics.paneHeight.Get()}
+					}, func(v, _ [2]float32) {
+						applyScrollbarInsets(v[0], v[1])
+					})
 					a.listEl = list
+					metrics.forwardScroll = func(ev myui.ScrollEvent) bool {
+						if ev.DY == 0 {
+							return false
+						}
+						return list.ScrollBy(ev.DY)
+					}
 					myui.Watch(list.AtEnd, func(atEnd, _ bool) {
 						if atEnd {
 							a.unseenSinceScroll.Set(0)
 						}
 					})
 
-					// Subtle floating "Jump to latest" pill anchored cleanly above the composer
+					// Top edge soft fade so scrolled code blocks never hard-clip at the top chrome.
+					myui.Box().IgnoreInput(true).Style(
+						s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(18),
+					).Draw(func(p *myui.Painter, rc myui.Rect) {
+						p.FillGradient(rc, myui.LinearGradient{
+							From:  colCanvasBg,
+							To:    colCanvasBgClear,
+							Angle: 180,
+						}, 0)
+					})
+
+					// Bottom soft fade covering only the composer pill + quiet footer bar;
+					// starts right at the composer top edge so the area flanking the collapsed
+					// Subagents pill stays completely open over the live transcript.
+					fadeBox := myui.Box().IgnoreInput(true).Style(
+						s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
+						s.Height(func() float32 { return metrics.baseHeight.Get() + 8 }),
+					)
+					fadeBox.Draw(func(p *myui.Painter, rc myui.Rect) {
+						if rc.H <= 0 {
+							return
+						}
+						footerStop := float32(1) - (metrics.footerHeight.Peek()+4)/rc.H
+						if footerStop < 0.25 {
+							footerStop = 0.25
+						} else if footerStop > 0.9 {
+							footerStop = 0.9
+						}
+						p.FillGradient(rc, myui.LinearGradient{
+							Angle: 180,
+							Stops: []myui.GradientStop{
+								{Color: colCanvasBgClear, At: 0},
+								{Color: colCanvasBgMidFade, At: footerStop * 0.58},
+								{Color: colCanvasBg, At: footerStop},
+								{Color: colCanvasBg, At: 1},
+							},
+						}, 0)
+					})
+					myui.Watch(metrics.footerHeight.Get, func(_, _ float32) {
+						fadeBox.Repaint()
+					})
+
+					// Opaque-band input shield: blocks hover/clicks from leaking through the
+					// 100% opaque bottom fade onto hidden transcript items, while forwarding
+					// wheel/trackpad scrolling directly to the transcript list.
+					myui.Box().Style(
+						s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
+						s.Height(func() float32 { return metrics.footerHeight.Get() + 4 }),
+					).OnScroll(metrics.forwardScroll)
+
+					a.composerView(mode, false, metrics)
+
+					// Subtle floating "Jump to latest" pill mounted above the composer dock in Z-order
+					// and aligned to the exact same height and baseline as a single collapsed pill on wide screens.
 					myui.Show(func() bool { return !list.AtEnd() }, func() {
-						myui.Row().Style(
-							s.Position(s.Absolute), s.Bottom(10), s.Right(18),
+						myui.Row().PassThrough(true).Style(
+							s.Position(s.Absolute),
+							s.Bottom(func() float32 {
+								dockH := metrics.dockHeight.Get()
+								baseH := metrics.baseHeight.Get()
+								paneW := metrics.paneWidth.Get()
+								if mode == layoutMobile ||
+									(paneW > 0 && paneW < 560) ||
+									metrics.dockOpen.Get() ||
+									a.pendingApproval() != nil ||
+									dockH-baseH > floatingPillHeight+composerDockGap+6 {
+									return dockH + composerDockGap
+								}
+								return baseH + composerDockGap
+							}),
+							s.Right(18),
 							s.Direction(s.Horizontal), s.Justify(s.End),
 						).Children(func() {
 							pill := myui.Row().Style(
-								s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-								s.Height(30), s.Padding(0, 12), s.Radius(16),
-								s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-								s.Shadow(colComposerLift), s.Hover(s.Background(colComposerBg)),
-								s.Cursor(s.CursorPointer),
+								dockPill(),
+								s.Gap(5),
 								s.Enter(s.Y(8), s.Opacity(0)), s.Exit(s.Y(8), s.Opacity(0)),
 								myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond}, ExitDuration: 120 * time.Millisecond}),
 							).Focusable().Role(myui.RoleButton).
@@ -185,14 +297,24 @@ func (a *App) transcriptPane(mode layoutMode) {
 						})
 					})
 				})
-
-				a.composerView(mode, false)
 			})
 		})
 	})
 }
 
 const conversationWidth = 660
+
+func transcriptBottomPadding(dockH, paneH float32) float32 {
+	desired := dockH + 14
+	if paneH <= 0 {
+		return desired
+	}
+	// Preserve a positive logical viewport height so MyGo's List.AtEnd() and
+	// scrollbar geometry never collapse to zero on short windows or mobile keyboards.
+	minView := min(float32(96), paneH*0.4)
+	maxPad := max(paneH-12-minView, 0)
+	return min(desired, maxPad)
+}
 
 func (a *App) renderTranscriptRow(r *transcriptRow) {
 	myui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
