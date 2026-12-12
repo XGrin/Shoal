@@ -496,19 +496,23 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 	})
 }
 
-func secondClock() *myui.Signal[time.Time] {
+func intervalClock(d time.Duration) *myui.Signal[time.Time] {
 	ctx := myui.Current()
 	now := myui.NewSignal(time.Now())
 	var cancel func()
 	var tick func()
 	tick = func() {
 		now.Set(time.Now())
-		cancel = ctx.After(time.Second, tick)
+		cancel = ctx.After(d, tick)
 	}
-	cancel = ctx.After(time.Second, tick)
+	cancel = ctx.After(d, tick)
 	myui.OnCleanup(func() { cancel() })
 
 	return now
+}
+
+func secondClock() *myui.Signal[time.Time] {
+	return intervalClock(time.Second)
 }
 
 func (a *App) renderTurnProgress() {

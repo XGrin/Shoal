@@ -577,16 +577,19 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 		sess.PermissionMode = *params.PermissionMode
 	}
 	now := time.Now().UTC()
-	sess.UpdatedAt = now
+	titleOnly := params.Title != nil && params.Status == nil && params.Model == nil && params.PermissionMode == nil
+	if !titleOnly {
+		sess.UpdatedAt = now
+	}
 
 	if _, err := tx.Exec(
 		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, updated_at = ? WHERE id = ?`,
-		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), now.UnixMilli(), sess.ID,
+		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.UpdatedAt.UnixMilli(), sess.ID,
 	); err != nil {
 		return protocol.Session{}, protocol.SessionEvent{}, err
 	}
 	payload, _ := json.Marshal(sess)
-	ev, err := appendEventTx(tx, sess.ID, "", "", protocol.EventSessionUpdated, payload, now)
+	ev, err := appendEventWithTouchTx(tx, sess.ID, "", "", protocol.EventSessionUpdated, payload, now, !titleOnly)
 	if err != nil {
 		return protocol.Session{}, protocol.SessionEvent{}, err
 	}
@@ -1792,6 +1795,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func appendEventTx(tx *sql.Tx, sessionID, turnID, itemID string, kind protocol.EventKind, payload json.RawMessage, now time.Time) (protocol.SessionEvent, error) {
+	return appendEventWithTouchTx(tx, sessionID, turnID, itemID, kind, payload, now, true)
+}
+
+func appendEventWithTouchTx(tx *sql.Tx, sessionID, turnID, itemID string, kind protocol.EventKind, payload json.RawMessage, now time.Time, touchUpdatedAt bool) (protocol.SessionEvent, error) {
 	var lastSeq int64
 	if err := tx.QueryRow(`SELECT last_seq FROM sessions WHERE id = ?`, sessionID).Scan(&lastSeq); err != nil {
 		return protocol.SessionEvent{}, err
@@ -1806,11 +1813,20 @@ func appendEventTx(tx *sql.Tx, sessionID, turnID, itemID string, kind protocol.E
 	); err != nil {
 		return protocol.SessionEvent{}, err
 	}
-	if _, err := tx.Exec(
-		`UPDATE sessions SET last_seq = ?, updated_at = ? WHERE id = ?`,
-		nextSeq, now.UnixMilli(), sessionID,
-	); err != nil {
-		return protocol.SessionEvent{}, err
+	var updateErr error
+	if touchUpdatedAt {
+		_, updateErr = tx.Exec(
+			`UPDATE sessions SET last_seq = ?, updated_at = ? WHERE id = ?`,
+			nextSeq, now.UnixMilli(), sessionID,
+		)
+	} else {
+		_, updateErr = tx.Exec(
+			`UPDATE sessions SET last_seq = ? WHERE id = ?`,
+			nextSeq, sessionID,
+		)
+	}
+	if updateErr != nil {
+		return protocol.SessionEvent{}, updateErr
 	}
 	return protocol.SessionEvent{
 		SessionID:     sessionID,

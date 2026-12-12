@@ -3114,8 +3114,10 @@ func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title 
 	}
 	sc.titleSeq = updated.LastSeq
 	sc.session.Title = updated.Title
-	sc.session.UpdatedAt = updated.UpdatedAt
-	sc.session.ElapsedLabel = formatElapsed(updated.UpdatedAt)
+	if sc.session.UpdatedAt.IsZero() && !updated.UpdatedAt.IsZero() {
+		sc.session.UpdatedAt = updated.UpdatedAt
+		sc.session.ElapsedLabel = formatElapsed(updated.UpdatedAt)
+	}
 	sess := sc.session
 	c.mu.Unlock()
 	c.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -151,7 +152,9 @@ func (a *App) sidebarControls() {
 		toggle(sideEmptyProjects, icFolder, &p.ShowEmpty, false).Disabled(p.Recent)
 		m.Separator()
 		toggle(sideCompact, icArrowDown, &p.Expanded, true)
-		item(sideCreateSection, icPlus).OnClick(a.createSidebarSection)
+		if !p.Recent {
+			item(sideCreateSection, icPlus).OnClick(a.createSidebarSection)
+		}
 	}).Children(func() { glyph(icDots, 15, colTextSecondary) })
 }
 
@@ -168,6 +171,28 @@ func sidebarElapsed(raw string, lang Lang) string {
 		}
 	}
 	return raw
+}
+
+func formatSessionElapsed(sess client.Session, now time.Time, lang Lang) string {
+	if sess.UpdatedAt.IsZero() {
+		return sidebarElapsed(sess.ElapsedLabel, lang)
+	}
+	d := now.Sub(sess.UpdatedAt)
+	if d < 0 {
+		d = 0
+	}
+	var raw string
+	switch {
+	case d < time.Minute:
+		raw = "now"
+	case d < time.Hour:
+		raw = fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		raw = fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		raw = fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+	return sidebarElapsed(raw, lang)
 }
 
 func (a *App) snooze(key client.SessionKey, until time.Time) {
@@ -189,6 +214,7 @@ func (a *App) snooze(key client.SessionKey, until time.Time) {
 		return
 	}
 	if !until.IsZero() {
+		a.clearSessionRename(key)
 		p.Snoozed = append(p.Snoozed, client.SidebarSnooze{Key: key, Until: until})
 	}
 	a.saveSidebar(p)

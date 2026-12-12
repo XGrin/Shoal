@@ -189,8 +189,8 @@ func (a *App) suggestions(t composerToken, remote []protocol.Completion, scope i
 			if project == "" {
 				project = a.str().NoProject
 			}
-			if sess.ElapsedLabel != "" {
-				project += " · " + sess.ElapsedLabel
+			if elapsed := formatSessionElapsed(sess, time.Now(), a.lang.Get()); elapsed != "" {
+				project += " · " + elapsed
 			}
 			add(suggestion{"@" + displaySessionTitle(a.str(), sess.Title), project, sess.ID, 2})
 		}

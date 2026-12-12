@@ -137,7 +137,6 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, prefs client.SidebarPrefs, fold
 	over := myui.NewSignal(false)
 	row := myui.Row().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(g.name).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
 	if strings.HasPrefix(g.key.Section, "custom:") {
-		row.OnDrop(func(key client.SessionKey, _ myui.Point) { a.assignSection(key, g.name) })
 		row.PopoverMenu(func(m *myui.Menu) {
 			styleSidebarMenu(m)
 			m.Item(a.strPeek().RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { a.startSectionEdit(g.name) })
@@ -162,6 +161,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, prefs client.SidebarPrefs, fold
 		}
 		myui.Text(g.name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.MaxLines(1), s.Grow(1), s.MinWidth(0))
 		if g.key.Section == "" {
+			actionFade := sidebarTween(over.Get, 160*time.Millisecond)
 			label := a.strPeek().NewSession + " · " + g.name
 			iconBtn(icPlus, label, func() {
 				if folded {
@@ -173,18 +173,31 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, prefs client.SidebarPrefs, fold
 				} else {
 					a.createSession(g.key.Host, g.key.Workspace, false)
 				}
-			}).Style(s.Width(22), s.Height(22), s.Opacity(func() float32 {
-				if over.Get() {
-					return 1
-				}
-				return 0
-			})).Tooltip(label)
+			}).Style(s.Width(22), s.Height(22), s.Opacity(actionFade.Get)).Tooltip(label)
 		}
 	})
 }
 
+type sidebarMatch client.SessionKey
+
+// Keep the gap inside the drop target so moving a row never uncovers the pointer.
+func sidebarDropGap(target myui.Element, expanded *myui.Animated, direction func(client.SessionKey) int) {
+	gap := myui.NewAnimated(0, myui.Animation{})
+	target.OnDragOver(func(source client.SessionKey, over bool) {
+		var to float32
+		if over {
+			to = (32 + 16*expanded.Peek()) * float32(direction(source))
+		}
+		gap.Animate(to, myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)})
+	}).Style(s.Dynamic(func() s.Attr { v := gap.Get(); return s.Padding(max(0, -v), 0, max(0, v), 0) }))
+}
+
 func (a *App) desktopSidebar() {
-	myui.OnCleanup(a.cancelSidebarScroll)
+	myui.OnCleanup(func() {
+		a.cancelSidebarScroll()
+		a.postUI(func() { a.clearSessionRename(client.SessionKey{}) })
+	})
+	elapsedClock := intervalClock(30 * time.Second)
 	deleting := myui.NewSignal(client.SessionKey{})
 	myui.DialogFor(deleting, func(key client.SessionKey, panel myui.Element) {
 		cp := a.strPeek()
@@ -195,28 +208,7 @@ func (a *App) desktopSidebar() {
 			hostActionBtn(cp.DeleteSession, true, func() { deleting.Set(client.SessionKey{}); a.deleteSession(key) })
 		})
 	})
-	renaming := myui.NewSignal(client.SessionKey{})
-	title := myui.NewSignal("")
 	renamer, canRename := a.client.(sessionRenamer)
-	myui.DialogFor(renaming, func(key client.SessionKey, panel myui.Element) {
-		cp := a.strPeek()
-		closeDialog := func() { renaming.Set(client.SessionKey{}) }
-		save := func() {
-			value := strings.TrimSpace(title.Peek())
-			if value == "" {
-				return
-			}
-			closeDialog()
-			a.renameSession(renamer, key, value)
-		}
-		panel.Style(s.Width(360), s.Padding(18), s.Radius(14), s.Gap(14), s.Background(colSurfaceRaised), s.Shadow(colMenuShadow))
-		myui.Text(sideRenameSession[a.lang.Peek()]).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-		myui.TextInput(title).OnSubmit(save).Label(cp.FieldName).Style(s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(8), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.FontSize(13))
-		myui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-			hostActionBtn(cp.Cancel, false, closeDialog)
-			hostActionBtn(cp.Save, true, save)
-		})
-	})
 
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
@@ -311,14 +303,27 @@ func (a *App) desktopSidebar() {
 			cancel = a.ctx.After(time.Minute, tick)
 			myui.OnCleanup(func() { cancel() })
 		})
-		// Folding only animates existing rows. Keep the projection mounted until the data changes.
+		// Share layout progress across rows, including rows remounted during a refresh.
+		expanded := sidebarTween(func() bool { return a.sidebarPrefs.Get().Expanded }, 260*time.Millisecond)
+		provider := sidebarTween(func() bool { return !a.sidebarPrefs.Get().HideProvider }, 260*time.Millisecond)
+		providerMounted := myui.NewMemo(func() bool { return provider.Get() > 0 })
+		detailsMounted := myui.NewMemo(func() bool { return expanded.Get() > 0 })
 		listPrefs := myui.NewMemoFunc(func() client.SidebarPrefs {
 			p := a.sidebarPrefs.Get()
 			p.Folded, p.OpenShelves, p.Unarchived = nil, nil, nil
+			p.Expanded, p.HideProvider = false, false
 			return p
 		}, func(a, b client.SidebarPrefs) bool { return reflect.DeepEqual(a, b) })
+		previous := listPrefs.Peek()
 		view := myui.NewMemoFunc(func() sidebarView {
-			return buildSidebar(a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(), listPrefs.Get(), a.lang.Get(), time.Now())
+			p := listPrefs.Get()
+			v := buildSidebar(a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(), p, a.lang.Get(), time.Now())
+			v.slideDuration = 180 * time.Millisecond
+			if !slices.Equal(previous.Pinned, p.Pinned) || !reflect.DeepEqual(previous.Sections, p.Sections) {
+				v.slideDuration = 150 * time.Millisecond
+			}
+			previous = p
+			return v
 		}, nil)
 		render := func(v sidebarView, sess client.Session, section string, depth int, last bool) {
 			prefs, cp, lang, names, subs := v.prefs, v.cp, v.lang, v.names, v.subs
@@ -328,17 +333,28 @@ func (a *App) desktopSidebar() {
 			effState := sidebarRowStatus(sess, subs[sKey], v.needsApproval[sKey])
 			label := displaySessionTitle(cp, sess.Title)
 			hover := myui.NewSignal(false)
+			editing := myui.NewMemo(func() bool { return canRename && a.sessionRenaming.Get() == sKey })
 			pad := 8 + float32(depth)*21
-			row := myui.Row().Style(s.Dynamic(func() s.Attr {
+			row := myui.Row().Style(myui.Animate(&myui.Transition{Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: v.slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}), s.Dynamic(func() s.Attr {
 				bg := s.Transparent
 				if selectedKey.Get() == sKey {
 					bg = colRowSelected
 				}
-				return s.Of(s.Width(s.Fill), s.Height(30), s.Padding(0, 8, 0, pad), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.When(prefs.Expanded, s.Height(46)))
-			})).Focusable().Role(myui.RoleButton).Label(fmt.Sprintf("%s · %s · %s", label, sess.Provider, sessionStatusText(cp, effState))).Drag(sKey).OnHover(hover.Set).OnClick(func() { a.selectSession(sKey, false) }).PopoverMenu(func(m *myui.Menu) {
+				return s.Of(s.Width(s.Fill), s.Height(30+16*expanded.Get()), s.Padding(0, 8, 0, pad), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
+			})).Focusable().Role(myui.RoleButton).Label(fmt.Sprintf("%s · %s · %s", label, sess.Provider, sessionStatusText(cp, effState))).DragFrom(func() any {
+				if a.sessionRenaming.Peek() == sKey {
+					return nil
+				}
+				return sKey
+			}).OnHover(hover.Set).OnClick(func() {
+				if a.sessionRenaming.Peek() == sKey {
+					return
+				}
+				a.selectSession(sKey, false)
+			}).PopoverMenu(func(m *myui.Menu) {
 				styleSidebarMenu(m)
 				if canRename {
-					m.Item(cp.RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { title.Set(sess.Title); renaming.Set(sKey) })
+					m.Item(cp.RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { a.startSessionRename(sKey, sess.Title) })
 				}
 				if section == "sleep" {
 					m.Item(sideWake[lang]).OnClick(func() { a.snooze(sKey, time.Time{}) })
@@ -347,9 +363,14 @@ func (a *App) desktopSidebar() {
 				}
 				m.Item(sideDelete[lang]).Icon(sidebarIcons[icTrash]).Danger().Disabled(busy).OnClick(func() { deleting.Set(sKey) })
 			})
-			if section == "pinned" {
-				row.OnDrop(func(source client.SessionKey, _ myui.Point) { a.movePin(source, sKey) })
+			if canRename {
+				row.OnPointer(func(e myui.PointerEvent) {
+					if e.Kind == myui.PointerRelease && e.Button == 0 && e.Clicks == 2 && e.Mods&myui.Shift == 0 && a.sessionRenaming.Peek() != sKey {
+						a.startSessionRename(sKey, sess.Title)
+					}
+				})
 			}
+
 			if depth > 0 {
 				sidebarTree(row, pad, last)
 			}
@@ -363,15 +384,22 @@ func (a *App) desktopSidebar() {
 				}
 			})
 			row.Children(func() {
-				if !prefs.HideProvider {
-					if sess.Provider == client.ProviderPi {
-						myui.Image(sidebarPiIcon).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-					} else if sess.Provider == client.ProviderCodex {
-						glyph(icCodex, 14, colTextSecondary)
-					} else {
-						agentMark(sess.Provider, 14)
+				myui.Dynamic(func() {
+					if !providerMounted.Get() {
+						return
 					}
-				}
+					myui.Row().Style(s.Overflow(s.Clip), s.NoShrink(true), s.Dynamic(func() s.Attr {
+						return s.Of(s.Width(14*provider.Get()), s.Margin(0, 6*(provider.Get()-1), 0, 0), s.Opacity(provider.Get()))
+					})).Children(func() {
+						if sess.Provider == client.ProviderPi {
+							myui.Image(sidebarPiIcon).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+						} else if sess.Provider == client.ProviderCodex {
+							glyph(icCodex, 14, colTextSecondary)
+						} else {
+							agentMark(sess.Provider, 14)
+						}
+					})
+				})
 				if len(names) > 1 && (section != "" || prefs.Recent || prefs.HideDevice) {
 					myui.Text(names[sess.HostID]).Style(s.MaxWidth(64), s.MaxLines(1), s.FontSize(10), s.TextColor(colTextTertiary))
 				}
@@ -379,10 +407,19 @@ func (a *App) desktopSidebar() {
 					sidebarProjectIcon(prefs)
 				}
 				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-					myui.Text(label).Style(s.Dynamic(func() s.Attr {
-						return s.Of(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1), s.When(selectedKey.Get() == sKey, s.TextColor(s.Palette.Text), s.FontWeight(s.Semibold)))
-					}))
-					if prefs.Expanded {
+					myui.Dynamic(func() {
+						if !editing.Get() {
+							myui.Text(label).Style(s.Dynamic(func() s.Attr {
+								return s.Of(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1), s.When(selectedKey.Get() == sKey, s.TextColor(s.Palette.Text), s.FontWeight(s.Semibold)))
+							}))
+							return
+						}
+						a.sessionTitleEditor(renamer, sKey, sess.Title)
+					})
+					myui.Dynamic(func() {
+						if !detailsMounted.Get() {
+							return
+						}
 						ws := v.ws[client.SidebarGroupKey{Host: sess.HostID, Workspace: sess.WorkspaceID}]
 						details := []string{}
 						if ws.Name != "" {
@@ -394,14 +431,14 @@ func (a *App) desktopSidebar() {
 						if !prefs.HideBranch && ws.Branch != "" {
 							details = append(details, ws.Branch)
 						}
-						myui.Text(strings.Join(details, " · ")).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1))
-					}
+						myui.Text(strings.Join(details, " · ")).Style(s.Opacity(expanded.Get), s.Dynamic(func() s.Attr { return s.Height(15 * expanded.Get()) }), s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1))
+					})
 				})
 				if subs[sKey] > 0 {
 					sidebarSubagentBadge(subs[sKey])
 				}
 				myui.Dynamic(func() {
-					if hover.Get() && !busy && section != "sleep" {
+					if hover.Get() && !busy && section != "sleep" && !editing.Get() {
 						tip := sideArchive[lang]
 						dest := "archived"
 						if section == "archived" {
@@ -416,7 +453,9 @@ func (a *App) desktopSidebar() {
 								agentStatusIcon(effState, 14)
 							})
 					} else {
-						myui.Text(sidebarElapsed(sess.ElapsedLabel, lang)).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+						myui.Text(func() string {
+							return formatSessionElapsed(sess, elapsedClock.Get(), lang)
+						}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
 					}
 				})
 			})
@@ -427,9 +466,22 @@ func (a *App) desktopSidebar() {
 				}
 			}
 		}
-		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).OnDrop(func(source client.SessionKey, _ myui.Point) {
+			a.returnSessionToMain(source)
+		}).Children(func() {
 			myui.Dynamic(func() {
 				v := view.Get()
+
+				sectionSlot := func(g sidebarGroup, body func()) {
+					slot := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true)).OnDrop(func(key client.SessionKey, _ myui.Point) { a.assignSection(key, g.name) })
+					sidebarDropGap(slot, expanded, func(source client.SessionKey) int {
+						if slices.ContainsFunc(g.sessions, func(sess client.Session) bool { return sess.Key() == source }) {
+							return 0
+						}
+						return 1
+					})
+					slot.Children(body)
+				}
 				prefs, cp, lang, groups, subs := v.prefs, v.cp, v.lang, v.groups, v.subs
 				myui.Column().Style(s.Padding(0, 8, 8, 8), s.Gap(2)).Children(func() {
 					var draw func(sidebarGroup, int, bool)
@@ -440,7 +492,33 @@ func (a *App) desktopSidebar() {
 								section = ""
 							}
 							for i, sess := range rows {
-								render(v, sess, section, depth, i == len(rows)-1)
+								drawRow := func() { render(v, sess, section, depth, i == len(rows)-1) }
+								if strings.HasPrefix(section, "custom:") {
+									sectionSlot(g, drawRow)
+									continue
+								}
+								if section != "pinned" {
+									drawRow()
+									continue
+								}
+								key := sess.Key()
+								slot := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true)).OnDrop(func(source client.SessionKey, _ myui.Point) {
+									if source.HostID != key.HostID && !slices.Contains(a.sidebarPrefs.Peek().Pinned, source) {
+										a.placeSession(source, "pinned")
+										return
+									}
+									a.movePin(source, key)
+								})
+								sidebarDropGap(slot, expanded, func(source client.SessionKey) int {
+									if source == key || source.HostID != key.HostID {
+										return 0
+									}
+									if from := slices.Index(prefs.Pinned, source); from >= 0 && from < slices.Index(prefs.Pinned, key) {
+										return 1
+									}
+									return -1
+								})
+								slot.Children(drawRow)
 							}
 						}
 						if g.name == "" {
@@ -448,9 +526,20 @@ func (a *App) desktopSidebar() {
 							return
 						}
 						open := myui.NewMemo(func() bool { return !slices.Contains(a.sidebarPrefs.Get().Folded, g.key) })
-						myui.Dynamic(func() { a.sidebarGroupHeader(g, prefs, !open.Get(), depth, last) })
+						header := func() { myui.Dynamic(func() { a.sidebarGroupHeader(g, prefs, !open.Get(), depth, last) }) }
+						if strings.HasPrefix(g.key.Section, "custom:") {
+							sectionSlot(g, header)
+						} else {
+							header()
+						}
 						sidebarReveal(open.Get, false, func() {
 							if len(g.children) == 0 {
+								if strings.HasPrefix(g.key.Section, "custom:") && len(g.sessions) == 0 {
+									myui.Row().Style(s.Width(s.Fill), s.Height(40), s.NoShrink(true), s.Padding(0, 8), s.Align(s.Center)).Children(func() {
+										myui.Text(sideDropSessions[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+									})
+									return
+								}
 								renderRows(g.sessions, depth+1)
 								return
 							}
@@ -471,7 +560,18 @@ func (a *App) desktopSidebar() {
 						})
 					}
 					for len(groups) > 0 && (groups[0].key.Section == "pinned" || strings.HasPrefix(groups[0].key.Section, "custom:")) {
-						draw(groups[0], 0, true)
+						g := groups[0]
+						wrap := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(2))
+						if g.key.Section == "pinned" {
+							wrap.OnDrop(func(source client.SessionKey, _ myui.Point) {
+								if !slices.Contains(a.sidebarPrefs.Peek().Pinned, source) {
+									a.placeSession(source, "pinned")
+								}
+							})
+						} else {
+							wrap.OnDrop(func(source client.SessionKey, _ myui.Point) { a.assignSection(source, g.name) })
+						}
+						wrap.Children(func() { draw(g, 0, true) })
 						groups = groups[1:]
 					}
 					id := sidebarMainHeadingID(prefs)
@@ -673,6 +773,7 @@ func (a *App) mobileHomeView() {
 		})
 
 		// Clean borderless mobile session feed (all hosts unified)
+		mobileElapsedClock := intervalClock(30 * time.Second)
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			myui.Dynamic(func() {
 				hosts := a.hosts.Get()
@@ -737,7 +838,9 @@ func (a *App) mobileHomeView() {
 											myui.Text(sessionStatusText(cp, effState)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
 										})
 									} else {
-										myui.Text(sess.ElapsedLabel).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
+										myui.Text(func() string {
+											return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
+										}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
 									}
 								})
 
@@ -826,6 +929,61 @@ func popOptionRow(title, subtitle string, checked bool, onClick func()) {
 	})
 }
 
+func (a *App) startSessionRename(key client.SessionKey, currentTitle string) {
+	a.sessionRenameDraft.Set(currentTitle)
+	a.sessionRenameFresh = true
+	a.sessionRenaming.Set(key)
+}
+
+func (a *App) clearSessionRename(key client.SessionKey) {
+	cur := a.sessionRenaming.Peek()
+	if cur == (client.SessionKey{}) {
+		return
+	}
+	if key == (client.SessionKey{}) || cur == key {
+		a.sessionRenaming.Set(client.SessionKey{})
+		a.sessionRenameFresh = false
+	}
+}
+
+func (a *App) sessionTitleEditor(renamer sessionRenamer, key client.SessionKey, original string) {
+	unmounted := false
+	myui.OnCleanup(func() { unmounted = true })
+	finish := func(keep bool) {
+		if a.sessionRenaming.Peek() != key {
+			return
+		}
+		a.sessionRenaming.Set(client.SessionKey{})
+		a.sessionRenameFresh = false
+		value := strings.TrimSpace(a.sessionRenameDraft.Peek())
+		if !keep || value == "" || value == original {
+			return
+		}
+		a.renameSession(renamer, key, value)
+	}
+	field := myui.TextInputBase(a.sessionRenameDraft).OnSubmit(func() { finish(true) }).OnTextKey(func(k myui.TextKey) bool {
+		if k.Key != myui.KeyEscape {
+			return false
+		}
+		finish(false)
+		return true
+	})
+	field.Label(a.strPeek().FieldName).AutoFocus().OnFocus(func(on bool) {
+		if on {
+			if a.sessionRenameFresh {
+				a.sessionRenameFresh = false
+				field.SetTextSelection(0, len([]rune(a.sessionRenameDraft.Peek())))
+			}
+		} else if !unmounted && field.Valid() {
+			finish(true)
+		}
+	}).Style(
+		s.Width(s.Fill), s.Height(20), s.Padding(0), s.BorderWidth(0),
+		s.Background(s.Transparent), s.FontSize(13), s.FontWeight(s.Medium),
+		s.TextColor(s.Palette.Text),
+	)
+}
+
 func (a *App) startSectionEdit(name string) {
 	a.sectionEditName.Set(name)
 	a.sectionEditFresh = true
@@ -901,6 +1059,15 @@ func sidebarHeading(title string, count int, open func() bool, toggle func()) {
 	})
 }
 
+func sidebarTween(on func() bool, duration time.Duration) *myui.Animated {
+	return myui.AnimateTo(func() float32 {
+		if on() {
+			return 1
+		}
+		return 0
+	}, myui.Animation{Duration: duration, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)})
+}
+
 func sidebarReveal(open func() bool, together bool, body, closed func()) {
 	initial := float32(0)
 	if myui.Untrack(open) {
@@ -910,7 +1077,7 @@ func sidebarReveal(open func() bool, together bool, body, closed func()) {
 	opacity := myui.NewAnimated(initial, myui.Animation{})
 	myui.Watch(open, func(on, _ bool) {
 		target := float32(0)
-		h := myui.Animation{Duration: 240 * time.Millisecond, Delay: 90 * time.Millisecond, Ease: myui.CubicBezier(.25, .1, .25, 1)}
+		h := myui.Animation{Duration: 240 * time.Millisecond, Delay: 90 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
 		o := myui.Animation{Duration: 90 * time.Millisecond}
 		if on {
 			target = 1
@@ -936,7 +1103,7 @@ func sidebarReveal(open func() bool, together bool, body, closed func()) {
 			}
 			return
 		}
-		outer := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), s.Opacity(opacity.Get))
+		outer := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Opacity(opacity.Get))
 		var innerSize myui.Reader[myui.Size]
 		outer.Children(func() {
 			inner := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(2))
@@ -947,7 +1114,7 @@ func sidebarReveal(open func() bool, together bool, body, closed func()) {
 			if height.Get() >= 1 {
 				return s.Of()
 			}
-			return s.Height(innerSize.Get().Height * height.Get())
+			return s.Of(s.Overflow(s.Clip), s.Height(innerSize.Get().Height*height.Get()))
 		}))
 	})
 }

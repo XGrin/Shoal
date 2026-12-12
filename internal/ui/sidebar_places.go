@@ -135,6 +135,7 @@ func (a *App) placeSession(key client.SessionKey, section string) {
 	case "pinned":
 		p.Pinned = append([]client.SessionKey{key}, p.Pinned...)
 	case "archived":
+		a.clearSessionRename(key)
 		p.Archived = append(p.Archived, key)
 	default:
 		if wasArchived {
@@ -268,6 +269,7 @@ func sidebarRowStatus(sess client.Session, subs int, childNeedsApproval bool) cl
 }
 
 type sidebarView struct {
+	slideDuration              time.Duration
 	prefs                      client.SidebarPrefs
 	cp                         copySet
 	lang                       Lang
@@ -305,10 +307,12 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 		}
 	}
 	sections := map[client.SessionKey]int{}
-	for i, sec := range p.Sections {
-		v.groups = append(v.groups, sidebarGroup{key: client.SidebarGroupKey{Section: "custom:" + sec.Name}, name: sec.Name})
-		for _, k := range sec.Sessions {
-			sections[k] = i
+	if !p.Recent {
+		for i, sec := range p.Sections {
+			v.groups = append(v.groups, sidebarGroup{key: client.SidebarGroupKey{Section: "custom:" + sec.Name}, name: sec.Name})
+			for _, k := range sec.Sessions {
+				sections[k] = i
+			}
 		}
 	}
 	var flat []client.Session
@@ -445,14 +449,6 @@ func (a *App) placementMenu(m *myui.Menu, sess client.Session, busy, needsUser b
 	} else {
 		m.Item(sidePin[lang]).Icon(sidebarIcons[icPin]).Trailing("⇧⌘P").OnClick(func() { a.placeSession(key, "pinned") })
 	}
-	if len(p.Sections) > 0 {
-		m.Submenu(sideMoveToSection[lang], func(sub *myui.Menu) {
-			for _, sec := range p.Sections {
-				sub.Item(sec.Name).Checked(slices.Contains(sec.Sessions, key)).OnClick(func() { a.assignSection(key, sec.Name) })
-			}
-			sub.Item(sideRemoveFromSection[lang]).OnClick(func() { a.assignSection(key, "") })
-		})
-	}
 	a.sidebarCopyMenu(m, sess, lang, busy || archived || needsUser)
 	m.Separator()
 	if archived {
@@ -497,18 +493,52 @@ func detachSection(sections []client.SidebarSection, key client.SessionKey) []cl
 	return out
 }
 
+func inSidebarSection(p client.SidebarPrefs, key client.SessionKey) bool {
+	return slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return slices.Contains(sec.Sessions, key) })
+}
+
+// returnSessionToMain handles dropping a session onto the main sidebar list (or empty space below it),
+// returning sectioned, pinned, archived, or snoozed sessions to their regular group and revealing them.
+func (a *App) returnSessionToMain(key client.SessionKey) {
+	p := a.sidebarPrefs.Peek()
+	now := time.Now()
+	inSection := !p.Recent && inSidebarSection(p, key)
+	inPinned := slices.Contains(p.Pinned, key)
+	inArchived := slices.Contains(p.Archived, key)
+	inSnoozed := slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key && v.Until.After(now) })
+	if !inSection && !inPinned && !inArchived && !inSnoozed {
+		return
+	}
+	if inPinned || inArchived || inSnoozed {
+		a.placeSession(key, "")
+	} else {
+		a.assignSection(key, "")
+	}
+	a.revealSessionInSidebar(key)
+}
+
 func (a *App) assignSection(key client.SessionKey, name string) {
 	p := a.sidebarPrefs.Peek()
-	p.Sections = detachSection(p.Sections, key)
 	if name != "" {
 		idx := slices.IndexFunc(p.Sections, func(s client.SidebarSection) bool { return s.Name == name })
 		if idx < 0 {
 			return
 		}
+		now := time.Now()
+		alreadyIn := slices.Contains(p.Sections[idx].Sessions, key) &&
+			!slices.Contains(p.Pinned, key) &&
+			!slices.Contains(p.Archived, key) &&
+			!slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key && v.Until.After(now) })
+		if alreadyIn {
+			return
+		}
+		p.Sections = detachSection(p.Sections, key)
 		p.Snoozed = withoutSnooze(p.Snoozed, key)
 		p.Sections[idx].Sessions = append(slices.Clone(p.Sections[idx].Sessions), key)
 		p.Archived = withoutKey(p.Archived, key)
 		p.Pinned = withoutKey(p.Pinned, key)
+	} else {
+		p.Sections = detachSection(p.Sections, key)
 	}
 	a.saveSidebar(p)
 }

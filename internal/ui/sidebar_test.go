@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,13 +151,32 @@ func TestSidebarPinDrag(t *testing.T) {
 		return rect.Center()
 	}
 	from, to := point("Codex 流式输出与取消验证"), point("原生界面主题与自适应布局 · claude · 待审批")
-	tt.Drag(from, to)
+	tt.Press(from, 0)
+	tt.MoveTo(to)
+	tt.Frame()
+	tt.Advance(65 * time.Millisecond)
+	mid := point("原生界面主题与自适应布局 · claude · 待审批")
+	tt.Advance(160 * time.Millisecond)
+	end := point("原生界面主题与自适应布局 · claude · 待审批")
+	if !(to.Y < mid.Y && mid.Y < end.Y) {
+		t.Fatalf("gap: %v %v %v", to, mid, end)
+	}
+	tt.Release(to)
+	tt.Advance(260 * time.Millisecond)
 	settleFrames(tt)
 	pins := a.sidebarPrefs.Peek().Pinned
 	if len(pins) != 2 || pins[0].SessionID != "sess-codex-stream" {
 		t.Fatalf("pins %+v", pins)
 	}
-	tt.Drag(point("Codex 流式输出与取消验证"), point("原生界面主题与自适应布局 · claude · 待审批"))
+	before := point("Codex 流式输出与取消验证")
+	tt.Drag(before, point("原生界面主题与自适应布局 · claude · 待审批"))
+	tt.Advance(70 * time.Millisecond)
+	moving := point("Codex 流式输出与取消验证")
+	tt.Advance(240 * time.Millisecond)
+	after := point("Codex 流式输出与取消验证")
+	if !(before.Y < moving.Y && moving.Y < after.Y) {
+		t.Fatalf("reorder: %v %v %v", before, moving, after)
+	}
 	settleFrames(tt)
 	if a.sidebarPrefs.Peek().Pinned[1] != pins[0] {
 		t.Fatal("reorder failed")
@@ -175,6 +196,11 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 		settleFrames(tt)
 	}
 	click("侧边栏显示选项")
+	if tt.HasText("创建分区") {
+		t.Fatal("activity offered section creation")
+	}
+	click("动态")
+	click("侧边栏显示选项")
 	click("创建分区")
 	tt.Type("评")
 	// Simulate a background session update while typing; the inline editor must preserve input.
@@ -183,18 +209,67 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 	tt.Type("审")
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)
-	if !tt.HasText("评审") {
-		t.Fatal("section missing")
+	if !tt.HasText("评审") || !tt.HasText("将会话拖到此处") {
+		t.Fatal("section or empty drop hint missing")
 	}
 	const title = "Codex 流式输出与取消验证"
 	row, _ := tt.Find(title)
-	header, _ := tt.Find("评审")
-	tt.Drag(row.Center(), header.Center())
+	dropHint, _ := tt.Find("将会话拖到此处")
+	tt.Drag(row.Center(), dropHint.Center())
+	tt.Advance(65 * time.Millisecond)
+	middle, found := tt.Find(title)
+	tt.Advance(250 * time.Millisecond)
+	dest, ok := tt.Find(title)
+	if !found || !ok || middle.Y <= min(row.Y, dest.Y) || middle.Y >= max(row.Y, dest.Y) {
+		t.Fatalf("section move: %v %v %v", row, middle, dest)
+	}
 	settleFrames(tt)
-	if len(a.sidebarPrefs.Peek().Sections[0].Sessions) != 1 {
+	if len(a.sidebarPrefs.Peek().Sections[0].Sessions) != 1 || tt.HasText("将会话拖到此处") {
 		t.Fatal("section drop failed")
 	}
 	key := a.sidebarPrefs.Peek().Sections[0].Sessions[0]
+	click("侧边栏显示选项")
+	click("动态")
+	if tt.HasText("评审") || !tt.HasText(title) {
+		t.Fatal("activity must flatten sections")
+	}
+	click("侧边栏显示选项")
+	click("动态")
+	if !tt.HasText("评审") || a.sidebarPrefs.Peek().Sections[0].Sessions[0] != key {
+		t.Fatal("lost section membership")
+	}
+	click("项目")
+	tt.Advance(350 * time.Millisecond)
+	row, _ = tt.Find(title)
+	main, _ := tt.Find("项目")
+	tt.Drag(row.Center(), main.Center())
+	tt.Advance(350 * time.Millisecond)
+	if len(a.sidebarPrefs.Peek().Sections[0].Sessions) != 0 || !tt.HasText(title) || !tt.HasText("将会话拖到此处") {
+		t.Fatal("drag back did not reveal original project or empty section hint")
+	}
+	a.assignSection(key, "评审")
+	settleFrames(tt)
+	tt.Advance(300 * time.Millisecond)
+	// Dropping onto empty space below the main list inside the sidebar ScrollView also returns it to its original group.
+	row, _ = tt.Find(title)
+	tt.Drag(row.Center(), myui.Point{X: row.Center().X, Y: 700})
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	if inSidebarSection(a.sidebarPrefs.Peek(), key) || !tt.HasText(title) {
+		t.Fatal("drag to empty sidebar space did not return session from section")
+	}
+	// Dragging a pinned session onto the main list unpins it back to its original place.
+	a.placeSession(key, "pinned")
+	settleFrames(tt)
+	tt.Advance(300 * time.Millisecond)
+	row, _ = tt.Find(title)
+	main, _ = tt.Find("项目")
+	tt.Drag(row.Center(), main.Center())
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	if slices.Contains(a.sidebarPrefs.Peek().Pinned, key) || !tt.HasText(title) {
+		t.Fatal("drag pinned session to main list did not unpin it")
+	}
 	a.snooze(key, time.Now().Add(time.Hour))
 	settleFrames(tt)
 	if tt.HasText(title) || !tt.HasText("休眠") {
@@ -681,22 +756,41 @@ func TestSidebarAgentStatusReplacesTrailingTime(t *testing.T) {
 	a.saveSidebar(p)
 	a.sessionsByH.Set(map[string][]client.Session{
 		host: {
-			{ID: "st-run", HostID: host, WorkspaceID: "ws-shoal", Title: "运行测试", State: client.SessionRunning, ElapsedLabel: "91m", UpdatedAt: now},
-			{ID: "st-apr", HostID: host, WorkspaceID: "ws-shoal", Title: "审批测试", State: client.SessionWaitingApproval, ElapsedLabel: "92m", UpdatedAt: now.Add(-time.Minute)},
-			{ID: "st-err", HostID: host, WorkspaceID: "ws-shoal", Title: "失败测试", State: client.SessionError, ElapsedLabel: "93m", UpdatedAt: now.Add(-2 * time.Minute)},
-			{ID: "st-idle", HostID: host, WorkspaceID: "ws-shoal", Title: "空闲测试", State: client.SessionIdle, ElapsedLabel: "94m", UpdatedAt: now.Add(-3 * time.Minute)},
+			{ID: "st-run", HostID: host, WorkspaceID: "ws-shoal", Title: "运行测试", State: client.SessionRunning, UpdatedAt: now.Add(-21*time.Minute - 30*time.Second)},
+			{ID: "st-apr", HostID: host, WorkspaceID: "ws-shoal", Title: "审批测试", State: client.SessionWaitingApproval, UpdatedAt: now.Add(-25*time.Minute - 30*time.Second)},
+			{ID: "st-err", HostID: host, WorkspaceID: "ws-shoal", Title: "失败测试", State: client.SessionError, UpdatedAt: now.Add(-31*time.Minute - 30*time.Second)},
+			{ID: "st-idle", HostID: host, WorkspaceID: "ws-shoal", Title: "空闲测试", State: client.SessionIdle, UpdatedAt: now.Add(-45*time.Minute - 30*time.Second)},
 		},
 	})
 	settleFrames(tt)
 
 	// Active/approval/error rows render Zeron trailing status icons instead of elapsed labels; idle row keeps elapsed label.
-	for _, hiddenTime := range []string{"91分", "92分", "93分"} {
+	for _, hiddenTime := range []string{"21分", "25分", "31分"} {
 		if tt.HasText(hiddenTime) {
 			t.Fatalf("expected active/attention row to show trailing status icon instead of %q", hiddenTime)
 		}
 	}
-	if !tt.HasText("94分") {
+	if !tt.HasText("45分") {
 		t.Fatal("expected idle row to keep trailing elapsed time")
+	}
+	// Verify live relative elapsed formatting across buckets.
+	for _, tc := range []struct {
+		age  time.Duration
+		lang Lang
+		want string
+	}{
+		{20 * time.Second, LangZH, "刚刚"},
+		{20 * time.Second, LangEN, "now"},
+		{5 * time.Minute, LangZH, "5分"},
+		{5 * time.Minute, LangEN, "5m"},
+		{2 * time.Hour, LangZH, "2时"},
+		{2 * time.Hour, LangEN, "2h"},
+		{72 * time.Hour, LangZH, "3天"},
+		{72 * time.Hour, LangEN, "3d"},
+	} {
+		if got := formatSessionElapsed(client.Session{UpdatedAt: now.Add(-tc.age)}, now, tc.lang); got != tc.want {
+			t.Fatalf("formatSessionElapsed(%v, %d) = %q, want %q", tc.age, tc.lang, got, tc.want)
+		}
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -904,6 +998,167 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	}
 	if !tt.HasText(target.Title) {
 		t.Fatalf("expected working target %q visible after reveal", target.Title)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+type renameMockClient struct {
+	client.Client
+	mu      sync.Mutex
+	renames []struct {
+		key   client.SessionKey
+		title string
+	}
+}
+
+func (c *renameMockClient) RenameSession(_ context.Context, key client.SessionKey, title string) error {
+	c.mu.Lock()
+	c.renames = append(c.renames, struct {
+		key   client.SessionKey
+		title string
+	}{key: key, title: title})
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *renameMockClient) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.renames)
+}
+
+func (c *renameMockClient) last() (client.SessionKey, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := len(c.renames)
+	if n == 0 {
+		return client.SessionKey{}, ""
+	}
+	return c.renames[n-1].key, c.renames[n-1].title
+}
+
+func TestSidebarInlineSessionRename(t *testing.T) {
+	mc := &renameMockClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	const title = "Codex 流式输出与取消验证"
+	rowLabel := title + " · codex · 空闲"
+	var targetKey client.SessionKey
+	for _, h := range a.hosts.Peek() {
+		for _, sess := range a.sessionsByH.Peek()[h.ID] {
+			if sess.Title == title {
+				targetKey = sess.Key()
+				break
+			}
+		}
+	}
+	if targetKey.SessionID == "" {
+		t.Fatal("missing target session")
+	}
+
+	// 1. Right-click -> 重命名 opens inline editor (no modal dialog with 保存/取消 buttons).
+	if err := tt.RightClick(rowLabel); err != nil {
+		t.Fatalf("right-click session: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click("重命名"); err != nil {
+		t.Fatalf("click rename: %v", err)
+	}
+	settleFrames(tt)
+	if a.sessionRenaming.Peek() != targetKey {
+		t.Fatalf("sessionRenaming = %+v, want %+v", a.sessionRenaming.Peek(), targetKey)
+	}
+	if tt.HasText("重命名会话") {
+		t.Fatal("expected inline rename without modal dialog")
+	}
+
+	// 2. Typing across a background directory refresh preserves draft and Enter commits.
+	tt.Type("行内新")
+	a.sessionsByH.Set(a.sessionsByH.Peek())
+	settleFrames(tt)
+	tt.Type("标题")
+	tt.Key(0, myui.KeyEnter)
+	waitForUI(t, tt, time.Second, "rename commit", func() bool { return mc.count() == 1 })
+	if gotKey, gotTitle := mc.last(); gotKey != targetKey || gotTitle != "行内新标题" {
+		t.Fatalf("rename = (%+v, %q), want (%+v, %q)", gotKey, gotTitle, targetKey, "行内新标题")
+	}
+	if a.sessionRenaming.Peek() != (client.SessionKey{}) {
+		t.Fatalf("expected sessionRenaming cleared after Enter, got %+v", a.sessionRenaming.Peek())
+	}
+
+	// 3. Escape cancels without calling RenameSession.
+	a.startSessionRename(targetKey, title)
+	settleFrames(tt)
+	tt.Type("不保存")
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if a.sessionRenaming.Peek() != (client.SessionKey{}) {
+		t.Fatalf("expected sessionRenaming cleared after Escape, got %+v", a.sessionRenaming.Peek())
+	}
+	if mc.count() != 1 {
+		t.Fatalf("escape should not rename, got count=%d", mc.count())
+	}
+
+	// 4. Blur commits the inline rename.
+	a.startSessionRename(targetKey, title)
+	settleFrames(tt)
+	tt.Type("失焦提交")
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatalf("click outside to blur: %v", err)
+	}
+	waitForUI(t, tt, time.Second, "blur rename commit", func() bool { return mc.count() == 2 })
+	if _, gotTitle := mc.last(); gotTitle != "失焦提交" {
+		t.Fatalf("blur rename title = %q, want %q", gotTitle, "失焦提交")
+	}
+	// Close palette opened by clicking "搜索".
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+
+	// 5. Double-clicking the session row opens inline rename on PointerRelease and commits on Enter.
+	rowRect, ok := tt.Find(rowLabel)
+	if !ok {
+		t.Fatalf("missing session row %q for double-click", rowLabel)
+	}
+	tt.ClickCount(rowRect.Center(), 1)
+	tt.ClickCount(rowRect.Center(), 2)
+	settleFrames(tt)
+	if a.sessionRenaming.Peek() != targetKey {
+		t.Fatalf("double-click did not enter inline rename, got %+v", a.sessionRenaming.Peek())
+	}
+	tt.Type("双击标题")
+	tt.Key(0, myui.KeyEnter)
+	waitForUI(t, tt, time.Second, "double-click rename commit", func() bool { return mc.count() == 3 })
+	if _, gotTitle := mc.last(); gotTitle != "双击标题" {
+		t.Fatalf("double-click rename title = %q, want %q", gotTitle, "双击标题")
+	}
+
+	// 6. Hiding the sidebar clears active inline rename so reopening does not resurrect it.
+	a.startSessionRename(targetKey, title)
+	settleFrames(tt)
+	a.sidebarOpen.Set(false)
+	settleFrames(tt)
+	if a.sessionRenaming.Peek() != (client.SessionKey{}) {
+		t.Fatalf("hiding sidebar left stale sessionRenaming: %+v", a.sessionRenaming.Peek())
+	}
+	a.sidebarOpen.Set(true)
+	settleFrames(tt)
+
+	// 7. Expired snooze entry in Activity mode must not erase hidden section membership on returnSessionToMain.
+	p := a.sidebarPrefs.Peek()
+	p.Recent = true
+	p.Sections = []client.SidebarSection{{Name: "保留分区", Sessions: []client.SessionKey{targetKey}}}
+	p.Snoozed = []client.SidebarSnooze{{Key: targetKey, Until: time.Now().Add(-time.Minute)}}
+	a.saveSidebar(p)
+	a.returnSessionToMain(targetKey)
+	if !inSidebarSection(a.sidebarPrefs.Peek(), targetKey) {
+		t.Fatal("expired snooze entry caused returnSessionToMain to strip hidden custom section in Activity mode")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

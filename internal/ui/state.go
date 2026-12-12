@@ -297,6 +297,9 @@ type App struct {
 	sectionEditing              *myui.Signal[string]
 	sectionEditName             *myui.Signal[string]
 	sectionEditFresh            bool
+	sessionRenaming             *myui.Signal[client.SessionKey]
+	sessionRenameDraft          *myui.Signal[string]
+	sessionRenameFresh          bool
 	sidebarPrefs                *myui.Signal[client.SidebarPrefs]
 	activityRecentSig           *myui.Signal[bool]
 	activityWorkingSig          *myui.Signal[bool]
@@ -451,6 +454,8 @@ func NewApp(c client.Client, opts Options) *App {
 		sidebarStore:         opts.SidebarStore,
 		sectionEditing:       myui.NewSignal(""),
 		sectionEditName:      myui.NewSignal(""),
+		sessionRenaming:      myui.NewSignal(client.SessionKey{}),
+		sessionRenameDraft:   myui.NewSignal(""),
 		sidebarPrefs:         myui.NewSignalFunc(initSidebarPrefs, nil),
 		activityRecentSig:    myui.NewSignal(initSidebarPrefs.Recent),
 		activityWorkingSig:   myui.NewSignal(initSidebarPrefs.WorkingShelf),
@@ -1001,6 +1006,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 		a.setClientErr(err)
 		return
 	}
+	a.clearSessionRename(key)
 	a.compose.purgeSession(key)
 	a.removeSidebarPlacement(key)
 	a.bannerErr.Set("")

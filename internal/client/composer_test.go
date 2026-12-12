@@ -20,7 +20,7 @@ func TestComposerAcrossEngine(t *testing.T) {
 		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
 		prompts <- text
 	}}
-	_, _, url, token := startTestEngineServer(t, adapter)
+	eng, _, url, token := startTestEngineServer(t, adapter)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
@@ -75,11 +75,25 @@ func TestComposerAcrossEngine(t *testing.T) {
 		}
 	})
 	defer unsubscribe()
+	beforeRows := c.Sessions("local", ws.ID)
+	if len(beforeRows) != 1 {
+		t.Fatalf("expected 1 session before rename, got %d", len(beforeRows))
+	}
+	beforeUpdatedAt := beforeRows[0].UpdatedAt
+	beforeElapsed := beforeRows[0].ElapsedLabel
+	time.Sleep(15 * time.Millisecond)
 	if err = c.RenameSession(ctx, sess.Key(), " renamed "); err != nil {
 		t.Fatal(err)
 	}
 	if rows := c.Sessions("local", ws.ID); len(rows) != 1 || rows[0].Title != "renamed" {
 		t.Fatal("idle session title did not refresh after rename")
+	} else if !rows[0].UpdatedAt.Equal(beforeUpdatedAt) || rows[0].ElapsedLabel != beforeElapsed {
+		t.Fatalf("rename altered timestamp: got (%v, %q), want (%v, %q)", rows[0].UpdatedAt, rows[0].ElapsedLabel, beforeUpdatedAt, beforeElapsed)
+	}
+	if snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID}); err != nil {
+		t.Fatal(err)
+	} else if snap.Session.UpdatedAt.UnixMilli() != beforeUpdatedAt.UnixMilli() {
+		t.Fatalf("persisted updated_at changed on rename: got %v, want %v", snap.Session.UpdatedAt, beforeUpdatedAt)
 	}
 	select {
 	case <-renamed:

@@ -824,13 +824,13 @@ var (
 	sideCreated                = [2]string{"创建时间", "Created"}
 	sideDelete                 = [2]string{"删除…", "Delete…"}
 	sideDeleteThisChat         = [2]string{"确定删除此会话？", "Delete this chat?"}
+	sideDropSessions           = [2]string{"将会话拖到此处", "Drop sessions here"}
 	sideEmptyProjects          = [2]string{"空项目", "Empty projects"}
 	sideForward                = [2]string{"前进", "Forward"}
 	sideKeepActiveChatsVisible = [2]string{"折叠时显示活跃会话", "Keep active chats visible"}
 	sideLastUpdated            = [2]string{"上次更新", "Last updated"}
 	sideLocation               = [2]string{"位置", "Location"}
 	sideMoveDown               = [2]string{"下移", "Move down"}
-	sideMoveToSection          = [2]string{"移至分区", "Move to section"}
 	sideMoveUp                 = [2]string{"上移", "Move up"}
 	sideNewChat                = [2]string{"新建对话", "New chat"}
 	sideNone                   = [2]string{"无", "None"}
@@ -842,9 +842,7 @@ var (
 	sideProjects               = [2]string{"项目", "Projects"}
 	sideProvider               = [2]string{"提供方", "Provider"}
 	sidePullRequests           = [2]string{"拉取请求", "Pull requests"}
-	sideRemoveFromSection      = [2]string{"移出分区", "Remove from section"}
 	sideRemoveSection          = [2]string{"移除分区", "Remove section"}
-	sideRenameSession          = [2]string{"重命名会话", "Rename session"}
 	sideReviewsUnavailable     = [2]string{"当前项目没有可用的拉取请求页面", "No pull request page available for this project"}
 	sideSectionAlreadyExists   = [2]string{"分区已存在", "Section already exists"}
 	sideShow                   = [2]string{"显示", "Show"}
