@@ -860,8 +860,8 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	if sess.Provider != "" {
 		a.provider.Set(string(sess.Provider))
 	}
-	if sess.Model != "" {
-		a.model.Set(sess.Model)
+	if model := a.sessionModel(sess); model != "" {
+		a.model.Set(model)
 	} else {
 		a.syncDefaultProviderForHost(a.currentHostPeek())
 	}
@@ -1517,8 +1517,20 @@ func (a *App) saveEnterToSend(v bool) {
 	a.lastSavedEnterToSend = v
 }
 
+func (a *App) sessionModel(sess client.Session) string {
+	if sess.Model != "" {
+		return sess.Model
+	}
+	_, cap := a.providerStatusForHost(a.hostByIDPeek(sess.HostID), sess.Provider)
+	return defaultModelForCap(cap)
+}
+
 func (a *App) setActiveSession(sess client.Session) {
 	prev := a.activeSess.Peek()
+	// Follow remote changes only while the composer still follows the old selection.
+	if prev.Key() == sess.Key() && prev.Provider == sess.Provider && prev.Model != sess.Model && a.provider.Peek() == string(prev.Provider) && (a.model.Peek() == a.sessionModel(prev) || a.model.Peek() == "") {
+		a.model.Set(a.sessionModel(sess))
+	}
 	if sess.ActiveTurnID != "" && (sess.ActiveTurnID != prev.ActiveTurnID || sess.Key() != prev.Key()) {
 		// The local monotonic clock also works for an Engine on a different host.
 		a.turnObservedAt.Set(time.Now())
@@ -2305,7 +2317,7 @@ func (a *App) applyEvent(ev client.Event) {
 			prev := a.activeSess.Peek()
 			if prev.Provider != ev.Session.Provider && prev.Provider == client.Provider(a.provider.Peek()) {
 				a.provider.Set(string(ev.Session.Provider))
-				a.model.Set(ev.Session.Model)
+				a.model.Set(a.sessionModel(*ev.Session))
 				if ev.Session.PermissionMode != "" {
 					a.permission.Set(string(ev.Session.PermissionMode))
 				}

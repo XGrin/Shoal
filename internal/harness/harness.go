@@ -71,6 +71,7 @@ type ResumeOptions struct {
 
 // PromptInput carries user input for a single turn.
 type PromptInput struct {
+	TurnID          string
 	Images          []protocol.Attachment
 	Text            string
 	Model           string
@@ -131,6 +132,7 @@ type EventKind string
 
 const (
 	EventSessionReady      EventKind = "session_ready"
+	EventContextUsage      EventKind = "context_usage"
 	EventMessageDelta      EventKind = "message_delta"
 	EventMessageCompleted  EventKind = "message_completed"
 	EventThinkingDelta     EventKind = "thinking_delta"
@@ -170,6 +172,8 @@ type ApprovalRequest struct {
 
 // Event is a normalized event emitted by an Adapter Session.
 type Event struct {
+	UsageTurnID       string // Origin of delayed provider statistics.
+	Usage             protocol.ContextUsage
 	Kind              EventKind
 	ProviderSessionID string
 	ItemID            string

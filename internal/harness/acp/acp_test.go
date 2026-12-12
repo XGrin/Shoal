@@ -275,3 +275,19 @@ func TestACPAdapterPermissionNeverPicksAllowAlwaysCancelAndResume(t *testing.T) 
 		t.Fatal("expected ACP Start to reject unsupported PermWorkspaceWrite")
 	}
 }
+
+func TestContextUsage(t *testing.T) {
+	s := session{sessionID: "a", events: make(chan harness.Event, 2)}
+	raw := json.RawMessage(`{"sessionId":"a","update":{"sessionUpdate":"usage_update","used":0,"size":4096}}`)
+	s.handleSessionUpdate(raw, false)
+	s.turnActive = true
+	s.handleSessionUpdate(raw, true)
+	s.handleSessionUpdate(raw, false)
+	if len(s.events) != 1 {
+		t.Fatal("usage missing")
+	}
+	ev := <-s.events
+	if ev.Kind != harness.EventContextUsage || ev.Usage.Tokens == nil || *ev.Usage.Tokens != 0 || ev.Usage.Window != 4096 {
+		t.Fatal("wrong occupancy")
+	}
+}

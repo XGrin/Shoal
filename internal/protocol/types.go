@@ -277,6 +277,7 @@ const (
 type EventKind string
 
 const (
+	EventContextUsage      EventKind = "context.usage"
 	EventTurnAccepted      EventKind = "turn.accepted"
 	EventTurnStarted       EventKind = "turn.started"
 	EventTurnFinished      EventKind = "turn.finished"
@@ -389,8 +390,20 @@ type Worktree struct {
 	Branch     string   `json:"branch,omitempty"`
 }
 
+// ContextUsage is the last reported occupancy, not cumulative billing usage.
+// A nil token count is distinct from a reported empty context.
+type ContextUsage struct {
+	Tokens *int64 `json:"tokens,omitempty"`
+	Window int64  `json:"contextWindow,omitempty"`
+}
+
+func (u ContextUsage) Valid() bool {
+	return u.Window >= 0 && (u.Tokens != nil && *u.Tokens >= 0 || u.Tokens == nil && u.Window > 0)
+}
+
 // Session represents a persisted conversation and its most recently selected provider.
 type Session struct {
+	Usage               ContextUsage   `json:"context_usage,omitzero"`
 	ID                  string         `json:"id"`
 	WorkspaceID         string         `json:"workspace_id"`
 	CWD                 string         `json:"cwd,omitempty"`

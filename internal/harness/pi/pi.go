@@ -859,6 +859,7 @@ type session struct {
 	turnActive       bool
 	cancelRequested  bool
 	turnSeq          int64
+	usageTurnID      string
 	msgSeq           int64
 	lastErrMsg       string
 	lastStopReason   string
@@ -932,6 +933,7 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 
 	s.mu.Lock()
 	s.turnSeq++
+	s.usageTurnID = input.TurnID
 	s.msgSeq = 0
 	s.turnActive = true
 	s.cancelRequested = false
@@ -1023,6 +1025,33 @@ func (s *session) wrapErr(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
+// Keep the stdout consumer free to drain events while Pi computes its stats.
+// One pending refresh suffices because each response is a full measurement.
+func (s *session) usageLoop(ctx context.Context, requests <-chan string, done chan<- struct{}) {
+	defer close(done)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-requests:
+			query, cancel := context.WithTimeout(ctx, time.Second)
+			data, err := s.rpc.Call(query, map[string]any{"type": "get_session_stats"})
+			cancel()
+			var stats struct {
+				Usage protocol.ContextUsage `json:"contextUsage"`
+			}
+			if err != nil || json.Unmarshal(data, &stats) != nil || !stats.Usage.Valid() {
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case s.events <- harness.Event{Kind: harness.EventContextUsage, Usage: stats.Usage, UsageTurnID: id}:
+			}
+		}
+	}
+}
+
 func (s *session) consumeLoop() {
 	defer func() {
 		if s.cancel != nil {
@@ -1030,7 +1059,15 @@ func (s *session) consumeLoop() {
 		}
 		close(s.events)
 	}()
+	requests := make(chan string, 1)
+	done := make(chan struct{})
+	ctx, stop := context.WithCancel(s.ctx)
+	go s.usageLoop(ctx, requests, done)
+	defer func() { stop(); <-done }()
 	s.emit(harness.Event{Kind: harness.EventSessionReady, ProviderSessionID: s.sessionRef})
+	// Compaction can follow agent_end even after the next prompt was submitted.
+	// Associate it with the last agent that actually started on stdout.
+	var lastAgent string
 	for raw := range s.rpc.Events() {
 		var env struct {
 			Type string `json:"type"`
@@ -1039,6 +1076,10 @@ func (s *session) consumeLoop() {
 			continue
 		}
 		switch env.Type {
+		case "agent_start":
+			s.mu.Lock()
+			lastAgent = s.usageTurnID
+			s.mu.Unlock()
 		case "message_start":
 			s.handleMessageStart(raw)
 		case "message_update":
@@ -1051,8 +1092,34 @@ func (s *session) consumeLoop() {
 			s.handleToolEnd(raw)
 		case "extension_ui_request":
 			s.handleExtensionUIRequest(raw)
-		case "agent_end":
-			s.handleAgentEnd(raw)
+		case "message_end":
+			var end struct {
+				Message struct {
+					StopReason string `json:"stopReason"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(raw, &end) != nil || end.Message.StopReason != "toolUse" {
+				continue
+			}
+			fallthrough
+		case "agent_end", "compaction_end", "auto_compaction_end":
+			s.mu.Lock()
+			id := s.usageTurnID
+			s.mu.Unlock()
+			if env.Type == "agent_end" {
+				lastAgent = id
+			}
+			if (env.Type == "compaction_end" || env.Type == "auto_compaction_end") && lastAgent != "" {
+				id = lastAgent
+			}
+			select {
+			case <-requests:
+			default:
+			}
+			requests <- id
+			if env.Type == "agent_end" {
+				s.handleAgentEnd(raw)
+			}
 		}
 	}
 

@@ -545,3 +545,20 @@ type writeCloserBuf struct {
 }
 
 func (w *writeCloserBuf) Close() error { return nil }
+
+func TestContextUsage(t *testing.T) {
+	s := session{threadID: "a", activeTurnID: "b", turnActive: true, events: make(chan harness.Event, 2)}
+	s.activeTurnID = ""
+	s.handleNotification("thread/tokenUsage/updated", json.RawMessage(`{"threadId":"a","turnId":"old","tokenUsage":{"last":{"totalTokens":1}}}`))
+	s.activeTurnID = "b"
+	for _, turn := range []string{"old", "b"} {
+		s.handleNotification("thread/tokenUsage/updated", json.RawMessage(fmt.Sprintf(`{"threadId":"a","turnId":%q,"tokenUsage":{"last":{"totalTokens":42},"total":{"totalTokens":900},"modelContextWindow":100}}`, turn)))
+	}
+	if len(s.events) != 1 {
+		t.Fatal("usage routed to wrong turn")
+	}
+	ev := <-s.events
+	if ev.Kind != harness.EventContextUsage || ev.Usage.Tokens == nil || *ev.Usage.Tokens != 42 || ev.Usage.Window != 100 {
+		t.Fatal("wrong occupancy")
+	}
+}

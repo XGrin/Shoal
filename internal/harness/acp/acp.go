@@ -230,7 +230,8 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		s.sessionID = newResp.SessionID
 	}
 
-	go s.consumeLoop(incoming)
+	// Notifications queued before the load response describe replayed history.
+	go s.consumeLoop(incoming, len(incoming))
 	s.emit(harness.Event{Kind: harness.EventSessionReady, ProviderSessionID: s.sessionID})
 	return s, nil
 }
@@ -363,13 +364,14 @@ func (s *session) Close() error {
 	return s.proc.Shutdown(1500 * time.Millisecond)
 }
 
-func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg) {
+func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg, replay int) {
 	defer close(s.events)
 	for msg := range incoming {
+		replay--
 		switch msg.Kind {
 		case harness.IncomingNotification:
 			if msg.Method == "session/update" {
-				s.handleSessionUpdate(msg.Params)
+				s.handleSessionUpdate(msg.Params, replay >= 0)
 			}
 		case harness.IncomingRequest:
 			s.handleServerRequest(msg.ID, msg.Method, msg.Params)
@@ -423,7 +425,7 @@ func (s *session) handlePromptResponse(msg harness.IncomingMsg) {
 	}
 }
 
-func (s *session) handleSessionUpdate(raw json.RawMessage) {
+func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 	var env struct {
 		SessionID string         `json:"sessionId"`
 		Update    map[string]any `json:"update"`
@@ -436,6 +438,26 @@ func (s *session) handleSessionUpdate(raw json.RawMessage) {
 	}
 	kind, _ := env.Update["sessionUpdate"].(string)
 	switch kind {
+	case "usage_update":
+		s.mu.Lock()
+		active := s.turnActive
+		s.mu.Unlock()
+		if replay || !active {
+			return
+		}
+		var report struct {
+			Update struct {
+				Used *int64 `json:"used"`
+				Size int64  `json:"size"`
+			} `json:"update"`
+		}
+		if json.Unmarshal(raw, &report) != nil {
+			return
+		}
+		u := protocol.ContextUsage{Tokens: report.Update.Used, Window: report.Update.Size}
+		if u.Valid() {
+			s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: u})
+		}
 	case "available_commands_update":
 		var commands []protocol.Completion
 		list, _ := env.Update["availableCommands"].([]any)

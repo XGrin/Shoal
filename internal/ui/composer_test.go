@@ -668,3 +668,121 @@ func TestCompletionMultilineNoMatchesDismissAndSilentPrefetch(t *testing.T) {
 
 	assertNoFloatingOwnedWrites(t, tt)
 }
+
+func TestComposerContextMeter(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	tt := myui.NewTester(a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	sess := a.activeSess.Peek()
+	n := int64(14399)
+	sess.Usage = protocol.ContextUsage{Tokens: &n, Window: 400000}
+	a.activeSess.Set(sess)
+	settleFrames(tt)
+	if err := tt.Hover("上下文窗口"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(100 * time.Millisecond)
+	if tt.HasText("4%") {
+		t.Fatal("opened too early")
+	}
+	tt.Advance(100 * time.Millisecond)
+	settleFrames(tt)
+	for _, label := range []string{"4%", "14,399 / 400,000 tokens", "剩余 385,601 tokens"} {
+		if !tt.HasExactText(label) {
+			t.Fatalf("missing %q, session model %q selection %q", label, sess.Model, a.model.Peek())
+		}
+	}
+	sess.Model = ""
+	a.setActiveSession(sess)
+	settleFrames(tt)
+	if !tt.HasText("4%") {
+		t.Fatal("missing default-model usage")
+	}
+	sess.Model = "remote"
+	a.setActiveSession(sess)
+	settleFrames(tt)
+	if a.model.Peek() != "remote" || !tt.HasText("4%") {
+		t.Fatal("remote model change lost usage")
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if tt.HasText("4%") {
+		t.Fatal("hover card ignored Escape")
+	}
+	if err := tt.Click("上下文窗口"); err != nil {
+		t.Fatal(err)
+	}
+	a.model.Set("other")
+	settleFrames(tt)
+	if !tt.HasText("此智能体尚未报告上下文用量") || tt.HasText("4%") {
+		t.Fatal("stale usage")
+	}
+}
+
+func TestContextUsagePartialReports(t *testing.T) {
+	zero, used := int64(0), int64(101)
+	for _, tc := range []struct {
+		u                  protocol.ContextUsage
+		primary, secondary string
+	}{
+		{protocol.ContextUsage{Tokens: &zero, Window: 100}, "0 / 100 tokens", "剩余 100 tokens"},
+		{protocol.ContextUsage{Tokens: &used, Window: 100}, "101 / 100 tokens", "剩余 0 tokens"},
+		{protocol.ContextUsage{Tokens: &used}, "已用 101 tokens", "未报告上下文上限"},
+		{protocol.ContextUsage{Window: 100}, "容量 100 tokens", "正在等待上下文用量"},
+	} {
+		first, second := contextLines(tc.u, LangZH)
+		if first != tc.primary || second != tc.secondary || contextFraction(tc.u) > 1 {
+			t.Fatalf("%s %s", first, second)
+		}
+	}
+}
+
+func TestContextMeterDismissalAndDraft(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	const name = "上下文窗口"
+	click := func() {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+	}
+	const empty = "此智能体尚未报告上下文用量"
+	if err := tt.Hover(name); err != nil {
+		t.Fatal(err)
+	}
+	click()
+	if !tt.HasText(empty) {
+		t.Fatal("click did not open")
+	}
+	click()
+	tt.Advance(300 * time.Millisecond)
+	if tt.HasText(empty) {
+		t.Fatal("timer reopened dismissed card")
+	}
+	if err := tt.Focus(name); err != nil {
+		t.Fatal(err)
+	}
+	click()
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if tt.HasText(empty) {
+		t.Fatal("escape failed")
+	}
+	key := a.activeKey.Peek()
+	a.activeKey.Set(client.SessionKey{})
+	settleFrames(tt)
+	if _, ok := tt.Find(name); ok {
+		t.Fatal("draft shows meter")
+	}
+	a.activeKey.Set(key)
+	settleFrames(tt)
+	click()
+	if !tt.HasText(empty) {
+		t.Fatal("meter not restored")
+	}
+}

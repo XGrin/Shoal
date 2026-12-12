@@ -17,6 +17,8 @@ func TestComposerAcrossEngine(t *testing.T) {
 	prompts := make(chan string, 2)
 	adapter := &fakeAdapter{provider: protocol.ProviderPi, onPrompt: func(_ context.Context, s *fakeSession, text string) {
 		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reference answer" + strings.Repeat("中文", 2000)}
+		tokens := int64(14399)
+		s.events <- harness.Event{Kind: harness.EventContextUsage, Usage: protocol.ContextUsage{Tokens: &tokens, Window: 400000}}
 		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
 		prompts <- text
 	}}
@@ -111,6 +113,14 @@ func TestComposerAcrossEngine(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	waitFor(t, 3*time.Second, "live context usage", func() bool {
+		rows := c.Sessions("local", ws.ID)
+		return len(rows) == 1 && rows[0].Usage.Tokens != nil && *rows[0].Usage.Tokens == 14399 && rows[0].Usage.Window == 400000
+	})
+	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil || snap.Session.Usage.Tokens == nil || *snap.Session.Usage.Tokens != 14399 || snap.Session.Usage.Window != 400000 {
+		t.Fatalf("context snapshot: %v", err)
 	}
 	// Mentioning another session via [title](shoal-chat:<id>) sends lazy reference metadata, never the body.
 	other, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderPi, "")

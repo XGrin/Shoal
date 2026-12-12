@@ -656,6 +656,26 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 	}
 
 	switch method {
+	case "thread/tokenUsage/updated":
+		var report struct {
+			TurnID string `json:"turnId"`
+			Usage  struct {
+				Last struct {
+					Total *int64 `json:"totalTokens"`
+				} `json:"last"`
+				Window int64 `json:"modelContextWindow"`
+			} `json:"tokenUsage"`
+		}
+		if json.Unmarshal(raw, &report) != nil {
+			return
+		}
+		s.mu.Lock()
+		current := s.turnActive && s.activeTurnID != "" && s.activeTurnID == report.TurnID
+		s.mu.Unlock()
+		u := protocol.ContextUsage{Tokens: report.Usage.Last.Total, Window: report.Usage.Window}
+		if current && u.Valid() {
+			s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: u})
+		}
 	case "turn/started":
 		if tid := nestedTurnID(params); tid != "" {
 			s.mu.Lock()

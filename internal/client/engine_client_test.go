@@ -154,6 +154,7 @@ func TestEngineClientSwitchesProviderInOneConversation(t *testing.T) {
 		return &fakeAdapter{provider: provider, onResume: func(id string) { resumed <- id }, onPrompt: func(_ context.Context, s *fakeSession, text string) {
 			prompts <- prompt{provider, text}
 			if provider == protocol.ProviderPi {
+				s.events <- harness.Event{Kind: harness.EventContextUsage, Usage: protocol.ContextUsage{Window: 400000}}
 				s.events <- harness.Event{Kind: harness.EventToolCompleted, ItemID: "read", Tool: &harness.ToolInfo{
 					ToolCallID: "read", Name: "Read", Output: "RAW_TOOL_OUTPUT", Status: "completed",
 				}}
@@ -208,6 +209,9 @@ func TestEngineClientSwitchesProviderInOneConversation(t *testing.T) {
 			}
 			return n == count
 		})
+		if current, _, _, err := c.SessionDetail(key); err != nil || current.Usage.Valid() != (provider == client.ProviderPi) {
+			t.Fatalf("usage crossed provider boundary: %v", err)
+		}
 		return got.text
 	}
 	if got := send(client.ProviderPi, "first user message", 1); got != "first user message" {

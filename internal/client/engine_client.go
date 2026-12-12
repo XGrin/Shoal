@@ -2359,13 +2359,22 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		return nil, true
 	}
 	sc.lastAppliedSeq = ev.Seq
-	sc.session.UpdatedAt = ev.Timestamp
-	sc.session.ElapsedLabel = formatElapsed(ev.Timestamp)
+	if ev.Kind != protocol.EventContextUsage {
+		sc.session.UpdatedAt = ev.Timestamp
+		sc.session.ElapsedLabel = formatElapsed(ev.Timestamp)
+	}
 
 	ws := hc.workspaces[sc.session.WorkspaceID]
 	var out []Event
 
 	switch ev.Kind {
+	case protocol.EventContextUsage:
+		var u protocol.ContextUsage
+		if json.Unmarshal(ev.Payload, &u) == nil && (u.Valid() || u == (protocol.ContextUsage{})) {
+			sc.session.Usage = u
+			copy := sc.session
+			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &copy})
+		}
 	case protocol.EventTurnAccepted:
 		var p struct {
 			Turn           protocol.Turn           `json:"turn"`
@@ -2374,6 +2383,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			PermissionMode protocol.PermissionMode `json:"permission_mode"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil {
+			if (p.Turn.Provider != "" && sc.session.Provider != Provider(p.Turn.Provider)) || (p.Model != "" && p.Model != sc.session.Model) {
+				sc.session.Usage = protocol.ContextUsage{}
+			}
 			if p.Turn.Provider != "" {
 				if sc.session.Provider != Provider(p.Turn.Provider) {
 					sc.session.Model = p.Model
@@ -2831,6 +2843,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		state = SessionRunning
 	}
 	return Session{
+		Usage:           ps.Usage,
 		ID:              ps.ID,
 		HostID:          hostID,
 		WorkspaceID:     ps.WorkspaceID,

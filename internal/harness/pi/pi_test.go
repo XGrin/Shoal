@@ -44,6 +44,8 @@ func TestHelperFakePi(t *testing.T) {
 		id, _ := msg["id"].(string)
 
 		switch typ {
+		case "get_session_stats":
+			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"contextUsage": map[string]any{"tokens": 14399, "contextWindow": 400000}}})
 		case "get_state":
 			write(map[string]any{
 				"id": id, "type": "response", "command": "get_state", "success": true,
@@ -215,7 +217,7 @@ func TestPiAdapterModelDiscoveryStreamApprovalAndCancel(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	var sawTool, sawApprove, sawDone bool
+	var sawTool, sawApprove, sawDone, sawUsage bool
 	var finalMsg string
 	for ev := range sess.Events() {
 		switch ev.Kind {
@@ -228,14 +230,16 @@ func TestPiAdapterModelDiscoveryStreamApprovalAndCancel(t *testing.T) {
 			}
 		case harness.EventMessageCompleted:
 			finalMsg = ev.Text
+		case harness.EventContextUsage:
+			sawUsage = ev.Usage.Tokens != nil && *ev.Usage.Tokens == 14399 && ev.Usage.Window == 400000
 		case harness.EventTurnCompleted:
 			sawDone = true
 		}
-		if sawDone {
+		if sawDone && sawUsage {
 			break
 		}
 	}
-	if !sawTool || !sawApprove || finalMsg != "done:nas/zhipu/glm-5.4:max:true" {
+	if !sawUsage || !sawTool || !sawApprove || finalMsg != "done:nas/zhipu/glm-5.4:max:true" {
 		t.Fatalf("unexpected pi turn outcome: tool=%v approve=%v msg=%q", sawTool, sawApprove, finalMsg)
 	}
 
@@ -814,5 +818,63 @@ func TestPiPermissionModesRejectAuto(t *testing.T) {
 	}
 	if _, err := normalizePiPermMode(protocol.PermAuto); err == nil {
 		t.Fatal("expected normalizePiPermMode(PermAuto) to fail")
+	}
+}
+
+func TestPiUsageDrainsWhileWaitingAndRefreshesAfterCompaction(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	input, w := io.Pipe()
+	r, output := io.Pipe()
+	rpc := newPiRPC(w, r)
+	defer rpc.Close()
+	defer input.Close()
+	defer output.Close()
+	s := &session{ctx: ctx, rpc: rpc, events: make(chan harness.Event, 8), done: make(chan struct{}), turnActive: true, usageTurnID: "turn-a"}
+	go s.consumeLoop()
+	go func() {
+		fmt.Fprintln(output, `{"type":"message_end","message":{"stopReason":"toolUse"}}`)
+		sc := bufio.NewScanner(input)
+		for i := 0; i < 3 && sc.Scan(); i++ {
+			var req struct{ ID string }
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				return
+			}
+			// Fill more than the stdout queue before returning the stats response.
+			for range 300 {
+				fmt.Fprintln(output, `{"type":"heartbeat"}`)
+			}
+			tokens := "123"
+			if i == 2 {
+				tokens = "null"
+			}
+			fmt.Fprintf(output, "{\"type\":\"response\",\"success\":true,\"id\":%q,\"data\":{\"contextUsage\":{\"tokens\":%s,\"contextWindow\":400000}}}\n", req.ID, tokens)
+		}
+	}()
+	completed := false
+	for n := 0; n < 3; {
+		select {
+		case <-ctx.Done():
+			t.Fatal("blocked waiting for Pi stats")
+		case ev := <-s.events:
+			switch ev.Kind {
+			case harness.EventTurnCompleted:
+				completed = true
+			case harness.EventContextUsage:
+				if ev.UsageTurnID != "turn-a" || ev.Usage.Window != 400000 || (ev.Usage.Tokens == nil) != (n == 2) {
+					t.Fatalf("bad usage at step %d", n)
+				}
+				n++
+				switch n {
+				case 1:
+					fmt.Fprintln(output, `{"type":"agent_end","messages":[]}`)
+				case 2:
+					fmt.Fprintln(output, `{"type":"compaction_end"}`)
+				}
+			}
+		}
+	}
+	if !completed {
+		t.Fatal("missing terminal event")
 	}
 }

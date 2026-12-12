@@ -307,7 +307,10 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						a.composerLocationButton()
 						a.composerOfflineAction(mode)
 					})
-					a.modelTrigger()
+					myui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						a.modelTrigger()
+						myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, a.contextMeter)
+					})
 				})
 			} else {
 				footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true))
@@ -320,7 +323,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				footerEl.Children(func() {
 					a.permissionTrigger()
 					a.composerLocationButton()
-					myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() { a.modelTrigger() })
+					myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() { myui.Row().Style(s.Align(s.Center)).Children(func() { a.modelTrigger(); a.contextMeter() }) })
 				})
 			}
 			if floating {

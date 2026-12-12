@@ -386,3 +386,123 @@ func TestDelegationResultIsRetainedAcrossConcurrentParentTurn(t *testing.T) {
 		t.Fatal("the same provider received a child reply twice")
 	}
 }
+
+func TestContextUsageRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ws, err := db.AddWorkspace("test", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := db.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi, Model: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, _, _, err := db.StartTurnTx("test", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := int64(14399)
+	ev, err := db.RecordContextUsage(sess.ID, turn.Turn.ID, sess.Model, protocol.ContextUsage{Tokens: &tokens, Window: 400000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CompactEventsBefore(sess.ID, ev.Seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	list, err := reopened.ListSessions(ws.ID, 10, 0)
+	if err != nil || len(list) != 1 || list[0].Usage.Tokens == nil || *list[0].Usage.Tokens != tokens || list[0].Usage.Window != 400000 {
+		t.Fatalf("usage lost after reopening: %v", err)
+	}
+	model := "second"
+	_, _, err = reopened.UpdateSession(protocol.SessionUpdateParams{SessionID: sess.ID, Model: &model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := reopened.GetSession(sess.ID)
+	if err != nil || next.Usage.Valid() {
+		t.Fatalf("old model usage retained: %v", err)
+	}
+}
+
+func TestUsageMigrationAndLateReports(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ws, err := db.AddWorkspace("existing", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := db.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi, Model: "one", Title: "keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.db.Exec(`ALTER TABLE sessions DROP COLUMN context_window;
+ ALTER TABLE sessions DROP COLUMN context_tokens; DELETE FROM schema_migrations WHERE version=8;`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	read := func() protocol.Session {
+		t.Helper()
+		v, err := db.GetSession(sess.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := read(); v.Title != "keep" || v.Usage.Valid() {
+		t.Fatal("incorrect migration")
+	}
+	start := func(model string) string {
+		t.Helper()
+		tr, _, _, _, err := db.StartTurnTx("test", protocol.TurnStartParams{SessionID: sess.ID, Model: model, Input: protocol.TurnInput{Text: "hello"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr.Turn.ID
+	}
+	id := start("one")
+	if _, err = db.TransitionTurnTx(sess.ID, id, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.FinishTurnTx(sess.ID, id, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+		t.Fatal(err)
+	}
+	before := read()
+	u := protocol.ContextUsage{Window: 400000}
+	if _, err = db.RecordContextUsage(sess.ID, id, "one", u); err != nil {
+		t.Fatal(err)
+	}
+	if v := read(); v.Usage.Window != u.Window || !before.UpdatedAt.Equal(v.UpdatedAt) {
+		t.Fatal("late compaction lost or reordered session")
+	}
+	start("two")
+	if read().Usage.Valid() {
+		t.Fatal("model switch kept usage")
+	}
+	if _, err = db.RecordContextUsage(sess.ID, id, "two", u); !errors.Is(err, ErrNotFound) {
+		t.Fatal("old turn accepted")
+	}
+}

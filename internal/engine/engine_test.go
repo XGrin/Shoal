@@ -921,3 +921,48 @@ checkEOF:
 		}
 	}
 }
+
+type expiredThreadAdapter struct{ *fakeAdapter }
+
+func (*expiredThreadAdapter) Resume(context.Context, harness.ResumeOptions) (harness.Session, error) {
+	return nil, errors.New("expired thread")
+}
+
+func TestFreshRuntimeResetsUsage(t *testing.T) {
+	ad := &expiredThreadAdapter{&fakeAdapter{provider: protocol.ProviderPi}}
+	e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{ad}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	root := t.TempDir()
+	ws, err := e.store.AddWorkspace("test", root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := e.store.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, _, _, _, err := e.store.StartTurnTx("test", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.store.RecordProviderThread(sess.ID, sess.Provider, "expired", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.store.RecordContextUsage(sess.ID, tr.Turn.ID, sess.Model, protocol.ContextUsage{Window: 4096}); err != nil {
+		t.Fatal(err)
+	}
+	sess, err = e.store.GetSession(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.ensureLiveSession(sess, root); err != nil {
+		t.Fatal(err)
+	}
+	current, err := e.store.GetSession(sess.ID)
+	if err != nil || current.Usage.Valid() {
+		t.Fatalf("fresh runtime retained usage: %v", err)
+	}
+}

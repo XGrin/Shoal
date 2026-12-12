@@ -99,6 +99,7 @@ type liveSession struct {
 	cwd             string
 	done            chan struct{}
 	activeTurnID    string
+	usageModel      string
 	msgItemIDs      map[string]string
 	msgBuffers      map[string]*strings.Builder
 	msgCompleted    map[string]bool
@@ -1053,6 +1054,7 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 
 	ls.mu.Lock()
 	ls.activeTurnID = turnID
+	ls.usageModel = sess.Model
 	ls.cancelRequested = false
 	ls.msgItemIDs = make(map[string]string)
 	ls.msgBuffers = make(map[string]*strings.Builder)
@@ -1069,6 +1071,7 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 		e.publish(ev)
 	}
 
+	prompt.TurnID = turnID
 	prompt.Text = text
 	if err := ps.Prompt(e.baseCtx, prompt); err != nil {
 		if e.isWakeTurn(turnID) {
@@ -1163,6 +1166,14 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 		}
 	}
 
+	if fresh && sess.Usage.Valid() {
+		reset, err := e.store.RecordContextUsage(sess.ID, sess.ActiveTurnID, sess.Model, protocol.ContextUsage{})
+		if err != nil {
+			_ = ps.Close()
+			return nil, fmt.Errorf("reset context usage: %w", err)
+		}
+		e.publish(reset)
+	}
 	if resumeFallback != "" {
 		// Explicitly inform clients whenever provider resume failed and a fresh context started.
 		noticePayload, _ := json.Marshal(protocol.NoticePayload{
@@ -1222,6 +1233,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 	for ev := range ps.Events() {
 		ls.mu.Lock()
 		turnID := ls.activeTurnID
+		model := ls.usageModel
 		ls.mu.Unlock()
 
 		switch ev.Kind {
@@ -1231,6 +1243,23 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 					e.failTurn(ls, ls.sessionID, turnID, fmt.Sprintf("record Agent thread: %v", err))
 				}
 			}
+
+		case harness.EventContextUsage:
+			if ev.UsageTurnID != "" {
+				turnID = ev.UsageTurnID
+			}
+			if turnID == "" || !ev.Usage.Valid() {
+				continue
+			}
+			committed, err := e.store.RecordContextUsage(ls.sessionID, turnID, model, ev.Usage)
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				slog.Error("save context usage", "error", err)
+				continue
+			}
+			e.publish(committed)
 
 		case harness.EventThinkingDelta:
 			if turnID == "" || ev.Text == "" {

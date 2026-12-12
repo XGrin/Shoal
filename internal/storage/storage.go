@@ -565,6 +565,9 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 		sess.Status = *params.Status
 	}
 	if params.Model != nil {
+		if sess.Model != *params.Model {
+			sess.Usage = protocol.ContextUsage{}
+		}
 		sess.Model = *params.Model
 	}
 	if params.PermissionMode != nil {
@@ -583,8 +586,8 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 	}
 
 	if _, err := tx.Exec(
-		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, updated_at = ? WHERE id = ?`,
-		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.UpdatedAt.UnixMilli(), sess.ID,
+		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, updated_at = ?, context_tokens = ?, context_window = ? WHERE id = ?`,
+		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.UpdatedAt.UnixMilli(), sess.Usage.Tokens, sess.Usage.Window, sess.ID,
 	); err != nil {
 		return protocol.Session{}, protocol.SessionEvent{}, err
 	}
@@ -708,7 +711,7 @@ func (s *Store) ListSessions(workspaceID string, limit, offset int) ([]protocol.
 	const selectPrefix = `
 SELECT
 	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), s.provider, s.provider_session_id,
-	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at,
+	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window,
 	COALESCE((SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	COALESCE((SELECT t.state FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL)
@@ -875,9 +878,11 @@ func (s *Store) startTurnTx(
 	}
 	if _, err := tx.Exec(
 		`UPDATE sessions SET title = ?, model = ?, permission_mode = ?, updated_at = ?, provider = ?,
+		 context_tokens=CASE WHEN provider=? AND model=? THEN context_tokens END,
+		 context_window=CASE WHEN provider=? AND model=? THEN context_window ELSE 0 END,
 		 provider_session_id = COALESCE((SELECT native_id FROM provider_threads WHERE session_id = ? AND provider = ?), '')
 		 WHERE id = ?`,
-		newTitle, newModel, string(newPerm), nowMS, provider, sess.ID, provider, sess.ID,
+		newTitle, newModel, string(newPerm), nowMS, provider, provider, newModel, provider, newModel, sess.ID, provider, sess.ID,
 	); err != nil {
 		return res, userItem, nil, false, err
 	}
@@ -1686,12 +1691,12 @@ func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
 	err := tx.QueryRow(`
-SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at
+SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at, context_tokens, context_window
 FROM sessions WHERE id = ?`, sessionID,
 	).Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
-		&sess.LastSeq, &createdMS, &updatedMS,
+		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Session{}, ErrNotFound
@@ -1762,7 +1767,7 @@ func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 	if err := rows.Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
-		&sess.LastSeq, &createdMS, &updatedMS,
+		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window,
 		&activeTurnID, &activeTurnState, &waiting,
 	); err != nil {
 		return protocol.Session{}, err
@@ -1849,4 +1854,45 @@ func hashRequest(v any) string {
 	b, _ := json.Marshal(v)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// RecordContextUsage updates the session snapshot and event stream atomically
+// without treating a measurement as user activity.
+func (s *Store) RecordContextUsage(sessionID, turnID, model string, usage protocol.ContextUsage) (protocol.SessionEvent, error) {
+	var zero protocol.SessionEvent
+	if !usage.Valid() && usage != (protocol.ContextUsage{}) {
+		return zero, errors.New("invalid context usage")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+	// Pi can compact after completion. Only the newest turn of this model
+	// may report, even when an older asynchronous request finishes later.
+	res, err := tx.Exec(`UPDATE sessions SET context_tokens=?, context_window=?
+	WHERE id=? AND model=? AND ? = (SELECT CASE WHEN provider=sessions.provider THEN id END
+	FROM turns WHERE session_id=sessions.id ORDER BY rowid DESC LIMIT 1)`,
+		usage.Tokens, usage.Window, sessionID, model, turnID)
+	if err != nil {
+		return zero, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return zero, err
+	}
+	if n == 0 {
+		return zero, ErrNotFound
+	}
+	payload, err := json.Marshal(usage)
+	if err != nil {
+		return zero, err
+	}
+	ev, err := appendEventWithTouchTx(tx, sessionID, turnID, "", protocol.EventContextUsage, payload, time.Now().UTC(), false)
+	if err != nil {
+		return zero, err
+	}
+	return ev, tx.Commit()
 }
