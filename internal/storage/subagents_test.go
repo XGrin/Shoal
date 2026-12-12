@@ -220,3 +220,97 @@ func TestSubagentWakeFailurePreservesDeliveryAndApprovalExpiryRestoresRunning(t 
 		t.Fatalf("removed workspace still returned by GetWorkspace: %v", err)
 	}
 }
+
+func TestStopSubagentsScopedToActiveParentTurnAndDeleteProtection(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ws, err := st.AddWorkspace("repo", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child1, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, ParentSessionID: parent.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child2, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, ParentSessionID: parent.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 1 spawns child1 and finishes, leaving child1 running in the background.
+	t1, _, _, _, err := st.StartTurnTx("cli", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "turn1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.TransitionTurnTx(parent.ID, t1.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
+		t.Fatal(err)
+	}
+	ct1, _, err := st.StartSubagentTurnTx("cli", t1.Turn.ID, protocol.TurnStartParams{SessionID: child1.ID, Input: protocol.TurnInput{Text: "sub1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishTurnTx(parent.ID, t1.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parent cannot be deleted while child1 is still active.
+	if err := st.DeleteSession(parent.ID); !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy deleting parent with active subagent, got %v", err)
+	}
+
+	// Follow-up Turn 2 spawns child2, then user cancels Turn 2.
+	// StopSubagentsTx must ONLY stop child2 (spawned by Turn 2) and preserve child1 (spawned by Turn 1).
+	t2, _, _, _, err := st.StartTurnTx("cli", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "turn2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.TransitionTurnTx(parent.ID, t2.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
+		t.Fatal(err)
+	}
+	ct2, _, err := st.StartSubagentTurnTx("cli", t2.Turn.ID, protocol.TurnStartParams{SessionID: child2.ID, Input: protocol.TurnInput{Text: "sub2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := st.StopSubagentsTx(parent.ID, t2.Turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stopped.ChildIDs) != 1 || stopped.ChildIDs[0] != child2.ID {
+		t.Fatalf("StopSubagentsTx stopped %v, want only [%s]", stopped.ChildIDs, child2.ID)
+	}
+	if _, err := st.FinishTurnTx(parent.ID, t2.Turn.ID, protocol.TurnCancelled, "", protocol.EventTurnCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishTurnTx(child2.ID, ct2.Turn.ID, protocol.TurnCancelled, "", protocol.EventTurnCancelled); err != nil {
+		t.Fatal(err)
+	}
+
+	// child1 finishes and must still be deliverable to parent.
+	if _, err := st.FinishTurnTx(child1.ID, ct1.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+		t.Fatal(err)
+	}
+	if parents, err := st.SubagentWakeParents(); err != nil || len(parents) != 1 || parents[0] != parent.ID {
+		t.Fatalf("expected parent %q still wakeable by child1, got %v (%v)", parent.ID, parents, err)
+	}
+
+	// Once all subagents are terminal, deleting parent removes parent and both finished children cleanly.
+	deletedIDs, err := st.DeleteSessionTree(parent.ID)
+	if err != nil {
+		t.Fatalf("DeleteSessionTree failed after subagents finished: %v", err)
+	}
+	if len(deletedIDs) != 3 {
+		t.Fatalf("expected 3 deleted session IDs (parent + 2 children), got %v", deletedIDs)
+	}
+	for _, id := range []string{parent.ID, child1.ID, child2.ID} {
+		if _, err := st.GetSession(id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("session %q still exists after DeleteSessionTree: %v", id, err)
+		}
+	}
+}

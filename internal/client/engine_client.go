@@ -1613,11 +1613,19 @@ func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error 
 	var hostCopy Host
 	c.mu.Lock()
 	if hc2, ok := c.hosts[key.HostID]; ok {
-		delete(hc2.sessions, key.SessionID)
-		delete(hc2.subs, key.SessionID)
+		removed := map[string]struct{}{key.SessionID: {}}
+		for id, sc := range hc2.sessions {
+			if sc != nil && sc.session.ParentSessionID == key.SessionID {
+				removed[id] = struct{}{}
+			}
+		}
+		for id := range removed {
+			delete(hc2.sessions, id)
+			delete(hc2.subs, id)
+		}
 		filtered := hc2.sessionOrder[:0]
 		for _, id := range hc2.sessionOrder {
-			if id != key.SessionID {
+			if _, gone := removed[id]; !gone {
 				filtered = append(filtered, id)
 			}
 		}
@@ -1651,7 +1659,9 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		c.mu.Unlock()
 		return ErrSessionNotFound
 	}
-	if sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || sc.session.State == SessionWaitingSubagents || len(sc.pendingApprovals) > 0 {
+	// Match Zeron: waiting on background subagents does not block the user from
+	// starting a new parent turn (Engine retains subagent results across turns).
+	if sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingApprovals) > 0 {
 		c.mu.Unlock()
 		return ErrSessionBusy
 	}
@@ -2033,11 +2043,11 @@ func (c *EngineClient) readEventsLoop(hostID string, targetHC *hostConn, rpc *rp
 	// can never deadlock with rpcclient.Client.readLoop().
 	workerCtx, workerCancel := context.WithCancel(c.baseCtx)
 	var (
-		workMu        sync.Mutex
-		reloadSet     = make(map[string]struct{})
-		reloadQueue   []string
-		unsubQueue    []string
-		workNotify    = make(chan struct{}, 1)
+		workMu      sync.Mutex
+		reloadSet   = make(map[string]struct{})
+		reloadQueue []string
+		unsubQueue  []string
+		workNotify  = make(chan struct{}, 1)
 	)
 	notifyWorker := func() {
 		select {

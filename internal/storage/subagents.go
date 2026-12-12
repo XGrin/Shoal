@@ -253,13 +253,20 @@ func (s *Store) StopSubagentsTx(parentID, turnID string) (StoppedSubagents, erro
 		return stopped, ErrNotFound
 	}
 	stopped.Parent = parent
+	var rows *sql.Rows
 	if parent.ActiveTurnID != "" {
+		// Scope cancellation to subagents spawned by the active parent turn so cancelling a
+		// follow-up prompt does not kill earlier independent background subagents.
 		if _, err := tx.Exec(`UPDATE turns SET subagents_stopped = 1 WHERE id = ?`, parent.ActiveTurnID); err != nil {
 			return stopped, err
 		}
+		rows, err = tx.Query(`SELECT child_session_id FROM subagent_tasks
+			WHERE parent_session_id = ? AND parent_turn_id = ? AND dismissed = 0 AND outcome = ''`,
+			parentID, parent.ActiveTurnID)
+	} else {
+		rows, err = tx.Query(`SELECT child_session_id FROM subagent_tasks
+			WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`, parentID)
 	}
-	rows, err := tx.Query(`SELECT child_session_id FROM subagent_tasks
-		WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`, parentID)
 	if err != nil {
 		return stopped, err
 	}
@@ -274,11 +281,24 @@ func (s *Store) StopSubagentsTx(parentID, turnID string) (StoppedSubagents, erro
 	if err := rows.Err(); err != nil {
 		return stopped, err
 	}
-	if _, err := tx.Exec(`UPDATE subagent_tasks SET dismissed = 1
-		WHERE parent_session_id = ? AND delivered_turn_id IS NULL`, parentID); err != nil {
+	if parent.ActiveTurnID != "" {
+		if _, err := tx.Exec(`UPDATE subagent_tasks SET dismissed = 1
+			WHERE parent_session_id = ? AND parent_turn_id = ? AND delivered_turn_id IS NULL`,
+			parentID, parent.ActiveTurnID); err != nil {
+			return stopped, err
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE subagent_tasks SET dismissed = 1
+			WHERE parent_session_id = ? AND delivered_turn_id IS NULL`, parentID); err != nil {
+			return stopped, err
+		}
+	}
+	var remaining int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM subagent_tasks
+		WHERE parent_session_id = ? AND dismissed = 0 AND delivered_turn_id IS NULL`, parentID).Scan(&remaining); err != nil {
 		return stopped, err
 	}
-	if parent.WaitingForSubagents {
+	if parent.WaitingForSubagents && remaining == 0 {
 		parent.WaitingForSubagents = false
 		payload, err := json.Marshal(parent)
 		if err != nil {

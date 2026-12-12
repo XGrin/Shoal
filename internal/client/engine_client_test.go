@@ -701,8 +701,16 @@ func TestEngineClientFailedTurnPersistsAndIdentityRepairFlow(t *testing.T) {
 	}
 }
 
-func TestEngineClientBlocksSendWhileWaitingSubagentsAndChecksDelegationSupport(t *testing.T) {
-	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+func TestEngineClientAllowsSendWhileWaitingSubagents(t *testing.T) {
+	gotPrompt := make(chan string, 4)
+	ad := &fakeAdapter{
+		provider: protocol.ProviderCodex,
+		onPrompt: func(_ context.Context, s *fakeSession, text string) {
+			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "reply-" + fmt.Sprint(time.Now().UnixNano()), Text: "ok"}
+			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			gotPrompt <- text
+		},
+	}
 	eng, _, wsURL, tok := startTestEngineServer(t, ad)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -738,9 +746,10 @@ func TestEngineClientBlocksSendWhileWaitingSubagentsAndChecksDelegationSupport(t
 	if _, err := eng.Store().TransitionTurnTx(parent.ID, pt.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := eng.Store().StartSubagentTurnTx("test", pt.Turn.ID, protocol.TurnStartParams{
+	ct, _, err := eng.Store().StartSubagentTurnTx("test", pt.Turn.ID, protocol.TurnStartParams{
 		SessionID: child.ID, Input: protocol.TurnInput{Text: "child"},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.Store().FinishTurnTx(parent.ID, pt.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
@@ -749,7 +758,72 @@ func TestEngineClientBlocksSendWhileWaitingSubagentsAndChecksDelegationSupport(t
 	if err := c.ReconnectHost(ctx, "local"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SendMessage(ctx, parent.Key(), "overlap turn", client.SendOptions{}); !errors.Is(err, client.ErrSessionBusy) {
-		t.Fatalf("expected ErrSessionBusy while waiting for subagents, got %v", err)
+
+	// Precondition: parent must be in SessionWaitingSubagents after reconnect.
+	var parentState client.SessionState
+	for _, s := range c.Sessions("local", "") {
+		if s.ID == parent.ID {
+			parentState = s.State
+		}
+	}
+	if parentState != client.SessionWaitingSubagents {
+		t.Fatalf("precondition failed: parent state = %q, want %q", parentState, client.SessionWaitingSubagents)
+	}
+
+	// Deleting parent while background subagent is active must fail with ErrSessionBusy.
+	if err := c.DeleteSession(ctx, parent.Key()); !errors.Is(err, client.ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy deleting parent with running subagent, got %v", err)
+	}
+
+	// Sending a follow-up prompt while waiting on background subagents must succeed.
+	if err := c.SendMessage(ctx, parent.Key(), "follow up while subagent runs", client.SendOptions{}); err != nil {
+		t.Fatalf("expected SendMessage to succeed while waiting for background subagents (matching Zeron), got %v", err)
+	}
+	select {
+	case text := <-gotPrompt:
+		if !strings.Contains(text, "follow up while subagent runs") {
+			t.Fatalf("unexpected prompt delivered to adapter: %q", text)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for follow-up prompt to reach adapter")
+	}
+
+	// Complete the background child turn and verify Engine retains its result and wakes the parent.
+	replyPayload, _ := json.Marshal(protocol.MessagePayload{Text: "child-result-42"})
+	if _, err := eng.Store().UpsertItemAndEventTx(protocol.Item{
+		ID: "child-reply-42", SessionID: child.ID, TurnID: ct.Turn.ID, Kind: protocol.ItemAssistantMessage,
+		Status: "completed", Payload: replyPayload,
+	}, protocol.EventMessageCompleted, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Store().FinishTurnTx(child.ID, ct.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger wake once follow-up turn settles.
+	wakeDeadline := time.Now().Add(4 * time.Second)
+	var wakePrompt string
+	for time.Now().Before(wakeDeadline) {
+		if _, prompt, _, err := eng.Store().WakeSubagentsTx(parent.ID); err == nil {
+			wakePrompt = prompt
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !strings.Contains(wakePrompt, "child-result-42") {
+		t.Fatalf("expected retained subagent result in wake prompt after follow-up turn, got %q", wakePrompt)
+	}
+	// Mark wake turn completed so parent + child can be cleanly deleted together.
+	if s, err := eng.Store().GetSession(parent.ID); err == nil && s.ActiveTurnID != "" {
+		if _, err := eng.Store().FinishTurnTx(parent.ID, s.ActiveTurnID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.DeleteSession(ctx, parent.Key()); err != nil {
+		t.Fatalf("DeleteSession after subagents finished failed: %v", err)
+	}
+	for _, s := range c.Sessions("local", "") {
+		if s.ID == parent.ID || s.ID == child.ID {
+			t.Fatalf("deleted parent/child session %q still cached in EngineClient", s.ID)
+		}
 	}
 }

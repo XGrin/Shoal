@@ -276,16 +276,28 @@ func (m *MockClient) DeleteSession(_ context.Context, key SessionKey) error {
 		m.mu.Unlock()
 		return ErrSessionNotFound
 	}
-	if s.State == SessionRunning || s.State == SessionWaitingApproval {
+	if s.State == SessionRunning || s.State == SessionWaitingApproval || s.State == SessionWaitingSubagents {
 		m.mu.Unlock()
 		return ErrSessionBusy
 	}
-	delete(m.sessions, key)
-	delete(m.items, key)
-	delete(m.diffs, key)
+	removed := map[SessionKey]struct{}{key: {}}
+	for k, cs := range m.sessions {
+		if k.HostID == key.HostID && cs.ParentSessionID == key.SessionID {
+			if cs.State == SessionRunning || cs.State == SessionWaitingApproval {
+				m.mu.Unlock()
+				return ErrSessionBusy
+			}
+			removed[k] = struct{}{}
+		}
+	}
+	for k := range removed {
+		delete(m.sessions, k)
+		delete(m.items, k)
+		delete(m.diffs, k)
+	}
 	filtered := m.sessionOrder[:0]
 	for _, k := range m.sessionOrder {
-		if k != key {
+		if _, gone := removed[k]; !gone {
 			filtered = append(filtered, k)
 		}
 	}

@@ -554,31 +554,46 @@ func (e *Engine) DeleteSession(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session_id is required")
 	}
-	if err := e.store.DeleteSession(sessionID); err != nil {
+	deletedIDs, err := e.store.DeleteSessionTree(sessionID)
+	if err != nil {
 		return err
 	}
+	var closedSessions []*liveSession
 	e.liveMu.Lock()
-	ls := e.live[sessionID]
-	delete(e.live, sessionID)
-	e.liveMu.Unlock()
-	if ls != nil && ls.providerSess != nil {
-		_ = ls.providerSess.Close()
+	for _, id := range deletedIDs {
+		if ls := e.live[id]; ls != nil {
+			closedSessions = append(closedSessions, ls)
+			delete(e.live, id)
+		}
 	}
-	// Close all subscriptions for the deleted session so connection quotas are freed immediately,
+	e.liveMu.Unlock()
+	for _, ls := range closedSessions {
+		if ls.providerSess != nil {
+			_ = ls.providerSess.Close()
+		}
+	}
+	// Close all subscriptions for the deleted session tree so connection quotas are freed immediately,
 	// and broadcast the deletion to all connected clients across every attached listener.
+	var stoppedSubs []*subscriber
 	e.pubMu.Lock()
-	group := e.subs[sessionID]
-	delete(e.subs, sessionID)
+	for _, id := range deletedIDs {
+		for _, sub := range e.subs[id] {
+			stoppedSubs = append(stoppedSubs, sub)
+		}
+		delete(e.subs, id)
+	}
 	hooks := make([]func(string), 0, len(e.sessionDeletedHooks))
 	for _, fn := range e.sessionDeletedHooks {
 		hooks = append(hooks, fn)
 	}
 	e.pubMu.Unlock()
-	for _, sub := range group {
+	for _, sub := range stoppedSubs {
 		sub.stop()
 	}
-	for _, fn := range hooks {
-		fn(sessionID)
+	for _, id := range deletedIDs {
+		for _, fn := range hooks {
+			fn(id)
+		}
 	}
 	return nil
 }

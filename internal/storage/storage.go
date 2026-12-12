@@ -454,35 +454,84 @@ VALUES (?, ?, ?, NULLIF(?, ''), ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
 
 // DeleteSession permanently deletes an idle session and cascades to its turns, items, events, and approvals.
 func (s *Store) DeleteSession(sessionID string) error {
+	_, err := s.DeleteSessionTree(sessionID)
+	return err
+}
+
+// DeleteSessionTree removes a session and any finished child subagent sessions atomically.
+// It returns ErrSessionBusy if the session itself or any of its delegated child sessions
+// has an active turn or undelivered running subagent task.
+func (s *Store) DeleteSessionTree(sessionID string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 
 	var activeCount int
 	if err := tx.QueryRow(`
 SELECT COUNT(*) FROM turns
-WHERE session_id = ? AND state IN (?, ?, ?)`,
-		sessionID, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
+WHERE (session_id = ? OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?))
+  AND state IN (?, ?, ?)`,
+		sessionID, sessionID, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
 	).Scan(&activeCount); err != nil {
-		return err
+		return nil, err
 	}
 	if activeCount > 0 {
-		return ErrSessionBusy
+		return nil, ErrSessionBusy
+	}
+
+	var activeSubagents int
+	if err := tx.QueryRow(`
+SELECT COUNT(*) FROM subagent_tasks
+WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`,
+		sessionID,
+	).Scan(&activeSubagents); err != nil {
+		return nil, err
+	}
+	if activeSubagents > 0 {
+		return nil, ErrSessionBusy
+	}
+
+	childRows, err := tx.Query(`SELECT id FROM sessions WHERE parent_session_id = ?`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var childIDs []string
+	for childRows.Next() {
+		var cid string
+		if err := childRows.Scan(&cid); err != nil {
+			childRows.Close()
+			return nil, err
+		}
+		childIDs = append(childIDs, cid)
+	}
+	if err := childRows.Err(); err != nil {
+		childRows.Close()
+		return nil, err
+	}
+	childRows.Close()
+
+	if len(childIDs) > 0 {
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE parent_session_id = ?`, sessionID); err != nil {
+			return nil, err
+		}
 	}
 
 	res, err := tx.Exec(`DELETE FROM sessions WHERE id = ?`, sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return append([]string{sessionID}, childIDs...), nil
 }
 
 // UpdateSession updates mutable session fields and appends a session.updated event.
