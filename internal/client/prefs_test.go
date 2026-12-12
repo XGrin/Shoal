@@ -1,7 +1,10 @@
 package client
 
 import (
+	"os"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
@@ -71,5 +74,30 @@ func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
 	}
 	if le := st3.Load(); !le.AutoStartOnLaunch || le.StopOnExit {
 		t.Fatalf("LocalEnginePrefs clobbered after SaveInputPrefs: %+v", le)
+	}
+}
+
+func TestSidebarPrefsDefaultsAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	st := NewPrefsStore(dir)
+	for _, data := range []string{`{}`, `{"sidebar":{}}`, `{"sidebar":{"ByTitle":true}}`} {
+		if err := os.WriteFile(st.path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := st.LoadSidebar()
+		if !p.ShowArchived || !p.Recent {
+			t.Fatalf("lost defaults %+v", p)
+		}
+	}
+	k := SessionKey{HostID: "mac", SessionID: "one"}
+	p := SidebarPrefs{Expanded: true, ByCreated: true, Sections: []SidebarSection{{Name: "one", Sessions: []SessionKey{k}}}, Snoozed: []SidebarSnooze{{Key: k, Until: time.Unix(123, 0).UTC()}}, Pinned: []SessionKey{k}}
+	if err := st.SaveSidebar(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveAgentPrefs(DefaultAgentPrefs()); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewPrefsStore(dir).LoadSidebar(); !reflect.DeepEqual(got, p) {
+		t.Fatalf("prefs %+v", got)
 	}
 }

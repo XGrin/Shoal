@@ -123,19 +123,7 @@ func (a *App) runComposerCommand(text string) bool {
 			return true
 		}
 		a.draft.Set("")
-		if a.ctx == nil {
-			if err := c.RenameSession(context.Background(), key, arg); err != nil {
-				a.setClientErr(err)
-			}
-			return true
-		}
-		go func(k client.SessionKey, title string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := c.RenameSession(ctx, k, title); err != nil {
-				a.postUI(func() { a.setClientErr(err) })
-			}
-		}(key, arg)
+		a.renameSession(c, key, arg)
 		return true
 	default:
 		return false
@@ -560,4 +548,20 @@ func markdownBreak(text string, start, end int) (int, int, string) {
 		next += "[ ] "
 	}
 	return start, end, next
+}
+
+func (a *App) renameSession(c sessionRenamer, key client.SessionKey, arg string) {
+	if a.ctx == nil {
+		if err := c.RenameSession(context.Background(), key, arg); err != nil {
+			a.setClientErr(err)
+		}
+		return
+	}
+	go func(k client.SessionKey, title string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := c.RenameSession(ctx, k, title); err != nil {
+			a.postUI(func() { a.setClientErr(err) })
+		}
+	}(key, arg)
 }

@@ -803,3 +803,55 @@ func workingElapsed(seconds int, lang Lang) string {
 	}
 	return fmt.Sprintf("%d秒", sec)
 }
+
+// Sidebar labels follow the LangZH, LangEN order.
+var (
+	sideActivity               = [2]string{"动态", "Activity"}
+	sideAddProject             = [2]string{"添加项目", "Add project"}
+	sideAllProjects            = [2]string{"全部项目", "All projects"}
+	sideArchive                = [2]string{"归档", "Archive"}
+	sideArchived               = [2]string{"已归档", "Archived"}
+	sideBack                   = [2]string{"后退", "Back"}
+	sideBranch                 = [2]string{"分支", "Branch"}
+	sideByDevice               = [2]string{"按设备", "By device"}
+	sideByProject              = [2]string{"按项目", "By project"}
+	sideChats                  = [2]string{"对话", "Chats"}
+	sideCompact                = [2]string{"紧凑", "Compact"}
+	sideCopy                   = [2]string{"拷贝", "Copy"}
+	sideCreateSection          = [2]string{"创建分区", "Create section"}
+	sideCreated                = [2]string{"创建时间", "Created"}
+	sideDelete                 = [2]string{"删除…", "Delete…"}
+	sideDeleteThisChat         = [2]string{"确定删除此会话？", "Delete this chat?"}
+	sideEmptyProjects          = [2]string{"空项目", "Empty projects"}
+	sideForward                = [2]string{"前进", "Forward"}
+	sideKeepActiveChatsVisible = [2]string{"折叠时显示活跃会话", "Keep active chats visible"}
+	sideLastUpdated            = [2]string{"上次更新", "Last updated"}
+	sideLocation               = [2]string{"位置", "Location"}
+	sideMoveDown               = [2]string{"下移", "Move down"}
+	sideMoveToSection          = [2]string{"移至分区", "Move to section"}
+	sideMoveUp                 = [2]string{"上移", "Move up"}
+	sideNewChat                = [2]string{"新建对话", "New chat"}
+	sideNone                   = [2]string{"无", "None"}
+	sideOrganize               = [2]string{"整理", "Organize"}
+	sidePin                    = [2]string{"置顶", "Pin"}
+	sidePinned                 = [2]string{"已置顶", "Pinned"}
+	sideProjectFilter          = [2]string{"项目筛选", "Project filter"}
+	sideProjectIcon            = [2]string{"项目图标", "Project icon"}
+	sideProjects               = [2]string{"项目", "Projects"}
+	sideProvider               = [2]string{"提供方", "Provider"}
+	sidePullRequests           = [2]string{"拉取请求", "Pull requests"}
+	sideRemoveFromSection      = [2]string{"移出分区", "Remove from section"}
+	sideRemoveSection          = [2]string{"移除分区", "Remove section"}
+	sideRenameSession          = [2]string{"重命名会话", "Rename session"}
+	sideReviewsUnavailable     = [2]string{"当前项目没有可用的拉取请求页面", "No pull request page available for this project"}
+	sideSectionAlreadyExists   = [2]string{"分区已存在", "Section already exists"}
+	sideShow                   = [2]string{"显示", "Show"}
+	sideSidebarViewOptions     = [2]string{"侧边栏显示选项", "Sidebar view options"}
+	sideSnooze                 = [2]string{"休眠", "Snooze"}
+	sideSnoozed                = [2]string{"休眠", "Snoozed"}
+	sideSort                   = [2]string{"排序", "Sort"}
+	sideTitle                  = [2]string{"标题", "Title"}
+	sideUnarchive              = [2]string{"取消归档", "Unarchive"}
+	sideUnpin                  = [2]string{"取消置顶", "Unpin"}
+	sideWake                   = [2]string{"唤醒", "Wake"}
+)

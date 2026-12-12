@@ -76,3 +76,19 @@ func TestEngineConversationLocations(t *testing.T) {
 		t.Fatalf("persisted session=%+v err=%v", got, err)
 	}
 }
+
+func TestReviewRepository(t *testing.T) {
+	for remote, want := range map[string]string{
+		"git@github.com:owner/repo.git":             "github.com/owner/repo",
+		"https://user@example.org/project/repo.git": "",
+		"https://user@github.com/org/repo.git":      "github.com/org/repo",
+		"https://github.com.evil.invalid/org/repo":  "",
+		"ssh://git@gitlab.com/team/sub/repo.git":    "gitlab.com/team/sub/repo",
+		"https://github.com/../project":             "",
+		"file:///tmp/project":                       "",
+	} {
+		if got := reviewRepository(remote); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}

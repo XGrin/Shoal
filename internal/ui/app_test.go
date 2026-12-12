@@ -311,7 +311,7 @@ func TestResponsiveMobileRouterAndSafeArea(t *testing.T) {
 	tt.Frame()
 	tt.Resize(1280, 844)
 	tt.Frame()
-	if !tt.HasText("新建会话") {
+	if !tt.HasText("新建对话") {
 		t.Fatalf("expected desktop sidebar after resizing to 1280; texts=%q", tt.Texts())
 	}
 
@@ -438,7 +438,7 @@ func TestSettingsThemeAndLanguageSwitch(t *testing.T) {
 		t.Fatalf("return from settings: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("New session") {
+	if !tt.HasText("New chat") {
 		t.Fatalf("expected sidebar visible after returning from settings; texts=%q", tt.Texts())
 	}
 

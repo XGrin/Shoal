@@ -196,6 +196,7 @@ type Session struct {
 	State           SessionState
 	ActiveTurnID    string
 	ElapsedLabel    string
+	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	Draft           string
 	ErrorMessage    string

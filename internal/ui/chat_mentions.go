@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/base64"
 	"fmt"
 	"regexp"
 	"slices"
@@ -23,13 +24,25 @@ func chatLabel(title string) string {
 }
 
 var icChat = parseIcon(`<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z"/>`)
-var chatLink = regexp.MustCompile(`\[((?:[^\\\[\]\r\n]|\\.)+)\]\(shoal-chat:([a-zA-Z0-9_-]{1,128})\)`)
+var chatLink = regexp.MustCompile(`\[((?:[^\\\[\]\r\n]|\\.)+)\]\(shoal-chat:([a-zA-Z0-9_-]{1,128})(?:\?host=([a-zA-Z0-9_-]+))?\)`)
 var escapeChat = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]", "`", "\\`")
 var unescapeChat = strings.NewReplacer("\\\\", "\\", "\\[", "[", "\\]", "]", "\\`", "`")
 
 type chatMention struct {
 	key         client.SessionKey
 	token, link string
+}
+
+func sessionLink(key client.SessionKey, title string) string {
+	title = strings.Join(strings.Fields(title), " ")
+	if title == "" {
+		title = key.SessionID
+	}
+	target := key.SessionID
+	if key.HostID != "" {
+		target += "?host=" + base64.RawURLEncoding.EncodeToString([]byte(key.HostID))
+	}
+	return "[" + escapeChat.Replace(title) + "](shoal-chat:" + target + ")"
 }
 
 func (c *composerState) mention(key client.SessionKey, title string) string {
@@ -47,7 +60,7 @@ func (c *composerState) mention(key client.SessionKey, title string) string {
 	for n := 2; slices.ContainsFunc(chats, func(ref chatMention) bool { return ref.token == token }); n++ {
 		token = "@" + chatLabel(fmt.Sprintf("%s · %d", title, n))
 	}
-	link := "[" + escapeChat.Replace(title) + "](shoal-chat:" + key.SessionID + ")"
+	link := sessionLink(client.SessionKey{SessionID: key.SessionID}, title)
 	next := append(slices.Clone(chats), chatMention{key: key, token: token, link: link})
 	const maxTrackedMentions = 64
 	if len(next) > maxTrackedMentions {
@@ -101,9 +114,18 @@ func (a *App) userText(r *transcriptRow) myui.Element {
 					myui.Text(text[pos:m[0]])
 				}
 				key := client.SessionKey{HostID: host, SessionID: text[m[4]:m[5]]}
+				if m[6] >= 0 {
+					id, err := base64.RawURLEncoding.DecodeString(text[m[6]:m[7]])
+					if err != nil {
+						myui.Text(text[m[0]:m[1]])
+						pos = m[1]
+						continue
+					}
+					key.HostID = string(id)
+				}
 				title := unescapeChat.Replace(text[m[2]:m[3]])
 				myui.Row().Focusable().Role(myui.RoleButton).Label(title).Style(s.Align(s.Center), s.Gap(2), s.Padding(1, chipPad), s.Radius(chatRadius), s.Background(chatBackground), s.Cursor(s.CursorPointer), s.MaxWidth(460)).OnClick(func() {
-					if slices.ContainsFunc(a.sessionsByH.Peek()[host], func(sess client.Session) bool { return sess.Key() == key && sess.ParentSessionID == "" }) {
+					if slices.ContainsFunc(a.sessionsByH.Peek()[key.HostID], func(sess client.Session) bool { return sess.Key() == key && sess.ParentSessionID == "" }) {
 						a.selectSession(key, false)
 					} else {
 						a.notifyToast([2]string{"会话已不可用", "Conversation unavailable"}[a.lang.Peek()], "error")

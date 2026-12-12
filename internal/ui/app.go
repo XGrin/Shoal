@@ -42,7 +42,9 @@ func (a *App) View() {
 	a.unsubEvt = a.client.Subscribe(func(ev client.Event) {
 		c.Post(func() { a.applyEvent(ev) })
 	})
+	a.sidebarSaved = a.sidebarPrefs.Peek()
 	myui.OnCleanup(func() {
+		a.flushSidebar()
 		if a.unsubEvt != nil {
 			a.unsubEvt()
 			a.unsubEvt = nil
@@ -244,8 +246,8 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 	myui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := bar.Get()
 		h := b.Height
-		if h < 40 {
-			h = 40
+		if h < 35 {
+			h = 35
 		}
 		padL := b.Left
 		if padL < 12 {
@@ -275,6 +277,7 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 				a.sidebarOpen.Update(func(v bool) bool { return !v })
 			})
 
+			myui.Show(func() bool { return !a.settingsOpen.Get() }, a.sidebarControls)
 			myui.Dynamic(func() {
 				cp := a.str()
 				if a.settingsOpen.Get() {
@@ -287,12 +290,9 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 				if sess.ID == "" {
 					return
 				}
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-					agentMark(sess.Provider, 13)
-					myui.Text(displaySessionTitle(cp, sess.Title)).Style(
-						s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-					)
-				})
+				myui.Text(displaySessionTitle(cp, sess.Title)).Style(
+					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+				)
 			})
 		})
 
@@ -321,7 +321,7 @@ func (a *App) desktopLayout() {
 	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
 		a.desktopTitleBar(layoutDesktop)
 
-		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 8, 8, 8)).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
 			myui.Dynamic(func() {
 				if a.settingsOpen.Get() {
 					a.desktopSettingsView()
@@ -334,12 +334,12 @@ func (a *App) desktopLayout() {
 					if showInsp {
 						myui.Split(a.inspectorWidth,
 							func() {
-								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 3, 0, 0)).Children(func() {
+								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 1, 0, 0)).Children(func() {
 									a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
 								})
 							},
 							func() {
-								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 3)).Children(func() {
+								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 1)).Children(func() {
 									a.framedSurface(colPanelBg, func() { a.inspectorView() })
 								})
 							},
@@ -355,18 +355,18 @@ func (a *App) desktopLayout() {
 				if showSide {
 					myui.Split(a.sidebarWidth,
 						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 3, 0, 0)).Children(func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 1, 0, 0)).Children(func() {
 								a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
 							})
 						},
 						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 3)).Children(func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 1)).Children(func() {
 								mainAndInspector()
 							})
 						},
 					).
 						Limits(myui.SplitLimits{FirstMin: 210, FirstMax: 320, SecondMin: 480}).
-						Reset(244).
+						Reset(273).
 						Style(s.Width(s.Fill), s.Height(s.Fill))
 				} else {
 					mainAndInspector()
@@ -380,7 +380,7 @@ func (a *App) tabletLayout() {
 	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
 		a.desktopTitleBar(layoutTablet)
 
-		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 8, 8, 8)).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
 			myui.Dynamic(func() {
 				if a.settingsOpen.Get() {
 					a.desktopSettingsView()
@@ -389,18 +389,18 @@ func (a *App) tabletLayout() {
 				if a.sidebarOpen.Get() {
 					myui.Split(a.sidebarWidth,
 						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 3, 0, 0)).Children(func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 1, 0, 0)).Children(func() {
 								a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
 							})
 						},
 						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 3)).Children(func() {
+							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 1)).Children(func() {
 								a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })
 							})
 						},
 					).
 						Limits(myui.SplitLimits{FirstMin: 200, FirstMax: 300, SecondMin: 360}).
-						Reset(236).
+						Reset(273).
 						Style(s.Width(s.Fill), s.Height(s.Fill))
 				} else {
 					a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })

@@ -23,6 +23,7 @@ func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
 	if opts != nil {
 		opts.GetAgentPrefs = prefsStore.LoadAgentPrefs
 		opts.SetAgentPrefs = prefsStore.SaveAgentPrefs
+		opts.SidebarStore = prefsStore
 		opts.GetInputPrefs = prefsStore.LoadInputPrefs
 		opts.SetInputPrefs = prefsStore.SaveInputPrefs
 	}

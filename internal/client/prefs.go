@@ -112,7 +112,68 @@ func DefaultLocalEnginePrefs() LocalEnginePrefs {
 	}
 }
 
+type SidebarSnooze struct {
+	Key   SessionKey `json:"key"`
+	Until time.Time  `json:"until"`
+}
+type SidebarGroupKey struct {
+	Host      string `json:"host"`
+	Workspace string `json:"workspace"`
+	Section   string `json:"section"`
+}
+
+type SidebarSection struct {
+	Name     string       `json:"name"`
+	Sessions []SessionKey `json:"sessions"`
+}
+
+type SidebarPrefs struct {
+	Recent       bool              `json:"recent"`
+	ShowArchived bool              `json:"showArchived"`
+	ByTitle      bool              `json:"byTitle"`
+	ByCreated    bool              `json:"byCreated"`
+	HideDevice   bool              `json:"hideDevice"`
+	HideProvider bool              `json:"hideProvider"`
+	HideProject  bool              `json:"hideProject"`
+	HideActive   bool              `json:"hideActive"`
+	HideBranch   bool              `json:"hideBranch"`
+	HideLocation bool              `json:"hideLocation"`
+	Expanded     bool              `json:"expanded"`
+	ShowEmpty    bool              `json:"showEmpty"`
+	ShowFilter   bool              `json:"showFilter"`
+	Filter       SidebarGroupKey   `json:"filter"`
+	Sections     []SidebarSection  `json:"sections"`
+	Snoozed      []SidebarSnooze   `json:"snoozed"`
+	OpenShelves  []string          `json:"openShelves"`
+	Folded       []SidebarGroupKey `json:"folded"`
+	Pinned       []SessionKey      `json:"pinned"`
+	Archived     []SessionKey      `json:"archived"`
+}
+
+func DefaultSidebarPrefs() SidebarPrefs { return SidebarPrefs{Recent: true, ShowArchived: true} }
+
+func (p *SidebarPrefs) UnmarshalJSON(data []byte) error {
+	type raw SidebarPrefs
+	v := raw(DefaultSidebarPrefs())
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	// Earlier sidebar builds encoded open drawers inside folded project keys.
+	groups := v.Folded[:0]
+	for _, k := range v.Folded {
+		if k.Host == "" && (k.Section == "sleep" || k.Section == "archived") {
+			v.OpenShelves = append(v.OpenShelves, k.Section)
+		} else {
+			groups = append(groups, k)
+		}
+	}
+	v.Folded = groups
+	*p = SidebarPrefs(v)
+	return nil
+}
+
 type prefsFile struct {
+	Sidebar           *SidebarPrefs       `json:"sidebar,omitempty"`
 	AutoStartOnLaunch *bool               `json:"auto_start_on_launch,omitempty"`
 	StopOnExit        *bool               `json:"stop_on_exit,omitempty"`
 	EnterToSend       *bool               `json:"enter_to_send,omitempty"`
@@ -268,5 +329,27 @@ func (s *PrefsStore) SaveInputPrefs(p InputPrefs) error {
 	pf := s.readFileLocked()
 	v := p.EnterToSend
 	pf.EnterToSend = &v
+	return s.writeFileLocked(pf)
+}
+
+func (s *PrefsStore) LoadSidebar() SidebarPrefs {
+	if s != nil && s.path != "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if p := s.readFileLocked().Sidebar; p != nil {
+			return *p
+		}
+	}
+	return DefaultSidebarPrefs()
+}
+
+func (s *PrefsStore) SaveSidebar(p SidebarPrefs) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf := s.readFileLocked()
+	pf.Sidebar = &p
 	return s.writeFileLocked(pf)
 }

@@ -100,6 +100,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 	opts.SetLocalEnginePrefs = prefsStore.Save
 	opts.GetAgentPrefs = prefsStore.LoadAgentPrefs
 	opts.SetAgentPrefs = prefsStore.SaveAgentPrefs
+	opts.SidebarStore = prefsStore
 	opts.GetInputPrefs = prefsStore.LoadInputPrefs
 	opts.SetInputPrefs = prefsStore.SaveInputPrefs
 

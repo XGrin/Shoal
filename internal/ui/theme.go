@@ -95,7 +95,7 @@ var (
 	colCanvasBg        = s.LightDark(s.Hex("#f5f5f7"), s.Hex("#2f2f33"))
 	colCanvasBgClear   = colCanvasBg.Alpha(0)
 	colCanvasBgMidFade = colCanvasBg.Alpha(0.84)
-	colSidebarBg       = s.LightDark(s.Hex("#f0f0f2"), s.Hex("#29292d"))
+	colSidebarBg       = s.LightDark(s.Hex("#f6f6f8"), s.Hex("#29292d"))
 	colPanelBg         = s.LightDark(s.Hex("#f2f2f4"), s.Hex("#2a2a2e"))
 	colSurfaceRaised   = s.LightDark(s.Hex("#ffffff"), s.Hex("#35353a"))
 	colSurfaceSubtle   = s.LightDark(s.RGBA(0, 0, 0, 0.032), s.RGBA(255, 255, 255, 0.045))

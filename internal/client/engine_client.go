@@ -1471,7 +1471,7 @@ func (c *EngineClient) Worktrees(ctx context.Context, hostID, workspaceID string
 	}
 	out := make([]Worktree, len(trees))
 	for i, tree := range trees {
-		out[i] = Worktree{Path: tree.Path, Branch: tree.Branch, Branches: tree.Branches}
+		out[i] = Worktree{Repository: tree.Repository, Path: tree.Path, Branch: tree.Branch, Branches: tree.Branches}
 	}
 	return out, nil
 }
@@ -2828,6 +2828,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		State:           state,
 		ActiveTurnID:    ps.ActiveTurnID,
 		ElapsedLabel:    formatElapsed(ps.UpdatedAt),
+		CreatedAt:       ps.CreatedAt,
 		UpdatedAt:       ps.UpdatedAt,
 	}
 }

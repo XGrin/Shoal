@@ -383,9 +383,10 @@ type Workspace struct {
 }
 
 type Worktree struct {
-	Branches []string `json:"branches,omitempty"`
-	Path     string   `json:"path"`
-	Branch   string   `json:"branch,omitempty"`
+	Repository string   `json:"repository,omitempty"`
+	Branches   []string `json:"branches,omitempty"`
+	Path       string   `json:"path"`
+	Branch     string   `json:"branch,omitempty"`
 }
 
 // Session represents a persisted conversation and its most recently selected provider.

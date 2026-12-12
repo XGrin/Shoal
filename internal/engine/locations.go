@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,10 @@ func (e *Engine) Worktrees(ctx context.Context, workspaceID string) ([]protocol.
 		return nil, fmt.Errorf("%w: cannot read Git branches", ErrSessionLocation)
 	}
 	trees[0].Branches = strings.Fields(string(refs))
+	// Repositories without an origin still have usable worktrees.
+	if origin, err := exec.CommandContext(ctx, "git", "-C", workspace.RootPath, "remote", "get-url", "origin").Output(); err == nil {
+		trees[0].Repository = reviewRepository(strings.TrimSpace(string(origin)))
+	}
 	return trees, nil
 }
 
@@ -224,4 +229,19 @@ func registeredCheckout(ctx context.Context, root, requested string) (string, er
 		}
 	}
 	return "", fmt.Errorf("%w: checkout no longer exists", ErrSessionLocation)
+}
+
+func reviewRepository(remote string) string {
+	if strings.HasPrefix(remote, "git@") {
+		remote = "ssh://" + strings.Replace(remote, ":", "/", 1)
+	}
+	u, err := url.Parse(remote)
+	if err != nil || u.Scheme != "https" && u.Scheme != "ssh" || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	repo := strings.ToLower(u.Hostname()) + strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), ".git")
+	if protocol.ReviewURL(repo) == "" {
+		return ""
+	}
+	return repo
 }

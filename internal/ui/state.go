@@ -157,6 +157,7 @@ type Options struct {
 	GetAgentPrefs func() client.AgentPrefs
 	SetAgentPrefs func(client.AgentPrefs) error
 	// GetInputPrefs / SetInputPrefs persist composer Enter-to-send behavior.
+	SidebarStore  *client.PrefsStore
 	GetInputPrefs func() client.InputPrefs
 	SetInputPrefs func(client.InputPrefs) error
 	// StartLocalEngine / StopLocalEngine control the bundled desktop local Engine on demand.
@@ -292,19 +293,26 @@ type App struct {
 	remoteAddFormOpen *myui.Signal[bool]
 
 	// Layout & overlays
-	sidebarOpen       *myui.Signal[bool]
-	inspectorOpen     *myui.Signal[bool]
-	inspectorTab      *myui.Signal[int] // 0 Diff, 1 Host
-	settingsOpen      *myui.Signal[bool]
-	settingsSection   *myui.Signal[int] // 0 Appearance, 1 Hosts, 2 Shortcuts
-	mobileInspector   *myui.Signal[bool]
-	mobileSettings    *myui.Signal[bool]
-	sidebarWidth      *myui.Signal[float32]
-	inspectorWidth    *myui.Signal[float32]
-	router            *myui.Router
-	listEl            *myui.ListElement[*transcriptRow, string]
-	unseenSinceScroll *myui.Signal[int]
-	bannerErr         *myui.Signal[string]
+	sidebarOpen                 *myui.Signal[bool]
+	sidebarPrefs                *myui.Signal[client.SidebarPrefs]
+	sidebarStore                *client.PrefsStore
+	sidebarWrite                chan error
+	sidebarPending              bool
+	sidebarSaved                client.SidebarPrefs
+	sidebarStepping             bool
+	inspectorOpen               *myui.Signal[bool]
+	inspectorTab                *myui.Signal[int] // 0 Diff, 1 Host
+	settingsOpen                *myui.Signal[bool]
+	settingsSection             *myui.Signal[int] // 0 Appearance, 1 Hosts, 2 Shortcuts
+	mobileInspector             *myui.Signal[bool]
+	mobileSettings              *myui.Signal[bool]
+	sidebarWidth                *myui.Signal[float32]
+	sidebarBack, sidebarForward []client.SessionKey
+	inspectorWidth              *myui.Signal[float32]
+	router                      *myui.Router
+	listEl                      *myui.ListElement[*transcriptRow, string]
+	unseenSinceScroll           *myui.Signal[int]
+	bannerErr                   *myui.Signal[string]
 
 	// Popover states
 	hostFilterOpen *myui.Signal[bool]
@@ -431,13 +439,15 @@ func NewApp(c client.Client, opts Options) *App {
 		settingsSearch:       myui.NewSignal(""),
 		remoteAddFormOpen:    myui.NewSignal(false),
 		sidebarOpen:          myui.NewSignal(true),
+		sidebarStore:         opts.SidebarStore,
+		sidebarPrefs:         myui.NewSignalFunc(opts.SidebarStore.LoadSidebar(), nil),
 		inspectorOpen:        myui.NewSignal(false),
 		inspectorTab:         myui.NewSignal(0),
 		settingsOpen:         myui.NewSignal(false),
 		settingsSection:      myui.NewSignal(0),
 		mobileInspector:      myui.NewSignal(false),
 		mobileSettings:       myui.NewSignal(false),
-		sidebarWidth:         myui.NewSignal[float32](252),
+		sidebarWidth:         myui.NewSignal[float32](273),
 		inspectorWidth:       myui.NewSignal[float32](368),
 		router:               myui.NewRouter("/hosts"),
 		unseenSinceScroll:    myui.NewSignal(0),
@@ -814,6 +824,12 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	a.settingsOpen.Set(false)
 	a.activeHost.Set(key.HostID)
 	a.compose.switchDraft(prev, key)
+	if prev != key && !a.sidebarStepping {
+		if prev.SessionID != "" {
+			a.sidebarBack = append(a.sidebarBack, prev)
+		}
+		a.sidebarForward = nil
+	}
 	a.activeKey.Set(key)
 	if prev != key {
 		a.activityGroups = nil
@@ -971,6 +987,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 		return
 	}
 	a.compose.purgeSession(key)
+	a.removeSidebarPlacement(key)
 	a.bannerErr.Set("")
 	a.refreshDirectory()
 	curKey := a.activeKey.Peek()
@@ -1050,6 +1067,7 @@ func (a *App) removeWorkspace(hostID, workspaceID string) {
 		return
 	}
 	a.bannerErr.Set("")
+	a.forgetSidebarScope(hostID, workspaceID)
 	a.refreshDirectory()
 }
 
@@ -2131,6 +2149,7 @@ func (a *App) removeRemoteHost(hostID string) {
 		a.setClientErr(err)
 		return
 	}
+	a.forgetSidebarScope(hostID, "")
 	delete(a.certPinDrafts, hostID)
 	delete(a.certPinErrs, hostID)
 	a.bannerErr.Set("")
