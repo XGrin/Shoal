@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -351,6 +352,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 		completedTurns:   make(map[string]struct{}),
 		startedThinking:  make(map[string]bool),
 		delegation:       opts.Delegation,
+		sessionTools:     opts.SessionTools,
 		ctx:              sessCtx,
 		cancel:           sessCancel,
 	}
@@ -365,7 +367,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 			"version": "0.1.0",
 		},
 	}
-	if opts.Delegation != nil {
+	if opts.Delegation != nil || opts.SessionTools != nil {
 		initParams["capabilities"] = map[string]any{"experimentalApi": true}
 	}
 	if _, err := rpc.Request(initCtx, "initialize", initParams); err != nil {
@@ -403,8 +405,15 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 			return nil, s.wrapErr("codex thread/resume", err)
 		}
 	} else {
+		var dynTools []json.RawMessage
 		if opts.Delegation != nil {
-			startParams["dynamicTools"] = delegationTools()
+			dynTools = append(dynTools, delegationTools()...)
+		}
+		if opts.SessionTools != nil {
+			dynTools = append(dynTools, sessionTools()...)
+		}
+		if len(dynTools) > 0 {
+			startParams["dynamicTools"] = dynTools
 		}
 		threadRaw, err = rpc.Request(initCtx, "thread/start", startParams)
 		if err != nil {
@@ -441,13 +450,14 @@ type pendingApproval struct {
 }
 
 type session struct {
-	proc       *platform.ManagedProcess
-	rpc        *harness.StdioRPC
-	stderr     *harness.StderrTail
-	threadID   string
-	events     chan harness.Event
-	nextCorrID atomic.Int64
+	proc         *platform.ManagedProcess
+	rpc          *harness.StdioRPC
+	stderr       *harness.StderrTail
+	threadID     string
+	events       chan harness.Event
+	nextCorrID   atomic.Int64
 	delegation   *harness.DelegationTools
+	sessionTools *harness.SessionTools
 	ctx          context.Context
 	cancel       context.CancelFunc
 	delegationWG sync.WaitGroup
@@ -466,6 +476,10 @@ func (s *session) ProviderSessionID() string    { return s.threadID }
 func (s *session) Events() <-chan harness.Event { return s.events }
 
 func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
+	blocks := []map[string]any{{"type": "text", "text": input.Text}}
+	for _, f := range input.Images {
+		blocks = append(blocks, map[string]any{"type": "image", "url": "data:" + f.MIME + ";base64," + base64.StdEncoding.EncodeToString(f.Data)})
+	}
 	s.mu.Lock()
 	s.turnActive = true
 	s.activeTurnID = ""
@@ -480,9 +494,7 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 
 	turnParams := map[string]any{
 		"threadId": s.threadID,
-		"input": []map[string]any{
-			{"type": "text", "text": input.Text},
-		},
+		"input":    blocks,
 	}
 	if mdl := strings.TrimSpace(input.Model); mdl != "" {
 		turnParams["model"] = mdl
@@ -776,6 +788,8 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 				toolName = "MCP"
 			}
 			status := mapCodexToolStatus(strField(item, "status"), phaseCompleted)
+			summary := strField(item, "server")
+			category := "tool"
 			var detail []string
 			if itemType == "dynamicToolCall" {
 				if success, ok := item["success"].(bool); ok && !success {
@@ -787,6 +801,16 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 					if text := strField(block, "text"); text != "" {
 						detail = append(detail, text)
 					}
+				}
+				if summary == "" {
+					if argsMap, ok := item["arguments"].(map[string]any); ok {
+						summary = strField(argsMap, "query", "session_id", "project", "provider")
+					}
+				}
+				if harness.IsSessionTool(toolName) {
+					category = "Sessions"
+				} else if toolName == "shoal_subagents_start" || toolName == "shoal_subagents_start_many" {
+					category = "Delegation"
 				}
 			}
 			out, truncated := harness.CapOutput(strings.Join(detail, "\n"), harness.DefaultOutputCap)
@@ -800,9 +824,9 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 				Tool: &harness.ToolInfo{
 					ToolCallID: itemID,
 					Name:       toolName,
-					Category:   "tool",
+					Category:   category,
 					Title:      toolName,
-					Summary:    strField(item, "server"),
+					Summary:    summary,
 					Output:     out, Truncated: truncated,
 					Status: status,
 				},
@@ -869,7 +893,7 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 			s.delegationWG.Add(1)
 			go func() {
 				defer s.delegationWG.Done()
-				s.handleDelegationTool(id, raw)
+				s.handleDynamicToolCall(id, raw)
 			}()
 		}
 		s.mu.Unlock()
@@ -1027,4 +1051,35 @@ func cloneMap(in map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+func (s *session) Commands(ctx context.Context, root string) ([]protocol.Completion, error) {
+	params := map[string]any{}
+	if root := strings.TrimSpace(root); root != "" {
+		params["cwds"] = []string{root}
+	}
+	raw, err := s.rpc.Request(ctx, "skills/list", params)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Data []struct {
+			Skills []struct {
+				Name, Description string
+				Enabled           bool
+			}
+		}
+	}
+	if err = json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	var out []protocol.Completion
+	for _, group := range result.Data {
+		for _, skill := range group.Skills {
+			if skill.Enabled {
+				out = append(out, protocol.Completion{Value: skill.Name, Detail: skill.Description, Skill: true})
+			}
+		}
+	}
+	return out, nil
 }

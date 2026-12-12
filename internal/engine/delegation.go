@@ -128,7 +128,7 @@ func (e *Engine) delegate(ctx context.Context, clientID string, req protocol.Del
 		var events []protocol.SessionEvent
 		res, events, err = e.store.StartSubagentTurnTx(clientID, parentTurnID, turn)
 		if err == nil {
-			e.launchTurn(res, events, task, "", "")
+			e.launchTurn(res, events, harness.PromptInput{Text: task})
 		}
 	}
 	if err != nil {
@@ -231,7 +231,7 @@ func (e *Engine) superviseSubagents() {
 			switch {
 			case err == nil:
 				e.markWakeTurn(res.Turn.ID)
-				e.launchTurn(res, events, prompt, "", "")
+				e.launchTurn(res, events, harness.PromptInput{Text: prompt})
 			case !errors.Is(err, storage.ErrSessionBusy) && !errors.Is(err, storage.ErrNotFound):
 				slog.Error("wake parent with subagent results", "error", err)
 			}

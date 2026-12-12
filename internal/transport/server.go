@@ -681,6 +681,21 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			c.sendResult(reqID, cap)
 		}()
 
+	case protocol.MethodComposerComplete:
+		var p protocol.CompletionParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid completion params")
+			return
+		}
+		reqID := req.ID
+		c.runAsync(reqID, func() {
+			list, err := c.srv.eng.Complete(c.ctx, p)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, list)
+		})
 	case protocol.MethodWorkspaceWorktrees:
 		var p struct {
 			WorkspaceID string `json:"workspace_id"`

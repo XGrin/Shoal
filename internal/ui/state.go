@@ -145,7 +145,8 @@ type diffEntry struct {
 type Options struct {
 	Theme ThemeMode
 	Lang  Lang
-	// PickDirectory optionally opens a native directory picker (injected by desktop main; nil on mobile/tests).
+	// Native pickers are supplied by the desktop entry point.
+	PickFiles     func() ([]string, error)
 	PickDirectory func() (string, error)
 	// OnThemeChange optionally syncs OS window chrome appearance (e.g. mygo.Theme.SetSource).
 	OnThemeChange func(ThemeMode)
@@ -166,6 +167,8 @@ type Options struct {
 // App owns the shared native UI view model backed strictly by client.Client.
 type App struct {
 	client              client.Client
+	compose             composerState
+	pickFiles           func() ([]string, error)
 	pickDirectory       func() (string, error)
 	onThemeChange       func(ThemeMode)
 	getLocalEnginePrefs func() client.LocalEnginePrefs
@@ -330,6 +333,8 @@ func NewApp(c client.Client, opts Options) *App {
 	}
 	a := &App{
 		client:               c,
+		compose:              newComposerState(),
+		pickFiles:            opts.PickFiles,
 		pickDirectory:        opts.PickDirectory,
 		onThemeChange:        opts.OnThemeChange,
 		getLocalEnginePrefs:  opts.GetLocalEnginePrefs,
@@ -806,6 +811,7 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	a.bannerErr.Set("")
 	a.settingsOpen.Set(false)
 	a.activeHost.Set(key.HostID)
+	a.compose.switchDraft(prev, key)
 	a.activeKey.Set(key)
 	if prev != key {
 		a.activityGroups = nil
@@ -959,12 +965,15 @@ func (a *App) deleteSession(key client.SessionKey) {
 		a.setClientErr(err)
 		return
 	}
+	a.compose.purgeSession(key)
 	a.bannerErr.Set("")
 	a.refreshDirectory()
 	curKey := a.activeKey.Peek()
 	deletedActiveOrParent := curKey == key ||
 		(curKey.HostID == key.HostID && a.activeSess.Peek().ParentSessionID == key.SessionID)
 	if deletedActiveOrParent {
+		a.compose.chats.Set(nil)
+		a.compose.files.Set(nil)
 		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[key.HostID]); ok {
 			a.selectSession(first.Key(), false)
 		} else {
@@ -1094,14 +1103,30 @@ func (a *App) sendMessage() {
 		return
 	}
 	draft := a.draft.Peek()
-	text := strings.TrimSpace(draft)
-	if text == "" {
+	files := a.compose.files.Peek()
+	chats := a.compose.chats.Peek()
+	text := messageText(draft, files)
+	if text == "" || len(files) == 0 && a.runComposerCommand(text) {
+		return
+	}
+	if a.chatTargetHostPeek().ConnState != client.ConnConnected {
 		return
 	}
 	key := a.activeKey.Peek()
 	if key.SessionID != "" {
 		st := a.activeSess.Peek().State
 		if st == client.SessionRunning || st == client.SessionWaitingApproval {
+			a.compose.waiting[key] = true
+			a.client.SaveDraft(key, "")
+			a.compose.setQueue(key, append(slices.Clone(a.compose.queues[key]), queuedMessage{
+				id:    a.compose.nextQueueID(),
+				chats: chats,
+				text:  draft,
+				opts:  a.composerSendOptions(key.HostID),
+			}))
+			a.draft.Set("")
+			a.compose.chats.Set(nil)
+			a.compose.files.Set(nil)
 			return
 		}
 	}
@@ -1128,7 +1153,7 @@ func (a *App) sendMessage() {
 		var err error
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) {
 			if location.NewWorktree {
-				a.sendInNewWorktree(manager, hostID, wsID, draft, text, location)
+				a.sendInNewWorktree(manager, hostID, wsID, draft, location)
 				return
 			}
 			sess, err = manager.CreateSessionAt(context.Background(), hostID, wsID, provider, model, location)
@@ -1141,6 +1166,8 @@ func (a *App) sendMessage() {
 		}
 		a.refreshDirectory()
 		a.selectSession(sess.Key(), false)
+		a.compose.chats.Set(chats)
+		a.compose.files.Set(files)
 		a.draft.Set(draft)
 		a.permission.Set(permission)
 		a.reasoningEffort.Set(effort)
@@ -1148,7 +1175,8 @@ func (a *App) sendMessage() {
 	}
 	a.pendingRiseKey = key
 	a.pendingRisePrevUserID = a.lastUserRowIDPeek()
-	if err := a.client.SendMessage(context.Background(), key, text, a.composerSendOptions(key.HostID)); err != nil {
+	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
+	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
 		if a.pendingRiseKey == key {
 			a.pendingRiseKey = client.SessionKey{}
 			a.pendingRisePrevUserID = ""
@@ -1158,11 +1186,14 @@ func (a *App) sendMessage() {
 	}
 	a.bannerErr.Set("")
 	a.draft.Set("")
+	a.compose.chats.Set(nil)
+	a.compose.files.Set(nil)
 	a.unseenSinceScroll.Set(0)
 }
 
 func (a *App) composerSendOptions(hostID string) client.SendOptions {
 	opts := client.SendOptions{
+		Attachments:    a.compose.files.Peek(),
 		Provider:       client.Provider(a.provider.Peek()),
 		Model:          a.model.Peek(),
 		PermissionMode: client.PermissionMode(a.permission.Peek()),
@@ -1175,8 +1206,10 @@ func (a *App) composerSendOptions(hostID string) client.SendOptions {
 	return opts
 }
 
-func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, workspaceID, draft, text string, location client.SessionLocation) {
-	opts := a.composerSendOptions(hostID)
+func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, workspaceID, draft string, location client.SessionLocation) {
+	chats := a.compose.chats.Peek()
+	files := a.compose.files.Peek()
+	text, opts := prepareChats(hostID, draft, chats, a.composerSendOptions(hostID))
 	a.creatingWorktree.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
@@ -1190,6 +1223,10 @@ func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, w
 		}
 		a.postUI(func() {
 			a.creatingWorktree.Set(false)
+			if err != nil && sess.ID != "" {
+				a.compose.savedChats[sess.Key()] = chats
+				a.compose.saved[sess.Key()] = files
+			}
 			a.refreshDirectory()
 			if sess.ID != "" &&
 				a.activeKey.Peek().SessionID == "" && a.activeHost.Peek() == hostID &&
@@ -1296,6 +1333,7 @@ func (a *App) openHostSettings(mode layoutMode) {
 }
 
 func (a *App) clearActiveSession() {
+	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
 	a.activeKey.Set(client.SessionKey{})
 	a.activeSess.Set(client.Session{})
 	a.activeSeq = 0
@@ -1793,6 +1831,9 @@ func (a *App) stopLocalEngineNow() {
 				}
 			}
 			if !stillPresent {
+				if curActive != "" {
+					a.compose.purgeHost(curActive)
+				}
 				if hs := a.hosts.Peek(); len(hs) > 0 {
 					next := hs[0]
 					a.activeHost.Set(next.ID)
@@ -1804,6 +1845,8 @@ func (a *App) stopLocalEngineNow() {
 				} else {
 					a.activeHost.Set("")
 				}
+				a.compose.chats.Set(nil)
+				a.compose.files.Set(nil)
 				a.activeKey.Set(client.SessionKey{})
 				a.activeSess.Set(client.Session{})
 				a.draftWorkspaceID.Set("")
@@ -2164,7 +2207,14 @@ func (a *App) applyEvent(ev client.Event) {
 					break
 				}
 			}
+			liveIDs := make(map[string]bool, len(a.sessionsByH.Peek()[ev.HostID]))
+			for _, s := range a.sessionsByH.Peek()[ev.HostID] {
+				liveIDs[s.ID] = true
+			}
+			a.compose.pruneSessions(ev.HostID, liveIDs)
 			if !stillExists {
+				a.compose.chats.Set(nil)
+				a.compose.files.Set(nil)
 				a.activeKey.Set(client.SessionKey{})
 				a.activeSess.Set(client.Session{})
 				a.setTranscriptRows(nil)
@@ -2175,6 +2225,9 @@ func (a *App) applyEvent(ev client.Event) {
 			}
 		}
 		if curKey.SessionID == "" {
+			if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 {
+				return
+			}
 			if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[ev.HostID]); ok {
 				a.selectSession(first.Key(), false)
 			} else if ev.Host != nil && (a.activeHost.Peek() == "" || a.activeHost.Peek() == ev.HostID) {
@@ -2186,6 +2239,9 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 
 	case client.EventSessionUpdated:
+		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
+			defer a.advanceQueue(*ev.Session)
+		}
 		a.refreshDirectory()
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
 			prev := a.activeSess.Peek()
@@ -2220,6 +2276,7 @@ func (a *App) applyEvent(ev client.Event) {
 		if err != nil {
 			return
 		}
+		defer a.advanceQueue(sess)
 		a.setActiveSession(sess)
 		a.activeSeq = a.client.SessionSeq(cur)
 		a.hasMoreItems.Set(a.client.SessionHasMore(cur))

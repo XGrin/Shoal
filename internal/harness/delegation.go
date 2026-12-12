@@ -18,7 +18,7 @@ type delegationRequest struct {
 // Shoal actions to its Agent. A batch returns successes and failures in input order.
 func (d *DelegationTools) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	switch name {
-	case "shoal_delegate":
+	case "shoal_subagents_start":
 		var req delegationRequest
 		if err := json.Unmarshal(args, &req); err != nil {
 			return "", err
@@ -29,7 +29,7 @@ func (d *DelegationTools) Call(ctx context.Context, name string, args json.RawMe
 		}
 		b, err := json.Marshal(receipt)
 		return string(b), err
-	case "shoal_delegate_many":
+	case "shoal_subagents_start_many":
 		var req struct {
 			Requests []delegationRequest `json:"requests"`
 		}
@@ -53,10 +53,7 @@ func (d *DelegationTools) Call(ctx context.Context, name string, args json.RawMe
 		wg.Wait()
 		b, err := json.Marshal(results)
 		return string(b), err
-	case "shoal_delegation_result":
-		// Codex retains the original dynamic tool schema when resuming a thread.
-		return "Results are delivered automatically. End your turn now if you have no other work. Do not poll or wait.", nil
-	case "shoal_list_models":
+	case "shoal_models_list":
 		if d.Agents == nil {
 			return "", fmt.Errorf("subagent catalog is unavailable")
 		}
@@ -90,7 +87,7 @@ func (d *DelegationTools) Call(ctx context.Context, name string, args json.RawMe
 			return string(b), err
 		}
 		return "", fmt.Errorf("provider %q is unavailable", req.Provider)
-	case "shoal_subagent_agents":
+	case "shoal_agents_list":
 		if d.Agents == nil {
 			return "", fmt.Errorf("subagent catalog is unavailable")
 		}

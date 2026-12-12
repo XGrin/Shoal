@@ -203,7 +203,7 @@ func TestRealPiSubagentAutoWake(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
 	defer cancel()
 	start, err := e.StartTurn(ctx, "real-subagent-wake", protocol.TurnStartParams{
-		SessionID: parent.ID, ReasoningEffort: "low", Input: protocol.TurnInput{Text: "Call shoal_delegate once with provider codex and task 'Return the test marker'. End your turn right after starting it. When Shoal automatically delivers the result on a new turn, reply with the marker the child supplied. Do not call any other tool."},
+		SessionID: parent.ID, ReasoningEffort: "low", Input: protocol.TurnInput{Text: "Call shoal_subagents_start once with provider codex and task 'Return the test marker'. End your turn right after starting it. When Shoal automatically delivers the result on a new turn, reply with the marker the child supplied. Do not call any other tool."},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestRealPiChildStop(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	catalog, err := e.delegationTools(parent.ID).Call(ctx, "shoal_list_models", json.RawMessage(`{"provider":"pi"}`))
+	catalog, err := e.delegationTools(parent.ID).Call(ctx, "shoal_models_list", json.RawMessage(`{"provider":"pi"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

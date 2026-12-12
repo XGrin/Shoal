@@ -8,7 +8,8 @@ import (
 const (
 	JSONRPCVersion       = "2.0"
 	ProtocolMajor        = 1
-	ProtocolMinor        = 3
+	ProtocolMinor        = 4
+	ComposerMinor        = 4
 	ProviderSwitchMinor  = 1
 	SessionLocationMinor = 2
 	DelegationMinor      = 3
@@ -25,6 +26,7 @@ const (
 	MethodAuthTokenList      = "auth.token.list"
 	MethodAuthTokenRevoke    = "auth.token.revoke"
 	MethodWorkspaceList      = "workspace.list"
+	MethodComposerComplete   = "composer.complete"
 	MethodWorkspaceWorktrees = "workspace.worktrees"
 	MethodWorkspaceAdd       = "workspace.add"
 	MethodWorkspaceRemove    = "workspace.remove"
@@ -449,7 +451,8 @@ type SessionSnapshot struct {
 }
 
 type TurnInput struct {
-	Text string `json:"text"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	Text        string       `json:"text"`
 }
 
 type TurnStartParams struct {

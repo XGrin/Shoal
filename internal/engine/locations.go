@@ -133,21 +133,12 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 		return protocol.Session{}, nil, err
 	}
 	if params.WorktreePath != "" {
-		path, err := filepath.EvalSymlinks(params.WorktreePath)
-		if err != nil || !filepath.IsAbs(path) {
-			return protocol.Session{}, nil, fmt.Errorf("%w: checkout no longer exists", ErrSessionLocation)
-		}
-		checkouts, err := worktrees(ctx, workspace.RootPath)
+		path, err := registeredCheckout(ctx, workspace.RootPath, params.WorktreePath)
 		if err != nil {
 			return protocol.Session{}, nil, err
 		}
-		for _, checkout := range checkouts {
-			if canonical, err := filepath.EvalSymlinks(checkout.Path); err == nil && canonical == path {
-				session, err := e.store.CreateSessionAt(params, checkout.Path, "")
-				return session, nil, err
-			}
-		}
-		return protocol.Session{}, nil, fmt.Errorf("%w: checkout no longer exists", ErrSessionLocation)
+		session, err := e.store.CreateSessionAt(params, path, "")
+		return session, nil, err
 	}
 
 	base := params.WorktreeBase
@@ -213,4 +204,24 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 		return protocol.Session{}, nil, err
 	}
 	return session, cleanupWorktree, nil
+}
+
+func registeredCheckout(ctx context.Context, root, requested string) (string, error) {
+	if !filepath.IsAbs(requested) {
+		return "", fmt.Errorf("%w: checkout path must be absolute", ErrSessionLocation)
+	}
+	path, err := filepath.EvalSymlinks(requested)
+	if err != nil || !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%w: checkout no longer exists", ErrSessionLocation)
+	}
+	checkouts, err := worktrees(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	for _, checkout := range checkouts {
+		if canonical, err := filepath.EvalSymlinks(checkout.Path); err == nil && canonical == path {
+			return checkout.Path, nil
+		}
+	}
+	return "", fmt.Errorf("%w: checkout no longer exists", ErrSessionLocation)
 }

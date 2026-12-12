@@ -190,12 +190,12 @@ func TestSubagentWaitClaimsReplyOnce(t *testing.T) {
 	readSubagentTestValue(t, ad.opened)
 	readSubagentTestValue(t, ad.prompts)
 	tools := e.delegationTools(parent.ID)
-	if _, err := tools.Call(ctx, "shoal_delegate", json.RawMessage(`{"task":"test","permission_mode":"full-access"}`)); err == nil {
+	if _, err := tools.Call(ctx, "shoal_subagents_start", json.RawMessage(`{"task":"test","permission_mode":"full-access"}`)); err == nil {
 		t.Fatal("permission escalation")
 	}
 	done := make(chan error, 1)
 	go func() {
-		result, err := tools.Call(ctx, "shoal_delegate", json.RawMessage(`{"task":"short","mode":"wait","permission_mode":"read-only"}`))
+		result, err := tools.Call(ctx, "shoal_subagents_start", json.RawMessage(`{"task":"short","mode":"wait","permission_mode":"read-only"}`))
 		if err == nil && (!strings.Contains(result, "marker42") || !strings.Contains(result, "read-only")) {
 			err = fmt.Errorf("unexpected receipt %q", result)
 		}

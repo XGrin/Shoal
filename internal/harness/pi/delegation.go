@@ -3,12 +3,25 @@ package pi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/XGrin/Shoal/internal/harness"
 )
 
-func (s *session) handleDelegationRequest(id, name, args string) {
-	result, err := s.delegation.Call(s.ctx, strings.TrimPrefix(name, "shoal:"), json.RawMessage(args))
+func (s *session) handleShoalToolRequest(id, name, args string) {
+	toolName := strings.TrimPrefix(name, "shoal:")
+	var (
+		result string
+		err    = fmt.Errorf("unsupported tool %q", toolName)
+	)
+	switch {
+	case harness.IsSessionTool(toolName) && s.sessionTools != nil && s.sessionTools.Call != nil:
+		result, err = s.sessionTools.Call(s.ctx, toolName, json.RawMessage(args))
+	case s.delegation != nil:
+		result, err = s.delegation.Call(s.ctx, toolName, json.RawMessage(args))
+	}
 	if s.ctx.Err() != nil {
 		return
 	}

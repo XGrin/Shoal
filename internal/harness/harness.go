@@ -3,6 +3,7 @@ package harness
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -36,6 +37,7 @@ type StartOptions struct {
 	Model          string
 	PermissionMode protocol.PermissionMode
 	Delegation     *DelegationTools
+	SessionTools   *SessionTools
 	ExtraEnv       []string
 }
 
@@ -43,6 +45,22 @@ type DelegationTools struct {
 	Start  func(context.Context, protocol.DelegateParams) (protocol.Session, error)
 	Wait   func(context.Context, string) (string, error)
 	Agents func() []protocol.Capabilities
+}
+
+// SessionTools exposes read-only on-demand session listing, search, and history reads
+// to provider adapters that support dynamic tools.
+type SessionTools struct {
+	Call func(ctx context.Context, name string, args json.RawMessage) (string, error)
+}
+
+// IsSessionTool reports whether name is one of Shoal's read-only session inspection tools.
+func IsSessionTool(name string) bool {
+	switch name {
+	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read":
+		return true
+	default:
+		return false
+	}
 }
 
 // ResumeOptions configures resuming an existing provider session.
@@ -53,6 +71,7 @@ type ResumeOptions struct {
 
 // PromptInput carries user input for a single turn.
 type PromptInput struct {
+	Images          []protocol.Attachment
 	Text            string
 	Model           string
 	ReasoningEffort string

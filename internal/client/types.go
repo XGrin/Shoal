@@ -1,6 +1,10 @@
 package client
 
-import "time"
+import (
+	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+)
 
 // HostKind distinguishes the local desktop Engine from a remote Engine reached
 // over the user's private network.
@@ -65,6 +69,7 @@ type Host struct {
 	SupportsProviderSwitch   bool
 	SupportsSessionLocations bool
 	SupportsDelegation       bool
+	SupportsComposer         bool
 	LatencyMS                int
 	ErrorMessage             string
 	LastSyncedAt             time.Time
@@ -257,6 +262,8 @@ type DiffFile struct {
 
 // SendOptions carries per-turn Agent overrides chosen in the composer.
 type SendOptions struct {
+	PreserveDraft   bool // A queued turn does not own the current editor draft.
+	Attachments     []protocol.Attachment
 	Provider        Provider
 	Model           string
 	PermissionMode  PermissionMode

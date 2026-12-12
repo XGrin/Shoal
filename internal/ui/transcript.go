@@ -447,7 +447,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				})
 				wrap.Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
-						myui.Text(r.text).Selectable().Style(
+						a.userText(r).Style(
 							s.Padding(9, 15), s.Radius(18),
 							s.Background(colUserBubble),
 							s.FontSize(14), s.MaxWidth(520),
@@ -717,13 +717,17 @@ func thinkingSpinner() {
 
 func toolVerb(name string, status client.ToolStatus, lang Lang) string {
 	switch name {
-	case "shoal_delegation_result":
-		return [2]string{"等待子代理结果", "Awaiting subagent"}[lang]
-	case "shoal_list_models":
+	case "shoal_models_list":
 		return [2]string{"查看模型", "List models"}[lang]
-	case "shoal_subagent_agents":
+	case "shoal_agents_list":
 		return [2]string{"查看可用代理", "List agents"}[lang]
-	case "Delegation", "shoal_delegate", "shoal_delegate_many":
+	case "shoal_sessions_list":
+		return [2]string{"列出会话", "List sessions"}[lang]
+	case "shoal_sessions_search":
+		return [2]string{"搜索会话", "Search sessions"}[lang]
+	case "shoal_sessions_read":
+		return [2]string{"读取会话", "Read session"}[lang]
+	case "Delegation", "shoal_subagents_start", "shoal_subagents_start_many":
 		return [2]string{"委派子任务", "Delegate"}[lang]
 	}
 	if status != client.ToolDone {
@@ -753,8 +757,9 @@ func containsDelegation(rows []*transcriptRow) bool {
 
 func isCompletedDelegationCall(tool client.ToolCall) bool {
 	return tool.Status == client.ToolDone &&
-		(tool.Name == "Delegation" || tool.Name == "shoal_delegate" || tool.Name == "shoal_delegate_many" ||
-			(tool.Name == "Search" && (tool.Summary == "shoal_delegate" || tool.Summary == "shoal_delegate_many")))
+		(tool.Name == "Delegation" ||
+			tool.Name == "shoal_subagents_start" || tool.Name == "shoal_subagents_start_many" ||
+			(tool.Name == "Search" && (tool.Summary == "shoal_subagents_start" || tool.Summary == "shoal_subagents_start_many")))
 }
 
 var commandColors = markdown.DefaultCodeColors()

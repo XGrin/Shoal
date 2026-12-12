@@ -1,0 +1,670 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/egoist/mygo/transfer"
+	myui "github.com/egoist/mygo/ui"
+)
+
+func TestComposerTokenBoundaries(t *testing.T) {
+	for text, want := range map[string]string{"看 @目录/文件.go": "@", "/mo": "/", " $review": "$", "test@example.com": "", "$123": "", "https://site/path": "", "```go\n@file": "", "```go\n```\n@file": "@"} {
+		if got := tokenAt(text, utf8.RuneCountInString(text)); got.trigger != want {
+			t.Errorf("%q: %+v", text, got)
+		}
+	}
+}
+
+func TestComposerKeyboardAndExpansion(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("/mod")
+	settleFrames(tt)
+	if !tt.HasText("/model") {
+		t.Fatalf("missing model command, selection %v", app.draft.Peek())
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if tt.HasText("/model") || app.draft.Peek() != "/mod" {
+		t.Fatal("escape changed the draft or left menu open")
+	}
+	tt.Type("e")
+	tt.Frame()
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if !app.modelMenuOpen.Peek() || app.draft.Peek() != "" {
+		t.Fatal("expected /model to open selector")
+	}
+	app.modelMenuOpen.Set(false)
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("@")
+	tt.Frame()
+	if !tt.HasExactText("附件") {
+		t.Fatal("missing mention sections")
+	}
+	tt.Key(0, myui.KeyTab)
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	app.draft.Set("")
+	settleFrames(tt)
+	field := func() float32 {
+		r, ok := tt.Find("Message composer")
+		if !ok {
+			t.Fatal("no composer")
+		}
+		return r.H
+	}
+	h := field()
+	tt.Type(strings.Repeat("换行", 34))
+	settleFrames(tt)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if field() < h+25 {
+		t.Fatalf("wrap did not expand %v -> %v", h, field())
+	}
+	if !tt.Focused("Message composer") {
+		t.Fatal("lost focus on wrap")
+	}
+	app.draft.Set("短")
+	settleFrames(tt)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if field() != h {
+		t.Fatalf("failed to collapse %v -> %v", h, field())
+	}
+	tt.Key(myui.Shift, myui.KeyEnter)
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if field() < h+25 {
+		t.Fatal("explicit line break did not expand")
+	}
+}
+
+type recordingComposer struct {
+	client.Client
+	sent []queuedMessage
+	keys []client.SessionKey
+}
+
+func (c *recordingComposer) SendMessage(_ context.Context, key client.SessionKey, text string, opts client.SendOptions) error {
+	c.sent = append(c.sent, queuedMessage{text: text, opts: opts})
+	c.keys = append(c.keys, key)
+	return nil
+}
+
+func TestComposerQueueDispatch(t *testing.T) {
+	c := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	a.compose.files.Set([]protocol.Attachment{{Name: "a.txt", MIME: "text/plain", Data: []byte("a")}})
+	a.sendMessage()
+	a.draft.Set("second")
+	a.sendMessage()
+	if len(c.sent) != 0 || len(a.compose.queues[sess.Key()]) != 2 {
+		t.Fatal("queue did not collect")
+	}
+	other := sess
+	other.HostID = "other"
+	other.State = client.SessionIdle
+	a.advanceQueue(other)
+	sess.State = client.SessionIdle
+	a.advanceQueue(sess)
+	a.advanceQueue(sess)
+	if len(c.sent) != 1 || c.sent[0].text == "" || len(c.sent[0].opts.Attachments) != 1 || c.keys[0] != sess.Key() {
+		t.Fatalf("wrong dispatch: %+v", c.sent)
+	}
+	sess.State = client.SessionRunning
+	a.advanceQueue(sess)
+	sess.State = client.SessionIdle
+	a.advanceQueue(sess)
+	if len(c.sent) != 2 || c.sent[1].text != "second" || len(c.sent[1].opts.Attachments) > 0 {
+		t.Fatal("wrong second turn")
+	}
+}
+
+func TestComposerMarkdownSelection(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("标记")
+	tt.Frame()
+	app.composerEl.SetTextSelection(0, 2)
+	tt.Key(myui.Cmd, myui.KeyB)
+	tt.Frame()
+	if got := app.draft.Peek(); got != "**标记**" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestComposerClickCommand(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight, PickFiles: func() ([]string, error) { return nil, nil }})
+	tt := myui.NewTester(a.View, 1050, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("/")
+	settleFrames(tt)
+	if err := tt.Click("/settings"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settingsOpen.Peek() {
+		t.Error("click did not open settings")
+	}
+}
+
+func TestComposerAttachmentControls(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "说明.txt")
+	if err := os.WriteFile(path, []byte("example"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, PickFiles: func() ([]string, error) { return []string{path}, nil }})
+	tt := myui.NewTester(a.View, 1050, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Click("添加附件"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, time.Second, "picker", func() bool { return tt.HasText("说明.txt") })
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
+	if err := tt.Click("移除 说明.txt"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.compose.files.Peek()) != 0 {
+		t.Fatal("not removed")
+	}
+	rect, _ := tt.Find("Message composer")
+	if !tt.DropFiles(myui.Point{X: rect.X + 10, Y: rect.Y + 10}, path) {
+		t.Fatal("drop not accepted")
+	}
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
+		t.Fatal(err)
+	}
+	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes()))))
+	tt.Key(myui.Cmd, myui.KeyV)
+	settleFrames(tt)
+	if files := a.compose.files.Peek(); len(files) != 2 || files[1].MIME != "image/png" {
+		t.Fatalf("got %d attachments", len(files))
+	}
+}
+
+type completionStub struct{ client.Client }
+
+func (c completionStub) Hosts() []client.Host {
+	hosts := c.Client.Hosts()
+	for i := range hosts {
+		hosts[i].SupportsComposer = true
+	}
+	return hosts
+}
+func (c completionStub) Complete(_ context.Context, _ string, p protocol.CompletionParams) ([]protocol.Completion, error) {
+	if p.Trigger == "@" {
+		return []protocol.Completion{{Value: "src/中文.go"}, {Value: "src/文件.go"}}, nil
+	}
+	return []protocol.Completion{{Value: "review", Skill: true}}, nil
+}
+
+func TestComposerRemoteChoices(t *testing.T) {
+	a := NewApp(completionStub{client.NewMockClient(client.MockOptions{})}, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1050, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("看看 @src")
+	tt.Frame()
+	tt.Advance(160 * time.Millisecond)
+	waitForUI(t, tt, time.Second, "files", func() bool { return tt.HasText("@src/中文.go") })
+	tt.Key(0, myui.KeyDown)
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if got := a.draft.Peek(); got != "看看 @src/文件.go " {
+		t.Fatalf("wrong replacement %q", got)
+	}
+	tt.Type("$rev")
+	tt.Frame()
+	tt.Advance(160 * time.Millisecond)
+	waitForUI(t, tt, time.Second, "skills", func() bool { return tt.HasText("$review") })
+	tt.Key(0, myui.KeyTab)
+	tt.Frame()
+	if !strings.HasSuffix(a.draft.Peek(), "$review ") {
+		t.Fatal("failed to insert skill")
+	}
+}
+
+func TestComposerQueueEditing(t *testing.T) {
+	c := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	tt := myui.NewTester(a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+	for _, text := range []string{"one", "two"} {
+		a.draft.Set(text)
+		a.sendMessage()
+	}
+	a.draft.Set("unsent")
+	settleFrames(tt)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+	}
+	click("下移")
+	click("编辑")
+	if err := tt.Focus("Queue editor"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Type("updated")
+	tt.Frame()
+	click("保存")
+	if q := a.compose.queues[sess.Key()]; len(q) != 2 || q[0].text != "updated" || q[1].text != "one" || a.draft.Peek() != "unsent" {
+		t.Fatal("editing changed queue order or draft")
+	}
+	click("撤回")
+	sess.State = client.SessionIdle
+	a.advanceQueue(sess)
+	if len(c.sent) != 1 || c.sent[0].text != "one" || !c.sent[0].opts.PreserveDraft {
+		t.Fatal("incorrect queued send")
+	}
+}
+
+func TestComposerListContinuation(t *testing.T) {
+	for text, want := range map[string]string{"- [x] 发版": "- [x] 发版\n- [ ] ", "  1) 测试": "  1) 测试\n  2) ", "  * ": "", "~~~\n- a": "~~~\n- a\n"} {
+		r := []rune(text)
+		l, h, insert := markdownBreak(text, len(r), len(r))
+		if got := string(r[:l]) + insert + string(r[h:]); got != want {
+			t.Errorf("%q -> %q", text, got)
+		}
+	}
+}
+
+func TestComposerReferenceEditing(t *testing.T) {
+	a := NewApp(completionStub{client.NewMockClient(client.MockOptions{})}, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1050, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("检查 @src")
+	tt.Frame()
+	tt.Advance(160 * time.Millisecond)
+	waitForUI(t, tt, time.Second, "file completion", func() bool { return tt.HasText("@src/中文.go") })
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	want := "检查 @src/中文.go "
+	if a.draft.Peek() != want {
+		t.Fatal("lost file path")
+	}
+	tt.Key(0, myui.KeyBackspace)
+	tt.Frame()
+	if a.draft.Peek() != "检查 " {
+		t.Fatalf("partial chip %q", a.draft.Peek())
+	}
+	tt.Key(myui.Cmd, myui.KeyZ)
+	tt.Frame()
+	if a.draft.Peek() != want {
+		t.Fatalf("undo: %q", a.draft.Peek())
+	}
+	if refs := referenceRanges("中文 @\"目录/有 空格.go\" $review \n~~~\n@ignored \n~~~"); len(refs) != 2 || refs[0].file != "目录/有 空格.go" || refs[0].start != 3 {
+		t.Fatalf("refs: %+v", refs)
+	}
+}
+
+type longCommandStub struct{ completionStub }
+
+func (longCommandStub) Complete(context.Context, string, protocol.CompletionParams) ([]protocol.Completion, error) {
+	return []protocol.Completion{{Value: "modern-web-guidance", Detail: strings.Repeat("very long description ", 20), Skill: true}}, nil
+}
+func TestComposerMenuPlacement(t *testing.T) {
+	for _, height := range []float32{660, 480} {
+		a := NewApp(longCommandStub{completionStub{client.NewMockClient(client.MockOptions{})}}, Options{Lang: LangZH})
+		tt := myui.NewTester(a.View, 1000, height)
+		defer tt.Close()
+		settleFrames(tt)
+		a.createSession("", "", false)
+		settleFrames(tt)
+		a.provider.Set("pi")
+		if err := tt.Focus("Message composer"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("/")
+		tt.Frame()
+		tt.Advance(120 * time.Millisecond)
+		if height == 480 {
+			tt.Type("skill:modern")
+			tt.Frame()
+			tt.Advance(120 * time.Millisecond)
+		}
+		waitForUI(t, tt, time.Second, "command", func() bool { return tt.HasText("/skill:modern-web-guidance") })
+		cmd, ok := tt.Find("/skill:modern-web-guidance")
+		area, _ := tt.Find("Message composer")
+		if !ok || cmd.Y < 0 || cmd.Y+cmd.H > area.Y || cmd.X < area.X-2 || cmd.X > area.X+20 {
+			t.Fatalf("menu %+v area %+v", cmd, area)
+		}
+	}
+}
+
+type matchSource struct {
+	completionStub
+	requests chan protocol.CompletionParams
+}
+
+func (c matchSource) Complete(_ context.Context, _ string, p protocol.CompletionParams) ([]protocol.Completion, error) {
+	c.requests <- p
+	if p.Trigger == "/" {
+		return []protocol.Completion{{Value: "review", Skill: true}}, nil
+	}
+	return []protocol.Completion{{Value: "target.go"}}, nil
+}
+
+func TestComposerCatalogAndMentionSearch(t *testing.T) {
+	c := matchSource{completionStub{client.NewMockClient(client.MockOptions{})}, make(chan protocol.CompletionParams, 20)}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1110, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	select {
+	case p := <-c.requests:
+		if p.Trigger != "/" {
+			t.Fatalf("not preloaded: %+v", p)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no prefetch")
+	}
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("/rev")
+	waitForUI(t, tt, time.Second, "preloaded skill", func() bool { return tt.HasText("$review") })
+	tt.Key(myui.Cmd, myui.KeyA)
+	for _, v := range []string{"@", "ta", "rg", "et"} {
+		tt.Type(v)
+		tt.Frame()
+		tt.Advance(25 * time.Millisecond)
+	}
+	tt.Advance(150 * time.Millisecond)
+	waitForUI(t, tt, time.Second, "file search", func() bool { return tt.HasText("@target.go") })
+	if len(c.requests) != 1 {
+		t.Fatalf("expected one file request, got %d", len(c.requests))
+	}
+	if p := <-c.requests; p.Trigger != "@" || p.Query != "target" {
+		t.Fatalf("unexpected request %+v", p)
+	}
+	field, _ := tt.Find("Message composer")
+	row, ok := tt.Find("@target.go")
+	if !ok || row.X < field.X-2 || row.X > field.X+20 {
+		t.Fatalf("popup alignment: row=%+v field=%+v", row, field)
+	}
+	key := a.activeKey.Peek()
+	a.sessionsByH.Set(map[string][]client.Session{key.HostID: {{HostID: key.HostID, ID: "other", Title: "跨项目记录", WorkspaceID: "source"}, {HostID: key.HostID, ID: "child", Title: "跨项目子会话", ParentSessionID: "other"}}})
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Type("@")
+	tt.Frame()
+	tt.Key(0, myui.KeyTab)
+	tt.Key(0, myui.KeyTab)
+	tt.Frame()
+	tt.Type("跨项目")
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	if !tt.HasText("跨项目记录") || tt.HasText("跨项目子会话") {
+		t.Fatal("unexpected conversation list")
+	}
+	tt.Key(0, myui.KeyEnter)
+	waitForUI(t, tt, time.Second, "session reference", func() bool { return a.draft.Peek() == "@「跨项目记录」 " && len(a.compose.files.Peek()) == 0 })
+	if chats := a.compose.chats.Peek(); len(chats) != 1 || chats[0].key.SessionID != "other" {
+		t.Fatalf("wrong chat mention: %+v", chats)
+	}
+	if len(c.requests) != 0 {
+		t.Fatalf("redundant query: %+v", <-c.requests)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestChatMentionDelivery(t *testing.T) {
+	c := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{})
+	sess := a.activeSess.Peek()
+	source := client.SessionKey{HostID: sess.HostID, SessionID: "source"}
+	title := "设计「v2」[讨论]"
+	token := a.compose.mention(source, title)
+	other := source
+	other.SessionID = "other"
+	token2 := a.compose.mention(other, title)
+	if token2 == token {
+		t.Fatal("duplicate titles collided")
+	}
+	// Duplicate titles containing 「」 must still escape brackets so completedReference & prepareChats match cleanly.
+	if text, _ := prepareChats(sess.HostID, token2+" ", a.compose.chats.Peek(), client.SendOptions{}); !strings.Contains(text, "(shoal-chat:other)") {
+		t.Fatalf("duplicate title with brackets failed to convert: token=%q text=%q", token2, text)
+	}
+	for _, draft := range []string{"已移除", "~~~\n" + token + " \n~~~"} {
+		text, opts := prepareChats(sess.HostID, draft, a.compose.chats.Peek(), client.SendOptions{})
+		if len(opts.Attachments) != 0 || chatLink.MatchString(text) {
+			t.Fatalf("unselected or fenced mention converted: text=%q opts=%+v", text, opts)
+		}
+	}
+	if text, opts := prepareChats("different", token, a.compose.chats.Peek(), client.SendOptions{}); len(opts.Attachments) != 0 || chatLink.MatchString(text) {
+		t.Fatalf("cross-host mention converted: text=%q opts=%+v", text, opts)
+	}
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	a.draft.Set(token + " 对照 " + token + " ")
+	a.sendMessage()
+	sess.State = client.SessionIdle
+	a.advanceQueue(sess)
+	if len(c.sent) != 1 || len(c.sent[0].opts.Attachments) != 0 || strings.Contains(c.sent[0].text, ".txt") {
+		t.Fatalf("expected lazy mention with zero attachments: %+v", c.sent)
+	}
+	links := chatLink.FindAllStringSubmatch(c.sent[0].text, -1)
+	if len(links) != 2 || unescapeChat.Replace(links[0][1]) != title || links[1][2] != "source" {
+		t.Fatalf("links: %v", links)
+	}
+}
+
+func TestChatMentionNavigationAndCodeFenceIsolation(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	here := a.activeKey.Peek()
+	var target client.SessionKey
+	for _, sess := range a.sessionsByH.Peek()[here.HostID] {
+		if sess.Key() != here && sess.ParentSessionID == "" {
+			target = sess.Key()
+			break
+		}
+	}
+	if target.SessionID == "" {
+		t.Fatal("missing target")
+	}
+	r := &transcriptRow{text: myui.NewSignal("```\n[代码块示例](shoal-chat:" + target.SessionID + ")\n```\n[引用标题](shoal-chat:" + target.SessionID + ")")}
+	tt := myui.NewTester(func() { a.userText(r) }, 500, 140)
+	defer tt.Close()
+	settleFrames(tt)
+	// Link inside fenced code block must stay literal text, not a clickable button chip.
+	if err := tt.Click("代码块示例"); err == nil {
+		t.Fatal("fenced shoal-chat link should not be clickable")
+	}
+	if err := tt.Click("引用标题"); err != nil {
+		t.Fatal(err)
+	}
+	if a.activeKey.Peek() != target {
+		t.Fatal("link did not open source")
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestDragChatToComposerDeleteAndUndo(t *testing.T) {
+	c := matchSource{completionStub{client.NewMockClient(client.MockOptions{})}, make(chan protocol.CompletionParams, 20)}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1110, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	here := a.activeKey.Peek()
+	box, ok := tt.Find("Message composer")
+	if !ok {
+		t.Fatal("missing composer")
+	}
+	for _, sess := range a.sessionsByH.Peek()[here.HostID] {
+		if sess.Key() == here || sess.ParentSessionID != "" || sess.Title == "" {
+			continue
+		}
+		row, ok := tt.Find(sess.Title)
+		if !ok {
+			continue
+		}
+		tt.Drag(myui.Point{X: row.X + 5, Y: row.Y + row.H/2}, myui.Point{X: box.X + 10, Y: box.Y + 10})
+		waitForUI(t, tt, time.Second, "dragged chat", func() bool { return len(a.compose.chats.Peek()) == 1 })
+		if a.activeKey.Peek() != here || a.compose.chats.Peek()[0].key != sess.Key() {
+			t.Fatal("drag changed session or referenced wrong source")
+		}
+		// Deleting the token removes it from the draft so sending would emit no link.
+		tt.Key(0, myui.KeyBackspace)
+		tt.Frame()
+		if text, _ := prepareChats(here.HostID, a.draft.Peek(), a.compose.chats.Peek(), client.SendOptions{}); chatLink.MatchString(text) {
+			t.Fatalf("deleted mention still converted to link: %q", text)
+		}
+		// Cmd+Z undo restores the token AND preserves the chat mention metadata for sending.
+		tt.Key(myui.Cmd, myui.KeyZ)
+		tt.Frame()
+		if text, _ := prepareChats(here.HostID, a.draft.Peek(), a.compose.chats.Peek(), client.SendOptions{}); !strings.Contains(text, "(shoal-chat:"+sess.ID+")") {
+			t.Fatalf("Cmd+Z undo lost chat mention: draft=%q text=%q", a.draft.Peek(), text)
+		}
+		assertNoFloatingOwnedWrites(t, tt)
+		return
+	}
+	t.Fatal("missing sidebar source")
+}
+
+type failingCatalogClient struct {
+	*recordingComposer
+}
+
+func (f failingCatalogClient) Complete(_ context.Context, _ string, p protocol.CompletionParams) ([]protocol.Completion, error) {
+	if p.Trigger == "/" {
+		return nil, context.DeadlineExceeded
+	}
+	return nil, nil
+}
+
+func TestCompletionMultilineNoMatchesDismissAndSilentPrefetch(t *testing.T) {
+	rec := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
+	c := failingCatalogClient{rec}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1110, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	tt.Advance(100 * time.Millisecond)
+	settleFrames(tt)
+
+	// Background / catalog prefetch error must NOT spam global error banner/toast.
+	if a.bannerErr.Peek() != "" {
+		t.Fatalf("background prefetch should fail silently, got error: %q", a.bannerErr.Peek())
+	}
+
+	// Multiline draft: moving cursor with KeyUp into "@nonexistent_xyz" opens "暂无匹配项",
+	// and pressing KeyDown back to line 2 dismisses it cleanly.
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("@nonexistent_xyz")
+	tt.Key(myui.Shift, myui.KeyEnter)
+	tt.Type("second line")
+	tt.Frame()
+	if tt.HasText("暂无匹配项") {
+		t.Fatal("popup should not be open while cursor is on second line")
+	}
+	tt.Key(0, myui.KeyUp)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText("暂无匹配项") {
+		t.Fatalf("expected '暂无匹配项' popup after KeyUp onto token line, texts=%v", tt.Texts())
+	}
+	tt.Key(0, myui.KeyDown)
+	tt.Advance(20 * time.Millisecond)
+	settleFrames(tt)
+	if tt.HasText("暂无匹配项") {
+		t.Fatal("'暂无匹配项' popup remained stuck after KeyDown to next line")
+	}
+
+	// Queue editing survival: auto-dequeuing q[0] while editing q[1] preserves q[1]'s active edit signal.
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	a.draft.Set("first queued")
+	a.sendMessage()
+	a.draft.Set("second queued")
+	a.sendMessage()
+	settleFrames(tt)
+	q := a.compose.queues[sess.Key()]
+	if len(q) != 2 {
+		t.Fatalf("expected 2 queued items, got %d", len(q))
+	}
+	q[1].edit = myui.NewSignal("editing second")
+	a.compose.setQueue(sess.Key(), q)
+	settleFrames(tt)
+	if err := tt.Focus("Queue editor"); err != nil {
+		t.Fatalf("focus Queue editor failed: %v", err)
+	}
+	sess.State = client.SessionIdle
+	a.advanceQueue(sess)
+	settleFrames(tt)
+	remaining := a.compose.queues[sess.Key()]
+	if len(remaining) != 1 || remaining[0].edit == nil || remaining[0].edit.Peek() != "editing second" {
+		t.Fatalf("expected q[1] edit state preserved after q[0] dequeued, got %+v", remaining)
+	}
+	tt.Type("!")
+	tt.Frame()
+	if got := remaining[0].edit.Peek(); got != "editing second!" {
+		t.Fatalf("expected Queue editor to keep focus across dequeue, got %q", got)
+	}
+
+	// Prune cleans up savedChats and queues for deleted sessions.
+	a.compose.savedChats[client.SessionKey{HostID: sess.HostID, SessionID: "gone"}] = []chatMention{{token: "@「x」"}}
+	a.compose.pruneSessions(sess.HostID, map[string]bool{sess.ID: true})
+	if _, exists := a.compose.savedChats[client.SessionKey{HostID: sess.HostID, SessionID: "gone"}]; exists {
+		t.Fatal("pruneSessions failed to remove deleted session savedChats")
+	}
+
+	assertNoFloatingOwnedWrites(t, tt)
+}

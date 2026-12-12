@@ -167,7 +167,7 @@ func (a *App) desktopSidebar() {
 									)
 								})).Focusable().Role(myui.RoleButton).
 									Label(fmt.Sprintf("%s · %s · %s", sessTitle, sess.Provider, sessionStatusText(cp, sess.State))).
-									OnClick(func() { a.selectSession(sKey, false) }).
+									Drag(sKey).OnClick(func() { a.selectSession(sKey, false) }).
 									ContextMenu(func(m *myui.Menu) {
 										busy := sess.State == client.SessionRunning ||
 											sess.State == client.SessionWaitingApproval ||

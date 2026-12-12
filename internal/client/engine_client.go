@@ -1033,6 +1033,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	hc.host.Address = wsURL
 	hc.host.OS = formatHostOS(hello.OS, hello.Arch)
 	hc.host.EngineVersion = fmt.Sprintf("v%d.%d", hello.ProtocolMajor, hello.ProtocolMinor)
+	hc.host.SupportsComposer = hello.ProtocolMinor >= protocol.ComposerMinor
 	hc.host.SupportsProviderSwitch = hello.ProtocolMinor >= protocol.ProviderSwitchMinor
 	hc.host.SupportsSessionLocations = hello.ProtocolMinor >= protocol.SessionLocationMinor
 	hc.host.SupportsDelegation = hello.ProtocolMinor >= protocol.DelegationMinor
@@ -1673,12 +1674,14 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		}
 		provider = protocol.Provider(opts.Provider)
 	}
+	if len(opts.Attachments) > 0 && !hc.host.SupportsComposer {
+		c.mu.Unlock()
+		return errors.New("update the Engine to send attachments")
+	}
 	needSub := hc.subs[key.SessionID] == ""
 	c.mu.Unlock()
-
 	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()
-
 	if needSub {
 		if err := c.reloadAndSubscribe(callCtx, key.HostID, key.SessionID, rpc); err != nil {
 			return mapRPCError(err)
@@ -1689,7 +1692,7 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		SessionID:       key.SessionID,
 		Provider:        provider,
 		RequestID:       "req-" + uuid.NewString(),
-		Input:           protocol.TurnInput{Text: content},
+		Input:           protocol.TurnInput{Text: content, Attachments: opts.Attachments},
 		Model:           opts.Model,
 		PermissionMode:  protocol.PermissionMode(opts.PermissionMode),
 		ReasoningEffort: opts.ReasoningEffort,
@@ -1701,7 +1704,9 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 	c.mu.Lock()
 	if hc, ok := c.hosts[key.HostID]; ok {
 		if sc, ok := hc.sessions[key.SessionID]; ok {
-			sc.session.Draft = ""
+			if !opts.PreserveDraft {
+				sc.session.Draft = ""
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -3044,4 +3049,29 @@ func formatElapsed(t time.Time) string {
 	default:
 		return fmt.Sprintf("%dd", int(d.Hours()/24))
 	}
+}
+
+func (c *EngineClient) Complete(ctx context.Context, hostID string, p protocol.CompletionParams) ([]protocol.Completion, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var results []protocol.Completion
+	if err := rpc.Call(ctx, protocol.MethodComposerComplete, p, &results); err != nil {
+		return nil, mapRPCError(err)
+	}
+	return results, nil
+}
+
+func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title string) error {
+	rpc, err := c.connectedRPC(key.HostID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	_, err = rpc.UpdateSession(ctx, protocol.SessionUpdateParams{SessionID: key.SessionID, Title: &title})
+	return mapRPCError(err)
 }

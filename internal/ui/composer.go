@@ -192,87 +192,96 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			}
 			stack.Children(func() {
 				a.delegationDock(open, metrics, mode)
-				compact := !centered && mode != layoutMobile
-				cardEl = myui.Column().Style(
-					s.Width(s.Fill), s.Radius(25), s.Padding(15, 11, 11, 11), s.Gap(8),
-					s.Background(colComposerBg),
-					s.BorderWidth(1), s.BorderColor(colComposerEdge),
-					s.Shadow(colComposerLift),
-					s.When(compact, s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(9, 10)),
-					s.When(open.Get, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)),
-				)
+				a.queueView()
+				myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
+					myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2))
+				})
+				expanded := myui.NewSignal(centered)
+				// Both controls remain mounted while the field opens, preserving the IME and selection.
+				trailing := myui.NewMemo(func() float32 {
+					if a.parentRunning() && strings.TrimSpace(a.draft.Get()) != "" {
+						return 34
+					}
+					return 0
+				})
+				progress := myui.AnimateTo(func() float32 {
+					if expanded.Get() {
+						return 1
+					}
+					return 0
+				}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
+				cardEl = myui.Column().Style(s.Width(s.Fill), s.Radius(25), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift),
+					s.Dynamic(func() s.Attr {
+						v := progress.Get()
+						return s.Padding(11.5+4.5*v, 45.5-29.5*v+trailing.Get()*(1-v), 11.5+34.5*v, 45.5-29.5*v)
+					}),
+					s.When(open.Get, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)))
+				cardEl.OnFileDrop(a.addFiles)
+				size := cardEl.Size()
 				cardEl.Children(func() {
-					add := func() {
-						addBtn := myui.Row().Style(
-							s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(colSurfaceSubtle),
-							s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-							s.Cursor(s.CursorPointer), s.NoShrink(true),
-						).Focusable().Role(myui.RoleButton).
-							Label(func() string { return a.str().AddProject }).
-							OnClick(func() { a.openProjectPicker("", true, mode == layoutMobile) })
-						addBtn.Children(func() { glyph(icPlus, 20, s.Palette.Text) })
-
-					}
-					if compact {
-						add()
-					}
-					area := myui.TextArea(a.draft).
-						Lines(1, 6).
-						Placeholder(func() string {
-							if mode == layoutMobile {
-								return a.str().ComposerHintShort
-							}
-							return a.str().ComposerHint
-						})
+					a.cargoView()
+					area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string { return a.str().ComposerHint })
+					// Track the text inset as the editor opens and closes.
+					anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return 45.5 - 29.5*progress.Get() }))
+					cardEl.OnDrop(func(key client.SessionKey, _ myui.Point) {
+						if area.Composing() {
+							return
+						}
+						end := len([]rune(a.draft.Peek()))
+						a.insertChat(area, key, end, end)
+					})
+					referenceKey := a.bindReferences(area)
+					complete := a.completionMenu(area, anchor, centered)
 					area.OnTextKey(func(k myui.TextKey) bool {
+						if complete(k) || referenceKey(k) {
+							return true
+						}
 						if k.Key != myui.KeyEnter {
 							return false
 						}
+						sendMods := myui.Cmd
 						if a.enterToSend.Peek() {
-							if k.Mods == 0 {
-								a.sendMessage()
-								return true
-							}
-							if k.Mods == myui.Cmd || k.Mods == myui.Shift {
-								start, end := area.TextSelection()
-								area.ReplaceText(start, end, "\n")
-								return true
-							}
-							return false
+							sendMods = 0
 						}
-						if k.Mods == myui.Cmd {
+						if k.Mods == sendMods {
 							a.sendMessage()
+							return true
+						}
+						if k.Mods == myui.Cmd || k.Mods == myui.Shift || k.Mods == 0 {
+							start, end := area.TextSelection()
+							area.ReplaceText(markdownBreak(k.Text(), start, end))
 							return true
 						}
 						return false
 					})
 					area.Label("Message composer").Style(
-						s.Width(s.Fill), s.MinHeight(55), s.When(compact, s.MinHeight(24), s.Grow(1), s.MinWidth(0)),
-						s.Background(s.Transparent), s.BorderWidth(0),
-						s.Padding(2, 5), s.FontSize(14),
-					)
+						s.Width(s.Fill), s.MinHeight(func() float32 { return 24 + 32*progress.Get() }), s.MaxHeight(240),
+						s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14))
 					a.composerEl = area
-
-					myui.Show(func() bool { return a.currentHost().ConnState != client.ConnConnected }, func() {
-						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(
-							s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2),
-						)
-					})
-
-					if compact {
+					myui.Watch(func() bool {
+						text := a.draft.Get()
+						width := size.Get().Width
+						if centered || len(a.compose.files.Get()) > 0 || strings.Contains(text, "\n") {
+							return true
+						}
+						if width <= 0 || text == "" {
+							return false
+						}
+						room := width - 93 - trailing.Get()
+						if expanded.Peek() {
+							room -= 32
+						}
+						chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
+						return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
+					}, func(v, _ bool) { expanded.Set(v) })
+					addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(9.5), s.Bottom(9.5), s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+					addBtn.Children(func() { glyph(icPlus, 18, s.Palette.Text) })
+					myui.Row().Style(s.Position(s.Absolute), s.Right(9.5), s.Bottom(9.5), s.Gap(6), s.Align(s.Center)).Children(func() {
+						if mode == layoutMobile && centered {
+							myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
+						}
 						a.sendCircleButton()
-					} else {
-						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-							add()
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-								if mode == layoutMobile {
-									a.modelTrigger()
-								}
-								a.sendCircleButton()
-							})
-						})
-					}
+					})
 				})
 			})
 			// Zeron-style quiet context & controls bar directly underneath the composer card:
@@ -311,6 +320,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				footerEl.Children(func() {
 					a.permissionTrigger()
 					a.composerLocationButton()
+					myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() { a.modelTrigger() })
 				})
 			}
 			if floating {
@@ -1211,14 +1221,12 @@ func popDisabledRow(title, subtitle string) {
 }
 
 func (a *App) sendCircleButton() {
-	// Show Stop whenever the parent turn itself is running or awaiting approval (even if the
-	// user has typed draft text, since mid-turn message queueing is not yet supported). When
-	// merely waiting on background subagents, show the Send arrow so follow-up messages work.
-	isStopping := func() bool {
-		state := a.activeSess.Get().State
-		return state == client.SessionRunning || state == client.SessionWaitingApproval
-	}
+	isStopping := a.parentRunning
+	hasContent := func() bool { return strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 }
 	myui.Show(isStopping, func() {
+		myui.Show(hasContent, func() {
+			iconBtn(icArrowUp, func() string { return [2]string{"加入队列", "Queue message"}[a.lang.Get()] }, a.sendMessage)
+		})
 		btn := myui.Row().Style(
 			s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
 			s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)),
@@ -1231,7 +1239,7 @@ func (a *App) sendCircleButton() {
 		})
 	}, func() {
 		canSend := func() bool {
-			if a.currentHost().ConnState != client.ConnConnected || strings.TrimSpace(a.draft.Get()) == "" {
+			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {
@@ -1243,7 +1251,7 @@ func (a *App) sendCircleButton() {
 		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
 			op := float32(1)
 			if !canSend() {
-				op = 0.4
+				op = 0.2
 			}
 			return s.Of(
 				s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),

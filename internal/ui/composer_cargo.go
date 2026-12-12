@@ -1,0 +1,486 @@
+package ui
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
+)
+
+type queuedMessage struct {
+	id    uint64
+	chats []chatMention
+	edit  *myui.Signal[string]
+	text  string
+	opts  client.SendOptions
+}
+
+type composerState struct {
+	chats      *myui.Signal[[]chatMention]
+	savedChats map[client.SessionKey][]chatMention
+	files      *myui.Signal[[]protocol.Attachment]
+	saved      map[client.SessionKey][]protocol.Attachment
+	queues     map[client.SessionKey][]queuedMessage
+	revision   *myui.Signal[int]
+	waiting    map[client.SessionKey]bool
+	nextQID    uint64
+	thumbCache map[[32]byte]*myui.Bitmap
+}
+
+func newComposerState() composerState {
+	return composerState{
+		chats:      myui.NewSignalFunc[[]chatMention](nil, nil),
+		savedChats: make(map[client.SessionKey][]chatMention),
+		files:      myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
+		saved:      make(map[client.SessionKey][]protocol.Attachment),
+		queues:     make(map[client.SessionKey][]queuedMessage),
+		revision:   myui.NewSignal(0),
+		waiting:    make(map[client.SessionKey]bool),
+		thumbCache: make(map[[32]byte]*myui.Bitmap),
+	}
+}
+
+func (c *composerState) nextQueueID() uint64 {
+	c.nextQID++
+	return c.nextQID
+}
+
+func (c *composerState) switchDraft(prev, next client.SessionKey) {
+	if prev == next && prev.SessionID != "" {
+		return
+	}
+	if prev.SessionID != "" {
+		if chats := c.chats.Peek(); len(chats) > 0 {
+			c.savedChats[prev] = chats
+		} else {
+			delete(c.savedChats, prev)
+		}
+		if files := c.files.Peek(); len(files) > 0 {
+			c.saved[prev] = files
+		} else {
+			delete(c.saved, prev)
+		}
+	}
+	c.chats.Set(c.savedChats[next])
+	delete(c.savedChats, next)
+	c.files.Set(c.saved[next])
+	delete(c.saved, next)
+}
+
+func (c *composerState) purgeSession(key client.SessionKey) {
+	_, hadQueue := c.queues[key]
+	delete(c.queues, key)
+	delete(c.waiting, key)
+	delete(c.saved, key)
+	delete(c.savedChats, key)
+	if hadQueue {
+		c.revision.Set(c.revision.Peek() + 1)
+	}
+}
+
+func (c *composerState) purgeHost(hostID string) {
+	changed := false
+	for k := range c.queues {
+		if k.HostID == hostID {
+			delete(c.queues, k)
+			changed = true
+		}
+	}
+	for k := range c.waiting {
+		if k.HostID == hostID {
+			delete(c.waiting, k)
+		}
+	}
+	for k := range c.saved {
+		if k.HostID == hostID {
+			delete(c.saved, k)
+		}
+	}
+	for k := range c.savedChats {
+		if k.HostID == hostID {
+			delete(c.savedChats, k)
+		}
+	}
+	if changed {
+		c.revision.Set(c.revision.Peek() + 1)
+	}
+}
+
+func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
+	changed := false
+	for k := range c.queues {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.queues, k)
+			changed = true
+		}
+	}
+	for k := range c.waiting {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.waiting, k)
+		}
+	}
+	for k := range c.saved {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.saved, k)
+		}
+	}
+	for k := range c.savedChats {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.savedChats, k)
+		}
+	}
+	if changed {
+		c.revision.Set(c.revision.Peek() + 1)
+	}
+}
+
+func readAttachmentFiles(paths []string) ([]protocol.Attachment, error) {
+	loaded := make([]protocol.Attachment, 0, len(paths))
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("invalid attachment: %s", filepath.Base(path))
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, protocol.MaxAttachmentBytes+1))
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		mime := http.DetectContentType(data)
+		if mime != "image/png" && mime != "image/jpeg" {
+			mime = "text/plain"
+		}
+		loaded = append(loaded, protocol.Attachment{Name: filepath.Base(path), MIME: mime, Data: data})
+	}
+	return loaded, nil
+}
+
+func (a *App) addFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	key, host, ws := a.activeKey.Peek(), a.activeHost.Peek(), a.draftWorkspaceID.Peek()
+	apply := func(loaded []protocol.Attachment, err error) {
+		if key != a.activeKey.Peek() || host != a.activeHost.Peek() || ws != a.draftWorkspaceID.Peek() {
+			return
+		}
+		if err != nil {
+			a.setClientErr(err)
+			return
+		}
+		files := append(slices.Clone(a.compose.files.Peek()), loaded...)
+		if err := protocol.ValidateAttachments(files); err != nil {
+			a.setClientErr(err)
+			return
+		}
+		a.compose.files.Set(files)
+	}
+	if a.ctx == nil {
+		loaded, err := readAttachmentFiles(paths)
+		apply(loaded, err)
+		return
+	}
+	go func() {
+		loaded, err := readAttachmentFiles(paths)
+		a.postUI(func() { apply(loaded, err) })
+	}()
+}
+
+func (a *App) pickAttachments() {
+	if a.pickFiles == nil {
+		return
+	}
+	key, host, ws := a.activeKey.Peek(), a.activeHost.Peek(), a.draftWorkspaceID.Peek()
+	picker := a.pickFiles
+	ctx := myui.Current()
+	go func() {
+		paths, err := picker()
+		if err != nil || len(paths) == 0 {
+			ctx.Post(func() {
+				if key != a.activeKey.Peek() || host != a.activeHost.Peek() || ws != a.draftWorkspaceID.Peek() {
+					return
+				}
+				if err != nil {
+					a.setClientErr(err)
+				}
+			})
+			return
+		}
+		loaded, loadErr := readAttachmentFiles(paths)
+		ctx.Post(func() {
+			if key != a.activeKey.Peek() || host != a.activeHost.Peek() || ws != a.draftWorkspaceID.Peek() {
+				return
+			}
+			if loadErr != nil {
+				a.setClientErr(loadErr)
+				return
+			}
+			files := append(slices.Clone(a.compose.files.Peek()), loaded...)
+			if err := protocol.ValidateAttachments(files); err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.compose.files.Set(files)
+		})
+	}()
+}
+
+func (c *composerState) cachedThumb(data []byte) *myui.Bitmap {
+	sum := sha256.Sum256(data)
+	if bm, ok := c.thumbCache[sum]; ok {
+		return bm
+	}
+	bm, err := myui.DecodeBitmap(data)
+	if err != nil {
+		return nil
+	}
+	if len(c.thumbCache) >= 32 {
+		clear(c.thumbCache)
+	}
+	c.thumbCache[sum] = bm
+	return bm
+}
+
+func (a *App) cargoView() {
+	myui.Dynamic(func() {
+		files := a.compose.files.Get()
+		lang := a.lang.Get()
+		if len(files) == 0 {
+			return
+		}
+		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(94)).Children(func() {
+			myui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+				for i, f := range files {
+					myui.Row().Style(s.Align(s.Center), s.Background(colSurfaceSubtle), s.Radius(10), s.Padding(4, 5), s.Gap(5), s.MaxWidth(216)).Children(func() {
+						if strings.HasPrefix(f.MIME, "image/") {
+							if b := a.compose.cachedThumb(f.Data); b != nil {
+								myui.Image(b).Style(s.Width(32), s.Height(32), s.Radius(6))
+							} else {
+								glyph(icFile, 16, colTextSecondary)
+							}
+						} else {
+							glyph(icFile, 16, colTextSecondary)
+						}
+						myui.Text(f.Name).Style(s.MaxLines(1), s.MinWidth(0), s.FontSize(12))
+						iconBtn(icClose, [2]string{"移除 ", "Remove "}[lang]+f.Name, func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) })
+					})
+				}
+			})
+		})
+	})
+}
+
+func (c *composerState) setQueue(key client.SessionKey, q []queuedMessage) {
+	if len(q) == 0 {
+		delete(c.waiting, key)
+		delete(c.queues, key)
+	} else {
+		c.queues[key] = q
+	}
+	c.revision.Set(c.revision.Peek() + 1)
+}
+
+// Only advance on an observed turn boundary. An idle snapshot repeated
+// before the new turn starts must never dispatch the next message.
+func (a *App) advanceQueue(sess client.Session) {
+	key := sess.Key()
+	if len(a.compose.queues[key]) == 0 {
+		return
+	}
+	if sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval {
+		a.compose.waiting[key] = true
+		return
+	}
+	if !a.compose.waiting[key] {
+		return
+	}
+	delete(a.compose.waiting, key)
+	if sess.State == client.SessionIdle || sess.State == client.SessionWaitingSubagents {
+		a.sendQueued(key)
+	}
+}
+
+func (a *App) sendQueued(key client.SessionKey) {
+	q := a.compose.queues[key]
+	if len(q) == 0 || q[0].edit != nil {
+		return
+	}
+	text, opts := prepareChats(key.HostID, q[0].text, q[0].chats, q[0].opts)
+	opts.PreserveDraft = true
+	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.compose.setQueue(key, slices.Delete(slices.Clone(q), 0, 1))
+}
+
+func (a *App) queueView() {
+	queueItems := myui.NewMemoFunc(func() []queuedMessage {
+		key := a.activeKey.Get()
+		a.compose.revision.Get()
+		return slices.Clone(a.compose.queues[key])
+	}, nil)
+	myui.Show(func() bool { return len(queueItems.Get()) > 0 }, func() {
+		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(14), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge)).Children(func() {
+			myui.For(queueItems.Get, func(m queuedMessage) uint64 { return m.id }, func(m queuedMessage) {
+				id := m.id
+				editing := myui.NewMemo(func() bool {
+					key := a.activeKey.Get()
+					a.compose.revision.Get()
+					q := a.compose.queues[key]
+					if idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id }); idx >= 0 {
+						return q[idx].edit != nil
+					}
+					return false
+				})
+				findIdx := func() (client.SessionKey, []queuedMessage, int) {
+					key := a.activeKey.Peek()
+					q := a.compose.queues[key]
+					idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
+					return key, q, idx
+				}
+				myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(3, 9), s.Gap(4)).Children(func() {
+					myui.Text(func() string {
+						key := a.activeKey.Get()
+						a.compose.revision.Get()
+						if idx := slices.IndexFunc(a.compose.queues[key], func(x queuedMessage) bool { return x.id == id }); idx >= 0 {
+							return fmt.Sprintf("%d", idx+1)
+						}
+						return ""
+					}).Style(s.FontSize(11), s.TextColor(colTextTertiary))
+					myui.Show(editing.Get, func() {
+						_, q, idx := findIdx()
+						if idx < 0 || q[idx].edit == nil {
+							return
+						}
+						editSig := q[idx].edit
+						area := myui.TextArea(editSig).Lines(1, 4)
+						area.Label("Queue editor").Style(s.MinWidth(0), s.Grow(1), s.MinHeight(30), s.Padding(4), s.FontSize(13))
+						iconBtn(icCheck, func() string { return [2]string{"保存", "Save"}[a.lang.Get()] }, func() {
+							key, q, idx := findIdx()
+							if idx < 0 || area.Composing() || messageText(editSig.Peek(), q[idx].opts.Attachments) == "" {
+								return
+							}
+							next := slices.Clone(q)
+							next[idx].text = editSig.Peek()
+							next[idx].edit = nil
+							a.compose.setQueue(key, next)
+						})
+						iconBtn(icClose, func() string { return [2]string{"取消编辑", "Cancel edit"}[a.lang.Get()] }, func() {
+							key, q, idx := findIdx()
+							if idx < 0 {
+								return
+							}
+							next := slices.Clone(q)
+							next[idx].edit = nil
+							a.compose.setQueue(key, next)
+						})
+					})
+					myui.Show(func() bool { return !editing.Get() }, func() {
+						myui.Dynamic(func() {
+							key := a.activeKey.Get()
+							a.compose.revision.Get()
+							lang := a.lang.Get()
+							running := a.parentRunning()
+							q := a.compose.queues[key]
+							idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
+							if idx < 0 {
+								return
+							}
+							cur := q[idx]
+							myui.Text(messageText(cur.text, cur.opts.Attachments)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
+							if idx == 0 && !running {
+								iconBtn(icArrowUp, [2]string{"发送下一条", "Send next"}[lang], func() { a.sendQueued(key) })
+							}
+							if idx > 0 {
+								iconBtn(icArrowUp, [2]string{"上移", "Move up"}[lang], func() {
+									key, q, idx := findIdx()
+									if idx > 0 {
+										next := slices.Clone(q)
+										next[idx], next[idx-1] = next[idx-1], next[idx]
+										a.compose.setQueue(key, next)
+									}
+								})
+							}
+							if idx+1 < len(q) {
+								iconBtn(icArrowDown, [2]string{"下移", "Move down"}[lang], func() {
+									key, q, idx := findIdx()
+									if idx >= 0 && idx+1 < len(q) {
+										next := slices.Clone(q)
+										next[idx], next[idx+1] = next[idx+1], next[idx]
+										a.compose.setQueue(key, next)
+									}
+								})
+							}
+							edit := [2]string{"编辑", "Edit"}[lang]
+							myui.Text(edit).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Cursor(s.CursorPointer)).Role(myui.RoleButton).Label(edit).OnClick(func() {
+								key, q, idx := findIdx()
+								if idx >= 0 {
+									next := slices.Clone(q)
+									next[idx].edit = myui.NewSignal(next[idx].text)
+									a.compose.setQueue(key, next)
+								}
+							})
+							iconBtn(icClose, [2]string{"撤回", "Remove from queue"}[lang], func() {
+								key, q, idx := findIdx()
+								if idx >= 0 {
+									a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
+								}
+							})
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+func (a *App) parentRunning() bool {
+	state := a.activeSess.Get().State
+	return state == client.SessionRunning || state == client.SessionWaitingApproval
+}
+
+func messageText(draft string, files []protocol.Attachment) string {
+	text := strings.TrimSpace(draft)
+	if len(files) == 0 {
+		return text
+	}
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.Name
+	}
+	return strings.TrimSpace(text + "\n📎 " + strings.Join(names, ", "))
+}
+
+func (a *App) attach(file protocol.Attachment) bool {
+	files := append(slices.Clone(a.compose.files.Peek()), file)
+	if err := protocol.ValidateAttachments(files); err != nil {
+		a.setClientErr(err)
+		return false
+	}
+	a.compose.files.Set(files)
+	return true
+}
+
+func (a *App) nextClipboardImageName() string {
+	files := a.compose.files.Peek()
+	name := "clipboard.png"
+	for n := 2; slices.ContainsFunc(files, func(f protocol.Attachment) bool { return f.Name == name }); n++ {
+		name = fmt.Sprintf("clipboard-%d.png", n)
+	}
+	return name
+}

@@ -352,7 +352,9 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 			s.Title = trimmed
 		}
 	}
-	s.Draft = ""
+	if !opts.PreserveDraft {
+		s.Draft = ""
+	}
 	s.State = SessionRunning
 	s.ElapsedLabel = "运行中"
 	s.UpdatedAt = time.Now()

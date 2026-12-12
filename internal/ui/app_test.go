@@ -1153,7 +1153,7 @@ func TestSubagentActivityReplacesSuccessfulToolRow(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
 	tool := newTranscriptRow(client.Item{
 		ID: "call", TurnID: "turn", Kind: client.ItemToolCall, Tool: &client.ToolCall{
-			Name: "Search", Summary: "shoal_delegate", Status: client.ToolDone,
+			Name: "Search", Summary: "shoal_subagents_start", Status: client.ToolDone,
 		},
 	})
 	child := newTranscriptRow(client.Item{
@@ -1200,12 +1200,12 @@ func TestApprovalDigitsInComposer(t *testing.T) {
 
 func TestToolDisclosureRequiresDetails(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
-	tc := client.ToolCall{Name: "shoal_delegate", Summary: "Pi", Status: client.ToolFailed}
+	tc := client.ToolCall{Name: "shoal_subagents_start", Summary: "Pi", Status: client.ToolFailed}
 	row := newTranscriptRow(client.Item{ID: "call", Kind: client.ItemToolCall, Tool: &tc})
 	tt := myui.NewTester(func() { app.renderToolActivity(row) }, 680, 240)
 	defer tt.Close()
 	tt.Frame()
-	_ = tt.Click("shoal_delegate Pi")
+	_ = tt.Click("shoal_subagents_start Pi")
 	tt.Frame()
 	if row.expanded.Peek() {
 		t.Fatal("empty failure expanded")
@@ -1213,7 +1213,7 @@ func TestToolDisclosureRequiresDetails(t *testing.T) {
 	tc.Output = "permission denied"
 	row.tool.Set(tc)
 	tt.Frame()
-	if err := tt.Click("shoal_delegate Pi"); err != nil {
+	if err := tt.Click("shoal_subagents_start Pi"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -1374,7 +1374,8 @@ func rectsOverlap(a, b myui.Rect) bool {
 func assertNoFloatingOwnedWrites(t *testing.T, tt *myui.Tester) {
 	t.Helper()
 	for _, w := range tt.OwnedWrites() {
-		if strings.Contains(w, "transcript.go") || strings.Contains(w, "composer.go") || strings.Contains(w, "delegation.go") || strings.Contains(w, "state.go") {
+		if strings.Contains(w, "transcript.go") || strings.Contains(w, "composer.go") || strings.Contains(w, "delegation.go") || strings.Contains(w, "state.go") ||
+			strings.Contains(w, "composer_completion.go") || strings.Contains(w, "composer_cargo.go") || strings.Contains(w, "composer_tokens.go") || strings.Contains(w, "chat_mentions.go") {
 			t.Fatalf("unexpected owned write in floating composer/transcript files: %s", w)
 		}
 	}

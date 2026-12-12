@@ -167,11 +167,15 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 
 	var initResp struct {
 		AgentCapabilities struct {
-			LoadSession bool `json:"loadSession"`
+			LoadSession        bool `json:"loadSession"`
+			PromptCapabilities struct {
+				Image bool `json:"image"`
+			} `json:"promptCapabilities"`
 		} `json:"agentCapabilities"`
 	}
 	_ = json.Unmarshal(initRaw, &initResp)
 	s.canLoadSession = initResp.AgentCapabilities.LoadSession
+	s.canPromptImage = initResp.AgentCapabilities.PromptCapabilities.Image
 
 	cwd := opts.CWD
 	if cwd == "" {
@@ -229,11 +233,13 @@ type pendingPerm struct {
 }
 
 type session struct {
+	commands       []protocol.Completion
 	proc           *platform.ManagedProcess
 	rpc            *harness.StdioRPC
 	stderr         *harness.StderrTail
 	sessionID      string
 	canLoadSession bool
+	canPromptImage bool
 	events         chan harness.Event
 	nextCorrID     atomic.Int64
 	nextMsgSeq     atomic.Int64
@@ -251,6 +257,9 @@ func (s *session) ProviderSessionID() string    { return s.sessionID }
 func (s *session) Events() <-chan harness.Event { return s.events }
 
 func (s *session) Prompt(_ context.Context, input harness.PromptInput) error {
+	if len(input.Images) > 0 && !s.canPromptImage {
+		return fmt.Errorf("ACP agent does not support image prompts")
+	}
 	reqID := s.rpc.ReserveID()
 	s.mu.Lock()
 	if s.closed {
@@ -265,11 +274,13 @@ func (s *session) Prompt(_ context.Context, input harness.PromptInput) error {
 
 	// Send session/prompt as a barrier request with pre-assigned ID so its response is handled
 	// strictly after all preceding session/update chunks on stdout and never collides with stale IDs.
+	blocks := []map[string]any{{"type": "text", "text": input.Text}}
+	for _, f := range input.Images {
+		blocks = append(blocks, map[string]any{"type": "image", "data": f.Data, "mimeType": f.MIME})
+	}
 	if err := s.rpc.SendBarrierRequestWithID(reqID, "session/prompt", map[string]any{
 		"sessionId": s.sessionID,
-		"prompt": []map[string]any{
-			{"type": "text", "text": input.Text},
-		},
+		"prompt":    blocks,
 	}); err != nil {
 		s.mu.Lock()
 		s.turnActive = false
@@ -411,6 +422,20 @@ func (s *session) handleSessionUpdate(raw json.RawMessage) {
 	}
 	kind, _ := env.Update["sessionUpdate"].(string)
 	switch kind {
+	case "available_commands_update":
+		var commands []protocol.Completion
+		list, _ := env.Update["availableCommands"].([]any)
+		for _, v := range list {
+			c, _ := v.(map[string]any)
+			name, _ := c["name"].(string)
+			detail, _ := c["description"].(string)
+			if name != "" {
+				commands = append(commands, protocol.Completion{Value: name, Detail: detail})
+			}
+		}
+		s.mu.Lock()
+		s.commands = commands
+		s.mu.Unlock()
 	case "agent_message_chunk":
 		text := extractContentText(env.Update["content"])
 		if text == "" {
@@ -602,4 +627,10 @@ func extractRawInput(v any) (command, path string) {
 		}
 	}
 	return command, path
+}
+
+func (s *session) Commands(context.Context, string) ([]protocol.Completion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.commands, nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -552,7 +553,7 @@ func TestRealPiDelegationTool(t *testing.T) {
 	defer session.Close()
 	if err := session.Prompt(ctx, harness.PromptInput{
 		Model: os.Getenv("SHOAL_TEST_PI_MODEL"), ReasoningEffort: "low",
-		Text: "I authorize delegation. Call the shoal_delegate tool once with task 'Summarize the word orchard' and provider 'pi'. This is a test of the tool. Do not use files or shell commands.",
+		Text: "I authorize delegation. Call the shoal_subagents_start tool once with task 'Summarize the word orchard' and provider 'pi'. This is a test of the tool. Do not use files or shell commands.",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -570,5 +571,55 @@ func TestRealPiDelegationTool(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("Pi did not invoke the delegation tool")
 		}
+	}
+}
+
+func TestPiReadOnlyToolsAllowlistAndSessionToolRouting(t *testing.T) {
+	gotBoth := piReadOnlyToolsArg(true, true)
+	for _, want := range []string{
+		"read", "grep", "find", "ls",
+		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read",
+		"shoal_subagents_start", "shoal_subagents_start_many", "shoal_models_list", "shoal_agents_list",
+	} {
+		if !strings.Contains(","+gotBoth+",", ","+want+",") {
+			t.Fatalf("read-only tools allowlist missing %q: %s", want, gotBoth)
+		}
+	}
+	gotSubagent := piReadOnlyToolsArg(false, true)
+	if strings.Contains(gotSubagent, "shoal_subagents_start") || !strings.Contains(gotSubagent, "shoal_sessions_read") {
+		t.Fatalf("subagent read-only tools allowlist mismatch: %s", gotSubagent)
+	}
+
+	// Subagent session (delegation == nil, sessionTools != nil) routes shoal_sessions_read via extension_ui_response.
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	sr, sw := io.Pipe()
+	defer sr.Close()
+	defer sw.Close()
+	sessCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rpc := newPiRPC(pw, sr)
+	defer rpc.Close()
+	s := &session{
+		rpc: rpc,
+		sessionTools: &harness.SessionTools{
+			Call: func(_ context.Context, name string, args json.RawMessage) (string, error) {
+				return name + ":" + string(args), nil
+			},
+		},
+		ctx:    sessCtx,
+		cancel: cancel,
+	}
+	lineCh := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		n, _ := pr.Read(buf)
+		lineCh <- string(buf[:n])
+	}()
+	s.handleShoalToolRequest("ui-1", "shoal:shoal_sessions_read", `{"session_id":"s1"}`)
+	got := <-lineCh
+	if !strings.Contains(got, `"extension_ui_response"`) || !strings.Contains(got, `"ui-1"`) || !strings.Contains(got, `shoal_sessions_read`) {
+		t.Fatalf("unexpected extension_ui_response: %s", got)
 	}
 }

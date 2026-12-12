@@ -72,6 +72,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		return client.NewMockClient(client.MockOptions{}), nil
 	}
 
+	opts.PickFiles = func() ([]string, error) { return mygo.Dialog.Open(mygo.OpenDialogOptions{Multiple: true}) }
 	opts.PickDirectory = func() (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Title:             "Select Project Folder",

@@ -387,10 +387,35 @@ func TestRealCodexAppServerHandshake(t *testing.T) {
 }
 
 func TestFailedDelegateDetail(t *testing.T) {
-	s := &session{events: make(chan harness.Event, 1)}
-	s.handleNotification("item/completed", json.RawMessage(`{"item":{"type":"dynamicToolCall","id":"call","tool":"shoal_delegate","status":"failed","success":false,"contentItems":[{"type":"inputText","text":"permission denied"},{"type":"inputText","text":"read-only"}]}}`))
+	s := &session{events: make(chan harness.Event, 2)}
+	s.handleNotification("item/completed", json.RawMessage(`{"item":{"type":"dynamicToolCall","id":"call","tool":"shoal_subagents_start","status":"failed","success":false,"contentItems":[{"type":"inputText","text":"permission denied"},{"type":"inputText","text":"read-only"}]}}`))
 	ev := <-s.events
-	if ev.Tool == nil || ev.Tool.Status != "failed" || ev.Tool.Output != "permission denied\nread-only" {
+	if ev.Tool == nil || ev.Tool.Category != "Delegation" || ev.Tool.Status != "failed" || ev.Tool.Output != "permission denied\nread-only" {
 		t.Fatalf("missing error detail: %+v", ev.Tool)
+	}
+	s.handleNotification("item/completed", json.RawMessage(`{"item":{"type":"dynamicToolCall","id":"call2","tool":"shoal_sessions_read","arguments":{"session_id":"sess-42"},"status":"completed","success":true,"contentItems":[{"type":"inputText","text":"{}"}]}}`))
+	ev2 := <-s.events
+	if ev2.Tool == nil || ev2.Tool.Category != "Sessions" || ev2.Tool.Summary != "sess-42" || ev2.Tool.Status != "completed" {
+		t.Fatalf("unexpected session tool event: %+v", ev2.Tool)
+	}
+}
+
+func TestCodexToolSchemasAndDynamicSessionToolDispatch(t *testing.T) {
+	var names []string
+	for _, raw := range append(delegationTools(), sessionTools()...) {
+		var meta struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil || meta.Name == "" {
+			t.Fatalf("invalid tool schema: %s (%v)", raw, err)
+		}
+		names = append(names, meta.Name)
+	}
+	want := []string{
+		"shoal_subagents_start", "shoal_subagents_start_many", "shoal_models_list", "shoal_agents_list",
+		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read",
+	}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("tool names = %v, want %v", names, want)
 	}
 }

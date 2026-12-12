@@ -128,6 +128,10 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		return err
 	}
 
+	if len(frame) > MaxFrameBytes {
+		c.deletePending(id)
+		return errors.New("message exceeds 4 MiB transport limit")
+	}
 	c.writeMu.Lock()
 	writeErr := c.ws.Write(ctx, websocket.MessageText, frame)
 	c.writeMu.Unlock()

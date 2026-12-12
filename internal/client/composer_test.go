@@ -1,0 +1,102 @@
+package client_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+func TestComposerAcrossEngine(t *testing.T) {
+	prompts := make(chan string, 2)
+	adapter := &fakeAdapter{provider: protocol.ProviderPi, onPrompt: func(_ context.Context, s *fakeSession, text string) {
+		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reference answer" + strings.Repeat("中文", 2000)}
+		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		prompts <- text
+	}}
+	_, _, url, token := startTestEngineServer(t, adapter)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{ID: "local", Kind: client.HostLocal, URL: url, Token: token})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for _, path := range []string{"src/消息.go", ".agents/skills/review/SKILL.md", ".git/private.go"} {
+		path = filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "project", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := protocol.CompletionParams{WorkspaceID: ws.ID, SessionID: sess.ID, Provider: protocol.ProviderPi, Trigger: "@", Query: ".go"}
+	matches, err := c.Complete(ctx, "local", p)
+	if err != nil || len(matches) != 1 || matches[0].Value != "src/消息.go" {
+		t.Fatalf("files: %v %v", matches, err)
+	}
+	p.Trigger = "$"
+	p.Query = "rev"
+	matches, err = c.Complete(ctx, "local", p)
+	if err != nil || len(matches) != 1 || matches[0].Value != "review" || !matches[0].Skill {
+		t.Fatalf("skills: %v %v", matches, err)
+	}
+	if _, err = c.Complete(ctx, "local", protocol.CompletionParams{Trigger: "@", WorkspaceID: ws.ID, WorktreePath: t.TempDir()}); err == nil {
+		t.Fatal("unregistered directory accepted")
+	}
+	p.WorkspaceID = "another"
+	if _, err = c.Complete(ctx, "local", p); err == nil {
+		t.Fatal("mixed workspaces accepted")
+	}
+	if err = c.RenameSession(ctx, sess.Key(), "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	opts := client.SendOptions{Attachments: []protocol.Attachment{{Name: "ref.txt", MIME: "text/plain", Data: []byte("private attachment body")}}}
+	if err = c.SendMessage(ctx, sess.Key(), "inspect", opts); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case text := <-prompts:
+		if !strings.Contains(text, "private attachment body") {
+			t.Fatal("missing attachment")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Mentioning another session via [title](shoal-chat:<id>) sends lazy reference metadata, never the body.
+	other, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SendMessage(ctx, other.Key(), "refer to [renamed](shoal-chat:"+sess.ID+")", client.SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case text := <-prompts:
+		if !strings.Contains(text, "shoal_sessions_read") || !strings.Contains(text, sess.ID) {
+			t.Fatalf("missing lazy session reference metadata: %s", text)
+		}
+		if strings.Contains(text, "reference answer") {
+			t.Fatalf("eager history body should not be injected into prompt: %s", text)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
