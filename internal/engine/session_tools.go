@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -39,6 +41,8 @@ func (e *Engine) sessionTools(currentSessionID string) *harness.SessionTools {
 				return "", err
 			}
 			switch name {
+			case "shoal_suggest_title":
+				return e.suggestTitle(currentSessionID, args)
 			case "shoal_sessions_list":
 				return e.callSessionsList(currentSessionID, args)
 			case "shoal_sessions_search":
@@ -612,4 +616,42 @@ func inFencedCode(before string) bool {
 		}
 	}
 	return fence != ""
+}
+
+// A model may name only its own first active turn. Check the provisional
+// title inside the write transaction so a concurrent manual edit wins.
+func (e *Engine) suggestTitle(id string, args json.RawMessage) (string, error) {
+	var input struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return "", err
+	}
+	return e.applySuggestedTitle(id, input.Title)
+}
+
+func (e *Engine) applySuggestedTitle(id, title string) (string, error) {
+	title = strings.TrimSpace(title)
+	if title == "" || utf8.RuneCountInString(title) > 64 || strings.IndexFunc(title, unicode.IsControl) >= 0 {
+		return "", errors.New("expected a single-line title of 1–64 characters")
+	}
+	unchanged := errors.New("title already set")
+	_, ev, err := e.store.UpdateSessionValidated(protocol.SessionUpdateParams{SessionID: id, Title: &title}, func(s protocol.Session) error {
+		e.pubMu.Lock()
+		defer e.pubMu.Unlock()
+		expected, ok := e.pendingTitles[s.ActiveTurnID]
+		if !ok || s.ParentSessionID != "" || expected != s.Title {
+			return unchanged
+		}
+		delete(e.pendingTitles, s.ActiveTurnID)
+		return nil
+	})
+	if errors.Is(err, unchanged) {
+		return "Existing title retained.", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	e.publish(ev)
+	return "Title saved.", nil
 }

@@ -193,6 +193,7 @@ export default function shoalPermissionGate(pi) {
     register("shoal_agents_list", "List available subagent providers and models.", Type.Object({}));
   }
   if (sessionTools) {
+    register("shoal_suggest_title", "Suggest a sidebar title for this new session only when Shoal requests it.", Type.Object({title: Type.String({minLength:1,maxLength:64})}));
     register("shoal_sessions_list", "List Shoal sessions on this host ordered by updated time, supporting cross-project filtering, state filtering, and pagination.",
       Type.Object({
         workspace_id: Type.Optional(Type.String()),
@@ -688,7 +689,7 @@ func writePermissionGateExtension(delegation bool) (dir, filePath string, err er
 func piReadOnlyToolsArg(hasDelegation, hasSessionTools bool) string {
 	tools := []string{"read", "grep", "find", "ls"}
 	if hasSessionTools {
-		tools = append(tools, "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read")
+		tools = append(tools, "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_suggest_title")
 	}
 	if hasDelegation {
 		tools = append(tools, "shoal_subagents_start", "shoal_subagents_start_many", "shoal_models_list", "shoal_agents_list")
@@ -943,7 +944,7 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	s.lastStopReason = ""
 	s.mu.Unlock()
 
-	params := map[string]any{"type": "prompt", "message": input.Text}
+	params := map[string]any{"type": "prompt", "message": input.AgentText()}
 	var images []map[string]any
 	for _, f := range input.Images {
 		images = append(images, map[string]any{"type": "image", "data": f.Data, "mimeType": f.MIME})
@@ -1451,7 +1452,7 @@ func buildPiToolInfo(id, name string, args map[string]any, output, status string
 	case "shoal_subagents_start", "shoal_subagents_start_many":
 		cat = "Delegation"
 		displayName = lower
-	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read":
+	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_suggest_title":
 		cat = "Sessions"
 		displayName = lower
 	case "shoal_models_list", "shoal_agents_list":

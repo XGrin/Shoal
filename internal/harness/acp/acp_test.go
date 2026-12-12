@@ -291,3 +291,16 @@ func TestContextUsage(t *testing.T) {
 		t.Fatal("wrong occupancy")
 	}
 }
+
+func TestNativeSessionTitle(t *testing.T) {
+	s := session{sessionID: "a", events: make(chan harness.Event, 3), turnActive: true}
+	raw := json.RawMessage(`{"sessionId":"a","update":{"sessionUpdate":"session_info_update","title":"图片预览"}}`)
+	s.handleSessionUpdate(raw, true)
+	s.handleSessionUpdate(raw, false)
+	if len(s.events) != 1 {
+		t.Fatal("expected one live update")
+	}
+	if e := <-s.events; e.Kind != harness.EventSessionTitle || e.Text != "图片预览" {
+		t.Fatal("title lost")
+	}
+}

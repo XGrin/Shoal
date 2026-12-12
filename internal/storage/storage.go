@@ -766,7 +766,30 @@ func (s *Store) StartTurnTx(
 	return s.startTurnTx(clientID, params, turnOrigin{})
 }
 
+// StartUserTurn returns the provisional title selected in the accepting transaction.
+// An empty title means that this turn may not suggest a session name.
+func (s *Store) StartUserTurn(clientID string, params protocol.TurnStartParams) (protocol.TurnStartResult, string, []protocol.SessionEvent, bool, error) {
+	var title string
+	res, _, events, dup, err := s.startTurnTx(clientID, params, turnOrigin{initialTitle: &title})
+	return res, title, events, dup, err
+}
+
+func initialTitle(text, fallback string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#> "))
+		if line == "" {
+			continue
+		}
+		if runes := []rune(line); len(runes) > 36 {
+			return string(runes[:36]) + "…"
+		}
+		return line
+	}
+	return fallback
+}
+
 type turnOrigin struct {
+	initialTitle *string
 	parentTurnID string
 	wakePrompt   *string
 }
@@ -853,14 +876,17 @@ func (s *Store) startTurnTx(
 		*origin.wakePrompt = prompt
 	}
 
-	// Update session title on first prompt if still default.
 	newTitle := sess.Title
-	if origin.wakePrompt == nil && (newTitle == "New session" || strings.HasPrefix(newTitle, "新会话")) {
-		runes := []rune(strings.TrimSpace(params.Input.Text))
-		if len(runes) > 36 {
-			newTitle = string(runes[:36]) + "…"
-		} else if len(runes) > 0 {
-			newTitle = string(runes)
+	if origin.wakePrompt == nil && (sess.Title == "New session" || sess.Title == "新会话") {
+		var prior bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=? AND id<>?)", sess.ID, turn.ID).Scan(&prior); err != nil {
+			return res, userItem, nil, false, err
+		}
+		if !prior {
+			newTitle = initialTitle(params.Input.Text, sess.Title)
+			if origin.initialTitle != nil && sess.ParentSessionID == "" {
+				*origin.initialTitle = newTitle
+			}
 		}
 	}
 	newModel := sess.Model

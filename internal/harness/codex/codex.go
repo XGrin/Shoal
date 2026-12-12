@@ -485,7 +485,7 @@ func (s *session) ProviderSessionID() string    { return s.threadID }
 func (s *session) Events() <-chan harness.Event { return s.events }
 
 func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
-	blocks := []map[string]any{{"type": "text", "text": input.Text}}
+	blocks := []map[string]any{{"type": "text", "text": input.AgentText()}}
 	for _, f := range input.Images {
 		blocks = append(blocks, map[string]any{"type": "image", "url": "data:" + f.MIME + ";base64," + base64.StdEncoding.EncodeToString(f.Data)})
 	}

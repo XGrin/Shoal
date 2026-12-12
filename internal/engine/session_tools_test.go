@@ -407,3 +407,73 @@ func (s *captureSession) Cancel(context.Context) error                        { 
 func (s *captureSession) RespondApproval(context.Context, string, bool) error { return nil }
 func (s *captureSession) Events() <-chan harness.Event                        { return s.events }
 func (s *captureSession) Close() error                                        { close(s.events); return nil }
+
+func TestAgentTitleOnFirstTurn(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		var tools *harness.SessionTools
+		inputs := make(chan harness.PromptInput, 1)
+		done := make(chan error, 1)
+		var eng *Engine
+		var id string
+		fake := &captureAdapter{provider: protocol.ProviderPi, onStart: func(o harness.StartOptions) { tools = o.SessionTools }, onPrompt: func(in harness.PromptInput) {
+			inputs <- in
+			if manual {
+				title := "新会话测试计划"
+				if _, err := eng.UpdateSession(protocol.SessionUpdateParams{SessionID: id, Title: &title}); err != nil {
+					done <- err
+					return
+				}
+			}
+			for _, raw := range []string{`{"title":"图片预览优化"}`, `{"title":"重复建议"}`} {
+				if _, err := tools.Call(context.Background(), "shoal_suggest_title", json.RawMessage(raw)); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}}
+		var err error
+		eng, err = Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{fake}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer eng.Close()
+		w, err := eng.AddWorkspace(protocol.WorkspaceAddParams{RootPath: t.TempDir(), Name: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := eng.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: protocol.ProviderPi})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = s.ID
+		model := "test"
+		if _, err := eng.UpdateSession(protocol.SessionUpdateParams{SessionID: id, Model: &model}); err != nil {
+			t.Fatal(err)
+		}
+		const msg = "#\n请帮我改善粘贴图片后的预览效果"
+		if _, err = eng.StartTurn(context.Background(), "tester", protocol.TurnStartParams{SessionID: id, RequestID: "title", Input: protocol.TurnInput{Text: msg}}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no title suggestion")
+		}
+		in := <-inputs
+		if in.Text != msg || !strings.Contains(in.AgentText(), "shoal_suggest_title") {
+			t.Fatal("incorrect prompt boundary")
+		}
+		got, err := eng.Store().GetSession(id)
+		want := "图片预览优化"
+		if manual {
+			want = "新会话测试计划"
+		}
+		if err != nil || got.Title != want {
+			t.Fatalf("title=%q want %q err=%v", got.Title, want, err)
+		}
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/platform"
@@ -147,6 +148,7 @@ type Engine struct {
 	installMu sync.Mutex // serializes host-wide global package installs
 
 	pubMu               sync.Mutex
+	pendingTitles       map[string]string // first turn ID -> provisional label, guarded by pubMu
 	subs                map[string]map[string]*subscriber
 	nextDeleteHookID    uint64
 	sessionDeletedHooks map[uint64]func(sessionID string)
@@ -226,6 +228,7 @@ func Open(cfg Config) (*Engine, error) {
 		wakeFailures:        make(map[string]wakeRetryState),
 		wakeTurns:           make(map[string]bool),
 		live:                make(map[string]*liveSession),
+		pendingTitles:       make(map[string]string),
 		cancelPending:       make(map[string]bool),
 		subs:                make(map[string]map[string]*subscriber),
 		sessionDeletedHooks: make(map[uint64]func(sessionID string)),
@@ -660,7 +663,7 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 		return protocol.TurnStartResult{}, storage.ErrDelegationPermission
 	}
 
-	res, _, events, dup, err := e.store.StartTurnTx(clientID, params)
+	res, title, events, dup, err := e.store.StartUserTurn(clientID, params)
 	if err != nil {
 		return protocol.TurnStartResult{}, err
 	}
@@ -669,6 +672,12 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	}
 	e.clearWakeFailures(params.SessionID)
 	prompt := harness.PromptInput{Text: params.Input.Text, Model: params.Model, ReasoningEffort: params.ReasoningEffort}
+	if title != "" {
+		e.pubMu.Lock()
+		e.pendingTitles[res.Turn.ID] = title
+		e.pubMu.Unlock()
+		prompt.RequestTitle = supportsSessionTools(provider)
+	}
 	if refNote := e.referencedSessionsPrompt(params.SessionID, provider, params.Input.Text); refNote != "" {
 		prompt.Text += refNote
 	}
@@ -953,6 +962,10 @@ func (e *Engine) detachSubscriber(sub *subscriber) {
 
 func (e *Engine) publish(ev protocol.SessionEvent) {
 	e.pubMu.Lock()
+	switch ev.Kind {
+	case protocol.EventTurnFinished, protocol.EventTurnCancelled, protocol.EventTurnFailed, protocol.EventTurnInterrupted:
+		delete(e.pendingTitles, ev.TurnID)
+	}
 	group := e.subs[ev.SessionID]
 	targets := make([]*subscriber, 0, len(group))
 	for _, sub := range group {
@@ -1244,6 +1257,16 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				}
 			}
 
+		case harness.EventSessionTitle:
+			if turnID != "" {
+				title := []rune(strings.Join(strings.FieldsFunc(ev.Text, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " "))
+				if len(title) == 0 {
+					continue
+				}
+				if _, err := e.applySuggestedTitle(ls.sessionID, string(title[:min(len(title), 64)])); err != nil {
+					slog.Error("save session title", "error", err)
+				}
+			}
 		case harness.EventContextUsage:
 			if ev.UsageTurnID != "" {
 				turnID = ev.UsageTurnID
@@ -1425,7 +1448,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			}
 
 		case harness.EventToolStarted, harness.EventToolUpdated, harness.EventToolCompleted:
-			if turnID == "" || ev.Tool == nil {
+			if turnID == "" || ev.Tool == nil || ev.Tool.Name == "shoal_suggest_title" {
 				continue
 			}
 			key := ev.Tool.ToolCallID

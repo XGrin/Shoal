@@ -438,6 +438,13 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 	}
 	kind, _ := env.Update["sessionUpdate"].(string)
 	switch kind {
+	case "session_info_update":
+		s.mu.Lock()
+		active := s.turnActive
+		s.mu.Unlock()
+		if title, _ := env.Update["title"].(string); !replay && active && strings.TrimSpace(title) != "" {
+			s.emit(harness.Event{Kind: harness.EventSessionTitle, Text: title})
+		}
 	case "usage_update":
 		s.mu.Lock()
 		active := s.turnActive

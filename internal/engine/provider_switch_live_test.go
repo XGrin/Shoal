@@ -327,3 +327,55 @@ func TestRealPiChildStop(t *testing.T) {
 		t.Fatalf("unexpected file after stop: %v", err)
 	}
 }
+
+func TestLivePiSessionTitle(t *testing.T) {
+	model := os.Getenv("SHOAL_TEST_PI_MODEL")
+	if os.Getenv("SHOAL_SMOKE_PI_TITLE") != "1" || model == "" {
+		t.Skip("requires configured Pi and SHOAL_TEST_PI_MODEL")
+	}
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{pi.NewAdapter(pi.Config{})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{Provider: protocol.ProviderPi, Model: model, PermissionMode: protocol.PermReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const prompt = "请用一句话解释为什么海水是咸的。请直接用中文回答。"
+	turn, err := eng.StartTurn(ctx, "title-smoke", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: prompt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := eng.Subscribe(sess.ID, turn.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatal("subscription ended")
+			}
+			switch ev.Kind {
+			case protocol.EventTurnFailed, protocol.EventTurnCancelled, protocol.EventApprovalRequested:
+				t.Fatalf("unexpected event: %s", ev.Kind)
+			case protocol.EventTurnFinished:
+				state, err := eng.Store().GetSession(sess.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if state.Title == prompt || state.Title == sess.Title || state.Title == "" {
+					t.Fatal("no generated title")
+				}
+				t.Logf("generated title %q", state.Title)
+				return
+			}
+		}
+	}
+}

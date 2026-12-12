@@ -421,7 +421,7 @@ func TestCodexToolSchemasAndDynamicSessionToolDispatch(t *testing.T) {
 	}
 	want := []string{
 		"shoal_subagents_start", "shoal_subagents_start_many", "shoal_models_list", "shoal_agents_list",
-		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read",
+		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_suggest_title",
 	}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("tool names = %v, want %v", names, want)

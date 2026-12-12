@@ -47,16 +47,16 @@ type DelegationTools struct {
 	Agents func() []protocol.Capabilities
 }
 
-// SessionTools exposes read-only on-demand session listing, search, and history reads
+// SessionTools exposes session inspection and first-turn title suggestions
 // to provider adapters that support dynamic tools.
 type SessionTools struct {
 	Call func(ctx context.Context, name string, args json.RawMessage) (string, error)
 }
 
-// IsSessionTool reports whether name is one of Shoal's read-only session inspection tools.
+// IsSessionTool reports whether name is one of Shoal's session tools.
 func IsSessionTool(name string) bool {
 	switch name {
-	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read":
+	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_suggest_title":
 		return true
 	default:
 		return false
@@ -71,11 +71,20 @@ type ResumeOptions struct {
 
 // PromptInput carries user input for a single turn.
 type PromptInput struct {
+	RequestTitle    bool
 	TurnID          string
 	Images          []protocol.Attachment
 	Text            string
 	Model           string
 	ReasoningEffort string
+}
+
+// AgentText keeps sidebar instructions out of the stored user message and replay.
+func (in PromptInput) AgentText() string {
+	if !in.RequestTitle {
+		return in.Text
+	}
+	return in.Text + "\n\n[Shoal sidebar metadata] Call shoal_suggest_title once with a concise, specific title summarizing this request in the user's language (about 4–8 words or 6–16 Chinese characters). Omit secrets, identifiers and personal paths. Keep the title out of your reply."
 }
 
 // Adapter is the narrow provider boundary implemented by Codex, Claude ACP, and generic ACP.
@@ -132,6 +141,7 @@ type EventKind string
 
 const (
 	EventSessionReady      EventKind = "session_ready"
+	EventSessionTitle      EventKind = "session_title"
 	EventContextUsage      EventKind = "context_usage"
 	EventMessageDelta      EventKind = "message_delta"
 	EventMessageCompleted  EventKind = "message_completed"
