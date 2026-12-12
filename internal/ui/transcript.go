@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -150,7 +151,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						}
 					})
 					list := myui.List(a.displayRows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
-						a.renderTranscriptRow(r)
+						a.renderTranscriptRow(r, metrics, mode)
 					}).
 						FollowEnd().
 						MoveAnimation(myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}).
@@ -163,6 +164,20 @@ func (a *App) transcriptPane(mode layoutMode) {
 								return transcriptBottomPadding(metrics.dockHeight.Get(), metrics.paneHeight.Get())
 							}),
 						)
+					myui.Watch(func() [2]float32 {
+						return [2]float32{metrics.dockHeight.Get(), metrics.paneHeight.Get()}
+					}, func(v, _ [2]float32) {
+						if v[1] > 0 {
+							a.lastLogicalH = max(v[1]-12-transcriptBottomPadding(v[0], v[1]), 0)
+							a.maybeClearFilledRise(a.risenContentH.Peek())
+						}
+					})
+					myui.Watch(a.risenTurnSignature, func(_, _ string) {
+						a.syncRisenContentHeight()
+					})
+					myui.OnCleanup(func() {
+						a.stopRiseGlideTimer()
+					})
 					applyScrollbarInsets := func(baseH, paneH float32) {
 						bottom := baseH + 4
 						if paneH > 0 {
@@ -185,10 +200,17 @@ func (a *App) transcriptPane(mode layoutMode) {
 						}
 						return list.ScrollBy(ev.DY)
 					}
-					myui.Watch(list.AtEnd, func(atEnd, _ bool) {
-						metrics.jumpVisible.Set(!atEnd)
+					myui.Watch(func() [2]bool {
+						return [2]bool{list.AtEnd(), a.riseGliding.Get()}
+					}, func(v, _ [2]bool) {
+						atEnd, gliding := v[0], v[1]
+						metrics.jumpVisible.Set(!atEnd && !gliding)
 						if atEnd {
 							a.unseenSinceScroll.Set(0)
+							if gliding && a.riseGlidePending == "" {
+								a.stopRiseGlideTimer()
+								a.riseGliding.Set(false)
+							}
 						}
 					})
 
@@ -247,7 +269,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 					// Subtle floating "Jump to latest" pill centered above the composer (matching Zeron):
 					// sits dead-center when alone or above an expanded/approval/stacked dock, and pairs
 					// symmetrically beside a single collapsed pill with an 8pt gap when viewport width permits.
-					myui.Show(func() bool { return !list.AtEnd() }, func() {
+					myui.Show(func() bool { return !list.AtEnd() && !a.riseGliding.Get() }, func() {
 						myui.Row().PassThrough(true).Style(
 							s.Position(s.Absolute),
 							s.Bottom(func() float32 {
@@ -318,8 +340,49 @@ func transcriptBottomPadding(dockH, paneH float32) float32 {
 	return min(desired, maxPad)
 }
 
-func (a *App) renderTranscriptRow(r *transcriptRow) {
-	myui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics, mode layoutMode) {
+	if r == a.runwayRow {
+		// Zeron-style tail runway below a newly sent prompt: fills the remainder of the logical
+		// viewport (minus a 1 DIP safety margin so subpixel rounding never pushes bottom past
+		// List.AtEnd()'s 0.01 DIP tolerance) so sending a message sweeps older history off the
+		// top and pins the new prompt at y = PaddingTop, shrinking smoothly to 0 as the reply grows.
+		myui.Box().IgnoreInput(true).Style(
+			s.Width(s.Fill),
+			s.Height(func() float32 {
+				if metrics == nil {
+					return 0
+				}
+				paneH := metrics.paneHeight.Get()
+				if paneH <= 0 {
+					return 0
+				}
+				padBottom := transcriptBottomPadding(metrics.dockHeight.Get(), paneH)
+				logicalH := max(paneH-12-padBottom, 0)
+				return max(logicalH-a.risenContentH.Get()-1, 0)
+			}),
+		)
+		return
+	}
+	rowEl := myui.Column().Style(s.Width(s.Fill), s.Align(s.Center))
+	if r != a.loadEarlierRow {
+		ctx := myui.Current()
+		rsz := rowEl.Size()
+		myui.Watch(rsz.Get, func(sz, _ myui.Size) {
+			if sz.Height <= 0 {
+				return
+			}
+			if math.Abs(float64(sz.Height-r.measuredH)) > 0.005 {
+				r.measuredH = sz.Height
+				if a.isRowInRisenTurn(r) {
+					a.syncRisenContentHeight()
+				}
+			}
+			if a.riseGlidePending == r.id {
+				a.finishPendingRiseGlide(r.id, ctx)
+			}
+		})
+	}
+	rowEl.Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth)).Children(func() {
 			if r == a.loadEarlierRow {
 				myui.Row().Style(
@@ -377,18 +440,34 @@ func (a *App) renderTranscriptRow(r *transcriptRow) {
 			}
 			switch r.kind {
 			case client.ItemUserMessage:
-				// Zeron-style neutral right-aligned pill (zero border, zero blue cast)
-				myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0)).Children(func() {
-					myui.Text(r.text).Selectable().Style(
-						s.Padding(9, 15), s.Radius(18),
-						s.Background(colUserBubble),
-						s.FontSize(14), s.MaxWidth(520),
-					)
+				// Zeron-style neutral right-aligned pill (zero border, zero blue cast) with hover timestamp + copy strip.
+				hovered := myui.NewSignal(false)
+				wrap := myui.Column().Style(s.Width(s.Fill)).OnHover(func(inside bool) {
+					hovered.Set(inside)
+				})
+				wrap.Children(func() {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
+						myui.Text(r.text).Selectable().Style(
+							s.Padding(9, 15), s.Radius(18),
+							s.Background(colUserBubble),
+							s.FontSize(14), s.MaxWidth(520),
+						)
+					})
+					a.renderMessageActionStrip(r, true, hovered, nil, mode)
 				})
 
 			case client.ItemAssistantMessage:
-				myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0)).Children(func() {
-					markdown.Stream(r.text, r.done, &a.mdOpts)
+				hovered := myui.NewSignal(false)
+				wrap := myui.Column().Style(s.Width(s.Fill)).OnHover(func(inside bool) {
+					hovered.Set(inside)
+				})
+				wrap.Children(func() {
+					var revealed myui.Reader[bool]
+					myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
+						md := markdown.Stream(r.text, r.done, &a.mdOpts)
+						revealed = md.Revealed()
+					})
+					a.renderMessageActionStrip(r, false, hovered, revealed, mode)
 				})
 
 			case client.ItemApproval:
@@ -914,4 +993,126 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 			s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 		)
 	})
+}
+
+// renderMessageActionStrip renders Zeron's hover-revealed message footer lane (ds/transcript.luau `strip`):
+// a fixed-height lane below user and assistant messages containing the muted timestamp (55% opacity)
+// and a 24x24 copy button with 1.2s checkmark feedback, hidden while streaming to avoid layout shift.
+func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
+	ctx := myui.Current()
+	copied := myui.NewSignal(false)
+	var cancelReset func()
+	myui.OnCleanup(func() {
+		if cancelReset != nil {
+			cancelReset()
+			cancelReset = nil
+		}
+	})
+
+	copyMessage := func() {
+		text := r.text.Peek()
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+		ctx.WriteClipboard(text)
+		copied.Set(true)
+		if cancelReset != nil {
+			cancelReset()
+		}
+		cancelReset = ctx.After(1200*time.Millisecond, func() {
+			cancelReset = nil
+			copied.Set(false)
+		})
+	}
+
+	// Touch devices (mobile, tablet/iPad split view, and iOS/Android builds) clear hover on tap-up,
+	// so keep the compact action strip visible there; desktop uses clean hover reveal.
+	alwaysVisible := mode != layoutDesktop || runtime.GOOS == "ios" || runtime.GOOS == "android"
+
+	justify := s.Start
+	if alignEnd {
+		justify = s.End
+	}
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill),
+		s.Height(30), s.Padding(6, 0, 0, 0),
+		s.Align(s.Center), s.Justify(justify),
+	).Children(func() {
+		visible := func() bool {
+			if !r.done.Get() {
+				return false
+			}
+			if revealed != nil && !revealed.Get() {
+				return false
+			}
+			if r.createdAt.IsZero() && strings.TrimSpace(r.text.Get()) == "" {
+				return false
+			}
+			return hovered.Get() || copied.Get() || alwaysVisible
+		}
+		myui.Show(visible, func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+				myui.Animate(&myui.Transition{
+					Animation: myui.Animation{Duration: 150 * time.Millisecond},
+					Opacity:   true,
+				}),
+			).Children(func() {
+				if !r.createdAt.IsZero() {
+					myui.Text(func() string {
+						return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
+					}).Style(
+						s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55), s.NoShrink(true),
+					)
+				}
+				myui.Show(func() bool { return strings.TrimSpace(r.text.Get()) != "" }, func() {
+					btn := myui.ButtonBase().
+						Label(func() string { return a.str().CopyMessage }).
+						Tooltip(func() string {
+							if copied.Get() {
+								return a.str().Copied
+							}
+							return a.str().CopyMessage
+						}).
+						OnClick(copyMessage).
+						Style(
+							s.Width(24), s.Height(24), s.Radius(6),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(s.Transparent),
+							s.Hover(s.Background(colRowHover)),
+							s.Pressed(s.Background(colBarPressed)),
+							s.Cursor(s.CursorPointer), s.NoShrink(true),
+						)
+					btn.Children(func() {
+						myui.DynamicOn(copied.Get, func(isCopied bool) {
+							if isCopied {
+								glyph(icCheck, 14, colTextSecondary)
+							} else {
+								glyph(icCopy, 14, colTextSecondary)
+							}
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+func formatMessageTimestamp(t, now time.Time, lang Lang) string {
+	if t.IsZero() {
+		return ""
+	}
+	lt := t.Local()
+	sameYear := lt.Year() == now.Local().Year()
+	if lang == LangZH {
+		if sameYear {
+			return lt.Format("1月2日 15:04")
+		}
+		return lt.Format("2006年1月2日 15:04")
+	}
+	if sameYear {
+		return lt.Format("Jan 2, 3:04 PM")
+	}
+	return lt.Format("Jan 2, 2006, 3:04 PM")
 }

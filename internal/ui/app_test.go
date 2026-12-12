@@ -1374,8 +1374,8 @@ func rectsOverlap(a, b myui.Rect) bool {
 func assertNoFloatingOwnedWrites(t *testing.T, tt *myui.Tester) {
 	t.Helper()
 	for _, w := range tt.OwnedWrites() {
-		if strings.Contains(w, "transcript.go") || strings.Contains(w, "composer.go") || strings.Contains(w, "delegation.go") {
-			t.Fatalf("unexpected owned write in floating composer files: %s", w)
+		if strings.Contains(w, "transcript.go") || strings.Contains(w, "composer.go") || strings.Contains(w, "delegation.go") || strings.Contains(w, "state.go") {
+			t.Fatalf("unexpected owned write in floating composer/transcript files: %s", w)
 		}
 	}
 }
@@ -2026,6 +2026,474 @@ func TestWaitingSubagentsComposerButtonAndCenteredJumpAndLoadEarlierRow(t *testi
 	}
 	if _, paired := pairedDockPillWidth(layoutDesktop, narrowMetrics, false); paired {
 		t.Fatal("expected pairedDockPillWidth to fall back to stacked layout when paneWidth < jumpW+pillW+gap+36")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestSendMessageClearsViewportAndRisesPromptToTop(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mock, Options{Lang: LangZH, Theme: ThemeLight})
+	if ap := app.pendingApprovalPeek(); ap != nil && ap.approval != nil {
+		app.resolveApproval(ap.approval.ID, true)
+	}
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionIdle
+	app.setActiveSession(sess)
+
+	// 0. Stale-snapshot EventSessionReloaded race: a reload sampled before sendMessage() created the
+	// new prompt must NOT consume pendingRiseKey or trigger rise on an older trailing user message.
+	_, existingItems, _, err := mock.SessionDetail(sess.Key())
+	if err != nil {
+		t.Fatalf("SessionDetail: %v", err)
+	}
+	var prevUserID string
+	for i := len(existingItems) - 1; i >= 0; i-- {
+		if existingItems[i].Kind == client.ItemUserMessage {
+			prevUserID = existingItems[i].ID
+			break
+		}
+	}
+	if prevUserID == "" {
+		t.Fatal("expected mock session to contain an existing user message")
+	}
+	app.pendingRiseKey = sess.Key()
+	app.pendingRisePrevUserID = prevUserID
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionReloaded,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+	})
+	if app.pendingRiseKey != sess.Key() {
+		t.Fatalf("stale EventSessionReloaded must not consume pendingRiseKey, got %q", app.pendingRiseKey)
+	}
+	if app.risenPromptID.Peek() != "" {
+		t.Fatalf("stale EventSessionReloaded must not trigger rise on old user message, got %q", app.risenPromptID.Peek())
+	}
+	app.pendingRiseKey = client.SessionKey{}
+	app.pendingRisePrevUserID = ""
+
+	// Seed a long conversation so the viewport is completely filled with older messages.
+	history := make([]*transcriptRow, 0, 20)
+	for i := range 20 {
+		history = append(history, newTranscriptRow(client.Item{
+			ID:       fmt.Sprintf("hist-%02d", i),
+			TurnID:   fmt.Sprintf("turn-%02d", i),
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("Earlier history message %02d\n\nSecond paragraph of older turn %02d.", i, i),
+		}))
+	}
+	app.setTranscriptRows(history)
+
+	tt := myui.NewTester(app.View, 1160, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	listRect := app.listEl.Bounds()
+	if !app.listEl.AtEnd() {
+		t.Fatal("expected initial transcript at end")
+	}
+
+	// 1. Send a new user message in real Engine event order (SessionRunning BEFORE ItemUserMessage,
+	// so pendingThinkRow is already mounted and measured before startRise runs).
+	prompt1Text := "把这条消息滚到最顶部"
+	app.pendingRiseKey = sess.Key()
+	app.pendingRisePrevUserID = app.lastUserRowIDPeek()
+
+	// Real Engine emits SessionRunning first (mounting pendingThinkRow), then ItemUserMessage.
+	runningSess := sess
+	runningSess.State = client.SessionRunning
+	runningSess.ActiveTurnID = "turn-rise-1"
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		Session:   &runningSess,
+	})
+	settleFrames(tt)
+
+	app.applyEvent(client.Event{
+		Kind:      client.EventItemAdded,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		Item: &client.Item{
+			ID:       "user-rise-1",
+			TurnID:   "turn-rise-1",
+			Kind:     client.ItemUserMessage,
+			Markdown: prompt1Text,
+		},
+	})
+	// Mid-glide check (t = 100ms): rise glide is in flight; no spurious jump-to-latest pill or unseen counter.
+	tt.Frame()
+	tt.Frame()
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("回到底部"); ok {
+		t.Fatal("spurious '回到底部' pill shown mid-glide")
+	}
+	if _, ok := tt.Find("新回复"); ok {
+		t.Fatal("spurious '新回复' pill shown mid-glide")
+	}
+	if app.unseenSinceScroll.Peek() != 0 {
+		t.Fatalf("expected unseenSinceScroll==0 mid-glide, got %d", app.unseenSinceScroll.Peek())
+	}
+
+	// Complete the 280ms glide and settle.
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	prompt1Rect, ok := tt.Find(prompt1Text)
+	if !ok {
+		t.Fatalf("newly sent prompt %q not visible", prompt1Text)
+	}
+	// Row sits at listRect.Y + 12 (PaddingTop) and user bubble has 10pt top padding -> bubble Y ≈ listRect.Y + 22.
+	wantBubbleY := listRect.Y + 12 + 10
+	if math.Abs(float64(prompt1Rect.Y-wantBubbleY)) > 4 {
+		t.Fatalf("sent prompt did not rise to top of viewport: got Y=%.1f want ≈%.1f (list=%+v prompt=%+v)", prompt1Rect.Y, wantBubbleY, listRect, prompt1Rect)
+	}
+	if !app.listEl.AtEnd() {
+		t.Fatal("expected AtEnd()==true after rising sent prompt with pre-measured pendingThinkRow")
+	}
+	if _, ok := tt.Find("回到底部"); ok {
+		t.Fatal("spurious '回到底部' pill shown right after sending message")
+	}
+	// Earlier history should have been swept above the viewport top edge.
+	if oldRect, ok := tt.Find("Earlier history message 15"); ok && oldRect.Y+oldRect.H > listRect.Y+1 {
+		t.Fatalf("earlier history still visible inside viewport after send: old=%+v list=%+v", oldRect, listRect)
+	}
+
+	// 2. As an assistant reply grows below the prompt, the runway shrinks by the same amount so
+	// the sent prompt stays pinned at the top of the viewport without drifting.
+	app.applyEvent(client.Event{
+		Kind:      client.EventItemAdded,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		Item: &client.Item{
+			ID:        "asst-rise-1",
+			TurnID:    "turn-rise-1",
+			Kind:      client.ItemAssistantMessage,
+			Markdown:  "Streaming reply paragraph 1.\n\nStreaming reply paragraph 2.\n\nStreaming reply paragraph 3.",
+			Streaming: true,
+		},
+	})
+	settleFrames(tt)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+
+	prompt1AfterReply, ok := tt.Find(prompt1Text)
+	if !ok {
+		t.Fatal("sent prompt disappeared while assistant reply streamed")
+	}
+	if math.Abs(float64(prompt1AfterReply.Y-prompt1Rect.Y)) > 1.5 {
+		t.Fatalf("sent prompt drifted while reply grew: before=%.1f after=%.1f list=%+v contentH=%.1f", prompt1Rect.Y, prompt1AfterReply.Y, listRect, app.risenContentH.Peek())
+	}
+	if !app.listEl.AtEnd() {
+		t.Fatal("expected AtEnd()==true while short streaming reply fits in runway")
+	}
+
+	// 3. Sending another message inside a batched ctx.Post while scrolled UP reading older history
+	// must flush List bindings before ScrollToEnd and land the second prompt at the very top with AtEnd()==true.
+	idleSess := sess
+	idleSess.State = client.SessionIdle
+	idleSess.ActiveTurnID = ""
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		Session:   &idleSess,
+	})
+	tt.Scroll(myui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}, 0, -400)
+	settleFrames(tt)
+	if app.listEl.AtEnd() {
+		t.Fatal("expected scroll up to leave end before sending second message")
+	}
+
+	prompt2Text := "从历史位置发送的第二条消息"
+	app.ctx.Post(func() {
+		app.pendingRiseKey = sess.Key()
+		app.pendingRisePrevUserID = app.lastUserRowIDPeek()
+		app.applyEvent(client.Event{
+			Kind:      client.EventItemAdded,
+			HostID:    sess.HostID,
+			SessionID: sess.ID,
+			Item: &client.Item{
+				ID:       "user-rise-2",
+				TurnID:   "turn-rise-2",
+				Kind:     client.ItemUserMessage,
+				Markdown: prompt2Text,
+			},
+		})
+	})
+	tt.Frame()
+	// 3b. Verify an assistant reply arriving mid-glide (50ms after send) does NOT cancel the rise or mark unseen.
+	tt.Advance(50 * time.Millisecond)
+	app.applyEvent(client.Event{
+		Kind:      client.EventItemAdded,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		Item: &client.Item{
+			ID:        "asst-rise-2",
+			TurnID:    "turn-rise-2",
+			Kind:      client.ItemAssistantMessage,
+			Markdown:  "Fast immediate reply arriving mid-glide.",
+			Streaming: true,
+		},
+	})
+	settleFrames(tt)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+
+	prompt2Rect, ok := tt.Find(prompt2Text)
+	if !ok {
+		t.Fatalf("second sent prompt %q not visible", prompt2Text)
+	}
+	if math.Abs(float64(prompt2Rect.Y-wantBubbleY)) > 4 {
+		t.Fatalf("second sent prompt did not rise to top from scrolled-up batched send: got Y=%.1f want ≈%.1f", prompt2Rect.Y, wantBubbleY)
+	}
+	if !app.listEl.AtEnd() {
+		t.Fatal("expected AtEnd()==true after sending from scrolled-up state")
+	}
+	if app.unseenSinceScroll.Peek() != 0 {
+		t.Fatalf("expected unseenSinceScroll==0 after mid-glide reply, got %d", app.unseenSinceScroll.Peek())
+	}
+
+	// 4. Once a completed turn fills >= 1 viewport height, risenPromptID auto-clears so idle sessions
+	// don't keep an unnecessary 0-height runway state around.
+	var longReply strings.Builder
+	for i := range 24 {
+		fmt.Fprintf(&longReply, "Long reply paragraph %02d with enough text to easily exceed one full viewport.\n\n", i)
+	}
+	app.applyEvent(client.Event{
+		Kind:      client.EventItemCompleted,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		ItemID:    "asst-rise-2",
+		Item: &client.Item{
+			ID:        "asst-rise-2",
+			TurnID:    "turn-rise-2",
+			Kind:      client.ItemAssistantMessage,
+			Markdown:  longReply.String(),
+			Streaming: false,
+		},
+	})
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		Session:   &idleSess,
+	})
+	settleFrames(tt)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	if app.risenPromptID.Peek() != "" {
+		t.Fatalf("expected risenPromptID auto-cleared after long reply filled viewport, got %q", app.risenPromptID.Peek())
+	}
+
+	// 5. Switching sessions clears any active rise runway; brand-new empty session's 1st message skips runway.
+	app.clearActiveSession()
+	if app.risenPromptID.Peek() != "" {
+		t.Fatalf("expected risenPromptID cleared on session switch, got %q", app.risenPromptID.Peek())
+	}
+	app.setActiveSession(idleSess)
+	app.setTranscriptRows(nil)
+	settleFrames(tt)
+	app.pendingRiseKey = idleSess.Key()
+	app.pendingRisePrevUserID = ""
+	app.applyEvent(client.Event{
+		Kind:      client.EventItemAdded,
+		HostID:    idleSess.HostID,
+		SessionID: idleSess.ID,
+		Item: &client.Item{
+			ID:       "first-empty-user",
+			TurnID:   "turn-first",
+			Kind:     client.ItemUserMessage,
+			Markdown: "First message in empty session",
+		},
+	})
+	settleFrames(tt)
+	if app.risenPromptID.Peek() != "" {
+		t.Fatalf("expected no runway on first message of empty session, got %q", app.risenPromptID.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestMessageActionStripTimestampAndCopy(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.Local)
+	sameYear := time.Date(2026, 12, 12, 15, 9, 0, 0, time.Local)
+	prevYear := time.Date(2025, 12, 12, 15, 9, 0, 0, time.Local)
+
+	if got := formatMessageTimestamp(sameYear, now, LangEN); got != "Dec 12, 3:09 PM" {
+		t.Fatalf("EN same-year timestamp = %q, want %q", got, "Dec 12, 3:09 PM")
+	}
+	if got := formatMessageTimestamp(prevYear, now, LangEN); got != "Dec 12, 2025, 3:09 PM" {
+		t.Fatalf("EN prev-year timestamp = %q, want %q", got, "Dec 12, 2025, 3:09 PM")
+	}
+	if got := formatMessageTimestamp(sameYear, now, LangZH); got != "12月12日 15:09" {
+		t.Fatalf("ZH same-year timestamp = %q, want %q", got, "12月12日 15:09")
+	}
+	if got := formatMessageTimestamp(prevYear, now, LangZH); got != "2025年12月12日 15:09" {
+		t.Fatalf("ZH prev-year timestamp = %q, want %q", got, "2025年12月12日 15:09")
+	}
+	if got := formatMessageTimestamp(time.Time{}, now, LangEN); got != "" {
+		t.Fatalf("zero timestamp = %q, want empty", got)
+	}
+
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "t-strip"
+	app.setActiveSession(sess)
+
+	msgTime := time.Date(time.Now().Year(), 12, 12, 15, 9, 0, 0, time.Local)
+	wantStamp := formatMessageTimestamp(msgTime, time.Now(), LangEN)
+
+	streamingRow := newTranscriptRow(client.Item{
+		ID:        "asst-stream",
+		TurnID:    "t-strip",
+		Kind:      client.ItemAssistantMessage,
+		Markdown:  "Still streaming response...",
+		Streaming: true,
+		CreatedAt: msgTime,
+	})
+	completedRow := newTranscriptRow(client.Item{
+		ID:        "asst-done",
+		TurnID:    "t-strip",
+		Kind:      client.ItemAssistantMessage,
+		Markdown:  "Completed assistant reply body to copy.",
+		Streaming: false,
+		CreatedAt: msgTime,
+	})
+	zeroTimeRow := newTranscriptRow(client.Item{
+		ID:        "asst-zero-time",
+		TurnID:    "t-strip",
+		Kind:      client.ItemAssistantMessage,
+		Markdown:  "Message with zero timestamp.",
+		Streaming: false,
+	})
+	userRow := newTranscriptRow(client.Item{
+		ID:        "user-done",
+		TurnID:    "t-strip",
+		Kind:      client.ItemUserMessage,
+		Markdown:  "User question text",
+		CreatedAt: msgTime,
+	})
+	app.setTranscriptRows([]*transcriptRow{userRow, streamingRow, completedRow, zeroTimeRow})
+
+	tt := myui.NewTester(app.View, 1160, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	// Allow ByWord reveal to finish on completed rows.
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+
+	// 1. Desktop hides timestamp & copy strip until hovered.
+	if tt.HasText(wantStamp) {
+		t.Fatalf("expected timestamp %q hidden before hover on desktop", wantStamp)
+	}
+
+	// 2. Hovering a streaming message keeps the action strip hidden.
+	streamRect, ok := tt.Find("Still streaming response...")
+	if !ok {
+		t.Fatal("missing streaming assistant message")
+	}
+	tt.MoveTo(streamRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if tt.HasText(wantStamp) {
+		t.Fatalf("timestamp %q should remain hidden while message is streaming", wantStamp)
+	}
+
+	// 2b. When a turn ends via SessionIdle (e.g. cancelled/failed turn without final ItemUpdated),
+	// streaming assistant rows converge to done=true and reveal timestamp + Copy on hover.
+	idleSess := sess
+	idleSess.State = client.SessionIdle
+	idleSess.ActiveTurnID = ""
+	app.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    sess.HostID,
+		SessionID: sess.ID,
+		Session:   &idleSess,
+	})
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	if !streamingRow.done.Peek() {
+		t.Fatal("expected streaming assistant row done=true after SessionIdle convergence")
+	}
+	if !tt.HasText(wantStamp) {
+		t.Fatalf("expected timestamp %q on hovered cancelled/ended assistant row", wantStamp)
+	}
+
+	// 3. Hovering a completed assistant message reveals timestamp + Copy button; clicking copies full text
+	// and resets its Copied feedback cleanly via ctx.After (virtual clock, no stray goroutine timer).
+	doneRect, ok := tt.Find("Completed assistant reply body to copy.")
+	if !ok {
+		t.Fatal("missing completed assistant message")
+	}
+	tt.MoveTo(doneRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText(wantStamp) {
+		t.Fatalf("expected timestamp %q on hover of completed assistant message, texts=%v", wantStamp, tt.Texts())
+	}
+	if err := tt.Click("Copy message"); err != nil {
+		t.Fatalf("click Copy message failed: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "Completed assistant reply body to copy." {
+		t.Fatalf("clipboard = %q, want completed assistant reply", got)
+	}
+	tt.Advance(1250 * time.Millisecond)
+	settleFrames(tt)
+
+	// 4. Hovering a user message reveals right-aligned timestamp + Copy button; clicking copies user text.
+	userRect, ok := tt.Find("User question text")
+	if !ok {
+		t.Fatal("missing user message")
+	}
+	tt.MoveTo(userRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	copyRect, ok := tt.Find("Copy message")
+	if !ok {
+		t.Fatal("missing Copy message button under hovered user message")
+	}
+	if copyRect.X < userRect.X {
+		t.Fatalf("expected user message action strip right-aligned under bubble: copy=%+v user=%+v", copyRect, userRect)
+	}
+	if err := tt.Click("Copy message"); err != nil {
+		t.Fatalf("click Copy message on user bubble failed: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "User question text" {
+		t.Fatalf("clipboard = %q, want user question text", got)
+	}
+
+	// 5. Hovering a zero-timestamp message still shows Copy button without rendering a timestamp.
+	zeroRect, ok := tt.Find("Message with zero timestamp.")
+	if !ok {
+		t.Fatal("missing zero-timestamp assistant message")
+	}
+	tt.MoveTo(zeroRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if _, ok := tt.Find("Copy message"); !ok {
+		t.Fatal("missing Copy message button on zero-timestamp message")
+	}
+
+	// 6. Tablet / iPadOS width (760pt -> layoutTablet) always shows action strip without requiring hover.
+	tt.Resize(760, 900)
+	tt.MoveTo(myui.Point{X: 2, Y: 2})
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText(wantStamp) {
+		t.Fatalf("expected timestamp %q always visible in tablet layout without hover", wantStamp)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

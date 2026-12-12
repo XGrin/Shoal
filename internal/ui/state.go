@@ -50,6 +50,7 @@ type transcriptRow struct {
 	notice     *myui.Signal[client.StatusNotice]
 	delegation bool
 	group      *activityGroup
+	measuredH  float32
 }
 
 func newTranscriptRow(it client.Item) *transcriptRow {
@@ -191,31 +192,40 @@ type App struct {
 	modelEnableSigs      map[string]*myui.Signal[bool]
 
 	// Multi-host & session state
-	hosts            *myui.Signal[[]client.Host]
-	hostFilter       *myui.Signal[string] // "" = all hosts, or specific hostID
-	workspacesByH    *myui.Signal[map[string][]client.Workspace]
-	sessionsByH      *myui.Signal[map[string][]client.Session]
-	activeHost       *myui.Signal[string]
-	settingsHost     *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
-	draftWorkspaceID *myui.Signal[string] // target workspace when composing an ephemeral new session
-	draftLocation    *myui.Signal[client.SessionLocation]
-	locationMenuOpen *myui.Signal[bool]
-	locationTrees    *myui.Signal[[]client.Worktree]
-	creatingWorktree *myui.Signal[bool]
-	activeKey        *myui.Signal[client.SessionKey]
-	activeSess       *myui.Signal[client.Session]
-	activeSeq        int64
-	rows             *myui.Signal[[]*transcriptRow]
-	rowByID          map[string]*transcriptRow
-	activityGroups   map[string]*activityGroup
-	loadEarlierRow   *transcriptRow
-	pendingThinkRow  *transcriptRow
-	turnObservedAt   *myui.Signal[time.Time]
-	hasMoreItems     *myui.Signal[bool]
-	diffs            *myui.Signal[[]*diffEntry]
-	selectedDif      *myui.Signal[string]
-	diffLayout       *myui.Signal[int] // 0 unified, 1 split
-	wsPathDraft      *myui.Signal[string]
+	hosts                 *myui.Signal[[]client.Host]
+	hostFilter            *myui.Signal[string] // "" = all hosts, or specific hostID
+	workspacesByH         *myui.Signal[map[string][]client.Workspace]
+	sessionsByH           *myui.Signal[map[string][]client.Session]
+	activeHost            *myui.Signal[string]
+	settingsHost          *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
+	draftWorkspaceID      *myui.Signal[string] // target workspace when composing an ephemeral new session
+	draftLocation         *myui.Signal[client.SessionLocation]
+	locationMenuOpen      *myui.Signal[bool]
+	locationTrees         *myui.Signal[[]client.Worktree]
+	creatingWorktree      *myui.Signal[bool]
+	activeKey             *myui.Signal[client.SessionKey]
+	activeSess            *myui.Signal[client.Session]
+	activeSeq             int64
+	rows                  *myui.Signal[[]*transcriptRow]
+	rowByID               map[string]*transcriptRow
+	activityGroups        map[string]*activityGroup
+	loadEarlierRow        *transcriptRow
+	pendingThinkRow       *transcriptRow
+	runwayRow             *transcriptRow
+	pendingRiseKey        client.SessionKey
+	pendingRisePrevUserID string
+	riseGlidePending      string
+	riseGliding           *myui.Signal[bool]
+	riseGlideCancel       func()
+	risenPromptID         *myui.Signal[string]
+	risenContentH         *myui.Signal[float32]
+	lastLogicalH          float32
+	turnObservedAt        *myui.Signal[time.Time]
+	hasMoreItems          *myui.Signal[bool]
+	diffs                 *myui.Signal[[]*diffEntry]
+	selectedDif           *myui.Signal[string]
+	diffLayout            *myui.Signal[int] // 0 unified, 1 split
+	wsPathDraft           *myui.Signal[string]
 
 	// Remote host pairing form & out-of-band certificate verification state
 	pairingMode       *myui.Signal[int] // 0=Pairing Code, 1=Manual
@@ -358,6 +368,10 @@ func NewApp(c client.Client, opts Options) *App {
 		rowByID:              make(map[string]*transcriptRow),
 		loadEarlierRow:       &transcriptRow{id: "__load_earlier__"},
 		pendingThinkRow:      &transcriptRow{id: "__thinking_pending__"},
+		runwayRow:            &transcriptRow{id: "__send_runway__"},
+		riseGliding:          myui.NewSignal(false),
+		risenPromptID:        myui.NewSignal(""),
+		risenContentH:        myui.NewSignal(float32(0)),
 		turnObservedAt:       myui.NewSignal(time.Time{}),
 		hasMoreItems:         myui.NewSignal(false),
 		diffs:                myui.NewSignalFunc[[]*diffEntry](nil, nil),
@@ -795,6 +809,7 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	a.activeKey.Set(key)
 	if prev != key {
 		a.activityGroups = nil
+		a.clearRise()
 	}
 	a.setActiveSession(sess)
 	a.draft.Set(sess.Draft)
@@ -1062,6 +1077,7 @@ func (a *App) loadEarlierItems() {
 		}
 		a.setTranscriptRows(append(prepended, a.rows.Peek()...))
 		if anchorID != "" && a.listEl != nil && a.listEl.Valid() {
+			myui.Flush()
 			display := myui.Untrack(a.displayRows)
 			for i, r := range display {
 				if r.id == anchorID {
@@ -1130,16 +1146,19 @@ func (a *App) sendMessage() {
 		a.reasoningEffort.Set(effort)
 		key = sess.Key()
 	}
+	a.pendingRiseKey = key
+	a.pendingRisePrevUserID = a.lastUserRowIDPeek()
 	if err := a.client.SendMessage(context.Background(), key, text, a.composerSendOptions(key.HostID)); err != nil {
+		if a.pendingRiseKey == key {
+			a.pendingRiseKey = client.SessionKey{}
+			a.pendingRisePrevUserID = ""
+		}
 		a.setClientErr(err)
 		return
 	}
 	a.bannerErr.Set("")
 	a.draft.Set("")
 	a.unseenSinceScroll.Set(0)
-	if a.listEl != nil && a.listEl.Valid() {
-		a.listEl.ScrollToEnd()
-	}
 }
 
 func (a *App) composerSendOptions(hostID string) client.SendOptions {
@@ -1287,6 +1306,7 @@ func (a *App) clearActiveSession() {
 	a.diffs.Set(nil)
 	a.selectedDif.Set("")
 	a.unseenSinceScroll.Set(0)
+	a.clearRise()
 	if a.router != nil && strings.HasPrefix(a.router.Path(), "/session/") {
 		a.router.Replace("/hosts")
 	}
@@ -1492,12 +1512,213 @@ func (a *App) displayRows() []*transcriptRow {
 		if len(rows) > 0 {
 			last := rows[len(rows)-1]
 			if last.belongsToActiveTurn(sess) && last.kind == client.ItemAssistantMessage && !last.done.Get() {
-				return out
+				return a.appendRunwayIfRisen(out)
 			}
 		}
 		out = append(out, a.pendingThinkRow)
 	}
+	return a.appendRunwayIfRisen(out)
+}
+
+func (a *App) appendRunwayIfRisen(out []*transcriptRow) []*transcriptRow {
+	promptID := a.risenPromptID.Get()
+	if promptID == "" {
+		return out
+	}
+	for _, r := range out {
+		if r.id == promptID {
+			return append(out, a.runwayRow)
+		}
+	}
 	return out
+}
+
+func (a *App) lastUserRowIDPeek() string {
+	rows := a.rows.Peek()
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].kind == client.ItemUserMessage {
+			return rows[i].id
+		}
+	}
+	return ""
+}
+
+func (a *App) stopRiseGlideTimer() {
+	if a.riseGlideCancel != nil {
+		a.riseGlideCancel()
+		a.riseGlideCancel = nil
+	}
+}
+
+func (a *App) clearRise() {
+	a.pendingRiseKey = client.SessionKey{}
+	a.pendingRisePrevUserID = ""
+	a.riseGlidePending = ""
+	a.stopRiseGlideTimer()
+	a.riseGliding.Set(false)
+	a.risenPromptID.Set("")
+	a.risenContentH.Set(0)
+}
+
+func (a *App) startRise(promptID string) {
+	if promptID == "" {
+		return
+	}
+	// Only add a tail runway when earlier messages exist above the sent prompt;
+	// the very first message of a session is already positioned at the top.
+	if len(a.rows.Peek()) <= 1 {
+		a.clearRise()
+		return
+	}
+	a.stopRiseGlideTimer()
+	// Seed a conservative single-line user-bubble height (plus already-measured pendingThinkRow
+	// if SessionRunning arrived before ItemUserMessage) so frame 1 runway does not overshoot.
+	initialH := float32(52)
+	if a.activeSess.Peek().State == client.SessionRunning && a.pendingThinkRow.measuredH > 0 {
+		initialH += a.pendingThinkRow.measuredH
+	}
+	a.risenContentH.Set(initialH)
+	a.risenPromptID.Set(promptID)
+	if a.listEl == nil || !a.listEl.Valid() {
+		return
+	}
+	if a.listEl.AtEnd() {
+		// Hold the old conversation in place for 1 layout pass so List syncs the new prompt
+		// and runway row, then glide smoothly to the top once the prompt row is measured.
+		// Mark riseGliding so the "Jump to latest" pill does not flash during the 280ms glide.
+		a.riseGlidePending = promptID
+		a.riseGliding.Set(true)
+		a.listEl.HoldPlace()
+	} else {
+		// Sending while scrolled far up in history: flush pending reactive list updates first
+		// (critical inside c.Post batches so l.v.n includes the new prompt + runway row)
+		// before scrolling straight to the newly risen prompt and re-engaging FollowEnd.
+		a.riseGlidePending = ""
+		a.riseGliding.Set(false)
+		myui.Flush()
+		a.listEl.ScrollToEnd()
+	}
+}
+
+func (a *App) finishPendingRiseGlide(promptID string, ctx *myui.Context) {
+	if a.riseGlidePending == "" || a.riseGlidePending != promptID {
+		return
+	}
+	a.riseGlidePending = ""
+	if a.listEl == nil || !a.listEl.Valid() {
+		a.riseGliding.Set(false)
+		return
+	}
+	display := myui.Untrack(a.displayRows)
+	for i, r := range display {
+		if r.id == promptID {
+			a.listEl.ScrollTo(i, s.Start, myui.Animation{
+				Duration: 280 * time.Millisecond,
+				Ease:     myui.CubicBezier(.165, .84, .44, 1),
+			})
+			a.stopRiseGlideTimer()
+			if ctx != nil {
+				a.riseGlideCancel = ctx.After(300*time.Millisecond, func() {
+					a.riseGlideCancel = nil
+					a.riseGliding.Set(false)
+				})
+			} else {
+				a.riseGliding.Set(false)
+			}
+			return
+		}
+	}
+	a.riseGliding.Set(false)
+}
+
+func (a *App) isRowInRisenTurn(r *transcriptRow) bool {
+	promptID := a.risenPromptID.Peek()
+	if promptID == "" || r == nil || r == a.runwayRow || r == a.loadEarlierRow {
+		return false
+	}
+	if r.id == promptID || r == a.pendingThinkRow {
+		return true
+	}
+	rows := a.rows.Peek()
+	for i := len(rows) - 1; i >= 0; i-- {
+		cur := rows[i]
+		if cur == r || (cur.group != nil && cur.group.header == r) {
+			return true
+		}
+		if cur.id == promptID {
+			return false
+		}
+	}
+	return false
+}
+
+func (a *App) risenTurnSignature() string {
+	promptID := a.risenPromptID.Get()
+	if promptID == "" {
+		return ""
+	}
+	display := a.displayRows()
+	var b strings.Builder
+	inTurn := false
+	for _, r := range display {
+		if r == a.runwayRow {
+			continue
+		}
+		if r.id == promptID {
+			inTurn = true
+		}
+		if !inTurn {
+			continue
+		}
+		b.WriteString(r.id)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (a *App) maybeClearFilledRise(sum float32) {
+	if a.risenPromptID.Peek() == "" || a.riseGlidePending != "" || a.riseGliding.Peek() {
+		return
+	}
+	if a.lastLogicalH > 0 && sum >= a.lastLogicalH && a.activeSess.Peek().State != client.SessionRunning {
+		a.clearRise()
+	}
+}
+
+func (a *App) syncRisenContentHeight() {
+	promptID := a.risenPromptID.Peek()
+	if promptID == "" {
+		if a.risenContentH.Peek() != 0 {
+			a.risenContentH.Set(0)
+		}
+		return
+	}
+	display := myui.Untrack(a.displayRows)
+	inTurn := false
+	var sum float32
+	measured := 0
+	for _, r := range display {
+		if r == a.runwayRow {
+			continue
+		}
+		if r.id == promptID {
+			inTurn = true
+		}
+		if !inTurn {
+			continue
+		}
+		if r.measuredH > 0 {
+			sum += r.measuredH
+			measured++
+		}
+	}
+	if measured == 0 {
+		return
+	}
+	if diff := sum - a.risenContentH.Peek(); diff > 0.005 || diff < -0.005 {
+		a.risenContentH.Set(sum)
+	}
+	a.maybeClearFilledRise(sum)
 }
 
 func (a *App) startLocalEngineNow() {
@@ -1949,6 +2170,7 @@ func (a *App) applyEvent(ev client.Event) {
 				a.setTranscriptRows(nil)
 				a.rowByID = make(map[string]*transcriptRow)
 				a.diffs.Set(nil)
+				a.clearRise()
 				curKey = client.SessionKey{}
 			}
 		}
@@ -1976,10 +2198,15 @@ func (a *App) applyEvent(ev client.Event) {
 			switch ev.Session.State {
 			case client.SessionIdle, client.SessionError, client.SessionWaitingSubagents:
 				for _, r := range a.rows.Peek() {
-					if r.kind == client.ItemThinking && !r.done.Peek() {
+					if (r.kind == client.ItemThinking || r.kind == client.ItemAssistantMessage) && !r.done.Peek() {
 						r.done.Set(true)
 					}
 				}
+				if a.pendingRiseKey == cur && prev.State == client.SessionRunning {
+					a.pendingRiseKey = client.SessionKey{}
+					a.pendingRisePrevUserID = ""
+				}
+				a.maybeClearFilledRise(a.risenContentH.Peek())
 			}
 		}
 
@@ -1996,13 +2223,18 @@ func (a *App) applyEvent(ev client.Event) {
 		a.setActiveSession(sess)
 		a.activeSeq = a.client.SessionSeq(cur)
 		a.hasMoreItems.Set(a.client.SessionHasMore(cur))
+		terminalSession := sess.State == client.SessionIdle || sess.State == client.SessionError || sess.State == client.SessionWaitingSubagents
 		// Update existing rows in place so expanded tool panels and scroll anchors survive resync.
 		rows := make([]*transcriptRow, len(items))
 		byID := make(map[string]*transcriptRow, len(items))
 		for i, it := range items {
+			done := !it.Streaming
+			if terminalSession && (it.Kind == client.ItemThinking || it.Kind == client.ItemAssistantMessage) {
+				done = true
+			}
 			if existing, ok := a.rowByID[it.ID]; ok {
 				existing.text.Set(it.Markdown)
-				existing.done.Set(!it.Streaming)
+				existing.done.Set(done)
 				existing.updateTool(it.Tool)
 				if it.Notice != nil && existing.notice != nil {
 					existing.notice.Set(*it.Notice)
@@ -2015,11 +2247,27 @@ func (a *App) applyEvent(ev client.Event) {
 				continue
 			}
 			r := newTranscriptRow(it)
+			if done && !r.done.Peek() {
+				r.done.Set(true)
+			}
 			rows[i] = r
 			byID[r.id] = r
 		}
 		a.rowByID = byID
 		a.setTranscriptRows(rows)
+		if a.pendingRiseKey == cur {
+			for i := len(rows) - 1; i >= 0; i-- {
+				if rows[i].kind == client.ItemUserMessage {
+					// Ignore stale reload snapshots sampled before sendMessage() created the new prompt.
+					if rows[i].id != a.pendingRisePrevUserID {
+						a.pendingRiseKey = client.SessionKey{}
+						a.pendingRisePrevUserID = ""
+						a.startRise(rows[i].id)
+					}
+					break
+				}
+			}
+		}
 
 	case client.EventItemAdded:
 		cur := a.activeKey.Peek()
@@ -2035,7 +2283,12 @@ func (a *App) applyEvent(ev client.Event) {
 		r := newTranscriptRow(*ev.Item)
 		a.rowByID[r.id] = r
 		a.setTranscriptRows(append(a.rows.Peek(), r))
-		if r.kind == client.ItemAssistantMessage && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+		if r.kind == client.ItemUserMessage && a.pendingRiseKey == cur {
+			a.pendingRiseKey = client.SessionKey{}
+			a.pendingRisePrevUserID = ""
+			a.startRise(r.id)
+		}
+		if r.kind == client.ItemAssistantMessage && !a.riseGliding.Peek() && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
 			a.unseenSinceScroll.Set(1)
 		}
 
@@ -2053,7 +2306,7 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
-			if r.kind == client.ItemAssistantMessage && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+			if r.kind == client.ItemAssistantMessage && !a.riseGliding.Peek() && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
 				a.unseenSinceScroll.Set(1)
 			}
 		}
