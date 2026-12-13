@@ -152,7 +152,39 @@ func (a *App) transcriptPane(mode layoutMode) {
 							setFloatIfChanged(metrics.paneHeight, sz.Height)
 						}
 					})
-					list := myui.List(a.displayRows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
+					paneCtx := myui.Current()
+					scroll := myui.NewScrollState()
+					foldTailH := myui.NewSignal(float32(0))
+					var foldBase float32
+					var foldTracks []foldTrack
+					foldCurrent := func() float32 {
+						sum := foldBase
+						for _, tr := range foldTracks {
+							sum += tr.value()
+						}
+						return sum
+					}
+					currentRiseRunwayH := func() float32 {
+						if a.risenPromptID.Get() == "" {
+							return 0
+						}
+						paneH := metrics.paneHeight.Get()
+						if paneH <= 0 {
+							return 0
+						}
+						padBottom := transcriptBottomPadding(metrics.dockHeight.Get(), paneH)
+						logicalH := max(paneH-12-padBottom, 0)
+						return max(logicalH-a.risenContentH.Get()-1, 0)
+					}
+					metrics.riseRunwayH = currentRiseRunwayH
+					metrics.foldTail = foldTailH
+					list := myui.List(a.displayRows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, lr myui.ListRow) {
+						if g := r.group; g != nil && r != g.header {
+							r.listRowEl = lr.Element()
+							myui.OnCleanup(func() {
+								r.listRowEl = myui.Element{}
+							})
+						}
 						a.renderTranscriptRow(r, metrics, mode)
 					}).
 						FollowEnd().
@@ -166,6 +198,156 @@ func (a *App) transcriptPane(mode layoutMode) {
 								return transcriptBottomPadding(metrics.dockHeight.Get(), metrics.paneHeight.Get())
 							}),
 						)
+					list.TrackScroll(scroll)
+					foldLoop := myui.OnFrame(func(f myui.Frame) bool {
+						if !list.Valid() || len(foldTracks) == 0 {
+							foldTracks = nil
+							return false
+						}
+						kept := foldTracks[:0]
+						for _, tr := range foldTracks {
+							tr.elapsed += f.Delta
+							if tr.dur <= 0 || tr.elapsed >= tr.dur {
+								foldBase += tr.amount
+								continue
+							}
+							kept = append(kept, tr)
+						}
+						foldTracks = kept
+						cur := foldCurrent()
+						foldTailH.Set(cur)
+						if len(foldTracks) == 0 {
+							if cur <= 0.5 {
+								foldBase = 0
+								foldTailH.Set(0)
+								a.foldTailActive.Set(false)
+							}
+							return false
+						}
+						return true
+					})
+					foldLoop.Stop()
+					adjustFoldTail := func(delta float32, anim myui.Animation) {
+						if !list.Valid() {
+							return
+						}
+						if delta <= 0 {
+							// Expanding (or reversing a mid-flight collapse): freeze any
+							// in-flight tail growth right where it is so the scroll watcher
+							// trims the cushion in exact lockstep with the actual measured
+							// growth of the expanding rows, never 1 frame ahead of them.
+							if len(foldTracks) > 0 {
+								foldBase = foldCurrent()
+								foldTracks = nil
+								foldLoop.Stop()
+								foldTailH.Set(foldBase)
+							}
+							return
+						}
+						pos := myui.Untrack(func() [2]float32 {
+							return [2]float32{scroll.Y(), scroll.MaxY()}
+						})
+						y, maxY := pos[0], pos[1]
+						riseH := myui.Untrack(currentRiseRunwayH)
+						// Keep disclosures collapsing upward even when scrolled near the bottom:
+						// adding matching tail slack prevents List's bottom-clamp from pulling
+						// the clicked header downward.
+						if y <= 0.5 {
+							return
+						}
+						remainingBelow := max(maxY-y, 0)
+						add := max(delta-remainingBelow, 0)
+						if add <= 0.5 {
+							return
+						}
+						if len(foldTracks) == 0 && riseH > foldBase {
+							foldBase = riseH
+						}
+						a.foldTailActive.Set(true)
+						reduceMotion := paneCtx != nil && myui.Untrack(func() bool { return paneCtx.Preferences().ReduceMotion })
+						if anim.Duration <= 0 || reduceMotion {
+							foldBase += add
+							foldTailH.Set(foldCurrent())
+							return
+						}
+						foldTracks = append(foldTracks, foldTrack{amount: add, dur: anim.Duration, ease: anim.Ease})
+						foldTailH.Set(foldCurrent())
+						foldLoop.Start()
+					}
+					clearFoldTail := func() {
+						foldBase = 0
+						foldTracks = nil
+						foldLoop.Stop()
+						foldTailH.Set(0)
+						a.foldTailActive.Set(false)
+					}
+					var holdRemaining time.Duration
+					holdLoop := myui.OnFrame(func(f myui.Frame) bool {
+						if !list.Valid() || holdRemaining <= 0 {
+							holdRemaining = 0
+							return false
+						}
+						list.HoldPlace()
+						holdRemaining -= f.Delta
+						return holdRemaining > 0
+					})
+					holdLoop.Stop()
+					paneOwner := new(struct{})
+					a.foldTailOwner = paneOwner
+					a.holdPlaceFor = func(d time.Duration) {
+						if !list.Valid() {
+							return
+						}
+						list.HoldPlace()
+						if d > 0 {
+							if d > holdRemaining {
+								holdRemaining = d
+							}
+							holdLoop.Start()
+						}
+					}
+					a.stopHoldPlace = func() {
+						holdRemaining = 0
+						holdLoop.Stop()
+					}
+					consumeFoldTail := func(growth float32) {
+						if growth <= 0.5 || len(foldTracks) > 0 || foldBase <= 0.5 {
+							return
+						}
+						next := max(foldBase-growth, 0)
+						if next < 0.5 {
+							next = 0
+						}
+						foldBase = next
+						foldTailH.Set(next)
+						if next == 0 {
+							a.foldTailActive.Set(false)
+						}
+					}
+					a.foldTailAdjust = adjustFoldTail
+					a.foldTailConsume = consumeFoldTail
+					a.foldTailClear = clearFoldTail
+					myui.Watch(func() [3]float32 {
+						return [3]float32{scroll.Y(), scroll.MaxY(), currentRiseRunwayH()}
+					}, func(cur, _ [3]float32) {
+						if len(foldTracks) > 0 {
+							return
+						}
+						tail := foldBase
+						if tail <= 0.5 {
+							return
+						}
+						y, maxY, riseH := cur[0], cur[1], cur[2]
+						if riseH >= tail-0.5 {
+							foldBase = 0
+							foldTailH.Set(0)
+							a.foldTailActive.Set(false)
+							return
+						}
+						if remaining := maxY - y; remaining > 0.5 {
+							consumeFoldTail(remaining)
+						}
+					})
 					myui.Watch(func() [2]float32 {
 						return [2]float32{metrics.dockHeight.Get(), metrics.paneHeight.Get()}
 					}, func(v, _ [2]float32) {
@@ -179,6 +361,15 @@ func (a *App) transcriptPane(mode layoutMode) {
 					})
 					myui.OnCleanup(func() {
 						a.stopRiseGlideTimer()
+						if a.foldTailOwner == paneOwner {
+							a.foldTailOwner = nil
+							a.foldTailAdjust = nil
+							a.foldTailConsume = nil
+							a.foldTailClear = nil
+							a.holdPlaceFor = nil
+							a.stopHoldPlace = nil
+							a.foldTailActive.Set(false)
+						}
 					})
 					applyScrollbarInsets := func(baseH, paneH float32) {
 						bottom := baseH + 4
@@ -202,11 +393,11 @@ func (a *App) transcriptPane(mode layoutMode) {
 						}
 						return list.ScrollBy(ev.DY)
 					}
-					myui.Watch(func() [2]bool {
-						return [2]bool{list.AtEnd(), a.riseGliding.Get()}
-					}, func(v, _ [2]bool) {
-						atEnd, gliding := v[0], v[1]
-						metrics.jumpVisible.Set(!atEnd && !gliding)
+					myui.Watch(func() [3]bool {
+						return [3]bool{list.AtEnd(), a.riseGliding.Get(), a.foldTailActive.Get()}
+					}, func(v, _ [3]bool) {
+						atEnd, gliding, tailActive := v[0], v[1], v[2]
+						metrics.jumpVisible.Set(!atEnd && !gliding && !tailActive)
 						if atEnd {
 							a.unseenSinceScroll.Set(0)
 							if gliding && a.riseGlidePending == "" {
@@ -271,7 +462,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 					// Subtle floating "Jump to latest" pill centered above the composer (matching Zeron):
 					// sits dead-center when alone or above an expanded/approval/stacked dock, and pairs
 					// symmetrically beside a single collapsed pill with an 8pt gap when viewport width permits.
-					myui.Show(func() bool { return !list.AtEnd() && !a.riseGliding.Get() }, func() {
+					myui.Show(func() bool { return !list.AtEnd() && !a.riseGliding.Get() && !a.foldTailActive.Get() }, func() {
 						myui.Row().PassThrough(true).Style(
 							s.Position(s.Absolute),
 							s.Bottom(func() float32 {
@@ -298,6 +489,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 								Label(func() string { return a.str().JumpToLatest }).
 								OnClick(func() {
 									a.unseenSinceScroll.Set(0)
+									a.clearFoldTail()
 									list.ScrollToEnd()
 								})
 							psz := pill.Size()
@@ -344,31 +536,37 @@ func transcriptBottomPadding(dockH, paneH float32) float32 {
 
 func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics, mode layoutMode) {
 	if r == a.runwayRow {
-		// Zeron-style tail runway below a newly sent prompt: fills the remainder of the logical
-		// viewport (minus a 1 DIP safety margin so subpixel rounding never pushes bottom past
-		// List.AtEnd()'s 0.01 DIP tolerance) so sending a message sweeps older history off the
-		// top and pins the new prompt at y = PaddingTop, shrinking smoothly to 0 as the reply grows.
+		// Zeron-style tail runway below a newly sent prompt, also hosting temporary
+		// fold-collapse tail slack so disclosures near the bottom collapse upward
+		// consistently without triggering List's bottom-clamp.
 		myui.Box().IgnoreInput(true).Style(
 			s.Width(s.Fill),
 			s.Height(func() float32 {
 				if metrics == nil {
 					return 0
 				}
-				paneH := metrics.paneHeight.Get()
-				if paneH <= 0 {
-					return 0
+				var riseH, tailH float32
+				if metrics.riseRunwayH != nil {
+					riseH = metrics.riseRunwayH()
 				}
-				padBottom := transcriptBottomPadding(metrics.dockHeight.Get(), paneH)
-				logicalH := max(paneH-12-padBottom, 0)
-				return max(logicalH-a.risenContentH.Get()-1, 0)
+				if metrics.foldTail != nil {
+					tailH = metrics.foldTail.Get()
+				}
+				return max(riseH, tailH)
 			}),
 		)
 		return
 	}
 	rowEl := myui.Column().Style(s.Width(s.Fill), s.Align(s.Center))
 	if g := r.group; g != nil && r != g.header {
-		rowEl.Style(s.When(func() bool { return g.folding.Get() && !g.open(a.activeSess.Get()) }, s.Height(0), s.Opacity(0), s.Overflow(s.Clip)),
-			myui.Animate(&myui.Transition{Height: true, Opacity: true, Animation: myui.Animation{Duration: activityFoldTime, Ease: myui.CubicBezier(.165, .84, .44, 1)}}))
+		attrs := []s.Attr{
+			s.When(func() bool { return g.folding.Get() && !g.open(a.activeSess.Get()) }, s.Collapse(true), s.Opacity(0)),
+			myui.Animate(&myui.Transition{Opacity: true, Animation: activityFoldAnim}),
+		}
+		if g.animateEnter {
+			attrs = append(attrs, s.Enter(s.Collapse(true), s.Opacity(0)))
+		}
+		rowEl.Style(attrs...)
 	}
 	if r != a.loadEarlierRow {
 		ctx := myui.Current()
@@ -378,9 +576,15 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				return
 			}
 			if math.Abs(float64(sz.Height-r.measuredH)) > 0.005 {
+				prevH := r.measuredH
 				r.measuredH = sz.Height
 				if a.isRowInRisenTurn(r) {
 					a.syncRisenContentHeight()
+				}
+				if dh := sz.Height - prevH; dh > 0.5 && a.foldTailConsume != nil && a.foldTailActive.Peek() &&
+					(r.kind == client.ItemAssistantMessage || r == a.pendingThinkRow) &&
+					a.listEl != nil && myui.Untrack(a.listEl.AtEnd) {
+					a.foldTailConsume(dh)
 				}
 			}
 			if a.riseGlidePending == r.id {
@@ -420,7 +624,11 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				return
 			}
 			if r.isActivity() {
-				myui.Column().Style(s.Width(s.Fill), s.Position(s.Relative), s.Padding(1, 0, 1, 24), s.Enter(s.Opacity(0), s.Y(-6)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 360 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}})).Children(func() {
+				inner := myui.Column().Style(s.Width(s.Fill), s.Position(s.Relative), s.Padding(1, 0, 1, 24))
+				if r.group == nil || !r.group.animateEnter {
+					inner.Style(s.Enter(s.Opacity(0), s.Y(-6)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 360 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}}))
+				}
+				inner.Children(func() {
 					myui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(21)).Draw(func(p *myui.Painter, rc myui.Rect) {
 						var line myui.Path
 						x := rc.X + 8
@@ -485,6 +693,10 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						a.renderDelegation(r)
 						return
 					}
+					if from, to, ok := r.providerSwitch(); ok {
+						a.renderProviderSwitch(from, to)
+						return
+					}
 					textCol := colTextTertiary
 					if notice.IsError {
 						textCol = s.Palette.Danger
@@ -498,6 +710,66 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				}
 			}
 		})
+	})
+}
+
+type providerSwitchSide struct {
+	provider client.Provider
+	model    string
+}
+
+// Engine snapshots and live events carry the same switch notice.
+func (r *transcriptRow) providerSwitch() (providerSwitchSide, providerSwitchSide, bool) {
+	if r.kind != client.ItemStatusNotice || r.notice == nil {
+		return providerSwitchSide{}, providerSwitchSide{}, false
+	}
+	n := r.notice.Peek()
+	if n.IsError || n.ChildSessionID != "" {
+		return providerSwitchSide{}, providerSwitchSide{}, false
+	}
+	if n.FromProvider != "" && n.ToProvider != "" && n.FromProvider != n.ToProvider {
+		return providerSwitchSide{provider: n.FromProvider, model: n.FromModel},
+			providerSwitchSide{provider: n.ToProvider, model: n.ToModel},
+			true
+	}
+	if n.Title != "Agent switched" {
+		return providerSwitchSide{}, providerSwitchSide{}, false
+	}
+	from, to, ok := strings.Cut(n.Detail, " → ")
+	if !ok || from == "" || to == "" || from == to {
+		return providerSwitchSide{}, providerSwitchSide{}, false
+	}
+	return providerSwitchSide{provider: client.Provider(from)}, providerSwitchSide{provider: client.Provider(to)}, true
+}
+
+func (a *App) switchSideLabel(side providerSwitchSide) string {
+	if side.model != "" {
+		mi := a.modelInfoFor(a.chatTargetHost(), side.provider, side.model)
+		if mi.DisplayName != "" {
+			return mi.DisplayName
+		}
+		return side.model
+	}
+	return providerDisplayName(side.provider)
+}
+
+func (a *App) renderProviderSwitch(from, to providerSwitchSide) {
+	side := func(part providerSwitchSide) {
+		myui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
+			switch part.provider {
+			case client.ProviderPi, client.ProviderCodex, client.ProviderClaude:
+				agentMark(part.provider, 14)
+			}
+			myui.Text(func() string { return a.switchSideLabel(part) }).Style(
+				s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MinWidth(0), s.MaxLines(1),
+			)
+		})
+	}
+	// The following bubble supplies 10 points of inset. Leave six below the caption.
+	myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.Padding(12, 0, 0, 0), s.Y(4)).Children(func() {
+		side(from)
+		glyph(icNext, 12, colTextSecondary).Style(s.Opacity(.7))
+		side(to)
 	})
 }
 
@@ -544,7 +816,10 @@ func (a *App) renderTurnProgress() {
 	})
 }
 
-var foldMotion = myui.Animate(&myui.Transition{Height: true, Animation: myui.Animation{Duration: 260 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}})
+var (
+	foldMotionAnim = myui.Animation{Duration: 260 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}
+	foldMotion     = myui.Animate(&myui.Transition{Height: true, Animation: foldMotionAnim})
+)
 
 func foldChevron(open func() bool, size float32, color s.Color) {
 	glyph(icChevRight, size, color).Style(s.When(open, s.Rotate(90)), chatMotion)
@@ -557,6 +832,18 @@ func (a *App) renderThought(r *transcriptRow) {
 
 func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int, indent, bottom float32) {
 	body.Style(s.When(func() bool { return !open.Get() }, s.MaxLines(lines)), foldMotion)
+	var collapsedH, expandedH float32
+	bsz := body.Size()
+	myui.Watch(bsz.Get, func(sz, _ myui.Size) {
+		if sz.Height <= 0 {
+			return
+		}
+		if open.Peek() {
+			expandedH = sz.Height
+		} else {
+			collapsedH = sz.Height
+		}
+	})
 	cut := body.Truncated()
 	myui.Effect(func() {
 		if cut.Get() && !open.Get() {
@@ -572,27 +859,69 @@ func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int,
 			}
 			return a.str().ShowMoreLines
 		}
-		myui.ButtonBase().Label(label).Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.AlignSelf(s.Start), s.Height(20), s.Margin(3, 0, bottom, indent), s.Radius(5), s.Hover(s.Background(colRowHover))).OnClick(func() {
-			a.holdTranscriptPlace()
-			open.Set(!open.Peek())
+		const foldPadX float32 = 7
+		myui.ButtonBase().Label(label).Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.AlignSelf(s.Start),
+			s.Height(22), s.Padding(0, foldPadX),
+			s.Margin(2, 0, bottom, max(indent-foldPadX, 0)),
+			s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
+		).OnClick(func() {
+			wasOpen := open.Peek()
+			a.holdTranscriptPlaceFor(foldMotionAnim.Duration)
+			if wasOpen {
+				if delta := expandedH - collapsedH; delta > 0.5 {
+					a.absorbFoldDelta(delta, foldMotionAnim)
+				}
+			} else {
+				a.absorbFoldDelta(0, foldMotionAnim)
+			}
+			open.Set(!wasOpen)
 		}).Children(func() {
 			myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-			glyph(icChevDown, 12, colTextSecondary).Style(s.When(open.Get, s.Rotate(180)), chatMotion)
 		})
 	})
 }
 
-func (a *App) holdTranscriptPlace() {
+func (a *App) holdTranscriptPlaceFor(d time.Duration) {
+	if a.holdPlaceFor != nil {
+		a.holdPlaceFor(d)
+		return
+	}
 	if a.listEl != nil {
 		a.listEl.HoldPlace()
 	}
 }
 
+type foldTrack struct {
+	amount  float32
+	elapsed time.Duration
+	dur     time.Duration
+	ease    myui.Easing
+}
+
+func (tr foldTrack) value() float32 {
+	if tr.dur <= 0 || tr.elapsed >= tr.dur {
+		return tr.amount
+	}
+	t := float32(tr.elapsed) / float32(tr.dur)
+	if tr.ease != nil {
+		t = tr.ease(t)
+	}
+	return tr.amount * t
+}
+
 const activityFoldTime = 200 * time.Millisecond
+
+var (
+	activityFoldAnim       = myui.Animation{Duration: activityFoldTime, Ease: myui.CubicBezier(.165, .84, .44, 1)}
+	toolRevealExpandAnim   = myui.Animation{Duration: 260 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
+	toolRevealCollapseAnim = myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
+)
 
 // Keep the virtual rows mounted just until their exit animation finishes.
 // Reopening cancels the pending removal, including on a rapid double click.
 func (g *activityGroup) startFold(ctx *myui.Context) {
+	g.cancelEnter()
 	g.cancelFold()
 	g.folding.Set(true)
 	g.stopFold = ctx.After(activityFoldTime, func() {
@@ -609,16 +938,75 @@ func (g *activityGroup) cancelFold() {
 	}
 }
 
+func (g *activityGroup) startEnter(ctx *myui.Context) {
+	g.cancelEnter()
+	if ctx == nil {
+		return
+	}
+	g.animateEnter = true
+	g.stopEnter = ctx.After(activityFoldTime, func() {
+		g.stopEnter = nil
+		g.animateEnter = false
+	})
+}
+
+func (g *activityGroup) cancelEnter() {
+	if g.stopEnter != nil {
+		g.stopEnter()
+		g.stopEnter = nil
+	}
+	g.animateEnter = false
+}
+
+func (a *App) visibleGroupHeight(group *activityGroup) float32 {
+	if a.listEl == nil || !a.listEl.Valid() {
+		return 0
+	}
+	first, _ := a.listEl.Visible()
+	display := myui.Untrack(a.displayRows)
+	var liveH float32
+	for i, r := range display {
+		if i < first || r.group != group || r == group.header {
+			continue
+		}
+		if r.listRowEl.Valid() {
+			if bh := r.listRowEl.Bounds().H; bh > 0 {
+				liveH += bh
+				continue
+			}
+		}
+		liveH += r.measuredH
+	}
+	return liveH
+}
+
+func (a *App) collapseActivityGroup(group *activityGroup, ctx *myui.Context, userInitiated bool) {
+	if liveH := a.visibleGroupHeight(group); liveH > 0 {
+		a.absorbFoldDelta(liveH, activityFoldAnim)
+	}
+	group.startFold(ctx)
+	if userInitiated {
+		group.choice.Set(activityCollapsed)
+	}
+}
+
+func (a *App) expandActivityGroup(group *activityGroup, ctx *myui.Context) {
+	if !group.folding.Peek() {
+		group.startEnter(ctx)
+	}
+	a.absorbFoldDelta(0, activityFoldAnim)
+	group.cancelFold()
+	group.choice.Set(activityExpanded)
+}
+
 func (a *App) renderActivityHeader(group *activityGroup) {
 	summary := myui.NewMemo(func() string { return activitySummary(group.members.Get(), a.lang.Get()) })
 	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(summary.Get).OnClick(func() {
-		a.holdTranscriptPlace()
+		a.holdTranscriptPlaceFor(activityFoldTime)
 		if group.open(a.activeSess.Peek()) {
-			group.startFold(myui.Current())
-			group.choice.Set(activityCollapsed)
+			a.collapseActivityGroup(group, myui.Current(), true)
 		} else {
-			group.cancelFold()
-			group.choice.Set(activityExpanded)
+			a.expandActivityGroup(group, myui.Current())
 		}
 	}).Children(func() {
 		myui.Show(func() bool {
@@ -875,12 +1263,25 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			tc := r.tool.Get()
 			return strings.TrimSpace(tc.Output) != "" || strings.TrimSpace(tc.FilePath) != ""
 		}, func(hasDetails bool) {
+			var detailH float32
 			var row myui.Element
 			if hasDetails {
 				co := myui.CollapsibleBase(r.expanded)
 				row = co.Trigger.OnClick(func() {
-					a.holdTranscriptPlace()
-					r.expanded.Set(!r.expanded.Peek())
+					wasOpen := r.expanded.Peek()
+					anim := toolRevealExpandAnim
+					if wasOpen {
+						anim = toolRevealCollapseAnim
+					}
+					a.holdTranscriptPlaceFor(anim.Duration)
+					if wasOpen {
+						if detailH > 0.5 {
+							a.absorbFoldDelta(detailH, anim)
+						}
+					} else {
+						a.absorbFoldDelta(0, anim)
+					}
+					r.expanded.Set(!wasOpen)
 				}).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
 			} else {
 				row = myui.Row()
@@ -981,6 +1382,12 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			// Vertical tree-line detail block (matches Zeron mobile-tools.png)
 			animatedReveal(r.expanded.Get, true, func() {
 				panel := myui.Column()
+				psz := panel.Size()
+				myui.Watch(psz.Get, func(sz, _ myui.Size) {
+					if sz.Height > 0 {
+						detailH = sz.Height
+					}
+				})
 				panel.Children(func() {
 					panel.Style(
 						s.Margin(2, 0, 4, 10), s.Padding(4, 0, 4, 14), s.Gap(4),

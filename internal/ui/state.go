@@ -52,6 +52,7 @@ type transcriptRow struct {
 	delegation bool
 	group      *activityGroup
 	measuredH  float32
+	listRowEl  myui.Element
 }
 
 func newTranscriptRow(it client.Item) *transcriptRow {
@@ -89,11 +90,13 @@ const (
 )
 
 type activityGroup struct {
-	folding  *myui.Signal[bool]
-	stopFold func()
-	header   *transcriptRow
-	members  *myui.Signal[[]*transcriptRow]
-	choice   *myui.Signal[activityDisclosure]
+	folding      *myui.Signal[bool]
+	stopFold     func()
+	animateEnter bool
+	stopEnter    func()
+	header       *transcriptRow
+	members      *myui.Signal[[]*transcriptRow]
+	choice       *myui.Signal[activityDisclosure]
 }
 
 func (g *activityGroup) open(sess client.Session) bool {
@@ -227,6 +230,13 @@ type App struct {
 	riseGlideCancel       func()
 	risenPromptID         *myui.Signal[string]
 	risenContentH         *myui.Signal[float32]
+	foldTailActive        *myui.Signal[bool]
+	foldTailOwner         *struct{}
+	foldTailAdjust        func(delta float32, anim myui.Animation)
+	foldTailConsume       func(growth float32)
+	foldTailClear         func()
+	holdPlaceFor          func(time.Duration)
+	stopHoldPlace         func()
 	lastLogicalH          float32
 	turnObservedAt        *myui.Signal[time.Time]
 	hasMoreItems          *myui.Signal[bool]
@@ -401,6 +411,7 @@ func NewApp(c client.Client, opts Options) *App {
 		riseGliding:          myui.NewSignal(false),
 		risenPromptID:        myui.NewSignal(""),
 		risenContentH:        myui.NewSignal(float32(0)),
+		foldTailActive:       myui.NewSignal(false),
 		turnObservedAt:       myui.NewSignal(time.Time{}),
 		hasMoreItems:         myui.NewSignal(false),
 		diffs:                myui.NewSignalFunc[[]*diffEntry](nil, nil),
@@ -497,7 +508,7 @@ func NewApp(c client.Client, opts Options) *App {
 	if len(hosts) > 0 {
 		sMap := a.sessionsByH.Peek()
 		if first, ok := firstTopLevelSession(sMap[hosts[0].ID]); ok {
-			a.selectSession(first.Key(), false)
+			a.selectSessionWithoutHistory(first.Key(), false)
 		} else {
 			a.activeHost.Set(hosts[0].ID)
 			a.syncDefaultProviderForHost(hosts[0])
@@ -802,6 +813,15 @@ func (a *App) setDiffLayout(layoutIdx int) {
 		}
 	}
 	a.diffLayout.Set(layoutIdx)
+}
+
+// selectSessionWithoutHistory loads a session for automatic startup/fallback transitions
+// without pushing an unvisited pre-bootstrap draft onto sidebarBack.
+func (a *App) selectSessionWithoutHistory(key client.SessionKey, pushMobile bool) {
+	prev := a.sidebarStepping
+	a.sidebarStepping = true
+	defer func() { a.sidebarStepping = prev }()
+	a.selectSession(key, pushMobile)
 }
 
 // selectSession loads a specific (hostID, sessionID) pair while preserving the previous draft.
@@ -1149,6 +1169,16 @@ func (a *App) loadEarlierItems() {
 	}
 }
 
+func (a *App) dispatchMessage(key client.SessionKey, text string, opts client.SendOptions) error {
+	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
+		return err
+	}
+	if slices.Contains(a.sidebarPrefs.Peek().Archived, key) {
+		a.placeSession(key, "")
+	}
+	return nil
+}
+
 func (a *App) sendMessage() {
 	if a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Composing() {
 		return
@@ -1231,7 +1261,7 @@ func (a *App) sendMessage() {
 	a.pendingRiseKey = key
 	a.pendingRisePrevUserID = a.lastUserRowIDPeek()
 	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
-	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
+	if err := a.dispatchMessage(key, text, opts); err != nil {
 		if a.pendingRiseKey == key {
 			a.pendingRiseKey = client.SessionKey{}
 			a.pendingRisePrevUserID = ""
@@ -1557,9 +1587,12 @@ func (a *App) setActiveSession(sess client.Session) {
 		// The local monotonic clock also works for an Engine on a different host.
 		a.turnObservedAt.Set(time.Now())
 	}
+	if prev.Key() != sess.Key() {
+		a.clearFoldTail()
+	}
 	if prev.Key() == sess.Key() && prev.ActiveTurnID != "" && a.ctx != nil {
 		if g := a.activityGroups["activity-turn:"+prev.ActiveTurnID]; g != nil && g.open(prev) && !g.open(sess) {
-			g.startFold(a.ctx)
+			a.collapseActivityGroup(g, a.ctx, false)
 		}
 	}
 	a.activeSess.Set(sess)
@@ -1612,6 +1645,7 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 func (a *App) replaceActivityGroups(groups map[string]*activityGroup) {
 	for k, g := range a.activityGroups {
 		if groups[k] != g {
+			g.cancelEnter()
 			g.cancelFold()
 		}
 	}
@@ -1658,6 +1692,12 @@ func (a *App) displayRows() []*transcriptRow {
 }
 
 func (a *App) appendRunwayIfRisen(out []*transcriptRow) []*transcriptRow {
+	if len(out) == 0 {
+		return out
+	}
+	if a.foldTailActive.Get() {
+		return append(out, a.runwayRow)
+	}
 	promptID := a.risenPromptID.Get()
 	if promptID == "" {
 		return out
@@ -1695,19 +1735,47 @@ func (a *App) clearRise() {
 	a.riseGliding.Set(false)
 	a.risenPromptID.Set("")
 	a.risenContentH.Set(0)
+	a.clearFoldTail()
 }
 
-func (a *App) startRise(promptID string) {
+func (a *App) absorbFoldDelta(delta float32, anim myui.Animation) {
+	if a.foldTailAdjust != nil {
+		a.foldTailAdjust(delta, anim)
+	}
+}
+
+func (a *App) clearFoldTail() {
+	if a.stopHoldPlace != nil {
+		a.stopHoldPlace()
+	}
+	if a.foldTailClear != nil {
+		a.foldTailClear()
+	} else {
+		a.foldTailActive.Set(false)
+	}
+}
+
+func (a *App) startRise(index int) {
+	rows := a.rows.Peek()
+	promptID := rows[index].id
+	anchor := rows[index]
+	if index > 0 && rows[index-1].turnID == anchor.turnID {
+		if _, _, ok := rows[index-1].providerSwitch(); ok {
+			anchor = rows[index-1]
+			index--
+		}
+	}
 	if promptID == "" {
 		return
 	}
 	// Only add a tail runway when earlier messages exist above the sent prompt;
 	// the very first message of a session is already positioned at the top.
-	if len(a.rows.Peek()) <= 1 {
+	if index == 0 {
 		a.clearRise()
 		return
 	}
 	a.stopRiseGlideTimer()
+	a.clearFoldTail()
 	// Seed a conservative single-line user-bubble height (plus already-measured pendingThinkRow
 	// if SessionRunning arrived before ItemUserMessage) so frame 1 runway does not overshoot.
 	initialH := float32(52)
@@ -1715,7 +1783,7 @@ func (a *App) startRise(promptID string) {
 		initialH += a.pendingThinkRow.measuredH
 	}
 	a.risenContentH.Set(initialH)
-	a.risenPromptID.Set(promptID)
+	a.risenPromptID.Set(anchor.id)
 	if a.listEl == nil || !a.listEl.Valid() {
 		return
 	}
@@ -1748,7 +1816,7 @@ func (a *App) finishPendingRiseGlide(promptID string, ctx *myui.Context) {
 	}
 	display := myui.Untrack(a.displayRows)
 	for i, r := range display {
-		if r.id == promptID {
+		if r.id == a.risenPromptID.Peek() {
 			a.listEl.ScrollTo(i, s.Start, myui.Animation{
 				Duration: 280 * time.Millisecond,
 				Ease:     myui.CubicBezier(.165, .84, .44, 1),
@@ -1881,7 +1949,7 @@ func (a *App) startLocalEngineNow() {
 						a.activeHost.Set(h.ID)
 						a.syncDefaultProviderForHost(h)
 						if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[h.ID]); ok {
-							a.selectSession(first.Key(), false)
+							a.selectSessionWithoutHistory(first.Key(), false)
 						}
 						break
 					}
@@ -1938,7 +2006,7 @@ func (a *App) stopLocalEngineNow() {
 					a.activeHost.Set(next.ID)
 					a.syncDefaultProviderForHost(next)
 					if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[next.ID]); ok {
-						a.selectSession(first.Key(), false)
+						a.selectSessionWithoutHistory(first.Key(), false)
 						return
 					}
 				} else {
@@ -2245,7 +2313,7 @@ func (a *App) removeRemoteHost(hostID string) {
 		a.activeHost.Set(next.ID)
 		a.syncDefaultProviderForHost(next)
 		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[next.ID]); ok {
-			a.selectSession(first.Key(), false)
+			a.selectSessionWithoutHistory(first.Key(), false)
 		} else {
 			a.clearActiveSession()
 		}
@@ -2342,7 +2410,7 @@ func (a *App) applyEvent(ev client.Event) {
 				return
 			}
 			if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[ev.HostID]); ok {
-				a.selectSession(first.Key(), false)
+				a.selectSessionWithoutHistory(first.Key(), false)
 			} else if ev.Host != nil && (a.activeHost.Peek() == "" || a.activeHost.Peek() == ev.HostID) {
 				a.activeHost.Set(ev.HostID)
 				a.syncDefaultProviderForHost(*ev.Host)
@@ -2448,7 +2516,7 @@ func (a *App) applyEvent(ev client.Event) {
 					if rows[i].id != a.pendingRisePrevUserID {
 						a.pendingRiseKey = client.SessionKey{}
 						a.pendingRisePrevUserID = ""
-						a.startRise(rows[i].id)
+						a.startRise(i)
 					}
 					break
 				}
@@ -2473,7 +2541,7 @@ func (a *App) applyEvent(ev client.Event) {
 		if r.kind == client.ItemUserMessage && a.pendingRiseKey == cur {
 			a.pendingRiseKey = client.SessionKey{}
 			a.pendingRisePrevUserID = ""
-			a.startRise(r.id)
+			a.startRise(len(a.rows.Peek()) - 1)
 		}
 		if r.kind == client.ItemAssistantMessage && !a.riseGliding.Peek() && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
 			a.unseenSinceScroll.Set(1)

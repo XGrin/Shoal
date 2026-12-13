@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -304,7 +303,7 @@ func (a *App) sendQueued(key client.SessionKey) {
 	}
 	text, opts := prepareChats(key.HostID, q[0].text, q[0].chats, q[0].opts)
 	opts.PreserveDraft = true
-	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
+	if err := a.dispatchMessage(key, text, opts); err != nil {
 		a.setClientErr(err)
 		return
 	}

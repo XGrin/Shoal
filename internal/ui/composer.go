@@ -95,6 +95,8 @@ type composerDockMetrics struct {
 	subagentPillW   *myui.Signal[float32]
 	dockOpen        *myui.Signal[bool]
 	forwardScroll   func(myui.ScrollEvent) bool
+	riseRunwayH     func() float32
+	foldTail        *myui.Signal[float32]
 }
 
 // pairedDockPillWidth reports whether the "Jump to latest" pill should pair horizontally

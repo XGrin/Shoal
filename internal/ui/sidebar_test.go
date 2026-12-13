@@ -395,6 +395,52 @@ func TestSidebarHistory(t *testing.T) {
 	}
 }
 
+func TestSidebarBackDoesNotRestorePhantomBootstrapDraftOrUnavailableProvider(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	initial := a.activeKey.Peek()
+	if initial.SessionID == "" {
+		t.Fatal("expected initial session on startup")
+	}
+	// Startup auto-selection must not push an unvisited pre-bootstrap draft onto sidebarBack.
+	if len(a.sidebarBack) != 0 {
+		t.Fatalf("expected empty sidebarBack after startup bootstrap, got %d entries", len(a.sidebarBack))
+	}
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	if a.activeKey.Peek() != initial {
+		t.Fatalf("pressing back on fresh app left initial session: got %+v want %+v", a.activeKey.Peek(), initial)
+	}
+
+	// Simulate a host where Claude Code is NOT installed (only Codex is available).
+	hosts := slices.Clone(a.hosts.Peek())
+	for i := range hosts {
+		if hosts[i].ID == initial.HostID {
+			hosts[i].Providers = []client.ProviderCapability{
+				{Provider: client.ProviderClaude, Available: false},
+				{Provider: client.ProviderCodex, Available: true, Models: []string{"gpt-5.4"}},
+			}
+		}
+	}
+	a.hosts.Set(hosts)
+
+	// Even if a real draft route saved an unavailable provider/model (e.g. before uninstall/disable),
+	// stepping back to that draft must reconcile to an available provider instead of selecting claude-sonnet-4.6.
+	a.sidebarBack = append(a.sidebarBack, sidebarRoute{
+		key: client.SessionKey{HostID: initial.HostID},
+		draft: &homeDraft{
+			provider: string(client.ProviderClaude),
+			model:    "claude-sonnet-4.6",
+			text:     "草稿内容",
+		},
+	})
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	if a.draft.Peek() != "草稿内容" {
+		t.Fatalf("expected draft text restored, got %q", a.draft.Peek())
+	}
+	if a.provider.Peek() != string(client.ProviderCodex) || a.model.Peek() != "gpt-5.4" {
+		t.Fatalf("expected unavailable claude draft reconciled to codex/gpt-5.4, got %s/%s", a.provider.Peek(), a.model.Peek())
+	}
+}
+
 func TestSidebarCopyLinkAndShortcut(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	tt := myui.NewTester(a.View, 1100, 740)

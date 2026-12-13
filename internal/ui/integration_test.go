@@ -281,7 +281,8 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if err := tt1.Click("运行 1 条命令 · 写入 1 次"); err != nil {
 		t.Fatal(err)
 	}
-	tt1.Frame()
+	tt1.Advance(activityFoldTime)
+	settleFrames(tt1)
 	if err := tt1.Click("Run go test ./internal/client"); err != nil {
 		t.Fatalf("expand tool row: %v", err)
 	}

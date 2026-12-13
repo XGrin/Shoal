@@ -149,6 +149,8 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			a.model.Set(d.model)
 			a.permission.Set(d.permission)
 			a.reasoningEffort.Set(d.effort)
+			a.syncDefaultProviderForHost(a.hostByIDPeek(r.key.HostID))
+			a.syncActiveModelAfterPrefChange()
 			a.compose.files.Set(d.files)
 			a.compose.chats.Set(d.chats)
 			a.draft.Set(d.text)

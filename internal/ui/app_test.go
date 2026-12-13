@@ -130,6 +130,249 @@ func TestTranscriptDisclosureKeepsScrollPosition(t *testing.T) {
 	}
 }
 
+func TestTranscriptDisclosureUnifiedUpwardCollapseAtBottom(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangEN})
+	app.activeKey.Set(client.SessionKey{HostID: "local", SessionID: "sess-fold"})
+	app.setActiveSession(client.Session{HostID: "local", ID: "sess-fold", State: client.SessionIdle})
+	rows := make([]*transcriptRow, 0, 32)
+	for i := range 22 {
+		rows = append(rows, newTranscriptRow(client.Item{
+			ID: fmt.Sprintf("hist-%d", i), TurnID: fmt.Sprintf("t-%d", i),
+			Kind: client.ItemAssistantMessage, Markdown: fmt.Sprintf("Earlier message %d.", i),
+		}))
+	}
+	thought := newTranscriptRow(client.Item{
+		ID: "last-thought", TurnID: "last-turn", Kind: client.ItemThinking,
+		Markdown: "The user is testing once more and wants just \"OK\" as the reply.\nNo need for anything elaborate here.\nAdding another line so the disclosure height is unmistakably visible.",
+	})
+	toolRow := newTranscriptRow(client.Item{
+		ID: "last-tool", TurnID: "last-turn", Kind: client.ItemToolCall,
+		Tool: &client.ToolCall{
+			Name:     "bash",
+			Summary:  "echo hi",
+			Command:  "echo hi",
+			Output:   "line 1\nline 2\nline 3\nline 4\nline 5",
+			Status:   client.ToolDone,
+			Duration: "10ms",
+		},
+	})
+	reply := newTranscriptRow(client.Item{
+		ID: "last-reply", TurnID: "last-turn", Kind: client.ItemAssistantMessage, Markdown: "Final OK reply.",
+	})
+	rows = append(rows, thought, toolRow, reply)
+	app.setTranscriptRows(rows)
+	thought.group.choice.Set(activityExpanded)
+
+	tt := myui.NewTester(app.View, 1040, 620)
+	defer tt.Close()
+	settleFrames(tt)
+	app.listEl.ScrollToEnd()
+	settleFrames(tt)
+
+	const headerLabel = "Thought 1 time · Ran 1 command"
+	const replyLabel = "Final OK reply."
+	headerBefore, ok := tt.Find(headerLabel)
+	if !ok || !app.listEl.AtEnd() {
+		t.Fatalf("expected expanded header visible at end: ok=%v atEnd=%v", ok, app.listEl.AtEnd())
+	}
+	replyBefore, ok := tt.Find(replyLabel)
+	if !ok {
+		t.Fatal("expected final reply visible at end")
+	}
+
+	// 1. Collapse at the very bottom: header must stay pinned and reply must pull UPWARD on every frame.
+	if err := tt.Click(headerLabel); err != nil {
+		t.Fatal(err)
+	}
+	prevReplyY := replyBefore.Y
+	for step := range 16 {
+		tt.Advance(16 * time.Millisecond)
+		h, hok := tt.Find(headerLabel)
+		r, rok := tt.Find(replyLabel)
+		if !hok || !rok {
+			t.Fatalf("frame %d: header(%v) or reply(%v) missing during collapse", step, hok, rok)
+		}
+		if math.Abs(float64(h.Y-headerBefore.Y)) > 1.5 {
+			t.Fatalf("frame %d: collapse at bottom shifted header downward/upward from %.2f to %.2f", step, headerBefore.Y, h.Y)
+		}
+		if r.Y > prevReplyY+0.5 {
+			t.Fatalf("frame %d: reply moved downward (%.2f -> %.2f) instead of collapsing upward", step, prevReplyY, r.Y)
+		}
+		if !app.listEl.AtEnd() {
+			t.Fatalf("frame %d: AtEnd() flickered false during bottom collapse", step)
+		}
+		prevReplyY = r.Y
+	}
+	replyCollapsed, _ := tt.Find(replyLabel)
+	if replyCollapsed.Y >= replyBefore.Y-20 {
+		t.Fatalf("expected reply to pull upward on collapse: before=%.2f after=%.2f", replyBefore.Y, replyCollapsed.Y)
+	}
+
+	// 2. Re-expand immediately: header stays pinned, reply glides DOWNWARD back to its original Y, tail cushion clears.
+	if err := tt.Click(headerLabel); err != nil {
+		t.Fatal(err)
+	}
+	prevReplyY = replyCollapsed.Y
+	for step := range 16 {
+		tt.Advance(16 * time.Millisecond)
+		h, hok := tt.Find(headerLabel)
+		r, rok := tt.Find(replyLabel)
+		if !hok || !rok {
+			t.Fatalf("frame %d: header(%v) or reply(%v) missing during re-expand", step, hok, rok)
+		}
+		if math.Abs(float64(h.Y-headerBefore.Y)) > 1.5 {
+			t.Fatalf("frame %d: re-expand shifted header from %.2f to %.2f", step, headerBefore.Y, h.Y)
+		}
+		if r.Y < prevReplyY-0.5 {
+			t.Fatalf("frame %d: reply moved upward (%.2f -> %.2f) instead of expanding downward", step, prevReplyY, r.Y)
+		}
+		prevReplyY = r.Y
+	}
+	settleFrames(tt)
+	replyReexpanded, _ := tt.Find(replyLabel)
+	if math.Abs(float64(replyReexpanded.Y-replyBefore.Y)) > 2 {
+		t.Fatalf("expected reply to return to %.2f after re-expand, got %.2f", replyBefore.Y, replyReexpanded.Y)
+	}
+	if app.foldTailActive.Peek() {
+		t.Fatal("expected fold tail cushion to clear after re-expanding to original height")
+	}
+
+	// 3. Rapid double-click mid-collapse reverses cleanly without shifting header.
+	if err := tt.Click(headerLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	if err := tt.Click(headerLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(260 * time.Millisecond)
+	settleFrames(tt)
+	headerAfterDouble, _ := tt.Find(headerLabel)
+	replyAfterDouble, _ := tt.Find(replyLabel)
+	if math.Abs(float64(headerAfterDouble.Y-headerBefore.Y)) > 2 || math.Abs(float64(replyAfterDouble.Y-replyBefore.Y)) > 2 {
+		t.Fatalf("mid-collapse reversal drifted: header %.2f->%.2f reply %.2f->%.2f", headerBefore.Y, headerAfterDouble.Y, replyBefore.Y, replyAfterDouble.Y)
+	}
+
+	// 4. Tool detail collapse at the bottom also keeps trigger pinned and pulls reply upward.
+	const toolLabel = "bash echo hi"
+	if err := tt.Click(toolLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	app.listEl.ScrollToEnd()
+	settleFrames(tt)
+	toolBefore, ok := tt.Find(toolLabel)
+	if !ok {
+		t.Fatal("expected tool trigger visible")
+	}
+	replyToolBefore, ok := tt.Find(replyLabel)
+	if !ok {
+		t.Fatal("expected reply visible below expanded tool")
+	}
+	if err := tt.Click(toolLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	toolAfter, _ := tt.Find(toolLabel)
+	replyToolAfter, _ := tt.Find(replyLabel)
+	if math.Abs(float64(toolAfter.Y-toolBefore.Y)) > 2 {
+		t.Fatalf("tool collapse at bottom shifted trigger from %.2f to %.2f", toolBefore.Y, toolAfter.Y)
+	}
+	if replyToolAfter.Y >= replyToolBefore.Y-20 {
+		t.Fatalf("expected reply to pull upward on tool collapse: before=%.2f after=%.2f", replyToolBefore.Y, replyToolAfter.Y)
+	}
+
+	// 5. Scrolling up silently absorbs any leftover tail cushion so no blank gap lingers at the end.
+	if err := tt.Click(headerLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(260 * time.Millisecond)
+	settleFrames(tt)
+	if !app.foldTailActive.Peek() {
+		t.Fatal("expected fold tail cushion active right after bottom collapse")
+	}
+	for range 6 {
+		app.listEl.ScrollBy(-60)
+		tt.Frame()
+	}
+	settleFrames(tt)
+	if app.foldTailActive.Peek() {
+		t.Fatal("expected scrolling up to silently absorb and clear the fold tail cushion")
+	}
+
+	// 6. Consecutive collapses of two different disclosures within 40ms (mid-flight) must not
+	// drift the first header downward (P1 regression).
+	toolB := newTranscriptRow(client.Item{
+		ID: "last-tool-b", TurnID: "last-turn", Kind: client.ItemToolCall,
+		Tool: &client.ToolCall{
+			Name:     "bash",
+			Summary:  "echo second",
+			Command:  "echo second",
+			Output:   "b1\nb2\nb3\nb4\nb5",
+			Status:   client.ToolDone,
+			Duration: "12ms",
+		},
+	})
+	rowsWithTwo := append(slices.Clone(rows[:len(rows)-1]), toolB, reply)
+	app.setTranscriptRows(rowsWithTwo)
+	thought.group.choice.Set(activityExpanded)
+	toolRow.expanded.Set(true)
+	toolB.expanded.Set(true)
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	app.listEl.ScrollToEnd()
+	settleFrames(tt)
+
+	toolABefore, okA := tt.Find(toolLabel)
+	const toolBLabel = "bash echo second"
+	if !okA {
+		t.Fatal("expected first tool visible before consecutive collapse")
+	}
+	if err := tt.Click(toolLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	if err := tt.Click(toolBLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	toolAAfter, okA := tt.Find(toolLabel)
+	if !okA || math.Abs(float64(toolAAfter.Y-toolABefore.Y)) > 2.5 {
+		t.Fatalf("consecutive dual collapse shifted first tool from %.2f to %.2f (ok=%v)", toolABefore.Y, toolAAfter.Y, okA)
+	}
+
+	// 7. New assistant replies arriving at the bottom while foldTail is active must absorb
+	// the tail cushion instead of leaving an empty band below the new reply.
+	if !app.foldTailActive.Peek() {
+		t.Fatal("expected fold tail cushion active after dual bottom collapse")
+	}
+	for i := range 6 {
+		app.applyEvent(client.Event{
+			Kind:      client.EventItemAdded,
+			HostID:    "local",
+			SessionID: "sess-fold",
+			Item: &client.Item{
+				ID:       fmt.Sprintf("stream-after-%d", i),
+				TurnID:   "next-turn",
+				Kind:     client.ItemAssistantMessage,
+				Markdown: fmt.Sprintf("Fresh reply paragraph %d with enough text to absorb the temporary fold cushion cleanly.", i),
+			},
+		})
+		settleFrames(tt)
+	}
+	if app.foldTailActive.Peek() {
+		t.Fatal("expected new content arriving at the end to absorb and clear foldTailActive")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
 func TestMobileNewSessionOpensDraftComposer(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Theme: ThemeLight, Lang: LangZH})
 	tt := myui.NewTester(app.View, 390, 760)
@@ -2726,4 +2969,77 @@ func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 		t.Fatalf("unexpected untracked reads: %v", u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestProviderSwitchCaptionAndRise(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	key := a.activeKey.Peek()
+	hosts := slices.Clone(a.hosts.Peek())
+	for i := range hosts {
+		if hosts[i].ID == key.HostID {
+			hosts[i].Providers = []client.ProviderCapability{
+				{
+					Provider:  client.ProviderPi,
+					Available: true,
+					ModelCatalog: []client.ModelInfo{
+						{ID: "magpie/nas/zhipu/glm-5.3-flash", DisplayName: "GLM-5.3-Flash"},
+					},
+				},
+				{
+					Provider:  client.ProviderCodex,
+					Available: true,
+					ModelCatalog: []client.ModelInfo{
+						{ID: "gpt-5.4", DisplayName: "gpt-5.4"},
+					},
+				},
+			}
+		}
+	}
+	a.hosts.Set(hosts)
+
+	// Seed a prior history item so startRise does not depend on mock defaults having prior rows.
+	appSeed := newTranscriptRow(client.Item{ID: "prior-msg", TurnID: "turn-0", Kind: client.ItemAssistantMessage, Markdown: "Earlier"})
+	a.setTranscriptRows([]*transcriptRow{appSeed})
+	a.pendingRiseKey = key
+	for _, it := range []client.Item{
+		{
+			ID: "switch", TurnID: "turn-switch", Kind: client.ItemStatusNotice,
+			Notice: &client.StatusNotice{
+				Title:        "Agent switched",
+				Detail:       "pi → codex",
+				FromProvider: client.ProviderPi,
+				FromModel:    "magpie/nas/zhipu/glm-5.3-flash",
+				ToProvider:   client.ProviderCodex,
+				ToModel:      "gpt-5.4",
+			},
+		},
+		{ID: "continue", TurnID: "turn-switch", Kind: client.ItemUserMessage, Markdown: "继续"},
+	} {
+		a.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, Item: &it})
+	}
+	if a.risenPromptID.Peek() != "switch" {
+		t.Fatal("caption scrolled above the new turn")
+	}
+	tt := myui.NewTester(func() { a.renderTranscriptRow(a.rowByID["switch"], nil, layoutDesktop) }, 500, 160)
+	defer tt.Close()
+	settleFrames(tt)
+	fromRect, okFrom := tt.Find("GLM-5.3-Flash")
+	toRect, okTo := tt.Find("gpt-5.4")
+	if !okFrom || !okTo || fromRect.X < 180 || toRect.X <= fromRect.X || tt.HasText("Agent switched") {
+		t.Fatalf("unexpected model switch layout: %v %v %v", fromRect, toRect, tt.Texts())
+	}
+
+	// Legacy persisted switch notices without model fields still fall back to provider names.
+	legacy := newTranscriptRow(client.Item{
+		ID: "switch-legacy", TurnID: "turn-legacy", Kind: client.ItemStatusNotice,
+		Notice: &client.StatusNotice{Title: "Agent switched", Detail: "pi → codex"},
+	})
+	ttLegacy := myui.NewTester(func() { a.renderTranscriptRow(legacy, nil, layoutDesktop) }, 500, 160)
+	defer ttLegacy.Close()
+	settleFrames(ttLegacy)
+	pi, p := ttLegacy.Find("Pi")
+	codex, c := ttLegacy.Find("Codex")
+	if !p || !c || pi.X < 250 || codex.X <= pi.X || ttLegacy.HasText("Agent switched") {
+		t.Fatalf("unexpected legacy switch layout: %v %v %v", pi, codex, ttLegacy.Texts())
+	}
 }

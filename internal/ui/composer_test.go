@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,14 +103,49 @@ func TestComposerKeyboardAndExpansion(t *testing.T) {
 
 type recordingComposer struct {
 	client.Client
-	sent []queuedMessage
-	keys []client.SessionKey
+	sendErr error
+	sent    []queuedMessage
+	keys    []client.SessionKey
 }
 
 func (c *recordingComposer) SendMessage(_ context.Context, key client.SessionKey, text string, opts client.SendOptions) error {
 	c.sent = append(c.sent, queuedMessage{text: text, opts: opts})
 	c.keys = append(c.keys, key)
-	return nil
+	return c.sendErr
+}
+
+func TestContinueArchivedSession(t *testing.T) {
+	c := &recordingComposer{Client: client.NewMockClient(client.MockOptions{}), sendErr: context.Canceled}
+	a := NewApp(c, Options{})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionIdle
+	a.setActiveSession(sess)
+	key := sess.Key()
+	a.placeSession(key, "archived")
+	archived := func() bool { return slices.Contains(a.sidebarPrefs.Peek().Archived, key) }
+	a.draft.Set("继续")
+	a.sendMessage()
+	if len(c.sent) != 1 || !archived() {
+		t.Fatal("failed send must keep archive")
+	}
+	c.sendErr = nil
+	a.sendMessage()
+	if len(c.sent) != 2 || archived() {
+		t.Fatal("accepted message must restore session")
+	}
+	a.placeSession(key, "archived")
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	a.draft.Set("稍后继续")
+	a.sendMessage()
+	if !archived() {
+		t.Fatal("queued message restored session before dispatch")
+	}
+	sess.State = client.SessionIdle
+	a.advanceQueue(sess)
+	if len(c.sent) != 3 || archived() {
+		t.Fatal("successful queue dispatch must restore session")
+	}
 }
 
 func TestComposerQueueDispatch(t *testing.T) {
