@@ -22,6 +22,9 @@ func TestEngineConversationLocations(t *testing.T) {
 		}
 	}
 	git("init")
+	if trees, err := worktrees(context.Background(), root); err != nil || len(trees) != 0 {
+		t.Fatalf("unborn checkout: %v %v", trees, err)
+	}
 	git("-c", "user.email=test@example.invalid", "-c", "user.name=Shoal Test", "commit", "--allow-empty", "-m", "base")
 	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{&fakeAdapter{provider: protocol.ProviderPi}}})
 	if err != nil {

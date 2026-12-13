@@ -1472,7 +1472,7 @@ func (c *EngineClient) Worktrees(ctx context.Context, hostID, workspaceID string
 	}
 	out := make([]Worktree, len(trees))
 	for i, tree := range trees {
-		out[i] = Worktree{Repository: tree.Repository, Path: tree.Path, Branch: tree.Branch, Branches: tree.Branches}
+		out[i] = Worktree{Head: tree.Head, Repository: tree.Repository, Path: tree.Path, Branch: tree.Branch, Branches: tree.Branches}
 	}
 	return out, nil
 }
@@ -1689,7 +1689,7 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		}
 	}
 
-	_, err = rpc.StartTurn(callCtx, protocol.TurnStartParams{
+	started, err := rpc.StartTurn(callCtx, protocol.TurnStartParams{
 		SessionID:       key.SessionID,
 		Provider:        provider,
 		RequestID:       "req-" + uuid.NewString(),
@@ -1711,6 +1711,9 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		}
 	}
 	c.mu.Unlock()
+	if opts.OnStarted != nil {
+		opts.OnStarted(key, started.Turn.ID)
+	}
 	return nil
 }
 

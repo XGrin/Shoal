@@ -312,6 +312,8 @@ type DiffFile struct {
 
 // SendOptions carries per-turn Agent overrides chosen in the composer.
 type SendOptions struct {
+	// OnStarted identifies the accepted turn even when its item event arrived first.
+	OnStarted       func(SessionKey, string)
 	PreserveDraft   bool // A queued turn does not own the current editor draft.
 	Attachments     []protocol.Attachment
 	Provider        Provider

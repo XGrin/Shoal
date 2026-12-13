@@ -384,6 +384,7 @@ type Workspace struct {
 }
 
 type Worktree struct {
+	Head       string   `json:"head,omitempty"`
 	Repository string   `json:"repository,omitempty"`
 	Branches   []string `json:"branches,omitempty"`
 	Path       string   `json:"path"`

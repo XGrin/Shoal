@@ -12,10 +12,20 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type branchState uint8
+
+const (
+	branchesReady branchState = iota
+	branchesLoading
+	branchesOffline
+	branchesFailed
+)
+
 type locationLoadKey struct {
-	hostID       string
-	workspaceID  string
-	hasSession   bool
+	offline     bool
+	hostID      string
+	workspaceID string
+
 	supportsLocs bool
 }
 
@@ -32,105 +42,132 @@ func sameLocationPath(a, b string) bool {
 	return errA == nil && errB == nil && ra == rb
 }
 
+func checkoutRef(tree client.Worktree) string {
+	if tree.Branch != "" {
+		return tree.Branch
+	}
+	if tree.Head != "" {
+		return "HEAD · " + tree.Head[:min(len(tree.Head), 8)]
+	}
+	return "HEAD"
+}
+
+func locationRef(ws client.Workspace, loc client.SessionLocation, trees []client.Worktree, lang Lang) string {
+	if loc.NewWorktree {
+		label := [2]string{"工作树", "Worktree"}[lang]
+		if branch, ok := strings.CutPrefix(loc.WorktreeBase, "refs/heads/"); ok {
+			return label + " · " + branch
+		}
+		if loc.WorktreeBase != "" {
+			return label + " · " + loc.WorktreeBase[:min(8, len(loc.WorktreeBase))]
+		}
+		for _, tree := range trees {
+			if sameLocationPath(tree.Path, ws.RootPath) && tree.Branch != "" {
+				return label + " · " + tree.Branch
+			}
+		}
+		return label
+	}
+	path := loc.WorktreePath
+	if path == "" {
+		path = ws.RootPath
+	}
+	for _, tree := range trees {
+		if sameLocationPath(tree.Path, path) {
+			if tree.Branch == "" && sameLocationPath(tree.Path, ws.RootPath) {
+				return [2]string{"无引用", "No ref"}[lang]
+			}
+			return checkoutRef(tree)
+		}
+	}
+	if !sameLocationPath(path, ws.RootPath) {
+		return [2]string{"工作树", "Worktree"}[lang]
+	}
+	return ws.Branch
+}
+
 func (a *App) composerLocationButton() {
-	loading := myui.NewSignal(false)
 	myui.DynamicOn(func() locationLoadKey {
-		ws := a.currentWorkspace()
-		h := a.chatTargetHost()
-		return locationLoadKey{
-			hostID:       h.ID,
-			workspaceID:  ws.ID,
-			hasSession:   a.activeKey.Get().SessionID != "",
-			supportsLocs: h.SupportsSessionLocations,
-		}
+		ws, h := a.currentWorkspace(), a.chatTargetHost()
+		return locationLoadKey{offline: h.ConnState != client.ConnConnected, hostID: h.ID, workspaceID: ws.ID, supportsLocs: h.SupportsSessionLocations}
 	}, func(key locationLoadKey) {
-		a.locationTrees.Set(nil)
-		loading.Set(false)
-		if !key.supportsLocs || key.hasSession {
-			return
-		}
 		manager, ok := a.client.(client.SessionLocationManager)
-		if ok && key.workspaceID != "" {
-			loading.Set(true)
-			// Cancelling a WebSocket write closes the shared connection.
-			// Discard stale responses on the UI thread instead.
-			mounted := true
-			myui.OnCleanup(func() { mounted = false })
+		canLoad := ok && key.supportsLocs && key.workspaceID != "" && !key.offline
+		initial := branchesReady
+		if key.offline {
+			initial = branchesOffline
+		} else if canLoad {
+			initial = branchesLoading
+		}
+		state := myui.NewSignal(initial)
+		trees := myui.NewSignalFunc[[]client.Worktree](nil, nil)
+		mounted := true
+		myui.OnCleanup(func() { mounted = false })
+		// A cancelled write can close the shared WebSocket. Ignore stale replies on the UI thread.
+		fetch := func() {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
-				trees, err := manager.Worktrees(ctx, key.hostID, key.workspaceID)
+				result, err := manager.Worktrees(ctx, key.hostID, key.workspaceID)
 				a.postUI(func() {
 					if !mounted {
 						return
 					}
-					loading.Set(false)
+					trees.Set(result)
 					if err != nil {
-						trees = nil
-						a.setClientErr(err)
+						state.Set(branchesFailed)
+
+					} else {
+						state.Set(branchesReady)
 					}
-					a.locationTrees.Set(trees)
 				})
 			}()
 		}
-	})
-	label := func() string {
-		host, ws := a.chatTargetHost(), a.currentWorkspace()
-		parts := []string{host.Name}
-		if ws.ID == "" {
-			return strings.Join(append(parts, a.str().NoProject), "  ›  ")
+		if canLoad {
+			fetch()
 		}
-		parts = append(parts, ws.Name)
-		ref := ws.Branch
-		if a.activeSess.Get().ID == "" {
+		label := func() string {
+			host, ws := a.chatTargetHost(), a.currentWorkspace()
+			parts := []string{host.Name}
+			if ws.ID == "" {
+				return strings.Join(append(parts, a.str().NoProject), "  ›  ")
+			}
+			parts = append(parts, ws.Name)
+			sess := a.activeSess.Get()
 			loc := a.draftLocation.Get()
-			for _, tree := range a.locationTrees.Get() {
-				if sameLocationPath(tree.Path, ws.RootPath) {
-					ref = tree.Branch
-				}
+			if sess.ID != "" {
+				loc = client.SessionLocation{WorktreePath: sess.CWD}
 			}
-			switch {
-			case loc.NewWorktree:
-				ref = [2]string{"工作树", "Worktree"}[a.lang.Get()]
-				if loc.WorktreeBase != "" {
-					ref += " · " + strings.TrimPrefix(loc.WorktreeBase, "refs/heads/")
-				}
-			case loc.WorktreePath != "":
-				ref = loc.WorktreePath
-				for _, tree := range a.locationTrees.Get() {
-					if sameLocationPath(tree.Path, loc.WorktreePath) && tree.Branch != "" {
-						ref = tree.Branch
-					}
-				}
+			ref := locationRef(ws, loc, trees.Get(), a.lang.Get())
+			if ref != "" {
+				parts = append(parts, ref)
 			}
+			return strings.Join(parts, "  ›  ")
 		}
-		if ref == "" && host.SupportsSessionLocations && !loading.Get() && a.activeSess.Get().ID == "" {
-			ref = [2]string{"无引用", "No ref"}[a.lang.Get()]
-		}
-		if ref != "" {
-			parts = append(parts, ref)
-		}
-		return strings.Join(parts, "  ›  ")
-	}
-	button := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-		s.Height(24), s.Padding(0, 7), s.Radius(8), s.MinWidth(0),
-		s.Hover(s.Background(colRowHover)), s.When(a.locationMenuOpen.Get, s.Background(colRowHover)),
-		s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
-		h := a.chatTargetHostPeek()
-		if !h.SupportsSessionLocations || a.activeKey.Peek().SessionID != "" {
-			a.openProjectPicker(h.ID, true, false)
-			return
-		}
-		a.locationMenuOpen.Set(!a.locationMenuOpen.Peek())
+		button := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+			s.Height(24), s.Padding(0, 7), s.Radius(8), s.MinWidth(0),
+			s.Hover(s.Background(colRowHover)), s.When(a.locationMenuOpen.Get, s.Background(colRowHover)),
+			s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+			h := a.chatTargetHostPeek()
+			if !h.SupportsSessionLocations || a.activeKey.Peek().SessionID != "" {
+				a.openProjectPicker(h.ID, true, false)
+				return
+			}
+			if canLoad && state.Peek() != branchesLoading && !a.locationMenuOpen.Peek() {
+				state.Set(branchesLoading)
+				fetch()
+			}
+			a.locationMenuOpen.Set(!a.locationMenuOpen.Peek())
+		})
+		button.Children(func() {
+			glyph(icFolder, 12, colTextSecondary)
+			myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.TextColor(colTextSecondary))
+		})
+		myui.PopoverBase(button, a.locationMenuOpen, func(panel myui.Element) {
+			locationPanel(panel, 280)
+			a.locationPicker(state, trees)
+		}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 7})
 	})
-	button.Children(func() {
-		glyph(icFolder, 12, colTextSecondary)
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.TextColor(colTextSecondary))
-	})
-	myui.PopoverBase(button, a.locationMenuOpen, func(panel myui.Element) {
-		locationPanel(panel, 280)
-		a.locationPicker(loading)
-	}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 7})
 }
 
 func locationPanel(panel myui.Element, width float32) {
@@ -184,7 +221,7 @@ func locationSearch(query *myui.Signal[string], label string) {
 	})
 }
 
-func (a *App) locationPicker(loading *myui.Signal[bool]) {
+func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal[[]client.Worktree]) {
 	lang := a.lang.Peek()
 
 	query := myui.NewSignal("")
@@ -278,42 +315,75 @@ func (a *App) locationPicker(loading *myui.Signal[bool]) {
 			locationRow(icFolder, local, [2]string{"在项目自己的文件夹中工作。", "Work in the project folder."}[lang],
 				icon == icFolder, func() { choose(client.SessionLocation{}) })
 			locationRow(icGitBranch, isolated, [2]string{"拥有独立分支的隔离副本。", "An isolated copy with its own branch."}[lang],
-				icon == icGitBranch, func() { choose(client.SessionLocation{NewWorktree: true}) }).
-				Disabled(func() bool { return loading.Get() || len(a.locationTrees.Get()) == 0 })
+				loc.NewWorktree, func() {
+					base := loc.WorktreeBase
+					for _, tree := range trees.Peek() {
+						if sameLocationPath(tree.Path, loc.WorktreePath) {
+							base = tree.Head
+							if tree.Branch != "" {
+								base = "refs/heads/" + tree.Branch
+							}
+						}
+					}
+					choose(client.SessionLocation{NewWorktree: true, WorktreeBase: base})
+				}).
+				Disabled(func() bool { return state.Get() != branchesReady || len(trees.Get()) == 0 })
+			myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
+				myui.Dynamic(func() {
+					for _, tree := range trees.Get() {
+						if sameLocationPath(tree.Path, ws.RootPath) {
+							continue
+						}
+						locationRow(icGitBranch, checkoutRef(tree), filepath.Base(tree.Path), sameLocationPath(tree.Path, loc.WorktreePath), func() { choose(client.SessionLocation{WorktreePath: tree.Path}) })
+					}
+				})
+			})
 		})
 		locationSearch(query, [2]string{"搜索分支…", "Search branches…"}[lang])
 		myui.ScrollView().Style(s.Width(s.Fill), s.Gap(4), s.MaxHeight(154)).Children(func() {
 			myui.Dynamic(func() {
-				if loading.Get() {
+				status := state.Get()
+				if status == branchesLoading {
 					myui.Row().Style(s.Height(40), s.Align(s.Center), s.Justify(s.Center)).Children(thinkingSpinner)
 					return
 				}
-				trees := a.locationTrees.Get()
+				trees := trees.Get()
 				curLoc := a.draftLocation.Get()
-				filter := strings.ToLower(strings.TrimSpace(query.Get()))
+				term := strings.TrimSpace(query.Get())
+				filter := strings.ToLower(term)
 				count := 0
 				for _, tree := range trees {
-					name := tree.Branch
-					if name == "" {
-						name = tree.Path
+					isRoot := sameLocationPath(tree.Path, ws.RootPath)
+					if tree.Branch == "" {
+						continue
 					}
+					name := checkoutRef(tree)
 					if !strings.Contains(strings.ToLower(name), filter) {
 						continue
 					}
 					count++
-					isRoot := sameLocationPath(tree.Path, ws.RootPath)
+
 					selected := (curLoc.WorktreePath != "" && sameLocationPath(tree.Path, curLoc.WorktreePath)) ||
 						(curLoc.NewWorktree && tree.Branch != "" && curLoc.WorktreeBase == "refs/heads/"+tree.Branch) ||
-						(curLoc == (client.SessionLocation{}) && isRoot)
-					locationRow(icGitBranch, name, "", selected, func() {
-						if curLoc.NewWorktree && tree.Branch != "" {
-							choose(client.SessionLocation{NewWorktree: true, WorktreeBase: "refs/heads/" + tree.Branch})
+						(curLoc.WorktreePath == "" && curLoc.WorktreeBase == "" && isRoot)
+					tag := isolated
+					if isRoot {
+						tag = [2]string{"当前", "Current"}[lang]
+					}
+					row := locationRow(icGitBranch, name, "", selected, func() {
+						if curLoc.NewWorktree {
+							base := ""
+							if tree.Branch != "" {
+								base = "refs/heads/" + tree.Branch
+							}
+							choose(client.SessionLocation{NewWorktree: true, WorktreeBase: base})
 						} else if isRoot {
 							choose(client.SessionLocation{})
 						} else {
 							choose(client.SessionLocation{WorktreePath: tree.Path})
 						}
 					})
+					row.Children(func() { myui.Text(tag).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true)) })
 				}
 				if len(trees) > 0 {
 					for _, branch := range trees[0].Branches {
@@ -330,13 +400,22 @@ func (a *App) locationPicker(loading *myui.Signal[bool]) {
 				if count == 0 {
 					myui.Column().Style(s.Height(120), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Draw(branchLandscape).Children(func() {
 						title := [2]string{"没有分支", "No branches"}[lang]
-						if filter != "" {
-							title = [2]string{"没有匹配的分支", "No matching branches"}[lang]
+						hint := [2]string{"此项目的文件夹中还没有分支。", "This project's folder has none yet."}[lang]
+						switch status {
+						case branchesOffline:
+							title = [2]string{"设备离线", "Device offline"}[lang]
+							hint = [2]string{"设备恢复连接后将显示其分支。", "Its branches show once it's back."}[lang]
+						case branchesFailed:
+							title = [2]string{"无法读取分支", "Couldn't read the branches"}[lang]
+							hint = [2]string{"Git 未响应此项目的请求。", "Git didn't answer for this project."}[lang]
+						default:
+							if filter != "" {
+								title = [2]string{"无匹配项", "No matches"}[lang]
+								hint = [2]string{"没有与“" + term + "”匹配的分支", "No branch matches “" + term + "”"}[lang]
+							}
 						}
 						myui.Text(title).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-						if filter == "" {
-							myui.Text([2]string{"此项目的文件夹中还没有分支。", "This project folder has no branches yet."}[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary))
-						}
+						myui.Text(hint).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MaxWidth(246))
 					})
 				}
 			})

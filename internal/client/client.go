@@ -107,6 +107,7 @@ type SessionLocation struct {
 }
 
 type Worktree struct {
+	Head       string
 	Repository string
 	Branches   []string
 	Path       string

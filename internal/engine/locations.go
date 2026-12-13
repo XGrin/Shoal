@@ -57,12 +57,20 @@ func worktrees(ctx context.Context, root string) ([]protocol.Worktree, error) {
 	for _, entry := range strings.Split(string(out), "\x00\x00") {
 		var tree protocol.Worktree
 		for _, field := range strings.Split(entry, "\x00") {
+			if hash, ok := strings.CutPrefix(field, "HEAD "); ok && strings.Trim(hash, "0") != "" {
+				tree.Head = hash
+			}
 			if value, ok := strings.CutPrefix(field, "worktree "); ok {
 				tree.Path = value
 			}
 			if value, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
 				tree.Branch = value
 			}
+		}
+		// An unborn branch is reported by git worktree list with an all-zero
+		// HEAD even though no ref exists yet and no checkout can be based on it.
+		if tree.Head == "" {
+			continue
 		}
 		if tree.Path != "" {
 			if info, err := os.Stat(tree.Path); err == nil && info.IsDir() {
