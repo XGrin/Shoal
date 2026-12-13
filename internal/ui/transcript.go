@@ -137,7 +137,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						paneHeight:      myui.NewSignal(float32(0)),
 						jumpVisible:     myui.NewSignal(false),
 						jumpWidth:       myui.NewSignal(float32(0)),
-						hasParentPill:   myui.NewSignal(a.activeSess.Peek().ParentSessionID != ""),
+						hasParentPill:   myui.NewSignal(myui.Untrack(a.parentPillID) != ""),
 						parentPillWidth: myui.NewSignal(float32(0)),
 						hasSubagentPill: myui.NewSignal(a.hasActiveSubagentPeek()),
 						subagentPillW:   myui.NewSignal(float32(0)),
@@ -667,6 +667,10 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				a.renderTurnProgress()
 				return
 			}
+			if r.delGroup != nil && r == r.delGroup.header {
+				a.renderDelegationGroup(r.delGroup, mode)
+				return
+			}
 			if r.group != nil && r == r.group.header {
 				a.renderActivityHeader(r.group)
 				return
@@ -681,7 +685,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						var line myui.Path
 						x := rc.X + 8
 						line.MoveTo(x, rc.Y).LineTo(x, rc.Y+rc.H)
-						if r.kind == client.ItemToolCall || r.delegation {
+						if r.kind == client.ItemToolCall {
 							y := rc.Y + 15
 							line.MoveTo(x, y-6).QuadTo(x, y, x+6, y).LineTo(x+12, y)
 						}
@@ -689,8 +693,6 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					})
 					if r.kind == client.ItemThinking {
 						a.renderThought(r)
-					} else if r.delegation {
-						a.renderDelegation(r)
 					} else {
 						a.renderToolActivity(r)
 					}
@@ -737,10 +739,6 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 			case client.ItemStatusNotice:
 				if r.notice != nil {
 					notice := r.notice.Peek()
-					if notice.ChildSessionID != "" {
-						a.renderDelegation(r)
-						return
-					}
 					if from, to, ok := r.providerSwitch(); ok {
 						a.renderProviderSwitch(from, to)
 						return
@@ -874,19 +872,11 @@ func foldChevron(open func() bool, size float32, color s.Color) {
 }
 
 func (a *App) renderThought(r *transcriptRow) {
-	a.renderThoughtFor(r, true)
-}
-
-func (a *App) renderThoughtFor(r *transcriptRow, holdMainScroll bool) {
 	body := myui.Text(r.text).Selectable().Style(s.Width(s.Fill), s.Padding(4, 0, 4, 22), s.FontSize(14), s.TextColor(colTextSecondary))
-	a.foldMessageWith(body, r.expanded, 4, 22, 0, holdMainScroll)
+	a.foldMessage(body, r.expanded, 4, 22, 0)
 }
 
 func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int, indent, bottom float32) {
-	a.foldMessageWith(body, open, lines, indent, bottom, true)
-}
-
-func (a *App) foldMessageWith(body myui.Element, open *myui.Signal[bool], lines int, indent, bottom float32, holdMainScroll bool) {
 	body.Style(s.When(func() bool { return !open.Get() }, s.MaxLines(lines)), foldMotion)
 	var collapsedH, expandedH float32
 	bsz := body.Size()
@@ -923,15 +913,14 @@ func (a *App) foldMessageWith(body myui.Element, open *myui.Signal[bool], lines 
 			s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
 		).OnClick(func() {
 			wasOpen := open.Peek()
-			if holdMainScroll {
-				a.holdTranscriptPlaceFor(foldMotionAnim.Duration)
-				if wasOpen {
-					if delta := expandedH - collapsedH; delta > 0.5 {
-						a.absorbFoldDelta(delta, foldMotionAnim)
-					}
-				} else {
-					a.absorbFoldDelta(0, foldMotionAnim)
+
+			a.holdTranscriptPlaceFor(foldMotionAnim.Duration)
+			if wasOpen {
+				if delta := expandedH - collapsedH; delta > 0.5 {
+					a.absorbFoldDelta(delta, foldMotionAnim)
 				}
+			} else {
+				a.absorbFoldDelta(0, foldMotionAnim)
 			}
 			open.Set(!wasOpen)
 		}).Children(func() {
@@ -1087,26 +1076,18 @@ func activitySummary(rows []*transcriptRow, lang Lang) string {
 		{"写入 %d 次", "Wrote %d file", "Wrote %d files"},
 		{"读取 %d 次", "Read %d file", "Read %d files"},
 		{"调用 %d 次工具", "Used %d tool", "Used %d tools"},
-		{"启动 %d 个子代理", "Started %d subagent", "Started %d subagents"},
 	}
 	counts := make([]int, len(phrases))
 	failed := 0
-	hasDelegation := containsDelegation(rows)
 	for _, r := range rows {
 		if !r.isActivity() {
 			continue
 		}
 		index := 0
-		if r.delegation {
-			index = 6
-		}
 		if r.kind == client.ItemToolCall {
 			index = 5
 			if r.tool != nil {
 				tool := r.tool.Get()
-				if hasDelegation && isCompletedDelegationCall(tool) {
-					continue
-				}
 				if tool.Status == client.ToolFailed {
 					failed++
 				}
@@ -1234,15 +1215,6 @@ func toolVerb(name string, status client.ToolStatus, lang Lang) string {
 	return name
 }
 
-func containsDelegation(rows []*transcriptRow) bool {
-	for _, row := range rows {
-		if row.delegation {
-			return true
-		}
-	}
-	return false
-}
-
 func isCompletedDelegationCall(tool client.ToolCall) bool {
 	return tool.Status == client.ToolDone &&
 		(tool.Name == "Delegation" ||
@@ -1312,10 +1284,6 @@ func commandSpans(command string) []myui.Span {
 // renderToolActivity renders a borderless Zeron-style collapsible tree row
 // instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
-	a.renderToolActivityFor(r, a.activeSess.Get, true)
-}
-
-func (a *App) renderToolActivityFor(r *transcriptRow, sessFn func() client.Session, holdMainScroll bool) {
 	command := func() string { return r.tool.Get().Command }
 	myui.Column().Style(s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)), s.Radius(8), s.Overflow(s.Clip), chatMotion,
 		s.When(func() bool { return r.expanded.Get() && command() != "" },
@@ -1331,19 +1299,18 @@ func (a *App) renderToolActivityFor(r *transcriptRow, sessFn func() client.Sessi
 				co := myui.CollapsibleBase(r.expanded)
 				row = co.Trigger.OnClick(func() {
 					wasOpen := r.expanded.Peek()
-					if holdMainScroll {
-						anim := toolRevealExpandAnim
-						if wasOpen {
-							anim = toolRevealCollapseAnim
+
+					anim := toolRevealExpandAnim
+					if wasOpen {
+						anim = toolRevealCollapseAnim
+					}
+					a.holdTranscriptPlaceFor(anim.Duration)
+					if wasOpen {
+						if detailH > 0.5 {
+							a.absorbFoldDelta(detailH, anim)
 						}
-						a.holdTranscriptPlaceFor(anim.Duration)
-						if wasOpen {
-							if detailH > 0.5 {
-								a.absorbFoldDelta(detailH, anim)
-							}
-						} else {
-							a.absorbFoldDelta(0, anim)
-						}
+					} else {
+						a.absorbFoldDelta(0, anim)
 					}
 					r.expanded.Set(!wasOpen)
 				}).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
@@ -1366,7 +1333,7 @@ func (a *App) renderToolActivityFor(r *transcriptRow, sessFn func() client.Sessi
 					if tc.Status == client.ToolFailed {
 						icCol = s.Palette.Danger
 					}
-					sess := sessFn()
+					sess := a.activeSess.Get()
 					if tc.Status == client.ToolRunning && sess.State == client.SessionRunning && r.belongsToActiveTurn(sess) {
 						thinkingSpinner()
 					} else {

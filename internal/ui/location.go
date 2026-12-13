@@ -158,7 +158,9 @@ func locationBranches(paths locationPaths, root string, trees []client.Worktree)
 	return refs
 }
 
-func (a *App) composerLocationButton() {
+func (a *App) composerLocationButton() { a.locationTrigger(func() bool { return true }) }
+
+func (a *App) locationTrigger(showLabels func() bool) {
 	myui.DynamicOn(func() locationLoadKey {
 		ws, h := a.currentWorkspace(), a.chatTargetHost()
 		return locationLoadKey{paths: pathsFor(h), offline: h.ConnState != client.ConnConnected, hostID: h.ID, workspaceID: ws.ID, root: ws.RootPath, branch: ws.Branch, draft: a.activeKey.Get().SessionID == "", supportsLocs: h.SupportsSessionLocations}
@@ -224,7 +226,12 @@ func (a *App) composerLocationButton() {
 		button := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(24), s.Padding(0, 7), s.Radius(8), s.MinWidth(0),
 			s.Hover(s.Background(colRowHover)), s.When(a.locationMenuOpen.Get, s.Background(colRowHover)),
-			s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label)
+			s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).Tooltip(func() string {
+			if showLabels() {
+				return ""
+			}
+			return label()
+		})
 		button.OnClick(func() {
 			h := a.chatTargetHostPeek()
 			if key.draft && !h.SupportsSessionLocations {
@@ -257,7 +264,9 @@ func (a *App) composerLocationButton() {
 		})
 		button.Children(func() {
 			glyph(icFolder, 12, colTextSecondary)
-			myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.TextColor(colTextSecondary))
+			myui.Show(showLabels, func() {
+				myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.TextColor(colTextSecondary))
+			})
 		})
 		myui.DynamicOn(side.Get, func(preferred myui.Side) {
 			myui.PopoverBase(button, a.locationMenuOpen, func(panel myui.Element) {
@@ -401,6 +410,9 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		}
 		submenu(icLaptop, nil, h.Name, func() {
 			for _, host := range a.hosts.Peek() {
+				if a.lane != nil && host.ID != a.lane.panel.host {
+					continue
+				}
 				locationRow(icLaptop, host.Name, "", host.ID == h.ID, func() {
 					if host.ID == h.ID {
 						a.locationMenuOpen.Set(false)

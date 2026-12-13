@@ -127,6 +127,18 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			}()
 		})
 	}
+	showSender := myui.NewMemo(func() bool {
+		sess := a.activeSess.Get()
+		if sess.ParentSessionID == "" || a.hasMoreItems.Get() {
+			return false
+		}
+		for _, row := range a.rows.Get() {
+			if row.kind == client.ItemUserMessage {
+				return row.id == r.id
+			}
+		}
+		return false
+	})
 	myui.Dynamic(func() {
 		p := match.Get()
 		if p == nil {
@@ -148,7 +160,12 @@ func (a *App) userMessageBody(r *transcriptRow) {
 		if text == "" {
 			return
 		}
-		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
+		bubbleTopPad := float32(10)
+		if showSender.Get() {
+			a.renderDelegatedSenderCaption(a.activeSess.Peek())
+			bubbleTopPad = 2
+		}
+		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(bubbleTopPad, 0, 0, 0)).Children(func() {
 			myui.Column().Style(s.Radius(18), s.Background(colUserBubble), s.MaxWidth(s.Percent(80)), s.MinWidth(0), foldMotion).Children(func() {
 				body := a.userText(text).Style(s.Padding(9, 15), s.FontSize(14), s.MinWidth(0))
 				a.foldMessage(body, r.expanded, 5, 15, 7)

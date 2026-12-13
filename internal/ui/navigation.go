@@ -70,6 +70,10 @@ func (a *App) recordNavigation() {
 }
 
 func (a *App) visitSettings(section int) {
+	if a.lane != nil {
+		a.lane.shell.visitSettings(section)
+		return
+	}
 	if !a.settingsOpen.Peek() || a.settingsSection.Peek() != section {
 		a.recordNavigation()
 	}

@@ -278,6 +278,9 @@ func (a *App) renderProjectPickerContent() {
 				empty = [2]string{"未找到设备", "No devices found"}[lang]
 				for _, local := range []bool{true, false} {
 					for _, host := range a.hosts.Get() {
+						if a.lane != nil && host.ID != a.lane.panel.host {
+							continue
+						}
 						if (host.Kind == client.HostLocal) != local {
 							continue
 						}

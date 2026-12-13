@@ -54,8 +54,10 @@ func collectSubagents(parent client.SessionKey, hostSessions []client.Session, r
 		child := byID[notice.ChildSessionID]
 		child.ID = notice.ChildSessionID
 		child.HostID = parent.HostID
-		child.Title = notice.Title
-		if notice.Provider != "" {
+		if child.Title == "" || child.Title == "New session" || child.Title == "新会话" {
+			child.Title = notice.Title
+		}
+		if child.Provider == "" && notice.Provider != "" {
 			child.Provider = notice.Provider
 		}
 		child.State = subagentState(notice.Detail, child.State)
@@ -151,7 +153,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 	})
 	if metrics != nil {
 		myui.Watch(func() bool {
-			return a.activeSess.Get().ParentSessionID != ""
+			return a.parentPillID() != ""
 		}, func(hasParent, _ bool) {
 			metrics.hasParentPill.Set(hasParent)
 		})
@@ -174,7 +176,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 			return
 		}
 		showFinished := myui.NewSignal(false)
-		myui.DynamicOn(func() string { return a.activeSess.Get().ParentSessionID }, func(id string) {
+		myui.DynamicOn(a.parentPillID, func(id string) {
 			if id != "" {
 				myui.Row().PassThrough(true).Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 					btn := myui.ButtonBase().Label(func() string { return a.str().ParentConversation }).
@@ -199,7 +201,8 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 			myui.Column().PassThrough(func() bool { return !open.Get() }).Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				co := myui.CollapsibleBase(open)
 				co.Trigger.Label(func() string { return a.str().DelegatedAgents }).Style(
-					dockPill(),
+					dockPillBase(),
+					s.When(func() bool { return !open.Get() }, s.Hover(s.Background(colSurfaceRaised))),
 					s.X(pillShiftX),
 					pillShiftAnim,
 					s.When(open.Get, s.Width(s.Fill), s.Height(s.Auto), s.X(0), s.Padding(9, 16, 5), s.Shadow([]s.BoxShadow(nil)), s.Background(s.Transparent), s.BorderWidth(0)),
@@ -248,14 +251,14 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 							cp := a.str()
 							active, finished := splitSubagents(children.Get())
 							for _, child := range active {
-								a.subagentTrayRow(child)
+								a.subagentTrayRow(child, mode)
 							}
 							if len(finished) == 0 {
 								return
 							}
 							if len(active) == 0 {
 								for _, child := range finished {
-									a.subagentTrayRow(child)
+									a.subagentTrayRow(child, mode)
 								}
 								return
 							}
@@ -277,7 +280,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 							})
 							if expanded {
 								for _, child := range finished {
-									a.subagentTrayRow(child)
+									a.subagentTrayRow(child, mode)
 								}
 							}
 						})
@@ -295,12 +298,15 @@ const (
 )
 
 func dockPill() s.Attr {
+	return s.Of(dockPillBase(), s.Hover(s.Background(colSurfaceRaised)))
+}
+
+func dockPillBase() s.Attr {
 	return s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 		s.Height(floatingPillHeight), s.Padding(0, 12), s.Radius(floatingPillHeight/2),
 		s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 		s.Shadow(colComposerLift), s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(colSurfaceRaised)),
 	)
 }
 
@@ -330,18 +336,25 @@ func subagentState(detail string, current client.SessionState) client.SessionSta
 	}
 }
 
-func (a *App) subagentTrayRow(child subagentEntry) {
+func (a *App) openSubagent(key client.SessionKey, mode layoutMode) {
+	if mode == layoutDesktop && a.openChildInPanel(key) {
+		return
+	}
+	a.openAndRevealSession(key, false)
+}
+
+func (a *App) subagentTrayRow(child subagentEntry, mode layoutMode) {
 	cp := a.str()
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
 		s.MinHeight(30), s.Padding(0, 4, 0, 6), s.Gap(4), s.Radius(8),
 		s.Hover(s.Background(colRowHover)),
 	).Children(func() {
-		a.subagentLink(child.Key(), child.Title, child.Provider, child.State, child.notice.Detail, true)
+		a.subagentLink(child.Key(), child.Title, child.Provider, child.State, child.notice.Detail, true, mode)
 		switch child.State {
 		case client.SessionWaitingApproval:
 			if child.notice.ChildApprovalID == "" {
-				quietActionPill(cp.StateApproval, false, func() { a.openAndRevealSession(child.Key(), false) })
+				quietActionPill(cp.StateApproval, false, func() { a.openSubagent(child.Key(), mode) })
 			}
 			fallthrough
 		case client.SessionRunning:
@@ -395,22 +408,414 @@ func (a *App) resolveSubagentApproval(child subagentEntry, approve bool) {
 	}()
 }
 
-func (a *App) renderDelegation(r *transcriptRow) {
-	myui.Dynamic(func() {
-		notice := r.notice.Get()
-		key := client.SessionKey{HostID: a.activeKey.Get().HostID, SessionID: notice.ChildSessionID}
-		state := client.SessionIdle
-		for _, child := range a.sessionsByH.Get()[key.HostID] {
-			if child.ID == key.SessionID {
-				state = child.State
-				break
-			}
+// Zeron ds/delegation.luau & ds/tree_line.luau geometry constants.
+const (
+	delTrunkX    = float32(8.5)
+	delBend      = float32(6)
+	delTipX      = float32(20)
+	delRowH      = float32(28)
+	delHeaderH   = float32(26)
+	delGlyphSize = float32(16)
+)
+
+type resolvedDelegationChild struct {
+	key        client.SessionKey
+	title      string
+	provider   client.Provider
+	state      client.SessionState
+	detail     string
+	isRunning  bool
+	isApproval bool
+	isFailed   bool
+	isStopped  bool
+}
+
+func resolveDelegationChild(hostID string, hostSessions []client.Session, notice client.StatusNotice, lang Lang) resolvedDelegationChild {
+	key := client.SessionKey{HostID: hostID, SessionID: notice.ChildSessionID}
+	var live client.Session
+	for _, ss := range hostSessions {
+		if ss.ID == key.SessionID {
+			live = ss
+			break
 		}
-		a.subagentLink(key, notice.Title, notice.Provider, subagentState(notice.Detail, state), notice.Detail, false)
+	}
+	title := live.Title
+	if title == "" || title == "New session" || title == "新会话" {
+		title = notice.Title
+	}
+	if title == "" {
+		title = [2]string{"子代理", "Subagent"}[lang]
+	}
+	provider := live.Provider
+	if provider == "" {
+		provider = notice.Provider
+	}
+	state := subagentState(notice.Detail, live.State)
+	isRunning := state == client.SessionRunning || state == client.SessionWaitingSubagents
+	isApproval := state == client.SessionWaitingApproval
+	isFailed := state == client.SessionError || notice.Detail == "failed"
+	isStopped := !isRunning && !isApproval && !isFailed && (notice.Detail == "cancelled" || notice.Detail == "interrupted")
+	return resolvedDelegationChild{
+		key:        key,
+		title:      title,
+		provider:   provider,
+		state:      state,
+		detail:     notice.Detail,
+		isRunning:  isRunning,
+		isApproval: isApproval,
+		isFailed:   isFailed,
+		isStopped:  isStopped,
+	}
+}
+
+func delegationGroupSummary(count, running, needApproval int, lang Lang) string {
+	if lang == LangZH {
+		base := fmt.Sprintf("已委派给 %d 个子代理", count)
+		if needApproval > 0 {
+			return fmt.Sprintf("%s · %d 个需要审批", base, needApproval)
+		}
+		if running > 0 {
+			return fmt.Sprintf("%s · %d 个运行中", base, running)
+		}
+		return base
+	}
+	base := "Delegated to a subagent"
+	if count > 1 {
+		base = fmt.Sprintf("Delegated to %d subagents", count)
+	}
+	if needApproval > 0 {
+		return fmt.Sprintf("%s · %d need you", base, needApproval)
+	}
+	if running > 0 {
+		return fmt.Sprintf("%s · %d running", base, running)
+	}
+	return base
+}
+
+type delegationSnapshot struct {
+	lang       Lang
+	headerText string
+	children   []resolvedDelegationChild
+}
+
+func equalDelegationSnapshot(a, b delegationSnapshot) bool {
+	return a.lang == b.lang && a.headerText == b.headerText && slices.Equal(a.children, b.children)
+}
+
+func (a *App) renderDelegationGroup(group *delegationGroup, mode layoutMode) {
+	snap := myui.NewMemoFunc(func() delegationSnapshot {
+		members := group.members.Get()
+		if len(members) == 0 {
+			return delegationSnapshot{}
+		}
+		lang := a.lang.Get()
+		hostID := a.activeKey.Get().HostID
+		hostSessions := a.sessionsByH.Get()[hostID]
+
+		resolved := make([]resolvedDelegationChild, 0, len(members))
+		running, needApproval := 0, 0
+		for _, row := range members {
+			if row.notice == nil {
+				continue
+			}
+			child := resolveDelegationChild(hostID, hostSessions, row.notice.Get(), lang)
+			if child.isApproval {
+				needApproval++
+			} else if child.isRunning {
+				running++
+			}
+			resolved = append(resolved, child)
+		}
+		if len(resolved) == 0 {
+			return delegationSnapshot{}
+		}
+		return delegationSnapshot{
+			lang:       lang,
+			headerText: delegationGroupSummary(len(resolved), running, needApproval, lang),
+			children:   resolved,
+		}
+	}, equalDelegationSnapshot)
+
+	headerHovered := myui.NewSignal(false)
+	myui.Column().Style(s.Width(s.Fill), s.Padding(4, 0, 6, 0)).Children(func() {
+		myui.Show(func() bool { return len(snap.Get().children) > 0 }, func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Height(delHeaderH), s.Cursor(s.CursorPointer),
+			).Focusable().Role(myui.RoleButton).Label(func() string { return snap.Get().headerText }).
+				OnHover(func(in bool) { headerHovered.Set(in) }).
+				OnClick(func() { group.open.Set(!group.open.Peek()) }).
+				Children(func() {
+					myui.Text(func() string { return snap.Get().headerText }).Style(s.Dynamic(func() s.Attr {
+						col := colTextSecondary
+						if headerHovered.Get() {
+							col = s.Palette.Text
+						}
+						return s.Of(s.FontSize(13), s.TextColor(col))
+					}))
+				})
+
+			myui.Show(group.open.Get, func() {
+				myui.Column().Style(
+					s.Width(s.Fill),
+					s.Enter(s.Opacity(0), s.Y(-3)), s.Exit(s.Opacity(0), s.Y(-3)),
+					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.CubicBezier(.23, 1, .32, 1)}}),
+				).Children(func() {
+					myui.Dynamic(func() {
+						cur := snap.Get()
+						lang := cur.lang
+						for i, child := range cur.children {
+							child := child
+							below := i < len(cur.children)-1
+							myui.Row().Style(s.Width(s.Fill), s.Height(delRowH), s.Position(s.Relative), s.Align(s.Center)).Children(func() {
+								myui.Box().PassThrough(true).Style(
+									s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(delTipX+2),
+								).Draw(func(p *myui.Painter, rc myui.Rect) {
+									x := rc.X + delTrunkX
+									mid := rc.Y + rc.H/2
+									var line myui.Path
+									line.Cap(myui.RoundCap)
+									if below {
+										line.MoveTo(x, rc.Y).LineTo(x, rc.Y+rc.H)
+										line.MoveTo(x, mid-delBend).QuadTo(x, mid, x+delBend, mid).LineTo(rc.X+delTipX, mid)
+									} else {
+										line.MoveTo(x, rc.Y).LineTo(x, mid-delBend).QuadTo(x, mid, x+delBend, mid).LineTo(rc.X+delTipX, mid)
+									}
+									p.StrokePath(&line, 1, colHairlineFirm)
+								})
+
+								row := myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center),
+									s.Margin(0, 0, 0, delTipX), s.Height(delRowH), s.Padding(0, 8, 0, 4),
+									s.Gap(8), s.Radius(6), s.MinWidth(0), s.Shrink(1),
+									s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+								).Focusable().Role(myui.RoleButton).Label(child.title).OnClick(func() {
+									a.openSubagent(child.key, mode)
+								})
+								row.Children(func() {
+									myui.Row().Style(
+										s.Width(delGlyphSize), s.Height(delGlyphSize),
+										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+									).Children(func() {
+										switch {
+										case child.isRunning:
+											thinkingSpinnerSized(delGlyphSize)
+										case child.isApproval:
+											glyph(icStatusApproval, delGlyphSize, s.Palette.Warning)
+										case child.isFailed:
+											glyph(icStatusFailed, delGlyphSize, s.Palette.Danger)
+										case child.isStopped:
+											glyph(icClose, 14, colTextTertiary)
+										case child.provider != "":
+											agentMark(child.provider, delGlyphSize)
+										default:
+											glyph(icSubagent, 14, colTextSecondary)
+										}
+									})
+
+									titleCol := s.Palette.Text
+									if child.isStopped {
+										titleCol = colTextSecondary
+									}
+									myui.Text(child.title).Style(
+										s.FontSize(13), s.TextColor(titleCol), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+									)
+
+									switch {
+									case child.isApproval:
+										myui.Text([2]string{"需要审批", "Needs approval"}[lang]).Style(
+											s.FontSize(13), s.TextColor(s.Palette.Warning), s.NoShrink(true),
+										)
+									case child.isFailed:
+										myui.Text([2]string{"失败", "Failed"}[lang]).Style(
+											s.FontSize(13), s.TextColor(s.Palette.Danger), s.NoShrink(true),
+										)
+									case child.isStopped:
+										myui.Text([2]string{"已停止", "Stopped"}[lang]).Style(
+											s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true),
+										)
+									}
+
+									if child.provider != "" {
+										myui.Text(providerDisplayName(child.provider)).Style(
+											s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true),
+										)
+									}
+								})
+							})
+						}
+					})
+				})
+			})
+		})
 	})
 }
 
-func (a *App) subagentLink(key client.SessionKey, title string, provider client.Provider, state client.SessionState, detail string, inTray bool) {
+func (a *App) parentPillID() string {
+	if a.lane != nil {
+		return ""
+	}
+	return a.activeSess.Get().ParentSessionID
+}
+
+func (a *App) revealDelegation(parent client.SessionKey, childID string) {
+	// Nested subagent started from a side chat: switch to that parent's panel tab instead of replacing the main chat.
+	if a.lane != nil && a.lane.panel != nil && parent.SessionID != a.lane.parent {
+		if tab := a.lane.panel.state.findSideChat(parent.SessionID); tab != nil {
+			a.lane.panel.state.activeTabID.Set(tab.id)
+			if tab.conversation != nil {
+				tab.conversation.postUI(func() { tab.conversation.locateDelegation(parent, childID) })
+			}
+			return
+		}
+	}
+	shell := a.shellApp()
+	shell.inspectorExpanded.Set(false)
+	if shell.activeKey.Peek() != parent {
+		shell.openAndRevealSession(parent, false)
+	}
+	shell.postUI(func() { shell.locateDelegation(parent, childID) })
+}
+
+func (a *App) scrollToDelegationRow(childID string) bool {
+	for _, row := range a.rows.Peek() {
+		if row.notice == nil || row.notice.Peek().ChildSessionID != childID {
+			continue
+		}
+		target := row
+		if group := row.delGroup; group != nil {
+			group.open.Set(true)
+			target = group.header
+		}
+		myui.Flush()
+		if a.listEl != nil && a.listEl.Valid() {
+			for i, displayed := range myui.Untrack(a.displayRows) {
+				if displayed == target {
+					a.listEl.ScrollTo(i, s.Start)
+					return true
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+const maxLocateDelegationPages = 10
+
+func (a *App) locateDelegation(parent client.SessionKey, childID string) {
+	if a.activeKey.Peek() != parent {
+		return
+	}
+	a.locateGen++
+	gen := a.locateGen
+	if a.scrollToDelegationRow(childID) || !a.hasMoreItems.Peek() {
+		return
+	}
+	a.locateDelegationStep(parent, childID, gen, maxLocateDelegationPages)
+}
+
+func (a *App) locateDelegationStep(parent client.SessionKey, childID string, gen uint64, remaining int) {
+	if remaining <= 0 || a.locateGen != gen || a.activeKey.Peek() != parent || !a.hasMoreItems.Peek() {
+		return
+	}
+	if a.ctx == nil {
+		before := len(a.rows.Peek())
+		a.loadEarlierItems()
+		if a.locateGen != gen || a.activeKey.Peek() != parent {
+			return
+		}
+		if a.scrollToDelegationRow(childID) || len(a.rows.Peek()) <= before {
+			return
+		}
+		a.locateDelegationStep(parent, childID, gen, remaining-1)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		earlier, hasMore, err := a.client.LoadEarlierItems(ctx, parent)
+		a.postUI(func() {
+			if a.locateGen != gen || a.activeKey.Peek() != parent {
+				return
+			}
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			before := len(a.rows.Peek())
+			a.prependEarlierItems(earlier, hasMore)
+			if a.scrollToDelegationRow(childID) || len(a.rows.Peek()) <= before || !hasMore {
+				return
+			}
+			a.locateDelegationStep(parent, childID, gen, remaining-1)
+		})
+	}()
+}
+
+type parentSenderMeta struct {
+	lang     Lang
+	title    string
+	provider client.Provider
+}
+
+func (a *App) renderDelegatedSenderCaption(sess client.Session) {
+	parentKey := client.SessionKey{HostID: sess.HostID, SessionID: sess.ParentSessionID}
+	meta := myui.NewMemo(func() parentSenderMeta {
+		lang := a.lang.Get()
+		var parent client.Session
+		for _, ss := range a.sessionsByH.Get()[sess.HostID] {
+			if ss.ID == sess.ParentSessionID {
+				parent = ss
+				break
+			}
+		}
+		if parent.ID == "" && a.lane != nil && a.lane.panel != nil {
+			for _, ss := range a.lane.panel.state.sideChats.Get() {
+				if ss.ID == sess.ParentSessionID {
+					parent = ss
+					break
+				}
+			}
+		}
+		parentTitle := displaySessionTitle(stringsFor(lang), parent.Title)
+		if parentTitle == "" {
+			parentTitle = [2]string{"父对话", "Parent chat"}[lang]
+		}
+		return parentSenderMeta{lang: lang, title: parentTitle, provider: parent.Provider}
+	})
+	hovered := myui.NewSignal(false)
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center),
+		s.Gap(6), s.Padding(6, 0, 2, 0),
+	).Children(func() {
+		link := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.MinWidth(0), s.Shrink(1),
+			s.Cursor(s.CursorPointer),
+		).Focusable().Role(myui.RoleButton).Label(func() string { return meta.Get().title }).
+			OnHover(func(in bool) { hovered.Set(in) }).
+			OnClick(func() { a.revealDelegation(parentKey, sess.ID) })
+		link.Children(func() {
+			myui.Dynamic(func() {
+				m := meta.Get()
+				myui.Text([2]string{"消息来自", "Message from"}[m.lang]).Style(
+					s.FontSize(13), s.TextColor(colTextSecondary), s.NoShrink(true),
+				)
+				if m.provider != "" {
+					agentMark(m.provider, 14)
+				}
+				myui.Text(m.title).Style(s.Dynamic(func() s.Attr {
+					col := colTextSecondary
+					if hovered.Get() {
+						col = s.Palette.Text
+					}
+					return s.Of(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(col), s.MaxLines(1), s.MinWidth(0))
+				}))
+			})
+		})
+	})
+}
+
+func (a *App) subagentLink(key client.SessionKey, title string, provider client.Provider, state client.SessionState, detail string, inTray bool, mode layoutMode) {
 	linkStyle := s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.MinHeight(30),
 		s.Gap(8), s.Padding(3, 6), s.Radius(6), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
@@ -422,29 +827,31 @@ func (a *App) subagentLink(key client.SessionKey, title string, provider client.
 		)
 	}
 	myui.Row().Style(linkStyle).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
-		a.openAndRevealSession(key, false)
+		a.openSubagent(key, mode)
 	}).Children(func() {
 		switch state {
 		case client.SessionRunning, client.SessionWaitingSubagents:
-			thinkingSpinnerSized(14)
+			thinkingSpinnerSized(15)
 		case client.SessionWaitingApproval:
-			glyph(icStatusApproval, 14, s.Palette.Warning)
+			glyph(icStatusApproval, 15, s.Palette.Warning)
 		case client.SessionError:
-			glyph(icStatusFailed, 14, s.Palette.Danger)
+			glyph(icStatusFailed, 15, s.Palette.Danger)
 		default:
 			if detail == "cancelled" || detail == "interrupted" {
 				glyph(icClose, 14, colTextTertiary)
+			} else if provider != "" {
+				agentMark(provider, 15)
 			} else {
-				glyph(icStatusDone, 14, s.Palette.Success)
+				glyph(icSubagent, 14, colTextSecondary)
 			}
 		}
-		myui.Text(title).Style(s.MinWidth(0), s.MaxLines(1), s.FontSize(13), s.TextColor(colTextSecondary))
+		myui.Text(title).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.FontSize(13), s.TextColor(s.Palette.Text))
+		if state == client.SessionError || detail == "failed" {
+			myui.Text(func() string { return [2]string{"失败", "Failed"}[a.lang.Get()] }).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Danger))
+		}
 		if provider != "" {
 			myui.Text(providerDisplayName(provider)).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(colTextTertiary))
 		}
 		myui.Box().Style(s.Grow(1))
-		if state == client.SessionIdle && detail == "completed" {
-			myui.Text(func() string { return [2]string{"完成", "done"}[a.lang.Get()] }).Style(s.FontSize(11), s.TextColor(colTextSecondary))
-		}
 	})
 }

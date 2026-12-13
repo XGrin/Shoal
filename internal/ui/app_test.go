@@ -1428,7 +1428,7 @@ func TestSubagentActivityReplacesSuccessfulToolRow(t *testing.T) {
 	})
 	child := newTranscriptRow(client.Item{
 		ID: "child", TurnID: "turn", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{
-			ChildSessionID: "subagent", Title: "Inspect tests", Detail: "running",
+			ChildSessionID: "subagent", Title: "Inspect tests", Detail: "running", Provider: client.ProviderCodex,
 		},
 	})
 	sess := app.activeSess.Peek()
@@ -1437,11 +1437,17 @@ func TestSubagentActivityReplacesSuccessfulToolRow(t *testing.T) {
 	app.setActiveSession(sess)
 	app.setTranscriptRows([]*transcriptRow{tool, child})
 	rows := app.displayRows()
-	if slices.Contains(rows, tool) || !slices.Contains(rows, child) || slices.Contains(rows, app.pendingThinkRow) {
-		t.Fatal("waiting parent should show the child activity without a second invocation row or a waiting-subagents placeholder row")
+	if child.delGroup == nil {
+		t.Fatal("expected delegation notice to form a standalone delegationGroup")
 	}
-	if got := activitySummary(child.group.members.Peek(), LangEN); got != "Started 1 subagent" {
-		t.Fatalf("unexpected activity summary %q", got)
+	if slices.Contains(rows, tool) || !slices.Contains(rows, child.delGroup.header) || slices.Contains(rows, app.pendingThinkRow) {
+		t.Fatal("waiting parent should show the standalone delegation block without a duplicate tool call or waiting placeholder")
+	}
+	if got := delegationGroupSummary(1, 1, 0, LangEN); got != "Delegated to a subagent · 1 running" {
+		t.Fatalf("unexpected EN delegation summary %q", got)
+	}
+	if got := delegationGroupSummary(2, 1, 0, LangZH); got != "已委派给 2 个子代理 · 1 个运行中" {
+		t.Fatalf("unexpected ZH delegation summary %q", got)
 	}
 }
 
@@ -1581,6 +1587,18 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 	tt := myui.NewTester(app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
+
+	app.inspectorOpen.Set(true)
+	app.inspectorExpanded.Set(true)
+	settlePanelAnim(tt)
+	tt.Key(0, myui.Key1)
+	settleFrames(tt)
+	if app.pendingApprovalPeek() == nil {
+		t.Fatal("approved hidden conversation")
+	}
+	app.inspectorExpanded.Set(false)
+	app.inspectorOpen.Set(false)
+	settlePanelAnim(tt)
 
 	// Opening remoteAddFormOpen (mounted outside root) must disable 1/2 approval shortcuts.
 	app.remoteAddFormOpen.Set(true)

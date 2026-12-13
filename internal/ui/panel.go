@@ -84,14 +84,20 @@ const (
 )
 
 type panelTab struct {
-	id         string
-	kind       panelTabKind
-	title      *myui.Signal[string]
-	sessionID  string          // for tabSideChat ("" while unsent draft)
-	provider   client.Provider // for tabSideChat icon
-	draftModel string          // initial model for unsent draft side chat
-	draftText  *myui.Signal[string]
-	term       *panelTerminal // for tabTerminal
+	id           string
+	kind         panelTabKind
+	title        *myui.Signal[string]
+	sessionID    string          // for tabSideChat ("" while unsent draft)
+	isSubagent   bool            // true when tab displays a delegated subagent session
+	provider     client.Provider // initial / current provider
+	draftModel   string          // initial model for unsent draft side chat
+	workspaceID  *myui.Signal[string]
+	sideLocation *myui.Signal[client.SessionLocation]
+	sideStatus   *myui.Signal[client.SessionState]
+	draftText    *myui.Signal[string]
+	conversation *App
+	autoFocus    bool
+	term         *panelTerminal // for tabTerminal
 }
 
 // panelSessionState persists open tabs, live PTY terminals, and Git/Files/History
@@ -111,6 +117,7 @@ type panelSessionState struct {
 	sideChats        *myui.Signal[[]client.Session]
 	sideChatsLoaded  bool
 	sideChatsLoading bool
+	sideRevision     uint64
 	git              *panelGitState
 	history          *panelHistoryState
 	files            *panelFilesState
@@ -131,8 +138,11 @@ func newPanelSessionState() *panelSessionState {
 	}
 }
 
-func (st *panelSessionState) closeTerminals() {
+func (st *panelSessionState) closeResources() {
 	for _, tab := range st.tabs.Peek() {
+		if tab.conversation != nil {
+			tab.conversation.lane.close()
+		}
 		if tab.term != nil {
 			tab.term.close()
 		}
@@ -187,6 +197,9 @@ func (st *panelSessionState) closeTab(id string) {
 	for i, tab := range cur {
 		if tab.id == id {
 			idx = i
+			if tab.conversation != nil {
+				tab.conversation.lane.close()
+			}
 			if tab.term != nil {
 				tab.term.close()
 			}
@@ -225,7 +238,7 @@ func (a *App) panelSessionFor(scope string) *panelSessionState {
 
 func (a *App) closeAllPanelSessions() {
 	for _, st := range a.panelSessions {
-		st.closeTerminals()
+		st.closeResources()
 	}
 }
 
@@ -235,7 +248,7 @@ func (a *App) closePanelSession(key client.SessionKey) {
 	}
 	scope := "sess|" + key.HostID + "|" + key.SessionID
 	if st, ok := a.panelSessions[scope]; ok {
-		st.closeTerminals()
+		st.closeResources()
 		delete(a.panelSessions, scope)
 	}
 }
@@ -251,10 +264,64 @@ func (a *App) migrateDraftPanelSession(hostID, wsID, dir string, key client.Sess
 	}
 	to := "sess|" + key.HostID + "|" + key.SessionID
 	if prev, exists := a.panelSessions[to]; exists && prev != st {
-		prev.closeTerminals()
+		prev.closeResources()
 	}
 	a.panelSessions[to] = st
 	delete(a.panelSessions, from)
+}
+
+func (a *App) activePanelLane() *App {
+	if !a.inspectorOpen.Get() || a.panelSessions == nil {
+		return nil
+	}
+	ss := a.activeSess.Get()
+	if ss.ID == "" {
+		return nil
+	}
+	st := a.panelSessions["sess|"+ss.HostID+"|"+ss.ID]
+	if st == nil {
+		return nil
+	}
+	activeID := st.activeTabID.Get()
+	if activeID == "" {
+		return nil
+	}
+	for _, tab := range st.tabs.Get() {
+		if tab.id == activeID && tab.kind == tabSideChat && tab.conversation != nil && tab.conversation.lane != nil && tab.conversation.lane.ready.Get() {
+			return tab.conversation
+		}
+	}
+	return nil
+}
+
+func (a *App) pruneSessionFromPanels(key client.SessionKey) {
+	if a.panelSessions == nil || key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	sessPrefix := "sess|" + key.HostID + "|"
+	draftPrefix := "draft|" + key.HostID + "|"
+	for scope, st := range a.panelSessions {
+		if !strings.HasPrefix(scope, sessPrefix) && !strings.HasPrefix(scope, draftPrefix) {
+			continue
+		}
+		if tab := st.findSideChat(key.SessionID); tab != nil {
+			st.closeTab(tab.id)
+		}
+		cur := st.sideChats.Peek()
+		filtered := make([]client.Session, 0, len(cur))
+		removed := false
+		for _, item := range cur {
+			if item.ID == key.SessionID {
+				removed = true
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		if removed {
+			st.sideRevision++
+			st.sideChats.Set(filtered)
+		}
+	}
 }
 
 func (a *App) pruneDeletedPanelSessions(hostID string, liveMainIDs map[string]bool) {
@@ -276,7 +343,7 @@ func (a *App) pruneDeletedPanelSessions(hostID string, liveMainIDs map[string]bo
 				continue
 			}
 		}
-		st.closeTerminals()
+		st.closeResources()
 		delete(a.panelSessions, scope)
 	}
 }
@@ -336,7 +403,7 @@ func (a *App) inspectorView() {
 			if t.workspace != "" && !st.branchFetched && !st.branchLoading {
 				p.probeRepoSummary()
 			}
-			if t.parent != "" && !st.sideChatsLoaded && !st.sideChatsLoading {
+			if t.parent != "" && !st.sideChatsLoading {
 				p.loadSideChats()
 			}
 			unsubSide := p.subscribePanelEvents(func(ev client.Event) {
@@ -355,8 +422,19 @@ func (a *App) inspectorView() {
 				if ev.Session == nil || t.parent == "" {
 					return
 				}
-				if ev.Session.SideParentSessionID == t.parent {
+				if ev.Session.SideParentSessionID == t.parent || ev.Session.ParentSessionID == t.parent {
 					p.upsertSideChat(*ev.Session)
+				}
+				if tab := st.findSideChat(ev.Session.ID); tab != nil {
+					if tab.sideStatus != nil {
+						tab.sideStatus.Set(ev.Session.State)
+					}
+					if ev.Session.WorkspaceID != "" && tab.workspaceID != nil {
+						tab.workspaceID.Set(ev.Session.WorkspaceID)
+					}
+					if title := displaySessionTitle(stringsFor(t.lang), ev.Session.Title); title != "" && tab.title.Peek() != title {
+						tab.title.Set(title)
+					}
 				}
 			})
 			myui.OnCleanup(unsubSide)
@@ -418,6 +496,12 @@ func (p *workspacePanel) tabLabel(tab *panelTab) string {
 		return p.tr("历史", "History")
 	case tabFiles:
 		return p.tr("文件查看器", "Files")
+	case tabSideChat:
+		title := tab.title.Get()
+		if tab.sessionID == "" {
+			return p.tr("新建侧边对话", "New side chat")
+		}
+		return title
 	default:
 		return tab.title.Get()
 	}
@@ -527,25 +611,101 @@ func (p *workspacePanel) openDraftSideChatTab() {
 		return
 	}
 	if p.parent == "" {
-		p.notifyToast(p.tr("请先开始一个对话", "Start a conversation first"), "info")
+		p.notifyToast(p.tr("开始对话后才能创建侧边对话。", "Start a conversation before creating a side chat."), "info")
 		return
 	}
 	// Reuse an existing unsent draft side-chat tab instead of duplicating empty tabs.
 	for _, tab := range p.state.tabs.Peek() {
 		if tab.kind == tabSideChat && tab.sessionID == "" {
+			tab.autoFocus = true
 			p.state.activeTabID.Set(tab.id)
 			return
 		}
 	}
 	p.state.nextDraftSideNum++
+	loc := client.SessionLocation{
+		NoProject: p.workspace == "",
+	}
+	if !loc.NoProject && p.dir != "" && p.dir != p.root {
+		loc.WorktreePath = p.dir
+	}
 	p.state.addOrFocus(&panelTab{
-		id:         fmt.Sprintf("side-draft-%d", p.state.nextDraftSideNum),
-		kind:       tabSideChat,
-		title:      myui.NewSignal(p.tr("侧边对话", "Side chat")),
-		provider:   client.Provider(p.provider.Peek()),
-		draftModel: p.model.Peek(),
-		draftText:  myui.NewSignal(""),
+		id:           fmt.Sprintf("side-draft-%d", p.state.nextDraftSideNum),
+		kind:         tabSideChat,
+		title:        myui.NewSignal(p.tr("新建侧边对话", "New side chat")),
+		provider:     client.Provider(p.provider.Peek()),
+		draftModel:   p.model.Peek(),
+		workspaceID:  myui.NewSignal(p.workspace),
+		sideLocation: myui.NewSignal(loc),
+		sideStatus:   myui.NewSignal(client.SessionIdle),
+		draftText:    myui.NewSignal(""),
+		autoFocus:    true,
 	})
+}
+
+func (a *App) openChildInPanel(key client.SessionKey) bool {
+	if _, ok := a.client.(repositoryClient); !ok || key.HostID == "" || key.SessionID == "" {
+		return false
+	}
+	parent := a.activeSess.Peek()
+	if parent.ID == "" || parent.HostID != key.HostID {
+		return false
+	}
+	var st *panelSessionState
+	if a.lane != nil {
+		st = a.lane.panel.state
+	} else {
+		st = a.panelSessionFor("sess|" + parent.HostID + "|" + parent.ID)
+	}
+	if tab := st.findSideChat(key.SessionID); tab != nil {
+		st.activeTabID.Set(tab.id)
+		a.shellApp().inspectorOpen.Set(true)
+		return true
+	}
+	var child client.Session
+	for _, ss := range a.sessionsByH.Peek()[key.HostID] {
+		if ss.ID == key.SessionID {
+			child = ss
+			break
+		}
+	}
+	if child.ID == "" {
+		child.ID = key.SessionID
+		child.HostID = key.HostID
+		child.ParentSessionID = parent.ID
+		child.WorkspaceID = parent.WorkspaceID
+		for _, row := range a.rows.Peek() {
+			if row.notice == nil {
+				continue
+			}
+			n := row.notice.Peek()
+			if n.ChildSessionID == key.SessionID {
+				child.Title = n.Title
+				child.Provider = n.Provider
+				child.State = subagentState(n.Detail, child.State)
+				break
+			}
+		}
+	}
+	lang := a.lang.Peek()
+	title := displaySessionTitle(stringsFor(lang), child.Title)
+	if title == "" {
+		title = [2]string{"子代理", "Subagent"}[lang]
+	}
+	st.addOrFocus(&panelTab{
+		id:           "side-" + child.ID,
+		kind:         tabSideChat,
+		title:        myui.NewSignal(title),
+		sessionID:    child.ID,
+		isSubagent:   child.ParentSessionID != "",
+		provider:     child.Provider,
+		workspaceID:  myui.NewSignal(child.WorkspaceID),
+		sideLocation: myui.NewSignal(client.SessionLocation{NoProject: child.WorkspaceID == ""}),
+		sideStatus:   myui.NewSignal(child.State),
+		draftText:    myui.NewSignal(""),
+	})
+	a.shellApp().inspectorOpen.Set(true)
+	return true
 }
 
 func (p *workspacePanel) openSideChatTab(ss client.Session) {
@@ -555,11 +715,16 @@ func (p *workspacePanel) openSideChatTab(ss client.Session) {
 	}
 	title := displaySessionTitle(stringsFor(p.panelTarget.lang), ss.Title)
 	p.state.addOrFocus(&panelTab{
-		id:        "side-" + ss.ID,
-		kind:      tabSideChat,
-		title:     myui.NewSignal(title),
-		sessionID: ss.ID,
-		provider:  ss.Provider,
+		id:           "side-" + ss.ID,
+		kind:         tabSideChat,
+		title:        myui.NewSignal(title),
+		sessionID:    ss.ID,
+		isSubagent:   ss.ParentSessionID != "",
+		provider:     ss.Provider,
+		workspaceID:  myui.NewSignal(ss.WorkspaceID),
+		sideLocation: myui.NewSignal(client.SessionLocation{NoProject: ss.WorkspaceID == ""}),
+		sideStatus:   myui.NewSignal(ss.State),
+		draftText:    myui.NewSignal(""),
 	})
 }
 
@@ -574,7 +739,18 @@ func (p *workspacePanel) tabIcon(tab *panelTab) {
 	case tabTerminal:
 		glyph(icTerminal, 13, colBarInk)
 	case tabSideChat:
-		agentMark(tab.provider, 13)
+		myui.Dynamic(func() {
+			wsID := ""
+			if tab.workspaceID != nil {
+				wsID = tab.workspaceID.Get()
+			}
+			ws := p.workspaceFor(p.host, wsID)
+			if ws.ID != "" {
+				projectTile(ws, 16)
+			} else {
+				glyph(icPointer, 13, colBarInk)
+			}
+		})
 	case tabHost:
 		glyph(icLaptop, 13, colBarInk)
 	}
@@ -596,17 +772,27 @@ func (p *workspacePanel) tabStrip() {
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 			s.Background(colCanvasBg),
 		).Children(func() {
-			myui.ScrollView().Style(
+			strip := myui.ScrollView().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center),
 				s.Grow(1), s.MinWidth(0), s.Height(stripH),
-				s.Overflow(s.Scroll),
-			).Children(func() {
-				myui.Dynamic(func() {
-					tabs := p.state.tabs.Get()
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-						s.Height(stripH),
-					).Children(func() {
+				s.Overflow(s.ScrollX),
+			).Scrollbars(false)
+			viewSize := strip.Size()
+			strip.Children(func() {
+				track := myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+					s.Height(stripH), s.NoShrink(true),
+				)
+				strip.OnScroll(func(e myui.ScrollEvent) bool {
+					if e.DX != 0 || e.DY == 0 || track.Bounds().W <= strip.Bounds().W {
+						return false
+					}
+					strip.ScrollTo(strip.Bounds().X-track.Bounds().X+e.DY, 0)
+					return true
+				})
+				track.Children(func() {
+					myui.Dynamic(func() {
+						tabs := p.state.tabs.Get()
 						for _, tab := range tabs {
 							tab := tab
 							hovered := myui.NewSignal(false)
@@ -627,10 +813,46 @@ func (p *workspacePanel) tabStrip() {
 								)
 							})).Focusable().Role(myui.RoleTab).Label(func() string { return p.tabLabel(tab) }).
 								OnHover(func(in bool) { hovered.Set(in) }).
-								OnClick(func() { p.state.activeTabID.Set(tab.id) })
+								OnClick(func() { p.state.activeTabID.Set(tab.id) }).
+								ContextMenu(func(m *myui.Menu) {
+									if tab.kind == tabSideChat && tab.sessionID != "" {
+										key := client.SessionKey{HostID: p.host, SessionID: tab.sessionID}
+										m.Item(p.tr("在主窗口打开", "Open in main")).OnClick(func() {
+											p.inspectorExpanded.Set(false)
+											p.selectSession(key, false)
+										})
+										m.Separator()
+										m.Item(p.tr("删除", "Delete")).Danger().OnClick(func() {
+											p.deleteSideChatSession(key)
+										})
+										m.Separator()
+									}
+									m.Item(p.tr("关闭标签页", "Close tab")).OnClick(func() { p.state.closeTab(tab.id) })
+								})
 
+							myui.Watch(func() float32 {
+								if !isActive() {
+									return 0
+								}
+								return viewSize.Get().Width
+							}, func(viewport, _ float32) {
+								if viewport > 0 {
+									pill.ScrollIntoView(myui.ScrollIntoViewOptions{})
+								}
+							})
 							pill.Children(func() {
 								p.tabIcon(tab)
+								if tab.kind == tabSideChat && tab.sideStatus != nil {
+									myui.Dynamic(func() {
+										st := tab.sideStatus.Get()
+										switch st {
+										case client.SessionRunning:
+											thinkingSpinnerSized(11)
+										case client.SessionWaitingApproval, client.SessionError:
+											agentStatusIcon(st, 11)
+										}
+									})
+								}
 								myui.Text(func() string { return p.tabLabel(tab) }).Style(s.Dynamic(func() s.Attr {
 									col := colTextSecondary
 									w := s.Regular

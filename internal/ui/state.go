@@ -51,6 +51,7 @@ type transcriptRow struct {
 	notice     *myui.Signal[client.StatusNotice]
 	delegation bool
 	group      *activityGroup
+	delGroup   *delegationGroup
 	measuredH  float32
 	listRowEl  myui.Element
 }
@@ -65,7 +66,7 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 	}
 	if it.Notice != nil {
 		r.notice = myui.NewSignal(*it.Notice)
-		r.delegation = it.Notice.ChildSessionID != "" && it.TurnID != ""
+		r.delegation = it.Notice.ChildSessionID != ""
 	}
 	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage {
 		r.expanded = myui.NewSignal(false)
@@ -99,6 +100,14 @@ type activityGroup struct {
 	choice       *myui.Signal[activityDisclosure]
 }
 
+type delegationGroup struct {
+	id      string
+	turnID  string
+	open    *myui.Signal[bool]
+	members *myui.Signal[[]*transcriptRow]
+	header  *transcriptRow
+}
+
 func (g *activityGroup) open(sess client.Session) bool {
 	switch g.choice.Get() {
 	case activityExpanded:
@@ -106,16 +115,6 @@ func (g *activityGroup) open(sess client.Session) bool {
 	case activityCollapsed:
 		return false
 	default:
-		if sess.State == client.SessionWaitingSubagents {
-			for _, row := range g.members.Get() {
-				if row.delegation {
-					switch row.notice.Get().Detail {
-					case "running", "awaiting_user":
-						return true
-					}
-				}
-			}
-		}
 		return g.header.belongsToActiveTurn(sess) &&
 			(sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval)
 	}
@@ -126,10 +125,10 @@ func (r *transcriptRow) belongsToActiveTurn(sess client.Session) bool {
 }
 
 func (r *transcriptRow) isActivity() bool {
-	return r.kind == client.ItemThinking || (r.kind == client.ItemToolCall && r.tool != nil) || r.delegation
+	return r.kind == client.ItemThinking || (r.kind == client.ItemToolCall && r.tool != nil)
 }
 
-// updateTool reports when a tool becomes renderable and needs to join its activity group.
+// updateTool reports when a tool becomes renderable or its delegation visibility changes.
 func (r *transcriptRow) updateTool(tool *client.ToolCall) bool {
 	if tool == nil {
 		return false
@@ -138,8 +137,9 @@ func (r *transcriptRow) updateTool(tool *client.ToolCall) bool {
 		r.tool = myui.NewSignal(*tool)
 		return true
 	}
+	wasHiddenDeleg := isCompletedDelegationCall(r.tool.Peek())
 	r.tool.Set(*tool)
-	return false
+	return wasHiddenDeleg != isCompletedDelegationCall(*tool)
 }
 
 type diffEntry struct {
@@ -174,6 +174,9 @@ type Options struct {
 
 // App owns the shared native UI view model backed strictly by client.Client.
 type App struct {
+	mainPane            myui.Element
+	visibleLane         *App
+	lane                *conversationLane
 	pictureStore        *client.PictureStore
 	client              client.Client
 	compose             composerState
@@ -220,6 +223,8 @@ type App struct {
 	rows                  *myui.Signal[[]*transcriptRow]
 	rowByID               map[string]*transcriptRow
 	activityGroups        map[string]*activityGroup
+	delegationGroups      map[string]*delegationGroup
+	locateGen             uint64
 	loadEarlierRow        *transcriptRow
 	pendingThinkRow       *transcriptRow
 	runwayRow             *transcriptRow
@@ -363,6 +368,23 @@ type App struct {
 
 // NewApp creates a Shoal UI instance wired strictly to c.
 func NewApp(c client.Client, opts Options) *App {
+	a := newConversationState(c, opts)
+	a.refreshDirectory()
+	hosts := a.hosts.Peek()
+	if len(hosts) > 0 {
+		sMap := a.sessionsByH.Peek()
+		if first, ok := firstTopLevelSession(sMap[hosts[0].ID]); ok {
+			a.selectSessionWithoutHistory(first.Key(), false)
+		} else {
+			a.activeHost.Set(hosts[0].ID)
+			a.syncDefaultProviderForHost(hosts[0])
+		}
+	}
+	return a
+}
+
+// Build independent conversation signals without selecting a host or activating a client subscription.
+func newConversationState(c client.Client, opts Options) *App {
 	initEngPrefs := client.DefaultLocalEnginePrefs()
 	if opts.GetLocalEnginePrefs != nil {
 		initEngPrefs = opts.GetLocalEnginePrefs()
@@ -525,17 +547,6 @@ func NewApp(c client.Client, opts Options) *App {
 		},
 	}
 
-	a.refreshDirectory()
-	hosts := a.hosts.Peek()
-	if len(hosts) > 0 {
-		sMap := a.sessionsByH.Peek()
-		if first, ok := firstTopLevelSession(sMap[hosts[0].ID]); ok {
-			a.selectSessionWithoutHistory(first.Key(), false)
-		} else {
-			a.activeHost.Set(hosts[0].ID)
-			a.syncDefaultProviderForHost(hosts[0])
-		}
-	}
 	return a
 }
 
@@ -702,6 +713,9 @@ func (a *App) acknowledgeActiveSessionError() {
 }
 
 func (a *App) refreshDirectory() {
+	if a.lane != nil {
+		return
+	}
 	hosts := a.client.Hosts()
 	wsMap := make(map[string][]client.Workspace, len(hosts))
 	sessMap := make(map[string][]client.Session, len(hosts))
@@ -998,6 +1012,10 @@ func (a *App) selectSessionWithoutHistory(key client.SessionKey, pushMobile bool
 
 // selectSession loads a specific (hostID, sessionID) pair while preserving the previous draft.
 func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
+	if a.lane != nil {
+		a.lane.shell.selectSession(key, pushMobile)
+		return
+	}
 	prev := a.activeKey.Peek()
 	if prev.SessionID != "" && prev != key {
 		a.client.SaveDraft(prev, a.draft.Peek())
@@ -1007,6 +1025,10 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 		a.setClientErr(err)
 		return
 	}
+	a.mountSession(key, sess, items, diffs, pushMobile)
+}
+func (a *App) mountSession(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile, pushMobile bool) {
+	prev := a.activeKey.Peek()
 	if prev != key || a.settingsOpen.Peek() {
 		a.recordNavigation()
 	}
@@ -1020,7 +1042,9 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	a.locationMenuOpen.Set(false)
 	a.activeKey.Set(key)
 	if prev != key {
+		a.locateGen++
 		a.replaceActivityGroups(nil)
+		a.delegationGroups = nil
 		a.clearRise()
 	}
 	if !a.sidebarRestoringSettings {
@@ -1192,11 +1216,13 @@ func (a *App) deleteSession(key client.SessionKey) {
 	a.compose.purgeSession(key)
 	a.deletePictures(key)
 	a.closePanelSession(key)
+	a.pruneSessionFromPanels(key)
 	for _, ss := range sessions {
 		if ss.ParentSessionID == key.SessionID || ss.SideParentSessionID == key.SessionID {
 			a.compose.purgeSession(ss.Key())
 			a.deletePictures(ss.Key())
 			a.closePanelSession(ss.Key())
+			a.pruneSessionFromPanels(ss.Key())
 		}
 	}
 	a.removeSidebarPlacement(key)
@@ -1272,7 +1298,14 @@ func (a *App) addWorkspacePath(hostID, rootPath string, autoCreateSession, pushM
 		}
 		a.bannerErr.Set("")
 		a.wsPathDraft.Set("")
-		a.refreshDirectory()
+		a.shellApp().refreshDirectory()
+		if a.lane != nil {
+			if a.hostByIDPeek(hostID).ID != "" && before == a.activeKey.Peek() && host == a.activeHost.Peek() && target == a.draftWorkspaceID.Peek() {
+				a.draftWorkspaceID.Set(ws.ID)
+				a.draftLocation.Set(client.SessionLocation{})
+			}
+			return
+		}
 		if a.hostByIDPeek(hostID).ID != "" && before == a.activeKey.Peek() && host == a.activeHost.Peek() && target == a.draftWorkspaceID.Peek() && (autoCreateSession || before.SessionID == "") {
 			a.createSession(hostID, ws.ID, pushMobile)
 		}
@@ -1351,6 +1384,10 @@ func (a *App) loadEarlierItems() {
 		a.setClientErr(err)
 		return
 	}
+	a.prependEarlierItems(earlier, hasMore)
+}
+
+func (a *App) prependEarlierItems(earlier []client.Item, hasMore bool) {
 	a.hasMoreItems.Set(hasMore)
 	if len(earlier) == 0 {
 		return
@@ -1393,7 +1430,27 @@ func (a *App) loadEarlierItems() {
 }
 
 func (a *App) dispatchMessage(key client.SessionKey, text string, opts client.SendOptions) error {
+	if key == a.activeKey.Peek() {
+		a.pendingRiseKey = key
+		a.pendingRisePrevUserID = a.lastUserRowIDPeek()
+	}
+	var armedLane *App
+	if a.lane == nil {
+		if lane := a.visibleLane; lane != nil && key == lane.activeKey.Peek() {
+			armedLane = lane
+			lane.pendingRiseKey = key
+			lane.pendingRisePrevUserID = lane.lastUserRowIDPeek()
+		}
+	}
 	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
+		if a.pendingRiseKey == key {
+			a.pendingRiseKey = client.SessionKey{}
+			a.pendingRisePrevUserID = ""
+		}
+		if armedLane != nil && armedLane.pendingRiseKey == key {
+			armedLane.pendingRiseKey = client.SessionKey{}
+			armedLane.pendingRisePrevUserID = ""
+		}
 		return err
 	}
 	if slices.Contains(a.sidebarPrefs.Peek().Archived, key) {
@@ -1445,6 +1502,13 @@ func (a *App) sendMessage() {
 		hostID := a.activeHost.Peek()
 		wsID := a.draftWorkspaceID.Peek()
 		location := a.draftLocation.Peek()
+		if a.lane != nil {
+			if hostID != a.lane.panel.host {
+				a.setClientErr(client.ErrHostNotFound)
+				return
+			}
+			location.SideParentSessionID = a.lane.parent
+		}
 		if wsID != "" && !slices.ContainsFunc(a.workspacesByH.Peek()[hostID], func(w client.Workspace) bool { return w.ID == wsID }) {
 			a.setClientErr(client.ErrWorkspaceRequired)
 			return
@@ -1464,7 +1528,7 @@ func (a *App) sendMessage() {
 		var sess client.Session
 		var err error
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) {
-			if location.NewWorktree || location.WorktreeBase != "" {
+			if a.lane != nil || location.NewWorktree || location.WorktreeBase != "" {
 				a.sendAtLocation(manager, hostID, wsID, draft, location)
 				return
 			}
@@ -1485,22 +1549,20 @@ func (a *App) sendMessage() {
 		a.reasoningEffort.Set(effort)
 		key = sess.Key()
 	}
-	a.pendingRiseKey = key
-	a.pendingRisePrevUserID = a.lastUserRowIDPeek()
 	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
+	a.sendPrepared(key, text, opts)
+}
+func (a *App) sendPrepared(key client.SessionKey, text string, opts client.SendOptions) bool {
 	if err := a.dispatchMessage(key, text, opts); err != nil {
-		if a.pendingRiseKey == key {
-			a.pendingRiseKey = client.SessionKey{}
-			a.pendingRisePrevUserID = ""
-		}
 		a.setClientErr(err)
-		return
+		return false
 	}
 	a.bannerErr.Set("")
 	a.draft.Set("")
 	a.compose.chats.Set(nil)
 	a.compose.files.Set(nil)
 	a.unseenSinceScroll.Set(0)
+	return true
 }
 
 func (a *App) composerSendOptions(hostID string) client.SendOptions {
@@ -1540,6 +1602,17 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		sess, err := manager.CreateSessionAt(ctx, hostID, workspaceID, opts.Provider, opts.Model, location)
+		if a.lane != nil {
+			a.postUI(func() {
+				a.preparingLocation.Set(false)
+				if err != nil {
+					a.setClientErr(err)
+					return
+				}
+				a.lane.created(a, sess, draft, chats, files, text, opts)
+			})
+			return
+		}
 		if err == nil {
 			err = a.client.SendMessage(ctx, sess.Key(), text, opts)
 			if err != nil {
@@ -1649,6 +1722,10 @@ func (a *App) certPinErrFor(hostID string) *myui.Signal[string] {
 }
 
 func (a *App) openHostSettings(mode layoutMode) {
+	if a.lane != nil {
+		a.lane.shell.openHostSettings(mode)
+		return
+	}
 	if mode == layoutMobile {
 		a.mobileSettings.Set(true)
 		return
@@ -1818,54 +1895,163 @@ func (a *App) setActiveSession(sess client.Session) {
 		a.clearFoldTail()
 	}
 	if prev.Key() == sess.Key() && prev.ActiveTurnID != "" && a.ctx != nil {
-		if g := a.activityGroups["activity-turn:"+prev.ActiveTurnID]; g != nil && g.open(prev) && !g.open(sess) {
-			a.collapseActivityGroup(g, a.ctx, false)
+		for _, g := range a.activityGroups {
+			if g != nil && g.header != nil && g.header.turnID == prev.ActiveTurnID && g.open(prev) && !g.open(sess) {
+				a.collapseActivityGroup(g, a.ctx, false)
+			}
 		}
 	}
 	a.activeSess.Set(sess)
 }
 
 func (a *App) setTranscriptRows(rows []*transcriptRow) {
-	groups := make(map[string]*activityGroup)
-	members := make(map[*activityGroup][]*transcriptRow)
-	legacyKey := ""
-	for _, row := range slices.Backward(rows) {
-		if !row.isActivity() {
-			legacyKey = ""
+	delegationTurns := make(map[string]bool)
+	for _, row := range rows {
+		row.group = nil
+		row.delGroup = nil
+		if row.delegation && row.turnID != "" {
+			delegationTurns[row.turnID] = true
+		}
+	}
+
+	// Build contiguous runs so legacy items (turnID == "") can be keyed by their last
+	// item (stable across loadEarlier prepends), while turn items split cleanly around
+	// standalone delegation blocks without splitting around intermediate assistant messages.
+	type runKind uint8
+	const (
+		runNone runKind = iota
+		runActivity
+		runDelegation
+	)
+	type groupedRun struct {
+		kind   runKind
+		turnID string
+		rows   []*transcriptRow
+	}
+	var runs []groupedRun
+	var actByTurn = make(map[string]int) // turnID -> index in runs for current segment before a delegation
+	lastKind := runNone
+	lastTurn := ""
+
+	for _, row := range rows {
+		if row.kind == client.ItemToolCall && row.tool != nil && row.turnID != "" &&
+			delegationTurns[row.turnID] && isCompletedDelegationCall(row.tool.Peek()) {
 			continue
 		}
-		key := "activity-turn:" + row.turnID
-		if row.turnID == "" {
-			// Older snapshots lack turn IDs. Key contiguous activities by their last
-			// item so loading older activities does not replace the visible header.
-			if legacyKey == "" {
-				legacyKey = "activity:" + row.id
-			}
-			key = legacyKey
-		} else {
-			legacyKey = ""
+		if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved {
+			continue
 		}
-		group := groups[key]
-		if group == nil {
-			group = a.activityGroups[key]
+		if row.delegation {
+			if row.turnID != "" {
+				// Any activity appearing after this delegation in the same turn starts a new activity block (Zeron parity).
+				delete(actByTurn, row.turnID)
+			}
+			if lastKind == runDelegation && lastTurn == row.turnID {
+				runs[len(runs)-1].rows = append(runs[len(runs)-1].rows, row)
+			} else {
+				runs = append(runs, groupedRun{kind: runDelegation, turnID: row.turnID, rows: []*transcriptRow{row}})
+			}
+			lastKind = runDelegation
+			lastTurn = row.turnID
+			continue
+		}
+		if row.isActivity() {
+			if row.turnID != "" {
+				if idx, ok := actByTurn[row.turnID]; ok {
+					runs[idx].rows = append(runs[idx].rows, row)
+				} else {
+					actByTurn[row.turnID] = len(runs)
+					runs = append(runs, groupedRun{kind: runActivity, turnID: row.turnID, rows: []*transcriptRow{row}})
+				}
+			} else if lastKind == runActivity && lastTurn == "" {
+				runs[len(runs)-1].rows = append(runs[len(runs)-1].rows, row)
+			} else {
+				runs = append(runs, groupedRun{kind: runActivity, rows: []*transcriptRow{row}})
+			}
+			lastKind = runActivity
+			lastTurn = row.turnID
+			continue
+		}
+		if row.turnID == "" {
+			lastKind = runNone
+			lastTurn = ""
+		} else if lastKind == runDelegation {
+			lastKind = runNone
+			lastTurn = ""
+		}
+	}
+
+	groups := make(map[string]*activityGroup)
+	delGroups := make(map[string]*delegationGroup)
+	actSegCount := make(map[string]int)
+	delSegCount := make(map[string]int)
+
+	for _, run := range runs {
+		if len(run.rows) == 0 {
+			continue
+		}
+		switch run.kind {
+		case runActivity:
+			var key string
+			if run.turnID != "" {
+				n := actSegCount[run.turnID]
+				actSegCount[run.turnID] = n + 1
+				if n == 0 {
+					key = "activity-turn:" + run.turnID
+				} else {
+					key = fmt.Sprintf("activity-turn:%s#%d", run.turnID, n)
+				}
+			} else {
+				key = "activity:" + run.rows[len(run.rows)-1].id
+			}
+			group := a.activityGroups[key]
 			if group == nil {
 				group = &activityGroup{
 					choice:  myui.NewSignal(activityAutomatic),
 					folding: myui.NewSignal(false),
 					members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
 				}
-				group.header = &transcriptRow{id: key, turnID: row.turnID, group: group}
+				group.header = &transcriptRow{id: key, turnID: run.turnID, group: group}
 			}
 			groups[key] = group
+			for _, row := range run.rows {
+				row.group = group
+			}
+			group.members.Set(run.rows)
+
+		case runDelegation:
+			var key string
+			if run.turnID != "" {
+				n := delSegCount[run.turnID]
+				delSegCount[run.turnID] = n + 1
+				if n == 0 {
+					key = "delegation-turn:" + run.turnID
+				} else {
+					key = fmt.Sprintf("delegation-turn:%s#%d", run.turnID, n)
+				}
+			} else {
+				key = "delegation:" + run.rows[len(run.rows)-1].id
+			}
+			dg := a.delegationGroups[key]
+			if dg == nil {
+				dg = &delegationGroup{
+					id:      key,
+					turnID:  run.turnID,
+					open:    myui.NewSignal(true),
+					members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
+				}
+				dg.header = &transcriptRow{id: key, turnID: run.turnID, delGroup: dg}
+			}
+			delGroups[key] = dg
+			for _, row := range run.rows {
+				row.delGroup = dg
+			}
+			dg.members.Set(run.rows)
 		}
-		row.group = group
-		members[group] = append(members[group], row)
 	}
-	for group, activity := range members {
-		slices.Reverse(activity)
-		group.members.Set(activity)
-	}
+
 	a.replaceActivityGroups(groups)
+	a.delegationGroups = delGroups
 	a.rows.Set(rows)
 }
 
@@ -1887,18 +2073,21 @@ func (a *App) displayRows() []*transcriptRow {
 		out = append(out, a.loadEarlierRow)
 	}
 	for _, row := range rows {
+		if dg := row.delGroup; dg != nil {
+			if list := dg.members.Peek(); len(list) > 0 && row == list[0] {
+				out = append(out, dg.header)
+			}
+			continue
+		}
 		if group := row.group; group != nil {
-			if row == group.members.Peek()[0] {
+			if list := group.members.Peek(); len(list) > 0 && row == list[0] {
 				out = append(out, group.header)
 			}
 			if !group.open(sess) && !group.folding.Get() {
 				continue
 			}
-			if row.tool != nil && isCompletedDelegationCall(row.tool.Get()) && containsDelegation(group.members.Peek()) {
-				continue
-			}
 		} else if row.kind == client.ItemToolCall {
-			// A historical record may have no decodable tool payload.
+			// A historical record may have no decodable tool payload, or a completed delegation call superseded by a delegation block.
 			continue
 		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Get() == client.ApprovalApproved {
 			// Hide approved permission rows from the transcript (executed tool calls already live in the activity block), matching Zeron.
@@ -2074,7 +2263,7 @@ func (a *App) isRowInRisenTurn(r *transcriptRow) bool {
 	rows := a.rows.Peek()
 	for i := len(rows) - 1; i >= 0; i-- {
 		cur := rows[i]
-		if cur == r || (cur.group != nil && cur.group.header == r) {
+		if cur == r || (cur.group != nil && cur.group.header == r) || (cur.delGroup != nil && cur.delGroup.header == r) {
 			return true
 		}
 		if cur.id == promptID {
@@ -2632,16 +2821,39 @@ func (a *App) applyEvent(ev client.Event) {
 			liveIDs[s.ID] = true
 		}
 		a.pruneDeletedPanelSessions(ev.HostID, liveIDs)
-		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
-			stillExists := liveIDs[curKey.SessionID]
-			if !stillExists && a.activeSess.Peek().SideParentSessionID != "" {
-				if sc, ok := a.client.(sideClient); ok {
-					if _, _, _, err := sc.PanelSnapshot(curKey); err == nil {
-						stillExists = true
+		keepIDs := make(map[string]bool, len(liveIDs))
+		for id := range liveIDs {
+			keepIDs[id] = true
+		}
+		sc, hasSideClient := a.client.(sideClient)
+		for scope, st := range a.panelSessions {
+			if !strings.HasPrefix(scope, "sess|"+ev.HostID+"|") && !strings.HasPrefix(scope, "draft|"+ev.HostID+"|") {
+				continue
+			}
+			for _, ss := range st.sideChats.Peek() {
+				keepIDs[ss.ID] = true
+			}
+			for _, tab := range st.tabs.Peek() {
+				if tab.kind == tabSideChat && tab.sessionID != "" {
+					if !hasSideClient {
+						keepIDs[tab.sessionID] = true
+					} else if _, _, _, err := sc.PanelSnapshot(client.SessionKey{HostID: ev.HostID, SessionID: tab.sessionID}); err == nil {
+						keepIDs[tab.sessionID] = true
 					}
 				}
 			}
-			a.compose.pruneSessions(ev.HostID, liveIDs)
+		}
+		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
+			stillExists := liveIDs[curKey.SessionID]
+			if !stillExists && a.activeSess.Peek().SideParentSessionID != "" {
+				if hasSideClient {
+					if _, _, _, err := sc.PanelSnapshot(curKey); err == nil {
+						stillExists = true
+						keepIDs[curKey.SessionID] = true
+					}
+				}
+			}
+			a.compose.pruneSessions(ev.HostID, keepIDs)
 			if !stillExists {
 				a.compose.chats.Set(nil)
 				a.compose.files.Set(nil)
@@ -2670,13 +2882,15 @@ func (a *App) applyEvent(ev client.Event) {
 
 	case client.EventSessionUpdated:
 		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
-			defer a.advanceQueue(*ev.Session)
+			if a.lane == nil {
+				defer a.advanceQueue(*ev.Session)
+			}
 			if ev.Session.State != client.SessionError {
 				delete(a.seenErrorSessions, ev.Session.Key())
 			} else if a.isSessionVisible(ev.Session.Key()) {
 				a.acknowledgeSessionError(*ev.Session)
 			}
-			if ev.Session.State == client.SessionWaitingApproval || ev.Session.State == client.SessionError {
+			if a.lane == nil && (ev.Session.State == client.SessionWaitingApproval || ev.Session.State == client.SessionError) {
 				wakeKey := ev.Session.Key()
 				if ev.Session.ParentSessionID != "" {
 					wakeKey = client.SessionKey{HostID: ev.HostID, SessionID: ev.Session.ParentSessionID}
@@ -2723,7 +2937,7 @@ func (a *App) applyEvent(ev client.Event) {
 		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID {
 			return
 		}
-		sess, items, _, err := a.client.SessionDetail(cur)
+		sess, items, _, err := a.conversationSnapshot(cur)
 		if err != nil {
 			return
 		}
@@ -2854,6 +3068,9 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok && r.decision != nil {
 			r.decision.Set(ev.Item.Approval.Decision)
+			if ev.Item.Approval.Decision == client.ApprovalApproved {
+				a.setTranscriptRows(a.rows.Peek())
+			}
 		}
 	}
 }

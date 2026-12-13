@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -93,6 +95,27 @@ func (c *panelTester) ListSideChats(_ context.Context, parent client.SessionKey)
 	return append([]client.Session(nil), c.sideByParent[parent]...), nil
 }
 
+func (c *panelTester) DeleteSession(ctx context.Context, key client.SessionKey) error {
+	if err := c.Client.DeleteSession(ctx, key); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	for parent, list := range c.sideByParent {
+		if parent.HostID != key.HostID {
+			continue
+		}
+		var kept []client.Session
+		for _, ss := range list {
+			if ss.ID != key.SessionID {
+				kept = append(kept, ss)
+			}
+		}
+		c.sideByParent[parent] = kept
+	}
+	c.mu.Unlock()
+	return nil
+}
+
 func (*panelTester) Worktrees(context.Context, string, string) ([]client.Worktree, error) {
 	return nil, nil
 }
@@ -177,7 +200,22 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 
 	// Expand panel -> smoothly fills full content pane beside sidebar (~1110px on 1400px window)
 	// and automatically switches Git Changes into wide two-pane mode (file list + diff side-by-side)!
-	click("放大面板")
+	splitWidth := a.listEl.LayoutBounds().W
+	zoom := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		for range 8 {
+			tt.Advance(20 * time.Millisecond)
+			tt.Frame()
+			if got := a.listEl.LayoutBounds().W; math.Abs(float64(got-splitWidth)) > 1 {
+				t.Fatalf("%s reflowed transcript from %v to %v", label, splitWidth, got)
+			}
+		}
+		settlePanelAnim(tt)
+	}
+	zoom("放大面板")
 	if !a.inspectorExpanded.Peek() {
 		t.Fatal("expected inspectorExpanded true after clicking expand")
 	}
@@ -192,7 +230,7 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 	}
 
 	// Restore panel back to split width
-	click("还原面板")
+	zoom("还原面板")
 	if a.inspectorExpanded.Peek() {
 		t.Fatal("expected inspectorExpanded false after clicking restore")
 	}
@@ -226,11 +264,21 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 	}
 	settleFrames(tt)
 	click("发送")
-	wait("在主窗口打开")
-	pt.mu.Lock()
-	sides := append([]client.Session(nil), pt.sideByParent[main]...)
-	calls := append([]client.SessionKey(nil), pt.listCalls...)
-	pt.mu.Unlock()
+	wait("Hello side chat")
+	var sides []client.Session
+	var calls []client.SessionKey
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		pt.mu.Lock()
+		sides = append([]client.Session(nil), pt.sideByParent[main]...)
+		calls = append([]client.SessionKey(nil), pt.listCalls...)
+		pt.mu.Unlock()
+		if len(sides) == 1 {
+			break
+		}
+		settleFrames(tt)
+		time.Sleep(10 * time.Millisecond)
+	}
 	if a.activeKey.Peek() != main || len(sides) != 1 || sides[0].SideParentSessionID != main.SessionID {
 		t.Fatalf("side chat did not link to parent session on send: sideByParent=%+v", sides)
 	}
@@ -254,7 +302,13 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 		t.Fatalf("expected 2 side chat tabs (1 persisted + 1 new draft), got %d", sideTabs)
 	}
 
-	// Switch back to Changes tab directly via tab strip
+	// The new draft is visible at the end of the strip. Scroll back to Changes.
+	plus, found := tt.Find("新建标签页")
+	if !found {
+		t.Fatal("missing new tab button")
+	}
+	tt.Scroll(myui.Point{X: plus.X - 60, Y: plus.Center().Y}, 0, -400)
+	settlePanelAnim(tt)
 	click("更改")
 	wait("main")
 
@@ -296,4 +350,432 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 		t.Fatal(u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestSubagentDelegationTreePanelAndSenderCaption(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	pt := newPanelTester(mock)
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	parent := a.activeSess.Peek()
+	if parent.ID == "" {
+		t.Fatal("expected active parent session")
+	}
+
+	// Create a real child session on mock client and tag it as a delegated subagent.
+	childSess, err := mock.CreateSession(context.Background(), parent.HostID, parent.WorkspaceID, client.ProviderCodex, "gpt-5.3-codex")
+	if err != nil {
+		t.Fatalf("CreateSession child: %v", err)
+	}
+	if err := mock.SendMessage(context.Background(), childSess.Key(), "列出当前工作目录的文件名", client.SendOptions{Provider: client.ProviderCodex}); err != nil {
+		t.Fatalf("SendMessage child: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		settleFrames(tt)
+		if ss, _, _, err := mock.SessionDetail(childSess.Key()); err == nil && ss.State == client.SessionIdle {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	settleFrames(tt)
+	childSess.ParentSessionID = parent.ID
+	childSess.Title = "当前目录文件概览"
+	childSess.State = client.SessionIdle
+
+	curByH := a.sessionsByH.Peek()
+	nextByH := make(map[string][]client.Session, len(curByH))
+	for h, list := range curByH {
+		nextByH[h] = append([]client.Session(nil), list...)
+	}
+	replaced := false
+	for i, ss := range nextByH[parent.HostID] {
+		if ss.ID == childSess.ID {
+			nextByH[parent.HostID][i] = childSess
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		nextByH[parent.HostID] = append(nextByH[parent.HostID], childSess)
+	}
+	a.sessionsByH.Set(nextByH)
+
+	// Inject two delegation notices (one completed with live title, one failed) into the parent transcript.
+	doneNotice := newTranscriptRow(client.Item{
+		ID: "del-1", TurnID: "turn-del", Kind: client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			ChildSessionID: childSess.ID,
+			Title:          "旧临时标题",
+			Detail:         "completed",
+			Provider:       client.ProviderCodex,
+		},
+	})
+	failNotice := newTranscriptRow(client.Item{
+		ID: "del-2", TurnID: "turn-del", Kind: client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			ChildSessionID: "sub-failed",
+			Title:          "",
+			Detail:         "failed",
+		},
+	})
+	a.setTranscriptRows(append(a.rows.Peek(), doneNotice, failNotice))
+	settleFrames(tt)
+
+	// Verify standalone Zeron delegation block renders header, live suggested title, provider, and failed status.
+	for _, want := range []string{"已委派给 2 个子代理", "当前目录文件概览", "Codex", "子代理", "失败"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected delegation tree text %q, got texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Clicking the delegation child row on desktop opens it in the right-hand panel as an interactive tabSideChat!
+	if err := tt.Click("当前目录文件概览"); err != nil {
+		t.Fatalf("click delegation child failed: %v\ntexts=%v", err, tt.Texts())
+	}
+	settlePanelAnim(tt)
+	if !a.inspectorOpen.Peek() {
+		t.Fatal("expected clicking delegation child on desktop to open right-hand workspace panel")
+	}
+	scope := "sess|" + parent.HostID + "|" + parent.ID
+	st := a.panelSessionFor(scope)
+	tab := st.findSideChat(childSess.ID)
+	if tab == nil || tab.kind != tabSideChat {
+		t.Fatalf("expected child opened as interactive tabSideChat, got %+v", tab)
+	}
+	if st.activeTabID.Peek() != tab.id {
+		t.Fatalf("expected child tab %q to be active, got %q", tab.id, st.activeTabID.Peek())
+	}
+
+	for i := 0; i < 100 && (tab.conversation == nil || !tab.conversation.lane.ready.Peek()); i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+	side := tab.conversation
+	if side == nil || !side.lane.ready.Peek() {
+		t.Fatal("side conversation not loaded")
+	}
+	side.setActiveSession(childSess)
+	side.setTranscriptRows([]*transcriptRow{newTranscriptRow(client.Item{ID: "child-user", Kind: client.ItemUserMessage, Markdown: "子任务"})})
+	history := []*transcriptRow{doneNotice, failNotice}
+	for i := range 35 {
+		history = append(history, newTranscriptRow(client.Item{ID: fmt.Sprint(i), Kind: client.ItemAssistantMessage, Markdown: "后续消息"}))
+	}
+	a.setTranscriptRows(history)
+	doneNotice.delGroup.open.Set(false)
+	settleFrames(tt)
+	a.listEl.ScrollToEnd()
+	settleFrames(tt)
+	if tt.HasText("返回主会话") {
+		t.Fatal("redundant parent action in panel")
+	}
+	mainRect, sideRect := a.listEl.LayoutBounds(), side.listEl.LayoutBounds()
+	if err := tt.Click("放大面板"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	full := side.listEl.LayoutBounds()
+	if math.Abs(float64(full.X-mainRect.X)) > 2 || math.Abs(float64(full.X+full.W-sideRect.X-sideRect.W)) > 2 {
+		t.Fatalf("expanded side chat %v should span %v and %v", full, mainRect, sideRect)
+	}
+	if err := tt.Click("消息来自"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	if got := side.listEl.LayoutBounds(); math.Abs(float64(got.X-sideRect.X)) > 2 || math.Abs(float64(got.W-sideRect.W)) > 2 {
+		t.Fatalf("restored %v want %v", got, sideRect)
+	}
+	if !doneNotice.delGroup.open.Peek() || a.listEl.AtEnd() || a.activeKey.Peek() != parent.Key() || st.activeTabID.Peek() != tab.id {
+		t.Fatal("sender click failed to reveal parent delegation in place")
+	}
+
+	// Switch to Panel Home ("+") -> subagent must appear inside unified "侧边对话" section, with NO separate "子智能体" section!
+	if err := tt.Click("新建标签页"); err != nil {
+		t.Fatalf("click new tab failed: %v", err)
+	}
+	settlePanelAnim(tt)
+	if tt.HasText("子智能体") {
+		t.Fatalf("subagents should be unified under 侧边对话, not a separate 子智能体 section: texts=%v", tt.Texts())
+	}
+	if !tt.HasText("侧边对话") || !tt.HasText("当前目录文件概览") {
+		t.Fatalf("expected subagent inside Panel Home 侧边对话 list, texts=%v", tt.Texts())
+	}
+
+	// Verify delegated sender caption ("消息来自 <ParentTitle>") renders above the delegated subagent's first user message.
+	subCaptionApp := NewApp(mock, Options{Lang: LangZH})
+	subCaptionApp.sessionsByH.Set(nextByH)
+	subCaptionApp.setActiveSession(childSess)
+	subCaptionApp.setTranscriptRows([]*transcriptRow{
+		newTranscriptRow(client.Item{ID: "u-1", TurnID: "t-1", Kind: client.ItemUserMessage, Markdown: "列出当前工作目录的文件名"}),
+	})
+	ttCap := myui.NewTester(subCaptionApp.View, 1100, 760)
+	defer ttCap.Close()
+	settleFrames(ttCap)
+	if !ttCap.HasText("消息来自") || !ttCap.HasText(parent.Title) {
+		t.Fatalf("expected delegated sender caption '消息来自' + parent title %q, got texts=%v", parent.Title, ttCap.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	if u := ttCap.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
+
+// Hold the reply so both surfaces see the same running-before-user event order.
+type heldPanelClient struct {
+	*panelTester
+	sent client.SessionKey
+}
+
+func (c *heldPanelClient) SendMessage(_ context.Context, k client.SessionKey, _ string, _ client.SendOptions) error {
+	c.sent = k
+	return nil
+}
+
+func TestPanelConversationRisesAndKeepsProgressInTranscript(t *testing.T) {
+	c := &heldPanelClient{panelTester: newPanelTester(client.NewMockClient(client.MockOptions{}))}
+	shell := NewApp(c, Options{Lang: LangZH})
+	tt := myui.NewTester(shell.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+	parent := shell.activeKey.Peek()
+	shell.draft.Set("独立的主窗口草稿")
+	shell.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	if err := tt.Click("侧边对话"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	st := shell.panelSessionFor("sess|" + parent.HostID + "|" + parent.SessionID)
+	tab := st.findSideChat("")
+	if tab == nil || tab.conversation == nil {
+		t.Fatal("missing lane")
+	}
+	a := tab.conversation
+	a.draft.Set("第一轮")
+	a.sendMessage()
+	for i := 0; i < 100 && c.sent.SessionID == ""; i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+	key := c.sent
+	if key.SessionID == "" || key == parent {
+		t.Fatal("incorrect destination", key)
+	}
+	var history []*transcriptRow
+	for i := range 25 {
+		history = append(history, newTranscriptRow(client.Item{ID: fmt.Sprint(i), Kind: client.ItemAssistantMessage, Markdown: "上一轮的历史记录\n\n第二段"}))
+	}
+	a.setTranscriptRows(history)
+	settleFrames(tt)
+	a.draft.Set("侧边消息置顶")
+	a.sendMessage()
+	ss := a.activeSess.Peek()
+	ss.State = client.SessionRunning
+	ss.ActiveTurnID = "next"
+	shell.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &ss})
+	settleFrames(tt)
+	shell.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, Item: &client.Item{ID: "next-user", TurnID: "next", Kind: client.ItemUserMessage, Markdown: "侧边消息置顶"}})
+	settleFrames(tt)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	prompt, ok := tt.Find("侧边消息置顶")
+	if !ok || math.Abs(float64(prompt.Y-a.listEl.Bounds().Y-22)) > 4 {
+		t.Fatalf("prompt=%v list=%v", prompt, a.listEl.Bounds())
+	}
+	progress, ok := tt.Find(workingWord(0, LangZH))
+	if !ok || progress.Y <= prompt.Y || progress.Y > prompt.Y+120 {
+		t.Fatalf("progress=%v prompt=%v", progress, prompt)
+	}
+	if shell.draft.Peek() != "独立的主窗口草稿" || shell.risenPromptID.Peek() != "" || shell.activeKey.Peek() != parent {
+		t.Fatal("side send affected main conversation")
+	}
+	a.draft.Set("切换标签后继续发送")
+	a.sendMessage()
+	if len(a.compose.queues[key]) != 1 {
+		t.Fatal("message not queued")
+	}
+	st.activeTabID.Set("")
+	settleFrames(tt)
+	c.sent = client.SessionKey{}
+	ss.State, ss.ActiveTurnID = client.SessionIdle, ""
+	shell.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &ss})
+	settleFrames(tt)
+	if c.sent != key || len(a.compose.queues[key]) != 0 {
+		t.Fatal("background send", c.sent)
+	}
+	st.activeTabID.Set(tab.id)
+	settleFrames(tt)
+	if tab.conversation != a || shell.draft.Peek() != "独立的主窗口草稿" {
+		t.Fatal("lost conversation state")
+	}
+	if !a.openChildInPanel(client.SessionKey{HostID: key.HostID, SessionID: "nested"}) || st.activeTabID.Peek() != "side-nested" {
+		t.Fatal("nested child did not open in the visible panel")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestPanelTabOverflow(t *testing.T) {
+	st := newPanelSessionState()
+	p := &workspacePanel{state: st, panelTarget: panelTarget{lang: LangZH}}
+	tt := myui.NewTester(p.tabStrip, 320, 50)
+	defer tt.Close()
+	for i := range 6 {
+		name := fmt.Sprintf("终端测试窗口%d", i)
+		st.addOrFocus(&panelTab{id: name, kind: tabTerminal, title: myui.NewSignal(name)})
+		settlePanelAnim(tt)
+	}
+	check := func(name string) {
+		t.Helper()
+		r, ok := tt.Find(name)
+		plus, found := tt.Find("新建标签页")
+		if !ok || !found || r.X < 5 || r.X+r.W > plus.X {
+			t.Fatalf("%s at %v, plus %v", name, r, plus)
+		}
+	}
+	check("终端测试窗口5")
+	tt.Scroll(myui.Point{X: 140, Y: 20}, 0, -900)
+	settlePanelAnim(tt)
+	check("终端测试窗口0")
+	if err := tt.Click("终端测试窗口0"); err != nil {
+		t.Fatal(err)
+	}
+	st.activeTabID.Set("终端测试窗口5")
+	settlePanelAnim(tt)
+	check("终端测试窗口5")
+
+	tt.Scroll(myui.Point{X: 140, Y: 20}, -900, 0)
+	settlePanelAnim(tt)
+	check("终端测试窗口0")
+	tt.Scroll(myui.Point{X: 140, Y: 20}, 0, 900)
+	settlePanelAnim(tt)
+	check("终端测试窗口5")
+	tt.Resize(760, 50)
+	settlePanelAnim(tt)
+	tt.Resize(320, 50)
+	settlePanelAnim(tt)
+	check("终端测试窗口5")
+	st.closeTab("终端测试窗口5")
+	settlePanelAnim(tt)
+	check("终端测试窗口4")
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	pt := newPanelTester(mock)
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	mainKey := a.activeKey.Peek()
+	if mainKey.SessionID == "" || a.pendingApprovalPeek() == nil {
+		t.Fatal("expected initial mock main session with pending approval")
+	}
+
+	// Create a side chat attached to main and open it in the right-hand panel.
+	side, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, a.activeSess.Peek().WorkspaceID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt side: %v", err)
+	}
+	if !a.openChildInPanel(side.Key()) {
+		t.Fatal("expected openChildInPanel to open side chat")
+	}
+	settlePanelAnim(tt)
+
+	scope := "sess|" + mainKey.HostID + "|" + mainKey.SessionID
+	st := a.panelSessionFor(scope)
+	tab := st.findSideChat(side.ID)
+	if tab == nil || tab.conversation == nil {
+		t.Fatalf("expected mounted side chat tab, got %+v", tab)
+	}
+	lane := tab.conversation
+	// Wait for lane ready.
+	for i := 0; i < 100 && !lane.lane.ready.Peek(); i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+	if !lane.lane.ready.Peek() {
+		t.Fatal("side chat lane did not become ready")
+	}
+
+	// 1. Shared queue between shell & panel lane: queuing on lane writes into shell's shared queue store.
+	laneSess := lane.activeSess.Peek()
+	laneSess.State = client.SessionRunning
+	lane.setActiveSession(laneSess)
+	lane.draft.Set("queued from panel")
+	lane.sendMessage()
+	if q := a.compose.queues[side.Key()]; len(q) != 1 || q[0].text != "queued from panel" {
+		t.Fatalf("expected panel queued message in shared shell queue, got %+v", q)
+	}
+	laneSess.State = client.SessionIdle
+	lane.setActiveSession(laneSess)
+
+	// 2. Expanded panel Key1 approves ONLY the visible expanded lane, NEVER the hidden main pane!
+	a.inspectorExpanded.Set(true)
+	settlePanelAnim(tt)
+	tt.Key(0, myui.Key1)
+	settleFrames(tt)
+	if a.pendingApprovalPeek() == nil {
+		t.Fatal("Key1 while panel expanded must NOT approve the hidden main session's pending approval")
+	}
+	a.inspectorExpanded.Set(false)
+	settlePanelAnim(tt)
+
+	// 3. Cross-scope deletion prunes side chat tab & list entry even after main switches away.
+	a.selectSession(side.Key(), false)
+	settleFrames(tt)
+	a.deleteSession(side.Key())
+	settleFrames(tt)
+	if st.findSideChat(side.ID) != nil {
+		t.Fatal("expected deleting side chat from main scope to prune its tab from parent panelSessionState")
+	}
+	for _, s := range st.sideChats.Peek() {
+		if s.ID == side.ID {
+			t.Fatal("expected deleting side chat to remove it from parent panelSessionState.sideChats")
+		}
+	}
+
+	// 4. Narrow 320px offline composer footer keeps Reconnect clickable and context meter inside bounds.
+	narrowMock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	narrowApp := NewApp(narrowMock, Options{Lang: LangZH})
+	ttN := myui.NewTester(func() {
+		narrowApp.ctx = myui.Current()
+		narrowApp.transcriptPane(layoutDesktop)
+	}, 320, 640)
+	defer ttN.Close()
+	settleFrames(ttN)
+	h := narrowApp.currentHostPeek()
+	if err := narrowMock.SetHostConnState(h.ID, client.ConnOffline, "offline"); err != nil {
+		t.Fatalf("SetHostConnState: %v", err)
+	}
+	narrowApp.refreshDirectory()
+	settleFrames(ttN)
+	recRect, ok := ttN.Find("重新连接")
+	if !ok || recRect.W <= 0 || recRect.X+recRect.W > 320.5 {
+		t.Fatalf("narrow offline reconnect button out of bounds: ok=%v rect=%+v texts=%v", ok, recRect, ttN.Texts())
+	}
+	if err := ttN.Click("重新连接"); err != nil {
+		t.Fatalf("narrow offline reconnect click failed (rect=%+v): %v", recRect, err)
+	}
+	meterRect, mOK := ttN.Find("上下文窗口")
+	if !mOK || meterRect.X+meterRect.W > 320.5 {
+		t.Fatalf("narrow offline context meter overflowed 320px width: ok=%v rect=%+v", mOK, meterRect)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	if u := ttN.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
 }

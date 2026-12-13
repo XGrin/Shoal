@@ -98,12 +98,18 @@ func (a *App) runComposerCommand(text string) bool {
 		a.modelMenuOpen.Set(true)
 	case "/new":
 		a.draft.Set("")
-		a.createSession("", "", mobile)
+		if a.lane != nil {
+			a.lane.panel.openDraftSideChatTab()
+		} else {
+			a.createSession("", "", mobile)
+		}
 		return true
 	case "/resume":
-		a.openSearchPalette()
+		a.shellApp().openSearchPalette()
 	case "/settings":
-		if mobile {
+		if a.lane != nil {
+			a.lane.shell.visitSettings(a.lane.shell.settingsSection.Peek())
+		} else if mobile {
 			a.mobileSettings.Set(true)
 		} else {
 			a.visitSettings(a.settingsSection.Peek())

@@ -24,12 +24,8 @@ type queuedMessage struct {
 	opts  client.SendOptions
 }
 
-type composerState struct {
+type composerShared struct {
 	pictures   *myui.Signal[[]*sentPictures]
-	chats      *myui.Signal[[]chatMention]
-	savedChats map[client.SessionKey][]chatMention
-	files      *myui.Signal[[]protocol.Attachment]
-	saved      map[client.SessionKey][]protocol.Attachment
 	queues     map[client.SessionKey][]queuedMessage
 	revision   *myui.Signal[int]
 	waiting    map[client.SessionKey]bool
@@ -37,18 +33,32 @@ type composerState struct {
 	thumbCache map[[32]byte]*myui.Bitmap
 }
 
+type composerState struct {
+	*composerShared
+	chats      *myui.Signal[[]chatMention]
+	savedChats map[client.SessionKey][]chatMention
+	files      *myui.Signal[[]protocol.Attachment]
+	saved      map[client.SessionKey][]protocol.Attachment
+}
+
 func newComposerState() composerState {
 	return composerState{
-		pictures:   myui.NewSignalFunc[[]*sentPictures](nil, nil),
+		composerShared: &composerShared{
+			pictures:   myui.NewSignalFunc[[]*sentPictures](nil, nil),
+			queues:     make(map[client.SessionKey][]queuedMessage),
+			revision:   myui.NewSignal(0),
+			waiting:    make(map[client.SessionKey]bool),
+			thumbCache: make(map[[32]byte]*myui.Bitmap),
+		},
 		chats:      myui.NewSignalFunc[[]chatMention](nil, nil),
 		savedChats: make(map[client.SessionKey][]chatMention),
 		files:      myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
 		saved:      make(map[client.SessionKey][]protocol.Attachment),
-		queues:     make(map[client.SessionKey][]queuedMessage),
-		revision:   myui.NewSignal(0),
-		waiting:    make(map[client.SessionKey]bool),
-		thumbCache: make(map[[32]byte]*myui.Bitmap),
 	}
+}
+
+func (c *composerState) shareWith(other *composerState) {
+	c.composerShared = other.composerShared
 }
 
 func (c *composerState) nextQueueID() uint64 {

@@ -1620,3 +1620,30 @@ func (a *App) removeWorkspace(hostID, workspaceID string) {
 	a.forgetSidebarScope(hostID, workspaceID)
 	a.refreshDirectory()
 }
+
+func TestSidebarReclickPreservesCurrentTranscript(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1300, 780)
+	defer tt.Close()
+	settleFrames(tt)
+	key := a.activeKey.Peek()
+	rows := make([]*transcriptRow, 0, 40)
+	for i := range 40 {
+		rows = append(rows, newTranscriptRow(client.Item{ID: fmt.Sprint(i), Kind: client.ItemAssistantMessage, Markdown: "已经输出的回复"}))
+	}
+	child := newTranscriptRow(client.Item{ID: "delegate", TurnID: "turn", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{ChildSessionID: "child", Title: "子会话连通性测试", Detail: "completed"}})
+	a.setTranscriptRows(append(rows, child))
+	settleFrames(tt)
+	a.listEl.ScrollTo(8, s.Start)
+	settleFrames(tt)
+	group := child.delGroup
+	row := a.sidebarRows[key]
+	if !row.Valid() || group == nil || a.listEl.AtEnd() {
+		t.Fatal("missing sidebar row, delegation or scroll history")
+	}
+	tt.ClickAt(row.Bounds().Center())
+	settleFrames(tt)
+	if !slices.Equal(a.rows.Peek(), append(rows, child)) || child.delGroup != group || a.listEl.AtEnd() {
+		t.Fatal("reselecting current conversation replaced the transcript or reset its scroll")
+	}
+}

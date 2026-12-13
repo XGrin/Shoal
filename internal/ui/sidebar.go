@@ -370,6 +370,10 @@ func (a *App) desktopSidebar() {
 				if a.sessionRenaming.Peek() == sKey {
 					return
 				}
+				// A standalone child also highlights its parent; compare the actual session.
+				if a.activeKey.Peek() == sKey && !a.settingsOpen.Peek() {
+					return
+				}
 				a.selectSession(sKey, false)
 			}).PopoverMenu(func(m *myui.Menu) {
 				styleSidebarMenu(m)

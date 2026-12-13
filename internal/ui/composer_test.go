@@ -855,3 +855,43 @@ func TestShellHighlightPreservesCommand(t *testing.T) {
 		t.Fatal("inconsistent tool glyphs")
 	}
 }
+
+func TestNarrowConversationFooter(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	a.model.Set("GLM-5.3-Flash")
+	tt := myui.NewTester(func() { a.composerView(layoutDesktop, false, nil) }, 318, 400)
+	defer tt.Close()
+	settleFrames(tt)
+	perm, p := tt.Find("Permission")
+	model, m := tt.Find("Model")
+	meter, c := tt.Find("上下文窗口")
+	if !p || !m || !c || perm.Y != model.Y || perm.W > 32 || perm.X+perm.W+30 > model.X || model.X+model.W > meter.X+1 || meter.X+meter.W > 318 {
+		t.Fatalf("permission %v model %v meter %v", perm, model, meter)
+	}
+
+	tt.ClickAt(perm.Center())
+	settleFrames(tt)
+	if !a.permMenuOpen.Peek() {
+		t.Fatal("permission icon did not open menu")
+	}
+	a.permMenuOpen.Set(false)
+	settlePanelAnim(tt)
+	loc, ok := tt.Find("macOS  ›  Shoal  ›  main")
+	if !ok || loc.W > 32 || loc.X+loc.W > model.X {
+		t.Fatalf("location icon %v", loc)
+	}
+	tt.ClickAt(loc.Center())
+	settleFrames(tt)
+	if !a.locationMenuOpen.Peek() {
+		t.Fatal("location icon did not open menu")
+	}
+	a.locationMenuOpen.Set(false)
+	settlePanelAnim(tt)
+	tt.Resize(780, 400)
+	settleFrames(tt)
+	perm, p = tt.Find("Permission")
+	model, m = tt.Find("Model")
+	if !p || !m || perm.Y != model.Y || perm.W <= 32 || perm.X+perm.W >= model.X {
+		t.Fatalf("wide footer did not return to one row: %v %v", perm, model)
+	}
+}

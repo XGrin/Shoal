@@ -34,11 +34,7 @@ func (a *App) View() {
 		}
 	})
 
-	myui.Watch(a.draft.Get, func(d, _ string) {
-		if key := a.activeKey.Peek(); key.SessionID != "" {
-			a.client.SaveDraft(key, d)
-		}
-	})
+	a.watchConversationDraft()
 	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
 		if prev && !open {
 			a.acknowledgeActiveSessionError()
@@ -85,22 +81,6 @@ func (a *App) View() {
 		}),
 	)
 
-	canUseApprovalShortcut := func() bool {
-		if c.FocusTakesText() {
-			return false
-		}
-		if a.settingsOpen.Peek() || a.mobileSettings.Peek() || a.mobileInspector.Peek() || a.paletteOpen.Peek() ||
-			a.remoteAddFormOpen.Peek() || a.renamingHostID.Peek() != "" ||
-			a.iconPickingProject.Peek().WorkspaceID != "" || a.removingProject.Peek().WorkspaceID != "" ||
-			a.locationMenuOpen.Peek() || a.modelMenuOpen.Peek() || a.permMenuOpen.Peek() {
-			return false
-		}
-		if modeMemo.Peek() == layoutMobile && !strings.HasPrefix(a.router.Path(), "/session/") {
-			return false
-		}
-		return a.currentHostPeek().ConnState == client.ConnConnected
-	}
-
 	root.Children(func() {
 		// Window-level shortcuts work even when no element currently holds focus.
 		myui.Shortcut(myui.Cmd, myui.KeyB, func() {
@@ -132,25 +112,41 @@ func (a *App) View() {
 		// A registered window shortcut consumes the native text event even if
 		// its callback returns early. Let focused editors receive the key.
 		approveKey := func(key myui.Key) bool {
-			if (key != myui.Key1 && key != myui.Key2) || !canUseApprovalShortcut() {
+			if a.inspectorOpen.Peek() {
+				if a.inspectorExpanded.Peek() {
+					if lane := a.visibleLane; lane != nil {
+						return lane.approvalKey(key)
+					}
+					return false
+				}
+				if !a.mainPane.Valid() || !myui.Untrack(a.mainPane.FocusWithin) {
+					return false
+				}
+			}
+			if modeMemo.Peek() == layoutMobile && !strings.HasPrefix(a.router.Path(), "/session/") {
 				return false
 			}
-			row := a.pendingApprovalPeek()
-			if row == nil || row.approval == nil {
-				return false
-			}
-			a.resolveApproval(row.approval.ID, key == myui.Key1)
-			return true
+			return a.approvalKey(key)
 		}
 		root.OnKey(func(k myui.KeyEvent) bool {
 			return k.Mods == 0 && !k.Repeat && approveKey(k.Key)
 		})
 		myui.Show(func() bool {
-			return a.pendingApproval() != nil && !root.FocusWithin() &&
-				!a.settingsOpen.Get() && !a.mobileSettings.Get() && !a.mobileInspector.Get() &&
-				!a.paletteOpen.Get() && !a.remoteAddFormOpen.Get() && a.renamingHostID.Get() == "" &&
-				a.iconPickingProject.Get().WorkspaceID == "" && a.removingProject.Get().WorkspaceID == "" &&
-				!a.locationMenuOpen.Get() && !a.modelMenuOpen.Get() && !a.permMenuOpen.Get()
+			if root.FocusWithin() || a.settingsOpen.Get() || a.mobileSettings.Get() || a.mobileInspector.Get() ||
+				a.paletteOpen.Get() || a.remoteAddFormOpen.Get() || a.renamingHostID.Get() != "" ||
+				a.iconPickingProject.Get().WorkspaceID != "" || a.removingProject.Get().WorkspaceID != "" ||
+				a.locationMenuOpen.Get() || a.modelMenuOpen.Get() || a.permMenuOpen.Get() {
+				return false
+			}
+			if a.inspectorOpen.Get() {
+				if !a.inspectorExpanded.Get() {
+					return false
+				}
+				lane := a.activePanelLane()
+				return lane != nil && lane.pendingApproval() != nil &&
+					!lane.paletteOpen.Get() && !lane.locationMenuOpen.Get() && !lane.modelMenuOpen.Get() && !lane.permMenuOpen.Get()
+			}
+			return a.pendingApproval() != nil
 		}, func() {
 			myui.Shortcut(0, myui.Key1, func() { approveKey(myui.Key1) })
 			myui.Shortcut(0, myui.Key2, func() { approveKey(myui.Key2) })
@@ -455,18 +451,19 @@ func (a *App) desktopMainAndPanel() {
 
 	var dragStartX, dragStartW float32
 	contentRow.Children(func() {
-		// Main chat pane: stays mounted across panel open/close/expand so transcript scroll & draft stay intact.
-		myui.Column().Style(s.Dynamic(func() s.Attr {
-			open := a.inspectorOpen.Get()
-			expanded := a.inspectorExpanded.Get()
-			rowW := rowSize.Get().Width
-			w := panelAnim.Get()
-			if open && expanded && rowW > 0 && w >= rowW-1 {
-				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
-			}
-			return s.Of(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip))
-		})).Children(func() {
-			a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
+		// Animate the clipping viewport while keeping Markdown at its split width.
+		a.mainPane = myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).IgnoreInput(a.inspectorExpanded.Get).AccessHidden(a.inspectorExpanded.Get)
+		a.mainPane.Children(func() {
+			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.NoShrink(true), s.Dynamic(func() s.Attr {
+				rowW := rowSize.Get().Width
+				if a.inspectorOpen.Get() && rowW > 0 {
+					split := clampPanelWidth(a.inspectorWidth.Get(), rowW)
+					return s.MinWidth(max(0, rowW-split-panelDividerWidth))
+				}
+				return s.MinWidth(0)
+			})).Children(func() {
+				a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
+			})
 		})
 
 		// Interactive drag divider between main chat and right panel (hidden when closed or expanded).
@@ -474,7 +471,7 @@ func (a *App) desktopMainAndPanel() {
 			open := a.inspectorOpen.Get()
 			expanded := a.inspectorExpanded.Get()
 			w := panelAnim.Get()
-			if !open || expanded || w <= 1 {
+			if !open || expanded || w <= 1 || w > rowSize.Get().Width-panelDividerWidth {
 				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
 			}
 			return s.Of(
@@ -523,22 +520,11 @@ func (a *App) desktopMainAndPanel() {
 		})
 
 		// Right workspace panel: smoothly slides open/closed and expands to 100% content width.
-		myui.Column().Style(s.Dynamic(func() s.Attr {
-			open := a.inspectorOpen.Get()
-			expanded := a.inspectorExpanded.Get()
-			rowW := rowSize.Get().Width
-			w := panelAnim.Get()
-			if !open && w <= 0.5 {
-				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
-			}
-			if open && expanded && rowW > 0 && w >= rowW-1 {
-				return s.Of(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip))
-			}
-			if w < 0 {
-				w = 0
-			}
-			return s.Of(s.Width(w), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
-		})).Children(func() {
+		// Only the main viewport flexes. At full width the panel consumes the entire row.
+		myui.Column().Style(
+			s.Width(func() float32 { return max(0, panelAnim.Get()) }),
+			s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
+		).Children(func() {
 			myui.Show(func() bool {
 				return a.inspectorOpen.Get() || panelAnim.Get() > 0.5
 			}, func() {
@@ -663,4 +649,33 @@ func (a *App) mobileLayout() {
 			a.router.Replace("/hosts")
 		}
 	}).Style(s.Width(s.Fill), s.Height(s.Fill))
+}
+
+func (a *App) watchConversationDraft() {
+	myui.Watch(a.draft.Get, func(d, _ string) {
+		if key := a.activeKey.Peek(); key.SessionID != "" {
+			a.client.SaveDraft(key, d)
+		}
+	})
+}
+
+func (a *App) approvalKey(key myui.Key) bool {
+	if key != myui.Key1 && key != myui.Key2 || a.ctx.FocusTakesText() {
+		return false
+	}
+	shell := a.shellApp()
+	if shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileInspector.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" || shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" || a.currentHostPeek().ConnState != client.ConnConnected {
+		return false
+	}
+	for _, pane := range []*App{shell, shell.visibleLane} {
+		if pane != nil && (pane.paletteOpen.Peek() || pane.locationMenuOpen.Peek() || pane.modelMenuOpen.Peek() || pane.permMenuOpen.Peek()) {
+			return false
+		}
+	}
+	row := a.pendingApprovalPeek()
+	if row == nil || row.approval == nil {
+		return false
+	}
+	a.resolveApproval(row.approval.ID, key == myui.Key1)
+	return true
 }
