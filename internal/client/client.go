@@ -102,10 +102,12 @@ type ProviderManager interface {
 }
 
 type SessionLocation struct {
-	NoProject    bool
-	NewWorktree  bool
-	WorktreePath string
-	WorktreeBase string
+	ForkFrom            string
+	SideParentSessionID string
+	NoProject           bool
+	NewWorktree         bool
+	WorktreePath        string
+	WorktreeBase        string
 }
 
 type Worktree struct {

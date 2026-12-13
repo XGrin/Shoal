@@ -16,7 +16,8 @@ import (
 const (
 	JSONRPCVersion       = "2.0"
 	ProtocolMajor        = 1
-	ProtocolMinor        = 4
+	ProtocolMinor        = 5
+	PanelMinor           = 5
 	ComposerMinor        = 4
 	ProviderSwitchMinor  = 1
 	SessionLocationMinor = 2
@@ -501,6 +502,7 @@ type Session struct {
 	WorkspaceID         string         `json:"workspace_id"`
 	CWD                 string         `json:"cwd,omitempty"`
 	ParentSessionID     string         `json:"parent_session_id,omitempty"`
+	SideParentSessionID string         `json:"side_parent_session_id,omitempty"`
 	Provider            Provider       `json:"provider"`
 	ProviderSessionID   string         `json:"provider_session_id,omitempty"`
 	Model               string         `json:"model,omitempty"`
@@ -630,9 +632,10 @@ type SessionDeleteParams struct {
 }
 
 type SessionListParams struct {
-	WorkspaceID string `json:"workspace_id,omitempty"`
-	Limit       int    `json:"limit,omitempty"`
-	Offset      int    `json:"offset,omitempty"`
+	WorkspaceID         string `json:"workspace_id,omitempty"`
+	SideParentSessionID string `json:"side_parent_session_id,omitempty"`
+	Limit               int    `json:"limit,omitempty"`
+	Offset              int    `json:"offset,omitempty"`
 }
 
 type SessionListResult struct {
@@ -640,15 +643,17 @@ type SessionListResult struct {
 }
 
 type SessionCreateParams struct {
-	WorkspaceID     string         `json:"workspace_id"`
-	NewWorktree     bool           `json:"new_worktree,omitempty"`
-	WorktreeBase    string         `json:"worktree_base,omitempty"`
-	WorktreePath    string         `json:"worktree_path,omitempty"`
-	Provider        Provider       `json:"provider"`
-	Model           string         `json:"model,omitempty"`
-	PermissionMode  PermissionMode `json:"permission_mode,omitempty"`
-	Title           string         `json:"title,omitempty"`
-	ParentSessionID string         `json:"-"`
+	ForkFrom            string         `json:"fork_from,omitempty"`
+	SideParentSessionID string         `json:"side_parent_session_id,omitempty"`
+	WorkspaceID         string         `json:"workspace_id"`
+	NewWorktree         bool           `json:"new_worktree,omitempty"`
+	WorktreeBase        string         `json:"worktree_base,omitempty"`
+	WorktreePath        string         `json:"worktree_path,omitempty"`
+	Provider            Provider       `json:"provider"`
+	Model               string         `json:"model,omitempty"`
+	PermissionMode      PermissionMode `json:"permission_mode,omitempty"`
+	Title               string         `json:"title,omitempty"`
+	ParentSessionID     string         `json:"-"`
 }
 
 type DelegateParams struct {

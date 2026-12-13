@@ -167,6 +167,13 @@ ALTER TABLE turns ADD COLUMN subagents_stopped INTEGER NOT NULL DEFAULT 0;
 	{version: 8, name: "session_context_usage", sql: `ALTER TABLE sessions ADD COLUMN context_tokens INTEGER;
 	ALTER TABLE sessions ADD COLUMN context_window INTEGER NOT NULL DEFAULT 0;`},
 	{version: 9, name: "workspace_icon", sql: `ALTER TABLE workspaces ADD COLUMN icon TEXT NOT NULL DEFAULT '';`},
+	{
+		version: 10,
+		name:    "session_side_parent",
+		sql: `
+ALTER TABLE sessions ADD COLUMN side_parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL;
+CREATE INDEX idx_sessions_side_parent ON sessions(side_parent_session_id, updated_at DESC);`,
+	},
 }
 
 const subagentSchema = `CREATE TABLE subagent_tasks (

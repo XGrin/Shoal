@@ -100,7 +100,7 @@ func SessionStateLabel(sess protocol.Session) string {
 
 const sessionSummarySelect = `
 SELECT
-	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), s.provider, s.provider_session_id,
+	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,
 	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at,
 	COALESCE((SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	COALESCE((SELECT t.state FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
@@ -131,7 +131,7 @@ func scanSessionSummaryRow(scanner interface{ Scan(...any) error }) (SessionSumm
 	var activeTurnID, activeTurnState string
 	var waiting bool
 	if err := scanner.Scan(
-		&out.Session.ID, &out.Session.WorkspaceID, &out.Session.CWD, &out.Session.ParentSessionID,
+		&out.Session.ID, &out.Session.WorkspaceID, &out.Session.CWD, &out.Session.ParentSessionID, &out.Session.SideParentSessionID,
 		&out.Session.Provider, &out.Session.ProviderSessionID, &out.Session.Model, &out.Session.PermissionMode,
 		&out.Session.Title, &out.Session.Status, &out.Session.LastSeq, &createdMS, &updatedMS,
 		&activeTurnID, &activeTurnState, &waiting,

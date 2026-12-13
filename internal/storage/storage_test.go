@@ -671,3 +671,143 @@ func TestWorkspaceIconMigrationV8ToV9(t *testing.T) {
 		t.Fatalf("UpdateWorkspace after migration: ws=%+v err=%v", updated, err)
 	}
 }
+
+func TestForkSnapshot(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	w, err := st.AddWorkspace("repo", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: protocol.ProviderPi}
+	source, err := st.CreateSession(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, err = st.StartTurnTx("test", protocol.TurnStartParams{SessionID: source.ID, RequestID: "fork", Input: protocol.TurnInput{Text: "context"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ForkFrom = source.ID
+	fork, err := st.CreateSession(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := st.HandoffItems(fork.ID, "", 0, 10)
+	if err != nil || len(items) != 1 || !strings.Contains(string(items[0].Payload), "context") {
+		t.Fatal(items, err)
+	}
+	p.ForkFrom = "missing"
+	if _, err = st.CreateSession(p); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func TestSideChatsLinkedToParentAndQueriedOnDemand(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	w, err := st.AddWorkspace("repo", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentA, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: protocol.ProviderPi, Title: "Parent A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentB, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: protocol.ProviderPi, Title: "Parent B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sideA, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:         w.ID,
+		SideParentSessionID: parentA.ID,
+		Provider:            protocol.ProviderCodex,
+		Title:               "Side A",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession side chat: %v", err)
+	}
+	if sideA.SideParentSessionID != parentA.ID {
+		t.Fatalf("SideParentSessionID = %q, want %q", sideA.SideParentSessionID, parentA.ID)
+	}
+
+	gotSide, err := st.GetSession(sideA.ID)
+	if err != nil || gotSide.SideParentSessionID != parentA.ID {
+		t.Fatalf("GetSession side chat: %+v err=%v", gotSide, err)
+	}
+
+	// Global ListSessions must exclude side chats so they are fetched strictly on demand.
+	primary, err := st.ListSessions(w.ID, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(primary) != 2 {
+		t.Fatalf("ListSessions returned %d sessions, want 2 primary sessions only: %+v", len(primary), primary)
+	}
+
+	// On-demand query by parent ID returns only that parent's side chats.
+	listA, err := st.ListSessionsByParams(protocol.SessionListParams{SideParentSessionID: parentA.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listA) != 1 || listA[0].ID != sideA.ID {
+		t.Fatalf("ListSessionsByParams(parentA) = %+v, want [%s]", listA, sideA.ID)
+	}
+	listB, err := st.ListSessionsByParams(protocol.SessionListParams{SideParentSessionID: parentB.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listB) != 0 {
+		t.Fatalf("ListSessionsByParams(parentB) = %+v, want empty", listB)
+	}
+
+	// Nonexistent parent, cross-workspace parent, nested side chat, and conflicting parent/side-parent must fail cleanly.
+	if _, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, SideParentSessionID: "missing", Provider: protocol.ProviderPi}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing side parent, got %v", err)
+	}
+	w2, err := st.AddWorkspace("other", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w2.ID, SideParentSessionID: parentA.ID, Provider: protocol.ProviderPi}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for cross-workspace side parent, got %v", err)
+	}
+	if _, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, SideParentSessionID: sideA.ID, Provider: protocol.ProviderPi}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for nested side chat, got %v", err)
+	}
+	if _, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, ParentSessionID: parentA.ID, SideParentSessionID: parentA.ID, Provider: protocol.ProviderPi}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for both parent and side parent, got %v", err)
+	}
+
+	// Deleting parent while side chat has an active turn must return ErrSessionBusy; once idle it cascades atomically.
+	res, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
+		SessionID: sideA.ID,
+		Input:     protocol.TurnInput{Text: "working"},
+	})
+	if err != nil {
+		t.Fatalf("StartUserTurn sideA: %v", err)
+	}
+	if _, err := st.DeleteSessionTree(parentA.ID); !errors.Is(err, ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy deleting parent with active side chat, got %v", err)
+	}
+	if _, err := st.FinishTurnTx(sideA.ID, res.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+		t.Fatalf("FinishTurnTx sideA: %v", err)
+	}
+	deletedIDs, err := st.DeleteSessionTree(parentA.ID)
+	if err != nil {
+		t.Fatalf("DeleteSessionTree parentA: %v", err)
+	}
+	if len(deletedIDs) != 2 {
+		t.Fatalf("DeleteSessionTree returned %v, want parent + side chat", deletedIDs)
+	}
+	if _, err := st.GetSession(sideA.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected sideA cascaded deleted, got err=%v", err)
+	}
+}

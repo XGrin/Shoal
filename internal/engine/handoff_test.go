@@ -102,4 +102,37 @@ func TestLongHandoffRecovery(t *testing.T) {
 	if !ok || !json.Valid([]byte(childData)) || len(childData) > handoffBudget {
 		t.Fatalf("invalid subagent handoff history (%d bytes)", len(childData))
 	}
+
+	// Side chat on a non-tool runtime (Claude/ACP) seeds parent history on first turn,
+	// whereas Codex/Pi stays lazy and relies on shoal_sessions_read.
+	sideACP, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:         ws.ID,
+		Provider:            protocol.ProviderACP,
+		SideParentSessionID: sess.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acpSidePrompt, err := e.handoffPrompt(sideACP, "side-turn-1", ws.RootPath, "what happened in parent?", 0)
+	if err != nil {
+		t.Fatalf("ACP side chat handoff failed: %v", err)
+	}
+	if !strings.Contains(acpSidePrompt, `"session_id":"`+sess.ID+`"`) || !strings.Contains(acpSidePrompt, "final result") {
+		t.Fatalf("ACP side chat handoff missing parent context: %s", acpSidePrompt)
+	}
+	sidePi, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:         ws.ID,
+		Provider:            protocol.ProviderPi,
+		SideParentSessionID: sess.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	piSidePrompt, err := e.handoffPrompt(sidePi, "side-turn-2", ws.RootPath, "what happened in parent?", 0)
+	if err != nil {
+		t.Fatalf("Pi side chat handoff failed: %v", err)
+	}
+	if piSidePrompt != "what happened in parent?" {
+		t.Fatalf("Pi side chat should stay lazy in handoffPrompt, got: %s", piSidePrompt)
+	}
 }

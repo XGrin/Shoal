@@ -90,6 +90,7 @@ type Host struct {
 	SupportsSessionLocations bool
 	SupportsDelegation       bool
 	SupportsComposer         bool
+	SupportsPanel            bool
 	LatencyMS                int
 	ErrorMessage             string
 	LastSyncedAt             time.Time
@@ -185,24 +186,25 @@ type SessionKey struct {
 
 // Session summarizes an Agent conversation owned by a Host and Workspace.
 type Session struct {
-	Usage           protocol.ContextUsage
-	ID              string
-	HostID          string
-	WorkspaceID     string
-	CWD             string
-	ParentSessionID string
-	Title           string
-	Provider        Provider
-	Model           string
-	PermissionMode  PermissionMode
-	State           SessionState
-	ActiveTurnID    string
-	ElapsedLabel    string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	Draft           string
-	ErrorMessage    string
-	ErrorSeq        int64
+	Usage               protocol.ContextUsage
+	ID                  string
+	HostID              string
+	WorkspaceID         string
+	CWD                 string
+	ParentSessionID     string
+	SideParentSessionID string
+	Title               string
+	Provider            Provider
+	Model               string
+	PermissionMode      PermissionMode
+	State               SessionState
+	ActiveTurnID        string
+	ElapsedLabel        string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	Draft               string
+	ErrorMessage        string
+	ErrorSeq            int64
 }
 
 // Key returns the composite multi-host identifier for the session.

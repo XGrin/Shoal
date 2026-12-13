@@ -355,16 +355,48 @@ func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 // BeginCheckout reserves the project directory under the same lock that
 // accepts turns. Git runs outside the lock so unrelated work can continue.
 func (s *Store) BeginCheckout(id string) (func(), error) {
+	return s.BeginCheckoutAt(id, "")
+}
+
+// BeginCheckoutAt reserves a specific checkout (main workspace root when checkoutDir
+// is empty or equals root_path, otherwise a linked worktree path) against active turns.
+func (s *Store) BeginCheckoutAt(id, checkoutDir string) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.switching[id] {
+	var rootPath string
+	if err := s.db.QueryRow(`SELECT root_path FROM workspaces WHERE id = ? AND removed_at IS NULL`, id).Scan(&rootPath); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	cleanRoot := filepath.Clean(rootPath)
+	cleanDir := ""
+	if strings.TrimSpace(checkoutDir) != "" {
+		cleanDir = filepath.Clean(checkoutDir)
+	}
+	isMain := cleanDir == "" || cleanDir == cleanRoot
+	key := id
+	if !isMain {
+		key = id + "\x00" + cleanDir
+	}
+	if s.switching[key] {
 		return nil, ErrSessionBusy
 	}
 	var busy bool
-	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s
+	var err error
+	if isMain {
+		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s
  JOIN turns t ON t.session_id=s.id JOIN workspaces w ON w.id=s.workspace_id
  WHERE s.workspace_id=? AND (s.cwd='' OR s.cwd=w.root_path)
- AND t.state IN (?,?,?))`, id, protocol.TurnAccepted, protocol.TurnRunning, protocol.TurnAwaitingUser).Scan(&busy); err != nil {
+ AND t.state IN (?,?,?))`, id, protocol.TurnAccepted, protocol.TurnRunning, protocol.TurnAwaitingUser).Scan(&busy)
+	} else {
+		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s
+ JOIN turns t ON t.session_id=s.id
+ WHERE s.workspace_id=? AND (s.cwd=? OR s.cwd=?)
+ AND t.state IN (?,?,?))`, id, checkoutDir, cleanDir, protocol.TurnAccepted, protocol.TurnRunning, protocol.TurnAwaitingUser).Scan(&busy)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if busy {
@@ -373,8 +405,21 @@ func (s *Store) BeginCheckout(id string) (func(), error) {
 	if s.switching == nil {
 		s.switching = make(map[string]bool)
 	}
-	s.switching[id] = true
-	return func() { s.mu.Lock(); defer s.mu.Unlock(); delete(s.switching, id) }, nil
+	s.switching[key] = true
+	return func() { s.mu.Lock(); defer s.mu.Unlock(); delete(s.switching, key) }, nil
+}
+
+func (s *Store) workspaceHasActiveCheckoutLock(id string) bool {
+	if s.switching[id] {
+		return true
+	}
+	prefix := id + "\x00"
+	for k := range s.switching {
+		if strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // RenameWorkspace updates a workspace's display name without touching files on disk.
@@ -451,7 +496,7 @@ func (s *Store) RemoveWorkspace(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.switching[id] {
+	if s.workspaceHasActiveCheckoutLock(id) {
 		return ErrSessionBusy
 	}
 	tx, err := s.db.Begin()
@@ -557,25 +602,65 @@ func (s *Store) CreateSessionAt(params protocol.SessionCreateParams, cwd, scratc
 		title = "New session"
 	}
 	now := time.Now().UTC()
-	sess := protocol.Session{
-		ID:              "sess-" + uuid.NewString()[:8],
-		WorkspaceID:     params.WorkspaceID,
-		CWD:             cwd,
-		ParentSessionID: params.ParentSessionID,
-		Provider:        params.Provider,
-		Model:           params.Model,
-		PermissionMode:  perm,
-		Title:           title,
-		Status:          protocol.SessionReady,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+	if params.ParentSessionID != "" && params.SideParentSessionID != "" {
+		return protocol.Session{}, fmt.Errorf("%w: session cannot have both parent and side parent", ErrInvalidInput)
 	}
-	if _, err := s.db.Exec(`
-INSERT INTO sessions(id, workspace_id, cwd, parent_session_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, compacted_before_seq, created_at, updated_at)
-VALUES (?, ?, ?, NULLIF(?, ''), ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
-		sess.ID, workspaceID, cwd, params.ParentSessionID, string(sess.Provider), sess.Model, string(sess.PermissionMode),
+	sess := protocol.Session{
+		ID:                  "sess-" + uuid.NewString()[:8],
+		WorkspaceID:         params.WorkspaceID,
+		CWD:                 cwd,
+		ParentSessionID:     params.ParentSessionID,
+		SideParentSessionID: params.SideParentSessionID,
+		Provider:            params.Provider,
+		Model:               params.Model,
+		PermissionMode:      perm,
+		Title:               title,
+		Status:              protocol.SessionReady,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	defer tx.Rollback()
+	if params.SideParentSessionID != "" {
+		var ok int
+		if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE id=? AND workspace_id=? AND parent_session_id IS NULL AND side_parent_session_id IS NULL`, params.SideParentSessionID, workspaceID).Scan(&ok); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return protocol.Session{}, ErrNotFound
+			}
+			return protocol.Session{}, err
+		}
+	}
+	if params.ForkFrom != "" {
+		var ok int
+		if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE id=? AND workspace_id=?`, params.ForkFrom, workspaceID).Scan(&ok); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return protocol.Session{}, ErrNotFound
+			}
+			return protocol.Session{}, err
+		}
+	}
+	if _, err := tx.Exec(`
+INSERT INTO sessions(id, workspace_id, cwd, parent_session_id, side_parent_session_id, provider, provider_session_id, model, permission_mode, title, status, last_seq, compacted_before_seq, created_at, updated_at)
+VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
+		sess.ID, workspaceID, cwd, params.ParentSessionID, params.SideParentSessionID, string(sess.Provider), sess.Model, string(sess.PermissionMode),
 		sess.Title, string(sess.Status), now.UnixMilli(), now.UnixMilli(),
 	); err != nil {
+		return protocol.Session{}, err
+	}
+	if params.ForkFrom != "" {
+		// Freeze completed text at the fork point. Attachments and provider threads belong to the source.
+		if _, err := tx.Exec(`INSERT INTO items(id,session_id,kind,status,payload,seq_order,created_at,updated_at)
+ SELECT lower(hex(randomblob(16))),?,kind,status,json_object('text',json_extract(payload,'$.text')),
+ row_number() OVER (ORDER BY seq_order),created_at,updated_at FROM items
+ WHERE session_id=? AND status <> 'streaming' AND kind IN (?,?) AND json_type(payload,'$.text')='text'`,
+			sess.ID, params.ForkFrom, protocol.ItemUserMessage, protocol.ItemAssistantMessage); err != nil {
+			return protocol.Session{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return protocol.Session{}, err
 	}
 	return sess, nil
@@ -587,8 +672,8 @@ func (s *Store) DeleteSession(sessionID string) error {
 	return err
 }
 
-// DeleteSessionTree removes a session and any finished child subagent sessions atomically.
-// It returns ErrSessionBusy if the session itself or any of its delegated child sessions
+// DeleteSessionTree removes a session and any finished child subagent or side-chat sessions atomically.
+// It returns ErrSessionBusy if the session itself or any of its child/side-chat sessions
 // has an active turn or undelivered running subagent task.
 func (s *Store) DeleteSessionTree(sessionID string) ([]string, error) {
 	s.mu.Lock()
@@ -600,32 +685,13 @@ func (s *Store) DeleteSessionTree(sessionID string) ([]string, error) {
 	}
 	defer tx.Rollback()
 
-	var activeCount int
-	if err := tx.QueryRow(`
-SELECT COUNT(*) FROM turns
-WHERE (session_id = ? OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?))
-  AND state IN (?, ?, ?)`,
-		sessionID, sessionID, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
-	).Scan(&activeCount); err != nil {
-		return nil, err
-	}
-	if activeCount > 0 {
-		return nil, ErrSessionBusy
-	}
-
-	var activeSubagents int
-	if err := tx.QueryRow(`
-SELECT COUNT(*) FROM subagent_tasks
-WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`,
-		sessionID,
-	).Scan(&activeSubagents); err != nil {
-		return nil, err
-	}
-	if activeSubagents > 0 {
-		return nil, ErrSessionBusy
-	}
-
-	childRows, err := tx.Query(`SELECT id FROM sessions WHERE parent_session_id = ?`, sessionID)
+	childRows, err := tx.Query(`
+WITH RECURSIVE tree(id) AS (
+	SELECT id FROM sessions WHERE parent_session_id = ? OR side_parent_session_id = ?
+	UNION
+	SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id OR s.side_parent_session_id = t.id
+)
+SELECT id FROM tree`, sessionID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -636,7 +702,9 @@ WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`,
 			childRows.Close()
 			return nil, err
 		}
-		childIDs = append(childIDs, cid)
+		if cid != sessionID {
+			childIDs = append(childIDs, cid)
+		}
 	}
 	if err := childRows.Err(); err != nil {
 		childRows.Close()
@@ -644,8 +712,49 @@ WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`,
 	}
 	childRows.Close()
 
+	allIDs := append([]string{sessionID}, childIDs...)
+	placeholders := strings.Repeat("?,", len(allIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+
+	turnArgs := make([]any, 0, len(allIDs)+3)
+	for _, id := range allIDs {
+		turnArgs = append(turnArgs, id)
+	}
+	turnArgs = append(turnArgs, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser))
+	var activeCount int
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM turns WHERE session_id IN (`+placeholders+`) AND state IN (?, ?, ?)`,
+		turnArgs...,
+	).Scan(&activeCount); err != nil {
+		return nil, err
+	}
+	if activeCount > 0 {
+		return nil, ErrSessionBusy
+	}
+
+	subArgs := make([]any, 0, len(allIDs))
+	for _, id := range allIDs {
+		subArgs = append(subArgs, id)
+	}
+	var activeSubagents int
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM subagent_tasks WHERE parent_session_id IN (`+placeholders+`) AND dismissed = 0 AND outcome = ''`,
+		subArgs...,
+	).Scan(&activeSubagents); err != nil {
+		return nil, err
+	}
+	if activeSubagents > 0 {
+		return nil, ErrSessionBusy
+	}
+
 	if len(childIDs) > 0 {
-		if _, err := tx.Exec(`DELETE FROM sessions WHERE parent_session_id = ?`, sessionID); err != nil {
+		childPlaceholders := strings.Repeat("?,", len(childIDs))
+		childPlaceholders = childPlaceholders[:len(childPlaceholders)-1]
+		delArgs := make([]any, 0, len(childIDs))
+		for _, id := range childIDs {
+			delArgs = append(delArgs, id)
+		}
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE id IN (`+childPlaceholders+`)`, delArgs...); err != nil {
 			return nil, err
 		}
 	}
@@ -660,7 +769,7 @@ WHERE parent_session_id = ? AND dismissed = 0 AND outcome = ''`,
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return append([]string{sessionID}, childIDs...), nil
+	return allIDs, nil
 }
 
 // UpdateSession updates mutable session fields and appends a session.updated event.
@@ -847,24 +956,36 @@ func (s *Store) GetSession(sessionID string) (protocol.Session, error) {
 	return getSessionTx(tx, sessionID)
 }
 
-// ListSessions returns paginated sessions optionally filtered by workspaceID.
+// ListSessions returns paginated primary sessions optionally filtered by workspaceID
+// (side chats are excluded here and queried on demand via ListSessionsByParams).
 func (s *Store) ListSessions(workspaceID string, limit, offset int) ([]protocol.Session, error) {
-	if workspaceID == scratchWorkspaceID {
+	return s.ListSessionsByParams(protocol.SessionListParams{
+		WorkspaceID: workspaceID,
+		Limit:       limit,
+		Offset:      offset,
+	})
+}
+
+// ListSessionsByParams returns paginated sessions filtered by workspaceID or on-demand by SideParentSessionID.
+func (s *Store) ListSessionsByParams(params protocol.SessionListParams) ([]protocol.Session, error) {
+	if params.WorkspaceID == scratchWorkspaceID {
 		return nil, ErrNotFound
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	limit := params.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
+	offset := params.Offset
 	if offset < 0 {
 		offset = 0
 	}
 
 	const selectPrefix = `
 SELECT
-	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), s.provider, s.provider_session_id,
+	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,
 	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window,
 	COALESCE((SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	COALESCE((SELECT t.state FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
@@ -884,12 +1005,16 @@ FROM sessions s`
 		rows *sql.Rows
 		err  error
 	)
-	if workspaceID != "" {
-		args := append(activeArgs, workspaceID, limit, offset)
-		rows, err = s.db.Query(selectPrefix+` WHERE s.workspace_id = ? ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
-	} else {
+	switch {
+	case params.SideParentSessionID != "":
+		args := append(activeArgs, params.SideParentSessionID, limit, offset)
+		rows, err = s.db.Query(selectPrefix+` WHERE s.side_parent_session_id = ? ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
+	case params.WorkspaceID != "":
+		args := append(activeArgs, params.WorkspaceID, limit, offset)
+		rows, err = s.db.Query(selectPrefix+` WHERE s.workspace_id = ? AND s.side_parent_session_id IS NULL ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
+	default:
 		args := append(activeArgs, limit, offset)
-		rows, err = s.db.Query(selectPrefix+` ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
+		rows, err = s.db.Query(selectPrefix+` WHERE s.side_parent_session_id IS NULL ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
 	}
 	if err != nil {
 		return nil, err
@@ -991,16 +1116,24 @@ func (s *Store) startTurnTx(
 	if err != nil {
 		return res, userItem, nil, false, err
 	}
+	var wsRoot string
 	if sess.WorkspaceID != "" {
-		var wsExists int
-		if err := tx.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND removed_at IS NULL`, sess.WorkspaceID).Scan(&wsExists); err != nil {
+		if err := tx.QueryRow(`SELECT root_path FROM workspaces WHERE id = ? AND removed_at IS NULL`, sess.WorkspaceID).Scan(&wsRoot); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return res, userItem, nil, false, ErrWorkspaceRemoved
 			}
 			return res, userItem, nil, false, err
 		}
 	}
-	if sess.ActiveTurnID != "" || s.switching[sess.WorkspaceID] {
+	checkoutLocked := false
+	if sess.WorkspaceID != "" {
+		if sess.CWD == "" || filepath.Clean(sess.CWD) == filepath.Clean(wsRoot) {
+			checkoutLocked = s.switching[sess.WorkspaceID]
+		} else {
+			checkoutLocked = s.switching[sess.WorkspaceID+"\x00"+filepath.Clean(sess.CWD)]
+		}
+	}
+	if sess.ActiveTurnID != "" || checkoutLocked {
 		return res, userItem, nil, false, ErrSessionBusy
 	}
 	if origin.wakePrompt != nil && sess.Status != protocol.SessionReady {
@@ -1885,10 +2018,10 @@ func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
 	err := tx.QueryRow(`
-SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at, context_tokens, context_window
+SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at, context_tokens, context_window
 FROM sessions WHERE id = ?`, sessionID,
 	).Scan(
-		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.Provider, &sess.ProviderSessionID,
+		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window,
 	)
@@ -1959,7 +2092,7 @@ func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 	var activeTurnID, activeTurnState string
 	var waiting bool
 	if err := rows.Scan(
-		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.Provider, &sess.ProviderSessionID,
+		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window,
 		&activeTurnID, &activeTurnState, &waiting,

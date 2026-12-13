@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -962,4 +964,91 @@ func TestEngineClientWorkspaceUpdateRPC(t *testing.T) {
 	if _, err := c.RenameWorkspace(ctx, "local", ws.ID, "AfterRemove"); err == nil {
 		t.Fatalf("expected RenameWorkspace on removed workspace to fail")
 	}
+}
+
+func TestPanelParallelSessions(t *testing.T) {
+	prompts := make(chan string, 4)
+	release := make(chan struct{})
+	ad := &fakeAdapter{provider: protocol.ProviderPi, onPrompt: func(ctx context.Context, s *fakeSession, text string) {
+		prompts <- text
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return
+		}
+		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply " + text}
+		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+	}}
+	_, _, url, token := startTestEngineServer(t, ad)
+	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c.AddHost(client.HostConfig{ID: "local", Name: "Test", Kind: client.HostLocal, URL: url, Token: token})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("sample"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "Test", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.Repository(ctx, "local", protocol.RepositoryRequest{WorkspaceID: ws.ID, Action: "read", Path: "file"})
+	if err != nil || r.After != "sample" {
+		t.Fatal(r, err)
+	}
+	create := func(from string) client.SessionKey {
+		ss, err := c.CreateSessionAt(ctx, "local", ws.ID, client.ProviderPi, "", client.SessionLocation{ForkFrom: from})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ss.Key()
+	}
+	main, side := create(""), create("")
+	if _, _, _, err = c.SessionDetail(main); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = c.PanelDetail(side); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []client.SessionKey{main, side} {
+		if err = c.SendMessage(ctx, key, key.SessionID, client.SendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-prompts:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(release)
+	for _, key := range []client.SessionKey{main, side} {
+		waitFor(t, 4*time.Second, "independent reply", func() bool {
+			ss, items, _, err := c.PanelSnapshot(key)
+			return err == nil && ss.State != client.SessionRunning && len(items) >= 2 && strings.Contains(items[len(items)-1].Markdown, key.SessionID)
+		})
+	}
+	fork := create(main.SessionID)
+	_, items, err := c.PanelDetail(fork)
+	if err != nil || len(items) < 2 {
+		t.Fatal(items, err)
+	}
+	if err = c.SendMessage(ctx, fork, "continue", client.SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case text := <-prompts:
+		if !strings.Contains(text, main.SessionID) || strings.Contains(text, side.SessionID) {
+			t.Fatal("wrong fork history")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	waitFor(t, 4*time.Second, "fork completion", func() bool {
+		ss, items, _, err := c.PanelSnapshot(fork)
+		return err == nil && len(items) >= 4 && ss.State != client.SessionRunning
+	})
 }

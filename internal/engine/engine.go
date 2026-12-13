@@ -527,7 +527,7 @@ func (e *Engine) validatePermission(provider protocol.Provider, mode protocol.Pe
 }
 
 func (e *Engine) ListSessions(params protocol.SessionListParams) ([]protocol.Session, error) {
-	return e.store.ListSessions(params.WorkspaceID, params.Limit, params.Offset)
+	return e.store.ListSessionsByParams(params)
 }
 
 func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, error) {
@@ -694,6 +694,9 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 		e.pendingTitles[res.Turn.ID] = title
 		e.pubMu.Unlock()
 		prompt.RequestTitle = supportsSessionTools(provider)
+	}
+	if sideNote := e.sideParentSessionPrompt(sess, provider); sideNote != "" {
+		prompt.Text += sideNote
 	}
 	if refNote := e.referencedSessionsPrompt(params.SessionID, provider, params.Input.Text); refNote != "" {
 		prompt.Text += refNote

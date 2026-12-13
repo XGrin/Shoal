@@ -709,6 +709,21 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			}
 			c.sendResult(reqID, list)
 		})
+	case protocol.MethodRepository:
+		var p protocol.RepositoryRequest
+		if json.Unmarshal(req.Params, &p) != nil || p.WorkspaceID == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid repository params")
+			return
+		}
+		reqID := req.ID
+		c.runAsync(reqID, func() {
+			r, err := c.srv.eng.Repository(c.ctx, p)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, r)
+		})
 	case protocol.MethodWorkspaceWorktrees:
 		var p struct {
 			WorkspaceID string `json:"workspace_id"`

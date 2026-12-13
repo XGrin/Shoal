@@ -477,3 +477,115 @@ func TestAgentTitleOnFirstTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestSideChatParentContextAndOnDemandRead(t *testing.T) {
+	ctx := context.Background()
+	var tools *harness.SessionTools
+	promptCh := make(chan harness.PromptInput, 2)
+	fakePi := &captureAdapter{
+		provider: protocol.ProviderPi,
+		onStart:  func(opts harness.StartOptions) { tools = opts.SessionTools },
+		onPrompt: func(in harness.PromptInput) { promptCh <- in },
+	}
+	fakeClaude := &captureAdapter{provider: protocol.ProviderClaude}
+
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{fakePi, fakeClaude}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Shoal", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	parent, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "架构重构讨论",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+	payload, _ := json.Marshal(protocol.MessagePayload{Text: "父会话结论：side_parent_session_id 存储在 SQLite sessions 表中。"})
+	if _, err := eng.Store().UpsertItemAndEventTx(protocol.Item{
+		ID: "p-msg-1", SessionID: parent.ID, Kind: protocol.ItemAssistantMessage, Status: "completed", Payload: payload,
+	}, protocol.EventMessageCompleted, nil); err != nil {
+		t.Fatalf("seed parent message: %v", err)
+	}
+
+	side, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:         ws.ID,
+		Provider:            protocol.ProviderPi,
+		SideParentSessionID: parent.ID,
+		Title:               "侧边追问",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession side: %v", err)
+	}
+
+	const userMsg = "父会话的 ID 是什么？里面说了什么结论？"
+	if _, err := eng.StartTurn(ctx, "ui-client", protocol.TurnStartParams{
+		SessionID: side.ID,
+		Input:     protocol.TurnInput{Text: userMsg},
+	}); err != nil {
+		t.Fatalf("StartTurn side: %v", err)
+	}
+	var received harness.PromptInput
+	select {
+	case received = <-promptCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for side chat prompt")
+	}
+	for _, want := range []string{
+		"Side chat context",
+		parent.ID,
+		`"架构重构讨论"`,
+		`"Shoal"`,
+		"shoal_sessions_read",
+		`"tail":true`,
+	} {
+		if !strings.Contains(received.Text, want) {
+			t.Fatalf("side chat prompt missing %q:\n%s", want, received.Text)
+		}
+	}
+	if strings.Contains(received.Text, "父会话结论") {
+		t.Fatalf("Pi side chat prompt should remain lazy and not inline parent message body:\n%s", received.Text)
+	}
+
+	// Persisted user message stays clean without injected side-chat prompt metadata.
+	detail, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: side.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot side: %v", err)
+	}
+	for _, it := range detail.Items {
+		if it.Kind == protocol.ItemUserMessage && strings.Contains(string(it.Payload), "Side chat context") {
+			t.Fatalf("persisted user message should not contain injected side chat note: %s", string(it.Payload))
+		}
+	}
+
+	// Session tools metadata exposes side_parent_session_id and reads parent history cleanly.
+	if tools == nil {
+		t.Fatal("expected SessionTools to be wired for side chat")
+	}
+	listRaw, err := tools.Call(ctx, "shoal_sessions_list", json.RawMessage(`{"limit":10}`))
+	if err != nil {
+		t.Fatalf("shoal_sessions_list: %v", err)
+	}
+	if !strings.Contains(listRaw, `"side_parent_session_id":"`+parent.ID+`"`) {
+		t.Fatalf("shoal_sessions_list missing side_parent_session_id: %s", listRaw)
+	}
+	readRaw, err := tools.Call(ctx, "shoal_sessions_read", json.RawMessage(`{"session_id":"`+parent.ID+`","tail":true}`))
+	if err != nil {
+		t.Fatalf("shoal_sessions_read parent: %v", err)
+	}
+	if !strings.Contains(readRaw, "父会话结论：side_parent_session_id") {
+		t.Fatalf("shoal_sessions_read parent missing parent body: %s", readRaw)
+	}
+
+	// Non-tool runtime (Claude/ACP) still receives parent ID + honest non-readable guidance.
+	claudeNote := eng.sideParentSessionPrompt(side, protocol.ProviderClaude)
+	if !strings.Contains(claudeNote, parent.ID) || !strings.Contains(claudeNote, "does not expose shoal_sessions_read") {
+		t.Fatalf("unexpected Claude sideParentSessionPrompt: %s", claudeNote)
+	}
+}

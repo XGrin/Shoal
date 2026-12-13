@@ -1039,6 +1039,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	hc.host.EngineVersion = fmt.Sprintf("v%d.%d", hello.ProtocolMajor, hello.ProtocolMinor)
 	hc.host.SupportsComposer = hello.ProtocolMinor >= protocol.ComposerMinor
 	hc.host.SupportsProviderSwitch = hello.ProtocolMinor >= protocol.ProviderSwitchMinor
+	hc.host.SupportsPanel = hello.ProtocolMinor >= protocol.PanelMinor
 	hc.host.SupportsSessionLocations = hello.ProtocolMinor >= protocol.SessionLocationMinor
 	hc.host.SupportsDelegation = hello.ProtocolMinor >= protocol.DelegationMinor
 	hc.host.ConnState = ConnConnected
@@ -1238,6 +1239,40 @@ func (c *EngineClient) SessionHasMore(key SessionKey) bool {
 }
 
 func (c *EngineClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFile, error) {
+	return c.sessionDetail(key, true)
+}
+func (c *EngineClient) PanelDetail(key SessionKey) (Session, []Item, error) {
+	sess, items, _, err := c.sessionDetail(key, false)
+	if rpc, e := c.connectedRPC(key.HostID); e == nil {
+		if sub := c.claimIdleSubscription(key.HostID, key.SessionID, rpc); sub != "" {
+			ctx, cancel := context.WithTimeout(c.baseCtx, 2*time.Second)
+			defer cancel()
+			_ = rpc.Unsubscribe(ctx, sub)
+		}
+	}
+	return sess, items, err
+}
+func (c *EngineClient) PanelSnapshot(key SessionKey) (Session, []Item, []DiffFile, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hc, ok := c.hosts[key.HostID]
+	if !ok {
+		return Session{}, nil, nil, ErrHostNotFound
+	}
+	sc, ok := hc.sessions[key.SessionID]
+	if !ok {
+		return Session{}, nil, nil, ErrSessionNotFound
+	}
+	items := make([]Item, len(sc.items))
+	for i, it := range sc.items {
+		items[i] = cloneItem(it)
+	}
+	s := sc.session
+	s.ElapsedLabel = formatElapsed(s.UpdatedAt)
+	return s, items, nil, nil
+}
+
+func (c *EngineClient) sessionDetail(key SessionKey, activate bool) (Session, []Item, []DiffFile, error) {
 	c.mu.Lock()
 	hc, ok := c.hosts[key.HostID]
 	if !ok {
@@ -1251,13 +1286,15 @@ func (c *EngineClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFil
 	}
 	prevActive := hc.activeSessionID
 	prevSubID := ""
-	if prevActive != "" && prevActive != key.SessionID {
+	if activate && prevActive != "" && prevActive != key.SessionID {
 		if prevSC := hc.sessions[prevActive]; prevSC != nil && !sessionHasBackgroundWork(prevSC.session) {
 			prevSubID = hc.subs[prevActive]
 			delete(hc.subs, prevActive)
 		}
 	}
-	hc.activeSessionID = key.SessionID
+	if activate {
+		hc.activeSessionID = key.SessionID
+	}
 	rpc := hc.rpc
 	connected := hc.host.ConnState == ConnConnected && rpc != nil
 	needsLoad := !sc.loaded || hc.subs[key.SessionID] == ""
@@ -1286,23 +1323,7 @@ func (c *EngineClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFil
 		}
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	hc, ok = c.hosts[key.HostID]
-	if !ok {
-		return Session{}, nil, nil, ErrHostNotFound
-	}
-	sc, ok = hc.sessions[key.SessionID]
-	if !ok {
-		return Session{}, nil, nil, ErrSessionNotFound
-	}
-	items := make([]Item, len(sc.items))
-	for i, it := range sc.items {
-		items[i] = cloneItem(it)
-	}
-	s := sc.session
-	s.ElapsedLabel = formatElapsed(s.UpdatedAt)
-	return s, items, nil, nil
+	return c.PanelSnapshot(key)
 }
 
 func (c *EngineClient) LoadEarlierItems(ctx context.Context, key SessionKey) ([]Item, bool, error) {
@@ -1542,6 +1563,10 @@ func (c *EngineClient) CreateSessionAt(ctx context.Context, hostID, workspaceID 
 		return Session{}, ErrHostOffline
 	}
 	rpc := hc.rpc
+	if location.ForkFrom != "" && !hc.host.SupportsPanel {
+		c.mu.Unlock()
+		return Session{}, errors.New("update the Engine to fork conversations")
+	}
 	if location != (SessionLocation{}) && !hc.host.SupportsSessionLocations {
 		c.mu.Unlock()
 		return Session{}, errors.New("update the Engine to choose a conversation location")
@@ -1564,18 +1589,88 @@ func (c *EngineClient) CreateSessionAt(ctx context.Context, hostID, workspaceID 
 	defer cancel()
 
 	psess, err := rpc.CreateSession(callCtx, protocol.SessionCreateParams{
-		WorkspaceID:  workspaceID,
-		Provider:     protocol.Provider(provider),
-		Model:        model,
-		NewWorktree:  location.NewWorktree,
-		WorktreePath: location.WorktreePath,
-		WorktreeBase: location.WorktreeBase,
+		WorkspaceID:         workspaceID,
+		Provider:            protocol.Provider(provider),
+		Model:               model,
+		NewWorktree:         location.NewWorktree,
+		WorktreePath:        location.WorktreePath,
+		WorktreeBase:        location.WorktreeBase,
+		ForkFrom:            location.ForkFrom,
+		SideParentSessionID: location.SideParentSessionID,
 	})
 	if err != nil {
 		return Session{}, mapRPCError(err)
 	}
 
 	return c.rememberCreatedSession(hostID, psess), nil
+}
+
+// ListSideChats queries side chats attached to parent on demand from the Engine
+// and caches their metadata locally for live event updates without polluting the main sidebar list.
+func (c *EngineClient) ListSideChats(ctx context.Context, parent SessionKey) ([]Session, error) {
+	if parent.HostID == "" || parent.SessionID == "" {
+		return nil, nil
+	}
+	rpc, err := c.connectedRPC(parent.HostID)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	list, err := rpc.ListSessions(callCtx, protocol.SessionListParams{
+		SideParentSessionID: parent.SessionID,
+		Limit:               100,
+	})
+	if err != nil {
+		return nil, mapRPCError(err)
+	}
+	out := make([]Session, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	c.mu.Lock()
+	hc := c.hosts[parent.HostID]
+	for _, ps := range list {
+		seen[ps.ID] = true
+		sess := convertProtocolSession(parent.HostID, ps)
+		if hc != nil {
+			if existing, ok := hc.sessions[ps.ID]; ok {
+				sess.Draft = existing.session.Draft
+				if ps.LastSeq < existing.titleSeq {
+					sess.Title = existing.session.Title
+				} else {
+					existing.titleSeq = ps.LastSeq
+				}
+				if existing.failedSeq > 0 && sess.State == SessionIdle && ps.LastSeq <= existing.failedUpTo {
+					sess.State = SessionError
+					sess.ErrorSeq = existing.failedSeq
+					sess.ErrorMessage = existing.failedErr
+				} else if sess.State != SessionIdle || ps.LastSeq > existing.failedUpTo {
+					existing.failedSeq = 0
+					existing.failedUpTo = 0
+					existing.failedErr = ""
+				}
+				existing.session = sess
+			} else {
+				hc.sessions[ps.ID] = &sessionCache{
+					session:          sess,
+					itemByID:         make(map[string]*Item),
+					lastAppliedSeq:   ps.LastSeq,
+					titleSeq:         ps.LastSeq,
+					pendingApprovals: make(map[string]bool),
+				}
+			}
+		}
+		out = append(out, sess)
+	}
+	if hc != nil {
+		for id, sc := range hc.sessions {
+			if sc != nil && sc.session.SideParentSessionID == parent.SessionID && !seen[id] {
+				delete(hc.sessions, id)
+				delete(hc.subs, id)
+			}
+		}
+	}
+	c.mu.Unlock()
+	return out, nil
 }
 
 func (c *EngineClient) Delegate(ctx context.Context, parent SessionKey, opts DelegationOptions) (Session, error) {
@@ -1620,7 +1715,7 @@ func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Sess
 			sess = current.session
 			c.mu.Unlock()
 			return sess
-		} else if current == nil {
+		} else if current == nil && sess.SideParentSessionID == "" {
 			hc.sessionOrder = append([]string{sess.ID}, hc.sessionOrder...)
 		}
 		hc.sessions[sess.ID] = &sessionCache{
@@ -1670,7 +1765,7 @@ func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error 
 	if hc2, ok := c.hosts[key.HostID]; ok {
 		removed := map[string]struct{}{key.SessionID: {}}
 		for id, sc := range hc2.sessions {
-			if sc != nil && sc.session.ParentSessionID == key.SessionID {
+			if sc != nil && (sc.session.ParentSessionID == key.SessionID || sc.session.SideParentSessionID == key.SessionID) {
 				removed[id] = struct{}{}
 			}
 		}
@@ -1996,7 +2091,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 			prevHasMore = existing.hasMoreBefore
 			hadEarlier = true
 		}
-	} else {
+	} else if snap.Session.SideParentSessionID == "" {
 		hc.sessionOrder = append([]string{snap.Session.ID}, hc.sessionOrder...)
 	}
 
@@ -2898,6 +2993,16 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 		}
 		nextOrder = append(nextOrder, ps.ID)
 	}
+	// Preserve cached on-demand side chats whose parent still exists across directory refreshes without adding them to main sessionOrder.
+	for id, existing := range hc.sessions {
+		if existing != nil && existing.session.SideParentSessionID != "" {
+			if _, parentAlive := nextMap[existing.session.SideParentSessionID]; parentAlive {
+				if _, ok := nextMap[id]; !ok {
+					nextMap[id] = existing
+				}
+			}
+		}
+	}
 	hc.sessions = nextMap
 	hc.sessionOrder = nextOrder
 }
@@ -2969,21 +3074,22 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		state = SessionRunning
 	}
 	return Session{
-		Usage:           ps.Usage,
-		ID:              ps.ID,
-		HostID:          hostID,
-		WorkspaceID:     ps.WorkspaceID,
-		CWD:             ps.CWD,
-		ParentSessionID: ps.ParentSessionID,
-		Title:           ps.Title,
-		Provider:        Provider(ps.Provider),
-		Model:           ps.Model,
-		PermissionMode:  PermissionMode(ps.PermissionMode),
-		State:           state,
-		ActiveTurnID:    ps.ActiveTurnID,
-		ElapsedLabel:    formatElapsed(ps.UpdatedAt),
-		CreatedAt:       ps.CreatedAt,
-		UpdatedAt:       ps.UpdatedAt,
+		Usage:               ps.Usage,
+		ID:                  ps.ID,
+		HostID:              hostID,
+		WorkspaceID:         ps.WorkspaceID,
+		CWD:                 ps.CWD,
+		ParentSessionID:     ps.ParentSessionID,
+		SideParentSessionID: ps.SideParentSessionID,
+		Title:               ps.Title,
+		Provider:            Provider(ps.Provider),
+		Model:               ps.Model,
+		PermissionMode:      PermissionMode(ps.PermissionMode),
+		State:               state,
+		ActiveTurnID:        ps.ActiveTurnID,
+		ElapsedLabel:        formatElapsed(ps.UpdatedAt),
+		CreatedAt:           ps.CreatedAt,
+		UpdatedAt:           ps.UpdatedAt,
 	}
 }
 
@@ -3268,4 +3374,13 @@ func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title 
 	c.mu.Unlock()
 	c.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
 	return nil
+}
+
+func (c *EngineClient) Repository(ctx context.Context, host string, p protocol.RepositoryRequest) (r protocol.RepositoryResult, err error) {
+	rpc, err := c.connectedRPC(host)
+	if err != nil {
+		return r, err
+	}
+	err = rpc.Call(ctx, protocol.MethodRepository, p, &r)
+	return
 }
