@@ -323,6 +323,13 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 	})
 }
 
+func (a *App) closeInspector() {
+	shell := a.shellApp()
+	shell.inspectorExpanded.Set(false)
+	shell.inspectorOpen.Set(false)
+	shell.mobileInspector.Set(false)
+}
+
 func (a *App) toggleInspector(mode layoutMode) {
 	if mode == layoutDesktop {
 		if a.inspectorOpen.Peek() {

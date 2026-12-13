@@ -191,7 +191,7 @@ func (st *panelSessionState) addOrFocus(tab *panelTab) {
 	st.activeTabID.Set(tab.id)
 }
 
-func (st *panelSessionState) closeTab(id string) {
+func (st *panelSessionState) closeTab(id string) (closed, wasActive bool) {
 	cur := st.tabs.Peek()
 	idx := -1
 	for i, tab := range cur {
@@ -207,13 +207,14 @@ func (st *panelSessionState) closeTab(id string) {
 		}
 	}
 	if idx < 0 {
-		return
+		return false, false
 	}
+	wasActive = st.activeTabID.Peek() == id
 	next := make([]*panelTab, 0, len(cur)-1)
 	next = append(next, cur[:idx]...)
 	next = append(next, cur[idx+1:]...)
 	st.tabs.Set(next)
-	if st.activeTabID.Peek() == id {
+	if wasActive {
 		if len(next) == 0 {
 			st.activeTabID.Set("")
 		} else if idx < len(next) {
@@ -222,6 +223,35 @@ func (st *panelSessionState) closeTab(id string) {
 			st.activeTabID.Set(next[len(next)-1].id)
 		}
 	}
+	return true, wasActive
+}
+
+func (a *App) currentPanelTarget() panelTarget {
+	h, w, ss := a.chatTargetHost(), a.currentWorkspace(), a.activeSess.Get()
+	dir := a.draftLocation.Get().WorktreePath
+	if ss.ID != "" {
+		dir = ss.CWD
+	}
+	if dir == "" {
+		dir = w.RootPath
+	}
+	name := w.Name
+	if name == "" {
+		name = a.str().NoProject
+	}
+	if ss.ID != "" && h.ID != ss.HostID {
+		return panelTarget{project: a.str().NoProject, lang: a.lang.Get()}
+	}
+	return panelTarget{
+		host: h.ID, name: h.Name, project: name, workspace: w.ID,
+		root: w.RootPath, dir: dir, parent: ss.ID,
+		local: h.Kind == client.HostLocal, conn: h.ConnState,
+		lang: a.lang.Get(),
+	}
+}
+
+func (a *App) activePanelScopePeek() string {
+	return myui.Untrack(a.shellApp().currentPanelTarget).scopeKey()
 }
 
 func (a *App) panelSessionFor(scope string) *panelSessionState {
@@ -300,12 +330,19 @@ func (a *App) pruneSessionFromPanels(key client.SessionKey) {
 	}
 	sessPrefix := "sess|" + key.HostID + "|"
 	draftPrefix := "draft|" + key.HostID + "|"
+	activeScope := a.activePanelScopePeek()
 	for scope, st := range a.panelSessions {
 		if !strings.HasPrefix(scope, sessPrefix) && !strings.HasPrefix(scope, draftPrefix) {
 			continue
 		}
+		tabClosed := false
 		if tab := st.findSideChat(key.SessionID); tab != nil {
-			st.closeTab(tab.id)
+			if closed, wasActive := st.closeTab(tab.id); closed {
+				tabClosed = true
+				if wasActive && len(st.tabs.Peek()) == 0 && scope == activeScope {
+					a.closeInspector()
+				}
+			}
 		}
 		cur := st.sideChats.Peek()
 		filtered := make([]client.Session, 0, len(cur))
@@ -317,8 +354,10 @@ func (a *App) pruneSessionFromPanels(key client.SessionKey) {
 			}
 			filtered = append(filtered, item)
 		}
-		if removed {
+		if removed || tabClosed {
 			st.sideRevision++
+		}
+		if removed {
 			st.sideChats.Set(filtered)
 		}
 	}
@@ -357,6 +396,13 @@ type workspacePanel struct {
 	mounted   bool
 }
 
+func (p *workspacePanel) closeTab(id string) {
+	closed, wasActive := p.state.closeTab(id)
+	if closed && wasActive && len(p.state.tabs.Peek()) == 0 && p.App != nil && p.panelTarget.scopeKey() == p.activePanelScopePeek() {
+		p.closeInspector()
+	}
+}
+
 func (a *App) inspectorView() {
 	if _, ok := a.client.(repositoryClient); !ok {
 		a.sessionInspector()
@@ -366,29 +412,7 @@ func (a *App) inspectorView() {
 	panelSize := rootCol.Size()
 	wide := myui.NewMemo(func() bool { return panelSize.Get().Width >= panelWideBreakpoint })
 	rootCol.Children(func() {
-		myui.DynamicOn(func() panelTarget {
-			h, w, ss := a.chatTargetHost(), a.currentWorkspace(), a.activeSess.Get()
-			dir := a.draftLocation.Get().WorktreePath
-			if ss.ID != "" {
-				dir = ss.CWD
-			}
-			if dir == "" {
-				dir = w.RootPath
-			}
-			name := w.Name
-			if name == "" {
-				name = a.str().NoProject
-			}
-			if ss.ID != "" && h.ID != ss.HostID {
-				return panelTarget{project: a.str().NoProject, lang: a.lang.Get()}
-			}
-			return panelTarget{
-				host: h.ID, name: h.Name, project: name, workspace: w.ID,
-				root: w.RootPath, dir: dir, parent: ss.ID,
-				local: h.Kind == client.HostLocal, conn: h.ConnState,
-				lang: a.lang.Get(),
-			}
-		}, func(t panelTarget) {
+		myui.DynamicOn(a.currentPanelTarget, func(t panelTarget) {
 			st := a.panelSessionFor(t.scopeKey())
 			p := &workspacePanel{
 				App:         a,
@@ -692,6 +716,7 @@ func (a *App) openChildInPanel(key client.SessionKey) bool {
 	if title == "" {
 		title = [2]string{"子代理", "Subagent"}[lang]
 	}
+	st.sideRevision++
 	st.addOrFocus(&panelTab{
 		id:           "side-" + child.ID,
 		kind:         tabSideChat,
@@ -827,7 +852,7 @@ func (p *workspacePanel) tabStrip() {
 										})
 										m.Separator()
 									}
-									m.Item(p.tr("关闭标签页", "Close tab")).OnClick(func() { p.state.closeTab(tab.id) })
+									m.Item(p.tr("关闭标签页", "Close tab")).OnClick(func() { p.closeTab(tab.id) })
 								})
 
 							myui.Watch(func() float32 {
@@ -874,7 +899,7 @@ func (p *workspacePanel) tabStrip() {
 										s.Opacity(op), s.Cursor(s.CursorPointer),
 									)
 								})).Role(myui.RoleButton).Label(p.tr("关闭标签页", "Close tab")).
-									OnClick(func() { p.state.closeTab(tab.id) }).
+									OnClick(func() { p.closeTab(tab.id) }).
 									Children(func() {
 										glyph(icClose, 10, colTextSecondary)
 									})

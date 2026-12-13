@@ -75,7 +75,7 @@ func (p *workspacePanel) loadSideChats() {
 				}
 				if !exists {
 					if connected {
-						p.state.closeTab(tab.id)
+						p.closeTab(tab.id)
 					}
 					continue
 				}

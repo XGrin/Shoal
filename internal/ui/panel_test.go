@@ -831,3 +831,192 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	}
 	assertNoFloatingOwnedWrites(t, tt)
 }
+
+func TestClosingLastPanelTabCollapsesInspector(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	pt := newPanelTester(mock)
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. Open right panel and launch two tabs: Changes and History (History active).
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	if err := tt.Click("更改"); err != nil {
+		t.Fatalf("open Changes tab: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click("新建标签页"); err != nil {
+		t.Fatalf("open Panel Home: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click("历史"); err != nil {
+		t.Fatalf("open History tab: %v", err)
+	}
+	settleFrames(tt)
+
+	mainKey := a.activeKey.Peek()
+	st := a.panelSessionFor("sess|" + mainKey.HostID + "|" + mainKey.SessionID)
+	if got := len(st.tabs.Peek()); got != 2 {
+		t.Fatalf("expected 2 open panel tabs, got %d", got)
+	}
+
+	// Closing one of two tabs keeps the panel open.
+	if err := tt.Click("关闭标签页"); err != nil {
+		t.Fatalf("close first tab: %v", err)
+	}
+	settlePanelAnim(tt)
+	if !a.inspectorOpen.Peek() {
+		t.Fatal("expected panel to stay open while another tab remains")
+	}
+	if got := len(st.tabs.Peek()); got != 1 {
+		t.Fatalf("expected 1 open panel tab remaining, got %d", got)
+	}
+
+	// Expanding the panel and closing the last active tab collapses both inspectorOpen and inspectorExpanded.
+	a.inspectorExpanded.Set(true)
+	settlePanelAnim(tt)
+	if err := tt.Click("关闭标签页"); err != nil {
+		t.Fatalf("close last active tab: %v", err)
+	}
+	settlePanelAnim(tt)
+	if a.inspectorOpen.Peek() || a.inspectorExpanded.Peek() {
+		t.Fatalf("closing last active tab should collapse panel: open=%v expanded=%v", a.inspectorOpen.Peek(), a.inspectorExpanded.Peek())
+	}
+	if got := len(st.tabs.Peek()); got != 0 {
+		t.Fatalf("expected 0 panel tabs after closing last tab, got %d", got)
+	}
+
+	// Reopening the panel starts cleanly on Panel Home.
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	if !tt.HasText("文件查看器") || !tt.HasText("侧边对话") {
+		t.Fatalf("expected reopened panel to show Panel Home, texts=%v", tt.Texts())
+	}
+
+	// 2. Deleting a side chat while on Panel Home (with 0 tabs or 1 background tab) must NOT collapse Panel Home.
+	wsID := a.activeSess.Peek().WorkspaceID
+	sideHome, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt sideHome: %v", err)
+	}
+	if !a.openChildInPanel(sideHome.Key()) {
+		t.Fatal("expected openChildInPanel sideHome")
+	}
+	settlePanelAnim(tt)
+	// Switch to Panel Home ("+") while sideHome stays open in the tab strip.
+	st.activeTabID.Set("")
+	settleFrames(tt)
+	a.pruneSessionFromPanels(sideHome.Key())
+	settlePanelAnim(tt)
+	if !a.inspectorOpen.Peek() {
+		t.Fatal("deleting a background tab while on Panel Home must not collapse Panel Home")
+	}
+	if got := len(st.tabs.Peek()); got != 0 {
+		t.Fatalf("expected 0 tabs after pruning sideHome, got %d", got)
+	}
+	// Deleting a side chat when Panel Home already has 0 tabs also keeps Panel Home open.
+	sideZero, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt sideZero: %v", err)
+	}
+	a.pruneSessionFromPanels(sideZero.Key())
+	settlePanelAnim(tt)
+	if !a.inspectorOpen.Peek() {
+		t.Fatal("deleting an unopened side chat from Panel Home must not collapse Panel Home")
+	}
+
+	// 3. Deleting the sole active side-chat tab collapses the panel.
+	sideActive, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt sideActive: %v", err)
+	}
+	if !a.openChildInPanel(sideActive.Key()) {
+		t.Fatal("expected openChildInPanel sideActive")
+	}
+	settlePanelAnim(tt)
+	a.pruneSessionFromPanels(sideActive.Key())
+	settlePanelAnim(tt)
+	if a.inspectorOpen.Peek() || a.inspectorExpanded.Peek() {
+		t.Fatalf("deleting sole active side-chat tab should collapse panel: open=%v expanded=%v", a.inspectorOpen.Peek(), a.inspectorExpanded.Peek())
+	}
+
+	// 4. Pruning the sole active side-chat tab in a non-active (background) session scope must NOT collapse the active session's panel.
+	otherMain, err := mock.CreateSession(context.Background(), mainKey.HostID, wsID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatalf("CreateSession otherMain: %v", err)
+	}
+	sideOther, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt sideOther: %v", err)
+	}
+	if !a.openChildInPanel(sideOther.Key()) {
+		t.Fatal("expected openChildInPanel sideOther")
+	}
+	settlePanelAnim(tt)
+	// Switch main session to otherMain and keep panel open on otherMain.
+	a.selectSession(otherMain.Key(), false)
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	a.pruneSessionFromPanels(sideOther.Key())
+	settlePanelAnim(tt)
+	if !a.inspectorOpen.Peek() {
+		t.Fatal("pruning a tab from an inactive session scope must not collapse the active session's panel")
+	}
+
+	// 5. Async loadSideChats() cleanup after same-scope panelTarget rebuild (p.mounted == false) still collapses the active panel.
+	a.selectSession(mainKey, false)
+	sideAsync, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt sideAsync: %v", err)
+	}
+	if !a.openChildInPanel(sideAsync.Key()) {
+		t.Fatal("expected openChildInPanel sideAsync")
+	}
+	settlePanelAnim(tt)
+	asyncTab := st.findSideChat(sideAsync.ID)
+	if asyncTab == nil {
+		t.Fatalf("expected sideAsync tab %q in panel (active=%+v sameSt=%v tabs=%d)", sideAsync.ID, a.activeKey.Peek(), a.panelSessionFor("sess|"+mainKey.HostID+"|"+mainKey.SessionID) == st, len(st.tabs.Peek()))
+	}
+	stalePanel := &workspacePanel{
+		App:         a,
+		panelTarget: myui.Untrack(a.currentPanelTarget),
+		state:       st,
+		mounted:     false, // simulates DynamicOn rebuild while ListSideChats was in flight
+	}
+	stalePanel.closeTab(asyncTab.id)
+	settlePanelAnim(tt)
+	if a.inspectorOpen.Peek() {
+		t.Fatal("closing sole active tab from rebuilt same-scope workspacePanel should collapse panel")
+	}
+
+	// 6. Tablet/mobile sheet (mobileInspector) collapses when closing the last active tab.
+	tabletMock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	tabletApp := NewApp(newPanelTester(tabletMock), Options{Lang: LangZH})
+	ttTablet := myui.NewTester(tabletApp.View, 800, 720)
+	defer ttTablet.Close()
+	settleFrames(ttTablet)
+	tabletApp.mobileInspector.Set(true)
+	settleFrames(ttTablet)
+	if err := ttTablet.Click("更改"); err != nil {
+		t.Fatalf("tablet open Changes tab: %v", err)
+	}
+	settleFrames(ttTablet)
+	if err := ttTablet.Click("关闭标签页"); err != nil {
+		t.Fatalf("tablet close last active tab: %v", err)
+	}
+	settleFrames(ttTablet)
+	if tabletApp.mobileInspector.Peek() {
+		t.Fatal("closing last active tab in tablet/mobile sheet should set mobileInspector false")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	if u := ttTablet.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+	assertNoFloatingOwnedWrites(t, ttTablet)
+}
