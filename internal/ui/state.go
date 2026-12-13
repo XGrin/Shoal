@@ -37,6 +37,7 @@ func classifyWidth(w float32) layoutMode {
 // transcriptRow wraps a client.Item with per-item signals so streaming deltas and
 // tool/approval updates repaint only the affected row.
 type transcriptRow struct {
+	live       bool
 	createdAt  time.Time
 	turnID     string
 	id         string
@@ -65,7 +66,7 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 		r.notice = myui.NewSignal(*it.Notice)
 		r.delegation = it.Notice.ChildSessionID != "" && it.TurnID != ""
 	}
-	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall {
+	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage {
 		r.expanded = myui.NewSignal(false)
 	}
 	if it.Tool != nil {
@@ -88,9 +89,11 @@ const (
 )
 
 type activityGroup struct {
-	header  *transcriptRow
-	members *myui.Signal[[]*transcriptRow]
-	choice  *myui.Signal[activityDisclosure]
+	folding  *myui.Signal[bool]
+	stopFold func()
+	header   *transcriptRow
+	members  *myui.Signal[[]*transcriptRow]
+	choice   *myui.Signal[activityDisclosure]
 }
 
 func (g *activityGroup) open(sess client.Session) bool {
@@ -143,8 +146,9 @@ type diffEntry struct {
 
 // Options configures initial UI preferences and optional host platform hooks.
 type Options struct {
-	Theme ThemeMode
-	Lang  Lang
+	PictureStore *client.PictureStore
+	Theme        ThemeMode
+	Lang         Lang
 	// Native pickers are supplied by the desktop entry point.
 	PickFiles     func() ([]string, error)
 	PickDirectory func() (string, error)
@@ -167,6 +171,7 @@ type Options struct {
 
 // App owns the shared native UI view model backed strictly by client.Client.
 type App struct {
+	pictureStore        *client.PictureStore
 	client              client.Client
 	compose             composerState
 	pickFiles           func() ([]string, error)
@@ -205,7 +210,6 @@ type App struct {
 	draftWorkspaceID      *myui.Signal[string] // target workspace when composing an ephemeral new session
 	draftLocation         *myui.Signal[client.SessionLocation]
 	locationMenuOpen      *myui.Signal[bool]
-	locationTrees         *myui.Signal[[]client.Worktree]
 	creatingWorktree      *myui.Signal[bool]
 	activeKey             *myui.Signal[client.SessionKey]
 	activeSess            *myui.Signal[client.Session]
@@ -308,6 +312,7 @@ type App struct {
 	sidebarPending              bool
 	sidebarSaved                client.SidebarPrefs
 	sidebarStepping             bool
+	historyDraft                *homeDraft
 	sidebarRows                 map[client.SessionKey]myui.Element
 	pendingSidebarScroll        client.SessionKey
 	sidebarScrollCancel         func()
@@ -318,7 +323,8 @@ type App struct {
 	mobileInspector             *myui.Signal[bool]
 	mobileSettings              *myui.Signal[bool]
 	sidebarWidth                *myui.Signal[float32]
-	sidebarBack, sidebarForward []client.SessionKey
+	sidebarBack, sidebarForward []sidebarRoute
+	historyRevision             *myui.Signal[int]
 	inspectorWidth              *myui.Signal[float32]
 	router                      *myui.Router
 	listEl                      *myui.ListElement[*transcriptRow, string]
@@ -354,6 +360,7 @@ func NewApp(c client.Client, opts Options) *App {
 	a := &App{
 		client:               c,
 		compose:              newComposerState(),
+		pictureStore:         opts.PictureStore,
 		pickFiles:            opts.PickFiles,
 		pickDirectory:        opts.PickDirectory,
 		onThemeChange:        opts.OnThemeChange,
@@ -385,9 +392,9 @@ func NewApp(c client.Client, opts Options) *App {
 		draftWorkspaceID:     myui.NewSignal(""),
 		draftLocation:        myui.NewSignal(client.SessionLocation{}),
 		locationMenuOpen:     myui.NewSignal(false),
-		locationTrees:        myui.NewSignalFunc[[]client.Worktree](nil, nil),
 		creatingWorktree:     myui.NewSignal(false),
 		activeKey:            myui.NewSignal(client.SessionKey{}),
+		historyRevision:      myui.NewSignal(0),
 		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
 		rows:                 myui.NewSignalFunc[[]*transcriptRow](nil, nil),
 		rowByID:              make(map[string]*transcriptRow),
@@ -838,21 +845,20 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 		a.setClientErr(err)
 		return
 	}
+	if prev != key || a.settingsOpen.Peek() {
+		a.recordNavigation()
+	}
 	a.pendingSidebarScroll = client.SessionKey{}
 	a.cancelSidebarScroll()
 	a.bannerErr.Set("")
 	a.settingsOpen.Set(false)
 	a.activeHost.Set(key.HostID)
 	a.compose.switchDraft(prev, key)
-	if prev != key && !a.sidebarStepping {
-		if prev.SessionID != "" {
-			a.sidebarBack = append(a.sidebarBack, prev)
-		}
-		a.sidebarForward = nil
-	}
+	a.historyDraft = nil
+	a.locationMenuOpen.Set(false)
 	a.activeKey.Set(key)
 	if prev != key {
-		a.activityGroups = nil
+		a.replaceActivityGroups(nil)
 		a.clearRise()
 	}
 	a.setActiveSession(sess)
@@ -965,6 +971,9 @@ func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
 		a.openProjectPicker(hostID, true, pushMobile)
 		return
 	}
+	if a.activeKey.Peek().SessionID != "" || a.settingsOpen.Peek() || a.draft.Peek() != "" || len(a.compose.files.Peek()) > 0 {
+		a.recordNavigation()
+	}
 	if prev := a.activeKey.Peek(); prev.SessionID != "" {
 		a.client.SaveDraft(prev, a.draft.Peek())
 	}
@@ -978,15 +987,19 @@ func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
 	if pushMobile && a.router.Path() != "/draft" {
 		a.router.Push("/draft")
 	}
-	if a.composerEl != nil && a.composerEl.Valid() {
+	if !a.sidebarStepping && a.composerEl != nil && a.composerEl.Valid() {
 		a.composerEl.Focus()
 	}
 }
 
 func (a *App) draftWithoutProject(hostID string, pushMobile bool) {
+	if a.activeKey.Peek().SessionID != "" || a.settingsOpen.Peek() || a.draft.Peek() != "" || len(a.compose.files.Peek()) > 0 {
+		a.recordNavigation()
+	}
 	if prev := a.activeKey.Peek(); prev.SessionID != "" {
 		a.client.SaveDraft(prev, a.draft.Peek())
 	}
+	a.settingsOpen.Set(false)
 	a.activeHost.Set(hostID)
 	a.draftWorkspaceID.Set("")
 	a.draftLocation.Set(client.SessionLocation{NoProject: true})
@@ -1002,18 +1015,25 @@ func (a *App) deleteSession(key client.SessionKey) {
 	if key.HostID == "" || key.SessionID == "" {
 		return
 	}
+	sessions := a.sessionsByH.Peek()[key.HostID]
 	if err := a.client.DeleteSession(context.Background(), key); err != nil {
 		a.setClientErr(err)
 		return
 	}
 	a.clearSessionRename(key)
 	a.compose.purgeSession(key)
+	a.deletePictures(key)
+	for _, ss := range sessions {
+		if ss.ParentSessionID == key.SessionID {
+			a.compose.purgeSession(ss.Key())
+			a.deletePictures(ss.Key())
+		}
+	}
 	a.removeSidebarPlacement(key)
 	a.bannerErr.Set("")
 	a.refreshDirectory()
 	curKey := a.activeKey.Peek()
-	deletedActiveOrParent := curKey == key ||
-		(curKey.HostID == key.HostID && a.activeSess.Peek().ParentSessionID == key.SessionID)
+	deletedActiveOrParent := curKey == key || (curKey.HostID == key.HostID && a.activeSess.Peek().ParentSessionID == key.SessionID)
 	if deletedActiveOrParent {
 		a.compose.chats.Set(nil)
 		a.compose.files.Set(nil)
@@ -1043,8 +1063,7 @@ func (a *App) pickAndAddWorkspace(hostID string, autoCreateSession, pushMobile b
 		hostID = a.activeHost.Peek()
 	}
 	if a.pickDirectory == nil {
-		a.settingsSection.Set(1)
-		a.settingsOpen.Set(true)
+		a.visitSettings(settingsSecHosts)
 		return
 	}
 	picker := a.pickDirectory
@@ -1210,7 +1229,7 @@ func (a *App) sendMessage() {
 			return
 		}
 		a.refreshDirectory()
-		a.selectSession(sess.Key(), false)
+		a.replaceDraft(sess.Key())
 		a.compose.chats.Set(chats)
 		a.compose.files.Set(files)
 		a.draft.Set(draft)
@@ -1246,6 +1265,17 @@ func (a *App) composerSendOptions(hostID string) client.SendOptions {
 		Model:          a.model.Peek(),
 		PermissionMode: perm,
 	}
+	if slices.ContainsFunc(opts.Attachments, isPicture) {
+		files := opts.Attachments
+		opts.OnStarted = func(key client.SessionKey, turn string) {
+			a.pictureStore.SaveAsync(host.EngineID, key, turn, files, func(error) {
+				a.postUI(func() {
+					a.notifyToast([2]string{"图片已发送，本机保存失败", "Image sent but could not be saved locally"}[a.lang.Peek()], "error")
+				})
+			})
+			a.postUI(func() { a.compose.rememberPictures(host.EngineID, key, turn, files) })
+		}
+	}
 	if a.modelSupportsEffort(host, opts.Provider, opts.Model) {
 		levels := a.effortLevelsFor(host, opts.Provider, opts.Model)
 		opts.ReasoningEffort = effortValueAt(levels, a.reasoningEffort.Peek())
@@ -1278,7 +1308,7 @@ func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, w
 			if sess.ID != "" &&
 				a.activeKey.Peek().SessionID == "" && a.activeHost.Peek() == hostID &&
 				a.currentWorkspace().ID == workspaceID && a.draftLocation.Peek() == location && a.draft.Peek() == draft {
-				a.selectSession(sess.Key(), false)
+				a.replaceDraft(sess.Key())
 			}
 			if err != nil {
 				a.setClientErr(err)
@@ -1375,11 +1405,12 @@ func (a *App) openHostSettings(mode layoutMode) {
 		a.mobileSettings.Set(true)
 		return
 	}
-	a.settingsSection.Set(1)
-	a.settingsOpen.Set(true)
+	a.visitSettings(settingsSecHosts)
 }
 
 func (a *App) clearActiveSession() {
+	a.locationMenuOpen.Set(false)
+	a.historyDraft = nil
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
 	a.activeKey.Set(client.SessionKey{})
 	a.activeSess.Set(client.Session{})
@@ -1535,6 +1566,11 @@ func (a *App) setActiveSession(sess client.Session) {
 		// The local monotonic clock also works for an Engine on a different host.
 		a.turnObservedAt.Set(time.Now())
 	}
+	if prev.Key() == sess.Key() && prev.ActiveTurnID != "" && a.ctx != nil {
+		if g := a.activityGroups["activity-turn:"+prev.ActiveTurnID]; g != nil && g.open(prev) && !g.open(sess) {
+			g.startFold(a.ctx)
+		}
+	}
 	a.activeSess.Set(sess)
 }
 
@@ -1564,6 +1600,7 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 			if group == nil {
 				group = &activityGroup{
 					choice:  myui.NewSignal(activityAutomatic),
+					folding: myui.NewSignal(false),
 					members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
 				}
 				group.header = &transcriptRow{id: key, turnID: row.turnID, group: group}
@@ -1577,8 +1614,17 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 		slices.Reverse(activity)
 		group.members.Set(activity)
 	}
-	a.activityGroups = groups
+	a.replaceActivityGroups(groups)
 	a.rows.Set(rows)
+}
+
+func (a *App) replaceActivityGroups(groups map[string]*activityGroup) {
+	for k, g := range a.activityGroups {
+		if groups[k] != g {
+			g.cancelFold()
+		}
+	}
+	a.activityGroups = groups
 }
 
 func (a *App) displayRows() []*transcriptRow {
@@ -1593,7 +1639,7 @@ func (a *App) displayRows() []*transcriptRow {
 			if row == group.members.Peek()[0] {
 				out = append(out, group.header)
 			}
-			if !group.open(sess) {
+			if !group.open(sess) && !group.folding.Get() {
 				continue
 			}
 			if row.tool != nil && isCompletedDelegationCall(row.tool.Get()) && containsDelegation(group.members.Peek()) {
@@ -2182,6 +2228,8 @@ func (a *App) removeRemoteHost(hostID string) {
 		a.setClientErr(err)
 		return
 	}
+	a.compose.purgeHost(hostID)
+	a.deletePictures(client.SessionKey{HostID: hostID})
 	a.forgetSidebarScope(hostID, "")
 	delete(a.certPinDrafts, hostID)
 	delete(a.certPinErrs, hostID)
@@ -2417,6 +2465,7 @@ func (a *App) applyEvent(ev client.Event) {
 			return
 		}
 		r := newTranscriptRow(*ev.Item)
+		r.live = true
 		a.rowByID[r.id] = r
 		a.setTranscriptRows(append(a.rows.Peek(), r))
 		if r.kind == client.ItemUserMessage && a.pendingRiseKey == cur {

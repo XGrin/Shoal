@@ -107,12 +107,12 @@ func agentMark(p client.Provider, size float32) {
 func toolGlyph(name string) *myui.SVG {
 	switch name {
 	case "Delegation", "shoal_subagents_start", "shoal_subagents_start_many":
-		return icPanelRight
+		return icSubagent
 	case "shoal_sessions_list", "shoal_sessions_read":
 		return icChat
 	case "shoal_sessions_search":
 		return icSearch
-	case "Shell", "Bash":
+	case "Shell", "Run", "Bash":
 		return icTerminal
 	case "Edit", "Write":
 		return icPencil

@@ -518,7 +518,7 @@ func TestChatMentionNavigationAndCodeFenceIsolation(t *testing.T) {
 		t.Fatal("missing target")
 	}
 	r := &transcriptRow{text: myui.NewSignal("```\n[代码块示例](shoal-chat:" + target.SessionID + ")\n```\n[引用标题](shoal-chat:" + target.SessionID + ")")}
-	tt := myui.NewTester(func() { a.userText(r) }, 500, 140)
+	tt := myui.NewTester(func() { a.userText(r.text.Peek()) }, 500, 140)
 	defer tt.Close()
 	settleFrames(tt)
 	// Link inside fenced code block must stay literal text, not a clickable button chip.
@@ -784,5 +784,38 @@ func TestContextMeterDismissalAndDraft(t *testing.T) {
 	click()
 	if !tt.HasText(empty) {
 		t.Fatal("meter not restored")
+	}
+}
+
+func TestUserMessageFold(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	text := strings.Repeat("完整消息\n", 9) + "结尾"
+	row := newTranscriptRow(client.Item{Kind: client.ItemUserMessage, Markdown: text})
+	tt := myui.NewTester(func() { a.userMessageBody(row) }, 500, 400)
+	defer tt.Close()
+	settleFrames(tt)
+	for _, label := range []string{a.str().ShowMoreLines, a.str().ShowFewerLines} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(350 * time.Millisecond)
+		settleFrames(tt)
+	}
+	if row.text.Peek() != text || row.expanded.Peek() {
+		t.Fatal("fold changed message")
+	}
+}
+
+func TestShellHighlightPreservesCommand(t *testing.T) {
+	const command = "cd /tmp/Shoal && echo '=== 顶层条目数 ===' && ls -1A\r\nrg --files ./internal"
+	var rendered strings.Builder
+	for _, span := range commandSpans(command) {
+		rendered.WriteString(span.Text)
+	}
+	if got := rendered.String(); got != strings.ReplaceAll(command, "\r\n", " ") {
+		t.Fatalf("command changed %q", got)
+	}
+	if toolGlyph("Run") != icTerminal || toolGlyph("Bash") != icTerminal || toolGlyph("shoal_subagents_start") != icSubagent {
+		t.Fatal("inconsistent tool glyphs")
 	}
 }

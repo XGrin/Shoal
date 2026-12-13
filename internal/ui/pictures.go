@@ -1,0 +1,158 @@
+package ui
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
+)
+
+var chatMotion = myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}})
+
+// Attachment bytes stay local to the sending client. The journal only stores names.
+type sentPictures struct {
+	key                         client.SessionKey
+	engine, turn, suffix, other string
+	images                      []protocol.Attachment
+}
+
+func isPicture(f protocol.Attachment) bool { return strings.HasPrefix(f.MIME, "image/") }
+
+func pictureGroup(engine string, key client.SessionKey, turn string, files []protocol.Attachment) *sentPictures {
+	p := sentPictures{engine: engine, key: key, turn: turn, suffix: messageText("", files)}
+	var other []protocol.Attachment
+	for _, f := range files {
+		if isPicture(f) {
+			p.images = append(p.images, f)
+		} else {
+			other = append(other, f)
+		}
+	}
+	p.other = messageText("", other)
+	return &p
+}
+
+func (a *App) deletePictures(key client.SessionKey) {
+	clear(a.compose.thumbCache)
+	var err error
+	if key.SessionID == "" {
+		err = a.pictureStore.ForgetHost(key.HostID)
+	} else {
+		err = a.pictureStore.Forget(a.hostByIDPeek(key.HostID).EngineID, key)
+	}
+	if err != nil {
+		a.notifyToast([2]string{"本机图片清理失败", "Could not remove local images"}[a.lang.Peek()], "error")
+	}
+}
+
+func (c *composerState) rememberPictures(engine string, key client.SessionKey, turn string, files []protocol.Attachment) {
+	if turn == "" {
+		return
+	}
+	p := pictureGroup(engine, key, turn, files)
+	// Each turn is limited to 2 MiB by ValidateAttachments.
+	prev := c.pictures.Peek()
+	c.pictures.Set(append([]*sentPictures{p}, prev[:min(len(prev), 15)]...))
+}
+
+func (c *composerState) forgetPictures(remove func(client.SessionKey) bool) {
+	old := c.pictures.Peek()
+	next := slices.DeleteFunc(slices.Clone(old), func(p *sentPictures) bool { return remove(p.key) })
+	if len(next) != len(old) {
+		clear(c.thumbCache)
+		c.pictures.Set(next)
+	}
+}
+
+func pictureTile(bm *myui.Bitmap, name string, w, h float32) {
+	// Let the GPU keep the uploaded image without pinning every decoded original.
+	painted := false
+	myui.OnFrame(func(myui.Frame) bool {
+		if !painted {
+			painted = true
+			return true
+		}
+		bm.ReleasePixels()
+		return false
+	})
+	open := myui.NewSignal(false)
+	myui.ButtonBase().Label(name).Style(s.Width(w), s.Height(h), s.Radius(10), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(func() { open.Set(true) }).Children(func() {
+		myui.Image(bm).Fit(myui.Cover).Style(s.Width(w), s.Height(h), s.Radius(10))
+	})
+	myui.DialogBase(open, func(back, panel myui.Element) {
+		back.Style(s.Background(s.RGBA(0, 0, 0, .65)))
+		panel.Style(s.Width(s.Percent(90)), s.Height(s.Percent(88)), s.Enter(s.Scale(.96), s.Opacity(0)), chatMotion).OnClick(func() { open.Set(false) })
+		myui.Image(bm).Fit(myui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+	})
+}
+
+func (a *App) userMessageBody(r *transcriptRow) {
+	key := a.activeKey.Peek()
+	engine := a.hostByIDPeek(key.HostID).EngineID
+	match := myui.NewMemo(func() *sentPictures {
+		items := a.compose.pictures.Get()
+		for _, p := range items {
+			if p.engine == engine && p.key == key && p.turn == r.turnID {
+				return p
+			}
+		}
+		return nil
+	})
+	restored := myui.NewSignal[*sentPictures](nil)
+	if a.pictureStore != nil && r.turnID != "" && strings.Contains(r.text.Peek(), "📎 ") {
+		myui.DynamicOn(match.Get, func(current *sentPictures) {
+			if current != nil {
+				return
+			}
+			mounted := true
+			myui.OnCleanup(func() { mounted = false })
+			go func() {
+				files, err := a.pictureStore.Load(engine, key, r.turnID)
+				a.postUI(func() {
+					if !mounted {
+						return
+					}
+					if err != nil {
+						a.notifyToast([2]string{"无法读取本机图片", "Could not load local images"}[a.lang.Peek()], "error")
+						return
+					}
+					if len(files) > 0 {
+						restored.Set(pictureGroup(engine, key, r.turnID, files))
+					}
+				})
+			}()
+		})
+	}
+	myui.Dynamic(func() {
+		p := match.Get()
+		if p == nil {
+			p = restored.Get()
+		}
+		text := r.text.Get()
+		if p != nil && strings.HasSuffix(text, p.suffix) {
+			text = strings.TrimSpace(strings.TrimSuffix(text, p.suffix) + p.other)
+			myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Wrap(true), s.Gap(6), s.Padding(10, 0, 0, 0)).Children(func() {
+				for _, f := range p.images {
+					if bm := a.compose.cachedThumb(f.Data); bm != nil {
+						pictureTile(bm, f.Name, 120, 84)
+					} else {
+						myui.Text(f.Name)
+					}
+				}
+			})
+		}
+		if text == "" {
+			return
+		}
+		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
+			myui.Column().Style(s.Radius(18), s.Background(colUserBubble), s.MaxWidth(s.Percent(80)), s.MinWidth(0), foldMotion).Children(func() {
+				body := a.userText(text).Style(s.Padding(9, 15), s.FontSize(14), s.MinWidth(0))
+				a.foldMessage(body, r.expanded, 5, 15, 7)
+			})
+		})
+	})
+}

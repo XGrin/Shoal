@@ -168,7 +168,6 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, prefs client.SidebarPrefs, fold
 					a.toggleFold(g.key, false)
 				}
 				if g.key.Workspace == "" {
-					a.settingsOpen.Set(false)
 					a.draftWithoutProject(g.key.Host, false)
 				} else {
 					a.createSession(g.key.Host, g.key.Workspace, false)
@@ -325,6 +324,7 @@ func (a *App) desktopSidebar() {
 			previous = p
 			return v
 		}, nil)
+		archiveDrag := myui.NewSignal(false)
 		render := func(v sidebarView, sess client.Session, section string, depth int, last bool) {
 			prefs, cp, lang, names, subs := v.prefs, v.cp, v.lang, v.names, v.subs
 			sKey := sess.Key()
@@ -346,7 +346,7 @@ func (a *App) desktopSidebar() {
 					return nil
 				}
 				return sKey
-			}).OnHover(hover.Set).OnClick(func() {
+			}).OnDragging(func(on bool) { archiveDrag.Set(on && !busy && section != "archived") }).OnHover(hover.Set).OnClick(func() {
 				if a.sessionRenaming.Peek() == sKey {
 					return
 				}
@@ -532,7 +532,7 @@ func (a *App) desktopSidebar() {
 						} else {
 							header()
 						}
-						sidebarReveal(open.Get, false, func() {
+						animatedReveal(open.Get, false, func() {
 							if len(g.children) == 0 {
 								if strings.HasPrefix(g.key.Section, "custom:") && len(g.sessions) == 0 {
 									myui.Row().Style(s.Width(s.Fill), s.Height(40), s.NoShrink(true), s.Padding(0, 8), s.Align(s.Center)).Children(func() {
@@ -591,7 +591,7 @@ func (a *App) desktopSidebar() {
 						count = len(groups[0].sessions)
 					}
 					sidebarHeading(title, count, open, func() { a.toggleFold(key, open()) })
-					sidebarReveal(open, true, func() {
+					animatedReveal(open, true, func() {
 						for _, g := range groups {
 							draw(g, 0, true)
 						}
@@ -614,41 +614,59 @@ func (a *App) desktopSidebar() {
 					return v.archive
 				}
 			}
-			myui.Show(func() bool { return len(rows(view.Get())) > 0 }, func() {
-				expanded := func() bool { return slices.Contains(a.sidebarPrefs.Get().OpenShelves, id) }
-				myui.Dynamic(func() {
-					v := view.Get()
-					title := sideArchived[v.lang]
-					switch id {
-					case "working":
-						title = sideWorking[v.lang]
-					case "sleep":
-						title = sideSnoozed[v.lang]
+			myui.Show(func() bool {
+				return len(rows(view.Get())) > 0 || id == "archived" && archiveDrag.Get() && (a.sidebarPrefs.Get().Recent || a.sidebarPrefs.Get().ShowArchived)
+			}, func() {
+				shelf := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true))
+				if id == "archived" {
+					over := myui.NewSignal(false)
+					eligible := func(key client.SessionKey) bool {
+						sess, ok := findSessionInList(a.sessionsByH.Peek()[key.HostID], key.SessionID)
+						return ok && sess.ParentSessionID == "" && !sidebarBusy(sess, view.Peek().subs[key]) && !slices.Contains(a.sidebarPrefs.Peek().Archived, key)
 					}
-					myui.Column().Style(s.Padding(0, 8), s.Width(s.Fill)).Children(func() {
-						sidebarHeading(title, len(rows(v)), expanded, func() {
-							open := expanded()
-							p := a.sidebarPrefs.Peek()
-							p.OpenShelves = withoutKey(p.OpenShelves, id)
-							if !open {
-								p.OpenShelves = append(p.OpenShelves, id)
-							}
-							a.saveSidebar(p)
-						})
+					shelf.Style(s.Radius(8), s.When(over.Get, s.Background(colRowSelected))).OnDragOver(func(key client.SessionKey, inside bool) { over.Set(inside && eligible(key)) }).OnDrop(func(key client.SessionKey, _ myui.Point) {
+						over.Set(false)
+						if eligible(key) {
+							a.placeSession(key, "archived")
+						}
 					})
-				})
-				sidebarReveal(expanded, false, func() {
-					myui.ScrollView().Style(s.MaxHeight(func() float32 { return min(180, a.ctx.Size().Get().Height*.17) }), s.Width(s.Fill)).Children(func() {
-						myui.Dynamic(func() {
-							v := view.Get()
-							myui.Column().Style(s.Padding(0, 8), s.Gap(2)).Children(func() {
-								for _, sess := range rows(v) {
-									render(v, sess, id, 0, false)
+				}
+				shelf.Children(func() {
+					expanded := func() bool { return slices.Contains(a.sidebarPrefs.Get().OpenShelves, id) }
+					myui.Dynamic(func() {
+						v := view.Get()
+						title := sideArchived[v.lang]
+						switch id {
+						case "working":
+							title = sideWorking[v.lang]
+						case "sleep":
+							title = sideSnoozed[v.lang]
+						}
+						myui.Column().Style(s.Padding(0, 8), s.Width(s.Fill)).Children(func() {
+							sidebarHeading(title, len(rows(v)), expanded, func() {
+								open := expanded()
+								p := a.sidebarPrefs.Peek()
+								p.OpenShelves = withoutKey(p.OpenShelves, id)
+								if !open {
+									p.OpenShelves = append(p.OpenShelves, id)
 								}
+								a.saveSidebar(p)
 							})
 						})
 					})
-				}, nil)
+					animatedReveal(expanded, false, func() {
+						myui.ScrollView().Style(s.MaxHeight(func() float32 { return min(180, a.ctx.Size().Get().Height*.17) }), s.Width(s.Fill)).Children(func() {
+							myui.Dynamic(func() {
+								v := view.Get()
+								myui.Column().Style(s.Padding(0, 8), s.Gap(2)).Children(func() {
+									for _, sess := range rows(v) {
+										render(v, sess, id, 0, false)
+									}
+								})
+							})
+						})
+					}, nil)
+				})
 			})
 		}
 		a.sidebarFooterBar()
@@ -671,7 +689,7 @@ func (a *App) sidebarFooterBar() {
 		).Focusable().Role(myui.RoleButton).
 			Label(func() string { return a.str().Settings }).
 			Tooltip(func() string { return a.str().Settings }).
-			OnClick(func() { a.settingsOpen.Set(true) })
+			OnClick(func() { a.visitSettings(a.settingsSection.Peek()) })
 		settingsBtn.Children(func() {
 			glyph(icSettings, 15, colBarInk)
 			myui.Show(func() bool {
@@ -1068,7 +1086,7 @@ func sidebarTween(on func() bool, duration time.Duration) *myui.Animated {
 	}, myui.Animation{Duration: duration, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)})
 }
 
-func sidebarReveal(open func() bool, together bool, body, closed func()) {
+func animatedReveal(open func() bool, together bool, body, closed func()) {
 	initial := float32(0)
 	if myui.Untrack(open) {
 		initial = 1

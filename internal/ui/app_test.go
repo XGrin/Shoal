@@ -718,7 +718,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	if !tt.HasText("操作") {
 		t.Fatalf("expected command palette groups; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("设置 5"); err != nil {
+	if err := tt.Click("设置 6"); err != nil {
 		t.Fatalf("click Settings scope tab in palette: %v", err)
 	}
 	tt.Frame()
@@ -1034,6 +1034,11 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	if !tt.HasText("思考 1 次") {
 		t.Fatalf("expected completed thinking row '思考 1 次'; texts=%q", tt.Texts())
 	}
+	if !tt.HasText("Checking repository layout before editing.") {
+		t.Fatal("fold removed the thought before its exit animation")
+	}
+	tt.Advance(activityFoldTime)
+	settleFrames(tt)
 	if tt.HasText("Checking repository layout before editing.") {
 		t.Fatalf("expected thought process content collapsed by default")
 	}
@@ -1043,6 +1048,16 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Checking repository layout before editing.") {
 		t.Fatalf("expected thought process content visible after expanding; texts=%q", tt.Texts())
+	}
+	for range 2 {
+		if err := tt.Click("思考 1 次"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(55 * time.Millisecond)
+	}
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("Checking repository layout before editing.") {
+		t.Fatal("stale fold timer removed reopened activity")
 	}
 }
 

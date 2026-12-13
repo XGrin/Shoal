@@ -296,9 +296,9 @@ func (a *App) renderProjectPickerContent() {
 		// Remote host: clean path entry
 		myui.Column().Style(s.Padding(14, 16), s.Gap(10)).Children(func() {
 			myui.Text(cp.RemoteDirHint).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-			if errMsg := a.pickerErr.Get(); errMsg != "" {
-				myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
-			}
+			myui.Show(func() bool { return a.pickerErr.Get() != "" }, func() {
+				myui.Text(a.pickerErr).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			})
 			myui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End)).Children(func() {
 				quietActionPill(cp.AddCurrentDir, true, func() {
 					a.commitPickerPath(host.ID, a.paletteQuery.Peek())
@@ -377,9 +377,9 @@ func (a *App) renderProjectPickerContent() {
 			})
 		})
 
-		if errMsg := a.pickerErr.Get(); errMsg != "" {
-			myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Padding(6, 14, 0, 14))
-		}
+		myui.Show(func() bool { return a.pickerErr.Get() != "" }, func() {
+			myui.Text(a.pickerErr).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Padding(6, 14, 0, 14))
+		})
 
 		// Subdirectory list
 		dirs := listSubdirectories(curDir, filterText)
@@ -563,7 +563,7 @@ func (a *App) renderSearchPaletteContent() {
 		{icon: icFolderPlus, title: cp.AddProject, shortcut: "⇧ ⌘ N", run: func() { a.openProjectPicker("", true, false) }},
 		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: "⌘ B", run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
 		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: "⌘ I", run: func() { a.paletteOpen.Set(false); a.inspectorOpen.Update(func(v bool) bool { return !v }) }},
-		{icon: icSettings, title: cp.Settings, shortcut: "⌘ ,", run: func() { a.paletteOpen.Set(false); a.settingsOpen.Set(true) }},
+		{icon: icSettings, title: cp.Settings, shortcut: "⌘ ,", run: func() { a.paletteOpen.Set(false); a.visitSettings(a.settingsSection.Peek()) }},
 	}
 	for _, it := range allCmds {
 		if match(it.title) {
@@ -622,26 +622,25 @@ func (a *App) renderSearchPaletteContent() {
 
 	var settingsItems []paletteItem
 	allSettings := []struct {
-		ic    *myui.SVG
 		title string
 		sec   int
 	}{
-		{icPalette, cp.Settings + ": " + cp.Appearance, settingsSecAppearance},
-		{icServer, cp.Settings + ": " + cp.Devices, settingsSecHosts},
-		{icCpu, cp.Settings + ": " + cp.Agents, settingsSecProviders},
-		{icFolder, cp.Settings + ": " + cp.Workspaces, settingsSecWorkspaces},
-		{icKeyboard, cp.Settings + ": " + cp.Shortcuts, settingsSecShortcuts},
+		{cp.Settings + ": " + cp.Appearance, settingsSecAppearance},
+		{cp.Settings + ": " + cp.Devices, settingsSecHosts},
+		{cp.Settings + ": " + cp.Agents, settingsSecProviders},
+		{cp.Settings + ": " + cp.Workspaces, settingsSecWorkspaces},
+		{cp.Settings + ": " + cp.Shortcuts, settingsSecShortcuts},
+		{cp.Settings + ": " + sideActivity[a.lang.Get()], settingsSecActivity},
 	}
 	for _, st := range allSettings {
 		st := st
 		if match(st.title) {
 			settingsItems = append(settingsItems, paletteItem{
-				icon:  st.ic,
+				icon:  settingsIcons[st.sec],
 				title: st.title,
 				run: func() {
 					a.paletteOpen.Set(false)
-					a.settingsSection.Set(st.sec)
-					a.settingsOpen.Set(true)
+					a.visitSettings(st.sec)
 				},
 			})
 		}

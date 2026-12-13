@@ -95,6 +95,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		ReadyTimeout:    10 * time.Second,
 	}
 
+	opts.PictureStore = client.NewPictureStore(platformAppDataDir())
 	prefsStore := newPlatformPrefsStore()
 	opts.GetLocalEnginePrefs = prefsStore.Load
 	opts.SetLocalEnginePrefs = prefsStore.Save

@@ -718,7 +718,7 @@ func (a *App) revealSessionInSidebar(key client.SessionKey) {
 	}
 	a.pendingSidebarScroll = targetKey
 	if changed && a.ctx != nil {
-		// Re-ensure visibility after sidebarReveal finishes its 260ms expand animation.
+		// Re-ensure visibility after animatedReveal finishes its 260ms expand animation.
 		a.sidebarScrollCancel = a.ctx.After(280*time.Millisecond, func() {
 			a.sidebarScrollCancel = nil
 			if a.pendingSidebarScroll == targetKey {

@@ -109,7 +109,11 @@ func (a *App) View() {
 			if modeMemo.Peek() == layoutMobile {
 				a.mobileSettings.Set(true)
 			} else {
-				a.settingsOpen.Update(func(v bool) bool { return !v })
+				if a.settingsOpen.Peek() {
+					a.leaveSettings()
+				} else {
+					a.visitSettings(a.settingsSection.Peek())
+				}
 			}
 		})
 		myui.Shortcut(myui.Cmd, myui.KeyN, func() {
@@ -271,12 +275,13 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
 			iconBtn(icPanelLeft, func() string { return a.str().SidebarToggle }, func() {
 				if a.settingsOpen.Peek() {
-					a.settingsOpen.Set(false)
+					a.leaveSettings()
 					return
 				}
 				a.sidebarOpen.Update(func(v bool) bool { return !v })
 			})
 
+			a.navigationButtons()
 			myui.Show(func() bool { return !a.settingsOpen.Get() }, a.sidebarControls)
 			myui.Dynamic(func() {
 				cp := a.str()
@@ -305,7 +310,7 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 			})
 			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 				if a.settingsOpen.Peek() {
-					a.settingsOpen.Set(false)
+					a.leaveSettings()
 				}
 				if mode == layoutDesktop {
 					a.inspectorOpen.Update(func(v bool) bool { return !v })

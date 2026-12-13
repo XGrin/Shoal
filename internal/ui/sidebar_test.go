@@ -384,7 +384,7 @@ func TestSidebarHistory(t *testing.T) {
 	initial := a.activeKey.Peek()
 	other := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
 	a.selectSession(other, false)
-	a.sidebarBack = append(a.sidebarBack, client.SessionKey{HostID: "missing", SessionID: "missing"})
+	a.sidebarBack = append(a.sidebarBack, sidebarRoute{key: client.SessionKey{HostID: "missing", SessionID: "missing"}})
 	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
 	if a.activeKey.Peek() != initial {
 		t.Fatal("back failed")
@@ -497,7 +497,7 @@ func TestSidebarRevealMotion(t *testing.T) {
 		tt := myui.NewTester(func() {
 			myui.Column().Style(s.Width(200)).Children(func() {
 				sidebarHeading("项目", 2, open.Get, func() { open.Set(!open.Peek()) })
-				sidebarReveal(open.Get, together, func() { myui.Text("内容").Style(s.Height(100)) }, nil)
+				animatedReveal(open.Get, together, func() { myui.Text("内容").Style(s.Height(100)) }, nil)
 				myui.Text("下一组")
 			})
 		}, 300, 400)
@@ -1165,4 +1165,127 @@ func TestSidebarInlineSessionRename(t *testing.T) {
 		t.Fatalf("unexpected untracked reads: %v", u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestHistoryRestoresDraftSettingsAndBranches(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1100, 740)
+	defer tt.Close()
+	settleFrames(tt)
+	first := a.activeKey.Peek()
+	a.createSession(first.HostID, "", false)
+	a.draft.Set("待发送的消息")
+	a.visitSettings(settingsSecActivity)
+	a.visitSettings(settingsSecAppearance)
+	settleFrames(tt)
+	back := func() { tt.Key(myui.Cmd, myui.KeyBracketLeft); settleFrames(tt) }
+	back()
+	if !a.settingsOpen.Peek() || a.settingsSection.Peek() != settingsSecActivity {
+		t.Fatal("settings history")
+	}
+	back()
+	if a.settingsOpen.Peek() || a.draft.Peek() != "待发送的消息" {
+		t.Fatal("draft lost")
+	}
+	back()
+	if a.activeKey.Peek() != first {
+		t.Fatal("session not restored")
+	}
+	if err := tt.Click("前进"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if a.draft.Peek() != "待发送的消息" {
+		t.Fatal("forward lost draft")
+	}
+	a.selectSession(first, false)
+	if len(a.sidebarForward) != 0 {
+		t.Fatal("forward branch retained")
+	}
+}
+
+func TestHistorySkipsDuplicateAndRestoresDraftShortcut(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1100, 740)
+	defer tt.Close()
+	settleFrames(tt)
+	first := a.activeKey.Peek()
+	a.createSession(first.HostID, "", false)
+	a.draft.Set("第一份草稿")
+	a.createSession(first.HostID, "", false)
+	a.draft.Set("第二份草稿")
+	tt.Key(myui.Cmd, myui.KeyComma)
+	settleFrames(tt)
+	if !a.settingsOpen.Peek() {
+		t.Fatal("settings shortcut")
+	}
+	back := func() { tt.Key(myui.Cmd, myui.KeyBracketLeft); settleFrames(tt) }
+	back()
+	if a.settingsOpen.Peek() || a.draft.Peek() != "第二份草稿" {
+		t.Fatal("settings history lost draft")
+	}
+	a.sidebarBack = append(a.sidebarBack, a.currentRoute())
+	back()
+	if a.draft.Peek() != "第一份草稿" {
+		t.Fatal("duplicate history entry blocked previous draft")
+	}
+	a.locationMenuOpen.Set(true)
+	back()
+	if a.activeKey.Peek() != first || a.locationMenuOpen.Peek() {
+		t.Fatal("session restored with draft location picker")
+	}
+}
+
+func TestDragSessionIntoEmptyArchive(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	from, ok := tt.Find("Codex 流式输出与取消验证")
+	if !ok {
+		t.Fatal("missing source")
+	}
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(myui.Point{X: 105, Y: 560})
+	settleFrames(tt)
+	target, ok := tt.Find("已归档")
+	if !ok {
+		t.Fatal("empty archive not available during drag")
+	}
+	tt.MoveTo(target.Center())
+	tt.Frame()
+	tt.Release(target.Center())
+	settleFrames(tt)
+	if !slices.Contains(a.sidebarPrefs.Peek().Archived, client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}) {
+		t.Fatal("archive drop failed")
+	}
+}
+
+func TestLocationBranchPickerDetached(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	a.createSession("local-mac", "", false)
+	ws := a.currentWorkspace()
+	list := myui.NewSignalFunc([]client.Worktree{{Path: ws.RootPath, Head: "112233445566"}, {Path: "/private/independent-checkout", Head: "abcdef334455"}}, nil)
+	tt := myui.NewTester(func() { a.locationPicker(myui.NewSignal(branchesReady), list) }, 350, 500)
+	defer tt.Close()
+	settleFrames(tt)
+	if !tt.HasText("没有分支") || tt.HasText(ws.RootPath) || tt.HasText("/private/independent-checkout") {
+		t.Fatalf("unexpected branch list %v", tt.Texts())
+	}
+	list.Set([]client.Worktree{{Path: ws.RootPath, Branch: "main", Branches: []string{"main", "feature"}}, {Path: "/other", Branch: "topic"}})
+	settleFrames(tt)
+	if err := tt.Click("topic"); err != nil {
+		t.Fatal(err)
+	}
+	if a.draftLocation.Peek().WorktreePath != "/other" {
+		t.Fatal("wrong checkout")
+	}
+	a.draftLocation.Set(client.SessionLocation{NewWorktree: true})
+	settleFrames(tt)
+	if err := tt.Click("main"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.draftLocation.Peek(); !got.NewWorktree || got.WorktreeBase != "refs/heads/main" {
+		t.Fatalf("wrong base %+v", got)
+	}
 }

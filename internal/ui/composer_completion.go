@@ -106,7 +106,7 @@ func (a *App) runComposerCommand(text string) bool {
 		if mobile {
 			a.mobileSettings.Set(true)
 		} else {
-			a.settingsOpen.Set(true)
+			a.visitSettings(a.settingsSection.Peek())
 		}
 	case "/stop":
 		if !myui.Untrack(a.parentRunning) {

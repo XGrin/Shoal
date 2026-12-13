@@ -23,11 +23,11 @@ var (
 	icPointer    = parseIcon(`<path d="M4 3 21 10 13 13 10 21Z"/>`)
 	icPin        = parseIcon(`<path d="M8 3h8l-1 8 4 4H5l4-4zM12 15v7"/>`)
 	icTrash      = parseIcon(`<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>`)
-	icBack       = parseIcon(`<path d="M3 12h18M11 4l-8 8 8 8"/>`)
-	icNext       = parseIcon(`<path d="M3 12h18M13 4l8 8-8 8"/>`)
+	icBack       = icArrowLeft
+	icNext       = parseIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icGlobe, icArrowDown, icPointer, icPull} {
+		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icGlobe, icArrowDown, icPointer, icPull} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)
@@ -45,25 +45,6 @@ func sidebarProjectIcon(p client.SidebarPrefs) {
 	myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icPointer, 10, colTextSecondary) })
 }
 
-func (a *App) stepSidebar(from, to *[]client.SessionKey) {
-	for len(*from) > 0 {
-		i := len(*from) - 1
-		key := (*from)[i]
-		*from = (*from)[:i]
-		cur := a.activeKey.Peek()
-		if cur == key || !slices.ContainsFunc(a.sessionsByH.Peek()[key.HostID], func(sess client.Session) bool { return sess.Key() == key }) {
-			continue
-		}
-		a.sidebarStepping = true
-		a.openAndRevealSession(key, false)
-		a.sidebarStepping = false
-		if a.activeKey.Peek() == key && cur.SessionID != "" {
-			*to = append(*to, cur)
-		}
-		return
-	}
-}
-
 func (a *App) sidebarControls() {
 	myui.Shortcut(myui.Cmd|myui.Shift, myui.KeyP, func() {
 		key := a.activeKey.Peek()
@@ -76,8 +57,6 @@ func (a *App) sidebarControls() {
 			a.placeSession(key, "pinned")
 		}
 	})
-	iconBtn(icBack, func() string { return sideBack[a.lang.Get()] }, func() { a.stepSidebar(&a.sidebarBack, &a.sidebarForward) }).Style(s.Width(24))
-	iconBtn(icNext, func() string { return sideForward[a.lang.Get()] }, func() { a.stepSidebar(&a.sidebarForward, &a.sidebarBack) }).Style(s.Width(24))
 	myui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center), s.Radius(6), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return sideSidebarViewOptions[a.lang.Get()] }).PopoverMenuButton(func(m *myui.Menu) {
 		lang := a.lang.Peek()
 		p := a.sidebarPrefs.Peek()
@@ -89,7 +68,7 @@ func (a *App) sidebarControls() {
 		}
 		heading := func(text [2]string) { m.Separator(); m.Item(text[lang]).Disabled(true) }
 		styleSidebarMenu(m)
-		item(sideActivity, icArchive).Trailing(checkMark(p.Recent)).OnClick(func() {
+		item(sideActivity, settingsIcons[settingsSecActivity]).Trailing(checkMark(p.Recent)).OnClick(func() {
 			next := a.sidebarPrefs.Peek()
 			next.Recent = !next.Recent
 			a.saveSidebar(next)
@@ -98,10 +77,9 @@ func (a *App) sidebarControls() {
 			}
 		})
 		item(sideActivitySettings, icSettings).OnClick(func() {
-			a.settingsSection.Set(settingsSecActivity)
-			a.settingsOpen.Set(true)
+			a.visitSettings(settingsSecActivity)
 		})
-		item(sideAddProject, icPlus).OnClick(func() { a.openProjectPicker("", true, false) })
+		item(sideAddProject, icFolderPlus).OnClick(func() { a.openProjectPicker("", true, false) })
 		heading(sideOrganize)
 		for _, device := range []bool{p.DeviceFirst, !p.DeviceFirst} {
 			label, icon, hidden := sideByProject, icFolder, p.SkipProject

@@ -30,7 +30,7 @@ func ValidateAttachments(files []Attachment) error {
 		if remaining < 0 {
 			return errors.New("attachments exceed 2 MiB")
 		}
-		if len(f.Name) == 0 || len(f.Name) > 255 || f.Name == "." || f.Name == ".." || strings.ContainsAny(f.Name, "/\\\r\n\x00") || len(f.Data) == 0 {
+		if !ValidAttachmentName(f.Name) || len(f.Data) == 0 {
 			return errors.New("invalid or empty attachment")
 		}
 		switch f.MIME {
@@ -66,4 +66,8 @@ type Completion struct {
 	Value  string `json:"value"`
 	Detail string `json:"detail,omitempty"`
 	Skill  bool   `json:"skill,omitempty"`
+}
+
+func ValidAttachmentName(name string) bool {
+	return !(len(name) == 0 || len(name) > 255 || name == "." || name == ".." || strings.ContainsAny(name, "/\\\r\n\x00"))
 }

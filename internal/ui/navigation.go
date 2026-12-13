@@ -1,0 +1,199 @@
+package ui
+
+import (
+	"runtime"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
+)
+
+type sidebarRoute struct {
+	key      client.SessionKey
+	settings bool
+	section  int
+	draft    *homeDraft
+}
+
+type homeDraft struct {
+	workspace, text, provider, model, permission string
+	location                                     client.SessionLocation
+	effort                                       float64
+	files                                        []protocol.Attachment
+	chats                                        []chatMention
+}
+
+func (a *App) currentRoute() sidebarRoute {
+	r := sidebarRoute{key: a.activeKey.Peek(), settings: a.settingsOpen.Peek(), section: a.settingsSection.Peek()}
+	if r.key.SessionID == "" {
+		r.key.HostID = a.activeHost.Peek()
+		if a.historyDraft == nil {
+			a.historyDraft = &homeDraft{}
+		}
+		r.draft = a.historyDraft
+		*r.draft = homeDraft{
+			workspace: a.draftWorkspaceID.Peek(), location: a.draftLocation.Peek(), text: a.draft.Peek(),
+			provider: a.provider.Peek(), model: a.model.Peek(), permission: a.permission.Peek(), effort: a.reasoningEffort.Peek(),
+			files: a.compose.files.Peek(), chats: a.compose.chats.Peek(),
+		}
+	}
+	return r
+}
+
+func (r sidebarRoute) same(other sidebarRoute) bool {
+	return r.key == other.key && r.draft == other.draft && r.settings == other.settings && (!r.settings || r.section == other.section)
+}
+
+func pushRoute(stack []sidebarRoute, r sidebarRoute) []sidebarRoute {
+	if r.key.HostID == "" || len(stack) > 0 && stack[len(stack)-1].same(r) {
+		return stack
+	}
+	if len(stack) >= 64 {
+		stack[0] = sidebarRoute{}
+		stack = stack[1:]
+	}
+	return append(stack, r)
+}
+
+func (a *App) recordNavigation() {
+	if a.sidebarStepping {
+		return
+	}
+	cur := a.currentRoute()
+	if cur.key.HostID == "" {
+		return
+	}
+	a.sidebarBack = pushRoute(a.sidebarBack, cur)
+	a.sidebarForward = nil
+	a.historyRevision.Set(a.historyRevision.Peek() + 1)
+}
+
+func (a *App) visitSettings(section int) {
+	if !a.settingsOpen.Peek() || a.settingsSection.Peek() != section {
+		a.recordNavigation()
+	}
+	a.settingsSection.Set(section)
+	a.settingsOpen.Set(true)
+}
+
+func (a *App) leaveSettings() {
+	if !a.settingsOpen.Peek() {
+		return
+	}
+	a.recordNavigation()
+	a.settingsOpen.Set(false)
+}
+
+func (a *App) replaceDraft(key client.SessionKey) {
+	// Settings entries opened from this draft now belong to its accepted session.
+	draft := a.historyDraft
+	a.sidebarStepping = true
+	a.selectSession(key, false)
+	a.sidebarStepping = false
+	if a.activeKey.Peek() != key {
+		return
+	}
+	if draft != nil {
+		for i, r := range a.sidebarBack {
+			if r.draft == draft {
+				a.sidebarBack[i].key = key
+				a.sidebarBack[i].draft = nil
+			}
+		}
+	}
+	a.sidebarForward = nil
+	a.historyRevision.Set(a.historyRevision.Peek() + 1)
+}
+
+func (a *App) canVisit(r sidebarRoute) bool {
+	if r.draft != nil {
+		if a.hostByIDPeek(r.key.HostID).ID == "" {
+			return false
+		}
+		if r.draft.workspace == "" {
+			return true
+		}
+		for _, w := range a.workspacesByH.Peek()[r.key.HostID] {
+			if w.ID == r.draft.workspace {
+				return true
+			}
+		}
+		return false
+	}
+	_, ok := findSessionInList(a.sessionsByH.Peek()[r.key.HostID], r.key.SessionID)
+	return ok
+}
+
+func (a *App) stepSidebar(from, to *[]sidebarRoute) {
+	cur := a.currentRoute()
+	a.sidebarStepping = true
+	defer func() { a.sidebarStepping = false; a.historyRevision.Set(a.historyRevision.Peek() + 1) }()
+	for len(*from) > 0 {
+		i := len(*from) - 1
+		r := (*from)[i]
+		if cur.same(r) || !a.canVisit(r) {
+			(*from)[i] = sidebarRoute{}
+			*from = (*from)[:i]
+			continue
+		}
+		if d := r.draft; d != nil && (d != cur.draft || cur.key != r.key) {
+			if d.location.NoProject || d.workspace == "" {
+				a.draftWithoutProject(r.key.HostID, false)
+			} else {
+				a.createSession(r.key.HostID, d.workspace, false)
+			}
+			a.historyDraft = d
+			a.draftLocation.Set(d.location)
+			a.provider.Set(d.provider)
+			a.model.Set(d.model)
+			a.permission.Set(d.permission)
+			a.reasoningEffort.Set(d.effort)
+			a.compose.files.Set(d.files)
+			a.compose.chats.Set(d.chats)
+			a.draft.Set(d.text)
+		} else if cur.key != r.key {
+			a.openAndRevealSession(r.key, false)
+			if a.activeKey.Peek() != r.key {
+				return
+			}
+		}
+		a.settingsSection.Set(r.section)
+		a.settingsOpen.Set(r.settings)
+		(*from)[i] = sidebarRoute{}
+		*from = (*from)[:i]
+		*to = pushRoute(*to, cur)
+		return
+	}
+}
+
+func (a *App) navigationButtons() {
+	button := func(icon *myui.SVG, label [2]string, key, systemKey, arrow myui.Key, from, to *[]sidebarRoute) {
+		disabled := func() bool {
+			a.historyRevision.Get()
+			a.sessionsByH.Get()
+			a.workspacesByH.Get()
+			a.hosts.Get()
+			cur := sidebarRoute{key: a.activeKey.Get(), settings: a.settingsOpen.Get(), section: a.settingsSection.Get()}
+			if cur.key.SessionID == "" {
+				cur.key.HostID = a.activeHost.Get()
+				cur.draft = a.historyDraft
+			}
+			for i := len(*from) - 1; i >= 0; i-- {
+				if !cur.same((*from)[i]) && a.canVisit((*from)[i]) {
+					return false
+				}
+			}
+			return true
+		}
+		goThere := func() { a.stepSidebar(from, to) }
+		myui.Shortcut(myui.Cmd, key, goThere)
+		myui.Shortcut(0, systemKey, goThere)
+		if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
+			myui.Shortcut(myui.Alt, arrow, goThere)
+		}
+		iconBtn(icon, func() string { return label[a.lang.Get()] }, goThere).Style(s.Width(24), s.Height(24)).Disabled(disabled)
+	}
+	button(icBack, sideBack, myui.KeyBracketLeft, myui.KeyBack, myui.KeyLeft, &a.sidebarBack, &a.sidebarForward)
+	button(icNext, sideForward, myui.KeyBracketRight, myui.KeyForward, myui.KeyRight, &a.sidebarForward, &a.sidebarBack)
+}

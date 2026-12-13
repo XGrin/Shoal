@@ -37,6 +37,7 @@ func main() {
 	applyNativeTheme(initialTheme)
 
 	opts := shoalui.Options{
+
 		Theme:         initialTheme,
 		Lang:          parseLang(*langFlag),
 		OnThemeChange: applyNativeTheme,
@@ -45,7 +46,7 @@ func main() {
 	c, cleanup := initClient(bf, &opts)
 	if cleanup != nil {
 		var once sync.Once
-		runCleanup := func() { once.Do(cleanup) }
+		runCleanup := func() { once.Do(func() { cleanup(); opts.PictureStore.Flush() }) }
 		mygo.App.OnQuit(runCleanup)
 		defer runCleanup()
 	}

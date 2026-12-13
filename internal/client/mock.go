@@ -408,6 +408,9 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	instant := m.opts.InstantStreaming
 	interval := m.opts.StreamInterval
 	m.mu.Unlock()
+	if opts.OnStarted != nil {
+		opts.OnStarted(key, turnID)
+	}
 
 	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sessCopy})
 	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: userCopy.ID, Item: &userCopy})

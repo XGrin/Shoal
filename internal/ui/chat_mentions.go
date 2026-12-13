@@ -97,49 +97,46 @@ func prepareChats(host, draft string, refs []chatMention, opts client.SendOption
 	return messageText(b.String(), files), opts
 }
 
-func (a *App) userText(r *transcriptRow) myui.Element {
-	if !chatLink.MatchString(r.text.Peek()) {
-		return myui.Text(r.text).Selectable()
+func (a *App) userText(text string) myui.Element {
+	if !chatLink.MatchString(text) {
+		return myui.Text(text).Selectable()
 	}
 	host := a.activeKey.Peek().HostID
 	return myui.RichText(func() {
-		myui.Dynamic(func() {
-			text := r.text.Get()
-			pos := 0
-			for _, m := range chatLink.FindAllStringSubmatchIndex(text, -1) {
-				if inCodeFence(text[:m[0]]) {
+		pos := 0
+		for _, m := range chatLink.FindAllStringSubmatchIndex(text, -1) {
+			if inCodeFence(text[:m[0]]) {
+				continue
+			}
+			if pos < m[0] {
+				myui.Text(text[pos:m[0]])
+			}
+			key := client.SessionKey{HostID: host, SessionID: text[m[4]:m[5]]}
+			if m[6] >= 0 {
+				id, err := base64.RawURLEncoding.DecodeString(text[m[6]:m[7]])
+				if err != nil {
+					myui.Text(text[m[0]:m[1]])
+					pos = m[1]
 					continue
 				}
-				if pos < m[0] {
-					myui.Text(text[pos:m[0]])
-				}
-				key := client.SessionKey{HostID: host, SessionID: text[m[4]:m[5]]}
-				if m[6] >= 0 {
-					id, err := base64.RawURLEncoding.DecodeString(text[m[6]:m[7]])
-					if err != nil {
-						myui.Text(text[m[0]:m[1]])
-						pos = m[1]
-						continue
-					}
-					key.HostID = string(id)
-				}
-				title := unescapeChat.Replace(text[m[2]:m[3]])
-				myui.Row().Focusable().Role(myui.RoleButton).Label(title).Style(s.Align(s.Center), s.Gap(2), s.Padding(1, chipPad), s.Radius(chatRadius), s.Background(chatBackground), s.Cursor(s.CursorPointer), s.MaxWidth(460)).OnClick(func() {
-					if slices.ContainsFunc(a.sessionsByH.Peek()[key.HostID], func(sess client.Session) bool { return sess.Key() == key && sess.ParentSessionID == "" }) {
-						a.openAndRevealSession(key, false)
-					} else {
-						a.notifyToast([2]string{"会话已不可用", "Conversation unavailable"}[a.lang.Peek()], "error")
-					}
-				}).Children(func() {
-					glyph(icChat, chatIconSize, colTextSecondary)
-					myui.Text(chatLabel(title)).Style(s.FontSize(14), s.MinWidth(0), s.MaxLines(1))
-				})
-				pos = m[1]
+				key.HostID = string(id)
 			}
-			if pos < len(text) {
-				myui.Text(text[pos:])
-			}
-		})
+			title := unescapeChat.Replace(text[m[2]:m[3]])
+			myui.Row().Focusable().Role(myui.RoleButton).Label(title).Style(s.Align(s.Center), s.Gap(2), s.Padding(1, chipPad), s.Radius(chatRadius), s.Background(chatBackground), s.Cursor(s.CursorPointer), s.MaxWidth(460)).OnClick(func() {
+				if slices.ContainsFunc(a.sessionsByH.Peek()[key.HostID], func(sess client.Session) bool { return sess.Key() == key && sess.ParentSessionID == "" }) {
+					a.openAndRevealSession(key, false)
+				} else {
+					a.notifyToast([2]string{"会话已不可用", "Conversation unavailable"}[a.lang.Peek()], "error")
+				}
+			}).Children(func() {
+				glyph(icChat, chatIconSize, colTextSecondary)
+				myui.Text(chatLabel(title)).Style(s.FontSize(14), s.MinWidth(0), s.MaxLines(1))
+			})
+			pos = m[1]
+		}
+		if pos < len(text) {
+			myui.Text(text[pos:])
+		}
 	}).Selectable()
 }
 

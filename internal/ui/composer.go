@@ -845,6 +845,7 @@ func (a *App) modelTrigger() {
 				prefs := a.agentPrefs.Get()
 				cp := a.str()
 				q := strings.ToLower(strings.TrimSpace(a.modelSearchQuery.Get()))
+				modelTab := a.modelPickerTab.Get()
 
 				pickModel := func(prov client.Provider, mi client.ModelInfo) {
 					prevLevels := a.effortLevelsFor(h, curProv, curModel)
@@ -884,13 +885,12 @@ func (a *App) modelTrigger() {
 					if len(groups) == 0 {
 						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", "", false, false, func() {
 							a.modelMenuOpen.Set(false)
-							a.settingsSection.Set(settingsSecProviders)
-							a.settingsOpen.Set(true)
+							a.visitSettings(settingsSecProviders)
 						}, nil)
 						return
 					}
 
-					activeTab := resolveTab(a.modelPickerTab.Get(), groups)
+					activeTab := resolveTab(modelTab, groups)
 					type rowEntry struct {
 						prov client.Provider
 						mi   client.ModelInfo

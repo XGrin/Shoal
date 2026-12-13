@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"strings"
 	"sync"
 	"testing"
@@ -186,7 +189,8 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	}
 
 	projDir := t.TempDir()
-	app1 := NewApp(ec1, Options{
+	pictureDir := t.TempDir()
+	app1 := NewApp(ec1, Options{PictureStore: client.NewPictureStore(pictureDir),
 		Theme: ThemeDark,
 		Lang:  LangZH,
 		PickDirectory: func() (string, error) {
@@ -228,6 +232,13 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if err := tt1.Focus("Message composer"); err != nil {
 		t.Fatalf("focus composer: %v", err)
 	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 6))); err != nil {
+		t.Fatal(err)
+	}
+	if !app1.attach(protocol.Attachment{Name: "preview.png", Data: picture.Bytes(), MIME: "image/png"}) {
+		t.Fatal("attach")
+	}
 	tt1.Type("运行客户端测试")
 	tt1.Frame()
 	if err := tt1.Click("发送"); err != nil {
@@ -241,6 +252,16 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 			tt1.HasText("命令权限确认") && tt1.HasText("高风险") && tt1.HasText("Run go test ./internal/client")
 	})
 
+	waitForUI(t, tt1, time.Second, "sent image tile", func() bool {
+		_, ok := tt1.Find("preview.png")
+		return ok && tt1.HasText("运行客户端测试") && !tt1.HasText("📎 preview.png")
+	})
+	if err := tt1.Click("preview.png"); err != nil {
+		t.Fatal(err)
+	}
+	tt1.Key(0, myui.KeyEscape)
+	tt1.Advance(350 * time.Millisecond)
+	settleFrames(tt1)
 	// Approve and verify streaming assistant reply + live tool completion output.
 	if err := tt1.Click("允许执行"); err != nil {
 		t.Fatalf("click approve: %v", err)
@@ -267,6 +288,8 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if got := tt1.Clipboard(); got != "go test ./internal/client" {
 		t.Fatalf("copied command = %q", got)
 	}
+	tt1.Advance(350 * time.Millisecond)
+	settleFrames(tt1)
 	if err := tt1.Click("复制输出"); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +395,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		Token: tok,
 	})
 	// During a dev restart the handshake can finish before the first window mounts.
-	app2 := NewApp(ec2, Options{Theme: ThemeDark, Lang: LangZH})
+	app2 := NewApp(ec2, Options{PictureStore: client.NewPictureStore(pictureDir), Theme: ThemeDark, Lang: LangZH})
 	if err := ec2.ConnectHost(ctx, "local"); err != nil {
 		t.Fatalf("ConnectHost ec2: %v", err)
 	}
@@ -410,6 +433,8 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Fatalf("earlier history should complete the open group and preserve the line count; texts=%q", tt2.Texts())
 	}
 
+	app2.listEl.ScrollTo(0, s.Start)
+	waitForUI(t, tt2, 2*time.Second, "reopened sent picture", func() bool { _, ok := tt2.Find("preview.png"); return ok })
 	// Verify real Engine session.delete removes session cleanly from SQLite and UI.
 	delKey := app2.activeKey.Peek()
 	app2.deleteSession(delKey)

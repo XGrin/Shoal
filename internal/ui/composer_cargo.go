@@ -26,6 +26,7 @@ type queuedMessage struct {
 }
 
 type composerState struct {
+	pictures   *myui.Signal[[]*sentPictures]
 	chats      *myui.Signal[[]chatMention]
 	savedChats map[client.SessionKey][]chatMention
 	files      *myui.Signal[[]protocol.Attachment]
@@ -39,6 +40,7 @@ type composerState struct {
 
 func newComposerState() composerState {
 	return composerState{
+		pictures:   myui.NewSignalFunc[[]*sentPictures](nil, nil),
 		chats:      myui.NewSignalFunc[[]chatMention](nil, nil),
 		savedChats: make(map[client.SessionKey][]chatMention),
 		files:      myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
@@ -83,40 +85,18 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	delete(c.waiting, key)
 	delete(c.saved, key)
 	delete(c.savedChats, key)
+	c.forgetPictures(func(k client.SessionKey) bool { return k == key })
 	if hadQueue {
 		c.revision.Set(c.revision.Peek() + 1)
 	}
 }
 
 func (c *composerState) purgeHost(hostID string) {
-	changed := false
-	for k := range c.queues {
-		if k.HostID == hostID {
-			delete(c.queues, k)
-			changed = true
-		}
-	}
-	for k := range c.waiting {
-		if k.HostID == hostID {
-			delete(c.waiting, k)
-		}
-	}
-	for k := range c.saved {
-		if k.HostID == hostID {
-			delete(c.saved, k)
-		}
-	}
-	for k := range c.savedChats {
-		if k.HostID == hostID {
-			delete(c.savedChats, k)
-		}
-	}
-	if changed {
-		c.revision.Set(c.revision.Peek() + 1)
-	}
+	c.pruneSessions(hostID, nil)
 }
 
 func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
+	c.forgetPictures(func(k client.SessionKey) bool { return k.HostID == hostID && !live[k.SessionID] })
 	changed := false
 	for k := range c.queues {
 		if k.HostID == hostID && !live[k.SessionID] {
@@ -265,18 +245,21 @@ func (a *App) cargoView() {
 		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(94)).Children(func() {
 			myui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 				for i, f := range files {
-					myui.Row().Style(s.Align(s.Center), s.Background(colSurfaceSubtle), s.Radius(10), s.Padding(4, 5), s.Gap(5), s.MaxWidth(216)).Children(func() {
-						if strings.HasPrefix(f.MIME, "image/") {
-							if b := a.compose.cachedThumb(f.Data); b != nil {
-								myui.Image(b).Style(s.Width(32), s.Height(32), s.Radius(6))
-							} else {
-								glyph(icFile, 16, colTextSecondary)
-							}
-						} else {
-							glyph(icFile, 16, colTextSecondary)
+					remove := func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) }
+					label := [2]string{"移除 ", "Remove "}[lang] + f.Name
+					if isPicture(f) {
+						if bm := a.compose.cachedThumb(f.Data); bm != nil {
+							myui.Box().Style(s.Width(60), s.Height(60), s.Position(s.Relative), s.Enter(s.Scale(.9), s.Opacity(0)), chatMotion).Children(func() {
+								pictureTile(bm, f.Name, 56, 56)
+								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(19), s.Height(19), s.Radius(10), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm))
+							})
+							continue
 						}
+					}
+					myui.Row().Style(s.Align(s.Center), s.Background(colSurfaceSubtle), s.Radius(10), s.Padding(4, 5), s.Gap(5), s.MaxWidth(216)).Children(func() {
+						glyph(icFile, 16, colTextSecondary)
 						myui.Text(f.Name).Style(s.MaxLines(1), s.MinWidth(0), s.FontSize(12))
-						iconBtn(icClose, [2]string{"移除 ", "Remove "}[lang]+f.Name, func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) })
+						iconBtn(icClose, label, remove)
 					})
 				}
 			})
