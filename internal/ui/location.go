@@ -202,6 +202,9 @@ func (a *App) composerLocationButton() {
 			host, ws := a.chatTargetHost(), a.currentWorkspace()
 			parts := []string{host.Name}
 			if ws.ID == "" {
+				if a.activeSessionProjectRemoved() {
+					return strings.Join(append(parts, projRemovedLabel[a.lang.Get()]), "  ›  ")
+				}
 				return strings.Join(append(parts, a.str().NoProject), "  ›  ")
 			}
 			parts = append(parts, ws.Name)
@@ -273,6 +276,14 @@ func locationPanel(panel myui.Element, width float32) {
 }
 
 func locationRow(icon *myui.SVG, title, detail string, selected bool, action func()) myui.Element {
+	return locationRowItem(icon, nil, title, detail, selected, action)
+}
+
+func locationProjectRow(ws client.Workspace, title, detail string, selected bool, action func()) myui.Element {
+	return locationRowItem(nil, &ws, title, detail, selected, action)
+}
+
+func locationRowItem(icon *myui.SVG, ws *client.Workspace, title, detail string, selected bool, action func()) myui.Element {
 	row := myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(8),
 		s.MinHeight(28), s.Padding(4, 10), s.Radius(4))
 	if action != nil {
@@ -289,16 +300,10 @@ func locationRow(icon *myui.SVG, title, detail string, selected bool, action fun
 	row.Children(func() {
 		if icon != nil {
 			glyph(icon, 15, colTextSecondary)
+		} else if ws != nil && ws.ID != "" {
+			projectTile(*ws, 18)
 		} else {
-			initial := ""
-			for _, ch := range title {
-				initial = strings.ToUpper(string(ch))
-				break
-			}
-			myui.Box().Style(s.Width(18), s.Height(18), s.NoShrink(true), s.Background(s.Hex("#498afa")),
-				s.Radius(4), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				myui.Text(initial).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")))
-			})
+			projectTile(client.Workspace{Name: title}, 18)
 		}
 		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			myui.Text(title).Style(s.MaxLines(1), s.FontSize(13), s.TextColor(s.Palette.Text))
@@ -340,10 +345,14 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		if sess := a.activeSess.Peek(); sess.ID != "" {
 			locationRow(icLaptop, h.Name, "", false, nil)
 			if ws.ID == "" {
-				locationRow(icFolder, a.strPeek().NoProject, "", false, nil)
+				lbl := a.strPeek().NoProject
+				if sess.WorkspaceID != "" && h.ConnState == client.ConnConnected {
+					lbl = projRemovedLabel[lang]
+				}
+				locationRow(icFolder, lbl, "", false, nil)
 				return
 			}
-			locationRow(nil, ws.Name, "", false, nil)
+			locationProjectRow(ws, ws.Name, "", false, nil)
 			if sess.CWD != "" && !paths.same(sess.CWD, ws.RootPath) {
 				locationRow(icGitBranch, isolated, "", false, nil)
 			} else {
@@ -352,7 +361,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			return
 		}
 		var active *myui.Signal[bool]
-		submenu := func(icon *myui.SVG, title string, build func()) {
+		submenu := func(icon *myui.SVG, wsIcon *client.Workspace, title string, build func()) {
 			open := myui.NewSignal(false)
 			ctx := myui.Current()
 			var cancel func()
@@ -376,7 +385,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				active = open
 				open.Set(true)
 			}
-			row := locationRow(icon, title, "", false, show)
+			row := locationRowItem(icon, wsIcon, title, "", false, show)
 			row.OnHover(func(inside bool) {
 				hover(inside)
 				if inside {
@@ -390,7 +399,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				build()
 			}, myui.Placement{Side: myui.SideRight, Align: s.Start, Offset: 6})
 		}
-		submenu(icLaptop, h.Name, func() {
+		submenu(icLaptop, nil, h.Name, func() {
 			for _, host := range a.hosts.Peek() {
 				locationRow(icLaptop, host.Name, "", host.ID == h.ID, func() {
 					if host.ID == h.ID {
@@ -409,17 +418,25 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			}
 		})
 		project := ws.Name
+		var projectIcon *myui.SVG
+		var projectWS *client.Workspace
 		if project == "" {
 			project = a.strPeek().NoProject
+			projectIcon = icFolder
+		} else {
+			wsCopy := ws
+			projectWS = &wsCopy
 		}
-		submenu(nil, project, func() {
+		submenu(projectIcon, projectWS, project, func() {
 			filter := myui.NewSignal("")
+			debouncedFilter := debouncedString(filter, searchDebounceDelay)
 			locationSearch(filter, [2]string{"搜索项目…", "Search projects…"}[lang])
 			myui.ScrollView().Style(s.Width(s.Fill), s.Gap(4), s.MaxHeight(180)).Children(func() {
 				myui.Dynamic(func() {
+					q := strings.ToLower(strings.TrimSpace(debouncedFilter.Get()))
 					for _, target := range a.workspacesByH.Get()[h.ID] {
-						if strings.Contains(strings.ToLower(target.Name), strings.ToLower(filter.Get())) {
-							locationRow(nil, target.Name, "", target.ID == ws.ID, func() {
+						if q == "" || strings.Contains(strings.ToLower(target.Name), q) {
+							locationProjectRow(target, target.Name, "", target.ID == ws.ID, func() {
 								a.draftWorkspaceID.Set(target.ID)
 								choose(client.SessionLocation{})
 							})
@@ -444,7 +461,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		if loc.NewWorktree || loc.WorktreePath != "" {
 			title, icon = isolated, icGitBranch
 		}
-		submenu(icon, title, func() {
+		submenu(icon, nil, title, func() {
 			setMode := func(newTree bool) {
 				if !newTree && loc.WorktreePath != "" {
 					choose(client.SessionLocation{})
@@ -486,6 +503,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			})
 		})
 
+		debouncedQuery := debouncedString(query, searchDebounceDelay)
 		search := locationSearch(query, [2]string{"搜索分支…", "Search branches…"}[lang])
 		search.AutoFocus()
 		var rows []locationBranch
@@ -509,11 +527,21 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				a.locationMenuOpen.Set(false)
 				return true
 			}
-			if len(rows) == 0 {
-				return k.Key == myui.KeyEnter || k.Key == myui.KeyUp || k.Key == myui.KeyDown
-			}
 			if k.Mods != 0 {
 				return false
+			}
+			if k.Key == myui.KeyEnter && query.Peek() != debouncedQuery.Peek() {
+				filter := strings.ToLower(strings.TrimSpace(query.Peek()))
+				for _, ref := range myui.Untrack(refs) {
+					if strings.Contains(strings.ToLower(ref.name), filter) {
+						pick(ref)
+						return true
+					}
+				}
+				return true
+			}
+			if len(rows) == 0 {
+				return k.Key == myui.KeyEnter || k.Key == myui.KeyUp || k.Key == myui.KeyDown
 			}
 			i := cursor.Peek()
 			switch k.Key {
@@ -538,7 +566,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			status := state.Get()
 			list := refs()
 			curLoc := a.draftLocation.Get()
-			term := strings.TrimSpace(query.Get())
+			term := strings.TrimSpace(debouncedQuery.Get())
 			filter := strings.ToLower(term)
 			rows = nil
 			selectedIndex := 0

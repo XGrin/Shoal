@@ -27,7 +27,7 @@ var (
 	icNext       = parseIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icGlobe, icArrowDown, icPointer, icPull} {
+		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icGlobe, icArrowDown, icPointer, icPull, icProjPalette} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)
@@ -38,11 +38,15 @@ var (
 	}()
 )
 
-func sidebarProjectIcon(p client.SidebarPrefs) {
+func sidebarProjectIcon(p client.SidebarPrefs, ws client.Workspace) {
 	if p.HideProject {
 		return
 	}
-	myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icPointer, 10, colTextSecondary) })
+	if ws.ID != "" {
+		projectTile(ws, 16)
+		return
+	}
+	myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icFolder, 10, colTextSecondary) })
 }
 
 func (a *App) sidebarControls() {

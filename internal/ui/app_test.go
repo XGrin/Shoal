@@ -865,6 +865,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 		t.Fatalf("focus Search models input: %v", err)
 	}
 	tt.Type("mini")
+	tt.Advance(searchDebounceDelay)
 	tt.Frame()
 	if !tt.HasText("gpt-5.4-mini") || slices.Contains(tt.Texts(), "Favorite gpt-5.4") {
 		t.Fatalf("expected model search 'mini' to filter list; texts=%q", tt.Texts())
@@ -1600,6 +1601,21 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 		t.Fatal("key 1 resolved approval while permMenuOpen was open")
 	}
 	app.permMenuOpen.Set(false)
+
+	ws := app.currentWorkspace()
+	app.openProjectIconPicker(app.activeKey.Peek().HostID, ws)
+	settleFrames(tt)
+	if app.iconPickingProject.Peek().WorkspaceID == "" {
+		t.Fatal("expected icon dialog")
+	}
+	for _, key := range []myui.Key{myui.Key1, myui.Key2} {
+		tt.Key(0, key)
+		tt.Frame()
+		if app.pendingApprovalPeek() == nil {
+			t.Fatalf("key %v resolved approval behind project icon dialog", key)
+		}
+	}
+	app.iconPickingProject.Set(projectIconTarget{})
 
 	// Live running/approval child session state takes precedence over older "completed" notice detail.
 	if got := subagentState("completed", client.SessionRunning); got != client.SessionRunning {

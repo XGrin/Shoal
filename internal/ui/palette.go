@@ -78,30 +78,25 @@ func (a *App) paletteOverlay() {
 			if project {
 				myui.Dynamic(a.renderProjectPickerContent)
 			} else {
-				myui.Dynamic(a.renderSearchPaletteContent)
+				a.renderSearchPaletteContent()
 			}
 		})
 	})
 }
 
 type paletteItem struct {
-	icon     *myui.SVG
-	provider client.Provider
-	useAgent bool
-	title    string
-	subtitle string
-	shortcut string
-	run      func()
+	icon      *myui.SVG
+	workspace *client.Workspace
+	provider  client.Provider
+	useAgent  bool
+	title     string
+	subtitle  string
+	shortcut  string
+	run       func()
 }
 
-func (a *App) renderSearchPaletteContent() {
-	cp := a.str()
-	q := strings.ToLower(strings.TrimSpace(a.paletteQuery.Get()))
-	scope := a.paletteScope.Get()
-	hosts := a.hosts.Get()
-	wsMap := a.workspacesByH.Get()
-	sessMap := a.sessionsByH.Get()
-
+func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, hosts []client.Host, wsMap map[string][]client.Workspace, sessMap map[string][]client.Session) (cmds, sessions, projects, settingsItems []paletteItem) {
+	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	match := func(parts ...string) bool {
 		if q == "" {
 			return true
@@ -114,7 +109,6 @@ func (a *App) renderSearchPaletteContent() {
 		return false
 	}
 
-	var cmds []paletteItem
 	allCmds := []paletteItem{
 		{icon: icPlus, title: cp.NewSession, shortcut: "⌘ N", run: func() { a.paletteOpen.Set(false); a.createSession("", "", false) }},
 		{icon: icFolderPlus, title: cp.AddProject, shortcut: "⇧ ⌘ N", run: func() { a.openProjectPicker("", true, false) }},
@@ -128,7 +122,6 @@ func (a *App) renderSearchPaletteContent() {
 		}
 	}
 
-	var sessions []paletteItem
 	for _, h := range hosts {
 		h := h
 		for _, sess := range sessMap[h.ID] {
@@ -157,17 +150,17 @@ func (a *App) renderSearchPaletteContent() {
 		}
 	}
 
-	var projects []paletteItem
 	for _, h := range hosts {
 		h := h
 		for _, ws := range wsMap[h.ID] {
 			ws := ws
 			sub := fmt.Sprintf("%s · %s", h.Name, ws.RootPath)
 			if match(ws.Name, ws.RootPath, h.Name) {
+				wsCopy := ws
 				projects = append(projects, paletteItem{
-					icon:     icFolder,
-					title:    ws.Name,
-					subtitle: sub,
+					workspace: &wsCopy,
+					title:     ws.Name,
+					subtitle:  sub,
 					run: func() {
 						a.paletteOpen.Set(false)
 						a.createSession(h.ID, ws.ID, false)
@@ -177,7 +170,6 @@ func (a *App) renderSearchPaletteContent() {
 		}
 	}
 
-	var settingsItems []paletteItem
 	allSettings := []struct {
 		title string
 		sec   int
@@ -187,7 +179,7 @@ func (a *App) renderSearchPaletteContent() {
 		{cp.Settings + ": " + cp.Agents, settingsSecProviders},
 		{cp.Settings + ": " + cp.Workspaces, settingsSecWorkspaces},
 		{cp.Settings + ": " + cp.Shortcuts, settingsSecShortcuts},
-		{cp.Settings + ": " + sideActivity[a.lang.Get()], settingsSecActivity},
+		{cp.Settings + ": " + sideActivity[lang], settingsSecActivity},
 	}
 	for _, st := range allSettings {
 		st := st
@@ -202,36 +194,48 @@ func (a *App) renderSearchPaletteContent() {
 			})
 		}
 	}
+	return cmds, sessions, projects, settingsItems
+}
 
-	firstRun := func() func() {
-		lists := [][]paletteItem{cmds, sessions, projects, settingsItems}
-		if scope == 1 {
-			lists = [][]paletteItem{sessions}
-		} else if scope == 2 {
-			lists = [][]paletteItem{projects}
-		} else if scope == 3 {
-			lists = [][]paletteItem{cmds}
-		} else if scope == 4 {
-			lists = [][]paletteItem{settingsItems}
+func paletteFirstRun(scope int, cmds, sessions, projects, settingsItems []paletteItem) func() {
+	lists := [][]paletteItem{cmds, sessions, projects, settingsItems}
+	switch scope {
+	case 1:
+		lists = [][]paletteItem{sessions}
+	case 2:
+		lists = [][]paletteItem{projects}
+	case 3:
+		lists = [][]paletteItem{cmds}
+	case 4:
+		lists = [][]paletteItem{settingsItems}
+	}
+	for _, l := range lists {
+		if len(l) > 0 {
+			return l[0].run
 		}
-		for _, l := range lists {
-			if len(l) > 0 {
-				return l[0].run
-			}
-		}
-		return nil
-	}()
+	}
+	return nil
+}
 
-	// Top search bar (matching zeron-12-search.png)
+func (a *App) renderSearchPaletteContent() {
+	debouncedQuery := debouncedString(a.paletteQuery, searchDebounceDelay)
+
+	// Top search bar (mounted outside Dynamic so debounced rebuilds keep input focus)
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
 		s.Padding(12, 14),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 	).Children(func() {
 		glyph(icSearch, 15, colTextTertiary)
-		inp := myui.TextInput(a.paletteQuery).Placeholder(cp.SearchPaletteHint).OnSubmit(func() {
-			if firstRun != nil {
-				firstRun()
+		inp := myui.TextInput(a.paletteQuery).Placeholder(func() string {
+			return a.str().SearchPaletteHint
+		}).OnSubmit(func() {
+			cmds, sessions, projects, settingsItems := a.buildPaletteLists(
+				a.paletteQuery.Peek(), a.strPeek(), a.lang.Peek(),
+				a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(),
+			)
+			if run := paletteFirstRun(a.paletteScope.Peek(), cmds, sessions, projects, settingsItems); run != nil {
+				run()
 			}
 		})
 		inp.Label("Command palette search").Style(
@@ -240,58 +244,68 @@ func (a *App) renderSearchPaletteContent() {
 		)
 	})
 
-	// Scope filter strip with counts
-	total := len(cmds) + len(sessions) + len(projects) + len(settingsItems)
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Wrap(true),
-	).Children(func() {
-		paletteScopeTab(fmt.Sprintf("%s %d", cp.ScopeAll, total), scope == 0, func() { a.paletteScope.Set(0) })
-		paletteScopeTab(fmt.Sprintf("%s %d", cp.Sessions, len(sessions)), scope == 1, func() { a.paletteScope.Set(1) })
-		paletteScopeTab(fmt.Sprintf("%s %d", cp.Workspaces, len(projects)), scope == 2, func() { a.paletteScope.Set(2) })
-		paletteScopeTab(fmt.Sprintf("%s %d", cp.ScopeCommands, len(cmds)), scope == 3, func() { a.paletteScope.Set(3) })
-		paletteScopeTab(fmt.Sprintf("%s %d", cp.Settings, len(settingsItems)), scope == 4, func() { a.paletteScope.Set(4) })
-	})
+	myui.Dynamic(func() {
+		cp := a.str()
+		lang := a.lang.Get()
+		scope := a.paletteScope.Get()
+		cmds, sessions, projects, settingsItems := a.buildPaletteLists(
+			debouncedQuery.Get(), cp, lang,
+			a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(),
+		)
 
-	// Scrollable grouped results
-	myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(340)).Children(func() {
-		myui.Column().Style(s.Padding(8, 10, 10, 10), s.Gap(10)).Children(func() {
-			shown := 0
-			if (scope == 0 || scope == 3) && len(cmds) > 0 {
-				paletteGroup(cp.ScopeCommands, cmds)
-				shown += len(cmds)
-			}
-			if (scope == 0 || scope == 1) && len(sessions) > 0 {
-				paletteGroup(cp.Sessions, sessions)
-				shown += len(sessions)
-			}
-			if (scope == 0 || scope == 2) && len(projects) > 0 {
-				paletteGroup(cp.Workspaces, projects)
-				shown += len(projects)
-			}
-			if (scope == 0 || scope == 4) && len(settingsItems) > 0 {
-				paletteGroup(cp.Settings, settingsItems)
-				shown += len(settingsItems)
-			}
-			if shown == 0 {
-				myui.Text(cp.NoMatches).Style(s.FontSize(12.5), s.TextColor(colTextTertiary), s.Padding(16, 10))
-			}
+		// Scope filter strip with counts
+		total := len(cmds) + len(sessions) + len(projects) + len(settingsItems)
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+			s.Padding(8, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Wrap(true),
+		).Children(func() {
+			paletteScopeTab(fmt.Sprintf("%s %d", cp.ScopeAll, total), scope == 0, func() { a.paletteScope.Set(0) })
+			paletteScopeTab(fmt.Sprintf("%s %d", cp.Sessions, len(sessions)), scope == 1, func() { a.paletteScope.Set(1) })
+			paletteScopeTab(fmt.Sprintf("%s %d", cp.Workspaces, len(projects)), scope == 2, func() { a.paletteScope.Set(2) })
+			paletteScopeTab(fmt.Sprintf("%s %d", cp.ScopeCommands, len(cmds)), scope == 3, func() { a.paletteScope.Set(3) })
+			paletteScopeTab(fmt.Sprintf("%s %d", cp.Settings, len(settingsItems)), scope == 4, func() { a.paletteScope.Set(4) })
 		})
-	})
 
-	// Footer hints
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Padding(8, 14),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-	).Children(func() {
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5)).Children(func() {
-			keycapBadge("↵")
-			myui.Text(cp.OpenDirHint).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+		// Scrollable grouped results
+		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(340)).Children(func() {
+			myui.Column().Style(s.Padding(8, 10, 10, 10), s.Gap(10)).Children(func() {
+				shown := 0
+				if (scope == 0 || scope == 3) && len(cmds) > 0 {
+					paletteGroup(cp.ScopeCommands, cmds)
+					shown += len(cmds)
+				}
+				if (scope == 0 || scope == 1) && len(sessions) > 0 {
+					paletteGroup(cp.Sessions, sessions)
+					shown += len(sessions)
+				}
+				if (scope == 0 || scope == 2) && len(projects) > 0 {
+					paletteGroup(cp.Workspaces, projects)
+					shown += len(projects)
+				}
+				if (scope == 0 || scope == 4) && len(settingsItems) > 0 {
+					paletteGroup(cp.Settings, settingsItems)
+					shown += len(settingsItems)
+				}
+				if shown == 0 {
+					myui.Text(cp.NoMatches).Style(s.FontSize(12.5), s.TextColor(colTextTertiary), s.Padding(16, 10))
+				}
+			})
 		})
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5)).Children(func() {
-			keycapBadge("esc")
-			myui.Text(cp.CloseHint).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+
+		// Footer hints
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Padding(8, 14),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+		).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5)).Children(func() {
+				keycapBadge("↵")
+				myui.Text(cp.OpenDirHint).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+			})
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5)).Children(func() {
+				keycapBadge("esc")
+				myui.Text(cp.CloseHint).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+			})
 		})
 	})
 }
@@ -331,6 +345,8 @@ func paletteGroup(title string, items []paletteItem) {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
 					if it.useAgent {
 						agentMark(it.provider, 14)
+					} else if it.workspace != nil {
+						projectTile(*it.workspace, 18)
 					} else if it.icon != nil {
 						glyph(it.icon, 14, colTextSecondary)
 					}

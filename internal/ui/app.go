@@ -38,6 +38,11 @@ func (a *App) View() {
 			a.client.SaveDraft(key, d)
 		}
 	})
+	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
+		if prev && !open {
+			a.acknowledgeActiveSessionError()
+		}
+	})
 
 	a.unsubEvt = a.client.Subscribe(func(ev client.Event) {
 		c.Post(func() { a.applyEvent(ev) })
@@ -84,6 +89,7 @@ func (a *App) View() {
 		}
 		if a.settingsOpen.Peek() || a.mobileSettings.Peek() || a.mobileInspector.Peek() || a.paletteOpen.Peek() ||
 			a.remoteAddFormOpen.Peek() || a.renamingHostID.Peek() != "" ||
+			a.iconPickingProject.Peek().WorkspaceID != "" || a.removingProject.Peek().WorkspaceID != "" ||
 			a.locationMenuOpen.Peek() || a.modelMenuOpen.Peek() || a.permMenuOpen.Peek() {
 			return false
 		}
@@ -145,6 +151,7 @@ func (a *App) View() {
 			return a.pendingApproval() != nil && !root.FocusWithin() &&
 				!a.settingsOpen.Get() && !a.mobileSettings.Get() && !a.mobileInspector.Get() &&
 				!a.paletteOpen.Get() && !a.remoteAddFormOpen.Get() && a.renamingHostID.Get() == "" &&
+				a.iconPickingProject.Get().WorkspaceID == "" && a.removingProject.Get().WorkspaceID == "" &&
 				!a.locationMenuOpen.Get() && !a.modelMenuOpen.Get() && !a.permMenuOpen.Get()
 		}, func() {
 			myui.Shortcut(0, myui.Key1, func() { approveKey(myui.Key1) })
@@ -166,6 +173,7 @@ func (a *App) View() {
 	})
 
 	a.hostDialogs()
+	a.projectIconDialog()
 
 	// Mobile / tablet Diff & Host bottom sheet
 	mobile.Sheet(a.mobileInspector, mobile.SheetOptions{
@@ -472,7 +480,15 @@ func (a *App) mobileLayout() {
 							myui.Text(func() string {
 								h := a.currentHost()
 								ws := a.currentWorkspace()
-								return fmt.Sprintf("%s @ %s", ws.Name, h.Name)
+								wsName := ws.Name
+								if wsName == "" {
+									if a.activeSessionProjectRemoved() {
+										wsName = projRemovedLabel[a.lang.Get()]
+									} else {
+										wsName = a.str().NoProject
+									}
+								}
+								return fmt.Sprintf("%s @ %s", wsName, h.Name)
 							}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1))
 						})
 

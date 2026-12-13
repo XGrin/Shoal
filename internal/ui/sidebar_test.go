@@ -845,6 +845,102 @@ func TestSidebarAgentStatusReplacesTrailingTime(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
+func TestSidebarErrorBadgeClearsOnViewAndSurvivesOtherSessionActivity(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mock, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	host := "local-mac"
+	sessions := mock.Sessions(host, "")
+	if len(sessions) < 2 {
+		t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+	}
+	sessA := sessions[1]
+	sessB := sessions[0]
+	a.selectSession(sessB.Key(), false)
+	settleFrames(tt)
+
+	// 1. Session A fails in the background -> sidebar shows red error icon instead of elapsed time.
+	now := time.Now()
+	failedA := sessA
+	failedA.State = client.SessionError
+	failedA.ErrorSeq = 11
+	failedA.ErrorMessage = "boom"
+	failedA.UpdatedAt = now.Add(-31*time.Minute - 30*time.Second)
+
+	idleB := sessB
+	idleB.State = client.SessionIdle
+	idleB.UpdatedAt = now.Add(-45*time.Minute - 30*time.Second)
+
+	a.sessionsByH.Set(map[string][]client.Session{host: {idleB, failedA}})
+	settleFrames(tt)
+	if tt.HasText("31分") {
+		t.Fatalf("expected background failed session A to display error badge instead of elapsed time")
+	}
+
+	// 2. Updating/refreshing session B does NOT clear session A's unseen error badge.
+	idleB.UpdatedAt = now
+	a.sessionsByH.Set(map[string][]client.Session{
+		host: {
+			a.normalizeVisibleSessionError(idleB),
+			a.normalizeVisibleSessionError(failedA),
+		},
+	})
+	settleFrames(tt)
+	if tt.HasText("31分") {
+		t.Fatalf("expected other-session activity to preserve unseen error badge on session A")
+	}
+
+	// 3. Clicking/opening session A acknowledges the error immediately without needing a retry.
+	a.selectSession(sessA.Key(), false)
+	settleFrames(tt)
+	if !tt.HasText("31分") {
+		t.Fatalf("expected viewing failed session A to clear its error badge and restore elapsed time; texts=%q", tt.Texts())
+	}
+
+	// 4. Switching back to session B keeps the acknowledged error cleared.
+	a.selectSession(sessB.Key(), false)
+	a.sessionsByH.Set(map[string][]client.Session{
+		host: {
+			a.normalizeVisibleSessionError(idleB),
+			a.normalizeVisibleSessionError(failedA),
+		},
+	})
+	settleFrames(tt)
+	if !tt.HasText("31分") {
+		t.Fatalf("expected acknowledged error on session A to stay cleared after switching away")
+	}
+
+	// 5. A new failure (higher ErrorSeq) on session A while viewing session B shows the badge again.
+	failedA.ErrorSeq = 19
+	a.sessionsByH.Set(map[string][]client.Session{
+		host: {
+			a.normalizeVisibleSessionError(idleB),
+			a.normalizeVisibleSessionError(failedA),
+		},
+	})
+	settleFrames(tt)
+	if tt.HasText("31分") {
+		t.Fatalf("expected new background failure on session A to show error badge again")
+	}
+}
+
+func TestBackFromSettingsAcknowledgesSessionFailure(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	sess := a.activeSess.Peek()
+	a.visitSettings(settingsSecProviders)
+	sess.State = client.SessionError
+	sess.ErrorSeq = 42
+	a.setActiveSession(sess)
+	a.sessionsByH.Set(map[string][]client.Session{sess.HostID: {sess}})
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	if a.settingsOpen.Peek() || a.activeSess.Peek().State != client.SessionIdle || a.normalizeVisibleSessionError(sess).State != client.SessionIdle {
+		t.Fatal("back did not acknowledge the visible failure")
+	}
+}
+
 func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	tt := myui.NewTester(a.View, 1280, 800)
@@ -1413,14 +1509,19 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	}
 
 	tt.Type("fea")
+	tt.Advance(searchDebounceDelay)
 	settleFrames(tt)
 	if header().Y >= 450 || slices.Contains(tt.Texts(), "main") || !tt.HasText("feature") {
 		t.Fatalf("filtered %v", tt.Texts())
 	}
+	tt.Type("ture")
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)
 	if a.locationMenuOpen.Peek() || a.draftLocation.Peek().NewWorktree || a.draftLocation.Peek().WorktreeBase != "refs/heads/feature" {
 		t.Fatalf("keyboard selection %+v", a.draftLocation.Peek())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked branch selection: %v", u)
 	}
 	tt.Advance(200 * time.Millisecond)
 	tt.Resize(800, 1000)
@@ -1508,4 +1609,14 @@ func TestExistingSessionShowsFixedLocation(t *testing.T) {
 	if a.activeKey.Peek() != first || a.paletteOpen.Peek() || tt.HasText("工作树") {
 		t.Fatalf("checkout changed: %v", tt.Texts())
 	}
+}
+
+func (a *App) removeWorkspace(hostID, workspaceID string) {
+	if err := a.client.RemoveWorkspace(context.Background(), hostID, workspaceID); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.bannerErr.Set("")
+	a.forgetSidebarScope(hostID, workspaceID)
+	a.refreshDirectory()
 }

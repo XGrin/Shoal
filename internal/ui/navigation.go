@@ -83,6 +83,7 @@ func (a *App) leaveSettings() {
 	}
 	a.recordNavigation()
 	a.settingsOpen.Set(false)
+	a.acknowledgeActiveSessionError()
 }
 
 func (a *App) replaceDraft(key client.SessionKey) {
@@ -155,13 +156,18 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			a.compose.chats.Set(d.chats)
 			a.draft.Set(d.text)
 		} else if cur.key != r.key {
+			a.sidebarRestoringSettings = r.settings
 			a.openAndRevealSession(r.key, false)
+			a.sidebarRestoringSettings = false
 			if a.activeKey.Peek() != r.key {
 				return
 			}
 		}
 		a.settingsSection.Set(r.section)
 		a.settingsOpen.Set(r.settings)
+		if !r.settings {
+			a.acknowledgeActiveSessionError()
+		}
 		(*from)[i] = sidebarRoute{}
 		*from = (*from)[:i]
 		*to = pushRoute(*to, cur)

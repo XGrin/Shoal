@@ -67,11 +67,12 @@ func (a *App) desktopSettingsView() {
 						})
 
 						// Grouped navigation items
+						debouncedSettingsSearch := debouncedString(a.settingsSearch, searchDebounceDelay)
 						myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 							myui.Dynamic(func() {
 								cp := a.str()
 								lang := a.lang.Get()
-								q := strings.ToLower(strings.TrimSpace(a.settingsSearch.Get()))
+								q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
 								matches := func(terms ...string) bool {
 									if q == "" {
 										return true
@@ -111,7 +112,7 @@ func (a *App) desktopSettingsView() {
 
 									showHosts := matches(cp.Devices, cp.AddRemoteHost, "hosts", "remote", "wss")
 									showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
-									showWorkspaces := matches(cp.Workspaces, cp.AddProject, "workspaces", "projects", "folders")
+									showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
 									if showHosts || showProviders || showWorkspaces {
 										myui.Column().Style(s.Gap(2)).Children(func() {
 											settingsGroupLabel(cp.SettingsGroupDevices)
@@ -1071,6 +1072,9 @@ func (a *App) hostDialogs() {
 			})
 		})
 	})
+
+	// 5. Remove Project confirmation dialog (Settings -> Projects)
+	a.projectRemoveDialog()
 }
 
 // settingsSharingSection renders T3-inspired sharing & authorized devices cards directly
@@ -1672,74 +1676,9 @@ func (a *App) settingsProvidersSection() {
 	})
 }
 
-// settingsWorkspacesSection is a dedicated page for project folders on the selected host.
+// settingsWorkspacesSection renders Zeron's Settings -> Projects page.
 func (a *App) settingsWorkspacesSection() {
-	cp := a.str()
-	hosts := a.hosts.Get()
-	curHost := a.settingsTargetHost()
-	wsMap := a.workspacesByH.Get()
-
-	targetHosts := hosts
-	if curHost.ID != "" {
-		targetHosts = []client.Host{curHost}
-	}
-
-	myui.Column().Style(s.Gap(18)).Children(func() {
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true)).Children(func() {
-			myui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(180)).Children(func() {
-				myui.Text(cp.Workspaces).Style(s.FontSize(20), s.FontWeight(s.Semibold))
-				myui.Text(cp.WorkspacesSectionSub).Style(s.FontSize(13), s.TextColor(colTextSecondary))
-			})
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-				a.settingsHostSwitcherPill()
-				quietActionPill("+ "+cp.AddProject, true, func() {
-					a.openProjectPicker(curHost.ID, false, false)
-				})
-			})
-		})
-
-		for _, h := range targetHosts {
-			h := h
-			wss := wsMap[h.ID]
-			myui.Column().Style(s.Gap(8)).Children(func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					myui.Text(h.Name).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
-					if h.ConnState == client.ConnConnected {
-						quietActionPill(cp.AddProject, false, func() {
-							a.openProjectPicker(h.ID, false, false)
-						})
-					}
-				})
-				if len(wss) == 0 {
-					myui.Column().Style(
-						s.Width(s.Fill), s.Padding(14, 16), s.Radius(12),
-						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-					).Children(func() {
-						myui.Text(cp.AddProjectBody).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
-					})
-					return
-				}
-				myui.Column().Style(
-					s.Width(s.Fill), s.Radius(12),
-					s.Background(colSurfaceSubtle),
-					s.BorderWidth(1), s.BorderColor(colHairline),
-				).Children(func() {
-					for i, ws := range wss {
-						ws := ws
-						sub := ws.RootPath
-						if ws.Branch != "" {
-							sub += " · " + ws.Branch
-						}
-						settingsGroupRow(ws.Name, sub, i < len(wss)-1, func() {
-							quietActionPill(cp.RemoveWorkspace, false, func() {
-								a.removeWorkspace(h.ID, ws.ID)
-							})
-						})
-					}
-				})
-			})
-		}
-	})
+	a.settingsProjectsSection()
 }
 
 func primaryModKeycap() string {

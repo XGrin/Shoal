@@ -246,19 +246,26 @@ type App struct {
 	wsPathDraft           *myui.Signal[string]
 
 	// Remote host pairing form & out-of-band certificate verification state
-	pairingMode       *myui.Signal[int] // 0=Pairing Code, 1=Manual
-	pairingCodeDraft  *myui.Signal[string]
-	showManualPin     *myui.Signal[bool]
-	remoteName        *myui.Signal[string]
-	remoteURL         *myui.Signal[string]
-	remoteToken       *myui.Signal[string]
-	remoteFingerprint *myui.Signal[string]
-	pairingBusy       *myui.Signal[bool]
-	pairingErr        *myui.Signal[string]
-	certPinDrafts     map[string]*myui.Signal[string]
-	certPinErrs       map[string]*myui.Signal[string]
-	renamingHostID    *myui.Signal[string]
-	renameHostDraft   *myui.Signal[string]
+	pairingMode         *myui.Signal[int] // 0=Pairing Code, 1=Manual
+	pairingCodeDraft    *myui.Signal[string]
+	showManualPin       *myui.Signal[bool]
+	remoteName          *myui.Signal[string]
+	remoteURL           *myui.Signal[string]
+	remoteToken         *myui.Signal[string]
+	remoteFingerprint   *myui.Signal[string]
+	pairingBusy         *myui.Signal[bool]
+	pairingErr          *myui.Signal[string]
+	certPinDrafts       map[string]*myui.Signal[string]
+	certPinErrs         map[string]*myui.Signal[string]
+	renamingHostID      *myui.Signal[string]
+	renameHostDraft     *myui.Signal[string]
+	projectSearch       *myui.Signal[string]
+	renamingProjectKey  *myui.Signal[string]
+	renameProjectDraft  *myui.Signal[string]
+	removingProject     *myui.Signal[projectRemoveTarget]
+	removingProjectBusy *myui.Signal[bool]
+	iconPickingProject  *myui.Signal[projectIconTarget]
+	seenErrorSessions   map[client.SessionKey]sessionErrorMark
 
 	// Local host sharing & pairing code state
 	sharingLoadedHost   string
@@ -319,6 +326,7 @@ type App struct {
 	sidebarPending              bool
 	sidebarSaved                client.SidebarPrefs
 	sidebarStepping             bool
+	sidebarRestoringSettings    bool
 	historyDraft                *homeDraft
 	sidebarRows                 map[client.SessionKey]myui.Element
 	pendingSidebarScroll        client.SessionKey
@@ -431,6 +439,13 @@ func NewApp(c client.Client, opts Options) *App {
 		certPinErrs:          make(map[string]*myui.Signal[string]),
 		renamingHostID:       myui.NewSignal(""),
 		renameHostDraft:      myui.NewSignal(""),
+		projectSearch:        myui.NewSignal(""),
+		renamingProjectKey:   myui.NewSignal(""),
+		renameProjectDraft:   myui.NewSignal(""),
+		removingProject:      myui.NewSignal(projectRemoveTarget{}),
+		removingProjectBusy:  myui.NewSignal(false),
+		iconPickingProject:   myui.NewSignal(projectIconTarget{}),
+		seenErrorSessions:    make(map[client.SessionKey]sessionErrorMark),
 		sharingBusy:          myui.NewSignal(false),
 		sharingEnabled:       myui.NewSignal(false),
 		sharingState:         myui.NewSignal(client.RemoteAccessState{}),
@@ -587,13 +602,125 @@ func (a *App) syncDefaultProviderForHost(h client.Host) {
 	}
 }
 
+type sessionErrorMark struct {
+	seq       int64
+	updatedAt int64
+	errMsg    string
+}
+
+func makeSessionErrorMark(sess client.Session) sessionErrorMark {
+	if sess.ErrorSeq > 0 {
+		return sessionErrorMark{seq: sess.ErrorSeq}
+	}
+	return sessionErrorMark{updatedAt: sess.UpdatedAt.UnixNano(), errMsg: sess.ErrorMessage}
+}
+
+func (a *App) isSessionVisible(key client.SessionKey) bool {
+	if key.SessionID == "" || a.activeKey.Peek() != key || a.settingsOpen.Peek() || a.mobileSettings.Peek() {
+		return false
+	}
+	if a.ctx != nil && classifyWidth(a.ctx.Size().Peek().Width) == layoutMobile {
+		return strings.HasPrefix(myui.Untrack(a.router.Path), "/session/")
+	}
+	return true
+}
+
+func (a *App) acknowledgeSessionError(sess client.Session) bool {
+	if sess.State != client.SessionError || sess.ID == "" {
+		return false
+	}
+	key := sess.Key()
+	if a.seenErrorSessions == nil {
+		a.seenErrorSessions = make(map[client.SessionKey]sessionErrorMark)
+	}
+	mark := makeSessionErrorMark(sess)
+	if prev, ok := a.seenErrorSessions[key]; ok && prev == mark {
+		return false
+	}
+	a.seenErrorSessions[key] = mark
+	return true
+}
+
+func (a *App) normalizeVisibleSessionError(sess client.Session) client.Session {
+	key := sess.Key()
+	// A detail snapshot can lag the sidebar. Only session events retire acknowledgments.
+	if sess.State != client.SessionError {
+		return sess
+	}
+	if a.seenErrorSessions != nil {
+		if mark, ok := a.seenErrorSessions[key]; ok && mark == makeSessionErrorMark(sess) {
+			sess.State = client.SessionIdle
+		}
+	}
+	return sess
+}
+
+func (a *App) clearAcknowledgedErrorInList(key client.SessionKey) {
+	if key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	curMap := a.sessionsByH.Peek()
+	list := curMap[key.HostID]
+	changed := false
+	for i := range list {
+		if list[i].ID == key.SessionID && list[i].State == client.SessionError {
+			a.acknowledgeSessionError(list[i])
+			if !changed {
+				nextMap := make(map[string][]client.Session, len(curMap))
+				for k, v := range curMap {
+					nextMap[k] = v
+				}
+				cloned := slices.Clone(list)
+				cloned[i].State = client.SessionIdle
+				nextMap[key.HostID] = cloned
+				a.sessionsByH.Set(nextMap)
+				changed = true
+			}
+			break
+		}
+	}
+}
+
+func (a *App) acknowledgeActiveSessionError() {
+	key := a.activeKey.Peek()
+	if !a.isSessionVisible(key) {
+		return
+	}
+	if sess := a.activeSess.Peek(); sess.Key() == key && sess.State == client.SessionError {
+		a.acknowledgeSessionError(sess)
+		sess.State = client.SessionIdle
+		a.setActiveSession(sess)
+	}
+	a.clearAcknowledgedErrorInList(key)
+}
+
 func (a *App) refreshDirectory() {
 	hosts := a.client.Hosts()
 	wsMap := make(map[string][]client.Workspace, len(hosts))
 	sessMap := make(map[string][]client.Session, len(hosts))
+	connectedLive := make(map[string]map[string]struct{}, len(hosts))
 	for _, h := range hosts {
 		wsMap[h.ID] = a.client.Workspaces(h.ID)
-		sessMap[h.ID] = a.client.Sessions(h.ID, "")
+		raw := a.client.Sessions(h.ID, "")
+		normalized := make([]client.Session, len(raw))
+		if h.ConnState == client.ConnConnected {
+			live := make(map[string]struct{}, len(raw))
+			for _, ss := range raw {
+				live[ss.ID] = struct{}{}
+			}
+			connectedLive[h.ID] = live
+		}
+		for i, ss := range raw {
+			normalized[i] = a.normalizeVisibleSessionError(ss)
+		}
+		sessMap[h.ID] = normalized
+	}
+	for key := range a.seenErrorSessions {
+		if live, ok := connectedLive[key.HostID]; ok {
+			if _, exists := live[key.SessionID]; !exists {
+				delete(a.seenErrorSessions, key)
+			}
+		}
 	}
 	a.hosts.Set(hosts)
 	a.workspacesByH.Set(wsMap)
@@ -742,6 +869,35 @@ func (a *App) workspaceFor(hostID, wsID string) client.Workspace {
 	return client.Workspace{}
 }
 
+func (a *App) activeSessionProjectRemoved() bool {
+	sess := a.activeSess.Get()
+	if sess.ID == "" || sess.WorkspaceID == "" {
+		return false
+	}
+	h := a.chatTargetHost()
+	if h.ConnState != client.ConnConnected {
+		return false
+	}
+	return a.workspaceFor(sess.HostID, sess.WorkspaceID).ID == ""
+}
+
+func (a *App) activeSessionProjectRemovedPeek() bool {
+	sess := a.activeSess.Peek()
+	if sess.ID == "" || sess.WorkspaceID == "" {
+		return false
+	}
+	h := a.chatTargetHostPeek()
+	if h.ConnState != client.ConnConnected {
+		return false
+	}
+	for _, ws := range a.workspacesByH.Peek()[sess.HostID] {
+		if ws.ID == sess.WorkspaceID {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) currentWorkspace() client.Workspace {
 	sess := a.activeSess.Get()
 	if sess.ID != "" {
@@ -851,6 +1007,11 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 		a.replaceActivityGroups(nil)
 		a.clearRise()
 	}
+	if !a.sidebarRestoringSettings {
+		a.acknowledgeSessionError(sess)
+		a.clearAcknowledgedErrorInList(key)
+	}
+	sess = a.normalizeVisibleSessionError(sess)
 	a.setActiveSession(sess)
 	a.draft.Set(sess.Draft)
 	if sess.Provider != "" {
@@ -1011,6 +1172,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 		return
 	}
 	a.clearSessionRename(key)
+	delete(a.seenErrorSessions, key)
 	a.compose.purgeSession(key)
 	a.deletePictures(key)
 	for _, ss := range sessions {
@@ -1108,14 +1270,56 @@ func (a *App) addWorkspacePath(hostID, rootPath string, autoCreateSession, pushM
 	finish(a.client.AddWorkspace(context.Background(), hostID, "", rootPath))
 }
 
-func (a *App) removeWorkspace(hostID, workspaceID string) {
-	if err := a.client.RemoveWorkspace(context.Background(), hostID, workspaceID); err != nil {
-		a.setClientErr(err)
+func (a *App) renameWorkspace(hostID, workspaceID, name string) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
 		return
 	}
-	a.bannerErr.Set("")
-	a.forgetSidebarScope(hostID, workspaceID)
-	a.refreshDirectory()
+	finish := func(_ client.Workspace, err error) {
+		if err != nil {
+			a.setClientErr(err)
+			return
+		}
+		a.bannerErr.Set("")
+		a.refreshDirectory()
+	}
+	if a.ctx != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			ws, err := a.client.RenameWorkspace(ctx, hostID, workspaceID, trimmed)
+			a.postUI(func() { finish(ws, err) })
+		}()
+		return
+	}
+	finish(a.client.RenameWorkspace(context.Background(), hostID, workspaceID, trimmed))
+}
+
+func (a *App) setWorkspaceIcon(hostID, workspaceID, icon string, done func(error)) {
+	finish := func(_ client.Workspace, err error) {
+		if err != nil {
+			a.setClientErr(err)
+			if done != nil {
+				done(err)
+			}
+			return
+		}
+		a.bannerErr.Set("")
+		a.refreshDirectory()
+		if done != nil {
+			done(nil)
+		}
+	}
+	if a.ctx != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			ws, err := a.client.SetWorkspaceIcon(ctx, hostID, workspaceID, icon)
+			a.postUI(func() { finish(ws, err) })
+		}()
+		return
+	}
+	finish(a.client.SetWorkspaceIcon(context.Background(), hostID, workspaceID, icon))
 }
 
 func (a *App) loadEarlierItems() {
@@ -1191,6 +1395,10 @@ func (a *App) sendMessage() {
 		return
 	}
 	if a.chatTargetHostPeek().ConnState != client.ConnConnected {
+		return
+	}
+	if a.activeSessionProjectRemovedPeek() {
+		a.notifyToast(projRemovedSendToast[a.lang.Peek()], "error")
 		return
 	}
 	key := a.activeKey.Peek()
@@ -2288,6 +2496,11 @@ func (a *App) removeRemoteHost(hostID string) {
 		a.setClientErr(err)
 		return
 	}
+	for k := range a.seenErrorSessions {
+		if k.HostID == hostID {
+			delete(a.seenErrorSessions, k)
+		}
+	}
 	a.compose.purgeHost(hostID)
 	a.deletePictures(client.SessionKey{HostID: hostID})
 	a.forgetSidebarScope(hostID, "")
@@ -2422,6 +2635,11 @@ func (a *App) applyEvent(ev client.Event) {
 	case client.EventSessionUpdated:
 		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
 			defer a.advanceQueue(*ev.Session)
+			if ev.Session.State != client.SessionError {
+				delete(a.seenErrorSessions, ev.Session.Key())
+			} else if a.isSessionVisible(ev.Session.Key()) {
+				a.acknowledgeSessionError(*ev.Session)
+			}
 			if ev.Session.State == client.SessionWaitingApproval || ev.Session.State == client.SessionError {
 				wakeKey := ev.Session.Key()
 				if ev.Session.ParentSessionID != "" {
@@ -2447,7 +2665,7 @@ func (a *App) applyEvent(ev client.Event) {
 					a.normalizePermissionFor(a.hostByIDPeek(ev.HostID), client.Provider(a.provider.Peek()), *ev.Session)
 				}
 			}
-			a.setActiveSession(*ev.Session)
+			a.setActiveSession(a.normalizeVisibleSessionError(*ev.Session))
 			switch ev.Session.State {
 			case client.SessionIdle, client.SessionError, client.SessionWaitingSubagents:
 				for _, r := range a.rows.Peek() {
@@ -2473,6 +2691,11 @@ func (a *App) applyEvent(ev client.Event) {
 		if err != nil {
 			return
 		}
+		if sess.State == client.SessionError && a.isSessionVisible(cur) {
+			a.acknowledgeSessionError(sess)
+			a.clearAcknowledgedErrorInList(cur)
+		}
+		sess = a.normalizeVisibleSessionError(sess)
 		defer a.advanceQueue(sess)
 		a.setActiveSession(sess)
 		a.activeSeq = a.client.SessionSeq(cur)

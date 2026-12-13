@@ -128,14 +128,19 @@ func (a *App) toggleFold(key client.SidebarGroupKey, value bool) {
 	a.saveSidebar(p)
 }
 
-func (a *App) sidebarGroupHeader(g sidebarGroup, prefs client.SidebarPrefs, folded bool, depth int, last bool) {
+func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs client.SidebarPrefs, folded bool, depth int, last bool) {
 	pad := float32(5 + depth*21)
 	if strings.HasPrefix(g.key.Section, "custom:") && a.sectionEditing.Get() == g.name {
 		a.sectionEditor(g)
 		return
 	}
+	displayName := g.name
+	removedProject := g.key.Section == "" && g.key.Workspace != "" && ws.ID == ""
+	if removedProject {
+		displayName = projRemovedLabel[a.lang.Peek()]
+	}
 	over := myui.NewSignal(false)
-	row := myui.Row().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(g.name).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
+	row := myui.Row().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(displayName).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
 	if strings.HasPrefix(g.key.Section, "custom:") {
 		row.PopoverMenu(func(m *myui.Menu) {
 			styleSidebarMenu(m)
@@ -147,6 +152,13 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, prefs client.SidebarPrefs, fold
 				a.saveSidebar(p)
 			})
 		})
+	} else if g.key.Section == "" && ws.ID != "" {
+		row.PopoverMenu(func(m *myui.Menu) {
+			styleSidebarMenu(m)
+			m.Item(projChangeIcon[a.lang.Peek()]).Icon(sidebarIcons[icProjPalette]).OnClick(func() {
+				a.openProjectIconPicker(g.key.Host, ws)
+			})
+		})
 	}
 	if pad > 5 {
 		sidebarTree(row, pad, last)
@@ -156,13 +168,15 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, prefs client.SidebarPrefs, fold
 			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected)).Children(func() { glyph(icLaptop, 12, colTextSecondary) })
 		} else if g.key.Section == "pinned" {
 			glyph(icPin, 16, colTextSecondary)
+		} else if strings.HasPrefix(g.key.Section, "custom:") {
+			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icProjLayers, 10.5, colTextSecondary) })
 		} else {
-			sidebarProjectIcon(prefs)
+			sidebarProjectIcon(prefs, ws)
 		}
-		myui.Text(g.name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.MaxLines(1), s.Grow(1), s.MinWidth(0))
-		if g.key.Section == "" {
+		myui.Text(displayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.MaxLines(1), s.Grow(1), s.MinWidth(0))
+		if g.key.Section == "" && !removedProject {
 			actionFade := sidebarTween(over.Get, 160*time.Millisecond)
-			label := a.strPeek().NewSession + " · " + g.name
+			label := a.strPeek().NewSession + " · " + displayName
 			iconBtn(icPlus, label, func() {
 				if folded {
 					a.toggleFold(g.key, false)
@@ -241,9 +255,11 @@ func (a *App) desktopSidebar() {
 			hosts, workspaces, lang := a.hosts.Get(), a.workspacesByH.Get(), a.lang.Get()
 			if prefs.ShowFilter {
 				filterLabel := sideAllProjects[lang]
+				var filterWS client.Workspace
 				if prefs.Filter.Host != "" {
-					if name := a.workspaceFor(prefs.Filter.Host, prefs.Filter.Workspace).Name; name != "" {
-						filterLabel = name
+					if ws := a.workspaceFor(prefs.Filter.Host, prefs.Filter.Workspace); ws.Name != "" {
+						filterLabel = ws.Name
+						filterWS = ws
 					}
 				}
 				myui.Row().Style(s.Height(30), s.Align(s.Center), s.Padding(0, 16), s.Gap(6), s.Cursor(s.CursorPointer)).Role(myui.RoleButton).Label(filterLabel).PopoverMenuButton(func(m *myui.Menu) {
@@ -256,7 +272,11 @@ func (a *App) desktopSidebar() {
 						}
 					}
 				}).Children(func() {
-					glyph(icFolder, 13, colTextSecondary)
+					if filterWS.ID != "" {
+						projectTile(filterWS, 15)
+					} else {
+						glyph(icFolder, 13, colTextSecondary)
+					}
 					myui.Text(filterLabel).Style(s.Grow(1), s.MaxLines(1), s.FontSize(12))
 					glyph(icChevDown, 12, colTextSecondary)
 				})
@@ -404,7 +424,7 @@ func (a *App) desktopSidebar() {
 					myui.Text(names[sess.HostID]).Style(s.MaxWidth(64), s.MaxLines(1), s.FontSize(10), s.TextColor(colTextTertiary))
 				}
 				if depth == 0 || prefs.SkipProject || section != "" {
-					sidebarProjectIcon(prefs)
+					sidebarProjectIcon(prefs, v.ws[client.SidebarGroupKey{Host: sess.HostID, Workspace: sess.WorkspaceID}])
 				}
 				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					myui.Dynamic(func() {
@@ -526,7 +546,7 @@ func (a *App) desktopSidebar() {
 							return
 						}
 						open := myui.NewMemo(func() bool { return !slices.Contains(a.sidebarPrefs.Get().Folded, g.key) })
-						header := func() { myui.Dynamic(func() { a.sidebarGroupHeader(g, prefs, !open.Get(), depth, last) }) }
+						header := func() { myui.Dynamic(func() { a.sidebarGroupHeader(g, v.ws[g.key], prefs, !open.Get(), depth, last) }) }
 						if strings.HasPrefix(g.key.Section, "custom:") {
 							sectionSlot(g, header)
 						} else {
@@ -796,7 +816,8 @@ func (a *App) mobileHomeView() {
 			myui.Dynamic(func() {
 				hosts := a.hosts.Get()
 				sessMap := a.sessionsByH.Get()
-				cp := a.str()
+				lang := a.lang.Get()
+				cp := stringsFor(lang)
 
 				myui.Column().Style(s.Padding(4, 16, 24, 16), s.Gap(2)).Children(func() {
 					if len(hosts) == 0 {
@@ -825,7 +846,11 @@ func (a *App) mobileHomeView() {
 							ws := a.workspaceFor(h.ID, sess.WorkspaceID)
 							wsLabel := ws.Name
 							if wsLabel == "" {
-								wsLabel = "~"
+								if sess.WorkspaceID != "" && h.ConnState == client.ConnConnected {
+									wsLabel = projRemovedLabel[lang]
+								} else {
+									wsLabel = cp.NoProject
+								}
 							}
 							row := myui.Column().Style(
 								s.Padding(12, 2), s.Gap(4),
@@ -838,9 +863,14 @@ func (a *App) mobileHomeView() {
 							row.Children(func() {
 								// Line 1: workspace @ host  ...  status / elapsed
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-									myui.Text(fmt.Sprintf("%s @ %s", wsLabel, h.Name)).Style(
-										s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-									)
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
+										if ws.ID != "" {
+											projectTile(ws, 14)
+										}
+										myui.Text(fmt.Sprintf("%s @ %s", wsLabel, h.Name)).Style(
+											s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+										)
+									})
 									if activeSubs > 0 {
 										sidebarSubagentBadge(activeSubs)
 									}

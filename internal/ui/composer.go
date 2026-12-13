@@ -214,75 +214,98 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
 				cardEl = myui.Column().Style(s.Width(s.Fill), s.Radius(25), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift),
 					s.Dynamic(func() s.Attr {
+						if a.activeSessionProjectRemoved() {
+							return s.Padding(12, 16)
+						}
 						v := progress.Get()
 						return s.Padding(11.5+4.5*v, 45.5-29.5*v+trailing.Get()*(1-v), 11.5+34.5*v, 45.5-29.5*v)
 					}),
 					s.When(open.Get, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)))
-				cardEl.OnFileDrop(a.addFiles)
+				cardEl.OnFileDrop(func(paths []string) {
+					if !a.activeSessionProjectRemovedPeek() {
+						a.addFiles(paths)
+					}
+				})
+				cardEl.OnDrop(func(key client.SessionKey, _ myui.Point) {
+					if a.activeSessionProjectRemovedPeek() || a.composerEl == nil || !a.composerEl.Valid() || a.composerEl.Composing() {
+						return
+					}
+					end := len([]rune(a.draft.Peek()))
+					a.insertChat(a.composerEl, key, end, end)
+				})
 				size := cardEl.Size()
 				cardEl.Children(func() {
-					a.cargoView()
-					area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string { return a.str().ComposerHint })
-					// Track the text inset as the editor opens and closes.
-					anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return 45.5 - 29.5*progress.Get() }))
-					cardEl.OnDrop(func(key client.SessionKey, _ myui.Point) {
-						if area.Composing() {
+					myui.DynamicOn(a.activeSessionProjectRemoved, func(removed bool) {
+						if removed {
+							a.composerEl = nil
+							myui.Dynamic(func() {
+								lang := a.lang.Get()
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+									s.Gap(8), s.Width(s.Fill),
+								).Children(func() {
+									glyph(icFolder, 14, colTextTertiary)
+									myui.Text(projRemovedReadOnly[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1))
+								})
+							})
 							return
 						}
-						end := len([]rune(a.draft.Peek()))
-						a.insertChat(area, key, end, end)
-					})
-					referenceKey := a.bindReferences(area)
-					complete := a.completionMenu(area, anchor, centered)
-					area.OnTextKey(func(k myui.TextKey) bool {
-						if complete(k) || referenceKey(k) {
-							return true
-						}
-						if k.Key != myui.KeyEnter {
+						a.cargoView()
+						area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string { return a.str().ComposerHint })
+						// Track the text inset as the editor opens and closes.
+						anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return 45.5 - 29.5*progress.Get() }))
+						referenceKey := a.bindReferences(area)
+						complete := a.completionMenu(area, anchor, centered)
+						area.OnTextKey(func(k myui.TextKey) bool {
+							if complete(k) || referenceKey(k) {
+								return true
+							}
+							if k.Key != myui.KeyEnter {
+								return false
+							}
+							sendMods := myui.Cmd
+							if a.enterToSend.Peek() {
+								sendMods = 0
+							}
+							if k.Mods == sendMods {
+								a.sendMessage()
+								return true
+							}
+							if k.Mods == myui.Cmd || k.Mods == myui.Shift || k.Mods == 0 {
+								start, end := area.TextSelection()
+								area.ReplaceText(markdownBreak(k.Text(), start, end))
+								return true
+							}
 							return false
-						}
-						sendMods := myui.Cmd
-						if a.enterToSend.Peek() {
-							sendMods = 0
-						}
-						if k.Mods == sendMods {
-							a.sendMessage()
-							return true
-						}
-						if k.Mods == myui.Cmd || k.Mods == myui.Shift || k.Mods == 0 {
-							start, end := area.TextSelection()
-							area.ReplaceText(markdownBreak(k.Text(), start, end))
-							return true
-						}
-						return false
-					})
-					area.Label("Message composer").Style(
-						s.Width(s.Fill), s.MinHeight(func() float32 { return 24 + 32*progress.Get() }), s.MaxHeight(240),
-						s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14))
-					a.composerEl = area
-					myui.Watch(func() bool {
-						text := a.draft.Get()
-						width := size.Get().Width
-						if centered || len(a.compose.files.Get()) > 0 || strings.Contains(text, "\n") {
-							return true
-						}
-						if width <= 0 || text == "" {
-							return false
-						}
-						room := width - 93 - trailing.Get()
-						if expanded.Peek() {
-							room -= 32
-						}
-						chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
-						return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
-					}, func(v, _ bool) { expanded.Set(v) })
-					addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(9.5), s.Bottom(9.5), s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
-					addBtn.Children(func() { glyph(icPlus, 18, s.Palette.Text) })
-					myui.Row().Style(s.Position(s.Absolute), s.Right(9.5), s.Bottom(9.5), s.Gap(6), s.Align(s.Center)).Children(func() {
-						if mode == layoutMobile && centered {
-							myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
-						}
-						a.sendCircleButton()
+						})
+						area.Label("Message composer").Style(
+							s.Width(s.Fill), s.MinHeight(func() float32 { return 24 + 32*progress.Get() }), s.MaxHeight(240),
+							s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14))
+						a.composerEl = area
+						myui.Watch(func() bool {
+							text := a.draft.Get()
+							width := size.Get().Width
+							if centered || len(a.compose.files.Get()) > 0 || strings.Contains(text, "\n") {
+								return true
+							}
+							if width <= 0 || text == "" {
+								return false
+							}
+							room := width - 93 - trailing.Get()
+							if expanded.Peek() {
+								room -= 32
+							}
+							chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
+							return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
+						}, func(v, _ bool) { expanded.Set(v) })
+						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(9.5), s.Bottom(9.5), s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+						addBtn.Children(func() { glyph(icPlus, 18, s.Palette.Text) })
+						myui.Row().Style(s.Position(s.Absolute), s.Right(9.5), s.Bottom(9.5), s.Gap(6), s.Align(s.Center)).Children(func() {
+							if mode == layoutMobile && centered {
+								myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
+							}
+							a.sendCircleButton()
+						})
 					})
 				})
 			})
@@ -305,12 +328,12 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						leftGroup.PassThrough(true)
 					}
 					leftGroup.Children(func() {
-						a.permissionTrigger()
+						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.permissionTrigger)
 						a.composerLocationButton()
 						a.composerOfflineAction(mode)
 					})
 					myui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
-						a.modelTrigger()
+						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.modelTrigger)
 						myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, a.contextMeter)
 					})
 				})
@@ -323,9 +346,14 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					}
 				}
 				footerEl.Children(func() {
-					a.permissionTrigger()
+					myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.permissionTrigger)
 					a.composerLocationButton()
-					myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() { myui.Row().Style(s.Align(s.Center)).Children(func() { a.modelTrigger(); a.contextMeter() }) })
+					myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() {
+						myui.Row().Style(s.Align(s.Center)).Children(func() {
+							myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.modelTrigger)
+							a.contextMeter()
+						})
+					})
 				})
 			}
 			if floating {
@@ -836,6 +864,7 @@ func (a *App) modelTrigger() {
 
 		// 3. Scrollable model list for the selected Agent tab (kept separate from the effort slider
 		// so dragging the slider NEVER tears down or rebuilds the slider element mid-drag).
+		debouncedModelQuery := debouncedString(a.modelSearchQuery, searchDebounceDelay)
 		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(252)).Children(func() {
 			myui.Dynamic(func() {
 				curProv := client.Provider(a.provider.Get())
@@ -846,7 +875,7 @@ func (a *App) modelTrigger() {
 				canSwitchProvider := h.SupportsProviderSwitch || a.supportsConnSimulation()
 				prefs := a.agentPrefs.Get()
 				cp := a.str()
-				q := strings.ToLower(strings.TrimSpace(a.modelSearchQuery.Get()))
+				q := strings.ToLower(strings.TrimSpace(debouncedModelQuery.Get()))
 				modelTab := a.modelPickerTab.Get()
 
 				pickModel := func(prov client.Provider, mi client.ModelInfo) {
