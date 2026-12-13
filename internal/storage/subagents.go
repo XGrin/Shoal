@@ -10,9 +10,10 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
-func (s *Store) StartSubagentTurnTx(clientID, parentTurnID string, params protocol.TurnStartParams) (protocol.TurnStartResult, []protocol.SessionEvent, error) {
-	res, _, events, _, err := s.startTurnTx(clientID, params, turnOrigin{parentTurnID: parentTurnID})
-	return res, events, err
+func (s *Store) StartSubagentTurnTx(clientID, parentTurnID string, params protocol.TurnStartParams) (protocol.TurnStartResult, string, []protocol.SessionEvent, error) {
+	var title string
+	res, _, events, _, err := s.startTurnTx(clientID, params, turnOrigin{parentTurnID: parentTurnID, initialTitle: &title})
+	return res, title, events, err
 }
 
 func (s *Store) WakeSubagentsTx(parentID string) (protocol.TurnStartResult, string, []protocol.SessionEvent, error) {
@@ -75,8 +76,13 @@ func updateSubagentTx(tx *sql.Tx, turnID string, state protocol.TurnState, now t
 			return protocol.SessionEvent{}, true, err
 		}
 	}
-	if notice.Detail == string(state) && notice.ChildApprovalID == approvalID {
+	var childTitle string
+	_ = tx.QueryRow(`SELECT title FROM sessions WHERE id = ?`, notice.ChildSessionID).Scan(&childTitle)
+	if notice.Detail == string(state) && notice.ChildApprovalID == approvalID && (childTitle == "" || notice.Title == childTitle) {
 		return protocol.SessionEvent{}, true, nil
+	}
+	if childTitle != "" {
+		notice.Title = childTitle
 	}
 
 	if state.IsTerminal() {

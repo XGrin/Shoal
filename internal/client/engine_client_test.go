@@ -753,7 +753,7 @@ func TestEngineClientAllowsSendWhileWaitingSubagents(t *testing.T) {
 	if _, err := eng.Store().TransitionTurnTx(parent.ID, pt.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
 		t.Fatal(err)
 	}
-	ct, _, err := eng.Store().StartSubagentTurnTx("test", pt.Turn.ID, protocol.TurnStartParams{
+	ct, _, _, err := eng.Store().StartSubagentTurnTx("test", pt.Turn.ID, protocol.TurnStartParams{
 		SessionID: child.ID, Input: protocol.TurnInput{Text: "child"},
 	})
 	if err != nil {
@@ -979,7 +979,7 @@ func TestPanelParallelSessions(t *testing.T) {
 		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply " + text}
 		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
 	}}
-	_, _, url, token := startTestEngineServer(t, ad)
+	eng, _, url, token := startTestEngineServer(t, ad)
 	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -1050,5 +1050,54 @@ func TestPanelParallelSessions(t *testing.T) {
 	waitFor(t, 4*time.Second, "fork completion", func() bool {
 		ss, items, _, err := c.PanelSnapshot(fork)
 		return err == nil && len(items) >= 4 && ss.State != client.SessionRunning
+	})
+
+	// Side chat attached via SideParentSessionID receives parent history on turn 1
+	// and stays live-subscribed across turns while watched via WatchPanelSession.
+	linked, err := c.CreateSessionAt(ctx, "local", ws.ID, client.ProviderPi, "", client.SessionLocation{SideParentSessionID: main.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt side chat: %v", err)
+	}
+	unwatch := c.WatchPanelSession(linked.Key())
+	defer unwatch()
+	if err := c.SendMessage(ctx, linked.Key(), "first-side-q", client.SendOptions{}); err != nil {
+		t.Fatalf("SendMessage side turn 1: %v", err)
+	}
+	select {
+	case text := <-prompts:
+		if !strings.Contains(text, "Continue this side conversation") || !strings.Contains(text, main.SessionID) {
+			t.Fatalf("side chat turn 1 missing parent conversation context:\n%s", text)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	waitFor(t, 4*time.Second, "side turn 1 completion", func() bool {
+		ss, items, _, err := c.PanelSnapshot(linked.Key())
+		return err == nil && ss.State == client.SessionIdle && len(items) >= 2
+	})
+	for _, key := range []client.SessionKey{linked.Key(), main} {
+		if _, _, _, err := c.SessionDetail(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	title := "updated remotely"
+	if _, err := eng.UpdateSession(protocol.SessionUpdateParams{SessionID: linked.ID, Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Second, "remote panel title after switching main session", func() bool {
+		ss, _, _, err := c.PanelSnapshot(linked.Key())
+		return err == nil && ss.Title == title
+	})
+	if err := c.SendMessage(ctx, linked.Key(), "second-side-q", client.SendOptions{}); err != nil {
+		t.Fatalf("SendMessage side turn 2: %v", err)
+	}
+	select {
+	case <-prompts:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	waitFor(t, 4*time.Second, "side turn 2 completion", func() bool {
+		ss, items, _, err := c.PanelSnapshot(linked.Key())
+		return err == nil && ss.State == client.SessionIdle && len(items) >= 4
 	})
 }

@@ -103,8 +103,9 @@ func TestLongHandoffRecovery(t *testing.T) {
 		t.Fatalf("invalid subagent handoff history (%d bytes)", len(childData))
 	}
 
-	// Side chat on a non-tool runtime (Claude/ACP) seeds parent history on first turn,
-	// whereas Codex/Pi stays lazy and relies on shoal_sessions_read.
+	// Side chats on ALL providers (ACP/Claude and Pi/Codex) seed parent history on first turn,
+	// matching Zeron's "Continue this side conversation..." handoff, while Pi/Codex also gets
+	// shoal_sessions_read recovery hints pointing at the parent session ID.
 	sideACP, err := st.CreateSession(protocol.SessionCreateParams{
 		WorkspaceID:         ws.ID,
 		Provider:            protocol.ProviderACP,
@@ -117,8 +118,11 @@ func TestLongHandoffRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ACP side chat handoff failed: %v", err)
 	}
-	if !strings.Contains(acpSidePrompt, `"session_id":"`+sess.ID+`"`) || !strings.Contains(acpSidePrompt, "final result") {
+	if !strings.Contains(acpSidePrompt, "Continue this side conversation") || !strings.Contains(acpSidePrompt, `"session_id":"`+sess.ID+`"`) || !strings.Contains(acpSidePrompt, "final result") {
 		t.Fatalf("ACP side chat handoff missing parent context: %s", acpSidePrompt)
+	}
+	if strings.Contains(acpSidePrompt, "shoal_sessions_read") {
+		t.Fatalf("ACP side chat handoff should not mention shoal_sessions_read: %s", acpSidePrompt)
 	}
 	sidePi, err := st.CreateSession(protocol.SessionCreateParams{
 		WorkspaceID:         ws.ID,
@@ -132,7 +136,9 @@ func TestLongHandoffRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pi side chat handoff failed: %v", err)
 	}
-	if piSidePrompt != "what happened in parent?" {
-		t.Fatalf("Pi side chat should stay lazy in handoffPrompt, got: %s", piSidePrompt)
+	for _, want := range []string{"Continue this side conversation", `"session_id":"` + sess.ID + `"`, "final result", "shoal_sessions_read(session_id=\"" + sess.ID + "\""} {
+		if !strings.Contains(piSidePrompt, want) {
+			t.Fatalf("Pi side chat handoff missing %q:\n%s", want, piSidePrompt)
+		}
 	}
 }

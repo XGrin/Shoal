@@ -626,7 +626,7 @@ func (s *Store) CreateSessionAt(params protocol.SessionCreateParams, cwd, scratc
 	defer tx.Rollback()
 	if params.SideParentSessionID != "" {
 		var ok int
-		if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE id=? AND workspace_id=? AND parent_session_id IS NULL AND side_parent_session_id IS NULL`, params.SideParentSessionID, workspaceID).Scan(&ok); err != nil {
+		if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE id=? AND parent_session_id IS NULL AND side_parent_session_id IS NULL`, params.SideParentSessionID).Scan(&ok); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return protocol.Session{}, ErrNotFound
 			}
@@ -1007,8 +1007,8 @@ FROM sessions s`
 	)
 	switch {
 	case params.SideParentSessionID != "":
-		args := append(activeArgs, params.SideParentSessionID, limit, offset)
-		rows, err = s.db.Query(selectPrefix+` WHERE s.side_parent_session_id = ? ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
+		args := append(activeArgs, params.SideParentSessionID, params.SideParentSessionID, limit, offset)
+		rows, err = s.db.Query(selectPrefix+` WHERE (s.side_parent_session_id = ? OR s.parent_session_id = ?) ORDER BY s.updated_at DESC, s.id DESC LIMIT ? OFFSET ?`, args...)
 	case params.WorkspaceID != "":
 		args := append(activeArgs, params.WorkspaceID, limit, offset)
 		rows, err = s.db.Query(selectPrefix+` WHERE s.workspace_id = ? AND s.side_parent_session_id IS NULL ORDER BY s.updated_at DESC LIMIT ? OFFSET ?`, args...)
@@ -1180,7 +1180,7 @@ func (s *Store) startTurnTx(
 		}
 		if !prior {
 			newTitle = initialTitle(params.Input.Text, sess.Title)
-			if origin.initialTitle != nil && sess.ParentSessionID == "" {
+			if origin.initialTitle != nil {
 				*origin.initialTitle = newTitle
 			}
 		}
@@ -1282,7 +1282,7 @@ func (s *Store) startTurnTx(
 			return res, userItem, nil, false, err
 		}
 		ev, err := appendDelegationNoticeTx(tx, parent.ID, parent.ActiveTurnID, protocol.NoticePayload{
-			Title: newTitle, Detail: "delegated", ChildSessionID: sess.ID,
+			Title: newTitle, Detail: "delegated", ChildSessionID: sess.ID, Provider: sess.Provider,
 		}, now)
 		if err != nil {
 			return res, userItem, nil, false, err

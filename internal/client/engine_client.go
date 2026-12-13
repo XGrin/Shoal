@@ -85,6 +85,7 @@ type hostConn struct {
 	sessions         map[string]*sessionCache
 	sessionOrder     []string
 	activeSessionID  string
+	panelWatched     map[string]int    // refcounted sessions kept live by open panel tabs
 	subs             map[string]string // sessionID -> subscriptionID
 	gen              uint64
 	connectCancel    context.CancelFunc
@@ -1063,6 +1064,12 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	c.mergeSessionsLocked(hc, sessList)
 
 	activeSessID := hc.activeSessionID
+	var watchedPanelIDs []string
+	for sid, n := range hc.panelWatched {
+		if n > 0 && sid != activeSessID {
+			watchedPanelIDs = append(watchedPanelIDs, sid)
+		}
+	}
 	var activeTurnSessIDs []string
 	for _, sid := range hc.sessionOrder {
 		if sc := hc.sessions[sid]; sc != nil && sessionHasBackgroundWork(sc.session) && sid != activeSessID {
@@ -1104,6 +1111,13 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
 		if err := c.reloadAndSubscribe(subCtx, hostID, activeSessID, rpc); err == nil {
 			c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: activeSessID})
+		}
+		subCancel()
+	}
+	for _, sid := range watchedPanelIDs {
+		subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
+		if err := c.reloadAndSubscribe(subCtx, hostID, sid, rpc); err == nil {
+			c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: sid})
 		}
 		subCancel()
 	}
@@ -1252,6 +1266,58 @@ func (c *EngineClient) PanelDetail(key SessionKey) (Session, []Item, error) {
 	}
 	return sess, items, err
 }
+
+// WatchPanelSession keeps a side-chat or subagent session subscribed while open in a panel tab
+// (mirroring Zeron's lanes.watch) and returns an idempotent cleanup that releases the watch.
+func (c *EngineClient) WatchPanelSession(key SessionKey) func() {
+	if key.HostID == "" || key.SessionID == "" {
+		return func() {}
+	}
+	c.mu.Lock()
+	if hc := c.hosts[key.HostID]; hc != nil {
+		if hc.panelWatched == nil {
+			hc.panelWatched = make(map[string]int)
+		}
+		hc.panelWatched[key.SessionID]++
+	}
+	c.mu.Unlock()
+
+	released := false
+	return func() {
+		var (
+			rpc   *rpcclient.Client
+			subID string
+		)
+		c.mu.Lock()
+		if released {
+			c.mu.Unlock()
+			return
+		}
+		released = true
+		if hc := c.hosts[key.HostID]; hc != nil {
+			if n := hc.panelWatched[key.SessionID]; n <= 1 {
+				delete(hc.panelWatched, key.SessionID)
+				if hc.rpc != nil && hc.activeSessionID != key.SessionID {
+					if sc := hc.sessions[key.SessionID]; sc != nil && !sessionHasBackgroundWork(sc.session) {
+						subID = hc.subs[key.SessionID]
+						delete(hc.subs, key.SessionID)
+						rpc = hc.rpc
+					}
+				}
+			} else {
+				hc.panelWatched[key.SessionID] = n - 1
+			}
+		}
+		c.mu.Unlock()
+		if rpc != nil && subID != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(c.baseCtx, 2*time.Second)
+				defer cancel()
+				_ = rpc.Unsubscribe(ctx, subID)
+			}()
+		}
+	}
+}
 func (c *EngineClient) PanelSnapshot(key SessionKey) (Session, []Item, []DiffFile, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1287,7 +1353,7 @@ func (c *EngineClient) sessionDetail(key SessionKey, activate bool) (Session, []
 	prevActive := hc.activeSessionID
 	prevSubID := ""
 	if activate && prevActive != "" && prevActive != key.SessionID {
-		if prevSC := hc.sessions[prevActive]; prevSC != nil && !sessionHasBackgroundWork(prevSC.session) {
+		if prevSC := hc.sessions[prevActive]; prevSC != nil && hc.panelWatched[prevActive] == 0 && !sessionHasBackgroundWork(prevSC.session) {
 			prevSubID = hc.subs[prevActive]
 			delete(hc.subs, prevActive)
 		}
@@ -1617,19 +1683,38 @@ func (c *EngineClient) ListSideChats(ctx context.Context, parent SessionKey) ([]
 	}
 	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()
-	list, err := rpc.ListSessions(callCtx, protocol.SessionListParams{
-		SideParentSessionID: parent.SessionID,
-		Limit:               100,
-	})
-	if err != nil {
-		return nil, mapRPCError(err)
+	const pageSize = 100
+	var list []protocol.Session
+	seen := make(map[string]bool)
+	for offset := 0; ; offset += pageSize {
+		page, err := rpc.ListSessions(callCtx, protocol.SessionListParams{SideParentSessionID: parent.SessionID, Limit: pageSize, Offset: offset})
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page {
+			if !seen[item.ID] {
+				seen[item.ID] = true
+				list = append(list, item)
+			}
+		}
+		if len(page) < pageSize {
+			break
+		}
 	}
+	// A paginated snapshot cannot establish deletion. Session deletion and
+	// subscription teardown own removal, including concurrent creations.
 	out := make([]Session, 0, len(list))
-	seen := make(map[string]bool, len(list))
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	hc := c.hosts[parent.HostID]
+	if hc == nil || hc.rpc != rpc {
+		return nil, ErrHostOffline
+	}
 	for _, ps := range list {
-		seen[ps.ID] = true
+		if cached := hc.sessions[ps.ID]; cached != nil && ps.LastSeq < cached.lastAppliedSeq {
+			out = append(out, cached.session)
+			continue
+		}
 		sess := convertProtocolSession(parent.HostID, ps)
 		if hc != nil {
 			if existing, ok := hc.sessions[ps.ID]; ok {
@@ -1661,15 +1746,6 @@ func (c *EngineClient) ListSideChats(ctx context.Context, parent SessionKey) ([]
 		}
 		out = append(out, sess)
 	}
-	if hc != nil {
-		for id, sc := range hc.sessions {
-			if sc != nil && sc.session.SideParentSessionID == parent.SessionID && !seen[id] {
-				delete(hc.sessions, id)
-				delete(hc.subs, id)
-			}
-		}
-	}
-	c.mu.Unlock()
 	return out, nil
 }
 
@@ -1772,6 +1848,7 @@ func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error 
 		for id := range removed {
 			delete(hc2.sessions, id)
 			delete(hc2.subs, id)
+			delete(hc2.panelWatched, id)
 		}
 		filtered := hc2.sessionOrder[:0]
 		for _, id := range hc2.sessionOrder {
@@ -1790,7 +1867,7 @@ func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error 
 
 func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error {
 	content = strings.TrimSpace(content)
-	if content == "" {
+	if content == "" && len(opts.Attachments) == 0 {
 		return nil
 	}
 	rpc, err := c.connectedRPC(key.HostID)
@@ -2370,7 +2447,7 @@ func sessionHasBackgroundWork(session Session) bool {
 func (c *EngineClient) claimIdleSubscription(hostID, sessionID string, rpc *rpcclient.Client) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if hc := c.hosts[hostID]; hc != nil && hc.rpc == rpc && hc.activeSessionID != sessionID {
+	if hc := c.hosts[hostID]; hc != nil && hc.rpc == rpc && hc.activeSessionID != sessionID && hc.panelWatched[sessionID] == 0 {
 		if sc := hc.sessions[sessionID]; sc != nil && !sessionHasBackgroundWork(sc.session) {
 			subscription := hc.subs[sessionID]
 			delete(hc.subs, sessionID)
@@ -2500,6 +2577,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		_, existed := hc.sessions[ev.SessionID]
 		delete(hc.sessions, ev.SessionID)
 		delete(hc.subs, ev.SessionID)
+		delete(hc.panelWatched, ev.SessionID)
 		if hc.activeSessionID == ev.SessionID {
 			hc.activeSessionID = ""
 		}

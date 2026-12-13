@@ -133,10 +133,18 @@ func (e *Engine) delegate(ctx context.Context, clientID string, req protocol.Del
 		_, err = e.StartTurn(ctx, clientID, turn)
 	} else {
 		var res protocol.TurnStartResult
+		var title string
 		var events []protocol.SessionEvent
-		res, events, err = e.store.StartSubagentTurnTx(clientID, parentTurnID, turn)
+		res, title, events, err = e.store.StartSubagentTurnTx(clientID, parentTurnID, turn)
 		if err == nil {
-			e.launchTurn(res, events, harness.PromptInput{Text: task})
+			prompt := harness.PromptInput{Text: task}
+			if title != "" {
+				e.pubMu.Lock()
+				e.pendingTitles[res.Turn.ID] = title
+				e.pubMu.Unlock()
+				prompt.RequestTitle = supportsSessionTools(provider)
+			}
+			e.launchTurn(res, events, prompt)
 		}
 	}
 	if err != nil {

@@ -43,7 +43,7 @@ func TestSubagentWakeRecoversBeforeItStarts(t *testing.T) {
 	if _, err := st.TransitionTurnTx(parent.ID, parentTurnID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
 		t.Fatal(err)
 	}
-	childTurn, _, err := st.StartSubagentTurnTx("test", parentTurnID, protocol.TurnStartParams{
+	childTurn, _, _, err := st.StartSubagentTurnTx("test", parentTurnID, protocol.TurnStartParams{
 		SessionID: child.ID, Input: protocol.TurnInput{Text: "subagent task"},
 	})
 	if err != nil {
@@ -127,7 +127,7 @@ func TestSubagentWakeFailurePreservesDeliveryAndApprovalExpiryRestoresRunning(t 
 	if _, err := st.TransitionTurnTx(parent.ID, parentTurn.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
 		t.Fatal(err)
 	}
-	childTurn, _, err := st.StartSubagentTurnTx("test", parentTurn.Turn.ID, protocol.TurnStartParams{
+	childTurn, _, _, err := st.StartSubagentTurnTx("test", parentTurn.Turn.ID, protocol.TurnStartParams{
 		SessionID: child.ID, Input: protocol.TurnInput{Text: "subagent"},
 	})
 	if err != nil {
@@ -252,7 +252,7 @@ func TestStopSubagentsScopedToActiveParentTurnAndDeleteProtection(t *testing.T) 
 	if _, err := st.TransitionTurnTx(parent.ID, t1.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
 		t.Fatal(err)
 	}
-	ct1, _, err := st.StartSubagentTurnTx("cli", t1.Turn.ID, protocol.TurnStartParams{SessionID: child1.ID, Input: protocol.TurnInput{Text: "sub1"}})
+	ct1, _, _, err := st.StartSubagentTurnTx("cli", t1.Turn.ID, protocol.TurnStartParams{SessionID: child1.ID, Input: protocol.TurnInput{Text: "sub1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestStopSubagentsScopedToActiveParentTurnAndDeleteProtection(t *testing.T) 
 	if _, err := st.TransitionTurnTx(parent.ID, t2.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
 		t.Fatal(err)
 	}
-	ct2, _, err := st.StartSubagentTurnTx("cli", t2.Turn.ID, protocol.TurnStartParams{SessionID: child2.ID, Input: protocol.TurnInput{Text: "sub2"}})
+	ct2, _, _, err := st.StartSubagentTurnTx("cli", t2.Turn.ID, protocol.TurnStartParams{SessionID: child2.ID, Input: protocol.TurnInput{Text: "sub2"}})
 	if err != nil {
 		t.Fatal(err)
 	}

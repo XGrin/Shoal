@@ -677,7 +677,7 @@ func (e *Engine) applySuggestedTitle(id, title string) (string, error) {
 		e.pubMu.Lock()
 		defer e.pubMu.Unlock()
 		expected, ok := e.pendingTitles[s.ActiveTurnID]
-		if !ok || s.ParentSessionID != "" || expected != s.Title {
+		if !ok || expected != s.Title {
 			return unchanged
 		}
 		delete(e.pendingTitles, s.ActiveTurnID)

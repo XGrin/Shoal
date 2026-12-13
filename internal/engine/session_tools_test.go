@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -370,9 +371,10 @@ func TestSessionToolsListSearchReadAndLazyMentionPrompt(t *testing.T) {
 }
 
 type captureAdapter struct {
-	provider protocol.Provider
-	onStart  func(harness.StartOptions)
-	onPrompt func(harness.PromptInput)
+	promptFor func(harness.StartOptions) func(harness.PromptInput)
+	provider  protocol.Provider
+	onStart   func(harness.StartOptions)
+	onPrompt  func(harness.PromptInput)
 }
 
 func (a *captureAdapter) Provider() protocol.Provider { return a.provider }
@@ -383,7 +385,11 @@ func (a *captureAdapter) Start(_ context.Context, opts harness.StartOptions) (ha
 	if a.onStart != nil {
 		a.onStart(opts)
 	}
-	return &captureSession{onPrompt: a.onPrompt, events: make(chan harness.Event, 8)}, nil
+	prompt := a.onPrompt
+	if a.promptFor != nil {
+		prompt = a.promptFor(opts)
+	}
+	return &captureSession{onPrompt: prompt, events: make(chan harness.Event, 8)}, nil
 }
 func (a *captureAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
 	return a.Start(ctx, opts.StartOptions)
@@ -538,6 +544,8 @@ func TestSideChatParentContextAndOnDemandRead(t *testing.T) {
 		t.Fatal("timed out waiting for side chat prompt")
 	}
 	for _, want := range []string{
+		"Continue this side conversation",
+		"父会话结论：side_parent_session_id",
 		"Side chat context",
 		parent.ID,
 		`"架构重构讨论"`,
@@ -548,9 +556,6 @@ func TestSideChatParentContextAndOnDemandRead(t *testing.T) {
 		if !strings.Contains(received.Text, want) {
 			t.Fatalf("side chat prompt missing %q:\n%s", want, received.Text)
 		}
-	}
-	if strings.Contains(received.Text, "父会话结论") {
-		t.Fatalf("Pi side chat prompt should remain lazy and not inline parent message body:\n%s", received.Text)
 	}
 
 	// Persisted user message stays clean without injected side-chat prompt metadata.
@@ -587,5 +592,89 @@ func TestSideChatParentContextAndOnDemandRead(t *testing.T) {
 	claudeNote := eng.sideParentSessionPrompt(side, protocol.ProviderClaude)
 	if !strings.Contains(claudeNote, parent.ID) || !strings.Contains(claudeNote, "does not expose shoal_sessions_read") {
 		t.Fatalf("unexpected Claude sideParentSessionPrompt: %s", claudeNote)
+	}
+}
+
+func TestSubagentSuggestTitleUpdatesSession(t *testing.T) {
+	ctx := context.Background()
+	childPromptCh := make(chan harness.PromptInput, 1)
+	childCreatedCh := make(chan protocol.Session, 1)
+	childErrCh := make(chan error, 1)
+	titleApplied := make(chan error, 1)
+
+	fake := &captureAdapter{
+		provider: protocol.ProviderPi,
+		// Child prompts can quote the original delegation request.
+		promptFor: func(o harness.StartOptions) func(harness.PromptInput) {
+			if o.Delegation != nil {
+				return func(harness.PromptInput) {
+					child, err := o.Delegation.Start(ctx, protocol.DelegateParams{Task: "在当前目录列出文件并总结"})
+					if err != nil {
+						childErrCh <- err
+						return
+					}
+					childCreatedCh <- child
+				}
+			}
+			return func(in harness.PromptInput) {
+				childPromptCh <- in
+				if o.SessionTools == nil || !strings.Contains(in.Text, "列出文件") {
+					titleApplied <- errors.New("missing child session tools or delegated task")
+					return
+				}
+				_, err := o.SessionTools.Call(ctx, "shoal_suggest_title", json.RawMessage(`{"title":"当前目录文件概览"}`))
+				titleApplied <- err
+			}
+		},
+	}
+
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{fake}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Shoal", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	parent, err := eng.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi, Title: "启动子代理"})
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+	if _, err := eng.StartTurn(ctx, "ui", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "请启动一个子代理"}}); err != nil {
+		t.Fatalf("StartTurn parent: %v", err)
+	}
+	var child protocol.Session
+	select {
+	case err := <-childErrCh:
+		t.Fatalf("delegate start: %v", err)
+	case child = <-childCreatedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for child session creation")
+	}
+	var childPrompt harness.PromptInput
+	select {
+	case childPrompt = <-childPromptCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for child prompt")
+	}
+	if !childPrompt.RequestTitle {
+		t.Fatal("expected delegated subagent prompt to request a concise title via shoal_suggest_title")
+	}
+	select {
+	case err := <-titleApplied:
+		if err != nil {
+			t.Fatalf("shoal_suggest_title on subagent: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for subagent title update")
+	}
+	updated, err := eng.Store().GetSession(child.ID)
+	if err != nil {
+		t.Fatalf("GetSession child: %v", err)
+	}
+	if updated.Title != "当前目录文件概览" {
+		t.Fatalf("subagent title=%q want %q", updated.Title, "当前目录文件概览")
 	}
 }

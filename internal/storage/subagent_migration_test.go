@@ -40,7 +40,7 @@ func TestSubagentMigrationV7(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				preTurn, preEvents, err := st.StartSubagentTurnTx("test", turn.Turn.ID, protocol.TurnStartParams{SessionID: preChild.ID, Input: protocol.TurnInput{Text: "pre-existing child"}})
+				preTurn, _, preEvents, err := st.StartSubagentTurnTx("test", turn.Turn.ID, protocol.TurnStartParams{SessionID: preChild.ID, Input: protocol.TurnInput{Text: "pre-existing child"}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -107,7 +107,7 @@ func TestSubagentMigrationV7(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, err = st.StartSubagentTurnTx("test", turn.Turn.ID, protocol.TurnStartParams{SessionID: child.ID, Input: protocol.TurnInput{Text: "child"}})
+			_, _, _, err = st.StartSubagentTurnTx("test", turn.Turn.ID, protocol.TurnStartParams{SessionID: child.ID, Input: protocol.TurnInput{Text: "child"}})
 			if err != nil {
 				t.Fatal(err)
 			}

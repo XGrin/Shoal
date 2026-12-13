@@ -768,7 +768,8 @@ func TestSideChatsLinkedToParentAndQueriedOnDemand(t *testing.T) {
 		t.Fatalf("ListSessionsByParams(parentB) = %+v, want empty", listB)
 	}
 
-	// Nonexistent parent, cross-workspace parent, nested side chat, and conflicting parent/side-parent must fail cleanly.
+	// Cross-workspace side chat is allowed (matching Zeron's side chat location picker), while
+	// missing parent, nested side chat, and conflicting parent/side-parent must fail cleanly.
 	if _, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, SideParentSessionID: "missing", Provider: protocol.ProviderPi}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing side parent, got %v", err)
 	}
@@ -776,8 +777,9 @@ func TestSideChatsLinkedToParentAndQueriedOnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w2.ID, SideParentSessionID: parentA.ID, Provider: protocol.ProviderPi}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("expected ErrNotFound for cross-workspace side parent, got %v", err)
+	crossSide, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w2.ID, SideParentSessionID: parentB.ID, Provider: protocol.ProviderPi})
+	if err != nil || crossSide.SideParentSessionID != parentB.ID || crossSide.WorkspaceID != w2.ID {
+		t.Fatalf("expected cross-workspace side chat to succeed, got %+v err=%v", crossSide, err)
 	}
 	if _, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, SideParentSessionID: sideA.ID, Provider: protocol.ProviderPi}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for nested side chat, got %v", err)

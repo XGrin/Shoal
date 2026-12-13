@@ -174,6 +174,7 @@ ALTER TABLE turns ADD COLUMN subagents_stopped INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN side_parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL;
 CREATE INDEX idx_sessions_side_parent ON sessions(side_parent_session_id, updated_at DESC);`,
 	},
+	{version: 11, name: "session_parent_index", sql: `CREATE INDEX idx_sessions_parent ON sessions(parent_session_id, updated_at DESC);`},
 }
 
 const subagentSchema = `CREATE TABLE subagent_tasks (
