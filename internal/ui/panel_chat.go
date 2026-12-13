@@ -393,6 +393,12 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 				}
 				return
 			}
+			if ev.Kind == client.EventSessionUpdated && ev.Session != nil {
+				l.syncTabMeta(*ev.Session)
+				if l.panel != nil && (ev.Session.SideParentSessionID == l.parent || ev.Session.ParentSessionID == l.parent) {
+					l.panel.upsertSideChat(*ev.Session)
+				}
+			}
 			a.applyEvent(ev)
 		})
 		if tab.sessionID != "" {
@@ -459,6 +465,9 @@ func (l *conversationLane) load() {
 			}
 			a.mountSession(key, ss, items, diffs, false)
 			l.syncTabMeta(ss)
+			if l.panel != nil && (ss.SideParentSessionID == l.parent || ss.ParentSessionID == l.parent) {
+				l.panel.upsertSideChat(ss)
+			}
 			l.ready.Set(true)
 		})
 	}()

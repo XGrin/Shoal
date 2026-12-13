@@ -538,11 +538,13 @@ func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Se
 			return e.validatePermission(sess.Provider, mode)
 		}
 	}
-	sess, ev, err := e.store.UpdateSessionValidated(params, validate)
+	sess, events, err := e.store.UpdateSessionValidated(params, validate)
 	if err != nil {
 		return protocol.Session{}, err
 	}
-	e.publish(ev)
+	for _, ev := range events {
+		e.publish(ev)
+	}
 	return sess, nil
 }
 

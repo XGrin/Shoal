@@ -1020,3 +1020,79 @@ func TestClosingLastPanelTabCollapsesInspector(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 	assertNoFloatingOwnedWrites(t, ttTablet)
 }
+
+func TestSideChatTitleSyncsWhilePanelCollapsed(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	pt := newPanelTester(mock)
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	mainKey := a.activeKey.Peek()
+	wsID := a.activeSess.Peek().WorkspaceID
+	side, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt side: %v", err)
+	}
+	if !a.openChildInPanel(side.Key()) {
+		t.Fatal("expected openChildInPanel side")
+	}
+	settlePanelAnim(tt)
+
+	st := a.panelSessionFor("sess|" + mainKey.HostID + "|" + mainKey.SessionID)
+	tab := st.findSideChat(side.ID)
+	if tab == nil || tab.conversation == nil || tab.conversation.lane == nil {
+		t.Fatal("expected mounted side chat tab with conversationLane")
+	}
+	for i := 0; i < 100 && !tab.conversation.lane.ready.Peek(); i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+
+	// Collapse right panel so inspectorView's unsubSide is unmounted; conversationLane stays subscribed.
+	a.inspectorOpen.Set(false)
+	settlePanelAnim(tt)
+
+	updated := side
+	updated.Title = "架构报错分析"
+	pt.mu.Lock()
+	for i := range pt.sideByParent[mainKey] {
+		if pt.sideByParent[mainKey][i].ID == side.ID {
+			pt.sideByParent[mainKey][i].Title = updated.Title
+		}
+	}
+	pt.mu.Unlock()
+	a.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    side.HostID,
+		SessionID: side.ID,
+		Session:   &updated,
+	})
+	settleFrames(tt)
+
+	if got := tab.title.Peek(); got != "架构报错分析" {
+		t.Fatalf("tab title while panel collapsed = %q, want %q", got, "架构报错分析")
+	}
+	foundInList := false
+	for _, s := range st.sideChats.Peek() {
+		if s.ID == side.ID && s.Title == "架构报错分析" {
+			foundInList = true
+			break
+		}
+	}
+	if !foundInList {
+		t.Fatalf("expected st.sideChats to reflect updated title while collapsed, got %+v", st.sideChats.Peek())
+	}
+
+	// Reopening panel displays the synced title on the tab strip immediately.
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	if !tt.HasText("架构报错分析") {
+		t.Fatalf("expected reopened panel tab to display updated title, texts=%v", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}

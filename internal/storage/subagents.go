@@ -112,6 +112,79 @@ func updateSubagentTx(tx *sql.Tx, turnID string, state protocol.TurnState, now t
 	return ev, true, err
 }
 
+// syncSubagentTitleTx updates parent delegation notice item(s) referencing child.ID
+// inside the same write transaction as a session title update so suggested titles
+// and manual renames appear on the parent transcript immediately.
+func syncSubagentTitleTx(tx *sql.Tx, child protocol.Session, now time.Time) ([]protocol.SessionEvent, error) {
+	if child.ParentSessionID == "" || child.Title == "" {
+		return nil, nil
+	}
+	type noticeRow struct {
+		item      protocol.Item
+		payload   string
+		createdMS int64
+	}
+	collect := func(query string, args ...any) ([]noticeRow, error) {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []noticeRow
+		for rows.Next() {
+			var r noticeRow
+			if err := rows.Scan(&r.item.ID, &r.item.SessionID, &r.item.TurnID, &r.item.Status, &r.payload, &r.createdMS); err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		return out, rows.Err()
+	}
+	matched, err := collect(`
+		SELECT i.id, i.session_id, i.turn_id, i.status, i.payload, i.created_at
+		FROM subagent_tasks d
+		JOIN items i ON i.id = d.item_id
+		WHERE d.child_session_id = ?`, child.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(matched) == 0 {
+		matched, err = collect(`
+			SELECT id, session_id, turn_id, status, payload, created_at
+			FROM items
+			WHERE session_id = ? AND kind = ? AND json_extract(payload, '$.child_session_id') = ?`,
+			child.ParentSessionID, string(protocol.ItemStatusNotice), child.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var events []protocol.SessionEvent
+	for _, r := range matched {
+		var notice protocol.NoticePayload
+		if err := json.Unmarshal([]byte(r.payload), &notice); err != nil {
+			return nil, err
+		}
+		if notice.Title == child.Title {
+			continue
+		}
+		notice.Title = child.Title
+		r.item.Kind = protocol.ItemStatusNotice
+		r.item.CreatedAt = time.UnixMilli(r.createdMS).UTC()
+		r.item.UpdatedAt = now
+		r.item.Payload, _ = json.Marshal(notice)
+		if _, err := tx.Exec(`UPDATE items SET payload = ?, updated_at = ? WHERE id = ?`, string(r.item.Payload), now.UnixMilli(), r.item.ID); err != nil {
+			return nil, err
+		}
+		// Keep parent sessions.updated_at unchanged so renaming a child does not re-sort the parent.
+		ev, err := appendEventWithTouchTx(tx, r.item.SessionID, r.item.TurnID, r.item.ID, protocol.EventSessionUpdated, marshalItem(r.item), now, false)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, nil
+}
+
 func (s *Store) SyncSubagentApprovalTx(turnID string) (protocol.SessionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

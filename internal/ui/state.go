@@ -767,6 +767,11 @@ func (a *App) strPeek() copySet {
 	return stringsFor(a.lang.Peek())
 }
 
+func isPlaceholderTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	return t == "" || strings.EqualFold(t, "New session") || t == "新会话"
+}
+
 func displaySessionTitle(cp copySet, title string) string {
 	t := strings.TrimSpace(title)
 	if t == "" || strings.EqualFold(t, "New session") {

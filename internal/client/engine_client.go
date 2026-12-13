@@ -2551,6 +2551,11 @@ func (c *EngineClient) reconnectLoop(hostID string, targetHC *hostConn) {
 	}
 }
 
+func isPlaceholderTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	return t == "" || strings.EqualFold(t, "New session") || t == "新会话"
+}
+
 func isTerminalConnState(st ConnState) bool {
 	return st == ConnAuthFailed || st == ConnTLSFailed || st == ConnVersionMismatch
 }
@@ -2992,6 +2997,13 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 					em := cloneItem(&cp)
 					out = append(out, Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &em})
 				}
+				if ci.Notice != nil && ci.Notice.ChildSessionID != "" && !isPlaceholderTitle(ci.Notice.Title) {
+					if childSC := hc.sessions[ci.Notice.ChildSessionID]; childSC != nil && childSC.session.Title != ci.Notice.Title {
+						childSC.session.Title = ci.Notice.Title
+						sCopy := childSC.session
+						out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ci.Notice.ChildSessionID, Session: &sCopy})
+					}
+				}
 			}
 		} else {
 			var ps protocol.Session
@@ -3021,7 +3033,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 	}
 
 	for i := range out {
-		if out[i].Seq == 0 {
+		if out[i].Seq == 0 && out[i].SessionID == ev.SessionID {
 			out[i].Seq = ev.Seq
 		}
 	}

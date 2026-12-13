@@ -79,12 +79,18 @@ type PromptInput struct {
 	ReasoningEffort string
 }
 
-// AgentText keeps sidebar instructions out of the stored user message and replay.
+const (
+	titleRequestHeader = "[Shoal session metadata] First, call shoal_suggest_title once with a concise, specific title summarizing this conversation's current request in the user's language (about 4–8 words or 6–16 Chinese characters). Calling shoal_suggest_title is Shoal UI metadata and does not count as an extra operation, even if the task says not to perform other actions. Omit secrets, identifiers, and personal paths, and keep the title out of your reply.\n\n"
+	titleRequestFooter = "\n\n[Shoal session metadata] Remember to call shoal_suggest_title once with a concise title for this first turn (omitting secrets/paths and keeping it out of your reply)."
+)
+
+// AgentText wraps the prompt with a leading precondition and trailing reminder
+// when RequestTitle is set, keeping title instructions out of stored history.
 func (in PromptInput) AgentText() string {
 	if !in.RequestTitle {
 		return in.Text
 	}
-	return in.Text + "\n\n[Shoal sidebar metadata] Call shoal_suggest_title once with a concise, specific title summarizing this request in the user's language (about 4–8 words or 6–16 Chinese characters). Omit secrets, identifiers and personal paths. Keep the title out of your reply."
+	return titleRequestHeader + in.Text + titleRequestFooter
 }
 
 // Adapter is the narrow provider boundary implemented by Codex, Claude ACP, and generic ACP.

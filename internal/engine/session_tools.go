@@ -673,7 +673,7 @@ func (e *Engine) applySuggestedTitle(id, title string) (string, error) {
 		return "", errors.New("expected a single-line title of 1–64 characters")
 	}
 	unchanged := errors.New("title already set")
-	_, ev, err := e.store.UpdateSessionValidated(protocol.SessionUpdateParams{SessionID: id, Title: &title}, func(s protocol.Session) error {
+	_, events, err := e.store.UpdateSessionValidated(protocol.SessionUpdateParams{SessionID: id, Title: &title}, func(s protocol.Session) error {
 		e.pubMu.Lock()
 		defer e.pubMu.Unlock()
 		expected, ok := e.pendingTitles[s.ActiveTurnID]
@@ -689,6 +689,8 @@ func (e *Engine) applySuggestedTitle(id, title string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.publish(ev)
+	for _, ev := range events {
+		e.publish(ev)
+	}
 	return "Title saved.", nil
 }

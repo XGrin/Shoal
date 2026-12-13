@@ -193,7 +193,7 @@ export default function shoalPermissionGate(pi) {
     register("shoal_agents_list", "List available subagent providers and models.", Type.Object({}));
   }
   if (sessionTools) {
-    register("shoal_suggest_title", "Suggest a sidebar title for this new session only when Shoal requests it.", Type.Object({title: Type.String({minLength:1,maxLength:64})}));
+    register("shoal_suggest_title", "Set a concise title for this Shoal conversation (main chat, side chat, or subagent) when Shoal requests it on the first turn.", Type.Object({title: Type.String({minLength:1,maxLength:64})}));
     register("shoal_sessions_list", "List Shoal sessions on this host ordered by updated time, supporting cross-project filtering, state filtering, and pagination.",
       Type.Object({
         workspace_id: Type.Optional(Type.String()),

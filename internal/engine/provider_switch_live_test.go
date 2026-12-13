@@ -379,3 +379,105 @@ func TestLivePiSessionTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestLivePiSubagentAndSideChatTitle(t *testing.T) {
+	model := os.Getenv("SHOAL_TEST_PI_MODEL")
+	if os.Getenv("SHOAL_SMOKE_PI_TITLE") != "1" || model == "" {
+		t.Skip("requires configured Pi and SHOAL_TEST_PI_MODEL")
+	}
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{pi.NewAdapter(pi.Config{})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	parent, err := eng.CreateSession(protocol.SessionCreateParams{Provider: protocol.ProviderPi, Model: model, PermissionMode: protocol.PermReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	// Seed parent with 1 turn so handoffPrompt injects parent history just like real usage.
+	pturn, err := eng.StartTurn(ctx, "live-smoke", protocol.TurnStartParams{
+		SessionID: parent.ID,
+		Input:     protocol.TurnInput{Text: "请记住我正在排查 Shoal 项目的子代理与侧边对话标题问题，只需回复收到。"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	psub, err := eng.Subscribe(parent.ID, pturn.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev := range psub.Events {
+		if ev.Kind == protocol.EventTurnFinished || ev.Kind == protocol.EventTurnFailed {
+			break
+		}
+	}
+	psub.Close()
+
+	// 1. Subagent via Delegate
+	const task = "请列出当前目录里有哪些文件，用两行中文总结，不要修改任何文件。"
+	child, err := eng.Delegate(ctx, "live-smoke", protocol.DelegateParams{
+		ParentSessionID: parent.ID,
+		Provider:        protocol.ProviderPi,
+		Model:           model,
+		PermissionMode:  protocol.PermReadOnly,
+		Task:            task,
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+	provisionalChild := child.Title
+	csub, err := eng.Subscribe(child.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev := range csub.Events {
+		if ev.Kind == protocol.EventTurnFinished || ev.Kind == protocol.EventTurnFailed || ev.Kind == protocol.EventTurnCancelled {
+			break
+		}
+	}
+	csub.Close()
+	childAfter, _ := eng.Store().GetSession(child.ID)
+	t.Logf("subagent provisional=%q after=%q", provisionalChild, childAfter.Title)
+
+	// 2. Side chat
+	side, err := eng.CreateSession(protocol.SessionCreateParams{
+		SideParentSessionID: parent.ID,
+		Provider:            protocol.ProviderPi,
+		Model:               model,
+		PermissionMode:      protocol.PermReadOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sidePrompt = "请用两句话解释 Go 的 defer 执行顺序。"
+	sturn, err := eng.StartTurn(ctx, "live-smoke", protocol.TurnStartParams{
+		SessionID: side.ID,
+		Input:     protocol.TurnInput{Text: sidePrompt},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sideProvisionalSess, _ := eng.Store().GetSession(side.ID)
+	ssub, err := eng.Subscribe(side.ID, sturn.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ev := range ssub.Events {
+		if ev.Kind == protocol.EventTurnFinished || ev.Kind == protocol.EventTurnFailed || ev.Kind == protocol.EventTurnCancelled {
+			break
+		}
+	}
+	ssub.Close()
+	sideAfter, _ := eng.Store().GetSession(side.ID)
+	t.Logf("side chat provisional=%q after=%q", sideProvisionalSess.Title, sideAfter.Title)
+
+	if childAfter.Title == provisionalChild || childAfter.Title == "" || childAfter.Title == "New session" {
+		t.Errorf("subagent did NOT auto-name: stayed %q", childAfter.Title)
+	}
+	if sideAfter.Title == sideProvisionalSess.Title || sideAfter.Title == "" || sideAfter.Title == "New session" {
+		t.Errorf("side chat did NOT auto-name: stayed %q", sideAfter.Title)
+	}
+}

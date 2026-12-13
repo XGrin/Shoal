@@ -54,7 +54,7 @@ func collectSubagents(parent client.SessionKey, hostSessions []client.Session, r
 		child := byID[notice.ChildSessionID]
 		child.ID = notice.ChildSessionID
 		child.HostID = parent.HostID
-		if child.Title == "" || child.Title == "New session" || child.Title == "新会话" {
+		if isPlaceholderTitle(child.Title) {
 			child.Title = notice.Title
 		}
 		if child.Provider == "" && notice.Provider != "" {
@@ -440,7 +440,7 @@ func resolveDelegationChild(hostID string, hostSessions []client.Session, notice
 		}
 	}
 	title := live.Title
-	if title == "" || title == "New session" || title == "新会话" {
+	if isPlaceholderTitle(title) {
 		title = notice.Title
 	}
 	if title == "" {

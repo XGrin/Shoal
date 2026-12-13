@@ -642,6 +642,12 @@ func TestSubagentSuggestTitleUpdatesSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession parent: %v", err)
 	}
+	sub, err := eng.Subscribe(parent.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe parent: %v", err)
+	}
+	defer sub.Close()
+
 	if _, err := eng.StartTurn(ctx, "ui", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "请启动一个子代理"}}); err != nil {
 		t.Fatalf("StartTurn parent: %v", err)
 	}
@@ -662,6 +668,13 @@ func TestSubagentSuggestTitleUpdatesSession(t *testing.T) {
 	if !childPrompt.RequestTitle {
 		t.Fatal("expected delegated subagent prompt to request a concise title via shoal_suggest_title")
 	}
+	agentText := childPrompt.AgentText()
+	taskIdx := strings.Index(agentText, "列出文件")
+	firstTitleIdx := strings.Index(agentText, "shoal_suggest_title")
+	lastTitleIdx := strings.LastIndex(agentText, "shoal_suggest_title")
+	if firstTitleIdx < 0 || taskIdx < 0 || firstTitleIdx >= taskIdx || lastTitleIdx <= taskIdx {
+		t.Fatalf("expected shoal_suggest_title both before and after task in AgentText(), got:\n%s", agentText)
+	}
 	select {
 	case err := <-titleApplied:
 		if err != nil {
@@ -676,5 +689,106 @@ func TestSubagentSuggestTitleUpdatesSession(t *testing.T) {
 	}
 	if updated.Title != "当前目录文件概览" {
 		t.Fatalf("subagent title=%q want %q", updated.Title, "当前目录文件概览")
+	}
+	// Parent session must receive the updated delegation notice title immediately while child is still running.
+	deadline := time.After(3 * time.Second)
+	parentSynced := false
+	for !parentSynced {
+		select {
+		case ev := <-sub.Events:
+			if ev.Kind != protocol.EventSessionUpdated || ev.ItemID == "" {
+				continue
+			}
+			var it protocol.Item
+			var notice protocol.NoticePayload
+			if json.Unmarshal(ev.Payload, &it) == nil && json.Unmarshal(it.Payload, &notice) == nil &&
+				notice.ChildSessionID == child.ID && notice.Title == "当前目录文件概览" {
+				parentSynced = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for parent delegation notice to reflect suggested subagent title while running")
+		}
+	}
+}
+
+func TestSideChatSuggestTitleUpdatesSession(t *testing.T) {
+	wsDir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	titleApplied := make(chan error, 1)
+	sidePromptCh := make(chan harness.PromptInput, 1)
+	fake := &captureAdapter{
+		provider: protocol.ProviderPi,
+		promptFor: func(o harness.StartOptions) func(harness.PromptInput) {
+			return func(in harness.PromptInput) {
+				if !strings.Contains(in.Text, "解释这个报错") {
+					return
+				}
+				sidePromptCh <- in
+				if o.SessionTools == nil {
+					titleApplied <- errors.New("missing side chat session tools")
+					return
+				}
+				_, err := o.SessionTools.Call(ctx, "shoal_suggest_title", json.RawMessage(`{"title":"架构报错分析"}`))
+				titleApplied <- err
+			}
+		},
+	}
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{fake}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "proj", RootPath: wsDir})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	parent, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:    ws.ID,
+		Provider:       protocol.ProviderPi,
+		PermissionMode: protocol.PermAsk,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+	side, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:         ws.ID,
+		SideParentSessionID: parent.ID,
+		Provider:            protocol.ProviderPi,
+		PermissionMode:      protocol.PermAsk,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession side: %v", err)
+	}
+	if _, err := eng.StartTurn(ctx, "ui", protocol.TurnStartParams{
+		SessionID: side.ID,
+		Input:     protocol.TurnInput{Text: "帮我解释这个报错的原因和修复方案"},
+	}); err != nil {
+		t.Fatalf("StartTurn side: %v", err)
+	}
+	select {
+	case in := <-sidePromptCh:
+		if !in.RequestTitle || !strings.Contains(in.AgentText(), "shoal_suggest_title") {
+			t.Fatalf("expected side chat turn 1 to request title via shoal_suggest_title: %q", in.AgentText())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for side chat prompt")
+	}
+	select {
+	case err := <-titleApplied:
+		if err != nil {
+			t.Fatalf("shoal_suggest_title on side chat: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for side chat title update")
+	}
+	updated, err := eng.Store().GetSession(side.ID)
+	if err != nil {
+		t.Fatalf("GetSession side: %v", err)
+	}
+	if updated.Title != "架构报错分析" {
+		t.Fatalf("side chat title=%q want %q", updated.Title, "架构报错分析")
 	}
 }

@@ -773,27 +773,27 @@ SELECT id FROM tree`, sessionID, sessionID)
 }
 
 // UpdateSession updates mutable session fields and appends a session.updated event.
-func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, protocol.SessionEvent, error) {
+func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, []protocol.SessionEvent, error) {
 	return s.UpdateSessionValidated(params, nil)
 }
 
-func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, validate func(protocol.Session) error) (protocol.Session, protocol.SessionEvent, error) {
+func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, validate func(protocol.Session) error) (protocol.Session, []protocol.SessionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return protocol.Session{}, protocol.SessionEvent{}, err
+		return protocol.Session{}, nil, err
 	}
 	defer tx.Rollback()
 
 	sess, err := getSessionTx(tx, params.SessionID)
 	if err != nil {
-		return protocol.Session{}, protocol.SessionEvent{}, err
+		return protocol.Session{}, nil, err
 	}
 	if validate != nil {
 		if err := validate(sess); err != nil {
-			return protocol.Session{}, protocol.SessionEvent{}, err
+			return protocol.Session{}, nil, err
 		}
 	}
 	if params.Title != nil {
@@ -810,10 +810,10 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 	}
 	if params.PermissionMode != nil {
 		if !(*params.PermissionMode).Valid() {
-			return protocol.Session{}, protocol.SessionEvent{}, fmt.Errorf("invalid permission mode: %q", *params.PermissionMode)
+			return protocol.Session{}, nil, fmt.Errorf("invalid permission mode: %q", *params.PermissionMode)
 		}
 		if err := checkChildPermission(sess, *params.PermissionMode); err != nil {
-			return protocol.Session{}, protocol.SessionEvent{}, err
+			return protocol.Session{}, nil, err
 		}
 		sess.PermissionMode = *params.PermissionMode
 	}
@@ -827,18 +827,26 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, updated_at = ?, context_tokens = ?, context_window = ? WHERE id = ?`,
 		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.UpdatedAt.UnixMilli(), sess.Usage.Tokens, sess.Usage.Window, sess.ID,
 	); err != nil {
-		return protocol.Session{}, protocol.SessionEvent{}, err
+		return protocol.Session{}, nil, err
 	}
 	payload, _ := json.Marshal(sess)
 	ev, err := appendEventWithTouchTx(tx, sess.ID, "", "", protocol.EventSessionUpdated, payload, now, !titleOnly)
 	if err != nil {
-		return protocol.Session{}, protocol.SessionEvent{}, err
+		return protocol.Session{}, nil, err
 	}
 	sess.LastSeq = ev.Seq
-	if err := tx.Commit(); err != nil {
-		return protocol.Session{}, protocol.SessionEvent{}, err
+	events := []protocol.SessionEvent{ev}
+	if params.Title != nil && sess.ParentSessionID != "" {
+		parentEvents, err := syncSubagentTitleTx(tx, sess, now)
+		if err != nil {
+			return protocol.Session{}, nil, err
+		}
+		events = append(events, parentEvents...)
 	}
-	return sess, ev, nil
+	if err := tx.Commit(); err != nil {
+		return protocol.Session{}, nil, err
+	}
+	return sess, events, nil
 }
 
 // ProviderThread reads the resume reference and the transcript position already seen by it.
@@ -1053,6 +1061,11 @@ func (s *Store) StartUserTurn(clientID string, params protocol.TurnStartParams) 
 	return res, title, events, dup, err
 }
 
+func isPlaceholderTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	return t == "" || t == "New session" || t == "新会话"
+}
+
 func initialTitle(text, fallback string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#> "))
@@ -1173,7 +1186,7 @@ func (s *Store) startTurnTx(
 	}
 
 	newTitle := sess.Title
-	if origin.wakePrompt == nil && (sess.Title == "New session" || sess.Title == "新会话") {
+	if origin.wakePrompt == nil && isPlaceholderTitle(sess.Title) {
 		var prior bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=? AND id<>?)", sess.ID, turn.ID).Scan(&prior); err != nil {
 			return res, userItem, nil, false, err
@@ -1276,7 +1289,7 @@ func (s *Store) startTurnTx(
 			return res, userItem, nil, false, err
 		}
 		events = append(events, ev)
-	} else if origin.wakePrompt == nil && sess.ParentSessionID != "" && sess.Title == "New session" {
+	} else if origin.wakePrompt == nil && sess.ParentSessionID != "" && isPlaceholderTitle(sess.Title) {
 		parent, err := getSessionTx(tx, sess.ParentSessionID)
 		if err != nil {
 			return res, userItem, nil, false, err

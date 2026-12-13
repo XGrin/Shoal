@@ -1100,4 +1100,58 @@ func TestPanelParallelSessions(t *testing.T) {
 		ss, items, _, err := c.PanelSnapshot(linked.Key())
 		return err == nil && ss.State == client.SessionIdle && len(items) >= 4
 	})
+
+	// Subagent title update on Engine updates both parent notice and client's cached child session
+	// even when the client is only viewing the parent session (not subscribed to the child).
+	child, err := eng.Delegate(ctx, "test", protocol.DelegateParams{
+		ParentSessionID: main.SessionID,
+		Provider:        protocol.ProviderPi,
+		Task:            "inspect-subagent-title-sync",
+	})
+	if err != nil {
+		t.Fatalf("Delegate: %v", err)
+	}
+	select {
+	case <-prompts:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	waitFor(t, 4*time.Second, "child turn completion", func() bool {
+		ss, err := eng.Store().GetSession(child.ID)
+		return err == nil && ss.ActiveTurnID == ""
+	})
+	// Populate child cache via ListSideChats (sets titleSeq = ps.LastSeq > lastAppliedSeq)
+	// and keep parent subscribed while child is idle (unsubscribed).
+	if _, _, _, err := c.SessionDetail(main); err != nil {
+		t.Fatalf("SessionDetail main: %v", err)
+	}
+	if _, err := c.ListSideChats(ctx, main); err != nil {
+		t.Fatalf("ListSideChats main: %v", err)
+	}
+	subTitle := "子代理自动命名结果"
+	if _, err := eng.UpdateSession(protocol.SessionUpdateParams{SessionID: child.ID, Title: &subTitle}); err != nil {
+		t.Fatalf("UpdateSession child title: %v", err)
+	}
+	waitFor(t, 3*time.Second, "parent notice and cached child title sync", func() bool {
+		_, items, _, err := c.SessionDetail(main)
+		if err != nil {
+			return false
+		}
+		noticeOK := false
+		for _, it := range items {
+			if it.Notice != nil && it.Notice.ChildSessionID == child.ID && it.Notice.Title == subTitle {
+				noticeOK = true
+				break
+			}
+		}
+		if !noticeOK {
+			return false
+		}
+		for _, ss := range c.Sessions("local", "") {
+			if ss.ID == child.ID && ss.Title == subTitle {
+				return true
+			}
+		}
+		return false
+	})
 }

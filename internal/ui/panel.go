@@ -698,15 +698,39 @@ func (a *App) openChildInPanel(key client.SessionKey) bool {
 		child.HostID = key.HostID
 		child.ParentSessionID = parent.ID
 		child.WorkspaceID = parent.WorkspaceID
+	}
+	if isPlaceholderTitle(child.Title) || child.Provider == "" {
+		for _, ss := range st.sideChats.Peek() {
+			if ss.ID == key.SessionID {
+				if isPlaceholderTitle(child.Title) && !isPlaceholderTitle(ss.Title) {
+					child.Title = ss.Title
+				}
+				if child.Provider == "" {
+					child.Provider = ss.Provider
+				}
+				if child.State == "" {
+					child.State = ss.State
+				}
+				break
+			}
+		}
+	}
+	if isPlaceholderTitle(child.Title) || child.Provider == "" {
 		for _, row := range a.rows.Peek() {
 			if row.notice == nil {
 				continue
 			}
 			n := row.notice.Peek()
 			if n.ChildSessionID == key.SessionID {
-				child.Title = n.Title
-				child.Provider = n.Provider
-				child.State = subagentState(n.Detail, child.State)
+				if isPlaceholderTitle(child.Title) && n.Title != "" {
+					child.Title = n.Title
+				}
+				if child.Provider == "" {
+					child.Provider = n.Provider
+				}
+				if child.State == "" {
+					child.State = subagentState(n.Detail, child.State)
+				}
 				break
 			}
 		}
