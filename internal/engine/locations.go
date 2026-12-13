@@ -89,10 +89,37 @@ func (e *Engine) emptyHooksDir() (string, error) {
 	return dir, nil
 }
 
+// Only a named local ref may change the project checkout. Git protects
+// conflicting edits, ignored files and branches in use by other worktrees.
+func (e *Engine) switchLocalBranch(ctx context.Context, root, ref string) error {
+	name, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok || name == "" || strings.HasPrefix(name, "-") || name == "HEAD" {
+		return ErrSessionLocation
+	}
+	hooks, err := e.emptyHooksDir()
+	if err != nil {
+		return err
+	}
+	git := func(args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false"}, args...)...)
+	}
+	if err := git("show-ref", "--verify", "--quiet", ref).Run(); err != nil {
+		return fmt.Errorf("%w: local branch unavailable", ErrSessionLocation)
+	}
+	if head, err := git("symbolic-ref", "--quiet", "HEAD").Output(); err == nil && strings.TrimSpace(string(head)) == ref {
+		return nil
+	}
+	if err := git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name).Run(); err != nil {
+		return fmt.Errorf("%w: cannot switch branch; check local changes and other worktrees", ErrSessionLocation)
+	}
+	return nil
+}
+
 func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScratchDir string) (protocol.Session, func(), error) {
 	ctx, cancel := context.WithTimeout(e.baseCtx, 30*time.Second)
 	defer cancel()
-	if (params.NewWorktree && params.WorktreePath != "") || (!params.NewWorktree && params.WorktreeBase != "") {
+	localSwitch := !params.NewWorktree && params.WorktreeBase != ""
+	if (params.WorktreePath != "" && (params.NewWorktree || localSwitch)) || (localSwitch && (params.WorkspaceID == "" || params.ParentSessionID != "")) {
 		return protocol.Session{}, nil, ErrSessionLocation
 	}
 	if params.WorkspaceID == "" {
@@ -137,13 +164,25 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 		}
 		return session, cleanup, nil
 	}
-	if !params.NewWorktree && params.WorktreePath == "" {
+	if !params.NewWorktree && params.WorktreePath == "" && !localSwitch {
 		session, err := e.store.CreateSession(params)
 		return session, nil, err
 	}
 	workspace, err := e.store.GetWorkspace(params.WorkspaceID)
 	if err != nil {
 		return protocol.Session{}, nil, err
+	}
+	if localSwitch {
+		release, err := e.store.BeginCheckout(params.WorkspaceID)
+		if err != nil {
+			return protocol.Session{}, nil, err
+		}
+		defer release()
+		if err := e.switchLocalBranch(ctx, workspace.RootPath, params.WorktreeBase); err != nil {
+			return protocol.Session{}, nil, err
+		}
+		session, err := e.store.CreateSession(params)
+		return session, nil, err
 	}
 	if params.WorktreePath != "" {
 		path, err := registeredCheckout(ctx, workspace.RootPath, params.WorktreePath)

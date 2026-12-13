@@ -1266,7 +1266,9 @@ func TestLocationBranchPickerDetached(t *testing.T) {
 	a.createSession("local-mac", "", false)
 	ws := a.currentWorkspace()
 	list := myui.NewSignalFunc([]client.Worktree{{Path: ws.RootPath, Head: "112233445566"}, {Path: "/private/independent-checkout", Head: "abcdef334455"}}, nil)
-	tt := myui.NewTester(func() { a.locationPicker(myui.NewSignal(branchesReady), list) }, 350, 500)
+	tt := myui.NewTester(func() {
+		a.locationPicker(myui.NewSignal(branchesReady), list, func() []locationBranch { return locationBranches(locationPaths{}, ws.RootPath, list.Get()) })
+	}, 350, 500)
 	defer tt.Close()
 	settleFrames(tt)
 	if !tt.HasText("没有分支") || tt.HasText(ws.RootPath) || tt.HasText("/private/independent-checkout") {
@@ -1277,8 +1279,22 @@ func TestLocationBranchPickerDetached(t *testing.T) {
 	if err := tt.Click("topic"); err != nil {
 		t.Fatal(err)
 	}
-	if a.draftLocation.Peek().WorktreePath != "/other" {
-		t.Fatal("wrong checkout")
+	if got := a.draftLocation.Peek(); got.NewWorktree || got.WorktreePath != "/other" {
+		t.Fatalf("branch choice changed checkout mode: %+v", got)
+	}
+	settleFrames(tt)
+	if err := tt.Click("topic"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.draftLocation.Peek(); got != (client.SessionLocation{WorktreePath: "/other"}) {
+		t.Fatalf("reselected checkout: %+v", got)
+	}
+	settleFrames(tt)
+	if err := tt.Click("feature"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.draftLocation.Peek(); got != (client.SessionLocation{WorktreeBase: "refs/heads/feature"}) {
+		t.Fatalf("local branch: %+v", got)
 	}
 	a.draftLocation.Set(client.SessionLocation{NewWorktree: true})
 	settleFrames(tt)
@@ -1287,5 +1303,163 @@ func TestLocationBranchPickerDetached(t *testing.T) {
 	}
 	if got := a.draftLocation.Peek(); !got.NewWorktree || got.WorktreeBase != "refs/heads/main" {
 		t.Fatalf("wrong base %+v", got)
+	}
+}
+
+type delayedLocationClient struct {
+	client.Client
+	client.SessionLocationManager
+	reply chan []client.Worktree
+}
+
+func (c *delayedLocationClient) Worktrees(ctx context.Context, host, workspace string) ([]client.Worktree, error) {
+	select {
+	case result := <-c.reply:
+		return result, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
+	c := &delayedLocationClient{Client: client.NewMockClient(client.MockOptions{}), reply: make(chan []client.Worktree, 1)}
+	defer close(c.reply)
+	a := NewApp(c, Options{Lang: LangZH})
+	a.createSession("local-mac", "", false)
+	hosts := slices.Clone(a.hosts.Peek())
+	for i := range hosts {
+		hosts[i].SupportsSessionLocations = true
+	}
+	a.hosts.Set(hosts)
+	ws := a.currentWorkspace()
+	tt := myui.NewTester(func() {
+		a.ctx = myui.Current()
+		myui.Column().Style(s.Width(420)).Children(func() {
+			myui.Box().Style(s.Height(450))
+			a.composerLocationButton()
+		})
+	}, 800, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	tt.Press(myui.Point{X: 25, Y: 460}, 0)
+	tt.Release(myui.Point{X: 25, Y: 460})
+	settleFrames(tt)
+	header := func() myui.Rect {
+		t.Helper()
+		r, ok := tt.Find("工作位置")
+		if !ok {
+			t.Fatalf("missing picker %v", tt.Texts())
+		}
+		return r
+	}
+	before := header()
+	c.reply <- []client.Worktree{{Path: ws.RootPath, Branch: "main", Branches: []string{"main", "feature", "b", "c", "d", "e", "f", "g"}}}
+	for i := 0; i < 100 && !tt.HasText("feature"); i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+	settleFrames(tt)
+	if !tt.HasText("feature") {
+		t.Fatalf("missing branches %v", tt.Texts())
+	}
+	if after := header(); before.Y >= 450 || after.Y >= 450 {
+		t.Fatalf("picker must stay above the trigger, loading y=%v ready y=%v", before.Y, after.Y)
+	}
+
+	tt.Type("fea")
+	settleFrames(tt)
+	if header().Y >= 450 || slices.Contains(tt.Texts(), "main") || !tt.HasText("feature") {
+		t.Fatalf("filtered %v", tt.Texts())
+	}
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if a.locationMenuOpen.Peek() || a.draftLocation.Peek().NewWorktree || a.draftLocation.Peek().WorktreeBase != "refs/heads/feature" {
+		t.Fatalf("keyboard selection %+v", a.draftLocation.Peek())
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Resize(800, 1000)
+	settleFrames(tt)
+	tt.Press(myui.Point{X: 25, Y: 460}, 0)
+	tt.Release(myui.Point{X: 25, Y: 460})
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "feature") || !slices.Contains(tt.Texts(), "main") {
+		t.Fatalf("reopen lost cached branches: %v", tt.Texts())
+	}
+	if header().Y < 474 {
+		t.Fatal("roomy window should open below")
+	}
+	changeMode := func(from, to string, wantTree bool) {
+		t.Helper()
+		if err := tt.Click(from); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		if err := tt.Click(to); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		if got := a.draftLocation.Peek(); got.NewWorktree != wantTree || got.WorktreeBase != "refs/heads/feature" {
+			t.Fatalf("mode %s: %+v", to, got)
+		}
+		tt.Advance(200 * time.Millisecond)
+		tt.ClickAt(myui.Point{X: 25, Y: 460})
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+	}
+	changeMode("本地检出", "工作树", true)
+	changeMode("工作树", "本地检出", false)
+	tt.Key(0, myui.KeyUp)
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if got := a.draftLocation.Peek(); got != (client.SessionLocation{}) {
+		t.Fatalf("up from feature selected %+v", got)
+	}
+}
+
+func TestAddedProjectKeepsEmptyDraftOnHostRefresh(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	if first.SessionID == "" {
+		t.Fatal("expected an existing conversation")
+	}
+	path := t.TempDir()
+	a.addWorkspacePath(first.HostID, path, true, false)
+	for _, h := range a.hosts.Peek() {
+		a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: h.ID, Host: &h})
+		if a.activeKey.Peek().SessionID != "" || a.currentWorkspace().RootPath != path {
+			t.Fatalf("refresh selected %v in %v", a.activeKey.Peek(), a.currentWorkspace())
+		}
+	}
+	a.draft.Set("保留草稿")
+	a.draftLocation.Set(client.SessionLocation{WorktreeBase: "refs/heads/main"})
+	a.removeWorkspace(first.HostID, a.currentWorkspace().ID)
+	if a.draftWorkspaceID.Peek() != "" || a.draftLocation.Peek() != (client.SessionLocation{NoProject: true}) || a.draft.Peek() != "保留草稿" {
+		t.Fatal("removed project left stale draft target or lost text")
+	}
+	a.draftWithoutProject(first.HostID, false)
+	a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: first.HostID})
+	if a.activeKey.Peek().SessionID != "" || !a.draftLocation.Peek().NoProject {
+		t.Fatal("lost projectless draft")
+	}
+}
+
+func TestExistingSessionShowsFixedLocation(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	tt := myui.NewTester(func() { a.ctx = myui.Current(); a.composerLocationButton() }, 800, 600)
+	defer tt.Close()
+	settleFrames(tt)
+	tt.ClickAt(myui.Point{X: 16, Y: 12})
+	settleFrames(tt)
+	if !tt.HasText("工作位置") || !tt.HasText("本地检出") || tt.HasText("搜索分支") || a.paletteOpen.Peek() {
+		t.Fatalf("expected fixed checkout details: %v", tt.Texts())
+	}
+	if r, ok := tt.Find("本地检出"); ok {
+		tt.ClickAt(r.Center())
+		settleFrames(tt)
+	}
+	if a.activeKey.Peek() != first || a.paletteOpen.Peek() || tt.HasText("工作树") {
+		t.Fatalf("checkout changed: %v", tt.Texts())
 	}
 }

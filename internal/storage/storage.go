@@ -29,8 +29,9 @@ var (
 
 // Store owns the Engine's SQLite database and provides transactional state/event updates.
 type Store struct {
-	db *sql.DB
-	mu sync.Mutex
+	switching map[string]bool
+	db        *sql.DB
+	mu        sync.Mutex
 }
 
 // Open opens (or creates) the Engine SQLite database in WAL mode and runs versioned migrations.
@@ -349,6 +350,31 @@ func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 	return out, rows.Err()
 }
 
+// BeginCheckout reserves the project directory under the same lock that
+// accepts turns. Git runs outside the lock so unrelated work can continue.
+func (s *Store) BeginCheckout(id string) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.switching[id] {
+		return nil, ErrSessionBusy
+	}
+	var busy bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s
+ JOIN turns t ON t.session_id=s.id JOIN workspaces w ON w.id=s.workspace_id
+ WHERE s.workspace_id=? AND (s.cwd='' OR s.cwd=w.root_path)
+ AND t.state IN (?,?,?))`, id, protocol.TurnAccepted, protocol.TurnRunning, protocol.TurnAwaitingUser).Scan(&busy); err != nil {
+		return nil, err
+	}
+	if busy {
+		return nil, ErrSessionBusy
+	}
+	if s.switching == nil {
+		s.switching = make(map[string]bool)
+	}
+	s.switching[id] = true
+	return func() { s.mu.Lock(); defer s.mu.Unlock(); delete(s.switching, id) }, nil
+}
+
 // RemoveWorkspace unlinks a workspace without deleting session history or files on disk.
 // Returns ErrSessionBusy if any session in the workspace currently has an active turn.
 func (s *Store) RemoveWorkspace(id string) error {
@@ -358,6 +384,9 @@ func (s *Store) RemoveWorkspace(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.switching[id] {
+		return ErrSessionBusy
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -837,7 +866,7 @@ func (s *Store) startTurnTx(
 	if err != nil {
 		return res, userItem, nil, false, err
 	}
-	if sess.ActiveTurnID != "" {
+	if sess.ActiveTurnID != "" || s.switching[sess.WorkspaceID] {
 		return res, userItem, nil, false, ErrSessionBusy
 	}
 	if origin.wakePrompt != nil && sess.Status != protocol.SessionReady {

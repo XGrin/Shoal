@@ -210,7 +210,7 @@ type App struct {
 	draftWorkspaceID      *myui.Signal[string] // target workspace when composing an ephemeral new session
 	draftLocation         *myui.Signal[client.SessionLocation]
 	locationMenuOpen      *myui.Signal[bool]
-	creatingWorktree      *myui.Signal[bool]
+	preparingLocation     *myui.Signal[bool]
 	activeKey             *myui.Signal[client.SessionKey]
 	activeSess            *myui.Signal[client.Session]
 	activeSeq             int64
@@ -288,9 +288,6 @@ type App struct {
 	paletteQuery      *myui.Signal[string]
 	paletteScope      *myui.Signal[int] // 0=All, 1=Sessions, 2=Projects, 3=Commands, 4=Settings
 	pickerHostID      *myui.Signal[string]
-	pickerStep        *myui.Signal[int] // 0=Choose Host, 1=Browse/Enter Directory
-	pickerDir         *myui.Signal[string]
-	pickerErr         *myui.Signal[string]
 	pickerAutoSession bool
 	pickerPushMobile  bool
 	settingsSearch    *myui.Signal[string]
@@ -392,7 +389,7 @@ func NewApp(c client.Client, opts Options) *App {
 		draftWorkspaceID:     myui.NewSignal(""),
 		draftLocation:        myui.NewSignal(client.SessionLocation{}),
 		locationMenuOpen:     myui.NewSignal(false),
-		creatingWorktree:     myui.NewSignal(false),
+		preparingLocation:    myui.NewSignal(false),
 		activeKey:            myui.NewSignal(client.SessionKey{}),
 		historyRevision:      myui.NewSignal(0),
 		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
@@ -452,9 +449,6 @@ func NewApp(c client.Client, opts Options) *App {
 		paletteQuery:         myui.NewSignal(""),
 		paletteScope:         myui.NewSignal(0),
 		pickerHostID:         myui.NewSignal(""),
-		pickerStep:           myui.NewSignal(0),
-		pickerDir:            myui.NewSignal(""),
-		pickerErr:            myui.NewSignal(""),
 		settingsSearch:       myui.NewSignal(""),
 		remoteAddFormOpen:    myui.NewSignal(false),
 		sidebarOpen:          myui.NewSignal(true),
@@ -593,6 +587,14 @@ func (a *App) refreshDirectory() {
 	a.hosts.Set(hosts)
 	a.workspacesByH.Set(wsMap)
 	a.sessionsByH.Set(sessMap)
+	if a.activeKey.Peek().SessionID == "" {
+		host, id := a.activeHost.Peek(), a.draftWorkspaceID.Peek()
+		if id != "" && a.hostByIDPeek(host).ConnState == client.ConnConnected && !slices.ContainsFunc(wsMap[host], func(w client.Workspace) bool { return w.ID == id }) {
+			a.draftWorkspaceID.Set("")
+			a.draftLocation.Set(client.SessionLocation{NoProject: true})
+			a.locationMenuOpen.Set(false)
+		}
+	}
 }
 
 func (a *App) str() copySet {
@@ -615,7 +617,6 @@ func (a *App) openSearchPalette() {
 	a.paletteMode.Set(0)
 	a.paletteScope.Set(0)
 	a.paletteQuery.Set("")
-	a.pickerErr.Set("")
 	a.paletteOpen.Set(true)
 }
 
@@ -624,40 +625,9 @@ func (a *App) openProjectPicker(hostID string, autoCreateSession, pushMobile boo
 	a.pickerPushMobile = pushMobile
 	a.paletteMode.Set(1)
 	a.paletteQuery.Set("")
-	a.pickerErr.Set("")
 
-	connected := a.connectedHostsPeek()
-	if hostID == "" && len(connected) == 1 {
-		hostID = connected[0].ID
-	}
-	if hostID != "" {
-		a.pickerHostID.Set(hostID)
-		a.pickerStep.Set(1)
-		a.initPickerDirForHost(hostID)
-	} else {
-		a.pickerHostID.Set("")
-		a.pickerStep.Set(0)
-	}
+	a.pickerHostID.Set(hostID)
 	a.paletteOpen.Set(true)
-}
-
-func (a *App) connectedHostsPeek() []client.Host {
-	var out []client.Host
-	for _, h := range a.hosts.Peek() {
-		if h.ConnState == client.ConnConnected {
-			out = append(out, h)
-		}
-	}
-	return out
-}
-
-func (a *App) initPickerDirForHost(hostID string) {
-	h := a.hostByIDPeek(hostID)
-	if h.Kind == client.HostRemote {
-		a.pickerDir.Set("")
-		return
-	}
-	a.pickerDir.Set(defaultLocalBrowseDir())
 }
 
 func (a *App) currentHost() client.Host {
@@ -1088,17 +1058,34 @@ func (a *App) addWorkspacePath(hostID, rootPath string, autoCreateSession, pushM
 	if rootPath == "" {
 		return
 	}
-	ws, err := a.client.AddWorkspace(context.Background(), hostID, "", rootPath)
-	if err != nil {
-		a.setClientErr(err)
+	h := a.hostByIDPeek(hostID)
+	if h.ID == "" || h.ConnState != client.ConnConnected {
+		a.setClientErr(client.ErrHostOffline)
 		return
 	}
-	a.bannerErr.Set("")
-	a.wsPathDraft.Set("")
-	a.refreshDirectory()
-	if autoCreateSession || a.activeKey.Peek().SessionID == "" {
-		a.createSession(hostID, ws.ID, pushMobile)
+	before, host, target := a.activeKey.Peek(), a.activeHost.Peek(), a.draftWorkspaceID.Peek()
+	finish := func(ws client.Workspace, err error) {
+		if err != nil {
+			a.setClientErr(err)
+			return
+		}
+		a.bannerErr.Set("")
+		a.wsPathDraft.Set("")
+		a.refreshDirectory()
+		if a.hostByIDPeek(hostID).ID != "" && before == a.activeKey.Peek() && host == a.activeHost.Peek() && target == a.draftWorkspaceID.Peek() && (autoCreateSession || before.SessionID == "") {
+			a.createSession(hostID, ws.ID, pushMobile)
+		}
 	}
+	if h.Kind == client.HostRemote && a.ctx != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			ws, err := a.client.AddWorkspace(ctx, hostID, "", rootPath)
+			a.postUI(func() { finish(ws, err) })
+		}()
+		return
+	}
+	finish(a.client.AddWorkspace(context.Background(), hostID, "", rootPath))
 }
 
 func (a *App) removeWorkspace(hostID, workspaceID string) {
@@ -1195,12 +1182,16 @@ func (a *App) sendMessage() {
 		}
 	}
 	if key.SessionID == "" {
-		if a.creatingWorktree.Peek() {
+		if a.preparingLocation.Peek() {
 			return
 		}
 		hostID := a.activeHost.Peek()
 		wsID := a.draftWorkspaceID.Peek()
 		location := a.draftLocation.Peek()
+		if wsID != "" && !slices.ContainsFunc(a.workspacesByH.Peek()[hostID], func(w client.Workspace) bool { return w.ID == wsID }) {
+			a.setClientErr(client.ErrWorkspaceRequired)
+			return
+		}
 		if wsID == "" && !location.NoProject {
 			if wss := a.workspacesByH.Peek()[hostID]; len(wss) > 0 {
 				wsID = wss[0].ID
@@ -1216,8 +1207,8 @@ func (a *App) sendMessage() {
 		var sess client.Session
 		var err error
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) {
-			if location.NewWorktree {
-				a.sendInNewWorktree(manager, hostID, wsID, draft, location)
+			if location.NewWorktree || location.WorktreeBase != "" {
+				a.sendAtLocation(manager, hostID, wsID, draft, location)
 				return
 			}
 			sess, err = manager.CreateSessionAt(context.Background(), hostID, wsID, provider, model, location)
@@ -1283,11 +1274,11 @@ func (a *App) composerSendOptions(hostID string) client.SendOptions {
 	return opts
 }
 
-func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, workspaceID, draft string, location client.SessionLocation) {
+func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, workspaceID, draft string, location client.SessionLocation) {
 	chats := a.compose.chats.Peek()
 	files := a.compose.files.Peek()
 	text, opts := prepareChats(hostID, draft, chats, a.composerSendOptions(hostID))
-	a.creatingWorktree.Set(true)
+	a.preparingLocation.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
@@ -1299,7 +1290,7 @@ func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, w
 			}
 		}
 		a.postUI(func() {
-			a.creatingWorktree.Set(false)
+			a.preparingLocation.Set(false)
 			if err != nil && sess.ID != "" {
 				a.compose.savedChats[sess.Key()] = chats
 				a.compose.saved[sess.Key()] = files
@@ -1307,7 +1298,7 @@ func (a *App) sendInNewWorktree(manager client.SessionLocationManager, hostID, w
 			a.refreshDirectory()
 			if sess.ID != "" &&
 				a.activeKey.Peek().SessionID == "" && a.activeHost.Peek() == hostID &&
-				a.currentWorkspace().ID == workspaceID && a.draftLocation.Peek() == location && a.draft.Peek() == draft {
+				myui.Untrack(a.currentWorkspace).ID == workspaceID && a.draftLocation.Peek() == location && a.draft.Peek() == draft {
 				a.replaceDraft(sess.Key())
 			}
 			if err != nil {
@@ -1958,6 +1949,7 @@ func (a *App) stopLocalEngineNow() {
 				a.activeKey.Set(client.SessionKey{})
 				a.activeSess.Set(client.Session{})
 				a.draftWorkspaceID.Set("")
+				a.draftLocation.Set(client.SessionLocation{})
 				a.setTranscriptRows(nil)
 				a.rowByID = make(map[string]*transcriptRow)
 				a.diffs.Set(nil)
@@ -2246,6 +2238,8 @@ func (a *App) removeRemoteHost(hostID string) {
 	if !removedActive {
 		return
 	}
+	a.draftWorkspaceID.Set("")
+	a.draftLocation.Set(client.SessionLocation{})
 	if hs := a.hosts.Peek(); len(hs) > 0 {
 		next := hs[0]
 		a.activeHost.Set(next.ID)
@@ -2310,6 +2304,14 @@ func (a *App) applyEvent(ev client.Event) {
 	case client.EventHostChanged:
 		a.refreshDirectory()
 		curKey := a.activeKey.Peek()
+		// A workspace refresh can arrive after the picker has opened an empty draft.
+		// Only bootstrap a conversation when the user has not chosen a draft target.
+		if curKey.SessionID == "" && (a.draftWorkspaceID.Peek() != "" || a.draftLocation.Peek().NoProject) {
+			if ev.Host != nil && ev.HostID == a.activeHost.Peek() {
+				a.syncDefaultProviderForHost(*ev.Host)
+			}
+			return
+		}
 		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
 			stillExists := false
 			for _, ss := range a.sessionsByH.Peek()[ev.HostID] {

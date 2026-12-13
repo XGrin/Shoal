@@ -149,8 +149,6 @@ type copySet struct {
 	RemoteDirHint          string
 	AddCurrentDir          string
 	UseSystemPicker        string
-	ParentDir              string
-	GitRepoBadge           string
 	NoMatches              string
 	ScopeAll               string
 	ScopeCommands          string
@@ -170,7 +168,6 @@ type copySet struct {
 	EffortMax              string
 	NewSessionDefaultTitle string
 	ToggleRemoteForm       string
-	SelectHostStep         string
 	OpenDirHint            string
 	CloseHint              string
 	InstallGuide           string
@@ -378,13 +375,11 @@ var copyZH = copySet{
 	AddProject:             "添加项目",
 	AddProjectTitle:        "添加项目以开始使用",
 	AddProjectBody:         "项目是你的一台设备上的文件夹。",
-	SearchHostHint:         "选择目标设备…",
-	BrowseDirHint:          "筛选子目录，或直接粘贴绝对路径…",
-	RemoteDirHint:          "输入目标主机上的绝对路径，例如 /srv/repo",
-	AddCurrentDir:          "添加此目录",
+	SearchHostHint:         "搜索设备…",
+	BrowseDirHint:          "搜索文件夹…",
+	RemoteDirHint:          "输入远程绝对路径…",
+	AddCurrentDir:          "添加此文件夹",
 	UseSystemPicker:        "系统选择器…",
-	ParentDir:              "上级目录",
-	GitRepoBadge:           "Git",
 	NoMatches:              "没有匹配的目录或项目",
 	ScopeAll:               "全部",
 	ScopeCommands:          "操作",
@@ -404,7 +399,6 @@ var copyZH = copySet{
 	EffortMax:              "Max",
 	NewSessionDefaultTitle: "新会话",
 	ToggleRemoteForm:       "配对远程主机",
-	SelectHostStep:         "选择主机",
 	OpenDirHint:            "打开",
 	CloseHint:              "关闭",
 	InstallGuide:           "安装与运行环境",
@@ -612,13 +606,11 @@ var copyEN = copySet{
 	AddProject:             "Add project",
 	AddProjectTitle:        "Add a project to begin",
 	AddProjectBody:         "A project is a folder on one of your hosts.",
-	SearchHostHint:         "Search hosts…",
-	BrowseDirHint:          "Filter folders or paste an absolute path…",
-	RemoteDirHint:          "Enter absolute path on remote host, e.g. /srv/repo",
+	SearchHostHint:         "Search devices…",
+	BrowseDirHint:          "Search folders…",
+	RemoteDirHint:          "Enter remote absolute path…",
 	AddCurrentDir:          "Add this folder",
 	UseSystemPicker:        "System dialog…",
-	ParentDir:              "Parent folder",
-	GitRepoBadge:           "Git",
 	NoMatches:              "No matching folders or items",
 	ScopeAll:               "All",
 	ScopeCommands:          "Actions",
@@ -638,7 +630,6 @@ var copyEN = copySet{
 	EffortMax:              "Max",
 	NewSessionDefaultTitle: "New session",
 	ToggleRemoteForm:       "Pair remote host",
-	SelectHostStep:         "Choose host",
 	OpenDirHint:            "Open",
 	CloseHint:              "Close",
 	InstallGuide:           "Installation & Runtime",

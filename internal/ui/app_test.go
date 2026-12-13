@@ -865,17 +865,20 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	if !app.paletteOpen.Peek() || app.paletteMode.Peek() != 1 {
 		t.Fatalf("expected Cmd+Shift+N to open project picker palette")
 	}
-	if app.pickerStep.Peek() == 0 {
-		if err := tt.Click("M4 Studio"); err != nil {
-			t.Fatalf("select local host in project picker: %v", err)
+	for _, name := range []string{"M4 Studio", "个人文件夹"} {
+		settleFrames(tt)
+		if err := tt.Click(name); err != nil {
+			t.Fatalf("open %s: %v %v", name, err, tt.Texts())
 		}
-		tt.Frame()
 	}
-	if !tt.HasText("添加此目录") {
-		t.Fatalf("expected local directory browser with AddCurrentDir button; texts=%q", tt.Texts())
+	waitForUI(t, tt, 4*time.Second, "home directory", func() bool { return tt.HasText("添加此文件夹") })
+	for range 3 {
+		tt.Key(0, myui.KeyEscape)
+		settleFrames(tt)
 	}
-	tt.Key(0, myui.KeyEscape)
-	tt.Frame()
+	if app.paletteOpen.Peek() {
+		t.Fatal("picker did not close")
+	}
 
 	// 4. Verify transient errors render via native bottom-right floating Toast (never a top alert banner).
 	app.ctx.CloseToast("")
@@ -2649,7 +2652,7 @@ func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 		t.Fatalf("Claude top-level menu leaked PermReadOnly: %v", modes)
 	}
 
-	// 7. M2: EventSessionUpdated for same-provider permission update (e.g. sendInNewWorktree ask -> auto) syncs a.permission.
+	// 7. M2: EventSessionUpdated for same-provider permission update (e.g. sendAtLocation ask -> auto) syncs a.permission.
 	app.activeKey.Set(client.SessionKey{HostID: "local-mac", SessionID: "wt-sess"})
 	app.setActiveSession(client.Session{
 		ID:             "wt-sess",

@@ -1320,7 +1320,7 @@ func (a *App) sendCircleButton() {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {
-				return !a.creatingWorktree.Get() && (a.draftLocation.Get().NoProject || a.currentWorkspace().ID != "")
+				return !a.preparingLocation.Get() && (a.draftLocation.Get().NoProject || a.currentWorkspace().ID != "")
 			}
 			st := a.activeSess.Get().State
 			return st == client.SessionIdle || st == client.SessionError || st == client.SessionWaitingSubagents

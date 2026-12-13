@@ -214,10 +214,17 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if !app1.paletteOpen.Peek() || app1.paletteMode.Peek() != 1 {
 		t.Fatalf("expected in-app project picker palette to open")
 	}
-	app1.paletteQuery.Set(projDir)
+	settleFrames(tt1)
+	if !tt1.HasText("个人文件夹") {
+		tt1.Key(0, myui.KeyEnter)
+		settleFrames(tt1)
+	}
+	tt1.Type(projDir)
 	tt1.Frame()
-	if err := tt1.Click("添加此目录"); err != nil {
-		t.Fatalf("click AddCurrentDir in project picker: %v", err)
+	tt1.Key(0, myui.KeyEnter)
+	waitForUI(t, tt1, 4*time.Second, "open absolute path", func() bool { return tt1.HasText("添加此文件夹") })
+	if err := tt1.Click("添加此文件夹"); err != nil {
+		t.Fatalf("add current folder: %v", err)
 	}
 	waitForUI(t, tt1, 4*time.Second, "workspace added & draft composer ready without empty session", func() bool {
 		_, ready := tt1.Find("Message composer")

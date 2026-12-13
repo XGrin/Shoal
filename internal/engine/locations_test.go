@@ -2,14 +2,17 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/storage"
 )
 
 func TestEngineConversationLocations(t *testing.T) {
@@ -94,4 +97,92 @@ func TestReviewRepository(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
+}
+
+func TestLocalBranchSession(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-b", "main")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.invalid")
+	file := filepath.Join(root, "tracked")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("base")
+	git("add", "tracked")
+	git("commit", "-m", "base")
+	git("switch", "-c", "feature/test")
+	write("feature")
+	git("commit", "-am", "feature")
+	git("switch", "main")
+	e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{&fakeAdapter{provider: protocol.ProviderPi}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ws, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "test", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi, WorktreeBase: "refs/heads/feature/test"}
+	write("draft")
+	if _, err = e.CreateSession(p); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("conflict: %v", err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "draft" || git("branch", "--show-current") != "main" {
+		t.Fatal("local changes lost")
+	}
+	write("base")
+	p.NewWorktree = true
+	isolated, err := e.CreateSession(p)
+	if err != nil || git("branch", "--show-current") != "main" || git("rev-parse", "feature/test") != git("-C", isolated.CWD, "rev-parse", "HEAD") {
+		t.Fatalf("isolated checkout: %v", err)
+	}
+	p.NewWorktree = false
+	local, err := e.CreateSession(p)
+	if err != nil || git("branch", "--show-current") != "feature/test" || local.WorkspaceID != ws.ID {
+		t.Fatalf("local switch: %v", err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "feature" {
+		t.Fatal("wrong file content")
+	}
+	turn := protocol.TurnStartParams{SessionID: local.ID, Input: protocol.TurnInput{Text: "busy"}}
+	release, err := e.store.BeginCheckout(ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err = e.store.StartTurnTx("test", turn); !errors.Is(err, storage.ErrSessionBusy) {
+		t.Fatalf("turn during switch: %v", err)
+	}
+	if _, err = e.CreateSession(p); !errors.Is(err, storage.ErrSessionBusy) {
+		t.Fatalf("concurrent switch: %v", err)
+	}
+	release()
+	git("worktree", "add", filepath.Join(t.TempDir(), "other"), "main")
+	for _, ref := range []string{"refs/heads/main", "HEAD", "refs/tags/v1", "refs/heads/missing", "refs/heads/--detach", "refs/heads/-"} {
+		p.WorktreeBase = ref
+		if _, err = e.CreateSession(p); !errors.Is(err, ErrSessionLocation) || git("branch", "--show-current") != "feature/test" {
+			t.Fatalf("unexpected switch for %q: %v", ref, err)
+		}
+	}
+	git("branch", "free")
+	if _, _, _, _, err = e.store.StartTurnTx("test", turn); err != nil {
+		t.Fatal(err)
+	}
+	p.WorktreeBase = "refs/heads/free"
+	if _, err = e.CreateSession(p); !errors.Is(err, storage.ErrSessionBusy) || git("branch", "--show-current") != "feature/test" {
+		t.Fatalf("switch during turn: %v", err)
+	}
+
 }
