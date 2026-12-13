@@ -332,6 +332,7 @@ type App struct {
 	pendingSidebarScroll        client.SessionKey
 	sidebarScrollCancel         func()
 	inspectorOpen               *myui.Signal[bool]
+	inspectorExpanded           *myui.Signal[bool]
 	inspectorTab                *myui.Signal[int] // 0 Diff, 1 Host
 	settingsOpen                *myui.Signal[bool]
 	settingsSection             *myui.Signal[int] // 0 Appearance, 1 Hosts, 2 Shortcuts
@@ -340,6 +341,9 @@ type App struct {
 	sidebarWidth                *myui.Signal[float32]
 	sidebarBack, sidebarForward []sidebarRoute
 	historyRevision             *myui.Signal[int]
+	panelListenerSeq            uint64
+	panelListeners              map[uint64]func(client.Event)
+	panelSessions               map[string]*panelSessionState
 	inspectorWidth              *myui.Signal[float32]
 	router                      *myui.Router
 	listEl                      *myui.ListElement[*transcriptRow, string]
@@ -487,13 +491,16 @@ func NewApp(c client.Client, opts Options) *App {
 		activityRecentSig:    myui.NewSignal(initSidebarPrefs.Recent),
 		activityWorkingSig:   myui.NewSignal(initSidebarPrefs.WorkingShelf),
 		inspectorOpen:        myui.NewSignal(false),
+		inspectorExpanded:    myui.NewSignal(false),
 		inspectorTab:         myui.NewSignal(0),
 		settingsOpen:         myui.NewSignal(false),
 		settingsSection:      myui.NewSignal(0),
 		mobileInspector:      myui.NewSignal(false),
 		mobileSettings:       myui.NewSignal(false),
 		sidebarWidth:         myui.NewSignal[float32](273),
-		inspectorWidth:       myui.NewSignal[float32](368),
+		inspectorWidth:       myui.NewSignal[float32](380),
+		panelListeners:       make(map[uint64]func(client.Event)),
+		panelSessions:        make(map[string]*panelSessionState),
 		router:               myui.NewRouter("/hosts"),
 		unseenSinceScroll:    myui.NewSignal(0),
 		bannerErr:            myui.NewSignal(""),
@@ -869,6 +876,15 @@ func (a *App) workspaceFor(hostID, wsID string) client.Workspace {
 	return client.Workspace{}
 }
 
+func (a *App) workspaceForPeek(hostID, wsID string) client.Workspace {
+	for _, ws := range a.workspacesByH.Peek()[hostID] {
+		if ws.ID == wsID {
+			return ws
+		}
+	}
+	return client.Workspace{}
+}
+
 func (a *App) activeSessionProjectRemoved() bool {
 	sess := a.activeSess.Get()
 	if sess.ID == "" || sess.WorkspaceID == "" {
@@ -1175,17 +1191,20 @@ func (a *App) deleteSession(key client.SessionKey) {
 	delete(a.seenErrorSessions, key)
 	a.compose.purgeSession(key)
 	a.deletePictures(key)
+	a.closePanelSession(key)
 	for _, ss := range sessions {
-		if ss.ParentSessionID == key.SessionID {
+		if ss.ParentSessionID == key.SessionID || ss.SideParentSessionID == key.SessionID {
 			a.compose.purgeSession(ss.Key())
 			a.deletePictures(ss.Key())
+			a.closePanelSession(ss.Key())
 		}
 	}
 	a.removeSidebarPlacement(key)
 	a.bannerErr.Set("")
 	a.refreshDirectory()
 	curKey := a.activeKey.Peek()
-	deletedActiveOrParent := curKey == key || (curKey.HostID == key.HostID && a.activeSess.Peek().ParentSessionID == key.SessionID)
+	curSess := a.activeSess.Peek()
+	deletedActiveOrParent := curKey == key || (curKey.HostID == key.HostID && (curSess.ParentSessionID == key.SessionID || curSess.SideParentSessionID == key.SessionID))
 	if deletedActiveOrParent {
 		a.compose.chats.Set(nil)
 		a.compose.files.Set(nil)
@@ -2580,7 +2599,22 @@ func (a *App) setHostState(hostID string, state client.ConnState, errMsg string)
 	}
 }
 
+func (a *App) subscribePanelEvents(fn func(client.Event)) func() {
+	a.panelListenerSeq++
+	id := a.panelListenerSeq
+	if a.panelListeners == nil {
+		a.panelListeners = make(map[uint64]func(client.Event))
+	}
+	a.panelListeners[id] = fn
+	return func() {
+		delete(a.panelListeners, id)
+	}
+}
+
 func (a *App) applyEvent(ev client.Event) {
+	for _, fn := range a.panelListeners {
+		fn(ev)
+	}
 	switch ev.Kind {
 	case client.EventHostChanged:
 		a.refreshDirectory()
@@ -2593,17 +2627,19 @@ func (a *App) applyEvent(ev client.Event) {
 			}
 			return
 		}
+		liveIDs := make(map[string]bool, len(a.sessionsByH.Peek()[ev.HostID]))
+		for _, s := range a.sessionsByH.Peek()[ev.HostID] {
+			liveIDs[s.ID] = true
+		}
+		a.pruneDeletedPanelSessions(ev.HostID, liveIDs)
 		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
-			stillExists := false
-			for _, ss := range a.sessionsByH.Peek()[ev.HostID] {
-				if ss.ID == curKey.SessionID {
-					stillExists = true
-					break
+			stillExists := liveIDs[curKey.SessionID]
+			if !stillExists && a.activeSess.Peek().SideParentSessionID != "" {
+				if sc, ok := a.client.(sideClient); ok {
+					if _, _, _, err := sc.PanelSnapshot(curKey); err == nil {
+						stillExists = true
+					}
 				}
-			}
-			liveIDs := make(map[string]bool, len(a.sessionsByH.Peek()[ev.HostID]))
-			for _, s := range a.sessionsByH.Peek()[ev.HostID] {
-				liveIDs[s.ID] = true
 			}
 			a.compose.pruneSessions(ev.HostID, liveIDs)
 			if !stillExists {

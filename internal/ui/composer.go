@@ -609,9 +609,18 @@ func (a *App) normalizePermissionFor(h client.Host, prov client.Provider, sessio
 }
 
 func (a *App) permissionTrigger() {
+	a.permissionTriggerWith(a.chatTargetHost, a.provider, a.permission, a.permMenuOpen, a.activeSess.Get)
+}
+
+func (a *App) permissionTriggerWith(
+	hostFn func() client.Host,
+	provSig, permSig *myui.Signal[string],
+	openSig *myui.Signal[bool],
+	sessFn func() client.Session,
+) {
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		bg := s.Transparent
-		if a.permMenuOpen.Get() {
+		if openSig.Get() {
 			bg = colRowSelected
 		}
 		return s.Of(
@@ -620,18 +629,18 @@ func (a *App) permissionTrigger() {
 			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Permission").
-		OnClick(func() { a.permMenuOpen.Set(!a.permMenuOpen.Peek()) })
+		OnClick(func() { openSig.Set(!openSig.Peek()) })
 
 	anchor.Children(func() {
 		myui.Dynamic(func() {
-			glyph(permIconFor(a.permission.Get()), 12.5, colTextTertiary)
+			glyph(permIconFor(permSig.Get()), 12.5, colTextTertiary)
 		})
 		myui.Text(func() string {
-			return permissionLabel(a.str(), a.permission.Get())
+			return permissionLabel(a.str(), permSig.Get())
 		}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
 	})
 
-	myui.Popover(anchor, a.permMenuOpen, func(panel myui.Element) {
+	myui.Popover(anchor, openSig, func(panel myui.Element) {
 		panel.Style(
 			s.Width(284), s.Padding(6), s.Radius(14), s.Gap(2),
 			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
@@ -639,17 +648,17 @@ func (a *App) permissionTrigger() {
 		)
 		myui.Dynamic(func() {
 			cp := a.str()
-			h := a.chatTargetHost()
-			prov := client.Provider(a.provider.Get())
-			session := a.activeSess.Get()
-			cur := client.PermissionMode(a.permission.Get())
+			h := hostFn()
+			prov := client.Provider(provSig.Get())
+			session := sessFn()
+			cur := client.PermissionMode(permSig.Get())
 			modes := a.availablePermissionModes(h, prov, session)
 			for _, mode := range modes {
 				mode := mode
 				ic, title, desc := permMeta(cp, mode)
 				zeronPermOption(ic, title, desc, cur == mode, func() {
-					a.permission.Set(string(mode))
-					a.permMenuOpen.Set(false)
+					permSig.Set(string(mode))
+					openSig.Set(false)
 				})
 			}
 		})
@@ -682,10 +691,45 @@ func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick 
 	})
 }
 
+type composerModelBinding struct {
+	host       func() client.Host
+	provider   *myui.Signal[string]
+	model      *myui.Signal[string]
+	effort     *myui.Signal[float64]
+	permission *myui.Signal[string]
+	menuOpen   *myui.Signal[bool]
+	pickerTab  *myui.Signal[string]
+	searchQ    *myui.Signal[string]
+	session    func() client.Session
+	hasMsgs    func() bool
+	onNewChat  func(sess client.Session, prov client.Provider, model string, perm client.PermissionMode)
+}
+
 func (a *App) modelTrigger() {
+	a.modelTriggerWith(composerModelBinding{
+		host:       a.chatTargetHost,
+		provider:   a.provider,
+		model:      a.model,
+		effort:     a.reasoningEffort,
+		permission: a.permission,
+		menuOpen:   a.modelMenuOpen,
+		pickerTab:  a.modelPickerTab,
+		searchQ:    a.modelSearchQuery,
+		session:    a.activeSess.Get,
+		hasMsgs:    func() bool { return len(a.rows.Get()) > 0 },
+		onNewChat: func(activeSess client.Session, prov client.Provider, modelID string, nextPerm client.PermissionMode) {
+			a.createSession(activeSess.HostID, activeSess.WorkspaceID, false)
+			a.provider.Set(string(prov))
+			a.model.Set(modelID)
+			a.permission.Set(string(nextPerm))
+		},
+	})
+}
+
+func (a *App) modelTriggerWith(b composerModelBinding) {
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		bg := s.Transparent
-		if a.modelMenuOpen.Get() {
+		if b.menuOpen.Get() {
 			bg = colRowSelected
 		}
 		return s.Of(
@@ -695,35 +739,35 @@ func (a *App) modelTrigger() {
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Model").
 		OnClick(func() {
-			nextOpen := !a.modelMenuOpen.Peek()
+			nextOpen := !b.menuOpen.Peek()
 			if nextOpen {
-				a.modelSearchQuery.Set("")
-				a.modelPickerTab.Set(a.provider.Peek())
+				b.searchQ.Set("")
+				b.pickerTab.Set(b.provider.Peek())
 			}
-			a.modelMenuOpen.Set(nextOpen)
+			b.menuOpen.Set(nextOpen)
 		})
 
 	supportsEffort := myui.NewMemo(func() bool {
-		return a.modelSupportsEffort(a.chatTargetHost(), client.Provider(a.provider.Get()), a.model.Get())
+		return a.modelSupportsEffort(b.host(), client.Provider(b.provider.Get()), b.model.Get())
 	})
 	effortLevelsSig := myui.NewMemo(func() string {
-		levels := a.effortLevelsFor(a.chatTargetHost(), client.Provider(a.provider.Get()), a.model.Get())
+		levels := a.effortLevelsFor(b.host(), client.Provider(b.provider.Get()), b.model.Get())
 		return strings.Join(levels, ",")
 	})
 	effortIdx := myui.NewMemo(func() int {
 		levels := strings.Split(effortLevelsSig.Get(), ",")
-		return effortIndexForLevels(a.reasoningEffort.Get(), levels)
+		return effortIndexForLevels(b.effort.Get(), levels)
 	})
 
 	anchor.Children(func() {
 		myui.Dynamic(func() {
-			agentMark(client.Provider(a.provider.Get()), 13.5)
+			agentMark(client.Provider(b.provider.Get()), 13.5)
 		})
 		myui.Text(func() string {
-			prov := client.Provider(a.provider.Get())
-			m := a.model.Get()
+			prov := client.Provider(b.provider.Get())
+			m := b.model.Get()
 			if m != "" {
-				mi := a.modelInfoFor(a.chatTargetHost(), prov, m)
+				mi := a.modelInfoFor(b.host(), prov, m)
 				if mi.DisplayName != "" {
 					return mi.DisplayName
 				}
@@ -739,7 +783,7 @@ func (a *App) modelTrigger() {
 		})
 	})
 
-	myui.Popover(anchor, a.modelMenuOpen, func(panel myui.Element) {
+	myui.Popover(anchor, b.menuOpen, func(panel myui.Element) {
 		panel.Style(
 			s.Width(316), s.Padding(0), s.Radius(14), s.Overflow(s.Clip),
 			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
@@ -789,14 +833,14 @@ func (a *App) modelTrigger() {
 
 		// 1. Zeron-style top Agent icon tab bar (☆ Favorites | Codex | Pi | Claude) with purple active underline.
 		myui.Dynamic(func() {
-			h := a.chatTargetHost()
+			h := b.host()
 			prefs := a.agentPrefs.Get()
 			cp := a.str()
 			groups := collectGroups(h, prefs)
 			if len(groups) == 0 {
 				return
 			}
-			activeTab := resolveTab(a.modelPickerTab.Get(), groups)
+			activeTab := resolveTab(b.pickerTab.Get(), groups)
 
 			tabBtn := func(tabID, label string, active bool, icon func()) {
 				barCol := s.Transparent
@@ -807,7 +851,7 @@ func (a *App) modelTrigger() {
 					s.Width(38), s.Height(40), s.Align(s.Center), s.Justify(s.SpaceBetween),
 					s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 				).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
-					a.modelPickerTab.Set(tabID)
+					b.pickerTab.Set(tabID)
 				})
 				btn.Children(func() {
 					myui.Box().Style(s.Height(2))
@@ -845,11 +889,11 @@ func (a *App) modelTrigger() {
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			glyph(icSearch, 13.5, colTextTertiary)
-			searchIn := myui.TextInput(a.modelSearchQuery).
+			searchIn := myui.TextInput(b.searchQ).
 				Placeholder(func() string {
 					cp := a.str()
-					groups := collectGroups(a.chatTargetHost(), a.agentPrefs.Get())
-					tab := resolveTab(a.modelPickerTab.Get(), groups)
+					groups := collectGroups(b.host(), a.agentPrefs.Get())
+					tab := resolveTab(b.pickerTab.Get(), groups)
 					if tab == "favorites" {
 						return cp.SearchFavModels
 					}
@@ -864,41 +908,41 @@ func (a *App) modelTrigger() {
 
 		// 3. Scrollable model list for the selected Agent tab (kept separate from the effort slider
 		// so dragging the slider NEVER tears down or rebuilds the slider element mid-drag).
-		debouncedModelQuery := debouncedString(a.modelSearchQuery, searchDebounceDelay)
+		debouncedModelQuery := debouncedString(b.searchQ, searchDebounceDelay)
 		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(252)).Children(func() {
 			myui.Dynamic(func() {
-				curProv := client.Provider(a.provider.Get())
-				curModel := a.model.Get()
-				activeSess := a.activeSess.Get()
-				hasMessages := len(a.rows.Get()) > 0
-				h := a.chatTargetHost()
+				curProv := client.Provider(b.provider.Get())
+				curModel := b.model.Get()
+				activeSess := b.session()
+				hasMessages := b.hasMsgs()
+				h := b.host()
 				canSwitchProvider := h.SupportsProviderSwitch || a.supportsConnSimulation()
 				prefs := a.agentPrefs.Get()
 				cp := a.str()
 				q := strings.ToLower(strings.TrimSpace(debouncedModelQuery.Get()))
-				modelTab := a.modelPickerTab.Get()
+				modelTab := b.pickerTab.Get()
 
 				pickModel := func(prov client.Provider, mi client.ModelInfo) {
 					prevLevels := a.effortLevelsFor(h, curProv, curModel)
-					prevName := effortValueAt(prevLevels, a.reasoningEffort.Peek())
-					a.provider.Set(string(prov))
-					a.model.Set(mi.ID)
-					if curProv != prov {
-						a.normalizePermissionFor(h, prov, activeSess)
+					prevName := effortValueAt(prevLevels, b.effort.Peek())
+					b.provider.Set(string(prov))
+					b.model.Set(mi.ID)
+					if curProv != prov && b.permission != nil {
+						curPerm := client.PermissionMode(b.permission.Peek())
+						if nextPerm := a.resolveComposerPermission(h, prov, activeSess, curPerm); nextPerm != curPerm {
+							b.permission.Set(string(nextPerm))
+						}
 					}
 					nextLevels := a.effortLevelsFor(h, prov, mi.ID)
 					if len(nextLevels) > 0 {
 						idx := resolveEffortIndexForModel(nextLevels, prevName, mi.DefaultReasoningEffort)
-						a.reasoningEffort.Set(float64(idx))
+						b.effort.Set(float64(idx))
 					}
-					a.modelMenuOpen.Set(false)
+					b.menuOpen.Set(false)
 					// Older Engines still require a separate session for each provider.
-					if !canSwitchProvider && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
-						nextPerm := a.resolveComposerPermission(h, prov, client.Session{}, client.PermissionMode(a.permission.Peek()))
-						a.createSession(activeSess.HostID, activeSess.WorkspaceID, false)
-						a.provider.Set(string(prov))
-						a.model.Set(mi.ID)
-						a.permission.Set(string(nextPerm))
+					if !canSwitchProvider && b.onNewChat != nil && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
+						nextPerm := a.resolveComposerPermission(h, prov, client.Session{}, client.PermissionMode(b.permission.Peek()))
+						b.onNewChat(activeSess, prov, mi.ID, nextPerm)
 					}
 				}
 
@@ -915,7 +959,7 @@ func (a *App) modelTrigger() {
 					groups := collectGroups(h, prefs)
 					if len(groups) == 0 {
 						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", "", false, false, func() {
-							a.modelMenuOpen.Set(false)
+							b.menuOpen.Set(false)
 							a.visitSettings(settingsSecProviders)
 						}, nil)
 						return
@@ -959,7 +1003,7 @@ func (a *App) modelTrigger() {
 					for _, ent := range visible {
 						ent := ent
 						checked := curProv == ent.prov && curModel == ent.mi.ID
-						startsNew := !canSwitchProvider && activeSess.ID != "" && hasMessages && activeSess.Provider != ent.prov
+						startsNew := !canSwitchProvider && b.onNewChat != nil && activeSess.ID != "" && hasMessages && activeSess.Provider != ent.prov
 						badge := ""
 						if startsNew {
 							badge = cp.NewChatOnSwitch
@@ -983,7 +1027,7 @@ func (a *App) modelTrigger() {
 		// 4. Stable Zeron-style GPU-painted draggable Reasoning Effort Slider (never rebuilt on drag;
 		// hidden automatically for providers that do not support reasoning effort).
 		myui.Show(supportsEffort.Get, func() {
-			a.reasoningEffortSection(effortIdx, effortLevelsSig)
+			a.reasoningEffortSection(b.effort, effortIdx, effortLevelsSig)
 		})
 	}, myui.Placement{Side: myui.SideTop, Align: s.End, Offset: 8})
 }
@@ -1101,7 +1145,7 @@ func compactDisabledModelRow(prov client.Provider, title, status string) {
 // zero-Signal-during-drag GPU paint pattern (see mygo examples/effort-slider):
 // pointer moves update local held state and call slider.Repaint() directly with zero reactive
 // relayout overhead; releasing eases smoothly into the nearest stop via p.AnimationFrame().
-func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int], effortLevelsSig *myui.Memo[string]) {
+func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx *myui.Memo[int], effortLevelsSig *myui.Memo[string]) {
 	getLevels := func() []string {
 		raw := effortLevelsSig.Peek()
 		if raw == "" {
@@ -1134,7 +1178,7 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int], effortLevelsSig 
 			return time.Now()
 		}
 
-		level := effortIndexForLevels(a.reasoningEffort.Peek(), getLevels())
+		level := effortIndexForLevels(effortSig.Peek(), getLevels())
 		holding := false
 		held := float64(level)
 		from := float64(level)
@@ -1169,7 +1213,7 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int], effortLevelsSig 
 			from, _ = thumbAt(t)
 			level = next
 			movedAt = t
-			a.reasoningEffort.Set(float64(next))
+			effortSig.Set(float64(next))
 			slider.Repaint()
 		}
 
@@ -1191,7 +1235,7 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int], effortLevelsSig 
 					lvl := effortIndexForLevels(pos, levels)
 					if lvl != level {
 						level = lvl
-						a.reasoningEffort.Set(float64(lvl))
+						effortSig.Set(float64(lvl))
 					}
 					slider.Repaint()
 				case myui.PointerRelease, myui.PointerCancel:
@@ -1203,7 +1247,7 @@ func (a *App) reasoningEffortSection(effortIdx *myui.Memo[int], effortLevelsSig 
 						lvl := effortIndexForLevels(held, levels)
 						if lvl != level {
 							level = lvl
-							a.reasoningEffort.Set(float64(lvl))
+							effortSig.Set(float64(lvl))
 						}
 						slider.Repaint()
 					}

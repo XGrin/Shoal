@@ -176,16 +176,61 @@ func (a *App) transcriptPane(mode layoutMode) {
 						logicalH := max(paneH-12-padBottom, 0)
 						return max(logicalH-a.risenContentH.Get()-1, 0)
 					}
-					metrics.riseRunwayH = currentRiseRunwayH
-					metrics.foldTail = foldTailH
-					list := myui.List(a.displayRows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, lr myui.ListRow) {
-						if g := r.group; g != nil && r != g.header {
-							r.listRowEl = lr.Element()
-							myui.OnCleanup(func() {
-								r.listRowEl = myui.Element{}
-							})
+					// Reserve the unused viewport height on the growing row. A separate
+					// spacer updates one frame after a wrap and lets FollowEnd jump.
+					// Keep the progress indicator directly beneath streaming thoughts.
+					visibleRows := myui.NewMemoFunc(a.displayRows, nil)
+					stretchRow := myui.NewMemo(func() *transcriptRow {
+						if a.risenPromptID.Get() == "" || a.foldTailActive.Get() {
+							return nil
 						}
-						a.renderTranscriptRow(r, metrics, mode)
+						rows := visibleRows.Get()
+						n := len(rows)
+						if n < 2 || rows[n-1] != a.runwayRow {
+							return nil
+						}
+						if n >= 3 && rows[n-2] == a.pendingThinkRow && rows[n-3].kind == client.ItemThinking && rows[n-3].group != nil && !rows[n-3].group.folding.Get() {
+							return rows[n-3]
+						}
+						if rows[n-2].kind != client.ItemAssistantMessage {
+							return nil
+						}
+						return rows[n-2]
+					})
+					metrics.riseRunwayH = func() float32 {
+						if stretchRow.Get() != nil {
+							return 0
+						}
+						return currentRiseRunwayH()
+					}
+					metrics.foldTail = foldTailH
+					list := myui.List(visibleRows.Get, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
+						if r == a.pendingThinkRow {
+							myui.Show(func() bool {
+								row := stretchRow.Get()
+								return row == nil || row.kind != client.ItemThinking
+							}, func() { a.renderTranscriptRow(r, metrics, mode) })
+						} else if r.kind == client.ItemAssistantMessage || r.kind == client.ItemThinking {
+							myui.Column().Style(s.Width(s.Fill), s.MinHeight(func() float32 {
+								if stretchRow.Get() != r {
+									return 0
+								}
+								if space := currentRiseRunwayH(); space > 0 {
+									if r.kind == client.ItemThinking {
+										return r.measuredH + a.pendingThinkRow.measuredH + space
+									}
+									return r.measuredH + space
+								}
+								return 0
+							})).Children(func() {
+								a.renderTranscriptRow(r, metrics, mode)
+								if r.kind == client.ItemThinking {
+									myui.Show(func() bool { return stretchRow.Get() == r }, func() { a.renderTranscriptRow(a.pendingThinkRow, metrics, mode) })
+								}
+							})
+						} else {
+							a.renderTranscriptRow(r, metrics, mode)
+						}
 					}).
 						FollowEnd().
 						MoveAnimation(myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}).
@@ -559,6 +604,9 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 	}
 	rowEl := myui.Column().Style(s.Width(s.Fill), s.Align(s.Center))
 	if g := r.group; g != nil && r != g.header {
+		// Fold only the activity itself, excluding progress and reserved space.
+		r.listRowEl = rowEl
+		myui.OnCleanup(func() { r.listRowEl = myui.Element{} })
 		attrs := []s.Attr{
 			s.When(func() bool { return g.folding.Get() && !g.open(a.activeSess.Get()) }, s.Collapse(true), s.Opacity(0)),
 			myui.Animate(&myui.Transition{Opacity: true, Animation: activityFoldAnim}),
@@ -826,11 +874,19 @@ func foldChevron(open func() bool, size float32, color s.Color) {
 }
 
 func (a *App) renderThought(r *transcriptRow) {
+	a.renderThoughtFor(r, true)
+}
+
+func (a *App) renderThoughtFor(r *transcriptRow, holdMainScroll bool) {
 	body := myui.Text(r.text).Selectable().Style(s.Width(s.Fill), s.Padding(4, 0, 4, 22), s.FontSize(14), s.TextColor(colTextSecondary))
-	a.foldMessage(body, r.expanded, 4, 22, 0)
+	a.foldMessageWith(body, r.expanded, 4, 22, 0, holdMainScroll)
 }
 
 func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int, indent, bottom float32) {
+	a.foldMessageWith(body, open, lines, indent, bottom, true)
+}
+
+func (a *App) foldMessageWith(body myui.Element, open *myui.Signal[bool], lines int, indent, bottom float32, holdMainScroll bool) {
 	body.Style(s.When(func() bool { return !open.Get() }, s.MaxLines(lines)), foldMotion)
 	var collapsedH, expandedH float32
 	bsz := body.Size()
@@ -867,13 +923,15 @@ func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int,
 			s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
 		).OnClick(func() {
 			wasOpen := open.Peek()
-			a.holdTranscriptPlaceFor(foldMotionAnim.Duration)
-			if wasOpen {
-				if delta := expandedH - collapsedH; delta > 0.5 {
-					a.absorbFoldDelta(delta, foldMotionAnim)
+			if holdMainScroll {
+				a.holdTranscriptPlaceFor(foldMotionAnim.Duration)
+				if wasOpen {
+					if delta := expandedH - collapsedH; delta > 0.5 {
+						a.absorbFoldDelta(delta, foldMotionAnim)
+					}
+				} else {
+					a.absorbFoldDelta(0, foldMotionAnim)
 				}
-			} else {
-				a.absorbFoldDelta(0, foldMotionAnim)
 			}
 			open.Set(!wasOpen)
 		}).Children(func() {
@@ -1254,6 +1312,10 @@ func commandSpans(command string) []myui.Span {
 // renderToolActivity renders a borderless Zeron-style collapsible tree row
 // instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
+	a.renderToolActivityFor(r, a.activeSess.Get, true)
+}
+
+func (a *App) renderToolActivityFor(r *transcriptRow, sessFn func() client.Session, holdMainScroll bool) {
 	command := func() string { return r.tool.Get().Command }
 	myui.Column().Style(s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)), s.Radius(8), s.Overflow(s.Clip), chatMotion,
 		s.When(func() bool { return r.expanded.Get() && command() != "" },
@@ -1269,17 +1331,19 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				co := myui.CollapsibleBase(r.expanded)
 				row = co.Trigger.OnClick(func() {
 					wasOpen := r.expanded.Peek()
-					anim := toolRevealExpandAnim
-					if wasOpen {
-						anim = toolRevealCollapseAnim
-					}
-					a.holdTranscriptPlaceFor(anim.Duration)
-					if wasOpen {
-						if detailH > 0.5 {
-							a.absorbFoldDelta(detailH, anim)
+					if holdMainScroll {
+						anim := toolRevealExpandAnim
+						if wasOpen {
+							anim = toolRevealCollapseAnim
 						}
-					} else {
-						a.absorbFoldDelta(0, anim)
+						a.holdTranscriptPlaceFor(anim.Duration)
+						if wasOpen {
+							if detailH > 0.5 {
+								a.absorbFoldDelta(detailH, anim)
+							}
+						} else {
+							a.absorbFoldDelta(0, anim)
+						}
 					}
 					r.expanded.Set(!wasOpen)
 				}).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
@@ -1302,7 +1366,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 					if tc.Status == client.ToolFailed {
 						icCol = s.Palette.Danger
 					}
-					sess := a.activeSess.Get()
+					sess := sessFn()
 					if tc.Status == client.ToolRunning && sess.State == client.SessionRunning && r.belongsToActiveTurn(sess) {
 						thinkingSpinner()
 					} else {

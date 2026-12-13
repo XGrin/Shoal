@@ -11,7 +11,7 @@ import (
 
 // inspectorView renders the quiet right-hand Diff & Host panel (or mobile sheet body)
 // using borderless inline tabs rather than heavy segmented control boxes.
-func (a *App) inspectorView() {
+func (a *App) sessionInspector() {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colPanelBg),
@@ -149,7 +149,7 @@ func (a *App) diffInspectorTab() {
 func (a *App) hostInspectorTab() {
 	myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
 		myui.Dynamic(func() {
-			h := a.currentHost()
+			h := a.chatTargetHost()
 			ws := a.currentWorkspace()
 			cp := a.str()
 

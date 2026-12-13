@@ -2451,6 +2451,47 @@ func TestSendMessageClearsViewportAndRisesPromptToTop(t *testing.T) {
 		t.Fatalf("earlier history still visible inside viewport after send: old=%+v list=%+v", oldRect, listRect)
 	}
 
+	// A one-frame jump disappears before a settled-layout assertion can see it.
+	checkPinned := func(stage string, frames int) {
+		t.Helper()
+		for frame := range frames {
+			tt.Advance(16 * time.Millisecond)
+			pos, visible := tt.Find(prompt1Text)
+			if !visible || math.Abs(float64(pos.Y-prompt1Rect.Y)) > 1 {
+				t.Fatalf("%s frame %d: prompt y=%.1f want %.1f", stage, frame, pos.Y, prompt1Rect.Y)
+			}
+		}
+	}
+
+	thought := client.Item{ID: "thought-rise", Kind: client.ItemThinking, TurnID: runningSess.ActiveTurnID, Streaming: true, Markdown: "正在分析"}
+	emitThought := func(kind client.EventKind) {
+		app.applyEvent(client.Event{Kind: kind, HostID: sess.HostID, SessionID: sess.ID, ItemID: thought.ID, Item: &thought})
+	}
+	emitThought(client.EventItemAdded)
+	checkPinned("first thought", 26)
+	for range 16 {
+		thought.Markdown += " 在检查代码输出时的文字换行。"
+		emitThought(client.EventItemDelta)
+		checkPinned("thinking", 18)
+	}
+	if !tt.HasText(app.strPeek().ShowMoreLines) {
+		t.Fatal("long thought did not fold")
+	}
+	if err := tt.Click(app.strPeek().ShowMoreLines); err != nil {
+		t.Fatal(err)
+	}
+	checkPinned("expand thought", 20)
+	thought.Markdown += "\n这段文字在展开后继续输出。"
+	emitThought(client.EventItemDelta)
+	checkPinned("expanded thought", 20)
+	for _, stage := range []string{"collapse group", "expand group"} {
+		if err := tt.Click("思考 1 次"); err != nil {
+			t.Fatal(err)
+		}
+		checkPinned(stage, 22)
+	}
+	thought.Streaming = false
+	emitThought(client.EventItemCompleted)
 	// 2. As an assistant reply grows below the prompt, the runway shrinks by the same amount so
 	// the sent prompt stays pinned at the top of the viewport without drifting.
 	app.applyEvent(client.Event{
@@ -2465,20 +2506,25 @@ func TestSendMessageClearsViewportAndRisesPromptToTop(t *testing.T) {
 			Streaming: true,
 		},
 	})
-	settleFrames(tt)
-	tt.Advance(500 * time.Millisecond)
-	settleFrames(tt)
-
-	prompt1AfterReply, ok := tt.Find(prompt1Text)
-	if !ok {
-		t.Fatal("sent prompt disappeared while assistant reply streamed")
+	checkPinned("first text", 32)
+	reply := app.rowByID["asst-rise-1"]
+	initialHeight := reply.measuredH
+	for range 25 {
+		app.applyEvent(client.Event{
+			Kind: client.EventItemDelta, HostID: sess.HostID, SessionID: sess.ID, ItemID: reply.id,
+			Item: &client.Item{ID: reply.id, Kind: reply.kind, TurnID: reply.turnID, Streaming: true,
+				Markdown: reply.text.Peek() + " 中文输出的一段文本。"},
+		})
+		checkPinned("wrap", 4)
 	}
-	if math.Abs(float64(prompt1AfterReply.Y-prompt1Rect.Y)) > 1.5 {
-		t.Fatalf("sent prompt drifted while reply grew: before=%.1f after=%.1f list=%+v contentH=%.1f", prompt1Rect.Y, prompt1AfterReply.Y, listRect, app.risenContentH.Peek())
+	if reply.measuredH <= initialHeight+40 {
+		t.Fatal("stream did not wrap across multiple lines")
 	}
 	if !app.listEl.AtEnd() {
 		t.Fatal("expected AtEnd()==true while short streaming reply fits in runway")
 	}
+	reply.done.Set(true)
+	checkPinned("complete", 10)
 
 	// 3. Sending another message inside a batched ctx.Post while scrolled UP reading older history
 	// must flush List bindings before ScrollToEnd and land the second prompt at the very top with AtEnd()==true.

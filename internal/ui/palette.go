@@ -113,7 +113,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, hosts []
 		{icon: icPlus, title: cp.NewSession, shortcut: "⌘ N", run: func() { a.paletteOpen.Set(false); a.createSession("", "", false) }},
 		{icon: icFolderPlus, title: cp.AddProject, shortcut: "⇧ ⌘ N", run: func() { a.openProjectPicker("", true, false) }},
 		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: "⌘ B", run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
-		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: "⌘ I", run: func() { a.paletteOpen.Set(false); a.inspectorOpen.Update(func(v bool) bool { return !v }) }},
+		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: "⌘ I", run: func() { a.paletteOpen.Set(false); a.toggleInspector(layoutDesktop) }},
 		{icon: icSettings, title: cp.Settings, shortcut: "⌘ ,", run: func() { a.paletteOpen.Set(false); a.visitSettings(a.settingsSection.Peek()) }},
 	}
 	for _, it := range allCmds {

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
@@ -49,6 +50,7 @@ func (a *App) View() {
 	})
 	a.sidebarSaved = a.sidebarPrefs.Peek()
 	myui.OnCleanup(func() {
+		a.closeAllPanelSessions()
 		a.flushSidebar()
 		if a.unsubEvt != nil {
 			a.unsubEvt()
@@ -105,11 +107,7 @@ func (a *App) View() {
 			a.sidebarOpen.Update(func(v bool) bool { return !v })
 		})
 		myui.Shortcut(myui.Cmd, myui.KeyI, func() {
-			if modeMemo.Peek() == layoutDesktop {
-				a.inspectorOpen.Update(func(v bool) bool { return !v })
-			} else {
-				a.mobileInspector.Update(func(v bool) bool { return !v })
-			}
+			a.toggleInspector(modeMemo.Peek())
 		})
 		myui.Shortcut(myui.Cmd, myui.KeyComma, func() {
 			if modeMemo.Peek() == layoutMobile {
@@ -316,18 +314,30 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 					return fmt.Sprintf("%d", len(a.diffs.Get()))
 				}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.Padding(0, 2))
 			})
+			if mode == layoutDesktop {
+				myui.Show(func() bool { return a.inspectorOpen.Get() && !a.settingsOpen.Get() }, a.panelResizeButton)
+			}
 			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 				if a.settingsOpen.Peek() {
 					a.leaveSettings()
 				}
-				if mode == layoutDesktop {
-					a.inspectorOpen.Update(func(v bool) bool { return !v })
-				} else {
-					a.mobileInspector.Set(true)
-				}
+				a.toggleInspector(mode)
 			})
 		})
 	})
+}
+
+func (a *App) toggleInspector(mode layoutMode) {
+	if mode == layoutDesktop {
+		if a.inspectorOpen.Peek() {
+			a.inspectorExpanded.Set(false)
+			a.inspectorOpen.Set(false)
+		} else {
+			a.inspectorOpen.Set(true)
+		}
+		return
+	}
+	a.mobileInspector.Update(func(v bool) bool { return !v })
 }
 
 func (a *App) desktopLayout() {
@@ -341,28 +351,9 @@ func (a *App) desktopLayout() {
 					return
 				}
 				showSide := a.sidebarOpen.Get()
-				showInsp := a.inspectorOpen.Get()
 
 				mainAndInspector := func() {
-					if showInsp {
-						myui.Split(a.inspectorWidth,
-							func() {
-								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 1, 0, 0)).Children(func() {
-									a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
-								})
-							},
-							func() {
-								myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 1)).Children(func() {
-									a.framedSurface(colPanelBg, func() { a.inspectorView() })
-								})
-							},
-						).Second().
-							Limits(myui.SplitLimits{FirstMin: 440, SecondMin: 300, SecondMax: 560}).
-							Reset(368).
-							Style(s.Width(s.Fill), s.Height(s.Fill))
-					} else {
-						a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
-					}
+					a.desktopMainAndPanel()
 				}
 
 				if showSide {
@@ -384,6 +375,174 @@ func (a *App) desktopLayout() {
 				} else {
 					mainAndInspector()
 				}
+			})
+		})
+	})
+}
+
+const (
+	panelDefaultWidth float32 = 380
+	panelMinWidth     float32 = 320
+	panelMainMinWidth float32 = 360
+	panelDividerWidth float32 = 6
+)
+
+func clampPanelWidth(w, rowW float32) float32 {
+	if w < panelMinWidth {
+		w = panelMinWidth
+	}
+	if rowW > 0 {
+		maxW := rowW - panelMainMinWidth - panelDividerWidth
+		if maxW < panelMinWidth {
+			maxW = panelMinWidth
+		}
+		if w > maxW {
+			w = maxW
+		}
+	}
+	return w
+}
+
+func (a *App) desktopMainAndPanel() {
+	type layoutInput struct {
+		open, expanded, dragging bool
+		userW, rowW              float32
+	}
+	slideAnim := myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(0.22, 1, 0.36, 1)}
+	dragging := myui.NewSignal(false)
+	divHovered := myui.NewSignal(false)
+
+	var initW float32
+	if a.inspectorOpen.Peek() {
+		initW = clampPanelWidth(a.inspectorWidth.Peek(), 0)
+	}
+	panelAnim := myui.NewAnimated(initW, slideAnim)
+
+	contentRow := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill),
+		s.MinWidth(0), s.MinHeight(0),
+	)
+	rowSize := contentRow.Size()
+
+	myui.Watch(func() layoutInput {
+		return layoutInput{
+			open:     a.inspectorOpen.Get(),
+			expanded: a.inspectorExpanded.Get(),
+			dragging: dragging.Get(),
+			userW:    a.inspectorWidth.Get(),
+			rowW:     rowSize.Get().Width,
+		}
+	}, func(cur, prev layoutInput) {
+		var target float32
+		if cur.open {
+			if cur.expanded {
+				if cur.rowW > 0 {
+					target = cur.rowW
+				} else {
+					target = 960
+				}
+			} else {
+				target = clampPanelWidth(cur.userW, cur.rowW)
+			}
+		}
+		toggled := cur.open != prev.open || cur.expanded != prev.expanded
+		if toggled && !cur.dragging && cur.rowW > 0 {
+			panelAnim.Animate(target, slideAnim)
+		} else {
+			panelAnim.Jump(target)
+		}
+	})
+
+	var dragStartX, dragStartW float32
+	contentRow.Children(func() {
+		// Main chat pane: stays mounted across panel open/close/expand so transcript scroll & draft stay intact.
+		myui.Column().Style(s.Dynamic(func() s.Attr {
+			open := a.inspectorOpen.Get()
+			expanded := a.inspectorExpanded.Get()
+			rowW := rowSize.Get().Width
+			w := panelAnim.Get()
+			if open && expanded && rowW > 0 && w >= rowW-1 {
+				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
+			}
+			return s.Of(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip))
+		})).Children(func() {
+			a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
+		})
+
+		// Interactive drag divider between main chat and right panel (hidden when closed or expanded).
+		divider := myui.Row().Style(s.Dynamic(func() s.Attr {
+			open := a.inspectorOpen.Get()
+			expanded := a.inspectorExpanded.Get()
+			w := panelAnim.Get()
+			if !open || expanded || w <= 1 {
+				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
+			}
+			return s.Of(
+				s.Width(panelDividerWidth), s.Height(s.Fill), s.NoShrink(true),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Cursor(s.CursorResizeEW),
+			)
+		})).OnHover(func(in bool) {
+			divHovered.Set(in)
+		}).OnPointer(func(ev myui.PointerEvent) {
+			switch ev.Kind {
+			case myui.PointerPress:
+				if ev.Button != 0 {
+					return
+				}
+				if ev.Clicks >= 2 {
+					a.inspectorWidth.Set(panelDefaultWidth)
+					return
+				}
+				dragStartX = ev.Window.X
+				dragStartW = clampPanelWidth(a.inspectorWidth.Peek(), contentRow.LayoutBounds().W)
+				dragging.Set(true)
+			case myui.PointerMove:
+				if !dragging.Peek() {
+					return
+				}
+				rowW := contentRow.LayoutBounds().W
+				next := clampPanelWidth(dragStartW+(dragStartX-ev.Window.X), rowW)
+				a.inspectorWidth.Set(next)
+			case myui.PointerRelease, myui.PointerCancel:
+				if dragging.Peek() {
+					dragging.Set(false)
+				}
+			}
+		})
+		divider.Children(func() {
+			myui.Box().Style(s.Dynamic(func() s.Attr {
+				if dragging.Get() {
+					return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
+				}
+				if divHovered.Get() {
+					return s.Of(s.Width(2), s.Height(40), s.Radius(1), s.Background(colHairlineFirm))
+				}
+				return s.Of(s.Width(0), s.Height(0))
+			}))
+		})
+
+		// Right workspace panel: smoothly slides open/closed and expands to 100% content width.
+		myui.Column().Style(s.Dynamic(func() s.Attr {
+			open := a.inspectorOpen.Get()
+			expanded := a.inspectorExpanded.Get()
+			rowW := rowSize.Get().Width
+			w := panelAnim.Get()
+			if !open && w <= 0.5 {
+				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
+			}
+			if open && expanded && rowW > 0 && w >= rowW-1 {
+				return s.Of(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip))
+			}
+			if w < 0 {
+				w = 0
+			}
+			return s.Of(s.Width(w), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
+		})).Children(func() {
+			myui.Show(func() bool {
+				return a.inspectorOpen.Get() || panelAnim.Get() > 0.5
+			}, func() {
+				a.framedSurface(colCanvasBg, func() { a.inspectorView() })
 			})
 		})
 	})

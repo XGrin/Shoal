@@ -87,6 +87,14 @@ func (a *App) leaveSettings() {
 }
 
 func (a *App) replaceDraft(key client.SessionKey) {
+	// Migrate any open draft panel state (e.g. live PTY terminals) to the new session scope.
+	prevHost := a.activeHost.Peek()
+	prevWS := myui.Untrack(a.currentWorkspace)
+	prevDir := a.draftLocation.Peek().WorktreePath
+	if prevDir == "" {
+		prevDir = prevWS.RootPath
+	}
+	a.migrateDraftPanelSession(prevHost, prevWS.ID, prevDir, key)
 	// Settings entries opened from this draft now belong to its accepted session.
 	draft := a.historyDraft
 	a.sidebarStepping = true
