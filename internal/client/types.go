@@ -113,6 +113,7 @@ type Workspace struct {
 	HostID        string
 	Name          string
 	RootPath      string
+	Icon          string
 	Branch        string
 	DirtyCount    int
 	WorktreeCount int
@@ -201,6 +202,7 @@ type Session struct {
 	UpdatedAt       time.Time
 	Draft           string
 	ErrorMessage    string
+	ErrorSeq        int64
 }
 
 // Key returns the composite multi-host identifier for the session.

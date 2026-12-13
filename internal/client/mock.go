@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
 )
 
 var (
@@ -175,6 +177,68 @@ func (m *MockClient) AddWorkspace(_ context.Context, hostID, name, rootPath stri
 	m.mu.Unlock()
 	m.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
 	return ws, nil
+}
+
+func (m *MockClient) RenameWorkspace(_ context.Context, hostID, workspaceID, name string) (Workspace, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return Workspace{}, errors.New("workspace name is required")
+	}
+	m.mu.Lock()
+	host, ok := m.hostLocked(hostID)
+	if !ok {
+		m.mu.Unlock()
+		return Workspace{}, ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return Workspace{}, ErrHostOffline
+	}
+	list := m.workspaces[hostID]
+	for i := range list {
+		if list[i].ID == workspaceID {
+			list[i].Name = trimmed
+			updated := list[i]
+			m.workspaces[hostID] = list
+			hCopy := host
+			m.mu.Unlock()
+			m.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
+			return updated, nil
+		}
+	}
+	m.mu.Unlock()
+	return Workspace{}, ErrSessionNotFound
+}
+
+func (m *MockClient) SetWorkspaceIcon(_ context.Context, hostID, workspaceID, icon string) (Workspace, error) {
+	trimmed := strings.TrimSpace(icon)
+	if !protocol.ValidWorkspaceIcon(trimmed) {
+		return Workspace{}, errors.New("invalid workspace icon")
+	}
+	m.mu.Lock()
+	host, ok := m.hostLocked(hostID)
+	if !ok {
+		m.mu.Unlock()
+		return Workspace{}, ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return Workspace{}, ErrHostOffline
+	}
+	list := m.workspaces[hostID]
+	for i := range list {
+		if list[i].ID == workspaceID {
+			list[i].Icon = trimmed
+			updated := list[i]
+			m.workspaces[hostID] = list
+			hCopy := host
+			m.mu.Unlock()
+			m.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
+			return updated, nil
+		}
+	}
+	m.mu.Unlock()
+	return Workspace{}, ErrSessionNotFound
 }
 
 func (m *MockClient) RemoveWorkspace(_ context.Context, hostID, workspaceID string) error {

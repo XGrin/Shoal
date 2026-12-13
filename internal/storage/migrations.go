@@ -166,6 +166,7 @@ ALTER TABLE turns ADD COLUMN subagents_stopped INTEGER NOT NULL DEFAULT 0;
 	{version: 7, name: "subagent_stop_and_history", apply: upgradeSubagentTasks},
 	{version: 8, name: "session_context_usage", sql: `ALTER TABLE sessions ADD COLUMN context_tokens INTEGER;
 	ALTER TABLE sessions ADD COLUMN context_window INTEGER NOT NULL DEFAULT 0;`},
+	{version: 9, name: "workspace_icon", sql: `ALTER TABLE workspaces ADD COLUMN icon TEXT NOT NULL DEFAULT '';`},
 }
 
 const subagentSchema = `CREATE TABLE subagent_tasks (

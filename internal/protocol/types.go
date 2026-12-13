@@ -1,9 +1,16 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -30,6 +37,7 @@ const (
 	MethodComposerComplete   = "composer.complete"
 	MethodWorkspaceWorktrees = "workspace.worktrees"
 	MethodWorkspaceAdd       = "workspace.add"
+	MethodWorkspaceUpdate    = "workspace.update"
 	MethodWorkspaceRemove    = "workspace.remove"
 	MethodProviderList       = "provider.list"
 	MethodProviderConfigure  = "provider.configure"
@@ -378,9 +386,93 @@ type Workspace struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	RootPath  string    `json:"root_path"`
+	Icon      string    `json:"icon,omitempty"`
 	RepoMeta  string    `json:"repo_meta,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// MaxWorkspaceIconBytes bounds persisted workspace icon payloads (including
+// downscaled 64x64 base64 PNG custom icons).
+const (
+	MaxWorkspaceIconBytes  = 64 * 1024
+	MaxWorkspaceIconPNGDim = 256
+	MaxWorkspaceIconEmojiB = 32
+	MaxWorkspaceNameRunes  = 256
+)
+
+// ValidWorkspaceIcon reports whether icon uses one of the supported compact
+// workspace icon encodings: empty (default), "color:<key>", "icon:<color>:<key>",
+// "emoji:<color>:<grapheme>", or "data:image/png;base64,<png>".
+func ValidWorkspaceIcon(icon string) bool {
+	if icon == "" {
+		return true
+	}
+	if len(icon) > MaxWorkspaceIconBytes || !utf8.ValidString(icon) {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(icon, "color:"):
+		key := strings.TrimPrefix(icon, "color:")
+		return validIconToken(key)
+	case strings.HasPrefix(icon, "icon:"):
+		rest := strings.TrimPrefix(icon, "icon:")
+		colorKey, name, ok := strings.Cut(rest, ":")
+		return ok && validIconToken(colorKey) && validIconToken(name)
+	case strings.HasPrefix(icon, "emoji:"):
+		rest := strings.TrimPrefix(icon, "emoji:")
+		colorKey, glyph, ok := strings.Cut(rest, ":")
+		if !ok || !validIconToken(colorKey) {
+			return false
+		}
+		if glyph == "" || strings.TrimSpace(glyph) != glyph || len(glyph) > MaxWorkspaceIconEmojiB {
+			return false
+		}
+		for _, r := range glyph {
+			if unicode.IsControl(r) {
+				return false
+			}
+		}
+		return true
+	case strings.HasPrefix(icon, "data:image/png;base64,"):
+		return DecodeWorkspaceIconPNG(icon) != nil
+	default:
+		return false
+	}
+}
+
+// DecodeWorkspaceIconPNG verifies dimensions before decoding the complete PNG.
+func DecodeWorkspaceIconPNG(icon string) image.Image {
+	const prefix = "data:image/png;base64,"
+	if len(icon) > MaxWorkspaceIconBytes || !strings.HasPrefix(icon, prefix) {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(icon[len(prefix):])
+	if err != nil {
+		return nil
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxWorkspaceIconPNGDim || cfg.Height > MaxWorkspaceIconPNGDim {
+		return nil
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+	return img
+}
+
+func validIconToken(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 type Worktree struct {
@@ -517,6 +609,12 @@ type SessionEvent struct {
 type WorkspaceAddParams struct {
 	Name     string `json:"name,omitempty"`
 	RootPath string `json:"root_path"`
+}
+
+type WorkspaceUpdateParams struct {
+	WorkspaceID string  `json:"workspace_id"`
+	Name        *string `json:"name,omitempty"`
+	Icon        *string `json:"icon,omitempty"`
 }
 
 type WorkspaceRemoveParams struct {

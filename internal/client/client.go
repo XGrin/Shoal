@@ -18,6 +18,8 @@ type Client interface {
 	LoadEarlierItems(ctx context.Context, key SessionKey) ([]Item, bool, error)
 
 	AddWorkspace(ctx context.Context, hostID, name, rootPath string) (Workspace, error)
+	RenameWorkspace(ctx context.Context, hostID, workspaceID, name string) (Workspace, error)
+	SetWorkspaceIcon(ctx context.Context, hostID, workspaceID, icon string) (Workspace, error)
 	RemoveWorkspace(ctx context.Context, hostID, workspaceID string) error
 
 	CreateSession(ctx context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error)

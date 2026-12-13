@@ -1,10 +1,12 @@
 package storage
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -504,5 +506,168 @@ func TestUsageMigrationAndLateReports(t *testing.T) {
 	}
 	if _, err = db.RecordContextUsage(sess.ID, id, "two", u); !errors.Is(err, ErrNotFound) {
 		t.Fatal("old turn accepted")
+	}
+}
+
+func TestRenameWorkspace(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "rename.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws, err := st.AddWorkspace("ArcMD", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	if _, err := st.RenameWorkspace(ws.ID, "   "); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for blank name, got %v", err)
+	}
+	renamed, err := st.RenameWorkspace(ws.ID, "  ArcMD Studio  ")
+	if err != nil {
+		t.Fatalf("RenameWorkspace: %v", err)
+	}
+	if renamed.Name != "ArcMD Studio" || renamed.RootPath != ws.RootPath {
+		t.Fatalf("unexpected renamed workspace: %+v", renamed)
+	}
+	got, err := st.GetWorkspace(ws.ID)
+	if err != nil || got.Name != "ArcMD Studio" {
+		t.Fatalf("persisted name mismatch: got=%+v err=%v", got, err)
+	}
+	if err := st.RemoveWorkspace(ws.ID); err != nil {
+		t.Fatalf("RemoveWorkspace: %v", err)
+	}
+	if _, err := st.RenameWorkspace(ws.ID, "After Remove"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after removal, got %v", err)
+	}
+}
+
+func TestUpdateWorkspaceIcon(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "icon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws, err := st.AddWorkspace("Shoal", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+
+	// Empty update and invalid icon formats are rejected.
+	if _, err := st.UpdateWorkspace(ws.ID, nil, nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for empty update, got %v", err)
+	}
+	bad := "javascript:alert(1)"
+	if _, err := st.UpdateWorkspace(ws.ID, nil, &bad); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for bad icon, got %v", err)
+	}
+	badPNG := "data:image/png;base64,bm90LWEtcG5n"
+	if _, err := st.UpdateWorkspace(ws.ID, nil, &badPNG); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for non-PNG data URI, got %v", err)
+	}
+
+	// Emoji icon persists across GetWorkspace, ListWorkspaces, and RenameWorkspace.
+	emojiIcon := "emoji:sky:🐟"
+	updated, err := st.UpdateWorkspace(ws.ID, nil, &emojiIcon)
+	if err != nil {
+		t.Fatalf("UpdateWorkspace emoji: %v", err)
+	}
+	if updated.Icon != emojiIcon || updated.Name != "Shoal" {
+		t.Fatalf("unexpected updated workspace: %+v", updated)
+	}
+	renamed, err := st.RenameWorkspace(ws.ID, "Shoal App")
+	if err != nil {
+		t.Fatalf("RenameWorkspace: %v", err)
+	}
+	if renamed.Icon != emojiIcon || renamed.Name != "Shoal App" {
+		t.Fatalf("rename should preserve icon: %+v", renamed)
+	}
+	list, err := st.ListWorkspaces()
+	if err != nil || len(list) != 1 || list[0].Icon != emojiIcon {
+		t.Fatalf("ListWorkspaces icon mismatch: list=%+v err=%v", list, err)
+	}
+
+	// Preset icon and reset back to default.
+	vecIcon := "icon:blue:terminal"
+	if got, err := st.UpdateWorkspace(ws.ID, nil, &vecIcon); err != nil || got.Icon != vecIcon {
+		t.Fatalf("UpdateWorkspace vector icon: got=%+v err=%v", got, err)
+	}
+	empty := ""
+	if got, err := st.UpdateWorkspace(ws.ID, nil, &empty); err != nil || got.Icon != "" {
+		t.Fatalf("UpdateWorkspace reset icon: got=%+v err=%v", got, err)
+	}
+
+	// Overlong workspace name is rejected.
+	longName := strings.Repeat("a", protocol.MaxWorkspaceNameRunes+1)
+	if _, err := st.UpdateWorkspace(ws.ID, &longName, nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for overlong workspace name, got %v", err)
+	}
+
+	// Removing workspace atomically blocks StartTurnTx with ErrWorkspaceRemoved.
+	sess, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := st.RemoveWorkspace(ws.ID); err != nil {
+		t.Fatalf("RemoveWorkspace: %v", err)
+	}
+	if _, _, _, _, err := st.StartTurnTx("c1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "after remove"},
+	}); !errors.Is(err, ErrWorkspaceRemoved) {
+		t.Fatalf("expected ErrWorkspaceRemoved from StartTurnTx, got %v", err)
+	}
+}
+
+func TestWorkspaceIconMigrationV8ToV9(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v8.db")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations {
+		if m.version >= 9 {
+			continue
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.apply != nil {
+			err = m.apply(tx)
+		} else {
+			_, err = tx.Exec(m.sql)
+		}
+		if err != nil {
+			t.Fatalf("apply v%d: %v", m.version, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, 1)`, m.version, m.name); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO workspaces(id, name, root_path, repo_meta, created_at, updated_at) VALUES ('ws-legacy', 'Legacy', '/tmp/legacy', '', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open v8->v9 migration: %v", err)
+	}
+	defer st.Close()
+	ws, err := st.GetWorkspace("ws-legacy")
+	if err != nil || ws.Icon != "" || ws.Name != "Legacy" {
+		t.Fatalf("unexpected migrated workspace: ws=%+v err=%v", ws, err)
+	}
+	icon := "emoji:sky:🐟"
+	if updated, err := st.UpdateWorkspace("ws-legacy", nil, &icon); err != nil || updated.Icon != icon {
+		t.Fatalf("UpdateWorkspace after migration: ws=%+v err=%v", updated, err)
 	}
 }

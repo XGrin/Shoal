@@ -20,6 +20,8 @@ import (
 
 var (
 	ErrNotFound             = errors.New("not found")
+	ErrWorkspaceRemoved     = errors.New("project has been removed")
+	ErrInvalidInput         = errors.New("invalid input")
 	ErrSessionBusy          = errors.New("session already has an active turn")
 	ErrIdempotencyConflict  = errors.New("request_id reused with different payload")
 	ErrApprovalConflict     = errors.New("approval is no longer pending")
@@ -260,8 +262,8 @@ func (s *Store) AddWorkspace(name, rootPath, repoMeta string) (protocol.Workspac
 	var createdMS, updatedMS int64
 	var removedMS sql.NullInt64
 	err := s.db.QueryRow(
-		`SELECT id, name, root_path, repo_meta, removed_at, created_at, updated_at FROM workspaces WHERE root_path = ?`, clean,
-	).Scan(&existing.ID, &existing.Name, &existing.RootPath, &existing.RepoMeta, &removedMS, &createdMS, &updatedMS)
+		`SELECT id, name, root_path, icon, repo_meta, removed_at, created_at, updated_at FROM workspaces WHERE root_path = ?`, clean,
+	).Scan(&existing.ID, &existing.Name, &existing.RootPath, &existing.Icon, &existing.RepoMeta, &removedMS, &createdMS, &updatedMS)
 	if err == nil {
 		if removedMS.Valid {
 			now := time.Now().UTC()
@@ -309,9 +311,9 @@ func (s *Store) GetWorkspace(id string) (protocol.Workspace, error) {
 	var ws protocol.Workspace
 	var createdMS, updatedMS int64
 	err := s.db.QueryRow(
-		`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL AND id <> ?`,
+		`SELECT id, name, root_path, icon, repo_meta, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL AND id <> ?`,
 		id, scratchWorkspaceID,
-	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.RepoMeta, &createdMS, &updatedMS)
+	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &createdMS, &updatedMS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Workspace{}, ErrNotFound
 	}
@@ -330,7 +332,7 @@ func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, name, root_path, repo_meta, created_at, updated_at FROM workspaces WHERE removed_at IS NULL AND id <> ? ORDER BY updated_at DESC`, scratchWorkspaceID)
+	rows, err := s.db.Query(`SELECT id, name, root_path, icon, repo_meta, created_at, updated_at FROM workspaces WHERE removed_at IS NULL AND id <> ? ORDER BY updated_at DESC`, scratchWorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +342,7 @@ func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 	for rows.Next() {
 		var ws protocol.Workspace
 		var createdMS, updatedMS int64
-		if err := rows.Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.RepoMeta, &createdMS, &updatedMS); err != nil {
+		if err := rows.Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &createdMS, &updatedMS); err != nil {
 			return nil, err
 		}
 		ws.CreatedAt = time.UnixMilli(createdMS).UTC()
@@ -373,6 +375,71 @@ func (s *Store) BeginCheckout(id string) (func(), error) {
 	}
 	s.switching[id] = true
 	return func() { s.mu.Lock(); defer s.mu.Unlock(); delete(s.switching, id) }, nil
+}
+
+// RenameWorkspace updates a workspace's display name without touching files on disk.
+func (s *Store) RenameWorkspace(id, name string) (protocol.Workspace, error) {
+	return s.UpdateWorkspace(id, &name, nil)
+}
+
+// UpdateWorkspace updates a workspace's display name and/or icon without touching files on disk.
+func (s *Store) UpdateWorkspace(id string, name, icon *string) (protocol.Workspace, error) {
+	if id == "" || id == scratchWorkspaceID {
+		return protocol.Workspace{}, ErrNotFound
+	}
+	if name == nil && icon == nil {
+		return protocol.Workspace{}, fmt.Errorf("%w: workspace update requires name or icon", ErrInvalidInput)
+	}
+	var setClauses []string
+	var args []any
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if trimmed == "" {
+			return protocol.Workspace{}, fmt.Errorf("%w: workspace name is required", ErrInvalidInput)
+		}
+		if len([]rune(trimmed)) > protocol.MaxWorkspaceNameRunes {
+			return protocol.Workspace{}, fmt.Errorf("%w: workspace name is too long", ErrInvalidInput)
+		}
+		setClauses = append(setClauses, "name = ?")
+		args = append(args, trimmed)
+	}
+	if icon != nil {
+		trimmed := strings.TrimSpace(*icon)
+		if !protocol.ValidWorkspaceIcon(trimmed) {
+			return protocol.Workspace{}, fmt.Errorf("%w: invalid workspace icon", ErrInvalidInput)
+		}
+		setClauses = append(setClauses, "icon = ?")
+		args = append(args, trimmed)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+	setClauses = append(setClauses, "updated_at = ?")
+	args = append(args, nowMS, id)
+	res, err := s.db.Exec(
+		`UPDATE workspaces SET `+strings.Join(setClauses, ", ")+` WHERE id = ? AND removed_at IS NULL`,
+		args...,
+	)
+	if err != nil {
+		return protocol.Workspace{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return protocol.Workspace{}, ErrNotFound
+	}
+	var ws protocol.Workspace
+	var createdMS, updatedMS int64
+	if err := s.db.QueryRow(
+		`SELECT id, name, root_path, icon, repo_meta, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL`,
+		id,
+	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &createdMS, &updatedMS); err != nil {
+		return protocol.Workspace{}, err
+	}
+	ws.CreatedAt = time.UnixMilli(createdMS).UTC()
+	ws.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+	return ws, nil
 }
 
 // RemoveWorkspace unlinks a workspace without deleting session history or files on disk.
@@ -408,6 +475,39 @@ WHERE s.workspace_id = ? AND t.state IN (?, ?, ?)`,
 
 	nowMS := time.Now().UTC().UnixMilli()
 	res, err := tx.Exec(`UPDATE workspaces SET removed_at = ?, updated_at = ? WHERE id = ? AND removed_at IS NULL`, nowMS, nowMS, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+// DetachSessionToScratch rebinds a genuine no-project session (with empty or
+// scratch workspace_id) to a persistent scratch directory so turns and subagents share a valid CWD.
+func (s *Store) DetachSessionToScratch(sessionID, cwd, scratchRoot string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(cwd) == "" || strings.TrimSpace(scratchRoot) == "" {
+		return fmt.Errorf("%w: scratch detach requires session, cwd, and root", ErrInvalidInput)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(`INSERT INTO workspaces(id, name, root_path, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`, scratchWorkspaceID, "Scratch", scratchRoot, now, now); err != nil {
+		return err
+	}
+	res, err := tx.Exec(
+		`UPDATE sessions SET workspace_id = ?, cwd = ? WHERE id = ? AND (workspace_id = '' OR workspace_id = ?)`,
+		scratchWorkspaceID, cwd, sessionID, scratchWorkspaceID,
+	)
 	if err != nil {
 		return err
 	}
@@ -890,6 +990,15 @@ func (s *Store) startTurnTx(
 	sess, err := getSessionTx(tx, params.SessionID)
 	if err != nil {
 		return res, userItem, nil, false, err
+	}
+	if sess.WorkspaceID != "" {
+		var wsExists int
+		if err := tx.QueryRow(`SELECT 1 FROM workspaces WHERE id = ? AND removed_at IS NULL`, sess.WorkspaceID).Scan(&wsExists); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return res, userItem, nil, false, ErrWorkspaceRemoved
+			}
+			return res, userItem, nil, false, err
+		}
 	}
 	if sess.ActiveTurnID != "" || s.switching[sess.WorkspaceID] {
 		return res, userItem, nil, false, ErrSessionBusy

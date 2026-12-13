@@ -39,6 +39,7 @@ var (
 	ErrProviderUnavailable = errors.New("provider adapter is not available on this engine")
 	ErrPermissionMode      = errors.New("permission mode is unsupported by the selected Agent")
 	ErrNoActiveTurn        = errors.New("session has no active turn")
+	ErrWorkspaceRemoved    = storage.ErrWorkspaceRemoved
 )
 
 // Config configures a Headless Engine instance.
@@ -475,6 +476,14 @@ func (e *Engine) ListWorkspaces() ([]protocol.Workspace, error) {
 	return e.store.ListWorkspaces()
 }
 
+func (e *Engine) RenameWorkspace(workspaceID, name string) (protocol.Workspace, error) {
+	return e.store.RenameWorkspace(workspaceID, name)
+}
+
+func (e *Engine) UpdateWorkspace(params protocol.WorkspaceUpdateParams) (protocol.Workspace, error) {
+	return e.store.UpdateWorkspace(params.WorkspaceID, params.Name, params.Icon)
+}
+
 func (e *Engine) RemoveWorkspace(workspaceID string) error {
 	return e.store.RemoveWorkspace(workspaceID)
 }
@@ -630,6 +639,14 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	sess, err := e.store.GetSession(params.SessionID)
 	if err != nil {
 		return protocol.TurnStartResult{}, err
+	}
+	if sess.WorkspaceID != "" {
+		if _, err := e.store.GetWorkspace(sess.WorkspaceID); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return protocol.TurnStartResult{}, ErrWorkspaceRemoved
+			}
+			return protocol.TurnStartResult{}, err
+		}
 	}
 	provider := sess.Provider
 	if params.Provider != "" {
@@ -1032,13 +1049,33 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 		}
 	}
 	cwd := sess.CWD
-	if cwd == "" {
+	if sess.WorkspaceID != "" {
 		ws, err := e.store.GetWorkspace(sess.WorkspaceID)
 		if err != nil {
-			e.failTurn(nil, sessionID, turnID, "workspace missing: "+err.Error())
+			if errors.Is(err, storage.ErrNotFound) {
+				e.failTurn(nil, sessionID, turnID, ErrWorkspaceRemoved.Error())
+				return
+			}
+			e.failTurn(nil, sessionID, turnID, "workspace lookup failed: "+err.Error())
 			return
 		}
-		cwd = ws.RootPath
+		if cwd == "" {
+			cwd = ws.RootPath
+		}
+	} else {
+		// Genuine no-project session: ensure its scratch directory exists on disk.
+		if cwd == "" {
+			dir, err := e.ensureSessionScratchDir(sessionID)
+			if err != nil {
+				e.failTurn(nil, sessionID, turnID, "prepare scratch directory: "+err.Error())
+				return
+			}
+			cwd = dir
+			sess.CWD = dir
+		} else if err := e.ensureExistingScratchDir(cwd); err != nil {
+			e.failTurn(nil, sessionID, turnID, "prepare scratch directory: "+err.Error())
+			return
+		}
 	}
 
 	ls, err := e.ensureLiveSession(sess, cwd)

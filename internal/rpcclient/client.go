@@ -222,6 +222,26 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]protocol.Workspace, erro
 	return out.Workspaces, err
 }
 
+func (c *Client) UpdateWorkspace(ctx context.Context, params protocol.WorkspaceUpdateParams) (protocol.Workspace, error) {
+	var out protocol.Workspace
+	err := c.Call(ctx, protocol.MethodWorkspaceUpdate, params, &out)
+	return out, err
+}
+
+func (c *Client) RenameWorkspace(ctx context.Context, workspaceID, name string) (protocol.Workspace, error) {
+	return c.UpdateWorkspace(ctx, protocol.WorkspaceUpdateParams{
+		WorkspaceID: workspaceID,
+		Name:        &name,
+	})
+}
+
+func (c *Client) SetWorkspaceIcon(ctx context.Context, workspaceID, icon string) (protocol.Workspace, error) {
+	return c.UpdateWorkspace(ctx, protocol.WorkspaceUpdateParams{
+		WorkspaceID: workspaceID,
+		Icon:        &icon,
+	})
+}
+
 func (c *Client) RemoveWorkspace(ctx context.Context, workspaceID string) error {
 	return c.Call(ctx, protocol.MethodWorkspaceRemove, protocol.WorkspaceRemoveParams{
 		WorkspaceID: workspaceID,

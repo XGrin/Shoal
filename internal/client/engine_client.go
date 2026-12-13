@@ -66,6 +66,9 @@ type sessionCache struct {
 	loaded           bool
 	lastAppliedSeq   int64
 	titleSeq         int64 // Rename replies can arrive ahead of the ordered transcript stream.
+	failedSeq        int64 // EventTurnFailed seq so host refreshes preserve unread error state.
+	failedUpTo       int64 // Highest seq (including metadata-only updates) still tied to failedSeq.
+	failedErr        string
 	oldestOrder      int64
 	hasMoreBefore    bool
 	pendingApprovals map[string]bool
@@ -1416,6 +1419,56 @@ func (c *EngineClient) AddWorkspace(ctx context.Context, hostID, name, rootPath 
 	return convertProtocolWorkspace(hostID, pws), nil
 }
 
+func (c *EngineClient) RenameWorkspace(ctx context.Context, hostID, workspaceID, name string) (Workspace, error) {
+	return c.updateWorkspace(ctx, hostID, protocol.WorkspaceUpdateParams{
+		WorkspaceID: workspaceID,
+		Name:        &name,
+	})
+}
+
+func (c *EngineClient) SetWorkspaceIcon(ctx context.Context, hostID, workspaceID, icon string) (Workspace, error) {
+	return c.updateWorkspace(ctx, hostID, protocol.WorkspaceUpdateParams{
+		WorkspaceID: workspaceID,
+		Icon:        &icon,
+	})
+}
+
+func (c *EngineClient) updateWorkspace(ctx context.Context, hostID string, params protocol.WorkspaceUpdateParams) (Workspace, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return Workspace{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+
+	pws, err := rpc.UpdateWorkspace(callCtx, params)
+	if err != nil {
+		return Workspace{}, mapRPCError(err)
+	}
+	wss, listErr := rpc.ListWorkspaces(callCtx)
+
+	c.mu.Lock()
+	hc, ok := c.hosts[hostID]
+	var hCopy Host
+	ws := convertProtocolWorkspace(hostID, pws)
+	if ok {
+		if listErr == nil {
+			c.replaceWorkspacesLocked(hc, wss)
+		} else if existing, exists := hc.workspaces[params.WorkspaceID]; exists {
+			existing.Name = ws.Name
+			existing.Icon = ws.Icon
+			hc.workspaces[params.WorkspaceID] = existing
+		}
+		hCopy = cloneHost(hc.host)
+	}
+	c.mu.Unlock()
+
+	if ok {
+		c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
+	}
+	return ws, nil
+}
+
 func (c *EngineClient) RemoveWorkspace(ctx context.Context, hostID, workspaceID string) error {
 	rpc, err := c.connectedRPC(hostID)
 	if err != nil {
@@ -1930,7 +1983,8 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		prevHasMore bool
 		hadEarlier  bool
 	)
-	if existing, ok := hc.sessions[snap.Session.ID]; ok {
+	existing := hc.sessions[snap.Session.ID]
+	if existing != nil {
 		prevDraft = existing.session.Draft
 		if snap.LastSeq < existing.titleSeq {
 			snap.Session.Title = existing.session.Title
@@ -1950,6 +2004,19 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 	sess.Draft = prevDraft
 	if snap.ActiveTurn != nil && snap.ActiveTurn.Error != "" {
 		sess.ErrorMessage = snap.ActiveTurn.Error
+	}
+
+	var failedSeq, failedUpTo int64
+	var failedErr string
+	if existing != nil && existing.failedSeq > 0 && sess.State == SessionIdle && snap.LastSeq <= existing.failedUpTo {
+		failedSeq = existing.failedSeq
+		failedUpTo = existing.failedUpTo
+		failedErr = existing.failedErr
+		sess.State = SessionError
+		sess.ErrorSeq = failedSeq
+		if sess.ErrorMessage == "" {
+			sess.ErrorMessage = failedErr
+		}
 	}
 
 	ws := hc.workspaces[sess.WorkspaceID]
@@ -1995,6 +2062,10 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 	}
 	if len(pending) > 0 {
 		sess.State = SessionWaitingApproval
+		sess.ErrorSeq = 0
+		failedSeq = 0
+		failedUpTo = 0
+		failedErr = ""
 	}
 
 	hc.sessions[sess.ID] = &sessionCache{
@@ -2004,6 +2075,9 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		loaded:           true,
 		lastAppliedSeq:   snap.LastSeq,
 		titleSeq:         titleSeq,
+		failedSeq:        failedSeq,
+		failedUpTo:       failedUpTo,
+		failedErr:        failedErr,
 		oldestOrder:      oldestOrder,
 		hasMoreBefore:    hasMoreBefore,
 		pendingApprovals: pending,
@@ -2375,6 +2449,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		var u protocol.ContextUsage
 		if json.Unmarshal(ev.Payload, &u) == nil && (u.Valid() || u == (protocol.ContextUsage{})) {
 			sc.session.Usage = u
+			if sc.failedSeq > 0 && ev.Seq > sc.failedUpTo {
+				sc.failedUpTo = ev.Seq
+			}
 			copy := sc.session
 			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &copy})
 		}
@@ -2411,6 +2488,10 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 		sc.session.State = SessionRunning
 		sc.session.ErrorMessage = ""
+		sc.session.ErrorSeq = 0
+		sc.failedSeq = 0
+		sc.failedUpTo = 0
+		sc.failedErr = ""
 		sCopy := sc.session
 		out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
 
@@ -2421,6 +2502,10 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		if len(sc.pendingApprovals) == 0 {
 			sc.session.State = SessionRunning
 		}
+		sc.session.ErrorSeq = 0
+		sc.failedSeq = 0
+		sc.failedUpTo = 0
+		sc.failedErr = ""
 		sCopy := sc.session
 		out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
 
@@ -2437,6 +2522,10 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			sc.session.State = SessionWaitingSubagents
 		}
 		sc.session.ErrorMessage = ""
+		sc.session.ErrorSeq = 0
+		sc.failedSeq = 0
+		sc.failedUpTo = 0
+		sc.failedErr = ""
 		if p.NoticeItem != nil && p.NoticeItem.ID != "" {
 			if _, exists := sc.itemByID[p.NoticeItem.ID]; !exists {
 				ci := convertProtocolItem(*p.NoticeItem, hc.host, ws)
@@ -2460,10 +2549,19 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		sc.session.ActiveTurnID = ""
 		sc.pendingApprovals = make(map[string]bool)
 		sc.session.State = SessionError
+		sc.session.ErrorMessage = p.Error
 		if p.WaitingForSubagents {
 			sc.session.State = SessionWaitingSubagents
+			sc.session.ErrorSeq = 0
+			sc.failedSeq = 0
+			sc.failedUpTo = 0
+			sc.failedErr = ""
+		} else {
+			sc.session.ErrorSeq = ev.Seq
+			sc.failedSeq = ev.Seq
+			sc.failedUpTo = ev.Seq
+			sc.failedErr = p.Error
 		}
-		sc.session.ErrorMessage = p.Error
 		if p.NoticeItem != nil && p.NoticeItem.ID != "" {
 			if _, exists := sc.itemByID[p.NoticeItem.ID]; !exists {
 				ci := convertProtocolItem(*p.NoticeItem, hc.host, ws)
@@ -2704,6 +2802,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	case protocol.EventSessionUpdated:
 		if ev.ItemID != "" {
+			if sc.failedSeq > 0 && ev.Seq > sc.failedUpTo {
+				sc.failedUpTo = ev.Seq
+			}
 			var pit protocol.Item
 			if json.Unmarshal(ev.Payload, &pit) == nil && pit.ID != "" {
 				ci := convertProtocolItem(pit, hc.host, ws)
@@ -2726,6 +2827,18 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				updated.Draft = sc.session.Draft
 				if ev.Seq < sc.titleSeq {
 					updated.Title = sc.session.Title
+				}
+				if sc.failedSeq > 0 && updated.State == SessionIdle {
+					if ev.Seq > sc.failedUpTo {
+						sc.failedUpTo = ev.Seq
+					}
+					updated.State = SessionError
+					updated.ErrorSeq = sc.failedSeq
+					updated.ErrorMessage = sc.failedErr
+				} else if updated.State != SessionIdle {
+					sc.failedSeq = 0
+					sc.failedUpTo = 0
+					sc.failedErr = ""
 				}
 				sc.session = updated
 				sCopy := sc.session
@@ -2763,6 +2876,15 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 				sess.Title = existing.session.Title
 			} else {
 				existing.titleSeq = ps.LastSeq
+			}
+			if existing.failedSeq > 0 && sess.State == SessionIdle && ps.LastSeq <= existing.failedUpTo {
+				sess.State = SessionError
+				sess.ErrorSeq = existing.failedSeq
+				sess.ErrorMessage = existing.failedErr
+			} else if sess.State != SessionIdle || ps.LastSeq > existing.failedUpTo {
+				existing.failedSeq = 0
+				existing.failedUpTo = 0
+				existing.failedErr = ""
 			}
 			existing.session = sess
 			nextMap[ps.ID] = existing
@@ -2831,6 +2953,7 @@ func convertProtocolWorkspace(hostID string, ws protocol.Workspace) Workspace {
 		HostID:   hostID,
 		Name:     ws.Name,
 		RootPath: ws.RootPath,
+		Icon:     ws.Icon,
 	}
 }
 
@@ -3134,6 +3257,9 @@ func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title 
 	}
 	sc.titleSeq = updated.LastSeq
 	sc.session.Title = updated.Title
+	if sc.failedSeq > 0 && updated.LastSeq > sc.failedUpTo {
+		sc.failedUpTo = updated.LastSeq
+	}
 	if sc.session.UpdatedAt.IsZero() && !updated.UpdatedAt.IsZero() {
 		sc.session.UpdatedAt = updated.UpdatedAt
 		sc.session.ElapsedLabel = formatElapsed(updated.UpdatedAt)

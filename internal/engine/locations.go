@@ -258,6 +258,76 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 	return session, cleanupWorktree, nil
 }
 
+func (e *Engine) ensureSessionScratchDir(sessionID string) (string, error) {
+	root := filepath.Join(e.dataDir, "scratch")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(root, "chat-")
+	if err != nil {
+		return "", err
+	}
+	if err := e.store.DetachSessionToScratch(sessionID, dir, root); err != nil {
+		_ = os.Remove(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func (e *Engine) ensureExistingScratchDir(cwd string) error {
+	root := filepath.Join(e.dataDir, "scratch")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return errors.New("scratch directory unavailable")
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return errors.New("scratch directory unavailable")
+	}
+	within := func(base, target string) bool {
+		rel, rerr := filepath.Rel(base, target)
+		return rerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+
+	cleanCWD := filepath.Clean(cwd)
+	if info, statErr := os.Stat(cleanCWD); statErr == nil {
+		if !info.IsDir() {
+			return errors.New("scratch directory unavailable")
+		}
+		canonicalCWD, evalErr := filepath.EvalSymlinks(cleanCWD)
+		if evalErr != nil || !within(canonicalRoot, canonicalCWD) {
+			return errors.New("scratch directory unavailable")
+		}
+		return nil
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return errors.New("scratch directory unavailable")
+	}
+
+	// Only recreate missing directories whose resolved parent stays strictly inside
+	// canonicalRoot (never follow a symlink inside scratch to create dirs outside).
+	canonicalParent, pErr := filepath.EvalSymlinks(filepath.Dir(cleanCWD))
+	if pErr != nil {
+		return errors.New("scratch directory unavailable")
+	}
+	if canonicalParent != canonicalRoot && !within(canonicalRoot, canonicalParent) {
+		return errors.New("scratch directory unavailable")
+	}
+	base := filepath.Base(cleanCWD)
+	if base == "" || base == "." || base == ".." {
+		return errors.New("scratch directory unavailable")
+	}
+	target := filepath.Join(canonicalParent, base)
+	if !within(canonicalRoot, target) {
+		return errors.New("scratch directory unavailable")
+	}
+	if _, lerr := os.Lstat(target); lerr == nil {
+		return errors.New("scratch directory unavailable")
+	}
+	if err := os.Mkdir(target, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return errors.New("scratch directory unavailable")
+	}
+	return nil
+}
+
 func registeredCheckout(ctx context.Context, root, requested string) (string, error) {
 	if !filepath.IsAbs(requested) {
 		return "", fmt.Errorf("%w: checkout path must be absolute", ErrSessionLocation)

@@ -1,7 +1,14 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"hash/crc32"
+	"image"
+	"image/png"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +97,62 @@ func TestPermissionModeRankAllowsChildAndNormalization(t *testing.T) {
 	legacyClaude := Capabilities{Provider: ProviderClaude}
 	if !slices.Equal(legacyClaude.EffectivePermissionModes(), []PermissionMode{PermAsk}) {
 		t.Fatalf("unexpected legacy claude fallback modes: %v", legacyClaude.EffectivePermissionModes())
+	}
+}
+
+func TestValidWorkspaceIcon(t *testing.T) {
+	var validPNG bytes.Buffer
+	if err := png.Encode(&validPNG, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	validURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(validPNG.Bytes())
+
+	// Craft a minimal PNG header declaring a 65535x65535 decompression bomb.
+	bomb := make([]byte, 33)
+	copy(bomb[:8], []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
+	binary.BigEndian.PutUint32(bomb[8:12], 13)
+	copy(bomb[12:16], []byte("IHDR"))
+	binary.BigEndian.PutUint32(bomb[16:20], 65535)
+	binary.BigEndian.PutUint32(bomb[20:24], 65535)
+	bomb[24] = 8 // bit depth
+	bomb[25] = 6 // RGBA
+	binary.BigEndian.PutUint32(bomb[29:], crc32.ChecksumIEEE(bomb[12:29]))
+	bombURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(bomb)
+
+	truncatedPNG := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a})
+	oversized := "data:image/png;base64," + strings.Repeat("A", MaxWorkspaceIconBytes)
+
+	validCases := []string{
+		"",
+		"color:sky",
+		"icon:blue:terminal",
+		"emoji:sky:🐟",
+		validURI,
+	}
+	for _, tc := range validCases {
+		if !ValidWorkspaceIcon(tc) {
+			t.Fatalf("expected ValidWorkspaceIcon(%q) = true", tc)
+		}
+	}
+
+	invalidCases := []string{
+		"color:",
+		"color:UPPER",
+		"icon:blue:",
+		"icon:blue:bad/key",
+		"emoji:sky:",
+		"emoji:sky: 🐟",
+		"emoji:sky:🐟\n",
+		"emoji:sky:" + strings.Repeat("a", MaxWorkspaceIconEmojiB+1),
+		"javascript:alert(1)",
+		truncatedPNG,
+		"data:image/png;base64," + base64.StdEncoding.EncodeToString(validPNG.Bytes()[:validPNG.Len()-12]),
+		bombURI,
+		oversized,
+	}
+	for _, tc := range invalidCases {
+		if ValidWorkspaceIcon(tc) {
+			t.Fatalf("expected ValidWorkspaceIcon(%q) = false", tc)
+		}
 	}
 }

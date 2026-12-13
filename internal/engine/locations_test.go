@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -184,5 +185,111 @@ func TestLocalBranchSession(t *testing.T) {
 	if _, err = e.CreateSession(p); !errors.Is(err, storage.ErrSessionBusy) || git("branch", "--show-current") != "feature/test" {
 		t.Fatalf("switch during turn: %v", err)
 	}
+}
 
+func TestRemovedWorkspaceAndScratchSessionContinue(t *testing.T) {
+	dataDir := t.TempDir()
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	eng, err := Open(Config{DataDir: dataDir, Adapters: []harness.Adapter{ad}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	waitDone := func(sessID string) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			s, err := eng.Store().GetSession(sessID)
+			if err == nil && s.ActiveTurnID == "" {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for turn in %s", sessID)
+	}
+
+	// 1. Removing a project must NOT silently detach its session into a scratch directory;
+	// StartTurn must reject with ErrWorkspaceRemoved.
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "TempProj", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := eng.StartTurn(context.Background(), "test-client", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "turn 1"},
+	}); err != nil {
+		t.Fatalf("StartTurn 1: %v", err)
+	}
+	waitDone(sess.ID)
+	if err := eng.RemoveWorkspace(ws.ID); err != nil {
+		t.Fatalf("RemoveWorkspace: %v", err)
+	}
+	if _, err := eng.StartTurn(context.Background(), "test-client", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "turn 2 after workspace removal"},
+	}); !errors.Is(err, ErrWorkspaceRemoved) {
+		t.Fatalf("expected ErrWorkspaceRemoved after project removal, got %v", err)
+	}
+	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID, ItemLimit: 20})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if snap.Session.WorkspaceID != ws.ID || snap.Session.CWD != "" {
+		t.Fatalf("removed-workspace session must not be detached to scratch, got ws=%q cwd=%q", snap.Session.WorkspaceID, snap.Session.CWD)
+	}
+
+	// 2. Genuine no-project (scratch) session continues cleanly even if its scratch directory was deleted on disk.
+	scratchSess, err := eng.CreateSession(protocol.SessionCreateParams{
+		Provider: protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession scratch: %v", err)
+	}
+	if err := os.RemoveAll(scratchSess.CWD); err != nil {
+		t.Fatalf("RemoveAll scratch cwd: %v", err)
+	}
+	if _, err := eng.StartTurn(context.Background(), "test-client", protocol.TurnStartParams{
+		SessionID: scratchSess.ID,
+		Input:     protocol.TurnInput{Text: "turn in recreated scratch"},
+	}); err != nil {
+		t.Fatalf("StartTurn scratch: %v", err)
+	}
+	waitDone(scratchSess.ID)
+	if info, err := os.Stat(scratchSess.CWD); err != nil || !info.IsDir() {
+		t.Fatalf("expected genuine scratch dir recreated on turn: err=%v", err)
+	}
+
+	// 3. Symlink escape inside scratch/ and regular-file substitution must be rejected
+	// without creating directories outside scratch or leaking raw host paths.
+	outside := t.TempDir()
+	scratchRoot := filepath.Join(dataDir, "scratch")
+	escapeLink := filepath.Join(scratchRoot, "escape-link")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	escapedSub := filepath.Join(escapeLink, "pwned")
+	if err := eng.ensureExistingScratchDir(escapedSub); err == nil {
+		t.Fatalf("expected symlink escape under scratch to be rejected")
+	} else if strings.Contains(err.Error(), outside) || strings.Contains(err.Error(), escapeLink) {
+		t.Fatalf("error must not leak host path: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "pwned")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("symlink escape created directory outside scratch: %v", statErr)
+	}
+
+	filePlaceholder := filepath.Join(scratchRoot, "chat-regular-file")
+	if err := os.WriteFile(filePlaceholder, []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := eng.ensureExistingScratchDir(filePlaceholder); err == nil {
+		t.Fatalf("expected regular file replacing scratch dir to be rejected")
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/storage"
 )
 
 type commandSource interface {
@@ -49,7 +50,11 @@ func (e *Engine) Complete(ctx context.Context, p protocol.CompletionParams) ([]p
 	if root == "" && p.WorkspaceID != "" {
 		ws, err := e.store.GetWorkspace(p.WorkspaceID)
 		if err != nil {
-			return nil, err
+			if p.SessionID != "" && errors.Is(err, storage.ErrNotFound) {
+				ws = protocol.Workspace{}
+			} else {
+				return nil, err
+			}
 		}
 		root = ws.RootPath
 		if p.SessionID == "" && p.WorktreePath != "" {

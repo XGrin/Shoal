@@ -615,6 +615,19 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 		}
 		c.sendResult(req.ID, ws)
 
+	case protocol.MethodWorkspaceUpdate:
+		var p protocol.WorkspaceUpdateParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid workspace.update params")
+			return
+		}
+		ws, err := c.srv.eng.UpdateWorkspace(p)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, ws)
+
 	case protocol.MethodWorkspaceRemove:
 		var p protocol.WorkspaceRemoveParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
@@ -953,7 +966,7 @@ func (c *clientConn) sendError(id json.RawMessage, code int, message string) {
 
 func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 	switch {
-	case errors.Is(err, storage.ErrNotFound), errors.Is(err, engine.ErrNoActiveTurn):
+	case errors.Is(err, storage.ErrNotFound), errors.Is(err, engine.ErrNoActiveTurn), errors.Is(err, engine.ErrWorkspaceRemoved):
 		c.sendError(id, protocol.ErrCodeNotFound, err.Error())
 	case errors.Is(err, storage.ErrSessionBusy):
 		c.sendError(id, protocol.ErrCodeSessionBusy, err.Error())
@@ -965,7 +978,7 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeCursorExpired, err.Error())
 	case errors.Is(err, engine.ErrProviderUnavailable):
 		c.sendError(id, protocol.ErrCodeProviderUnavailable, err.Error())
-	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission):
+	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:
 		// Never leak raw OS paths, subprocess stderr, or internal stack traces over RPC.

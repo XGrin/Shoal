@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -829,5 +830,136 @@ func TestEngineClientAllowsSendWhileWaitingSubagents(t *testing.T) {
 		if s.ID == parent.ID || s.ID == child.ID {
 			t.Fatalf("deleted parent/child session %q still cached in EngineClient", s.ID)
 		}
+	}
+}
+
+func TestEngineClientPreservesFailedStateAcrossOtherSessionActivity(t *testing.T) {
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+	ad := &fakeAdapter{
+		provider: protocol.ProviderCodex,
+		onPrompt: func(_ context.Context, s *fakeSession, text string) {
+			if strings.Contains(text, "fail-me") && failFirst.Load() {
+				s.events <- harness.Event{Kind: harness.EventTurnFailed, Error: "boom"}
+				return
+			}
+			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "ok"}
+			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "ok"}
+			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		},
+	}
+	_, _, wsURL, tok := startTestEngineServer(t, ad)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{
+		ID:   "local",
+		Name: "Local",
+		Kind: client.HostLocal,
+		ResolveEndpoint: func(_ context.Context) (string, string, error) {
+			return wsURL, tok, nil
+		},
+	})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "repo", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sessA, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "gpt-5.4")
+	if err != nil {
+		t.Fatalf("CreateSession A: %v", err)
+	}
+	if err := c.SendMessage(ctx, sessA.Key(), "fail-me", client.SendOptions{Provider: client.ProviderCodex}); err != nil {
+		t.Fatalf("SendMessage A: %v", err)
+	}
+	findSession := func(id string) client.Session {
+		for _, s := range c.Sessions("local", "") {
+			if s.ID == id {
+				return s
+			}
+		}
+		return client.Session{}
+	}
+	waitFor(t, 4*time.Second, "session A enters SessionError", func() bool {
+		s := findSession(sessA.ID)
+		return s.State == client.SessionError && s.ErrorSeq > 0
+	})
+	origErrSeq := findSession(sessA.ID).ErrorSeq
+
+	// RenameSession on failed session A + activity in another session (ListSessions)
+	// must NOT clear session A's SessionError state.
+	if err := c.RenameSession(ctx, sessA.Key(), "Failed Session Renamed"); err != nil {
+		t.Fatalf("RenameSession A: %v", err)
+	}
+	sessB, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "gpt-5.4")
+	if err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+	if err := c.SendMessage(ctx, sessB.Key(), "hello B", client.SendOptions{Provider: client.ProviderCodex}); err != nil {
+		t.Fatalf("SendMessage B: %v", err)
+	}
+	waitFor(t, 4*time.Second, "session B completes", func() bool {
+		return findSession(sessB.ID).State == client.SessionIdle
+	})
+	afterB := findSession(sessA.ID)
+	if afterB.State != client.SessionError || afterB.ErrorSeq != origErrSeq {
+		t.Fatalf("other session activity cleared SessionError on A: got state=%q errSeq=%d want=%q/%d",
+			afterB.State, afterB.ErrorSeq, client.SessionError, origErrSeq)
+	}
+
+	// Retrying session A itself clears SessionError once a new turn succeeds.
+	failFirst.Store(false)
+	if err := c.SendMessage(ctx, sessA.Key(), "retry ok", client.SendOptions{Provider: client.ProviderCodex}); err != nil {
+		t.Fatalf("SendMessage A retry: %v", err)
+	}
+	waitFor(t, 4*time.Second, "session A recovers to idle", func() bool {
+		s := findSession(sessA.ID)
+		return s.State == client.SessionIdle && s.ErrorSeq == 0
+	})
+}
+
+func TestEngineClientWorkspaceUpdateRPC(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	_, _, wsURL, tok := startTestEngineServer(t, ad)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{
+		ID:   "local",
+		Name: "Local",
+		Kind: client.HostLocal,
+		ResolveEndpoint: func(_ context.Context) (string, string, error) {
+			return wsURL, tok, nil
+		},
+	})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "Orig", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	renamed, err := c.RenameWorkspace(ctx, "local", ws.ID, "Renamed")
+	if err != nil || renamed.Name != "Renamed" {
+		t.Fatalf("RenameWorkspace: ws=%+v err=%v", renamed, err)
+	}
+	withIcon, err := c.SetWorkspaceIcon(ctx, "local", ws.ID, "emoji:sky:🐟")
+	if err != nil || withIcon.Icon != "emoji:sky:🐟" || withIcon.Name != "Renamed" {
+		t.Fatalf("SetWorkspaceIcon: ws=%+v err=%v", withIcon, err)
+	}
+	if _, err := c.SetWorkspaceIcon(ctx, "local", ws.ID, "javascript:alert(1)"); err == nil {
+		t.Fatalf("expected invalid workspace icon RPC to fail")
+	}
+	if err := c.RemoveWorkspace(ctx, "local", ws.ID); err != nil {
+		t.Fatalf("RemoveWorkspace: %v", err)
+	}
+	if _, err := c.RenameWorkspace(ctx, "local", ws.ID, "AfterRemove"); err == nil {
+		t.Fatalf("expected RenameWorkspace on removed workspace to fail")
 	}
 }
