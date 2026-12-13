@@ -3123,3 +3123,403 @@ func TestProviderSwitchCaptionAndRise(t *testing.T) {
 		t.Fatalf("unexpected legacy switch layout: %v %v %v", pi, codex, ttLegacy.Texts())
 	}
 }
+
+func TestCommandCopyButtonsShowCheckmarkAndReset(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	row := newTranscriptRow(client.Item{
+		ID: "cmd-1", TurnID: "t-1", Kind: client.ItemToolCall,
+		Tool: &client.ToolCall{
+			Name:    "Bash",
+			Command: "echo hello-shoal",
+			Output:  "hello-shoal\n",
+			Status:  client.ToolDone,
+		},
+	})
+	row.expanded.Set(true)
+	tt := myui.NewTester(func() { app.renderToolActivity(row) }, 680, 320)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. Click command header "复制命令" -> copies command without collapsing, flips icon+tooltip to "已复制", then resets after 1.2s.
+	if err := tt.Click("复制命令"); err != nil {
+		t.Fatalf("click copy command: %v", err)
+	}
+	if !row.expanded.Peek() {
+		t.Fatal("clicking Copy command must not collapse the expanded command block")
+	}
+	if got := tt.Clipboard(); got != "echo hello-shoal" {
+		t.Fatalf("clipboard after command copy = %q, want %q", got, "echo hello-shoal")
+	}
+	tt.MoveTo(myui.Point{X: 2, Y: 2})
+	tt.Frame()
+	if err := tt.Hover("复制命令"); err != nil {
+		t.Fatalf("hover copy command: %v", err)
+	}
+	tt.Advance(650 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("已复制") {
+		t.Fatalf("expected Copy command tooltip to show '已复制', texts=%v", tt.Texts())
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("已复制") {
+		t.Fatalf("expected Copy command feedback to reset after 1.2s, texts=%v", tt.Texts())
+	}
+
+	// 2. Click output footer "复制输出" -> copies output, flips button text to "已复制", rapid re-click extends timer, then resets to "复制".
+	if err := tt.Click("复制输出"); err != nil {
+		t.Fatalf("click copy output: %v", err)
+	}
+	if got := tt.Clipboard(); got != "hello-shoal\n" {
+		t.Fatalf("clipboard after output copy = %q, want %q", got, "hello-shoal\\n")
+	}
+	if !tt.HasText("已复制") {
+		t.Fatalf("expected Copy output button text to flip to '已复制', texts=%v", tt.Texts())
+	}
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("已复制") {
+		t.Fatalf("expected Copy output feedback to stay active at 800ms, texts=%v", tt.Texts())
+	}
+	// Rapid second click must cancel the first 1.2s timer and restart a fresh 1.2s window.
+	if err := tt.Click("复制输出"); err != nil {
+		t.Fatalf("second click copy output: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("已复制") {
+		t.Fatalf("expected rapid re-click to extend feedback past original 1.2s deadline, texts=%v", tt.Texts())
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("已复制") || !tt.HasText("复制") {
+		t.Fatalf("expected Copy output button text to reset to '复制', texts=%v", tt.Texts())
+	}
+
+	// 3. Unmounting a copyFeedback widget before its 1.2s timer fires cleans up cleanly without panic.
+	mounted := myui.NewSignal(true)
+	var copiedSig *myui.Signal[bool]
+	ttClean := myui.NewTester(func() {
+		myui.Show(mounted.Get, func() {
+			copied, trigger := newCopyFeedback()
+			copiedSig = copied
+			myui.Button("CopyTemp").OnClick(func() { trigger("temp") })
+		})
+	}, 240, 80)
+	defer ttClean.Close()
+	settleFrames(ttClean)
+	if err := ttClean.Click("CopyTemp"); err != nil {
+		t.Fatalf("click CopyTemp: %v", err)
+	}
+	if !copiedSig.Peek() {
+		t.Fatal("expected copied signal true after CopyTemp click")
+	}
+	mounted.Set(false)
+	settleFrames(ttClean)
+	ttClean.Advance(1500 * time.Millisecond)
+	settleFrames(ttClean)
+	if !copiedSig.Peek() {
+		t.Fatal("expected OnCleanup to cancel pending reset timer on unmount")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	if u := ttClean.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+	assertNoFloatingOwnedWrites(t, ttClean)
+}
+
+func TestSidebarToggleKeepsMainPaneAndComposerMounted(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	origList := app.listEl
+	origComposer := app.composerEl
+	if origList == nil || origComposer == nil {
+		t.Fatal("expected mounted transcript list and composer")
+	}
+	origKey := app.activeKey.Peek()
+	origTitle := app.activeSess.Peek().Title
+
+	// Drag sidebar divider and double-click to reset to default width.
+	dividerRect, ok := tt.Find("调整侧栏宽度")
+	if !ok {
+		t.Fatal("expected sidebar resize divider to be accessible")
+	}
+	cx := dividerRect.X + dividerRect.W/2
+	cy := dividerRect.Y + dividerRect.H/2
+	tt.Press(myui.Point{X: cx, Y: cy}, 0)
+	tt.MoveTo(myui.Point{X: cx + 25, Y: cy})
+	tt.Release(myui.Point{X: cx + 25, Y: cy})
+	settleFrames(tt)
+	if got := app.sidebarWidth.Peek(); math.Abs(float64(got-(sidebarDefaultWidth+25))) > 1.5 {
+		t.Fatalf("sidebarWidth after drag = %v, want ~%v", got, sidebarDefaultWidth+25)
+	}
+	// Reset via Enter key on focused splitter (and double-click also resets).
+	if err := tt.Click("调整侧栏宽度"); err != nil {
+		t.Fatalf("focus divider: %v", err)
+	}
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if got := app.sidebarWidth.Peek(); got != sidebarDefaultWidth {
+		t.Fatalf("sidebarWidth after Enter reset = %v, want %v", got, sidebarDefaultWidth)
+	}
+
+	// Starting an inline rename and collapsing sidebar cancels it without committing.
+	app.startSessionRename(origKey, origTitle)
+	app.sessionRenameDraft.Set("ShouldNotCommitOnCollapse")
+	settleFrames(tt)
+
+	// Collapse sidebar -> main transcript list and composer must stay mounted (no remount / flash).
+	if err := tt.Click("切换侧栏"); err != nil {
+		t.Fatalf("click collapse sidebar: %v", err)
+	}
+	tt.Advance(260 * time.Millisecond)
+	settleFrames(tt)
+	if app.sidebarOpen.Peek() {
+		t.Fatal("expected sidebarOpen false after collapse")
+	}
+	if app.listEl != origList || app.composerEl != origComposer {
+		t.Fatal("collapsing sidebar remounted main transcript list or composer")
+	}
+	if app.sessionRenaming.Peek().SessionID != "" || app.activeSess.Peek().Title != origTitle {
+		t.Fatalf("expected collapse to cancel inline rename without committing, renaming=%+v title=%q", app.sessionRenaming.Peek(), app.activeSess.Peek().Title)
+	}
+
+	// Re-expand sidebar -> main transcript list and composer still stay mounted.
+	if err := tt.Click("切换侧栏"); err != nil {
+		t.Fatalf("click expand sidebar: %v", err)
+	}
+	tt.Advance(260 * time.Millisecond)
+	settleFrames(tt)
+	if !app.sidebarOpen.Peek() {
+		t.Fatal("expected sidebarOpen true after re-expand")
+	}
+	if app.listEl != origList || app.composerEl != origComposer {
+		t.Fatal("expanding sidebar remounted main transcript list or composer")
+	}
+
+	// Measure chat splitter X so we can verify Settings rail is pixel-aligned.
+	chatDivRect, ok := tt.Find("调整侧栏宽度")
+	if !ok {
+		t.Fatal("expected chat divider rect")
+	}
+
+	// Entering Settings must cancel in-progress rename & close transient popovers before hiding workbench.
+	app.startSessionRename(origKey, origTitle)
+	app.sessionRenameDraft.Set("ShouldNotCommitOnSettings")
+	app.modelMenuOpen.Set(true)
+	app.permMenuOpen.Set(true)
+	app.locationMenuOpen.Set(true)
+	settleFrames(tt)
+
+	app.visitSettings(settingsSecAppearance)
+	settleFrames(tt)
+	if !app.settingsOpen.Peek() {
+		t.Fatal("expected settingsOpen true")
+	}
+	if app.sessionRenaming.Peek().SessionID != "" || app.activeSess.Peek().Title != origTitle {
+		t.Fatalf("expected visitSettings to cancel inline rename without committing, renaming=%+v title=%q", app.sessionRenaming.Peek(), app.activeSess.Peek().Title)
+	}
+	if app.modelMenuOpen.Peek() || app.permMenuOpen.Peek() || app.locationMenuOpen.Peek() {
+		t.Fatal("expected visitSettings to dismiss open workbench popovers")
+	}
+	settingsDivRect, ok := tt.Find("调整侧栏宽度")
+	if !ok {
+		t.Fatal("expected settings divider rect")
+	}
+	if math.Abs(float64(settingsDivRect.X-chatDivRect.X)) > 0.5 || math.Abs(float64(settingsDivRect.W-chatDivRect.W)) > 0.5 {
+		t.Fatalf("settings divider misaligned with chat divider: settings=%+v chat=%+v", settingsDivRect, chatDivRect)
+	}
+
+	if err := tt.Click("返回"); err != nil {
+		t.Fatalf("click settings back: %v", err)
+	}
+	settleFrames(tt)
+	if app.settingsOpen.Peek() {
+		t.Fatal("expected settingsOpen false after clicking back")
+	}
+	if app.listEl != origList || app.composerEl != origComposer {
+		t.Fatal("returning from Settings remounted main transcript list or composer")
+	}
+
+	// Tablet layout (800x720) must also keep main pane & composer mounted across sidebar toggle and Settings return.
+	tabletApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	ttTablet := myui.NewTester(tabletApp.View, 800, 720)
+	defer ttTablet.Close()
+	settleFrames(ttTablet)
+	tList := tabletApp.listEl
+	tComposer := tabletApp.composerEl
+	if tList == nil || tComposer == nil {
+		t.Fatal("expected mounted tablet transcript list and composer")
+	}
+	if err := ttTablet.Click("切换侧栏"); err != nil {
+		t.Fatalf("tablet collapse sidebar: %v", err)
+	}
+	ttTablet.Advance(260 * time.Millisecond)
+	settleFrames(ttTablet)
+	if tabletApp.listEl != tList || tabletApp.composerEl != tComposer {
+		t.Fatal("tablet sidebar collapse remounted transcript list or composer")
+	}
+	tabletApp.visitSettings(settingsSecAppearance)
+	settleFrames(ttTablet)
+	if err := ttTablet.Click("返回"); err != nil {
+		t.Fatalf("tablet click settings back: %v", err)
+	}
+	settleFrames(ttTablet)
+	if tabletApp.listEl != tList || tabletApp.composerEl != tComposer {
+		t.Fatal("tablet returning from Settings remounted transcript list or composer")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	if u := ttTablet.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+	assertNoFloatingOwnedWrites(t, ttTablet)
+}
+
+type blockingRemoteHistoryClient struct {
+	client.Client
+	hosts    []client.Host
+	started  chan client.SessionKey
+	releases map[client.SessionKey]chan struct{}
+	earlier  map[client.SessionKey][]client.Item
+}
+
+func (c *blockingRemoteHistoryClient) Hosts() []client.Host {
+	return c.hosts
+}
+
+func (c *blockingRemoteHistoryClient) LoadEarlierItems(ctx context.Context, key client.SessionKey) ([]client.Item, bool, error) {
+	c.started <- key
+	select {
+	case <-c.releases[key]:
+		return c.earlier[key], false, nil
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+}
+
+func TestLoadEarlierRemoteSessionSwitchClearsAndIgnoresStaleResponse(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	hosts := mock.Hosts()
+	if len(hosts) == 0 {
+		t.Fatal("expected mock host")
+	}
+	hostID := hosts[0].ID
+	remoteHosts := slices.Clone(hosts)
+	remoteHosts[0].Kind = client.HostRemote
+
+	wss := mock.Workspaces(hostID)
+	if len(wss) == 0 {
+		t.Fatal("expected mock workspace")
+	}
+	sessA, err := mock.CreateSession(context.Background(), hostID, wss[0].ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatalf("create session A: %v", err)
+	}
+	sessB, err := mock.CreateSession(context.Background(), hostID, wss[0].ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatalf("create session B: %v", err)
+	}
+
+	relA := make(chan struct{})
+	relB := make(chan struct{})
+	rc := &blockingRemoteHistoryClient{
+		Client:  mock,
+		hosts:   remoteHosts,
+		started: make(chan client.SessionKey, 4),
+		releases: map[client.SessionKey]chan struct{}{
+			sessA.Key(): relA,
+			sessB.Key(): relB,
+		},
+		earlier: map[client.SessionKey][]client.Item{
+			sessA.Key(): {{ID: "earlier-a", TurnID: "ta", Kind: client.ItemUserMessage, Markdown: "Old A"}},
+			sessB.Key(): {{ID: "earlier-b", TurnID: "tb", Kind: client.ItemUserMessage, Markdown: "Old B"}},
+		},
+	}
+
+	app := NewApp(rc, Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	app.selectSession(sessA.Key(), false)
+	app.hasMoreItems.Set(true)
+	settleFrames(tt)
+
+	// Start async load on session A.
+	app.loadEarlierItems()
+	select {
+	case got := <-rc.started:
+		if got != sessA.Key() {
+			t.Fatalf("started key = %+v, want A", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for session A LoadEarlierItems start")
+	}
+	if !app.loadingEarlier.Peek() {
+		t.Fatal("expected loadingEarlier true while session A request is in flight")
+	}
+
+	// Switch to session B while A is still in flight -> loadingEarlier must reset immediately.
+	app.selectSession(sessB.Key(), false)
+	app.hasMoreItems.Set(true)
+	settleFrames(tt)
+	if app.loadingEarlier.Peek() {
+		t.Fatal("expected switching to session B to reset loadingEarlier")
+	}
+
+	// Start async load on session B.
+	app.loadEarlierItems()
+	select {
+	case got := <-rc.started:
+		if got != sessB.Key() {
+			t.Fatalf("started key = %+v, want B", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for session B LoadEarlierItems start")
+	}
+	if !app.loadingEarlier.Peek() {
+		t.Fatal("expected loadingEarlier true for session B request")
+	}
+
+	// Complete stale session A request first -> must NOT clear session B's loadingEarlier or prepend A's item!
+	close(relA)
+	time.Sleep(25 * time.Millisecond)
+	settleFrames(tt)
+	if !app.loadingEarlier.Peek() {
+		t.Fatal("stale session A response prematurely cleared session B's loadingEarlier")
+	}
+	if _, leaked := app.rowByID["earlier-a"]; leaked {
+		t.Fatal("stale session A item leaked into session B")
+	}
+
+	// Complete session B request -> clears loadingEarlier and prepends B's item.
+	close(relB)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		settleFrames(tt)
+		if !app.loadingEarlier.Peek() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if app.loadingEarlier.Peek() {
+		t.Fatal("expected loadingEarlier false after session B request completed")
+	}
+	if _, ok := app.rowByID["earlier-b"]; !ok {
+		t.Fatal("expected session B's earlier item to be prepended")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}

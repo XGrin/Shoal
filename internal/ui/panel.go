@@ -809,7 +809,7 @@ func (p *workspacePanel) tabStrip() {
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 									s.Height(chipH), s.Padding(0, 6, 0, 8), s.Radius(7),
 									s.MaxWidth(168), s.NoShrink(true),
-									s.Background(bg), s.Cursor(s.CursorPointer),
+									s.Background(bg), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 								)
 							})).Focusable().Role(myui.RoleTab).Label(func() string { return p.tabLabel(tab) }).
 								OnHover(func(in bool) { hovered.Set(in) }).
@@ -870,7 +870,7 @@ func (p *workspacePanel) tabStrip() {
 									return s.Of(
 										s.Width(18), s.Height(18), s.Radius(5),
 										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-										s.Hover(s.Background(colBarPressed)),
+										s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
 										s.Opacity(op), s.Cursor(s.CursorPointer),
 									)
 								})).Role(myui.RoleButton).Label(p.tr("关闭标签页", "Close tab")).

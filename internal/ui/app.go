@@ -341,47 +341,202 @@ func (a *App) desktopLayout() {
 		a.desktopTitleBar(layoutDesktop)
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
-			myui.Dynamic(func() {
-				if a.settingsOpen.Get() {
-					a.desktopSettingsView()
-					return
-				}
-				showSide := a.sidebarOpen.Get()
-
-				mainAndInspector := func() {
-					a.desktopMainAndPanel()
-				}
-
-				if showSide {
-					myui.Split(a.sidebarWidth,
-						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 1, 0, 0)).Children(func() {
-								a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
-							})
-						},
-						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 1)).Children(func() {
-								mainAndInspector()
-							})
-						},
-					).
-						Limits(myui.SplitLimits{FirstMin: 210, FirstMax: 320, SecondMin: 480}).
-						Reset(273).
-						Style(s.Width(s.Fill), s.Height(s.Fill))
-				} else {
-					mainAndInspector()
-				}
-			})
+			myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
+				Hidden(a.settingsOpen.Get).
+				Children(func() {
+					a.sidebarShell(210, 320, 480, func() {
+						a.desktopMainAndPanel()
+					})
+				})
+			myui.Show(a.settingsOpen.Get, func() { a.desktopSettingsView(210, 320, 480) })
 		})
 	})
 }
 
 const (
-	panelDefaultWidth float32 = 380
-	panelMinWidth     float32 = 320
-	panelMainMinWidth float32 = 360
-	panelDividerWidth float32 = 6
+	sidebarDefaultWidth float32 = 273
+	sidebarDividerWidth float32 = 6
+	panelDefaultWidth   float32 = 380
+	panelMinWidth       float32 = 320
+	panelMainMinWidth   float32 = 360
+	panelDividerWidth   float32 = 6
 )
+
+func clampSidebarWidth(w, rowW, minW, maxW, mainMinW float32) float32 {
+	if w < minW {
+		w = minW
+	}
+	if w > maxW {
+		w = maxW
+	}
+	if rowW > 0 {
+		avail := rowW - mainMinW - sidebarDividerWidth
+		if avail < minW {
+			avail = minW
+		}
+		if w > avail {
+			w = avail
+		}
+	}
+	return w
+}
+
+// sidebarShell keeps the main conversation and right workspace panel mounted across
+// sidebar toggles, smoothly sliding the left sidebar rail in/out without tearing down
+// or flashing the main transcript, composer, or open panel tabs.
+func (a *App) sidebarShell(minW, maxW, mainMinW float32, mainContent func()) {
+	type sidebarInput struct {
+		open, dragging bool
+		userW, rowW    float32
+	}
+	slideAnim := myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(0.22, 1, 0.36, 1)}
+	dragging := myui.NewSignal(false)
+
+	var initW float32
+	if a.sidebarOpen.Peek() {
+		initW = clampSidebarWidth(a.sidebarWidth.Peek(), 0, minW, maxW, mainMinW)
+	}
+	sideAnim := myui.NewAnimated(initW, slideAnim)
+
+	shellRow := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill),
+		s.MinWidth(0), s.MinHeight(0),
+	)
+	rowSize := shellRow.Size()
+
+	myui.Watch(func() sidebarInput {
+		return sidebarInput{
+			open:     a.sidebarOpen.Get(),
+			dragging: dragging.Get(),
+			userW:    a.sidebarWidth.Get(),
+			rowW:     rowSize.Get().Width,
+		}
+	}, func(cur, prev sidebarInput) {
+		if !cur.open && prev.open {
+			dragging.Set(false)
+			a.clearSessionRename(client.SessionKey{})
+			a.sectionEditing.Set("")
+		}
+		var target float32
+		if cur.open {
+			target = clampSidebarWidth(cur.userW, cur.rowW, minW, maxW, mainMinW)
+		}
+		if cur.open != prev.open && !cur.dragging && cur.rowW > 0 {
+			sideAnim.Animate(target, slideAnim)
+		} else {
+			sideAnim.Jump(target)
+		}
+	})
+
+	shellRow.Children(func() {
+		// Left sidebar rail: smoothly slides open/closed while keeping inner content at target width.
+		myui.Column().Style(
+			s.Width(func() float32 { return max(0, sideAnim.Get()) }),
+			s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
+		).IgnoreInput(func() bool { return !a.sidebarOpen.Get() }).
+			AccessHidden(func() bool { return !a.sidebarOpen.Get() }).
+			Children(func() {
+				myui.Show(func() bool { return a.sidebarOpen.Get() || sideAnim.Get() > 0.5 }, func() {
+					myui.Column().Style(
+						s.Width(func() float32 {
+							return clampSidebarWidth(a.sidebarWidth.Get(), rowSize.Get().Width, minW, maxW, mainMinW)
+						}),
+						s.NoShrink(true), s.Height(s.Fill),
+					).Children(func() {
+						a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
+					})
+				})
+			})
+
+		// Interactive drag divider between sidebar and main content (hidden when sidebar is closed).
+		a.sidebarDivider(shellRow, minW, maxW, mainMinW, func() bool {
+			return a.sidebarOpen.Get() && sideAnim.Get() > 1
+		}, dragging)
+
+		// Persistent main area (never unmounted or rebuilt when toggling sidebar).
+		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(mainContent)
+	})
+}
+
+func (a *App) sidebarDivider(shellRow myui.Element, minW, maxW, mainMinW float32, visible func() bool, dragging *myui.Signal[bool]) {
+	divHovered := myui.NewSignal(false)
+	isVisible := func() bool {
+		return visible == nil || visible()
+	}
+	var dragStartX, dragStartW float32
+	divider := myui.Row().Style(
+		s.Width(sidebarDividerWidth), s.Height(s.Fill), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorResizeEW),
+	).Hidden(func() bool { return !isVisible() }).
+		Focusable().Role(myui.RoleSplitter).
+		Label(func() string { return [2]string{"调整侧栏宽度", "Resize sidebar"}[a.lang.Get()] }).
+		OnHover(func(in bool) {
+			divHovered.Set(in)
+		}).
+		OnKey(func(ev myui.KeyEvent) bool {
+			if !myui.Untrack(isVisible) {
+				return false
+			}
+			const step float32 = 16
+			rowW := shellRow.LayoutBounds().W
+			cur := clampSidebarWidth(a.sidebarWidth.Peek(), rowW, minW, maxW, mainMinW)
+			switch ev.Key {
+			case myui.KeyLeft:
+				a.sidebarWidth.Set(clampSidebarWidth(cur-step, rowW, minW, maxW, mainMinW))
+				return true
+			case myui.KeyRight:
+				a.sidebarWidth.Set(clampSidebarWidth(cur+step, rowW, minW, maxW, mainMinW))
+				return true
+			case myui.KeyHome:
+				a.sidebarWidth.Set(clampSidebarWidth(minW, rowW, minW, maxW, mainMinW))
+				return true
+			case myui.KeyEnd:
+				a.sidebarWidth.Set(clampSidebarWidth(maxW, rowW, minW, maxW, mainMinW))
+				return true
+			case myui.KeyEnter:
+				a.sidebarWidth.Set(clampSidebarWidth(sidebarDefaultWidth, rowW, minW, maxW, mainMinW))
+				return true
+			}
+			return false
+		}).
+		OnPointer(func(ev myui.PointerEvent) {
+			switch ev.Kind {
+			case myui.PointerPress:
+				if ev.Button != 0 || !myui.Untrack(isVisible) {
+					return
+				}
+				if ev.Clicks >= 2 {
+					a.sidebarWidth.Set(clampSidebarWidth(sidebarDefaultWidth, shellRow.LayoutBounds().W, minW, maxW, mainMinW))
+					return
+				}
+				dragStartX = ev.Window.X
+				dragStartW = clampSidebarWidth(a.sidebarWidth.Peek(), shellRow.LayoutBounds().W, minW, maxW, mainMinW)
+				dragging.Set(true)
+			case myui.PointerMove:
+				if !dragging.Peek() || !myui.Untrack(isVisible) {
+					return
+				}
+				next := clampSidebarWidth(dragStartW+(ev.Window.X-dragStartX), shellRow.LayoutBounds().W, minW, maxW, mainMinW)
+				a.sidebarWidth.Set(next)
+			case myui.PointerRelease, myui.PointerCancel:
+				if dragging.Peek() {
+					dragging.Set(false)
+				}
+			}
+		})
+	divider.Children(func() {
+		myui.Box().Style(s.Dynamic(func() s.Attr {
+			if dragging.Get() {
+				return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
+			}
+			if divHovered.Get() {
+				return s.Of(s.Width(2), s.Height(40), s.Radius(1), s.Background(colHairlineFirm))
+			}
+			return s.Of(s.Width(0), s.Height(0))
+		}))
+	})
+}
 
 func clampPanelWidth(w, rowW float32) float32 {
 	if w < panelMinWidth {
@@ -539,31 +694,14 @@ func (a *App) tabletLayout() {
 		a.desktopTitleBar(layoutTablet)
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
-			myui.Dynamic(func() {
-				if a.settingsOpen.Get() {
-					a.desktopSettingsView()
-					return
-				}
-				if a.sidebarOpen.Get() {
-					myui.Split(a.sidebarWidth,
-						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 1, 0, 0)).Children(func() {
-								a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
-							})
-						},
-						func() {
-							myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 1)).Children(func() {
-								a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })
-							})
-						},
-					).
-						Limits(myui.SplitLimits{FirstMin: 200, FirstMax: 300, SecondMin: 360}).
-						Reset(273).
-						Style(s.Width(s.Fill), s.Height(s.Fill))
-				} else {
-					a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })
-				}
-			})
+			myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
+				Hidden(a.settingsOpen.Get).
+				Children(func() {
+					a.sidebarShell(200, 300, 360, func() {
+						a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })
+					})
+				})
+			myui.Show(a.settingsOpen.Get, func() { a.desktopSettingsView(200, 300, 360) })
 		})
 	})
 }

@@ -69,6 +69,35 @@ func (a *App) recordNavigation() {
 	a.historyRevision.Set(a.historyRevision.Peek() + 1)
 }
 
+// dismissWorkbenchTransients cancels in-progress sidebar inline edits and closes
+// non-modal popovers before hiding the persistent workbench behind Settings, so
+// Hidden's focus loss never commits a half-typed rename and stale menus do not
+// pop back open upon returning.
+func (a *App) dismissWorkbenchTransients() {
+	a.clearSessionRename(client.SessionKey{})
+	a.sectionEditing.Set("")
+	a.locationMenuOpen.Set(false)
+	a.modelMenuOpen.Set(false)
+	a.permMenuOpen.Set(false)
+	for _, st := range a.panelSessions {
+		if st == nil {
+			continue
+		}
+		if st.git != nil {
+			st.git.branchMenuOpen.Set(false)
+			st.git.moreMenuOpen.Set(false)
+			st.git.commitMenuOpen.Set(false)
+		}
+		for _, tab := range st.tabs.Peek() {
+			if tab.conversation != nil {
+				tab.conversation.locationMenuOpen.Set(false)
+				tab.conversation.modelMenuOpen.Set(false)
+				tab.conversation.permMenuOpen.Set(false)
+			}
+		}
+	}
+}
+
 func (a *App) visitSettings(section int) {
 	if a.lane != nil {
 		a.lane.shell.visitSettings(section)
@@ -76,6 +105,9 @@ func (a *App) visitSettings(section int) {
 	}
 	if !a.settingsOpen.Peek() || a.settingsSection.Peek() != section {
 		a.recordNavigation()
+	}
+	if !a.settingsOpen.Peek() {
+		a.dismissWorkbenchTransients()
 	}
 	a.settingsSection.Set(section)
 	a.settingsOpen.Set(true)
@@ -174,6 +206,9 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			if a.activeKey.Peek() != r.key {
 				return
 			}
+		}
+		if r.settings && !a.settingsOpen.Peek() {
+			a.dismissWorkbenchTransients()
 		}
 		a.settingsSection.Set(r.section)
 		a.settingsOpen.Set(r.settings)

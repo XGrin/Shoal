@@ -245,6 +245,8 @@ type App struct {
 	lastLogicalH          float32
 	turnObservedAt        *myui.Signal[time.Time]
 	hasMoreItems          *myui.Signal[bool]
+	loadingEarlier        *myui.Signal[bool]
+	loadingEarlierGen     uint64
 	diffs                 *myui.Signal[[]*diffEntry]
 	selectedDif           *myui.Signal[string]
 	diffLayout            *myui.Signal[int] // 0 unified, 1 split
@@ -448,6 +450,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		foldTailActive:       myui.NewSignal(false),
 		turnObservedAt:       myui.NewSignal(time.Time{}),
 		hasMoreItems:         myui.NewSignal(false),
+		loadingEarlier:       myui.NewSignal(false),
 		diffs:                myui.NewSignalFunc[[]*diffEntry](nil, nil),
 		selectedDif:          myui.NewSignal(""),
 		diffLayout:           myui.NewSignal(0),
@@ -1043,6 +1046,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	a.activeKey.Set(key)
 	if prev != key {
 		a.locateGen++
+		a.resetLoadingEarlier()
 		a.replaceActivityGroups(nil)
 		a.delegationGroups = nil
 		a.clearRise()
@@ -1374,9 +1378,39 @@ func (a *App) setWorkspaceIcon(hostID, workspaceID, icon string, done func(error
 	finish(a.client.SetWorkspaceIcon(context.Background(), hostID, workspaceID, icon))
 }
 
+func (a *App) resetLoadingEarlier() {
+	a.loadingEarlierGen++
+	a.loadingEarlier.Set(false)
+}
+
 func (a *App) loadEarlierItems() {
 	key := a.activeKey.Peek()
-	if key.SessionID == "" {
+	if key.SessionID == "" || a.loadingEarlier.Peek() {
+		return
+	}
+	if a.hostByIDPeek(key.HostID).Kind == client.HostRemote && a.ctx != nil {
+		a.loadingEarlierGen++
+		gen := a.loadingEarlierGen
+		a.loadingEarlier.Set(true)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			earlier, hasMore, err := a.client.LoadEarlierItems(ctx, key)
+			a.postUI(func() {
+				if gen != a.loadingEarlierGen {
+					return
+				}
+				a.loadingEarlier.Set(false)
+				if a.activeKey.Peek() != key {
+					return
+				}
+				if err != nil {
+					a.setClientErr(err)
+					return
+				}
+				a.prependEarlierItems(earlier, hasMore)
+			})
+		}()
 		return
 	}
 	earlier, hasMore, err := a.client.LoadEarlierItems(context.Background(), key)
@@ -1738,6 +1772,7 @@ func (a *App) clearActiveSession() {
 	a.historyDraft = nil
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
 	a.activeKey.Set(client.SessionKey{})
+	a.resetLoadingEarlier()
 	a.activeSess.Set(client.Session{})
 	a.activeSeq = 0
 	a.draft.Set("")
@@ -2431,6 +2466,7 @@ func (a *App) stopLocalEngineNow() {
 				a.compose.chats.Set(nil)
 				a.compose.files.Set(nil)
 				a.activeKey.Set(client.SessionKey{})
+				a.resetLoadingEarlier()
 				a.activeSess.Set(client.Session{})
 				a.draftWorkspaceID.Set("")
 				a.draftLocation.Set(client.SessionLocation{})
@@ -2858,6 +2894,7 @@ func (a *App) applyEvent(ev client.Event) {
 				a.compose.chats.Set(nil)
 				a.compose.files.Set(nil)
 				a.activeKey.Set(client.SessionKey{})
+				a.resetLoadingEarlier()
 				a.activeSess.Set(client.Session{})
 				a.setTranscriptRows(nil)
 				a.rowByID = make(map[string]*transcriptRow)

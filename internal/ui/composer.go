@@ -404,7 +404,7 @@ func (a *App) composerOfflineAction(mode layoutMode, showLabels func() bool) {
 		el := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 			s.Height(24), s.Padding(0, 7), s.Radius(6), s.NoShrink(true),
-			s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(connLabel(cp, h.ConnState) + " · " + btnLabel).Disabled(busy).OnClick(onClick)
 		el.Children(func() {
 			statusDot(connColor(h.ConnState), 5.5)
@@ -507,7 +507,7 @@ func approvalChoiceRow(label, keycap string, disabled bool, onClick func()) {
 		s.Height(34), s.Padding(0, 11), s.Radius(9),
 		s.Background(colSurfaceSubtle),
 		s.BorderWidth(1), s.BorderColor(colHairline),
-		s.Hover(s.Background(colRowHover)),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick)
 	r.Children(func() {
@@ -630,7 +630,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 			s.Height(26), s.Padding(0, 8), s.Radius(7), s.NoShrink(true),
-			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Permission").
 		Tooltip(func() string {
@@ -712,7 +712,7 @@ func (a *App) modelTrigger() {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(26), s.Padding(0, 8), s.Radius(7), s.MinWidth(0),
-			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Model").
 		OnClick(func() {
@@ -1373,7 +1373,7 @@ func (a *App) sendCircleButton() {
 		})
 		btn := myui.Row().Style(
 			s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-			s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)),
+			s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Focusable().Role(myui.RoleButton).
 			Label(func() string { return a.str().Stop }).
@@ -1399,7 +1399,7 @@ func (a *App) sendCircleButton() {
 			}
 			return s.Of(
 				s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)),
+				s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
 				s.Opacity(op), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			)
 		})).Focusable().Role(myui.RoleButton).

@@ -55,7 +55,7 @@ func quietTab(label func() string, active func() bool, onClick func()) {
 		}
 		return s.Of(
 			s.Padding(4, 9), s.Radius(6),
-			s.Background(bg), s.Hover(s.Background(colRowHover)),
+			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		)
 	})).Focusable().Role(myui.RoleTab).Label(label).OnClick(onClick)
@@ -246,15 +246,19 @@ func quietActionPill(label string, active bool, onClick func()) {
 	bg := colSurfaceSubtle
 	ink := s.Palette.Text
 	edge := colHairlineFirm
+	hover := colRowHover
+	pressed := s.Pressed(s.Background(colBarPressed))
 	if active {
 		bg = colPrimaryBg
 		ink = colPrimaryInk
 		edge = colPrimaryBg
+		hover = colPrimaryHover
+		pressed = s.Pressed(s.Opacity(0.8))
 	}
 	el := myui.Row().Style(
 		s.Padding(5, 11), s.Radius(7),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(edge),
-		s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+		s.Hover(s.Background(hover)), pressed, s.Cursor(s.CursorPointer), s.NoShrink(true),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	el.Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ink))

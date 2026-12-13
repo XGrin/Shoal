@@ -30,148 +30,153 @@ var settingsIcons = [...]*myui.SVG{
 }
 
 // desktopSettingsView mirrors Zeron's full-pane framed settings layout (zeron-10-settings-appearance.png),
-// sharing the exact same myui.Split(a.sidebarWidth) rail width & divider as the main sidebar so
-// switching between Chat and Settings keeps the left column pixel-aligned with zero jump.
-func (a *App) desktopSettingsView() {
-	myui.Split(a.sidebarWidth,
-		func() {
-			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 3, 0, 0)).Children(func() {
-				a.framedSurface(colSidebarBg, func() {
-					myui.Column().Style(s.Padding(12, 10, 12, 10), s.Gap(10), s.Grow(1), s.MinHeight(0)).Children(func() {
-						// Top "← Back to chat" button (exact zeron-10-settings-appearance.png placement)
-						backRow := myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-							s.Height(32), s.Padding(0, 8), s.Radius(7),
-							s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-						).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).
-							OnClick(func() { a.leaveSettings() })
-						backRow.Children(func() {
-							glyph(icArrowLeft, 14, colTextSecondary)
-							myui.Text(func() string { return a.str().BackToChat }).Style(
-								s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
-							)
-						})
+// sharing the exact same rail width & 6px divider geometry as sidebarShell so switching between
+// Chat and Settings keeps both the left rail and right canvas pixel-aligned with zero jump.
+func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
+	dragging := myui.NewSignal(false)
+	shellRow := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill),
+		s.MinWidth(0), s.MinHeight(0),
+	)
+	rowSize := shellRow.Size()
+	shellRow.Children(func() {
+		myui.Column().Style(
+			s.Width(func() float32 {
+				return clampSidebarWidth(a.sidebarWidth.Get(), rowSize.Get().Width, minW, maxW, mainMinW)
+			}),
+			s.NoShrink(true), s.Height(s.Fill),
+		).Children(func() {
+			a.framedSurface(colSidebarBg, func() {
+				myui.Column().Style(s.Padding(12, 10, 12, 10), s.Gap(10), s.Grow(1), s.MinHeight(0)).Children(func() {
+					// Top "← Back to chat" button (exact zeron-10-settings-appearance.png placement)
+					backRow := myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+						s.Height(32), s.Padding(0, 8), s.Radius(7),
+						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+					).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).
+						OnClick(func() { a.leaveSettings() })
+					backRow.Children(func() {
+						glyph(icArrowLeft, 14, colTextSecondary)
+						myui.Text(func() string { return a.str().BackToChat }).Style(
+							s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+						)
+					})
 
-						// Settings search bar
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-							s.Height(32), s.Padding(0, 9), s.Radius(8),
-							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-						).Children(func() {
-							glyph(icSearch, 13, colTextTertiary)
-							inp := myui.TextInput(a.settingsSearch).Placeholder(func() string { return a.str().SearchSettingsHint })
-							inp.Label("Search settings").Style(
-								s.Grow(1), s.MinWidth(0), s.Height(26),
-								s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(12.5),
-							)
-						})
+					// Settings search bar
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+						s.Height(32), s.Padding(0, 9), s.Radius(8),
+						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+					).Children(func() {
+						glyph(icSearch, 13, colTextTertiary)
+						inp := myui.TextInput(a.settingsSearch).Placeholder(func() string { return a.str().SearchSettingsHint })
+						inp.Label("Search settings").Style(
+							s.Grow(1), s.MinWidth(0), s.Height(26),
+							s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(12.5),
+						)
+					})
 
-						// Grouped navigation items
-						debouncedSettingsSearch := debouncedString(a.settingsSearch, searchDebounceDelay)
-						myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-							myui.Dynamic(func() {
-								cp := a.str()
-								lang := a.lang.Get()
-								q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
-								matches := func(terms ...string) bool {
-									if q == "" {
+					// Grouped navigation items
+					debouncedSettingsSearch := debouncedString(a.settingsSearch, searchDebounceDelay)
+					myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+						myui.Dynamic(func() {
+							cp := a.str()
+							lang := a.lang.Get()
+							q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
+							matches := func(terms ...string) bool {
+								if q == "" {
+									return true
+								}
+								for _, t := range terms {
+									if strings.Contains(strings.ToLower(t), q) {
 										return true
 									}
-									for _, t := range terms {
-										if strings.Contains(strings.ToLower(t), q) {
-											return true
+								}
+								return false
+							}
+
+							myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
+								showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language")
+								showActivity := matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
+								showKeys := matches(cp.Shortcuts, "shortcuts", "keyboard")
+								if showApp || showActivity || showKeys {
+									myui.Column().Style(s.Gap(2)).Children(func() {
+										settingsGroupLabel(cp.SettingsGroupPersonal)
+										if showApp {
+											settingsNavRow(settingsIcons[settingsSecAppearance], func() string { return a.str().Appearance }, func() bool { return a.settingsSection.Get() == settingsSecAppearance }, func() {
+												a.visitSettings(settingsSecAppearance)
+											})
 										}
-									}
-									return false
+										if showActivity {
+											settingsNavRow(settingsIcons[settingsSecActivity], func() string { return sideActivity[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecActivity }, func() {
+												a.visitSettings(settingsSecActivity)
+											})
+										}
+										if showKeys {
+											settingsNavRow(settingsIcons[settingsSecShortcuts], func() string { return a.str().Shortcuts }, func() bool { return a.settingsSection.Get() == settingsSecShortcuts }, func() {
+												a.visitSettings(settingsSecShortcuts)
+											})
+										}
+									})
 								}
 
-								myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
-									showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language")
-									showActivity := matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
-									showKeys := matches(cp.Shortcuts, "shortcuts", "keyboard")
-									if showApp || showActivity || showKeys {
-										myui.Column().Style(s.Gap(2)).Children(func() {
-											settingsGroupLabel(cp.SettingsGroupPersonal)
-											if showApp {
-												settingsNavRow(settingsIcons[settingsSecAppearance], func() string { return a.str().Appearance }, func() bool { return a.settingsSection.Get() == settingsSecAppearance }, func() {
-													a.visitSettings(settingsSecAppearance)
-												})
-											}
-											if showActivity {
-												settingsNavRow(settingsIcons[settingsSecActivity], func() string { return sideActivity[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecActivity }, func() {
-													a.visitSettings(settingsSecActivity)
-												})
-											}
-											if showKeys {
-												settingsNavRow(settingsIcons[settingsSecShortcuts], func() string { return a.str().Shortcuts }, func() bool { return a.settingsSection.Get() == settingsSecShortcuts }, func() {
-													a.visitSettings(settingsSecShortcuts)
-												})
-											}
-										})
-									}
-
-									showHosts := matches(cp.Devices, cp.AddRemoteHost, "hosts", "remote", "wss")
-									showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
-									showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
-									if showHosts || showProviders || showWorkspaces {
-										myui.Column().Style(s.Gap(2)).Children(func() {
-											settingsGroupLabel(cp.SettingsGroupDevices)
-											if showHosts {
-												settingsNavRow(settingsIcons[settingsSecHosts], func() string { return a.str().Devices }, func() bool { return a.settingsSection.Get() == settingsSecHosts }, func() {
-													a.visitSettings(settingsSecHosts)
-												})
-											}
-											if showProviders {
-												settingsNavRow(settingsIcons[settingsSecProviders], func() string { return a.str().Agents }, func() bool { return a.settingsSection.Get() == settingsSecProviders }, func() {
-													a.visitSettings(settingsSecProviders)
-												})
-											}
-											if showWorkspaces {
-												settingsNavRow(settingsIcons[settingsSecWorkspaces], func() string { return a.str().Workspaces }, func() bool { return a.settingsSection.Get() == settingsSecWorkspaces }, func() {
-													a.visitSettings(settingsSecWorkspaces)
-												})
-											}
-										})
-									}
-								})
+								showHosts := matches(cp.Devices, cp.AddRemoteHost, "hosts", "remote", "wss")
+								showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
+								showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
+								if showHosts || showProviders || showWorkspaces {
+									myui.Column().Style(s.Gap(2)).Children(func() {
+										settingsGroupLabel(cp.SettingsGroupDevices)
+										if showHosts {
+											settingsNavRow(settingsIcons[settingsSecHosts], func() string { return a.str().Devices }, func() bool { return a.settingsSection.Get() == settingsSecHosts }, func() {
+												a.visitSettings(settingsSecHosts)
+											})
+										}
+										if showProviders {
+											settingsNavRow(settingsIcons[settingsSecProviders], func() string { return a.str().Agents }, func() bool { return a.settingsSection.Get() == settingsSecProviders }, func() {
+												a.visitSettings(settingsSecProviders)
+											})
+										}
+										if showWorkspaces {
+											settingsNavRow(settingsIcons[settingsSecWorkspaces], func() string { return a.str().Workspaces }, func() bool { return a.settingsSection.Get() == settingsSecWorkspaces }, func() {
+												a.visitSettings(settingsSecWorkspaces)
+											})
+										}
+									})
+								}
 							})
 						})
 					})
 				})
 			})
-		},
-		func() {
-			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 3)).Children(func() {
-				a.framedSurface(colCanvasBg, func() {
-					myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-						myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(32, 32)).Children(func() {
-							myui.Column().Style(s.Width(s.Fill), s.MaxWidth(620), s.Gap(22)).Children(func() {
-								myui.Dynamic(func() {
-									switch a.settingsSection.Get() {
-									case settingsSecActivity:
-										a.settingsActivitySection()
-									case settingsSecHosts:
-										a.settingsHostsSection(false)
-									case settingsSecProviders:
-										a.settingsProvidersSection()
-									case settingsSecWorkspaces:
-										a.settingsWorkspacesSection()
-									case settingsSecShortcuts:
-										a.settingsShortcutsSection()
-									default:
-										a.settingsAppearanceSection()
-									}
-								})
+		})
+		a.sidebarDivider(shellRow, minW, maxW, mainMinW, nil, dragging)
+		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+			a.framedSurface(colCanvasBg, func() {
+				myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(32, 32)).Children(func() {
+						myui.Column().Style(s.Width(s.Fill), s.MaxWidth(620), s.Gap(22)).Children(func() {
+							myui.Dynamic(func() {
+								switch a.settingsSection.Get() {
+								case settingsSecActivity:
+									a.settingsActivitySection()
+								case settingsSecHosts:
+									a.settingsHostsSection(false)
+								case settingsSecProviders:
+									a.settingsProvidersSection()
+								case settingsSecWorkspaces:
+									a.settingsWorkspacesSection()
+								case settingsSecShortcuts:
+									a.settingsShortcutsSection()
+								default:
+									a.settingsAppearanceSection()
+								}
 							})
 						})
 					})
 				})
 			})
-		},
-	).
-		Limits(myui.SplitLimits{FirstMin: 200, FirstMax: 320, SecondMin: 360}).
-		Reset(244).
-		Style(s.Width(s.Fill), s.Height(s.Fill))
+		})
+	})
 }
 
 func settingsGroupLabel(title string) {
@@ -385,7 +390,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 		edge = colPrimaryBg
 	}
 	card := myui.Column().Style(
-		s.Grow(1), s.MinWidth(140), s.Gap(8), s.Cursor(s.CursorPointer),
+		s.Grow(1), s.MinWidth(140), s.Gap(8), s.Hover(s.Opacity(0.92)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label + " preview").OnClick(onClick)
 	card.Children(func() {
 		// Mini-window thumbnail
@@ -449,7 +454,7 @@ func (a *App) settingsHostsSection(mobileMode bool) {
 				addBtn := myui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 					s.Height(30), s.Padding(0, 12), s.Radius(8), s.NoShrink(true),
-					s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)),
+					s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.8)),
 					s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Label(cp.AddRemoteHost).
 					OnClick(func() {
@@ -726,7 +731,7 @@ func dangerActionBtn(label string, onClick func()) {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Height(28), s.Padding(0, 10), s.Radius(7), s.NoShrink(true),
 		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-		s.Hover(s.Background(colDangerWash)), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(colDangerWash)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	b.Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger), s.NoWrap(true))
@@ -742,17 +747,19 @@ func sizedActionBtn(label string, height float32, primary bool, onClick func()) 
 	fg := s.Palette.Text
 	border := colHairlineFirm
 	hover := colRowHover
+	pressed := s.Pressed(s.Background(colBarPressed))
 	if primary {
 		bg = colPrimaryBg
 		fg = colPrimaryInk
 		border = colPrimaryBg
 		hover = colPrimaryHover
+		pressed = s.Pressed(s.Opacity(0.8))
 	}
 	b := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Height(height), s.Padding(0, 11), s.Radius(8), s.NoShrink(true),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
-		s.Hover(s.Background(hover)), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(hover)), pressed, s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	b.Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
@@ -900,12 +907,11 @@ func (a *App) hostDialogs() {
 								s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
 								s.Grow(1), s.MinWidth(0), s.MaxLines(2),
 							)
-							iconBtn(icCopy, cp.CopyCommand, func() {
-								if a.ctx != nil {
-									a.ctx.Clipboard().SetText(spec.installCmd)
-									a.notifyToast(cp.Copied, "success")
-								}
-							}).Tooltip(cp.CopyCommand)
+							copyIconBtn(
+								func() string { return cp.CopyCommand },
+								func() string { return cp.Copied },
+								func() string { return spec.installCmd },
+							)
 							if isLocalHost {
 								instLbl := cp.Install
 								if installing {
@@ -1063,11 +1069,22 @@ func (a *App) hostDialogs() {
 			}
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
 				hostActionBtn(cp.Done, false, a.closePairingDialog)
-				hostActionBtn(cp.Copy, true, func() {
-					if a.ctx != nil {
-						a.ctx.Clipboard().SetText(code)
-						a.notifyToast(cp.Copied, "success")
-					}
+				copiedCode, copyCode := newCopyFeedback()
+				copyBtn := myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
+					s.Height(28), s.Padding(0, 11), s.Radius(8), s.NoShrink(true),
+					s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg),
+					s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
+				).Focusable().Role(myui.RoleButton).Label(cp.Copy).OnClick(func() { copyCode(code) })
+				copyBtn.Children(func() {
+					myui.DynamicOn(copiedCode.Get, func(isCopied bool) {
+						if isCopied {
+							glyph(icCheck, 13, colPrimaryInk)
+							myui.Text(cp.Copied).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+						} else {
+							myui.Text(cp.Copy).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+						}
+					})
 				})
 			})
 		})
@@ -1322,7 +1339,7 @@ func (a *App) remotePairingFields(showCancel bool) {
 				}
 				b := myui.Row().Style(
 					s.Grow(1), s.Height(26), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(bg), s.Cursor(s.CursorPointer),
+					s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
 					a.pairingErr.Set("")
 					a.pairingMode.Set(idx)
@@ -1486,7 +1503,7 @@ func (a *App) settingsHostSwitcherPill() {
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(28), s.Padding(0, 10), s.Radius(8),
 			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-			s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Focusable().Role(myui.RoleButton).Label(name).
 			OnClick(func() { a.hostFilterOpen.Set(!a.hostFilterOpen.Peek()) })
 		pill.Children(func() {
@@ -1552,9 +1569,17 @@ func (a *App) settingsProvidersSection() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				a.settingsHostSwitcherPill()
 				if curHost.ID != "" {
-					iconBtn(icRefresh, cp.RecheckRuntime, func() {
-						a.refreshProvidersNow(curHost.ID)
-					}).Tooltip(cp.RecheckRuntime)
+					myui.DynamicOn(a.refreshingProviders.Get, func(busy bool) {
+						if busy {
+							myui.Row().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+								thinkingSpinnerSized(13)
+							})
+						} else {
+							iconBtn(icRefresh, cp.RecheckRuntime, func() {
+								a.refreshProvidersNow(curHost.ID)
+							}).Tooltip(cp.RecheckRuntime)
+						}
+					})
 				}
 			})
 		})
@@ -1782,7 +1807,7 @@ func segmentedPillChoice(label string, active bool, onClick func()) {
 	el := myui.Row().Style(
 		s.Padding(5, 11), s.Radius(6),
 		s.Background(bg),
-		s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	el.Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(textCol), s.NoWrap(true))

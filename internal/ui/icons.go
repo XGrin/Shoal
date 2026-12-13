@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
@@ -97,6 +99,64 @@ func iconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
 	}
 	el.Children(func() {
 		glyph(ic, 15, colBarInk)
+	})
+	return el
+}
+
+// newCopyFeedback returns a copied state signal and a copy trigger that writes to
+// the system clipboard and flips the button to a checkmark for 1.2s (matching Copy message).
+func newCopyFeedback() (*myui.Signal[bool], func(text string)) {
+	ctx := myui.Current()
+	copied := myui.NewSignal(false)
+	var cancelReset func()
+	myui.OnCleanup(func() {
+		if cancelReset != nil {
+			cancelReset()
+			cancelReset = nil
+		}
+	})
+	trigger := func(text string) {
+		if text == "" {
+			return
+		}
+		ctx.WriteClipboard(text)
+		copied.Set(true)
+		if cancelReset != nil {
+			cancelReset()
+		}
+		cancelReset = ctx.After(1200*time.Millisecond, func() {
+			cancelReset = nil
+			copied.Set(false)
+		})
+	}
+	return copied, trigger
+}
+
+// copyIconBtn draws a borderless 28x28 copy icon button that flips to a checkmark for 1.2s on click.
+func copyIconBtn(label, copiedLabel func() string, textFn func() string) myui.Element {
+	copied, trigger := newCopyFeedback()
+	el := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)),
+		s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).Label(label).Tooltip(func() string {
+		if copied.Get() {
+			return copiedLabel()
+		}
+		return label()
+	}).OnClick(func() {
+		trigger(textFn())
+	})
+	el.Children(func() {
+		myui.DynamicOn(copied.Get, func(isCopied bool) {
+			if isCopied {
+				glyph(icCheck, 15, colBarInk)
+			} else {
+				glyph(icCopy, 15, colBarInk)
+			}
+		})
 	})
 	return el
 }

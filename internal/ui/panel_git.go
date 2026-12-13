@@ -439,6 +439,7 @@ func (p *workspacePanel) gitChangesView() {
 				quietActionPill(p.tr("取消", "Cancel"), false, func() { g.discardOpen.Set(false) })
 				myui.Row().Style(
 					s.Padding(5, 12), s.Radius(7), s.Background(s.Palette.Danger),
+					s.Hover(s.Opacity(0.9)), s.Pressed(s.Opacity(0.78)),
 					s.Cursor(s.CursorPointer), s.NoShrink(true),
 				).Focusable().Role(myui.RoleButton).Label(p.tr("丢弃", "Discard")).OnClick(func() {
 					tgt := g.discardTarget.Peek()
@@ -848,37 +849,28 @@ func (p *workspacePanel) gitChangesView() {
 							canCommit := func() bool {
 								return !g.busy.Get() && strings.TrimSpace(g.commitMsg.Get()) != ""
 							}
+							commitDisabled := func() bool { return !canCommit() }
 
-							myui.Row().Style(s.Dynamic(func() s.Attr {
-								op := float32(0.45)
-								if canCommit() {
-									op = 1
-								}
-								return s.Of(
-									s.Height(28), s.Padding(0, 10), s.Align(s.Center),
-									s.Radius(7, 0, 0, 7), s.Background(colPrimaryBg),
-									s.Opacity(op), s.Cursor(s.CursorPointer), s.NoShrink(true),
-								)
-							})).Focusable().Role(myui.RoleButton).Label(commitLabel).OnClick(func() {
-								if canCommit() {
-									doCommit(false, false)
-								}
+							myui.Row().Style(
+								s.Height(28), s.Padding(0, 10), s.Align(s.Center),
+								s.Radius(7, 0, 0, 7), s.Background(colPrimaryBg),
+								s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.8)),
+								s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+								s.Cursor(s.CursorPointer), s.NoShrink(true),
+							).Disabled(commitDisabled).Focusable().Role(myui.RoleButton).Label(commitLabel).OnClick(func() {
+								doCommit(false, false)
 							}).Children(func() {
 								myui.Text(commitLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
 							})
 
-							menuTrigger := myui.Row().Style(s.Dynamic(func() s.Attr {
-								op := float32(0.45)
-								if canCommit() {
-									op = 1
-								}
-								return s.Of(
-									s.Height(28), s.Width(24), s.Align(s.Center), s.Justify(s.Center),
-									s.Radius(0, 7, 7, 0), s.Background(colPrimaryBg),
-									s.BorderWidth(0, 0, 0, 1), s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
-									s.Opacity(op), s.Cursor(s.CursorPointer), s.NoShrink(true),
-								)
-							})).Focusable().Role(myui.RoleButton).Label(p.tr("提交选项", "Commit options")).OnClick(func() {
+							menuTrigger := myui.Row().Style(
+								s.Height(28), s.Width(24), s.Align(s.Center), s.Justify(s.Center),
+								s.Radius(0, 7, 7, 0), s.Background(colPrimaryBg),
+								s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.8)),
+								s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+								s.BorderWidth(0, 0, 0, 1), s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
+								s.Cursor(s.CursorPointer), s.NoShrink(true),
+							).Disabled(commitDisabled).Focusable().Role(myui.RoleButton).Label(p.tr("提交选项", "Commit options")).OnClick(func() {
 								g.commitMenuOpen.Update(func(v bool) bool { return !v })
 							})
 							menuTrigger.Children(func() {
@@ -1274,7 +1266,15 @@ func (p *workspacePanel) gitHistoryView() {
 				myui.Show(func() bool { return h.filter.Get() != "" }, func() {
 					iconBtn(icClose, p.tr("清除", "Clear"), func() { h.filter.Set("") })
 				})
-				iconBtn(icRefresh, p.tr("刷新", "Refresh"), loadHistory)
+				myui.DynamicOn(h.busy.Get, func(busy bool) {
+					if busy {
+						myui.Row().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+							thinkingSpinnerSized(13)
+						})
+					} else {
+						iconBtn(icRefresh, p.tr("刷新", "Refresh"), loadHistory)
+					}
+				})
 			})
 
 			myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
@@ -1436,11 +1436,28 @@ func (p *workspacePanel) gitHistoryView() {
 						if len(short) > 8 {
 							short = short[:8]
 						}
-						quietActionPill(short, false, func() {
-							if p.ctx != nil {
-								p.ctx.Clipboard().SetText(revID)
-								p.notifyToast(p.tr("已复制提交 SHA", "Commit SHA copied"), "info")
+						copiedSHA, copySHA := newCopyFeedback()
+						shaBtn := myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+							s.Padding(5, 10), s.Radius(7), s.NoShrink(true),
+							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Cursor(s.CursorPointer),
+						).Focusable().Role(myui.RoleButton).Label(short).Tooltip(func() string {
+							if copiedSHA.Get() {
+								return p.tr("已复制", "Copied")
 							}
+							return p.tr("复制提交 SHA", "Copy commit SHA")
+						}).OnClick(func() { copySHA(revID) })
+						shaBtn.Children(func() {
+							myui.DynamicOn(copiedSHA.Get, func(isCopied bool) {
+								if isCopied {
+									glyph(icCheck, 12, s.Palette.Text)
+								} else {
+									glyph(icCopy, 12, colTextTertiary)
+								}
+							})
+							myui.Text(short).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 						})
 					})
 					if det.Revision != nil {

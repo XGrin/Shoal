@@ -653,9 +653,16 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairline),
 						s.Shadow(colComposerLift), s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(colSurfaceRaised), s.BorderColor(colHairlineFirm)),
-					).Label(func() string { return a.str().LoadEarlier }).OnClick(a.loadEarlierItems)
+						s.Pressed(s.Background(colBarPressed)),
+					).Label(func() string { return a.str().LoadEarlier }).Disabled(a.loadingEarlier.Get).OnClick(a.loadEarlierItems)
 					btn.Children(func() {
-						glyph(icChevUp, 12, colTextTertiary)
+						myui.DynamicOn(a.loadingEarlier.Get, func(loading bool) {
+							if loading {
+								thinkingSpinnerSized(12)
+							} else {
+								glyph(icChevUp, 12, colTextTertiary)
+							}
+						})
 						myui.Text(func() string { return a.str().LoadEarlier }).Style(
 							s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
 						)
@@ -911,6 +918,7 @@ func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int,
 			s.Height(22), s.Padding(0, foldPadX),
 			s.Margin(2, 0, bottom, max(indent-foldPadX, 0)),
 			s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
+			s.Pressed(s.Background(colBarPressed)),
 		).OnClick(func() {
 			wasOpen := open.Peek()
 
@@ -1381,9 +1389,11 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				})
 				myui.Box().Style(s.Grow(1), s.When(func() bool { return r.expanded.Get() && command() != "" }, s.Grow(0)))
 				myui.Show(func() bool { return r.expanded.Get() && command() != "" }, func() {
-					iconBtn(icCopy, func() string { return a.str().CopyCommand }, func() {
-						myui.Current().WriteClipboard(r.tool.Peek().Command)
-					})
+					copyIconBtn(
+						func() string { return a.str().CopyCommand },
+						func() string { return a.str().Copied },
+						func() string { return r.tool.Peek().Command },
+					)
 				})
 				myui.Text(func() string {
 					tc := r.tool.Get()
@@ -1450,13 +1460,22 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill),
 									s.Padding(4, 10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline)).Children(func() {
 									myui.Text(lines).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+									copied, copyOutput := newCopyFeedback()
 									copyButton := myui.ButtonBase().Label(cp.CopyOutput).Style(
-										s.Direction(s.Horizontal), s.Gap(4), s.Padding(2, 4), s.Radius(5),
-										s.Hover(s.Background(colRowHover)),
-									).OnClick(func() { myui.Current().WriteClipboard(tc.Output) })
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(5),
+										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+										s.Cursor(s.CursorPointer),
+									).OnClick(func() { copyOutput(tc.Output) })
 									copyButton.Children(func() {
-										glyph(icCopy, 12, colTextTertiary)
-										myui.Text(cp.Copy).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
+										myui.DynamicOn(copied.Get, func(isCopied bool) {
+											if isCopied {
+												glyph(icCheck, 12, colTextSecondary)
+												myui.Text(cp.Copied).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
+											} else {
+												glyph(icCopy, 12, colTextTertiary)
+												myui.Text(cp.Copy).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
+											}
+										})
 									})
 								})
 							}
@@ -1526,30 +1545,13 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 // a fixed-height lane below user and assistant messages containing the muted timestamp (55% opacity)
 // and a 24x24 copy button with 1.2s checkmark feedback, hidden while streaming to avoid layout shift.
 func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
-	ctx := myui.Current()
-	copied := myui.NewSignal(false)
-	var cancelReset func()
-	myui.OnCleanup(func() {
-		if cancelReset != nil {
-			cancelReset()
-			cancelReset = nil
-		}
-	})
-
+	copied, triggerCopy := newCopyFeedback()
 	copyMessage := func() {
 		text := r.text.Peek()
 		if strings.TrimSpace(text) == "" {
 			return
 		}
-		ctx.WriteClipboard(text)
-		copied.Set(true)
-		if cancelReset != nil {
-			cancelReset()
-		}
-		cancelReset = ctx.After(1200*time.Millisecond, func() {
-			cancelReset = nil
-			copied.Set(false)
-		})
+		triggerCopy(text)
 	}
 
 	// Touch devices (mobile, tablet/iPad split view, and iOS/Android builds) clear hover on tap-up,

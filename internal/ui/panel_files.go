@@ -132,7 +132,7 @@ func (p *workspacePanel) filesView() {
 							w = s.Medium
 						}
 						btn := myui.Row().Style(
-							s.Padding(3, 5), s.Radius(5), s.Hover(s.Background(colRowHover)),
+							s.Padding(3, 5), s.Radius(5), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 							s.Cursor(s.CursorPointer),
 							s.When(shrinkable, s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip)),
 							s.When(!shrinkable, s.NoShrink(true)),
@@ -173,7 +173,15 @@ func (p *workspacePanel) filesView() {
 					}
 				})
 			})
-			iconBtn(icRefresh, p.tr("刷新", "Refresh"), func() { loadDir(fs.curDir.Peek()) })
+			myui.DynamicOn(fs.loadingDir.Get, func(loading bool) {
+				if loading {
+					myui.Row().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						thinkingSpinnerSized(13)
+					})
+				} else {
+					iconBtn(icRefresh, p.tr("刷新", "Refresh"), func() { loadDir(fs.curDir.Peek()) })
+				}
+			})
 		})
 	}
 
@@ -267,12 +275,11 @@ func (p *workspacePanel) filesView() {
 						glyph(icFile, 14, colTextSecondary)
 						myui.Text(sel).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 					})
-					iconBtn(icCopy, p.tr("复制路径", "Copy path"), func() {
-						if p.ctx != nil {
-							p.ctx.Clipboard().SetText(sel)
-							p.notifyToast(p.tr("已复制路径", "Path copied"), "info")
-						}
-					})
+					copyIconBtn(
+						func() string { return p.tr("复制路径", "Copy path") },
+						func() string { return p.tr("已复制", "Copied") },
+						func() string { return sel },
+					)
 				})
 				if fs.loadingFile.Get() {
 					panelEmptyCenter(icFile, p.tr("正在加载…", "Loading…"))

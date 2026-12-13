@@ -779,3 +779,55 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 		t.Fatal(u)
 	}
 }
+
+func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	pt := newPanelTester(mock)
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	if err := tt.Click("更改"); err != nil {
+		t.Fatalf("open Changes tab: %v", err)
+	}
+	settleFrames(tt)
+
+	mainKey := a.activeKey.Peek()
+	st := a.panelSessionFor("sess|" + mainKey.HostID + "|" + mainKey.SessionID)
+	st.git.commitMsg.Set("")
+	settleFrames(tt)
+
+	// With empty commit message, both primary Commit and Commit options buttons must be truly disabled.
+	assertDisabled := func(label string, want bool) {
+		t.Helper()
+		info, ok := tt.AccessNamed(label)
+		if !ok {
+			t.Fatalf("button %q not found in accessibility tree", label)
+		}
+		if info.Disabled != want {
+			t.Fatalf("button %q Disabled=%v, want %v", label, info.Disabled, want)
+		}
+	}
+	assertDisabled("提交 (1)", true)
+	assertDisabled("提交选项", true)
+
+	// Entering a commit message enables both buttons and allows opening Commit options popover.
+	st.git.commitMsg.Set("feat: add test")
+	settleFrames(tt)
+	assertDisabled("提交 (1)", false)
+	assertDisabled("提交选项", false)
+	if err := tt.Click("提交选项"); err != nil {
+		t.Fatalf("click enabled commit options: %v", err)
+	}
+	settleFrames(tt)
+	if !st.git.commitMenuOpen.Peek() {
+		t.Fatal("expected Commit options popover to open when commit message is non-empty")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}

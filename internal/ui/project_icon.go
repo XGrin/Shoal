@@ -598,7 +598,7 @@ func (a *App) projectIconDialog() {
 					el := myui.Row().Style(
 						s.Grow(1), s.Height(26), s.Radius(6),
 						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(bg), s.Cursor(s.CursorPointer),
+						s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(tab.label).OnClick(func() {
 						modeSig.Set(tab.id)
 					})
@@ -627,7 +627,7 @@ func (a *App) projectIconDialog() {
 							s.Width(24), s.Height(24), s.Radius(12),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.BorderWidth(1.5), s.BorderColor(ringCol),
-							s.Cursor(s.CursorPointer),
+							s.Hover(s.Opacity(0.85)), s.Pressed(s.Opacity(0.72)), s.Cursor(s.CursorPointer),
 						).Focusable().Role(myui.RoleButton).Label("Color " + preset.key).OnClick(func() {
 							colorSig.Set(preset.key)
 						})
@@ -665,7 +665,7 @@ func (a *App) projectIconDialog() {
 										s.Grow(1), s.Height(36), s.Radius(8),
 										s.Align(s.Center), s.Justify(s.Center),
 										s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
-										s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 									).Focusable().Role(myui.RoleButton).Label("Icon " + p.key).OnClick(func() {
 										glyphSig.Set(p.key)
 									})
@@ -708,7 +708,7 @@ func (a *App) projectIconDialog() {
 											s.Grow(1), s.Height(34), s.Radius(8),
 											s.Align(s.Center), s.Justify(s.Center),
 											s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
-											s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 										).Focusable().Role(myui.RoleButton).Label("Emoji " + em).OnClick(func() {
 											emojiSig.Set(em)
 										})
@@ -734,7 +734,7 @@ func (a *App) projectIconDialog() {
 						s.Height(32), s.Padding(0, 14), s.Radius(8),
 						s.Align(s.Center), s.Justify(s.Center),
 						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-						s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(pickLabel).Disabled(a.pickFiles == nil).OnClick(func() {
 						if a.pickFiles == nil {
 							return
@@ -778,7 +778,7 @@ func (a *App) projectIconDialog() {
 					resetBtn := myui.Row().Style(
 						s.Height(28), s.Padding(0, 10), s.Radius(7),
 						s.Align(s.Center), s.Justify(s.Center),
-						s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(projIconReset[lang]).Disabled(busy).OnClick(func() {
 						saveIcon("")
 					})
@@ -793,7 +793,7 @@ func (a *App) projectIconDialog() {
 					saveBtn := myui.Row().Style(
 						s.Height(30), s.Padding(0, 14), s.Radius(8),
 						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Cursor(s.CursorPointer),
+						s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Pressed(s.Opacity(0.76)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(cp.Save).Disabled(!canSave).OnClick(func() {
 						saveIcon(buildDraftIconPeek())
 					})

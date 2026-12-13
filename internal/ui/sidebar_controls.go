@@ -206,7 +206,11 @@ func (a *App) sidebarCopyMenu(m *myui.Menu, sess client.Session, lang Lang, disa
 	m.Submenu(sideCopy[lang], func(sub *myui.Menu) {
 		for _, entry := range [][3]string{{"标题", "Title", sess.Title}, {"会话 ID", "Session ID", sess.ID}, {"会话链接", "Chat link", sessionLink(sess.Key(), sess.Title)}, {"工作目录", "Working directory", sess.CWD}} {
 			if entry[2] != "" {
-				sub.Item(entry[lang]).OnClick(func() { a.ctx.Clipboard().SetText(entry[2]) })
+				val := entry[2]
+				sub.Item(entry[lang]).OnClick(func() {
+					a.ctx.Clipboard().SetText(val)
+					a.notifyToast(a.strPeek().Copied, "success")
+				})
 			}
 		}
 	}).Icon(sidebarIcons[icCopy])

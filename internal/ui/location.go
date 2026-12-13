@@ -225,7 +225,8 @@ func (a *App) locationTrigger(showLabels func() bool) {
 		side := myui.NewSignal(myui.SideBottom)
 		button := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(24), s.Padding(0, 7), s.Radius(8), s.MinWidth(0),
-			s.Hover(s.Background(colRowHover)), s.When(a.locationMenuOpen.Get, s.Background(colRowHover)),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			s.When(a.locationMenuOpen.Get, s.Background(colRowHover)),
 			s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).Tooltip(func() string {
 			if showLabels() {
 				return ""

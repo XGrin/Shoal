@@ -298,7 +298,7 @@ const (
 )
 
 func dockPill() s.Attr {
-	return s.Of(dockPillBase(), s.Hover(s.Background(colSurfaceRaised)))
+	return s.Of(dockPillBase(), s.Hover(s.Background(colSurfaceRaised)), s.Pressed(s.Background(colBarPressed)))
 }
 
 func dockPillBase() s.Attr {

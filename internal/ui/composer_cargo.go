@@ -419,7 +419,11 @@ func (a *App) queueView() {
 								})
 							}
 							edit := [2]string{"编辑", "Edit"}[lang]
-							myui.Text(edit).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Cursor(s.CursorPointer)).Role(myui.RoleButton).Label(edit).OnClick(func() {
+							myui.Text(edit).Style(
+								s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(5),
+								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+								s.Cursor(s.CursorPointer),
+							).Role(myui.RoleButton).Label(edit).OnClick(func() {
 								key, q, idx := findIdx()
 								if idx >= 0 {
 									next := slices.Clone(q)

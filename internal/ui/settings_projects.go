@@ -335,7 +335,7 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 					saveBtn := myui.Row().Style(
 						s.Height(28), s.Padding(0, 11), s.Radius(7),
 						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Cursor(s.CursorPointer),
+						s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Pressed(s.Opacity(0.76)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(cp.Save).Disabled(func() bool {
 						return strings.TrimSpace(a.renameProjectDraft.Get()) == ""
 					}).OnClick(save)
@@ -436,7 +436,7 @@ func (a *App) projectsEmptyCard(ic *myui.SVG, title, body, actionLabel string, o
 				btn := myui.Row().Style(
 					s.Height(30), s.Padding(0, 14), s.Radius(8),
 					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Cursor(s.CursorPointer),
+					s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Pressed(s.Opacity(0.76)), s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Label(actionLabel).OnClick(onAction)
 				btn.Children(func() {
 					myui.Text(actionLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Background))
@@ -516,7 +516,7 @@ func (a *App) projectRemoveDialog() {
 					s.Height(30), s.Padding(0, 14), s.Radius(8),
 					s.Align(s.Center), s.Justify(s.Center),
 					s.Background(s.Palette.Danger),
-					s.Hover(s.Opacity(0.9)), s.Cursor(s.CursorPointer),
+					s.Hover(s.Opacity(0.9)), s.Pressed(s.Opacity(0.76)), s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Label(projRemoveConfirm[lang]).Disabled(busy).OnClick(func() {
 					if a.removingProjectBusy.Peek() {
 						return
