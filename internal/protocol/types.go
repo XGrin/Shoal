@@ -487,6 +487,10 @@ type Approval struct {
 // NoticePayload is the structured payload for status_notice items.
 type NoticePayload struct {
 	Provider         Provider `json:"provider,omitempty"`
+	FromProvider     Provider `json:"from_provider,omitempty"`
+	FromModel        string   `json:"from_model,omitempty"`
+	ToProvider       Provider `json:"to_provider,omitempty"`
+	ToModel          string   `json:"to_model,omitempty"`
 	ChildApprovalID  string   `json:"child_approval_id,omitempty"`
 	ChildCommand     string   `json:"child_command,omitempty"`
 	Title            string   `json:"title"`

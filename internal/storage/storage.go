@@ -675,12 +675,12 @@ func (s *Store) HandoffItems(sessionID, turnID string, after int64, limit int) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(`
-SELECT kind, CASE WHEN kind = ? THEN json_object(
+SELECT id, kind, CASE WHEN kind = ? THEN json_object(
 	'name', json_extract(payload, '$.name'),
 	'status', json_extract(payload, '$.status'),
 	'file_path', substr(json_extract(payload, '$.file_path'), 1, 512))
-	ELSE json_object('text', substr(COALESCE(json_extract(payload, '$.text'), json_extract(payload, '$.delegation_result')), 1, 4096)) END
-FROM items
+	ELSE json_object('text', substr(body,1,CASE WHEN length(body)>4096 THEN 3584 ELSE 4096 END), 'tail', CASE WHEN length(body)>4096 THEN substr(body,-512) END) END
+FROM (SELECT id,kind,payload,seq_order, COALESCE(json_extract(payload, '$.text'), json_extract(payload, '$.delegation_result')) AS body FROM items
 WHERE session_id = ? AND (? = '' OR turn_id <> ?)
   AND json_valid(payload) AND status <> 'streaming'
   AND ((kind IN (?, ?, ?) AND seq_order > ?) OR
@@ -689,7 +689,7 @@ WHERE session_id = ? AND (? = '' OR turn_id <> ?)
          seq_order > COALESCE((SELECT pt.seen_delegations FROM turns t
            JOIN provider_threads pt ON pt.session_id = t.session_id AND pt.provider = t.provider
            WHERE t.id = ?), 0)))))
-ORDER BY seq_order DESC LIMIT ?`, protocol.ItemToolCall, sessionID, turnID, turnID,
+ ) ORDER BY seq_order DESC LIMIT ?`, protocol.ItemToolCall, sessionID, turnID, turnID,
 		protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemToolCall, after, protocol.ItemStatusNotice,
 		turnID, turnID, turnID, limit)
 	if err != nil {
@@ -700,13 +700,38 @@ ORDER BY seq_order DESC LIMIT ?`, protocol.ItemToolCall, sessionID, turnID, turn
 	for rows.Next() {
 		var item protocol.Item
 		var payload string
-		if err := rows.Scan(&item.Kind, &payload); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, &payload); err != nil {
 			return nil, err
 		}
+		item.SessionID = sessionID
 		item.Payload = json.RawMessage(payload)
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// EarlierRequests samples the user's goals when a burst of activity fills the recent window.
+func (s *Store) EarlierRequests(sessionID, beforeID string, after int64) ([]protocol.Item, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id,json_object('text',substr(json_extract(payload,'$.text'),1,240),'excerpt',length(json_extract(payload,'$.text'))>240)
+ FROM items WHERE session_id=? AND kind=? AND seq_order>? AND seq_order<(SELECT seq_order FROM items WHERE id=?)
+ AND status <> 'streaming' AND json_valid(payload) ORDER BY seq_order DESC LIMIT 4`, sessionID, protocol.ItemUserMessage, after, beforeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocol.Item
+	for rows.Next() {
+		it := protocol.Item{SessionID: sessionID, Kind: protocol.ItemUserMessage}
+		var payload string
+		if err := rows.Scan(&it.ID, &payload); err != nil {
+			return nil, err
+		}
+		it.Payload = json.RawMessage(payload)
+		out = append(out, it)
+	}
+	return out, rows.Err()
 }
 
 // GetSession returns the session metadata including any currently active turn summary.
@@ -946,7 +971,12 @@ func (s *Store) startTurnTx(
 	var switchItem *protocol.Item
 	if provider != sess.Provider {
 		payload, _ := json.Marshal(protocol.NoticePayload{
-			Title: "Agent switched", Detail: fmt.Sprintf("%s → %s", sess.Provider, provider),
+			Title:        "Agent switched",
+			Detail:       fmt.Sprintf("%s → %s", sess.Provider, provider),
+			FromProvider: sess.Provider,
+			FromModel:    sess.Model,
+			ToProvider:   provider,
+			ToModel:      newModel,
 		})
 		switchItem = &protocol.Item{
 			ID: "item-" + uuid.NewString()[:8], SessionID: sess.ID, TurnID: turn.ID,

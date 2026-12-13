@@ -1052,7 +1052,7 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 	}
 	_, seenOrder, err := e.store.ProviderThread(sessionID, sess.Provider)
 	if err == nil {
-		text, err = e.handoffPrompt(sessionID, sess.ParentSessionID, turnID, cwd, text, seenOrder)
+		text, err = e.handoffPrompt(sess, turnID, cwd, text, seenOrder)
 	}
 	if err != nil {
 		e.failTurn(nil, sessionID, turnID, fmt.Sprintf("prepare conversation context: %v", err))

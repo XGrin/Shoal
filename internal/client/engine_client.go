@@ -2931,6 +2931,10 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 		if json.Unmarshal(pit.Payload, &np) == nil {
 			it.Notice = &StatusNotice{
 				Provider:        Provider(np.Provider),
+				FromProvider:    Provider(np.FromProvider),
+				FromModel:       np.FromModel,
+				ToProvider:      Provider(np.ToProvider),
+				ToModel:         np.ToModel,
 				ChildApprovalID: np.ChildApprovalID,
 				ChildCommand:    np.ChildCommand,
 				ChildSessionID:  np.ChildSessionID,

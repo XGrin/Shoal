@@ -277,6 +277,10 @@ type Approval struct {
 // StatusNotice communicates non-chat lifecycle notes (e.g. turn cancelled, catch-up).
 type StatusNotice struct {
 	Provider        Provider
+	FromProvider    Provider
+	FromModel       string
+	ToProvider      Provider
+	ToModel         string
 	ChildApprovalID string
 	ChildCommand    string
 	Title           string
