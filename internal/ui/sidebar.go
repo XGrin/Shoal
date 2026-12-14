@@ -453,8 +453,8 @@ func (a *App) desktopSidebar() {
 						if !prefs.HideLocation {
 							details = append(details, names[sess.HostID])
 						}
-						if !prefs.HideBranch && ws.Branch != "" {
-							details = append(details, ws.Branch)
+						if !prefs.HideBranch && sess.Branch != "" {
+							details = append(details, sess.Branch)
 						}
 						myui.Row().Style(s.Gap(4), s.Align(s.Center), s.Dynamic(func() s.Attr { return s.Of(s.Opacity(expanded.Get()), s.Height(15*expanded.Get())) })).Children(func() {
 							if loose && ws.ID != "" && !prefs.HideProject {

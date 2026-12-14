@@ -129,6 +129,7 @@ type Engine struct {
 	pinMu                 sync.Mutex
 	inFlightWorktrees     map[string]int
 	githubCache           *githubHistoryCache
+	branches              branches // what each HEAD file last said, and the branch it names
 	dataDir               string
 	engineID              string
 	hostname              string
@@ -496,20 +497,32 @@ func (e *Engine) InstallProvider(ctx context.Context, provider protocol.Provider
 	return ad.Capabilities(), nil
 }
 
+// A project goes out with the branch of its root, as a session does with the branch of
+// its own directory.
 func (e *Engine) AddWorkspace(params protocol.WorkspaceAddParams) (protocol.Workspace, error) {
-	return e.store.AddWorkspace(params.Name, params.RootPath, "")
+	ws, err := e.store.AddWorkspace(params.Name, params.RootPath, "")
+	return e.withWorkspaceBranch(ws), err
 }
 
 func (e *Engine) ListWorkspaces() ([]protocol.Workspace, error) {
-	return e.store.ListWorkspaces()
+	workspaces, err := e.store.ListWorkspaces()
+	if err != nil {
+		return nil, err
+	}
+	for i := range workspaces {
+		workspaces[i] = e.withWorkspaceBranch(workspaces[i])
+	}
+	return workspaces, nil
 }
 
 func (e *Engine) RenameWorkspace(workspaceID, name string) (protocol.Workspace, error) {
-	return e.store.RenameWorkspace(workspaceID, name)
+	ws, err := e.store.RenameWorkspace(workspaceID, name)
+	return e.withWorkspaceBranch(ws), err
 }
 
 func (e *Engine) UpdateWorkspace(params protocol.WorkspaceUpdateParams) (protocol.Workspace, error) {
-	return e.store.UpdateWorkspace(params.WorkspaceID, params.Name, params.Icon)
+	ws, err := e.store.UpdateWorkspace(params.WorkspaceID, params.Name, params.Icon)
+	return e.withWorkspaceBranch(ws), err
 }
 
 func (e *Engine) RemoveWorkspace(workspaceID string) error {
@@ -526,7 +539,10 @@ func (e *Engine) CreateSession(params protocol.SessionCreateParams) (protocol.Se
 		}
 	}
 	sess, _, err := e.createSessionAt(params, "")
-	return sess, err
+	if err != nil {
+		return sess, err
+	}
+	return e.withBranch(sess), nil
 }
 
 func (e *Engine) providerStaticCaps(provider protocol.Provider) (protocol.Capabilities, error) {
@@ -555,7 +571,12 @@ func (e *Engine) validatePermission(provider protocol.Provider, mode protocol.Pe
 }
 
 func (e *Engine) ListSessions(params protocol.SessionListParams) ([]protocol.Session, error) {
-	return e.store.ListSessionsByParams(params)
+	sessions, err := e.store.ListSessionsByParams(params)
+	if err != nil {
+		return nil, err
+	}
+	e.fillBranches(sessions)
+	return sessions, nil
 }
 
 func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, error) {
@@ -573,7 +594,7 @@ func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Se
 	for _, ev := range events {
 		e.publish(ev)
 	}
-	return sess, nil
+	return e.withBranch(sess), nil
 }
 
 // AddSessionDeletedHook registers a listener invoked whenever DeleteSession removes a session,
@@ -648,7 +669,12 @@ func (e *Engine) DeleteSession(sessionID string) error {
 }
 
 func (e *Engine) GetSessionSnapshot(params protocol.SessionGetParams) (protocol.SessionSnapshot, error) {
-	return e.store.GetSessionSnapshotWithParams(params)
+	snapshot, err := e.store.GetSessionSnapshotWithParams(params)
+	if err != nil {
+		return snapshot, err
+	}
+	snapshot.Session = e.withBranch(snapshot.Session)
+	return snapshot, nil
 }
 
 // Every attachment is a local file for the Agent, the way Zeron does it: providers
@@ -1000,6 +1026,7 @@ func (e *Engine) Subscribe(sessionID string, afterSeq int64) (*Subscription, err
 			if ev.Seq <= lastSent {
 				return true
 			}
+			ev = e.withEventBranch(ev)
 			for {
 				select {
 				case sub.out <- ev:
@@ -1088,6 +1115,7 @@ func (e *Engine) detachSubscriber(sub *subscriber) {
 }
 
 func (e *Engine) publish(ev protocol.SessionEvent) {
+	ev = e.withEventBranch(ev)
 	var dir string
 	e.pubMu.Lock()
 	switch ev.Kind {

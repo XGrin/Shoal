@@ -391,6 +391,7 @@ type Workspace struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	RootPath  string    `json:"root_path"`
+	Branch    string    `json:"branch,omitempty"`
 	Icon      string    `json:"icon,omitempty"`
 	RepoMeta  string    `json:"repo_meta,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -506,6 +507,7 @@ type Session struct {
 	ID                  string         `json:"id"`
 	WorkspaceID         string         `json:"workspace_id"`
 	CWD                 string         `json:"cwd,omitempty"`
+	Branch              string         `json:"branch,omitempty"`
 	ParentSessionID     string         `json:"parent_session_id,omitempty"`
 	SideParentSessionID string         `json:"side_parent_session_id,omitempty"`
 	Provider            Provider       `json:"provider"`

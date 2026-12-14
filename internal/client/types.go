@@ -193,6 +193,7 @@ type Session struct {
 	HostID              string
 	WorkspaceID         string
 	CWD                 string
+	Branch              string
 	ParentSessionID     string
 	SideParentSessionID string
 	Title               string

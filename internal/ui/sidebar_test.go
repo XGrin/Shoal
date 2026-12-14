@@ -1707,3 +1707,43 @@ func TestSidebarHideProjectRemovesTileAndGap(t *testing.T) {
 		t.Fatalf("two lines: hiding the project moved the title %.1fpt, want it untouched", d)
 	}
 }
+
+// The branch option of the sidebar menu takes the branch off the second line and puts it
+// back. The line shows where the session is checked out, which is not always the project
+// root.
+func TestSidebarBranchOption(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 900, 560)
+	defer tt.Close()
+	settleFrames(tt)
+	prefs := app.sidebarPrefs.Peek()
+	prefs.Recent, prefs.HideDevice, prefs.Expanded = false, true, true
+	app.setSidebarPrefs(prefs)
+	settleFrames(tt)
+	tt.Advance(700 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText("infra-tools · macOS · feat/ui") {
+		t.Fatal("the second line does not show the branch of the session's checkout")
+	}
+	toggle := func() {
+		t.Helper()
+		if err := tt.Click("侧边栏显示选项"); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		if err := tt.Click("分支"); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+	}
+	toggle()
+	if tt.HasText("feat/ui") || !tt.HasText("infra-tools · macOS") {
+		t.Fatal("the branch option off left the branch on the row")
+	}
+	toggle()
+	if !tt.HasText("infra-tools · macOS · feat/ui") {
+		t.Fatal("the branch option on did not bring the branch back")
+	}
+}

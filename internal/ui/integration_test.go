@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -798,4 +801,82 @@ func TestMobilePairingErrorsCertPinVerificationAndHostRemoval(t *testing.T) {
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads: %v", u)
 	}
+}
+
+// What a checkout has on its HEAD reaches the sidebar through the Engine's RPC: a
+// project says its root's branch, and a row its session's.
+func TestBranchReachesTheSidebar(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-b", "main"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "init"}} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	eng, err := engine.Open(engine.Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{&uiFakeAdapter{provider: protocol.ProviderCodex}}})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+	tok, _ := transport.GenerateToken()
+	ts := transport.NewTokenStore()
+	ts.AddToken("branch-test", tok)
+	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Close(ctx)
+		cancel()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ec := client.NewEngineClient(client.EngineClientOptions{PageSize: 20, DeltaCoalesce: -1})
+	ec.AddHost(client.HostConfig{ID: "local", Name: "Local · Test", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	if err := ec.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	ws, err := ec.AddWorkspace(ctx, "local", "repo", repo)
+	if err != nil || ws.Branch != "main" {
+		t.Fatalf("workspace over RPC: %+v err=%v", ws, err)
+	}
+	if _, err := ec.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, ""); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessions := ec.Sessions("local", "")
+	if len(sessions) != 1 || sessions[0].Branch != "main" {
+		t.Fatalf("session over RPC: %+v", sessions)
+	}
+
+	app := NewApp(ec, Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 900, 560)
+	defer tt.Close()
+	settleFrames(tt)
+	prefs := app.sidebarPrefs.Peek()
+	prefs.Expanded = true
+	app.setSidebarPrefs(prefs)
+	waitForUI(t, tt, 4*time.Second, "second line with the branch", func() bool {
+		return tt.HasText("repo · Local · Test · main")
+	})
+
+	// A change to the session's details, heard over a subscription, keeps the branch on
+	// the line: the event carries the whole session.
+	key := client.SessionKey{HostID: "local", SessionID: sessions[0].ID}
+	if _, _, _, err := ec.SessionDetail(key); err != nil {
+		t.Fatalf("SessionDetail: %v", err)
+	}
+	if err := ec.RenameSession(ctx, key, "分支仍在"); err != nil {
+		t.Fatalf("RenameSession: %v", err)
+	}
+	waitForUI(t, tt, 4*time.Second, "renamed session with its branch", func() bool {
+		return tt.HasText("分支仍在") && tt.HasText("repo · Local · Test · main")
+	})
 }

@@ -3224,6 +3224,7 @@ func convertProtocolWorkspace(hostID string, ws protocol.Workspace) Workspace {
 		HostID:   hostID,
 		Name:     ws.Name,
 		RootPath: ws.RootPath,
+		Branch:   ws.Branch,
 		Icon:     ws.Icon,
 	}
 }
@@ -3245,6 +3246,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		HostID:              hostID,
 		WorkspaceID:         ps.WorkspaceID,
 		CWD:                 ps.CWD,
+		Branch:              ps.Branch,
 		ParentSessionID:     ps.ParentSessionID,
 		SideParentSessionID: ps.SideParentSessionID,
 		Title:               ps.Title,

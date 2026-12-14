@@ -323,6 +323,16 @@ func (m *MockClient) RemoveWorkspace(_ context.Context, hostID, workspaceID stri
 	return nil
 }
 
+// branchLocked is the branch of a project's root, the checkout a new session gets.
+func (m *MockClient) branchLocked(hostID, workspaceID string) string {
+	for _, ws := range m.workspaces[hostID] {
+		if ws.ID == workspaceID {
+			return ws.Branch
+		}
+	}
+	return ""
+}
+
 func (m *MockClient) CreateSession(_ context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error) {
 	m.mu.Lock()
 	host, ok := m.hostLocked(hostID)
@@ -350,6 +360,7 @@ func (m *MockClient) CreateSession(_ context.Context, hostID, workspaceID string
 		ID:             id,
 		HostID:         hostID,
 		WorkspaceID:    workspaceID,
+		Branch:         m.branchLocked(hostID, workspaceID),
 		Title:          "新会话 / New session",
 		Provider:       provider,
 		Model:          model,
@@ -1047,6 +1058,7 @@ func (m *MockClient) seed() {
 			ID:             "sess-shoal-ui",
 			HostID:         "local-mac",
 			WorkspaceID:    "ws-shoal",
+			Branch:         "main",
 			Title:          "原生界面主题与自适应布局",
 			Provider:       ProviderClaude,
 			Model:          "claude-sonnet-4.6",
@@ -1158,6 +1170,7 @@ func (m *MockClient) seed() {
 			ID:             "sess-codex-stream",
 			HostID:         "local-mac",
 			WorkspaceID:    "ws-shoal",
+			Branch:         "main",
 			Title:          "Codex 流式输出与取消验证",
 			Provider:       ProviderCodex,
 			Model:          "gpt-5.4",
@@ -1230,6 +1243,7 @@ func (m *MockClient) seed() {
 			ID:             "sess-long-history",
 			HostID:         "local-mac",
 			WorkspaceID:    "ws-infra",
+			Branch:         "feat/ui",
 			Title:          "1000 条长会话虚拟化样本",
 			Provider:       ProviderClaude,
 			Model:          "claude-sonnet-4.6",
@@ -1249,6 +1263,7 @@ func (m *MockClient) seed() {
 			ID:             "sess-remote-edge",
 			HostID:         "nas-linux",
 			WorkspaceID:    "ws-edge",
+			Branch:         "release/2.4",
 			Title:          "WSS 证书轮换与断线补齐",
 			Provider:       ProviderCodex,
 			Model:          "gpt-5.4",
