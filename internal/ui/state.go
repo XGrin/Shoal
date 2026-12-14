@@ -57,6 +57,12 @@ type transcriptRow struct {
 	listRowEl  myui.Element
 }
 
+// Only the active turn still produces text. The Engine keeps a reply stopped by the
+// user marked streaming, so a row settles by turn rather than by session state.
+func transcriptItemDone(sess client.Session, it client.Item) bool {
+	return !it.Streaming || it.TurnID != sess.ActiveTurnID
+}
+
 func newTranscriptRow(it client.Item) *transcriptRow {
 	r := &transcriptRow{
 		turnID: it.TurnID, createdAt: it.CreatedAt,
@@ -1309,6 +1315,9 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	byID := make(map[string]*transcriptRow, len(items))
 	for i, it := range items {
 		r := newTranscriptRow(it)
+		if transcriptItemDone(sess, it) {
+			r.done.Set(true)
+		}
 		rows[i] = r
 		byID[r.id] = r
 	}
@@ -1685,6 +1694,9 @@ func (a *App) prependEarlierItems(earlier []client.Item, hasMore bool) {
 			continue
 		}
 		r := newTranscriptRow(it)
+		if transcriptItemDone(a.activeSess.Peek(), it) {
+			r.done.Set(true)
+		}
 		a.rowByID[r.id] = r
 		prepended = append(prepended, r)
 	}
@@ -3311,15 +3323,11 @@ func (a *App) applyEvent(ev client.Event) {
 		a.setActiveSession(sess)
 		a.activeSeq = a.client.SessionSeq(cur)
 		a.hasMoreItems.Set(a.client.SessionHasMore(cur))
-		terminalSession := sess.State == client.SessionIdle || sess.State == client.SessionError || sess.State == client.SessionWaitingSubagents
 		// Update existing rows in place so expanded tool panels and scroll anchors survive resync.
 		rows := make([]*transcriptRow, len(items))
 		byID := make(map[string]*transcriptRow, len(items))
 		for i, it := range items {
-			done := !it.Streaming
-			if terminalSession && (it.Kind == client.ItemThinking || it.Kind == client.ItemAssistantMessage) {
-				done = true
-			}
+			done := transcriptItemDone(sess, it)
 			if existing, ok := a.rowByID[it.ID]; ok {
 				existing.text.Set(it.Markdown)
 				existing.done.Set(done)
