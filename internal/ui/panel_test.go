@@ -1091,6 +1091,110 @@ func TestSideChatTitleSyncsWhilePanelCollapsed(t *testing.T) {
 	if !tt.HasText("架构报错分析") {
 		t.Fatalf("expected reopened panel tab to display updated title, texts=%v", tt.Texts())
 	}
+	st.activeTabID.Set("")
+	settlePanelAnim(tt)
+	if err := tt.Click("侧边对话分组"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	st.activeTabID.Set(tab.id)
+	settlePanelAnim(tt)
+	st.activeTabID.Set("")
+	settlePanelAnim(tt)
+	a.inspectorOpen.Set(false)
+	settlePanelAnim(tt)
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	if st.sideExpanded.Peek() || !tt.HasExactText("1") {
+		t.Fatal("side section reopened after remount", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestPanelSideListFold(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	st := newPanelSessionState()
+	p := &workspacePanel{App: a, state: st, panelTarget: panelTarget{host: "test", name: "mac", lang: LangZH}}
+	a.workspacesByH.Set(map[string][]client.Workspace{"test": {{ID: "ws", Name: "Shoal"}}})
+	st.sideChats.Set([]client.Session{{ID: "one", Title: "测试任务"}, {ID: "two", WorkspaceID: "ws", Title: "独立任务"}})
+	tt := myui.NewTester(func() { myui.Column().Children(func() { p.sideList(); myui.Text("列表下沿") }) }, 320, 600)
+	defer tt.Close()
+	settleFrames(tt)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+	}
+	click("Shoal")
+	if tt.HasText("独立任务") || !tt.HasText("测试任务") {
+		t.Fatal("project fold affected wrong sessions")
+	}
+	click("mac")
+	if tt.HasText("测试任务") {
+		t.Fatal("device fold left session visible")
+	}
+	click("无项目")
+	if tt.HasText("mac") {
+		t.Fatal("device visible under folded project")
+	}
+	click("无项目")
+	if !tt.HasText("mac") || tt.HasText("测试任务") {
+		t.Fatal("lost device fold")
+	}
+	click("mac")
+	if !tt.HasText("测试任务") || tt.HasText("独立任务") {
+		t.Fatal("device fold affected another project")
+	}
+
+	click("mac")
+	click("Shoal")
+	if !tt.HasText("独立任务") || tt.HasText("测试任务") {
+		t.Fatal("same device shared fold across projects")
+	}
+	h, ok := tt.Find("侧边对话分组")
+	if !ok || h.H < 22 {
+		t.Fatal("heading hit area", h)
+	}
+	full, _ := tt.Find("列表下沿")
+	tt.ClickAt(myui.Point{X: h.X + h.W - 5, Y: h.Y + 2})
+	tt.Advance(120 * time.Millisecond)
+	a.sessionsByH.Set(map[string][]client.Session{"other": {{ID: "unrelated"}}})
+	a.sidebarPrefs.Set(a.sidebarPrefs.Peek())
+	st.sideChats.Set(st.sideChats.Peek())
+	tt.Frame()
+	if mid, ok := tt.Find("列表下沿"); !ok || mid.Y >= full.Y || mid.Y <= h.Y+h.H+6 {
+		t.Fatal("refresh interrupted collapse", mid, full, h)
+	}
+	click("侧边对话分组")
+	if !tt.HasText("独立任务") {
+		t.Fatal("failed to reverse collapse")
+	}
+	click("侧边对话分组")
+	if !tt.HasText("2") || tt.HasText("Shoal") {
+		t.Fatal("folded count missing")
+	}
+	if err := tt.Focus("侧边对话分组"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, myui.KeyEnter)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText("独立任务") {
+		t.Fatal("keyboard did not expand section")
+	}
+	longName := "VeryLongProjectNameWithoutSpacesVeryLongProjectNameWithoutSpaces"
+	a.workspacesByH.Set(map[string][]client.Workspace{"test": {{ID: "ws", Name: longName}}})
+	settleFrames(tt)
+	if r, ok := tt.Find(longName); !ok || r.X+r.W > 320 || r.H > 30 {
+		t.Fatal("project label overflow", r)
+	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatal(u)
 	}

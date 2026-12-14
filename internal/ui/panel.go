@@ -103,6 +103,8 @@ type panelTab struct {
 // panelSessionState persists open tabs, live PTY terminals, and Git/Files/History
 // UI state per session scope across tab switches and panel open/close cycles.
 type panelSessionState struct {
+	sideExpanded     *myui.Signal[bool]
+	sideFolded       *myui.Signal[[]client.SidebarGroupKey]
 	tabs             *myui.Signal[[]*panelTab]
 	activeTabID      *myui.Signal[string] // "" = Panel Home
 	nextTermNum      int
@@ -125,16 +127,18 @@ type panelSessionState struct {
 
 func newPanelSessionState() *panelSessionState {
 	return &panelSessionState{
-		tabs:        myui.NewSignalFunc([]*panelTab(nil), nil),
-		activeTabID: myui.NewSignal(""),
-		branch:      myui.NewSignal(""),
-		dirtyCount:  myui.NewSignal(0),
-		ahead:       myui.NewSignal(0),
-		behind:      myui.NewSignal(0),
-		sideChats:   myui.NewSignalFunc([]client.Session(nil), nil),
-		git:         newPanelGitState(),
-		history:     newPanelHistoryState(),
-		files:       newPanelFilesState(),
+		sideExpanded: myui.NewSignal(true),
+		sideFolded:   myui.NewSignalFunc([]client.SidebarGroupKey(nil), nil),
+		tabs:         myui.NewSignalFunc([]*panelTab(nil), nil),
+		activeTabID:  myui.NewSignal(""),
+		branch:       myui.NewSignal(""),
+		dirtyCount:   myui.NewSignal(0),
+		ahead:        myui.NewSignal(0),
+		behind:       myui.NewSignal(0),
+		sideChats:    myui.NewSignalFunc([]client.Session(nil), nil),
+		git:          newPanelGitState(),
+		history:      newPanelHistoryState(),
+		files:        newPanelFilesState(),
 	}
 }
 

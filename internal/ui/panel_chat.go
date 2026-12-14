@@ -3,8 +3,8 @@ package ui
 import (
 	"bytes"
 	"context"
-
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -128,10 +128,31 @@ func (p *workspacePanel) deleteSideChatSession(key client.SessionKey) {
 	}()
 }
 
+func (p *workspacePanel) sideGroup(key client.SidebarGroupKey, label func() string, pad float32, header, children func()) {
+	folded := p.state.sideFolded
+	open := myui.NewMemo(func() bool { return !slices.Contains(folded.Get(), key) })
+	row := myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8, 0, pad), s.Align(s.Center), s.Gap(8), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+		if open.Peek() {
+			folded.Set(append(slices.Clone(folded.Peek()), key))
+		} else {
+			folded.Set(withoutKey(folded.Peek(), key))
+		}
+	})
+	if key.Section == "device" {
+		sidebarTree(row, pad, true)
+	}
+	row.Children(header)
+	animatedReveal(open.Get, false, children, nil)
+}
+
 func (p *workspacePanel) sideList() {
-	expanded := myui.NewSignal(true)
-	myui.Dynamic(func() {
-		prefs := p.sidebarPrefs.Get()
+	expanded := p.state.sideExpanded
+	type sideGroups struct {
+		ids   []string
+		items map[string][]client.Session
+		count int
+	}
+	groups := myui.NewMemoFunc(func() sideGroups {
 		byID := make(map[string]client.Session)
 		for _, ss := range p.state.sideChats.Get() {
 			byID[ss.ID] = ss
@@ -142,9 +163,6 @@ func (p *workspacePanel) sideList() {
 					byID[ss.ID] = ss
 				}
 			}
-		}
-		if len(byID) == 0 {
-			return
 		}
 		rows := make([]client.Session, 0, len(byID))
 		for _, ss := range byID {
@@ -160,19 +178,32 @@ func (p *workspacePanel) sideList() {
 			return strings.Compare(a.ID, b.ID)
 		})
 
-		// Collapsible section heading with quick "+" new-side-chat button (matching Zeron panel/home.luau).
+		g := sideGroups{items: make(map[string][]client.Session), count: len(rows)}
+		for _, ss := range rows {
+			id := ss.WorkspaceID
+			if _, ok := g.items[id]; !ok {
+				g.ids = append(g.ids, id)
+			}
+			g.items[id] = append(g.items[id], ss)
+		}
+		return g
+	}, nil)
+	ids := myui.NewMemoFunc(func() []string { return groups.Get().ids }, slices.Equal[[]string])
+	myui.Show(func() bool { return len(ids.Get()) > 0 }, func() {
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Padding(20, 4, 6, 8), s.NoShrink(true),
+			s.Padding(20, 4, 6, 2), s.NoShrink(true),
 		).Children(func() {
 			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+				s.Height(24), s.Align(s.Center), s.Padding(0, 6), s.Radius(6), s.Hover(s.Background(colRowHover)),
 				s.Cursor(s.CursorPointer), s.Grow(1),
-			).Role(myui.RoleButton).Label(p.tr("侧边对话", "Side chats")).OnClick(func() {
+			).Focusable().Role(myui.RoleButton).Label(p.tr("侧边对话分组", "Side chat group")).OnClick(func() {
 				expanded.Set(!expanded.Peek())
 			}).Children(func() {
-				foldChevron(expanded.Get, 10, colTextTertiary)
-				myui.Text(p.tr("侧边对话", "Side chats")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary))
+				myui.Text(p.tr("侧边对话", "Side chats")).Style(s.Grow(1), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary))
+				myui.Show(func() bool { return !expanded.Get() }, func() {
+					myui.Text(func() string { return strconv.Itoa(groups.Get().count) }).Style(s.FontSize(11), s.TextColor(colTextSecondary))
+				})
 			})
 			myui.Row().Style(
 				s.Width(22), s.Height(22), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
@@ -184,90 +215,77 @@ func (p *workspacePanel) sideList() {
 			})
 		})
 
-		cp := stringsFor(p.panelTarget.lang)
-		type wsGroup struct {
-			wsID  string
-			ws    client.Workspace
-			items []client.Session
-		}
-		groupIdx := make(map[string]int)
-		var groups []wsGroup
-		for _, ss := range rows {
-			idx, ok := groupIdx[ss.WorkspaceID]
-			if !ok {
-				idx = len(groups)
-				groupIdx[ss.WorkspaceID] = idx
-				groups = append(groups, wsGroup{wsID: ss.WorkspaceID, ws: p.workspaceFor(p.host, ss.WorkspaceID)})
-			}
-			groups[idx].items = append(groups[idx].items, ss)
-		}
-		myui.Show(expanded.Get, func() {
-			myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				for _, g := range groups {
-					ws := g.ws
-					projName := ws.Name
-					if projName == "" {
-						projName = cp.NoProject
+		animatedReveal(expanded.Get, false, func() {
+			myui.For(ids.Get, func(id string) string { return id }, func(id string) {
+				ws := myui.NewMemo(func() client.Workspace { return p.workspaceFor(p.host, id) })
+				name := func() string {
+					if n := ws.Get().Name; n != "" {
+						return n
 					}
-					myui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
-						myui.Row().Style(s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.Gap(8)).Children(func() {
-							if ws.ID != "" {
-								projectTile(ws, 16)
-							} else {
-								sidebarProjectIcon(prefs, ws)
-							}
-							myui.Text(projName).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1))
-						})
-						device := myui.Row().Style(s.Height(28), s.Padding(0, 28), s.Gap(8), s.Align(s.Center))
-						sidebarTree(device, 28, true)
-						device.Children(func() {
-							glyph(icLaptop, 13, colBarInk)
-							myui.Text(p.name).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-						})
-						for i, ss := range g.items {
-							ss := ss
-							isOpen := func() bool {
-								for _, tab := range p.state.tabs.Get() {
-									if tab.kind == tabSideChat && tab.sessionID == ss.ID {
-										return true
-									}
-								}
-								return false
-							}
-							row := myui.Row().Style(
-								s.Height(32), s.Align(s.Center), s.Gap(8), s.Padding(0, 8, 0, 48),
-								s.When(isOpen, s.Background(colSurfaceSubtle)),
-								s.Hover(s.Background(colRowHover)), s.Radius(7), s.Cursor(s.CursorPointer),
-							).Focusable().Role(myui.RoleButton).Label(displaySessionTitle(cp, ss.Title)).OnClick(func() {
-								p.openSideChatTab(ss)
-							}).ContextMenu(func(m *myui.Menu) {
-								m.Item(p.tr("打开", "Open")).OnClick(func() { p.openSideChatTab(ss) })
-								m.Item(p.tr("在主窗口打开", "Open in main")).OnClick(func() {
-									p.inspectorExpanded.Set(false)
-									p.selectSession(ss.Key(), false)
-								})
-								m.Separator()
-								m.Item(p.tr("删除", "Delete")).Danger().OnClick(func() {
-									p.deleteSideChatSession(ss.Key())
-								})
-							})
-							sidebarTree(row, 48, i == len(g.items)-1)
-							row.Children(func() {
-								if ss.State == client.SessionRunning {
-									thinkingSpinnerSized(13)
-								} else if ss.State == client.SessionWaitingApproval || ss.State == client.SessionError {
-									agentStatusIcon(ss.State, 13)
-								} else {
-									agentMark(ss.Provider, 13)
-								}
-								myui.Text(displaySessionTitle(cp, ss.Title)).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-								myui.Text(formatSessionElapsed(ss, time.Now(), p.panelTarget.lang)).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
-							})
-						}
-					})
+					return stringsFor(p.panelTarget.lang).NoProject
 				}
+				p.sideGroup(client.SidebarGroupKey{Workspace: id}, name, 8, func() {
+					myui.DynamicOn(func() bool { return p.sidebarPrefs.Get().HideProject }, func(hidden bool) {
+						myui.Dynamic(func() { sidebarProjectIcon(client.SidebarPrefs{HideProject: hidden}, ws.Get()) })
+					})
+					myui.Text(name).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+				}, func() {
+					p.sideGroup(client.SidebarGroupKey{Section: "device", Workspace: id, Host: p.host}, func() string { return p.name }, 28, func() {
+						glyph(icLaptop, 13, colBarInk)
+						myui.Text(p.name).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+					}, func() {
+						items := myui.NewMemoFunc(func() []client.Session { return groups.Get().items[id] }, slices.Equal[[]client.Session])
+						myui.Dynamic(func() {
+							rows := items.Get()
+							for i, ss := range rows {
+								p.sideSessionRow(ss, i == len(rows)-1)
+							}
+						})
+					})
+				})
 			})
+		}, nil)
+	})
+}
+
+func (p *workspacePanel) sideSessionRow(ss client.Session, last bool) {
+	cp := stringsFor(p.panelTarget.lang)
+	isOpen := func() bool {
+		for _, tab := range p.state.tabs.Get() {
+			if tab.kind == tabSideChat && tab.sessionID == ss.ID {
+				return true
+			}
+		}
+		return false
+	}
+	row := myui.Row().Style(
+		s.Height(32), s.Align(s.Center), s.Gap(8), s.Padding(0, 8, 0, 48),
+		s.When(isOpen, s.Background(colSurfaceSubtle)),
+		s.Hover(s.Background(colRowHover)), s.Radius(7), s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).Label(displaySessionTitle(cp, ss.Title)).OnClick(func() {
+		p.openSideChatTab(ss)
+	}).ContextMenu(func(m *myui.Menu) {
+		m.Item(p.tr("打开", "Open")).OnClick(func() { p.openSideChatTab(ss) })
+		m.Item(p.tr("在主窗口打开", "Open in main")).OnClick(func() {
+			p.inspectorExpanded.Set(false)
+			p.selectSession(ss.Key(), false)
 		})
+		m.Separator()
+		m.Item(p.tr("删除", "Delete")).Danger().OnClick(func() {
+			p.deleteSideChatSession(ss.Key())
+		})
+	})
+	sidebarTree(row, 48, last)
+	row.Children(func() {
+		if ss.State == client.SessionRunning {
+			thinkingSpinnerSized(13)
+		} else if ss.State == client.SessionWaitingApproval || ss.State == client.SessionError {
+			agentStatusIcon(ss.State, 13)
+		} else {
+			agentMark(ss.Provider, 13)
+		}
+		myui.Text(displaySessionTitle(cp, ss.Title)).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+		myui.Text(formatSessionElapsed(ss, time.Now(), p.panelTarget.lang)).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
 	})
 }
 
