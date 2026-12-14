@@ -1708,6 +1708,61 @@ func TestSidebarHideProjectRemovesTileAndGap(t *testing.T) {
 	}
 }
 
+// Resting on a session row shows its card, as Zeron's: the title, then when it was
+// active, the host, the project and the branch. It goes as the pointer leaves.
+func TestSidebarSessionCard(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 900, 560)
+	defer tt.Close()
+	settleFrames(tt)
+	prefs := app.sidebarPrefs.Peek()
+	prefs.Recent, prefs.HideDevice = false, true
+	app.setSidebarPrefs(prefs)
+	settleFrames(tt)
+	tt.Advance(700 * time.Millisecond)
+	settleFrames(tt)
+	r, ok := tt.Find("WSS 证书轮换与断线补齐")
+	if !ok {
+		t.Fatal("row not shown")
+	}
+	tt.MoveTo(r.Center())
+	tt.Advance(100 * time.Millisecond)
+	if _, ok := tt.Find("release/2.4"); ok {
+		t.Fatal("card shows before the pointer rests")
+	}
+	tt.Advance(1200 * time.Millisecond)
+	settleFrames(tt)
+	var branch myui.Rect
+	for _, want := range []string{"release/2.4", "homelab-nas", "edge-gateway"} {
+		// The project header carries its name too; the card's line sits beside the sidebar.
+		line, ok := tt.Find(want)
+		if !ok || line.X < 280 {
+			t.Fatalf("card line %q missing or not beside the sidebar: ok=%v rect=%+v", want, ok, line)
+		}
+		if want == "release/2.4" {
+			branch = line
+		}
+	}
+	// Into the card, across the gap: it waits for the pointer and stays.
+	tt.MoveTo(branch.Center())
+	tt.Advance(50 * time.Millisecond)
+	settleFrames(tt)
+	if _, ok := tt.Find("release/2.4"); !ok {
+		t.Fatal("card goes as the pointer moves into it")
+	}
+	tt.Advance(1200 * time.Millisecond)
+	settleFrames(tt)
+	if _, ok := tt.Find("release/2.4"); !ok {
+		t.Fatal("card goes while the pointer rests in it")
+	}
+	tt.MoveTo(myui.Point{X: 890, Y: 8})
+	tt.Advance(700 * time.Millisecond)
+	settleFrames(tt)
+	if _, ok := tt.Find("release/2.4"); ok {
+		t.Fatal("card stays after the pointer leaves")
+	}
+}
+
 // The branch option of the sidebar menu takes the branch off the second line and puts it
 // back. The line shows where the session is checked out, which is not always the project
 // root.
@@ -1742,6 +1797,18 @@ func TestSidebarBranchOption(t *testing.T) {
 	if tt.HasText("feat/ui") || !tt.HasText("infra-tools · macOS") {
 		t.Fatal("the branch option off left the branch on the row")
 	}
+	if r, ok := tt.Find("1000 条长会话虚拟化样本"); !ok {
+		t.Fatal("row not shown")
+	} else {
+		tt.MoveTo(r.Center())
+	}
+	tt.Advance(1200 * time.Millisecond)
+	settleFrames(tt)
+	if line, ok := tt.Find("feat/ui"); !ok || line.X < 280 {
+		t.Fatalf("the card does not show the branch: ok=%v rect=%+v", ok, line)
+	}
+	tt.MoveTo(myui.Point{X: 890, Y: 8})
+	tt.Advance(400 * time.Millisecond)
 	toggle()
 	if !tt.HasText("infra-tools · macOS · feat/ui") {
 		t.Fatal("the branch option on did not bring the branch back")

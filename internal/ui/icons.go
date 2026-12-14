@@ -20,6 +20,7 @@ var (
 	icFolder     = parseIcon(`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`)
 	icSubagent   = parseIcon(`<path d="M3 4 21 11 12 14 9 22 Z" />`)
 	icDone       = parseIcon(`<circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/>`)
+	icClock      = parseIcon(`<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>`)
 	icChevUp     = parseIcon(`<polyline points="6 15 12 9 18 15"/>`)
 	icChevDown   = parseIcon(`<polyline points="6 9 12 15 18 9"/>`)
 	icChevRight  = parseIcon(`<polyline points="9 6 15 12 9 18"/>`)

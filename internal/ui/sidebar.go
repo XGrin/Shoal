@@ -345,14 +345,31 @@ func (a *App) desktopSidebar() {
 			effState := sidebarRowStatus(sess, subs[sKey], v.needsApproval[sKey])
 			label := displaySessionTitle(cp, sess.Title)
 			hover := myui.NewSignal(false)
+			host := client.Host{}
+			for _, h := range a.hosts.Peek() {
+				if h.ID == sess.HostID {
+					host = h
+				}
+			}
 			editing := myui.NewMemo(func() bool { return canRename && a.sessionRenaming.Get() == sKey })
 			pad := 8 + float32(depth)*21
 			// A row outside its project header (shelves, custom sections, the flat Activity and
 			// session lists) has no group title to borrow device and project from. Like Zeron it
 			// says where it lives on the second line; under Compact it keeps one line with the
-			// project tile as its lead and no device text.
+			// project tile as its lead, and where it lives is on the second line and the card.
 			ws := v.ws[client.SidebarGroupKey{Host: sess.HostID, Workspace: sess.WorkspaceID}]
 			loose := section != "" || prefs.Recent || prefs.SkipProject && prefs.HideDevice
+			// Where the session lives: the second line, and the hover card.
+			details := []string{}
+			if ws.Name != "" && !prefs.HideProject {
+				details = append(details, ws.Name)
+			}
+			if !prefs.HideLocation {
+				details = append(details, names[sess.HostID])
+			}
+			if !prefs.HideBranch && sess.Branch != "" {
+				details = append(details, sess.Branch)
+			}
 			row := menuTriggerRow().Style(myui.Animate(&myui.Transition{Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: v.slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}), s.Dynamic(func() s.Attr {
 				return s.Of(s.Width(s.Fill), s.Height(30+16*expanded.Get()), s.Padding(0, 8, 0, pad), s.Radius(7), s.Align(s.Center), s.Gap(6), selectableRow(selectedKey.Get() == sKey), s.Cursor(s.CursorPointer))
 			})).Focusable().Role(myui.RoleButton).Label(fmt.Sprintf("%s · %s · %s", label, sess.Provider, sessionStatusText(cp, effState))).DragFrom(func() any {
@@ -412,9 +429,6 @@ func (a *App) desktopSidebar() {
 						agentMark(sess.Provider, 14)
 					})
 				})
-				if len(names) > 1 && prefs.HideDevice && !loose {
-					myui.Text(names[sess.HostID]).Style(s.MaxWidth(64), s.MaxLines(1), s.FontSize(10), s.TextColor(colTextTertiary))
-				}
 				if !loose && (depth == 0 || prefs.SkipProject) {
 					sidebarProjectIcon(prefs, ws)
 				}
@@ -445,16 +459,6 @@ func (a *App) desktopSidebar() {
 					myui.Dynamic(func() {
 						if !detailsMounted.Get() {
 							return
-						}
-						details := []string{}
-						if ws.Name != "" && !prefs.HideProject {
-							details = append(details, ws.Name)
-						}
-						if !prefs.HideLocation {
-							details = append(details, names[sess.HostID])
-						}
-						if !prefs.HideBranch && sess.Branch != "" {
-							details = append(details, sess.Branch)
 						}
 						myui.Row().Style(s.Gap(4), s.Align(s.Center), s.Dynamic(func() s.Attr { return s.Of(s.Opacity(expanded.Get()), s.Height(15*expanded.Get())) })).Children(func() {
 							if loose && ws.ID != "" && !prefs.HideProject {
@@ -495,6 +499,11 @@ func (a *App) desktopSidebar() {
 					row.ScrollIntoView(myui.ScrollIntoViewOptions{})
 				}
 			}
+			// Where the session lives, for whoever rests on the row: a preview card, which
+			// waits for the pointer on its way in and goes on a press elsewhere.
+			myui.PreviewCardBase(row, func(panel myui.Element) {
+				a.sessionCard(panel, sess, ws, host, elapsedClock.Get)
+			}, myui.PreviewCardOptions{Placement: myui.Placement{Side: myui.SideRight, Offset: 8}})
 		}
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).OnDrop(func(source client.SessionKey, _ myui.Point) {
 			a.returnSessionToMain(source)
