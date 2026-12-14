@@ -128,6 +128,7 @@ type Engine struct {
 	cleanupMu             sync.Mutex
 	pinMu                 sync.Mutex
 	inFlightWorktrees     map[string]int
+	githubCache           *githubHistoryCache
 	dataDir               string
 	engineID              string
 	hostname              string
@@ -222,6 +223,7 @@ func Open(cfg Config) (*Engine, error) {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	e := &Engine{
 		inFlightWorktrees:     make(map[string]int),
+		githubCache:           newGitHubHistoryCache(filepath.Join(cfg.DataDir, "cache", "github")),
 		dataDir:               cfg.DataDir,
 		engineID:              engineID,
 		hostname:              hostname,

@@ -67,6 +67,14 @@ func TestComposerAcrossEngine(t *testing.T) {
 	if _, err = c.Complete(ctx, "local", p); err == nil {
 		t.Fatal("mixed workspaces accepted")
 	}
+	link := protocol.LinkChange{URL: "https://github.com/a/b/issues/42"}
+	if err := c.ChangeGitHubLink(ctx, sess.Key(), link); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := eng.Store().GetSession(sess.ID)
+	if err != nil || len(linked.GitHub) != 1 || linked.GitHub[0] != link.URL {
+		t.Fatal(linked, err)
+	}
 	renamed := make(chan struct{}, 1)
 	unsubscribe := c.Subscribe(func(ev client.Event) {
 		if ev.Kind == client.EventSessionUpdated && ev.Session != nil && ev.Session.Key() == sess.Key() && ev.Session.Title == "renamed" {

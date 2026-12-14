@@ -364,6 +364,7 @@ type App struct {
 	panelListenerSeq            uint64
 	panelListeners              map[uint64]func(client.Event)
 	panelSessions               map[string]*panelSessionState
+	githubAvatars               map[string]githubBitmap
 	inspectorWidth              *myui.Signal[float32]
 	router                      *myui.Router
 	listEl                      *myui.ListElement[*transcriptRow, string]
@@ -540,6 +541,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		inspectorWidth:       myui.NewSignal[float32](380),
 		panelListeners:       make(map[uint64]func(client.Event)),
 		panelSessions:        make(map[string]*panelSessionState),
+		githubAvatars:        make(map[string]githubBitmap),
 		router:               myui.NewRouter("/hosts"),
 		unseenSinceScroll:    myui.NewSignal(0),
 		bannerErr:            myui.NewSignal(""),

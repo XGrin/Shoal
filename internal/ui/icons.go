@@ -85,6 +85,30 @@ func glyph(ic *myui.SVG, size float32, col s.Color) myui.Element {
 
 // iconBtn draws a quiet borderless chrome button (hover wash only, zero borders).
 func iconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
+	el := iconButtonBase(label, onClick)
+	el.Children(func() { glyph(ic, 15, colBarInk) })
+	return el
+}
+
+// Keep the angle outside the result view so a fast response cannot cut a turn short.
+func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func() {
+	turns := myui.NewSignal(0)
+	angle := myui.AnimateTo(func() float32 { return float32(turns.Get()) * 360 }, myui.Animation{Duration: 460 * time.Millisecond, Ease: myui.CubicBezier(.3, 0, .2, 1)})
+	return func() {
+		el := iconButtonBase(label, func() {
+			if busy.Peek() {
+				return
+			}
+			turns.Set(turns.Peek() + 1)
+			reload()
+		}).Disabled(busy.Get)
+		el.Children(func() {
+			glyph(icRefresh, 15, colBarInk).Style(s.Rotate(angle.Get), s.When(busy.Get, s.TextColor(colTextTertiary)))
+		})
+	}
+}
+
+func iconButtonBase(label any, onClick func()) myui.Element {
 	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
@@ -98,9 +122,6 @@ func iconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
 	case func() string:
 		el.Label(v)
 	}
-	el.Children(func() {
-		glyph(ic, 15, colBarInk)
-	})
 	return el
 }
 

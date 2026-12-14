@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,7 +235,7 @@ func (p *workspacePanel) sideList() {
 						glyph(icLaptop, 13, colBarInk)
 						myui.Text(p.name).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 					}, func() {
-						items := myui.NewMemoFunc(func() []client.Session { return groups.Get().items[id] }, slices.Equal[[]client.Session])
+						items := myui.NewMemoFunc(func() []client.Session { return groups.Get().items[id] }, func(a, b []client.Session) bool { return reflect.DeepEqual(a, b) })
 						myui.Dynamic(func() {
 							rows := items.Get()
 							for i, ss := range rows {

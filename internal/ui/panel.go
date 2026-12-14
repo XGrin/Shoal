@@ -77,6 +77,9 @@ type panelTabKind uint8
 const (
 	tabChanges panelTabKind = iota + 1
 	tabHistory
+	tabRevision
+	tabGitHub
+	tabLinked
 	tabFiles
 	tabTerminal
 	tabSideChat
@@ -84,6 +87,10 @@ const (
 )
 
 type panelTab struct {
+	detail       *panelHistoryState
+	githubURL    string
+	reviewDraft  *myui.Signal[string]
+	revision     string
 	id           string
 	kind         panelTabKind
 	title        *myui.Signal[string]
@@ -103,6 +110,7 @@ type panelTab struct {
 // panelSessionState persists open tabs, live PTY terminals, and Git/Files/History
 // UI state per session scope across tab switches and panel open/close cycles.
 type panelSessionState struct {
+	githubStates     *myui.Signal[map[string]string]
 	sideExpanded     *myui.Signal[bool]
 	sideFolded       *myui.Signal[[]client.SidebarGroupKey]
 	tabs             *myui.Signal[[]*panelTab]
@@ -126,6 +134,7 @@ type panelSessionState struct {
 
 func newPanelSessionState() *panelSessionState {
 	return &panelSessionState{
+		githubStates: myui.NewSignalFunc(map[string]string{}, nil),
 		sideExpanded: myui.NewSignal(true),
 		sideFolded:   myui.NewSignalFunc([]client.SidebarGroupKey(nil), nil),
 		tabs:         myui.NewSignalFunc([]*panelTab(nil), nil),
@@ -142,6 +151,9 @@ func newPanelSessionState() *panelSessionState {
 }
 
 func (st *panelSessionState) closeResources() {
+	if st.history != nil && st.history.cancelHistory != nil {
+		st.history.cancelHistory()
+	}
 	for _, tab := range st.tabs.Peek() {
 		if tab.conversation != nil {
 			tab.conversation.lane.close()
@@ -480,9 +492,13 @@ func (a *App) inspectorView() {
 					}
 					switch tab.kind {
 					case tabChanges:
-						p.gitChangesView()
-					case tabHistory:
-						p.gitHistoryView()
+						p.gitWorkspaceView(nil, nil)
+					case tabHistory, tabRevision:
+						p.gitHistoryView(tab)
+					case tabLinked:
+						p.linkedItems()
+					case tabGitHub:
+						p.githubView(tab)
 					case tabFiles:
 						p.filesView()
 					case tabTerminal:
@@ -519,6 +535,8 @@ func (p *workspacePanel) tabLabel(tab *panelTab) string {
 	switch tab.kind {
 	case tabChanges:
 		return p.tr("更改", "Changes")
+	case tabLinked:
+		return p.tr("已关联项", "Linked items")
 	case tabHistory:
 		return p.tr("历史", "History")
 	case tabFiles:
@@ -785,7 +803,13 @@ func (p *workspacePanel) tabIcon(tab *panelTab) {
 	switch tab.kind {
 	case tabChanges:
 		glyph(icPanelChanges, 13, colBarInk)
-	case tabHistory:
+	case tabLinked:
+		glyph(icGitHubLink, 13, colBarInk)
+	case tabGitHub:
+		myui.Dynamic(func() {
+			githubStatusIcon(tab.githubURL, p.state.githubStates.Get()[tab.githubURL])
+		})
+	case tabHistory, tabRevision:
 		glyph(icPanelHistory, 13, colBarInk)
 	case tabFiles:
 		glyph(icFolder, 13, colBarInk)
@@ -1069,6 +1093,7 @@ func (p *workspacePanel) home() {
 					choices = append(choices,
 						homeChoice{icPanelChanges, p.tr("更改", "Changes"), "status"},
 						homeChoice{icPanelHistory, p.tr("历史", "History"), "history"},
+						homeChoice{icGitHubLink, p.tr("已关联项", "Linked items"), "linked"},
 					)
 				}
 				for _, v := range choices {
@@ -1083,6 +1108,8 @@ func (p *workspacePanel) home() {
 							p.openFilesTab()
 						case "status":
 							p.openChangesTab()
+						case "linked":
+							p.state.openLinkedItems()
 						case "history":
 							p.openHistoryTab()
 						}

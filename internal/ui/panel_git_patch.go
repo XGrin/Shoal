@@ -14,7 +14,7 @@ import (
 )
 
 // Each expanded row owns its request. Closing one row cannot replace another row's patch.
-func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool) {
+func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool, revision string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	myui.OnCleanup(cancel)
 	result := myui.NewSignal[*client.DiffFile](nil)
@@ -23,7 +23,11 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool) {
 	fetch := func() {
 		reqSeq++
 		seq := reqSeq
-		req := protocol.RepositoryRequest{WorkspaceID: p.workspace, Checkout: p.dir, SessionID: p.parent, Action: "diff", Path: file, Scope: g.scope.Peek(), Branch: g.base}
+		req := protocol.RepositoryRequest{WorkspaceID: p.workspace, Checkout: p.dir, SessionID: p.parent, Action: "diff", Path: file, Revision: revision}
+		if revision == "" {
+			req.Scope = g.scope.Peek()
+			req.Branch = g.base
+		}
 		go func() {
 			timed, stop := context.WithTimeout(ctx, 20*time.Second)
 			defer stop()
@@ -50,12 +54,14 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool) {
 	fetch()
 	// Silently refresh diff when repository status updates, preserving DiffState and open
 	// line comments whenever this file's before/after text did not change.
-	myui.Watch(g.status.Get, func(cur, prev *protocol.RepositoryResult) {
-		if cur == nil || cur == prev {
-			return
-		}
-		fetch()
-	})
+	if revision == "" {
+		myui.Watch(g.status.Get, func(cur, prev *protocol.RepositoryResult) {
+			if cur == nil || cur == prev {
+				return
+			}
+			fetch()
+		})
+	}
 	notice := func(text string, isErr bool) {
 		col := colTextTertiary
 		if isErr {
@@ -95,7 +101,9 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool) {
 		d.Wrap = g.wrap.Get()
 		d.FitContent = inline
 		d.Theme = &editor.Theme{Background: colSurfaceRaised}
-		p.gitComments(d, file)
+		if revision == "" {
+			p.gitComments(d, file)
+		}
 		if inline {
 			editor.DiffView(d).Style(s.Width(s.Fill))
 			return

@@ -501,6 +501,7 @@ func (u ContextUsage) Valid() bool {
 
 // Session represents a persisted conversation and its most recently selected provider.
 type Session struct {
+	GitHub              []string       `json:"github,omitempty"`
 	Usage               ContextUsage   `json:"context_usage,omitzero"`
 	ID                  string         `json:"id"`
 	WorkspaceID         string         `json:"workspace_id"`
@@ -670,6 +671,7 @@ type DelegateParams struct {
 }
 
 type SessionUpdateParams struct {
+	GitHub         *LinkChange     `json:"github,omitempty"`
 	SessionID      string          `json:"session_id"`
 	Title          *string         `json:"title,omitempty"`
 	Status         *SessionStatus  `json:"status,omitempty"`

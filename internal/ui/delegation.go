@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -116,7 +117,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 	children := myui.NewMemoFunc(func() []subagentEntry {
 		parent := a.activeKey.Get()
 		return collectSubagents(parent, a.sessionsByH.Get()[parent.HostID], a.rows.Get(), true)
-	}, slices.Equal[[]subagentEntry])
+	}, func(a, b []subagentEntry) bool { return reflect.DeepEqual(a, b) })
 	hasActiveChildren := func() bool {
 		for _, c := range children.Get() {
 			if isSubagentActive(c.State) {

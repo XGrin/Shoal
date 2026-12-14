@@ -1201,6 +1201,8 @@ func toolVerb(name string, status client.ToolStatus, lang Lang) string {
 		return [2]string{"列出会话", "List sessions"}[lang]
 	case "shoal_sessions_search":
 		return [2]string{"搜索会话", "Search sessions"}[lang]
+	case "shoal_link_github":
+		return [2]string{"关联 GitHub", "Link GitHub"}[lang]
 	case "shoal_sessions_read":
 		return [2]string{"读取会话", "Read session"}[lang]
 	case "Delegation", "shoal_subagents_start", "shoal_subagents_start_many":

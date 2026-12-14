@@ -3,20 +3,22 @@ package protocol
 const MethodRepository = "workspace.repository"
 
 type RepositoryRequest struct {
-	SessionID    string   `json:"session_id,omitempty"`
-	WorkspaceID  string   `json:"workspace_id"`
-	Checkout     string   `json:"checkout,omitempty"`
-	Action       string   `json:"action"`
-	Path         string   `json:"path,omitempty"`
-	Paths        []string `json:"paths,omitempty"`
-	Revision     string   `json:"revision,omitempty"`
-	Message      string   `json:"message,omitempty"`
-	Scope        string   `json:"scope,omitempty"` // "working" (default) / "branch" / "turn"
-	Branch       string   `json:"branch,omitempty"`
-	TrackRef     string   `json:"track_ref,omitempty"`
-	CreateBranch bool     `json:"create_branch,omitempty"`
-	Amend        bool     `json:"amend,omitempty"`
-	All          bool     `json:"all,omitempty"`
+	RefreshGitHub bool     `json:"refresh_github,omitempty"`
+	GitHubURL     string   `json:"github_url,omitempty"`
+	SessionID     string   `json:"session_id,omitempty"`
+	WorkspaceID   string   `json:"workspace_id"`
+	Checkout      string   `json:"checkout,omitempty"`
+	Action        string   `json:"action"`
+	Path          string   `json:"path,omitempty"`
+	Paths         []string `json:"paths,omitempty"`
+	Revision      string   `json:"revision,omitempty"`
+	Message       string   `json:"message,omitempty"`
+	Scope         string   `json:"scope,omitempty"` // "working" (default) / "branch" / "turn"
+	Branch        string   `json:"branch,omitempty"`
+	TrackRef      string   `json:"track_ref,omitempty"`
+	CreateBranch  bool     `json:"create_branch,omitempty"`
+	Amend         bool     `json:"amend,omitempty"`
+	All           bool     `json:"all,omitempty"`
 }
 
 type Change struct {
@@ -29,17 +31,24 @@ type Change struct {
 }
 
 type Revision struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Body      string   `json:"body,omitempty"`
-	Author    string   `json:"author"`
-	Date      string   `json:"date"`
-	Timestamp int64    `json:"timestamp,omitempty"`
-	Parents   []string `json:"parents,omitempty"`
-	Refs      []string `json:"refs,omitempty"`
+	GitHubCached bool     `json:"github_cached,omitempty"`
+	Pull         int      `json:"pull,omitempty"`
+	Avatar       string   `json:"avatar,omitempty"`
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	Body         string   `json:"body,omitempty"`
+	Author       string   `json:"author"`
+	Date         string   `json:"date"`
+	Timestamp    int64    `json:"timestamp,omitempty"`
+	Parents      []string `json:"parents,omitempty"`
+	Refs         []string `json:"refs,omitempty"`
 }
 
 type RepositoryResult struct {
+	Avatars        map[string][]byte `json:"avatars,omitempty"`
+	AvatarErrors   int               `json:"avatar_errors,omitempty"`
+	GitHub         *GitHubItem       `json:"github,omitempty"`
+	GitHubOrigin   string            `json:"github_origin,omitempty"`
 	BranchTags     map[string]string `json:"branch_tags,omitempty"`
 	RemoteBranches []string          `json:"remote_branches,omitempty"`
 	Tree           string            `json:"tree,omitempty"`

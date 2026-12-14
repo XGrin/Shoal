@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -852,6 +853,16 @@ WHERE s.cwd <> ''`,
 }
 
 // UpdateSession updates mutable session fields and appends a session.updated event.
+type linkList []string
+
+func (l *linkList) Scan(src any) error {
+	raw, ok := src.(string)
+	if !ok {
+		return errors.New("invalid session links")
+	}
+	return json.Unmarshal([]byte(raw), l)
+}
+
 func (s *Store) UpdateSession(params protocol.SessionUpdateParams) (protocol.Session, []protocol.SessionEvent, error) {
 	return s.UpdateSessionValidated(params, nil)
 }
@@ -872,6 +883,29 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 	}
 	if validate != nil {
 		if err := validate(sess); err != nil {
+			return protocol.Session{}, nil, err
+		}
+	}
+	if change := params.GitHub; change != nil {
+		u, err := protocol.GitHubURL(change.URL)
+		if err != nil {
+			return protocol.Session{}, nil, err
+		}
+		idx := slices.Index(sess.GitHub, u)
+		if change.Remove && idx >= 0 {
+			sess.GitHub = slices.Delete(sess.GitHub, idx, idx+1)
+		}
+		if !change.Remove && idx < 0 {
+			if len(sess.GitHub) >= 64 {
+				return protocol.Session{}, nil, errors.New("session link limit reached")
+			}
+			sess.GitHub = append(sess.GitHub, u)
+		}
+		data, err := json.Marshal(sess.GitHub)
+		if err != nil {
+			return protocol.Session{}, nil, err
+		}
+		if _, err = tx.Exec("UPDATE sessions SET github=? WHERE id=?", string(data), sess.ID); err != nil {
 			return protocol.Session{}, nil, err
 		}
 	}
@@ -897,8 +931,8 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 		sess.PermissionMode = *params.PermissionMode
 	}
 	now := time.Now().UTC()
-	titleOnly := params.Title != nil && params.Status == nil && params.Model == nil && params.PermissionMode == nil
-	if !titleOnly {
+	metadataOnly := (params.Title != nil || params.GitHub != nil) && params.Status == nil && params.Model == nil && params.PermissionMode == nil
+	if !metadataOnly {
 		sess.UpdatedAt = now
 	}
 
@@ -909,7 +943,7 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 		return protocol.Session{}, nil, err
 	}
 	payload, _ := json.Marshal(sess)
-	ev, err := appendEventWithTouchTx(tx, sess.ID, "", "", protocol.EventSessionUpdated, payload, now, !titleOnly)
+	ev, err := appendEventWithTouchTx(tx, sess.ID, "", "", protocol.EventSessionUpdated, payload, now, !metadataOnly)
 	if err != nil {
 		return protocol.Session{}, nil, err
 	}
@@ -1073,7 +1107,7 @@ func (s *Store) ListSessionsByParams(params protocol.SessionListParams) ([]proto
 	const selectPrefix = `
 SELECT
 	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,
-	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window,
+	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window, s.github,
 	COALESCE((SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	COALESCE((SELECT t.state FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL)
@@ -2110,12 +2144,12 @@ func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
 	err := tx.QueryRow(`
-SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at, context_tokens, context_window
+SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at, context_tokens, context_window, github
 FROM sessions WHERE id = ?`, sessionID,
 	).Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
-		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window,
+		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, (*linkList)(&sess.GitHub),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Session{}, ErrNotFound
@@ -2186,7 +2220,7 @@ func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 	if err := rows.Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
-		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window,
+		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, (*linkList)(&sess.GitHub),
 		&activeTurnID, &activeTurnState, &waiting,
 	); err != nil {
 		return protocol.Session{}, err

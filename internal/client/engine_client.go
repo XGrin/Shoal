@@ -65,7 +65,7 @@ type sessionCache struct {
 	itemByID         map[string]*Item
 	loaded           bool
 	lastAppliedSeq   int64
-	titleSeq         int64 // Rename replies can arrive ahead of the ordered transcript stream.
+	titleSeq         int64 // Metadata replies can arrive ahead of the ordered transcript stream.
 	failedSeq        int64 // EventTurnFailed seq so host refreshes preserve unread error state.
 	failedUpTo       int64 // Highest seq (including metadata-only updates) still tied to failedSeq.
 	failedErr        string
@@ -1788,6 +1788,7 @@ func (c *EngineClient) ListSideChats(ctx context.Context, parent SessionKey) ([]
 				sess.Draft = existing.session.Draft
 				if ps.LastSeq < existing.titleSeq {
 					sess.Title = existing.session.Title
+					sess.GitHub = existing.session.GitHub
 				} else {
 					existing.titleSeq = ps.LastSeq
 				}
@@ -2227,6 +2228,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		prevDraft = existing.session.Draft
 		if snap.LastSeq < existing.titleSeq {
 			snap.Session.Title = existing.session.Title
+			snap.Session.GitHub = existing.session.GitHub
 			titleSeq = existing.titleSeq
 		}
 		if existing.loaded && existing.oldestOrder > 0 && snap.OldestOrder > existing.oldestOrder {
@@ -3079,6 +3081,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				updated.Draft = sc.session.Draft
 				if ev.Seq < sc.titleSeq {
 					updated.Title = sc.session.Title
+					updated.GitHub = sc.session.GitHub
 				}
 				if sc.failedSeq > 0 && updated.State == SessionIdle {
 					if ev.Seq > sc.failedUpTo {
@@ -3126,6 +3129,7 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 			sess.Draft = existing.session.Draft
 			if ps.LastSeq < existing.titleSeq {
 				sess.Title = existing.session.Title
+				sess.GitHub = existing.session.GitHub
 			} else {
 				existing.titleSeq = ps.LastSeq
 			}
@@ -3239,6 +3243,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		ParentSessionID:     ps.ParentSessionID,
 		SideParentSessionID: ps.SideParentSessionID,
 		Title:               ps.Title,
+		GitHub:              ps.GitHub,
 		Provider:            Provider(ps.Provider),
 		Model:               ps.Model,
 		PermissionMode:      PermissionMode(ps.PermissionMode),
@@ -3495,17 +3500,23 @@ func (c *EngineClient) Complete(ctx context.Context, hostID string, p protocol.C
 }
 
 func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title string) error {
+	return c.updateMetadata(ctx, key, protocol.SessionUpdateParams{SessionID: key.SessionID, Title: &title})
+}
+func (c *EngineClient) ChangeGitHubLink(ctx context.Context, key SessionKey, change protocol.LinkChange) error {
+	return c.updateMetadata(ctx, key, protocol.SessionUpdateParams{SessionID: key.SessionID, GitHub: &change})
+}
+func (c *EngineClient) updateMetadata(ctx context.Context, key SessionKey, params protocol.SessionUpdateParams) error {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()
-	updated, err := rpc.UpdateSession(ctx, protocol.SessionUpdateParams{SessionID: key.SessionID, Title: &title})
+	updated, err := rpc.UpdateSession(ctx, params)
 	if err != nil {
 		return mapRPCError(err)
 	}
-	// Idle sessions may have no subscription. Apply only the confirmed title
+	// Idle sessions may have no subscription. Apply the confirmed metadata
 	// without skipping any transcript events still in flight.
 	c.mu.Lock()
 	hc := c.hosts[key.HostID]
@@ -3520,6 +3531,7 @@ func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title 
 	}
 	sc.titleSeq = updated.LastSeq
 	sc.session.Title = updated.Title
+	sc.session.GitHub = updated.GitHub
 	if sc.failedSeq > 0 && updated.LastSeq > sc.failedUpTo {
 		sc.failedUpTo = updated.LastSeq
 	}

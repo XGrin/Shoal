@@ -41,6 +41,19 @@ func (e *Engine) sessionTools(currentSessionID string) *harness.SessionTools {
 				return "", err
 			}
 			switch name {
+			case "shoal_link_github":
+				var input struct {
+					URL string `json:"url"`
+				}
+				if err := json.Unmarshal(args, &input); err != nil {
+					return "", err
+				}
+				ss, err := e.UpdateSession(protocol.SessionUpdateParams{SessionID: currentSessionID, GitHub: &protocol.LinkChange{URL: input.URL}})
+				if err != nil {
+					return "", err
+				}
+				out, err := json.Marshal(ss.GitHub)
+				return string(out), err
 			case "shoal_suggest_title":
 				return e.suggestTitle(currentSessionID, args)
 			case "shoal_sessions_list":

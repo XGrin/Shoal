@@ -97,6 +97,9 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	if strings.HasPrefix(p.Action, "github.") {
+		return githubRequest(ctx, p)
+	}
 	dir := w.RootPath
 	if p.Checkout != "" && p.Checkout != dir {
 		dir, err = registeredCheckout(ctx, dir, p.Checkout)
@@ -313,6 +316,16 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		return "", ""
 	}
 
+	tracking := func(ref, upstream string) error {
+		counts, e := git("rev-list", "--left-right", "--count", ref+"..."+upstream, "--")
+		if e != nil {
+			return e
+		}
+		if _, e = fmt.Sscan(counts, &r.Ahead, &r.Behind); e != nil {
+			return fmt.Errorf("parse git tracking counts: %w", e)
+		}
+		return nil
+	}
 	parseRefs := func(raw string) []string {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -522,11 +535,97 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			_, err = git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name)
 		}
 	case "history":
+		if p.Scope == "github" && len(p.Paths) > 0 {
+			if remote, e := git("remote", "get-url", "origin"); e == nil {
+				r.GitHubOrigin = githubOrigin(remote)
+			}
+			if p.GitHubURL == "" || p.GitHubURL != r.GitHubOrigin {
+				return protocol.RepositoryResult{}, panelError("GitHub 仓库已更改，请刷新历史")
+			}
+			seen := make(map[string]struct{}, min(len(p.Paths), 50))
+			for _, id := range p.Paths {
+				id = strings.TrimSpace(id)
+				if !objectID.MatchString(id) {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				r.History = append(r.History, protocol.Revision{ID: id})
+				if len(r.History) >= 50 {
+					break
+				}
+			}
+			if len(r.History) == 0 {
+				return r, nil
+			}
+			if err = e.githubCache.enrich(ctx, &r, p.RefreshGitHub); err != nil {
+				return protocol.RepositoryResult{}, err
+			}
+			return r, nil
+		}
 		if !hasHead() {
 			return r, nil
 		}
 		var out string
-		out, err = git("log", "-n", "100", "-z", "--format=%H%x00%s%x00%b%x00%an%x00%as%x00%at%x00%P%x00%D")
+		ref := "HEAD"
+		if p.Branch != "" {
+			if strings.HasPrefix(p.Branch, "refs/remotes/") {
+				ref = p.Branch
+				r.Branch = strings.TrimPrefix(p.Branch, "refs/remotes/")
+			} else {
+				ref = "refs/heads/" + p.Branch
+				r.Branch = p.Branch
+			}
+			if _, err = git("check-ref-format", ref); err != nil {
+				return r, panelError("无效分支")
+			}
+			if _, err = git("rev-parse", "--verify", "--quiet", ref); err != nil {
+				return r, panelError("分支不存在")
+			}
+		} else if name, e := git("symbolic-ref", "--short", "HEAD"); e == nil {
+			r.Branch = strings.TrimSpace(name)
+		} else {
+			r.Branch = "HEAD"
+		}
+		if remote, e := git("remote", "get-url", "origin"); e == nil {
+			r.GitHubOrigin = githubOrigin(remote)
+		}
+		out, err = git("for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=2)", "refs/heads")
+		if err != nil {
+			return r, err
+		}
+		r.Branches = strings.Fields(out)
+
+		baseCandidates := []string{}
+		if sym, e := git("symbolic-ref", "--short", "refs/remotes/origin/HEAD"); e == nil {
+			if trimmed := strings.TrimSpace(sym); trimmed != "" {
+				baseCandidates = append(baseCandidates, trimmed)
+			}
+		}
+		baseCandidates = append(baseCandidates, "origin/main", "origin/master", "main", "master")
+		for _, cand := range baseCandidates {
+			if _, e := git("rev-parse", "--verify", "--quiet", cand); e == nil {
+				r.BaseBranch = cand
+				if e := tracking(ref, cand); e != nil {
+					return r, e
+				}
+				break
+			}
+		}
+
+		logArgs := []string{
+			"log", "--topo-order", "-n", "200", "-z",
+			"--format=%H%x00%s%x00%b%x00%an%x00%as%x00%at%x00%P%x00%D",
+			"--decorate-refs=refs/heads", "--decorate-refs=refs/remotes", "--decorate-refs=refs/tags", "--decorate-refs=HEAD",
+		}
+		if p.All {
+			logArgs = append(logArgs, "--branches", "--remotes", "--tags", "HEAD", "--")
+		} else {
+			logArgs = append(logArgs, ref, "--")
+		}
+		out, err = git(logArgs...)
 		if err != nil {
 			return r, err
 		}
@@ -549,6 +648,16 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			})
 			fields = fields[8:]
 		}
+		if p.Scope == "github" {
+			if p.GitHubURL == "" || p.GitHubURL != r.GitHubOrigin {
+				return protocol.RepositoryResult{}, panelError("GitHub 仓库已更改，请刷新历史")
+			}
+			if err = e.githubCache.enrich(ctx, &r, p.RefreshGitHub); err != nil {
+				return protocol.RepositoryResult{}, err
+			}
+		} else {
+			e.githubCache.hydrate(&r)
+		}
 	case "status", "revision":
 		if p.Action == "status" {
 			branch, branchErr := git("rev-parse", "--abbrev-ref", "HEAD")
@@ -570,10 +679,9 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			}
 			if up, ue := git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); ue == nil {
 				r.Upstream = strings.TrimSpace(up)
-				if counts, ce := git("rev-list", "--left-right", "--count", "HEAD...@{u}"); ce == nil {
-					if parts := strings.Fields(counts); len(parts) == 2 {
-						r.Ahead, _ = strconv.Atoi(parts[0])
-						r.Behind, _ = strconv.Atoi(parts[1])
+				if hasHead() {
+					if e := tracking("HEAD", "@{u}"); e != nil {
+						return r, e
 					}
 				}
 			}

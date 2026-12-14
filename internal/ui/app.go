@@ -298,6 +298,18 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 				if sess.ID == "" {
 					return
 				}
+				for i, u := range sess.GitHub {
+					if i == 2 {
+						panelButton(fmt.Sprintf("+%d", len(sess.GitHub)-2), func() {
+							st := a.panelSessionFor(a.activePanelScopePeek())
+							st.openLinkedItems()
+							a.inspectorOpen.Set(true)
+						})
+						break
+					}
+					st := a.panelSessionFor("sess|" + sess.HostID + "|" + sess.ID)
+					panelButton(st.linkLabel(u), func() { st.openGitHub(u); a.inspectorOpen.Set(true) })
+				}
 				myui.Text(displaySessionTitle(cp, sess.Title)).Style(
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 				)

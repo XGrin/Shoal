@@ -56,7 +56,7 @@ type SessionTools struct {
 // IsSessionTool reports whether name is one of Shoal's session tools.
 func IsSessionTool(name string) bool {
 	switch name {
-	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_suggest_title":
+	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_link_github", "shoal_suggest_title":
 		return true
 	default:
 		return false

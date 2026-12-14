@@ -3,6 +3,7 @@ package engine
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -185,6 +186,12 @@ func TestRepositoryPanel(t *testing.T) {
 	p.Amend = false
 	p.Message = ""
 
+	p.Branch = "main"
+	mainHistory := run("history")
+	if mainHistory.Branch != "main" || len(mainHistory.History) == 0 || mainHistory.History[0].Title == "feat: amended" {
+		t.Fatal("wrong history branch")
+	}
+	p.Branch = ""
 	hist := run("history")
 	if len(hist.History) == 0 || hist.History[0].Title != "feat: amended" || hist.History[0].Timestamp == 0 {
 		t.Fatalf("history amend check failed: %+v", hist.History)
@@ -231,6 +238,43 @@ func TestRepositoryPanel(t *testing.T) {
 	run("commit")
 	p.Message = ""
 	br = run("branches")
+	if h := run("history"); h.BaseBranch != "origin/main" || h.Ahead != 2 || h.Behind != 0 {
+		t.Fatalf("wrong history base divergence: %s +%d -%d", h.BaseBranch, h.Ahead, h.Behind)
+	}
+	p.Branch = "main"
+	if h := run("history"); h.BaseBranch != "origin/main" || h.Ahead != 0 || h.Behind != 0 {
+		t.Fatalf("expected main synced with origin/main: %s +%d -%d", h.BaseBranch, h.Ahead, h.Behind)
+	}
+	// Create a private tool ref (like refs/t3/* or refs/jj/*) pointing to an orphan commit
+	// and verify All-branches history excludes non-branch/tag namespaces.
+	treeOut, err := exec.Command("git", "-C", root, "rev-parse", "HEAD^{tree}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateCommitOut, err := exec.Command("git", "-C", root, "commit-tree", strings.TrimSpace(string(treeOut)), "-m", "t3 checkpoint private").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	git("update-ref", "refs/t3/checkpoint", strings.TrimSpace(string(privateCommitOut)))
+	git("update-ref", "refs/jj/keep", "HEAD")
+
+	p.All = true
+	allHist := run("history")
+	p.All = false
+	p.Branch = ""
+	if !slices.ContainsFunc(allHist.History, func(rev protocol.Revision) bool { return rev.Title == "feat: ahead commit" }) {
+		t.Fatalf("expected all-branches history to include feature-x commits, got %+v", allHist.History)
+	}
+	if slices.ContainsFunc(allHist.History, func(rev protocol.Revision) bool { return rev.Title == "t3 checkpoint private" }) {
+		t.Fatalf("expected all-branches history to exclude private refs/t3/* commits, got %+v", allHist.History)
+	}
+	for _, rev := range allHist.History {
+		for _, ref := range rev.Refs {
+			if strings.Contains(ref, "refs/t3") || strings.Contains(ref, "refs/jj") || strings.Contains(ref, "jj/keep") {
+				t.Fatalf("expected private ref excluded from decoration, got %q", ref)
+			}
+		}
+	}
 	if br.BranchTags["feature-x"] != "↑1" {
 		t.Fatalf("expected ↑1 tag for feature-x, got %+v", br.BranchTags)
 	}

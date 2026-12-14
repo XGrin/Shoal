@@ -187,6 +187,7 @@ type SessionKey struct {
 
 // Session summarizes an Agent conversation owned by a Host and Workspace.
 type Session struct {
+	GitHub              []string
 	Usage               protocol.ContextUsage
 	ID                  string
 	HostID              string
