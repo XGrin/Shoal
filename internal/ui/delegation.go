@@ -246,7 +246,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 					panel.Style(s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Padding(2, 10, 8),
 						s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4)), s.Exit(s.Collapse(true), s.Opacity(0), s.Y(4)),
 						myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}}))
-					myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
+					myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
 						myui.Dynamic(func() {
 							cp := a.str()
 							active, finished := splitSubagents(children.Get())

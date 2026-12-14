@@ -886,7 +886,7 @@ func (a *App) modelTrigger() {
 		// 3. Scrollable model list for the selected Agent tab (kept separate from the effort slider
 		// so dragging the slider NEVER tears down or rebuilds the slider element mid-drag).
 		debouncedModelQuery := debouncedString(a.modelSearchQuery, searchDebounceDelay)
-		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(252)).Children(func() {
+		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(252)).Children(func() {
 			myui.Dynamic(func() {
 				curProv := client.Provider(a.provider.Get())
 				curModel := a.model.Get()

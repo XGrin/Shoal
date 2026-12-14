@@ -562,7 +562,7 @@ func (p *workspacePanel) gitChangesView() {
 					s.FontSize(13), s.Background(s.Transparent), s.BorderWidth(0),
 				)
 			})
-			myui.ScrollView().Style(s.MaxHeight(220), s.Width(s.Fill)).Children(func() {
+			myui.ScrollView().Scrollbars(false).Style(s.MaxHeight(220), s.Width(s.Fill)).Children(func() {
 				myui.Dynamic(func() {
 					query := strings.TrimSpace(filter.Get())
 					q := strings.ToLower(query)

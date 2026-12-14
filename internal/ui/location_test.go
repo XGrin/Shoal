@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"slices"
 	"testing"
@@ -162,6 +163,117 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 	settleFrames(tt)
 	if got := ringSample(tt.Image()); got == baseline {
 		t.Fatalf("expected keyboard-opened location trigger to keep focus ring after Escape, got %v", got)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestThemeHairlineScrollbarAndBranchPickerHidesScrollbar(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		theme *myui.Theme
+	}{
+		{"light", LightTheme()},
+		{"dark", DarkTheme()},
+	} {
+		if tc.theme.ScrollbarStyle.TrackWidth != 0 {
+			t.Fatalf("%s theme must leave ScrollbarStyle.TrackWidth unset so editor keeps its 10 DIP overview ruler, got %v", tc.name, tc.theme.ScrollbarStyle.TrackWidth)
+		}
+		st := (myui.ScrollbarStyle{}).Resolve(tc.theme)
+		if st.ThumbWidth != 3 || st.TrackWidth != 9 || st.MinLength != 24 || st.ThumbWidth+2 > st.TrackWidth {
+			t.Fatalf("%s theme resolved scrollbar style = %+v, want ThumbWidth=3 TrackWidth=9 MinLength=24", tc.name, st)
+		}
+		if !(st.Thumb.A < st.Hover.A && st.Hover.A < st.Active.A) {
+			t.Fatalf("%s theme scrollbar alphas must increase on hover/active: thumb=%d hover=%d active=%d", tc.name, st.Thumb.A, st.Hover.A, st.Active.A)
+		}
+		hc := (myui.ScrollbarStyle{}).Resolve(tc.theme.WithPreferences(myui.Preferences{HighContrast: true}))
+		if hc.Thumb.A <= st.Thumb.A {
+			t.Fatalf("%s theme high-contrast did not boost thumb alpha: normal=%d hc=%d", tc.name, st.Thumb.A, hc.Thumb.A)
+		}
+	}
+
+	c := &delayedLocationClient{Client: client.NewMockClient(client.MockOptions{}), reply: make(chan []client.Worktree, 1)}
+	defer close(c.reply)
+	a := NewApp(c, Options{Lang: LangZH})
+	a.createSession("local-mac", "", false)
+	hosts := slices.Clone(a.hosts.Peek())
+	for i := range hosts {
+		hosts[i].SupportsSessionLocations = true
+	}
+	a.hosts.Set(hosts)
+	ws := a.currentWorkspace()
+
+	trees := []client.Worktree{{Path: ws.RootPath, Branch: "main", Head: "1111111111111111111111111111111111111111"}}
+	for i := range 20 {
+		trees = append(trees, client.Worktree{
+			Path:   fmt.Sprintf("/shoal-test/wt-%02d", i),
+			Branch: fmt.Sprintf("fix/branch-%02d", i),
+			Head:   "2222222222222222222222222222222222222222",
+		})
+	}
+	c.reply <- trees
+
+	tt := myui.NewTester(func() {
+		a.ctx = myui.Current()
+		myui.Current().SetTheme(a.light)
+		myui.Column().Style(s.Width(800), s.Height(600), s.Justify(s.End), s.Padding(12)).Children(func() {
+			a.composerLocationButton()
+		})
+	}, 800, 600)
+	defer tt.Close()
+	for i := 0; i < 100 && !tt.HasText("macOS  ›  Shoal  ›  main"); i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+	settleFrames(tt)
+	trigRect, ok := tt.Find("macOS  ›  Shoal  ›  main")
+	if !ok {
+		t.Fatalf("missing trigger: %v", tt.Texts())
+	}
+	tt.ClickAt(trigRect.Center())
+	settleFrames(tt)
+
+	rowRect, ok := tt.Find("fix/branch-02")
+	if !ok {
+		t.Fatalf("missing branch row: %v", tt.Texts())
+	}
+	// Hovering over the overflowing branch list must not paint a scrollbar over the right edge,
+	// while wheel scrolling and clicking the far right edge must still work without interception.
+	tt.MoveTo(rowRect.Center())
+	settleFrames(tt)
+	imgHover := tt.Image()
+
+	curTagRect, ok := tt.Find("当前")
+	if !ok {
+		t.Fatalf("missing 当前 tag: %v", tt.Texts())
+	}
+	mainRowRect, ok := tt.Find("main")
+	if !ok {
+		t.Fatalf("missing main row: %v", tt.Texts())
+	}
+	sampleY := int(curTagRect.Y + curTagRect.H/2)
+	surface := imgHover.RGBAAt(int(curTagRect.X-8), sampleY)
+	for x := int(curTagRect.X+curTagRect.W) + 3; x <= int(mainRowRect.X+mainRowRect.W)-2; x++ {
+		if got := imgHover.RGBAAt(x, sampleY); got != surface {
+			t.Fatalf("hovering branch list painted scrollbar over right edge at (%d,%d): got=%v want surface=%v",
+				x, sampleY, got, surface)
+		}
+	}
+
+	tt.Scroll(rowRect.Center(), 0, 600)
+	settleFrames(tt)
+	lastRect, ok := tt.Find("fix/branch-19")
+	if !ok {
+		t.Fatalf("expected wheel scroll to work with hidden scrollbar; texts=%v", tt.Texts())
+	}
+	tt.ClickAt(myui.Point{X: lastRect.X + lastRect.W - 3, Y: lastRect.Center().Y})
+	settleFrames(tt)
+	if got := a.draftLocation.Peek().WorktreePath; got != "/shoal-test/wt-19" {
+		t.Fatalf("clicking far right edge of branch row was intercepted: got %q, want /shoal-test/wt-19", got)
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked reads: %v", u)

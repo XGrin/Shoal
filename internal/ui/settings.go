@@ -80,7 +80,7 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 
 					// Grouped navigation items
 					debouncedSettingsSearch := debouncedString(a.settingsSearch, searchDebounceDelay)
-					myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+					myui.ScrollView().Scrollbars(false).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 						myui.Dynamic(func() {
 							cp := a.str()
 							lang := a.lang.Get()
@@ -967,7 +967,7 @@ func (a *App) hostDialogs() {
 							}
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.MinHeight(40), s.Padding(6, 2), s.Gap(8),
+								s.MinHeight(40), s.Padding(6, 12, 6, 2), s.Gap(8),
 								s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 							).Children(func() {
 								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {

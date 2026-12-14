@@ -499,7 +499,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			filter := myui.NewSignal("")
 			debouncedFilter := debouncedString(filter, searchDebounceDelay)
 			locationSearch(filter, [2]string{"搜索项目…", "Search projects…"}[lang])
-			myui.ScrollView().Style(s.Width(s.Fill), s.Gap(4), s.MaxHeight(180)).Children(func() {
+			myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Gap(4), s.MaxHeight(180)).Children(func() {
 				myui.Dynamic(func() {
 					q := strings.ToLower(strings.TrimSpace(debouncedFilter.Get()))
 					for _, target := range a.workspacesByH.Get()[h.ID] {
@@ -654,6 +654,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 						row.Children(func() { myui.Text(tag).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true)) })
 					}
 				}).RowHeight(30).RowStyle(s.Padding(1, 0)).Style(s.Width(s.Fill), s.Height(min(branchViewHeight, len(rows)*30)), s.Background(s.Transparent))
+				list.Scrollbars(false)
 				reveal = func(i int) { list.ScrollTo(i, 0) }
 				reveal(selectedIndex)
 			} else {

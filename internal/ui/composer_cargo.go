@@ -251,7 +251,7 @@ func (a *App) cargoView() {
 		if len(files) == 0 {
 			return
 		}
-		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(94)).Children(func() {
+		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(94)).Children(func() {
 			myui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
 				for i, f := range files {
 					remove := func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) }
@@ -327,7 +327,7 @@ func (a *App) queueView() {
 		return slices.Clone(a.compose.queues[key])
 	}, nil)
 	myui.Show(func() bool { return len(queueItems.Get()) > 0 }, func() {
-		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(14), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge)).Children(func() {
+		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(14), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge)).Children(func() {
 			myui.For(queueItems.Get, func(m queuedMessage) uint64 { return m.id }, func(m queuedMessage) {
 				id := m.id
 				editing := myui.NewMemo(func() bool {

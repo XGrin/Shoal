@@ -1358,7 +1358,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 					myui.DynamicOn(r.expanded.Get, func(open bool) {
 						paint := func() { myui.Spans(func() []myui.Span { return commandSpans(command()) }) }
 						if open {
-							myui.Row().Style(s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(24), s.Align(s.Center)).Children(func() {
+							myui.Row().Scrollbars(false).Style(s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(24), s.Align(s.Center)).Children(func() {
 								myui.RichText(paint).Selectable().Style(s.Font("monospace"), s.FontSize(12.5), s.NoWrap(true), s.NoShrink(true))
 							})
 						} else {

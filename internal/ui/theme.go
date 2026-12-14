@@ -48,11 +48,17 @@ func LightTheme() *myui.Theme {
 		Focus:           s.RGBA(110, 126, 168, 0.55),
 		FocusRingWidth:  2,
 		FocusRingOffset: 1,
-		Scrollbar:       s.RGBA(27, 27, 30, 0.22),
-		ScrollbarWidth:  6,
-		Radius:          8,
-		FontSize:        baseFontSize(),
-		Spacing:         4,
+		Scrollbar:       s.RGBA(27, 27, 30, 0.18),
+		ScrollbarWidth:  3,
+		ScrollbarStyle: myui.ScrollbarStyle{
+			ThumbWidth: 3,
+			MinLength:  24,
+			Hover:      s.RGBA(27, 27, 30, 0.32),
+			Active:     s.RGBA(27, 27, 30, 0.46),
+		},
+		Radius:   8,
+		FontSize: baseFontSize(),
+		Spacing:  4,
 	}
 }
 
@@ -81,11 +87,17 @@ func DarkTheme() *myui.Theme {
 		Focus:           s.RGBA(146, 162, 198, 0.56),
 		FocusRingWidth:  2,
 		FocusRingOffset: 1,
-		Scrollbar:       s.RGBA(237, 237, 239, 0.22),
-		ScrollbarWidth:  6,
-		Radius:          8,
-		FontSize:        baseFontSize(),
-		Spacing:         4,
+		Scrollbar:       s.RGBA(237, 237, 239, 0.18),
+		ScrollbarWidth:  3,
+		ScrollbarStyle: myui.ScrollbarStyle{
+			ThumbWidth: 3,
+			MinLength:  24,
+			Hover:      s.RGBA(237, 237, 239, 0.32),
+			Active:     s.RGBA(237, 237, 239, 0.46),
+		},
+		Radius:   8,
+		FontSize: baseFontSize(),
+		Spacing:  4,
 	}
 }
 
