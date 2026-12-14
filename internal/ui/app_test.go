@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -3523,4 +3524,781 @@ func TestLoadEarlierRemoteSessionSwitchClearsAndIgnoresStaleResponse(t *testing.
 		t.Fatal(u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
+}
+
+type asyncStartupClient struct {
+	*client.MockClient
+	mu       sync.Mutex
+	hosts    []client.Host
+	sessions map[string][]client.Session
+	details  map[client.SessionKey]client.Session
+	subs     map[int]func(client.Event)
+	nextSub  int
+}
+
+func newAsyncStartupClient(hosts []client.Host, sessions map[string][]client.Session) *asyncStartupClient {
+	details := make(map[client.SessionKey]client.Session)
+	for _, list := range sessions {
+		for _, s := range list {
+			details[s.Key()] = s
+		}
+	}
+	return &asyncStartupClient{
+		MockClient: client.NewMockClient(client.MockOptions{}),
+		hosts:      slices.Clone(hosts),
+		sessions:   sessions,
+		details:    details,
+		subs:       make(map[int]func(client.Event)),
+	}
+}
+
+func (c *asyncStartupClient) Hosts() []client.Host {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.hosts)
+}
+
+func (c *asyncStartupClient) Workspaces(hostID string) []client.Workspace {
+	return []client.Workspace{{ID: "ws-" + hostID, HostID: hostID, Name: "Proj", RootPath: "/tmp/" + hostID}}
+}
+
+func (c *asyncStartupClient) Sessions(hostID, workspaceID string) []client.Session {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := c.sessions[hostID]
+	out := make([]client.Session, 0, len(list))
+	for _, s := range list {
+		if workspaceID == "" || s.WorkspaceID == workspaceID {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (c *asyncStartupClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.details[key]
+	if !ok {
+		return client.Session{}, nil, nil, client.ErrSessionNotFound
+	}
+	return s, nil, nil, nil
+}
+
+func (c *asyncStartupClient) Subscribe(fn func(client.Event)) func() {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	c.subs[id] = fn
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		delete(c.subs, id)
+		c.mu.Unlock()
+	}
+}
+
+func (c *asyncStartupClient) SendMessage(_ context.Context, _ client.SessionKey, _ string, _ client.SendOptions) error {
+	return nil
+}
+
+func (c *asyncStartupClient) ResolveApproval(_ context.Context, _ client.SessionKey, _ string, _ bool) error {
+	return nil
+}
+
+func (c *asyncStartupClient) CancelTurn(_ context.Context, _ client.SessionKey) error {
+	return nil
+}
+
+func (c *asyncStartupClient) DeleteSession(_ context.Context, key client.SessionKey) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := c.sessions[key.HostID]
+	kept := list[:0]
+	for _, s := range list {
+		if s.ID == key.SessionID || s.ParentSessionID == key.SessionID || s.SideParentSessionID == key.SessionID {
+			delete(c.details, s.Key())
+			continue
+		}
+		kept = append(kept, s)
+	}
+	c.sessions[key.HostID] = kept
+	return nil
+}
+
+func (c *asyncStartupClient) AddRemoteHost(_ context.Context, _ client.RemoteHostRequest) (client.Host, error) {
+	return client.Host{}, nil
+}
+
+func (c *asyncStartupClient) RemoveHost(_ context.Context, hostID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := c.hosts[:0]
+	for _, h := range c.hosts {
+		if h.ID != hostID {
+			kept = append(kept, h)
+		}
+	}
+	c.hosts = kept
+	delete(c.sessions, hostID)
+	for k := range c.details {
+		if k.HostID == hostID {
+			delete(c.details, k)
+		}
+	}
+	return nil
+}
+
+func (c *asyncStartupClient) UpdateHostCertPin(_ context.Context, _, _ string) error { return nil }
+func (c *asyncStartupClient) ResumeAllHosts(_ context.Context)                       {}
+
+func (c *asyncStartupClient) addOrConnectHost(h client.Host, sessions []client.Session) {
+	c.mu.Lock()
+	found := false
+	for i := range c.hosts {
+		if c.hosts[i].ID == h.ID {
+			c.hosts[i] = h
+			found = true
+			break
+		}
+	}
+	if !found {
+		c.hosts = append(c.hosts, h)
+	}
+	c.sessions[h.ID] = slices.Clone(sessions)
+	for _, s := range sessions {
+		c.details[s.Key()] = s
+	}
+	subs := make([]func(client.Event), 0, len(c.subs))
+	for _, fn := range c.subs {
+		subs = append(subs, fn)
+	}
+	c.mu.Unlock()
+	hCopy := h
+	for _, fn := range subs {
+		fn(client.Event{Kind: client.EventHostChanged, HostID: h.ID, Host: &hCopy})
+	}
+}
+
+func (c *asyncStartupClient) connectHost(hostID string, sessions []client.Session) {
+	c.mu.Lock()
+	var updated client.Host
+	for i := range c.hosts {
+		if c.hosts[i].ID == hostID {
+			c.hosts[i].ConnState = client.ConnConnected
+			updated = c.hosts[i]
+			break
+		}
+	}
+	c.sessions[hostID] = slices.Clone(sessions)
+	for _, s := range sessions {
+		c.details[s.Key()] = s
+	}
+	subs := make([]func(client.Event), 0, len(c.subs))
+	for _, fn := range c.subs {
+		subs = append(subs, fn)
+	}
+	c.mu.Unlock()
+	for _, fn := range subs {
+		fn(client.Event{Kind: client.EventHostChanged, HostID: hostID, Host: &updated})
+	}
+}
+
+func TestStartupRestoresLastOpenedSession(t *testing.T) {
+	dir := t.TempDir()
+	store := client.NewPrefsStore(dir)
+	mc := client.NewMockClient(client.MockOptions{})
+	hosts := mc.Hosts()
+	if len(hosts) < 2 {
+		t.Fatalf("expected at least 2 mock hosts, got %d", len(hosts))
+	}
+	localSessions := mc.Sessions(hosts[0].ID, "")
+	if len(localSessions) < 2 {
+		t.Fatalf("expected at least 2 sessions on %s, got %d", hosts[0].ID, len(localSessions))
+	}
+	newest := localSessions[0].Key()
+	older := localSessions[len(localSessions)-1].Key()
+	if newest == older {
+		t.Fatal("expected distinct newest and older sessions")
+	}
+
+	// First run: startup defaults to newest, user switches to older session and closes app.
+	app1 := NewApp(mc, Options{
+		Lang:           LangZH,
+		GetLastSession: store.LoadLastSession,
+		SetLastSession: store.SaveLastSession,
+	})
+	tt1 := myui.NewTester(app1.View, 1280, 800)
+	settleFrames(tt1)
+	if got := app1.activeKey.Peek(); got != newest {
+		t.Fatalf("first launch activeKey = %+v, want newest %+v", got, newest)
+	}
+
+	app1.selectSession(older, false)
+	settleFrames(tt1)
+
+	// Entering an unsent New Session draft before closing must not erase the last real session.
+	app1.createSession(hosts[0].ID, "", false)
+	settleFrames(tt1)
+	tt1.Close()
+
+	if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != older {
+		t.Fatalf("persisted last session after close = %+v, want %+v", saved, older)
+	}
+
+	// Second run: fresh PrefsStore + App opens the last opened session instead of newest,
+	// without polluting navigation back history.
+	store2 := client.NewPrefsStore(dir)
+	app2 := NewApp(mc, Options{
+		Lang:           LangZH,
+		GetLastSession: store2.LoadLastSession,
+		SetLastSession: store2.SaveLastSession,
+	})
+	if got := app2.activeKey.Peek(); got != older {
+		t.Fatalf("relaunch activeKey = %+v, want last opened %+v (newest was %+v)", got, older, newest)
+	}
+	if len(app2.sidebarBack) != 0 {
+		t.Fatalf("expected empty sidebarBack after restore, got %d entries", len(app2.sidebarBack))
+	}
+
+	// Selecting a session on a second host persists and restores across hosts.
+	remoteSessions := mc.Sessions(hosts[1].ID, "")
+	if len(remoteSessions) == 0 {
+		t.Fatalf("expected sessions on second host %s", hosts[1].ID)
+	}
+	remoteKey := remoteSessions[len(remoteSessions)-1].Key()
+	app2.selectSession(remoteKey, false)
+	app2.Flush()
+
+	store3 := client.NewPrefsStore(dir)
+	app3 := NewApp(mc, Options{
+		Lang:           LangZH,
+		GetLastSession: store3.LoadLastSession,
+		SetLastSession: store3.SaveLastSession,
+	})
+	if got := app3.activeKey.Peek(); got != remoteKey {
+		t.Fatalf("cross-host relaunch activeKey = %+v, want %+v", got, remoteKey)
+	}
+
+	// Opening a side-chat session in main persists its parent session so next launch can find it.
+	sideSess := client.Session{
+		ID:                  "side-in-main",
+		HostID:              older.HostID,
+		SideParentSessionID: older.SessionID,
+		Provider:            client.ProviderCodex,
+		Title:               "Side Chat",
+	}
+	if got := persistableSessionKey(sideSess); got != older {
+		t.Fatalf("persistableSessionKey(sideSess) = %+v, want parent %+v", got, older)
+	}
+
+	// Deleting the active session updates persisted last session to the fallback.
+	app3.deleteSession(remoteKey)
+	app3.Flush()
+	if saved := client.NewPrefsStore(dir).LoadLastSession(); saved == remoteKey {
+		t.Fatalf("deleted session remained persisted as last session: %+v", saved)
+	}
+}
+
+func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
+	localNewest := client.Session{ID: "l-new", HostID: "local", WorkspaceID: "ws-local", Provider: client.ProviderCodex, Title: "Local Newest"}
+	localOlder := client.Session{ID: "l-old", HostID: "local", WorkspaceID: "ws-local", Provider: client.ProviderCodex, Title: "Local Older"}
+	remoteNewest := client.Session{ID: "r-new", HostID: "remote", WorkspaceID: "ws-remote", Provider: client.ProviderCodex, Title: "Remote Newest"}
+	remoteOlder := client.Session{ID: "r-old", HostID: "remote", WorkspaceID: "ws-remote", Provider: client.ProviderCodex, Title: "Remote Older"}
+
+	t.Run("restores remote last session after local temporary fallback", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(remoteOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting},
+			},
+			map[string][]client.Session{
+				"local": {localNewest, localOlder},
+			},
+		)
+
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+
+		// Local connects first: temporary fallback is shown, but persisted remote last session is NOT clobbered.
+		if got := app.activeKey.Peek(); got != localNewest.Key() {
+			t.Fatalf("temporary fallback activeKey = %+v, want %+v", got, localNewest.Key())
+		}
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != remoteOlder.Key() {
+			t.Fatalf("temporary fallback clobbered persisted last session: got %+v, want %+v", saved, remoteOlder.Key())
+		}
+
+		// Remote finishes connecting: pending last session is restored automatically.
+		c.connectHost("remote", []client.Session{remoteNewest, remoteOlder})
+		waitForUI(t, tt, time.Second, "restore remote last session", func() bool {
+			return app.activeKey.Peek() == remoteOlder.Key()
+		})
+		if len(app.sidebarBack) != 0 {
+			t.Fatalf("expected empty sidebarBack after async restore, got %d entries", len(app.sidebarBack))
+		}
+	})
+
+	t.Run("manual user selection cancels pending async restore", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(remoteOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting},
+			},
+			map[string][]client.Session{
+				"local": {localNewest, localOlder},
+			},
+		)
+
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+
+		// User manually picks localOlder before remote connects.
+		app.selectSession(localOlder.Key(), false)
+		settleFrames(tt)
+
+		c.connectHost("remote", []client.Session{remoteNewest, remoteOlder})
+		settleFrames(tt)
+		if got := app.activeKey.Peek(); got != localOlder.Key() {
+			t.Fatalf("remote connect hijacked manual selection: got %+v, want %+v", got, localOlder.Key())
+		}
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != localOlder.Key() {
+			t.Fatalf("persisted last session = %+v, want %+v", saved, localOlder.Key())
+		}
+	})
+
+	t.Run("missing saved session falls back cleanly after async connect", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(client.SessionKey{HostID: "remote", SessionID: "deleted-sess"}); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting},
+			},
+			map[string][]client.Session{},
+		)
+
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+
+		c.connectHost("remote", []client.Session{remoteNewest, remoteOlder})
+		waitForUI(t, tt, time.Second, "fallback to newest when saved session missing", func() bool {
+			return app.activeKey.Peek() == remoteNewest.Key()
+		})
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != remoteNewest.Key() {
+			t.Fatalf("persisted fallback session = %+v, want %+v", saved, remoteNewest.Key())
+		}
+	})
+
+	t.Run("sending or approving in temporary fallback cancels pending restore", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(remoteOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting},
+			},
+			map[string][]client.Session{
+				"local": {localNewest, localOlder},
+			},
+		)
+
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+
+		// Send a message directly inside the temporary fallback session (draft clears after send).
+		app.draft.Set("continue working here")
+		app.sendMessage()
+		settleFrames(tt)
+		if app.draft.Peek() != "" {
+			t.Fatalf("expected draft cleared after send, got %q", app.draft.Peek())
+		}
+
+		// Delayed remote connect must NOT hijack the session the user just sent a turn in.
+		c.connectHost("remote", []client.Session{remoteNewest, remoteOlder})
+		settleFrames(tt)
+		if got := app.activeKey.Peek(); got != localNewest.Key() {
+			t.Fatalf("remote connect hijacked session after sendMessage: got %+v, want %+v", got, localNewest.Key())
+		}
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != localNewest.Key() {
+			t.Fatalf("persisted last session after send = %+v, want %+v", saved, localNewest.Key())
+		}
+
+		// Chat @-mention alone also counts as a user draft modification blocking hijack.
+		app.pendingRestore = remoteOlder.Key()
+		app.compose.chats.Set([]chatMention{{key: localOlder.Key(), token: "@Local Older"}})
+		if !app.userDraftModified(app.activeKey.Peek()) {
+			t.Fatal("expected chat mention to mark userDraftModified true")
+		}
+		app.compose.chats.Set(nil)
+
+		// Resolving an approval in a fallback session also commits it and cancels pendingRestore.
+		app.pendingRestore = remoteOlder.Key()
+		app.resolveApproval("ap-1", true)
+		if app.pendingRestore != (client.SessionKey{}) {
+			t.Fatalf("expected resolveApproval to clear pendingRestore, got %+v", app.pendingRestore)
+		}
+	})
+
+	t.Run("async restore preserves open settings without premature error ack", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		errRemoteOlder := remoteOlder
+		errRemoteOlder.State = client.SessionError
+		errRemoteOlder.ErrorSeq = 7
+		errRemoteOlder.ErrorMessage = "boom"
+		if err := store.SaveLastSession(errRemoteOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting},
+			},
+			map[string][]client.Session{},
+		)
+
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+
+		// User opens Settings while no session is loaded yet.
+		app.visitSettings(settingsSecHosts)
+		settleFrames(tt)
+		if !app.settingsOpen.Peek() {
+			t.Fatal("expected settingsOpen true")
+		}
+
+		// Remote connects while Settings is open -> mounts behind Settings without closing Settings.
+		c.connectHost("remote", []client.Session{remoteNewest, errRemoteOlder})
+		waitForUI(t, tt, time.Second, "restore behind settings", func() bool {
+			return app.activeKey.Peek() == errRemoteOlder.Key()
+		})
+		if !app.settingsOpen.Peek() {
+			t.Fatal("async restore forcibly closed Settings")
+		}
+		if app.activeSess.Peek().State != client.SessionError {
+			t.Fatalf("expected error state preserved until user leaves Settings, got %v", app.activeSess.Peek().State)
+		}
+
+		// Leaving Settings reveals the restored session and acknowledges its error.
+		app.leaveSettings()
+		settleFrames(tt)
+		if app.settingsOpen.Peek() {
+			t.Fatal("expected settingsOpen false after leaveSettings")
+		}
+		if app.activeKey.Peek() != errRemoteOlder.Key() {
+			t.Fatalf("activeKey after leaveSettings = %+v, want %+v", app.activeKey.Peek(), errRemoteOlder.Key())
+		}
+		if app.activeSess.Peek().State == client.SessionError {
+			t.Fatal("expected leaving Settings to acknowledge active session error")
+		}
+	})
+
+	t.Run("visitSettings with local fallback still restores remote and startLocalEngine restores local", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(localOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate AutoStartOnLaunch=false: only remote is registered initially; local starts on demand.
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnected},
+			},
+			map[string][]client.Session{
+				"remote": {remoteNewest, remoteOlder},
+			},
+		)
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+			StartLocalEngine: func(_ context.Context) error {
+				c.addOrConnectHost(
+					client.Host{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+					[]client.Session{localNewest, localOlder},
+				)
+				return nil
+			},
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+
+		// Opening Settings must not discard pendingRestore for local.
+		app.visitSettings(settingsSecHosts)
+		settleFrames(tt)
+		app.startLocalEngineNow()
+		waitForUI(t, tt, time.Second, "startLocalEngineNow restores localOlder", func() bool {
+			return app.activeKey.Peek() == localOlder.Key()
+		})
+		if !app.settingsOpen.Peek() {
+			t.Fatal("startLocalEngineNow from Settings should keep Settings open until user leaves")
+		}
+		app.leaveSettings()
+		settleFrames(tt)
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != localOlder.Key() {
+			t.Fatalf("persisted last session = %+v, want %+v", saved, localOlder.Key())
+		}
+	})
+
+	t.Run("deleting fallback session preserves cross-host pendingRestore and persistence", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(remoteOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting},
+			},
+			map[string][]client.Session{
+				"local": {localNewest},
+			},
+		)
+
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+
+		// Delete the sole local temporary fallback session before remote connects.
+		app.deleteSession(localNewest.Key())
+		settleFrames(tt)
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != remoteOlder.Key() {
+			t.Fatalf("deleting local fallback wiped remote last_session: got %+v, want %+v", saved, remoteOlder.Key())
+		}
+
+		// Remote connects and still restores remoteOlder.
+		c.connectHost("remote", []client.Session{remoteNewest, remoteOlder})
+		waitForUI(t, tt, time.Second, "restore remoteOlder after deleting local fallback", func() bool {
+			return app.activeKey.Peek() == remoteOlder.Key()
+		})
+	})
+
+	t.Run("stopLocalEngineNow and removeRemoteHost update bootstrap and persistence cleanly", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(remoteOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnected},
+			},
+			map[string][]client.Session{
+				"local":  {localNewest},
+				"remote": {remoteNewest, remoteOlder},
+			},
+		)
+		// Pretend local is active while remoteOlder is pending restore; stopping local uses pickBootstrapSession.
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+			StopLocalEngine: func(_ context.Context) error {
+				return c.RemoveHost(context.Background(), "local")
+			},
+		})
+		app.selectSession(localNewest.Key(), false)
+		app.pendingRestore = remoteOlder.Key()
+		app.stopLocalEngineNow()
+		if got := app.activeKey.Peek(); got != remoteOlder.Key() {
+			t.Fatalf("stopLocalEngineNow activeKey = %+v, want %+v", got, remoteOlder.Key())
+		}
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != remoteOlder.Key() {
+			t.Fatalf("persisted last session after stopLocalEngineNow = %+v, want %+v", saved, remoteOlder.Key())
+		}
+
+		// Removing the remaining remote host clears persisted last_session cleanly.
+		app.removeRemoteHost("remote")
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != (client.SessionKey{}) {
+			t.Fatalf("expected cleared last_session after removing last host, got %+v", saved)
+		}
+	})
+
+	t.Run("ghost saved host clears pendingRestore and second connected host provides fallback", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		if err := store.SaveLastSession(client.SessionKey{HostID: "ghost-remote", SessionID: "s-1"}); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnOffline},
+				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnected},
+			},
+			map[string][]client.Session{
+				"remote": {remoteNewest, remoteOlder},
+			},
+		)
+
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		if got := app.activeKey.Peek(); got != remoteNewest.Key() {
+			t.Fatalf("fallback from second connected host = %+v, want %+v", got, remoteNewest.Key())
+		}
+		if app.pendingRestore != (client.SessionKey{}) {
+			t.Fatalf("expected ghost host pendingRestore cleared, got %+v", app.pendingRestore)
+		}
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != remoteNewest.Key() {
+			t.Fatalf("persisted fallback session = %+v, want %+v", saved, remoteNewest.Key())
+		}
+	})
+
+	t.Run("restoring archived session unfolds sidebar, mobile stays on /hosts, rapid switches coalesce on Flush", func(t *testing.T) {
+		dir := t.TempDir()
+		store := client.NewPrefsStore(dir)
+		sp := client.DefaultSidebarPrefs()
+		sp.Archived = []client.SessionKey{localOlder.Key()}
+		if err := store.SaveSidebar(sp); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveLastSession(localOlder.Key()); err != nil {
+			t.Fatal(err)
+		}
+
+		c := newAsyncStartupClient(
+			[]client.Host{
+				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+			},
+			map[string][]client.Session{
+				"local": {localNewest, localOlder},
+			},
+		)
+
+		// Desktop restore opens the archived drawer so the restored session row is visible in the sidebar.
+		app := NewApp(c, Options{
+			Lang:           LangZH,
+			SidebarStore:   store,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		tt := myui.NewTester(app.View, 1280, 800)
+		settleFrames(tt)
+		if got := app.activeKey.Peek(); got != localOlder.Key() {
+			t.Fatalf("restored activeKey = %+v, want %+v", got, localOlder.Key())
+		}
+		if !slices.Contains(app.sidebarPrefs.Peek().OpenShelves, "archived") {
+			t.Fatalf("expected archived shelf opened when restoring archived session, openShelves=%v", app.sidebarPrefs.Peek().OpenShelves)
+		}
+		if !tt.HasText("Local Older") {
+			t.Fatalf("expected restored archived session visible in sidebar; texts=%q", tt.Texts())
+		}
+
+		// Side-chat opened in main persists its parent session through mountSession.
+		sideSess := client.Session{
+			ID:                  "side-1",
+			HostID:              "local",
+			WorkspaceID:         "ws-local",
+			SideParentSessionID: localOlder.ID,
+			Provider:            client.ProviderCodex,
+			Title:               "Side In Main",
+		}
+		c.mu.Lock()
+		c.details[sideSess.Key()] = sideSess
+		c.mu.Unlock()
+		app.selectSession(sideSess.Key(), false)
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != localOlder.Key() {
+			t.Fatalf("side-chat in main saved %+v, want parent %+v", saved, localOlder.Key())
+		}
+
+		// Rapid session switches coalesce cleanly to the final selection on Flush().
+		app.selectSession(localNewest.Key(), false)
+		app.selectSession(localOlder.Key(), false)
+		app.selectSession(localNewest.Key(), false)
+		app.selectSession(localOlder.Key(), false)
+		tt.Close()
+		app.Flush()
+		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != localOlder.Key() {
+			t.Fatalf("coalesced final last_session = %+v, want %+v", saved, localOlder.Key())
+		}
+
+		// Mobile cold launch keeps /hosts feed while priming activeKey to the restored session.
+		appMob := NewApp(c, Options{
+			Lang:           LangZH,
+			GetLastSession: store.LoadLastSession,
+			SetLastSession: store.SaveLastSession,
+		})
+		ttMob := myui.NewTester(appMob.View, 390, 844)
+		defer ttMob.Close()
+		settleFrames(ttMob)
+		if appMob.router.Path() != "/hosts" {
+			t.Fatalf("mobile cold launch router.Path() = %q, want /hosts", appMob.router.Path())
+		}
+		if got := appMob.activeKey.Peek(); got != localOlder.Key() {
+			t.Fatalf("mobile primed activeKey = %+v, want %+v", got, localOlder.Key())
+		}
+	})
 }

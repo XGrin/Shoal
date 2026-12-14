@@ -1,7 +1,9 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,6 +198,7 @@ func (p *SidebarPrefs) UnmarshalJSON(data []byte) error {
 
 type prefsFile struct {
 	Sidebar           *SidebarPrefs       `json:"sidebar,omitempty"`
+	LastSession       *SessionKey         `json:"last_session,omitempty"`
 	AutoStartOnLaunch *bool               `json:"auto_start_on_launch,omitempty"`
 	StopOnExit        *bool               `json:"stop_on_exit,omitempty"`
 	EnterToSend       *bool               `json:"enter_to_send,omitempty"`
@@ -220,17 +223,25 @@ func NewPrefsStore(dir string) *PrefsStore {
 	return &PrefsStore{path: p}
 }
 
-func (s *PrefsStore) readFileLocked() prefsFile {
+func (s *PrefsStore) readFileLocked() (prefsFile, error) {
 	var pf prefsFile
 	if s == nil || s.path == "" {
-		return pf
+		return pf, nil
 	}
 	b, err := os.ReadFile(s.path)
 	if err != nil {
-		return pf
+		if errors.Is(err, os.ErrNotExist) {
+			return pf, nil
+		}
+		return pf, err
 	}
-	_ = json.Unmarshal(b, &pf)
-	return pf
+	if len(bytes.TrimSpace(b)) == 0 {
+		return pf, nil
+	}
+	if err := json.Unmarshal(b, &pf); err != nil {
+		return pf, err
+	}
+	return pf, nil
 }
 
 func (s *PrefsStore) writeFileLocked(pf prefsFile) error {
@@ -268,7 +279,10 @@ func (s *PrefsStore) Load() LocalEnginePrefs {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pf := s.readFileLocked()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return def
+	}
 	if pf.AutoStartOnLaunch != nil {
 		def.AutoStartOnLaunch = *pf.AutoStartOnLaunch
 	}
@@ -285,7 +299,10 @@ func (s *PrefsStore) Save(p LocalEnginePrefs) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pf := s.readFileLocked()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return err
+	}
 	autoStart := p.AutoStartOnLaunch
 	stopOnExit := p.StopOnExit
 	pf.AutoStartOnLaunch = &autoStart
@@ -301,7 +318,10 @@ func (s *PrefsStore) LoadAgentPrefs() AgentPrefs {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pf := s.readFileLocked()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return def
+	}
 	return AgentPrefs{
 		DisabledProviders: pf.DisabledProviders,
 		DisabledModels:    pf.DisabledModels,
@@ -317,7 +337,10 @@ func (s *PrefsStore) SaveAgentPrefs(p AgentPrefs) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pf := s.readFileLocked()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return err
+	}
 	cp := p.Clone()
 	pf.DisabledProviders = cp.DisabledProviders
 	pf.DisabledModels = cp.DisabledModels
@@ -334,7 +357,10 @@ func (s *PrefsStore) LoadInputPrefs() InputPrefs {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pf := s.readFileLocked()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return def
+	}
 	if pf.EnterToSend != nil {
 		def.EnterToSend = *pf.EnterToSend
 	}
@@ -348,7 +374,10 @@ func (s *PrefsStore) SaveInputPrefs(p InputPrefs) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pf := s.readFileLocked()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return err
+	}
 	v := p.EnterToSend
 	pf.EnterToSend = &v
 	return s.writeFileLocked(pf)
@@ -358,8 +387,8 @@ func (s *PrefsStore) LoadSidebar() SidebarPrefs {
 	if s != nil && s.path != "" {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if p := s.readFileLocked().Sidebar; p != nil {
-			return *p
+		if pf, err := s.readFileLocked(); err == nil && pf.Sidebar != nil {
+			return *pf.Sidebar
 		}
 	}
 	return DefaultSidebarPrefs()
@@ -371,7 +400,45 @@ func (s *PrefsStore) SaveSidebar(p SidebarPrefs) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pf := s.readFileLocked()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return err
+	}
 	pf.Sidebar = &p
+	return s.writeFileLocked(pf)
+}
+
+// LoadLastSession returns the last opened SessionKey, or zero SessionKey if none was saved.
+func (s *PrefsStore) LoadLastSession() SessionKey {
+	if s == nil || s.path == "" {
+		return SessionKey{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf, err := s.readFileLocked()
+	if err != nil || pf.LastSession == nil || pf.LastSession.HostID == "" || pf.LastSession.SessionID == "" {
+		return SessionKey{}
+	}
+	return *pf.LastSession
+}
+
+// SaveLastSession atomically persists the last opened SessionKey while preserving other sections.
+// Passing a key with an empty HostID or SessionID clears the persisted last session.
+func (s *PrefsStore) SaveLastSession(key SessionKey) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return err
+	}
+	if key.HostID == "" || key.SessionID == "" {
+		pf.LastSession = nil
+	} else {
+		k := key
+		pf.LastSession = &k
+	}
 	return s.writeFileLocked(pf)
 }

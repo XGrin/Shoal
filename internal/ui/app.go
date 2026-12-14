@@ -48,6 +48,7 @@ func (a *App) View() {
 	myui.OnCleanup(func() {
 		a.closeAllPanelSessions()
 		a.flushSidebar()
+		a.flushLastSession()
 		if a.unsubEvt != nil {
 			a.unsubEvt()
 			a.unsubEvt = nil

@@ -44,12 +44,21 @@ func main() {
 	}
 
 	c, cleanup := initClient(bf, &opts)
-	if cleanup != nil {
-		var once sync.Once
-		runCleanup := func() { once.Do(func() { cleanup(); opts.PictureStore.Flush() }) }
-		mygo.App.OnQuit(runCleanup)
-		defer runCleanup()
+	var app *shoalui.App
+	var once sync.Once
+	runCleanup := func() {
+		once.Do(func() {
+			if app != nil {
+				app.Flush()
+			}
+			if cleanup != nil {
+				cleanup()
+			}
+			opts.PictureStore.Flush()
+		})
 	}
+	mygo.App.OnQuit(runCleanup)
+	defer runCleanup()
 	if mgr, ok := c.(client.RemoteHostManager); ok {
 		// Reconnect & catch up events whenever returning from iOS background or system sleep.
 		mygo.App.OnActivate(func(_ bool) {
@@ -59,7 +68,7 @@ func main() {
 			mgr.ResumeAllHosts(context.Background())
 		})
 	}
-	app := shoalui.NewApp(c, opts)
+	app = shoalui.NewApp(c, opts)
 
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{

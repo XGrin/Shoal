@@ -101,3 +101,90 @@ func TestSidebarPrefsDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatalf("prefs %+v", got)
 	}
 }
+
+func TestPrefsStoreLastSessionRoundTripAndCoexistence(t *testing.T) {
+	dir := t.TempDir()
+	st := NewPrefsStore(dir)
+
+	if got := st.LoadLastSession(); got != (SessionKey{}) {
+		t.Fatalf("expected empty default last session, got %+v", got)
+	}
+
+	if err := st.Save(LocalEnginePrefs{AutoStartOnLaunch: false, StopOnExit: true}); err != nil {
+		t.Fatalf("save local engine prefs: %v", err)
+	}
+	if err := st.SaveInputPrefs(InputPrefs{EnterToSend: false}); err != nil {
+		t.Fatalf("save input prefs: %v", err)
+	}
+
+	want := SessionKey{HostID: "remote-1", SessionID: "sess-older"}
+	if err := st.SaveLastSession(want); err != nil {
+		t.Fatalf("save last session: %v", err)
+	}
+
+	st2 := NewPrefsStore(dir)
+	if got := st2.LoadLastSession(); got != want {
+		t.Fatalf("reloaded last session = %+v, want %+v", got, want)
+	}
+	if le := st2.Load(); le.AutoStartOnLaunch || !le.StopOnExit {
+		t.Fatalf("LocalEnginePrefs clobbered by SaveLastSession: %+v", le)
+	}
+	if in := st2.LoadInputPrefs(); in.EnterToSend {
+		t.Fatalf("InputPrefs clobbered by SaveLastSession: %+v", in)
+	}
+
+	// Saving another section preserves last_session.
+	if err := st2.SaveSidebar(SidebarPrefs{Expanded: true}); err != nil {
+		t.Fatalf("save sidebar prefs: %v", err)
+	}
+	if got := NewPrefsStore(dir).LoadLastSession(); got != want {
+		t.Fatalf("last session clobbered by SaveSidebar: %+v", got)
+	}
+
+	// Clearing with an empty key removes last_session without clobbering other sections.
+	if err := st2.SaveLastSession(SessionKey{}); err != nil {
+		t.Fatalf("clear last session: %v", err)
+	}
+	st3 := NewPrefsStore(dir)
+	if got := st3.LoadLastSession(); got != (SessionKey{}) {
+		t.Fatalf("expected cleared last session, got %+v", got)
+	}
+	if !st3.LoadSidebar().Expanded {
+		t.Fatalf("SidebarPrefs clobbered by clearing last session")
+	}
+}
+
+func TestPrefsStoreCorruptFileFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	st := NewPrefsStore(dir)
+	corrupt := []byte(`{"sidebar":{"expanded":true}, "broken":`)
+	if err := os.WriteFile(st.path, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Loads fall back safely to defaults on corrupt JSON.
+	if got := st.LoadLastSession(); got != (SessionKey{}) {
+		t.Fatalf("expected empty last session on corrupt file, got %+v", got)
+	}
+	if got := st.Load(); !got.AutoStartOnLaunch || !got.StopOnExit {
+		t.Fatalf("expected default LocalEnginePrefs on corrupt file, got %+v", got)
+	}
+
+	// Saves fail closed and do not clobber the existing file.
+	if err := st.SaveLastSession(SessionKey{HostID: "local", SessionID: "s1"}); err == nil {
+		t.Fatal("expected SaveLastSession to fail on corrupt prefs.json")
+	}
+	if err := st.Save(LocalEnginePrefs{AutoStartOnLaunch: false, StopOnExit: false}); err == nil {
+		t.Fatal("expected Save to fail on corrupt prefs.json")
+	}
+	if err := st.SaveSidebar(SidebarPrefs{Expanded: false}); err == nil {
+		t.Fatal("expected SaveSidebar to fail on corrupt prefs.json")
+	}
+	after, err := os.ReadFile(st.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(corrupt) {
+		t.Fatalf("corrupt prefs.json was overwritten: got %q", string(after))
+	}
+}

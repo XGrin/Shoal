@@ -27,6 +27,8 @@ func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
 		opts.SidebarStore = prefsStore
 		opts.GetInputPrefs = prefsStore.LoadInputPrefs
 		opts.SetInputPrefs = prefsStore.SaveInputPrefs
+		opts.GetLastSession = prefsStore.LoadLastSession
+		opts.SetLastSession = prefsStore.SaveLastSession
 	}
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-mobile",
