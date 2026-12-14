@@ -66,7 +66,6 @@ func statusDot(col s.Color, size float32) {
 	)
 }
 
-var sidebarPiIcon = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" width="14" height="14"><path fill="#acbdd4" d="M3 3h2v8H3z"/><path fill="#efadaa" d="M5 3h4v2H5z"/><path fill="#efd287" d="M9 5h2v4H9z"/><path fill="#c6dcd6" d="M5 7h2v2H5z"/><path fill="#a3cae5" d="M9 9h2v2H9z"/></svg>`))
 var icArchive = parseIcon(`<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>`)
 
 type sidebarGroup struct {
@@ -318,6 +317,7 @@ func (a *App) desktopSidebar() {
 		expanded := sidebarTween(func() bool { return a.sidebarPrefs.Get().Expanded }, 260*time.Millisecond)
 		provider := sidebarTween(func() bool { return !a.sidebarPrefs.Get().HideProvider }, 260*time.Millisecond)
 		providerMounted := myui.NewMemo(func() bool { return provider.Get() > 0 })
+		compactLead := myui.NewMemo(func() bool { return expanded.Get() < 1 })
 		detailsMounted := myui.NewMemo(func() bool { return expanded.Get() > 0 })
 		listPrefs := myui.NewMemoFunc(func() client.SidebarPrefs {
 			p := a.sidebarPrefs.Get()
@@ -347,6 +347,12 @@ func (a *App) desktopSidebar() {
 			hover := myui.NewSignal(false)
 			editing := myui.NewMemo(func() bool { return canRename && a.sessionRenaming.Get() == sKey })
 			pad := 8 + float32(depth)*21
+			// A row outside its project header (shelves, custom sections, the flat Activity and
+			// session lists) has no group title to borrow device and project from. Like Zeron it
+			// says where it lives on the second line; under Compact it keeps one line with the
+			// project tile as its lead and no device text.
+			ws := v.ws[client.SidebarGroupKey{Host: sess.HostID, Workspace: sess.WorkspaceID}]
+			loose := section != "" || prefs.Recent || prefs.SkipProject && prefs.HideDevice
 			row := menuTriggerRow().Style(myui.Animate(&myui.Transition{Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: v.slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}), s.Dynamic(func() s.Attr {
 				return s.Of(s.Width(s.Fill), s.Height(30+16*expanded.Get()), s.Padding(0, 8, 0, pad), s.Radius(7), s.Align(s.Center), s.Gap(6), selectableRow(selectedKey.Get() == sKey), s.Cursor(s.CursorPointer))
 			})).Focusable().Role(myui.RoleButton).Label(fmt.Sprintf("%s · %s · %s", label, sess.Provider, sessionStatusText(cp, effState))).DragFrom(func() any {
@@ -403,20 +409,28 @@ func (a *App) desktopSidebar() {
 					myui.Row().Style(s.Overflow(s.Clip), s.NoShrink(true), s.Dynamic(func() s.Attr {
 						return s.Of(s.Width(14*provider.Get()), s.Margin(0, 6*(provider.Get()-1), 0, 0), s.Opacity(provider.Get()))
 					})).Children(func() {
-						if sess.Provider == client.ProviderPi {
-							myui.Image(sidebarPiIcon).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-						} else if sess.Provider == client.ProviderCodex {
-							glyph(icCodex, 14, colTextSecondary)
-						} else {
-							agentMark(sess.Provider, 14)
-						}
+						agentMark(sess.Provider, 14)
 					})
 				})
-				if len(names) > 1 && (section != "" || prefs.Recent || prefs.HideDevice) {
+				if len(names) > 1 && prefs.HideDevice && !loose {
 					myui.Text(names[sess.HostID]).Style(s.MaxWidth(64), s.MaxLines(1), s.FontSize(10), s.TextColor(colTextTertiary))
 				}
-				if depth == 0 || prefs.SkipProject || section != "" {
-					sidebarProjectIcon(prefs, v.ws[client.SidebarGroupKey{Host: sess.HostID, Workspace: sess.WorkspaceID}])
+				if !loose && (depth == 0 || prefs.SkipProject) {
+					sidebarProjectIcon(prefs, ws)
+				}
+				if loose && !prefs.HideProject {
+					// The tile gives way to the second line when Compact is off.
+					myui.Dynamic(func() {
+						if !compactLead.Get() {
+							return
+						}
+						myui.Row().Style(s.Overflow(s.Clip), s.NoShrink(true), s.Dynamic(func() s.Attr {
+							lead := 1 - expanded.Get()
+							return s.Of(s.Width(16*lead), s.Margin(0, 6*(lead-1), 0, 0), s.Opacity(lead))
+						})).Children(func() {
+							sidebarProjectIcon(prefs, ws)
+						})
+					})
 				}
 				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					myui.Dynamic(func() {
@@ -432,9 +446,8 @@ func (a *App) desktopSidebar() {
 						if !detailsMounted.Get() {
 							return
 						}
-						ws := v.ws[client.SidebarGroupKey{Host: sess.HostID, Workspace: sess.WorkspaceID}]
 						details := []string{}
-						if ws.Name != "" {
+						if ws.Name != "" && !prefs.HideProject {
 							details = append(details, ws.Name)
 						}
 						if !prefs.HideLocation {
@@ -443,7 +456,12 @@ func (a *App) desktopSidebar() {
 						if !prefs.HideBranch && ws.Branch != "" {
 							details = append(details, ws.Branch)
 						}
-						myui.Text(strings.Join(details, " · ")).Style(s.Opacity(expanded.Get), s.Dynamic(func() s.Attr { return s.Height(15 * expanded.Get()) }), s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1))
+						myui.Row().Style(s.Gap(4), s.Align(s.Center), s.Dynamic(func() s.Attr { return s.Of(s.Opacity(expanded.Get()), s.Height(15*expanded.Get())) })).Children(func() {
+							if loose && ws.ID != "" && !prefs.HideProject {
+								projectTile(ws, 14)
+							}
+							myui.Text(strings.Join(details, " · ")).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0))
+						})
 					})
 				})
 				if subs[sKey] > 0 {

@@ -1667,3 +1667,43 @@ func TestSessionElapsedYearBoundary(t *testing.T) {
 		t.Errorf("New Year: got %q", got)
 	}
 }
+
+// Hiding the project must take its tile and the gap with it, on the title line under
+// Compact and on the second line otherwise.
+func TestSidebarHideProjectRemovesTileAndGap(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := myui.NewTester(app.View, 900, 520)
+	defer tt.Close()
+	settleFrames(tt)
+	const title = "WSS 证书轮换与断线补齐"
+	move := func(expanded bool, label string) float32 {
+		t.Helper()
+		settle := func() {
+			settleFrames(tt)
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+		}
+		prefs := app.sidebarPrefs.Peek()
+		prefs.Expanded, prefs.HideProject = expanded, false
+		app.setSidebarPrefs(prefs)
+		settle()
+		shown, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("expanded=%v: %q not shown", expanded, label)
+		}
+		prefs.HideProject = true
+		app.setSidebarPrefs(prefs)
+		settle()
+		hidden, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("expanded=%v: %q not shown with the project hidden", expanded, label)
+		}
+		return shown.X - hidden.X
+	}
+	if d := move(false, title); d < 20 || d > 24 {
+		t.Fatalf("Compact: hiding the project moved the title %.1fpt, want the 16pt tile and its 6pt gap", d)
+	}
+	if d := move(true, title); d != 0 {
+		t.Fatalf("two lines: hiding the project moved the title %.1fpt, want it untouched", d)
+	}
+}
