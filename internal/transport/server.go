@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,7 +309,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ws.SetReadLimit(MaxFrameBytes)
+	ws.SetReadLimit(rpcclient.MaxTurnFrameBytes)
 
 	connCtx, connCancel := context.WithCancel(context.Background())
 	cc := &clientConn{
@@ -467,17 +468,21 @@ func (c *clientConn) readLoop() {
 			c.sendError(json.RawMessage("null"), protocol.ErrCodeParseError, "invalid JSON")
 			continue
 		}
+		if len(data) > MaxFrameBytes && (req.Method != protocol.MethodTurnStart || len(data)-len(req.Params) > MaxFrameBytes) {
+			c.sendError(json.RawMessage("null"), protocol.ErrCodeInvalidRequest, "request exceeds transport limit")
+			continue
+		}
 		if req.JSONRPC != protocol.JSONRPCVersion || req.Method == "" {
 			if len(req.ID) > 0 {
 				c.sendError(req.ID, protocol.ErrCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
 			}
 			continue
 		}
-		c.dispatch(req)
+		c.dispatch(req, len(data))
 	}
 }
 
-func (c *clientConn) dispatch(req protocol.RPCMessage) {
+func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 	if !c.srv.tokens.IsActive(c.clientID) {
 		c.close(websocket.StatusPolicyViolation, "token revoked")
 		return
@@ -874,6 +879,15 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 		var p protocol.TurnStartParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid turn.start params")
+			return
+		}
+		// Only encoded file bodies may consume the additional frame budget.
+		metadataBytes := frameBytes
+		for _, f := range p.Input.Attachments {
+			metadataBytes -= base64.StdEncoding.EncodedLen(len(f.Data))
+		}
+		if metadataBytes > MaxFrameBytes {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "turn metadata exceeds transport limit")
 			return
 		}
 		res, err := c.srv.eng.StartTurn(c.ctx, c.clientID, p)

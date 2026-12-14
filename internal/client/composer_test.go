@@ -110,14 +110,15 @@ func TestComposerAcrossEngine(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("missing rename notification")
 	}
-	opts := client.SendOptions{Attachments: []protocol.Attachment{{Name: "ref.txt", MIME: "text/plain", Data: []byte("private attachment body")}}}
+	opts := client.SendOptions{Attachments: []protocol.Attachment{{Name: "ref.txt", MIME: protocol.FileMIME, Data: []byte("private attachment body")}}}
 	if err = c.SendMessage(ctx, sess.Key(), "inspect", opts); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case text := <-prompts:
-		if !strings.Contains(text, "private attachment body") {
-			t.Fatal("missing attachment")
+		// The Agent reads the attachment by path; its body never enters the prompt.
+		if !strings.Contains(text, "/1-ref.txt") || strings.Contains(text, "private attachment body") {
+			t.Fatalf("attachment prompt: %s", text)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())

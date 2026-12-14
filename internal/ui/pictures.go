@@ -13,27 +13,33 @@ import (
 
 var chatMotion = myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}})
 
-// Attachment bytes stay local to the sending client. The journal only stores names.
+// Attachment bytes stay local to the sending client. The journal stores names in the user
+// message, so a message renders its attachments from those and shows thumbnails where it
+// has the picture, matched by position so same-named files stay distinct.
 type sentPictures struct {
-	key                         client.SessionKey
-	engine, turn, suffix, other string
-	images                      []protocol.Attachment
+	key          client.SessionKey
+	engine, turn string
+	files        []protocol.Attachment // in message order; only pictures keep bytes
 }
 
 func isPicture(f protocol.Attachment) bool { return strings.HasPrefix(f.MIME, "image/") }
 
 func pictureGroup(engine string, key client.SessionKey, turn string, files []protocol.Attachment) *sentPictures {
-	p := sentPictures{engine: engine, key: key, turn: turn, suffix: messageText("", files)}
-	var other []protocol.Attachment
-	for _, f := range files {
-		if isPicture(f) {
-			p.images = append(p.images, f)
-		} else {
-			other = append(other, f)
+	p := sentPictures{engine: engine, key: key, turn: turn, files: slices.Clone(files)}
+	for i := range p.files {
+		if !isPicture(p.files[i]) {
+			p.files[i].Data = nil
 		}
 	}
-	p.other = messageText("", other)
 	return &p
+}
+
+// picture returns the attachment at position i when this device still has its bytes.
+func (p *sentPictures) picture(i int) (protocol.Attachment, bool) {
+	if i >= len(p.files) || !isPicture(p.files[i]) || len(p.files[i].Data) == 0 {
+		return protocol.Attachment{}, false
+	}
+	return p.files[i], true
 }
 
 func (a *App) deletePictures(key client.SessionKey) {
@@ -54,9 +60,26 @@ func (c *composerState) rememberPictures(engine string, key client.SessionKey, t
 		return
 	}
 	p := pictureGroup(engine, key, turn, files)
-	// Each turn is limited to 2 MiB by ValidateAttachments.
-	prev := c.pictures.Peek()
-	c.pictures.Set(append([]*sentPictures{p}, prev[:min(len(prev), 15)]...))
+	// Bound retained image bytes across turns, including large mixed uploads.
+	remaining := protocol.MaxAttachmentBytes
+	next := []*sentPictures{p}
+	for _, f := range p.files {
+		if isPicture(f) {
+			remaining -= len(f.Data)
+		}
+	}
+	for _, old := range c.pictures.Peek() {
+		for _, f := range old.files {
+			if isPicture(f) {
+				remaining -= len(f.Data)
+			}
+		}
+		if remaining < 0 || len(next) >= 16 {
+			break
+		}
+		next = append(next, old)
+	}
+	c.pictures.Set(next)
 }
 
 func (c *composerState) forgetPictures(remove func(client.SessionKey) bool) {
@@ -103,7 +126,7 @@ func (a *App) userMessageBody(r *transcriptRow) {
 		return nil
 	})
 	restored := myui.NewSignal[*sentPictures](nil)
-	if a.pictureStore != nil && r.turnID != "" && strings.Contains(r.text.Peek(), "📎 ") {
+	if a.pictureStore != nil && r.turnID != "" && len(r.attachments) > 0 {
 		myui.DynamicOn(match.Get, func(current *sentPictures) {
 			if current != nil {
 				return
@@ -140,24 +163,31 @@ func (a *App) userMessageBody(r *transcriptRow) {
 		return false
 	})
 	myui.Dynamic(func() {
+		text := r.text.Get()
 		p := match.Get()
 		if p == nil {
 			p = restored.Get()
 		}
-		text := r.text.Get()
-		if p != nil && strings.HasSuffix(text, p.suffix) {
-			text = strings.TrimSpace(strings.TrimSuffix(text, p.suffix) + p.other)
-			myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Wrap(true), s.Gap(6), s.Padding(10, 0, 0, 0)).Children(func() {
-				for _, f := range p.images {
-					if bm := a.compose.cachedThumb(f.Data); bm != nil {
-						pictureTile(bm, f.Name, 120, 84)
-					} else {
-						myui.Text(f.Name)
+		lang := a.lang.Get()
+		if len(r.attachments) > 0 {
+			// Like Zeron: thumbnails and file chips wrap above the bubble, within its width.
+			myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
+				myui.Row().Style(s.Width(s.Percent(80)), s.Wrap(true), s.Justify(s.End), s.Gap(8)).Children(func() {
+					for i, name := range r.attachments {
+						if p != nil {
+							if f, ok := p.picture(i); ok {
+								if bm := a.compose.cachedThumb(f.Data); bm != nil {
+									pictureTile(bm, name, 120, 84)
+									continue
+								}
+							}
+						}
+						attachmentChip(name, chipTranscript, lang, nil)
 					}
-				}
+				})
 			})
 		}
-		if text == "" {
+		if strings.TrimSpace(text) == "" {
 			return
 		}
 		bubbleTopPad := float32(10)

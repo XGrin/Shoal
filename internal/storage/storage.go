@@ -1009,7 +1009,8 @@ SELECT id, kind, CASE WHEN kind = ? THEN json_object(
 	'name', json_extract(payload, '$.name'),
 	'status', json_extract(payload, '$.status'),
 	'file_path', substr(json_extract(payload, '$.file_path'), 1, 512))
-	ELSE json_object('text', substr(body,1,CASE WHEN length(body)>4096 THEN 3584 ELSE 4096 END), 'tail', CASE WHEN length(body)>4096 THEN substr(body,-512) END) END
+	ELSE json_object('text', substr(body,1,CASE WHEN length(body)>4096 THEN 3584 ELSE 4096 END), 'tail', CASE WHEN length(body)>4096 THEN substr(body,-512) END,
+	'attachments', json_extract(payload, '$.attachments')) END
 FROM (SELECT id,kind,payload,seq_order, COALESCE(json_extract(payload, '$.text'), json_extract(payload, '$.delegation_result')) AS body FROM items
 WHERE session_id = ? AND (? = '' OR turn_id <> ?)
   AND json_valid(payload) AND status <> 'streaming'
@@ -1335,7 +1336,7 @@ func (s *Store) startTurnTx(
 		return res, userItem, nil, false, err
 	}
 
-	msgPayload, _ := json.Marshal(protocol.MessagePayload{Text: params.Input.Text})
+	msgPayload, _ := json.Marshal(protocol.MessagePayload{Text: params.Input.Text, Attachments: protocol.AttachmentNames(params.Input.Attachments)})
 	var switchItem *protocol.Item
 	if provider != sess.Provider {
 		payload, _ := json.Marshal(protocol.NoticePayload{

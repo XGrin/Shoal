@@ -14,6 +14,7 @@ import (
 )
 
 const MaxFrameBytes = 4 * 1024 * 1024
+const MaxTurnFrameBytes = MaxFrameBytes + protocol.MaxEncodedAttachmentBytes
 
 // ErrAuthFailed indicates the Engine rejected the bearer token or origin during handshake.
 var ErrAuthFailed = errors.New("engine authentication failed")
@@ -107,30 +108,25 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	var rawParams json.RawMessage
-	if params != nil {
-		b, err := json.Marshal(params)
-		if err != nil {
-			c.deletePending(id)
-			return err
-		}
-		rawParams = b
-	}
-	idRaw, _ := json.Marshal(id)
-	frame, err := json.Marshal(protocol.RPCMessage{
-		JSONRPC: protocol.JSONRPCVersion,
-		ID:      idRaw,
-		Method:  method,
-		Params:  rawParams,
-	})
+	// Marshal the request once so large attachments do not require a second base64 buffer.
+	frame, err := json.Marshal(struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      int64  `json:"id"`
+		Method  string `json:"method"`
+		Params  any    `json:"params,omitempty"`
+	}{protocol.JSONRPCVersion, id, method, params})
 	if err != nil {
 		c.deletePending(id)
 		return err
 	}
 
-	if len(frame) > MaxFrameBytes {
+	limit := MaxFrameBytes
+	if method == protocol.MethodTurnStart {
+		limit = MaxTurnFrameBytes
+	}
+	if len(frame) > limit {
 		c.deletePending(id)
-		return errors.New("message exceeds 4 MiB transport limit")
+		return fmt.Errorf("message exceeds %d byte transport limit", limit)
 	}
 	c.writeMu.Lock()
 	writeErr := c.ws.Write(ctx, websocket.MessageText, frame)

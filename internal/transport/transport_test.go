@@ -1,9 +1,13 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,10 +152,14 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 	if _, err := c.Subscribe(ctx, sess.ID, 0); err != nil {
 		t.Fatalf("Subscribe: %v", err)
 	}
+	// Base64 expands this file beyond the ordinary 4 MiB RPC frame.
+	pdf := append([]byte("%PDF-1.7\n"), bytes.Repeat([]byte{0xff}, 4<<20)...)
+	pdf = append(pdf, []byte("\n%%EOF\n")...)
+	var pdfPath string
 	if _, err := c.StartTurn(ctx, protocol.TurnStartParams{
 		SessionID: sess.ID,
 		RequestID: "op-1",
-		Input:     protocol.TurnInput{Text: "echo ok"},
+		Input:     protocol.TurnInput{Text: "echo ok", Attachments: []protocol.Attachment{{Name: "report.pdf", MIME: protocol.FileMIME, Data: pdf}}},
 	}); err != nil {
 		t.Fatalf("StartTurn: %v", err)
 	}
@@ -165,6 +173,17 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 			snap, err := c.GetSession(ctx, protocol.SessionGetParams{SessionID: sess.ID})
 			if err != nil || len(snap.PendingApprovals) != 1 {
 				t.Fatalf("GetSession pending approval: %+v err=%v", snap.PendingApprovals, err)
+			}
+			_, listed, ok := strings.Cut(snap.PendingApprovals[0].Command, "Attached files (local files — open them to view):\n- ")
+			if !ok {
+				t.Fatal("missing file reference in provider prompt")
+			}
+			pdfPath, _, _ = strings.Cut(listed, "\n")
+			if filepath.Base(pdfPath) != "1-report.pdf" {
+				t.Fatalf("staged under %q", pdfPath)
+			}
+			if got, err := os.ReadFile(pdfPath); err != nil || !bytes.Equal(got, pdf) {
+				t.Fatalf("file unavailable during approval: %v", err)
 			}
 			if _, err := c.RespondApproval(ctx, protocol.ApprovalRespondParams{
 				SessionID:  sess.ID,
@@ -199,6 +218,9 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 		}
 	}
 
+	if _, err := os.Stat(pdfPath); !os.IsNotExist(err) {
+		t.Fatalf("file retained after turn: %v", err)
+	}
 	// 5. Revoking token disconnects live client and blocks subsequent Dial.
 	tokens.Revoke(clientID)
 	select {

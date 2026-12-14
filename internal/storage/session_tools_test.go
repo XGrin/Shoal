@@ -83,12 +83,18 @@ func TestQuerySearchAndReadSessionItems(t *testing.T) {
 	}
 
 	// s1 timeline: pos 0=user, 1=tool, 2=assistant, 3=user, 4=assistant
+	filesPayload, _ := json.Marshal(protocol.MessagePayload{Attachments: []string{"quarterly-report-Q3.pdf"}})
 	appendMsg(s1.ID, "m0", protocol.ItemUserMessage, "How should we rotate JWT signing keys?")
 	appendTool(s1.ID, "t1", "Read", "secret-tool-only-token")
 	appendMsg(s1.ID, "m2", protocol.ItemAssistantMessage, "Use dual-key JWKS rollover with 24h overlap.")
 	appendMsg(s1.ID, "m3", protocol.ItemUserMessage, "Any SQLite lock caveats?")
 	appendMsg(s1.ID, "m4", protocol.ItemAssistantMessage, "Keep WAL mode enabled and keep write transactions short.")
 	appendMsg(s2.ID, "b0", protocol.ItemUserMessage, "Check migration version 7")
+	if _, err := store.UpsertItemAndEventTx(protocol.Item{
+		ID: "b1", SessionID: s2.ID, Kind: protocol.ItemUserMessage, Status: "completed", Payload: filesPayload,
+	}, protocol.EventMessageCompleted, nil); err != nil {
+		t.Fatalf("append files-only message: %v", err)
+	}
 	appendMsg(child.ID, "c0", protocol.ItemAssistantMessage, "Subagent checked JWKS rotation.")
 
 	// 1. QuerySessions excludes subagents by default and filters by project/workspace.
@@ -129,6 +135,11 @@ func TestQuerySearchAndReadSessionItems(t *testing.T) {
 	}
 	if jsonKeyHits, _, err := store.SearchSessions(SessionSearchQuery{Query: "user_message"}); err != nil || len(jsonKeyHits) != 0 {
 		t.Fatalf("raw JSON/column values should not match message search: hits=%+v err=%v", jsonKeyHits, err)
+	}
+
+	// Attachment names are message data: a files-only message is found by its file name.
+	if fileHits, _, err := store.SearchSessions(SessionSearchQuery{Query: "quarterly-report"}); err != nil || len(fileHits) != 1 || fileHits[0].Summary.Session.ID != s2.ID || len(fileHits[0].Matches) != 1 || fileHits[0].Matches[0].Text != "quarterly-report-Q3.pdf" {
+		t.Fatalf("files-only message should match by attachment name: hits=%+v err=%v", fileHits, err)
 	}
 
 	// 3. ReadSessionItems: canonical positions in messages view vs activity view, forward + backward + tail + item_id.

@@ -3,14 +3,21 @@ package protocol
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
 	"strings"
-	"unicode/utf8"
 )
 
-const MaxAttachmentBytes = 2 << 20
+const (
+	MaxAttachments     = 16
+	MaxAttachmentBytes = 32 << 20
+	// Base64 expansion including the padding of independently encoded files.
+	MaxEncodedAttachmentBytes = (MaxAttachmentBytes+2)/3*4 + 4*MaxAttachments
+	// FileMIME carries every non-image attachment. The Engine stages it for the Agent to read by path.
+	FileMIME = "application/octet-stream"
+)
 
 type Attachment struct {
 	Name string `json:"name"`
@@ -18,26 +25,32 @@ type Attachment struct {
 	Data []byte `json:"data"`
 }
 
-// Keep encoded inputs within the transport's 4 MiB frame budget.
+// AttachmentNames lists the files of a message in order, for the journal.
+func AttachmentNames(files []Attachment) []string {
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.Name
+	}
+	return names
+}
+
 func ValidateAttachments(files []Attachment) error {
-	if len(files) > 16 {
-		return errors.New("too many attachments (maximum 16)")
+	if len(files) > MaxAttachments {
+		return fmt.Errorf("too many attachments (maximum %d)", MaxAttachments)
 	}
 	remaining := MaxAttachmentBytes
 	pixels := int64(40_000_000)
 	for _, f := range files {
 		remaining -= len(f.Data)
 		if remaining < 0 {
-			return errors.New("attachments exceed 2 MiB")
+			return fmt.Errorf("attachments exceed %d MiB", MaxAttachmentBytes>>20)
 		}
 		if !ValidAttachmentName(f.Name) || len(f.Data) == 0 {
 			return errors.New("invalid or empty attachment")
 		}
 		switch f.MIME {
-		case "text/plain":
-			if !utf8.Valid(f.Data) || bytes.IndexByte(f.Data, 0) >= 0 {
-				return errors.New("expected UTF-8 text")
-			}
+		case FileMIME:
+			// Any bytes: the Engine stages the file and the Agent reads it by path.
 		case "image/png", "image/jpeg":
 			cfg, format, err := image.DecodeConfig(bytes.NewReader(f.Data))
 			if err != nil || "image/"+format != f.MIME || cfg.Width <= 0 || cfg.Height <= 0 {
@@ -48,7 +61,7 @@ func ValidateAttachments(files []Attachment) error {
 				return errors.New("invalid or oversized image")
 			}
 		default:
-			return errors.New("supported attachments: UTF-8 text, PNG, JPEG")
+			return fmt.Errorf("unsupported attachment type %q", f.MIME)
 		}
 	}
 	return nil

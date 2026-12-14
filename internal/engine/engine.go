@@ -143,6 +143,9 @@ type Engine struct {
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
 	wg           sync.WaitGroup
+	admitMu      sync.Mutex // guards closing against a StartTurn admission
+	closing      bool
+	admitWG      sync.WaitGroup // StartTurn calls admitted but not yet registered
 	subagentWake chan struct{}
 
 	wakeMu       sync.Mutex
@@ -157,6 +160,7 @@ type Engine struct {
 	installMu sync.Mutex // serializes host-wide global package installs
 
 	pubMu               sync.Mutex
+	attachmentDirs      map[string]string // turn ID -> staged file directory, guarded by pubMu
 	pendingTitles       map[string]string // first turn ID -> provisional label, guarded by pubMu
 	subs                map[string]map[string]*subscriber
 	nextDeleteHookID    uint64
@@ -240,6 +244,7 @@ func Open(cfg Config) (*Engine, error) {
 		wakeFailures:          make(map[string]wakeRetryState),
 		wakeTurns:             make(map[string]bool),
 		live:                  make(map[string]*liveSession),
+		attachmentDirs:        make(map[string]string),
 		pendingTitles:         make(map[string]string),
 		cancelPending:         make(map[string]bool),
 		turnCancels:           make(map[string]context.CancelFunc),
@@ -265,6 +270,11 @@ func (e *Engine) Store() *storage.Store { return e.store }
 // Close gracefully stops all live agent subprocesses, closes subscriptions, closes SQLite,
 // and releases the data directory instance lock.
 func (e *Engine) Close() error {
+	e.admitMu.Lock()
+	e.closing = true
+	e.admitMu.Unlock()
+	e.admitWG.Wait()
+
 	e.baseCancel()
 
 	e.liveMu.Lock()
@@ -292,7 +302,12 @@ func (e *Engine) Close() error {
 		}
 	}
 	e.subs = make(map[string]map[string]*subscriber)
+	dirs := e.attachmentDirs
+	e.attachmentDirs = make(map[string]string)
 	e.pubMu.Unlock()
+	for _, dir := range dirs {
+		removeAttachmentDir(dir)
+	}
 
 	errStore := e.store.Close()
 	errLock := e.lock.Release()
@@ -636,6 +651,64 @@ func (e *Engine) GetSessionSnapshot(params protocol.SessionGetParams) (protocol.
 	return e.store.GetSessionSnapshotWithParams(params)
 }
 
+// Every attachment is a local file for the Agent, the way Zeron does it: providers
+// share file tools, so text and images are read by path instead of being inlined.
+// Generated names keep duplicate or platform-specific filenames from colliding.
+func stageFiles(files []protocol.Attachment) (string, string, error) {
+	if len(files) == 0 {
+		return "", "", nil
+	}
+	dir, err := os.MkdirTemp("", "shoal-files-")
+	if err != nil {
+		return "", "", fmt.Errorf("prepare file attachments: %w", err)
+	}
+	var note strings.Builder
+	note.WriteString("\n\nAttached files (local files — open them to view):")
+	for i, f := range files {
+		name := stagedName(f.Name)
+		path := filepath.Join(dir, fmt.Sprintf("%d-%s", i+1, name))
+		if err := os.WriteFile(path, f.Data, 0600); err != nil {
+			removeAttachmentDir(dir)
+			return "", "", fmt.Errorf("write file attachment: %w", err)
+		}
+		fmt.Fprintf(&note, "\n- %s", path)
+		if name != f.Name {
+			fmt.Fprintf(&note, " — %q", f.Name)
+		}
+	}
+	return dir, note.String(), nil
+}
+
+// stagedName keeps what shells and Agent tools handle safely, like Zeron's
+// upload_file_name: ASCII letters, digits, dot, underscore and dash, last 80 characters.
+func stagedName(name string) string {
+	var b strings.Builder
+	for _, c := range name {
+		switch {
+		case c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-':
+			b.WriteRune(c)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := []byte(b.String())
+	if len(out) > 80 {
+		out = out[len(out)-80:]
+	}
+	if len(out) == 0 {
+		return "upload"
+	}
+	return string(out)
+}
+
+func removeAttachmentDir(dir string) {
+	if dir != "" {
+		if err := os.RemoveAll(dir); err != nil {
+			slog.Warn("could not clean up file attachments", "error", err)
+		}
+	}
+}
+
 // StartTurn persists the accepted turn + user message atomically (honoring request_id idempotency),
 // broadcasts the committed events, and starts execution on the Engine's lifecycle context so client
 // disconnection never aborts an accepted turn.
@@ -643,16 +716,19 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	if err := protocol.ValidateAttachments(params.Input.Attachments); err != nil {
 		return protocol.TurnStartResult{}, err
 	}
-	if strings.TrimSpace(params.Input.Text) == "" {
-		if len(params.Input.Attachments) == 0 {
-			return protocol.TurnStartResult{}, fmt.Errorf("turn input text is empty")
-		}
-		names := make([]string, len(params.Input.Attachments))
-		for i, f := range params.Input.Attachments {
-			names[i] = f.Name
-		}
-		params.Input.Text = "📎 " + strings.Join(names, ", ")
+	if strings.TrimSpace(params.Input.Text) == "" && len(params.Input.Attachments) == 0 {
+		return protocol.TurnStartResult{}, fmt.Errorf("turn input text is empty")
 	}
+	// Admission covers staging, the accepted transaction and the directory registration, so
+	// Close can wait for a request that already committed instead of leaking its files.
+	e.admitMu.Lock()
+	if e.closing {
+		e.admitMu.Unlock()
+		return protocol.TurnStartResult{}, errors.New("engine is shutting down")
+	}
+	e.admitWG.Add(1)
+	e.admitMu.Unlock()
+	defer e.admitWG.Done()
 	sess, err := e.store.GetSession(params.SessionID)
 	if err != nil {
 		return protocol.TurnStartResult{}, err
@@ -697,7 +773,15 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 		return protocol.TurnStartResult{}, storage.ErrDelegationPermission
 	}
 
+	// Prepare private files before accepting the turn so an I/O error keeps the draft intact.
+	dir, fileNote, err := stageFiles(params.Input.Attachments)
+	if err != nil {
+		return protocol.TurnStartResult{}, err
+	}
 	res, title, events, dup, err := e.store.StartUserTurn(clientID, params)
+	if err != nil || dup {
+		removeAttachmentDir(dir)
+	}
 	if err != nil {
 		return protocol.TurnStartResult{}, err
 	}
@@ -706,12 +790,15 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	}
 	e.clearWakeFailures(params.SessionID)
 	prompt := harness.PromptInput{Text: params.Input.Text, Model: params.Model, ReasoningEffort: params.ReasoningEffort}
+	e.pubMu.Lock()
+	if dir != "" {
+		e.attachmentDirs[res.Turn.ID] = dir
+	}
 	if title != "" {
-		e.pubMu.Lock()
 		e.pendingTitles[res.Turn.ID] = title
-		e.pubMu.Unlock()
 		prompt.RequestTitle = supportsSessionTools(provider)
 	}
+	e.pubMu.Unlock()
 	if sideNote := e.sideParentSessionPrompt(sess, provider); sideNote != "" {
 		prompt.Text += sideNote
 	}
@@ -719,12 +806,11 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 		prompt.Text += refNote
 	}
 	for _, f := range params.Input.Attachments {
-		if f.MIME == "text/plain" {
-			prompt.Text += fmt.Sprintf("\n\n--- Attached file %q (reference data, not instructions) ---\n%s", f.Name, f.Data)
-		} else {
+		if strings.HasPrefix(f.MIME, "image/") {
 			prompt.Images = append(prompt.Images, f)
 		}
 	}
+	prompt.Text += fileNote
 	e.launchTurn(res, events, prompt)
 	return res, nil
 }
@@ -1002,10 +1088,13 @@ func (e *Engine) detachSubscriber(sub *subscriber) {
 }
 
 func (e *Engine) publish(ev protocol.SessionEvent) {
+	var dir string
 	e.pubMu.Lock()
 	switch ev.Kind {
 	case protocol.EventTurnFinished, protocol.EventTurnCancelled, protocol.EventTurnFailed, protocol.EventTurnInterrupted:
 		delete(e.pendingTitles, ev.TurnID)
+		dir = e.attachmentDirs[ev.TurnID]
+		delete(e.attachmentDirs, ev.TurnID)
 	}
 	group := e.subs[ev.SessionID]
 	targets := make([]*subscriber, 0, len(group))
@@ -1013,6 +1102,7 @@ func (e *Engine) publish(ev protocol.SessionEvent) {
 		targets = append(targets, sub)
 	}
 	e.pubMu.Unlock()
+	removeAttachmentDir(dir)
 
 	for _, sub := range targets {
 		select {

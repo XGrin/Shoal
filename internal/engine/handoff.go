@@ -15,14 +15,15 @@ import (
 const handoffBudget = 24 * 1024
 
 type handoffRecord struct {
-	Kind      protocol.ItemKind `json:"kind"`
-	SessionID string            `json:"session_id,omitempty"`
-	ItemID    string            `json:"item_id,omitempty"`
-	Text      string            `json:"text,omitempty"`
-	Truncated bool              `json:"truncated,omitempty"`
-	Tool      string            `json:"tool,omitempty"`
-	Status    string            `json:"status,omitempty"`
-	File      string            `json:"file,omitempty"`
+	Kind        protocol.ItemKind `json:"kind"`
+	SessionID   string            `json:"session_id,omitempty"`
+	ItemID      string            `json:"item_id,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Attachments []string          `json:"attachments,omitempty"`
+	Truncated   bool              `json:"truncated,omitempty"`
+	Tool        string            `json:"tool,omitempty"`
+	Status      string            `json:"status,omitempty"`
+	File        string            `json:"file,omitempty"`
 }
 
 // encodeHandoffRecord keeps both the opening and conclusion of long messages.
@@ -40,16 +41,17 @@ func encodeHandoffRecord(it protocol.Item, sessionID, cwd string, canRead bool, 
 		rec.Tool, rec.Status, rec.File = tool.Name, tool.Status, workspaceRelativePath(cwd, tool.FilePath)
 	} else {
 		var msg struct {
-			Text, Tail string
-			Excerpt    int
+			Text, Tail  string
+			Excerpt     int
+			Attachments []string
 		}
 		if err := json.Unmarshal(it.Payload, &msg); err != nil {
 			return "", true, nil
 		}
-		if msg.Text == "" {
+		if msg.Text == "" && len(msg.Attachments) == 0 {
 			return "", false, nil
 		}
-		rec.Text = msg.Text
+		rec.Text, rec.Attachments = msg.Text, msg.Attachments
 		if msg.Tail != "" {
 			rec.Text += " … " + msg.Tail
 		}

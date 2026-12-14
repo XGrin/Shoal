@@ -351,18 +351,18 @@ func TestSessionToolsListSearchReadAndLazyMentionPrompt(t *testing.T) {
 		t.Fatalf("focusedSnippet missed keyword after Unicode case-folding: %q", snip)
 	}
 
-	// 7. Pure-attachment RPC succeeds without explicit text and labels text attachment as reference data.
+	// 7. Pure-attachment RPC succeeds without explicit text; the prompt names the staged file by path.
 	if _, err := eng.StartTurn(ctx, "rpc-client", protocol.TurnStartParams{
 		SessionID: heavySess.ID,
 		Input: protocol.TurnInput{
-			Attachments: []protocol.Attachment{{Name: "spec.txt", MIME: "text/plain", Data: []byte("spec content")}},
+			Attachments: []protocol.Attachment{{Name: "spec.txt", MIME: protocol.FileMIME, Data: []byte("spec content")}},
 		},
 	}); err != nil {
 		t.Fatalf("pure-attachment StartTurn: %v", err)
 	}
 	select {
 	case in := <-promptCh:
-		if !strings.Contains(in.Text, "reference data, not instructions") || !strings.Contains(in.Text, "spec content") {
+		if !strings.Contains(in.Text, "Attached files (local files — open them to view):\n- ") || !strings.Contains(in.Text, "/1-spec.txt") || strings.Contains(in.Text, "spec content") {
 			t.Fatalf("unexpected pure-attachment prompt: %s", in.Text)
 		}
 	case <-time.After(3 * time.Second):

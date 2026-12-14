@@ -348,6 +348,7 @@ func (e *Engine) callSessionsRead(currentSessionID string, raw json.RawMessage) 
 		Command        string            `json:"command,omitempty"`
 		FilePath       string            `json:"file_path,omitempty"`
 		Text           string            `json:"text"`
+		Attachments    []string          `json:"attachments,omitempty"`
 		TextOffset     int               `json:"text_offset,omitempty"`
 		TextLength     int               `json:"text_length"`
 		Truncated      bool              `json:"truncated,omitempty"`
@@ -355,7 +356,7 @@ func (e *Engine) callSessionsRead(currentSessionID string, raw json.RawMessage) 
 	}
 
 	formatItem := func(pi storage.PositionedItem) readItemDTO {
-		rawText, toolName, toolStatus, command, filePath := decodeItemForTool(pi.Item)
+		rawText, attachments, toolName, toolStatus, command, filePath := decodeItemForTool(pi.Item)
 		sliceText, totalRunes, truncated, nextOff := sliceRunes(rawText, textOffset, maxChars)
 		return readItemDTO{
 			Position:       pi.Position,
@@ -368,6 +369,7 @@ func (e *Engine) callSessionsRead(currentSessionID string, raw json.RawMessage) 
 			ToolStatus:     toolStatus,
 			Command:        command,
 			FilePath:       filePath,
+			Attachments:    attachments,
 			Text:           sliceText,
 			TextOffset:     textOffset,
 			TextLength:     totalRunes,
@@ -455,12 +457,15 @@ func clipFieldRunes(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
-func decodeItemForTool(it protocol.Item) (text, toolName, toolStatus, command, filePath string) {
+func decodeItemForTool(it protocol.Item) (text string, attachments []string, toolName, toolStatus, command, filePath string) {
 	switch it.Kind {
 	case protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemThinking:
 		var msg protocol.MessagePayload
 		if json.Unmarshal(it.Payload, &msg) == nil {
 			text = msg.Text
+			if it.Kind == protocol.ItemUserMessage {
+				attachments = msg.Attachments
+			}
 		}
 	case protocol.ItemToolCall:
 		var tool protocol.ToolPayload
@@ -498,7 +503,7 @@ func decodeItemForTool(it protocol.Item) (text, toolName, toolStatus, command, f
 			}
 		}
 	}
-	return text, toolName, toolStatus, command, filePath
+	return text, attachments, toolName, toolStatus, command, filePath
 }
 
 func sliceRunes(s string, offset, limit int) (out string, total int, truncated bool, nextOffset *int) {

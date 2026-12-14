@@ -34,7 +34,7 @@ func pictureSession(engine string, key SessionKey) string {
 	return filepath.Join(pictureID(key.HostID), pictureID(engine), pictureID(key.SessionID))
 }
 
-// Keep the order of attachment names so mixed messages can render their text
+// Keep the order of attachment names so mixed messages can render their non-image
 // files separately. Only images have a body on disk.
 func (s *PictureStore) Save(engine string, key SessionKey, turn string, files []protocol.Attachment) error {
 	if s == nil || turn == "" || engine == "" || key.HostID == "" || key.SessionID == "" {
@@ -45,7 +45,7 @@ func (s *PictureStore) Save(engine string, key SessionKey, turn string, files []
 	}
 	saved := append([]protocol.Attachment(nil), files...)
 	for i := range saved {
-		if saved[i].MIME == "text/plain" {
+		if !strings.HasPrefix(saved[i].MIME, "image/") {
 			saved[i].Data = nil
 		}
 	}
@@ -89,17 +89,17 @@ func (s *PictureStore) Load(engine string, key SessionKey, turn string) ([]proto
 	}
 	defer f.Close()
 	var files []protocol.Attachment
-	if err = json.NewDecoder(io.LimitReader(f, 3<<20)).Decode(&files); err != nil {
+	if err = json.NewDecoder(io.LimitReader(f, protocol.MaxEncodedAttachmentBytes+(64<<10))).Decode(&files); err != nil {
 		return nil, err
 	}
-	if len(files) > 16 {
+	if len(files) > protocol.MaxAttachments {
 		return nil, errors.New("invalid picture count")
 	}
 	var images []protocol.Attachment
 	for _, file := range files {
 		if strings.HasPrefix(file.MIME, "image/") {
 			images = append(images, file)
-		} else if file.MIME != "text/plain" || len(file.Data) != 0 || !protocol.ValidAttachmentName(file.Name) {
+		} else if file.MIME != protocol.FileMIME || len(file.Data) != 0 || !protocol.ValidAttachmentName(file.Name) {
 			return nil, errors.New("invalid picture metadata")
 		}
 	}

@@ -19,7 +19,7 @@ func TestPicturesReopenIsolationAndRemoval(t *testing.T) {
 	}
 	pics := client.NewPictureStore(dir)
 	key := client.SessionKey{HostID: "local", SessionID: "chat"}
-	files := []protocol.Attachment{{Name: "a.txt", MIME: "text/plain", Data: []byte("private")}, {Name: "b.png", MIME: "image/png", Data: buf.Bytes()}}
+	files := []protocol.Attachment{{Name: "a.txt", MIME: protocol.FileMIME, Data: []byte("private")}, {Name: "b.png", MIME: "image/png", Data: buf.Bytes()}, {Name: "report.pdf", MIME: protocol.FileMIME, Data: []byte("%PDF-1.7\nprivate")}}
 	for i := range 20 {
 		if err := pics.Save("engine", key, fmt.Sprint(i), files); err != nil {
 			t.Fatal(err)
@@ -37,7 +37,7 @@ func TestPicturesReopenIsolationAndRemoval(t *testing.T) {
 		}
 		return items
 	}
-	if got := read("engine", key); len(got) != 2 || len(got[0].Data) != 0 || !bytes.Equal(got[1].Data, buf.Bytes()) {
+	if got := read("engine", key); len(got) != 3 || got[2].Name != "report.pdf" || len(got[2].Data) != 0 || len(got[0].Data) != 0 || !bytes.Equal(got[1].Data, buf.Bytes()) {
 		t.Fatal("mixed attachments did not round trip")
 	}
 	if read("other", key) != nil || read("engine", client.SessionKey{HostID: "other", SessionID: "chat"}) != nil {

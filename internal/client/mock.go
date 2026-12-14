@@ -478,12 +478,13 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	turnID := fmt.Sprintf("turn-%d", m.nextID.Add(1))
 	s.ActiveTurnID = turnID
 	userItem := &Item{
-		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
-		SessionID: key.SessionID,
-		TurnID:    turnID,
-		Kind:      ItemUserMessage,
-		Markdown:  trimmed,
-		CreatedAt: time.Now(),
+		ID:          fmt.Sprintf("item-%d", m.nextID.Add(1)),
+		SessionID:   key.SessionID,
+		TurnID:      turnID,
+		Kind:        ItemUserMessage,
+		Markdown:    trimmed,
+		Attachments: protocol.AttachmentNames(opts.Attachments),
+		CreatedAt:   time.Now(),
 	}
 	toolItem := &Item{
 		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),

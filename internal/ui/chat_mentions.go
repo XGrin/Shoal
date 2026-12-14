@@ -72,9 +72,8 @@ func (c *composerState) mention(key client.SessionKey, title string) string {
 
 // Only explicit selections in this draft become shoal-chat links; history is never eagerly attached.
 func prepareChats(host, draft string, refs []chatMention, opts client.SendOptions) (string, client.SendOptions) {
-	files := opts.Attachments
 	if len(refs) == 0 {
-		return messageText(draft, files), opts
+		return draft, opts
 	}
 	runes := []rune(draft)
 	var b strings.Builder
@@ -94,7 +93,7 @@ func prepareChats(host, draft string, refs []chatMention, opts client.SendOption
 		}
 	}
 	b.WriteString(string(runes[prev:]))
-	return messageText(b.String(), files), opts
+	return b.String(), opts
 }
 
 func (a *App) userText(text string) myui.Element {

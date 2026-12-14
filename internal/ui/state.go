@@ -38,23 +38,24 @@ func classifyWidth(w float32) layoutMode {
 // transcriptRow wraps a client.Item with per-item signals so streaming deltas and
 // tool/approval updates repaint only the affected row.
 type transcriptRow struct {
-	live       bool
-	createdAt  time.Time
-	turnID     string
-	id         string
-	kind       client.ItemKind
-	text       *myui.Signal[string]
-	done       *myui.Signal[bool]
-	tool       *myui.Signal[client.ToolCall]
-	expanded   *myui.Signal[bool]
-	approval   *client.Approval
-	decision   *myui.Signal[client.ApprovalDecision]
-	notice     *myui.Signal[client.StatusNotice]
-	delegation bool
-	group      *activityGroup
-	delGroup   *delegationGroup
-	measuredH  float32
-	listRowEl  myui.Element
+	live        bool
+	createdAt   time.Time
+	turnID      string
+	id          string
+	kind        client.ItemKind
+	text        *myui.Signal[string]
+	done        *myui.Signal[bool]
+	attachments []string
+	tool        *myui.Signal[client.ToolCall]
+	expanded    *myui.Signal[bool]
+	approval    *client.Approval
+	decision    *myui.Signal[client.ApprovalDecision]
+	notice      *myui.Signal[client.StatusNotice]
+	delegation  bool
+	group       *activityGroup
+	delGroup    *delegationGroup
+	measuredH   float32
+	listRowEl   myui.Element
 }
 
 // Only the active turn still produces text. The Engine keeps a reply stopped by the
@@ -66,10 +67,11 @@ func transcriptItemDone(sess client.Session, it client.Item) bool {
 func newTranscriptRow(it client.Item) *transcriptRow {
 	r := &transcriptRow{
 		turnID: it.TurnID, createdAt: it.CreatedAt,
-		id:   it.ID,
-		kind: it.Kind,
-		text: myui.NewSignal(it.Markdown),
-		done: myui.NewSignal(!it.Streaming),
+		id:          it.ID,
+		kind:        it.Kind,
+		text:        myui.NewSignal(it.Markdown),
+		done:        myui.NewSignal(!it.Streaming),
+		attachments: it.Attachments,
 	}
 	if it.Notice != nil {
 		r.notice = myui.NewSignal(*it.Notice)
@@ -1765,8 +1767,8 @@ func (a *App) sendMessage() {
 	draft := a.draft.Peek()
 	files := a.compose.files.Peek()
 	chats := a.compose.chats.Peek()
-	text := messageText(draft, files)
-	if text == "" || len(files) == 0 && a.runComposerCommand(text) {
+	text := strings.TrimSpace(draft)
+	if len(files) == 0 && (text == "" || a.runComposerCommand(text)) {
 		return
 	}
 	if a.chatTargetHostPeek().ConnState != client.ConnConnected {

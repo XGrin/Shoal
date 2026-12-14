@@ -551,6 +551,9 @@ type Item struct {
 type MessagePayload struct {
 	Text       string `json:"text"`
 	DurationMS int64  `json:"duration_ms,omitempty"`
+	// Attachments names the files a user message carried, in order. They are data, not
+	// text: nothing in Text is parsed to recover them.
+	Attachments []string `json:"attachments,omitempty"`
 }
 
 // ToolPayload is the structured payload for tool_call items.

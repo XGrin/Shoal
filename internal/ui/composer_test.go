@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -154,7 +156,7 @@ func TestComposerQueueDispatch(t *testing.T) {
 	sess := a.activeSess.Peek()
 	sess.State = client.SessionRunning
 	a.setActiveSession(sess)
-	a.compose.files.Set([]protocol.Attachment{{Name: "a.txt", MIME: "text/plain", Data: []byte("a")}})
+	a.compose.files.Set([]protocol.Attachment{{Name: "a.txt", MIME: protocol.FileMIME, Data: []byte("a")}})
 	a.sendMessage()
 	a.draft.Set("second")
 	a.sendMessage()
@@ -168,7 +170,7 @@ func TestComposerQueueDispatch(t *testing.T) {
 	sess.State = client.SessionIdle
 	a.advanceQueue(sess)
 	a.advanceQueue(sess)
-	if len(c.sent) != 1 || c.sent[0].text == "" || len(c.sent[0].opts.Attachments) != 1 || c.keys[0] != sess.Key() {
+	if len(c.sent) != 1 || len(c.sent[0].opts.Attachments) != 1 || c.keys[0] != sess.Key() {
 		t.Fatalf("wrong dispatch: %+v", c.sent)
 	}
 	sess.State = client.SessionRunning
@@ -893,5 +895,63 @@ func TestNarrowConversationFooter(t *testing.T) {
 	model, m = tt.Find("Model")
 	if !p || !m || perm.Y != model.Y || perm.W <= 32 || perm.X+perm.W >= model.X {
 		t.Fatalf("wide footer did not return to one row: %v %v", perm, model)
+	}
+}
+
+// Attachments are classified by content so any format can be sent: pictures feed the
+// provider's image input and everything else is a file.
+func TestReadAttachmentFiles(t *testing.T) {
+	var workbook bytes.Buffer
+	zw := zip.NewWriter(&workbook)
+	part, err := zw.Create("[Content_Types].xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte(`<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var pic bytes.Buffer
+	if err := png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	utf16Text := []byte{0xFF, 0xFE}
+	for _, u := range utf16.Encode([]rune("标题,数量\n报表,1\n")) {
+		utf16Text = append(utf16Text, byte(u), byte(u>>8))
+	}
+	pdf := []byte("%PDF-1.7\n%\xff\xfe\x00\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n")
+
+	dir := t.TempDir()
+	samples := []struct {
+		name string
+		data []byte
+		mime string
+	}{
+		{"文档.PDF", pdf, protocol.FileMIME},
+		{"报表.xlsx", workbook.Bytes(), protocol.FileMIME},
+		{"notes.txt", utf16Text, protocol.FileMIME},
+		{"README.md", []byte("# 标题\n\n正文\n"), protocol.FileMIME},
+		{"pic.png", pic.Bytes(), "image/png"},
+	}
+	paths := make([]string, len(samples))
+	for i, s := range samples {
+		paths[i] = filepath.Join(dir, s.name)
+		if err := os.WriteFile(paths[i], s.data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := readAttachmentFiles(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.ValidateAttachments(files); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range samples {
+		if files[i].Name != want.name || files[i].MIME != want.mime || !bytes.Equal(files[i].Data, want.data) {
+			t.Fatalf("%s read as %s, want %s with unchanged bytes", want.name, files[i].MIME, want.mime)
+		}
 	}
 }

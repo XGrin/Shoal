@@ -1974,7 +1974,12 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 	}
 	needSub := hc.subs[key.SessionID] == ""
 	c.mu.Unlock()
-	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	timeout := c.opts.RPCTimeout
+	// Allow for upload time over a remote connection. Explicit caller deadlines still win.
+	for _, f := range opts.Attachments {
+		timeout += time.Duration(len(f.Data)) * time.Second / (512 << 10)
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, timeout)
 	defer cancel()
 	if needSub {
 		if err := c.reloadAndSubscribe(callCtx, key.HostID, key.SessionID, rpc); err != nil {
@@ -3270,6 +3275,7 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 		if json.Unmarshal(pit.Payload, &mp) == nil {
 			it.Markdown = mp.Text
 			it.DurationMS = mp.DurationMS
+			it.Attachments = mp.Attachments
 		}
 	case protocol.ItemToolCall:
 		var tp protocol.ToolPayload

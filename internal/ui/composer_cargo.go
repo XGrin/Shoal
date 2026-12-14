@@ -134,6 +134,10 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 }
 
 func readAttachmentFiles(paths []string) ([]protocol.Attachment, error) {
+	if len(paths) > protocol.MaxAttachments {
+		return nil, fmt.Errorf("too many attachments (maximum %d)", protocol.MaxAttachments)
+	}
+	remaining := int64(protocol.MaxAttachmentBytes)
 	loaded := make([]protocol.Attachment, 0, len(paths))
 	for _, path := range paths {
 		info, err := os.Stat(path)
@@ -144,14 +148,20 @@ func readAttachmentFiles(paths []string) ([]protocol.Attachment, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, err := io.ReadAll(io.LimitReader(f, protocol.MaxAttachmentBytes+1))
+		data, err := io.ReadAll(io.LimitReader(f, remaining+1))
 		f.Close()
 		if err != nil {
 			return nil, err
 		}
+		remaining -= int64(len(data))
+		if remaining < 0 {
+			return nil, fmt.Errorf("attachments exceed %d MiB", protocol.MaxAttachmentBytes>>20)
+		}
+		// Pictures feed the provider's image input; everything else is a file the Engine
+		// stages for the Agent, so no attachment needs to be text.
 		mime := http.DetectContentType(data)
 		if mime != "image/png" && mime != "image/jpeg" {
-			mime = "text/plain"
+			mime = protocol.FileMIME
 		}
 		loaded = append(loaded, protocol.Attachment{Name: filepath.Base(path), MIME: mime, Data: data})
 	}
@@ -252,24 +262,20 @@ func (a *App) cargoView() {
 			return
 		}
 		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(94)).Children(func() {
-			myui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(5)).Children(func() {
+			myui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
 				for i, f := range files {
 					remove := func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) }
 					label := [2]string{"移除 ", "Remove "}[lang] + f.Name
 					if isPicture(f) {
 						if bm := a.compose.cachedThumb(f.Data); bm != nil {
-							myui.Box().Style(s.Width(60), s.Height(60), s.Position(s.Relative), s.Enter(s.Scale(.9), s.Opacity(0)), chatMotion).Children(func() {
-								pictureTile(bm, f.Name, 56, 56)
-								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(19), s.Height(19), s.Radius(10), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm))
+							myui.Box().Style(s.Width(56), s.Height(40), s.Position(s.Relative), s.Enter(s.Scale(.9), s.Opacity(0)), chatMotion).Children(func() {
+								pictureTile(bm, f.Name, 56, 40)
+								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm))
 							})
 							continue
 						}
 					}
-					myui.Row().Style(s.Align(s.Center), s.Background(colSurfaceSubtle), s.Radius(10), s.Padding(4, 5), s.Gap(5), s.MaxWidth(216)).Children(func() {
-						glyph(icFile, 16, colTextSecondary)
-						myui.Text(f.Name).Style(s.MaxLines(1), s.MinWidth(0), s.FontSize(12))
-						iconBtn(icClose, label, remove)
-					})
+					attachmentChip(f.Name, chipComposer, lang, remove)
 				}
 			})
 		})
@@ -364,7 +370,7 @@ func (a *App) queueView() {
 						area.Label("Queue editor").Style(s.MinWidth(0), s.Grow(1), s.MinHeight(30), s.Padding(4), s.FontSize(13))
 						iconBtn(icCheck, func() string { return [2]string{"保存", "Save"}[a.lang.Get()] }, func() {
 							key, q, idx := findIdx()
-							if idx < 0 || area.Composing() || messageText(editSig.Peek(), q[idx].opts.Attachments) == "" {
+							if idx < 0 || area.Composing() || strings.TrimSpace(editSig.Peek()) == "" && len(q[idx].opts.Attachments) == 0 {
 								return
 							}
 							next := slices.Clone(q)
@@ -394,7 +400,7 @@ func (a *App) queueView() {
 								return
 							}
 							cur := q[idx]
-							myui.Text(messageText(cur.text, cur.opts.Attachments)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
+							myui.Text(queuedLabel(cur.text, cur.opts.Attachments)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
 							if idx == 0 && !running {
 								iconBtn(icArrowUp, [2]string{"发送下一条", "Send next"}[lang], func() { a.sendQueued(key) })
 							}
@@ -450,16 +456,16 @@ func (a *App) parentRunning() bool {
 	return state == client.SessionRunning || state == client.SessionWaitingApproval
 }
 
-func messageText(draft string, files []protocol.Attachment) string {
-	text := strings.TrimSpace(draft)
-	if len(files) == 0 {
+// queuedLabel is what the queue panel shows for a waiting message: its text, or its
+// attachment names when it has none.
+func queuedLabel(text string, files []protocol.Attachment) string {
+	if strings.TrimSpace(text) != "" {
 		return text
 	}
-	names := make([]string, len(files))
-	for i, f := range files {
-		names[i] = f.Name
+	if names := protocol.AttachmentNames(files); len(names) > 0 {
+		return "📎 " + strings.Join(names, ", ")
 	}
-	return strings.TrimSpace(text + "\n📎 " + strings.Join(names, ", "))
+	return ""
 }
 
 func (a *App) attach(file protocol.Attachment) bool {

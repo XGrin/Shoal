@@ -601,17 +601,19 @@ LIMIT ?`, args...)
 			return nil, err
 		}
 		var msg protocol.MessagePayload
-		if json.Unmarshal([]byte(payload), &msg) != nil || msg.Text == "" {
+		if json.Unmarshal([]byte(payload), &msg) != nil {
 			continue
 		}
-		if !containsAllTerms(msg.Text, terms) {
+		// Attachment names are message data too, so a message that only sent files stays findable.
+		shown := strings.TrimSpace(msg.Text + "\n" + strings.Join(msg.Attachments, "\n"))
+		if !containsAllTerms(shown, terms) {
 			continue
 		}
 		matches = append(matches, SessionSearchMatch{
 			ItemID:    id,
 			Position:  pos,
 			Kind:      kind,
-			Text:      msg.Text,
+			Text:      shown,
 			CreatedAt: time.UnixMilli(createdMS).UTC(),
 		})
 		if len(matches) >= limit {

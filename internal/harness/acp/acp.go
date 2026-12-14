@@ -272,8 +272,10 @@ func (s *session) ProviderSessionID() string    { return s.sessionID }
 func (s *session) Events() <-chan harness.Event { return s.events }
 
 func (s *session) Prompt(_ context.Context, input harness.PromptInput) error {
+	// Agents without image prompt blocks still reach every image: the Engine stages
+	// attachments as files and lists their paths in the text.
 	if len(input.Images) > 0 && !s.canPromptImage {
-		return fmt.Errorf("ACP agent does not support image prompts")
+		input.Images = nil
 	}
 	reqID := s.rpc.ReserveID()
 	s.mu.Lock()

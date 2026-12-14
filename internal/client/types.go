@@ -304,10 +304,12 @@ type Item struct {
 	Markdown   string
 	DurationMS int64
 	Streaming  bool
-	Tool       *ToolCall
-	Approval   *Approval
-	Notice     *StatusNotice
-	CreatedAt  time.Time
+	// Attachments names the files of a user message in order, when it carried any.
+	Attachments []string
+	Tool        *ToolCall
+	Approval    *Approval
+	Notice      *StatusNotice
+	CreatedAt   time.Time
 }
 
 // DiffFile represents a modified file in the session's workspace for native Diff inspection.
