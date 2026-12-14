@@ -476,3 +476,65 @@ func TestRepositoryReviewHardening(t *testing.T) {
 		t.Fatalf("expected ephemeral.txt removed by discard All, err=%v", err)
 	}
 }
+
+func TestRepositoryProbeAndInit(t *testing.T) {
+	e, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	root := t.TempDir()
+	check := func(t *testing.T, dir, action string) protocol.RepositoryResult {
+		t.Helper()
+		w, err := e.AddWorkspace(protocol.WorkspaceAddParams{RootPath: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if check(t, root, "probe").GitState != protocol.GitUninitialized {
+		t.Fatal("plain folder")
+	}
+	if check(t, root, "init").GitState != protocol.GitReady || check(t, root, "probe").GitState != protocol.GitReady {
+		t.Fatal("init")
+	}
+	if len(check(t, root, "history").History) != 0 || check(t, root, "status").Branch == "" {
+		t.Fatal("unborn branch")
+	}
+	child := root + "/child"
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	check(t, other, "init")
+	for _, scenario := range []string{"normal", "ceiling", "redirect"} {
+		t.Run(scenario, func(t *testing.T) {
+			switch scenario {
+			case "ceiling":
+				t.Setenv("GIT_CEILING_DIRECTORIES", root)
+			case "redirect":
+				t.Setenv("GIT_DIR", other+"/.git")
+				t.Setenv("GIT_WORK_TREE", other)
+			}
+			for _, action := range []string{"probe", "init"} {
+				r := check(t, child, action)
+				info, err := os.Stat(r.GitRoot)
+				base, _ := os.Stat(root)
+				if err != nil || r.GitState != protocol.GitSubdirectory || !os.SameFile(info, base) {
+					t.Fatalf("%s: state=%s parent=%q", action, r.GitState, r.GitRoot)
+				}
+			}
+			if _, err := os.Lstat(child + "/.git"); !os.IsNotExist(err) {
+				t.Fatal("nested repository created")
+			}
+		})
+	}
+	t.Setenv("PATH", t.TempDir())
+	if check(t, root, "probe").GitState != protocol.GitUnavailable {
+		t.Fatal("missing git")
+	}
+}

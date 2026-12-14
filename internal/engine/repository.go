@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -223,7 +225,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 
 	switch p.Action {
-	case "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch":
+	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch":
 		release, e := e.store.BeginCheckoutAt(p.WorkspaceID, dir)
 		if e != nil {
 			return r, e
@@ -236,6 +238,47 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		return r, err
 	}
 	git := func(args ...string) (string, error) { return panelGit(ctx, dir, hooks, "", args...) }
+
+	if p.Action == "probe" || p.Action == "init" {
+		// Git reports ordinary folders in the C locale set by panelGitEnv.
+		top, probeErr := git("rev-parse", "--show-toplevel")
+		switch {
+		case errors.Is(probeErr, exec.ErrNotFound):
+			r.GitState = protocol.GitUnavailable
+		case probeErr != nil:
+			if !strings.Contains(probeErr.Error(), "fatal: not a git repository (or any") {
+				return r, probeErr
+			}
+			// Never initialize over a damaged repository or a linked .git file.
+			if _, statErr := root.Lstat(".git"); !os.IsNotExist(statErr) {
+				return r, probeErr
+			}
+			r.GitState = protocol.GitUninitialized
+			if p.Action == "init" {
+				if _, err = git("init", "--quiet", "--template="); err != nil {
+					return r, err
+				}
+				r.GitState = protocol.GitReady
+			}
+		default:
+			top = strings.TrimRight(top, "\r\n")
+			base, e := os.Stat(top)
+			if e != nil {
+				return r, e
+			}
+			current, e := root.Stat(".")
+			if e != nil {
+				return r, e
+			}
+			if os.SameFile(base, current) {
+				r.GitState = protocol.GitReady
+			} else {
+				r.GitState = protocol.GitSubdirectory
+				r.GitRoot = top
+			}
+		}
+		return r, nil
+	}
 
 	if prefix, err := git("rev-parse", "--show-prefix"); err != nil || strings.TrimRight(prefix, "\r\n") != "" {
 		return r, panelError("请选择 Git 仓库根目录")
@@ -971,7 +1014,19 @@ func panelGit(ctx context.Context, dir, hooks, index string, args ...string) (st
 
 func panelGitEnv(ctx context.Context, dir, hooks, index string, extraEnv []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "--literal-pathspecs", "-C", dir, "-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false"}, args...)...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	// Resolve the checkout from -C, independent of the Git process that
+	// launched the Engine. Apply our own index and object paths below.
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+			"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE":
+			return true
+		}
+		return false
+	})
+	cmd.Env = append(env, "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
 	}

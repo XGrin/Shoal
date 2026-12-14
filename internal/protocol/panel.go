@@ -44,7 +44,18 @@ type Revision struct {
 	Refs         []string `json:"refs,omitempty"`
 }
 
+type GitState string
+
+const (
+	GitReady         GitState = "ready"
+	GitUninitialized GitState = "uninitialized"
+	GitSubdirectory  GitState = "subdirectory"
+	GitUnavailable   GitState = "unavailable"
+)
+
 type RepositoryResult struct {
+	GitState       GitState          `json:"git_state,omitempty"`
+	GitRoot        string            `json:"git_root,omitempty"`
 	Avatars        map[string][]byte `json:"avatars,omitempty"`
 	AvatarErrors   int               `json:"avatar_errors,omitempty"`
 	GitHub         *GitHubItem       `json:"github,omitempty"`
