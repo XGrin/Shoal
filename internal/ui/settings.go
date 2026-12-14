@@ -1572,7 +1572,7 @@ func (a *App) settingsProvidersSection() {
 					myui.DynamicOn(a.refreshingProviders.Get, func(busy bool) {
 						if busy {
 							myui.Row().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-								thinkingSpinnerSized(13)
+								glyph(icRefresh, 14, colTextTertiary)
 							})
 						} else {
 							iconBtn(icRefresh, cp.RecheckRuntime, func() {

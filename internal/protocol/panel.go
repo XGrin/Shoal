@@ -3,6 +3,7 @@ package protocol
 const MethodRepository = "workspace.repository"
 
 type RepositoryRequest struct {
+	SessionID    string   `json:"session_id,omitempty"`
 	WorkspaceID  string   `json:"workspace_id"`
 	Checkout     string   `json:"checkout,omitempty"`
 	Action       string   `json:"action"`
@@ -10,10 +11,10 @@ type RepositoryRequest struct {
 	Paths        []string `json:"paths,omitempty"`
 	Revision     string   `json:"revision,omitempty"`
 	Message      string   `json:"message,omitempty"`
-	Scope        string   `json:"scope,omitempty"` // "" / "working" or "branch"
+	Scope        string   `json:"scope,omitempty"` // "working" (default) / "branch" / "turn"
 	Branch       string   `json:"branch,omitempty"`
+	TrackRef     string   `json:"track_ref,omitempty"`
 	CreateBranch bool     `json:"create_branch,omitempty"`
-	Staged       bool     `json:"staged,omitempty"`
 	Amend        bool     `json:"amend,omitempty"`
 	All          bool     `json:"all,omitempty"`
 }
@@ -21,6 +22,7 @@ type RepositoryRequest struct {
 type Change struct {
 	Path    string `json:"path"`
 	Status  string `json:"status"`
+	Partial bool   `json:"partial,omitempty"`
 	Staged  bool   `json:"staged,omitempty"`
 	Added   int    `json:"added,omitempty"`
 	Deleted int    `json:"deleted,omitempty"`
@@ -38,17 +40,23 @@ type Revision struct {
 }
 
 type RepositoryResult struct {
-	Branch     string     `json:"branch,omitempty"`
-	Detached   bool       `json:"detached,omitempty"`
-	Upstream   string     `json:"upstream,omitempty"`
-	Ahead      int        `json:"ahead,omitempty"`
-	Behind     int        `json:"behind,omitempty"`
-	Author     string     `json:"author,omitempty"`
-	BaseBranch string     `json:"base_branch,omitempty"`
-	Branches   []string   `json:"branches,omitempty"`
-	Before     string     `json:"before,omitempty"`
-	After      string     `json:"after,omitempty"`
-	Revision   *Revision  `json:"revision,omitempty"`
-	Changes    []Change   `json:"changes,omitempty"`
-	History    []Revision `json:"history,omitempty"`
+	BranchTags     map[string]string `json:"branch_tags,omitempty"`
+	RemoteBranches []string          `json:"remote_branches,omitempty"`
+	Tree           string            `json:"tree,omitempty"`
+	TurnMissing    bool              `json:"turn_missing,omitempty"`
+	Branch         string            `json:"branch,omitempty"`
+	Detached       bool              `json:"detached,omitempty"`
+	CanPublish     bool              `json:"can_publish,omitempty"`
+	Conflicts      int               `json:"conflicts,omitempty"`
+	Upstream       string            `json:"upstream,omitempty"`
+	Ahead          int               `json:"ahead,omitempty"`
+	Behind         int               `json:"behind,omitempty"`
+	Author         string            `json:"author,omitempty"`
+	BaseBranch     string            `json:"base_branch,omitempty"`
+	Branches       []string          `json:"branches,omitempty"`
+	Before         string            `json:"before,omitempty"`
+	After          string            `json:"after,omitempty"`
+	Revision       *Revision         `json:"revision,omitempty"`
+	Changes        []Change          `json:"changes,omitempty"`
+	History        []Revision        `json:"history,omitempty"`
 }

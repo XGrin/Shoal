@@ -18,13 +18,20 @@ type panelTester struct {
 	mu           sync.Mutex
 	sideByParent map[client.SessionKey][]client.Session
 	listCalls    []client.SessionKey
+	repoReqs     []protocol.RepositoryRequest
 }
 
 func newPanelTester(c client.Client) *panelTester {
 	return &panelTester{Client: c, sideByParent: make(map[client.SessionKey][]client.Session)}
 }
 
-func (*panelTester) Repository(_ context.Context, _ string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+func (c *panelTester) Repository(_ context.Context, _ string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	c.mu.Lock()
+	c.repoReqs = append(c.repoReqs, p)
+	c.mu.Unlock()
+	if p.Scope == "turn" {
+		return protocol.RepositoryResult{Branch: "main", TurnMissing: true}, nil
+	}
 	switch p.Action {
 	case "history":
 		return protocol.RepositoryResult{
@@ -38,7 +45,12 @@ func (*panelTester) Repository(_ context.Context, _ string, p protocol.Repositor
 			Changes:  []protocol.Change{{Path: "src/demo.go", Status: "M", Added: 3, Deleted: 1}},
 		}, nil
 	case "branches":
-		return protocol.RepositoryResult{Branch: "main", Branches: []string{"main", "feat/ui"}}, nil
+		return protocol.RepositoryResult{
+			Branch:         "main",
+			Branches:       []string{"main", "feat/ui"},
+			RemoteBranches: []string{"origin/main", "origin/release"},
+			BranchTags:     map[string]string{"feat/ui": "↑2"},
+		}, nil
 	case "files":
 		switch p.Path {
 		case "":
@@ -60,6 +72,14 @@ func (*panelTester) Repository(_ context.Context, _ string, p protocol.Repositor
 		}
 	case "read":
 		return protocol.RepositoryResult{After: "# Shoal\n"}, nil
+	case "diff":
+		if p.Path == "Test.txt" {
+			return protocol.RepositoryResult{}, nil
+		}
+		return protocol.RepositoryResult{
+			Before: "package old\n",
+			After:  "package new\n",
+		}, nil
 	default:
 		return protocol.RepositoryResult{
 			Branch:     "main",
@@ -191,12 +211,48 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 	click("src")
 	wait("demo.go")
 
-	// Click file in narrow mode -> opens diff view with Unified/Split
+	// Narrow panels keep the file list and draft mounted while expanding a patch.
+	key := a.activeKey.Peek()
+	g := a.panelSessionFor("sess|" + key.HostID + "|" + key.SessionID).git
 	click("src/demo.go")
-	wait(a.strPeek().DiffSplit)
+	if !g.expanded["src/demo.go"].Peek() || !tt.HasText("demo.go") {
+		t.Fatal("missing inline diff")
+	}
+	oldLayout := a.diffLayout.Peek()
 	click(a.strPeek().DiffSplit)
-	click("返回")
-	wait("main")
+	if a.diffLayout.Peek() == oldLayout {
+		t.Fatal("split toggle ignored")
+	}
+	click("自动换行")
+	if !g.wrap.Peek() {
+		t.Fatal("wrap toggle ignored")
+	}
+	click("src/demo.go")
+	if g.expanded["src/demo.go"].Peek() {
+		t.Fatal("inline diff stayed open")
+	}
+	click("更改范围")
+	wait("自上次提交以来，无论是否已暂存")
+	wait("这个分支离开基准分支以来的全部更改")
+	wait("这个对话上一轮所做的更改")
+	click("上一轮")
+	wait("还没有看到一轮")
+	if _, ok := tt.AccessNamed("提交选项"); ok {
+		t.Fatal("turn scope offers commit")
+	}
+	click("更改范围")
+	click("分支")
+	wait("origin/main")
+	click("比较对象")
+	wait("feat/ui")
+	click("feat/ui")
+	wait("demo.go")
+	if g.base != "feat/ui" || g.scope.Peek() != "branch" {
+		t.Fatal("base selection failed")
+	}
+	click("更改范围")
+	click("工作区")
+	wait("demo.go")
 
 	// Expand panel -> smoothly fills full content pane beside sidebar (~1110px on 1400px window)
 	// and automatically switches Git Changes into wide two-pane mode (file list + diff side-by-side)!
@@ -220,12 +276,14 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 		t.Fatal("expected inspectorExpanded true after clicking expand")
 	}
 	wait("还原面板")
-	wait(a.strPeek().DiffSplit) // diff pane visible simultaneously in wide mode!
+	wait("src/demo.go") // wide diff header
 	if !tt.HasText("demo.go") {
 		t.Fatal("expected file list to stay visible alongside diff in wide expanded mode")
 	}
 	tabRect, ok := tt.Find("新建标签页")
-	if !ok || tabRect.X < 1200 {
+	expandedChip, found := tt.Find("更改")
+	toolbarEnd, hasToolbar := tt.Find("更多操作")
+	if !ok || !found || tabRect.X-expandedChip.X-expandedChip.W > 10 || !hasToolbar || toolbarEnd.X+toolbarEnd.W < 1200 {
 		t.Fatalf("expected expanded panel to fill full right content area, new-tab rect=%+v", tabRect)
 	}
 
@@ -811,13 +869,132 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 			t.Fatalf("button %q Disabled=%v, want %v", label, info.Disabled, want)
 		}
 	}
-	assertDisabled("提交 (1)", true)
+	assertDisabled("提交", true)
 	assertDisabled("提交选项", true)
+	st.git.status.Set(&protocol.RepositoryResult{Branch: "main", Upstream: "origin/main", Behind: 38})
+	settleFrames(tt)
+	if _, found := tt.AccessNamed("拉取"); tt.HasText("拉取 38") || found {
+		t.Fatal("unexpected second pull control")
+	}
+	if err := tt.Click("更多操作"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	assertDisabled("拉取", false)
+	assertDisabled("放弃所有更改", true)
+	st.git.status.Set(&protocol.RepositoryResult{Detached: true})
+	settleFrames(tt)
+	assertDisabled("拉取", true)
+	st.git.moreMenuOpen.Set(false)
+	settleFrames(tt)
 
-	// Entering a commit message enables both buttons and allows opening Commit options popover.
+	// Typing expands the commit viewport to a fixed 3-line scrollable box upward
+	// without moving the centered empty state above it, and more lines stay capped at 3 lines.
+	emptyTitleBefore, ok := tt.Find("没有要提交的内容")
+	if !ok {
+		t.Fatal("empty state title not found")
+	}
+	emptyInputRect, ok := tt.Find("提交信息")
+	if !ok {
+		t.Fatal("commit message input not found")
+	}
+	if math.Abs(float64(emptyInputRect.H-18)) > 1 {
+		t.Fatalf("expected 1-line empty commit input height ~18, got %+v", emptyInputRect)
+	}
+	st.git.commitMsg.Set("feat: add test")
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	if midRect, ok := tt.Find("提交信息"); !ok || midRect.H <= 18.5 || midRect.H >= 53.5 {
+		t.Fatalf("expected commit input to animate smoothly between 18 and 54, got %+v", midRect)
+	}
+	settlePanelAnim(tt)
+	oneLineTypedRect, ok := tt.Find("提交信息")
+	if !ok {
+		t.Fatal("commit message input missing after typing")
+	}
+	if math.Abs(float64(oneLineTypedRect.H-54)) > 1 {
+		t.Fatalf("expected 3-line expanded commit input height ~54, got %+v", oneLineTypedRect)
+	}
+	st.git.commitMsg.Set("feat: add test\n\nline 2\nline 3\nline 4\nline 5\nline 6")
+	settleFrames(tt)
+	emptyTitleAfter, ok := tt.Find("没有要提交的内容")
+	if !ok {
+		t.Fatal("empty state title missing after multi-line typing")
+	}
+	if math.Abs(float64(emptyTitleAfter.Y-emptyTitleBefore.Y)) > 0.5 {
+		t.Fatalf("expanded commit input moved empty state above: before=%+v after=%+v", emptyTitleBefore, emptyTitleAfter)
+	}
+	// Verify the commit box viewport stays fixed at 3 lines while scrolling content cleanly.
+	if multiInputRect, ok := tt.Find("提交信息"); !ok || multiInputRect.H <= 54 {
+		t.Fatalf("expected inner multi-line commit content taller than 3-line viewport for scrolling, got %+v", multiInputRect)
+	}
+	// A message alone must never implicitly stage files.
 	st.git.commitMsg.Set("feat: add test")
 	settleFrames(tt)
-	assertDisabled("提交 (1)", false)
+	assertDisabled("提交", true)
+	assertDisabled("提交选项", true)
+	staged := protocol.RepositoryResult{Branch: "main", Author: "xgrin", Changes: []protocol.Change{{Path: "a", Staged: true}}, Conflicts: 1}
+	st.git.status.Set(&staged)
+	settleFrames(tt)
+	if !tt.HasExactText("X") {
+		t.Fatalf("expected author monogram initial X, texts=%v", tt.Texts())
+	}
+	// Branch and turn scopes must omit author info from the bottom dock.
+	st.git.scope.Set("branch")
+	settleFrames(tt)
+	if tt.HasText("xgrin") || tt.HasExactText("X") {
+		t.Fatalf("branch scope should not display author info, texts=%v", tt.Texts())
+	}
+	st.git.scope.Set("turn")
+	settleFrames(tt)
+	if tt.HasText("xgrin") || tt.HasExactText("X") {
+		t.Fatalf("turn scope should not display author info, texts=%v", tt.Texts())
+	}
+	st.git.scope.Set("working")
+	settleFrames(tt)
+	// Empty newly added file hides +0/-0 stats and shows compact "空文件" notice when expanded.
+	st.git.status.Set(&protocol.RepositoryResult{Branch: "main", Author: "xgrin", Changes: []protocol.Change{{Path: "Test.txt", Status: "?"}}})
+	settleFrames(tt)
+	if tt.HasText("+0") || tt.HasText("−0") {
+		t.Fatalf("empty file should not render +0/-0 stats, texts=%v", tt.Texts())
+	}
+	fileBefore, ok := tt.Find("Test.txt")
+	if !ok {
+		t.Fatal("Test.txt row not found before expand")
+	}
+	if err := tt.Click("Test.txt"); err != nil {
+		t.Fatalf("expand empty file: %v", err)
+	}
+	for i := 0; i < 100 && !tt.HasText("空文件"); i++ {
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+	settlePanelAnim(tt)
+	if !tt.HasText("空文件") {
+		t.Fatalf("expected compact 空文件 notice for empty added file, texts=%v", tt.Texts())
+	}
+	fileAfter, ok := tt.Find("Test.txt")
+	if !ok {
+		t.Fatal("Test.txt row not found after expand")
+	}
+	if math.Abs(float64(fileAfter.X-fileBefore.X)) > 0.1 || math.Abs(float64(fileAfter.Y-fileBefore.Y)) > 0.1 {
+		t.Fatalf("expanding file row shifted filename position: before=%+v after=%+v", fileBefore, fileAfter)
+	}
+	// H2: Status refresh (e.g. toggling stage or 60s poll changing Tree) must keep the expanded
+	// inline diff mounted without flashing "正在加载差异…".
+	st.git.status.Set(&protocol.RepositoryResult{Branch: "main", Author: "xgrin", Tree: "new-tree-hash", Changes: []protocol.Change{{Path: "Test.txt", Status: "A", Staged: true}}})
+	settleFrames(tt)
+	if !tt.HasText("空文件") || tt.HasText("正在加载差异…") {
+		t.Fatalf("status refresh tore down expanded inline diff, texts=%v", tt.Texts())
+	}
+	st.git.status.Set(&staged)
+	settleFrames(tt)
+	assertDisabled("提交", true)
+	ready := staged
+	ready.Conflicts = 0
+	st.git.status.Set(&ready)
+	settleFrames(tt)
+	assertDisabled("提交 1 个文件", false)
 	assertDisabled("提交选项", false)
 	if err := tt.Click("提交选项"); err != nil {
 		t.Fatalf("click enabled commit options: %v", err)
@@ -1195,6 +1372,111 @@ func TestPanelSideListFold(t *testing.T) {
 	if r, ok := tt.Find(longName); !ok || r.X+r.W > 320 || r.H > 30 {
 		t.Fatal("project label overflow", r)
 	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestPanelGitBranchSwitcher(t *testing.T) {
+	pt := newPanelTester(client.NewMockClient(client.MockOptions{}))
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	waitCond := func(desc string, fn func() bool) {
+		t.Helper()
+		for i := 0; i < 150 && !fn(); i++ {
+			time.Sleep(time.Millisecond)
+			tt.Frame()
+		}
+		if !fn() {
+			t.Fatalf("timeout waiting for %s, texts=%v", desc, tt.Texts())
+		}
+		settlePanelAnim(tt)
+	}
+
+	if err := tt.Click("切换变更面板"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	if err := tt.Click("更改"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond("demo.go", func() bool { return tt.HasText("demo.go") })
+
+	// Open branch switcher dropdown and verify local tags, remote-only entry, and pinned footer.
+	if err := tt.Click("切换分支"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond("branch list", func() bool { return tt.HasText("feat/ui") && tt.HasText("release") && tt.HasText("新建分支") })
+	if !tt.HasText("当前") || !tt.HasText("↑2") || !tt.HasText("origin") {
+		t.Fatalf("expected current/ahead/origin tags in branch switcher, texts=%v", tt.Texts())
+	}
+
+	// Filter branches via search input.
+	if err := tt.Focus("查找分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("release")
+	settleFrames(tt)
+	if !tt.HasText("release") || tt.HasText("feat/ui") {
+		t.Fatalf("expected filter to keep only release, texts=%v", tt.Texts())
+	}
+
+	// Clicking a remote-only branch issues a tracking switch request.
+	if err := tt.Click("release"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond("remote track switch", func() bool {
+		pt.mu.Lock()
+		defer pt.mu.Unlock()
+		for _, req := range pt.repoReqs {
+			if req.Action == "switch" && req.Branch == "release" && req.TrackRef == "refs/remotes/origin/release" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Reopen branch switcher, verify empty search state, then open "新建分支" dialog.
+	if err := tt.Click("切换分支"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond("new branch footer", func() bool { return tt.HasText("新建分支") })
+	if err := tt.Focus("查找分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("no-such-branch")
+	settleFrames(tt)
+	if !tt.HasText("没有匹配“no-such-branch”的分支") {
+		t.Fatalf("expected empty branch filter message, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("新建分支"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond("new branch dialog", func() bool { return tt.HasText("创建并切换") })
+	if err := tt.Focus("分支名称"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("feat/new-branch")
+	settleFrames(tt)
+	if err := tt.Click("创建并切换"); err != nil {
+		t.Fatal(err)
+	}
+	waitCond("create branch switch", func() bool {
+		pt.mu.Lock()
+		defer pt.mu.Unlock()
+		for _, req := range pt.repoReqs {
+			if req.Action == "switch" && req.Branch == "feat/new-branch" && req.CreateBranch {
+				return true
+			}
+		}
+		return false
+	})
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatal(u)
 	}

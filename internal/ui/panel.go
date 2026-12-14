@@ -547,6 +547,7 @@ func (p *workspacePanel) probeRepoSummary() {
 			WorkspaceID: p.workspace,
 			Checkout:    p.dir,
 			Action:      "status",
+			Scope:       "working",
 		})
 		p.postUI(func() {
 			p.state.branchLoading = false
@@ -813,6 +814,7 @@ func (p *workspacePanel) tabIcon(tab *panelTab) {
 // whenever at least one tab is open, with symmetric 6px insets (40px bar, 28px pills)
 // so each tab sits as far from the card's side as from its top.
 func (p *workspacePanel) tabStrip() {
+	ctx := myui.Current()
 	const (
 		stripH = float32(40)
 		chipH  = float32(28)
@@ -822,7 +824,6 @@ func (p *workspacePanel) tabStrip() {
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center),
 			s.Height(stripH), s.Padding(0, inset), s.Gap(4), s.NoShrink(true),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 			s.Background(colCanvasBg),
 		).Children(func() {
 			strip := myui.ScrollView().Style(
@@ -836,6 +837,13 @@ func (p *workspacePanel) tabStrip() {
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 					s.Height(stripH), s.NoShrink(true),
 				)
+				trackSize := track.Size()
+				strip.Style(s.Dynamic(func() s.Attr {
+					if w := trackSize.Get().Width; w > 0 {
+						return s.MaxWidth(w)
+					}
+					return s.Of()
+				}))
 				strip.OnScroll(func(e myui.ScrollEvent) bool {
 					if e.DX != 0 || e.DY == 0 || track.Bounds().W <= strip.Bounds().W {
 						return false
@@ -917,7 +925,7 @@ func (p *workspacePanel) tabStrip() {
 								}))
 								myui.Row().Style(s.Dynamic(func() s.Attr {
 									op := float32(0)
-									if isActive() || hovered.Get() {
+									if hovered.Get() || (isActive() && ctx.Preferences().NoHover) {
 										op = 1
 									}
 									return s.Of(

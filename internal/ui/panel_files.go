@@ -176,7 +176,7 @@ func (p *workspacePanel) filesView() {
 			myui.DynamicOn(fs.loadingDir.Get, func(loading bool) {
 				if loading {
 					myui.Row().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-						thinkingSpinnerSized(13)
+						glyph(icRefresh, 14, colTextTertiary)
 					})
 				} else {
 					iconBtn(icRefresh, p.tr("刷新", "Refresh"), func() { loadDir(fs.curDir.Peek()) })

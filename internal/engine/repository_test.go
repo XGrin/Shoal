@@ -3,6 +3,8 @@ package engine
 import (
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -59,13 +61,46 @@ func TestRepositoryPanel(t *testing.T) {
 	write("two\n")
 	run("stage")
 	write("three\n")
-	if r := run("status"); len(r.Changes) != 2 || r.Changes[0].Added != 1 || run("diff").Before != "two\n" {
-		t.Fatal(r)
+	sess, err := e.store.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: protocol.ProviderPi})
+	if err != nil {
+		t.Fatal(err)
 	}
-	p.Staged = true
-	if run("diff").Before != "one\n" {
-		t.Fatal("index")
+	p.Scope = "turn"
+	p.SessionID = sess.ID
+	if !run("status").TurnMissing {
+		t.Fatal("missing baseline reported as a clean turn")
 	}
+	if err := e.captureTurnTree(t.Context(), sess.ID, root); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("status"); got.TurnMissing || len(got.Changes) > 0 {
+		t.Fatalf("pre-existing changes leaked: %+v", got)
+	}
+	write("after turn\n")
+	if got := run("status"); len(got.Changes) != 1 || got.Changes[0].Path != p.Path {
+		t.Fatal(got)
+	}
+	if got := run("diff"); got.Before != "three\n" || got.After != "after turn\n" {
+		t.Fatal(got)
+	}
+	write("three\n")
+	// Empty scope defaults to working scope (single merged row per changed file).
+	p.Scope = ""
+	p.SessionID = ""
+	if got := run("status"); len(got.Changes) != 1 || !got.Changes[0].Partial || !got.Changes[0].Staged || got.Changes[0].Added != 1 {
+		t.Fatalf("default working scope: %+v", got)
+	}
+	if got := run("diff"); got.Before != "one\n" || got.After != "three\n" {
+		t.Fatalf("default working diff: %+v", got)
+	}
+	p.Scope = "working"
+	if got := run("status"); len(got.Changes) != 1 || !got.Changes[0].Partial || !got.Changes[0].Staged || got.Changes[0].Added != 1 {
+		t.Fatalf("partial file: %+v", got)
+	}
+	if got := run("diff"); got.Before != "one\n" || got.After != "three\n" {
+		t.Fatalf("working diff: %+v", got)
+	}
+	p.Scope = ""
 	run("commit")
 	run("push")
 	run("pull")
@@ -120,8 +155,15 @@ func TestRepositoryPanel(t *testing.T) {
 
 	// Discard tracked change + untracked file
 	p.Path = "feature.txt"
+	run("stage")
+	write("new contents\n")
 	run("discard")
+	if _, err := os.Stat(root + "/feature.txt"); !os.IsNotExist(err) {
+		t.Fatal("added file survived discard", err)
+	}
 	p.Path = "a [1]"
+	run("stage")
+	write("other contents\n")
 	run("discard")
 	p.Path = ""
 	if st := run("status"); len(st.Changes) != 0 {
@@ -158,8 +200,76 @@ func TestRepositoryPanel(t *testing.T) {
 	if bdiff.Before != "" || bdiff.After != "v1\n" {
 		t.Fatalf("branch scope diff failed: %+v", bdiff)
 	}
+	p.Branch = "refs/remotes/origin/main"
+	if got := run("status"); got.BaseBranch != "origin/main" || len(got.Changes) != 1 {
+		t.Fatalf("remote comparison: %+v", got)
+	}
+	p.Branch = "feature-x"
+	if got := run("status"); got.BaseBranch != "feature-x" || len(got.Changes) != 0 || !got.CanPublish {
+		t.Fatalf("self comparison: %+v", got)
+	}
+	if got := run("diff"); got.Before != got.After {
+		t.Fatal("diff ignored selected base")
+	}
+	p.Branch = "main"
+	if got := run("status"); len(got.Changes) != 1 {
+		t.Fatal("missing change against main")
+	}
+	p.Branch = ""
 	p.Scope = ""
 	p.Path = ""
+
+	// Verify BranchTags (ahead/behind), RemoteBranches, and TrackRef remote branch checkout.
+	git("push", "-u", "origin", "feature-x")
+	if err := os.WriteFile(root+"/ahead.txt", []byte("ahead\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.All = true
+	run("stage")
+	p.All = false
+	p.Message = "feat: ahead commit"
+	run("commit")
+	p.Message = ""
+	br = run("branches")
+	if br.BranchTags["feature-x"] != "↑1" {
+		t.Fatalf("expected ↑1 tag for feature-x, got %+v", br.BranchTags)
+	}
+	// Create a remote-only branch by pushing feature-x to origin/release and verifying TrackRef switch.
+	git("push", "origin", "feature-x:refs/heads/release")
+	git("fetch", "origin")
+	br = run("branches")
+	foundRemote := false
+	for _, rb := range br.RemoteBranches {
+		if rb == "origin/release" {
+			foundRemote = true
+			break
+		}
+	}
+	if !foundRemote {
+		t.Fatalf("expected origin/release in RemoteBranches, got %+v", br.RemoteBranches)
+	}
+	p.Action = "switch"
+	p.Branch = "release"
+	p.TrackRef = "refs/remotes/origin/release"
+	if _, err := e.Repository(t.Context(), p); err != nil {
+		t.Fatalf("switch --track remote branch: %v", err)
+	}
+	p.TrackRef = ""
+	p.Branch = ""
+	if got := run("status"); got.Branch != "release" || got.Upstream != "origin/release" {
+		t.Fatalf("expected tracking branch release -> origin/release, got %+v", got)
+	}
+	// Reject invalid TrackRef values.
+	for _, badRef := range []string{"origin/release", "refs/heads/main", "refs/remotes/origin/does-not-exist"} {
+		p.Action = "switch"
+		p.Branch = "bad-track"
+		p.TrackRef = badRef
+		if _, err := e.Repository(t.Context(), p); err == nil {
+			t.Fatalf("expected invalid TrackRef error for %q", badRef)
+		}
+	}
+	p.TrackRef = ""
+	p.Branch = ""
 
 	// Reject invalid branch names including flags and @ / HEAD
 	for _, bad := range []string{"-bad", "@", "HEAD", "@{-1}"} {
@@ -187,5 +297,138 @@ func TestRepositoryPanel(t *testing.T) {
 	}
 	if _, err := os.Stat(root + "/.git/config"); err != nil {
 		t.Fatalf(".git/config should remain untouched: %v", err)
+	}
+}
+
+func TestRepositoryReviewHardening(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		return string(out)
+	}
+	git("init", "-b", "main")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.invalid")
+	e, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "hardening", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// M6: Unborn HEAD AM file status line count must match working tree diff (5 lines, not just staged 2).
+	if err := os.WriteFile(root+"/unborn.txt", []byte("1\n2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "unborn.txt")
+	if err := os.WriteFile(root+"/unborn.txt", []byte("1\n2\n3\n4\n5\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil || len(st.Changes) != 1 || st.Changes[0].Added != 5 {
+		t.Fatalf("unborn AM count mismatch: %+v err=%v", st, err)
+	}
+	git("add", "unborn.txt")
+	git("commit", "-m", "initial")
+
+	// L4: `git rm --cached` yields both `D  unborn.txt` and `?? unborn.txt`, merged into one row.
+	git("rm", "--cached", "unborn.txt")
+	st, err = e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil || len(st.Changes) != 1 || !st.Changes[0].Partial {
+		t.Fatalf("expected merged single row for rm --cached, got %+v err=%v", st, err)
+	}
+	git("add", "unborn.txt")
+
+	// H1: Read-only working/branch/turn status must NOT write dangling objects to .git/objects.
+	countLooseObjects := func() int {
+		out := git("count-objects")
+		var n int
+		for _, part := range strings.Fields(out) {
+			if v, err := strconv.Atoi(part); err == nil {
+				n = v
+				break
+			}
+		}
+		return n
+	}
+	sess, err := e.store.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: protocol.ProviderPi})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.captureTurnTree(t.Context(), sess.ID, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/ephemeral.txt", []byte("never write to .git/objects\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	beforeObjs := countLooseObjects()
+	for _, sc := range []string{"working", "branch", "turn"} {
+		if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, SessionID: sess.ID, Action: "status", Scope: sc}); err != nil {
+			t.Fatalf("status scope=%s: %v", sc, err)
+		}
+	}
+	if afterObjs := countLooseObjects(); afterObjs != beforeObjs {
+		t.Fatalf("read-only status polluted .git/objects: before=%d after=%d", beforeObjs, afterObjs)
+	}
+
+	// H3: Back-to-back captureTurnTree within <15s must still capture a fresh baseline.
+	if err := e.captureTurnTree(t.Context(), sess.ID, root); err != nil {
+		t.Fatal(err)
+	}
+	st, err = e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, SessionID: sess.ID, Action: "status", Scope: "turn"})
+	if err != nil || len(st.Changes) != 0 {
+		t.Fatalf("second immediate captureTurnTree was skipped (stale 15s throttle): %+v err=%v", st, err)
+	}
+
+	// M1: Pruning dangling turnTree objects via git gc degrades gracefully to TurnMissing=true.
+	git("gc", "--prune=now")
+	st, err = e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, SessionID: sess.ID, Action: "status", Scope: "turn"})
+	if err != nil || !st.TurnMissing {
+		t.Fatalf("expected graceful TurnMissing after git gc, got %+v err=%v", st, err)
+	}
+	// DeleteSession removes turnTrees entry cleanly.
+	if err := e.captureTurnTree(t.Context(), sess.ID, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.DeleteSession(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	trees, err := e.turnTrees()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := trees[sess.ID]; exists {
+		t.Fatalf("DeleteSession did not clean turnTrees entry for %s", sess.ID)
+	}
+
+	// M2: Discard tracked file replaced by symlink works, and nested untracked repo does not block discard All.
+	if err := os.Remove(root + "/unborn.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/hosts", root+"/unborn.txt"); err != nil {
+		t.Fatal(err)
+	}
+	nested := root + "/nested-repo"
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", nested, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "discard", All: true}); err != nil {
+		t.Fatalf("discard All with symlink leaf + nested repo failed: %v", err)
+	}
+	if info, err := os.Lstat(root + "/unborn.txt"); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("expected unborn.txt restored as regular file, got err=%v mode=%v", err, info.Mode())
+	}
+	if _, err := os.Stat(root + "/ephemeral.txt"); !os.IsNotExist(err) {
+		t.Fatalf("expected ephemeral.txt removed by discard All, err=%v", err)
 	}
 }

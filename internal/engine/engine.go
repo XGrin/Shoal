@@ -123,6 +123,7 @@ type wakeRetryState struct {
 // Engine is the authoritative Headless Shoal service managing SQLite state,
 // Agent subprocess lifecycles, and ordered per-session event fanout.
 type Engine struct {
+	turnTreeMu      sync.Mutex
 	dataDir         string
 	engineID        string
 	hostname        string
@@ -144,7 +145,8 @@ type Engine struct {
 
 	liveMu        sync.Mutex
 	live          map[string]*liveSession
-	cancelPending map[string]bool // turnID -> cancelled before live prompt started
+	cancelPending map[string]bool               // turnID -> cancelled before live prompt started
+	turnCancels   map[string]context.CancelFunc // turnID -> cancel pre-prompt work such as turn snapshot
 
 	installMu sync.Mutex // serializes host-wide global package installs
 
@@ -231,6 +233,7 @@ func Open(cfg Config) (*Engine, error) {
 		live:                make(map[string]*liveSession),
 		pendingTitles:       make(map[string]string),
 		cancelPending:       make(map[string]bool),
+		turnCancels:         make(map[string]context.CancelFunc),
 		subs:                make(map[string]map[string]*subscriber),
 		sessionDeletedHooks: make(map[uint64]func(sessionID string)),
 	}
@@ -591,6 +594,7 @@ func (e *Engine) DeleteSession(sessionID string) error {
 			_ = ls.providerSess.Close()
 		}
 	}
+	e.deleteTurnTrees(deletedIDs)
 	// Close all subscriptions for the deleted session tree so connection quotas are freed immediately,
 	// and broadcast the deletion to all connected clients across every attached listener.
 	var stoppedSubs []*subscriber
@@ -777,8 +781,12 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (prot
 
 	e.liveMu.Lock()
 	e.cancelPending[targetTurnID] = true
+	cancelTurn := e.turnCancels[targetTurnID]
 	ls := e.live[sessionID]
 	e.liveMu.Unlock()
+	if cancelTurn != nil {
+		cancelTurn()
+	}
 
 	if ls != nil {
 		ls.mu.Lock()
@@ -1083,6 +1091,35 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 		}
 	}
 
+	if sess.WorkspaceID != "" {
+		snapCtx, cancelSnap := context.WithCancel(e.baseCtx)
+		e.liveMu.Lock()
+		cancelled := e.cancelPending[turnID]
+		if !cancelled {
+			e.turnCancels[turnID] = cancelSnap
+		}
+		e.liveMu.Unlock()
+		if cancelled {
+			cancelSnap()
+			e.consumeCancelPending(turnID)
+			e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
+			return
+		}
+		if err := e.captureTurnTree(snapCtx, sess.ID, cwd); err != nil && snapCtx.Err() == nil {
+			slog.Warn("Git turn snapshot unavailable")
+		}
+		e.liveMu.Lock()
+		delete(e.turnCancels, turnID)
+		e.liveMu.Unlock()
+		cancelSnap()
+	}
+	if e.baseCtx.Err() != nil {
+		return
+	}
+	if e.consumeCancelPending(turnID) {
+		e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
+		return
+	}
 	ls, err := e.ensureLiveSession(sess, cwd)
 	if err != nil {
 		if e.consumeCancelPending(turnID) {
@@ -1265,6 +1302,12 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 	}
 
 	e.liveMu.Lock()
+	// Close snapshots the registry under this same lock after cancelling baseCtx.
+	if err := e.baseCtx.Err(); err != nil {
+		e.liveMu.Unlock()
+		_ = ps.Close()
+		return nil, err
+	}
 	if existing, ok := e.live[sess.ID]; ok {
 		e.liveMu.Unlock()
 		_ = ps.Close()

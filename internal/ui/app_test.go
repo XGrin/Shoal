@@ -1678,8 +1678,9 @@ func assertNoFloatingOwnedWrites(t *testing.T, tt *myui.Tester) {
 	t.Helper()
 	for _, w := range tt.OwnedWrites() {
 		if strings.Contains(w, "transcript.go") || strings.Contains(w, "composer.go") || strings.Contains(w, "delegation.go") || strings.Contains(w, "state.go") ||
-			strings.Contains(w, "composer_completion.go") || strings.Contains(w, "composer_cargo.go") || strings.Contains(w, "composer_tokens.go") || strings.Contains(w, "chat_mentions.go") {
-			t.Fatalf("unexpected owned write in floating composer/transcript files: %s", w)
+			strings.Contains(w, "composer_completion.go") || strings.Contains(w, "composer_cargo.go") || strings.Contains(w, "composer_tokens.go") || strings.Contains(w, "chat_mentions.go") ||
+			strings.Contains(w, "panel_git.go") || strings.Contains(w, "panel_git_patch.go") {
+			t.Fatalf("unexpected owned write in floating composer/transcript/git files: %s", w)
 		}
 	}
 }

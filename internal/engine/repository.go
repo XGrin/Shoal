@@ -3,11 +3,14 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -63,6 +66,17 @@ func ensureNoSymlink(root *os.Root, rel string) error {
 		}
 	}
 	return nil
+}
+
+// ensureNoParentSymlink checks every parent directory component of rel inside root while
+// allowing the leaf itself to be a symlink (so tracked symlinks or files replaced by symlinks
+// can still be safely discarded by Git without risking .git directory traversal).
+func ensureNoParentSymlink(root *os.Root, rel string) error {
+	dir := path.Dir(rel)
+	if dir == "." || dir == "" {
+		return nil
+	}
+	return ensureNoSymlink(root, dir)
 }
 
 func firstLine(s string) string {
@@ -218,46 +232,63 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	if err != nil {
 		return r, err
 	}
-	git := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "--literal-pathspecs", "-C", dir, "-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false"}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		pipe, err := cmd.StdoutPipe()
-		if err != nil {
-			return "", err
-		}
-		if err = cmd.Start(); err != nil {
-			return "", err
-		}
-		b, err := io.ReadAll(io.LimitReader(pipe, panelLimit+1))
-		pipe.Close()
-		wait := cmd.Wait()
-		if err != nil {
-			return "", err
-		}
-		if len(b) > panelLimit {
-			return "", panelError("结果超过 1 MB")
-		}
-		if wait != nil {
-			if msg := firstLine(stderr.String()); msg != "" {
-				return "", panelError(msg)
-			}
-			return "", panelError("git " + args[0] + " 执行失败")
-		}
-		return string(b), nil
-	}
+	git := func(args ...string) (string, error) { return panelGit(ctx, dir, hooks, "", args...) }
 
 	if prefix, err := git("rev-parse", "--show-prefix"); err != nil || strings.TrimRight(prefix, "\r\n") != "" {
 		return r, panelError("请选择 Git 仓库根目录")
 	}
 
+	var turnTree string
+	if p.Scope == "turn" && (p.Action == "status" || p.Action == "diff") {
+		if p.SessionID != "" {
+			sess, err := e.store.GetSession(p.SessionID)
+			if err != nil {
+				return r, err
+			}
+			if sess.WorkspaceID != p.WorkspaceID || (sess.CWD != "" && sess.CWD != dir) {
+				return r, panelError("会话与工作目录不匹配")
+			}
+			trees, err := e.turnTrees()
+			if err != nil {
+				return r, err
+			}
+			t := trees[p.SessionID]
+			if t.Dir == dir && objectID.MatchString(t.Tree) {
+				if _, ce := git("cat-file", "-e", t.Tree+"^{tree}"); ce == nil {
+					turnTree = t.Tree
+				} else {
+					// Prune stale turn snapshot after git gc so the UI gracefully shows TurnMissing.
+					e.deleteTurnTrees([]string{p.SessionID})
+				}
+			}
+		}
+		if turnTree == "" {
+			if p.Action == "diff" {
+				return r, panelError("尚无本轮快照")
+			}
+			r.TurnMissing = true
+		}
+	}
 	hasHead := func() bool {
 		_, e := git("rev-parse", "--verify", "HEAD")
 		return e == nil
 	}
 
 	resolveBaseBranch := func(curBranch string) (name, mergeBase string) {
+		if p.Scope == "branch" && p.Branch != "" {
+			ref := "refs/heads/" + p.Branch
+			if strings.HasPrefix(p.Branch, "refs/remotes/") {
+				ref = p.Branch
+			}
+			if _, e := git("check-ref-format", ref); e != nil {
+				return "", ""
+			}
+			mb, e := git("merge-base", ref, "HEAD")
+			if e != nil {
+				return "", ""
+			}
+			return strings.TrimPrefix(p.Branch, "refs/remotes/"), strings.TrimSpace(mb)
+		}
 		candidates := []string{}
 		if ref, e := git("symbolic-ref", "--short", "refs/remotes/origin/HEAD"); e == nil {
 			if trimmed := strings.TrimSpace(ref); trimmed != "" {
@@ -325,48 +356,63 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			_, err = git(append([]string{"rm", "--cached", "-q", "--"}, targetPaths...)...)
 		}
 	case "discard":
-		if p.All {
-			if hasHead() {
-				if _, e := git("checkout", "--", "."); e != nil {
-					return r, e
-				}
+		// Restrict restore to exact changed files, never a directory or a pathspec expansion.
+		out, err := git("status", "--porcelain=v1", "--no-renames", "-z", "-uall")
+		if err != nil {
+			return r, err
+		}
+		wanted := make(map[string]bool)
+		for _, rel := range targetPaths {
+			if err := ensureNoParentSymlink(root, rel); err != nil && !os.IsNotExist(err) {
+				return r, err
 			}
-			out, e := git("status", "--porcelain=v1", "--no-renames", "-z", "-uall")
-			if e != nil {
-				return r, e
+			wanted[rel] = true
+		}
+		var restore, added, untracked []string
+		for _, line := range strings.Split(out, "\x00") {
+			if len(line) < 4 {
+				continue
 			}
-			for _, line := range strings.Split(out, "\x00") {
-				if len(line) < 4 || line[:2] != "??" {
-					continue
-				}
-				rel := line[3:]
-				if validateRepoRelPath(rel) == nil && ensureNoSymlink(root, rel) == nil {
-					_ = root.Remove(rel)
-				}
+			rel := line[3:]
+			// Nested untracked git repositories are reported with a trailing slash; skip cleanly
+			// so they do not fail discarding unrelated files.
+			if strings.HasSuffix(rel, "/") {
+				continue
 			}
-		} else {
-			var tracked []string
-			for _, rel := range targetPaths {
-				found, e := git("ls-files", "-z", "--", rel)
-				if e != nil {
-					return r, e
-				}
-				if found != "" {
-					tracked = append(tracked, rel)
-				} else {
-					if symErr := ensureNoSymlink(root, rel); symErr != nil {
-						if os.IsNotExist(symErr) {
-							continue
-						}
-						return r, symErr
-					}
-					if remErr := root.Remove(rel); remErr != nil && !os.IsNotExist(remErr) {
-						return r, remErr
-					}
-				}
+			if !p.All && !wanted[rel] {
+				continue
 			}
-			if len(tracked) > 0 {
-				_, err = git(append([]string{"checkout", "--"}, tracked...)...)
+			if err := validateRepoRelPath(rel); err != nil {
+				return r, err
+			}
+			if err := ensureNoParentSymlink(root, rel); err != nil && !os.IsNotExist(err) {
+				return r, err
+			}
+			if strings.Contains(line[:2], "U") || line[:2] == "AA" || line[:2] == "DD" {
+				continue
+			}
+			switch line[0] {
+			case '?':
+				untracked = append(untracked, rel)
+			case 'A':
+				added = append(added, rel)
+			default:
+				restore = append(restore, rel)
+			}
+		}
+		if len(restore) > 0 {
+			if _, err = git(append([]string{"restore", "--source=HEAD", "--staged", "--worktree", "--"}, restore...)...); err != nil {
+				return r, err
+			}
+		}
+		if len(added) > 0 {
+			if _, err = git(append([]string{"rm", "-f", "-q", "--"}, added...)...); err != nil {
+				return r, err
+			}
+		}
+		if len(untracked) > 0 {
+			if _, err = git(append([]string{"clean", "-f", "-q", "--"}, untracked...)...); err != nil {
+				return r, err
 			}
 		}
 	case "commit":
@@ -418,13 +464,40 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		if r.Branch == "HEAD" {
 			r.Detached = true
 		}
-		out, e := git("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads")
+		out, e := git("for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=2)%09%(upstream:track,nobracket)", "refs/heads")
 		if e != nil {
 			return r, e
 		}
 		for _, line := range strings.Split(out, "\n") {
-			if name := strings.TrimSpace(line); name != "" {
+			if name, tracking, _ := strings.Cut(line, "\t"); name != "" {
+				if tracking != "" {
+					var tag string
+					for _, part := range strings.Split(tracking, ", ") {
+						dir, n, _ := strings.Cut(part, " ")
+						if dir == "ahead" {
+							tag = "↑" + n
+						}
+						if dir == "behind" {
+							tag = strings.TrimSpace(tag + " ↓" + n)
+						}
+					}
+					if tag != "" {
+						if r.BranchTags == nil {
+							r.BranchTags = map[string]string{}
+						}
+						r.BranchTags[name] = tag
+					}
+				}
 				r.Branches = append(r.Branches, name)
+			}
+		}
+		remotes, e := git("for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=2)", "refs/remotes")
+		if e != nil {
+			return r, e
+		}
+		for _, name := range strings.Fields(remotes) {
+			if !strings.HasSuffix(name, "/HEAD") {
+				r.RemoteBranches = append(r.RemoteBranches, name)
 			}
 		}
 	case "switch":
@@ -435,7 +508,15 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		if _, e := git("check-ref-format", "refs/heads/"+name); e != nil {
 			return r, panelError("无效分支名")
 		}
-		if p.CreateBranch {
+		if p.TrackRef != "" {
+			if !strings.HasPrefix(p.TrackRef, "refs/remotes/") {
+				return r, panelError("无效远程分支")
+			}
+			if _, e := git("show-ref", "--verify", "--quiet", p.TrackRef); e != nil {
+				return r, panelError("远程分支不存在")
+			}
+			_, err = git("switch", "--no-overwrite-ignore", "--no-recurse-submodules", "--track", "-c", name, p.TrackRef)
+		} else if p.CreateBranch {
 			_, err = git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "-c", name)
 		} else {
 			_, err = git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name)
@@ -470,11 +551,11 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		}
 	case "status", "revision":
 		if p.Action == "status" {
-			branch, e := git("rev-parse", "--abbrev-ref", "HEAD")
-			if e != nil {
-				branch, e = git("symbolic-ref", "--short", "HEAD")
-				if e != nil {
-					return r, e
+			branch, branchErr := git("rev-parse", "--abbrev-ref", "HEAD")
+			if branchErr != nil {
+				branch, branchErr = git("symbolic-ref", "--short", "HEAD")
+				if branchErr != nil {
+					return r, branchErr
 				}
 			}
 			r.Branch = strings.TrimSpace(branch)
@@ -496,40 +577,63 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 					}
 				}
 			}
+			if r.Upstream == "" && !r.Detached && hasHead() {
+				remotes, e := git("remote")
+				if e != nil {
+					return r, e
+				}
+				r.CanPublish = strings.TrimSpace(remotes) != ""
+			}
 			baseName, mergeBase := resolveBaseBranch(r.Branch)
+			if p.Scope == "branch" && p.Branch != "" && mergeBase == "" {
+				return r, panelError("无法解析比较分支或共同祖先")
+			}
 			r.BaseBranch = baseName
 
-			if p.Scope == "branch" {
+			scope := p.Scope
+			if scope == "" {
+				scope = "working"
+			}
+			if scope == "branch" || scope == "turn" {
+				if scope == "turn" {
+					mergeBase = turnTree
+				}
 				if mergeBase == "" {
 					return r, nil
 				}
-				nsOut, e := git("diff", mergeBase, "--no-renames", "--name-status", "-z")
-				if e != nil {
-					return r, e
-				}
-				numOut, e := git("diff", mergeBase, "--no-renames", "--numstat", "-z")
-				if e != nil {
-					return r, e
-				}
-				stats := map[string][2]int{}
-				for _, line := range strings.Split(numOut, "\x00") {
-					f := strings.SplitN(line, "\t", 3)
-					if len(f) != 3 {
-						continue
+				if e := e.withEphemeralWorktreeTree(ctx, dir, hooks, func(tree string, runGit func(args ...string) (string, error)) error {
+					r.Tree = tree
+					nsOut, e := runGit("diff", mergeBase, tree, "--no-renames", "--name-status", "-z")
+					if e != nil {
+						return e
 					}
-					a, _ := strconv.Atoi(f[0])
-					d, _ := strconv.Atoi(f[1])
-					stats[f[2]] = [2]int{a, d}
-				}
-				parts := strings.Split(nsOut, "\x00")
-				for i := 0; i+1 < len(parts); i += 2 {
-					st := strings.TrimSpace(parts[i])
-					rel := parts[i+1]
-					if st == "" || rel == "" {
-						continue
+					numOut, e := runGit("diff", mergeBase, tree, "--no-renames", "--numstat", "-z")
+					if e != nil {
+						return e
 					}
-					v := stats[rel]
-					r.Changes = append(r.Changes, protocol.Change{Path: rel, Status: st[:1], Added: v[0], Deleted: v[1]})
+					stats := map[string][2]int{}
+					for _, line := range strings.Split(numOut, "\x00") {
+						f := strings.SplitN(line, "\t", 3)
+						if len(f) != 3 {
+							continue
+						}
+						a, _ := strconv.Atoi(f[0])
+						d, _ := strconv.Atoi(f[1])
+						stats[f[2]] = [2]int{a, d}
+					}
+					parts := strings.Split(nsOut, "\x00")
+					for i := 0; i+1 < len(parts); i += 2 {
+						st := strings.TrimSpace(parts[i])
+						rel := parts[i+1]
+						if st == "" || rel == "" {
+							continue
+						}
+						v := stats[rel]
+						r.Changes = append(r.Changes, protocol.Change{Path: rel, Status: st[:1], Added: v[0], Deleted: v[1]})
+					}
+					return nil
+				}); e != nil {
+					return r, e
 				}
 				return r, nil
 			}
@@ -538,21 +642,50 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			if e != nil {
 				return r, e
 			}
+			byPath := map[string]int{}
 			for _, line := range strings.Split(out, "\x00") {
 				if len(line) < 4 {
 					continue
 				}
-				for i := 0; i < 2; i++ {
-					if line[i] == ' ' || (i == 0 && line[i] == '?') {
-						continue
-					}
-					rel := line[3:]
-					ch := protocol.Change{Path: rel, Status: line[i : i+1], Staged: i == 0}
-					if ch.Status == "?" {
-						ch.Added = countLines(rel)
-					}
-					r.Changes = append(r.Changes, ch)
+				rel := line[3:]
+				if strings.HasSuffix(rel, "/") {
+					continue
 				}
+				switch line[:2] {
+				case "DD", "AU", "UD", "UA", "DU", "AA", "UU":
+					r.Conflicts++
+					if idx, exists := byPath[rel]; exists {
+						r.Changes[idx] = protocol.Change{Path: rel, Status: "U"}
+					} else {
+						byPath[rel] = len(r.Changes)
+						r.Changes = append(r.Changes, protocol.Change{Path: rel, Status: "U"})
+					}
+					continue
+				}
+				ch := protocol.Change{Path: rel, Status: line[:1], Staged: line[0] != ' ' && line[0] != '?'}
+				if !ch.Staged {
+					ch.Status = line[1:2]
+				} else if line[1] != ' ' {
+					ch.Partial = true
+				}
+				if ch.Status == "?" {
+					ch.Added = countLines(ch.Path)
+				}
+				// Merge duplicate paths (e.g. `git rm --cached` yields both `D  f` and `?? f`).
+				if idx, exists := byPath[rel]; exists {
+					prev := r.Changes[idx]
+					if prev.Status != "U" {
+						prev.Partial = true
+						prev.Staged = prev.Staged || ch.Staged
+						if ch.Added > prev.Added {
+							prev.Added = ch.Added
+						}
+						r.Changes[idx] = prev
+					}
+					continue
+				}
+				byPath[rel] = len(r.Changes)
+				r.Changes = append(r.Changes, ch)
 			}
 		} else {
 			if p.Revision == "" {
@@ -578,28 +711,24 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 
 		stats := map[string][2]int{}
 		statuses := map[string]string{}
-		for _, staged := range []bool{true, false} {
+		headExists := hasHead()
+		if p.Action == "revision" {
 			args := []string{"diff"}
-			if staged {
-				args = append(args, "--cached")
+			parents, e := git("rev-list", "--parents", "-1", p.Revision)
+			if e != nil {
+				return r, e
 			}
-			if p.Action == "revision" {
-				parents, e := git("rev-list", "--parents", "-1", p.Revision)
-				if e != nil {
-					return r, e
-				}
-				if ids := strings.Fields(parents); len(ids) > 1 {
-					args = []string{"diff", ids[1], p.Revision}
-				} else {
-					args = []string{"diff-tree", "-r", "--root", "--no-commit-id", p.Revision}
-				}
-				if nsOut, ne := git(append(append([]string{}, args...), "--no-renames", "--name-status", "-z")...); ne == nil {
-					parts := strings.Split(nsOut, "\x00")
-					for i := 0; i+1 < len(parts); i += 2 {
-						st := strings.TrimSpace(parts[i])
-						if st != "" && parts[i+1] != "" {
-							statuses[parts[i+1]] = st[:1]
-						}
+			if ids := strings.Fields(parents); len(ids) > 1 {
+				args = []string{"diff", ids[1], p.Revision}
+			} else {
+				args = []string{"diff-tree", "-r", "--root", "--no-commit-id", p.Revision}
+			}
+			if nsOut, ne := git(append(append([]string{}, args...), "--no-renames", "--name-status", "-z")...); ne == nil {
+				parts := strings.Split(nsOut, "\x00")
+				for i := 0; i+1 < len(parts); i += 2 {
+					st := strings.TrimSpace(parts[i])
+					if st != "" && parts[i+1] != "" {
+						statuses[parts[i+1]] = st[:1]
 					}
 				}
 			}
@@ -614,44 +743,75 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 				}
 				a, _ := strconv.Atoi(f[0])
 				d, _ := strconv.Atoi(f[1])
-				stats[f[2]] = [2]int{a, d}
-				if p.Action == "revision" {
-					st := statuses[f[2]]
-					if st == "" {
-						st = "M"
+				st := statuses[f[2]]
+				if st == "" {
+					st = "M"
+				}
+				r.Changes = append(r.Changes, protocol.Change{Path: f[2], Status: st, Added: a, Deleted: d})
+			}
+		} else {
+			if headExists {
+				out, e := git("diff", "HEAD", "--no-renames", "--numstat", "-z")
+				if e != nil {
+					return r, e
+				}
+				for _, line := range strings.Split(out, "\x00") {
+					f := strings.SplitN(line, "\t", 3)
+					if len(f) != 3 {
+						continue
 					}
-					r.Changes = append(r.Changes, protocol.Change{Path: f[2], Status: st, Added: a, Deleted: d})
+					a, _ := strconv.Atoi(f[0])
+					d, _ := strconv.Atoi(f[1])
+					stats[f[2]] = [2]int{a, d}
+				}
+				for i, c := range r.Changes {
+					if c.Status != "?" {
+						v := stats[c.Path]
+						r.Changes[i].Added = v[0]
+						r.Changes[i].Deleted = v[1]
+					}
+				}
+			} else {
+				// Unborn HEAD: compute line counts directly from working tree files so status
+				// matches diff even for AM/AD partially staged files.
+				for i, c := range r.Changes {
+					if c.Status != "?" {
+						r.Changes[i].Added = countLines(c.Path)
+						r.Changes[i].Deleted = 0
+					}
 				}
 			}
-			if p.Action == "revision" {
-				break
-			}
-			for i, c := range r.Changes {
-				if c.Staged == staged && c.Status != "?" {
-					v := stats[c.Path]
-					r.Changes[i].Added = v[0]
-					r.Changes[i].Deleted = v[1]
+			// Lightweight read-only fingerprint of dirty files (avoids full-repo re-hashing
+			// and never writes dangling objects into .git/objects).
+			if len(r.Changes) > 0 {
+				h := sha256.New()
+				if headSHA, he := git("rev-parse", "--verify", "--quiet", "HEAD"); he == nil {
+					h.Write([]byte(strings.TrimSpace(headSHA)))
 				}
+				for _, c := range r.Changes {
+					fmt.Fprintf(h, "\x00%s|%s|%t|%t|%d|%d", c.Path, c.Status, c.Staged, c.Partial, c.Added, c.Deleted)
+					if err := ensureNoParentSymlink(root, c.Path); err == nil {
+						if info, se := root.Lstat(c.Path); se == nil {
+							fmt.Fprintf(h, "|%d|%d|%d", info.Mode(), info.Size(), info.ModTime().UnixNano())
+						}
+					}
+				}
+				r.Tree = hex.EncodeToString(h.Sum(nil))
 			}
-			clear(stats)
 		}
 	case "diff":
 		blob := func(ref string) (string, error) {
-			var found string
-			var e error
-			if ref == "" {
-				found, e = git("ls-files", "-z", "--", p.Path)
-			} else {
-				found, e = git("ls-tree", "-z", ref, "--", p.Path)
-			}
+			found, e := git("ls-tree", "-z", ref, "--", p.Path)
 			if e != nil || found == "" {
 				return "", e
 			}
-			spec := ref + ":" + p.Path
-			if ref == "" {
-				spec = ":0:" + p.Path
+			// Skip non-blob entries such as gitlinks/submodules (mode 160000 commit).
+			header, _, _ := strings.Cut(found, "\t")
+			fields := strings.Fields(header)
+			if len(fields) < 2 || fields[1] != "blob" {
+				return "", nil
 			}
-			return git("cat-file", "blob", spec)
+			return git("cat-file", "blob", ref+":"+p.Path)
 		}
 		if p.Revision != "" {
 			parents, e := git("rev-list", "--parents", "-1", p.Revision)
@@ -664,36 +824,75 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			if err == nil {
 				r.After, err = blob(p.Revision)
 			}
-		} else if p.Scope == "branch" {
-			branch, _ := git("rev-parse", "--abbrev-ref", "HEAD")
-			_, mergeBase := resolveBaseBranch(strings.TrimSpace(branch))
-			if mergeBase != "" {
-				r.Before, err = blob(mergeBase)
-			}
-			if err == nil {
-				r.After, err = readFile(p.Path)
-				if os.IsNotExist(err) {
-					err = nil
-				}
-			}
-		} else if p.Staged {
-			if hasHead() {
-				r.Before, err = blob("HEAD")
-			}
-			if err == nil {
-				r.After, err = blob("")
-			}
 		} else {
-			r.Before, err = blob("")
-			if err == nil {
-				r.After, err = readFile(p.Path)
-				if os.IsNotExist(err) {
-					err = nil
+			switch p.Scope {
+			case "turn":
+				r.Before, err = blob(turnTree)
+			case "branch":
+				branch, e := git("rev-parse", "--abbrev-ref", "HEAD")
+				if e != nil {
+					return r, e
 				}
+				_, mergeBase := resolveBaseBranch(strings.TrimSpace(branch))
+				if mergeBase == "" {
+					return r, panelError("无法解析比较分支或共同祖先")
+				}
+				r.Before, err = blob(mergeBase)
+			default:
+				if hasHead() {
+					r.Before, err = blob("HEAD")
+				}
+			}
+			if err != nil {
+				return r, err
+			}
+			r.After, err = readFile(p.Path)
+			if os.IsNotExist(err) {
+				err = nil
 			}
 		}
 	default:
 		err = panelError("未知操作")
 	}
 	return
+}
+
+func panelGit(ctx context.Context, dir, hooks, index string, args ...string) (string, error) {
+	return panelGitEnv(ctx, dir, hooks, index, nil, args...)
+}
+
+func panelGitEnv(ctx context.Context, dir, hooks, index string, extraEnv []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "--literal-pathspecs", "-C", dir, "-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false"}, args...)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(cmd.Env, extraEnv...)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err = cmd.Start(); err != nil {
+		return "", err
+	}
+	b, err := io.ReadAll(io.LimitReader(pipe, panelLimit+1))
+	pipe.Close()
+	wait := cmd.Wait()
+	if err != nil {
+		return "", err
+	}
+	if len(b) > panelLimit {
+		return "", panelError("结果超过 1 MB")
+	}
+	if wait != nil {
+		if msg := firstLine(stderr.String()); msg != "" {
+			return "", panelError(msg)
+		}
+		return "", panelError("git " + args[0] + " 执行失败")
+	}
+	return string(b), nil
 }
