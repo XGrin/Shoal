@@ -56,11 +56,15 @@ func runGitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func waitPathRemoved(t *testing.T, path string) {
+func waitPathRemoved(t *testing.T, eng *Engine, path string) {
 	t.Helper()
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			// The directory disappears before branch deletion. Once removal has
+			// started, acquiring cleanupMu waits for the rest of this cleanup pass.
+			eng.cleanupMu.Lock()
+			eng.cleanupMu.Unlock()
 			return
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -156,7 +160,7 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(cleanSess.ID); err != nil {
 		t.Fatalf("DeleteSession clean: %v", err)
 	}
-	waitPathRemoved(t, cleanSess.CWD)
+	waitPathRemoved(t, eng, cleanSess.CWD)
 	if out := runGitIn(t, repo, "branch", "--list", cleanBranch); out != "" {
 		t.Fatalf("expected clean Shoal branch %q removed, got %q", cleanBranch, out)
 	}
@@ -209,7 +213,7 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(shared2.ID); err != nil {
 		t.Fatalf("DeleteSession shared2: %v", err)
 	}
-	waitPathRemoved(t, shared1.CWD)
+	waitPathRemoved(t, eng, shared1.CWD)
 
 	// 4. External user-created worktree outside dataDir/worktrees is never deleted.
 	extDir := filepath.Join(t.TempDir(), "user-wt")
@@ -238,7 +242,7 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(emptyScratch.ID); err != nil {
 		t.Fatalf("DeleteSession empty scratch: %v", err)
 	}
-	waitPathRemoved(t, emptyScratch.CWD)
+	waitPathRemoved(t, eng, emptyScratch.CWD)
 
 	nonEmptyScratch, err := eng.CreateSession(protocol.SessionCreateParams{Provider: protocol.ProviderPi})
 	if err != nil {
@@ -275,7 +279,7 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(dirtySess2.ID); err != nil {
 		t.Fatalf("DeleteSession dirty2: %v", err)
 	}
-	waitPathRemoved(t, dirtySess2.CWD)
+	waitPathRemoved(t, eng, dirtySess2.CWD)
 }
 
 func TestRunWorktreeCleanupMergedInactiveLiveSessionAndResume(t *testing.T) {
