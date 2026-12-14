@@ -270,6 +270,7 @@ type App struct {
 	certPinDrafts       map[string]*myui.Signal[string]
 	certPinErrs         map[string]*myui.Signal[string]
 	renamingHostID      *myui.Signal[string]
+	removingHostID      *myui.Signal[string]
 	renameHostDraft     *myui.Signal[string]
 	projectSearch       *myui.Signal[string]
 	renamingProjectKey  *myui.Signal[string]
@@ -482,6 +483,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		certPinDrafts:        make(map[string]*myui.Signal[string]),
 		certPinErrs:          make(map[string]*myui.Signal[string]),
 		renamingHostID:       myui.NewSignal(""),
+		removingHostID:       myui.NewSignal(""),
 		renameHostDraft:      myui.NewSignal(""),
 		projectSearch:        myui.NewSignal(""),
 		renamingProjectKey:   myui.NewSignal(""),

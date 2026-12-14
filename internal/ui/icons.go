@@ -101,7 +101,7 @@ func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func
 			}
 			turns.Set(turns.Peek() + 1)
 			reload()
-		}).Disabled(busy.Get)
+		}).Disabled(busy.Get).Tooltip(label)
 		el.Children(func() {
 			glyph(icRefresh, 15, colBarInk).Style(s.Rotate(angle.Get), s.When(busy.Get, s.TextColor(colTextTertiary)))
 		})
@@ -111,7 +111,7 @@ func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func
 func iconButtonBase(label any, onClick func()) myui.Element {
 	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(7), s.NoShrink(true),
 		s.Hover(s.Background(colBarHover)),
 		s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer),
@@ -159,7 +159,7 @@ func copyIconBtn(label, copiedLabel func() string, textFn func() string) myui.El
 	copied, trigger := newCopyFeedback()
 	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(7), s.NoShrink(true),
 		s.Hover(s.Background(colBarHover)),
 		s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer),

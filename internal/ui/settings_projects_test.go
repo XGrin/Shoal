@@ -33,7 +33,7 @@ func TestSettingsProjectsZeronFlow(t *testing.T) {
 	settleFrames(tt)
 
 	// 1. Header, search field, Add Project button, local device badge, and grouped projects render.
-	for _, want := range []string{"项目", "你的会话所在的文件夹，按设备列出。", "此设备", "ArcMD", "没有会话 · /projects/ArcMD"} {
+	for _, want := range []string{"项目", "添加项目", "此设备", "ArcMD", "没有会话 · /projects/ArcMD"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q on Settings -> Projects; texts=%q", want, tt.Texts())
 		}
@@ -57,7 +57,9 @@ func TestSettingsProjectsZeronFlow(t *testing.T) {
 	if !tt.HasText("没有匹配的项目") {
 		t.Fatalf("expected no-match empty state after debounce; texts=%q", tt.Texts())
 	}
-	app.projectSearch.Set("")
+	if err := tt.Click("清除搜索"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if !tt.HasText("ArcMD") {
 		t.Fatalf("expected clearing search to restore projects immediately; texts=%q", tt.Texts())
@@ -82,11 +84,7 @@ func TestSettingsProjectsZeronFlow(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("click Save rename: %v", err)
 	}
-	settleFrames(tt)
-	if !tt.HasText("ArcMD Studio") {
-		t.Fatalf("expected renamed project ArcMD Studio; texts=%q", tt.Texts())
-	}
-
+	waitForUI(t, tt, time.Second, "renamed project", func() bool { return tt.HasText("ArcMD Studio") })
 	// 4. Open "..." menu on ArcMD Studio -> Remove… opens confirmation dialog, confirming removes it.
 	if err := tt.Click("ArcMD Studio的更多选项"); err != nil {
 		t.Fatalf("click ArcMD Studio more menu: %v", err)

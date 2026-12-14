@@ -405,6 +405,7 @@ func (a *App) pruneDeletedPanelSessions(hostID string, liveMainIDs map[string]bo
 type workspacePanel struct {
 	*App
 	panelTarget
+	deleting  *myui.Signal[client.SessionKey]
 	state     *panelSessionState
 	panelSize myui.Reader[myui.Size]
 	wide      myui.Reader[bool]
@@ -436,8 +437,10 @@ func (a *App) inspectorView() {
 				panelSize:   panelSize,
 				wide:        wide,
 				mounted:     true,
+				deleting:    myui.NewSignal(client.SessionKey{}),
 			}
 			myui.OnCleanup(func() { p.mounted = false })
+			a.confirmChatDeletion(p.deleting, p.deleteSideChatSession)
 
 			if t.workspace != "" && !st.branchFetched && !st.branchLoading {
 				p.probeRepoSummary()
@@ -880,7 +883,7 @@ func (p *workspacePanel) tabStrip() {
 							hovered := myui.NewSignal(false)
 							isActive := func() bool { return p.state.activeTabID.Get() == tab.id }
 
-							pill := myui.Row().Style(s.Dynamic(func() s.Attr {
+							pill := menuTriggerRow().Style(s.Dynamic(func() s.Attr {
 								bg := s.Transparent
 								if isActive() {
 									bg = colRowSelected
@@ -896,20 +899,21 @@ func (p *workspacePanel) tabStrip() {
 							})).Focusable().Role(myui.RoleTab).Label(func() string { return p.tabLabel(tab) }).
 								OnHover(func(in bool) { hovered.Set(in) }).
 								OnClick(func() { p.state.activeTabID.Set(tab.id) }).
-								ContextMenu(func(m *myui.Menu) {
+								PopoverMenu(func(m *myui.Menu) {
+									styleActionMenu(m)
 									if tab.kind == tabSideChat && tab.sessionID != "" {
 										key := client.SessionKey{HostID: p.host, SessionID: tab.sessionID}
-										m.Item(p.tr("在主窗口打开", "Open in main")).OnClick(func() {
+										m.Item(p.tr("在主窗口打开", "Open in main")).Icon(sidebarIcons[icExternal]).OnClick(func() {
 											p.inspectorExpanded.Set(false)
 											p.selectSession(key, false)
 										})
 										m.Separator()
-										m.Item(p.tr("删除", "Delete")).Danger().OnClick(func() {
-											p.deleteSideChatSession(key)
+										m.Item(sideDelete[p.panelTarget.lang]).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() {
+											p.deleting.Set(key)
 										})
 										m.Separator()
 									}
-									m.Item(p.tr("关闭标签页", "Close tab")).OnClick(func() { p.closeTab(tab.id) })
+									m.Item(p.tr("关闭标签页", "Close tab")).Icon(sidebarIcons[icClose]).OnClick(func() { p.closeTab(tab.id) })
 								})
 
 							myui.Watch(func() float32 {
@@ -1149,5 +1153,7 @@ func panelHeading(title string) {
 }
 
 func panelButton(label string, click func()) {
-	quietTab(func() string { return label }, func() bool { return false }, click)
+	myui.Row().Style(s.Padding(4, 9), s.MinHeight(compactControl), s.Radius(6), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
+		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+	})
 }

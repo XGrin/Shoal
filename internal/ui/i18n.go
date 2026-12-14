@@ -67,7 +67,6 @@ type copySet struct {
 	DiffSplit              string
 	NoDiffs                string
 	Appearance             string
-	AppearanceSub          string
 	ThemeSystem            string
 	ThemeLight             string
 	ThemeDark              string
@@ -76,7 +75,6 @@ type copySet struct {
 	Devices                string
 	DevicesSub             string
 	Shortcuts              string
-	ShortcutsSub           string
 	SimulateOffline        string
 	SimulateReconnect      string
 	SimulateAuthErr        string
@@ -157,7 +155,6 @@ type copySet struct {
 	SettingsGroupPersonal  string
 	SettingsGroupDevices   string
 	ProvidersSectionSub    string
-	WorkspacesSectionSub   string
 	ThemeModeTitle         string
 	ThemeModeSub           string
 	ReasoningEffort        string
@@ -298,7 +295,6 @@ var copyZH = copySet{
 	DiffSplit:              "双栏",
 	NoDiffs:                "当前会话暂无文件变更",
 	Appearance:             "外观",
-	AppearanceSub:          "控制主题外观与界面语言。",
 	ThemeSystem:            "跟随系统",
 	ThemeLight:             "浅色",
 	ThemeDark:              "深色",
@@ -307,7 +303,6 @@ var copyZH = copySet{
 	Devices:                "主机",
 	DevicesSub:             "管理本机与远程主机。",
 	Shortcuts:              "快捷键",
-	ShortcutsSub:           "键盘优先的高效操作。",
 	SimulateOffline:        "模拟断网",
 	SimulateReconnect:      "模拟重连",
 	SimulateAuthErr:        "认证失效",
@@ -388,7 +383,6 @@ var copyZH = copySet{
 	SettingsGroupPersonal:  "个人",
 	SettingsGroupDevices:   "设备",
 	ProvidersSectionSub:    "检测当前主机上已安装的 Agent 运行时与可用模型。",
-	WorkspacesSectionSub:   "你的会话所在的文件夹，按设备列出。",
 	ThemeModeTitle:         "模式",
 	ThemeModeSub:           "浅色、深色或跟随系统。",
 	ReasoningEffort:        "推理强度",
@@ -474,7 +468,7 @@ var copyZH = copySet{
 	SearchModelsFmt:        "搜索 %s 模型…",
 	SearchFavModels:        "搜索收藏模型…",
 	NoFavoriteModels:       "暂无收藏模型",
-	NoMatchingModels:       "无匹配模型",
+	NoMatchingModels:       "没有匹配的模型",
 }
 
 var copyEN = copySet{
@@ -529,7 +523,6 @@ var copyEN = copySet{
 	DiffSplit:              "Split",
 	NoDiffs:                "No workspace changes in this session",
 	Appearance:             "Appearance",
-	AppearanceSub:          "Theme and display language.",
 	ThemeSystem:            "System",
 	ThemeLight:             "Light",
 	ThemeDark:              "Dark",
@@ -538,7 +531,6 @@ var copyEN = copySet{
 	Devices:                "Hosts",
 	DevicesSub:             "Manage local and remote hosts.",
 	Shortcuts:              "Shortcuts",
-	ShortcutsSub:           "Keyboard-first navigation.",
 	SimulateOffline:        "Offline",
 	SimulateReconnect:      "Reconnecting",
 	SimulateAuthErr:        "Auth error",
@@ -619,7 +611,6 @@ var copyEN = copySet{
 	SettingsGroupPersonal:  "PERSONAL",
 	SettingsGroupDevices:   "DEVICE",
 	ProvidersSectionSub:    "Detected Agent runtimes and available models on the active host.",
-	WorkspacesSectionSub:   "The folders your sessions work in, on each of your devices.",
 	ThemeModeTitle:         "Mode",
 	ThemeModeSub:           "Light, dark, or match your system.",
 	ReasoningEffort:        "Reasoning effort",
@@ -875,3 +866,5 @@ func archiveAfterLabel(lang Lang, days int) string {
 	}
 	return fmt.Sprintf("%d 天后", days)
 }
+
+var branchSearchLabel = [2]string{"搜索分支", "Search branches"}

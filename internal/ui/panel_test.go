@@ -1437,7 +1437,7 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 	}
 
 	// Filter branches via search input.
-	if err := tt.Focus("查找分支"); err != nil {
+	if err := tt.Focus("搜索分支"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("release")
@@ -1466,12 +1466,12 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCond("new branch footer", func() bool { return tt.HasText("新建分支") })
-	if err := tt.Focus("查找分支"); err != nil {
+	if err := tt.Focus("搜索分支"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("no-such-branch")
 	settleFrames(tt)
-	if !tt.HasText("没有匹配“no-such-branch”的分支") {
+	if !tt.HasText("没有匹配的分支") {
 		t.Fatalf("expected empty branch filter message, texts=%v", tt.Texts())
 	}
 
@@ -1662,5 +1662,39 @@ func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 	defer pt.mu.Unlock()
 	if len(pt.repoReqs) != 1 {
 		t.Fatalf("unexpected requests on reopen: %v", pt.repoReqs)
+	}
+}
+
+func TestSideChatDeleteConfirmation(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	pending := myui.NewSignal(client.SessionKey{})
+	p := &workspacePanel{App: a, state: newPanelSessionState(), deleting: pending, panelTarget: panelTarget{host: "test", lang: LangZH}}
+	ss := client.Session{HostID: "test", ID: "chat", Title: "待删除对话"}
+	var removed client.SessionKey
+	tt := myui.NewTester(func() {
+		a.confirmChatDeletion(pending, func(k client.SessionKey) { removed = k })
+		myui.Column().Children(func() { p.sideSessionRow(ss, true) })
+	}, 480, 350)
+	defer tt.Close()
+	for _, action := range []string{"取消", "删除会话"} {
+		settleFrames(tt)
+		if err := tt.RightClick(ss.Title); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		if err := tt.Click(sideDelete[LangZH]); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		if !tt.HasText(sideDeleteThisChat[LangZH]) || removed != (client.SessionKey{}) {
+			t.Fatal("expected confirmation before deletion")
+		}
+		if err := tt.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(250 * time.Millisecond)
+	}
+	if removed != ss.Key() {
+		t.Fatalf("deleted %v, want %v", removed, ss.Key())
 	}
 }

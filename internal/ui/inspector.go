@@ -14,7 +14,7 @@ import (
 func (a *App) sessionInspector() {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(colPanelBg),
+		s.Background(colCanvasBg),
 	).Children(func() {
 		// Quiet borderless tab header
 		myui.Row().Style(
@@ -49,13 +49,9 @@ func (a *App) sessionInspector() {
 
 func quietTab(label func() string, active func() bool, onClick func()) {
 	el := myui.Row().Style(s.Dynamic(func() s.Attr {
-		bg := s.Transparent
-		if active() {
-			bg = colRowSelected
-		}
 		return s.Of(
 			s.Padding(4, 9), s.Radius(6),
-			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			selectableRow(active()), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		)
 	})).Focusable().Role(myui.RoleTab).Label(label).OnClick(onClick)
@@ -107,14 +103,10 @@ func (a *App) diffInspectorTab() {
 				for _, e := range entries {
 					e := e
 					isSel := e.file.Path == current.file.Path
-					bg := s.Transparent
-					if isSel {
-						bg = colRowSelected
-					}
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 						s.Padding(5, 8), s.Radius(6), s.Gap(8),
-						s.Background(bg), s.Hover(s.Background(colRowHover)),
+						selectableRow(isSel),
 						s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(e.file.Path).
 						OnClick(func() { a.selectedDif.Set(e.file.Path) }).

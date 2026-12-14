@@ -459,7 +459,7 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 
 func TestCompactCommitTime(t *testing.T) {
 	for age, want := range map[time.Duration]string{time.Minute: "1分", time.Hour: "1时", 24 * time.Hour: "1天"} {
-		if got := compactCommitTime(time.Now().Add(-age).Unix(), "", LangZH); got != want {
+		if got := relativeTimeLabel(time.Now().Add(-age).Unix(), "", time.Now(), LangZH, true); got != want {
 			t.Errorf("got %q want %q", got, want)
 		}
 	}

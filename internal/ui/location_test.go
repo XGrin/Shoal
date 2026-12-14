@@ -106,7 +106,7 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 
 	tt := myui.NewTester(func() {
 		a.ctx = myui.Current()
-		myui.Column().Style(s.Width(600), s.Height(500), s.Justify(s.End), s.Padding(16), s.Background(s.Hex("#f5f5f7"))).Children(func() {
+		myui.Column().Style(s.Width(600), s.Height(500), s.Justify(s.End), s.Padding(16), s.Background(s.Hex(canvasLight))).Children(func() {
 			a.composerLocationButton()
 		})
 	}, 600, 500)

@@ -20,9 +20,9 @@ func terminalFontFamily() string {
 func shoalTerminalLightTheme() *terminal.Theme {
 	return &terminal.Theme{
 		Foreground: s.Hex("#1b1b1e"),
-		Background: s.Hex("#f5f5f7"),
+		Background: s.Hex(canvasLight),
 		Cursor:     s.Hex("#1b1b1e"),
-		CursorText: s.Hex("#f5f5f7"),
+		CursorText: s.Hex(canvasLight),
 		Selection:  s.RGBA(110, 126, 168, 0.26),
 		Palette: [16]s.Color{
 			s.Hex("#1b1b1e"), s.Hex("#c82829"), s.Hex("#1a7f37"), s.Hex("#9a6700"),
@@ -36,9 +36,9 @@ func shoalTerminalLightTheme() *terminal.Theme {
 func shoalTerminalDarkTheme() *terminal.Theme {
 	return &terminal.Theme{
 		Foreground: s.Hex("#ededef"),
-		Background: s.Hex("#2f2f33"),
+		Background: s.Hex(canvasDark),
 		Cursor:     s.Hex("#ededef"),
-		CursorText: s.Hex("#2f2f33"),
+		CursorText: s.Hex(canvasDark),
 		Selection:  s.RGBA(146, 162, 198, 0.30),
 		Palette: [16]s.Color{
 			s.Hex("#1e1e22"), s.Hex("#f87171"), s.Hex("#34d399"), s.Hex("#f5b942"),

@@ -1647,3 +1647,23 @@ func TestSidebarReclickPreservesCurrentTranscript(t *testing.T) {
 		t.Fatal("reselecting current conversation replaced the transcript or reset its scroll")
 	}
 }
+
+func TestSessionElapsedYearBoundary(t *testing.T) {
+	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		at   time.Time
+		want string
+	}{
+		{now.AddDate(0, 0, -7), "01/03"},
+		{now.AddDate(0, 0, -8), "01/02"},
+		{now.AddDate(0, 0, -10), "2025/12/31"},
+		{now.AddDate(-2, 0, 0), "2024/01/10"},
+	} {
+		if got := formatSessionElapsed(client.Session{UpdatedAt: tc.at}, now, LangZH); got != tc.want {
+			t.Errorf("%v: got %q want %q", tc.at, got, tc.want)
+		}
+	}
+	if got := formatSessionElapsed(client.Session{UpdatedAt: now.AddDate(0, 0, -10)}, now.AddDate(0, 0, -9), LangZH); got != "1天" {
+		t.Errorf("New Year: got %q", got)
+	}
+}

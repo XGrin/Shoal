@@ -623,14 +623,10 @@ func (a *App) normalizePermissionFor(h client.Host, prov client.Provider, sessio
 
 func (a *App) permissionTrigger(showLabels func() bool) {
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
-		bg := s.Transparent
-		if a.permMenuOpen.Get() {
-			bg = colRowSelected
-		}
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 			s.Height(26), s.Padding(0, 8), s.Radius(7), s.NoShrink(true),
-			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+			selectableRow(a.permMenuOpen.Get()), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Permission").
 		Tooltip(func() string {
@@ -653,11 +649,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 	})
 
 	myui.Popover(anchor, a.permMenuOpen, func(panel myui.Element) {
-		panel.Style(
-			s.Width(284), s.Padding(6), s.Radius(14), s.Gap(2),
-			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-			s.Shadow(colMenuShadow),
-		)
+		panel.Style(pickerSurface(), s.Width(284))
 		myui.Dynamic(func() {
 			cp := a.str()
 			h := a.chatTargetHost()
@@ -678,14 +670,10 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 }
 
 func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick func()) {
-	bg := s.Transparent
-	if active {
-		bg = colRowSelected
-	}
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(10),
-		s.Padding(9, 10), s.Radius(9),
-		s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+		s.Padding(8, 10), s.Radius(6),
+		selectableRow(active), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
 	r.Children(func() {
 		myui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
@@ -697,7 +685,7 @@ func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick 
 		})
 		if active {
 			myui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
-				glyph(icCheck, 13.5, s.Palette.Text)
+				glyph(icCheck, 14, colBarInk)
 			})
 		}
 	})
@@ -705,14 +693,10 @@ func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick 
 
 func (a *App) modelTrigger() {
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
-		bg := s.Transparent
-		if a.modelMenuOpen.Get() {
-			bg = colRowSelected
-		}
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(26), s.Padding(0, 8), s.Radius(7), s.MinWidth(0),
-			s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+			selectableRow(a.modelMenuOpen.Get()), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Model").
 		OnClick(func() {
@@ -761,11 +745,7 @@ func (a *App) modelTrigger() {
 	})
 
 	myui.Popover(anchor, a.modelMenuOpen, func(panel myui.Element) {
-		panel.Style(
-			s.Width(316), s.Padding(0), s.Radius(14), s.Overflow(s.Clip),
-			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-			s.Shadow(colMenuShadow),
-		)
+		panel.Style(pickerSurface(), s.Width(316), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
 
 		type agentGroup struct {
 			spec   providerSpec
@@ -860,28 +840,15 @@ func (a *App) modelTrigger() {
 		})
 
 		// 2. Zeron-style model search bar (stays mounted across tab switches so typing never loses focus).
-		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-			s.Width(s.Fill), s.Height(38), s.Padding(0, 12),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
-		).Children(func() {
-			glyph(icSearch, 13.5, colTextTertiary)
-			searchIn := myui.TextInput(a.modelSearchQuery).
-				Placeholder(func() string {
-					cp := a.str()
-					groups := collectGroups(a.chatTargetHost(), a.agentPrefs.Get())
-					tab := resolveTab(a.modelPickerTab.Get(), groups)
-					if tab == "favorites" {
-						return cp.SearchFavModels
-					}
-					return fmt.Sprintf(cp.SearchModelsFmt, providerDisplayName(client.Provider(tab)))
-				})
-			searchIn.Label("Search models").Style(
-				s.Grow(1), s.MinWidth(0), s.Height(28),
-				s.Background(s.Transparent), s.BorderWidth(0),
-				s.Padding(0, 2), s.FontSize(13),
-			)
-		})
+		embeddedSearch(a.modelSearchQuery, func() string {
+			cp := a.str()
+			groups := collectGroups(a.chatTargetHost(), a.agentPrefs.Get())
+			tab := resolveTab(a.modelPickerTab.Get(), groups)
+			if tab == "favorites" {
+				return cp.SearchFavModels
+			}
+			return fmt.Sprintf(cp.SearchModelsFmt, providerDisplayName(client.Provider(tab)))
+		}, a.lang.Peek(), false)
 
 		// 3. Scrollable model list for the selected Agent tab (kept separate from the effort slider
 		// so dragging the slider NEVER tears down or rebuilds the slider element mid-drag).
@@ -1072,18 +1039,14 @@ func formatEffortName(raw string) string {
 }
 
 func compactModelRow(prov client.Provider, title, subProvider, badge string, active, favorite bool, onClick, onToggleFav func()) {
-	bg := s.Transparent
-	if active {
-		bg = colRowSelected
-	}
 	weight := s.Regular
 	if active {
 		weight = s.Medium
 	}
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Height(34), s.Padding(0, 6, 0, 10), s.Radius(8),
-		s.Background(bg), s.Hover(s.Background(colRowHover)),
+		s.Height(32), s.Padding(0, 6, 0, 10), s.Radius(6),
+		selectableRow(active),
 	).Children(func() {
 		body := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
@@ -1097,7 +1060,9 @@ func compactModelRow(prov client.Provider, title, subProvider, badge string, act
 				myui.Text(subProvider).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.NoShrink(true))
 			}
 			myui.Box().Style(s.Grow(1), s.MinWidth(0))
-			if badge != "" && !active {
+			if active {
+				glyph(icCheck, 14, colBarInk)
+			} else if badge != "" {
 				myui.Row().Style(
 					s.Padding(1, 6), s.Radius(5), s.Background(colSurfaceSubtle),
 					s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),

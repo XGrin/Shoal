@@ -447,7 +447,7 @@ func (a *App) placementMenu(m *myui.Menu, sess client.Session, busy, needsUser b
 			}
 		}
 	} else {
-		m.Item(sidePin[lang]).Icon(sidebarIcons[icPin]).Trailing("⇧⌘P").OnClick(func() { a.placeSession(key, "pinned") })
+		m.Item(sidePin[lang]).Icon(sidebarIcons[icPin]).Trailing(shiftedShortcut("P")).OnClick(func() { a.placeSession(key, "pinned") })
 	}
 	a.sidebarCopyMenu(m, sess, lang, busy || archived || needsUser)
 	m.Separator()

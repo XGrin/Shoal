@@ -207,7 +207,7 @@ func (p *workspacePanel) sideList() {
 				})
 			})
 			myui.Row().Style(
-				s.Width(22), s.Height(22), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+				s.Width(compactControl), s.Height(compactControl), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			).Focusable().Role(myui.RoleButton).Label(p.tr("新建侧边对话", "New side chat")).OnClick(func() {
 				p.openDraftSideChatTab()
@@ -259,21 +259,22 @@ func (p *workspacePanel) sideSessionRow(ss client.Session, last bool) {
 		}
 		return false
 	}
-	row := myui.Row().Style(
+	row := menuTriggerRow().Style(
 		s.Height(32), s.Align(s.Center), s.Gap(8), s.Padding(0, 8, 0, 48),
 		s.When(isOpen, s.Background(colSurfaceSubtle)),
 		s.Hover(s.Background(colRowHover)), s.Radius(7), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(displaySessionTitle(cp, ss.Title)).OnClick(func() {
 		p.openSideChatTab(ss)
-	}).ContextMenu(func(m *myui.Menu) {
-		m.Item(p.tr("打开", "Open")).OnClick(func() { p.openSideChatTab(ss) })
-		m.Item(p.tr("在主窗口打开", "Open in main")).OnClick(func() {
+	}).PopoverMenu(func(m *myui.Menu) {
+		styleActionMenu(m)
+		m.Item(p.tr("打开", "Open")).Icon(sidebarIcons[icPointer]).OnClick(func() { p.openSideChatTab(ss) })
+		m.Item(p.tr("在主窗口打开", "Open in main")).Icon(sidebarIcons[icExternal]).OnClick(func() {
 			p.inspectorExpanded.Set(false)
 			p.selectSession(ss.Key(), false)
 		})
 		m.Separator()
-		m.Item(p.tr("删除", "Delete")).Danger().OnClick(func() {
-			p.deleteSideChatSession(ss.Key())
+		m.Item(sideDelete[p.panelTarget.lang]).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() {
+			p.deleting.Set(ss.Key())
 		})
 	})
 	sidebarTree(row, 48, last)
@@ -430,7 +431,7 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 	a.lane.panel = p
 	a.watchConversationDraft()
 	myui.Show(a.lane.failed.Get, func() {
-		panelButton(p.tr("重新加载", "Reload"), a.lane.load)
+		quietActionPill(p.tr("重试", "Retry"), false, a.lane.load)
 	})
 	myui.Show(a.lane.ready.Get, func() {
 		pane := myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))

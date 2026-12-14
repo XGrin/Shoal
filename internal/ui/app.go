@@ -75,7 +75,7 @@ func (a *App) View() {
 
 	root := myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(colShellBg),
+		s.Background(colCanvasBg),
 		s.Dynamic(func() s.Attr {
 			in := safeArea.Get()
 			return s.Padding(in.Top, in.Right, in.Bottom, in.Left)
@@ -308,7 +308,7 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 						break
 					}
 					st := a.panelSessionFor("sess|" + sess.HostID + "|" + sess.ID)
-					panelButton(st.linkLabel(u), func() { st.openGitHub(u); a.inspectorOpen.Set(true) })
+					panelButton(st.linkLabel(u, a.lang.Get()), func() { st.openGitHub(u); a.inspectorOpen.Set(true) })
 				}
 				myui.Text(displaySessionTitle(cp, sess.Title)).Style(
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
@@ -357,7 +357,7 @@ func (a *App) toggleInspector(mode layoutMode) {
 }
 
 func (a *App) desktopLayout() {
-	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
+	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
 		a.desktopTitleBar(layoutDesktop)
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
@@ -463,7 +463,7 @@ func (a *App) sidebarShell(minW, maxW, mainMinW float32, mainContent func()) {
 						}),
 						s.NoShrink(true), s.Height(s.Fill),
 					).Children(func() {
-						a.framedSurface(colSidebarBg, func() { a.desktopSidebar() })
+						a.framedSurface(func() { a.desktopSidebar() })
 					})
 				})
 			})
@@ -637,7 +637,7 @@ func (a *App) desktopMainAndPanel() {
 				}
 				return s.MinWidth(0)
 			})).Children(func() {
-				a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutDesktop) })
+				a.framedSurface(func() { a.transcriptPane(layoutDesktop) })
 			})
 		})
 
@@ -703,14 +703,14 @@ func (a *App) desktopMainAndPanel() {
 			myui.Show(func() bool {
 				return a.inspectorOpen.Get() || panelAnim.Get() > 0.5
 			}, func() {
-				a.framedSurface(colCanvasBg, func() { a.inspectorView() })
+				a.framedSurface(func() { a.inspectorView() })
 			})
 		})
 	})
 }
 
 func (a *App) tabletLayout() {
-	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
+	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
 		a.desktopTitleBar(layoutTablet)
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
@@ -718,7 +718,7 @@ func (a *App) tabletLayout() {
 				Hidden(a.settingsOpen.Get).
 				Children(func() {
 					a.sidebarShell(200, 300, 360, func() {
-						a.framedSurface(colCanvasBg, func() { a.transcriptPane(layoutTablet) })
+						a.framedSurface(func() { a.transcriptPane(layoutTablet) })
 					})
 				})
 			myui.Show(a.settingsOpen.Get, func() { a.desktopSettingsView(200, 300, 360) })
@@ -728,10 +728,10 @@ func (a *App) tabletLayout() {
 
 // framedSurface wraps a major workbench pane in Zeron's uniform 12px rounded container
 // with a whisper-quiet hairline edge floating inside the unified shell background.
-func (a *App) framedSurface(bg s.Color, content func()) {
+func (a *App) framedSurface(content func()) {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Radius(12), s.Overflow(s.Clip),
-		s.Background(bg),
+		s.Background(colCanvasBg),
 		s.BorderWidth(1), s.BorderColor(colHairline),
 	).Children(content)
 }

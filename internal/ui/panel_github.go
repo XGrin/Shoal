@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -26,9 +27,9 @@ func githubLabel(url string) string {
 	}
 	return kind + " #" + url[strings.LastIndex(url, "/")+1:]
 }
-func (st *panelSessionState) linkLabel(u string) string {
+func (st *panelSessionState) linkLabel(u string, lang Lang) string {
 	if state := st.githubStates.Get()[u]; state != "" {
-		return githubLabel(u) + " · " + githubState(state)
+		return githubLabel(u) + " · " + githubState(state, lang)
 	}
 	return githubLabel(u)
 }
@@ -82,7 +83,7 @@ func (p *workspacePanel) historyToolbar(h *panelHistoryState, reload func()) {
 			reload()
 		})
 		allBtn.Tooltip(p.tr("显示所有分支最近 200 条提交", "Show latest 200 commits across all branches")).
-			Style(s.When(h.allBranches.Get, s.Background(colRowSelected))).
+			Style(s.Dynamic(func() s.Attr { return selectableRow(h.allBranches.Get()) })).
 			Children(func() {
 				myui.Icon(icGitBranch).Style(
 					s.Width(15), s.Height(15), s.NoShrink(true),
@@ -99,7 +100,7 @@ func (st *panelSessionState) openLinkedItems() {
 func (p *workspacePanel) linkedItems() {
 	input := myui.NewSignal("")
 	myui.Row().Style(s.Align(s.Center), s.Padding(4, 8), s.Gap(4)).Children(func() {
-		myui.TextInput(input).Placeholder("GitHub URL").Style(s.Grow(1), s.MinWidth(0), s.FontSize(12))
+		myui.TextInput(input).Placeholder(p.tr("GitHub 链接", "GitHub URL")).Label(p.tr("GitHub 链接", "GitHub URL")).Style(s.Grow(1), s.MinWidth(0), formField())
 		open := func(link bool) {
 			u, err := protocol.GitHubURL(input.Peek())
 			if err != nil {
@@ -112,14 +113,15 @@ func (p *workspacePanel) linkedItems() {
 				p.state.openGitHub(u)
 			}
 		}
-		panelButton(p.tr("打开", "Open"), func() { open(false) })
+		sizedActionBtn(p.tr("打开", "Open"), toolbarControl, false, func() { open(false) })
 		if p.parent != "" {
-			panelButton(p.tr("关联", "Link"), func() { open(true) })
+			sizedActionBtn(p.tr("关联", "Link"), toolbarControl, true, func() { open(true) })
 		}
 	})
 	myui.Dynamic(func() {
 		ss := p.activeSess.Get()
 		if ss.ID != p.parent || ss.HostID != p.host || len(ss.GitHub) == 0 {
+			panelEmptyCenter(icGitHubLink, p.tr("暂无关联项", "No linked items"))
 			return
 		}
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
@@ -128,7 +130,7 @@ func (p *workspacePanel) linkedItems() {
 					myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5), s.Padding(3, 6), s.Hover(s.Background(colRowHover)), s.Radius(6)).Children(func() {
 						glyph(icGitHubLink, 13, colTextSecondary)
 						myui.Text(githubShortURL(u)).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(githubLabel(u)).OnClick(func() { p.state.openGitHub(u) })
-						myui.Dynamic(func() { githubMeta(githubState(p.state.githubStates.Get()[u])) })
+						myui.Dynamic(func() { githubMeta(githubState(p.state.githubStates.Get()[u], p.panelTarget.lang)) })
 						iconBtn(icGitHubUnlink, p.tr("解除关联", "Unlink")+" "+githubLabel(u), func() { p.changeLink(u, true, false) })
 					})
 				}
@@ -254,7 +256,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 						})
 						if v != nil {
 							githubStatusIcon(u, githubStatus(v))
-							myui.Text(githubState(githubStatus(v))).Style(s.FontSize(12))
+							myui.Text(githubState(githubStatus(v), p.panelTarget.lang)).Style(s.FontSize(12))
 							glyph(icChat, 13, colTextSecondary)
 							myui.Text(fmt.Sprint(len(v.Comments))).Style(s.FontSize(12))
 						}
@@ -274,7 +276,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 						iconBtn(icPlus, p.tr("新建会话", "New session"), func() { p.changeLink(u, false, true) })
 					})
 					myui.Show(busy.Get, func() {
-						myui.Text(p.tr("加载中…", "Loading…")).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+						loadingMessage(p.tr("正在加载…", "Loading…"))
 					})
 					if v == nil {
 						return
@@ -331,7 +333,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 						}
 						githubSection(fmt.Sprintf(p.tr("检查 %d/%d", "Checks %d/%d"), passed, len(v.StatusCheckRollup)), false, func() {
 							for _, c := range v.StatusCheckRollup {
-								githubMeta(strings.TrimSpace(c.Name + " " + c.Context + " · " + c.State + " " + c.Status + " " + c.Conclusion))
+								githubMeta(strings.TrimSpace(c.Name+" "+c.Context) + " · " + githubState(cmp.Or(c.Conclusion, c.State, c.Status), p.panelTarget.lang))
 							}
 						})
 					}
@@ -357,10 +359,10 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 					githubSection(p.tr("发表评论", "Write a comment"), false, func() {
 						myui.TextArea(note).Lines(3, 8).Placeholder(p.tr("发表评论", "Write a comment")).Disabled(busy.Get)
 						myui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
-							panelButton(p.tr("评论", "Comment"), func() { request("comment", "") })
+							sizedActionBtn(p.tr("评论", "Comment"), toolbarControl, true, func() { request("comment", "") }).Disabled(busy.Get)
 							if pr && v.State == "OPEN" {
-								panelButton(p.tr("批准", "Approve"), func() { request("review", "approve") })
-								panelButton(p.tr("要求更改", "Request changes"), func() { request("review", "request-changes") })
+								sizedActionBtn(p.tr("批准", "Approve"), toolbarControl, false, func() { request("review", "approve") }).Disabled(busy.Get)
+								sizedActionBtn(p.tr("要求更改", "Request changes"), toolbarControl, false, func() { request("review", "request-changes") }).Disabled(busy.Get)
 							}
 						})
 					})
@@ -411,19 +413,23 @@ func githubColor(state string) s.Color {
 	}
 	return colAccentTint
 }
-func githubState(state string) string {
-	switch state {
-	case "OPEN":
-		return "Open"
-	case "CLOSED":
-		return "Closed"
-	case "DONE":
-		return "Done"
-	case "MERGED":
-		return "Merged"
+
+var githubStates = map[string][2]string{
+	"OPEN": {"开放中", "Open"}, "CLOSED": {"已关闭", "Closed"}, "DONE": {"已完成", "Done"}, "MERGED": {"已合并", "Merged"},
+	"SUCCESS": {"通过", "Passed"}, "FAILURE": {"失败", "Failed"}, "ERROR": {"错误", "Error"}, "PENDING": {"等待中", "Pending"},
+	"QUEUED": {"排队中", "Queued"}, "IN_PROGRESS": {"进行中", "In progress"}, "COMPLETED": {"已完成", "Completed"},
+	"SKIPPED": {"已跳过", "Skipped"}, "CANCELLED": {"已取消", "Cancelled"}, "TIMED_OUT": {"超时", "Timed out"}, "NEUTRAL": {"中立", "Neutral"},
+	"ACTION_REQUIRED": {"需要操作", "Action required"}, "STALE": {"已过期", "Stale"}, "WAITING": {"等待中", "Waiting"}, "REQUESTED": {"已请求", "Requested"},
+	"APPROVED": {"已批准", "Approved"}, "COMMENTED": {"已评论", "Commented"}, "DISMISSED": {"已撤销", "Dismissed"}, "CHANGES_REQUESTED": {"已要求更改", "Changes requested"},
+}
+
+func githubState(state string, lang Lang) string {
+	if label, ok := githubStates[state]; ok {
+		return label[lang]
 	}
 	return state
 }
+
 func (p *workspacePanel) relativeGitHubTime(raw string) string {
 	t, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
@@ -431,9 +437,13 @@ func (p *workspacePanel) relativeGitHubTime(raw string) string {
 	}
 	return formatRelativeCommitTime(t.Unix(), raw, p.panelTarget.lang)
 }
+func authorBadge(size float32) s.Attr {
+	return s.Of(s.Align(s.Center), s.Justify(s.Center), s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true), s.Background(colRowSelected))
+}
+
 func githubAuthor(name string) {
 	if r := []rune(name); len(r) > 0 {
-		myui.Text(strings.ToUpper(string(r[0]))).Style(s.FontSize(10), s.Background(colRowSelected), s.Padding(2, 5), s.Radius(9))
+		myui.Row().Style(authorBadge(20)).Children(func() { myui.Text(strings.ToUpper(string(r[0]))).Style(s.FontSize(10)) })
 	}
 	myui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Medium))
 }
@@ -472,7 +482,7 @@ func (p *workspacePanel) githubActivity(v *protocol.GitHubItem) {
 		if a.SubmittedAt != "" {
 			at = a.SubmittedAt
 		}
-		rows = append(rows, row{a.Author.Login, at, a.State, a.Body})
+		rows = append(rows, row{a.Author.Login, at, githubState(a.State, p.panelTarget.lang), a.Body})
 	}
 	for _, e := range v.Events {
 		var label string

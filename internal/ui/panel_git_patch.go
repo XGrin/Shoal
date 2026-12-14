@@ -86,7 +86,11 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool, re
 		}
 		f := result.Get()
 		if f == nil {
-			notice(p.tr("正在加载差异…", "Loading diff…"), false)
+			if inline {
+				loadingMessage(p.tr("正在加载差异…", "Loading diff…"))
+			} else {
+				panelLoading(p.tr("正在加载差异…", "Loading diff…"))
+			}
 			return
 		}
 		if f.OldText == "" && f.NewText == "" {

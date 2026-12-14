@@ -11,7 +11,7 @@ import (
 )
 
 func historyCard() []s.Attr {
-	return []s.Attr{s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Radius(12), s.Background(colSurfaceRaised), s.Overflow(s.Clip)}
+	return []s.Attr{s.Grow(1), s.MinHeight(0), groupCard()}
 }
 
 func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.RepositoryResult) {
@@ -47,14 +47,14 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 				}
 				myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 					if bm := p.historyAvatar(history, c.Avatar); bm != nil {
-						myui.Image(bm).Fit(myui.Cover).Style(s.Width(19), s.Height(19), s.Radius(10))
+						myui.Image(bm).Fit(myui.Cover).Style(s.Width(20), s.Height(20), s.Radius(10), s.NoShrink(true))
 						myui.Text(c.Author).Style(s.FontSize(12), s.FontWeight(s.Medium))
 					} else {
 						githubAuthor(c.Author)
 					}
 					date := c.Date
 					if c.Timestamp > 0 {
-						date = time.Unix(c.Timestamp, 0).Format("2006-01-02 15:04")
+						date = formatMessageTimestamp(time.Unix(c.Timestamp, 0), time.Now(), p.panelTarget.lang)
 					}
 					githubMeta(date)
 				})

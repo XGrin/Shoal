@@ -150,20 +150,16 @@ func changeStatusColor(status string) s.Color {
 	}
 }
 
-func compactCommitTime(ts int64, fallback string, lang Lang) string {
-	return relativeTimeLabel(ts, fallback, lang, true)
-}
-
 func formatRelativeCommitTime(ts int64, fallback string, lang Lang) string {
-	return relativeTimeLabel(ts, fallback, lang, false)
+	return relativeTimeLabel(ts, fallback, time.Now(), lang, false)
 }
 
-func relativeTimeLabel(ts int64, fallbackDate string, lang Lang, compact bool) string {
+func relativeTimeLabel(ts int64, fallbackDate string, now time.Time, lang Lang, compact bool) string {
 	if ts <= 0 {
 		return fallbackDate
 	}
 	t := time.Unix(ts, 0)
-	d := time.Since(t)
+	d := now.Sub(t)
 	if d < 0 {
 		d = 0
 	}
@@ -201,10 +197,19 @@ func relativeTimeLabel(ts int64, fallbackDate string, lang Lang, compact bool) s
 		}
 		return fmt.Sprintf("%dd", days)
 	default:
-		if compact && lang == LangZH {
-			return t.Format("01/02")
+		if lang == LangZH {
+			if compact {
+				if t.Year() != now.Year() {
+					return t.Format("2006/01/02")
+				}
+				return t.Format("01/02")
+			}
+			if t.Year() == now.Year() {
+				return t.Format("1月2日")
+			}
+			return t.Format("2006年1月2日")
 		}
-		if t.Year() == time.Now().Year() {
+		if t.Year() == now.Year() {
 			return t.Format("Jan 2")
 		}
 		if compact {
@@ -256,7 +261,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 		{"branch", icGitBranch, p.tr("分支", "Branch"), p.tr("这个分支离开基准分支以来的全部更改", "Changes since diverging from the base")},
 		{"turn", icChat, p.tr("上一轮", "Last turn"), p.tr("这个对话上一轮所做的更改", "Changes made in this chat’s last turn")},
 	}
-	anchor := myui.Row().Style(s.Height(24), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6), s.When(g.scopeMenu.Get, s.Background(colRowSelected)), s.Hover(s.Background(colRowHover)), s.NoShrink(true), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("更改范围", "Change scope")).Disabled(g.busy.Get).OnClick(func() { g.scopeMenu.Set(!g.scopeMenu.Peek()) })
+	anchor := myui.Row().Style(s.Height(24), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6), s.Dynamic(func() s.Attr { return selectableRow(g.scopeMenu.Get()) }), s.NoShrink(true), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("更改范围", "Change scope")).Disabled(g.busy.Get).OnClick(func() { g.scopeMenu.Set(!g.scopeMenu.Peek()) })
 	anchor.Children(func() {
 		myui.Dynamic(func() {
 			current := g.scope.Get()
@@ -272,7 +277,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 		locationPanel(panel, 280)
 		panel.Children(func() {
 			for _, o := range options {
-				myui.Column().Style(s.Height(52), s.Width(s.Fill), s.Padding(8, 10), s.Gap(2), s.Radius(4), s.Justify(s.Center), s.When(func() bool { return g.scope.Get() == o.key }, s.Background(colRowSelected)), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(o.label).OnClick(func() { g.scopeMenu.Set(false); choose(o.key, "") }).Children(func() {
+				myui.Column().Style(s.Height(52), s.Width(s.Fill), s.Padding(8, 10), s.Gap(2), s.Radius(4), s.Justify(s.Center), s.Dynamic(func() s.Attr { return selectableRow(g.scope.Get() == o.key) }), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(o.label).OnClick(func() { g.scopeMenu.Set(false); choose(o.key, "") }).Children(func() {
 					myui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() { glyph(o.icon, 14, colBarInk); myui.Text(o.label).Style(s.FontSize(13), s.FontWeight(s.Medium)) })
 					myui.Text(o.about).Style(s.Margin(0, 0, 0, 24), s.FontSize(12), s.TextColor(colTextSecondary))
 				})
@@ -526,29 +531,19 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					}
 				}
 			}
-			panel.Style(
-				s.Width(360), s.Padding(18), s.Radius(14), s.Gap(12),
-				s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-				s.Shadow(colMenuShadow),
-			).Children(func() {
+			panel.Style(dialogSurface(360)).Children(func() {
 				title := fmt.Sprintf(p.tr("放弃对 %d 个文件的更改？", "Discard changes to %d files?"), len(paths))
 				if len(paths) == 1 {
 					title = fmt.Sprintf(p.tr("放弃对 %s 的更改？", "Discard changes to %s?"), path.Base(paths[0]))
 				}
 				body := p.tr("它们会恢复到上一次提交的样子，新文件会被删除。此操作无法撤销。", "Files will be restored to the last commit and new files deleted. This cannot be undone.")
-				myui.Text(title).Style(s.FontSize(14.5), s.FontWeight(s.Semibold))
-				myui.Text(body).Style(s.FontSize(12.5), s.TextColor(colTextSecondary))
+				myui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+				myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 				myui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
-					quietActionPill(p.tr("取消", "Cancel"), false, func() { g.discardOpen.Set(false) })
-					myui.Row().Style(
-						s.Padding(5, 12), s.Radius(7), s.Background(s.Palette.Danger),
-						s.Hover(s.Opacity(0.9)), s.Pressed(s.Opacity(0.78)),
-						s.Cursor(s.CursorPointer), s.NoShrink(true),
-					).Focusable().Role(myui.RoleButton).Label(p.tr("放弃", "Discard")).OnClick(func() {
+					sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() { g.discardOpen.Set(false) })
+					destructiveButton(p.tr("放弃", "Discard"), func() {
 						g.discardOpen.Set(false)
 						runAction(protocol.RepositoryRequest{Action: "discard", Paths: paths}, nil)
-					}).Children(func() {
-						myui.Text(p.tr("放弃", "Discard")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Hex("#ffffff")))
 					})
 				})
 			})
@@ -568,25 +563,18 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 	}
 	if history == nil {
 		myui.Dialog(naming, func(panel myui.Element) {
-			panel.Style(s.Width(360), s.Padding(18), s.Gap(12), s.Radius(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow)).Children(func() {
+			panel.Style(dialogSurface(360)).Children(func() {
 				from := "HEAD"
 				if st := g.status.Peek(); st != nil && !st.Detached && st.Branch != "" {
 					from = st.Branch
 				}
 				myui.Text(p.tr("新建分支", "New branch")).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 				myui.Text(fmt.Sprintf(p.tr("从 %s 新建，并带上你的更改。", "Create from %s and carry your changes over."), from)).Style(s.FontSize(13), s.TextColor(colTextSecondary))
-				myui.TextInput(g.newBranchName).Placeholder("feature/name").OnSubmit(createBranch).AutoFocus().Style(s.Width(s.Fill), s.FontSize(13)).Label(p.tr("分支名称", "Branch name"))
+				myui.TextInput(g.newBranchName).Placeholder("feature/name").OnSubmit(createBranch).AutoFocus().Style(s.Width(s.Fill), formField()).Label(p.tr("分支名称", "Branch name"))
 				myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-					quietActionPill(p.tr("取消", "Cancel"), false, func() { naming.Set(false) })
+					sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() { naming.Set(false) })
 					canCreate := func() bool { return !g.busy.Get() && strings.TrimSpace(g.newBranchName.Get()) != "" }
-					myui.Row().Style(
-						s.Height(28), s.Padding(0, 12), s.Align(s.Center), s.Radius(7),
-						s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.8)),
-						s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-						s.Cursor(s.CursorPointer), s.NoShrink(true),
-					).Disabled(func() bool { return !canCreate() }).Focusable().Role(myui.RoleButton).Label(p.tr("创建并切换", "Create and switch")).OnClick(createBranch).Children(func() {
-						myui.Text(p.tr("创建并切换", "Create and switch")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
-					})
+					sizedActionBtn(p.tr("创建并切换", "Create and switch"), 30, true, createBranch).Disabled(func() bool { return !canCreate() })
 				})
 			})
 		})
@@ -598,14 +586,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		}
 		locationPanel(panel, width)
 		panel.Style(s.Padding(0), s.Gap(0)).Children(func() {
-			myui.Row().Style(s.Height(37), s.Width(s.Fill), s.Padding(0, 12), s.Align(s.Center), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
-				glyph(icSearch, 13, colTextSecondary)
-				searchField := myui.TextInputBase(filter).Placeholder(p.tr("查找分支…", "Find a branch…"))
-				searchField.Label(p.tr("查找分支", "Find a branch")).AutoFocus().Style(
-					s.Grow(1), s.MinWidth(0), s.Height(29), s.Padding(0),
-					s.FontSize(13), s.Background(s.Transparent), s.BorderWidth(0),
-				)
-			})
+			embeddedSearch(filter, func() string { return branchSearchLabel[p.panelTarget.lang] }, p.panelTarget.lang, false).AutoFocus()
 			myui.ScrollView().Scrollbars(false).Style(s.MaxHeight(220), s.Width(s.Fill)).Children(func() {
 				myui.Dynamic(func() {
 					query := strings.TrimSpace(filter.Get())
@@ -635,13 +616,15 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							count++
 							selected := (!compare && activeRef != "" && ref == activeRef) || (compare && curBase != "" && (ref == curBase || name == curBase || strings.TrimPrefix(ref, "refs/remotes/") == curBase))
 							myui.Row().Style(
-								s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Gap(8), s.Padding(0, 8), s.Radius(6),
-								s.When(selected, s.Background(colRowSelected)),
-								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+								s.Width(s.Fill), s.Height(pickerRowHeight), s.Align(s.Center), s.Gap(8), s.Padding(0, 10), s.Radius(6),
+								selectableRow(selected), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer),
 							).Focusable().Role(myui.RoleButton).Label(name).OnClick(func() { choose(name, ref) }).Children(func() {
 								glyph(icon, 14, colTextSecondary)
 								myui.Text(name).Style(s.FontSize(13), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+								if selected {
+									glyph(icCheck, 14, colBarInk)
+								}
 								if tag != "" {
 									myui.Text(tag).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.MaxLines(1), s.MaxWidth(85), s.NoShrink(true))
 								}
@@ -671,7 +654,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							show(name, "refs/remotes/"+br, origin, icCloud)
 						}
 						if count == 0 && query != "" {
-							myui.Text(fmt.Sprintf(p.tr("没有匹配“%s”的分支", "No branches matching “%s”"), query)).Style(s.FontSize(12), s.Padding(12), s.TextColor(colTextSecondary), s.MaxLines(2))
+							myui.Column().Style(s.Width(s.Fill), s.Height(branchEmptyHeight), s.Align(s.Center), s.Justify(s.Center)).Children(func() { branchEmptyMessage(branchNoMatches[p.panelTarget.lang], "") })
 						}
 					})
 				})
@@ -682,7 +665,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						g.branchMenuOpen.Set(false)
 						g.newBranchName.Set("")
 						naming.Set(true)
-					}).Style(s.Height(28), s.Radius(6), s.Padding(0, 8), s.Gap(8))
+					})
 				})
 			}
 		})
@@ -834,9 +817,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				})
 				myui.Popover(moreAnchor, g.moreMenuOpen, func(panel myui.Element) {
 					panel.Style(
-						s.Width(232), s.Padding(4), s.Radius(9), s.Gap(1),
-						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow),
-					).Children(func() {
+						menuSurface(), s.Width(232), s.Gap(1)).Children(func() {
 						gitMenuRow(icRefresh, p.tr("获取", "Fetch"), false, func() {
 							g.moreMenuOpen.Set(false)
 							runAction(protocol.RepositoryRequest{Action: "fetch"}, func() { p.notifyToast(p.tr("已同步远程状态", "Fetched from remote"), "info") })
@@ -879,7 +860,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		return
 	}
 	renderFileListPane := func(wide bool) {
-		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Enter(s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 120 * time.Millisecond, Ease: myui.EaseOut}}), s.Radius(12), s.Background(s.LightDark(s.Hex("#fafafa"), s.Hex("#2b2b2f"))), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Enter(s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 120 * time.Millisecond, Ease: myui.EaseOut}}), groupCard()).Children(func() {
 			filtered := myui.NewMemoFunc(func() []protocol.Change {
 				st := g.status.Get()
 				if st == nil {
@@ -1196,11 +1177,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							return string(unicode.ToUpper(r))
 						}
 						myui.Row().Style(s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-							myui.Row().Style(
-								s.Width(20), s.Height(20), s.Radius(10), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-								s.Background(s.LightDark(s.Hex("#e6e6ea"), s.Hex("#3d3d43"))),
-								s.BorderWidth(1), s.BorderColor(colHairline),
-							).Children(func() {
+							myui.Row().Style(authorBadge(20)).Children(func() {
 								myui.Text(authorInitial).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.NoWrap(true))
 							})
 							myui.Text(authorName).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MinWidth(0), s.Grow(1), s.MaxLines(1))
@@ -1272,10 +1249,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 
 							myui.Popover(menuTrigger, g.commitMenuOpen, func(panel myui.Element) {
 								panel.Style(
-									s.Width(176), s.Padding(4), s.Radius(10), s.Gap(1),
-									s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-									s.Shadow(colMenuShadow),
-								).Children(func() {
+									menuSurface(), s.Width(176), s.Gap(1)).Children(func() {
 									gitMenuRow(icUpload, p.tr("提交并推送", "Commit & Push"), false, func() {
 										g.commitMenuOpen.Set(false)
 										doCommit(true, false)
@@ -1338,9 +1312,9 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							myui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(7), s.Padding(20)).Children(func() {
 								if st == nil {
 									if loading {
-										myui.Text(p.tr("正在读取更改…", "Loading changes…")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+										loadingMessage(p.tr("正在读取更改…", "Loading changes…"))
 									} else {
-										myui.Text(p.tr("无法读取仓库", "Cannot read repository"))
+										emptyMessage(icAlert, p.tr("无法读取仓库", "Cannot read repository"), "")
 										quietActionPill(p.tr("重试", "Retry"), false, loadStatus)
 									}
 									return
@@ -1372,9 +1346,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 										body = p.tr("这个对话开始下一轮后，这里会显示自那时以来的更改。", "Changes will appear here after the next turn starts.")
 									}
 								}
-								glyph(icon, 28, colTextTertiary)
-								myui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold))
-								myui.Text(body).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
+								emptyMessage(icon, title, body)
 							})
 						})
 						return
@@ -1383,7 +1355,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						if wide {
 							myui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Gap(16)).Children(func() {
 								myui.Column().Style(s.Width(360), s.NoShrink(true), s.Height(s.Fill)).Children(func() { renderFileListPane(true) })
-								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Radius(12), s.Overflow(s.Clip), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() {
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), groupCard()).Children(func() {
 									myui.Row().Style(s.Width(s.Fill), s.Height(41), s.Padding(0, 12), s.Align(s.Center), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
 										myui.Text(func() string { return g.selected.Get() }).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 									})
@@ -1493,7 +1465,7 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 					// Keep constant 1px border width and row geometry across collapsed/expanded
 					// states so the filename and chevron never shift by even 1px on toggle.
 					myui.Column().Style(
-						s.Width(s.Fill), s.Radius(9), s.BorderWidth(1), s.Overflow(s.Clip),
+						s.Width(s.Fill), s.Radius(12), s.BorderWidth(1), s.Overflow(s.Clip),
 						s.Dynamic(func() s.Attr {
 							if cardExpanded() {
 								return s.Of(s.Background(colSurfaceRaised), s.BorderColor(colHairline))
@@ -1502,14 +1474,14 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 						}),
 						chatMotion,
 					).Children(func() {
-						row := myui.Row().Style(
+						row := menuTriggerRow().Style(
 							s.Height(32), s.Width(s.Fill), s.Padding(0, 8), s.Align(s.Center), s.Gap(6),
 							s.Hover(s.Background(colRowHover)),
 							s.Dynamic(func() s.Attr {
 								if cardExpanded() {
 									return s.Background(colSurfaceSubtle)
 								}
-								return s.When(open.Get(), s.Background(colRowSelected))
+								return selectableRow(open.Get())
 							}),
 							chatMotion,
 						)
@@ -1572,7 +1544,8 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 								glyph(icChevDown, 12, colTextSecondary).Style(s.When(open.Get, s.Rotate(180)), chatMotion)
 							}
 						})
-						row.ContextMenu(func(m *myui.Menu) {
+						row.PopoverMenu(func(m *myui.Menu) {
+							styleActionMenu(m)
 							if g.scope.Peek() != "working" {
 								return
 							}
@@ -1584,9 +1557,13 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 							if f.Staged {
 								label = p.tr("取消暂存", "Unstage")
 							}
-							m.Item(label).OnClick(func() { target := fileChange.Peek(); target.Partial = false; onToggleStage(target) })
+							icon := icPlus
+							if f.Staged {
+								icon = icMinus
+							}
+							m.Item(label).Icon(sidebarIcons[icon]).OnClick(func() { target := fileChange.Peek(); target.Partial = false; onToggleStage(target) })
 							m.Separator()
-							m.Item(p.tr("放弃更改", "Discard changes")).Danger().OnClick(func() { onDiscard(fileChange.Peek()) })
+							m.Item(p.tr("放弃更改", "Discard changes")).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() { onDiscard(fileChange.Peek()) })
 						})
 						if !wide {
 							myui.Show(open.Get, func() {
@@ -1607,19 +1584,16 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 
 func gitMenuRow(ic *myui.SVG, label string, danger bool, onClick func()) myui.Element {
 	col := s.Palette.Text
-	iconCol := colBarInk
 	if danger {
 		col = s.Palette.Danger
-		iconCol = s.Palette.Danger
 	}
-	row := myui.Row().Style(s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)),
+	row := menuTriggerRow().Style(s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-		s.Height(30), s.Padding(0, 8), s.Radius(6),
-		s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.Width(s.Fill),
+		actionRowStyle(), s.TextColor(col), s.Hover(s.Background(s.Palette.Accent)), s.Cursor(s.CursorPointer), s.Width(s.Fill),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	row.Children(func() {
-		glyph(ic, 13, iconCol)
-		myui.Text(label).Style(s.FontSize(12), s.TextColor(col), s.MaxLines(1), s.Grow(1))
+		myui.Icon(ic).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+		myui.Text(label).Style(s.MaxLines(1), s.Grow(1))
 	})
 	return row
 }
@@ -1841,7 +1815,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 							selRev := h.selectedRev.Get()
 							if len(commits) == 0 {
 								if h.busy.Get() {
-									panelEmptyCenter(icPanelHistory, p.tr("正在加载提交历史…", "Loading history…"))
+									panelLoading(p.tr("正在加载提交历史…", "Loading history…"))
 								} else {
 									panelEmptyCenter(icPanelHistory, p.tr("暂无提交记录", "No commits yet"))
 								}
@@ -1849,11 +1823,20 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 							}
 
 							var filtered []protocol.Revision
+							var dates []string
+							dateWidth := float32(37)
+							now := time.Now()
 							for _, c := range commits {
 								if q == "" || strings.Contains(strings.ToLower(c.Title), q) ||
 									strings.Contains(strings.ToLower(c.Author), q) ||
 									strings.Contains(strings.ToLower(c.ID), q) {
 									filtered = append(filtered, c)
+									label := relativeTimeLabel(c.Timestamp, c.Date, now, p.panelTarget.lang, true)
+									dates = append(dates, label)
+									// Keep avatars aligned when the list includes full calendar dates.
+									if len(label) == len("2006/01/02") {
+										dateWidth = 68
+									}
 								}
 							}
 							if len(filtered) == 0 {
@@ -1865,7 +1848,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 							wide := p.isWide()
 							myui.Column().Style(s.Width(s.Fill)).Children(func() {
 								for i, c := range filtered {
-									myui.Row().Style(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.Gap(6), s.Width(s.Fill), s.When(c.ID == selRev, s.Background(colRowSelected)), s.Hover(s.Background(colRowHover))).Children(func() {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.Gap(6), s.Width(s.Fill), selectableRow(c.ID == selRev)).Children(func() {
 										if q == "" {
 											rows[i].draw(n, isHeadCommit(c.Refs))
 										} else {
@@ -1888,7 +1871,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 											}
 										}
 										p.pullChip(c)
-										historyAuthor(c, p.historyAvatar(h, c.Avatar), p.panelTarget.lang)
+										historyAuthor(c, p.historyAvatar(h, c.Avatar), dates[i], dateWidth)
 										if wide {
 											myui.Text(c.ID[:min(len(c.ID), 7)]).Style(s.Width(50), s.Font("monospace"), s.FontSize(10.5), s.TextColor(colTextSecondary), s.NoShrink(true))
 										}
@@ -1907,12 +1890,12 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 	}
 	myui.Dynamic(func() {
 		if h.revLoading.Get() || !h.loadedOnce {
-			panelEmptyCenter(icPanelHistory, p.tr("正在加载提交详情…", "Loading commit…"))
+			panelLoading(p.tr("正在加载提交详情…", "Loading commit…"))
 			return
 		}
 		det := h.revDetail.Get()
 		if det == nil || det.Revision == nil {
-			panelButton(p.tr("重新加载提交", "Reload commit"), func() { loadRevision(tab.revision) })
+			quietActionPill(p.tr("重试", "Retry"), false, func() { loadRevision(tab.revision) })
 			return
 		}
 		p.revisionDetails(h, det)
@@ -1927,16 +1910,11 @@ func (p *workspacePanel) patchControls(g *panelGitState) {
 		} else {
 			p.setDiffLayout(1)
 		}
-	}).Style(s.When(split, s.Background(colRowSelected)))
-	iconBtn(icGitWrap, p.tr("自动换行", "Wrap lines"), func() { g.wrap.Set(!wrap) }).Style(s.When(wrap, s.Background(colRowSelected)))
+	}).Style(selectableRow(split))
+	iconBtn(icGitWrap, p.tr("自动换行", "Wrap lines"), func() { g.wrap.Set(!wrap) }).Style(selectableRow(wrap))
 }
 func (p *workspacePanel) patchSearch(filter *myui.Signal[string], label string) {
-	myui.Row().Style(s.Height(37), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Gap(9), s.Padding(0, 12), s.BorderWidth(1, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
-		glyph(icSearch, 12, colTextSecondary)
-		myui.TextInputBase(filter).Placeholder(label).Style(s.Grow(1), s.MinWidth(0), s.Height(30), s.FontSize(12))
-		myui.Show(func() bool { return filter.Get() != "" }, func() { iconBtn(icClose, p.tr("清除筛选", "Clear filter"), func() { filter.Set("") }) })
-	})
-
+	embeddedSearch(filter, func() string { return label }, p.panelTarget.lang, true)
 }
 
 func renderRefChip(raw string) {
@@ -2019,16 +1997,15 @@ func (p *workspacePanel) cacheGitHubAvatars(h *panelHistoryState, raw map[string
 	return errs
 }
 
-func historyAuthor(c protocol.Revision, bm *myui.Bitmap, lang Lang) {
-	myui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Width(18), s.Height(18), s.Radius(9), s.NoShrink(true), s.Background(colRowSelected)).Label(c.Author).Tooltip(c.Author).Children(func() {
+func historyAuthor(c protocol.Revision, bm *myui.Bitmap, label string, dateWidth float32) {
+	myui.Row().Style(authorBadge(18)).Label(c.Author).Tooltip(c.Author).Children(func() {
 		if bm != nil {
 			myui.Image(bm).Fit(myui.Cover).Style(s.Width(18), s.Height(18), s.Radius(9))
 		} else if author := []rune(strings.TrimSpace(c.Author)); len(author) > 0 {
 			myui.Text(strings.ToUpper(string(author[0]))).Style(s.FontSize(10))
 		}
 	})
-	label := compactCommitTime(c.Timestamp, c.Date, lang)
-	myui.Row().Style(s.Width(37), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End)).Tooltip(c.Date).Children(func() {
+	myui.Row().Style(s.Width(dateWidth), s.NoShrink(true), s.Align(s.Center), s.Justify(s.End)).Tooltip(c.Date).Children(func() {
 		myui.Text(label).Style(s.FontSize(11), s.MaxLines(1), s.TextColor(colTextTertiary))
 	})
 }

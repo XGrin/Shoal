@@ -1,10 +1,9 @@
 package ui
 
 import (
-	"math"
 	"os"
 	"path/filepath"
-	"runtime"
+
 	"slices"
 	"strings"
 	"sync"
@@ -90,7 +89,7 @@ func readProjectFolder(page *projectPage, section string, stop <-chan struct{}) 
 func (a *App) renderProjectPickerContent() {
 	lang := a.lang.Get()
 	cp := a.str()
-	root := &projectPage{title: [2]string{"新建项目", "New project"}[lang]}
+	root := &projectPage{title: a.strPeek().AddProject}
 	start := root
 	if h := a.hostByIDPeek(a.pickerHostID.Get()); h.ID != "" && h.ConnState == client.ConnConnected {
 		start = &projectPage{root, h.Name, h.ID, ""}
@@ -235,8 +234,8 @@ func (a *App) renderProjectPickerContent() {
 			reveal(i)
 			return true
 		}
-		myui.Row().Style(s.Width(s.Fill), s.Height(52), s.Padding(0, 14), s.Align(s.Center), s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
-			glyph(icSearch, 16, colTextTertiary)
+		myui.Row().Style(s.Width(s.Fill), s.Height(52), s.Padding(0, 14), s.Align(s.Center), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
+			glyph(icSearch, 14, colTextTertiary)
 			if p.parent == nil {
 				myui.Text(p.title).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 			} else {
@@ -260,7 +259,8 @@ func (a *App) renderProjectPickerContent() {
 				})
 			}
 			input = myui.TextInput(a.paletteQuery).Placeholder(placeholder).OnTextKey(keys)
-			input.Label("Project picker search").AutoFocus().Style(s.Grow(1), s.MinWidth(60), s.Height(32), s.FontSize(14), s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0))
+			clearSearch(a.paletteQuery, lang)
+			input.Label(placeholder).AutoFocus().Style(s.Grow(1), s.MinWidth(60), s.Height(28), s.FontSize(13), s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0))
 		})
 		myui.Dynamic(func() {
 			q := strings.TrimSpace(a.paletteQuery.Get())
@@ -275,7 +275,7 @@ func (a *App) renderProjectPickerContent() {
 			loading := false
 			switch {
 			case p.host == "":
-				empty = [2]string{"未找到设备", "No devices found"}[lang]
+				empty = [2]string{"没有匹配的设备", "No devices found"}[lang]
 				for _, local := range []bool{true, false} {
 					for _, host := range a.hosts.Get() {
 						if a.lane != nil && host.ID != a.lane.panel.host {
@@ -312,7 +312,7 @@ func (a *App) renderProjectPickerContent() {
 				path = filepath.Clean(path)
 				add(projectChoice{section: [2]string{"前往", "Go to"}[lang], title: q, icon: icFolder, add: path, next: &projectPage{p, filepath.Base(path), p.host, path}})
 			case p.dir == "":
-				empty = [2]string{"未找到位置", "No locations found"}[lang]
+				empty = [2]string{"没有匹配的位置", "No locations found"}[lang]
 				section := [2]string{"位置", "Locations"}[lang]
 				home := defaultLocalBrowseDir()
 				folder := func(name, path string) {
@@ -354,11 +354,7 @@ func (a *App) renderProjectPickerContent() {
 					keycapBadge("↵")
 					myui.Text(verb).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 					if item.add != "" && item.next != nil && size.Get().Width > 360 {
-						shortcut := "Ctrl ↵"
-						if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
-							shortcut = "⌘ ↵"
-						}
-						keycapBadge(shortcut)
+						keycapBadge(primaryModKeycap() + " ↵")
 						myui.Text(cp.AddProject).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 					}
 				})
@@ -390,18 +386,6 @@ var pickerSlide = myui.Animate(&myui.Transition{Match: pickerHighlight{}, Animat
 	return 1 - u*u*u*u*u
 }}})
 
-func pickerLoadingRows(label string) {
-	myui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextTertiary), s.Padding(10, 18, 6))
-	for i, width := range []float32{168, 120, 212, 144, 96} {
-		pulse := myui.NewTimeline(myui.TimelineOptions{Delay: time.Duration(i+1) * 90 * time.Millisecond, Repeat: myui.RepeatForever, Alternate: true})
-		alpha := pulse.Tween(myui.Tween{From: .4, To: .9, Duration: 700 * time.Millisecond, Ease: func(t float32) float32 { return float32(.5 - .5*math.Cos(math.Pi*float64(t))) }})
-		myui.Row().Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 18), s.Align(s.Center), s.Gap(9), s.Opacity(alpha.Get)).Children(func() {
-			myui.Box().Style(s.Width(18), s.Height(18), s.Radius(4), s.Background(colRowSelected))
-			myui.Box().Style(s.Width(width), s.Height(10), s.Radius(4), s.Background(colRowSelected))
-		})
-	}
-}
-
 func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty string, activate func(projectChoice, bool), height *myui.Animated, loading bool) func(int) {
 	type line struct {
 		heading string
@@ -418,13 +402,11 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 	}
 	ctx := myui.Current()
 	size := ctx.Size()
-	natural := float32(len(lines)*36 + 12)
-	if loading {
-		natural = 218
-	} else if len(rows) == 0 {
+	natural := float32(len(lines)*pickerRowHeight + 12)
+	if len(rows) == 0 {
 		natural = 196
 	}
-	myui.Watch(func() float32 { return min(natural, max(36, min(440, size.Get().Height-218))) }, func(target, _ float32) {
+	myui.Watch(func() float32 { return min(natural, max(pickerRowHeight, min(440, size.Get().Height-218))) }, func(target, _ float32) {
 		if height.Peek() == 0 {
 			height.Jump(target)
 		} else {
@@ -434,7 +416,7 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 	if len(rows) == 0 {
 		myui.Column().Style(s.Height(height.Get), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			if loading {
-				pickerLoadingRows(empty)
+				panelLoading(empty)
 				return
 			}
 			myui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { myui.Text(empty).Style(s.FontSize(13), s.TextColor(colTextSecondary)) })
@@ -447,7 +429,7 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 			return
 		}
 		item := rows[l.index]
-		row := myui.Row().Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(8), s.Position(s.Relative))
+		row := myui.Row().Style(s.Width(s.Fill), s.Height(pickerRowHeight), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(8), s.Position(s.Relative))
 		if item.next != nil || item.add != "" || item.system {
 			row.Role(myui.RoleButton).Label(item.title).Style(s.Cursor(s.CursorPointer)).OnPointerMove(func(x, y float32) { active.Set(l.index) }).OnClick(func() { activate(item, ctx.Modifiers()&myui.Cmd != 0) })
 		} else {
@@ -466,6 +448,6 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 				glyph(icChevRight, 13, colTextTertiary)
 			}
 		})
-	}).RowHeight(36).RowStyle(s.Padding(0, 6)).Style(s.Width(s.Fill), s.Height(height.Get), s.Padding(6, 0), s.Background(s.Transparent))
+	}).RowHeight(pickerRowHeight).RowStyle(s.Padding(0, 6)).Style(s.Width(s.Fill), s.Height(height.Get), s.Padding(6, 0), s.Background(s.Transparent))
 	return func(i int) { list.ScrollTo(indices[i], 0) }
 }

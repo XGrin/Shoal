@@ -638,7 +638,7 @@ func TestCompletionMultilineNoMatchesDismissAndSilentPrefetch(t *testing.T) {
 		t.Fatalf("background prefetch should fail silently, got error: %q", a.bannerErr.Peek())
 	}
 
-	// Multiline draft: moving cursor with KeyUp into "@nonexistent_xyz" opens "暂无匹配项",
+	// Multiline draft: moving cursor with KeyUp into "@nonexistent_xyz" opens "没有匹配的选项",
 	// and pressing KeyDown back to line 2 dismisses it cleanly.
 	if err := tt.Focus("Message composer"); err != nil {
 		t.Fatal(err)
@@ -647,20 +647,20 @@ func TestCompletionMultilineNoMatchesDismissAndSilentPrefetch(t *testing.T) {
 	tt.Key(myui.Shift, myui.KeyEnter)
 	tt.Type("second line")
 	tt.Frame()
-	if tt.HasText("暂无匹配项") {
+	if tt.HasText("没有匹配的选项") {
 		t.Fatal("popup should not be open while cursor is on second line")
 	}
 	tt.Key(0, myui.KeyUp)
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	if !tt.HasText("暂无匹配项") {
-		t.Fatalf("expected '暂无匹配项' popup after KeyUp onto token line, texts=%v", tt.Texts())
+	if !tt.HasText("没有匹配的选项") {
+		t.Fatalf("expected '没有匹配的选项' popup after KeyUp onto token line, texts=%v", tt.Texts())
 	}
 	tt.Key(0, myui.KeyDown)
 	tt.Advance(20 * time.Millisecond)
 	settleFrames(tt)
-	if tt.HasText("暂无匹配项") {
-		t.Fatal("'暂无匹配项' popup remained stuck after KeyDown to next line")
+	if tt.HasText("没有匹配的选项") {
+		t.Fatal("'没有匹配的选项' popup remained stuck after KeyDown to next line")
 	}
 
 	// Queue editing survival: auto-dequeuing q[0] while editing q[1] preserves q[1]'s active edit signal.

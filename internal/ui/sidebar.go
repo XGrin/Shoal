@@ -140,12 +140,12 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 		displayName = projRemovedLabel[a.lang.Peek()]
 	}
 	over := myui.NewSignal(false)
-	row := myui.Row().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(displayName).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
+	row := menuTriggerRow().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(displayName).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
 	if strings.HasPrefix(g.key.Section, "custom:") {
 		row.PopoverMenu(func(m *myui.Menu) {
-			styleSidebarMenu(m)
+			styleActionMenu(m)
 			m.Item(a.strPeek().RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { a.startSectionEdit(g.name) })
-			m.Item(sideRemoveSection[a.lang.Peek()]).OnClick(func() {
+			m.Item(sideRemoveSection[a.lang.Peek()]).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() {
 				p := a.sidebarPrefs.Peek()
 				p.Sections = slices.DeleteFunc(slices.Clone(p.Sections), func(sec client.SidebarSection) bool { return sec.Name == g.name })
 				p.Folded = withoutKey(p.Folded, g.key)
@@ -154,7 +154,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 		})
 	} else if g.key.Section == "" && ws.ID != "" {
 		row.PopoverMenu(func(m *myui.Menu) {
-			styleSidebarMenu(m)
+			styleActionMenu(m)
 			m.Item(projChangeIcon[a.lang.Peek()]).Icon(sidebarIcons[icProjPalette]).OnClick(func() {
 				a.openProjectIconPicker(g.key.Host, ws)
 			})
@@ -212,31 +212,23 @@ func (a *App) desktopSidebar() {
 	})
 	elapsedClock := intervalClock(30 * time.Second)
 	deleting := myui.NewSignal(client.SessionKey{})
-	myui.DialogFor(deleting, func(key client.SessionKey, panel myui.Element) {
-		cp := a.strPeek()
-		panel.Style(s.Width(320), s.Padding(18), s.Radius(14), s.Gap(16), s.Background(colSurfaceRaised), s.Shadow(colMenuShadow))
-		myui.Text(sideDeleteThisChat[a.lang.Peek()]).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-		myui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-			hostActionBtn(cp.Cancel, false, func() { deleting.Set(client.SessionKey{}) })
-			hostActionBtn(cp.DeleteSession, true, func() { deleting.Set(client.SessionKey{}); a.deleteSession(key) })
-		})
-	})
+	a.confirmChatDeletion(deleting, a.deleteSession)
 	renamer, canRename := a.client.(sessionRenamer)
 
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(colSidebarBg),
+		s.Background(colCanvasBg),
 	).Children(func() {
 		// Zeron-style labeled top actions with keyboard shortcut hints (zeron-06-project-empty.png).
 
 		myui.Column().Style(s.Padding(8, 8, 17, 8), s.Gap(2), s.NoShrink(true)).Children(func() {
-			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, "⌘N", func() { a.createSession("", "", false) })
-			sidebarActionRow(icSearch, func() string { return a.str().Search }, "⌘K", a.openSearchPalette)
+			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, primaryModKeycap()+" N", func() { a.createSession("", "", false) })
+			sidebarActionRow(icSearch, func() string { return a.str().Search }, primaryModKeycap()+" K", a.openSearchPalette)
 			sidebarActionRow(icPull, func() string { return sidePullRequests[a.lang.Get()] }, "", func() {
 				a.openProjectReviews()
 			})
 			myui.Show(func() bool { return len(a.workspacesByH.Get()[a.activeHost.Get()]) == 0 }, func() {
-				sidebarActionRow(icFolderPlus, func() string { return a.str().AddProject }, "⇧⌘N", func() { a.openProjectPicker("", true, false) })
+				sidebarActionRow(icFolderPlus, func() string { return a.str().AddProject }, shiftedShortcut("N"), func() { a.openProjectPicker("", true, false) })
 			})
 		})
 		// Unified session feed across all hosts (T3-style: no sidebar host switcher; host management lives in Settings)
@@ -262,8 +254,8 @@ func (a *App) desktopSidebar() {
 						filterWS = ws
 					}
 				}
-				myui.Row().Style(s.Height(30), s.Align(s.Center), s.Padding(0, 16), s.Gap(6), s.Cursor(s.CursorPointer)).Role(myui.RoleButton).Label(filterLabel).PopoverMenuButton(func(m *myui.Menu) {
-					styleSidebarMenu(m)
+				menuTriggerRow().Style(s.Height(30), s.Align(s.Center), s.Padding(0, 16), s.Gap(6), s.Cursor(s.CursorPointer)).Role(myui.RoleButton).Label(filterLabel).PopoverMenuButton(func(m *myui.Menu) {
+					styleActionMenu(m)
 					set := func(k client.SidebarGroupKey) { next := a.sidebarPrefs.Peek(); next.Filter = k; a.saveSidebar(next) }
 					m.Item(sideAllProjects[lang]).OnClick(func() { set(client.SidebarGroupKey{}) })
 					for _, h := range hosts {
@@ -355,12 +347,8 @@ func (a *App) desktopSidebar() {
 			hover := myui.NewSignal(false)
 			editing := myui.NewMemo(func() bool { return canRename && a.sessionRenaming.Get() == sKey })
 			pad := 8 + float32(depth)*21
-			row := myui.Row().Style(myui.Animate(&myui.Transition{Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: v.slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}), s.Dynamic(func() s.Attr {
-				bg := s.Transparent
-				if selectedKey.Get() == sKey {
-					bg = colRowSelected
-				}
-				return s.Of(s.Width(s.Fill), s.Height(30+16*expanded.Get()), s.Padding(0, 8, 0, pad), s.Radius(7), s.Align(s.Center), s.Gap(6), s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
+			row := menuTriggerRow().Style(myui.Animate(&myui.Transition{Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: v.slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}), s.Dynamic(func() s.Attr {
+				return s.Of(s.Width(s.Fill), s.Height(30+16*expanded.Get()), s.Padding(0, 8, 0, pad), s.Radius(7), s.Align(s.Center), s.Gap(6), selectableRow(selectedKey.Get() == sKey), s.Cursor(s.CursorPointer))
 			})).Focusable().Role(myui.RoleButton).Label(fmt.Sprintf("%s · %s · %s", label, sess.Provider, sessionStatusText(cp, effState))).DragFrom(func() any {
 				if a.sessionRenaming.Peek() == sKey {
 					return nil
@@ -376,7 +364,7 @@ func (a *App) desktopSidebar() {
 				}
 				a.selectSession(sKey, false)
 			}).PopoverMenu(func(m *myui.Menu) {
-				styleSidebarMenu(m)
+				styleActionMenu(m)
 				if canRename {
 					m.Item(cp.RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { a.startSessionRename(sKey, sess.Title) })
 				}
@@ -965,18 +953,17 @@ func sidebarSubagentBadge(count int) {
 func popOptionRow(title, subtitle string, checked bool, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Padding(7, 10), s.Radius(7), s.Gap(10),
-		s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+		s.MinHeight(pickerRowHeight), s.Padding(7, 10), s.Radius(6), s.Gap(10), selectableRow(checked), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
 	r.Children(func() {
 		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-			myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1))
+			myui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.MaxLines(1))
 			if subtitle != "" {
-				myui.Text(subtitle).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(2))
+				myui.Text(subtitle).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(2))
 			}
 		})
 		if checked {
-			glyph(icCheck, 13, s.Palette.Text)
+			glyph(icCheck, 14, colBarInk)
 		}
 	})
 }

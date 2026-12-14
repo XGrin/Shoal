@@ -24,8 +24,8 @@ type projectRemoveTarget struct {
 }
 
 var (
-	projFindPlaceholder  = [2]string{"查找项目", "Find a project"}
-	projAddBtn           = [2]string{"添加项目", "Add project"}
+	projFindPlaceholder = [2]string{"搜索项目", "Search projects"}
+
 	projNoSessions       = [2]string{"没有会话", "No sessions"}
 	projMoreFor          = [2]string{"%s的更多选项", "More for %s"}
 	projRename           = [2]string{"重命名", "Rename"}
@@ -123,67 +123,22 @@ func debouncedString(src *myui.Signal[string], delay time.Duration) *myui.Signal
 	return out
 }
 
-// settingsProjectsSection mirrors Zeron's Settings -> Projects page:
-// title + description + search field + primary Add Project button, followed by
-// projects grouped under each device (local device first with a "This device" badge).
 func (a *App) settingsProjectsSection() {
 	type deviceProjects struct {
 		host     client.Host
 		projects []client.Workspace
 	}
 
-	myui.Column().Style(s.Gap(22), s.Width(s.Fill)).Children(func() {
-		// Page header: Title + subtitle on left; search input + solid "Add project" button on right.
+	myui.Column().Style(s.Gap(20), s.Width(s.Fill)).Children(func() {
 		// Keep directory signals inside the inner Dynamic so background session updates
 		// never rebuild the search input, reset debounce, or drop inline rename focus.
-		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.End), s.Justify(s.SpaceBetween),
-			s.Gap(12), s.Wrap(true), s.Width(s.Fill),
-		).Children(func() {
-			myui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(180)).Children(func() {
-				myui.Text(func() string { return a.str().Workspaces }).Style(s.FontSize(22), s.FontWeight(s.Semibold))
-				myui.Text(func() string { return a.str().WorkspacesSectionSub }).Style(s.FontSize(13), s.TextColor(colTextSecondary))
-			})
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-				// Compact Zeron-style search box ("查找项目" / "Find a project")
-				myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-					s.Width(180), s.Height(32), s.Padding(0, 9), s.Radius(8),
-					s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-				).Children(func() {
-					glyph(icSearch, 13, colTextTertiary)
-					inp := myui.TextInput(a.projectSearch).Placeholder(func() string {
-						return projFindPlaceholder[a.lang.Get()]
-					})
-					inp.Label(func() string { return projFindPlaceholder[a.lang.Get()] }).Style(
-						s.Grow(1), s.MinWidth(0), s.Height(26),
-						s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(12.5),
-					)
-					myui.Show(func() bool { return a.projectSearch.Get() != "" }, func() {
-						btn := myui.Row().Style(
-							s.Width(16), s.Height(16), s.Radius(4),
-							s.Align(s.Center), s.Justify(s.Center),
-							s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-						).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().CloseHint }).OnClick(func() {
-							a.projectSearch.Set("")
-						})
-						btn.Children(func() { glyph(icClose, 10, colTextTertiary) })
-					})
-				})
-
-				// Zeron-style primary dark/high-contrast Add Project button
-				addBtn := myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-					s.Height(32), s.Padding(0, 14), s.Radius(8), s.NoShrink(true),
-					s.Background(s.Palette.Text),
-					s.Hover(s.Opacity(0.88)), s.Pressed(s.Opacity(0.78)), s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(func() string { return projAddBtn[a.lang.Get()] }).OnClick(func() {
-					a.openProjectPicker("", false, false)
-				})
-				addBtn.Children(func() {
-					myui.Text(func() string { return projAddBtn[a.lang.Get()] }).Style(
-						s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Background), s.NoWrap(true),
-					)
+		myui.DynamicOn(a.lang.Get, func(lang Lang) {
+			cp := stringsFor(lang)
+			myui.Row().Style(settingsHeader()).Children(func() {
+				settingsTitle(cp.Workspaces)
+				myui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MinWidth(0)).Children(func() {
+					a.settingsSearchField(a.projectSearch, func() string { return projFindPlaceholder[lang] }, s.Width(180))
+					addButton(cp.AddProject, 30, func() { a.openProjectPicker("", false, false) })
 				})
 			})
 		})
@@ -237,7 +192,7 @@ func (a *App) settingsProjectsSection() {
 
 			if len(groups) == 0 {
 				if totalProjects == 0 {
-					a.projectsEmptyCard(icFolder, projEmptyTitle[lang], projEmptyBody[lang], projAddBtn[lang], func() {
+					a.projectsEmptyCard(icFolder, projEmptyTitle[lang], projEmptyBody[lang], cp.AddProject, func() {
 						a.openProjectPicker("", false, false)
 					})
 					return
@@ -253,24 +208,17 @@ func (a *App) settingsProjectsSection() {
 					myui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 						// Device header row: "<Host Name> [此设备]"
 						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Padding(0, 14),
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Padding(0, 2),
 						).Children(func() {
 							myui.Text(h.Name).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
 							if h.Kind == client.HostLocal {
-								myui.Row().Style(
-									s.Padding(2, 7), s.Radius(6),
-									s.Background(colRowHover), s.NoShrink(true),
-								).Children(func() {
-									myui.Text(cp.ThisDevice).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
-								})
+								deviceBadge(cp.ThisDevice)
 							}
 						})
 
 						// Rounded card holding project rows separated by 1px hairlines.
 						myui.Column().Style(
-							s.Width(s.Fill), s.Radius(14), s.Overflow(s.Clip),
-							s.Background(colSurfaceRaised),
-							s.BorderWidth(1), s.BorderColor(colHairline),
+							groupCard(),
 						).Children(func() {
 							for i, ws := range projects {
 								ws := ws
@@ -307,7 +255,7 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 			selectedInitial := false
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
-				s.Width(s.Fill), s.Padding(12, 16),
+				s.Width(s.Fill), s.MinHeight(settingsDetailHeight), s.Padding(10, 16),
 				s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 			).Children(func() {
 				projectTile(ws, 28)
@@ -327,22 +275,11 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 						inp.SetTextSelection(0, len([]rune(a.renameProjectDraft.Peek())))
 					}
 				}).Style(
-					s.Grow(1), s.MinWidth(0), s.Height(30), s.Padding(0, 10), s.Radius(7),
-					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-					s.FontSize(13),
+					s.Grow(1), s.MinWidth(0), formField(),
 				)
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-					saveBtn := myui.Row().Style(
-						s.Height(28), s.Padding(0, 11), s.Radius(7),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Pressed(s.Opacity(0.76)), s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(cp.Save).Disabled(func() bool {
-						return strings.TrimSpace(a.renameProjectDraft.Get()) == ""
-					}).OnClick(save)
-					saveBtn.Children(func() {
-						myui.Text(cp.Save).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Background))
-					})
-					hostActionBtn(cp.Cancel, false, cancel)
+					sizedActionBtn(cp.Save, 30, true, save).Disabled(func() bool { return strings.TrimSpace(a.renameProjectDraft.Get()) == "" })
+					sizedActionBtn(cp.Cancel, 30, false, cancel)
 				})
 			})
 			return
@@ -363,7 +300,7 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 		}
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Width(s.Fill), s.Padding(12, 16), s.Gap(12),
+			s.Width(s.Fill), s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(12),
 			s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -383,13 +320,13 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 			})
 
 			moreLabel := fmt.Sprintf(projMoreFor[lang], ws.Name)
-			moreBtn := myui.Row().Style(
-				s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+			moreBtn := menuTriggerRow().Style(
+				s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(8), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 				s.Cursor(s.CursorPointer),
 			).Focusable().Role(myui.RoleButton).Label(moreLabel).PopoverMenuButton(func(m *myui.Menu) {
-				styleSidebarMenu(m)
+				styleActionMenu(m)
 				m.Item(projChangeIcon[lang]).Icon(sidebarIcons[icProjPalette]).OnClick(func() {
 					a.openProjectIconPicker(h.ID, ws)
 				})
@@ -424,23 +361,13 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 
 func (a *App) projectsEmptyCard(ic *myui.SVG, title, body, actionLabel string, onAction func()) {
 	myui.Column().Style(
-		s.Width(s.Fill), s.Padding(32, 24), s.Radius(14), s.Gap(8),
+		groupCard(), s.Padding(32, 24), s.Gap(8),
 		s.Align(s.Center), s.Justify(s.Center),
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
 	).Children(func() {
-		glyph(ic, 24, colTextTertiary)
-		myui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold))
-		myui.Text(body).Style(s.FontSize(12.5), s.TextColor(colTextSecondary))
+		emptyMessage(ic, title, body)
 		if actionLabel != "" && onAction != nil {
 			myui.Row().Style(s.Padding(6, 0, 0, 0)).Children(func() {
-				btn := myui.Row().Style(
-					s.Height(30), s.Padding(0, 14), s.Radius(8),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.Palette.Text), s.Hover(s.Opacity(0.88)), s.Pressed(s.Opacity(0.76)), s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(actionLabel).OnClick(onAction)
-				btn.Children(func() {
-					myui.Text(actionLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Background))
-				})
+				addButton(actionLabel, 30, onAction)
 			})
 		}
 	})
@@ -448,12 +375,7 @@ func (a *App) projectsEmptyCard(ic *myui.SVG, title, body, actionLabel string, o
 
 func (a *App) projectRemoveDialog() {
 	myui.DialogFor(a.removingProject, func(target projectRemoveTarget, panel myui.Element) {
-		panel.Style(
-			s.Width(400), s.MaxWidth(400), s.Radius(14), s.Padding(20), s.Gap(14),
-			s.Background(colSurfaceRaised),
-			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-			s.Shadow(colMenuShadow),
-		)
+		panel.Style(dialogSurface(400))
 		myui.Dynamic(func() {
 			lang := a.lang.Get()
 			cp := a.str()
@@ -498,7 +420,7 @@ func (a *App) projectRemoveDialog() {
 			}
 
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				myui.Text(fmt.Sprintf(projRemoveTitle[lang], target.Name)).Style(s.FontSize(15.5), s.FontWeight(s.Semibold))
+				myui.Text(fmt.Sprintf(projRemoveTitle[lang], target.Name)).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 				iconBtn(icClose, cp.CloseHint, func() {
 					if !busy {
 						a.removingProject.Set(projectRemoveTarget{})
@@ -507,17 +429,12 @@ func (a *App) projectRemoveDialog() {
 			})
 			myui.Text(strings.Join(parts, " ")).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
-				hostActionBtn(cp.Cancel, false, func() {
+				sizedActionBtn(cp.Cancel, 30, false, func() {
 					if !busy {
 						a.removingProject.Set(projectRemoveTarget{})
 					}
 				})
-				dangerBtn := myui.Row().Style(
-					s.Height(30), s.Padding(0, 14), s.Radius(8),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.Palette.Danger),
-					s.Hover(s.Opacity(0.9)), s.Pressed(s.Opacity(0.76)), s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(projRemoveConfirm[lang]).Disabled(busy).OnClick(func() {
+				destructiveButton(projRemoveConfirm[lang], func() {
 					if a.removingProjectBusy.Peek() {
 						return
 					}
@@ -545,10 +462,8 @@ func (a *App) projectRemoveDialog() {
 						return
 					}
 					finish(a.client.RemoveWorkspace(context.Background(), target.HostID, target.WorkspaceID))
-				})
-				dangerBtn.Children(func() {
-					myui.Text(projRemoveConfirm[lang]).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.RGB(255, 255, 255)))
-				})
+				}).Disabled(busy)
+
 			})
 		})
 	})

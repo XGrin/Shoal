@@ -81,7 +81,7 @@ func main() {
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
 			TrafficLightPosition: &mygo.Point{X: 16, Y: 13},
 			TitleBarHeight:       40,
-			BackgroundColor:      "light-dark(#e8e8eb, #222225)",
+			BackgroundColor:      shoalui.WindowBackground,
 			Content:              ui.View(app.View),
 		})
 	})

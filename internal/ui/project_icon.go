@@ -539,13 +539,7 @@ func (a *App) projectIconDialog() {
 			})
 		}
 
-		panel.Style(
-			s.Width(368), s.MaxWidth(368), s.Radius(14), s.Padding(18), s.Gap(14),
-			s.Background(colSurfaceRaised),
-			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-			s.Shadow(colMenuShadow),
-		)
-
+		panel.Style(dialogSurface(368))
 		// Header with live preview tile
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -555,7 +549,7 @@ func (a *App) projectIconDialog() {
 					projectTile(preview, 36)
 				})
 				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-					myui.Text(func() string { return projIconDialogTitle[a.lang.Get()] }).Style(s.FontSize(14.5), s.FontWeight(s.Semibold))
+					myui.Text(func() string { return projIconDialogTitle[a.lang.Get()] }).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 					myui.Text(target.Name).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
 				})
 			})
@@ -598,7 +592,7 @@ func (a *App) projectIconDialog() {
 					el := myui.Row().Style(
 						s.Grow(1), s.Height(26), s.Radius(6),
 						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(bg), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+						s.Background(bg), s.When(!active, s.Hover(s.Background(colRowHover))), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(tab.label).OnClick(func() {
 						modeSig.Set(tab.id)
 					})

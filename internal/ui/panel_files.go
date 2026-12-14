@@ -173,15 +173,7 @@ func (p *workspacePanel) filesView() {
 					}
 				})
 			})
-			myui.DynamicOn(fs.loadingDir.Get, func(loading bool) {
-				if loading {
-					myui.Row().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-						glyph(icRefresh, 14, colTextTertiary)
-					})
-				} else {
-					iconBtn(icRefresh, p.tr("刷新", "Refresh"), func() { loadDir(fs.curDir.Peek()) })
-				}
-			})
+			newRefreshButton(p.tr("刷新", "Refresh"), fs.loadingDir, func() { loadDir(fs.curDir.Peek()) })()
 		})
 	}
 
@@ -191,7 +183,7 @@ func (p *workspacePanel) filesView() {
 			myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 				myui.Dynamic(func() {
 					if fs.loadingDir.Get() && len(fs.entries.Get()) == 0 {
-						panelEmptyCenter(icFolder, p.tr("正在加载…", "Loading…"))
+						panelLoading(p.tr("正在加载…", "Loading…"))
 						return
 					}
 					if errMsg := fs.dirErr.Get(); errMsg != "" {
@@ -222,14 +214,10 @@ func (p *workspacePanel) filesView() {
 								full = path.Join(cur, f.Path)
 							}
 							isSel := f.Status != "dir" && full == sel
-							bg := s.Transparent
-							if isSel {
-								bg = colRowSelected
-							}
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
 								s.Height(30), s.Padding(0, 8), s.Radius(6),
-								s.Background(bg), s.Hover(s.Background(colRowHover)),
+								selectableRow(isSel),
 								s.Cursor(s.CursorPointer), s.Width(s.Fill),
 							).Focusable().Role(myui.RoleButton).Label(f.Path).OnClick(func() {
 								if f.Status == "dir" {
@@ -282,7 +270,7 @@ func (p *workspacePanel) filesView() {
 					)
 				})
 				if fs.loadingFile.Get() {
-					panelEmptyCenter(icFile, p.tr("正在加载…", "Loading…"))
+					panelLoading(p.tr("正在加载…", "Loading…"))
 					return
 				}
 				if errMsg := fs.fileErr.Get(); errMsg != "" {
@@ -321,7 +309,6 @@ func panelEmptyCenter(ic *myui.SVG, text string) {
 		s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
 		s.Padding(28), s.Gap(8),
 	).Children(func() {
-		glyph(ic, 22, colTextTertiary)
-		myui.Text(text).Style(s.FontSize(12.5), s.TextColor(colTextTertiary), s.TextAlign(s.Center))
+		emptyMessage(ic, text, "")
 	})
 }

@@ -346,9 +346,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		myui.AttachTo(anchor, myui.Placement{Side: myui.SideTop, Align: s.Start, Offset: 8, EdgeMargin: 8}, func(panel myui.Element) {
 			panel.Style(
 				s.Width(func() float32 { return min(float32(440), anchor.Size().Get().Width) }),
-				s.Gap(2), s.Padding(5), s.Radius(14),
-				s.BorderWidth(1), s.BorderColor(colComposerEdge),
-				s.Background(colSurfaceRaised), s.Shadow(colMenuShadow),
+				pickerSurface(),
 			)
 			panel.KeepFocus().OnScroll(func(e myui.ScrollEvent) bool {
 				items := myui.Untrack(choices)
@@ -392,13 +390,13 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 					})
 				}
 				if len(items) == 0 {
-					myui.Text([2]string{"暂无匹配项", "No matches"}[lang]).Style(s.Padding(8), s.FontSize(12), s.TextColor(colTextSecondary))
+					myui.Text([2]string{"没有匹配的选项", "No matches"}[lang]).Style(s.Padding(8), s.FontSize(12), s.TextColor(colTextSecondary))
 					return
 				}
 				first := min(max(0, index-visible+1), max(0, len(items)-visible))
 				for i := first; i < min(first+visible, len(items)); i++ {
 					v := items[i]
-					myui.Row().Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 8), s.Gap(8), s.Align(s.Center), s.Radius(8), s.When(i == index, s.Background(colRowSelected)), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
+					myui.Row().Style(s.Width(s.Fill), s.Height(pickerRowHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(6), selectableRow(i == index), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
 						label := v.label
 						if v.scope == 2 {
 							glyph(icChat, 15, colTextSecondary)

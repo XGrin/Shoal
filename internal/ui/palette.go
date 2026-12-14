@@ -71,7 +71,7 @@ func (a *App) paletteOverlay() {
 			)
 			panel.Style(
 				s.Width(func() float32 { return min(width, max(0, size.Get().Width-24)) }), s.MaxWidth(width), s.Radius(14), s.Overflow(s.Clip),
-				s.Background(colPaletteBg),
+				s.Background(colCanvasBg),
 				s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 				s.Shadow(colMenuShadow),
 			)
@@ -110,11 +110,11 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, hosts []
 	}
 
 	allCmds := []paletteItem{
-		{icon: icPlus, title: cp.NewSession, shortcut: "⌘ N", run: func() { a.paletteOpen.Set(false); a.createSession("", "", false) }},
-		{icon: icFolderPlus, title: cp.AddProject, shortcut: "⇧ ⌘ N", run: func() { a.openProjectPicker("", true, false) }},
-		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: "⌘ B", run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
-		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: "⌘ I", run: func() { a.paletteOpen.Set(false); a.toggleInspector(layoutDesktop) }},
-		{icon: icSettings, title: cp.Settings, shortcut: "⌘ ,", run: func() { a.paletteOpen.Set(false); a.visitSettings(a.settingsSection.Peek()) }},
+		{icon: icPlus, title: cp.NewSession, shortcut: primaryModKeycap() + " N", run: func() { a.paletteOpen.Set(false); a.createSession("", "", false) }},
+		{icon: icFolderPlus, title: cp.AddProject, shortcut: shiftedShortcut("N"), run: func() { a.openProjectPicker("", true, false) }},
+		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: primaryModKeycap() + " B", run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
+		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: primaryModKeycap() + " I", run: func() { a.paletteOpen.Set(false); a.toggleInspector(layoutDesktop) }},
+		{icon: icSettings, title: cp.Settings, shortcut: primaryModKeycap() + " ,", run: func() { a.paletteOpen.Set(false); a.visitSettings(a.settingsSection.Peek()) }},
 	}
 	for _, it := range allCmds {
 		if match(it.title) {
@@ -223,11 +223,11 @@ func (a *App) renderSearchPaletteContent() {
 
 	// Top search bar (mounted outside Dynamic so debounced rebuilds keep input focus)
 	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 		s.Padding(12, 14),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 	).Children(func() {
-		glyph(icSearch, 15, colTextTertiary)
+		glyph(icSearch, 14, colTextTertiary)
 		inp := myui.TextInput(a.paletteQuery).Placeholder(func() string {
 			return a.str().SearchPaletteHint
 		}).OnSubmit(func() {
@@ -239,9 +239,10 @@ func (a *App) renderSearchPaletteContent() {
 				run()
 			}
 		})
+		clearSearch(a.paletteQuery, a.lang.Peek())
 		inp.Label("Command palette search").Style(
 			s.Grow(1), s.MinWidth(0), s.Height(28),
-			s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(13.5),
+			s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(13),
 		)
 	})
 
@@ -312,17 +313,17 @@ func (a *App) renderSearchPaletteContent() {
 }
 
 func paletteScopeTab(label string, active bool, onClick func()) {
-	bg := s.Transparent
+
 	col := colTextSecondary
 	w := s.Regular
 	if active {
-		bg = colRowSelected
+
 		col = s.Palette.Text
 		w = s.Medium
 	}
 	el := myui.Row().Style(
 		s.Padding(4, 9), s.Radius(6),
-		s.Background(bg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+		selectableRow(active), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	el.Children(func() {
 		myui.Text(label).Style(s.FontSize(11.5), s.FontWeight(w), s.TextColor(col), s.NoWrap(true))

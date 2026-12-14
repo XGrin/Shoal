@@ -324,13 +324,13 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Fatalf("expected real Engine host controls in Hosts settings; texts=%q", tt1.Texts())
 	}
 	// Verify T3-style sharing & authorized devices cards directly on Hosts settings page.
-	if !tt1.HasText("远程访问") || !tt1.HasText("已授权设备") || !tt1.HasText("此设备") || !tt1.HasText("+ 创建配对码") {
+	if !tt1.HasText("远程访问") || !tt1.HasText("已授权设备") || !tt1.HasText("此设备") || !tt1.HasText("创建配对码") {
 		t.Fatalf("expected T3-style Sharing & Authorized Devices cards on Hosts settings page; texts=%q", tt1.Texts())
 	}
 	waitForUI(t, tt1, 4*time.Second, "host sharing settings loaded", func() bool {
 		return !app1.sharingBusy.Peek()
 	})
-	if err := tt1.Click("+ 创建配对码"); err != nil {
+	if err := tt1.Click("创建配对码"); err != nil {
 		t.Fatalf("open create pairing code modal: %v", err)
 	}
 	tt1.Frame()
@@ -692,12 +692,13 @@ func TestMobilePairingErrorsCertPinVerificationAndHostRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddRemoteHost A: %v", err)
 	}
-	if _, err := ec.AddRemoteHost(ctx, client.RemoteHostRequest{
+	hostB, err := ec.AddRemoteHost(ctx, client.RemoteHostRequest{
 		Name:            "Host-B-Empty",
 		URL:             urlB,
 		Token:           tokB,
 		CertFingerprint: fpB,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("AddRemoteHost B: %v", err)
 	}
 	waitForUI(t, tt, 4*time.Second, "Host A session selected", func() bool {
@@ -759,8 +760,21 @@ func TestMobilePairingErrorsCertPinVerificationAndHostRemoval(t *testing.T) {
 	app.router.Push("/session/" + hostA.ID + "/" + app.activeKey.Peek().SessionID)
 	tt.Frame()
 
-	app.removeRemoteHost(hostA.ID)
-	tt.Frame()
+	for _, action := range []string{"取消", "移除主机"} {
+		app.removingHostID.Set(hostA.ID)
+		settleFrames(tt)
+		if err := tt.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(250 * time.Millisecond)
+		settleFrames(tt)
+		if action == "取消" && (app.hostByIDPeek(hostA.ID).ID == "" || app.draft.Peek() != "unsent draft on host A" || app.removingHostID.Peek() != "") {
+			t.Fatal("cancelling host removal changed the active host or draft")
+		}
+	}
+	if app.hostByIDPeek(hostA.ID).ID != "" || app.hostByIDPeek(hostB.ID).ID == "" {
+		t.Fatal("expected only host A to be removed")
+	}
 
 	if got := app.hostFilter.Peek(); got != "" {
 		t.Fatalf("expected hostFilter cleared after removing filtered host, got %q", got)

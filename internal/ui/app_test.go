@@ -862,7 +862,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	if !tt.HasText("gpt-5.4") || !tt.HasText("gpt-5.4-mini") || tt.HasText("claude-opus-4.6") {
 		t.Fatalf("expected Codex tab to list only Codex models; texts=%q", tt.Texts())
 	}
-	if err := tt.Focus("Search models"); err != nil {
+	if err := tt.Focus("搜索 Codex 模型…"); err != nil {
 		t.Fatalf("focus Search models input: %v", err)
 	}
 	tt.Type("mini")
@@ -1008,7 +1008,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	}
 	app.configNewModel.Set("gpt-5.4-codex")
 	tt.Frame()
-	if err := tt.Click("+ 添加"); err != nil {
+	if err := tt.Click("添加"); err != nil {
 		t.Fatalf("click add custom model: %v", err)
 	}
 	tt.Frame()

@@ -122,8 +122,8 @@ const (
 	branchViewHeight  = 220
 	branchEmptyHeight = 128
 	locationOffset    = 6
-	// Heading, three 28-point rows, search field, insets and dividers.
-	locationChrome = 162
+	// Heading, three picker rows, search field, insets and dividers.
+	locationChrome = 80 + 3*pickerRowHeight
 )
 
 type locationBranch struct {
@@ -253,7 +253,7 @@ func (a *App) locationTrigger(showLabels func() bool) {
 			if state.Peek() == branchesReady {
 				n := len(refs.Peek())
 				// A search can replace a short list with the empty state.
-				listHeight = min(branchViewHeight, max(branchEmptyHeight, 8+n*30-2))
+				listHeight = min(branchViewHeight, max(branchEmptyHeight, n*pickerRowHeight))
 			}
 			if key.draft && key.workspaceID != "" && below < float32(locationChrome+listHeight+locationOffset+4) && bounds.Y > below {
 				preferred = myui.SideTop
@@ -334,8 +334,7 @@ func suppressAutoFocusRing(trigger myui.Element, open *myui.Signal[bool]) func()
 }
 
 func locationPanel(panel myui.Element, width float32) {
-	panel.Style(s.Width(width), s.Padding(4), s.Gap(2), s.Radius(8), s.Background(colSurfaceRaised),
-		s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow),
+	panel.Style(s.Width(width), pickerSurface(),
 		s.Enter(s.Opacity(0), s.Y(-3), s.Scale(.985)), s.Exit(s.Opacity(0)),
 		myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.EaseOut}, ExitDuration: 100 * time.Millisecond}))
 }
@@ -350,7 +349,7 @@ func locationProjectRow(ws client.Workspace, title, detail string, selected bool
 
 func locationRowItem(icon *myui.SVG, ws *client.Workspace, title, detail string, selected bool, action func()) myui.Element {
 	row := myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(8),
-		s.MinHeight(28), s.Padding(4, 10), s.Radius(4))
+		s.MinHeight(pickerRowHeight), s.Padding(4, 10), s.Radius(6))
 	if action != nil {
 		row.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover))).Focusable().Role(myui.RoleButton).Label(title).OnClick(action)
 	} else {
@@ -377,19 +376,10 @@ func locationRowItem(icon *myui.SVG, ws *client.Workspace, title, detail string,
 			}
 		})
 	})
+	if selected {
+		row.Children(func() { glyph(icCheck, 14, colBarInk) })
+	}
 	return row
-}
-
-func locationSearch(query *myui.Signal[string], label string) *myui.TextInputElement {
-	var field *myui.TextInputElement
-	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill), s.Height(37), s.Gap(7),
-		s.Padding(0, 8), s.BorderWidth(1, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
-		glyph(icSearch, 14, colTextSecondary)
-		field = myui.TextInput(query).Placeholder(label)
-		field.Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(29), s.Padding(0), s.FontSize(13),
-			s.Background(s.Transparent), s.BorderWidth(0))
-	})
-	return field
 }
 
 func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal[[]client.Worktree], refs func() []locationBranch) {
@@ -498,7 +488,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		submenu(projectIcon, projectWS, project, func() {
 			filter := myui.NewSignal("")
 			debouncedFilter := debouncedString(filter, searchDebounceDelay)
-			locationSearch(filter, [2]string{"搜索项目…", "Search projects…"}[lang])
+			embeddedSearch(filter, func() string { return projFindPlaceholder[lang] }, lang, false)
 			myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Gap(4), s.MaxHeight(180)).Children(func() {
 				myui.Dynamic(func() {
 					q := strings.ToLower(strings.TrimSpace(debouncedFilter.Get()))
@@ -516,7 +506,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				a.draftWorkspaceID.Set("")
 				choose(client.SessionLocation{NoProject: true})
 			})
-			locationRow(icPlus, [2]string{"新建项目", "New project"}[lang], "", false, func() {
+			locationRow(icPlus, a.strPeek().AddProject, "", false, func() {
 				a.locationMenuOpen.Set(false)
 				a.openProjectPicker(h.ID, true, false)
 			})
@@ -562,7 +552,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		})
 
 		debouncedQuery := debouncedString(query, searchDebounceDelay)
-		search := locationSearch(query, [2]string{"搜索分支…", "Search branches…"}[lang])
+		search := embeddedSearch(query, func() string { return branchSearchLabel[lang] }, lang, true)
 		search.AutoFocus()
 		var rows []locationBranch
 		var reveal func(int)
@@ -628,6 +618,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			filter := strings.ToLower(term)
 			rows = nil
 			selectedIndex := 0
+			selectedName := ""
 			for _, ref := range list {
 				name, path, root := ref.name, ref.path, ref.current
 				if !strings.Contains(strings.ToLower(name), filter) {
@@ -636,8 +627,11 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				base := "refs/heads/" + name
 				selected := curLoc.WorktreeBase == base || paths.same(path, curLoc.WorktreePath) || (root && curLoc.WorktreePath == "" && curLoc.WorktreeBase == "")
 				index := len(rows)
-				if selected && filter == "" {
-					selectedIndex = index
+				if selected {
+					selectedName = name
+					if filter == "" {
+						selectedIndex = index
+					}
 				}
 				rows = append(rows, ref)
 			}
@@ -645,7 +639,10 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			if len(rows) > 0 {
 				list := myui.List(rows, func(r locationBranch) string { return r.name }, func(ref locationBranch, r myui.ListRow) {
 					row := locationRow(icGitBranch, ref.name, "", false, func() { pick(ref) })
-					row.Style(s.When(func() bool { return cursor.Get() == r.Index() }, s.Background(colRowSelected))).OnPointerMove(func(x, y float32) { cursor.Set(r.Index()) })
+					row.Style(s.Dynamic(func() s.Attr { return selectableRow(cursor.Get() == r.Index()) })).OnPointerMove(func(x, y float32) { cursor.Set(r.Index()) })
+					if ref.name == selectedName {
+						row.Children(func() { glyph(icCheck, 14, colBarInk) })
+					}
 					if ref.path != "" {
 						tag := isolated
 						if ref.current {
@@ -653,7 +650,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 						}
 						row.Children(func() { myui.Text(tag).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true)) })
 					}
-				}).RowHeight(30).RowStyle(s.Padding(1, 0)).Style(s.Width(s.Fill), s.Height(min(branchViewHeight, len(rows)*30)), s.Background(s.Transparent))
+				}).RowHeight(pickerRowHeight).Style(s.Width(s.Fill), s.Height(min(branchViewHeight, len(rows)*pickerRowHeight)), s.Background(s.Transparent))
 				list.Scrollbars(false)
 				reveal = func(i int) { list.ScrollTo(i, 0) }
 				reveal(selectedIndex)
@@ -663,8 +660,8 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 					hint := [2]string{"此项目的文件夹中还没有分支。", "This project's folder has none yet."}[lang]
 					switch status {
 					case branchesLoading:
-						title = [2]string{"正在加载分支…", "Loading branches…"}[lang]
-						hint = ""
+						loadingMessage([2]string{"正在加载分支…", "Loading branches…"}[lang])
+						return
 					case branchesOffline:
 						title = [2]string{"设备离线", "Device offline"}[lang]
 						hint = [2]string{"设备恢复连接后将显示其分支。", "Its branches show once it's back."}[lang]
@@ -673,16 +670,22 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 						hint = [2]string{"Git 未响应此项目的请求。", "Git didn't answer for this project."}[lang]
 					default:
 						if filter != "" {
-							title = [2]string{"无匹配项", "No matches"}[lang]
-							hint = [2]string{"没有与“" + term + "”匹配的分支", "No branch matches “" + term + "”"}[lang]
+							title = branchNoMatches[lang]
+							hint = ""
 						}
 					}
-					myui.Text(title).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-					if hint != "" {
-						myui.Text(hint).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MaxWidth(246))
-					}
+					branchEmptyMessage(title, hint)
 				})
 			}
 		})
 	})
+}
+
+var branchNoMatches = [2]string{"没有匹配的分支", "No matching branches"}
+
+func branchEmptyMessage(title, hint string) {
+	myui.Text(title).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
+	if hint != "" {
+		myui.Text(hint).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MaxWidth(246))
+	}
 }

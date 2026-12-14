@@ -101,7 +101,7 @@ func (a *App) contextMeter() {
 	myui.Show(open.Get, func() {
 		myui.Shortcut(0, myui.KeyEscape, hide)
 		myui.AttachTo(anchor, myui.Placement{Side: myui.SideTop, Align: s.End, Offset: 8, EdgeMargin: 8}, func(panel myui.Element) {
-			panel.KeepFocus().PassThrough(true).Style(s.Width(248), s.Padding(10, 12, 12, 12), s.Gap(8), s.Radius(8), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow))
+			panel.KeepFocus().PassThrough(true).Style(menuSurface(), s.Width(248), s.Padding(10, 12), s.Gap(8))
 			myui.Dynamic(func() {
 				lang, u := a.lang.Get(), usage.Get()
 				primary, secondary := contextLines(u, lang)

@@ -76,8 +76,8 @@ func (a *App) settingsWorktreesSection() {
 	mgr, hasMgr := a.client.(client.WorktreeCleanupManager)
 
 	myui.Column().Style(s.Gap(20), s.Width(s.Fill)).Children(func() {
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-			myui.Text(func() string { return worktreesPageTitle[a.lang.Get()] }).Style(s.FontSize(20), s.FontWeight(s.Semibold))
+		myui.Row().Style(settingsHeader()).Children(func() {
+			myui.Dynamic(func() { settingsTitle(worktreesPageTitle[a.lang.Get()]) })
 			a.settingsHostSwitcherPill()
 		})
 
@@ -329,8 +329,7 @@ func (a *App) settingsWorktreesSection() {
 
 				if key.connected && !key.supportsCleanup {
 					myui.Row().Style(
-						s.Width(s.Fill), s.Padding(14, 16), s.Radius(12),
-						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+						groupCard(), s.Padding(14, 16),
 					).Children(func() {
 						myui.Text(func() string { return cleanupUnsupported[a.lang.Get()] }).Style(
 							s.FontSize(13), s.TextColor(colTextSecondary),
@@ -339,15 +338,11 @@ func (a *App) settingsWorktreesSection() {
 					return
 				}
 
-				myui.Column().Style(
-					s.Width(s.Fill), s.Radius(12), s.Overflow(s.Clip),
-					s.Background(colSurfaceSubtle),
-					s.BorderWidth(1), s.BorderColor(colHairline),
-				).Disabled(isDisabled).Children(func() {
+				myui.Column().Style(groupCard()).Disabled(isDisabled).Children(func() {
 					// Row 1: Delete worktrees on session delete
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-						s.Padding(14, 16), s.Gap(16), s.Wrap(true),
+						s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(16), s.Wrap(true),
 						s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 					).Children(func() {
 						myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
@@ -366,7 +361,7 @@ func (a *App) settingsWorktreesSection() {
 					// Row 2: Delete merged worktrees
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-						s.Padding(14, 16), s.Gap(16), s.Wrap(true),
+						s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(16), s.Wrap(true),
 						s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 					).Children(func() {
 						myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
@@ -379,7 +374,7 @@ func (a *App) settingsWorktreesSection() {
 					// Row 3: Delete inactive worktrees + days stepper
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-						s.Padding(14, 16), s.Gap(16), s.Wrap(true),
+						s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(16), s.Wrap(true),
 						s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 					).Children(func() {
 						myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
@@ -392,7 +387,7 @@ func (a *App) settingsWorktreesSection() {
 								s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.NoShrink(true),
 							).Disabled(func() bool { return !delInactive.Get() }).Children(func() {
 								decBtn := myui.Row().Style(
-									s.Width(24), s.Height(24), s.Radius(5),
+									s.Width(compactControl), s.Height(compactControl), s.Radius(6),
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 									s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
@@ -406,7 +401,7 @@ func (a *App) settingsWorktreesSection() {
 								}).Style(s.MinWidth(52), s.TextAlign(s.Center), s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true))
 
 								incBtn := myui.Row().Style(
-									s.Width(24), s.Height(24), s.Radius(5),
+									s.Width(compactControl), s.Height(compactControl), s.Radius(6),
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 									s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
@@ -447,7 +442,7 @@ func (a *App) settingsWorktreesSection() {
 						).Children(func() {
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.Padding(14, 16), s.Gap(16), s.Wrap(true),
+								s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(16), s.Wrap(true),
 								s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 							).Children(func() {
 								myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
@@ -459,7 +454,7 @@ func (a *App) settingsWorktreesSection() {
 
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.Padding(14, 16), s.Gap(16), s.Wrap(true),
+								s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(16), s.Wrap(true),
 							).Children(func() {
 								myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
 									myui.Text(func() string { return cleanupRunTitle[a.lang.Get()] }).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
