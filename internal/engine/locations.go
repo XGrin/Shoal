@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -185,6 +186,8 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 		return session, nil, err
 	}
 	if params.WorktreePath != "" {
+		unpin := e.pinWorktreePath(params.WorktreePath)
+		defer unpin()
 		path, err := registeredCheckout(ctx, workspace.RootPath, params.WorktreePath)
 		if err != nil {
 			return protocol.Session{}, nil, err
@@ -208,6 +211,8 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 	}
 	name := uuid.NewString()
 	dir := filepath.Join(root, name)
+	unpin := e.pinWorktreePath(dir)
+	defer unpin()
 	branch := "shoal/" + name
 	var args []string
 	var gitSafetyFlags []string
@@ -241,10 +246,18 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 			_ = exec.CommandContext(cleanup, "git", brArgs...).Run()
 		}
 	}
-	args = append(args, "--", dir, strings.TrimSpace(string(commit)))
+	baseCommit := strings.TrimSpace(string(commit))
+	args = append(args, "--", dir, baseCommit)
 	if err := exec.CommandContext(ctx, "git", args...).Run(); err != nil {
 		cleanupWorktree()
 		return protocol.Session{}, nil, fmt.Errorf("%w: Git could not create the worktree", ErrSessionLocation)
+	}
+	if branch != "" && baseCommit != "" {
+		cfgArgs := append([]string{"-C", workspace.RootPath}, gitSafetyFlags...)
+		cfgArgs = append(cfgArgs, "config", "--local", "branch."+branch+".shoalBase", baseCommit)
+		if err := exec.CommandContext(ctx, "git", cfgArgs...).Run(); err != nil {
+			slog.Warn("failed to record shoalBase for worktree", "branch", branch, "error", err)
+		}
 	}
 	canonicalDir, err := filepath.EvalSymlinks(dir)
 	var session protocol.Session

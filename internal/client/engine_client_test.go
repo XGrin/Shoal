@@ -1155,3 +1155,52 @@ func TestPanelParallelSessions(t *testing.T) {
 		return false
 	})
 }
+
+func TestEngineClientWorktreeCleanupRPC(t *testing.T) {
+	_, _, wsURL, tok := startTestEngineServer(t, &fakeAdapter{provider: protocol.ProviderCodex})
+	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	got, err := c.WorktreeCleanupSettings(ctx, "local")
+	if err != nil {
+		t.Fatalf("WorktreeCleanupSettings: %v", err)
+	}
+	if got != client.DefaultWorktreeCleanupSettings() {
+		t.Fatalf("defaults = %+v, want %+v", got, client.DefaultWorktreeCleanupSettings())
+	}
+
+	want := client.WorktreeCleanupSettings{
+		DeleteOnSessionDelete: true,
+		DeleteMerged:          false,
+		DeleteInactive:        true,
+		InactiveDays:          14,
+		KeepDirtyWorktrees:    false,
+	}
+	saved, err := c.SetWorktreeCleanupSettings(ctx, "local", want)
+	if err != nil {
+		t.Fatalf("SetWorktreeCleanupSettings: %v", err)
+	}
+	if saved != want {
+		t.Fatalf("saved = %+v, want %+v", saved, want)
+	}
+
+	reloaded, err := c.WorktreeCleanupSettings(ctx, "local")
+	if err != nil || reloaded != want {
+		t.Fatalf("reloaded = %+v err=%v, want %+v", reloaded, err, want)
+	}
+
+	res, err := c.RunWorktreeCleanup(ctx, "local")
+	if err != nil {
+		t.Fatalf("RunWorktreeCleanup: %v", err)
+	}
+	if res.Removed != 0 {
+		t.Fatalf("expected 0 removed on empty engine, got %+v", res)
+	}
+}

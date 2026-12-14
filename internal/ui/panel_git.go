@@ -644,7 +644,10 @@ func (p *workspacePanel) gitChangesView() {
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 			s.Cursor(s.CursorPointer), s.MinWidth(38), s.MaxWidth(160), s.Shrink(1),
-		).Disabled(g.busy.Get).Focusable().Role(myui.RoleButton).Label(p.tr("切换分支", "Switch branch")).OnClick(func() {
+		).Disabled(g.busy.Get).Focusable().Role(myui.RoleButton).Label(p.tr("切换分支", "Switch branch"))
+		onBranchActivate := suppressAutoFocusRing(branchAnchor, g.branchMenuOpen)
+		branchAnchor.OnClick(func() {
+			onBranchActivate()
 			if g.busy.Peek() {
 				return
 			}
@@ -711,7 +714,10 @@ func (p *workspacePanel) gitChangesView() {
 					base := myui.Row().Style(
 						s.MinWidth(0), s.Height(26), s.Align(s.Center), s.Gap(4), s.Padding(0, 6), s.Radius(6),
 						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(p.tr("比较对象", "Compare against")).Disabled(g.busy.Get).OnClick(func() {
+					).Focusable().Role(myui.RoleButton).Label(p.tr("比较对象", "Compare against")).Disabled(g.busy.Get)
+					onBaseActivate := suppressAutoFocusRing(base, g.baseMenu)
+					base.OnClick(func() {
+						onBaseActivate()
 						next := !g.baseMenu.Peek()
 						g.baseMenu.Set(next)
 						if next {

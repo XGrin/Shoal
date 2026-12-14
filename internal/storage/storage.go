@@ -676,12 +676,19 @@ func (s *Store) DeleteSession(sessionID string) error {
 // It returns ErrSessionBusy if the session itself or any of its child/side-chat sessions
 // has an active turn or undelivered running subagent task.
 func (s *Store) DeleteSessionTree(sessionID string) ([]string, error) {
+	ids, _, err := s.DeleteSessionTreeWithCWDs(sessionID)
+	return ids, err
+}
+
+// DeleteSessionTreeWithCWDs removes a session tree atomically and returns both the deleted
+// session IDs and the distinct non-empty working directories previously used by those sessions.
+func (s *Store) DeleteSessionTreeWithCWDs(sessionID string) ([]string, []string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 
@@ -693,14 +700,14 @@ WITH RECURSIVE tree(id) AS (
 )
 SELECT id FROM tree`, sessionID, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var childIDs []string
 	for childRows.Next() {
 		var cid string
 		if err := childRows.Scan(&cid); err != nil {
 			childRows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		if cid != sessionID {
 			childIDs = append(childIDs, cid)
@@ -708,7 +715,7 @@ SELECT id FROM tree`, sessionID, sessionID)
 	}
 	if err := childRows.Err(); err != nil {
 		childRows.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	childRows.Close()
 
@@ -726,10 +733,10 @@ SELECT id FROM tree`, sessionID, sessionID)
 		`SELECT COUNT(*) FROM turns WHERE session_id IN (`+placeholders+`) AND state IN (?, ?, ?)`,
 		turnArgs...,
 	).Scan(&activeCount); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if activeCount > 0 {
-		return nil, ErrSessionBusy
+		return nil, nil, ErrSessionBusy
 	}
 
 	subArgs := make([]any, 0, len(allIDs))
@@ -741,11 +748,34 @@ SELECT id FROM tree`, sessionID, sessionID)
 		`SELECT COUNT(*) FROM subagent_tasks WHERE parent_session_id IN (`+placeholders+`) AND dismissed = 0 AND outcome = ''`,
 		subArgs...,
 	).Scan(&activeSubagents); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if activeSubagents > 0 {
-		return nil, ErrSessionBusy
+		return nil, nil, ErrSessionBusy
 	}
+
+	var cwds []string
+	cwdSeen := make(map[string]struct{})
+	cwdRows, err := tx.Query(`SELECT cwd FROM sessions WHERE id IN (`+placeholders+`) AND cwd <> ''`, subArgs...)
+	if err != nil {
+		return nil, nil, err
+	}
+	for cwdRows.Next() {
+		var cwd string
+		if err := cwdRows.Scan(&cwd); err != nil {
+			cwdRows.Close()
+			return nil, nil, err
+		}
+		if _, ok := cwdSeen[cwd]; !ok {
+			cwdSeen[cwd] = struct{}{}
+			cwds = append(cwds, cwd)
+		}
+	}
+	if err := cwdRows.Err(); err != nil {
+		cwdRows.Close()
+		return nil, nil, err
+	}
+	cwdRows.Close()
 
 	if len(childIDs) > 0 {
 		childPlaceholders := strings.Repeat("?,", len(childIDs))
@@ -755,21 +785,70 @@ SELECT id FROM tree`, sessionID, sessionID)
 			delArgs = append(delArgs, id)
 		}
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE id IN (`+childPlaceholders+`)`, delArgs...); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	res, err := tx.Exec(`DELETE FROM sessions WHERE id = ?`, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	return allIDs, cwds, nil
+}
+
+// SessionLocationRef summarizes a persisted session's working directory and activity state for cleanup checks.
+type SessionLocationRef struct {
+	SessionID   string
+	WorkspaceID string
+	CWD         string
+	Active      bool
+	UpdatedAt   time.Time
+}
+
+// ListSessionLocationRefs returns all sessions that have a non-empty CWD along with whether
+// each session currently has an active turn or undelivered subagent task.
+func (s *Store) ListSessionLocationRefs() ([]SessionLocationRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(`
+SELECT s.id, s.workspace_id, s.cwd, s.updated_at,
+	EXISTS(SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?))
+	OR EXISTS(SELECT 1 FROM subagent_tasks st WHERE (st.parent_session_id = s.id OR st.child_session_id = s.id) AND st.dismissed = 0 AND st.outcome = '')
+FROM sessions s
+WHERE s.cwd <> ''`,
+		string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
+	)
+	if err != nil {
 		return nil, err
 	}
-	return allIDs, nil
+	defer rows.Close()
+
+	var refs []SessionLocationRef
+	for rows.Next() {
+		var r SessionLocationRef
+		var updatedMS int64
+		var active int
+		if err := rows.Scan(&r.SessionID, &r.WorkspaceID, &r.CWD, &updatedMS, &active); err != nil {
+			return nil, err
+		}
+		if r.WorkspaceID == scratchWorkspaceID {
+			r.WorkspaceID = ""
+		}
+		r.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+		r.Active = active != 0
+		refs = append(refs, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return refs, nil
 }
 
 // UpdateSession updates mutable session fields and appends a session.updated event.

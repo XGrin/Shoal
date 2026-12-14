@@ -135,3 +135,37 @@ type DelegationOptions struct {
 type DelegationManager interface {
 	Delegate(ctx context.Context, parent SessionKey, opts DelegationOptions) (Session, error)
 }
+
+// WorktreeCleanupSettings controls Engine-side automatic cleanup of Shoal-managed Git worktrees.
+type WorktreeCleanupSettings struct {
+	DeleteOnSessionDelete bool
+	DeleteMerged          bool
+	DeleteInactive        bool
+	InactiveDays          int
+	KeepDirtyWorktrees    bool
+}
+
+// DefaultWorktreeCleanupSettings returns the safe default worktree cleanup policy.
+func DefaultWorktreeCleanupSettings() WorktreeCleanupSettings {
+	return WorktreeCleanupSettings{
+		DeleteOnSessionDelete: true,
+		DeleteMerged:          true,
+		DeleteInactive:        true,
+		InactiveDays:          8,
+		KeepDirtyWorktrees:    true,
+	}
+}
+
+// WorktreeCleanupResult summarizes a completed worktree cleanup sweep.
+type WorktreeCleanupResult struct {
+	Removed       int
+	SkippedDirty  int
+	SkippedActive int
+}
+
+// WorktreeCleanupManager configures and triggers Engine-side worktree cleanup policies.
+type WorktreeCleanupManager interface {
+	WorktreeCleanupSettings(ctx context.Context, hostID string) (WorktreeCleanupSettings, error)
+	SetWorktreeCleanupSettings(ctx context.Context, hostID string, settings WorktreeCleanupSettings) (WorktreeCleanupSettings, error)
+	RunWorktreeCleanup(ctx context.Context, hostID string) (WorktreeCleanupResult, error)
+}

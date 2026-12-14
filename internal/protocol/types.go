@@ -16,7 +16,8 @@ import (
 const (
 	JSONRPCVersion       = "2.0"
 	ProtocolMajor        = 1
-	ProtocolMinor        = 5
+	ProtocolMinor        = 6
+	WorktreeCleanupMinor = 6
 	PanelMinor           = 5
 	ComposerMinor        = 4
 	ProviderSwitchMinor  = 1
@@ -31,6 +32,9 @@ const (
 	MethodSystemShutdown     = "system.shutdown"
 	MethodRemoteAccessStatus = "system.remote.status"
 	MethodRemoteAccessSet    = "system.remote.set"
+	MethodWorktreeCleanupGet = "system.worktree_cleanup.get"
+	MethodWorktreeCleanupSet = "system.worktree_cleanup.set"
+	MethodWorktreeCleanupRun = "system.worktree_cleanup.run"
 	MethodAuthTokenCreate    = "auth.token.create"
 	MethodAuthTokenList      = "auth.token.list"
 	MethodAuthTokenRevoke    = "auth.token.revoke"
@@ -801,4 +805,41 @@ type ProviderConfigureParams struct {
 
 type ProviderInstallParams struct {
 	Provider Provider `json:"provider"`
+}
+
+// WorktreeCleanupSettings controls Engine-side automatic cleanup of Shoal-managed Git worktrees.
+type WorktreeCleanupSettings struct {
+	DeleteOnSessionDelete bool `json:"delete_on_session_delete"`
+	DeleteMerged          bool `json:"delete_merged"`
+	DeleteInactive        bool `json:"delete_inactive"`
+	InactiveDays          int  `json:"inactive_days"`
+	KeepDirtyWorktrees    bool `json:"keep_dirty_worktrees"`
+}
+
+// DefaultWorktreeCleanupSettings returns Shoal's safe defaults for worktree cleanup.
+func DefaultWorktreeCleanupSettings() WorktreeCleanupSettings {
+	return WorktreeCleanupSettings{
+		DeleteOnSessionDelete: true,
+		DeleteMerged:          true,
+		DeleteInactive:        true,
+		InactiveDays:          8,
+		KeepDirtyWorktrees:    true,
+	}
+}
+
+// Normalize clamps user-supplied cleanup settings into valid bounds.
+func (s WorktreeCleanupSettings) Normalize() WorktreeCleanupSettings {
+	if s.InactiveDays < 1 {
+		s.InactiveDays = 1
+	} else if s.InactiveDays > 365 {
+		s.InactiveDays = 365
+	}
+	return s
+}
+
+// WorktreeCleanupResult summarizes a completed worktree cleanup sweep.
+type WorktreeCleanupResult struct {
+	Removed       int `json:"removed"`
+	SkippedDirty  int `json:"skipped_dirty,omitempty"`
+	SkippedActive int `json:"skipped_active,omitempty"`
 }

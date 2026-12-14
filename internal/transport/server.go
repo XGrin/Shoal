@@ -594,6 +594,38 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 		}
 		c.sendResult(req.ID, map[string]bool{"revoked": true})
 
+	case protocol.MethodWorktreeCleanupGet:
+		cfg, err := c.srv.eng.WorktreeCleanupSettings()
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, cfg)
+
+	case protocol.MethodWorktreeCleanupSet:
+		var p protocol.WorktreeCleanupSettings
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid system.worktree_cleanup.set params")
+			return
+		}
+		cfg, err := c.srv.eng.SetWorktreeCleanupSettings(p)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, cfg)
+
+	case protocol.MethodWorktreeCleanupRun:
+		reqID := req.ID
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.RunWorktreeCleanup(c.ctx)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
+
 	case protocol.MethodWorkspaceList:
 		list, err := c.srv.eng.ListWorkspaces()
 		if err != nil {
@@ -796,11 +828,16 @@ func (c *clientConn) dispatch(req protocol.RPCMessage) {
 			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.delete params")
 			return
 		}
-		if err := c.srv.eng.DeleteSession(p.SessionID); err != nil {
-			c.sendMappedError(req.ID, err)
-			return
-		}
-		c.sendResult(req.ID, map[string]bool{"deleted": true})
+		// Run asynchronously because session deletion may remove a managed Git worktree.
+		reqID := req.ID
+		sessID := p.SessionID
+		c.runAsync(reqID, func() {
+			if err := c.srv.eng.DeleteSession(sessID); err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, map[string]bool{"deleted": true})
+		})
 
 	case protocol.MethodSessionDelegate:
 		var p protocol.DelegateParams

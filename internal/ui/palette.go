@@ -178,6 +178,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, hosts []
 		{cp.Settings + ": " + cp.Devices, settingsSecHosts},
 		{cp.Settings + ": " + cp.Agents, settingsSecProviders},
 		{cp.Settings + ": " + cp.Workspaces, settingsSecWorkspaces},
+		{cp.Settings + ": " + worktreesPageTitle[lang], settingsSecWorktrees},
 		{cp.Settings + ": " + cp.Shortcuts, settingsSecShortcuts},
 		{cp.Settings + ": " + sideActivity[lang], settingsSecActivity},
 	}

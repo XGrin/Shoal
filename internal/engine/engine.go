@@ -44,10 +44,11 @@ var (
 
 // Config configures a Headless Engine instance.
 type Config struct {
-	DataDir         string
-	Adapters        []harness.Adapter
-	CancelGrace     time.Duration
-	ApprovalTimeout time.Duration
+	DataDir                 string
+	Adapters                []harness.Adapter
+	CancelGrace             time.Duration
+	ApprovalTimeout         time.Duration
+	WorktreeCleanupInterval time.Duration
 }
 
 // Subscription delivers ordered SessionEvents to one consumer with slow-client eviction signaling.
@@ -123,16 +124,20 @@ type wakeRetryState struct {
 // Engine is the authoritative Headless Shoal service managing SQLite state,
 // Agent subprocess lifecycles, and ordered per-session event fanout.
 type Engine struct {
-	turnTreeMu      sync.Mutex
-	dataDir         string
-	engineID        string
-	hostname        string
-	lock            *platform.InstanceLock
-	store           *storage.Store
-	adapters        map[protocol.Provider]harness.Adapter
-	cancelGrace     time.Duration
-	approvalTimeout time.Duration
-	wakeRetryDelay  time.Duration
+	turnTreeMu            sync.Mutex
+	cleanupMu             sync.Mutex
+	pinMu                 sync.Mutex
+	inFlightWorktrees     map[string]int
+	dataDir               string
+	engineID              string
+	hostname              string
+	lock                  *platform.InstanceLock
+	store                 *storage.Store
+	adapters              map[protocol.Provider]harness.Adapter
+	cancelGrace           time.Duration
+	approvalTimeout       time.Duration
+	wakeRetryDelay        time.Duration
+	worktreeSweepInterval time.Duration
 
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
@@ -216,29 +221,32 @@ func Open(cfg Config) (*Engine, error) {
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	e := &Engine{
-		dataDir:             cfg.DataDir,
-		engineID:            engineID,
-		hostname:            hostname,
-		lock:                lock,
-		store:               st,
-		adapters:            adapters,
-		cancelGrace:         cancelGrace,
-		approvalTimeout:     approvalTimeout,
-		wakeRetryDelay:      defaultWakeRetryDelay,
-		baseCtx:             baseCtx,
-		baseCancel:          baseCancel,
-		subagentWake:        make(chan struct{}, 1),
-		wakeFailures:        make(map[string]wakeRetryState),
-		wakeTurns:           make(map[string]bool),
-		live:                make(map[string]*liveSession),
-		pendingTitles:       make(map[string]string),
-		cancelPending:       make(map[string]bool),
-		turnCancels:         make(map[string]context.CancelFunc),
-		subs:                make(map[string]map[string]*subscriber),
-		sessionDeletedHooks: make(map[uint64]func(sessionID string)),
+		inFlightWorktrees:     make(map[string]int),
+		dataDir:               cfg.DataDir,
+		engineID:              engineID,
+		hostname:              hostname,
+		lock:                  lock,
+		store:                 st,
+		adapters:              adapters,
+		cancelGrace:           cancelGrace,
+		approvalTimeout:       approvalTimeout,
+		wakeRetryDelay:        defaultWakeRetryDelay,
+		worktreeSweepInterval: cfg.WorktreeCleanupInterval,
+		baseCtx:               baseCtx,
+		baseCancel:            baseCancel,
+		subagentWake:          make(chan struct{}, 1),
+		wakeFailures:          make(map[string]wakeRetryState),
+		wakeTurns:             make(map[string]bool),
+		live:                  make(map[string]*liveSession),
+		pendingTitles:         make(map[string]string),
+		cancelPending:         make(map[string]bool),
+		turnCancels:           make(map[string]context.CancelFunc),
+		subs:                  make(map[string]map[string]*subscriber),
+		sessionDeletedHooks:   make(map[uint64]func(sessionID string)),
 	}
-	e.wg.Add(1)
+	e.wg.Add(2)
 	go e.superviseSubagents()
+	go e.runWorktreeCleanupLoop()
 	e.scheduleSubagentWake()
 	return e, nil
 }
@@ -576,7 +584,7 @@ func (e *Engine) DeleteSession(sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return fmt.Errorf("session_id is required")
 	}
-	deletedIDs, err := e.store.DeleteSessionTree(sessionID)
+	deletedIDs, deletedCWDs, err := e.store.DeleteSessionTreeWithCWDs(sessionID)
 	if err != nil {
 		return err
 	}
@@ -618,6 +626,7 @@ func (e *Engine) DeleteSession(sessionID string) error {
 			fn(id)
 		}
 	}
+	e.scheduleDeletedSessionCleanup(deletedCWDs, closedSessions)
 	return nil
 }
 
@@ -1062,6 +1071,8 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 		}
 	}
 	cwd := sess.CWD
+	unpinWorktree := func() {}
+	defer func() { unpinWorktree() }()
 	if sess.WorkspaceID != "" {
 		ws, err := e.store.GetWorkspace(sess.WorkspaceID)
 		if err != nil {
@@ -1074,6 +1085,34 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 		}
 		if cwd == "" {
 			cwd = ws.RootPath
+		} else if cwd != ws.RootPath {
+			unpinWorktree = e.pinWorktreePath(cwd)
+			wtCtx, cancelWT := context.WithTimeout(e.baseCtx, 30*time.Second)
+			e.liveMu.Lock()
+			cancelled := e.cancelPending[turnID]
+			if !cancelled {
+				e.turnCancels[turnID] = cancelWT
+			}
+			e.liveMu.Unlock()
+			if cancelled {
+				cancelWT()
+				e.consumeCancelPending(turnID)
+				e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
+				return
+			}
+			wtErr := e.ensureManagedWorktreeReady(wtCtx, ws.RootPath, sess)
+			e.liveMu.Lock()
+			delete(e.turnCancels, turnID)
+			e.liveMu.Unlock()
+			cancelWT()
+			if wtErr != nil {
+				if e.consumeCancelPending(turnID) || wtCtx.Err() == context.Canceled {
+					e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
+					return
+				}
+				e.failTurn(nil, sessionID, turnID, wtErr.Error())
+				return
+			}
 		}
 	} else {
 		// Genuine no-project session: ensure its scratch directory exists on disk.

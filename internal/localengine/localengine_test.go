@@ -193,3 +193,43 @@ func TestEnsureRunningRecoversFromStaleDiscoveryHitBy401Server(t *testing.T) {
 		t.Fatalf("expected Probe to fail after Stop")
 	}
 }
+
+func TestShouldRestartOutdatedLocal(t *testing.T) {
+	dataDir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	ep, spawned, err := EnsureRunning(ctx, Config{
+		DataDir:         dataDir,
+		AllowSelfDaemon: true,
+		ReadyTimeout:    8 * time.Second,
+	})
+	if err != nil || !spawned {
+		t.Fatalf("EnsureRunning: spawned=%v err=%v", spawned, err)
+	}
+	defer func() {
+		_ = Stop(context.Background(), dataDir, "")
+		terminatePID(ep.PID)
+	}()
+
+	// 1. Current ProtocolMinor never triggers restart.
+	if shouldRestartOutdatedLocal(ctx, Config{DataDir: dataDir, AllowSelfDaemon: true}, ep) {
+		t.Fatal("expected current-version daemon not to restart")
+	}
+
+	// 2. Older ProtocolMinor with bundled self-daemon & idle sessions triggers restart.
+	oldEP := ep
+	oldEP.Hello.ProtocolMinor = protocol.ProtocolMinor - 1
+	if !shouldRestartOutdatedLocal(ctx, Config{DataDir: dataDir, AllowSelfDaemon: true}, oldEP) {
+		t.Fatal("expected idle outdated self-daemon to trigger restart")
+	}
+
+	// 3. Explicit external shoald binary path must not trigger self-daemon restart loop.
+	fakeShoald := filepath.Join(t.TempDir(), "shoald")
+	if err := os.WriteFile(fakeShoald, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if shouldRestartOutdatedLocal(ctx, Config{DataDir: dataDir, ShoaldPath: fakeShoald, AllowSelfDaemon: true}, oldEP) {
+		t.Fatal("expected external shoald path not to trigger self-daemon restart")
+	}
+}

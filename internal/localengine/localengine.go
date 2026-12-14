@@ -163,24 +163,34 @@ func EnsureRunning(ctx context.Context, cfg Config) (Endpoint, bool, error) {
 	// 1. Check whether a live Engine currently holds the dataDir instance lock.
 	if _, held := platform.HolderPID(cfg.DataDir); held {
 		if ep, err := probeLocked(ctx, cfg.DataDir, cfg.TokenFile, 0); err == nil {
-			return ep, false, nil
+			if !shouldRestartOutdatedLocal(ctx, cfg, ep) {
+				return ep, false, nil
+			}
+			// An older bundled self-daemon with no active turns is running; restart it cleanly so
+			// newly added RPC methods match the current desktop binary.
+			if stopErr := Stop(ctx, cfg.DataDir, cfg.TokenFile); stopErr != nil {
+				return ep, false, nil
+			}
 		} else if errors.Is(err, rpcclient.ErrAuthFailed) {
 			return Endpoint{}, false, fmt.Errorf("local engine rejected bearer token in %s: %w", cfg.DataDir, err)
-		}
-
-		// Lock is held by a starting Engine (e.g. running migrations); wait briefly for engine.json.
-		waitCtx, cancel := context.WithTimeout(ctx, lockWaitTimeout)
-		ep, err := pollUntilReady(waitCtx, cfg.DataDir, cfg.TokenFile, 0)
-		cancel()
-		if err == nil {
-			return ep, false, nil
-		}
-		if errors.Is(err, rpcclient.ErrAuthFailed) {
-			return Endpoint{}, false, err
-		}
-		// If lock is STILL held after wait, do not spawn a guaranteed-to-fail duplicate.
-		if _, stillHeld := platform.HolderPID(cfg.DataDir); stillHeld {
-			return Endpoint{}, false, fmt.Errorf("local engine holds lock in %s but is not responding: %w", cfg.DataDir, err)
+		} else {
+			// Lock is held by a starting Engine (e.g. running migrations); wait briefly for engine.json.
+			waitCtx, cancel := context.WithTimeout(ctx, lockWaitTimeout)
+			ep, err := pollUntilReady(waitCtx, cfg.DataDir, cfg.TokenFile, 0)
+			cancel()
+			if err == nil {
+				if !shouldRestartOutdatedLocal(ctx, cfg, ep) {
+					return ep, false, nil
+				}
+				if stopErr := Stop(ctx, cfg.DataDir, cfg.TokenFile); stopErr != nil {
+					return ep, false, nil
+				}
+			} else if errors.Is(err, rpcclient.ErrAuthFailed) {
+				return Endpoint{}, false, err
+			} else if _, stillHeld := platform.HolderPID(cfg.DataDir); stillHeld {
+				// If lock is STILL held after wait, do not spawn a guaranteed-to-fail duplicate.
+				return Endpoint{}, false, fmt.Errorf("local engine holds lock in %s but is not responding: %w", cfg.DataDir, err)
+			}
 		}
 	} else {
 		// Lock is not held: any leftover engine.json is guaranteed stale (e.g. SIGKILL / TerminateProcess).
@@ -240,7 +250,9 @@ func Stop(ctx context.Context, dataDir, tokenFile string) error {
 	_ = c.Close()
 
 	// Wait for the daemon to exit and release its instance lock before reporting success.
-	deadline := time.NewTimer(3 * time.Second)
+	// Align with daemon shutdown (5s HTTP drain + 8s Engine CancelGrace).
+	const stopLockTimeout = 15 * time.Second
+	deadline := time.NewTimer(stopLockTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
@@ -258,10 +270,50 @@ func Stop(ctx context.Context, dataDir, tokenFile string) error {
 			if shutErr != nil {
 				return shutErr
 			}
-			return fmt.Errorf("local engine did not release instance lock within 3s")
+			return fmt.Errorf("local engine did not release instance lock within %s", stopLockTimeout)
 		case <-ticker.C:
 		}
 	}
+}
+
+// shouldRestartOutdatedLocal returns true only when the running local daemon has an older
+// ProtocolMinor than this binary, ResolveCommand will launch our bundled self-daemon (guaranteeing
+// an actual upgrade rather than respawning an outdated PATH shoald in a loop), and no turn is active.
+func shouldRestartOutdatedLocal(ctx context.Context, cfg Config, ep Endpoint) bool {
+	if ep.Hello.ProtocolMinor >= protocol.ProtocolMinor {
+		return false
+	}
+	_, args, err := ResolveCommand(cfg)
+	if err != nil {
+		return false
+	}
+	selfDaemon := false
+	for _, a := range args {
+		if a == "--shoal-engine-daemon" {
+			selfDaemon = true
+			break
+		}
+	}
+	if !selfDaemon {
+		return false
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	c, err := rpcclient.Dial(checkCtx, ep.URL, ep.Token)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	var res protocol.SessionListResult
+	if err := c.Call(checkCtx, protocol.MethodSessionList, protocol.SessionListParams{Limit: 500}, &res); err != nil {
+		return false
+	}
+	for _, sess := range res.Sessions {
+		if sess.ActiveTurnID != "" || sess.WaitingForSubagents {
+			return false
+		}
+	}
+	return true
 }
 
 // ResolveCommand finds the local shoald executable and builds its startup argument vector.

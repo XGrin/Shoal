@@ -1041,6 +1041,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	hc.host.SupportsComposer = hello.ProtocolMinor >= protocol.ComposerMinor
 	hc.host.SupportsProviderSwitch = hello.ProtocolMinor >= protocol.ProviderSwitchMinor
 	hc.host.SupportsPanel = hello.ProtocolMinor >= protocol.PanelMinor
+	hc.host.SupportsWorktreeCleanup = hello.ProtocolMinor >= protocol.WorktreeCleanupMinor
 	hc.host.SupportsSessionLocations = hello.ProtocolMinor >= protocol.SessionLocationMinor
 	hc.host.SupportsDelegation = hello.ProtocolMinor >= protocol.DelegationMinor
 	hc.host.ConnState = ConnConnected
@@ -1615,6 +1616,72 @@ func (c *EngineClient) Worktrees(ctx context.Context, hostID, workspaceID string
 		out[i] = Worktree{Head: tree.Head, Repository: tree.Repository, Path: tree.Path, Branch: tree.Branch, Branches: tree.Branches}
 	}
 	return out, nil
+}
+
+func toClientCleanupSettings(in protocol.WorktreeCleanupSettings) WorktreeCleanupSettings {
+	return WorktreeCleanupSettings{
+		DeleteOnSessionDelete: in.DeleteOnSessionDelete,
+		DeleteMerged:          in.DeleteMerged,
+		DeleteInactive:        in.DeleteInactive,
+		InactiveDays:          in.InactiveDays,
+		KeepDirtyWorktrees:    in.KeepDirtyWorktrees,
+	}
+}
+
+func toProtocolCleanupSettings(in WorktreeCleanupSettings) protocol.WorktreeCleanupSettings {
+	return protocol.WorktreeCleanupSettings{
+		DeleteOnSessionDelete: in.DeleteOnSessionDelete,
+		DeleteMerged:          in.DeleteMerged,
+		DeleteInactive:        in.DeleteInactive,
+		InactiveDays:          in.InactiveDays,
+		KeepDirtyWorktrees:    in.KeepDirtyWorktrees,
+	}
+}
+
+func (c *EngineClient) WorktreeCleanupSettings(ctx context.Context, hostID string) (WorktreeCleanupSettings, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return WorktreeCleanupSettings{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var out protocol.WorktreeCleanupSettings
+	if err := rpc.Call(callCtx, protocol.MethodWorktreeCleanupGet, nil, &out); err != nil {
+		return WorktreeCleanupSettings{}, mapRPCError(err)
+	}
+	return toClientCleanupSettings(out), nil
+}
+
+func (c *EngineClient) SetWorktreeCleanupSettings(ctx context.Context, hostID string, settings WorktreeCleanupSettings) (WorktreeCleanupSettings, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return WorktreeCleanupSettings{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var out protocol.WorktreeCleanupSettings
+	if err := rpc.Call(callCtx, protocol.MethodWorktreeCleanupSet, toProtocolCleanupSettings(settings), &out); err != nil {
+		return WorktreeCleanupSettings{}, mapRPCError(err)
+	}
+	return toClientCleanupSettings(out), nil
+}
+
+func (c *EngineClient) RunWorktreeCleanup(ctx context.Context, hostID string) (WorktreeCleanupResult, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return WorktreeCleanupResult{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	var out protocol.WorktreeCleanupResult
+	if err := rpc.Call(callCtx, protocol.MethodWorktreeCleanupRun, nil, &out); err != nil {
+		return WorktreeCleanupResult{}, mapRPCError(err)
+	}
+	return WorktreeCleanupResult{
+		Removed:       out.Removed,
+		SkippedDirty:  out.SkippedDirty,
+		SkippedActive: out.SkippedActive,
+	}, nil
 }
 
 func (c *EngineClient) CreateSessionAt(ctx context.Context, hostID, workspaceID string, provider Provider, model string, location SessionLocation) (Session, error) {

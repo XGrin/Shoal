@@ -17,6 +17,7 @@ const (
 	settingsSecWorkspaces = 3
 	settingsSecShortcuts  = 4
 	settingsSecActivity   = 5
+	settingsSecWorktrees  = 6
 )
 
 // Shared by the sidebar, the search palette and the settings navigation.
@@ -27,6 +28,7 @@ var settingsIcons = [...]*myui.SVG{
 	settingsSecWorkspaces: icFolder,
 	settingsSecShortcuts:  icKeyboard,
 	settingsSecActivity:   icInbox,
+	settingsSecWorktrees:  icWorktree,
 }
 
 // desktopSettingsView mirrors Zeron's full-pane framed settings layout (zeron-10-settings-appearance.png),
@@ -123,7 +125,8 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 								showHosts := matches(cp.Devices, cp.AddRemoteHost, "hosts", "remote", "wss")
 								showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
 								showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
-								if showHosts || showProviders || showWorkspaces {
+								showWorktrees := matches(worktreesPageTitle[lang], cleanupTitle[lang], cleanupDelSessTitle[lang], cleanupMergedTitle[lang], cleanupInactTitle[lang], cleanupSearchTerms[0], cleanupSearchTerms[1])
+								if showHosts || showProviders || showWorkspaces || showWorktrees {
 									myui.Column().Style(s.Gap(2)).Children(func() {
 										settingsGroupLabel(cp.SettingsGroupDevices)
 										if showHosts {
@@ -139,6 +142,11 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 										if showWorkspaces {
 											settingsNavRow(settingsIcons[settingsSecWorkspaces], func() string { return a.str().Workspaces }, func() bool { return a.settingsSection.Get() == settingsSecWorkspaces }, func() {
 												a.visitSettings(settingsSecWorkspaces)
+											})
+										}
+										if showWorktrees {
+											settingsNavRow(settingsIcons[settingsSecWorktrees], func() string { return worktreesPageTitle[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecWorktrees }, func() {
+												a.visitSettings(settingsSecWorktrees)
 											})
 										}
 									})
@@ -165,6 +173,8 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 									a.settingsProvidersSection()
 								case settingsSecWorkspaces:
 									a.settingsWorkspacesSection()
+								case settingsSecWorktrees:
+									a.settingsWorktreesSection()
 								case settingsSecShortcuts:
 									a.settingsShortcutsSection()
 								default:
@@ -189,13 +199,12 @@ func settingsGroupLabel(title string) {
 // mobileSettingsContent renders the stacked grouped settings inside a mobile bottom Sheet.
 // Hosts come first on mobile so remote WSS pairing is immediately visible without scrolling.
 func (a *App) mobileSettingsContent() {
-	myui.Dynamic(func() {
-		myui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
-			a.settingsHostsSection(true)
-			a.settingsProvidersSection()
-			a.settingsWorkspacesSection()
-			a.settingsAppearanceSection()
-		})
+	myui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
+		myui.Dynamic(func() { a.settingsHostsSection(true) })
+		myui.Dynamic(func() { a.settingsProvidersSection() })
+		a.settingsWorkspacesSection()
+		a.settingsWorktreesSection()
+		myui.Dynamic(func() { a.settingsAppearanceSection() })
 	})
 }
 

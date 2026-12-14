@@ -962,7 +962,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	if !tt.HasText("操作") {
 		t.Fatalf("expected command palette groups; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("设置 6"); err != nil {
+	if err := tt.Click("设置 7"); err != nil {
 		t.Fatalf("click Settings scope tab in palette: %v", err)
 	}
 	tt.Frame()

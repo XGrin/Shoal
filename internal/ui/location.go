@@ -233,7 +233,9 @@ func (a *App) locationTrigger(showLabels func() bool) {
 			}
 			return label()
 		})
+		onActivate := suppressAutoFocusRing(button, a.locationMenuOpen)
 		button.OnClick(func() {
+			onActivate()
 			h := a.chatTargetHostPeek()
 			if key.draft && !h.SupportsSessionLocations {
 				a.openProjectPicker(h.ID, true, false)
@@ -276,6 +278,59 @@ func (a *App) locationTrigger(showLabels func() bool) {
 			}, myui.Placement{Side: preferred, Align: s.Start, Offset: locationOffset})
 		})
 	})
+}
+
+// suppressAutoFocusRing prevents a popover's AutoFocus text field from leaving
+// a keyboard focus ring on a pointer-clicked trigger when MyGo's popLayer restores
+// focus on close. Callers must not attach another OnFocus handler to trigger because
+// MyGo's Element.OnFocus replaces previous handlers.
+// Follow-up: upstream MyGo popLayer should restore the trigger's pre-open focusVisible.
+func suppressAutoFocusRing(trigger myui.Element, open *myui.Signal[bool]) func() {
+	ctx := myui.Current()
+	hidden := false
+	mounted := true
+	var cancel func()
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+	}
+	myui.OnCleanup(func() {
+		mounted = false
+		stop()
+	})
+	restore := func() {
+		if hidden {
+			hidden = false
+			trigger.FocusRing(true)
+		}
+	}
+	trigger.OnFocus(func(focused bool) {
+		if !focused && !open.Peek() {
+			restore()
+		}
+	})
+	myui.Watch(open.Get, func(isOpen, _ bool) {
+		stop()
+		if !isOpen && hidden {
+			cancel = ctx.After(0, func() {
+				cancel = nil
+				if mounted && !open.Peek() && !trigger.Focused() {
+					restore()
+				}
+			})
+		}
+	})
+	return func() {
+		stop()
+		if !trigger.FocusVisible() {
+			hidden = true
+			trigger.FocusRing(false)
+		} else {
+			restore()
+		}
+	}
 }
 
 func locationPanel(panel myui.Element, width float32) {
@@ -364,7 +419,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			}
 			locationProjectRow(ws, ws.Name, "", false, nil)
 			if sess.CWD != "" && !paths.same(sess.CWD, ws.RootPath) {
-				locationRow(icGitBranch, isolated, "", false, nil)
+				locationRow(icWorktree, isolated, "", false, nil)
 			} else {
 				locationRow(icFolder, local, "", false, nil)
 			}
@@ -472,7 +527,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		loc := a.draftLocation.Peek()
 		title, icon := local, icFolder
 		if loc.NewWorktree || loc.WorktreePath != "" {
-			title, icon = isolated, icGitBranch
+			title, icon = isolated, icWorktree
 		}
 		submenu(icon, nil, title, func() {
 			setMode := func(newTree bool) {
@@ -501,19 +556,9 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			}
 			locationRow(icFolder, local, [2]string{"在项目自己的文件夹中工作。", "Work in the project folder."}[lang],
 				icon == icFolder, func() { setMode(false) })
-			locationRow(icGitBranch, isolated, [2]string{"拥有独立分支的隔离副本。", "An isolated copy with its own branch."}[lang],
-				loc.NewWorktree, func() { setMode(true) }).
+			locationRow(icWorktree, isolated, [2]string{"拥有独立分支的隔离副本。", "An isolated copy with its own branch."}[lang],
+				icon == icWorktree, func() { setMode(true) }).
 				Disabled(func() bool { return state.Get() != branchesReady || len(trees.Get()) == 0 })
-			myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
-				myui.Dynamic(func() {
-					for _, tree := range trees.Get() {
-						if paths.same(tree.Path, ws.RootPath) {
-							continue
-						}
-						locationRow(icGitBranch, checkoutRef(tree), paths.base(tree.Path), paths.same(tree.Path, loc.WorktreePath), func() { choose(client.SessionLocation{WorktreePath: tree.Path}) })
-					}
-				})
-			})
 		})
 
 		debouncedQuery := debouncedString(query, searchDebounceDelay)
@@ -612,7 +657,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				reveal = func(i int) { list.ScrollTo(i, 0) }
 				reveal(selectedIndex)
 			} else {
-				myui.Column().Style(s.Height(branchEmptyHeight), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Draw(branchLandscape).Children(func() {
+				myui.Column().Style(s.Height(branchEmptyHeight), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 					title := [2]string{"没有分支", "No branches"}[lang]
 					hint := [2]string{"此项目的文件夹中还没有分支。", "This project's folder has none yet."}[lang]
 					switch status {
@@ -639,24 +684,4 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			}
 		})
 	})
-}
-
-// Keep the middle clear for the two localized lines.
-func branchLandscape(p *myui.Painter, r myui.Rect) {
-	var marks myui.Path
-	for i := 0; i < 44; i++ {
-		x := r.X + 3 + float32(i)*(r.W-6)/43
-		for j := 0; j < 15; j++ {
-			n := (i*31 + j*17 + i*j*7) % 23
-			if (j >= 3 && j <= 10 && i > 2 && i < 41) || n < 5 || (j < 3 && n < 13) {
-				continue
-			}
-			y := r.Y + 5 + float32(j)*7.8
-			marks.MoveTo(x-1.7, y).LineTo(x+1.7, y)
-			if n > 17 {
-				marks.MoveTo(x, y-1.7).LineTo(x, y+1.7)
-			}
-		}
-	}
-	p.StrokePath(&marks, 0.85, colHairlineFirm)
 }

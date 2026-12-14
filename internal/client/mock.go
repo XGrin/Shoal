@@ -35,18 +35,19 @@ type MockOptions struct {
 // MockClient is an in-memory implementation of Client with realistic multi-host
 // workspaces, streaming Markdown, tool events, approvals, and a 1,000-item session.
 type MockClient struct {
-	mu           sync.Mutex
-	opts         MockOptions
-	hosts        []Host
-	workspaces   map[string][]Workspace
-	sessions     map[SessionKey]*Session
-	sessionOrder []SessionKey
-	items        map[SessionKey][]*Item
-	diffs        map[SessionKey][]DiffFile
-	activeCancel map[SessionKey]context.CancelFunc
-	subs         map[uint64]func(Event)
-	nextSub      uint64
-	nextID       atomic.Int64
+	mu              sync.Mutex
+	opts            MockOptions
+	hosts           []Host
+	workspaces      map[string][]Workspace
+	sessions        map[SessionKey]*Session
+	sessionOrder    []SessionKey
+	items           map[SessionKey][]*Item
+	diffs           map[SessionKey][]DiffFile
+	activeCancel    map[SessionKey]context.CancelFunc
+	cleanupSettings map[string]WorktreeCleanupSettings
+	subs            map[uint64]func(Event)
+	nextSub         uint64
+	nextID          atomic.Int64
 }
 
 // NewMockClient builds a populated Phase 1 prototype data store.
@@ -55,17 +56,66 @@ func NewMockClient(opts MockOptions) *MockClient {
 		opts.StreamInterval = 32 * time.Millisecond
 	}
 	m := &MockClient{
-		opts:         opts,
-		workspaces:   make(map[string][]Workspace),
-		sessions:     make(map[SessionKey]*Session),
-		items:        make(map[SessionKey][]*Item),
-		diffs:        make(map[SessionKey][]DiffFile),
-		activeCancel: make(map[SessionKey]context.CancelFunc),
-		subs:         make(map[uint64]func(Event)),
+		opts:            opts,
+		workspaces:      make(map[string][]Workspace),
+		sessions:        make(map[SessionKey]*Session),
+		items:           make(map[SessionKey][]*Item),
+		diffs:           make(map[SessionKey][]DiffFile),
+		activeCancel:    make(map[SessionKey]context.CancelFunc),
+		cleanupSettings: make(map[string]WorktreeCleanupSettings),
+		subs:            make(map[uint64]func(Event)),
 	}
 	m.nextID.Store(5000)
 	m.seed()
 	return m
+}
+
+func (m *MockClient) WorktreeCleanupSettings(_ context.Context, hostID string) (WorktreeCleanupSettings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.requireConnectedHostLocked(hostID); err != nil {
+		return WorktreeCleanupSettings{}, err
+	}
+	if cfg, ok := m.cleanupSettings[hostID]; ok {
+		return cfg, nil
+	}
+	return DefaultWorktreeCleanupSettings(), nil
+}
+
+func (m *MockClient) SetWorktreeCleanupSettings(_ context.Context, hostID string, settings WorktreeCleanupSettings) (WorktreeCleanupSettings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.requireConnectedHostLocked(hostID); err != nil {
+		return WorktreeCleanupSettings{}, err
+	}
+	if settings.InactiveDays < 1 {
+		settings.InactiveDays = 1
+	} else if settings.InactiveDays > 365 {
+		settings.InactiveDays = 365
+	}
+	m.cleanupSettings[hostID] = settings
+	return settings, nil
+}
+
+func (m *MockClient) RunWorktreeCleanup(_ context.Context, hostID string) (WorktreeCleanupResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.requireConnectedHostLocked(hostID); err != nil {
+		return WorktreeCleanupResult{}, err
+	}
+	return WorktreeCleanupResult{}, nil
+}
+
+func (m *MockClient) requireConnectedHostLocked(hostID string) error {
+	for _, h := range m.hosts {
+		if h.ID == hostID {
+			if h.ConnState != ConnConnected {
+				return ErrHostOffline
+			}
+			return nil
+		}
+	}
+	return ErrHostNotFound
 }
 
 func (m *MockClient) Hosts() []Host {
@@ -923,28 +973,30 @@ func (m *MockClient) seed() {
 
 	m.hosts = []Host{
 		{
-			ID:            "local-mac",
-			Name:          "macOS",
-			Kind:          HostLocal,
-			Address:       "unix://~/Library/Application Support/Shoal/shoald.sock",
-			OS:            "darwin/arm64",
-			ConnState:     ConnConnected,
-			EngineVersion: "0.1.0-phase1",
-			LatencyMS:     1,
-			LastSyncedAt:  now,
-			Providers:     defaultProviders,
+			ID:                      "local-mac",
+			Name:                    "macOS",
+			Kind:                    HostLocal,
+			Address:                 "unix://~/Library/Application Support/Shoal/shoald.sock",
+			OS:                      "darwin/arm64",
+			ConnState:               ConnConnected,
+			EngineVersion:           "0.1.0-phase1",
+			SupportsWorktreeCleanup: true,
+			LatencyMS:               1,
+			LastSyncedAt:            now,
+			Providers:               defaultProviders,
 		},
 		{
-			ID:            "nas-linux",
-			Name:          "homelab-nas",
-			Kind:          HostRemote,
-			Address:       "wss://100.64.0.18:7420",
-			OS:            "linux/arm64",
-			ConnState:     ConnConnected,
-			EngineVersion: "0.1.0-phase1",
-			LatencyMS:     24,
-			LastSyncedAt:  now.Add(-12 * time.Second),
-			Providers:     defaultProviders,
+			ID:                      "nas-linux",
+			Name:                    "homelab-nas",
+			Kind:                    HostRemote,
+			Address:                 "wss://100.64.0.18:7420",
+			OS:                      "linux/arm64",
+			ConnState:               ConnConnected,
+			EngineVersion:           "0.1.0-phase1",
+			SupportsWorktreeCleanup: true,
+			LatencyMS:               24,
+			LastSyncedAt:            now.Add(-12 * time.Second),
+			Providers:               defaultProviders,
 		},
 	}
 

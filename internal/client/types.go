@@ -91,6 +91,7 @@ type Host struct {
 	SupportsDelegation       bool
 	SupportsComposer         bool
 	SupportsPanel            bool
+	SupportsWorktreeCleanup  bool
 	LatencyMS                int
 	ErrorMessage             string
 	LastSyncedAt             time.Time
