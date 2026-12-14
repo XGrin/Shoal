@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -186,6 +187,23 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 	wait("侧边对话")
 	if tt.HasText("分叉对话") {
 		t.Fatal("Fork chat entry should be removed from panel home")
+	}
+	texts := tt.Texts()
+	for _, hint := range []string{"F", "T", "C", "H"} {
+		if slices.Contains(texts, hint) {
+			t.Fatalf("panel home should not render shortcut hint %q; texts=%v", hint, texts)
+		}
+	}
+	if err := tt.Focus("文件查看器"); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []myui.Key{myui.KeyF, myui.KeyT, myui.KeyS, myui.KeyC, myui.KeyH} {
+		tt.Key(0, k)
+		settleFrames(tt)
+	}
+	key0 := a.activeKey.Peek()
+	if got := len(a.panelSessionFor("sess|" + key0.HostID + "|" + key0.SessionID).tabs.Peek()); got != 0 {
+		t.Fatalf("panel home single-key shortcuts should be disabled, opened %d tabs", got)
 	}
 
 	// Open Git Changes tab -> narrow mode file list

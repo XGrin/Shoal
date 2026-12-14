@@ -109,7 +109,6 @@ type panelSessionState struct {
 	activeTabID      *myui.Signal[string] // "" = Panel Home
 	nextTermNum      int
 	nextDraftSideNum int
-	focusHomeOnce    bool
 	branch           *myui.Signal[string]
 	dirtyCount       *myui.Signal[int]
 	ahead            *myui.Signal[int]
@@ -961,7 +960,6 @@ func (p *workspacePanel) tabStrip() {
 				)
 			})).Focusable().Role(myui.RoleButton).Label(p.tr("新建标签页", "New tab")).
 				OnClick(func() {
-					p.state.focusHomeOnce = true
 					p.state.activeTabID.Set("")
 				})
 			plusBtn.Children(func() {
@@ -971,8 +969,8 @@ func (p *workspacePanel) tabStrip() {
 	})
 }
 
-func panelRow(ic *myui.SVG, label, hint string, click func()) {
-	panelCustomRow(func() { glyph(ic, 16, colBarInk) }, label, "", hint, click)
+func panelRow(ic *myui.SVG, label string, click func()) {
+	panelCustomRow(func() { glyph(ic, 16, colBarInk) }, label, "", "", click)
 }
 
 func panelCustomRow(leading func(), label, sub, hint string, click func()) {
@@ -1006,12 +1004,7 @@ func panelCustomRow(leading func(), label, sub, hint string, click func()) {
 func (p *workspacePanel) home() {
 	myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(36, 16, 28, 16)).Children(func() {
-			box := myui.Column().Style(s.Width(s.Fill), s.MaxWidth(440), s.Gap(2)).Focusable().FocusRing(false)
-			if p.state.focusHomeOnce {
-				p.state.focusHomeOnce = false
-				box.Focus()
-			}
-			box.Children(func() {
+			myui.Column().Style(s.Width(s.Fill), s.MaxWidth(440), s.Gap(2)).Children(func() {
 				// Context metadata: Device, Project (with real icon tile), Git branch.
 				if p.name != "" {
 					panelCustomRow(func() {
@@ -1059,24 +1052,23 @@ func (p *workspacePanel) home() {
 
 				panelHeading(p.tr("打开", "Open"))
 				type homeChoice struct {
-					icon               *myui.SVG
-					label, key, action string
-					k                  myui.Key
+					icon          *myui.SVG
+					label, action string
 				}
 				var choices []homeChoice
 				if p.workspace != "" {
-					choices = append(choices, homeChoice{icFolder, p.tr("文件查看器", "File viewer"), "F", "files", myui.KeyF})
+					choices = append(choices, homeChoice{icFolder, p.tr("文件查看器", "File viewer"), "files"})
 				}
 				if p.local && terminalAvailable {
-					choices = append(choices, homeChoice{icTerminal, p.tr("终端", "Terminal"), "T", "terminal", myui.KeyT})
+					choices = append(choices, homeChoice{icTerminal, p.tr("终端", "Terminal"), "terminal"})
 				}
 				if p.parent != "" {
-					choices = append(choices, homeChoice{icPointer, p.tr("侧边对话", "Side chat"), "S", "side", myui.KeyS})
+					choices = append(choices, homeChoice{icPointer, p.tr("侧边对话", "Side chat"), "side"})
 				}
 				if p.workspace != "" {
 					choices = append(choices,
-						homeChoice{icPanelChanges, p.tr("更改", "Changes"), "C", "status", myui.KeyC},
-						homeChoice{icPanelHistory, p.tr("历史", "History"), "H", "history", myui.KeyH},
+						homeChoice{icPanelChanges, p.tr("更改", "Changes"), "status"},
+						homeChoice{icPanelHistory, p.tr("历史", "History"), "history"},
 					)
 				}
 				for _, v := range choices {
@@ -1095,8 +1087,7 @@ func (p *workspacePanel) home() {
 							p.openHistoryTab()
 						}
 					}
-					panelRow(v.icon, v.label, v.key, click)
-					box.OnShortcut(0, v.k, click)
+					panelRow(v.icon, v.label, click)
 				}
 
 				p.sideList()
