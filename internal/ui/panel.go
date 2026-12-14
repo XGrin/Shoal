@@ -491,10 +491,8 @@ func (a *App) inspectorView() {
 						return
 					}
 					switch tab.kind {
-					case tabChanges:
-						p.gitWorkspaceView(nil, nil)
-					case tabHistory, tabRevision:
-						p.gitHistoryView(tab)
+					case tabChanges, tabHistory, tabRevision:
+						p.gitTab(tab)
 					case tabLinked:
 						p.linkedItems()
 					case tabGitHub:
@@ -568,7 +566,7 @@ func (p *workspacePanel) probeRepoSummary() {
 		})
 		p.postUI(func() {
 			p.state.branchLoading = false
-			if err != nil {
+			if err != nil || p.state.branchFetched {
 				return
 			}
 			p.state.branchFetched = true
@@ -1060,19 +1058,27 @@ func (p *workspacePanel) home() {
 					}, projectName, shortDisplayPath(p.dir), "", projectClick)
 				})
 
-				myui.Show(func() bool { return p.state.branch.Get() != "" }, func() {
+				// Keep the action rows stationary while the checkout status loads.
+				if p.workspace != "" {
 					myui.Dynamic(func() {
 						br := p.state.branch.Get()
 						dirty := p.state.dirtyCount.Get()
+						if br == "" && p.dir == p.root {
+							ws := p.workspaceFor(p.host, p.workspace)
+							br, dirty = ws.Branch, ws.DirtyCount
+						}
+						icon := func() { glyph(icGitBranch, 15, colBarInk) }
+						if br == "" {
+							panelCustomRow(icon, "", "", "", nil)
+							return
+						}
 						badge := ""
 						if dirty > 0 {
 							badge = fmt.Sprintf("%d", dirty)
 						}
-						panelCustomRow(func() {
-							glyph(icGitBranch, 15, colBarInk)
-						}, br, "", badge, func() { p.openChangesTab() })
+						panelCustomRow(icon, br, "", badge, func() { p.openChangesTab() })
 					})
-				})
+				}
 
 				panelHeading(p.tr("打开", "Open"))
 				type homeChoice struct {

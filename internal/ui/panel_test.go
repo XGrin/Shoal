@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -34,6 +35,8 @@ func (c *panelTester) Repository(_ context.Context, _ string, p protocol.Reposit
 		return protocol.RepositoryResult{Branch: "main", TurnMissing: true}, nil
 	}
 	switch p.Action {
+	case "probe":
+		return protocol.RepositoryResult{GitState: protocol.GitReady}, nil
 	case "history":
 		return protocol.RepositoryResult{
 			History: []protocol.Revision{
@@ -1499,4 +1502,165 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 		t.Fatal(u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
+}
+
+type gitFolderTester struct {
+	*panelTester
+	state protocol.GitState
+}
+
+func (c *gitFolderTester) Repository(ctx context.Context, host string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	if p.Action != "probe" && p.Action != "init" {
+		return c.panelTester.Repository(ctx, host, p)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p.Action == "init" {
+		c.state = protocol.GitReady
+	}
+	return protocol.RepositoryResult{GitState: c.state, GitRoot: "/repo"}, nil
+}
+
+func TestPanelGitEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		tab    string
+		state  protocol.GitState
+		button string
+	}{
+		{"历史", protocol.GitUninitialized, "初始化 Git 仓库"},
+		{"更改", protocol.GitUninitialized, "初始化 Git 仓库"},
+		{"历史", protocol.GitUnavailable, "重新检测"},
+		{"更改", protocol.GitSubdirectory, "打开仓库根目录"},
+	} {
+		t.Run(tc.tab+tc.button, func(t *testing.T) {
+			pt := &gitFolderTester{newPanelTester(client.NewMockClient(client.MockOptions{})), tc.state}
+			a := NewApp(pt, Options{Lang: LangZH})
+			tt := myui.NewTester(a.View, 1400, 840)
+			defer tt.Close()
+			settleFrames(tt)
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				settlePanelAnim(tt)
+			}
+			wait := func(label string) {
+				t.Helper()
+				for range 150 {
+					if _, found := tt.Find(label); found {
+						return
+					}
+					time.Sleep(time.Millisecond)
+					tt.Frame()
+				}
+				t.Fatalf("missing %s: %v", label, tt.Texts())
+			}
+			click("切换变更面板")
+			click(tc.tab)
+			wait(tc.button)
+			if tt.HasText("暂无提交记录") || tt.HasText("搜索提交") {
+				t.Fatal(tt.Texts())
+			}
+			if _, found := tt.Find("切换分支"); found {
+				t.Fatal("branch toolbar visible")
+			}
+			switch tc.state {
+			case protocol.GitUnavailable:
+				pt.mu.Lock()
+				pt.state = protocol.GitReady
+				pt.mu.Unlock()
+			case protocol.GitUninitialized:
+				if !tt.HasText("当前项目未使用 Git") {
+					t.Fatal(tt.Texts())
+				}
+			}
+			click(tc.button)
+			if tc.state == protocol.GitSubdirectory {
+				if got := a.currentWorkspace().RootPath; got != filepath.FromSlash("/repo") {
+					t.Fatalf("opened %q", got)
+				}
+			} else {
+				wait("切换分支")
+			}
+			assertNoFloatingOwnedWrites(t, tt)
+		})
+	}
+}
+
+type delayedSummaryTester struct {
+	*panelTester
+	release chan struct{}
+}
+
+func (c *delayedSummaryTester) Repository(ctx context.Context, host string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	if p.Action == "status" {
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return protocol.RepositoryResult{}, ctx.Err()
+		}
+		c.mu.Lock()
+		c.repoReqs = append(c.repoReqs, p)
+		c.mu.Unlock()
+		return protocol.RepositoryResult{Branch: "feature/panel-ready"}, nil
+	}
+	return c.panelTester.Repository(ctx, host, p)
+}
+
+func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
+	pt := &delayedSummaryTester{newPanelTester(client.NewMockClient(client.MockOptions{})), make(chan struct{})}
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := myui.NewTester(a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+	// Simulate a cold start without a project-level branch hint.
+	workspaces := make(map[string][]client.Workspace)
+	for host, list := range a.workspacesByH.Peek() {
+		workspaces[host] = slices.Clone(list)
+		for i := range list {
+			workspaces[host][i].Branch = ""
+		}
+	}
+	a.workspacesByH.Set(workspaces)
+	settleFrames(tt)
+	toggle := func() {
+		if err := tt.Click("切换变更面板"); err != nil {
+			t.Fatal(err)
+		}
+		settlePanelAnim(tt)
+	}
+	toggle()
+	if slices.Contains(tt.Texts(), "Git") {
+		t.Fatal("unexpected placeholder while waiting for branch")
+	}
+	before, ok := tt.Find("文件查看器")
+	if !ok {
+		t.Fatal(tt.Texts())
+	}
+	close(pt.release)
+	for range 150 {
+		if tt.HasText("feature/panel-ready") {
+			break
+		}
+		time.Sleep(time.Millisecond)
+		tt.Frame()
+	}
+	settleFrames(tt)
+	check := func() {
+		t.Helper()
+		after, ok := tt.Find("文件查看器")
+		if !ok || !tt.HasText("feature/panel-ready") || before.Y != after.Y {
+			t.Fatalf("branch changed layout: %v -> %v, %v", before, after, tt.Texts())
+		}
+	}
+	check()
+	toggle()
+	toggle()
+	check()
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	if len(pt.repoReqs) != 1 {
+		t.Fatalf("unexpected requests on reopen: %v", pt.repoReqs)
+	}
 }

@@ -283,10 +283,6 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 
 // History reuses the top bar chrome from Changes, switching only the browsed history ref.
 func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryReload func()) {
-	if p.workspace == "" {
-		panelEmptyCenter(icPanelChanges, stringsFor(p.panelTarget.lang).NoProject)
-		return
-	}
 	g := p.state.git
 	if history != nil {
 		g = newPanelGitState()
@@ -331,6 +327,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				}
 				p.state.branch.Set(r.Branch)
 				if scope == "working" {
+					p.state.branchFetched = true
 					p.state.dirtyCount.Set(len(r.Changes))
 				}
 				p.state.ahead.Set(r.Ahead)
@@ -1628,10 +1625,6 @@ func gitMenuRow(ic *myui.SVG, label string, danger bool, onClick func()) myui.El
 }
 
 func (p *workspacePanel) gitHistoryView(tab *panelTab) {
-	if p.workspace == "" {
-		panelEmptyCenter(icPanelHistory, stringsFor(p.panelTarget.lang).NoProject)
-		return
-	}
 	h := p.state.history
 	if tab.detail != nil {
 		h = tab.detail
