@@ -161,7 +161,7 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 							})
 						}
 					case attachmentLoading:
-						myui.Text([2]string{"加载中…", "Loading…"}[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+						panelLoading([2]string{"加载中…", "Loading…"}[lang])
 					case attachmentFailed:
 						panelButton([2]string{"重试", "Retry"}[lang], load)
 					}

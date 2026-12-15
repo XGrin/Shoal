@@ -140,9 +140,11 @@ func emptyMessage(icon *myui.SVG, title, detail string) {
 	}
 }
 
+// loadingMessage marks a panel waiting on host data with the muted progress
+// spinner; the accent spinner is the running agent's mark.
 func loadingMessage(label string) {
 	myui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
-		thinkingSpinnerSized(16)
+		myui.Spinner().Label(label).Style(s.Width(16), s.Height(16))
 		myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 	})
 }

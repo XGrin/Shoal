@@ -56,7 +56,9 @@ func (p *workspacePanel) gitTab(tab *panelTab) {
 			if r == nil {
 				show := myui.NewSignal(false)
 				myui.OnCleanup(p.ctx.After(160*time.Millisecond, func() { show.Set(true) }))
-				myui.Show(show.Get, func() { thinkingSpinnerSized(20) })
+				myui.Show(show.Get, func() {
+					myui.Spinner().Label(p.tr("正在检测 Git 仓库…", "Checking Git repository…")).Style(s.Width(20), s.Height(20))
+				})
 				return
 			}
 			label := p.tr("无法检测 Git 仓库", "Could not check Git repository")

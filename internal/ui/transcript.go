@@ -656,7 +656,11 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						s.Pressed(s.Background(colBarPressed)),
 					).Label(func() string { return a.str().LoadEarlier }).Disabled(a.loadingEarlier.Get).OnClick(a.loadEarlierItems)
 					btn.Children(func() {
-						glyph(icChevUp, 12, colTextTertiary)
+						myui.Show(a.loadingEarlier.Get, func() {
+							myui.Spinner().Style(s.Width(12), s.Height(12))
+						}, func() {
+							glyph(icChevUp, 12, colTextTertiary)
+						})
 						myui.Text(func() string {
 							if a.loadingEarlier.Get() {
 								return [2]string{"正在加载…", "Loading…"}[a.lang.Get()]
