@@ -1147,6 +1147,21 @@ func (e *Engine) publish(ev protocol.SessionEvent) {
 		summary.Kind = protocol.EventSessionSummary
 		e.publishHost(summary)
 	}
+	// Lifecycle changes must reach clients that never opened this conversation
+	// or exhausted their background subscription budget. Transcript streaming
+	// remains subscription-scoped; sequence gaps use the normal snapshot resync.
+	switch ev.Kind {
+	case protocol.EventTurnAccepted, protocol.EventTurnStarted,
+		protocol.EventTurnFinished, protocol.EventTurnCancelled,
+		protocol.EventTurnFailed, protocol.EventTurnInterrupted,
+		protocol.EventApprovalRequested, protocol.EventApprovalResolved, protocol.EventApprovalExpired:
+		sess, err := e.store.GetSession(ev.SessionID)
+		if err != nil {
+			slog.Error("broadcast session lifecycle", "session_id", ev.SessionID, "error", err)
+		} else if sess.SideParentSessionID == "" {
+			e.publishHost(ev)
+		}
+	}
 	var dir string
 	e.pubMu.Lock()
 	switch ev.Kind {

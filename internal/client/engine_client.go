@@ -2263,6 +2263,10 @@ func (c *EngineClient) subscribeSessionLockedRPC(ctx context.Context, hostID, se
 }
 
 func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSnapshot) {
+	// Events can advance the cache while the snapshot RPC is in flight.
+	if existing := hc.sessions[snap.Session.ID]; existing != nil && existing.loaded && snap.LastSeq < existing.lastAppliedSeq {
+		return
+	}
 	titleSeq := snap.LastSeq
 	var (
 		prevDraft   string
@@ -2762,7 +2766,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 	}
 	sc, ok := hc.sessions[ev.SessionID]
 	if !ok {
-		return nil, false
+		// A lifecycle broadcast may be the first event for a conversation
+		// created by another device (including an Agent-created child).
+		return nil, true
 	}
 
 	// Enforce strict contiguous seq application: ignore duplicates, resync on gap.
@@ -2770,6 +2776,19 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		return nil, false
 	}
 	if sc.loaded && ev.Seq > sc.lastAppliedSeq+1 {
+		// The terminal failure broadcast can arrive before the missing transcript
+		// events. Retain its error while resync loads the completed turn.
+		if ev.Kind == protocol.EventTurnFailed {
+			var p struct {
+				Error               string `json:"error"`
+				WaitingForSubagents bool   `json:"waiting_for_subagents"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil && !p.WaitingForSubagents {
+				sc.failedSeq = ev.Seq
+				sc.failedUpTo = ev.Seq
+				sc.failedErr = p.Error
+			}
+		}
 		return nil, true
 	}
 	sc.lastAppliedSeq = ev.Seq
