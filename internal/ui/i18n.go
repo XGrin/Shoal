@@ -144,7 +144,6 @@ type copySet struct {
 	AddProjectBody         string
 	SearchHostHint         string
 	BrowseDirHint          string
-	RemoteDirHint          string
 	AddCurrentDir          string
 	UseSystemPicker        string
 	NoMatches              string
@@ -372,7 +371,6 @@ var copyZH = copySet{
 	AddProjectBody:         "项目是你的一台设备上的文件夹。",
 	SearchHostHint:         "搜索设备…",
 	BrowseDirHint:          "搜索文件夹…",
-	RemoteDirHint:          "输入远程绝对路径…",
 	AddCurrentDir:          "添加此文件夹",
 	UseSystemPicker:        "系统选择器…",
 	NoMatches:              "没有匹配的目录或项目",
@@ -600,7 +598,6 @@ var copyEN = copySet{
 	AddProjectBody:         "A project is a folder on one of your hosts.",
 	SearchHostHint:         "Search devices…",
 	BrowseDirHint:          "Search folders…",
-	RemoteDirHint:          "Enter remote absolute path…",
 	AddCurrentDir:          "Add this folder",
 	UseSystemPicker:        "System dialog…",
 	NoMatches:              "No matching folders or items",

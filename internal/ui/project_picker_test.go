@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/engine"
+	"github.com/XGrin/Shoal/internal/transport"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -104,5 +107,86 @@ func TestRemoteLocationPaths(t *testing.T) {
 	linux := pathsFor(client.Host{Kind: client.HostRemote, OS: "linux"})
 	if linux.same("/Repo", "/repo") || !linux.same("/repo/./", "/repo") {
 		t.Fatal("Linux checkout path")
+	}
+}
+
+func TestRemoteProjectPickerTouch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	repo := filepath.Join(home, "Projects", "example")
+	for _, path := range []string{filepath.Join(repo, ".jj"), filepath.Join(home, ".hidden")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "private.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.Open(engine.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	token, err := transport.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := transport.NewTokenStore()
+	tokens.AddToken("pad", token)
+	srv := transport.NewServer(eng, tokens, transport.ServerOptions{LoopbackOnly: true})
+	url, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	c := client.NewEngineClient(client.EngineClientOptions{})
+	defer c.Close()
+	c.AddHost(client.HostConfig{ID: "mac", Kind: client.HostRemote, Name: "Mac", URL: url, Token: token})
+	if err = c.ConnectHost(context.Background(), "mac"); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1194, 834)
+	defer tt.Close()
+	settleFrames(tt)
+	a.openProjectPicker("mac", true, false)
+	tap := func(label string) {
+		t.Helper()
+		waitForUI(t, tt, 2*time.Second, label, func() bool { return tt.HasText(label) })
+		tt.Advance(250 * time.Millisecond)
+		settleFrames(tt)
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatal(label)
+		}
+		tt.FingerDown(r.Center())
+		tt.FingerUp(r.Center())
+		settleFrames(tt)
+	}
+	waitForUI(t, tt, 2*time.Second, "home", func() bool { return tt.HasText("Projects") })
+	if tt.HasText(".hidden") || tt.HasText("private.txt") {
+		t.Fatal("unexpected file or hidden folder")
+	}
+	if tt.HasText("上一级") || !tt.HasText(filepath.Dir(home)) {
+		t.Fatal("expected parent in header only")
+	}
+	tt.Resize(390, 844)
+	settleFrames(tt)
+	tap("Projects")
+	waitForUI(t, tt, 2*time.Second, "child", func() bool { return tt.HasText("example") })
+	if tt.HasText("上一级") {
+		t.Fatal("duplicate parent row")
+	}
+	tap("Mac")
+	tap("Projects")
+	tap("搜索文件夹…")
+	tt.Type("amp")
+	settleFrames(tt)
+	tap("example")
+	tap("添加此文件夹")
+	waitForUI(t, tt, 3*time.Second, "remote project added", func() bool { return a.currentWorkspace().RootPath == repo })
+	if a.currentWorkspace().HostID != "mac" {
+		t.Fatal("wrong host")
 	}
 }

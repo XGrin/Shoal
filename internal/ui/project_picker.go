@@ -1,16 +1,16 @@
 package ui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
-
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -29,61 +29,8 @@ type projectChoice struct {
 }
 
 type projectListing struct {
-	choices []projectChoice
-	failed  bool
-}
-
-func readProjectFolder(page *projectPage, section string, stop <-chan struct{}) *projectListing {
-	entries, err := os.ReadDir(page.dir)
-	result := &projectListing{failed: err != nil}
-	for _, entry := range entries {
-		select {
-		case <-stop:
-			return nil
-		default:
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
-		path := filepath.Join(page.dir, name)
-		if !entry.IsDir() {
-			if entry.Type()&os.ModeSymlink == 0 {
-				continue
-			}
-			if info, err := os.Stat(path); err != nil || !info.IsDir() {
-				continue
-			}
-		}
-		result.choices = append(result.choices, projectChoice{section: section, title: name, icon: icFolder, add: path, next: &projectPage{page, name, page.host, path}})
-	}
-	// Probe independent directories concurrently while preserving ReadDir order.
-	jobs := make(chan *projectChoice)
-	var workers sync.WaitGroup
-	for range min(4, len(result.choices)) {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for choice := range jobs {
-				for _, meta := range []string{".git", ".jj"} {
-					if _, err := os.Stat(filepath.Join(choice.add, meta)); err == nil {
-						choice.icon = icGitBranch
-						break
-					}
-				}
-			}
-		}()
-	}
-	defer workers.Wait()
-	defer close(jobs)
-	for i := range result.choices {
-		select {
-		case <-stop:
-			return nil
-		case jobs <- &result.choices[i]:
-		}
-	}
-	return result
+	protocol.FolderListing
+	failed bool
 }
 
 func (a *App) renderProjectPickerContent() {
@@ -114,30 +61,29 @@ func (a *App) renderProjectPickerContent() {
 		h := a.hostByIDPeek(p.host)
 		remote := h.Kind == client.HostRemote
 		placeholder := cp.SearchHostHint
-		if p.dir != "" {
+		if remote || p.dir != "" {
 			placeholder = cp.BrowseDirHint
-		} else if remote {
-			placeholder = cp.RemoteDirHint
 		} else if p.host != "" {
 			placeholder = [2]string{"搜索位置…", "Search locations…"}[lang]
 		}
 		listing := myui.NewSignal[*projectListing](nil)
-		if p.dir != "" {
-			stop := make(chan struct{})
-			myui.OnCleanup(func() { close(stop) })
+		if remote || p.dir != "" {
+			request, cancel := context.WithCancel(context.Background())
+			myui.OnCleanup(cancel)
 			ctx := myui.Current()
 			go func() {
-				result := readProjectFolder(p, [2]string{"文件夹", "Folders"}[lang], stop)
-				if result != nil {
-					ctx.Post(func() {
-						select {
-						case <-stop:
-							return
-						default:
-							listing.Set(result)
-						}
-					})
+				var data protocol.FolderListing
+				var err error
+				if remote {
+					data, err = a.client.ProjectFolders(request, p.host, p.dir)
+				} else {
+					data, err = client.LocalProjectFolders(request, p.dir)
 				}
+				ctx.Post(func() {
+					if request.Err() == nil {
+						listing.Set(&projectListing{data, err != nil})
+					}
+				})
 			}()
 		}
 		var rows []projectChoice
@@ -244,7 +190,13 @@ func (a *App) renderProjectPickerContent() {
 					for at := p; at != nil; at = at.parent {
 						crumbs = append(crumbs, at)
 					}
-					limit := min(len(crumbs), max(1, int((size.Get().Width-160)/124)), 3)
+					// Remote browsing starts at home, with no directory history above it.
+					if remote && p.parent == root {
+						if data := listing.Get(); data != nil && data.Parent != "" {
+							crumbs = []*projectPage{p, {root, data.Parent, p.host, data.Parent}, root}
+						}
+					}
+					limit := min(len(crumbs), max(2, int((size.Get().Width-160)/124)), 3)
 					for i := limit - 1; i >= 0; i-- {
 						crumb := crumbs[i]
 						if crumb == p {
@@ -260,7 +212,10 @@ func (a *App) renderProjectPickerContent() {
 			}
 			input = myui.TextInput(a.paletteQuery).Placeholder(placeholder).OnTextKey(keys)
 			clearSearch(a.paletteQuery, lang)
-			input.Label(placeholder).AutoFocus().Style(s.Grow(1), s.MinWidth(60), s.Height(28), s.FontSize(13), s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0))
+			if !remote {
+				input.AutoFocus()
+			}
+			input.Label(placeholder).Style(s.Grow(1), s.MinWidth(60), s.Height(28), s.FontSize(13), s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0))
 		})
 		myui.Dynamic(func() {
 			q := strings.TrimSpace(a.paletteQuery.Get())
@@ -296,12 +251,9 @@ func (a *App) renderProjectPickerContent() {
 						add(r)
 					}
 				}
-			case remote:
-				empty = cp.RemoteDirHint
-				if strings.HasPrefix(q, "/") || strings.HasPrefix(q, `\\`) || (len(q) >= 3 && q[1] == ':' && (q[2] == '/' || q[2] == '\\')) {
-					add(projectChoice{section: cp.AddProject, title: q, add: q, icon: icFolder})
-				}
-			case filepath.IsAbs(expandUserPath(q)) || (p.dir != "" && (strings.HasPrefix(q, ".") || strings.ContainsRune(q, filepath.Separator) || strings.Contains(q, "/"))):
+			case remote && (strings.HasPrefix(q, "/") || strings.HasPrefix(q, `\\`) || (len(q) >= 3 && q[1] == ':' && (q[2] == '/' || q[2] == '\\'))):
+				add(projectChoice{section: cp.AddProject, title: q, add: q, icon: icFolder})
+			case !remote && (filepath.IsAbs(expandUserPath(q)) || (p.dir != "" && (strings.HasPrefix(q, ".") || strings.ContainsRune(q, filepath.Separator) || strings.Contains(q, "/")))):
 				path := expandUserPath(q)
 				if !filepath.IsAbs(path) {
 					if filepath.VolumeName(path) != "" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) {
@@ -311,7 +263,7 @@ func (a *App) renderProjectPickerContent() {
 				}
 				path = filepath.Clean(path)
 				add(projectChoice{section: [2]string{"前往", "Go to"}[lang], title: q, icon: icFolder, add: path, next: &projectPage{p, filepath.Base(path), p.host, path}})
-			case p.dir == "":
+			case !remote && p.dir == "":
 				empty = [2]string{"没有匹配的位置", "No locations found"}[lang]
 				section := [2]string{"位置", "Locations"}[lang]
 				home := defaultLocalBrowseDir()
@@ -333,9 +285,20 @@ func (a *App) renderProjectPickerContent() {
 				} else if data.failed {
 					empty = [2]string{"无法读取文件夹", "Could not read folder"}[lang]
 				} else {
-					add(projectChoice{section: [2]string{"添加", "Add"}[lang], title: cp.AddCurrentDir, hint: shortenHomePath(p.dir), add: p.dir, icon: icPlus})
-					for _, item := range data.choices {
-						add(item)
+					hint := data.Path
+					if !remote {
+						hint = shortenHomePath(hint)
+					}
+					add(projectChoice{section: [2]string{"添加", "Add"}[lang], title: cp.AddCurrentDir, hint: hint, add: data.Path, icon: icPlus})
+					section := [2]string{"文件夹", "Folders"}[lang]
+					current := *p
+					current.dir = data.Path
+					for _, folder := range data.Folders {
+						icon := icFolder
+						if folder.Repository {
+							icon = icGitBranch
+						}
+						add(projectChoice{section: section, title: folder.Name, icon: icon, add: folder.Path, next: &projectPage{&current, folder.Name, p.host, folder.Path}})
 					}
 				}
 			}
