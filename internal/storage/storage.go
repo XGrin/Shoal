@@ -241,8 +241,8 @@ func (s *Store) AddWorkspace(name, rootPath, repoMeta string) (protocol.Workspac
 	var createdMS, updatedMS int64
 	var removedMS sql.NullInt64
 	err := s.db.QueryRow(
-		`SELECT id, name, root_path, icon, repo_meta, removed_at, created_at, updated_at FROM workspaces WHERE root_path = ?`, clean,
-	).Scan(&existing.ID, &existing.Name, &existing.RootPath, &existing.Icon, &existing.RepoMeta, &removedMS, &createdMS, &updatedMS)
+		`SELECT id, name, root_path, icon, repo_meta, pi_trust, removed_at, created_at, updated_at FROM workspaces WHERE root_path = ?`, clean,
+	).Scan(&existing.ID, &existing.Name, &existing.RootPath, &existing.Icon, &existing.RepoMeta, &existing.PiTrust, &removedMS, &createdMS, &updatedMS)
 	if err == nil {
 		if removedMS.Valid {
 			now := time.Now().UTC()
@@ -290,9 +290,9 @@ func (s *Store) GetWorkspace(id string) (protocol.Workspace, error) {
 	var ws protocol.Workspace
 	var createdMS, updatedMS int64
 	err := s.db.QueryRow(
-		`SELECT id, name, root_path, icon, repo_meta, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL AND id <> ?`,
+		`SELECT id, name, root_path, icon, repo_meta, pi_trust, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL AND id <> ?`,
 		id, scratchWorkspaceID,
-	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &createdMS, &updatedMS)
+	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &ws.PiTrust, &createdMS, &updatedMS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Workspace{}, ErrNotFound
 	}
@@ -311,7 +311,7 @@ func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, name, root_path, icon, repo_meta, created_at, updated_at FROM workspaces WHERE removed_at IS NULL AND id <> ? ORDER BY updated_at DESC`, scratchWorkspaceID)
+	rows, err := s.db.Query(`SELECT id, name, root_path, icon, repo_meta, pi_trust, created_at, updated_at FROM workspaces WHERE removed_at IS NULL AND id <> ? ORDER BY updated_at DESC`, scratchWorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +321,7 @@ func (s *Store) ListWorkspaces() ([]protocol.Workspace, error) {
 	for rows.Next() {
 		var ws protocol.Workspace
 		var createdMS, updatedMS int64
-		if err := rows.Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &createdMS, &updatedMS); err != nil {
+		if err := rows.Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &ws.PiTrust, &createdMS, &updatedMS); err != nil {
 			return nil, err
 		}
 		ws.CreatedAt = time.UnixMilli(createdMS).UTC()
@@ -403,19 +403,27 @@ func (s *Store) workspaceHasActiveCheckoutLock(id string) bool {
 
 // RenameWorkspace updates a workspace's display name without touching files on disk.
 func (s *Store) RenameWorkspace(id, name string) (protocol.Workspace, error) {
-	return s.UpdateWorkspace(id, &name, nil)
+	return s.UpdateWorkspace(id, &name, nil, nil)
 }
 
-// UpdateWorkspace updates a workspace's display name and/or icon without touching files on disk.
-func (s *Store) UpdateWorkspace(id string, name, icon *string) (protocol.Workspace, error) {
+// UpdateWorkspace updates a workspace's display name, icon and/or Pi project-trust
+// decision without touching files on disk.
+func (s *Store) UpdateWorkspace(id string, name, icon *string, piTrust *protocol.ProjectTrust) (protocol.Workspace, error) {
 	if id == "" || id == scratchWorkspaceID {
 		return protocol.Workspace{}, ErrNotFound
 	}
-	if name == nil && icon == nil {
-		return protocol.Workspace{}, fmt.Errorf("%w: workspace update requires name or icon", ErrInvalidInput)
+	if name == nil && icon == nil && piTrust == nil {
+		return protocol.Workspace{}, fmt.Errorf("%w: workspace update requires name, icon or pi_trust", ErrInvalidInput)
 	}
 	var setClauses []string
 	var args []any
+	if piTrust != nil {
+		if !piTrust.Valid() {
+			return protocol.Workspace{}, fmt.Errorf("%w: invalid project trust decision", ErrInvalidInput)
+		}
+		setClauses = append(setClauses, "pi_trust = ?")
+		args = append(args, string(*piTrust))
+	}
 	if name != nil {
 		trimmed := strings.TrimSpace(*name)
 		if trimmed == "" {
@@ -456,9 +464,9 @@ func (s *Store) UpdateWorkspace(id string, name, icon *string) (protocol.Workspa
 	var ws protocol.Workspace
 	var createdMS, updatedMS int64
 	if err := s.db.QueryRow(
-		`SELECT id, name, root_path, icon, repo_meta, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL`,
+		`SELECT id, name, root_path, icon, repo_meta, pi_trust, created_at, updated_at FROM workspaces WHERE id = ? AND removed_at IS NULL`,
 		id,
-	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &createdMS, &updatedMS); err != nil {
+	).Scan(&ws.ID, &ws.Name, &ws.RootPath, &ws.Icon, &ws.RepoMeta, &ws.PiTrust, &createdMS, &updatedMS); err != nil {
 		return protocol.Workspace{}, err
 	}
 	ws.CreatedAt = time.UnixMilli(createdMS).UTC()

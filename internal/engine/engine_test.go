@@ -19,6 +19,7 @@ type fakeAdapter struct {
 	provider protocol.Provider
 	mu       sync.Mutex
 	sessions []*fakeSession
+	lastOpts harness.StartOptions
 }
 
 func (a *fakeAdapter) Provider() protocol.Provider { return a.provider }
@@ -32,7 +33,7 @@ func (a *fakeAdapter) Capabilities() protocol.Capabilities {
 		Streaming: true,
 	}
 }
-func (a *fakeAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
+func (a *fakeAdapter) Start(_ context.Context, opts harness.StartOptions) (harness.Session, error) {
 	s := &fakeSession{
 		id:         "fake-prov-1",
 		events:     make(chan harness.Event, 64),
@@ -41,6 +42,7 @@ func (a *fakeAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.
 	}
 	a.mu.Lock()
 	a.sessions = append(a.sessions, s)
+	a.lastOpts = opts
 	a.mu.Unlock()
 	return s, nil
 }

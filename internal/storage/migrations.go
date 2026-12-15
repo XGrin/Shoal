@@ -198,6 +198,7 @@ CREATE INDEX idx_sessions_side_parent ON sessions(side_parent_session_id, update
  INSERT INTO attachment_chunks SELECT p.turn_id,p.position,p.part,substr(a.data,p.part*262144+1,262144)
  FROM parts p JOIN attachments a USING(turn_id,position);
  ALTER TABLE attachments DROP COLUMN data;`},
+	{version: 15, name: "workspace_pi_trust", sql: `ALTER TABLE workspaces ADD COLUMN pi_trust TEXT NOT NULL DEFAULT '';`},
 }
 
 const subagentSchema = `CREATE TABLE subagent_tasks (

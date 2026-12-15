@@ -30,6 +30,10 @@ type MockOptions struct {
 	InstantStreaming bool
 	// StreamInterval controls the cadence of simulated token chunks when InstantStreaming is false.
 	StreamInterval time.Duration
+	// ProjectTrustCheck decides which Pi conversations still need a project
+	// trust decision; nil asks for none. A project with a recorded decision
+	// never asks, whatever the hook says.
+	ProjectTrustCheck func(hostID string, params protocol.ProjectTrustCheckParams) protocol.ProjectTrustStatus
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -238,30 +242,7 @@ func (m *MockClient) RenameWorkspace(_ context.Context, hostID, workspaceID, nam
 	if trimmed == "" {
 		return Workspace{}, errors.New("workspace name is required")
 	}
-	m.mu.Lock()
-	host, ok := m.hostLocked(hostID)
-	if !ok {
-		m.mu.Unlock()
-		return Workspace{}, ErrHostNotFound
-	}
-	if host.ConnState != ConnConnected {
-		m.mu.Unlock()
-		return Workspace{}, ErrHostOffline
-	}
-	list := m.workspaces[hostID]
-	for i := range list {
-		if list[i].ID == workspaceID {
-			list[i].Name = trimmed
-			updated := list[i]
-			m.workspaces[hostID] = list
-			hCopy := host
-			m.mu.Unlock()
-			m.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
-			return updated, nil
-		}
-	}
-	m.mu.Unlock()
-	return Workspace{}, ErrSessionNotFound
+	return m.updateWorkspace(hostID, workspaceID, func(w *Workspace) { w.Name = trimmed })
 }
 
 func (m *MockClient) SetWorkspaceIcon(_ context.Context, hostID, workspaceID, icon string) (Workspace, error) {
@@ -269,6 +250,35 @@ func (m *MockClient) SetWorkspaceIcon(_ context.Context, hostID, workspaceID, ic
 	if !protocol.ValidWorkspaceIcon(trimmed) {
 		return Workspace{}, errors.New("invalid workspace icon")
 	}
+	return m.updateWorkspace(hostID, workspaceID, func(w *Workspace) { w.Icon = trimmed })
+}
+
+func (m *MockClient) SetWorkspacePiTrust(_ context.Context, hostID, workspaceID string, trust protocol.ProjectTrust) (Workspace, error) {
+	if !trust.Valid() {
+		return Workspace{}, errors.New("invalid project trust decision")
+	}
+	return m.updateWorkspace(hostID, workspaceID, func(w *Workspace) { w.PiTrust = trust })
+}
+
+// ProjectTrustCheck consults the configured hook for projects without a
+// recorded decision; without a hook no conversation needs one.
+func (m *MockClient) ProjectTrustCheck(_ context.Context, hostID string, params protocol.ProjectTrustCheckParams) (protocol.ProjectTrustStatus, error) {
+	m.mu.Lock()
+	hook := m.opts.ProjectTrustCheck
+	decided := false
+	for _, w := range m.workspaces[hostID] {
+		if w.ID == params.WorkspaceID && w.PiTrust != protocol.ProjectTrustUndecided {
+			decided = true
+		}
+	}
+	m.mu.Unlock()
+	if hook == nil || decided {
+		return protocol.ProjectTrustStatus{}, nil
+	}
+	return hook(hostID, params), nil
+}
+
+func (m *MockClient) updateWorkspace(hostID, workspaceID string, apply func(*Workspace)) (Workspace, error) {
 	m.mu.Lock()
 	host, ok := m.hostLocked(hostID)
 	if !ok {
@@ -282,7 +292,7 @@ func (m *MockClient) SetWorkspaceIcon(_ context.Context, hostID, workspaceID, ic
 	list := m.workspaces[hostID]
 	for i := range list {
 		if list[i].ID == workspaceID {
-			list[i].Icon = trimmed
+			apply(&list[i])
 			updated := list[i]
 			m.workspaces[hostID] = list
 			hCopy := host

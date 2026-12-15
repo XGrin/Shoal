@@ -389,14 +389,30 @@ type HelloResult struct {
 
 // Workspace represents a host directory registered on an Engine.
 type Workspace struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	RootPath  string    `json:"root_path"`
-	Branch    string    `json:"branch,omitempty"`
-	Icon      string    `json:"icon,omitempty"`
-	RepoMeta  string    `json:"repo_meta,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	RootPath  string       `json:"root_path"`
+	Branch    string       `json:"branch,omitempty"`
+	Icon      string       `json:"icon,omitempty"`
+	RepoMeta  string       `json:"repo_meta,omitempty"`
+	PiTrust   ProjectTrust `json:"pi_trust,omitempty"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
+}
+
+// ProjectTrust is Shoal's decision on a project's Pi resources: the .pi
+// settings, skills, prompt templates and MCP servers Pi only loads for a
+// trusted folder. Undecided leaves the decision to Pi itself.
+type ProjectTrust string
+
+const (
+	ProjectTrustUndecided ProjectTrust = ""
+	ProjectTrustTrusted   ProjectTrust = "trusted"
+	ProjectTrustDeclined  ProjectTrust = "declined"
+)
+
+func (t ProjectTrust) Valid() bool {
+	return t == ProjectTrustUndecided || t == ProjectTrustTrusted || t == ProjectTrustDeclined
 }
 
 // MaxWorkspaceIconBytes bounds persisted workspace icon payloads (including
@@ -625,9 +641,10 @@ type WorkspaceAddParams struct {
 }
 
 type WorkspaceUpdateParams struct {
-	WorkspaceID string  `json:"workspace_id"`
-	Name        *string `json:"name,omitempty"`
-	Icon        *string `json:"icon,omitempty"`
+	WorkspaceID string        `json:"workspace_id"`
+	Name        *string       `json:"name,omitempty"`
+	Icon        *string       `json:"icon,omitempty"`
+	PiTrust     *ProjectTrust `json:"pi_trust,omitempty"`
 }
 
 type WorkspaceRemoveParams struct {

@@ -848,6 +848,11 @@ func (a *App) approvalKey(key myui.Key) bool {
 			return false
 		}
 	}
+	// The project trust question waits above the composer as an approval does, with the same keys.
+	if ask := a.projectTrustAsk.Peek(); ask != (projectTrustAsk{}) {
+		a.resolveProjectTrust(ask, key == myui.Key1)
+		return true
+	}
 	row := a.pendingApprovalPeek()
 	if row == nil || row.approval == nil {
 		return false

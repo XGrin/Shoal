@@ -119,6 +119,7 @@ type Workspace struct {
 	Branch        string
 	DirtyCount    int
 	WorktreeCount int
+	PiTrust       protocol.ProjectTrust
 }
 
 // Provider identifies an Agent backend supported by Shoal.

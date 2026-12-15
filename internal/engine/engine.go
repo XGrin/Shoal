@@ -101,6 +101,7 @@ type liveSession struct {
 	providerSess    harness.Session
 	provider        protocol.Provider
 	permissionMode  protocol.PermissionMode
+	projectTrust    protocol.ProjectTrust
 	cwd             string
 	done            chan struct{}
 	activeTurnID    string
@@ -525,7 +526,7 @@ func (e *Engine) RenameWorkspace(workspaceID, name string) (protocol.Workspace, 
 }
 
 func (e *Engine) UpdateWorkspace(params protocol.WorkspaceUpdateParams) (protocol.Workspace, error) {
-	ws, err := e.store.UpdateWorkspace(params.WorkspaceID, params.Name, params.Icon)
+	ws, err := e.store.UpdateWorkspace(params.WorkspaceID, params.Name, params.Icon, params.PiTrust)
 	return e.withWorkspaceBranch(ws), err
 }
 
@@ -1395,11 +1396,15 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 }
 
 func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSession, error) {
+	trust, err := e.sessionProjectTrust(sess)
+	if err != nil {
+		return nil, err
+	}
 	e.liveMu.Lock()
 	existing := e.live[sess.ID]
 	e.liveMu.Unlock()
 	if existing != nil {
-		if existing.provider == sess.Provider && existing.permissionMode == sess.PermissionMode && existing.cwd == cwd {
+		if existing.provider == sess.Provider && existing.permissionMode == sess.PermissionMode && existing.cwd == cwd && existing.projectTrust == trust {
 			return existing, nil
 		}
 		if err := existing.providerSess.Close(); err != nil {
@@ -1423,6 +1428,7 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 		CWD:            cwd,
 		Model:          sess.Model,
 		PermissionMode: sess.PermissionMode,
+		ProjectTrust:   trust,
 		SessionTools:   e.sessionTools(sess.ID),
 	}
 	if sess.ParentSessionID == "" {
@@ -1430,7 +1436,6 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 	}
 	var (
 		ps             harness.Session
-		err            error
 		resumeFallback string
 		fresh          bool
 	)
@@ -1493,6 +1498,7 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 		providerSess:   ps,
 		provider:       sess.Provider,
 		permissionMode: sess.PermissionMode,
+		projectTrust:   trust,
 		cwd:            cwd,
 		done:           make(chan struct{}),
 		msgItemIDs:     make(map[string]string),

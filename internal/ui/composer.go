@@ -180,7 +180,11 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			} else {
 				open = myui.NewSignal(false)
 			}
-			// Zeron-style structured approval dock (supervised-approval.png)
+			// Zeron-style structured approval dock (supervised-approval.png), and the
+			// project trust question before a Pi conversation starts.
+			myui.Show(func() bool { return a.projectTrustAsk.Get() != (projectTrustAsk{}) }, func() {
+				a.projectTrustDock()
+			})
 			myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
 				a.approvalDock()
 			})
@@ -501,7 +505,7 @@ func riskBadge(cp copySet, risk client.ApprovalRisk) {
 	})
 }
 
-func approvalChoiceRow(label, keycap string, disabled bool, onClick func()) {
+func approvalChoiceRow(label, keycap string, disabled bool, onClick func()) myui.Element {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 		s.Height(34), s.Padding(0, 11), s.Radius(9),
@@ -514,6 +518,7 @@ func approvalChoiceRow(label, keycap string, disabled bool, onClick func()) {
 		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 		keycapBadge(keycap)
 	})
+	return r
 }
 
 func keycapBadge(label string) {

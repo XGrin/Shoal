@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -334,6 +335,14 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 					a.renameProjectDraft.Set(ws.Name)
 					a.renamingProjectKey.Set(key)
 				})
+				// A decided project changes its mind here; an undecided one is asked
+				// when its next Pi conversation starts.
+				switch ws.PiTrust {
+				case protocol.ProjectTrustTrusted:
+					m.Item(projUntrust[lang]).Icon(sidebarIcons[icShieldOff]).OnClick(func() { a.setProjectTrust(h.ID, ws.ID, protocol.ProjectTrustDeclined) })
+				case protocol.ProjectTrustDeclined:
+					m.Item(projTrust[lang]).Icon(sidebarIcons[icShieldCheck]).OnClick(func() { a.setProjectTrust(h.ID, ws.ID, protocol.ProjectTrustTrusted) })
+				}
 				if h.Kind == client.HostLocal && ws.RootPath != "" {
 					m.Item(projShowInOSLabel(lang)).Icon(sidebarIcons[icFolder]).OnClick(func() {
 						if err := revealFolderInOS(ws.RootPath); err != nil {

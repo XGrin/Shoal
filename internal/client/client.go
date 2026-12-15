@@ -23,6 +23,7 @@ type Client interface {
 	AddWorkspace(ctx context.Context, hostID, name, rootPath string) (Workspace, error)
 	RenameWorkspace(ctx context.Context, hostID, workspaceID, name string) (Workspace, error)
 	SetWorkspaceIcon(ctx context.Context, hostID, workspaceID, icon string) (Workspace, error)
+	SetWorkspacePiTrust(ctx context.Context, hostID, workspaceID string, trust protocol.ProjectTrust) (Workspace, error)
 	RemoveWorkspace(ctx context.Context, hostID, workspaceID string) error
 
 	CreateSession(ctx context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error)
@@ -131,6 +132,12 @@ type Worktree struct {
 type SessionLocationManager interface {
 	CreateSessionAt(ctx context.Context, hostID, workspaceID string, provider Provider, model string, location SessionLocation) (Session, error)
 	Worktrees(ctx context.Context, hostID, workspaceID string) ([]Worktree, error)
+}
+
+// ProjectTrustChecker reports whether a Pi conversation about to start still
+// needs the project's trust decision before its project resources load.
+type ProjectTrustChecker interface {
+	ProjectTrustCheck(ctx context.Context, hostID string, params protocol.ProjectTrustCheckParams) (protocol.ProjectTrustStatus, error)
 }
 
 type DelegationOptions struct {

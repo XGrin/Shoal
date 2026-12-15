@@ -26,10 +26,11 @@ const (
 	maxRPCLineBytes          = 64 * 1024 * 1024
 )
 
-// permissionGateExtensionJS is loaded explicitly via `--no-extensions --no-mcp --no-approve -e <file>`
+// permissionGateExtensionJS is loaded explicitly via `--no-extensions -e builtin:mcp -e <file>`
 // so Shoal's read-only / ask / workspace-write / full-access permission boundaries are enforced inside
 // Pi's native tool_call preflight hook (aligned with T3 Code's hardened workspace-edit, tool-origin,
-// and SHA-256 summary checks) before any shell command or file edit executes.
+// and SHA-256 summary checks) before any shell command or file edit executes. Project trust stays
+// Pi's to resolve: the gate answers Pi's project_trust event with Shoal's recorded decision.
 const permissionGateExtensionJS = `import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -252,6 +253,16 @@ export default function shoalPermissionGate(pi) {
       pathKey(canonicalPath(t.sourceInfo.path)) === ownKey,
     );
   };
+
+  // Pi asks its command-line extensions first whether to trust the folder.
+  // Shoal's recorded decision answers; a trust is remembered in Pi's own
+  // trust.json, a decline stays Shoal's alone.
+  const projectTrust = (process.env.SHOAL_PI_PROJECT_TRUST || "").trim().toLowerCase();
+  pi.on("project_trust", () => {
+    if (projectTrust === "trusted") return { trusted: "yes", remember: true };
+    if (projectTrust === "declined") return { trusted: "no" };
+    return { trusted: "undecided" };
+  });
 
   pi.on("tool_call", async (event, ctx) => {
     if (mode === "full-access") {
@@ -698,6 +709,39 @@ func piReadOnlyToolsArg(hasDelegation, hasSessionTools bool) string {
 	return strings.Join(tools, ",")
 }
 
+// piLaunch is how Shoal runs Pi: RPC mode with every discovered extension
+// off, so only the built-in MCP support and Shoal's permission gate load, plus
+// the environment the gate reads. Project trust is left to Pi's own
+// resolution, which the gate answers from SHOAL_PI_PROJECT_TRUST.
+func piLaunch(gatePath, resumeSession string, permMode protocol.PermissionMode, opts harness.StartOptions) (args, env []string) {
+	args = []string{"--mode", "rpc", "--no-extensions", "-e", "builtin:mcp", "-e", gatePath}
+	if resumeSession != "" {
+		args = append(args, "--session", resumeSession)
+	}
+	if permMode == protocol.PermReadOnly {
+		args = append(args, "--tools", piReadOnlyToolsArg(opts.Delegation != nil, opts.SessionTools != nil))
+	}
+	wsRoot := opts.CWD
+	if wsRoot == "" {
+		wsRoot, _ = os.Getwd()
+	}
+	env = []string{
+		"SHOAL_PI_PERM_MODE=" + string(permMode),
+		"SHOAL_PI_WORKSPACE_ROOT=" + wsRoot,
+		"SHOAL_PI_EXTENSION_PATH=" + gatePath,
+	}
+	if opts.ProjectTrust != protocol.ProjectTrustUndecided {
+		env = append(env, "SHOAL_PI_PROJECT_TRUST="+string(opts.ProjectTrust))
+	}
+	if opts.Delegation != nil {
+		env = append(env, "SHOAL_DELEGATION=1")
+	}
+	if opts.SessionTools != nil {
+		env = append(env, "SHOAL_SESSION_TOOLS=1")
+	}
+	return args, env
+}
+
 func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSession string) (*session, error) {
 	bin := a.resolveBin()
 	if bin == "" {
@@ -713,9 +757,10 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 	a.mu.RUnlock()
 
 	var (
-		args     []string
-		gateDir  string
-		extraEnv = append([]string(nil), opts.ExtraEnv...)
+		args      []string
+		launchEnv []string
+		gateDir   string
+		extraEnv  = append([]string(nil), opts.ExtraEnv...)
 	)
 	if len(customArgs) > 0 {
 		args = customArgs
@@ -725,28 +770,8 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		if err != nil {
 			return nil, err
 		}
-		args = []string{"--mode", "rpc", "--no-extensions", "--no-mcp", "--no-approve", "-e", gatePath}
-		if resumeSession != "" {
-			args = append(args, "--session", resumeSession)
-		}
-		if permMode == protocol.PermReadOnly {
-			args = append(args, "--tools", piReadOnlyToolsArg(opts.Delegation != nil, opts.SessionTools != nil))
-		}
-		wsRoot := opts.CWD
-		if wsRoot == "" {
-			wsRoot, _ = os.Getwd()
-		}
-		extraEnv = append(extraEnv,
-			"SHOAL_PI_PERM_MODE="+string(permMode),
-			"SHOAL_PI_WORKSPACE_ROOT="+wsRoot,
-			"SHOAL_PI_EXTENSION_PATH="+gatePath,
-		)
-		if opts.Delegation != nil {
-			extraEnv = append(extraEnv, "SHOAL_DELEGATION=1")
-		}
-		if opts.SessionTools != nil {
-			extraEnv = append(extraEnv, "SHOAL_SESSION_TOOLS=1")
-		}
+		args, launchEnv = piLaunch(gatePath, resumeSession, permMode, opts)
+		extraEnv = append(extraEnv, launchEnv...)
 	}
 	cleanupGate := func() {
 		if gateDir != "" {

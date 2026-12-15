@@ -36,9 +36,12 @@ type StartOptions struct {
 	CWD            string
 	Model          string
 	PermissionMode protocol.PermissionMode
-	Delegation     *DelegationTools
-	SessionTools   *SessionTools
-	ExtraEnv       []string
+	// ProjectTrust is the project's recorded decision on loading its Pi
+	// resources; undecided leaves it to the agent.
+	ProjectTrust protocol.ProjectTrust
+	Delegation   *DelegationTools
+	SessionTools *SessionTools
+	ExtraEnv     []string
 }
 
 type DelegationTools struct {

@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/harness"
+	"github.com/XGrin/Shoal/internal/platform"
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
@@ -876,5 +878,103 @@ func TestPiUsageDrainsWhileWaitingAndRefreshesAfterCompaction(t *testing.T) {
 	}
 	if !completed {
 		t.Fatal("missing terminal event")
+	}
+}
+
+// Shoal runs Pi with every discovered extension off, keeping only the built-in
+// MCP support and its permission gate, and answers Pi's project trust from
+// the recorded decision.
+func TestPiLaunchKeepsBuiltinMcpAndGate(t *testing.T) {
+	opts := harness.StartOptions{CWD: "/tmp/ws", ProjectTrust: protocol.ProjectTrustTrusted, Delegation: &harness.DelegationTools{}}
+	args, env := piLaunch("/gate.js", "sess-1", protocol.PermAsk, opts)
+	if want := []string{"--mode", "rpc", "--no-extensions", "-e", "builtin:mcp", "-e", "/gate.js", "--session", "sess-1"}; !slices.Equal(args, want) {
+		t.Fatalf("launch args: got %v want %v", args, want)
+	}
+	for _, kv := range []string{"SHOAL_PI_PERM_MODE=ask", "SHOAL_PI_WORKSPACE_ROOT=/tmp/ws", "SHOAL_PI_EXTENSION_PATH=/gate.js", "SHOAL_PI_PROJECT_TRUST=trusted", "SHOAL_DELEGATION=1"} {
+		if !slices.Contains(env, kv) {
+			t.Fatalf("launch env missing %q: %v", kv, env)
+		}
+	}
+	// An undecided project hands trust back to Pi, and read-only narrows the tools.
+	args, env = piLaunch("/gate.js", "", protocol.PermReadOnly, harness.StartOptions{CWD: "/tmp/ws"})
+	if !slices.Equal(args[len(args)-2:], []string{"--tools", "read,grep,find,ls"}) || slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "SHOAL_PI_PROJECT_TRUST=") }) {
+		t.Fatalf("undecided read-only launch: args=%v env=%v", args, env)
+	}
+	if !strings.Contains(permissionGateExtensionJS, `pi.on("project_trust"`) || !strings.Contains(permissionGateExtensionJS, `return { trusted: "yes", remember: true }`) {
+		t.Fatal("gate does not answer Pi's project_trust with a remembered trust")
+	}
+}
+
+// With the real pi binary, the gate answers Pi's project_trust with Shoal's
+// decision: a trusted project's skill loads and Pi remembers the trust in its
+// trust.json, a declined one loads nothing and writes nothing, and an
+// undecided run falls back to what Pi remembered. Skipped without pi installed.
+func TestGateAnswersProjectTrustWithRealPi(t *testing.T) {
+	bin, err := exec.LookPath("pi")
+	if err != nil {
+		t.Skip("pi not installed")
+	}
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".pi", "skills", "probe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, ".pi", "skills", "probe", "SKILL.md"), []byte("---\ndescription: probe skill\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	canonicalProj, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentDir := t.TempDir()
+	_, gate, err := writePermissionGateExtension(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(trust string) (skills []string) {
+		t.Helper()
+		cmd := exec.Command(bin, "--mode", "rpc", "--no-session", "--no-extensions", "-e", "builtin:mcp", "-e", gate)
+		cmd.Dir = proj
+		cmd.Env = platform.SanitizedEnv(nil, []string{"PI_CODING_AGENT_DIR=" + agentDir, "SHOAL_PI_PERM_MODE=ask", "SHOAL_PI_WORKSPACE_ROOT=" + proj, "SHOAL_PI_EXTENSION_PATH=" + gate, "SHOAL_PI_PROJECT_TRUST=" + trust})
+		cmd.Stdin = strings.NewReader(`{"type":"get_commands","id":"1"}` + "\n")
+		out, err := cmd.Output()
+		if err != nil && len(out) == 0 {
+			t.Fatalf("pi (%q): %v", trust, err)
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			var m struct {
+				Type, Command string
+				Success       bool
+				Data          struct{ Commands []struct{ Name string } }
+			}
+			if json.Unmarshal([]byte(line), &m) == nil && m.Type == "response" && m.Command == "get_commands" {
+				for _, c := range m.Data.Commands {
+					if strings.HasPrefix(c.Name, "skill:") {
+						skills = append(skills, c.Name)
+					}
+				}
+			}
+		}
+		return skills
+	}
+	hasProbe := func(skills []string) bool { return slices.Contains(skills, "skill:probe") }
+	readTrust := func() map[string]bool {
+		t.Helper()
+		decisions := map[string]bool{}
+		if b, err := os.ReadFile(filepath.Join(agentDir, "trust.json")); err == nil {
+			if err := json.Unmarshal(b, &decisions); err != nil {
+				t.Fatalf("trust.json unreadable: %q", b)
+			}
+		}
+		return decisions
+	}
+
+	if hasProbe(run("declined")) || len(readTrust()) != 0 {
+		t.Fatal("declined project loaded its skill or was remembered")
+	}
+	if !hasProbe(run("trusted")) || !readTrust()[canonicalProj] {
+		t.Fatalf("trusted project did not load its skill or was not remembered: %v", readTrust())
+	}
+	if !hasProbe(run("")) {
+		t.Fatal("undecided run ignored the trust Pi remembered")
 	}
 }

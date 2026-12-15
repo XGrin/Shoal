@@ -1564,6 +1564,27 @@ func (c *EngineClient) SetWorkspaceIcon(ctx context.Context, hostID, workspaceID
 	})
 }
 
+func (c *EngineClient) SetWorkspacePiTrust(ctx context.Context, hostID, workspaceID string, trust protocol.ProjectTrust) (Workspace, error) {
+	return c.updateWorkspace(ctx, hostID, protocol.WorkspaceUpdateParams{
+		WorkspaceID: workspaceID,
+		PiTrust:     &trust,
+	})
+}
+
+func (c *EngineClient) ProjectTrustCheck(ctx context.Context, hostID string, params protocol.ProjectTrustCheckParams) (protocol.ProjectTrustStatus, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return protocol.ProjectTrustStatus{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var st protocol.ProjectTrustStatus
+	if err := rpc.Call(callCtx, protocol.MethodProjectTrustCheck, params, &st); err != nil {
+		return protocol.ProjectTrustStatus{}, mapRPCError(err)
+	}
+	return st, nil
+}
+
 func (c *EngineClient) updateWorkspace(ctx context.Context, hostID string, params protocol.WorkspaceUpdateParams) (Workspace, error) {
 	rpc, err := c.connectedRPC(hostID)
 	if err != nil {
@@ -1588,6 +1609,7 @@ func (c *EngineClient) updateWorkspace(ctx context.Context, hostID string, param
 		} else if existing, exists := hc.workspaces[params.WorkspaceID]; exists {
 			existing.Name = ws.Name
 			existing.Icon = ws.Icon
+			existing.PiTrust = ws.PiTrust
 			hc.workspaces[params.WorkspaceID] = existing
 		}
 		hCopy = cloneHost(hc.host)
@@ -3330,6 +3352,7 @@ func convertProtocolWorkspace(hostID string, ws protocol.Workspace) Workspace {
 		RootPath: ws.RootPath,
 		Branch:   ws.Branch,
 		Icon:     ws.Icon,
+		PiTrust:  ws.PiTrust,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -642,21 +643,21 @@ func TestUpdateWorkspaceIcon(t *testing.T) {
 	}
 
 	// Empty update and invalid icon formats are rejected.
-	if _, err := st.UpdateWorkspace(ws.ID, nil, nil); !errors.Is(err, ErrInvalidInput) {
+	if _, err := st.UpdateWorkspace(ws.ID, nil, nil, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for empty update, got %v", err)
 	}
 	bad := "javascript:alert(1)"
-	if _, err := st.UpdateWorkspace(ws.ID, nil, &bad); !errors.Is(err, ErrInvalidInput) {
+	if _, err := st.UpdateWorkspace(ws.ID, nil, &bad, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for bad icon, got %v", err)
 	}
 	badPNG := "data:image/png;base64,bm90LWEtcG5n"
-	if _, err := st.UpdateWorkspace(ws.ID, nil, &badPNG); !errors.Is(err, ErrInvalidInput) {
+	if _, err := st.UpdateWorkspace(ws.ID, nil, &badPNG, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for non-PNG data URI, got %v", err)
 	}
 
 	// Emoji icon persists across GetWorkspace, ListWorkspaces, and RenameWorkspace.
 	emojiIcon := "emoji:sky:🐟"
-	updated, err := st.UpdateWorkspace(ws.ID, nil, &emojiIcon)
+	updated, err := st.UpdateWorkspace(ws.ID, nil, &emojiIcon, nil)
 	if err != nil {
 		t.Fatalf("UpdateWorkspace emoji: %v", err)
 	}
@@ -677,18 +678,38 @@ func TestUpdateWorkspaceIcon(t *testing.T) {
 
 	// Preset icon and reset back to default.
 	vecIcon := "icon:blue:terminal"
-	if got, err := st.UpdateWorkspace(ws.ID, nil, &vecIcon); err != nil || got.Icon != vecIcon {
+	if got, err := st.UpdateWorkspace(ws.ID, nil, &vecIcon, nil); err != nil || got.Icon != vecIcon {
 		t.Fatalf("UpdateWorkspace vector icon: got=%+v err=%v", got, err)
 	}
 	empty := ""
-	if got, err := st.UpdateWorkspace(ws.ID, nil, &empty); err != nil || got.Icon != "" {
+	if got, err := st.UpdateWorkspace(ws.ID, nil, &empty, nil); err != nil || got.Icon != "" {
 		t.Fatalf("UpdateWorkspace reset icon: got=%+v err=%v", got, err)
 	}
 
 	// Overlong workspace name is rejected.
 	longName := strings.Repeat("a", protocol.MaxWorkspaceNameRunes+1)
-	if _, err := st.UpdateWorkspace(ws.ID, &longName, nil); !errors.Is(err, ErrInvalidInput) {
+	if _, err := st.UpdateWorkspace(ws.ID, &longName, nil, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for overlong workspace name, got %v", err)
+	}
+
+	// The Pi project-trust decision persists across GetWorkspace and ListWorkspaces; unknown values are rejected.
+	badTrust := protocol.ProjectTrust("maybe")
+	if _, err := st.UpdateWorkspace(ws.ID, nil, nil, &badTrust); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for invalid trust, got %v", err)
+	}
+	trusted := protocol.ProjectTrustTrusted
+	if got, err := st.UpdateWorkspace(ws.ID, nil, nil, &trusted); err != nil || got.PiTrust != protocol.ProjectTrustTrusted {
+		t.Fatalf("UpdateWorkspace trust: got=%+v err=%v", got, err)
+	}
+	if got, err := st.GetWorkspace(ws.ID); err != nil || got.PiTrust != protocol.ProjectTrustTrusted {
+		t.Fatalf("GetWorkspace trust: got=%+v err=%v", got, err)
+	}
+	all, err := st.ListWorkspaces()
+	if err != nil {
+		t.Fatalf("ListWorkspaces: %v", err)
+	}
+	if slices.IndexFunc(all, func(w protocol.Workspace) bool { return w.ID == ws.ID && w.PiTrust == protocol.ProjectTrustTrusted }) < 0 {
+		t.Fatalf("ListWorkspaces lost the trust decision: %+v", all)
 	}
 
 	// Removing workspace atomically blocks StartTurnTx with ErrWorkspaceRemoved.
@@ -754,7 +775,7 @@ func TestWorkspaceIconMigrationV8ToV9(t *testing.T) {
 		t.Fatalf("unexpected migrated workspace: ws=%+v err=%v", ws, err)
 	}
 	icon := "emoji:sky:🐟"
-	if updated, err := st.UpdateWorkspace("ws-legacy", nil, &icon); err != nil || updated.Icon != icon {
+	if updated, err := st.UpdateWorkspace("ws-legacy", nil, &icon, nil); err != nil || updated.Icon != icon {
 		t.Fatalf("UpdateWorkspace after migration: ws=%+v err=%v", updated, err)
 	}
 }

@@ -291,6 +291,7 @@ type App struct {
 	removingProject     *myui.Signal[projectRemoveTarget]
 	removingProjectBusy *myui.Signal[bool]
 	iconPickingProject  *myui.Signal[projectIconTarget]
+	projectTrustAsk     *myui.Signal[projectTrustAsk]
 	seenErrorSessions   map[client.SessionKey]sessionErrorMark
 
 	// Local host sharing & pairing code state
@@ -512,6 +513,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		removingProject:      myui.NewSignal(projectRemoveTarget{}),
 		removingProjectBusy:  myui.NewSignal(false),
 		iconPickingProject:   myui.NewSignal(projectIconTarget{}),
+		projectTrustAsk:      myui.NewSignal(projectTrustAsk{}),
 		seenErrorSessions:    make(map[client.SessionKey]sessionErrorMark),
 		sharingBusy:          myui.NewSignal(false),
 		sharingEnabled:       myui.NewSignal(false),
@@ -1841,6 +1843,9 @@ func (a *App) sendMessage() {
 			return
 		}
 	}
+	if key.SessionID != "" && a.askProjectTrust(key.HostID, protocol.ProjectTrustCheckParams{SessionID: key.SessionID, Provider: protocol.Provider(a.provider.Peek())}) {
+		return
+	}
 	if key.SessionID == "" {
 		if a.preparingLocation.Peek() {
 			return
@@ -1870,6 +1875,9 @@ func (a *App) sendMessage() {
 		}
 		a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
 		provider, model := client.Provider(a.provider.Peek()), a.model.Peek()
+		if a.askProjectTrust(hostID, protocol.ProjectTrustCheckParams{WorkspaceID: wsID, WorktreePath: location.WorktreePath, Provider: protocol.Provider(provider)}) {
+			return
+		}
 		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
 		var sess client.Session
 		var err error

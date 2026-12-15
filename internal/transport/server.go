@@ -677,6 +677,19 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		}
 		c.sendResult(req.ID, ws)
 
+	case protocol.MethodProjectTrustCheck:
+		var p protocol.ProjectTrustCheckParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid project.trust_check params")
+			return
+		}
+		st, err := c.srv.eng.ProjectTrustCheck(p)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, st)
+
 	case protocol.MethodWorkspaceRemove:
 		var p protocol.WorkspaceRemoveParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
