@@ -1,0 +1,89 @@
+--- a/internal/mobile/ios/Sources/MyGoHost/SurfaceWindow.swift
++++ b/internal/mobile/ios/Sources/MyGoHost/SurfaceWindow.swift
+@@ -417,11 +417,13 @@
+         apply(text: c.text, base: c.base, length: c.length, selStart: c.selStart, selEnd: c.selEnd, markStart: c.markStart, markEnd: c.markEnd)
+         if selChanged { inputDelegate?.selectionDidChange(self) }
+         if textChanged { inputDelegate?.textDidChange(self) }
+-        if editing && (!isFirstResponder || c.show != shows) {
++        // Dismissing the iPad keyboard keeps the editor focused. Only a new
++        // editor or an explicit tap should reopen it after a layout update.
++        if editing && !isFirstResponder && (c.show != shows || !wasEditing || another) {
+             becomeFirstResponder()
+         } else if !editing && wasEditing && isFirstResponder {
+             resignFirstResponder()
+-        } else if editing && (traitsChanged || another) {
++        } else if editing && isFirstResponder && (traitsChanged || another) {
+             reloadInputViews()
+         }
+         shows = c.show
+--- a/ui/textedit.go
++++ b/ui/textedit.go
+@@ -26,9 +26,10 @@
+ // top (top, topOff) as the heights above it are measured. Paragraphs far
+ // from the view give their layouts up (maxLaid), keeping their heights.
+ type textEdit struct {
+-	e   *engine
+-	id  nodeID
+-	gen uint32
++	keyboardRequests uint32
++	e                *engine
++	id               nodeID
++	gen              uint32
+ 	// value is the app's text, or buf its buffer: one of them.
+ 	value *Signal[string]
+ 	buf   *TextBuffer
+--- a/ui/textedit_input.go
++++ b/ui/textedit_input.go
+@@ -310,7 +310,7 @@
+ 	ed.imeBase = pa
+ 	a, b := ed.sel()
+ 	st := platform.TextInputState{
+-		Active: true,
++		Active: true, ShowKeyboard: ed.keyboardRequests,
+ 		Caret:  rectF(ed.e.posedRect(ed.id, Rect{r.X + l + cx - ed.scrollX, r.Y + t + cy - ed.scrollY, 1, ch})),
+ 		Text:   ed.paraText(k),
+ 		Start:  max(0, min(a-pa, pb-pa)),
+@@ -778,6 +778,7 @@
+ 	ed.goal = false
+ 	ed.vis = visualSel{}
+ 	if ev.Kind == PointerPress {
++		ed.keyboardRequests++
+ 		ed.unit = max(1, min(ev.Clicks, 3))
+ 		if ev.Mods&Shift != 0 && ed.unit == 1 {
+ 			ed.caret = i
+--- /dev/null
++++ b/ui/keyboard_request_test.go
+@@ -0,0 +1,33 @@
++package ui
++
++import (
++	"github.com/egoist/mygo/style"
++	"testing"
++)
++
++func TestKeyboardRequestAfterDismissal(t *testing.T) {
++	tt := NewTester(func() {
++		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.End)).Children(func() {
++			TextArea(NewSignal("draft")).Label("Note").Style(style.Width(300), style.Height(60))
++		})
++	}, 400, 300)
++	defer tt.Close()
++	r := box(t, tt, "Note")
++	tap := func() { tt.FingerDown(r.Center()); tt.FingerUp(r.Center()); tt.Frame() }
++	tap()
++	before := tt.e.sentInput
++	if !before.Active {
++		t.Fatal("editor not active")
++	}
++	tt.SetInsets(0, 0, 80, 0)
++	tt.Frame()
++	tt.SetInsets(0, 0, 0, 0)
++	tt.Frame()
++	if !tt.e.sentInput.Active || tt.e.sentInput.ShowKeyboard != before.ShowKeyboard {
++		t.Fatal("layout requested keyboard")
++	}
++	tap()
++	if tt.e.sentInput.ShowKeyboard == before.ShowKeyboard {
++		t.Fatal("re-tapping focused editor didn't request keyboard")
++	}
++}

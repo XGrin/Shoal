@@ -427,9 +427,12 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				}
 			}
 			myui.OnCleanup(stop)
+			// A tap ends hover as the finger lifts. Only hover-opened menus
+			// need the delay for crossing the gap to the child panel.
+			activated := false
 			hover := func(over bool) {
 				stop()
-				if !over {
+				if !over && !activated {
 					cancel = ctx.After(180*time.Millisecond, func() { open.Set(false) })
 				}
 			}
@@ -440,8 +443,15 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				active = open
 				open.Set(true)
 			}
-			row := locationRowItem(icon, wsIcon, title, "", false, show)
+			row := locationRowItem(icon, wsIcon, title, "", false, func() {
+				stop()
+				activated = true
+				show()
+			})
 			row.OnHover(func(inside bool) {
+				if inside {
+					activated = false
+				}
 				hover(inside)
 				if inside {
 					show()

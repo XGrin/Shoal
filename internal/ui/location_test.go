@@ -13,6 +13,11 @@ import (
 )
 
 func TestLocationSubmenuMatchesZeron(t *testing.T) {
+	t.Run("mouse", func(t *testing.T) { testLocationSubmenu(t, false) })
+	t.Run("touch", func(t *testing.T) { testLocationSubmenu(t, true) })
+}
+
+func testLocationSubmenu(t *testing.T, touch bool) {
 	c := &delayedLocationClient{Client: client.NewMockClient(client.MockOptions{}), reply: make(chan []client.Worktree, 1)}
 	defer close(c.reply)
 	a := NewApp(c, Options{Lang: LangZH})
@@ -47,13 +52,27 @@ func TestLocationSubmenuMatchesZeron(t *testing.T) {
 		t.Fatalf("missing trigger: %v", tt.Texts())
 	}
 
-	tt.ClickAt(trigRect.Center())
+	activate := func(p myui.Point) {
+		if touch {
+			tt.FingerDown(p)
+			tt.FingerUp(p)
+			tt.Advance(350 * time.Millisecond)
+		} else {
+			tt.ClickAt(p)
+		}
+	}
+	activate(trigRect.Center())
 	settleFrames(tt)
 	locRect, ok := tt.Find("本地检出")
 	if !ok {
 		t.Fatalf("missing 本地检出 row: %v", tt.Texts())
 	}
-	tt.MoveTo(locRect.Center())
+	if touch {
+		activate(locRect.Center())
+		tt.Advance(400 * time.Millisecond)
+	} else {
+		tt.MoveTo(locRect.Center())
+	}
 	settleFrames(tt)
 
 	if !tt.HasText("在项目自己的文件夹中工作。") || !tt.HasText("拥有独立分支的隔离副本。") {
@@ -70,9 +89,11 @@ func TestLocationSubmenuMatchesZeron(t *testing.T) {
 		t.Fatalf("submenu overflowed below composer trigger: bottom=%.1f trigger top=%.1f", wtModeRect.Y+wtModeRect.H, trigRect.Y)
 	}
 
-	tt.MoveTo(wtModeRect.Center())
-	settleFrames(tt)
-	tt.ClickAt(wtModeRect.Center())
+	if !touch {
+		tt.MoveTo(wtModeRect.Center())
+		settleFrames(tt)
+	}
+	activate(wtModeRect.Center())
 	settleFrames(tt)
 	if a.locationMenuOpen.Peek() {
 		t.Fatal("expected location popover to close after selecting worktree mode")
@@ -82,6 +103,30 @@ func TestLocationSubmenuMatchesZeron(t *testing.T) {
 	}
 	if !tt.HasText("macOS  ›  Shoal  ›  工作树") {
 		t.Fatalf("expected trigger pill to show 工作树, got %v", tt.Texts())
+	}
+	if touch {
+		pill, ok := tt.Find("macOS  ›  Shoal  ›  工作树")
+		if !ok {
+			t.Fatal("missing worktree trigger")
+		}
+		activate(pill.Center())
+		settleFrames(tt)
+		project, ok := tt.Find(ws.Name)
+		if !ok {
+			t.Fatal("missing project submenu")
+		}
+		activate(project.Center())
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		none, ok := tt.Find("不在项目中工作")
+		if !ok {
+			t.Fatalf("project menu closed after tap: %v", tt.Texts())
+		}
+		activate(none.Center())
+		settleFrames(tt)
+		if a.locationMenuOpen.Peek() || !a.draftLocation.Peek().NoProject {
+			t.Fatal("project choice not applied")
+		}
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked reads: %v", u)
