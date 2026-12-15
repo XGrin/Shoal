@@ -27,6 +27,9 @@ import (
 type uiFakeAdapter struct {
 	provider protocol.Provider
 	onPrompt func(s *uiFakeSession, text string)
+	// onInput sees the whole prompt instead of onPrompt; the session carries the
+	// engine's delegation tools when the conversation may delegate.
+	onInput func(ctx context.Context, s *uiFakeSession, input harness.PromptInput)
 }
 
 func (a *uiFakeAdapter) Provider() protocol.Provider { return a.provider }
@@ -43,11 +46,12 @@ func (a *uiFakeAdapter) Capabilities() protocol.Capabilities {
 	}
 }
 
-func (a *uiFakeAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
+func (a *uiFakeAdapter) Start(_ context.Context, opts harness.StartOptions) (harness.Session, error) {
 	return &uiFakeSession{
-		adapter:  a,
-		events:   make(chan harness.Event, 32),
-		approval: make(chan bool, 4),
+		adapter:    a,
+		delegation: opts.Delegation,
+		events:     make(chan harness.Event, 32),
+		approval:   make(chan bool, 4),
 	}, nil
 }
 
@@ -56,14 +60,19 @@ func (a *uiFakeAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) 
 }
 
 type uiFakeSession struct {
-	adapter  *uiFakeAdapter
-	events   chan harness.Event
-	approval chan bool
-	once     sync.Once
+	adapter    *uiFakeAdapter
+	delegation *harness.DelegationTools
+	events     chan harness.Event
+	approval   chan bool
+	once       sync.Once
 }
 
 func (s *uiFakeSession) ProviderSessionID() string { return "ui-fake-thread" }
-func (s *uiFakeSession) Prompt(_ context.Context, input harness.PromptInput) error {
+func (s *uiFakeSession) Prompt(ctx context.Context, input harness.PromptInput) error {
+	if s.adapter.onInput != nil {
+		go s.adapter.onInput(ctx, s, input)
+		return nil
+	}
 	if s.adapter.onPrompt != nil {
 		go s.adapter.onPrompt(s, input.Text)
 	}

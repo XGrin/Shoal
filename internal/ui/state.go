@@ -1258,6 +1258,29 @@ func (a *App) lastSavedSessionSnapshot() client.SessionKey {
 }
 
 // selectSession loads a specific (hostID, sessionID) pair while preserving the previous draft.
+// catchUpWithClient brings the view to what the client kept while nothing
+// listened: NewApp mounts a conversation before the view exists to
+// subscribe to the client, and the view subscribes anew after a window
+// remount. A subagent's result landing in between would otherwise leave
+// it running here for good.
+func (a *App) catchUpWithClient() {
+	// The conversation's events move the client's sequence; one that moved
+	// since the mount was missed here, and a subagent's result is one of them.
+	cur := a.activeKey.Peek()
+	if cur.SessionID == "" || a.client.SessionSeq(cur) == a.activeSeq {
+		return
+	}
+	a.refreshDirectory()
+	sess, items, _, err := a.conversationSnapshot(cur)
+	if err != nil {
+		return
+	}
+	a.setActiveSession(a.normalizeVisibleSessionError(sess))
+	a.activeSeq = a.client.SessionSeq(cur)
+	a.hasMoreItems.Set(a.client.SessionHasMore(cur))
+	a.reconcileRows(sess, items)
+}
+
 func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	if a.lane != nil {
 		a.lane.shell.selectSession(key, pushMobile)
@@ -2231,6 +2254,52 @@ func (a *App) setActiveSession(sess client.Session) {
 		}
 	}
 	a.activeSess.Set(sess)
+}
+
+// reconcileRows brings the view's rows to the client's items in place, so
+// expanded tool panels and scroll anchors survive a resync.
+func (a *App) reconcileRows(sess client.Session, items []client.Item) {
+	cur := a.activeKey.Peek()
+	rows := make([]*transcriptRow, len(items))
+	byID := make(map[string]*transcriptRow, len(items))
+	for i, it := range items {
+		done := transcriptItemDone(sess, it)
+		if existing, ok := a.rowByID[it.ID]; ok {
+			existing.text.Set(it.Markdown)
+			existing.done.Set(done)
+			existing.updateTool(it.Tool)
+			if it.Notice != nil && existing.notice != nil {
+				existing.notice.Set(*it.Notice)
+			}
+			if it.Approval != nil && existing.decision != nil {
+				existing.decision.Set(it.Approval.Decision)
+			}
+			rows[i] = existing
+			byID[it.ID] = existing
+			continue
+		}
+		r := newTranscriptRow(it)
+		if done && !r.done.Peek() {
+			r.done.Set(true)
+		}
+		rows[i] = r
+		byID[r.id] = r
+	}
+	a.rowByID = byID
+	a.setTranscriptRows(rows)
+	if a.pendingRiseKey == cur {
+		for i := len(rows) - 1; i >= 0; i-- {
+			if rows[i].kind == client.ItemUserMessage {
+				// Ignore stale reload snapshots sampled before sendMessage() created the new prompt.
+				if rows[i].id != a.pendingRisePrevUserID {
+					a.pendingRiseKey = client.SessionKey{}
+					a.pendingRisePrevUserID = ""
+					a.startRise(i)
+				}
+				break
+			}
+		}
+	}
 }
 
 func (a *App) setTranscriptRows(rows []*transcriptRow) {
@@ -3365,47 +3434,7 @@ func (a *App) applyEvent(ev client.Event) {
 		a.activeSeq = a.client.SessionSeq(cur)
 		a.markVisibleRead(cur, a.activeSeq)
 		a.hasMoreItems.Set(a.client.SessionHasMore(cur))
-		// Update existing rows in place so expanded tool panels and scroll anchors survive resync.
-		rows := make([]*transcriptRow, len(items))
-		byID := make(map[string]*transcriptRow, len(items))
-		for i, it := range items {
-			done := transcriptItemDone(sess, it)
-			if existing, ok := a.rowByID[it.ID]; ok {
-				existing.text.Set(it.Markdown)
-				existing.done.Set(done)
-				existing.updateTool(it.Tool)
-				if it.Notice != nil && existing.notice != nil {
-					existing.notice.Set(*it.Notice)
-				}
-				if it.Approval != nil && existing.decision != nil {
-					existing.decision.Set(it.Approval.Decision)
-				}
-				rows[i] = existing
-				byID[it.ID] = existing
-				continue
-			}
-			r := newTranscriptRow(it)
-			if done && !r.done.Peek() {
-				r.done.Set(true)
-			}
-			rows[i] = r
-			byID[r.id] = r
-		}
-		a.rowByID = byID
-		a.setTranscriptRows(rows)
-		if a.pendingRiseKey == cur {
-			for i := len(rows) - 1; i >= 0; i-- {
-				if rows[i].kind == client.ItemUserMessage {
-					// Ignore stale reload snapshots sampled before sendMessage() created the new prompt.
-					if rows[i].id != a.pendingRisePrevUserID {
-						a.pendingRiseKey = client.SessionKey{}
-						a.pendingRisePrevUserID = ""
-						a.startRise(i)
-					}
-					break
-				}
-			}
-		}
+		a.reconcileRows(sess, items)
 
 	case client.EventItemAdded:
 		cur := a.activeKey.Peek()

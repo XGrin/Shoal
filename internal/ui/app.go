@@ -44,6 +44,7 @@ func (a *App) View() {
 	a.unsubEvt = a.client.Subscribe(func(ev client.Event) {
 		c.Post(func() { a.applyEvent(ev) })
 	})
+	c.Post(a.catchUpWithClient)
 	a.sidebarSaved = a.sidebarPrefs.Peek()
 	myui.Watch(func() string { return a.settingsTargetHost().ID }, func(string, string) {
 		if a.organizations != nil {
