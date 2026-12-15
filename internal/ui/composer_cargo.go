@@ -2,6 +2,7 @@ package ui
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,7 +15,39 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 )
+
+type sendRequest struct {
+	id          string
+	fingerprint [32]byte
+}
+
+func sendFingerprint(text string, opts client.SendOptions) [32]byte {
+	h := sha256.New()
+	writePart := func(value []byte) {
+		var size [8]byte
+		binary.LittleEndian.PutUint64(size[:], uint64(len(value)))
+		_, _ = h.Write(size[:])
+		_, _ = h.Write(value)
+	}
+	writePart([]byte(strings.TrimSpace(text)))
+	writePart([]byte(opts.Provider))
+	writePart([]byte(opts.Model))
+	writePart([]byte(opts.PermissionMode))
+	writePart([]byte(opts.ReasoningEffort))
+	var count [8]byte
+	binary.LittleEndian.PutUint64(count[:], uint64(len(opts.Attachments)))
+	_, _ = h.Write(count[:])
+	for _, file := range opts.Attachments {
+		writePart([]byte(file.Name))
+		writePart([]byte(file.MIME))
+		writePart(file.Data)
+	}
+	var fingerprint [32]byte
+	copy(fingerprint[:], h.Sum(nil))
+	return fingerprint
+}
 
 type queuedMessage struct {
 	id    uint64
@@ -29,6 +62,8 @@ type composerShared struct {
 	queues     map[client.SessionKey][]queuedMessage
 	revision   *myui.Signal[int]
 	waiting    map[client.SessionKey]bool
+	sending    map[client.SessionKey]string
+	retrySends map[client.SessionKey]sendRequest
 	nextQID    uint64
 	thumbCache map[[32]byte]*myui.Bitmap
 }
@@ -48,6 +83,8 @@ func newComposerState() composerState {
 			queues:     make(map[client.SessionKey][]queuedMessage),
 			revision:   myui.NewSignal(0),
 			waiting:    make(map[client.SessionKey]bool),
+			sending:    make(map[client.SessionKey]string),
+			retrySends: make(map[client.SessionKey]sendRequest),
 			thumbCache: make(map[[32]byte]*myui.Bitmap),
 		},
 		chats:      myui.NewSignalFunc[[]chatMention](nil, nil),
@@ -59,6 +96,33 @@ func newComposerState() composerState {
 
 func (c *composerState) shareWith(other *composerState) {
 	c.composerShared = other.composerShared
+}
+
+func (c *composerState) requestID(key client.SessionKey, text string, opts client.SendOptions) string {
+	fingerprint := sendFingerprint(text, opts)
+	if opts.RequestID != "" {
+		c.retrySends[key] = sendRequest{id: opts.RequestID, fingerprint: fingerprint}
+		return opts.RequestID
+	}
+	if previous, ok := c.retrySends[key]; ok && previous.fingerprint == fingerprint {
+		return previous.id
+	}
+	id := "req-" + uuid.NewString()
+	c.retrySends[key] = sendRequest{id: id, fingerprint: fingerprint}
+	return id
+}
+
+func (c *composerState) finishRequest(key client.SessionKey, requestID string, err error) {
+	if err != nil {
+		return
+	}
+	if previous, ok := c.retrySends[key]; ok && previous.id == requestID {
+		delete(c.retrySends, key)
+	}
+}
+
+func (c *composerState) isSending(key client.SessionKey) bool {
+	return c.sending[key] != ""
 }
 
 func (c *composerState) nextQueueID() uint64 {
@@ -92,6 +156,8 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	_, hadQueue := c.queues[key]
 	delete(c.queues, key)
 	delete(c.waiting, key)
+	delete(c.sending, key)
+	delete(c.retrySends, key)
 	delete(c.saved, key)
 	delete(c.savedChats, key)
 	c.forgetPictures(func(k client.SessionKey) bool { return k == key })
@@ -116,6 +182,16 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	for k := range c.waiting {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.waiting, k)
+		}
+	}
+	for k := range c.sending {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.sending, k)
+		}
+	}
+	for k := range c.retrySends {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.retrySends, k)
 		}
 	}
 	for k := range c.saved {
@@ -303,7 +379,7 @@ func (a *App) advanceQueue(sess client.Session) {
 		a.compose.waiting[key] = true
 		return
 	}
-	if !a.compose.waiting[key] {
+	if !a.compose.waiting[key] || a.compose.isSending(key) {
 		return
 	}
 	delete(a.compose.waiting, key)
@@ -314,16 +390,41 @@ func (a *App) advanceQueue(sess client.Session) {
 
 func (a *App) sendQueued(key client.SessionKey) {
 	q := a.compose.queues[key]
-	if len(q) == 0 || q[0].edit != nil {
+	if len(q) == 0 || q[0].edit != nil || a.compose.isSending(key) {
 		return
 	}
+	queuedID := q[0].id
 	text, opts := prepareChats(key.HostID, q[0].text, q[0].chats, q[0].opts)
 	opts.PreserveDraft = true
-	if err := a.dispatchMessage(key, text, opts); err != nil {
-		a.setClientErr(err)
-		return
+	opts.RequestID = a.compose.requestID(key, text, opts)
+	next := slices.Clone(q)
+	next[0].opts.RequestID = opts.RequestID
+	a.compose.setQueue(key, next)
+	a.dispatchMessage(key, text, opts, func(err error) {
+		if err != nil {
+			a.setClientErr(err)
+			return
+		}
+		current := a.compose.queues[key]
+		idx := slices.IndexFunc(current, func(m queuedMessage) bool { return m.id == queuedID })
+		if idx >= 0 && current[idx].opts.RequestID == opts.RequestID {
+			a.compose.setQueue(key, slices.Delete(slices.Clone(current), idx, idx+1))
+		}
+		a.bannerErr.Set("")
+		if a.compose.waiting[key] {
+			if sess, ok := a.sessionSnapshot(key); ok {
+				a.advanceQueue(sess)
+			}
+		}
+	})
+}
+
+func (a *App) sessionSnapshot(key client.SessionKey) (client.Session, bool) {
+	if a.activeKey.Peek() == key {
+		return a.activeSess.Peek(), true
 	}
-	a.compose.setQueue(key, slices.Delete(slices.Clone(q), 0, 1))
+	sess, ok := findSessionInList(a.sessionsByH.Peek()[key.HostID], key.SessionID)
+	return sess, ok
 }
 
 func (a *App) queueView() {
@@ -375,6 +476,7 @@ func (a *App) queueView() {
 							}
 							next := slices.Clone(q)
 							next[idx].text = editSig.Peek()
+							next[idx].opts.RequestID = ""
 							next[idx].edit = nil
 							a.compose.setQueue(key, next)
 						})
@@ -401,7 +503,10 @@ func (a *App) queueView() {
 							}
 							cur := q[idx]
 							myui.Text(queuedLabel(cur.text, cur.opts.Attachments)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
-							if idx == 0 && !running {
+							if cur.opts.RequestID != "" && a.compose.sending[key] == cur.opts.RequestID {
+								glyph(icClock, 13, colTextTertiary)
+							}
+							if idx == 0 && !running && !a.messageSending(key) {
 								iconBtn(icArrowUp, [2]string{"发送下一条", "Send next"}[lang], func() { a.sendQueued(key) })
 							}
 							if idx > 0 {
@@ -431,7 +536,7 @@ func (a *App) queueView() {
 								s.Cursor(s.CursorPointer),
 							).Role(myui.RoleButton).Label(edit).OnClick(func() {
 								key, q, idx := findIdx()
-								if idx >= 0 {
+								if idx >= 0 && !a.compose.isSending(key) {
 									next := slices.Clone(q)
 									next[idx].edit = myui.NewSignal(next[idx].text)
 									a.compose.setQueue(key, next)
@@ -439,7 +544,7 @@ func (a *App) queueView() {
 							})
 							iconBtn(icClose, [2]string{"撤回", "Remove from queue"}[lang], func() {
 								key, q, idx := findIdx()
-								if idx >= 0 {
+								if idx >= 0 && !a.compose.isSending(key) {
 									a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
 								}
 							})

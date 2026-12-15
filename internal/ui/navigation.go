@@ -122,8 +122,7 @@ func (a *App) leaveSettings() {
 	a.acknowledgeActiveSessionError()
 }
 
-func (a *App) replaceDraft(key client.SessionKey) {
-	// Migrate any open draft panel state (e.g. live PTY terminals) to the new session scope.
+func (a *App) replaceDraftWithSnapshot(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile) {
 	prevHost := a.activeHost.Peek()
 	prevWS := myui.Untrack(a.currentWorkspace)
 	prevDir := a.draftLocation.Peek().WorktreePath
@@ -131,14 +130,11 @@ func (a *App) replaceDraft(key client.SessionKey) {
 		prevDir = prevWS.RootPath
 	}
 	a.migrateDraftPanelSession(prevHost, prevWS.ID, prevDir, key)
-	// Settings entries opened from this draft now belong to its accepted session.
 	draft := a.historyDraft
 	a.sidebarStepping = true
-	a.selectSession(key, false)
+	a.client.ActivateSession(key)
+	a.mountSession(key, sess, items, diffs, false)
 	a.sidebarStepping = false
-	if a.activeKey.Peek() != key {
-		return
-	}
 	if draft != nil {
 		for i, r := range a.sidebarBack {
 			if r.draft == draft {
@@ -149,6 +145,15 @@ func (a *App) replaceDraft(key client.SessionKey) {
 	}
 	a.sidebarForward = nil
 	a.historyRevision.Set(a.historyRevision.Peek() + 1)
+}
+
+func (a *App) replaceDraft(key client.SessionKey) {
+	sess, items, diffs, err := a.client.SessionDetail(key)
+	if err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.replaceDraftWithSnapshot(key, sess, items, diffs)
 }
 
 func (a *App) canVisit(r sidebarRoute) bool {

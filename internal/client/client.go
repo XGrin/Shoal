@@ -15,6 +15,8 @@ type Client interface {
 	Workspaces(hostID string) []Workspace
 	Sessions(hostID, workspaceID string) []Session
 	SessionDetail(key SessionKey) (Session, []Item, []DiffFile, error)
+	// ActivateSession selects a cached session without loading it over the network.
+	ActivateSession(key SessionKey)
 	SessionSeq(key SessionKey) int64
 	SessionHasMore(key SessionKey) bool
 	LoadEarlierItems(ctx context.Context, key SessionKey) ([]Item, bool, error)
@@ -34,6 +36,7 @@ type Client interface {
 	CancelTurn(ctx context.Context, key SessionKey) error
 	ResolveApproval(ctx context.Context, key SessionKey, approvalID string, approve bool) error
 	SaveDraft(key SessionKey, draft string)
+	ClearDraftIfMatch(key SessionKey, expected string) bool
 
 	ReconnectHost(ctx context.Context, hostID string) error
 	RenameHost(hostID, name string) error
@@ -42,6 +45,19 @@ type Client interface {
 	SetHostConnState(hostID string, state ConnState, errMsg string) error
 
 	Subscribe(fn func(Event)) (unsubscribe func())
+}
+
+// AsyncMessageSender runs message submission outside the UI event handler.
+// done may run on a background goroutine; callers must marshal UI updates.
+type AsyncMessageSender interface {
+	SendMessageAsync(ctx context.Context, key SessionKey, content string, opts SendOptions, done func(error))
+}
+
+// AsyncSessionCreator runs session creation and initial session loading outside the UI event handler.
+// done may run on a background goroutine; a nonzero session with an error means creation succeeded but loading failed.
+type AsyncSessionCreator interface {
+	CreateSessionAsync(ctx context.Context, hostID, workspaceID string, provider Provider, model string, done func(Session, []Item, []DiffFile, error))
+	CreateSessionAtAsync(ctx context.Context, hostID, workspaceID string, provider Provider, model string, location SessionLocation, done func(Session, []Item, []DiffFile, error))
 }
 
 // AttachmentReader retrieves an original from the session's Engine. Callers own

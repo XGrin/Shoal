@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -235,6 +236,9 @@ type App struct {
 	draftLocation         *myui.Signal[client.SessionLocation]
 	locationMenuOpen      *myui.Signal[bool]
 	preparingLocation     *myui.Signal[bool]
+	creatingSessions      map[sessionCreationTarget]bool
+	creatingRevision      *myui.Signal[int]
+	draftGeneration       uint64
 	activeKey             *myui.Signal[client.SessionKey]
 	activeSess            *myui.Signal[client.Session]
 	activeSeq             int64
@@ -474,6 +478,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		draftLocation:        myui.NewSignal(client.SessionLocation{}),
 		locationMenuOpen:     myui.NewSignal(false),
 		preparingLocation:    myui.NewSignal(false),
+		creatingSessions:     make(map[sessionCreationTarget]bool),
+		creatingRevision:     myui.NewSignal(0),
 		activeKey:            myui.NewSignal(client.SessionKey{}),
 		historyRevision:      myui.NewSignal(0),
 		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
@@ -1317,6 +1323,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	a.locationMenuOpen.Set(false)
 	a.activeKey.Set(key)
 	if prev != key {
+		a.draftGeneration++
 		a.locateGen++
 		a.resetLoadingEarlier()
 		a.replaceActivityGroups(nil)
@@ -1776,7 +1783,66 @@ func (a *App) prependEarlierItems(earlier []client.Item, hasMore bool) {
 	}
 }
 
-func (a *App) dispatchMessage(key client.SessionKey, text string, opts client.SendOptions) error {
+type sessionCreationTarget struct {
+	hostID, workspaceID string
+	location            client.SessionLocation
+	generation          uint64
+}
+
+type composerDraftSnapshot struct {
+	text  string
+	files []protocol.Attachment
+	chats []chatMention
+}
+
+func (a *App) creatingDraftSession() bool {
+	a.creatingRevision.Get()
+	if a.activeKey.Get().SessionID != "" {
+		return false
+	}
+	hostID, workspaceID, location := a.activeHost.Get(), a.draftWorkspaceID.Get(), a.draftLocation.Get()
+	return a.creatingSessions[sessionCreationTarget{hostID, workspaceID, location, a.draftGeneration}]
+}
+
+func (a *App) composerDraftSnapshot() composerDraftSnapshot {
+	return composerDraftSnapshot{
+		text:  a.draft.Peek(),
+		files: slices.Clone(a.compose.files.Peek()),
+		chats: slices.Clone(a.compose.chats.Peek()),
+	}
+}
+
+func (s composerDraftSnapshot) matches(a *App) bool {
+	return s.matchesContent(a.draft.Peek(), a.compose.files.Peek(), a.compose.chats.Peek())
+}
+
+func (s composerDraftSnapshot) matchesContent(text string, files []protocol.Attachment, chats []chatMention) bool {
+	return text == s.text && slices.Equal(chats, s.chats) && slices.EqualFunc(files, s.files, func(x, y protocol.Attachment) bool {
+		return x.Name == y.Name && x.MIME == y.MIME && bytes.Equal(x.Data, y.Data)
+	})
+}
+
+func (s composerDraftSnapshot) restore(a *App) {
+	a.draft.Set(s.text)
+	a.compose.files.Set(slices.Clone(s.files))
+	a.compose.chats.Set(slices.Clone(s.chats))
+}
+
+func (a *App) messageSending(key client.SessionKey) bool {
+	a.compose.revision.Get()
+	return a.compose.isSending(key)
+}
+
+func (a *App) dispatchMessage(key client.SessionKey, text string, opts client.SendOptions, done func(error)) bool {
+	if a.compose.isSending(key) {
+		return false
+	}
+	if opts.RequestID == "" {
+		opts.RequestID = a.compose.requestID(key, text, opts)
+	}
+	requestID := opts.RequestID
+	a.compose.sending[key] = requestID
+	a.compose.revision.Set(a.compose.revision.Peek() + 1)
 	if key == a.activeKey.Peek() {
 		a.pendingRiseKey = key
 		a.pendingRisePrevUserID = a.lastUserRowIDPeek()
@@ -1789,24 +1855,43 @@ func (a *App) dispatchMessage(key client.SessionKey, text string, opts client.Se
 			lane.pendingRisePrevUserID = lane.lastUserRowIDPeek()
 		}
 	}
-	if err := a.client.SendMessage(context.Background(), key, text, opts); err != nil {
-		if a.pendingRiseKey == key {
-			a.pendingRiseKey = client.SessionKey{}
-			a.pendingRisePrevUserID = ""
+	finish := func(err error) {
+		if a.compose.sending[key] == requestID {
+			delete(a.compose.sending, key)
+			a.compose.revision.Set(a.compose.revision.Peek() + 1)
 		}
-		if armedLane != nil && armedLane.pendingRiseKey == key {
-			armedLane.pendingRiseKey = client.SessionKey{}
-			armedLane.pendingRisePrevUserID = ""
+		a.compose.finishRequest(key, requestID, err)
+		if err != nil {
+			if a.pendingRiseKey == key {
+				a.pendingRiseKey = client.SessionKey{}
+				a.pendingRisePrevUserID = ""
+			}
+			if armedLane != nil && armedLane.pendingRiseKey == key {
+				armedLane.pendingRiseKey = client.SessionKey{}
+				armedLane.pendingRisePrevUserID = ""
+			}
+		} else if slices.Contains(a.sidebarPrefs.Peek().Archived, key) {
+			a.placeSession(key, "")
 		}
-		return err
+		if done != nil {
+			done(err)
+		}
 	}
-	if slices.Contains(a.sidebarPrefs.Peek().Archived, key) {
-		a.placeSession(key, "")
+	if sender, ok := a.client.(client.AsyncMessageSender); ok && a.ctx != nil {
+		sender.SendMessageAsync(context.Background(), key, text, opts, func(err error) {
+			a.postUI(func() { finish(err) })
+		})
+		return true
 	}
-	return nil
+	err := a.client.SendMessage(context.Background(), key, text, opts)
+	finish(err)
+	return err == nil
 }
 
 func (a *App) sendMessage() {
+	if a.creatingDraftSession() {
+		return
+	}
 	if a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Composing() {
 		return
 	}
@@ -1825,6 +1910,12 @@ func (a *App) sendMessage() {
 		return
 	}
 	key := a.activeKey.Peek()
+	if a.compose.isSending(key) {
+		state := a.activeSess.Peek().State
+		if key.SessionID == "" || (state != client.SessionRunning && state != client.SessionWaitingApproval) {
+			return
+		}
+	}
 	if key.SessionID != "" {
 		a.commitActiveSessionForInteraction()
 		st := a.activeSess.Peek().State
@@ -1879,6 +1970,18 @@ func (a *App) sendMessage() {
 			return
 		}
 		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
+		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) && (a.lane != nil || location.NewWorktree || location.WorktreeBase != "") {
+			a.sendAtLocation(manager, hostID, wsID, draft, location)
+			return
+		}
+		if asyncCreator, ok := a.client.(client.AsyncSessionCreator); ok && a.ctx != nil {
+			opts := a.composerSendOptions(hostID)
+			text, opts := prepareChats(hostID, draft, chats, opts)
+			a.createAndSendMessage(asyncCreator, hostID, wsID, provider, model, location, client.PermissionMode(permission), opts, text, composerDraftSnapshot{
+				text: draft, files: slices.Clone(files), chats: slices.Clone(chats),
+			}, a.draftGeneration)
+			return
+		}
 		var sess client.Session
 		var err error
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) {
@@ -1906,17 +2009,86 @@ func (a *App) sendMessage() {
 	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
 	a.sendPrepared(key, text, opts)
 }
-func (a *App) sendPrepared(key client.SessionKey, text string, opts client.SendOptions) bool {
-	if err := a.dispatchMessage(key, text, opts); err != nil {
-		a.setClientErr(err)
-		return false
+func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation, permission client.PermissionMode, opts client.SendOptions, text string, snapshot composerDraftSnapshot, draftGeneration uint64) {
+	target := sessionCreationTarget{hostID, workspaceID, location, draftGeneration}
+	if a.creatingSessions[target] {
+		return
 	}
-	a.bannerErr.Set("")
-	a.draft.Set("")
-	a.compose.chats.Set(nil)
-	a.compose.files.Set(nil)
-	a.unseenSinceScroll.Set(0)
-	return true
+	a.creatingSessions[target] = true
+	a.creatingRevision.Set(a.creatingRevision.Peek() + 1)
+	done := func(sess client.Session, items []client.Item, diffs []client.DiffFile, err error) {
+		a.postUI(func() {
+			delete(a.creatingSessions, target)
+			a.creatingRevision.Set(a.creatingRevision.Peek() + 1)
+			if err != nil && sess.ID == "" {
+				a.setClientErr(err)
+				return
+			}
+			a.refreshDirectory()
+			stillDraftTarget := a.draftGeneration == draftGeneration && a.activeKey.Peek().SessionID == "" &&
+				a.activeHost.Peek() == hostID &&
+				a.draftWorkspaceID.Peek() == workspaceID &&
+				a.draftLocation.Peek() == location
+			if stillDraftTarget {
+				latest := a.composerDraftSnapshot()
+				selectedProvider, selectedModel := a.provider.Peek(), a.model.Peek()
+				selectedPermission, selectedEffort := a.permission.Peek(), a.reasoningEffort.Peek()
+				a.replaceDraftWithSnapshot(sess.Key(), sess, items, diffs)
+				latest.restore(a)
+				a.provider.Set(selectedProvider)
+				a.model.Set(selectedModel)
+				a.permission.Set(selectedPermission)
+				a.reasoningEffort.Set(selectedEffort)
+				opts.PermissionMode = a.resolveComposerPermission(a.currentHostPeek(), opts.Provider, a.activeSess.Peek(), permission)
+			}
+			if a.activeKey.Peek() != sess.Key() {
+				a.client.SaveDraft(sess.Key(), snapshot.text)
+				a.compose.savedChats[sess.Key()] = slices.Clone(snapshot.chats)
+				a.compose.saved[sess.Key()] = slices.Clone(snapshot.files)
+			}
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.sendPreparedWithSnapshot(sess.Key(), text, opts, snapshot)
+		})
+	}
+	if location != (client.SessionLocation{}) {
+		asyncCreator.CreateSessionAtAsync(context.Background(), hostID, workspaceID, provider, model, location, done)
+		return
+	}
+	asyncCreator.CreateSessionAsync(context.Background(), hostID, workspaceID, provider, model, done)
+}
+
+func (a *App) sendPrepared(key client.SessionKey, text string, opts client.SendOptions) bool {
+	return a.sendPreparedWithSnapshot(key, text, opts, a.composerDraftSnapshot())
+}
+
+func (a *App) sendPreparedWithSnapshot(key client.SessionKey, text string, opts client.SendOptions, snapshot composerDraftSnapshot) bool {
+	// The UI owns draft cleanup so edits made during the RPC remain intact.
+	opts.PreserveDraft = true
+	return a.dispatchMessage(key, text, opts, func(err error) {
+		if err != nil {
+			a.setClientErr(err)
+			return
+		}
+		if a.activeKey.Peek() != key {
+			if snapshot.matchesContent(snapshot.text, a.compose.saved[key], a.compose.savedChats[key]) &&
+				a.client.ClearDraftIfMatch(key, snapshot.text) {
+				delete(a.compose.savedChats, key)
+				delete(a.compose.saved, key)
+			}
+			return
+		}
+		a.bannerErr.Set("")
+		if snapshot.matches(a) {
+			a.client.ClearDraftIfMatch(key, snapshot.text)
+			a.draft.Set("")
+			a.compose.chats.Set(nil)
+			a.compose.files.Set(nil)
+		}
+		a.unseenSinceScroll.Set(0)
+	})
 }
 
 func (a *App) composerSendOptions(hostID string) client.SendOptions {
@@ -2093,6 +2265,7 @@ func (a *App) openHostSettings(mode layoutMode) {
 }
 
 func (a *App) clearActiveSession() {
+	a.draftGeneration++
 	a.locationMenuOpen.Set(false)
 	a.historyDraft = nil
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})

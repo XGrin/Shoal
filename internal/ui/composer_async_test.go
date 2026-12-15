@@ -1,0 +1,236 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+type deferredComposerClient struct {
+	client.Client
+	sends       []client.SendOptions
+	sendDone    func(error)
+	createDone  func(client.Session, []client.Item, []client.DiffFile, error)
+	detailCalls int
+	activated   client.SessionKey
+}
+
+func (c *deferredComposerClient) SendMessageAsync(_ context.Context, _ client.SessionKey, _ string, opts client.SendOptions, done func(error)) {
+	c.sends = append(c.sends, opts)
+	c.sendDone = done
+}
+
+func (c *deferredComposerClient) CreateSessionAsync(ctx context.Context, host, workspace string, provider client.Provider, model string, done func(client.Session, []client.Item, []client.DiffFile, error)) {
+	c.CreateSessionAtAsync(ctx, host, workspace, provider, model, client.SessionLocation{}, done)
+}
+
+func (c *deferredComposerClient) CreateSessionAtAsync(_ context.Context, _, _ string, _ client.Provider, _ string, _ client.SessionLocation, done func(client.Session, []client.Item, []client.DiffFile, error)) {
+	c.createDone = done
+}
+
+func (c *deferredComposerClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	c.detailCalls++
+	return c.Client.SessionDetail(key)
+}
+
+func (c *deferredComposerClient) ActivateSession(key client.SessionKey) {
+	c.activated = key
+	c.Client.ActivateSession(key)
+}
+
+func TestAsyncSendDraftAcrossNavigation(t *testing.T) {
+	for _, scenario := range []string{"accepted", "new text", "new attachment", "failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+			a := NewApp(c, Options{})
+			sess := a.activeSess.Peek()
+			sess.State = client.SessionIdle
+			a.setActiveSession(sess)
+			key := sess.Key()
+			tt := newUITester(t, a.View, 1100, 800)
+			defer tt.Close()
+			tt.Frame()
+			a.draft.Set("send this")
+			a.compose.files.Set([]protocol.Attachment{{Name: "sent.txt", Data: []byte("sent")}})
+			tt.Frame()
+			a.sendPrepared(key, "send this", a.composerSendOptions(key.HostID))
+			if len(c.sends) != 1 || !c.sends[0].PreserveDraft {
+				t.Fatal("submission must leave draft cleanup to the UI")
+			}
+			requestID := c.sends[0].RequestID
+			if scenario == "new text" {
+				a.draft.Set("next message")
+			}
+			if scenario == "new attachment" {
+				a.compose.files.Set(append(a.compose.files.Peek(), protocol.Attachment{Name: "next.txt", Data: []byte("next")}))
+			}
+			other, err := c.Client.CreateSession(context.Background(), key.HostID, sess.WorkspaceID, sess.Provider, sess.Model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.selectSession(other.Key(), false)
+			var sendErr error
+			if scenario == "failed" {
+				sendErr = context.DeadlineExceeded
+			}
+			c.sendDone(sendErr)
+			tt.Frame()
+			a.selectSession(key, false)
+			wantText, wantFiles := "send this", 1
+			switch scenario {
+			case "accepted":
+				wantText, wantFiles = "", 0
+			case "new text":
+				wantText = "next message"
+			case "new attachment":
+				wantFiles = 2
+			}
+			if a.draft.Peek() != wantText || len(a.compose.files.Peek()) != wantFiles {
+				t.Fatalf("draft after return: text=%q files=%d", a.draft.Peek(), len(a.compose.files.Peek()))
+			}
+			if scenario == "failed" {
+				a.sendPrepared(key, "send this", a.composerSendOptions(key.HostID))
+				if len(c.sends) != 2 || c.sends[1].RequestID != requestID {
+					t.Fatal("retry must reuse the original request ID")
+				}
+			}
+		})
+	}
+}
+
+func TestAsyncQueueWaitsForObservedTurnBoundary(t *testing.T) {
+	for _, earlyBoundary := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ack before idle", true: "idle before ack"}[earlyBoundary], func(t *testing.T) {
+			c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+			a := NewApp(c, Options{})
+			sess := a.activeSess.Peek()
+			sess.State = client.SessionIdle
+			a.setActiveSession(sess)
+			key := sess.Key()
+			tt := newUITester(t, a.View, 1100, 800)
+			defer tt.Close()
+			tt.Frame()
+			a.compose.setQueue(key, []queuedMessage{{id: 1, text: "first"}, {id: 2, text: "second"}})
+			c.detailCalls = 0
+			a.sendQueued(key)
+			if len(a.compose.queues[key]) != 2 || len(c.sends) != 1 {
+				t.Fatal("in-flight queue item must remain until accepted")
+			}
+			boundary := func() {
+				sess.State = client.SessionRunning
+				a.setActiveSession(sess)
+				a.advanceQueue(sess)
+				sess.State = client.SessionIdle
+				a.setActiveSession(sess)
+				a.advanceQueue(sess)
+			}
+			if earlyBoundary {
+				boundary()
+			}
+			c.sendDone(nil)
+			tt.Frame()
+			if !earlyBoundary {
+				a.advanceQueue(sess)
+				if len(c.sends) != 1 {
+					t.Fatal("an idle snapshot must not send the next queued item")
+				}
+				boundary()
+			}
+			if len(c.sends) != 2 || c.detailCalls != 0 || c.activated != (client.SessionKey{}) {
+				t.Fatalf("queue progress must use observed state without activating/loading a session: sends=%d loads=%d active=%v", len(c.sends), c.detailCalls, c.activated)
+			}
+		})
+	}
+}
+
+func TestAsyncCreationDoesNotBlockOtherTargets(t *testing.T) {
+	c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{})
+	previous := a.activeSess.Peek()
+	a.createSession(previous.HostID, previous.WorkspaceID, false)
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	tt.Frame()
+	a.draft.Set("first message")
+	snapshot := a.composerDraftSnapshot()
+	a.createAndSendMessage(c, previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model, a.draftLocation.Peek(), client.PermAsk, client.SendOptions{}, snapshot.text, snapshot, a.draftGeneration)
+	done := c.createDone
+	a.selectSession(previous.Key(), false)
+	previous.State = client.SessionIdle
+	a.setActiveSession(previous)
+	if a.creatingDraftSession() {
+		t.Fatal("an existing session inherited another draft's creation state")
+	}
+	a.draft.Set("independent message")
+	a.sendMessage()
+	if len(c.sends) != 1 {
+		t.Fatal("existing session cannot submit during another draft's creation")
+	}
+	c.sendDone(nil)
+	tt.Frame()
+	a.createSession(previous.HostID, previous.WorkspaceID, false)
+	if a.creatingDraftSession() {
+		t.Fatal("a new draft generation inherited an earlier creation state")
+	}
+	created, err := c.Client.CreateSession(context.Background(), previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.detailCalls = 0
+	done(created, nil, nil, nil)
+	tt.Frame()
+	if a.activeKey.Peek().SessionID != "" || c.detailCalls != 0 {
+		t.Fatal("background creation activated a session or performed a synchronous load")
+	}
+	if len(c.sends) != 2 {
+		t.Fatal("background-created session did not submit its original message")
+	}
+}
+
+func TestAsyncSessionCreationMountsLoadedSnapshot(t *testing.T) {
+	for _, loadFails := range []bool{false, true} {
+		t.Run(map[bool]string{false: "loaded", true: "loading failed"}[loadFails], func(t *testing.T) {
+			c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+			a := NewApp(c, Options{})
+			previous := a.activeSess.Peek()
+			a.createSession(previous.HostID, previous.WorkspaceID, false)
+			tt := newUITester(t, a.View, 1100, 800)
+			defer tt.Close()
+			tt.Frame()
+			a.draft.Set("first message")
+			snapshot := a.composerDraftSnapshot()
+			a.createAndSendMessage(c, previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model, a.draftLocation.Peek(), client.PermAsk, client.SendOptions{}, snapshot.text, snapshot, a.draftGeneration)
+			if !a.creatingDraftSession() {
+				t.Fatal("current draft must show creation in progress")
+			}
+			a.draft.Set("edited while creating")
+			created, err := c.Client.CreateSession(context.Background(), previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.detailCalls = 0
+			var loadErr error
+			if loadFails {
+				loadErr = errors.New("subscribe failed")
+			}
+			c.createDone(created, nil, nil, loadErr)
+			tt.Frame()
+			if c.detailCalls != 0 || a.activeKey.Peek() != created.Key() || c.activated != created.Key() {
+				t.Fatal("creation completion must mount and activate the loaded snapshot without SessionDetail")
+			}
+			if a.draft.Peek() != "edited while creating" || len(a.creatingSessions) != 0 {
+				t.Fatal("creation completion lost current edits or left a pending target")
+			}
+			wantSends := 1
+			if loadFails {
+				wantSends = 0
+			}
+			if len(c.sends) != wantSends {
+				t.Fatalf("sends=%d want=%d", len(c.sends), wantSends)
+			}
+		})
+	}
+}

@@ -1296,6 +1296,33 @@ func (c *EngineClient) SessionHasMore(key SessionKey) bool {
 	return sc.hasMoreBefore
 }
 
+func (c *EngineClient) ActivateSession(key SessionKey) {
+	var (
+		rpc   *rpcclient.Client
+		subID string
+	)
+	c.mu.Lock()
+	if hc := c.hosts[key.HostID]; hc != nil && hc.sessions[key.SessionID] != nil {
+		prev := hc.activeSessionID
+		if prev != "" && prev != key.SessionID && hc.panelWatched[prev] == 0 {
+			if sc := hc.sessions[prev]; sc != nil && !sessionHasBackgroundWork(sc.session) {
+				subID = hc.subs[prev]
+				delete(hc.subs, prev)
+				rpc = hc.rpc
+			}
+		}
+		hc.activeSessionID = key.SessionID
+	}
+	c.mu.Unlock()
+	if rpc != nil && subID != "" {
+		go func() {
+			ctx, cancel := context.WithTimeout(c.baseCtx, 2*time.Second)
+			defer cancel()
+			_ = rpc.Unsubscribe(ctx, subID)
+		}()
+	}
+}
+
 func (c *EngineClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFile, error) {
 	return c.sessionDetail(key, true)
 }
@@ -1661,6 +1688,33 @@ func (c *EngineClient) RemoveWorkspace(ctx context.Context, hostID, workspaceID 
 	return nil
 }
 
+func (c *EngineClient) CreateSessionAsync(ctx context.Context, hostID, workspaceID string, provider Provider, model string, done func(Session, []Item, []DiffFile, error)) {
+	c.CreateSessionAtAsync(ctx, hostID, workspaceID, provider, model, SessionLocation{}, done)
+}
+
+func (c *EngineClient) CreateSessionAtAsync(ctx context.Context, hostID, workspaceID string, provider Provider, model string, location SessionLocation, done func(Session, []Item, []DiffFile, error)) {
+	go func() {
+		sess, err := c.CreateSessionAt(ctx, hostID, workspaceID, provider, model, location)
+		var items []Item
+		var diffs []DiffFile
+		if err == nil {
+			var rpc *rpcclient.Client
+			rpc, err = c.connectedRPC(hostID)
+			if err == nil {
+				loadCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+				err = c.reloadAndSubscribe(loadCtx, hostID, sess.ID, rpc)
+				cancel()
+			}
+			if err == nil {
+				sess, items, diffs, err = c.PanelSnapshot(sess.Key())
+			}
+		}
+		if done != nil {
+			done(sess, items, diffs, mapRPCError(err))
+		}
+	}()
+}
+
 func (c *EngineClient) CreateSession(ctx context.Context, hostID, workspaceID string, provider Provider, model string) (Session, error) {
 	return c.CreateSessionAt(ctx, hostID, workspaceID, provider, model, SessionLocation{})
 }
@@ -1998,6 +2052,15 @@ func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error 
 	return nil
 }
 
+func (c *EngineClient) SendMessageAsync(ctx context.Context, key SessionKey, content string, opts SendOptions, done func(error)) {
+	go func() {
+		err := c.SendMessage(ctx, key, content, opts)
+		if done != nil {
+			done(err)
+		}
+	}()
+}
+
 func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error {
 	content = strings.TrimSpace(content)
 	if content == "" && len(opts.Attachments) == 0 {
@@ -2019,9 +2082,10 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		c.mu.Unlock()
 		return ErrSessionNotFound
 	}
-	// Match Zeron: waiting on background subagents does not block the user from
-	// starting a new parent turn (Engine retains subagent results across turns).
-	if sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingApprovals) > 0 {
+	// Waiting on background subagents does not block the user from starting a new parent turn.
+	// A stable request ID may replay a request whose accepted response was lost;
+	// let the Engine's deduplication check run before rejecting its busy session.
+	if opts.RequestID == "" && (sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingApprovals) > 0) {
 		c.mu.Unlock()
 		return ErrSessionBusy
 	}
@@ -2052,10 +2116,14 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		}
 	}
 
+	requestID := opts.RequestID
+	if requestID == "" {
+		requestID = "req-" + uuid.NewString()
+	}
 	started, err := rpc.StartTurn(callCtx, protocol.TurnStartParams{
 		SessionID:       key.SessionID,
 		Provider:        provider,
-		RequestID:       "req-" + uuid.NewString(),
+		RequestID:       requestID,
 		Input:           protocol.TurnInput{Text: content, Attachments: opts.Attachments},
 		Model:           opts.Model,
 		PermissionMode:  protocol.PermissionMode(opts.PermissionMode),
@@ -2119,6 +2187,21 @@ func (c *EngineClient) SaveDraft(key SessionKey, draft string) {
 			sc.session.Draft = draft
 		}
 	}
+}
+
+func (c *EngineClient) ClearDraftIfMatch(key SessionKey, expected string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hc := c.hosts[key.HostID]
+	if hc == nil {
+		return false
+	}
+	sc := hc.sessions[key.SessionID]
+	if sc == nil || sc.session.Draft != expected {
+		return false
+	}
+	sc.session.Draft = ""
+	return true
 }
 
 func (c *EngineClient) ReconnectHost(ctx context.Context, hostID string) error {

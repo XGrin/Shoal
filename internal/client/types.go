@@ -334,6 +334,7 @@ type SendOptions struct {
 	Model           string
 	PermissionMode  PermissionMode
 	ReasoningEffort string
+	RequestID       string // Stable across retries of the same turn.start request.
 }
 
 // EventKind identifies asynchronous updates pushed from Client Core to the UI.

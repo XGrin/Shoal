@@ -177,12 +177,25 @@ func (m *MockClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFile,
 	return *s, items, diffs, nil
 }
 
+func (m *MockClient) ActivateSession(SessionKey) {}
+
 func (m *MockClient) SaveDraft(key SessionKey, draft string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, ok := m.sessions[key]; ok {
 		s.Draft = draft
 	}
+}
+
+func (m *MockClient) ClearDraftIfMatch(key SessionKey, expected string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[key]
+	if !ok || s.Draft != expected {
+		return false
+	}
+	s.Draft = ""
+	return true
 }
 
 func (m *MockClient) SupportsConnSimulation() bool { return true }

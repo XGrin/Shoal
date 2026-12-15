@@ -1334,6 +1334,32 @@ func popDisabledRow(title, subtitle string) {
 	})
 }
 
+func sendSpinner() {
+	const size = 14
+	myui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true)).Draw(func(p *myui.Painter, rc myui.Rect) {
+		angle := 0.0
+		if !p.ReduceMotion() {
+			p.AnimationFrame()
+			angle = float64(time.Now().UnixNano()%int64(800*time.Millisecond)) / float64(800*time.Millisecond) * 2 * math.Pi
+		}
+
+		radius := math.Min(float64(rc.W), float64(rc.H)) * 0.36
+		var arc myui.Path
+		arc.Cap(myui.RoundCap)
+		for i := 0; i <= 24; i++ {
+			theta := angle + math.Pi/4 + 1.45*math.Pi*float64(i)/24
+			x := rc.X + rc.W/2 + float32(radius*math.Cos(theta))
+			y := rc.Y + rc.H/2 + float32(radius*math.Sin(theta))
+			if i == 0 {
+				arc.MoveTo(x, y)
+			} else {
+				arc.LineTo(x, y)
+			}
+		}
+		p.StrokePath(&arc, 1.5, colPrimaryInk)
+	})
+}
+
 func (a *App) sendCircleButton() {
 	isStopping := a.parentRunning
 	hasContent := func() bool { return strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 }
@@ -1352,8 +1378,9 @@ func (a *App) sendCircleButton() {
 			myui.Box().Style(s.Width(10), s.Height(10), s.Radius(3), s.Background(colPrimaryInk))
 		})
 	}, func() {
+		creatingDraft := a.creatingDraftSession
 		canSend := func() bool {
-			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() {
+			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() || creatingDraft() || a.messageSending(a.activeKey.Get()) {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {
@@ -1362,9 +1389,12 @@ func (a *App) sendCircleButton() {
 			st := a.activeSess.Get().State
 			return st == client.SessionIdle || st == client.SessionError || st == client.SessionWaitingSubagents
 		}
+		waiting := func() bool {
+			return creatingDraft() || a.preparingLocation.Get() || a.messageSending(a.activeKey.Get())
+		}
 		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
 			op := float32(1)
-			if !canSend() {
+			if !canSend() && !waiting() {
 				op = 0.2
 			}
 			return s.Of(
@@ -1376,6 +1406,12 @@ func (a *App) sendCircleButton() {
 			Label(func() string { return a.str().Send }).
 			Disabled(func() bool { return !canSend() }).
 			OnClick(a.sendMessage)
-		btn.Children(func() { glyph(icArrowUp, 14.5, colPrimaryInk) })
+		btn.Children(func() {
+			myui.Show(waiting, func() {
+				sendSpinner()
+			}, func() {
+				glyph(icArrowUp, 14.5, colPrimaryInk)
+			})
+		})
 	})
 }

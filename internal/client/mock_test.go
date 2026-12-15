@@ -34,6 +34,16 @@ func TestMockClientHostAndDraftIsolation(t *testing.T) {
 	if localSess.Draft != "本地草稿" || remoteSess.Draft != "远程草稿" {
 		t.Fatalf("drafts leaked across hosts: local=%q remote=%q", localSess.Draft, remoteSess.Draft)
 	}
+	if c.ClearDraftIfMatch(localKey, "旧快照") {
+		t.Fatal("cleared a draft that changed since the send snapshot")
+	}
+	if !c.ClearDraftIfMatch(localKey, "本地草稿") {
+		t.Fatal("failed to clear the matching accepted draft")
+	}
+	localSess, _, _, err = c.SessionDetail(localKey)
+	if err != nil || localSess.Draft != "" {
+		t.Fatalf("matching draft was not cleared: draft=%q err=%v", localSess.Draft, err)
+	}
 
 	// Wrong host + session pairing must not resolve.
 	if _, _, _, err := c.SessionDetail(SessionKey{HostID: "nas-linux", SessionID: "sess-shoal-ui"}); err != ErrSessionNotFound {
