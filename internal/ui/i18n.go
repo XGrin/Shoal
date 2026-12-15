@@ -256,8 +256,8 @@ var copyZH = copySet{
 	NewSession:             "新建会话",
 	Sessions:               "会话",
 	Settings:               "设置",
-	SidebarToggle:          "切换侧栏",
-	InspectorToggle:        "切换变更面板",
+	SidebarToggle:          "左侧边栏",
+	InspectorToggle:        "右侧边栏",
 	Connected:              "已连接",
 	Connecting:             "连接中",
 	Reconnecting:           "重连中",
@@ -484,8 +484,8 @@ var copyEN = copySet{
 	NewSession:             "New session",
 	Sessions:               "Sessions",
 	Settings:               "Settings",
-	SidebarToggle:          "Toggle sidebar",
-	InspectorToggle:        "Toggle diff panel",
+	SidebarToggle:          "Left sidebar",
+	InspectorToggle:        "Right sidebar",
 	Connected:              "Connected",
 	Connecting:             "Connecting",
 	Reconnecting:           "Reconnecting",
@@ -811,7 +811,7 @@ var (
 	sideForward                = [2]string{"前进", "Forward"}
 	sideKeepActiveChatsVisible = [2]string{"折叠时显示活跃会话", "Keep active chats visible"}
 	sideLastUpdated            = [2]string{"上次更新", "Last updated"}
-	sideLocation               = [2]string{"位置", "Location"}
+	sideLocation               = [2]string{"设备", "Device"}
 	sideMoveDown               = [2]string{"下移", "Move down"}
 	sideMoveUp                 = [2]string{"上移", "Move up"}
 	sideNewChat                = [2]string{"新建对话", "New chat"}

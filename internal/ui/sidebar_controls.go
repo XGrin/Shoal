@@ -26,7 +26,7 @@ var (
 	icNext       = parseIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icGlobe, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus} {
+		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)
@@ -122,7 +122,7 @@ func (a *App) sidebarControls() {
 		toggle(sideBranch, icGitBranch, &p.HideBranch, true)
 		toggle(sideProvider, icCpu, &p.HideProvider, true)
 		toggle(sideProjectIcon, icPointer, &p.HideProject, true)
-		toggle(sideLocation, icGlobe, &p.HideLocation, true)
+		toggle(sideLocation, icLaptop, &p.HideLocation, true)
 		toggle(sideKeepActiveChatsVisible, icEye, &p.HideActive, true).Disabled(p.Recent)
 		toggle(sideProjectFilter, icFolder, &p.ShowFilter, false)
 		if p.Recent {

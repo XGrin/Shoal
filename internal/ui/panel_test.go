@@ -186,7 +186,7 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 	}
 
 	// Open right panel -> Panel Home
-	click("切换变更面板")
+	click("右侧边栏")
 	wait("侧边对话")
 	if tt.HasText("分叉对话") {
 		t.Fatal("Fork chat entry should be removed from panel home")
@@ -1418,7 +1418,7 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 		settlePanelAnim(tt)
 	}
 
-	if err := tt.Click("切换变更面板"); err != nil {
+	if err := tt.Click("右侧边栏"); err != nil {
 		t.Fatal(err)
 	}
 	settlePanelAnim(tt)
@@ -1556,7 +1556,7 @@ func TestPanelGitEmpty(t *testing.T) {
 				}
 				t.Fatalf("missing %s: %v", label, tt.Texts())
 			}
-			click("切换变更面板")
+			click("右侧边栏")
 			click(tc.tab)
 			wait(tc.button)
 			if tt.HasText("暂无提交记录") || tt.HasText("搜索提交") {
@@ -1625,7 +1625,7 @@ func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 	a.workspacesByH.Set(workspaces)
 	settleFrames(tt)
 	toggle := func() {
-		if err := tt.Click("切换变更面板"); err != nil {
+		if err := tt.Click("右侧边栏"); err != nil {
 			t.Fatal(err)
 		}
 		settlePanelAnim(tt)

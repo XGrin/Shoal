@@ -98,7 +98,7 @@ func TestHistoryDetailTabs(t *testing.T) {
 			t.Fatal(label, tt.Texts())
 		}
 	}
-	click("切换变更面板")
+	click("右侧边栏")
 	click("历史")
 	wait("fix (#290)")
 	click("fix (#290)")
@@ -163,7 +163,7 @@ func TestHistoryGitHubReload(t *testing.T) {
 		}
 		settlePanelAnim(tt)
 	}
-	click("切换变更面板")
+	click("右侧边栏")
 	click("更改")
 	changesBranch, ok := tt.Find("切换分支")
 	if !ok {
@@ -378,7 +378,7 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 		}
 		settlePanelAnim(tt)
 	}
-	click("切换变更面板")
+	click("右侧边栏")
 	click("历史")
 	h := a.panelSessionFor(a.activePanelScopePeek()).history
 

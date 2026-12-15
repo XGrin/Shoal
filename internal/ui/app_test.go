@@ -419,7 +419,7 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 	}
 
 	// Open the right-hand Diff panel via the borderless panel icon and verify Diff file shows.
-	if err := tt.Click("切换变更面板"); err != nil {
+	if err := tt.Click("右侧边栏"); err != nil {
 		t.Fatalf("toggle diff inspector: %v", err)
 	}
 	tt.Frame()
@@ -3277,7 +3277,7 @@ func TestSidebarToggleKeepsMainPaneAndComposerMounted(t *testing.T) {
 	settleFrames(tt)
 
 	// Collapse sidebar -> main transcript list and composer must stay mounted (no remount / flash).
-	if err := tt.Click("切换侧栏"); err != nil {
+	if err := tt.Click("左侧边栏"); err != nil {
 		t.Fatalf("click collapse sidebar: %v", err)
 	}
 	tt.Advance(260 * time.Millisecond)
@@ -3293,7 +3293,7 @@ func TestSidebarToggleKeepsMainPaneAndComposerMounted(t *testing.T) {
 	}
 
 	// Re-expand sidebar -> main transcript list and composer still stay mounted.
-	if err := tt.Click("切换侧栏"); err != nil {
+	if err := tt.Click("左侧边栏"); err != nil {
 		t.Fatalf("click expand sidebar: %v", err)
 	}
 	tt.Advance(260 * time.Millisecond)
@@ -3359,7 +3359,7 @@ func TestSidebarToggleKeepsMainPaneAndComposerMounted(t *testing.T) {
 	if tList == nil || tComposer == nil {
 		t.Fatal("expected mounted tablet transcript list and composer")
 	}
-	if err := ttTablet.Click("切换侧栏"); err != nil {
+	if err := ttTablet.Click("左侧边栏"); err != nil {
 		t.Fatalf("tablet collapse sidebar: %v", err)
 	}
 	ttTablet.Advance(260 * time.Millisecond)
