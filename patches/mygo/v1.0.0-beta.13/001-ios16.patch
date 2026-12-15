@@ -112,7 +112,7 @@
  }
 --- a/internal/mobile/ios/Sources/MyGoHost/WebWindow.swift
 +++ b/internal/mobile/ios/Sources/MyGoHost/WebWindow.swift
-@@ -31,7 +31,7 @@
+@@ -34,7 +34,7 @@
          webView.navigationDelegate = self
          webView.uiDelegate = self
          webView.allowsBackForwardNavigationGestures = c.swipeNavigation
@@ -120,4 +120,4 @@
 +        if #available(iOS 16.4, *) { webView.isInspectable = c.inspectable }
          if !c.userAgent.isEmpty { webView.customUserAgent = c.userAgent }
          pinchZoom = c.pinchZoom
-         addSubview(webView)
+         if scrollToContainer {

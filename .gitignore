@@ -1,5 +1,6 @@
 AGENTS.md
-docs/
+/docs/*
+!/docs/BUILD.md
 
 .DS_Store
 /.mygo/
