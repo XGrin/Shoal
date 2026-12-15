@@ -45,8 +45,14 @@ func (a *App) View() {
 		c.Post(func() { a.applyEvent(ev) })
 	})
 	a.sidebarSaved = a.sidebarPrefs.Peek()
+	myui.Watch(func() string { return a.settingsTargetHost().ID }, func(string, string) {
+		if a.organizations != nil {
+			a.projectOrganizations()
+		}
+	})
 	myui.OnCleanup(func() {
 		a.closeAllPanelSessions()
+		a.flushOrganizations()
 		a.flushSidebar()
 		a.flushLastSession()
 		if a.unsubEvt != nil {
@@ -63,6 +69,7 @@ func (a *App) View() {
 			before[h.ID] = h.ConnState
 		}
 		for _, h := range a.client.Hosts() {
+			a.syncOrganization(h)
 			if prev, ok := before[h.ID]; !ok || prev != h.ConnState {
 				a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: h.ID, Host: &h})
 			}
@@ -70,7 +77,6 @@ func (a *App) View() {
 	})
 
 	winSize := c.Size()
-	safeArea := c.SafeArea()
 	modeMemo := myui.NewMemo(func() layoutMode {
 		return classifyWidth(winSize.Get().Width)
 	})
@@ -78,10 +84,6 @@ func (a *App) View() {
 	root := myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colCanvasBg),
-		s.Dynamic(func() s.Attr {
-			in := safeArea.Get()
-			return s.Padding(in.Top, in.Right, in.Bottom, in.Left)
-		}),
 	)
 
 	root.Children(func() {
@@ -358,11 +360,24 @@ func (a *App) toggleInspector(mode layoutMode) {
 	a.mobileInspector.Update(func(v bool) bool { return !v })
 }
 
+// The footer already pads its controls. Let the frame use part of the
+// home-indicator inset on wide screens, keeping the keyboard inset intact.
+func (a *App) frameInsets() s.Attr {
+	safe := a.ctx.SafeArea()
+	return s.Dynamic(func() s.Attr {
+		bottom := safe.Get().Bottom
+		if bottom > 8 && bottom <= 24 {
+			return s.Of(s.Padding(0, 4, 4, 4), s.MarginBottom(8-bottom))
+		}
+		return s.Padding(0, 4, 4, 4)
+	})
+}
+
 func (a *App) desktopLayout() {
 	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
 		a.desktopTitleBar(layoutDesktop)
 
-		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), a.frameInsets()).Children(func() {
 			myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 				Hidden(a.settingsOpen.Get).
 				Children(func() {
@@ -715,7 +730,7 @@ func (a *App) tabletLayout() {
 	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
 		a.desktopTitleBar(layoutTablet)
 
-		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 4, 4, 4)).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), a.frameInsets()).Children(func() {
 			myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 				Hidden(a.settingsOpen.Get).
 				Children(func() {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -161,9 +162,11 @@ type Options struct {
 	PictureStore *client.PictureStore
 	Theme        ThemeMode
 	Lang         Lang
-	// Native pickers are supplied by the desktop entry point.
-	PickFiles     func() ([]string, error)
-	PickDirectory func() (string, error)
+	// Native file actions are supplied by the platform entry point.
+	SaveAttachment func(protocol.Attachment) (bool, error)
+	OpenAttachment func(protocol.Attachment) error
+	PickFiles      func() ([]string, error)
+	PickDirectory  func() (string, error)
 	// OnThemeChange optionally syncs OS window chrome appearance (e.g. mygo.Theme.SetSource).
 	OnThemeChange func(ThemeMode)
 	// GetLocalEnginePrefs / SetLocalEnginePrefs persist desktop-only local Engine lifecycle switches.
@@ -194,6 +197,8 @@ type App struct {
 	compose             composerState
 	pickFiles           func() ([]string, error)
 	pickDirectory       func() (string, error)
+	saveAttachment      func(protocol.Attachment) (bool, error)
+	openAttachment      func(protocol.Attachment) error
 	onThemeChange       func(ThemeMode)
 	getLocalEnginePrefs func() client.LocalEnginePrefs
 	setLocalEnginePrefs func(client.LocalEnginePrefs) error
@@ -342,6 +347,8 @@ type App struct {
 	sidebarPrefs                *myui.Signal[client.SidebarPrefs]
 	activityRecentSig           *myui.Signal[bool]
 	activityWorkingSig          *myui.Signal[bool]
+	organizations               map[string]*organizationState
+	legacySidebar               client.SidebarPrefs
 	sidebarStore                *client.PrefsStore
 	sidebarWrite                chan error
 	sidebarPending              bool
@@ -420,12 +427,18 @@ func newConversationState(c client.Client, opts Options) *App {
 			initLastSession = k
 		}
 	}
-	initSidebarPrefs := opts.SidebarStore.LoadSidebar()
+	legacySidebar := opts.SidebarStore.LoadSidebar()
+	initSidebarPrefs := legacySidebar
+	if _, ok := c.(organizationClient); ok {
+		initSidebarPrefs = deviceSidebar(initSidebarPrefs)
+	}
 	a := &App{
 		client:               c,
 		compose:              newComposerState(),
 		pictureStore:         opts.PictureStore,
 		pickFiles:            opts.PickFiles,
+		saveAttachment:       opts.SaveAttachment,
+		openAttachment:       opts.OpenAttachment,
 		pickDirectory:        opts.PickDirectory,
 		onThemeChange:        opts.OnThemeChange,
 		getLocalEnginePrefs:  opts.GetLocalEnginePrefs,
@@ -532,34 +545,34 @@ func newConversationState(c client.Client, opts Options) *App {
 		settingsSearch:       myui.NewSignal(""),
 		remoteAddFormOpen:    myui.NewSignal(false),
 		sidebarOpen:          myui.NewSignal(true),
-		sidebarStore:         opts.SidebarStore,
-		sectionEditing:       myui.NewSignal(""),
-		sectionEditName:      myui.NewSignal(""),
-		sessionRenaming:      myui.NewSignal(client.SessionKey{}),
-		sessionRenameDraft:   myui.NewSignal(""),
-		sidebarPrefs:         myui.NewSignalFunc(initSidebarPrefs, nil),
-		activityRecentSig:    myui.NewSignal(initSidebarPrefs.Recent),
-		activityWorkingSig:   myui.NewSignal(initSidebarPrefs.WorkingShelf),
-		inspectorOpen:        myui.NewSignal(false),
-		inspectorExpanded:    myui.NewSignal(false),
-		inspectorTab:         myui.NewSignal(0),
-		settingsOpen:         myui.NewSignal(false),
-		settingsSection:      myui.NewSignal(0),
-		mobileInspector:      myui.NewSignal(false),
-		mobileSettings:       myui.NewSignal(false),
-		sidebarWidth:         myui.NewSignal[float32](273),
-		inspectorWidth:       myui.NewSignal[float32](380),
-		panelListeners:       make(map[uint64]func(client.Event)),
-		panelSessions:        make(map[string]*panelSessionState),
-		githubAvatars:        make(map[string]githubBitmap),
-		router:               myui.NewRouter("/hosts"),
-		unseenSinceScroll:    myui.NewSignal(0),
-		bannerErr:            myui.NewSignal(""),
-		hostFilterOpen:       myui.NewSignal(false),
-		permMenuOpen:         myui.NewSignal(false),
-		modelMenuOpen:        myui.NewSignal(false),
-		light:                LightTheme(),
-		dark:                 DarkTheme(),
+		legacySidebar:        legacySidebar, sidebarStore: opts.SidebarStore,
+		sectionEditing:     myui.NewSignal(""),
+		sectionEditName:    myui.NewSignal(""),
+		sessionRenaming:    myui.NewSignal(client.SessionKey{}),
+		sessionRenameDraft: myui.NewSignal(""),
+		sidebarPrefs:       myui.NewSignalFunc(initSidebarPrefs, nil),
+		activityRecentSig:  myui.NewSignal(initSidebarPrefs.Recent),
+		activityWorkingSig: myui.NewSignal(initSidebarPrefs.WorkingShelf),
+		inspectorOpen:      myui.NewSignal(false),
+		inspectorExpanded:  myui.NewSignal(false),
+		inspectorTab:       myui.NewSignal(0),
+		settingsOpen:       myui.NewSignal(false),
+		settingsSection:    myui.NewSignal(0),
+		mobileInspector:    myui.NewSignal(false),
+		mobileSettings:     myui.NewSignal(false),
+		sidebarWidth:       myui.NewSignal[float32](273),
+		inspectorWidth:     myui.NewSignal[float32](380),
+		panelListeners:     make(map[uint64]func(client.Event)),
+		panelSessions:      make(map[string]*panelSessionState),
+		githubAvatars:      make(map[string]githubBitmap),
+		router:             myui.NewRouter("/hosts"),
+		unseenSinceScroll:  myui.NewSignal(0),
+		bannerErr:          myui.NewSignal(""),
+		hostFilterOpen:     myui.NewSignal(false),
+		permMenuOpen:       myui.NewSignal(false),
+		modelMenuOpen:      myui.NewSignal(false),
+		light:              LightTheme(),
+		dark:               DarkTheme(),
 	}
 
 	// External Markdown never auto-loads remote images (LoadImage stays nil)
@@ -685,6 +698,7 @@ func (a *App) acknowledgeSessionError(sess client.Session) bool {
 		return false
 	}
 	a.seenErrorSessions[key] = mark
+	a.markVisibleRead(key, sess.ErrorSeq)
 	return true
 }
 
@@ -692,6 +706,10 @@ func (a *App) normalizeVisibleSessionError(sess client.Session) client.Session {
 	key := sess.Key()
 	// A detail snapshot can lag the sidebar. Only session events retire acknowledgments.
 	if sess.State != client.SessionError {
+		return sess
+	}
+	if st := a.shellApp().organizations[key.HostID]; st != nil && sess.ErrorSeq > 0 && st.current.ReadThrough[key.SessionID] >= sess.ErrorSeq {
+		sess.State = client.SessionIdle
 		return sess
 	}
 	if a.seenErrorSessions != nil {
@@ -1348,6 +1366,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		// never reverts to a stale session route.
 		a.router.Replace(target)
 	}
+	a.markVisibleRead(key, a.activeSeq)
 }
 
 func buildDiffEntry(df client.DiffFile, layoutIdx int) *diffEntry {
@@ -1471,7 +1490,9 @@ func (a *App) deleteSession(key client.SessionKey) {
 			a.pruneSessionFromPanels(ss.Key())
 		}
 	}
-	a.removeSidebarPlacement(key)
+	if _, ok := a.client.(organizationClient); !ok {
+		a.removeSidebarPlacement(key)
+	}
 	a.bannerErr.Set("")
 	a.refreshDirectory()
 	deletedTree := map[client.SessionKey]bool{key: true}
@@ -3036,6 +3057,7 @@ func (a *App) removeRemoteHost(hostID string) {
 	}
 	a.compose.purgeHost(hostID)
 	a.deletePictures(client.SessionKey{HostID: hostID})
+	delete(a.organizations, hostID)
 	a.forgetSidebarScope(hostID, "")
 	delete(a.certPinDrafts, hostID)
 	delete(a.certPinErrs, hostID)
@@ -3145,8 +3167,22 @@ func (a *App) applyEvent(ev client.Event) {
 		fn(ev)
 	}
 	switch ev.Kind {
+	case client.EventOrganizationChanged:
+		a.syncOrganization(a.hostByIDPeek(ev.HostID))
+		if ev.SessionID != "" {
+			for _, s := range a.sessionsByH.Peek()[ev.HostID] {
+				if s.ID == ev.SessionID && s.State == client.SessionError && s.ErrorSeq > 0 && s.ErrorSeq <= ev.Seq {
+					a.clearAcknowledgedErrorInList(s.Key())
+					break
+				}
+			}
+			return
+		}
+		a.refreshDirectory()
+		return
 	case client.EventHostChanged:
 		a.refreshDirectory()
+		a.syncOrganization(a.hostByIDPeek(ev.HostID))
 		curKey := a.activeKey.Peek()
 		// A workspace refresh can arrive after the picker has opened an empty draft.
 		// Only skip bootstrap when the user has explicitly chosen a draft target (which clears
@@ -3260,6 +3296,9 @@ func (a *App) applyEvent(ev client.Event) {
 			if a.lane == nil {
 				defer a.advanceQueue(*ev.Session)
 			}
+			if ev.Session.State == client.SessionIdle {
+				a.markVisibleRead(ev.Session.Key(), a.client.SessionSeq(ev.Session.Key()))
+			}
 			if ev.Session.State != client.SessionError {
 				delete(a.seenErrorSessions, ev.Session.Key())
 			} else if a.isSessionVisible(ev.Session.Key()) {
@@ -3324,6 +3363,7 @@ func (a *App) applyEvent(ev client.Event) {
 		defer a.advanceQueue(sess)
 		a.setActiveSession(sess)
 		a.activeSeq = a.client.SessionSeq(cur)
+		a.markVisibleRead(cur, a.activeSeq)
 		a.hasMoreItems.Set(a.client.SessionHasMore(cur))
 		// Update existing rows in place so expanded tool panels and scroll anchors survive resync.
 		rows := make([]*transcriptRow, len(items))
@@ -3468,7 +3508,11 @@ func (a *App) modelEnableSig(p client.Provider, model string) *myui.Signal[bool]
 func (a *App) persistAgentPrefs(next client.AgentPrefs) {
 	cp := next.Clone()
 	a.agentPrefs.Set(cp)
-	if a.setAgentPrefs != nil {
+	if st := a.organizations[a.settingsTargetHostPeek().ID]; st != nil {
+		o := st.desired()
+		o.Agents = protocol.AgentPreferences(cp)
+		a.writeOrganization(a.settingsTargetHostPeek().ID, st, o)
+	} else if a.setAgentPrefs != nil {
 		if err := a.setAgentPrefs(cp); err != nil {
 			a.notifyToast(err.Error(), "error")
 		}

@@ -43,6 +43,7 @@ func main() {
 		OnThemeChange: applyNativeTheme,
 	}
 
+	cleanupAttachments := initAttachmentActions(&opts)
 	c, cleanup := initClient(bf, &opts)
 	var app *shoalui.App
 	var once sync.Once
@@ -55,6 +56,7 @@ func main() {
 				cleanup()
 			}
 			opts.PictureStore.Flush()
+			cleanupAttachments()
 		})
 	}
 	mygo.App.OnQuit(runCleanup)

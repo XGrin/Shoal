@@ -791,7 +791,7 @@ func (a *App) modelTrigger() {
 		// 1. Zeron-style top Agent icon tab bar (☆ Favorites | Codex | Pi | Claude) with purple active underline.
 		myui.Dynamic(func() {
 			h := a.chatTargetHost()
-			prefs := a.agentPrefs.Get()
+			prefs := a.agentsForHost(h.ID)
 			cp := a.str()
 			groups := collectGroups(h, prefs)
 			if len(groups) == 0 {
@@ -842,7 +842,7 @@ func (a *App) modelTrigger() {
 		// 2. Zeron-style model search bar (stays mounted across tab switches so typing never loses focus).
 		embeddedSearch(a.modelSearchQuery, func() string {
 			cp := a.str()
-			groups := collectGroups(a.chatTargetHost(), a.agentPrefs.Get())
+			groups := collectGroups(a.chatTargetHost(), a.agentsForHost(a.chatTargetHost().ID))
 			tab := resolveTab(a.modelPickerTab.Get(), groups)
 			if tab == "favorites" {
 				return cp.SearchFavModels
@@ -861,7 +861,7 @@ func (a *App) modelTrigger() {
 				hasMessages := len(a.rows.Get()) > 0
 				h := a.chatTargetHost()
 				canSwitchProvider := h.SupportsProviderSwitch || a.supportsConnSimulation()
-				prefs := a.agentPrefs.Get()
+				prefs := a.agentsForHost(h.ID)
 				cp := a.str()
 				q := strings.ToLower(strings.TrimSpace(debouncedModelQuery.Get()))
 				modelTab := a.modelPickerTab.Get()

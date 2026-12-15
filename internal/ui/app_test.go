@@ -4338,3 +4338,29 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 		}
 	})
 }
+
+func TestTabletSafeAreaAppliedOnce(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH})
+	tt := newUITester(t, app.View, 1194, 834)
+	defer tt.Close()
+	tt.Frame()
+	y := func(label string) float32 {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %s", label)
+		}
+		return r.Y
+	}
+	top, bottom := y("新建对话"), y("设置")
+	tt.SetInsets(24, 0, 20, 0)
+	tt.Frame()
+	if dt, db := y("新建对话")-top, bottom-y("设置"); dt != 24 || db != 8 {
+		t.Fatalf("sidebar moved by %v at top and %v at bottom, want 24 and 8", dt, db)
+	}
+	tt.SetInsets(24, 0, 320, 0)
+	tt.Frame()
+	if db := bottom - y("设置"); db != 320 {
+		t.Fatalf("keyboard moved footer by %v", db)
+	}
+
+}

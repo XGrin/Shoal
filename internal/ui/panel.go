@@ -1152,8 +1152,8 @@ func panelHeading(title string) {
 	)
 }
 
-func panelButton(label string, click func()) {
-	myui.Row().Style(s.Padding(4, 9), s.MinHeight(compactControl), s.Radius(6), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
+func panelButton(label string, click func()) myui.Element {
+	return myui.Row().Style(s.Padding(4, 9), s.MinHeight(compactControl), s.Radius(6), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 	})
 }

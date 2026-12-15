@@ -13,9 +13,8 @@ import (
 
 var chatMotion = myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}})
 
-// Attachment bytes stay local to the sending client. The journal stores names in the user
-// message, so a message renders its attachments from those and shows thumbnails where it
-// has the picture, matched by position so same-named files stay distinct.
+// Locally cached pictures render immediately. Other devices read originals from
+// the Engine when opening a card, using its position to distinguish equal names.
 type sentPictures struct {
 	key          client.SessionKey
 	engine, turn string
@@ -91,7 +90,7 @@ func (c *composerState) forgetPictures(remove func(client.SessionKey) bool) {
 	}
 }
 
-func pictureTile(bm *myui.Bitmap, name string, w, h float32) {
+func pictureButton(bm *myui.Bitmap, name string, w, h float32, click func()) {
 	// Let the GPU keep the uploaded image without pinning every decoded original.
 	painted := false
 	myui.OnFrame(func(myui.Frame) bool {
@@ -102,10 +101,14 @@ func pictureTile(bm *myui.Bitmap, name string, w, h float32) {
 		bm.ReleasePixels()
 		return false
 	})
-	open := myui.NewSignal(false)
-	myui.ButtonBase().Label(name).Style(s.Width(w), s.Height(h), s.Radius(10), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(func() { open.Set(true) }).Children(func() {
+	myui.ButtonBase().Label(name).Style(s.Width(w), s.Height(h), s.Radius(10), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(click).Children(func() {
 		myui.Image(bm).Fit(myui.Cover).Style(s.Width(w), s.Height(h), s.Radius(10))
 	})
+}
+
+func pictureTile(bm *myui.Bitmap, name string, w, h float32) {
+	open := myui.NewSignal(false)
+	pictureButton(bm, name, w, h, func() { open.Set(true) })
 	myui.DialogBase(open, func(back, panel myui.Element) {
 		back.Style(s.Background(s.RGBA(0, 0, 0, .65)))
 		panel.Style(s.Width(s.Percent(90)), s.Height(s.Percent(88)), s.Enter(s.Scale(.96), s.Opacity(0)), chatMotion).OnClick(func() { open.Set(false) })
@@ -174,15 +177,13 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
 				myui.Row().Style(s.Width(s.Percent(80)), s.Wrap(true), s.Justify(s.End), s.Gap(8)).Children(func() {
 					for i, name := range r.attachments {
+						var local *protocol.Attachment
 						if p != nil {
 							if f, ok := p.picture(i); ok {
-								if bm := a.compose.cachedThumb(f.Data); bm != nil {
-									pictureTile(bm, name, 120, 84)
-									continue
-								}
+								local = &f
 							}
 						}
-						attachmentChip(name, chipTranscript, lang, nil)
+						a.messageAttachment(key, r.turnID, i, name, local, lang)
 					}
 				})
 			})

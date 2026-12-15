@@ -20,6 +20,7 @@ func registerBackendFlags() backendFlags { return backendFlags{} }
 // Saved remote WSS hosts are restored from PathUserData + OS Keychain/Keystore and connected asynchronously.
 func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
 	opts.PictureStore = client.NewPictureStore(platformAppDataDir())
+	opts.PickFiles = pickAttachmentPaths
 	prefsStore := newPlatformPrefsStore()
 	if opts != nil {
 		opts.GetAgentPrefs = prefsStore.LoadAgentPrefs

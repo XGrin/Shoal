@@ -381,7 +381,7 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 		return
 	}
 	if tab.conversation == nil {
-		a := newConversationState(p.client, Options{Lang: p.panelTarget.lang, PictureStore: p.pictureStore, PickFiles: p.pickFiles, PickDirectory: p.pickDirectory})
+		a := newConversationState(p.client, Options{Lang: p.panelTarget.lang, PictureStore: p.pictureStore, PickFiles: p.pickFiles, PickDirectory: p.pickDirectory, SaveAttachment: p.saveAttachment, OpenAttachment: p.openAttachment})
 		tab.conversation = a
 		l := &conversationLane{shell: p.App, parent: p.parent, tab: tab, panel: p, failed: myui.NewSignal(false), ready: myui.NewSignal(tab.sessionID == "")}
 		a.lane = l

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -20,8 +21,16 @@ func (a *App) setSidebarPrefs(p client.SidebarPrefs) {
 }
 
 func (a *App) saveSidebar(p client.SidebarPrefs) {
+	if _, ok := a.client.(organizationClient); ok {
+		a.saveOrganizations(p)
+		if reflect.DeepEqual(deviceSidebar(p), deviceSidebar(a.sidebarPrefs.Peek())) {
+			a.setSidebarPrefs(p)
+			a.projectOrganizations()
+			return
+		}
+	}
 	if a.sidebarStore == nil || a.ctx == nil {
-		if err := a.sidebarStore.SaveSidebar(p); err != nil {
+		if err := a.saveDeviceSidebar(p); err != nil {
 			a.setClientErr(err)
 			return
 		}
@@ -42,7 +51,7 @@ func (a *App) writeSidebar(p client.SidebarPrefs) {
 	a.sidebarWrite = done
 	ctx := a.ctx
 	go func() {
-		done <- a.sidebarStore.SaveSidebar(p)
+		done <- a.saveDeviceSidebar(p)
 		ctx.Post(func() {
 			if a.sidebarWrite != done {
 				return
@@ -73,7 +82,7 @@ func (a *App) flushSidebar() {
 	a.sidebarWrite = nil
 	if a.sidebarPending {
 		a.sidebarPending = false
-		err = a.sidebarStore.SaveSidebar(a.sidebarPrefs.Peek())
+		err = a.saveDeviceSidebar(a.sidebarPrefs.Peek())
 	}
 	if err != nil {
 		a.setClientErr(err)
@@ -173,6 +182,9 @@ func sidebarBusy(sess client.Session, subs int) bool {
 // sweepAutoArchive moves idle non-pinned, non-open, non-working, non-snoozed, non-attention sessions
 // into Archived when Activity mode and ArchiveAfterDays > 0 are enabled (matching Zeron).
 func (a *App) sweepAutoArchive(now time.Time) bool {
+	if _, ok := a.client.(organizationClient); ok {
+		return false
+	}
 	p := a.sidebarPrefs.Peek()
 	if !p.Recent || p.ArchiveAfterDays <= 0 {
 		return false
@@ -309,7 +321,7 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 	sections := map[client.SessionKey]int{}
 	if !p.Recent {
 		for i, sec := range p.Sections {
-			v.groups = append(v.groups, sidebarGroup{key: client.SidebarGroupKey{Section: "custom:" + sec.Name}, name: sec.Name})
+			v.groups = append(v.groups, sidebarGroup{key: client.SidebarGroupKey{Host: sec.Host, Section: "custom:" + sec.Name}, name: sec.Name})
 			for _, k := range sec.Sessions {
 				sections[k] = i
 			}
@@ -520,7 +532,7 @@ func (a *App) returnSessionToMain(key client.SessionKey) {
 func (a *App) assignSection(key client.SessionKey, name string) {
 	p := a.sidebarPrefs.Peek()
 	if name != "" {
-		idx := slices.IndexFunc(p.Sections, func(s client.SidebarSection) bool { return s.Name == name })
+		idx := slices.IndexFunc(p.Sections, func(s client.SidebarSection) bool { return s.Name == name && (s.Host == "" || s.Host == key.HostID) })
 		if idx < 0 {
 			return
 		}

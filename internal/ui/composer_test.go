@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -220,14 +221,26 @@ func TestComposerClickCommand(t *testing.T) {
 }
 
 func TestComposerAttachmentControls(t *testing.T) {
+	for _, width := range []float32{390, 1050} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) { testComposerAttachmentControls(t, width) })
+	}
+}
+
+func testComposerAttachmentControls(t *testing.T, width float32) {
 	path := filepath.Join(t.TempDir(), "说明.txt")
 	if err := os.WriteFile(path, []byte("example"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, PickFiles: func() ([]string, error) { return []string{path}, nil }})
-	tt := newUITester(t, a.View, 1050, 760)
+	tt := newUITester(t, a.View, width, 760)
 	defer tt.Close()
 	settleFrames(tt)
+	if width < 640 {
+		if err := tt.Click("新建会话"); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+	}
 	if err := tt.Click("添加附件"); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +258,7 @@ func TestComposerAttachmentControls(t *testing.T) {
 	if !tt.DropFiles(myui.Point{X: rect.X + 10, Y: rect.Y + 10}, path) {
 		t.Fatal("drop not accepted")
 	}
-	settleFrames(tt)
+	waitForUI(t, tt, time.Second, "dropped attachment", func() bool { return len(a.compose.files.Peek()) == 1 })
 	if err := tt.Focus("Message composer"); err != nil {
 		t.Fatal(err)
 	}

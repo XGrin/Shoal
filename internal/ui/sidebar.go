@@ -129,7 +129,7 @@ func (a *App) toggleFold(key client.SidebarGroupKey, value bool) {
 
 func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs client.SidebarPrefs, folded bool, depth int, last bool) {
 	pad := float32(5 + depth*21)
-	if strings.HasPrefix(g.key.Section, "custom:") && a.sectionEditing.Get() == g.name {
+	if strings.HasPrefix(g.key.Section, "custom:") && a.sectionEditing.Get() == g.key.Host+"\x00"+g.name {
 		a.sectionEditor(g)
 		return
 	}
@@ -143,10 +143,10 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 	if strings.HasPrefix(g.key.Section, "custom:") {
 		row.PopoverMenu(func(m *myui.Menu) {
 			styleActionMenu(m)
-			m.Item(a.strPeek().RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { a.startSectionEdit(g.name) })
+			m.Item(a.strPeek().RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { a.startSectionEdit(g.key.Host, g.name) })
 			m.Item(sideRemoveSection[a.lang.Peek()]).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() {
 				p := a.sidebarPrefs.Peek()
-				p.Sections = slices.DeleteFunc(slices.Clone(p.Sections), func(sec client.SidebarSection) bool { return sec.Name == g.name })
+				p.Sections = slices.DeleteFunc(slices.Clone(p.Sections), func(sec client.SidebarSection) bool { return sec.Name == g.name && sec.Host == g.key.Host })
 				p.Folded = withoutKey(p.Folded, g.key)
 				a.saveSidebar(p)
 			})
@@ -512,7 +512,11 @@ func (a *App) desktopSidebar() {
 				v := view.Get()
 
 				sectionSlot := func(g sidebarGroup, body func()) {
-					slot := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true)).OnDrop(func(key client.SessionKey, _ myui.Point) { a.assignSection(key, g.name) })
+					slot := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true)).OnDrop(func(key client.SessionKey, _ myui.Point) {
+						if g.key.Host == "" || g.key.Host == key.HostID {
+							a.assignSection(key, g.name)
+						}
+					})
 					sidebarDropGap(slot, expanded, func(source client.SessionKey) int {
 						if slices.ContainsFunc(g.sessions, func(sess client.Session) bool { return sess.Key() == source }) {
 							return 0
@@ -608,7 +612,11 @@ func (a *App) desktopSidebar() {
 								}
 							})
 						} else {
-							wrap.OnDrop(func(source client.SessionKey, _ myui.Point) { a.assignSection(source, g.name) })
+							wrap.OnDrop(func(source client.SessionKey, _ myui.Point) {
+								if g.key.Host == "" || g.key.Host == source.HostID {
+									a.assignSection(source, g.name)
+								}
+							})
 						}
 						wrap.Children(func() { draw(g, 0, true) })
 						groups = groups[1:]
@@ -683,13 +691,7 @@ func (a *App) desktopSidebar() {
 						}
 						myui.Column().Style(s.Padding(0, 8), s.Width(s.Fill)).Children(func() {
 							sidebarHeading(title, len(rows(v)), expanded, func() {
-								open := expanded()
-								p := a.sidebarPrefs.Peek()
-								p.OpenShelves = withoutKey(p.OpenShelves, id)
-								if !open {
-									p.OpenShelves = append(p.OpenShelves, id)
-								}
-								a.saveSidebar(p)
+								a.toggleShelf(id)
 							})
 						})
 					})
@@ -836,6 +838,8 @@ func (a *App) mobileHomeView() {
 				hosts := a.hosts.Get()
 				sessMap := a.sessionsByH.Get()
 				lang := a.lang.Get()
+				p := a.sidebarPrefs.Get()
+				v := buildSidebar(hosts, a.workspacesByH.Get(), sessMap, p, lang, mobileElapsedClock.Get())
 				cp := stringsFor(lang)
 
 				myui.Column().Style(s.Padding(4, 16, 24, 16), s.Gap(2)).Children(func() {
@@ -854,14 +858,36 @@ func (a *App) mobileHomeView() {
 						})
 						return
 					}
-					for _, h := range hosts {
-						h := h
-						topSessions, runningSubs := partitionSidebarSessions(sessMap[h.ID])
-						needsApproval := parentNeedsApprovalMap(sessMap[h.ID])
-						for _, sess := range topSessions {
-							sess := sess
-							activeSubs := runningSubs[sess.ID]
-							effState := sidebarRowStatus(sess, activeSubs, needsApproval[sess.ID])
+					groups := v.groups
+					for _, shelf := range []struct {
+						id, name string
+						rows     []client.Session
+					}{{"working", sideWorking[lang], v.working}, {"sleep", sideSnoozed[lang], v.sleeping}, {"archived", sideArchived[lang], v.archive}} {
+						if len(shelf.rows) > 0 {
+							groups = append(groups, sidebarGroup{key: client.SidebarGroupKey{Section: shelf.id}, name: shelf.name, sessions: shelf.rows})
+						}
+					}
+					for _, g := range groups {
+						id := g.key.Section
+						if id == "working" || id == "sleep" || id == "archived" {
+							open := slices.Contains(p.OpenShelves, id)
+							sidebarHeading(g.name, len(g.sessions), func() bool { return open }, func() { a.toggleShelf(id) })
+							if !open {
+								continue
+							}
+						} else if g.name != "" {
+							myui.Text(g.name).Style(s.FontSize(13), s.TextColor(colTextTertiary), s.Padding(8, 0))
+						}
+						rows := g.sessions
+						if len(rows) == 0 {
+							for _, child := range g.children {
+								rows = append(rows, child.sessions...)
+							}
+						}
+						for _, sess := range rows {
+							h := a.hostByIDPeek(sess.HostID)
+							activeSubs := v.subs[sess.Key()]
+							effState := sidebarRowStatus(sess, activeSubs, v.needsApproval[sess.Key()])
 							ws := a.workspaceFor(h.ID, sess.WorkspaceID)
 							wsLabel := ws.Name
 							if wsLabel == "" {
@@ -877,7 +903,14 @@ func (a *App) mobileHomeView() {
 								s.Cursor(s.CursorPointer),
 							).Focusable().Role(myui.RoleButton).
 								Label(fmt.Sprintf("%s · %s · %s", sess.Title, sess.Provider, sessionStatusText(cp, effState))).
-								OnClick(func() { a.selectSession(sess.Key(), true) })
+								OnClick(func() { a.selectSession(sess.Key(), true) }).PopoverMenu(func(m *myui.Menu) {
+								styleActionMenu(m)
+								if id == "sleep" {
+									m.Item(sideWake[lang]).OnClick(func() { a.snooze(sess.Key(), time.Time{}) })
+									return
+								}
+								a.placementMenu(m, sess, sidebarBusy(sess, activeSubs), sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang)
+							})
 
 							row.Children(func() {
 								// Line 1: workspace @ host  ...  status / elapsed
@@ -1050,10 +1083,10 @@ func (a *App) sessionTitleEditor(renamer sessionRenamer, key client.SessionKey, 
 	)
 }
 
-func (a *App) startSectionEdit(name string) {
+func (a *App) startSectionEdit(host, name string) {
 	a.sectionEditName.Set(name)
 	a.sectionEditFresh = true
-	a.sectionEditing.Set(name)
+	a.sectionEditing.Set(host + "\x00" + name)
 }
 
 func (a *App) createSidebarSection() {
@@ -1063,9 +1096,9 @@ func (a *App) createSidebarSection() {
 	for n := 2; slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return sec.Name == name }); n++ {
 		name = fmt.Sprintf("%s %d", base, n)
 	}
-	p.Sections = append(slices.Clone(p.Sections), client.SidebarSection{Name: name})
+	p.Sections = append(slices.Clone(p.Sections), client.SidebarSection{Name: name, Host: a.settingsTargetHostPeek().ID})
 	a.sidebarOpen.Set(true)
-	a.startSectionEdit(name)
+	a.startSectionEdit(a.settingsTargetHostPeek().ID, name)
 	a.saveSidebar(p)
 }
 
@@ -1073,7 +1106,7 @@ func (a *App) sectionEditor(g sidebarGroup) {
 	unmounted := false
 	myui.OnCleanup(func() { unmounted = true })
 	finish := func(keep bool) {
-		if a.sectionEditing.Peek() != g.name {
+		if a.sectionEditing.Peek() != g.key.Host+"\x00"+g.name {
 			return
 		}
 		a.sectionEditing.Set("")
@@ -1087,7 +1120,7 @@ func (a *App) sectionEditor(g sidebarGroup) {
 			a.notifyToast(sideSectionAlreadyExists[a.lang.Peek()], "error")
 			return
 		}
-		i := slices.IndexFunc(p.Sections, func(sec client.SidebarSection) bool { return sec.Name == g.name })
+		i := slices.IndexFunc(p.Sections, func(sec client.SidebarSection) bool { return sec.Name == g.name && sec.Host == g.key.Host })
 		if i < 0 {
 			return
 		}
@@ -1183,4 +1216,14 @@ func animatedReveal(open func() bool, together bool, body, closed func()) {
 			return s.Of(s.Overflow(s.Clip), s.Height(innerSize.Get().Height*height.Get()))
 		}))
 	})
+}
+
+func (a *App) toggleShelf(id string) {
+	p := a.sidebarPrefs.Peek()
+	if slices.Contains(p.OpenShelves, id) {
+		p.OpenShelves = withoutKey(p.OpenShelves, id)
+	} else {
+		p.OpenShelves = append(slices.Clone(p.OpenShelves), id)
+	}
+	a.saveSidebar(p)
 }
