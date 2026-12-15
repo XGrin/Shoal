@@ -1848,16 +1848,16 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 							wide := p.isWide()
 							myui.Column().Style(s.Width(s.Fill)).Children(func() {
 								for i, c := range filtered {
-									myui.Row().Style(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.Gap(6), s.Width(s.Fill), selectableRow(c.ID == selRev)).Children(func() {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.Gap(6), s.Width(s.Fill), selectableRow(c.ID == selRev), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(c.Title).OnClick(func() {
+										h.selectedRev.Set(c.ID)
+										p.state.addOrFocus(&panelTab{id: "revision:" + c.ID, kind: tabRevision, title: myui.NewSignal(c.Title), revision: c.ID, detail: newPanelHistoryState()})
+									}).Children(func() {
 										if q == "" {
 											rows[i].draw(n, isHeadCommit(c.Refs))
 										} else {
 											glyph(icPanelHistory, 13, colTextSecondary)
 										}
-										myui.Text(c.Title).Tooltip(c.Title).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(c.Title).OnClick(func() {
-											h.selectedRev.Set(c.ID)
-											p.state.addOrFocus(&panelTab{id: "revision:" + c.ID, kind: tabRevision, title: myui.NewSignal(c.Title), revision: c.ID, detail: newPanelHistoryState()})
-										})
+										myui.Text(c.Title).Tooltip(c.Title).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 										if len(c.Refs) > 0 {
 											limit := 1
 											if wide {
