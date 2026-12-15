@@ -838,6 +838,70 @@ func TestContextMeterDismissalAndDraft(t *testing.T) {
 	}
 }
 
+// A finger has no hover: lifting it ends hover right after the tap's click,
+// so the card a tap opened must survive that and close on the next tap.
+func TestContextMeterTouch(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 390, 844)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
+		t.Fatalf("open session on mobile: %v", err)
+	}
+	settleFrames(tt)
+	n := int64(14399)
+	sess := a.activeSess.Peek()
+	sess.Usage = protocol.ContextUsage{Tokens: &n, Window: 400000}
+	a.activeSess.Set(sess)
+	settleFrames(tt)
+	// The open card shows the same heading, so the ring is located before it opens.
+	ring, ok := tt.Find("上下文窗口")
+	if !ok {
+		t.Fatalf("missing meter: %v", tt.Texts())
+	}
+	tap := func(p myui.Point) {
+		t.Helper()
+		tt.FingerDown(p)
+		tt.FingerUp(p)
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+	}
+	shown := func() bool {
+		settleFrames(tt)
+		return tt.HasText("4%") && tt.HasExactText("14,399 / 400,000 tokens") && tt.HasExactText("剩余 385,601 tokens")
+	}
+	tap(ring.Center())
+	if !shown() {
+		t.Fatalf("tap did not open the card: %v", tt.Texts())
+	}
+	if r, ok := tt.Find("14,399 / 400,000 tokens"); !ok || r.X < 0 || r.X+r.W > 390 || r.Y < 0 || r.Y > 844 {
+		t.Fatalf("card is not within the phone window: ok=%v rect=%+v", ok, r)
+	}
+	tap(ring.Center())
+	if tt.HasText("4%") {
+		t.Fatal("second tap did not close the card")
+	}
+	// A finger resting on the ring opens the card as a hover would; lifting
+	// it must keep the card rather than toggle it closed.
+	tt.FingerDown(ring.Center())
+	tt.Advance(400 * time.Millisecond)
+	tt.FingerUp(ring.Center())
+	if !shown() {
+		t.Fatalf("slow tap closed the card: %v", tt.Texts())
+	}
+	model, ok := tt.Find("Model")
+	if !ok {
+		t.Fatal("missing model trigger")
+	}
+	tap(model.Center())
+	if tt.HasText("4%") {
+		t.Fatalf("tapping elsewhere left the card open: %v", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
+
 func TestUserMessageFold(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	text := strings.Repeat("完整消息\n", 9) + "结尾"

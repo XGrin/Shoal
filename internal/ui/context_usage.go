@@ -52,6 +52,17 @@ func contextInk(f float64) s.Color {
 	return colTextSecondary
 }
 
+// contextCard is how the context meter's card shows: by the pointer
+// resting on the meter, which closes as the pointer leaves, or by a click,
+// which keeps it open until it is dismissed.
+type contextCard uint8
+
+const (
+	contextCardClosed contextCard = iota
+	contextCardHovered
+	contextCardPinned
+)
+
 func (a *App) contextMeter() {
 	usage := myui.NewMemoFunc(func() protocol.ContextUsage {
 		sess := a.activeSess.Get()
@@ -62,7 +73,7 @@ func (a *App) contextMeter() {
 	}, func(x, y protocol.ContextUsage) bool {
 		return x.Window == y.Window && (x.Tokens == y.Tokens || x.Tokens != nil && y.Tokens != nil && *x.Tokens == *y.Tokens)
 	})
-	open := myui.NewSignal(false)
+	card := myui.NewSignal(contextCardClosed)
 	ctx := myui.Current()
 	var cancel func()
 	stopTimer := func() {
@@ -71,16 +82,28 @@ func (a *App) contextMeter() {
 			cancel = nil
 		}
 	}
-	hide := func() { stopTimer(); open.Set(false) }
+	hide := func() { stopTimer(); card.Set(contextCardClosed) }
 	myui.OnCleanup(stopTimer)
 	myui.Watch(a.activeKey.Get, func(_, _ client.SessionKey) { hide() })
+	// A finger lifts right after its tap's click, ending hover: a card a
+	// click opened stays, and a click on a hovered one keeps it open.
 	hover := func(inside bool) {
+		if card.Peek() == contextCardPinned {
+			return
+		}
 		hide()
 		if inside {
-			cancel = ctx.After(150*time.Millisecond, func() { open.Set(true) })
+			cancel = ctx.After(150*time.Millisecond, func() { card.Set(contextCardHovered) })
 		}
 	}
-	anchor := myui.Row().Style(s.Width(24), s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(7), s.Hover(s.Background(colRowHover))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() { stopTimer(); open.Set(!open.Peek()) }).OnFocus(func(f bool) {
+	anchor := myui.Row().Style(s.Width(24), s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(7), s.Hover(s.Background(colRowHover))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
+		stopTimer()
+		if card.Peek() == contextCardPinned {
+			card.Set(contextCardClosed)
+		} else {
+			card.Set(contextCardPinned)
+		}
+	}).OnFocus(func(f bool) {
 		if !f {
 			hide()
 		}
@@ -98,7 +121,7 @@ func (a *App) contextMeter() {
 			})
 		})
 	})
-	myui.Show(open.Get, func() {
+	myui.Show(func() bool { return card.Get() != contextCardClosed }, func() {
 		myui.Shortcut(0, myui.KeyEscape, hide)
 		myui.AttachTo(anchor, myui.Placement{Side: myui.SideTop, Align: s.End, Offset: 8, EdgeMargin: 8}, func(panel myui.Element) {
 			panel.KeepFocus().PassThrough(true).Style(menuSurface(), s.Width(248), s.Padding(10, 12), s.Gap(8))
