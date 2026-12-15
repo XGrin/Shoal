@@ -16,10 +16,10 @@ import (
 func TestComposerAcrossEngine(t *testing.T) {
 	prompts := make(chan string, 2)
 	adapter := &fakeAdapter{provider: protocol.ProviderPi, onPrompt: func(_ context.Context, s *fakeSession, text string) {
-		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reference answer" + strings.Repeat("中文", 2000)}
+		s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reference answer" + strings.Repeat("中文", 2000)})
 		tokens := int64(14399)
-		s.events <- harness.Event{Kind: harness.EventContextUsage, Usage: protocol.ContextUsage{Tokens: &tokens, Window: 400000}}
-		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: protocol.ContextUsage{Tokens: &tokens, Window: 400000}})
+		s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		prompts <- text
 	}}
 	eng, _, url, token := startTestEngineServer(t, adapter)

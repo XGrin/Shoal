@@ -15,7 +15,7 @@ import (
 
 func TestAttachmentsAcrossClients(t *testing.T) {
 	adapter := &fakeAdapter{provider: protocol.ProviderPi, onPrompt: func(_ context.Context, s *fakeSession, _ string) {
-		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 	}}
 	eng, _, url, token := startTestEngineServer(t, adapter)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

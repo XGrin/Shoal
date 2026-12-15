@@ -110,7 +110,7 @@ func TestTwoRemoteEnginesIsolationMultiClientApprovalRaceAndCertRotation(t *test
 		provider: protocol.ProviderCodex,
 		onPrompt: func(_ context.Context, s *fakeSession, text string) {
 			if strings.Contains(text, "race-approval") {
-				s.events <- harness.Event{
+				s.emit(harness.Event{
 					Kind: harness.EventApprovalRequested,
 					Approval: &harness.ApprovalRequest{
 						CorrelationID: "corr-race",
@@ -119,27 +119,27 @@ func TestTwoRemoteEnginesIsolationMultiClientApprovalRaceAndCertRotation(t *test
 						Reason:        "Concurrent approval test",
 						Risk:          "high",
 					},
-				}
+				})
 				approved := <-s.approval
 				if approved {
-					s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "a-ok", Text: "Host A approved once"}
-					s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+					s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "a-ok", Text: "Host A approved once"})
+					s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 				} else {
-					s.events <- harness.Event{Kind: harness.EventTurnCancelled}
+					s.emit(harness.Event{Kind: harness.EventTurnCancelled})
 				}
 				return
 			}
 			bgStarted <- struct{}{}
 			<-bgGate
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "a-bg", Text: "Caught up after mobile resume"}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "a-bg", Text: "Caught up after mobile resume"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		},
 	}
 	adB := &fakeAdapter{
 		provider: protocol.ProviderCodex,
 		onPrompt: func(_ context.Context, s *fakeSession, _ string) {
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "b-msg", Text: "Host B isolated reply"}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "b-msg", Text: "Host B isolated reply"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		},
 	}
 

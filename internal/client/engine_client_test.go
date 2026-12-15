@@ -66,7 +66,8 @@ type fakeSession struct {
 	events   chan harness.Event
 	approval chan bool
 	cancelCh chan struct{}
-	once     sync.Once
+	closeMu  sync.Mutex
+	closed   bool
 }
 
 func (s *fakeSession) ProviderSessionID() string { return s.id }
@@ -99,8 +100,24 @@ func (s *fakeSession) RespondApproval(_ context.Context, _ string, approve bool)
 
 func (s *fakeSession) Events() <-chan harness.Event { return s.events }
 
+// emit sends an event while the session is open. A prompt's goroutine can still
+// be emitting when the engine closes the session, as real processes are still
+// writing when they are torn down; its remaining events are dropped.
+func (s *fakeSession) emit(ev harness.Event) {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.events <- ev
+	}
+}
+
 func (s *fakeSession) Close() error {
-	s.once.Do(func() { close(s.events) })
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
 	return nil
 }
 
@@ -157,14 +174,14 @@ func TestEngineClientSwitchesProviderInOneConversation(t *testing.T) {
 		return &fakeAdapter{provider: provider, onResume: func(id string) { resumed <- id }, onPrompt: func(_ context.Context, s *fakeSession, text string) {
 			prompts <- prompt{provider, text}
 			if provider == protocol.ProviderPi {
-				s.events <- harness.Event{Kind: harness.EventContextUsage, Usage: protocol.ContextUsage{Window: 400000}}
-				s.events <- harness.Event{Kind: harness.EventToolCompleted, ItemID: "read", Tool: &harness.ToolInfo{
+				s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: protocol.ContextUsage{Window: 400000}})
+				s.emit(harness.Event{Kind: harness.EventToolCompleted, ItemID: "read", Tool: &harness.ToolInfo{
 					ToolCallID: "read", Name: "Read", Output: "RAW_TOOL_OUTPUT", Status: "completed",
-				}}
-				s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "thought", Text: "RAW_REASONING"}
+				}})
+				s.emit(harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "thought", Text: "RAW_REASONING"})
 			}
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply from " + string(provider)}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply from " + string(provider)})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		}}
 	}
 	eng, _, url, token := startTestEngineServer(t, adapter(protocol.ProviderPi), adapter(protocol.ProviderCodex))
@@ -290,7 +307,7 @@ func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
 		provider: protocol.ProviderCodex,
 		onPrompt: func(_ context.Context, s *fakeSession, text string) {
 			if strings.Contains(text, "approval-flow") {
-				s.events <- harness.Event{
+				s.emit(harness.Event{
 					Kind: harness.EventToolStarted,
 					Tool: &harness.ToolInfo{
 						ToolCallID: "tool-1",
@@ -299,8 +316,8 @@ func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
 						Command:    "go test ./...",
 						Status:     "running",
 					},
-				}
-				s.events <- harness.Event{
+				})
+				s.emit(harness.Event{
 					Kind: harness.EventApprovalRequested,
 					Approval: &harness.ApprovalRequest{
 						CorrelationID: "corr-1",
@@ -309,13 +326,13 @@ func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
 						Reason:        "Verify workspace tests",
 						Risk:          "high",
 					},
-				}
+				})
 				approved := <-s.approval
 				if !approved {
-					s.events <- harness.Event{Kind: harness.EventTurnCancelled}
+					s.emit(harness.Event{Kind: harness.EventTurnCancelled})
 					return
 				}
-				s.events <- harness.Event{
+				s.emit(harness.Event{
 					Kind: harness.EventToolCompleted,
 					Tool: &harness.ToolInfo{
 						ToolCallID: "tool-1",
@@ -325,20 +342,20 @@ func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
 						Output:     "PASS ok 1.2s",
 						Status:     "completed",
 					},
-				}
-				s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "Hello "}
-				s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "world!"}
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "Hello world!"}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				})
+				s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "Hello "})
+				s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "world!"})
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "Hello world!"})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 				return
 			}
 
 			// Long-running turn that finishes AFTER the first UI client closes.
 			turnStarted <- struct{}{}
 			<-continueAfterClose
-			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m2", Text: "Completed while UI was closed."}
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m2", Text: "Completed while UI was closed."}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m2", Text: "Completed while UI was closed."})
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m2", Text: "Completed while UI was closed."})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		},
 	}
 
@@ -593,7 +610,7 @@ func TestEngineClientFailedTurnPersistsAndIdentityRepairFlow(t *testing.T) {
 	ad := &fakeAdapter{
 		provider: protocol.ProviderCodex,
 		onPrompt: func(_ context.Context, s *fakeSession, _ string) {
-			s.events <- harness.Event{Kind: harness.EventTurnFailed, Error: "simulated sandbox refusal"}
+			s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: "simulated sandbox refusal"})
 		},
 	}
 	_, srv1, wsURL1, tok1 := startTestEngineServer(t, ad)
@@ -713,8 +730,8 @@ func TestEngineClientAllowsSendWhileWaitingSubagents(t *testing.T) {
 	ad := &fakeAdapter{
 		provider: protocol.ProviderCodex,
 		onPrompt: func(_ context.Context, s *fakeSession, text string) {
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "reply-" + fmt.Sprint(time.Now().UnixNano()), Text: "ok"}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "reply-" + fmt.Sprint(time.Now().UnixNano()), Text: "ok"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			gotPrompt <- text
 		},
 	}
@@ -842,12 +859,12 @@ func TestEngineClientPreservesFailedStateAcrossOtherSessionActivity(t *testing.T
 		provider: protocol.ProviderCodex,
 		onPrompt: func(_ context.Context, s *fakeSession, text string) {
 			if strings.Contains(text, "fail-me") && failFirst.Load() {
-				s.events <- harness.Event{Kind: harness.EventTurnFailed, Error: "boom"}
+				s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: "boom"})
 				return
 			}
-			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "ok"}
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "ok"}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "ok"})
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "ok"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		},
 	}
 	_, _, wsURL, tok := startTestEngineServer(t, ad)
@@ -976,8 +993,8 @@ func TestPanelParallelSessions(t *testing.T) {
 		case <-ctx.Done():
 			return
 		}
-		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply " + text}
-		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply " + text})
+		s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 	}}
 	eng, _, url, token := startTestEngineServer(t, ad)
 	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
