@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/engine"
+	"github.com/XGrin/Shoal/internal/projectdir"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/rpcclient"
 	"github.com/XGrin/Shoal/internal/storage"
@@ -45,11 +46,11 @@ type Server struct {
 	activeConns int
 	conns       map[*clientConn]struct{}
 
-	httpSrv      *http.Server
-	ln           net.Listener
-	unregRevoke  func()
-	unregDeleted func()
-	serveErrCh   chan error
+	httpSrv     *http.Server
+	ln          net.Listener
+	unregRevoke func()
+	unregHost   func()
+	serveErrCh  chan error
 }
 
 // ServerOptions configures the WebSocket RPC server.
@@ -130,8 +131,8 @@ func (s *Server) serveListener(ln net.Listener, scheme string) (string, error) {
 	if s.unregRevoke == nil && s.tokens != nil {
 		s.unregRevoke = s.tokens.AddRevokeHook(s.disconnectClient)
 	}
-	if s.unregDeleted == nil && s.eng != nil {
-		s.unregDeleted = s.eng.AddSessionDeletedHook(s.broadcastSessionDeleted)
+	if s.unregHost == nil && s.eng != nil {
+		s.unregHost = s.eng.AddHostHook(s.broadcastHostEvent)
 	}
 	s.ln = ln
 	s.httpSrv = &http.Server{
@@ -177,8 +178,8 @@ func (s *Server) Close(ctx context.Context) error {
 	ln := s.ln
 	unreg := s.unregRevoke
 	s.unregRevoke = nil
-	unregDel := s.unregDeleted
-	s.unregDeleted = nil
+	unregHostHook := s.unregHost
+	s.unregHost = nil
 	active := make([]*clientConn, 0, len(s.conns))
 	for cc := range s.conns {
 		active = append(active, cc)
@@ -188,8 +189,8 @@ func (s *Server) Close(ctx context.Context) error {
 	if unreg != nil {
 		unreg()
 	}
-	if unregDel != nil {
-		unregDel()
+	if unregHostHook != nil {
+		unregHostHook()
 	}
 	if ln != nil {
 		_ = ln.Close()
@@ -217,12 +218,8 @@ func (s *Server) disconnectClient(clientID string) {
 	}
 }
 
-func (s *Server) broadcastSessionDeleted(sessionID string) {
-	raw, err := json.Marshal(protocol.SessionEvent{
-		SessionID: sessionID,
-		Kind:      protocol.EventSessionDeleted,
-		Timestamp: time.Now().UTC(),
-	})
+func (s *Server) broadcastHostEvent(ev protocol.SessionEvent) {
+	raw, err := json.Marshal(ev)
 	if err != nil {
 		return
 	}
@@ -631,6 +628,21 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendResult(reqID, res)
 		})
 
+	case protocol.MethodWorkspaceFolders:
+		var q *protocol.FolderQuery
+		if json.Unmarshal(req.Params, &q) != nil || q == nil || len(q.After) > 4096 {
+			c.sendMappedError(req.ID, storage.ErrInvalidInput)
+			return
+		}
+		id := req.ID
+		c.runAsync(id, func() {
+			page, err := projectdir.List(c.ctx, *q)
+			if err != nil {
+				c.sendError(id, protocol.ErrCodeInvalidParams, "cannot read folder")
+				return
+			}
+			c.sendResult(id, page)
+		})
 	case protocol.MethodWorkspaceList:
 		list, err := c.srv.eng.ListWorkspaces()
 		if err != nil {
@@ -730,6 +742,58 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			}
 			c.sendResult(reqID, cap)
 		}()
+
+	case protocol.MethodOrganizationRead:
+		var receipt protocol.ReadReceipt
+		if json.Unmarshal(req.Params, &receipt) != nil {
+			c.sendMappedError(req.ID, storage.ErrInvalidInput)
+			return
+		}
+		id := req.ID
+		c.runAsync(id, func() {
+			result, err := c.srv.eng.MarkRead(receipt)
+			if err != nil {
+				c.sendMappedError(id, err)
+				return
+			}
+			c.sendResult(id, result.Revision)
+		})
+	case protocol.MethodOrganizationGet, protocol.MethodOrganizationSet:
+		var o protocol.Organization
+		write := req.Method == protocol.MethodOrganizationSet
+		if write && (len(req.Params) > 1<<20 || json.Unmarshal(req.Params, &o) != nil || string(req.Params) == "null") {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid organization")
+			return
+		}
+		id := req.ID
+		c.runAsync(id, func() {
+			var err error
+			if write {
+				o, err = c.srv.eng.SetOrganization(o)
+			} else {
+				o, err = c.srv.eng.Organization()
+			}
+			if err != nil {
+				c.sendMappedError(id, err)
+				return
+			}
+			c.sendResult(id, o)
+		})
+	case protocol.MethodAttachmentRead:
+		var p protocol.AttachmentReadParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid attachment.read params")
+			return
+		}
+		reqID := req.ID
+		c.runAsync(reqID, func() {
+			chunk, err := c.srv.eng.Store().ReadAttachment(p)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, chunk)
+		})
 
 	case protocol.MethodComposerComplete:
 		var p protocol.CompletionParams
@@ -1036,6 +1100,8 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeNotFound, err.Error())
 	case errors.Is(err, storage.ErrSessionBusy):
 		c.sendError(id, protocol.ErrCodeSessionBusy, err.Error())
+	case errors.Is(err, engine.ErrOrganizationConflict):
+		c.sendError(id, protocol.ErrCodeOrganizationConflict, err.Error())
 	case errors.Is(err, storage.ErrIdempotencyConflict):
 		c.sendError(id, protocol.ErrCodeIdempotencyConflict, err.Error())
 	case errors.Is(err, storage.ErrApprovalConflict):

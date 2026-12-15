@@ -1314,6 +1314,21 @@ func (s *Store) startTurnTx(
 		return res, userItem, nil, false, err
 	}
 
+	// Commit original bytes with the message so an accepted turn is downloadable
+	// after completion and restart, without storing binary data in the journal.
+	for i, file := range params.Input.Attachments {
+		if _, err := tx.Exec(`INSERT INTO attachments(turn_id, position, name, mime, size) VALUES (?, ?, ?, ?, ?)`,
+			turn.ID, i, file.Name, file.MIME, len(file.Data)); err != nil {
+			return res, userItem, nil, false, err
+		}
+		part := 0
+		for data := range slices.Chunk(file.Data, attachmentPartSize) {
+			if _, err := tx.Exec("INSERT INTO attachment_chunks(turn_id,position,part,data) VALUES(?,?,?,?)", turn.ID, i, part, data); err != nil {
+				return res, userItem, nil, false, err
+			}
+			part++
+		}
+	}
 	msgPayload, _ := json.Marshal(protocol.MessagePayload{Text: params.Input.Text, Attachments: protocol.AttachmentNames(params.Input.Attachments)})
 	var switchItem *protocol.Item
 	if provider != sess.Provider {

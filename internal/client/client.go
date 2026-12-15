@@ -3,6 +3,8 @@ package client
 import (
 	"context"
 	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
 )
 
 // Client defines the UI-facing contract of Shoal's Client Core.
@@ -17,6 +19,7 @@ type Client interface {
 	SessionHasMore(key SessionKey) bool
 	LoadEarlierItems(ctx context.Context, key SessionKey) ([]Item, bool, error)
 
+	ProjectFolders(ctx context.Context, hostID, path string) (protocol.FolderListing, error)
 	AddWorkspace(ctx context.Context, hostID, name, rootPath string) (Workspace, error)
 	RenameWorkspace(ctx context.Context, hostID, workspaceID, name string) (Workspace, error)
 	SetWorkspaceIcon(ctx context.Context, hostID, workspaceID, icon string) (Workspace, error)
@@ -38,6 +41,12 @@ type Client interface {
 	SetHostConnState(hostID string, state ConnState, errMsg string) error
 
 	Subscribe(fn func(Event)) (unsubscribe func())
+}
+
+// AttachmentReader retrieves an original from the session's Engine. Callers own
+// the returned bytes; loading an attachment never changes the selected session.
+type AttachmentReader interface {
+	ReadAttachment(ctx context.Context, key SessionKey, turnID string, index int) (protocol.Attachment, error)
 }
 
 // ConnStateSimulator is optionally implemented by mock clients that expose

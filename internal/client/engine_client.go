@@ -75,6 +75,7 @@ type sessionCache struct {
 }
 
 type hostConn struct {
+	organization     protocol.Organization
 	cfg              HostConfig
 	hasCustomName    bool
 	host             Host
@@ -704,6 +705,9 @@ func (c *EngineClient) RemoteAccessStatus(ctx context.Context, hostID string) (R
 	if err != nil {
 		return RemoteAccessState{}, err
 	}
+	if st.RestoreError != "" {
+		return RemoteAccessState{}, errors.New(st.RestoreError)
+	}
 	return RemoteAccessState{
 		Enabled:         st.Enabled,
 		RemoteURL:       st.RemoteURL,
@@ -917,6 +921,11 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	}
 	if hc.connecting {
 		c.mu.Unlock()
+		// A manual dial may still fail. Keep the background retry loop alive
+		// until the host actually transitions to connected or terminal.
+		if expectedHC != nil {
+			return errors.New("connection attempt in progress")
+		}
 		return nil
 	}
 	targetHC := hc
@@ -932,7 +941,9 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	if hc.host.ConnState != ConnReconnecting {
 		hc.host.ConnState = ConnConnecting
 	}
-	hc.host.ErrorMessage = ""
+	if hc.host.ConnState != ConnReconnecting {
+		hc.host.ErrorMessage = ""
+	}
 	hConnecting := cloneHost(hc.host)
 	c.mu.Unlock()
 
@@ -946,7 +957,9 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		c.mu.Unlock()
 	}()
 
-	c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hConnecting})
+	if hConnecting.ConnState != ConnReconnecting {
+		c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hConnecting})
+	}
 
 	if oldRPC != nil {
 		_ = oldRPC.Close()
@@ -996,13 +1009,40 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		return err
 	}
 
+	if hello.ProtocolMinor < protocol.ProtocolMinor {
+		_ = rpc.Close()
+		err = fmt.Errorf("%w: requires %d.%d", rpcclient.ErrVersionMismatch, protocol.ProtocolMajor, protocol.ProtocolMinor)
+		c.markConnectFailureGen(hostID, targetHC, myGen, err, false)
+		return err
+	}
 	wss, err := rpc.ListWorkspaces(dialCtx)
 	if err != nil {
 		_ = rpc.Close()
 		c.markConnectFailureGen(hostID, targetHC, myGen, err, scheduleRetryOnErr)
 		return err
 	}
-	sessList, err := rpc.ListSessions(dialCtx, protocol.SessionListParams{Limit: 200})
+	var sessList []protocol.Session
+	seenIDs := map[string]bool{}
+	for offset := 0; ; offset += 200 {
+		var page []protocol.Session
+		page, err = rpc.ListSessions(dialCtx, protocol.SessionListParams{Limit: 200, Offset: offset})
+		if err != nil {
+			break
+		}
+		for _, s := range page {
+			if !seenIDs[s.ID] {
+				sessList = append(sessList, s)
+				seenIDs[s.ID] = true
+			}
+		}
+		if len(page) < 200 {
+			break
+		}
+	}
+	var organization protocol.Organization
+	if err == nil {
+		err = rpc.Call(dialCtx, protocol.MethodOrganizationGet, struct{}{}, &organization)
+	}
 	if err != nil {
 		_ = rpc.Close()
 		c.markConnectFailureGen(hostID, targetHC, myGen, err, scheduleRetryOnErr)
@@ -1034,6 +1074,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		}
 		hc.expectedEngineID = hello.EngineID
 	}
+	hc.organization = organization
 	hc.host.EngineID = hello.EngineID
 	hc.host.Address = wsURL
 	hc.host.OS = formatHostOS(hello.OS, hello.Arch)
@@ -1137,6 +1178,7 @@ func (c *EngineClient) markConnectFailureGen(hostID string, targetHC *hostConn, 
 		c.mu.Unlock()
 		return
 	}
+	prevState, prevError := hc.host.ConnState, hc.host.ErrorMessage
 	shouldStartLoop := false
 	hc.host.ObservedCertFingerprint = ""
 	var mismatch *rpcclient.CertMismatchError
@@ -1150,7 +1192,7 @@ func (c *EngineClient) markConnectFailureGen(hostID string, targetHC *hostConn, 
 		hc.host.ConnState = ConnVersionMismatch
 	case errors.Is(err, rpcclient.ErrAuthFailed), errors.Is(err, ErrEngineIdentityChanged):
 		hc.host.ConnState = ConnAuthFailed
-	case scheduleRetry && !c.closed:
+	case (scheduleRetry || hc.reconnecting) && !c.closed:
 		// Includes transient network errors and HTTP 429 rate-limit cooldowns.
 		hc.host.ConnState = ConnReconnecting
 		if !hc.reconnecting {
@@ -1164,8 +1206,9 @@ func (c *EngineClient) markConnectFailureGen(hostID string, targetHC *hostConn, 
 	hc.host.ErrorMessage = err.Error()
 	hCopy := cloneHost(hc.host)
 	c.mu.Unlock()
-
-	c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
+	if prevState != hCopy.ConnState || prevError != hCopy.ErrorMessage {
+		c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
+	}
 	if shouldStartLoop {
 		go func() {
 			defer c.wg.Done()
@@ -2578,7 +2621,10 @@ func (c *EngineClient) reconnectLoop(hostID string, targetHC *hostConn) {
 	}()
 
 	delay := reconnectInitialDelay
-	for attempt := 1; attempt <= maxReconnectAttempts; attempt++ {
+	c.mu.Lock()
+	remote := targetHC.cfg.Kind == HostRemote
+	c.mu.Unlock()
+	for attempt := 1; remote || attempt <= maxReconnectAttempts; attempt++ {
 		jitter := time.Duration(rand.Int64N(int64(delay/3) + 1))
 		timer := time.NewTimer(delay + jitter)
 		select {
@@ -2650,6 +2696,45 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	hc, ok := c.hosts[hostID]
 	if !ok || hc.rpc != rpc {
+		return nil, false
+	}
+	if ev.Kind == protocol.EventSessionSummary {
+		var ps protocol.Session
+		if json.Unmarshal(ev.Payload, &ps) != nil || ps.ID == "" || ps.ID != ev.SessionID || ps.SideParentSessionID != "" {
+			return nil, false
+		}
+		sc := hc.sessions[ps.ID]
+		if sc == nil {
+			sc = &sessionCache{session: convertProtocolSession(hostID, ps), itemByID: map[string]*Item{}, pendingApprovals: map[string]bool{}}
+			hc.sessions[ps.ID] = sc
+			hc.sessionOrder = append([]string{ps.ID}, hc.sessionOrder...)
+		} else if ev.Seq <= sc.titleSeq || ev.Seq <= sc.lastAppliedSeq {
+			return nil, false
+		}
+		sc.titleSeq = ev.Seq
+		sc.session.Title = ps.Title
+		sc.session.GitHub = ps.GitHub
+		copy := sc.session
+		return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: ps.ID, Session: &copy}}, false
+	}
+	if ev.Kind == protocol.EventReadThrough {
+		var d protocol.ReadUpdate
+		if json.Unmarshal(ev.Payload, &d) != nil || d.Revision <= hc.organization.Revision {
+			return nil, false
+		}
+		if hc.organization.ReadThrough == nil {
+			hc.organization.ReadThrough = map[string]int64{}
+		}
+		hc.organization.ReadThrough[d.SessionID] = max(hc.organization.ReadThrough[d.SessionID], d.Seq)
+		hc.organization.Revision = d.Revision
+		return []Event{{Kind: EventOrganizationChanged, HostID: hostID, SessionID: d.SessionID, Seq: d.Seq}}, false
+	}
+	if ev.Kind == protocol.EventOrganizationUpdated {
+		var o protocol.Organization
+		if json.Unmarshal(ev.Payload, &o) == nil && o.Revision > hc.organization.Revision {
+			hc.organization = o
+			return []Event{{Kind: EventOrganizationChanged, HostID: hostID}}, false
+		}
 		return nil, false
 	}
 	if ev.Kind == protocol.EventSessionDeleted {

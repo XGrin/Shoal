@@ -149,7 +149,13 @@ func Run(ctx context.Context, opts Options) error {
 
 	var localWSURL string
 
-	startRemoteLocked := func(listenAddr, advertise string, autoDetectLAN bool) (protocol.RemoteAccessStatus, error) {
+	const remoteKey = "remote.listen"
+	restore, err := eng.Store().GetHostMeta(remoteKey)
+	if err != nil {
+		_ = eng.Close()
+		return err
+	}
+	startRemoteLocked := func(listenAddr, advertise string, autoDetectLAN, persist bool) (protocol.RemoteAccessStatus, error) {
 		if remoteSrv != nil {
 			return protocol.RemoteAccessStatus{
 				Enabled:         true,
@@ -182,8 +188,16 @@ func Run(ctx context.Context, opts Options) error {
 		if err != nil {
 			return protocol.RemoteAccessStatus{}, fmt.Errorf("remote WSS listen %s: %w", addr, err)
 		}
+		if persist {
+			host, _, _ := net.SplitHostPort(addr)
+			_, port, _ := net.SplitHostPort(srv.Addr())
+			if err := eng.Store().SetHostMeta(remoteKey, net.JoinHostPort(host, port)); err != nil {
+				_ = srv.Close(runCtx)
+				return protocol.RemoteAccessStatus{}, err
+			}
+		}
 		adv := advertise
-		if adv == "" && autoDetectLAN {
+		if host, _, _ := net.SplitHostPort(addr); adv == "" && autoDetectLAN && (host == "" || net.ParseIP(host).IsUnspecified()) {
 			adv = detectPreferredLANIP()
 		}
 		remoteSrv = srv
@@ -199,6 +213,7 @@ func Run(ctx context.Context, opts Options) error {
 		}, nil
 	}
 
+	var restoreError string
 	localSrv := transport.NewServer(eng, tokens, transport.ServerOptions{
 		LoopbackOnly: true,
 		OnShutdown:   runCancel,
@@ -206,7 +221,7 @@ func Run(ctx context.Context, opts Options) error {
 			remoteMu.Lock()
 			defer remoteMu.Unlock()
 			return protocol.RemoteAccessStatus{
-				Enabled:         remoteSrv != nil,
+				RestoreError: restoreError, Enabled: remoteSrv != nil,
 				RemoteURL:       remoteURL,
 				CertFingerprint: certFingerprint,
 			}
@@ -215,8 +230,16 @@ func Run(ctx context.Context, opts Options) error {
 			remoteMu.Lock()
 			defer remoteMu.Unlock()
 			if enabled {
-				return startRemoteLocked(listenAddr, opts.RemoteAdvertise, true)
+				st, err := startRemoteLocked(listenAddr, opts.RemoteAdvertise, true, true)
+				if err == nil {
+					restoreError = ""
+				}
+				return st, err
 			}
+			if err := eng.Store().SetHostMeta(remoteKey, ""); err != nil {
+				return protocol.RemoteAccessStatus{}, err
+			}
+			restoreError = ""
 			if remoteSrv != nil {
 				closeCtx, cancel := context.WithTimeout(callCtx, 3*time.Second)
 				_ = remoteSrv.Close(closeCtx)
@@ -238,8 +261,15 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	remoteMu.Lock()
 	localWSURL = wsURL
-	if addr := strings.TrimSpace(opts.RemoteListen); addr != "" {
-		if _, err := startRemoteLocked(addr, opts.RemoteAdvertise, false); err != nil {
+	addr := strings.TrimSpace(opts.RemoteListen)
+	restoring := addr == ""
+	if restoring {
+		addr = restore
+	}
+	if addr != "" {
+		if _, err := startRemoteLocked(addr, opts.RemoteAdvertise, restoring, false); err != nil && restoring {
+			restoreError = err.Error()
+		} else if err != nil {
 			remoteMu.Unlock()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = localSrv.Close(shutdownCtx)

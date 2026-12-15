@@ -16,7 +16,7 @@ import (
 const (
 	JSONRPCVersion       = "2.0"
 	ProtocolMajor        = 1
-	ProtocolMinor        = 6
+	ProtocolMinor        = 11
 	WorktreeCleanupMinor = 6
 	PanelMinor           = 5
 	ComposerMinor        = 4
@@ -40,6 +40,7 @@ const (
 	MethodAuthTokenRevoke    = "auth.token.revoke"
 	MethodWorkspaceList      = "workspace.list"
 	MethodComposerComplete   = "composer.complete"
+	MethodAttachmentRead     = "attachment.read"
 	MethodWorkspaceWorktrees = "workspace.worktrees"
 	MethodWorkspaceAdd       = "workspace.add"
 	MethodWorkspaceUpdate    = "workspace.update"
@@ -787,6 +788,7 @@ type TokenRevokeParams struct {
 
 // RemoteAccessStatus reports whether the Engine's remote WSS listener is active.
 type RemoteAccessStatus struct {
+	RestoreError    string `json:"restore_error,omitempty"`
 	Enabled         bool   `json:"enabled"`
 	RemoteURL       string `json:"remote_url,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint,omitempty"`

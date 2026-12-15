@@ -191,6 +191,10 @@ func (m *MockClient) LoadEarlierItems(_ context.Context, _ SessionKey) ([]Item, 
 	return nil, false, nil
 }
 
+func (m *MockClient) ProjectFolders(context.Context, string, string) (protocol.FolderListing, error) {
+	return protocol.FolderListing{}, errors.ErrUnsupported
+}
+
 func (m *MockClient) AddWorkspace(_ context.Context, hostID, name, rootPath string) (Workspace, error) {
 	m.mu.Lock()
 	host, ok := m.hostLocked(hostID)

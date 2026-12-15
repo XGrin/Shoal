@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -160,12 +162,13 @@ type Engine struct {
 
 	installMu sync.Mutex // serializes host-wide global package installs
 
-	pubMu               sync.Mutex
-	attachmentDirs      map[string]string // turn ID -> staged file directory, guarded by pubMu
-	pendingTitles       map[string]string // first turn ID -> provisional label, guarded by pubMu
-	subs                map[string]map[string]*subscriber
-	nextDeleteHookID    uint64
-	sessionDeletedHooks map[uint64]func(sessionID string)
+	pubMu          sync.Mutex
+	attachmentDirs map[string]string // turn ID -> staged file directory, guarded by pubMu
+	pendingTitles  map[string]string // first turn ID -> provisional label, guarded by pubMu
+	subs           map[string]map[string]*subscriber
+	organizationMu sync.Mutex
+	nextHostHookID uint64
+	hostHooks      map[uint64]func(protocol.SessionEvent)
 }
 
 // Open acquires the data directory instance lock, opens SQLite, runs crash recovery,
@@ -250,9 +253,10 @@ func Open(cfg Config) (*Engine, error) {
 		cancelPending:         make(map[string]bool),
 		turnCancels:           make(map[string]context.CancelFunc),
 		subs:                  make(map[string]map[string]*subscriber),
-		sessionDeletedHooks:   make(map[uint64]func(sessionID string)),
+		hostHooks:             make(map[uint64]func(protocol.SessionEvent)),
 	}
-	e.wg.Add(2)
+	e.wg.Add(3)
+	go e.runOrganizationLoop()
 	go e.superviseSubagents()
 	go e.runWorktreeCleanupLoop()
 	e.scheduleSubagentWake()
@@ -542,7 +546,15 @@ func (e *Engine) CreateSession(params protocol.SessionCreateParams) (protocol.Se
 	if err != nil {
 		return sess, err
 	}
-	return e.withBranch(sess), nil
+	sess = e.withBranch(sess)
+	if sess.SideParentSessionID == "" {
+		raw, err := json.Marshal(sess)
+		if err != nil {
+			return sess, err
+		}
+		e.publishHost(protocol.SessionEvent{Kind: protocol.EventSessionSummary, SessionID: sess.ID, Payload: raw, Timestamp: time.Now().UTC()})
+	}
+	return sess, nil
 }
 
 func (e *Engine) providerStaticCaps(provider protocol.Provider) (protocol.Capabilities, error) {
@@ -600,20 +612,37 @@ func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Se
 // AddSessionDeletedHook registers a listener invoked whenever DeleteSession removes a session,
 // returning an idempotent unregister callback.
 func (e *Engine) AddSessionDeletedHook(fn func(sessionID string)) func() {
+	return e.AddHostHook(func(ev protocol.SessionEvent) {
+		if ev.Kind == protocol.EventSessionDeleted && fn != nil {
+			fn(ev.SessionID)
+		}
+	})
+}
+func (e *Engine) publishHost(ev protocol.SessionEvent) {
+	e.pubMu.Lock()
+	hooks := slices.Collect(maps.Values(e.hostHooks))
+	e.pubMu.Unlock()
+	for _, fn := range hooks {
+		fn(ev)
+	}
+}
+
+// AddHostHook subscribes to changes that affect the directory independently of open transcripts.
+func (e *Engine) AddHostHook(fn func(protocol.SessionEvent)) func() {
 	if fn == nil {
 		return func() {}
 	}
 	e.pubMu.Lock()
-	if e.sessionDeletedHooks == nil {
-		e.sessionDeletedHooks = make(map[uint64]func(sessionID string))
+	if e.hostHooks == nil {
+		e.hostHooks = make(map[uint64]func(protocol.SessionEvent))
 	}
-	e.nextDeleteHookID++
-	id := e.nextDeleteHookID
-	e.sessionDeletedHooks[id] = fn
+	e.nextHostHookID++
+	id := e.nextHostHookID
+	e.hostHooks[id] = fn
 	e.pubMu.Unlock()
 	return func() {
 		e.pubMu.Lock()
-		delete(e.sessionDeletedHooks, id)
+		delete(e.hostHooks, id)
 		e.pubMu.Unlock()
 	}
 }
@@ -651,20 +680,17 @@ func (e *Engine) DeleteSession(sessionID string) error {
 		}
 		delete(e.subs, id)
 	}
-	hooks := make([]func(string), 0, len(e.sessionDeletedHooks))
-	for _, fn := range e.sessionDeletedHooks {
-		hooks = append(hooks, fn)
-	}
 	e.pubMu.Unlock()
 	for _, sub := range stoppedSubs {
 		sub.stop()
 	}
 	for _, id := range deletedIDs {
-		for _, fn := range hooks {
-			fn(id)
-		}
+		e.publishHost(protocol.SessionEvent{Kind: protocol.EventSessionDeleted, SessionID: id, Timestamp: time.Now().UTC()})
 	}
 	e.scheduleDeletedSessionCleanup(deletedCWDs, closedSessions)
+	if err := e.sweepOrganization(time.Now(), deletedIDs); err != nil {
+		slog.Warn("organization cleanup after session deletion", "error", err)
+	}
 	return nil
 }
 
@@ -1116,6 +1142,11 @@ func (e *Engine) detachSubscriber(sub *subscriber) {
 
 func (e *Engine) publish(ev protocol.SessionEvent) {
 	ev = e.withEventBranch(ev)
+	if ev.Kind == protocol.EventSessionUpdated && ev.ItemID == "" {
+		summary := ev
+		summary.Kind = protocol.EventSessionSummary
+		e.publishHost(summary)
+	}
 	var dir string
 	e.pubMu.Lock()
 	switch ev.Kind {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/XGrin/Shoal/internal/protocol"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,12 +33,7 @@ func DefaultInputPrefs() InputPrefs {
 
 // AgentPrefs persists user enable/disable toggles for Agents and individual models,
 // favorite models, plus optional custom model IDs added in Settings -> Agent.
-type AgentPrefs struct {
-	DisabledProviders map[string]bool     `json:"disabled_providers,omitempty"`
-	DisabledModels    map[string]bool     `json:"disabled_models,omitempty"`
-	FavoriteModels    map[string]bool     `json:"favorite_models,omitempty"`
-	CustomModels      map[string][]string `json:"custom_models,omitempty"`
-}
+type AgentPrefs protocol.AgentPreferences
 
 // DefaultAgentPrefs returns an initialized empty AgentPrefs (all installed Agents & models enabled).
 func DefaultAgentPrefs() AgentPrefs {
@@ -131,6 +127,7 @@ type SidebarGroupKey struct {
 }
 
 type SidebarSection struct {
+	Host     string       `json:"host,omitempty"`
 	Name     string       `json:"name"`
 	Sessions []SessionKey `json:"sessions"`
 }

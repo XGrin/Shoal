@@ -176,6 +176,28 @@ CREATE INDEX idx_sessions_side_parent ON sessions(side_parent_session_id, update
 	},
 	{version: 11, name: "session_parent_index", sql: `CREATE INDEX idx_sessions_parent ON sessions(parent_session_id, updated_at DESC);`},
 	{version: 12, name: "session_github", sql: `ALTER TABLE sessions ADD COLUMN github TEXT NOT NULL DEFAULT '[]';`},
+	{version: 13, name: "message_attachments", sql: `CREATE TABLE attachments (
+		turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+		position INTEGER NOT NULL,
+		name TEXT NOT NULL,
+		mime TEXT NOT NULL,
+		data BLOB NOT NULL,
+		PRIMARY KEY (turn_id, position)
+	);`},
+	{version: 14, name: "bounded_attachment_chunks", sql: `
+ ALTER TABLE attachments ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
+ UPDATE attachments SET size=length(data);
+ CREATE TABLE attachment_chunks(
+ turn_id TEXT NOT NULL,position INTEGER NOT NULL,part INTEGER NOT NULL,data BLOB NOT NULL,
+ PRIMARY KEY(turn_id,position,part),
+ FOREIGN KEY(turn_id,position) REFERENCES attachments(turn_id,position) ON DELETE CASCADE
+ ) WITHOUT ROWID;
+ WITH RECURSIVE parts(turn_id,position,part,size) AS (
+ SELECT turn_id,position,0,size FROM attachments WHERE size>0
+ UNION ALL SELECT turn_id,position,part+1,size FROM parts WHERE (part+1)*262144<size)
+ INSERT INTO attachment_chunks SELECT p.turn_id,p.position,p.part,substr(a.data,p.part*262144+1,262144)
+ FROM parts p JOIN attachments a USING(turn_id,position);
+ ALTER TABLE attachments DROP COLUMN data;`},
 }
 
 const subagentSchema = `CREATE TABLE subagent_tasks (
