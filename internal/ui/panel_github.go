@@ -304,9 +304,9 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 					})
 					if pr {
 						myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-							renderRefChip(v.HeadRefName)
+							renderRefChip(v.HeadRefName, nil)
 							glyph(icChevRight, 12, colTextTertiary)
-							renderRefChip(v.BaseRefName)
+							renderRefChip(v.BaseRefName, nil)
 							gitStats(v.Additions, v.Deletions)
 							panelButton(p.tr("代码", "Code"), func() { request("diff", "") })
 						})

@@ -1864,7 +1864,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 												limit = 2
 											}
 											for _, ref := range c.Refs[:min(limit, len(c.Refs))] {
-												renderRefChip(ref)
+												renderRefChip(ref, h.branches.Get())
 											}
 											if len(c.Refs) > limit {
 												myui.Text(fmt.Sprintf("+%d", len(c.Refs)-limit)).Style(s.FontSize(10), s.NoShrink(true)).Tooltip(strings.Join(c.Refs[limit:], "\n"))
@@ -1917,7 +1917,12 @@ func (p *workspacePanel) patchSearch(filter *myui.Signal[string], label string) 
 	embeddedSearch(filter, func() string { return label }, p.panelTarget.lang, true)
 }
 
-func renderRefChip(raw string) {
+func isRemoteBranchRef(raw string, repo *protocol.RepositoryResult) bool {
+	// Git's short decorations omit refs/heads/ even for nested local names.
+	return strings.Contains(raw, "/") && (repo == nil || !slices.Contains(repo.Branches, raw))
+}
+
+func renderRefChip(raw string, repo *protocol.RepositoryResult) {
 	label := raw
 	ic := icGitBranch
 	bg := colSurfaceSubtle
@@ -1931,7 +1936,7 @@ func renderRefChip(raw string) {
 		ic = icTag
 		bg = colWarnWash
 		fg = s.Palette.Warning
-	} else if strings.Contains(raw, "/") {
+	} else if isRemoteBranchRef(raw, repo) {
 		ic = icCloud
 	}
 	myui.Row().Style(

@@ -463,3 +463,17 @@ func TestCompactCommitTime(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryBranchRefScope(t *testing.T) {
+	repo := &protocol.RepositoryResult{Branches: []string{"main", "fix/expand-click-area", "origin/local"}}
+	for name, remote := range map[string]bool{
+		"main":                           false,
+		"fix/expand-click-area":          false,
+		"origin/local":                   false,
+		"upstream/fix/expand-click-area": true,
+	} {
+		if got := isRemoteBranchRef(name, repo); got != remote {
+			t.Errorf("%q: remote = %v, want %v", name, got, remote)
+		}
+	}
+}

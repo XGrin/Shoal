@@ -84,7 +84,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 						}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 4})
 					}
 					if len(c.Refs) > 0 {
-						renderRefChip(c.Refs[0])
+						renderRefChip(c.Refs[0], history.branches.Get())
 						if len(c.Refs) > 1 {
 							myui.Text(fmt.Sprintf("+%d", len(c.Refs)-1)).Style(s.FontSize(10)).Tooltip(strings.Join(c.Refs, "\n"))
 						}
