@@ -25,7 +25,7 @@ func TestSidebarProjectOrder(t *testing.T) {
 
 func TestSidebarProjectNavigation(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	click := func(label string) {
@@ -63,7 +63,7 @@ func TestSidebarMenuAndRestoration(t *testing.T) {
 	dir := t.TempDir()
 	store := client.NewPrefsStore(dir)
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, SidebarStore: store})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 
 	settleFrames(tt)
@@ -140,7 +140,7 @@ func TestSidebarPlacementIsolation(t *testing.T) {
 func TestSidebarPinDrag(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	a.placeSession(a.activeKey.Peek(), "pinned")
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	point := func(title string) myui.Point {
@@ -185,7 +185,7 @@ func TestSidebarPinDrag(t *testing.T) {
 
 func TestSidebarSectionAndSnooze(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	click := func(label string) {
@@ -337,7 +337,7 @@ func TestSidebarGlobalFeedAndPins(t *testing.T) {
 
 func TestSidebarScrollSurvivesRefresh(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1120, 720)
+	tt := newUITester(t, a.View, 1120, 720)
 	defer tt.Close()
 	settleFrames(tt)
 	host := a.activeHost.Peek()
@@ -369,7 +369,7 @@ func TestSidebarPersistenceFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{SidebarStore: client.NewPrefsStore(path)})
-	tt := myui.NewTester(a.View, 1100, 750)
+	tt := newUITester(t, a.View, 1100, 750)
 	defer tt.Close()
 	settleFrames(tt)
 	a.placeSession(a.activeKey.Peek(), "pinned")
@@ -443,7 +443,7 @@ func TestSidebarBackDoesNotRestorePhantomBootstrapDraftOrUnavailableProvider(t *
 
 func TestSidebarCopyLinkAndShortcut(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1100, 740)
+	tt := newUITester(t, a.View, 1100, 740)
 	defer tt.Close()
 	settleFrames(tt)
 	key := a.activeKey.Peek()
@@ -463,7 +463,7 @@ func TestSidebarCopyLinkAndShortcut(t *testing.T) {
 
 func TestSidebarSnoozeExpiry(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1100, 740)
+	tt := newUITester(t, a.View, 1100, 740)
 	defer tt.Close()
 	settleFrames(tt)
 	a.snooze(a.activeKey.Peek(), time.Now().Add(time.Hour))
@@ -478,7 +478,7 @@ func TestSidebarSnoozeExpiry(t *testing.T) {
 
 func TestSidebarOrganizeLevels(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	click := func(label string) {
@@ -540,7 +540,7 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 func TestSidebarRevealMotion(t *testing.T) {
 	for _, together := range []bool{true, false} {
 		open := myui.NewSignal(true)
-		tt := myui.NewTester(func() {
+		tt := newUITester(t, func() {
 			myui.Column().Style(s.Width(200)).Children(func() {
 				sidebarHeading("项目", 2, open.Get, func() { open.Set(!open.Peek()) })
 				animatedReveal(open.Get, together, func() { myui.Text("内容").Style(s.Height(100)) }, nil)
@@ -595,7 +595,7 @@ func TestActivitySettingsAndBehavior(t *testing.T) {
 	}
 
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, SidebarStore: store})
-	tt := myui.NewTester(a.View, 1280, 820)
+	tt := newUITester(t, a.View, 1280, 820)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -791,7 +791,7 @@ func TestSidebarAgentStatusReplacesTrailingTime(t *testing.T) {
 	}
 
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -848,7 +848,7 @@ func TestSidebarAgentStatusReplacesTrailingTime(t *testing.T) {
 func TestSidebarErrorBadgeClearsOnViewAndSurvivesOtherSessionActivity(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{})
 	a := NewApp(mock, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -943,7 +943,7 @@ func TestBackFromSettingsAcknowledgesSessionFailure(t *testing.T) {
 
 func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -1186,7 +1186,7 @@ func (c *renameMockClient) last() (client.SessionKey, string) {
 func TestSidebarInlineSessionRename(t *testing.T) {
 	mc := &renameMockClient{Client: client.NewMockClient(client.MockOptions{})}
 	a := NewApp(mc, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -1311,7 +1311,7 @@ func TestSidebarInlineSessionRename(t *testing.T) {
 
 func TestHistoryRestoresDraftSettingsAndBranches(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1100, 740)
+	tt := newUITester(t, a.View, 1100, 740)
 	defer tt.Close()
 	settleFrames(tt)
 	first := a.activeKey.Peek()
@@ -1348,7 +1348,7 @@ func TestHistoryRestoresDraftSettingsAndBranches(t *testing.T) {
 
 func TestHistorySkipsDuplicateAndRestoresDraftShortcut(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1100, 740)
+	tt := newUITester(t, a.View, 1100, 740)
 	defer tt.Close()
 	settleFrames(tt)
 	first := a.activeKey.Peek()
@@ -1380,7 +1380,7 @@ func TestHistorySkipsDuplicateAndRestoresDraftShortcut(t *testing.T) {
 
 func TestDragSessionIntoEmptyArchive(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	from, ok := tt.Find("Codex 流式输出与取消验证")
@@ -1408,7 +1408,7 @@ func TestLocationBranchPickerDetached(t *testing.T) {
 	a.createSession("local-mac", "", false)
 	ws := a.currentWorkspace()
 	list := myui.NewSignalFunc([]client.Worktree{{Path: ws.RootPath, Head: "112233445566"}, {Path: "/private/independent-checkout", Head: "abcdef334455"}}, nil)
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		a.locationPicker(myui.NewSignal(branchesReady), list, func() []locationBranch { return locationBranches(locationPaths{}, ws.RootPath, list.Get()) })
 	}, 350, 500)
 	defer tt.Close()
@@ -1474,7 +1474,7 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	}
 	a.hosts.Set(hosts)
 	ws := a.currentWorkspace()
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
 		myui.Column().Style(s.Width(420)).Children(func() {
 			myui.Box().Style(s.Height(450))
@@ -1594,7 +1594,7 @@ func TestAddedProjectKeepsEmptyDraftOnHostRefresh(t *testing.T) {
 func TestExistingSessionShowsFixedLocation(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	first := a.activeKey.Peek()
-	tt := myui.NewTester(func() { a.ctx = myui.Current(); a.composerLocationButton() }, 800, 600)
+	tt := newUITester(t, func() { a.ctx = myui.Current(); a.composerLocationButton() }, 800, 600)
 	defer tt.Close()
 	settleFrames(tt)
 	tt.ClickAt(myui.Point{X: 16, Y: 12})
@@ -1623,7 +1623,7 @@ func (a *App) removeWorkspace(hostID, workspaceID string) {
 
 func TestSidebarReclickPreservesCurrentTranscript(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1300, 780)
+	tt := newUITester(t, a.View, 1300, 780)
 	defer tt.Close()
 	settleFrames(tt)
 	key := a.activeKey.Peek()
@@ -1672,7 +1672,7 @@ func TestSessionElapsedYearBoundary(t *testing.T) {
 // Compact and on the second line otherwise.
 func TestSidebarHideProjectRemovesTileAndGap(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 900, 520)
+	tt := newUITester(t, app.View, 900, 520)
 	defer tt.Close()
 	settleFrames(tt)
 	const title = "WSS 证书轮换与断线补齐"
@@ -1712,7 +1712,7 @@ func TestSidebarHideProjectRemovesTileAndGap(t *testing.T) {
 // active, the host, the project and the branch. It goes as the pointer leaves.
 func TestSidebarSessionCard(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 900, 560)
+	tt := newUITester(t, app.View, 900, 560)
 	defer tt.Close()
 	settleFrames(tt)
 	prefs := app.sidebarPrefs.Peek()
@@ -1768,7 +1768,7 @@ func TestSidebarSessionCard(t *testing.T) {
 // root.
 func TestSidebarBranchOption(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 900, 560)
+	tt := newUITester(t, app.View, 900, 560)
 	defer tt.Close()
 	settleFrames(tt)
 	prefs := app.sidebarPrefs.Peek()

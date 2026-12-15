@@ -107,7 +107,7 @@ func TestTranscriptDisclosureKeepsScrollPosition(t *testing.T) {
 		ID: "answer", TurnID: "last", Kind: client.ItemAssistantMessage, Markdown: "Latest reply.",
 	}))
 	app.setTranscriptRows(rows)
-	tt := myui.NewTester(app.View, 1040, 620)
+	tt := newUITester(t, app.View, 1040, 620)
 	defer tt.Close()
 	tt.Frame()
 	app.listEl.ScrollToEnd()
@@ -164,7 +164,7 @@ func TestTranscriptDisclosureUnifiedUpwardCollapseAtBottom(t *testing.T) {
 	app.setTranscriptRows(rows)
 	thought.group.choice.Set(activityExpanded)
 
-	tt := myui.NewTester(app.View, 1040, 620)
+	tt := newUITester(t, app.View, 1040, 620)
 	defer tt.Close()
 	settleFrames(tt)
 	app.listEl.ScrollToEnd()
@@ -376,7 +376,7 @@ func TestTranscriptDisclosureUnifiedUpwardCollapseAtBottom(t *testing.T) {
 
 func TestMobileNewSessionOpensDraftComposer(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Theme: ThemeLight, Lang: LangZH})
-	tt := myui.NewTester(app.View, 390, 760)
+	tt := newUITester(t, app.View, 390, 760)
 	defer tt.Close()
 	tt.Frame()
 	if err := tt.Click("新建会话"); err != nil {
@@ -404,7 +404,7 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 
@@ -474,7 +474,7 @@ func TestMultiHostSwitchAndOfflineRecovery(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeDark, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 
@@ -519,7 +519,7 @@ func TestResponsiveMobileRouterAndSafeArea(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeDark, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 390, 844)
+	tt := newUITester(t, app.View, 390, 844)
 	defer tt.Close()
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
@@ -568,7 +568,7 @@ func TestChineseIMECompositionDoesNotPrematurelySubmit(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	tt.Frame()
 
@@ -618,7 +618,7 @@ func TestLongSession1000ItemsVirtualization(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 
@@ -656,7 +656,7 @@ func TestSettingsThemeAndLanguageSwitch(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 
@@ -695,7 +695,7 @@ func TestUnfocusedWindowShortcutsAndApprovalScope(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeDark, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 
@@ -775,7 +775,7 @@ func TestDesktopToMobileResizePreservesSelectedSessionAndDraft(t *testing.T) {
 	app := NewApp(mock, Options{Theme: ThemeDark, Lang: LangZH})
 
 	// Start in mobile width and enter local session A so mobile router holds /session/local-mac/sess-shoal-ui.
-	tt := myui.NewTester(app.View, 390, 844)
+	tt := newUITester(t, app.View, 390, 844)
 	defer tt.Close()
 	tt.Frame()
 	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
@@ -841,7 +841,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 		},
 	})
 
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 
@@ -1156,7 +1156,7 @@ func TestSettingsEnterToSendToggleSwapsSubmitAndNewline(t *testing.T) {
 		SetInputPrefs: func(p client.InputPrefs) error { saved = p; return nil },
 	})
 
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	tt.Frame()
 
@@ -1210,7 +1210,7 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	tt.Frame()
 
@@ -1313,7 +1313,7 @@ func TestJumpToLatestPillNeverOverlapsComposerControls(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
 
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	tt.Frame()
 
@@ -1454,7 +1454,7 @@ func TestSubagentActivityReplacesSuccessfulToolRow(t *testing.T) {
 
 func TestApprovalDigitsInComposer(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 	if err := tt.Focus("Message composer"); err != nil {
@@ -1479,7 +1479,7 @@ func TestToolDisclosureRequiresDetails(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
 	tc := client.ToolCall{Name: "shoal_subagents_start", Summary: "Pi", Status: client.ToolFailed}
 	row := newTranscriptRow(client.Item{ID: "call", Kind: client.ItemToolCall, Tool: &tc})
-	tt := myui.NewTester(func() { app.renderToolActivity(row) }, 680, 240)
+	tt := newUITester(t, func() { app.renderToolActivity(row) }, 680, 240)
 	defer tt.Close()
 	tt.Frame()
 	_ = tt.Click("shoal_subagents_start Pi")
@@ -1523,7 +1523,7 @@ func TestHostHandshakeBeforeFirstFrame(t *testing.T) {
 			if err := c.SetHostConnState(id, state, ""); err != nil {
 				t.Fatal(err)
 			}
-			tt := myui.NewTester(app.View, 1200, 800)
+			tt := newUITester(t, app.View, 1200, 800)
 			defer tt.Close()
 			tt.Frame()
 			if got := app.hostByIDPeek(id).ConnState; got != state {
@@ -1544,7 +1544,7 @@ func TestSubagentDockDisclosure(t *testing.T) {
 	app.setActiveSession(sess)
 	child := newTranscriptRow(client.Item{ID: "task", TurnID: "turn", CreatedAt: time.Now().Add(-17 * time.Second), Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{ChildSessionID: "child", Title: "子代理自检", Detail: "running", Provider: client.ProviderPi}})
 	app.setTranscriptRows([]*transcriptRow{child})
-	tt := myui.NewTester(app.View, 1160, 720)
+	tt := newUITester(t, app.View, 1160, 720)
 	defer tt.Close()
 	tt.Frame()
 	before, ok := tt.Find("子代理")
@@ -1585,7 +1585,7 @@ func TestSubagentDockDisclosure(t *testing.T) {
 
 func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
 
@@ -1741,7 +1741,7 @@ func TestFloatingComposerOverlayDoesNotClipTranscriptAndPassesScrollThrough(t *t
 	}
 	app.setTranscriptRows(rows)
 
-	tt := myui.NewTester(app.View, 1160, 760)
+	tt := newUITester(t, app.View, 1160, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -1885,7 +1885,7 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 			if tc.w < 640 {
 				app.router.Replace(fmt.Sprintf("/session/%s/%s", sess.HostID, sess.ID))
 			}
-			tt := myui.NewTester(app.View, tc.w, tc.h)
+			tt := newUITester(t, app.View, tc.w, tc.h)
 			defer tt.Close()
 			settleFrames(tt)
 
@@ -1999,7 +1999,7 @@ func TestFloatingComposerShortWindowAndExpandedDockKeepAtEndAlive(t *testing.T) 
 
 	// Simulate a short window / mobile viewport with soft keyboard where dockHeight > paneHeight.
 	app.router.Replace(fmt.Sprintf("/session/%s/%s", sess.HostID, sess.ID))
-	tt := myui.NewTester(app.View, 390, 300)
+	tt := newUITester(t, app.View, 390, 300)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -2054,7 +2054,7 @@ func TestSubagentDockVisibilityMatchesZeron(t *testing.T) {
 	})
 	app.setTranscriptRows([]*transcriptRow{done1, done2})
 
-	tt := myui.NewTester(app.View, 1160, 760)
+	tt := newUITester(t, app.View, 1160, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -2157,7 +2157,7 @@ func TestSubagentSessionsHiddenFromSidebarMobileAndPalette(t *testing.T) {
 	app.setTranscriptRows(nil)
 
 	// 1. Desktop sidebar must show only top-level sessions and never show child subagent sessions.
-	tt := myui.NewTester(app.View, 1200, 760)
+	tt := newUITester(t, app.View, 1200, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -2204,7 +2204,7 @@ func TestSubagentSessionsHiddenFromSidebarMobileAndPalette(t *testing.T) {
 
 	// 3. Mobile home feed must hide subagent sessions as well.
 	app.router.Replace("/hosts")
-	ttMobile := myui.NewTester(app.View, 390, 760)
+	ttMobile := newUITester(t, app.View, 390, 760)
 	defer ttMobile.Close()
 	settleFrames(ttMobile)
 
@@ -2245,7 +2245,7 @@ func TestWaitingSubagentsComposerButtonAndCenteredJumpAndLoadEarlierRow(t *testi
 	}
 	app.setTranscriptRows(rows)
 
-	tt := myui.NewTester(app.View, 1160, 760)
+	tt := newUITester(t, app.View, 1160, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -2394,7 +2394,7 @@ func TestSendMessageClearsViewportAndRisesPromptToTop(t *testing.T) {
 	}
 	app.setTranscriptRows(history)
 
-	tt := myui.NewTester(app.View, 1160, 760)
+	tt := newUITester(t, app.View, 1160, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -2738,7 +2738,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	})
 	app.setTranscriptRows([]*transcriptRow{userRow, streamingRow, completedRow, zeroTimeRow})
 
-	tt := myui.NewTester(app.View, 1160, 760)
+	tt := newUITester(t, app.View, 1160, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	// Allow ByWord reveal to finish on completed rows.
@@ -2856,7 +2856,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 
 func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH, Theme: ThemeLight})
-	tt := myui.NewTester(app.View, 1180, 820)
+	tt := newUITester(t, app.View, 1180, 820)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -3102,7 +3102,7 @@ func TestProviderSwitchCaptionAndRise(t *testing.T) {
 	if a.risenPromptID.Peek() != "switch" {
 		t.Fatal("caption scrolled above the new turn")
 	}
-	tt := myui.NewTester(func() { a.renderTranscriptRow(a.rowByID["switch"], nil, layoutDesktop) }, 500, 160)
+	tt := newUITester(t, func() { a.renderTranscriptRow(a.rowByID["switch"], nil, layoutDesktop) }, 500, 160)
 	defer tt.Close()
 	settleFrames(tt)
 	fromRect, okFrom := tt.Find("GLM-5.3-Flash")
@@ -3116,7 +3116,7 @@ func TestProviderSwitchCaptionAndRise(t *testing.T) {
 		ID: "switch-legacy", TurnID: "turn-legacy", Kind: client.ItemStatusNotice,
 		Notice: &client.StatusNotice{Title: "Agent switched", Detail: "pi → codex"},
 	})
-	ttLegacy := myui.NewTester(func() { a.renderTranscriptRow(legacy, nil, layoutDesktop) }, 500, 160)
+	ttLegacy := newUITester(t, func() { a.renderTranscriptRow(legacy, nil, layoutDesktop) }, 500, 160)
 	defer ttLegacy.Close()
 	settleFrames(ttLegacy)
 	pi, p := ttLegacy.Find("Pi")
@@ -3138,7 +3138,7 @@ func TestCommandCopyButtonsShowCheckmarkAndReset(t *testing.T) {
 		},
 	})
 	row.expanded.Set(true)
-	tt := myui.NewTester(func() { app.renderToolActivity(row) }, 680, 320)
+	tt := newUITester(t, func() { app.renderToolActivity(row) }, 680, 320)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -3201,7 +3201,7 @@ func TestCommandCopyButtonsShowCheckmarkAndReset(t *testing.T) {
 	// 3. Unmounting a copyFeedback widget before its 1.2s timer fires cleans up cleanly without panic.
 	mounted := myui.NewSignal(true)
 	var copiedSig *myui.Signal[bool]
-	ttClean := myui.NewTester(func() {
+	ttClean := newUITester(t, func() {
 		myui.Show(mounted.Get, func() {
 			copied, trigger := newCopyFeedback()
 			copiedSig = copied
@@ -3235,7 +3235,7 @@ func TestCommandCopyButtonsShowCheckmarkAndReset(t *testing.T) {
 
 func TestSidebarToggleKeepsMainPaneAndComposerMounted(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -3351,7 +3351,7 @@ func TestSidebarToggleKeepsMainPaneAndComposerMounted(t *testing.T) {
 
 	// Tablet layout (800x720) must also keep main pane & composer mounted across sidebar toggle and Settings return.
 	tabletApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	ttTablet := myui.NewTester(tabletApp.View, 800, 720)
+	ttTablet := newUITester(t, tabletApp.View, 800, 720)
 	defer ttTablet.Close()
 	settleFrames(ttTablet)
 	tList := tabletApp.listEl
@@ -3449,7 +3449,7 @@ func TestLoadEarlierRemoteSessionSwitchClearsAndIgnoresStaleResponse(t *testing.
 	}
 
 	app := NewApp(rc, Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -3704,6 +3704,42 @@ func (c *asyncStartupClient) connectHost(hostID string, sessions []client.Sessio
 	}
 }
 
+func TestStartupHostReconciliationWritesOutsideView(t *testing.T) {
+	for _, width := range []float32{1280, 390} {
+		for _, localFallback := range []bool{false, true} {
+			t.Run(fmt.Sprintf("width=%g/local=%t", width, localFallback), func(t *testing.T) {
+				newest := client.Session{ID: "r-new", HostID: "remote", WorkspaceID: "ws-remote", Provider: client.ProviderCodex, Title: "Remote Newest"}
+				older := client.Session{ID: "r-old", HostID: "remote", WorkspaceID: "ws-remote", Provider: client.ProviderCodex, Title: "Remote Older"}
+				hosts := []client.Host{{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting}}
+				sessions := make(map[string][]client.Session)
+				if localFallback {
+					hosts = append(hosts, client.Host{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected})
+					sessions["local"] = []client.Session{{ID: "l-new", HostID: "local", WorkspaceID: "ws-local", Provider: client.ProviderCodex, Title: "Local Newest"}}
+				}
+				c := newAsyncStartupClient(hosts, sessions)
+				app := NewApp(c, Options{Lang: LangZH, GetLastSession: func() client.SessionKey { return older.Key() }})
+				// Connect after the app takes its snapshot, before the view can subscribe.
+				c.connectHost("remote", []client.Session{newest, older})
+				tt := newUITester(t, app.View, width, 800)
+				defer tt.Close()
+				settleFrames(tt)
+				if app.activeKey.Peek() != older.Key() || app.activeSess.Peek().Title != older.Title {
+					t.Fatalf("restored session = %+v, want %+v", app.activeSess.Peek(), older)
+				}
+				if got := app.hostByIDPeek("remote").ConnState; got != client.ConnConnected {
+					t.Fatalf("host state = %v", got)
+				}
+				// Subsequent host events must keep using the same legal UI update phase.
+				c.connectHost("remote", []client.Session{newest, older})
+				settleFrames(tt)
+				if writes := tt.OwnedWrites(); len(writes) > 0 {
+					t.Fatalf("signals written while building or computing the view: %v", writes)
+				}
+			})
+		}
+	}
+}
+
 func TestStartupRestoresLastOpenedSession(t *testing.T) {
 	dir := t.TempDir()
 	store := client.NewPrefsStore(dir)
@@ -3728,7 +3764,7 @@ func TestStartupRestoresLastOpenedSession(t *testing.T) {
 		GetLastSession: store.LoadLastSession,
 		SetLastSession: store.SaveLastSession,
 	})
-	tt1 := myui.NewTester(app1.View, 1280, 800)
+	tt1 := newUITester(t, app1.View, 1280, 800)
 	settleFrames(tt1)
 	if got := app1.activeKey.Peek(); got != newest {
 		t.Fatalf("first launch activeKey = %+v, want newest %+v", got, newest)
@@ -3828,7 +3864,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		defer tt.Close()
 		settleFrames(tt)
 
@@ -3873,7 +3909,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		defer tt.Close()
 		settleFrames(tt)
 
@@ -3911,7 +3947,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		defer tt.Close()
 		settleFrames(tt)
 
@@ -3947,7 +3983,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		defer tt.Close()
 		settleFrames(tt)
 
@@ -4009,7 +4045,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		defer tt.Close()
 		settleFrames(tt)
 
@@ -4074,7 +4110,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 				return nil
 			},
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		defer tt.Close()
 		settleFrames(tt)
 
@@ -4118,7 +4154,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		defer tt.Close()
 		settleFrames(tt)
 
@@ -4244,7 +4280,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		tt := myui.NewTester(app.View, 1280, 800)
+		tt := newUITester(t, app.View, 1280, 800)
 		settleFrames(tt)
 		if got := app.activeKey.Peek(); got != localOlder.Key() {
 			t.Fatalf("restored activeKey = %+v, want %+v", got, localOlder.Key())
@@ -4291,7 +4327,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 			GetLastSession: store.LoadLastSession,
 			SetLastSession: store.SaveLastSession,
 		})
-		ttMob := myui.NewTester(appMob.View, 390, 844)
+		ttMob := newUITester(t, appMob.View, 390, 844)
 		defer ttMob.Close()
 		settleFrames(ttMob)
 		if appMob.router.Path() != "/hosts" {

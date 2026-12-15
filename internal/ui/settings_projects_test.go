@@ -25,7 +25,7 @@ func TestSettingsProjectsZeronFlow(t *testing.T) {
 	}
 
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -123,7 +123,7 @@ func TestSettingsProjectsZeronFlow(t *testing.T) {
 func TestSearchPaletteDebounceAndImmediateSubmit(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -174,7 +174,7 @@ func TestProjectIconPickerAndSidebarSync(t *testing.T) {
 	}
 
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -308,7 +308,7 @@ func TestRemovedProjectSessionShowsReadOnlyNotice(t *testing.T) {
 	}
 
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
-	tt := myui.NewTester(app.View, 1180, 760)
+	tt := newUITester(t, app.View, 1180, 760)
 	defer tt.Close()
 	settleFrames(tt)
 

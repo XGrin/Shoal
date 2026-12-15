@@ -424,7 +424,7 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 		if tab.sessionID != "" {
 			key := client.SessionKey{HostID: p.host, SessionID: tab.sessionID}
 			l.watch(key)
-			l.load()
+			p.ctx.Post(l.load)
 		}
 	}
 	a := tab.conversation

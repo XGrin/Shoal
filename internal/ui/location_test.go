@@ -30,7 +30,7 @@ func TestLocationSubmenuMatchesZeron(t *testing.T) {
 		{Path: "/shoal-test/worktrees/aed5a959-05b3-445e-ae6d-65daa79ba206", Head: "9760f86dce814cca75778a8a9013af141e77db97"},
 	}
 
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
 		myui.Column().Style(s.Width(800), s.Height(600), s.Justify(s.End), s.Padding(12)).Children(func() {
 			a.composerLocationButton()
@@ -104,7 +104,7 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 	ws := a.currentWorkspace()
 	c.reply <- []client.Worktree{{Path: ws.RootPath, Head: "66c45e9d4c3c041792c721b5796e0376ce86644f"}}
 
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
 		myui.Column().Style(s.Width(600), s.Height(500), s.Justify(s.End), s.Padding(16), s.Background(s.Hex(canvasLight))).Children(func() {
 			a.composerLocationButton()
@@ -217,7 +217,7 @@ func TestThemeHairlineScrollbarAndBranchPickerHidesScrollbar(t *testing.T) {
 	}
 	c.reply <- trees
 
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
 		myui.Current().SetTheme(a.light)
 		myui.Column().Style(s.Width(800), s.Height(600), s.Justify(s.End), s.Padding(12)).Children(func() {

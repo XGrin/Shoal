@@ -161,7 +161,7 @@ func settlePanelAnim(tt *myui.Tester) {
 func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 	pt := newPanelTester(client.NewMockClient(client.MockOptions{}))
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -435,7 +435,7 @@ func TestSubagentDelegationTreePanelAndSenderCaption(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	pt := newPanelTester(mock)
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -590,7 +590,7 @@ func TestSubagentDelegationTreePanelAndSenderCaption(t *testing.T) {
 	subCaptionApp.setTranscriptRows([]*transcriptRow{
 		newTranscriptRow(client.Item{ID: "u-1", TurnID: "t-1", Kind: client.ItemUserMessage, Markdown: "列出当前工作目录的文件名"}),
 	})
-	ttCap := myui.NewTester(subCaptionApp.View, 1100, 760)
+	ttCap := newUITester(t, subCaptionApp.View, 1100, 760)
 	defer ttCap.Close()
 	settleFrames(ttCap)
 	if !ttCap.HasText("消息来自") || !ttCap.HasText(parent.Title) {
@@ -618,7 +618,7 @@ func (c *heldPanelClient) SendMessage(_ context.Context, k client.SessionKey, _ 
 func TestPanelConversationRisesAndKeepsProgressInTranscript(t *testing.T) {
 	c := &heldPanelClient{panelTester: newPanelTester(client.NewMockClient(client.MockOptions{}))}
 	shell := NewApp(c, Options{Lang: LangZH})
-	tt := myui.NewTester(shell.View, 1400, 840)
+	tt := newUITester(t, shell.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
 	parent := shell.activeKey.Peek()
@@ -704,7 +704,7 @@ func TestPanelConversationRisesAndKeepsProgressInTranscript(t *testing.T) {
 func TestPanelTabOverflow(t *testing.T) {
 	st := newPanelSessionState()
 	p := &workspacePanel{state: st, panelTarget: panelTarget{lang: LangZH}}
-	tt := myui.NewTester(p.tabStrip, 320, 50)
+	tt := newUITester(t, p.tabStrip, 320, 50)
 	defer tt.Close()
 	for i := range 6 {
 		name := fmt.Sprintf("终端测试窗口%d", i)
@@ -753,7 +753,7 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	pt := newPanelTester(mock)
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -828,7 +828,7 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	// 4. Narrow 320px offline composer footer keeps Reconnect clickable and context meter inside bounds.
 	narrowMock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	narrowApp := NewApp(narrowMock, Options{Lang: LangZH})
-	ttN := myui.NewTester(func() {
+	ttN := newUITester(t, func() {
 		narrowApp.ctx = myui.Current()
 		narrowApp.transcriptPane(layoutDesktop)
 	}, 320, 640)
@@ -863,7 +863,7 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	pt := newPanelTester(mock)
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -1034,7 +1034,7 @@ func TestClosingLastPanelTabCollapsesInspector(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	pt := newPanelTester(mock)
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -1192,7 +1192,7 @@ func TestClosingLastPanelTabCollapsesInspector(t *testing.T) {
 	// 6. Tablet/mobile sheet (mobileInspector) collapses when closing the last active tab.
 	tabletMock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	tabletApp := NewApp(newPanelTester(tabletMock), Options{Lang: LangZH})
-	ttTablet := myui.NewTester(tabletApp.View, 800, 720)
+	ttTablet := newUITester(t, tabletApp.View, 800, 720)
 	defer ttTablet.Close()
 	settleFrames(ttTablet)
 	tabletApp.mobileInspector.Set(true)
@@ -1223,7 +1223,7 @@ func TestSideChatTitleSyncsWhilePanelCollapsed(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	pt := newPanelTester(mock)
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1280, 800)
+	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -1318,7 +1318,7 @@ func TestPanelSideListFold(t *testing.T) {
 	p := &workspacePanel{App: a, state: st, panelTarget: panelTarget{host: "test", name: "mac", lang: LangZH}}
 	a.workspacesByH.Set(map[string][]client.Workspace{"test": {{ID: "ws", Name: "Shoal"}}})
 	st.sideChats.Set([]client.Session{{ID: "one", Title: "测试任务"}, {ID: "two", WorkspaceID: "ws", Title: "独立任务"}})
-	tt := myui.NewTester(func() { myui.Column().Children(func() { p.sideList(); myui.Text("列表下沿") }) }, 320, 600)
+	tt := newUITester(t, func() { myui.Column().Children(func() { p.sideList(); myui.Text("列表下沿") }) }, 320, 600)
 	defer tt.Close()
 	settleFrames(tt)
 	click := func(label string) {
@@ -1402,7 +1402,7 @@ func TestPanelSideListFold(t *testing.T) {
 func TestPanelGitBranchSwitcher(t *testing.T) {
 	pt := newPanelTester(client.NewMockClient(client.MockOptions{}))
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -1535,7 +1535,7 @@ func TestPanelGitEmpty(t *testing.T) {
 		t.Run(tc.tab+tc.button, func(t *testing.T) {
 			pt := &gitFolderTester{newPanelTester(client.NewMockClient(client.MockOptions{})), tc.state}
 			a := NewApp(pt, Options{Lang: LangZH})
-			tt := myui.NewTester(a.View, 1400, 840)
+			tt := newUITester(t, a.View, 1400, 840)
 			defer tt.Close()
 			settleFrames(tt)
 			click := func(label string) {
@@ -1611,7 +1611,7 @@ func (c *delayedSummaryTester) Repository(ctx context.Context, host string, p pr
 func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 	pt := &delayedSummaryTester{newPanelTester(client.NewMockClient(client.MockOptions{})), make(chan struct{})}
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
 	// Simulate a cold start without a project-level branch hint.
@@ -1671,7 +1671,7 @@ func TestSideChatDeleteConfirmation(t *testing.T) {
 	p := &workspacePanel{App: a, state: newPanelSessionState(), deleting: pending, panelTarget: panelTarget{host: "test", lang: LangZH}}
 	ss := client.Session{HostID: "test", ID: "chat", Title: "待删除对话"}
 	var removed client.SessionKey
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		a.confirmChatDeletion(pending, func(k client.SessionKey) { removed = k })
 		myui.Column().Children(func() { p.sideSessionRow(ss, true) })
 	}, 480, 350)

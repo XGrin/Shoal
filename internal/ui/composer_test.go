@@ -31,7 +31,7 @@ func TestComposerTokenBoundaries(t *testing.T) {
 
 func TestComposerKeyboardAndExpansion(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 1100, 800)
+	tt := newUITester(t, app.View, 1100, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	if err := tt.Focus("Message composer"); err != nil {
@@ -184,7 +184,7 @@ func TestComposerQueueDispatch(t *testing.T) {
 
 func TestComposerMarkdownSelection(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 1100, 800)
+	tt := newUITester(t, app.View, 1100, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	if err := tt.Focus("Message composer"); err != nil {
@@ -202,7 +202,7 @@ func TestComposerMarkdownSelection(t *testing.T) {
 
 func TestComposerClickCommand(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight, PickFiles: func() ([]string, error) { return nil, nil }})
-	tt := myui.NewTester(a.View, 1050, 760)
+	tt := newUITester(t, a.View, 1050, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	if err := tt.Focus("Message composer"); err != nil {
@@ -225,7 +225,7 @@ func TestComposerAttachmentControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, PickFiles: func() ([]string, error) { return []string{path}, nil }})
-	tt := myui.NewTester(a.View, 1050, 760)
+	tt := newUITester(t, a.View, 1050, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	if err := tt.Click("添加附件"); err != nil {
@@ -279,7 +279,7 @@ func (c completionStub) Complete(_ context.Context, _ string, p protocol.Complet
 
 func TestComposerRemoteChoices(t *testing.T) {
 	a := NewApp(completionStub{client.NewMockClient(client.MockOptions{})}, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1050, 760)
+	tt := newUITester(t, a.View, 1050, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	if err := tt.Focus("Message composer"); err != nil {
@@ -312,7 +312,7 @@ func TestComposerQueueEditing(t *testing.T) {
 	sess := a.activeSess.Peek()
 	sess.State = client.SessionRunning
 	a.setActiveSession(sess)
-	tt := myui.NewTester(a.View, 1100, 820)
+	tt := newUITester(t, a.View, 1100, 820)
 	defer tt.Close()
 	settleFrames(tt)
 	for _, text := range []string{"one", "two"} {
@@ -360,7 +360,7 @@ func TestComposerListContinuation(t *testing.T) {
 
 func TestComposerReferenceEditing(t *testing.T) {
 	a := NewApp(completionStub{client.NewMockClient(client.MockOptions{})}, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1050, 760)
+	tt := newUITester(t, a.View, 1050, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	if err := tt.Focus("Message composer"); err != nil {
@@ -399,7 +399,7 @@ func (longCommandStub) Complete(context.Context, string, protocol.CompletionPara
 func TestComposerMenuPlacement(t *testing.T) {
 	for _, height := range []float32{660, 480} {
 		a := NewApp(longCommandStub{completionStub{client.NewMockClient(client.MockOptions{})}}, Options{Lang: LangZH})
-		tt := myui.NewTester(a.View, 1000, height)
+		tt := newUITester(t, a.View, 1000, height)
 		defer tt.Close()
 		settleFrames(tt)
 		a.createSession("", "", false)
@@ -441,7 +441,7 @@ func (c matchSource) Complete(_ context.Context, _ string, p protocol.Completion
 func TestComposerCatalogAndMentionSearch(t *testing.T) {
 	c := matchSource{completionStub{client.NewMockClient(client.MockOptions{})}, make(chan protocol.CompletionParams, 20)}
 	a := NewApp(c, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1110, 760)
+	tt := newUITester(t, a.View, 1110, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	select {
@@ -556,7 +556,7 @@ func TestChatMentionNavigationAndCodeFenceIsolation(t *testing.T) {
 		t.Fatal("missing target")
 	}
 	r := &transcriptRow{text: myui.NewSignal("```\n[代码块示例](shoal-chat:" + target.SessionID + ")\n```\n[引用标题](shoal-chat:" + target.SessionID + ")")}
-	tt := myui.NewTester(func() { a.userText(r.text.Peek()) }, 500, 140)
+	tt := newUITester(t, func() { a.userText(r.text.Peek()) }, 500, 140)
 	defer tt.Close()
 	settleFrames(tt)
 	// Link inside fenced code block must stay literal text, not a clickable button chip.
@@ -575,7 +575,7 @@ func TestChatMentionNavigationAndCodeFenceIsolation(t *testing.T) {
 func TestDragChatToComposerDeleteAndUndo(t *testing.T) {
 	c := matchSource{completionStub{client.NewMockClient(client.MockOptions{})}, make(chan protocol.CompletionParams, 20)}
 	a := NewApp(c, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1110, 760)
+	tt := newUITester(t, a.View, 1110, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	here := a.activeKey.Peek()
@@ -629,7 +629,7 @@ func TestCompletionMultilineNoMatchesDismissAndSilentPrefetch(t *testing.T) {
 	rec := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
 	c := failingCatalogClient{rec}
 	a := NewApp(c, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1110, 760)
+	tt := newUITester(t, a.View, 1110, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	tt.Advance(100 * time.Millisecond)
@@ -709,7 +709,7 @@ func TestCompletionMultilineNoMatchesDismissAndSilentPrefetch(t *testing.T) {
 
 func TestComposerContextMeter(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
-	tt := myui.NewTester(a.View, 1100, 800)
+	tt := newUITester(t, a.View, 1100, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	sess := a.activeSess.Peek()
@@ -778,7 +778,7 @@ func TestContextUsagePartialReports(t *testing.T) {
 
 func TestContextMeterDismissalAndDraft(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1100, 800)
+	tt := newUITester(t, a.View, 1100, 800)
 	defer tt.Close()
 	settleFrames(tt)
 	const name = "上下文窗口"
@@ -829,7 +829,7 @@ func TestUserMessageFold(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	text := strings.Repeat("完整消息\n", 9) + "结尾"
 	row := newTranscriptRow(client.Item{Kind: client.ItemUserMessage, Markdown: text})
-	tt := myui.NewTester(func() { a.userMessageBody(row) }, 500, 400)
+	tt := newUITester(t, func() { a.userMessageBody(row) }, 500, 400)
 	defer tt.Close()
 	settleFrames(tt)
 	for _, label := range []string{a.str().ShowMoreLines, a.str().ShowFewerLines} {
@@ -861,7 +861,7 @@ func TestShellHighlightPreservesCommand(t *testing.T) {
 func TestNarrowConversationFooter(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	a.model.Set("GLM-5.3-Flash")
-	tt := myui.NewTester(func() { a.composerView(layoutDesktop, false, nil) }, 318, 400)
+	tt := newUITester(t, func() { a.composerView(layoutDesktop, false, nil) }, 318, 400)
 	defer tt.Close()
 	settleFrames(tt)
 	perm, p := tt.Find("Permission")

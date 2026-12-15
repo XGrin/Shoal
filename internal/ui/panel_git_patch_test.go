@@ -11,7 +11,7 @@ import (
 func TestGitPatchComment(t *testing.T) {
 	a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{Lang: LangZH})
 	d := &editor.DiffState{Old: editor.NewBuffer("one\nold\n"), New: editor.NewBuffer("one\ntwo\nthree\n")}
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
 		p := &workspacePanel{App: a, panelTarget: myui.Untrack(a.currentPanelTarget)}
 		p.gitComments(d, "src/demo.go")

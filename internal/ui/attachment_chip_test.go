@@ -41,7 +41,7 @@ func TestUserMessageAttachmentsRenderAsChips(t *testing.T) {
 		newTranscriptRow(client.Item{ID: "only-files", Kind: client.ItemUserMessage, Attachments: names}),
 		newTranscriptRow(client.Item{ID: "typed", Kind: client.ItemUserMessage, Markdown: "📎 shopping list"}),
 	}
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		myui.List(rows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
 			app.renderTranscriptRow(r, nil, layoutDesktop)
 		}).Style(s.Width(600), s.Height(500))

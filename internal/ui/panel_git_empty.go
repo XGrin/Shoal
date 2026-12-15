@@ -41,7 +41,7 @@ func (p *workspacePanel) gitTab(tab *panelTab) {
 			})
 		}()
 	}
-	run("probe")
+	myui.OnCleanup(p.ctx.After(0, func() { run("probe") }))
 	myui.Dynamic(func() {
 		r := result.Get()
 		if r != nil && r.GitState == protocol.GitReady {

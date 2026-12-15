@@ -107,8 +107,10 @@ func (p *workspacePanel) filesView() {
 	}
 
 	if !fs.loadedOnce {
-		fs.loadedOnce = true
-		loadDir(fs.curDir.Peek())
+		myui.OnCleanup(p.ctx.After(0, func() {
+			fs.loadedOnce = true
+			loadDir(fs.curDir.Peek())
+		}))
 	}
 
 	renderBreadcrumb := func() {

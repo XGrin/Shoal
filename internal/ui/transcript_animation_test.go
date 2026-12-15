@@ -16,7 +16,7 @@ func remountFromTop(t *testing.T, app *App) *myui.Tester {
 	t.Helper()
 	rows := app.rows.Peek()
 	var list *myui.ListElement[*transcriptRow, string]
-	tt := myui.NewTester(func() {
+	tt := newUITester(t, func() {
 		list = myui.List(rows, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
 			app.renderTranscriptRow(r, nil, layoutDesktop)
 		}).Overscan(2).Style(s.Width(600), s.Height(400))
@@ -87,14 +87,14 @@ func TestAssistantMarkdownRevealOnlyWhileStreaming(t *testing.T) {
 	const text = "一份已经完整显示在历史会话中的助手回复。"
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	historical := newTranscriptRow(client.Item{ID: "history", Kind: client.ItemAssistantMessage, Markdown: text})
-	tt := myui.NewTester(func() { app.renderTranscriptRow(historical, nil, layoutDesktop) }, 700, 400)
+	tt := newUITester(t, func() { app.renderTranscriptRow(historical, nil, layoutDesktop) }, 700, 400)
 	defer tt.Close()
 	if !tt.HasText(text) || tt.Animating() {
 		t.Fatal("completed historical assistant reply did not render at rest immediately")
 	}
 
 	streaming := newTranscriptRow(client.Item{ID: "stream", Kind: client.ItemAssistantMessage, Markdown: text, Streaming: true})
-	live := myui.NewTester(func() { app.renderTranscriptRow(streaming, nil, layoutDesktop) }, 700, 400)
+	live := newUITester(t, func() { app.renderTranscriptRow(streaming, nil, layoutDesktop) }, 700, 400)
 	defer live.Close()
 	if live.HasText(text) {
 		t.Fatal("streaming assistant reply skipped its reveal animation")

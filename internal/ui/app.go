@@ -56,16 +56,18 @@ func (a *App) View() {
 	})
 
 	// The Engine can finish connecting between NewApp's snapshot and View.
-	// Subscribe first so a concurrent transition is either observed here or posted.
-	before := make(map[string]client.ConnState)
-	for _, h := range a.hosts.Peek() {
-		before[h.ID] = h.ConnState
-	}
-	for _, h := range a.client.Hosts() {
-		if prev, ok := before[h.ID]; !ok || prev != h.ConnState {
-			a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: h.ID, Host: &h})
+	// Subscribe first, then reconcile in the event queue, where signal writes belong.
+	c.Post(func() {
+		before := make(map[string]client.ConnState)
+		for _, h := range a.hosts.Peek() {
+			before[h.ID] = h.ConnState
 		}
-	}
+		for _, h := range a.client.Hosts() {
+			if prev, ok := before[h.ID]; !ok || prev != h.ConnState {
+				a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: h.ID, Host: &h})
+			}
+		}
+	})
 
 	winSize := c.Size()
 	safeArea := c.SafeArea()

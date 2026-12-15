@@ -200,7 +200,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 			return projDir, nil
 		},
 	})
-	tt1 := myui.NewTester(app1.View, 1280, 800)
+	tt1 := newUITester(t, app1.View, 1280, 800)
 	defer tt1.Close()
 	tt1.Frame()
 
@@ -375,6 +375,9 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if u := tt1.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads in app1: %v", u)
 	}
+	if writes := tt1.OwnedWrites(); len(writes) > 0 {
+		t.Errorf("unexpected signal writes during view computation in app1: %v", writes)
+	}
 
 	// Leave the write and the reply on the latest page, with the first tool on the previous page.
 	sessID := app1.activeKey.Peek().SessionID
@@ -411,7 +414,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		t.Fatalf("ConnectHost ec2: %v", err)
 	}
 
-	tt2 := myui.NewTester(app2.View, 1280, 800)
+	tt2 := newUITester(t, app2.View, 1280, 800)
 	defer tt2.Close()
 	tt2.Frame()
 
@@ -490,8 +493,35 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		return a.activeSess.Peek().State == client.SessionIdle
 	})
 
+	if a.pendingApprovalPeek() != nil || tt2.HasText("命令权限确认") || tt2.HasText("允许执行") {
+		t.Fatalf("cancelled turn left an actionable approval; texts=%q", tt2.Texts())
+	}
+
+	// Reload the cancelled conversation through a fresh client, using only its persisted snapshot.
+	ec3 := client.NewEngineClient(client.EngineClientOptions{PageSize: 20, DeltaCoalesce: -1})
+	defer ec3.Close()
+	ec3.AddHost(client.HostConfig{ID: "local", Name: "Local · Test", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	if err := ec3.ConnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	app3 := NewApp(ec3, Options{Theme: ThemeLight, Lang: LangZH})
+	tt3 := newUITester(t, app3.View, 1280, 800)
+	defer tt3.Close()
+	waitForUI(t, tt3, 4*time.Second, "reopened cancelled turn", func() bool {
+		return app3.activeKey.Peek() == a.activeKey.Peek() && tt3.HasText("Turn cancelled")
+	})
+	if app3.pendingApprovalPeek() != nil || tt3.HasText("命令权限确认") || tt3.HasText("允许执行") || !tt3.HasText("→ 已过期") {
+		t.Fatalf("reopened cancelled turn left an actionable approval; texts=%q", tt3.Texts())
+	}
+
 	if u := tt2.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads in app2: %v", u)
+	}
+	if writes := tt2.OwnedWrites(); len(writes) > 0 {
+		t.Errorf("unexpected signal writes during view computation in app2: %v", writes)
+	}
+	if writes := tt3.OwnedWrites(); len(writes) > 0 {
+		t.Errorf("unexpected signal writes during view computation in app3: %v", writes)
 	}
 }
 
@@ -542,7 +572,7 @@ func TestMobileRemoteWSSPairingFlow(t *testing.T) {
 	defer ec.Close()
 
 	app := NewApp(ec, Options{Theme: ThemeDark, Lang: LangZH})
-	tt := myui.NewTester(app.View, 390, 844)
+	tt := newUITester(t, app.View, 390, 844)
 	defer tt.Close()
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
@@ -663,7 +693,7 @@ func TestMobilePairingErrorsCertPinVerificationAndHostRemoval(t *testing.T) {
 	defer ec.Close()
 
 	app := NewApp(ec, Options{Theme: ThemeDark, Lang: LangZH})
-	tt := myui.NewTester(app.View, 390, 844)
+	tt := newUITester(t, app.View, 390, 844)
 	defer tt.Close()
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
@@ -857,7 +887,7 @@ func TestBranchReachesTheSidebar(t *testing.T) {
 	}
 
 	app := NewApp(ec, Options{Lang: LangZH})
-	tt := myui.NewTester(app.View, 900, 560)
+	tt := newUITester(t, app.View, 900, 560)
 	defer tt.Close()
 	settleFrames(tt)
 	prefs := app.sidebarPrefs.Peek()

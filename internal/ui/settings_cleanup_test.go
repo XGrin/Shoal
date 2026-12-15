@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
-	myui "github.com/egoist/mygo/ui"
 )
 
 type failingCleanupClient struct {
@@ -44,7 +43,7 @@ func TestSettingsCleanupSection(t *testing.T) {
 	app := NewApp(mc, Options{Lang: LangZH})
 	app.visitSettings(settingsSecWorktrees)
 
-	tt := myui.NewTester(app.View, 1180, 820)
+	tt := newUITester(t, app.View, 1180, 820)
 	defer tt.Close()
 	for i := 0; i < 60 && !tt.HasText("8 天"); i++ {
 		time.Sleep(time.Millisecond)
@@ -67,15 +66,15 @@ func TestSettingsCleanupSection(t *testing.T) {
 	}
 
 	// Increment and decrement inactive days stepper: 8 -> 9 -> 8
+	hostID := app.settingsTargetHostPeek().ID
 	if err := tt.Click("增加天数"); err != nil {
 		t.Fatalf("click increase days: %v", err)
 	}
-	for i := 0; i < 60 && !tt.HasText("9 天"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, time.Second, "persisted inactive days = 9", func() bool {
+		saved, err := mc.WorktreeCleanupSettings(context.Background(), hostID)
+		return err == nil && saved.InactiveDays == 9 && tt.HasText("9 天")
+	})
 	settleFrames(tt)
-	hostID := app.settingsTargetHostPeek().ID
 	saved, err := mc.WorktreeCleanupSettings(context.Background(), hostID)
 	if err != nil || saved.InactiveDays != 9 {
 		t.Fatalf("expected persisted InactiveDays=9, got %+v err=%v", saved, err)
@@ -84,10 +83,10 @@ func TestSettingsCleanupSection(t *testing.T) {
 	if err := tt.Click("减少天数"); err != nil {
 		t.Fatalf("click decrease days: %v", err)
 	}
-	for i := 0; i < 60 && !tt.HasText("8 天"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, time.Second, "persisted inactive days = 8", func() bool {
+		saved, err := mc.WorktreeCleanupSettings(context.Background(), hostID)
+		return err == nil && saved.InactiveDays == 8 && tt.HasText("8 天")
+	})
 	settleFrames(tt)
 	saved, err = mc.WorktreeCleanupSettings(context.Background(), hostID)
 	if err != nil || saved.InactiveDays != 8 {
@@ -166,7 +165,7 @@ func TestSettingsCleanupLoadRetryAndUnsupportedHost(t *testing.T) {
 	app := NewApp(mc, Options{Lang: LangZH})
 	app.visitSettings(settingsSecWorktrees)
 
-	tt := myui.NewTester(app.View, 1180, 820)
+	tt := newUITester(t, app.View, 1180, 820)
 	defer tt.Close()
 	for i := 0; i < 60 && !tt.HasText("重试"); i++ {
 		time.Sleep(time.Millisecond)

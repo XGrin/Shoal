@@ -23,7 +23,7 @@ func TestProjectPickerFolderNavigation(t *testing.T) {
 		}
 	}
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1100, 740)
+	tt := newUITester(t, a.View, 1100, 740)
 	defer tt.Close()
 	settleFrames(tt)
 	a.openProjectPicker("local-mac", true, false)
@@ -58,7 +58,7 @@ func TestProjectPickerFolderNavigation(t *testing.T) {
 
 func TestProjectPickerHeightRetargets(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1000, 760)
+	tt := newUITester(t, a.View, 1000, 760)
 	defer tt.Close()
 	settleFrames(tt)
 	a.openProjectPicker("local-mac", true, false)

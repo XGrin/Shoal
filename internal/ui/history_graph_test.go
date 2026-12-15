@@ -12,7 +12,6 @@ import (
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
-	myui "github.com/egoist/mygo/ui"
 )
 
 func TestHistoryMergeGraph(t *testing.T) {
@@ -79,7 +78,7 @@ func (c historyTester) Repository(ctx context.Context, h string, p protocol.Repo
 }
 func TestHistoryDetailTabs(t *testing.T) {
 	a := NewApp(historyTester{newPanelTester(client.NewMockClient(client.MockOptions{}))}, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
 	click := func(label string) {
@@ -155,7 +154,7 @@ func TestHistoryDetailTabs(t *testing.T) {
 func TestHistoryGitHubReload(t *testing.T) {
 	pt := newPanelTester(client.NewMockClient(client.MockOptions{}))
 	a := NewApp(historyTester{pt}, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, 840)
 	settleFrames(tt)
 	click := func(label string) {
 		t.Helper()
@@ -368,7 +367,7 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 		batch2Started: make(chan struct{}, 1),
 	}
 	a := NewApp(pt, Options{Lang: LangZH})
-	tt := myui.NewTester(a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
 
