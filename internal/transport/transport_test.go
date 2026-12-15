@@ -218,8 +218,15 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 		}
 	}
 
-	if _, err := os.Stat(pdfPath); !os.IsNotExist(err) {
-		t.Fatalf("file retained after turn: %v", err)
+	// The finished turn's events are replayed as soon as they are stored; the
+	// Engine drops the staged file as it publishes them, a moment later.
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if _, err := os.Stat(pdfPath); os.IsNotExist(err) {
+			break
+		} else if !time.Now().Before(deadline) {
+			t.Fatalf("file retained after turn: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	// 5. Revoking token disconnects live client and blocks subsequent Dial.
 	tokens.Revoke(clientID)
