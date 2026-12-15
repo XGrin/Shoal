@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -370,6 +371,21 @@ func TestSessionToolsListSearchReadAndLazyMentionPrompt(t *testing.T) {
 	}
 }
 
+func TestCaptureSessionCloseDuringPrompt(t *testing.T) {
+	s := &captureSession{events: make(chan harness.Event, 8)}
+	s.onPrompt = func(harness.PromptInput) {
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Prompt(context.Background(), harness.PromptInput{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("prompt after close: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type captureAdapter struct {
 	promptFor func(harness.StartOptions) func(harness.PromptInput)
 	provider  protocol.Provider
@@ -398,12 +414,19 @@ func (a *captureAdapter) Resume(ctx context.Context, opts harness.ResumeOptions)
 type captureSession struct {
 	onPrompt func(harness.PromptInput)
 	events   chan harness.Event
+	mu       sync.Mutex
+	closed   bool
 }
 
 func (s *captureSession) ProviderSessionID() string { return "cap-1" }
 func (s *captureSession) Prompt(_ context.Context, in harness.PromptInput) error {
 	if s.onPrompt != nil {
 		s.onPrompt(in)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return context.Canceled
 	}
 	s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "reply-1", Text: "ok"}
 	s.events <- harness.Event{Kind: harness.EventTurnCompleted}
@@ -412,7 +435,15 @@ func (s *captureSession) Prompt(_ context.Context, in harness.PromptInput) error
 func (s *captureSession) Cancel(context.Context) error                        { return nil }
 func (s *captureSession) RespondApproval(context.Context, string, bool) error { return nil }
 func (s *captureSession) Events() <-chan harness.Event                        { return s.events }
-func (s *captureSession) Close() error                                        { close(s.events); return nil }
+func (s *captureSession) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
+	return nil
+}
 
 func TestAgentTitleOnFirstTurn(t *testing.T) {
 	for _, manual := range []bool{false, true} {

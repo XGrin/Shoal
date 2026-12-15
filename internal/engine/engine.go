@@ -1822,21 +1822,39 @@ func (e *Engine) armApprovalDeadline(ls *liveSession, ps harness.Session, turnID
 		}
 		ls.mu.Lock()
 		_, stillPending := ls.approvalCorr[approvalID]
-		if stillPending {
-			delete(ls.approvalCorr, approvalID)
-		}
 		ls.mu.Unlock()
 		if !stillPending {
 			return
 		}
-		if evs, err := e.store.ExpireTurnApprovalsTx(ls.sessionID, turnID); err == nil {
-			for _, ev := range evs {
-				e.publish(ev)
-			}
+		events, err := e.store.ExpireApprovalTx(ls.sessionID, turnID, approvalID)
+		if err != nil {
+			slog.Error("expire approval", "error", err)
+			return
+		}
+		if len(events) == 0 {
+			return
+		}
+		ls.mu.Lock()
+		delete(ls.approvalCorr, approvalID)
+		ls.mu.Unlock()
+		for _, ev := range events {
+			e.publish(ev)
 		}
 		e.publishSubagentApproval(turnID)
-		// Decline on provider so the turn unblocks cleanly instead of hanging forever.
-		_ = ps.RespondApproval(e.baseCtx, corrID, false)
+		// Only the transaction winner delivers a decision to the provider.
+		ctx, cancel := context.WithTimeout(e.baseCtx, 5*time.Second)
+		defer cancel()
+		if err := ps.RespondApproval(ctx, corrID, false); err != nil {
+			slog.Error("deliver expired approval", "error", err)
+			ls.mu.Lock()
+			active := ls.activeTurnID == turnID
+			ls.mu.Unlock()
+			if active {
+				if err := ps.Close(); err != nil {
+					slog.Error("close provider after approval delivery failed", "error", err)
+				}
+			}
+		}
 	}()
 }
 

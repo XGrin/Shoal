@@ -164,30 +164,8 @@ WHERE state IN (?, ?, ?)`,
 	nowMS := now.UnixMilli()
 
 	for _, st := range stale {
-		// Expire any pending approvals tied to this interrupted turn.
-		appRows, err := tx.Query(`SELECT id FROM approvals WHERE turn_id = ? AND status = ?`, st.id, string(protocol.ApprovalPending))
-		if err != nil {
+		if _, err := expireTurnApprovalsTx(tx, st.sessionID, st.id, "", now); err != nil {
 			return 0, err
-		}
-		var appIDs []string
-		for appRows.Next() {
-			var aid string
-			if err := appRows.Scan(&aid); err != nil {
-				appRows.Close()
-				return 0, err
-			}
-			appIDs = append(appIDs, aid)
-		}
-		appRows.Close()
-		for _, aid := range appIDs {
-			if _, err := tx.Exec(`UPDATE approvals SET status = ?, resolved_at = ? WHERE id = ?`,
-				string(protocol.ApprovalExpired), nowMS, aid); err != nil {
-				return 0, err
-			}
-			payload, _ := json.Marshal(map[string]any{"approval_id": aid, "status": protocol.ApprovalExpired})
-			if _, err := appendEventTx(tx, st.sessionID, st.id, "", protocol.EventApprovalExpired, payload, now); err != nil {
-				return 0, err
-			}
 		}
 
 		if _, err := tx.Exec(
@@ -1799,21 +1777,14 @@ FROM approvals WHERE id = ? AND session_id = ?`,
 
 	apPayload, _ := json.Marshal(ap)
 	itemID := "item-" + ap.ID
-	_, _ = tx.Exec(
+	if _, err := tx.Exec(
 		`UPDATE items SET status = ?, payload = ?, updated_at = ? WHERE id = ?`,
 		string(ap.Status), string(apPayload), nowMS, itemID,
-	)
-
-	var remaining int
-	_ = tx.QueryRow(
-		`SELECT COUNT(*) FROM approvals WHERE turn_id = ? AND status = ?`,
-		ap.TurnID, string(protocol.ApprovalPending),
-	).Scan(&remaining)
-	if remaining == 0 {
-		_, _ = tx.Exec(
-			`UPDATE turns SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
-			string(protocol.TurnRunning), nowMS, ap.TurnID, string(protocol.TurnAwaitingUser),
-		)
+	); err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, err
+	}
+	if err := resumeTurnAfterApprovalsTx(tx, ap.TurnID, nowMS); err != nil {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, err
 	}
 
 	ev, err := appendEventTx(tx, ap.SessionID, ap.TurnID, itemID, protocol.EventApprovalResolved, apPayload, now)
@@ -1836,6 +1807,18 @@ FROM approvals WHERE id = ? AND session_id = ?`,
 
 // ExpireTurnApprovalsTx marks any still-pending approvals for a turn as expired (e.g. on cancel/failure).
 func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.SessionEvent, error) {
+	return s.expireApprovalsTx(sessionID, turnID, "")
+}
+
+// ExpireApprovalTx expires one request without changing other requests' deadlines.
+func (s *Store) ExpireApprovalTx(sessionID, turnID, approvalID string) ([]protocol.SessionEvent, error) {
+	if approvalID == "" {
+		return nil, ErrNotFound
+	}
+	return s.expireApprovalsTx(sessionID, turnID, approvalID)
+}
+
+func (s *Store) expireApprovalsTx(sessionID, turnID, approvalID string) ([]protocol.SessionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1845,8 +1828,39 @@ func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.Sess
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(`SELECT id FROM approvals WHERE session_id = ? AND turn_id = ? AND status = ?`,
-		sessionID, turnID, string(protocol.ApprovalPending))
+	now := time.Now().UTC()
+	events, err := expireTurnApprovalsTx(tx, sessionID, turnID, approvalID, now)
+	if err != nil {
+		return nil, err
+	}
+	if len(events) == 0 {
+		return nil, nil
+	}
+	if err := resumeTurnAfterApprovalsTx(tx, turnID, now.UnixMilli()); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func resumeTurnAfterApprovalsTx(tx *sql.Tx, turnID string, nowMS int64) error {
+	_, err := tx.Exec(`UPDATE turns SET state = ?, updated_at = ? WHERE id = ? AND state = ?
+		AND NOT EXISTS (SELECT 1 FROM approvals WHERE turn_id = ? AND status = ?)`,
+		string(protocol.TurnRunning), nowMS, turnID, string(protocol.TurnAwaitingUser), turnID, string(protocol.ApprovalPending))
+	return err
+}
+
+// Keep the transcript payload in sync: snapshots decode it to restore approval actions.
+func expireTurnApprovalsTx(tx *sql.Tx, sessionID, turnID, approvalID string, now time.Time) ([]protocol.SessionEvent, error) {
+	query := `SELECT id FROM approvals WHERE session_id = ? AND turn_id = ? AND status = ?`
+	args := []any{sessionID, turnID, string(protocol.ApprovalPending)}
+	if approvalID != "" {
+		query += ` AND id = ?`
+		args = append(args, approvalID)
+	}
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1860,11 +1874,10 @@ func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.Sess
 		ids = append(ids, id)
 	}
 	rows.Close()
-	if len(ids) == 0 {
-		return nil, nil
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
-	now := time.Now().UTC()
 	nowMS := now.UnixMilli()
 	events := make([]protocol.SessionEvent, 0, len(ids))
 	for _, id := range ids {
@@ -1873,23 +1886,17 @@ func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.Sess
 			return nil, err
 		}
 		itemID := "item-" + id
-		_, _ = tx.Exec(`UPDATE items SET status = ?, updated_at = ? WHERE id = ?`,
-			string(protocol.ApprovalExpired), nowMS, itemID)
+		if _, err := tx.Exec(`UPDATE items SET status = ?,
+			payload = json_set(payload, '$.status', ?, '$.resolved_at', ?), updated_at = ? WHERE id = ?`,
+			string(protocol.ApprovalExpired), string(protocol.ApprovalExpired), now.Format(time.RFC3339Nano), nowMS, itemID); err != nil {
+			return nil, err
+		}
 		payload, _ := json.Marshal(map[string]any{"approval_id": id, "status": protocol.ApprovalExpired})
 		ev, err := appendEventTx(tx, sessionID, turnID, itemID, protocol.EventApprovalExpired, payload, now)
 		if err != nil {
 			return nil, err
 		}
 		events = append(events, ev)
-	}
-	if _, err := tx.Exec(
-		`UPDATE turns SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
-		string(protocol.TurnRunning), nowMS, turnID, string(protocol.TurnAwaitingUser),
-	); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
 	}
 	return events, nil
 }

@@ -116,6 +116,19 @@ func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
 		t.Fatalf("expected pending approvals expired after recovery, got %d", len(snap.PendingApprovals))
 	}
 
+	for _, item := range snap.Items {
+		if item.ID != apEv.ItemID {
+			continue
+		}
+		var stored protocol.Approval
+		if err := json.Unmarshal(item.Payload, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if item.Status != string(protocol.ApprovalExpired) || stored.Status != protocol.ApprovalExpired || stored.ResolvedAt == nil {
+			t.Fatalf("recovered approval item still actionable: status=%q approval=%+v", item.Status, stored)
+		}
+	}
+
 	// Replaying original StartTurn request_id after restart must reflect actual interrupted state.
 	replayed, _, _, dupAfterRestart, err := st2.StartTurnTx("client-a", turnParams)
 	if err != nil || !dupAfterRestart || replayed.Turn.State != protocol.TurnInterrupted {
@@ -152,6 +165,80 @@ func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
 	tailEvs, err := st2.ListEventsAfter(sess.ID, 3, 100)
 	if err != nil || len(tailEvs) != 2 || tailEvs[0].Seq != 4 {
 		t.Fatalf("expected tail events starting at seq 4, got %+v (err=%v)", tailEvs, err)
+	}
+}
+
+func TestExpireTurnApprovalsUpdatesTranscript(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ws, err := st.AddWorkspace("Repo", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, _, _, err := st.StartTurnTx("c1", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "inspect"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]protocol.ApprovalStatus)
+	for i := range 3 {
+		ap, ev, err := st.CreateApprovalTx(protocol.Approval{
+			SessionID: sess.ID, TurnID: turn.Turn.ID, ToolName: "bash",
+			Command: fmt.Sprintf("file attachment-%d", i), Reason: "Inspect attachment", Risk: "high",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[ev.ItemID] = protocol.ApprovalExpired
+		if i == 0 {
+			if _, _, _, err := st.ResolveApprovalTx("c1", "", sess.ID, ap.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			want[ev.ItemID] = protocol.ApprovalApproved
+		}
+	}
+	events, err := st.ExpireTurnApprovalsTx(sess.ID, turn.Turn.ID)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("expire: events=%+v err=%v", events, err)
+	}
+	if _, err := st.FinishTurnTx(sess.ID, turn.Turn.ID, protocol.TurnCancelled, "", protocol.EventTurnCancelled); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := st.GetSessionSnapshot(sess.ID, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.PendingApprovals) != 0 || snap.ActiveTurn != nil {
+		t.Fatalf("cancelled snapshot: %+v", snap)
+	}
+	for _, item := range snap.Items {
+		status, ok := want[item.ID]
+		if !ok {
+			continue
+		}
+		var ap protocol.Approval
+		if err := json.Unmarshal(item.Payload, &ap); err != nil {
+			t.Fatal(err)
+		}
+		if item.Status != string(status) || ap.Status != status || ap.ResolvedAt == nil {
+			t.Errorf("approval item: status=%q payload=%+v; want %s with resolution time", item.Status, ap, status)
+		}
+		if ap.ToolName != "bash" || ap.Command == "" || ap.Reason != "Inspect attachment" || ap.Risk != "high" {
+			t.Errorf("approval details changed: %+v", ap)
+		}
+		delete(want, item.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing approval items: %v", want)
+	}
+	if events, err := st.ExpireTurnApprovalsTx(sess.ID, turn.Turn.ID); err != nil || len(events) != 0 {
+		t.Fatalf("repeat expiration: events=%+v err=%v", events, err)
 	}
 }
 

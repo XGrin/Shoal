@@ -3322,6 +3322,7 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 	case protocol.ItemApproval:
 		var ap protocol.Approval
 		if json.Unmarshal(pit.Payload, &ap) == nil {
+			ap.Status = protocol.ApprovalStatus(pit.Status)
 			capVal := convertProtocolApproval(ap, host, ws)
 			it.Approval = &capVal
 		}
