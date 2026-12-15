@@ -1409,7 +1409,7 @@ func TestLocationBranchPickerDetached(t *testing.T) {
 	ws := a.currentWorkspace()
 	list := myui.NewSignalFunc([]client.Worktree{{Path: ws.RootPath, Head: "112233445566"}, {Path: "/private/independent-checkout", Head: "abcdef334455"}}, nil)
 	tt := newUITester(t, func() {
-		a.locationPicker(myui.NewSignal(branchesReady), list, func() []locationBranch { return locationBranches(locationPaths{}, ws.RootPath, list.Get()) })
+		a.locationPicker(myui.NewSignal(branchesReady), list, func() []locationBranch { return locationBranches(locationPaths{}, ws.RootPath, list.Get()) }, nil)
 	}, 350, 500)
 	defer tt.Close()
 	settleFrames(tt)
@@ -1508,6 +1508,9 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 		t.Fatalf("picker must stay above the trigger, loading y=%v ready y=%v", before.Y, after.Y)
 	}
 
+	if err := tt.Click("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Type("fea")
 	tt.Advance(searchDebounceDelay)
 	settleFrames(tt)
@@ -1556,6 +1559,9 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	}
 	changeMode("本地检出", "工作树", true)
 	changeMode("工作树", "本地检出", false)
+	if err := tt.Click("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Key(0, myui.KeyUp)
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)

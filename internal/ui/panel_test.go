@@ -876,6 +876,7 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 
 	mainKey := a.activeKey.Peek()
 	st := a.panelSessionFor("sess|" + mainKey.HostID + "|" + mainKey.SessionID)
+	waitForUI(t, tt, 2*time.Second, "Git status before commit controls", func() bool { return st.git.status.Peek() != nil })
 	st.git.commitMsg.Set("")
 	settleFrames(tt)
 

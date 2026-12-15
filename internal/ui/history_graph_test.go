@@ -477,3 +477,22 @@ func TestHistoryBranchRefScope(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryRefChipTracksBranchList(t *testing.T) {
+	h := newPanelHistoryState()
+	const ref = "fix/sidebar"
+	tt := newUITester(t, func() { h.refChip(ref) }, 160, 40)
+	defer tt.Close()
+	settleFrames(tt)
+	remote := bytes.Clone(tt.Image().Pix)
+	h.branches.Set(&protocol.RepositoryResult{Branches: []string{ref}})
+	settleFrames(tt)
+	if bytes.Equal(remote, tt.Image().Pix) || !tt.HasText(ref) {
+		t.Fatal("adding a matching local branch should update the icon and keep the label")
+	}
+	h.branches.Set(&protocol.RepositoryResult{})
+	settleFrames(tt)
+	if !bytes.Equal(remote, tt.Image().Pix) {
+		t.Fatal("removing the local branch should restore the remote icon")
+	}
+}

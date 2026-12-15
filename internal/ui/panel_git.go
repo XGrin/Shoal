@@ -273,7 +273,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 			}
 		})
 	})
-	myui.Popover(anchor, g.scopeMenu, func(panel myui.Element) {
+	adaptivePicker(anchor, g.scopeMenu, p.tr("更改范围", "Change scope"), sheetActions, func(panel myui.Element) {
 		locationPanel(panel, 280)
 		panel.Children(func() {
 			for _, o := range options {
@@ -562,8 +562,13 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		})
 	}
 	if history == nil {
-		myui.Dialog(naming, func(panel myui.Element) {
-			panel.Style(dialogSurface(360)).Children(func() {
+		pickerDialog(naming, p.tr("新建分支", "New branch"), func(panel myui.Element) {
+			if myui.Untrack(compactPicker()) {
+				panel.Style(s.Padding(8), s.Gap(14))
+			} else {
+				panel.Style(dialogSurface(360))
+			}
+			panel.Children(func() {
 				from := "HEAD"
 				if st := g.status.Peek(); st != nil && !st.Detached && st.Branch != "" {
 					from = st.Branch
@@ -572,9 +577,9 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				myui.Text(fmt.Sprintf(p.tr("从 %s 新建，并带上你的更改。", "Create from %s and carry your changes over."), from)).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 				myui.TextInput(g.newBranchName).Placeholder("feature/name").OnSubmit(createBranch).AutoFocus().Style(s.Width(s.Fill), formField()).Label(p.tr("分支名称", "Branch name"))
 				myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-					sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() { naming.Set(false) })
+					sizedActionBtn(p.tr("取消", "Cancel"), pickerDimension(30, 44), false, func() { naming.Set(false) })
 					canCreate := func() bool { return !g.busy.Get() && strings.TrimSpace(g.newBranchName.Get()) != "" }
-					sizedActionBtn(p.tr("创建并切换", "Create and switch"), 30, true, createBranch).Disabled(func() bool { return !canCreate() })
+					sizedActionBtn(p.tr("创建并切换", "Create and switch"), pickerDimension(30, 44), true, createBranch).Disabled(func() bool { return !canCreate() })
 				})
 			})
 		})
@@ -586,7 +591,10 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		}
 		locationPanel(panel, width)
 		panel.Style(s.Padding(0), s.Gap(0)).Children(func() {
-			embeddedSearch(filter, func() string { return branchSearchLabel[p.panelTarget.lang] }, p.panelTarget.lang, false).AutoFocus()
+			search := embeddedSearch(filter, func() string { return branchSearchLabel[p.panelTarget.lang] }, p.panelTarget.lang, false)
+			if !myui.Untrack(compactPicker()) {
+				search.AutoFocus()
+			}
 			myui.ScrollView().Scrollbars(false).Style(s.MaxHeight(220), s.Width(s.Fill)).Children(func() {
 				myui.Dynamic(func() {
 					query := strings.TrimSpace(filter.Get())
@@ -616,7 +624,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							count++
 							selected := (!compare && activeRef != "" && ref == activeRef) || (compare && curBase != "" && (ref == curBase || name == curBase || strings.TrimPrefix(ref, "refs/remotes/") == curBase))
 							myui.Row().Style(
-								s.Width(s.Fill), s.Height(pickerRowHeight), s.Align(s.Center), s.Gap(8), s.Padding(0, 10), s.Radius(6),
+								s.Width(s.Fill), s.Height(pickerDimension(pickerRowHeight, 48)), s.Align(s.Center), s.Gap(8), s.Padding(0, 10), s.Radius(6),
 								selectableRow(selected), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer),
 							).Focusable().Role(myui.RoleButton).Label(name).OnClick(func() { choose(name, ref) }).Children(func() {
@@ -726,7 +734,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		if history != nil {
 			popoverAlign = s.Start
 		}
-		myui.Popover(branchAnchor, g.branchMenuOpen, func(panel myui.Element) {
+		adaptivePicker(branchAnchor, g.branchMenuOpen, p.tr("分支", "Branch"), sheetList, func(panel myui.Element) {
 			branchList(panel, false, func(name, ref string) {
 				g.branchMenuOpen.Set(false)
 				if history != nil {
@@ -803,7 +811,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						}).Style(s.FontSize(12), s.MaxLines(1), s.MinWidth(0))
 						glyph(icChevDown, 11, colTextTertiary)
 					})
-					myui.Popover(base, g.baseMenu, func(panel myui.Element) {
+					adaptivePicker(base, g.baseMenu, p.tr("比较对象", "Compare against"), sheetList, func(panel myui.Element) {
 						branchList(panel, true, func(_, ref string) { g.baseMenu.Set(false); changeScope("branch", ref) })
 					}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 4})
 				})
@@ -815,7 +823,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				moreAnchor := iconBtn(icMoreHoriz, p.tr("更多操作", "More actions"), func() {
 					g.moreMenuOpen.Update(func(v bool) bool { return !v })
 				})
-				myui.Popover(moreAnchor, g.moreMenuOpen, func(panel myui.Element) {
+				adaptivePicker(moreAnchor, g.moreMenuOpen, p.tr("更多操作", "More actions"), sheetActions, func(panel myui.Element) {
 					panel.Style(
 						menuSurface(), s.Width(232), s.Gap(1)).Children(func() {
 						gitMenuRow(icRefresh, p.tr("获取", "Fetch"), false, func() {
@@ -1247,7 +1255,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 								glyph(icChevDown, 12, colPrimaryInk)
 							})
 
-							myui.Popover(menuTrigger, g.commitMenuOpen, func(panel myui.Element) {
+							adaptivePicker(menuTrigger, g.commitMenuOpen, p.tr("提交", "Commit"), sheetActions, func(panel myui.Element) {
 								panel.Style(
 									menuSurface(), s.Width(176), s.Gap(1)).Children(func() {
 									gitMenuRow(icUpload, p.tr("提交并推送", "Commit & Push"), false, func() {
@@ -1589,7 +1597,7 @@ func gitMenuRow(ic *myui.SVG, label string, danger bool, onClick func()) myui.El
 	}
 	row := menuTriggerRow().Style(s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)),
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-		actionRowStyle(), s.TextColor(col), s.Hover(s.Background(s.Palette.Accent)), s.Cursor(s.CursorPointer), s.Width(s.Fill),
+		actionRowStyle(), s.MinHeight(pickerDimension(0, 48)), s.TextColor(col), s.Hover(s.Background(s.Palette.Accent)), s.Cursor(s.CursorPointer), s.Width(s.Fill),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	row.Children(func() {
 		myui.Icon(ic).Style(s.Width(14), s.Height(14), s.NoShrink(true))
@@ -1864,7 +1872,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 												limit = 2
 											}
 											for _, ref := range c.Refs[:min(limit, len(c.Refs))] {
-												renderRefChip(ref, h.branches.Get())
+												h.refChip(ref)
 											}
 											if len(c.Refs) > limit {
 												myui.Text(fmt.Sprintf("+%d", len(c.Refs)-limit)).Style(s.FontSize(10), s.NoShrink(true)).Tooltip(strings.Join(c.Refs[limit:], "\n"))
@@ -1920,6 +1928,10 @@ func (p *workspacePanel) patchSearch(filter *myui.Signal[string], label string) 
 func isRemoteBranchRef(raw string, repo *protocol.RepositoryResult) bool {
 	// Git's short decorations omit refs/heads/ even for nested local names.
 	return strings.Contains(raw, "/") && (repo == nil || !slices.Contains(repo.Branches, raw))
+}
+
+func (h *panelHistoryState) refChip(raw string) {
+	myui.Dynamic(func() { renderRefChip(raw, h.branches.Get()) })
 }
 
 func renderRefChip(raw string, repo *protocol.RepositoryResult) {

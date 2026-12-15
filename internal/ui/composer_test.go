@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -217,6 +218,59 @@ func TestComposerClickCommand(t *testing.T) {
 	tt.Frame()
 	if !a.settingsOpen.Peek() {
 		t.Error("click did not open settings")
+	}
+}
+
+func TestComposerControlAlignment(t *testing.T) {
+	for _, width := range []float32{320, 390, 1050} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, PickFiles: func() ([]string, error) { return nil, nil }})
+			session := a.activeSess.Peek()
+			session.State = client.SessionIdle
+			a.setActiveSession(session)
+			tt := newUITester(t, func() {
+				a.ctx = myui.Current()
+				a.composerView(classifyWidth(width), false, nil)
+			}, width, 844)
+			defer tt.Close()
+			settleFrames(tt)
+			for _, text := range []string{"", "一条消息", "第一行\n第二行"} {
+				a.draft.Set(text)
+				settleFrames(tt)
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+				attach, ok := tt.Find("添加附件")
+				if !ok {
+					t.Fatal("attachment button missing")
+				}
+				send, ok := tt.Find(a.strPeek().Send)
+				if !ok {
+					t.Fatal("send button missing")
+				}
+				if attach.W != send.W || attach.H != send.H || math.Abs(float64(attach.Y+attach.H/2-send.Y-send.H/2)) > 1 {
+					t.Fatalf("%q: mismatched controls: attachment=%+v send=%+v", text, attach, send)
+				}
+				if width < 640 && (attach.W < 44 || send.H < 44) {
+					t.Fatal("touch controls must be at least 44pt")
+				}
+				field, ok := tt.Find("Message composer")
+				if !ok {
+					t.Fatal("message composer missing")
+				}
+				if strings.Contains(text, "\n") {
+					if field.Y+field.H > attach.Y-4 {
+						t.Fatalf("expanded text overlaps controls: field=%+v attachment=%+v", field, attach)
+					}
+				} else {
+					if field.X < attach.X+attach.W+4 || field.X+field.W > send.X-4 {
+						t.Fatalf("%q: text overlaps controls: field=%+v attachment=%+v send=%+v", text, field, attach, send)
+					}
+					if math.Abs(float64(field.Y+field.H/2-attach.Y-attach.H/2)) > 1 {
+						t.Fatalf("%q: text not centered with controls: field=%+v attachment=%+v", text, field, attach)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -954,7 +1008,8 @@ func TestNarrowConversationFooter(t *testing.T) {
 		t.Fatal("permission icon did not open menu")
 	}
 	a.permMenuOpen.Set(false)
-	settlePanelAnim(tt)
+	tt.Advance(450 * time.Millisecond)
+	settleFrames(tt)
 	loc, ok := tt.Find("macOS  ›  Shoal  ›  main")
 	if !ok || loc.W > 32 || loc.X+loc.W > model.X {
 		t.Fatalf("location icon %v", loc)
@@ -965,7 +1020,8 @@ func TestNarrowConversationFooter(t *testing.T) {
 		t.Fatal("location icon did not open menu")
 	}
 	a.locationMenuOpen.Set(false)
-	settlePanelAnim(tt)
+	tt.Advance(450 * time.Millisecond)
+	settleFrames(tt)
 	tt.Resize(780, 400)
 	settleFrames(tt)
 	perm, p = tt.Find("Permission")

@@ -373,14 +373,16 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 					return
 				}
 				// Reserve room for the input and the section tabs on short windows.
-				available := ctx.Size().Get().Height - anchor.Size().Get().Height - 32
+				in := ctx.SafeArea().Get()
+				available := ctx.Size().Get().Height - in.Top - in.Bottom - anchor.Size().Get().Height - 32
 				if centered || a.activeKey.Get().SessionID == "" {
 					available /= 2
 				}
 				if t.trigger == "@" {
 					available -= 34
 				}
-				visible := min(7, max(1, int(available/34)))
+				rowHeight := pickerDimension(pickerRowHeight, 44)
+				visible := min(7, max(1, int(available/(rowHeight+2))))
 
 				if t.trigger == "@" {
 					myui.Row().Style(s.Gap(4), s.Padding(3)).Children(func() {
@@ -396,7 +398,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				first := min(max(0, index-visible+1), max(0, len(items)-visible))
 				for i := first; i < min(first+visible, len(items)); i++ {
 					v := items[i]
-					myui.Row().Style(s.Width(s.Fill), s.Height(pickerRowHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(6), selectableRow(i == index), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
+					myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(6), selectableRow(i == index), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
 						label := v.label
 						if v.scope == 2 {
 							glyph(icChat, 15, colTextSecondary)

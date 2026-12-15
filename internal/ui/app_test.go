@@ -374,6 +374,22 @@ func TestTranscriptDisclosureUnifiedUpwardCollapseAtBottom(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
+func TestMobileDraftBackToHome(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := newUITester(t, app.View, 390, 844)
+	defer tt.Close()
+	for _, label := range []string{"新建会话", "返回"} {
+		settleFrames(tt)
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settleFrames(tt)
+	if app.router.Path() != "/hosts" || !tt.HasText("设置") {
+		t.Fatalf("draft back: %s", app.router.Path())
+	}
+}
+
 func TestMobileNewSessionOpensDraftComposer(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Theme: ThemeLight, Lang: LangZH})
 	tt := newUITester(t, app.View, 390, 760)
@@ -524,6 +540,9 @@ func TestResponsiveMobileRouterAndSafeArea(t *testing.T) {
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
 
+	if app.router.SystemStack || !tt.HasText("Shoal") || slices.Index(tt.Texts(), "新建会话") != 1 {
+		t.Fatalf("expected one custom mobile header with app icon: %v", tt.Texts())
+	}
 	if !tt.HasText("原生界面主题与自适应布局") {
 		t.Fatalf("expected mobile session list on /hosts; texts=%q", tt.Texts())
 	}

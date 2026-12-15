@@ -152,6 +152,11 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 	}
 
 	floating := !centered && metrics != nil
+	controlSize := pickerDimension(28, 44)
+	controlInset := pickerDimension(9.5, 5.5)
+	textInset := controlInset + controlSize + 8
+	textPaddingY := pickerDimension(11.5, 15.5)
+	footerPadding := controlInset + controlSize + 8.5
 	outer := myui.Column().Style(
 		s.Width(s.Fill), s.Align(s.Center), s.NoShrink(true),
 		s.Padding(padTop, padX, padBottom, padX),
@@ -207,7 +212,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				// Both controls remain mounted while the field opens, preserving the IME and selection.
 				trailing := myui.NewMemo(func() float32 {
 					if a.parentRunning() && strings.TrimSpace(a.draft.Get()) != "" {
-						return 34
+						return controlSize + 6
 					}
 					return 0
 				})
@@ -223,7 +228,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							return s.Padding(12, 16)
 						}
 						v := progress.Get()
-						return s.Padding(11.5+4.5*v, 45.5-29.5*v+trailing.Get()*(1-v), 11.5+34.5*v, 45.5-29.5*v)
+						return s.Padding(textPaddingY+(16-textPaddingY)*v, textInset+(16-textInset)*v+trailing.Get()*(1-v), textPaddingY+(footerPadding-textPaddingY)*v, textInset+(16-textInset)*v)
 					}),
 					s.When(open.Get, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)))
 				cardEl.OnFileDrop(func(paths []string) {
@@ -258,7 +263,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						a.cargoView()
 						area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string { return a.str().ComposerHint })
 						// Track the text inset as the editor opens and closes.
-						anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return 45.5 - 29.5*progress.Get() }))
+						anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return textInset + (16-textInset)*progress.Get() }))
 						referenceKey := a.bindReferences(area)
 						complete := a.completionMenu(area, anchor, centered)
 						area.OnTextKey(func(k myui.TextKey) bool {
@@ -300,16 +305,16 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							if width <= 0 || text == "" {
 								return false
 							}
-							room := width - 93 - trailing.Get()
+							room := width - 2*(textInset+1) - trailing.Get()
 							if expanded.Peek() {
 								room -= 32
 							}
 							chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
 							return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
 						}, func(v, _ bool) { expanded.Set(v) })
-						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(9.5), s.Bottom(9.5), s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
 						addBtn.Children(func() { glyph(icPlus, 18, s.Palette.Text) })
-						myui.Row().Style(s.Position(s.Absolute), s.Right(9.5), s.Bottom(9.5), s.Gap(6), s.Align(s.Center)).Children(func() {
+						myui.Row().Style(s.Position(s.Absolute), s.Right(controlInset), s.Bottom(controlInset), s.When(mode == layoutMobile, s.MaxWidth(s.Percent(80))), s.Gap(6), s.Align(s.Center)).Children(func() {
 							if mode == layoutMobile && centered {
 								myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
 							}
@@ -627,10 +632,11 @@ func (a *App) normalizePermissionFor(h client.Host, prov client.Provider, sessio
 }
 
 func (a *App) permissionTrigger(showLabels func() bool) {
+	height := pickerDimension(26, 44)
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-			s.Height(26), s.Padding(0, 8), s.Radius(7), s.NoShrink(true),
+			s.Height(height), s.Padding(0, 8), s.Radius(7), s.NoShrink(true),
 			selectableRow(a.permMenuOpen.Get()), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Permission").
@@ -653,7 +659,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 		})
 	})
 
-	myui.Popover(anchor, a.permMenuOpen, func(panel myui.Element) {
+	adaptivePicker(anchor, a.permMenuOpen, permissionLabel(a.strPeek(), a.permission.Peek()), sheetActions, func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.Width(284))
 		myui.Dynamic(func() {
 			cp := a.str()
@@ -677,7 +683,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(10),
-		s.Padding(8, 10), s.Radius(6),
+		s.MinHeight(pickerDimension(0, 60)), s.Padding(8, 10), s.Radius(6),
 		selectableRow(active), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
 	r.Children(func() {
@@ -697,10 +703,11 @@ func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick 
 }
 
 func (a *App) modelTrigger() {
+	height := pickerDimension(26, 44)
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-			s.Height(26), s.Padding(0, 8), s.Radius(7), s.MinWidth(0),
+			s.Height(height), s.Padding(0, 8), s.Radius(7), s.MinWidth(0),
 			selectableRow(a.modelMenuOpen.Get()), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Model").
@@ -749,7 +756,7 @@ func (a *App) modelTrigger() {
 		})
 	})
 
-	myui.Popover(anchor, a.modelMenuOpen, func(panel myui.Element) {
+	adaptivePicker(anchor, a.modelMenuOpen, [2]string{"选择模型", "Choose model"}[a.lang.Peek()], sheetModels, func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.Width(316), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
 
 		type agentGroup struct {
@@ -810,7 +817,7 @@ func (a *App) modelTrigger() {
 					barCol = colAccentTint
 				}
 				btn := myui.Column().Style(
-					s.Width(38), s.Height(40), s.Align(s.Center), s.Justify(s.SpaceBetween),
+					s.Width(pickerDimension(38, 48)), s.Height(pickerDimension(40, 48)), s.Align(s.Center), s.Justify(s.SpaceBetween),
 					s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 				).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
 					a.modelPickerTab.Set(tabID)
@@ -822,9 +829,9 @@ func (a *App) modelTrigger() {
 				})
 			}
 
-			myui.Row().Style(
+			myui.ScrollView().Scrollbars(false).Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-				s.Width(s.Fill), s.Height(40), s.Padding(0, 10),
+				s.Width(s.Fill), s.Height(pickerDimension(40, 48)), s.NoShrink(true), s.Padding(0, 10),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 			).Children(func() {
 				tabBtn("favorites", cp.Favorites, activeTab == "favorites", func() {
@@ -858,7 +865,11 @@ func (a *App) modelTrigger() {
 		// 3. Scrollable model list for the selected Agent tab (kept separate from the effort slider
 		// so dragging the slider NEVER tears down or rebuilds the slider element mid-drag).
 		debouncedModelQuery := debouncedString(a.modelSearchQuery, searchDebounceDelay)
-		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(252)).Children(func() {
+		listStyle := s.MaxHeight(252)
+		if myui.Untrack(compactPicker()) {
+			listStyle = s.Of(s.Grow(1), s.MinHeight(48))
+		}
+		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), listStyle).Children(func() {
 			myui.Dynamic(func() {
 				curProv := client.Provider(a.provider.Get())
 				curModel := a.model.Get()
@@ -1050,7 +1061,7 @@ func compactModelRow(prov client.Provider, title, subProvider, badge string, act
 	}
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Height(32), s.Padding(0, 6, 0, 10), s.Radius(6),
+		s.Height(pickerDimension(32, 48)), s.NoShrink(true), s.Padding(0, 6, 0, 10), s.Radius(6),
 		selectableRow(active),
 	).Children(func() {
 		body := myui.Row().Style(
@@ -1062,7 +1073,7 @@ func compactModelRow(prov client.Provider, title, subProvider, badge string, act
 			agentMark(prov, 14.5)
 			myui.Text(title).Style(s.FontSize(13), s.FontWeight(weight), s.MaxLines(1), s.NoShrink(false))
 			if subProvider != "" {
-				myui.Text(subProvider).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.NoShrink(true))
+				myui.Text(subProvider).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MaxWidth(s.Percent(35)), s.NoShrink(true))
 			}
 			myui.Box().Style(s.Grow(1), s.MinWidth(0))
 			if active {
@@ -1078,7 +1089,7 @@ func compactModelRow(prov client.Provider, title, subProvider, badge string, act
 		})
 		if onToggleFav != nil {
 			starBtn := myui.Row().Style(
-				s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+				s.Width(pickerDimension(24, 44)), s.Height(pickerDimension(24, 44)), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			).Focusable().Role(myui.RoleButton).Label("Favorite " + title).OnClick(onToggleFav)
 			starBtn.Children(func() {
@@ -1116,7 +1127,7 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 		return strings.Split(raw, ",")
 	}
 	myui.Column().Style(
-		s.Width(s.Fill), s.Padding(10, 14, 12, 14), s.Gap(8),
+		s.Width(s.Fill), s.Padding(10, 14, 12, 14), s.Gap(8), s.NoShrink(true),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 	).Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(0, 4)).Children(func() {
@@ -1237,7 +1248,7 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 				return false
 			}).
 			Style(
-				s.Width(s.Fill), s.Height(28), s.Radius(8),
+				s.Width(s.Fill), s.Height(pickerDimension(28, 44)), s.Radius(8),
 				s.Cursor(s.CursorPointer),
 			)
 
@@ -1361,14 +1372,15 @@ func sendSpinner() {
 }
 
 func (a *App) sendCircleButton() {
+	size := pickerDimension(28, 44)
 	isStopping := a.parentRunning
 	hasContent := func() bool { return strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 }
 	myui.Show(isStopping, func() {
 		myui.Show(hasContent, func() {
-			iconBtn(icArrowUp, func() string { return [2]string{"加入队列", "Queue message"}[a.lang.Get()] }, a.sendMessage)
+			iconBtn(icArrowUp, func() string { return [2]string{"加入队列", "Queue message"}[a.lang.Get()] }, a.sendMessage).Style(s.Width(size), s.Height(size))
 		})
 		btn := myui.Row().Style(
-			s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
+			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
 			s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Focusable().Role(myui.RoleButton).
@@ -1398,7 +1410,7 @@ func (a *App) sendCircleButton() {
 				op = 0.2
 			}
 			return s.Of(
-				s.Width(28), s.Height(28), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
+				s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
 				s.Opacity(op), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			)

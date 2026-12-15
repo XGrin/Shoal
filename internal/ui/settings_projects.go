@@ -130,6 +130,28 @@ func (a *App) settingsProjectsSection() {
 		projects []client.Workspace
 	}
 
+	actionsOpen := myui.NewSignal(false)
+	showActions := a.actionSheet(actionsOpen)
+	selectedProject := myui.NewSignal("")
+	myui.Watch(func() bool {
+		key := selectedProject.Get()
+		if key == "" {
+			return true
+		}
+		workspaces := a.workspacesByH.Get()
+		for _, host := range a.hosts.Get() {
+			for _, ws := range workspaces[host.ID] {
+				if projectKey(host.ID, ws.ID) == key {
+					return true
+				}
+			}
+		}
+		return false
+	}, func(valid, _ bool) {
+		if !valid {
+			actionsOpen.Set(false)
+		}
+	})
 	myui.Column().Style(s.Gap(20), s.Width(s.Fill)).Children(func() {
 		// Keep directory signals inside the inner Dynamic so background session updates
 		// never rebuild the search input, reset debounce, or drop inline rename focus.
@@ -223,7 +245,10 @@ func (a *App) settingsProjectsSection() {
 						).Children(func() {
 							for i, ws := range projects {
 								ws := ws
-								a.settingsProjectRow(h, ws, i < len(projects)-1, lang, cp)
+								a.settingsProjectRow(h, ws, i < len(projects)-1, lang, cp, func(items []pickerAction) {
+									selectedProject.Set(projectKey(h.ID, ws.ID))
+									showActions(items)
+								})
 							}
 						})
 					})
@@ -233,7 +258,7 @@ func (a *App) settingsProjectsSection() {
 	})
 }
 
-func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider bool, lang Lang, cp copySet) {
+func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider bool, lang Lang, cp copySet, showActions func([]pickerAction)) {
 	key := projectKey(h.ID, ws.ID)
 	bw := float32(0)
 	if divider {
@@ -326,12 +351,16 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 				s.Cursor(s.CursorPointer),
-			).Focusable().Role(myui.RoleButton).Label(moreLabel).PopoverMenuButton(func(m *myui.Menu) {
-				styleActionMenu(m)
-				m.Item(projChangeIcon[lang]).Icon(sidebarIcons[icProjPalette]).OnClick(func() {
+			).Focusable().Role(myui.RoleButton).Label(moreLabel)
+			actions := func() []pickerAction {
+				var items []pickerAction
+				add := func(label string, icon *myui.SVG, run func()) {
+					items = append(items, pickerAction{label: label, icon: icon, run: run, danger: icon == icTrash})
+				}
+				add(projChangeIcon[lang], icProjPalette, func() {
 					a.openProjectIconPicker(h.ID, ws)
 				})
-				m.Item(projRename[lang]).Icon(sidebarIcons[icPencil]).OnClick(func() {
+				add(projRename[lang], icPencil, func() {
 					a.renameProjectDraft.Set(ws.Name)
 					a.renamingProjectKey.Set(key)
 				})
@@ -339,19 +368,19 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 				// when its next Pi conversation starts.
 				switch ws.PiTrust {
 				case protocol.ProjectTrustTrusted:
-					m.Item(projUntrust[lang]).Icon(sidebarIcons[icShieldOff]).OnClick(func() { a.setProjectTrust(h.ID, ws.ID, protocol.ProjectTrustDeclined) })
+					add(projUntrust[lang], icShieldOff, func() { a.setProjectTrust(h.ID, ws.ID, protocol.ProjectTrustDeclined) })
 				case protocol.ProjectTrustDeclined:
-					m.Item(projTrust[lang]).Icon(sidebarIcons[icShieldCheck]).OnClick(func() { a.setProjectTrust(h.ID, ws.ID, protocol.ProjectTrustTrusted) })
+					add(projTrust[lang], icShieldCheck, func() { a.setProjectTrust(h.ID, ws.ID, protocol.ProjectTrustTrusted) })
 				}
 				if h.Kind == client.HostLocal && ws.RootPath != "" {
-					m.Item(projShowInOSLabel(lang)).Icon(sidebarIcons[icFolder]).OnClick(func() {
+					add(projShowInOSLabel(lang), icFolder, func() {
 						if err := revealFolderInOS(ws.RootPath); err != nil {
 							a.notifyToast(projRevealFailed[lang]+": "+err.Error(), "error")
 						}
 					})
 				}
-				m.Separator()
-				m.Item(projRemoveMenu[lang]).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() {
+				items = append(items, pickerAction{})
+				add(projRemoveMenu[lang], icTrash, func() {
 					a.removingProject.Set(projectRemoveTarget{
 						HostID:      h.ID,
 						HostName:    h.Name,
@@ -360,7 +389,14 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 						RootPath:    ws.RootPath,
 					})
 				})
-			})
+				return items
+			}
+			if myui.Untrack(compactPicker()) {
+				moreBtn.Style(s.Width(44), s.Height(44)).OnClick(func() { showActions(actions()) })
+			} else {
+				moreBtn.PopoverMenuButton(func(m *myui.Menu) { styleActionMenu(m); actionMenu(m, actions()) })
+			}
+
 			moreBtn.Children(func() {
 				glyph(icMoreHoriz, 15, colTextSecondary)
 			})

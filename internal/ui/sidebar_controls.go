@@ -186,25 +186,6 @@ func (a *App) snooze(key client.SessionKey, until time.Time) {
 	a.saveSidebar(p)
 }
 
-func (a *App) sidebarCopyMenu(m *myui.Menu, sess client.Session, lang Lang, disabled bool) {
-	m.Submenu(sideCopy[lang], func(sub *myui.Menu) {
-		for _, entry := range [][3]string{{"标题", "Title", sess.Title}, {"会话 ID", "Session ID", sess.ID}, {"会话链接", "Chat link", sessionLink(sess.Key(), sess.Title)}, {"工作目录", "Working directory", sess.CWD}} {
-			if entry[2] != "" {
-				val := entry[2]
-				sub.Item(entry[lang]).OnClick(func() {
-					a.ctx.Clipboard().SetText(val)
-					a.notifyToast(a.strPeek().Copied, "success")
-				})
-			}
-		}
-	}).Icon(sidebarIcons[icCopy])
-	m.Submenu(sideSnooze[lang], func(sub *myui.Menu) {
-		for i, d := range []time.Duration{time.Hour, 4 * time.Hour, 24 * time.Hour, 7 * 24 * time.Hour} {
-			sub.Item([2][]string{{"1 小时", "4 小时", "1 天", "1 周"}, {"1 hour", "4 hours", "1 day", "1 week"}}[lang][i]).OnClick(func() { a.snooze(sess.Key(), time.Now().Add(d)) })
-		}
-	}).Icon(sidebarIcons[icMoon]).Disabled(disabled)
-}
-
 func choiceLabel(label string, checked bool) {
 	myui.Text(label).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 	if checked {

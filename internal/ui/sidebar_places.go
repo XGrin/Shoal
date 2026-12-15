@@ -437,37 +437,45 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 	return v
 }
 
-func (a *App) placementMenu(m *myui.Menu, sess client.Session, busy, needsUser bool, lang Lang) {
+func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lang) []pickerAction {
 	key := sess.Key()
 	p := a.sidebarPrefs.Peek()
 	archived := slices.Contains(p.Archived, key)
+	var actions []pickerAction
 	if idx := slices.Index(p.Pinned, key); idx >= 0 {
-		m.Item(sideUnpin[lang]).Icon(sidebarIcons[icPin]).OnClick(func() { a.placeSession(key, "") })
+		actions = append(actions, pickerAction{label: sideUnpin[lang], icon: icPin, run: func() { a.placeSession(key, "") }})
 		for _, step := range []int{-1, 1} {
 			label := sideMoveUp[lang]
 			if step > 0 {
 				label = sideMoveDown[lang]
 			}
 			for j := idx + step; j >= 0 && j < len(p.Pinned); j += step {
-				if p.Pinned[j].HostID != key.HostID {
-					continue
+				if p.Pinned[j].HostID == key.HostID {
+					target := p.Pinned[j]
+					actions = append(actions, pickerAction{label: label, run: func() { a.movePin(key, target) }})
+					break
 				}
-				m.Item(label).OnClick(func() {
-					a.movePin(key, p.Pinned[j])
-				})
-				break
 			}
 		}
 	} else {
-		m.Item(sidePin[lang]).Icon(sidebarIcons[icPin]).Trailing(shiftedShortcut("P")).OnClick(func() { a.placeSession(key, "pinned") })
+		actions = append(actions, pickerAction{label: sidePin[lang], icon: icPin, shortcut: shiftedShortcut("P"), run: func() { a.placeSession(key, "pinned") }})
 	}
-	a.sidebarCopyMenu(m, sess, lang, busy || archived || needsUser)
-	m.Separator()
+	copyAction := pickerAction{label: sideCopy[lang], icon: icCopy}
+	for _, entry := range [][3]string{{"标题", "Title", sess.Title}, {"会话 ID", "Session ID", sess.ID}, {"会话链接", "Chat link", sessionLink(key, sess.Title)}, {"工作目录", "Working directory", sess.CWD}} {
+		if entry[2] != "" {
+			copyAction.children = append(copyAction.children, pickerAction{label: entry[lang], run: func() { a.ctx.Clipboard().SetText(entry[2]); a.notifyToast(a.strPeek().Copied, "success") }})
+		}
+	}
+	snooze := pickerAction{label: sideSnooze[lang], icon: icMoon, disabled: busy || archived || needsUser}
+	for i, d := range []time.Duration{time.Hour, 4 * time.Hour, 24 * time.Hour, 7 * 24 * time.Hour} {
+		label := [2][]string{{"1 小时", "4 小时", "1 天", "1 周"}, {"1 hour", "4 hours", "1 day", "1 week"}}[lang][i]
+		snooze.children = append(snooze.children, pickerAction{label: label, run: func() { a.snooze(key, time.Now().Add(d)) }})
+	}
+	actions = append(actions, copyAction, snooze, pickerAction{})
 	if archived {
-		m.Item(sideUnarchive[lang]).Icon(sidebarIcons[icArchive]).OnClick(func() { a.placeSession(key, "") })
-		return
+		return append(actions, pickerAction{label: sideUnarchive[lang], icon: icArchive, run: func() { a.placeSession(key, "") }})
 	}
-	m.Item(sideArchive[lang]).Icon(sidebarIcons[icArchive]).Disabled(busy).OnClick(func() { a.placeSession(key, "archived") })
+	return append(actions, pickerAction{label: sideArchive[lang], icon: icArchive, disabled: busy, run: func() { a.placeSession(key, "archived") }})
 }
 
 // Move to the target's position without changing the order of other hosts' pins.

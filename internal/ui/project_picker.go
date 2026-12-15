@@ -203,7 +203,7 @@ func (a *App) renderProjectPickerContent() {
 							myui.Text(crumb.title).Style(s.MaxWidth(116), s.MinWidth(0), s.MaxLines(1), s.FontSize(12), s.TextColor(colTextSecondary))
 							continue
 						}
-						myui.ButtonBase().Label(crumb.title).Style(s.Height(24), s.MaxWidth(116), s.MinWidth(0), s.Padding(0, 7), s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center), s.Radius(7), s.Background(colSurfaceSubtle), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).OnClick(func() { goTo(crumb) }).Children(func() {
+						myui.ButtonBase().Label(crumb.title).Style(s.Height(pickerDimension(24, 44)), s.MaxWidth(116), s.MinWidth(0), s.Padding(0, 7), s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center), s.Radius(7), s.Background(colSurfaceSubtle), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).OnClick(func() { goTo(crumb) }).Children(func() {
 							glyph(icArrowLeft, 12, colTextTertiary)
 							myui.Text(crumb.title).Style(s.FontSize(12), s.MaxLines(1), s.MinWidth(0))
 						})
@@ -212,10 +212,10 @@ func (a *App) renderProjectPickerContent() {
 			}
 			input = myui.TextInput(a.paletteQuery).Placeholder(placeholder).OnTextKey(keys)
 			clearSearch(a.paletteQuery, lang)
-			if !remote {
+			if !remote && !myui.Untrack(compactPicker()) {
 				input.AutoFocus()
 			}
-			input.Label(placeholder).Style(s.Grow(1), s.MinWidth(60), s.Height(28), s.FontSize(13), s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0))
+			input.Label(placeholder).Style(s.Grow(1), s.MinWidth(60), s.Height(pickerDimension(28, 44)), s.FontSize(13), s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0))
 		})
 		myui.Dynamic(func() {
 			q := strings.TrimSpace(a.paletteQuery.Get())
@@ -304,6 +304,9 @@ func (a *App) renderProjectPickerContent() {
 			}
 			active = myui.NewSignal(0)
 			reveal = projectPickerRows(rows, active, empty, activate, height, loading)
+			if myui.Untrack(compactPicker()) {
+				return
+			}
 			myui.Row().Style(s.Width(s.Fill), s.Height(40), s.Gap(6), s.Padding(0, 12), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline)).Children(func() {
 				myui.Dynamic(func() {
 					if len(rows) == 0 {
@@ -365,11 +368,15 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 	}
 	ctx := myui.Current()
 	size := ctx.Size()
-	natural := float32(len(lines)*pickerRowHeight + 12)
+	rowHeight := pickerDimension(pickerRowHeight, 48)
+	natural := float32(len(lines))*rowHeight + 12
 	if len(rows) == 0 {
 		natural = 196
 	}
-	myui.Watch(func() float32 { return min(natural, max(pickerRowHeight, min(440, size.Get().Height-218))) }, func(target, _ float32) {
+	myui.Watch(func() float32 {
+		in := ctx.SafeArea().Get()
+		return min(natural, max(rowHeight, min(440, size.Get().Height-in.Top-in.Bottom-218)))
+	}, func(target, _ float32) {
 		if height.Peek() == 0 {
 			height.Jump(target)
 		} else {
@@ -392,7 +399,7 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 			return
 		}
 		item := rows[l.index]
-		row := myui.Row().Style(s.Width(s.Fill), s.Height(pickerRowHeight), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(8), s.Position(s.Relative))
+		row := myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(8), s.Position(s.Relative))
 		if item.next != nil || item.add != "" || item.system {
 			row.Role(myui.RoleButton).Label(item.title).Style(s.Cursor(s.CursorPointer)).OnPointerMove(func(x, y float32) { active.Set(l.index) }).OnClick(func() { activate(item, ctx.Modifiers()&myui.Cmd != 0) })
 		} else {
@@ -411,6 +418,6 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 				glyph(icChevRight, 13, colTextTertiary)
 			}
 		})
-	}).RowHeight(pickerRowHeight).RowStyle(s.Padding(0, 6)).Style(s.Width(s.Fill), s.Height(height.Get), s.Padding(6, 0), s.Background(s.Transparent))
+	}).RowHeight(rowHeight).RowStyle(s.Padding(0, 6)).Style(s.Width(s.Fill), s.Height(height.Get), s.Padding(6, 0), s.Background(s.Transparent))
 	return func(i int) { list.ScrollTo(indices[i], 0) }
 }

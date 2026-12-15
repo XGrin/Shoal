@@ -52,34 +52,45 @@ func shortenHomePath(p string) string {
 	return p
 }
 
-// paletteOverlay renders Zeron's floating top-centered Command Palette (⌘K) and
-// in-app Project Picker (⇧⌘N / "+ Add project") using MyGo's focus-trapped DialogBase.
 func (a *App) paletteOverlay() {
-	myui.DialogBase(a.paletteOpen, func(backdrop, panel myui.Element) {
-		myui.DynamicOn(a.paletteMode.Get, func(mode int) {
-			project := mode == 1
-			width, top := float32(580), float32(68)
-			if project {
-				width, top = 640, 88
-				panel.Style(s.Enter(s.Opacity(0), s.Scale(.97)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond, Ease: func(t float32) float32 { u := 1 - t; return 1 - u*u*u*u }}}))
-			}
-			size := myui.Current().Size()
-			backdrop.Style(
-				s.Align(s.Center), s.Justify(s.Start),
-				s.Dynamic(func() s.Attr { return s.Padding(max(4, min(top, size.Get().Height-156)), 12, 12, 12) }),
-				s.Background(colBackdrop),
-			)
-			panel.Style(
-				s.Width(func() float32 { return min(width, max(0, size.Get().Width-24)) }), s.MaxWidth(width), s.Radius(14), s.Overflow(s.Clip),
-				s.Background(colCanvasBg),
-				s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-				s.Shadow(colMenuShadow),
-			)
-			if project {
-				myui.Dynamic(a.renderProjectPickerContent)
-			} else {
-				a.renderSearchPaletteContent()
-			}
+	content := func(project bool) {
+		if project {
+			myui.Dynamic(a.renderProjectPickerContent)
+		} else {
+			a.renderSearchPaletteContent()
+		}
+	}
+	myui.DynamicOn(pickerPresentation(a.paletteOpen), func(compact bool) {
+		if compact {
+			pickerSheet(a.paletteOpen, a.strPeek().Search, sheetList, func(panel myui.Element) {
+				myui.DynamicOn(a.paletteMode.Get, func(mode int) {
+					content(mode == 1)
+				})
+			})
+			return
+		}
+		myui.DialogBase(a.paletteOpen, func(backdrop, panel myui.Element) {
+			myui.DynamicOn(a.paletteMode.Get, func(mode int) {
+				project := mode == 1
+				width, top := float32(580), float32(68)
+				if project {
+					width, top = 640, 88
+					panel.Style(s.Enter(s.Opacity(0), s.Scale(.97)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond, Ease: func(t float32) float32 { u := 1 - t; return 1 - u*u*u*u }}}))
+				}
+				size := myui.Current().Size()
+				backdrop.Style(
+					s.Align(s.Center), s.Justify(s.Start),
+					s.Dynamic(func() s.Attr { return s.Padding(max(4, min(top, size.Get().Height-156)), 12, 12, 12) }),
+					s.Background(colBackdrop),
+				)
+				panel.Style(
+					s.Width(func() float32 { return min(width, max(0, size.Get().Width-24)) }), s.MaxWidth(width), s.Radius(14), s.Overflow(s.Clip),
+					s.Background(colCanvasBg),
+					s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+					s.Shadow(colMenuShadow),
+				)
+				content(project)
+			})
 		})
 	})
 }

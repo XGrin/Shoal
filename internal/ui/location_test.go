@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -11,6 +12,72 @@ import (
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
+
+func TestLocationPickerKeepsPresentationWhileKeyboardChanges(t *testing.T) {
+	c := &delayedLocationClient{Client: client.NewMockClient(client.MockOptions{}), reply: make(chan []client.Worktree, 1)}
+	defer close(c.reply)
+	a := NewApp(c, Options{Lang: LangZH})
+	a.createSession("local-mac", "", false)
+	hosts := slices.Clone(a.hosts.Peek())
+	for i := range hosts {
+		hosts[i].SupportsSessionLocations = true
+	}
+	a.hosts.Set(hosts)
+	ws := a.currentWorkspace()
+	c.reply <- []client.Worktree{{Path: ws.RootPath, Head: "66c45e9d4c3c041792c721b5796e0376ce86644f", Branches: []string{"main", "feature/mobile"}}}
+
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		myui.Column().Style(s.Width(900), s.Height(600), s.Justify(s.End)).Children(a.composerLocationButton)
+	}, 1024, 768)
+	defer tt.Close()
+	tt.SetInsets(24, 0, 20, 0)
+	settleFrames(tt)
+	trigger, ok := tt.Find("macOS  ›  Shoal  ›  无引用")
+	if !ok {
+		t.Fatalf("missing location trigger: %v", tt.Texts())
+	}
+	tt.ClickAt(trigger.Center())
+	settleFrames(tt)
+	search, ok := tt.Find("搜索分支")
+	if !ok {
+		t.Fatalf("missing branch search: %v", tt.Texts())
+	}
+	if err := tt.Focus("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if !tt.Focused("搜索分支") {
+		t.Fatal("search did not focus before keyboard inset")
+	}
+	width := search.W
+
+	tt.SetInsets(24, 0, 420, 0)
+	settleFrames(tt)
+	search, ok = tt.Find("搜索分支")
+	if !ok || !tt.Focused("搜索分支") || math.Abs(float64(search.W-width)) > 1 {
+		t.Fatalf("keyboard inset replaced the open picker: width %.1f -> %.1f, focused=%v, text=%v", width, search.W, tt.Focused("搜索分支"), tt.Texts())
+	}
+	tt.SetInsets(24, 0, 20, 0)
+	settleFrames(tt)
+	search, ok = tt.Find("搜索分支")
+	if !ok || !tt.Focused("搜索分支") || math.Abs(float64(search.W-width)) > 1 {
+		t.Fatalf("keyboard dismissal replaced the open picker: width %.1f -> %.1f, focused=%v", width, search.W, tt.Focused("搜索分支"))
+	}
+
+	tt.SetInsets(24, 0, 420, 0)
+	settleFrames(tt)
+	a.locationMenuOpen.Set(false)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	a.locationMenuOpen.Set(true)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	search, ok = tt.Find("搜索分支")
+	if !ok || search.W < width*2 || tt.Focused("搜索分支") {
+		t.Fatalf("reopened picker did not use current compact layout: search=%+v focused=%v", search, tt.Focused("搜索分支"))
+	}
+}
 
 func TestLocationSubmenuMatchesZeron(t *testing.T) {
 	t.Run("mouse", func(t *testing.T) { testLocationSubmenu(t, false) })
@@ -63,6 +130,15 @@ func testLocationSubmenu(t *testing.T, touch bool) {
 	}
 	activate(trigRect.Center())
 	settleFrames(tt)
+	search, ok := tt.Find("搜索分支")
+	if !ok || tt.Focused("搜索分支") {
+		t.Fatal("branch search should open visible and unfocused")
+	}
+	activate(search.Center())
+	settleFrames(tt)
+	if !tt.Focused("搜索分支") {
+		t.Fatal("branch search should focus on explicit activation")
+	}
 	locRect, ok := tt.Find("本地检出")
 	if !ok {
 		t.Fatalf("missing 本地检出 row: %v", tt.Texts())
@@ -181,7 +257,7 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 		t.Fatal("expected location menu open")
 	}
 	tt.Key(0, myui.KeyEscape)
-	tt.Advance(200 * time.Millisecond)
+	tt.Advance(450 * time.Millisecond)
 	settleFrames(tt)
 	if got := ringSample(tt.Image()); got != baseline {
 		t.Fatalf("pointer-opened location trigger painted stuck focus ring: got %v, baseline %v", got, baseline)
@@ -204,7 +280,7 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 		t.Fatal("expected Enter on focused trigger to open location menu")
 	}
 	tt.Key(0, myui.KeyEscape)
-	tt.Advance(200 * time.Millisecond)
+	tt.Advance(450 * time.Millisecond)
 	settleFrames(tt)
 	if got := ringSample(tt.Image()); got == baseline {
 		t.Fatalf("expected keyboard-opened location trigger to keep focus ring after Escape, got %v", got)

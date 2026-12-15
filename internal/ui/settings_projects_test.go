@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +20,118 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
+
+func TestProjectActionsSharePageSheetAndKeepTarget(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	hosts := a.hosts.Peek()
+	if len(hosts) < 2 {
+		t.Fatal("need two hosts for project action routing")
+	}
+	first := client.Workspace{ID: "same-id", Name: "Alpha", RootPath: "/projects/alpha"}
+	second := client.Workspace{ID: "same-id", Name: "Beta", RootPath: "/projects/beta"}
+	a.workspacesByH.Set(map[string][]client.Workspace{
+		hosts[0].ID: {first},
+		hosts[1].ID: {second},
+	})
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		a.settingsProjectsSection()
+	}, 390, 844)
+	defer tt.Close()
+	settleFrames(tt)
+
+	pickerTap(t, tt, fmt.Sprintf(projMoreFor[LangZH], first.Name))
+	pickerTap(t, tt, projRename[LangZH])
+	if a.renamingProjectKey.Peek() != projectKey(hosts[0].ID, first.ID) || a.renameProjectDraft.Peek() != first.Name {
+		t.Fatal("rename targeted another project")
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if a.renamingProjectKey.Peek() != "" {
+		t.Fatal("rename did not cancel")
+	}
+
+	pickerTap(t, tt, fmt.Sprintf(projMoreFor[LangZH], second.Name))
+	// Directory updates rebuild rows while the page's action sheet remains mounted.
+	updated := map[string][]client.Workspace{
+		hosts[0].ID: {first},
+		hosts[1].ID: {second, {ID: "new-project", Name: "Gamma"}},
+	}
+	a.workspacesByH.Set(updated)
+	settleFrames(tt)
+	if !tt.HasText(projRemoveMenu[LangZH]) {
+		t.Fatal("directory refresh dismissed the shared sheet")
+	}
+	pickerTap(t, tt, projRemoveMenu[LangZH])
+	target := a.removingProject.Peek()
+	if target.HostID != hosts[1].ID || target.WorkspaceID != second.ID || target.Name != second.Name {
+		t.Fatalf("remove used stale project target: %+v", target)
+	}
+
+	pickerTap(t, tt, fmt.Sprintf(projMoreFor[LangZH], first.Name))
+	pickerTap(t, tt, projChangeIcon[LangZH])
+	iconTarget := a.iconPickingProject.Peek()
+	if iconTarget.HostID != hosts[0].ID || iconTarget.WorkspaceID != first.ID {
+		t.Fatalf("icon action used stale project target: %+v", iconTarget)
+	}
+	if reads := tt.Untracked(); len(reads) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", reads)
+	}
+}
+
+func TestProjectActionsDismissWhenTargetDisappears(t *testing.T) {
+	for _, removeHost := range []bool{false, true} {
+		t.Run(fmt.Sprint("removeHost=", removeHost), func(t *testing.T) {
+			a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+			host := a.currentHostPeek()
+			ws := a.currentWorkspace()
+			tt := newUITester(t, func() {
+				a.ctx = myui.Current()
+				a.settingsProjectsSection()
+			}, 390, 844)
+			defer tt.Close()
+			settleFrames(tt)
+			pickerTap(t, tt, fmt.Sprintf(projMoreFor[LangZH], ws.Name))
+			if removeHost {
+				hosts := slices.DeleteFunc(slices.Clone(a.hosts.Peek()), func(h client.Host) bool { return h.ID == host.ID })
+				a.hosts.Set(hosts)
+			} else {
+				workspaces := maps.Clone(a.workspacesByH.Peek())
+				workspaces[host.ID] = slices.DeleteFunc(slices.Clone(workspaces[host.ID]), func(w client.Workspace) bool { return w.ID == ws.ID })
+				a.workspacesByH.Set(workspaces)
+			}
+			settleFrames(tt)
+			tt.Advance(500 * time.Millisecond)
+			settleFrames(tt)
+			if tt.HasText(projRename[LangZH]) || tt.HasText(projRemoveMenu[LangZH]) {
+				t.Fatalf("actions remained after target disappeared: %v", tt.Texts())
+			}
+			if a.renamingProjectKey.Peek() != "" {
+				t.Fatal("disappeared project entered rename state")
+			}
+		})
+	}
+}
+
+func TestProjectActionsFollowLanguage(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	ws := a.currentWorkspace()
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		a.settingsProjectsSection()
+	}, 390, 844)
+	defer tt.Close()
+	settleFrames(tt)
+	a.lang.Set(LangEN)
+	settleFrames(tt)
+	pickerTap(t, tt, fmt.Sprintf(projMoreFor[LangEN], ws.Name))
+	if _, ok := tt.Find("Actions"); !ok {
+		t.Fatalf("sheet label did not follow language: %v", tt.Texts())
+	}
+	if !tt.HasText(projRename[LangEN]) {
+		t.Fatal("project actions did not follow language")
+	}
+}
 
 func TestSettingsProjectsZeronFlow(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{})

@@ -224,7 +224,7 @@ func (a *App) locationTrigger(showLabels func() bool) {
 		ctx := myui.Current()
 		side := myui.NewSignal(myui.SideBottom)
 		button := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-			s.Height(24), s.Padding(0, 7), s.Radius(8), s.MinWidth(0),
+			s.Height(pickerDimension(24, 44)), s.Padding(0, 7), s.Radius(8), s.MinWidth(0),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.When(a.locationMenuOpen.Get, s.Background(colRowHover)),
 			s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).Tooltip(func() string {
@@ -272,9 +272,20 @@ func (a *App) locationTrigger(showLabels func() bool) {
 			})
 		})
 		myui.DynamicOn(side.Get, func(preferred myui.Side) {
-			myui.PopoverBase(button, a.locationMenuOpen, func(panel myui.Element) {
-				locationPanel(panel, 280)
-				a.locationPicker(state, trees, refs.Get)
+			adaptivePicker(button, a.locationMenuOpen, [2]string{"工作位置", "Work location"}[a.lang.Peek()], sheetList, func(panel myui.Element) {
+				render := func(push func(string, func())) { a.locationPicker(state, trees, refs.Get, push) }
+				compact := myui.Untrack(compactPicker())
+				if !compact {
+					locationPanel(panel, 280)
+				}
+				in := ctx.SafeArea().Peek()
+				left := button.Bounds().X - in.Left
+				right := ctx.Size().Peek().Width - in.Left - in.Right - left - 280
+				if compact || max(left, right) < 260+locationOffset+4 {
+					pickerPages(a.strPeek().Back, render)
+				} else {
+					render(nil)
+				}
 			}, myui.Placement{Side: preferred, Align: s.Start, Offset: locationOffset})
 		})
 	})
@@ -349,7 +360,7 @@ func locationProjectRow(ws client.Workspace, title, detail string, selected bool
 
 func locationRowItem(icon *myui.SVG, ws *client.Workspace, title, detail string, selected bool, action func()) myui.Element {
 	row := myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(8),
-		s.MinHeight(pickerRowHeight), s.Padding(4, 10), s.Radius(6))
+		s.MinHeight(pickerDimension(pickerRowHeight, 48)), s.NoShrink(true), s.Padding(4, 10), s.Radius(6))
 	if action != nil {
 		row.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover))).Focusable().Role(myui.RoleButton).Label(title).OnClick(action)
 	} else {
@@ -382,7 +393,7 @@ func locationRowItem(icon *myui.SVG, ws *client.Workspace, title, detail string,
 	return row
 }
 
-func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal[[]client.Worktree], refs func() []locationBranch) {
+func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal[[]client.Worktree], refs func() []locationBranch, push func(string, func())) {
 	lang := a.lang.Peek()
 
 	query := myui.NewSignal("")
@@ -417,6 +428,11 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		}
 		var active *myui.Signal[bool]
 		submenu := func(icon *myui.SVG, wsIcon *client.Workspace, title string, build func()) {
+			if push != nil {
+				row := locationRowItem(icon, wsIcon, title, "", false, func() { push(title, build) })
+				row.Children(func() { glyph(icChevRight, 13, colTextSecondary) })
+				return
+			}
 			open := myui.NewSignal(false)
 			ctx := myui.Current()
 			var cancel func()
@@ -563,7 +579,6 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 
 		debouncedQuery := debouncedString(query, searchDebounceDelay)
 		search := embeddedSearch(query, func() string { return branchSearchLabel[lang] }, lang, true)
-		search.AutoFocus()
 		var rows []locationBranch
 		var reveal func(int)
 		pick := func(ref locationBranch) {
@@ -647,6 +662,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 			}
 			cursor = myui.NewSignal(selectedIndex)
 			if len(rows) > 0 {
+				rowHeight := pickerDimension(pickerRowHeight, 48)
 				list := myui.List(rows, func(r locationBranch) string { return r.name }, func(ref locationBranch, r myui.ListRow) {
 					row := locationRow(icGitBranch, ref.name, "", false, func() { pick(ref) })
 					row.Style(s.Dynamic(func() s.Attr { return selectableRow(cursor.Get() == r.Index()) })).OnPointerMove(func(x, y float32) { cursor.Set(r.Index()) })
@@ -660,7 +676,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 						}
 						row.Children(func() { myui.Text(tag).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true)) })
 					}
-				}).RowHeight(pickerRowHeight).Style(s.Width(s.Fill), s.Height(min(branchViewHeight, len(rows)*pickerRowHeight)), s.Background(s.Transparent))
+				}).RowHeight(rowHeight).Style(s.Width(s.Fill), s.Height(min(branchViewHeight, float32(len(rows))*rowHeight)), s.Background(s.Transparent))
 				list.Scrollbars(false)
 				reveal = func(i int) { list.ScrollTo(i, 0) }
 				reveal(selectedIndex)

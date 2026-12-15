@@ -42,7 +42,15 @@ func addButton(label string, height float32, click func()) {
 }
 
 func dialogSurface(width float32) s.Attr {
-	return s.Of(s.Width(width), s.MaxWidth(width), s.Padding(20), s.Radius(14), s.Gap(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow))
+	ctx := myui.Current()
+	compact := compactPicker()
+	return s.Of(s.Width(width), s.MaxWidth(width), s.Dynamic(func() s.Attr {
+		size, in := ctx.Size().Get(), ctx.SafeArea().Get()
+		if !compact() {
+			return s.Of()
+		}
+		return s.Of(s.MinWidth(0), s.Width(min(width, max(1, size.Width-in.Left-in.Right-24))), s.MaxHeight(max(1, size.Height-in.Top-in.Bottom-24)), s.Overflow(s.Scroll), s.Y((in.Top-in.Bottom)/2))
+	}), s.Padding(20), s.Radius(14), s.Gap(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow))
 }
 
 func destructiveButton(label string, click func()) myui.Element {
@@ -107,12 +115,20 @@ func embeddedSearch(query *myui.Signal[string], label func() string, lang Lang, 
 	if topRule {
 		top = 1
 	}
-	myui.Row().Style(s.Align(s.Center), s.Height(37), s.Width(s.Fill), s.NoShrink(true), s.Gap(8), s.Padding(0, 6, 0, 12), s.BorderWidth(top, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
+	myui.Row().Style(s.Align(s.Center), s.Height(pickerDimension(37, 48)), s.Width(s.Fill), s.NoShrink(true), s.Gap(8), s.Padding(0, 6, 0, 12), s.BorderWidth(top, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
 		glyph(icSearch, 14, colTextTertiary)
 		field = myui.TextInputBase(query).Placeholder(label)
-		field.Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0), s.FontSize(13))
+		field.Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(pickerDimension(28, 44)), s.Padding(0), s.FontSize(13))
 		clearSearch(query, lang)
 	})
+	if myui.Untrack(compactPicker()) {
+		ctx := myui.Current()
+		myui.Watch(ctx.SafeArea().Get, func(in, prev myui.Insets) {
+			if in.Bottom > prev.Bottom && field.Focused() {
+				field.ScrollIntoView(myui.ScrollIntoViewOptions{Align: s.Start, NearestContainer: true})
+			}
+		})
+	}
 	return field
 }
 

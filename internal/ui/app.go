@@ -8,7 +8,6 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 )
 
 // View is the root MyGo UI entry passed to mygo.WindowOptions.Content and ui.NewTester.
@@ -175,26 +174,10 @@ func (a *App) View() {
 	a.hostDialogs()
 	a.projectIconDialog()
 
-	// Mobile / tablet Diff & Host bottom sheet
-	mobile.Sheet(a.mobileInspector, mobile.SheetOptions{
-		Detents: []float32{0.6, 0.92},
-		Label:   "Workspace inspector",
-	}, func() {
-		myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
-			a.inspectorView()
-		})
-	})
-
-	// Mobile Settings bottom sheet
-	mobile.Sheet(a.mobileSettings, mobile.SheetOptions{
-		Detents: []float32{0.68, 0.92},
-		Label:   "Settings",
-	}, func() {
-		myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
-			myui.Column().Style(s.Padding(12, 18, 28, 18)).Children(func() {
-				a.mobileSettingsContent()
-			})
-		})
+	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, func(myui.Element) { a.inspectorView() })
+	pickerSheet(a.mobileSettings, a.strPeek().Settings, sheetList, func(panel myui.Element) {
+		panel.Style(s.Padding(12, 6, 20, 6))
+		a.mobileSettingsContent()
 	})
 }
 
@@ -754,16 +737,29 @@ func (a *App) framedSurface(content func()) {
 	).Children(content)
 }
 
+func (a *App) mobileBackButton() {
+	backCircle := myui.Row().Style(
+		s.Width(34), s.Height(34), s.Radius(17), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+	).Focusable().Role(myui.RoleButton).Label(a.strPeek().Back).
+		OnClick(func() { a.router.Back() })
+	backCircle.Children(func() { glyph(icChevLeft, 16, s.Palette.Text) })
+}
+
 func (a *App) mobileLayout() {
-	a.router.SystemStack = true
+	// Shoal draws its own compact headers. MyGo handles edge swipes in this router.
 	a.router.View(func(r *myui.Route) {
 		switch {
 		case r.Match("/hosts"):
-			r.Title("Shoal")
 			a.mobileHomeView()
 
 		case r.Match("/draft"):
 			r.Title(a.strPeek().NewSession)
+			myui.Row().Style(s.Align(s.Center), s.Gap(10), s.Padding(10, 14, 8, 14), s.NoShrink(true)).Children(func() {
+				a.mobileBackButton()
+				myui.Text(a.strPeek().NewSession).Style(s.FontSize(16), s.FontWeight(s.Semibold))
+			})
 			a.transcriptPane(layoutMobile)
 
 		case r.Match("/session/{host}/{id}"):
@@ -775,49 +771,41 @@ func (a *App) mobileLayout() {
 			}
 			r.Title(a.activeSess.Peek().Title)
 			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
-				if !a.router.InSystemStack() {
-					// Zeron iOS session header: circular "<" button + 2-line title + workspace icon
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-						s.Padding(10, 14, 8, 14), s.Gap(10), s.NoShrink(true),
-					).Children(func() {
-						backCircle := myui.Row().Style(
-							s.Width(34), s.Height(34), s.Radius(17), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-							s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-						).Focusable().Role(myui.RoleButton).Label(a.strPeek().Back).
-							OnClick(func() { a.router.Back() })
-						backCircle.Children(func() { glyph(icChevLeft, 16, s.Palette.Text) })
+				// Zeron iOS session header: circular "<" button + 2-line title + workspace icon
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+					s.Padding(10, 14, 8, 14), s.Gap(10), s.NoShrink(true),
+				).Children(func() {
+					a.mobileBackButton()
 
-						myui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(1)).Children(func() {
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
-								myui.Dynamic(func() {
-									agentMark(a.activeSess.Get().Provider, 13)
-								})
-								myui.Text(func() string {
-									return a.activeSess.Get().Title
-								}).Style(s.FontSize(14.5), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+					myui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(1)).Children(func() {
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+							myui.Dynamic(func() {
+								agentMark(a.activeSess.Get().Provider, 13)
 							})
 							myui.Text(func() string {
-								h := a.currentHost()
-								ws := a.currentWorkspace()
-								wsName := ws.Name
-								if wsName == "" {
-									if a.activeSessionProjectRemoved() {
-										wsName = projRemovedLabel[a.lang.Get()]
-									} else {
-										wsName = a.str().NoProject
-									}
+								return a.activeSess.Get().Title
+							}).Style(s.FontSize(14.5), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+						})
+						myui.Text(func() string {
+							h := a.currentHost()
+							ws := a.currentWorkspace()
+							wsName := ws.Name
+							if wsName == "" {
+								if a.activeSessionProjectRemoved() {
+									wsName = projRemovedLabel[a.lang.Get()]
+								} else {
+									wsName = a.str().NoProject
 								}
-								return fmt.Sprintf("%s @ %s", wsName, h.Name)
-							}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1))
-						})
-
-						iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
-							a.mobileInspector.Set(true)
-						})
+							}
+							return fmt.Sprintf("%s @ %s", wsName, h.Name)
+						}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1))
 					})
-				}
+
+					iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
+						a.mobileInspector.Set(true)
+					})
+				})
 				a.transcriptPane(layoutMobile)
 			})
 

@@ -1423,7 +1423,7 @@ func (a *App) settingsHostSwitcherPill() {
 			glyph(icChevDown, 12, colTextTertiary)
 		})
 
-		myui.Popover(pill, a.hostFilterOpen, func(panel myui.Element) {
+		adaptivePicker(pill, a.hostFilterOpen, name, sheetActions, func(panel myui.Element) {
 			panel.Style(pickerSurface(), s.MinWidth(210))
 			cp := a.strPeek()
 			selectedID := a.settingsTargetHostPeek().ID
@@ -1438,7 +1438,7 @@ func (a *App) settingsHostSwitcherPill() {
 					a.hostFilterOpen.Set(false)
 				})
 			}
-		})
+		}, myui.Placement{Side: myui.SideBottom, Offset: 4})
 	})
 }
 

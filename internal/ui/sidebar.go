@@ -5,9 +5,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/resources"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -394,7 +396,7 @@ func (a *App) desktopSidebar() {
 				if section == "sleep" {
 					m.Item(sideWake[lang]).OnClick(func() { a.snooze(sKey, time.Time{}) })
 				} else {
-					a.placementMenu(m, sess, busy, needsUser, lang)
+					actionMenu(m, a.sessionActions(sess, busy, needsUser, lang))
 				}
 				m.Item(sideDelete[lang]).Icon(sidebarIcons[icTrash]).Danger().Disabled(busy).OnClick(func() { deleting.Set(sKey) })
 			})
@@ -795,8 +797,18 @@ func sidebarActionRow(ic *myui.SVG, label func() string, shortcut string, onClic
 	})
 }
 
+var mobileAppIcon = sync.OnceValue(func() *myui.Bitmap {
+	bm, err := myui.DecodeBitmapScaled(resources.Icon, 96)
+	if err != nil {
+		panic(fmt.Errorf("decode embedded Shoal icon: %w", err))
+	}
+	return bm
+})
+
 // mobileHomeView renders Zeron's iOS-native borderless home list with floating pill chrome.
 func (a *App) mobileHomeView() {
+	showActions := a.actionSheet(myui.NewSignal(false))
+
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colCanvasBg),
@@ -807,12 +819,7 @@ func (a *App) mobileHomeView() {
 			s.Padding(10, 14, 8, 14), s.NoShrink(true),
 		).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-				myui.Row().Style(
-					s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(colPrimaryBg), s.NoShrink(true),
-				).Children(func() {
-					myui.Text("S").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(colPrimaryInk))
-				})
+				myui.Image(mobileAppIcon()).Fit(myui.Contain).Style(s.Width(26), s.Height(26), s.Radius(6), s.NoShrink(true))
 				myui.Text("Shoal").Style(s.FontSize(16), s.FontWeight(s.Semibold))
 			})
 
@@ -897,20 +904,23 @@ func (a *App) mobileHomeView() {
 									wsLabel = cp.NoProject
 								}
 							}
+							actions := func() []pickerAction {
+								if id == "sleep" {
+									return []pickerAction{{label: sideWake[lang], run: func() { a.snooze(sess.Key(), time.Time{}) }}}
+								}
+								return a.sessionActions(sess, sidebarBusy(sess, activeSubs), sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang)
+							}
 							row := myui.Column().Style(
 								s.Padding(12, 2), s.Gap(4),
 								s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 								s.Cursor(s.CursorPointer),
 							).Focusable().Role(myui.RoleButton).
 								Label(fmt.Sprintf("%s · %s · %s", sess.Title, sess.Provider, sessionStatusText(cp, effState))).
-								OnClick(func() { a.selectSession(sess.Key(), true) }).PopoverMenu(func(m *myui.Menu) {
-								styleActionMenu(m)
-								if id == "sleep" {
-									m.Item(sideWake[lang]).OnClick(func() { a.snooze(sess.Key(), time.Time{}) })
-									return
-								}
-								a.placementMenu(m, sess, sidebarBusy(sess, activeSubs), sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang)
-							})
+								OnClick(func() { a.selectSession(sess.Key(), true) }).
+								PopoverMenu(func(m *myui.Menu) {
+									styleActionMenu(m)
+									actionMenu(m, actions())
+								}).OnLongPress(func() { showActions(actions()) })
 
 							row.Children(func() {
 								// Line 1: workspace @ host  ...  status / elapsed
@@ -1013,7 +1023,7 @@ func sidebarSubagentBadge(count int) {
 func popOptionRow(title, subtitle string, checked bool, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.MinHeight(pickerRowHeight), s.Padding(7, 10), s.Radius(6), s.Gap(10), selectableRow(checked), s.Cursor(s.CursorPointer),
+		s.MinHeight(pickerDimension(pickerRowHeight, 60)), s.Padding(7, 10), s.Radius(6), s.Gap(10), selectableRow(checked), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
 	r.Children(func() {
 		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
