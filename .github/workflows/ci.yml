@@ -79,12 +79,21 @@ jobs:
       - run: go build ./cmd/shoal
       - if: runner.os == 'macOS'
         run: make mobile-check ios-simulator
-      - if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: make android
+  android:
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - run: make android
   gate:
     name: CI Gate
     if: always()
-    needs: [scope, checks, native]
+    needs: [scope, checks, native, android]
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -92,10 +101,11 @@ jobs:
           CODE: ${{ needs.scope.outputs.code }}
           CHECKS: ${{ needs.checks.result }}
           NATIVE: ${{ needs.native.result }}
+          ANDROID: ${{ needs.android.result }}
         run: |
           [[ "$SCOPE" == success ]]
           if [[ "$CODE" == false ]]; then
-            [[ "$CHECKS" == skipped && "$NATIVE" == skipped ]]
+            [[ "$CHECKS" == skipped && "$NATIVE" == skipped && "$ANDROID" == skipped ]]
           else
-            [[ "$CHECKS" == success && "$NATIVE" == success ]]
+            [[ "$CHECKS" == success && "$NATIVE" == success && "$ANDROID" == success ]]
           fi
