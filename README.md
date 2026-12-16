@@ -1,5 +1,7 @@
 # Shoal
 
+[![CI](https://github.com/XGrin/Shoal/actions/workflows/ci.yml/badge.svg)](https://github.com/XGrin/Shoal/actions/workflows/ci.yml)
+
 Shoal is a native workspace for Claude Code, Codex, and Pi across macOS, Windows, Linux, iOS, and Android.
 
 *English | [简体中文](README.zh-CN.md)*

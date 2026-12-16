@@ -1,5 +1,7 @@
 # Shoal
 
+[![CI](https://github.com/XGrin/Shoal/actions/workflows/ci.yml/badge.svg)](https://github.com/XGrin/Shoal/actions/workflows/ci.yml)
+
 Shoal 是一款跨平台原生编程智能体工作台，让你在 macOS、Windows、Linux、iOS 和 Android 上管理 Claude Code、Codex 和 Pi。
 
 *[English](README.md) | 简体中文*
