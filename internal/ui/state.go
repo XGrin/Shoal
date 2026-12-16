@@ -3287,6 +3287,35 @@ func pairingCodeErr(cp copySet, err error) string {
 	return formatClientErr(cp, err)
 }
 
+// refreshPairedDevices reloads the device list quietly, so presence updates do not disable
+// the sharing controls the way a full refresh does.
+func (a *App) refreshPairedDevices(hostID string) {
+	mgr, ok := a.client.(client.HostSharingManager)
+	if !ok || hostID == "" {
+		return
+	}
+	run := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		creds, err := mgr.ListPairedCredentials(ctx, hostID)
+		apply := func() {
+			if err == nil && a.sharingLoadedHost == hostID {
+				a.sharingCreds.Set(creds)
+			}
+		}
+		if a.ctx != nil {
+			a.ctx.Post(apply)
+		} else {
+			apply()
+		}
+	}
+	if a.ctx == nil {
+		run()
+		return
+	}
+	go run()
+}
+
 func (a *App) revokeAllOtherCredentials(hostID string) {
 	mgr, ok := a.client.(client.HostSharingManager)
 	if !ok || hostID == "" || a.sharingBusy.Peek() {
@@ -3514,6 +3543,11 @@ func (a *App) applyEvent(ev client.Event) {
 		fn(ev)
 	}
 	switch ev.Kind {
+	case client.EventCredentialsChanged:
+		if ev.HostID == a.sharingLoadedHost {
+			a.refreshPairedDevices(ev.HostID)
+		}
+		return
 	case client.EventOrganizationChanged:
 		a.syncOrganization(a.hostByIDPeek(ev.HostID))
 		if ev.SessionID != "" {

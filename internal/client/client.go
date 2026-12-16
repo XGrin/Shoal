@@ -100,6 +100,7 @@ type PairedCredential struct {
 	Label     string
 	CreatedAt time.Time
 	RevokedAt *time.Time
+	Online    bool
 }
 
 // PairingCodeResult returns a one-click copyable pairing code and its issued credential metadata.
@@ -107,6 +108,9 @@ type PairingCodeResult struct {
 	Code       string
 	Credential PairedCredential
 }
+
+// EventCredentialsChanged reports that a device paired with the local host connected or disconnected.
+const EventCredentialsChanged EventKind = "credentials_changed"
 
 // HostSharingManager is optionally implemented by EngineClient so desktop users can toggle
 // remote access, generate one-click pairing codes, and revoke paired devices in Settings.

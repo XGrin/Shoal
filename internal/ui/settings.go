@@ -1146,9 +1146,12 @@ func (a *App) settingsSharingSection(hostID string) {
 					if lbl == "" {
 						lbl = cr.ID
 					}
-					sub := ""
+					dot, sub := colTextTertiary, cp.DeviceOffline
+					if cr.Online {
+						dot, sub = s.Palette.Success, cp.DeviceOnline
+					}
 					if !cr.CreatedAt.IsZero() {
-						sub = formatMessageTimestamp(cr.CreatedAt, time.Now(), lang)
+						sub += " · " + formatMessageTimestamp(cr.CreatedAt, time.Now(), lang)
 					}
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
@@ -1157,12 +1160,10 @@ func (a *App) settingsSharingSection(hostID string) {
 					).Children(func() {
 						myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7)).Children(func() {
-								statusDot(colTextTertiary, 6.5)
+								statusDot(dot, 6.5)
 								myui.Text(lbl).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1))
 							})
-							if sub != "" {
-								myui.Text(sub).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(0, 0, 0, 14))
-							}
+							myui.Text(sub).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(0, 0, 0, 14))
 						})
 						dangerActionBtn(cp.RevokeAccess, func() {
 							if !busy {

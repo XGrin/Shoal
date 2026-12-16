@@ -791,6 +791,7 @@ func pairedCredential(cr protocol.Credential) PairedCredential {
 		Label:     cr.Label,
 		CreatedAt: cr.CreatedAt,
 		RevokedAt: cr.RevokedAt,
+		Online:    cr.Online,
 	}
 }
 
@@ -2846,6 +2847,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		hc.organization.ReadThrough[d.SessionID] = max(hc.organization.ReadThrough[d.SessionID], d.Seq)
 		hc.organization.Revision = d.Revision
 		return []Event{{Kind: EventOrganizationChanged, HostID: hostID, SessionID: d.SessionID, Seq: d.Seq}}, false
+	}
+	if ev.Kind == protocol.EventCredentialsChanged {
+		return []Event{{Kind: EventCredentialsChanged, HostID: hostID}}, false
 	}
 	if ev.Kind == protocol.EventOrganizationUpdated {
 		var o protocol.Organization

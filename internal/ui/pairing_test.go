@@ -14,7 +14,7 @@ import (
 	"github.com/XGrin/Shoal/internal/transport"
 )
 
-func TestPairingCodeChosenAddress(t *testing.T) {
+func TestPairingCodeChosenAddressAndDevicePresence(t *testing.T) {
 	eng, err := engine.Open(engine.Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{&uiFakeAdapter{provider: protocol.ProviderCodex}}})
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +94,12 @@ func TestPairingCodeChosenAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if !tt.HasText("离线 · ") {
+		t.Fatalf("new device should show as offline; texts=%q", tt.Texts())
+	}
+
 	// The other device pastes the code and chooses the address it reaches the host through.
 	pad := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
-	defer pad.Close()
 	padApp := NewApp(pad, Options{Theme: ThemeDark, Lang: LangZH})
 	ptt := newUITester(t, padApp.View, 390, 844)
 	defer ptt.Close()
@@ -137,6 +140,10 @@ func TestPairingCodeChosenAddress(t *testing.T) {
 	if padApp.pairingAddrDraft.Peek() != "" || padApp.pairingCodeDraft.Peek() != "" {
 		t.Fatal("pairing drafts should be cleared after pairing")
 	}
+
+	waitForUI(t, tt, 4*time.Second, "device online", func() bool { return tt.HasText("在线 · ") })
+	pad.Close()
+	waitForUI(t, tt, 4*time.Second, "device offline", func() bool { return tt.HasText("离线 · ") && !tt.HasText("在线 · ") })
 
 	for _, x := range []interface{ Untracked() []string }{tt, ptt} {
 		if u := x.Untracked(); len(u) > 0 {

@@ -46,11 +46,12 @@ type Server struct {
 	activeConns int
 	conns       map[*clientConn]struct{}
 
-	httpSrv     *http.Server
-	ln          net.Listener
-	unregRevoke func()
-	unregHost   func()
-	serveErrCh  chan error
+	httpSrv       *http.Server
+	ln            net.Listener
+	unregRevoke   func()
+	unregHost     func()
+	unregPresence func()
+	serveErrCh    chan error
 }
 
 // ServerOptions configures the WebSocket RPC server.
@@ -134,6 +135,10 @@ func (s *Server) serveListener(ln net.Listener, scheme string) (string, error) {
 	if s.unregHost == nil && s.eng != nil {
 		s.unregHost = s.eng.AddHostHook(s.broadcastHostEvent)
 	}
+	// Device management lives on the loopback listener, so only it reports device presence.
+	if s.unregPresence == nil && s.tokens != nil && s.loopbackOnly {
+		s.unregPresence = s.tokens.AddPresenceHook(s.broadcastCredentialsChanged)
+	}
 	s.ln = ln
 	s.httpSrv = &http.Server{
 		Handler:           mux,
@@ -180,6 +185,8 @@ func (s *Server) Close(ctx context.Context) error {
 	s.unregRevoke = nil
 	unregHostHook := s.unregHost
 	s.unregHost = nil
+	unregPresence := s.unregPresence
+	s.unregPresence = nil
 	active := make([]*clientConn, 0, len(s.conns))
 	for cc := range s.conns {
 		active = append(active, cc)
@@ -191,6 +198,9 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	if unregHostHook != nil {
 		unregHostHook()
+	}
+	if unregPresence != nil {
+		unregPresence()
 	}
 	if ln != nil {
 		_ = ln.Close()
@@ -232,6 +242,27 @@ func (s *Server) broadcastHostEvent(ev protocol.SessionEvent) {
 	targets := make([]*clientConn, 0, len(s.conns))
 	for cc := range s.conns {
 		targets = append(targets, cc)
+	}
+	s.mu.Unlock()
+	for _, cc := range targets {
+		cc.enqueue(msg)
+	}
+}
+
+// broadcastCredentialsChanged tells loopback admins to reload the device list; paired devices
+// never learn about each other.
+func (s *Server) broadcastCredentialsChanged() {
+	raw, err := json.Marshal(protocol.SessionEvent{Kind: protocol.EventCredentialsChanged})
+	if err != nil {
+		return
+	}
+	msg := protocol.RPCMessage{JSONRPC: protocol.JSONRPCVersion, Method: protocol.MethodSessionEvent, Params: raw}
+	s.mu.Lock()
+	var targets []*clientConn
+	for cc := range s.conns {
+		if cc.isAdmin {
+			targets = append(targets, cc)
+		}
 	}
 	s.mu.Unlock()
 	for _, cc := range targets {
@@ -338,12 +369,18 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	s.conns[cc] = struct{}{}
 	s.mu.Unlock()
+	// Presence tracks paired devices; the local admin's own connections are not devices.
+	detach := func() {}
+	if !isAdmin {
+		detach = s.tokens.Attach(clientID)
+	}
 
 	defer func() {
 		cc.cleanup()
 		s.mu.Lock()
 		delete(s.conns, cc)
 		s.mu.Unlock()
+		detach()
 	}()
 
 	go cc.writeLoop()
@@ -577,6 +614,9 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		if err != nil {
 			c.sendMappedError(req.ID, err)
 			return
+		}
+		for i := range creds {
+			creds[i].Online = c.srv.tokens.Online(creds[i].ID)
 		}
 		c.sendResult(req.ID, protocol.TokenListResult{Credentials: creds})
 

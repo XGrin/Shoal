@@ -783,7 +783,12 @@ type Credential struct {
 	Label     string     `json:"label"`
 	CreatedAt time.Time  `json:"created_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	// Online reports an authenticated connection using this credential right now.
+	Online bool `json:"online,omitempty"`
 }
+
+// EventCredentialsChanged tells local loopback admins that a paired device connected or disconnected.
+const EventCredentialsChanged EventKind = "auth.credentials.changed"
 
 type TokenCreateParams struct {
 	Label string `json:"label"`

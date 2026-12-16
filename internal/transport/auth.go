@@ -87,6 +87,10 @@ type TokenStore struct {
 	entries     map[string]*tokenEntry
 	nextHookID  uint64
 	revokeHooks map[uint64]func(clientID string)
+	// online counts authenticated connections per credential across every listener sharing
+	// this store, so the loopback admin sees devices connected to the remote listener.
+	online        map[string]int
+	presenceHooks map[uint64]func()
 }
 
 func NewTokenStore() *TokenStore {
@@ -266,6 +270,75 @@ func (s *TokenStore) Revoke(clientID string) bool {
 		}
 	}
 	return ok
+}
+
+// Attach records an authenticated connection for clientID until the returned func is called.
+// Presence hooks run when the credential goes online or offline.
+func (s *TokenStore) Attach(clientID string) func() {
+	s.mu.Lock()
+	if s.online == nil {
+		s.online = make(map[string]int)
+	}
+	s.online[clientID]++
+	hooks := s.presenceChangedLocked(s.online[clientID] == 1)
+	s.mu.Unlock()
+	runHooks(hooks)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			s.online[clientID]--
+			gone := s.online[clientID] == 0
+			if gone {
+				delete(s.online, clientID)
+			}
+			hooks := s.presenceChangedLocked(gone)
+			s.mu.Unlock()
+			runHooks(hooks)
+		})
+	}
+}
+
+func (s *TokenStore) presenceChangedLocked(changed bool) []func() {
+	if !changed {
+		return nil
+	}
+	hooks := make([]func(), 0, len(s.presenceHooks))
+	for _, h := range s.presenceHooks {
+		hooks = append(hooks, h)
+	}
+	return hooks
+}
+
+func runHooks(hooks []func()) {
+	for _, h := range hooks {
+		h()
+	}
+}
+
+// Online reports whether clientID has an authenticated connection right now.
+func (s *TokenStore) Online(clientID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.online[clientID] > 0
+}
+
+// AddPresenceHook registers fn to run whenever a credential goes online or offline and returns
+// an unregister function.
+func (s *TokenStore) AddPresenceHook(fn func()) func() {
+	s.mu.Lock()
+	if s.presenceHooks == nil {
+		s.presenceHooks = make(map[uint64]func())
+	}
+	s.nextHookID++
+	id := s.nextHookID
+	s.presenceHooks[id] = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.presenceHooks, id)
+		s.mu.Unlock()
+	}
 }
 
 // AuthRateLimiter bounds failed authentication attempts per remote IP within a sliding window.

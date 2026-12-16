@@ -235,6 +235,8 @@ type copySet struct {
 	LocalDeviceMeta        string
 	InvalidAddress         string
 	AddressRequired        string
+	DeviceOnline           string
+	DeviceOffline          string
 	EnterToSend            string
 	NewLine                string
 	Favorites              string
@@ -464,6 +466,8 @@ var copyZH = copySet{
 	LocalDeviceMeta:        "本机",
 	InvalidAddress:         "地址无效",
 	AddressRequired:        "请填写地址",
+	DeviceOnline:           "在线",
+	DeviceOffline:          "离线",
 	EnterToSend:            "回车发送",
 	NewLine:                "换行",
 	Favorites:              "收藏",
@@ -693,6 +697,8 @@ var copyEN = copySet{
 	LocalDeviceMeta:        "Local",
 	InvalidAddress:         "Invalid address",
 	AddressRequired:        "Enter an address",
+	DeviceOnline:           "Online",
+	DeviceOffline:          "Offline",
 	EnterToSend:            "Enter to send",
 	NewLine:                "New line",
 	Favorites:              "Favorites",
