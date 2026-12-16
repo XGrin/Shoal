@@ -79,7 +79,7 @@ jobs:
       - run: go build ./cmd/shoal
       - if: runner.os == 'macOS'
         run: make mobile-check ios-simulator
-      - if: runner.os == 'Linux'
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: make android
   gate:
     name: CI Gate
