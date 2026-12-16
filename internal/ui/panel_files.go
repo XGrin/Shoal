@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -426,6 +427,9 @@ func (p *workspacePanel) filesView() {
 						func() string { return p.tr("已复制", "Copied") },
 						func() string { return sel },
 					)
+					if p.local && p.revealPath != nil && p.openPath != nil {
+						p.fileOpenMenu(sel)
+					}
 				})
 				if fs.loadingFile.Get() {
 					panelLoading(p.tr("正在加载…", "Loading…"))
@@ -462,6 +466,29 @@ func (p *workspacePanel) filesView() {
 		}
 		renderList()
 	})
+}
+
+// fileOpenMenu hands a local Engine's file to this device's file manager or
+// default app; remote files exist on another machine, so it stays local only.
+func (p *workspacePanel) fileOpenMenu(file string) {
+	abs := filepath.Join(p.dir, filepath.FromSlash(file))
+	menuTriggerRow().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(7), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).Label(p.tr("打开", "Open")).
+		PopoverMenuButton(func(m *myui.Menu) {
+			styleActionMenu(m)
+			actionMenu(m, []pickerAction{
+				{label: showInFileManagerLabel(p.panelTarget.lang), icon: icFolder, run: func() { p.revealPath(abs) }},
+				{label: p.tr("用默认应用打开", "Open with default app"), icon: icExternal, run: func() {
+					if err := p.openPath(abs); err != nil {
+						p.notifyToast(p.tr("无法打开文件", "Couldn't open the file")+": "+err.Error(), "error")
+					}
+				}},
+			})
+		}, myui.PopoverMenuButtonOptions{Placement: myui.Placement{Align: s.End}}).
+		Children(func() { glyph(icExternal, 15, colBarInk) })
 }
 
 func panelEmptyCenter(ic *myui.SVG, text string) {

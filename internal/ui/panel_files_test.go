@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"errors"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -52,8 +55,16 @@ func openFilesPanelWide(t *testing.T, a *App) filesPanel {
 	return filesPanel{tt: tt, click: click, has: has, wait: wait}
 }
 
-func TestFilesPanelListToggle(t *testing.T) {
-	a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{Lang: LangZH})
+func TestFilesPanelListToggleAndOpenMenu(t *testing.T) {
+	var revealed, opened []string
+	var openErr error
+	a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{Lang: LangZH,
+		RevealPath: func(p string) { revealed = append(revealed, p) },
+		OpenPath: func(p string) error {
+			opened = append(opened, p)
+			return openErr
+		},
+	})
 	p := openFilesPanelWide(t, a)
 	fs := a.panelSessionFor(a.activePanelScopePeek()).files
 	previewShown := func() bool { return !p.has("选择一个文件以预览") && !p.has("正在加载…") }
@@ -71,6 +82,32 @@ func TestFilesPanelListToggle(t *testing.T) {
 	p.click("显示文件列表")
 	if fs.listHidden.Peek() || !p.has("刷新") || !p.has("隐藏文件列表") {
 		t.Fatal("list did not come back")
+	}
+
+	file := filepath.Join(a.currentPanelTarget().dir, "README.md")
+	revealLabel := showInFileManagerLabel(LangZH)
+	p.click("打开")
+	p.wait("用默认应用打开")
+	if !p.has(revealLabel) {
+		t.Fatalf("open menu lacks %q", revealLabel)
+	}
+	p.click("用默认应用打开")
+	if !slices.Equal(opened, []string{file}) {
+		t.Fatalf("opened %v, want %q", opened, file)
+	}
+	// A default app that cannot open the file reports through a toast.
+	openErr = errors.New("no default app")
+	p.click("打开")
+	p.click("用默认应用打开")
+	p.wait("无法打开文件: no default app")
+	if !slices.Equal(opened, []string{file, file}) {
+		t.Fatalf("opened %v after the failed attempt", opened)
+	}
+	a.ctx.CloseToast("")
+	p.click("打开")
+	p.click(revealLabel)
+	if !slices.Equal(revealed, []string{file}) {
+		t.Fatalf("revealed %v, want %q", revealed, file)
 	}
 
 	// A hidden list stays hidden across files, but an empty preview brings it back.

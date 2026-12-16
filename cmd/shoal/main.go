@@ -45,6 +45,7 @@ func main() {
 
 	cleanupAttachments := initAttachmentActions(&opts)
 	opts.RevealPath = mygo.Shell.ShowItemInFolder
+	opts.OpenPath = mygo.Shell.OpenPath
 	c, cleanup := initClient(bf, &opts)
 	var app *shoalui.App
 	var once sync.Once
