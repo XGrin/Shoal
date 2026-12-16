@@ -62,7 +62,7 @@ func worktrees(ctx context.Context, root string) ([]protocol.Worktree, error) {
 				tree.Head = hash
 			}
 			if value, ok := strings.CutPrefix(field, "worktree "); ok {
-				tree.Path = value
+				tree.Path = filepath.FromSlash(value)
 			}
 			if value, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
 				tree.Branch = value

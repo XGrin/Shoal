@@ -412,7 +412,11 @@ func (e *Engine) ConfigureProvider(params protocol.ProviderConfigureParams) (pro
 		if err != nil || st.IsDir() {
 			return protocol.Capabilities{}, fmt.Errorf("invalid executable target: %s", cleanPath)
 		}
-		if runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0 {
+		executable := st.Mode().Perm()&0o111 != 0
+		if runtime.GOOS == "windows" {
+			executable = slices.Contains([]string{".exe", ".com", ".bat", ".cmd"}, strings.ToLower(filepath.Ext(resolved)))
+		}
+		if !executable {
 			return protocol.Capabilities{}, fmt.Errorf("file is not executable: %s", cleanPath)
 		}
 		cleanPath = resolved

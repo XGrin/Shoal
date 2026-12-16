@@ -677,9 +677,9 @@ func TestEngineConfigureAndInstallProviderValidation(t *testing.T) {
 	}
 
 	// Persist valid executable path and verify restoration across Engine restart.
-	customBin := filepath.Join(dataDir, "custom-codex")
-	if err := os.WriteFile(customBin, []byte("#!/bin/sh\necho 0.177.0\n"), 0o755); err != nil {
-		t.Fatalf("write customBin: %v", err)
+	customBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	cap, err := eng.ConfigureProvider(protocol.ProviderConfigureParams{
 		Provider:   protocol.ProviderCodex,
