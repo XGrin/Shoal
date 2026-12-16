@@ -24,6 +24,7 @@ type panelFilesState struct {
 	fileContent *myui.Signal[string]
 	loadingDir  *myui.Signal[bool]
 	loadingFile *myui.Signal[bool]
+	listHidden  *myui.Signal[bool]
 	dirErr      *myui.Signal[string]
 	fileErr     *myui.Signal[string]
 	dirSeq      uint64
@@ -41,6 +42,7 @@ func newPanelFilesState() *panelFilesState {
 		fileContent: myui.NewSignal(""),
 		loadingDir:  myui.NewSignal(false),
 		loadingFile: myui.NewSignal(false),
+		listHidden:  myui.NewSignal(false),
 		dirErr:      myui.NewSignal(""),
 		fileErr:     myui.NewSignal(""),
 	}
@@ -388,14 +390,21 @@ func (p *workspacePanel) filesView() {
 					panelEmptyCenter(icFile, p.tr("选择一个文件以预览", "Select a file to view"))
 					return
 				}
-				myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 					s.Height(36), s.Padding(0, 8), s.Gap(6), s.NoShrink(true),
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 				).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
 						if showBack {
 							iconBtn(icArrowLeft, p.tr("返回", "Back"), func() { fs.selected.Set("") })
+						} else {
+							listToggle := func() string {
+								if fs.listHidden.Get() {
+									return p.tr("显示文件列表", "Show file list")
+								}
+								return p.tr("隐藏文件列表", "Hide file list")
+							}
+							iconBtn(icPanelLeft, listToggle, func() { fs.listHidden.Update(func(v bool) bool { return !v }) }).Tooltip(listToggle)
 						}
 						glyph(icFile, 14, colTextSecondary)
 						myui.Text(sel).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
@@ -423,10 +432,12 @@ func (p *workspacePanel) filesView() {
 	myui.Dynamic(func() {
 		if p.isWide() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				// The list yields its room to the preview only while a file is open;
+				// an empty preview keeps the picker reachable.
 				myui.Column().Style(
 					s.Width(260), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
 					s.BorderWidth(0, 1, 0, 0), s.BorderColor(colHairline),
-				).Children(renderList)
+				).Hidden(func() bool { return fs.listHidden.Get() && fs.selected.Get() != "" }).Children(renderList)
 				renderPreview(false)
 			})
 			return

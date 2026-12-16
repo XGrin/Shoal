@@ -1,0 +1,87 @@
+package ui
+
+import (
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	myui "github.com/egoist/mygo/ui"
+)
+
+type filesPanel struct {
+	tt    *myui.Tester
+	click func(string)
+	has   func(string) bool
+	wait  func(string)
+}
+
+// openFilesPanelWide opens the file viewer in the wide layout with README.md previewed.
+func openFilesPanelWide(t *testing.T, a *App) filesPanel {
+	t.Helper()
+	tt := newUITester(t, a.View, 1400, 840)
+	t.Cleanup(tt.Close)
+	settleFrames(tt)
+	has := func(label string) bool {
+		_, ok := tt.Find(label)
+		return ok
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v\ntexts=%v", label, err, tt.Texts())
+		}
+		settlePanelAnim(tt)
+	}
+	wait := func(label string) {
+		t.Helper()
+		waitForUI(t, tt, 2*time.Second, label, func() bool { return has(label) })
+		settlePanelAnim(tt)
+	}
+	click("右侧边栏")
+	click("文件查看器")
+	wait("README.md")
+	click("放大面板")
+	wait("刷新")
+	click("README.md")
+	wait("隐藏文件列表")
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+	waitForUI(t, tt, time.Second, "file preview", func() bool {
+		return fs.selected.Peek() == "README.md" && !fs.loadingFile.Peek() && fs.fileContent.Peek() != ""
+	})
+	settleFrames(tt)
+	return filesPanel{tt: tt, click: click, has: has, wait: wait}
+}
+
+func TestFilesPanelListToggle(t *testing.T) {
+	a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{Lang: LangZH})
+	p := openFilesPanelWide(t, a)
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+	previewShown := func() bool { return !p.has("选择一个文件以预览") && !p.has("正在加载…") }
+	if !p.has("刷新") || !previewShown() {
+		t.Fatal("wide layout should show the list beside the preview")
+	}
+
+	p.click("隐藏文件列表")
+	if !fs.listHidden.Peek() || p.has("刷新") {
+		t.Fatal("list stayed visible after hiding")
+	}
+	if !previewShown() || !p.has("显示文件列表") {
+		t.Fatal("hiding the list lost the preview or its way back")
+	}
+	p.click("显示文件列表")
+	if fs.listHidden.Peek() || !p.has("刷新") || !p.has("隐藏文件列表") {
+		t.Fatal("list did not come back")
+	}
+
+	// A hidden list stays hidden across files, but an empty preview brings it back.
+	p.click("隐藏文件列表")
+	p.click("还原面板")
+	p.wait("返回")
+	p.click("返回")
+	p.wait("刷新")
+	p.click("放大面板")
+	p.wait("选择一个文件以预览")
+	if !p.has("刷新") || !fs.listHidden.Peek() {
+		t.Fatalf("empty wide preview must keep the list reachable (hidden=%v)", fs.listHidden.Peek())
+	}
+}
