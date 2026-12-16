@@ -244,7 +244,14 @@ func (s *Server) broadcastHostEvent(ev protocol.SessionEvent) {
 		targets = append(targets, cc)
 	}
 	s.mu.Unlock()
+	// Lifecycle events also travel on every subscription of their session, in sequence
+	// order. A connection holding such a subscription is skipped: the direct copy can
+	// overtake the subscription's backlog and the client reads the gap as lost events.
+	lifecycle := protocol.IsLifecycleEvent(ev.Kind)
 	for _, cc := range targets {
+		if lifecycle && cc.subscribedTo(ev.SessionID) {
+			continue
+		}
 		cc.enqueue(msg)
 	}
 }
@@ -433,6 +440,17 @@ func (c *clientConn) cleanup() {
 	c.subs = make(map[string]*engine.Subscription)
 	c.subMu.Unlock()
 	_ = c.ws.Close(websocket.StatusNormalClosure, "")
+}
+
+func (c *clientConn) subscribedTo(sessionID string) bool {
+	c.subMu.Lock()
+	defer c.subMu.Unlock()
+	for _, sub := range c.subs {
+		if sub.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *clientConn) enqueue(msg protocol.RPCMessage) bool {

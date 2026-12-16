@@ -267,3 +267,123 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 		t.Fatal("expected deterministic clientID across restarts for same bearer token")
 	}
 }
+
+// A connection subscribed to a session receives its lifecycle events through that
+// subscription only, in sequence order. Sending the broadcast copy as well lets it overtake
+// the subscription's backlog, and a client reads the resulting sequence gap as lost events
+// and replaces live delivery with a snapshot, which never reports in-flight transcript items.
+func TestLifecycleBroadcastSkipsSubscribedConnections(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddToken("test-cli", tok)
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	subscribed, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial subscribed: %v", err)
+	}
+	defer subscribed.Close()
+	bystander, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial bystander: %v", err)
+	}
+	defer bystander.Close()
+	sess, err := bystander.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := subscribed.Subscribe(ctx, sess.ID, 0); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+
+	// Both clients keep draining: an undrained event channel blocks RPC responses.
+	var mu sync.Mutex
+	received := map[*RPCClient][]protocol.SessionEvent{}
+	for _, c := range []*RPCClient{subscribed, bystander} {
+		go func(c *RPCClient) {
+			for ev := range c.Events() {
+				mu.Lock()
+				received[c] = append(received[c], ev)
+				mu.Unlock()
+			}
+		}(c)
+	}
+	has := func(events []protocol.SessionEvent, kind protocol.EventKind) bool {
+		for _, ev := range events {
+			if ev.SessionID == sess.ID && ev.Kind == kind {
+				return true
+			}
+		}
+		return false
+	}
+
+	if _, err := bystander.StartTurn(ctx, protocol.TurnStartParams{SessionID: sess.ID, RequestID: "turn-1", Input: protocol.TurnInput{Text: "hello"}}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	for _, c := range []*RPCClient{subscribed, bystander} {
+		for {
+			mu.Lock()
+			done := has(received[c], protocol.EventTurnStarted)
+			mu.Unlock()
+			if done {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for turn.started")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+
+	func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !has(received[bystander], protocol.EventTurnAccepted) {
+			t.Error("connection without a subscription did not receive the turn.accepted broadcast")
+		}
+		if has(received[bystander], protocol.EventMessageCreated) {
+			t.Error("connection without a subscription received transcript event message.created")
+		}
+		if !has(received[subscribed], protocol.EventMessageCreated) {
+			t.Error("subscribed connection did not receive transcript event message.created")
+		}
+		counts := map[protocol.EventKind]int{}
+		var lastSeq int64
+		for _, ev := range received[subscribed] {
+			if ev.SessionID != sess.ID || !protocol.IsLifecycleEvent(ev.Kind) {
+				continue
+			}
+			counts[ev.Kind]++
+			if ev.Seq <= lastSeq {
+				t.Errorf("subscribed connection received %s (seq %d) after seq %d; lifecycle events must arrive once, in sequence", ev.Kind, ev.Seq, lastSeq)
+			}
+			lastSeq = ev.Seq
+		}
+		for _, kind := range []protocol.EventKind{protocol.EventTurnAccepted, protocol.EventTurnStarted} {
+			if counts[kind] != 1 {
+				t.Errorf("subscribed connection received %s %d times, want exactly once", kind, counts[kind])
+			}
+		}
+	}()
+}
