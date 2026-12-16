@@ -2889,8 +2889,10 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		return nil, true
 	}
 
-	// Enforce strict contiguous seq application: ignore duplicates, resync on gap.
-	if ev.Seq <= sc.lastAppliedSeq {
+	// A completed snapshot has no active turn and omits the failure reason.
+	// Its matching broadcast can still supply that detail exactly once.
+	missingFailure := ev.Kind == protocol.EventTurnFailed && sc.session.State == SessionIdle && sc.failedSeq == 0
+	if ev.Seq < sc.lastAppliedSeq || (ev.Seq == sc.lastAppliedSeq && !missingFailure) {
 		return nil, false
 	}
 	if sc.loaded && ev.Seq > sc.lastAppliedSeq+1 {
@@ -3351,8 +3353,14 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 	nextMap := make(map[string]*sessionCache, len(list))
 	nextOrder := make([]string, 0, len(list))
 	for _, ps := range list {
+		nextOrder = append(nextOrder, ps.ID)
 		sess := convertProtocolSession(hc.host.ID, ps)
 		if existing, ok := hc.sessions[ps.ID]; ok {
+			// A directory request can finish after a newer lifecycle event.
+			if ps.LastSeq < max(existing.lastAppliedSeq, existing.failedSeq) {
+				nextMap[ps.ID] = existing
+				continue
+			}
 			sess.Draft = existing.session.Draft
 			if ps.LastSeq < existing.titleSeq {
 				sess.Title = existing.session.Title
@@ -3379,7 +3387,6 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 				pendingApprovals: make(map[string]bool),
 			}
 		}
-		nextOrder = append(nextOrder, ps.ID)
 	}
 	// Preserve cached on-demand side chats whose parent still exists across directory refreshes without adding them to main sessionOrder.
 	for id, existing := range hc.sessions {
