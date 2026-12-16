@@ -370,7 +370,7 @@ func TestSessionToolsListSearchReadAndLazyMentionPrompt(t *testing.T) {
 	}
 	select {
 	case in := <-promptCh:
-		if !strings.Contains(in.Text, "Attached files (local files — open them to view):\n- ") || !strings.Contains(in.Text, "/1-spec.txt") || strings.Contains(in.Text, "spec content") {
+		if !strings.Contains(in.Text, "Attached files (local files — open them to view):\n- ") || !strings.Contains(in.Text, filepath.FromSlash("/1-spec.txt")) || strings.Contains(in.Text, "spec content") {
 			t.Fatalf("unexpected pure-attachment prompt: %s", in.Text)
 		}
 	case <-time.After(3 * time.Second):

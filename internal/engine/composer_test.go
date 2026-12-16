@@ -84,7 +84,7 @@ func TestJournalRecordsAttachmentNames(t *testing.T) {
 		}
 		select {
 		case in := <-prompts:
-			if strings.Contains(in.Text, "📎") || !strings.Contains(in.Text, "/1-ref.txt") || !strings.Contains(in.Text, "/2-keep_this_instruction.txt") {
+			if strings.Contains(in.Text, "📎") || !strings.Contains(in.Text, filepath.FromSlash("/1-ref.txt")) || !strings.Contains(in.Text, filepath.FromSlash("/2-keep_this_instruction.txt")) {
 				t.Fatalf("prompt %q", in.Text)
 			}
 		case <-time.After(3 * time.Second):

@@ -676,10 +676,11 @@ func TestPiPermissionGateMatchesT3Hardening(t *testing.T) {
 		t.Fatalf("os.Symlink dangling: %v", err)
 	}
 
+	const importGate = `import { pathToFileURL } from "node:url";
+const { default: gate } = await import(pathToFileURL(process.env.SHOAL_PI_EXTENSION_PATH));`
 	script := `
 import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
-import gate from ` + fmt.Sprintf("%q", gatePath) + `;
+` + importGate + `;
 
 const ws = process.env.SHOAL_PI_WORKSPACE_ROOT;
 let hook;
@@ -775,7 +776,7 @@ assert.match(calls[calls.length - 1].message, /more characters not shown \(sha25
 	// Also verify read-only mode blocks bash/edit/spoofed tools and full-access allows bash.
 	roScript := `
 import assert from "node:assert/strict";
-import gate from ` + fmt.Sprintf("%q", gatePath) + `;
+` + importGate + `;
 let hook;
 const tools = [
   { name: "read", sourceInfo: { source: "builtin", path: "builtin:read" } },
@@ -794,7 +795,7 @@ assert.equal(blocked?.block, true);
 
 	faScript := `
 import assert from "node:assert/strict";
-import gate from ` + fmt.Sprintf("%q", gatePath) + `;
+` + importGate + `;
 let hook;
 gate({ registerTool() {}, getAllTools: () => [], on(ev, fn) { if (ev === "tool_call") hook = fn; } });
 assert.equal(await hook({ toolName: "bash", input: { command: "echo ok" } }, { cwd: process.env.SHOAL_PI_WORKSPACE_ROOT, hasUI: false }), undefined);

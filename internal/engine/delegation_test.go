@@ -21,7 +21,7 @@ func TestSubagentWaitAndAutomaticWake(t *testing.T) {
 	parentAdapter := &scriptAdapter{
 		provider: protocol.ProviderPi, opened: make(chan *scriptSession, 2), prompts: make(chan string, 3),
 	}
-	childAdapter := &scriptAdapter{provider: protocol.ProviderCodex, opened: make(chan *scriptSession, 2)}
+	childAdapter := &scriptAdapter{provider: protocol.ProviderCodex, opened: make(chan *scriptSession, 2), prompts: make(chan string, 1)}
 	e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{parentAdapter, childAdapter}})
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +54,7 @@ func TestSubagentWaitAndAutomaticWake(t *testing.T) {
 		t.Fatalf("incorrect child session: %+v", child)
 	}
 	childProcess := readSubagentTestValue(t, childAdapter.opened)
+	readSubagentTestValue(t, childAdapter.prompts)
 
 	parentProcess.events <- harness.Event{Kind: harness.EventTurnCompleted}
 	for {

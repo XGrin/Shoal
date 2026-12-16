@@ -117,7 +117,7 @@ func TestComposerAcrossEngine(t *testing.T) {
 	select {
 	case text := <-prompts:
 		// The Agent reads the attachment by path; its body never enters the prompt.
-		if !strings.Contains(text, "/1-ref.txt") || strings.Contains(text, "private attachment body") {
+		if !strings.Contains(text, filepath.FromSlash("/1-ref.txt")) || strings.Contains(text, "private attachment body") {
 			t.Fatalf("attachment prompt: %s", text)
 		}
 	case <-ctx.Done():

@@ -20,6 +20,7 @@ func TestRepositoryPanel(t *testing.T) {
 		}
 	}
 	git("init", "-b", "main")
+	git("config", "core.autocrlf", "false")
 	git("config", "user.name", "Test")
 	git("config", "user.email", "test@example.invalid")
 	remote := t.TempDir()
