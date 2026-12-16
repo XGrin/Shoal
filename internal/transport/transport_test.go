@@ -387,3 +387,165 @@ func TestLifecycleBroadcastSkipsSubscribedConnections(t *testing.T) {
 		}
 	}()
 }
+
+// The window between the Engine registering a session.subscribe subscription and the connection
+// recording it is closed as well: a connection still subscribing is skipped by lifecycle
+// broadcasts, since the subscription's replay and live queue already carry every event from
+// then on. Otherwise the direct copy is enqueued ahead of the replay, and a client reads the
+// sequence gap as lost events and falls back to a snapshot.
+func TestLifecycleBroadcastSkipsConnectionSubscribing(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddToken("test-cli", tok)
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	// Hold the subscribing connection inside the window while the test publishes a turn.
+	inWindow := make(chan struct{})
+	resume := make(chan struct{})
+	srv.subscribeRegistered = func() {
+		close(inWindow)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	subscribed, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial subscribed: %v", err)
+	}
+	defer subscribed.Close()
+	bystander, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial bystander: %v", err)
+	}
+	defer bystander.Close()
+	sess, err := bystander.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	// An Engine-side observer sees each event only once its broadcast has completed.
+	observer, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("eng.Subscribe observer: %v", err)
+	}
+	defer observer.Close()
+
+	// Both clients keep draining: an undrained event channel blocks RPC responses.
+	var mu sync.Mutex
+	received := map[*RPCClient][]protocol.SessionEvent{}
+	for _, c := range []*RPCClient{subscribed, bystander} {
+		go func(c *RPCClient) {
+			for ev := range c.Events() {
+				mu.Lock()
+				received[c] = append(received[c], ev)
+				mu.Unlock()
+			}
+		}(c)
+	}
+	// receivedAll reports whether the subscribing client has seen every event the observer recorded.
+	receivedAll := func(published []protocol.SessionEvent) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		got := map[int64]bool{}
+		for _, ev := range received[subscribed] {
+			if ev.SessionID == sess.ID {
+				got[ev.Seq] = true
+			}
+		}
+		for _, ev := range published {
+			if !got[ev.Seq] {
+				return false
+			}
+		}
+		return true
+	}
+
+	subscribeErr := make(chan error, 1)
+	go func() {
+		_, err := subscribed.Subscribe(ctx, sess.ID, 0)
+		subscribeErr <- err
+	}()
+	select {
+	case <-inWindow:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for session.subscribe to register at the Engine")
+	}
+
+	// StartTurn publishes turn.accepted and message.created before returning and turn.started
+	// right after from the turn goroutine; turn.started on the observer means every broadcast
+	// of this phase has finished, all of it inside the window.
+	if _, err := bystander.StartTurn(ctx, protocol.TurnStartParams{SessionID: sess.ID, RequestID: "turn-1", Input: protocol.TurnInput{Text: "hello"}}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	var published []protocol.SessionEvent
+	for ev := range observer.Events {
+		published = append(published, ev)
+		if ev.Kind == protocol.EventTurnStarted {
+			break
+		}
+	}
+	close(resume)
+	select {
+	case err := <-subscribeErr:
+		if err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for session.subscribe result")
+	}
+	// Only the subscription delivers message.created, so once everything published inside the
+	// window has arrived the replay has run; a direct copy shows up as a duplicate or as a
+	// lifecycle event ahead of the replay.
+	for !receivedAll(published) {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the turn's events")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	func() {
+		mu.Lock()
+		defer mu.Unlock()
+		counts := map[protocol.EventKind]int{}
+		var lastSeq int64
+		for _, ev := range received[subscribed] {
+			if ev.SessionID != sess.ID {
+				continue
+			}
+			counts[ev.Kind]++
+			if !protocol.IsLifecycleEvent(ev.Kind) {
+				continue
+			}
+			if ev.Seq <= lastSeq {
+				t.Errorf("subscribing connection received %s (seq %d) after seq %d; lifecycle events must arrive once, in sequence", ev.Kind, ev.Seq, lastSeq)
+			}
+			lastSeq = ev.Seq
+		}
+		for _, kind := range []protocol.EventKind{protocol.EventTurnAccepted, protocol.EventMessageCreated, protocol.EventTurnStarted} {
+			if counts[kind] != 1 {
+				t.Errorf("subscribing connection received %s %d times, want exactly once", kind, counts[kind])
+			}
+		}
+	}()
+}

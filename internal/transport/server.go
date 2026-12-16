@@ -52,6 +52,11 @@ type Server struct {
 	unregHost     func()
 	unregPresence func()
 	serveErrCh    chan error
+
+	// subscribeRegistered, when set, runs after the Engine has registered a session.subscribe
+	// subscription and before the connection records it. Only tests set it, to publish
+	// lifecycle events inside that window deterministically.
+	subscribeRegistered func()
 }
 
 // ServerOptions configures the WebSocket RPC server.
@@ -245,8 +250,8 @@ func (s *Server) broadcastHostEvent(ev protocol.SessionEvent) {
 	}
 	s.mu.Unlock()
 	// Lifecycle events also travel on every subscription of their session, in sequence
-	// order. A connection holding such a subscription is skipped: the direct copy can
-	// overtake the subscription's backlog and the client reads the gap as lost events.
+	// order. A connection holding or establishing such a subscription is skipped: the direct
+	// copy can overtake the subscription's backlog and the client reads the gap as lost events.
 	lifecycle := protocol.IsLifecycleEvent(ev.Kind)
 	for _, cc := range targets {
 		if lifecycle && cc.subscribedTo(ev.SessionID) {
@@ -348,15 +353,16 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 
 	connCtx, connCancel := context.WithCancel(context.Background())
 	cc := &clientConn{
-		srv:      s,
-		clientID: clientID,
-		isAdmin:  isAdmin,
-		ws:       ws,
-		ctx:      connCtx,
-		cancel:   connCancel,
-		sendCh:   make(chan []byte, ClientSendQueueSize),
-		asyncSem: make(chan struct{}, maxAsyncRPCsPerConn),
-		subs:     make(map[string]*engine.Subscription),
+		srv:         s,
+		clientID:    clientID,
+		isAdmin:     isAdmin,
+		ws:          ws,
+		ctx:         connCtx,
+		cancel:      connCancel,
+		sendCh:      make(chan []byte, ClientSendQueueSize),
+		asyncSem:    make(chan struct{}, maxAsyncRPCsPerConn),
+		subs:        make(map[string]*engine.Subscription),
+		subscribing: make(map[string]struct{}),
 	}
 
 	// Re-verify closing state and token revocation under s.mu before registering cc so a
@@ -407,9 +413,10 @@ type clientConn struct {
 	sendCh   chan []byte
 	asyncSem chan struct{}
 
-	subMu     sync.Mutex
-	subs      map[string]*engine.Subscription
-	closeOnce sync.Once
+	subMu       sync.Mutex
+	subs        map[string]*engine.Subscription
+	subscribing map[string]struct{}
+	closeOnce   sync.Once
 }
 
 func (c *clientConn) runAsync(reqID json.RawMessage, fn func()) {
@@ -445,6 +452,12 @@ func (c *clientConn) cleanup() {
 func (c *clientConn) subscribedTo(sessionID string) bool {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
+	// A session being subscribed to counts as well: the Engine registers the subscription's live
+	// queue before replaying, so from that point on the subscription carries every event and a
+	// direct copy could only overtake the replay.
+	if _, ok := c.subscribing[sessionID]; ok {
+		return true
+	}
 	for _, sub := range c.subs {
 		if sub.SessionID == sessionID {
 			return true
@@ -1069,19 +1082,30 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		}
 		c.subMu.Lock()
 		tooMany := len(c.subs) >= MaxSubscriptionsPerConn
+		if !tooMany {
+			c.subscribing[p.SessionID] = struct{}{}
+		}
 		c.subMu.Unlock()
 		if tooMany {
 			c.sendError(req.ID, protocol.ErrCodeInvalidRequest, "too many active subscriptions on connection")
 			return
 		}
 		sub, err := c.srv.eng.Subscribe(p.SessionID, p.AfterSeq)
+		if c.srv.subscribeRegistered != nil {
+			c.srv.subscribeRegistered()
+		}
+		// Hand over from subscribing to subscribed under one lock, so a lifecycle broadcast never
+		// finds the connection in neither state.
+		c.subMu.Lock()
+		delete(c.subscribing, p.SessionID)
+		if err == nil {
+			c.subs[sub.ID] = sub
+		}
+		c.subMu.Unlock()
 		if err != nil {
 			c.sendMappedError(req.ID, err)
 			return
 		}
-		c.subMu.Lock()
-		c.subs[sub.ID] = sub
-		c.subMu.Unlock()
 
 		c.sendResult(req.ID, protocol.SessionSubscribeResult{
 			SubscriptionID: sub.ID,
