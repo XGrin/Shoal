@@ -2,12 +2,19 @@ package engine
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,16 +26,25 @@ func TestGitHubCLI(t *testing.T) {
 		t.Skip("POSIX test executable")
 	}
 	dir := t.TempDir()
+	cache := newGitHubHistoryCache("")
 	const script = `#!/bin/sh
 case "$1 $2 $3" in
 "api graphql -f")
-  echo '{"data":{"resource":{"related":{"nodes":[{"url":"https://github.com/a/b/pull/1","title":"Fix it","state":"MERGED"}]},"timelineItems":{"nodes":[{"kind":"CrossReferencedEvent","source":{"url":"https://github.com/a/b/pull/1"}},{"kind":"AssignedEvent","assignee":{"login":"d"}}]}}}}' ;;
+  case "$4" in
+  *issueOrPullRequest*)
+    if test "$ONLY_MISSING" = 1; then echo '{"data":{"r0":{"item":null}},"errors":[{"type":"NOT_FOUND"}]}'; exit 1; fi
+    echo '{"data":{"r0":{"item":{"state":"CLOSED","stateReason":"COMPLETED"}},"r1":{"item":null},"r2":{"item":{"state":"OPEN","isDraft":true}}},"errors":[{"type":"NOT_FOUND"}]}'
+    exit 1 ;;
+  esac
+  case "$6" in url=https://github.com/A/B/*) ;; *) exit 6 ;; esac
+  echo '{"data":{"resource":{"related":{"nodes":[{"url":"https://github.com/a/b/pull/1","title":"Fix it","state":"MERGED"}]},"timelineItems":{"nodes":[{"kind":"CrossReferencedEvent","source":{"url":"https://github.com/a/b/pull/1"}},{"kind":"AssignedEvent","actor":{"login":"Alice","avatarUrl":"https://avatars.githubusercontent.com/u/1?s=40"},"assignee":{"login":"d"}}]}}}}' ;;
 "api graphql --input")
   read -r query
   case "$query" in *associatedPullRequests*) ;; *) exit 5 ;; esac
-  echo '{"data":{"repository":{"c0":{"oid":"abc","associatedPullRequests":{"nodes":[{"number":123}]},"author":{"avatarUrl":"https://example.invalid/avatar"}},"c1":null}}}' ;;
-"pr view https://github.com/a/b/pull/1") echo '{"title":"PR","statusCheckRollup":[{"name":"test","conclusion":"SUCCESS"}]}' ;;
-"issue view https://github.com/a/b/issues/2") echo '{"title":"Issue","labels":[{"name":"bug"}]}' ;;
+  echo '{"data":{"repository":{"c0":{"oid":"abc","associatedPullRequests":{"nodes":[{"url":"https://github.com/Upstream/b/pull/123"}]},"author":{"avatarUrl":"https://example.invalid/avatar"}},"c1":null}}}' ;;
+"pr view https://github.com/a/b/pull/1") echo '{"url":"https://github.com/A/B/pull/1","title":"PR","statusCheckRollup":[{"name":"test","conclusion":"SUCCESS"}]}' ;;
+"issue view https://github.com/a/b/issues/9") echo '{"url":"https://github.com/a/new/issues/10"}' ;;
+"issue view https://github.com/a/b/issues/2") echo '{"url":"https://github.com/A/B/issues/2","title":"Issue","labels":[{"name":"bug"}]}' ;;
 "pr diff https://github.com/a/b/pull/1") echo '+hello' ;;
 "pr review https://github.com/a/b/pull/1"|"issue comment https://github.com/a/b/issues/2")
   read -r body
@@ -41,17 +57,34 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	links := []string{"https://github.com/a/b/issues/31", "https://github.com/a/b/issues/404", "https://github.com/x/y/pull/3"}
+	refs, err := githubLinkedStatuses(t.Context(), links)
+	if err != nil || len(refs) != 2 || refs[0].URL != links[0] || refs[0].StateReason != "COMPLETED" || refs[1].URL != links[2] || !refs[1].IsDraft {
+		t.Fatal(refs, err)
+	}
+	t.Setenv("ONLY_MISSING", "1")
+	if got, err := githubLinkedStatuses(t.Context(), links[1:2]); err != nil || len(got) != 0 {
+		t.Fatalf("missing item: %v %v", got, err)
+	}
 	history := protocol.RepositoryResult{GitHubOrigin: "https://github.com/a/b", History: []protocol.Revision{{ID: "abc"}, {ID: "def"}}}
-	if err := enrichHistory(t.Context(), &history); err != nil || history.History[0].Pull != 123 || history.History[1].Pull != 0 || history.AvatarErrors != 0 {
+	if err := enrichHistory(t.Context(), &history); err != nil || history.History[0].PullURL != "https://github.com/upstream/b/pull/123" || history.History[1].PullURL != "" || history.AvatarErrors != 0 {
 		t.Fatal(history, err)
 	}
+	key := githubAvatarKey("https://avatars.githubusercontent.com/u/1?s=40")
+	cache.putAvatar(key, []byte("cached"))
 	req := protocol.RepositoryRequest{GitHubURL: "https://github.com/a/b/pull/1", Action: "github.view"}
-	r, err := githubRequest(t.Context(), req)
-	if err != nil || len(r.GitHub.StatusCheckRollup) != 1 {
+	r, err := cache.githubRequest(t.Context(), req)
+	if err != nil || len(r.GitHub.StatusCheckRollup) != 1 || r.GitHub.TimelineError != "" || r.GitHub.AvatarKeys["Alice"] != key || string(r.Avatars[key]) != "cached" {
 		t.Fatal(r, err)
 	}
+	if _, err := cache.githubRequest(t.Context(), protocol.RepositoryRequest{Action: "github.view", GitHubURL: "https://github.com/a/b/pull/999"}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("unmapped CLI error: %v", err)
+	}
+	if _, _, err := readGitHubItem(t.Context(), "https://github.com/a/b/issues/9"); err == nil || !strings.Contains(err.Error(), "https://github.com/a/new/issues/10") {
+		t.Fatalf("transfer: %v", err)
+	}
 	req.Action = "github.diff"
-	r, err = githubRequest(t.Context(), req)
+	r, err = cache.githubRequest(t.Context(), req)
 	if err != nil || r.After != "+hello\n" {
 		t.Fatal(r, err)
 	}
@@ -60,20 +93,20 @@ esac
 	for _, scope := range []string{"request-changes", "approve", "comment"} {
 		req.Scope = scope
 		t.Setenv("EXPECTED_REVIEW", scope)
-		if _, err = githubRequest(t.Context(), req); err != nil {
+		if _, err = cache.githubRequest(t.Context(), req); err != nil {
 			t.Fatal(err)
 		}
 	}
 	req.GitHubURL = "https://github.com/a/b/issues/2"
-	if _, err = githubRequest(t.Context(), req); err == nil {
+	if _, err = cache.githubRequest(t.Context(), req); err == nil {
 		t.Fatal("issue review accepted")
 	}
 	req.Action = "github.comment"
-	if _, err = githubRequest(t.Context(), req); err != nil {
+	if _, err = cache.githubRequest(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
 	req.Action = "github.view"
-	r, err = githubRequest(t.Context(), req)
+	r, err = cache.githubRequest(t.Context(), req)
 	if err != nil || len(r.GitHub.Labels) != 1 || len(r.GitHub.Related) != 1 || len(r.GitHub.Events) != 2 || !r.GitHub.Related[0].Closing || r.GitHub.Events[1].Assignee.Login != "d" {
 		t.Fatal(r, err)
 	}
@@ -96,10 +129,60 @@ func TestAgentGitHubLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := e.sessionTools(ss.ID).Call(t.Context(), "shoal_link_github", []byte(`{"url":"https://github.com/a/b/issues/1"}`))
+	out, err := e.sessionTools(ss.ID).Call(t.Context(), "shoal_github_link", []byte(`{"url":"https://github.com/a/b/issues/1"}`))
 	if err != nil || out != `["https://github.com/a/b/issues/1"]` {
 		t.Fatal(out, err)
 	}
+	tools := e.sessionTools(ss.ID)
+	call := func(name, args string) string {
+		t.Helper()
+		got, err := tools.Call(t.Context(), name, []byte(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	const issue = `{"url":"https://github.com/a/b/issues/1"}`
+	const pr = `{"url":"https://github.com/a/b/pull/2"}`
+	if got := call("shoal_github_read", "{}"); got != out {
+		t.Fatal(got)
+	}
+	if _, err := tools.Call(t.Context(), "shoal_github_read", []byte(pr)); err == nil || !strings.Contains(err.Error(), "not linked") {
+		t.Fatal(err)
+	}
+	call("shoal_github_link", pr)
+	current, err := e.Store().GetSession(ss.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := githubLinksPrompt(current.GitHub)
+	if !strings.Contains(note, "a/b Issue #1") || !strings.Contains(note, "a/b PR #2") || !strings.Contains(note, current.GitHub[1]) {
+		t.Fatal(note)
+	}
+	if got := call("shoal_github_unlink", pr); got != out {
+		t.Fatal(got)
+	}
+	if runtime.GOOS != "windows" {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/bin/sh
+test "$1 $2 $3" = "issue view https://github.com/a/b/issues/1" || exit 2
+echo '{"url":"https://github.com/A/B/issues/1","body":"fixture body","comments":[{"body":"fixture comment"}]}'
+`), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		got := call("shoal_github_read", issue)
+		if !strings.Contains(got, "fixture body") || !strings.Contains(got, "fixture comment") {
+			t.Fatal(got)
+		}
+	}
+	if got := call("shoal_github_unlink", issue); got != "[]" {
+		t.Fatal(got)
+	}
+	if got := call("shoal_github_read", "{}"); got != "[]" {
+		t.Fatal(got)
+	}
+
 }
 
 func TestAvatarOriginalBytes(t *testing.T) {
@@ -128,7 +211,7 @@ func TestGitHubHistoryPersistentCache(t *testing.T) {
 	dir := t.TempDir()
 	countFile := filepath.Join(dir, "gh-count")
 	script := "#!/bin/sh\necho 1 >> '" + countFile + "'\nread -r _query\n" +
-		`echo '{"data":{"repository":{"c0":{"oid":"1111111111111111111111111111111111111111","associatedPullRequests":{"nodes":[{"number":42}]},"author":{"avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4"}}}}}'` + "\n"
+		`echo '{"data":{"repository":{"c0":{"oid":"1111111111111111111111111111111111111111","associatedPullRequests":{"nodes":[{"url":"https://github.com/a/b/pull/42"}]},"author":{"avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4"}}}}}'` + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +235,7 @@ func TestGitHubHistoryPersistentCache(t *testing.T) {
 	if err := c1.enrich(t.Context(), &first, false); err != nil {
 		t.Fatal(err)
 	}
-	if first.History[0].Pull != 42 || first.History[0].Avatar != avKey || len(first.Avatars[avKey]) == 0 {
+	if first.History[0].PullURL != "https://github.com/a/b/pull/42" || first.History[0].Avatar != avKey || len(first.Avatars[avKey]) == 0 {
 		t.Fatalf("unexpected first enrich result: %+v", first)
 	}
 	calls, _ := os.ReadFile(countFile)
@@ -161,14 +244,14 @@ func TestGitHubHistoryPersistentCache(t *testing.T) {
 	}
 
 	// Reopen cache from the same directory (simulating Engine restart):
-	// hydrate must populate Pull and Avatar synchronously without invoking gh.
+	// hydrate must populate PullURL and Avatar synchronously without invoking gh.
 	c2 := newGitHubHistoryCache(cacheDir)
 	local := protocol.RepositoryResult{
 		GitHubOrigin: "https://github.com/a/b",
 		History:      []protocol.Revision{{ID: sha}},
 	}
 	c2.hydrate(&local)
-	if !local.History[0].GitHubCached || local.History[0].Pull != 42 || local.History[0].Avatar != avKey || len(local.Avatars[avKey]) == 0 {
+	if !local.History[0].GitHubCached || local.History[0].PullURL != "https://github.com/a/b/pull/42" || local.History[0].Avatar != avKey || len(local.Avatars[avKey]) == 0 {
 		t.Fatalf("expected hydrate from disk cache, got %+v", local)
 	}
 	// enrich on fresh disk cache must not invoke gh again.
@@ -203,9 +286,9 @@ func TestGitHubHistoryHostAndFreshness(t *testing.T) {
 		c.hydrate(&r)
 		return r.History[0]
 	}
-	entry := cachedGitHubCommit{Pull: 42, UpdatedAt: time.Now().Unix(), AvatarKey: "missing"}
+	entry := cachedGitHubCommit{PullURL: "https://github.com/a/b/pull/42", UpdatedAt: time.Now().Unix(), AvatarKey: "missing"}
 	a.commits[key] = entry
-	if got := read(a); got.GitHubCached || got.Pull != 42 {
+	if got := read(a); got.GitHubCached || got.PullURL != "https://github.com/a/b/pull/42" {
 		t.Fatalf("missing avatar must retry: %+v", got)
 	}
 	a.putAvatar("missing", []byte("image"))
@@ -216,17 +299,81 @@ func TestGitHubHistoryHostAndFreshness(t *testing.T) {
 	if got := read(a); got.GitHubCached || got.Avatar != "" {
 		t.Fatalf("expired avatar: %+v", got)
 	}
-	if got := read(b); got.GitHubCached || got.Pull != 0 || got.Avatar != "" {
+	if got := read(b); got.GitHubCached || got.PullURL != "" || got.Avatar != "" {
 		t.Fatalf("other host: %+v", got)
 	}
-	for _, pull := range []int{0, 42} {
+	for _, pull := range []string{"", "https://github.com/a/b/pull/42"} {
 		ttl := githubCommitFreshTTL
-		if pull != 0 {
+		if pull != "" {
 			ttl = githubCommitPRFreshTTL
 		}
-		a.commits[key] = cachedGitHubCommit{Pull: pull, UpdatedAt: time.Now().Add(-ttl - time.Second).Unix()}
-		if got := read(a); got.GitHubCached || got.Pull != 0 {
+		a.commits[key] = cachedGitHubCommit{PullURL: pull, UpdatedAt: time.Now().Add(-ttl - time.Second).Unix()}
+		if got := read(a); got.GitHubCached || got.PullURL != pull {
 			t.Fatalf("expired: %+v", got)
 		}
+	}
+}
+
+func TestGitHubItemPages(t *testing.T) {
+	item := &protocol.GitHubItem{Body: strings.Repeat("中文", 12000), Comments: []protocol.GitHubActivity{{Body: "last"}}}
+	want, _ := json.Marshal(item)
+	var result strings.Builder
+	for offset := 0; ; {
+		raw, err := githubItemPage(item, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page struct {
+			Text string
+			Next *int `json:"next_text_offset"`
+		}
+		if err := json.Unmarshal([]byte(raw), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len([]rune(page.Text)) > sessionReadMaxMaxChars {
+			t.Fatal("oversized page")
+		}
+		result.WriteString(page.Text)
+		if page.Next == nil {
+			break
+		}
+		if *page.Next <= offset {
+			t.Fatal("offset did not advance")
+		}
+		offset = *page.Next
+	}
+	if result.String() != string(want) {
+		t.Fatal("incomplete GitHub content")
+	}
+}
+
+type avatarRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f avatarRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestGitHubDetailAvatarBudget(t *testing.T) {
+	c := newGitHubHistoryCache("")
+	urls := make([]string, 200)
+	for i := range urls {
+		urls[i] = fmt.Sprintf("https://avatars.githubusercontent.com/u/%d", i)
+	}
+	c.putAvatar(githubAvatarKey(urls[199]), []byte("cached"))
+	var calls atomic.Int32
+	old := avatarClient.Transport
+	defer func() { avatarClient.Transport = old }()
+	avatarClient.Transport = avatarRoundTrip(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if !slices.Contains(urls[:5], req.URL.String()) {
+			t.Errorf("unexpected avatar %s", req.URL.Path)
+		}
+		return nil, errors.New("offline")
+	})
+	r := protocol.RepositoryResult{GitHub: &protocol.GitHubItem{}}
+	var cached string
+	if err := c.loadAvatars(t.Context(), &r, urls, func(u, key string) { cached = u }); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 5 || cached != urls[199] {
+		t.Fatalf("fetches %d, cached %s", calls.Load(), cached)
 	}
 }

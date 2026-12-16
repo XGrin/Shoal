@@ -26,9 +26,12 @@ type GitHubActivity struct {
 	Author                              GitHubActor
 	Body, State, CreatedAt, SubmittedAt string
 }
+type GitHubCheck struct{ Name, Context, Conclusion, State, Status string }
+
 type GitHubItem struct {
+	IsDraft                                                           bool
 	StateReason                                                       string
-	AuthorAvatar                                                      []byte
+	AvatarKeys                                                        map[string]string
 	Assignees                                                         []GitHubActor
 	Related                                                           []GitHubReference
 	Events                                                            []GitHubEvent
@@ -36,15 +39,16 @@ type GitHubItem struct {
 	ClosedAt                                                          string
 	Title, Body, State, HeadRefName, BaseRefName, CreatedAt, MergedAt string
 	Author, MergedBy                                                  GitHubActor
-	Additions, Deletions                                              int
+	ChangedFiles, Additions, Deletions                                int
 	Comments, Reviews                                                 []GitHubActivity
 	Labels                                                            []struct{ Name string }
-	StatusCheckRollup                                                 []struct{ Name, Context, Conclusion, State, Status string }
+	StatusCheckRollup                                                 []GitHubCheck
 }
 
 type GitHubReference struct {
-	URL, Title, State string
-	Closing           bool
+	URL, Title, State, StateReason string
+	IsDraft                        bool
+	Closing                        bool
 }
 type GitHubEvent struct {
 	Kind, CreatedAt string

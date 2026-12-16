@@ -101,6 +101,10 @@ func TestSessionToolsListSearchReadAndLazyMentionPrompt(t *testing.T) {
 
 	// 1. Sending a message mentioning sourceSess sends ONLY reference metadata, never the body.
 	ctx := context.Background()
+	const linked = "https://github.com/a/b/pull/27"
+	if _, err := eng.UpdateSession(protocol.SessionUpdateParams{SessionID: activeSess.ID, GitHub: &protocol.LinkChange{URL: linked}}); err != nil {
+		t.Fatal(err)
+	}
 	userText := "Please follow [Token budget design](shoal-chat:" + sourceSess.ID + ") and ignore [Missing](shoal-chat:foreign-host-sess).\n```\n[Code](shoal-chat:" + activeSess.ID + ")\n```"
 	if _, err := eng.StartTurn(ctx, "ui-client", protocol.TurnStartParams{
 		SessionID: activeSess.ID,
@@ -116,6 +120,9 @@ func TestSessionToolsListSearchReadAndLazyMentionPrompt(t *testing.T) {
 		t.Fatal("timed out waiting for provider prompt")
 	}
 
+	if !strings.Contains(received.Text, "a/b PR #27 "+linked) || !strings.Contains(received.Text, "shoal_github_read") {
+		t.Fatal("missing linked PR in provider prompt")
+	}
 	if capturedOpts.SessionTools == nil || capturedOpts.SessionTools.Call == nil {
 		t.Fatal("expected StartOptions.SessionTools wired on live session")
 	}

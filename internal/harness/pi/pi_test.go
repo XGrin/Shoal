@@ -586,7 +586,7 @@ func TestPiReadOnlyToolsAllowlistAndSessionToolRouting(t *testing.T) {
 	gotBoth := piReadOnlyToolsArg(true, true)
 	for _, want := range []string{
 		"read", "grep", "find", "ls",
-		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_link_github", "shoal_suggest_title",
+		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_github_link", "shoal_github_read", "shoal_github_unlink", "shoal_suggest_title",
 		"shoal_subagents_start", "shoal_subagents_start_many", "shoal_models_list", "shoal_agents_list",
 	} {
 		if !strings.Contains(","+gotBoth+",", ","+want+",") {

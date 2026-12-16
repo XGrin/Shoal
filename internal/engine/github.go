@@ -3,7 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,30 +12,34 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
-func githubRequest(ctx context.Context, p protocol.RepositoryRequest) (r protocol.RepositoryResult, err error) {
+func (c *githubHistoryCache) githubRequest(ctx context.Context, p protocol.RepositoryRequest) (r protocol.RepositoryResult, err error) {
 	u, err := protocol.GitHubURL(p.GitHubURL)
 	if err != nil {
 		return r, err
 	}
 	pr := strings.Contains(u, "/pull/")
-	kind := "issue"
-	fields := "title,body,author,state,createdAt,labels,comments,assignees"
-	if pr {
-		kind = "pr"
-		fields += ",headRefName,baseRefName,additions,deletions,reviews,statusCheckRollup,mergedAt,mergedBy"
-	} else {
-		fields += ",closedAt,stateReason"
-	}
 	var args []string
 	switch p.Action {
 	case "github.view":
-		args = []string{kind, "view", u, "--json", fields}
+		item, original, err := readGitHubItem(ctx, u)
+		if err != nil {
+			return r, err
+		}
+		r.GitHub = item
+		if e := c.githubTimeline(ctx, original, &r); e != nil {
+			item.TimelineError = e.Error()
+		}
+		return r, nil
 	case "github.diff":
 		if !pr {
 			return r, panelError("需要 PR")
 		}
 		args = []string{"pr", "diff", u, "--color", "never"}
 	case "github.comment":
+		kind := "issue"
+		if pr {
+			kind = "pr"
+		}
 		args = []string{kind, "comment", u, "--body-file", "-"}
 	case "github.review":
 		if !pr || (p.Scope != "approve" && p.Scope != "request-changes" && p.Scope != "comment") {
@@ -57,18 +61,42 @@ func githubRequest(ctx context.Context, p protocol.RepositoryRequest) (r protoco
 	if err != nil {
 		return r, err
 	}
-	if p.Action == "github.view" {
-		r.GitHub = &protocol.GitHubItem{}
-		err = json.Unmarshal(b, r.GitHub)
-		if err == nil {
-			if e := githubTimeline(ctx, u, r.GitHub); e != nil {
-				r.GitHub.TimelineError = e.Error()
-			}
-		}
-	} else if p.Action == "github.diff" {
+	if p.Action == "github.diff" {
 		r.After = string(b)
 	}
 	return r, err
+}
+
+func readGitHubItem(ctx context.Context, u string) (*protocol.GitHubItem, string, error) {
+	pr := strings.Contains(u, "/pull/")
+	kind := "issue"
+	fields := "url,title,body,author,state,createdAt,labels,comments,assignees"
+	if pr {
+		kind = "pr"
+		fields += ",isDraft,headRefName,baseRefName,changedFiles,additions,deletions,reviews,statusCheckRollup,mergedAt,mergedBy"
+	} else {
+		fields += ",closedAt,stateReason"
+	}
+	b, err := runGH(ctx, "", kind, "view", u, "--json", fields)
+	if err != nil {
+		return nil, "", err
+	}
+	var detail struct {
+		protocol.GitHubItem
+		URL string
+	}
+	if err := json.Unmarshal(b, &detail); err != nil {
+		return nil, "", panelError("无法解析 GitHub 详情")
+	}
+	// GraphQL resource(url:) requires the repository's original casing.
+	canonical, err := protocol.GitHubURL(detail.URL)
+	if err == nil && canonical != u {
+		return nil, "", panelError("GitHub 条目可能已转移，请核对新地址并重新关联：" + canonical)
+	}
+	if err != nil {
+		return nil, "", panelError("GitHub 详情地址与请求不符")
+	}
+	return &detail.GitHubItem, detail.URL, nil
 }
 
 func runGH(ctx context.Context, input string, args ...string) ([]byte, error) {
@@ -97,7 +125,8 @@ func runGH(ctx context.Context, input string, args ...string) ([]byte, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("GitHub CLI 请求失败，请检查登录、访问权限和链接")
+		// GraphQL can return valid results alongside errors for inaccessible items.
+		return b, panelError("GitHub CLI 请求失败，请检查登录、访问权限和链接")
 	}
 	return b, nil
 }
@@ -112,4 +141,60 @@ func githubOrigin(remote string) string {
 		}
 	}
 	return ""
+}
+
+// Query by owner and name because resource(url:) is case sensitive and stored
+// links are normalized. Only request fields needed by the linked-items list.
+func githubLinkedStatuses(ctx context.Context, links []string) ([]protocol.GitHubReference, error) {
+	if len(links) == 0 {
+		return nil, nil
+	}
+	var q strings.Builder
+	q.WriteString("query {")
+	for i, raw := range links {
+		u, err := protocol.GitHubURL(raw)
+		if err != nil {
+			return nil, panelError("无效的 GitHub 关联地址")
+		}
+		parts := strings.Split(strings.TrimPrefix(u, "https://github.com/"), "/")
+		kind, field := "Issue", "stateReason"
+		if parts[2] == "pull" {
+			kind, field = "PullRequest", "isDraft"
+		}
+		fmt.Fprintf(&q, " r%d:repository(owner:%q,name:%q){item:issueOrPullRequest(number:%s){... on %s{state %s}}}", i, parts[0], parts[1], parts[3], kind, field)
+	}
+	q.WriteString("}")
+	data, err := runGH(ctx, "", "api", "graphql", "-f", "query="+q.String())
+	if err != nil && len(data) == 0 {
+		return nil, err
+	}
+	var reply struct {
+		Data   map[string]struct{ Item protocol.GitHubReference }
+		Errors []struct{ Type string }
+	}
+	if json.Unmarshal(data, &reply) != nil || reply.Data == nil {
+		return nil, panelError("无法读取 GitHub 关联状态")
+	}
+	if err != nil && len(reply.Errors) == 0 {
+		return nil, err
+	}
+	for _, problem := range reply.Errors {
+		if problem.Type != "NOT_FOUND" {
+			return nil, panelError("无法读取 GitHub 关联状态")
+		}
+	}
+	refs := make([]protocol.GitHubReference, 0, len(links))
+	for i, u := range links {
+		entry, ok := reply.Data[fmt.Sprintf("r%d", i)]
+		if !ok {
+			return nil, panelError("GitHub 返回的关联状态不完整")
+		}
+		ref := entry.Item
+		if ref.State != "" {
+			ref.URL = u
+			refs = append(refs, ref)
+		}
+	}
+
+	return refs, nil
 }

@@ -852,6 +852,9 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 		prompt.RequestTitle = supportsSessionTools(provider)
 	}
 	e.pubMu.Unlock()
+	if supportsSessionTools(provider) {
+		prompt.Text += githubLinksPrompt(sess.GitHub)
+	}
 	if sideNote := e.sideParentSessionPrompt(sess, provider); sideNote != "" {
 		prompt.Text += sideNote
 	}

@@ -32,7 +32,7 @@ type Change struct {
 
 type Revision struct {
 	GitHubCached bool     `json:"github_cached,omitempty"`
-	Pull         int      `json:"pull,omitempty"`
+	PullURL      string   `json:"pull_url,omitempty"`
 	Avatar       string   `json:"avatar,omitempty"`
 	ID           string   `json:"id"`
 	Title        string   `json:"title"`
@@ -54,6 +54,7 @@ const (
 )
 
 type RepositoryResult struct {
+	GitHubRefs     []GitHubReference `json:"github_refs,omitempty"`
 	GitState       GitState          `json:"git_state,omitempty"`
 	GitRoot        string            `json:"git_root,omitempty"`
 	Avatars        map[string][]byte `json:"avatars,omitempty"`

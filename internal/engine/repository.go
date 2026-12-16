@@ -99,8 +99,19 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	if p.Action == "github.status" {
+		ss, err := e.store.GetSession(p.SessionID)
+		if err != nil {
+			return r, err
+		}
+		if ss.WorkspaceID != w.ID {
+			return r, panelError("会话与项目不匹配")
+		}
+		r.GitHubRefs, err = githubLinkedStatuses(ctx, ss.GitHub)
+		return r, err
+	}
 	if strings.HasPrefix(p.Action, "github.") {
-		return githubRequest(ctx, p)
+		return e.githubCache.githubRequest(ctx, p)
 	}
 	dir := w.RootPath
 	if p.Checkout != "" && p.Checkout != dir {

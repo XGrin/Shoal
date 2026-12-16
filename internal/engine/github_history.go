@@ -10,9 +10,11 @@ import (
 	"image"
 	_ "image/jpeg"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,7 +34,7 @@ const (
 type githubCommit struct {
 	OID                    string
 	Author                 struct{ AvatarURL string }
-	AssociatedPullRequests struct{ Nodes []struct{ Number int } }
+	AssociatedPullRequests struct{ Nodes []struct{ URL string } }
 }
 
 type cachedAvatar struct {
@@ -43,7 +45,7 @@ type cachedAvatar struct {
 type cachedGitHubCommit struct {
 	AvatarKey string `json:"avatar_key,omitempty"`
 	AvatarURL string `json:"avatar_url,omitempty"`
-	Pull      int    `json:"pull,omitempty"`
+	PullURL   string `json:"pull_url,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
 }
 
@@ -71,7 +73,7 @@ func githubAvatarKey(u string) string {
 }
 
 func githubCommitCacheKey(origin, oid string) string {
-	return strings.TrimPrefix(origin, "https://github.com/") + "|" + oid
+	return "v2|" + strings.TrimPrefix(origin, "https://github.com/") + "|" + oid
 }
 
 func (c *githubHistoryCache) isFresh(entry cachedGitHubCommit, now time.Time) bool {
@@ -79,7 +81,7 @@ func (c *githubHistoryCache) isFresh(entry cachedGitHubCommit, now time.Time) bo
 		return false
 	}
 	age := now.Sub(time.Unix(entry.UpdatedAt, 0))
-	if entry.Pull > 0 {
+	if entry.PullURL != "" {
 		return age < githubCommitPRFreshTTL
 	}
 	return age < githubCommitFreshTTL
@@ -234,13 +236,15 @@ func (c *githubHistoryCache) hydrate(r *protocol.RepositoryResult) {
 	avatarIndices := make(map[string][]int)
 	for i, rev := range r.History {
 		entry, ok := c.commits[githubCommitCacheKey(r.GitHubOrigin, rev.ID)]
-		if !ok || !c.isFresh(entry, now) {
+		if !ok {
+			continue
+		}
+		// Keep the last verified PR visible while stale metadata is refreshed.
+		r.History[i].PullURL = entry.PullURL
+		if !c.isFresh(entry, now) {
 			continue
 		}
 		r.History[i].GitHubCached = entry.AvatarKey == ""
-		if entry.Pull > 0 {
-			r.History[i].Pull = entry.Pull
-		}
 		if entry.AvatarKey != "" {
 			avatarIndices[entry.AvatarKey] = append(avatarIndices[entry.AvatarKey], i)
 		}
@@ -290,9 +294,7 @@ func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryR
 
 		entry, ok := c.commits[githubCommitCacheKey(r.GitHubOrigin, rev.ID)]
 		if !refresh && ok && c.isFresh(entry, now) {
-			if entry.Pull > 0 {
-				r.History[i].Pull = entry.Pull
-			}
+			r.History[i].PullURL = entry.PullURL
 			if entry.AvatarURL != "" {
 				avatars[entry.AvatarURL] = append(avatars[entry.AvatarURL], i)
 			}
@@ -310,7 +312,7 @@ func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryR
 			var query strings.Builder
 			fmt.Fprintf(&query, `query { repository(owner:%q,name:%q){`, owner, repo)
 			for i, idx := range chunk {
-				fmt.Fprintf(&query, ` c%d:object(oid:%q){... on Commit{oid author{avatarUrl(size:40)} associatedPullRequests(first:1){nodes{number}}}}`, i, r.History[idx].ID)
+				fmt.Fprintf(&query, ` c%d:object(oid:%q){... on Commit{oid author{avatarUrl(size:40)} associatedPullRequests(first:1){nodes{url}}}}`, i, r.History[idx].ID)
 			}
 			query.WriteString("}}")
 			payload, err := json.Marshal(map[string]string{"query": query.String()})
@@ -345,8 +347,10 @@ func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryR
 				entry := cachedGitHubCommit{UpdatedAt: nowUnix}
 				if gc, ok := found[oid]; ok {
 					if nodes := gc.AssociatedPullRequests.Nodes; len(nodes) > 0 {
-						r.History[idx].Pull = nodes[0].Number
-						entry.Pull = nodes[0].Number
+						if u, err := protocol.GitHubURL(nodes[0].URL); err == nil && strings.Contains(u, "/pull/") {
+							entry.PullURL = u
+							r.History[idx].PullURL = u
+						}
 					}
 					if u := gc.Author.AvatarURL; strings.HasPrefix(u, "https://avatars.githubusercontent.com/") {
 						entry.AvatarURL = u
@@ -366,27 +370,44 @@ func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryR
 		}
 	}
 
-	if len(avatars) == 0 {
+	return c.loadAvatars(ctx, r, slices.Collect(maps.Keys(avatars)), func(u, key string) {
+		for _, i := range avatars[u] {
+			r.History[i].Avatar = key
+		}
+	})
+}
+
+func (c *githubHistoryCache) loadAvatars(ctx context.Context, r *protocol.RepositoryResult, urls []string, loaded func(string, string)) error {
+	if len(urls) == 0 {
 		return nil
 	}
 
 	r.Avatars = make(map[string][]byte)
 	// Reserve space for Git metadata and base64 expansion in the 4 MiB RPC frame.
 	remaining := 2 << 20
+	// Detail requests spend at most one parallel batch on cold avatars.
+	// Keep scanning the rest for cache hits, even after the batch fills.
+	const parallel = 5
+	fetchCtx := ctx
+	if r.GitHub != nil {
+		var cancel context.CancelFunc
+		fetchCtx, cancel = context.WithTimeout(ctx, time.Second)
+		defer cancel()
+	}
 	var toFetch []string
-	for u, idxs := range avatars {
+	for _, u := range urls {
 		key := githubAvatarKey(u)
 		if data, ok := c.getAvatar(key); ok {
 			if len(data) <= remaining {
 				remaining -= len(data)
 				r.Avatars[key] = data
-				for _, i := range idxs {
-					r.History[i].Avatar = key
-				}
+				loaded(u, key)
 			}
 			continue
 		}
-		toFetch = append(toFetch, u)
+		if r.GitHub == nil || len(toFetch) < parallel {
+			toFetch = append(toFetch, u)
+		}
 	}
 	if len(toFetch) == 0 {
 		return nil
@@ -395,10 +416,13 @@ func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryR
 	var wg sync.WaitGroup
 	jobs := make(chan string)
 	var mu sync.Mutex
-	for range min(5, len(toFetch)) {
+	for range min(parallel, len(toFetch)) {
 		wg.Go(func() {
 			for u := range jobs {
-				data, err := githubAvatar(ctx, u)
+				data, err := githubAvatar(fetchCtx, u)
+				if err != nil && fetchCtx.Err() != nil {
+					continue
+				}
 				key := githubAvatarKey(u)
 				if err == nil {
 					c.putAvatar(key, data)
@@ -409,9 +433,7 @@ func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryR
 				} else {
 					remaining -= len(data)
 					r.Avatars[key] = data
-					for _, i := range avatars[u] {
-						r.History[i].Avatar = key
-					}
+					loaded(u, key)
 				}
 				mu.Unlock()
 			}
