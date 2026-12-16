@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -284,6 +285,7 @@ type App struct {
 	// Remote host pairing form & out-of-band certificate verification state
 	pairingMode         *myui.Signal[int] // 0=Pairing Code, 1=Manual
 	pairingCodeDraft    *myui.Signal[string]
+	pairingAddrDraft    *myui.Signal[string]
 	showManualPin       *myui.Signal[bool]
 	remoteName          *myui.Signal[string]
 	remoteURL           *myui.Signal[string]
@@ -519,6 +521,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		wsPathDraft:          myui.NewSignal(""),
 		pairingMode:          myui.NewSignal(0),
 		pairingCodeDraft:     myui.NewSignal(""),
+		pairingAddrDraft:     myui.NewSignal(""),
 		showManualPin:        myui.NewSignal(false),
 		remoteName:           myui.NewSignal(""),
 		remoteURL:            myui.NewSignal(""),
@@ -2372,9 +2375,9 @@ func (a *App) addRemoteHost() {
 			a.pairingErr.Set(a.strPeek().PairingFieldsRequired)
 			return
 		}
-		parsed, err := client.ParsePairingCode(codeDraft)
+		parsed, err := client.ParsePairingCode(codeDraft, a.pairingAddrDraft.Peek())
 		if err != nil {
-			a.pairingErr.Set(err.Error())
+			a.pairingErr.Set(pairingCodeErr(a.strPeek(), err))
 			return
 		}
 		req = parsed
@@ -2408,6 +2411,7 @@ func (a *App) addRemoteHost() {
 		}
 		// Clear sensitive pairing code & token immediately from UI memory after successful pairing.
 		a.pairingCodeDraft.Set("")
+		a.pairingAddrDraft.Set("")
 		a.showManualPin.Set(false)
 		a.remoteName.Set("")
 		a.remoteURL.Set("")
@@ -3269,6 +3273,18 @@ func (a *App) generatePairingCode(hostID, label string) {
 		return
 	}
 	go run()
+}
+
+// pairingCodeErr turns an address problem into a short message; other failures keep the
+// usual client error text.
+func pairingCodeErr(cp copySet, err error) string {
+	switch {
+	case errors.Is(err, protocol.ErrPairingAddressRequired):
+		return cp.AddressRequired
+	case errors.Is(err, protocol.ErrInvalidPairingAddress):
+		return cp.InvalidAddress
+	}
+	return formatClientErr(cp, err)
 }
 
 func (a *App) revokeAllOtherCredentials(hostID string) {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,8 +41,8 @@ type DiscoveryInfo struct {
 type Options struct {
 	DataDir         string
 	Listen          string
-	RemoteListen    string // Optional explicit WSS listener (e.g. "0.0.0.0:8443" or "100.64.0.5:8443"); disabled by default.
-	RemoteAdvertise string // Optional client-reachable host[:port] advertised when RemoteListen binds a wildcard (0.0.0.0 / ::).
+	RemoteListen    string // Optional explicit WSS listener "host:port"; disabled by default, and remote access toggled on without one binds protocol.DefaultRemotePort.
+	RemoteAdvertise string // Optional client-reachable host[:port] offered as the preferred pairing address.
 	TLSCert         string
 	TLSKey          string
 	TLSHosts        []string
@@ -80,6 +81,11 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	if !transport.IsLoopbackAddr(opts.Listen) {
 		return fmt.Errorf("refusing non-loopback plaintext ws:// listener %q (use -remote-listen for explicit WSS)", opts.Listen)
+	}
+	if opts.RemoteAdvertise != "" {
+		if _, err := protocol.RemoteURLWithHost(fmt.Sprintf("wss://127.0.0.1:%d/rpc", protocol.DefaultRemotePort), opts.RemoteAdvertise); err != nil {
+			return fmt.Errorf("invalid remote advertise address %q: %w", opts.RemoteAdvertise, err)
+		}
 	}
 	if err := os.MkdirAll(opts.DataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
@@ -129,6 +135,7 @@ func Run(ctx context.Context, opts Options) error {
 	var (
 		remoteMu        sync.Mutex
 		remoteSrv       *transport.Server
+		remoteBoundURL  string
 		remoteURL       string
 		certFingerprint string
 	)
@@ -155,24 +162,26 @@ func Run(ctx context.Context, opts Options) error {
 		_ = eng.Close()
 		return err
 	}
-	startRemoteLocked := func(listenAddr, advertise string, autoDetectLAN, persist bool) (protocol.RemoteAccessStatus, error) {
+	statusLocked := func() protocol.RemoteAccessStatus {
+		if remoteSrv == nil {
+			return protocol.RemoteAccessStatus{}
+		}
+		return protocol.RemoteAccessStatus{
+			Enabled:         true,
+			ListenURL:       remoteBoundURL,
+			RemoteURL:       remoteURL,
+			CertFingerprint: certFingerprint,
+		}
+	}
+	startRemoteLocked := func(listenAddr string, persist bool) (protocol.RemoteAccessStatus, error) {
 		if remoteSrv != nil {
-			return protocol.RemoteAccessStatus{
-				Enabled:         true,
-				RemoteURL:       remoteURL,
-				CertFingerprint: certFingerprint,
-			}, nil
+			return statusLocked(), nil
 		}
 		addr := strings.TrimSpace(listenAddr)
 		if addr == "" {
-			addr = "0.0.0.0:8443"
+			addr = net.JoinHostPort("0.0.0.0", strconv.Itoa(protocol.DefaultRemotePort))
 		}
 		extraHosts := append([]string{addr}, opts.TLSHosts...)
-		if autoDetectLAN {
-			if lanIP := detectPreferredLANIP(); lanIP != "" {
-				extraHosts = append(extraHosts, lanIP)
-			}
-		}
 		cert, fp, err := transport.LoadOrGenerateTLS(opts.DataDir, opts.TLSCert, opts.TLSKey, extraHosts)
 		if err != nil {
 			return protocol.RemoteAccessStatus{}, fmt.Errorf("configure remote TLS: %w", err)
@@ -182,7 +191,7 @@ func Run(ctx context.Context, opts Options) error {
 		})
 		boundURL, err := srv.StartTLS(addr, cert)
 		if err != nil && listenAddr == "" {
-			// Port 8443 busy: fall back to an ephemeral port automatically so UI toggle always succeeds.
+			// Default port busy: fall back to an ephemeral port automatically so UI toggle always succeeds.
 			boundURL, err = srv.StartTLS("0.0.0.0:0", cert)
 		}
 		if err != nil {
@@ -196,21 +205,14 @@ func Run(ctx context.Context, opts Options) error {
 				return protocol.RemoteAccessStatus{}, err
 			}
 		}
-		adv := advertise
-		if host, _, _ := net.SplitHostPort(addr); adv == "" && autoDetectLAN && (host == "" || net.ParseIP(host).IsUnspecified()) {
-			adv = detectPreferredLANIP()
-		}
 		remoteSrv = srv
-		remoteURL = formatAdvertisedRemoteURL(boundURL, adv)
+		remoteBoundURL = boundURL
+		remoteURL = advertisedRemoteURL(boundURL, opts.RemoteAdvertise)
 		certFingerprint = fp
 		if localWSURL != "" {
 			_ = writeDiscLocked(localWSURL)
 		}
-		return protocol.RemoteAccessStatus{
-			Enabled:         true,
-			RemoteURL:       remoteURL,
-			CertFingerprint: certFingerprint,
-		}, nil
+		return statusLocked(), nil
 	}
 
 	var restoreError string
@@ -220,17 +222,15 @@ func Run(ctx context.Context, opts Options) error {
 		RemoteStatus: func() protocol.RemoteAccessStatus {
 			remoteMu.Lock()
 			defer remoteMu.Unlock()
-			return protocol.RemoteAccessStatus{
-				RestoreError: restoreError, Enabled: remoteSrv != nil,
-				RemoteURL:       remoteURL,
-				CertFingerprint: certFingerprint,
-			}
+			st := statusLocked()
+			st.RestoreError = restoreError
+			return st
 		},
 		SetRemoteAccess: func(callCtx context.Context, enabled bool, listenAddr string) (protocol.RemoteAccessStatus, error) {
 			remoteMu.Lock()
 			defer remoteMu.Unlock()
 			if enabled {
-				st, err := startRemoteLocked(listenAddr, opts.RemoteAdvertise, true, true)
+				st, err := startRemoteLocked(listenAddr, true)
 				if err == nil {
 					restoreError = ""
 				}
@@ -245,6 +245,7 @@ func Run(ctx context.Context, opts Options) error {
 				_ = remoteSrv.Close(closeCtx)
 				cancel()
 				remoteSrv = nil
+				remoteBoundURL = ""
 				remoteURL = ""
 				certFingerprint = ""
 				if localWSURL != "" {
@@ -267,7 +268,7 @@ func Run(ctx context.Context, opts Options) error {
 		addr = restore
 	}
 	if addr != "" {
-		if _, err := startRemoteLocked(addr, opts.RemoteAdvertise, restoring, false); err != nil && restoring {
+		if _, err := startRemoteLocked(addr, false); err != nil && restoring {
 			restoreError = err.Error()
 		} else if err != nil {
 			remoteMu.Unlock()
@@ -357,26 +358,24 @@ func Run(ctx context.Context, opts Options) error {
 	return engErr
 }
 
-func formatAdvertisedRemoteURL(boundURL, advertise string) string {
+// advertisedRemoteURL is the URL clients are told to dial: the advertised address, or the bound
+// address unless it is a wildcard (0.0.0.0 / ::) nobody can dial.
+func advertisedRemoteURL(boundURL, advertise string) string {
+	if strings.TrimSpace(advertise) != "" {
+		u, err := protocol.RemoteURLWithHost(boundURL, advertise)
+		if err != nil {
+			return ""
+		}
+		return u
+	}
 	u, err := url.Parse(boundURL)
 	if err != nil {
-		return boundURL
+		return ""
 	}
-	adv := strings.TrimSpace(advertise)
-	if adv != "" {
-		if _, _, err := net.SplitHostPort(adv); err != nil {
-			if port := u.Port(); port != "" {
-				adv = net.JoinHostPort(strings.Trim(adv, "[]"), port)
-			}
-		}
-		u.Host = adv
-		return u.String()
-	}
-	// Do not advertise unconnectable wildcard bind addresses (0.0.0.0 / ::) as a client URL.
 	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsUnspecified() {
 		return ""
 	}
-	return u.String()
+	return boundURL
 }
 
 func writeDiscoveryAtomic(path string, info DiscoveryInfo) error {
@@ -409,47 +408,4 @@ func removeDiscoveryIfOwned(path string, pid int) {
 	if json.Unmarshal(b, &cur) == nil && cur.PID == pid {
 		_ = os.Remove(path)
 	}
-}
-
-// detectPreferredLANIP picks the best reachable non-loopback IPv4 address for pairing codes,
-// preferring Tailscale CGNAT (100.64.0.0/10) and private LAN interfaces over link-local addresses.
-func detectPreferredLANIP() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	var tailscaleIP, privateIP, fallbackIP string
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip4 := ipNet.IP.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
-				continue
-			}
-			if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 && tailscaleIP == "" {
-				tailscaleIP = ip4.String()
-			} else if ip4.IsPrivate() && privateIP == "" {
-				privateIP = ip4.String()
-			} else if fallbackIP == "" {
-				fallbackIP = ip4.String()
-			}
-		}
-	}
-	if tailscaleIP != "" {
-		return tailscaleIP
-	}
-	if privateIP != "" {
-		return privateIP
-	}
-	return fallbackIP
 }

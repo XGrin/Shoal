@@ -8,14 +8,15 @@ import (
 	"strings"
 
 	"github.com/XGrin/Shoal/internal/daemon"
+	"github.com/XGrin/Shoal/internal/protocol"
 )
 
 func main() {
 	var (
 		dataDir         = flag.String("data-dir", daemon.DefaultDataDir(), "Engine data directory (holds SQLite DB, lock, discovery metadata)")
 		listen          = flag.String("listen", "127.0.0.1:0", "Local loopback WebSocket RPC listen address")
-		remoteListen    = flag.String("remote-listen", "", "Optional explicit remote WSS listen address (e.g. 192.168.1.10:8443 or [::]:8443); disabled by default")
-		remoteAdvertise = flag.String("remote-advertise", "", "Optional client-reachable host[:port] to advertise when -remote-listen binds 0.0.0.0 or [::]")
+		remoteListen    = flag.String("remote-listen", "", fmt.Sprintf("Optional explicit remote WSS listen address (e.g. 192.168.1.10:%[1]d or [::]:%[1]d); disabled by default", protocol.DefaultRemotePort))
+		remoteAdvertise = flag.String("remote-advertise", "", "Optional client-reachable host[:port] offered as the preferred pairing address")
 		tlsCert         = flag.String("tls-cert", "", "Optional PEM certificate path for -remote-listen (auto-generates self-signed ECDSA cert if omitted)")
 		tlsKey          = flag.String("tls-key", "", "Optional PEM private key path for -remote-listen")
 		tlsHosts        = flag.String("tls-hosts", "", "Optional comma-separated extra DNS/IP SANs for auto-generated TLS certificate")

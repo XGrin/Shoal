@@ -105,7 +105,6 @@ type PairedCredential struct {
 // PairingCodeResult returns a one-click copyable pairing code and its issued credential metadata.
 type PairingCodeResult struct {
 	Code       string
-	RemoteURL  string
 	Credential PairedCredential
 }
 

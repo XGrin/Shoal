@@ -3,8 +3,10 @@ package client_test
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -530,19 +532,30 @@ func TestPairingCodeEndToEndConnect(t *testing.T) {
 	ad := &fakeAdapter{provider: protocol.ProviderCodex}
 	_, _, wssURL, tok, fp := startRemoteWSSEngine(t, ad)
 
+	u, err := url.Parse(wssURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	// The code carries only the port; the connecting device picks the address.
 	code, err := protocol.EncodePairingCode(protocol.PairingPayload{
 		Name:            "Studio-Mac",
-		URL:             wssURL,
+		Port:            port,
 		Token:           tok,
 		CertFingerprint: fp,
 	})
 	if err != nil {
 		t.Fatalf("EncodePairingCode: %v", err)
 	}
-
-	req, err := client.ParsePairingCode(code)
+	if _, err := client.ParsePairingCode(code, ""); !errors.Is(err, protocol.ErrPairingAddressRequired) {
+		t.Fatalf("pairing without an address: %v", err)
+	}
+	req, err := client.ParsePairingCode(code, u.Hostname())
 	if err != nil {
 		t.Fatalf("ParsePairingCode: %v", err)
+	}
+	if req.URL != wssURL {
+		t.Fatalf("pairing URL = %q; want %q", req.URL, wssURL)
 	}
 
 	ec := client.NewEngineClient(client.EngineClientOptions{
@@ -561,7 +574,7 @@ func TestPairingCodeEndToEndConnect(t *testing.T) {
 	}
 
 	// Malformed pairing code errors must never echo secret text.
-	if _, err := client.ParsePairingCode("shoal-pair:!!!supersecret!!!"); err == nil || strings.Contains(err.Error(), "supersecret") {
+	if _, err := client.ParsePairingCode("shoal-pair:!!!supersecret!!!", "127.0.0.1"); err == nil || strings.Contains(err.Error(), "supersecret") {
 		t.Fatalf("expected safe parse error without secret echo, got %v", err)
 	}
 }

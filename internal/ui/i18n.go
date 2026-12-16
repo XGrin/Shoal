@@ -233,6 +233,8 @@ type copySet struct {
 	DeviceName             string
 	Done                   string
 	LocalDeviceMeta        string
+	InvalidAddress         string
+	AddressRequired        string
 	EnterToSend            string
 	NewLine                string
 	Favorites              string
@@ -459,7 +461,9 @@ var copyZH = copySet{
 	CreatePairingCode:      "创建配对码",
 	DeviceName:             "设备名称",
 	Done:                   "完成",
-	LocalDeviceMeta:        "本机 · 127.0.0.1",
+	LocalDeviceMeta:        "本机",
+	InvalidAddress:         "地址无效",
+	AddressRequired:        "请填写地址",
 	EnterToSend:            "回车发送",
 	NewLine:                "换行",
 	Favorites:              "收藏",
@@ -686,7 +690,9 @@ var copyEN = copySet{
 	CreatePairingCode:      "Create pairing code",
 	DeviceName:             "Device name",
 	Done:                   "Done",
-	LocalDeviceMeta:        "Local · 127.0.0.1",
+	LocalDeviceMeta:        "Local",
+	InvalidAddress:         "Invalid address",
+	AddressRequired:        "Enter an address",
 	EnterToSend:            "Enter to send",
 	NewLine:                "New line",
 	Favorites:              "Favorites",

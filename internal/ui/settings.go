@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -956,6 +957,11 @@ func (a *App) hostDialogs() {
 			code := a.sharingCode.Get()
 			busy := a.sharingBusy.Get()
 			errMsg := a.sharingErr.Get()
+			generate := func() {
+				if !busy {
+					a.generatePairingCode(hostID, a.sharingDeviceLabel.Peek())
+				}
+			}
 
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				myui.Text(cp.CreatePairingCode).Style(s.FontSize(15), s.FontWeight(s.Semibold))
@@ -963,18 +969,7 @@ func (a *App) hostDialogs() {
 			})
 
 			if code == "" {
-				myui.Column().Style(s.Gap(6)).Children(func() {
-					myui.Text(cp.DeviceName).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-					in := myui.TextInput(a.sharingDeviceLabel).
-						OnSubmit(func() {
-							if !busy {
-								a.generatePairingCode(hostID, a.sharingDeviceLabel.Peek())
-							}
-						})
-					in.Label(cp.DeviceName).Style(
-						s.Width(s.Fill), formField(),
-					)
-				})
+				dialogField(cp.DeviceName, a.sharingDeviceLabel, false, generate)
 				if errMsg != "" {
 					myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 				}
@@ -984,11 +979,7 @@ func (a *App) hostDialogs() {
 					if busy {
 						genLbl = "…"
 					}
-					sizedActionBtn(genLbl, 30, true, func() {
-						if !busy {
-							a.generatePairingCode(hostID, a.sharingDeviceLabel.Peek())
-						}
-					})
+					sizedActionBtn(genLbl, 30, true, generate)
 				})
 				return
 			}
@@ -1026,6 +1017,21 @@ func (a *App) hostDialogs() {
 
 	// 5. Remove Project confirmation dialog (Settings -> Projects)
 	a.projectRemoveDialog()
+}
+
+func dialogField(label string, sig *myui.Signal[string], mono bool, submit func()) {
+	myui.Column().Style(s.Gap(6)).Children(func() {
+		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+		in := myui.TextInput(sig)
+		if submit != nil {
+			in.OnSubmit(submit)
+		}
+		st := s.Of(s.Width(s.Fill), formField())
+		if mono {
+			st = s.Of(st, s.Font("monospace"), s.FontSize(12))
+		}
+		in.Label(label).Style(st)
+	})
 }
 
 // settingsSharingSection renders T3-inspired sharing & authorized devices cards directly
@@ -1210,6 +1216,10 @@ func (a *App) settingsLocalEngineSection() {
 	})
 }
 
+// pairingAddressHint is a single host:port example; a bare host keeps the code's
+// port and a full wss:// URL is accepted too.
+var pairingAddressHint = fmt.Sprintf("192.168.1.5:%d", protocol.DefaultRemotePort)
+
 func (a *App) remotePairingFields(showCancel bool) {
 	cp := a.str()
 	mode := a.pairingMode.Get()
@@ -1266,6 +1276,7 @@ func (a *App) remotePairingFields(showCancel bool) {
 		})
 
 		if mode == 0 {
+			field(cp.FieldAddress, a.pairingAddrDraft, pairingAddressHint, "Pairing address", true, false, false)
 			field(cp.PairingCodeTab, a.pairingCodeDraft, "shoal-pair:...", "Pairing code", true, false, true)
 		} else {
 			field(cp.FieldName, a.remoteName, cp.HostNameHint, "Remote host name", false, false, false)

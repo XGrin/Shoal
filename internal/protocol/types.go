@@ -804,9 +804,12 @@ type TokenRevokeParams struct {
 }
 
 // RemoteAccessStatus reports whether the Engine's remote WSS listener is active.
+// ListenURL is the bound listener, whose host may be a wildcard; RemoteURL is the advertised
+// client URL and stays empty until an address clients can dial is known.
 type RemoteAccessStatus struct {
 	RestoreError    string `json:"restore_error,omitempty"`
 	Enabled         bool   `json:"enabled"`
+	ListenURL       string `json:"listen_url,omitempty"`
 	RemoteURL       string `json:"remote_url,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint,omitempty"`
 }

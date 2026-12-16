@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -596,15 +597,21 @@ func (c *EngineClient) ResumeAllHosts(ctx context.Context) {
 	}
 }
 
-// ParsePairingCode decodes a shoal-pair:... code into a RemoteHostRequest ready for AddRemoteHost.
-func ParsePairingCode(code string) (RemoteHostRequest, error) {
+// ParsePairingCode decodes a shoal-pair:... code into a RemoteHostRequest ready for AddRemoteHost,
+// dialing address (a host or IP, host:port, or wss:// URL) on the code's port. address may be
+// empty only when the code carries the host's advertised URL.
+func ParsePairingCode(code, address string) (RemoteHostRequest, error) {
 	p, err := protocol.DecodePairingCode(code)
+	if err != nil {
+		return RemoteHostRequest{}, err
+	}
+	u, err := p.RemoteURL(address)
 	if err != nil {
 		return RemoteHostRequest{}, err
 	}
 	return RemoteHostRequest{
 		Name:            p.Name,
-		URL:             p.URL,
+		URL:             u,
 		Token:           p.Token,
 		CertFingerprint: p.CertFingerprint,
 	}, nil
@@ -708,11 +715,15 @@ func (c *EngineClient) RemoteAccessStatus(ctx context.Context, hostID string) (R
 	if st.RestoreError != "" {
 		return RemoteAccessState{}, errors.New(st.RestoreError)
 	}
+	return remoteAccessState(st), nil
+}
+
+func remoteAccessState(st protocol.RemoteAccessStatus) RemoteAccessState {
 	return RemoteAccessState{
 		Enabled:         st.Enabled,
 		RemoteURL:       st.RemoteURL,
 		CertFingerprint: st.CertFingerprint,
-	}, nil
+	}
 }
 
 // SetRemoteAccess enables or disables the local host's remote WSS listener live.
@@ -725,15 +736,12 @@ func (c *EngineClient) SetRemoteAccess(ctx context.Context, hostID string, enabl
 	if err != nil {
 		return RemoteAccessState{}, err
 	}
-	return RemoteAccessState{
-		Enabled:         st.Enabled,
-		RemoteURL:       st.RemoteURL,
-		CertFingerprint: st.CertFingerprint,
-	}, nil
+	return remoteAccessState(st), nil
 }
 
 // CreatePairingCode ensures remote WSS access is active on the local host, creates a revocable
-// device token, and encodes {name, url, token, certFingerprint} into one copyable pairing code.
+// device token, and encodes {name, port, token, certFingerprint} into one copyable pairing code.
+// The listener accepts every address, so the device using the code chooses which one to dial.
 func (c *EngineClient) CreatePairingCode(ctx context.Context, hostID, label string) (PairingCodeResult, error) {
 	rpc, hostName, err := c.localRPCFor(hostID)
 	if err != nil {
@@ -749,7 +757,12 @@ func (c *EngineClient) CreatePairingCode(ctx context.Context, hostID, label stri
 			return PairingCodeResult{}, err
 		}
 	}
-	if strings.TrimSpace(st.RemoteURL) == "" {
+	listen, err := url.Parse(st.ListenURL)
+	if err != nil || listen.Port() == "" {
+		return PairingCodeResult{}, errors.New("remote access URL unavailable")
+	}
+	port, err := strconv.Atoi(listen.Port())
+	if err != nil {
 		return PairingCodeResult{}, errors.New("remote access URL unavailable")
 	}
 	if strings.TrimSpace(label) == "" {
@@ -762,22 +775,23 @@ func (c *EngineClient) CreatePairingCode(ctx context.Context, hostID, label stri
 	code, err := protocol.EncodePairingCode(protocol.PairingPayload{
 		Name:            hostName,
 		URL:             st.RemoteURL,
+		Port:            port,
 		Token:           tokRes.Token,
 		CertFingerprint: st.CertFingerprint,
 	})
 	if err != nil {
 		return PairingCodeResult{}, err
 	}
-	return PairingCodeResult{
-		Code:      code,
-		RemoteURL: st.RemoteURL,
-		Credential: PairedCredential{
-			ID:        tokRes.Credential.ID,
-			Label:     tokRes.Credential.Label,
-			CreatedAt: tokRes.Credential.CreatedAt,
-			RevokedAt: tokRes.Credential.RevokedAt,
-		},
-	}, nil
+	return PairingCodeResult{Code: code, Credential: pairedCredential(tokRes.Credential)}, nil
+}
+
+func pairedCredential(cr protocol.Credential) PairedCredential {
+	return PairedCredential{
+		ID:        cr.ID,
+		Label:     cr.Label,
+		CreatedAt: cr.CreatedAt,
+		RevokedAt: cr.RevokedAt,
+	}
 }
 
 // ListPairedCredentials returns per-device credentials issued by the local host.
@@ -792,12 +806,7 @@ func (c *EngineClient) ListPairedCredentials(ctx context.Context, hostID string)
 	}
 	out := make([]PairedCredential, 0, len(creds))
 	for _, cr := range creds {
-		out = append(out, PairedCredential{
-			ID:        cr.ID,
-			Label:     cr.Label,
-			CreatedAt: cr.CreatedAt,
-			RevokedAt: cr.RevokedAt,
-		})
+		out = append(out, pairedCredential(cr))
 	}
 	return out, nil
 }
