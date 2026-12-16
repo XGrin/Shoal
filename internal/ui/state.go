@@ -167,8 +167,11 @@ type Options struct {
 	// Native file actions are supplied by the platform entry point.
 	SaveAttachment func(protocol.Attachment) (bool, error)
 	OpenAttachment func(protocol.Attachment) error
-	PickFiles      func() ([]string, error)
-	PickDirectory  func() (string, error)
+	// RevealPath selects a local path in the file manager. It acts on this
+	// device, for a local Engine's files.
+	RevealPath    func(string)
+	PickFiles     func() ([]string, error)
+	PickDirectory func() (string, error)
 	// OnThemeChange optionally syncs OS window chrome appearance (e.g. mygo.Theme.SetSource).
 	OnThemeChange func(ThemeMode)
 	// GetLocalEnginePrefs / SetLocalEnginePrefs persist desktop-only local Engine lifecycle switches.
@@ -201,6 +204,7 @@ type App struct {
 	pickDirectory       func() (string, error)
 	saveAttachment      func(protocol.Attachment) (bool, error)
 	openAttachment      func(protocol.Attachment) error
+	revealPath          func(string)
 	onThemeChange       func(ThemeMode)
 	getLocalEnginePrefs func() client.LocalEnginePrefs
 	setLocalEnginePrefs func(client.LocalEnginePrefs) error
@@ -454,6 +458,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		pickFiles:            opts.PickFiles,
 		saveAttachment:       opts.SaveAttachment,
 		openAttachment:       opts.OpenAttachment,
+		revealPath:           opts.RevealPath,
 		pickDirectory:        opts.PickDirectory,
 		onThemeChange:        opts.OnThemeChange,
 		getLocalEnginePrefs:  opts.GetLocalEnginePrefs,

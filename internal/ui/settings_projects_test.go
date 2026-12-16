@@ -445,3 +445,35 @@ func TestRemovedProjectSessionShowsReadOnlyNotice(t *testing.T) {
 	}
 	assertNoFloatingOwnedWrites(t, tt)
 }
+
+func TestProjectRevealUsesPlatformAction(t *testing.T) {
+	var revealed []string
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH,
+		RevealPath: func(p string) { revealed = append(revealed, p) },
+	})
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	a.visitSettings(settingsSecWorkspaces)
+	settleFrames(tt)
+
+	revealLabel := showInFileManagerLabel(LangZH)
+	if err := tt.Click("Shoal的更多选项"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(revealLabel); err != nil {
+		t.Fatalf("click %q: %v", revealLabel, err)
+	}
+	settleFrames(tt)
+	if !slices.Equal(revealed, []string{"/Users/dev/workspace/Shoal"}) {
+		t.Fatalf("revealed %v", revealed)
+	}
+	if err := tt.Click("edge-gateway的更多选项"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if _, ok := tt.Find(revealLabel); ok {
+		t.Fatal("a project on another device must not offer revealing it here")
+	}
+}

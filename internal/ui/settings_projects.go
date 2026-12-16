@@ -3,8 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -39,7 +37,6 @@ var (
 	projEmptyBody        = [2]string{"在你的某台设备上添加一个文件夹，即可在其中开始会话。", "Add a folder on one of your devices to start sessions in it."}
 	projNoMatchTitle     = [2]string{"没有匹配的项目", "No projects match"}
 	projNoMatchBody      = [2]string{"试试其他名称或文件夹。", "Try another name or folder."}
-	projRevealFailed     = [2]string{"无法显示该文件夹", "Couldn't show the folder"}
 	projRemovedLabel     = [2]string{"项目已移除", "Project removed"}
 	projRemovedReadOnly  = [2]string{"所属项目已移除，此会话仅可查看", "Project removed · This session is read-only"}
 	projRemovedSendToast = [2]string{"所属项目已移除，无法继续发送", "This session's project was removed"}
@@ -58,7 +55,7 @@ func projSessionCountLabel(n int, lang Lang) string {
 	return fmt.Sprintf("%d 个会话", n)
 }
 
-func projShowInOSLabel(lang Lang) string {
+func showInFileManagerLabel(lang Lang) string {
 	switch runtime.GOOS {
 	case "windows":
 		return [2]string{"在资源管理器中显示", "Show in Explorer"}[lang]
@@ -67,27 +64,6 @@ func projShowInOSLabel(lang Lang) string {
 	default:
 		return [2]string{"在访达中显示", "Show in Finder"}[lang]
 	}
-}
-
-func revealFolderInOS(dir string) error {
-	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" || clean == "." {
-		return fmt.Errorf("empty folder path")
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", "-R", "--", clean)
-	case "windows":
-		cmd = exec.Command("explorer", "/select,"+clean)
-	default:
-		cmd = exec.Command("xdg-open", clean)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
 }
 
 func projectKey(hostID, workspaceID string) string {
@@ -372,12 +348,8 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 				case protocol.ProjectTrustDeclined:
 					add(projTrust[lang], icShieldCheck, func() { a.setProjectTrust(h.ID, ws.ID, protocol.ProjectTrustTrusted) })
 				}
-				if h.Kind == client.HostLocal && ws.RootPath != "" {
-					add(projShowInOSLabel(lang), icFolder, func() {
-						if err := revealFolderInOS(ws.RootPath); err != nil {
-							a.notifyToast(projRevealFailed[lang]+": "+err.Error(), "error")
-						}
-					})
+				if h.Kind == client.HostLocal && ws.RootPath != "" && a.revealPath != nil {
+					add(showInFileManagerLabel(lang), icFolder, func() { a.revealPath(ws.RootPath) })
 				}
 				items = append(items, pickerAction{})
 				add(projRemoveMenu[lang], icTrash, func() {
