@@ -85,3 +85,40 @@ func TestFilesPanelListToggle(t *testing.T) {
 		t.Fatalf("empty wide preview must keep the list reachable (hidden=%v)", fs.listHidden.Peek())
 	}
 }
+
+func TestFilesPanelWrapToggle(t *testing.T) {
+	a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{Lang: LangZH})
+	p := openFilesPanelWide(t, a)
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+	first := fs.preview
+	if first == nil || first.SoftWrap {
+		t.Fatalf("preview should start unwrapped: %+v", first)
+	}
+	p.click("自动换行")
+	if !fs.wrap.Peek() || !fs.preview.SoftWrap {
+		t.Fatal("wrap toggle ignored")
+	}
+	if fs.preview != first {
+		t.Fatal("wrap toggle rebuilt the preview instead of refreshing it")
+	}
+	p.click("自动换行")
+	if fs.preview.SoftWrap {
+		t.Fatal("wrap toggle did not turn wrapping off")
+	}
+
+	// The choice carries over to the next file opened.
+	p.click("自动换行")
+	p.click(".agents")
+	p.wait("skills")
+	p.click("skills")
+	p.wait("jujutsu-workflow-extra-long-name")
+	p.click("jujutsu-workflow-extra-long-name")
+	p.wait("SKILL.md")
+	p.click("SKILL.md")
+	waitForUI(t, p.tt, time.Second, "second file preview", func() bool {
+		return fs.selected.Peek() == ".agents/skills/jujutsu-workflow-extra-long-name/SKILL.md" && !fs.loadingFile.Peek() && fs.preview != first
+	})
+	if !fs.preview.SoftWrap {
+		t.Fatal("next file did not inherit the wrap choice")
+	}
+}

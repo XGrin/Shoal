@@ -25,6 +25,8 @@ type panelFilesState struct {
 	loadingDir  *myui.Signal[bool]
 	loadingFile *myui.Signal[bool]
 	listHidden  *myui.Signal[bool]
+	wrap        *myui.Signal[bool]
+	preview     *editor.State
 	dirErr      *myui.Signal[string]
 	fileErr     *myui.Signal[string]
 	dirSeq      uint64
@@ -43,6 +45,7 @@ func newPanelFilesState() *panelFilesState {
 		loadingDir:  myui.NewSignal(false),
 		loadingFile: myui.NewSignal(false),
 		listHidden:  myui.NewSignal(false),
+		wrap:        myui.NewSignal(false),
 		dirErr:      myui.NewSignal(""),
 		fileErr:     myui.NewSignal(""),
 	}
@@ -409,6 +412,15 @@ func (p *workspacePanel) filesView() {
 						glyph(icFile, 14, colTextSecondary)
 						myui.Text(sel).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 					})
+					// Refresh keeps the open document's place; rebuilding would jump back to the linked line.
+					iconBtn(icGitWrap, p.tr("自动换行", "Wrap lines"), func() {
+						on := !fs.wrap.Peek()
+						fs.wrap.Set(on)
+						if fs.preview != nil {
+							fs.preview.SoftWrap = on
+							fs.preview.Refresh()
+						}
+					}).Style(s.Dynamic(func() s.Attr { return selectableRow(fs.wrap.Get()) }))
 					copyIconBtn(
 						func() string { return p.tr("复制路径", "Copy path") },
 						func() string { return p.tr("已复制", "Copied") },
@@ -424,6 +436,8 @@ func (p *workspacePanel) filesView() {
 					return
 				}
 				preview := newFilePreview(sel, fs.fileContent.Get(), fs.position.Get())
+				preview.SoftWrap = fs.wrap.Peek()
+				fs.preview = preview
 				editor.View(preview).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 			})
 		})
