@@ -294,10 +294,16 @@ func (p *workspacePanel) linkedItems() {
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			myui.Column().Style(s.Padding(6), s.Width(s.Fill)).Children(func() {
 				for _, u := range ss.GitHub {
-					myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5), s.Padding(3, 6), s.Hover(s.Background(colRowHover)), s.Radius(6)).Children(func() {
-						myui.Dynamic(func() { githubStatusIcon(u, p.state.githubStates.Get()[u]) })
-						myui.Text(githubShortURL(u)).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(githubLabel(u)).OnClick(func() { p.state.openGitHub(u) })
-						myui.Dynamic(func() { githubMeta(githubState(p.state.githubStates.Get()[u], p.panelTarget.lang)) })
+					open := func() { p.state.openGitHub(u) }
+					state := func() string { return p.state.githubStates.Get()[u] }
+					status := func() string { return githubState(state(), p.panelTarget.lang) }
+					row := myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5), s.Padding(3, 6), s.Hover(s.Background(colRowHover)), s.Radius(6))
+					rowClickArea(row, open).Children(func() {
+						myui.Row().Style(s.Align(s.Center), s.Gap(5), s.Grow(1), s.MinWidth(0)).Focusable().Role(myui.RoleButton).Label(githubLabel(u)).Description(status).OnClick(open).Children(func() {
+							myui.Dynamic(func() { githubStatusIcon(u, state()) })
+							myui.Text(githubShortURL(u)).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+							myui.Text(status).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoShrink(true))
+						})
 						iconBtn(icGitHubUnlink, p.tr("解除关联", "Unlink")+" "+githubLabel(u), func() { p.changeLink(u, true) })
 					})
 				}

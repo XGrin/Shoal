@@ -105,6 +105,13 @@ func selectableRow(selected bool) s.Attr {
 	return s.Hover(s.Background(colRowHover))
 }
 
+// Let the row's padding and decoration activate its primary button. MyGo
+// dispatches to the innermost control, so sibling buttons keep their actions
+// and are exposed separately to assistive technology.
+func rowClickArea(row myui.Element, activate func()) myui.Element {
+	return row.Role(myui.RoleNone).Style(s.Cursor(s.CursorPointer)).OnClick(activate)
+}
+
 func actionRowStyle() s.Attr {
 	return s.Of(s.Height(30), s.Padding(0, 9), s.Radius(6), s.FontSize(13))
 }

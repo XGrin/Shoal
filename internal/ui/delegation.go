@@ -346,16 +346,18 @@ func (a *App) openSubagent(key client.SessionKey, mode layoutMode) {
 
 func (a *App) subagentTrayRow(child subagentEntry, mode layoutMode) {
 	cp := a.str()
-	myui.Row().Style(
+	open := func() { a.openSubagent(child.Key(), mode) }
+	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
 		s.MinHeight(30), s.Padding(0, 4, 0, 6), s.Gap(4), s.Radius(8),
 		s.Hover(s.Background(colRowHover)),
-	).Children(func() {
-		a.subagentLink(child.Key(), child.Title, child.Provider, child.State, child.notice.Detail, true, mode)
+	)
+	rowClickArea(row, open).Children(func() {
+		a.subagentLink(child, open)
 		switch child.State {
 		case client.SessionWaitingApproval:
 			if child.notice.ChildApprovalID == "" {
-				quietActionPill(cp.StateApproval, false, func() { a.openSubagent(child.Key(), mode) })
+				quietActionPill(cp.StateApproval, false, open)
 			}
 			fallthrough
 		case client.SessionRunning:
@@ -417,6 +419,11 @@ const (
 	delRowH      = float32(28)
 	delHeaderH   = float32(26)
 	delGlyphSize = float32(16)
+)
+
+var (
+	subagentFailedLabel  = [2]string{"失败", "Failed"}
+	subagentStoppedLabel = [2]string{"已停止", "Stopped"}
 )
 
 type resolvedDelegationChild struct {
@@ -567,6 +574,21 @@ func (a *App) renderDelegationGroup(group *delegationGroup, mode layoutMode) {
 						for i, child := range cur.children {
 							child := child
 							below := i < len(cur.children)-1
+							var status string
+							var statusColor s.Color
+							switch {
+							case child.isApproval:
+								status, statusColor = [2]string{"需要审批", "Needs approval"}[lang], s.Palette.Warning
+							case child.isFailed:
+								status, statusColor = subagentFailedLabel[lang], s.Palette.Danger
+							case child.isStopped:
+								status, statusColor = subagentStoppedLabel[lang], colTextTertiary
+							}
+							description := status
+							if description == "" {
+								description = sessionStatusText(stringsFor(lang), child.state)
+							}
+							provider := providerDisplayName(child.provider)
 							myui.Row().Style(s.Width(s.Fill), s.Height(delRowH), s.Position(s.Relative), s.Align(s.Center)).Children(func() {
 								myui.Box().PassThrough(true).Style(
 									s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(delTipX+2),
@@ -587,9 +609,9 @@ func (a *App) renderDelegationGroup(group *delegationGroup, mode layoutMode) {
 								row := myui.Row().Style(
 									s.Direction(s.Horizontal), s.Align(s.Center),
 									s.Margin(0, 0, 0, delTipX), s.Height(delRowH), s.Padding(0, 8, 0, 4),
-									s.Gap(8), s.Radius(6), s.MinWidth(0), s.Shrink(1),
+									s.Gap(8), s.Radius(6), s.MinWidth(0), s.Grow(1),
 									s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-								).Focusable().Role(myui.RoleButton).Label(child.title).OnClick(func() {
+								).Focusable().Role(myui.RoleButton).Label(child.title).Description(description).Description(provider).OnClick(func() {
 									a.openSubagent(child.key, mode)
 								})
 								row.Children(func() {
@@ -621,23 +643,12 @@ func (a *App) renderDelegationGroup(group *delegationGroup, mode layoutMode) {
 										s.FontSize(13), s.TextColor(titleCol), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 									)
 
-									switch {
-									case child.isApproval:
-										myui.Text([2]string{"需要审批", "Needs approval"}[lang]).Style(
-											s.FontSize(13), s.TextColor(s.Palette.Warning), s.NoShrink(true),
-										)
-									case child.isFailed:
-										myui.Text([2]string{"失败", "Failed"}[lang]).Style(
-											s.FontSize(13), s.TextColor(s.Palette.Danger), s.NoShrink(true),
-										)
-									case child.isStopped:
-										myui.Text([2]string{"已停止", "Stopped"}[lang]).Style(
-											s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true),
-										)
+									if status != "" {
+										myui.Text(status).Style(s.FontSize(13), s.TextColor(statusColor), s.NoShrink(true))
 									}
 
-									if child.provider != "" {
-										myui.Text(providerDisplayName(child.provider)).Style(
+									if provider != "" {
+										myui.Text(provider).Style(
 											s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true),
 										)
 									}
@@ -816,20 +827,26 @@ func (a *App) renderDelegatedSenderCaption(sess client.Session) {
 	})
 }
 
-func (a *App) subagentLink(key client.SessionKey, title string, provider client.Provider, state client.SessionState, detail string, inTray bool, mode layoutMode) {
-	linkStyle := s.Of(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.MinHeight(30),
-		s.Gap(8), s.Padding(3, 6), s.Radius(6), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-	)
-	if inTray {
-		linkStyle = s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.MinHeight(28),
-			s.Gap(8), s.Padding(2, 0), s.Cursor(s.CursorPointer),
-		)
+func (a *App) subagentLink(child subagentEntry, open func()) {
+	state, detail, provider := child.State, child.notice.Detail, child.Provider
+	failed := state == client.SessionError || detail == "failed"
+	stopped := detail == "cancelled" || detail == "interrupted"
+	status := func() string {
+		lang := a.lang.Get()
+		switch {
+		case failed:
+			return subagentFailedLabel[lang]
+		case state == client.SessionIdle && stopped:
+			return subagentStoppedLabel[lang]
+		default:
+			return sessionStatusText(stringsFor(lang), state)
+		}
 	}
-	myui.Row().Style(linkStyle).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
-		a.openSubagent(key, mode)
-	}).Children(func() {
+	providerName := providerDisplayName(provider)
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.MinHeight(28),
+		s.Gap(8), s.Padding(2, 0),
+	).Focusable().Role(myui.RoleButton).Label(child.Title).Description(status).Description(providerName).OnClick(open).Children(func() {
 		switch state {
 		case client.SessionRunning, client.SessionWaitingSubagents:
 			thinkingSpinnerSized(15)
@@ -838,7 +855,7 @@ func (a *App) subagentLink(key client.SessionKey, title string, provider client.
 		case client.SessionError:
 			glyph(icStatusFailed, 15, s.Palette.Danger)
 		default:
-			if detail == "cancelled" || detail == "interrupted" {
+			if stopped {
 				glyph(icClose, 14, colTextTertiary)
 			} else if provider != "" {
 				agentMark(provider, 15)
@@ -846,12 +863,12 @@ func (a *App) subagentLink(key client.SessionKey, title string, provider client.
 				glyph(icSubagent, 14, colTextSecondary)
 			}
 		}
-		myui.Text(title).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.FontSize(13), s.TextColor(s.Palette.Text))
-		if state == client.SessionError || detail == "failed" {
-			myui.Text(func() string { return [2]string{"失败", "Failed"}[a.lang.Get()] }).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Danger))
+		myui.Text(child.Title).Style(s.MinWidth(0), s.Shrink(1), s.MaxLines(1), s.FontSize(13), s.TextColor(s.Palette.Text))
+		if failed {
+			myui.Text(status).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Danger))
 		}
-		if provider != "" {
-			myui.Text(providerDisplayName(provider)).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(colTextTertiary))
+		if providerName != "" {
+			myui.Text(providerName).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(colTextTertiary))
 		}
 		myui.Box().Style(s.Grow(1))
 	})

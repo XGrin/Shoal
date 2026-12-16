@@ -1405,6 +1405,32 @@ func gitStats(add, del int) {
 		myui.Text(fmt.Sprintf("−%d", del)).Style(s.FontSize(11), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 	}
 }
+
+var gitChangeStatusLabels = map[string][2]string{
+	"?": {"未跟踪", "Untracked"},
+	"A": {"新增", "Added"},
+	"C": {"复制", "Copied"},
+	"D": {"删除", "Deleted"},
+	"M": {"已修改", "Modified"},
+	"R": {"重命名", "Renamed"},
+	"T": {"文件类型已变更", "File type changed"},
+	"U": {"有冲突", "Merge conflict"},
+}
+
+func (p *workspacePanel) gitChangeDescription(f protocol.Change) string {
+	var parts []string
+	if label := gitChangeStatusLabels[f.Status][p.panelTarget.lang]; label != "" {
+		parts = append(parts, label)
+	}
+	if f.Added > 0 {
+		parts = append(parts, p.tr(fmt.Sprintf("新增 %d 行", f.Added), gitPlural(f.Added, "line added", "lines added")))
+	}
+	if f.Deleted > 0 {
+		parts = append(parts, p.tr(fmt.Sprintf("删除 %d 行", f.Deleted), gitPlural(f.Deleted, "line deleted", "lines deleted")))
+	}
+	return strings.Join(parts, p.tr("，", ", "))
+}
+
 func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo[[]protocol.Change], wide bool, onSelect, onToggleStage, onDiscard func(protocol.Change)) {
 	// Key directory groups and file rows by path so status updates (staging, 60s poll,
 	// stats changes) keep expanded inline diffs and in-progress line comments mounted.
@@ -1482,6 +1508,13 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 						}),
 						chatMotion,
 					).Children(func() {
+						openFile := func() {
+							if wide {
+								onSelect(fileChange.Peek())
+							} else {
+								rowExpanded.Set(!rowExpanded.Peek())
+							}
+						}
 						row := menuTriggerRow().Style(
 							s.Height(32), s.Width(s.Fill), s.Padding(0, 8), s.Align(s.Center), s.Gap(6),
 							s.Hover(s.Background(colRowHover)),
@@ -1493,8 +1526,8 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 							}),
 							chatMotion,
 						)
-						row.OnHover(func(in bool) { hovered.Set(in) })
-						row.Children(func() {
+						row.OnHover(hovered.Set)
+						rowClickArea(row, openFile).Children(func() {
 							myui.Dynamic(func() {
 								if g.scope.Get() != "working" {
 									return
@@ -1510,13 +1543,9 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 								}
 								gitCheckbox(f.Staged && !f.Partial, f.Partial, label+" "+f.Path, func() { onToggleStage(fileChange.Peek()) })
 							})
-							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(filePath).OnClick(func() {
-								if wide {
-									onSelect(fileChange.Peek())
-								} else {
-									rowExpanded.Set(!rowExpanded.Peek())
-								}
-							}).Children(func() {
+							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).
+								Focusable().Role(myui.RoleButton).Label(filePath).
+								Description(func() string { return p.gitChangeDescription(fileChange.Get()) }).OnClick(openFile).Children(func() {
 								myui.Dynamic(func() {
 									f := fileChange.Get()
 									status := f.Status

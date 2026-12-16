@@ -1058,17 +1058,18 @@ func compactModelRow(prov client.Provider, title, subProvider, badge string, act
 	weight := s.Regular
 	if active {
 		weight = s.Medium
+		badge = ""
 	}
-	myui.Row().Style(
+	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 		s.Height(pickerDimension(32, 48)), s.NoShrink(true), s.Padding(0, 6, 0, 10), s.Radius(6),
 		selectableRow(active),
-	).Children(func() {
+	)
+	rowClickArea(row, onClick).Children(func() {
 		body := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 			s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
-			s.Cursor(s.CursorPointer),
-		).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
+		).Focusable().Role(myui.RoleButton).Label(title).Description(subProvider).Description(badge).OnClick(onClick)
 		body.Children(func() {
 			agentMark(prov, 14.5)
 			myui.Text(title).Style(s.FontSize(13), s.FontWeight(weight), s.MaxLines(1), s.NoShrink(false))

@@ -511,10 +511,12 @@ func TestSubagentDelegationTreePanelAndSenderCaption(t *testing.T) {
 		}
 	}
 
-	// Clicking the delegation child row on desktop opens it in the right-hand panel as an interactive tabSideChat!
-	if err := tt.Click("当前目录文件概览"); err != nil {
-		t.Fatalf("click delegation child failed: %v\ntexts=%v", err, tt.Texts())
-	}
+	// The open space to the right of the child title is part of the row.
+	header := rowControlBounds(t, tt, "已委派给 2 个子代理")
+	childRow := rowControlBounds(t, tt, "当前目录文件概览")
+	failedRow := rowControlBounds(t, tt, "子代理")
+	assertRowButtons(t, tt, failedRow, map[string]string{"子代理": "失败"})
+	tt.ClickAt(myui.Point{X: header.X + header.W - 5, Y: childRow.Center().Y})
 	settlePanelAnim(tt)
 	if !a.inspectorOpen.Peek() {
 		t.Fatal("expected clicking delegation child on desktop to open right-hand workspace panel")
@@ -527,6 +529,15 @@ func TestSubagentDelegationTreePanelAndSenderCaption(t *testing.T) {
 	}
 	if st.activeTabID.Peek() != tab.id {
 		t.Fatalf("expected child tab %q to be active, got %q", tab.id, st.activeTabID.Peek())
+	}
+	a.closeInspector()
+	settlePanelAnim(tt)
+	if err := tt.Click("当前目录文件概览"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	if !a.inspectorOpen.Peek() || st.activeTabID.Peek() != tab.id {
+		t.Fatal("clicking the child label did not reopen its tab")
 	}
 
 	for i := 0; i < 100 && (tab.conversation == nil || !tab.conversation.lane.ready.Peek()); i++ {
