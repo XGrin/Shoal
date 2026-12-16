@@ -44,3 +44,11 @@
 运行 `make mobile-check` 检查两个 SDK、两套补丁及键盘回归。脚本复制当前工作区源码和缓存中的 MyGo，在临时副本替换模块，同时检查 CLI 与 UI 的来源。源码摘要覆盖 cmd、internal、resources、go.mod、go.sum 和 mygo.json，包括本地修改。
 
 在 `patches/mygo/<go.mod 中的版本>/` 中，每行登记一个补丁文件名。兼容构建先应用 ios16.series，随后两个版本均应用 common.series。键盘修复由 iPhone 和 iPad 共享。升级 MyGo 时按新版本重新核对补丁上下文和上游修复，更新清单及对应回归测试，运行预检和以上四个目标。构建失败时以当前命令错误为准，已有产物可能来自上一次构建。
+
+## GitHub Actions
+
+- **CI** 在 main 推送、面向 main 的 PR 和手动运行时执行。仅修改双语 README 或 docs 下 Markdown 的 PR 执行文档检查。其余变更执行三平台原生测试、Race、静态检查、依赖边界、Engine 双架构交叉编译、iOS 模拟器和 Android 构建。分支保护使用 `CI Gate`。
+- **Distribution** 每天北京时间 02:23 检查 main。提交与上次成功的定时构建相同时跳过。也可以在 Actions 中手动运行。构建包和 SHA256SUMS 保留 7 天。
+- 发行时先在 main 更新 mygo.json 的 version。推送与版本一致的标签（如 `v0.1.0`）后，流程检查提交归属、复用 CI 并生成 GitHub Release 草稿。当前签名状态见各平台说明，发布前人工核对安装和升级体验。
+
+发行清单包括 macOS 通用 DMG、Windows 两种架构安装程序、Linux 两种架构 tar.gz、Android APK、两种最低系统版本的未签名 IPA 和六个独立 Engine 压缩包。Engine 与桌面端的双架构均为 amd64 和 arm64。下载全部产物到同一目录后，用 `shasum -a 256 -c SHA256SUMS` 验证。

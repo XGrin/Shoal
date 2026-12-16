@@ -1,0 +1,116 @@
+name: Distribution
+on:
+  schedule:
+    - cron: '23 18 * * *'
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: distribution-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/distribution.yml/runs?event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+            if [[ "$previous" == "$GITHUB_SHA" ]]; then
+              echo "No changes since the last successful nightly."
+              exit 0
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+            [[ "$GITHUB_REF_NAME" == "v$(jq -er .version mygo.json)" ]]
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/ci.yml
+  package:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: engine, os: ubuntu-latest }
+          - { target: linux, os: ubuntu-latest }
+          - { target: windows, os: windows-latest }
+          - { target: android, os: ubuntu-latest }
+          - { target: macos, os: macos-latest }
+          - { target: ios, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - shell: bash
+        run: bash scripts/ci/package.sh "${{ matrix.target }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.target }}
+          path: build/packages/
+          if-no-files-found: error
+          retention-days: 7
+      - if: matrix.target == 'ios'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-build-info
+          path: build/ios-arm64/*/build-info.json
+          if-no-files-found: error
+          retention-days: 7
+  checksums:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: packages
+      - working-directory: packages
+        run: |
+          files=(shoal-*)
+          [[ ${#files[@]} == 14 ]]
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checksums
+          path: packages/SHA256SUMS
+          retention-days: 7
+  release:
+    needs: checksums
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          merge-multiple: true
+          path: packages
+      - working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --notes "Development builds. The iOS packages are unsigned, macOS uses ad hoc signing, and Android uses a debug key." SHA256SUMS shoal-*
