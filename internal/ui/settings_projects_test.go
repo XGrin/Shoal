@@ -215,10 +215,7 @@ func TestSettingsProjectsZeronFlow(t *testing.T) {
 	if err := tt.Click("移除项目"); err != nil {
 		t.Fatalf("click confirm remove: %v", err)
 	}
-	settleFrames(tt)
-	if tt.HasText("ArcMD Studio") {
-		t.Fatalf("expected ArcMD Studio removed after confirmation; texts=%q", tt.Texts())
-	}
+	waitForUI(t, tt, time.Second, "removed project", func() bool { return !tt.HasText("ArcMD Studio") })
 
 	// 5. Clicking "添加项目" opens the project picker modal.
 	if err := tt.Click("添加项目"); err != nil {
@@ -319,6 +316,9 @@ func TestProjectIconPickerAndSidebarSync(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("click Save icon: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "project icon update", func() bool {
+		return app.iconPickingProject.Peek().WorkspaceID == ""
+	})
 	settleFrames(tt)
 
 	// Verify persisted workspace icon in client.
@@ -353,6 +353,9 @@ func TestProjectIconPickerAndSidebarSync(t *testing.T) {
 	if err := tt.Click("恢复默认"); err != nil {
 		t.Fatalf("click Reset icon: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "project icon update", func() bool {
+		return app.iconPickingProject.Peek().WorkspaceID == ""
+	})
 	settleFrames(tt)
 	for _, ws := range mock.Workspaces("local-mac") {
 		if ws.ID == arcWS.ID && ws.Icon != "" {

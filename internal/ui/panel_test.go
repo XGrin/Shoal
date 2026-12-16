@@ -852,6 +852,9 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	narrowApp.refreshDirectory()
 	settleFrames(ttN)
 	recRect, ok := ttN.Find("重新连接")
+	if model, found := ttN.Find("Model"); !found || recRect.X+recRect.W > model.X {
+		t.Fatalf("offline controls overlap: reconnect=%v model=%v", recRect, model)
+	}
 	if !ok || recRect.W <= 0 || recRect.X+recRect.W > 320.5 {
 		t.Fatalf("narrow offline reconnect button out of bounds: ok=%v rect=%+v texts=%v", ok, recRect, ttN.Texts())
 	}
@@ -1463,6 +1466,9 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCond("remote track switch", func() bool {
+		if a.panelSessionFor(a.activePanelScopePeek()).git.busy.Peek() {
+			return false
+		}
 		pt.mu.Lock()
 		defer pt.mu.Unlock()
 		for _, req := range pt.repoReqs {

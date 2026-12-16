@@ -32,7 +32,7 @@ func TestLocationPickerKeepsPresentationWhileKeyboardChanges(t *testing.T) {
 	}, 1024, 768)
 	defer tt.Close()
 	tt.SetInsets(24, 0, 20, 0)
-	settleFrames(tt)
+	waitForUI(t, tt, time.Second, "loaded checkout", func() bool { return tt.HasText("macOS  ›  Shoal  ›  无引用") })
 	trigger, ok := tt.Find("macOS  ›  Shoal  ›  无引用")
 	if !ok {
 		t.Fatalf("missing location trigger: %v", tt.Texts())
@@ -358,6 +358,7 @@ func TestThemeHairlineScrollbarAndBranchPickerHidesScrollbar(t *testing.T) {
 	tt.ClickAt(trigRect.Center())
 	settleFrames(tt)
 
+	waitForUI(t, tt, time.Second, "worktree list", func() bool { return tt.HasText("fix/branch-02") })
 	rowRect, ok := tt.Find("fix/branch-02")
 	if !ok {
 		t.Fatalf("missing branch row: %v", tt.Texts())

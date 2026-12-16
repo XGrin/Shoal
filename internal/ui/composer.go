@@ -338,7 +338,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					}
 				}
 				footerEl.Children(func() {
-					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1), s.When(func() bool { return !showLabels() }, s.NoShrink(true)))
+					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
 					if floating {
 						leftGroup.PassThrough(true)
 					}
@@ -348,7 +348,9 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						a.composerOfflineAction(mode, showLabels)
 					})
 					myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Justify(s.End), s.When(showLabels, s.NoShrink(true))).Children(func() {
-						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.modelTrigger)
+						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
+							a.modelPickerButton(func() bool { return showLabels() || a.currentHost().ConnState == client.ConnConnected })
+						})
 						myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, a.contextMeter)
 					})
 				})
@@ -703,6 +705,10 @@ func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick 
 }
 
 func (a *App) modelTrigger() {
+	a.modelPickerButton(func() bool { return true })
+}
+
+func (a *App) modelPickerButton(showLabels func() bool) {
 	height := pickerDimension(26, 44)
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
@@ -736,23 +742,25 @@ func (a *App) modelTrigger() {
 		myui.Dynamic(func() {
 			agentMark(client.Provider(a.provider.Get()), 13.5)
 		})
-		myui.Text(func() string {
-			prov := client.Provider(a.provider.Get())
-			m := a.model.Get()
-			if m != "" {
-				mi := a.modelInfoFor(a.chatTargetHost(), prov, m)
-				if mi.DisplayName != "" {
-					return mi.DisplayName
-				}
-				return m
-			}
-			return providerDisplayName(prov)
-		}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
-		myui.Show(supportsEffort.Get, func() {
+		myui.Show(showLabels, func() {
 			myui.Text(func() string {
-				levels := strings.Split(effortLevelsSig.Get(), ",")
-				return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
-			}).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true))
+				prov := client.Provider(a.provider.Get())
+				m := a.model.Get()
+				if m != "" {
+					mi := a.modelInfoFor(a.chatTargetHost(), prov, m)
+					if mi.DisplayName != "" {
+						return mi.DisplayName
+					}
+					return m
+				}
+				return providerDisplayName(prov)
+			}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
+			myui.Show(supportsEffort.Get, func() {
+				myui.Text(func() string {
+					levels := strings.Split(effortLevelsSig.Get(), ",")
+					return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
+				}).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true))
+			})
 		})
 	})
 
