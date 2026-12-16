@@ -17,13 +17,19 @@ concurrency:
 jobs:
   scope:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      verified: ${{ steps.verified.outputs.verified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Record the tested tree
+        run: echo "tested-tree $(git rev-parse 'HEAD^{tree}')"
       - id: diff
         run: |
           code=true
@@ -36,9 +42,28 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           test -s README.md && test -s README.zh-CN.md
           git diff --check HEAD^1 HEAD
+      # A merged pull request re-tests the tree its own run already passed.
+      # Direct pushes and merges onto a moved main still run the full suite.
+      - id: verified
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          verified=false
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=10" --jq '.workflow_runs[].id')
+          for run in $runs; do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '[.jobs[] | select(.name == "scope")][0].id')
+            if gh run view --repo "$GITHUB_REPOSITORY" --job "$job" --log 2>/dev/null | grep -qE "tested-tree $tree"; then
+              verified=true
+              break
+            fi
+          done
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+          echo "Pushed tree already passed a pull request run: $verified"
   checks:
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.code == 'true' && needs.scope.outputs.verified != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -60,7 +85,7 @@ jobs:
           done
   native:
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.code == 'true' && needs.scope.outputs.verified != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -81,7 +106,7 @@ jobs:
         run: make mobile-check ios-simulator
   android:
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: needs.scope.outputs.code == 'true' && needs.scope.outputs.verified != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -99,12 +124,13 @@ jobs:
       - env:
           SCOPE: ${{ needs.scope.result }}
           CODE: ${{ needs.scope.outputs.code }}
+          VERIFIED: ${{ needs.scope.outputs.verified }}
           CHECKS: ${{ needs.checks.result }}
           NATIVE: ${{ needs.native.result }}
           ANDROID: ${{ needs.android.result }}
         run: |
           [[ "$SCOPE" == success ]]
-          if [[ "$CODE" == false ]]; then
+          if [[ "$CODE" == false || "$VERIFIED" == true ]]; then
             [[ "$CHECKS" == skipped && "$NATIVE" == skipped && "$ANDROID" == skipped ]]
           else
             [[ "$CHECKS" == success && "$NATIVE" == success && "$ANDROID" == success ]]
