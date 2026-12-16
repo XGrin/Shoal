@@ -245,20 +245,24 @@ func (s *PrefsStore) writeFileLocked(pf prefsFile) error {
 	if s == nil || s.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+	return writeLocalJSON(s.path, pf)
+}
+
+func writeLocalJSON(path string, value any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(pf, "", "  ")
+	b, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	var renameErr error
 	for attempt := 0; attempt < 10; attempt++ {
-		renameErr = os.Rename(tmp, s.path)
+		renameErr = os.Rename(tmp, path)
 		if renameErr == nil {
 			return nil
 		}
