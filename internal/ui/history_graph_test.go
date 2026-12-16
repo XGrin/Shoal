@@ -242,6 +242,10 @@ func TestHistoryDetailTabs(t *testing.T) {
 	click("src/demo.go")
 	click("历史")
 	wait("fix (#290)")
+	waitForUI(t, tt, 2*time.Second, "linked PR", func() bool {
+		_, ok := tt.Find("PR #290")
+		return ok
+	})
 	click("PR #290")
 	wait("Review title")
 	wait("动态 3")
@@ -305,6 +309,8 @@ func TestHistoryGitHubReload(t *testing.T) {
 	}
 	click("右侧边栏")
 	click("更改")
+	git := a.panelSessionFor(a.activePanelScopePeek()).git
+	waitForUI(t, tt, 2*time.Second, "Git status", func() bool { return git.status.Peek() != nil })
 	changesBranch, ok := tt.Find("切换分支")
 	if !ok {
 		t.Fatal("missing changes branch control")
@@ -523,11 +529,14 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 	h := a.panelSessionFor(a.activePanelScopePeek()).history
 
 	// Wait for batch 2 to start (meaning batch 1 already completed while batch 2 is still blocked).
-	select {
-	case <-pt.batch2Started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for second progressive batch")
-	}
+	waitForUI(t, tt, 3*time.Second, "second progressive batch", func() bool {
+		select {
+		case <-pt.batch2Started:
+			return true
+		default:
+			return false
+		}
+	})
 	for i := 0; i < 100 && len(h.avatars) == 0; i++ {
 		time.Sleep(time.Millisecond)
 		tt.Frame()

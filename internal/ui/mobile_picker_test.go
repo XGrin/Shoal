@@ -47,6 +47,10 @@ func TestPhoneLocationPages(t *testing.T) {
 	defer tt.Close()
 	tt.SetInsets(30, 0, 20, 0)
 	settleFrames(tt)
+	waitForUI(t, tt, time.Second, "loaded checkout", func() bool {
+		_, ok := tt.Find("macOS  ›  Shoal  ›  无引用")
+		return ok
+	})
 	pickerTap(t, tt, "macOS  ›  Shoal  ›  无引用")
 	pickerTap(t, tt, "macOS")
 	pickerTap(t, tt, "返回")

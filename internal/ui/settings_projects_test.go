@@ -148,7 +148,7 @@ func TestSettingsProjectsZeronFlow(t *testing.T) {
 	settleFrames(tt)
 
 	// 1. Header, search field, Add Project button, local device badge, and grouped projects render.
-	for _, want := range []string{"项目", "添加项目", "此设备", "ArcMD", "没有会话 · /projects/ArcMD"} {
+	for _, want := range []string{"项目", "添加项目", "此设备", "ArcMD", "没有会话 · " + filepath.FromSlash("/projects/ArcMD")} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q on Settings -> Projects; texts=%q", want, tt.Texts())
 		}

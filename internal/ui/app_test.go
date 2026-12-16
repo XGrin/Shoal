@@ -68,7 +68,8 @@ func TestTranscriptApprovalDoesNotCollapseCurrentActivity(t *testing.T) {
 	item := client.Item{ID: "live-thought", TurnID: "live-turn", Kind: client.ItemThinking, Markdown: "Approval context", Streaming: true}
 	apply(client.Event{Kind: client.EventItemAdded, Item: &item})
 	liveThought := app.rowByID[item.ID]
-	start := app.turnObservedAt.Peek()
+	start := app.turnObservedAt.Peek().Add(-time.Second)
+	app.turnObservedAt.Set(start)
 	sess.State = client.SessionWaitingApproval
 	apply(client.Event{Kind: client.EventSessionUpdated, Session: &sess})
 	rows := app.displayRows()

@@ -60,7 +60,9 @@ func TestOrganizationMigrationAndMobileFeed(t *testing.T) {
 	app := NewApp(mac, Options{SidebarStore: store, Lang: LangZH})
 	desk := newUITester(t, app.View, 1194, 834)
 	defer desk.Close()
-	waitForUI(t, desk, 3*time.Second, "migration", func() bool { return len(phone.Organization("ipad").Archived) == 1 })
+	waitForUI(t, desk, 3*time.Second, "migration", func() bool {
+		return app.organizations["local"].done == nil && len(phone.Organization("ipad").Archived) == 1
+	})
 	mobile := NewApp(phone, Options{Lang: LangZH})
 	tt := newUITester(t, mobile.View, 390, 844)
 	defer tt.Close()

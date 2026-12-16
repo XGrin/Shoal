@@ -338,7 +338,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					}
 				}
 				footerEl.Children(func() {
-					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
+					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1), s.When(func() bool { return !showLabels() }, s.NoShrink(true)))
 					if floating {
 						leftGroup.PassThrough(true)
 					}
