@@ -1,4 +1,34 @@
-# Shoal iOS 构建
+# Shoal 构建
+
+在仓库根目录运行 `make help` 查看目标。使用 GNU Make、go.mod 指定的 Go 版本和已缓存的 Go 模块。所有产物位于 `build/`。MyGo 首次构建可能下载平台原生库，Android 还需要 Gradle 及其依赖。按仓库约定在 Docker 中准备依赖。
+
+## 独立 Engine
+
+运行 `make engine` 构建本机版本，或按目标系统交叉编译。仅需 Go 工具链和已缓存的 Go 依赖，构建时关闭 CGO。
+
+| 命令 | 默认架构 | 其他架构示例 |
+|---|---|---|
+| `make engine-macos` | arm64 | `make engine-macos MACOS_ARCH=amd64` |
+| `make engine-windows` | amd64 | `make engine-windows WINDOWS_ARCH=arm64` |
+| `make engine-linux` | amd64 | `make engine-linux LINUX_ARCH=arm64` |
+
+每个目标在 `build/engine/<GOOS>-<GOARCH>/` 生成独立服务端 `shoald` 和管理工具 `shoalctl`。macOS 的 GOOS 为 `darwin`，Windows 文件带 `.exe` 后缀。
+
+## 桌面与 Android
+
+| 命令 | 默认目标 | 产物与要求 |
+|---|---|---|
+| `make macos` | Apple 芯片和 Intel 通用版 | 在 macOS 上生成 .app 和 DMG，默认使用临时签名 |
+| `make windows` | amd64 | EXE 和安装程序，需要 NSIS 的 makensis |
+| `make windows-portable` | amd64 | EXE 和配套资源，分发时保留同目录的 DLL 和资源 |
+| `make linux` | amd64 | tar.gz、DEB、RPM 和 PKGBUILD |
+| `make android` | arm64-v8a、armeabi-v7a、x86_64 | APK 和 AAB，需要 JDK、Android SDK 和 NDK |
+
+用 `make macos MACOS_ARCH=arm64` 构建单架构应用。Windows 和 Linux 可分别指定 `WINDOWS_ARCH=arm64` 和 `LINUX_ARCH=arm64`。同平台同架构的两种 Windows 构建共用输出目录。
+
+当前 Android 配置使用调试密钥签名。上架前需要配置正式签名。macOS 对外分发前需要完成 Developer ID 签名和公证。
+
+## iOS
 
 在仓库根目录运行。需要 macOS、完整 Xcode、Make、Git、go.mod 指定的 Go 和已有模块缓存。默认使用 /Applications/Xcode.app，可通过 DEVELOPER_DIR 指定其他安装。构建全程离线。一次指定多个目标时按顺序执行。
 
