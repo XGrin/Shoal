@@ -1,0 +1,14 @@
+name: 缺陷报告
+description: 发生了什么？预期是什么？
+body:
+  - type: textarea
+    id: request
+    attributes:
+      label: 发生了什么？预期是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 复现步骤、平台和版本
+      description: 请隐去令牌、配对码及私人信息。
