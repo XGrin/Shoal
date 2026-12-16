@@ -1,0 +1,101 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        run: |
+          code=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files=$(git diff --name-only HEAD^1 HEAD)
+            if ! grep -qvE '^(README(\.zh-CN)?\.md|docs/.*\.md)$' <<<"$files"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          test -s README.md && test -s README.zh-CN.md
+          git diff --check HEAD^1 HEAD
+  checks:
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - run: |
+          files=$(gofmt -l cmd internal scripts)
+          if [[ -n "$files" ]]; then echo "$files"; exit 1; fi
+          go vet ./...
+          go tool mygo vet ./internal/ui
+          bash scripts/ci/check-deps.sh
+      - run: go test -race -timeout 5m ./internal/...
+      - name: Cross-compile Engine and CLI
+        run: |
+          for arch in amd64 arm64; do
+            make engine-linux engine-macos engine-windows LINUX_ARCH="$arch" MACOS_ARCH="$arch" WINDOWS_ARCH="$arch"
+          done
+  native:
+    needs: scope
+    if: needs.scope.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - run: go test -timeout 5m ./...
+      - run: go build ./cmd/shoal
+      - if: runner.os == 'macOS'
+        run: make mobile-check ios-simulator
+      - if: runner.os == 'Linux'
+        run: make android
+  gate:
+    name: CI Gate
+    if: always()
+    needs: [scope, checks, native]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          SCOPE: ${{ needs.scope.result }}
+          CODE: ${{ needs.scope.outputs.code }}
+          CHECKS: ${{ needs.checks.result }}
+          NATIVE: ${{ needs.native.result }}
+        run: |
+          [[ "$SCOPE" == success ]]
+          if [[ "$CODE" == false ]]; then
+            [[ "$CHECKS" == skipped && "$NATIVE" == skipped ]]
+          else
+            [[ "$CHECKS" == success && "$NATIVE" == success ]]
+          fi
