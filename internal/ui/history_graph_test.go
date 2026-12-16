@@ -20,11 +20,103 @@ import (
 
 func TestHistoryMergeGraph(t *testing.T) {
 	rows, n := historyGraph([]protocol.Revision{{ID: "m", Parents: []string{"a", "b"}}, {ID: "b", Parents: []string{"c"}}, {ID: "a", Parents: []string{"c"}}, {ID: "c"}})
-	if n != 2 || rows[1].lane != 1 || rows[2].lane != 0 || rows[3].lane != 1 || len(rows[3].edges) > 0 {
+	if n != 2 || rows[1].lane != 1 || rows[2].lane != 0 || rows[3].lane != 0 || !slices.Equal(rows[3].edges, [][2]int{{1, 0}}) {
+		t.Fatal(rows)
+	}
+	// The main line keeps its lane where a side branch forked from it, and the
+	// lane that joined is reused by the next side branch.
+	rows, n = historyGraph([]protocol.Revision{
+		{ID: "tip", Parents: []string{"merge", "side"}},
+		{ID: "side", Parents: []string{"fork"}},
+		{ID: "merge", Parents: []string{"fix"}},
+		{ID: "fix", Parents: []string{"fork"}},
+		{ID: "fork", Parents: []string{"base", "next"}},
+		{ID: "next", Parents: []string{"base"}},
+		{ID: "base"},
+	})
+	join := [2]int{1, 0}
+	if n != 2 || rows[3].lane != 0 || rows[4].lane != 0 || !slices.Contains(rows[4].edges, join) || rows[5].lane != 1 || rows[6].lane != 0 || !slices.Contains(rows[6].edges, join) {
+		t.Fatal(rows)
+	}
+	// A first parent can already be awaited by another lane. The first-parent
+	// line must still leave the current node and join the existing lane at the
+	// parent row, rather than teleporting to it and leaving a dangling stroke.
+	rows, n = historyGraph([]protocol.Revision{
+		{ID: "tip", Parents: []string{"main", "side"}},
+		{ID: "side", Parents: []string{"main"}},
+		{ID: "main"},
+	})
+	if n != 2 || rows[1].lane != 1 || !slices.Contains(rows[1].edges, [2]int{1, 1}) || rows[2].lane != 0 || !slices.Contains(rows[2].edges, [2]int{1, 0}) {
 		t.Fatal(rows)
 	}
 	if !isHeadCommit([]string{"HEAD"}) || !isHeadCommit([]string{"HEAD -> main"}) || isHeadCommit([]string{"main", "origin/HEAD"}) {
 		t.Fatal("HEAD ref detection")
+	}
+}
+
+// Parent relationships from the nested merges in the reported ArcMD history.
+func historyDenseGraphCommits() []protocol.Revision {
+	const data = `ecb79cf d668d94 8fc769a
+8fc769a d668d94
+d668d94 3b332a8 bc83ee5
+bc83ee5 36c261e
+36c261e 4e0a8ec
+3b332a8 4e0a8ec 947cafa
+947cafa ebc4d5b
+4e0a8ec fb2b88d b7b5a0d
+b7b5a0d 9d7ef66 fb2b88d
+fb2b88d cec7b10 9dd2a8f
+9dd2a8f ebc4d5b
+cec7b10 7f33148 b33d694
+b33d694 ebc4d5b
+7f33148 ebc4d5b 526b968
+526b968 ebc4d5b
+9d7ef66 ebc4d5b
+ebc4d5b 2c47430 2f9ca9f
+2f9ca9f 3a540e2
+2c47430 d1d9609 0b7dde8`
+	var commits []protocol.Revision
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		commits = append(commits, protocol.Revision{ID: fields[0], Parents: fields[1:]})
+	}
+	return commits
+}
+
+func TestHistoryGraphNestedMergeContinuity(t *testing.T) {
+	commits := historyDenseGraphCommits()
+	rows, n := historyGraph(commits)
+	previous := make([]bool, n)
+	for i, row := range rows {
+		incoming, outgoing := make([]bool, n), make([]bool, n)
+		if row.incoming {
+			incoming[row.lane] = true
+		}
+		for _, edge := range row.edges {
+			switch {
+			case edge[0] == row.lane:
+				outgoing[edge[1]] = true
+			case edge[1] == row.lane:
+				incoming[edge[0]] = true
+			default:
+				incoming[edge[0]], outgoing[edge[1]] = true, true
+			}
+		}
+		if !slices.Equal(previous, incoming) {
+			t.Errorf("%s: previous row exits %v, current row entrances %v", commits[i].ID, previous, incoming)
+		}
+		previous = outgoing
+		if _, err := myui.ParseSVG([]byte(row.svg(n, false, -1))); err != nil {
+			t.Fatalf("%s: SVG: %v", commits[i].ID, err)
+		}
+	}
+	// A branch merges main into itself before being merged back into main.
+	// Its first-parent line stays on its own lane while its second-parent
+	// line joins main; main itself stays on lane zero through every merge.
+	for _, i := range []int{0, 2, 5, 7, 9, 11, 13, 16, 18} {
+		if rows[i].lane != 0 {
+			t.Errorf("%s: main moved to lane %d", commits[i].ID, rows[i].lane)
+		}
 	}
 }
 

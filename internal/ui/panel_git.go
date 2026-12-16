@@ -106,6 +106,7 @@ type panelHistoryState struct {
 	busy          *myui.Signal[bool]
 	enriching     *myui.Signal[bool]
 	selectedRev   *myui.Signal[string]
+	graphFocus    *historyGraphFocus
 	revDetail     *myui.Signal[*protocol.RepositoryResult]
 	revLoading    *myui.Signal[bool]
 	expanded      map[string]*myui.Signal[bool]
@@ -130,6 +131,7 @@ func newPanelHistoryState() *panelHistoryState {
 		busy:        myui.NewSignal(false),
 		enriching:   myui.NewSignal(false),
 		selectedRev: myui.NewSignal(""),
+		graphFocus:  newHistoryGraphFocus(),
 		revDetail:   myui.NewSignal[*protocol.RepositoryResult](nil),
 		revLoading:  myui.NewSignal(false),
 		expanded:    map[string]*myui.Signal[bool]{},
@@ -1823,6 +1825,15 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 		}()
 	}
 
+	// Searching hides the graph, so a highlight left over from the full list is dropped.
+	myui.Watch(h.filter.Get, func(q, _ string) {
+		if strings.TrimSpace(q) != "" {
+			h.graphFocus.reset()
+		}
+	})
+	// Unmounting the list drops every row; clear the focus so the next mount
+	// does not inherit a highlight with no rows left to clear it.
+	myui.OnCleanup(h.graphFocus.reset)
 	if !h.loadedOnce || (tab.detail == nil && !h.busy.Peek() && !h.enriching.Peek()) {
 		cancelInit := p.ctx.After(0, func() {
 			if !p.mounted {
@@ -1881,37 +1892,58 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 								return
 							}
 
-							rows, n := historyGraph(commits)
+							// The graph and its hover focus exist only for the full list: search
+							// results are a subset, so their indexes do not match graph rows.
+							var rows []graphRow
+							var n int
+							graphed := q == ""
+							if graphed {
+								rows, n = historyGraph(commits)
+							}
+							focus := h.graphFocus
 							wide := p.isWide()
 							myui.Column().Style(s.Width(s.Fill)).Children(func() {
 								for i, c := range filtered {
-									myui.Row().Style(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 8), s.Align(s.Center), s.Gap(6), s.Width(s.Fill), selectableRow(c.ID == selRev), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(c.Title).OnClick(func() {
+									row := myui.Row().Style(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, historyRowPad), s.Align(s.Center), s.Gap(6), s.Width(s.Fill), selectableRow(c.ID == selRev), s.Cursor(s.CursorPointer))
+									content := s.Of(s.Direction(s.Horizontal), s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6))
+									if graphed {
+										move, leave := historyRowPointer(focus, rows[i], n, c.ID)
+										row.OnPointerMove(move).OnHover(func(inside bool) {
+											if !inside {
+												leave()
+											}
+										})
+										content = s.Of(content, graphMotion(), s.Opacity(func() float32 { return rows[i].opacity(focus.active.Get(), focus.path.Get()) }))
+									}
+									row.Focusable().Role(myui.RoleButton).Label(c.Title).OnClick(func() {
 										h.selectedRev.Set(c.ID)
 										p.state.addOrFocus(&panelTab{id: "revision:" + c.ID, kind: tabRevision, title: myui.NewSignal(c.Title), revision: c.ID, detail: newPanelHistoryState()})
 									}).Children(func() {
-										if q == "" {
-											rows[i].draw(n, isHeadCommit(c.Refs))
+										if graphed {
+											rows[i].drawHover(n, isHeadCommit(c.Refs), focus)
 										} else {
 											glyph(icPanelHistory, 13, colTextSecondary)
 										}
-										myui.Text(c.Title).Tooltip(c.Title).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-										if len(c.Refs) > 0 {
-											limit := 1
+										myui.Row().Style(content).Children(func() {
+											myui.Text(c.Title).Tooltip(c.Title).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+											if len(c.Refs) > 0 {
+												limit := 1
+												if wide {
+													limit = 2
+												}
+												for _, ref := range c.Refs[:min(limit, len(c.Refs))] {
+													h.refChip(ref)
+												}
+												if len(c.Refs) > limit {
+													myui.Text(fmt.Sprintf("+%d", len(c.Refs)-limit)).Style(s.FontSize(10), s.NoShrink(true)).Tooltip(strings.Join(c.Refs[limit:], "\n"))
+												}
+											}
+											p.pullChip(c)
+											historyAuthor(c, p.historyAvatar(h, c.Avatar), dates[i], dateWidth)
 											if wide {
-												limit = 2
+												myui.Text(c.ID[:min(len(c.ID), 7)]).Style(s.Width(50), s.Font("monospace"), s.FontSize(10.5), s.TextColor(colTextSecondary), s.NoShrink(true))
 											}
-											for _, ref := range c.Refs[:min(limit, len(c.Refs))] {
-												h.refChip(ref)
-											}
-											if len(c.Refs) > limit {
-												myui.Text(fmt.Sprintf("+%d", len(c.Refs)-limit)).Style(s.FontSize(10), s.NoShrink(true)).Tooltip(strings.Join(c.Refs[limit:], "\n"))
-											}
-										}
-										p.pullChip(c)
-										historyAuthor(c, p.historyAvatar(h, c.Avatar), dates[i], dateWidth)
-										if wide {
-											myui.Text(c.ID[:min(len(c.ID), 7)]).Style(s.Width(50), s.Font("monospace"), s.FontSize(10.5), s.TextColor(colTextSecondary), s.NoShrink(true))
-										}
+										})
 									})
 								}
 							})
