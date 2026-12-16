@@ -67,6 +67,22 @@ func newGitHubHistoryCache(dir string) *githubHistoryCache {
 	}
 }
 
+// githubAvatarHosts serves GitHub user pictures and, for commit authors without
+// a linked account, the commit's own author picture through GitHub's image proxy.
+var githubAvatarHosts = map[string]bool{
+	"avatars.githubusercontent.com": true,
+	"camo.githubusercontent.com":    true,
+}
+
+func isGitHubAvatarURL(u string) bool {
+	host, ok := strings.CutPrefix(u, "https://")
+	if !ok {
+		return false
+	}
+	host, _, ok = strings.Cut(host, "/")
+	return ok && githubAvatarHosts[host]
+}
+
 func githubAvatarKey(u string) string {
 	sum := sha256.Sum256([]byte(u))
 	return hex.EncodeToString(sum[:8])
@@ -352,7 +368,7 @@ func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryR
 							r.History[idx].PullURL = u
 						}
 					}
-					if u := gc.Author.AvatarURL; strings.HasPrefix(u, "https://avatars.githubusercontent.com/") {
+					if u := gc.Author.AvatarURL; isGitHubAvatarURL(u) {
 						entry.AvatarURL = u
 						entry.AvatarKey = githubAvatarKey(u)
 						avatars[u] = append(avatars[u], idx)
@@ -450,7 +466,7 @@ func (c *githubHistoryCache) loadAvatars(ctx context.Context, r *protocol.Reposi
 var avatarClient = http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func githubAvatar(ctx context.Context, u string) ([]byte, error) {
-	if !strings.HasPrefix(u, "https://avatars.githubusercontent.com/") {
+	if !isGitHubAvatarURL(u) {
 		return nil, panelError("无效的 GitHub 头像地址")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)

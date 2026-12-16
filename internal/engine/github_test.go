@@ -360,7 +360,7 @@ func TestGitHubDetailAvatarBudget(t *testing.T) {
 	c.putAvatar(githubAvatarKey(urls[199]), []byte("cached"))
 	var calls atomic.Int32
 	old := avatarClient.Transport
-	defer func() { avatarClient.Transport = old }()
+	t.Cleanup(func() { avatarClient.Transport = old })
 	avatarClient.Transport = avatarRoundTrip(func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		if !slices.Contains(urls[:5], req.URL.String()) {
