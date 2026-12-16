@@ -81,7 +81,7 @@ type copySet struct {
 	RestoreOnline          string
 	PrototypeNote          string
 	Back                   string
-	LinkBlockedNotice      string
+	InvalidWebLink         string
 	StateIdle              string
 	StateRunning           string
 	StateApproval          string
@@ -308,7 +308,7 @@ var copyZH = copySet{
 	RestoreOnline:          "恢复连接",
 	PrototypeNote:          "Phase 1 原型：数据经由 client.Client 接口注入，不含真实进程执行。",
 	Back:                   "返回",
-	LinkBlockedNotice:      "已拦截外部链接：",
+	InvalidWebLink:         "无法打开此链接",
 	StateIdle:              "空闲",
 	StateRunning:           "运行中",
 	StateApproval:          "待审批",
@@ -535,7 +535,7 @@ var copyEN = copySet{
 	RestoreOnline:          "Reconnect",
 	PrototypeNote:          "Phase 1 prototype: data flows through client.Client with no subprocess execution.",
 	Back:                   "Back",
-	LinkBlockedNotice:      "Blocked external link: ",
+	InvalidWebLink:         "Cannot open this link",
 	StateIdle:              "Idle",
 	StateRunning:           "Working",
 	StateApproval:          "Approval",

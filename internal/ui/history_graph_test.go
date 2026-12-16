@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestHistoryMergeGraph(t *testing.T) {
@@ -19,43 +23,60 @@ func TestHistoryMergeGraph(t *testing.T) {
 	if n != 2 || rows[1].lane != 1 || rows[2].lane != 0 || rows[3].lane != 1 || len(rows[3].edges) > 0 {
 		t.Fatal(rows)
 	}
-	if pullNumber("fix (#290)") != "290" || pullNumber("Merge pull request #191 from foo") != "191" || pullNumber("Closes #123") != "" {
-		t.Fatal("PR extraction")
-	}
 	if !isHeadCommit([]string{"HEAD"}) || !isHeadCommit([]string{"HEAD -> main"}) || isHeadCommit([]string{"main", "origin/HEAD"}) {
 		t.Fatal("HEAD ref detection")
 	}
 }
 
+func historyTestAvatar() ([]byte, error) {
+	var b bytes.Buffer
+	err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+	return b.Bytes(), err
+}
+
 type historyTester struct{ *panelTester }
 
 func (c historyTester) Repository(ctx context.Context, h string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	if strings.HasPrefix(p.Action, "github.") {
+		c.mu.Lock()
+		c.repoReqs = append(c.repoReqs, p)
+		c.mu.Unlock()
+	}
 	switch p.Action {
+	case "github.status":
+		return protocol.RepositoryResult{GitHubRefs: []protocol.GitHubReference{{URL: "https://github.com/a/b/issues/31", State: "CLOSED", StateReason: "COMPLETED"}, {URL: "https://github.com/a/b/pull/290", State: "OPEN"}}}, nil
 	case "github.view":
-		v := &protocol.GitHubItem{Title: "Review title", State: "OPEN", HeadRefName: "fix/composer", BaseRefName: "main", Author: protocol.GitHubActor{Login: "Alice"}, CreatedAt: "2026-12-12T10:00:00Z", Body: "## Summary\n\nKeep pasted images visible when switching records.", Assignees: []protocol.GitHubActor{{Login: "bob"}}, Comments: []protocol.GitHubActivity{{Author: protocol.GitHubActor{Login: "bob"}, Body: "Looks good.", CreatedAt: "2026-12-13T11:10:00Z"}}, Related: []protocol.GitHubReference{{URL: "https://github.com/a/b/issues/2", Title: "Related issue", State: "CLOSED"}}}
+		v := &protocol.GitHubItem{Title: "Review title", ChangedFiles: 1, State: "OPEN", HeadRefName: "fix/composer", BaseRefName: "main", Author: protocol.GitHubActor{Login: "Alice"}, CreatedAt: "2026-12-12T10:00:00Z", Body: "## Summary\n\nKeep pasted images visible when switching records.", Assignees: []protocol.GitHubActor{{Login: "bob"}}, Comments: []protocol.GitHubActivity{{Author: protocol.GitHubActor{Login: "bob"}, Body: "Looks good.", CreatedAt: "2026-12-13T11:10:00Z"}}, Related: []protocol.GitHubReference{{URL: "https://github.com/a/b/issues/2", Title: "Related issue", State: "CLOSED", StateReason: "COMPLETED"}}}
+		v.StatusCheckRollup = []protocol.GitHubCheck{{Name: "Build", Conclusion: "SUCCESS"}, {Name: "Publish", Conclusion: "SKIPPED"}}
+		actor := protocol.GitHubActor{Login: "Zoe"}
+		v.Events = []protocol.GitHubEvent{{Kind: "MergedEvent", Actor: actor}, {Kind: "ClosedEvent", Actor: actor}, {Kind: "Unknown"}}
+		v.AvatarKeys = map[string]string{"Zoe": "zoe-avatar"}
 		if strings.Contains(p.GitHubURL, "/issues/") {
 			v.Title = "Issue details"
 			v.State = "CLOSED"
-			v.Related = []protocol.GitHubReference{{URL: "https://github.com/a/b/pull/290", Title: "Related PR", State: "MERGED"}}
+			v.StateReason = "COMPLETED"
+			v.Related = []protocol.GitHubReference{{URL: "https://github.com/a/b/pull/290", Title: "Related PR", State: "OPEN"}}
 		}
-		return protocol.RepositoryResult{GitHub: v}, nil
+		avatar, err := historyTestAvatar()
+		return protocol.RepositoryResult{GitHub: v, Avatars: map[string][]byte{"zoe-avatar": avatar}}, err
 	case "github.diff":
-		return protocol.RepositoryResult{After: "+example"}, nil
+		return protocol.RepositoryResult{After: "diff --git a/example.go b/example.go\n--- a/example.go\n+++ b/example.go\n@@ -1 +1 @@\n-old\n+example\n"}, nil
 	}
 	r, err := c.panelTester.Repository(ctx, h, p)
 	if p.Action == "history" {
-		r.GitHubOrigin = "https://github.com/a/b"
+		r.GitHubOrigin = "https://github.com/fork/b"
 		if p.Scope == "github" {
 			if p.GitHubURL != r.GitHubOrigin {
 				return protocol.RepositoryResult{}, fmt.Errorf("wrong GitHub origin")
 			}
-			var b bytes.Buffer
-			if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+			avatar, err := historyTestAvatar()
+			if err != nil {
 				return r, err
 			}
-			r.Avatars = map[string][]byte{"a": b.Bytes()}
+			r.Avatars = map[string][]byte{"a": avatar}
 			r.History[0].Avatar = "a"
 		}
+		r.History[0].PullURL = "https://github.com/a/b/pull/290"
 		r.History[0].Title = "fix (#290)"
 		r.History[0].Refs = []string{"HEAD -> topic", "origin/topic", "tag: v1"}
 		r.History = append(r.History, protocol.Revision{ID: "222222222222", Title: "Second", Author: "朝阳", Timestamp: time.Now().Add(-23 * time.Hour).Unix()}, protocol.Revision{ID: "333333333333", Title: "Third", Author: "Ian", Timestamp: time.Now().Add(-30 * 24 * time.Hour).Unix()})
@@ -131,23 +152,50 @@ func TestHistoryDetailTabs(t *testing.T) {
 	wait("fix (#290)")
 	click("PR #290")
 	wait("Review title")
-	click("代码")
-	wait("+example")
-	click("返回")
+	wait("动态 3")
+	click("检查 1/2")
+	wait("已跳过")
+	click("检查 1/2")
+	if tt.HasText("Zoe") {
+		t.Fatal("activity visible on summary")
+	}
+	click("动态 3")
+	wait("Zoe")
+	if slices.Contains(tt.Texts(), "Z") {
+		t.Fatal("activity rendered initials despite a valid avatar")
+	}
+	click("代码 1")
+	wait("example.go")
+	wait("筛选文件")
+	click("自动换行")
+	click("example.go")
+	click("动态 3")
+	wait("Zoe")
+	click("代码 1")
+	wait("example.go")
+	click("摘要")
 	wait("已关联 Issue")
+	st := a.panelSessionFor(a.activePanelScopePeek())
+	if status := st.githubStates.Peek()["https://github.com/a/b/issues/2"]; status != "COMPLETED" {
+		t.Fatalf("linked issue status: %q", status)
+	}
 	click("描述")
 	if tt.HasText("Summary") {
 		t.Fatal("description did not collapse")
 	}
 	click("Related issue")
 	wait("Issue details")
+	wait("已完成")
 	wait("已关联 PR")
 	wait("bob")
 	click("Related PR")
 	wait("Review title")
-	st := a.panelSessionFor(a.activePanelScopePeek())
 	if len(st.tabs.Peek()) != 4 {
 		t.Fatal("expected separate history, commit, PR and issue tabs")
+	}
+	click("新建会话")
+	if a.activeKey.Peek().SessionID != "" || a.draft.Peek() != "https://github.com/a/b/pull/290" {
+		t.Fatal("PR plus should open a prefilled draft")
 	}
 }
 
@@ -321,7 +369,7 @@ func (c *progressiveHistoryTester) Repository(ctx context.Context, h string, p p
 			rev := makeCommit(i)
 			if warm {
 				rev.GitHubCached = true
-				rev.Pull = 42
+				rev.PullURL = "https://github.com/a/b/pull/42"
 				rev.Avatar = "av-1"
 				if i >= 20 {
 					rev.Avatar = "av-2"
@@ -451,7 +499,7 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 	}
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
-	if !pt.refreshed || pt.githubCalls != callsBefore+2 || st.history.commits.Peek()[0].Pull != 0 {
+	if !pt.refreshed || pt.githubCalls != callsBefore+2 || st.history.commits.Peek()[0].PullURL != "" {
 		t.Fatal("refresh must recheck even cached PRs and apply removed associations")
 	}
 }
@@ -495,4 +543,356 @@ func TestHistoryRefChipTracksBranchList(t *testing.T) {
 	if !bytes.Equal(remote, tt.Image().Pix) {
 		t.Fatal("removing the local branch should restore the remote icon")
 	}
+}
+
+func TestGitHubStatusStyle(t *testing.T) {
+	for _, tc := range []struct {
+		path, state, reason string
+		draft               bool
+		icon                *myui.SVG
+		color               s.Color
+	}{
+		{"issues/1", "CLOSED", "COMPLETED", false, issueDoneIcon, colAccentTint},
+		{"issues/1", "CLOSED", "NOT_PLANNED", false, issueSkippedIcon, colTextSecondary},
+		{"issues/1", "CLOSED", "DUPLICATE", false, issueSkippedIcon, colTextSecondary},
+		{"issues/1", "OPEN", "REOPENED", false, issueIcon, s.Palette.Success},
+		{"pull/1", "OPEN", "", true, pullDraftIcon, colTextSecondary},
+		{"pull/1", "OPEN", "", false, icPull, s.Palette.Success},
+		{"pull/1", "CLOSED", "", false, pullClosedIcon, s.Palette.Danger},
+		{"pull/1", "MERGED", "", false, pullMergedIcon, colAccentTint},
+	} {
+		icon, color := githubStatusStyle("https://github.com/a/b/"+tc.path, githubStatus(tc.state, tc.reason, tc.draft))
+		if icon != tc.icon || color != tc.color {
+			t.Errorf("incorrect style for %s %s %s draft=%t", tc.path, tc.state, tc.reason, tc.draft)
+		}
+	}
+}
+
+func TestGitHubCheckSummary(t *testing.T) {
+	success := protocol.GitHubCheck{Conclusion: "SUCCESS"}
+	skip := protocol.GitHubCheck{Conclusion: "SKIPPED"}
+	pending := protocol.GitHubCheck{Status: "IN_PROGRESS"}
+	for _, tc := range []struct {
+		checks []protocol.GitHubCheck
+		passed int
+		result checkResult
+	}{
+		{[]protocol.GitHubCheck{success, success, success, success, success, success, skip}, 6, checkPassed},
+		{[]protocol.GitHubCheck{skip, {Conclusion: "NEUTRAL"}}, 0, checkSkipped},
+		{[]protocol.GitHubCheck{pending, {State: "SUCCESS"}}, 1, checkPending},
+		{[]protocol.GitHubCheck{{State: "ERROR"}, pending, success}, 1, checkFailed},
+	} {
+		if n, result := checkSummary(tc.checks); n != tc.passed || result != tc.result {
+			t.Errorf("checks %v: got %d, %v", tc.checks, n, result)
+		}
+	}
+}
+
+type linkedHistoryTester struct {
+	historyTester
+	linked client.Session
+}
+
+func (c linkedHistoryTester) Sessions(host, workspace string) []client.Session {
+	sessions := c.historyTester.Sessions(host, workspace)
+	for i, ss := range sessions {
+		if ss.Key() == c.linked.Key() {
+			sessions[i] = c.linked
+		}
+	}
+	return sessions
+}
+
+func TestLinkedGitHubStatusAndDetailCache(t *testing.T) {
+	c := historyTester{newPanelTester(client.NewMockClient(client.MockOptions{}))}
+	dir := t.TempDir()
+	a := NewApp(c, Options{Lang: LangZH, SidebarStore: client.NewPrefsStore(dir)})
+	defer a.Flush()
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+	ss := a.activeSess.Peek()
+	const issue = "https://github.com/a/b/issues/31"
+	const pr = "https://github.com/a/b/pull/290"
+	ss.Title = "Linked work"
+	const missing = "https://github.com/a/b/issues/404"
+	ss.GitHub = []string{issue, pr, missing}
+	a.panelSessionFor(a.activePanelScopePeek()).githubStates.Set(map[string]string{missing: "OPEN"})
+	a.setActiveSession(ss)
+	st := a.panelSessionFor(a.activePanelScopePeek())
+	wait := func(label string) {
+		t.Helper()
+		for range 150 {
+			tt.Frame()
+			if tt.HasText(label) {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("missing %s", label)
+	}
+	count := func(action string) int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		n := 0
+		for _, r := range c.repoReqs {
+			if r.Action == action {
+				n++
+				if action == "github.status" && r.SessionID != ss.ID {
+					t.Fatal("wrong session")
+				}
+			}
+		}
+		return n
+	}
+	for range 150 {
+		tt.Frame()
+		if st.githubStates.Peek()[issue] == "COMPLETED" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if st.githubStates.Peek()[missing] != "UNAVAILABLE" {
+		t.Fatal("missing item retained stale status")
+	}
+	if st.githubStates.Peek()[issue] != "COMPLETED" || st.githubStates.Peek()[pr] != "OPEN" || a.inspectorOpen.Peek() {
+		t.Fatal("session title must load linked states without opening the inspector")
+	}
+	a.Flush()
+	restored := NewApp(linkedHistoryTester{c, ss}, Options{Lang: LangZH, SidebarStore: client.NewPrefsStore(dir)})
+	defer restored.Flush()
+	restored.setActiveSession(ss)
+	cached := restored.panelSessionFor(restored.activePanelScopePeek())
+	if cached.githubStates.Peek()[issue] != "COMPLETED" || cached.githubStates.Peek()[pr] != "OPEN" || !cached.linkedAt.IsZero() {
+		t.Fatal("restart must restore both states before mounting the refresh loop, without delaying refresh")
+	}
+	for _, width := range []float32{215, 310} {
+		a.sidebarWidth.Set(width)
+		settleFrames(tt)
+		title, ok := tt.Find(ss.Title)
+		link, linked := tt.Find("Issue #31 · 已完成")
+		if !ok || !linked || title.X != a.mainPane.LayoutBounds().X || link.X < title.X+title.W {
+			t.Fatalf("title %v, link %v, main %v", title, link, a.mainPane.LayoutBounds())
+		}
+	}
+	st.openLinkedItems()
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	wait("已完成")
+	wait("开放中")
+	if count("github.status") != 1 || count("github.view") != 0 {
+		t.Fatal("list should batch statuses only")
+	}
+	st.openGitHub(pr)
+	wait("Review title")
+	st.openGitHub(issue)
+	wait("Issue details")
+	st.openGitHub(pr)
+	wait("Review title")
+	settleFrames(tt)
+	if count("github.view") != 2 {
+		t.Fatal("reopening tab fetched a fresh item again")
+	}
+	st.openLinkedItems()
+	wait("GitHub 链接")
+	if count("github.status") != 1 {
+		t.Fatal("refetched fresh statuses")
+	}
+	md := st.findTabByID(pr).github.md
+	if md == nil {
+		t.Fatal("missing image cache")
+	}
+	st.findTabByID(pr).github.fetched = time.Now().Add(-2 * time.Minute)
+	st.openGitHub(pr)
+	tt.Frame()
+	if !tt.HasText("Review title") {
+		t.Fatal("cached detail disappeared during refresh")
+	}
+	for range 150 {
+		tt.Frame()
+		if count("github.view") == 3 && !st.findTabByID(pr).github.busy.Peek() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if st.findTabByID(pr).github.md != md {
+		t.Fatal("refresh replaced image cache")
+	}
+	if count("github.view") != 3 {
+		t.Fatal("expired detail not refreshed")
+	}
+	tt.Advance(githubStatusInterval)
+	for range 150 {
+		tt.Frame()
+		if count("github.status") == 2 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if count("github.status") != 2 {
+		t.Fatal("foreground session did not refresh")
+	}
+	tt.SetWindowActive(false)
+	settleFrames(tt)
+	tt.Advance(2 * githubStatusInterval)
+	settleFrames(tt)
+	if count("github.status") != 2 {
+		t.Fatal("background window kept polling")
+	}
+}
+
+func TestMarkdownLinkRouting(t *testing.T) {
+	for _, width := range []float32{1400, 390} {
+		a := NewApp(historyTester{newPanelTester(client.NewMockClient(client.MockOptions{}))}, Options{Lang: LangZH})
+		tt := newUITester(t, a.View, width, 840)
+		settleFrames(tt)
+		open := a.mdOpts.OnLink
+		const external = "https://example.org/a?q=1#part"
+		open(external)
+		open("javascript:alert(1)")
+		open("file:///tmp/private")
+		st := a.panelSessionFor(a.activePanelScopePeek())
+		for _, item := range []string{"issues/31", "pull/326"} {
+			u := "https://github.com/a/b/" + item
+			open(u + "?test=1#issuecomment-123")
+			tab := st.findTabByID(u)
+			open(u)
+			if tab == nil || st.findTabByID(u) != tab || st.activeTabID.Peek() != u {
+				t.Fatalf("missing or duplicated tab %s", u)
+			}
+		}
+		if width == 1400 && !a.inspectorOpen.Peek() || width == 390 && !a.mobileInspector.Peek() {
+			t.Fatal("inspector hidden")
+		}
+		if got := tt.OpenedURLs(); !slices.Equal(got, []string{external}) {
+			t.Fatalf("external URLs %v", got)
+		}
+		tt.Close()
+	}
+}
+
+func TestMarkdownWorkspaceFile(t *testing.T) {
+	a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+	target := a.currentPanelTarget()
+	st := a.panelSessionFor(target.scopeKey())
+	for i, link := range []string{"./src/demo.go#L8", target.dir + "/src/demo.go:4", "file://" + target.dir + "/src/demo.go"} {
+		a.mdOpts.OnLink(link)
+		for range 100 {
+			tt.Frame()
+			if !st.files.loadingFile.Peek() && st.files.fileContent.Peek() == "# Shoal\n" {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if got := st.files.position.Peek().Line; got != []int{7, 3, 0}[i] {
+			t.Fatalf("link %s set zero-based line %d", link, got)
+		}
+		if !a.inspectorOpen.Peek() || st.activeTabID.Peek() != "files" || st.files.selected.Peek() != "src/demo.go" || st.files.curDir.Peek() != "src" || st.files.fileContent.Peek() != "# Shoal\n" {
+			t.Fatalf("file link %q: selected %q", link, st.files.selected.Peek())
+		}
+	}
+	for _, bad := range []string{"../private", "file:///tmp/private", "file://other/work/file", "//server/share", "%2e%2e/private", target.dir + "-other/private"} {
+		a.mdOpts.OnLink(bad)
+	}
+	if st.files.selected.Peek() != "src/demo.go" || len(tt.OpenedURLs()) != 0 {
+		t.Fatal("escaped workspace")
+	}
+}
+
+func TestWorkspaceLinkPaths(t *testing.T) {
+	for _, tc := range []struct{ root, link, want string }{
+		{"/work", "README.md:9:3", "README.md"},
+		{"/work", "file:///work/a%20b.md#L4", "a b.md"},
+		{"C:/Work", `c:\work\src\main.go:42`, "src/main.go"},
+		{`C:\Work`, "file:///C:/Work/src/main.go", "src/main.go"},
+		{"/work", "/work/../other", ""},
+		{"/work", "https://example.com/README.md", ""},
+	} {
+		if got := workspaceLinkTarget(tc.link, tc.root).rel; got != tc.want {
+			t.Errorf("%q got %q want %q", tc.link, got, tc.want)
+		}
+	}
+}
+
+func TestWorkspaceLinkScroll(t *testing.T) {
+	text := strings.Repeat("中文 abc\n", 400)
+	for _, tc := range []struct {
+		link      string
+		line, col int
+	}{
+		{"main.go:250:3", 249, 6},
+		{"src/main.go#L320-L330", 319, 0},
+		{"file:///work/main.go#L121C2", 120, 3},
+		{"main.go:99999", 400, 0},
+		{"main.go", 0, 0},
+	} {
+		target := workspaceLinkTarget(tc.link, "/work")
+		preview := newFilePreview(target.rel, text, target.pos)
+		tt := newUITester(t, func() {
+			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				editor.View(preview).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+			})
+		}, 480, 320)
+		settleFrames(tt)
+		first, last := preview.VisibleLines()
+		pos := preview.CursorPos()
+		tt.Close()
+		if first > tc.line || last < tc.line || pos.Line != tc.line || pos.Col != tc.col {
+			t.Errorf("%s caret %v, visible %d..%d", tc.link, pos, first, last)
+		}
+	}
+}
+
+type heldGitHubDiff struct {
+	historyTester
+	started, release chan struct{}
+}
+
+func (c *heldGitHubDiff) Repository(ctx context.Context, h string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	if p.Action == "github.diff" {
+		select {
+		case c.started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return protocol.RepositoryResult{}, ctx.Err()
+		}
+	}
+	return c.historyTester.Repository(ctx, h, p)
+}
+func TestGitHubRefreshDuringDiff(t *testing.T) {
+	c := &heldGitHubDiff{historyTester{newPanelTester(client.NewMockClient(client.MockOptions{}))}, make(chan struct{}, 1), make(chan struct{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+	st := a.panelSessionFor(a.activePanelScopePeek())
+	const pr = "https://github.com/a/b/pull/290"
+	st.openGitHub(pr)
+	d := st.findTabByID(pr).github
+	a.inspectorOpen.Set(true)
+	wait := func(ready func() bool) {
+		t.Helper()
+		for range 200 {
+			tt.Frame()
+			if ready() {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("timeout")
+	}
+	wait(func() bool { return d.item.Peek() != nil })
+	before := d.item.Peek()
+	d.page.Set(1)
+	wait(func() bool { return len(c.started) > 0 })
+	st.githubStates.Set(map[string]string{pr: "MERGED"})
+	settleFrames(tt)
+	close(c.release)
+	wait(func() bool { return d.item.Peek() != before })
 }

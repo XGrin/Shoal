@@ -58,14 +58,15 @@ type queuedMessage struct {
 }
 
 type composerShared struct {
-	pictures   *myui.Signal[[]*sentPictures]
-	queues     map[client.SessionKey][]queuedMessage
-	revision   *myui.Signal[int]
-	waiting    map[client.SessionKey]bool
-	sending    map[client.SessionKey]string
-	retrySends map[client.SessionKey]sendRequest
-	nextQID    uint64
-	thumbCache map[[32]byte]*myui.Bitmap
+	pictures      *myui.Signal[[]*sentPictures]
+	queues        map[client.SessionKey][]queuedMessage
+	revision      *myui.Signal[int]
+	waiting       map[client.SessionKey]bool
+	sending       map[client.SessionKey]string
+	retrySends    map[client.SessionKey]sendRequest
+	pendingGitHub map[client.SessionKey]string
+	nextQID       uint64
+	thumbCache    map[[32]byte]*myui.Bitmap
 }
 
 type composerState struct {
@@ -79,13 +80,14 @@ type composerState struct {
 func newComposerState() composerState {
 	return composerState{
 		composerShared: &composerShared{
-			pictures:   myui.NewSignalFunc[[]*sentPictures](nil, nil),
-			queues:     make(map[client.SessionKey][]queuedMessage),
-			revision:   myui.NewSignal(0),
-			waiting:    make(map[client.SessionKey]bool),
-			sending:    make(map[client.SessionKey]string),
-			retrySends: make(map[client.SessionKey]sendRequest),
-			thumbCache: make(map[[32]byte]*myui.Bitmap),
+			pictures:      myui.NewSignalFunc[[]*sentPictures](nil, nil),
+			queues:        make(map[client.SessionKey][]queuedMessage),
+			revision:      myui.NewSignal(0),
+			waiting:       make(map[client.SessionKey]bool),
+			sending:       make(map[client.SessionKey]string),
+			retrySends:    make(map[client.SessionKey]sendRequest),
+			pendingGitHub: make(map[client.SessionKey]string),
+			thumbCache:    make(map[[32]byte]*myui.Bitmap),
 		},
 		chats:      myui.NewSignalFunc[[]chatMention](nil, nil),
 		savedChats: make(map[client.SessionKey][]chatMention),
@@ -157,6 +159,7 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	delete(c.queues, key)
 	delete(c.waiting, key)
 	delete(c.sending, key)
+	delete(c.pendingGitHub, key)
 	delete(c.retrySends, key)
 	delete(c.saved, key)
 	delete(c.savedChats, key)
@@ -187,6 +190,11 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	for k := range c.sending {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.sending, k)
+		}
+	}
+	for k := range c.pendingGitHub {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.pendingGitHub, k)
 		}
 	}
 	for k := range c.retrySends {
@@ -400,7 +408,7 @@ func (a *App) sendQueued(key client.SessionKey) {
 	next := slices.Clone(q)
 	next[0].opts.RequestID = opts.RequestID
 	a.compose.setQueue(key, next)
-	a.dispatchMessage(key, text, opts, func(err error) {
+	a.dispatchMessage(key, text, "", opts, func(err error) {
 		if err != nil {
 			a.setClientErr(err)
 			return

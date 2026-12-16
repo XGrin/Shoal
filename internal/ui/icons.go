@@ -208,6 +208,10 @@ func toolGlyph(name string) *myui.SVG {
 	switch name {
 	case "Delegation", "shoal_subagents_start", "shoal_subagents_start_many":
 		return icSubagent
+	case "shoal_github_link":
+		return icGitHubLink
+	case "shoal_github_unlink":
+		return icGitHubUnlink
 	case "shoal_sessions_list", "shoal_sessions_read":
 		return icChat
 	case "shoal_sessions_search":
@@ -216,7 +220,7 @@ func toolGlyph(name string) *myui.SVG {
 		return icTerminal
 	case "Edit", "Write":
 		return icPencil
-	case "Read":
+	case "Read", "shoal_github_read":
 		return icFile
 	default:
 		return icSearch

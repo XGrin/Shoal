@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -354,6 +355,7 @@ type App struct {
 	activityWorkingSig          *myui.Signal[bool]
 	organizations               map[string]*organizationState
 	legacySidebar               client.SidebarPrefs
+	githubCache                 *client.GitHubStatusCache
 	sidebarStore                *client.PrefsStore
 	sidebarWrite                chan error
 	sidebarPending              bool
@@ -406,7 +408,15 @@ type App struct {
 // NewApp creates a Shoal UI instance wired strictly to c.
 func NewApp(c client.Client, opts Options) *App {
 	a := newConversationState(c, opts)
+	cache, err := opts.SidebarStore.GitHubStatuses()
+	a.githubCache = cache
+	if err != nil {
+		a.setClientErr(err)
+	}
 	a.refreshDirectory()
+	for _, h := range a.hosts.Peek() {
+		a.githubCache.Reconcile(h, a.sessionsByH.Peek()[h.ID], a.githubCacheError)
+	}
 	a.restoreOrBootstrapSession()
 	return a
 }
@@ -583,18 +593,12 @@ func newConversationState(c client.Client, opts Options) *App {
 		dark:               DarkTheme(),
 	}
 
-	// External Markdown never auto-loads remote images (LoadImage stays nil)
-	// and links are intercepted safely without auto-executing.
+	// Chat Markdown loads no remote images. Links open only on user activation.
 	a.mdOpts = markdown.Options{
 		Theme:    &markdown.Theme{FontSize: 14, LineHeight: 1.45, CodeLineHeight: 1.35, CodeBlockRadius: 10, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairlineFirm, CodeBackground: colSurfaceSubtle},
 		WrapCode: true,
 		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
-		OnLink: func(url string) {
-			cp := stringsFor(a.lang.Peek())
-			msg := cp.LinkBlockedNotice + url
-			a.bannerErr.Set(msg)
-			a.notifyToast(msg, "info")
-		},
+		OnLink:   a.openMarkdownLink,
 	}
 
 	return a
@@ -1254,6 +1258,7 @@ func (a *App) Flush() {
 		return
 	}
 	a.flushLastSession()
+	a.githubCache.Flush()
 }
 
 func (a *App) lastSavedSessionSnapshot() client.SessionKey {
@@ -1790,9 +1795,10 @@ type sessionCreationTarget struct {
 }
 
 type composerDraftSnapshot struct {
-	text  string
-	files []protocol.Attachment
-	chats []chatMention
+	githubURL string
+	text      string
+	files     []protocol.Attachment
+	chats     []chatMention
 }
 
 func (a *App) creatingDraftSession() bool {
@@ -1805,10 +1811,21 @@ func (a *App) creatingDraftSession() bool {
 }
 
 func (a *App) composerDraftSnapshot() composerDraftSnapshot {
+	url := a.compose.pendingGitHub[a.activeKey.Peek()]
+	if d := a.historyDraft; d != nil && d.githubURL != "" {
+		url = d.githubURL
+	}
+	if url != "" {
+		// Editing the issue number can leave the original URL as a prefix.
+		if _, tail, found := strings.Cut(a.draft.Peek(), url); !found || (tail != "" && tail[0] >= '0' && tail[0] <= '9') {
+			url = ""
+		}
+	}
 	return composerDraftSnapshot{
-		text:  a.draft.Peek(),
-		files: slices.Clone(a.compose.files.Peek()),
-		chats: slices.Clone(a.compose.chats.Peek()),
+		githubURL: url,
+		text:      a.draft.Peek(),
+		files:     slices.Clone(a.compose.files.Peek()),
+		chats:     slices.Clone(a.compose.chats.Peek()),
 	}
 }
 
@@ -1833,7 +1850,7 @@ func (a *App) messageSending(key client.SessionKey) bool {
 	return a.compose.isSending(key)
 }
 
-func (a *App) dispatchMessage(key client.SessionKey, text string, opts client.SendOptions, done func(error)) bool {
+func (a *App) dispatchMessage(key client.SessionKey, text, githubURL string, opts client.SendOptions, done func(error)) bool {
 	if a.compose.isSending(key) {
 		return false
 	}
@@ -1877,15 +1894,46 @@ func (a *App) dispatchMessage(key client.SessionKey, text string, opts client.Se
 			done(err)
 		}
 	}
-	if sender, ok := a.client.(client.AsyncMessageSender); ok && a.ctx != nil {
-		sender.SendMessageAsync(context.Background(), key, text, opts, func(err error) {
-			a.postUI(func() { finish(err) })
-		})
-		return true
+	send := func() bool {
+		delete(a.compose.pendingGitHub, key)
+		if sender, ok := a.client.(client.AsyncMessageSender); ok && a.ctx != nil {
+			sender.SendMessageAsync(context.Background(), key, text, opts, func(err error) {
+				a.postUI(func() { finish(err) })
+			})
+			return true
+		}
+		err := a.client.SendMessage(context.Background(), key, text, opts)
+		finish(err)
+		return err == nil
 	}
-	err := a.client.SendMessage(context.Background(), key, text, opts)
-	finish(err)
-	return err == nil
+	if githubURL == "" {
+		return send()
+	}
+	// Keep the association across retries after the draft becomes a session.
+	a.compose.pendingGitHub[key] = githubURL
+	link := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return a.changeGitHubLink(ctx, key, protocol.LinkChange{URL: githubURL})
+	}
+	if a.ctx == nil {
+		if err := link(); err != nil {
+			finish(err)
+			return false
+		}
+		return send()
+	}
+	go func() {
+		err := link()
+		a.postUI(func() {
+			if err != nil {
+				finish(err)
+				return
+			}
+			send()
+		})
+	}()
+	return true
 }
 
 func (a *App) sendMessage() {
@@ -1937,6 +1985,7 @@ func (a *App) sendMessage() {
 	if key.SessionID != "" && a.askProjectTrust(key.HostID, protocol.ProjectTrustCheckParams{SessionID: key.SessionID, Provider: protocol.Provider(a.provider.Peek())}) {
 		return
 	}
+	snapshot := a.composerDraftSnapshot()
 	if key.SessionID == "" {
 		if a.preparingLocation.Peek() {
 			return
@@ -1971,22 +2020,20 @@ func (a *App) sendMessage() {
 		}
 		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) && (a.lane != nil || location.NewWorktree || location.WorktreeBase != "") {
-			a.sendAtLocation(manager, hostID, wsID, draft, location)
+			a.sendAtLocation(manager, hostID, wsID, snapshot, location)
 			return
 		}
 		if asyncCreator, ok := a.client.(client.AsyncSessionCreator); ok && a.ctx != nil {
 			opts := a.composerSendOptions(hostID)
 			text, opts := prepareChats(hostID, draft, chats, opts)
-			a.createAndSendMessage(asyncCreator, hostID, wsID, provider, model, location, client.PermissionMode(permission), opts, text, composerDraftSnapshot{
-				text: draft, files: slices.Clone(files), chats: slices.Clone(chats),
-			}, a.draftGeneration)
+			a.createAndSendMessage(asyncCreator, hostID, wsID, provider, model, location, client.PermissionMode(permission), opts, text, snapshot, a.draftGeneration)
 			return
 		}
 		var sess client.Session
 		var err error
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) {
 			if a.lane != nil || location.NewWorktree || location.WorktreeBase != "" {
-				a.sendAtLocation(manager, hostID, wsID, draft, location)
+				a.sendAtLocation(manager, hostID, wsID, snapshot, location)
 				return
 			}
 			sess, err = manager.CreateSessionAt(context.Background(), hostID, wsID, provider, model, location)
@@ -2007,7 +2054,7 @@ func (a *App) sendMessage() {
 		key = sess.Key()
 	}
 	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
-	a.sendPrepared(key, text, opts)
+	a.sendPreparedWithSnapshot(key, text, opts, snapshot)
 }
 func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation, permission client.PermissionMode, opts client.SendOptions, text string, snapshot composerDraftSnapshot, draftGeneration uint64) {
 	target := sessionCreationTarget{hostID, workspaceID, location, draftGeneration}
@@ -2067,7 +2114,7 @@ func (a *App) sendPrepared(key client.SessionKey, text string, opts client.SendO
 func (a *App) sendPreparedWithSnapshot(key client.SessionKey, text string, opts client.SendOptions, snapshot composerDraftSnapshot) bool {
 	// The UI owns draft cleanup so edits made during the RPC remain intact.
 	opts.PreserveDraft = true
-	return a.dispatchMessage(key, text, opts, func(err error) {
+	return a.dispatchMessage(key, text, snapshot.githubURL, opts, func(err error) {
 		if err != nil {
 			a.setClientErr(err)
 			return
@@ -2119,12 +2166,12 @@ func (a *App) composerSendOptions(hostID string) client.SendOptions {
 	return opts
 }
 
-func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, workspaceID, draft string, location client.SessionLocation) {
+func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, workspaceID string, snapshot composerDraftSnapshot, location client.SessionLocation) {
+	draft := snapshot.text
 	if a.lane == nil {
 		a.pendingRestore = client.SessionKey{}
 	}
-	chats := a.compose.chats.Peek()
-	files := a.compose.files.Peek()
+	chats, files := snapshot.chats, snapshot.files
 	text, opts := prepareChats(hostID, draft, chats, a.composerSendOptions(hostID))
 	a.preparingLocation.Set(true)
 	go func() {
@@ -2142,14 +2189,24 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 			})
 			return
 		}
+		linkFailed := false
 		if err == nil {
-			err = a.client.SendMessage(ctx, sess.Key(), text, opts)
+			if snapshot.githubURL != "" {
+				err = a.changeGitHubLink(ctx, sess.Key(), protocol.LinkChange{URL: snapshot.githubURL})
+				linkFailed = err != nil
+			}
+			if err == nil {
+				err = a.client.SendMessage(ctx, sess.Key(), text, opts)
+			}
 			if err != nil {
 				a.client.SaveDraft(sess.Key(), draft)
 			}
 		}
 		a.postUI(func() {
 			a.preparingLocation.Set(false)
+			if linkFailed {
+				a.compose.pendingGitHub[sess.Key()] = snapshot.githubURL
+			}
 			if err != nil && sess.ID != "" {
 				a.compose.savedChats[sess.Key()] = chats
 				a.compose.saved[sess.Key()] = files
@@ -2432,6 +2489,21 @@ func (a *App) setActiveSession(sess client.Session) {
 			if g != nil && g.header != nil && g.header.turnID == prev.ActiveTurnID && g.open(prev) && !g.open(sess) {
 				a.collapseActivityGroup(g, a.ctx, false)
 			}
+		}
+	}
+	if a.githubCache != nil && len(sess.GitHub) > 0 && (prev.Key() != sess.Key() || !slices.Equal(prev.GitHub, sess.GitHub)) {
+		st := a.panelSessionFor((panelTarget{host: sess.HostID, parent: sess.ID}).scopeKey())
+		states := maps.Clone(st.githubStates.Peek())
+		engine := a.hostByIDPeek(sess.HostID).EngineID
+		for _, u := range sess.GitHub {
+			if states[u] == "" {
+				if cached := a.githubCache.Lookup(engine, sess.Key(), u); cached != "" {
+					states[u] = cached
+				}
+			}
+		}
+		if !maps.Equal(states, st.githubStates.Peek()) {
+			st.githubStates.Set(states)
 		}
 	}
 	a.activeSess.Set(sess)
@@ -3307,6 +3379,7 @@ func (a *App) removeRemoteHost(hostID string) {
 	}
 	a.compose.purgeHost(hostID)
 	a.deletePictures(client.SessionKey{HostID: hostID})
+	a.githubCache.Forget(client.SessionKey{HostID: hostID}, a.githubCacheError)
 	delete(a.organizations, hostID)
 	a.forgetSidebarScope(hostID, "")
 	delete(a.certPinDrafts, hostID)
@@ -3432,6 +3505,7 @@ func (a *App) applyEvent(ev client.Event) {
 		return
 	case client.EventHostChanged:
 		a.refreshDirectory()
+		a.githubCache.Reconcile(a.hostByIDPeek(ev.HostID), a.sessionsByH.Peek()[ev.HostID], a.githubCacheError)
 		a.syncOrganization(a.hostByIDPeek(ev.HostID))
 		curKey := a.activeKey.Peek()
 		// A workspace refresh can arrive after the picker has opened an empty draft.

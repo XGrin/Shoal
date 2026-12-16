@@ -34,6 +34,7 @@ func (a *App) View() {
 	})
 
 	a.watchConversationDraft()
+	a.watchLinkedStatuses()
 	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
 		if prev && !open {
 			a.acknowledgeActiveSessionError()
@@ -236,20 +237,21 @@ func (a *App) setupToastViewport() {
 
 // desktopTitleBar draws the single unified Zeron-style top bar shared by macOS traffic lights,
 // Windows/Linux window buttons, sidebar toggle, subtle session context, and inspector toggle.
-func (a *App) desktopTitleBar(mode layoutMode) {
+func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 	bar := a.ctx.TitleBar()
+	leftInset := func() float32 {
+		if x := bar.Get().Left; x >= 12 {
+			return x + 8
+		}
+		return 12
+	}
 	myui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := bar.Get()
 		h := b.Height
 		if h < 35 {
 			h = 35
 		}
-		padL := b.Left
-		if padL < 12 {
-			padL = 12
-		} else {
-			padL += 8
-		}
+		padL := leftInset()
 		padR := b.Right
 		if padR < 10 {
 			padR = 10
@@ -264,16 +266,20 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 	})).Children(func() {
 		// Left: sidebar toggle + subtle active context
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
-			iconBtn(icPanelLeft, func() string { return a.str().SidebarToggle }, func() {
-				if a.settingsOpen.Peek() {
-					a.leaveSettings()
-					return
-				}
-				a.sidebarOpen.Update(func(v bool) bool { return !v })
-			})
+			myui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true), s.MinWidth(func() float32 {
+				return max(0, frameInset+rail.Get()+sidebarDividerWidth-leftInset()-8)
+			})).Children(func() {
+				iconBtn(icPanelLeft, func() string { return a.str().SidebarToggle }, func() {
+					if a.settingsOpen.Peek() {
+						a.leaveSettings()
+						return
+					}
+					a.sidebarOpen.Update(func(v bool) bool { return !v })
+				})
 
-			a.navigationButtons()
-			myui.Show(func() bool { return !a.settingsOpen.Get() }, a.sidebarControls)
+				a.navigationButtons()
+				myui.Show(func() bool { return !a.settingsOpen.Get() }, a.sidebarControls)
+			})
 			myui.Dynamic(func() {
 				cp := a.str()
 				if a.settingsOpen.Get() {
@@ -286,21 +292,10 @@ func (a *App) desktopTitleBar(mode layoutMode) {
 				if sess.ID == "" {
 					return
 				}
-				for i, u := range sess.GitHub {
-					if i == 2 {
-						panelButton(fmt.Sprintf("+%d", len(sess.GitHub)-2), func() {
-							st := a.panelSessionFor(a.activePanelScopePeek())
-							st.openLinkedItems()
-							a.inspectorOpen.Set(true)
-						})
-						break
-					}
-					st := a.panelSessionFor("sess|" + sess.HostID + "|" + sess.ID)
-					panelButton(st.linkLabel(u, a.lang.Get()), func() { st.openGitHub(u); a.inspectorOpen.Set(true) })
-				}
 				myui.Text(displaySessionTitle(cp, sess.Title)).Style(
-					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				)
+				a.githubTitleLinks(sess, mode)
 			})
 		})
 
@@ -351,21 +346,22 @@ func (a *App) frameInsets() s.Attr {
 	return s.Dynamic(func() s.Attr {
 		bottom := safe.Get().Bottom
 		if bottom > 8 && bottom <= 24 {
-			return s.Of(s.Padding(0, 4, 4, 4), s.MarginBottom(8-bottom))
+			return s.Of(s.Padding(0, frameInset, frameInset, frameInset), s.MarginBottom(8-bottom))
 		}
-		return s.Padding(0, 4, 4, 4)
+		return s.Padding(0, frameInset, frameInset, frameInset)
 	})
 }
 
 func (a *App) desktopLayout() {
 	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
-		a.desktopTitleBar(layoutDesktop)
+		rail := myui.NewAnimated(0, sidebarSlide)
+		a.desktopTitleBar(layoutDesktop, rail)
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), a.frameInsets()).Children(func() {
 			myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 				Hidden(a.settingsOpen.Get).
 				Children(func() {
-					a.sidebarShell(210, 320, 480, func() {
+					a.sidebarShell(rail, 210, 320, 480, func() {
 						a.desktopMainAndPanel()
 					})
 				})
@@ -375,6 +371,7 @@ func (a *App) desktopLayout() {
 }
 
 const (
+	frameInset          float32 = 4
 	sidebarDefaultWidth float32 = 273
 	sidebarDividerWidth float32 = 6
 	panelDefaultWidth   float32 = 380
@@ -402,23 +399,17 @@ func clampSidebarWidth(w, rowW, minW, maxW, mainMinW float32) float32 {
 	return w
 }
 
+var sidebarSlide = myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(0.22, 1, 0.36, 1)}
+
 // sidebarShell keeps the main conversation and right workspace panel mounted across
 // sidebar toggles, smoothly sliding the left sidebar rail in/out without tearing down
 // or flashing the main transcript, composer, or open panel tabs.
-func (a *App) sidebarShell(minW, maxW, mainMinW float32, mainContent func()) {
+func (a *App) sidebarShell(sideAnim *myui.Animated, minW, maxW, mainMinW float32, mainContent func()) {
 	type sidebarInput struct {
 		open, dragging bool
 		userW, rowW    float32
 	}
-	slideAnim := myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(0.22, 1, 0.36, 1)}
 	dragging := myui.NewSignal(false)
-
-	var initW float32
-	if a.sidebarOpen.Peek() {
-		initW = clampSidebarWidth(a.sidebarWidth.Peek(), 0, minW, maxW, mainMinW)
-	}
-	sideAnim := myui.NewAnimated(initW, slideAnim)
-
 	shellRow := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill),
 		s.MinWidth(0), s.MinHeight(0),
@@ -443,7 +434,7 @@ func (a *App) sidebarShell(minW, maxW, mainMinW float32, mainContent func()) {
 			target = clampSidebarWidth(cur.userW, cur.rowW, minW, maxW, mainMinW)
 		}
 		if cur.open != prev.open && !cur.dragging && cur.rowW > 0 {
-			sideAnim.Animate(target, slideAnim)
+			sideAnim.Animate(target, sidebarSlide)
 		} else {
 			sideAnim.Jump(target)
 		}
@@ -712,13 +703,14 @@ func (a *App) desktopMainAndPanel() {
 
 func (a *App) tabletLayout() {
 	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
-		a.desktopTitleBar(layoutTablet)
+		rail := myui.NewAnimated(0, sidebarSlide)
+		a.desktopTitleBar(layoutTablet, rail)
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), a.frameInsets()).Children(func() {
 			myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 				Hidden(a.settingsOpen.Get).
 				Children(func() {
-					a.sidebarShell(200, 300, 360, func() {
+					a.sidebarShell(rail, 200, 300, 360, func() {
 						a.framedSurface(func() { a.transcriptPane(layoutTablet) })
 					})
 				})

@@ -17,6 +17,7 @@ type sidebarRoute struct {
 }
 
 type homeDraft struct {
+	githubURL                                    string
 	workspace, text, provider, model, permission string
 	location                                     client.SessionLocation
 	effort                                       float64
@@ -33,6 +34,7 @@ func (a *App) currentRoute() sidebarRoute {
 		}
 		r.draft = a.historyDraft
 		*r.draft = homeDraft{
+			githubURL: r.draft.githubURL,
 			workspace: a.draftWorkspaceID.Peek(), location: a.draftLocation.Peek(), text: a.draft.Peek(),
 			provider: a.provider.Peek(), model: a.model.Peek(), permission: a.permission.Peek(), effort: a.reasoningEffort.Peek(),
 			files: a.compose.files.Peek(), chats: a.compose.chats.Peek(),

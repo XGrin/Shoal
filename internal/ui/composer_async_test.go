@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -233,4 +234,101 @@ func TestAsyncSessionCreationMountsLoadedSnapshot(t *testing.T) {
 			}
 		})
 	}
+}
+
+type githubDraftClient struct {
+	*deferredComposerClient
+	links  chan client.SessionKey
+	linked chan error
+}
+
+func (c *githubDraftClient) ChangeGitHubLink(_ context.Context, key client.SessionKey, change protocol.LinkChange) error {
+	if change.URL != "https://github.com/a/b/pull/290" || change.Remove {
+		return errors.New("unexpected link")
+	}
+	c.links <- key
+	return <-c.linked
+}
+
+func TestGitHubDraftFirstSend(t *testing.T) {
+	c := &githubDraftClient{&deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}, make(chan client.SessionKey, 1), make(chan error, 1)}
+	a := NewApp(c, Options{})
+	previous := a.activeSess.Peek()
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	panel := workspacePanel{App: a, panelTarget: panelTarget{host: previous.HostID, workspace: previous.WorkspaceID, root: "/repo", dir: "/worktree"}}
+	const url = "https://github.com/a/b/pull/290"
+	count := len(c.Sessions(previous.HostID, previous.WorkspaceID))
+	panel.newGitHubDraft(url)
+	if c.createDone != nil || len(c.Sessions(previous.HostID, previous.WorkspaceID)) != count || a.draftLocation.Peek().WorktreePath != "/worktree" {
+		t.Fatal("opening draft must retain the worktree without creating a session")
+	}
+	a.draft.Set("")
+	a.sendMessage()
+	if c.createDone != nil || a.composerDraftSnapshot().githubURL != "" {
+		t.Fatal("empty draft submitted")
+	}
+	a.draft.Set(url + "1")
+	if a.composerDraftSnapshot().githubURL != "" {
+		t.Fatal("edited PR number retained the old link")
+	}
+	a.draft.Set(url + " review")
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	a.stepSidebar(&a.sidebarForward, &a.sidebarBack)
+	a.sendMessage()
+	if c.createDone == nil {
+		t.Fatal("first send did not create a session")
+	}
+	created, err := c.Client.CreateSession(t.Context(), previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.createDone(created, nil, nil, nil)
+	tt.Frame()
+	select {
+	case key := <-c.links:
+		if key != created.Key() {
+			t.Fatal("linked a different session")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing PR link")
+	}
+	if len(c.sends) != 0 {
+		t.Fatal("turn sent before link completed")
+	}
+	c.linked <- errors.New("temporary link failure")
+	for range 150 {
+		tt.Frame()
+		if !a.compose.isSending(created.Key()) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if len(c.sends) != 0 || a.draft.Peek() != url+" review" {
+		t.Fatal("failed association lost draft or sent turn")
+	}
+	a.sendMessage()
+	select {
+	case key := <-c.links:
+		if key != created.Key() {
+			t.Fatal("retry changed session")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("retry skipped association")
+	}
+	close(c.linked)
+	for range 150 {
+		tt.Frame()
+		if len(c.sends) > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if len(c.sends) != 1 {
+		t.Fatal("expected first send after association")
+	}
+	a.selectSession(previous.Key(), false)
+	c.sendDone(nil)
+	tt.Frame()
 }

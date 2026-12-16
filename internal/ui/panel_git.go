@@ -1718,8 +1718,8 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 							cur[i].Avatar = rev.Avatar
 							changed = true
 						}
-						if cur[i].Pull != rev.Pull {
-							cur[i].Pull = rev.Pull
+						if cur[i].PullURL != rev.PullURL {
+							cur[i].PullURL = rev.PullURL
 							changed = true
 						}
 					}
@@ -1951,6 +1951,14 @@ func renderRefChip(raw string, repo *protocol.RepositoryResult) {
 	} else if isRemoteBranchRef(raw, repo) {
 		ic = icCloud
 	}
+	refChipLabel(label, ic, bg, fg)
+}
+
+func branchChip(name string) {
+	refChipLabel(name, icGitBranch, colSurfaceSubtle, colTextSecondary)
+}
+
+func refChipLabel(label string, ic *myui.SVG, bg, fg s.Color) {
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3),
 		s.Padding(1, 5), s.Radius(4), s.Background(bg), s.MaxWidth(124), s.NoShrink(true),

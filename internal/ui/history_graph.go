@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -10,15 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
-
-var pullTitle = regexp.MustCompile(`(?:Merge pull request #|\(#)([1-9][0-9]*)(?:\)| |$)`)
-
-func pullNumber(title string) string {
-	if m := pullTitle.FindStringSubmatch(title); m != nil {
-		return m[1]
-	}
-	return ""
-}
 
 func isHeadCommit(refs []string) bool {
 	for _, ref := range refs {

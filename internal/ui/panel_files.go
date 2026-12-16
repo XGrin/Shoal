@@ -2,7 +2,10 @@ package ui
 
 import (
 	"context"
+	"net/url"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +16,8 @@ import (
 )
 
 type panelFilesState struct {
+	pending     *myui.Signal[fileTarget]
+	position    *myui.Signal[editor.Pos]
 	curDir      *myui.Signal[string]
 	entries     *myui.Signal[[]protocol.Change]
 	selected    *myui.Signal[string]
@@ -28,6 +33,8 @@ type panelFilesState struct {
 
 func newPanelFilesState() *panelFilesState {
 	return &panelFilesState{
+		pending:     myui.NewSignal(fileTarget{}),
+		position:    myui.NewSignal(editor.Pos{}),
 		curDir:      myui.NewSignal(""),
 		entries:     myui.NewSignalFunc([]protocol.Change(nil), nil),
 		selected:    myui.NewSignal(""),
@@ -37,6 +44,118 @@ func newPanelFilesState() *panelFilesState {
 		dirErr:      myui.NewSignal(""),
 		fileErr:     myui.NewSignal(""),
 	}
+}
+
+type fileTarget struct {
+	rel string
+	pos editor.Pos
+}
+
+var fileLineSuffix = regexp.MustCompile(`:([0-9]+)(?::([0-9]+))?$`)
+var fileLineAnchor = regexp.MustCompile(`^L([0-9]+)(?:C([0-9]+))?(?:-L?[0-9]+)?$`)
+
+func filePosition(match []string) editor.Pos {
+	if match == nil {
+		return editor.Pos{}
+	}
+	line, _ := strconv.Atoi(match[1])
+	col, _ := strconv.Atoi(match[2])
+	return editor.Pos{Line: max(0, line-1), Col: max(0, col-1)}
+}
+
+// Paths belong to the Engine host, which can use a different OS than the UI.
+func workspaceLinkTarget(raw, root string) fileTarget {
+	raw = strings.ReplaceAll(raw, `\`, "/")
+	root = strings.TrimRight(strings.ReplaceAll(root, `\`, "/"), "/")
+	if len(raw) >= 3 && raw[1:3] == ":/" {
+		raw = "/" + raw
+	}
+	// Strip a line suffix before URL parsing so README.md:42 is not a scheme.
+	head, tail, _ := strings.Cut(raw, "#")
+	suffix := fileLineSuffix.FindStringSubmatch(head)
+	if suffix != nil {
+		raw = strings.TrimSuffix(head, suffix[0]) + "#" + tail
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || (u.Scheme != "" && u.Scheme != "file") {
+		return fileTarget{}
+	}
+	if u.Host != "" && (u.Scheme != "file" || !strings.EqualFold(u.Host, "localhost")) {
+		return fileTarget{}
+	}
+	name := u.Path
+	if decoded := fileLineSuffix.FindStringSubmatch(name); decoded != nil && suffix == nil {
+		suffix = decoded
+		name = strings.TrimSuffix(name, decoded[0])
+	}
+	if anchor := fileLineAnchor.FindStringSubmatch(u.Fragment); anchor != nil {
+		suffix = anchor
+	}
+	if strings.ContainsAny(name, "\\\x00") || strings.HasPrefix(name, "//") || strings.HasSuffix(name, "/") {
+		return fileTarget{}
+	}
+	if u.Scheme == "file" && !path.IsAbs(name) {
+		return fileTarget{}
+	}
+	windows := len(root) >= 2 && root[1] == ':'
+	if windows {
+		root = "/" + root
+	}
+	if path.IsAbs(name) {
+		prefix := root + "/"
+		if len(name) <= len(prefix) {
+			return fileTarget{}
+		}
+		if !strings.HasPrefix(name, prefix) && !(windows && strings.EqualFold(name[:len(prefix)], prefix)) {
+			return fileTarget{}
+		}
+		name = name[len(prefix):]
+	}
+	name = path.Clean(name)
+	if name == "." || name == ".." || strings.HasPrefix(name, "../") || path.IsAbs(name) {
+		return fileTarget{}
+	}
+	return fileTarget{rel: name, pos: filePosition(suffix)}
+}
+
+func (a *App) openMarkdownLink(raw string) {
+	a = a.shellApp()
+	raw = strings.TrimSpace(raw)
+	target := myui.Untrack(a.currentPanelTarget)
+	if target.workspace != "" && target.dir != "" {
+		if file := workspaceLinkTarget(raw, target.dir); file.rel != "" {
+			st := a.panelSessionFor(target.scopeKey())
+			st.files.pending.Set(file)
+			st.openFilesTab(target.lang)
+			a.showInspector(classifyWidth(a.ctx.Size().Peek().Width))
+			return
+		}
+	}
+	a.openWebLink(raw)
+}
+
+func newFilePreview(name, text string, pos editor.Pos) *editor.State {
+	buf := editor.NewBuffer(text)
+	buf.SetLanguage(editor.LanguageForText(name, text))
+	preview := &editor.State{Buffer: buf, ReadOnly: true}
+	if pos != (editor.Pos{}) {
+		// Link columns count characters, MyGo columns count UTF-8 bytes.
+		pos.Line = min(pos.Line, buf.LineCount()-1)
+		if pos.Col > 0 {
+			line := buf.Line(pos.Line)
+			col := pos.Col
+			pos.Col = len(line)
+			for offset := range line {
+				if col == 0 {
+					pos.Col = offset
+					break
+				}
+				col--
+			}
+		}
+		preview.GoTo(pos)
+	}
+	return preview
 }
 
 func (p *workspacePanel) filesView() {
@@ -76,7 +195,9 @@ func (p *workspacePanel) filesView() {
 		}()
 	}
 
-	loadFile := func(rel string) {
+	loadFile := func(file fileTarget) {
+		rel := file.rel
+		fs.position.Set(file.pos)
 		fs.fileSeq++
 		seq := fs.fileSeq
 		fs.selected.Set(rel)
@@ -106,6 +227,20 @@ func (p *workspacePanel) filesView() {
 		}()
 	}
 
+	myui.Watch(fs.pending.Get, func(file, _ fileTarget) {
+		rel := file.rel
+		if rel == "" {
+			return
+		}
+		fs.pending.Set(fileTarget{})
+		dir := path.Dir(rel)
+		if dir == "." {
+			dir = ""
+		}
+		fs.loadedOnce = true
+		loadDir(dir)
+		loadFile(file)
+	})
 	if !fs.loadedOnce {
 		myui.OnCleanup(p.ctx.After(0, func() {
 			fs.loadedOnce = true
@@ -225,7 +360,7 @@ func (p *workspacePanel) filesView() {
 								if f.Status == "dir" {
 									loadDir(full)
 								} else {
-									loadFile(full)
+									loadFile(fileTarget{rel: full})
 								}
 							}).Children(func() {
 								if f.Status == "dir" {
@@ -279,10 +414,8 @@ func (p *workspacePanel) filesView() {
 					panelEmptyCenter(icAlert, errMsg)
 					return
 				}
-				text := fs.fileContent.Get()
-				buf := editor.NewBuffer(text)
-				buf.SetLanguage(editor.LanguageForText(sel, text))
-				editor.View(&editor.State{Buffer: buf, ReadOnly: true}).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+				preview := newFilePreview(sel, fs.fileContent.Get(), fs.position.Get())
+				editor.View(preview).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 			})
 		})
 	}

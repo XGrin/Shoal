@@ -88,8 +88,7 @@ const (
 
 type panelTab struct {
 	detail       *panelHistoryState
-	githubURL    string
-	reviewDraft  *myui.Signal[string]
+	github       *githubDetail
 	revision     string
 	id           string
 	kind         panelTabKind
@@ -111,6 +110,8 @@ type panelTab struct {
 // UI state per session scope across tab switches and panel open/close cycles.
 type panelSessionState struct {
 	githubStates     *myui.Signal[map[string]string]
+	linkedURLs       []string
+	linkedAt         time.Time
 	sideExpanded     *myui.Signal[bool]
 	sideFolded       *myui.Signal[[]client.SidebarGroupKey]
 	tabs             *myui.Signal[[]*panelTab]
@@ -155,12 +156,19 @@ func (st *panelSessionState) closeResources() {
 		st.history.cancelHistory()
 	}
 	for _, tab := range st.tabs.Peek() {
-		if tab.conversation != nil {
-			tab.conversation.lane.close()
-		}
-		if tab.term != nil {
-			tab.term.close()
-		}
+		tab.release()
+	}
+}
+
+func (tab *panelTab) release() {
+	if tab.github != nil && tab.github.cancelImages != nil {
+		tab.github.cancelImages()
+	}
+	if tab.conversation != nil {
+		tab.conversation.lane.close()
+	}
+	if tab.term != nil {
+		tab.term.close()
 	}
 }
 
@@ -212,12 +220,7 @@ func (st *panelSessionState) closeTab(id string) (closed, wasActive bool) {
 	for i, tab := range cur {
 		if tab.id == id {
 			idx = i
-			if tab.conversation != nil {
-				tab.conversation.lane.close()
-			}
-			if tab.term != nil {
-				tab.term.close()
-			}
+			tab.release()
 			break
 		}
 	}
@@ -288,6 +291,7 @@ func (a *App) closeAllPanelSessions() {
 }
 
 func (a *App) closePanelSession(key client.SessionKey) {
+	a.githubCache.Forget(key, a.githubCacheError)
 	if a.panelSessions == nil || key.HostID == "" || key.SessionID == "" {
 		return
 	}
@@ -605,15 +609,15 @@ func (p *workspacePanel) openHistoryTab() {
 	})
 }
 
-func (p *workspacePanel) openFilesTab() {
-	if tab := p.state.findSingleton(tabFiles); tab != nil {
-		p.state.activeTabID.Set(tab.id)
+func (st *panelSessionState) openFilesTab(lang Lang) {
+	if tab := st.findSingleton(tabFiles); tab != nil {
+		st.activeTabID.Set(tab.id)
 		return
 	}
-	p.state.addOrFocus(&panelTab{
+	st.addOrFocus(&panelTab{
 		id:    "files",
 		kind:  tabFiles,
-		title: myui.NewSignal(p.tr("文件查看器", "Files")),
+		title: myui.NewSignal([2]string{"文件查看器", "Files"}[lang]),
 	})
 }
 
@@ -808,7 +812,7 @@ func (p *workspacePanel) tabIcon(tab *panelTab) {
 		glyph(icGitHubLink, 13, colBarInk)
 	case tabGitHub:
 		myui.Dynamic(func() {
-			githubStatusIcon(tab.githubURL, p.state.githubStates.Get()[tab.githubURL])
+			githubStatusIcon(tab.id, p.state.githubStates.Get()[tab.id])
 		})
 	case tabHistory, tabRevision:
 		glyph(icPanelHistory, 13, colBarInk)
@@ -1051,7 +1055,7 @@ func (p *workspacePanel) home() {
 					}
 					var projectClick func()
 					if ws.ID != "" {
-						projectClick = func() { p.openFilesTab() }
+						projectClick = func() { p.state.openFilesTab(p.panelTarget.lang) }
 					}
 					panelCustomRow(func() {
 						if ws.ID != "" {
@@ -1115,7 +1119,7 @@ func (p *workspacePanel) home() {
 						case "terminal":
 							p.openTerminalTab()
 						case "files":
-							p.openFilesTab()
+							p.state.openFilesTab(p.panelTarget.lang)
 						case "status":
 							p.openChangesTab()
 						case "linked":

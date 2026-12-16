@@ -19,7 +19,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 	history := p.state.history
 	for _, row := range history.commits.Get() {
 		if row.ID == c.ID {
-			c.Pull, c.Avatar = row.Pull, row.Avatar
+			c.PullURL, c.Avatar = row.PullURL, row.Avatar
 			break
 		}
 	}
@@ -28,7 +28,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 		added += ch.Added
 		deleted += ch.Deleted
 	}
-	count := p.tr(fmt.Sprintf("%d 个文件", len(det.Changes)), gitPlural(len(det.Changes), "file", "files"))
+
 	myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(8), s.Gap(10)).Children(func() {
 		myui.ScrollView().Style(s.Width(s.Fill), s.Dynamic(func() s.Attr { return s.MaxHeight(max(160, p.panelSize.Get().Height*0.52)) })).Children(func() {
 			myui.Column().Style(s.Width(s.Fill), s.Padding(4, 10), s.Gap(9)).Children(func() {
@@ -46,12 +46,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 					})
 				}
 				myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-					if bm := p.historyAvatar(history, c.Avatar); bm != nil {
-						myui.Image(bm).Fit(myui.Cover).Style(s.Width(20), s.Height(20), s.Radius(10), s.NoShrink(true))
-						myui.Text(c.Author).Style(s.FontSize(12), s.FontWeight(s.Medium))
-					} else {
-						githubAuthor(c.Author)
-					}
+					githubAuthor(c.Author, p.historyAvatar(history, c.Avatar), 20)
 					date := c.Date
 					if c.Timestamp > 0 {
 						date = formatMessageTimestamp(time.Unix(c.Timestamp, 0), time.Now(), p.panelTarget.lang)
@@ -105,45 +100,50 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 				})
 			})
 		})
-		myui.Column().Style(historyCard()...).Children(func() {
-			myui.Row().Style(s.Align(s.Center), s.Height(38), s.Gap(6), s.Padding(0, 10), s.NoShrink(true)).Children(func() {
-				myui.Text(count).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1))
-				gitStats(added, deleted)
-				myui.Dynamic(func() { p.patchControls(p.state.git) })
-			})
-			p.patchSearch(h.fileQuery, p.tr("筛选文件", "Filter files"))
-			myui.ScrollView().TrackScroll(h.scroll).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				myui.Dynamic(func() {
-					q := strings.ToLower(strings.TrimSpace(h.fileQuery.Get()))
-					shown := 0
-					for _, ch := range det.Changes {
-						if !strings.Contains(strings.ToLower(ch.Path), q) {
-							continue
-						}
-						shown++
-						open := h.expanded[ch.Path]
-						if open == nil {
-							open = myui.NewSignal(false)
-							h.expanded[ch.Path] = open
-						}
-						myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Padding(0, 12), s.Gap(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ch.Path).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
-							myui.Text(ch.Status).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(changeStatusColor(ch.Status)), s.Width(13))
-							myui.Text(ch.Path).Style(s.FontSize(12), s.MaxLines(1), s.Grow(1), s.MinWidth(0)).Tooltip(ch.Path)
-							gitStats(ch.Added, ch.Deleted)
-							myui.DynamicOn(open.Get, func(on bool) {
-								ic := icChevDown
-								if on {
-									ic = icChevUp
-								}
-								glyph(ic, 12, colTextSecondary)
-							})
+		p.changeList(h, det.Changes, added, deleted, func(i int) { p.gitPatch(p.state.git, det.Changes[i].Path, true, c.ID) })
+	})
+}
+
+func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Change, added, deleted int, show func(int)) {
+	count := p.tr(fmt.Sprintf("%d 个文件", len(changes)), gitPlural(len(changes), "file", "files"))
+	myui.Column().Style(historyCard()...).Children(func() {
+		myui.Row().Style(s.Align(s.Center), s.Height(38), s.Gap(6), s.Padding(0, 10), s.NoShrink(true)).Children(func() {
+			myui.Text(count).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1))
+			gitStats(added, deleted)
+			myui.Dynamic(func() { p.patchControls(p.state.git) })
+		})
+		p.patchSearch(h.fileQuery, p.tr("筛选文件", "Filter files"))
+		myui.ScrollView().TrackScroll(h.scroll).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			myui.Dynamic(func() {
+				q := strings.ToLower(strings.TrimSpace(h.fileQuery.Get()))
+				shown := 0
+				for i, ch := range changes {
+					if !strings.Contains(strings.ToLower(ch.Path), q) {
+						continue
+					}
+					shown++
+					open := h.expanded[ch.Path]
+					if open == nil {
+						open = myui.NewSignal(false)
+						h.expanded[ch.Path] = open
+					}
+					myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Padding(0, 12), s.Gap(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ch.Path).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
+						myui.Text(ch.Status).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(changeStatusColor(ch.Status)), s.Width(13))
+						myui.Text(ch.Path).Style(s.FontSize(12), s.MaxLines(1), s.Grow(1), s.MinWidth(0)).Tooltip(ch.Path)
+						gitStats(ch.Added, ch.Deleted)
+						myui.DynamicOn(open.Get, func(on bool) {
+							ic := icChevDown
+							if on {
+								ic = icChevUp
+							}
+							glyph(ic, 12, colTextSecondary)
 						})
-						myui.Show(open.Get, func() { p.gitPatch(p.state.git, ch.Path, true, c.ID) })
-					}
-					if shown == 0 {
-						panelEmptyCenter(icSearch, p.tr("没有匹配的文件", "No matching files"))
-					}
-				})
+					})
+					myui.Show(open.Get, func() { show(i) })
+				}
+				if shown == 0 {
+					panelEmptyCenter(icSearch, p.tr("没有匹配的文件", "No matching files"))
+				}
 			})
 		})
 	})
