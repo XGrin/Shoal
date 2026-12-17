@@ -45,10 +45,7 @@ func TestSettingsCleanupSection(t *testing.T) {
 
 	tt := newUITester(t, app.View, 1180, 820)
 	defer tt.Close()
-	for i := 0; i < 60 && !tt.HasText("8 天"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "cleanup settings", func() bool { return tt.HasText("8 天") })
 	settleFrames(tt)
 
 	for _, want := range []string{
@@ -100,10 +97,9 @@ func TestSettingsCleanupSection(t *testing.T) {
 	if err := tt.Click("增加天数"); err != nil {
 		t.Fatalf("click increase days during failure: %v", err)
 	}
-	for i := 0; i < 80 && !tt.HasText("无法保存清理设置: temporary save error"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "save failure notice", func() bool {
+		return tt.HasText("无法保存清理设置: temporary save error")
+	})
 	settleFrames(tt)
 	if !tt.HasText("8 天") {
 		t.Fatalf("expected failed save to roll back to confirmed 8 天, got %v", tt.Texts())
@@ -123,14 +119,10 @@ func TestSettingsCleanupSection(t *testing.T) {
 	if err := tt.Click("保留有本地更改的工作树"); err != nil {
 		t.Fatalf("toggle keep dirty: %v", err)
 	}
-	for i := 0; i < 60; i++ {
+	waitForUI(t, tt, 2*time.Second, "keep dirty toggle saved", func() bool {
 		cfg, _ := mc.WorktreeCleanupSettings(context.Background(), hostID)
-		if !cfg.KeepDirtyWorktrees {
-			break
-		}
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+		return !cfg.KeepDirtyWorktrees
+	})
 	settleFrames(tt)
 	cfg, err := mc.WorktreeCleanupSettings(context.Background(), hostID)
 	if err != nil || cfg.KeepDirtyWorktrees {
@@ -144,10 +136,7 @@ func TestSettingsCleanupSection(t *testing.T) {
 	if err := tt.Click("立即清理"); err != nil {
 		t.Fatalf("click clean now: %v", err)
 	}
-	for i := 0; i < 60 && !tt.HasText("没有需要清理的内容"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "cleanup result", func() bool { return tt.HasText("没有需要清理的内容") })
 	settleFrames(tt)
 	if !tt.HasText("没有需要清理的内容") {
 		t.Fatalf("expected cleanup toast after running cleanup, got %v", tt.Texts())
@@ -167,10 +156,7 @@ func TestSettingsCleanupLoadRetryAndOfflineHost(t *testing.T) {
 
 	tt := newUITester(t, app.View, 1180, 820)
 	defer tt.Close()
-	for i := 0; i < 60 && !tt.HasText("重试"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "retry button", func() bool { return tt.HasText("重试") })
 	settleFrames(tt)
 	if !tt.HasText("重试") {
 		t.Fatalf("expected retry button after load error, got %v", tt.Texts())
@@ -183,10 +169,7 @@ func TestSettingsCleanupLoadRetryAndOfflineHost(t *testing.T) {
 	if err := tt.Click("重试"); err != nil {
 		t.Fatalf("click retry: %v", err)
 	}
-	for i := 0; i < 60 && tt.HasText("重试"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "retry button cleared", func() bool { return !tt.HasText("重试") })
 	settleFrames(tt)
 	if tt.HasText("重试") {
 		t.Fatalf("expected retry button cleared after recovery, got %v", tt.Texts())

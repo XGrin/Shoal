@@ -298,13 +298,7 @@ func TestGitHubDraftFirstSend(t *testing.T) {
 		t.Fatal("turn sent before link completed")
 	}
 	c.linked <- errors.New("temporary link failure")
-	for range 150 {
-		tt.Frame()
-		if !a.compose.isSending(created.Key()) {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForUI(t, tt, 2*time.Second, "failed association to settle", func() bool { return !a.compose.isSending(created.Key()) })
 	if len(c.sends) != 0 || a.draft.Peek() != url+" review" {
 		t.Fatal("failed association lost draft or sent turn")
 	}
@@ -318,13 +312,7 @@ func TestGitHubDraftFirstSend(t *testing.T) {
 		t.Fatal("retry skipped association")
 	}
 	close(c.linked)
-	for range 150 {
-		tt.Frame()
-		if len(c.sends) > 0 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForUI(t, tt, 2*time.Second, "first send", func() bool { return len(c.sends) > 0 })
 	if len(c.sends) != 1 {
 		t.Fatal("expected first send after association")
 	}

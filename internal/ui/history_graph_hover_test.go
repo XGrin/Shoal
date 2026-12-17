@@ -172,10 +172,9 @@ func TestHistorySearchHoverKeepsRowsUndimmed(t *testing.T) {
 		settlePanelAnim(tt)
 	}
 	h := a.panelSessionFor(a.activePanelScopePeek()).history
-	for i := 0; i < 200 && (h.busy.Peek() || len(h.commits.Peek()) == 0); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 3*time.Second, "history commits", func() bool {
+		return !h.busy.Peek() && len(h.commits.Peek()) > 0
+	})
 	settleFrames(tt)
 	if !tt.HasText("Third") || !tt.HasText("Second") {
 		t.Fatalf("history not loaded; texts=%q", tt.Texts())

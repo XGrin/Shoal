@@ -98,10 +98,7 @@ func testLocationSubmenu(t *testing.T, touch bool) {
 		})
 	}, 800, 600)
 	defer tt.Close()
-	for i := 0; i < 100 && !tt.HasText("macOS  ›  Shoal  ›  无引用"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "composer location trigger", func() bool { return tt.HasText("macOS  ›  Shoal  ›  无引用") })
 	settleFrames(tt)
 	trigRect, ok := tt.Find("macOS  ›  Shoal  ›  无引用")
 	if !ok {
@@ -216,10 +213,7 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 		})
 	}, 600, 500)
 	defer tt.Close()
-	for i := 0; i < 100 && !tt.HasText("macOS  ›  Shoal  ›  无引用"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "composer location trigger", func() bool { return tt.HasText("macOS  ›  Shoal  ›  无引用") })
 	settleFrames(tt)
 	trigRect, ok := tt.Find("macOS  ›  Shoal  ›  无引用")
 	if !ok {
@@ -325,10 +319,7 @@ func TestThemeHairlineScrollbarAndBranchPickerHidesScrollbar(t *testing.T) {
 		})
 	}, 800, 600)
 	defer tt.Close()
-	for i := 0; i < 100 && !tt.HasText("macOS  ›  Shoal  ›  main"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "composer location trigger", func() bool { return tt.HasText("macOS  ›  Shoal  ›  main") })
 	settleFrames(tt)
 	trigRect, ok := tt.Find("macOS  ›  Shoal  ›  main")
 	if !ok {

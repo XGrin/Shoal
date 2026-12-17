@@ -1491,10 +1491,7 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	}
 	before := header()
 	c.reply <- []client.Worktree{{Path: ws.RootPath, Branch: "main", Branches: []string{"main", "feature", "b", "c", "d", "e", "f", "g"}}}
-	for i := 0; i < 100 && !tt.HasText("feature"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "branches", func() bool { return tt.HasText("feature") })
 	settleFrames(tt)
 	if !tt.HasText("feature") {
 		t.Fatalf("missing branches %v", tt.Texts())

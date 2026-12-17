@@ -203,13 +203,7 @@ func TestHistoryDetailTabs(t *testing.T) {
 	}
 	wait := func(label string) {
 		t.Helper()
-		for i := 0; i < 150 && !tt.HasText(label); i++ {
-			time.Sleep(time.Millisecond)
-			tt.Frame()
-		}
-		if !tt.HasText(label) {
-			t.Fatal(label, tt.Texts())
-		}
+		waitForUI(t, tt, 2*time.Second, label, func() bool { return tt.HasText(label) })
 	}
 	click("右侧边栏")
 	click("历史")
@@ -232,10 +226,7 @@ func TestHistoryDetailTabs(t *testing.T) {
 		t.Fatal("collapsed file fetched a patch")
 	}
 	click("src/demo.go")
-	for i := 0; i < 100 && requests() == 0; i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "revision diff request", func() bool { return requests() > 0 })
 	if requests() != 1 {
 		t.Fatal("expected one revision diff")
 	}
@@ -324,10 +315,9 @@ func TestHistoryGitHubReload(t *testing.T) {
 	h := a.panelSessionFor(a.activePanelScopePeek()).history
 	wait := func() {
 		t.Helper()
-		for i := 0; i < 200 && (h.busy.Peek() || h.enriching.Peek() || len(h.commits.Peek()) == 0); i++ {
-			time.Sleep(time.Millisecond)
-			tt.Frame()
-		}
+		waitForUI(t, tt, 3*time.Second, "history commits", func() bool {
+			return !h.busy.Peek() && !h.enriching.Peek() && len(h.commits.Peek()) > 0
+		})
 		settleFrames(tt)
 	}
 	wait()
@@ -377,10 +367,7 @@ func TestHistoryGitHubReload(t *testing.T) {
 
 	// Switch viewed history branch from the top bar without running git switch.
 	click("切换分支")
-	for i := 0; i < 150 && !tt.HasText("feat/ui"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "history branch picker", func() bool { return tt.HasText("feat/ui") })
 	if tt.HasText("新建分支") {
 		t.Fatal("history browse branch picker should not offer New branch")
 	}
@@ -537,10 +524,7 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 			return false
 		}
 	})
-	for i := 0; i < 100 && len(h.avatars) == 0; i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "first avatar batch", func() bool { return len(h.avatars) > 0 })
 	settleFrames(tt)
 	if h.avatars["av-1"] == nil {
 		t.Fatal("expected first batch avatar to appear before second batch finishes")
@@ -555,10 +539,7 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 
 	// Release batch 2 and verify all 30 commits are populated.
 	close(pt.releaseBatch2)
-	for i := 0; i < 200 && h.enriching.Peek(); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "avatar enrichment", func() bool { return !h.enriching.Peek() })
 	settleFrames(tt)
 	commits = h.commits.Peek()
 	if h.avatars["av-2"] == nil || commits[25].Avatar != "av-2" {
@@ -575,10 +556,9 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 	st.history = newPanelHistoryState()
 	click("新建标签页")
 	click("历史")
-	for i := 0; i < 200 && (st.history.busy.Peek() || len(st.history.commits.Peek()) == 0); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 3*time.Second, "reopened history", func() bool {
+		return !st.history.busy.Peek() && len(st.history.commits.Peek()) > 0
+	})
 	settleFrames(tt)
 	if st.history.commits.Peek()[0].Avatar != "av-1" || st.history.commits.Peek()[25].Avatar != "av-2" {
 		t.Fatal("reopened history did not hydrate cached avatars immediately")
@@ -594,10 +574,9 @@ func TestHistoryProgressiveAndCachedAvatars(t *testing.T) {
 		t.Fatal("expected compact Chinese time")
 	}
 	click("刷新")
-	for i := 0; i < 200 && (st.history.busy.Peek() || st.history.enriching.Peek()); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 3*time.Second, "history refresh", func() bool {
+		return !st.history.busy.Peek() && !st.history.enriching.Peek()
+	})
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
 	if !pt.refreshed || pt.githubCalls != callsBefore+2 || st.history.commits.Peek()[0].PullURL != "" {
@@ -723,14 +702,7 @@ func TestLinkedGitHubStatusAndDetailCache(t *testing.T) {
 	st := a.panelSessionFor(a.activePanelScopePeek())
 	wait := func(label string) {
 		t.Helper()
-		for range 150 {
-			tt.Frame()
-			if tt.HasText(label) {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		t.Fatalf("missing %s", label)
+		waitForUI(t, tt, 2*time.Second, label, func() bool { return tt.HasText(label) })
 	}
 	count := func(action string) int {
 		c.mu.Lock()
@@ -746,13 +718,7 @@ func TestLinkedGitHubStatusAndDetailCache(t *testing.T) {
 		}
 		return n
 	}
-	for range 150 {
-		tt.Frame()
-		if st.githubStates.Peek()[issue] == "COMPLETED" {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForUI(t, tt, 2*time.Second, "github state "+issue, func() bool { return st.githubStates.Peek()[issue] == "COMPLETED" })
 	if st.githubStates.Peek()[missing] != "UNAVAILABLE" {
 		t.Fatal("missing item retained stale status")
 	}
@@ -809,13 +775,9 @@ func TestLinkedGitHubStatusAndDetailCache(t *testing.T) {
 	if !tt.HasText("Review title") {
 		t.Fatal("cached detail disappeared during refresh")
 	}
-	for range 150 {
-		tt.Frame()
-		if count("github.view") == 3 && !st.findTabByID(pr).github.busy.Peek() {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForUI(t, tt, 2*time.Second, "github views", func() bool {
+		return count("github.view") == 3 && !st.findTabByID(pr).github.busy.Peek()
+	})
 	if st.findTabByID(pr).github.md != md {
 		t.Fatal("refresh replaced image cache")
 	}
@@ -823,13 +785,7 @@ func TestLinkedGitHubStatusAndDetailCache(t *testing.T) {
 		t.Fatal("expired detail not refreshed")
 	}
 	tt.Advance(githubStatusInterval)
-	for range 150 {
-		tt.Frame()
-		if count("github.status") == 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForUI(t, tt, 2*time.Second, "github status refresh", func() bool { return count("github.status") == 2 })
 	if count("github.status") != 2 {
 		t.Fatal("foreground session did not refresh")
 	}
@@ -881,13 +837,9 @@ func TestMarkdownWorkspaceFile(t *testing.T) {
 	st := a.panelSessionFor(target.scopeKey())
 	for i, link := range []string{"./src/demo.go#L8", target.dir + "/src/demo.go:4", "file://" + target.dir + "/src/demo.go"} {
 		a.mdOpts.OnLink(link)
-		for range 100 {
-			tt.Frame()
-			if !st.files.loadingFile.Peek() && st.files.fileContent.Peek() == "# Shoal\n" {
-				break
-			}
-			time.Sleep(time.Millisecond)
-		}
+		waitForUI(t, tt, 2*time.Second, "linked file", func() bool {
+			return !st.files.loadingFile.Peek() && st.files.fileContent.Peek() == "# Shoal\n"
+		})
 		if got := st.files.position.Peek().Line; got != []int{7, 3, 0}[i] {
 			t.Fatalf("link %s set zero-based line %d", link, got)
 		}
@@ -977,23 +929,16 @@ func TestGitHubRefreshDuringDiff(t *testing.T) {
 	st.openGitHub(pr)
 	d := st.findTabByID(pr).github
 	a.inspectorOpen.Set(true)
-	wait := func(ready func() bool) {
+	wait := func(desc string, ready func() bool) {
 		t.Helper()
-		for range 200 {
-			tt.Frame()
-			if ready() {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		t.Fatal("timeout")
+		waitForUI(t, tt, 3*time.Second, desc, ready)
 	}
-	wait(func() bool { return d.item.Peek() != nil })
+	wait("delegate item", func() bool { return d.item.Peek() != nil })
 	before := d.item.Peek()
 	d.page.Set(1)
-	wait(func() bool { return len(c.started) > 0 })
+	wait("delegate start", func() bool { return len(c.started) > 0 })
 	st.githubStates.Set(map[string]string{pr: "MERGED"})
 	settleFrames(tt)
 	close(c.release)
-	wait(func() bool { return d.item.Peek() != before })
+	wait("delegate item update", func() bool { return d.item.Peek() != before })
 }

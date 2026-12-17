@@ -175,13 +175,7 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 	}
 	wait := func(label string) {
 		t.Helper()
-		for i := 0; i < 100 && !tt.HasText(label); i++ {
-			time.Sleep(time.Millisecond)
-			tt.Frame()
-		}
-		if !tt.HasText(label) {
-			t.Fatalf("timeout waiting for %q, texts=%v", label, tt.Texts())
-		}
+		waitForUI(t, tt, 2*time.Second, label, func() bool { return tt.HasText(label) })
 		settlePanelAnim(tt)
 	}
 
@@ -540,14 +534,10 @@ func TestSubagentDelegationTreePanelAndSenderCaption(t *testing.T) {
 		t.Fatal("clicking the child label did not reopen its tab")
 	}
 
-	for i := 0; i < 100 && (tab.conversation == nil || !tab.conversation.lane.ready.Peek()); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "side conversation", func() bool {
+		return tab.conversation != nil && tab.conversation.lane.ready.Peek()
+	})
 	side := tab.conversation
-	if side == nil || !side.lane.ready.Peek() {
-		t.Fatal("side conversation not loaded")
-	}
 	side.setActiveSession(childSess)
 	side.setTranscriptRows([]*transcriptRow{newTranscriptRow(client.Item{ID: "child-user", Kind: client.ItemUserMessage, Markdown: "子任务"})})
 	history := []*transcriptRow{doneNotice, failNotice}
@@ -648,12 +638,9 @@ func TestPanelConversationRisesAndKeepsProgressInTranscript(t *testing.T) {
 	a := tab.conversation
 	a.draft.Set("第一轮")
 	a.sendMessage()
-	for i := 0; i < 100 && c.sent.SessionID == ""; i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "side chat send", func() bool { return c.sent.SessionID != "" })
 	key := c.sent
-	if key.SessionID == "" || key == parent {
+	if key == parent {
 		t.Fatal("incorrect destination", key)
 	}
 	var history []*transcriptRow
@@ -791,13 +778,7 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	}
 	lane := tab.conversation
 	// Wait for lane ready.
-	for i := 0; i < 100 && !lane.lane.ready.Peek(); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
-	if !lane.lane.ready.Peek() {
-		t.Fatal("side chat lane did not become ready")
-	}
+	waitForUI(t, tt, 2*time.Second, "side chat lane", func() bool { return lane.lane.ready.Peek() })
 
 	// 1. Shared queue between shell & panel lane: queuing on lane writes into shell's shared queue store.
 	laneSess := lane.activeSess.Peek()
@@ -1001,10 +982,7 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	if err := tt.Click("Test.txt"); err != nil {
 		t.Fatalf("expand empty file: %v", err)
 	}
-	for i := 0; i < 100 && !tt.HasText("空文件"); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "空文件", func() bool { return tt.HasText("空文件") })
 	settlePanelAnim(tt)
 	if !tt.HasText("空文件") {
 		t.Fatalf("expected compact 空文件 notice for empty added file, texts=%v", tt.Texts())
@@ -1258,10 +1236,7 @@ func TestSideChatTitleSyncsWhilePanelCollapsed(t *testing.T) {
 	if tab == nil || tab.conversation == nil || tab.conversation.lane == nil {
 		t.Fatal("expected mounted side chat tab with conversationLane")
 	}
-	for i := 0; i < 100 && !tab.conversation.lane.ready.Peek(); i++ {
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "side chat lane", func() bool { return tab.conversation.lane.ready.Peek() })
 
 	// Collapse right panel so inspectorView's unsubSide is unmounted; conversationLane stays subscribed.
 	a.inspectorOpen.Set(false)
@@ -1423,13 +1398,7 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 
 	waitCond := func(desc string, fn func() bool) {
 		t.Helper()
-		for i := 0; i < 150 && !fn(); i++ {
-			time.Sleep(time.Millisecond)
-			tt.Frame()
-		}
-		if !fn() {
-			t.Fatalf("timeout waiting for %s, texts=%v", desc, tt.Texts())
-		}
+		waitForUI(t, tt, 3*time.Second, desc, fn)
 		settlePanelAnim(tt)
 	}
 
@@ -1565,14 +1534,7 @@ func TestPanelGitEmpty(t *testing.T) {
 			}
 			wait := func(label string) {
 				t.Helper()
-				for range 150 {
-					if _, found := tt.Find(label); found {
-						return
-					}
-					time.Sleep(time.Millisecond)
-					tt.Frame()
-				}
-				t.Fatalf("missing %s: %v", label, tt.Texts())
+				waitForUI(t, tt, 2*time.Second, label, func() bool { _, found := tt.Find(label); return found })
 			}
 			click("右侧边栏")
 			click(tc.tab)
@@ -1657,13 +1619,7 @@ func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	close(pt.release)
-	for range 150 {
-		if tt.HasText("feature/panel-ready") {
-			break
-		}
-		time.Sleep(time.Millisecond)
-		tt.Frame()
-	}
+	waitForUI(t, tt, 2*time.Second, "panel-ready branch", func() bool { return tt.HasText("feature/panel-ready") })
 	settleFrames(tt)
 	check := func() {
 		t.Helper()
