@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
 )
 
 func hexColor(c s.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
@@ -59,6 +60,40 @@ func TestSpinnerColorIsShoalBlueInBothAppearances(t *testing.T) {
 	} {
 		if r := contrastRatio(c.ink, c.bg); r < 3 {
 			t.Errorf("%s spinner %s on %s has contrast %.2f:1, want at least 3:1", c.name, hexColor(c.ink), hexColor(c.bg), r)
+		}
+	}
+}
+
+// The stretched arc of the working indicator brightens in the dark appearance
+// and deepens in the light one, from colors resolved to plain ones first: a mix
+// of two colors of LightDark makes another pair, and the pulse spends the 224
+// pairs a program tells apart within its first round, after which the dark
+// appearance shows the light side and the stretched arc dims instead.
+func TestSpinnerStrokeMixesResolvedColors(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		theme      *myui.Theme
+		bg         s.Color
+		rest, full string
+	}{
+		{"light", LightTheme(), s.Hex(canvasLight), "#2563eb", "#0f285e"},
+		{"dark", DarkTheme(), s.Hex(canvasDark), "#6aa6ff", "#c3dbff"},
+	} {
+		rest, full := spinnerStroke(c.theme, 0), spinnerStroke(c.theme, 1)
+		if got := hexColor(rest); got != c.rest {
+			t.Errorf("%s arc at rest = %s, want %s", c.name, got, c.rest)
+		}
+		if got := hexColor(full); got != c.full {
+			t.Errorf("%s stretched arc = %s, want %s", c.name, got, c.full)
+		}
+		from, to := contrastRatio(rest, c.bg), contrastRatio(full, c.bg)
+		if to <= from {
+			t.Errorf("%s stretched arc moves from %.2f:1 to %.2f:1 against %s, want it to stand out more than the arc at rest", c.name, from, to, hexColor(c.bg))
+		}
+		for _, stretch := range []float64{0, .1, .5, 1} {
+			if spinnerStroke(c.theme, stretch).Themed() {
+				t.Errorf("%s arc at stretch %v is a color of LightDark: every frame would take one of the 224 pairs", c.name, stretch)
+			}
 		}
 	}
 }
