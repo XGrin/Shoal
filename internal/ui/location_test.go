@@ -26,6 +26,10 @@ func locationTriggerRect(t *testing.T, tt *myui.Tester) myui.Rect {
 	return myui.Rect{}
 }
 
+// composerLocationButton mounts the location trigger with its full label, as the
+// composer shows it whenever the footer is wide enough.
+func (a *App) composerLocationButton() { a.locationTrigger(func() bool { return true }) }
+
 func TestLocationPickerKeepsPresentationWhileKeyboardChanges(t *testing.T) {
 	c := &delayedLocationClient{Client: client.NewMockClient(client.MockOptions{}), reply: make(chan []client.Worktree, 1)}
 	defer close(c.reply)

@@ -256,9 +256,10 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			})
 			// Zeron-style quiet context & controls bar directly underneath the composer card:
 			// [🔒 Permission]  [📁 Host › Project › Branch]  ..............  [✦ Model · High]
+			// One width rule for every layout: below 420 the two left controls collapse to icons so
+			// the model name keeps its place on the same row, and the footer never wraps.
+			showLabels := myui.NewMemo(func() bool { return innerSize.Get().Width >= 420 }).Get
 			if mode != layoutMobile {
-				showLabelsMemo := myui.NewMemo(func() bool { return innerSize.Get().Width >= 420 })
-				showLabels := showLabelsMemo.Get
 				footerEl = myui.Row().Style(
 					s.Width(s.Fill), s.Padding(0, 4), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
 				)
@@ -286,7 +287,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					})
 				})
 			} else {
-				footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true))
+				footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween))
 				if floating {
 					footerEl.PassThrough(true)
 					if metrics.forwardScroll != nil {
@@ -294,10 +295,18 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					}
 				}
 				footerEl.Children(func() {
-					myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() { a.permissionTrigger(func() bool { return true }) })
-					a.composerLocationButton()
+					// Same grouping as the wider layouts: both left controls stay together while
+					// SpaceBetween keeps the model at the trailing edge, on one row at any width.
+					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
+					if floating {
+						leftGroup.PassThrough(true)
+					}
+					leftGroup.Children(func() {
+						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() { a.permissionTrigger(showLabels) })
+						a.locationTrigger(showLabels)
+					})
 					myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() {
-						myui.Row().Style(s.Align(s.Center)).Children(func() {
+						myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.When(showLabels, s.NoShrink(true))).Children(func() {
 							myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.modelTrigger)
 							a.contextMeter()
 						})
