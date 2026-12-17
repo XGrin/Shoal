@@ -202,12 +202,9 @@ func TestCloseWaitsForAdmittedTurn(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	select {
-	case err := <-closed:
-		eng.wakeMu.Unlock()
-		t.Fatalf("Close did not wait for the admitted request: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
+	// Close is parked on the admitted request while it holds wakeMu. A Close that skipped the
+	// wait would return before the directory is registered and leave it behind, which the
+	// outlived check below catches.
 	eng.wakeMu.Unlock()
 	if err := <-started; err != nil {
 		t.Fatalf("StartTurn: %v", err)

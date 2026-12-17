@@ -181,8 +181,9 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(dirtySess.ID); err != nil {
 		t.Fatalf("DeleteSession dirty: %v", err)
 	}
-	// Wait for any async cleanup pass by acquiring cleanupMu via RunWorktreeCleanup with DeleteOnSessionDelete check.
-	time.Sleep(80 * time.Millisecond)
+	// DeleteSession schedules the removal in the background; running that pass here makes
+	// the "kept" assertions hold after it rather than after an arbitrary delay.
+	eng.cleanupDeletedSessionCWDs([]string{dirtySess.CWD})
 	if _, err := os.Stat(dirtySess.CWD); err != nil {
 		t.Fatalf("expected dirty worktree kept while KeepDirtyWorktrees=true, stat err=%v", err)
 	}
@@ -207,7 +208,7 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(shared1.ID); err != nil {
 		t.Fatalf("DeleteSession shared1: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	eng.cleanupDeletedSessionCWDs([]string{shared1.CWD})
 	if _, err := os.Stat(shared1.CWD); err != nil {
 		t.Fatalf("expected shared worktree kept while shared2 exists, stat err=%v", err)
 	}
@@ -230,7 +231,7 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(extSess.ID); err != nil {
 		t.Fatalf("DeleteSession external: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	eng.cleanupDeletedSessionCWDs([]string{extDir})
 	if _, err := os.Stat(extDir); err != nil {
 		t.Fatalf("external user worktree must never be deleted, stat err=%v", err)
 	}
@@ -255,7 +256,7 @@ func TestDeleteSessionWorktreeCleanup(t *testing.T) {
 	if err := eng.DeleteSession(nonEmptyScratch.ID); err != nil {
 		t.Fatalf("DeleteSession non-empty scratch: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	eng.cleanupDeletedSessionCWDs([]string{nonEmptyScratch.CWD})
 	if _, err := os.Stat(nonEmptyScratch.CWD); err != nil {
 		t.Fatalf("non-empty scratch dir must be preserved, stat err=%v", err)
 	}

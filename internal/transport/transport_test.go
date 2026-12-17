@@ -22,22 +22,28 @@ import (
 	"github.com/coder/websocket"
 )
 
-type stubAdapter struct{}
+type stubAdapter struct{ release chan struct{} }
 
 func (stubAdapter) Provider() protocol.Provider { return protocol.ProviderCodex }
 func (stubAdapter) Capabilities() protocol.Capabilities {
 	return protocol.Capabilities{PermissionModes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite}, Provider: protocol.ProviderCodex, Available: true, Streaming: true, Approvals: true, Cancel: true}
 }
-func (stubAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
-	return &stubSession{events: make(chan harness.Event, 32), approvalCh: make(chan bool, 1)}, nil
+func (a stubAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
+	release := a.release
+	if release == nil {
+		release = make(chan struct{})
+		close(release)
+	}
+	return &stubSession{events: make(chan harness.Event, 32), approvalCh: make(chan bool, 1), release: release}, nil
 }
-func (stubAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
-	return stubAdapter{}.Start(ctx, opts.StartOptions)
+func (a stubAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
+	return a.Start(ctx, opts.StartOptions)
 }
 
 type stubSession struct {
 	events     chan harness.Event
 	approvalCh chan bool
+	release    chan struct{}
 	closeMu    sync.Mutex
 	closed     bool
 }
@@ -69,7 +75,7 @@ func (s *stubSession) Close() error {
 	}
 	return nil
 }
-func (s *stubSession) Prompt(_ context.Context, input harness.PromptInput) error {
+func (s *stubSession) Prompt(ctx context.Context, input harness.PromptInput) error {
 	go func() {
 		s.emit(harness.Event{
 			Kind: harness.EventApprovalRequested,
@@ -81,8 +87,13 @@ func (s *stubSession) Prompt(_ context.Context, input harness.PromptInput) error
 			},
 		})
 		ok := <-s.approvalCh
-		// Slight delay so a client can disconnect before completion to prove Engine keeps running!
-		time.Sleep(40 * time.Millisecond)
+		// Hold the outcome until the test has disconnected, so the Engine finishes the turn
+		// with no client attached.
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return
+		}
 		msg := "denied"
 		if ok {
 			msg = "ran:" + input.Text
@@ -95,9 +106,10 @@ func (s *stubSession) Prompt(_ context.Context, input harness.PromptInput) error
 }
 
 func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
+	release := make(chan struct{})
 	eng, err := engine.Open(engine.Config{
 		DataDir:  t.TempDir(),
-		Adapters: []harness.Adapter{stubAdapter{}},
+		Adapters: []harness.Adapter{stubAdapter{release: release}},
 	})
 	if err != nil {
 		t.Fatalf("engine.Open: %v", err)
@@ -223,6 +235,7 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 		}
 	}
 	_ = c.Close()
+	close(release)
 
 	// Reconnect and catch up from seqBeforeDisconnect -> Engine MUST have finished the turn despite disconnect!
 	c2, err := rpcclient.Dial(ctx, wsURL, tok)
@@ -697,6 +710,9 @@ func TestLifecycleBroadcastReachesSubscribedConnectionAtCursor(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
+		// A wrongly delivered copy is queued back to back with the wanted one, so a short
+		// quiet period after the positive count is enough to see it; the RPC round trip
+		// before each check already bounds what the connection was sent.
 		time.Sleep(50 * time.Millisecond)
 		if got := count(subscribed, protocol.EventTurnFailed, cursor); got != want {
 			t.Errorf("%s: subscribed connection received turn.failed at its cursor %d times, want %d", phase, got, want)

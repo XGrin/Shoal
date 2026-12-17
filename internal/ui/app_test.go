@@ -3428,6 +3428,7 @@ type blockingRemoteHistoryClient struct {
 	client.Client
 	hosts    []client.Host
 	started  chan client.SessionKey
+	finished chan client.SessionKey
 	releases map[client.SessionKey]chan struct{}
 	earlier  map[client.SessionKey][]client.Item
 }
@@ -3440,6 +3441,7 @@ func (c *blockingRemoteHistoryClient) LoadEarlierItems(ctx context.Context, key 
 	c.started <- key
 	select {
 	case <-c.releases[key]:
+		c.finished <- key
 		return c.earlier[key], false, nil
 	case <-ctx.Done():
 		return nil, false, ctx.Err()
@@ -3472,9 +3474,10 @@ func TestLoadEarlierRemoteSessionSwitchClearsAndIgnoresStaleResponse(t *testing.
 	relA := make(chan struct{})
 	relB := make(chan struct{})
 	rc := &blockingRemoteHistoryClient{
-		Client:  mock,
-		hosts:   remoteHosts,
-		started: make(chan client.SessionKey, 4),
+		Client:   mock,
+		hosts:    remoteHosts,
+		started:  make(chan client.SessionKey, 4),
+		finished: make(chan client.SessionKey, 4),
 		releases: map[client.SessionKey]chan struct{}{
 			sessA.Key(): relA,
 			sessB.Key(): relB,
@@ -3532,7 +3535,14 @@ func TestLoadEarlierRemoteSessionSwitchClearsAndIgnoresStaleResponse(t *testing.
 
 	// Complete stale session A request first -> must NOT clear session B's loadingEarlier or prepend A's item!
 	close(relA)
-	time.Sleep(25 * time.Millisecond)
+	select {
+	case got := <-rc.finished:
+		if got != sessA.Key() {
+			t.Fatalf("finished key = %+v, want A", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for session A LoadEarlierItems to return")
+	}
 	settleFrames(tt)
 	if !app.loadingEarlier.Peek() {
 		t.Fatal("stale session A response prematurely cleared session B's loadingEarlier")
