@@ -3,10 +3,13 @@ package transport
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -265,5 +268,534 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 	tsA, tsB := NewTokenStore(), NewTokenStore()
 	if tsA.AddToken("a", t1) != tsB.AddToken("b", t2) {
 		t.Fatal("expected deterministic clientID across restarts for same bearer token")
+	}
+}
+
+// A connection subscribed to a session receives its lifecycle events through that
+// subscription only, in sequence order. Sending the broadcast copy as well lets it overtake
+// the subscription's backlog, and a client reads the resulting sequence gap as lost events
+// and replaces live delivery with a snapshot, which never reports in-flight transcript items.
+func TestLifecycleBroadcastSkipsSubscribedConnections(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddToken("test-cli", tok)
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	subscribed, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial subscribed: %v", err)
+	}
+	defer subscribed.Close()
+	bystander, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial bystander: %v", err)
+	}
+	defer bystander.Close()
+	sess, err := bystander.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := subscribed.Subscribe(ctx, sess.ID, 0); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+
+	// Both clients keep draining: an undrained event channel blocks RPC responses.
+	var mu sync.Mutex
+	received := map[*RPCClient][]protocol.SessionEvent{}
+	for _, c := range []*RPCClient{subscribed, bystander} {
+		go func(c *RPCClient) {
+			for ev := range c.Events() {
+				mu.Lock()
+				received[c] = append(received[c], ev)
+				mu.Unlock()
+			}
+		}(c)
+	}
+	has := func(events []protocol.SessionEvent, kind protocol.EventKind) bool {
+		for _, ev := range events {
+			if ev.SessionID == sess.ID && ev.Kind == kind {
+				return true
+			}
+		}
+		return false
+	}
+
+	if _, err := bystander.StartTurn(ctx, protocol.TurnStartParams{SessionID: sess.ID, RequestID: "turn-1", Input: protocol.TurnInput{Text: "hello"}}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	for _, c := range []*RPCClient{subscribed, bystander} {
+		for {
+			mu.Lock()
+			done := has(received[c], protocol.EventTurnStarted)
+			mu.Unlock()
+			if done {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for turn.started")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+
+	func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !has(received[bystander], protocol.EventTurnAccepted) {
+			t.Error("connection without a subscription did not receive the turn.accepted broadcast")
+		}
+		if has(received[bystander], protocol.EventMessageCreated) {
+			t.Error("connection without a subscription received transcript event message.created")
+		}
+		if !has(received[subscribed], protocol.EventMessageCreated) {
+			t.Error("subscribed connection did not receive transcript event message.created")
+		}
+		counts := map[protocol.EventKind]int{}
+		var lastSeq int64
+		for _, ev := range received[subscribed] {
+			if ev.SessionID != sess.ID || !protocol.IsLifecycleEvent(ev.Kind) {
+				continue
+			}
+			counts[ev.Kind]++
+			if ev.Seq <= lastSeq {
+				t.Errorf("subscribed connection received %s (seq %d) after seq %d; lifecycle events must arrive once, in sequence", ev.Kind, ev.Seq, lastSeq)
+			}
+			lastSeq = ev.Seq
+		}
+		for _, kind := range []protocol.EventKind{protocol.EventTurnAccepted, protocol.EventTurnStarted} {
+			if counts[kind] != 1 {
+				t.Errorf("subscribed connection received %s %d times, want exactly once", kind, counts[kind])
+			}
+		}
+	}()
+}
+
+// The window between the Engine registering a session.subscribe subscription and the connection
+// recording it is closed as well: a connection still subscribing is skipped by lifecycle
+// broadcasts, since the subscription's replay and live queue already carry every event from
+// then on. Otherwise the direct copy is enqueued ahead of the replay, and a client reads the
+// sequence gap as lost events and falls back to a snapshot.
+func TestLifecycleBroadcastSkipsConnectionSubscribing(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddToken("test-cli", tok)
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	// Hold the subscribing connection inside the window while the test publishes a turn.
+	inWindow := make(chan struct{})
+	resume := make(chan struct{})
+	srv.subscribeRegistered = func() {
+		close(inWindow)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	subscribed, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial subscribed: %v", err)
+	}
+	defer subscribed.Close()
+	bystander, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial bystander: %v", err)
+	}
+	defer bystander.Close()
+	sess, err := bystander.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	// An Engine-side observer sees each event only once its broadcast has completed.
+	observer, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("eng.Subscribe observer: %v", err)
+	}
+	defer observer.Close()
+
+	// Both clients keep draining: an undrained event channel blocks RPC responses.
+	var mu sync.Mutex
+	received := map[*RPCClient][]protocol.SessionEvent{}
+	for _, c := range []*RPCClient{subscribed, bystander} {
+		go func(c *RPCClient) {
+			for ev := range c.Events() {
+				mu.Lock()
+				received[c] = append(received[c], ev)
+				mu.Unlock()
+			}
+		}(c)
+	}
+	// receivedAll reports whether the subscribing client has seen every event the observer recorded.
+	receivedAll := func(published []protocol.SessionEvent) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		got := map[int64]bool{}
+		for _, ev := range received[subscribed] {
+			if ev.SessionID == sess.ID {
+				got[ev.Seq] = true
+			}
+		}
+		for _, ev := range published {
+			if !got[ev.Seq] {
+				return false
+			}
+		}
+		return true
+	}
+
+	subscribeErr := make(chan error, 1)
+	go func() {
+		_, err := subscribed.Subscribe(ctx, sess.ID, 0)
+		subscribeErr <- err
+	}()
+	select {
+	case <-inWindow:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for session.subscribe to register at the Engine")
+	}
+
+	// StartTurn publishes turn.accepted and message.created before returning and turn.started
+	// right after from the turn goroutine; turn.started on the observer means every broadcast
+	// of this phase has finished, all of it inside the window.
+	if _, err := bystander.StartTurn(ctx, protocol.TurnStartParams{SessionID: sess.ID, RequestID: "turn-1", Input: protocol.TurnInput{Text: "hello"}}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	var published []protocol.SessionEvent
+	for ev := range observer.Events {
+		published = append(published, ev)
+		if ev.Kind == protocol.EventTurnStarted {
+			break
+		}
+	}
+	close(resume)
+	select {
+	case err := <-subscribeErr:
+		if err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for session.subscribe result")
+	}
+	// Only the subscription delivers message.created, so once everything published inside the
+	// window has arrived the replay has run; a direct copy shows up as a duplicate or as a
+	// lifecycle event ahead of the replay.
+	for !receivedAll(published) {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the turn's events")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	func() {
+		mu.Lock()
+		defer mu.Unlock()
+		counts := map[protocol.EventKind]int{}
+		var lastSeq int64
+		for _, ev := range received[subscribed] {
+			if ev.SessionID != sess.ID {
+				continue
+			}
+			counts[ev.Kind]++
+			if !protocol.IsLifecycleEvent(ev.Kind) {
+				continue
+			}
+			if ev.Seq <= lastSeq {
+				t.Errorf("subscribing connection received %s (seq %d) after seq %d; lifecycle events must arrive once, in sequence", ev.Kind, ev.Seq, lastSeq)
+			}
+			lastSeq = ev.Seq
+		}
+		for _, kind := range []protocol.EventKind{protocol.EventTurnAccepted, protocol.EventMessageCreated, protocol.EventTurnStarted} {
+			if counts[kind] != 1 {
+				t.Errorf("subscribing connection received %s %d times, want exactly once", kind, counts[kind])
+			}
+		}
+	}()
+}
+
+// A subscription carries the events above its cursor only. One at or below the cursor is part
+// of the snapshot the client took before subscribing, and a snapshot omits why a turn failed:
+// the client recovers that from the turn.failed broadcast, which can be published after its seq
+// has become the cursor of a subscribe request still in flight or already established. Such a
+// connection must keep receiving the direct copy, or it never learns that the turn failed.
+// Events above the cursor are still left to the subscription alone.
+func TestLifecycleBroadcastReachesSubscribedConnectionAtCursor(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddToken("test-cli", tok)
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	// The first phase holds the subscribing connection inside the subscribe window.
+	inWindow := make(chan struct{})
+	resume := make(chan struct{})
+	srv.subscribeRegistered = func() {
+		close(inWindow)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	subscribed, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial subscribed: %v", err)
+	}
+	defer subscribed.Close()
+	bystander, err := Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial bystander: %v", err)
+	}
+	defer bystander.Close()
+	sess, err := bystander.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := bystander.StartTurn(ctx, protocol.TurnStartParams{SessionID: sess.ID, RequestID: "turn-1", Input: protocol.TurnInput{Text: "hello"}}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	// Both clients keep draining: an undrained event channel blocks RPC responses.
+	var mu sync.Mutex
+	received := map[*RPCClient][]protocol.SessionEvent{}
+	for _, c := range []*RPCClient{subscribed, bystander} {
+		go func(c *RPCClient) {
+			for ev := range c.Events() {
+				mu.Lock()
+				received[c] = append(received[c], ev)
+				mu.Unlock()
+			}
+		}(c)
+	}
+	count := func(c *RPCClient, kind protocol.EventKind, seq int64) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, ev := range received[c] {
+			if ev.SessionID == sess.ID && ev.Kind == kind && ev.Seq == seq {
+				n++
+			}
+		}
+		return n
+	}
+	// turn.started is the last event committed so far: a client reloading now subscribes from
+	// its seq.
+	var cursor int64
+	for cursor == 0 {
+		mu.Lock()
+		for _, ev := range received[subscribed] {
+			if ev.Kind == protocol.EventTurnStarted {
+				cursor = ev.Seq
+			}
+		}
+		mu.Unlock()
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for turn.started")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	failed := protocol.SessionEvent{SessionID: sess.ID, TurnID: "turn-1", Seq: cursor, Kind: protocol.EventTurnFailed}
+	interrupted := protocol.SessionEvent{SessionID: sess.ID, TurnID: "turn-1", Seq: cursor + 1, Kind: protocol.EventTurnInterrupted}
+	broadcast := func(errorMsg string) {
+		failed.Payload, _ = json.Marshal(map[string]string{"turn_id": "turn-1", "state": "failed", "error": errorMsg})
+		interrupted.Payload, _ = json.Marshal(map[string]string{"turn_id": "turn-1", "state": "interrupted"})
+		srv.broadcastHostEvent(failed)
+		srv.broadcastHostEvent(interrupted)
+	}
+	// The subscribed connection reads everything sent ahead of a response in order, so once
+	// the response arrived a wrongly delivered copy shows up right behind the one at the
+	// cursor.
+	check := func(phase string, want int) {
+		for count(subscribed, protocol.EventTurnFailed, cursor) < want {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("%s: subscribed connection did not receive turn.failed at its cursor", phase)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := count(subscribed, protocol.EventTurnFailed, cursor); got != want {
+			t.Errorf("%s: subscribed connection received turn.failed at its cursor %d times, want %d", phase, got, want)
+		}
+		if got := count(subscribed, protocol.EventTurnInterrupted, cursor+1); got != 0 {
+			t.Errorf("%s: subscribed connection received turn.interrupted above its cursor %d times, want 0: the subscription carries it", phase, got)
+		}
+		if got := count(bystander, protocol.EventTurnFailed, cursor); got != want {
+			t.Errorf("%s: connection without a subscription received turn.failed %d times, want %d", phase, got, want)
+		}
+		if got := count(bystander, protocol.EventTurnInterrupted, cursor+1); got != want {
+			t.Errorf("%s: connection without a subscription received turn.interrupted %d times, want %d", phase, got, want)
+		}
+	}
+
+	// Phase 1: the subscribe request is in flight with the cursor while both events are
+	// published; its result is answered behind whatever the connection was sent directly.
+	subscribeErr := make(chan error, 1)
+	go func() {
+		_, err := subscribed.Subscribe(ctx, sess.ID, cursor)
+		subscribeErr <- err
+	}()
+	select {
+	case <-inWindow:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for session.subscribe to register at the Engine")
+	}
+	broadcast("failed while subscribing")
+	close(resume)
+	select {
+	case err := <-subscribeErr:
+		if err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for session.subscribe result")
+	}
+	check("subscribing", 1)
+
+	// Phase 2: the subscription is established with the same cursor.
+	broadcast("failed while subscribed")
+	if _, err := subscribed.ListWorkspaces(ctx); err != nil {
+		t.Fatalf("ListWorkspaces: %v", err)
+	}
+	check("subscribed", 2)
+}
+
+// parkedListener keeps Serve inside Accept after the listener was closed, the state a Serve
+// goroutine that has not been scheduled yet leaves behind while Server.Close proceeds.
+type parkedListener struct {
+	net.Listener
+	accepting chan struct{} // closed once Serve is inside Accept, past trackListener
+	release   chan struct{}
+}
+
+func (l *parkedListener) Accept() (net.Conn, error) {
+	close(l.accepting)
+	<-l.release
+	return nil, net.ErrClosed
+}
+
+// http.Server.Shutdown closes the listener it tracks and reports that close as its result.
+// Server.Close closes active clients first and then calls Shutdown, so Shutdown must be the
+// one closing the listener: a listener closed before it is untracked makes Shutdown return
+// net.ErrClosed.
+func TestServerCloseLetsShutdownCloseListener(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	srv := NewServer(eng, NewTokenStore(), ServerOptions{LoopbackOnly: true})
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	parked := &parkedListener{Listener: raw, accepting: make(chan struct{}), release: make(chan struct{})}
+	if _, err := srv.serveListener(parked, "ws"); err != nil {
+		t.Fatalf("serveListener: %v", err)
+	}
+	<-parked.accepting
+	// Accept returns only after Shutdown has closed the tracked listener.
+	srv.httpSrv.RegisterOnShutdown(func() { close(parked.release) })
+
+	if err := srv.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// http.Server.Shutdown closes only the listeners its Serve goroutine has registered. A Close
+// that runs before that registration returns while the listener still accepts, so Close waits
+// for Serve, which closes the listener itself once it finds the server shutting down. With a
+// single P the Serve goroutine started by serveListener runs only once Close blocks, which is
+// the state Shutdown cannot see.
+func TestServerCloseWaitsForServeToCloseListener(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	srv := NewServer(eng, NewTokenStore(), ServerOptions{LoopbackOnly: true})
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	if _, err := srv.serveListener(raw, "ws"); err != nil {
+		t.Fatalf("serveListener: %v", err)
+	}
+
+	if err := srv.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := raw.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("listener still open after Close returned: %v", err)
 	}
 }

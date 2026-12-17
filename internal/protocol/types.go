@@ -313,6 +313,19 @@ const (
 	EventSessionDeleted    EventKind = "session.deleted"
 )
 
+// IsLifecycleEvent reports the journaled events the Engine also announces to every
+// connection, so clients learn about turn state of conversations they never opened.
+// Subscribers of the session receive the same events through their subscription.
+func IsLifecycleEvent(kind EventKind) bool {
+	switch kind {
+	case EventTurnAccepted, EventTurnStarted, EventTurnFinished, EventTurnCancelled,
+		EventTurnFailed, EventTurnInterrupted, EventApprovalRequested, EventApprovalResolved,
+		EventApprovalExpired:
+		return true
+	}
+	return false
+}
+
 // ModelInfo describes a single model discovered dynamically from an Agent runtime.
 type ModelInfo struct {
 	ID                       string   `json:"id"`

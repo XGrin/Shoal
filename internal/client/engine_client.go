@@ -1939,6 +1939,12 @@ func (c *EngineClient) ListSideChats(ctx context.Context, parent SessionKey) ([]
 					titleSeq:         ps.LastSeq,
 					pendingApprovals: make(map[string]bool),
 				}
+				// Subagent children are listed with their parent's side chats. A child first
+				// cached here joins the session order as a snapshot of an unknown session would
+				// make it; a reload of the child still in flight finds the cache and skips that.
+				if ps.SideParentSessionID == "" {
+					hc.sessionOrder = append([]string{ps.ID}, hc.sessionOrder...)
+				}
 			}
 		}
 		out = append(out, sess)

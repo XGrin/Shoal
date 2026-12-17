@@ -61,13 +61,17 @@ func TestSubagentStateAcrossClients(t *testing.T) {
 			if !connectEarly {
 				desktop = connect("desktop")
 			}
-			stateIs := func(child client.Session, want client.SessionState) bool {
-				for _, s := range desktop.Sessions("desktop", "") {
-					if s.ID == child.ID {
-						return s.State == want
+			sessionState := func(v *client.EngineClient, hostID, id string) (client.SessionState, bool) {
+				for _, s := range v.Sessions(hostID, "") {
+					if s.ID == id {
+						return s.State, true
 					}
 				}
-				return false
+				return "", false
+			}
+			stateIs := func(child client.Session, want client.SessionState) bool {
+				st, ok := sessionState(desktop, "desktop", child.ID)
+				return ok && st == want
 			}
 			waitFor(t, 3*time.Second, "all delegated children running on desktop", func() bool {
 				for _, child := range children {
@@ -93,6 +97,12 @@ func TestSubagentStateAcrossClients(t *testing.T) {
 			// A new turn on a finished child is real live activity; it must still take
 			// precedence over the first turn's completed delegation notice.
 			child := children[len(children)-1]
+			// SendMessage checks the sender's own session state. Each client learns turn.finished
+			// through its own subscription, so the mobile's copy can land after the desktop's.
+			waitFor(t, 3*time.Second, "finished child idle on mobile", func() bool {
+				st, ok := sessionState(mobile, "mobile", child.ID)
+				return ok && st == client.SessionIdle
+			})
 			if err := mobile.SendMessage(ctx, child.Key(), "follow-up", client.SendOptions{}); err != nil {
 				t.Fatal(err)
 			}

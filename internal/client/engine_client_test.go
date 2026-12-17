@@ -776,14 +776,23 @@ func TestEngineClientAllowsSendWhileWaitingSubagents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.Store().FinishTurnTx(parent.ID, pt.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
+	finished, err := eng.Store().FinishTurnTx(parent.ID, pt.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := c.ReconnectHost(ctx, "local"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Precondition: parent must be in SessionWaitingSubagents after reconnect.
+	// Precondition: parent must be in SessionWaitingSubagents once the reconnect has replayed the
+	// parent's journal; until turn.finished arrives the replayed turn.started shows it as running.
+	for c.SessionSeq(parent.Key()) < finished[0].Seq {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("parent stuck at seq %d, want %d", c.SessionSeq(parent.Key()), finished[0].Seq)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	var parentState client.SessionState
 	for _, s := range c.Sessions("local", "") {
 		if s.ID == parent.ID {

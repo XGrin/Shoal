@@ -57,9 +57,12 @@ type Config struct {
 type Subscription struct {
 	ID        string
 	SessionID string
-	Events    <-chan protocol.SessionEvent
-	evicted   *atomic.Bool
-	cancel    func()
+	// AfterSeq is the cursor the subscription was started from: it carries every event with a
+	// higher seq and never one at or below it.
+	AfterSeq int64
+	Events   <-chan protocol.SessionEvent
+	evicted  *atomic.Bool
+	cancel   func()
 }
 
 // Evicted reports whether the Engine dropped this subscription due to slow-consumer overflow.
@@ -1130,6 +1133,7 @@ func (e *Engine) Subscribe(sessionID string, afterSeq int64) (*Subscription, err
 	return &Subscription{
 		ID:        sub.id,
 		SessionID: sessionID,
+		AfterSeq:  afterSeq,
 		Events:    sub.out,
 		evicted:   &sub.evicted,
 		cancel:    sub.stop,
@@ -1158,11 +1162,7 @@ func (e *Engine) publish(ev protocol.SessionEvent) {
 	// Lifecycle changes must reach clients that never opened this conversation
 	// or exhausted their background subscription budget. Transcript streaming
 	// remains subscription-scoped; sequence gaps use the normal snapshot resync.
-	switch ev.Kind {
-	case protocol.EventTurnAccepted, protocol.EventTurnStarted,
-		protocol.EventTurnFinished, protocol.EventTurnCancelled,
-		protocol.EventTurnFailed, protocol.EventTurnInterrupted,
-		protocol.EventApprovalRequested, protocol.EventApprovalResolved, protocol.EventApprovalExpired:
+	if protocol.IsLifecycleEvent(ev.Kind) {
 		sess, err := e.store.GetSession(ev.SessionID)
 		if err != nil {
 			slog.Error("broadcast session lifecycle", "session_id", ev.SessionID, "error", err)
