@@ -14,6 +14,7 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
 )
@@ -588,6 +589,23 @@ func (a *App) attach(file protocol.Attachment) bool {
 		return false
 	}
 	a.compose.files.Set(files)
+	return true
+}
+
+// pasteClipboardImage attaches the image on the clipboard in place of a paste, as a
+// chat composer takes a pasted image rather than text, and reports whether the
+// clipboard held one. Without it the paste goes on as text.
+func (a *App) pasteClipboardImage() bool {
+	clip := a.ctx.Clipboard()
+	if !slices.Contains(clip.Formats(), transfer.PNG) {
+		return false
+	}
+	data, err := clip.Data(transfer.PNG).Read(transfer.PNG)
+	if err != nil {
+		a.setClientErr(err)
+		return true
+	}
+	a.attach(protocol.Attachment{Name: a.nextClipboardImageName(), MIME: "image/png", Data: data})
 	return true
 }
 
