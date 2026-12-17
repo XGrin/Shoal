@@ -140,4 +140,7 @@ var (
 	colWarnWash        = s.LightDark(s.RGBA(180, 105, 14, 0.08), s.RGBA(245, 185, 66, 0.11))
 	colComposerLift    = s.BoxShadow{Y: 6, Blur: 22, Color: s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(0, 0, 0, 0.30))}
 	colMenuShadow      = s.BoxShadow{Y: 14, Blur: 36, Color: s.LightDark(s.RGBA(0, 0, 0, 0.14), s.RGBA(0, 0, 0, 0.48))}
+	// colSpinner is the working indicator's own Shoal blue: the accent tint keeps
+	// tinting GitHub labels, the composer underline and sidebar highlights.
+	colSpinner = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
 )

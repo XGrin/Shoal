@@ -1178,7 +1178,7 @@ func thinkingSpinnerSized(size float32) {
 					path.LineTo(x, y)
 				}
 			}
-			p.StrokePath(&path, float32(unit*2), colAccentTint.Mix(s.LightDark(s.Hex("#000000"), s.Hex("#ffffff")), float32(.6*stretch)))
+			p.StrokePath(&path, float32(unit*2), colSpinner.Mix(s.LightDark(s.Hex("#000000"), s.Hex("#ffffff")), float32(.6*stretch)))
 		}
 	})
 }
