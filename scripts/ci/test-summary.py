@@ -8,6 +8,10 @@ repeated runs (-count, -cpu) that shows whether a failure is intermittent. With
 --rerun, run the failed tests of each package once more and label each one
 "reproduces" or "intermittent". The exit status is 1 when anything failed, so a
 passing rerun never turns a red run green.
+
+A runtime fatal error ("concurrent map read and map write", "stack overflow") or a
+signal ends the test binary without a --- FAIL line, so test2json records no
+result for the test that was running. Its output would otherwise never be shown.
 """
 import collections
 import json
@@ -19,8 +23,8 @@ OUTPUT_LINES = 12
 
 
 def parse(lines):
-    """Count run and fail events per (package, test) and keep their output."""
-    runs, fails = collections.Counter(), collections.Counter()
+    """Count run, result and fail events per (package, test) and keep their output."""
+    runs, fails, results = collections.Counter(), collections.Counter(), collections.Counter()
     output, package_output = collections.defaultdict(list), collections.defaultdict(list)
     for line in lines:
         try:
@@ -30,11 +34,13 @@ def parse(lines):
         action, test, key = event.get("Action"), event.get("Test"), (event.get("Package", ""), event.get("Test"))
         if action == "run":
             runs[key] += 1
-        elif action == "fail":
-            fails[key] += 1
+        elif action in ("pass", "fail", "skip"):
+            results[key] += 1
+            if action == "fail":
+                fails[key] += 1
         elif action == "output":
             (output if test else package_output)[key].append(event.get("Output", ""))
-    return runs, fails, output, package_output
+    return runs, fails, results, output, package_output
 
 
 def load(path):
@@ -63,13 +69,17 @@ def messages(lines):
             kept.append(line)
     return kept
 
-def report(runs, fails, output, package_output, rerun):
+def report(runs, fails, results, output, package_output, rerun):
     lines = []
     for package in sorted({package for package, _ in fails}):
         failed = sorted(test for (pkg, test) in fails if pkg == package and test)
         lines.append(package)
         if (package, None) in fails:
             lines += ["    " + line for line in messages(package_output[(package, None)])[-OUTPUT_LINES:]]
+        died = sorted(test for (pkg, test), n in runs.items() if pkg == package and test and results[(pkg, test)] < n)
+        for test in died:
+            lines.append(f"    {test}: test binary exited before a result was reported ({results[(package, test)]} of {runs[(package, test)]} runs finished)")
+            lines += ["        " + line for line in messages(output[(package, test)])[:OUTPUT_LINES]]
         for test in failed:
             if test:
                 lines.append(f"    {test}: failed {fails[(package, test)]} of {runs[(package, test)]} runs")
@@ -77,7 +87,7 @@ def report(runs, fails, output, package_output, rerun):
             transcript = [line for key, chunk in output.items() if key[0] == package and key[1] and top(key[1]) == name for line in chunk]
             lines += ["        " + line for line in messages(transcript)[-OUTPUT_LINES:]]
         if rerun:
-            (again_runs, again_fails, _, _), status = rerun_failed(package, [test for test in failed if test])
+            (again_runs, again_fails, _, _, _), status = rerun_failed(package, [test for test in failed if test])
             for name in sorted({top(test) for test in failed if test}):
                 if again_fails[(package, name)]:
                     state = "reproduces"
