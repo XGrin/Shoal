@@ -38,23 +38,40 @@ func (stubAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harn
 type stubSession struct {
 	events     chan harness.Event
 	approvalCh chan bool
-	once       sync.Once
+	closeMu    sync.Mutex
+	closed     bool
 }
 
-func (s *stubSession) ProviderSessionID() string      { return "stub-1" }
-func (s *stubSession) Events() <-chan harness.Event   { return s.events }
+func (s *stubSession) ProviderSessionID() string    { return "stub-1" }
+func (s *stubSession) Events() <-chan harness.Event { return s.events }
+
+// emit sends while the session is open. A prompt goroutine can still be emitting when the
+// engine closes the session, as real processes are still writing when they are torn down;
+// its remaining events are dropped instead of panicking on the closed channel.
+func (s *stubSession) emit(ev harness.Event) {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.events <- ev
+	}
+}
 func (s *stubSession) Cancel(_ context.Context) error { return nil }
 func (s *stubSession) RespondApproval(_ context.Context, _ string, approve bool) error {
 	s.approvalCh <- approve
 	return nil
 }
 func (s *stubSession) Close() error {
-	s.once.Do(func() { close(s.events) })
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
 	return nil
 }
 func (s *stubSession) Prompt(_ context.Context, input harness.PromptInput) error {
 	go func() {
-		s.events <- harness.Event{
+		s.emit(harness.Event{
 			Kind: harness.EventApprovalRequested,
 			Approval: &harness.ApprovalRequest{
 				CorrelationID: "c1",
@@ -62,7 +79,7 @@ func (s *stubSession) Prompt(_ context.Context, input harness.PromptInput) error
 				Command:       input.Text,
 				Risk:          "medium",
 			},
-		}
+		})
 		ok := <-s.approvalCh
 		// Slight delay so a client can disconnect before completion to prove Engine keeps running!
 		time.Sleep(40 * time.Millisecond)
@@ -70,9 +87,9 @@ func (s *stubSession) Prompt(_ context.Context, input harness.PromptInput) error
 		if ok {
 			msg = "ran:" + input.Text
 		}
-		s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: msg}
-		s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: msg}
-		s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+		s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: msg})
+		s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: msg})
+		s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 	}()
 	return nil
 }

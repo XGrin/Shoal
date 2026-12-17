@@ -61,44 +61,56 @@ type fakeSession struct {
 	events     chan harness.Event
 	approvalCh chan bool
 	cancelCh   chan struct{}
-	closeOnce  sync.Once
+	closeMu    sync.Mutex
+	closed     bool
 }
 
 func (s *fakeSession) ProviderSessionID() string    { return s.id }
 func (s *fakeSession) Events() <-chan harness.Event { return s.events }
+
+// emit sends while the session is open. A prompt goroutine can still be emitting when the
+// engine closes the session, as real processes are still writing when they are torn down;
+// its remaining events are dropped instead of panicking on the closed channel.
+func (s *fakeSession) emit(ev harness.Event) {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.events <- ev
+	}
+}
 func (s *fakeSession) Prompt(_ context.Context, input harness.PromptInput) error {
 	go func() {
 		switch input.Text {
 		case "thinking-idempotent":
 			// Completed before delta + late delta + duplicate completion must not panic or revert to streaming.
-			s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-idem", Text: "final thought"}
-			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-idem", Text: "late delta"}
-			s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-idem", Text: "dup thought"}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-idem", Text: "final thought"})
+			s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-idem", Text: "late delta"})
+			s.emit(harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-idem", Text: "dup thought"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		case "thinking-eof-crash":
 			// Emit streaming thinking delta then crash/close channel without EventThinkingCompleted or EventTurnFailed.
-			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-crash", Text: "halfway thinking"}
+			s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-crash", Text: "halfway thinking"})
 			_ = s.Close()
 		case "thinking-flow":
-			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-1", Text: "Plan: "}
-			s.events <- harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-1", Text: "remove test.txt"}
-			s.events <- harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-1", Text: "Plan: remove test.txt"}
-			s.events <- harness.Event{Kind: harness.EventToolStarted, ItemID: "tc-1", Tool: &harness.ToolInfo{
+			s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-1", Text: "Plan: "})
+			s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: "th-1", Text: "remove test.txt"})
+			s.emit(harness.Event{Kind: harness.EventThinkingCompleted, ItemID: "th-1", Text: "Plan: remove test.txt"})
+			s.emit(harness.Event{Kind: harness.EventToolStarted, ItemID: "tc-1", Tool: &harness.ToolInfo{
 				ToolCallID: "tc-1", Name: "Shell", Category: "Shell", Summary: "trash test.txt", Command: "trash test.txt", Status: "running",
-			}}
-			s.events <- harness.Event{Kind: harness.EventToolCompleted, ItemID: "tc-1", Tool: &harness.ToolInfo{
+			}})
+			s.emit(harness.Event{Kind: harness.EventToolCompleted, ItemID: "tc-1", Tool: &harness.ToolInfo{
 				ToolCallID: "tc-1", Name: "Shell", Category: "Shell", Summary: "trash test.txt", Command: "trash test.txt", Output: "ok", Status: "completed",
-			}}
-			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "msg-after", Text: "Deleted test.txt."}
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "msg-after", Text: "Deleted test.txt."}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			}})
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "msg-after", Text: "Deleted test.txt."})
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "msg-after", Text: "Deleted test.txt."})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		case "approve-flow":
-			s.events <- harness.Event{
+			s.emit(harness.Event{
 				Kind:   harness.EventToolStarted,
 				ItemID: "t1",
 				Tool:   &harness.ToolInfo{ToolCallID: "t1", Name: "Bash", Command: "go test ./...", Status: "running"},
-			}
-			s.events <- harness.Event{
+			})
+			s.emit(harness.Event{
 				Kind: harness.EventApprovalRequested,
 				Approval: &harness.ApprovalRequest{
 					CorrelationID: "corr-1",
@@ -106,7 +118,7 @@ func (s *fakeSession) Prompt(_ context.Context, input harness.PromptInput) error
 					Command:       "go test ./...",
 					Risk:          "high",
 				},
-			}
+			})
 			select {
 			case ok := <-s.approvalCh:
 				status := "failed"
@@ -115,22 +127,22 @@ func (s *fakeSession) Prompt(_ context.Context, input harness.PromptInput) error
 					status = "completed"
 					msg = "approved-and-done"
 				}
-				s.events <- harness.Event{
+				s.emit(harness.Event{
 					Kind:   harness.EventToolCompleted,
 					ItemID: "t1",
 					Tool:   &harness.ToolInfo{ToolCallID: "t1", Name: "Bash", Command: "go test ./...", Status: status},
-				}
-				s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: msg}
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: msg}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				})
+				s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: msg})
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: msg})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			case <-s.cancelCh:
-				s.events <- harness.Event{Kind: harness.EventTurnCancelled}
+				s.emit(harness.Event{Kind: harness.EventTurnCancelled})
 			}
 		default:
-			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "echo:"}
-			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: input.Text}
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "echo:" + input.Text}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "echo:"})
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: input.Text})
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "echo:" + input.Text})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		}
 	}()
 	return nil
@@ -150,8 +162,25 @@ func (s *fakeSession) RespondApproval(_ context.Context, _ string, approve bool)
 	return nil
 }
 func (s *fakeSession) Close() error {
-	s.closeOnce.Do(func() { close(s.events) })
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
 	return nil
+}
+
+// Engine.Close closes provider sessions before waiting for turn goroutines, so a prompt
+// goroutine can still be pending when its session closes; the fake must drop those events
+// rather than take the whole test binary down with a send on a closed channel.
+func TestFakeSessionDropsEventsEmittedAfterClose(t *testing.T) {
+	s := &fakeSession{events: make(chan harness.Event, 64), approvalCh: make(chan bool, 1), cancelCh: make(chan struct{}, 1)}
+	if err := s.Prompt(context.Background(), harness.PromptInput{Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	time.Sleep(10 * time.Millisecond)
 }
 
 func TestEngineLockTurnApprovalIdempotencyAndZeroGapReplay(t *testing.T) {

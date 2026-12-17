@@ -65,7 +65,8 @@ type uiFakeSession struct {
 	delegation *harness.DelegationTools
 	events     chan harness.Event
 	approval   chan bool
-	once       sync.Once
+	closeMu    sync.Mutex
+	closed     bool
 }
 
 func (s *uiFakeSession) ProviderSessionID() string { return "ui-fake-thread" }
@@ -85,8 +86,24 @@ func (s *uiFakeSession) RespondApproval(_ context.Context, _ string, approve boo
 	return nil
 }
 func (s *uiFakeSession) Events() <-chan harness.Event { return s.events }
+
+// emit sends while the session is open. A prompt goroutine can still be emitting when the
+// engine closes the session, as real processes are still writing when they are torn down;
+// its remaining events are dropped instead of panicking on the closed channel.
+func (s *uiFakeSession) emit(ev harness.Event) {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.events <- ev
+	}
+}
 func (s *uiFakeSession) Close() error {
-	s.once.Do(func() { close(s.events) })
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
 	return nil
 }
 
@@ -107,7 +124,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	ad := &uiFakeAdapter{
 		provider: protocol.ProviderCodex,
 		onPrompt: func(s *uiFakeSession, text string) {
-			s.events <- harness.Event{
+			s.emit(harness.Event{
 				Kind: harness.EventToolStarted,
 				Tool: &harness.ToolInfo{
 					ToolCallID: "t1",
@@ -116,8 +133,8 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 					Command:    "go test ./internal/client",
 					Status:     "running",
 				},
-			}
-			s.events <- harness.Event{
+			})
+			s.emit(harness.Event{
 				Kind: harness.EventApprovalRequested,
 				Approval: &harness.ApprovalRequest{
 					CorrelationID: "c1",
@@ -126,13 +143,13 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 					Reason:        "Run real engine tests",
 					Risk:          "high",
 				},
-			}
+			})
 			ok := <-s.approval
 			if !ok {
-				s.events <- harness.Event{Kind: harness.EventTurnCancelled}
+				s.emit(harness.Event{Kind: harness.EventTurnCancelled})
 				return
 			}
-			s.events <- harness.Event{
+			s.emit(harness.Event{
 				Kind: harness.EventToolCompleted,
 				Tool: &harness.ToolInfo{
 					ToolCallID: "t1",
@@ -142,9 +159,9 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 					Output:     "ok github.com/XGrin/Shoal/internal/client",
 					Status:     "completed",
 				},
-			}
+			})
 			addedLines := 0
-			s.events <- harness.Event{
+			s.emit(harness.Event{
 				Kind: harness.EventToolCompleted,
 				Tool: &harness.ToolInfo{
 					ToolCallID: "write",
@@ -155,11 +172,11 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 					Status:     "completed",
 					AddedLines: &addedLines,
 				},
-			}
-			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "a1", Text: "实时流式回复："}
-			s.events <- harness.Event{Kind: harness.EventMessageDelta, ItemID: "a1", Text: "实时流式回复：全部通过"}
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "a1", Text: "实时流式回复：全部通过"}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			})
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "a1", Text: "实时流式回复："})
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "a1", Text: "实时流式回复：全部通过"})
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "a1", Text: "实时流式回复：全部通过"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		},
 	}
 

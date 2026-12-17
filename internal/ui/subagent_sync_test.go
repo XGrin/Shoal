@@ -189,8 +189,8 @@ func testDesktopSeesRemoteDelegationFinish(t *testing.T, upFirst, openWhileRunni
 				case <-ctx.Done():
 					return
 				}
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-wake-" + input.TurnID, Text: wakeReply}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-wake-" + input.TurnID, Text: wakeReply})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			case input.Text == ask:
 				if s.delegation == nil {
 					failure <- errors.New("the conversation's prompt carries no delegation tools")
@@ -204,8 +204,8 @@ func testDesktopSeesRemoteDelegationFinish(t *testing.T, upFirst, openWhileRunni
 						return
 					}
 				}
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-1", Text: "已交给子代理。"}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-1", Text: "已交给子代理。"})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			case strings.Contains(input.Text, "乘 7"):
 				started <- struct{}{}
 				select {
@@ -213,8 +213,8 @@ func testDesktopSeesRemoteDelegationFinish(t *testing.T, upFirst, openWhileRunni
 				case <-ctx.Done():
 					return
 				}
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "child-1", Text: childAnswer(input.Text)}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "child-1", Text: childAnswer(input.Text)})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			default:
 				failure <- fmt.Errorf("unexpected prompt %q", input.Text)
 			}
@@ -366,8 +366,8 @@ func TestAppComingUpMidDelegationKeepsEveryNotice(t *testing.T) {
 		onInput: func(ctx context.Context, s *uiFakeSession, input harness.PromptInput) {
 			switch {
 			case strings.HasPrefix(input.Text, "Your delegated tasks have returned"):
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-wake-" + input.TurnID, Text: wakeReply}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-wake-" + input.TurnID, Text: wakeReply})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			case input.Text == ask:
 				for i := range firstBatch {
 					if !start(s, ctx, i) {
@@ -384,16 +384,16 @@ func TestAppComingUpMidDelegationKeepsEveryNotice(t *testing.T) {
 						return
 					}
 				}
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-1", Text: "已交给子代理。"}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "parent-1", Text: "已交给子代理。"})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			case strings.Contains(input.Text, "乘 7"):
 				select {
 				case <-releaseChildren:
 				case <-ctx.Done():
 					return
 				}
-				s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "child-1", Text: childAnswer(input.Text)}
-				s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "child-1", Text: childAnswer(input.Text)})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 			}
 		},
 	}
