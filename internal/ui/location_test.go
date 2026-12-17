@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,19 @@ import (
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
+
+// locationTriggerRect finds the composer's location button by its accessible name, the
+// breadcrumb of the current location, so a test need not know where the button was laid out.
+func locationTriggerRect(t *testing.T, tt *myui.Tester) myui.Rect {
+	t.Helper()
+	for _, node := range tt.AccessAll() {
+		if node.Role == myui.RoleButton && !node.Offscreen && strings.Contains(node.Name, "›") {
+			return node.Bounds
+		}
+	}
+	t.Fatal("missing location trigger button")
+	return myui.Rect{}
+}
 
 func TestLocationPickerKeepsPresentationWhileKeyboardChanges(t *testing.T) {
 	c := &delayedLocationClient{Client: client.NewMockClient(client.MockOptions{}), reply: make(chan []client.Worktree, 1)}

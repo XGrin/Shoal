@@ -117,22 +117,26 @@ func TestHistoryGraphHoverNative(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 	// Over the commit's words: the row keeps its own track focused.
-	tt.MoveTo(myui.Point{X: 150, Y: 45})
+	row, ok := tt.Find("branch")
+	if !ok {
+		t.Fatal("missing row")
+	}
+	tt.MoveTo(row.Center())
 	if !focus.active.Peek() || focus.path.Peek() != rows[1].track {
 		t.Fatal("commit content hover did not focus its track", focus.path.Peek())
 	}
 	// Over the graph, on the branch's own line.
-	tt.MoveTo(myui.Point{X: historyRowPad + float32(graphX(n, rows[1].lane)), Y: 45})
+	tt.MoveTo(myui.Point{X: historyRowPad + float32(graphX(n, rows[1].lane)), Y: row.Center().Y})
 	if !focus.active.Peek() || focus.path.Peek() != rows[1].track {
 		t.Fatal("graph hover did not focus its track", focus.path.Peek())
 	}
 	// Over the graph, beside any line: nothing is focused, and the highlight
 	// clears once the pointer has left everything.
-	tt.MoveTo(myui.Point{X: historyRowPad + 1, Y: 45})
+	tt.MoveTo(myui.Point{X: historyRowPad + 1, Y: row.Center().Y})
 	if focus.active.Peek() {
 		t.Fatal("blank graph area kept a focus")
 	}
-	tt.MoveTo(myui.Point{X: 150, Y: 45})
+	tt.MoveTo(row.Center())
 	if err := tt.Click("branch"); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +149,12 @@ func TestHistoryGraphHoverNative(t *testing.T) {
 	if clicks != 11 {
 		t.Fatal("nested PR click changed", clicks)
 	}
-	tt.MoveTo(myui.Point{X: 470, Y: 170})
+	// Below the last row: the pointer has left every row.
+	last, ok := tt.Find("base")
+	if !ok {
+		t.Fatal("missing last row")
+	}
+	tt.MoveTo(myui.Point{X: last.Center().X, Y: last.Y + last.H + 10})
 	if focus.active.Peek() {
 		t.Fatal("leaving rows did not deactivate focus")
 	}
@@ -161,8 +170,9 @@ func TestHistoryGraphHoverNative(t *testing.T) {
 // Search results are a subset of the history, so hovering one must not focus a
 // graph track borrowed from a different commit's row.
 func TestHistorySearchHoverKeepsRowsUndimmed(t *testing.T) {
+	const height = 840
 	a := NewApp(historyTester{newPanelTester(client.NewMockClient(client.MockOptions{}))}, Options{Lang: LangZH})
-	tt := newUITester(t, a.View, 1400, 840)
+	tt := newUITester(t, a.View, 1400, height)
 	defer tt.Close()
 	settleFrames(tt)
 	for _, label := range []string{"右侧边栏", "历史"} {
@@ -193,7 +203,8 @@ func TestHistorySearchHoverKeepsRowsUndimmed(t *testing.T) {
 	if !h.graphFocus.active.Peek() {
 		t.Fatal("fixture: hovering a commit should focus its track")
 	}
-	tt.MoveTo(myui.Point{X: 5, Y: 835})
+	// Window corner, off the history rows.
+	tt.MoveTo(myui.Point{X: 5, Y: height - 5})
 	tt.Advance(historyFocusClearDelay)
 	tt.Frame()
 

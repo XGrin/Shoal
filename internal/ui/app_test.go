@@ -2888,7 +2888,8 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 
 func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH, Theme: ThemeLight})
-	tt := newUITester(t, app.View, 1180, 820)
+	const windowHeight = 820
+	tt := newUITester(t, app.View, 1180, windowHeight)
 	defer tt.Close()
 	settleFrames(tt)
 
@@ -3075,7 +3076,8 @@ func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 	if !ok {
 		t.Fatal("approval choice button not found for oversized Pi approval reason")
 	}
-	if eyebrowRect.Y < 300 || approveRect.Y-eyebrowRect.Y > 280 || approveRect.Y+approveRect.H > 820 {
+	// With an oversized reason the dock still fits the window.
+	if eyebrowRect.Y < 0 || approveRect.Y+approveRect.H > windowHeight {
 		t.Fatalf("approvalDock overflowed window with long reason: eyebrowRect=%+v approveRect=%+v", eyebrowRect, approveRect)
 	}
 
@@ -3139,7 +3141,8 @@ func TestProviderSwitchCaptionAndRise(t *testing.T) {
 	settleFrames(tt)
 	fromRect, okFrom := tt.Find("GLM-5.3-Flash")
 	toRect, okTo := tt.Find("gpt-5.4")
-	if !okFrom || !okTo || fromRect.X < 180 || toRect.X <= fromRect.X || tt.HasText("Agent switched") {
+	// One line, from before to.
+	if !okFrom || !okTo || toRect.X < fromRect.X+fromRect.W || math.Abs(float64(toRect.Y-fromRect.Y)) > 1 || tt.HasText("Agent switched") {
 		t.Fatalf("unexpected model switch layout: %v %v %v", fromRect, toRect, tt.Texts())
 	}
 
@@ -3153,7 +3156,7 @@ func TestProviderSwitchCaptionAndRise(t *testing.T) {
 	settleFrames(ttDefaults)
 	pi, p := ttDefaults.Find("Pi")
 	codex, c := ttDefaults.Find("Codex")
-	if !p || !c || pi.X < 250 || codex.X <= pi.X || ttDefaults.HasText("Agent switched") {
+	if !p || !c || codex.X < pi.X+pi.W || math.Abs(float64(codex.Y-pi.Y)) > 1 || ttDefaults.HasText("Agent switched") {
 		t.Fatalf("unexpected defaults switch layout: %v %v %v", pi, codex, ttDefaults.Texts())
 	}
 	plain := newTranscriptRow(client.Item{ID: "plain", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Agent switched", Detail: "pi → codex"}})

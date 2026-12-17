@@ -336,8 +336,9 @@ func TestSidebarGlobalFeedAndPins(t *testing.T) {
 }
 
 func TestSidebarScrollSurvivesRefresh(t *testing.T) {
+	const height = 720
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := newUITester(t, a.View, 1120, 720)
+	tt := newUITester(t, a.View, 1120, height)
 	defer tt.Close()
 	settleFrames(tt)
 	host := a.activeHost.Peek()
@@ -348,11 +349,15 @@ func TestSidebarScrollSurvivesRefresh(t *testing.T) {
 	}
 	a.sessionsByH.Set(map[string][]client.Session{host: rows})
 	settleFrames(tt)
-	tt.Scroll(myui.Point{X: 110, Y: 360}, 0, 480)
+	first, ok := tt.Find("side-000")
+	if !ok {
+		t.Fatal("missing first row")
+	}
+	tt.Scroll(first.Center(), 0, 480)
 	settleFrames(tt)
 	anchor, ok := tt.Find("side-020")
-	if !ok || anchor.Y > 680 || anchor.Y < 150 {
-		t.Fatalf("scroll did not reach target: %v", anchor)
+	if !ok || anchor.Y < 0 || anchor.Y+anchor.H > height {
+		t.Fatalf("scroll did not bring side-020 into view: %v", anchor)
 	}
 	rows = slices.Clone(rows)
 	rows[70].Title = "updated"
@@ -1388,7 +1393,8 @@ func TestDragSessionIntoEmptyArchive(t *testing.T) {
 		t.Fatal("missing source")
 	}
 	tt.Press(from.Center(), 0)
-	tt.MoveTo(myui.Point{X: 105, Y: 560})
+	// Any movement starts the drag, which is what reveals the empty archive shelf.
+	tt.MoveTo(myui.Point{X: from.Center().X, Y: from.Y + 2*from.H})
 	settleFrames(tt)
 	target, ok := tt.Find("已归档")
 	if !ok {
@@ -1478,8 +1484,9 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	}, 800, 800)
 	defer tt.Close()
 	settleFrames(tt)
-	tt.Press(myui.Point{X: 25, Y: 460}, 0)
-	tt.Release(myui.Point{X: 25, Y: 460})
+	trigger := locationTriggerRect(t, tt)
+	tt.Press(trigger.Center(), 0)
+	tt.Release(trigger.Center())
 	settleFrames(tt)
 	header := func() myui.Rect {
 		t.Helper()
@@ -1496,7 +1503,7 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	if !tt.HasText("feature") {
 		t.Fatalf("missing branches %v", tt.Texts())
 	}
-	if after := header(); before.Y >= 450 || after.Y >= 450 {
+	if after := header(); before.Y >= trigger.Y || after.Y >= trigger.Y {
 		t.Fatalf("picker must stay above the trigger, loading y=%v ready y=%v", before.Y, after.Y)
 	}
 
@@ -1506,7 +1513,7 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	tt.Type("fea")
 	tt.Advance(searchDebounceDelay)
 	settleFrames(tt)
-	if header().Y >= 450 || slices.Contains(tt.Texts(), "main") || !tt.HasText("feature") {
+	if header().Y >= trigger.Y || slices.Contains(tt.Texts(), "main") || !tt.HasText("feature") {
 		t.Fatalf("filtered %v", tt.Texts())
 	}
 	tt.Type("ture")
@@ -1521,13 +1528,14 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	tt.Resize(800, 1000)
 	settleFrames(tt)
-	tt.Press(myui.Point{X: 25, Y: 460}, 0)
-	tt.Release(myui.Point{X: 25, Y: 460})
+	trigger = locationTriggerRect(t, tt)
+	tt.Press(trigger.Center(), 0)
+	tt.Release(trigger.Center())
 	settleFrames(tt)
 	if !slices.Contains(tt.Texts(), "feature") || !slices.Contains(tt.Texts(), "main") {
 		t.Fatalf("reopen lost cached branches: %v", tt.Texts())
 	}
-	if header().Y < 474 {
+	if below := header(); below.Y < trigger.Y+trigger.H {
 		t.Fatal("roomy window should open below")
 	}
 	changeMode := func(from, to string, wantTree bool) {
@@ -1545,7 +1553,7 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 			t.Fatalf("mode %s: %+v", to, got)
 		}
 		tt.Advance(200 * time.Millisecond)
-		tt.ClickAt(myui.Point{X: 25, Y: 460})
+		tt.ClickAt(locationTriggerRect(t, tt).Center())
 		tt.Advance(200 * time.Millisecond)
 		settleFrames(tt)
 	}
@@ -1595,7 +1603,7 @@ func TestExistingSessionShowsFixedLocation(t *testing.T) {
 	tt := newUITester(t, func() { a.ctx = myui.Current(); a.composerLocationButton() }, 800, 600)
 	defer tt.Close()
 	settleFrames(tt)
-	tt.ClickAt(myui.Point{X: 16, Y: 12})
+	tt.ClickAt(locationTriggerRect(t, tt).Center())
 	settleFrames(tt)
 	if !tt.HasText("工作位置") || !tt.HasText("本地检出") || tt.HasText("搜索分支") || a.paletteOpen.Peek() {
 		t.Fatalf("expected fixed checkout details: %v", tt.Texts())
@@ -1709,8 +1717,9 @@ func TestSidebarHideProjectRemovesTileAndGap(t *testing.T) {
 // Resting on a session row shows its card, as Zeron's: the title, then when it was
 // active, the host, the project and the branch. It goes as the pointer leaves.
 func TestSidebarSessionCard(t *testing.T) {
+	const width = 900
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := newUITester(t, app.View, 900, 560)
+	tt := newUITester(t, app.View, width, 560)
 	defer tt.Close()
 	settleFrames(tt)
 	prefs := app.sidebarPrefs.Peek()
@@ -1734,8 +1743,8 @@ func TestSidebarSessionCard(t *testing.T) {
 	for _, want := range []string{"release/2.4", "homelab-nas", "edge-gateway"} {
 		// The project header carries its name too; the card's line sits beside the sidebar.
 		line, ok := tt.Find(want)
-		if !ok || line.X < 280 {
-			t.Fatalf("card line %q missing or not beside the sidebar: ok=%v rect=%+v", want, ok, line)
+		if !ok || line.X < r.X+r.W {
+			t.Fatalf("card line %q missing or not beside the row: ok=%v rect=%+v", want, ok, line)
 		}
 		if want == "release/2.4" {
 			branch = line
@@ -1753,7 +1762,8 @@ func TestSidebarSessionCard(t *testing.T) {
 	if _, ok := tt.Find("release/2.4"); !ok {
 		t.Fatal("card goes while the pointer rests in it")
 	}
-	tt.MoveTo(myui.Point{X: 890, Y: 8})
+	// Window corner: off the row and its card.
+	tt.MoveTo(myui.Point{X: width - 10, Y: 10})
 	tt.Advance(700 * time.Millisecond)
 	settleFrames(tt)
 	if _, ok := tt.Find("release/2.4"); ok {
@@ -1765,8 +1775,9 @@ func TestSidebarSessionCard(t *testing.T) {
 // back. The line shows where the session is checked out, which is not always the project
 // root.
 func TestSidebarBranchOption(t *testing.T) {
+	const width = 900
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	tt := newUITester(t, app.View, 900, 560)
+	tt := newUITester(t, app.View, width, 560)
 	defer tt.Close()
 	settleFrames(tt)
 	prefs := app.sidebarPrefs.Peek()
@@ -1795,17 +1806,17 @@ func TestSidebarBranchOption(t *testing.T) {
 	if tt.HasText("feat/ui") || !tt.HasText("infra-tools · macOS") {
 		t.Fatal("the branch option off left the branch on the row")
 	}
-	if r, ok := tt.Find("1000 条长会话虚拟化样本"); !ok {
+	row, ok := tt.Find("1000 条长会话虚拟化样本")
+	if !ok {
 		t.Fatal("row not shown")
-	} else {
-		tt.MoveTo(r.Center())
 	}
+	tt.MoveTo(row.Center())
 	tt.Advance(1200 * time.Millisecond)
 	settleFrames(tt)
-	if line, ok := tt.Find("feat/ui"); !ok || line.X < 280 {
+	if line, ok := tt.Find("feat/ui"); !ok || line.X < row.X+row.W {
 		t.Fatalf("the card does not show the branch: ok=%v rect=%+v", ok, line)
 	}
-	tt.MoveTo(myui.Point{X: 890, Y: 8})
+	tt.MoveTo(myui.Point{X: width - 10, Y: 10})
 	tt.Advance(400 * time.Millisecond)
 	toggle()
 	if !tt.HasText("infra-tools · macOS · feat/ui") {

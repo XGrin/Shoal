@@ -718,8 +718,17 @@ func TestPanelTabOverflow(t *testing.T) {
 		}
 	}
 	check("终端测试窗口5")
-	tt.Scroll(myui.Point{X: 140, Y: 20}, 0, -900)
-	settlePanelAnim(tt)
+	// Scroll with the pointer on a tab that is visible, wherever the strip was laid out.
+	scrollTabs := func(on string, dx, dy float32) {
+		t.Helper()
+		r, ok := tt.Find(on)
+		if !ok {
+			t.Fatalf("tab %q not visible before scrolling", on)
+		}
+		tt.Scroll(r.Center(), dx, dy)
+		settlePanelAnim(tt)
+	}
+	scrollTabs("终端测试窗口5", 0, -900)
 	check("终端测试窗口0")
 	if err := tt.Click("终端测试窗口0"); err != nil {
 		t.Fatal(err)
@@ -728,11 +737,9 @@ func TestPanelTabOverflow(t *testing.T) {
 	settlePanelAnim(tt)
 	check("终端测试窗口5")
 
-	tt.Scroll(myui.Point{X: 140, Y: 20}, -900, 0)
-	settlePanelAnim(tt)
+	scrollTabs("终端测试窗口5", -900, 0)
 	check("终端测试窗口0")
-	tt.Scroll(myui.Point{X: 140, Y: 20}, 0, 900)
-	settlePanelAnim(tt)
+	scrollTabs("终端测试窗口0", 0, 900)
 	check("终端测试窗口5")
 	tt.Resize(760, 50)
 	settlePanelAnim(tt)
@@ -918,16 +925,19 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	if math.Abs(float64(emptyInputRect.H-18)) > 1 {
 		t.Fatalf("expected 1-line empty commit input height ~18, got %+v", emptyInputRect)
 	}
+	start := emptyInputRect.H
 	st.git.commitMsg.Set("feat: add test")
 	tt.Advance(60 * time.Millisecond)
 	tt.Frame()
-	if midRect, ok := tt.Find("提交信息"); !ok || midRect.H <= 18.5 || midRect.H >= 53.5 {
-		t.Fatalf("expected commit input to animate smoothly between 18 and 54, got %+v", midRect)
-	}
+	midRect, ok := tt.Find("提交信息")
 	settlePanelAnim(tt)
-	oneLineTypedRect, ok := tt.Find("提交信息")
-	if !ok {
-		t.Fatal("commit message input missing after typing")
+	oneLineTypedRect, settled := tt.Find("提交信息")
+	if !ok || !settled {
+		t.Fatal("commit message input missing while typing")
+	}
+	// Mid-animation the box is strictly between its one-line and three-line heights.
+	if midRect.H <= start+0.5 || midRect.H >= oneLineTypedRect.H-0.5 {
+		t.Fatalf("expected commit input to animate smoothly between %v and %v, got %+v", start, oneLineTypedRect.H, midRect)
 	}
 	if math.Abs(float64(oneLineTypedRect.H-54)) > 1 {
 		t.Fatalf("expected 3-line expanded commit input height ~54, got %+v", oneLineTypedRect)
@@ -1303,12 +1313,13 @@ func TestSideChatTitleSyncsWhilePanelCollapsed(t *testing.T) {
 }
 
 func TestPanelSideListFold(t *testing.T) {
+	const width = 320
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	st := newPanelSessionState()
 	p := &workspacePanel{App: a, state: st, panelTarget: panelTarget{host: "test", name: "mac", lang: LangZH}}
 	a.workspacesByH.Set(map[string][]client.Workspace{"test": {{ID: "ws", Name: "Shoal"}}})
 	st.sideChats.Set([]client.Session{{ID: "one", Title: "测试任务"}, {ID: "two", WorkspaceID: "ws", Title: "独立任务"}})
-	tt := newUITester(t, func() { myui.Column().Children(func() { p.sideList(); myui.Text("列表下沿") }) }, 320, 600)
+	tt := newUITester(t, func() { myui.Column().Children(func() { p.sideList(); myui.Text("列表下沿") }) }, width, 600)
 	defer tt.Close()
 	settleFrames(tt)
 	click := func(label string) {
@@ -1377,10 +1388,15 @@ func TestPanelSideListFold(t *testing.T) {
 	if !tt.HasText("独立任务") {
 		t.Fatal("keyboard did not expand section")
 	}
+	short, ok := tt.Find("Shoal")
+	if !ok {
+		t.Fatal("missing project label before the rename")
+	}
 	longName := "VeryLongProjectNameWithoutSpacesVeryLongProjectNameWithoutSpaces"
 	a.workspacesByH.Set(map[string][]client.Workspace{"test": {{ID: "ws", Name: longName}}})
 	settleFrames(tt)
-	if r, ok := tt.Find(longName); !ok || r.X+r.W > 320 || r.H > 30 {
+	// A long name truncates to the panel width and keeps the single-line label height.
+	if r, ok := tt.Find(longName); !ok || r.X+r.W > width || r.H > short.H+0.5 {
 		t.Fatal("project label overflow", r)
 	}
 	if u := tt.Untracked(); len(u) > 0 {
