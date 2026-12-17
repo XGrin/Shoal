@@ -248,11 +248,11 @@ func (s *Server) broadcastHostEvent(ev protocol.SessionEvent) {
 	}
 	s.mu.Unlock()
 	// Lifecycle events also travel on every subscription of their session, in sequence
-	// order. A connection holding or establishing such a subscription is skipped: the direct
-	// copy can overtake the subscription's backlog and the client reads the gap as lost events.
+	// order. A connection whose subscription carries the event is skipped: the direct copy can
+	// overtake the subscription's backlog and the client reads the gap as lost events.
 	lifecycle := protocol.IsLifecycleEvent(ev.Kind)
 	for _, cc := range targets {
-		if lifecycle && cc.subscribedTo(ev.SessionID) {
+		if lifecycle && cc.subscriptionCarries(ev.SessionID, ev.Seq) {
 			continue
 		}
 		cc.enqueue(msg)
@@ -360,7 +360,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		sendCh:      make(chan []byte, ClientSendQueueSize),
 		asyncSem:    make(chan struct{}, maxAsyncRPCsPerConn),
 		subs:        make(map[string]*engine.Subscription),
-		subscribing: make(map[string]struct{}),
+		subscribing: make(map[string]int64),
 	}
 
 	// Re-verify closing state and token revocation under s.mu before registering cc so a
@@ -413,7 +413,7 @@ type clientConn struct {
 
 	subMu       sync.Mutex
 	subs        map[string]*engine.Subscription
-	subscribing map[string]struct{}
+	subscribing map[string]int64 // sessionID -> cursor of the session.subscribe in flight
 	closeOnce   sync.Once
 }
 
@@ -447,17 +447,21 @@ func (c *clientConn) cleanup() {
 	_ = c.ws.Close(websocket.StatusNormalClosure, "")
 }
 
-func (c *clientConn) subscribedTo(sessionID string) bool {
+// subscriptionCarries reports whether a subscription of this connection delivers the event
+// itself, so a direct copy could only overtake the subscription's backlog. A subscription
+// carries the events above its cursor only. An event at or below the cursor is already part of
+// the client's snapshot, which omits failure details, so it must still be sent directly.
+func (c *clientConn) subscriptionCarries(sessionID string, seq int64) bool {
 	c.subMu.Lock()
 	defer c.subMu.Unlock()
 	// A session being subscribed to counts as well: the Engine registers the subscription's live
 	// queue before replaying, so from that point on the subscription carries every event and a
 	// direct copy could only overtake the replay.
-	if _, ok := c.subscribing[sessionID]; ok {
+	if after, ok := c.subscribing[sessionID]; ok && seq > after {
 		return true
 	}
 	for _, sub := range c.subs {
-		if sub.SessionID == sessionID {
+		if sub.SessionID == sessionID && seq > sub.AfterSeq {
 			return true
 		}
 	}
@@ -1081,7 +1085,7 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		c.subMu.Lock()
 		tooMany := len(c.subs) >= MaxSubscriptionsPerConn
 		if !tooMany {
-			c.subscribing[p.SessionID] = struct{}{}
+			c.subscribing[p.SessionID] = p.AfterSeq
 		}
 		c.subMu.Unlock()
 		if tooMany {

@@ -57,9 +57,12 @@ type Config struct {
 type Subscription struct {
 	ID        string
 	SessionID string
-	Events    <-chan protocol.SessionEvent
-	evicted   *atomic.Bool
-	cancel    func()
+	// AfterSeq is the cursor the subscription was started from: it carries every event with a
+	// higher seq and never one at or below it.
+	AfterSeq int64
+	Events   <-chan protocol.SessionEvent
+	evicted  *atomic.Bool
+	cancel   func()
 }
 
 // Evicted reports whether the Engine dropped this subscription due to slow-consumer overflow.
@@ -1130,6 +1133,7 @@ func (e *Engine) Subscribe(sessionID string, afterSeq int64) (*Subscription, err
 	return &Subscription{
 		ID:        sub.id,
 		SessionID: sessionID,
+		AfterSeq:  afterSeq,
 		Events:    sub.out,
 		evicted:   &sub.evicted,
 		cancel:    sub.stop,
