@@ -7,7 +7,7 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
-// Storage format fixed by migration 14.
+// Each row in attachment_chunks holds at most one part.
 const attachmentPartSize = 256 << 10
 
 // ReadAttachment reads only the requested slice of an immutable original. The

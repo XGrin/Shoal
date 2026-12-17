@@ -5,6 +5,7 @@ package localengine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +13,17 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
 	"github.com/XGrin/Shoal/internal/daemon"
+	"github.com/XGrin/Shoal/internal/platform"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/rpcclient"
 )
@@ -194,42 +201,64 @@ func TestEnsureRunningRecoversFromStaleDiscoveryHitBy401Server(t *testing.T) {
 	}
 }
 
-func TestShouldRestartOutdatedLocal(t *testing.T) {
-	dataDir := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	ep, spawned, err := EnsureRunning(ctx, Config{
-		DataDir:         dataDir,
-		AllowSelfDaemon: true,
-		ReadyTimeout:    8 * time.Second,
-	})
-	if err != nil || !spawned {
-		t.Fatalf("EnsureRunning: spawned=%v err=%v", spawned, err)
-	}
-	defer func() {
-		_ = Stop(context.Background(), dataDir, "")
-		terminatePID(ep.PID)
-	}()
-
-	// 1. Current ProtocolMinor never triggers restart.
-	if shouldRestartOutdatedLocal(ctx, Config{DataDir: dataDir, AllowSelfDaemon: true}, ep) {
-		t.Fatal("expected current-version daemon not to restart")
-	}
-
-	// 2. Older ProtocolMinor with bundled self-daemon & idle sessions triggers restart.
-	oldEP := ep
-	oldEP.Hello.ProtocolMinor = protocol.ProtocolMinor - 1
-	if !shouldRestartOutdatedLocal(ctx, Config{DataDir: dataDir, AllowSelfDaemon: true}, oldEP) {
-		t.Fatal("expected idle outdated self-daemon to trigger restart")
-	}
-
-	// 3. Explicit external shoald binary path must not trigger self-daemon restart loop.
-	fakeShoald := filepath.Join(t.TempDir(), "shoald")
-	if err := os.WriteFile(fakeShoald, []byte("#!/bin/sh\n"), 0o755); err != nil {
+func TestEnsureRunningRejectsIncompatibleLiveEngine(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := platform.AcquireInstanceLock(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if shouldRestartOutdatedLocal(ctx, Config{DataDir: dataDir, ShoaldPath: fakeShoald, AllowSelfDaemon: true}, oldEP) {
-		t.Fatal("expected external shoald path not to trigger self-daemon restart")
+	releaseLock := sync.OnceFunc(func() { _ = lock.Release() })
+	defer releaseLock()
+	var shutdownCalled atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := wsjson.Read(r.Context(), conn, &req); err != nil {
+			t.Error(err)
+			return
+		}
+		switch req.Method {
+		case protocol.MethodSystemHello:
+			if err := wsjson.Write(r.Context(), conn, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": protocol.HelloResult{ProtocolMajor: 1, ProtocolMinor: 11}}); err != nil {
+				t.Error(err)
+			}
+		case protocol.MethodSystemShutdown:
+			shutdownCalled.Store(true)
+			if err := wsjson.Write(r.Context(), conn, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]bool{"ok": true}}); err != nil {
+				t.Error(err)
+			}
+			releaseLock()
+		default:
+			t.Errorf("unexpected method %q", req.Method)
+		}
+	}))
+	defer srv.Close()
+	data, err := json.Marshal(DiscoveryInfo{URL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/rpc", PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "engine.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "engine.token"), []byte(strings.Repeat("a", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, spawned, err := EnsureRunning(t.Context(), Config{DataDir: dir})
+	if spawned || !errors.Is(err, rpcclient.ErrVersionMismatch) {
+		t.Fatalf("spawned=%v err=%v", spawned, err)
+	}
+	if err := Stop(t.Context(), dir, ""); err != nil {
+		t.Fatalf("Stop should shut down an incompatible local engine, got: %v", err)
+	}
+	if !shutdownCalled.Load() {
+		t.Fatal("expected Stop to send system.shutdown to incompatible local engine")
 	}
 }

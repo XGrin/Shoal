@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,7 +13,7 @@ import (
 	"github.com/XGrin/Shoal/internal/transport"
 )
 
-func TestOrganizationMigrationAndMobileFeed(t *testing.T) {
+func TestEngineOrganizationAndMobileFeed(t *testing.T) {
 	ctx := context.Background()
 	eng, err := engine.Open(engine.Config{DataDir: t.TempDir()})
 	if err != nil {
@@ -31,7 +33,7 @@ func TestOrganizationMigrationAndMobileFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := transport.NewTokenStore()
-	ts.AddToken("test", token)
+	ts.AddHash("test", "test", transport.HashToken(token))
 	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
 	url, err := srv.Start("127.0.0.1:0")
 	if err != nil {
@@ -50,18 +52,23 @@ func TestOrganizationMigrationAndMobileFeed(t *testing.T) {
 	defer mac.Close()
 	phone := connect("ipad", client.HostRemote)
 	defer phone.Close()
-	store := client.NewPrefsStore(t.TempDir())
-	p := client.DefaultSidebarPrefs()
+	dir := t.TempDir()
+	store := client.NewPrefsStore(dir)
 	key := client.SessionKey{HostID: "local", SessionID: sess.ID}
-	p.Archived = []client.SessionKey{key}
-	if err := store.SaveSidebar(p); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "prefs.json"), []byte(`{"sidebar":{"archiveAfterDays":30},"disabled_providers":{"pi":true}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	app := NewApp(mac, Options{SidebarStore: store, Lang: LangZH})
 	desk := newUITester(t, app.View, 1194, 834)
 	defer desk.Close()
-	waitForUI(t, desk, 3*time.Second, "migration", func() bool {
-		return app.organizations["local"].done == nil && len(phone.Organization("ipad").Archived) == 1
+	settleFrames(desk)
+	if o := app.organizations["local"].desired(); o.ArchiveAfterDays != 0 || o.Agents.DisabledProviders["pi"] {
+		t.Fatal(o)
+	}
+	app.toggleFavoriteModel(client.ProviderPi, "example")
+	app.placeSession(key, "archived")
+	waitForUI(t, desk, 3*time.Second, "archive and favorite", func() bool {
+		return app.organizations["local"].done == nil && phone.Organization("ipad").Agents.FavoriteModels["pi:example"] && len(phone.Organization("ipad").Archived) == 1
 	})
 	mobile := NewApp(phone, Options{Lang: LangZH})
 	tt := newUITester(t, mobile.View, 390, 844)
@@ -72,12 +79,13 @@ func TestOrganizationMigrationAndMobileFeed(t *testing.T) {
 }
 
 type receiptClient struct {
-	*client.MockClient
-	calls chan int64
+	client.Client
+	archived []string
+	calls    chan int64
 }
 
 func (c *receiptClient) Organization(string) protocol.Organization {
-	return protocol.Organization{Revision: 1, LastEdit: 1}
+	return protocol.Organization{Revision: 1, LastEdit: 1, Archived: c.archived}
 }
 func (c *receiptClient) SetOrganization(_ context.Context, _ string, o protocol.Organization) (protocol.Organization, error) {
 	return o, nil
@@ -88,7 +96,7 @@ func (c *receiptClient) MarkRead(_ context.Context, _ client.SessionKey, seq int
 }
 
 func TestVisibleReadCoalescesAndSkipsOffline(t *testing.T) {
-	c := &receiptClient{client.NewMockClient(client.MockOptions{}), make(chan int64, 10)}
+	c := &receiptClient{Client: client.NewMockClient(client.MockOptions{}), calls: make(chan int64, 10)}
 	a := NewApp(c, Options{})
 	tt := newUITester(t, a.View, 1194, 834)
 	defer tt.Close()
@@ -123,14 +131,14 @@ func TestOrganizationFlushSharesDeadline(t *testing.T) {
 	}
 }
 
-type migrationClient struct {
+type retryClient struct {
 	*client.MockClient
 	attempts int
 }
 
-func (c *migrationClient) Organization(string) protocol.Organization                { return protocol.Organization{} }
-func (c *migrationClient) MarkRead(context.Context, client.SessionKey, int64) error { return nil }
-func (c *migrationClient) SetOrganization(_ context.Context, _ string, o protocol.Organization) (protocol.Organization, error) {
+func (c *retryClient) Organization(string) protocol.Organization                { return protocol.Organization{} }
+func (c *retryClient) MarkRead(context.Context, client.SessionKey, int64) error { return nil }
+func (c *retryClient) SetOrganization(_ context.Context, _ string, o protocol.Organization) (protocol.Organization, error) {
 	c.attempts++
 	if c.attempts == 1 {
 		return protocol.Organization{}, client.ErrHostOffline
@@ -140,19 +148,61 @@ func (c *migrationClient) SetOrganization(_ context.Context, _ string, o protoco
 	return o, nil
 }
 
-func TestRemoteSidebarMigrationRetry(t *testing.T) {
-	c := &migrationClient{MockClient: client.NewMockClient(client.MockOptions{})}
+func TestOrganizationEditRollbackAndRetry(t *testing.T) {
+	c := &retryClient{MockClient: client.NewMockClient(client.MockOptions{})}
 	a := NewApp(c, Options{})
 	tt := newUITester(t, a.View, 1194, 834)
 	defer tt.Close()
-	h := client.Host{ID: "remote", Kind: client.HostRemote, ConnState: client.ConnConnected}
-	a.legacySidebar = client.SidebarPrefs{Sections: []client.SidebarSection{{Host: h.ID, Name: "work"}, {Host: "other", Name: "other"}}}
-	a.syncOrganization(h)
-	st := a.organizations[h.ID]
-	waitForUI(t, tt, 3*time.Second, "failed import", func() bool { return st.done == nil })
-	a.syncOrganization(h)
-	waitForUI(t, tt, 3*time.Second, "retried import", func() bool { return st.done == nil && st.current.Revision == 1 })
-	if len(st.current.Groups) != 1 || st.current.Groups[0].Name != "work" {
-		t.Fatal(st.current.Groups)
+	settleFrames(tt)
+	key := a.activeKey.Peek()
+	st := a.organizations[key.HostID]
+	a.placeSession(key, "pinned")
+	waitForUI(t, tt, 3*time.Second, "failed edit", func() bool { return st.done == nil })
+	if len(st.current.Pinned) != 0 || len(a.sidebarPrefs.Peek().Pinned) != 0 {
+		t.Fatal(st.current)
+	}
+	a.placeSession(key, "pinned")
+	waitForUI(t, tt, 3*time.Second, "retried edit", func() bool { return st.done == nil && st.current.Revision == 1 })
+	if len(st.current.Pinned) != 1 || st.current.Pinned[0] != key.SessionID {
+		t.Fatal(st.current)
+	}
+}
+
+func TestComposerPreferencesStayOnChatHost(t *testing.T) {
+	a := NewApp(&receiptClient{Client: client.NewMockClient(client.MockOptions{})}, Options{})
+	chat := a.activeKey.Peek().HostID
+	const other = "nas-linux"
+	if chat == "" || chat == other {
+		t.Fatal(chat)
+	}
+	a.settingsHost.Set(other)
+	// Hold pending writes so we can inspect the next changes for each Engine.
+	a.organizations = map[string]*organizationState{
+		chat:  {done: make(chan organizationResult)},
+		other: {done: make(chan organizationResult)},
+	}
+	a.projectOrganizations()
+	a.toggleFavoriteModel(client.ProviderCodex, "chat-model")
+	key := client.ModelPrefKey(client.ProviderCodex, "chat-model")
+	if !a.organizations[chat].desired().Agents.FavoriteModels[key] || a.organizations[other].queued != nil || a.agentPrefs.Peek().FavoriteModels[key] {
+		t.Error("favorite went to settings host")
+	}
+	a.provider.Set(string(client.ProviderCodex))
+	a.setProviderEnabled(client.ProviderCodex, false)
+	if a.provider.Peek() != string(client.ProviderCodex) || !a.organizations[other].desired().Agents.DisabledProviders[string(client.ProviderCodex)] {
+		t.Error("settings changed the chat provider")
+	}
+
+	p := a.sidebarPrefs.Peek()
+	p.ArchiveAfterDays = 7
+	a.saveSidebar(p)
+	a.createSidebarSection()
+	a.placeSession(client.SessionKey{HostID: other, SessionID: "same"}, "pinned")
+	chatOrg, settingsOrg := a.organizations[chat].desired(), a.organizations[other].desired()
+	if len(chatOrg.Groups) != 1 || chatOrg.ArchiveAfterDays != 0 || !chatOrg.Agents.FavoriteModels[key] || len(chatOrg.Pinned) != 0 {
+		t.Errorf("chat organization: %+v", chatOrg)
+	}
+	if len(settingsOrg.Groups) != 0 || settingsOrg.ArchiveAfterDays != 7 || !settingsOrg.Agents.DisabledProviders[string(client.ProviderCodex)] || len(settingsOrg.Pinned) != 1 {
+		t.Errorf("settings organization: %+v", settingsOrg)
 	}
 }

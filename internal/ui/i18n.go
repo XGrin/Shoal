@@ -158,10 +158,6 @@ type copySet struct {
 	ThemeModeSub           string
 	ReasoningEffort        string
 	SessionProviderLocked  string
-	EffortLow              string
-	EffortMedium           string
-	EffortHigh             string
-	EffortMax              string
 	NewSessionDefaultTitle string
 	ToggleRemoteForm       string
 	OpenDirHint            string
@@ -177,73 +173,73 @@ type copySet struct {
 	ProviderHostLabel      string
 	ProviderInstalled      string
 	ProviderNotInstalled   string
-	NewChatOnSwitch        string
-	DeleteSession          string
-	SwitchHost             string
-	NoSessionsYetHint      string
-	RenameHost             string
-	HostRenameHint         string
-	Save                   string
-	Cancel                 string
-	FieldName              string
-	FieldAddress           string
-	FieldToken             string
-	FieldFingerprint       string
-	PairingCodeTab         string
-	ManualTab              string
-	ShareHost              string
-	RemoteAccess           string
-	GeneratePairingCode    string
-	PairedDevices          string
-	Revoke                 string
-	Enable                 string
-	Disable                string
-	LocalEngineSection     string
-	LocalEngineAutoStart   string
-	LocalEngineStopOnExit  string
-	RemoteHosts            string
-	EngineRunning          string
-	EngineStopped          string
-	StartEngine            string
-	StopEngine             string
-	StartLocalEngine       string
-	NoHostsConnected       string
-	EngineStatus           string
-	MoreAgents             string
-	Install                string
-	Installing             string
-	AgentDisabled          string
-	AgentReady             string
-	Configure              string
-	ExecutablePath         string
-	ModelsSection          string
-	AddModel               string
-	AddModelHint           string
-	RuntimeSection         string
-	NoHostForAgent         string
-	PathSaved              string
-	OpenAgentSettings      string
-	Copy                   string
-	AuthorizedDevices      string
-	ThisDevice             string
-	DeviceCountFmt         string
-	RevokeAccess           string
-	RevokeOtherDevices     string
-	CreatePairingCode      string
-	DeviceName             string
-	Done                   string
-	LocalDeviceMeta        string
-	InvalidAddress         string
-	AddressRequired        string
-	DeviceOnline           string
-	DeviceOffline          string
-	EnterToSend            string
-	NewLine                string
-	Favorites              string
-	SearchModelsFmt        string
-	SearchFavModels        string
-	NoFavoriteModels       string
-	NoMatchingModels       string
+
+	DeleteSession         string
+	SwitchHost            string
+	NoSessionsYetHint     string
+	RenameHost            string
+	HostRenameHint        string
+	Save                  string
+	Cancel                string
+	FieldName             string
+	FieldAddress          string
+	FieldToken            string
+	FieldFingerprint      string
+	PairingCodeTab        string
+	ManualTab             string
+	ShareHost             string
+	RemoteAccess          string
+	GeneratePairingCode   string
+	PairedDevices         string
+	Revoke                string
+	Enable                string
+	Disable               string
+	LocalEngineSection    string
+	LocalEngineAutoStart  string
+	LocalEngineStopOnExit string
+	RemoteHosts           string
+	EngineRunning         string
+	EngineStopped         string
+	StartEngine           string
+	StopEngine            string
+	StartLocalEngine      string
+	NoHostsConnected      string
+	EngineStatus          string
+	MoreAgents            string
+	Install               string
+	Installing            string
+	AgentDisabled         string
+	AgentReady            string
+	Configure             string
+	ExecutablePath        string
+	ModelsSection         string
+	AddModel              string
+	AddModelHint          string
+	RuntimeSection        string
+	NoHostForAgent        string
+	PathSaved             string
+	OpenAgentSettings     string
+	Copy                  string
+	AuthorizedDevices     string
+	ThisDevice            string
+	DeviceCountFmt        string
+	RevokeAccess          string
+	RevokeOtherDevices    string
+	CreatePairingCode     string
+	DeviceName            string
+	Done                  string
+	LocalDeviceMeta       string
+	InvalidAddress        string
+	AddressRequired       string
+	DeviceOnline          string
+	DeviceOffline         string
+	EnterToSend           string
+	NewLine               string
+	Favorites             string
+	SearchModelsFmt       string
+	SearchFavModels       string
+	NoFavoriteModels      string
+	NoMatchingModels      string
 }
 
 var copyZH = copySet{
@@ -389,10 +385,6 @@ var copyZH = copySet{
 	ThemeModeSub:           "浅色、深色或跟随系统。",
 	ReasoningEffort:        "推理强度",
 	SessionProviderLocked:  "当前会话已锁定运行时，新建会话可切换",
-	EffortLow:              "Low",
-	EffortMedium:           "Medium",
-	EffortHigh:             "High",
-	EffortMax:              "Max",
 	NewSessionDefaultTitle: "新会话",
 	ToggleRemoteForm:       "配对远程主机",
 	OpenDirHint:            "打开",
@@ -408,73 +400,73 @@ var copyZH = copySet{
 	ProviderHostLabel:      "运行于主机",
 	ProviderInstalled:      "已安装",
 	ProviderNotInstalled:   "未安装",
-	NewChatOnSwitch:        "新会话",
-	DeleteSession:          "删除会话",
-	SwitchHost:             "切换主机",
-	NoSessionsYetHint:      "暂无会话",
-	RenameHost:             "重命名",
-	HostRenameHint:         "输入主机名称",
-	Save:                   "保存",
-	Cancel:                 "取消",
-	FieldName:              "名称",
-	FieldAddress:           "地址",
-	FieldToken:             "Token",
-	FieldFingerprint:       "证书指纹",
-	PairingCodeTab:         "配对码",
-	ManualTab:              "手动",
-	ShareHost:              "共享",
-	RemoteAccess:           "远程访问",
-	GeneratePairingCode:    "生成配对码",
-	PairedDevices:          "已配对设备",
-	Revoke:                 "撤销",
-	Enable:                 "开启",
-	Disable:                "关闭",
-	LocalEngineSection:     "本地 Engine",
-	LocalEngineAutoStart:   "启动客户端时启动",
-	LocalEngineStopOnExit:  "关闭客户端时退出",
-	RemoteHosts:            "远程主机",
-	EngineRunning:          "运行中",
-	EngineStopped:          "未启动",
-	StartEngine:            "启动",
-	StopEngine:             "停止",
-	StartLocalEngine:       "启动本地 Engine",
-	NoHostsConnected:       "未连接主机",
-	EngineStatus:           "状态",
-	MoreAgents:             "更多 Agent",
-	Install:                "安装",
-	Installing:             "安装中…",
-	AgentDisabled:          "已停用",
-	AgentReady:             "已就绪",
-	Configure:              "配置",
-	ExecutablePath:         "可执行文件路径",
-	ModelsSection:          "模型",
-	AddModel:               "添加",
-	AddModelHint:           "模型 ID",
-	RuntimeSection:         "运行环境",
-	NoHostForAgent:         "请先连接主机",
-	PathSaved:              "已保存",
-	OpenAgentSettings:      "配置 Agent…",
-	Copy:                   "复制",
-	AuthorizedDevices:      "已授权设备",
-	ThisDevice:             "此设备",
-	DeviceCountFmt:         "%d 台设备",
-	RevokeAccess:           "撤销授权",
-	RevokeOtherDevices:     "撤销其他设备",
-	CreatePairingCode:      "创建配对码",
-	DeviceName:             "设备名称",
-	Done:                   "完成",
-	LocalDeviceMeta:        "本机",
-	InvalidAddress:         "地址无效",
-	AddressRequired:        "请填写地址",
-	DeviceOnline:           "在线",
-	DeviceOffline:          "离线",
-	EnterToSend:            "回车发送",
-	NewLine:                "换行",
-	Favorites:              "收藏",
-	SearchModelsFmt:        "搜索 %s 模型…",
-	SearchFavModels:        "搜索收藏模型…",
-	NoFavoriteModels:       "暂无收藏模型",
-	NoMatchingModels:       "没有匹配的模型",
+
+	DeleteSession:         "删除会话",
+	SwitchHost:            "切换主机",
+	NoSessionsYetHint:     "暂无会话",
+	RenameHost:            "重命名",
+	HostRenameHint:        "输入主机名称",
+	Save:                  "保存",
+	Cancel:                "取消",
+	FieldName:             "名称",
+	FieldAddress:          "地址",
+	FieldToken:            "Token",
+	FieldFingerprint:      "证书指纹",
+	PairingCodeTab:        "配对码",
+	ManualTab:             "手动",
+	ShareHost:             "共享",
+	RemoteAccess:          "远程访问",
+	GeneratePairingCode:   "生成配对码",
+	PairedDevices:         "已配对设备",
+	Revoke:                "撤销",
+	Enable:                "开启",
+	Disable:               "关闭",
+	LocalEngineSection:    "本地 Engine",
+	LocalEngineAutoStart:  "启动客户端时启动",
+	LocalEngineStopOnExit: "关闭客户端时退出",
+	RemoteHosts:           "远程主机",
+	EngineRunning:         "运行中",
+	EngineStopped:         "未启动",
+	StartEngine:           "启动",
+	StopEngine:            "停止",
+	StartLocalEngine:      "启动本地 Engine",
+	NoHostsConnected:      "未连接主机",
+	EngineStatus:          "状态",
+	MoreAgents:            "更多 Agent",
+	Install:               "安装",
+	Installing:            "安装中…",
+	AgentDisabled:         "已停用",
+	AgentReady:            "已就绪",
+	Configure:             "配置",
+	ExecutablePath:        "可执行文件路径",
+	ModelsSection:         "模型",
+	AddModel:              "添加",
+	AddModelHint:          "模型 ID",
+	RuntimeSection:        "运行环境",
+	NoHostForAgent:        "请先连接主机",
+	PathSaved:             "已保存",
+	OpenAgentSettings:     "配置 Agent…",
+	Copy:                  "复制",
+	AuthorizedDevices:     "已授权设备",
+	ThisDevice:            "此设备",
+	DeviceCountFmt:        "%d 台设备",
+	RevokeAccess:          "撤销授权",
+	RevokeOtherDevices:    "撤销其他设备",
+	CreatePairingCode:     "创建配对码",
+	DeviceName:            "设备名称",
+	Done:                  "完成",
+	LocalDeviceMeta:       "本机",
+	InvalidAddress:        "地址无效",
+	AddressRequired:       "请填写地址",
+	DeviceOnline:          "在线",
+	DeviceOffline:         "离线",
+	EnterToSend:           "回车发送",
+	NewLine:               "换行",
+	Favorites:             "收藏",
+	SearchModelsFmt:       "搜索 %s 模型…",
+	SearchFavModels:       "搜索收藏模型…",
+	NoFavoriteModels:      "暂无收藏模型",
+	NoMatchingModels:      "没有匹配的模型",
 }
 
 var copyEN = copySet{
@@ -620,10 +612,6 @@ var copyEN = copySet{
 	ThemeModeSub:           "Light, dark, or match your system.",
 	ReasoningEffort:        "Reasoning effort",
 	SessionProviderLocked:  "Provider is fixed for this session — start a new session to switch",
-	EffortLow:              "Low",
-	EffortMedium:           "Medium",
-	EffortHigh:             "High",
-	EffortMax:              "Max",
 	NewSessionDefaultTitle: "New session",
 	ToggleRemoteForm:       "Pair remote host",
 	OpenDirHint:            "Open",
@@ -639,73 +627,73 @@ var copyEN = copySet{
 	ProviderHostLabel:      "Host environment",
 	ProviderInstalled:      "Installed",
 	ProviderNotInstalled:   "Not installed",
-	NewChatOnSwitch:        "New chat",
-	DeleteSession:          "Delete session",
-	SwitchHost:             "Switch host",
-	NoSessionsYetHint:      "No conversations yet",
-	RenameHost:             "Rename",
-	HostRenameHint:         "Enter host name",
-	Save:                   "Save",
-	Cancel:                 "Cancel",
-	FieldName:              "Name",
-	FieldAddress:           "Address",
-	FieldToken:             "Token",
-	FieldFingerprint:       "Fingerprint",
-	PairingCodeTab:         "Pairing code",
-	ManualTab:              "Manual",
-	ShareHost:              "Share",
-	RemoteAccess:           "Remote access",
-	GeneratePairingCode:    "New pairing code",
-	PairedDevices:          "Paired devices",
-	Revoke:                 "Revoke",
-	Enable:                 "Enable",
-	Disable:                "Disable",
-	LocalEngineSection:     "Local Engine",
-	LocalEngineAutoStart:   "Start on launch",
-	LocalEngineStopOnExit:  "Stop on quit",
-	RemoteHosts:            "Remote hosts",
-	EngineRunning:          "Running",
-	EngineStopped:          "Stopped",
-	StartEngine:            "Start",
-	StopEngine:             "Stop",
-	StartLocalEngine:       "Start local Engine",
-	NoHostsConnected:       "No connected host",
-	EngineStatus:           "Status",
-	MoreAgents:             "More Agents",
-	Install:                "Install",
-	Installing:             "Installing…",
-	AgentDisabled:          "Disabled",
-	AgentReady:             "Ready",
-	Configure:              "Configure",
-	ExecutablePath:         "Executable path",
-	ModelsSection:          "Models",
-	AddModel:               "Add",
-	AddModelHint:           "Model ID",
-	RuntimeSection:         "Runtime",
-	NoHostForAgent:         "Connect a host first",
-	PathSaved:              "Saved",
-	OpenAgentSettings:      "Configure Agents…",
-	Copy:                   "Copy",
-	AuthorizedDevices:      "Authorized devices",
-	ThisDevice:             "This device",
-	DeviceCountFmt:         "%d devices",
-	RevokeAccess:           "Revoke",
-	RevokeOtherDevices:     "Revoke others",
-	CreatePairingCode:      "Create pairing code",
-	DeviceName:             "Device name",
-	Done:                   "Done",
-	LocalDeviceMeta:        "Local",
-	InvalidAddress:         "Invalid address",
-	AddressRequired:        "Enter an address",
-	DeviceOnline:           "Online",
-	DeviceOffline:          "Offline",
-	EnterToSend:            "Enter to send",
-	NewLine:                "New line",
-	Favorites:              "Favorites",
-	SearchModelsFmt:        "Search %s models…",
-	SearchFavModels:        "Search favorite models…",
-	NoFavoriteModels:       "No favorite models",
-	NoMatchingModels:       "No matching models",
+
+	DeleteSession:         "Delete session",
+	SwitchHost:            "Switch host",
+	NoSessionsYetHint:     "No conversations yet",
+	RenameHost:            "Rename",
+	HostRenameHint:        "Enter host name",
+	Save:                  "Save",
+	Cancel:                "Cancel",
+	FieldName:             "Name",
+	FieldAddress:          "Address",
+	FieldToken:            "Token",
+	FieldFingerprint:      "Fingerprint",
+	PairingCodeTab:        "Pairing code",
+	ManualTab:             "Manual",
+	ShareHost:             "Share",
+	RemoteAccess:          "Remote access",
+	GeneratePairingCode:   "New pairing code",
+	PairedDevices:         "Paired devices",
+	Revoke:                "Revoke",
+	Enable:                "Enable",
+	Disable:               "Disable",
+	LocalEngineSection:    "Local Engine",
+	LocalEngineAutoStart:  "Start on launch",
+	LocalEngineStopOnExit: "Stop on quit",
+	RemoteHosts:           "Remote hosts",
+	EngineRunning:         "Running",
+	EngineStopped:         "Stopped",
+	StartEngine:           "Start",
+	StopEngine:            "Stop",
+	StartLocalEngine:      "Start local Engine",
+	NoHostsConnected:      "No connected host",
+	EngineStatus:          "Status",
+	MoreAgents:            "More Agents",
+	Install:               "Install",
+	Installing:            "Installing…",
+	AgentDisabled:         "Disabled",
+	AgentReady:            "Ready",
+	Configure:             "Configure",
+	ExecutablePath:        "Executable path",
+	ModelsSection:         "Models",
+	AddModel:              "Add",
+	AddModelHint:          "Model ID",
+	RuntimeSection:        "Runtime",
+	NoHostForAgent:        "Connect a host first",
+	PathSaved:             "Saved",
+	OpenAgentSettings:     "Configure Agents…",
+	Copy:                  "Copy",
+	AuthorizedDevices:     "Authorized devices",
+	ThisDevice:            "This device",
+	DeviceCountFmt:        "%d devices",
+	RevokeAccess:          "Revoke",
+	RevokeOtherDevices:    "Revoke others",
+	CreatePairingCode:     "Create pairing code",
+	DeviceName:            "Device name",
+	Done:                  "Done",
+	LocalDeviceMeta:       "Local",
+	InvalidAddress:        "Invalid address",
+	AddressRequired:       "Enter an address",
+	DeviceOnline:          "Online",
+	DeviceOffline:         "Offline",
+	EnterToSend:           "Enter to send",
+	NewLine:               "New line",
+	Favorites:             "Favorites",
+	SearchModelsFmt:       "Search %s models…",
+	SearchFavModels:       "Search favorite models…",
+	NoFavoriteModels:      "No favorite models",
+	NoMatchingModels:      "No matching models",
 }
 
 func stringsFor(l Lang) copySet {

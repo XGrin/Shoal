@@ -360,8 +360,8 @@ func (l *conversationLane) created(a *App, ss client.Session, draft string, chat
 	a.mountSession(ss.Key(), ss, nil, nil, false)
 	a.permission.Set(permission)
 	a.reasoningEffort.Set(effort)
-	a.normalizePermissionFor(a.currentHostPeek(), ss.Provider, ss)
-	opts.PermissionMode = a.resolveComposerPermission(a.currentHostPeek(), ss.Provider, ss, client.PermissionMode(a.permission.Peek()))
+	a.normalizePermissionFor(a.chatTargetHostPeek(), ss.Provider, ss)
+	opts.PermissionMode = a.resolveComposerPermission(a.chatTargetHostPeek(), ss.Provider, ss, client.PermissionMode(a.permission.Peek()))
 	a.draft.Set(draft)
 	a.compose.chats.Set(chats)
 	a.compose.files.Set(files)
@@ -387,7 +387,7 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 		a.lane = l
 		a.ctx = p.ctx
 		a.lang, a.themeMode, a.enterToSend = p.App.lang, p.themeMode, p.enterToSend
-		a.agentPrefs, a.getAgentPrefs, a.setAgentPrefs = p.agentPrefs, p.getAgentPrefs, p.setAgentPrefs
+		a.agentPrefs = p.agentPrefs
 		a.hosts, a.workspacesByH, a.sessionsByH = p.hosts, p.workspacesByH, p.sessionsByH
 		a.activeHost = myui.NewSignal(p.host)
 		a.draft, a.draftLocation, a.draftWorkspaceID = tab.draftText, tab.sideLocation, tab.workspaceID

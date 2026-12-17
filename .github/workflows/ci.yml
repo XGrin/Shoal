@@ -83,6 +83,12 @@ jobs:
           go vet ./...
           go tool mygo vet ./internal/ui
           bash scripts/ci/check-deps.sh
+      - name: Check Go reachability
+        run: |
+          tools=$(mktemp -d)
+          docker run --rm -v "$tools:/out" -e GOBIN=/out golang:1.27.3 \
+            go install golang.org/x/tools/cmd/deadcode@v0.52.0
+          PATH="$tools:$PATH" bash scripts/ci/check-deadcode.sh
       # A rerun only labels a failure as reproducing or intermittent; the job stays red either way.
       - name: Race tests with failure summary
         run: |

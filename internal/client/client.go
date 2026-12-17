@@ -40,9 +40,6 @@ type Client interface {
 
 	ReconnectHost(ctx context.Context, hostID string) error
 	RenameHost(hostID, name string) error
-	// SetHostConnState updates a host's connection state; used by prototype controls
-	// and tests to exercise offline, reconnecting, and auth-failure UX paths.
-	SetHostConnState(hostID string, state ConnState, errMsg string) error
 
 	Subscribe(fn func(Event)) (unsubscribe func())
 }
@@ -69,7 +66,7 @@ type AttachmentReader interface {
 // ConnStateSimulator is optionally implemented by mock clients that expose
 // prototype disconnect/auth-error simulation controls in the UI.
 type ConnStateSimulator interface {
-	SupportsConnSimulation() bool
+	SetHostConnState(hostID string, state ConnState, errMsg string) error
 }
 
 // IdentityResetter is optionally implemented by EngineClient to allow explicit re-pairing

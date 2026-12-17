@@ -33,7 +33,7 @@ func TestSubagentWakeRecoversBeforeItStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parentTurn, _, _, _, err := st.StartTurnTx("test", protocol.TurnStartParams{
+	parentTurn, _, _, _, err := st.StartUserTurn("test", protocol.TurnStartParams{
 		SessionID: parent.ID, Input: protocol.TurnInput{Text: "delegate"},
 	})
 	if err != nil {
@@ -106,7 +106,7 @@ func TestSubagentWakeFailurePreservesDeliveryAndApprovalExpiryRestoresRunning(t 
 	if _, err := st.GetWorkspace(scratchWorkspaceID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetWorkspace(scratch) = %v, want ErrNotFound", err)
 	}
-	if _, err := st.ListSessions(scratchWorkspaceID, 50, 0); !errors.Is(err, ErrNotFound) {
+	if _, err := st.ListSessionsByParams(protocol.SessionListParams{WorkspaceID: scratchWorkspaceID, Limit: 50}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ListSessions(scratch) = %v, want ErrNotFound", err)
 	}
 
@@ -118,7 +118,7 @@ func TestSubagentWakeFailurePreservesDeliveryAndApprovalExpiryRestoresRunning(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	parentTurn, _, _, _, err := st.StartTurnTx("test", protocol.TurnStartParams{
+	parentTurn, _, _, _, err := st.StartUserTurn("test", protocol.TurnStartParams{
 		SessionID: parent.ID, Input: protocol.TurnInput{Text: "delegate"},
 	})
 	if err != nil {
@@ -168,7 +168,7 @@ func TestSubagentWakeFailurePreservesDeliveryAndApprovalExpiryRestoresRunning(t 
 	}
 
 	// ListSessions single-query projection must report WaitingForSubagents=true on idle parent.
-	listed, err := st.ListSessions(ws.ID, 50, 0)
+	listed, err := st.ListSessionsByParams(protocol.SessionListParams{WorkspaceID: ws.ID, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestStopSubagentsScopedToActiveParentTurnAndDeleteProtection(t *testing.T) 
 	}
 
 	// Turn 1 spawns child1 and finishes, leaving child1 running in the background.
-	t1, _, _, _, err := st.StartTurnTx("cli", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "turn1"}})
+	t1, _, _, _, err := st.StartUserTurn("cli", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "turn1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,13 +261,13 @@ func TestStopSubagentsScopedToActiveParentTurnAndDeleteProtection(t *testing.T) 
 	}
 
 	// Parent cannot be deleted while child1 is still active.
-	if err := st.DeleteSession(parent.ID); !errors.Is(err, ErrSessionBusy) {
+	if _, _, err := st.DeleteSessionTreeWithCWDs(parent.ID); !errors.Is(err, ErrSessionBusy) {
 		t.Fatalf("expected ErrSessionBusy deleting parent with active subagent, got %v", err)
 	}
 
 	// Follow-up Turn 2 spawns child2, then user cancels Turn 2.
 	// StopSubagentsTx must ONLY stop child2 (spawned by Turn 2) and preserve child1 (spawned by Turn 1).
-	t2, _, _, _, err := st.StartTurnTx("cli", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "turn2"}})
+	t2, _, _, _, err := st.StartUserTurn("cli", protocol.TurnStartParams{SessionID: parent.ID, Input: protocol.TurnInput{Text: "turn2"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestStopSubagentsScopedToActiveParentTurnAndDeleteProtection(t *testing.T) 
 	}
 
 	// Once all subagents are terminal, deleting parent removes parent and both finished children cleanly.
-	deletedIDs, err := st.DeleteSessionTree(parent.ID)
+	deletedIDs, _, err := st.DeleteSessionTreeWithCWDs(parent.ID)
 	if err != nil {
 		t.Fatalf("DeleteSessionTree failed after subagents finished: %v", err)
 	}

@@ -286,7 +286,7 @@ func TestSidebarMoveClearsSnooze(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
 	x := client.SessionKey{HostID: "h", SessionID: "one"}
 	y := client.SessionKey{HostID: "h", SessionID: "two"}
-	a.saveSidebar(client.SidebarPrefs{Sections: []client.SidebarSection{{Name: "team"}}, Pinned: []client.SessionKey{x, x, y}})
+	a.saveSidebar(client.SidebarPrefs{Sections: []client.SidebarSection{{Host: x.HostID, Name: "team"}}, Pinned: []client.SessionKey{x, x, y}})
 	a.snooze(x, time.Now().Add(time.Hour))
 	a.movePin(x, y)
 	p := a.sidebarPrefs.Peek()
@@ -416,7 +416,7 @@ func TestSidebarBackDoesNotRestorePhantomBootstrapDraftOrUnavailableProvider(t *
 		if hosts[i].ID == initial.HostID {
 			hosts[i].Providers = []client.ProviderCapability{
 				{Provider: client.ProviderClaude, Available: false},
-				{Provider: client.ProviderCodex, Available: true, Models: []string{"gpt-5.4"}},
+				{Provider: client.ProviderCodex, Available: true, ModelCatalog: []client.ModelInfo{{ID: "gpt-5.4"}}},
 			}
 		}
 	}
@@ -585,13 +585,13 @@ func TestSidebarRevealMotion(t *testing.T) {
 func TestActivitySettingsAndBehavior(t *testing.T) {
 	dir := t.TempDir()
 	store := client.NewPrefsStore(dir)
-	// Legacy JSON without workingShelf must default WorkingShelf=true and clamp negative ArchiveAfterDays.
+	// Device settings exclude the Engine archive policy.
 	if err := os.WriteFile(filepath.Join(dir, "prefs.json"), []byte(`{"sidebar":{"recent":true,"archiveAfterDays":-3}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	loaded := store.LoadSidebar()
 	if !loaded.Recent || !loaded.WorkingShelf || loaded.ArchiveAfterDays != 0 {
-		t.Fatalf("legacy sidebar defaults = %+v", loaded)
+		t.Fatalf("device sidebar defaults = %+v", loaded)
 	}
 
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, SidebarStore: store})
@@ -647,7 +647,7 @@ func TestActivitySettingsAndBehavior(t *testing.T) {
 	}
 	a.flushSidebar()
 	persisted := client.NewPrefsStore(dir).LoadSidebar()
-	if !persisted.Recent || !persisted.WorkingShelf || persisted.ArchiveAfterDays != 7 {
+	if !persisted.Recent || !persisted.WorkingShelf || persisted.ArchiveAfterDays != 0 || a.sidebarPrefs.Peek().ArchiveAfterDays != 7 {
 		t.Fatalf("persisted activity prefs = %+v", persisted)
 	}
 
@@ -1468,11 +1468,6 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	defer close(c.reply)
 	a := NewApp(c, Options{Lang: LangZH})
 	a.createSession("local-mac", "", false)
-	hosts := slices.Clone(a.hosts.Peek())
-	for i := range hosts {
-		hosts[i].SupportsSessionLocations = true
-	}
-	a.hosts.Set(hosts)
 	ws := a.currentWorkspace()
 	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
@@ -1818,5 +1813,92 @@ func TestSidebarBranchOption(t *testing.T) {
 	toggle()
 	if !tt.HasText("infra-tools · macOS · feat/ui") {
 		t.Fatal("the branch option on did not bring the branch back")
+	}
+}
+
+func TestSectionHostFollowsConversation(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	chat := a.activeKey.Peek()
+	const other = "nas-linux"
+	if chat.HostID == "" || chat.HostID == other {
+		t.Fatal(chat)
+	}
+	a.settingsHost.Set(other)
+	a.saveSidebar(client.SidebarPrefs{Sections: []client.SidebarSection{{Host: other, Name: "新建分区"}, {Host: other, Name: "评审"}}})
+	settleFrames(tt)
+	a.createSidebarSection()
+	settleFrames(tt)
+	got := a.sidebarPrefs.Peek().Sections
+	if len(got) != 3 || got[2].Host != chat.HostID || got[2].Name != "新建分区" {
+		t.Fatalf("new section: %+v", got)
+	}
+	tt.Type("评审")
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	a.assignSection(chat, "评审")
+	got = a.sidebarPrefs.Peek().Sections
+	if got[2].Name != "评审" || !slices.Equal(got[2].Sessions, []client.SessionKey{chat}) || len(got[1].Sessions) != 0 {
+		t.Fatalf("rename and assign: %+v", got)
+	}
+	a.createSidebarSection()
+	settleFrames(tt)
+	tt.Type("评审")
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	got = a.sidebarPrefs.Peek().Sections
+	if len(got) != 4 || got[3].Name != "新建分区" || got[3].Host != chat.HostID {
+		t.Fatalf("duplicate rename on same host: %+v", got)
+	}
+}
+
+func TestMissingHostDoesNotRedirect(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	a.activeKey.Set(client.SessionKey{HostID: "gone", SessionID: "same"})
+	a.settingsHost.Set("gone")
+	if a.chatTargetHostPeek().ID != "" || a.settingsTargetHostPeek().ID != "" {
+		t.Error("missing selection redirected to another host")
+	}
+	a.createSidebarSection()
+	if len(a.sidebarPrefs.Peek().Sections) != 0 {
+		t.Error("created a section on another host")
+	}
+	a.activeKey.Set(client.SessionKey{})
+	a.activeHost.Set("nas-linux")
+	if got := a.chatTargetHostPeek().ID; got != "nas-linux" {
+		t.Fatal(got)
+	}
+}
+
+func TestDraftWorkspaceIsScopedToHost(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	const remote = "nas-linux"
+	a.draftWorkspaceID.Set("same")
+	a.workspacesByH.Set(map[string][]client.Workspace{
+		a.activeHost.Peek(): {{ID: "same"}},
+		remote:              {{ID: "first", HostID: remote}, {ID: "same", HostID: remote}},
+	})
+	a.createSession(remote, "", false)
+	if got := a.draftWorkspaceID.Peek(); got != "first" {
+		t.Errorf("inherited a different host's workspace: %q", got)
+	}
+	a.draftWorkspaceID.Set("gone")
+	if ws := a.currentWorkspace(); ws.ID != "" {
+		t.Errorf("missing workspace resolved to %s", ws.ID)
+	}
+	a.draftWithoutProject("gone", false)
+	if a.activeHost.Peek() != remote {
+		t.Error("switched draft to missing host")
+	}
+}
+
+func TestForgetSectionScope(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	a.saveSidebar(client.SidebarPrefs{Sections: []client.SidebarSection{{Host: "a", Name: "work"}, {Host: "b", Name: "work"}}})
+	a.forgetSidebarScope("a", "")
+	if got := a.sidebarPrefs.Peek().Sections; len(got) != 1 || got[0].Host != "b" {
+		t.Fatalf("sections after removing a: %+v", got)
 	}
 }

@@ -40,7 +40,7 @@ func deadlineEngine(t *testing.T) (*Engine, *liveSession, *deadlineSession, prot
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _, _, _, err := e.store.StartTurnTx("client", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "inspect"}})
+	turn, _, _, _, err := e.store.StartUserTurn("client", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "inspect"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestApprovalDeadlinesRejectEachRequest(t *testing.T) {
 			t.Fatalf("provider is still waiting for: %v", want)
 		}
 	}
-	snap, err := e.store.GetSessionSnapshot(first.SessionID, 50, 0)
+	snap, err := e.store.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: first.SessionID, ItemLimit: 50})
 	if err != nil || len(snap.PendingApprovals) != 0 || snap.ActiveTurn == nil || snap.ActiveTurn.State != protocol.TurnRunning {
 		t.Fatalf("expired snapshot: %+v err=%v", snap, err)
 	}
@@ -109,7 +109,7 @@ func TestApprovalDeadlinePreservesOtherRequests(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("deadline never rejected the first request")
 	}
-	snap, err := e.store.GetSessionSnapshot(first.SessionID, 50, 0)
+	snap, err := e.store.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: first.SessionID, ItemLimit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestApprovalDeadlinePreservesOtherRequests(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("second decision never reached provider")
 	}
-	snap, err = e.store.GetSessionSnapshot(first.SessionID, 50, 0)
+	snap, err = e.store.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: first.SessionID, ItemLimit: 50})
 	if err != nil || len(snap.PendingApprovals) != 0 || snap.ActiveTurn == nil || snap.ActiveTurn.State != protocol.TurnRunning {
 		t.Fatalf("resolved snapshot: %+v err=%v", snap, err)
 	}

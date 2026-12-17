@@ -163,7 +163,7 @@ func TestLocalBranchSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, err = e.store.StartTurnTx("test", turn); !errors.Is(err, storage.ErrSessionBusy) {
+	if _, _, _, _, err = e.store.StartUserTurn("test", turn); !errors.Is(err, storage.ErrSessionBusy) {
 		t.Fatalf("turn during switch: %v", err)
 	}
 	if _, err = e.CreateSession(p); !errors.Is(err, storage.ErrSessionBusy) {
@@ -178,7 +178,7 @@ func TestLocalBranchSession(t *testing.T) {
 		}
 	}
 	git("branch", "free")
-	if _, _, _, _, err = e.store.StartTurnTx("test", turn); err != nil {
+	if _, _, _, _, err = e.store.StartUserTurn("test", turn); err != nil {
 		t.Fatal(err)
 	}
 	p.WorktreeBase = "refs/heads/free"

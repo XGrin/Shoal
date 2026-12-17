@@ -3,83 +3,14 @@ package ui
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
-
-type modelChoice struct {
-	provider client.Provider
-	model    string
-	label    string
-	descZH   string
-	descEN   string
-}
-
-var modelChoices = []modelChoice{
-	{provider: client.ProviderClaude, model: "claude-sonnet-4.6", label: "claude-sonnet-4.6", descZH: "均衡速度与代码推理", descEN: "Balanced speed and coding"},
-	{provider: client.ProviderClaude, model: "claude-opus-4.6", label: "claude-opus-4.6", descZH: "深度复杂架构与重构", descEN: "Deep reasoning and architecture"},
-	{provider: client.ProviderCodex, model: "gpt-5.4", label: "gpt-5.4", descZH: "旗舰编码与自主代理", descEN: "Flagship coding agent"},
-	{provider: client.ProviderCodex, model: "gpt-5.4-mini", label: "gpt-5.4-mini", descZH: "高速轻量日常任务", descEN: "Fast lightweight iteration"},
-}
-
-func modelDescription(cp copySet, model string, lang Lang) string {
-	low := strings.ToLower(model)
-	for _, mc := range modelChoices {
-		if strings.EqualFold(mc.model, model) {
-			if lang == LangEN {
-				return mc.descEN
-			}
-			return mc.descZH
-		}
-	}
-	switch {
-	case strings.Contains(low, "opus"):
-		if lang == LangEN {
-			return "Deep reasoning and complex tasks"
-		}
-		return "深度推理与复杂任务"
-	case strings.Contains(low, "mini"), strings.Contains(low, "haiku"), strings.Contains(low, "flash"):
-		if lang == LangEN {
-			return "Fast everyday responses"
-		}
-		return "快速轻量响应"
-	default:
-		_ = cp
-		if lang == LangEN {
-			return "General-purpose coding model"
-		}
-		return "通用编码与分析模型"
-	}
-}
-
-func effortIndex(v float64) int {
-	idx := int(math.Round(v))
-	if idx < 0 {
-		return 0
-	}
-	if idx > 3 {
-		return 3
-	}
-	return idx
-}
-
-func effortLabel(cp copySet, v float64) string {
-	switch effortIndex(v) {
-	case 0:
-		return cp.EffortLow
-	case 1:
-		return cp.EffortMedium
-	case 3:
-		return cp.EffortMax
-	default:
-		return cp.EffortHigh
-	}
-}
 
 type composerDockMetrics struct {
 	dockHeight      *myui.Signal[float32]
@@ -349,7 +280,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					})
 					myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Justify(s.End), s.When(showLabels, s.NoShrink(true))).Children(func() {
 						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
-							a.modelPickerButton(func() bool { return showLabels() || a.currentHost().ConnState == client.ConnConnected })
+							a.modelPickerButton(func() bool { return showLabels() || a.chatTargetHost().ConnState == client.ConnConnected })
 						})
 						myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, a.contextMeter)
 					})
@@ -396,7 +327,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 // when the active session's host is disconnected (zero top alert banners).
 func (a *App) composerOfflineAction(mode layoutMode, showLabels func() bool) {
 	myui.Dynamic(func() {
-		h := a.currentHost()
+		h := a.chatTargetHost()
 		if h.ID == "" || h.ConnState == client.ConnConnected {
 			return
 		}
@@ -441,7 +372,7 @@ func (a *App) approvalDock() {
 		}
 		ap := row.approval
 		cp := a.str()
-		offline := a.currentHost().ConnState != client.ConnConnected
+		offline := a.chatTargetHost().ConnState != client.ConnConnected
 
 		myui.Column().Style(
 			s.Width(s.Fill), s.Padding(12, 14), s.Radius(14), s.Gap(8),
@@ -569,52 +500,25 @@ func permMeta(cp copySet, mode client.PermissionMode) (*myui.SVG, string, string
 	}
 }
 
-func (a *App) supportedPermissionModes(h client.Host, prov client.Provider) []client.PermissionMode {
-	for _, cap := range h.Providers {
-		if cap.Provider == prov {
-			return cap.EffectivePermissionModes()
-		}
-	}
-	switch prov {
-	case client.ProviderCodex:
-		return []client.PermissionMode{client.PermAsk, client.PermWorkspaceWrite, client.PermAuto, client.PermFullAccess}
-	case client.ProviderPi:
-		return []client.PermissionMode{client.PermAsk, client.PermWorkspaceWrite, client.PermFullAccess}
-	default:
-		return []client.PermissionMode{client.PermAsk}
-	}
-}
-
 func (a *App) availablePermissionModes(h client.Host, prov client.Provider, session client.Session) []client.PermissionMode {
-	supported := a.supportedPermissionModes(h, prov)
-	if session.ParentSessionID != "" {
-		var candidates []client.PermissionMode
-		if (prov == client.ProviderCodex || prov == client.ProviderPi) && !slices.Contains(supported, client.PermReadOnly) {
-			candidates = append(candidates, client.PermReadOnly)
-		}
-		candidates = append(candidates, supported...)
-		out := make([]client.PermissionMode, 0, len(candidates))
-		for _, m := range candidates {
-			if session.PermissionMode.AllowsChild(m) {
-				out = append(out, m)
+	cap := h.Capability(prov)
+	modes := make([]client.PermissionMode, 0, len(cap.PermissionModes))
+	for _, mode := range cap.PermissionModes {
+		if session.ParentSessionID != "" {
+			if !session.PermissionMode.AllowsChild(mode) {
+				continue
 			}
+		} else if mode == client.PermReadOnly && session.PermissionMode != client.PermReadOnly {
+			continue
 		}
-		if len(out) == 0 && session.PermissionMode != "" {
-			return []client.PermissionMode{session.PermissionMode}
-		}
-		return out
+		modes = append(modes, mode)
 	}
-	if session.PermissionMode == client.PermReadOnly &&
-		(prov == client.ProviderCodex || prov == client.ProviderPi) &&
-		!slices.Contains(supported, client.PermReadOnly) {
-		return append([]client.PermissionMode{client.PermReadOnly}, supported...)
-	}
-	return supported
+	return modes
 }
 
 func (a *App) resolveComposerPermission(h client.Host, prov client.Provider, session client.Session, cur client.PermissionMode) client.PermissionMode {
 	modes := a.availablePermissionModes(h, prov, session)
-	if next, ok := client.DowngradePermissionMode(cur, modes); ok {
+	if next, ok := protocol.DowngradePermissionMode(cur, modes); ok {
 		return next
 	}
 	// Never silently escalate an active read-only selection (e.g., narrowed subagent)
@@ -622,7 +526,7 @@ func (a *App) resolveComposerPermission(h client.Host, prov client.Provider, ses
 	if cur == client.PermReadOnly && session.ID != "" {
 		return cur
 	}
-	return client.NormalizePermissionMode(cur, modes)
+	return protocol.NormalizePermissionMode(cur, modes)
 }
 
 func (a *App) normalizePermissionFor(h client.Host, prov client.Provider, session client.Session) {
@@ -777,16 +681,11 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 				if !prefs.IsProviderEnabled(spec.provider) {
 					continue
 				}
-				installed, cap := a.providerStatusForHost(h, spec.provider)
-				if !installed {
+				cap := h.Capability(spec.provider)
+				if !cap.Available {
 					continue
 				}
-				var enabled []client.ModelInfo
-				for _, mi := range a.allModelInfosForProvider(spec, cap, prefs) {
-					if prefs.IsModelEnabled(spec.provider, mi.ID) {
-						enabled = append(enabled, mi)
-					}
-				}
+				enabled := prefs.EnabledModels(cap)
 				if len(enabled) > 0 {
 					groups = append(groups, agentGroup{spec: spec, models: enabled})
 				}
@@ -882,9 +781,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 				curProv := client.Provider(a.provider.Get())
 				curModel := a.model.Get()
 				activeSess := a.activeSess.Get()
-				hasMessages := len(a.rows.Get()) > 0
 				h := a.chatTargetHost()
-				canSwitchProvider := h.SupportsProviderSwitch || a.supportsConnSimulation()
 				prefs := a.agentsForHost(h.ID)
 				cp := a.str()
 				q := strings.ToLower(strings.TrimSpace(debouncedModelQuery.Get()))
@@ -907,26 +804,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 						a.reasoningEffort.Set(float64(idx))
 					}
 					a.modelMenuOpen.Set(false)
-					if !canSwitchProvider && activeSess.ID != "" && hasMessages && activeSess.Provider != prov {
-						nextPerm := a.resolveComposerPermission(h, prov, client.Session{}, client.PermissionMode(a.permission.Peek()))
-						if a.lane != nil {
-							p := a.lane.panel
-							p.openDraftSideChatTab()
-							if tab := p.state.findSideChat(""); tab != nil {
-								tab.provider, tab.draftModel = prov, mi.ID
-								if draft := tab.conversation; draft != nil {
-									draft.provider.Set(string(prov))
-									draft.model.Set(mi.ID)
-									draft.permission.Set(string(nextPerm))
-								}
-							}
-							return
-						}
-						a.createSession(activeSess.HostID, activeSess.WorkspaceID, false)
-						a.provider.Set(string(prov))
-						a.model.Set(mi.ID)
-						a.permission.Set(string(nextPerm))
-					}
+
 				}
 
 				myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
@@ -941,7 +819,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 
 					groups := collectGroups(h, prefs)
 					if len(groups) == 0 {
-						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", "", false, false, func() {
+						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", false, false, func() {
 							a.modelMenuOpen.Set(false)
 							a.visitSettings(settingsSecProviders)
 						}, nil)
@@ -986,18 +864,13 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 					for _, ent := range visible {
 						ent := ent
 						checked := curProv == ent.prov && curModel == ent.mi.ID
-						startsNew := !canSwitchProvider && activeSess.ID != "" && hasMessages && activeSess.Provider != ent.prov
-						badge := ""
-						if startsNew {
-							badge = cp.NewChatOnSwitch
-						}
 						title := ent.mi.DisplayName
 						if title == "" {
 							title = ent.mi.ID
 						}
 						subProv := formatSubProvider(ent.mi.Provider)
 						fav := prefs.IsModelFavorite(ent.prov, ent.mi.ID)
-						compactModelRow(ent.prov, title, subProv, badge, checked, fav, func() {
+						compactModelRow(ent.prov, title, subProv, checked, fav, func() {
 							pickModel(ent.prov, ent.mi)
 						}, func() {
 							a.toggleFavoriteModel(ent.prov, ent.mi.ID)
@@ -1062,11 +935,10 @@ func formatEffortName(raw string) string {
 	}
 }
 
-func compactModelRow(prov client.Provider, title, subProvider, badge string, active, favorite bool, onClick, onToggleFav func()) {
+func compactModelRow(prov client.Provider, title, subProvider string, active, favorite bool, onClick, onToggleFav func()) {
 	weight := s.Regular
 	if active {
 		weight = s.Medium
-		badge = ""
 	}
 	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
@@ -1077,7 +949,7 @@ func compactModelRow(prov client.Provider, title, subProvider, badge string, act
 		body := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 			s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
-		).Focusable().Role(myui.RoleButton).Label(title).Description(subProvider).Description(badge).OnClick(onClick)
+		).Focusable().Role(myui.RoleButton).Label(title).Description(subProvider).OnClick(onClick)
 		body.Children(func() {
 			agentMark(prov, 14.5)
 			myui.Text(title).Style(s.FontSize(13), s.FontWeight(weight), s.MaxLines(1), s.NoShrink(false))
@@ -1087,13 +959,7 @@ func compactModelRow(prov client.Provider, title, subProvider, badge string, act
 			myui.Box().Style(s.Grow(1), s.MinWidth(0))
 			if active {
 				glyph(icCheck, 14, colBarInk)
-			} else if badge != "" {
-				myui.Row().Style(
-					s.Padding(1, 6), s.Radius(5), s.Background(colSurfaceSubtle),
-					s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
-				).Children(func() {
-					myui.Text(badge).Style(s.FontSize(10), s.TextColor(colTextTertiary))
-				})
+
 			}
 		})
 		if onToggleFav != nil {
@@ -1336,20 +1202,6 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 			p.Fill(thumbRect, thumbBg, 4.5)
 			p.Border(thumbRect, thumbEdge, 1, 4.5)
 			p.Line(thumbCenterX, thumbRect.Y+4.5, thumbCenterX, thumbRect.Y+thumbRect.H-4.5, 1.2, thumbNotch)
-		})
-	})
-}
-
-func popDisabledRow(title, subtitle string) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Padding(7, 10), s.Radius(7), s.Gap(10), s.Opacity(0.55),
-	).Children(func() {
-		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-			myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1))
-			if subtitle != "" {
-				myui.Text(subtitle).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(2))
-			}
 		})
 	})
 }

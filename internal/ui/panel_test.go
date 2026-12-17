@@ -845,7 +845,7 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	}, 320, 640)
 	defer ttN.Close()
 	settleFrames(ttN)
-	h := narrowApp.currentHostPeek()
+	h := narrowApp.chatTargetHostPeek()
 	if err := narrowMock.SetHostConnState(h.ID, client.ConnOffline, "offline"); err != nil {
 		t.Fatalf("SetHostConnState: %v", err)
 	}

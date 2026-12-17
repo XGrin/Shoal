@@ -29,11 +29,6 @@ func TestPhoneLocationPages(t *testing.T) {
 	defer close(c.reply)
 	a := NewApp(c, Options{Lang: LangZH})
 	a.createSession("local-mac", "", false)
-	hosts := append([]client.Host(nil), a.hosts.Peek()...)
-	for i := range hosts {
-		hosts[i].SupportsSessionLocations = true
-	}
-	a.hosts.Set(hosts)
 	ws := a.currentWorkspace()
 	branches := []string{"main", "fix/mobile"}
 	for i := 0; i < 100; i++ {

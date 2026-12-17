@@ -14,19 +14,13 @@ import (
 )
 
 const (
-	JSONRPCVersion       = "2.0"
-	ProtocolMajor        = 1
-	ProtocolMinor        = 11
-	WorktreeCleanupMinor = 6
-	PanelMinor           = 5
-	ComposerMinor        = 4
-	ProviderSwitchMinor  = 1
-	SessionLocationMinor = 2
-	DelegationMinor      = 3
-	EventSchemaV1        = 1
+	JSONRPCVersion = "2.0"
+	ProtocolMajor  = 2
+	ProtocolMinor  = 0
+	EventSchemaV1  = 1
 )
 
-// RPC method names (v1 Shoal wire contract, strictly separate from provider protocols).
+// RPC method names (Shoal wire contract, strictly separate from provider protocols).
 const (
 	MethodSystemHello        = "system.hello"
 	MethodSystemShutdown     = "system.shutdown"
@@ -160,15 +154,6 @@ func (m PermissionMode) AllowsChild(child PermissionMode) bool {
 	return child.Rank() <= m.Rank()
 }
 
-// DefaultPermissionModes synthesizes supported runtime modes when a legacy Engine
-// or test double omits Capabilities.PermissionModes.
-func DefaultPermissionModes(fullAccess bool) []PermissionMode {
-	if fullAccess {
-		return []PermissionMode{PermAsk, PermWorkspaceWrite, PermFullAccess}
-	}
-	return []PermissionMode{PermAsk, PermWorkspaceWrite}
-}
-
 func lowestPermissionMode(supported []PermissionMode) PermissionMode {
 	var lowest PermissionMode
 	lowestRank := 1000
@@ -193,9 +178,7 @@ func DowngradePermissionMode(mode PermissionMode, supported []PermissionMode) (P
 	if !mode.Valid() {
 		return "", false
 	}
-	if len(supported) == 0 {
-		return mode, true
-	}
+
 	if slices.Contains(supported, mode) {
 		return mode, true
 	}
@@ -345,39 +328,16 @@ type Capabilities struct {
 	Resume          bool             `json:"resume"`
 	Cancel          bool             `json:"cancel"`
 	Approvals       bool             `json:"approvals"`
-	FullAccess      bool             `json:"full_access,omitempty"`
-	PermissionModes []PermissionMode `json:"permission_modes,omitempty"`
+	PermissionModes []PermissionMode `json:"permission_modes"`
 	Streaming       bool             `json:"streaming"`
 	ReasoningEffort bool             `json:"reasoning_effort,omitempty"`
-	Models          []string         `json:"models,omitempty"`
-	ModelCatalog    []ModelInfo      `json:"model_catalog,omitempty"`
+	ModelCatalog    ModelCatalog     `json:"model_catalog,omitempty"`
 	Detail          string           `json:"detail,omitempty"`
 }
 
-// EffectivePermissionModes returns the provider's advertised interactive runtime modes,
-// falling back to provider/FullAccess-derived modes for legacy Engines that omit permission_modes.
-func (c Capabilities) EffectivePermissionModes() []PermissionMode {
-	if len(c.PermissionModes) > 0 {
-		out := make([]PermissionMode, len(c.PermissionModes))
-		copy(out, c.PermissionModes)
-		return out
-	}
-	if c.Provider == ProviderClaude || c.Provider == ProviderACP {
-		return []PermissionMode{PermAsk}
-	}
-	return DefaultPermissionModes(c.FullAccess)
-}
-
-// SupportsPermissionMode reports whether this provider enforces mode (including internal
-// read-only subagent/legacy sessions on providers that support read-only isolation).
+// SupportsPermissionMode checks the adapter's explicit execution capabilities.
 func (c Capabilities) SupportsPermissionMode(mode PermissionMode) bool {
-	if !mode.Valid() {
-		return false
-	}
-	if mode == PermReadOnly {
-		return slices.Contains(c.PermissionModes, PermReadOnly) || c.Provider == ProviderCodex || c.Provider == ProviderPi
-	}
-	return slices.Contains(c.EffectivePermissionModes(), mode)
+	return mode.Valid() && slices.Contains(c.PermissionModes, mode)
 }
 
 // HelloParams is sent by clients on system.hello for protocol version negotiation.
@@ -398,6 +358,12 @@ type HelloResult struct {
 	ProtocolMajor int            `json:"protocol_major"`
 	ProtocolMinor int            `json:"protocol_minor"`
 	Providers     []Capabilities `json:"providers"`
+}
+
+// IsPlaceholderTitle reports whether a session title is still an unset default placeholder.
+func IsPlaceholderTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	return t == "" || strings.EqualFold(t, "New session") || t == "新会话"
 }
 
 // Workspace represents a host directory registered on an Engine.

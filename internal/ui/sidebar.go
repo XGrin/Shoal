@@ -131,7 +131,7 @@ func (a *App) toggleFold(key client.SidebarGroupKey, value bool) {
 
 func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs client.SidebarPrefs, folded bool, depth int, last bool) {
 	pad := float32(5 + depth*21)
-	if strings.HasPrefix(g.key.Section, "custom:") && a.sectionEditing.Get() == g.key.Host+"\x00"+g.name {
+	if strings.HasPrefix(g.key.Section, "custom:") && a.sectionEditing.Get() == g.key {
 		a.sectionEditor(g)
 		return
 	}
@@ -228,7 +228,7 @@ func (a *App) desktopSidebar() {
 			sidebarActionRow(icPull, func() string { return sidePullRequests[a.lang.Get()] }, "", func() {
 				a.openProjectReviews()
 			})
-			myui.Show(func() bool { return len(a.workspacesByH.Get()[a.activeHost.Get()]) == 0 }, func() {
+			myui.Show(func() bool { return len(a.workspacesByH.Get()[a.chatTargetHost().ID]) == 0 }, func() {
 				sidebarActionRow(icFolderPlus, func() string { return a.str().AddProject }, shiftedShortcut("N"), func() { a.openProjectPicker("", true, false) })
 			})
 		})
@@ -515,12 +515,12 @@ func (a *App) desktopSidebar() {
 
 				sectionSlot := func(g sidebarGroup, body func()) {
 					slot := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true)).OnDrop(func(key client.SessionKey, _ myui.Point) {
-						if g.key.Host == "" || g.key.Host == key.HostID {
+						if g.key.Host == key.HostID {
 							a.assignSection(key, g.name)
 						}
 					})
 					sidebarDropGap(slot, expanded, func(source client.SessionKey) int {
-						if slices.ContainsFunc(g.sessions, func(sess client.Session) bool { return sess.Key() == source }) {
+						if source.HostID != g.key.Host || slices.ContainsFunc(g.sessions, func(sess client.Session) bool { return sess.Key() == source }) {
 							return 0
 						}
 						return 1
@@ -615,7 +615,7 @@ func (a *App) desktopSidebar() {
 							})
 						} else {
 							wrap.OnDrop(func(source client.SessionKey, _ myui.Point) {
-								if g.key.Host == "" || g.key.Host == source.HostID {
+								if g.key.Host == source.HostID {
 									a.assignSection(source, g.name)
 								}
 							})
@@ -1096,19 +1096,32 @@ func (a *App) sessionTitleEditor(renamer sessionRenamer, key client.SessionKey, 
 func (a *App) startSectionEdit(host, name string) {
 	a.sectionEditName.Set(name)
 	a.sectionEditFresh = true
-	a.sectionEditing.Set(host + "\x00" + name)
+	a.sectionEditing.Set(sectionKey(host, name))
+}
+
+func sectionKey(host, name string) client.SidebarGroupKey {
+	return client.SidebarGroupKey{Host: host, Section: "custom:" + name}
+}
+
+func sectionIndex(sections []client.SidebarSection, host, name string) int {
+	return slices.IndexFunc(sections, func(sec client.SidebarSection) bool { return sec.Host == host && sec.Name == name })
 }
 
 func (a *App) createSidebarSection() {
+	host := a.chatTargetHostPeek().ID
+	if host == "" {
+		a.setClientErr(client.ErrHostNotFound)
+		return
+	}
 	p := a.sidebarPrefs.Peek()
 	base := [2]string{"新建分区", "New section"}[a.lang.Peek()]
 	name := base
-	for n := 2; slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return sec.Name == name }); n++ {
+	for n := 2; sectionIndex(p.Sections, host, name) >= 0; n++ {
 		name = fmt.Sprintf("%s %d", base, n)
 	}
-	p.Sections = append(slices.Clone(p.Sections), client.SidebarSection{Name: name, Host: a.settingsTargetHostPeek().ID})
+	p.Sections = append(slices.Clone(p.Sections), client.SidebarSection{Name: name, Host: host})
 	a.sidebarOpen.Set(true)
-	a.startSectionEdit(a.settingsTargetHostPeek().ID, name)
+	a.startSectionEdit(host, name)
 	a.saveSidebar(p)
 }
 
@@ -1116,21 +1129,21 @@ func (a *App) sectionEditor(g sidebarGroup) {
 	unmounted := false
 	myui.OnCleanup(func() { unmounted = true })
 	finish := func(keep bool) {
-		if a.sectionEditing.Peek() != g.key.Host+"\x00"+g.name {
+		if a.sectionEditing.Peek() != g.key {
 			return
 		}
-		a.sectionEditing.Set("")
+		a.sectionEditing.Set(client.SidebarGroupKey{})
 		a.sectionEditFresh = false
 		value := strings.TrimSpace(a.sectionEditName.Peek())
 		if !keep || value == "" || value == g.name {
 			return
 		}
 		p := a.sidebarPrefs.Peek()
-		if slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return sec.Name == value }) {
+		if sectionIndex(p.Sections, g.key.Host, value) >= 0 {
 			a.notifyToast(sideSectionAlreadyExists[a.lang.Peek()], "error")
 			return
 		}
-		i := slices.IndexFunc(p.Sections, func(sec client.SidebarSection) bool { return sec.Name == g.name && sec.Host == g.key.Host })
+		i := sectionIndex(p.Sections, g.key.Host, g.name)
 		if i < 0 {
 			return
 		}
@@ -1138,7 +1151,7 @@ func (a *App) sectionEditor(g sidebarGroup) {
 		p.Sections[i].Name = value
 		if j := slices.Index(p.Folded, g.key); j >= 0 {
 			p.Folded = slices.Clone(p.Folded)
-			p.Folded[j].Section = "custom:" + value
+			p.Folded[j] = sectionKey(g.key.Host, value)
 		}
 		a.saveSidebar(p)
 	}

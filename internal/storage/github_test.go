@@ -21,7 +21,7 @@ func TestSessionGitHubLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	change := func(url string, remove bool) error {
-		_, _, err := st.UpdateSession(protocol.SessionUpdateParams{SessionID: ss.ID, GitHub: &protocol.LinkChange{URL: url, Remove: remove}})
+		_, _, err := st.UpdateSessionValidated(protocol.SessionUpdateParams{SessionID: ss.ID, GitHub: &protocol.LinkChange{URL: url, Remove: remove}}, nil)
 		return err
 	}
 	for _, url := range []string{"https://github.com/A/b/issues/1", "https://github.com/a/b/issues/1", "https://github.com/a/b/pull/2"} {
@@ -41,7 +41,7 @@ func TestSessionGitHubLinks(t *testing.T) {
 	if err := change(got.GitHub[0], true); err != nil {
 		t.Fatal(err)
 	}
-	list, err := st.ListSessions(ws.ID, 10, 0)
+	list, err := st.ListSessionsByParams(protocol.SessionListParams{WorkspaceID: ws.ID, Limit: 10})
 	if err != nil || len(list) != 1 || len(list[0].GitHub) != 1 || list[0].GitHub[0] != got.GitHub[1] {
 		t.Fatal(list, err)
 	}

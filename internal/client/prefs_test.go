@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
+func TestPrefsStoreLocalEngineAndInputPrefsCoexist(t *testing.T) {
 	dir := t.TempDir()
 	st := NewPrefsStore(dir)
 
@@ -15,52 +15,23 @@ func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
 	if got := st.Load(); !got.AutoStartOnLaunch || !got.StopOnExit {
 		t.Fatalf("unexpected default LocalEnginePrefs: %+v", got)
 	}
-	if got := st.LoadAgentPrefs(); !got.IsProviderEnabled(ProviderCodex) || !got.IsModelEnabled(ProviderCodex, "gpt-5.4") {
+	if got := DefaultAgentPrefs(); !got.IsProviderEnabled(ProviderCodex) || !got.IsModelEnabled(ProviderCodex, "gpt-5.4") {
 		t.Fatalf("unexpected default AgentPrefs: %+v", got)
 	}
 
-	// Save LocalEnginePrefs first, then AgentPrefs; neither must clobber the other.
+	// Reopen the file before updating input preferences.
 	if err := st.Save(LocalEnginePrefs{AutoStartOnLaunch: false, StopOnExit: true}); err != nil {
 		t.Fatalf("save local engine prefs: %v", err)
 	}
-	ap := DefaultAgentPrefs()
-	ap.DisabledProviders[string(ProviderClaude)] = true
-	ap.DisabledModels[ModelPrefKey(ProviderCodex, "gpt-5.4-mini")] = true
-	ap.FavoriteModels[ModelPrefKey(ProviderPi, "magpie/deepseek-v4.1-flash")] = true
-	ap.CustomModels[string(ProviderCodex)] = []string{"gpt-5.4-codex"}
-	if err := st.SaveAgentPrefs(ap); err != nil {
-		t.Fatalf("save agent prefs: %v", err)
-	}
-
 	// Re-read from a fresh PrefsStore instance.
 	st2 := NewPrefsStore(dir)
 	le := st2.Load()
 	if le.AutoStartOnLaunch || !le.StopOnExit {
-		t.Fatalf("LocalEnginePrefs clobbered after SaveAgentPrefs: %+v", le)
+		t.Fatalf("LocalEnginePrefs read back: %+v", le)
 	}
-	ap2 := st2.LoadAgentPrefs()
-	if ap2.IsProviderEnabled(ProviderClaude) || !ap2.IsProviderEnabled(ProviderCodex) {
-		t.Fatalf("provider enabled state mismatch: %+v", ap2)
-	}
-	if ap2.IsModelEnabled(ProviderCodex, "gpt-5.4-mini") || !ap2.IsModelEnabled(ProviderCodex, "gpt-5.4") {
-		t.Fatalf("model enabled state mismatch: %+v", ap2)
-	}
-	if !ap2.IsModelFavorite(ProviderPi, "magpie/deepseek-v4.1-flash") {
-		t.Fatalf("favorite model not persisted: %+v", ap2.FavoriteModels)
-	}
-	if len(ap2.CustomModels[string(ProviderCodex)]) != 1 || ap2.CustomModels[string(ProviderCodex)][0] != "gpt-5.4-codex" {
-		t.Fatalf("custom models mismatch: %+v", ap2.CustomModels)
-	}
-
-	// Saving LocalEnginePrefs again must preserve AgentPrefs.
 	if err := st2.Save(LocalEnginePrefs{AutoStartOnLaunch: true, StopOnExit: false}); err != nil {
 		t.Fatalf("resave local engine prefs: %v", err)
 	}
-	ap3 := st2.LoadAgentPrefs()
-	if ap3.IsProviderEnabled(ProviderClaude) || len(ap3.CustomModels[string(ProviderCodex)]) != 1 {
-		t.Fatalf("AgentPrefs clobbered after Save: %+v", ap3)
-	}
-
 	// InputPrefs defaults to EnterToSend=true and persists independently of other sections.
 	if in := st2.LoadInputPrefs(); !in.EnterToSend {
 		t.Fatalf("expected default EnterToSend=true, got %+v", in)
@@ -77,6 +48,32 @@ func TestPrefsStoreLocalEngineAndAgentPrefsCoexist(t *testing.T) {
 	}
 }
 
+func TestAgentPrefsClone(t *testing.T) {
+	ap := DefaultAgentPrefs()
+	ap.DisabledProviders[string(ProviderClaude)] = true
+	ap.DisabledModels[ModelPrefKey(ProviderCodex, "gpt-5.4-mini")] = true
+	ap.FavoriteModels[ModelPrefKey(ProviderPi, "magpie/deepseek-v4.1-flash")] = true
+	ap.CustomModels[string(ProviderCodex)] = []string{"gpt-5.4-codex"}
+	ap2 := ap.Clone()
+	clear(ap.DisabledProviders)
+	clear(ap.DisabledModels)
+	clear(ap.FavoriteModels)
+	ap.CustomModels[string(ProviderCodex)][0] = "changed"
+	if ap2.IsProviderEnabled(ProviderClaude) || !ap2.IsProviderEnabled(ProviderCodex) {
+		t.Fatalf("provider enabled state mismatch: %+v", ap2)
+	}
+	if ap2.IsModelEnabled(ProviderCodex, "gpt-5.4-mini") || !ap2.IsModelEnabled(ProviderCodex, "gpt-5.4") {
+		t.Fatalf("model enabled state mismatch: %+v", ap2)
+	}
+	if !ap2.IsModelFavorite(ProviderPi, "magpie/deepseek-v4.1-flash") {
+		t.Fatalf("favorite model missing: %+v", ap2.FavoriteModels)
+	}
+	if len(ap2.CustomModels[string(ProviderCodex)]) != 1 || ap2.CustomModels[string(ProviderCodex)][0] != "gpt-5.4-codex" {
+		t.Fatalf("custom models mismatch: %+v", ap2.CustomModels)
+	}
+
+}
+
 func TestSidebarPrefsDefaultsAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	st := NewPrefsStore(dir)
@@ -90,13 +87,13 @@ func TestSidebarPrefsDefaultsAndRoundTrip(t *testing.T) {
 		}
 	}
 	k := SessionKey{HostID: "mac", SessionID: "one"}
-	p := SidebarPrefs{Expanded: true, ByCreated: true, Sections: []SidebarSection{{Name: "one", Sessions: []SessionKey{k}}}, Snoozed: []SidebarSnooze{{Key: k, Until: time.Unix(123, 0).UTC()}}, Pinned: []SessionKey{k}}
+	p := SidebarPrefs{Expanded: true, OpenShelves: []string{"archived"}, Folded: []SidebarGroupKey{{Host: "mac", Section: "work"}}, ByCreated: true, Sections: []SidebarSection{{Name: "one", Sessions: []SessionKey{k}}}, Snoozed: []SidebarSnooze{{Key: k, Until: time.Unix(123, 0).UTC()}}, Pinned: []SessionKey{k}}
 	if err := st.SaveSidebar(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveAgentPrefs(DefaultAgentPrefs()); err != nil {
-		t.Fatal(err)
-	}
+	p.Sections = nil
+	p.Snoozed = nil
+	p.Pinned = nil
 	if got := NewPrefsStore(dir).LoadSidebar(); !reflect.DeepEqual(got, p) {
 		t.Fatalf("prefs %+v", got)
 	}

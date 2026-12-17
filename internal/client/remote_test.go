@@ -82,7 +82,7 @@ func startRemoteWSSEngine(t *testing.T, ad harness.Adapter) (*engine.Engine, *tr
 		t.Fatalf("GenerateToken: %v", err)
 	}
 	ts := transport.NewTokenStore()
-	ts.AddToken("remote-device", tok)
+	ts.AddHash("remote-device", "remote-device", transport.HashToken(tok))
 
 	cert, fp, err := transport.LoadOrGenerateTLS(dataDir, "", "", []string{"127.0.0.1"})
 	if err != nil {
@@ -371,7 +371,7 @@ func TestTwoRemoteEnginesIsolationMultiClientApprovalRaceAndCertRotation(t *test
 	ccancel()
 
 	tsB2 := transport.NewTokenStore()
-	tsB2.AddToken("remote-device", tokB)
+	tsB2.AddHash("remote-device", "remote-device", transport.HashToken(tokB))
 	srvB2 := transport.NewServer(engB, tsB2, transport.ServerOptions{LoopbackOnly: false})
 	if _, err := srvB2.StartTLS(addrB, certB2); err != nil {
 		t.Fatalf("StartTLS rotated cert on %s: %v", addrB, err)

@@ -211,10 +211,10 @@ func TestRemoteWSSSecurityMatrixCredentialsRevocationAndRateLimit(t *testing.T) 
 	if err := reloaded.LoadFromStore(eng.Store()); err != nil {
 		t.Fatalf("LoadFromStore: %v", err)
 	}
-	if _, ok := reloaded.Verify(created.Token); ok {
+	if _, _, ok := reloaded.VerifyForListener(created.Token, false); ok {
 		t.Fatalf("revoked token should not verify after reload")
 	}
-	if cid, ok := reloaded.Verify(created2.Token); !ok || cid != created2.Credential.ID {
+	if cid, _, ok := reloaded.VerifyForListener(created2.Token, false); !ok || cid != created2.Credential.ID {
 		t.Fatalf("active persisted token failed to verify after reload: cid=%q ok=%v", cid, ok)
 	}
 

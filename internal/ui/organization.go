@@ -11,6 +11,7 @@ import (
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	myui "github.com/egoist/mygo/ui"
 )
 
 type organizationClient interface {
@@ -24,6 +25,7 @@ type organizationResult struct {
 	err   error
 }
 type organizationState struct {
+	agents       *myui.Signal[client.AgentPrefs]
 	cancel       context.CancelFunc
 	pendingReads map[string]int64
 	current      protocol.Organization
@@ -40,11 +42,16 @@ func (st *organizationState) desired() protocol.Organization {
 
 func (a *App) agentsForHost(id string) client.AgentPrefs {
 	shell := a.shellApp()
-	prefs := shell.agentPrefs.Get()
 	if st := shell.organizations[id]; st != nil {
+		if st.agents != nil {
+			return st.agents.Get()
+		}
 		return client.AgentPrefs(st.desired().Agents)
 	}
-	return prefs
+	if _, ok := shell.client.(organizationClient); ok {
+		return client.AgentPrefs{}
+	}
+	return shell.agentPrefs.Get()
 }
 
 func deviceSidebar(p client.SidebarPrefs) client.SidebarPrefs {
@@ -70,7 +77,7 @@ func hostOrganization(p client.SidebarPrefs, host string) protocol.Organization 
 	o := protocol.Organization{Pinned: ids(p.Pinned), Archived: ids(p.Archived)}
 	for _, g := range p.Sections {
 		sessions := ids(g.Sessions)
-		if g.Host == host || len(sessions) > 0 || g.Host == "" && len(g.Sessions) == 0 {
+		if g.Host == host {
 			o.Groups = append(o.Groups, protocol.SessionGroup{Name: g.Name, Sessions: sessions})
 		}
 	}
@@ -118,6 +125,8 @@ func addHostOrganization(p *client.SidebarPrefs, host string, o protocol.Organiz
 
 func (a *App) projectOrganizations() {
 	p := deviceSidebar(a.sidebarPrefs.Peek())
+	settings := a.settingsTargetHostPeek().ID
+	prefs := client.DefaultAgentPrefs()
 	for _, h := range a.hosts.Peek() {
 		st := a.organizations[h.ID]
 		if st == nil {
@@ -125,30 +134,30 @@ func (a *App) projectOrganizations() {
 		}
 		o := st.desired()
 		addHostOrganization(&p, h.ID, o)
-		if h.ID == a.settingsTargetHostPeek().ID {
+		// A composer may watch a different Engine than the settings page.
+		agents := client.AgentPrefs(o.Agents)
+		if st.agents == nil {
+			st.agents = myui.NewSignalFunc(agents, nil)
+		} else if !reflect.DeepEqual(agents, st.agents.Peek()) {
+			st.agents.Set(agents)
+		}
+		if h.ID == settings {
 			p.ArchiveAfterDays = o.ArchiveAfterDays
-			prefs := client.AgentPrefs(o.Agents).Clone()
-			if !reflect.DeepEqual(prefs, a.agentPrefs.Peek()) {
-				a.agentPrefs.Set(prefs)
-				for prov, sig := range a.providerEnableSigs {
-					sig.Set(prefs.IsProviderEnabled(prov))
-				}
-				for key, sig := range a.modelEnableSigs {
-					sig.Set(!prefs.DisabledModels[key])
-				}
-			}
+			prefs = agents.Clone()
+		}
+	}
+	if !reflect.DeepEqual(prefs, a.agentPrefs.Peek()) {
+		a.agentPrefs.Set(prefs)
+		for prov, sig := range a.providerEnableSigs {
+			sig.Set(prefs.IsProviderEnabled(prov))
+		}
+		for key, sig := range a.modelEnableSigs {
+			sig.Set(!prefs.DisabledModels[key])
 		}
 	}
 	if !reflect.DeepEqual(p, a.sidebarPrefs.Peek()) {
 		a.setSidebarPrefs(p)
 	}
-}
-
-func hasOrganizationSettings(o protocol.Organization) bool {
-	a := o.Agents
-	return o.LastEdit != 0 || o.ArchiveAfterDays != 0 ||
-		len(o.Groups)+len(o.Pinned)+len(o.Archived)+len(o.Snoozed)+len(o.Unarchived) > 0 ||
-		len(a.DisabledProviders)+len(a.DisabledModels)+len(a.FavoriteModels)+len(a.CustomModels) > 0
 }
 
 func (a *App) syncOrganization(h client.Host) {
@@ -161,7 +170,7 @@ func (a *App) syncOrganization(h client.Host) {
 	}
 	st := a.organizations[h.ID]
 	o := c.Organization(h.ID)
-	if st != nil && (st.done != nil || o.Revision < st.current.Revision || o.Revision == st.current.Revision && hasOrganizationSettings(o)) {
+	if st != nil && (st.done != nil || o.Revision <= st.current.Revision) {
 		return
 	}
 	if st == nil {
@@ -169,50 +178,6 @@ func (a *App) syncOrganization(h client.Host) {
 		a.organizations[h.ID] = st
 	}
 	st.current = o
-	// Receipts can advance the revision before the first sidebar import.
-	// Preserve an existing layout even when its edit counter is unset.
-	if !hasOrganizationSettings(o) {
-		legacy := hostOrganization(a.legacySidebar, h.ID)
-		if h.Kind == client.HostLocal {
-			legacy.ArchiveAfterDays = a.legacySidebar.ArchiveAfterDays
-			if a.getAgentPrefs != nil {
-				prefs := a.getAgentPrefs()
-				if !reflect.DeepEqual(prefs, client.DefaultAgentPrefs()) {
-					legacy.Agents = protocol.AgentPreferences(prefs)
-				}
-			}
-		} else {
-			// Only import records explicitly associated with this remote host.
-			legacy.Groups = slices.DeleteFunc(legacy.Groups, func(g protocol.SessionGroup) bool {
-				return len(g.Sessions) == 0 && !slices.ContainsFunc(a.legacySidebar.Sections, func(s client.SidebarSection) bool { return s.Host == h.ID && s.Name == g.Name })
-			})
-		}
-		// Deleted sessions can still be referenced by an older device preference file.
-		live := map[string]bool{}
-		for _, sess := range a.client.Sessions(h.ID, "") {
-			live[sess.ID] = true
-		}
-		gone := func(id string) bool { return !live[id] }
-		legacy.Archived = slices.DeleteFunc(legacy.Archived, gone)
-		legacy.Pinned = slices.DeleteFunc(legacy.Pinned, gone)
-		for i, g := range legacy.Groups {
-			legacy.Groups[i].Sessions = slices.DeleteFunc(g.Sessions, gone)
-		}
-		for id := range legacy.Snoozed {
-			if gone(id) {
-				delete(legacy.Snoozed, id)
-			}
-		}
-		for id := range legacy.Unarchived {
-			if gone(id) {
-				delete(legacy.Unarchived, id)
-			}
-		}
-		if hasOrganizationSettings(legacy) {
-			legacy.ReadThrough = o.ReadThrough
-			a.writeOrganization(h.ID, st, legacy)
-		}
-	}
 	a.projectOrganizations()
 }
 
@@ -260,23 +225,25 @@ func (a *App) writeOrganization(host string, st *organizationState, o protocol.O
 
 func (a *App) saveOrganizations(p client.SidebarPrefs) {
 	prev := a.sidebarPrefs.Peek()
+	settings := a.settingsTargetHostPeek().ID
 	for host, st := range a.organizations {
 		old, next := hostOrganization(prev, host), hostOrganization(p, host)
-		old.ArchiveAfterDays = st.current.ArchiveAfterDays
+		desired := st.desired()
+		old.ArchiveAfterDays = desired.ArchiveAfterDays
 		next.ArchiveAfterDays = old.ArchiveAfterDays
-		if host == a.settingsTargetHostPeek().ID && prev.ArchiveAfterDays != p.ArchiveAfterDays {
+		if host == settings && prev.ArchiveAfterDays != p.ArchiveAfterDays {
 			next.ArchiveAfterDays = p.ArchiveAfterDays
 		}
 		if !reflect.DeepEqual(old, next) {
-			next.ReadThrough = st.desired().ReadThrough
-			next.Agents = st.desired().Agents
+			next.ReadThrough = desired.ReadThrough
+			next.Agents = desired.Agents
 			a.writeOrganization(host, st, next)
 		}
 	}
 }
 
 func (a *App) markVisibleRead(key client.SessionKey, seq int64) {
-	if seq <= 0 || !a.isSessionVisible(key) {
+	if a.ctx == nil || seq <= 0 || !a.isSessionVisible(key) {
 		return
 	}
 	shell := a.shellApp()
@@ -326,19 +293,6 @@ func (a *App) markVisibleRead(key client.SessionKey, seq int64) {
 			}
 		})
 	}()
-}
-
-func (a *App) saveDeviceSidebar(p client.SidebarPrefs) error {
-	if _, ok := a.client.(organizationClient); ok {
-		p = deviceSidebar(p)
-		// Retain the original import source on disk even if a device setting is
-		// changed before the local Engine completes its first connection.
-		old := a.legacySidebar
-		p.ArchiveAfterDays = old.ArchiveAfterDays
-		p.Archived, p.Pinned, p.Sections = old.Archived, old.Pinned, old.Sections
-		p.Snoozed, p.Unarchived = old.Snoozed, old.Unarchived
-	}
-	return a.sidebarStore.SaveSidebar(p)
 }
 
 // Flush the final coalesced edit even when the window closes before the RPC callback runs.

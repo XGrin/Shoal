@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,7 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
-func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
+func TestStorePersistenceAndCrashRecovery(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "engine.db")
 	st, err := Open(dbPath)
 	if err != nil {
@@ -44,16 +43,16 @@ func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
 		RequestID: "req-1",
 		Input:     protocol.TurnInput{Text: "Inspect storage recovery"},
 	}
-	res1, _, evs, dup, err := st.StartTurnTx("client-a", turnParams)
+	res1, _, evs, dup, err := st.StartUserTurn("client-a", turnParams)
 	if err != nil || dup || len(evs) != 2 {
-		t.Fatalf("StartTurnTx: res=%+v evs=%d dup=%v err=%v", res1, len(evs), dup, err)
+		t.Fatalf("StartUserTurn: res=%+v evs=%d dup=%v err=%v", res1, len(evs), dup, err)
 	}
 	if evs[0].Seq != 1 || evs[1].Seq != 2 {
 		t.Fatalf("expected monotonic seq 1,2 got %d,%d", evs[0].Seq, evs[1].Seq)
 	}
 
 	// Same client + request_id + payload returns idempotent cached result.
-	res2, _, _, dup, err := st.StartTurnTx("client-a", turnParams)
+	res2, _, _, dup, err := st.StartUserTurn("client-a", turnParams)
 	if err != nil || !dup || res2.Turn.ID != res1.Turn.ID {
 		t.Fatalf("expected idempotent replay: res=%+v dup=%v err=%v", res2, dup, err)
 	}
@@ -61,12 +60,12 @@ func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
 	// Same client + request_id + DIFFERENT payload returns ErrIdempotencyConflict.
 	badParams := turnParams
 	badParams.Input.Text = "Different text"
-	if _, _, _, _, err := st.StartTurnTx("client-a", badParams); !errors.Is(err, ErrIdempotencyConflict) {
+	if _, _, _, _, err := st.StartUserTurn("client-a", badParams); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("expected ErrIdempotencyConflict, got %v", err)
 	}
 
 	// Second concurrent turn on same session returns ErrSessionBusy.
-	if _, _, _, _, err := st.StartTurnTx("client-b", protocol.TurnStartParams{
+	if _, _, _, _, err := st.StartUserTurn("client-b", protocol.TurnStartParams{
 		SessionID: sess.ID,
 		RequestID: "req-2",
 		Input:     protocol.TurnInput{Text: "concurrent"},
@@ -106,7 +105,7 @@ func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
 		t.Fatalf("expected 1 recovered turn, got %d (err=%v)", recovered, err)
 	}
 
-	snap, err := st2.GetSessionSnapshot(sess.ID, 50, 0)
+	snap, err := st2.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID, ItemLimit: 50})
 	if err != nil {
 		t.Fatalf("GetSessionSnapshot: %v", err)
 	}
@@ -131,7 +130,7 @@ func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
 	}
 
 	// Replaying original StartTurn request_id after restart must reflect actual interrupted state.
-	replayed, _, _, dupAfterRestart, err := st2.StartTurnTx("client-a", turnParams)
+	replayed, _, _, dupAfterRestart, err := st2.StartUserTurn("client-a", turnParams)
 	if err != nil || !dupAfterRestart || replayed.Turn.State != protocol.TurnInterrupted {
 		t.Fatalf("expected interrupted state on post-restart idempotent replay, got turn=%+v dup=%v err=%v", replayed.Turn, dupAfterRestart, err)
 	}
@@ -157,8 +156,8 @@ func TestStoreMigrationsPersistenceAndCrashRecovery(t *testing.T) {
 		}
 	}
 
-	if err := st2.CompactEventsBefore(sess.ID, 3); err != nil {
-		t.Fatalf("CompactEventsBefore: %v", err)
+	if err := st2.compactEventsBefore(sess.ID, 3); err != nil {
+		t.Fatalf("compactEventsBefore: %v", err)
 	}
 	if _, err := st2.ListEventsAfter(sess.ID, 2, 100); !errors.Is(err, ErrCursorExpired) {
 		t.Fatalf("expected ErrCursorExpired for compacted cursor, got %v", err)
@@ -183,7 +182,7 @@ func TestExpireTurnApprovalsUpdatesTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _, _, _, err := st.StartTurnTx("c1", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "inspect"}})
+	turn, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "inspect"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +210,7 @@ func TestExpireTurnApprovalsUpdatesTranscript(t *testing.T) {
 	if _, err := st.FinishTurnTx(sess.ID, turn.Turn.ID, protocol.TurnCancelled, "", protocol.EventTurnCancelled); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := st.GetSessionSnapshot(sess.ID, 50, 0)
+	snap, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID, ItemLimit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,12 +251,12 @@ func TestResolveApprovalSingleWinner(t *testing.T) {
 
 	ws, _ := st.AddWorkspace("Repo", "/tmp/repo", "")
 	sess, _ := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderClaude})
-	res, _, _, _, err := st.StartTurnTx("c1", protocol.TurnStartParams{
+	res, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
 		SessionID: sess.ID,
 		Input:     protocol.TurnInput{Text: "run check"},
 	})
 	if err != nil {
-		t.Fatalf("StartTurnTx: %v", err)
+		t.Fatalf("StartUserTurn: %v", err)
 	}
 	ap, _, err := st.CreateApprovalTx(protocol.Approval{
 		SessionID: sess.ID,
@@ -297,7 +296,7 @@ func TestResolveApprovalSingleWinner(t *testing.T) {
 	if list, _ := st.ListWorkspaces(); len(list) != 0 {
 		t.Fatalf("expected removed workspace hidden from ListWorkspaces, got %d", len(list))
 	}
-	if snap, err := st.GetSessionSnapshot(sess.ID, 50, 0); err != nil || len(snap.Items) == 0 {
+	if snap, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID, ItemLimit: 50}); err != nil || len(snap.Items) == 0 {
 		t.Fatalf("expected session history preserved after workspace removal, got items=%d err=%v", len(snap.Items), err)
 	}
 }
@@ -422,7 +421,7 @@ func TestDelegationResultIsRetainedAcrossConcurrentParentTurn(t *testing.T) {
 	}
 	start := func(sessionID, text string) string {
 		t.Helper()
-		res, _, _, _, err := st.StartTurnTx("client", protocol.TurnStartParams{
+		res, _, _, _, err := st.StartUserTurn("client", protocol.TurnStartParams{
 			SessionID: sessionID, Input: protocol.TurnInput{Text: text},
 		})
 		if err != nil {
@@ -492,7 +491,7 @@ func TestContextUsageRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _, _, _, err := db.StartTurnTx("test", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "test"}})
+	turn, _, _, _, err := db.StartUserTurn("test", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "test"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +500,7 @@ func TestContextUsageRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.CompactEventsBefore(sess.ID, ev.Seq); err != nil {
+	if err := db.compactEventsBefore(sess.ID, ev.Seq); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -512,12 +511,12 @@ func TestContextUsageRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	list, err := reopened.ListSessions(ws.ID, 10, 0)
+	list, err := reopened.ListSessionsByParams(protocol.SessionListParams{WorkspaceID: ws.ID, Limit: 10})
 	if err != nil || len(list) != 1 || list[0].Usage.Tokens == nil || *list[0].Usage.Tokens != tokens || list[0].Usage.Window != 400000 {
 		t.Fatalf("usage lost after reopening: %v", err)
 	}
 	model := "second"
-	_, _, err = reopened.UpdateSession(protocol.SessionUpdateParams{SessionID: sess.ID, Model: &model})
+	_, _, err = reopened.UpdateSessionValidated(protocol.SessionUpdateParams{SessionID: sess.ID, Model: &model}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +526,7 @@ func TestContextUsageRecovery(t *testing.T) {
 	}
 }
 
-func TestUsageMigrationAndLateReports(t *testing.T) {
+func TestUsagePersistenceAndLateReports(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine.db")
 	db, err := Open(path)
 	if err != nil {
@@ -540,10 +539,6 @@ func TestUsageMigrationAndLateReports(t *testing.T) {
 	}
 	sess, err := db.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi, Model: "one", Title: "keep"})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.db.Exec(`ALTER TABLE sessions DROP COLUMN context_window;
- ALTER TABLE sessions DROP COLUMN context_tokens; DELETE FROM schema_migrations WHERE version=8;`); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Close(); err != nil {
@@ -563,11 +558,11 @@ func TestUsageMigrationAndLateReports(t *testing.T) {
 		return v
 	}
 	if v := read(); v.Title != "keep" || v.Usage.Valid() {
-		t.Fatal("incorrect migration")
+		t.Fatal("unexpected initial usage")
 	}
 	start := func(model string) string {
 		t.Helper()
-		tr, _, _, _, err := db.StartTurnTx("test", protocol.TurnStartParams{SessionID: sess.ID, Model: model, Input: protocol.TurnInput{Text: "hello"}})
+		tr, _, _, _, err := db.StartUserTurn("test", protocol.TurnStartParams{SessionID: sess.ID, Model: model, Input: protocol.TurnInput{Text: "hello"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -608,10 +603,10 @@ func TestRenameWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddWorkspace: %v", err)
 	}
-	if _, err := st.RenameWorkspace(ws.ID, "   "); !errors.Is(err, ErrInvalidInput) {
+	if _, err := st.UpdateWorkspace(ws.ID, new("   "), nil, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for blank name, got %v", err)
 	}
-	renamed, err := st.RenameWorkspace(ws.ID, "  ArcMD Studio  ")
+	renamed, err := st.UpdateWorkspace(ws.ID, new("  ArcMD Studio  "), nil, nil)
 	if err != nil {
 		t.Fatalf("RenameWorkspace: %v", err)
 	}
@@ -625,7 +620,7 @@ func TestRenameWorkspace(t *testing.T) {
 	if err := st.RemoveWorkspace(ws.ID); err != nil {
 		t.Fatalf("RemoveWorkspace: %v", err)
 	}
-	if _, err := st.RenameWorkspace(ws.ID, "After Remove"); !errors.Is(err, ErrNotFound) {
+	if _, err := st.UpdateWorkspace(ws.ID, new("After Remove"), nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after removal, got %v", err)
 	}
 }
@@ -664,7 +659,7 @@ func TestUpdateWorkspaceIcon(t *testing.T) {
 	if updated.Icon != emojiIcon || updated.Name != "Shoal" {
 		t.Fatalf("unexpected updated workspace: %+v", updated)
 	}
-	renamed, err := st.RenameWorkspace(ws.ID, "Shoal App")
+	renamed, err := st.UpdateWorkspace(ws.ID, new("Shoal App"), nil, nil)
 	if err != nil {
 		t.Fatalf("RenameWorkspace: %v", err)
 	}
@@ -712,7 +707,7 @@ func TestUpdateWorkspaceIcon(t *testing.T) {
 		t.Fatalf("ListWorkspaces lost the trust decision: %+v", all)
 	}
 
-	// Removing workspace atomically blocks StartTurnTx with ErrWorkspaceRemoved.
+	// Removing workspace atomically blocks StartUserTurn with ErrWorkspaceRemoved.
 	sess, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -720,63 +715,11 @@ func TestUpdateWorkspaceIcon(t *testing.T) {
 	if err := st.RemoveWorkspace(ws.ID); err != nil {
 		t.Fatalf("RemoveWorkspace: %v", err)
 	}
-	if _, _, _, _, err := st.StartTurnTx("c1", protocol.TurnStartParams{
+	if _, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
 		SessionID: sess.ID,
 		Input:     protocol.TurnInput{Text: "after remove"},
 	}); !errors.Is(err, ErrWorkspaceRemoved) {
-		t.Fatalf("expected ErrWorkspaceRemoved from StartTurnTx, got %v", err)
-	}
-}
-
-func TestWorkspaceIconMigrationV8ToV9(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "v8.db")
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);`); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range migrations {
-		if m.version >= 9 {
-			continue
-		}
-		tx, err := db.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if m.apply != nil {
-			err = m.apply(tx)
-		} else {
-			_, err = tx.Exec(m.sql)
-		}
-		if err != nil {
-			t.Fatalf("apply v%d: %v", m.version, err)
-		}
-		if _, err := tx.Exec(`INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, 1)`, m.version, m.name); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO workspaces(id, name, root_path, repo_meta, created_at, updated_at) VALUES ('ws-legacy', 'Legacy', '/tmp/legacy', '', 1, 1)`); err != nil {
-		t.Fatal(err)
-	}
-	_ = db.Close()
-
-	st, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open v8->v9 migration: %v", err)
-	}
-	defer st.Close()
-	ws, err := st.GetWorkspace("ws-legacy")
-	if err != nil || ws.Icon != "" || ws.Name != "Legacy" {
-		t.Fatalf("unexpected migrated workspace: ws=%+v err=%v", ws, err)
-	}
-	icon := "emoji:sky:🐟"
-	if updated, err := st.UpdateWorkspace("ws-legacy", nil, &icon, nil); err != nil || updated.Icon != icon {
-		t.Fatalf("UpdateWorkspace after migration: ws=%+v err=%v", updated, err)
+		t.Fatalf("expected ErrWorkspaceRemoved from StartUserTurn, got %v", err)
 	}
 }
 
@@ -795,7 +738,7 @@ func TestForkSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, err = st.StartTurnTx("test", protocol.TurnStartParams{SessionID: source.ID, RequestID: "fork", Input: protocol.TurnInput{Text: "context"}})
+	_, _, _, _, err = st.StartUserTurn("test", protocol.TurnStartParams{SessionID: source.ID, RequestID: "fork", Input: protocol.TurnInput{Text: "context"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -852,7 +795,7 @@ func TestSideChatsLinkedToParentAndQueriedOnDemand(t *testing.T) {
 	}
 
 	// Global ListSessions must exclude side chats so they are fetched strictly on demand.
-	primary, err := st.ListSessions(w.ID, 50, 0)
+	primary, err := st.ListSessionsByParams(protocol.SessionListParams{WorkspaceID: w.ID, Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -904,13 +847,13 @@ func TestSideChatsLinkedToParentAndQueriedOnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartUserTurn sideA: %v", err)
 	}
-	if _, err := st.DeleteSessionTree(parentA.ID); !errors.Is(err, ErrSessionBusy) {
+	if _, _, err := st.DeleteSessionTreeWithCWDs(parentA.ID); !errors.Is(err, ErrSessionBusy) {
 		t.Fatalf("expected ErrSessionBusy deleting parent with active side chat, got %v", err)
 	}
 	if _, err := st.FinishTurnTx(sideA.ID, res.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
 		t.Fatalf("FinishTurnTx sideA: %v", err)
 	}
-	deletedIDs, err := st.DeleteSessionTree(parentA.ID)
+	deletedIDs, _, err := st.DeleteSessionTreeWithCWDs(parentA.ID)
 	if err != nil {
 		t.Fatalf("DeleteSessionTree parentA: %v", err)
 	}
@@ -920,4 +863,25 @@ func TestSideChatsLinkedToParentAndQueriedOnDemand(t *testing.T) {
 	if _, err := st.GetSession(sideA.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected sideA cascaded deleted, got err=%v", err)
 	}
+}
+
+// compactEventsBefore deletes events with seq <= beforeSeq and records compacted_before_seq
+// so stale cursors receive ErrCursorExpired cleanly.
+func (s *Store) compactEventsBefore(sessionID string, beforeSeq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM events WHERE session_id = ? AND seq <= ?`, sessionID, beforeSeq); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE sessions SET compacted_before_seq = MAX(compacted_before_seq, ?) WHERE id = ?`, beforeSeq, sessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

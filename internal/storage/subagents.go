@@ -12,13 +12,13 @@ import (
 
 func (s *Store) StartSubagentTurnTx(clientID, parentTurnID string, params protocol.TurnStartParams) (protocol.TurnStartResult, string, []protocol.SessionEvent, error) {
 	var title string
-	res, _, events, _, err := s.startTurnTx(clientID, params, turnOrigin{parentTurnID: parentTurnID, initialTitle: &title})
+	res, events, _, err := s.startTurnTx(clientID, params, turnOrigin{parentTurnID: parentTurnID, initialTitle: &title})
 	return res, title, events, err
 }
 
 func (s *Store) WakeSubagentsTx(parentID string) (protocol.TurnStartResult, string, []protocol.SessionEvent, error) {
 	var prompt string
-	res, _, events, _, err := s.startTurnTx("subagents", protocol.TurnStartParams{SessionID: parentID}, turnOrigin{wakePrompt: &prompt})
+	res, events, _, err := s.startTurnTx("subagents", protocol.TurnStartParams{SessionID: parentID}, turnOrigin{wakePrompt: &prompt})
 	return res, prompt, events, err
 }
 

@@ -36,13 +36,14 @@ func (a *uiFakeAdapter) Provider() protocol.Provider { return a.provider }
 
 func (a *uiFakeAdapter) Capabilities() protocol.Capabilities {
 	return protocol.Capabilities{
-		Provider:  a.provider,
-		Available: true,
-		Resume:    true,
-		Cancel:    true,
-		Approvals: true,
-		Streaming: true,
-		Models:    []string{"gpt-5.4"},
+		PermissionModes: []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite},
+		Provider:        a.provider,
+		Available:       true,
+		Resume:          true,
+		Cancel:          true,
+		Approvals:       true,
+		Streaming:       true,
+		ModelCatalog:    []protocol.ModelInfo{{ID: "gpt-5.4"}},
 	}
 }
 
@@ -173,7 +174,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 
 	tok, _ := transport.GenerateToken()
 	ts := transport.NewTokenStore()
-	ts.AddToken("desktop-ui-test", tok)
+	ts.AddHash("desktop-ui-test", "desktop-ui-test", transport.HashToken(tok))
 	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
 	wsURL, err := srv.Start("127.0.0.1:0")
 	if err != nil {
@@ -547,7 +548,7 @@ func TestMobileRemoteWSSPairingFlow(t *testing.T) {
 
 	tok, _ := transport.GenerateToken()
 	ts := transport.NewTokenStore()
-	ts.AddToken("mobile-test", tok)
+	ts.AddHash("mobile-test", "mobile-test", transport.HashToken(tok))
 
 	cert, fp, err := transport.LoadOrGenerateTLS(t.TempDir(), "", "", []string{"127.0.0.1"})
 	if err != nil {
@@ -656,7 +657,7 @@ func TestMobilePairingErrorsCertPinVerificationAndHostRemoval(t *testing.T) {
 
 	tokA, _ := transport.GenerateToken()
 	tsA := transport.NewTokenStore()
-	tsA.AddToken("dev-a", tokA)
+	tsA.AddHash("dev-a", "dev-a", transport.HashToken(tokA))
 	certA1, fpA1, err := transport.LoadOrGenerateTLS(t.TempDir(), "", "", []string{"127.0.0.1"})
 	if err != nil {
 		t.Fatalf("LoadOrGenerateTLS A1: %v", err)
@@ -670,7 +671,7 @@ func TestMobilePairingErrorsCertPinVerificationAndHostRemoval(t *testing.T) {
 
 	tokB, _ := transport.GenerateToken()
 	tsB := transport.NewTokenStore()
-	tsB.AddToken("dev-b", tokB)
+	tsB.AddHash("dev-b", "dev-b", transport.HashToken(tokB))
 	certB, fpB, err := transport.LoadOrGenerateTLS(t.TempDir(), "", "", []string{"127.0.0.1"})
 	if err != nil {
 		t.Fatalf("LoadOrGenerateTLS B: %v", err)
@@ -864,7 +865,7 @@ func TestBranchReachesTheSidebar(t *testing.T) {
 	defer eng.Close()
 	tok, _ := transport.GenerateToken()
 	ts := transport.NewTokenStore()
-	ts.AddToken("branch-test", tok)
+	ts.AddHash("branch-test", "branch-test", transport.HashToken(tok))
 	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
 	wsURL, err := srv.Start("127.0.0.1:0")
 	if err != nil {

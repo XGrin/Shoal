@@ -18,6 +18,7 @@ import (
 	"github.com/XGrin/Shoal/internal/engine"
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/rpcclient"
 	"github.com/coder/websocket"
 )
 
@@ -25,7 +26,7 @@ type stubAdapter struct{}
 
 func (stubAdapter) Provider() protocol.Provider { return protocol.ProviderCodex }
 func (stubAdapter) Capabilities() protocol.Capabilities {
-	return protocol.Capabilities{Provider: protocol.ProviderCodex, Available: true, Streaming: true, Approvals: true, Cancel: true}
+	return protocol.Capabilities{PermissionModes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite}, Provider: protocol.ProviderCodex, Available: true, Streaming: true, Approvals: true, Cancel: true}
 }
 func (stubAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
 	return &stubSession{events: make(chan harness.Event, 32), approvalCh: make(chan bool, 1)}, nil
@@ -91,7 +92,8 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateToken: %v", err)
 	}
-	clientID := tokens.AddToken("test-cli", tok)
+	const clientID = "test-cli"
+	tokens.AddHash(clientID, "test-cli", HashToken(tok))
 
 	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
 	wsURL, err := srv.Start("127.0.0.1:0")
@@ -126,7 +128,7 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 	}
 
 	// 4. Authenticated RPC + version mismatch check
-	c, err := Dial(ctx, wsURL, tok)
+	c, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -136,7 +138,12 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 		t.Fatalf("expected ErrCodeVersionMismatch, got %v", err)
 	}
 
-	hello, err := c.Hello(ctx, protocol.HelloParams{ProtocolMajor: 1, ClientName: "shoal-test"})
+	for _, params := range []protocol.HelloParams{{}, {ProtocolMajor: 1, ProtocolMinor: 11}, {ProtocolMajor: protocol.ProtocolMajor, ProtocolMinor: protocol.ProtocolMinor + 1}} {
+		if err := c.Call(ctx, protocol.MethodSystemHello, params, &protocol.HelloResult{}); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeVersionMismatch {
+			t.Fatalf("mismatched hello %+v: %v", params, err)
+		}
+	}
+	hello, err := c.Hello(ctx, protocol.HelloParams{ClientName: "shoal-test"})
 	if err != nil || hello.EngineID != eng.EngineID() {
 		t.Fatalf("Hello failed: %+v err=%v", hello, err)
 	}
@@ -201,7 +208,7 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 	_ = c.Close()
 
 	// Reconnect and catch up from seqBeforeDisconnect -> Engine MUST have finished the turn despite disconnect!
-	c2, err := Dial(ctx, wsURL, tok)
+	c2, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("reconnect Dial: %v", err)
 	}
@@ -243,7 +250,7 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("revoked client was not disconnected")
 	}
-	if _, err := Dial(ctx, wsURL, tok); err == nil {
+	if _, err := rpcclient.Dial(ctx, wsURL, tok); err == nil {
 		t.Fatal("expected Dial with revoked token to fail")
 	}
 
@@ -255,7 +262,7 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 		t.Fatalf("expected 403 for non-loopback Host header, got err=%v resp=%v", err, resp)
 	}
 
-	// 7. Verify LoadOrCreateTokenFile persists token and deterministic AddToken clientID survives restart.
+	// 7. Verify LoadOrCreateTokenFile persists token and the local client ID survives restart.
 	tokFile := t.TempDir() + "/engine.token"
 	t1, err := LoadOrCreateTokenFile(tokFile)
 	if err != nil || len(t1) < 32 {
@@ -266,7 +273,7 @@ func TestTransportSecurityEndToEndDisconnectCatchupAndRevocation(t *testing.T) {
 		t.Fatalf("LoadOrCreateTokenFile reload mismatch: err=%v", err)
 	}
 	tsA, tsB := NewTokenStore(), NewTokenStore()
-	if tsA.AddToken("a", t1) != tsB.AddToken("b", t2) {
+	if tsA.AddLocalOnlyToken("a", t1) != tsB.AddLocalOnlyToken("b", t2) {
 		t.Fatal("expected deterministic clientID across restarts for same bearer token")
 	}
 }
@@ -290,7 +297,7 @@ func TestLifecycleBroadcastSkipsSubscribedConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateToken: %v", err)
 	}
-	tokens.AddToken("test-cli", tok)
+	tokens.AddHash("test-cli", "test-cli", HashToken(tok))
 	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
 	wsURL, err := srv.Start("127.0.0.1:0")
 	if err != nil {
@@ -301,12 +308,12 @@ func TestLifecycleBroadcastSkipsSubscribedConnections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	subscribed, err := Dial(ctx, wsURL, tok)
+	subscribed, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial subscribed: %v", err)
 	}
 	defer subscribed.Close()
-	bystander, err := Dial(ctx, wsURL, tok)
+	bystander, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial bystander: %v", err)
 	}
@@ -321,9 +328,9 @@ func TestLifecycleBroadcastSkipsSubscribedConnections(t *testing.T) {
 
 	// Both clients keep draining: an undrained event channel blocks RPC responses.
 	var mu sync.Mutex
-	received := map[*RPCClient][]protocol.SessionEvent{}
-	for _, c := range []*RPCClient{subscribed, bystander} {
-		go func(c *RPCClient) {
+	received := map[*rpcclient.Client][]protocol.SessionEvent{}
+	for _, c := range []*rpcclient.Client{subscribed, bystander} {
+		go func(c *rpcclient.Client) {
 			for ev := range c.Events() {
 				mu.Lock()
 				received[c] = append(received[c], ev)
@@ -343,7 +350,7 @@ func TestLifecycleBroadcastSkipsSubscribedConnections(t *testing.T) {
 	if _, err := bystander.StartTurn(ctx, protocol.TurnStartParams{SessionID: sess.ID, RequestID: "turn-1", Input: protocol.TurnInput{Text: "hello"}}); err != nil {
 		t.Fatalf("StartTurn: %v", err)
 	}
-	for _, c := range []*RPCClient{subscribed, bystander} {
+	for _, c := range []*rpcclient.Client{subscribed, bystander} {
 		for {
 			mu.Lock()
 			done := has(received[c], protocol.EventTurnStarted)
@@ -414,7 +421,7 @@ func TestLifecycleBroadcastSkipsConnectionSubscribing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateToken: %v", err)
 	}
-	tokens.AddToken("test-cli", tok)
+	tokens.AddHash("test-cli", "test-cli", HashToken(tok))
 	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
 	// Hold the subscribing connection inside the window while the test publishes a turn.
 	inWindow := make(chan struct{})
@@ -432,12 +439,12 @@ func TestLifecycleBroadcastSkipsConnectionSubscribing(t *testing.T) {
 	}
 	defer srv.Close(context.Background())
 
-	subscribed, err := Dial(ctx, wsURL, tok)
+	subscribed, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial subscribed: %v", err)
 	}
 	defer subscribed.Close()
-	bystander, err := Dial(ctx, wsURL, tok)
+	bystander, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial bystander: %v", err)
 	}
@@ -455,9 +462,9 @@ func TestLifecycleBroadcastSkipsConnectionSubscribing(t *testing.T) {
 
 	// Both clients keep draining: an undrained event channel blocks RPC responses.
 	var mu sync.Mutex
-	received := map[*RPCClient][]protocol.SessionEvent{}
-	for _, c := range []*RPCClient{subscribed, bystander} {
-		go func(c *RPCClient) {
+	received := map[*rpcclient.Client][]protocol.SessionEvent{}
+	for _, c := range []*rpcclient.Client{subscribed, bystander} {
+		go func(c *rpcclient.Client) {
 			for ev := range c.Events() {
 				mu.Lock()
 				received[c] = append(received[c], ev)
@@ -577,7 +584,7 @@ func TestLifecycleBroadcastReachesSubscribedConnectionAtCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateToken: %v", err)
 	}
-	tokens.AddToken("test-cli", tok)
+	tokens.AddHash("test-cli", "test-cli", HashToken(tok))
 	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
 	// The first phase holds the subscribing connection inside the subscribe window.
 	inWindow := make(chan struct{})
@@ -595,12 +602,12 @@ func TestLifecycleBroadcastReachesSubscribedConnectionAtCursor(t *testing.T) {
 	}
 	defer srv.Close(context.Background())
 
-	subscribed, err := Dial(ctx, wsURL, tok)
+	subscribed, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial subscribed: %v", err)
 	}
 	defer subscribed.Close()
-	bystander, err := Dial(ctx, wsURL, tok)
+	bystander, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial bystander: %v", err)
 	}
@@ -615,9 +622,9 @@ func TestLifecycleBroadcastReachesSubscribedConnectionAtCursor(t *testing.T) {
 
 	// Both clients keep draining: an undrained event channel blocks RPC responses.
 	var mu sync.Mutex
-	received := map[*RPCClient][]protocol.SessionEvent{}
-	for _, c := range []*RPCClient{subscribed, bystander} {
-		go func(c *RPCClient) {
+	received := map[*rpcclient.Client][]protocol.SessionEvent{}
+	for _, c := range []*rpcclient.Client{subscribed, bystander} {
+		go func(c *rpcclient.Client) {
 			for ev := range c.Events() {
 				mu.Lock()
 				received[c] = append(received[c], ev)
@@ -625,7 +632,7 @@ func TestLifecycleBroadcastReachesSubscribedConnectionAtCursor(t *testing.T) {
 			}
 		}(c)
 	}
-	count := func(c *RPCClient, kind protocol.EventKind, seq int64) int {
+	count := func(c *rpcclient.Client, kind protocol.EventKind, seq int64) int {
 		mu.Lock()
 		defer mu.Unlock()
 		n := 0

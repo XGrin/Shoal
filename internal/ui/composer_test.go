@@ -330,13 +330,6 @@ func testComposerAttachmentControls(t *testing.T, width float32) {
 
 type completionStub struct{ client.Client }
 
-func (c completionStub) Hosts() []client.Host {
-	hosts := c.Client.Hosts()
-	for i := range hosts {
-		hosts[i].SupportsComposer = true
-	}
-	return hosts
-}
 func (c completionStub) Complete(_ context.Context, _ string, p protocol.CompletionParams) ([]protocol.Completion, error) {
 	if p.Trigger == "@" {
 		return []protocol.Completion{{Value: "src/中文.go"}, {Value: "src/文件.go"}}, nil

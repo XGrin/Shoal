@@ -33,14 +33,13 @@ var (
 	cleanupSaveFailed   = [2]string{"无法保存清理设置", "Couldn't save cleanup settings"}
 	cleanupLoadFailed   = [2]string{"无法加载清理设置", "Couldn't load cleanup settings"}
 	cleanupRetryBtn     = [2]string{"重试", "Retry"}
-	cleanupUnsupported  = [2]string{"当前设备的 Engine 版本过低，请更新后配置工作树清理。", "Update the Engine on this device to configure worktree cleanup."}
-	cleanupNothing      = [2]string{"没有需要清理的内容", "Nothing to clean up"}
+
+	cleanupNothing = [2]string{"没有需要清理的内容", "Nothing to clean up"}
 )
 
 type cleanupHostKey struct {
-	hostID          string
-	connected       bool
-	supportsCleanup bool
+	hostID    string
+	connected bool
 }
 
 func cleanupDaysLabel(lang Lang, days int) string {
@@ -88,9 +87,8 @@ func (a *App) settingsWorktreesSection() {
 		myui.DynamicOn(func() cleanupHostKey {
 			h := a.settingsTargetHost()
 			return cleanupHostKey{
-				hostID:          h.ID,
-				connected:       h.ConnState == client.ConnConnected,
-				supportsCleanup: h.SupportsWorktreeCleanup,
+				hostID:    h.ID,
+				connected: h.ConnState == client.ConnConnected,
 			}
 		}, func(key cleanupHostKey) {
 			ctx := myui.Current()
@@ -131,7 +129,7 @@ func (a *App) settingsWorktreesSection() {
 
 			var flushSave func()
 			flushSave = func() {
-				if !mounted || pending == nil || !key.connected || !key.supportsCleanup || key.hostID == "" {
+				if !mounted || pending == nil || !key.connected || key.hostID == "" {
 					saving = false
 					pending = nil
 					return
@@ -169,7 +167,7 @@ func (a *App) settingsWorktreesSection() {
 			}
 
 			save := func(next client.WorktreeCleanupSettings) {
-				if !key.connected || !key.supportsCleanup || key.hostID == "" || !loaded.Peek() {
+				if !key.connected || key.hostID == "" || !loaded.Peek() {
 					return
 				}
 				if next.InactiveDays < 1 {
@@ -190,7 +188,7 @@ func (a *App) settingsWorktreesSection() {
 			}
 
 			fetchSettings := func() {
-				if !key.connected || !key.supportsCleanup || key.hostID == "" {
+				if !key.connected || key.hostID == "" {
 					return
 				}
 				loadFailed.Set(false)
@@ -219,7 +217,7 @@ func (a *App) settingsWorktreesSection() {
 				}()
 			}
 
-			if key.connected && key.supportsCleanup && key.hostID != "" {
+			if key.connected && key.hostID != "" {
 				cancelLoad = ctx.After(0, func() {
 					cancelLoad = nil
 					if mounted {
@@ -262,10 +260,10 @@ func (a *App) settingsWorktreesSection() {
 			})
 
 			isDisabled := func() bool {
-				return !key.connected || !key.supportsCleanup || !loaded.Get()
+				return !key.connected || !loaded.Get()
 			}
 			canEditPeek := func() bool {
-				return key.connected && key.supportsCleanup && loaded.Peek()
+				return key.connected && loaded.Peek()
 			}
 
 			stepDays := func(delta int) {
@@ -326,17 +324,6 @@ func (a *App) settingsWorktreesSection() {
 						})
 					})
 				})
-
-				if key.connected && !key.supportsCleanup {
-					myui.Row().Style(
-						groupCard(), s.Padding(14, 16),
-					).Children(func() {
-						myui.Text(func() string { return cleanupUnsupported[a.lang.Get()] }).Style(
-							s.FontSize(13), s.TextColor(colTextSecondary),
-						)
-					})
-					return
-				}
 
 				myui.Column().Style(groupCard()).Disabled(isDisabled).Children(func() {
 					// Row 1: Delete worktrees on session delete

@@ -46,7 +46,10 @@ func (a *App) View() {
 	})
 	c.Post(a.catchUpWithClient)
 	a.sidebarSaved = a.sidebarPrefs.Peek()
-	myui.Watch(func() string { return a.settingsTargetHost().ID }, func(string, string) {
+	myui.Watch(func() string { return a.settingsTargetHost().ID }, func(_, previous string) {
+		if previous != "" && a.configProviderID.Peek() != "" {
+			a.closeProviderConfig()
+		}
 		if a.organizations != nil {
 			a.projectOrganizations()
 		}
@@ -75,6 +78,7 @@ func (a *App) View() {
 				a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: h.ID, Host: &h})
 			}
 		}
+		a.markVisibleRead(a.activeKey.Peek(), a.activeSeq)
 	})
 
 	winSize := c.Size()
@@ -427,7 +431,7 @@ func (a *App) sidebarShell(sideAnim *myui.Animated, minW, maxW, mainMinW float32
 		if !cur.open && prev.open {
 			dragging.Set(false)
 			a.clearSessionRename(client.SessionKey{})
-			a.sectionEditing.Set("")
+			a.sectionEditing.Set(client.SidebarGroupKey{})
 		}
 		var target float32
 		if cur.open {
@@ -776,11 +780,11 @@ func (a *App) mobileLayout() {
 								agentMark(a.activeSess.Get().Provider, 13)
 							})
 							myui.Text(func() string {
-								return a.activeSess.Get().Title
+								return displaySessionTitle(a.str(), a.activeSess.Get().Title)
 							}).Style(s.FontSize(14.5), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 						})
 						myui.Text(func() string {
-							h := a.currentHost()
+							h := a.chatTargetHost()
 							ws := a.currentWorkspace()
 							wsName := ws.Name
 							if wsName == "" {
@@ -820,7 +824,7 @@ func (a *App) approvalKey(key myui.Key) bool {
 		return false
 	}
 	shell := a.shellApp()
-	if shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileInspector.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" || shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" || a.currentHostPeek().ConnState != client.ConnConnected {
+	if shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileInspector.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" || shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" || a.chatTargetHostPeek().ConnState != client.ConnConnected {
 		return false
 	}
 	for _, pane := range []*App{shell, shell.visibleLane} {

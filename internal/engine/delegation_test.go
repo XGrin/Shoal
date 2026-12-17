@@ -137,19 +137,11 @@ func TestDelegateModelIDs(t *testing.T) {
 	}
 }
 
-type fullAccessScript struct{ *scriptAdapter }
-
-func (a fullAccessScript) Capabilities() protocol.Capabilities {
-	caps := a.scriptAdapter.Capabilities()
-	caps.FullAccess = true
-	return caps
-}
-
 func TestProjectChildInheritsPermission(t *testing.T) {
 	for _, mode := range []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess} {
 		t.Run(string(mode), func(t *testing.T) {
 			ad := &scriptAdapter{provider: protocol.ProviderPi, prompts: make(chan string, 1)}
-			e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{fullAccessScript{ad}}})
+			e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{modesScript{ad, []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,7 +315,7 @@ func TestDelegatedWorktreeDisablesHooksAndDetachesUnderAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = roChild
-	e.adapters[protocol.ProviderClaude] = &scriptAdapter{provider: protocol.ProviderClaude}
+	e.adapters[protocol.ProviderClaude] = modesScript{&scriptAdapter{provider: protocol.ProviderClaude}, []protocol.PermissionMode{protocol.PermAsk}}
 	if _, err := e.StartTurn(context.Background(), "test", protocol.TurnStartParams{
 		SessionID: idleChild.ID, Provider: protocol.ProviderClaude, Input: protocol.TurnInput{Text: "switch"},
 	}); !errors.Is(err, ErrPermissionMode) {
@@ -411,13 +403,12 @@ func TestSubagentApprovalExpiryClearsParentNotice(t *testing.T) {
 
 type modesScript struct {
 	*scriptAdapter
-	modes      []protocol.PermissionMode
-	fullAccess bool
+	modes []protocol.PermissionMode
 }
 
 func (a modesScript) Capabilities() protocol.Capabilities {
 	caps := a.scriptAdapter.Capabilities()
-	caps.FullAccess = a.fullAccess
+
 	caps.PermissionModes = append([]protocol.PermissionMode(nil), a.modes...)
 	return caps
 }
@@ -429,9 +420,9 @@ func TestProviderSpecificPermissionModesAndCrossProviderDowngrade(t *testing.T) 
 	e, err := Open(Config{
 		DataDir: t.TempDir(),
 		Adapters: []harness.Adapter{
-			modesScript{scriptAdapter: codexAd, fullAccess: true, modes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermAuto, protocol.PermFullAccess}},
-			modesScript{scriptAdapter: piAd, fullAccess: true, modes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess}},
-			modesScript{scriptAdapter: claudeAd, fullAccess: false, modes: []protocol.PermissionMode{protocol.PermAsk}},
+			modesScript{scriptAdapter: codexAd, modes: []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermAuto, protocol.PermFullAccess}},
+			modesScript{scriptAdapter: piAd, modes: []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess}},
+			modesScript{scriptAdapter: claudeAd, modes: []protocol.PermissionMode{protocol.PermAsk}},
 		},
 	})
 	if err != nil {
@@ -529,34 +520,27 @@ func TestProviderSpecificPermissionModesAndCrossProviderDowngrade(t *testing.T) 
 	if err != nil {
 		t.Fatalf("shoal_agents_list: %v", err)
 	}
-	if !strings.Contains(agentsJSON, `"permission_modes":["ask","workspace-write","auto","full-access"]`) ||
-		!strings.Contains(agentsJSON, `"permission_modes":["ask","workspace-write","full-access"]`) ||
+	if !strings.Contains(agentsJSON, `"permission_modes":["read-only","ask","workspace-write","auto","full-access"]`) ||
+		!strings.Contains(agentsJSON, `"permission_modes":["read-only","ask","workspace-write","full-access"]`) ||
 		!strings.Contains(agentsJSON, `"permission_modes":["ask"]`) {
 		t.Fatalf("shoal_agents_list missing per-provider permission_modes: %s", agentsJSON)
 	}
 
-	// Legacy persisted Claude session with workspace-write safely downgrades to ask on StartTurn.
-	ws, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "legacy", RootPath: t.TempDir()})
+	// Simulate a stored session whose mode the adapter cannot enforce.
+	ws, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "restricted", RootPath: t.TempDir()})
 	if err != nil {
-		t.Fatalf("AddWorkspace legacy: %v", err)
+		t.Fatal(err)
 	}
-	legacyClaude, err := e.Store().CreateSession(protocol.SessionCreateParams{
-		WorkspaceID:    ws.ID,
-		Provider:       protocol.ProviderClaude,
-		PermissionMode: protocol.PermWorkspaceWrite,
-	})
+	stored, err := e.Store().CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderClaude, PermissionMode: protocol.PermWorkspaceWrite})
 	if err != nil {
-		t.Fatalf("Store.CreateSession legacy Claude: %v", err)
+		t.Fatal(err)
 	}
-	if _, err := e.StartTurn(context.Background(), "test", protocol.TurnStartParams{
-		SessionID: legacyClaude.ID,
-		Input:     protocol.TurnInput{Text: "hello legacy"},
-	}); err != nil {
-		t.Fatalf("StartTurn on legacy Claude workspace-write session failed: %v", err)
+	if _, err := e.StartTurn(t.Context(), "test", protocol.TurnStartParams{SessionID: stored.ID, Input: protocol.TurnInput{Text: "hello"}}); !errors.Is(err, ErrPermissionMode) {
+		t.Fatalf("unsupported stored mode: %v", err)
 	}
-	readSubagentTestValue(t, claudeAd.prompts)
-	afterLegacy, err := e.Store().GetSession(legacyClaude.ID)
-	if err != nil || afterLegacy.PermissionMode != protocol.PermAsk {
-		t.Fatalf("expected legacy Claude session downgraded to ask, got %+v (%v)", afterLegacy, err)
+	after, err := e.Store().GetSession(stored.ID)
+	if err != nil || after.PermissionMode != stored.PermissionMode || after.ActiveTurnID != "" || after.LastSeq != stored.LastSeq {
+		t.Fatalf("rejected turn changed session: %+v %v", after, err)
 	}
+
 }

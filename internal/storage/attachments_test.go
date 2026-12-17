@@ -29,11 +29,11 @@ func TestAttachmentsPersistWithTurnAndDeleteWithSession(t *testing.T) {
 		{Name: "同名.txt", MIME: protocol.FileMIME, Data: []byte("second file")},
 	}
 	params := protocol.TurnStartParams{SessionID: sess.ID, RequestID: "upload", Input: protocol.TurnInput{Attachments: files}}
-	res, _, _, dup, err := st.StartTurnTx("phone", params)
+	res, _, _, dup, err := st.StartUserTurn("phone", params)
 	if err != nil || dup {
 		t.Fatalf("start: %v, duplicate %v", err, dup)
 	}
-	if _, _, _, dup, err = st.StartTurnTx("phone", params); err != nil || !dup {
+	if _, _, _, dup, err = st.StartUserTurn("phone", params); err != nil || !dup {
 		t.Fatalf("replay: %v, duplicate %v", err, dup)
 	}
 	if _, err = st.FinishTurnTx(sess.ID, res.Turn.ID, protocol.TurnCompleted, "", protocol.EventTurnFinished); err != nil {
@@ -91,7 +91,7 @@ func TestAttachmentsPersistWithTurnAndDeleteWithSession(t *testing.T) {
 	if err := st.db.QueryRow(`SELECT count(*) FROM attachments`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("count=%d err=%v", count, err)
 	}
-	if err := st.DeleteSession(sess.ID); err != nil {
+	if _, _, err := st.DeleteSessionTreeWithCWDs(sess.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.ReadAttachment(protocol.AttachmentReadParams{SessionID: sess.ID, TurnID: res.Turn.ID, Limit: 1}); !errors.Is(err, ErrNotFound) {
@@ -120,7 +120,7 @@ func TestAttachmentFailureRollsBackTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := protocol.TurnStartParams{SessionID: sess.ID, RequestID: "upload", Input: protocol.TurnInput{Attachments: []protocol.Attachment{{Name: "a.txt", MIME: protocol.FileMIME, Data: []byte("secret")}}}}
-	if _, _, _, _, err := st.StartTurnTx("phone", p); err == nil {
+	if _, _, _, _, err := st.StartUserTurn("phone", p); err == nil {
 		t.Fatal("accepted attachment that failed to persist")
 	}
 	for _, table := range []string{"turns", "items", "events", "request_dedup", "attachments"} {
@@ -132,18 +132,18 @@ func TestAttachmentFailureRollsBackTurn(t *testing.T) {
 	if _, err := st.db.Exec(`DROP TRIGGER reject_file`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, dup, err := st.StartTurnTx("phone", p); err != nil || dup {
+	if _, _, _, dup, err := st.StartUserTurn("phone", p); err != nil || dup {
 		t.Fatalf("retry failed: %v, duplicate %v", err, dup)
 	}
 }
 
-func TestAttachmentMigrationV13(t *testing.T) {
+func TestAttachmentChunkBoundaries(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	ws, err := st.AddWorkspace("migration", t.TempDir(), "")
+	ws, err := st.AddWorkspace("chunks", t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,24 +151,15 @@ func TestAttachmentMigrationV13(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, _, _, _, err := st.StartTurnTx("test", protocol.TurnStartParams{SessionID: s.ID, Input: protocol.TurnInput{Text: "test"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = st.db.Exec(`DROP TABLE attachment_chunks; ALTER TABLE attachments DROP COLUMN size; ALTER TABLE attachments ADD COLUMN data BLOB NOT NULL; DELETE FROM schema_migrations WHERE version=14`); err != nil {
-		t.Fatal(err)
-	}
 	data := bytes.Repeat([]byte("abc"), 200000)
-	if _, err = st.db.Exec("INSERT INTO attachments VALUES(?,0,'file','text/plain',?)", res.Turn.ID, data); err != nil {
-		t.Fatal(err)
-	}
-	if err = runMigrations(st.db); err != nil {
+	res, _, _, _, err := st.StartUserTurn("test", protocol.TurnStartParams{SessionID: s.ID, Input: protocol.TurnInput{Attachments: []protocol.Attachment{{Name: "file.txt", MIME: protocol.FileMIME, Data: data}}}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	for offset := 0; offset < len(data); offset += protocol.AttachmentChunkBytes {
 		chunk, err := st.ReadAttachment(protocol.AttachmentReadParams{SessionID: s.ID, TurnID: res.Turn.ID, Offset: offset, Limit: protocol.AttachmentChunkBytes})
 		if err != nil || !bytes.Equal(chunk.Data, data[offset:min(len(data), offset+protocol.AttachmentChunkBytes)]) {
-			t.Fatalf("migration at %d: %v", offset, err)
+			t.Fatalf("read at %d: %v", offset, err)
 		}
 	}
 }

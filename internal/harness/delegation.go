@@ -73,15 +73,8 @@ func (d *DelegationTools) Call(ctx context.Context, name string, args json.RawMe
 				Levels []string `json:"reasoningLevels,omitempty"`
 			}
 			models := make([]model, 0, len(caps.ModelCatalog))
-			seen := make(map[string]bool)
 			for _, info := range caps.ModelCatalog {
 				models = append(models, model{info.ID, info.DisplayName, info.SupportedReasoningEffort})
-				seen[info.ID] = true
-			}
-			for _, id := range caps.Models {
-				if !seen[id] {
-					models = append(models, model{ID: id, Label: id})
-				}
 			}
 			b, err := json.Marshal(map[string]any{"provider": req.Provider, "models": models})
 			return string(b), err
@@ -101,8 +94,8 @@ func (d *DelegationTools) Call(ctx context.Context, name string, args json.RawMe
 			if catalog.Available {
 				agents = append(agents, agent{
 					Provider:        catalog.Provider,
-					PermissionModes: catalog.EffectivePermissionModes(),
-					Models:          catalog.Models,
+					PermissionModes: catalog.PermissionModes,
+					Models:          catalog.ModelCatalog.IDs(),
 				})
 			}
 		}

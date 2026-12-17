@@ -173,11 +173,11 @@ func fakeACPAdapter(t *testing.T) *Adapter {
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	return NewGenericAdapter(Config{
+	return &Adapter{cfg: Config{
 		Provider: protocol.ProviderClaude,
 		Binary:   exe,
 		Args:     []string{"-test.run=^TestHelperFakeACP$"},
-	})
+	}}
 }
 
 func TestACPAdapterPermissionNeverPicksAllowAlwaysCancelAndResume(t *testing.T) {

@@ -576,9 +576,9 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 				return
 			}
 		}
-		if p.ProtocolMajor != 0 && p.ProtocolMajor != protocol.ProtocolMajor {
+		if p.ProtocolMajor != protocol.ProtocolMajor || p.ProtocolMinor != protocol.ProtocolMinor {
 			c.sendError(req.ID, protocol.ErrCodeVersionMismatch,
-				fmt.Sprintf("unsupported protocol major %d (engine supports %d)", p.ProtocolMajor, protocol.ProtocolMajor))
+				fmt.Sprintf("unsupported protocol %d.%d (engine supports %d.%d)", p.ProtocolMajor, p.ProtocolMinor, protocol.ProtocolMajor, protocol.ProtocolMinor))
 			return
 		}
 		c.sendResult(req.ID, c.srv.eng.Hello())

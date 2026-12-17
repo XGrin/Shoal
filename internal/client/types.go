@@ -28,77 +28,27 @@ const (
 	ConnVersionMismatch ConnState = "version_mismatch"
 )
 
-// ModelInfo describes a model advertised dynamically by a Host Engine provider.
-type ModelInfo struct {
-	ID                       string
-	DisplayName              string
-	Provider                 string
-	IsDefault                bool
-	SupportedReasoningEffort []string
-	DefaultReasoningEffort   string
-}
-
-// ProviderCapability advertises an Agent backend registered on a Host Engine.
-type ProviderCapability struct {
-	Provider        Provider
-	Available       bool
-	Version         string
-	BinaryPath      string
-	Resume          bool
-	Cancel          bool
-	Approvals       bool
-	FullAccess      bool
-	PermissionModes []PermissionMode
-	Streaming       bool
-	ReasoningEffort bool
-	Models          []string
-	ModelCatalog    []ModelInfo
-	Detail          string
-}
-
-// EffectivePermissionModes returns the provider's supported interactive permission modes,
-// falling back to provider/FullAccess-derived modes when talking to an older remote Engine.
-func (c ProviderCapability) EffectivePermissionModes() []PermissionMode {
-	if len(c.PermissionModes) > 0 {
-		out := make([]PermissionMode, len(c.PermissionModes))
-		copy(out, c.PermissionModes)
-		return out
-	}
-	if c.Provider == ProviderClaude {
-		return []PermissionMode{PermAsk}
-	}
-	raw := protocol.DefaultPermissionModes(c.FullAccess)
-	out := make([]PermissionMode, len(raw))
-	for i, m := range raw {
-		out[i] = PermissionMode(m)
-	}
-	return out
-}
+type ModelInfo = protocol.ModelInfo
+type ProviderCapability = protocol.Capabilities
 
 // Host represents a single Engine instance. Every Engine owns its own data;
 // Client Core isolates all state by Host.ID.
 type Host struct {
-	ID                       string
-	EngineID                 string
-	Name                     string
-	Kind                     HostKind
-	Address                  string
-	OS                       string
-	ConnState                ConnState
-	EngineVersion            string
-	SupportsProviderSwitch   bool
-	SupportsSessionLocations bool
-	SupportsDelegation       bool
-	SupportsComposer         bool
-	SupportsPanel            bool
-	SupportsWorktreeCleanup  bool
-	LatencyMS                int
-	ErrorMessage             string
-	LastSyncedAt             time.Time
-	Providers                []ProviderCapability
-	CertFingerprint          string
-	ObservedCertFingerprint  string
-	SessionOnlyToken         bool
+	ID                      string
+	EngineID                string
+	Name                    string
+	Kind                    HostKind
+	Address                 string
+	OS                      string
+	ConnState               ConnState
+	EngineVersion           string
+	LatencyMS               int
+	ErrorMessage            string
+	LastSyncedAt            time.Time
+	Providers               []ProviderCapability
+	CertFingerprint         string
+	ObservedCertFingerprint string
+	SessionOnlyToken        bool
 }
 
 // RemoteHostRequest specifies parameters to pair and connect a remote WSS Engine.
@@ -122,52 +72,34 @@ type Workspace struct {
 	PiTrust       protocol.ProjectTrust
 }
 
+func (h Host) Capability(provider Provider) ProviderCapability {
+	for _, cap := range h.Providers {
+		if cap.Provider == provider {
+			return cap
+		}
+	}
+	return ProviderCapability{Provider: provider}
+}
+
 // Provider identifies an Agent backend supported by Shoal.
-type Provider string
+type Provider = protocol.Provider
 
 const (
-	ProviderClaude Provider = "claude"
-	ProviderCodex  Provider = "codex"
-	ProviderPi     Provider = "pi"
+	ProviderClaude = protocol.ProviderClaude
+	ProviderCodex  = protocol.ProviderCodex
+	ProviderPi     = protocol.ProviderPi
 )
 
 // PermissionMode controls how the Agent requests approval on the target Host.
-type PermissionMode string
+type PermissionMode = protocol.PermissionMode
 
 const (
-	PermAsk            PermissionMode = "ask"
-	PermWorkspaceWrite PermissionMode = "workspace-write"
-	PermAuto           PermissionMode = "auto"
-	PermReadOnly       PermissionMode = "read-only"
-	PermFullAccess     PermissionMode = "full-access"
+	PermAsk            = protocol.PermAsk
+	PermWorkspaceWrite = protocol.PermWorkspaceWrite
+	PermAuto           = protocol.PermAuto
+	PermReadOnly       = protocol.PermReadOnly
+	PermFullAccess     = protocol.PermFullAccess
 )
-
-// AllowsChild reports whether child is within this permission ceiling (monotonic rank).
-func (m PermissionMode) AllowsChild(child PermissionMode) bool {
-	return protocol.PermissionMode(m).AllowsChild(protocol.PermissionMode(child))
-}
-
-// DowngradePermissionMode resolves mode against a provider's supported modes without
-// ever escalating privileges. Returns ("", false) when no supported mode is <= mode.Rank().
-func DowngradePermissionMode(mode PermissionMode, supported []PermissionMode) (PermissionMode, bool) {
-	raw := make([]protocol.PermissionMode, len(supported))
-	for i, s := range supported {
-		raw[i] = protocol.PermissionMode(s)
-	}
-	next, ok := protocol.DowngradePermissionMode(protocol.PermissionMode(mode), raw)
-	return PermissionMode(next), ok
-}
-
-// NormalizePermissionMode resolves mode against a provider's supported modes, preferring
-// the highest-ranked supported mode <= mode.Rank(), and falling back to the lowest-ranked
-// supported mode when mode is empty/invalid or narrower than all supported modes.
-func NormalizePermissionMode(mode PermissionMode, supported []PermissionMode) PermissionMode {
-	raw := make([]protocol.PermissionMode, len(supported))
-	for i, s := range supported {
-		raw[i] = protocol.PermissionMode(s)
-	}
-	return PermissionMode(protocol.NormalizePermissionMode(protocol.PermissionMode(mode), raw))
-}
 
 // SessionState tracks the authoritative runtime state of a Session.
 type SessionState string

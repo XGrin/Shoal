@@ -27,7 +27,7 @@ func approvalStore(t *testing.T) (*Store, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _, _, _, err := st.StartTurnTx("client", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "inspect"}})
+	turn, _, _, _, err := st.StartUserTurn("client", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "inspect"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestApprovalExpirationRacesDecision(t *testing.T) {
 	} else if resolveErr != nil {
 		t.Fatal(resolveErr)
 	}
-	snap, err := st.GetSessionSnapshot(sessionID, 50, 0)
+	snap, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sessionID, ItemLimit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestResolveApprovalRollsBackWriteErrors(t *testing.T) {
 				if _, _, _, err := st.ResolveApprovalTx("client", "decision", sessionID, ap.ID, approve); err == nil || !strings.Contains(err.Error(), "injected write error") {
 					t.Fatalf("resolve must report the failed write: %v", err)
 				}
-				snap, err := st.GetSessionSnapshot(sessionID, 50, 0)
+				snap, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sessionID, ItemLimit: 50})
 				if err != nil {
 					t.Fatal(err)
 				}

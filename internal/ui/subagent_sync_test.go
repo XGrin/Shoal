@@ -74,7 +74,7 @@ func startDelegationHarness(t *testing.T, ad harness.Adapter) *delegationHarness
 	t.Cleanup(func() { _ = eng.Close() })
 	tok, _ := transport.GenerateToken()
 	tokens := transport.NewTokenStore()
-	tokens.AddToken("subagent-sync", tok)
+	tokens.AddHash("subagent-sync", "subagent-sync", transport.HashToken(tok))
 	srv := transport.NewServer(eng, tokens, transport.ServerOptions{LoopbackOnly: true})
 	wsURL, err := srv.Start("127.0.0.1:0")
 	if err != nil {

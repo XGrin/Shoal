@@ -132,10 +132,6 @@ func (s *TokenStore) RevokePersisted(st *storage.Store, credentialID string) err
 	return nil
 }
 
-func (s *TokenStore) SetRevokeHook(fn func(clientID string)) {
-	_ = s.AddRevokeHook(fn)
-}
-
 // AddRevokeHook registers a listener callback triggered whenever a credential is revoked
 // and returns an idempotent unregister function that should be called when the listener closes.
 func (s *TokenStore) AddRevokeHook(fn func(clientID string)) func() {
@@ -155,15 +151,6 @@ func (s *TokenStore) AddRevokeHook(fn func(clientID string)) func() {
 		delete(s.revokeHooks, id)
 		s.mu.Unlock()
 	}
-}
-
-// AddToken hashes and registers a bearer token under a deterministic client ID derived from
-// its SHA-256 digest so request_dedup identity remains stable across Engine restarts.
-func (s *TokenStore) AddToken(label, plaintext string) string {
-	digest := HashToken(plaintext)
-	id := "tok-" + hex.EncodeToString(digest[:8])
-	s.AddHash(id, label, digest)
-	return id
 }
 
 // AddLocalOnlyToken registers a bearer token restricted strictly to local loopback listeners
@@ -209,12 +196,6 @@ func (s *TokenStore) LoadFromStore(st *storage.Store) error {
 		s.AddHash(r.ID, r.Label, digest)
 	}
 	return nil
-}
-
-// Verify checks Authorization bearer token in constant time and returns the client ID if valid.
-func (s *TokenStore) Verify(plaintext string) (string, bool) {
-	id, _, ok := s.VerifyForListener(plaintext, true)
-	return id, ok
 }
 
 // VerifyForListener checks Authorization bearer token in constant time, rejecting local-only

@@ -43,7 +43,7 @@ func TestAttachmentPreviewAndDownloadAcrossDevices(t *testing.T) {
 		{Name: "photo.png", MIME: "image/png", Data: pngData.Bytes()},
 		{Name: "report.pdf", MIME: protocol.FileMIME, Data: []byte("%PDF-1.7\x00test")},
 	}
-	res, item, _, _, err := eng.Store().StartTurnTx("phone", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Attachments: files}})
+	res, _, _, _, err := eng.Store().StartUserTurn("phone", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Attachments: files}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestAttachmentPreviewAndDownloadAcrossDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := transport.NewTokenStore()
-	tokens.AddToken("viewer", token)
+	tokens.AddHash("viewer", "viewer", transport.HashToken(token))
 	srv := transport.NewServer(eng, tokens, transport.ServerOptions{LoopbackOnly: true})
 	url, err := srv.Start("127.0.0.1:0")
 	if err != nil {
@@ -84,7 +84,11 @@ func TestAttachmentPreviewAndDownloadAcrossDevices(t *testing.T) {
 				return true, nil
 			}, OpenAttachment: func(f protocol.Attachment) error { opened <- f; return nil }})
 			a.activeKey.Set(client.SessionKey{HostID: "viewer", SessionID: sess.ID})
-			row := newTranscriptRow(client.Item{ID: item.ID, TurnID: res.Turn.ID, Kind: client.ItemUserMessage, Attachments: protocol.AttachmentNames(files)})
+			_, items, _, err := c.SessionDetail(a.activeKey.Peek())
+			if err != nil || len(items) != 1 {
+				t.Fatalf("attachment session: %d items, err=%v", len(items), err)
+			}
+			row := newTranscriptRow(items[0])
 			tt := newUITester(t, func() {
 				a.ctx = myui.Current()
 				myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.userMessageBody(row) })

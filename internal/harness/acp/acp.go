@@ -21,7 +21,6 @@ type Config struct {
 	Binary   string
 	EnvVar   string
 	Args     []string
-	Models   []string
 }
 
 // Adapter implements harness.Adapter over ACP v1 JSON-RPC stdio (modeled on Zeron's ACP harness).
@@ -36,16 +35,8 @@ func NewClaudeAdapter(binary string) *Adapter {
 			Provider: protocol.ProviderClaude,
 			Binary:   binary,
 			EnvVar:   "SHOAL_ACP_BIN",
-			Models:   []string{"claude-sonnet-4.6", "claude-opus-4.6"},
 		},
 	}
-}
-
-func NewGenericAdapter(cfg Config) *Adapter {
-	if cfg.Provider == "" {
-		cfg.Provider = protocol.ProviderACP
-	}
-	return &Adapter{cfg: cfg}
 }
 
 func (a *Adapter) Provider() protocol.Provider {
@@ -92,7 +83,7 @@ func (a *Adapter) staticCapabilities(bin string) protocol.Capabilities {
 		Approvals:       true,
 		PermissionModes: []protocol.PermissionMode{protocol.PermAsk},
 		Streaming:       true,
-		Models:          a.cfg.Models,
+		ModelCatalog:    protocol.ClaudeModels(),
 	}
 	if bin == "" {
 		caps.Detail = "ACP binary not found (configure claude-agent-acp or SHOAL_ACP_BIN)"

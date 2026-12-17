@@ -7,7 +7,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/png"
-	"slices"
+
 	"strings"
 	"testing"
 )
@@ -57,9 +57,9 @@ func TestPermissionModeRankAllowsChildAndNormalization(t *testing.T) {
 	}
 
 	codexCaps := Capabilities{
-		Provider:        ProviderCodex,
-		FullAccess:      true,
-		PermissionModes: []PermissionMode{PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess},
+		Provider: ProviderCodex,
+
+		PermissionModes: []PermissionMode{PermReadOnly, PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess},
 	}
 	if codexCaps.SupportsPermissionMode("") {
 		t.Fatal("empty permission mode must not be reported as supported")
@@ -71,9 +71,9 @@ func TestPermissionModeRankAllowsChildAndNormalization(t *testing.T) {
 	}
 
 	piCaps := Capabilities{
-		Provider:        ProviderPi,
-		FullAccess:      true,
-		PermissionModes: piModes,
+		Provider: ProviderPi,
+
+		PermissionModes: append([]PermissionMode{PermReadOnly}, piModes...),
 	}
 	if piCaps.SupportsPermissionMode(PermAuto) {
 		t.Fatal("pi must not support PermAuto")
@@ -90,14 +90,18 @@ func TestPermissionModeRankAllowsChildAndNormalization(t *testing.T) {
 		t.Fatal("claude acp should only support PermAsk")
 	}
 
-	legacyCodex := Capabilities{Provider: ProviderCodex, FullAccess: true}
-	if !slices.Equal(legacyCodex.EffectivePermissionModes(), []PermissionMode{PermAsk, PermWorkspaceWrite, PermFullAccess}) {
-		t.Fatalf("unexpected legacy codex fallback modes: %v", legacyCodex.EffectivePermissionModes())
+	for _, provider := range []Provider{ProviderCodex, ProviderPi, ProviderClaude, ProviderACP} {
+		caps := Capabilities{Provider: provider}
+		for _, mode := range order {
+			if caps.SupportsPermissionMode(mode) {
+				t.Errorf("%s inferred %s without permissions", provider, mode)
+			}
+		}
 	}
-	legacyClaude := Capabilities{Provider: ProviderClaude}
-	if !slices.Equal(legacyClaude.EffectivePermissionModes(), []PermissionMode{PermAsk}) {
-		t.Fatalf("unexpected legacy claude fallback modes: %v", legacyClaude.EffectivePermissionModes())
+	if _, ok := DowngradePermissionMode(PermFullAccess, nil); ok {
+		t.Error("empty capabilities authorized a mode")
 	}
+
 }
 
 func TestValidWorkspaceIcon(t *testing.T) {

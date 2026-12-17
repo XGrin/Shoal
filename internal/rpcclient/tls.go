@@ -27,7 +27,7 @@ var (
 	ErrTLSVerifyFailed = errors.New("TLS certificate verification failed")
 	// ErrCertMismatch indicates the server presented a certificate whose SHA-256 fingerprint does not match the pinned fingerprint.
 	ErrCertMismatch = errors.New("server certificate fingerprint changed")
-	// ErrVersionMismatch indicates the Engine protocol major version is incompatible with this client.
+	// ErrVersionMismatch indicates the Engine protocol version is incompatible with this client.
 	ErrVersionMismatch = errors.New("engine protocol version mismatch")
 )
 

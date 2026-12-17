@@ -583,7 +583,7 @@ func TestRealPiDelegationTool(t *testing.T) {
 }
 
 func TestPiReadOnlyToolsAllowlistAndSessionToolRouting(t *testing.T) {
-	gotBoth := piReadOnlyToolsArg(true, true)
+	gotBoth := piReadOnlyToolsArg(harness.StartOptions{Delegation: &harness.DelegationTools{}, SessionTools: &harness.SessionTools{}})
 	for _, want := range []string{
 		"read", "grep", "find", "ls",
 		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_github_link", "shoal_github_read", "shoal_github_unlink", "shoal_suggest_title",
@@ -593,7 +593,7 @@ func TestPiReadOnlyToolsAllowlistAndSessionToolRouting(t *testing.T) {
 			t.Fatalf("read-only tools allowlist missing %q: %s", want, gotBoth)
 		}
 	}
-	gotSubagent := piReadOnlyToolsArg(false, true)
+	gotSubagent := piReadOnlyToolsArg(harness.StartOptions{SessionTools: &harness.SessionTools{}})
 	if strings.Contains(gotSubagent, "shoal_subagents_start") || !strings.Contains(gotSubagent, "shoal_sessions_read") {
 		t.Fatalf("subagent read-only tools allowlist mismatch: %s", gotSubagent)
 	}
@@ -637,7 +637,7 @@ func TestPiPermissionGateMatchesT3Hardening(t *testing.T) {
 	if err != nil {
 		t.Skip("node not available in PATH")
 	}
-	gateDir, gatePath, err := writePermissionGateExtension(false)
+	gateDir, gatePath, err := writePermissionGateExtension(harness.StartOptions{})
 	if err != nil {
 		t.Fatalf("writePermissionGateExtension: %v", err)
 	}
@@ -810,7 +810,7 @@ assert.equal(await hook({ toolName: "bash", input: { command: "echo ok" } }, { c
 func TestPiPermissionModesRejectAuto(t *testing.T) {
 	ad := NewAdapter(Config{})
 	caps := ad.StaticCapabilities()
-	want := []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess}
+	want := []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermFullAccess}
 	if len(caps.PermissionModes) != len(want) {
 		t.Fatalf("pi permission modes = %v, want %v", caps.PermissionModes, want)
 	}
@@ -891,7 +891,7 @@ func TestPiLaunchKeepsBuiltinMcpAndGate(t *testing.T) {
 	if want := []string{"--mode", "rpc", "--no-extensions", "-e", "builtin:mcp", "-e", "/gate.js", "--session", "sess-1"}; !slices.Equal(args, want) {
 		t.Fatalf("launch args: got %v want %v", args, want)
 	}
-	for _, kv := range []string{"SHOAL_PI_PERM_MODE=ask", "SHOAL_PI_WORKSPACE_ROOT=/tmp/ws", "SHOAL_PI_EXTENSION_PATH=/gate.js", "SHOAL_PI_PROJECT_TRUST=trusted", "SHOAL_DELEGATION=1"} {
+	for _, kv := range []string{"SHOAL_PI_PERM_MODE=ask", "SHOAL_PI_WORKSPACE_ROOT=/tmp/ws", "SHOAL_PI_EXTENSION_PATH=/gate.js", "SHOAL_PI_PROJECT_TRUST=trusted"} {
 		if !slices.Contains(env, kv) {
 			t.Fatalf("launch env missing %q: %v", kv, env)
 		}
@@ -927,10 +927,11 @@ func TestGateAnswersProjectTrustWithRealPi(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentDir := t.TempDir()
-	_, gate, err := writePermissionGateExtension(false)
+	gateDir, gate, err := writePermissionGateExtension(harness.StartOptions{SessionTools: &harness.SessionTools{}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer os.RemoveAll(gateDir)
 	run := func(trust string) (skills []string) {
 		t.Helper()
 		cmd := exec.Command(bin, "--mode", "rpc", "--no-session", "--no-extensions", "-e", "builtin:mcp", "-e", gate)
@@ -977,5 +978,41 @@ func TestGateAnswersProjectTrustWithRealPi(t *testing.T) {
 	}
 	if !hasProbe(run("")) {
 		t.Fatal("undecided run ignored the trust Pi remembered")
+	}
+}
+
+func TestPiRegisteredToolSchemas(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	for _, opts := range []harness.StartOptions{{}, {SessionTools: &harness.SessionTools{}}, {Delegation: &harness.DelegationTools{}}, {Delegation: &harness.DelegationTools{}, SessionTools: &harness.SessionTools{}}} {
+		dir, gate, err := writePermissionGateExtension(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		cmd := exec.Command(node, "--input-type=module", "-e", `
+ import {pathToFileURL} from "node:url";
+ const {default:register}=await import(pathToFileURL(process.argv[1]));
+ const tools=[];
+ register({on(){},registerTool({name,description,parameters}){tools.push({name,description,inputSchema:parameters})}});
+ console.log(JSON.stringify(tools));`, gate)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		var got []harness.ToolDefinition
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(opts.Tools())
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := json.Marshal(got)
+		if err != nil || string(actual) != string(want) {
+			t.Fatalf("registered tools differ: %s, %v", actual, err)
+		}
 	}
 }

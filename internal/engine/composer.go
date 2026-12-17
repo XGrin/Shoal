@@ -112,8 +112,8 @@ func (e *Engine) Complete(ctx context.Context, p protocol.CompletionParams) ([]p
 	if source == nil {
 		source, _ = e.adapters[p.Provider].(commandSource)
 	}
-	if p.Provider == protocol.ProviderPi && p.Trigger == "/" {
-		q = strings.TrimPrefix(q, "skill:")
+	if prefix, ok := strings.CutPrefix(p.Provider.SkillPrefix(), "/"); ok && p.Trigger == "/" {
+		q = strings.TrimPrefix(q, prefix)
 	}
 	seen := make(map[string]bool)
 	if source != nil {

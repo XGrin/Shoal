@@ -383,6 +383,7 @@ func TestRealCodexAppServerHandshake(t *testing.T) {
 	sess, err := ad.Start(ctx, harness.StartOptions{
 		CWD:            t.TempDir(),
 		PermissionMode: protocol.PermReadOnly,
+		Delegation:     &harness.DelegationTools{}, SessionTools: &harness.SessionTools{},
 	})
 	if err != nil {
 		t.Fatalf("real codex Start: %v", err)
@@ -410,7 +411,12 @@ func TestFailedDelegateDetail(t *testing.T) {
 
 func TestCodexToolSchemasAndDynamicSessionToolDispatch(t *testing.T) {
 	var names []string
-	for _, raw := range append(delegationTools(), sessionTools()...) {
+	opts := harness.StartOptions{Delegation: &harness.DelegationTools{}, SessionTools: &harness.SessionTools{}}
+	for _, tool := range opts.Tools() {
+		raw, err := json.Marshal(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var meta struct {
 			Name string `json:"name"`
 		}
@@ -432,6 +438,7 @@ func TestCodexPermissionModesAndStartParams(t *testing.T) {
 	ad := fakeCodexAdapter(t)
 	caps := ad.StaticCapabilities()
 	wantModes := []protocol.PermissionMode{
+		protocol.PermReadOnly,
 		protocol.PermAsk,
 		protocol.PermWorkspaceWrite,
 		protocol.PermAuto,

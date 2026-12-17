@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"slices"
 	"testing"
 	"time"
 
@@ -18,11 +17,6 @@ func TestLocationPickerKeepsPresentationWhileKeyboardChanges(t *testing.T) {
 	defer close(c.reply)
 	a := NewApp(c, Options{Lang: LangZH})
 	a.createSession("local-mac", "", false)
-	hosts := slices.Clone(a.hosts.Peek())
-	for i := range hosts {
-		hosts[i].SupportsSessionLocations = true
-	}
-	a.hosts.Set(hosts)
 	ws := a.currentWorkspace()
 	c.reply <- []client.Worktree{{Path: ws.RootPath, Head: "66c45e9d4c3c041792c721b5796e0376ce86644f", Branches: []string{"main", "feature/mobile"}}}
 
@@ -89,11 +83,6 @@ func testLocationSubmenu(t *testing.T, touch bool) {
 	defer close(c.reply)
 	a := NewApp(c, Options{Lang: LangZH})
 	a.createSession("local-mac", "", false)
-	hosts := slices.Clone(a.hosts.Peek())
-	for i := range hosts {
-		hosts[i].SupportsSessionLocations = true
-	}
-	a.hosts.Set(hosts)
 	ws := a.currentWorkspace()
 
 	c.reply <- []client.Worktree{
@@ -217,11 +206,6 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 	defer close(c.reply)
 	a := NewApp(c, Options{Lang: LangZH})
 	a.createSession("local-mac", "", false)
-	hosts := slices.Clone(a.hosts.Peek())
-	for i := range hosts {
-		hosts[i].SupportsSessionLocations = true
-	}
-	a.hosts.Set(hosts)
 	ws := a.currentWorkspace()
 	c.reply <- []client.Worktree{{Path: ws.RootPath, Head: "66c45e9d4c3c041792c721b5796e0376ce86644f"}}
 
@@ -321,11 +305,6 @@ func TestThemeHairlineScrollbarAndBranchPickerHidesScrollbar(t *testing.T) {
 	defer close(c.reply)
 	a := NewApp(c, Options{Lang: LangZH})
 	a.createSession("local-mac", "", false)
-	hosts := slices.Clone(a.hosts.Peek())
-	for i := range hosts {
-		hosts[i].SupportsSessionLocations = true
-	}
-	a.hosts.Set(hosts)
 	ws := a.currentWorkspace()
 
 	trees := []client.Worktree{{Path: ws.RootPath, Branch: "main", Head: "1111111111111111111111111111111111111111"}}

@@ -1,0 +1,150 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+func TestSessionCacheStreamingAndCompletion(t *testing.T) {
+	sc := &sessionCache{
+		session:          Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{},
+	}
+	now := time.Now().UTC()
+
+	// Thinking delta: initial add, delta append, full text overwrite, then completion preserving DurationMS.
+	ev1, ok := sc.applyStreamingDelta("h1", protocol.SessionEvent{
+		SessionID: "s1", TurnID: "t1", ItemID: "th1", Seq: 1, Timestamp: now,
+		Payload: json.RawMessage(`{"delta":"step 1"}`),
+	}, ItemThinking)
+	if !ok || ev1.Kind != EventItemAdded || ev1.Item.Kind != ItemThinking || ev1.Item.Markdown != "step 1" || !ev1.Item.Streaming {
+		t.Fatalf("unexpected initial thinking event: %+v ok=%v", ev1, ok)
+	}
+
+	ev2, ok := sc.applyStreamingDelta("h1", protocol.SessionEvent{
+		SessionID: "s1", TurnID: "t1", ItemID: "th1", Seq: 2, Timestamp: now,
+		Payload: json.RawMessage(`{"delta":" + step 2"}`),
+	}, ItemThinking)
+	if !ok || ev2.Kind != EventItemDelta || ev2.Item.Markdown != "step 1 + step 2" || !ev2.Item.Streaming {
+		t.Fatalf("unexpected appended thinking delta: %+v ok=%v", ev2, ok)
+	}
+
+	ev3, ok := sc.applyStreamingDelta("h1", protocol.SessionEvent{
+		SessionID: "s1", TurnID: "t1", ItemID: "th1", Seq: 3, Timestamp: now,
+		Payload: json.RawMessage(`{"text":"rewritten thought"}`),
+	}, ItemThinking)
+	if !ok || ev3.Kind != EventItemDelta || ev3.Item.Markdown != "rewritten thought" {
+		t.Fatalf("unexpected text-overwrite thinking delta: %+v ok=%v", ev3, ok)
+	}
+
+	thinkMsg, _ := json.Marshal(protocol.MessagePayload{Text: "final thought", DurationMS: 420})
+	thinkCompletedPayload, _ := json.Marshal(protocol.Item{
+		ID: "th1", SessionID: "s1", TurnID: "t1", Kind: protocol.ItemThinking,
+		Payload: thinkMsg,
+	})
+	_, ev4, ok := sc.applyProtocolItem("h1", protocol.SessionEvent{
+		SessionID: "s1", TurnID: "t1", ItemID: "th1", Seq: 4, Timestamp: now,
+		Payload: thinkCompletedPayload,
+	}, Host{ID: "h1"}, Workspace{}, true, func(existing *Item, next Item) {
+		existing.Markdown = next.Markdown
+		existing.DurationMS = next.DurationMS
+		existing.Streaming = false
+	})
+	if !ok || ev4.Kind != EventItemCompleted || ev4.Item.Streaming || ev4.Item.DurationMS != 420 || ev4.Item.Markdown != "final thought" {
+		t.Fatalf("unexpected thinking completion: %+v ok=%v", ev4, ok)
+	}
+
+	// Assistant message delta and completion share the same path with ItemAssistantMessage.
+	msgEv, ok := sc.applyStreamingDelta("h1", protocol.SessionEvent{
+		SessionID: "s1", TurnID: "t1", ItemID: "m1", Seq: 5, Timestamp: now,
+		Payload: json.RawMessage(`{"delta":"hello"}`),
+	}, ItemAssistantMessage)
+	if !ok || msgEv.Kind != EventItemAdded || msgEv.Item.Kind != ItemAssistantMessage || msgEv.Item.Markdown != "hello" {
+		t.Fatalf("unexpected assistant message delta: %+v ok=%v", msgEv, ok)
+	}
+}
+
+func TestSessionCacheMergeDirectoryAndApprovalSettlement(t *testing.T) {
+	sc := &sessionCache{
+		session: Session{
+			ID:           "s1",
+			HostID:       "h1",
+			Title:        "Newer Title",
+			Draft:        "unsent draft",
+			GitHub:       []string{"https://github.com/org/repo/pull/1"},
+			State:        SessionError,
+			ErrorSeq:     10,
+			ErrorMessage: "boom",
+		},
+		titleSeq:         12,
+		failedSeq:        10,
+		failedUpTo:       11,
+		failedErr:        "boom",
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{"ap1": true},
+	}
+
+	// Older seq preserves newer title/GitHub, draft, and sticky failure state.
+	merged := sc.mergeDirectorySession(Session{ID: "s1", HostID: "h1", Title: "Stale Title", State: SessionIdle}, 11)
+	if merged.Title != "Newer Title" || len(merged.GitHub) != 1 || merged.Draft != "unsent draft" {
+		t.Fatalf("stale directory overwrote metadata/draft: %+v", merged)
+	}
+	if merged.State != SessionError || merged.ErrorSeq != 10 || merged.ErrorMessage != "boom" {
+		t.Fatalf("expected sticky failure preserved at seq 11, got %+v", merged)
+	}
+
+	// Newer seq advances titleSeq and clears stale failure.
+	merged2 := sc.mergeDirectorySession(Session{ID: "s1", HostID: "h1", Title: "Confirmed Title", State: SessionIdle}, 15)
+	if merged2.Title != "Confirmed Title" || sc.titleSeq != 15 || merged2.State != SessionIdle || sc.failedSeq != 0 {
+		t.Fatalf("newer directory should advance title and clear failure: %+v sc=%+v", merged2, sc)
+	}
+
+	// Approval settlement transitions back to running when active turn exists.
+	sc.session.ActiveTurnID = "t2"
+	sc.session.State = SessionWaitingApproval
+	sc.appendItem(Item{ID: "item-ap1", Kind: ItemApproval, Approval: &Approval{ID: "ap1", Decision: ApprovalPending}})
+	evs := sc.settleApproval("h1", protocol.SessionEvent{SessionID: "s1", Seq: 16}, "ap1", ApprovalExpired)
+	if len(evs) != 2 || evs[0].Kind != EventApprovalUpdate || evs[0].Item.Approval.Decision != ApprovalExpired {
+		t.Fatalf("unexpected approval settlement events: %+v", evs)
+	}
+	if sc.session.State != SessionRunning {
+		t.Fatalf("expected SessionRunning after clearing pending approvals with active turn, got %v", sc.session.State)
+	}
+}
+
+func TestDetachLocalHostAndRemoveHostShareTeardown(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+
+	c.AddHost(HostConfig{ID: "local", Name: "Local", Kind: HostLocal})
+	c.AddHost(HostConfig{ID: "remote", Name: "Remote", Kind: HostRemote, URL: "wss://example.invalid/ws"})
+
+	localCtx, localCancel := context.WithCancel(context.Background())
+	remoteCtx, remoteCancel := context.WithCancel(context.Background())
+	c.mu.Lock()
+	c.hosts["local"].connectCancel = localCancel
+	c.hosts["remote"].connectCancel = remoteCancel
+	c.mu.Unlock()
+
+	if err := c.RemoveHost(context.Background(), "local"); err == nil {
+		t.Fatal("expected RemoveHost on local host to fail")
+	}
+	c.DetachLocalHost("local")
+	if localCtx.Err() == nil {
+		t.Fatal("expected DetachLocalHost to cancel in-flight dial")
+	}
+	if err := c.RemoveHost(context.Background(), "remote"); err != nil {
+		t.Fatalf("RemoveHost(remote): %v", err)
+	}
+	if remoteCtx.Err() == nil {
+		t.Fatal("expected RemoveHost to cancel in-flight dial")
+	}
+	if len(c.Hosts()) != 0 {
+		t.Fatalf("expected 0 hosts remaining, got %+v", c.Hosts())
+	}
+}

@@ -306,7 +306,12 @@ func (a *App) settingsActivitySection() {
 
 		// Section 3: Archiving (Auto-archive idle chats)
 		myui.Column().Style(s.Gap(8)).Children(func() {
-			myui.Text(actArchiveSection[lang]).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.Padding(0, 2))
+			myui.Row().Style(settingsHeader()).Children(func() {
+				myui.Text(actArchiveSection[lang]).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.Padding(0, 2))
+				if _, ok := a.client.(organizationClient); ok {
+					a.settingsHostSwitcherPill()
+				}
+			})
 			myui.Column().Style(groupCard()).Disabled(isOff).Children(func() {
 				settingsGroupRow(actArchiveLabel[lang], actArchiveDesc[lang], false, func() {
 					sel := menuTriggerRow().Style(
@@ -316,6 +321,7 @@ func (a *App) settingsActivitySection() {
 						s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(actArchiveLabel[lang]).PopoverMenuButton(func(m *myui.Menu) {
 						curLang := a.lang.Peek()
+						host := a.settingsTargetHostPeek().ID
 						curDays := a.sidebarPrefs.Peek().ArchiveAfterDays
 						styleActionMenu(m)
 						for _, days := range activityArchiveAfterOptions {
@@ -323,6 +329,10 @@ func (a *App) settingsActivitySection() {
 							label := archiveAfterLabel(curLang, days)
 							m.Item(label).Content(menuChoice(label, curDays == days)).OnClick(func() {
 								p := a.sidebarPrefs.Peek()
+								if host == "" || host != a.settingsTargetHostPeek().ID {
+									a.setClientErr(client.ErrHostNotFound)
+									return
+								}
 								if p.ArchiveAfterDays != days {
 									p.ArchiveAfterDays = days
 									a.saveSidebar(p)
@@ -787,10 +797,11 @@ func (a *App) hostDialogs() {
 			h := a.settingsTargetHost()
 			isLocalHost := h.Kind != client.HostRemote
 			prefs := a.agentPrefs.Get()
-			installed, cap := a.providerStatusForHost(h, prov)
+			cap := h.Capability(prov)
+			installed := cap.Available
 			saving := a.configBinSaving.Get()
 			installing := a.installingProvider.Get() == rawProv
-			modelInfos := a.allModelInfosForProvider(spec, cap, prefs)
+			modelInfos := prefs.ModelsFor(cap)
 
 			isCustom := make(map[string]bool)
 			for _, cm := range prefs.CustomModels[rawProv] {
@@ -1353,11 +1364,10 @@ func (a *App) certMismatchPanel(h client.Host, divider bool) {
 }
 
 type providerSpec struct {
-	provider      client.Provider
-	name          string
-	defaultBin    string
-	installCmd    string
-	defaultModels []string
+	provider   client.Provider
+	name       string
+	defaultBin string
+	installCmd string
 }
 
 var supportedProvidersCatalog = []providerSpec{
@@ -1374,11 +1384,10 @@ var supportedProvidersCatalog = []providerSpec{
 		installCmd: "npm install -g @earendil-works/pi-coding-agent@1.9.1",
 	},
 	{
-		provider:      client.ProviderClaude,
-		name:          "Claude Code",
-		defaultBin:    "claude-agent-acp",
-		installCmd:    "npm install -g @anthropic-ai/claude-code@2.1.337 @agentclientprotocol/claude-agent-acp@0.116.0",
-		defaultModels: []string{"claude-sonnet-4.6", "claude-opus-4.6"},
+		provider:   client.ProviderClaude,
+		name:       "Claude Code",
+		defaultBin: "claude-agent-acp",
+		installCmd: "npm install -g @anthropic-ai/claude-code@2.1.337 @agentclientprotocol/claude-agent-acp@0.116.0",
 	},
 }
 
@@ -1401,15 +1410,15 @@ func (a *App) settingsHostSwitcherPill() {
 			return
 		}
 		name := curHost.Name
-		if name == "" {
-			name = "Local"
+		if curHost.ID == "" {
+			name = [2]string{"选择主机", "Select host"}[a.lang.Get()]
 		}
 		hostIcon := icLaptop
 		if curHost.Kind == client.HostRemote {
 			hostIcon = icServer
 		}
 
-		if len(hosts) <= 1 {
+		if len(hosts) == 1 && curHost.ID != "" {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 				s.Height(28), s.Padding(0, 10), s.Radius(8),
@@ -1472,7 +1481,8 @@ func (a *App) settingsProvidersSection() {
 	var installedList []resolvedProvider
 	var uninstalledList []resolvedProvider
 	for _, spec := range supportedProvidersCatalog {
-		ok, cap := a.providerStatusForHost(curHost, spec.provider)
+		cap := curHost.Capability(spec.provider)
+		ok := cap.Available
 		rp := resolvedProvider{spec: spec, cap: cap, installed: ok}
 		if ok {
 			installedList = append(installedList, rp)

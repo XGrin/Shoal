@@ -178,10 +178,7 @@ func (a *App) suggestions(t composerToken, remote []protocol.Completion, scope i
 		}
 		prefix := "/"
 		if c.Skill {
-			prefix = "$"
-			if client.Provider(a.provider.Get()) == client.ProviderPi {
-				prefix = "/skill:"
-			}
+			prefix = client.Provider(a.provider.Get()).SkillPrefix()
 		}
 		add(suggestion{prefix + c.Value, c.Detail, prefix + c.Value + " ", 0})
 	}
@@ -234,7 +231,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 	}
 	target := myui.NewMemo(func() request {
 		host := a.chatTargetHost()
-		if !host.SupportsComposer || host.ConnState != client.ConnConnected {
+		if host.ConnState != client.ConnConnected {
 			return request{}
 		}
 		params := protocol.CompletionParams{SessionID: a.activeKey.Get().SessionID, WorkspaceID: a.currentWorkspace().ID, Provider: protocol.Provider(a.provider.Get()), Trigger: "/"}

@@ -126,7 +126,9 @@ func (m *MockClient) Hosts() []Host {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]Host, len(m.hosts))
-	copy(out, m.hosts)
+	for i, h := range m.hosts {
+		out[i] = cloneHost(h)
+	}
 	return out
 }
 
@@ -197,8 +199,6 @@ func (m *MockClient) ClearDraftIfMatch(key SessionKey, expected string) bool {
 	s.Draft = ""
 	return true
 }
-
-func (m *MockClient) SupportsConnSimulation() bool { return true }
 
 func (m *MockClient) SessionSeq(_ SessionKey) int64 { return 0 }
 
@@ -372,14 +372,10 @@ func (m *MockClient) CreateSession(_ context.Context, hostID, workspaceID string
 		return Session{}, ErrHostOffline
 	}
 	if provider == "" {
-		provider = ProviderClaude
+		provider = pickDefaultProvider(host.Providers)
 	}
 	if model == "" {
-		if provider == ProviderCodex {
-			model = "gpt-5.4"
-		} else {
-			model = "claude-sonnet-4.6"
-		}
+		model = host.Capability(provider).ModelCatalog.DefaultID()
 	}
 	id := fmt.Sprintf("sess-%d", m.nextID.Add(1))
 	now := time.Now()
@@ -976,12 +972,11 @@ func (m *MockClient) seed() {
 
 	defaultProviders := []ProviderCapability{
 		{
-			Provider:        ProviderCodex,
-			Available:       true,
-			FullAccess:      true,
-			PermissionModes: []PermissionMode{PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess},
+			Provider:  ProviderCodex,
+			Available: true,
+
+			PermissionModes: []PermissionMode{PermReadOnly, PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess},
 			ReasoningEffort: true,
-			Models:          []string{"gpt-5.4", "gpt-5.4-mini"},
 			ModelCatalog: []ModelInfo{
 				{ID: "gpt-5.4", DisplayName: "gpt-5.4", IsDefault: true, SupportedReasoningEffort: []string{"low", "medium", "high", "max"}, DefaultReasoningEffort: "high"},
 				{ID: "gpt-5.4-mini", DisplayName: "gpt-5.4-mini", SupportedReasoningEffort: []string{"low", "medium", "high", "max"}, DefaultReasoningEffort: "medium"},
@@ -992,17 +987,16 @@ func (m *MockClient) seed() {
 			Provider:        ProviderClaude,
 			Available:       true,
 			PermissionModes: []PermissionMode{PermAsk},
-			Models:          []string{"claude-sonnet-4.6", "claude-opus-4.6"},
+			ModelCatalog:    protocol.ClaudeModels(),
 			Detail:          "claude-agent-acp",
 		},
 		{
-			Provider:        ProviderPi,
-			Available:       true,
-			Version:         "v1.9.1",
-			FullAccess:      true,
-			PermissionModes: []PermissionMode{PermAsk, PermWorkspaceWrite, PermFullAccess},
+			Provider:  ProviderPi,
+			Available: true,
+			Version:   "v1.9.1",
+
+			PermissionModes: []PermissionMode{PermReadOnly, PermAsk, PermWorkspaceWrite, PermFullAccess},
 			ReasoningEffort: true,
-			Models:          []string{"magpie/nas/zhipu/glm-5.4"},
 			ModelCatalog: []ModelInfo{
 				{ID: "magpie/nas/zhipu/glm-5.4", DisplayName: "GLM-5.4", Provider: "magpie", IsDefault: true, SupportedReasoningEffort: []string{"low", "high", "max"}, DefaultReasoningEffort: "high"},
 			},
@@ -1012,30 +1006,28 @@ func (m *MockClient) seed() {
 
 	m.hosts = []Host{
 		{
-			ID:                      "local-mac",
-			Name:                    "macOS",
-			Kind:                    HostLocal,
-			Address:                 "unix://~/Library/Application Support/Shoal/shoald.sock",
-			OS:                      "darwin/arm64",
-			ConnState:               ConnConnected,
-			EngineVersion:           "0.1.0-phase1",
-			SupportsWorktreeCleanup: true,
-			LatencyMS:               1,
-			LastSyncedAt:            now,
-			Providers:               defaultProviders,
+			ID:            "local-mac",
+			Name:          "macOS",
+			Kind:          HostLocal,
+			Address:       "unix://~/Library/Application Support/Shoal/shoald.sock",
+			OS:            "darwin/arm64",
+			ConnState:     ConnConnected,
+			EngineVersion: "0.1.0-phase1",
+			LatencyMS:     1,
+			LastSyncedAt:  now,
+			Providers:     defaultProviders,
 		},
 		{
-			ID:                      "nas-linux",
-			Name:                    "homelab-nas",
-			Kind:                    HostRemote,
-			Address:                 "wss://100.64.0.18:7420",
-			OS:                      "linux/arm64",
-			ConnState:               ConnConnected,
-			EngineVersion:           "0.1.0-phase1",
-			SupportsWorktreeCleanup: true,
-			LatencyMS:               24,
-			LastSyncedAt:            now.Add(-12 * time.Second),
-			Providers:               defaultProviders,
+			ID:            "nas-linux",
+			Name:          "homelab-nas",
+			Kind:          HostRemote,
+			Address:       "wss://100.64.0.18:7420",
+			OS:            "linux/arm64",
+			ConnState:     ConnConnected,
+			EngineVersion: "0.1.0-phase1",
+			LatencyMS:     24,
+			LastSyncedAt:  now.Add(-12 * time.Second),
+			Providers:     defaultProviders,
 		},
 	}
 

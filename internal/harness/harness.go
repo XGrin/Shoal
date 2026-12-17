@@ -56,16 +56,6 @@ type SessionTools struct {
 	Call func(ctx context.Context, name string, args json.RawMessage) (string, error)
 }
 
-// IsSessionTool reports whether name is one of Shoal's session tools.
-func IsSessionTool(name string) bool {
-	switch name {
-	case "shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_github_link", "shoal_github_read", "shoal_github_unlink", "shoal_suggest_title":
-		return true
-	default:
-		return false
-	}
-}
-
 // ResumeOptions configures resuming an existing provider session.
 type ResumeOptions struct {
 	StartOptions

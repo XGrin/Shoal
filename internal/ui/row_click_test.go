@@ -171,7 +171,7 @@ func TestModelRowClickTargets(t *testing.T) {
 	var chosen, starred int
 	tt := newUITester(t, func() {
 		myui.Column().Style(s.Width(s.Fill)).Children(func() {
-			compactModelRow(client.ProviderCodex, "Example model", "Example provider", "New chat", false, false,
+			compactModelRow(client.ProviderCodex, "Example model", "Example provider", false, false,
 				func() { chosen++ }, func() { starred++ })
 		})
 	}, 360, 200)
@@ -181,7 +181,7 @@ func TestModelRowClickTargets(t *testing.T) {
 	main := rowControlBounds(t, tt, "Example model")
 	star := rowControlBounds(t, tt, "Favorite Example model")
 	assertRowButtons(t, tt, myui.Rect{Y: main.Y, W: 360, H: main.H}, map[string]string{
-		"Example model": "Example provider\nNew chat", "Favorite Example model": "",
+		"Example model": "Example provider", "Favorite Example model": "",
 	})
 	tt.ClickAt(myui.Point{X: main.X - 3, Y: main.Center().Y})
 	point := myui.Point{X: star.X + star.W + 3, Y: star.Center().Y}

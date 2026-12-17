@@ -137,7 +137,7 @@ func TestSessionToolsListSearchReadAndLazyMentionPrompt(t *testing.T) {
 	}
 
 	// Persisted user item stays clean (no injected reference block).
-	snap, err := store.GetSessionSnapshot(activeSess.ID, 10, 0)
+	snap, err := store.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: activeSess.ID, ItemLimit: 10})
 	if err != nil {
 		t.Fatalf("GetSessionSnapshot: %v", err)
 	}
@@ -402,7 +402,7 @@ type captureAdapter struct {
 
 func (a *captureAdapter) Provider() protocol.Provider { return a.provider }
 func (a *captureAdapter) Capabilities() protocol.Capabilities {
-	return protocol.Capabilities{Provider: a.provider, Available: true, Resume: false, Cancel: true, Streaming: true}
+	return protocol.Capabilities{PermissionModes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite}, Provider: a.provider, Available: true, Resume: false, Cancel: true, Streaming: true}
 }
 func (a *captureAdapter) Start(_ context.Context, opts harness.StartOptions) (harness.Session, error) {
 	if a.onStart != nil {

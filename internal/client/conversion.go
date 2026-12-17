@@ -1,0 +1,286 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+)
+
+// Conversion & helper functions
+
+func convertProtocolWorkspace(hostID string, ws protocol.Workspace) Workspace {
+	return Workspace{
+		ID:       ws.ID,
+		HostID:   hostID,
+		Name:     ws.Name,
+		RootPath: ws.RootPath,
+		Branch:   ws.Branch,
+		Icon:     ws.Icon,
+		PiTrust:  ws.PiTrust,
+	}
+}
+
+func convertProtocolSession(hostID string, ps protocol.Session) Session {
+	state := SessionIdle
+	if ps.WaitingForSubagents {
+		state = SessionWaitingSubagents
+	}
+	switch ps.ActiveTurnState {
+	case protocol.TurnAwaitingUser:
+		state = SessionWaitingApproval
+	case protocol.TurnAccepted, protocol.TurnRunning:
+		state = SessionRunning
+	}
+	return Session{
+		Usage:               ps.Usage,
+		ID:                  ps.ID,
+		HostID:              hostID,
+		WorkspaceID:         ps.WorkspaceID,
+		CWD:                 ps.CWD,
+		Branch:              ps.Branch,
+		ParentSessionID:     ps.ParentSessionID,
+		SideParentSessionID: ps.SideParentSessionID,
+		Title:               ps.Title,
+		GitHub:              ps.GitHub,
+		Provider:            ps.Provider,
+		Model:               ps.Model,
+		PermissionMode:      ps.PermissionMode,
+		State:               state,
+		ActiveTurnID:        ps.ActiveTurnID,
+		ElapsedLabel:        formatElapsed(ps.UpdatedAt),
+		CreatedAt:           ps.CreatedAt,
+		UpdatedAt:           ps.UpdatedAt,
+	}
+}
+
+func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
+	it := Item{
+		ID:        pit.ID,
+		SessionID: pit.SessionID,
+		TurnID:    pit.TurnID,
+		Kind:      ItemKind(pit.Kind),
+		Streaming: pit.Status == "streaming",
+		CreatedAt: pit.CreatedAt,
+	}
+	switch pit.Kind {
+	case protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemThinking:
+		var mp protocol.MessagePayload
+		if json.Unmarshal(pit.Payload, &mp) == nil {
+			it.Markdown = mp.Text
+			it.DurationMS = mp.DurationMS
+			it.Attachments = mp.Attachments
+		}
+	case protocol.ItemToolCall:
+		var tp protocol.ToolPayload
+		if json.Unmarshal(pit.Payload, &tp) == nil {
+			status := ToolRunning
+			switch strings.ToLower(tp.Status) {
+			case "completed", "done", "ok", "succeeded":
+				status = ToolDone
+			case "failed", "error", "cancelled":
+				status = ToolFailed
+			}
+			name := tp.Name
+			if strings.EqualFold(tp.Title, "write") {
+				name = "Write"
+			}
+			if name == "" {
+				name = tp.Title
+			}
+			if name == "" {
+				name = "Tool"
+			}
+			summary := tp.Summary
+			if summary == "" {
+				summary = tp.Title
+			}
+			if summary == "" && tp.Command != "" {
+				summary = tp.Command
+			}
+			if summary == "" && tp.FilePath != "" {
+				summary = tp.FilePath
+			}
+			it.Tool = &ToolCall{
+				AddedLines: tp.AddedLines,
+				Name:       name,
+				Summary:    summary,
+				Status:     status,
+				Command:    tp.Command,
+				FilePath:   tp.FilePath,
+				Output:     tp.Output,
+			}
+		}
+	case protocol.ItemApproval:
+		var ap protocol.Approval
+		if json.Unmarshal(pit.Payload, &ap) == nil {
+			ap.Status = protocol.ApprovalStatus(pit.Status)
+			capVal := convertProtocolApproval(ap, host, ws)
+			it.Approval = &capVal
+		}
+	case protocol.ItemStatusNotice:
+		var np protocol.NoticePayload
+		if json.Unmarshal(pit.Payload, &np) == nil {
+			it.Notice = &StatusNotice{
+				Provider:        np.Provider,
+				FromProvider:    np.FromProvider,
+				FromModel:       np.FromModel,
+				ToProvider:      np.ToProvider,
+				ToModel:         np.ToModel,
+				ChildApprovalID: np.ChildApprovalID,
+				ChildCommand:    np.ChildCommand,
+				ChildSessionID:  np.ChildSessionID,
+				Title:           np.Title,
+				Detail:          np.Detail,
+				IsError:         np.IsError,
+			}
+		}
+	}
+	return it
+}
+
+func convertProtocolApproval(ap protocol.Approval, host Host, ws Workspace) Approval {
+	risk := RiskMedium
+	if strings.EqualFold(ap.Risk, "high") {
+		risk = RiskHigh
+	}
+	wsName := ws.Name
+	if wsName == "" {
+		wsName = "workspace"
+	}
+	return Approval{
+		ID:            ap.ID,
+		SessionID:     ap.SessionID,
+		HostID:        host.ID,
+		HostName:      host.Name,
+		WorkspaceName: wsName,
+		WorkspacePath: ws.RootPath,
+		ToolName:      ap.ToolName,
+		Command:       ap.Command,
+		Reason:        ap.Reason,
+		Risk:          risk,
+		Decision:      convertApprovalStatus(ap.Status),
+	}
+}
+
+func convertApprovalStatus(st protocol.ApprovalStatus) ApprovalDecision {
+	switch st {
+	case protocol.ApprovalApproved:
+		return ApprovalApproved
+	case protocol.ApprovalDenied:
+		return ApprovalDenied
+	case protocol.ApprovalExpired:
+		return ApprovalExpired
+	default:
+		return ApprovalPending
+	}
+}
+
+func mapRPCError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case protocol.ErrCodeSessionBusy:
+			return fmt.Errorf("%w: %s", ErrSessionBusy, rpcErr.Message)
+		case protocol.ErrCodeNotFound:
+			return fmt.Errorf("%w: %s", ErrSessionNotFound, rpcErr.Message)
+		case protocol.ErrCodeApprovalConflict:
+			return fmt.Errorf("%w: %s", ErrApprovalMissing, rpcErr.Message)
+		case protocol.ErrCodeProviderUnavailable:
+			return fmt.Errorf("%w: %s", ErrProviderUnavailable, rpcErr.Message)
+		}
+	}
+	return err
+}
+
+func pickDefaultProvider(caps []ProviderCapability) Provider {
+	for _, cap := range caps {
+		if cap.Available {
+			return cap.Provider
+		}
+	}
+	if len(caps) > 0 {
+		return caps[0].Provider
+	}
+	return ProviderCodex
+}
+
+func cloneHost(h Host) Host {
+	h.Providers = cloneProviders(h.Providers)
+	return h
+}
+
+func cloneProviders(in []ProviderCapability) []ProviderCapability {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].PermissionModes = slices.Clone(out[i].PermissionModes)
+		out[i].ModelCatalog = out[i].ModelCatalog.Clone()
+	}
+	return out
+}
+
+func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), d)
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func formatHostOS(osName, arch string) string {
+	switch osName {
+	case "darwin":
+		return "macOS " + arch
+	case "windows":
+		return "Windows " + arch
+	case "linux":
+		return "Linux " + arch
+	default:
+		if arch != "" {
+			return osName + " " + arch
+		}
+		return osName
+	}
+}
+
+func defaultLocalHostName() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "macOS"
+	case "windows":
+		return "Windows"
+	default:
+		return "Linux"
+	}
+}
+
+func formatElapsed(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}

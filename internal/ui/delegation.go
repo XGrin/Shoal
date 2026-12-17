@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -55,7 +56,7 @@ func collectSubagents(parent client.SessionKey, hostSessions []client.Session, r
 		child := byID[notice.ChildSessionID]
 		child.ID = notice.ChildSessionID
 		child.HostID = parent.HostID
-		if isPlaceholderTitle(child.Title) {
+		if protocol.IsPlaceholderTitle(child.Title) {
 			child.Title = notice.Title
 		}
 		if child.Provider == "" && notice.Provider != "" {
@@ -448,7 +449,7 @@ func resolveDelegationChild(hostID string, hostSessions []client.Session, notice
 		}
 	}
 	title := live.Title
-	if isPlaceholderTitle(title) {
+	if protocol.IsPlaceholderTitle(title) {
 		title = notice.Title
 	}
 	if title == "" {

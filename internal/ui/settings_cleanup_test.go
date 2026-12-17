@@ -160,7 +160,7 @@ func TestSettingsCleanupSection(t *testing.T) {
 	}
 }
 
-func TestSettingsCleanupLoadRetryAndUnsupportedHost(t *testing.T) {
+func TestSettingsCleanupLoadRetryAndOfflineHost(t *testing.T) {
 	mc := &failingCleanupClient{MockClient: client.NewMockClient(client.MockOptions{}), failLoad: true}
 	app := NewApp(mc, Options{Lang: LangZH})
 	app.visitSettings(settingsSecWorktrees)
@@ -192,14 +192,13 @@ func TestSettingsCleanupLoadRetryAndUnsupportedHost(t *testing.T) {
 		t.Fatalf("expected retry button cleared after recovery, got %v", tt.Texts())
 	}
 
-	// Unsupported Engine version shows quiet upgrade notice without firing RPC errors
 	hosts := slices.Clone(app.hosts.Peek())
 	for i := range hosts {
-		hosts[i].SupportsWorktreeCleanup = false
+		hosts[i].ConnState = client.ConnOffline
 	}
 	app.hosts.Set(hosts)
 	settleFrames(tt)
-	if !tt.HasText("当前设备的 Engine 版本过低，请更新后配置工作树清理。") {
-		t.Fatalf("expected upgrade notice for older Engine, got %v", tt.Texts())
+	if tt.HasText("重试") {
+		t.Fatal("offline host requested cleanup settings")
 	}
 }

@@ -1,0 +1,218 @@
+package ui
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	myui "github.com/egoist/mygo/ui"
+)
+
+type workspaceManageUI struct {
+	projectSearch       *myui.Signal[string]
+	renamingProjectKey  *myui.Signal[string]
+	renameProjectDraft  *myui.Signal[string]
+	removingProject     *myui.Signal[projectRemoveTarget]
+	removingProjectBusy *myui.Signal[bool]
+	iconPickingProject  *myui.Signal[projectIconTarget]
+	projectTrustAsk     *myui.Signal[projectTrustAsk]
+	pickerHostID        *myui.Signal[string]
+	pickerAutoSession   bool
+	pickerPushMobile    bool
+}
+
+func newWorkspaceManageUI() workspaceManageUI {
+	return workspaceManageUI{
+		projectSearch:       myui.NewSignal(""),
+		renamingProjectKey:  myui.NewSignal(""),
+		renameProjectDraft:  myui.NewSignal(""),
+		removingProject:     myui.NewSignal(projectRemoveTarget{}),
+		removingProjectBusy: myui.NewSignal(false),
+		iconPickingProject:  myui.NewSignal(projectIconTarget{}),
+		projectTrustAsk:     myui.NewSignal(projectTrustAsk{}),
+		pickerHostID:        myui.NewSignal(""),
+	}
+}
+
+func (a *App) openSearchPalette() {
+	a.paletteMode.Set(0)
+	a.paletteScope.Set(0)
+	a.paletteQuery.Set("")
+	a.paletteOpen.Set(true)
+}
+
+func (a *App) openProjectPicker(hostID string, autoCreateSession, pushMobile bool) {
+	a.pickerAutoSession = autoCreateSession
+	a.pickerPushMobile = pushMobile
+	a.paletteMode.Set(1)
+	a.paletteQuery.Set("")
+
+	a.pickerHostID.Set(hostID)
+	a.paletteOpen.Set(true)
+}
+
+func (a *App) workspaceFor(hostID, wsID string) client.Workspace {
+	for _, ws := range a.workspacesByH.Get()[hostID] {
+		if ws.ID == wsID {
+			return ws
+		}
+	}
+	return client.Workspace{}
+}
+
+func (a *App) activeSessionProjectRemoved() bool {
+	sess := a.activeSess.Get()
+	if sess.ID == "" || sess.WorkspaceID == "" {
+		return false
+	}
+	h := a.chatTargetHost()
+	if h.ConnState != client.ConnConnected {
+		return false
+	}
+	return a.workspaceFor(sess.HostID, sess.WorkspaceID).ID == ""
+}
+
+func (a *App) activeSessionProjectRemovedPeek() bool {
+	sess := a.activeSess.Peek()
+	if sess.ID == "" || sess.WorkspaceID == "" {
+		return false
+	}
+	h := a.chatTargetHostPeek()
+	if h.ConnState != client.ConnConnected {
+		return false
+	}
+	for _, ws := range a.workspacesByH.Peek()[sess.HostID] {
+		if ws.ID == sess.WorkspaceID {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) currentWorkspace() client.Workspace {
+	sess := a.activeSess.Get()
+	if sess.ID != "" {
+		return a.workspaceFor(sess.HostID, sess.WorkspaceID)
+	}
+	if a.draftLocation.Get().NoProject {
+		return client.Workspace{}
+	}
+	hostID := a.activeHost.Get()
+	wsID := a.draftWorkspaceID.Get()
+	if wsID != "" {
+		return a.workspaceFor(hostID, wsID)
+	}
+	if wss := a.workspacesByH.Get()[hostID]; len(wss) > 0 {
+		return wss[0]
+	}
+	return client.Workspace{}
+}
+
+func (a *App) pickAndAddWorkspace(hostID string, autoCreateSession, pushMobile bool) {
+	if a.hostByIDPeek(hostID).ID == "" {
+		a.setClientErr(client.ErrHostNotFound)
+		return
+	}
+	if a.pickDirectory == nil {
+		mode := layoutDesktop
+		if pushMobile {
+			mode = layoutMobile
+		}
+		a.openHostSettings(mode)
+		return
+	}
+	picker := a.pickDirectory
+	a.runAsync(func() func() {
+		dir, err := picker()
+		if err != nil || strings.TrimSpace(dir) == "" {
+			return nil
+		}
+		return func() {
+			a.addWorkspacePath(hostID, dir, autoCreateSession, pushMobile)
+		}
+	})
+}
+
+func (a *App) addWorkspacePath(hostID, rootPath string, autoCreateSession, pushMobile bool) {
+	rootPath = strings.TrimSpace(rootPath)
+	if rootPath == "" {
+		return
+	}
+	h := a.hostByIDPeek(hostID)
+	if h.ID == "" || h.ConnState != client.ConnConnected {
+		a.setClientErr(client.ErrHostOffline)
+		return
+	}
+	before, host, target := a.activeKey.Peek(), a.activeHost.Peek(), a.draftWorkspaceID.Peek()
+	finish := func(ws client.Workspace, err error) {
+		if err != nil {
+			a.setClientErr(err)
+			return
+		}
+		a.bannerErr.Set("")
+		a.shellApp().refreshDirectory()
+		if a.lane != nil {
+			if a.hostByIDPeek(hostID).ID != "" && before == a.activeKey.Peek() && host == a.activeHost.Peek() && target == a.draftWorkspaceID.Peek() {
+				a.draftWorkspaceID.Set(ws.ID)
+				a.draftLocation.Set(client.SessionLocation{})
+			}
+			return
+		}
+		if a.hostByIDPeek(hostID).ID != "" && before == a.activeKey.Peek() && host == a.activeHost.Peek() && target == a.draftWorkspaceID.Peek() && (autoCreateSession || before.SessionID == "") {
+			a.createSession(hostID, ws.ID, pushMobile)
+		}
+	}
+	if h.Kind == client.HostRemote {
+		a.runAsync(func() func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			ws, err := a.client.AddWorkspace(ctx, hostID, "", rootPath)
+			return func() { finish(ws, err) }
+		})
+		return
+	}
+	finish(a.client.AddWorkspace(context.Background(), hostID, "", rootPath))
+}
+
+func (a *App) renameWorkspace(hostID, workspaceID, name string) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return
+	}
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, err := a.client.RenameWorkspace(ctx, hostID, workspaceID, trimmed)
+		return func() {
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.bannerErr.Set("")
+			a.refreshDirectory()
+		}
+	})
+}
+
+func (a *App) setWorkspaceIcon(hostID, workspaceID, icon string, done func(error)) {
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, err := a.client.SetWorkspaceIcon(ctx, hostID, workspaceID, icon)
+		return func() {
+			if err != nil {
+				a.setClientErr(err)
+				if done != nil {
+					done(err)
+				}
+				return
+			}
+			a.bannerErr.Set("")
+			a.refreshDirectory()
+			if done != nil {
+				done(nil)
+			}
+		}
+	})
+}

@@ -83,7 +83,7 @@ func TestProjectActionsDismissWhenTargetDisappears(t *testing.T) {
 	for _, removeHost := range []bool{false, true} {
 		t.Run(fmt.Sprint("removeHost=", removeHost), func(t *testing.T) {
 			a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-			host := a.currentHostPeek()
+			host := a.chatTargetHostPeek()
 			ws := a.currentWorkspace()
 			tt := newUITester(t, func() {
 				a.ctx = myui.Current()

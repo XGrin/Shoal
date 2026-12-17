@@ -288,10 +288,6 @@ func (c *githubHistoryCache) hydrate(r *protocol.RepositoryResult) {
 	}
 }
 
-func enrichHistory(ctx context.Context, r *protocol.RepositoryResult) error {
-	return newGitHubHistoryCache("").enrich(ctx, r, false)
-}
-
 // Query exact local commits in bounded batches, serving fresh commit metadata and
 // avatar images from the Engine cache whenever available.
 func (c *githubHistoryCache) enrich(ctx context.Context, r *protocol.RepositoryResult, refresh bool) error {

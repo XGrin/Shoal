@@ -30,7 +30,7 @@ func (a *App) saveSidebar(p client.SidebarPrefs) {
 		}
 	}
 	if a.sidebarStore == nil || a.ctx == nil {
-		if err := a.saveDeviceSidebar(p); err != nil {
+		if err := a.sidebarStore.SaveSidebar(p); err != nil {
 			a.setClientErr(err)
 			return
 		}
@@ -51,7 +51,7 @@ func (a *App) writeSidebar(p client.SidebarPrefs) {
 	a.sidebarWrite = done
 	ctx := a.ctx
 	go func() {
-		done <- a.saveDeviceSidebar(p)
+		done <- a.sidebarStore.SaveSidebar(p)
 		ctx.Post(func() {
 			if a.sidebarWrite != done {
 				return
@@ -82,7 +82,7 @@ func (a *App) flushSidebar() {
 	a.sidebarWrite = nil
 	if a.sidebarPending {
 		a.sidebarPending = false
-		err = a.saveDeviceSidebar(a.sidebarPrefs.Peek())
+		err = a.sidebarStore.SaveSidebar(a.sidebarPrefs.Peek())
 	}
 	if err != nil {
 		a.setClientErr(err)
@@ -104,7 +104,7 @@ func (a *App) forgetSidebarScope(host, workspace string) {
 		p.Archived = slices.DeleteFunc(slices.Clone(p.Archived), gone)
 		p.Snoozed = slices.DeleteFunc(slices.Clone(p.Snoozed), func(v client.SidebarSnooze) bool { return gone(v.Key) })
 		p.Unarchived = slices.DeleteFunc(slices.Clone(p.Unarchived), func(v client.SidebarUnarchived) bool { return gone(v.Key) })
-		p.Sections = slices.Clone(p.Sections)
+		p.Sections = slices.DeleteFunc(slices.Clone(p.Sections), func(sec client.SidebarSection) bool { return sec.Host == host })
 		for i, sec := range p.Sections {
 			p.Sections[i].Sessions = slices.DeleteFunc(slices.Clone(sec.Sessions), gone)
 		}
@@ -321,9 +321,11 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 	sections := map[client.SessionKey]int{}
 	if !p.Recent {
 		for i, sec := range p.Sections {
-			v.groups = append(v.groups, sidebarGroup{key: client.SidebarGroupKey{Host: sec.Host, Section: "custom:" + sec.Name}, name: sec.Name})
+			v.groups = append(v.groups, sidebarGroup{key: sectionKey(sec.Host, sec.Name), name: sec.Name})
 			for _, k := range sec.Sessions {
-				sections[k] = i
+				if sec.Host == "" || sec.Host == k.HostID {
+					sections[k] = i
+				}
 			}
 		}
 	}
@@ -540,7 +542,7 @@ func (a *App) returnSessionToMain(key client.SessionKey) {
 func (a *App) assignSection(key client.SessionKey, name string) {
 	p := a.sidebarPrefs.Peek()
 	if name != "" {
-		idx := slices.IndexFunc(p.Sections, func(s client.SidebarSection) bool { return s.Name == name && (s.Host == "" || s.Host == key.HostID) })
+		idx := sectionIndex(p.Sections, key.HostID, name)
 		if idx < 0 {
 			return
 		}

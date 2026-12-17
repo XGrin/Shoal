@@ -525,10 +525,6 @@ func (p *workspacePanel) isWide() bool {
 	return p.wide.Get()
 }
 
-func (p *workspacePanel) isWidePeek() bool {
-	return myui.Untrack(p.wide.Get)
-}
-
 func (p *workspacePanel) tr(zh, en string) string {
 	if p.panelTarget.lang == LangZH {
 		return zh
@@ -726,10 +722,10 @@ func (a *App) openChildInPanel(key client.SessionKey) bool {
 		child.ParentSessionID = parent.ID
 		child.WorkspaceID = parent.WorkspaceID
 	}
-	if isPlaceholderTitle(child.Title) || child.Provider == "" {
+	if protocol.IsPlaceholderTitle(child.Title) || child.Provider == "" {
 		for _, ss := range st.sideChats.Peek() {
 			if ss.ID == key.SessionID {
-				if isPlaceholderTitle(child.Title) && !isPlaceholderTitle(ss.Title) {
+				if protocol.IsPlaceholderTitle(child.Title) && !protocol.IsPlaceholderTitle(ss.Title) {
 					child.Title = ss.Title
 				}
 				if child.Provider == "" {
@@ -742,14 +738,14 @@ func (a *App) openChildInPanel(key client.SessionKey) bool {
 			}
 		}
 	}
-	if isPlaceholderTitle(child.Title) || child.Provider == "" {
+	if protocol.IsPlaceholderTitle(child.Title) || child.Provider == "" {
 		for _, row := range a.rows.Peek() {
 			if row.notice == nil {
 				continue
 			}
 			n := row.notice.Peek()
 			if n.ChildSessionID == key.SessionID {
-				if isPlaceholderTitle(child.Title) && n.Title != "" {
+				if protocol.IsPlaceholderTitle(child.Title) && n.Title != "" {
 					child.Title = n.Title
 				}
 				if child.Provider == "" {

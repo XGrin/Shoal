@@ -67,7 +67,7 @@ esac
 		t.Fatalf("missing item: %v %v", got, err)
 	}
 	history := protocol.RepositoryResult{GitHubOrigin: "https://github.com/a/b", History: []protocol.Revision{{ID: "abc"}, {ID: "def"}}}
-	if err := enrichHistory(t.Context(), &history); err != nil || history.History[0].PullURL != "https://github.com/upstream/b/pull/123" || history.History[1].PullURL != "" || history.AvatarErrors != 0 {
+	if err := newGitHubHistoryCache("").enrich(t.Context(), &history, false); err != nil || history.History[0].PullURL != "https://github.com/upstream/b/pull/123" || history.History[1].PullURL != "" || history.AvatarErrors != 0 {
 		t.Fatal(history, err)
 	}
 	key := githubAvatarKey("https://avatars.githubusercontent.com/u/1?s=40")

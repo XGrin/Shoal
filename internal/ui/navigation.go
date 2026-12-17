@@ -77,7 +77,7 @@ func (a *App) recordNavigation() {
 // pop back open upon returning.
 func (a *App) dismissWorkbenchTransients() {
 	a.clearSessionRename(client.SessionKey{})
-	a.sectionEditing.Set("")
+	a.sectionEditing.Set(client.SidebarGroupKey{})
 	a.locationMenuOpen.Set(false)
 	a.modelMenuOpen.Set(false)
 	a.permMenuOpen.Set(false)

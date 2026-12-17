@@ -101,7 +101,7 @@ func TestProjectPickerHeightRetargets(t *testing.T) {
 
 func TestRemoteLocationPaths(t *testing.T) {
 	windows := pathsFor(client.Host{Kind: client.HostRemote, OS: "Windows"})
-	if !windows.same(`C:\Repo\topic`, "c:/repo/topic/") || windows.base(`C:\Repo\topic`) != "topic" {
+	if !windows.same(`C:\Repo\topic`, "c:/repo/topic/") {
 		t.Fatal("Windows checkout path")
 	}
 	linux := pathsFor(client.Host{Kind: client.HostRemote, OS: "linux"})
@@ -133,7 +133,7 @@ func TestRemoteProjectPickerTouch(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := transport.NewTokenStore()
-	tokens.AddToken("pad", token)
+	tokens.AddHash("pad", "pad", transport.HashToken(token))
 	srv := transport.NewServer(eng, tokens, transport.ServerOptions{LoopbackOnly: true})
 	url, err := srv.Start("127.0.0.1:0")
 	if err != nil {

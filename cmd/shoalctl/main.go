@@ -107,19 +107,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	switch args[0] {
-	case "hello":
-		res, err := c.Hello(ctx, protocol.HelloParams{ClientName: "shoalctl"})
-		if err != nil {
-			fatal(err)
-		}
-		printJSON(res)
-
-	case "stop":
+	if args[0] == "stop" {
 		if err := c.Shutdown(ctx); err != nil {
 			fatal(err)
 		}
 		printJSON(map[string]bool{"stopped": true})
+		return
+	}
+	hello, err := c.Hello(ctx, protocol.HelloParams{ClientName: "shoalctl"})
+	if err != nil {
+		fatal(err)
+	}
+	switch args[0] {
+	case "hello":
+		printJSON(hello)
 
 	case "token":
 		if len(args) < 2 {

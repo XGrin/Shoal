@@ -27,7 +27,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 			myui.Show(func() bool { return len(a.rows.Get()) == 0 }, func() {
 				myui.Dynamic(func() {
 					hosts := a.hosts.Get()
-					h := a.currentHost()
+					h := a.chatTargetHost()
 					wss := a.workspacesByH.Get()[h.ID]
 					cp := a.str()
 
@@ -101,7 +101,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 									glyph(icFolderPlus, 13.5, colTextSecondary)
 									myui.Text(cp.AddProject).Style(s.FontSize(13), s.FontWeight(s.Medium))
 								})
-								if h.SupportsSessionLocations {
+								if _, ok := a.client.(client.SessionLocationManager); ok {
 									quietActionPill(cp.NoProject, false, func() { a.draftWithoutProject(h.ID, mode == layoutMobile) })
 								}
 							}
@@ -788,14 +788,7 @@ func (r *transcriptRow) providerSwitch() (providerSwitchSide, providerSwitchSide
 			providerSwitchSide{provider: n.ToProvider, model: n.ToModel},
 			true
 	}
-	if n.Title != "Agent switched" {
-		return providerSwitchSide{}, providerSwitchSide{}, false
-	}
-	from, to, ok := strings.Cut(n.Detail, " → ")
-	if !ok || from == "" || to == "" || from == to {
-		return providerSwitchSide{}, providerSwitchSide{}, false
-	}
-	return providerSwitchSide{provider: client.Provider(from)}, providerSwitchSide{provider: client.Provider(to)}, true
+	return providerSwitchSide{}, providerSwitchSide{}, false
 }
 
 func (a *App) switchSideLabel(side providerSwitchSide) string {
@@ -1382,7 +1375,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 							return ""
 						}
 						if tc.FilePath != "" && tc.FilePath == tc.Summary {
-							return path.Base(strings.ReplaceAll(tc.FilePath, "\\", "/"))
+							return toolFileName(tc.FilePath)
 						}
 						return tc.Summary
 					}).Style(s.Font("monospace"), s.FontSize(12.5), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
@@ -1653,4 +1646,8 @@ func formatMessageTimestamp(t, now time.Time, lang Lang) string {
 		return lt.Format("Jan 2, 3:04 PM")
 	}
 	return lt.Format("Jan 2, 2006, 3:04 PM")
+}
+
+func toolFileName(filePath string) string {
+	return path.Base(strings.ReplaceAll(filePath, "\\", "/"))
 }

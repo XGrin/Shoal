@@ -23,8 +23,6 @@ func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
 	opts.PickFiles = pickAttachmentPaths
 	prefsStore := newPlatformPrefsStore()
 	if opts != nil {
-		opts.GetAgentPrefs = prefsStore.LoadAgentPrefs
-		opts.SetAgentPrefs = prefsStore.SaveAgentPrefs
 		opts.SidebarStore = prefsStore
 		opts.GetInputPrefs = prefsStore.LoadInputPrefs
 		opts.SetInputPrefs = prefsStore.SaveInputPrefs

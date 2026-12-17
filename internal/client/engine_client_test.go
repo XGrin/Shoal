@@ -33,13 +33,14 @@ func (a *fakeAdapter) Provider() protocol.Provider { return a.provider }
 
 func (a *fakeAdapter) Capabilities() protocol.Capabilities {
 	return protocol.Capabilities{
-		Provider:  a.provider,
-		Available: true,
-		Resume:    true,
-		Cancel:    true,
-		Approvals: true,
-		Streaming: true,
-		Models:    []string{"gpt-5.4"},
+		PermissionModes: []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite},
+		Provider:        a.provider,
+		Available:       true,
+		Resume:          true,
+		Cancel:          true,
+		Approvals:       true,
+		Streaming:       true,
+		ModelCatalog:    []protocol.ModelInfo{{ID: "gpt-5.4"}},
 	}
 }
 
@@ -135,7 +136,7 @@ func startTestEngineServer(t *testing.T, adapters ...harness.Adapter) (*engine.E
 		t.Fatalf("GenerateToken: %v", err)
 	}
 	ts := transport.NewTokenStore()
-	ts.AddToken("test-desktop", tok)
+	ts.AddHash("test-desktop", "test-desktop", transport.HashToken(tok))
 	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
 	wsURL, err := srv.Start("127.0.0.1:0")
 	if err != nil {
@@ -567,7 +568,7 @@ func TestEngineClientPaginationAndAutoReconnect(t *testing.T) {
 
 	// Simulate transport drop and replacement listener on a new ephemeral port (same Engine UUID).
 	ts2 := transport.NewTokenStore()
-	ts2.AddToken("test-desktop", tok)
+	ts2.AddHash("test-desktop", "test-desktop", transport.HashToken(tok))
 	srv2 := transport.NewServer(eng, ts2, transport.ServerOptions{LoopbackOnly: true})
 	wsURL2, err := srv2.Start("127.0.0.1:0")
 	if err != nil {
@@ -761,7 +762,7 @@ func TestEngineClientAllowsSendWhileWaitingSubagents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession child: %v", err)
 	}
-	pt, _, _, _, err := eng.Store().StartTurnTx("test", protocol.TurnStartParams{
+	pt, _, _, _, err := eng.Store().StartUserTurn("test", protocol.TurnStartParams{
 		SessionID: parent.ID, Input: protocol.TurnInput{Text: "parent"},
 	})
 	if err != nil {

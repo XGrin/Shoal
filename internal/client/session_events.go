@@ -1,0 +1,449 @@
+package client
+
+import (
+	"encoding/json"
+
+	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/rpcclient"
+)
+
+func (sc *sessionCache) appendNoticeItem(hostID string, ev protocol.SessionEvent, host Host, ws Workspace, pit *protocol.Item) (Event, bool) {
+	if pit == nil || pit.ID == "" {
+		return Event{}, false
+	}
+	if _, exists := sc.itemByID[pit.ID]; exists {
+		return Event{}, false
+	}
+	em := sc.appendItem(convertProtocolItem(*pit, host, ws))
+	return Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, ItemID: em.ID, Item: &em}, true
+}
+
+func (sc *sessionCache) applyStreamingDelta(hostID string, ev protocol.SessionEvent, kind ItemKind) (Event, bool) {
+	var p struct {
+		Delta string `json:"delta"`
+		Text  string `json:"text"`
+	}
+	if json.Unmarshal(ev.Payload, &p) != nil || ev.ItemID == "" {
+		return Event{}, false
+	}
+	if existing, ok := sc.itemByID[ev.ItemID]; ok {
+		if p.Text != "" {
+			existing.Markdown = p.Text
+		} else {
+			existing.Markdown += p.Delta
+		}
+		existing.Streaming = true
+		cp := cloneItem(existing)
+		return Event{Kind: EventItemDelta, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, ItemID: ev.ItemID, Delta: p.Delta, Item: &cp}, true
+	}
+	text := p.Text
+	if text == "" {
+		text = p.Delta
+	}
+	cp := sc.appendItem(Item{
+		ID:        ev.ItemID,
+		SessionID: ev.SessionID,
+		TurnID:    ev.TurnID,
+		Kind:      kind,
+		Markdown:  text,
+		Streaming: true,
+		CreatedAt: ev.Timestamp,
+	})
+	return Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: cp.ID, Item: &cp}, true
+}
+
+func (sc *sessionCache) applyProtocolItem(hostID string, ev protocol.SessionEvent, host Host, ws Workspace, forceComplete bool, update func(existing *Item, next Item)) (Item, Event, bool) {
+	var pit protocol.Item
+	if json.Unmarshal(ev.Payload, &pit) != nil || pit.ID == "" {
+		return Item{}, Event{}, false
+	}
+	ci := convertProtocolItem(pit, host, ws)
+	if forceComplete {
+		ci.Streaming = false
+	}
+	if existing, ok := sc.itemByID[ci.ID]; ok {
+		update(existing, ci)
+		cp := cloneItem(existing)
+		return ci, Event{Kind: EventItemCompleted, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &cp}, true
+	}
+	em := sc.appendItem(ci)
+	return ci, Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &em}, true
+}
+
+func (sc *sessionCache) settleApproval(hostID string, ev protocol.SessionEvent, approvalID string, decision ApprovalDecision) []Event {
+	delete(sc.pendingApprovals, approvalID)
+	itemID := ev.ItemID
+	if itemID == "" {
+		itemID = "item-" + approvalID
+	}
+	var out []Event
+	if existing, ok := sc.itemByID[itemID]; ok && existing.Approval != nil {
+		existing.Approval.Decision = decision
+		cp := cloneItem(existing)
+		out = append(out, Event{Kind: EventApprovalUpdate, HostID: hostID, SessionID: ev.SessionID, ItemID: itemID, Item: &cp})
+	}
+	if len(sc.pendingApprovals) == 0 {
+		if sc.session.ActiveTurnID != "" {
+			sc.session.State = SessionRunning
+		} else {
+			sc.session.State = SessionIdle
+		}
+	}
+	sCopy := sc.session
+	out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
+	return out
+}
+
+func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, ev protocol.SessionEvent) ([]Event, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	hc, ok := c.hosts[hostID]
+	if !ok || hc.rpc != rpc {
+		return nil, false
+	}
+	if ev.Kind == protocol.EventSessionSummary {
+		var ps protocol.Session
+		if json.Unmarshal(ev.Payload, &ps) != nil || ps.ID == "" || ps.ID != ev.SessionID || ps.SideParentSessionID != "" {
+			return nil, false
+		}
+		sc := hc.sessions[ps.ID]
+		if sc == nil {
+			sc = &sessionCache{session: convertProtocolSession(hostID, ps), itemByID: map[string]*Item{}, pendingApprovals: map[string]bool{}}
+			hc.sessions[ps.ID] = sc
+			hc.sessionOrder = append([]string{ps.ID}, hc.sessionOrder...)
+		} else if ev.Seq <= sc.titleSeq || ev.Seq <= sc.lastAppliedSeq {
+			return nil, false
+		}
+		sc.titleSeq = ev.Seq
+		sc.session.Title = ps.Title
+		sc.session.GitHub = ps.GitHub
+		copy := sc.session
+		return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: ps.ID, Session: &copy}}, false
+	}
+	if ev.Kind == protocol.EventReadThrough {
+		var d protocol.ReadUpdate
+		if json.Unmarshal(ev.Payload, &d) != nil || d.Revision <= hc.organization.Revision {
+			return nil, false
+		}
+		if hc.organization.ReadThrough == nil {
+			hc.organization.ReadThrough = map[string]int64{}
+		}
+		hc.organization.ReadThrough[d.SessionID] = max(hc.organization.ReadThrough[d.SessionID], d.Seq)
+		hc.organization.Revision = d.Revision
+		return []Event{{Kind: EventOrganizationChanged, HostID: hostID, SessionID: d.SessionID, Seq: d.Seq}}, false
+	}
+	if ev.Kind == protocol.EventCredentialsChanged {
+		return []Event{{Kind: EventCredentialsChanged, HostID: hostID}}, false
+	}
+	if ev.Kind == protocol.EventOrganizationUpdated {
+		var o protocol.Organization
+		if json.Unmarshal(ev.Payload, &o) == nil && o.Revision > hc.organization.Revision {
+			hc.organization = o
+			return []Event{{Kind: EventOrganizationChanged, HostID: hostID}}, false
+		}
+		return nil, false
+	}
+	if ev.Kind == protocol.EventSessionDeleted {
+		_, existed := hc.sessions[ev.SessionID]
+		delete(hc.sessions, ev.SessionID)
+		delete(hc.subs, ev.SessionID)
+		delete(hc.panelWatched, ev.SessionID)
+		if hc.activeSessionID == ev.SessionID {
+			hc.activeSessionID = ""
+		}
+		if len(hc.sessionOrder) > 0 {
+			next := hc.sessionOrder[:0]
+			for _, id := range hc.sessionOrder {
+				if id != ev.SessionID {
+					next = append(next, id)
+				}
+			}
+			hc.sessionOrder = next
+		}
+		if !existed {
+			return nil, false
+		}
+		hCopy := cloneHost(hc.host)
+		return []Event{{Kind: EventHostChanged, HostID: hostID, Host: &hCopy}}, false
+	}
+	sc, ok := hc.sessions[ev.SessionID]
+	if !ok {
+		// A lifecycle broadcast may be the first event for a conversation
+		// created by another device (including an Agent-created child).
+		return nil, true
+	}
+
+	// A completed snapshot has no active turn and omits the failure reason.
+	// Its matching broadcast can still supply that detail exactly once.
+	missingFailure := ev.Kind == protocol.EventTurnFailed && sc.session.State == SessionIdle && sc.failedSeq == 0
+	if ev.Seq < sc.lastAppliedSeq || (ev.Seq == sc.lastAppliedSeq && !missingFailure) {
+		return nil, false
+	}
+	if sc.loaded && ev.Seq > sc.lastAppliedSeq+1 {
+		// The terminal failure broadcast can arrive before the missing transcript
+		// events. Retain its error while resync loads the completed turn.
+		if ev.Kind == protocol.EventTurnFailed {
+			var p struct {
+				Error               string `json:"error"`
+				WaitingForSubagents bool   `json:"waiting_for_subagents"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil && !p.WaitingForSubagents {
+				sc.failedSeq = ev.Seq
+				sc.failedUpTo = ev.Seq
+				sc.failedErr = p.Error
+			}
+		}
+		return nil, true
+	}
+	sc.lastAppliedSeq = ev.Seq
+	if ev.Kind != protocol.EventContextUsage {
+		sc.session.UpdatedAt = ev.Timestamp
+		sc.session.ElapsedLabel = formatElapsed(ev.Timestamp)
+	}
+
+	ws := hc.workspaces[sc.session.WorkspaceID]
+	var out []Event
+
+	switch ev.Kind {
+	case protocol.EventContextUsage:
+		var u protocol.ContextUsage
+		if json.Unmarshal(ev.Payload, &u) == nil && (u.Valid() || u == (protocol.ContextUsage{})) {
+			sc.session.Usage = u
+			if sc.failedSeq > 0 && ev.Seq > sc.failedUpTo {
+				sc.failedUpTo = ev.Seq
+			}
+			copy := sc.session
+			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &copy})
+		}
+
+	case protocol.EventTurnAccepted:
+		var p struct {
+			Turn           protocol.Turn           `json:"turn"`
+			Title          string                  `json:"title"`
+			Model          string                  `json:"model"`
+			PermissionMode protocol.PermissionMode `json:"permission_mode"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			if (p.Turn.Provider != "" && sc.session.Provider != p.Turn.Provider) || (p.Model != "" && p.Model != sc.session.Model) {
+				sc.session.Usage = protocol.ContextUsage{}
+			}
+			if p.Turn.Provider != "" {
+				if sc.session.Provider != p.Turn.Provider {
+					sc.session.Model = p.Model
+				}
+				sc.session.Provider = p.Turn.Provider
+			}
+			if p.Title != "" && ev.Seq >= sc.titleSeq {
+				sc.session.Title = p.Title
+			}
+			if p.Model != "" {
+				sc.session.Model = p.Model
+			}
+			if p.PermissionMode != "" {
+				sc.session.PermissionMode = p.PermissionMode
+			}
+		}
+		sc.session.ActiveTurnID = ev.TurnID
+		if sc.session.ActiveTurnID == "" {
+			sc.session.ActiveTurnID = p.Turn.ID
+		}
+		sc.session.State = SessionRunning
+		sc.session.ErrorMessage = ""
+		sc.clearFailure()
+		sCopy := sc.session
+		out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
+
+	case protocol.EventTurnStarted:
+		if ev.TurnID != "" {
+			sc.session.ActiveTurnID = ev.TurnID
+		}
+		if len(sc.pendingApprovals) == 0 {
+			sc.session.State = SessionRunning
+		}
+		sc.clearFailure()
+		sCopy := sc.session
+		out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
+
+	case protocol.EventTurnFinished, protocol.EventTurnCancelled, protocol.EventTurnInterrupted:
+		var p struct {
+			NoticeItem          *protocol.Item `json:"notice_item"`
+			WaitingForSubagents bool           `json:"waiting_for_subagents"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		sc.session.ActiveTurnID = ""
+		sc.pendingApprovals = make(map[string]bool)
+		sc.session.State = SessionIdle
+		if p.WaitingForSubagents {
+			sc.session.State = SessionWaitingSubagents
+		}
+		sc.session.ErrorMessage = ""
+		sc.clearFailure()
+		if noticeEv, ok := sc.appendNoticeItem(hostID, ev, hc.host, ws, p.NoticeItem); ok {
+			out = append(out, noticeEv)
+		}
+		sCopy := sc.session
+		out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, Session: &sCopy})
+
+	case protocol.EventTurnFailed:
+		var p struct {
+			Error               string         `json:"error"`
+			NoticeItem          *protocol.Item `json:"notice_item"`
+			WaitingForSubagents bool           `json:"waiting_for_subagents"`
+		}
+		_ = json.Unmarshal(ev.Payload, &p)
+		sc.session.ActiveTurnID = ""
+		sc.pendingApprovals = make(map[string]bool)
+		sc.session.State = SessionError
+		sc.session.ErrorMessage = p.Error
+		if p.WaitingForSubagents {
+			sc.session.State = SessionWaitingSubagents
+			sc.clearFailure()
+		} else {
+			sc.session.ErrorSeq = ev.Seq
+			sc.failedSeq = ev.Seq
+			sc.failedUpTo = ev.Seq
+			sc.failedErr = p.Error
+		}
+		if noticeEv, ok := sc.appendNoticeItem(hostID, ev, hc.host, ws, p.NoticeItem); ok {
+			out = append(out, noticeEv)
+		}
+		sCopy := sc.session
+		out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, Session: &sCopy})
+
+	case protocol.EventMessageCreated:
+		if _, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, false, func(existing *Item, next Item) {
+			*existing = next
+		}); ok {
+			out = append(out, itemEv)
+		}
+
+	case protocol.EventThinkingDelta:
+		if deltaEv, ok := sc.applyStreamingDelta(hostID, ev, ItemThinking); ok {
+			out = append(out, deltaEv)
+		}
+
+	case protocol.EventThinkingCompleted:
+		if _, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, true, func(existing *Item, next Item) {
+			existing.Markdown = next.Markdown
+			existing.DurationMS = next.DurationMS
+			existing.Streaming = false
+		}); ok {
+			out = append(out, itemEv)
+		}
+
+	case protocol.EventMessageDelta:
+		if deltaEv, ok := sc.applyStreamingDelta(hostID, ev, ItemAssistantMessage); ok {
+			out = append(out, deltaEv)
+		}
+
+	case protocol.EventMessageCompleted:
+		if _, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, true, func(existing *Item, next Item) {
+			existing.Markdown = next.Markdown
+			existing.Streaming = false
+		}); ok {
+			out = append(out, itemEv)
+		}
+
+	case protocol.EventToolStarted, protocol.EventToolUpdated, protocol.EventToolFinished:
+		if _, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, false, func(existing *Item, next Item) {
+			existing.Tool = next.Tool
+			existing.Streaming = next.Streaming
+		}); ok {
+			out = append(out, itemEv)
+		}
+
+	case protocol.EventApprovalRequested:
+		var ap protocol.Approval
+		if json.Unmarshal(ev.Payload, &ap) == nil && ap.ID != "" {
+			itemID := ev.ItemID
+			if itemID == "" {
+				itemID = "item-" + ap.ID
+			}
+			capVal := convertProtocolApproval(ap, hc.host, ws)
+			sc.pendingApprovals[ap.ID] = true
+			sc.session.State = SessionWaitingApproval
+
+			if existing, ok := sc.itemByID[itemID]; ok {
+				existing.Approval = &capVal
+				cp := cloneItem(existing)
+				out = append(out, Event{Kind: EventApprovalUpdate, HostID: hostID, SessionID: ev.SessionID, ItemID: itemID, Item: &cp})
+			} else {
+				cp := sc.appendItem(Item{
+					ID:        itemID,
+					SessionID: ev.SessionID,
+					TurnID:    ev.TurnID,
+					Kind:      ItemApproval,
+					Approval:  &capVal,
+					CreatedAt: ev.Timestamp,
+				})
+				out = append(out, Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: cp.ID, Item: &cp})
+			}
+			sCopy := sc.session
+			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
+		}
+
+	case protocol.EventApprovalResolved:
+		var ap protocol.Approval
+		if json.Unmarshal(ev.Payload, &ap) == nil && ap.ID != "" {
+			out = append(out, sc.settleApproval(hostID, ev, ap.ID, convertApprovalStatus(ap.Status))...)
+		}
+
+	case protocol.EventApprovalExpired:
+		var p struct {
+			ApprovalID string `json:"approval_id"`
+		}
+		if json.Unmarshal(ev.Payload, &p) == nil && p.ApprovalID != "" {
+			out = append(out, sc.settleApproval(hostID, ev, p.ApprovalID, ApprovalExpired)...)
+		}
+
+	case protocol.EventSessionUpdated:
+		if ev.ItemID != "" {
+			if sc.failedSeq > 0 && ev.Seq > sc.failedUpTo {
+				sc.failedUpTo = ev.Seq
+			}
+			if ci, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, false, func(existing *Item, next Item) {
+				existing.Notice = next.Notice
+			}); ok {
+				out = append(out, itemEv)
+				if ci.Notice != nil && ci.Notice.ChildSessionID != "" && !protocol.IsPlaceholderTitle(ci.Notice.Title) {
+					if childSC := hc.sessions[ci.Notice.ChildSessionID]; childSC != nil && childSC.session.Title != ci.Notice.Title {
+						childSC.session.Title = ci.Notice.Title
+						sCopy := childSC.session
+						out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ci.Notice.ChildSessionID, Session: &sCopy})
+					}
+				}
+			}
+		} else {
+			var ps protocol.Session
+			if json.Unmarshal(ev.Payload, &ps) == nil && ps.ID != "" {
+				updated := convertProtocolSession(hostID, ps)
+				updated.Draft = sc.session.Draft
+				if ev.Seq < sc.titleSeq {
+					updated.Title = sc.session.Title
+					updated.GitHub = sc.session.GitHub
+				}
+				if sc.failedSeq > 0 && updated.State == SessionIdle {
+					if ev.Seq > sc.failedUpTo {
+						sc.failedUpTo = ev.Seq
+					}
+					updated.State = SessionError
+					updated.ErrorSeq = sc.failedSeq
+					updated.ErrorMessage = sc.failedErr
+				} else if updated.State != SessionIdle {
+					sc.clearFailure()
+				}
+				sc.session = updated
+				sCopy := sc.session
+				out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
+			}
+		}
+	}
+
+	for i := range out {
+		if out[i].Seq == 0 && out[i].SessionID == ev.SessionID {
+			out[i].Seq = ev.Seq
+		}
+	}
+	return out, false
+}

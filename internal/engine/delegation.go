@@ -84,7 +84,7 @@ func (e *Engine) delegate(ctx context.Context, clientID string, req protocol.Del
 	}
 	if inherited && !caps.SupportsPermissionMode(mode) {
 		// Downgrade inherited modes across providers to the highest supported mode <= parent rank (never escalate).
-		downgraded, ok := protocol.DowngradePermissionMode(mode, caps.EffectivePermissionModes())
+		downgraded, ok := protocol.DowngradePermissionMode(mode, caps.PermissionModes)
 		if !ok || !parent.PermissionMode.AllowsChild(downgraded) {
 			return protocol.Session{}, ErrPermissionMode
 		}
@@ -277,17 +277,8 @@ func (e *Engine) waitForDelegation(ctx context.Context, child protocol.Session) 
 }
 
 func delegateModel(caps protocol.Capabilities, name string) (string, error) {
-	if name == "" || slices.Contains(caps.Models, name) {
+	if name == "" || slices.ContainsFunc(caps.ModelCatalog, func(m protocol.ModelInfo) bool { return m.ID == name }) {
 		return name, nil
 	}
-	ids := slices.Clone(caps.Models)
-	for _, m := range caps.ModelCatalog {
-		if m.ID == name {
-			return name, nil
-		}
-		if !slices.Contains(ids, m.ID) {
-			ids = append(ids, m.ID)
-		}
-	}
-	return "", fmt.Errorf("model %q is not offered by %s; available IDs: %s", name, caps.Provider, strings.Join(ids, ", "))
+	return "", fmt.Errorf("model %q is not offered by %s; available IDs: %s", name, caps.Provider, strings.Join(caps.ModelCatalog.IDs(), ", "))
 }

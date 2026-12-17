@@ -43,7 +43,7 @@ func TestOrganizationRestartSweepAndDelete(t *testing.T) {
 	if _, err = e.SetOrganization(o); err != nil {
 		t.Fatal(err)
 	}
-	if err = e.Store().DeleteSession(orphan); err != nil {
+	if _, _, err = e.Store().DeleteSessionTreeWithCWDs(orphan); err != nil {
 		t.Fatal(err)
 	}
 	if err = e.Close(); err != nil {

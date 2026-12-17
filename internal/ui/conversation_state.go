@@ -1,0 +1,940 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	myui "github.com/egoist/mygo/ui"
+)
+
+type lastSessionSync struct {
+	pendingRestore     client.SessionKey
+	lastSessionMu      sync.Mutex
+	lastSavedSession   client.SessionKey
+	lastSessionTarget  client.SessionKey
+	lastSessionPending bool
+	lastSessionWriting bool
+	lastSessionDone    chan struct{}
+}
+
+func newLastSessionSync(initial client.SessionKey) lastSessionSync {
+	return lastSessionSync{
+		pendingRestore:   initial,
+		lastSavedSession: initial,
+	}
+}
+
+type sessionErrorMark struct {
+	seq       int64
+	updatedAt int64
+	errMsg    string
+}
+
+func makeSessionErrorMark(sess client.Session) sessionErrorMark {
+	if sess.ErrorSeq > 0 {
+		return sessionErrorMark{seq: sess.ErrorSeq}
+	}
+	return sessionErrorMark{updatedAt: sess.UpdatedAt.UnixNano(), errMsg: sess.ErrorMessage}
+}
+
+func (a *App) isSessionVisible(key client.SessionKey) bool {
+	if key.SessionID == "" || a.activeKey.Peek() != key || a.settingsOpen.Peek() || a.mobileSettings.Peek() {
+		return false
+	}
+	if a.ctx != nil && classifyWidth(a.ctx.Size().Peek().Width) == layoutMobile {
+		return strings.HasPrefix(myui.Untrack(a.router.Path), "/session/")
+	}
+	return true
+}
+
+func (a *App) acknowledgeSessionError(sess client.Session) bool {
+	if sess.State != client.SessionError || sess.ID == "" {
+		return false
+	}
+	key := sess.Key()
+	if a.seenErrorSessions == nil {
+		a.seenErrorSessions = make(map[client.SessionKey]sessionErrorMark)
+	}
+	mark := makeSessionErrorMark(sess)
+	if prev, ok := a.seenErrorSessions[key]; ok && prev == mark {
+		return false
+	}
+	a.seenErrorSessions[key] = mark
+	a.markVisibleRead(key, sess.ErrorSeq)
+	return true
+}
+
+func (a *App) normalizeVisibleSessionError(sess client.Session) client.Session {
+	key := sess.Key()
+	// A detail snapshot can lag the sidebar. Only session events retire acknowledgments.
+	if sess.State != client.SessionError {
+		return sess
+	}
+	if st := a.shellApp().organizations[key.HostID]; st != nil && sess.ErrorSeq > 0 && st.current.ReadThrough[key.SessionID] >= sess.ErrorSeq {
+		sess.State = client.SessionIdle
+		return sess
+	}
+	if a.seenErrorSessions != nil {
+		if mark, ok := a.seenErrorSessions[key]; ok && mark == makeSessionErrorMark(sess) {
+			sess.State = client.SessionIdle
+		}
+	}
+	return sess
+}
+
+func (a *App) clearAcknowledgedErrorInList(key client.SessionKey) {
+	if key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	curMap := a.sessionsByH.Peek()
+	list := curMap[key.HostID]
+	changed := false
+	for i := range list {
+		if list[i].ID == key.SessionID && list[i].State == client.SessionError {
+			a.acknowledgeSessionError(list[i])
+			if !changed {
+				nextMap := make(map[string][]client.Session, len(curMap))
+				for k, v := range curMap {
+					nextMap[k] = v
+				}
+				cloned := slices.Clone(list)
+				cloned[i].State = client.SessionIdle
+				nextMap[key.HostID] = cloned
+				a.sessionsByH.Set(nextMap)
+				changed = true
+			}
+			break
+		}
+	}
+}
+
+func (a *App) acknowledgeActiveSessionError() {
+	key := a.activeKey.Peek()
+	if !a.isSessionVisible(key) {
+		return
+	}
+	if sess := a.activeSess.Peek(); sess.Key() == key && sess.State == client.SessionError {
+		a.acknowledgeSessionError(sess)
+		sess.State = client.SessionIdle
+		a.setActiveSession(sess)
+	}
+	a.clearAcknowledgedErrorInList(key)
+}
+
+// selectSessionWithoutHistory loads a session for automatic startup/fallback transitions
+// without pushing an unvisited pre-bootstrap draft onto sidebarBack.
+func (a *App) selectSessionWithoutHistory(key client.SessionKey, pushMobile bool) {
+	prevStep := a.sidebarStepping
+	prevAuto := a.autoSelecting
+	a.sidebarStepping = true
+	a.autoSelecting = true
+	defer func() {
+		a.sidebarStepping = prevStep
+		a.autoSelecting = prevAuto
+	}()
+	a.selectSession(key, pushMobile)
+}
+
+func persistableSessionKey(sess client.Session) client.SessionKey {
+	if sess.HostID == "" || sess.ID == "" {
+		return client.SessionKey{}
+	}
+	if sess.SideParentSessionID != "" {
+		return client.SessionKey{HostID: sess.HostID, SessionID: sess.SideParentSessionID}
+	}
+	return sess.Key()
+}
+
+// restoreOrBootstrapSession selects the last opened session when available, or falls back
+// to the most recently updated top-level session. pushMobile stays false because mobile cold
+// launch intentionally lands on the unified /hosts feed while activeKey stays primed for
+// tablet/desktop layouts and window expansion.
+func (a *App) restoreOrBootstrapSession() {
+	hosts := a.hosts.Peek()
+	if len(hosts) == 0 {
+		return
+	}
+	sMap := a.sessionsByH.Peek()
+	if target := a.pendingRestore; target.HostID != "" && target.SessionID != "" {
+		if _, ok := findSessionInList(sMap[target.HostID], target.SessionID); ok {
+			a.pendingRestore = client.SessionKey{}
+			a.selectSessionWithoutHistory(target, false)
+			if a.activeKey.Peek() == target {
+				a.revealSessionInSidebar(target)
+				return
+			}
+		}
+		h := a.hostByIDPeek(target.HostID)
+		// Stop waiting if the saved host is already connected without this session, or if a
+		// non-local (or non-startable) host no longer exists in the registered host list.
+		if (h.ID != "" && h.ConnState == client.ConnConnected) ||
+			(h.ID == "" && (target.HostID != "local" || a.startLocalEngine == nil)) {
+			a.pendingRestore = client.SessionKey{}
+		}
+	}
+	if first, ok := firstTopLevelSession(sMap[hosts[0].ID]); ok {
+		a.selectSessionWithoutHistory(first.Key(), false)
+		return
+	}
+	// If the primary host is still connecting, wait for its handshake instead of jumping
+	// to a secondary host; otherwise fall back to the first host that has a session.
+	if hosts[0].ConnState != client.ConnConnecting && hosts[0].ConnState != client.ConnReconnecting {
+		for _, h := range hosts[1:] {
+			if first, ok := firstTopLevelSession(sMap[h.ID]); ok {
+				a.selectSessionWithoutHistory(first.Key(), false)
+				return
+			}
+		}
+	}
+	a.activeHost.Set(hosts[0].ID)
+	a.syncDefaultProviderForHost(hosts[0])
+}
+
+func (a *App) pickBootstrapSession(hostID string) (key client.SessionKey, restored bool, ok bool) {
+	list := a.sessionsByH.Peek()[hostID]
+	if target := a.pendingRestore; target.HostID == hostID && target.SessionID != "" {
+		if _, found := findSessionInList(list, target.SessionID); found {
+			a.pendingRestore = client.SessionKey{}
+			return target, true, true
+		}
+		if h := a.hostByIDPeek(hostID); h.ID != "" && h.ConnState == client.ConnConnected {
+			a.pendingRestore = client.SessionKey{}
+		}
+	}
+	if first, found := firstTopLevelSession(list); found {
+		return first.Key(), false, true
+	}
+	return client.SessionKey{}, false, false
+}
+
+func (a *App) userDraftModified(curKey client.SessionKey) bool {
+	if len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 {
+		return true
+	}
+	if curKey.SessionID == "" {
+		return a.draft.Peek() != ""
+	}
+	return a.draft.Peek() != a.activeSess.Peek().Draft
+}
+
+// commitActiveSessionForInteraction cancels any pending async startup restore once the user
+// interacts substantively with the currently displayed session (sending, queuing, approving,
+// or cancelling) and persists that session as the last opened session.
+func (a *App) commitActiveSessionForInteraction() {
+	if a.lane != nil {
+		return
+	}
+	a.pendingRestore = client.SessionKey{}
+	if key := a.activeKey.Peek(); key.SessionID != "" {
+		a.saveLastSession(persistableSessionKey(a.activeSess.Peek()))
+	}
+}
+
+func (a *App) saveLastSession(key client.SessionKey) {
+	if a.lane != nil || a.setLastSession == nil {
+		return
+	}
+	if key.HostID == "" || key.SessionID == "" {
+		key = client.SessionKey{}
+	}
+	if a.ctx == nil {
+		a.flushLastSession()
+		a.lastSessionMu.Lock()
+		if key == a.lastSavedSession {
+			a.lastSessionMu.Unlock()
+			return
+		}
+		a.lastSessionMu.Unlock()
+		if err := a.setLastSession(key); err == nil {
+			a.lastSessionMu.Lock()
+			a.lastSavedSession = key
+			a.lastSessionMu.Unlock()
+		}
+		return
+	}
+	a.lastSessionMu.Lock()
+	if !a.lastSessionWriting && key == a.lastSavedSession {
+		a.lastSessionMu.Unlock()
+		return
+	}
+	a.lastSessionTarget = key
+	a.lastSessionPending = true
+	if a.lastSessionWriting {
+		a.lastSessionMu.Unlock()
+		return
+	}
+	a.lastSessionWriting = true
+	done := make(chan struct{})
+	a.lastSessionDone = done
+	save := a.setLastSession
+	a.lastSessionMu.Unlock()
+
+	go func() {
+		defer close(done)
+		for {
+			a.lastSessionMu.Lock()
+			if a.lastSessionPending && a.lastSessionTarget == a.lastSavedSession {
+				a.lastSessionPending = false
+			}
+			if !a.lastSessionPending {
+				a.lastSessionWriting = false
+				a.lastSessionDone = nil
+				a.lastSessionMu.Unlock()
+				return
+			}
+			next := a.lastSessionTarget
+			a.lastSessionPending = false
+			a.lastSessionMu.Unlock()
+
+			if err := save(next); err == nil {
+				a.lastSessionMu.Lock()
+				a.lastSavedSession = next
+				a.lastSessionMu.Unlock()
+			}
+		}
+	}()
+}
+
+func (a *App) flushLastSession() {
+	for {
+		a.lastSessionMu.Lock()
+		done := a.lastSessionDone
+		a.lastSessionMu.Unlock()
+		if done == nil {
+			return
+		}
+		<-done
+	}
+}
+
+func (a *App) lastSavedSessionSnapshot() client.SessionKey {
+	a.lastSessionMu.Lock()
+	defer a.lastSessionMu.Unlock()
+	if a.lastSessionPending {
+		return a.lastSessionTarget
+	}
+	return a.lastSavedSession
+}
+
+// selectSession loads a specific (hostID, sessionID) pair while preserving the previous draft.
+// catchUpWithClient brings the view to what the client kept while nothing
+
+func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
+	if a.lane != nil {
+		a.lane.shell.selectSession(key, pushMobile)
+		return
+	}
+	prev := a.activeKey.Peek()
+	if prev.SessionID != "" && prev != key {
+		a.client.SaveDraft(prev, a.draft.Peek())
+	}
+	sess, items, diffs, err := a.client.SessionDetail(key)
+	if err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.mountSession(key, sess, items, diffs, pushMobile)
+}
+func (a *App) mountSession(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile, pushMobile bool) {
+	prev := a.activeKey.Peek()
+	if prev != key || a.settingsOpen.Peek() {
+		a.recordNavigation()
+	}
+	a.pendingSidebarScroll = client.SessionKey{}
+	a.cancelSidebarScroll()
+	a.bannerErr.Set("")
+	keepSettings := a.autoSelecting && a.settingsOpen.Peek()
+	if !keepSettings {
+		a.settingsOpen.Set(false)
+	}
+	a.activeHost.Set(key.HostID)
+	a.compose.switchDraft(prev, key)
+	a.historyDraft = nil
+	a.locationMenuOpen.Set(false)
+	a.activeKey.Set(key)
+	if prev != key {
+		a.draftGeneration++
+		a.locateGen++
+		a.resetLoadingEarlier()
+		a.replaceActivityGroups(nil)
+		a.delegationGroups = nil
+		a.clearRise()
+	}
+	if !a.sidebarRestoringSettings && !keepSettings && !a.mobileSettings.Peek() {
+		a.acknowledgeSessionError(sess)
+		a.clearAcknowledgedErrorInList(key)
+	}
+	sess = a.normalizeVisibleSessionError(sess)
+	a.setActiveSession(sess)
+	if a.lane == nil {
+		if !a.autoSelecting {
+			a.pendingRestore = client.SessionKey{}
+		}
+		if a.pendingRestore.SessionID == "" {
+			a.saveLastSession(persistableSessionKey(sess))
+		}
+	}
+	a.draft.Set(sess.Draft)
+	if sess.Provider != "" {
+		a.provider.Set(string(sess.Provider))
+	}
+	if model := a.sessionModel(sess); model != "" {
+		a.model.Set(model)
+	} else {
+		a.syncDefaultProviderForHost(a.chatTargetHostPeek())
+	}
+	if sess.PermissionMode != "" {
+		a.permission.Set(string(sess.PermissionMode))
+	} else {
+		a.permission.Set(string(client.PermAsk))
+	}
+	a.normalizePermissionFor(a.chatTargetHostPeek(), client.Provider(a.provider.Peek()), sess)
+	a.unseenSinceScroll.Set(0)
+	a.activeSeq = a.client.SessionSeq(key)
+	a.hasMoreItems.Set(a.client.SessionHasMore(key))
+
+	rows := make([]*transcriptRow, len(items))
+	byID := make(map[string]*transcriptRow, len(items))
+	for i, it := range items {
+		r := newTranscriptRow(it)
+		if transcriptItemDone(sess, it) {
+			r.done.Set(true)
+		}
+		rows[i] = r
+		byID[r.id] = r
+	}
+	a.rowByID = byID
+	a.setTranscriptRows(rows)
+
+	diffEntries := make([]*diffEntry, len(diffs))
+	for i, df := range diffs {
+		diffEntries[i] = buildDiffEntry(df, a.diffLayout.Peek())
+	}
+	a.diffs.Set(diffEntries)
+	if len(diffEntries) > 0 {
+		a.selectedDif.Set(diffEntries[0].file.Path)
+	} else {
+		a.selectedDif.Set("")
+	}
+
+	target := fmt.Sprintf("/session/%s/%s", key.HostID, key.SessionID)
+	currentPath := myui.Untrack(a.router.Path)
+	if pushMobile {
+		if currentPath != target {
+			a.router.Push(target)
+		}
+	} else if currentPath == "/draft" || (strings.HasPrefix(currentPath, "/session/") && currentPath != target) {
+		// Keep mobile router aligned with desktop/tablet selection so narrowing the window
+		// never reverts to a stale session route.
+		a.router.Replace(target)
+	}
+	a.markVisibleRead(key, a.activeSeq)
+}
+
+// createSession enters an ephemeral draft-compose state targeted at (hostID, workspaceID)
+// without persisting an empty session to SQLite until the user actually sends a message.
+func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
+	if hostID == "" {
+		hostID = a.chatTargetHostPeek().ID
+	}
+	if hostID == "" {
+		a.openProjectPicker("", true, pushMobile)
+		return
+	}
+	host := a.hostByIDPeek(hostID)
+	if host.ID == "" {
+		a.setClientErr(client.ErrHostNotFound)
+		return
+	}
+	if workspaceID == "" {
+		workspaces := a.workspacesByH.Peek()[hostID]
+		if len(workspaces) == 0 {
+			a.openProjectPicker(hostID, true, pushMobile)
+			return
+		}
+		workspaceID = workspaces[0].ID
+		if cur := a.draftWorkspaceID.Peek(); hostID == a.activeHost.Peek() && cur != "" && slices.ContainsFunc(workspaces, func(ws client.Workspace) bool { return ws.ID == cur }) {
+			workspaceID = cur
+		}
+	}
+	a.beginDraft(host, workspaceID, pushMobile)
+}
+
+func (a *App) draftWithoutProject(hostID string, pushMobile bool) {
+	host := a.hostByIDPeek(hostID)
+	if host.ID == "" {
+		a.setClientErr(client.ErrHostNotFound)
+		return
+	}
+	a.beginDraft(host, "", pushMobile)
+}
+
+func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) {
+	if a.activeKey.Peek().SessionID != "" || a.settingsOpen.Peek() || a.draft.Peek() != "" || len(a.compose.files.Peek()) > 0 {
+		a.recordNavigation()
+	}
+	if prev := a.activeKey.Peek(); prev.SessionID != "" {
+		a.client.SaveDraft(prev, a.draft.Peek())
+	}
+	a.pendingRestore = client.SessionKey{}
+	a.bannerErr.Set("")
+	a.settingsOpen.Set(false)
+	a.activeHost.Set(host.ID)
+	a.draftWorkspaceID.Set(workspaceID)
+	a.draftLocation.Set(client.SessionLocation{NoProject: workspaceID == ""})
+	a.clearActiveSession()
+	a.syncDefaultProviderForHost(host)
+	if pushMobile && a.router.Path() != "/draft" {
+		a.router.Push("/draft")
+	}
+	if workspaceID == "" {
+		a.paletteOpen.Set(false)
+	} else if !a.sidebarStepping && a.composerEl != nil && a.composerEl.Valid() {
+		a.composerEl.Focus()
+	}
+}
+
+func (a *App) deleteSession(key client.SessionKey) {
+	if key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	sessions := a.sessionsByH.Peek()[key.HostID]
+	if err := a.client.DeleteSession(context.Background(), key); err != nil {
+		a.setClientErr(err)
+		return
+	}
+	a.clearSessionRename(key)
+	delete(a.seenErrorSessions, key)
+	a.compose.purgeSession(key)
+	a.deletePictures(key)
+	a.closePanelSession(key)
+	a.pruneSessionFromPanels(key)
+	for _, ss := range sessions {
+		if ss.ParentSessionID == key.SessionID || ss.SideParentSessionID == key.SessionID {
+			a.compose.purgeSession(ss.Key())
+			a.deletePictures(ss.Key())
+			a.closePanelSession(ss.Key())
+			a.pruneSessionFromPanels(ss.Key())
+		}
+	}
+	if _, ok := a.client.(organizationClient); !ok {
+		a.removeSidebarPlacement(key)
+	}
+	a.bannerErr.Set("")
+	a.refreshDirectory()
+	deletedTree := map[client.SessionKey]bool{key: true}
+	for _, ss := range sessions {
+		if ss.ParentSessionID == key.SessionID || ss.SideParentSessionID == key.SessionID {
+			deletedTree[ss.Key()] = true
+		}
+	}
+	if deletedTree[a.pendingRestore] {
+		a.pendingRestore = client.SessionKey{}
+	}
+	curKey := a.activeKey.Peek()
+	curSess := a.activeSess.Peek()
+	deletedActiveOrParent := curKey == key || (curKey.HostID == key.HostID && (curSess.ParentSessionID == key.SessionID || curSess.SideParentSessionID == key.SessionID))
+	if deletedActiveOrParent {
+		a.compose.chats.Set(nil)
+		a.compose.files.Set(nil)
+		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[key.HostID]); ok {
+			if a.pendingRestore.SessionID != "" {
+				a.selectSessionWithoutHistory(first.Key(), false)
+			} else {
+				a.selectSession(first.Key(), false)
+			}
+		} else {
+			a.clearActiveSession()
+			if a.pendingRestore.SessionID == "" {
+				a.saveLastSession(client.SessionKey{})
+			}
+			if wss := a.workspacesByH.Peek()[key.HostID]; len(wss) > 0 {
+				a.draftWorkspaceID.Set(wss[0].ID)
+			}
+			a.normalizePermissionFor(a.hostByIDPeek(key.HostID), client.Provider(a.provider.Peek()), client.Session{})
+		}
+	} else if deletedTree[a.lastSavedSessionSnapshot()] && a.pendingRestore.SessionID == "" {
+		if curKey.SessionID != "" {
+			a.saveLastSession(persistableSessionKey(curSess))
+		} else {
+			a.saveLastSession(client.SessionKey{})
+		}
+	}
+}
+
+func (a *App) clearActiveSession() {
+	a.draftGeneration++
+	a.locationMenuOpen.Set(false)
+	a.historyDraft = nil
+	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
+	a.activeKey.Set(client.SessionKey{})
+	a.resetLoadingEarlier()
+	a.activeSess.Set(client.Session{})
+	a.activeSeq = 0
+	a.draft.Set("")
+	a.rowByID = make(map[string]*transcriptRow)
+	a.setTranscriptRows(nil)
+	a.hasMoreItems.Set(false)
+	a.diffs.Set(nil)
+	a.selectedDif.Set("")
+	a.unseenSinceScroll.Set(0)
+	a.clearRise()
+	if a.router != nil && strings.HasPrefix(a.router.Path(), "/session/") {
+		a.router.Replace("/hosts")
+	}
+}
+
+func (a *App) sessionModel(sess client.Session) string {
+	if sess.Model != "" {
+		return sess.Model
+	}
+	return a.hostByIDPeek(sess.HostID).Capability(sess.Provider).ModelCatalog.DefaultID()
+}
+
+func (a *App) setActiveSession(sess client.Session) {
+	prev := a.activeSess.Peek()
+	// Follow remote changes only while the composer still follows the old selection.
+	if prev.Key() == sess.Key() && prev.Provider == sess.Provider && prev.Model != sess.Model && a.provider.Peek() == string(prev.Provider) && (a.model.Peek() == a.sessionModel(prev) || a.model.Peek() == "") {
+		a.model.Set(a.sessionModel(sess))
+	}
+	if sess.ActiveTurnID != "" && (sess.ActiveTurnID != prev.ActiveTurnID || sess.Key() != prev.Key()) {
+		// The local monotonic clock also works for an Engine on a different host.
+		a.turnObservedAt.Set(time.Now())
+	}
+	if prev.Key() != sess.Key() {
+		a.clearFoldTail()
+	}
+	if prev.Key() == sess.Key() && prev.ActiveTurnID != "" && a.ctx != nil {
+		for _, g := range a.activityGroups {
+			if g != nil && g.header != nil && g.header.turnID == prev.ActiveTurnID && g.open(prev) && !g.open(sess) {
+				a.collapseActivityGroup(g, a.ctx, false)
+			}
+		}
+	}
+	if a.githubCache != nil && len(sess.GitHub) > 0 && (prev.Key() != sess.Key() || !slices.Equal(prev.GitHub, sess.GitHub)) {
+		st := a.panelSessionFor((panelTarget{host: sess.HostID, parent: sess.ID}).scopeKey())
+		states := maps.Clone(st.githubStates.Peek())
+		engine := a.hostByIDPeek(sess.HostID).EngineID
+		for _, u := range sess.GitHub {
+			if states[u] == "" {
+				if cached := a.githubCache.Lookup(engine, sess.Key(), u); cached != "" {
+					states[u] = cached
+				}
+			}
+		}
+		if !maps.Equal(states, st.githubStates.Peek()) {
+			st.githubStates.Set(states)
+		}
+	}
+	a.activeSess.Set(sess)
+}
+
+// reconcileRows brings the view's rows to the client's items in place, so
+
+func (a *App) subscribePanelEvents(fn func(client.Event)) func() {
+	a.panelListenerSeq++
+	id := a.panelListenerSeq
+	if a.panelListeners == nil {
+		a.panelListeners = make(map[uint64]func(client.Event))
+	}
+	a.panelListeners[id] = fn
+	return func() {
+		delete(a.panelListeners, id)
+	}
+}
+
+func (a *App) applyEvent(ev client.Event) {
+	for _, fn := range a.panelListeners {
+		fn(ev)
+	}
+	switch ev.Kind {
+	case client.EventCredentialsChanged:
+		if ev.HostID == a.sharingLoadedHost {
+			a.refreshPairedDevices(ev.HostID)
+		}
+		return
+	case client.EventOrganizationChanged:
+		a.syncOrganization(a.hostByIDPeek(ev.HostID))
+		if ev.SessionID != "" {
+			for _, s := range a.sessionsByH.Peek()[ev.HostID] {
+				if s.ID == ev.SessionID && s.State == client.SessionError && s.ErrorSeq > 0 && s.ErrorSeq <= ev.Seq {
+					a.clearAcknowledgedErrorInList(s.Key())
+					break
+				}
+			}
+			return
+		}
+		a.refreshDirectory()
+		return
+	case client.EventHostChanged:
+		a.refreshDirectory()
+		a.githubCache.Reconcile(a.hostByIDPeek(ev.HostID), a.sessionsByH.Peek()[ev.HostID], a.githubCacheError)
+		a.syncOrganization(a.hostByIDPeek(ev.HostID))
+		curKey := a.activeKey.Peek()
+		// A workspace refresh can arrive after the picker has opened an empty draft.
+		// Only skip bootstrap when the user has explicitly chosen a draft target (which clears
+		// pendingRestore), not when deleting a temporary fallback populated draftWorkspaceID.
+		if curKey.SessionID == "" && a.pendingRestore.SessionID == "" && (a.draftWorkspaceID.Peek() != "" || a.draftLocation.Peek().NoProject) {
+			if ev.Host != nil && ev.HostID == a.activeHost.Peek() {
+				a.syncDefaultProviderForHost(*ev.Host)
+			}
+			return
+		}
+		liveIDs := make(map[string]bool, len(a.sessionsByH.Peek()[ev.HostID]))
+		for _, s := range a.sessionsByH.Peek()[ev.HostID] {
+			liveIDs[s.ID] = true
+		}
+		a.pruneDeletedPanelSessions(ev.HostID, liveIDs)
+		keepIDs := make(map[string]bool, len(liveIDs))
+		for id := range liveIDs {
+			keepIDs[id] = true
+		}
+		sc, hasSideClient := a.client.(sideClient)
+		for scope, st := range a.panelSessions {
+			if !strings.HasPrefix(scope, "sess|"+ev.HostID+"|") && !strings.HasPrefix(scope, "draft|"+ev.HostID+"|") {
+				continue
+			}
+			for _, ss := range st.sideChats.Peek() {
+				keepIDs[ss.ID] = true
+			}
+			for _, tab := range st.tabs.Peek() {
+				if tab.kind == tabSideChat && tab.sessionID != "" {
+					if !hasSideClient {
+						keepIDs[tab.sessionID] = true
+					} else if _, _, _, err := sc.PanelSnapshot(client.SessionKey{HostID: ev.HostID, SessionID: tab.sessionID}); err == nil {
+						keepIDs[tab.sessionID] = true
+					}
+				}
+			}
+		}
+		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
+			stillExists := liveIDs[curKey.SessionID]
+			if !stillExists && a.activeSess.Peek().SideParentSessionID != "" {
+				if hasSideClient {
+					if _, _, _, err := sc.PanelSnapshot(curKey); err == nil {
+						stillExists = true
+						keepIDs[curKey.SessionID] = true
+					}
+				}
+			}
+			a.compose.pruneSessions(ev.HostID, keepIDs)
+			if !stillExists {
+				a.compose.chats.Set(nil)
+				a.compose.files.Set(nil)
+				a.activeKey.Set(client.SessionKey{})
+				a.resetLoadingEarlier()
+				a.activeSess.Set(client.Session{})
+				a.setTranscriptRows(nil)
+				a.rowByID = make(map[string]*transcriptRow)
+				a.diffs.Set(nil)
+				a.clearRise()
+				curKey = client.SessionKey{}
+			}
+		}
+		if target := a.pendingRestore; target.SessionID != "" && target.HostID == ev.HostID {
+			if a.userDraftModified(curKey) {
+				a.pendingRestore = client.SessionKey{}
+				if curKey.SessionID != "" {
+					a.saveLastSession(persistableSessionKey(a.activeSess.Peek()))
+				}
+			} else {
+				if _, ok := findSessionInList(a.sessionsByH.Peek()[ev.HostID], target.SessionID); ok {
+					a.pendingRestore = client.SessionKey{}
+					a.selectSessionWithoutHistory(target, false)
+					if a.activeKey.Peek() == target {
+						a.revealSessionInSidebar(target)
+						return
+					}
+				}
+				if ev.Host != nil && ev.Host.ConnState == client.ConnConnected {
+					a.pendingRestore = client.SessionKey{}
+					if curKey.SessionID != "" {
+						a.saveLastSession(persistableSessionKey(a.activeSess.Peek()))
+					}
+				}
+			}
+		}
+		if curKey.SessionID == "" {
+			if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 {
+				return
+			}
+			if target, restored, ok := a.pickBootstrapSession(ev.HostID); ok {
+				a.selectSessionWithoutHistory(target, false)
+				if restored && a.activeKey.Peek() == target {
+					a.revealSessionInSidebar(target)
+				}
+			} else {
+				if ev.Host != nil && ev.Host.ConnState == client.ConnConnected {
+					if saved := a.lastSavedSessionSnapshot(); saved.HostID == ev.HostID && !liveIDs[saved.SessionID] && a.pendingRestore.SessionID == "" {
+						a.saveLastSession(client.SessionKey{})
+					}
+				}
+				if ev.Host != nil && (a.activeHost.Peek() == "" || a.activeHost.Peek() == ev.HostID) {
+					a.activeHost.Set(ev.HostID)
+					a.syncDefaultProviderForHost(*ev.Host)
+				}
+			}
+		} else if ev.Host != nil && ev.HostID == curKey.HostID {
+			a.syncDefaultProviderForHost(*ev.Host)
+		}
+
+	case client.EventSessionUpdated:
+		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
+			if a.lane == nil {
+				defer a.advanceQueue(*ev.Session)
+			}
+			if ev.Session.State == client.SessionIdle {
+				a.markVisibleRead(ev.Session.Key(), a.client.SessionSeq(ev.Session.Key()))
+			}
+			if ev.Session.State != client.SessionError {
+				delete(a.seenErrorSessions, ev.Session.Key())
+			} else if a.isSessionVisible(ev.Session.Key()) {
+				a.acknowledgeSessionError(*ev.Session)
+			}
+			if a.lane == nil && (ev.Session.State == client.SessionWaitingApproval || ev.Session.State == client.SessionError) {
+				wakeKey := ev.Session.Key()
+				if ev.Session.ParentSessionID != "" {
+					wakeKey = client.SessionKey{HostID: ev.HostID, SessionID: ev.Session.ParentSessionID}
+				}
+				a.snooze(wakeKey, time.Time{})
+			}
+		}
+		a.refreshDirectory()
+		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
+			prev := a.activeSess.Peek()
+			if prev.Provider != ev.Session.Provider && prev.Provider == client.Provider(a.provider.Peek()) {
+				a.provider.Set(string(ev.Session.Provider))
+				a.model.Set(a.sessionModel(*ev.Session))
+				if ev.Session.PermissionMode != "" {
+					a.permission.Set(string(ev.Session.PermissionMode))
+				}
+				a.normalizePermissionFor(a.hostByIDPeek(ev.HostID), ev.Session.Provider, *ev.Session)
+			} else if ev.Session.PermissionMode != "" && prev.PermissionMode != ev.Session.PermissionMode {
+				curPerm := client.PermissionMode(a.permission.Peek())
+				if curPerm == prev.PermissionMode || (ev.Session.ParentSessionID != "" && !ev.Session.PermissionMode.AllowsChild(curPerm)) {
+					a.permission.Set(string(ev.Session.PermissionMode))
+					a.normalizePermissionFor(a.hostByIDPeek(ev.HostID), client.Provider(a.provider.Peek()), *ev.Session)
+				}
+			}
+			a.setActiveSession(a.normalizeVisibleSessionError(*ev.Session))
+			switch ev.Session.State {
+			case client.SessionIdle, client.SessionError, client.SessionWaitingSubagents:
+				for _, r := range a.rows.Peek() {
+					if (r.kind == client.ItemThinking || r.kind == client.ItemAssistantMessage) && !r.done.Peek() {
+						r.done.Set(true)
+					}
+				}
+				if a.pendingRiseKey == cur && prev.State == client.SessionRunning {
+					a.pendingRiseKey = client.SessionKey{}
+					a.pendingRisePrevUserID = ""
+				}
+				a.maybeClearFilledRise(a.risenContentH.Peek())
+			}
+		}
+
+	case client.EventSessionReloaded:
+		a.refreshDirectory()
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID {
+			return
+		}
+		sess, items, _, err := a.conversationSnapshot(cur)
+		if err != nil {
+			return
+		}
+		if sess.State == client.SessionError && a.isSessionVisible(cur) {
+			a.acknowledgeSessionError(sess)
+			a.clearAcknowledgedErrorInList(cur)
+		}
+		sess = a.normalizeVisibleSessionError(sess)
+		defer a.advanceQueue(sess)
+		a.setActiveSession(sess)
+		a.activeSeq = a.client.SessionSeq(cur)
+		a.markVisibleRead(cur, a.activeSeq)
+		a.hasMoreItems.Set(a.client.SessionHasMore(cur))
+		a.reconcileRows(sess, items)
+
+	case client.EventItemAdded:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil {
+			return
+		}
+		if ev.Seq > a.activeSeq {
+			a.activeSeq = ev.Seq
+		}
+		if _, exists := a.rowByID[ev.Item.ID]; exists {
+			return
+		}
+		r := newTranscriptRow(*ev.Item)
+		r.live = true
+		a.rowByID[r.id] = r
+		a.setTranscriptRows(append(a.rows.Peek(), r))
+		if r.kind == client.ItemUserMessage && a.pendingRiseKey == cur {
+			a.pendingRiseKey = client.SessionKey{}
+			a.pendingRisePrevUserID = ""
+			a.startRise(len(a.rows.Peek()) - 1)
+		}
+		if r.kind == client.ItemAssistantMessage && !a.riseGliding.Peek() && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+			a.unseenSinceScroll.Set(1)
+		}
+
+	case client.EventItemDelta:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil {
+			return
+		}
+		// Never allow a delayed/coalesced delta from an older seq to roll back a newer snapshot.
+		if ev.Seq > 0 && ev.Seq <= a.activeSeq {
+			return
+		}
+		if ev.Seq > a.activeSeq {
+			a.activeSeq = ev.Seq
+		}
+		if r, ok := a.rowByID[ev.ItemID]; ok {
+			r.text.Set(ev.Item.Markdown)
+			if r.kind == client.ItemAssistantMessage && !a.riseGliding.Peek() && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+				a.unseenSinceScroll.Set(1)
+			}
+		}
+
+	case client.EventItemCompleted:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil {
+			return
+		}
+		if ev.Seq > a.activeSeq {
+			a.activeSeq = ev.Seq
+		}
+		if r, ok := a.rowByID[ev.ItemID]; ok {
+			r.text.Set(ev.Item.Markdown)
+			r.done.Set(!ev.Item.Streaming)
+			if ev.Item.Notice != nil && r.notice != nil {
+				r.notice.Set(*ev.Item.Notice)
+			}
+			if r.updateTool(ev.Item.Tool) {
+				a.setTranscriptRows(a.rows.Peek())
+			}
+		}
+
+	case client.EventApprovalUpdate:
+		cur := a.activeKey.Peek()
+		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil || ev.Item.Approval == nil {
+			return
+		}
+		if ev.Seq > a.activeSeq {
+			a.activeSeq = ev.Seq
+		}
+		if r, ok := a.rowByID[ev.ItemID]; ok && r.decision != nil {
+			r.decision.Set(ev.Item.Approval.Decision)
+			if ev.Item.Approval.Decision == client.ApprovalApproved {
+				a.setTranscriptRows(a.rows.Peek())
+			}
+		}
+	}
+}

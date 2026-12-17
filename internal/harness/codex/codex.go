@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -17,20 +16,6 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
-const (
-	modelCatalogCacheTTL     = 60 * time.Second
-	modelCatalogFailCacheTTL = 15 * time.Second
-	modelCatalogProbeTimeout = 4 * time.Second
-)
-
-type modelCatalogCache struct {
-	bin       string
-	modTime   int64
-	fetchedAt time.Time
-	failed    bool
-	catalog   []protocol.ModelInfo
-}
-
 // Config configures the Codex App Server adapter.
 type Config struct {
 	Binary string
@@ -41,9 +26,7 @@ type Config struct {
 type Adapter struct {
 	mu      sync.RWMutex
 	cfg     Config
-	probeMu sync.Mutex
-	probing chan struct{}
-	cache   modelCatalogCache
+	catalog harness.ModelCatalogCache
 }
 
 func NewAdapter(cfg Config) *Adapter {
@@ -68,9 +51,7 @@ func (a *Adapter) SetBinaryOverride(path string) {
 }
 
 func (a *Adapter) InvalidateCache() {
-	a.probeMu.Lock()
-	a.cache = modelCatalogCache{}
-	a.probeMu.Unlock()
+	a.catalog.Invalidate()
 }
 
 func (a *Adapter) resolveBin() string {
@@ -95,8 +76,8 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		Resume:     true,
 		Cancel:     true,
 		Approvals:  true,
-		FullAccess: true,
 		PermissionModes: []protocol.PermissionMode{
+			protocol.PermReadOnly,
 			protocol.PermAsk,
 			protocol.PermWorkspaceWrite,
 			protocol.PermAuto,
@@ -122,88 +103,11 @@ func (a *Adapter) Capabilities() protocol.Capabilities {
 	hasCustomArgs := len(a.cfg.Args) > 0
 	a.mu.RUnlock()
 	if !hasCustomArgs {
-		catalog := a.cachedModelCatalog(bin)
-		if len(catalog) > 0 {
-			caps.ModelCatalog = catalog
-			ids := make([]string, len(catalog))
-			for i, m := range catalog {
-				ids[i] = m.ID
-			}
-			caps.Models = ids
-		}
+		caps.ModelCatalog = a.catalog.Load(bin, func(ctx context.Context, bin string) ([]protocol.ModelInfo, error) {
+			return probeCodexModels(ctx, bin, nil, nil)
+		})
 	}
 	return caps
-}
-
-func (a *Adapter) cachedModelCatalog(bin string) []protocol.ModelInfo {
-	var modTime int64
-	if st, err := os.Stat(bin); err == nil {
-		modTime = st.ModTime().UnixNano()
-	}
-	for {
-		a.probeMu.Lock()
-		if a.cache.bin == bin && a.cache.modTime == modTime {
-			if !a.cache.failed && len(a.cache.catalog) > 0 && time.Since(a.cache.fetchedAt) < modelCatalogCacheTTL {
-				out := make([]protocol.ModelInfo, len(a.cache.catalog))
-				copy(out, a.cache.catalog)
-				a.probeMu.Unlock()
-				return out
-			}
-			if a.cache.failed && time.Since(a.cache.fetchedAt) < modelCatalogFailCacheTTL {
-				out := make([]protocol.ModelInfo, len(a.cache.catalog))
-				copy(out, a.cache.catalog)
-				a.probeMu.Unlock()
-				return out
-			}
-		}
-		if a.probing != nil {
-			waitCh := a.probing
-			a.probeMu.Unlock()
-			<-waitCh
-			continue
-		}
-		done := make(chan struct{})
-		a.probing = done
-		a.probeMu.Unlock()
-
-		ctx, cancel := context.WithTimeout(context.Background(), modelCatalogProbeTimeout)
-		catalog, err := probeCodexModels(ctx, bin, []string{"app-server", "--stdio"}, nil)
-		cancel()
-
-		a.probeMu.Lock()
-		if err != nil || len(catalog) == 0 {
-			prev := a.cache.catalog
-			if a.cache.bin != bin {
-				prev = nil
-			}
-			a.cache = modelCatalogCache{
-				bin:       bin,
-				modTime:   modTime,
-				fetchedAt: time.Now(),
-				failed:    true,
-				catalog:   prev,
-			}
-			out := make([]protocol.ModelInfo, len(prev))
-			copy(out, prev)
-			a.probing = nil
-			close(done)
-			a.probeMu.Unlock()
-			return out
-		}
-		a.cache = modelCatalogCache{
-			bin:       bin,
-			modTime:   modTime,
-			fetchedAt: time.Now(),
-			failed:    false,
-			catalog:   catalog,
-		}
-		out := make([]protocol.ModelInfo, len(catalog))
-		copy(out, catalog)
-		a.probing = nil
-		close(done)
-		a.probeMu.Unlock()
-		return out
-	}
 }
 
 // probeCodexModels queries the signed-in account's authoritative visible model catalog via
@@ -413,14 +317,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 			return nil, s.wrapErr("codex thread/resume", err)
 		}
 	} else {
-		var dynTools []json.RawMessage
-		if opts.Delegation != nil {
-			dynTools = append(dynTools, delegationTools()...)
-		}
-		if opts.SessionTools != nil {
-			dynTools = append(dynTools, sessionTools()...)
-		}
-		if len(dynTools) > 0 {
+		if dynTools := opts.Tools(); len(dynTools) > 0 {
 			startParams["dynamicTools"] = dynTools
 		}
 		threadRaw, err = rpc.Request(initCtx, "thread/start", startParams)

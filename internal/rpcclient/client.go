@@ -165,8 +165,8 @@ func (c *Client) Hello(ctx context.Context, params protocol.HelloParams) (protoc
 		}
 		return out, err
 	}
-	if out.ProtocolMajor != protocol.ProtocolMajor {
-		return out, fmt.Errorf("%w: engine=%d client=%d", ErrVersionMismatch, out.ProtocolMajor, protocol.ProtocolMajor)
+	if out.ProtocolMajor != protocol.ProtocolMajor || out.ProtocolMinor != protocol.ProtocolMinor {
+		return out, fmt.Errorf("%w: engine=%d.%d client=%d.%d", ErrVersionMismatch, out.ProtocolMajor, out.ProtocolMinor, protocol.ProtocolMajor, protocol.ProtocolMinor)
 	}
 	return out, nil
 }

@@ -81,6 +81,13 @@ type Completion struct {
 	Skill  bool   `json:"skill,omitempty"`
 }
 
+func (p Provider) SkillPrefix() string {
+	if p == ProviderPi {
+		return "/skill:"
+	}
+	return "$"
+}
+
 func ValidAttachmentName(name string) bool {
 	return !(len(name) == 0 || len(name) > 255 || name == "." || name == ".." || strings.ContainsAny(name, "/\\\r\n\x00"))
 }

@@ -846,6 +846,14 @@ func TestDesktopToMobileResizePreservesSelectedSessionAndDraft(t *testing.T) {
 	}
 }
 
+func TestToolFileName(t *testing.T) {
+	for _, file := range []string{`C:\Repo\topic`, "/repo/topic"} {
+		if got := toolFileName(file); got != "topic" {
+			t.Errorf("toolFileName(%q) = %q", file, got)
+		}
+	}
+}
+
 func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	engPrefs := client.DefaultLocalEnginePrefs()
@@ -920,7 +928,11 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	}
 	tt.Key(0, myui.KeyRight)
 	tt.Frame()
-	if got := effortIndex(app.reasoningEffort.Peek()); got != 3 {
+	effortIndex := func() int {
+		levels := app.effortLevelsFor(app.chatTargetHostPeek(), client.Provider(app.provider.Peek()), app.model.Peek())
+		return effortIndexForLevels(app.reasoningEffort.Peek(), levels)
+	}
+	if got := effortIndex(); got != 3 {
 		t.Fatalf("expected reasoningEffort=3 (Max) after KeyRight, got %d", got)
 	}
 	// Verify changing effort across Max -> High -> Medium -> Low never shifts the popover or slider rect.
@@ -931,7 +943,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	for _, wantLvl := range []int{2, 1, 0} {
 		tt.Key(0, myui.KeyLeft)
 		tt.Frame()
-		if got := effortIndex(app.reasoningEffort.Peek()); got != wantLvl {
+		if got := effortIndex(); got != wantLvl {
 			t.Fatalf("expected reasoningEffort=%d after KeyLeft, got %d", wantLvl, got)
 		}
 		curRect, ok := tt.Find("Reasoning effort slider")
@@ -950,7 +962,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	)
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
-	if got := effortIndex(app.reasoningEffort.Peek()); got != 3 {
+	if got := effortIndex(); got != 3 {
 		t.Fatalf("expected reasoningEffort=3 (Max) after pointer drag right, got %d", got)
 	}
 	tt.Drag(
@@ -959,7 +971,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	)
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
-	if got := effortIndex(app.reasoningEffort.Peek()); got != 0 {
+	if got := effortIndex(); got != 0 {
 		t.Fatalf("expected reasoningEffort=0 (Low) after pointer drag left, got %d", got)
 	}
 	if err := tt.Click("Claude Code"); err != nil {
@@ -3131,19 +3143,24 @@ func TestProviderSwitchCaptionAndRise(t *testing.T) {
 		t.Fatalf("unexpected model switch layout: %v %v %v", fromRect, toRect, tt.Texts())
 	}
 
-	// Legacy persisted switch notices without model fields still fall back to provider names.
-	legacy := newTranscriptRow(client.Item{
-		ID: "switch-legacy", TurnID: "turn-legacy", Kind: client.ItemStatusNotice,
-		Notice: &client.StatusNotice{Title: "Agent switched", Detail: "pi → codex"},
+	// Providers can select their default models.
+	defaults := newTranscriptRow(client.Item{
+		ID: "switch-defaults", TurnID: "turn-defaults", Kind: client.ItemStatusNotice,
+		Notice: &client.StatusNotice{FromProvider: client.ProviderPi, ToProvider: client.ProviderCodex},
 	})
-	ttLegacy := newUITester(t, func() { a.renderTranscriptRow(legacy, nil, layoutDesktop) }, 500, 160)
-	defer ttLegacy.Close()
-	settleFrames(ttLegacy)
-	pi, p := ttLegacy.Find("Pi")
-	codex, c := ttLegacy.Find("Codex")
-	if !p || !c || pi.X < 250 || codex.X <= pi.X || ttLegacy.HasText("Agent switched") {
-		t.Fatalf("unexpected legacy switch layout: %v %v %v", pi, codex, ttLegacy.Texts())
+	ttDefaults := newUITester(t, func() { a.renderTranscriptRow(defaults, nil, layoutDesktop) }, 500, 160)
+	defer ttDefaults.Close()
+	settleFrames(ttDefaults)
+	pi, p := ttDefaults.Find("Pi")
+	codex, c := ttDefaults.Find("Codex")
+	if !p || !c || pi.X < 250 || codex.X <= pi.X || ttDefaults.HasText("Agent switched") {
+		t.Fatalf("unexpected defaults switch layout: %v %v %v", pi, codex, ttDefaults.Texts())
 	}
+	plain := newTranscriptRow(client.Item{ID: "plain", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Agent switched", Detail: "pi → codex"}})
+	if _, _, ok := plain.providerSwitch(); ok {
+		t.Fatal("plain notice interpreted as a provider change")
+	}
+
 }
 
 func TestCommandCopyButtonsShowCheckmarkAndReset(t *testing.T) {
@@ -4275,11 +4292,6 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 	t.Run("restoring archived session unfolds sidebar, mobile stays on /hosts, rapid switches coalesce on Flush", func(t *testing.T) {
 		dir := t.TempDir()
 		store := client.NewPrefsStore(dir)
-		sp := client.DefaultSidebarPrefs()
-		sp.Archived = []client.SessionKey{localOlder.Key()}
-		if err := store.SaveSidebar(sp); err != nil {
-			t.Fatal(err)
-		}
 		if err := store.SaveLastSession(localOlder.Key()); err != nil {
 			t.Fatal(err)
 		}
@@ -4294,7 +4306,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 		)
 
 		// Desktop restore opens the archived drawer so the restored session row is visible in the sidebar.
-		app := NewApp(c, Options{
+		app := NewApp(&receiptClient{Client: c, archived: []string{localOlder.ID}, calls: make(chan int64, 10)}, Options{
 			Lang:           LangZH,
 			SidebarStore:   store,
 			GetLastSession: store.LoadLastSession,
@@ -4383,4 +4395,30 @@ func TestTabletSafeAreaAppliedOnce(t *testing.T) {
 		t.Fatalf("keyboard moved footer by %v", db)
 	}
 
+}
+
+func TestDraftModelFollowsHostCatalog(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	h := client.Host{ID: "other", Providers: []client.ProviderCapability{{Provider: client.ProviderPi, Available: true, ModelCatalog: []client.ModelInfo{{ID: "first"}, {ID: "preferred", IsDefault: true}}}}}
+	if h.Capability(client.ProviderClaude).Available {
+		t.Error("absent provider reported as installed")
+	}
+	a.provider.Set(string(client.ProviderPi))
+	a.model.Set("another-host")
+	a.syncDefaultProviderForHost(h)
+	if got := a.model.Peek(); got != "preferred" {
+		t.Fatal(got)
+	}
+	prefs := client.DefaultAgentPrefs()
+	prefs.DisabledModels[client.ModelPrefKey(client.ProviderPi, "preferred")] = true
+	a.agentPrefs.Set(prefs)
+	a.syncDefaultProviderForHost(h)
+	if got := a.model.Peek(); got != "first" {
+		t.Fatalf("disabled default selected: %q", got)
+	}
+	h.Providers[0].ModelCatalog = nil
+	a.syncDefaultProviderForHost(h)
+	if got := a.model.Peek(); got != "" {
+		t.Fatalf("retained foreign model %q", got)
+	}
 }

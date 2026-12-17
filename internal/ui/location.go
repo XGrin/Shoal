@@ -27,7 +27,6 @@ type locationLoadKey struct {
 	workspaceID  string
 	root, branch string
 	draft        bool
-	supportsLocs bool
 	paths        locationPaths
 }
 
@@ -61,16 +60,6 @@ func (p locationPaths) same(a, b string) bool {
 	}
 	return path.Clean(a) == path.Clean(b)
 }
-func (p locationPaths) base(a string) string {
-	if !p.remote {
-		return filepath.Base(a)
-	}
-	if p.windows {
-		a = strings.ReplaceAll(a, `\`, "/")
-	}
-	return path.Base(a)
-}
-
 func checkoutRef(tree client.Worktree) string {
 	if tree.Branch != "" {
 		return tree.Branch
@@ -163,10 +152,10 @@ func (a *App) composerLocationButton() { a.locationTrigger(func() bool { return 
 func (a *App) locationTrigger(showLabels func() bool) {
 	myui.DynamicOn(func() locationLoadKey {
 		ws, h := a.currentWorkspace(), a.chatTargetHost()
-		return locationLoadKey{paths: pathsFor(h), offline: h.ConnState != client.ConnConnected, hostID: h.ID, workspaceID: ws.ID, root: ws.RootPath, branch: ws.Branch, draft: a.activeKey.Get().SessionID == "", supportsLocs: h.SupportsSessionLocations}
+		return locationLoadKey{paths: pathsFor(h), offline: h.ConnState != client.ConnConnected, hostID: h.ID, workspaceID: ws.ID, root: ws.RootPath, branch: ws.Branch, draft: a.activeKey.Get().SessionID == ""}
 	}, func(key locationLoadKey) {
 		manager, ok := a.client.(client.SessionLocationManager)
-		canLoad := ok && key.supportsLocs && key.workspaceID != "" && !key.offline
+		canLoad := ok && key.workspaceID != "" && !key.offline
 		initial := branchesReady
 		if key.offline {
 			initial = branchesOffline
@@ -237,7 +226,7 @@ func (a *App) locationTrigger(showLabels func() bool) {
 		button.OnClick(func() {
 			onActivate()
 			h := a.chatTargetHostPeek()
-			if key.draft && !h.SupportsSessionLocations {
+			if key.draft && !ok {
 				a.openProjectPicker(h.ID, true, false)
 				return
 			}
@@ -492,7 +481,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 					}
 					a.locationMenuOpen.Set(false)
 					draft := a.draft.Peek()
-					if len(a.workspacesByH.Peek()[host.ID]) == 0 && host.SupportsSessionLocations {
+					if _, ok := a.client.(client.SessionLocationManager); ok && len(a.workspacesByH.Peek()[host.ID]) == 0 {
 						a.draftWithoutProject(host.ID, false)
 					} else {
 						a.createSession(host.ID, "", false)

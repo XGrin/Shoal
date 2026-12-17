@@ -25,12 +25,13 @@ type fakeAdapter struct {
 func (a *fakeAdapter) Provider() protocol.Provider { return a.provider }
 func (a *fakeAdapter) Capabilities() protocol.Capabilities {
 	return protocol.Capabilities{
-		Provider:  a.provider,
-		Available: true,
-		Resume:    true,
-		Cancel:    true,
-		Approvals: true,
-		Streaming: true,
+		PermissionModes: []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite},
+		Provider:        a.provider,
+		Available:       true,
+		Resume:          true,
+		Cancel:          true,
+		Approvals:       true,
+		Streaming:       true,
 	}
 }
 func (a *fakeAdapter) Start(_ context.Context, opts harness.StartOptions) (harness.Session, error) {
@@ -313,7 +314,7 @@ type scriptAdapter struct {
 
 func (a *scriptAdapter) Provider() protocol.Provider { return a.provider }
 func (a *scriptAdapter) Capabilities() protocol.Capabilities {
-	return protocol.Capabilities{Provider: a.provider, Available: true, Cancel: true, Streaming: true}
+	return protocol.Capabilities{PermissionModes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite, protocol.PermReadOnly}, Provider: a.provider, Available: true, Cancel: true, Streaming: true}
 }
 func (a *scriptAdapter) Start(ctx context.Context, _ harness.StartOptions) (harness.Session, error) {
 	if a.startDelay > 0 {
@@ -583,19 +584,9 @@ func TestEnginePaginatedReplayOver2000EventsAndSlowSubscriberEviction(t *testing
 	}
 	defer fast.Close()
 
-	fastGot := make(chan int, 1)
-	go func() {
-		count := 0
-		for range fast.Events {
-			count++
-			if count == 600 {
-				fastGot <- count
-				return
-			}
-		}
-		fastGot <- count
-	}()
-
+	// Drain each burst before publishing the next so only the slow subscriber backs up.
+	deadline := time.After(3 * time.Second)
+	received := 0
 	for i := 1; i <= 600; i++ {
 		ev := protocol.SessionEvent{
 			SessionID: sess.ID,
@@ -603,18 +594,20 @@ func TestEnginePaginatedReplayOver2000EventsAndSlowSubscriberEviction(t *testing
 			Kind:      protocol.EventMessageDelta,
 		}
 		eng.publish(ev)
-		if i%64 == 0 {
-			time.Sleep(time.Millisecond)
+		if i%64 != 0 && i != 600 {
+			continue
 		}
-	}
-
-	select {
-	case n := <-fastGot:
-		if n != 600 {
-			t.Fatalf("fast subscriber got %d, want 600", n)
+		for received < i {
+			select {
+			case ev, ok := <-fast.Events:
+				received++
+				if !ok || ev.Seq != int64(totalEvents+received) {
+					t.Fatalf("fast subscriber event %d: seq=%d open=%v", received, ev.Seq, ok)
+				}
+			case <-deadline:
+				t.Fatalf("healthy subscriber stalled after %d events", received)
+			}
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("healthy fast subscriber was blocked by slow subscriber")
 	}
 
 	if !slow.Evicted() {
@@ -692,7 +685,7 @@ func TestEngineConfigureAndInstallProviderValidation(t *testing.T) {
 		t.Fatalf("unexpected capabilities after configure: %+v", cap)
 	}
 
-	// Verify DeleteSession closes active subscriptions and fires AddSessionDeletedHook.
+	// Verify DeleteSession closes active subscriptions and publishes the deletion.
 	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Del", RootPath: t.TempDir()})
 	if err != nil {
 		t.Fatalf("AddWorkspace: %v", err)
@@ -706,7 +699,11 @@ func TestEngineConfigureAndInstallProviderValidation(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	deletedCh := make(chan string, 1)
-	unreg := eng.AddSessionDeletedHook(func(id string) { deletedCh <- id })
+	unreg := eng.AddHostHook(func(ev protocol.SessionEvent) {
+		if ev.Kind == protocol.EventSessionDeleted {
+			deletedCh <- ev.SessionID
+		}
+	})
 	defer unreg()
 
 	if err := eng.DeleteSession(sess.ID); err != nil {
@@ -946,7 +943,7 @@ func TestFreshRuntimeResetsUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, _, _, _, err := e.store.StartTurnTx("test", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "test"}})
+	tr, _, _, _, err := e.store.StartUserTurn("test", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "test"}})
 	if err != nil {
 		t.Fatal(err)
 	}
