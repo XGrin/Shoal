@@ -101,9 +101,6 @@ func (a *App) transcriptPane(mode layoutMode) {
 									glyph(icFolderPlus, 13.5, colTextSecondary)
 									myui.Text(cp.AddProject).Style(s.FontSize(13), s.FontWeight(s.Medium))
 								})
-								if _, ok := a.client.(client.SessionLocationManager); ok {
-									quietActionPill(cp.NoProject, false, func() { a.draftWithoutProject(h.ID, mode == layoutMobile) })
-								}
 							}
 						})
 						return
