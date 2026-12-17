@@ -138,7 +138,7 @@ func (c historyTester) Repository(ctx context.Context, h string, p protocol.Repo
 	case "github.status":
 		return protocol.RepositoryResult{GitHubRefs: []protocol.GitHubReference{{URL: "https://github.com/a/b/issues/31", State: "CLOSED", StateReason: "COMPLETED"}, {URL: "https://github.com/a/b/pull/290", State: "OPEN"}}}, nil
 	case "github.view":
-		v := &protocol.GitHubItem{Title: "Review title", ChangedFiles: 1, State: "OPEN", HeadRefName: "fix/composer", BaseRefName: "main", Author: protocol.GitHubActor{Login: "Alice"}, CreatedAt: "2026-12-12T10:00:00Z", Body: "## Summary\n\nKeep pasted images visible when switching records.", Assignees: []protocol.GitHubActor{{Login: "bob"}}, Comments: []protocol.GitHubActivity{{Author: protocol.GitHubActor{Login: "bob"}, Body: "Looks good.", CreatedAt: "2026-12-13T11:10:00Z"}}, Related: []protocol.GitHubReference{{URL: "https://github.com/a/b/issues/2", Title: "Related issue", State: "CLOSED", StateReason: "COMPLETED"}}}
+		v := &protocol.GitHubItem{Title: "Review title", ChangedFiles: 1, State: "OPEN", HeadRefName: "fix/composer", BaseRefName: "main", Author: protocol.GitHubActor{Login: "Alice"}, CreatedAt: "2026-12-12T10:00:00Z", Body: "## Summary\n\nKeep pasted images visible when switching records.", Assignees: []protocol.GitHubActor{{Login: "bob"}}, Comments: []protocol.GitHubActivity{{Author: protocol.GitHubActor{Login: "bob"}, Body: "Looks good.", CreatedAt: "2026-12-13T11:10:00Z"}}, Related: []protocol.GitHubReference{{URL: "https://github.com/a/b/issues/2", Title: "Related issue", State: "CLOSED", StateReason: "COMPLETED", Closing: true}}}
 		v.StatusCheckRollup = []protocol.GitHubCheck{{Name: "Build", Conclusion: "SUCCESS"}, {Name: "Publish", Conclusion: "SKIPPED"}}
 		actor := protocol.GitHubActor{Login: "Zoe"}
 		v.Events = []protocol.GitHubEvent{{Kind: "MergedEvent", Actor: actor}, {Kind: "ClosedEvent", Actor: actor}, {Kind: "Unknown"}}
@@ -277,6 +277,9 @@ func TestHistoryDetailTabs(t *testing.T) {
 	wait("bob")
 	click("Related PR")
 	wait("Review title")
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
 	if len(st.tabs.Peek()) != 4 {
 		t.Fatal("expected separate history, commit, PR and issue tabs")
 	}

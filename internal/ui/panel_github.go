@@ -541,8 +541,8 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 									myui.Row().Style(s.Align(s.Center), s.Width(s.Fill), s.Gap(7), s.Padding(6, 4), s.Radius(5), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ref.Title).OnClick(func() { p.state.openGitHub(ref.URL) }).Children(func() {
 										myui.Dynamic(func() { githubStatusIcon(ref.URL, p.state.githubStates.Get()[ref.URL]) })
 										myui.Text(ref.Title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Tooltip(ref.Title)
-										if ref.Closing && p.isWide() {
-											githubMeta(p.tr("将关闭此 Issue", "Closes issue"))
+										if ref.Closing {
+											githubMeta(p.tr("将关闭此 Issue", "Closes issue")).Hidden(func() bool { return !p.isWide() })
 										}
 										githubMeta(githubShortURL(ref.URL))
 									})
@@ -758,7 +758,9 @@ func githubAuthor(name string, bm *myui.Bitmap, size float32) {
 	}
 	myui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Medium))
 }
-func githubMeta(text string) { myui.Text(text).Style(s.FontSize(12), s.TextColor(colTextSecondary)) }
+func githubMeta(text string) myui.Element {
+	return myui.Text(text).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+}
 func (p *workspacePanel) githubField(icon *myui.SVG, label string, values []string) {
 	myui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center), s.Padding(3, 0)).Children(func() {
 		glyph(icon, 13, colTextSecondary)
