@@ -142,5 +142,7 @@ var (
 	colMenuShadow      = s.BoxShadow{Y: 14, Blur: 36, Color: s.LightDark(s.RGBA(0, 0, 0, 0.14), s.RGBA(0, 0, 0, 0.48))}
 	// colSpinner is the working indicator's own Shoal blue: the accent tint keeps
 	// tinting GitHub labels, the composer underline and sidebar highlights.
-	colSpinner = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
+	// colSpinnerPulse is what its stretched arc fades toward in each appearance.
+	colSpinner      = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
+	colSpinnerPulse = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
 )

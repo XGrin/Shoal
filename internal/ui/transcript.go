@@ -1168,9 +1168,19 @@ func thinkingSpinnerSized(size float32) {
 					path.LineTo(x, y)
 				}
 			}
-			p.StrokePath(&path, float32(unit*2), colSpinner.Mix(s.LightDark(s.Hex("#000000"), s.Hex("#ffffff")), float32(.6*stretch)))
+			p.StrokePath(&path, float32(unit*2), spinnerStroke(p.Theme(), stretch))
 		}
 	})
+}
+
+// spinnerStroke is the ink of one arc of the working indicator, stretched by
+// stretch: the stretched arc brightens on the charcoal and deepens on the paper.
+// Both colors resolve to plain ones before they mix, as a mix of two colors of
+// LightDark makes another pair, and the pulse spends the 224 pairs a program
+// tells apart within its first round: past them LightDark shows the light side,
+// and the stretched arc dims in the dark appearance instead.
+func spinnerStroke(theme *myui.Theme, stretch float64) s.Color {
+	return theme.Resolve(colSpinner).Mix(theme.Resolve(colSpinnerPulse), float32(.6*stretch))
 }
 
 // agentStatusIcon renders Zeron's StatusIcon for active/attention agent states.
