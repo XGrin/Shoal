@@ -147,8 +147,6 @@ func locationBranches(paths locationPaths, root string, trees []client.Worktree)
 	return refs
 }
 
-func (a *App) composerLocationButton() { a.locationTrigger(func() bool { return true }) }
-
 func (a *App) locationTrigger(showLabels func() bool) {
 	myui.DynamicOn(func() locationLoadKey {
 		ws, h := a.currentWorkspace(), a.chatTargetHost()

@@ -1024,6 +1024,70 @@ func TestNarrowConversationFooter(t *testing.T) {
 	}
 }
 
+// assertIconFooter checks that the permission and location controls are icon-only and
+// share one row with the model name and the context meter, all inside width.
+func assertIconFooter(t *testing.T, tt *myui.Tester, width float32) {
+	t.Helper()
+	perm, p := tt.Find("Permission")
+	loc, l := tt.Find("macOS  ›  Shoal  ›  main")
+	model, m := tt.Find("Model")
+	meter, c := tt.Find("上下文窗口")
+	mid := func(r myui.Rect) float32 { return r.Y + r.H/2 }
+	if !p || !l || !m || !c || perm.W > 32 || loc.W > 32 || perm.X+perm.W > loc.X || loc.X+loc.W > model.X ||
+		model.X+model.W > meter.X+1 || meter.X+meter.W > width ||
+		math.Abs(float64(mid(perm)-mid(model))) > 1 || math.Abs(float64(mid(loc)-mid(model))) > 1 || math.Abs(float64(mid(meter)-mid(model))) > 1 {
+		t.Fatalf("permission %v location %v model %v meter %v", perm, loc, model, meter)
+	}
+	if tt.HasExactText("需审批") {
+		t.Fatalf("permission control fell back to its text label: %v", tt.Texts())
+	}
+}
+
+// The phone layout follows the width rule of the wider layouts: the permission and location
+// controls collapse to icons once the footer cannot hold their labels beside the model name,
+// so the bar stays on one row at every phone width instead of wrapping.
+func TestPhoneLayoutConversationFooter(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	a.model.Set("GLM-5.3-Flash")
+	tt := newUITester(t, func() { a.composerView(layoutMobile, false, nil) }, 500, 700)
+	defer tt.Close()
+	settleFrames(tt)
+	perm, p := tt.Find("Permission")
+	loc, l := tt.Find("macOS  ›  Shoal  ›  main")
+	model, m := tt.Find("Model")
+	meter, c := tt.Find("上下文窗口")
+	if !p || !l || !m || !c || perm.W <= 32 || loc.W <= 32 || !tt.HasExactText("需审批") ||
+		perm.X+perm.W > loc.X || loc.X+loc.W > model.X || model.X+model.W > meter.X+1 || meter.X+meter.W > 500 || perm.Y != model.Y {
+		t.Fatalf("labels did not fit on one row: permission %v location %v model %v meter %v", perm, loc, model, meter)
+	}
+	for _, width := range []float32{390, 320} {
+		tt.Resize(width, 700)
+		settleFrames(tt)
+		assertIconFooter(t, tt, width)
+		if !tt.HasExactText("GLM-5.3-Flash") {
+			t.Fatalf("model name hidden at %v: %v", width, tt.Texts())
+		}
+	}
+	perm, _ = tt.Find("Permission")
+	tt.ClickAt(perm.Center())
+	settleFrames(tt)
+	if !a.permMenuOpen.Peek() {
+		t.Fatal("permission icon did not open menu")
+	}
+	a.permMenuOpen.Set(false)
+	tt.Advance(450 * time.Millisecond)
+	settleFrames(tt)
+	loc, _ = tt.Find("macOS  ›  Shoal  ›  main")
+	tt.ClickAt(loc.Center())
+	settleFrames(tt)
+	if !a.locationMenuOpen.Peek() {
+		t.Fatal("location icon did not open menu")
+	}
+	a.locationMenuOpen.Set(false)
+	tt.Advance(450 * time.Millisecond)
+	settleFrames(tt)
+}
+
 // Attachments are classified by content so any format can be sent: pictures feed the
 // provider's image input and everything else is a file.
 func TestReadAttachmentFiles(t *testing.T) {
