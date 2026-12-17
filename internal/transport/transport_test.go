@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -762,5 +763,39 @@ func TestServerCloseLetsShutdownCloseListener(t *testing.T) {
 
 	if err := srv.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// http.Server.Shutdown closes only the listeners its Serve goroutine has registered. A Close
+// that runs before that registration returns while the listener still accepts, so Close waits
+// for Serve, which closes the listener itself once it finds the server shutting down. With a
+// single P the Serve goroutine started by serveListener runs only once Close blocks, which is
+// the state Shutdown cannot see.
+func TestServerCloseWaitsForServeToCloseListener(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	srv := NewServer(eng, NewTokenStore(), ServerOptions{LoopbackOnly: true})
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	if _, err := srv.serveListener(raw, "ws"); err != nil {
+		t.Fatalf("serveListener: %v", err)
+	}
+
+	if err := srv.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := raw.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("listener still open after Close returned: %v", err)
 	}
 }

@@ -48,6 +48,7 @@ type Server struct {
 
 	httpSrv       *http.Server
 	ln            net.Listener
+	serveDone     chan struct{}
 	unregRevoke   func()
 	unregHost     func()
 	unregPresence func()
@@ -149,8 +150,10 @@ func (s *Server) serveListener(ln net.Listener, scheme string) (string, error) {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	s.serveDone = make(chan struct{})
 	s.mu.Unlock()
 	go func() {
+		defer close(s.serveDone)
 		err := s.httpSrv.Serve(ln)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 			select {
@@ -183,7 +186,8 @@ func (s *Server) Addr() string {
 // Close stops accepting RPC connections, closes active WebSocket clients, and drains the
 // HTTP server cleanly within ctx. Shutdown closes the listener itself: closing it here
 // first would come back as net.ErrClosed from Shutdown whenever its Serve goroutine has not
-// untracked the listener yet.
+// untracked the listener yet. Close then waits for Serve to return, because a Serve goroutine
+// that had not registered the listener yet is not seen by Shutdown and closes it on its way out.
 func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
 	s.closing = true
@@ -193,6 +197,7 @@ func (s *Server) Close(ctx context.Context) error {
 	s.unregHost = nil
 	unregPresence := s.unregPresence
 	s.unregPresence = nil
+	serveDone := s.serveDone
 	active := make([]*clientConn, 0, len(s.conns))
 	for cc := range s.conns {
 		active = append(active, cc)
@@ -212,7 +217,15 @@ func (s *Server) Close(ctx context.Context) error {
 		cc.close(websocket.StatusGoingAway, "engine shutting down")
 	}
 	if s.httpSrv != nil {
-		return s.httpSrv.Shutdown(ctx)
+		if err := s.httpSrv.Shutdown(ctx); err != nil {
+			return err
+		}
+		select {
+		case <-serveDone:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return nil
 }
