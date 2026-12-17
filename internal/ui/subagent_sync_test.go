@@ -305,11 +305,13 @@ func testDesktopSeesRemoteDelegationFinish(t *testing.T, upFirst, openWhileRunni
 			})
 		}
 		// The subagents finish: the block stops counting them, and the
-		// conversation wakes on their replies.
+		// conversation wakes on their replies. The client's sessions lead the
+		// view, which applies their events a frame later, so the view is
+		// waited for too before it is read.
 		release(0, releaseChild)
 		waitForUI(t, tt, 5*time.Second, "the conversation woken by the replies", func() bool {
 			p, r, _ := running()
-			return p == client.SessionRunning && r == 0
+			return p == client.SessionRunning && r == 0 && !tt.HasText("个运行中") && !app.hasActiveSubagentPeek()
 		})
 		if tt.HasText("个运行中") || app.hasActiveSubagentPeek() {
 			t.Fatalf("a finished subagent still counts as running: texts=%q", tt.Texts())
