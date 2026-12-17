@@ -29,13 +29,27 @@ type attachmentView struct {
 	file  protocol.Attachment
 }
 
+// transcriptThumbSide bounds the longer side of a transcript thumbnail's pixels: a
+// 120×84 tile at 2× shows a phone screenshot 240 px wide, which 512 leaves at 236.
+const transcriptThumbSide = 512
+
+// thumbnailReads is how many originals are read for thumbnails at once, so a list
+// of pictures fills in a few at a time instead of one read per mounted card.
+const thumbnailReads = 2
+
 // Each mounted card captures its host/session/turn/index. Switching a session or
 // unmounting a row cancels its read; a late result cannot populate another card.
+// A picture this device has no bytes for is read for its thumbnail as the card is
+// made, and what was read joins the session's remembered pictures.
 func (a *App) messageAttachment(key client.SessionKey, turn string, index int, name string, local *protocol.Attachment, lang Lang) {
 	open := myui.NewSignal(false)
+	remote := local == nil && turn != "" && attachmentKindFor(name) == kindImage
 	initial := attachmentView{}
-	if local != nil {
+	switch {
+	case local != nil:
 		initial = attachmentView{phase: attachmentReady, file: *local}
+	case remote:
+		initial = attachmentView{phase: attachmentLoading}
 	}
 	loaded := myui.NewSignalFunc(initial, nil)
 	busy := myui.NewSignal(false)
@@ -43,6 +57,8 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 	mounted := true
 	var cancel context.CancelFunc
 	var generation uint64
+	var background bool // the read in flight is a thumbnail's, which waits for its turn
+	var held *protocol.Attachment
 	stop := func() {
 		generation++
 		if cancel != nil {
@@ -51,13 +67,29 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 		}
 	}
 	myui.OnCleanup(func() { mounted = false; stop() })
+	remember := func(file protocol.Attachment) {
+		files := make([]protocol.Attachment, index+1)
+		files[index] = file
+		a.compose.rememberPictures(a.hostByIDPeek(key.HostID).EngineID, key, turn, files)
+	}
 	myui.Watch(open.Get, func(shown, _ bool) {
-		if !shown {
+		if shown {
+			return
+		}
+		if !remote {
 			stop()
 			loaded.Set(initial)
+			return
+		}
+		// Remembering makes the row anew, which would close the dialog: a picture
+		// read while it shows is kept until it closes.
+		if held != nil {
+			file := *held
+			held = nil
+			remember(file)
 		}
 	})
-	load := func() {
+	load := func(thumbnail bool) {
 		stop()
 		reader, ok := a.client.(client.AttachmentReader)
 		if !ok {
@@ -68,9 +100,18 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 		readCtx, done := context.WithCancel(context.Background())
 		cancel = done
 		seq := generation
+		background = thumbnail
 		loaded.Set(attachmentView{phase: attachmentLoading})
 		go func() {
 			defer done()
+			if thumbnail {
+				select {
+				case a.thumbReads <- struct{}{}:
+					defer func() { <-a.thumbReads }()
+				case <-readCtx.Done():
+					return
+				}
+			}
 			file, err := reader.ReadAttachment(readCtx, key, turn, index)
 			ctx.Post(func() {
 				if !mounted || seq != generation {
@@ -78,7 +119,11 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 				}
 				if err != nil {
 					loaded.Set(attachmentView{phase: attachmentFailed})
-					a.setClientErr(err)
+					if thumbnail {
+						a.notifyToast(formatClientErr(a.strPeek(), err), "error")
+					} else {
+						a.setClientErr(err)
+					}
 					return
 				}
 				if file.Name != name {
@@ -87,23 +132,65 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 					return
 				}
 				loaded.Set(attachmentView{phase: attachmentReady, file: file})
+				if remote && isPicture(file) {
+					a.compose.cachedThumb(file.Data, transcriptThumbSide)
+					if open.Peek() {
+						held = &file
+					} else {
+						remember(file)
+					}
+				}
 			})
 		}()
 	}
+	if remote {
+		// A view may not write signals: the thumbnail's read starts once the card is made.
+		ctx.Post(func() {
+			if mounted {
+				load(true)
+			}
+		})
+	}
 	show := func() {
 		open.Set(true)
-		if loaded.Peek().phase != attachmentReady {
-			load()
+		switch loaded.Peek().phase {
+		case attachmentReady:
+		case attachmentLoading:
+			// A tapped picture does not wait behind other thumbnails' reads.
+			if background {
+				load(false)
+			}
+		default:
+			load(false)
 		}
 	}
-	if local != nil {
-		if bm := a.compose.cachedThumb(local.Data); bm != nil {
+	chip := func() {
+		attachmentChip(name, chipTranscript, lang, nil).Focusable().Role(myui.RoleButton).Label(name).OnClick(show).Style(s.Cursor(s.CursorPointer))
+	}
+	switch {
+	case local != nil:
+		if bm := a.compose.cachedThumb(local.Data, transcriptThumbSide); bm != nil {
 			pictureButton(bm, name, 120, 84, show)
 		} else {
-			attachmentChip(name, chipTranscript, lang, nil).Focusable().Role(myui.RoleButton).Label(name).OnClick(show).Style(s.Cursor(s.CursorPointer))
+			chip()
 		}
-	} else {
-		attachmentChip(name, chipTranscript, lang, nil).Focusable().Role(myui.RoleButton).Label(name).OnClick(show).Style(s.Cursor(s.CursorPointer))
+	case remote:
+		myui.Dynamic(func() {
+			switch view := loaded.Get(); view.phase {
+			case attachmentReady:
+				if bm := a.compose.cachedThumb(view.file.Data, transcriptThumbSide); bm != nil {
+					pictureButton(bm, name, 120, 84, show)
+				} else {
+					chip()
+				}
+			case attachmentFailed:
+				picturePlaceholder(name, lang, true, func() { load(false) })
+			default:
+				picturePlaceholder(name, lang, false, show)
+			}
+		})
+	default:
+		chip()
 	}
 	act := func(save bool) {
 		if busy.Peek() {
@@ -147,7 +234,7 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 					case attachmentReady:
 						file := view.file
 						if isPicture(file) {
-							if bm := a.compose.cachedThumb(file.Data); bm != nil {
+							if bm := a.compose.cachedThumb(file.Data, 0); bm != nil {
 								myui.Image(bm).Fit(myui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 							}
 						} else if text, ok := attachmentText(file); ok {
@@ -163,7 +250,7 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 					case attachmentLoading:
 						panelLoading([2]string{"加载中…", "Loading…"}[lang])
 					case attachmentFailed:
-						panelButton([2]string{"重试", "Retry"}[lang], load)
+						panelButton([2]string{"重试", "Retry"}[lang], func() { load(false) })
 					}
 				})
 				if view.phase == attachmentReady {
@@ -177,6 +264,23 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 					})
 				}
 			})
+		})
+	})
+}
+
+// picturePlaceholder holds a transcript thumbnail's place while its picture is
+// read, and after the read failed, with a retry.
+func picturePlaceholder(name string, lang Lang, failed bool, click func()) {
+	el := myui.ButtonBase().Label(name).Style(s.Width(120), s.Height(84), s.Radius(10), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(click)
+	el.Children(func() {
+		if !failed {
+			myui.Spinner().Style(s.Width(16), s.Height(16))
+			return
+		}
+		el.Label([2]string{"重试 ", "Retry "}[lang] + name)
+		myui.Column().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+			glyph(icAlert, 18, colTextSecondary)
+			myui.Text([2]string{"重试", "Retry"}[lang]).Style(s.FontSize(11), s.TextColor(colTextSecondary))
 		})
 	})
 }
