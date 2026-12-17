@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -548,4 +549,50 @@ func TestLifecycleBroadcastSkipsConnectionSubscribing(t *testing.T) {
 			}
 		}
 	}()
+}
+
+// parkedListener keeps Serve inside Accept after the listener was closed, the state a Serve
+// goroutine that has not been scheduled yet leaves behind while Server.Close proceeds.
+type parkedListener struct {
+	net.Listener
+	accepting chan struct{} // closed once Serve is inside Accept, past trackListener
+	release   chan struct{}
+}
+
+func (l *parkedListener) Accept() (net.Conn, error) {
+	close(l.accepting)
+	<-l.release
+	return nil, net.ErrClosed
+}
+
+// http.Server.Shutdown closes the listener it tracks and reports that close as its result.
+// Server.Close closes active clients first and then calls Shutdown, so Shutdown must be the
+// one closing the listener: a listener closed before it is untracked makes Shutdown return
+// net.ErrClosed.
+func TestServerCloseLetsShutdownCloseListener(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	srv := NewServer(eng, NewTokenStore(), ServerOptions{LoopbackOnly: true})
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	parked := &parkedListener{Listener: raw, accepting: make(chan struct{}), release: make(chan struct{})}
+	if _, err := srv.serveListener(parked, "ws"); err != nil {
+		t.Fatalf("serveListener: %v", err)
+	}
+	<-parked.accepting
+	// Accept returns only after Shutdown has closed the tracked listener.
+	srv.httpSrv.RegisterOnShutdown(func() { close(parked.release) })
+
+	if err := srv.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 }

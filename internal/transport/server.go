@@ -180,12 +180,13 @@ func (s *Server) Addr() string {
 	return s.ln.Addr().String()
 }
 
-// Close immediately stops accepting new connections, closes active WebSocket clients,
-// and drains the HTTP server cleanly within ctx.
+// Close stops accepting RPC connections, closes active WebSocket clients, and drains the
+// HTTP server cleanly within ctx. Shutdown closes the listener itself: closing it here
+// first would come back as net.ErrClosed from Shutdown whenever its Serve goroutine has not
+// untracked the listener yet.
 func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
 	s.closing = true
-	ln := s.ln
 	unreg := s.unregRevoke
 	s.unregRevoke = nil
 	unregHostHook := s.unregHost
@@ -206,9 +207,6 @@ func (s *Server) Close(ctx context.Context) error {
 	}
 	if unregPresence != nil {
 		unregPresence()
-	}
-	if ln != nil {
-		_ = ln.Close()
 	}
 	for _, cc := range active {
 		cc.close(websocket.StatusGoingAway, "engine shutting down")
