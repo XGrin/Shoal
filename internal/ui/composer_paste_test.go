@@ -28,7 +28,8 @@ func TestComposerPasteImageFromEditMenu(t *testing.T) {
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
 		t.Fatal(err)
 	}
-	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes()))))
+	pic := transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes())))
+	tt.SetClipboardData(pic)
 	r, ok := tt.Find("Message composer")
 	if !ok {
 		t.Fatal("no composer")
@@ -59,7 +60,8 @@ func TestComposerPasteImageFromEditMenu(t *testing.T) {
 	if len(a.compose.files.Peek()) != 1 {
 		t.Fatal("pasting text attached a file")
 	}
-	// Over written text, the held finger's menu offers Paste beside the rest.
+	// Over written text too, the held finger's menu offers Paste for an image.
+	tt.SetClipboardData(pic)
 	a.draft.Set("hello world")
 	settleFrames(tt)
 	r, _ = tt.Find("Message composer")
@@ -71,7 +73,6 @@ func TestComposerPasteImageFromEditMenu(t *testing.T) {
 	if !slices.Contains(menu, "copy") || !slices.Contains(menu, "paste") {
 		t.Fatalf("held on text with an image copied: menu %q", menu)
 	}
-	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, buf.Bytes()))))
 	if !tt.Command("paste") {
 		t.Fatal("the composer did not take Paste over text")
 	}
