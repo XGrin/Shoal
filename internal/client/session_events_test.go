@@ -148,3 +148,75 @@ func TestDetachLocalHostAndRemoveHostShareTeardown(t *testing.T) {
 		t.Fatalf("expected 0 hosts remaining, got %+v", c.Hosts())
 	}
 }
+
+func TestSessionSummaryOrderingAndSideChatGuards(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(HostConfig{ID: "h1", Name: "H1", Kind: HostLocal})
+	c.mu.Lock()
+	hc := c.hosts["h1"]
+	hc.sessions["s1"] = &sessionCache{
+		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk},
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{},
+		lastAppliedSeq:   1,
+	}
+	c.mu.Unlock()
+
+	// Newer summary (seq 3) updates model, permission, and usage.
+	tokens := int64(1200)
+	sumPayload, _ := json.Marshal(protocol.Session{
+		ID:             "s1",
+		Provider:       ProviderCodex,
+		Model:          "gpt-5.5",
+		PermissionMode: PermWorkspaceWrite,
+		Title:          "Newer Title",
+		Usage:          protocol.ContextUsage{Tokens: &tokens, Window: 100000},
+	})
+	evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionSummary, SessionID: "s1", Seq: 3, Payload: sumPayload,
+	})
+	if resync || len(evs) != 1 || evs[0].Session.Model != "gpt-5.5" || evs[0].Session.PermissionMode != PermWorkspaceWrite {
+		t.Fatalf("unexpected summary event result: evs=%+v resync=%v", evs, resync)
+	}
+
+	// Older turn.accepted (seq 2 < titleSeq 3) must NOT revert Model/PermissionMode/Usage,
+	// while still advancing lifecycle state to SessionRunning.
+	accPayload, _ := json.Marshal(map[string]any{
+		"turn":            protocol.Turn{ID: "t1", Provider: ProviderCodex},
+		"title":           "Old Title",
+		"model":           "gpt-5.4",
+		"permission_mode": PermAsk,
+	})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventTurnAccepted, SessionID: "s1", TurnID: "t1", Seq: 2, Payload: accPayload,
+	})
+	if resync || len(evs) != 1 {
+		t.Fatalf("unexpected turn.accepted result: evs=%+v resync=%v", evs, resync)
+	}
+	got := evs[0].Session
+	if got.State != SessionRunning || got.ActiveTurnID != "t1" {
+		t.Fatalf("expected SessionRunning with ActiveTurnID=t1, got %+v", got)
+	}
+	if got.Model != "gpt-5.5" || got.PermissionMode != PermWorkspaceWrite || got.Title != "Newer Title" || got.Usage.Window != 100000 {
+		t.Fatalf("older turn.accepted reverted newer summary metadata: %+v", got)
+	}
+
+	// Stale summary (seq 3 <= titleSeq 3) is ignored.
+	stalePayload, _ := json.Marshal(protocol.Session{ID: "s1", Title: "Stale", Model: "old"})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionSummary, SessionID: "s1", Seq: 3, Payload: stalePayload,
+	})
+	if resync || len(evs) != 0 {
+		t.Fatalf("expected stale summary ignored, got evs=%+v resync=%v", evs, resync)
+	}
+
+	// Side-chat summary for an unknown parent is ignored.
+	orphanSide, _ := json.Marshal(protocol.Session{ID: "side-orphan", SideParentSessionID: "missing-parent", Title: "Orphan"})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionSummary, SessionID: "side-orphan", Seq: 0, Payload: orphanSide,
+	})
+	if resync || len(evs) != 0 {
+		t.Fatalf("expected orphan side-chat summary ignored, got evs=%+v resync=%v", evs, resync)
+	}
+}

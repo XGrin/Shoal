@@ -294,6 +294,9 @@ const (
 	EventApprovalExpired   EventKind = "approval.expired"
 	EventSessionUpdated    EventKind = "session.updated"
 	EventSessionDeleted    EventKind = "session.deleted"
+	EventWorkspaceUpdated  EventKind = "workspace.updated"
+	EventWorkspaceRemoved  EventKind = "workspace.removed"
+	EventProvidersUpdated  EventKind = "providers.updated"
 )
 
 // IsLifecycleEvent reports the journaled events the Engine also announces to every

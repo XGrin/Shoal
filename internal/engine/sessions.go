@@ -27,11 +27,7 @@ func (e *Engine) CreateSession(params protocol.SessionCreateParams) (protocol.Se
 		return sess, err
 	}
 	sess = e.withBranch(sess)
-	if sess.SideParentSessionID == "" {
-		raw, err := json.Marshal(sess)
-		if err != nil {
-			return sess, err
-		}
+	if raw, err := json.Marshal(sess); err == nil {
 		e.publishHost(protocol.SessionEvent{Kind: protocol.EventSessionSummary, SessionID: sess.ID, Payload: raw, Timestamp: time.Now().UTC()})
 	}
 	return sess, nil

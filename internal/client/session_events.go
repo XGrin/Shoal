@@ -102,22 +102,43 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 	if !ok || hc.rpc != rpc {
 		return nil, false
 	}
+	// Session summaries carry host-wide metadata updates without advancing lastAppliedSeq,
+	// so subscribed transcript streams keep strict causal ordering for lifecycle & item events.
 	if ev.Kind == protocol.EventSessionSummary {
 		var ps protocol.Session
-		if json.Unmarshal(ev.Payload, &ps) != nil || ps.ID == "" || ps.ID != ev.SessionID || ps.SideParentSessionID != "" {
+		if json.Unmarshal(ev.Payload, &ps) != nil || ps.ID == "" || ps.ID != ev.SessionID {
+			return nil, false
+		}
+		// Side chats stay scoped to a known parent session and never enter main sessionOrder.
+		if ps.SideParentSessionID != "" && hc.sessions[ps.SideParentSessionID] == nil {
 			return nil, false
 		}
 		sc := hc.sessions[ps.ID]
 		if sc == nil {
 			sc = &sessionCache{session: convertProtocolSession(hostID, ps), itemByID: map[string]*Item{}, pendingApprovals: map[string]bool{}}
 			hc.sessions[ps.ID] = sc
-			hc.sessionOrder = append([]string{ps.ID}, hc.sessionOrder...)
+			if ps.SideParentSessionID == "" {
+				hc.sessionOrder = append([]string{ps.ID}, hc.sessionOrder...)
+			}
 		} else if ev.Seq <= sc.titleSeq || ev.Seq <= sc.lastAppliedSeq {
 			return nil, false
 		}
 		sc.titleSeq = ev.Seq
 		sc.session.Title = ps.Title
 		sc.session.GitHub = ps.GitHub
+		if ps.Provider != "" {
+			sc.session.Provider = ps.Provider
+		}
+		sc.session.Model = ps.Model
+		if ps.PermissionMode != "" {
+			sc.session.PermissionMode = ps.PermissionMode
+		}
+		sc.session.Branch = ps.Branch
+		sc.session.Usage = ps.Usage
+		if ps.UpdatedAt.After(sc.session.UpdatedAt) {
+			sc.session.UpdatedAt = ps.UpdatedAt
+			sc.session.ElapsedLabel = formatElapsed(ps.UpdatedAt)
+		}
 		copy := sc.session
 		return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: ps.ID, Session: &copy}}, false
 	}
@@ -143,6 +164,39 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			return []Event{{Kind: EventOrganizationChanged, HostID: hostID}}, false
 		}
 		return nil, false
+	}
+	// Engine always broadcasts the full provider list so capability replacements stay consistent
+	// with hello.Providers and provider.list without leaving stale entries behind.
+	if ev.Kind == protocol.EventProvidersUpdated {
+		var res protocol.ProviderListResult
+		if json.Unmarshal(ev.Payload, &res) != nil {
+			return nil, false
+		}
+		hc.host.Providers = cloneProviders(res.Providers)
+		hCopy := cloneHost(hc.host)
+		return []Event{{Kind: EventHostChanged, HostID: hostID, Host: &hCopy}}, false
+	}
+	if ev.Kind == protocol.EventWorkspaceUpdated {
+		var pws protocol.Workspace
+		if json.Unmarshal(ev.Payload, &pws) != nil || pws.ID == "" {
+			return nil, false
+		}
+		c.upsertWorkspaceLocked(hc, convertProtocolWorkspace(hostID, pws))
+		hCopy := cloneHost(hc.host)
+		return []Event{{Kind: EventHostChanged, HostID: hostID, Host: &hCopy}}, false
+	}
+	if ev.Kind == protocol.EventWorkspaceRemoved {
+		var p struct {
+			WorkspaceID string `json:"workspace_id"`
+		}
+		if json.Unmarshal(ev.Payload, &p) != nil || p.WorkspaceID == "" {
+			return nil, false
+		}
+		if !c.removeWorkspaceLocked(hc, p.WorkspaceID) {
+			return nil, false
+		}
+		hCopy := cloneHost(hc.host)
+		return []Event{{Kind: EventHostChanged, HostID: hostID, Host: &hCopy}}, false
 	}
 	if ev.Kind == protocol.EventSessionDeleted {
 		_, existed := hc.sessions[ev.SessionID]
@@ -224,7 +278,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			Model          string                  `json:"model"`
 			PermissionMode protocol.PermissionMode `json:"permission_mode"`
 		}
-		if json.Unmarshal(ev.Payload, &p) == nil {
+		if json.Unmarshal(ev.Payload, &p) == nil && ev.Seq >= sc.titleSeq {
 			if (p.Turn.Provider != "" && sc.session.Provider != p.Turn.Provider) || (p.Model != "" && p.Model != sc.session.Model) {
 				sc.session.Usage = protocol.ContextUsage{}
 			}
@@ -234,7 +288,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				}
 				sc.session.Provider = p.Turn.Provider
 			}
-			if p.Title != "" && ev.Seq >= sc.titleSeq {
+			if p.Title != "" {
 				sc.session.Title = p.Title
 			}
 			if p.Model != "" {

@@ -47,11 +47,7 @@ func (c *EngineClient) AddWorkspace(ctx context.Context, hostID, name, rootPath 
 		if listErr == nil {
 			c.replaceWorkspacesLocked(hc, wss)
 		} else {
-			ws := convertProtocolWorkspace(hostID, pws)
-			if _, exists := hc.workspaces[ws.ID]; !exists {
-				hc.workspaceOrder = append([]string{ws.ID}, hc.workspaceOrder...)
-			}
-			hc.workspaces[ws.ID] = ws
+			c.upsertWorkspaceLocked(hc, convertProtocolWorkspace(hostID, pws))
 		}
 		hCopy = cloneHost(hc.host)
 	}
@@ -119,11 +115,8 @@ func (c *EngineClient) updateWorkspace(ctx context.Context, hostID string, param
 	if ok {
 		if listErr == nil {
 			c.replaceWorkspacesLocked(hc, wss)
-		} else if existing, exists := hc.workspaces[params.WorkspaceID]; exists {
-			existing.Name = ws.Name
-			existing.Icon = ws.Icon
-			existing.PiTrust = ws.PiTrust
-			hc.workspaces[params.WorkspaceID] = existing
+		} else if _, exists := hc.workspaces[params.WorkspaceID]; exists {
+			c.upsertWorkspaceLocked(hc, ws)
 		}
 		hCopy = cloneHost(hc.host)
 	}
@@ -155,14 +148,7 @@ func (c *EngineClient) RemoveWorkspace(ctx context.Context, hostID, workspaceID 
 		if listErr == nil {
 			c.replaceWorkspacesLocked(hc, wss)
 		} else {
-			delete(hc.workspaces, workspaceID)
-			next := make([]string, 0, len(hc.workspaceOrder))
-			for _, id := range hc.workspaceOrder {
-				if id != workspaceID {
-					next = append(next, id)
-				}
-			}
-			hc.workspaceOrder = next
+			c.removeWorkspaceLocked(hc, workspaceID)
 		}
 		hCopy = cloneHost(hc.host)
 	}
@@ -266,4 +252,33 @@ func (c *EngineClient) replaceWorkspacesLocked(hc *hostConn, list []protocol.Wor
 		hc.workspaces[ws.ID] = ws
 		hc.workspaceOrder = append(hc.workspaceOrder, ws.ID)
 	}
+}
+
+// upsertWorkspaceLocked updates a workspace in place and moves it to the front
+// to match ListWorkspaces' updated_at DESC ordering.
+func (c *EngineClient) upsertWorkspaceLocked(hc *hostConn, ws Workspace) {
+	next := make([]string, 0, len(hc.workspaceOrder)+1)
+	next = append(next, ws.ID)
+	for _, id := range hc.workspaceOrder {
+		if id != ws.ID {
+			next = append(next, id)
+		}
+	}
+	hc.workspaceOrder = next
+	hc.workspaces[ws.ID] = ws
+}
+
+func (c *EngineClient) removeWorkspaceLocked(hc *hostConn, workspaceID string) bool {
+	_, existed := hc.workspaces[workspaceID]
+	delete(hc.workspaces, workspaceID)
+	if len(hc.workspaceOrder) > 0 {
+		next := hc.workspaceOrder[:0]
+		for _, id := range hc.workspaceOrder {
+			if id != workspaceID {
+				next = append(next, id)
+			}
+		}
+		hc.workspaceOrder = next
+	}
+	return existed
 }

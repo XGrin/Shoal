@@ -25,6 +25,7 @@ import (
 type fakeAdapter struct {
 	provider protocol.Provider
 	mu       sync.Mutex
+	models   []protocol.ModelInfo
 	onPrompt func(ctx context.Context, s *fakeSession, text string)
 	onResume func(string)
 }
@@ -32,6 +33,12 @@ type fakeAdapter struct {
 func (a *fakeAdapter) Provider() protocol.Provider { return a.provider }
 
 func (a *fakeAdapter) Capabilities() protocol.Capabilities {
+	a.mu.Lock()
+	catalog := protocol.ModelCatalog(a.models).Clone()
+	a.mu.Unlock()
+	if len(catalog) == 0 {
+		catalog = protocol.ModelCatalog{{ID: "gpt-5.4"}}
+	}
 	return protocol.Capabilities{
 		PermissionModes: []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk, protocol.PermWorkspaceWrite},
 		Provider:        a.provider,
@@ -40,7 +47,7 @@ func (a *fakeAdapter) Capabilities() protocol.Capabilities {
 		Cancel:          true,
 		Approvals:       true,
 		Streaming:       true,
-		ModelCatalog:    []protocol.ModelInfo{{ID: "gpt-5.4"}},
+		ModelCatalog:    catalog,
 	}
 }
 
@@ -1230,4 +1237,208 @@ func TestEngineClientWorktreeCleanupRPC(t *testing.T) {
 	if res.Removed != 0 {
 		t.Fatalf("expected 0 removed on empty engine, got %+v", res)
 	}
+}
+
+func TestEngineClientSyncsWorkspacesAcrossClients(t *testing.T) {
+	_, _, wsURL, tok := startTestEngineServer(t, &fakeAdapter{provider: protocol.ProviderCodex})
+	mobile := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer mobile.Close()
+	desktop := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer desktop.Close()
+
+	mobile.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	desktop.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mobile.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("mobile ConnectHost: %v", err)
+	}
+	if err := desktop.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("desktop ConnectHost: %v", err)
+	}
+
+	wsDir := t.TempDir()
+	ws, err := mobile.AddWorkspace(ctx, "local", "Shoal", wsDir)
+	if err != nil {
+		t.Fatalf("mobile AddWorkspace: %v", err)
+	}
+	waitFor(t, 3*time.Second, "desktop receives added workspace", func() bool {
+		list := desktop.Workspaces("local")
+		return len(list) == 1 && list[0].ID == ws.ID && list[0].Name == "Shoal"
+	})
+
+	sess, err := mobile.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "")
+	if err != nil {
+		t.Fatalf("mobile CreateSession: %v", err)
+	}
+	waitFor(t, 3*time.Second, "desktop receives session in added workspace", func() bool {
+		ss := desktop.Sessions("local", ws.ID)
+		return len(ss) == 1 && ss[0].ID == sess.ID
+	})
+
+	if _, err := mobile.RenameWorkspace(ctx, "local", ws.ID, "Shoal Renamed"); err != nil {
+		t.Fatalf("mobile RenameWorkspace: %v", err)
+	}
+	if _, err := mobile.SetWorkspaceIcon(ctx, "local", ws.ID, "color:blue"); err != nil {
+		t.Fatalf("mobile SetWorkspaceIcon: %v", err)
+	}
+	waitFor(t, 3*time.Second, "desktop receives workspace rename and icon", func() bool {
+		list := desktop.Workspaces("local")
+		return len(list) == 1 && list[0].Name == "Shoal Renamed" && list[0].Icon == "color:blue"
+	})
+
+	if err := mobile.RemoveWorkspace(ctx, "local", ws.ID); err != nil {
+		t.Fatalf("mobile RemoveWorkspace: %v", err)
+	}
+	waitFor(t, 3*time.Second, "desktop receives workspace removal", func() bool {
+		return len(desktop.Workspaces("local")) == 0
+	})
+
+	// Re-adding the same root path resurrects the workspace and syncs it back to desktop.
+	resurrected, err := mobile.AddWorkspace(ctx, "local", "Shoal Reborn", wsDir)
+	if err != nil {
+		t.Fatalf("mobile AddWorkspace resurrect: %v", err)
+	}
+	waitFor(t, 3*time.Second, "desktop receives resurrected workspace", func() bool {
+		list := desktop.Workspaces("local")
+		return len(list) == 1 && list[0].ID == resurrected.ID
+	})
+}
+
+func TestEngineClientSyncsProvidersSideChatsAndSessionMetaAcrossClients(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	eng, _, wsURL, tok := startTestEngineServer(t, ad)
+	desktop := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer desktop.Close()
+	mobile := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer mobile.Close()
+
+	desktop.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	mobile.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := desktop.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("desktop ConnectHost: %v", err)
+	}
+	if err := mobile.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("mobile ConnectHost: %v", err)
+	}
+
+	// 1. Provider refresh on desktop broadcasts updated model catalog to mobile.
+	ad.mu.Lock()
+	ad.models = []protocol.ModelInfo{{ID: "gpt-5.4"}, {ID: "gpt-5.5"}}
+	ad.mu.Unlock()
+	if _, err := desktop.RefreshProviders(ctx, "local"); err != nil {
+		t.Fatalf("RefreshProviders: %v", err)
+	}
+	waitFor(t, 3*time.Second, "mobile receives refreshed model catalog", func() bool {
+		hosts := mobile.Hosts()
+		if len(hosts) != 1 {
+			return false
+		}
+		ids := hosts[0].Capability(client.ProviderCodex).ModelCatalog.IDs()
+		return len(ids) == 2 && ids[1] == "gpt-5.5"
+	})
+
+	// 2. Side chat created on desktop broadcasts to mobile without polluting main Sessions list.
+	ws, err := desktop.AddWorkspace(ctx, "local", "Shoal", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	mainSess, err := desktop.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "gpt-5.4")
+	if err != nil {
+		t.Fatalf("CreateSession main: %v", err)
+	}
+	waitFor(t, 3*time.Second, "mobile receives main session", func() bool {
+		return len(mobile.Sessions("local", "")) == 1
+	})
+
+	sideSeen := make(chan client.Session, 4)
+	unsub := mobile.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventSessionUpdated && ev.Session != nil && ev.Session.SideParentSessionID == mainSess.ID {
+			select {
+			case sideSeen <- *ev.Session:
+			default:
+			}
+		}
+	})
+	defer unsub()
+
+	sideSess, err := desktop.CreateSessionAt(ctx, "local", ws.ID, client.ProviderCodex, "gpt-5.4", client.SessionLocation{SideParentSessionID: mainSess.ID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt side chat: %v", err)
+	}
+	select {
+	case got := <-sideSeen:
+		if got.ID != sideSess.ID {
+			t.Fatalf("side chat event ID = %q, want %q", got.ID, sideSess.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for side chat broadcast on mobile")
+	}
+	if len(mobile.Sessions("local", "")) != 1 {
+		t.Fatalf("side chat polluted main Sessions list: %+v", mobile.Sessions("local", ""))
+	}
+
+	// Side-chat turn lifecycle (Running -> Idle) also syncs live to mobile without polluting main Sessions.
+	ad.mu.Lock()
+	ad.onPrompt = func(_ context.Context, s *fakeSession, _ string) {
+		s.emit(harness.Event{Kind: harness.EventMessageDelta, Text: "pong"})
+		s.emit(harness.Event{Kind: harness.EventTurnCompleted})
+	}
+	ad.mu.Unlock()
+	sideRunning := make(chan struct{}, 1)
+	sideDone := make(chan struct{}, 1)
+	unsubLife := mobile.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventSessionUpdated && ev.SessionID == sideSess.ID && ev.Session != nil && ev.Seq > 0 {
+			switch ev.Session.State {
+			case client.SessionRunning:
+				select {
+				case sideRunning <- struct{}{}:
+				default:
+				}
+			case client.SessionIdle:
+				select {
+				case sideDone <- struct{}{}:
+				default:
+				}
+			}
+		}
+	})
+	defer unsubLife()
+	if err := desktop.SendMessage(ctx, sideSess.Key(), "side ping", client.SendOptions{}); err != nil {
+		t.Fatalf("desktop SendMessage on side chat: %v", err)
+	}
+	select {
+	case <-sideRunning:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for side chat turn running state on mobile")
+	}
+	select {
+	case <-sideDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for side chat turn lifecycle completion on mobile")
+	}
+	if len(mobile.Sessions("local", "")) != 1 {
+		t.Fatalf("side chat lifecycle polluted main Sessions list: %+v", mobile.Sessions("local", ""))
+	}
+
+	// 3. Session metadata update (including clearing model to empty + permission mode + title) syncs to unopened session on mobile.
+	newTitle := "Updated Title"
+	emptyModel := ""
+	newPerm := protocol.PermWorkspaceWrite
+	if _, err := eng.UpdateSession(protocol.SessionUpdateParams{
+		SessionID:      mainSess.ID,
+		Title:          &newTitle,
+		Model:          &emptyModel,
+		PermissionMode: &newPerm,
+	}); err != nil {
+		t.Fatalf("UpdateSession: %v", err)
+	}
+	waitFor(t, 3*time.Second, "mobile receives full session summary metadata including cleared model", func() bool {
+		ss := mobile.Sessions("local", "")
+		return len(ss) == 1 && ss[0].Title == newTitle && ss[0].Model == "" && ss[0].PermissionMode == newPerm && ss[0].Usage == (protocol.ContextUsage{})
+	})
 }

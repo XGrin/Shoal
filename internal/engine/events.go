@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -222,15 +221,11 @@ func (e *Engine) publish(ev protocol.SessionEvent) {
 		e.publishHost(summary)
 	}
 	// Lifecycle changes must reach clients that never opened this conversation
-	// or exhausted their background subscription budget. Transcript streaming
-	// remains subscription-scoped; sequence gaps use the normal snapshot resync.
+	// (including side chats shown in an open parent panel) or exhausted their
+	// background subscription budget. Transcript streaming remains subscription-scoped;
+	// sequence gaps use the normal snapshot resync.
 	if protocol.IsLifecycleEvent(ev.Kind) {
-		sess, err := e.store.GetSession(ev.SessionID)
-		if err != nil {
-			slog.Error("broadcast session lifecycle", "session_id", ev.SessionID, "error", err)
-		} else if sess.SideParentSessionID == "" {
-			e.publishHost(ev)
-		}
+		e.publishHost(ev)
 	}
 	var dir string
 	e.pubMu.Lock()

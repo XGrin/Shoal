@@ -920,3 +920,82 @@ func TestBranchReachesTheSidebar(t *testing.T) {
 		return tt.HasText("分支仍在") && tt.HasText("repo · Local · Test · main")
 	})
 }
+
+func TestMultiDeviceWorkspaceSyncInUI(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{&uiFakeAdapter{provider: protocol.ProviderCodex}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tok, _ := transport.GenerateToken()
+	ts := transport.NewTokenStore()
+	ts.AddHash("sync-test", "sync-test", transport.HashToken(tok))
+	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Close(ctx)
+		cancel()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	desktopClient := client.NewEngineClient(client.EngineClientOptions{PageSize: 20, DeltaCoalesce: -1})
+	defer desktopClient.Close()
+	desktopClient.AddHost(client.HostConfig{ID: "local", Name: "macOS", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	if err := desktopClient.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("desktop ConnectHost: %v", err)
+	}
+
+	mobileClient := client.NewEngineClient(client.EngineClientOptions{PageSize: 20, DeltaCoalesce: -1})
+	defer mobileClient.Close()
+	mobileClient.AddHost(client.HostConfig{ID: "local", Name: "macOS", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	if err := mobileClient.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("mobile ConnectHost: %v", err)
+	}
+
+	desktopApp := NewApp(desktopClient, Options{Lang: LangZH})
+	tt := newUITester(t, desktopApp.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Mobile creates a project and a session on the shared Engine.
+	ws, err := mobileClient.AddWorkspace(ctx, "local", "Shoal", t.TempDir())
+	if err != nil {
+		t.Fatalf("mobile AddWorkspace: %v", err)
+	}
+	sess, err := mobileClient.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "")
+	if err != nil {
+		t.Fatalf("mobile CreateSession: %v", err)
+	}
+
+	waitForUI(t, tt, 4*time.Second, "desktop receives workspace and session from mobile", func() bool {
+		return desktopApp.workspaceFor("local", ws.ID).Name == "Shoal" &&
+			len(desktopApp.sessionsByH.Peek()["local"]) == 1
+	})
+
+	desktopApp.selectSession(sess.Key(), false)
+	settleFrames(tt)
+	if desktopApp.activeSessionProjectRemovedPeek() {
+		t.Fatal("desktop reported project removed after mobile created workspace")
+	}
+	if tt.HasText("所属项目已移除，此会话仅可查看") {
+		t.Fatalf("desktop showed removed-project banner unexpectedly; texts=%q", tt.Texts())
+	}
+
+	// Removing the project on mobile immediately marks the session's project as removed on desktop.
+	if err := mobileClient.RemoveWorkspace(ctx, "local", ws.ID); err != nil {
+		t.Fatalf("mobile RemoveWorkspace: %v", err)
+	}
+	waitForUI(t, tt, 4*time.Second, "desktop reflects workspace removal from mobile", func() bool {
+		return desktopApp.activeSessionProjectRemovedPeek()
+	})
+}

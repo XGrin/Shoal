@@ -3,8 +3,10 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -306,7 +308,9 @@ func (e *Engine) RefreshProviders() []protocol.Capabilities {
 			inv.InvalidateCache()
 		}
 	}
-	return e.ListProviders()
+	list := e.ListProviders()
+	e.publishProvidersUpdated(list)
+	return list
 }
 
 // ConfigureProvider updates and persists a provider's executable path override, then re-probes.
@@ -345,7 +349,9 @@ func (e *Engine) ConfigureProvider(params protocol.ProviderConfigureParams) (pro
 		return protocol.Capabilities{}, fmt.Errorf("persist provider path: %w", err)
 	}
 	ca.SetBinaryOverride(cleanPath)
-	return ad.Capabilities(), nil
+	cap := ad.Capabilities()
+	e.publishProvidersUpdated(e.ListProviders())
+	return cap, nil
 }
 
 // InstallProvider executes the fixed curated, version-pinned package installer for a supported
@@ -423,14 +429,30 @@ func (e *Engine) InstallProvider(ctx context.Context, provider protocol.Provider
 		}
 		return protocol.Capabilities{}, fmt.Errorf("install %s failed: %w", provider, err)
 	}
-	return ad.Capabilities(), nil
+	cap := ad.Capabilities()
+	e.publishProvidersUpdated(e.ListProviders())
+	return cap, nil
+}
+
+func (e *Engine) publishProvidersUpdated(providers []protocol.Capabilities) {
+	raw, err := json.Marshal(protocol.ProviderListResult{Providers: providers})
+	if err != nil {
+		slog.Warn("marshal providers update broadcast", "error", err)
+		return
+	}
+	e.publishHost(protocol.SessionEvent{Kind: protocol.EventProvidersUpdated, Payload: raw, Timestamp: time.Now().UTC()})
 }
 
 // A project goes out with the branch of its root, as a session does with the branch of
 // its own directory.
 func (e *Engine) AddWorkspace(params protocol.WorkspaceAddParams) (protocol.Workspace, error) {
 	ws, err := e.store.AddWorkspace(params.Name, params.RootPath, "")
-	return e.withWorkspaceBranch(ws), err
+	if err != nil {
+		return protocol.Workspace{}, err
+	}
+	ws = e.withWorkspaceBranch(ws)
+	e.publishWorkspaceUpdated(ws)
+	return ws, nil
 }
 
 func (e *Engine) ListWorkspaces() ([]protocol.Workspace, error) {
@@ -446,11 +468,40 @@ func (e *Engine) ListWorkspaces() ([]protocol.Workspace, error) {
 
 func (e *Engine) UpdateWorkspace(params protocol.WorkspaceUpdateParams) (protocol.Workspace, error) {
 	ws, err := e.store.UpdateWorkspace(params.WorkspaceID, params.Name, params.Icon, params.PiTrust)
-	return e.withWorkspaceBranch(ws), err
+	if err != nil {
+		return protocol.Workspace{}, err
+	}
+	ws = e.withWorkspaceBranch(ws)
+	e.publishWorkspaceUpdated(ws)
+	return ws, nil
 }
 
 func (e *Engine) RemoveWorkspace(workspaceID string) error {
-	return e.store.RemoveWorkspace(workspaceID)
+	if err := e.store.RemoveWorkspace(workspaceID); err != nil {
+		return err
+	}
+	e.publishWorkspaceRemoved(workspaceID)
+	return nil
+}
+
+func (e *Engine) publishWorkspaceUpdated(ws protocol.Workspace) {
+	raw, err := json.Marshal(ws)
+	if err != nil {
+		slog.Warn("marshal workspace update broadcast", "workspace_id", ws.ID, "error", err)
+		return
+	}
+	e.publishHost(protocol.SessionEvent{Kind: protocol.EventWorkspaceUpdated, Payload: raw, Timestamp: time.Now().UTC()})
+}
+
+func (e *Engine) publishWorkspaceRemoved(workspaceID string) {
+	raw, err := json.Marshal(struct {
+		WorkspaceID string `json:"workspace_id"`
+	}{WorkspaceID: workspaceID})
+	if err != nil {
+		slog.Warn("marshal workspace removal broadcast", "workspace_id", workspaceID, "error", err)
+		return
+	}
+	e.publishHost(protocol.SessionEvent{Kind: protocol.EventWorkspaceRemoved, Payload: raw, Timestamp: time.Now().UTC()})
 }
 
 func (e *Engine) providerStaticCaps(provider protocol.Provider) (protocol.Capabilities, error) {
