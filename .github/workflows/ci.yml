@@ -22,6 +22,7 @@ jobs:
       actions: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      stress: ${{ steps.diff.outputs.stress }}
       verified: ${{ steps.verified.outputs.verified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,13 +34,18 @@ jobs:
       - id: diff
         run: |
           code=true
+          stress=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             files=$(git diff --name-only HEAD^1 HEAD)
             if ! grep -qvE '^(README(\.zh-CN)?\.md|docs/.*\.md)$' <<<"$files"; then
               code=false
             fi
+            if ! grep -qE '^internal/(client|daemon|engine|harness|localengine|protocol|storage|transport)/' <<<"$files"; then
+              stress=false
+            fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "stress=$stress" >> "$GITHUB_OUTPUT"
           test -s README.md && test -s README.zh-CN.md
           git diff --check HEAD^1 HEAD
       # A merged pull request re-tests the tree its own run already passed.
@@ -77,7 +83,15 @@ jobs:
           go vet ./...
           go tool mygo vet ./internal/ui
           bash scripts/ci/check-deps.sh
-      - run: go test -race -timeout 5m ./internal/...
+      # A rerun only labels a failure as reproducing or intermittent; the job stays red either way.
+      - name: Race tests with failure summary
+        run: |
+          set +e
+          go test -race -timeout 5m -json ./internal/... > "$RUNNER_TEMP/tests.json"
+          status=$?
+          set -e
+          python3 scripts/ci/test-summary.py "$RUNNER_TEMP/tests.json" --rerun || true
+          exit "$status"
       - name: Cross-compile Engine and CLI
         run: |
           for arch in amd64 arm64; do
@@ -115,23 +129,59 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/go
       - run: make android
+  # Repeated runs under different scheduling turn intermittent races into failures
+  # that reproduce, so a fix can be verified instead of retried.
+  stress:
+    name: stress (${{ matrix.package }})
+    needs: scope
+    if: needs.scope.outputs.stress == 'true' && needs.scope.outputs.verified != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: client, count: 8 }
+          - { package: transport, count: 8 }
+          - { package: engine, count: 4 }
+          - { package: localengine, count: 8 }
+          - { package: daemon, count: 8 }
+          - { package: storage, count: 6 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - name: Repeat race tests under varied scheduling
+        run: |
+          set +e
+          go test -race -count=${{ matrix.count }} -cpu=1,4 -shuffle=on -timeout 25m -json "./internal/${{ matrix.package }}" > "$RUNNER_TEMP/stress.json"
+          status=$?
+          set -e
+          python3 scripts/ci/test-summary.py "$RUNNER_TEMP/stress.json" || true
+          exit "$status"
   gate:
     name: CI Gate
     if: always()
-    needs: [scope, checks, native, android]
+    needs: [scope, checks, native, android, stress]
     runs-on: ubuntu-latest
     steps:
       - env:
           SCOPE: ${{ needs.scope.result }}
           CODE: ${{ needs.scope.outputs.code }}
           VERIFIED: ${{ needs.scope.outputs.verified }}
+          STRESS: ${{ needs.stress.result }}
           CHECKS: ${{ needs.checks.result }}
           NATIVE: ${{ needs.native.result }}
           ANDROID: ${{ needs.android.result }}
         run: |
-          [[ "$SCOPE" == success ]]
+          status=0
+          [[ "$SCOPE" == success ]] || status=1
+          [[ "$STRESS" == success || "$STRESS" == skipped ]] || status=1
           if [[ "$CODE" == false || "$VERIFIED" == true ]]; then
-            [[ "$CHECKS" == skipped && "$NATIVE" == skipped && "$ANDROID" == skipped ]]
+            [[ "$CHECKS" == skipped && "$NATIVE" == skipped && "$ANDROID" == skipped ]] || status=1
           else
-            [[ "$CHECKS" == success && "$NATIVE" == success && "$ANDROID" == success ]]
+            [[ "$CHECKS" == success && "$NATIVE" == success && "$ANDROID" == success ]] || status=1
           fi
+          echo "scope=$SCOPE code=$CODE verified=$VERIFIED stress=$STRESS checks=$CHECKS native=$NATIVE android=$ANDROID"
+          exit "$status"
