@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/transfer"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -413,15 +411,6 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 	return func(k myui.TextKey) bool {
 		if area.Composing() {
 			return false
-		}
-		if k.Mods == myui.Cmd && k.Key == myui.KeyV && slices.Contains(ctx.Clipboard().Formats(), transfer.PNG) {
-			data, err := ctx.Clipboard().Data(transfer.PNG).Read(transfer.PNG)
-			if err != nil {
-				a.setClientErr(err)
-			} else {
-				a.attach(protocol.Attachment{Name: a.nextClipboardImageName(), MIME: "image/png", Data: data})
-			}
-			return true
 		}
 		if k.Mods == myui.Cmd {
 			mark := map[myui.Key]string{myui.KeyB: "**", myui.KeyI: "*"}[k.Key]

@@ -197,6 +197,9 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return textInset + (16-textInset)*progress.Get() }))
 						referenceKey := a.bindReferences(area)
 						complete := a.completionMenu(area, anchor, centered)
+						// Every paste (keyboard, menu, a held finger's edit menu) offers Paste for
+						// an image too, which the composer attaches.
+						area.OnPaste(func(string) bool { return a.pasteClipboardImage() })
 						area.OnTextKey(func(k myui.TextKey) bool {
 							if complete(k) || referenceKey(k) {
 								return true
