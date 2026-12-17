@@ -371,7 +371,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		ctx:         connCtx,
 		cancel:      connCancel,
 		sendCh:      make(chan []byte, ClientSendQueueSize),
-		asyncSem:    make(chan struct{}, maxAsyncRPCsPerConn),
+		asyncSem:    make(asyncGate, maxAsyncRPCsPerConn),
 		subs:        make(map[string]*engine.Subscription),
 		subscribing: make(map[string]int64),
 	}
@@ -414,6 +414,30 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 
 const maxAsyncRPCsPerConn = 8
 
+// asyncRPCWait bounds how long a request waits for one of its connection's handler slots.
+var asyncRPCWait = 5 * time.Second
+
+// asyncGate hands out a connection's handler slots. A request that finds them all taken
+// waits for one to free instead of failing: on a slow machine the UI's own read requests
+// can hold every slot, and a rejection there drops the user's next send.
+type asyncGate chan struct{}
+
+// acquire blocks until a slot frees, wait elapses or ctx ends; it reports whether the work may run.
+func (g asyncGate) acquire(ctx context.Context, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case g <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (g asyncGate) release() { <-g }
+
 type clientConn struct {
 	srv      *Server
 	clientID string
@@ -422,7 +446,7 @@ type clientConn struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	sendCh   chan []byte
-	asyncSem chan struct{}
+	asyncSem asyncGate
 
 	subMu       sync.Mutex
 	subs        map[string]*engine.Subscription
@@ -431,15 +455,16 @@ type clientConn struct {
 }
 
 func (c *clientConn) runAsync(reqID json.RawMessage, fn func()) {
-	select {
-	case c.asyncSem <- struct{}{}:
-		go func() {
-			defer func() { <-c.asyncSem }()
-			fn()
-		}()
-	default:
-		c.sendError(reqID, protocol.ErrCodeInternal, "too many concurrent requests on this connection")
+	if !c.asyncSem.acquire(c.ctx, asyncRPCWait) {
+		if c.ctx.Err() == nil {
+			c.sendError(reqID, protocol.ErrCodeInternal, "too many concurrent requests on this connection")
+		}
+		return
 	}
+	go func() {
+		defer c.asyncSem.release()
+		fn()
+	}()
 }
 
 func (c *clientConn) close(code websocket.StatusCode, reason string) {

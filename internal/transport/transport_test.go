@@ -839,3 +839,34 @@ func TestServerCloseWaitsForServeToCloseListener(t *testing.T) {
 		t.Fatalf("listener still open after Close returned: %v", err)
 	}
 }
+
+func TestAsyncGateWaitsForASlotInsteadOfRejecting(t *testing.T) {
+	gate := make(asyncGate, 1)
+	if !gate.acquire(context.Background(), time.Second) {
+		t.Fatal("first acquire")
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		gate.release()
+	}()
+	start := time.Now()
+	if !gate.acquire(context.Background(), time.Second) {
+		t.Fatal("a request must wait for a slot to free rather than fail")
+	}
+	if time.Since(start) < 20*time.Millisecond {
+		t.Fatal("the request did not wait for the slot")
+	}
+}
+
+func TestAsyncGateRejectsOnceTheWaitBudgetIsSpent(t *testing.T) {
+	gate := make(asyncGate, 1)
+	gate.acquire(context.Background(), time.Second)
+	if gate.acquire(context.Background(), 20*time.Millisecond) {
+		t.Fatal("a spent budget must not hand out a slot")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if gate.acquire(ctx, time.Second) {
+		t.Fatal("a closing connection must not hand out a slot")
+	}
+}

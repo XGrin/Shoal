@@ -494,7 +494,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if err := tt2.Click("发送"); err != nil {
 		t.Fatalf("send in projectless draft: %v", err)
 	}
-	waitForUI(t, tt2, 4*time.Second, "projectless turn", func() bool {
+	waitForUI(t, tt2, 10*time.Second, "projectless turn", func() bool {
 		sess := a.activeSess.Peek()
 		return sess.ID != "" && sess.WorkspaceID == "" && sess.CWD != "" && sess.State == client.SessionWaitingApproval
 	})
