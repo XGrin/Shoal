@@ -150,6 +150,20 @@ func (a *App) transcriptPane(mode layoutMode) {
 						}
 					})
 					paneCtx := myui.Current()
+					// MyGo stretches a scroll container that ends at the bottom inset edge under the
+					// inset after laying it out, so the list's view would alternate between the pane's
+					// height and the stretched one from one frame to the next: the content jumps by
+					// the inset on the first scroll, and the end counts as shown while it is still
+					// under the keyboard. The phone transcript ends at that edge, so it takes the
+					// inset itself: the list runs on under the edge, kept clear of the stretch, and
+					// its bottom padding holds the end of the content above the composer.
+					safe := paneCtx.SafeArea()
+					underInset := func() float32 {
+						if mode != layoutMobile {
+							return 0
+						}
+						return safe.Get().Bottom
+					}
 					scroll := myui.NewScrollState()
 					foldTailH := myui.NewSignal(float32(0))
 					var foldBase float32
@@ -234,10 +248,10 @@ func (a *App) transcriptPane(mode layoutMode) {
 						Overscan(16).
 						RowStyle(s.Padding(0, padX)).
 						Style(
-							s.Grow(1), s.Width(s.Fill),
+							s.Grow(1), s.Width(s.Fill), s.MarginBottom(func() float32 { return -underInset() }),
 							s.PaddingTop(12),
 							s.PaddingBottom(func() float32 {
-								return transcriptBottomPadding(metrics.dockHeight.Get(), metrics.paneHeight.Get())
+								return transcriptBottomPadding(metrics.dockHeight.Get(), metrics.paneHeight.Get()) + underInset()
 							}),
 						)
 					list.TrackScroll(scroll)
@@ -413,20 +427,20 @@ func (a *App) transcriptPane(mode layoutMode) {
 							a.foldTailActive.Set(false)
 						}
 					})
-					applyScrollbarInsets := func(baseH, paneH float32) {
-						bottom := baseH + 4
+					applyScrollbarInsets := func(baseH, paneH, under float32) {
+						bottom := baseH + 4 + under
 						if paneH > 0 {
-							if maxInset := max(paneH-80, 18); bottom > maxInset {
+							if maxInset := max(paneH+under-80, 18); bottom > maxInset {
 								bottom = maxInset
 							}
 						}
 						list.ScrollbarInsets(s.Pad(18, 0, bottom, 0))
 					}
-					applyScrollbarInsets(defaultBase, 0)
-					myui.Watch(func() [2]float32 {
-						return [2]float32{metrics.baseHeight.Get(), metrics.paneHeight.Get()}
-					}, func(v, _ [2]float32) {
-						applyScrollbarInsets(v[0], v[1])
+					applyScrollbarInsets(defaultBase, 0, 0)
+					myui.Watch(func() [3]float32 {
+						return [3]float32{metrics.baseHeight.Get(), metrics.paneHeight.Get(), underInset()}
+					}, func(v, _ [3]float32) {
+						applyScrollbarInsets(v[0], v[1], v[2])
 					})
 					a.listEl = list
 					metrics.forwardScroll = func(ev myui.ScrollEvent) bool {
