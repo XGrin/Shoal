@@ -573,28 +573,8 @@ func (a *App) queueView() {
 						if idx == 0 && !running && !a.messageSending(key) {
 							iconBtn(icArrowUp, [2]string{"发送下一条", "Send next"}[lang], func() { a.sendQueued(key) })
 						}
-						iconBtn(icBolt, [2]string{"立即发送", "Send now"}[lang], func() { a.sendQueuedNow(id) }).
+						iconBtn(icReturn, [2]string{"立即发送", "Send now"}[lang], func() { a.sendQueuedNow(id) }).
 							Disabled(!running || inFlight || a.compose.waiting[key] == queueInterrupting)
-						if idx > 0 {
-							iconBtn(icArrowUp, [2]string{"上移", "Move up"}[lang], func() {
-								key, q, idx := findIdx()
-								if idx > 0 {
-									next := slices.Clone(q)
-									next[idx], next[idx-1] = next[idx-1], next[idx]
-									a.compose.setQueue(key, next)
-								}
-							})
-						}
-						if idx+1 < len(q) {
-							iconBtn(icArrowDown, [2]string{"下移", "Move down"}[lang], func() {
-								key, q, idx := findIdx()
-								if idx >= 0 && idx+1 < len(q) {
-									next := slices.Clone(q)
-									next[idx], next[idx+1] = next[idx+1], next[idx]
-									a.compose.setQueue(key, next)
-								}
-							})
-						}
 						edit := [2]string{"编辑", "Edit"}[lang]
 						myui.Text(edit).Style(
 							s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(5),
