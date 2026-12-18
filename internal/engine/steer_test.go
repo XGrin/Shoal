@@ -209,3 +209,141 @@ func TestEngineSteerTurnRoutesByCapabilityAndJournalsMessage(t *testing.T) {
 		t.Fatalf("unknown session: got %v", err)
 	}
 }
+
+func fakeCommands(s *fakeSession) []string {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	return slices.Clone(s.commands)
+}
+
+// openSteeredTurn starts an engine whose Pi adapter steers, with a Pi turn parked on an
+// approval so its live session is mid-turn, and returns the provider session behind it.
+func openSteeredTurn(t *testing.T) (*Engine, protocol.Session, protocol.TurnStartResult, *fakeSession) {
+	t.Helper()
+	steerable := &fakeAdapter{provider: protocol.ProviderPi, steer: true}
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{steerable}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { eng.Close() })
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Shoal", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	t.Cleanup(sub.Close)
+	turn, err := eng.StartTurn(context.Background(), "client", protocol.TurnStartParams{SessionID: sess.ID, Input: protocol.TurnInput{Text: "approve-flow"}})
+	if err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	waitForEvent(t, sub, protocol.EventApprovalRequested, 0)
+	return eng, sess, turn, lastFakeSession(t, steerable)
+}
+
+// A steer that passed the Engine's checks is still on its way to the provider when the
+// cancel arrives. The provider takes the steer first, so the cancel behind it clears the
+// queue with that steer in it; the message is journaled ahead of the cancellation.
+func TestEngineSteerOnItsWayIsClearedByTheCancelBehindIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	eng, sess, turn, ps := openSteeredTurn(t)
+	hold, entered := make(chan struct{}), make(chan struct{})
+	ps.closeMu.Lock()
+	ps.steerHold, ps.steerEntered = hold, entered
+	ps.closeMu.Unlock()
+
+	steerErr := make(chan error, 1)
+	go func() {
+		_, err := eng.SteerTurn(ctx, protocol.TurnSteerParams{SessionID: sess.ID, TurnID: turn.Turn.ID, Text: "late"})
+		steerErr <- err
+	}()
+	<-entered
+	cancelErr := make(chan error, 1)
+	go func() {
+		_, err := eng.CancelTurn(ctx, sess.ID, "")
+		cancelErr <- err
+	}()
+	select {
+	case err := <-cancelErr:
+		t.Fatalf("the cancel overtook the steer on its way: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if cmds := fakeCommands(ps); len(cmds) != 0 {
+		t.Fatalf("the provider saw %q before the steer was written", cmds)
+	}
+	close(hold)
+	if err := <-steerErr; err != nil {
+		t.Fatalf("SteerTurn: %v", err)
+	}
+	if err := <-cancelErr; err != nil {
+		t.Fatalf("CancelTurn: %v", err)
+	}
+	if cmds := fakeCommands(ps); !slices.Equal(cmds, []string{"steer", "cancel"}) {
+		t.Fatalf("provider commands = %q, want the steer written before the cancel clears its queue", cmds)
+	}
+	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if items := steerItems(snap.Items); len(items) != 1 || items[0].TurnID != turn.Turn.ID {
+		t.Fatalf("steer items = %+v", items)
+	}
+}
+
+// A steer that arrives while the cancel is interrupting the provider waits for it and is
+// then refused: nothing reaches the provider after its queue was cleared, and nothing is
+// journaled.
+func TestEngineSteerBehindACancelIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	eng, sess, turn, ps := openSteeredTurn(t)
+	hold, entered := make(chan struct{}), make(chan struct{})
+	ps.closeMu.Lock()
+	ps.cancelHold, ps.cancelEntered = hold, entered
+	ps.closeMu.Unlock()
+
+	cancelErr := make(chan error, 1)
+	go func() {
+		_, err := eng.CancelTurn(ctx, sess.ID, "")
+		cancelErr <- err
+	}()
+	<-entered
+	steerErr := make(chan error, 1)
+	go func() {
+		_, err := eng.SteerTurn(ctx, protocol.TurnSteerParams{SessionID: sess.ID, TurnID: turn.Turn.ID, Text: "late"})
+		steerErr <- err
+	}()
+	select {
+	case err := <-steerErr:
+		close(hold)
+		t.Fatalf("the steer did not wait for the cancel: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(hold)
+	if err := <-cancelErr; err != nil {
+		t.Fatalf("CancelTurn: %v", err)
+	}
+	if err := <-steerErr; !errors.Is(err, ErrTurnCancelling) && !errors.Is(err, ErrTurnNotStarted) {
+		t.Fatalf("steer behind a cancel: got %v", err)
+	}
+	if cmds := fakeCommands(ps); !slices.Equal(cmds, []string{"cancel"}) {
+		t.Fatalf("provider commands = %q", cmds)
+	}
+	if steers := fakeSteers(ps); len(steers) != 0 {
+		t.Fatalf("a steer followed the cancel: %q", steers)
+	}
+	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if items := steerItems(snap.Items); len(items) != 0 {
+		t.Fatalf("a refused steer was journaled: %+v", items)
+	}
+}

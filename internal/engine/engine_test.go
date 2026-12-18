@@ -67,6 +67,16 @@ type fakeSession struct {
 	closed     bool
 	steerErr   error
 	steers     []string
+	// commands lists "steer" and "cancel" in the order the provider received them.
+	commands []string
+	// steerHold, when set, makes the next Steer report on steerEntered and then wait for
+	// steerHold to close before it records the text: a write still on its way to the provider.
+	steerHold    chan struct{}
+	steerEntered chan struct{}
+	// cancelHold, when set, makes the next Cancel report on cancelEntered and then wait for
+	// cancelHold to close before it interrupts the turn.
+	cancelHold    chan struct{}
+	cancelEntered chan struct{}
 }
 
 func (s *fakeSession) ProviderSessionID() string    { return s.id }
@@ -151,20 +161,46 @@ func (s *fakeSession) Prompt(_ context.Context, input harness.PromptInput) error
 	}()
 	return nil
 }
-func (s *fakeSession) Cancel(_ context.Context) error {
+func (s *fakeSession) Cancel(ctx context.Context) error {
+	s.closeMu.Lock()
+	hold, entered := s.cancelHold, s.cancelEntered
+	s.cancelHold, s.cancelEntered = nil, nil
+	s.commands = append(s.commands, "cancel")
+	s.closeMu.Unlock()
+	if hold != nil {
+		close(entered)
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	select {
 	case s.cancelCh <- struct{}{}:
 	default:
 	}
 	return nil
 }
-func (s *fakeSession) Steer(_ context.Context, text string) error {
+func (s *fakeSession) Steer(ctx context.Context, text string) error {
+	s.closeMu.Lock()
+	hold, entered := s.steerHold, s.steerEntered
+	s.steerHold, s.steerEntered = nil, nil
+	s.closeMu.Unlock()
+	if hold != nil {
+		close(entered)
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
 	if s.steerErr != nil {
 		return s.steerErr
 	}
 	s.steers = append(s.steers, text)
+	s.commands = append(s.commands, "steer")
 	return nil
 }
 func (s *fakeSession) RespondApproval(_ context.Context, _ string, approve bool) error {

@@ -38,6 +38,9 @@ type liveSession struct {
 	toolItemIDs     map[string]string
 	approvalCorr    map[string]string // approvalID -> provider correlationID
 	cancelRequested bool
+	// steerGate serializes steering a live turn with cancelling it. It is taken around
+	// the provider call, never together with mu held across that call.
+	steerGate sync.Mutex
 }
 
 type wakeRetryState struct {
@@ -182,25 +185,36 @@ func (e *Engine) SteerTurn(ctx context.Context, params protocol.TurnSteerParams)
 		return protocol.TurnSteerResult{}, fmt.Errorf("%w: %s", harness.ErrSteerUnsupported, sess.Provider)
 	}
 	e.liveMu.Lock()
-	cancelling := e.cancelPending[turnID]
 	ls := e.live[sess.ID]
 	e.liveMu.Unlock()
-	var ps harness.Session
-	if ls != nil {
-		ls.mu.Lock()
-		if ls.activeTurnID == turnID {
-			cancelling = cancelling || ls.cancelRequested
-			ps = ls.providerSess
-		}
-		ls.mu.Unlock()
+	if ls == nil {
+		return protocol.TurnSteerResult{}, ErrTurnNotStarted
 	}
+	// Cancel takes the same gate, so a steer that gets past the checks below reaches the
+	// provider before the cancel's queue clearing does, and one that waits behind a cancel
+	// finds the turn cancelled.
+	ls.steerGate.Lock()
+	defer ls.steerGate.Unlock()
+	e.liveMu.Lock()
+	cancelling := e.cancelPending[turnID]
+	e.liveMu.Unlock()
+	ls.mu.Lock()
+	var ps harness.Session
+	if ls.activeTurnID == turnID {
+		cancelling = cancelling || ls.cancelRequested
+		ps = ls.providerSess
+	}
+	ls.mu.Unlock()
 	switch {
 	case ps == nil:
 		return protocol.TurnSteerResult{}, ErrTurnNotStarted
 	case cancelling:
 		return protocol.TurnSteerResult{}, ErrTurnCancelling
 	}
-	if err := ps.Steer(ctx, text); err != nil {
+	// The gate is held through the call, and a cancel may be waiting on it.
+	steerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := ps.Steer(steerCtx, text); err != nil {
 		return protocol.TurnSteerResult{}, err
 	}
 	payload, _ := json.Marshal(protocol.MessagePayload{Text: text})
@@ -278,25 +292,35 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (prot
 	}
 
 	if ls != nil {
-		ls.mu.Lock()
-		var ps harness.Session
-		if ls.activeTurnID == targetTurnID {
-			ls.cancelRequested = true
-			ps = ls.providerSess
-		}
-		ls.mu.Unlock()
-		if ps != nil {
-			// Arm watchdog BEFORE forwarding Cancel so a blocked stdin pipe still escalates cleanly.
-			e.armCancelWatchdog(ls, targetTurnID, ps)
-			cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			_ = ps.Cancel(cancelCtx)
-		}
+		e.cancelLiveTurn(ls, targetTurnID, ctx)
 	}
 	return protocol.TurnCancelResult{
 		TurnID: targetTurnID,
 		State:  sess.ActiveTurnState,
 	}, nil
+}
+
+// cancelLiveTurn marks turnID cancelled on ls and interrupts the provider, under the same
+// gate SteerTurn takes: a steer already on its way completes first, so the interrupt's queue
+// clearing covers it, and no steer starts after the clearing.
+func (e *Engine) cancelLiveTurn(ls *liveSession, turnID string, ctx context.Context) {
+	ls.steerGate.Lock()
+	defer ls.steerGate.Unlock()
+	ls.mu.Lock()
+	var ps harness.Session
+	if ls.activeTurnID == turnID {
+		ls.cancelRequested = true
+		ps = ls.providerSess
+	}
+	ls.mu.Unlock()
+	if ps == nil {
+		return
+	}
+	// Arm watchdog BEFORE forwarding Cancel so a blocked stdin pipe still escalates cleanly.
+	e.armCancelWatchdog(ls, turnID, ps)
+	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_ = ps.Cancel(cancelCtx)
 }
 
 func (e *Engine) armCancelWatchdog(ls *liveSession, turnID string, ps harness.Session) {
@@ -527,15 +551,7 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 
 	// If CancelTurn arrived concurrently during synchronous Prompt admission, forward Cancel now.
 	if e.consumeCancelPending(turnID) {
-		ls.mu.Lock()
-		if ls.activeTurnID == turnID {
-			ls.cancelRequested = true
-		}
-		ls.mu.Unlock()
-		e.armCancelWatchdog(ls, turnID, ps)
-		cancelCtx, cancel := context.WithTimeout(e.baseCtx, 5*time.Second)
-		_ = ps.Cancel(cancelCtx)
-		cancel()
+		e.cancelLiveTurn(ls, turnID, e.baseCtx)
 	}
 }
 
