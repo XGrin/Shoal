@@ -17,6 +17,7 @@ import (
 
 type fakeAdapter struct {
 	provider protocol.Provider
+	steer    bool
 	mu       sync.Mutex
 	sessions []*fakeSession
 	lastOpts harness.StartOptions
@@ -31,6 +32,7 @@ func (a *fakeAdapter) Capabilities() protocol.Capabilities {
 		Resume:          true,
 		Cancel:          true,
 		Approvals:       true,
+		Steer:           a.steer,
 		Streaming:       true,
 	}
 }
@@ -63,6 +65,8 @@ type fakeSession struct {
 	cancelCh   chan struct{}
 	closeMu    sync.Mutex
 	closed     bool
+	steerErr   error
+	steers     []string
 }
 
 func (s *fakeSession) ProviderSessionID() string    { return s.id }
@@ -152,6 +156,15 @@ func (s *fakeSession) Cancel(_ context.Context) error {
 	case s.cancelCh <- struct{}{}:
 	default:
 	}
+	return nil
+}
+func (s *fakeSession) Steer(_ context.Context, text string) error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if s.steerErr != nil {
+		return s.steerErr
+	}
+	s.steers = append(s.steers, text)
 	return nil
 }
 func (s *fakeSession) RespondApproval(_ context.Context, _ string, approve bool) error {
@@ -400,6 +413,7 @@ func (s *scriptSession) Cancel(_ context.Context) error {
 	return nil
 }
 func (s *scriptSession) RespondApproval(_ context.Context, _ string, _ bool) error { return nil }
+func (s *scriptSession) Steer(context.Context, string) error                       { return harness.ErrSteerUnsupported }
 func (s *scriptSession) Close() error {
 	s.once.Do(func() { close(s.events) })
 	return nil

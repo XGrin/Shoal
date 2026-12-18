@@ -24,6 +24,7 @@ import (
 // without invoking external agent binaries or cloud APIs.
 type fakeAdapter struct {
 	provider protocol.Provider
+	steer    bool
 	mu       sync.Mutex
 	models   []protocol.ModelInfo
 	onPrompt func(ctx context.Context, s *fakeSession, text string)
@@ -46,6 +47,7 @@ func (a *fakeAdapter) Capabilities() protocol.Capabilities {
 		Resume:          true,
 		Cancel:          true,
 		Approvals:       true,
+		Steer:           a.steer,
 		Streaming:       true,
 		ModelCatalog:    catalog,
 	}
@@ -76,6 +78,7 @@ type fakeSession struct {
 	cancelCh chan struct{}
 	closeMu  sync.Mutex
 	closed   bool
+	steers   []string
 }
 
 func (s *fakeSession) ProviderSessionID() string { return s.id }
@@ -95,6 +98,13 @@ func (s *fakeSession) Cancel(_ context.Context) error {
 	case s.cancelCh <- struct{}{}:
 	default:
 	}
+	return nil
+}
+
+func (s *fakeSession) Steer(_ context.Context, text string) error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	s.steers = append(s.steers, text)
 	return nil
 }
 

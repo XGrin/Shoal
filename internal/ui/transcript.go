@@ -721,7 +721,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				return
 			}
 			switch r.kind {
-			case client.ItemUserMessage:
+			case client.ItemUserMessage, client.ItemSteerMessage:
 				// Zeron-style neutral right-aligned pill (zero border, zero blue cast) with hover timestamp + copy strip.
 				hovered := myui.NewSignal(false)
 				wrap := myui.Column().Style(s.Width(s.Fill)).OnHover(func(inside bool) {

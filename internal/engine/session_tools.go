@@ -514,7 +514,7 @@ func clipFieldRunes(s string, maxRunes int) string {
 
 func decodeItemForTool(it protocol.Item) (text string, attachments []string, toolName, toolStatus, command, filePath string) {
 	switch it.Kind {
-	case protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemThinking:
+	case protocol.ItemUserMessage, protocol.ItemSteerMessage, protocol.ItemAssistantMessage, protocol.ItemThinking:
 		var msg protocol.MessagePayload
 		if json.Unmarshal(it.Payload, &msg) == nil {
 			text = msg.Text

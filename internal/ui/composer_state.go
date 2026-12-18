@@ -192,6 +192,9 @@ func (a *App) sendMessage() {
 		a.commitActiveSessionForInteraction()
 		st := a.activeSess.Peek().State
 		if st == client.SessionRunning || st == client.SessionWaitingApproval {
+			if a.steerMessage(key, draft, chats) {
+				return
+			}
 			// A cancel already in flight keeps the new message waiting for the boundary it brings.
 			if a.compose.waiting[key] == queueHeld {
 				a.compose.setWaiting(key, queueAfterTurn)
@@ -449,6 +452,61 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 			}
 		})
 	}()
+}
+
+var (
+	steerUnsupportedToast = [2]string{"当前智能体不支持运行中引导，已排队，回合结束后发送", "This agent can't be steered mid-turn; queued for after the turn"}
+	queuedAfterTurnToast  = [2]string{"已排队，当前回合结束后发送", "Queued; it goes out after the current turn"}
+)
+
+// steerSend reports whether a draft for sess goes into its running turn: the agent takes
+// steering messages, the draft carries no attachment (which needs a turn of its own), no
+// prompt is in flight, and no "Send now" cancel is on its way to end the turn.
+func (a *App) steerSend(sess client.Session) bool {
+	key := sess.Key()
+	a.compose.revision.Get()
+	return a.hostByIDPeek(key.HostID).Capability(sess.Provider).Steer &&
+		len(a.compose.files.Get()) == 0 && !a.compose.isSending(key) && a.compose.waiting[key] != queueInterrupting
+}
+
+// steerMessage sends a draft straight into the running turn when steerSend says so, and
+// reports whether it took the draft. Otherwise the caller queues the message as before.
+func (a *App) steerMessage(key client.SessionKey, draft string, chats []chatMention) bool {
+	sess := a.activeSess.Peek()
+	if !a.hostByIDPeek(key.HostID).Capability(sess.Provider).Steer {
+		a.notifyToast(steerUnsupportedToast[a.lang.Peek()], "info")
+		return false
+	}
+	if !a.steerSend(sess) {
+		a.notifyToast(queuedAfterTurnToast[a.lang.Peek()], "info")
+		return false
+	}
+	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
+	a.client.SaveDraft(key, "")
+	a.draft.Set("")
+	a.compose.chats.Set(nil)
+	a.compose.files.Set(nil)
+	a.runAsync(func() func() {
+		if a.client.SteerTurn(context.Background(), key, sess.ActiveTurnID, text) == nil {
+			return nil
+		}
+		return func() { a.queueUnsteered(key, draft, chats, opts) }
+	})
+	return true
+}
+
+// queueUnsteered keeps a message the running turn did not take, for the turn that follows it.
+func (a *App) queueUnsteered(key client.SessionKey, draft string, chats []chatMention, opts client.SendOptions) {
+	a.compose.setQueue(key, append(slices.Clone(a.compose.queues[key]), queuedMessage{
+		id: a.compose.nextQueueID(), chats: chats, text: draft, opts: opts,
+	}))
+	a.notifyToast(queuedAfterTurnToast[a.lang.Peek()], "info")
+	if a.compose.waiting[key] == queueHeld {
+		a.compose.setWaiting(key, queueAfterTurn)
+	}
+	if sess, ok := a.sessionSnapshot(key); ok {
+		a.advanceQueue(sess)
+	}
 }
 
 func (a *App) cancelTurn() {

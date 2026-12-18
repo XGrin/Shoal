@@ -42,6 +42,7 @@ func (a *uiFakeAdapter) Capabilities() protocol.Capabilities {
 		Resume:          true,
 		Cancel:          true,
 		Approvals:       true,
+		Steer:           a.provider == protocol.ProviderPi,
 		Streaming:       true,
 		ModelCatalog:    []protocol.ModelInfo{{ID: "gpt-5.4"}},
 	}
@@ -67,6 +68,7 @@ type uiFakeSession struct {
 	approval   chan bool
 	closeMu    sync.Mutex
 	closed     bool
+	steers     []string
 }
 
 func (s *uiFakeSession) ProviderSessionID() string { return "ui-fake-thread" }
@@ -81,6 +83,12 @@ func (s *uiFakeSession) Prompt(ctx context.Context, input harness.PromptInput) e
 	return nil
 }
 func (s *uiFakeSession) Cancel(_ context.Context) error { s.approval <- false; return nil }
+func (s *uiFakeSession) Steer(_ context.Context, text string) error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	s.steers = append(s.steers, text)
+	return nil
+}
 func (s *uiFakeSession) RespondApproval(_ context.Context, _ string, approve bool) error {
 	s.approval <- approve
 	return nil

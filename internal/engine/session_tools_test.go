@@ -440,6 +440,7 @@ func (s *captureSession) Prompt(_ context.Context, in harness.PromptInput) error
 	return nil
 }
 func (s *captureSession) Cancel(context.Context) error                        { return nil }
+func (s *captureSession) Steer(context.Context, string) error                 { return harness.ErrSteerUnsupported }
 func (s *captureSession) RespondApproval(context.Context, string, bool) error { return nil }
 func (s *captureSession) Events() <-chan harness.Event                        { return s.events }
 func (s *captureSession) Close() error {

@@ -80,7 +80,7 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 		r.notice = myui.NewSignal(*it.Notice)
 		r.delegation = it.Notice.ChildSessionID != ""
 	}
-	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage {
+	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || isUserMessage(it.Kind) {
 		r.expanded = myui.NewSignal(false)
 	}
 	if it.Tool != nil {
@@ -134,6 +134,12 @@ func (g *activityGroup) open(sess client.Session) bool {
 
 func (r *transcriptRow) belongsToActiveTurn(sess client.Session) bool {
 	return r.turnID != "" && r.turnID == sess.ActiveTurnID
+}
+
+// isUserMessage covers the user's prompt and the steering message sent into a running turn;
+// both render as the user's bubble.
+func isUserMessage(kind client.ItemKind) bool {
+	return kind == client.ItemUserMessage || kind == client.ItemSteerMessage
 }
 
 func (r *transcriptRow) isActivity() bool {

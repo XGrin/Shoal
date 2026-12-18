@@ -22,11 +22,20 @@ import (
 	"github.com/coder/websocket"
 )
 
-type stubAdapter struct{ release chan struct{} }
+type stubAdapter struct {
+	release  chan struct{}
+	steer    bool
+	provider protocol.Provider
+}
 
-func (stubAdapter) Provider() protocol.Provider { return protocol.ProviderCodex }
-func (stubAdapter) Capabilities() protocol.Capabilities {
-	return protocol.Capabilities{PermissionModes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite}, Provider: protocol.ProviderCodex, Available: true, Streaming: true, Approvals: true, Cancel: true}
+func (a stubAdapter) Provider() protocol.Provider {
+	if a.provider == "" {
+		return protocol.ProviderCodex
+	}
+	return a.provider
+}
+func (a stubAdapter) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{PermissionModes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite}, Provider: a.Provider(), Available: true, Streaming: true, Approvals: true, Cancel: true, Steer: a.steer}
 }
 func (a stubAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
 	release := a.release
@@ -46,6 +55,7 @@ type stubSession struct {
 	release    chan struct{}
 	closeMu    sync.Mutex
 	closed     bool
+	steers     []string
 }
 
 func (s *stubSession) ProviderSessionID() string    { return "stub-1" }
@@ -62,6 +72,12 @@ func (s *stubSession) emit(ev harness.Event) {
 	}
 }
 func (s *stubSession) Cancel(_ context.Context) error { return nil }
+func (s *stubSession) Steer(_ context.Context, text string) error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	s.steers = append(s.steers, text)
+	return nil
+}
 func (s *stubSession) RespondApproval(_ context.Context, _ string, approve bool) error {
 	s.approvalCh <- approve
 	return nil

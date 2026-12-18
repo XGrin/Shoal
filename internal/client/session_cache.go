@@ -637,6 +637,24 @@ func (c *EngineClient) CancelTurn(ctx context.Context, key SessionKey) error {
 	return mapRPCError(err)
 }
 
+// SteerTurn sends text into the session's active turn. The transcript learns of it through
+// the message.created event, like every other item.
+func (c *EngineClient) SteerTurn(ctx context.Context, key SessionKey, turnID, text string) error {
+	rpc, err := c.connectedRPC(key.HostID)
+	if err != nil {
+		return err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+
+	_, err = rpc.SteerTurn(callCtx, protocol.TurnSteerParams{
+		SessionID: key.SessionID,
+		TurnID:    turnID,
+		Text:      text,
+	})
+	return mapRPCError(err)
+}
+
 func (c *EngineClient) ResolveApproval(ctx context.Context, key SessionKey, approvalID string, approve bool) error {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {

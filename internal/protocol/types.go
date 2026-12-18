@@ -16,7 +16,7 @@ import (
 const (
 	JSONRPCVersion = "2.0"
 	ProtocolMajor  = 2
-	ProtocolMinor  = 0
+	ProtocolMinor  = 1
 	EventSchemaV1  = 1
 )
 
@@ -49,6 +49,7 @@ const (
 	MethodSessionUpdate      = "session.update"
 	MethodSessionDelete      = "session.delete"
 	MethodTurnStart          = "turn.start"
+	MethodTurnSteer          = "turn.steer"
 	MethodTurnCancel         = "turn.cancel"
 	MethodApprovalRespond    = "approval.respond"
 	MethodSessionSubscribe   = "session.subscribe"
@@ -263,6 +264,7 @@ type ItemKind string
 
 const (
 	ItemUserMessage      ItemKind = "user_message"
+	ItemSteerMessage     ItemKind = "steer_message"
 	ItemAssistantMessage ItemKind = "assistant_message"
 	ItemThinking         ItemKind = "thinking"
 	ItemToolCall         ItemKind = "tool_call"
@@ -333,9 +335,11 @@ type Capabilities struct {
 	Approvals       bool             `json:"approvals"`
 	PermissionModes []PermissionMode `json:"permission_modes"`
 	Streaming       bool             `json:"streaming"`
-	ReasoningEffort bool             `json:"reasoning_effort,omitempty"`
-	ModelCatalog    ModelCatalog     `json:"model_catalog,omitempty"`
-	Detail          string           `json:"detail,omitempty"`
+	// Steer reports that the adapter takes a message into the turn it is running.
+	Steer           bool         `json:"steer"`
+	ReasoningEffort bool         `json:"reasoning_effort,omitempty"`
+	ModelCatalog    ModelCatalog `json:"model_catalog,omitempty"`
+	Detail          string       `json:"detail,omitempty"`
 }
 
 // SupportsPermissionMode checks the adapter's explicit execution capabilities.
@@ -720,6 +724,20 @@ type TurnStartParams struct {
 
 type TurnStartResult struct {
 	Turn    Turn  `json:"turn"`
+	LastSeq int64 `json:"last_seq"`
+}
+
+// TurnSteerParams injects Text into the session's active turn. A TurnID, when set, must
+// name that turn so a message meant for one turn never lands in its successor.
+type TurnSteerParams struct {
+	SessionID string `json:"session_id"`
+	TurnID    string `json:"turn_id,omitempty"`
+	Text      string `json:"text"`
+}
+
+// TurnSteerResult returns the persisted steer_message item, already visible in the transcript.
+type TurnSteerResult struct {
+	Item    Item  `json:"item"`
 	LastSeq int64 `json:"last_seq"`
 }
 

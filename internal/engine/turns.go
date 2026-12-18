@@ -155,6 +155,70 @@ func (e *Engine) launchTurn(res protocol.TurnStartResult, events []protocol.Sess
 	}()
 }
 
+// SteerTurn hands text to the agent inside the session's active turn and journals it as a
+// steer_message item, so the transcript shows the message where in the turn it was sent.
+// The message reaches the agent first: a refusal or a failed delivery leaves no item behind.
+func (e *Engine) SteerTurn(ctx context.Context, params protocol.TurnSteerParams) (protocol.TurnSteerResult, error) {
+	text := strings.TrimSpace(params.Text)
+	if text == "" {
+		return protocol.TurnSteerResult{}, fmt.Errorf("%w: steer text is empty", storage.ErrInvalidInput)
+	}
+	sess, err := e.store.GetSession(params.SessionID)
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	turnID := sess.ActiveTurnID
+	if turnID == "" {
+		return protocol.TurnSteerResult{}, ErrNoActiveTurn
+	}
+	if params.TurnID != "" && params.TurnID != turnID {
+		return protocol.TurnSteerResult{}, storage.ErrNotFound
+	}
+	caps, err := e.providerStaticCaps(sess.Provider)
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	if !caps.Steer {
+		return protocol.TurnSteerResult{}, fmt.Errorf("%w: %s", harness.ErrSteerUnsupported, sess.Provider)
+	}
+	e.liveMu.Lock()
+	cancelling := e.cancelPending[turnID]
+	ls := e.live[sess.ID]
+	e.liveMu.Unlock()
+	var ps harness.Session
+	if ls != nil {
+		ls.mu.Lock()
+		if ls.activeTurnID == turnID {
+			cancelling = cancelling || ls.cancelRequested
+			ps = ls.providerSess
+		}
+		ls.mu.Unlock()
+	}
+	switch {
+	case ps == nil:
+		return protocol.TurnSteerResult{}, ErrTurnNotStarted
+	case cancelling:
+		return protocol.TurnSteerResult{}, ErrTurnCancelling
+	}
+	if err := ps.Steer(ctx, text); err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	payload, _ := json.Marshal(protocol.MessagePayload{Text: text})
+	ev, err := e.store.UpsertItemAndEventTx(protocol.Item{
+		ID: "item-" + uuid.NewString()[:8], SessionID: sess.ID, TurnID: turnID,
+		Kind: protocol.ItemSteerMessage, Status: "completed", Payload: payload,
+	}, protocol.EventMessageCreated, nil)
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	e.publish(ev)
+	var item protocol.Item
+	if err := json.Unmarshal(ev.Payload, &item); err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	return protocol.TurnSteerResult{Item: item, LastSeq: ev.Seq}, nil
+}
+
 // CancelTurn requests cancellation of a session's active turn. Records early cancellation even
 // before the provider subprocess finishes initializing, and arms a bounded watchdog so a wedged
 // provider cannot leave the turn permanently stuck.

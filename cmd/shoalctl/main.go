@@ -241,7 +241,7 @@ func main() {
 
 	case "turn":
 		if len(args) < 3 {
-			fatal(fmt.Errorf("usage: shoalctl turn <start|cancel> <session_id> [text]"))
+			fatal(fmt.Errorf("usage: shoalctl turn <start|steer|cancel> <session_id> [text]"))
 		}
 		switch args[1] {
 		case "start":
@@ -252,6 +252,18 @@ func main() {
 				SessionID: args[2],
 				RequestID: fmt.Sprintf("ctl-%d", time.Now().UnixNano()),
 				Input:     protocol.TurnInput{Text: strings.Join(args[3:], " ")},
+			})
+			if err != nil {
+				fatal(err)
+			}
+			printJSON(res)
+		case "steer":
+			if len(args) < 4 {
+				fatal(fmt.Errorf("usage: shoalctl turn steer <session_id> <text>"))
+			}
+			res, err := c.SteerTurn(ctx, protocol.TurnSteerParams{
+				SessionID: args[2],
+				Text:      strings.Join(args[3:], " "),
 			})
 			if err != nil {
 				fatal(err)

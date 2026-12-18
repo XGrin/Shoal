@@ -883,6 +883,11 @@ func (a *App) applyEvent(ev client.Event) {
 		if r.kind == client.ItemAssistantMessage && !a.riseGliding.Peek() && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
 			a.unseenSinceScroll.Set(1)
 		}
+		// A steering message is the user's own send: bring it into view as a prompt's rise does.
+		if r.kind == client.ItemSteerMessage && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
+			myui.Flush()
+			a.listEl.ScrollToEnd()
+		}
 
 	case client.EventItemDelta:
 		cur := a.activeKey.Peek()

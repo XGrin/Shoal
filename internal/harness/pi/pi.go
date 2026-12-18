@@ -336,6 +336,7 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		Resume:     true,
 		Cancel:     true,
 		Approvals:  true,
+		Steer:      true,
 		PermissionModes: []protocol.PermissionMode{
 			protocol.PermReadOnly,
 			protocol.PermAsk,
@@ -835,10 +836,22 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	return nil
 }
 
+// Steer queues text for the model inside the running turn. Pi hands it over once the
+// current tool calls finish, before the next model request.
+func (s *session) Steer(ctx context.Context, text string) error {
+	if _, err := s.rpc.Call(ctx, map[string]any{"type": "steer", "message": text}); err != nil {
+		return s.wrapErr("pi steer", err)
+	}
+	return nil
+}
+
 func (s *session) Cancel(ctx context.Context) error {
 	s.mu.Lock()
 	s.cancelRequested = true
 	s.mu.Unlock()
+	// Pi keeps steering it has not delivered for the next run, where it would precede
+	// that turn's prompt; a cancelled turn takes its undelivered steering with it.
+	_, _ = s.rpc.Call(ctx, map[string]any{"type": "clear_queue"})
 	_, err := s.rpc.Call(ctx, map[string]any{"type": "abort"})
 	return err
 }

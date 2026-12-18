@@ -32,6 +32,19 @@ func TestHelperFakePi(t *testing.T) {
 	activeModelID := "nas/codex/gpt-6.2-sol"
 	activeThinking := "high"
 	confirmCh := make(chan bool, 1)
+	// FAKE_PI_LOG names a file that receives every command in arrival order.
+	logPath := os.Getenv("FAKE_PI_LOG")
+	log := func(lines ...string) {
+		if logPath == "" {
+			return
+		}
+		f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		fmt.Fprintln(f, strings.Join(lines, " "))
+	}
 
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -44,8 +57,18 @@ func TestHelperFakePi(t *testing.T) {
 		}
 		typ, _ := msg["type"].(string)
 		id, _ := msg["id"].(string)
+		log(typ)
 
 		switch typ {
+		case "steer":
+			text, _ := msg["message"].(string)
+			log("steer", text)
+			write(map[string]any{"id": id, "type": "response", "command": "steer", "success": true, "data": map[string]any{"disposition": "queued"}})
+			write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "contentIndex": 0, "delta": "steered:" + text}})
+			write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_end", "contentIndex": 0, "content": "steered:" + text}})
+			write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+		case "clear_queue":
+			write(map[string]any{"id": id, "type": "response", "command": "clear_queue", "success": true, "data": map[string]any{"steering": []string{}, "followUp": []string{}}})
 		case "get_session_stats":
 			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"contextUsage": map[string]any{"tokens": 14399, "contextWindow": 400000}}})
 		case "get_state":
@@ -126,7 +149,7 @@ func TestHelperFakePi(t *testing.T) {
 				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "contentIndex": 1, "delta": "test.txt removed"}})
 				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_end", "contentIndex": 1, "content": "test.txt removed"}})
 				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
-			case "cancel-me":
+			case "cancel-me", "steer-me":
 				write(map[string]any{
 					"type": "message_update",
 					"assistantMessageEvent": map[string]any{
@@ -262,6 +285,85 @@ func TestPiAdapterModelDiscoveryStreamApprovalAndCancel(t *testing.T) {
 	t.Fatal("expected EventTurnCancelled")
 }
 
+func TestPiSteerReachesRunningTurnAndCancelClearsQueue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+
+	ad := fakePiAdapter(t)
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermAsk,
+		ExtraEnv:       []string{"GO_WANT_FAKE_PI=1", "FAKE_PI_LOG=" + logPath},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+	if !ad.StaticCapabilities().Steer {
+		t.Fatal("pi must advertise steer")
+	}
+
+	if err := sess.Prompt(ctx, harness.PromptInput{Text: "steer-me"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	var reply string
+	steered := false
+	for ev := range sess.Events() {
+		if ev.Kind == harness.EventMessageDelta && !steered {
+			steered = true
+			if err := sess.Steer(ctx, "别改测试，只改实现"); err != nil {
+				t.Fatalf("Steer: %v", err)
+			}
+		}
+		if ev.Kind == harness.EventMessageCompleted {
+			reply = ev.Text
+		}
+		if ev.Kind == harness.EventTurnCompleted {
+			break
+		}
+	}
+	if reply != "steered:别改测试，只改实现" {
+		t.Fatalf("steered text did not reach the running turn: %q", reply)
+	}
+
+	if err := sess.Prompt(ctx, harness.PromptInput{Text: "cancel-me"}); err != nil {
+		t.Fatalf("Prompt cancel-me: %v", err)
+	}
+	cancelled := false
+	for ev := range sess.Events() {
+		if ev.Kind == harness.EventMessageDelta && !cancelled {
+			cancelled = true
+			if err := sess.Cancel(ctx); err != nil {
+				t.Fatalf("Cancel: %v", err)
+			}
+		}
+		if ev.Kind == harness.EventTurnCancelled {
+			break
+		}
+	}
+	_ = sess.Close()
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read command log: %v", err)
+	}
+	var commands []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		switch line {
+		case "steer", "get_state", "get_session_stats", "prompt":
+			continue
+		}
+		commands = append(commands, line)
+	}
+	// The steer command itself, then the queue Pi would otherwise carry into the next run.
+	want := []string{"steer 别改测试，只改实现", "clear_queue", "abort"}
+	if slices.Equal(commands, want) {
+		return
+	}
+	t.Fatalf("commands = %q, want %v", commands, want)
+}
+
 func TestPiMultiStepOrderingToolArgsAndThinking(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -371,6 +473,65 @@ func TestRealPiLiveSmoke(t *testing.T) {
 			t.Logf("MSG_DONE id=%s text=%q", ev.ItemID, ev.Text)
 		case harness.EventTurnCompleted, harness.EventTurnFailed, harness.EventTurnCancelled:
 			t.Logf("TURN_END kind=%s err=%q", ev.Kind, ev.Error)
+			return
+		}
+	}
+}
+
+// TestRealPiLiveSteerSmoke steers a real Pi turn while its tool call runs (SHOAL_SMOKE_PI=1).
+// Pi takes the message after the tool call, before its next model request; whether the model
+// then follows it is the model's call, so the reply is logged for the person running this.
+func TestRealPiLiveSteerSmoke(t *testing.T) {
+	if os.Getenv("SHOAL_SMOKE_PI") != "1" {
+		t.Skip("set SHOAL_SMOKE_PI=1 to run real pi rpc smoke")
+	}
+	ad := NewAdapter(Config{})
+	if !ad.Capabilities().Steer {
+		t.Fatalf("installed pi does not advertise steer")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermWorkspaceWrite,
+	})
+	if err != nil {
+		t.Fatalf("real pi Start: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.Prompt(ctx, harness.PromptInput{
+		Text:            "Run bash `sleep 5` once in this directory, then reply with one short sentence.",
+		ReasoningEffort: "low",
+	}); err != nil {
+		t.Fatalf("real pi Prompt: %v", err)
+	}
+	steered := false
+	var reply string
+	for ev := range sess.Events() {
+		switch ev.Kind {
+		case harness.EventApprovalRequested:
+			if err := sess.RespondApproval(ctx, ev.Approval.CorrelationID, true); err != nil {
+				t.Fatalf("RespondApproval: %v", err)
+			}
+		case harness.EventToolStarted:
+			if !steered {
+				steered = true
+				if err := sess.Steer(ctx, "Steering message: reply with exactly the single word PINEAPPLE."); err != nil {
+					t.Fatalf("real pi Steer: %v", err)
+				}
+				t.Log("STEER_ACCEPTED while the tool ran")
+			}
+		case harness.EventMessageCompleted:
+			reply = ev.Text
+		case harness.EventTurnCompleted, harness.EventTurnFailed, harness.EventTurnCancelled:
+			if ev.Kind != harness.EventTurnCompleted {
+				t.Fatalf("turn ended with %s: %q", ev.Kind, ev.Error)
+			}
+			if !steered {
+				t.Fatal("the turn ended before it could be steered")
+			}
+			t.Logf("STEER_OBSERVED=%v reply=%q", strings.Contains(strings.ToUpper(reply), "PINEAPPLE"), reply)
 			return
 		}
 	}

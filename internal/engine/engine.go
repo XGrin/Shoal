@@ -38,6 +38,8 @@ var (
 	ErrPermissionMode      = errors.New("permission mode is unsupported by the selected Agent")
 	ErrNoActiveTurn        = errors.New("session has no active turn")
 	ErrWorkspaceRemoved    = storage.ErrWorkspaceRemoved
+	ErrTurnNotStarted      = errors.New("active turn has not started on its agent")
+	ErrTurnCancelling      = errors.New("active turn is being cancelled")
 )
 
 // Config configures a Headless Engine instance.

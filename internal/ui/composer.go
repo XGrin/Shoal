@@ -1250,7 +1250,14 @@ func (a *App) sendCircleButton() {
 	hasContent := func() bool { return strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 }
 	myui.Show(isStopping, func() {
 		myui.Show(hasContent, func() {
-			iconBtn(icArrowUp, func() string { return [2]string{"加入队列", "Queue message"}[a.lang.Get()] }, a.sendMessage).Style(s.Width(size), s.Height(size))
+			// The label names what the press does: steer the running turn, or queue for after it.
+			iconBtn(icArrowUp, func() string {
+				lang := a.lang.Get()
+				if a.steerSend(a.activeSess.Get()) {
+					return [2]string{"引导当前回合", "Steer the running turn"}[lang]
+				}
+				return [2]string{"加入队列", "Queue message"}[lang]
+			}, a.sendMessage).Style(s.Width(size), s.Height(size))
 		})
 		btn := myui.Row().Style(
 			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),

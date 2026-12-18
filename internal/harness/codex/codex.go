@@ -464,6 +464,11 @@ func (s *session) Cancel(ctx context.Context) error {
 	return err
 }
 
+// Steer is not provided by this adapter; Capabilities.Steer is false for Codex.
+func (s *session) Steer(context.Context, string) error {
+	return harness.ErrSteerUnsupported
+}
+
 func (s *session) RespondApproval(_ context.Context, correlationID string, approve bool) error {
 	s.mu.Lock()
 	pa, ok := s.pendingApprovals[correlationID]

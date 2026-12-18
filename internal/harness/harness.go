@@ -29,6 +29,7 @@ var (
 	ErrNotInstalled      = errors.New("agent binary not found")
 	ErrResumeUnsupported = errors.New("provider does not support session resume")
 	ErrApprovalUnknown   = errors.New("unknown or already answered approval correlation")
+	ErrSteerUnsupported  = errors.New("provider does not support steering a running turn")
 )
 
 // StartOptions configures a new provider session subprocess.
@@ -129,6 +130,9 @@ func SupportsResume(ad Adapter) bool {
 type Session interface {
 	ProviderSessionID() string
 	Prompt(ctx context.Context, input PromptInput) error
+	// Steer queues text for the model inside the turn Prompt started, after the tool calls
+	// it is executing. Adapters without Capabilities.Steer return ErrSteerUnsupported.
+	Steer(ctx context.Context, text string) error
 	Cancel(ctx context.Context) error
 	RespondApproval(ctx context.Context, correlationID string, approve bool) error
 	Events() <-chan Event

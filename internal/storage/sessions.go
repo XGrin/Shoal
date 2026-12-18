@@ -480,14 +480,14 @@ SELECT id, kind, CASE WHEN kind = ? THEN json_object(
 FROM (SELECT id,kind,payload,seq_order, COALESCE(json_extract(payload, '$.text'), json_extract(payload, '$.delegation_result')) AS body FROM items
 WHERE session_id = ? AND (? = '' OR turn_id <> ?)
   AND json_valid(payload) AND status <> 'streaming'
-  AND ((kind IN (?, ?, ?) AND seq_order > ?) OR
+  AND ((kind IN (?, ?, ?, ?) AND seq_order > ?) OR
        (kind = ? AND CASE WHEN json_valid(payload) THEN json_type(payload, '$.delegation_result') = 'text' END AND
         (? = '' OR (seq_order <= (SELECT context_before_order FROM turns WHERE id = ?) AND
          seq_order > COALESCE((SELECT pt.seen_delegations FROM turns t
            JOIN provider_threads pt ON pt.session_id = t.session_id AND pt.provider = t.provider
            WHERE t.id = ?), 0)))))
  ) ORDER BY seq_order DESC LIMIT ?`, protocol.ItemToolCall, sessionID, turnID, turnID,
-		protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemToolCall, after, protocol.ItemStatusNotice,
+		protocol.ItemUserMessage, protocol.ItemSteerMessage, protocol.ItemAssistantMessage, protocol.ItemToolCall, after, protocol.ItemStatusNotice,
 		turnID, turnID, turnID, limit)
 	if err != nil {
 		return nil, err

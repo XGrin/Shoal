@@ -70,7 +70,7 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 		CreatedAt: pit.CreatedAt,
 	}
 	switch pit.Kind {
-	case protocol.ItemUserMessage, protocol.ItemAssistantMessage, protocol.ItemThinking:
+	case protocol.ItemUserMessage, protocol.ItemSteerMessage, protocol.ItemAssistantMessage, protocol.ItemThinking:
 		var mp protocol.MessagePayload
 		if json.Unmarshal(pit.Payload, &mp) == nil {
 			it.Markdown = mp.Text

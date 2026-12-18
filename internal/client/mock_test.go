@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -225,5 +226,59 @@ func TestMockClientStreamingBusyAndCancel(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Contains(kinds, EventItemDelta) || !slices.Contains(kinds, EventItemCompleted) {
 		t.Fatalf("missing streaming/cancel events: %v", kinds)
+	}
+}
+
+func TestMockClientSteerTurn(t *testing.T) {
+	// A slow stream keeps the turn open for the steering messages.
+	c := NewMockClient(MockOptions{StreamInterval: time.Minute})
+	key := SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}
+	var added []*Item
+	c.Subscribe(func(ev Event) {
+		if ev.Kind == EventItemAdded {
+			added = append(added, ev.Item)
+		}
+	})
+	// The seeded session runs on Claude, which takes no steering messages.
+	if err := c.SteerTurn(context.Background(), key, "t-1", "别改测试"); !errors.Is(err, ErrSteerUnsupported) {
+		t.Fatalf("claude steer: got %v", err)
+	}
+	created, err := c.CreateSession(context.Background(), "local-mac", "ws-shoal", ProviderPi, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	piKey := created.Key()
+	defer c.CancelTurn(context.Background(), piKey)
+	if err := c.SteerTurn(context.Background(), piKey, "", "x"); !errors.Is(err, ErrNoActiveTurn) {
+		t.Fatalf("steer while idle: got %v", err)
+	}
+	if err := c.SendMessage(context.Background(), piKey, "go", SendOptions{Provider: ProviderPi}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	running, _, _, _ := c.SessionDetail(piKey)
+	if running.State != SessionRunning && running.State != SessionWaitingApproval {
+		t.Fatalf("pi session state = %s", running.State)
+	}
+	if err := c.SteerTurn(context.Background(), piKey, "turn-other", "x"); !errors.Is(err, ErrNoActiveTurn) {
+		t.Fatalf("steer of another turn: got %v", err)
+	}
+	if err := c.SteerTurn(context.Background(), piKey, running.ActiveTurnID, " 别改测试 "); err != nil {
+		t.Fatalf("SteerTurn: %v", err)
+	}
+	if err := c.SteerTurn(context.Background(), piKey, running.ActiveTurnID, "  "); err != nil {
+		t.Fatalf("blank steer: %v", err)
+	}
+	_, items, _, _ := c.SessionDetail(piKey)
+	var steers []Item
+	for _, it := range items {
+		if it.Kind == ItemSteerMessage {
+			steers = append(steers, it)
+		}
+	}
+	if len(steers) != 1 || steers[0].Markdown != "别改测试" || steers[0].TurnID != running.ActiveTurnID {
+		t.Fatalf("steer items = %+v", steers)
+	}
+	if len(added) == 0 || added[len(added)-1].Kind != ItemSteerMessage {
+		t.Fatalf("no item_added event for the steer message: %+v", added)
 	}
 }

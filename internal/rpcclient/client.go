@@ -320,6 +320,12 @@ func (c *Client) StartTurn(ctx context.Context, params protocol.TurnStartParams)
 	return out, err
 }
 
+func (c *Client) SteerTurn(ctx context.Context, params protocol.TurnSteerParams) (protocol.TurnSteerResult, error) {
+	var out protocol.TurnSteerResult
+	err := c.Call(ctx, protocol.MethodTurnSteer, params, &out)
+	return out, err
+}
+
 func (c *Client) CancelTurn(ctx context.Context, params protocol.TurnCancelParams) (protocol.TurnCancelResult, error) {
 	var out protocol.TurnCancelResult
 	err := c.Call(ctx, protocol.MethodTurnCancel, params, &out)

@@ -153,6 +153,7 @@ type ItemKind string
 
 const (
 	ItemUserMessage      ItemKind = "user_message"
+	ItemSteerMessage     ItemKind = "steer_message"
 	ItemAssistantMessage ItemKind = "assistant_message"
 	ItemThinking         ItemKind = "thinking"
 	ItemToolCall         ItemKind = "tool_call"

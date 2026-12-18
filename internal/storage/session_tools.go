@@ -98,6 +98,10 @@ func SessionStateLabel(sess protocol.Session) string {
 	return "idle"
 }
 
+// messageKinds lists the item kinds the session tools count, page, and search as messages:
+// the user's prompts and mid-turn steering messages, and the assistant's replies.
+const messageKinds = `'user_message', 'steer_message', 'assistant_message'`
+
 const sessionSummarySelect = `
 SELECT
 	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,
@@ -108,7 +112,7 @@ SELECT
 	COALESCE(CASE WHEN w.id = ? THEN '' ELSE w.name END, ''),
 	COALESCE(CASE WHEN w.id = ? THEN '' ELSE w.root_path END, ''),
 	(SELECT COUNT(*) FROM items i WHERE i.session_id = s.id),
-	(SELECT COUNT(*) FROM items i WHERE i.session_id = s.id AND i.kind IN ('user_message', 'assistant_message'))
+	(SELECT COUNT(*) FROM items i WHERE i.session_id = s.id AND i.kind IN (` + messageKinds + `))
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id`
 
@@ -327,7 +331,7 @@ FROM timeline WHERE id = ?`, q.SessionID, itemID)
 
 	viewFilter := ""
 	if view == "messages" {
-		viewFilter = `kind IN ('user_message', 'assistant_message')`
+		viewFilter = `kind IN (` + messageKinds + `)`
 	}
 
 	backward := q.Tail || q.BeforePosition != nil
@@ -558,7 +562,7 @@ func searchSessionMessagesTx(tx *sql.Tx, sessionID string, terms []string, limit
 	// unrelated JSON payloads, then verify full Unicode case-insensitive matches on decoded text in Go.
 	const maxMessagesScannedPerSession = 2000
 	var where strings.Builder
-	where.WriteString(`kind IN ('user_message', 'assistant_message')`)
+	where.WriteString(`kind IN (` + messageKinds + `)`)
 	args := []any{sessionID}
 	for _, t := range terms {
 		if isASCII(t) {

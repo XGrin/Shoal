@@ -305,6 +305,11 @@ func (s *session) Cancel(_ context.Context) error {
 	})
 }
 
+// Steer is not provided by this adapter; Capabilities.Steer is false for ACP.
+func (s *session) Steer(context.Context, string) error {
+	return harness.ErrSteerUnsupported
+}
+
 // RespondApproval follows Zeron's strict ACP permission selection:
 // Approve selects ONLY allow_once (never allow_always); Deny selects reject_once -> reject_always -> cancelled.
 func (s *session) RespondApproval(_ context.Context, correlationID string, approve bool) error {

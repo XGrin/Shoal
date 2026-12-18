@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/engine"
+	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/projectdir"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/rpcclient"
@@ -1085,6 +1086,22 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		}
 		c.sendResult(req.ID, res)
 
+	case protocol.MethodTurnSteer:
+		var p protocol.TurnSteerParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid turn.steer params")
+			return
+		}
+		// The provider answers in its own time, so a slow one must not block sibling RPCs.
+		go func(id json.RawMessage, params protocol.TurnSteerParams) {
+			res, err := c.srv.eng.SteerTurn(c.ctx, params)
+			if err != nil {
+				c.sendMappedError(id, err)
+				return
+			}
+			c.sendResult(id, res)
+		}(req.ID, p)
+
 	case protocol.MethodTurnCancel:
 		var p protocol.TurnCancelParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
@@ -1245,7 +1262,8 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeCursorExpired, err.Error())
 	case errors.Is(err, engine.ErrProviderUnavailable):
 		c.sendError(id, protocol.ErrCodeProviderUnavailable, err.Error())
-	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
+	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput),
+		errors.Is(err, harness.ErrSteerUnsupported), errors.Is(err, engine.ErrTurnNotStarted), errors.Is(err, engine.ErrTurnCancelling):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:
 		// Never leak raw OS paths, subprocess stderr, or internal stack traces over RPC.

@@ -109,7 +109,7 @@ func (e *Engine) handoffPrompt(sess protocol.Session, turnID, cwd, prompt string
 			case it.Kind == protocol.ItemAssistantMessage && !answer:
 				answer = true
 				priority = append(priority, i)
-			case it.Kind == protocol.ItemUserMessage:
+			case it.Kind == protocol.ItemUserMessage || it.Kind == protocol.ItemSteerMessage:
 				requests = append(requests, i)
 			default:
 				rest = append(rest, i)
