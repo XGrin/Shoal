@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -1374,6 +1375,129 @@ func TestJumpToLatestPillNeverOverlapsComposerControls(t *testing.T) {
 	}
 	if jumpRect.Y+jumpRect.H > modelRect.Y {
 		t.Fatalf("Jump-to-latest pill overlaps model selector: jump=%+v model=%+v", jumpRect, modelRect)
+	}
+}
+
+func TestComposerSettingsPersistPerSession(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	hostID := mock.Hosts()[0].ID
+	wss := mock.Workspaces(hostID)
+	ctx := context.Background()
+	create := func() client.Session {
+		t.Helper()
+		sess, err := mock.CreateSession(ctx, hostID, wss[0].ID, client.ProviderCodex, "gpt-5.4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess
+	}
+	sessA, sessB := create(), create()
+	app := NewApp(mock, Options{Lang: LangZH, Theme: ThemeDark})
+	tt := newUITester(t, app.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	effortIndex := func() int {
+		levels := app.effortLevelsFor(app.chatTargetHostPeek(), client.Provider(app.provider.Peek()), app.model.Peek())
+		return effortIndexForLevels(app.reasoningEffort.Peek(), levels)
+	}
+	stored := func(key client.SessionKey) client.Session {
+		t.Helper()
+		sess, _, _, err := mock.SessionDetail(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess
+	}
+	open := func(key client.SessionKey) {
+		t.Helper()
+		app.selectSession(key, false)
+		settleFrames(tt)
+	}
+
+	// A session without a stored level opens at the model default.
+	open(sessA.Key())
+	if got := effortIndex(); got != 2 {
+		t.Fatalf("session A opened at effort %d, want the gpt-5.4 default High", got)
+	}
+
+	// Raising A to Max stores it on A only.
+	app.modelMenuOpen.Set(true)
+	settleFrames(tt)
+	if err := tt.Focus("Reasoning effort slider"); err != nil {
+		t.Fatalf("focus reasoning effort slider: %v", err)
+	}
+	tt.Key(0, myui.KeyRight)
+	tt.Frame()
+	app.modelMenuOpen.Set(false)
+	settleFrames(tt)
+	if got := stored(sessA.Key()).ReasoningEffort; got != "max" {
+		t.Fatalf("session A stored effort %q, want max", got)
+	}
+	if got := stored(sessB.Key()).ReasoningEffort; got != "" {
+		t.Fatalf("session B effort changed to %q without being touched", got)
+	}
+
+	// Switching restores each session's own level; nothing was sent.
+	open(sessB.Key())
+	if got := effortIndex(); got != 2 {
+		t.Fatalf("session B restored effort %d, want its own High", got)
+	}
+	open(sessA.Key())
+	if got := effortIndex(); got != 3 {
+		t.Fatalf("session A restored effort %d, want Max", got)
+	}
+
+	// A model picked without sending is stored with it, and its name keeps the level.
+	app.modelMenuOpen.Set(true)
+	app.modelPickerTab.Set(string(client.ProviderCodex))
+	settleFrames(tt)
+	if err := tt.Click("gpt-5.4-mini"); err != nil {
+		t.Fatalf("pick gpt-5.4-mini: %v", err)
+	}
+	settleFrames(tt)
+	if got := stored(sessA.Key()); got.Model != "gpt-5.4-mini" || got.ReasoningEffort != "max" {
+		t.Fatalf("session A stored %+v, want gpt-5.4-mini at max", got)
+	}
+	open(sessB.Key())
+	if got := app.model.Peek(); got != "gpt-5.4" {
+		t.Fatalf("session B model %q, want gpt-5.4", got)
+	}
+	open(sessA.Key())
+	if got := app.model.Peek(); got != "gpt-5.4-mini" {
+		t.Fatalf("session A model %q after switching back, want gpt-5.4-mini", got)
+	}
+	if got := effortIndex(); got != 3 {
+		t.Fatalf("session A effort %d after switching back, want Max", got)
+	}
+
+	// A permission mode picked without sending is stored too.
+	app.permMenuOpen.Set(true)
+	settleFrames(tt)
+	if err := tt.Click("自动接受编辑"); err != nil {
+		t.Fatalf("pick workspace-write: %v", err)
+	}
+	settleFrames(tt)
+	if got := stored(sessA.Key()).PermissionMode; got != client.PermWorkspaceWrite {
+		t.Fatalf("session A stored permission %q, want workspace-write", got)
+	}
+	open(sessB.Key())
+	if got := app.permission.Peek(); got != string(client.PermAsk) {
+		t.Fatalf("session B permission %q, want ask", got)
+	}
+	open(sessA.Key())
+	if got := app.permission.Peek(); got != string(client.PermWorkspaceWrite) {
+		t.Fatalf("session A permission %q after switching back, want workspace-write", got)
+	}
+
+	// A level another device stores for the open session moves the slider.
+	low := "low"
+	if err := mock.UpdateSession(ctx, sessA.Key(), protocol.SessionUpdateParams{ReasoningEffort: &low}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := effortIndex(); got != 0 {
+		t.Fatalf("effort %d after another device stored low, want Low", got)
 	}
 }
 

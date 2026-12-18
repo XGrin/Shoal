@@ -396,15 +396,23 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 		}
 		sess.PermissionMode = *params.PermissionMode
 	}
+	if params.ReasoningEffort != nil {
+		if len(*params.ReasoningEffort) > protocol.MaxReasoningEffortLen {
+			return protocol.Session{}, nil, fmt.Errorf("%w: reasoning effort exceeds %d characters", ErrInvalidInput, protocol.MaxReasoningEffortLen)
+		}
+		sess.ReasoningEffort = *params.ReasoningEffort
+	}
 	now := time.Now().UTC()
-	metadataOnly := (params.Title != nil || params.GitHub != nil) && params.Status == nil && params.Model == nil && params.PermissionMode == nil
+	// Title, links and composer selections describe the conversation without advancing it,
+	// so they keep the session's place in the directory; only a status change touches it.
+	metadataOnly := params.Status == nil
 	if !metadataOnly {
 		sess.UpdatedAt = now
 	}
 
 	if _, err := tx.Exec(
-		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, updated_at = ?, context_tokens = ?, context_window = ? WHERE id = ?`,
-		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.UpdatedAt.UnixMilli(), sess.Usage.Tokens, sess.Usage.Window, sess.ID,
+		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, reasoning_effort = ?, updated_at = ?, context_tokens = ?, context_window = ? WHERE id = ?`,
+		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.ReasoningEffort, sess.UpdatedAt.UnixMilli(), sess.Usage.Tokens, sess.Usage.Window, sess.ID,
 	); err != nil {
 		return protocol.Session{}, nil, err
 	}
@@ -564,7 +572,7 @@ func (s *Store) ListSessionsByParams(params protocol.SessionListParams) ([]proto
 	const selectPrefix = `
 SELECT
 	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,
-	s.model, s.permission_mode, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window, s.github,
+	s.model, s.permission_mode, s.reasoning_effort, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window, s.github,
 	COALESCE((SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	COALESCE((SELECT t.state FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL)
@@ -617,11 +625,11 @@ func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
 	err := tx.QueryRow(`
-SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, title, status, last_seq, created_at, updated_at, context_tokens, context_window, github
+SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, reasoning_effort, title, status, last_seq, created_at, updated_at, context_tokens, context_window, github
 FROM sessions WHERE id = ?`, sessionID,
 	).Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
-		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
+		&sess.Model, &sess.PermissionMode, &sess.ReasoningEffort, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, (*linkList)(&sess.GitHub),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -669,7 +677,7 @@ func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 	var waiting bool
 	if err := rows.Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
-		&sess.Model, &sess.PermissionMode, &sess.Title, &sess.Status,
+		&sess.Model, &sess.PermissionMode, &sess.ReasoningEffort, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, (*linkList)(&sess.GitHub),
 		&activeTurnID, &activeTurnState, &waiting,
 	); err != nil {

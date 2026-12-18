@@ -390,6 +390,55 @@ func (a *App) composerSendOptions(hostID string) client.SendOptions {
 	return opts
 }
 
+// sessionSettingsClient stores the composer selections of an existing session without a turn.
+type sessionSettingsClient interface {
+	UpdateSession(context.Context, client.SessionKey, protocol.SessionUpdateParams) error
+}
+
+// restoreReasoningEffort shows the level the Engine holds for the session: by name when the
+// composer's model offers it, otherwise at the model's declared default.
+func (a *App) restoreReasoningEffort(sess client.Session) {
+	h := a.hostByIDPeek(sess.HostID)
+	prov, model := client.Provider(a.provider.Peek()), a.model.Peek()
+	levels := a.effortLevelsFor(h, prov, model)
+	idx := resolveEffortIndexForModel(levels, sess.ReasoningEffort, a.modelInfoFor(h, prov, model).DefaultReasoningEffort)
+	a.reasoningEffort.Set(float64(idx))
+}
+
+// effortValueFor names the slider's level as the given model lists it.
+func (a *App) effortValueFor(h client.Host, prov client.Provider, model string) string {
+	return effortValueAt(a.effortLevelsFor(h, prov, model), a.reasoningEffort.Peek())
+}
+
+// persistComposerSettings stores the model, permission mode and reasoning effort the composer
+// shows for the open session, so switching sessions and other devices restore them. A draft has
+// no session yet: its first turn stores the selection. A model from another provider stays local
+// until a turn moves the session to that provider.
+func (a *App) persistComposerSettings() {
+	saver, ok := a.client.(sessionSettingsClient)
+	key := a.activeKey.Peek()
+	if !ok || key.SessionID == "" || client.Provider(a.provider.Peek()) != a.activeSess.Peek().Provider {
+		return
+	}
+	h := a.chatTargetHostPeek()
+	prov := client.Provider(a.provider.Peek())
+	model := a.model.Peek()
+	perm := a.resolveComposerPermission(h, prov, a.activeSess.Peek(), client.PermissionMode(a.permission.Peek()))
+	effort := ""
+	if a.modelSupportsEffort(h, prov, model) {
+		effort = a.effortValueFor(h, prov, model)
+	}
+	params := protocol.SessionUpdateParams{Model: &model, PermissionMode: &perm, ReasoningEffort: &effort}
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := saver.UpdateSession(ctx, key, params); err != nil {
+			return func() { a.setClientErr(err) }
+		}
+		return nil
+	})
+}
+
 func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, workspaceID string, snapshot composerDraftSnapshot, location client.SessionLocation) {
 	draft := snapshot.text
 	if a.lane == nil {

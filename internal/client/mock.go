@@ -409,6 +409,40 @@ func (m *MockClient) CreateSession(_ context.Context, hostID, workspaceID string
 	return copySess, nil
 }
 
+// UpdateSession applies the composer selections an existing session keeps without a turn,
+// then announces the session the way the Engine's session.updated event does.
+func (m *MockClient) UpdateSession(_ context.Context, key SessionKey, params protocol.SessionUpdateParams) error {
+	m.mu.Lock()
+	host, ok := m.hostLocked(key.HostID)
+	if !ok {
+		m.mu.Unlock()
+		return ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return ErrHostOffline
+	}
+	s, ok := m.sessions[key]
+	if !ok {
+		m.mu.Unlock()
+		return ErrSessionNotFound
+	}
+	if params.Model != nil {
+		s.Model = *params.Model
+	}
+	if params.PermissionMode != nil {
+		s.PermissionMode = *params.PermissionMode
+	}
+	if params.ReasoningEffort != nil {
+		s.ReasoningEffort = *params.ReasoningEffort
+	}
+	copySess := *s
+	m.mu.Unlock()
+
+	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &copySess})
+	return nil
+}
+
 func (m *MockClient) DeleteSession(_ context.Context, key SessionKey) error {
 	m.mu.Lock()
 	host, ok := m.hostLocked(key.HostID)
@@ -492,6 +526,9 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	}
 	if opts.PermissionMode != "" {
 		s.PermissionMode = opts.PermissionMode
+	}
+	if opts.ReasoningEffort != "" {
+		s.ReasoningEffort = opts.ReasoningEffort
 	}
 	if strings.HasPrefix(s.Title, "新会话") {
 		runes := []rune(trimmed)

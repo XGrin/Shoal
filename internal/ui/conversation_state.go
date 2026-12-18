@@ -395,6 +395,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		a.permission.Set(string(client.PermAsk))
 	}
 	a.normalizePermissionFor(a.chatTargetHostPeek(), client.Provider(a.provider.Peek()), sess)
+	a.restoreReasoningEffort(sess)
 	a.unseenSinceScroll.Set(0)
 	a.activeSeq = a.client.SessionSeq(key)
 	a.hasMoreItems.Set(a.client.SessionHasMore(key))
@@ -823,6 +824,11 @@ func (a *App) applyEvent(ev client.Event) {
 				}
 			}
 			a.setActiveSession(a.normalizeVisibleSessionError(*ev.Session))
+			// Follow a level another device picked while the slider still shows what the session had.
+			if prev.ReasoningEffort != ev.Session.ReasoningEffort &&
+				a.effortValueFor(a.hostByIDPeek(ev.HostID), prev.Provider, a.sessionModel(prev)) == prev.ReasoningEffort {
+				a.restoreReasoningEffort(*ev.Session)
+			}
 			switch ev.Session.State {
 			case client.SessionIdle, client.SessionError, client.SessionWaitingSubagents:
 				for _, r := range a.rows.Peek() {
