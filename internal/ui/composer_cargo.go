@@ -63,7 +63,7 @@ type queueWait uint8
 const (
 	queueHeld         queueWait = iota // nothing sends the head on its own: it is in flight, or its send failed
 	queueAfterTurn                     // the head follows the current turn
-	queueInterrupting                  // "Send now" is cancelling the current turn for the head
+	queueInterrupting                  // a "Send now" cancel is in flight; whatever is queued goes out at the turn boundary it brings
 )
 
 type composerShared struct {
@@ -398,7 +398,10 @@ func (a *App) cargoView() {
 
 func (c *composerState) setQueue(key client.SessionKey, q []queuedMessage) {
 	if len(q) == 0 {
-		delete(c.waiting, key)
+		// A cancel in flight outlives the queue that asked for it: it ends at the turn boundary.
+		if c.waiting[key] != queueInterrupting {
+			delete(c.waiting, key)
+		}
 		delete(c.queues, key)
 	} else {
 		c.queues[key] = q
@@ -428,18 +431,20 @@ func (c *composerState) setWaiting(key client.SessionKey, w queueWait) {
 // before the new turn starts must never dispatch the next message.
 func (a *App) advanceQueue(sess client.Session) {
 	key := sess.Key()
-	if len(a.compose.queues[key]) == 0 {
-		return
-	}
 	if sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval {
-		if a.compose.waiting[key] == queueHeld {
+		if len(a.compose.queues[key]) > 0 && a.compose.waiting[key] == queueHeld {
 			a.compose.setWaiting(key, queueAfterTurn)
 		}
 		return
 	}
-	// A "Send now" cancel ended the turn: the head follows as after any other turn.
+	// The turn ended, by a "Send now" cancel or by itself. That cancel ends here whether
+	// or not the message that asked for it is still queued.
 	if a.compose.waiting[key] == queueInterrupting {
 		a.compose.setWaiting(key, queueAfterTurn)
+	}
+	if len(a.compose.queues[key]) == 0 {
+		a.compose.setWaiting(key, queueHeld)
+		return
 	}
 	if a.compose.waiting[key] == queueHeld || a.compose.isSending(key) {
 		return

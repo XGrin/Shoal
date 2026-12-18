@@ -192,7 +192,10 @@ func (a *App) sendMessage() {
 		a.commitActiveSessionForInteraction()
 		st := a.activeSess.Peek().State
 		if st == client.SessionRunning || st == client.SessionWaitingApproval {
-			a.compose.setWaiting(key, queueAfterTurn)
+			// A cancel already in flight keeps the new message waiting for the boundary it brings.
+			if a.compose.waiting[key] == queueHeld {
+				a.compose.setWaiting(key, queueAfterTurn)
+			}
 			a.client.SaveDraft(key, "")
 			a.compose.setQueue(key, append(slices.Clone(a.compose.queues[key]), queuedMessage{
 				id:    a.compose.nextQueueID(),

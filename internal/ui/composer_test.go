@@ -463,6 +463,83 @@ func TestComposerQueueSendNow(t *testing.T) {
 	}
 }
 
+func TestComposerQueueSendNowOutlivesEmptyQueue(t *testing.T) {
+	c := &queueClient{Client: client.NewMockClient(client.MockOptions{}), cancels: make(chan client.SessionKey, 4)}
+	a := NewApp(c, Options{Lang: LangZH})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+	queue := func(text string) {
+		t.Helper()
+		a.draft.Set(text)
+		a.sendMessage()
+		settleFrames(tt)
+	}
+	sendNow := func() {
+		t.Helper()
+		tt.ClickAt(queuedControls(t, tt, "立即发送")[0].Bounds.Center())
+		settleFrames(tt)
+		waitForUI(t, tt, time.Second, "turn cancel", func() bool { return len(c.cancels) == 1 })
+		<-c.cancels
+	}
+	idle := func() {
+		t.Helper()
+		sess.State = client.SessionIdle
+		a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
+		settleFrames(tt)
+	}
+	running := func() {
+		t.Helper()
+		sess.State = client.SessionRunning
+		a.setActiveSession(sess)
+		settleFrames(tt)
+	}
+
+	queue("one")
+	sendNow()
+	if err := tt.Click("撤回"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if len(a.compose.queues[key]) != 0 || tt.HasText("立即发送") {
+		t.Fatalf("withdrawing the message did not empty the queue: %+v", a.compose.queues[key])
+	}
+	// A message queued while that cancel is in flight cannot ask for another.
+	queue("two")
+	if buttons := queuedControls(t, tt, "立即发送"); len(buttons) != 1 || !buttons[0].Disabled {
+		t.Fatalf("Send now must stay off while the earlier cancel is in flight: %+v", buttons)
+	}
+	tt.ClickAt(queuedControls(t, tt, "立即发送")[0].Bounds.Center())
+	tt.Frame()
+	if len(c.cancels) != 0 {
+		t.Fatal("Send now cancelled the turn again while the first cancel was in flight")
+	}
+	idle()
+	if len(c.sends) != 1 || c.sends[0] != "two" {
+		t.Fatalf("wrong message sent after the cancel: %q", c.sends)
+	}
+	c.sendDone(nil)
+	settleFrames(tt)
+
+	// A cancel that lands with nothing queued leaves a later turn free to send now.
+	running()
+	queue("three")
+	sendNow()
+	if err := tt.Click("撤回"); err != nil {
+		t.Fatal(err)
+	}
+	idle()
+	running()
+	queue("four")
+	if buttons := queuedControls(t, tt, "立即发送"); len(buttons) != 1 || buttons[0].Disabled {
+		t.Fatalf("Send now must be available again once the earlier cancel landed: %+v", buttons)
+	}
+}
+
 func TestComposerQueueEditReturnsToComposer(t *testing.T) {
 	c := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
 	a := NewApp(c, Options{Lang: LangZH})
