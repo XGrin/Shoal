@@ -400,9 +400,20 @@ type sessionSettingsClient interface {
 func (a *App) restoreReasoningEffort(sess client.Session) {
 	h := a.hostByIDPeek(sess.HostID)
 	prov, model := client.Provider(a.provider.Peek()), a.model.Peek()
-	levels := a.effortLevelsFor(h, prov, model)
-	idx := resolveEffortIndexForModel(levels, sess.ReasoningEffort, a.modelInfoFor(h, prov, model).DefaultReasoningEffort)
-	a.reasoningEffort.Set(float64(idx))
+	a.reasoningEffort.Set(float64(a.effortIndexForSession(h, prov, model, sess.ReasoningEffort)))
+}
+
+// effortIndexForSession resolves the slider step a session's stored level means for a model:
+// by name when the model lists it, otherwise the model's default.
+func (a *App) effortIndexForSession(h client.Host, prov client.Provider, model, stored string) int {
+	return resolveEffortIndexForModel(a.effortLevelsFor(h, prov, model), stored, a.modelInfoFor(h, prov, model).DefaultReasoningEffort)
+}
+
+// sliderFollowsSession reports whether the slider shows the level the session's stored value
+// means for the session's model, so a change from the Engine may move it.
+func (a *App) sliderFollowsSession(h client.Host, sess client.Session) bool {
+	prov, model := sess.Provider, a.sessionModel(sess)
+	return effortIndexForLevels(a.reasoningEffort.Peek(), a.effortLevelsFor(h, prov, model)) == a.effortIndexForSession(h, prov, model, sess.ReasoningEffort)
 }
 
 // effortValueFor names the slider's level as the given model lists it.

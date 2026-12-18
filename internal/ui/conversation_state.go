@@ -824,9 +824,11 @@ func (a *App) applyEvent(ev client.Event) {
 				}
 			}
 			a.setActiveSession(a.normalizeVisibleSessionError(*ev.Session))
-			// Follow a level another device picked while the slider still shows what the session had.
-			if prev.ReasoningEffort != ev.Session.ReasoningEffort &&
-				a.effortValueFor(a.hostByIDPeek(ev.HostID), prev.Provider, a.sessionModel(prev)) == prev.ReasoningEffort {
+			// Follow a level or model another device picked while the slider still shows what the
+			// session had, so the level is resolved against the model the session now uses.
+			h := a.hostByIDPeek(ev.HostID)
+			if (prev.ReasoningEffort != ev.Session.ReasoningEffort || prev.Provider != ev.Session.Provider || prev.Model != ev.Session.Model) &&
+				a.sliderFollowsSession(h, prev) {
 				a.restoreReasoningEffort(*ev.Session)
 			}
 			switch ev.Session.State {

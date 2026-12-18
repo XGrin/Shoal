@@ -1378,6 +1378,30 @@ func TestJumpToLatestPillNeverOverlapsComposerControls(t *testing.T) {
 	}
 }
 
+// proModel lists a finer reasoning level set than the seeded Codex models, so a level
+// re-resolved for it differs from a slider index that was merely kept.
+var proModel = client.ModelInfo{
+	ID: "gpt-5.4-pro", DisplayName: "gpt-5.4-pro",
+	SupportedReasoningEffort: []string{"minimal", "low", "medium", "high", "max"}, DefaultReasoningEffort: "high",
+}
+
+// proCatalogClient is a MockClient whose Codex catalog also lists proModel.
+type proCatalogClient struct{ *client.MockClient }
+
+func (c *proCatalogClient) Hosts() []client.Host {
+	hosts := c.MockClient.Hosts()
+	for i := range hosts {
+		caps := slices.Clone(hosts[i].Providers)
+		for j := range caps {
+			if caps[j].Provider == client.ProviderCodex {
+				caps[j].ModelCatalog = append(caps[j].ModelCatalog.Clone(), proModel)
+			}
+		}
+		hosts[i].Providers = caps
+	}
+	return hosts
+}
+
 func TestComposerSettingsPersistPerSession(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{})
 	hostID := mock.Hosts()[0].ID
@@ -1392,7 +1416,7 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 		return sess
 	}
 	sessA, sessB := create(), create()
-	app := NewApp(mock, Options{Lang: LangZH, Theme: ThemeDark})
+	app := NewApp(&proCatalogClient{mock}, Options{Lang: LangZH, Theme: ThemeDark})
 	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
@@ -1498,6 +1522,34 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 	settleFrames(tt)
 	if got := effortIndex(); got != 0 {
 		t.Fatalf("effort %d after another device stored low, want Low", got)
+	}
+
+	// A model picked on another device of the same provider replaces the composer's model, and
+	// the slider re-resolves the stored level against that model's levels.
+	pro := "gpt-5.4-pro"
+	if err := mock.UpdateSession(ctx, sessA.Key(), protocol.SessionUpdateParams{Model: &pro}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := app.model.Peek(); got != pro {
+		t.Fatalf("model %q after another device picked %s on the open session", got, pro)
+	}
+	// gpt-5.4-pro lists minimal, low, medium, high, max: low is the second step.
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("effort %d after another device switched the open session to %s, want Low at 1", got, pro)
+	}
+
+	// A session still at its model default follows a level another device stores.
+	open(sessB.Key())
+	if got := effortIndex(); got != 2 {
+		t.Fatalf("session B opened at effort %d, want the default High", got)
+	}
+	if err := mock.UpdateSession(ctx, sessB.Key(), protocol.SessionUpdateParams{ReasoningEffort: &low}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := effortIndex(); got != 0 {
+		t.Fatalf("effort %d after another device stored low for a session at its default, want Low", got)
 	}
 }
 
