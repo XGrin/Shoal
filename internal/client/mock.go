@@ -22,6 +22,8 @@ var (
 	ErrProviderUnavailable   = errors.New("provider adapter is not available on this host")
 	ErrNoActiveTurn          = errors.New("session has no active turn")
 	ErrSteerUnsupported      = errors.New("agent does not support steering a running turn")
+	ErrSteerUndelivered      = errors.New("the steering message was not delivered")
+	ErrSteerPending          = errors.New("the steering message is recorded with delivery unconfirmed")
 	ErrWorkspaceRequired     = errors.New("add a project workspace before creating a session")
 	ErrEngineIdentityChanged = errors.New("engine identity changed; re-pair required")
 )
@@ -54,6 +56,7 @@ type MockClient struct {
 	subs            map[uint64]func(Event)
 	nextSub         uint64
 	nextID          atomic.Int64
+	steered         map[string]struct{} // request IDs already answered, replayed like the Engine's
 }
 
 // NewMockClient builds a populated Phase 1 prototype data store.
@@ -70,6 +73,7 @@ func NewMockClient(opts MockOptions) *MockClient {
 		activeCancel:    make(map[SessionKey]context.CancelFunc),
 		cleanupSettings: make(map[string]WorktreeCleanupSettings),
 		subs:            make(map[uint64]func(Event)),
+		steered:         make(map[string]struct{}),
 	}
 	m.nextID.Store(5000)
 	m.seed()
@@ -741,21 +745,25 @@ func (m *MockClient) CancelTurn(_ context.Context, key SessionKey) error {
 	return nil
 }
 
-func (m *MockClient) SteerTurn(_ context.Context, key SessionKey, turnID, text string) error {
+func (m *MockClient) SteerTurn(_ context.Context, key SessionKey, turnID, text, requestID string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
 	}
-	item, err := m.steerLocked(key, turnID, text)
+	item, err := m.steerLocked(key, turnID, text, requestID)
 	if err != nil {
 		return err
+	}
+	if item.ID == "" {
+		return nil
 	}
 	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: item.ID, Item: &item})
 	return nil
 }
 
-// steerLocked appends the steering message to the session's running turn and returns a copy.
-func (m *MockClient) steerLocked(key SessionKey, turnID, text string) (Item, error) {
+// steerLocked appends the steering message to the session's running turn and returns a copy;
+// a repeated request ID is a replay and returns an empty Item.
+func (m *MockClient) steerLocked(key SessionKey, turnID, text, requestID string) (Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	host, ok := m.hostLocked(key.HostID)
@@ -770,10 +778,16 @@ func (m *MockClient) steerLocked(key SessionKey, turnID, text string) (Item, err
 		return Item{}, ErrSessionNotFound
 	}
 	if (s.State != SessionRunning && s.State != SessionWaitingApproval) || (turnID != "" && turnID != s.ActiveTurnID) {
-		return Item{}, ErrNoActiveTurn
+		return Item{}, fmt.Errorf("%w: %w", ErrSteerUndelivered, ErrNoActiveTurn)
 	}
 	if !host.Capability(s.Provider).Steer {
-		return Item{}, ErrSteerUnsupported
+		return Item{}, fmt.Errorf("%w: %w", ErrSteerUndelivered, ErrSteerUnsupported)
+	}
+	if requestID != "" {
+		if _, done := m.steered[requestID]; done {
+			return Item{}, nil
+		}
+		m.steered[requestID] = struct{}{}
 	}
 	item := &Item{
 		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),

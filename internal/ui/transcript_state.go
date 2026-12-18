@@ -329,9 +329,13 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 	a.setTranscriptRows(rows)
 	if a.pendingRiseKey == cur {
 		for i := len(rows) - 1; i >= 0; i-- {
-			if rows[i].kind == client.ItemUserMessage {
-				// Ignore stale reload snapshots sampled before sendMessage() created the new prompt.
-				if rows[i].id != a.pendingRisePrevUserID {
+			if isUserMessage(rows[i].kind) {
+				// Ignore stale reload snapshots sampled before sendMessage() created the new prompt:
+				// their last user message is the one seen at dispatch, or a steering message of
+				// that same turn recorded after it. The prompt is the first user message of a
+				// new turn.
+				prev := a.rowByID[a.pendingRisePrevUserID]
+				if (prev == nil || prev.turnID != rows[i].turnID) && rows[i].id != a.pendingRisePrevUserID {
 					a.pendingRiseKey = client.SessionKey{}
 					a.pendingRisePrevUserID = ""
 					a.startRise(i)
@@ -567,7 +571,7 @@ func (a *App) appendRunwayIfRisen(out []*transcriptRow) []*transcriptRow {
 func (a *App) lastUserRowIDPeek() string {
 	rows := a.rows.Peek()
 	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].kind == client.ItemUserMessage {
+		if isUserMessage(rows[i].kind) {
 			return rows[i].id
 		}
 	}

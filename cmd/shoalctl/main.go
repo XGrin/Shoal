@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -263,12 +264,16 @@ func main() {
 			}
 			res, err := c.SteerTurn(ctx, protocol.TurnSteerParams{
 				SessionID: args[2],
+				RequestID: fmt.Sprintf("ctl-%d", time.Now().UnixNano()),
 				Text:      strings.Join(args[3:], " "),
 			})
 			if err != nil {
 				fatal(err)
 			}
 			printJSON(res)
+			if res.Item.Status == protocol.SteerStatusPending {
+				fatal(errors.New("the steering message is recorded; whether the agent took it is unconfirmed"))
+			}
 		case "cancel":
 			res, err := c.CancelTurn(ctx, protocol.TurnCancelParams{SessionID: args[2]})
 			if err != nil {

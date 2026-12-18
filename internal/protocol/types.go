@@ -262,6 +262,13 @@ const (
 // ItemKind identifies structured transcript items persisted in SQLite.
 type ItemKind string
 
+// Status values of a steer_message item: the Engine records it pending before asking
+// the agent and completes it once the agent took it.
+const (
+	SteerStatusPending   = "pending"
+	SteerStatusCompleted = "completed"
+)
+
 const (
 	ItemUserMessage      ItemKind = "user_message"
 	ItemSteerMessage     ItemKind = "steer_message"
@@ -728,14 +735,18 @@ type TurnStartResult struct {
 }
 
 // TurnSteerParams injects Text into the session's active turn. A TurnID, when set, must
-// name that turn so a message meant for one turn never lands in its successor.
+// name that turn so a message meant for one turn never lands in its successor. A RequestID
+// identifies one attempt: repeating it replays the recorded outcome instead of delivering again.
 type TurnSteerParams struct {
 	SessionID string `json:"session_id"`
 	TurnID    string `json:"turn_id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 	Text      string `json:"text"`
 }
 
-// TurnSteerResult returns the persisted steer_message item, already visible in the transcript.
+// TurnSteerResult returns the steer_message item. Its status is "completed" once the agent
+// took the message, and "pending" while that is unconfirmed, in which case it is journaled
+// but no message.created event announces it yet.
 type TurnSteerResult struct {
 	Item    Item  `json:"item"`
 	LastSeq int64 `json:"last_seq"`

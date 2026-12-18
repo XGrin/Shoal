@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -77,10 +78,10 @@ func TestEngineClientSteersRunningTurn(t *testing.T) {
 	}
 
 	running := open(client.ProviderPi)
-	if err := c.SteerTurn(ctx, running.Key(), "turn-other", "x"); err == nil {
-		t.Fatal("steering another turn must fail")
+	if err := c.SteerTurn(ctx, running.Key(), "turn-other", "x", "steer-1"); !errors.Is(err, client.ErrSteerUndelivered) {
+		t.Fatalf("steering another turn must be reported as undelivered, got %v", err)
 	}
-	if err := c.SteerTurn(ctx, running.Key(), running.ActiveTurnID, "别改测试，只改实现"); err != nil {
+	if err := c.SteerTurn(ctx, running.Key(), running.ActiveTurnID, "别改测试，只改实现", "steer-2"); err != nil {
 		t.Fatalf("SteerTurn: %v", err)
 	}
 	waitFor(t, 5*time.Second, "steer item", func() bool { return len(steerItems(running.Key())) == 1 })
@@ -109,14 +110,56 @@ func TestEngineClientSteersRunningTurn(t *testing.T) {
 		}
 	}
 
+	// An agent that refuses the message leaves nothing in the transcript, and the refusal
+	// reaches the client as undelivered, without the agent's own reason.
+	providerSession.closeMu.Lock()
+	providerSession.steerErr = fmt.Errorf("%w: /Users/someone/secret: not now", harness.ErrSteerRefused)
+	providerSession.closeMu.Unlock()
+	err = c.SteerTurn(ctx, running.Key(), running.ActiveTurnID, "refused", "steer-3")
+	providerSession.closeMu.Lock()
+	providerSession.steerErr = nil
+	providerSession.closeMu.Unlock()
+	if !errors.Is(err, client.ErrSteerUndelivered) {
+		t.Fatalf("a refusal must be reported as undelivered, got %v", err)
+	}
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeInvalidParams || rpcErr.Message != harness.ErrSteerRefused.Error() {
+		t.Fatalf("unexpected refusal: %v", err)
+	}
+	if items := steerItems(running.Key()); len(items) != 1 {
+		t.Fatalf("a refused steer reached the transcript: %+v", items)
+	}
+
+	// An answer that never comes back leaves the message recorded as pending. The Engine
+	// announces no event for it, so the client puts the item in the transcript itself.
+	providerSession.closeMu.Lock()
+	providerSession.steerErr = errors.New("write: broken pipe")
+	providerSession.closeMu.Unlock()
+	err = c.SteerTurn(ctx, running.Key(), running.ActiveTurnID, "unconfirmed", "steer-4")
+	providerSession.closeMu.Lock()
+	providerSession.steerErr = nil
+	providerSession.closeMu.Unlock()
+	if !errors.Is(err, client.ErrSteerPending) {
+		t.Fatalf("an unconfirmed steer must be reported as pending, got %v", err)
+	}
+	items := steerItems(running.Key())
+	if len(items) != 2 || items[1].Markdown != "unconfirmed" || items[1].Streaming {
+		t.Fatalf("the pending steer item = %+v", items)
+	}
+	// Asking the Engine again with the same request ID replays the pending record.
+	if err := c.SteerTurn(ctx, running.Key(), running.ActiveTurnID, "unconfirmed", "steer-4"); !errors.Is(err, client.ErrSteerPending) {
+		t.Fatalf("replaying the pending request: %v", err)
+	}
+	if items := steerItems(running.Key()); len(items) != 2 {
+		t.Fatalf("a replayed request added another item: %+v", items)
+	}
+
 	// A provider without the capability refuses, and nothing reaches the transcript.
 	plain := open(client.ProviderCodex)
-	if err := c.SteerTurn(ctx, plain.Key(), plain.ActiveTurnID, "x"); err == nil {
-		t.Fatal("steering a provider without the capability must fail")
-	} else {
+	if err := c.SteerTurn(ctx, plain.Key(), plain.ActiveTurnID, "x", ""); !errors.Is(err, client.ErrSteerUndelivered) {
 		var rpcErr *protocol.RPCError
 		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeInvalidParams {
-			t.Fatalf("unexpected refusal: %v", err)
+			t.Fatalf("steering a provider without the capability must fail: %v", err)
 		}
 	}
 	if items := steerItems(plain.Key()); len(items) != 0 {
@@ -131,10 +174,14 @@ func TestEngineClientSteersRunningTurn(t *testing.T) {
 	if _, _, _, err := c.SessionDetail(idle.Key()); err != nil {
 		t.Fatalf("SessionDetail idle: %v", err)
 	}
-	if err := c.SteerTurn(ctx, idle.Key(), "", "x"); err == nil {
-		t.Fatal("steering an idle session must fail")
+	if err := c.SteerTurn(ctx, idle.Key(), "", "x", ""); !errors.Is(err, client.ErrSteerUndelivered) {
+		t.Fatalf("steering an idle session must be reported as undelivered, got %v", err)
 	}
-	if err := c.SteerTurn(ctx, client.SessionKey{HostID: "local", SessionID: "sess-missing"}, "", "x"); err == nil {
-		t.Fatal("steering an unknown session must fail")
+	if err := c.SteerTurn(ctx, client.SessionKey{HostID: "local", SessionID: "sess-missing"}, "", "x", ""); !errors.Is(err, client.ErrSteerUndelivered) {
+		t.Fatalf("steering an unknown session must be reported as undelivered, got %v", err)
+	}
+	// A host that cannot even be reached never got the message.
+	if err := c.SteerTurn(ctx, client.SessionKey{HostID: "host-missing", SessionID: idle.ID}, "", "x", ""); !errors.Is(err, client.ErrSteerUndelivered) {
+		t.Fatalf("steering through a missing host must be reported as undelivered, got %v", err)
 	}
 }

@@ -26,6 +26,7 @@ type stubAdapter struct {
 	release  chan struct{}
 	steer    bool
 	provider protocol.Provider
+	steerErr func() error // when set, Steer answers this instead of taking the message
 }
 
 func (a stubAdapter) Provider() protocol.Provider {
@@ -43,7 +44,7 @@ func (a stubAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.S
 		release = make(chan struct{})
 		close(release)
 	}
-	return &stubSession{events: make(chan harness.Event, 32), approvalCh: make(chan bool, 1), release: release}, nil
+	return &stubSession{events: make(chan harness.Event, 32), approvalCh: make(chan bool, 1), release: release, steerErr: a.steerErr}, nil
 }
 func (a stubAdapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harness.Session, error) {
 	return a.Start(ctx, opts.StartOptions)
@@ -56,6 +57,7 @@ type stubSession struct {
 	closeMu    sync.Mutex
 	closed     bool
 	steers     []string
+	steerErr   func() error
 }
 
 func (s *stubSession) ProviderSessionID() string    { return "stub-1" }
@@ -73,6 +75,9 @@ func (s *stubSession) emit(ev harness.Event) {
 }
 func (s *stubSession) Cancel(_ context.Context) error { return nil }
 func (s *stubSession) Steer(_ context.Context, text string) error {
+	if s.steerErr != nil {
+		return s.steerErr()
+	}
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
 	s.steers = append(s.steers, text)

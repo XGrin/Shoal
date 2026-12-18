@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +16,10 @@ import (
 )
 
 func TestTurnSteerRPC(t *testing.T) {
+	var steerErr error
 	eng, err := engine.Open(engine.Config{
 		DataDir:  t.TempDir(),
-		Adapters: []harness.Adapter{stubAdapter{steer: true}, stubAdapter{provider: protocol.ProviderPi}},
+		Adapters: []harness.Adapter{stubAdapter{steer: true, steerErr: func() error { return steerErr }}, stubAdapter{provider: protocol.ProviderPi}},
 	})
 	if err != nil {
 		t.Fatalf("engine.Open: %v", err)
@@ -92,11 +94,11 @@ func TestTurnSteerRPC(t *testing.T) {
 		t.Fatalf("malformed steer params: %v", err)
 	}
 
-	res, err := c.SteerTurn(ctx, protocol.TurnSteerParams{SessionID: sess.ID, TurnID: turnID, Text: "别改测试，只改实现"})
+	res, err := c.SteerTurn(ctx, protocol.TurnSteerParams{SessionID: sess.ID, TurnID: turnID, RequestID: "steer-1", Text: "别改测试，只改实现"})
 	if err != nil {
 		t.Fatalf("SteerTurn: %v", err)
 	}
-	if res.Item.Kind != protocol.ItemSteerMessage || res.Item.TurnID != turnID {
+	if res.Item.Kind != protocol.ItemSteerMessage || res.Item.TurnID != turnID || res.Item.Status != protocol.SteerStatusCompleted {
 		t.Fatalf("steer result = %+v", res)
 	}
 	var created *protocol.SessionEvent
@@ -116,6 +118,39 @@ func TestTurnSteerRPC(t *testing.T) {
 	snap, err := c.GetSession(ctx, protocol.SessionGetParams{SessionID: sess.ID})
 	if err != nil || snap.Items[len(snap.Items)-1].ID != res.Item.ID {
 		t.Fatalf("snapshot lacks the steer item: %v %+v", err, snap.Items)
+	}
+	lastItem := len(snap.Items)
+	// The request ID replays the same delivery.
+	if again, err := c.SteerTurn(ctx, protocol.TurnSteerParams{SessionID: sess.ID, TurnID: turnID, RequestID: "steer-1", Text: "别改测试，只改实现"}); err != nil || again.Item.ID != res.Item.ID {
+		t.Fatalf("replayed steer = %+v (%v), want %+v", again, err, res)
+	}
+
+	// An agent that answers with a refusal is reported as such, by the Engine's own words,
+	// and the message is neither journaled nor kept as a record of the request.
+	steerErr = fmt.Errorf("%w: /home/agent/.pi: extension commands cannot be queued", harness.ErrSteerRefused)
+	_, err = c.SteerTurn(ctx, protocol.TurnSteerParams{SessionID: sess.ID, TurnID: turnID, RequestID: "steer-2", Text: "refused"})
+	steerErr = nil
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeInvalidParams || rpcErr.Message != harness.ErrSteerRefused.Error() {
+		t.Fatalf("a refusal must be reported without the agent's reason: %v", err)
+	}
+	if snap, err = c.GetSession(ctx, protocol.SessionGetParams{SessionID: sess.ID}); err != nil || len(snap.Items) != lastItem {
+		t.Fatalf("a refused steer was journaled: %v %+v", err, snap.Items)
+	}
+
+	// An answer that never comes back leaves the message recorded as pending, unannounced.
+	steerErr = errors.New("write: broken pipe")
+	pending, err := c.SteerTurn(ctx, protocol.TurnSteerParams{SessionID: sess.ID, TurnID: turnID, RequestID: "steer-3", Text: "unconfirmed"})
+	steerErr = nil
+	if err != nil || pending.Item.Status != protocol.SteerStatusPending || pending.Item.Kind != protocol.ItemSteerMessage {
+		t.Fatalf("unconfirmed steer = %+v (%v), want its pending record", pending, err)
+	}
+	if snap, err = c.GetSession(ctx, protocol.SessionGetParams{SessionID: sess.ID}); err != nil || snap.Items[len(snap.Items)-1].ID != pending.Item.ID || snap.Items[len(snap.Items)-1].Status != protocol.SteerStatusPending {
+		t.Fatalf("the pending steer item is missing from the snapshot: %v %+v", err, snap.Items)
+	}
+	select {
+	case ev := <-c.Events():
+		t.Fatalf("an unconfirmed steer was announced as %s", ev.Kind)
+	case <-time.After(100 * time.Millisecond):
 	}
 
 	// A session whose provider cannot steer is refused by name, before anything is journaled.

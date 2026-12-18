@@ -79,6 +79,7 @@ type fakeSession struct {
 	closeMu  sync.Mutex
 	closed   bool
 	steers   []string
+	steerErr error // what the next Steer answers instead of taking the message
 }
 
 func (s *fakeSession) ProviderSessionID() string { return s.id }
@@ -104,6 +105,9 @@ func (s *fakeSession) Cancel(_ context.Context) error {
 func (s *fakeSession) Steer(_ context.Context, text string) error {
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
+	if s.steerErr != nil {
+		return s.steerErr
+	}
 	s.steers = append(s.steers, text)
 	return nil
 }

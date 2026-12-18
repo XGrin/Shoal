@@ -102,6 +102,10 @@ func SessionStateLabel(sess protocol.Session) string {
 // the user's prompts and mid-turn steering messages, and the assistant's replies.
 const messageKinds = `'user_message', 'steer_message', 'assistant_message'`
 
+// requestKinds lists the item kinds that carry what the user asked for: a prompt, and a
+// steering message sent mid-turn.
+const requestKinds = `'user_message', 'steer_message'`
+
 const sessionSummarySelect = `
 SELECT
 	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,

@@ -507,24 +507,27 @@ WHERE session_id = ? AND (? = '' OR turn_id <> ?)
 	return items, rows.Err()
 }
 
-// EarlierRequests samples the user's goals when a burst of activity fills the recent window.
+// EarlierRequests samples the user's goals when a burst of activity fills the recent window:
+// the prompts and the steering messages sent mid-turn, as the kinds they were recorded as.
 func (s *Store) EarlierRequests(sessionID, beforeID string, after int64) ([]protocol.Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT id,json_object('text',substr(json_extract(payload,'$.text'),1,240),'excerpt',length(json_extract(payload,'$.text'))>240)
- FROM items WHERE session_id=? AND kind=? AND seq_order>? AND seq_order<(SELECT seq_order FROM items WHERE id=?)
- AND status <> 'streaming' AND json_valid(payload) ORDER BY seq_order DESC LIMIT 4`, sessionID, protocol.ItemUserMessage, after, beforeID)
+	rows, err := s.db.Query(`SELECT id,kind,json_object('text',substr(json_extract(payload,'$.text'),1,240),'excerpt',length(json_extract(payload,'$.text'))>240)
+ FROM items WHERE session_id=? AND kind IN (`+requestKinds+`) AND seq_order>? AND seq_order<(SELECT seq_order FROM items WHERE id=?)
+ AND status <> 'streaming' AND json_valid(payload) ORDER BY seq_order DESC LIMIT 4`, sessionID, after, beforeID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []protocol.Item
 	for rows.Next() {
-		it := protocol.Item{SessionID: sessionID, Kind: protocol.ItemUserMessage}
+		it := protocol.Item{SessionID: sessionID}
+		var kind string
 		var payload string
-		if err := rows.Scan(&it.ID, &payload); err != nil {
+		if err := rows.Scan(&it.ID, &kind, &payload); err != nil {
 			return nil, err
 		}
+		it.Kind = protocol.ItemKind(kind)
 		it.Payload = json.RawMessage(payload)
 		out = append(out, it)
 	}

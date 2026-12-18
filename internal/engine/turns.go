@@ -160,15 +160,26 @@ func (e *Engine) launchTurn(res protocol.TurnStartResult, events []protocol.Sess
 
 // SteerTurn hands text to the agent inside the session's active turn and journals it as a
 // steer_message item, so the transcript shows the message where in the turn it was sent.
-// The message reaches the agent first: a refusal or a failed delivery leaves no item behind.
-func (e *Engine) SteerTurn(ctx context.Context, params protocol.TurnSteerParams) (protocol.TurnSteerResult, error) {
-	text := strings.TrimSpace(params.Text)
-	if text == "" {
+// The item is recorded as pending before the agent is asked, so a reply that never comes
+// back still leaves the message in the transcript, and an agent's refusal removes it again.
+// A repeated RequestID replays the recorded outcome without asking the agent again.
+func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol.TurnSteerParams) (protocol.TurnSteerResult, error) {
+	params.Text = strings.TrimSpace(params.Text)
+	if params.Text == "" {
 		return protocol.TurnSteerResult{}, fmt.Errorf("%w: steer text is empty", storage.ErrInvalidInput)
 	}
 	sess, err := e.store.GetSession(params.SessionID)
 	if err != nil {
 		return protocol.TurnSteerResult{}, err
+	}
+	// A request sent again, for instance after its answer was lost and the turn has ended,
+	// gets the outcome recorded for it instead of failing as a new one would.
+	recorded, replay, err := e.store.SteerRecorded(clientID, params)
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	if replay {
+		return recorded, nil
 	}
 	turnID := sess.ActiveTurnID
 	if turnID == "" {
@@ -211,26 +222,38 @@ func (e *Engine) SteerTurn(ctx context.Context, params protocol.TurnSteerParams)
 	case cancelling:
 		return protocol.TurnSteerResult{}, ErrTurnCancelling
 	}
-	// The gate is held through the call, and a cancel may be waiting on it.
-	steerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := ps.Steer(steerCtx, text); err != nil {
-		return protocol.TurnSteerResult{}, err
-	}
-	payload, _ := json.Marshal(protocol.MessagePayload{Text: text})
-	ev, err := e.store.UpsertItemAndEventTx(protocol.Item{
-		ID: "item-" + uuid.NewString()[:8], SessionID: sess.ID, TurnID: turnID,
-		Kind: protocol.ItemSteerMessage, Status: "completed", Payload: payload,
-	}, protocol.EventMessageCreated, nil)
+	res, replay, err := e.store.BeginSteerTx(clientID, params, turnID)
 	if err != nil {
 		return protocol.TurnSteerResult{}, err
 	}
-	e.publish(ev)
-	var item protocol.Item
-	if err := json.Unmarshal(ev.Payload, &item); err != nil {
-		return protocol.TurnSteerResult{}, err
+	if replay {
+		return res, nil
 	}
-	return protocol.TurnSteerResult{Item: item, LastSeq: ev.Seq}, nil
+	// The gate is held through the call, and a cancel may be waiting on it.
+	steerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err = ps.Steer(steerCtx, params.Text)
+	cancel()
+	switch {
+	case err == nil:
+		ev, done, err := e.store.CompleteSteerTx(res.Item, clientID, params.RequestID)
+		if err != nil {
+			// The agent has the message; the pending record keeps it in the transcript.
+			slog.Error("journal delivered steering message", "error", err)
+			return res, nil
+		}
+		e.publish(ev)
+		return done, nil
+	case errors.Is(err, harness.ErrSteerRefused):
+		slog.Warn("steering message refused", "error", err)
+		if derr := e.store.DiscardSteerTx(sess.ID, res.Item.ID, clientID, params.RequestID); derr != nil {
+			slog.Error("discard refused steering message", "error", derr)
+		}
+		return protocol.TurnSteerResult{}, fmt.Errorf("%w: %v", harness.ErrSteerRefused, err)
+	default:
+		// Whether the agent took the message is open; the pending record stands for that.
+		slog.Warn("steering message delivery unconfirmed", "error", err)
+		return res, nil
+	}
 }
 
 // CancelTurn requests cancellation of a session's active turn. Records early cancellation even

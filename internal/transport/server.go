@@ -1094,7 +1094,7 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		}
 		// The provider answers in its own time, so a slow one must not block sibling RPCs.
 		go func(id json.RawMessage, params protocol.TurnSteerParams) {
-			res, err := c.srv.eng.SteerTurn(c.ctx, params)
+			res, err := c.srv.eng.SteerTurn(c.ctx, c.clientID, params)
 			if err != nil {
 				c.sendMappedError(id, err)
 				return
@@ -1262,6 +1262,9 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeCursorExpired, err.Error())
 	case errors.Is(err, engine.ErrProviderUnavailable):
 		c.sendError(id, protocol.ErrCodeProviderUnavailable, err.Error())
+	case errors.Is(err, harness.ErrSteerRefused):
+		// The agent's own reason stays in the Engine log, with its stderr and paths.
+		c.sendError(id, protocol.ErrCodeInvalidParams, harness.ErrSteerRefused.Error())
 	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput),
 		errors.Is(err, harness.ErrSteerUnsupported), errors.Is(err, engine.ErrTurnNotStarted), errors.Is(err, engine.ErrTurnCancelling):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())

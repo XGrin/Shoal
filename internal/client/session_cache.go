@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -637,22 +639,58 @@ func (c *EngineClient) CancelTurn(ctx context.Context, key SessionKey) error {
 	return mapRPCError(err)
 }
 
-// SteerTurn sends text into the session's active turn. The transcript learns of it through
-// the message.created event, like every other item.
-func (c *EngineClient) SteerTurn(ctx context.Context, key SessionKey, turnID, text string) error {
+// SteerTurn sends text into the session's active turn as the one delivery of requestID.
+// A delivered message reaches the transcript through message.created, like every other item.
+// When the Engine recorded it without confirming delivery no event announces it, so the
+// pending item is added here before ErrSteerPending is returned.
+func (c *EngineClient) SteerTurn(ctx context.Context, key SessionKey, turnID, text, requestID string) error {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrSteerUndelivered, err)
 	}
 	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()
 
-	_, err = rpc.SteerTurn(callCtx, protocol.TurnSteerParams{
+	res, err := rpc.SteerTurn(callCtx, protocol.TurnSteerParams{
 		SessionID: key.SessionID,
 		TurnID:    turnID,
+		RequestID: requestID,
 		Text:      text,
 	})
-	return mapRPCError(err)
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) {
+		// The Engine answered without recording the message.
+		return fmt.Errorf("%w: %w", ErrSteerUndelivered, mapRPCError(err))
+	}
+	if err != nil {
+		return err
+	}
+	if res.Item.Status == protocol.SteerStatusPending {
+		c.recordPendingSteer(key.HostID, res.Item)
+		return ErrSteerPending
+	}
+	return nil
+}
+
+func (c *EngineClient) recordPendingSteer(hostID string, pit protocol.Item) {
+	c.mu.Lock()
+	hc := c.hosts[hostID]
+	if hc == nil {
+		c.mu.Unlock()
+		return
+	}
+	sc := hc.sessions[pit.SessionID]
+	if sc == nil {
+		c.mu.Unlock()
+		return
+	}
+	if _, exists := sc.itemByID[pit.ID]; exists {
+		c.mu.Unlock()
+		return
+	}
+	em := sc.appendItem(convertProtocolItem(pit, hc.host, hc.workspaces[sc.session.WorkspaceID]))
+	c.mu.Unlock()
+	c.emit(Event{Kind: EventItemAdded, HostID: hostID, SessionID: pit.SessionID, ItemID: em.ID, Item: &em})
 }
 
 func (c *EngineClient) ResolveApproval(ctx context.Context, key SessionKey, approvalID string, approve bool) error {

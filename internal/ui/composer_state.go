@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 )
 
 type sessionCreationTarget struct {
@@ -457,6 +459,8 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 var (
 	steerUnsupportedToast = [2]string{"当前智能体不支持运行中引导，已排队，回合结束后发送", "This agent can't be steered mid-turn; queued for after the turn"}
 	queuedAfterTurnToast  = [2]string{"已排队，当前回合结束后发送", "Queued; it goes out after the current turn"}
+	steerUnconfirmedToast = [2]string{"引导消息已记录，但无法确认智能体是否收到", "Steering message recorded; whether the agent took it is unconfirmed"}
+	steerLostToast        = [2]string{"无法确认引导消息是否送达，已放回输入框", "Could not confirm the steering message arrived; it is back in the composer"}
 )
 
 // steerSend reports whether a draft for sess goes into its running turn: the agent takes
@@ -487,12 +491,48 @@ func (a *App) steerMessage(key client.SessionKey, draft string, chats []chatMent
 	a.compose.chats.Set(nil)
 	a.compose.files.Set(nil)
 	a.runAsync(func() func() {
-		if a.client.SteerTurn(context.Background(), key, sess.ActiveTurnID, text) == nil {
+		err := a.steer(key, sess.ActiveTurnID, text, "steer-"+uuid.NewString())
+		if err == nil {
 			return nil
 		}
-		return func() { a.queueUnsteered(key, draft, chats, opts) }
+		return func() {
+			switch {
+			case errors.Is(err, client.ErrSteerPending):
+				// The transcript already shows the pending item the client added.
+				a.notifyToast(steerUnconfirmedToast[a.lang.Peek()], "info")
+			case errors.Is(err, client.ErrSteerUndelivered):
+				a.queueUnsteered(key, draft, chats, opts)
+			default:
+				a.restoreUnsteered(key, draft, chats)
+			}
+		}
 	})
 	return true
+}
+
+// steer delivers a steering message once. An answer lost on the way is asked for again under
+// the same request ID, which the Engine replays or takes as the one delivery of the message.
+func (a *App) steer(key client.SessionKey, turnID, text, requestID string) error {
+	err := a.client.SteerTurn(context.Background(), key, turnID, text, requestID)
+	if err != nil && !errors.Is(err, client.ErrSteerUndelivered) && !errors.Is(err, client.ErrSteerPending) {
+		err = a.client.SteerTurn(context.Background(), key, turnID, text, requestID)
+	}
+	return err
+}
+
+// restoreUnsteered puts a steering message whose fate the Engine could not report back into
+// the draft it came from: queueing it would send it again, which duplicates it when the agent
+// did take it. A draft the user has since started is not overwritten, so that message is
+// queued after all.
+func (a *App) restoreUnsteered(key client.SessionKey, draft string, chats []chatMention) {
+	a.notifyToast(steerLostToast[a.lang.Peek()], "error")
+	if a.draft.Peek() != "" {
+		a.queueUnsteered(key, draft, chats, a.composerSendOptions(key.HostID))
+		return
+	}
+	a.draft.Set(draft)
+	a.compose.chats.Set(chats)
+	a.client.SaveDraft(key, draft)
 }
 
 // queueUnsteered keeps a message the running turn did not take, for the turn that follows it.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -839,7 +840,12 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 // Steer queues text for the model inside the running turn. Pi hands it over once the
 // current tool calls finish, before the next model request.
 func (s *session) Steer(ctx context.Context, text string) error {
-	if _, err := s.rpc.Call(ctx, map[string]any{"type": "steer", "message": text}); err != nil {
+	_, err := s.rpc.Call(ctx, map[string]any{"type": "steer", "message": text})
+	var refused piCommandError
+	if errors.As(err, &refused) {
+		return fmt.Errorf("%w: %w", harness.ErrSteerRefused, err)
+	}
+	if err != nil {
 		return s.wrapErr("pi steer", err)
 	}
 	return nil
@@ -1481,6 +1487,12 @@ type piRPCResult struct {
 	err  error
 }
 
+// piCommandError is Pi answering a command with success=false, as opposed to a failure to
+// reach it or to hear back: the command did not run.
+type piCommandError struct{ msg string }
+
+func (e piCommandError) Error() string { return e.msg }
+
 func newPiRPC(w io.WriteCloser, r io.Reader) *piRPC {
 	c := &piRPC{
 		w:       w,
@@ -1644,7 +1656,7 @@ func (c *piRPC) readLoop(r io.Reader) {
 					if msg == "" {
 						msg = "pi rpc command failed"
 					}
-					ch <- piRPCResult{err: fmt.Errorf("%s", msg)}
+					ch <- piRPCResult{err: piCommandError{msg: msg}}
 				} else {
 					ch <- piRPCResult{data: env.Data}
 				}

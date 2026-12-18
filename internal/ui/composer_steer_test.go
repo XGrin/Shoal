@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -12,30 +13,55 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
-// steerClient records steering requests and answers them with err. The prompts it sends
-// out are recorded and accepted, so a queued message leaves the queue as a real one would.
+// steerClient records steering requests and answers them as told. The prompts it sends out
+// are recorded and accepted, so a queued message leaves the queue as a real one would.
 type steerClient struct {
 	client.Client
 	mu        sync.Mutex
 	steers    []steerCall
 	sends     []string
-	err       error
-	turnEnded func() // runs before err is returned, as the turn ending during the request would
+	refused   error                  // the Engine's reason for not delivering the message
+	pending   bool                   // the Engine recorded the message without confirming its delivery
+	lost      int                    // how many requests are answered with a lost-answer error first
+	hold      chan struct{}          // when set, the next request waits on it before being answered
+	entered   chan struct{}          // closed when that request is in flight
+	turnEnded func()                 // runs before the answer, as the turn ending during the request would
+	onPending func(item client.Item) // shows the pending item, as the EngineClient does
 }
 
 type steerCall struct {
-	key          client.SessionKey
-	turnID, text string
+	key                     client.SessionKey
+	turnID, text, requestID string
 }
 
-func (c *steerClient) SteerTurn(_ context.Context, key client.SessionKey, turnID, text string) error {
+func (c *steerClient) SteerTurn(_ context.Context, key client.SessionKey, turnID, text, requestID string) error {
 	c.mu.Lock()
-	c.steers = append(c.steers, steerCall{key, turnID, text})
+	c.steers = append(c.steers, steerCall{key, turnID, text, requestID})
+	lost := c.lost > 0
+	if lost {
+		c.lost--
+	}
+	refused, pending := c.refused, c.pending
+	hold, entered := c.hold, c.entered
+	c.hold, c.entered = nil, nil
 	c.mu.Unlock()
+	if entered != nil {
+		close(entered)
+		<-hold
+	}
 	if c.turnEnded != nil {
 		c.turnEnded()
 	}
-	return c.err
+	switch {
+	case lost:
+		return errors.New("websocket: close 1006 (abnormal closure)")
+	case pending:
+		c.onPending(client.Item{ID: "pending-" + requestID, SessionID: key.SessionID, TurnID: turnID, Kind: client.ItemSteerMessage, Markdown: text, CreatedAt: time.Now()})
+		return client.ErrSteerPending
+	case refused != nil:
+		return fmt.Errorf("%w: %w", client.ErrSteerUndelivered, refused)
+	}
+	return nil
 }
 
 func (c *steerClient) SendMessage(_ context.Context, _ client.SessionKey, text string, _ client.SendOptions) error {
@@ -194,7 +220,7 @@ func TestComposerQueuesSendsATurnCannotTake(t *testing.T) {
 }
 
 func TestComposerQueuesMessageTheTurnDidNotTake(t *testing.T) {
-	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), err: errors.New("turn not started")}
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), refused: errors.New("turn not started")}
 	a := NewApp(c, Options{Lang: LangZH})
 	sess := steerableSession(a, client.ProviderPi)
 	key := sess.Key()
@@ -232,7 +258,7 @@ func TestComposerQueuesMessageTheTurnDidNotTake(t *testing.T) {
 
 func TestComposerSendsUnsteeredMessageOnceTheTurnIsOver(t *testing.T) {
 	// The turn ends while the steer is on its way: the refused message starts the next turn at once.
-	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), err: errors.New("session has no active turn")}
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), refused: errors.New("session has no active turn")}
 	a := NewApp(c, Options{Lang: LangZH})
 	sess := steerableSession(a, client.ProviderPi)
 	key := sess.Key()
@@ -249,5 +275,163 @@ func TestComposerSendsUnsteeredMessageOnceTheTurnIsOver(t *testing.T) {
 	}
 	if prompts := c.prompts(); len(prompts) != 1 || prompts[0] != "别改测试" {
 		t.Fatalf("prompts = %q", prompts)
+	}
+}
+
+func TestComposerKeepsSteerTheEngineRecordedWithoutConfirming(t *testing.T) {
+	// The Engine could not confirm the agent took the message but recorded it: queueing it
+	// would send it twice, so it stays in the transcript as the pending item and nothing else.
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), pending: true}
+	a := NewApp(c, Options{Lang: LangZH})
+	sess := steerableSession(a, client.ProviderPi)
+	key := sess.Key()
+	c.onPending = func(item client.Item) {
+		// Client events reach the app on the UI thread, as the subscription posts them.
+		a.ctx.Post(func() {
+			a.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: item.ID, Item: &item})
+		})
+	}
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.draft.Set("别改测试")
+	a.sendMessage()
+	waitForUI(t, tt, 2*time.Second, "pending steer", func() bool { return len(a.rows.Peek()) > 0 && tt.HasText(steerUnconfirmedToast[LangZH]) })
+	if calls := c.calls(); len(calls) != 1 || calls[0].requestID == "" {
+		t.Fatalf("an unconfirmed steer must not be asked for again: %+v", calls)
+	}
+	settleFrames(tt)
+	if q := queueTexts(a, key); len(q) != 0 {
+		t.Fatalf("an unconfirmed steer must not queue: %q", q)
+	}
+	if a.draft.Peek() != "" {
+		t.Fatalf("the recorded message must not return to the draft: %q", a.draft.Peek())
+	}
+	rows := a.rows.Peek()
+	if last := rows[len(rows)-1]; last.kind != client.ItemSteerMessage || !tt.HasText("别改测试") {
+		t.Fatalf("the pending steer row must render as the user's bubble: %+v %q", last, tt.Texts())
+	}
+}
+
+func TestComposerAsksAgainForSteerWhoseAnswerWasLost(t *testing.T) {
+	// The answer never came back. Asking again under the same request ID replays the
+	// Engine's record or delivers the message once, so nothing is queued or restored.
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), lost: 1}
+	a := NewApp(c, Options{Lang: LangEN})
+	sess := steerableSession(a, client.ProviderPi)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.draft.Set("keep going")
+	a.sendMessage()
+	waitForUI(t, tt, 2*time.Second, "retried steer", func() bool { return len(c.calls()) == 2 })
+	settleFrames(tt)
+	calls := c.calls()
+	if calls[0].requestID == "" || calls[1].requestID != calls[0].requestID || calls[1].text != "keep going" {
+		t.Fatalf("the retry must repeat the request under its ID: %+v", calls)
+	}
+	if q := queueTexts(a, key); len(q) != 0 || a.draft.Peek() != "" {
+		t.Fatalf("a retried steer must neither queue nor return to the draft: %q %q", q, a.draft.Peek())
+	}
+	if tt.HasText(steerUnconfirmedToast[LangEN]) || tt.HasText(steerLostToast[LangEN]) {
+		t.Fatalf("a steer that went through on retry needs no notice: %q", tt.Texts())
+	}
+}
+
+func TestComposerPutsSteerBackWhenDeliveryStaysUnknown(t *testing.T) {
+	// Neither attempt is answered: whether the agent has the message is unknown, so it is
+	// neither queued, which could send it twice, nor dropped: it returns to the composer.
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), lost: 2}
+	a := NewApp(c, Options{Lang: LangEN})
+	sess := steerableSession(a, client.ProviderPi)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.draft.Set("keep going")
+	a.sendMessage()
+	waitForUI(t, tt, 2*time.Second, "steer back in the draft", func() bool { return a.draft.Peek() == "keep going" })
+	settleFrames(tt)
+	if calls := c.calls(); len(calls) != 2 {
+		t.Fatalf("steer attempts = %+v", calls)
+	}
+	if q := queueTexts(a, key); len(q) != 0 {
+		t.Fatalf("an unknown delivery must not queue the message: %q", q)
+	}
+	if !tt.HasText(steerLostToast[LangEN]) {
+		t.Fatalf("the user must learn the message came back: %q", tt.Texts())
+	}
+}
+
+func TestComposerQueuesSteerOfUnknownDeliveryOverANewDraft(t *testing.T) {
+	// The user has started another message by the time both attempts go unanswered: that
+	// draft is not overwritten, so the steering message waits for the turn after all.
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), lost: 2}
+	a := NewApp(c, Options{Lang: LangEN})
+	sess := steerableSession(a, client.ProviderPi)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+	hold, entered := make(chan struct{}), make(chan struct{})
+	c.hold, c.entered = hold, entered
+	a.draft.Set("keep going")
+	a.sendMessage()
+	<-entered
+	a.draft.Set("something else")
+	close(hold)
+	waitForUI(t, tt, 2*time.Second, "queued over the new draft", func() bool { return len(a.compose.queues[key]) == 1 })
+	if q := queueTexts(a, key); q[0] != "keep going" || a.draft.Peek() != "something else" {
+		t.Fatalf("queue = %q draft = %q", q, a.draft.Peek())
+	}
+}
+
+// The rise after a send anchors on the last user message, a steering message included: the
+// turn started after a steer rises to its prompt whether rows arrive by event or by reload,
+// while snapshots of the turn already under way leave the rise pending.
+func TestComposerRisesThePromptAfterASteerMessage(t *testing.T) {
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	sess := steerableSession(a, client.ProviderPi)
+	key := sess.Key()
+	prompt := func(id, turn, text string) client.Item {
+		return client.Item{ID: id, TurnID: turn, Kind: client.ItemUserMessage, Markdown: text}
+	}
+	steer := func(id, turn, text string) client.Item {
+		return client.Item{ID: id, TurnID: turn, Kind: client.ItemSteerMessage, Markdown: text}
+	}
+	first, late := prompt("prompt-1", "turn-running", "first"), steer("steer-1", "turn-running", "steered")
+	a.reconcileRows(sess, []client.Item{first, late})
+	if got := a.lastUserRowIDPeek(); got != "steer-1" {
+		t.Fatalf("last user row = %q, want the steer message", got)
+	}
+	// A reload sampled before the next prompt was journaled must not rise the older rows,
+	// nor one that brings a steering message of that turn recorded after the dispatch.
+	a.pendingRiseKey, a.pendingRisePrevUserID = key, a.lastUserRowIDPeek()
+	a.reconcileRows(sess, []client.Item{first, late})
+	if a.risenPromptID.Peek() != "" || a.pendingRiseKey != key {
+		t.Fatalf("a stale reload rose %q and consumed the pending rise", a.risenPromptID.Peek())
+	}
+	a.reconcileRows(sess, []client.Item{first, late, steer("steer-late", "turn-running", "recorded late")})
+	if a.risenPromptID.Peek() != "" || a.pendingRiseKey != key {
+		t.Fatalf("a late steer row rose %q and consumed the pending rise", a.risenPromptID.Peek())
+	}
+	// The next turn's prompt, arriving by event, rises.
+	next := prompt("prompt-2", "turn-next", "next")
+	a.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: next.ID, Item: &next})
+	if a.risenPromptID.Peek() != "prompt-2" || a.pendingRiseKey != (client.SessionKey{}) {
+		t.Fatalf("risen prompt = %q, want the prompt after the steer", a.risenPromptID.Peek())
+	}
+
+	// A later turn loaded from a snapshot rises the same way.
+	third := prompt("prompt-3", "turn-third", "third")
+	a.pendingRiseKey, a.pendingRisePrevUserID = key, "prompt-2"
+	a.reconcileRows(sess, []client.Item{first, late, next, third})
+	if a.risenPromptID.Peek() != "prompt-3" || a.pendingRiseKey != (client.SessionKey{}) {
+		t.Fatalf("risen prompt = %q, want the prompt the reload brought", a.risenPromptID.Peek())
 	}
 }

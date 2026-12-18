@@ -875,6 +875,8 @@ func (a *App) applyEvent(ev client.Event) {
 		r.live = true
 		a.rowByID[r.id] = r
 		a.setTranscriptRows(append(a.rows.Peek(), r))
+		// Only a prompt opens a turn; a steering message arriving while a rise is pending, such
+		// as one the Engine recorded late, is not the prompt that rise waits for.
 		if r.kind == client.ItemUserMessage && a.pendingRiseKey == cur {
 			a.pendingRiseKey = client.SessionKey{}
 			a.pendingRisePrevUserID = ""

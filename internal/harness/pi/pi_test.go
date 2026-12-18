@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -63,10 +64,18 @@ func TestHelperFakePi(t *testing.T) {
 		case "steer":
 			text, _ := msg["message"].(string)
 			log("steer", text)
-			write(map[string]any{"id": id, "type": "response", "command": "steer", "success": true, "data": map[string]any{"disposition": "queued"}})
-			write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "contentIndex": 0, "delta": "steered:" + text}})
-			write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_end", "contentIndex": 0, "content": "steered:" + text}})
-			write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			switch {
+			case strings.HasPrefix(text, "/"):
+				// Pi refuses extension commands as steering messages.
+				write(map[string]any{"id": id, "type": "response", "command": "steer", "success": false, "error": "extension commands cannot be queued"})
+			case text == "silence":
+				// Never answered, like a Pi that went away.
+			default:
+				write(map[string]any{"id": id, "type": "response", "command": "steer", "success": true, "data": map[string]any{"disposition": "queued"}})
+				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "contentIndex": 0, "delta": "steered:" + text}})
+				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_end", "contentIndex": 0, "content": "steered:" + text}})
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			}
 		case "clear_queue":
 			write(map[string]any{"id": id, "type": "response", "command": "clear_queue", "success": true, "data": map[string]any{"steering": []string{}, "followUp": []string{}}})
 		case "get_session_stats":
@@ -362,6 +371,34 @@ func TestPiSteerReachesRunningTurnAndCancelClearsQueue(t *testing.T) {
 		return
 	}
 	t.Fatalf("commands = %q, want %v", commands, want)
+}
+
+// Pi's own refusal of a steer is told apart from an answer that never comes: the first
+// certainly did not reach the model, the second may have.
+func TestPiSteerRefusalIsToldApartFromALostAnswer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ad := fakePiAdapter(t)
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermAsk,
+		ExtraEnv:       []string{"GO_WANT_FAKE_PI=1"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+
+	err = sess.Steer(ctx, "/model")
+	if !errors.Is(err, harness.ErrSteerRefused) || !strings.Contains(err.Error(), "extension commands cannot be queued") {
+		t.Fatalf("refused steer = %v", err)
+	}
+	steerCtx, steerCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	err = sess.Steer(steerCtx, "silence")
+	steerCancel()
+	if err == nil || errors.Is(err, harness.ErrSteerRefused) {
+		t.Fatalf("an unanswered steer must leave the outcome open, got %v", err)
+	}
 }
 
 func TestPiMultiStepOrderingToolArgsAndThinking(t *testing.T) {

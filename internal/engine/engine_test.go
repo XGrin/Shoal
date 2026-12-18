@@ -196,11 +196,11 @@ func (s *fakeSession) Steer(ctx context.Context, text string) error {
 	}
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
+	s.commands = append(s.commands, "steer")
 	if s.steerErr != nil {
 		return s.steerErr
 	}
 	s.steers = append(s.steers, text)
-	s.commands = append(s.commands, "steer")
 	return nil
 }
 func (s *fakeSession) RespondApproval(_ context.Context, _ string, approve bool) error {

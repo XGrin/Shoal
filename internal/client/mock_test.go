@@ -240,7 +240,7 @@ func TestMockClientSteerTurn(t *testing.T) {
 		}
 	})
 	// The seeded session runs on Claude, which takes no steering messages.
-	if err := c.SteerTurn(context.Background(), key, "t-1", "别改测试"); !errors.Is(err, ErrSteerUnsupported) {
+	if err := c.SteerTurn(context.Background(), key, "t-1", "别改测试", "steer-1"); !errors.Is(err, ErrSteerUnsupported) || !errors.Is(err, ErrSteerUndelivered) {
 		t.Fatalf("claude steer: got %v", err)
 	}
 	created, err := c.CreateSession(context.Background(), "local-mac", "ws-shoal", ProviderPi, "")
@@ -249,7 +249,7 @@ func TestMockClientSteerTurn(t *testing.T) {
 	}
 	piKey := created.Key()
 	defer c.CancelTurn(context.Background(), piKey)
-	if err := c.SteerTurn(context.Background(), piKey, "", "x"); !errors.Is(err, ErrNoActiveTurn) {
+	if err := c.SteerTurn(context.Background(), piKey, "", "x", ""); !errors.Is(err, ErrNoActiveTurn) || !errors.Is(err, ErrSteerUndelivered) {
 		t.Fatalf("steer while idle: got %v", err)
 	}
 	if err := c.SendMessage(context.Background(), piKey, "go", SendOptions{Provider: ProviderPi}); err != nil {
@@ -259,13 +259,17 @@ func TestMockClientSteerTurn(t *testing.T) {
 	if running.State != SessionRunning && running.State != SessionWaitingApproval {
 		t.Fatalf("pi session state = %s", running.State)
 	}
-	if err := c.SteerTurn(context.Background(), piKey, "turn-other", "x"); !errors.Is(err, ErrNoActiveTurn) {
+	if err := c.SteerTurn(context.Background(), piKey, "turn-other", "x", ""); !errors.Is(err, ErrNoActiveTurn) {
 		t.Fatalf("steer of another turn: got %v", err)
 	}
-	if err := c.SteerTurn(context.Background(), piKey, running.ActiveTurnID, " 别改测试 "); err != nil {
+	if err := c.SteerTurn(context.Background(), piKey, running.ActiveTurnID, " 别改测试 ", "steer-2"); err != nil {
 		t.Fatalf("SteerTurn: %v", err)
 	}
-	if err := c.SteerTurn(context.Background(), piKey, running.ActiveTurnID, "  "); err != nil {
+	// The same request ID is one delivery, so it is not answered with a second item.
+	if err := c.SteerTurn(context.Background(), piKey, running.ActiveTurnID, " 别改测试 ", "steer-2"); err != nil {
+		t.Fatalf("SteerTurn replay: %v", err)
+	}
+	if err := c.SteerTurn(context.Background(), piKey, running.ActiveTurnID, "  ", ""); err != nil {
 		t.Fatalf("blank steer: %v", err)
 	}
 	_, items, _, _ := c.SessionDetail(piKey)

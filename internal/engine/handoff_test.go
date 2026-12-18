@@ -142,3 +142,44 @@ func TestLongHandoffRecovery(t *testing.T) {
 		}
 	}
 }
+
+// A steering message carries a goal like a prompt does, so one older than the recent
+// window is sampled with the earlier requests, as the steer_message it was recorded as.
+func TestHandoffSamplesSteerMessagesWithTheEarlierRequests(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	e := &Engine{store: st}
+	ws, err := st.AddWorkspace("test", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderPi})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(id string, k protocol.ItemKind, body string) {
+		t.Helper()
+		data, _ := json.Marshal(protocol.MessagePayload{Text: body})
+		if _, err := st.UpsertItemAndEventTx(protocol.Item{ID: id, SessionID: sess.ID, TurnID: "previous", Kind: k, Status: "completed", Payload: data}, protocol.EventMessageCompleted, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("old", protocol.ItemUserMessage, "keep the original scope")
+	add("steer-old", protocol.ItemSteerMessage, "and leave the tests untouched")
+	for i := 0; i < 82; i++ {
+		add(fmt.Sprint("part-", i), protocol.ItemAssistantMessage, strings.Repeat("中", 500))
+	}
+	add("goal", protocol.ItemUserMessage, "latest user requirement")
+	got, err := e.handoffPrompt(sess, "next", ws.RootPath, "continue", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"kind":"steer_message","text":"and leave the tests untouched"`, "keep the original scope", "latest user requirement"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q from %d-byte handoff", want, len(got))
+		}
+	}
+}

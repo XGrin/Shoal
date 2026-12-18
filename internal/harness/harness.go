@@ -30,6 +30,7 @@ var (
 	ErrResumeUnsupported = errors.New("provider does not support session resume")
 	ErrApprovalUnknown   = errors.New("unknown or already answered approval correlation")
 	ErrSteerUnsupported  = errors.New("provider does not support steering a running turn")
+	ErrSteerRefused      = errors.New("agent refused the steering message")
 )
 
 // StartOptions configures a new provider session subprocess.
@@ -131,7 +132,9 @@ type Session interface {
 	ProviderSessionID() string
 	Prompt(ctx context.Context, input PromptInput) error
 	// Steer queues text for the model inside the turn Prompt started, after the tool calls
-	// it is executing. Adapters without Capabilities.Steer return ErrSteerUnsupported.
+	// it is executing. Adapters without Capabilities.Steer return ErrSteerUnsupported; an
+	// agent that answers with a refusal returns an error wrapping ErrSteerRefused, while a
+	// failure to reach it leaves the outcome open.
 	Steer(ctx context.Context, text string) error
 	Cancel(ctx context.Context) error
 	RespondApproval(ctx context.Context, correlationID string, approve bool) error
