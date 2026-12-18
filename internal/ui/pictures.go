@@ -54,11 +54,29 @@ func (a *App) deletePictures(key client.SessionKey) {
 	}
 }
 
+// rememberPictures retains a turn's pictures, files in message order. A single
+// file at its position, as the thumbnail of a picture read from the Engine, joins
+// the pictures already remembered for that turn.
 func (c *composerState) rememberPictures(engine string, key client.SessionKey, turn string, files []protocol.Attachment) {
 	if turn == "" {
 		return
 	}
 	p := pictureGroup(engine, key, turn, files)
+	same := func(o *sentPictures) bool { return o.engine == engine && o.key == key && o.turn == turn }
+	for _, old := range c.pictures.Peek() {
+		if !same(old) {
+			continue
+		}
+		for i := range old.files {
+			if i >= len(p.files) {
+				p.files = append(p.files, old.files[i:]...)
+				break
+			}
+			if p.files[i].Name == "" {
+				p.files[i] = old.files[i]
+			}
+		}
+	}
 	// Bound retained image bytes across turns, including large mixed uploads.
 	remaining := protocol.MaxAttachmentBytes
 	next := []*sentPictures{p}
@@ -68,6 +86,9 @@ func (c *composerState) rememberPictures(engine string, key client.SessionKey, t
 		}
 	}
 	for _, old := range c.pictures.Peek() {
+		if same(old) {
+			continue
+		}
 		for _, f := range old.files {
 			if isPicture(f) {
 				remaining -= len(f.Data)
@@ -114,6 +135,13 @@ func pictureTile(bm *myui.Bitmap, name string, w, h float32) {
 		panel.Style(s.Width(s.Percent(90)), s.Height(s.Percent(88)), s.Enter(s.Scale(.96), s.Opacity(0)), chatMotion).OnClick(func() { open.Set(false) })
 		myui.Image(bm).Fit(myui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 	})
+}
+
+// attachmentCardKey makes a message's attachment card anew once its picture is
+// at hand, or its language changes; what the picture is never changes.
+type attachmentCardKey struct {
+	local bool
+	lang  Lang
 }
 
 func (a *App) userMessageBody(r *transcriptRow) {
@@ -165,29 +193,43 @@ func (a *App) userMessageBody(r *transcriptRow) {
 		}
 		return false
 	})
-	myui.Dynamic(func() {
-		text := r.text.Get()
+	pictureAt := func(i int) *protocol.Attachment {
 		p := match.Get()
 		if p == nil {
 			p = restored.Get()
 		}
-		lang := a.lang.Get()
-		if len(r.attachments) > 0 {
-			// Like Zeron: thumbnails and file chips wrap above the bubble, within its width.
-			myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
-				myui.Row().Style(s.Width(s.Percent(80)), s.Wrap(true), s.Justify(s.End), s.Gap(8)).Children(func() {
-					for i, name := range r.attachments {
-						var local *protocol.Attachment
-						if p != nil {
-							if f, ok := p.picture(i); ok {
-								local = &f
-							}
-						}
-						a.messageAttachment(key, r.turnID, i, name, local, lang)
-					}
-				})
-			})
+		if p == nil {
+			return nil
 		}
+		if f, ok := p.picture(i); ok {
+			return &f
+		}
+		return nil
+	}
+	// Like Zeron: thumbnails and file chips wrap above the bubble, within its width.
+	// A card is made anew only once its own picture is at hand, so the reads and
+	// dialogs of its siblings go on as another picture arrives.
+	myui.Dynamic(func() {
+		lang := a.lang.Get()
+		if len(r.attachments) == 0 {
+			return
+		}
+		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(10, 0, 0, 0)).Children(func() {
+			myui.Row().Style(s.Width(s.Percent(80)), s.Wrap(true), s.Justify(s.End), s.Gap(8)).Children(func() {
+				for i, name := range r.attachments {
+					var local *protocol.Attachment
+					myui.DynamicOn(func() attachmentCardKey {
+						local = pictureAt(i)
+						return attachmentCardKey{local != nil, lang}
+					}, func(attachmentCardKey) {
+						a.messageAttachment(key, r.turnID, i, name, local, lang)
+					})
+				}
+			})
+		})
+	})
+	myui.Dynamic(func() {
+		text := r.text.Get()
 		if strings.TrimSpace(text) == "" {
 			return
 		}

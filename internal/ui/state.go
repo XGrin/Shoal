@@ -71,6 +71,7 @@ type App struct {
 	visibleLane         *App
 	lane                *conversationLane
 	pictureStore        *client.PictureStore
+	thumbReads          chan struct{}
 	client              client.Client
 	compose             composerState
 	pickFiles           func() ([]string, error)
@@ -252,6 +253,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		client:               c,
 		compose:              newComposerState(),
 		pictureStore:         opts.PictureStore,
+		thumbReads:           make(chan struct{}, thumbnailReads),
 		pickFiles:            opts.PickFiles,
 		saveAttachment:       opts.SaveAttachment,
 		openAttachment:       opts.OpenAttachment,

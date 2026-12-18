@@ -128,8 +128,12 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		c.deletePending(id)
 		return fmt.Errorf("message exceeds %d byte transport limit", limit)
 	}
+	// The write takes the call's deadline but not its cancellation: a context
+	// ended mid-write closes the connection every call shares.
+	writeCtx, cancelWrite := c.writeContext(ctx)
+	defer cancelWrite()
 	c.writeMu.Lock()
-	writeErr := c.ws.Write(ctx, websocket.MessageText, frame)
+	writeErr := c.ws.Write(writeCtx, websocket.MessageText, frame)
 	c.writeMu.Unlock()
 	if writeErr != nil {
 		c.deletePending(id)
@@ -149,6 +153,15 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		c.deletePending(id)
 		return ctx.Err()
 	}
+}
+
+// writeContext bounds a frame's write by the connection, within the call's
+// deadline when it has one.
+func (c *Client) writeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(c.ctx, deadline)
+	}
+	return c.ctx, func() {}
 }
 
 func (c *Client) Hello(ctx context.Context, params protocol.HelloParams) (protocol.HelloResult, error) {

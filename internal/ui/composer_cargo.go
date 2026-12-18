@@ -67,7 +67,14 @@ type composerShared struct {
 	retrySends    map[client.SessionKey]sendRequest
 	pendingGitHub map[client.SessionKey]string
 	nextQID       uint64
-	thumbCache    map[[32]byte]*myui.Bitmap
+	thumbCache    map[thumbKey]*myui.Bitmap
+}
+
+// thumbKey identifies a decoded picture by its bytes and the longer side its
+// bitmap was bounded to, 0 for the whole picture.
+type thumbKey struct {
+	sum     [32]byte
+	maxSide int
 }
 
 type composerState struct {
@@ -88,7 +95,7 @@ func newComposerState() composerState {
 			sending:       make(map[client.SessionKey]string),
 			retrySends:    make(map[client.SessionKey]sendRequest),
 			pendingGitHub: make(map[client.SessionKey]string),
-			thumbCache:    make(map[[32]byte]*myui.Bitmap),
+			thumbCache:    make(map[thumbKey]*myui.Bitmap),
 		},
 		chats:      myui.NewSignalFunc[[]chatMention](nil, nil),
 		savedChats: make(map[client.SessionKey][]chatMention),
@@ -323,19 +330,27 @@ func (a *App) pickAttachments() {
 	}()
 }
 
-func (c *composerState) cachedThumb(data []byte) *myui.Bitmap {
-	sum := sha256.Sum256(data)
-	if bm, ok := c.thumbCache[sum]; ok {
+// cachedThumb decodes data once, to a bitmap whose longer side is at most
+// maxSide pixels when positive, and whole otherwise.
+func (c *composerState) cachedThumb(data []byte, maxSide int) *myui.Bitmap {
+	key := thumbKey{sha256.Sum256(data), maxSide}
+	if bm, ok := c.thumbCache[key]; ok {
 		return bm
 	}
-	bm, err := myui.DecodeBitmap(data)
+	var bm *myui.Bitmap
+	var err error
+	if maxSide > 0 {
+		bm, err = myui.DecodeBitmapScaled(data, maxSide)
+	} else {
+		bm, err = myui.DecodeBitmap(data)
+	}
 	if err != nil {
 		return nil
 	}
 	if len(c.thumbCache) >= 32 {
 		clear(c.thumbCache)
 	}
-	c.thumbCache[sum] = bm
+	c.thumbCache[key] = bm
 	return bm
 }
 
@@ -352,7 +367,7 @@ func (a *App) cargoView() {
 					remove := func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) }
 					label := [2]string{"移除 ", "Remove "}[lang] + f.Name
 					if isPicture(f) {
-						if bm := a.compose.cachedThumb(f.Data); bm != nil {
+						if bm := a.compose.cachedThumb(f.Data, 0); bm != nil {
 							myui.Box().Style(s.Width(56), s.Height(40), s.Position(s.Relative), s.Enter(s.Scale(.9), s.Opacity(0)), chatMotion).Children(func() {
 								pictureTile(bm, f.Name, 56, 40)
 								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm))
