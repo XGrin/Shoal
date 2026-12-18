@@ -168,13 +168,18 @@ func (s *Store) startTurnTx(
 	if err := checkChildPermission(sess, newPerm); err != nil {
 		return res, nil, false, err
 	}
+	// A client that sends no level keeps the one already stored for this session.
+	newEffort := sess.ReasoningEffort
+	if params.ReasoningEffort != "" {
+		newEffort = params.ReasoningEffort
+	}
 	if _, err := tx.Exec(
-		`UPDATE sessions SET title = ?, model = ?, permission_mode = ?, updated_at = ?, provider = ?,
+		`UPDATE sessions SET title = ?, model = ?, permission_mode = ?, reasoning_effort = ?, updated_at = ?, provider = ?,
 		 context_tokens=CASE WHEN provider=? AND model=? THEN context_tokens END,
 		 context_window=CASE WHEN provider=? AND model=? THEN context_window ELSE 0 END,
 		 provider_session_id = COALESCE((SELECT native_id FROM provider_threads WHERE session_id = ? AND provider = ?), '')
 		 WHERE id = ?`,
-		newTitle, newModel, string(newPerm), nowMS, provider, provider, newModel, provider, newModel, sess.ID, provider, sess.ID,
+		newTitle, newModel, string(newPerm), newEffort, nowMS, provider, provider, newModel, provider, newModel, sess.ID, provider, sess.ID,
 	); err != nil {
 		return res, nil, false, err
 	}
@@ -230,10 +235,11 @@ func (s *Store) startTurnTx(
 	}
 
 	acceptPayload, _ := json.Marshal(map[string]any{
-		"turn":            turn,
-		"title":           newTitle,
-		"model":           newModel,
-		"permission_mode": newPerm,
+		"turn":             turn,
+		"title":            newTitle,
+		"model":            newModel,
+		"permission_mode":  newPerm,
+		"reasoning_effort": newEffort,
 	})
 	ev1, err := appendEventTx(tx, sess.ID, turn.ID, "", protocol.EventTurnAccepted, acceptPayload, now)
 	if err != nil {

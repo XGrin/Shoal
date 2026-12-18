@@ -1425,20 +1425,22 @@ func TestEngineClientSyncsProvidersSideChatsAndSessionMetaAcrossClients(t *testi
 		t.Fatalf("side chat lifecycle polluted main Sessions list: %+v", mobile.Sessions("local", ""))
 	}
 
-	// 3. Session metadata update (including clearing model to empty + permission mode + title) syncs to unopened session on mobile.
+	// 3. Session metadata update (including clearing model to empty + permission mode + reasoning effort + title) syncs to unopened session on mobile.
 	newTitle := "Updated Title"
 	emptyModel := ""
 	newPerm := protocol.PermWorkspaceWrite
+	newEffort := "max"
 	if _, err := eng.UpdateSession(protocol.SessionUpdateParams{
-		SessionID:      mainSess.ID,
-		Title:          &newTitle,
-		Model:          &emptyModel,
-		PermissionMode: &newPerm,
+		SessionID:       mainSess.ID,
+		Title:           &newTitle,
+		Model:           &emptyModel,
+		PermissionMode:  &newPerm,
+		ReasoningEffort: &newEffort,
 	}); err != nil {
 		t.Fatalf("UpdateSession: %v", err)
 	}
 	waitFor(t, 3*time.Second, "mobile receives full session summary metadata including cleared model", func() bool {
 		ss := mobile.Sessions("local", "")
-		return len(ss) == 1 && ss[0].Title == newTitle && ss[0].Model == "" && ss[0].PermissionMode == newPerm && ss[0].Usage == (protocol.ContextUsage{})
+		return len(ss) == 1 && ss[0].Title == newTitle && ss[0].Model == "" && ss[0].PermissionMode == newPerm && ss[0].ReasoningEffort == newEffort && ss[0].Usage == (protocol.ContextUsage{})
 	})
 }

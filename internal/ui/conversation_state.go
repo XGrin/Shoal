@@ -395,6 +395,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		a.permission.Set(string(client.PermAsk))
 	}
 	a.normalizePermissionFor(a.chatTargetHostPeek(), client.Provider(a.provider.Peek()), sess)
+	a.restoreReasoningEffort(sess)
 	a.unseenSinceScroll.Set(0)
 	a.activeSeq = a.client.SessionSeq(key)
 	a.hasMoreItems.Set(a.client.SessionHasMore(key))
@@ -808,6 +809,8 @@ func (a *App) applyEvent(ev client.Event) {
 		a.refreshDirectory()
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
 			prev := a.activeSess.Peek()
+			// Read before the follow logic below moves the composer to the session's new selection.
+			sliderFollows := a.sliderFollowsSession(a.hostByIDPeek(ev.HostID), prev)
 			if prev.Provider != ev.Session.Provider && prev.Provider == client.Provider(a.provider.Peek()) {
 				a.provider.Set(string(ev.Session.Provider))
 				a.model.Set(a.sessionModel(*ev.Session))
@@ -823,6 +826,11 @@ func (a *App) applyEvent(ev client.Event) {
 				}
 			}
 			a.setActiveSession(a.normalizeVisibleSessionError(*ev.Session))
+			// Follow a level or model another device picked while the composer still shows what the
+			// session had, so the level is resolved against the model the session now uses.
+			if sliderFollows && (prev.ReasoningEffort != ev.Session.ReasoningEffort || prev.Provider != ev.Session.Provider || prev.Model != ev.Session.Model) {
+				a.restoreReasoningEffort(*ev.Session)
+			}
 			switch ev.Session.State {
 			case client.SessionIdle, client.SessionError, client.SessionWaitingSubagents:
 				for _, r := range a.rows.Peek() {

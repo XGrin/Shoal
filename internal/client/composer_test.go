@@ -110,6 +110,34 @@ func TestComposerAcrossEngine(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("missing rename notification")
 	}
+	// Composer selections persist on the Engine without a turn and reach the client cache.
+	model, perm, effort := "gpt-5.4-mini", protocol.PermWorkspaceWrite, "max"
+	settings := make(chan struct{}, 1)
+	unsubscribeSettings := c.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventSessionUpdated && ev.Session != nil && ev.Session.Key() == sess.Key() && ev.Session.ReasoningEffort == effort {
+			select {
+			case settings <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsubscribeSettings()
+	if err = c.UpdateSession(ctx, sess.Key(), protocol.SessionUpdateParams{Model: &model, PermissionMode: &perm, ReasoningEffort: &effort}); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := eng.Store().GetSession(sess.ID); err != nil || stored.Model != model || stored.PermissionMode != perm || stored.ReasoningEffort != effort {
+		t.Fatalf("UpdateSession did not reach the Engine: %+v %v", stored, err)
+	}
+	if rows := c.Sessions("local", ws.ID); len(rows) != 1 || rows[0].Model != model || rows[0].PermissionMode != perm || rows[0].ReasoningEffort != effort {
+		t.Fatalf("client cache did not take the stored selection: %+v", rows)
+	} else if !rows[0].UpdatedAt.Equal(beforeUpdatedAt) {
+		t.Fatalf("composer selection altered updated_at: got %v, want %v", rows[0].UpdatedAt, beforeUpdatedAt)
+	}
+	select {
+	case <-settings:
+	case <-ctx.Done():
+		t.Fatal("missing composer selection notification")
+	}
 	opts := client.SendOptions{Attachments: []protocol.Attachment{{Name: "ref.txt", MIME: protocol.FileMIME, Data: []byte("private attachment body")}}}
 	if err = c.SendMessage(ctx, sess.Key(), "inspect", opts); err != nil {
 		t.Fatal(err)

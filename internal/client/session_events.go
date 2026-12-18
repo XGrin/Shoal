@@ -133,6 +133,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		if ps.PermissionMode != "" {
 			sc.session.PermissionMode = ps.PermissionMode
 		}
+		sc.session.ReasoningEffort = ps.ReasoningEffort
 		sc.session.Branch = ps.Branch
 		sc.session.Usage = ps.Usage
 		if ps.UpdatedAt.After(sc.session.UpdatedAt) {
@@ -273,10 +274,11 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	case protocol.EventTurnAccepted:
 		var p struct {
-			Turn           protocol.Turn           `json:"turn"`
-			Title          string                  `json:"title"`
-			Model          string                  `json:"model"`
-			PermissionMode protocol.PermissionMode `json:"permission_mode"`
+			Turn            protocol.Turn           `json:"turn"`
+			Title           string                  `json:"title"`
+			Model           string                  `json:"model"`
+			PermissionMode  protocol.PermissionMode `json:"permission_mode"`
+			ReasoningEffort string                  `json:"reasoning_effort"`
 		}
 		if json.Unmarshal(ev.Payload, &p) == nil && ev.Seq >= sc.titleSeq {
 			if (p.Turn.Provider != "" && sc.session.Provider != p.Turn.Provider) || (p.Model != "" && p.Model != sc.session.Model) {
@@ -296,6 +298,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			}
 			if p.PermissionMode != "" {
 				sc.session.PermissionMode = p.PermissionMode
+			}
+			if p.ReasoningEffort != "" {
+				sc.session.ReasoningEffort = p.ReasoningEffort
 			}
 		}
 		sc.session.ActiveTurnID = ev.TurnID
@@ -471,12 +476,8 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		} else {
 			var ps protocol.Session
 			if json.Unmarshal(ev.Payload, &ps) == nil && ps.ID != "" {
-				updated := convertProtocolSession(hostID, ps)
+				updated := sc.preserveNewerMeta(convertProtocolSession(hostID, ps), ev.Seq)
 				updated.Draft = sc.session.Draft
-				if ev.Seq < sc.titleSeq {
-					updated.Title = sc.session.Title
-					updated.GitHub = sc.session.GitHub
-				}
 				if sc.failedSeq > 0 && updated.State == SessionIdle {
 					if ev.Seq > sc.failedUpTo {
 						sc.failedUpTo = ev.Seq

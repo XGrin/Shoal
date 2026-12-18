@@ -592,6 +592,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 				zeronPermOption(ic, title, desc, cur == mode, func() {
 					a.permission.Set(string(mode))
 					a.permMenuOpen.Set(false)
+					a.persistComposerSettings()
 				})
 			}
 		})
@@ -816,7 +817,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 						a.reasoningEffort.Set(float64(idx))
 					}
 					a.modelMenuOpen.Set(false)
-
+					a.persistComposerSettings()
 				}
 
 				myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
@@ -1075,7 +1076,11 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 			movedAt = t
 			effortSig.Set(float64(next))
 			slider.Repaint()
+			a.persistComposerSettings()
 		}
+
+		// A drag stores its level once, when the pointer lets go.
+		var pressValue float64
 
 		slider = myui.Box().
 			Focusable().Role(myui.RoleSlider).Label("Reasoning effort slider").
@@ -1086,6 +1091,9 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 				case myui.PointerPress, myui.PointerMove:
 					if ev.Button != 0 {
 						return
+					}
+					if !holding {
+						pressValue = effortSig.Peek()
 					}
 					usableW := max(lastW-trackPadX*2, 1)
 					frac := float64(max(0, min((ev.X-trackPadX)/usableW, 1)))
@@ -1110,6 +1118,9 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 							effortSig.Set(float64(lvl))
 						}
 						slider.Repaint()
+						if effortSig.Peek() != pressValue {
+							a.persistComposerSettings()
+						}
 					}
 				}
 			}).

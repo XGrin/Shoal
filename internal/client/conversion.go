@@ -52,6 +52,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		Provider:            ps.Provider,
 		Model:               ps.Model,
 		PermissionMode:      ps.PermissionMode,
+		ReasoningEffort:     ps.ReasoningEffort,
 		State:               state,
 		ActiveTurnID:        ps.ActiveTurnID,
 		ElapsedLabel:        formatElapsed(ps.UpdatedAt),

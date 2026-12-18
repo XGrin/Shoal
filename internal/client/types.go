@@ -133,6 +133,7 @@ type Session struct {
 	Provider            Provider
 	Model               string
 	PermissionMode      PermissionMode
+	ReasoningEffort     string
 	State               SessionState
 	ActiveTurnID        string
 	ElapsedLabel        string

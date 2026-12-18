@@ -499,7 +499,9 @@ func (u ContextUsage) Valid() bool {
 	return u.Window >= 0 && (u.Tokens != nil && *u.Tokens >= 0 || u.Tokens == nil && u.Window > 0)
 }
 
-// Session represents a persisted conversation and its most recently selected provider.
+// Session represents a persisted conversation and its most recently selected provider,
+// model, permission mode and reasoning effort (the level last picked for Model; an empty
+// value means the model's default).
 type Session struct {
 	GitHub              []string       `json:"github,omitempty"`
 	Usage               ContextUsage   `json:"context_usage,omitzero"`
@@ -513,6 +515,7 @@ type Session struct {
 	ProviderSessionID   string         `json:"provider_session_id,omitempty"`
 	Model               string         `json:"model,omitempty"`
 	PermissionMode      PermissionMode `json:"permission_mode"`
+	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
 	Title               string         `json:"title"`
 	Status              SessionStatus  `json:"status"`
 	ActiveTurnID        string         `json:"active_turn_id,omitempty"`
@@ -676,12 +679,13 @@ type DelegateParams struct {
 }
 
 type SessionUpdateParams struct {
-	GitHub         *LinkChange     `json:"github,omitempty"`
-	SessionID      string          `json:"session_id"`
-	Title          *string         `json:"title,omitempty"`
-	Status         *SessionStatus  `json:"status,omitempty"`
-	Model          *string         `json:"model,omitempty"`
-	PermissionMode *PermissionMode `json:"permission_mode,omitempty"`
+	GitHub          *LinkChange     `json:"github,omitempty"`
+	SessionID       string          `json:"session_id"`
+	Title           *string         `json:"title,omitempty"`
+	Status          *SessionStatus  `json:"status,omitempty"`
+	Model           *string         `json:"model,omitempty"`
+	PermissionMode  *PermissionMode `json:"permission_mode,omitempty"`
+	ReasoningEffort *string         `json:"reasoning_effort,omitempty"`
 }
 
 type SessionGetParams struct {
@@ -717,6 +721,9 @@ type TurnStartParams struct {
 	PermissionMode  PermissionMode `json:"permission_mode,omitempty"`
 	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
 }
+
+// MaxReasoningEffortLen bounds a reasoning effort name stored on a session.
+const MaxReasoningEffortLen = 32
 
 type TurnStartResult struct {
 	Turn    Turn  `json:"turn"`

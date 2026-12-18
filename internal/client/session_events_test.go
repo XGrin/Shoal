@@ -220,3 +220,49 @@ func TestSessionSummaryOrderingAndSideChatGuards(t *testing.T) {
 		t.Fatalf("expected orphan side-chat summary ignored, got evs=%+v resync=%v", evs, resync)
 	}
 }
+
+func TestReasoningEffortFollowsEventsAndSurvivesStaleDirectory(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(HostConfig{ID: "h1", Name: "H1", Kind: HostLocal})
+	c.mu.Lock()
+	hc := c.hosts["h1"]
+	hc.sessions["s1"] = &sessionCache{
+		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk, ReasoningEffort: "high"},
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{},
+		lastAppliedSeq:   1,
+	}
+	c.mu.Unlock()
+
+	// The Engine's reply to another device's session.update reaches idle sessions as a summary.
+	sumPayload, _ := json.Marshal(protocol.Session{ID: "s1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk, ReasoningEffort: "low"})
+	evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{Kind: protocol.EventSessionSummary, SessionID: "s1", Seq: 3, Payload: sumPayload})
+	if resync || len(evs) != 1 || evs[0].Session.ReasoningEffort != "low" {
+		t.Fatalf("summary did not carry the stored level: evs=%+v resync=%v", evs, resync)
+	}
+	// A directory listing that left before that reply keeps the newer selection.
+	c.mu.Lock()
+	hc.sessions["s1"].mergeDirectorySession(Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk, ReasoningEffort: "high"}, 2)
+	got := hc.sessions["s1"].session
+	c.mu.Unlock()
+	if got.ReasoningEffort != "low" {
+		t.Fatalf("stale directory listing reverted the level to %q", got.ReasoningEffort)
+	}
+
+	// turn.accepted reports the level the accepted turn was sent with.
+	accPayload, _ := json.Marshal(map[string]any{
+		"turn": protocol.Turn{ID: "t1", Provider: ProviderCodex}, "model": "gpt-5.4", "permission_mode": PermAsk, "reasoning_effort": "max",
+	})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{Kind: protocol.EventTurnAccepted, SessionID: "s1", TurnID: "t1", Seq: 4, Payload: accPayload})
+	if resync || len(evs) != 1 || evs[0].Session.ReasoningEffort != "max" {
+		t.Fatalf("turn.accepted did not carry the sent level: evs=%+v resync=%v", evs, resync)
+	}
+
+	// session.updated delivers another device's composer change to subscribers.
+	updPayload, _ := json.Marshal(protocol.Session{ID: "s1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk, ReasoningEffort: "medium", Status: protocol.SessionReady})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{Kind: protocol.EventSessionUpdated, SessionID: "s1", Seq: 5, Payload: updPayload})
+	if resync || len(evs) != 1 || evs[0].Session.ReasoningEffort != "medium" {
+		t.Fatalf("session.updated did not carry the stored level: evs=%+v resync=%v", evs, resync)
+	}
+}

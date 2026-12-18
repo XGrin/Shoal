@@ -694,13 +694,11 @@ func (sc *sessionCache) appendItem(it Item) Item {
 }
 
 func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
-	sess.Draft = sc.session.Draft
-	if seq < sc.titleSeq {
-		sess.Title = sc.session.Title
-		sess.GitHub = sc.session.GitHub
-	} else {
+	sess = sc.preserveNewerMeta(sess, seq)
+	if seq >= sc.titleSeq {
 		sc.titleSeq = seq
 	}
+	sess.Draft = sc.session.Draft
 	if sc.failedSeq > 0 && sess.State == SessionIdle && seq <= sc.failedUpTo {
 		sess.State = SessionError
 		sess.ErrorSeq = sc.failedSeq
@@ -712,6 +710,19 @@ func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
 	}
 	sc.session = sess
 	return sess
+}
+
+// preserveNewerMeta keeps what a newer confirmed session.update wrote when next is an older
+// view of the same session: a directory listing or snapshot that was already in flight.
+func (sc *sessionCache) preserveNewerMeta(next Session, seq int64) Session {
+	if seq < sc.titleSeq {
+		next.Title = sc.session.Title
+		next.GitHub = sc.session.GitHub
+		next.Model = sc.session.Model
+		next.PermissionMode = sc.session.PermissionMode
+		next.ReasoningEffort = sc.session.ReasoningEffort
+	}
+	return next
 }
 
 func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSnapshot) {
@@ -855,6 +866,15 @@ func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title 
 func (c *EngineClient) ChangeGitHubLink(ctx context.Context, key SessionKey, change protocol.LinkChange) error {
 	return c.updateMetadata(ctx, key, protocol.SessionUpdateParams{SessionID: key.SessionID, GitHub: &change})
 }
+
+// UpdateSession persists the composer's selections (model, permission mode, reasoning effort)
+// on an existing session without starting a turn, so switching sessions and other devices
+// restore them. Nil params fields keep their stored value.
+func (c *EngineClient) UpdateSession(ctx context.Context, key SessionKey, params protocol.SessionUpdateParams) error {
+	params.SessionID = key.SessionID
+	return c.updateMetadata(ctx, key, params)
+}
+
 func (c *EngineClient) updateMetadata(ctx context.Context, key SessionKey, params protocol.SessionUpdateParams) error {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {
@@ -882,6 +902,9 @@ func (c *EngineClient) updateMetadata(ctx context.Context, key SessionKey, param
 	sc.titleSeq = updated.LastSeq
 	sc.session.Title = updated.Title
 	sc.session.GitHub = updated.GitHub
+	sc.session.Model = updated.Model
+	sc.session.PermissionMode = updated.PermissionMode
+	sc.session.ReasoningEffort = updated.ReasoningEffort
 	if sc.failedSeq > 0 && updated.LastSeq > sc.failedUpTo {
 		sc.failedUpTo = updated.LastSeq
 	}

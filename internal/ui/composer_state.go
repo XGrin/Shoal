@@ -393,6 +393,70 @@ func (a *App) composerSendOptions(hostID string) client.SendOptions {
 	return opts
 }
 
+// sessionSettingsClient stores the composer selections of an existing session without a turn.
+type sessionSettingsClient interface {
+	UpdateSession(context.Context, client.SessionKey, protocol.SessionUpdateParams) error
+}
+
+// restoreReasoningEffort shows the level the Engine holds for the session: by name when the
+// composer's model offers it, otherwise at the model's declared default.
+func (a *App) restoreReasoningEffort(sess client.Session) {
+	h := a.hostByIDPeek(sess.HostID)
+	prov, model := client.Provider(a.provider.Peek()), a.model.Peek()
+	a.reasoningEffort.Set(float64(a.effortIndexForSession(h, prov, model, sess.ReasoningEffort)))
+}
+
+// effortIndexForSession resolves the slider step a session's stored level means for a model:
+// by name when the model lists it, otherwise the model's default.
+func (a *App) effortIndexForSession(h client.Host, prov client.Provider, model, stored string) int {
+	return resolveEffortIndexForModel(a.effortLevelsFor(h, prov, model), stored, a.modelInfoFor(h, prov, model).DefaultReasoningEffort)
+}
+
+// sliderFollowsSession reports whether the composer still shows the session's own provider,
+// model and level, so a change from the Engine may move the slider. A selection made locally
+// since then, such as a model from another provider that the next turn saves, stays.
+func (a *App) sliderFollowsSession(h client.Host, sess client.Session) bool {
+	if a.provider.Peek() != string(sess.Provider) || (a.model.Peek() != a.sessionModel(sess) && a.model.Peek() != "") {
+		return false
+	}
+	prov, model := sess.Provider, a.sessionModel(sess)
+	return effortIndexForLevels(a.reasoningEffort.Peek(), a.effortLevelsFor(h, prov, model)) == a.effortIndexForSession(h, prov, model, sess.ReasoningEffort)
+}
+
+// effortValueFor names the slider's level as the given model lists it.
+func (a *App) effortValueFor(h client.Host, prov client.Provider, model string) string {
+	return effortValueAt(a.effortLevelsFor(h, prov, model), a.reasoningEffort.Peek())
+}
+
+// persistComposerSettings stores the model, permission mode and reasoning effort the composer
+// shows for the open session, so switching sessions and other devices restore them. A draft has
+// no session yet: its first turn stores the selection. A model from another provider stays local
+// until a turn moves the session to that provider.
+func (a *App) persistComposerSettings() {
+	saver, ok := a.client.(sessionSettingsClient)
+	key := a.activeKey.Peek()
+	if !ok || key.SessionID == "" || client.Provider(a.provider.Peek()) != a.activeSess.Peek().Provider {
+		return
+	}
+	h := a.chatTargetHostPeek()
+	prov := client.Provider(a.provider.Peek())
+	model := a.model.Peek()
+	perm := a.resolveComposerPermission(h, prov, a.activeSess.Peek(), client.PermissionMode(a.permission.Peek()))
+	effort := ""
+	if a.modelSupportsEffort(h, prov, model) {
+		effort = a.effortValueFor(h, prov, model)
+	}
+	params := protocol.SessionUpdateParams{Model: &model, PermissionMode: &perm, ReasoningEffort: &effort}
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := saver.UpdateSession(ctx, key, params); err != nil {
+			return func() { a.setClientErr(err) }
+		}
+		return nil
+	})
+}
+
 func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, workspaceID string, snapshot composerDraftSnapshot, location client.SessionLocation) {
 	draft := snapshot.text
 	if a.lane == nil {

@@ -22,6 +22,7 @@ CREATE TABLE sessions (
     provider_session_id  TEXT NOT NULL DEFAULT '',
     model                TEXT NOT NULL DEFAULT '',
     permission_mode      TEXT NOT NULL DEFAULT 'ask',
+    reasoning_effort     TEXT NOT NULL DEFAULT '',
     title                TEXT NOT NULL,
     status               TEXT NOT NULL DEFAULT 'ready',
     last_seq             INTEGER NOT NULL DEFAULT 0,

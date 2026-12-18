@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -1374,6 +1375,221 @@ func TestJumpToLatestPillNeverOverlapsComposerControls(t *testing.T) {
 	}
 	if jumpRect.Y+jumpRect.H > modelRect.Y {
 		t.Fatalf("Jump-to-latest pill overlaps model selector: jump=%+v model=%+v", jumpRect, modelRect)
+	}
+}
+
+// proModel lists a finer reasoning level set than the seeded Codex models, so a level
+// re-resolved for it differs from a slider index that was merely kept.
+var proModel = client.ModelInfo{
+	ID: "gpt-5.4-pro", DisplayName: "gpt-5.4-pro",
+	SupportedReasoningEffort: []string{"minimal", "low", "medium", "high", "max"}, DefaultReasoningEffort: "high",
+}
+
+// proCatalogClient is a MockClient whose Codex catalog also lists proModel.
+type proCatalogClient struct{ *client.MockClient }
+
+func (c *proCatalogClient) Hosts() []client.Host {
+	hosts := c.MockClient.Hosts()
+	for i := range hosts {
+		caps := slices.Clone(hosts[i].Providers)
+		for j := range caps {
+			if caps[j].Provider == client.ProviderCodex {
+				caps[j].ModelCatalog = append(caps[j].ModelCatalog.Clone(), proModel)
+			}
+		}
+		hosts[i].Providers = caps
+	}
+	return hosts
+}
+
+func TestComposerSettingsPersistPerSession(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	hostID := mock.Hosts()[0].ID
+	wss := mock.Workspaces(hostID)
+	ctx := context.Background()
+	create := func() client.Session {
+		t.Helper()
+		sess, err := mock.CreateSession(ctx, hostID, wss[0].ID, client.ProviderCodex, "gpt-5.4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess
+	}
+	sessA, sessB := create(), create()
+	app := NewApp(&proCatalogClient{mock}, Options{Lang: LangZH, Theme: ThemeDark})
+	tt := newUITester(t, app.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	effortIndex := func() int {
+		levels := app.effortLevelsFor(app.chatTargetHostPeek(), client.Provider(app.provider.Peek()), app.model.Peek())
+		return effortIndexForLevels(app.reasoningEffort.Peek(), levels)
+	}
+	stored := func(key client.SessionKey) client.Session {
+		t.Helper()
+		sess, _, _, err := mock.SessionDetail(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess
+	}
+	open := func(key client.SessionKey) {
+		t.Helper()
+		app.selectSession(key, false)
+		settleFrames(tt)
+	}
+
+	// A session without a stored level opens at the model default.
+	open(sessA.Key())
+	if got := effortIndex(); got != 2 {
+		t.Fatalf("session A opened at effort %d, want the gpt-5.4 default High", got)
+	}
+
+	// Raising A to Max stores it on A only.
+	app.modelMenuOpen.Set(true)
+	settleFrames(tt)
+	if err := tt.Focus("Reasoning effort slider"); err != nil {
+		t.Fatalf("focus reasoning effort slider: %v", err)
+	}
+	tt.Key(0, myui.KeyRight)
+	tt.Frame()
+	app.modelMenuOpen.Set(false)
+	settleFrames(tt)
+	if got := stored(sessA.Key()).ReasoningEffort; got != "max" {
+		t.Fatalf("session A stored effort %q, want max", got)
+	}
+	if got := stored(sessB.Key()).ReasoningEffort; got != "" {
+		t.Fatalf("session B effort changed to %q without being touched", got)
+	}
+
+	// Switching restores each session's own level; nothing was sent.
+	open(sessB.Key())
+	if got := effortIndex(); got != 2 {
+		t.Fatalf("session B restored effort %d, want its own High", got)
+	}
+	open(sessA.Key())
+	if got := effortIndex(); got != 3 {
+		t.Fatalf("session A restored effort %d, want Max", got)
+	}
+
+	// A model picked without sending is stored with it, and its name keeps the level.
+	app.modelMenuOpen.Set(true)
+	app.modelPickerTab.Set(string(client.ProviderCodex))
+	settleFrames(tt)
+	if err := tt.Click("gpt-5.4-mini"); err != nil {
+		t.Fatalf("pick gpt-5.4-mini: %v", err)
+	}
+	settleFrames(tt)
+	if got := stored(sessA.Key()); got.Model != "gpt-5.4-mini" || got.ReasoningEffort != "max" {
+		t.Fatalf("session A stored %+v, want gpt-5.4-mini at max", got)
+	}
+	open(sessB.Key())
+	if got := app.model.Peek(); got != "gpt-5.4" {
+		t.Fatalf("session B model %q, want gpt-5.4", got)
+	}
+	open(sessA.Key())
+	if got := app.model.Peek(); got != "gpt-5.4-mini" {
+		t.Fatalf("session A model %q after switching back, want gpt-5.4-mini", got)
+	}
+	if got := effortIndex(); got != 3 {
+		t.Fatalf("session A effort %d after switching back, want Max", got)
+	}
+
+	// A permission mode picked without sending is stored too.
+	app.permMenuOpen.Set(true)
+	settleFrames(tt)
+	if err := tt.Click("自动接受编辑"); err != nil {
+		t.Fatalf("pick workspace-write: %v", err)
+	}
+	settleFrames(tt)
+	if got := stored(sessA.Key()).PermissionMode; got != client.PermWorkspaceWrite {
+		t.Fatalf("session A stored permission %q, want workspace-write", got)
+	}
+	open(sessB.Key())
+	if got := app.permission.Peek(); got != string(client.PermAsk) {
+		t.Fatalf("session B permission %q, want ask", got)
+	}
+	open(sessA.Key())
+	if got := app.permission.Peek(); got != string(client.PermWorkspaceWrite) {
+		t.Fatalf("session A permission %q after switching back, want workspace-write", got)
+	}
+
+	// A level another device stores for the open session moves the slider.
+	low := "low"
+	if err := mock.UpdateSession(ctx, sessA.Key(), protocol.SessionUpdateParams{ReasoningEffort: &low}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := effortIndex(); got != 0 {
+		t.Fatalf("effort %d after another device stored low, want Low", got)
+	}
+
+	// A model picked on another device of the same provider replaces the composer's model, and
+	// the slider re-resolves the stored level against that model's levels.
+	pro := "gpt-5.4-pro"
+	if err := mock.UpdateSession(ctx, sessA.Key(), protocol.SessionUpdateParams{Model: &pro}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := app.model.Peek(); got != pro {
+		t.Fatalf("model %q after another device picked %s on the open session", got, pro)
+	}
+	// gpt-5.4-pro lists minimal, low, medium, high, max: low is the second step.
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("effort %d after another device switched the open session to %s, want Low at 1", got, pro)
+	}
+
+	// A session still at its model default follows a level another device stores.
+	open(sessB.Key())
+	if got := effortIndex(); got != 2 {
+		t.Fatalf("session B opened at effort %d, want the default High", got)
+	}
+	if err := mock.UpdateSession(ctx, sessB.Key(), protocol.SessionUpdateParams{ReasoningEffort: &low}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := effortIndex(); got != 0 {
+		t.Fatalf("effort %d after another device stored low for a session at its default, want Low", got)
+	}
+
+	// A model picked locally from another provider is saved only with the next turn; it keeps
+	// its level when another device updates the session meanwhile, even where the slider's step
+	// still reads as the session's old level.
+	sessC := create()
+	open(sessC.Key())
+	medium := "medium"
+	if err := mock.UpdateSession(ctx, sessC.Key(), protocol.SessionUpdateParams{ReasoningEffort: &medium}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("session C effort %d after another device stored medium, want Medium", got)
+	}
+	app.modelMenuOpen.Set(true)
+	app.modelPickerTab.Set(string(client.ProviderPi))
+	settleFrames(tt)
+	if err := tt.Click("GLM-5.4"); err != nil {
+		t.Fatalf("pick GLM-5.4: %v", err)
+	}
+	settleFrames(tt)
+	// GLM-5.4 has no medium, so the pick lands on its default high: step 1, the step the
+	// session's medium occupies on gpt-5.4.
+	if got := app.provider.Peek(); got != string(client.ProviderPi) {
+		t.Fatalf("provider %q after picking GLM-5.4", got)
+	}
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("effort %d after picking GLM-5.4 at medium, want its default High at 1", got)
+	}
+	mini := "gpt-5.4-mini"
+	if err := mock.UpdateSession(ctx, sessC.Key(), protocol.SessionUpdateParams{Model: &mini, ReasoningEffort: &low}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := app.provider.Peek(); got != string(client.ProviderPi) || app.model.Peek() != "magpie/nas/zhipu/glm-5.4" {
+		t.Fatalf("composer %s/%s after another device updated the session, want the local GLM-5.4 pick", got, app.model.Peek())
+	}
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("effort %d after another device updated the session under a local pick, want the pick's High at 1", got)
 	}
 }
 
