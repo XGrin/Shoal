@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -503,31 +504,41 @@ func (a *App) steerMessage(key client.SessionKey, draft string, chats []chatMent
 			case errors.Is(err, client.ErrSteerUndelivered):
 				a.queueUnsteered(key, draft, chats, opts)
 			default:
-				a.restoreUnsteered(key, draft, chats)
+				a.restoreUnsteered(key, draft, chats, opts)
 			}
 		}
 	})
 	return true
 }
 
-// steer delivers a steering message once. An answer lost on the way is asked for again under
-// the same request ID, which the Engine replays or takes as the one delivery of the message.
+// steer delivers a steering message once, and reports how it ended: the message was not
+// delivered, it is pending, or the Engine's answer was lost. An answer lost on the way is
+// asked for again under the same request ID, which the Engine replays or takes as the one
+// delivery of the message. Only an Engine answer settles a lost one: when the Engine cannot
+// even be asked again, whether it has the message from the first request stays open, and
+// that is reported rather than turned into "not delivered", which would have the message
+// sent twice.
 func (a *App) steer(key client.SessionKey, turnID, text, requestID string) error {
 	err := a.client.SteerTurn(context.Background(), key, turnID, text, requestID)
-	if err != nil && !errors.Is(err, client.ErrSteerUndelivered) && !errors.Is(err, client.ErrSteerPending) {
-		err = a.client.SteerTurn(context.Background(), key, turnID, text, requestID)
+	switch {
+	case err == nil, errors.Is(err, client.ErrSteerUndelivered), errors.Is(err, client.ErrSteerPending):
+		return err
+	case errors.Is(err, client.ErrSteerNotSent):
+		// Nothing left the client, so the message certainly did not reach the agent.
+		return fmt.Errorf("%w: %w", client.ErrSteerUndelivered, err)
 	}
-	return err
+	return a.client.SteerTurn(context.Background(), key, turnID, text, requestID)
 }
 
 // restoreUnsteered puts a steering message whose fate the Engine could not report back into
-// the draft it came from: queueing it would send it again, which duplicates it when the agent
-// did take it. A draft the user has since started is not overwritten, so that message is
-// queued after all.
-func (a *App) restoreUnsteered(key client.SessionKey, draft string, chats []chatMention) {
+// the draft it came from, with the options it was sent with: queueing it would send it again,
+// which duplicates it when the agent did take it. A message the user has since started is not
+// overwritten, so the steering message is queued after all, with those same options rather
+// than whatever the composer holds now.
+func (a *App) restoreUnsteered(key client.SessionKey, draft string, chats []chatMention, opts client.SendOptions) {
 	a.notifyToast(steerLostToast[a.lang.Peek()], "error")
-	if a.draft.Peek() != "" {
-		a.queueUnsteered(key, draft, chats, a.composerSendOptions(key.HostID))
+	if a.draft.Peek() != "" || len(a.compose.files.Peek()) > 0 {
+		a.queueUnsteered(key, draft, chats, opts)
 		return
 	}
 	a.draft.Set(draft)

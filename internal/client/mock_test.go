@@ -243,6 +243,11 @@ func TestMockClientSteerTurn(t *testing.T) {
 	if err := c.SteerTurn(context.Background(), key, "t-1", "别改测试", "steer-1"); !errors.Is(err, ErrSteerUnsupported) || !errors.Is(err, ErrSteerUndelivered) {
 		t.Fatalf("claude steer: got %v", err)
 	}
+	// A host that cannot be reached is reported apart from an Engine answer.
+	err := c.SteerTurn(context.Background(), SessionKey{HostID: "host-missing", SessionID: key.SessionID}, "", "x", "")
+	if !errors.Is(err, ErrSteerNotSent) || errors.Is(err, ErrSteerUndelivered) || !errors.Is(err, ErrHostNotFound) {
+		t.Fatalf("steer through a missing host: got %v", err)
+	}
 	created, err := c.CreateSession(context.Background(), "local-mac", "ws-shoal", ProviderPi, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)

@@ -35,9 +35,11 @@ type Client interface {
 	SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error
 	// SteerTurn sends text into the turn key's session is running, as the one delivery
 	// of requestID: sending the same ID again replays its outcome. An error wrapping
-	// ErrSteerUndelivered means the message certainly did not reach the agent, one wrapping
-	// ErrSteerPending that the Engine recorded it without confirming delivery, and any other
-	// that its answer was lost. Providers without the Steer capability refuse it.
+	// ErrSteerUndelivered means the Engine answered without the message, so it certainly did
+	// not reach the agent; one wrapping ErrSteerNotSent that nothing left the client; one
+	// wrapping ErrSteerPending that the Engine recorded it without confirming delivery; and
+	// any other that the Engine's answer was lost. Providers without the Steer capability
+	// refuse it.
 	SteerTurn(ctx context.Context, key SessionKey, turnID, text, requestID string) error
 	CancelTurn(ctx context.Context, key SessionKey) error
 	ResolveApproval(ctx context.Context, key SessionKey, approvalID string, approve bool) error

@@ -180,8 +180,10 @@ func TestEngineClientSteersRunningTurn(t *testing.T) {
 	if err := c.SteerTurn(ctx, client.SessionKey{HostID: "local", SessionID: "sess-missing"}, "", "x", ""); !errors.Is(err, client.ErrSteerUndelivered) {
 		t.Fatalf("steering an unknown session must be reported as undelivered, got %v", err)
 	}
-	// A host that cannot even be reached never got the message.
-	if err := c.SteerTurn(ctx, client.SessionKey{HostID: "host-missing", SessionID: idle.ID}, "", "x", ""); !errors.Is(err, client.ErrSteerUndelivered) {
-		t.Fatalf("steering through a missing host must be reported as undelivered, got %v", err)
+	// A host that cannot even be reached never got the message, and the report says so
+	// apart from an Engine answer: a retry that cannot reach the Engine settles nothing.
+	err = c.SteerTurn(ctx, client.SessionKey{HostID: "host-missing", SessionID: idle.ID}, "", "x", "")
+	if !errors.Is(err, client.ErrSteerNotSent) || errors.Is(err, client.ErrSteerUndelivered) || !errors.Is(err, client.ErrHostNotFound) {
+		t.Fatalf("steering through a missing host must be reported as not sent, got %v", err)
 	}
 }

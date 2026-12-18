@@ -23,6 +23,7 @@ var (
 	ErrNoActiveTurn          = errors.New("session has no active turn")
 	ErrSteerUnsupported      = errors.New("agent does not support steering a running turn")
 	ErrSteerUndelivered      = errors.New("the steering message was not delivered")
+	ErrSteerNotSent          = errors.New("the steering message was not sent")
 	ErrSteerPending          = errors.New("the steering message is recorded with delivery unconfirmed")
 	ErrWorkspaceRequired     = errors.New("add a project workspace before creating a session")
 	ErrEngineIdentityChanged = errors.New("engine identity changed; re-pair required")
@@ -768,10 +769,10 @@ func (m *MockClient) steerLocked(key SessionKey, turnID, text, requestID string)
 	defer m.mu.Unlock()
 	host, ok := m.hostLocked(key.HostID)
 	if !ok {
-		return Item{}, ErrHostNotFound
+		return Item{}, fmt.Errorf("%w: %w", ErrSteerNotSent, ErrHostNotFound)
 	}
 	if host.ConnState != ConnConnected {
-		return Item{}, ErrHostOffline
+		return Item{}, fmt.Errorf("%w: %w", ErrSteerNotSent, ErrHostOffline)
 	}
 	s, ok := m.sessions[key]
 	if !ok {

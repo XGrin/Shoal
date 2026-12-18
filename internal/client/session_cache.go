@@ -646,7 +646,7 @@ func (c *EngineClient) CancelTurn(ctx context.Context, key SessionKey) error {
 func (c *EngineClient) SteerTurn(ctx context.Context, key SessionKey, turnID, text, requestID string) error {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrSteerUndelivered, err)
+		return fmt.Errorf("%w: %w", ErrSteerNotSent, err)
 	}
 	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()

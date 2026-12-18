@@ -23,6 +23,7 @@ type steerClient struct {
 	refused   error                  // the Engine's reason for not delivering the message
 	pending   bool                   // the Engine recorded the message without confirming its delivery
 	lost      int                    // how many requests are answered with a lost-answer error first
+	unsent    error                  // why a request cannot leave for the Engine, as when the host is offline
 	hold      chan struct{}          // when set, the next request waits on it before being answered
 	entered   chan struct{}          // closed when that request is in flight
 	turnEnded func()                 // runs before the answer, as the turn ending during the request would
@@ -41,7 +42,7 @@ func (c *steerClient) SteerTurn(_ context.Context, key client.SessionKey, turnID
 	if lost {
 		c.lost--
 	}
-	refused, pending := c.refused, c.pending
+	refused, pending, unsent := c.refused, c.pending, c.unsent
 	hold, entered := c.hold, c.entered
 	c.hold, c.entered = nil, nil
 	c.mu.Unlock()
@@ -55,6 +56,8 @@ func (c *steerClient) SteerTurn(_ context.Context, key client.SessionKey, turnID
 	switch {
 	case lost:
 		return errors.New("websocket: close 1006 (abnormal closure)")
+	case unsent != nil:
+		return fmt.Errorf("%w: %w", client.ErrSteerNotSent, unsent)
 	case pending:
 		c.onPending(client.Item{ID: "pending-" + requestID, SessionID: key.SessionID, TurnID: turnID, Kind: client.ItemSteerMessage, Markdown: text, CreatedAt: time.Now()})
 		return client.ErrSteerPending
@@ -433,5 +436,66 @@ func TestComposerRisesThePromptAfterASteerMessage(t *testing.T) {
 	a.reconcileRows(sess, []client.Item{first, late, next, third})
 	if a.risenPromptID.Peek() != "prompt-3" || a.pendingRiseKey != (client.SessionKey{}) {
 		t.Fatalf("risen prompt = %q, want the prompt the reload brought", a.risenPromptID.Peek())
+	}
+}
+
+func TestComposerKeepsSteerUnknownWhenTheRetryCannotReachTheEngine(t *testing.T) {
+	// The first answer is lost and the Engine cannot be asked again: whether it has the
+	// message from the first request stays open, so the message is not queued, which could
+	// send it twice, but returns to the composer as any unknown delivery does.
+	c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), lost: 1, unsent: client.ErrHostOffline}
+	a := NewApp(c, Options{Lang: LangEN})
+	sess := steerableSession(a, client.ProviderPi)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.draft.Set("keep going")
+	a.sendMessage()
+	waitForUI(t, tt, 2*time.Second, "steer back in the draft", func() bool { return a.draft.Peek() == "keep going" })
+	settleFrames(tt)
+	calls := c.calls()
+	if len(calls) != 2 || calls[1].requestID != calls[0].requestID {
+		t.Fatalf("the retry must repeat the request under its ID: %+v", calls)
+	}
+	if q := queueTexts(a, key); len(q) != 0 {
+		t.Fatalf("an unknown delivery must not queue the message: %q", q)
+	}
+	if !tt.HasText(steerLostToast[LangEN]) {
+		t.Fatalf("the user must learn the message came back: %q", tt.Texts())
+	}
+}
+
+func TestComposerQueuesSteerOfUnknownDeliveryWithItsOwnSendOptions(t *testing.T) {
+	// The user attaches a file while both attempts go unanswered. The steering message
+	// waits for the turn with the options it was sent with; the file stays in the composer
+	// for the message the user is writing now.
+	file := protocol.Attachment{Name: "new.txt", MIME: protocol.FileMIME, Data: []byte("new")}
+	for _, typed := range []string{"", "something else"} {
+		c := &steerClient{Client: client.NewMockClient(client.MockOptions{}), lost: 2}
+		a := NewApp(c, Options{Lang: LangEN})
+		sess := steerableSession(a, client.ProviderPi)
+		key := sess.Key()
+		tt := newUITester(t, a.View, 1100, 820)
+		hold, entered := make(chan struct{}), make(chan struct{})
+		c.hold, c.entered = hold, entered
+		a.draft.Set("keep going")
+		a.sendMessage()
+		<-entered
+		a.compose.files.Set([]protocol.Attachment{file})
+		if typed != "" {
+			a.draft.Set(typed)
+		}
+		close(hold)
+		waitForUI(t, tt, 2*time.Second, "queued over the new attachment", func() bool { return len(a.compose.queues[key]) == 1 })
+		queued := a.compose.queues[key][0]
+		if queued.text != "keep going" || len(queued.opts.Attachments) != 0 {
+			t.Fatalf("typed %q: the queued message must carry what it was sent with: %+v", typed, queued)
+		}
+		if files := a.compose.files.Peek(); len(files) != 1 || files[0].Name != "new.txt" || a.draft.Peek() != typed {
+			t.Fatalf("typed %q: the user's message must stay in the composer: %+v %q", typed, files, a.draft.Peek())
+		}
+		tt.Close()
 	}
 }
