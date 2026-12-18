@@ -366,14 +366,278 @@ func TestComposerRemoteChoices(t *testing.T) {
 	}
 }
 
-func TestComposerQueueEditing(t *testing.T) {
+type queueClient struct {
+	client.Client
+	sends    []string
+	sendDone func(error)
+	cancels  chan client.SessionKey
+}
+
+func (c *queueClient) SendMessageAsync(_ context.Context, _ client.SessionKey, text string, _ client.SendOptions, done func(error)) {
+	c.sends = append(c.sends, text)
+	c.sendDone = done
+}
+
+func (c *queueClient) CancelTurn(_ context.Context, key client.SessionKey) error {
+	c.cancels <- key
+	return c.Client.CancelTurn(context.Background(), key)
+}
+
+// queuedControls lists the queue panel's controls named label in queue order, so a
+// row's own button is reached however many rows share its label.
+func queuedControls(t *testing.T, tt *myui.Tester, label string) []myui.AccessInfo {
+	t.Helper()
+	var found []myui.AccessInfo
+	for _, info := range tt.AccessAll() {
+		if info.Name == label {
+			found = append(found, info)
+		}
+	}
+	if len(found) == 0 {
+		t.Fatalf("no %q in the queue panel: %v", label, tt.Texts())
+	}
+	return found
+}
+
+func TestComposerQueueSendNow(t *testing.T) {
+	c := &queueClient{Client: client.NewMockClient(client.MockOptions{}), cancels: make(chan client.SessionKey, 4)}
+	a := NewApp(c, Options{Lang: LangZH})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+	for _, text := range []string{"one", "two", "three"} {
+		a.draft.Set(text)
+		a.sendMessage()
+	}
+	a.draft.Set("unsent")
+	settleFrames(tt)
+	if q := a.compose.queues[key]; len(q) != 3 || q[0].text != "one" {
+		t.Fatalf("queue did not collect in order: %+v", q)
+	}
+
+	// Send now on the second message moves it to the head and cancels the turn once.
+	if buttons := queuedControls(t, tt, "立即发送"); len(buttons) != 3 || buttons[1].Disabled {
+		t.Fatalf("expected an enabled Send now per queued message: %+v", buttons)
+	}
+	tt.ClickAt(queuedControls(t, tt, "立即发送")[1].Bounds.Center())
+	settleFrames(tt)
+	if q := a.compose.queues[key]; len(q) != 3 || q[0].text != "two" || q[1].text != "one" || q[2].text != "three" {
+		t.Fatalf("Send now did not move the message to the head: %+v", q)
+	}
+	waitForUI(t, tt, time.Second, "turn cancel", func() bool { return len(c.cancels) == 1 })
+	if got := <-c.cancels; got != key {
+		t.Fatalf("cancelled %v, want %v", got, key)
+	}
+	// Until the cancel lands every Send now stays off, so a second press cancels nothing.
+	for _, b := range queuedControls(t, tt, "立即发送") {
+		if !b.Disabled {
+			t.Fatalf("Send now stays off until the cancel completes: %+v", b)
+		}
+	}
+	tt.ClickAt(queuedControls(t, tt, "立即发送")[2].Bounds.Center())
+	tt.Frame()
+	if len(c.cancels) != 0 {
+		t.Fatal("a second Send now cancelled the turn again")
+	}
+
+	// The turn ends: the head goes out first and the rest keep their order.
+	sess.State = client.SessionIdle
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
+	settleFrames(tt)
+	if len(c.sends) != 1 || c.sends[0] != "two" {
+		t.Fatalf("wrong message sent after the cancel: %q", c.sends)
+	}
+	c.sendDone(nil)
+	settleFrames(tt)
+	if q := a.compose.queues[key]; len(q) != 2 || q[0].text != "one" || q[1].text != "three" || a.draft.Peek() != "unsent" {
+		t.Fatalf("remaining queue or draft changed: %+v draft=%q", q, a.draft.Peek())
+	}
+	for _, b := range queuedControls(t, tt, "立即发送") {
+		if !b.Disabled {
+			t.Fatalf("Send now must stay off while no turn runs: %+v", b)
+		}
+	}
+}
+
+func TestComposerQueueSendNowOutlivesEmptyQueue(t *testing.T) {
+	c := &queueClient{Client: client.NewMockClient(client.MockOptions{}), cancels: make(chan client.SessionKey, 4)}
+	a := NewApp(c, Options{Lang: LangZH})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+	queue := func(text string) {
+		t.Helper()
+		a.draft.Set(text)
+		a.sendMessage()
+		settleFrames(tt)
+	}
+	sendNow := func() {
+		t.Helper()
+		tt.ClickAt(queuedControls(t, tt, "立即发送")[0].Bounds.Center())
+		settleFrames(tt)
+		waitForUI(t, tt, time.Second, "turn cancel", func() bool { return len(c.cancels) == 1 })
+		<-c.cancels
+	}
+	idle := func() {
+		t.Helper()
+		sess.State = client.SessionIdle
+		a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
+		settleFrames(tt)
+	}
+	running := func() {
+		t.Helper()
+		sess.State = client.SessionRunning
+		a.setActiveSession(sess)
+		settleFrames(tt)
+	}
+
+	queue("one")
+	sendNow()
+	if err := tt.Click("撤回"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if len(a.compose.queues[key]) != 0 || tt.HasText("立即发送") {
+		t.Fatalf("withdrawing the message did not empty the queue: %+v", a.compose.queues[key])
+	}
+	// A message queued while that cancel is in flight cannot ask for another.
+	queue("two")
+	if buttons := queuedControls(t, tt, "立即发送"); len(buttons) != 1 || !buttons[0].Disabled {
+		t.Fatalf("Send now must stay off while the earlier cancel is in flight: %+v", buttons)
+	}
+	tt.ClickAt(queuedControls(t, tt, "立即发送")[0].Bounds.Center())
+	tt.Frame()
+	if len(c.cancels) != 0 {
+		t.Fatal("Send now cancelled the turn again while the first cancel was in flight")
+	}
+	idle()
+	if len(c.sends) != 1 || c.sends[0] != "two" {
+		t.Fatalf("wrong message sent after the cancel: %q", c.sends)
+	}
+	c.sendDone(nil)
+	settleFrames(tt)
+
+	// A cancel that lands with nothing queued leaves a later turn free to send now.
+	running()
+	queue("three")
+	sendNow()
+	if err := tt.Click("撤回"); err != nil {
+		t.Fatal(err)
+	}
+	idle()
+	running()
+	queue("four")
+	if buttons := queuedControls(t, tt, "立即发送"); len(buttons) != 1 || buttons[0].Disabled {
+		t.Fatalf("Send now must be available again once the earlier cancel landed: %+v", buttons)
+	}
+}
+
+func TestComposerQueueEditReturnsToComposer(t *testing.T) {
 	c := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
 	a := NewApp(c, Options{Lang: LangZH})
 	sess := a.activeSess.Peek()
 	sess.State = client.SessionRunning
 	a.setActiveSession(sess)
+	key := sess.Key()
+	mention := client.SessionKey{HostID: key.HostID, SessionID: "source"}
+	token := a.compose.mention(mention, "Design notes")
+	a.compose.files.Set([]protocol.Attachment{{Name: "notes.txt", MIME: protocol.FileMIME, Data: []byte("notes")}})
+	a.draft.Set(token + " check the notes")
+	a.sendMessage()
+	a.compose.files.Set([]protocol.Attachment{{Name: "current.txt", MIME: protocol.FileMIME, Data: []byte("current")}})
+	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: key.HostID, SessionID: "other"}, token: "@Other"}})
+	a.draft.Set("unsent draft")
 	tt := newUITester(t, a.View, 1100, 820)
 	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("停止"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("编辑"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	q := a.compose.queues[key]
+	files, chats := a.compose.files.Peek(), a.compose.chats.Peek()
+	if len(q) != 0 || a.draft.Peek() != token+" check the notes" || len(files) != 1 || files[0].Name != "notes.txt" ||
+		len(chats) != 1 || chats[0].key != mention || tt.Focused("停止") || !tt.Focused("Message composer") {
+		t.Fatalf("edit did not return the message to the composer: queue=%+v draft=%q files=%+v chats=%+v", q, a.draft.Peek(), files, chats)
+	}
+	for _, gone := range []string{"Queue editor", "保存", "取消编辑"} {
+		if tt.HasText(gone) {
+			t.Fatalf("in-place queue editing %q is still offered", gone)
+		}
+	}
+	// The returned message sends again as an ordinary draft.
+	sess.State = client.SessionIdle
+	a.setActiveSession(sess)
+	a.sendMessage()
+	if len(c.sent) != 1 || c.sent[0].text != "[Design notes](shoal-chat:source) check the notes" || len(c.sent[0].opts.Attachments) != 1 {
+		t.Fatalf("edited message did not send: %+v", c.sent)
+	}
+}
+
+func TestComposerQueueInFlightStaysLocked(t *testing.T) {
+	c := &queueClient{Client: client.NewMockClient(client.MockOptions{}), cancels: make(chan client.SessionKey, 4)}
+	a := NewApp(c, Options{Lang: LangZH})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionIdle
+	a.setActiveSession(sess)
+	key := sess.Key()
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	tt.Frame()
+	a.compose.setQueue(key, []queuedMessage{{id: 1, text: "first"}, {id: 2, text: "second"}})
+	a.sendQueued(key)
+	if !a.compose.inFlight(key, a.compose.queues[key][0]) {
+		t.Fatal("the head must be in flight")
+	}
+	// The Engine reports the new turn before the send returns.
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	settleFrames(tt)
+	buttons, edits := queuedControls(t, tt, "立即发送"), queuedControls(t, tt, "编辑")
+	if !buttons[0].Disabled || buttons[1].Disabled || !edits[0].Disabled || edits[1].Disabled {
+		t.Fatalf("only the in-flight message stays locked: send-now=%+v edit=%+v", buttons, edits)
+	}
+	tt.ClickAt(buttons[0].Bounds.Center())
+	tt.ClickAt(edits[0].Bounds.Center())
+	tt.Frame()
+	if len(c.cancels) != 0 || len(a.compose.queues[key]) != 2 || a.draft.Peek() != "" {
+		t.Fatal("the in-flight message was sent now or edited")
+	}
+	// Its successor still goes back to the composer.
+	tt.ClickAt(edits[1].Bounds.Center())
+	settleFrames(tt)
+	if q := a.compose.queues[key]; len(q) != 1 || q[0].text != "first" || a.draft.Peek() != "second" {
+		t.Fatalf("editing a waiting message disturbed the in-flight head: %+v draft=%q", q, a.draft.Peek())
+	}
+}
+
+func TestComposerQueueControlsAbovePhoneKeyboard(t *testing.T) {
+	c := &queueClient{Client: client.NewMockClient(client.MockOptions{}), cancels: make(chan client.SessionKey, 4)}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 390, 844)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
+		t.Fatalf("open session on mobile: %v", err)
+	}
+	settleFrames(tt)
+	a.setTranscriptRows(tallTranscriptRows(1, 2))
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	a.setActiveSession(sess)
+	key := sess.Key()
+	tt.SetInsets(59, 0, 336, 0)
 	settleFrames(tt)
 	for _, text := range []string{"one", "two"} {
 		a.draft.Set(text)
@@ -381,33 +645,38 @@ func TestComposerQueueEditing(t *testing.T) {
 	}
 	a.draft.Set("unsent")
 	settleFrames(tt)
-	click := func(label string) {
-		t.Helper()
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err)
+	// Every queue control sits above the keyboard, which is the bottom inset.
+	keyboardTop := float32(844 - 336)
+	for _, label := range []string{"立即发送", "编辑"} {
+		for _, b := range queuedControls(t, tt, label) {
+			if b.Disabled || b.Bounds.Y+b.Bounds.H > keyboardTop {
+				t.Fatalf("%q at %v is off or under the keyboard: %+v", label, b.Bounds, b)
+			}
 		}
-		settleFrames(tt)
 	}
-	click("下移")
-	click("编辑")
-	if err := tt.Focus("Queue editor"); err != nil {
+	tt.ClickAt(queuedControls(t, tt, "立即发送")[1].Bounds.Center())
+	settleFrames(tt)
+	waitForUI(t, tt, time.Second, "turn cancel", func() bool { return len(c.cancels) == 1 })
+	if q := a.compose.queues[key]; len(q) != 2 || q[0].text != "two" {
+		t.Fatalf("Send now did not move the message to the head: %+v", q)
+	}
+	sess.State = client.SessionIdle
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
+	settleFrames(tt)
+	if len(c.sends) != 1 || c.sends[0] != "two" {
+		t.Fatalf("wrong message sent after the cancel: %q", c.sends)
+	}
+	c.sendDone(nil)
+	settleFrames(tt)
+	if err := tt.Click("编辑"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(myui.Cmd, myui.KeyA)
-	tt.Type("updated")
-	tt.Frame()
-	click("保存")
-	if q := a.compose.queues[sess.Key()]; len(q) != 2 || q[0].text != "updated" || q[1].text != "one" || a.draft.Peek() != "unsent" {
-		t.Fatal("editing changed queue order or draft")
+	settleFrames(tt)
+	if q := a.compose.queues[key]; len(q) != 0 || a.draft.Peek() != "one" || !tt.Focused("Message composer") {
+		t.Fatalf("edit did not return the message to the composer above the keyboard: queue=%+v draft=%q", q, a.draft.Peek())
 	}
-	click("撤回")
-	sess.State = client.SessionIdle
-	a.advanceQueue(sess)
-	if len(c.sent) != 1 || c.sent[0].text != "one" || !c.sent[0].opts.PreserveDraft {
-		t.Fatal("incorrect queued send")
-	}
+	assertTextAboveComposer(t, tt, "Block 02 end")
 }
-
 func TestComposerListContinuation(t *testing.T) {
 	for text, want := range map[string]string{"- [x] 发版": "- [x] 发版\n- [ ] ", "  1) 测试": "  1) 测试\n  2) ", "  * ": "", "~~~\n- a": "~~~\n- a\n"} {
 		r := []rune(text)
@@ -725,39 +994,8 @@ func TestCompletionMultilineNoMatchesDismissAndSilentPrefetch(t *testing.T) {
 		t.Fatal("'没有匹配的选项' popup remained stuck after KeyDown to next line")
 	}
 
-	// Queue editing survival: auto-dequeuing q[0] while editing q[1] preserves q[1]'s active edit signal.
-	sess := a.activeSess.Peek()
-	sess.State = client.SessionRunning
-	a.setActiveSession(sess)
-	a.draft.Set("first queued")
-	a.sendMessage()
-	a.draft.Set("second queued")
-	a.sendMessage()
-	settleFrames(tt)
-	q := a.compose.queues[sess.Key()]
-	if len(q) != 2 {
-		t.Fatalf("expected 2 queued items, got %d", len(q))
-	}
-	q[1].edit = myui.NewSignal("editing second")
-	a.compose.setQueue(sess.Key(), q)
-	settleFrames(tt)
-	if err := tt.Focus("Queue editor"); err != nil {
-		t.Fatalf("focus Queue editor failed: %v", err)
-	}
-	sess.State = client.SessionIdle
-	a.advanceQueue(sess)
-	settleFrames(tt)
-	remaining := a.compose.queues[sess.Key()]
-	if len(remaining) != 1 || remaining[0].edit == nil || remaining[0].edit.Peek() != "editing second" {
-		t.Fatalf("expected q[1] edit state preserved after q[0] dequeued, got %+v", remaining)
-	}
-	tt.Type("!")
-	tt.Frame()
-	if got := remaining[0].edit.Peek(); got != "editing second!" {
-		t.Fatalf("expected Queue editor to keep focus across dequeue, got %q", got)
-	}
-
 	// Prune cleans up savedChats and queues for deleted sessions.
+	sess := a.activeSess.Peek()
 	a.compose.savedChats[client.SessionKey{HostID: sess.HostID, SessionID: "gone"}] = []chatMention{{token: "@「x」"}}
 	a.compose.pruneSessions(sess.HostID, map[string]bool{sess.ID: true})
 	if _, exists := a.compose.savedChats[client.SessionKey{HostID: sess.HostID, SessionID: "gone"}]; exists {

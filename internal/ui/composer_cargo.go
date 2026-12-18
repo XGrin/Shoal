@@ -53,16 +53,24 @@ func sendFingerprint(text string, opts client.SendOptions) [32]byte {
 type queuedMessage struct {
 	id    uint64
 	chats []chatMention
-	edit  *myui.Signal[string]
 	text  string
 	opts  client.SendOptions
 }
+
+// queueWait is how the head of a session's queue waits to go out.
+type queueWait uint8
+
+const (
+	queueHeld         queueWait = iota // nothing sends the head on its own: it is in flight, or its send failed
+	queueAfterTurn                     // the head follows the current turn
+	queueInterrupting                  // a "Send now" cancel is in flight; whatever is queued goes out at the turn boundary it brings
+)
 
 type composerShared struct {
 	pictures      *myui.Signal[[]*sentPictures]
 	queues        map[client.SessionKey][]queuedMessage
 	revision      *myui.Signal[int]
-	waiting       map[client.SessionKey]bool
+	waiting       map[client.SessionKey]queueWait
 	sending       map[client.SessionKey]string
 	retrySends    map[client.SessionKey]sendRequest
 	pendingGitHub map[client.SessionKey]string
@@ -91,7 +99,7 @@ func newComposerState() composerState {
 			pictures:      myui.NewSignalFunc[[]*sentPictures](nil, nil),
 			queues:        make(map[client.SessionKey][]queuedMessage),
 			revision:      myui.NewSignal(0),
-			waiting:       make(map[client.SessionKey]bool),
+			waiting:       make(map[client.SessionKey]queueWait),
 			sending:       make(map[client.SessionKey]string),
 			retrySends:    make(map[client.SessionKey]sendRequest),
 			pendingGitHub: make(map[client.SessionKey]string),
@@ -133,6 +141,12 @@ func (c *composerState) finishRequest(key client.SessionKey, requestID string, e
 
 func (c *composerState) isSending(key client.SessionKey) bool {
 	return c.sending[key] != ""
+}
+
+// inFlight reports whether m is the queued message whose send the Engine has not
+// accepted yet; it leaves the queue only once that send does.
+func (c *composerState) inFlight(key client.SessionKey, m queuedMessage) bool {
+	return m.opts.RequestID != "" && c.sending[key] == m.opts.RequestID
 }
 
 func (c *composerState) nextQueueID() uint64 {
@@ -384,10 +398,31 @@ func (a *App) cargoView() {
 
 func (c *composerState) setQueue(key client.SessionKey, q []queuedMessage) {
 	if len(q) == 0 {
-		delete(c.waiting, key)
+		// A cancel in flight outlives the queue that asked for it: it ends at the turn boundary.
+		if c.waiting[key] != queueInterrupting {
+			delete(c.waiting, key)
+		}
 		delete(c.queues, key)
 	} else {
 		c.queues[key] = q
+	}
+	c.revision.Set(c.revision.Peek() + 1)
+}
+
+// setWaiting records how the head of key's queue waits, redrawing the queue when
+// that changes.
+func (c *composerState) setWaiting(key client.SessionKey, w queueWait) {
+	cur, ok := c.waiting[key]
+	if w == queueHeld {
+		if !ok {
+			return
+		}
+		delete(c.waiting, key)
+	} else {
+		if ok && cur == w {
+			return
+		}
+		c.waiting[key] = w
 	}
 	c.revision.Set(c.revision.Peek() + 1)
 }
@@ -396,17 +431,25 @@ func (c *composerState) setQueue(key client.SessionKey, q []queuedMessage) {
 // before the new turn starts must never dispatch the next message.
 func (a *App) advanceQueue(sess client.Session) {
 	key := sess.Key()
-	if len(a.compose.queues[key]) == 0 {
-		return
-	}
 	if sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval {
-		a.compose.waiting[key] = true
+		if len(a.compose.queues[key]) > 0 && a.compose.waiting[key] == queueHeld {
+			a.compose.setWaiting(key, queueAfterTurn)
+		}
 		return
 	}
-	if !a.compose.waiting[key] || a.compose.isSending(key) {
+	// The turn ended, by a "Send now" cancel or by itself. That cancel ends here whether
+	// or not the message that asked for it is still queued.
+	if a.compose.waiting[key] == queueInterrupting {
+		a.compose.setWaiting(key, queueAfterTurn)
+	}
+	if len(a.compose.queues[key]) == 0 {
+		a.compose.setWaiting(key, queueHeld)
 		return
 	}
-	delete(a.compose.waiting, key)
+	if a.compose.waiting[key] == queueHeld || a.compose.isSending(key) {
+		return
+	}
+	a.compose.setWaiting(key, queueHeld)
 	if sess.State == client.SessionIdle || sess.State == client.SessionWaitingSubagents {
 		a.sendQueued(key)
 	}
@@ -414,7 +457,7 @@ func (a *App) advanceQueue(sess client.Session) {
 
 func (a *App) sendQueued(key client.SessionKey) {
 	q := a.compose.queues[key]
-	if len(q) == 0 || q[0].edit != nil || a.compose.isSending(key) {
+	if len(q) == 0 || a.compose.isSending(key) {
 		return
 	}
 	queuedID := q[0].id
@@ -435,12 +478,47 @@ func (a *App) sendQueued(key client.SessionKey) {
 			a.compose.setQueue(key, slices.Delete(slices.Clone(current), idx, idx+1))
 		}
 		a.bannerErr.Set("")
-		if a.compose.waiting[key] {
+		if a.compose.waiting[key] != queueHeld {
 			if sess, ok := a.sessionSnapshot(key); ok {
 				a.advanceQueue(sess)
 			}
 		}
 	})
+}
+
+// sendQueuedNow sends a queued message next: it moves to the head of the queue and
+// the running turn is cancelled, so advanceQueue sends it once the session is idle.
+func (a *App) sendQueuedNow(id uint64) {
+	key := a.activeKey.Peek()
+	q := a.compose.queues[key]
+	idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
+	if idx < 0 || !a.parentRunningPeek() || a.compose.waiting[key] == queueInterrupting || a.compose.inFlight(key, q[idx]) {
+		return
+	}
+	if idx > 0 {
+		a.compose.setQueue(key, slices.Insert(slices.Delete(slices.Clone(q), idx, idx+1), 0, q[idx]))
+	}
+	a.compose.setWaiting(key, queueInterrupting)
+	a.cancelTurn()
+}
+
+// editQueued takes a queued message back into the composer in place of the draft
+// there, so it is changed and sent again.
+func (a *App) editQueued(id uint64) {
+	key := a.activeKey.Peek()
+	q := a.compose.queues[key]
+	idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
+	if idx < 0 || a.compose.inFlight(key, q[idx]) {
+		return
+	}
+	m := q[idx]
+	a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
+	a.draft.Set(m.text)
+	a.compose.chats.Set(m.chats)
+	a.compose.files.Set(m.opts.Attachments)
+	if a.composerEl != nil && a.composerEl.Valid() {
+		a.composerEl.Focus()
+	}
 }
 
 func (a *App) sessionSnapshot(key client.SessionKey) (client.Session, bool) {
@@ -461,15 +539,6 @@ func (a *App) queueView() {
 		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(14), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge)).Children(func() {
 			myui.For(queueItems.Get, func(m queuedMessage) uint64 { return m.id }, func(m queuedMessage) {
 				id := m.id
-				editing := myui.NewMemo(func() bool {
-					key := a.activeKey.Get()
-					a.compose.revision.Get()
-					q := a.compose.queues[key]
-					if idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id }); idx >= 0 {
-						return q[idx].edit != nil
-					}
-					return false
-				})
 				findIdx := func() (client.SessionKey, []queuedMessage, int) {
 					key := a.activeKey.Peek()
 					q := a.compose.queues[key]
@@ -485,93 +554,58 @@ func (a *App) queueView() {
 						}
 						return ""
 					}).Style(s.FontSize(11), s.TextColor(colTextTertiary))
-					myui.Show(editing.Get, func() {
-						_, q, idx := findIdx()
-						if idx < 0 || q[idx].edit == nil {
+					myui.Dynamic(func() {
+						key := a.activeKey.Get()
+						a.compose.revision.Get()
+						lang := a.lang.Get()
+						running := a.parentRunning()
+						q := a.compose.queues[key]
+						idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
+						if idx < 0 {
 							return
 						}
-						editSig := q[idx].edit
-						area := myui.TextArea(editSig).Lines(1, 4)
-						area.Label("Queue editor").Style(s.MinWidth(0), s.Grow(1), s.MinHeight(30), s.Padding(4), s.FontSize(13))
-						iconBtn(icCheck, func() string { return [2]string{"保存", "Save"}[a.lang.Get()] }, func() {
-							key, q, idx := findIdx()
-							if idx < 0 || area.Composing() || strings.TrimSpace(editSig.Peek()) == "" && len(q[idx].opts.Attachments) == 0 {
-								return
-							}
-							next := slices.Clone(q)
-							next[idx].text = editSig.Peek()
-							next[idx].opts.RequestID = ""
-							next[idx].edit = nil
-							a.compose.setQueue(key, next)
-						})
-						iconBtn(icClose, func() string { return [2]string{"取消编辑", "Cancel edit"}[a.lang.Get()] }, func() {
-							key, q, idx := findIdx()
-							if idx < 0 {
-								return
-							}
-							next := slices.Clone(q)
-							next[idx].edit = nil
-							a.compose.setQueue(key, next)
-						})
-					})
-					myui.Show(func() bool { return !editing.Get() }, func() {
-						myui.Dynamic(func() {
-							key := a.activeKey.Get()
-							a.compose.revision.Get()
-							lang := a.lang.Get()
-							running := a.parentRunning()
-							q := a.compose.queues[key]
-							idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
-							if idx < 0 {
-								return
-							}
-							cur := q[idx]
-							myui.Text(queuedLabel(cur.text, cur.opts.Attachments)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
-							if cur.opts.RequestID != "" && a.compose.sending[key] == cur.opts.RequestID {
-								glyph(icClock, 13, colTextTertiary)
-							}
-							if idx == 0 && !running && !a.messageSending(key) {
-								iconBtn(icArrowUp, [2]string{"发送下一条", "Send next"}[lang], func() { a.sendQueued(key) })
-							}
-							if idx > 0 {
-								iconBtn(icArrowUp, [2]string{"上移", "Move up"}[lang], func() {
-									key, q, idx := findIdx()
-									if idx > 0 {
-										next := slices.Clone(q)
-										next[idx], next[idx-1] = next[idx-1], next[idx]
-										a.compose.setQueue(key, next)
-									}
-								})
-							}
-							if idx+1 < len(q) {
-								iconBtn(icArrowDown, [2]string{"下移", "Move down"}[lang], func() {
-									key, q, idx := findIdx()
-									if idx >= 0 && idx+1 < len(q) {
-										next := slices.Clone(q)
-										next[idx], next[idx+1] = next[idx+1], next[idx]
-										a.compose.setQueue(key, next)
-									}
-								})
-							}
-							edit := [2]string{"编辑", "Edit"}[lang]
-							myui.Text(edit).Style(
-								s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(5),
-								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-								s.Cursor(s.CursorPointer),
-							).Role(myui.RoleButton).Label(edit).OnClick(func() {
+						cur := q[idx]
+						inFlight := a.compose.inFlight(key, cur)
+						myui.Text(queuedLabel(cur.text, cur.opts.Attachments)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
+						if inFlight {
+							glyph(icClock, 13, colTextTertiary)
+						}
+						if idx == 0 && !running && !a.messageSending(key) {
+							iconBtn(icArrowUp, [2]string{"发送下一条", "Send next"}[lang], func() { a.sendQueued(key) })
+						}
+						iconBtn(icBolt, [2]string{"立即发送", "Send now"}[lang], func() { a.sendQueuedNow(id) }).
+							Disabled(!running || inFlight || a.compose.waiting[key] == queueInterrupting)
+						if idx > 0 {
+							iconBtn(icArrowUp, [2]string{"上移", "Move up"}[lang], func() {
 								key, q, idx := findIdx()
-								if idx >= 0 && !a.compose.isSending(key) {
+								if idx > 0 {
 									next := slices.Clone(q)
-									next[idx].edit = myui.NewSignal(next[idx].text)
+									next[idx], next[idx-1] = next[idx-1], next[idx]
 									a.compose.setQueue(key, next)
 								}
 							})
-							iconBtn(icClose, [2]string{"撤回", "Remove from queue"}[lang], func() {
+						}
+						if idx+1 < len(q) {
+							iconBtn(icArrowDown, [2]string{"下移", "Move down"}[lang], func() {
 								key, q, idx := findIdx()
-								if idx >= 0 && !a.compose.isSending(key) {
-									a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
+								if idx >= 0 && idx+1 < len(q) {
+									next := slices.Clone(q)
+									next[idx], next[idx+1] = next[idx+1], next[idx]
+									a.compose.setQueue(key, next)
 								}
 							})
+						}
+						edit := [2]string{"编辑", "Edit"}[lang]
+						myui.Text(edit).Style(
+							s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(5),
+							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Cursor(s.CursorPointer),
+						).Role(myui.RoleButton).Label(edit).Disabled(inFlight).OnClick(func() { a.editQueued(id) })
+						iconBtn(icClose, [2]string{"撤回", "Remove from queue"}[lang], func() {
+							key, q, idx := findIdx()
+							if idx >= 0 && !a.compose.isSending(key) {
+								a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
+							}
 						})
 					})
 				})
@@ -581,7 +615,14 @@ func (a *App) queueView() {
 }
 
 func (a *App) parentRunning() bool {
-	state := a.activeSess.Get().State
+	return turnRunning(a.activeSess.Get().State)
+}
+
+func (a *App) parentRunningPeek() bool {
+	return turnRunning(a.activeSess.Peek().State)
+}
+
+func turnRunning(state client.SessionState) bool {
 	return state == client.SessionRunning || state == client.SessionWaitingApproval
 }
 

@@ -192,7 +192,10 @@ func (a *App) sendMessage() {
 		a.commitActiveSessionForInteraction()
 		st := a.activeSess.Peek().State
 		if st == client.SessionRunning || st == client.SessionWaitingApproval {
-			a.compose.waiting[key] = true
+			// A cancel already in flight keeps the new message waiting for the boundary it brings.
+			if a.compose.waiting[key] == queueHeld {
+				a.compose.setWaiting(key, queueAfterTurn)
+			}
 			a.client.SaveDraft(key, "")
 			a.compose.setQueue(key, append(slices.Clone(a.compose.queues[key]), queuedMessage{
 				id:    a.compose.nextQueueID(),
@@ -460,6 +463,10 @@ func (a *App) cancelTurn() {
 			return nil
 		}
 		return func() {
+			// Without a cancel the queue follows the turn's natural end again.
+			if a.compose.waiting[key] == queueInterrupting {
+				a.compose.setWaiting(key, queueAfterTurn)
+			}
 			if a.activeKey.Peek() == key {
 				a.setClientErr(err)
 			}
