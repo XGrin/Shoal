@@ -409,9 +409,13 @@ func (a *App) effortIndexForSession(h client.Host, prov client.Provider, model, 
 	return resolveEffortIndexForModel(a.effortLevelsFor(h, prov, model), stored, a.modelInfoFor(h, prov, model).DefaultReasoningEffort)
 }
 
-// sliderFollowsSession reports whether the slider shows the level the session's stored value
-// means for the session's model, so a change from the Engine may move it.
+// sliderFollowsSession reports whether the composer still shows the session's own provider,
+// model and level, so a change from the Engine may move the slider. A selection made locally
+// since then, such as a model from another provider that the next turn saves, stays.
 func (a *App) sliderFollowsSession(h client.Host, sess client.Session) bool {
+	if a.provider.Peek() != string(sess.Provider) || (a.model.Peek() != a.sessionModel(sess) && a.model.Peek() != "") {
+		return false
+	}
 	prov, model := sess.Provider, a.sessionModel(sess)
 	return effortIndexForLevels(a.reasoningEffort.Peek(), a.effortLevelsFor(h, prov, model)) == a.effortIndexForSession(h, prov, model, sess.ReasoningEffort)
 }

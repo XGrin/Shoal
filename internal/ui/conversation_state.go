@@ -809,6 +809,8 @@ func (a *App) applyEvent(ev client.Event) {
 		a.refreshDirectory()
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
 			prev := a.activeSess.Peek()
+			// Read before the follow logic below moves the composer to the session's new selection.
+			sliderFollows := a.sliderFollowsSession(a.hostByIDPeek(ev.HostID), prev)
 			if prev.Provider != ev.Session.Provider && prev.Provider == client.Provider(a.provider.Peek()) {
 				a.provider.Set(string(ev.Session.Provider))
 				a.model.Set(a.sessionModel(*ev.Session))
@@ -824,11 +826,9 @@ func (a *App) applyEvent(ev client.Event) {
 				}
 			}
 			a.setActiveSession(a.normalizeVisibleSessionError(*ev.Session))
-			// Follow a level or model another device picked while the slider still shows what the
+			// Follow a level or model another device picked while the composer still shows what the
 			// session had, so the level is resolved against the model the session now uses.
-			h := a.hostByIDPeek(ev.HostID)
-			if (prev.ReasoningEffort != ev.Session.ReasoningEffort || prev.Provider != ev.Session.Provider || prev.Model != ev.Session.Model) &&
-				a.sliderFollowsSession(h, prev) {
+			if sliderFollows && (prev.ReasoningEffort != ev.Session.ReasoningEffort || prev.Provider != ev.Session.Provider || prev.Model != ev.Session.Model) {
 				a.restoreReasoningEffort(*ev.Session)
 			}
 			switch ev.Session.State {

@@ -1551,6 +1551,46 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 	if got := effortIndex(); got != 0 {
 		t.Fatalf("effort %d after another device stored low for a session at its default, want Low", got)
 	}
+
+	// A model picked locally from another provider is saved only with the next turn; it keeps
+	// its level when another device updates the session meanwhile, even where the slider's step
+	// still reads as the session's old level.
+	sessC := create()
+	open(sessC.Key())
+	medium := "medium"
+	if err := mock.UpdateSession(ctx, sessC.Key(), protocol.SessionUpdateParams{ReasoningEffort: &medium}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("session C effort %d after another device stored medium, want Medium", got)
+	}
+	app.modelMenuOpen.Set(true)
+	app.modelPickerTab.Set(string(client.ProviderPi))
+	settleFrames(tt)
+	if err := tt.Click("GLM-5.4"); err != nil {
+		t.Fatalf("pick GLM-5.4: %v", err)
+	}
+	settleFrames(tt)
+	// GLM-5.4 has no medium, so the pick lands on its default high: step 1, the step the
+	// session's medium occupies on gpt-5.4.
+	if got := app.provider.Peek(); got != string(client.ProviderPi) {
+		t.Fatalf("provider %q after picking GLM-5.4", got)
+	}
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("effort %d after picking GLM-5.4 at medium, want its default High at 1", got)
+	}
+	mini := "gpt-5.4-mini"
+	if err := mock.UpdateSession(ctx, sessC.Key(), protocol.SessionUpdateParams{Model: &mini, ReasoningEffort: &low}); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := app.provider.Peek(); got != string(client.ProviderPi) || app.model.Peek() != "magpie/nas/zhipu/glm-5.4" {
+		t.Fatalf("composer %s/%s after another device updated the session, want the local GLM-5.4 pick", got, app.model.Peek())
+	}
+	if got := effortIndex(); got != 1 {
+		t.Fatalf("effort %d after another device updated the session under a local pick, want the pick's High at 1", got)
+	}
 }
 
 func TestModelCatalogReasoningEffortDefaultsAndUnsupportedModel(t *testing.T) {
