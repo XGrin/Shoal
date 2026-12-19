@@ -132,10 +132,19 @@ func TestPhoneSessionActions(t *testing.T) {
 	tt.Advance(500 * time.Millisecond)
 	settleFrames(tt)
 	pickerTap(t, tt, sideCopy[LangZH])
-	if !tt.HasText("会话 ID") || tt.HasText(sideArchive[LangZH]) {
+	if !tt.HasText("会话 ID") || !tt.HasText(sideResumeCommand[LangZH]) || tt.HasText(sideArchive[LangZH]) {
 		t.Fatal(tt.Texts())
 	}
-	pickerTap(t, tt, "返回")
+	pickerTap(t, tt, sideResumeCommand[LangZH])
+	if got := tt.Clipboard(); got != "codex resume thread_remote_edge" {
+		t.Fatalf("mobile resume command clipboard = %q", got)
+	}
+	tt.FingerDown(row.Center())
+	tt.Advance(700 * time.Millisecond)
+	tt.FingerUp(row.Center())
+	tt.Advance(20 * time.Millisecond)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
 	pickerTap(t, tt, sidePin[LangZH])
 	if !tt.HasText("已置顶") || a.router.Path() != "/hosts" {
 		t.Fatal(tt.Texts())

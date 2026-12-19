@@ -462,12 +462,25 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 	} else {
 		actions = append(actions, pickerAction{label: sidePin[lang], icon: icPin, shortcut: shiftedShortcut("P"), run: func() { a.placeSession(key, "pinned") }})
 	}
-	copyAction := pickerAction{label: sideCopy[lang], icon: icCopy}
-	for _, entry := range [][3]string{{"标题", "Title", sess.Title}, {"会话 ID", "Session ID", sess.ID}, {"会话链接", "Chat link", sessionLink(key, sess.Title)}, {"工作目录", "Working directory", sess.CWD}} {
-		if entry[2] != "" {
-			copyAction.children = append(copyAction.children, pickerAction{label: entry[lang], run: func() { a.ctx.Clipboard().SetText(entry[2]); a.notifyToast(a.strPeek().Copied, "success") }})
-		}
+	copyText := func(text string) {
+		a.ctx.Clipboard().SetText(text)
+		a.notifyToast(a.strPeek().Copied, "success")
 	}
+	copyAction := pickerAction{label: sideCopy[lang], icon: icCopy}
+	appendCopyEntry := func(zh, en, value string) {
+		if value == "" {
+			return
+		}
+		copyAction.children = append(copyAction.children, pickerAction{
+			label: [2]string{zh, en}[lang],
+			run:   func() { copyText(value) },
+		})
+	}
+	appendCopyEntry("标题", "Title", sess.Title)
+	appendCopyEntry("会话 ID", "Session ID", sess.ID)
+	copyAction.children = append(copyAction.children, resumeCommandAction(sess, lang, copyText))
+	appendCopyEntry("会话链接", "Chat link", sessionLink(key, sess.Title))
+	appendCopyEntry("工作目录", "Working directory", sess.CWD)
 	snooze := pickerAction{label: sideSnooze[lang], icon: icMoon, disabled: busy || archived || needsUser}
 	for i, d := range []time.Duration{time.Hour, 4 * time.Hour, 24 * time.Hour, 7 * 24 * time.Hour} {
 		label := [2][]string{{"1 小时", "4 小时", "1 天", "1 周"}, {"1 hour", "4 hours", "1 day", "1 week"}}[lang][i]
@@ -478,6 +491,57 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 		return append(actions, pickerAction{label: sideUnarchive[lang], icon: icArchive, run: func() { a.placeSession(key, "") }})
 	}
 	return append(actions, pickerAction{label: sideArchive[lang], icon: icArchive, disabled: busy, run: func() { a.placeSession(key, "archived") }})
+}
+
+// resumeCommand builds the CLI command to continue a session in its provider's
+// own terminal interface. Provider mapping lives here alone.
+func resumeCommand(provider client.Provider, id string) (string, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", false
+	}
+	arg := quoteShellArg(id)
+	switch provider {
+	case client.ProviderCodex:
+		return "codex resume " + arg, true
+	case client.ProviderClaude:
+		return "claude --resume " + arg, true
+	case client.ProviderPi:
+		return "pi --session " + arg, true
+	default:
+		return "", false
+	}
+}
+
+func quoteShellArg(s string) string {
+	safe := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '/' || c == ':' || c == '@' || c == '+' || c == '=') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+func resumeCommandAction(sess client.Session, lang Lang, copyText func(string)) pickerAction {
+	act := pickerAction{label: sideResumeCommand[lang]}
+	if cmd, ok := resumeCommand(sess.Provider, sess.ProviderSessionID); ok {
+		act.run = func() { copyText(cmd) }
+		return act
+	}
+	act.disabled = true
+	if _, supported := resumeCommand(sess.Provider, "id"); !supported {
+		act.subtitle = sideResumeUnsupported[lang]
+	} else {
+		act.subtitle = sideResumeNotStarted[lang]
+	}
+	return act
 }
 
 // Move to the target's position without changing the order of other hosts' pins.

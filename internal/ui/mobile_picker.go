@@ -186,15 +186,16 @@ func pickerDialog(open *myui.Signal[bool], label string, body func(myui.Element)
 // An empty action separates groups. Both presentations use the same callbacks
 // and availability rules, including restrictions on busy sessions.
 type pickerAction struct {
-	label, shortcut  string
-	icon             *myui.SVG
-	disabled, danger bool
-	run              func()
-	children         []pickerAction
+	label, subtitle, shortcut string
+	icon                      *myui.SVG
+	disabled, danger          bool
+	run                       func()
+	children                  []pickerAction
 }
 
 func actionMenu(m *myui.Menu, actions []pickerAction) {
 	for _, a := range actions {
+		a := a
 		if a.label == "" {
 			m.Separator()
 			continue
@@ -204,6 +205,14 @@ func actionMenu(m *myui.Menu, actions []pickerAction) {
 			item = m.Submenu(a.label, func(sub *myui.Menu) { actionMenu(sub, a.children) })
 		} else {
 			item = m.Item(a.label).OnClick(a.run)
+		}
+		if a.subtitle != "" {
+			item.Tooltip(a.subtitle).Content(func(myui.MenuItemContent) {
+				myui.Column().Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(2)).Children(func() {
+					myui.Text(a.label).Style(s.FontSize(13), s.MaxLines(1))
+					myui.Text(a.subtitle).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(2))
+				})
+			})
 		}
 		if a.icon != nil {
 			item.Icon(sidebarIcons[a.icon])
@@ -250,7 +259,14 @@ func (a *App) actionSheet(open *myui.Signal[bool]) func([]pickerAction) {
 							if a.icon != nil {
 								glyph(a.icon, 16, color)
 							}
-							myui.Text(a.label).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.FontSize(15), s.TextColor(color))
+							if a.subtitle != "" {
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Padding(6, 0)).Children(func() {
+									myui.Text(a.label).Style(s.MaxLines(1), s.FontSize(15), s.TextColor(color))
+									myui.Text(a.subtitle).Style(s.MaxLines(2), s.FontSize(12), s.TextColor(colTextTertiary))
+								})
+							} else {
+								myui.Text(a.label).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.FontSize(15), s.TextColor(color))
+							}
 						})
 						if len(a.children) > 0 {
 							row.Children(func() { glyph(icChevRight, 14, colTextSecondary) })

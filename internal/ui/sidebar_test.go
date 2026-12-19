@@ -1910,3 +1910,216 @@ func TestForgetSectionScope(t *testing.T) {
 		t.Fatalf("sections after removing a: %+v", got)
 	}
 }
+
+func TestResumeCommand(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider client.Provider
+		id       string
+		want     string
+		wantOK   bool
+	}{
+		{name: "codex", provider: client.ProviderCodex, id: "th-123", want: "codex resume th-123", wantOK: true},
+		{name: "claude", provider: client.ProviderClaude, id: "cl-456", want: "claude --resume cl-456", wantOK: true},
+		{name: "pi", provider: client.ProviderPi, id: "/tmp/pi-sess-1.jsonl", want: "pi --session /tmp/pi-sess-1.jsonl", wantOK: true},
+		{name: "pi with spaces", provider: client.ProviderPi, id: "/Users/dev/Application Support/pi/sess 1.jsonl", want: "pi --session '/Users/dev/Application Support/pi/sess 1.jsonl'", wantOK: true},
+		{name: "acp unsupported", provider: client.ProviderACP, id: "acp-1", want: "", wantOK: false},
+		{name: "empty id", provider: client.ProviderCodex, id: "   ", want: "", wantOK: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := resumeCommand(tc.provider, tc.id)
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("resumeCommand(%q, %q) = (%q, %v), want (%q, %v)", tc.provider, tc.id, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestSidebarCopySessionIDAndResumeCommand(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangZH})
+
+	// Add Pi, unstarted Codex, and ACP sessions on local-mac to exercise every provider and disabled state.
+	now := time.Now()
+	extra := []client.Session{
+		{
+			ID:                "sess-pi-run",
+			HostID:            "local-mac",
+			WorkspaceID:       "ws-shoal",
+			Title:             "Pi 会话验证",
+			Provider:          client.ProviderPi,
+			ProviderSessionID: "/tmp/pi-sess-42.jsonl",
+			State:             client.SessionIdle,
+			CreatedAt:         now.Add(-3 * time.Minute),
+			UpdatedAt:         now.Add(-3 * time.Minute),
+		},
+		{
+			ID:          "sess-unstarted",
+			HostID:      "local-mac",
+			WorkspaceID: "ws-shoal",
+			Title:       "尚未启动的会话",
+			Provider:    client.ProviderCodex,
+			State:       client.SessionIdle,
+			CreatedAt:   now.Add(-4 * time.Minute),
+			UpdatedAt:   now.Add(-4 * time.Minute),
+		},
+		{
+			ID:                "sess-acp-generic",
+			HostID:            "local-mac",
+			WorkspaceID:       "ws-shoal",
+			Title:             "通用 ACP 会话",
+			Provider:          client.ProviderACP,
+			ProviderSessionID: "acp-99",
+			State:             client.SessionIdle,
+			CreatedAt:         now.Add(-5 * time.Minute),
+			UpdatedAt:         now.Add(-5 * time.Minute),
+		},
+	}
+	byH := a.sessionsByH.Peek()
+	merged := make(map[string][]client.Session, len(byH))
+	for h, list := range byH {
+		merged[h] = slices.Clone(list)
+	}
+	merged["local-mac"] = append(merged["local-mac"], extra...)
+	a.sessionsByH.Set(merged)
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	openCopySubmenu := func(rowLabel string, lang Lang) {
+		t.Helper()
+		if err := tt.RightClick(rowLabel); err != nil {
+			t.Fatalf("right click %q: %v", rowLabel, err)
+		}
+		settleFrames(tt)
+		copyRect, ok := tt.Find(sideCopy[lang])
+		if !ok {
+			t.Fatalf("missing copy menu item %q: %v", sideCopy[lang], tt.Texts())
+		}
+		tt.MoveTo(copyRect.Center())
+		tt.Advance(250 * time.Millisecond)
+		settleFrames(tt)
+	}
+
+	// 1. Copy Shoal Session ID + Claude resume command.
+	claudeRow := "原生界面主题与自适应布局 · claude · 待审批"
+	openCopySubmenu(claudeRow, LangZH)
+	if err := tt.Click("会话 ID"); err != nil {
+		t.Fatalf("click Session ID: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "sess-shoal-ui" {
+		t.Fatalf("clipboard session ID = %q, want %q", got, "sess-shoal-ui")
+	}
+	if !tt.HasText(a.strPeek().Copied) {
+		t.Fatalf("expected copied toast %q, texts=%v", a.strPeek().Copied, tt.Texts())
+	}
+
+	openCopySubmenu(claudeRow, LangZH)
+	if err := tt.Click(sideResumeCommand[LangZH]); err != nil {
+		t.Fatalf("click Claude resume command: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "claude --resume claude-sess-shoal-ui" {
+		t.Fatalf("clipboard Claude resume = %q", got)
+	}
+
+	// 2. Codex resume command.
+	codexRow := "Codex 流式输出与取消验证 · codex · 空闲"
+	openCopySubmenu(codexRow, LangZH)
+	if err := tt.Click(sideResumeCommand[LangZH]); err != nil {
+		t.Fatalf("click Codex resume command: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "codex resume thread_codex_stream" {
+		t.Fatalf("clipboard Codex resume = %q", got)
+	}
+
+	// 3. Pi resume command.
+	piRow := "Pi 会话验证 · pi · 空闲"
+	openCopySubmenu(piRow, LangZH)
+	if err := tt.Click(sideResumeCommand[LangZH]); err != nil {
+		t.Fatalf("click Pi resume command: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "pi --session /tmp/pi-sess-42.jsonl" {
+		t.Fatalf("clipboard Pi resume = %q", got)
+	}
+
+	// 4. Unstarted session (empty ProviderSessionID): disabled with explanation; click does not overwrite clipboard.
+	tt.SetClipboard("sentinel-unstarted")
+	openCopySubmenu("尚未启动的会话 · codex · 空闲", LangZH)
+	if !tt.HasText(sideResumeNotStarted[LangZH]) {
+		t.Fatalf("expected disabled reason %q, texts=%v", sideResumeNotStarted[LangZH], tt.Texts())
+	}
+	if r, ok := tt.Find(sideResumeCommand[LangZH]); ok {
+		tt.ClickAt(r.Center())
+		settleFrames(tt)
+	}
+	if got := tt.Clipboard(); got != "sentinel-unstarted" {
+		t.Fatalf("disabled unstarted item mutated clipboard to %q", got)
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+
+	// 5. Generic ACP session: disabled with explanation; click does not overwrite clipboard.
+	tt.SetClipboard("sentinel-acp")
+	openCopySubmenu("通用 ACP 会话 · acp · 空闲", LangZH)
+	if !tt.HasText(sideResumeUnsupported[LangZH]) {
+		t.Fatalf("expected disabled reason %q, texts=%v", sideResumeUnsupported[LangZH], tt.Texts())
+	}
+	if r, ok := tt.Find(sideResumeCommand[LangZH]); ok {
+		tt.ClickAt(r.Center())
+		settleFrames(tt)
+	}
+	if got := tt.Clipboard(); got != "sentinel-acp" {
+		t.Fatalf("disabled ACP item mutated clipboard to %q", got)
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+
+	// 6. Archived session: copy Session ID and resume command remain available.
+	codexKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	a.placeSession(codexKey, "archived")
+	p := a.sidebarPrefs.Peek()
+	p.ShowArchived = true
+	if !slices.Contains(p.OpenShelves, "archived") {
+		p.OpenShelves = append(slices.Clone(p.OpenShelves), "archived")
+	}
+	a.saveSidebar(p)
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	tt.SetClipboard("")
+	openCopySubmenu(codexRow, LangZH)
+	if err := tt.Click(sideResumeCommand[LangZH]); err != nil {
+		t.Fatalf("click archived resume command: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "codex resume thread_codex_stream" {
+		t.Fatalf("archived clipboard resume = %q", got)
+	}
+
+	// 7. English locale labels and disabled reason.
+	a.lang.Set(LangEN)
+	settleFrames(tt)
+	openCopySubmenu("尚未启动的会话 · codex · Idle", LangEN)
+	if !tt.HasText("Session ID") || !tt.HasText(sideResumeCommand[LangEN]) || !tt.HasText(sideResumeNotStarted[LangEN]) {
+		t.Fatalf("missing English copy submenu labels: %v", tt.Texts())
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+
+	openCopySubmenu("通用 ACP 会话 · acp · Idle", LangEN)
+	if !tt.HasText(sideResumeUnsupported[LangEN]) {
+		t.Fatalf("missing English ACP disabled reason: %v", tt.Texts())
+	}
+}
