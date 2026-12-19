@@ -335,7 +335,7 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 	}
 	prev := a.activeKey.Peek()
 	if prev.SessionID != "" && prev != key {
-		a.client.SaveDraft(prev, a.draft.Peek())
+		a.saveSessionDraft(prev, a.draft.Peek())
 	}
 	sess, items, diffs, err := a.client.SessionDetail(key)
 	if err != nil {
@@ -488,7 +488,7 @@ func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) 
 		a.recordNavigation()
 	}
 	if prev := a.activeKey.Peek(); prev.SessionID != "" {
-		a.client.SaveDraft(prev, a.draft.Peek())
+		a.saveSessionDraft(prev, a.draft.Peek())
 	}
 	a.pendingRestore = client.SessionKey{}
 	a.bannerErr.Set("")
