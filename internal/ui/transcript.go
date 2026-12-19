@@ -751,7 +751,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					myui.DynamicOn(a.shellApp().mdRevision.Get, func(_ int) {
 						var revealed myui.Reader[bool]
 						myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
-							md := markdown.Stream(r.text, r.done, &a.mdOpts)
+							md := markdown.Stream(r.text, r.done, a.chatMarkdownOpts())
 							revealed = md.Revealed()
 						})
 						a.renderMessageActionStrip(r, false, hovered, revealed, mode)

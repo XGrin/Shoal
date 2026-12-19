@@ -809,8 +809,23 @@ func TestMarkdownLinkRouting(t *testing.T) {
 		open := a.mdOpts.OnLink
 		const external = "https://example.org/a?q=1#part"
 		open(external)
+		settleFrames(tt)
+		if len(tt.OpenedURLs()) != 0 {
+			t.Fatalf("width=%v opened external URL without confirmation: %v", width, tt.OpenedURLs())
+		}
+		if !tt.HasText("打开链接？") || !tt.HasText(external) {
+			t.Fatalf("width=%v missing link confirmation dialog, texts=%v", width, tt.Texts())
+		}
+		if err := tt.Click("打开"); err != nil {
+			t.Fatalf("width=%v click open: %v", width, err)
+		}
+		settleFrames(tt)
 		open("javascript:alert(1)")
 		open("file:///tmp/private")
+		settleFrames(tt)
+		if tt.HasText("打开链接？") {
+			t.Fatalf("width=%v invalid scheme should not open link confirmation dialog", width)
+		}
 		st := a.panelSessionFor(a.activePanelScopePeek())
 		for _, item := range []string{"issues/31", "pull/326"} {
 			u := "https://github.com/a/b/" + item
@@ -820,6 +835,9 @@ func TestMarkdownLinkRouting(t *testing.T) {
 			if tab == nil || st.findTabByID(u) != tab || st.activeTabID.Peek() != u {
 				t.Fatalf("missing or duplicated tab %s", u)
 			}
+		}
+		if tt.HasText("打开链接？") {
+			t.Fatalf("width=%v github issue/PR link should bypass confirmation dialog", width)
 		}
 		if width == 1400 && !a.inspectorOpen.Peek() || width == 390 && !a.mobileInspector.Peek() {
 			t.Fatal("inspector hidden")

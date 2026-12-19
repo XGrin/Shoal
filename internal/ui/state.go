@@ -229,15 +229,18 @@ type App struct {
 	unseenSinceScroll           *myui.Signal[int]
 	bannerErr                   *myui.Signal[string]
 
-	// Popover states
+	// Popover & dialog states
 	hostFilterOpen *myui.Signal[bool]
 	permMenuOpen   *myui.Signal[bool]
 	modelMenuOpen  *myui.Signal[bool]
+	pendingWebLink *myui.Signal[webLinkConfirm]
 
-	mdOpts   markdown.Options
-	light    *myui.Theme
-	dark     *myui.Theme
-	unsubEvt func()
+	mdOpts        markdown.Options
+	sessionMDOpts *markdown.Options
+	sessionMDRoot string
+	light         *myui.Theme
+	dark          *myui.Theme
+	unsubEvt      func()
 }
 
 // NewApp creates a Shoal UI instance wired strictly to c.
@@ -401,11 +404,13 @@ func newConversationState(c client.Client, opts Options) *App {
 		hostFilterOpen:       myui.NewSignal(false),
 		permMenuOpen:         myui.NewSignal(false),
 		modelMenuOpen:        myui.NewSignal(false),
+		pendingWebLink:       myui.NewSignal(webLinkConfirm{}),
 		light:                LightTheme(),
 		dark:                 DarkTheme(),
 	}
 
-	// Chat Markdown loads no remote images. Links open only on user activation.
+	// Chat Markdown loads only local images confined to the active workspace
+	// via chatMarkdownOpts; remote/data images stay as alt text, and external links confirm before opening.
 	a.mdOpts = markdown.Options{
 		Theme:    &markdown.Theme{FontSize: textSizeDIP(initAppPrefs.TextSize), CodeSize: codeSizeEm(initAppPrefs.CodeSize), InlineCodeSize: codeSizeEm(initAppPrefs.CodeSize), LineHeight: 1.48, CodeLineHeight: 1.38, CodeBlockRadius: rheaRadiusField, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairline, CodeBackground: colSurfaceSubtle},
 		WrapCode: initAppPrefs.WrapCodeBlocks,

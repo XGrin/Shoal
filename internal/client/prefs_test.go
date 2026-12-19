@@ -1,8 +1,10 @@
 package client
 
 import (
+	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -242,6 +244,7 @@ func TestPrefsStoreAppPrefsRoundTripDefaultsAndCoexistence(t *testing.T) {
 	custom.DefaultPermission = string(PermWorkspaceWrite)
 	custom.DefaultWorkspace = "remember"
 	custom.LastWorkspaceModes = map[string]string{"local\x00ws1": "worktree"}
+	custom.AllowedLinkHosts = []string{"docs.example.org", "localhost:8080"}
 	custom.NotifyTiming = "always"
 	custom.NotifyApproval = false
 	custom.NotifyTurnFinished = true
@@ -265,5 +268,50 @@ func TestPrefsStoreAppPrefsRoundTripDefaultsAndCoexistence(t *testing.T) {
 	}
 	if in := st2.LoadInputPrefs(); in.EnterToSend {
 		t.Fatalf("SaveAppPrefs clobbered InputPrefs: %+v", in)
+	}
+}
+
+func TestAllowedLinkHostsNormalizationAndClone(t *testing.T) {
+	p := DefaultAppPrefs()
+	p.AllowedLinkHosts = []string{
+		"  Example.ORG. ",
+		"example.org",
+		"LOCALHOST:3000",
+		"bad host/path",
+		"user@evil.org",
+		"[::1]:8443",
+		"::1",
+		"",
+	}
+	norm := p.Normalized()
+	want := []string{"::1", "[::1]:8443", "example.org", "localhost:3000"}
+	if !slices.Equal(norm.AllowedLinkHosts, want) {
+		t.Fatalf("normalized hosts = %v, want %v", norm.AllowedLinkHosts, want)
+	}
+	cp := norm.Clone()
+	cp.AllowedLinkHosts[0] = "mutated.test"
+	if norm.AllowedLinkHosts[0] != "::1" {
+		t.Fatalf("Clone did not isolate AllowedLinkHosts: %v", norm.AllowedLinkHosts)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"https://Example.ORG/a", "example.org"},
+		{"https://example.org:443/a", "example.org"},
+		{"http://example.org:80/a", "example.org"},
+		{"https://example.org:8443/a", "example.org:8443"},
+		{"http://localhost:3000/a", "localhost:3000"},
+		{"https://[::1]/a", "::1"},
+		{"https://[::1]:8443/a", "[::1]:8443"},
+	} {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := NormalizeLinkHost(u); got != tc.want {
+			t.Errorf("NormalizeLinkHost(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }

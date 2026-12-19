@@ -163,6 +163,7 @@ func (a *App) View() {
 			if root.FocusWithin() || a.settingsOpen.Get() || a.mobileSettings.Get() || a.mobileInspector.Get() ||
 				a.paletteOpen.Get() || a.remoteAddFormOpen.Get() || a.renamingHostID.Get() != "" ||
 				a.iconPickingProject.Get().WorkspaceID != "" || a.removingProject.Get().WorkspaceID != "" ||
+				a.pendingWebLink.Get() != (webLinkConfirm{}) ||
 				a.locationMenuOpen.Get() || a.modelMenuOpen.Get() || a.permMenuOpen.Get() {
 				return false
 			}
@@ -202,6 +203,7 @@ func (a *App) View() {
 		panel.Style(s.Padding(12, 6, 20, 6))
 		a.mobileSettingsContent()
 	})
+	a.webLinkDialog()
 }
 
 // setupToastViewport installs a restrained native floating toast layer anchored at the
