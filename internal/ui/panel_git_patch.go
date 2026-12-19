@@ -161,7 +161,7 @@ func (p *workspacePanel) gitComments(d *editor.DiffState, file string) {
 				iconBtn(icClose, p.tr("取消", "Cancel"), closeNote)
 				canSubmit := func() bool { return strings.TrimSpace(note.Get()) != "" }
 				myui.Row().Style(
-					s.Height(26), s.Padding(0, 11), s.Align(s.Center), s.Radius(7),
+					s.Height(26), s.Padding(0, 11), s.Align(s.Center), s.Radius(rheaRadiusControl),
 					s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.8)),
 					s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 					s.Cursor(s.CursorPointer), s.NoShrink(true),

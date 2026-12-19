@@ -141,7 +141,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 		displayName = projRemovedLabel[a.lang.Peek()]
 	}
 	over := myui.NewSignal(false)
-	row := menuTriggerRow().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(displayName).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
+	row := menuTriggerRow().Style(s.Height(30), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(displayName).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
 	if strings.HasPrefix(g.key.Section, "custom:") {
 		row.PopoverMenu(func(m *myui.Menu) {
 			styleActionMenu(m)
@@ -218,11 +218,11 @@ func (a *App) desktopSidebar() {
 
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(colCanvasBg),
+		s.Background(colShellBg),
 	).Children(func() {
-		// Zeron-style labeled top actions with keyboard shortcut hints (zeron-06-project-empty.png).
+		// Compact Rhea sidebar top actions with keyboard shortcut chips.
 
-		myui.Column().Style(s.Padding(8, 8, 17, 8), s.Gap(2), s.NoShrink(true)).Children(func() {
+		myui.Column().Style(s.Padding(6, 6, 14, 6), s.Gap(2), s.NoShrink(true)).Children(func() {
 			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, primaryModKeycap()+" N", func() { a.createSession("", "", false) })
 			sidebarActionRow(icSearch, func() string { return a.str().Search }, primaryModKeycap()+" K", a.openSearchPalette)
 			sidebarActionRow(icPull, func() string { return sidePullRequests[a.lang.Get()] }, "", func() {
@@ -373,7 +373,7 @@ func (a *App) desktopSidebar() {
 				details = append(details, sess.Branch)
 			}
 			row := menuTriggerRow().Style(myui.Animate(&myui.Transition{Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: v.slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}), s.Dynamic(func() s.Attr {
-				return s.Of(s.Width(s.Fill), s.Height(30+16*expanded.Get()), s.Padding(0, 8, 0, pad), s.Radius(7), s.Align(s.Center), s.Gap(6), selectableRow(selectedKey.Get() == sKey), s.Cursor(s.CursorPointer))
+				return s.Of(s.Width(s.Fill), s.Height(30+16*expanded.Get()), s.Padding(0, 8, 0, pad), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Gap(7), selectableRow(selectedKey.Get() == sKey), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer))
 			})).Focusable().Role(myui.RoleButton).Label(fmt.Sprintf("%s · %s · %s", label, sess.Provider, sessionStatusText(cp, effState))).DragFrom(func() any {
 				if a.sessionRenaming.Peek() == sKey {
 					return nil
@@ -481,7 +481,7 @@ func (a *App) desktopSidebar() {
 							tip = sideUnarchive[lang]
 							dest = ""
 						}
-						iconBtn(icArchive, tip, func() { a.placeSession(sKey, dest) }).Style(s.Width(20), s.Height(20), s.Radius(5)).Tooltip(tip)
+						iconBtn(icArchive, tip, func() { a.placeSession(sKey, dest) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
 					} else if effState != client.SessionIdle {
 						myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 							Tooltip(sessionStatusText(cp, effState)).
@@ -528,7 +528,7 @@ func (a *App) desktopSidebar() {
 					slot.Children(body)
 				}
 				prefs, cp, lang, groups, subs := v.prefs, v.cp, v.lang, v.groups, v.subs
-				myui.Column().Style(s.Padding(0, 8, 8, 8), s.Gap(2)).Children(func() {
+				myui.Column().Style(s.Padding(0, 6, 8, 6), s.Gap(2)).Children(func() {
 					var draw func(sidebarGroup, int, bool)
 					draw = func(g sidebarGroup, depth int, last bool) {
 						renderRows := func(rows []client.Session, depth int) {
@@ -673,7 +673,7 @@ func (a *App) desktopSidebar() {
 						sess, ok := findSessionInList(a.sessionsByH.Peek()[key.HostID], key.SessionID)
 						return ok && sess.ParentSessionID == "" && !sidebarBusy(sess, view.Peek().subs[key]) && !slices.Contains(a.sidebarPrefs.Peek().Archived, key)
 					}
-					shelf.Style(s.Radius(8), s.When(over.Get, s.Background(colRowSelected))).OnDragOver(func(key client.SessionKey, inside bool) { over.Set(inside && eligible(key)) }).OnDrop(func(key client.SessionKey, _ myui.Point) {
+					shelf.Style(s.Radius(rheaRadiusControl), s.When(over.Get, s.Background(colRowSelected))).OnDragOver(func(key client.SessionKey, inside bool) { over.Set(inside && eligible(key)) }).OnDrop(func(key client.SessionKey, _ myui.Point) {
 						over.Set(false)
 						if eligible(key) {
 							a.placeSession(key, "archived")
@@ -719,13 +719,13 @@ func (a *App) desktopSidebar() {
 func (a *App) sidebarFooterBar() {
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Height(42), s.Padding(0, 10), s.Gap(4), s.NoShrink(true),
+		s.Height(42), s.Padding(0, 8), s.Gap(4), s.NoShrink(true),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 	).Children(func() {
 		// Left: single Settings icon (keeps Hosts / Agents / Workspaces cleanly inside Settings)
 		settingsBtn := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-			s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+			s.Width(28), s.Height(28), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			s.Position(s.Relative),
 			s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer),
@@ -754,7 +754,7 @@ func (a *App) sidebarFooterBar() {
 		// Right: quick Light/Dark theme toggle
 		themeBtn := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-			s.Width(28), s.Height(28), s.Radius(14), s.NoShrink(true),
+			s.Width(28), s.Height(28), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer),
 		).Focusable().Role(myui.RoleButton).
@@ -782,17 +782,17 @@ func (a *App) sidebarFooterBar() {
 func sidebarActionRow(ic *myui.SVG, label func() string, shortcut string, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Height(30), s.Padding(0, 8), s.Radius(7), s.Gap(8),
+		s.Height(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Gap(8),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	r.Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
 			glyph(ic, 14, colBarInk)
-			myui.Text(label).Style(s.FontSize(13), s.When(ic == icPlus, s.FontWeight(s.Semibold)), s.TextColor(s.Palette.Text), s.MaxLines(1))
+			myui.Text(label).Style(s.FontSize(13), s.When(ic == icPlus, s.FontWeight(s.Medium)), s.TextColor(s.Palette.Text), s.MaxLines(1))
 		})
 		if shortcut != "" {
-			myui.Text(shortcut).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+			rheaKbd(shortcut, false)
 		}
 	})
 }
@@ -805,7 +805,7 @@ var mobileAppIcon = sync.OnceValue(func() *myui.Bitmap {
 	return bm
 })
 
-// mobileHomeView renders Zeron's iOS-native borderless home list with floating pill chrome.
+// mobileHomeView renders Shoal's Rhea mobile home list with floating action capsule.
 func (a *App) mobileHomeView() {
 	showActions := a.actionSheet(myui.NewSignal(false))
 
@@ -813,13 +813,14 @@ func (a *App) mobileHomeView() {
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colCanvasBg),
 	).Children(func() {
-		// Unified header strip (T3-style: all hosts' sessions shown together; host management in Settings)
+		// Unified header strip (all hosts' sessions shown together; host management in Settings)
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Padding(10, 14, 8, 14), s.NoShrink(true),
+			s.Padding(10, 14, 9, 14), s.NoShrink(true),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-				myui.Image(mobileAppIcon()).Fit(myui.Contain).Style(s.Width(26), s.Height(26), s.Radius(6), s.NoShrink(true))
+				myui.Image(mobileAppIcon()).Fit(myui.Contain).Style(s.Width(26), s.Height(26), s.Radius(rheaRadiusKeycap), s.NoShrink(true))
 				myui.Text("Shoal").Style(s.FontSize(16), s.FontWeight(s.Semibold))
 			})
 
@@ -828,6 +829,7 @@ func (a *App) mobileHomeView() {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
 				s.Height(34), s.Padding(0, 4), s.Radius(17),
 				s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+				s.Shadow(colTabShadow),
 			).Children(func() {
 				iconBtn(icPlus, func() string { return a.str().NewSession }, func() {
 					a.createSession("", "", true)
@@ -838,7 +840,7 @@ func (a *App) mobileHomeView() {
 			})
 		})
 
-		// Clean borderless mobile session feed (all hosts unified)
+		// Clean Rhea mobile session feed (all hosts unified)
 		mobileElapsedClock := intervalClock(30 * time.Second)
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			myui.Dynamic(func() {
@@ -849,16 +851,13 @@ func (a *App) mobileHomeView() {
 				v := buildSidebar(hosts, a.workspacesByH.Get(), sessMap, p, lang, mobileElapsedClock.Get())
 				cp := stringsFor(lang)
 
-				myui.Column().Style(s.Padding(4, 16, 24, 16), s.Gap(2)).Children(func() {
+				myui.Column().Style(s.Padding(8, 12, 24, 12), s.Gap(2)).Children(func() {
 					if len(hosts) == 0 {
 						myui.Column().Style(
 							s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
 							s.Padding(64, 18), s.Gap(10),
 						).Children(func() {
-							myui.Text(cp.MobileNoHostsTitle).Style(s.FontSize(17), s.FontWeight(s.Semibold))
-							myui.Text(cp.MobileNoHostsBody).Style(
-								s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center),
-							)
+							emptyMessage(icServer, cp.MobileNoHostsTitle, cp.MobileNoHostsBody)
 							quietActionPill(cp.AddRemoteHost, true, func() {
 								a.mobileSettings.Set(true)
 							})
@@ -883,7 +882,7 @@ func (a *App) mobileHomeView() {
 								continue
 							}
 						} else if g.name != "" {
-							myui.Text(g.name).Style(s.FontSize(13), s.TextColor(colTextTertiary), s.Padding(8, 0))
+							myui.Text(g.name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary), s.Padding(10, 8, 4, 8))
 						}
 						rows := g.sessions
 						if len(rows) == 0 {
@@ -891,7 +890,7 @@ func (a *App) mobileHomeView() {
 								rows = append(rows, child.sessions...)
 							}
 						}
-						for _, sess := range rows {
+						for i, sess := range rows {
 							h := a.hostByIDPeek(sess.HostID)
 							activeSubs := v.subs[sess.Key()]
 							effState := sidebarRowStatus(sess, activeSubs, v.needsApproval[sess.Key()])
@@ -911,8 +910,8 @@ func (a *App) mobileHomeView() {
 								return a.sessionActions(sess, sidebarBusy(sess, activeSubs), sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang)
 							}
 							row := myui.Column().Style(
-								s.Padding(12, 2), s.Gap(4),
-								s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+								s.Padding(11, 10), s.Gap(4), s.Radius(rheaRadiusControl),
+								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer),
 							).Focusable().Role(myui.RoleButton).
 								Label(fmt.Sprintf("%s · %s · %s", sess.Title, sess.Provider, sessionStatusText(cp, effState))).
@@ -966,6 +965,9 @@ func (a *App) mobileHomeView() {
 									}
 								})
 							})
+							if i < len(rows)-1 {
+								myui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(0, 10), s.Background(colHairline))
+							}
 						}
 					}
 				})
@@ -1023,7 +1025,7 @@ func sidebarSubagentBadge(count int) {
 func popOptionRow(title, subtitle string, checked bool, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.MinHeight(pickerDimension(pickerRowHeight, 60)), s.Padding(7, 10), s.Radius(6), s.Gap(10), selectableRow(checked), s.Cursor(s.CursorPointer),
+		s.MinHeight(pickerDimension(pickerRowHeight, 60)), s.Padding(7, 10), s.Radius(rheaRadiusControl), s.Gap(10), selectableRow(checked), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
 	r.Children(func() {
 		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
@@ -1171,7 +1173,7 @@ func (a *App) sectionEditor(g sidebarGroup) {
 		} else if !unmounted && field.Valid() {
 			finish(true)
 		}
-	}).Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Radius(6), s.FontSize(13), s.Background(colSurfaceSubtle))
+	}).Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.FontSize(13), s.Background(colSurfaceSubtle))
 }
 
 func sidebarHeading(title string, count int, open func() bool, toggle func()) {

@@ -337,7 +337,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		settingsSection:      myui.NewSignal(0),
 		mobileInspector:      myui.NewSignal(false),
 		mobileSettings:       myui.NewSignal(false),
-		sidebarWidth:         myui.NewSignal[float32](273),
+		sidebarWidth:         myui.NewSignal(sidebarDefaultWidth),
 		inspectorWidth:       myui.NewSignal[float32](380),
 		panelListeners:       make(map[uint64]func(client.Event)),
 		panelSessions:        make(map[string]*panelSessionState),
@@ -354,7 +354,7 @@ func newConversationState(c client.Client, opts Options) *App {
 
 	// Chat Markdown loads no remote images. Links open only on user activation.
 	a.mdOpts = markdown.Options{
-		Theme:    &markdown.Theme{FontSize: 14, LineHeight: 1.45, CodeLineHeight: 1.35, CodeBlockRadius: 10, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairlineFirm, CodeBackground: colSurfaceSubtle},
+		Theme:    &markdown.Theme{FontSize: 14, LineHeight: 1.48, CodeLineHeight: 1.38, CodeBlockRadius: rheaRadiusField, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairline, CodeBackground: colSurfaceSubtle},
 		WrapCode: true,
 		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
 		OnLink:   a.openMarkdownLink,

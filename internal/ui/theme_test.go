@@ -97,3 +97,28 @@ func TestSpinnerStrokeMixesResolvedColors(t *testing.T) {
 		}
 	}
 }
+
+func TestRheaThemeSurfaceHierarchyAndContrast(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		theme *myui.Theme
+	}{
+		{"light", LightTheme()},
+		{"dark", DarkTheme()},
+	} {
+		shell := tc.theme.Resolve(colShellBg)
+		canvas := tc.theme.Resolve(colCanvasBg)
+		if shell == canvas {
+			t.Errorf("%s shell (%s) and inset canvas (%s) should stay tonally distinct", tc.name, hexColor(shell), hexColor(canvas))
+		}
+		if r := contrastRatio(tc.theme.Text, canvas); r < 10 {
+			t.Errorf("%s body text on canvas contrast = %.2f:1, want >= 10:1", tc.name, r)
+		}
+		if r := contrastRatio(tc.theme.Resolve(colPrimaryInk), tc.theme.Resolve(colPrimaryBg)); r < 10 {
+			t.Errorf("%s primary CTA text contrast = %.2f:1, want >= 10:1", tc.name, r)
+		}
+		if r := contrastRatio(tc.theme.Resolve(colTextSecondary), canvas); r < 4.5 {
+			t.Errorf("%s secondary text on canvas contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		}
+	}
+}

@@ -111,7 +111,7 @@ func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, body fun
 					}
 				}
 			}
-		}).Children(func() { myui.Box().Style(s.Width(36), s.Height(5), s.Radius(3), s.Background(colTextTertiary)) })
+		}).Children(func() { myui.Box().Style(s.Width(36), s.Height(5), s.Radius(3), s.Background(colHairlineFirm)) })
 		if kind == sheetInspector {
 			panel := myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Dynamic(func() s.Attr { in := safe.Get(); return s.Padding(0, in.Right, 0, in.Left) }))
 			panel.Children(func() { body(panel) })
@@ -164,7 +164,7 @@ func pickerPages(back string, root func(func(string, func()))) {
 		}
 		pop := func() { page.Set(nil) }
 		myui.Column().Style(s.Width(s.Fill), s.Enter(s.X(32), s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Snappy})).OverlayShortcut(0, myui.KeyEscape, pop).Children(func() {
-			myui.Row().Style(s.Height(48), s.Align(s.Center), s.Gap(8), s.Padding(0, 8)).Focusable().Role(myui.RoleButton).Label(back).OnClick(pop).Children(func() {
+			myui.Row().Style(s.Height(48), s.Align(s.Center), s.Gap(8), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(back).OnClick(pop).Children(func() {
 				glyph(icChevLeft, 16, colBarInk)
 				myui.Text(p.title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0))
 			})
@@ -234,7 +234,7 @@ func (a *App) actionSheet(open *myui.Signal[bool]) func([]pickerAction) {
 						if a.danger {
 							color = s.Palette.Danger
 						}
-						row := myui.Row().Style(s.Width(s.Fill), s.MinHeight(48), s.NoShrink(true), s.Padding(0, 10), s.Align(s.Center), s.Gap(10), s.Radius(8), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(.4))).Focusable().Role(myui.RoleButton).Label(a.label).Disabled(a.disabled).OnClick(func() {
+						row := myui.Row().Style(s.Width(s.Fill), s.MinHeight(48), s.NoShrink(true), s.Padding(0, 12), s.Align(s.Center), s.Gap(10), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(.4)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(a.label).Disabled(a.disabled).OnClick(func() {
 							// MyGo keeps the closing sheet mounted for its animation.
 							if !open.Peek() {
 								return

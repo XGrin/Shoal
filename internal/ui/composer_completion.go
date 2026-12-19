@@ -382,7 +382,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				if t.trigger == "@" {
 					myui.Row().Style(s.Gap(4), s.Padding(3)).Children(func() {
 						for i, label := range [2][]string{{"全部", "文件", "会话", "附件"}, {"All", "Files", "Chats", "Attachments"}}[lang] {
-							myui.Text(label).KeepFocus().Style(s.Padding(4, 8), s.FontSize(12), s.Radius(7), s.When(section == i, s.Background(colRowSelected)), s.Cursor(s.CursorPointer)).OnClick(func() { area.Focus(); scope.Set(i); active.Set(0) })
+							myui.Text(label).KeepFocus().Style(s.Padding(4, 8), s.FontSize(12), s.Radius(rheaRadiusKeycap), selectableRow(section == i), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).OnClick(func() { area.Focus(); scope.Set(i); active.Set(0) })
 						}
 					})
 				}
@@ -393,7 +393,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				first := min(max(0, index-visible+1), max(0, len(items)-visible))
 				for i := first; i < min(first+visible, len(items)); i++ {
 					v := items[i]
-					myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(6), selectableRow(i == index), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
+					myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(rheaRadiusControl), selectableRow(i == index), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
 						label := v.label
 						if v.scope == 2 {
 							glyph(icChat, 15, colTextSecondary)

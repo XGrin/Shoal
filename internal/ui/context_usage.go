@@ -96,7 +96,7 @@ func (a *App) contextMeter() {
 			cancel = ctx.After(150*time.Millisecond, func() { card.Set(contextCardHovered) })
 		}
 	}
-	anchor := myui.Row().Style(s.Width(24), s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(7), s.Hover(s.Background(colRowHover))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
+	anchor := myui.Row().Style(s.Width(26), s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
 		stopTimer()
 		if card.Peek() == contextCardPinned {
 			card.Set(contextCardClosed)

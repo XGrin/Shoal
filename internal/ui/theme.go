@@ -17,10 +17,12 @@ const (
 )
 
 const (
-	canvasLight = "#f9f9fa"
-	canvasDark  = "#2f2f33"
-	// WindowBackground keeps the native window in sync with the first painted frame.
-	WindowBackground = "light-dark(" + canvasLight + ", " + canvasDark + ")"
+	shellLight  = "#f5f5f6"
+	shellDark   = "#171717"
+	canvasLight = "#ffffff"
+	canvasDark  = "#0a0a0a"
+	// WindowBackground keeps the native window chrome in sync with the outer Rhea shell.
+	WindowBackground = "light-dark(" + shellLight + ", " + shellDark + ")"
 )
 
 func baseFontSize() float32 {
@@ -30,116 +32,123 @@ func baseFontSize() float32 {
 	return 14
 }
 
-// LightTheme builds Shoal's quiet neutral paper palette: white raised surfaces,
-// hairline borders, and monochrome primary controls matching Zeron's airy daylight canvas.
+// LightTheme builds Shoal's shadcn/ui Rhea Neutral light palette: crisp white
+// inset workbenches floating over a quiet neutral shell with soft hairlines.
 func LightTheme() *myui.Theme {
 	return &myui.Theme{
 		Dark:            false,
 		Background:      s.Hex(canvasLight),
 		Surface:         s.Hex("#ffffff"),
-		SurfaceHover:    s.RGBA(0, 0, 0, 0.045),
-		SurfacePressed:  s.RGBA(0, 0, 0, 0.085),
-		Border:          s.RGBA(0, 0, 0, 0.09),
-		BorderStrong:    s.RGBA(0, 0, 0, 0.18),
-		Text:            s.Hex("#1b1b1e"),
-		TextMuted:       s.RGBA(27, 27, 30, 0.56),
-		Accent:          s.Hex("#1b1b1e"),
-		AccentHover:     s.Hex("#2e2e33"),
-		AccentPressed:   s.Hex("#09090b"),
-		AccentText:      s.Hex("#ffffff"),
-		InactiveAccent:  s.Hex("#71717a"),
-		Danger:          s.Hex("#c82020"),
+		SurfaceHover:    s.RGBA(10, 10, 10, 0.045),
+		SurfacePressed:  s.RGBA(10, 10, 10, 0.09),
+		Border:          s.RGBA(10, 10, 10, 0.08),
+		BorderStrong:    s.RGBA(10, 10, 10, 0.14),
+		Text:            s.Hex("#0a0a0a"),
+		TextMuted:       s.Hex("#737373"),
+		Accent:          s.Hex("#171717"),
+		AccentHover:     s.Hex("#2e2e2e"),
+		AccentPressed:   s.Hex("#0a0a0a"),
+		AccentText:      s.Hex("#fafafa"),
+		InactiveAccent:  s.Hex("#737373"),
+		Danger:          s.Hex("#dc2626"),
 		Warning:         s.Hex("#b4690e"),
 		Success:         s.Hex("#16a34a"),
 		Selection:       s.RGBA(110, 126, 168, 0.22),
-		Focus:           s.RGBA(110, 126, 168, 0.55),
+		Focus:           s.RGBA(161, 161, 161, 0.65),
 		FocusRingWidth:  2,
 		FocusRingOffset: 1,
-		Scrollbar:       s.RGBA(27, 27, 30, 0.18),
+		Scrollbar:       s.RGBA(10, 10, 10, 0.16),
 		ScrollbarWidth:  3,
 		ScrollbarStyle: myui.ScrollbarStyle{
 			ThumbWidth: 3,
 			MinLength:  24,
-			Hover:      s.RGBA(27, 27, 30, 0.32),
-			Active:     s.RGBA(27, 27, 30, 0.46),
+			Hover:      s.RGBA(10, 10, 10, 0.30),
+			Active:     s.RGBA(10, 10, 10, 0.44),
 		},
-		Radius:   8,
+		Radius:   10,
 		FontSize: baseFontSize(),
 		Spacing:  4,
 	}
 }
 
-// DarkTheme builds Shoal's quiet warm-charcoal palette matching Zeron's layered dark surfaces:
-// depth is communicated through subtle tonal elevation rather than harsh pure-black contrast.
+// DarkTheme builds Shoal's shadcn/ui Rhea Neutral dark palette: deep obsidian
+// inset canvases paired with elevated neutral-900 cards and subtle white hairlines.
 func DarkTheme() *myui.Theme {
 	return &myui.Theme{
 		Dark:            true,
 		Background:      s.Hex(canvasDark),
-		Surface:         s.Hex("#303034"),
+		Surface:         s.Hex("#171717"),
 		SurfaceHover:    s.RGBA(255, 255, 255, 0.06),
-		SurfacePressed:  s.RGBA(255, 255, 255, 0.10),
-		Border:          s.RGBA(255, 255, 255, 0.08),
+		SurfacePressed:  s.RGBA(255, 255, 255, 0.11),
+		Border:          s.RGBA(255, 255, 255, 0.10),
 		BorderStrong:    s.RGBA(255, 255, 255, 0.16),
-		Text:            s.Hex("#ededef"),
-		TextMuted:       s.RGBA(237, 237, 239, 0.58),
-		Accent:          s.Hex("#ececee"),
+		Text:            s.Hex("#fafafa"),
+		TextMuted:       s.Hex("#a3a3a3"),
+		Accent:          s.Hex("#e5e5e5"),
 		AccentHover:     s.Hex("#ffffff"),
-		AccentPressed:   s.Hex("#d4d4d8"),
-		AccentText:      s.Hex("#18181b"),
-		InactiveAccent:  s.Hex("#71717a"),
-		Danger:          s.Hex("#ff9393"),
+		AccentPressed:   s.Hex("#d4d4d4"),
+		AccentText:      s.Hex("#171717"),
+		InactiveAccent:  s.Hex("#737373"),
+		Danger:          s.Hex("#ff6467"),
 		Warning:         s.Hex("#f5b942"),
 		Success:         s.Hex("#34d399"),
 		Selection:       s.RGBA(146, 162, 198, 0.28),
-		Focus:           s.RGBA(146, 162, 198, 0.56),
+		Focus:           s.RGBA(115, 115, 115, 0.72),
 		FocusRingWidth:  2,
 		FocusRingOffset: 1,
-		Scrollbar:       s.RGBA(237, 237, 239, 0.18),
+		Scrollbar:       s.RGBA(250, 250, 250, 0.18),
 		ScrollbarWidth:  3,
 		ScrollbarStyle: myui.ScrollbarStyle{
 			ThumbWidth: 3,
 			MinLength:  24,
-			Hover:      s.RGBA(237, 237, 239, 0.32),
-			Active:     s.RGBA(237, 237, 239, 0.46),
+			Hover:      s.RGBA(250, 250, 250, 0.32),
+			Active:     s.RGBA(250, 250, 250, 0.46),
 		},
-		Radius:   8,
+		Radius:   10,
 		FontSize: baseFontSize(),
 		Spacing:  4,
 	}
 }
 
-// Adaptive semantic tokens following Zeron's framed achromatic surface hierarchy.
+// Adaptive semantic tokens implementing shadcn/ui Rhea Neutral (preset b27GcrRo).
 var (
+	colShellBg         = s.LightDark(s.Hex(shellLight), s.Hex(shellDark))
 	colCanvasBg        = s.LightDark(s.Hex(canvasLight), s.Hex(canvasDark))
 	colCanvasBgClear   = colCanvasBg.Alpha(0)
-	colCanvasBgMidFade = colCanvasBg.Alpha(0.84)
-	colSurfaceRaised   = s.LightDark(s.Hex("#ffffff"), s.Hex("#35353a"))
-	colSurfaceSubtle   = s.LightDark(s.RGBA(0, 0, 0, 0.032), s.RGBA(255, 255, 255, 0.045))
-	colComposerBg      = s.LightDark(s.Hex("#ffffff"), s.Hex("#27272b"))
-	colComposerEdge    = s.LightDark(s.RGBA(0, 0, 0, 0.10), s.RGBA(255, 255, 255, 0.10))
-	colUserBubble      = s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(255, 255, 255, 0.08))
-	selectionLight     = s.Hex("#f0f0f2")
-	selectionDark      = s.Hex("#45454a")
+	colCanvasBgMidFade = colCanvasBg.Alpha(0.86)
+	colSurfaceRaised   = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
+	colSurfaceSubtle   = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
+	colComposerBg      = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
+	colComposerEdge    = s.LightDark(s.RGBA(10, 10, 10, 0.11), s.RGBA(255, 255, 255, 0.12))
+	colFocusBorder     = s.LightDark(s.RGBA(10, 10, 10, 0.30), s.RGBA(255, 255, 255, 0.34))
+	colUserBubble      = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
+	selectionLight     = s.Hex("#e9e9ec")
+	selectionDark      = s.Hex("#262626")
 	colRowSelected     = s.LightDark(selectionLight, selectionDark)
-	colRowHover        = s.LightDark(s.RGBA(0, 0, 0, 0.042), s.RGBA(255, 255, 255, 0.055))
+	colRowHover        = s.LightDark(s.RGBA(10, 10, 10, 0.045), s.RGBA(255, 255, 255, 0.06))
 	colBarHover        = colRowHover
-	colBarPressed      = s.LightDark(s.RGBA(0, 0, 0, 0.10), s.RGBA(255, 255, 255, 0.13))
-	colBarInk          = s.LightDark(s.RGBA(27, 27, 30, 0.62), s.RGBA(237, 237, 239, 0.62))
-	colHairline        = s.LightDark(s.RGBA(0, 0, 0, 0.075), s.RGBA(255, 255, 255, 0.075))
-	colHairlineFirm    = s.LightDark(s.RGBA(0, 0, 0, 0.13), s.RGBA(255, 255, 255, 0.13))
-	colTextSecondary   = s.LightDark(s.RGBA(27, 27, 30, 0.62), s.RGBA(237, 237, 239, 0.64))
-	colTextTertiary    = s.LightDark(s.RGBA(27, 27, 30, 0.42), s.RGBA(237, 237, 239, 0.42))
-	colPrimaryBg       = s.LightDark(s.Hex("#1b1b1e"), s.Hex("#ececee"))
-	colPrimaryHover    = s.LightDark(s.Hex("#2e2e33"), s.Hex("#ffffff"))
-	colPrimaryInk      = s.LightDark(s.Hex("#ffffff"), s.Hex("#18181b"))
+	colBarPressed      = s.LightDark(s.RGBA(10, 10, 10, 0.09), s.RGBA(255, 255, 255, 0.11))
+	colBarInk          = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
+	colHairline        = s.LightDark(s.RGBA(10, 10, 10, 0.08), s.RGBA(255, 255, 255, 0.10))
+	colHairlineFirm    = s.LightDark(s.RGBA(10, 10, 10, 0.14), s.RGBA(255, 255, 255, 0.16))
+	colTextSecondary   = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
+	colTextTertiary    = s.LightDark(s.Hex("#737373"), s.Hex("#737373"))
+	colPrimaryBg       = s.LightDark(s.Hex("#171717"), s.Hex("#e5e5e5"))
+	colPrimaryHover    = s.LightDark(s.Hex("#2e2e2e"), s.Hex("#ffffff"))
+	colPrimaryInk      = s.LightDark(s.Hex("#fafafa"), s.Hex("#171717"))
 	colClaudeMark      = s.LightDark(s.Hex("#c96442"), s.Hex("#d97757"))
 	colAccentTint      = s.LightDark(s.Hex("#6d4aff"), s.Hex("#9375ff"))
-	colKeycapBg        = s.LightDark(s.RGBA(0, 0, 0, 0.055), s.RGBA(255, 255, 255, 0.08))
-	colBackdrop        = s.LightDark(s.RGBA(0, 0, 0, 0.22), s.RGBA(0, 0, 0, 0.45))
-	colDangerWash      = s.LightDark(s.RGBA(200, 32, 32, 0.08), s.RGBA(255, 147, 147, 0.13))
-	colWarnWash        = s.LightDark(s.RGBA(180, 105, 14, 0.08), s.RGBA(245, 185, 66, 0.11))
-	colComposerLift    = s.BoxShadow{Y: 6, Blur: 22, Color: s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(0, 0, 0, 0.30))}
-	colMenuShadow      = s.BoxShadow{Y: 14, Blur: 36, Color: s.LightDark(s.RGBA(0, 0, 0, 0.14), s.RGBA(0, 0, 0, 0.48))}
+	colKeycapBg        = s.LightDark(s.RGBA(10, 10, 10, 0.05), s.RGBA(255, 255, 255, 0.08))
+	colBackdrop        = s.LightDark(s.RGBA(0, 0, 0, 0.24), s.RGBA(0, 0, 0, 0.56))
+	colDangerWash      = s.LightDark(s.RGBA(220, 38, 38, 0.09), s.RGBA(255, 100, 103, 0.16))
+	colWarnWash        = s.LightDark(s.RGBA(180, 105, 14, 0.10), s.RGBA(245, 185, 66, 0.15))
+	colSuccessWash     = s.LightDark(s.RGBA(22, 163, 74, 0.10), s.RGBA(52, 211, 153, 0.15))
+	colTabTrack        = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#1b1b1d"))
+	colTabActive       = s.LightDark(s.Hex("#ffffff"), s.Hex("#2e2e32"))
+	colPaneShadow      = s.BoxShadow{Y: 1, Blur: 4, Color: s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(0, 0, 0, 0.35))}
+	colTabShadow       = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.07), s.RGBA(0, 0, 0, 0.42))}
+	colComposerLift    = s.BoxShadow{Y: 6, Blur: 20, Color: s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(0, 0, 0, 0.40))}
+	colMenuShadow      = s.BoxShadow{Y: 12, Blur: 32, Color: s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(0, 0, 0, 0.55))}
 	// colSpinner is the working indicator's own Shoal blue: the accent tint keeps
 	// tinting GitHub labels, the composer underline and sidebar highlights.
 	// colSpinnerPulse is what its stretched arc fades toward in each appearance.

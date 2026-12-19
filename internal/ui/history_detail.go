@@ -60,7 +60,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 							return p.tr("已复制", "Copied")
 						}
 						return c.ID[:min(7, len(c.ID))]
-					}).Style(s.Font("monospace"), s.FontSize(11), s.Padding(2, 4), s.Radius(4), s.Background(colRowSelected), s.Cursor(s.CursorPointer)).Tooltip(c.ID).Focusable().Role(myui.RoleButton).Label(p.tr("复制提交 SHA", "Copy commit SHA")).OnClick(func() { copyID(c.ID) })
+					}).Style(s.Font("monospace"), s.FontSize(11), s.Padding(2, 6), s.Radius(rheaRadiusKeycap), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Tooltip(c.ID).Focusable().Role(myui.RoleButton).Label(p.tr("复制提交 SHA", "Copy commit SHA")).OnClick(func() { copyID(c.ID) })
 					if len(c.Parents) > 0 {
 						open := myui.NewSignal(false)
 						label := p.tr(fmt.Sprintf("%d 个父提交", len(c.Parents)), gitPlural(len(c.Parents), "parent", "parents"))
@@ -127,7 +127,7 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 						open = myui.NewSignal(false)
 						h.expanded[ch.Path] = open
 					}
-					myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Padding(0, 12), s.Gap(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ch.Path).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
+					myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Padding(0, 10), s.Gap(7), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ch.Path).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
 						myui.Text(ch.Status).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(changeStatusColor(ch.Status)), s.Width(13))
 						myui.Text(ch.Path).Style(s.FontSize(12), s.MaxLines(1), s.Grow(1), s.MinWidth(0)).Tooltip(ch.Path)
 						gitStats(ch.Added, ch.Deleted)

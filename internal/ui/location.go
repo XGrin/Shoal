@@ -211,7 +211,7 @@ func (a *App) locationTrigger(showLabels func() bool) {
 		ctx := myui.Current()
 		side := myui.NewSignal(myui.SideBottom)
 		button := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-			s.Height(pickerDimension(24, 44)), s.Padding(0, 7), s.Radius(8), s.MinWidth(0),
+			s.Height(pickerDimension(26, 44)), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.MinWidth(0),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.When(a.locationMenuOpen.Get, s.Background(colRowHover)),
 			s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).Tooltip(func() string {
@@ -347,9 +347,9 @@ func locationProjectRow(ws client.Workspace, title, detail string, selected bool
 
 func locationRowItem(icon *myui.SVG, ws *client.Workspace, title, detail string, selected bool, action func()) myui.Element {
 	row := myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(8),
-		s.MinHeight(pickerDimension(pickerRowHeight, 48)), s.NoShrink(true), s.Padding(4, 10), s.Radius(6))
+		s.MinHeight(pickerDimension(pickerRowHeight, 48)), s.NoShrink(true), s.Padding(4, 10), s.Radius(rheaRadiusControl))
 	if action != nil {
-		row.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover))).Focusable().Role(myui.RoleButton).Label(title).OnClick(action)
+		row.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed))).Focusable().Role(myui.RoleButton).Label(title).OnClick(action)
 	} else {
 		row.Style(s.Opacity(.5))
 	}

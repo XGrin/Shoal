@@ -122,8 +122,8 @@ func pictureButton(bm *myui.Bitmap, name string, w, h float32, click func()) {
 		bm.ReleasePixels()
 		return false
 	})
-	myui.ButtonBase().Label(name).Style(s.Width(w), s.Height(h), s.Radius(10), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(click).Children(func() {
-		myui.Image(bm).Fit(myui.Cover).Style(s.Width(w), s.Height(h), s.Radius(10))
+	myui.ButtonBase().Label(name).Style(s.Width(w), s.Height(h), s.Radius(rheaRadiusField), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(click).Children(func() {
+		myui.Image(bm).Fit(myui.Cover).Style(s.Width(w), s.Height(h), s.Radius(rheaRadiusField))
 	})
 }
 
@@ -239,8 +239,12 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			bubbleTopPad = 2
 		}
 		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(bubbleTopPad, 0, 0, 0)).Children(func() {
-			myui.Column().Style(s.Radius(18), s.Background(colUserBubble), s.MaxWidth(s.Percent(80)), s.MinWidth(0), foldMotion).Children(func() {
-				body := a.userText(text).Style(s.Padding(9, 15), s.FontSize(14), s.MinWidth(0))
+			myui.Column().Style(
+				s.Radius(18), s.Background(colUserBubble),
+				s.BorderWidth(1), s.BorderColor(colHairline),
+				s.MaxWidth(s.Percent(80)), s.MinWidth(0), foldMotion,
+			).Children(func() {
+				body := a.userText(text).Style(s.Padding(9.5, 15), s.FontSize(14), s.MinWidth(0))
 				a.foldMessage(body, r.expanded, 5, 15, 7)
 			})
 		})

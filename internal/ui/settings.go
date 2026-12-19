@@ -32,9 +32,8 @@ var settingsIcons = [...]*myui.SVG{
 	settingsSecWorktrees:  icWorktree,
 }
 
-// desktopSettingsView mirrors Zeron's full-pane framed settings layout (zeron-10-settings-appearance.png),
-// sharing the exact same rail width & 6px divider geometry as sidebarShell so switching between
-// Chat and Settings keeps both the left rail and right canvas pixel-aligned with zero jump.
+// desktopSettingsView shares the exact same rail width & 6px divider geometry as sidebarShell
+// so switching between Chat and Settings keeps both the left rail and right inset canvas aligned.
 func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 	dragging := myui.NewSignal(false)
 	shellRow := myui.Row().Style(
@@ -49,97 +48,95 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 			}),
 			s.NoShrink(true), s.Height(s.Fill),
 		).Children(func() {
-			a.framedSurface(func() {
-				myui.Column().Style(s.Padding(12, 10, 12, 10), s.Gap(10), s.Grow(1), s.MinHeight(0)).Children(func() {
-					// Top "← Back to chat" button (exact zeron-10-settings-appearance.png placement)
-					backRow := myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-						s.Height(32), s.Padding(0, 8), s.Radius(7),
-						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).
-						OnClick(func() { a.leaveSettings() })
-					backRow.Children(func() {
-						glyph(icArrowLeft, 14, colTextSecondary)
-						myui.Text(func() string { return a.str().BackToChat }).Style(
-							s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
-						)
-					})
+			myui.Column().Style(s.Padding(6, 6, 12, 6), s.Gap(10), s.Grow(1), s.MinHeight(0)).Children(func() {
+				// Top "← Back to chat" button
+				backRow := myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+					s.Height(32), s.Padding(0, 9), s.Radius(rheaRadiusControl),
+					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+				).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).
+					OnClick(func() { a.leaveSettings() })
+				backRow.Children(func() {
+					glyph(icArrowLeft, 14, colTextSecondary)
+					myui.Text(func() string { return a.str().BackToChat }).Style(
+						s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+					)
+				})
 
-					a.settingsSearchField(a.settingsSearch, func() string { return a.str().SearchSettingsHint }, s.Width(s.Fill))
-					// Grouped navigation items
-					debouncedSettingsSearch := debouncedString(a.settingsSearch, searchDebounceDelay)
-					myui.ScrollView().Scrollbars(false).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-						myui.Dynamic(func() {
-							cp := a.str()
-							lang := a.lang.Get()
-							q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
-							matches := func(terms ...string) bool {
-								if q == "" {
+				a.settingsSearchField(a.settingsSearch, func() string { return a.str().SearchSettingsHint }, s.Width(s.Fill))
+				// Grouped navigation items
+				debouncedSettingsSearch := debouncedString(a.settingsSearch, searchDebounceDelay)
+				myui.ScrollView().Scrollbars(false).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+					myui.Dynamic(func() {
+						cp := a.str()
+						lang := a.lang.Get()
+						q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
+						matches := func(terms ...string) bool {
+							if q == "" {
+								return true
+							}
+							for _, t := range terms {
+								if strings.Contains(strings.ToLower(t), q) {
 									return true
 								}
-								for _, t := range terms {
-									if strings.Contains(strings.ToLower(t), q) {
-										return true
+							}
+							return false
+						}
+
+						myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
+							showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language")
+							showActivity := matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
+							showKeys := matches(cp.Shortcuts, "shortcuts", "keyboard")
+							if showApp || showActivity || showKeys {
+								myui.Column().Style(s.Gap(2)).Children(func() {
+									settingsGroupLabel(cp.SettingsGroupPersonal)
+									if showApp {
+										settingsNavRow(settingsIcons[settingsSecAppearance], func() string { return a.str().Appearance }, func() bool { return a.settingsSection.Get() == settingsSecAppearance }, func() {
+											a.visitSettings(settingsSecAppearance)
+										})
 									}
-								}
-								return false
+									if showActivity {
+										settingsNavRow(settingsIcons[settingsSecActivity], func() string { return sideActivity[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecActivity }, func() {
+											a.visitSettings(settingsSecActivity)
+										})
+									}
+									if showKeys {
+										settingsNavRow(settingsIcons[settingsSecShortcuts], func() string { return a.str().Shortcuts }, func() bool { return a.settingsSection.Get() == settingsSecShortcuts }, func() {
+											a.visitSettings(settingsSecShortcuts)
+										})
+									}
+								})
 							}
 
-							myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
-								showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language")
-								showActivity := matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
-								showKeys := matches(cp.Shortcuts, "shortcuts", "keyboard")
-								if showApp || showActivity || showKeys {
-									myui.Column().Style(s.Gap(2)).Children(func() {
-										settingsGroupLabel(cp.SettingsGroupPersonal)
-										if showApp {
-											settingsNavRow(settingsIcons[settingsSecAppearance], func() string { return a.str().Appearance }, func() bool { return a.settingsSection.Get() == settingsSecAppearance }, func() {
-												a.visitSettings(settingsSecAppearance)
-											})
-										}
-										if showActivity {
-											settingsNavRow(settingsIcons[settingsSecActivity], func() string { return sideActivity[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecActivity }, func() {
-												a.visitSettings(settingsSecActivity)
-											})
-										}
-										if showKeys {
-											settingsNavRow(settingsIcons[settingsSecShortcuts], func() string { return a.str().Shortcuts }, func() bool { return a.settingsSection.Get() == settingsSecShortcuts }, func() {
-												a.visitSettings(settingsSecShortcuts)
-											})
-										}
-									})
-								}
-
-								showHosts := matches(cp.Devices, cp.AddRemoteHost, "hosts", "remote", "wss")
-								showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
-								showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
-								showWorktrees := matches(worktreesPageTitle[lang], cleanupTitle[lang], cleanupDelSessTitle[lang], cleanupMergedTitle[lang], cleanupInactTitle[lang], cleanupSearchTerms[0], cleanupSearchTerms[1])
-								if showHosts || showProviders || showWorkspaces || showWorktrees {
-									myui.Column().Style(s.Gap(2)).Children(func() {
-										settingsGroupLabel(cp.SettingsGroupDevices)
-										if showHosts {
-											settingsNavRow(settingsIcons[settingsSecHosts], func() string { return a.str().Devices }, func() bool { return a.settingsSection.Get() == settingsSecHosts }, func() {
-												a.visitSettings(settingsSecHosts)
-											})
-										}
-										if showProviders {
-											settingsNavRow(settingsIcons[settingsSecProviders], func() string { return a.str().Agents }, func() bool { return a.settingsSection.Get() == settingsSecProviders }, func() {
-												a.visitSettings(settingsSecProviders)
-											})
-										}
-										if showWorkspaces {
-											settingsNavRow(settingsIcons[settingsSecWorkspaces], func() string { return a.str().Workspaces }, func() bool { return a.settingsSection.Get() == settingsSecWorkspaces }, func() {
-												a.visitSettings(settingsSecWorkspaces)
-											})
-										}
-										if showWorktrees {
-											settingsNavRow(settingsIcons[settingsSecWorktrees], func() string { return worktreesPageTitle[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecWorktrees }, func() {
-												a.visitSettings(settingsSecWorktrees)
-											})
-										}
-									})
-								}
-							})
+							showHosts := matches(cp.Devices, cp.AddRemoteHost, "hosts", "remote", "wss")
+							showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
+							showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
+							showWorktrees := matches(worktreesPageTitle[lang], cleanupTitle[lang], cleanupDelSessTitle[lang], cleanupMergedTitle[lang], cleanupInactTitle[lang], cleanupSearchTerms[0], cleanupSearchTerms[1])
+							if showHosts || showProviders || showWorkspaces || showWorktrees {
+								myui.Column().Style(s.Gap(2)).Children(func() {
+									settingsGroupLabel(cp.SettingsGroupDevices)
+									if showHosts {
+										settingsNavRow(settingsIcons[settingsSecHosts], func() string { return a.str().Devices }, func() bool { return a.settingsSection.Get() == settingsSecHosts }, func() {
+											a.visitSettings(settingsSecHosts)
+										})
+									}
+									if showProviders {
+										settingsNavRow(settingsIcons[settingsSecProviders], func() string { return a.str().Agents }, func() bool { return a.settingsSection.Get() == settingsSecProviders }, func() {
+											a.visitSettings(settingsSecProviders)
+										})
+									}
+									if showWorkspaces {
+										settingsNavRow(settingsIcons[settingsSecWorkspaces], func() string { return a.str().Workspaces }, func() bool { return a.settingsSection.Get() == settingsSecWorkspaces }, func() {
+											a.visitSettings(settingsSecWorkspaces)
+										})
+									}
+									if showWorktrees {
+										settingsNavRow(settingsIcons[settingsSecWorktrees], func() string { return worktreesPageTitle[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecWorktrees }, func() {
+											a.visitSettings(settingsSecWorktrees)
+										})
+									}
+								})
+							}
 						})
 					})
 				})
@@ -200,8 +197,8 @@ func settingsNavRow(ic *myui.SVG, label func() string, active func() bool, onCli
 	r := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-			s.Height(30), s.Padding(0, 10), s.Radius(7),
-			selectableRow(active()),
+			s.Height(30), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+			selectableRow(active()), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
@@ -316,9 +313,9 @@ func (a *App) settingsActivitySection() {
 				settingsGroupRow(actArchiveLabel[lang], actArchiveDesc[lang], false, func() {
 					sel := menuTriggerRow().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-						s.Width(160), s.Height(32), s.Padding(0, 12), s.Radius(8), s.NoShrink(true),
+						s.Width(160), s.Height(32), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.NoShrink(true),
 						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-						s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(actArchiveLabel[lang]).PopoverMenuButton(func(m *myui.Menu) {
 						curLang := a.lang.Peek()
 						host := a.settingsTargetHostPeek().ID
@@ -354,13 +351,15 @@ func (a *App) settingsActivitySection() {
 }
 
 func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
+	shellBg := s.Hex(shellLight)
 	canvasBg := s.Hex(canvasLight)
-	barInk := s.RGBA(0, 0, 0, 0.14)
+	barInk := s.RGBA(10, 10, 10, 0.14)
 	cardBg := s.Hex("#ffffff")
 	if dark {
+		shellBg = s.Hex(shellDark)
 		canvasBg = s.Hex(canvasDark)
-		barInk = s.RGBA(255, 255, 255, 0.18)
-		cardBg = s.Hex("#27272b")
+		barInk = s.RGBA(255, 255, 255, 0.16)
+		cardBg = s.Hex("#171717")
 	}
 	edge := colHairline
 	if selected {
@@ -370,10 +369,10 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 		s.Grow(1), s.MinWidth(140), s.Gap(8), s.Hover(s.Opacity(0.92)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label + " preview").OnClick(onClick)
 	card.Children(func() {
-		// Mini-window thumbnail
+		// Mini-window thumbnail matching Rhea sidebar-inset hierarchy
 		myui.Column().Style(
-			s.Width(s.Fill), s.Height(78), s.Radius(10), s.Padding(6), s.Gap(5),
-			s.Background(canvasBg), s.BorderWidth(1.5), s.BorderColor(edge),
+			s.Width(s.Fill), s.Height(78), s.Radius(rheaRadiusField), s.Padding(6), s.Gap(5),
+			s.Background(shellBg), s.BorderWidth(1.5), s.BorderColor(edge),
 		).Children(func() {
 			// Mini traffic dots
 			myui.Row().Style(s.Direction(s.Horizontal), s.Gap(3), s.Padding(0, 2)).Children(func() {
@@ -381,14 +380,14 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 				myui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(barInk))
 				myui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(barInk))
 			})
-			// Mini sidebar + canvas
+			// Mini sidebar on outer shell + inset workbench canvas
 			myui.Row().Style(s.Direction(s.Horizontal), s.Grow(1), s.Gap(5)).Children(func() {
-				myui.Column().Style(s.Width(38), s.Height(s.Fill), s.Radius(5), s.Padding(5), s.Gap(4), s.Background(canvasBg), s.BorderWidth(1), s.BorderColor(barInk)).Children(func() {
+				myui.Column().Style(s.Width(38), s.Height(s.Fill), s.Padding(4), s.Gap(4)).Children(func() {
 					myui.Box().Style(s.Width(s.Fill), s.Height(4), s.Radius(2), s.Background(barInk))
 					myui.Box().Style(s.Width(22), s.Height(4), s.Radius(2), s.Background(barInk))
 				})
-				myui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Radius(5), s.Padding(6), s.Justify(s.End), s.Background(canvasBg), s.BorderWidth(1), s.BorderColor(barInk)).Children(func() {
-					myui.Box().Style(s.Width(s.Fill), s.Height(16), s.Radius(5), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(barInk))
+				myui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Radius(rheaRadiusKeycap), s.Padding(6), s.Justify(s.End), s.Background(canvasBg), s.BorderWidth(1), s.BorderColor(barInk)).Children(func() {
+					myui.Box().Style(s.Width(s.Fill), s.Height(16), s.Radius(rheaRadiusKeycap), s.Background(cardBg), s.BorderWidth(1), s.BorderColor(barInk))
 				})
 			})
 		})
@@ -512,7 +511,7 @@ func (a *App) renderHostListCard(hosts []client.Host, canSim bool) {
 			).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
 					myui.Row().Style(
-						s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(8), s.Align(s.Center), s.Justify(s.Center),
+						s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
 						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
 					).Children(func() {
 						glyph(hostIcon, 15.5, colTextSecondary)
@@ -684,7 +683,7 @@ func hostActionBtn(label string, primary bool, onClick func()) {
 func dangerActionBtn(label string, onClick func()) {
 	b := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(28), s.Padding(0, 10), s.Radius(8), s.NoShrink(true),
+		s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.NoShrink(true),
 		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 		s.Hover(s.Background(colDangerWash)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
@@ -719,7 +718,7 @@ func actionButtonBase(label string, height float32, primary bool, onClick func()
 	}
 	b := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(height), s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)), s.Padding(0, 11), s.Radius(8), s.NoShrink(true),
+		s.Height(height), s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)), s.Padding(0, 11), s.Radius(rheaRadiusControl), s.NoShrink(true),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
 		s.Hover(s.Background(hover)), pressed, s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
@@ -812,7 +811,7 @@ func (a *App) hostDialogs() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
 					myui.Row().Style(
-						s.Width(30), s.Height(30), s.Radius(8), s.Align(s.Center), s.Justify(s.Center),
+						s.Width(30), s.Height(30), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
 						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
 					).Children(func() {
 						agentMark(prov, 16)
@@ -859,7 +858,7 @@ func (a *App) hostDialogs() {
 					if !installed {
 						myui.Row().Style(
 							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-							s.Padding(8, 10), s.Radius(8),
+							s.Padding(8, 10), s.Radius(rheaRadiusField),
 							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 						).Children(func() {
 							myui.Text(spec.installCmd).Selectable().Style(
@@ -997,7 +996,7 @@ func (a *App) hostDialogs() {
 
 			// Generated pairing code display with clean single-line layout & Copy action
 			myui.Column().Style(
-				s.Width(s.Fill), s.Padding(10, 12), s.Radius(8),
+				s.Width(s.Fill), s.Padding(10, 12), s.Radius(rheaRadiusField),
 				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 			).Children(func() {
 				myui.Text(code).Selectable().Style(
@@ -1259,32 +1258,16 @@ func (a *App) remotePairingFields(showCancel bool) {
 	}
 
 	myui.Column().Style(s.Gap(12)).Children(func() {
-		// Compact segmented switch: Pairing Code (1-field default) | Manual (3 clean fields)
-		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Padding(3), s.Radius(9), s.Gap(3),
-			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-		).Children(func() {
-			seg := func(idx int, title string) {
-				active := mode == idx
-				bg := s.Transparent
-				fg := colTextSecondary
-				if active {
-					bg = colSurfaceRaised
-					fg = s.Palette.Text
-				}
-				b := myui.Row().Style(
-					s.Grow(1), s.Height(26), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(bg), s.When(!active, s.Hover(s.Background(colRowHover))), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
-					a.pairingErr.Set("")
-					a.pairingMode.Set(idx)
-				})
-				b.Children(func() {
-					myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg))
-				})
-			}
-			seg(0, cp.PairingCodeTab)
-			seg(1, cp.ManualTab)
+		// Compact Rhea segmented switch: Pairing Code (1-field default) | Manual (3 clean fields)
+		segmentedTrack(true, func() {
+			segmentedChoice(cp.PairingCodeTab, mode == 0, true, func() {
+				a.pairingErr.Set("")
+				a.pairingMode.Set(0)
+			})
+			segmentedChoice(cp.ManualTab, mode == 1, true, func() {
+				a.pairingErr.Set("")
+				a.pairingMode.Set(1)
+			})
 		})
 
 		if mode == 0 {
@@ -1421,7 +1404,7 @@ func (a *App) settingsHostSwitcherPill() {
 		if len(hosts) == 1 && curHost.ID != "" {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-				s.Height(28), s.Padding(0, 10), s.Radius(8),
+				s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 				s.NoShrink(true),
 			).Children(func() {
@@ -1433,7 +1416,7 @@ func (a *App) settingsHostSwitcherPill() {
 
 		pill := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-			s.Height(28), s.Padding(0, 10), s.Radius(8),
+			s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Focusable().Role(myui.RoleButton).Label(name).
@@ -1537,8 +1520,8 @@ func (a *App) settingsProvidersSection() {
 						).Children(func() {
 							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
 								myui.Row().Style(
-									s.Width(34), s.Height(34), s.Radius(9), s.Align(s.Center), s.Justify(s.Center),
-									s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+									s.Width(34), s.Height(34), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
+									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 									s.Opacity(iconOpacity), s.NoShrink(true),
 								).Children(func() {
 									agentMark(rp.spec.provider, 17)
@@ -1584,8 +1567,8 @@ func (a *App) settingsProvidersSection() {
 						).Children(func() {
 							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
 								myui.Row().Style(
-									s.Width(34), s.Height(34), s.Radius(9), s.Align(s.Center), s.Justify(s.Center),
-									s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
+									s.Width(34), s.Height(34), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
+									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
 								).Children(func() {
 									agentMark(rp.spec.provider, 17)
 								})
@@ -1693,32 +1676,13 @@ func settingsGroupRow(title, subtitle string, divider bool, trailing func()) {
 	})
 }
 
-// segmentedPillTrack draws Zeron's inset segmented control rail (zeron-10-settings-appearance.png).
+// segmentedPillTrack draws Rhea's inset segmented control track.
 func segmentedPillTrack(children func()) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Padding(3), s.Gap(2), s.Radius(9),
-		s.Background(colCanvasBg), s.BorderWidth(1), s.BorderColor(colHairline),
-		s.NoShrink(true),
-	).Children(children)
+	segmentedTrack(false, children)
 }
 
 func segmentedPillChoice(label string, active bool, onClick func()) {
-	bg := s.Transparent
-	textCol := colTextSecondary
-	w := s.Regular
-	if active {
-		bg = colSurfaceRaised
-		textCol = s.Palette.Text
-		w = s.Medium
-	}
-	el := myui.Row().Style(
-		s.Padding(5, 11), s.Radius(6),
-		s.Background(bg),
-		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
-	el.Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(textCol), s.NoWrap(true))
-	})
+	segmentedChoice(label, active, false, onClick)
 }
 
 func shortcutRow(title, keys string, divider bool) {
