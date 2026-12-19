@@ -60,6 +60,20 @@ type Options struct {
 	// GetLastSession / SetLastSession persist the last opened session across restarts.
 	GetLastSession func() client.SessionKey
 	SetLastSession func(client.SessionKey) error
+	// GetAppPrefs / SetAppPrefs persist client preferences across restarts.
+	GetAppPrefs func() client.AppPrefs
+	SetAppPrefs func(client.AppPrefs) error
+	// DataDir and AppVersion supply display metadata for Settings -> General.
+	DataDir    string
+	AppVersion string
+	// Desktop platform hooks (nil on platforms or modes that do not support them).
+	SetAlwaysOnTop   func(bool)
+	GetOpenAtLogin   func() bool
+	SetOpenAtLogin   func(bool) error
+	SetKeepAwake     func(bool)
+	SendNotification func(title, subtitle, body string, silent bool)
+	IsAppActive      func() bool
+	SetBadgeCount    func(int)
 	// StartLocalEngine / StopLocalEngine control the bundled desktop local Engine on demand.
 	StartLocalEngine func(context.Context) error
 	StopLocalEngine  func(context.Context) error
@@ -86,6 +100,17 @@ type App struct {
 	getInputPrefs       func() client.InputPrefs
 	setInputPrefs       func(client.InputPrefs) error
 	setLastSession      func(client.SessionKey) error
+	getAppPrefs         func() client.AppPrefs
+	setAppPrefs         func(client.AppPrefs) error
+	dataDir             string
+	appVersion          string
+	setAlwaysOnTopHook  func(bool)
+	getOpenAtLoginHook  func() bool
+	setOpenAtLoginHook  func(bool) error
+	setKeepAwake        func(bool)
+	sendNotification    func(title, subtitle, body string, silent bool)
+	isAppActive         func() bool
+	setBadgeCount       func(int)
 	startLocalEngine    func(context.Context) error
 	stopLocalEngine     func(context.Context) error
 	ctx                 *myui.Context
@@ -101,6 +126,7 @@ type App struct {
 	lastSavedEngPrefs    client.LocalEnginePrefs
 
 	// Embedded independent UI sub-states
+	appPrefsUI
 	remotePairingUI
 	hostSharingUI
 	providerConfigUI
@@ -241,12 +267,27 @@ func newConversationState(c client.Client, opts Options) *App {
 	if opts.GetInputPrefs != nil {
 		initInputPrefs = opts.GetInputPrefs()
 	}
+	initAppPrefs := client.DefaultAppPrefs()
+	if opts.GetAppPrefs != nil {
+		initAppPrefs = opts.GetAppPrefs().Clone().Normalized()
+	} else {
+		initAppPrefs.Theme = themeModeToString(opts.Theme)
+		initAppPrefs.Language = langToString(opts.Lang)
+	}
+	initOpenAtLogin := false
+	if opts.GetOpenAtLogin != nil {
+		initOpenAtLogin = opts.GetOpenAtLogin()
+	}
 	var initLastSession client.SessionKey
-	if opts.GetLastSession != nil {
+	if initAppPrefs.RestoreLastSession && opts.GetLastSession != nil {
 		k := opts.GetLastSession()
 		if k.HostID != "" && k.SessionID != "" {
 			initLastSession = k
 		}
+	}
+	initDiffLayout := 0
+	if initAppPrefs.DefaultDiffLayout == "split" {
+		initDiffLayout = 1
 	}
 	initSidebarPrefs := opts.SidebarStore.LoadSidebar()
 	a := &App{
@@ -266,6 +307,17 @@ func newConversationState(c client.Client, opts Options) *App {
 		getInputPrefs:        opts.GetInputPrefs,
 		setInputPrefs:        opts.SetInputPrefs,
 		setLastSession:       opts.SetLastSession,
+		getAppPrefs:          opts.GetAppPrefs,
+		setAppPrefs:          opts.SetAppPrefs,
+		dataDir:              opts.DataDir,
+		appVersion:           opts.AppVersion,
+		setAlwaysOnTopHook:   opts.SetAlwaysOnTop,
+		getOpenAtLoginHook:   opts.GetOpenAtLogin,
+		setOpenAtLoginHook:   opts.SetOpenAtLogin,
+		setKeepAwake:         opts.SetKeepAwake,
+		sendNotification:     opts.SendNotification,
+		isAppActive:          opts.IsAppActive,
+		setBadgeCount:        opts.SetBadgeCount,
 		startLocalEngine:     opts.StartLocalEngine,
 		stopLocalEngine:      opts.StopLocalEngine,
 		themeMode:            myui.NewSignal(opts.Theme),
@@ -276,6 +328,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		localStopOnExit:      myui.NewSignal(initEngPrefs.StopOnExit),
 		localEngineBusy:      myui.NewSignal(false),
 		lastSavedEngPrefs:    initEngPrefs,
+		appPrefsUI:           newAppPrefsUI(initAppPrefs, initOpenAtLogin),
 		remotePairingUI:      newRemotePairingUI(),
 		hostSharingUI:        newHostSharingUI(),
 		providerConfigUI:     newProviderConfigUI(),
@@ -307,12 +360,12 @@ func newConversationState(c client.Client, opts Options) *App {
 		loadingEarlier:       myui.NewSignal(false),
 		diffs:                myui.NewSignalFunc[[]*diffEntry](nil, nil),
 		selectedDif:          myui.NewSignal(""),
-		diffLayout:           myui.NewSignal(0),
+		diffLayout:           myui.NewSignal(initDiffLayout),
 		seenErrorSessions:    make(map[client.SessionKey]sessionErrorMark),
 		draft:                myui.NewSignal(""),
 		provider:             myui.NewSignal(""),
 		model:                myui.NewSignal(""),
-		permission:           myui.NewSignal(string(client.PermAsk)),
+		permission:           myui.NewSignal(initAppPrefs.DefaultPermission),
 		reasoningEffort:      myui.NewSignal(2.0), // High default matching Zeron
 		modelPickerTab:       myui.NewSignal(""),
 		modelSearchQuery:     myui.NewSignal(""),
@@ -354,8 +407,8 @@ func newConversationState(c client.Client, opts Options) *App {
 
 	// Chat Markdown loads no remote images. Links open only on user activation.
 	a.mdOpts = markdown.Options{
-		Theme:    &markdown.Theme{FontSize: 14, LineHeight: 1.48, CodeLineHeight: 1.38, CodeBlockRadius: rheaRadiusField, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairline, CodeBackground: colSurfaceSubtle},
-		WrapCode: true,
+		Theme:    &markdown.Theme{FontSize: textSizeDIP(initAppPrefs.TextSize), CodeSize: codeSizeEm(initAppPrefs.CodeSize), InlineCodeSize: codeSizeEm(initAppPrefs.CodeSize), LineHeight: 1.48, CodeLineHeight: 1.38, CodeBlockRadius: rheaRadiusField, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairline, CodeBackground: colSurfaceSubtle},
+		WrapCode: initAppPrefs.WrapCodeBlocks,
 		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
 		OnLink:   a.openMarkdownLink,
 	}
@@ -421,6 +474,8 @@ func (a *App) refreshDirectory() {
 	a.hosts.Set(hosts)
 	a.workspacesByH.Set(wsMap)
 	a.sessionsByH.Set(sessMap)
+	a.syncKeepAwake()
+	a.syncDockBadge()
 	if a.activeKey.Peek().SessionID == "" {
 		host, id := a.activeHost.Peek(), a.draftWorkspaceID.Peek()
 		if id != "" && a.hostByIDPeek(host).ConnState == client.ConnConnected && !slices.ContainsFunc(wsMap[host], func(w client.Workspace) bool { return w.ID == id }) {

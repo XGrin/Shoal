@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	shoalui "github.com/XGrin/Shoal/internal/ui"
+	"github.com/egoist/mygo"
 )
 
 type backendFlags struct{}
@@ -16,10 +18,14 @@ func maybeRunEngineDaemon() {}
 
 func registerBackendFlags() backendFlags { return backendFlags{} }
 
+func wireDesktopWindowHooks(*shoalui.Options, *sync.Mutex, **mygo.Window, *bool, func() *shoalui.App) {
+}
+
 // Mobile clients never bundle Engine, SQLite, PTY, or local Agent subprocesses.
 // Saved remote WSS hosts are restored from PathUserData + OS Keychain/Keystore and connected asynchronously.
 func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
 	opts.PictureStore = client.NewPictureStore(platformAppDataDir())
+	opts.DataDir = platformAppDataDir()
 	opts.PickFiles = pickAttachmentPaths
 	prefsStore := newPlatformPrefsStore()
 	if opts != nil {
@@ -28,6 +34,8 @@ func initClient(_ backendFlags, opts *shoalui.Options) (client.Client, func()) {
 		opts.SetInputPrefs = prefsStore.SaveInputPrefs
 		opts.GetLastSession = prefsStore.LoadLastSession
 		opts.SetLastSession = prefsStore.SaveLastSession
+		opts.GetAppPrefs = prefsStore.LoadAppPrefs
+		opts.SetAppPrefs = prefsStore.SaveAppPrefs
 	}
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-mobile",

@@ -186,12 +186,16 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, hosts []
 		sec   int
 	}{
 		{cp.Settings + ": " + cp.Appearance, settingsSecAppearance},
+		{cp.Settings + ": " + genPageTitle[lang], settingsSecGeneral},
+		{cp.Settings + ": " + convPageTitle[lang], settingsSecConversation},
+		{cp.Settings + ": " + notifPageTitle[lang], settingsSecNotifications},
+		{cp.Settings + ": " + sideActivity[lang], settingsSecActivity},
+		{cp.Settings + ": " + cp.Shortcuts, settingsSecShortcuts},
 		{cp.Settings + ": " + cp.Devices, settingsSecHosts},
 		{cp.Settings + ": " + cp.Agents, settingsSecProviders},
 		{cp.Settings + ": " + cp.Workspaces, settingsSecWorkspaces},
 		{cp.Settings + ": " + worktreesPageTitle[lang], settingsSecWorktrees},
-		{cp.Settings + ": " + cp.Shortcuts, settingsSecShortcuts},
-		{cp.Settings + ": " + sideActivity[lang], settingsSecActivity},
+		{cp.Settings + ": " + devToolsPageTitle[lang], settingsSecDevTools},
 	}
 	for _, st := range allSettings {
 		st := st

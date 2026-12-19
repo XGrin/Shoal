@@ -67,8 +67,65 @@ func registerBackendFlags() backendFlags {
 	}
 }
 
+func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **mygo.Window, pendingAlwaysOnTop *bool, getApp func() *shoalui.App) {
+	opts.SetAlwaysOnTop = func(on bool) {
+		winMu.Lock()
+		*pendingAlwaysOnTop = on
+		w := *mainWin
+		winMu.Unlock()
+		if w != nil {
+			w.SetAlwaysOnTop(on)
+		}
+	}
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if e.SessionEnding {
+			return
+		}
+		app := getApp()
+		if app == nil || !app.ShouldConfirmQuit() {
+			return
+		}
+		lang := app.CurrentLang()
+		title := "退出 Shoal？"
+		msg := "确定要退出 Shoal 吗？"
+		detail := ""
+		buttons := []string{"退出", "取消"}
+		if running := app.ActiveRunningCount(); running > 0 {
+			detail = fmt.Sprintf("当前有 %d 个活跃会话仍在运行。", running)
+		}
+		if lang == shoalui.LangEN {
+			title = "Quit Shoal?"
+			msg = "Are you sure you want to quit Shoal?"
+			buttons = []string{"Quit", "Cancel"}
+			if running := app.ActiveRunningCount(); running > 0 {
+				detail = fmt.Sprintf("%d active session(s) are still running.", running)
+			}
+		}
+		winMu.Lock()
+		parent := *mainWin
+		winMu.Unlock()
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:        parent,
+			Title:         title,
+			Message:       msg,
+			Detail:        detail,
+			Buttons:       buttons,
+			DefaultButton: 1,
+			CancelButton:  1,
+		})
+		if err != nil || res.Button != 0 {
+			e.PreventDefault()
+		}
+	})
+}
+
 func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) {
 	if *bf.mockMode {
+		opts.DataDir = platformAppDataDir()
+		mockOpenAtLogin := false
+		opts.GetOpenAtLogin = func() bool { return mockOpenAtLogin }
+		opts.SetOpenAtLogin = func(on bool) error { mockOpenAtLogin = on; return nil }
+		opts.SetKeepAwake = func(bool) {}
 		return client.NewMockClient(client.MockOptions{}), nil
 	}
 
@@ -96,6 +153,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 	}
 
 	opts.PictureStore = client.NewPictureStore(platformAppDataDir())
+	opts.DataDir = platformAppDataDir()
 	prefsStore := newPlatformPrefsStore()
 	opts.GetLocalEnginePrefs = prefsStore.Load
 	opts.SetLocalEnginePrefs = prefsStore.Save
@@ -104,6 +162,26 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 	opts.SetInputPrefs = prefsStore.SaveInputPrefs
 	opts.GetLastSession = prefsStore.LoadLastSession
 	opts.SetLastSession = prefsStore.SaveLastSession
+	opts.GetAppPrefs = prefsStore.LoadAppPrefs
+	opts.SetAppPrefs = prefsStore.SaveAppPrefs
+	opts.GetOpenAtLogin = mygo.App.OpenAtLogin
+	opts.SetOpenAtLogin = mygo.App.SetOpenAtLogin
+	var keepAwakeMu sync.Mutex
+	var releaseKeepAwake func()
+	opts.SetKeepAwake = func(on bool) {
+		keepAwakeMu.Lock()
+		defer keepAwakeMu.Unlock()
+		if on {
+			if releaseKeepAwake == nil {
+				releaseKeepAwake = mygo.Power.KeepAwake("Shoal active session", false)
+			}
+			return
+		}
+		if releaseKeepAwake != nil {
+			releaseKeepAwake()
+			releaseKeepAwake = nil
+		}
+	}
 
 	ec := client.NewEngineClient(client.EngineClientOptions{
 		ClientName:    "shoal-desktop",
@@ -277,6 +355,12 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 	}
 
 	cleanup := func() {
+		keepAwakeMu.Lock()
+		if releaseKeepAwake != nil {
+			releaseKeepAwake()
+			releaseKeepAwake = nil
+		}
+		keepAwakeMu.Unlock()
 		cancelAndWaitStart()
 		_ = ec.Close()
 		if prefsStore.Load().StopOnExit {

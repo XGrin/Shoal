@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/XGrin/Shoal/internal/client"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
@@ -69,6 +70,36 @@ func newPanelTerminal(dir string) *panelTerminal {
 	}
 }
 
+func terminalFontForPrefs(p client.AppPrefs) terminal.Font {
+	fam := strings.TrimSpace(p.TerminalFontFamily)
+	if fam == "" {
+		fam = terminalFontFamily()
+	}
+	sz := p.TerminalFontSize
+	if sz < 11 || sz > 18 {
+		sz = 13
+	}
+	return terminal.Font{
+		Family:     fam,
+		Size:       sz,
+		LineHeight: 1.15,
+	}
+}
+
+func (a *App) syncOpenTerminalsFont(p client.AppPrefs) {
+	f := terminalFontForPrefs(p)
+	for _, ps := range a.panelSessions {
+		if ps == nil {
+			continue
+		}
+		for _, tab := range ps.tabs.Peek() {
+			if tab != nil && tab.term != nil && tab.term.term != nil {
+				tab.term.term.SetFont(f)
+			}
+		}
+	}
+}
+
 func (t *panelTerminal) start(a *App, tab *panelTab) {
 	if t.term != nil {
 		select {
@@ -83,21 +114,22 @@ func (t *panelTerminal) start(a *App, tab *panelTab) {
 	mySeq := t.instanceSeq
 	t.exited.Set(false)
 	t.errText.Set("")
+	p := a.shellApp().appPrefs.Peek()
+	copyOnSelect := terminal.CopyOnSelectNone
+	if p.TerminalCopySelect {
+		copyOnSelect = terminal.CopyOnSelectClipboard
+	}
 	term, err := terminal.New(terminal.Options{
 		Dir:              t.dir,
 		ShellIntegration: true,
-		Font: terminal.Font{
-			Family:     terminalFontFamily(),
-			Size:       12.5,
-			LineHeight: 1.15,
-		},
-		Theme:           shoalTerminalLightTheme(),
-		DarkTheme:       shoalTerminalDarkTheme(),
-		Padding:         terminal.Padding{X: 12, Y: 10},
-		PaddingColor:    terminal.PaddingExtend,
-		MinimumContrast: 3.0,
-		CopyOnSelect:    terminal.CopyOnSelectClipboard,
-		OptionAsAlt:     true,
+		Font:             terminalFontForPrefs(p),
+		Theme:            shoalTerminalLightTheme(),
+		DarkTheme:        shoalTerminalDarkTheme(),
+		Padding:          terminal.Padding{X: 12, Y: 10},
+		PaddingColor:     terminal.PaddingExtend,
+		MinimumContrast:  3.0,
+		CopyOnSelect:     copyOnSelect,
+		OptionAsAlt:      p.TerminalOptionAlt,
 		OnTitle: func(title string) {
 			title = strings.TrimSpace(title)
 			if title == "" || tab == nil {

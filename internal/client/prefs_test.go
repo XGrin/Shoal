@@ -177,11 +177,93 @@ func TestPrefsStoreCorruptFileFailClosed(t *testing.T) {
 	if err := st.SaveSidebar(SidebarPrefs{Expanded: false}); err == nil {
 		t.Fatal("expected SaveSidebar to fail on corrupt prefs.json")
 	}
+	if err := st.SaveAppPrefs(DefaultAppPrefs()); err == nil {
+		t.Fatal("expected SaveAppPrefs to fail on corrupt prefs.json")
+	}
 	after, err := os.ReadFile(st.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(after) != string(corrupt) {
 		t.Fatalf("corrupt prefs.json was overwritten: got %q", string(after))
+	}
+}
+
+func TestPrefsStoreAppPrefsRoundTripDefaultsAndCoexistence(t *testing.T) {
+	dir := t.TempDir()
+	st := NewPrefsStore(dir)
+
+	// Defaults when file is absent
+	def := st.LoadAppPrefs()
+	if def.Theme != "system" || def.Language != "zh" || def.Zoom != 1.0 ||
+		!def.RestoreLastSession || !def.WrapCodeBlocks || !def.AutoCollapseSteps ||
+		!def.NotifyApproval || !def.NotifyTurnFinished || !def.NotifyError || !def.NotifySound || !def.NotifyDockBadge ||
+		def.TerminalFontSize != 13 || !def.TerminalCopySelect || !def.TerminalOptionAlt ||
+		def.DefaultDiffLayout != "unified" || def.DiffWrapLines {
+		t.Fatalf("unexpected default AppPrefs: %+v", def)
+	}
+
+	// Partial JSON preserves boolean true defaults and sanitizes invalid values.
+	partial := `{"app":{"text_size":"large","zoom":99,"terminal_font_size":4,"notify_timing":"invalid"}}`
+	if err := os.WriteFile(st.path, []byte(partial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := st.LoadAppPrefs()
+	if loaded.TextSize != "large" || loaded.Zoom != 1.0 || loaded.TerminalFontSize != 13 || loaded.NotifyTiming != "background" {
+		t.Fatalf("normalization failed on partial JSON: %+v", loaded)
+	}
+	if !loaded.RestoreLastSession || !loaded.WrapCodeBlocks || !loaded.AutoCollapseSteps || !loaded.NotifyApproval {
+		t.Fatalf("boolean true defaults lost on partial JSON: %+v", loaded)
+	}
+
+	// Coexistence with other sections and full round-trip
+	if err := st.SaveInputPrefs(InputPrefs{EnterToSend: false}); err != nil {
+		t.Fatal(err)
+	}
+	custom := DefaultAppPrefs()
+	custom.Theme = "dark"
+	custom.Language = "en"
+	custom.Zoom = 1.25
+	custom.TextSize = "large"
+	custom.CodeSize = "small"
+	custom.ReduceMotion = "always"
+	custom.AlwaysOnTop = true
+	custom.RestoreLastSession = false
+	custom.ConfirmQuit = true
+	custom.PreventSleep = "running"
+	custom.RunningSend = "steer"
+	custom.RestoreOnCancel = true
+	custom.ConversationWidth = "wide"
+	custom.WrapCodeBlocks = false
+	custom.ThinkingDefault = "expanded"
+	custom.AutoExpandTools = "failed"
+	custom.AutoCollapseSteps = false
+	custom.DefaultAgent = string(ProviderCodex)
+	custom.DefaultPermission = string(PermWorkspaceWrite)
+	custom.DefaultWorkspace = "remember"
+	custom.LastWorkspaceModes = map[string]string{"local\x00ws1": "worktree"}
+	custom.NotifyTiming = "always"
+	custom.NotifyApproval = false
+	custom.NotifyTurnFinished = true
+	custom.NotifyError = false
+	custom.NotifySound = false
+	custom.NotifyDockBadge = false
+	custom.TerminalFontFamily = "JetBrains Mono"
+	custom.TerminalFontSize = 15
+	custom.TerminalCopySelect = false
+	custom.TerminalOptionAlt = false
+	custom.DefaultDiffLayout = "split"
+	custom.DiffWrapLines = true
+
+	if err := st.SaveAppPrefs(custom); err != nil {
+		t.Fatalf("save app prefs: %v", err)
+	}
+	st2 := NewPrefsStore(dir)
+	got := st2.LoadAppPrefs()
+	if !reflect.DeepEqual(got, custom) {
+		t.Fatalf("round-trip mismatch:\ngot  %+v\nwant %+v", got, custom)
+	}
+	if in := st2.LoadInputPrefs(); in.EnterToSend {
+		t.Fatalf("SaveAppPrefs clobbered InputPrefs: %+v", in)
 	}
 }

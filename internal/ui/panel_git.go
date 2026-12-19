@@ -50,6 +50,10 @@ type panelGitState struct {
 }
 
 func newPanelGitState() *panelGitState {
+	return newPanelGitStateWithWrap(false)
+}
+
+func newPanelGitStateWithWrap(wrap bool) *panelGitState {
 	return &panelGitState{
 		pushing:        myui.NewSignal(false),
 		pushError:      myui.NewSignal(""),
@@ -58,7 +62,7 @@ func newPanelGitState() *panelGitState {
 		scope:          myui.NewSignal("working"),
 		scopeMenu:      myui.NewSignal(false),
 		baseMenu:       myui.NewSignal(false),
-		wrap:           myui.NewSignal(false),
+		wrap:           myui.NewSignal(wrap),
 		status:         myui.NewSignal[*protocol.RepositoryResult](nil),
 		filter:         myui.NewSignal(""),
 		commitMsg:      myui.NewSignal(""),
@@ -292,7 +296,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryReload func()) {
 	g := p.state.git
 	if history != nil {
-		g = newPanelGitState()
+		g = newPanelGitStateWithWrap(p.shellApp().appPrefs.Peek().DiffWrapLines)
 	}
 	viewCtx, cancelView := context.WithCancel(context.Background())
 

@@ -32,6 +32,20 @@ func (a *App) View() {
 			c.SetTheme(nil)
 		}
 	})
+	myui.Effect(func() {
+		p := a.appPrefs.Get()
+		if p.Zoom > 0 && c.Zoom() != p.Zoom {
+			c.SetZoom(p.Zoom)
+		}
+		if p.ReduceMotion == "always" {
+			c.SetMotion(myui.MotionReduced)
+		} else {
+			c.SetMotion(myui.MotionSystem)
+		}
+		if a.setAlwaysOnTopHook != nil {
+			a.setAlwaysOnTopHook(p.AlwaysOnTop)
+		}
+	})
 
 	a.watchConversationDraft()
 	a.watchLinkedStatuses()
@@ -59,6 +73,10 @@ func (a *App) View() {
 		a.flushOrganizations()
 		a.flushSidebar()
 		a.flushLastSession()
+		if a.setKeepAwake != nil && a.keepAwakeActive {
+			a.keepAwakeActive = false
+			a.setKeepAwake(false)
+		}
 		if a.unsubEvt != nil {
 			a.unsubEvt()
 			a.unsubEvt = nil
