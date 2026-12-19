@@ -9,8 +9,10 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,14 @@ import (
 	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
+
+func localFileURI(host, absPath string) string {
+	p := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Host: host, Path: p}).String()
+}
 
 func solidPNGBytes(t *testing.T, w, h int, c color.RGBA) []byte {
 	t.Helper()
@@ -96,9 +106,17 @@ func TestLoadWorkspaceImageFormatsAndBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Accepted local images (relative, percent-encoded, absolute, file URI, inside symlink)
+	// Accepted local images (relative, percent-encoded, absolute, RFC 8089 file URIs, inside symlink)
+	if got := localFileURI("", "C:/Users/demo/my pic.png"); got != "file:///C:/Users/demo/my%20pic.png" {
+		t.Fatalf("localFileURI windows drive = %q", got)
+	}
+	if got := localFileURI("localhost", "C:/Users/demo/a.png"); got != "file://localhost/C:/Users/demo/a.png" {
+		t.Fatalf("localFileURI windows localhost = %q", got)
+	}
 	absPNG := filepath.Join(root, "a.png")
-	fileURI := "file://" + filepath.ToSlash(absPNG)
+	fileURI := localFileURI("", absPNG)
+	localhostFileURI := localFileURI("localhost", absPNG)
+	spacedFileURI := localFileURI("", filepath.Join(sub, "my pic.png"))
 	for _, good := range []string{
 		"a.png",
 		"./assets/b.jpg",
@@ -107,6 +125,8 @@ func TestLoadWorkspaceImageFormatsAndBoundaries(t *testing.T) {
 		"assets/my%20pic.png",
 		absPNG,
 		fileURI,
+		localhostFileURI,
+		spacedFileURI,
 		"inside-link.jpg",
 	} {
 		src, err := loadWorkspaceImage(root, good)
@@ -125,6 +145,7 @@ func TestLoadWorkspaceImageFormatsAndBoundaries(t *testing.T) {
 		"DATA:image/svg+xml,<svg/>",
 		"//example.com/a.png",
 		"file://evil.example/a.png",
+		"file://C:/ws/a.png",
 		"../outside.png",
 		"%2e%2e/outside.png",
 		filepath.Join(parent, "outside.png"),
