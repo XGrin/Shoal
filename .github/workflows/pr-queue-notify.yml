@@ -1,0 +1,148 @@
+name: PR Queue Conflict Notify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [auto_merge_enabled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-queue-notify
+  cancel-in-progress: false
+
+jobs:
+  dispatch-head:
+    name: Dispatch Head Conflicting PR
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check head of Auto-merge queue and notify Kettu Bot if conflicting
+        env:
+          WEBHOOK_URL: ${{ secrets.KETTU_PR_BOT_WEBHOOK_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.KETTU_PR_BOT_WEBHOOK_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TRIGGER_EVENT: ${{ github.event_name }}
+          MAIN_SHA: ${{ github.sha }}
+        run: |
+          if [[ -z "$WEBHOOK_URL" || -z "$WEBHOOK_TOKEN" ]]; then
+            echo "Kettu Bot webhook secrets not configured; skipping queue scan."
+            exit 0
+          fi
+
+          owner="${REPO%%/*}"
+          name="${REPO#*/}"
+
+          query='
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
+                  nodes {
+                    number
+                    title
+                    url
+                    headRefName
+                    headRefOid
+                    baseRefName
+                    mergeable
+                    mergeStateStatus
+                    headRepository {
+                      nameWithOwner
+                    }
+                    autoMergeRequest {
+                      enabledAt
+                    }
+                    labels(first: 20) {
+                      nodes {
+                        name
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          '
+
+          fetch_head() {
+            gh api graphql \
+              -f query="$query" \
+              -f owner="$owner" \
+              -f name="$name" \
+              | jq --arg repo "$REPO" '
+                [
+                  .data.repository.pullRequests.nodes[]
+                  | select(.baseRefName == "main")
+                  | select(.headRepository.nameWithOwner == $repo)
+                  | select(.autoMergeRequest != null)
+                  | select((.labels.nodes | map(.name) | any(. == "needs-human" or . == "paused" or . == "blocked")) | not)
+                ]
+                | sort_by(.number)
+                | { queue_size: length, head: (.[0] // null) }
+              '
+          }
+
+          # Give GitHub a moment after main advances to recompute mergeability.
+          sleep 6
+          result=""
+          for attempt in 1 2 3 4 5; do
+            result=$(fetch_head)
+            queue_size=$(jq -r '.queue_size' <<<"$result")
+            if [[ "$queue_size" -eq 0 ]]; then
+              echo "No eligible Auto-merge PRs in queue."
+              exit 0
+            fi
+            mergeable=$(jq -r '.head.mergeable // "UNKNOWN"' <<<"$result")
+            head_num=$(jq -r '.head.number' <<<"$result")
+            echo "Attempt $attempt: queue_size=$queue_size head=#$head_num mergeable=$mergeable"
+            if [[ "$mergeable" != "UNKNOWN" ]]; then
+              break
+            fi
+            sleep 6
+          done
+
+          mergeable=$(jq -r '.head.mergeable // "UNKNOWN"' <<<"$result")
+          merge_state=$(jq -r '.head.mergeStateStatus // "UNKNOWN"' <<<"$result")
+          head_num=$(jq -r '.head.number' <<<"$result")
+
+          if [[ "$mergeable" != "CONFLICTING" && "$merge_state" != "DIRTY" ]]; then
+            echo "Queue head PR #$head_num is not conflicting (mergeable=$mergeable, state=$merge_state); no notification needed."
+            exit 0
+          fi
+
+          payload=$(jq -n \
+            --arg event "pr_conflict" \
+            --arg repo "$REPO" \
+            --arg trigger "$TRIGGER_EVENT" \
+            --arg main_sha "$MAIN_SHA" \
+            --argjson data "$result" \
+            '{
+              event: $event,
+              repo: $repo,
+              trigger: $trigger,
+              main_sha: $main_sha,
+              queue_size: $data.queue_size,
+              pr_number: $data.head.number,
+              pr_title: $data.head.title,
+              pr_url: $data.head.url,
+              head_ref: $data.head.headRefName,
+              head_sha: $data.head.headRefOid,
+              base_ref: $data.head.baseRefName,
+              mergeable: $data.head.mergeable,
+              merge_state_status: $data.head.mergeStateStatus
+            }')
+
+          curl --fail-with-body --silent --show-error --max-time 20 \
+            -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -H "x-kettu-token: $WEBHOOK_TOKEN" \
+            -H "x-kettu-key: shoal-pr-$head_num" \
+            --data "$payload"
+          echo "Dispatched pr_conflict event for queue head PR #$head_num (queue_size=$(jq -r '.queue_size' <<<"$result"))"
