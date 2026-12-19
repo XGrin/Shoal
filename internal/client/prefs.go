@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +62,7 @@ type AppPrefs struct {
 	DefaultPermission  string            `json:"default_permission,omitempty"`
 	DefaultWorkspace   string            `json:"default_workspace,omitempty"`
 	LastWorkspaceModes map[string]string `json:"last_workspace_modes,omitempty"`
+	AllowedLinkHosts   []string          `json:"allowed_link_hosts,omitempty"`
 
 	// Notifications
 	NotifyTiming       string `json:"notify_timing,omitempty"`
@@ -138,7 +141,49 @@ func (p AppPrefs) Clone() AppPrefs {
 		}
 		p.LastWorkspaceModes = cp
 	}
+	if len(p.AllowedLinkHosts) > 0 {
+		p.AllowedLinkHosts = slices.Clone(p.AllowedLinkHosts)
+	}
 	return p
+}
+
+// NormalizeLinkHost returns the canonical host key used for AllowedLinkHosts.
+// Default ports (80 for http, 443 for https) are omitted; non-default ports are preserved.
+func NormalizeLinkHost(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port != "" && !(strings.EqualFold(u.Scheme, "http") && port == "80") && !(strings.EqualFold(u.Scheme, "https") && port == "443") {
+		return net.JoinHostPort(host, port)
+	}
+	return host
+}
+
+func normalizeAllowedLinkHostEntry(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 255 || strings.ContainsAny(s, " \t\r\n/?#@\\") {
+		return ""
+	}
+	if strings.Contains(s, ":") {
+		if h, p, err := net.SplitHostPort(s); err == nil {
+			h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+			if h == "" || p == "" {
+				return ""
+			}
+			return net.JoinHostPort(h, p)
+		}
+		s = strings.ToLower(strings.Trim(s, "[]"))
+		if net.ParseIP(s) == nil {
+			return ""
+		}
+		return s
+	}
+	return strings.TrimSuffix(strings.ToLower(s), ".")
 }
 
 // Normalized sanitizes enum and numeric bounds while keeping valid user values.
@@ -229,6 +274,22 @@ func (p AppPrefs) Normalized() AppPrefs {
 	case "unified", "split":
 	default:
 		p.DefaultDiffLayout = "unified"
+	}
+	if len(p.AllowedLinkHosts) > 0 {
+		hosts := make([]string, 0, len(p.AllowedLinkHosts))
+		for _, raw := range p.AllowedLinkHosts {
+			if h := normalizeAllowedLinkHostEntry(raw); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+		if len(hosts) == 0 {
+			p.AllowedLinkHosts = nil
+		} else {
+			slices.Sort(hosts)
+			p.AllowedLinkHosts = slices.Compact(hosts)
+		}
+	} else {
+		p.AllowedLinkHosts = nil
 	}
 	return p
 }

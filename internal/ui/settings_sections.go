@@ -19,8 +19,8 @@ var (
 	}
 	convPageTitle   = [2]string{"对话", "Conversation"}
 	convSearchTerms = [2]string{
-		"对话 输入框 发送快捷键 回车 运行中 加入队列 立即发送 打断 回填 会话宽度 代码块 换行 思考 工具调用 展开 折叠 默认 Agent 权限 工作区 工作树",
-		"conversation composer send key enter running queue steer interrupt restore prompt width code wrap thinking tools expand collapse default agent permission workspace worktree",
+		"对话 输入框 发送快捷键 回车 运行中 加入队列 立即发送 打断 回填 会话宽度 代码块 换行 思考 工具调用 展开 折叠 默认 Agent 权限 工作区 工作树 链接 外部链接 浏览器 网站 域名 信任 清除",
+		"conversation composer send key enter running queue steer interrupt restore prompt width code wrap thinking tools expand collapse default agent permission workspace worktree links external browser site host domain trusted allowed clear",
 	}
 	notifPageTitle   = [2]string{"通知", "Notifications"}
 	notifSearchTerms = [2]string{
@@ -739,6 +739,9 @@ func (a *App) settingsConversationSection() {
 				)
 			})
 		})
+
+		// Group 4: External links
+		a.settingsAllowedLinksCard()
 	})
 }
 

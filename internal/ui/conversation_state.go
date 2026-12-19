@@ -368,6 +368,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		a.replaceActivityGroups(nil)
 		a.delegationGroups = nil
 		a.clearRise()
+		a.sessionMDOpts = nil
 	}
 	if !a.sidebarRestoringSettings && !keepSettings && !a.mobileSettings.Peek() {
 		a.acknowledgeSessionError(sess)
@@ -375,6 +376,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	}
 	sess = a.normalizeVisibleSessionError(sess)
 	a.setActiveSession(sess)
+	a.syncLocalImageRoot()
 	if a.lane == nil {
 		if !a.autoSelecting {
 			a.pendingRestore = client.SessionKey{}
@@ -585,6 +587,8 @@ func (a *App) clearActiveSession() {
 	a.activeKey.Set(client.SessionKey{})
 	a.resetLoadingEarlier()
 	a.activeSess.Set(client.Session{})
+	a.sessionMDOpts = nil
+	a.syncLocalImageRoot()
 	a.activeSeq = 0
 	a.draft.Set("")
 	a.rowByID = make(map[string]*transcriptRow)

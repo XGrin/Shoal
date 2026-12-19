@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -28,28 +27,6 @@ func githubLabel(url string) string {
 		kind = "PR"
 	}
 	return kind + " #" + url[strings.LastIndex(url, "/")+1:]
-}
-
-func (a *App) openWebLink(raw string) {
-	a = a.shellApp()
-	raw = strings.TrimSpace(raw)
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		a.notifyToast(stringsFor(a.lang.Peek()).InvalidWebLink, "error")
-		return
-	}
-	if strings.EqualFold(u.Host, "github.com") && u.User == nil {
-		if link, err := protocol.GitHubURL("https://github.com" + u.EscapedPath()); err == nil {
-			a.panelSessionFor(a.activePanelScopePeek()).openGitHub(link)
-			a.showInspector(classifyWidth(a.ctx.Size().Peek().Width))
-			return
-		}
-	}
-	a.ctx.OpenURLThen(raw, func(err error) {
-		if err != nil {
-			a.setClientErr(err)
-		}
-	})
 }
 
 func (a *App) showInspector(mode layoutMode) {
