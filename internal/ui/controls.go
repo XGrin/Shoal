@@ -57,6 +57,22 @@ func rheaPillBadge(label any, ic *myui.SVG, fg, bg, border s.Color) {
 	})
 }
 
+// rheaWrappingPillBadge keeps the Rhea pill styling while allowing long
+// identity text (such as "project @ host") to wrap cleanly inside narrow cards.
+func rheaWrappingPillBadge(label string, fg, bg, border s.Color) {
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center),
+		s.MinHeight(20), s.Padding(2.5, 8), s.Radius(rheaRadiusControl),
+		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+		s.MaxWidth(s.Fill), s.MinWidth(0),
+	).Children(func() {
+		myui.Text(label).Style(
+			s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg),
+			s.MinWidth(0), s.Shrink(1),
+		)
+	})
+}
+
 func rheaKbd(label string, inverted bool) {
 	bg, edge, ink := colKeycapBg, colHairline, colTextSecondary
 	if inverted {

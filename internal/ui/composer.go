@@ -392,8 +392,8 @@ func (a *App) approvalDock() {
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
 		).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MaxWidth(s.Fill)).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
 						statusDot(s.Palette.Warning, 6.5)
 						myui.Text(cp.ApproveEyebrow).Style(
@@ -402,7 +402,7 @@ func (a *App) approvalDock() {
 					})
 					riskBadge(cp, ap.Risk)
 				})
-				rheaPillBadge(fmt.Sprintf("%s @ %s", ap.WorkspaceName, ap.HostName), nil, colTextSecondary, colSurfaceSubtle, colHairline)
+				rheaWrappingPillBadge(fmt.Sprintf("%s @ %s", ap.WorkspaceName, ap.HostName), colTextSecondary, colSurfaceSubtle, colHairline)
 			})
 
 			myui.Column().Style(
@@ -412,6 +412,7 @@ func (a *App) approvalDock() {
 				myui.Row().Style(s.Width(s.Fill), s.Padding(9, 12)).Children(func() {
 					myui.Text(ap.Command).Selectable().Style(
 						s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+						s.MinWidth(0), s.Grow(1),
 					)
 				})
 				if ap.Reason != "" {

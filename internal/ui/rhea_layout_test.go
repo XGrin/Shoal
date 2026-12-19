@@ -1,10 +1,14 @@
 package ui
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -194,4 +198,279 @@ func TestRheaMobileNavigationSafeAreaAndSheets(t *testing.T) {
 		t.Fatalf("unexpected owned writes: %v", w)
 	}
 	_ = myui.KeyEscape
+}
+
+func TestRheaApprovalDockNarrowViewportWrapping(t *testing.T) {
+	const (
+		longProject = "Release Engineering Quarterly Migration"
+		longHost    = "build-runner-asia"
+		longCmd     = "go test -race ./... && go tool mygo build -platform darwin/arm64 -skip-dmg"
+		identity    = longProject + " @ " + longHost
+	)
+	for _, width := range []float32{320, 390} {
+		for _, lang := range []Lang{LangZH, LangEN} {
+			name := fmt.Sprintf("w=%.0f/lang=%d", width, lang)
+			t.Run(name, func(t *testing.T) {
+				mc := client.NewMockClient(client.MockOptions{})
+				app := NewApp(mc, Options{Lang: lang, Theme: ThemeLight})
+				realPending := app.pendingApprovalPeek()
+				if realPending == nil || realPending.approval == nil {
+					t.Fatal("expected mock default session to have a pending approval")
+				}
+				ap := *realPending.approval
+				ap.WorkspaceName = longProject
+				ap.HostName = longHost
+				ap.Command = longCmd
+				ap.Risk = client.RiskHigh
+				realPending.approval = &ap
+				cp := stringsFor(lang)
+
+				tt := newUITester(t, func() {
+					app.ctx = myui.Current()
+					myui.Column().Style(
+						s.Width(s.Fill), s.Height(s.Fill), s.Padding(14),
+						s.Justify(s.End),
+					).Children(app.approvalDock)
+				}, width, 568)
+				defer tt.Close()
+				settleFrames(tt)
+
+				cardRight := width - 14
+				idRect, ok := tt.Find(identity)
+				if !ok {
+					t.Fatalf("missing full identity %q in %v", identity, tt.Texts())
+				}
+				if idRect.X < 14 || idRect.X+idRect.W > cardRight {
+					t.Fatalf("identity %q overflows card right %.1f: rect=%+v", identity, cardRight, idRect)
+				}
+				cmdRect, ok := tt.Find(longCmd)
+				if !ok {
+					t.Fatalf("missing command %q in %v", longCmd, tt.Texts())
+				}
+				if cmdRect.X < 14 || cmdRect.X+cmdRect.W > cardRight {
+					t.Fatalf("command overflows card right %.1f: rect=%+v", cardRight, cmdRect)
+				}
+				for _, action := range []string{cp.ApproveYes, cp.ApproveNo} {
+					r, ok := tt.Find(action)
+					if !ok {
+						t.Fatalf("missing action button %q in %v", action, tt.Texts())
+					}
+					if r.X < 14 || r.X+r.W > cardRight || r.Y < 0 || r.Y+r.H > 568 {
+						t.Fatalf("action button %q out of bounds: rect=%+v", action, r)
+					}
+				}
+
+				// Offline host must disable approval actions and block keyboard approval.
+				setHostConn := func(state client.ConnState) {
+					hosts := slices.Clone(app.hosts.Peek())
+					for i := range hosts {
+						hosts[i].ConnState = state
+					}
+					app.hosts.Set(hosts)
+					settleFrames(tt)
+				}
+				setHostConn(client.ConnOffline)
+				_ = tt.Click(cp.ApproveYes)
+				settleFrames(tt)
+				if app.approvalKey(myui.Key1) {
+					t.Fatal("offline host accepted keyboard approval")
+				}
+				if app.pendingApprovalPeek() == nil {
+					t.Fatal("offline approval unexpectedly resolved")
+				}
+
+				// Reconnecting restores keyboard approval ('1' -> approve).
+				setHostConn(client.ConnConnected)
+				if !app.approvalKey(myui.Key1) {
+					t.Fatal("online host rejected keyboard approval key 1")
+				}
+				waitForUI(t, tt, time.Second, "approval resolved", func() bool {
+					_, items, _, err := mc.SessionDetail(app.activeKey.Peek())
+					if err != nil {
+						return false
+					}
+					for _, it := range items {
+						if it.Approval != nil && it.Approval.ID == ap.ID {
+							return it.Approval.Decision == client.ApprovalApproved
+						}
+					}
+					return false
+				})
+
+				if u := tt.Untracked(); len(u) > 0 {
+					t.Fatalf("unexpected untracked reads: %v", u)
+				}
+				if w := tt.OwnedWrites(); len(w) > 0 {
+					t.Fatalf("unexpected owned writes: %v", w)
+				}
+			})
+		}
+	}
+}
+
+func TestRheaProjectTrustDockNarrowViewportWrapping(t *testing.T) {
+	const (
+		longProject = "Release Engineering Quarterly Migration"
+		longHost    = "build-runner-asia"
+		longPath    = "/Users/ci/worktrees/release-engineering-quarterly-migration/services/gateway"
+		identity    = longProject + " @ " + longHost
+	)
+	for _, width := range []float32{320, 390} {
+		for _, lang := range []Lang{LangZH, LangEN} {
+			name := fmt.Sprintf("w=%.0f/lang=%d", width, lang)
+			t.Run(name, func(t *testing.T) {
+				mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+				app := NewApp(mc, Options{Lang: lang, Theme: ThemeLight})
+				hostID := app.activeHost.Peek()
+				wss := app.workspacesByH.Peek()[hostID]
+				if len(wss) == 0 {
+					t.Fatal("expected at least one mock workspace")
+				}
+				app.projectTrustAsk.Set(projectTrustAsk{
+					HostID:      hostID,
+					HostName:    longHost,
+					WorkspaceID: wss[0].ID,
+					Name:        longProject,
+					Path:        longPath,
+					Found:       "Found 2 Pi project configs: .pi/skills · .pi/mcp.json",
+				})
+
+				tt := newUITester(t, func() {
+					app.ctx = myui.Current()
+					myui.Column().Style(
+						s.Width(s.Fill), s.Height(s.Fill), s.Padding(14),
+						s.Justify(s.End),
+					).Children(app.projectTrustDock)
+				}, width, 568)
+				defer tt.Close()
+				settleFrames(tt)
+
+				cardRight := width - 14
+				idRect, ok := tt.Find(identity)
+				if !ok {
+					t.Fatalf("missing full identity %q in %v", identity, tt.Texts())
+				}
+				if idRect.X < 14 || idRect.X+idRect.W > cardRight {
+					t.Fatalf("trust identity %q overflows card right %.1f: rect=%+v", identity, cardRight, idRect)
+				}
+				pathRect, ok := tt.Find(longPath)
+				if !ok {
+					t.Fatalf("missing path %q in %v", longPath, tt.Texts())
+				}
+				if pathRect.X < 14 || pathRect.X+pathRect.W > cardRight {
+					t.Fatalf("trust path overflows card right %.1f: rect=%+v", cardRight, pathRect)
+				}
+				for _, action := range []string{trustAndSend[lang], trustSendWithout[lang]} {
+					r, ok := tt.Find(action)
+					if !ok {
+						t.Fatalf("missing trust action %q in %v", action, tt.Texts())
+					}
+					if r.X < 14 || r.X+r.W > cardRight || r.Y < 0 || r.Y+r.H > 568 {
+						t.Fatalf("trust action %q out of bounds: rect=%+v", action, r)
+					}
+				}
+
+				// Offline host disables trust actions and blocks keyboard shortcut.
+				setHostConn := func(state client.ConnState) {
+					hosts := slices.Clone(app.hosts.Peek())
+					for i := range hosts {
+						hosts[i].ConnState = state
+					}
+					app.hosts.Set(hosts)
+					settleFrames(tt)
+				}
+				setHostConn(client.ConnOffline)
+				_ = tt.Click(trustAndSend[lang])
+				settleFrames(tt)
+				if app.approvalKey(myui.Key1) {
+					t.Fatal("offline host accepted keyboard project trust")
+				}
+				if app.projectTrustAsk.Peek() == (projectTrustAsk{}) {
+					t.Fatal("offline project trust ask cleared unexpectedly")
+				}
+
+				// Online host accepts keyboard '2' (decline & send without).
+				setHostConn(client.ConnConnected)
+				if !app.approvalKey(myui.Key2) {
+					t.Fatal("online host rejected keyboard trust key 2")
+				}
+				waitForUI(t, tt, 2*time.Second, "trust resolved", func() bool {
+					return app.projectTrustAsk.Peek() == (projectTrustAsk{})
+				})
+				var gotTrust protocol.ProjectTrust
+				for _, w := range mc.Workspaces(hostID) {
+					if w.ID == wss[0].ID {
+						gotTrust = w.PiTrust
+					}
+				}
+				if gotTrust != protocol.ProjectTrustDeclined {
+					t.Fatalf("expected declined trust after key 2, got %q", gotTrust)
+				}
+
+				if u := tt.Untracked(); len(u) > 0 {
+					t.Fatalf("unexpected untracked reads: %v", u)
+				}
+				if w := tt.OwnedWrites(); len(w) > 0 {
+					t.Fatalf("unexpected owned writes: %v", w)
+				}
+			})
+		}
+	}
+}
+
+func TestRheaTranscriptApprovalRecordNarrowBounds(t *testing.T) {
+	const longCmd = "go test -race ./... && go tool mygo build -platform darwin/arm64 -skip-dmg"
+	for _, width := range []float32{320, 390} {
+		for _, lang := range []Lang{LangEN, LangZH} {
+			for _, risk := range []client.ApprovalRisk{client.RiskMedium, client.RiskHigh} {
+				name := fmt.Sprintf("w=%.0f/lang=%d/risk=%s", width, lang, risk)
+				t.Run(name, func(t *testing.T) {
+					mc := client.NewMockClient(client.MockOptions{})
+					app := NewApp(mc, Options{Lang: lang, Theme: ThemeLight})
+					row := newTranscriptRow(client.Item{
+						ID:   "ap-rec-1",
+						Kind: client.ItemApproval,
+						Approval: &client.Approval{
+							ID:       "ap-rec-1",
+							Command:  longCmd,
+							Risk:     risk,
+							Decision: client.ApprovalPending,
+						},
+					})
+					cp := stringsFor(lang)
+					riskSummary := cp.ApprovalRequired + " · " + cp.RiskMedium
+					if risk == client.RiskHigh {
+						riskSummary = cp.ApprovalRequired + " · " + cp.RiskHigh
+					}
+
+					tt := newUITester(t, func() {
+						app.ctx = myui.Current()
+						myui.Column().Style(s.Width(s.Fill), s.Padding(14)).Children(func() {
+							app.renderApprovalRecord(row)
+						})
+					}, width, 568)
+					defer tt.Close()
+					settleFrames(tt)
+
+					cardRight := width - 14
+					for _, label := range []string{cp.AwaitingDecision, riskSummary, longCmd} {
+						r, ok := tt.Find(label)
+						if !ok {
+							t.Fatalf("missing %q in %v", label, tt.Texts())
+						}
+						if r.X < 14 || r.X+r.W > cardRight {
+							t.Fatalf("%q overflows card right %.1f: rect=%+v", label, cardRight, r)
+						}
+					}
+
+					if u := tt.Untracked(); len(u) > 0 {
+						t.Fatalf("unexpected untracked reads: %v", u)
+					}
+					if w := tt.OwnedWrites(); len(w) > 0 {
+						t.Fatalf("unexpected owned writes: %v", w)
+					}
+				})
+			}
+		}
+	}
 }

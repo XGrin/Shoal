@@ -1518,8 +1518,8 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 	}
 	ap := r.approval
 	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-		s.Margin(4, 0), s.Padding(7, 11), s.Radius(rheaRadiusField),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Wrap(true), s.Gap(6),
+		s.Width(s.Fill), s.Margin(4, 0), s.Padding(7, 11), s.Radius(rheaRadiusField),
 		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 	).Children(func() {
 		myui.Dynamic(func() {
@@ -1558,11 +1558,12 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 			}
 			return cp.ApprovalRequired + " · " + cp.RiskMedium
 		}).Style(
-			s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoShrink(true),
+			s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+			s.MaxWidth(s.Fill), s.NoShrink(true),
 		)
 		myui.Text(ap.Command).Style(
 			s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary),
-			s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+			s.MaxLines(1), s.MinWidth(100), s.MaxWidth(s.Fill), s.Grow(1),
 		)
 	})
 }
