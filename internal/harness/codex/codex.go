@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"strings"
 	"sync"
@@ -533,7 +534,7 @@ func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg) {
 			s.mu.Unlock()
 			if wasActive && !closed {
 				detail := "codex app-server exited unexpectedly"
-				if tail := s.stderr.String(); tail != "" {
+				if tail := s.stderr.Drain(s.proc.Done(), harness.DefaultStderrDrainTimeout); tail != "" {
 					detail += ": " + tail
 				}
 				s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: detail})
@@ -670,8 +671,10 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 			out, trunc := harness.CapOutput(strField(item, "aggregatedOutput", "output"), harness.DefaultOutputCap)
 			status := mapCodexToolStatus(strField(item, "status"), phaseCompleted)
 			kind := harness.EventToolStarted
+			var exitCode *int
 			if phaseCompleted {
 				kind = harness.EventToolCompleted
+				exitCode = intField(item, "exitCode", "exit_code")
 			}
 			s.emit(harness.Event{
 				Kind:   kind,
@@ -686,6 +689,7 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 					Output:     out,
 					Truncated:  trunc,
 					Status:     status,
+					ExitCode:   exitCode,
 				},
 			})
 		case "fileChange", "file_change":
@@ -992,6 +996,25 @@ func strField(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func intField(m map[string]any, keys ...string) *int {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			if !math.IsNaN(v) && !math.IsInf(v, 0) && v == math.Trunc(v) {
+				n := int(v)
+				return &n
+			}
+		case int:
+			n := v
+			return &n
+		case int64:
+			n := int(v)
+			return &n
+		}
+	}
+	return nil
 }
 
 func cloneMap(in map[string]any) map[string]any {

@@ -1247,6 +1247,13 @@ func (m *MockClient) seed() {
 	)
 
 	// 2. Codex interactive streaming session.
+	exitZero := 0
+	exitOne := 1
+	var longCmdOut strings.Builder
+	for i := 1; i <= 59; i++ {
+		fmt.Fprintf(&longCmdOut, "=== PASS  TestTranscriptCase%02d (0.%02ds)\n", i, (i%9)+1)
+	}
+	longCmdOut.WriteString("ok  \tgithub.com/XGrin/Shoal/internal/ui\t1.42s\n")
 	addSess(
 		&Session{
 			ID:                "sess-codex-stream",
@@ -1272,6 +1279,53 @@ func (m *MockClient) seed() {
 				Kind:      ItemUserMessage,
 				Markdown:  "总结一下 `ui.List` 在流式回复时的自动跟随规则。",
 				CreatedAt: now.Add(-15 * time.Minute),
+			},
+			{
+				ID:        "it-201a",
+				SessionID: "sess-codex-stream",
+				TurnID:    "t-2",
+				Kind:      ItemToolCall,
+				Tool: &ToolCall{
+					Name:     "Bash",
+					Summary:  "go test -v ./internal/ui",
+					Status:   ToolDone,
+					Duration: "1.42s",
+					Command:  "go test -v ./internal/ui",
+					Output:   longCmdOut.String(),
+					ExitCode: &exitZero,
+				},
+				CreatedAt: now.Add(-14*time.Minute - 40*time.Second),
+			},
+			{
+				ID:        "it-201b",
+				SessionID: "sess-codex-stream",
+				TurnID:    "t-2",
+				Kind:      ItemToolCall,
+				Tool: &ToolCall{
+					Name:     "Bash",
+					Summary:  "gofmt -l internal/ui",
+					Status:   ToolDone,
+					Duration: "0.04s",
+					Command:  "gofmt -l internal/ui",
+					Output:   "",
+					ExitCode: &exitZero,
+				},
+				CreatedAt: now.Add(-14*time.Minute - 25*time.Second),
+			},
+			{
+				ID:        "it-201c",
+				SessionID: "sess-codex-stream",
+				TurnID:    "t-2",
+				Kind:      ItemToolCall,
+				Tool: &ToolCall{
+					Name:     "Bash",
+					Summary:  "go test ./internal/ui -run TestTranscriptFollow",
+					Status:   ToolFailed,
+					Command:  "go test ./internal/ui -run TestTranscriptFollow",
+					Output:   "--- FAIL: TestTranscriptFollow (0.01s)\n    transcript_test.go:42: expected FollowEnd to hold bottom\nFAIL\n",
+					ExitCode: &exitOne,
+				},
+				CreatedAt: now.Add(-14*time.Minute - 10*time.Second),
 			},
 			{
 				ID:        "it-202",

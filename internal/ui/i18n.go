@@ -56,6 +56,7 @@ type copySet struct {
 	RiskMedium             string
 	ToolRunning            string
 	ToolFailed             string
+	NoOutput               string
 	JumpToLatest           string
 	NewReply               string
 	ShowMoreLines          string
@@ -283,6 +284,7 @@ var copyZH = copySet{
 	RiskMedium:             "中风险",
 	ToolRunning:            "运行中",
 	ToolFailed:             "失败",
+	NoOutput:               "没有输出",
 	JumpToLatest:           "回到底部",
 	NewReply:               "新回复",
 	ShowMoreLines:          "显示更多行",
@@ -510,6 +512,7 @@ var copyEN = copySet{
 	RiskMedium:             "Medium risk",
 	ToolRunning:            "Running",
 	ToolFailed:             "Failed",
+	NoOutput:               "No output",
 	JumpToLatest:           "Jump to latest",
 	NewReply:               "New reply",
 	ShowMoreLines:          "Show more lines",
@@ -867,3 +870,30 @@ func archiveAfterLabel(lang Lang, days int) string {
 }
 
 var branchSearchLabel = [2]string{"搜索分支", "Search branches"}
+
+func formatExitCode(code int, lang Lang) string {
+	if lang == LangEN {
+		return fmt.Sprintf("Exit code %d", code)
+	}
+	return fmt.Sprintf("退出码 %d", code)
+}
+
+func formatEarlierLines(n int, lang Lang) string {
+	if lang == LangEN {
+		if n == 1 {
+			return "1 earlier line"
+		}
+		return fmt.Sprintf("%d earlier lines", n)
+	}
+	return fmt.Sprintf("前面 %d 行", n)
+}
+
+func formatOutputLines(n int, lang Lang) string {
+	if lang == LangEN {
+		if n == 1 {
+			return "1 line"
+		}
+		return fmt.Sprintf("%d lines", n)
+	}
+	return fmt.Sprintf("%d 行", n)
+}

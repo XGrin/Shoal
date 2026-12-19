@@ -140,6 +140,11 @@ func TestHelperFakeCodex(t *testing.T) {
 			case "crash":
 				fmt.Fprintln(os.Stderr, "simulated fatal crash")
 				os.Exit(2)
+			case "crash-after-stdout-close":
+				_ = os.Stdout.Close()
+				time.Sleep(30 * time.Millisecond)
+				fmt.Fprintln(os.Stderr, "delayed fatal stderr")
+				os.Exit(2)
 			case "cancel-me":
 				waitingCancel = true
 				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "starting..."}})
@@ -568,4 +573,63 @@ func TestContextUsage(t *testing.T) {
 	if ev.Kind != harness.EventContextUsage || ev.Usage.Tokens == nil || *ev.Usage.Tokens != 42 || ev.Usage.Window != 100 {
 		t.Fatal("wrong occupancy")
 	}
+}
+
+func TestCodexCommandExecutionExitCode(t *testing.T) {
+	s := &session{threadID: "t1", turnActive: true, events: make(chan harness.Event, 8)}
+
+	s.handleNotification("item/started", json.RawMessage(`{"threadId":"t1","item":{"id":"c0","type":"commandExecution","command":"true","status":"inProgress","exitCode":0}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c0","type":"commandExecution","command":"true","status":"completed","aggregatedOutput":"","exitCode":0}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c1","type":"commandExecution","command":"false","status":"failed","aggregatedOutput":"boom","exitCode":1}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c2","type":"command_execution","command":"exit 2","status":"failed","output":"","exit_code":2}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c3","type":"commandExecution","command":"echo hi","status":"completed","aggregatedOutput":"exit status 1","exitCode":null}}`))
+
+	evs := make([]harness.Event, 0, 5)
+	for len(evs) < 5 {
+		evs = append(evs, <-s.events)
+	}
+	if evs[0].Kind != harness.EventToolStarted || evs[0].Tool == nil || evs[0].Tool.ExitCode != nil {
+		t.Fatalf("started command must not carry exit code: %+v", evs[0].Tool)
+	}
+	if evs[1].Kind != harness.EventToolCompleted || evs[1].Tool == nil || evs[1].Tool.ExitCode == nil || *evs[1].Tool.ExitCode != 0 {
+		t.Fatalf("expected exit code 0 on c0: %+v", evs[1].Tool)
+	}
+	if evs[2].Tool == nil || evs[2].Tool.ExitCode == nil || *evs[2].Tool.ExitCode != 1 || evs[2].Tool.Status != "failed" {
+		t.Fatalf("expected exit code 1 failed on c1: %+v", evs[2].Tool)
+	}
+	if evs[3].Tool == nil || evs[3].Tool.ExitCode == nil || *evs[3].Tool.ExitCode != 2 {
+		t.Fatalf("expected snake_case exit_code 2 on c2: %+v", evs[3].Tool)
+	}
+	if evs[4].Tool == nil || evs[4].Tool.ExitCode != nil {
+		t.Fatalf("expected nil exit code when null/omitted on c3: %+v", evs[4].Tool)
+	}
+}
+
+func TestCodexCrashWaitsForStderrDrain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ad := fakeCodexAdapter(t)
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermAsk,
+		ExtraEnv:       []string{"GO_WANT_FAKE_CODEX=1"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.Prompt(ctx, harness.PromptInput{Text: "crash-after-stdout-close"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	for ev := range sess.Events() {
+		if ev.Kind == harness.EventTurnFailed {
+			if !strings.Contains(ev.Error, "delayed fatal stderr") {
+				t.Fatalf("expected delayed stderr crash detail, got %q", ev.Error)
+			}
+			return
+		}
+	}
+	t.Fatal("expected EventTurnFailed on subprocess crash")
 }
