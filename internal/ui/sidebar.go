@@ -470,29 +470,34 @@ func (a *App) desktopSidebar() {
 						})
 					})
 				})
-				if subs[sKey] > 0 {
-					sidebarSubagentBadge(subs[sKey])
-				}
-				myui.Dynamic(func() {
-					if hover.Get() && !busy && section != "sleep" && !editing.Get() {
-						tip := sideArchive[lang]
-						dest := "archived"
-						if section == "archived" {
-							tip = sideUnarchive[lang]
-							dest = ""
-						}
-						iconBtn(icArchive, tip, func() { a.placeSession(sKey, dest) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
-					} else if effState != client.SessionIdle {
-						myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
-							Tooltip(sessionStatusText(cp, effState)).
-							Children(func() {
-								agentStatusIcon(effState, 14)
-							})
-					} else {
-						myui.Text(func() string {
-							return formatSessionElapsed(sess, elapsedClock.Get(), lang)
-						}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+					myui.Show(func() bool { return !editing.Get() && a.hasDraft(sKey) }, func() {
+						sidebarDraftBadge(lang)
+					})
+					if subs[sKey] > 0 {
+						sidebarSubagentBadge(subs[sKey])
 					}
+					myui.Dynamic(func() {
+						if hover.Get() && !busy && section != "sleep" && !editing.Get() {
+							tip := sideArchive[lang]
+							dest := "archived"
+							if section == "archived" {
+								tip = sideUnarchive[lang]
+								dest = ""
+							}
+							iconBtn(icArchive, tip, func() { a.placeSession(sKey, dest) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
+						} else if effState != client.SessionIdle {
+							myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+								Tooltip(sessionStatusText(cp, effState)).
+								Children(func() {
+									agentStatusIcon(effState, 14)
+								})
+						} else {
+							myui.Text(func() string {
+								return formatSessionElapsed(sess, elapsedClock.Get(), lang)
+							}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+						}
+					})
 				})
 			})
 			if a.pendingSidebarScroll == sKey {
@@ -891,9 +896,10 @@ func (a *App) mobileHomeView() {
 							}
 						}
 						for i, sess := range rows {
+							sKey := sess.Key()
 							h := a.hostByIDPeek(sess.HostID)
-							activeSubs := v.subs[sess.Key()]
-							effState := sidebarRowStatus(sess, activeSubs, v.needsApproval[sess.Key()])
+							activeSubs := v.subs[sKey]
+							effState := sidebarRowStatus(sess, activeSubs, v.needsApproval[sKey])
 							ws := a.workspaceFor(h.ID, sess.WorkspaceID)
 							wsLabel := ws.Name
 							if wsLabel == "" {
@@ -932,25 +938,30 @@ func (a *App) mobileHomeView() {
 											s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 										)
 									})
-									if activeSubs > 0 {
-										sidebarSubagentBadge(activeSubs)
-									}
-									if effState != client.SessionIdle {
-										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
-											agentStatusIcon(effState, 14)
-											col := colAccentTint
-											if effState == client.SessionWaitingApproval {
-												col = s.Palette.Warning
-											} else if effState == client.SessionError {
-												col = s.Palette.Danger
-											}
-											myui.Text(sessionStatusText(cp, effState)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+										myui.Show(func() bool { return a.hasDraft(sKey) }, func() {
+											sidebarDraftBadge(lang)
 										})
-									} else {
-										myui.Text(func() string {
-											return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
-										}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
-									}
+										if activeSubs > 0 {
+											sidebarSubagentBadge(activeSubs)
+										}
+										if effState != client.SessionIdle {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+												agentStatusIcon(effState, 14)
+												col := colAccentTint
+												if effState == client.SessionWaitingApproval {
+													col = s.Palette.Warning
+												} else if effState == client.SessionError {
+													col = s.Palette.Danger
+												}
+												myui.Text(sessionStatusText(cp, effState)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
+											})
+										} else {
+											myui.Text(func() string {
+												return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
+											}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
+										}
+									})
 								})
 
 								// Line 2: crisp session title
@@ -1005,6 +1016,10 @@ func firstTopLevelSession(sessions []client.Session) (client.Session, bool) {
 		}
 	}
 	return client.Session{}, false
+}
+
+func sidebarDraftBadge(lang Lang) {
+	rheaPillBadge(sideDraft[lang], nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
 }
 
 func sidebarSubagentBadge(count int) {

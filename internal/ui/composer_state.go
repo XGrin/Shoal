@@ -69,6 +69,47 @@ func (s composerDraftSnapshot) restore(a *App) {
 	a.compose.chats.Set(slices.Clone(s.chats))
 }
 
+func (a *App) saveSessionDraft(key client.SessionKey, text string) {
+	if key.SessionID == "" {
+		return
+	}
+	a.client.SaveDraft(key, text)
+	a.compose.setSavedText(key, text)
+}
+
+func (a *App) clearSessionDraftIfMatch(key client.SessionKey, expected string) bool {
+	if !a.client.ClearDraftIfMatch(key, expected) {
+		return false
+	}
+	a.compose.setSavedText(key, "")
+	return true
+}
+
+// hasDraft reports whether key holds an unsent text, attachment, or chat-mention
+// draft. The active session reads live composer signals; inactive sessions read
+// saved draft maps so typing only invalidates the active row.
+func (a *App) hasDraft(key client.SessionKey) bool {
+	if key.SessionID == "" {
+		return false
+	}
+	if a.activeKey.Get() == key {
+		return strings.TrimSpace(a.draft.Get()) != "" ||
+			len(a.compose.files.Get()) > 0 ||
+			len(a.compose.chats.Get()) > 0
+	}
+	a.compose.draftRevision.Get()
+	if len(a.compose.saved[key]) > 0 || len(a.compose.savedChats[key]) > 0 {
+		return true
+	}
+	if text, ok := a.compose.savedText[key]; ok {
+		return strings.TrimSpace(text) != ""
+	}
+	if sess, ok := findSessionInList(a.sessionsByH.Get()[key.HostID], key.SessionID); ok {
+		return strings.TrimSpace(sess.Draft) != ""
+	}
+	return false
+}
+
 func (a *App) messageSending(key client.SessionKey) bool {
 	a.compose.revision.Get()
 	return a.compose.isSending(key)
@@ -196,7 +237,7 @@ func (a *App) sendMessage() {
 			if a.compose.waiting[key] == queueHeld {
 				a.compose.setWaiting(key, queueAfterTurn)
 			}
-			a.client.SaveDraft(key, "")
+			a.saveSessionDraft(key, "")
 			qid := a.compose.nextQueueID()
 			a.compose.setQueue(key, append(slices.Clone(a.compose.queues[key]), queuedMessage{
 				id:    qid,
@@ -321,9 +362,10 @@ func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, host
 				opts.PermissionMode = a.resolveComposerPermission(a.chatTargetHostPeek(), opts.Provider, a.activeSess.Peek(), permission)
 			}
 			if a.activeKey.Peek() != sess.Key() {
-				a.client.SaveDraft(sess.Key(), snapshot.text)
+				a.saveSessionDraft(sess.Key(), snapshot.text)
 				a.compose.savedChats[sess.Key()] = slices.Clone(snapshot.chats)
 				a.compose.saved[sess.Key()] = slices.Clone(snapshot.files)
+				a.compose.bumpDraftRevision()
 			}
 			if err != nil {
 				a.setClientErr(err)
@@ -353,15 +395,16 @@ func (a *App) sendPreparedWithSnapshot(key client.SessionKey, text string, opts 
 		}
 		if a.activeKey.Peek() != key {
 			if snapshot.matchesContent(snapshot.text, a.compose.saved[key], a.compose.savedChats[key]) &&
-				a.client.ClearDraftIfMatch(key, snapshot.text) {
+				a.clearSessionDraftIfMatch(key, snapshot.text) {
 				delete(a.compose.savedChats, key)
 				delete(a.compose.saved, key)
+				a.compose.bumpDraftRevision()
 			}
 			return
 		}
 		a.bannerErr.Set("")
 		if snapshot.matches(a) {
-			a.client.ClearDraftIfMatch(key, snapshot.text)
+			a.clearSessionDraftIfMatch(key, snapshot.text)
 			a.draft.Set("")
 			a.compose.chats.Set(nil)
 			a.compose.files.Set(nil)
@@ -504,8 +547,10 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 				a.compose.pendingGitHub[sess.Key()] = snapshot.githubURL
 			}
 			if err != nil && sess.ID != "" {
+				a.compose.savedText[sess.Key()] = draft
 				a.compose.savedChats[sess.Key()] = chats
 				a.compose.saved[sess.Key()] = files
+				a.compose.bumpDraftRevision()
 			}
 			a.refreshDirectory()
 			if sess.ID != "" &&

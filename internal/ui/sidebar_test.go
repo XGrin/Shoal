@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -1909,4 +1910,374 @@ func TestForgetSectionScope(t *testing.T) {
 	if got := a.sidebarPrefs.Peek().Sections; len(got) != 1 || got[0].Host != "b" {
 		t.Fatalf("sections after removing a: %+v", got)
 	}
+}
+
+func countTextOccurrences(texts []string, want string) int {
+	n := 0
+	for _, txt := range texts {
+		if txt == want {
+			n++
+		}
+	}
+	return n
+}
+
+func clearMockDrafts(mc *client.MockClient) {
+	for _, h := range mc.Hosts() {
+		for _, sess := range mc.Sessions(h.ID, "") {
+			if sess.Draft != "" {
+				mc.SaveDraft(sess.Key(), "")
+			}
+		}
+	}
+}
+
+func rectInside(inner, outer myui.Rect) bool {
+	return inner.W > 0 && inner.H > 0 &&
+		inner.X >= outer.X-1 && inner.X+inner.W <= outer.X+outer.W+1 &&
+		inner.Y >= outer.Y-1 && inner.Y+inner.H <= outer.Y+outer.H+1
+}
+
+func TestSidebarDraftBadgeLifecycle(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	clearMockDrafts(mc)
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	firstKey := a.activeKey.Peek()
+	const (
+		firstRowLabel  = "原生界面主题与自适应布局 · claude · 待审批"
+		secondRowLabel = "Codex 流式输出与取消验证 · codex · 空闲"
+	)
+
+	if countTextOccurrences(tt.Texts(), "草稿") != 0 {
+		t.Fatalf("unexpected draft badge on clean startup: %v", tt.Texts())
+	}
+
+	// Whitespace-only input must not trigger the draft badge.
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type("   ")
+	settleFrames(tt)
+	if countTextOccurrences(tt.Texts(), "草稿") != 0 {
+		t.Fatalf("whitespace-only draft should not show badge: %v", tt.Texts())
+	}
+
+	// Typing in the active session shows the draft badge immediately alongside its waiting-approval status.
+	tt.Type("半句话")
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected 1 draft badge while typing in active session, got %d", got)
+	}
+	firstRow, ok := tt.Find(firstRowLabel)
+	if !ok {
+		t.Fatalf("missing first session row %q", firstRowLabel)
+	}
+	badgeRect, ok := tt.Find("草稿")
+	if !ok || !rectInside(badgeRect, firstRow) {
+		t.Fatalf("draft badge %+v not inside first row %+v", badgeRect, firstRow)
+	}
+	// Trailing status indicator stays visible to the right of the draft badge (not squeezed out).
+	if badgeRect.X+badgeRect.W >= firstRow.X+firstRow.W-16 {
+		t.Fatalf("draft badge %+v leaves no room for trailing status inside row %+v", badgeRect, firstRow)
+	}
+
+	// Switching to another session keeps the badge on the first row.
+	if err := tt.Click(secondRowLabel); err != nil {
+		t.Fatalf("click second session: %v", err)
+	}
+	settleFrames(tt)
+	if a.activeKey.Peek() == firstKey {
+		t.Fatal("expected active session to change")
+	}
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected 1 draft badge on inactive first row after switch, got %d", got)
+	}
+	badgeRect, ok = tt.Find("草稿")
+	if !ok || !rectInside(badgeRect, firstRow) {
+		t.Fatalf("expected draft badge %+v to stay on first row %+v", badgeRect, firstRow)
+	}
+
+	// Typing in the second session shows badges on both rows; sending clears only the second.
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("focus composer on second session: %v", err)
+	}
+	tt.Type("准备发送的消息")
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 2 {
+		t.Fatalf("expected 2 draft badges across two sessions, got %d", got)
+	}
+	a.sendMessage()
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected 1 draft badge after sending second session message, got %d", got)
+	}
+
+	// Returning to the first session and clearing the text removes its badge immediately.
+	if err := tt.Click(firstRowLabel); err != nil {
+		t.Fatalf("click first session back: %v", err)
+	}
+	settleFrames(tt)
+	a.draft.Set("")
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 0 {
+		t.Fatalf("expected draft badge cleared after emptying text, got %d", got)
+	}
+
+	// Attachment-only draft appears live, survives switching away, and clears when removed.
+	a.compose.files.Set([]protocol.Attachment{{Name: "notes.txt", MIME: protocol.FileMIME, Data: []byte("abc")}})
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected attachment-only draft badge, got %d", got)
+	}
+	if err := tt.Click(secondRowLabel); err != nil {
+		t.Fatalf("switch away with attachment draft: %v", err)
+	}
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected attachment-only draft badge preserved while inactive, got %d", got)
+	}
+	if err := tt.Click(firstRowLabel); err != nil {
+		t.Fatalf("switch back to clear attachment draft: %v", err)
+	}
+	settleFrames(tt)
+	a.compose.files.Set(nil)
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 0 {
+		t.Fatalf("expected attachment draft badge cleared, got %d", got)
+	}
+
+	// Chat-mention-only draft appears live, survives switching away, and clears when removed.
+	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, token: "@「Codex」"}})
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected chat-mention draft badge, got %d", got)
+	}
+	if err := tt.Click(secondRowLabel); err != nil {
+		t.Fatalf("switch away with chat-mention draft: %v", err)
+	}
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected chat-mention draft badge preserved while inactive, got %d", got)
+	}
+	// Switching UI language updates the badge label.
+	a.lang.Set(LangEN)
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "Draft"); got != 1 {
+		t.Fatalf("expected English Draft badge, got %d", got)
+	}
+	a.lang.Set(LangZH)
+	settleFrames(tt)
+
+	if err := tt.Click(firstRowLabel); err != nil {
+		t.Fatalf("switch back to clear chat-mention draft: %v", err)
+	}
+	settleFrames(tt)
+	a.compose.chats.Set(nil)
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 0 {
+		t.Fatalf("expected chat-mention draft badge cleared, got %d", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarDraftBadgePreloadedAndAsyncClear(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	clearMockDrafts(mc)
+	preloadedKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	mc.SaveDraft(preloadedKey, "预置草稿")
+
+	c := &deferredComposerClient{Client: mc}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1200, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Preloaded draft on an inactive session renders immediately on startup.
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected preloaded inactive draft badge, got %d", got)
+	}
+
+	// Clearing the preloaded draft and switching away must not fall back to stale sessionsByH.
+	a.selectSession(preloadedKey, false)
+	settleFrames(tt)
+	a.draft.Set("")
+	settleFrames(tt)
+	firstKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}
+	a.selectSession(firstKey, false)
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 0 {
+		t.Fatalf("cleared preloaded draft reappeared after switching away: got %d", got)
+	}
+
+	// Async send completion while on another session clears the original row's draft badge.
+	a.selectSession(preloadedKey, false)
+	settleFrames(tt)
+	a.draft.Set("异步发送中的草稿")
+	settleFrames(tt)
+	a.sendMessage()
+	settleFrames(tt)
+	if c.sendDone == nil {
+		t.Fatal("expected deferred async send")
+	}
+	a.selectSession(firstKey, false)
+	settleFrames(tt)
+	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+		t.Fatalf("expected draft badge while async send in flight, got %d", got)
+	}
+	c.sendDone(nil)
+	waitForUI(t, tt, 2*time.Second, "async send clears inactive draft badge", func() bool {
+		return countTextOccurrences(tt.Texts(), "草稿") == 0
+	})
+	settleFrames(tt)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
+	t.Run("narrow sidebar preserves title and trailing status", func(t *testing.T) {
+		mc := client.NewMockClient(client.MockOptions{})
+		clearMockDrafts(mc)
+		targetKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+		mc.SaveDraft(targetKey, "窄侧栏草稿")
+		a := NewApp(mc, Options{Lang: LangZH})
+		// Minimum desktop sidebar width (210 DIP).
+		a.sidebarWidth.Set(210)
+
+		tt := newUITester(t, a.View, 1024, 760)
+		defer tt.Close()
+		settleFrames(tt)
+
+		const (
+			title    = "Codex 流式输出与取消验证"
+			rowLabel = "Codex 流式输出与取消验证 · codex · 空闲"
+		)
+		row, ok := tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("missing row %q", rowLabel)
+		}
+		badge, ok := tt.Find("草稿")
+		if !ok || !rectInside(badge, row) {
+			t.Fatalf("draft badge %+v not inside narrow row %+v", badge, row)
+		}
+		titleRect, ok := tt.Find(title)
+		if !ok || !rectInside(titleRect, row) {
+			t.Fatalf("title %q %+v not inside narrow row %+v", title, titleRect, row)
+		}
+		if titleRect.W < 40 {
+			t.Fatalf("title crushed in narrow sidebar: title=%+v badge=%+v row=%+v", titleRect, badge, row)
+		}
+		if titleRect.X+titleRect.W > badge.X+1 {
+			t.Fatalf("title overlaps draft badge: title=%+v badge=%+v", titleRect, badge)
+		}
+		if badge.X+badge.W > row.X+row.W-16 {
+			t.Fatalf("draft badge crowds out trailing metadata: badge=%+v row=%+v", badge, row)
+		}
+
+		// Also verify coexistence with a waiting-approval session in the narrow sidebar.
+		a.draft.Set("待审批会话草稿")
+		settleFrames(tt)
+		approvalRow, ok := tt.Find("原生界面主题与自适应布局 · claude · 待审批")
+		if !ok {
+			t.Fatal("missing waiting-approval row")
+		}
+		if got := countTextOccurrences(tt.Texts(), "草稿"); got != 2 {
+			t.Fatalf("expected 2 draft badges in narrow sidebar, got %d", got)
+		}
+		if approvalBadge, ok := tt.Find("草稿"); !ok || !rectInside(approvalBadge, approvalRow) {
+			t.Fatalf("expected first draft badge %+v inside waiting-approval row %+v", approvalBadge, approvalRow)
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Fatalf("unexpected owned writes: %v", w)
+		}
+	})
+
+	t.Run("mobile home renders draft badge on meta line without squeezing title", func(t *testing.T) {
+		mc := client.NewMockClient(client.MockOptions{})
+		clearMockDrafts(mc)
+		a := NewApp(mc, Options{Lang: LangZH})
+
+		tt := newUITester(t, a.View, 390, 844)
+		defer tt.Close()
+		tt.SetInsets(59, 0, 34, 0)
+		settleFrames(tt)
+
+		const (
+			title    = "WSS 证书轮换与断线补齐"
+			rowLabel = "WSS 证书轮换与断线补齐 · codex · 空闲"
+		)
+		if err := tt.Click(rowLabel); err != nil {
+			t.Fatalf("open mobile session: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+
+		a.draft.Set("手机端草稿")
+		settleFrames(tt)
+
+		if err := tt.Click("返回"); err != nil {
+			t.Fatalf("return to mobile home: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+
+		row, ok := tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("missing mobile row %q", rowLabel)
+		}
+		badge, ok := tt.Find("草稿")
+		if !ok || !rectInside(badge, row) {
+			t.Fatalf("draft badge %+v not inside mobile row %+v", badge, row)
+		}
+		titleRect, ok := tt.Find(title)
+		if !ok || !rectInside(titleRect, row) {
+			t.Fatalf("mobile session title %q %+v not inside row %+v", title, titleRect, row)
+		}
+		if titleRect.Y < badge.Y+badge.H-1 {
+			t.Fatalf("expected mobile title on its own line below meta badge: title=%+v badge=%+v", titleRect, badge)
+		}
+		if badge.X+badge.W > 390 {
+			t.Fatalf("mobile draft badge overflows viewport: %+v", badge)
+		}
+
+		// Re-open, clear draft, return: badge must disappear.
+		if err := tt.Click(rowLabel); err != nil {
+			t.Fatalf("reopen mobile session: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		a.draft.Set("")
+		settleFrames(tt)
+		if err := tt.Click("返回"); err != nil {
+			t.Fatalf("return to mobile home after clear: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if countTextOccurrences(tt.Texts(), "草稿") != 0 {
+			t.Fatalf("expected mobile draft badge cleared, texts=%v", tt.Texts())
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Fatalf("unexpected owned writes: %v", w)
+		}
+	})
 }
