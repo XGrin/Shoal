@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -266,6 +267,49 @@ func defaultLocalHostName() string {
 	default:
 		return "Linux"
 	}
+}
+
+func withTurnTiming(existing map[string]TurnTiming, turn protocol.Turn) map[string]TurnTiming {
+	if turn.ID == "" || turn.CreatedAt.IsZero() || turn.CompletedAt == nil || turn.CompletedAt.IsZero() {
+		return existing
+	}
+	next := make(map[string]TurnTiming, len(existing)+1)
+	maps.Copy(next, existing)
+	next[turn.ID] = TurnTiming{
+		State:       turn.State,
+		CreatedAt:   turn.CreatedAt,
+		CompletedAt: *turn.CompletedAt,
+	}
+	return next
+}
+
+func mergeTurnTimings(existing map[string]TurnTiming, turns []protocol.Turn) (map[string]TurnTiming, bool) {
+	if len(turns) == 0 {
+		return existing, false
+	}
+	var next map[string]TurnTiming
+	for _, t := range turns {
+		if t.ID == "" || t.CreatedAt.IsZero() || t.CompletedAt == nil || t.CompletedAt.IsZero() {
+			continue
+		}
+		timing := TurnTiming{
+			State:       t.State,
+			CreatedAt:   t.CreatedAt,
+			CompletedAt: *t.CompletedAt,
+		}
+		if cur, ok := existing[t.ID]; ok && cur == timing {
+			continue
+		}
+		if next == nil {
+			next = make(map[string]TurnTiming, len(existing)+len(turns))
+			maps.Copy(next, existing)
+		}
+		next[t.ID] = timing
+	}
+	if next == nil {
+		return existing, false
+	}
+	return next, true
 }
 
 func formatElapsed(t time.Time) string {

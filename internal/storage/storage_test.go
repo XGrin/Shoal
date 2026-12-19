@@ -885,3 +885,92 @@ func (s *Store) compactEventsBefore(sessionID string, beforeSeq int64) error {
 	}
 	return tx.Commit()
 }
+
+func TestSessionSnapshotAndTerminalEventsCarryTurnTimings(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ws, err := st.AddWorkspace("proj", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Title:       "Timings",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	finishAndCheck := func(prompt string, state protocol.TurnState, errMsg string, kind protocol.EventKind) protocol.Turn {
+		t.Helper()
+		res, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
+			SessionID: sess.ID,
+			Input:     protocol.TurnInput{Text: prompt},
+		})
+		if err != nil {
+			t.Fatalf("StartUserTurn(%s): %v", prompt, err)
+		}
+		if _, err := st.TransitionTurnTx(sess.ID, res.Turn.ID, protocol.TurnRunning, "", protocol.EventTurnStarted); err != nil {
+			t.Fatalf("TransitionTurnTx running: %v", err)
+		}
+		evs, err := st.FinishTurnTx(sess.ID, res.Turn.ID, state, errMsg, kind)
+		if err != nil {
+			t.Fatalf("FinishTurnTx(%s): %v", state, err)
+		}
+		var payload struct {
+			Turn *protocol.Turn `json:"turn"`
+		}
+		if err := json.Unmarshal(evs[0].Payload, &payload); err != nil {
+			t.Fatalf("unmarshal terminal payload: %v", err)
+		}
+		if payload.Turn == nil {
+			t.Fatalf("terminal event %s missing turn payload: %s", kind, string(evs[0].Payload))
+		}
+		if payload.Turn.ID != res.Turn.ID || payload.Turn.State != state || payload.Turn.CreatedAt.IsZero() || payload.Turn.CompletedAt == nil || payload.Turn.CompletedAt.IsZero() {
+			t.Fatalf("unexpected terminal turn payload: %+v", payload.Turn)
+		}
+		return *payload.Turn
+	}
+
+	tCompleted := finishAndCheck("turn 1", protocol.TurnCompleted, "", protocol.EventTurnFinished)
+	tCancelled := finishAndCheck("turn 2", protocol.TurnCancelled, "", protocol.EventTurnCancelled)
+	tFailed := finishAndCheck("turn 3", protocol.TurnFailed, "boom", protocol.EventTurnFailed)
+
+	// Start a fourth active turn that must NOT appear in completed snapshot Turns.
+	activeRes, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "turn 4 active"},
+	})
+	if err != nil {
+		t.Fatalf("StartUserTurn active: %v", err)
+	}
+
+	snap, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{
+		SessionID: sess.ID,
+		ItemLimit: 50,
+		Tail:      true,
+	})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshotWithParams: %v", err)
+	}
+	byID := make(map[string]protocol.Turn, len(snap.Turns))
+	for _, tr := range snap.Turns {
+		byID[tr.ID] = tr
+	}
+	if _, activeIncluded := byID[activeRes.Turn.ID]; activeIncluded {
+		t.Fatalf("active turn %s should not appear in snapshot.Turns: %+v", activeRes.Turn.ID, snap.Turns)
+	}
+	for _, want := range []protocol.Turn{tCompleted, tCancelled, tFailed} {
+		got, ok := byID[want.ID]
+		if !ok {
+			t.Fatalf("snapshot.Turns missing %s: %+v", want.ID, snap.Turns)
+		}
+		if got.State != want.State || !got.CreatedAt.Equal(want.CreatedAt) || got.CompletedAt == nil || !got.CompletedAt.Equal(*want.CompletedAt) {
+			t.Fatalf("snapshot turn %s mismatch: got %+v, want %+v", want.ID, got, want)
+		}
+	}
+}

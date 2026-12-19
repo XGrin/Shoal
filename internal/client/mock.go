@@ -43,19 +43,20 @@ type MockOptions struct {
 // MockClient is an in-memory implementation of Client with realistic multi-host
 // workspaces, streaming Markdown, tool events, approvals, and a 1,000-item session.
 type MockClient struct {
-	mu              sync.Mutex
-	opts            MockOptions
-	hosts           []Host
-	workspaces      map[string][]Workspace
-	sessions        map[SessionKey]*Session
-	sessionOrder    []SessionKey
-	items           map[SessionKey][]*Item
-	diffs           map[SessionKey][]DiffFile
-	activeCancel    map[SessionKey]context.CancelFunc
-	cleanupSettings map[string]WorktreeCleanupSettings
-	subs            map[uint64]func(Event)
-	nextSub         uint64
-	nextID          atomic.Int64
+	mu                sync.Mutex
+	opts              MockOptions
+	hosts             []Host
+	workspaces        map[string][]Workspace
+	sessions          map[SessionKey]*Session
+	sessionOrder      []SessionKey
+	items             map[SessionKey][]*Item
+	diffs             map[SessionKey][]DiffFile
+	activeCancel      map[SessionKey]context.CancelFunc
+	activeTurnStarted map[SessionKey]time.Time
+	cleanupSettings   map[string]WorktreeCleanupSettings
+	subs              map[uint64]func(Event)
+	nextSub           uint64
+	nextID            atomic.Int64
 }
 
 // NewMockClient builds a populated Phase 1 prototype data store.
@@ -64,14 +65,15 @@ func NewMockClient(opts MockOptions) *MockClient {
 		opts.StreamInterval = 32 * time.Millisecond
 	}
 	m := &MockClient{
-		opts:            opts,
-		workspaces:      make(map[string][]Workspace),
-		sessions:        make(map[SessionKey]*Session),
-		items:           make(map[SessionKey][]*Item),
-		diffs:           make(map[SessionKey][]DiffFile),
-		activeCancel:    make(map[SessionKey]context.CancelFunc),
-		cleanupSettings: make(map[string]WorktreeCleanupSettings),
-		subs:            make(map[uint64]func(Event)),
+		opts:              opts,
+		workspaces:        make(map[string][]Workspace),
+		sessions:          make(map[SessionKey]*Session),
+		items:             make(map[SessionKey][]*Item),
+		diffs:             make(map[SessionKey][]DiffFile),
+		activeCancel:      make(map[SessionKey]context.CancelFunc),
+		activeTurnStarted: make(map[SessionKey]time.Time),
+		cleanupSettings:   make(map[string]WorktreeCleanupSettings),
+		subs:              make(map[uint64]func(Event)),
 	}
 	m.nextID.Store(5000)
 	m.seed()
@@ -551,13 +553,15 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	if !opts.PreserveDraft {
 		s.Draft = ""
 	}
+	now := time.Now()
 	s.State = SessionRunning
 	s.ElapsedLabel = "运行中"
-	s.UpdatedAt = time.Now()
+	s.UpdatedAt = now
 	s.ErrorMessage = ""
 
 	turnID := fmt.Sprintf("turn-%d", m.nextID.Add(1))
 	s.ActiveTurnID = turnID
+	m.activeTurnStarted[key] = now
 	userItem := &Item{
 		ID:          fmt.Sprintf("item-%d", m.nextID.Add(1)),
 		SessionID:   key.SessionID,
@@ -565,7 +569,7 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 		Kind:        ItemUserMessage,
 		Markdown:    trimmed,
 		Attachments: protocol.AttachmentNames(opts.Attachments),
-		CreatedAt:   time.Now(),
+		CreatedAt:   now,
 	}
 	toolItem := &Item{
 		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
@@ -580,7 +584,7 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 			Command:  "rg --files internal/ui internal/client",
 			Output:   "internal/client/client.go\ninternal/ui/app.go\ninternal/ui/transcript.go",
 		},
-		CreatedAt: time.Now(),
+		CreatedAt: now,
 	}
 	replyItem := &Item{
 		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
@@ -589,7 +593,7 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 		Kind:      ItemAssistantMessage,
 		Markdown:  "",
 		Streaming: true,
-		CreatedAt: time.Now(),
+		CreatedAt: now,
 	}
 	m.items[key] = append(m.items[key], userItem, toolItem, replyItem)
 
@@ -614,22 +618,22 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: replyCopy.ID, Item: &replyCopy})
 
 	if instant {
-		m.finishStream(key, toolCopy.ID, replyCopy.ID, replyText)
+		m.finishStream(key, turnID, toolCopy.ID, replyCopy.ID, replyText)
 		return nil
 	}
 
-	go m.runStream(turnCtx, key, toolCopy.ID, replyCopy.ID, replyText, interval)
+	go m.runStream(turnCtx, key, turnID, toolCopy.ID, replyCopy.ID, replyText, interval)
 	return nil
 }
 
-func (m *MockClient) runStream(ctx context.Context, key SessionKey, toolID, replyID, fullText string, interval time.Duration) {
+func (m *MockClient) runStream(ctx context.Context, key SessionKey, turnID, toolID, replyID, fullText string, interval time.Duration) {
 	chunks := splitChunks(fullText, 18)
 	toolCompleted := false
 
 	for i, chunk := range chunks {
 		select {
 		case <-ctx.Done():
-			m.markCancelled(key, toolID, replyID)
+			m.markCancelled(key, turnID, toolID, replyID)
 			return
 		case <-time.After(interval):
 		}
@@ -662,7 +666,7 @@ func (m *MockClient) runStream(ctx context.Context, key SessionKey, toolID, repl
 	if !toolCompleted {
 		m.completeTool(key, toolID, ToolDone, "0.4s")
 	}
-	m.finishStream(key, toolID, replyID, fullText)
+	m.finishStream(key, turnID, toolID, replyID, fullText)
 }
 
 func (m *MockClient) completeTool(key SessionKey, toolID string, status ToolStatus, duration string) {
@@ -686,7 +690,7 @@ func (m *MockClient) completeTool(key SessionKey, toolID string, status ToolStat
 	})
 }
 
-func (m *MockClient) finishStream(key SessionKey, toolID, replyID, fullText string) {
+func (m *MockClient) finishStream(key SessionKey, turnID, toolID, replyID, fullText string) {
 	m.mu.Lock()
 	if tool := m.findItemLocked(key, toolID); tool != nil && tool.Tool != nil && tool.Tool.Status == ToolRunning {
 		tool.Tool.Status = ToolDone
@@ -699,13 +703,25 @@ func (m *MockClient) finishStream(key SessionKey, toolID, replyID, fullText stri
 		item.Streaming = false
 		itemCopy = cloneItem(item)
 	}
+	doneAt := time.Now()
+	startedAt := m.activeTurnStarted[key]
+	if startedAt.IsZero() {
+		startedAt = doneAt
+	}
+	delete(m.activeTurnStarted, key)
 	delete(m.activeCancel, key)
 	var sessCopy Session
 	if s, ok := m.sessions[key]; ok {
 		s.State = m.idleOrWaitingStateLocked(key)
 		s.ActiveTurnID = ""
+		s.TurnTimings = withTurnTiming(s.TurnTimings, protocol.Turn{
+			ID:          turnID,
+			State:       protocol.TurnCompleted,
+			CreatedAt:   startedAt,
+			CompletedAt: &doneAt,
+		})
 		s.ElapsedLabel = "刚刚"
-		s.UpdatedAt = time.Now()
+		s.UpdatedAt = doneAt
 		sessCopy = *s
 	}
 	m.mu.Unlock()
@@ -729,7 +745,7 @@ func (m *MockClient) finishStream(key SessionKey, toolID, replyID, fullText stri
 	}
 }
 
-func (m *MockClient) markCancelled(key SessionKey, toolID, replyID string) {
+func (m *MockClient) markCancelled(key SessionKey, turnID, toolID, replyID string) {
 	m.mu.Lock()
 	if tool := m.findItemLocked(key, toolID); tool != nil && tool.Tool != nil && tool.Tool.Status == ToolRunning {
 		tool.Tool.Status = ToolFailed
@@ -743,15 +759,22 @@ func (m *MockClient) markCancelled(key SessionKey, toolID, replyID string) {
 		}
 		replyCopy = cloneItem(item)
 	}
+	doneAt := time.Now()
+	startedAt := m.activeTurnStarted[key]
+	if startedAt.IsZero() {
+		startedAt = doneAt
+	}
+	delete(m.activeTurnStarted, key)
 	notice := &Item{
 		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
 		SessionID: key.SessionID,
+		TurnID:    turnID,
 		Kind:      ItemStatusNotice,
 		Notice: &StatusNotice{
 			Title:  "Turn cancelled",
 			Detail: "Stopped by user before completion.",
 		},
-		CreatedAt: time.Now(),
+		CreatedAt: doneAt,
 	}
 	m.items[key] = append(m.items[key], notice)
 	noticeCopy := cloneItem(notice)
@@ -761,8 +784,14 @@ func (m *MockClient) markCancelled(key SessionKey, toolID, replyID string) {
 	if s, ok := m.sessions[key]; ok {
 		s.State = m.idleOrWaitingStateLocked(key)
 		s.ActiveTurnID = ""
+		s.TurnTimings = withTurnTiming(s.TurnTimings, protocol.Turn{
+			ID:          turnID,
+			State:       protocol.TurnCancelled,
+			CreatedAt:   startedAt,
+			CompletedAt: &doneAt,
+		})
 		s.ElapsedLabel = "已取消"
-		s.UpdatedAt = time.Now()
+		s.UpdatedAt = doneAt
 		sessCopy = *s
 	}
 	m.mu.Unlock()
@@ -1266,10 +1295,17 @@ func (m *MockClient) seed() {
 			Model:             "gpt-5.4",
 			PermissionMode:    PermWorkspaceWrite,
 			State:             SessionIdle,
-			ElapsedLabel:      "14m",
-			CreatedAt:         now.Add(-14 * time.Minute),
-			UpdatedAt:         now.Add(-14 * time.Minute),
-			Draft:             "帮我检查列表虚拟化与中文输入法组合提交",
+			TurnTimings: map[string]TurnTiming{
+				"t-2": {
+					State:       protocol.TurnCompleted,
+					CreatedAt:   now.Add(-16*time.Minute - 13*time.Second),
+					CompletedAt: now.Add(-14 * time.Minute),
+				},
+			},
+			ElapsedLabel: "14m",
+			CreatedAt:    now.Add(-14 * time.Minute),
+			UpdatedAt:    now.Add(-14 * time.Minute),
+			Draft:        "帮我检查列表虚拟化与中文输入法组合提交",
 		},
 		[]*Item{
 			{
@@ -1387,9 +1423,16 @@ func (m *MockClient) seed() {
 			Model:             "claude-sonnet-4.6",
 			PermissionMode:    PermReadOnly,
 			State:             SessionIdle,
-			ElapsedLabel:      "1h",
-			CreatedAt:         now.Add(-1 * time.Hour),
-			UpdatedAt:         now.Add(-1 * time.Hour),
+			TurnTimings: map[string]TurnTiming{
+				"lt-999": {
+					State:       protocol.TurnCompleted,
+					CreatedAt:   now.Add(-46 * time.Second),
+					CompletedAt: now.Add(-1 * time.Second),
+				},
+			},
+			ElapsedLabel: "1h",
+			CreatedAt:    now.Add(-1 * time.Hour),
+			UpdatedAt:    now.Add(-1 * time.Hour),
 		},
 		longItems,
 		nil,
@@ -1408,10 +1451,17 @@ func (m *MockClient) seed() {
 			Model:             "gpt-5.4",
 			PermissionMode:    PermAsk,
 			State:             SessionIdle,
-			ElapsedLabel:      "6m",
-			CreatedAt:         now.Add(-6 * time.Minute),
-			UpdatedAt:         now.Add(-6 * time.Minute),
-			Draft:             "检查 systemd 服务重启后的事件游标恢复",
+			TurnTimings: map[string]TurnTiming{
+				"t-4": {
+					State:       protocol.TurnCompleted,
+					CreatedAt:   now.Add(-8 * time.Minute),
+					CompletedAt: now.Add(-6 * time.Minute),
+				},
+			},
+			ElapsedLabel: "6m",
+			CreatedAt:    now.Add(-6 * time.Minute),
+			UpdatedAt:    now.Add(-6 * time.Minute),
+			Draft:        "检查 systemd 服务重启后的事件游标恢复",
 		},
 		[]*Item{
 			{

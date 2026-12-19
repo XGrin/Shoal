@@ -348,10 +348,14 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	case protocol.EventTurnFinished, protocol.EventTurnCancelled, protocol.EventTurnInterrupted:
 		var p struct {
+			Turn                *protocol.Turn `json:"turn"`
 			NoticeItem          *protocol.Item `json:"notice_item"`
 			WaitingForSubagents bool           `json:"waiting_for_subagents"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
+		if p.Turn != nil {
+			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
+		}
 		sc.session.ActiveTurnID = ""
 		sc.pendingApprovals = make(map[string]bool)
 		sc.session.State = SessionIdle
@@ -368,11 +372,15 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 
 	case protocol.EventTurnFailed:
 		var p struct {
+			Turn                *protocol.Turn `json:"turn"`
 			Error               string         `json:"error"`
 			NoticeItem          *protocol.Item `json:"notice_item"`
 			WaitingForSubagents bool           `json:"waiting_for_subagents"`
 		}
 		_ = json.Unmarshal(ev.Payload, &p)
+		if p.Turn != nil {
+			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
+		}
 		sc.session.ActiveTurnID = ""
 		sc.pendingApprovals = make(map[string]bool)
 		sc.session.State = SessionError
@@ -500,6 +508,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			if json.Unmarshal(ev.Payload, &ps) == nil && ps.ID != "" {
 				updated := sc.preserveNewerMeta(convertProtocolSession(hostID, ps), ev.Seq)
 				updated.Draft = sc.session.Draft
+				updated.TurnTimings = sc.session.TurnTimings
 				if sc.failedSeq > 0 && updated.State == SessionIdle {
 					if ev.Seq > sc.failedUpTo {
 						sc.failedUpTo = ev.Seq

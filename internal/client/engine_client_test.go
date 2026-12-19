@@ -1639,3 +1639,133 @@ func TestProviderSessionIDPublishedLiveOnFirstTurn(t *testing.T) {
 		return false
 	})
 }
+
+func TestTurnTimingsConsistentAcrossLiveAndReopenedClients(t *testing.T) {
+	cancelReady := make(chan struct{}, 1)
+	var promptSeq atomic.Int32
+	ad := &fakeAdapter{
+		provider: protocol.ProviderCodex,
+		onPrompt: func(_ context.Context, s *fakeSession, _ string) {
+			switch promptSeq.Add(1) {
+			case 1:
+				time.Sleep(30 * time.Millisecond)
+				s.emit(harness.Event{Kind: harness.EventMessageDelta, Text: "done reply"})
+				s.emit(harness.Event{Kind: harness.EventMessageCompleted, Text: "done reply"})
+				s.emit(harness.Event{Kind: harness.EventTurnCompleted})
+			case 2:
+				s.emit(harness.Event{Kind: harness.EventMessageDelta, Text: "partial reply"})
+				select {
+				case cancelReady <- struct{}{}:
+				default:
+				}
+				<-s.cancelCh
+				s.emit(harness.Event{Kind: harness.EventTurnCancelled})
+			case 3:
+				time.Sleep(20 * time.Millisecond)
+				s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: "provider crashed"})
+			}
+		},
+	}
+	_, _, wsURL, tok := startTestEngineServer(t, ad)
+	connectClient := func() *client.EngineClient {
+		ec := client.NewEngineClient(client.EngineClientOptions{
+			RPCTimeout:    3 * time.Second,
+			DeltaCoalesce: -1,
+		})
+		t.Cleanup(func() { _ = ec.Close() })
+		ec.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := ec.ConnectHost(ctx, "local"); err != nil {
+			t.Fatalf("ConnectHost: %v", err)
+		}
+		return ec
+	}
+
+	ec1 := connectClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws, err := ec1.AddWorkspace(ctx, "local", "proj", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := ec1.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, _, _, err := ec1.SessionDetail(sess.Key()); err != nil {
+		t.Fatalf("SessionDetail initial: %v", err)
+	}
+
+	var turnIDs [3]string
+	send := func(idx int, text string) {
+		doneID := make(chan string, 1)
+		if err := ec1.SendMessage(ctx, sess.Key(), text, client.SendOptions{
+			OnStarted: func(_ client.SessionKey, tid string) { doneID <- tid },
+		}); err != nil {
+			t.Fatalf("SendMessage(%s): %v", text, err)
+		}
+		turnIDs[idx] = <-doneID
+	}
+
+	// 1. Completed turn.
+	send(0, "complete-me")
+	waitFor(t, 4*time.Second, "turn 1 completed timing", func() bool {
+		s, _, _, err := ec1.PanelSnapshot(sess.Key())
+		_, ok := s.TurnTimings[turnIDs[0]]
+		return err == nil && s.State == client.SessionIdle && ok
+	})
+
+	// 2. Cancelled turn.
+	send(1, "cancel-me")
+	select {
+	case <-cancelReady:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for cancel-me turn to start streaming")
+	}
+	if err := ec1.CancelTurn(ctx, sess.Key()); err != nil {
+		t.Fatalf("CancelTurn: %v", err)
+	}
+	waitFor(t, 4*time.Second, "turn 2 cancelled timing", func() bool {
+		s, _, _, err := ec1.PanelSnapshot(sess.Key())
+		_, ok := s.TurnTimings[turnIDs[1]]
+		return err == nil && s.State == client.SessionIdle && ok
+	})
+
+	// 3. Failed turn (no assistant reply).
+	send(2, "fail-me")
+	waitFor(t, 4*time.Second, "turn 3 failed timing", func() bool {
+		s, _, _, err := ec1.PanelSnapshot(sess.Key())
+		_, ok := s.TurnTimings[turnIDs[2]]
+		return err == nil && s.State == client.SessionError && ok
+	})
+
+	liveSess, _, _, err := ec1.PanelSnapshot(sess.Key())
+	if err != nil {
+		t.Fatalf("PanelSnapshot ec1: %v", err)
+	}
+
+	// Second independent client (simulating app restart or another device) must get identical Engine timestamps.
+	ec2 := connectClient()
+	reopenedSess, _, _, err := ec2.SessionDetail(sess.Key())
+	if err != nil {
+		t.Fatalf("SessionDetail ec2: %v", err)
+	}
+	wantStates := []protocol.TurnState{protocol.TurnCompleted, protocol.TurnCancelled, protocol.TurnFailed}
+	for i, tid := range turnIDs {
+		liveT, ok1 := liveSess.TurnTimings[tid]
+		reopenT, ok2 := reopenedSess.TurnTimings[tid]
+		if !ok1 || !ok2 {
+			t.Fatalf("turn %s missing timing: live=%v reopen=%v", tid, ok1, ok2)
+		}
+		if liveT.State != wantStates[i] || reopenT.State != wantStates[i] {
+			t.Fatalf("turn %s state mismatch: live=%s reopen=%s want=%s", tid, liveT.State, reopenT.State, wantStates[i])
+		}
+		if !liveT.CreatedAt.Equal(reopenT.CreatedAt) || !liveT.CompletedAt.Equal(reopenT.CompletedAt) {
+			t.Fatalf("turn %s timestamps differ across clients: live=%+v reopen=%+v", tid, liveT, reopenT)
+		}
+		if reopenT.CompletedAt.Before(reopenT.CreatedAt) {
+			t.Fatalf("turn %s CompletedAt before CreatedAt: %+v", tid, reopenT)
+		}
+	}
+}
