@@ -252,7 +252,7 @@ func rowClickArea(row myui.Element, activate func()) myui.Element {
 }
 
 func actionRowStyle() s.Attr {
-	return s.Of(s.MinHeight(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.FontSize(13))
+	return s.Of(s.MinHeight(30), s.Padding(4, 9), s.Radius(rheaRadiusControl), s.FontSize(13))
 }
 
 func embeddedSearch(query *myui.Signal[string], label func() string, lang Lang, topRule bool) *myui.TextInputElement {

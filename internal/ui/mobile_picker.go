@@ -195,7 +195,6 @@ type pickerAction struct {
 
 func actionMenu(m *myui.Menu, actions []pickerAction) {
 	for _, a := range actions {
-		a := a
 		if a.label == "" {
 			m.Separator()
 			continue
@@ -207,12 +206,7 @@ func actionMenu(m *myui.Menu, actions []pickerAction) {
 			item = m.Item(a.label).OnClick(a.run)
 		}
 		if a.subtitle != "" {
-			item.Tooltip(a.subtitle).Content(func(myui.MenuItemContent) {
-				myui.Column().Style(s.Width(s.Fill), s.Padding(4, 0), s.Gap(2)).Children(func() {
-					myui.Text(a.label).Style(s.FontSize(13), s.MaxLines(1))
-					myui.Text(a.subtitle).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(2))
-				})
-			})
+			item.Subtitle(a.subtitle).Tooltip(a.subtitle)
 		}
 		if a.icon != nil {
 			item.Icon(sidebarIcons[a.icon])
@@ -262,7 +256,7 @@ func (a *App) actionSheet(open *myui.Signal[bool]) func([]pickerAction) {
 							if a.subtitle != "" {
 								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Padding(6, 0)).Children(func() {
 									myui.Text(a.label).Style(s.MaxLines(1), s.FontSize(15), s.TextColor(color))
-									myui.Text(a.subtitle).Style(s.MaxLines(2), s.FontSize(12), s.TextColor(colTextTertiary))
+									myui.Text(a.subtitle).Style(s.MaxLines(2), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 								})
 							} else {
 								myui.Text(a.label).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.FontSize(15), s.TextColor(color))

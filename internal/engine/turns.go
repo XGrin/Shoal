@@ -550,6 +550,8 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 			e.publishProviderSession(sess.ID)
 		}
 	} else if nativeID != "" {
+		// Switching back to a previously used provider (A -> B -> A) clears the client's
+		// cached ProviderSessionID on turn.accepted; republish so the resumed ID syncs live.
 		e.publishProviderSession(sess.ID)
 	}
 

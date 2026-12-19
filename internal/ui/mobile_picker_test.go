@@ -151,6 +151,100 @@ func TestPhoneSessionActions(t *testing.T) {
 	}
 }
 
+func TestPhoneCopyResumeCommandDisabled(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{IncludeResumeFixtures: true}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 390, 844)
+	defer tt.Close()
+	tt.SetInsets(32, 0, 24, 0)
+	settleFrames(tt)
+
+	longPressCopy := func(rowLabel string, lang Lang) {
+		t.Helper()
+		row, ok := tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("missing session row %q: %v", rowLabel, tt.Texts())
+		}
+		tt.FingerDown(row.Center())
+		tt.Advance(700 * time.Millisecond)
+		tt.FingerUp(row.Center())
+		tt.Advance(20 * time.Millisecond)
+		tt.Advance(500 * time.Millisecond)
+		settleFrames(tt)
+		pickerTap(t, tt, sideCopy[lang])
+	}
+
+	dismissSheet := func() {
+		tt.Key(0, myui.KeyEscape)
+		tt.Advance(500 * time.Millisecond)
+		settleFrames(tt)
+		tt.Key(0, myui.KeyEscape)
+		tt.Advance(500 * time.Millisecond)
+		settleFrames(tt)
+	}
+
+	cases := []struct {
+		name     string
+		lang     Lang
+		rowLabel string
+		wantSub  string
+		sentinel string
+	}{
+		{
+			name:     "zh unstarted",
+			lang:     LangZH,
+			rowLabel: "WSS 证书轮换与断线补齐 · codex · 空闲",
+			wantSub:  sideResumeNotStarted[LangZH],
+			sentinel: "keep-zh-unstarted",
+		},
+		{
+			name:     "zh acp",
+			lang:     LangZH,
+			rowLabel: "通用 ACP 会话 · acp · 空闲",
+			wantSub:  sideResumeUnsupported[LangZH],
+			sentinel: "keep-zh-acp",
+		},
+		{
+			name:     "en unstarted",
+			lang:     LangEN,
+			rowLabel: "WSS 证书轮换与断线补齐 · codex · Idle",
+			wantSub:  sideResumeNotStarted[LangEN],
+			sentinel: "keep-en-unstarted",
+		},
+		{
+			name:     "en acp",
+			lang:     LangEN,
+			rowLabel: "通用 ACP 会话 · acp · Idle",
+			wantSub:  sideResumeUnsupported[LangEN],
+			sentinel: "keep-en-acp",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a.lang.Set(tc.lang)
+			settleFrames(tt)
+			tt.SetClipboard(tc.sentinel)
+
+			longPressCopy(tc.rowLabel, tc.lang)
+			if !tt.HasText(sideResumeCommand[tc.lang]) || !tt.HasText(tc.wantSub) {
+				t.Fatalf("missing disabled resume item or subtitle %q: %v", tc.wantSub, tt.Texts())
+			}
+			r, ok := tt.Find(sideResumeCommand[tc.lang])
+			if !ok {
+				t.Fatalf("missing %q row: %v", sideResumeCommand[tc.lang], tt.Texts())
+			}
+			tt.FingerDown(r.Center())
+			tt.FingerUp(r.Center())
+			tt.Advance(500 * time.Millisecond)
+			settleFrames(tt)
+			if got := tt.Clipboard(); got != tc.sentinel {
+				t.Fatalf("tapping disabled sheet row changed clipboard to %q, want %q", got, tc.sentinel)
+			}
+			dismissSheet()
+		})
+	}
+}
+
 func TestPickerDialogKeepsPresentationWhileKeyboardChanges(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	open := myui.NewSignal(false)

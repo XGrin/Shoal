@@ -34,6 +34,10 @@ type MockOptions struct {
 	// trust decision; nil asks for none. A project with a recorded decision
 	// never asks, whatever the hook says.
 	ProjectTrustCheck func(hostID string, params protocol.ProjectTrustCheckParams) protocol.ProjectTrustStatus
+	// IncludeResumeFixtures leaves sess-remote-edge without a ProviderSessionID
+	// and adds a generic ACP session so -mock verification can reach both disabled
+	// resume-command menu states without altering the default mock dataset.
+	IncludeResumeFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -1402,4 +1406,28 @@ func (m *MockClient) seed() {
 			},
 		},
 	)
+
+	if m.opts.IncludeResumeFixtures {
+		if s := m.sessions[SessionKey{HostID: "nas-linux", SessionID: "sess-remote-edge"}]; s != nil {
+			s.ProviderSessionID = ""
+		}
+		addSess(
+			&Session{
+				ID:                "sess-acp-generic",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "main",
+				Title:             "通用 ACP 会话",
+				Provider:          ProviderACP,
+				ProviderSessionID: "acp-99",
+				PermissionMode:    PermAsk,
+				State:             SessionIdle,
+				ElapsedLabel:      "10m",
+				CreatedAt:         now.Add(-10 * time.Minute),
+				UpdatedAt:         now.Add(-10 * time.Minute),
+			},
+			nil,
+			nil,
+		)
+	}
 }
