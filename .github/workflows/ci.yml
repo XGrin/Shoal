@@ -27,17 +27,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Record the tested tree
         run: echo "tested-tree $(git rev-parse 'HEAD^{tree}')"
+      # Direct pushes onto main are filtered by path like pull requests, so a
+      # docs-only push skips the suite. BEFORE spans every commit in the push.
       - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           code=true
           stress=true
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            files=$(git diff --name-only HEAD^1 HEAD)
-            if ! grep -qvE '^(README(\.zh-CN)?\.md|docs/.*\.md)$' <<<"$files"; then
+          base=
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base=$(git rev-parse HEAD^1) ;;
+            push) base=$BEFORE ;;
+          esac
+          if [[ -n "$base" ]]; then
+            files=$(git diff --name-only "$base" HEAD)
+            echo "changes since $base: $files"
+            if ! grep -qvE '^([^/]+\.md|docs/.*\.md)$' <<<"$files"; then
               code=false
             fi
             if ! grep -qE '^internal/(client|daemon|engine|harness|localengine|protocol|storage|transport)/' <<<"$files"; then
@@ -49,7 +59,7 @@ jobs:
           test -s README.md && test -s README.zh-CN.md
           git diff --check HEAD^1 HEAD
       # A merged pull request re-tests the tree its own run already passed.
-      # Direct pushes and merges onto a moved main still run the full suite.
+      # Direct code pushes and merges onto a moved main still run the full suite.
       - id: verified
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
