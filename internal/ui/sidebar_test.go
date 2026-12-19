@@ -2048,16 +2048,15 @@ func TestSidebarCopySessionIDAndResumeCommand(t *testing.T) {
 		t.Fatalf("clipboard Pi resume = %q", got)
 	}
 
-	// 4. Unstarted session (empty ProviderSessionID): disabled with explanation; click does not overwrite clipboard.
+	// 4. Unstarted session (empty ProviderSessionID): disabled; click does not overwrite clipboard.
 	tt.SetClipboard("sentinel-unstarted")
 	openCopySubmenu("尚未启动的会话 · codex · 空闲", LangZH)
-	if !tt.HasText(sideResumeNotStarted[LangZH]) {
-		t.Fatalf("expected disabled reason %q, texts=%v", sideResumeNotStarted[LangZH], tt.Texts())
+	r, ok := tt.Find(sideResumeCommand[LangZH])
+	if !ok {
+		t.Fatalf("missing disabled %q item: %v", sideResumeCommand[LangZH], tt.Texts())
 	}
-	if r, ok := tt.Find(sideResumeCommand[LangZH]); ok {
-		tt.ClickAt(r.Center())
-		settleFrames(tt)
-	}
+	tt.ClickAt(r.Center())
+	settleFrames(tt)
 	if got := tt.Clipboard(); got != "sentinel-unstarted" {
 		t.Fatalf("disabled unstarted item mutated clipboard to %q", got)
 	}
@@ -2066,16 +2065,15 @@ func TestSidebarCopySessionIDAndResumeCommand(t *testing.T) {
 	tt.Key(0, myui.KeyEscape)
 	settleFrames(tt)
 
-	// 5. Generic ACP session: disabled with explanation; click does not overwrite clipboard.
+	// 5. Generic ACP session: disabled; click does not overwrite clipboard.
 	tt.SetClipboard("sentinel-acp")
 	openCopySubmenu("通用 ACP 会话 · acp · 空闲", LangZH)
-	if !tt.HasText(sideResumeUnsupported[LangZH]) {
-		t.Fatalf("expected disabled reason %q, texts=%v", sideResumeUnsupported[LangZH], tt.Texts())
+	r, ok = tt.Find(sideResumeCommand[LangZH])
+	if !ok {
+		t.Fatalf("missing disabled %q item: %v", sideResumeCommand[LangZH], tt.Texts())
 	}
-	if r, ok := tt.Find(sideResumeCommand[LangZH]); ok {
-		tt.ClickAt(r.Center())
-		settleFrames(tt)
-	}
+	tt.ClickAt(r.Center())
+	settleFrames(tt)
 	if got := tt.Clipboard(); got != "sentinel-acp" {
 		t.Fatalf("disabled ACP item mutated clipboard to %q", got)
 	}
@@ -2106,20 +2104,34 @@ func TestSidebarCopySessionIDAndResumeCommand(t *testing.T) {
 		t.Fatalf("archived clipboard resume = %q", got)
 	}
 
-	// 7. English locale labels and disabled reason.
+	// 7. English locale labels and disabled items.
 	a.lang.Set(LangEN)
 	settleFrames(tt)
+	tt.SetClipboard("sentinel-en-unstarted")
 	openCopySubmenu("尚未启动的会话 · codex · Idle", LangEN)
-	if !tt.HasText("Session ID") || !tt.HasText(sideResumeCommand[LangEN]) || !tt.HasText(sideResumeNotStarted[LangEN]) {
+	r, ok = tt.Find(sideResumeCommand[LangEN])
+	if !tt.HasText("Session ID") || !ok {
 		t.Fatalf("missing English copy submenu labels: %v", tt.Texts())
+	}
+	tt.ClickAt(r.Center())
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "sentinel-en-unstarted" {
+		t.Fatalf("disabled English unstarted item mutated clipboard to %q", got)
 	}
 	tt.Key(0, myui.KeyEscape)
 	settleFrames(tt)
 	tt.Key(0, myui.KeyEscape)
 	settleFrames(tt)
 
+	tt.SetClipboard("sentinel-en-acp")
 	openCopySubmenu("通用 ACP 会话 · acp · Idle", LangEN)
-	if !tt.HasText(sideResumeUnsupported[LangEN]) {
-		t.Fatalf("missing English ACP disabled reason: %v", tt.Texts())
+	r, ok = tt.Find(sideResumeCommand[LangEN])
+	if !ok {
+		t.Fatalf("missing English ACP resume item: %v", tt.Texts())
+	}
+	tt.ClickAt(r.Center())
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "sentinel-en-acp" {
+		t.Fatalf("disabled English ACP item mutated clipboard to %q", got)
 	}
 }

@@ -103,7 +103,7 @@ func (a *App) sidebarControls() {
 			})
 			if !p.Recent {
 				entry.Content(func(myui.MenuItemContent) {
-					myui.Row().Style(s.Width(s.Fill), s.Height(22), s.Align(s.Center)).Drag(sidebarLevel(device)).OnDrop(func(from sidebarLevel, _ myui.Point) {
+					myui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center)).Drag(sidebarLevel(device)).OnDrop(func(from sidebarLevel, _ myui.Point) {
 						if bool(from) != device {
 							next := a.sidebarPrefs.Peek()
 							next.DeviceFirst = !next.DeviceFirst

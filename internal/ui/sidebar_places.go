@@ -536,11 +536,6 @@ func resumeCommandAction(sess client.Session, lang Lang, copyText func(string)) 
 		return act
 	}
 	act.disabled = true
-	if _, supported := resumeCommand(sess.Provider, "id"); !supported {
-		act.subtitle = sideResumeUnsupported[lang]
-	} else {
-		act.subtitle = sideResumeNotStarted[lang]
-	}
 	return act
 }
 

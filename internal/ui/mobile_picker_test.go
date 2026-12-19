@@ -186,35 +186,30 @@ func TestPhoneCopyResumeCommandDisabled(t *testing.T) {
 		name     string
 		lang     Lang
 		rowLabel string
-		wantSub  string
 		sentinel string
 	}{
 		{
 			name:     "zh unstarted",
 			lang:     LangZH,
 			rowLabel: "WSS 证书轮换与断线补齐 · codex · 空闲",
-			wantSub:  sideResumeNotStarted[LangZH],
 			sentinel: "keep-zh-unstarted",
 		},
 		{
 			name:     "zh acp",
 			lang:     LangZH,
 			rowLabel: "通用 ACP 会话 · acp · 空闲",
-			wantSub:  sideResumeUnsupported[LangZH],
 			sentinel: "keep-zh-acp",
 		},
 		{
 			name:     "en unstarted",
 			lang:     LangEN,
 			rowLabel: "WSS 证书轮换与断线补齐 · codex · Idle",
-			wantSub:  sideResumeNotStarted[LangEN],
 			sentinel: "keep-en-unstarted",
 		},
 		{
 			name:     "en acp",
 			lang:     LangEN,
 			rowLabel: "通用 ACP 会话 · acp · Idle",
-			wantSub:  sideResumeUnsupported[LangEN],
 			sentinel: "keep-en-acp",
 		},
 	}
@@ -226,9 +221,6 @@ func TestPhoneCopyResumeCommandDisabled(t *testing.T) {
 			tt.SetClipboard(tc.sentinel)
 
 			longPressCopy(tc.rowLabel, tc.lang)
-			if !tt.HasText(sideResumeCommand[tc.lang]) || !tt.HasText(tc.wantSub) {
-				t.Fatalf("missing disabled resume item or subtitle %q: %v", tc.wantSub, tt.Texts())
-			}
 			r, ok := tt.Find(sideResumeCommand[tc.lang])
 			if !ok {
 				t.Fatalf("missing %q row: %v", sideResumeCommand[tc.lang], tt.Texts())

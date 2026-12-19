@@ -823,8 +823,6 @@ var (
 	sidePullRequests           = [2]string{"拉取请求", "Pull requests"}
 	sideRemoveSection          = [2]string{"移除分区", "Remove section"}
 	sideResumeCommand          = [2]string{"继续会话的命令", "Resume command"}
-	sideResumeNotStarted       = [2]string{"会话尚未启动", "Session hasn't started yet"}
-	sideResumeUnsupported      = [2]string{"该 Agent 没有对应的命令行继续方式", "This agent has no CLI resume command"}
 	sideReviewsUnavailable     = [2]string{"当前项目没有可用的拉取请求页面", "No pull request page available for this project"}
 	sideSectionAlreadyExists   = [2]string{"分区已存在", "Section already exists"}
 	sideShow                   = [2]string{"显示", "Show"}
