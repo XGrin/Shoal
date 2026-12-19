@@ -255,13 +255,9 @@ func Run(ctx context.Context, opts Options) error {
 			return protocol.RemoteAccessStatus{Enabled: false}, nil
 		},
 	})
-	wsURL, err := localSrv.Start(opts.Listen)
-	if err != nil {
-		_ = eng.Close()
-		return fmt.Errorf("listen %s: %w", opts.Listen, err)
-	}
+	// Bind any explicit or persisted remote listener before the local loopback listener so an
+	// ephemeral local Listen ("127.0.0.1:0") can never steal a persisted remote port.
 	remoteMu.Lock()
-	localWSURL = wsURL
 	addr := strings.TrimSpace(opts.RemoteListen)
 	restoring := addr == ""
 	if restoring {
@@ -272,13 +268,24 @@ func Run(ctx context.Context, opts Options) error {
 			restoreError = err.Error()
 		} else if err != nil {
 			remoteMu.Unlock()
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = localSrv.Close(shutdownCtx)
-			cancel()
 			_ = eng.Close()
 			return err
 		}
 	}
+	wsURL, err := localSrv.Start(opts.Listen)
+	if err != nil {
+		initialRemote := remoteSrv
+		remoteSrv = nil
+		remoteMu.Unlock()
+		if initialRemote != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = initialRemote.Close(shutdownCtx)
+			cancel()
+		}
+		_ = eng.Close()
+		return fmt.Errorf("listen %s: %w", opts.Listen, err)
+	}
+	localWSURL = wsURL
 	info := DiscoveryInfo{
 		EngineID:        eng.EngineID(),
 		URL:             wsURL,
