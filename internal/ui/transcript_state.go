@@ -41,24 +41,25 @@ func newTranscriptRiseUI() transcriptRiseUI {
 }
 
 type transcriptRow struct {
-	live        bool
-	createdAt   time.Time
-	turnID      string
-	id          string
-	kind        client.ItemKind
-	text        *myui.Signal[string]
-	done        *myui.Signal[bool]
-	attachments []string
-	tool        *myui.Signal[client.ToolCall]
-	expanded    *myui.Signal[bool]
-	approval    *client.Approval
-	decision    *myui.Signal[client.ApprovalDecision]
-	notice      *myui.Signal[client.StatusNotice]
-	delegation  bool
-	group       *activityGroup
-	delGroup    *delegationGroup
-	measuredH   float32
-	listRowEl   myui.Element
+	live           bool
+	createdAt      time.Time
+	turnID         string
+	id             string
+	kind           client.ItemKind
+	text           *myui.Signal[string]
+	done           *myui.Signal[bool]
+	attachments    []string
+	tool           *myui.Signal[client.ToolCall]
+	expanded       *myui.Signal[bool]
+	outputExpanded *myui.Signal[bool]
+	approval       *client.Approval
+	decision       *myui.Signal[client.ApprovalDecision]
+	notice         *myui.Signal[client.StatusNotice]
+	delegation     bool
+	group          *activityGroup
+	delGroup       *delegationGroup
+	measuredH      float32
+	listRowEl      myui.Element
 }
 
 // Only the active turn still produces text. The Engine keeps a reply stopped by the
@@ -82,6 +83,9 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 	}
 	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage {
 		r.expanded = myui.NewSignal(false)
+	}
+	if it.Kind == client.ItemToolCall {
+		r.outputExpanded = myui.NewSignal(false)
 	}
 	if it.Tool != nil {
 		r.tool = myui.NewSignal(*it.Tool)

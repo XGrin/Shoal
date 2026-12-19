@@ -195,7 +195,7 @@ func (a *App) applyAppPrefsSideEffects(prev, next client.AppPrefs) {
 				case "all":
 					r.expanded.Set(true)
 				case "failed":
-					r.expanded.Set(r.tool.Peek().Status == client.ToolFailed)
+					r.expanded.Set(toolEffectiveStatus(r.tool.Peek()) == client.ToolFailed)
 				default:
 					r.expanded.Set(false)
 				}
@@ -278,7 +278,7 @@ func (a *App) applyRowExpandPrefs(r *transcriptRow) {
 		case "all":
 			r.expanded.Set(true)
 		case "failed":
-			if r.tool.Peek().Status == client.ToolFailed {
+			if toolEffectiveStatus(r.tool.Peek()) == client.ToolFailed {
 				r.expanded.Set(true)
 			}
 		}
