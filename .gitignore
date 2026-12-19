@@ -1,5 +1,6 @@
 /docs/*
 !/docs/BUILD.md
+!/docs/DESIGN.md
 
 .DS_Store
 /.mygo/
