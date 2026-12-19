@@ -45,6 +45,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	}
 	targetHC := hc
 	dialCtx, dialCancel := context.WithCancel(ctx)
+	hc.gen++
 	myGen := hc.gen
 	hc.connecting = true
 	hc.connectCancel = dialCancel
@@ -174,6 +175,8 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		return context.Canceled
 	}
 	prevRPC := hc.rpc
+	hc.connecting = false
+	hc.connectCancel = nil
 	hc.rpc = rpc
 	hc.subs = make(map[string]string)
 	persistIdentity := false
@@ -234,9 +237,14 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		_ = prevRPC.Close()
 	}
 	if persistIdentity && c.opts.HostStore != nil {
-		// Re-check instance + generation before writing so a removed host is never resurrected.
+		// Re-check host identity/pin before writing so a removed or re-paired host is never overwritten.
 		c.mu.Lock()
-		stillSame := c.hosts[hostID] == targetHC && targetHC.gen == myGen
+		stillSame := c.hosts[hostID] == targetHC &&
+			targetHC.expectedEngineID == savedRemote.ExpectedEngineID &&
+			targetHC.cfg.CertFingerprint == savedRemote.CertFingerprint
+		if stillSame {
+			savedRemote.Name = targetHC.host.Name
+		}
 		c.mu.Unlock()
 		if stillSame {
 			_ = c.opts.HostStore.Upsert(savedRemote)
@@ -282,6 +290,10 @@ func (c *EngineClient) markConnectFailureGen(hostID string, targetHC *hostConn, 
 		c.mu.Unlock()
 		return
 	}
+	// Clear connecting atomically with the failure state before unlocking/emitting
+	// so callers reacting immediately to the failure state are never dropped.
+	hc.connecting = false
+	hc.connectCancel = nil
 	prevState, prevError := hc.host.ConnState, hc.host.ErrorMessage
 	shouldStartLoop := false
 	hc.host.ObservedCertFingerprint = ""
@@ -349,6 +361,7 @@ func (c *EngineClient) handleDisconnect(hostID string, targetHC *hostConn, dropp
 	shouldStartLoop := !hc.reconnecting
 	if shouldStartLoop {
 		hc.reconnecting = true
+		c.wg.Add(1)
 	}
 	hCopy := cloneHost(hc.host)
 	c.mu.Unlock()
@@ -356,7 +369,6 @@ func (c *EngineClient) handleDisconnect(hostID string, targetHC *hostConn, dropp
 	c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hCopy})
 
 	if shouldStartLoop {
-		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
 			c.reconnectLoop(hostID, targetHC)
@@ -393,7 +405,9 @@ func (c *EngineClient) reconnectLoop(hostID string, targetHC *hostConn) {
 			c.mu.Unlock()
 			return
 		}
-		hc.host.ConnState = ConnReconnecting
+		if !hc.connecting {
+			hc.host.ConnState = ConnReconnecting
+		}
 		c.mu.Unlock()
 
 		attemptCtx, cancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
@@ -413,7 +427,7 @@ func (c *EngineClient) reconnectLoop(hostID string, targetHC *hostConn) {
 	c.mu.Lock()
 	var hCopy Host
 	notify := false
-	if hc, ok := c.hosts[hostID]; ok && hc == targetHC && !c.closed && hc.host.ConnState != ConnConnected && !isTerminalConnState(hc.host.ConnState) {
+	if hc, ok := c.hosts[hostID]; ok && hc == targetHC && !c.closed && !hc.connecting && hc.host.ConnState != ConnConnected && !isTerminalConnState(hc.host.ConnState) {
 		hc.host.ConnState = ConnOffline
 		hCopy = cloneHost(hc.host)
 		notify = true

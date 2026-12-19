@@ -735,6 +735,152 @@ func TestEngineClientFailedTurnPersistsAndIdentityRepairFlow(t *testing.T) {
 	}
 }
 
+func TestEngineClientImmediateRepairOnAuthFailedEvent(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	_, srv1, wsURL1, tok1 := startTestEngineServer(t, ad)
+	_, _, wsURL2, tok2 := startTestEngineServer(t, ad)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	url, tok := wsURL1, tok1
+
+	c := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{
+		ID:   "local",
+		Name: "Local",
+		Kind: client.HostLocal,
+		ResolveEndpoint: func(_ context.Context) (string, string, error) {
+			mu.Lock()
+			u, tk := url, tok
+			mu.Unlock()
+			return u, tk, nil
+		},
+	})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Pause the failing connect attempt inside EventHostChanged(ConnAuthFailed)
+	// before its deferred cleanup returns, deterministically exercising the
+	// window between failure publication and immediate user re-pair.
+	sawAuthFailed := make(chan struct{})
+	repairDone := make(chan struct{})
+	var once sync.Once
+	unsub := c.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventHostChanged && ev.Host != nil && ev.Host.ConnState == client.ConnAuthFailed {
+			once.Do(func() {
+				close(sawAuthFailed)
+				select {
+				case <-repairDone:
+				case <-ctx.Done():
+				}
+			})
+		}
+	})
+	defer unsub()
+
+	mu.Lock()
+	url, tok = wsURL2, tok2
+	mu.Unlock()
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = srv1.Close(closeCtx)
+	closeCancel()
+
+	select {
+	case <-sawAuthFailed:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for ConnAuthFailed event")
+	}
+
+	c.ResetHostIdentity("local")
+	err := c.ReconnectHost(ctx, "local")
+	close(repairDone)
+	if err != nil {
+		t.Fatalf("ReconnectHost while failed attempt still returning: %v", err)
+	}
+	hs := c.Hosts()
+	if len(hs) != 1 || hs[0].ConnState != client.ConnConnected || hs[0].Address != wsURL2 {
+		t.Fatalf("expected ConnConnected to %s after immediate re-pair, got %+v", wsURL2, hs)
+	}
+}
+
+func TestEngineClientImmediateReconnectOnFailureEvent(t *testing.T) {
+	ad := &fakeAdapter{provider: protocol.ProviderCodex}
+	_, _, wsURL, tok := startTestEngineServer(t, ad)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	endpoint := "ws://127.0.0.1:1/rpc"
+
+	c := client.NewEngineClient(client.EngineClientOptions{PageSize: 50, DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{
+		ID:   "local",
+		Name: "Local",
+		Kind: client.HostLocal,
+		ResolveEndpoint: func(_ context.Context) (string, string, error) {
+			mu.Lock()
+			u := endpoint
+			mu.Unlock()
+			return u, tok, nil
+		},
+	})
+
+	sawReconnecting := make(chan struct{})
+	reconnectDone := make(chan struct{})
+	var once sync.Once
+	unsub := c.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventHostChanged && ev.Host != nil && ev.Host.ConnState == client.ConnReconnecting {
+			once.Do(func() {
+				close(sawReconnecting)
+				select {
+				case <-reconnectDone:
+				case <-ctx.Done():
+				}
+			})
+		}
+	})
+	defer unsub()
+
+	initialDone := make(chan error, 1)
+	go func() {
+		initialDone <- c.ConnectHost(ctx, "local")
+	}()
+
+	select {
+	case <-sawReconnecting:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for ConnReconnecting event")
+	}
+
+	mu.Lock()
+	endpoint = wsURL
+	mu.Unlock()
+
+	err := c.ReconnectHost(ctx, "local")
+	close(reconnectDone)
+	if err != nil {
+		t.Fatalf("ReconnectHost while failed attempt still emitting: %v", err)
+	}
+	select {
+	case initialErr := <-initialDone:
+		if initialErr == nil {
+			t.Fatal("expected initial connect to dead port to fail")
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for initial connect goroutine")
+	}
+	hs := c.Hosts()
+	if len(hs) != 1 || hs[0].ConnState != client.ConnConnected || hs[0].Address != wsURL {
+		t.Fatalf("expected ConnConnected to %s after immediate reconnect, got %+v", wsURL, hs)
+	}
+}
+
 func TestEngineClientAllowsSendWhileWaitingSubagents(t *testing.T) {
 	gotPrompt := make(chan string, 4)
 	ad := &fakeAdapter{

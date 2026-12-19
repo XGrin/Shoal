@@ -653,14 +653,24 @@ func (c *EngineClient) RenameHost(hostID, name string) error {
 // can accept a recreated Engine identity.
 func (c *EngineClient) ResetHostIdentity(hostID string) {
 	c.mu.Lock()
+	var cancelDial context.CancelFunc
 	if hc, ok := c.hosts[hostID]; ok {
 		hc.expectedEngineID = ""
-		if hc.host.ConnState == ConnAuthFailed {
+		if hc.connecting {
+			hc.gen++
+			cancelDial = hc.connectCancel
+			hc.connectCancel = nil
+			hc.connecting = false
+		}
+		if hc.host.ConnState == ConnAuthFailed || (cancelDial != nil && hc.host.ConnState == ConnConnecting) {
 			hc.host.ConnState = ConnOffline
 			hc.host.ErrorMessage = ""
 		}
 	}
 	c.mu.Unlock()
+	if cancelDial != nil {
+		cancelDial()
+	}
 }
 
 func (c *EngineClient) Hosts() []Host {
