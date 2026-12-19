@@ -186,7 +186,7 @@ func settingsGroupLabel(title string) {
 func (a *App) mobileSettingsContent() {
 	myui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
 		myui.Dynamic(func() { a.settingsHostsSection(true) })
-		myui.Dynamic(func() { a.settingsProvidersSection() })
+		a.settingsProvidersSection()
 		a.settingsWorkspacesSection()
 		a.settingsWorktreesSection()
 		myui.Dynamic(func() { a.settingsAppearanceSection() })
@@ -789,25 +789,34 @@ func (a *App) hostDialogs() {
 	// 3. Agent Configuration modal dialog (executable path, install fallback, per-model switches, custom models)
 	myui.DialogFor(a.configProviderID, func(rawProv string, panel myui.Element) {
 		panel.Style(dialogSurface(440))
-		myui.Dynamic(func() {
-			cp := a.str()
-			prov := client.Provider(rawProv)
-			spec := providerSpecFor(prov)
-			h := a.settingsTargetHost()
-			isLocalHost := h.Kind != client.HostRemote
-			prefs := a.agentPrefs.Get()
-			cap := h.Capability(prov)
-			installed := cap.Available
-			saving := a.configBinSaving.Get()
-			installing := a.installingProvider.Get() == rawProv
-			modelInfos := prefs.ModelsFor(cap)
+		prov := client.Provider(rawProv)
+		spec := providerSpecFor(prov)
 
-			isCustom := make(map[string]bool)
-			for _, cm := range prefs.CustomModels[rawProv] {
-				isCustom[cm] = true
+		type headerKey struct {
+			lang      Lang
+			installed bool
+			version   string
+		}
+		type runtimeKey struct {
+			lang        Lang
+			isLocalHost bool
+			installed   bool
+		}
+		type modelsKey struct {
+			lang Lang
+			sig  string
+		}
+
+		// Header: brand icon + name + status badge + close
+		myui.DynamicOn(func() headerKey {
+			cap := a.settingsTargetHost().Capability(prov)
+			return headerKey{
+				lang:      a.lang.Get(),
+				installed: cap.Available,
+				version:   cap.Version,
 			}
-
-			// Header: brand icon + name + status badge + close
+		}, func(key headerKey) {
+			cp := stringsFor(key.lang)
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
 					myui.Row().Style(
@@ -819,10 +828,10 @@ func (a *App) hostDialogs() {
 					myui.Text(spec.name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1))
 					statusLbl := cp.ProviderNotInstalled
 					dotCol := colTextTertiary
-					if installed {
+					if key.installed {
 						dotCol = s.Palette.Success
-						if cap.Version != "" {
-							statusLbl = cap.Version
+						if key.version != "" {
+							statusLbl = key.version
 						} else {
 							statusLbl = cp.ProviderInstalled
 						}
@@ -834,65 +843,100 @@ func (a *App) hostDialogs() {
 				})
 				iconBtn(icClose, cp.CloseHint, a.closeProviderConfig)
 			})
+		})
 
-			// Section 1: Runtime (Executable path + optional install command; loopback-only mutations gated to local host)
-			if isLocalHost || !installed {
-				myui.Column().Style(s.Gap(10)).Children(func() {
-					if isLocalHost {
-						myui.Text(cp.ExecutablePath).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-							in := myui.TextInput(a.configBinPath).
-								Placeholder(spec.defaultBin).
-								OnSubmit(func() { a.saveProviderBinaryPath(prov) })
-							in.Label(cp.ExecutablePath+" "+spec.name).Style(
-								s.Grow(1), s.MinWidth(0), formField(), s.Font("monospace"), s.FontSize(12),
-							)
+		// Section 1: Runtime (Executable path + optional install command; loopback-only mutations gated to local host)
+		myui.DynamicOn(func() runtimeKey {
+			h := a.settingsTargetHost()
+			return runtimeKey{
+				lang:        a.lang.Get(),
+				isLocalHost: h.Kind != client.HostRemote,
+				installed:   h.Capability(prov).Available,
+			}
+		}, func(key runtimeKey) {
+			if !key.isLocalHost && key.installed {
+				return
+			}
+			cp := stringsFor(key.lang)
+			myui.Column().Style(s.Gap(10)).Children(func() {
+				if key.isLocalHost {
+					myui.Text(cp.ExecutablePath).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+						in := myui.TextInput(a.configBinPath).
+							Placeholder(spec.defaultBin).
+							OnSubmit(func() { a.saveProviderBinaryPath(prov) })
+						in.Label(cp.ExecutablePath+" "+spec.name).Style(
+							s.Grow(1), s.MinWidth(0), formField(), s.Font("monospace"), s.FontSize(12),
+						)
+						myui.Dynamic(func() {
 							saveLbl := cp.Save
-							if saving {
+							if a.configBinSaving.Get() {
 								saveLbl = "…"
 							}
 							modalInlineBtn(saveLbl, false, func() { a.saveProviderBinaryPath(prov) })
 						})
-					}
+					})
+				}
 
-					if !installed {
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-							s.Padding(8, 10), s.Radius(rheaRadiusField),
-							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-						).Children(func() {
-							myui.Text(spec.installCmd).Selectable().Style(
-								s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-								s.Grow(1), s.MinWidth(0), s.MaxLines(2),
-							)
-							copyIconBtn(
-								func() string { return cp.CopyCommand },
-								func() string { return cp.Copied },
-								func() string { return spec.installCmd },
-							)
-							if isLocalHost {
+				if !key.installed {
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+						s.Padding(8, 10), s.Radius(rheaRadiusField),
+						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+					).Children(func() {
+						myui.Text(spec.installCmd).Selectable().Style(
+							s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+							s.Grow(1), s.MinWidth(0), s.MaxLines(2),
+						)
+						copyIconBtn(
+							func() string { return cp.CopyCommand },
+							func() string { return cp.Copied },
+							func() string { return spec.installCmd },
+						)
+						if key.isLocalHost {
+							myui.Dynamic(func() {
 								instLbl := cp.Install
-								if installing {
+								if a.installingProvider.Get() == rawProv {
 									instLbl = cp.Installing
 								}
 								hostActionBtn(instLbl, true, func() { a.installProviderNow(prov) })
-							}
-						})
+							})
+						}
+					})
+				}
+			})
+		})
+
+		// Section 2: Models (scrollable hairline-divided list with display name + ID + individual switches + custom model input)
+		myui.Column().Style(
+			s.Gap(10), s.Padding(14, 0, 0, 0),
+			s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+		).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				myui.Text(func() string { return a.str().ModelsSection }).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
+				myui.Text(func() string {
+					cap := a.settingsTargetHost().Capability(prov)
+					return fmt.Sprintf("%d", len(a.agentPrefs.Get().ModelsFor(cap)))
+				}).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+			})
+
+			myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(260)).Children(func() {
+				myui.DynamicOn(func() modelsKey {
+					cap := a.settingsTargetHost().Capability(prov)
+					prefs := a.agentPrefs.Get()
+					return modelsKey{
+						lang: a.lang.Get(),
+						sig:  providerModelsSignature(rawProv, cap, prefs),
 					}
-				})
-			}
-
-			// Section 2: Models (scrollable hairline-divided list with display name + ID + individual switches + custom model input)
-			myui.Column().Style(
-				s.Gap(10), s.Padding(14, 0, 0, 0),
-				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-			).Children(func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					myui.Text(cp.ModelsSection).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
-					myui.Text(fmt.Sprintf("%d", len(modelInfos))).Style(s.FontSize(12), s.TextColor(colTextTertiary))
-				})
-
-				myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(260)).Children(func() {
+				}, func(key modelsKey) {
+					cp := stringsFor(key.lang)
+					cap := a.settingsTargetHostPeek().Capability(prov)
+					prefs := a.agentPrefs.Peek()
+					modelInfos := prefs.ModelsFor(cap)
+					isCustom := make(map[string]bool, len(prefs.CustomModels[rawProv]))
+					for _, cm := range prefs.CustomModels[rawProv] {
+						isCustom[cm] = true
+					}
 					myui.Column().Style(s.Width(s.Fill)).Children(func() {
 						for i, mi := range modelInfos {
 							mdl := mi.ID
@@ -910,10 +954,6 @@ func (a *App) hostDialogs() {
 							if i < len(modelInfos)-1 {
 								bw = 1
 							}
-							textCol := s.Palette.Text
-							if !prefs.IsModelEnabled(prov, mdl) {
-								textCol = colTextTertiary
-							}
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 								s.MinHeight(40), s.Padding(6, 12, 6, 2), s.Gap(8),
@@ -921,8 +961,13 @@ func (a *App) hostDialogs() {
 							).Children(func() {
 								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 									myui.Text(display).Style(
-										s.FontSize(12.5), s.FontWeight(s.Medium),
-										s.TextColor(textCol), s.MaxLines(1),
+										s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1),
+										s.Dynamic(func() s.Attr {
+											if !a.agentPrefs.Get().IsModelEnabled(prov, mdl) {
+												return s.TextColor(colTextTertiary)
+											}
+											return s.TextColor(s.Palette.Text)
+										}),
 									)
 									if display != mdl {
 										myui.Text(mdl).Style(
@@ -943,7 +988,10 @@ func (a *App) hostDialogs() {
 						}
 					})
 				})
+			})
 
+			myui.DynamicOn(a.lang.Get, func(lang Lang) {
+				cp := stringsFor(lang)
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
 					in := myui.TextInput(a.configNewModel).
 						Placeholder(cp.AddModelHint).
@@ -1048,55 +1096,72 @@ func dialogField(label string, sig *myui.Signal[string], mono bool, submit func(
 // on Settings -> Hosts: a clean Remote Access card plus an Authorized Devices card listing
 // this device and paired clients, with a centered modal for generating named pairing codes.
 func (a *App) settingsSharingSection(hostID string) {
-	myui.Dynamic(func() {
-		lang := a.lang.Get()
-		cp := stringsFor(lang)
-		st := a.sharingState.Get()
-		creds := a.sharingCreds.Get()
-		busy := a.sharingBusy.Get()
-		errMsg := a.sharingErr.Get()
+	cp := a.str()
 
-		var activeCreds []client.PairedCredential
-		for _, cr := range creds {
-			if cr.RevokedAt == nil {
-				activeCreds = append(activeCreds, cr)
-			}
+	myui.Watch(a.sharingEnabled.Get, func(on, _ bool) {
+		if on != a.sharingState.Peek().Enabled && !a.sharingBusy.Peek() {
+			a.toggleRemoteAccess(hostID, on)
 		}
+	})
 
-		myui.Watch(a.sharingEnabled.Get, func(on, _ bool) {
-			if on != a.sharingState.Peek().Enabled && !a.sharingBusy.Peek() {
-				a.toggleRemoteAccess(hostID, on)
-			}
-		})
-
-		myui.Column().Style(s.Gap(14)).Children(func() {
-			// Card 1: Remote Access toggle
-			myui.Column().Style(s.Gap(8)).Children(func() {
-				myui.Text(cp.ShareHost).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
-				myui.Column().Style(groupCard()).Children(func() {
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-						s.MinHeight(settingsRowHeight), s.Padding(10, 16),
-					).Children(func() {
-						myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							myui.Text(cp.RemoteAccess).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
-							if st.Enabled && st.RemoteURL != "" {
-								myui.Text(st.RemoteURL).Selectable().Style(
-									s.Font("monospace"), s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1),
-								)
+	myui.Column().Style(s.Gap(14)).Children(func() {
+		// Card 1: Remote Access toggle
+		myui.Column().Style(s.Gap(8)).Children(func() {
+			myui.Text(cp.ShareHost).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
+			myui.Column().Style(groupCard()).Children(func() {
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+					s.MinHeight(settingsRowHeight), s.Padding(10, 16),
+				).Children(func() {
+					myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						myui.Text(cp.RemoteAccess).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+						myui.DynamicOn(func() string {
+							st := a.sharingState.Get()
+							if st.Enabled {
+								return st.RemoteURL
 							}
+							return ""
+						}, func(remoteURL string) {
+							if remoteURL == "" {
+								return
+							}
+							myui.Text(remoteURL).Selectable().Style(
+								s.Font("monospace"), s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1),
+							)
 						})
-						myui.Switch(a.sharingEnabled, "").Label(cp.RemoteAccess)
 					})
-					if errMsg != "" && a.pairingDialogHostID.Peek() == "" {
-						myui.Row().Style(s.Padding(0, 16, 10, 16)).Children(func() {
-							myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
-						})
+					myui.Switch(a.sharingEnabled, "").Label(cp.RemoteAccess)
+				})
+				myui.DynamicOn(func() string {
+					errMsg := a.sharingErr.Get()
+					if errMsg == "" || a.pairingDialogHostID.Get() != "" {
+						return ""
 					}
+					return errMsg
+				}, func(errMsg string) {
+					if errMsg == "" {
+						return
+					}
+					myui.Row().Style(s.Padding(0, 16, 10, 16)).Children(func() {
+						myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+					})
 				})
 			})
+		})
 
-			// Card 2: Authorized Devices (T3 Code inspired)
+		// Card 2: Authorized Devices (T3 Code inspired)
+		myui.Dynamic(func() {
+			lang := a.lang.Get()
+			cp := stringsFor(lang)
+			creds := a.sharingCreds.Get()
+
+			var activeCreds []client.PairedCredential
+			for _, cr := range creds {
+				if cr.RevokedAt == nil {
+					activeCreds = append(activeCreds, cr)
+				}
+			}
+
 			totalDevices := 1 + len(activeCreds)
 			myui.Column().Style(groupCard()).Children(func() {
 				// Header bar: Authorized devices + count | Revoke others + Create pairing code
@@ -1112,13 +1177,13 @@ func (a *App) settingsSharingSection(hostID string) {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 						if len(activeCreds) > 0 {
 							dangerActionBtn(cp.RevokeOtherDevices, func() {
-								if !busy {
+								if !a.sharingBusy.Peek() {
 									a.revokeAllOtherCredentials(hostID)
 								}
 							})
 						}
 						addButton(cp.CreatePairingCode, toolbarControl, func() {
-							if !busy {
+							if !a.sharingBusy.Peek() {
 								a.openPairingDialog(hostID)
 							}
 						})
@@ -1176,7 +1241,7 @@ func (a *App) settingsSharingSection(hostID string) {
 							myui.Text(sub).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(0, 0, 0, 14))
 						})
 						dangerActionBtn(cp.RevokeAccess, func() {
-							if !busy {
+							if !a.sharingBusy.Peek() {
 								a.revokePairedCredential(hostID, cr.ID)
 							}
 						})
@@ -1446,152 +1511,193 @@ func (a *App) settingsHostSwitcherPill() {
 	})
 }
 
+func providerModelsSignature(rawProv string, cap client.ProviderCapability, prefs client.AgentPrefs) string {
+	modelInfos := prefs.ModelsFor(cap)
+	isCustom := make(map[string]bool, len(prefs.CustomModels[rawProv]))
+	for _, cm := range prefs.CustomModels[rawProv] {
+		isCustom[cm] = true
+	}
+	var b strings.Builder
+	for _, mi := range modelInfos {
+		b.WriteString(mi.ID)
+		b.WriteByte('\x00')
+		b.WriteString(mi.DisplayName)
+		b.WriteByte('\x00')
+		if isCustom[mi.ID] {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // settingsProvidersSection renders Zeron-styled Agent cards backed by T3-style runtime controls:
 // installed Agents appear as individual cards with configure modal + enable switch, while
 // uninstalled Agents appear below under "More Agents" with one-click Install.
 func (a *App) settingsProvidersSection() {
-	cp := a.str()
-	curHost := a.settingsTargetHost()
-	isLocalHost := curHost.Kind != client.HostRemote
-	prefs := a.agentPrefs.Get()
-	installing := a.installingProvider.Get()
-
-	type resolvedProvider struct {
-		spec      providerSpec
-		cap       client.ProviderCapability
-		installed bool
+	type providersSectionKey struct {
+		lang          Lang
+		hostID        string
+		isLocalHost   bool
+		installedMask uint64
 	}
-	var installedList []resolvedProvider
-	var uninstalledList []resolvedProvider
-	for _, spec := range supportedProvidersCatalog {
-		cap := curHost.Capability(spec.provider)
-		ok := cap.Available
-		rp := resolvedProvider{spec: spec, cap: cap, installed: ok}
-		if ok {
-			installedList = append(installedList, rp)
-		} else {
-			uninstalledList = append(uninstalledList, rp)
+
+	myui.DynamicOn(func() providersSectionKey {
+		curHost := a.settingsTargetHost()
+		var mask uint64
+		for i, spec := range supportedProvidersCatalog {
+			if curHost.Capability(spec.provider).Available {
+				mask |= 1 << i
+			}
 		}
-	}
+		return providersSectionKey{
+			lang:          a.lang.Get(),
+			hostID:        curHost.ID,
+			isLocalHost:   curHost.Kind != client.HostRemote,
+			installedMask: mask,
+		}
+	}, func(key providersSectionKey) {
+		cp := stringsFor(key.lang)
 
-	myui.Column().Style(s.Gap(20)).Children(func() {
-		// Page header: Agent (20px Semibold) + host pill + refresh icon button
-		myui.Row().Style(settingsHeader()).Children(func() {
-			settingsTitle(cp.Agents)
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				a.settingsHostSwitcherPill()
-				if curHost.ID != "" {
-					newRefreshButton(cp.RecheckRuntime, a.refreshingProviders, func() { a.refreshProvidersNow(curHost.ID) })()
-				}
+		var installedList []providerSpec
+		var uninstalledList []providerSpec
+		for i, spec := range supportedProvidersCatalog {
+			if key.installedMask&(1<<i) != 0 {
+				installedList = append(installedList, spec)
+			} else {
+				uninstalledList = append(uninstalledList, spec)
+			}
+		}
+
+		myui.Column().Style(s.Gap(20)).Children(func() {
+			// Page header: Agent (20px Semibold) + host pill + refresh icon button
+			myui.Row().Style(settingsHeader()).Children(func() {
+				settingsTitle(cp.Agents)
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+					a.settingsHostSwitcherPill()
+					if key.hostID != "" {
+						newRefreshButton(cp.RecheckRuntime, a.refreshingProviders, func() { a.refreshProvidersNow(key.hostID) })()
+					}
+				})
 			})
-		})
 
-		// Installed Agents — one sleek Zeron-style rounded card per installed Agent
-		if len(installedList) > 0 {
-			myui.Column().Style(s.Gap(12)).Children(func() {
-				for _, rp := range installedList {
-					rp := rp
-					enabled := prefs.IsProviderEnabled(rp.spec.provider)
-					sig := a.providerEnableSig(rp.spec.provider)
-					myui.Watch(sig.Get, func(on, _ bool) {
-						if on != a.agentPrefs.Peek().IsProviderEnabled(rp.spec.provider) {
-							a.setProviderEnabled(rp.spec.provider, on)
-						}
-					})
-
-					sub := cp.AgentReady
-					if !enabled {
-						sub = cp.AgentDisabled
-					} else if rp.cap.Version != "" {
-						sub = rp.cap.Version
-					}
-
-					iconOpacity := float32(1)
-					nameCol := s.Palette.Text
-					if !enabled {
-						iconOpacity = 0.45
-						nameCol = colTextTertiary
-					}
-
-					myui.Column().Style(groupCard()).Children(func() {
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-							s.MinHeight(58), s.Padding(12, 16), s.Gap(12),
-						).Children(func() {
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
-								myui.Row().Style(
-									s.Width(34), s.Height(34), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
-									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-									s.Opacity(iconOpacity), s.NoShrink(true),
-								).Children(func() {
-									agentMark(rp.spec.provider, 17)
-								})
-								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-									myui.Text(rp.spec.name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(nameCol), s.MaxLines(1))
-									myui.Text(sub).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
-								})
-							})
-
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-								iconBtn(icPalette, cp.Configure+" "+rp.spec.name, func() {
-									a.openProviderConfig(rp.spec.provider)
-								}).Tooltip(cp.Configure)
-								myui.Switch(sig, "").Label(rp.spec.name)
-							})
+			// Installed Agents — one sleek Zeron-style rounded card per installed Agent
+			if len(installedList) > 0 {
+				myui.Column().Style(s.Gap(12)).Children(func() {
+					for _, spec := range installedList {
+						spec := spec
+						sig := a.providerEnableSig(spec.provider)
+						myui.Watch(sig.Get, func(on, _ bool) {
+							if on != a.agentPrefs.Peek().IsProviderEnabled(spec.provider) {
+								a.setProviderEnabled(spec.provider, on)
+							}
 						})
-					})
-				}
-			})
-		}
 
-		// More Agents — clean Zeron-style single grouped card for uninstalled Agents
-		if len(uninstalledList) > 0 {
-			myui.Column().Style(s.Gap(8)).Children(func() {
-				myui.Text(cp.MoreAgents).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
-				myui.Column().Style(groupCard()).Children(func() {
-					for i, rp := range uninstalledList {
-						rp := rp
-						bw := float32(0)
-						if i < len(uninstalledList)-1 {
-							bw = 1
-						}
-						isInst := installing == string(rp.spec.provider)
-						btnLbl := cp.Install
-						if isInst {
-							btnLbl = cp.Installing
-						}
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-							s.MinHeight(56), s.Padding(12, 16), s.Gap(12),
-							s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-						).Children(func() {
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
-								myui.Row().Style(
-									s.Width(34), s.Height(34), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
-									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
-								).Children(func() {
-									agentMark(rp.spec.provider, 17)
-								})
-								myui.Text(rp.spec.name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1))
-							})
-
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-								iconBtn(icPalette, cp.Configure+" "+rp.spec.name, func() {
-									a.openProviderConfig(rp.spec.provider)
-								}).Tooltip(cp.Configure)
-								if isLocalHost {
-									hostActionBtn(btnLbl, false, func() {
-										if installing == "" {
-											a.installProviderNow(rp.spec.provider)
-										}
+						myui.Column().Style(groupCard()).Children(func() {
+							myui.Row().Style(
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+								s.MinHeight(58), s.Padding(12, 16), s.Gap(12),
+							).Children(func() {
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
+									myui.Row().Style(
+										s.Width(34), s.Height(34), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
+										s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+										s.NoShrink(true),
+										s.Dynamic(func() s.Attr {
+											if !a.agentPrefs.Get().IsProviderEnabled(spec.provider) {
+												return s.Opacity(0.45)
+											}
+											return s.Opacity(1)
+										}),
+									).Children(func() {
+										agentMark(spec.provider, 17)
 									})
-								}
+									myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										myui.Text(spec.name).Style(
+											s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1),
+											s.Dynamic(func() s.Attr {
+												if !a.agentPrefs.Get().IsProviderEnabled(spec.provider) {
+													return s.TextColor(colTextTertiary)
+												}
+												return s.TextColor(s.Palette.Text)
+											}),
+										)
+										myui.Text(func() string {
+											if !a.agentPrefs.Get().IsProviderEnabled(spec.provider) {
+												return cp.AgentDisabled
+											}
+											if ver := a.settingsTargetHost().Capability(spec.provider).Version; ver != "" {
+												return ver
+											}
+											return cp.AgentReady
+										}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
+									})
+								})
+
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+									iconBtn(icPalette, cp.Configure+" "+spec.name, func() {
+										a.openProviderConfig(spec.provider)
+									}).Tooltip(cp.Configure)
+									myui.Switch(sig, "").Label(spec.name)
+								})
 							})
 						})
 					}
 				})
-			})
-		}
+			}
+
+			// More Agents — clean Zeron-style single grouped card for uninstalled Agents
+			if len(uninstalledList) > 0 {
+				myui.Column().Style(s.Gap(8)).Children(func() {
+					myui.Text(cp.MoreAgents).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
+					myui.Column().Style(groupCard()).Children(func() {
+						for i, spec := range uninstalledList {
+							spec := spec
+							bw := float32(0)
+							if i < len(uninstalledList)-1 {
+								bw = 1
+							}
+							myui.Row().Style(
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+								s.MinHeight(56), s.Padding(12, 16), s.Gap(12),
+								s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
+							).Children(func() {
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
+									myui.Row().Style(
+										s.Width(34), s.Height(34), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
+										s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
+									).Children(func() {
+										agentMark(spec.provider, 17)
+									})
+									myui.Text(spec.name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1))
+								})
+
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+									iconBtn(icPalette, cp.Configure+" "+spec.name, func() {
+										a.openProviderConfig(spec.provider)
+									}).Tooltip(cp.Configure)
+									if key.isLocalHost {
+										myui.Dynamic(func() {
+											btnLbl := cp.Install
+											if a.installingProvider.Get() == string(spec.provider) {
+												btnLbl = cp.Installing
+											}
+											hostActionBtn(btnLbl, false, func() {
+												if a.installingProvider.Peek() == "" {
+													a.installProviderNow(spec.provider)
+												}
+											})
+										})
+									}
+								})
+							})
+						}
+					})
+				})
+			}
+		})
 	})
 }
 
@@ -1617,20 +1723,12 @@ func primaryModKeycap() string {
 func (a *App) settingsShortcutsSection() {
 	cp := a.str()
 	mod := primaryModKeycap()
-	enterSends := a.enterToSend.Get()
 
 	myui.Watch(a.enterToSend.Get, func(on, _ bool) {
 		if on != a.lastSavedEnterToSend {
 			a.saveEnterToSend(on)
 		}
 	})
-
-	sendKeys := "↵"
-	newLineKeys := mod + " ↵"
-	if !enterSends {
-		sendKeys = mod + " ↵"
-		newLineKeys = "↵"
-	}
 
 	myui.Column().Style(s.Gap(20)).Children(func() {
 		settingsTitle(cp.Shortcuts)
@@ -1644,8 +1742,18 @@ func (a *App) settingsShortcutsSection() {
 			})
 		})
 		myui.Column().Style(groupCard()).Children(func() {
-			shortcutRow(cp.Send, sendKeys, true)
-			shortcutRow(cp.NewLine, newLineKeys, true)
+			dynamicShortcutRow(cp.Send, func() string {
+				if a.enterToSend.Get() {
+					return "↵"
+				}
+				return mod + " ↵"
+			}, true)
+			dynamicShortcutRow(cp.NewLine, func() string {
+				if a.enterToSend.Get() {
+					return mod + " ↵"
+				}
+				return "↵"
+			}, true)
 			shortcutRow(cp.Search, mod+" K", true)
 			shortcutRow(cp.NewSession, mod+" N", true)
 			shortcutRow(cp.AddProject, shiftedShortcut("N"), true)
@@ -1691,6 +1799,18 @@ func shortcutRow(title, keys string, divider bool) {
 			for _, k := range strings.Fields(keys) {
 				keycapBadge(k)
 			}
+		})
+	})
+}
+
+func dynamicShortcutRow(title string, keys func() string, divider bool) {
+	settingsGroupRow(title, "", divider, func() {
+		myui.Row().Style(s.Direction(s.Horizontal), s.Gap(4)).Children(func() {
+			myui.DynamicOn(keys, func(ks string) {
+				for _, k := range strings.Fields(ks) {
+					keycapBadge(k)
+				}
+			})
 		})
 	})
 }
