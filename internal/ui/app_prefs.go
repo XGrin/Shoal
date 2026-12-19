@@ -318,13 +318,6 @@ func (a *App) messageFontSize() float32 {
 	return textSizeDIP(a.shellApp().appPrefs.Get().TextSize)
 }
 
-func (a *App) motionSetting() myui.MotionSetting {
-	if a.shellApp().appPrefs.Get().ReduceMotion == "always" {
-		return myui.MotionReduced
-	}
-	return myui.MotionSystem
-}
-
 // ActiveRunningCount reports how many top-level sessions across all connected hosts
 // are currently running, waiting for approval, or waiting for subagents.
 func (a *App) ActiveRunningCount() int {

@@ -52,7 +52,7 @@ func TestLinkedItemRowClickTargets(t *testing.T) {
 	const url = "https://github.com/a/b/pull/290"
 	c := rowLinkClient{client.NewMockClient(client.MockOptions{}), make(chan protocol.LinkChange, 4)}
 	a := NewApp(c, Options{Lang: LangZH})
-	p := &workspacePanel{App: a, panelTarget: panelTarget{host: "test", parent: "linked", lang: LangZH}, state: newPanelSessionState()}
+	p := &workspacePanel{App: a, panelTarget: panelTarget{host: "test", parent: "linked", lang: LangZH}, state: newPanelSessionState(false)}
 	a.activeSess.Set(client.Session{ID: p.parent, HostID: p.host, GitHub: []string{url}})
 	p.state.githubStates.Set(map[string]string{url: "MERGED"})
 	tt := newUITester(t, p.linkedItems, 360, 260)
@@ -104,7 +104,7 @@ func TestLinkedItemRowClickTargets(t *testing.T) {
 
 func TestGitChangeRowClickTargets(t *testing.T) {
 	const file = "example.go"
-	g := newPanelGitState()
+	g := newPanelGitState(false)
 	changes := myui.NewSignalFunc([]protocol.Change{{Path: file, Status: "M", Added: 2, Deleted: 1}}, nil)
 	var selected, staged, discarded int
 	p := &workspacePanel{panelTarget: panelTarget{lang: LangEN}}
@@ -143,7 +143,7 @@ func TestGitChangeRowClickTargets(t *testing.T) {
 func TestGitChangeRowChevronTogglesInlineDiff(t *testing.T) {
 	const file = "example.go"
 	a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{Lang: LangEN})
-	g := newPanelGitState()
+	g := newPanelGitState(false)
 	g.scope.Set("branch")
 	p := &workspacePanel{App: a, panelTarget: panelTarget{lang: LangEN}}
 	tt := newUITester(t, func() {
