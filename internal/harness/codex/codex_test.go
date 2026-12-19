@@ -569,3 +569,33 @@ func TestContextUsage(t *testing.T) {
 		t.Fatal("wrong occupancy")
 	}
 }
+
+func TestCodexCommandExecutionExitCode(t *testing.T) {
+	s := &session{threadID: "t1", turnActive: true, events: make(chan harness.Event, 8)}
+
+	s.handleNotification("item/started", json.RawMessage(`{"threadId":"t1","item":{"id":"c0","type":"commandExecution","command":"true","status":"inProgress","exitCode":0}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c0","type":"commandExecution","command":"true","status":"completed","aggregatedOutput":"","exitCode":0}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c1","type":"commandExecution","command":"false","status":"failed","aggregatedOutput":"boom","exitCode":1}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c2","type":"command_execution","command":"exit 2","status":"failed","output":"","exit_code":2}}`))
+	s.handleNotification("item/completed", json.RawMessage(`{"threadId":"t1","item":{"id":"c3","type":"commandExecution","command":"echo hi","status":"completed","aggregatedOutput":"exit status 1","exitCode":null}}`))
+
+	evs := make([]harness.Event, 0, 5)
+	for len(evs) < 5 {
+		evs = append(evs, <-s.events)
+	}
+	if evs[0].Kind != harness.EventToolStarted || evs[0].Tool == nil || evs[0].Tool.ExitCode != nil {
+		t.Fatalf("started command must not carry exit code: %+v", evs[0].Tool)
+	}
+	if evs[1].Kind != harness.EventToolCompleted || evs[1].Tool == nil || evs[1].Tool.ExitCode == nil || *evs[1].Tool.ExitCode != 0 {
+		t.Fatalf("expected exit code 0 on c0: %+v", evs[1].Tool)
+	}
+	if evs[2].Tool == nil || evs[2].Tool.ExitCode == nil || *evs[2].Tool.ExitCode != 1 || evs[2].Tool.Status != "failed" {
+		t.Fatalf("expected exit code 1 failed on c1: %+v", evs[2].Tool)
+	}
+	if evs[3].Tool == nil || evs[3].Tool.ExitCode == nil || *evs[3].Tool.ExitCode != 2 {
+		t.Fatalf("expected snake_case exit_code 2 on c2: %+v", evs[3].Tool)
+	}
+	if evs[4].Tool == nil || evs[4].Tool.ExitCode != nil {
+		t.Fatalf("expected nil exit code when null/omitted on c3: %+v", evs[4].Tool)
+	}
+}

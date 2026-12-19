@@ -340,6 +340,7 @@ func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
 					s.emit(harness.Event{Kind: harness.EventTurnCancelled})
 					return
 				}
+				exitZero := 0
 				s.emit(harness.Event{
 					Kind: harness.EventToolCompleted,
 					Tool: &harness.ToolInfo{
@@ -349,6 +350,7 @@ func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
 						Command:    "go test ./...",
 						Output:     "PASS ok 1.2s",
 						Status:     "completed",
+						ExitCode:   &exitZero,
 					},
 				})
 				s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: "m1", Text: "Hello "})
@@ -442,7 +444,7 @@ func TestEngineClientStreamingApprovalAndSurvivesUIClose(t *testing.T) {
 		}
 		var sawToolOutput, sawAssistant bool
 		for _, it := range items {
-			if it.Kind == client.ItemToolCall && it.Tool != nil && it.Tool.Output == "PASS ok 1.2s" && it.Tool.Status == client.ToolDone {
+			if it.Kind == client.ItemToolCall && it.Tool != nil && it.Tool.Output == "PASS ok 1.2s" && it.Tool.Status == client.ToolDone && it.Tool.ExitCode != nil && *it.Tool.ExitCode == 0 {
 				sawToolOutput = true
 			}
 			if it.Kind == client.ItemAssistantMessage && it.Markdown == "Hello world!" && !it.Streaming {

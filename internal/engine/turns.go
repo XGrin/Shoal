@@ -844,6 +844,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 
 			tp := protocol.ToolPayload{
 				AddedLines: ev.Tool.AddedLines,
+				ExitCode:   ev.Tool.ExitCode,
 				ToolCallID: ev.Tool.ToolCallID,
 				Name:       ev.Tool.Name,
 				Category:   ev.Tool.Category,

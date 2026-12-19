@@ -173,6 +173,7 @@ const (
 // ToolCall holds collapsible structured details for an Agent tool execution.
 type ToolCall struct {
 	AddedLines *int
+	ExitCode   *int
 	Name       string
 	Summary    string
 	Status     ToolStatus
@@ -304,6 +305,10 @@ func cloneItem(it *Item) Item {
 		if t.AddedLines != nil {
 			n := *t.AddedLines
 			t.AddedLines = &n
+		}
+		if t.ExitCode != nil {
+			n := *t.ExitCode
+			t.ExitCode = &n
 		}
 		cp.Tool = &t
 	}

@@ -158,6 +158,7 @@ const (
 // ToolInfo is normalized structured tool metadata.
 type ToolInfo struct {
 	AddedLines *int
+	ExitCode   *int
 	ToolCallID string
 	Name       string
 	Category   string
