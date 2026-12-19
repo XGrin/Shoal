@@ -132,7 +132,7 @@ func segmentedChoice(label string, active, fill bool, onClick func()) {
 }
 
 func rheaSkeletonBar(width, height float32) {
-	st := s.Of(s.Height(height), s.Radius(min(rheaRadiusKeycap, height/2)), s.Background(colSurfaceSubtle))
+	st := s.Of(s.Height(height), s.Radius(min(rheaRadiusKeycap, height/2)), s.Background(colSurfaceSubtle), s.MaxWidth(s.Fill))
 	if width > 0 {
 		st = s.Of(st, s.Width(width))
 	} else {
@@ -296,7 +296,14 @@ func loadingMessage(label string) {
 }
 
 func panelLoading(label string) {
-	myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Justify(s.Center), s.Padding(20)).Children(func() { loadingMessage(label) })
+	myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(14)).Children(func() {
+		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(260), s.MinWidth(0), s.Gap(8)).Children(func() {
+			rheaSkeletonBar(120, 12)
+			rheaSkeletonBar(0, 10)
+			rheaSkeletonBar(180, 10)
+		})
+		loadingMessage(label)
+	})
 }
 
 // MyGo uses Accent for both keyboard selection and the open submenu's parent.

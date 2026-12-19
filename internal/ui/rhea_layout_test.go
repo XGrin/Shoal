@@ -474,3 +474,39 @@ func TestRheaTranscriptApprovalRecordNarrowBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestRheaPanelLoadingSkeletonBounds(t *testing.T) {
+	const label = "正在加载提交历史…"
+	for _, tc := range []struct {
+		name   string
+		width  float32
+		height float32
+	}{
+		{"panel", 480, 320},
+		{"narrow", 160, 196},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newUITester(t, func() {
+				myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					panelLoading(label)
+				})
+			}, tc.width, tc.height)
+			defer tt.Close()
+			settleFrames(tt)
+
+			r, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("missing loading label %q in %v", label, tt.Texts())
+			}
+			if r.X < 0 || r.X+r.W > tc.width || r.Y < 0 || r.Y+r.H > tc.height {
+				t.Fatalf("loading label out of bounds %.0fx%.0f: rect=%+v", tc.width, tc.height, r)
+			}
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Fatalf("unexpected untracked reads: %v", u)
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Fatalf("unexpected owned writes: %v", w)
+			}
+		})
+	}
+}
