@@ -23,6 +23,9 @@ const (
 	DefaultOutputCap = 16 * 1024
 	// DefaultStderrCap keeps a bounded diagnostic tail without blocking child stderr.
 	DefaultStderrCap = 8 * 1024
+	// DefaultStderrDrainTimeout bounds waiting for cmd.Wait to finish copying cmd.Stderr
+	// after stdout EOF on an unexpected subprocess exit.
+	DefaultStderrDrainTimeout = time.Second
 )
 
 var (
@@ -238,6 +241,23 @@ func (t *StderrTail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return strings.TrimSpace(t.buf.String())
+}
+
+// Drain waits up to timeout for done (typically platform.ManagedProcess.Done, which
+// closes after cmd.Wait finishes copying cmd.Stderr) before returning the captured tail.
+func (t *StderrTail) Drain(done <-chan struct{}, timeout time.Duration) string {
+	if t == nil {
+		return ""
+	}
+	if done != nil && timeout > 0 {
+		timer := time.NewTimer(timeout)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	return t.String()
 }
 
 // ResolveExecutable locates an agent binary from explicit config, env override, PATH, or common install dirs.

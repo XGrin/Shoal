@@ -534,7 +534,7 @@ func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg) {
 			s.mu.Unlock()
 			if wasActive && !closed {
 				detail := "codex app-server exited unexpectedly"
-				if tail := s.stderr.String(); tail != "" {
+				if tail := s.stderr.Drain(s.proc.Done(), harness.DefaultStderrDrainTimeout); tail != "" {
 					detail += ": " + tail
 				}
 				s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: detail})

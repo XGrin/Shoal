@@ -140,6 +140,11 @@ func TestHelperFakeCodex(t *testing.T) {
 			case "crash":
 				fmt.Fprintln(os.Stderr, "simulated fatal crash")
 				os.Exit(2)
+			case "crash-after-stdout-close":
+				_ = os.Stdout.Close()
+				time.Sleep(30 * time.Millisecond)
+				fmt.Fprintln(os.Stderr, "delayed fatal stderr")
+				os.Exit(2)
 			case "cancel-me":
 				waitingCancel = true
 				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "starting..."}})
@@ -598,4 +603,33 @@ func TestCodexCommandExecutionExitCode(t *testing.T) {
 	if evs[4].Tool == nil || evs[4].Tool.ExitCode != nil {
 		t.Fatalf("expected nil exit code when null/omitted on c3: %+v", evs[4].Tool)
 	}
+}
+
+func TestCodexCrashWaitsForStderrDrain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ad := fakeCodexAdapter(t)
+	sess, err := ad.Start(ctx, harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermAsk,
+		ExtraEnv:       []string{"GO_WANT_FAKE_CODEX=1"},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.Prompt(ctx, harness.PromptInput{Text: "crash-after-stdout-close"}); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	for ev := range sess.Events() {
+		if ev.Kind == harness.EventTurnFailed {
+			if !strings.Contains(ev.Error, "delayed fatal stderr") {
+				t.Fatalf("expected delayed stderr crash detail, got %q", ev.Error)
+			}
+			return
+		}
+	}
+	t.Fatal("expected EventTurnFailed on subprocess crash")
 }

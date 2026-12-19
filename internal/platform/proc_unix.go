@@ -71,6 +71,9 @@ func (p *ManagedProcess) Wait() error {
 
 // Done returns a channel closed when the root subprocess exits.
 func (p *ManagedProcess) Done() <-chan struct{} {
+	if p == nil {
+		return nil
+	}
 	return p.done
 }
 

@@ -1013,7 +1013,7 @@ func (s *session) consumeLoop() {
 		if rerr := s.rpc.ReadError(); rerr != nil {
 			msg = "pi rpc stream error: " + rerr.Error()
 		}
-		if tail := s.stderr.String(); tail != "" {
+		if tail := s.stderr.Drain(s.proc.Done(), harness.DefaultStderrDrainTimeout); tail != "" {
 			msg += ": " + tail
 		}
 		s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: msg})
