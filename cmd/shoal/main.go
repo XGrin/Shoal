@@ -46,7 +46,9 @@ func main() {
 		Lang:          parseLang(*langFlag),
 		OnThemeChange: applyNativeTheme,
 		IsAppActive:   mygo.App.IsActive,
-		SetBadgeCount: mygo.App.SetBadgeCount,
+		// The UI syncs the badge while NewApp still runs, before App.Run; MyGo only
+		// accepts it once the application is ready.
+		SetBadgeCount: func(n int) { mygo.App.WhenReady(func() { mygo.App.SetBadgeCount(n) }) },
 		SendNotification: func(title, subtitle, body string, silent bool) {
 			_ = mygo.NewNotification(mygo.NotificationOptions{
 				Title:    title,
