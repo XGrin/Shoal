@@ -3127,6 +3127,249 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
+func TestTurnTimingDisplayAndLayout(t *testing.T) {
+	created := time.Date(2026, 12, 12, 14, 29, 47, 0, time.Local)
+	completed := created.Add(2*time.Minute + 13*time.Second) // 14:32:00
+
+	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCompleted, CreatedAt: created, CompletedAt: completed}, LangZH); got != "2分13秒 · 完成于 14:32" {
+		t.Fatalf("ZH completed timing = %q, want %q", got, "2分13秒 · 完成于 14:32")
+	}
+	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCompleted, CreatedAt: created, CompletedAt: completed}, LangEN); got != "2m 13s · finished at 2:32 PM" {
+		t.Fatalf("EN completed timing = %q, want %q", got, "2m 13s · finished at 2:32 PM")
+	}
+	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCancelled, CreatedAt: created, CompletedAt: completed}, LangZH); got != "2分13秒 · 取消于 14:32" {
+		t.Fatalf("ZH cancelled timing = %q, want %q", got, "2分13秒 · 取消于 14:32")
+	}
+	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCancelled, CreatedAt: created, CompletedAt: completed}, LangEN); got != "2m 13s · cancelled at 2:32 PM" {
+		t.Fatalf("EN cancelled timing = %q, want %q", got, "2m 13s · cancelled at 2:32 PM")
+	}
+	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnFailed, CreatedAt: created, CompletedAt: completed}, LangZH); got != "2分13秒 · 失败于 14:32" {
+		t.Fatalf("ZH failed timing = %q, want %q", got, "2分13秒 · 失败于 14:32")
+	}
+	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnFailed, CreatedAt: created, CompletedAt: completed}, LangEN); got != "2m 13s · failed at 2:32 PM" {
+		t.Fatalf("EN failed timing = %q, want %q", got, "2m 13s · failed at 2:32 PM")
+	}
+
+	// Build a multi-turn session:
+	// - turn-done: 2 assistant replies (only the final assistant reply should show timing)
+	// - turn-cancel: cancelled turn with partial assistant reply
+	// - turn-fail: failed turn with no assistant reply (only status notice)
+	// - turn-active: currently running turn (must NOT show finish time)
+	doneStart := time.Date(time.Now().Year(), 12, 12, 14, 29, 47, 0, time.Local)
+	doneEnd := doneStart.Add(2*time.Minute + 13*time.Second)
+	cancelStart := doneEnd.Add(1 * time.Minute)
+	cancelEnd := cancelStart.Add(42 * time.Second)
+	failStart := cancelEnd.Add(1 * time.Minute)
+	failEnd := failStart.Add(19 * time.Second)
+
+	wantDoneEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnCompleted, CreatedAt: doneStart, CompletedAt: doneEnd}, LangEN)
+	wantCancelEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnCancelled, CreatedAt: cancelStart, CompletedAt: cancelEnd}, LangEN)
+	wantFailEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnFailed, CreatedAt: failStart, CompletedAt: failEnd}, LangEN)
+	wantStampEN := formatMessageTimestamp(doneEnd, time.Now(), LangEN)
+
+	makeRows := func() []*transcriptRow {
+		return []*transcriptRow{
+			newTranscriptRow(client.Item{ID: "u1", TurnID: "turn-done", Kind: client.ItemUserMessage, Markdown: "First question", CreatedAt: doneStart}),
+			newTranscriptRow(client.Item{ID: "a1-first", TurnID: "turn-done", Kind: client.ItemAssistantMessage, Markdown: "Intermediate assistant note", CreatedAt: doneStart.Add(10 * time.Second)}),
+			newTranscriptRow(client.Item{ID: "a1-final", TurnID: "turn-done", Kind: client.ItemAssistantMessage, Markdown: "Final completed answer", CreatedAt: doneEnd}),
+			newTranscriptRow(client.Item{ID: "u2", TurnID: "turn-cancel", Kind: client.ItemUserMessage, Markdown: "Second question", CreatedAt: cancelStart}),
+			newTranscriptRow(client.Item{ID: "a2-cancel", TurnID: "turn-cancel", Kind: client.ItemAssistantMessage, Markdown: "Partial cancelled reply", CreatedAt: cancelEnd}),
+			newTranscriptRow(client.Item{ID: "n2-cancel", TurnID: "turn-cancel", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Turn cancelled", Detail: "Stopped by user"}, CreatedAt: cancelEnd}),
+			newTranscriptRow(client.Item{ID: "u3", TurnID: "turn-fail", Kind: client.ItemUserMessage, Markdown: "Third question", CreatedAt: failStart}),
+			newTranscriptRow(client.Item{ID: "n3-fail", TurnID: "turn-fail", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Turn failed", Detail: "Provider exited", IsError: true}, CreatedAt: failEnd}),
+			newTranscriptRow(client.Item{ID: "u4", TurnID: "turn-active", Kind: client.ItemUserMessage, Markdown: "Active question", CreatedAt: failEnd.Add(5 * time.Second)}),
+		}
+	}
+
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-active"
+	sess.TurnTimings = map[string]client.TurnTiming{
+		"turn-done":   {State: protocol.TurnCompleted, CreatedAt: doneStart, CompletedAt: doneEnd},
+		"turn-cancel": {State: protocol.TurnCancelled, CreatedAt: cancelStart, CompletedAt: cancelEnd},
+		"turn-fail":   {State: protocol.TurnFailed, CreatedAt: failStart, CompletedAt: failEnd},
+		// Guard: even if stale timing existed for the active turn, running turn must hide finish time.
+		"turn-active": {State: protocol.TurnCompleted, CreatedAt: failEnd, CompletedAt: failEnd.Add(10 * time.Second)},
+	}
+	app.setActiveSession(sess)
+	app.setTranscriptRows(makeRows())
+
+	tt := newUITester(t, func() { app.transcriptPane(layoutDesktop) }, 960, 1200)
+	defer tt.Close()
+	settleFrames(tt)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+
+	// 1. Finished turns show timing immediately (even without hover), including cancelled and failed turns.
+	for _, want := range []string{wantDoneEN, wantCancelEN, wantFailEN} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected finished turn timing %q in transcript, texts=%v", want, tt.Texts())
+		}
+	}
+	// Verify turn-done timing appears only once (on the final assistant reply, not on a1-first).
+	doneCount := 0
+	for _, txt := range tt.Texts() {
+		if txt == wantDoneEN {
+			doneCount++
+		}
+	}
+	if doneCount != 1 {
+		t.Fatalf("expected %q exactly once on final assistant reply, got %d", wantDoneEN, doneCount)
+	}
+	// Active turn shows live progress elapsed ("0s") and does NOT show a finish time.
+	activeFinish := formatTurnTiming(sess.TurnTimings["turn-active"], LangEN)
+	if tt.HasText(activeFinish) {
+		t.Fatalf("active running turn must not display finish time %q", activeFinish)
+	}
+	if !tt.HasText("0s") {
+		t.Fatalf("expected live turn progress elapsed while running, texts=%v", tt.Texts())
+	}
+
+	// 2. Hovering the final completed assistant message reveals timestamp alongside the turn timing.
+	finalRect, ok := tt.Find("Final completed answer")
+	if !ok {
+		t.Fatal("missing final completed assistant message")
+	}
+	tt.MoveTo(finalRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText(wantStampEN) || !tt.HasText(wantDoneEN) {
+		t.Fatalf("expected both timestamp %q and turn timing %q on hover, texts=%v", wantStampEN, wantDoneEN, tt.Texts())
+	}
+
+	// 3. Narrow mobile and dark theme checks: single line, no overflow beyond viewport bounds.
+	for _, tc := range []struct {
+		name  string
+		lang  Lang
+		theme ThemeMode
+		w, h  float32
+	}{
+		{name: "mobile-390-zh-light", lang: LangZH, theme: ThemeLight, w: 390, h: 1200},
+		{name: "mobile-320-en-dark", lang: LangEN, theme: ThemeDark, w: 320, h: 1200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: tc.lang, Theme: tc.theme})
+			ms := mApp.activeSess.Peek()
+			ms.State = client.SessionIdle
+			ms.ActiveTurnID = ""
+			ms.TurnTimings = map[string]client.TurnTiming{
+				"turn-done": {State: protocol.TurnCompleted, CreatedAt: doneStart, CompletedAt: doneEnd},
+			}
+			mApp.setActiveSession(ms)
+			mApp.setTranscriptRows([]*transcriptRow{
+				newTranscriptRow(client.Item{ID: "u1", TurnID: "turn-done", Kind: client.ItemUserMessage, Markdown: "Question", CreatedAt: doneStart}),
+				newTranscriptRow(client.Item{ID: "a1", TurnID: "turn-done", Kind: client.ItemAssistantMessage, Markdown: "Completed reply", CreatedAt: doneEnd}),
+			})
+			mtt := newUITester(t, func() { mApp.transcriptPane(layoutMobile) }, tc.w, tc.h)
+			defer mtt.Close()
+			settleFrames(mtt)
+			mtt.Advance(500 * time.Millisecond)
+			settleFrames(mtt)
+
+			wantTiming := formatTurnTiming(ms.TurnTimings["turn-done"], tc.lang)
+			timingRect, ok := mtt.Find(wantTiming)
+			if !ok {
+				t.Fatalf("missing turn timing %q in %s, texts=%v", wantTiming, tc.name, mtt.Texts())
+			}
+			if timingRect.X < 0 || timingRect.X+timingRect.W > tc.w+0.5 {
+				t.Fatalf("turn timing overflowed viewport %.0f: rect=%+v", tc.w, timingRect)
+			}
+			if timingRect.H > 24 {
+				t.Fatalf("turn timing wrapped onto multiple lines: rect=%+v", timingRect)
+			}
+			copyRect, ok := mtt.Find(mApp.strPeek().CopyMessage)
+			if !ok {
+				t.Fatalf("missing copy button in %s", tc.name)
+			}
+			if copyRect.X+copyRect.W > tc.w+0.5 {
+				t.Fatalf("copy button overflowed viewport %.0f: rect=%+v", tc.w, copyRect)
+			}
+			if u := mtt.Untracked(); len(u) > 0 {
+				t.Fatalf("unexpected untracked reads in %s: %v", tc.name, u)
+			}
+			assertNoFloatingOwnedWrites(t, mtt)
+		})
+	}
+
+	// 4. End-to-end MockClient turn completion & cancellation via live events.
+	t.Run("mock-live-complete-and-cancel", func(t *testing.T) {
+		hasSubstr := func(tester *myui.Tester, sub string) bool {
+			for _, txt := range tester.Texts() {
+				if strings.Contains(txt, sub) {
+					return true
+				}
+			}
+			return false
+		}
+		mc := client.NewMockClient(client.MockOptions{StreamInterval: 10 * time.Millisecond})
+		mApp := NewApp(mc, Options{Lang: LangEN, Theme: ThemeLight})
+		mtt := newUITester(t, mApp.View, 1160, 760)
+		defer mtt.Close()
+		settleFrames(mtt)
+
+		// Open the completed Codex mock session: its seeded 2m 13s turn timing should be visible immediately.
+		mApp.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
+		settleFrames(mtt)
+		mtt.Advance(500 * time.Millisecond)
+		settleFrames(mtt)
+		if !hasSubstr(mtt, "2m 13s · finished at ") {
+			t.Fatalf("expected seeded 2m 13s turn timing on sess-codex-stream, texts=%v", mtt.Texts())
+		}
+
+		// Start a new turn: once completed, finish time appears on its reply.
+		key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+		if err := mc.SendMessage(context.Background(), key, "Live timing check", client.SendOptions{}); err != nil {
+			t.Fatalf("SendMessage: %v", err)
+		}
+		waitForUI(t, mtt, 2*time.Second, "mock turn completes", func() bool {
+			return mApp.activeSess.Peek().State == client.SessionIdle && len(mApp.activeSess.Peek().TurnTimings) >= 2
+		})
+		mtt.Advance(600 * time.Millisecond)
+		settleFrames(mtt)
+		if !hasSubstr(mtt, " · finished at ") {
+			t.Fatalf("expected completed live mock turn timing, texts=%v", mtt.Texts())
+		}
+
+		// Start another turn and cancel mid-stream: cancelled timing must appear.
+		if err := mc.SendMessage(context.Background(), key, "Cancel timing check", client.SendOptions{}); err != nil {
+			t.Fatalf("SendMessage cancel: %v", err)
+		}
+		waitForUI(t, mtt, 2*time.Second, "mock turn enters running state", func() bool {
+			return mApp.activeSess.Peek().State == client.SessionRunning && mApp.activeSess.Peek().ActiveTurnID != ""
+		})
+		if err := mc.CancelTurn(context.Background(), key); err != nil {
+			t.Fatalf("CancelTurn: %v", err)
+		}
+		waitForUI(t, mtt, 2*time.Second, "mock turn cancels with timing", func() bool {
+			s := mApp.activeSess.Peek()
+			if s.State != client.SessionIdle {
+				return false
+			}
+			for _, tm := range s.TurnTimings {
+				if tm.State == protocol.TurnCancelled {
+					return true
+				}
+			}
+			return false
+		})
+		mtt.Advance(600 * time.Millisecond)
+		settleFrames(mtt)
+		if !hasSubstr(mtt, " · cancelled at ") {
+			t.Fatalf("expected cancelled mock turn timing, texts=%v", mtt.Texts())
+		}
+		if u := mtt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		assertNoFloatingOwnedWrites(t, mtt)
+	})
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
 func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH, Theme: ThemeLight})
 	const windowHeight = 820

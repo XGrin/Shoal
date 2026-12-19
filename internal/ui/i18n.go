@@ -3,8 +3,10 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 )
 
 // Lang identifies the active display language.
@@ -784,6 +786,37 @@ func workingElapsed(seconds int, lang Lang) string {
 		return fmt.Sprintf("%d分%d秒", m, sec)
 	}
 	return fmt.Sprintf("%d秒", sec)
+}
+
+func formatTurnTiming(t client.TurnTiming, lang Lang) string {
+	if t.CreatedAt.IsZero() || t.CompletedAt.IsZero() {
+		return ""
+	}
+	seconds := max(0, int(t.CompletedAt.Sub(t.CreatedAt)/time.Second))
+	elapsed := workingElapsed(seconds, lang)
+	doneLocal := t.CompletedAt.Local()
+	if lang == LangZH {
+		verb := "完成于"
+		switch t.State {
+		case protocol.TurnCancelled:
+			verb = "取消于"
+		case protocol.TurnFailed:
+			verb = "失败于"
+		case protocol.TurnInterrupted:
+			verb = "中断于"
+		}
+		return fmt.Sprintf("%s · %s %s", elapsed, verb, doneLocal.Format("15:04"))
+	}
+	verb := "finished at"
+	switch t.State {
+	case protocol.TurnCancelled:
+		verb = "cancelled at"
+	case protocol.TurnFailed:
+		verb = "failed at"
+	case protocol.TurnInterrupted:
+		verb = "interrupted at"
+	}
+	return fmt.Sprintf("%s · %s %s", elapsed, verb, doneLocal.Format("3:04 PM"))
 }
 
 // Sidebar labels follow the LangZH, LangEN order.

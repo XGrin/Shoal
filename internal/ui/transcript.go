@@ -772,11 +772,36 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					if notice.IsError {
 						textCol = s.Palette.Danger
 					}
-					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Padding(2, 0)).Children(func() {
-						myui.Text(notice.Title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol))
-						if notice.Detail != "" {
-							myui.Text("· "+notice.Detail).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+					noticeTiming := func() string {
+						timing, ok := a.turnTimingForRow(r)
+						if !ok {
+							return ""
 						}
+						return formatTurnTiming(timing, a.lang.Get())
+					}
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
+						s.Align(s.Center), s.Gap(6), s.Padding(2, 0), s.Overflow(s.Clip),
+					).Children(func() {
+						myui.Text(notice.Title).Style(
+							s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol),
+							s.MaxLines(1), s.NoShrink(true),
+						)
+						if notice.Detail != "" {
+							myui.Text("· "+notice.Detail).Style(
+								s.FontSize(12), s.TextColor(colTextTertiary),
+								s.MaxLines(1), s.MinWidth(0), s.Shrink(2),
+							)
+						}
+						myui.Show(func() bool { return noticeTiming() != "" }, func() {
+							myui.Text("·").Style(
+								s.FontSize(12), s.TextColor(colTextTertiary), s.Opacity(0.75), s.NoShrink(true),
+							)
+							myui.Text(noticeTiming).Style(
+								s.FontSize(12), s.TextColor(colTextTertiary),
+								s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+							)
+						})
 					})
 				}
 			}
@@ -1657,9 +1682,62 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 	})
 }
 
+// turnTimingForRow returns the Engine-authoritative turn timing to display on r:
+// the final assistant reply of a finished turn, or the final terminal status notice
+// when a cancelled/failed/interrupted turn produced no assistant reply.
+func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
+	if r == nil || r.turnID == "" {
+		return client.TurnTiming{}, false
+	}
+	sess := a.activeSess.Get()
+	if r.turnID == sess.ActiveTurnID {
+		return client.TurnTiming{}, false
+	}
+	timing, ok := sess.TurnTimings[r.turnID]
+	if !ok || timing.CreatedAt.IsZero() || timing.CompletedAt.IsZero() {
+		return client.TurnTiming{}, false
+	}
+	rows := a.rows.Get()
+	switch r.kind {
+	case client.ItemAssistantMessage:
+		for i := len(rows) - 1; i >= 0; i-- {
+			if rows[i].turnID == r.turnID && rows[i].kind == client.ItemAssistantMessage {
+				return timing, rows[i] == r
+			}
+		}
+		return client.TurnTiming{}, false
+	case client.ItemStatusNotice:
+		if r.delegation {
+			return client.TurnTiming{}, false
+		}
+		if _, _, ok := r.providerSwitch(); ok {
+			return client.TurnTiming{}, false
+		}
+		var lastNotice *transcriptRow
+		for _, row := range rows {
+			if row.turnID != r.turnID {
+				continue
+			}
+			if row.kind == client.ItemAssistantMessage {
+				return client.TurnTiming{}, false
+			}
+			if row.kind == client.ItemStatusNotice && !row.delegation {
+				if _, _, isSwitch := row.providerSwitch(); !isSwitch {
+					lastNotice = row
+				}
+			}
+		}
+		return timing, lastNotice == r
+	default:
+		return client.TurnTiming{}, false
+	}
+}
+
 // renderMessageActionStrip renders Zeron's hover-revealed message footer lane (ds/transcript.luau `strip`):
 // a fixed-height lane below user and assistant messages containing the muted timestamp (55% opacity)
 // and a 24x24 copy button with 1.2s checkmark feedback, hidden while streaming to avoid layout shift.
+// On the final assistant message of a finished turn, the Engine-authoritative duration and finish time
+// remain visible at the start of the lane alongside the timestamp and copy action.
 func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
 	copied, triggerCopy := newCopyFeedback()
 	copyMessage := func() {
@@ -1678,26 +1756,50 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 	if alignEnd {
 		justify = s.End
 	}
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Width(s.Fill),
-		s.Height(30), s.Padding(6, 0, 0, 0),
-		s.Align(s.Center), s.Justify(justify),
-	).Children(func() {
-		visible := func() bool {
-			if !r.done.Get() {
-				return false
-			}
-			if revealed != nil && !revealed.Get() {
-				return false
-			}
-			if r.createdAt.IsZero() && strings.TrimSpace(r.text.Get()) == "" {
-				return false
-			}
-			return hovered.Get() || copied.Get() || alwaysVisible
+	ready := func() bool {
+		if !r.done.Get() {
+			return false
 		}
-		myui.Show(visible, func() {
+		return revealed == nil || revealed.Get()
+	}
+	turnTimingText := func() string {
+		if alignEnd || !ready() {
+			return ""
+		}
+		timing, ok := a.turnTimingForRow(r)
+		if !ok {
+			return ""
+		}
+		return formatTurnTiming(timing, a.lang.Get())
+	}
+	hasTurnTiming := func() bool {
+		return turnTimingText() != ""
+	}
+	showHoverControls := func() bool {
+		if !ready() {
+			return false
+		}
+		if r.createdAt.IsZero() && strings.TrimSpace(r.text.Get()) == "" {
+			return false
+		}
+		return hovered.Get() || copied.Get() || alwaysVisible
+	}
+
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
+		s.Height(30), s.Padding(6, 0, 0, 0),
+		s.Align(s.Center), s.Justify(justify), s.Gap(6), s.Overflow(s.Clip),
+	).Children(func() {
+		myui.Show(hasTurnTiming, func() {
+			myui.Text(turnTimingText).Style(
+				s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+			)
+		})
+		myui.Show(showHoverControls, func() {
 			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+				s.MinWidth(0), s.Shrink(2), s.Overflow(s.Clip),
 				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
 				myui.Animate(&myui.Transition{
 					Animation: myui.Animation{Duration: 150 * time.Millisecond},
@@ -1705,10 +1807,16 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 				}),
 			).Children(func() {
 				if !r.createdAt.IsZero() {
+					myui.Show(hasTurnTiming, func() {
+						myui.Text("·").Style(
+							s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.45), s.NoShrink(true),
+						)
+					})
 					myui.Text(func() string {
 						return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
 					}).Style(
-						s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55), s.NoShrink(true),
+						s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+						s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 					)
 				}
 				myui.Show(func() bool { return strings.TrimSpace(r.text.Get()) != "" }, func() {
