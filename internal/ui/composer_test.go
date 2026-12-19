@@ -1467,7 +1467,7 @@ func TestComposerEscapeCancelsRunningTurn(t *testing.T) {
 
 	// 2. Modified or auto-repeated Escape keys are ignored.
 	focusComposer()
-	for _, mods := range []myui.Modifiers{myui.Shift, myui.Cmd, myui.Ctrl, myui.Alt} {
+	for _, mods := range []myui.Modifiers{myui.Shift, myui.Cmd, myui.Ctrl, myui.Alt, myui.Cmd | myui.Shift} {
 		tt.Key(mods, myui.KeyEscape)
 		assertNoCancel(fmt.Sprintf("modified escape mods=%v", mods))
 	}
@@ -1516,13 +1516,21 @@ func TestComposerEscapeCancelsRunningTurn(t *testing.T) {
 		assertNoCancel(tc.name + " repeat escape right after menu closed")
 	}
 
-	// 5. IME composition active: Escape does not cancel the turn.
+	// 5. IME composition active or just ended (macOS unmarkText followed immediately
+	// by doCommandBySelector: re-dispatching Escape): Escape does not cancel the turn.
 	app.draft.Set("")
 	settleFrames(tt)
 	tt.Compose("ni", 2)
 	tt.Key(0, myui.KeyEscape)
 	assertNoCancel("IME composing escape")
 	tt.Compose("", 0)
+	tt.Key(0, myui.KeyEscape)
+	assertNoCancel("IME immediate post-unmark Escape")
+	// After composition ends without a re-dispatched Escape, the guard expires so a later Escape works.
+	tt.Compose("ni", 2)
+	tt.Compose("", 0)
+	tt.Advance(imeEscapeGuardWindow + 10*time.Millisecond)
+	settleFrames(tt)
 
 	// 6. Overlay prompt/menu open while composer still holds focus: Escape dismisses overlay first.
 	app.projectTrustAsk.Set(projectTrustAsk{HostID: sess.HostID, WorkspaceID: sess.WorkspaceID, Name: "Shoal"})
@@ -1552,6 +1560,19 @@ func TestComposerEscapeCancelsRunningTurn(t *testing.T) {
 	if got := app.draft.Peek(); got != "上一条提示词" {
 		t.Fatalf("expected RestoreOnCancel to restore prompt, got %q", got)
 	}
+
+	// 8. Re-dispatched post-unmark Escape is consumed once, so a deliberate second Escape cancels immediately.
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-esc-2"
+	app.setActiveSession(sess)
+	app.draft.Set("")
+	focusComposer()
+	tt.Compose("ni", 2)
+	tt.Compose("", 0)
+	tt.Key(0, myui.KeyEscape)
+	tt.Key(0, myui.KeyEscape)
+	waitCancel("second escape after IME cancel", sess.Key())
 }
 
 func TestSideChatComposerEscapeCancelsRunningTurn(t *testing.T) {
