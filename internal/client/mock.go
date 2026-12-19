@@ -34,6 +34,10 @@ type MockOptions struct {
 	// trust decision; nil asks for none. A project with a recorded decision
 	// never asks, whatever the hook says.
 	ProjectTrustCheck func(hostID string, params protocol.ProjectTrustCheckParams) protocol.ProjectTrustStatus
+	// IncludeResumeFixtures leaves sess-remote-edge without a ProviderSessionID
+	// and adds a generic ACP session so -mock verification can reach both disabled
+	// resume-command menu states without altering the default mock dataset.
+	IncludeResumeFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -519,7 +523,13 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	}
 
 	if opts.Provider != "" {
+		if s.Provider != opts.Provider {
+			s.ProviderSessionID = ""
+		}
 		s.Provider = opts.Provider
+	}
+	if s.ProviderSessionID == "" {
+		s.ProviderSessionID = mockProviderSessionID(s.Provider, s.ID)
 	}
 	if opts.Model != "" {
 		s.Model = opts.Model
@@ -990,6 +1000,21 @@ func splitChunks(s string, maxRunes int) []string {
 	return out
 }
 
+func mockProviderSessionID(provider Provider, sessionID string) string {
+	switch provider {
+	case ProviderCodex:
+		return "thread_" + sessionID
+	case ProviderClaude:
+		return "claude_" + sessionID
+	case ProviderPi:
+		return "/tmp/pi-" + sessionID + ".jsonl"
+	case ProviderACP:
+		return "acp_" + sessionID
+	default:
+		return ""
+	}
+}
+
 func buildMockReply(host Host, s *Session, prompt string) string {
 	return fmt.Sprintf(
 		"已在 **%s**（`%s` · `%s`）收到请求：\n\n"+
@@ -1111,20 +1136,21 @@ func (m *MockClient) seed() {
 	// 1. Primary local session: Markdown + collapsible tool cards + pending approval + Diffs.
 	addSess(
 		&Session{
-			ID:             "sess-shoal-ui",
-			HostID:         "local-mac",
-			WorkspaceID:    "ws-shoal",
-			Branch:         "main",
-			Title:          "原生界面主题与自适应布局",
-			Provider:       ProviderClaude,
-			Model:          "claude-sonnet-4.6",
-			PermissionMode: PermAsk,
-			State:          SessionWaitingApproval,
-			ActiveTurnID:   "t-1",
-			ElapsedLabel:   "2m",
-			CreatedAt:      now.Add(-2 * time.Minute),
-			UpdatedAt:      now.Add(-2 * time.Minute),
-			Draft:          "",
+			ID:                "sess-shoal-ui",
+			HostID:            "local-mac",
+			WorkspaceID:       "ws-shoal",
+			Branch:            "main",
+			Title:             "原生界面主题与自适应布局",
+			Provider:          ProviderClaude,
+			ProviderSessionID: "claude-sess-shoal-ui",
+			Model:             "claude-sonnet-4.6",
+			PermissionMode:    PermAsk,
+			State:             SessionWaitingApproval,
+			ActiveTurnID:      "t-1",
+			ElapsedLabel:      "2m",
+			CreatedAt:         now.Add(-2 * time.Minute),
+			UpdatedAt:         now.Add(-2 * time.Minute),
+			Draft:             "",
 		},
 		[]*Item{
 			{
@@ -1223,19 +1249,20 @@ func (m *MockClient) seed() {
 	// 2. Codex interactive streaming session.
 	addSess(
 		&Session{
-			ID:             "sess-codex-stream",
-			HostID:         "local-mac",
-			WorkspaceID:    "ws-shoal",
-			Branch:         "main",
-			Title:          "Codex 流式输出与取消验证",
-			Provider:       ProviderCodex,
-			Model:          "gpt-5.4",
-			PermissionMode: PermWorkspaceWrite,
-			State:          SessionIdle,
-			ElapsedLabel:   "14m",
-			CreatedAt:      now.Add(-14 * time.Minute),
-			UpdatedAt:      now.Add(-14 * time.Minute),
-			Draft:          "帮我检查列表虚拟化与中文输入法组合提交",
+			ID:                "sess-codex-stream",
+			HostID:            "local-mac",
+			WorkspaceID:       "ws-shoal",
+			Branch:            "main",
+			Title:             "Codex 流式输出与取消验证",
+			Provider:          ProviderCodex,
+			ProviderSessionID: "thread_codex_stream",
+			Model:             "gpt-5.4",
+			PermissionMode:    PermWorkspaceWrite,
+			State:             SessionIdle,
+			ElapsedLabel:      "14m",
+			CreatedAt:         now.Add(-14 * time.Minute),
+			UpdatedAt:         now.Add(-14 * time.Minute),
+			Draft:             "帮我检查列表虚拟化与中文输入法组合提交",
 		},
 		[]*Item{
 			{
@@ -1296,18 +1323,19 @@ func (m *MockClient) seed() {
 	}
 	addSess(
 		&Session{
-			ID:             "sess-long-history",
-			HostID:         "local-mac",
-			WorkspaceID:    "ws-infra",
-			Branch:         "feat/ui",
-			Title:          "1000 条长会话虚拟化样本",
-			Provider:       ProviderClaude,
-			Model:          "claude-sonnet-4.6",
-			PermissionMode: PermReadOnly,
-			State:          SessionIdle,
-			ElapsedLabel:   "1h",
-			CreatedAt:      now.Add(-1 * time.Hour),
-			UpdatedAt:      now.Add(-1 * time.Hour),
+			ID:                "sess-long-history",
+			HostID:            "local-mac",
+			WorkspaceID:       "ws-infra",
+			Branch:            "feat/ui",
+			Title:             "1000 条长会话虚拟化样本",
+			Provider:          ProviderClaude,
+			ProviderSessionID: "claude-sess-long-history",
+			Model:             "claude-sonnet-4.6",
+			PermissionMode:    PermReadOnly,
+			State:             SessionIdle,
+			ElapsedLabel:      "1h",
+			CreatedAt:         now.Add(-1 * time.Hour),
+			UpdatedAt:         now.Add(-1 * time.Hour),
 		},
 		longItems,
 		nil,
@@ -1316,19 +1344,20 @@ func (m *MockClient) seed() {
 	// 4. Remote Linux Engine session (isolated under nas-linux).
 	addSess(
 		&Session{
-			ID:             "sess-remote-edge",
-			HostID:         "nas-linux",
-			WorkspaceID:    "ws-edge",
-			Branch:         "release/2.4",
-			Title:          "WSS 证书轮换与断线补齐",
-			Provider:       ProviderCodex,
-			Model:          "gpt-5.4",
-			PermissionMode: PermAsk,
-			State:          SessionIdle,
-			ElapsedLabel:   "6m",
-			CreatedAt:      now.Add(-6 * time.Minute),
-			UpdatedAt:      now.Add(-6 * time.Minute),
-			Draft:          "检查 systemd 服务重启后的事件游标恢复",
+			ID:                "sess-remote-edge",
+			HostID:            "nas-linux",
+			WorkspaceID:       "ws-edge",
+			Branch:            "release/2.4",
+			Title:             "WSS 证书轮换与断线补齐",
+			Provider:          ProviderCodex,
+			ProviderSessionID: "thread_remote_edge",
+			Model:             "gpt-5.4",
+			PermissionMode:    PermAsk,
+			State:             SessionIdle,
+			ElapsedLabel:      "6m",
+			CreatedAt:         now.Add(-6 * time.Minute),
+			UpdatedAt:         now.Add(-6 * time.Minute),
+			Draft:             "检查 systemd 服务重启后的事件游标恢复",
 		},
 		[]*Item{
 			{
@@ -1377,4 +1406,28 @@ func (m *MockClient) seed() {
 			},
 		},
 	)
+
+	if m.opts.IncludeResumeFixtures {
+		if s := m.sessions[SessionKey{HostID: "nas-linux", SessionID: "sess-remote-edge"}]; s != nil {
+			s.ProviderSessionID = ""
+		}
+		addSess(
+			&Session{
+				ID:                "sess-acp-generic",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "main",
+				Title:             "通用 ACP 会话",
+				Provider:          ProviderACP,
+				ProviderSessionID: "acp-99",
+				PermissionMode:    PermAsk,
+				State:             SessionIdle,
+				ElapsedLabel:      "10m",
+				CreatedAt:         now.Add(-10 * time.Minute),
+				UpdatedAt:         now.Add(-10 * time.Minute),
+			},
+			nil,
+			nil,
+		)
+	}
 }

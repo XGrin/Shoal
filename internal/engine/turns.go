@@ -546,6 +546,13 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 			_ = ps.Close()
 			return nil, fmt.Errorf("record Agent thread: %w", err)
 		}
+		if pid != "" {
+			e.publishProviderSession(sess.ID)
+		}
+	} else if nativeID != "" {
+		// Switching back to a previously used provider (A -> B -> A) clears the client's
+		// cached ProviderSessionID on turn.accepted; republish so the resumed ID syncs live.
+		e.publishProviderSession(sess.ID)
 	}
 
 	if fresh && sess.Usage.Valid() {
@@ -615,6 +622,23 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 	return ls, nil
 }
 
+func (e *Engine) publishProviderSession(sessionID string) {
+	sess, err := e.store.GetSession(sessionID)
+	if err != nil {
+		return
+	}
+	sess = e.withBranch(sess)
+	if raw, err := json.Marshal(sess); err == nil {
+		e.publishHost(protocol.SessionEvent{
+			Kind:      protocol.EventSessionSummary,
+			SessionID: sess.ID,
+			Seq:       sess.LastSeq,
+			Payload:   raw,
+			Timestamp: time.Now().UTC(),
+		})
+	}
+}
+
 func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 	defer close(ls.done)
 	defer e.dropLiveSession(ls.sessionID, ls)
@@ -628,8 +652,12 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 		switch ev.Kind {
 		case harness.EventSessionReady:
 			if ev.ProviderSessionID != "" {
-				if err := e.store.RecordProviderThread(ls.sessionID, ls.provider, ev.ProviderSessionID, false); err != nil && turnID != "" {
-					e.failTurn(ls, ls.sessionID, turnID, fmt.Sprintf("record Agent thread: %v", err))
+				if err := e.store.RecordProviderThread(ls.sessionID, ls.provider, ev.ProviderSessionID, false); err != nil {
+					if turnID != "" {
+						e.failTurn(ls, ls.sessionID, turnID, fmt.Sprintf("record Agent thread: %v", err))
+					}
+				} else {
+					e.publishProviderSession(ls.sessionID)
 				}
 			}
 

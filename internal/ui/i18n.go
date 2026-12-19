@@ -823,6 +823,7 @@ var (
 	sideProvider               = [2]string{"提供方", "Provider"}
 	sidePullRequests           = [2]string{"拉取请求", "Pull requests"}
 	sideRemoveSection          = [2]string{"移除分区", "Remove section"}
+	sideResumeCommand          = [2]string{"继续会话的命令", "Resume command"}
 	sideReviewsUnavailable     = [2]string{"当前项目没有可用的拉取请求页面", "No pull request page available for this project"}
 	sideSectionAlreadyExists   = [2]string{"分区已存在", "Section already exists"}
 	sideShow                   = [2]string{"显示", "Show"}

@@ -266,3 +266,79 @@ func TestReasoningEffortFollowsEventsAndSurvivesStaleDirectory(t *testing.T) {
 		t.Fatalf("session.updated did not carry the stored level: evs=%+v resync=%v", evs, resync)
 	}
 }
+
+func TestProviderSessionIDFollowsEventsAndProviderSwitch(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(HostConfig{ID: "h1", Name: "H1", Kind: HostLocal})
+	c.mu.Lock()
+	hc := c.hosts["h1"]
+	hc.sessions["s1"] = &sessionCache{
+		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", Title: "Current Title"},
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{},
+		lastAppliedSeq:   4,
+		titleSeq:         4,
+	}
+	c.mu.Unlock()
+
+	// RecordProviderThread publishes a summary at the turn's seq (<= lastAppliedSeq) without
+	// advancing last_seq. It updates ProviderSessionID without regressing newer title/model.
+	sumPayload, _ := json.Marshal(protocol.Session{
+		ID:                "s1",
+		Provider:          ProviderCodex,
+		ProviderSessionID: "th-codex-1",
+		Model:             "stale-model",
+		Title:             "Stale Title",
+	})
+	evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionSummary, SessionID: "s1", Seq: 3, Payload: sumPayload,
+	})
+	if resync || len(evs) != 1 {
+		t.Fatalf("expected provider session summary update, got evs=%+v resync=%v", evs, resync)
+	}
+	if evs[0].Session.ProviderSessionID != "th-codex-1" || evs[0].Session.Title != "Current Title" || evs[0].Session.Model != "gpt-5.4" {
+		t.Fatalf("unexpected session after provider summary: %+v", evs[0].Session)
+	}
+
+	// Stale directory listing (seq 2 < providerSeq 3) must not erase the recorded ProviderSessionID.
+	c.mu.Lock()
+	hc.sessions["s1"].mergeDirectorySession(Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", Title: "Current Title"}, 2)
+	got := hc.sessions["s1"].session
+	c.mu.Unlock()
+	if got.ProviderSessionID != "th-codex-1" {
+		t.Fatalf("stale directory erased ProviderSessionID: %q", got.ProviderSessionID)
+	}
+
+	// Switching provider on turn.accepted clears the previous provider's session ID.
+	accPayload, _ := json.Marshal(map[string]any{
+		"turn": protocol.Turn{ID: "t2", Provider: ProviderClaude}, "model": "claude-sonnet-4.6",
+	})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventTurnAccepted, SessionID: "s1", TurnID: "t2", Seq: 5, Payload: accPayload,
+	})
+	if resync || len(evs) != 1 || evs[0].Session.Provider != ProviderClaude || evs[0].Session.ProviderSessionID != "" {
+		t.Fatalf("provider switch did not clear previous ProviderSessionID: evs=%+v resync=%v", evs, resync)
+	}
+
+	// Late summary from the old provider (seq 3 < providerSeq 5) is ignored.
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionSummary, SessionID: "s1", Seq: 3, Payload: sumPayload,
+	})
+	if resync || len(evs) != 0 {
+		t.Fatalf("late old-provider summary should be ignored, got evs=%+v resync=%v", evs, resync)
+	}
+
+	// Summary from the new provider populates the new ProviderSessionID.
+	claudeSum, _ := json.Marshal(protocol.Session{
+		ID:                "s1",
+		Provider:          ProviderClaude,
+		ProviderSessionID: "claude-sess-2",
+	})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionSummary, SessionID: "s1", Seq: 5, Payload: claudeSum,
+	})
+	if resync || len(evs) != 1 || evs[0].Session.ProviderSessionID != "claude-sess-2" {
+		t.Fatalf("new provider summary failed: evs=%+v resync=%v", evs, resync)
+	}
+}

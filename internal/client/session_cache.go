@@ -722,6 +722,9 @@ func (sc *sessionCache) preserveNewerMeta(next Session, seq int64) Session {
 		next.PermissionMode = sc.session.PermissionMode
 		next.ReasoningEffort = sc.session.ReasoningEffort
 	}
+	if seq < sc.providerSeq && next.Provider == sc.session.Provider && sc.session.ProviderSessionID != "" {
+		next.ProviderSessionID = sc.session.ProviderSessionID
+	}
 	return next
 }
 
@@ -731,6 +734,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		return
 	}
 	titleSeq := snap.LastSeq
+	providerSeq := snap.LastSeq
 	var (
 		prevItems   []*Item
 		prevOldest  int64
@@ -754,6 +758,9 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		}
 		sess = existing.mergeDirectorySession(sess, snap.LastSeq)
 		titleSeq = existing.titleSeq
+		if existing.providerSeq > providerSeq {
+			providerSeq = existing.providerSeq
+		}
 		failedSeq = existing.failedSeq
 		failedUpTo = existing.failedUpTo
 		failedErr = existing.failedErr
@@ -809,6 +816,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		loaded:           true,
 		lastAppliedSeq:   snap.LastSeq,
 		titleSeq:         titleSeq,
+		providerSeq:      providerSeq,
 		failedSeq:        failedSeq,
 		failedUpTo:       failedUpTo,
 		failedErr:        failedErr,
