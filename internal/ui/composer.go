@@ -174,6 +174,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					end := len([]rune(a.draft.Peek()))
 					a.insertChat(a.composerEl, key, end, end)
 				})
+				cardEl.OnKey(a.composerEscapeKey)
 				size := cardEl.Size()
 				cardEl.Children(func() {
 					myui.DynamicOn(a.activeSessionProjectRemoved, func(removed bool) {

@@ -565,6 +565,34 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 	}()
 }
 
+// composerEscapeKey cancels an active turn when Escape bubbles past the focused
+// composer TextArea (after completion menu handling in OnTextKey), using KeyEvent
+// so modifier chords and auto-repeat presses are ignored like approvalKey.
+func (a *App) composerEscapeKey(k myui.KeyEvent) bool {
+	if k.Key != myui.KeyEscape || k.Mods != 0 || k.Repeat {
+		return false
+	}
+	if a.composerEl == nil || !a.composerEl.Valid() || !a.composerEl.Focused() || a.composerEl.Composing() {
+		return false
+	}
+	if a.projectTrustAsk.Peek() != (projectTrustAsk{}) ||
+		a.paletteOpen.Peek() || a.locationMenuOpen.Peek() || a.modelMenuOpen.Peek() || a.permMenuOpen.Peek() {
+		return false
+	}
+	shell := a.shellApp()
+	if shell != a && shell.paletteOpen.Peek() {
+		return false
+	}
+	if shell.pendingWebLink.Peek() != (webLinkConfirm{}) {
+		return false
+	}
+	if !a.parentRunningPeek() {
+		return false
+	}
+	a.cancelTurn()
+	return true
+}
+
 func (a *App) cancelTurn() {
 	key := a.activeKey.Peek()
 	if key.SessionID == "" {

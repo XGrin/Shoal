@@ -1383,3 +1383,256 @@ func TestReadAttachmentFiles(t *testing.T) {
 		}
 	}
 }
+
+type escapeCancelClient struct {
+	*panelTester
+	cancels chan client.SessionKey
+}
+
+func (c *escapeCancelClient) CancelTurn(ctx context.Context, key client.SessionKey) error {
+	c.cancels <- key
+	return c.panelTester.CancelTurn(ctx, key)
+}
+
+func TestComposerEscapeCancelsRunningTurn(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	c := &escapeCancelClient{
+		panelTester: newPanelTester(mock),
+		cancels:     make(chan client.SessionKey, 8),
+	}
+	prefs := client.DefaultAppPrefs()
+	prefs.RestoreOnCancel = true
+	app := NewApp(c, Options{
+		Lang:        LangZH,
+		GetAppPrefs: func() client.AppPrefs { return prefs },
+	})
+	tt := newUITester(t, app.View, 1180, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	focusComposer := func() {
+		t.Helper()
+		if err := tt.Focus("Message composer"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		settleFrames(tt)
+	}
+	assertNoCancel := func(step string) {
+		t.Helper()
+		settleFrames(tt)
+		select {
+		case got := <-c.cancels:
+			t.Fatalf("%s: unexpected CancelTurn(%v)", step, got)
+		default:
+		}
+	}
+	waitCancel := func(step string, want client.SessionKey) {
+		t.Helper()
+		var got client.SessionKey
+		var ok bool
+		waitForUI(t, tt, 2*time.Second, step, func() bool {
+			select {
+			case got = <-c.cancels:
+				ok = true
+				return true
+			default:
+				return false
+			}
+		})
+		settleFrames(tt)
+		if !ok || got != want {
+			t.Fatalf("%s: CancelTurn key = %v, want %v", step, got, want)
+		}
+		assertNoCancel(step + " extra call")
+	}
+
+	// 1. Idle session: Escape does nothing.
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionIdle
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	focusComposer()
+	tt.Key(0, myui.KeyEscape)
+	assertNoCancel("idle session")
+
+	// Switch session to running with a user prompt to verify RestoreOnCancel too.
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-esc"
+	app.setActiveSession(sess)
+	app.setTranscriptRows([]*transcriptRow{
+		newTranscriptRow(client.Item{ID: "u-esc", TurnID: "turn-esc", Kind: client.ItemUserMessage, Markdown: "上一条提示词"}),
+	})
+	settleFrames(tt)
+
+	// 2. Modified or auto-repeated Escape keys are ignored.
+	focusComposer()
+	for _, mods := range []myui.Modifiers{myui.Shift, myui.Cmd, myui.Ctrl, myui.Alt} {
+		tt.Key(mods, myui.KeyEscape)
+		assertNoCancel(fmt.Sprintf("modified escape mods=%v", mods))
+	}
+	tt.KeyRepeat(0, myui.KeyEscape)
+	assertNoCancel("repeat escape")
+
+	// 3. Focus on another control inside the composer card does not trigger cancel.
+	if err := tt.Focus(app.str().Stop); err != nil {
+		t.Fatalf("focus stop button: %v", err)
+	}
+	settleFrames(tt)
+	if tt.Focused("Message composer") || !tt.Focused(app.str().Stop) {
+		t.Fatal("expected focus to move from composer textarea to stop button")
+	}
+	tt.Key(0, myui.KeyEscape)
+	assertNoCancel("non-textarea focus in composer card")
+
+	// 4. Completion menus (/, @, $) consume Escape without canceling, including a held-key repeat right after closing.
+	focusComposer()
+	for _, tc := range []struct {
+		name   string
+		input  string
+		expect string
+	}{
+		{"slash", "/mod", "/model"},
+		{"mention", "@", "附件"},
+		{"skill", "$", "没有匹配的选项"},
+	} {
+		app.draft.Set("")
+		settleFrames(tt)
+		tt.Type(tc.input)
+		settleFrames(tt)
+		if tc.expect != "" && !tt.HasExactText(tc.expect) {
+			t.Fatalf("%s completion menu did not open for %q", tc.name, tc.input)
+		}
+		tt.Key(0, myui.KeyEscape)
+		tt.Frame()
+		if tc.expect != "" && tt.HasExactText(tc.expect) {
+			t.Fatalf("%s completion menu stayed open after Escape", tc.name)
+		}
+		if app.draft.Peek() != tc.input {
+			t.Fatalf("%s draft changed after Escape: got %q want %q", tc.name, app.draft.Peek(), tc.input)
+		}
+		assertNoCancel(tc.name + " completion menu escape")
+		tt.KeyRepeat(0, myui.KeyEscape)
+		assertNoCancel(tc.name + " repeat escape right after menu closed")
+	}
+
+	// 5. IME composition active: Escape does not cancel the turn.
+	app.draft.Set("")
+	settleFrames(tt)
+	tt.Compose("ni", 2)
+	tt.Key(0, myui.KeyEscape)
+	assertNoCancel("IME composing escape")
+	tt.Compose("", 0)
+
+	// 6. Overlay prompt/menu open while composer still holds focus: Escape dismisses overlay first.
+	app.projectTrustAsk.Set(projectTrustAsk{HostID: sess.HostID, WorkspaceID: sess.WorkspaceID, Name: "Shoal"})
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if app.projectTrustAsk.Peek() != (projectTrustAsk{}) {
+		t.Fatal("expected Escape to dismiss projectTrustAsk")
+	}
+	assertNoCancel("projectTrustAsk open")
+
+	app.modelMenuOpen.Set(true)
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if app.modelMenuOpen.Peek() {
+		t.Fatal("expected Escape to dismiss modelMenuOpen")
+	}
+	assertNoCancel("modelMenuOpen open")
+
+	// 7. Running session, composer focused, no menu open: Escape calls cancelTurn once and restores last prompt.
+	focusComposer()
+	app.draft.Set("")
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	waitCancel("running composer escape", sess.Key())
+	if got := app.draft.Peek(); got != "上一条提示词" {
+		t.Fatalf("expected RestoreOnCancel to restore prompt, got %q", got)
+	}
+}
+
+func TestSideChatComposerEscapeCancelsRunningTurn(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	c := &escapeCancelClient{
+		panelTester: newPanelTester(mock),
+		cancels:     make(chan client.SessionKey, 8),
+	}
+	app := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, app.View, 1360, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	mainKey := app.activeKey.Peek()
+	wsID := app.activeSess.Peek().WorkspaceID
+	side, err := c.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
+	if err != nil {
+		t.Fatalf("CreateSessionAt side: %v", err)
+	}
+	if !app.openChildInPanel(side.Key()) {
+		t.Fatal("expected openChildInPanel side")
+	}
+	settlePanelAnim(tt)
+
+	st := app.panelSessionFor("sess|" + mainKey.HostID + "|" + mainKey.SessionID)
+	tab := st.findSideChat(side.ID)
+	if tab == nil || tab.conversation == nil || tab.conversation.lane == nil {
+		t.Fatal("expected mounted side chat tab with conversationLane")
+	}
+	laneApp := tab.conversation
+	waitForUI(t, tt, 2*time.Second, "side chat lane ready", func() bool {
+		return laneApp.lane.ready.Peek() && laneApp.composerEl != nil && laneApp.composerEl.Valid()
+	})
+	settleFrames(tt)
+
+	// Main session is running while side chat is idle: Escape in side chat composer must not cancel main session.
+	mainSess := app.activeSess.Peek()
+	mainSess.State = client.SessionRunning
+	mainSess.ActiveTurnID = "turn-main"
+	app.setActiveSession(mainSess)
+	sideSess := laneApp.activeSess.Peek()
+	sideSess.State = client.SessionIdle
+	laneApp.setActiveSession(sideSess)
+	laneApp.composerEl.Focus()
+	settleFrames(tt)
+	if !laneApp.composerEl.Focused() {
+		t.Fatal("expected side chat composer to be focused")
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	select {
+	case got := <-c.cancels:
+		t.Fatalf("unexpected CancelTurn(%v) when side chat is idle", got)
+	default:
+	}
+
+	// Side chat running with its composer focused: Escape cancels the side chat turn once.
+	sideSess = laneApp.activeSess.Peek()
+	sideSess.State = client.SessionRunning
+	sideSess.ActiveTurnID = "turn-side"
+	laneApp.setActiveSession(sideSess)
+	laneApp.composerEl.Focus()
+	settleFrames(tt)
+
+	tt.Key(0, myui.KeyEscape)
+	var got client.SessionKey
+	waitForUI(t, tt, 2*time.Second, "side chat escape cancel", func() bool {
+		select {
+		case got = <-c.cancels:
+			return true
+		default:
+			return false
+		}
+	})
+	settleFrames(tt)
+	if got != side.Key() {
+		t.Fatalf("side chat CancelTurn key = %v, want %v", got, side.Key())
+	}
+	select {
+	case extra := <-c.cancels:
+		t.Fatalf("unexpected extra CancelTurn(%v)", extra)
+	default:
+	}
+}
