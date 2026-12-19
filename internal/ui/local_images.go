@@ -154,25 +154,11 @@ func (a *App) resolveLocalImageRoot() string {
 	return target.dir
 }
 
-func (a *App) syncLocalImageRoot() string {
-	root := a.resolveLocalImageRoot()
-	a.localImgRoot.Store(&root)
-	return root
-}
-
-func (a *App) loadCurrentLocalImage(raw string) (myui.ImageSource, error) {
-	p := a.localImgRoot.Load()
-	if p == nil || *p == "" {
-		return nil, errLocalImage
-	}
-	return loadWorkspaceImage(*p, raw)
-}
-
 // chatMarkdownOpts returns a session/root-scoped markdown.Options so decoded image
 // caches never leak across workspaces or into remote-host conversations.
 func (a *App) chatMarkdownOpts() *markdown.Options {
 	shell := a.shellApp()
-	root := a.syncLocalImageRoot()
+	root := a.resolveLocalImageRoot()
 	if a.sessionMDOpts == nil || a.sessionMDRoot != root ||
 		a.sessionMDOpts.Theme != shell.mdOpts.Theme ||
 		a.sessionMDOpts.WrapCode != shell.mdOpts.WrapCode {

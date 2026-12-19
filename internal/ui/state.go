@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -237,7 +236,6 @@ type App struct {
 	pendingWebLink *myui.Signal[webLinkConfirm]
 
 	mdOpts        markdown.Options
-	localImgRoot  atomic.Pointer[string]
 	sessionMDOpts *markdown.Options
 	sessionMDRoot string
 	light         *myui.Theme
@@ -411,14 +409,13 @@ func newConversationState(c client.Client, opts Options) *App {
 		dark:                 DarkTheme(),
 	}
 
-	// Chat Markdown loads only local images confined to the active workspace;
-	// remote/data images stay as alt text, and external links confirm before opening.
+	// Chat Markdown loads only local images confined to the active workspace
+	// via chatMarkdownOpts; remote/data images stay as alt text, and external links confirm before opening.
 	a.mdOpts = markdown.Options{
-		Theme:     &markdown.Theme{FontSize: textSizeDIP(initAppPrefs.TextSize), CodeSize: codeSizeEm(initAppPrefs.CodeSize), InlineCodeSize: codeSizeEm(initAppPrefs.CodeSize), LineHeight: 1.48, CodeLineHeight: 1.38, CodeBlockRadius: rheaRadiusField, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairline, CodeBackground: colSurfaceSubtle},
-		WrapCode:  initAppPrefs.WrapCodeBlocks,
-		Reveal:    &markdown.Reveal{Unit: markdown.ByWord},
-		OnLink:    a.openMarkdownLink,
-		LoadImage: a.loadCurrentLocalImage,
+		Theme:    &markdown.Theme{FontSize: textSizeDIP(initAppPrefs.TextSize), CodeSize: codeSizeEm(initAppPrefs.CodeSize), InlineCodeSize: codeSizeEm(initAppPrefs.CodeSize), LineHeight: 1.48, CodeLineHeight: 1.38, CodeBlockRadius: rheaRadiusField, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairline, CodeBackground: colSurfaceSubtle},
+		WrapCode: initAppPrefs.WrapCodeBlocks,
+		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
+		OnLink:   a.openMarkdownLink,
 	}
 
 	return a
