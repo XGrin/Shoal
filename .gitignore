@@ -5,7 +5,6 @@
 .DS_Store
 /.mygo/
 /.dev/
-/AGENTS.md
 /build/
 *.syso
 
