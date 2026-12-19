@@ -1385,8 +1385,12 @@ var proModel = client.ModelInfo{
 	SupportedReasoningEffort: []string{"minimal", "low", "medium", "high", "max"}, DefaultReasoningEffort: "high",
 }
 
-// proCatalogClient is a MockClient whose Codex catalog also lists proModel.
-type proCatalogClient struct{ *client.MockClient }
+// proCatalogClient is a MockClient whose Codex catalog also lists proModel
+// and optionally signals when async UpdateSession calls finish.
+type proCatalogClient struct {
+	*client.MockClient
+	updated chan client.SessionKey
+}
 
 func (c *proCatalogClient) Hosts() []client.Host {
 	hosts := c.MockClient.Hosts()
@@ -1400,6 +1404,14 @@ func (c *proCatalogClient) Hosts() []client.Host {
 		hosts[i].Providers = caps
 	}
 	return hosts
+}
+
+func (c *proCatalogClient) UpdateSession(ctx context.Context, key client.SessionKey, params protocol.SessionUpdateParams) error {
+	err := c.MockClient.UpdateSession(ctx, key, params)
+	if c.updated != nil {
+		c.updated <- key
+	}
+	return err
 }
 
 func TestComposerSettingsPersistPerSession(t *testing.T) {
@@ -1416,7 +1428,8 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 		return sess
 	}
 	sessA, sessB := create(), create()
-	app := NewApp(&proCatalogClient{mock}, Options{Lang: LangZH, Theme: ThemeDark})
+	updated := make(chan client.SessionKey, 8)
+	app := NewApp(&proCatalogClient{MockClient: mock, updated: updated}, Options{Lang: LangZH, Theme: ThemeDark})
 	tt := newUITester(t, app.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
@@ -1438,6 +1451,18 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 		app.selectSession(key, false)
 		settleFrames(tt)
 	}
+	waitUpdated := func(want client.SessionKey) {
+		t.Helper()
+		select {
+		case got := <-updated:
+			if got != want {
+				t.Fatalf("UpdateSession key = %+v, want %+v", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for UpdateSession on %+v", want)
+		}
+		settleFrames(tt)
+	}
 
 	// A session without a stored level opens at the model default.
 	open(sessA.Key())
@@ -1454,7 +1479,7 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 	tt.Key(0, myui.KeyRight)
 	tt.Frame()
 	app.modelMenuOpen.Set(false)
-	settleFrames(tt)
+	waitUpdated(sessA.Key())
 	if got := stored(sessA.Key()).ReasoningEffort; got != "max" {
 		t.Fatalf("session A stored effort %q, want max", got)
 	}
@@ -1479,7 +1504,7 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 	if err := tt.Click("gpt-5.4-mini"); err != nil {
 		t.Fatalf("pick gpt-5.4-mini: %v", err)
 	}
-	settleFrames(tt)
+	waitUpdated(sessA.Key())
 	if got := stored(sessA.Key()); got.Model != "gpt-5.4-mini" || got.ReasoningEffort != "max" {
 		t.Fatalf("session A stored %+v, want gpt-5.4-mini at max", got)
 	}
@@ -1501,7 +1526,7 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 	if err := tt.Click("自动接受编辑"); err != nil {
 		t.Fatalf("pick workspace-write: %v", err)
 	}
-	settleFrames(tt)
+	waitUpdated(sessA.Key())
 	if got := stored(sessA.Key()).PermissionMode; got != client.PermWorkspaceWrite {
 		t.Fatalf("session A stored permission %q, want workspace-write", got)
 	}
