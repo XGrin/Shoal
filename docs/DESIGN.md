@@ -1,7 +1,7 @@
 # Shoal Rhea 设计规范
 
-> **视觉基准**：[shadcn/ui Rhea](https://ui.shadcn.com/docs/changelog/2026-05-rhea) · Neutral 配色体系、柔和圆角、紧凑间距与高信息密度。  
-> **技术栈**：Go + MyGo Native UI（`github.com/egoist/mygo v1.0.0-beta.13`）。  
+> **视觉基准**：[shadcn/ui Rhea](https://ui.shadcn.com/docs/changelog/2026-05-rhea) · Neutral 配色体系、柔和圆角、紧凑间距与高信息密度。\
+> **技术栈**：Go + MyGo Native UI（`github.com/egoist/mygo v1.0.0-beta.13`）。\
 > **适用范围**：Shoal 全量原生界面（桌面端、平板端、手机端）。
 
 ---
