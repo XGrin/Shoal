@@ -342,3 +342,62 @@ func TestProviderSessionIDFollowsEventsAndProviderSwitch(t *testing.T) {
 		t.Fatalf("new provider summary failed: evs=%+v resync=%v", evs, resync)
 	}
 }
+
+func TestTurnTimingsSurviveMetadataAndDirectoryUpdates(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{})
+	c.mu.Lock()
+	hc := &hostConn{
+		host:     Host{ID: "h1", ConnState: ConnConnected},
+		sessions: map[string]*sessionCache{},
+	}
+	hc.sessions["s1"] = &sessionCache{
+		session:          Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{},
+		loaded:           true,
+		lastAppliedSeq:   1,
+	}
+	c.hosts["h1"] = hc
+	c.mu.Unlock()
+
+	start := time.Date(2026, 12, 12, 14, 30, 0, 0, time.UTC)
+	done := start.Add(2*time.Minute + 13*time.Second)
+	finPayload, _ := json.Marshal(map[string]any{
+		"turn": protocol.Turn{
+			ID:          "t1",
+			SessionID:   "s1",
+			State:       protocol.TurnCompleted,
+			CreatedAt:   start,
+			CompletedAt: &done,
+		},
+	})
+	evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventTurnFinished, SessionID: "s1", TurnID: "t1", Seq: 2, Payload: finPayload,
+	})
+	if resync || len(evs) != 1 {
+		t.Fatalf("expected turn.finished update, got evs=%+v resync=%v", evs, resync)
+	}
+	got, ok := evs[0].Session.TurnTimings["t1"]
+	if !ok || got.State != protocol.TurnCompleted || !got.CreatedAt.Equal(start) || !got.CompletedAt.Equal(done) {
+		t.Fatalf("unexpected TurnTimings after turn.finished: %+v", evs[0].Session.TurnTimings)
+	}
+
+	// Directory refreshes and session.updated metadata events must preserve TurnTimings.
+	c.mu.Lock()
+	merged := hc.sessions["s1"].mergeDirectorySession(Session{ID: "s1", HostID: "h1", Title: "Renamed", State: SessionIdle}, 2)
+	c.mu.Unlock()
+	if _, ok := merged.TurnTimings["t1"]; !ok {
+		t.Fatalf("mergeDirectorySession dropped TurnTimings: %+v", merged.TurnTimings)
+	}
+
+	updPayload, _ := json.Marshal(protocol.Session{ID: "s1", Title: "Renamed Again"})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionUpdated, SessionID: "s1", Seq: 3, Payload: updPayload,
+	})
+	if resync || len(evs) != 1 {
+		t.Fatalf("expected session.updated event, got evs=%+v resync=%v", evs, resync)
+	}
+	if _, ok := evs[0].Session.TurnTimings["t1"]; !ok {
+		t.Fatalf("EventSessionUpdated dropped TurnTimings: %+v", evs[0].Session.TurnTimings)
+	}
+}

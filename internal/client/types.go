@@ -119,6 +119,14 @@ type SessionKey struct {
 	SessionID string
 }
 
+// TurnTiming records the Engine-authoritative start and completion timestamps
+// of a finished turn (completed, cancelled, failed, or interrupted).
+type TurnTiming struct {
+	State       protocol.TurnState
+	CreatedAt   time.Time
+	CompletedAt time.Time
+}
+
 // Session summarizes an Agent conversation owned by a Host and Workspace.
 type Session struct {
 	GitHub              []string
@@ -138,6 +146,7 @@ type Session struct {
 	ReasoningEffort     string
 	State               SessionState
 	ActiveTurnID        string
+	TurnTimings         map[string]TurnTiming
 	ElapsedLabel        string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time

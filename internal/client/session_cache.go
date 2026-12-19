@@ -274,7 +274,17 @@ func (c *EngineClient) LoadEarlierItems(ctx context.Context, key SessionKey) ([]
 	}
 	sc.hasMoreBefore = snap.HasMoreBefore
 	hasMore := sc.hasMoreBefore
+	var updatedSess *Session
+	if nextTimings, changed := mergeTurnTimings(sc.session.TurnTimings, snap.Turns); changed {
+		sc.session.TurnTimings = nextTimings
+		sCopy := sc.session
+		updatedSess = &sCopy
+	}
 	c.mu.Unlock()
+
+	if updatedSess != nil {
+		c.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: updatedSess})
+	}
 
 	return out, hasMore, nil
 }
@@ -699,6 +709,9 @@ func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
 		sc.titleSeq = seq
 	}
 	sess.Draft = sc.session.Draft
+	if len(sess.TurnTimings) == 0 && len(sc.session.TurnTimings) > 0 {
+		sess.TurnTimings = sc.session.TurnTimings
+	}
 	if sc.failedSeq > 0 && sess.State == SessionIdle && seq <= sc.failedUpTo {
 		sess.State = SessionError
 		sess.ErrorSeq = sc.failedSeq
@@ -767,6 +780,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 	} else if snap.Session.SideParentSessionID == "" {
 		hc.sessionOrder = append([]string{snap.Session.ID}, hc.sessionOrder...)
 	}
+	sess.TurnTimings, _ = mergeTurnTimings(sess.TurnTimings, snap.Turns)
 
 	ws := hc.workspaces[sess.WorkspaceID]
 	tailIDs := make(map[string]struct{}, len(snap.Items))

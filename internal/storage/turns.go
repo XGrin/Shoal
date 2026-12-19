@@ -375,6 +375,9 @@ WHERE session_id = ? AND provider = (SELECT provider FROM turns WHERE id = ?)`, 
 		"error":   errMsg,
 	}
 	if next.IsTerminal() {
+		if turn, err := getTurnTx(tx, turnID); err == nil {
+			payloadMap["turn"] = turn
+		}
 		waiting, err := waitingForSubagents(tx, sessionID)
 		if err != nil {
 			return protocol.SessionEvent{}, err

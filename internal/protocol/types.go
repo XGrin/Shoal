@@ -700,6 +700,7 @@ type SessionGetParams struct {
 type SessionSnapshot struct {
 	Session          Session    `json:"session"`
 	ActiveTurn       *Turn      `json:"active_turn,omitempty"`
+	Turns            []Turn     `json:"turns,omitempty"`
 	Items            []Item     `json:"items"`
 	PendingApprovals []Approval `json:"pending_approvals"`
 	LastSeq          int64      `json:"last_seq"`

@@ -193,11 +193,15 @@ WHERE state IN (?, ?, ?)`,
 			return 0, err
 		}
 
-		evPayload, _ := json.Marshal(map[string]any{
+		evPayloadMap := map[string]any{
 			"turn_id": st.id,
 			"state":   protocol.TurnInterrupted,
 			"reason":  "engine restarted while turn was active",
-		})
+		}
+		if turn, err := getTurnTx(tx, st.id); err == nil {
+			evPayloadMap["turn"] = turn
+		}
+		evPayload, _ := json.Marshal(evPayloadMap)
 		if _, err := appendEventTx(tx, st.sessionID, st.id, itemID, protocol.EventTurnInterrupted, evPayload, now); err != nil {
 			return 0, err
 		}

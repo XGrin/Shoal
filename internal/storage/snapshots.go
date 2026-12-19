@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -164,9 +165,62 @@ FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
 	}
 	apRows.Close()
 
+	var turns []protocol.Turn
+	if len(items) > 0 {
+		seen := make(map[string]struct{})
+		turnIDs := make([]any, 0, len(items))
+		for _, it := range items {
+			if it.TurnID == "" {
+				continue
+			}
+			if _, ok := seen[it.TurnID]; ok {
+				continue
+			}
+			seen[it.TurnID] = struct{}{}
+			turnIDs = append(turnIDs, it.TurnID)
+		}
+		if len(turnIDs) > 0 {
+			placeholders := strings.Repeat("?,", len(turnIDs))
+			placeholders = placeholders[:len(placeholders)-1]
+			args := make([]any, 0, len(turnIDs)+1)
+			args = append(args, params.SessionID)
+			args = append(args, turnIDs...)
+			turnRows, err := tx.Query(`
+SELECT id, session_id, provider, state, request_id, error, created_at, updated_at, completed_at
+FROM turns WHERE session_id = ? AND id IN (`+placeholders+`) AND completed_at IS NOT NULL
+ORDER BY created_at ASC`,
+				args...,
+			)
+			if err != nil {
+				return protocol.SessionSnapshot{}, err
+			}
+			for turnRows.Next() {
+				var t protocol.Turn
+				var createdMS, updatedMS int64
+				var completedMS sql.NullInt64
+				if err := turnRows.Scan(&t.ID, &t.SessionID, &t.Provider, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS); err != nil {
+					turnRows.Close()
+					return protocol.SessionSnapshot{}, err
+				}
+				t.CreatedAt = time.UnixMilli(createdMS).UTC()
+				t.UpdatedAt = time.UnixMilli(updatedMS).UTC()
+				if completedMS.Valid {
+					ct := time.UnixMilli(completedMS.Int64).UTC()
+					t.CompletedAt = &ct
+				}
+				turns = append(turns, t)
+			}
+			turnRows.Close()
+			if err := turnRows.Err(); err != nil {
+				return protocol.SessionSnapshot{}, err
+			}
+		}
+	}
+
 	return protocol.SessionSnapshot{
 		Session:          sess,
 		ActiveTurn:       activeTurn,
+		Turns:            turns,
 		Items:            items,
 		PendingApprovals: approvals,
 		LastSeq:          sess.LastSeq,
