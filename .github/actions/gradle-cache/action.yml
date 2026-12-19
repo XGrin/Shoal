@@ -1,0 +1,25 @@
+name: Cache Gradle
+description: Cache Gradle wrapper and dependencies keyed by the MyGo version in go.mod
+outputs:
+  cache-hit:
+    description: Whether the exact Gradle cache key matched
+    value: ${{ steps.cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: mygo
+      shell: bash
+      run: |
+        version=$(go list -m -f '{{.Version}}' github.com/egoist/mygo)
+        [[ -n "$version" ]]
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "major=${version%%.*}" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: gradle-${{ runner.os }}-mygo-${{ steps.mygo.outputs.version }}
+        restore-keys: |
+          gradle-${{ runner.os }}-mygo-${{ steps.mygo.outputs.major }}.

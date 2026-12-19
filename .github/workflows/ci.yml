@@ -134,7 +134,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/go
-      - run: make android
+      - id: gradle-cache
+        uses: ./.github/actions/gradle-cache
+      - env:
+          GRADLE_OPTS: -Dorg.gradle.daemon=false
+        run: make android
+      - if: steps.gradle-cache.outputs.cache-hit != 'true'
+        run: |
+          if [[ -d ~/.gradle/caches ]]; then
+            find ~/.gradle/caches -type f \( -name '*.lock' -o -name 'gc.properties' \) -delete
+          fi
   # Repeated runs under different scheduling turn intermittent races into failures
   # that reproduce, so a fix can be verified instead of retried.
   stress:
