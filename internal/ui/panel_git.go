@@ -492,7 +492,14 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		}
 	})
 	active, hidden := p.ctx.WindowActive(), p.ctx.WindowHidden()
+	// Watch invokes apply on mount with prev=false; skip that initial run so
+	// cancelInit owns the first load and only real visibility transitions refresh.
+	watchReady := false
 	myui.Watch(func() bool { return active.Get() && !hidden.Get() }, func(on, prev bool) {
+		if !watchReady {
+			watchReady = true
+			return
+		}
 		if on && !prev && !g.busy.Peek() && !g.discardOpen.Peek() {
 			loadStatus()
 		}

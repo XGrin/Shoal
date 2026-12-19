@@ -50,6 +50,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		Title:               ps.Title,
 		GitHub:              ps.GitHub,
 		Provider:            ps.Provider,
+		ProviderSessionID:   ps.ProviderSessionID,
 		Model:               ps.Model,
 		PermissionMode:      ps.PermissionMode,
 		ReasoningEffort:     ps.ReasoningEffort,

@@ -58,6 +58,7 @@ type sessionCache struct {
 	loaded           bool
 	lastAppliedSeq   int64
 	titleSeq         int64 // Metadata replies can arrive ahead of the ordered transcript stream.
+	providerSeq      int64 // Highest seq tied to the cached ProviderSessionID or provider switch.
 	failedSeq        int64 // EventTurnFailed seq so host refreshes preserve unread error state.
 	failedUpTo       int64 // Highest seq (including metadata-only updates) still tied to failedSeq.
 	failedErr        string

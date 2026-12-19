@@ -87,10 +87,12 @@ type thumbKey struct {
 
 type composerState struct {
 	*composerShared
-	chats      *myui.Signal[[]chatMention]
-	savedChats map[client.SessionKey][]chatMention
-	files      *myui.Signal[[]protocol.Attachment]
-	saved      map[client.SessionKey][]protocol.Attachment
+	chats         *myui.Signal[[]chatMention]
+	savedChats    map[client.SessionKey][]chatMention
+	files         *myui.Signal[[]protocol.Attachment]
+	saved         map[client.SessionKey][]protocol.Attachment
+	savedText     map[client.SessionKey]string
+	draftRevision *myui.Signal[int]
 }
 
 func newComposerState() composerState {
@@ -105,10 +107,12 @@ func newComposerState() composerState {
 			pendingGitHub: make(map[client.SessionKey]string),
 			thumbCache:    make(map[thumbKey]*myui.Bitmap),
 		},
-		chats:      myui.NewSignalFunc[[]chatMention](nil, nil),
-		savedChats: make(map[client.SessionKey][]chatMention),
-		files:      myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
-		saved:      make(map[client.SessionKey][]protocol.Attachment),
+		chats:         myui.NewSignalFunc[[]chatMention](nil, nil),
+		savedChats:    make(map[client.SessionKey][]chatMention),
+		files:         myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
+		saved:         make(map[client.SessionKey][]protocol.Attachment),
+		savedText:     make(map[client.SessionKey]string),
+		draftRevision: myui.NewSignal(0),
 	}
 }
 
@@ -154,30 +158,62 @@ func (c *composerState) nextQueueID() uint64 {
 	return c.nextQID
 }
 
+func (c *composerState) bumpDraftRevision() {
+	c.draftRevision.Set(c.draftRevision.Peek() + 1)
+}
+
+func (c *composerState) setSavedText(key client.SessionKey, text string) {
+	if key.SessionID == "" {
+		return
+	}
+	if prev, ok := c.savedText[key]; ok && prev == text {
+		return
+	}
+	c.savedText[key] = text
+	c.bumpDraftRevision()
+}
+
 func (c *composerState) switchDraft(prev, next client.SessionKey) {
 	if prev == next && prev.SessionID != "" {
 		return
 	}
+	changed := false
 	if prev.SessionID != "" {
 		if chats := c.chats.Peek(); len(chats) > 0 {
 			c.savedChats[prev] = chats
-		} else {
+			changed = true
+		} else if _, ok := c.savedChats[prev]; ok {
 			delete(c.savedChats, prev)
+			changed = true
 		}
 		if files := c.files.Peek(); len(files) > 0 {
 			c.saved[prev] = files
-		} else {
+			changed = true
+		} else if _, ok := c.saved[prev]; ok {
 			delete(c.saved, prev)
+			changed = true
 		}
+	}
+	if _, ok := c.savedChats[next]; ok {
+		changed = true
+	}
+	if _, ok := c.saved[next]; ok {
+		changed = true
 	}
 	c.chats.Set(c.savedChats[next])
 	delete(c.savedChats, next)
 	c.files.Set(c.saved[next])
 	delete(c.saved, next)
+	if changed {
+		c.bumpDraftRevision()
+	}
 }
 
 func (c *composerState) purgeSession(key client.SessionKey) {
 	_, hadQueue := c.queues[key]
+	_, hadFiles := c.saved[key]
+	_, hadChats := c.savedChats[key]
+	_, hadText := c.savedText[key]
 	delete(c.queues, key)
 	delete(c.waiting, key)
 	delete(c.sending, key)
@@ -185,9 +221,13 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	delete(c.retrySends, key)
 	delete(c.saved, key)
 	delete(c.savedChats, key)
+	delete(c.savedText, key)
 	c.forgetPictures(func(k client.SessionKey) bool { return k == key })
 	if hadQueue {
 		c.revision.Set(c.revision.Peek() + 1)
+	}
+	if hadFiles || hadChats || hadText {
+		c.bumpDraftRevision()
 	}
 }
 
@@ -198,6 +238,7 @@ func (c *composerState) purgeHost(hostID string) {
 func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	c.forgetPictures(func(k client.SessionKey) bool { return k.HostID == hostID && !live[k.SessionID] })
 	changed := false
+	draftChanged := false
 	for k := range c.queues {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.queues, k)
@@ -227,15 +268,26 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	for k := range c.saved {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.saved, k)
+			draftChanged = true
 		}
 	}
 	for k := range c.savedChats {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.savedChats, k)
+			draftChanged = true
+		}
+	}
+	for k := range c.savedText {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.savedText, k)
+			draftChanged = true
 		}
 	}
 	if changed {
 		c.revision.Set(c.revision.Peek() + 1)
+	}
+	if draftChanged {
+		c.bumpDraftRevision()
 	}
 }
 

@@ -1507,6 +1507,91 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
+type blockingSecondStatusTester struct {
+	*panelTester
+	statusCount int
+	secondStart chan struct{}
+	release     chan struct{}
+}
+
+func (c *blockingSecondStatusTester) Repository(ctx context.Context, host string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	if p.Action == "status" && p.SessionID != "" {
+		c.mu.Lock()
+		c.statusCount++
+		n := c.statusCount
+		c.mu.Unlock()
+		if n == 2 {
+			select {
+			case c.secondStart <- struct{}{}:
+			default:
+			}
+			select {
+			case <-c.release:
+			case <-ctx.Done():
+				return protocol.RepositoryResult{}, ctx.Err()
+			}
+		}
+	}
+	return c.panelTester.Repository(ctx, host, p)
+}
+
+func TestPanelGitChangesLoadsStatusOnceOnMountAndRefreshesOnFocus(t *testing.T) {
+	pt := &blockingSecondStatusTester{
+		panelTester: newPanelTester(client.NewMockClient(client.MockOptions{})),
+		secondStart: make(chan struct{}, 1),
+		release:     make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(pt.release) }) }
+	defer release()
+	a := NewApp(pt, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click("右侧边栏"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	if err := tt.Click("更改"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "demo.go", func() bool { return tt.HasText("demo.go") })
+	settlePanelAnim(tt)
+
+	pt.mu.Lock()
+	gotMount := pt.statusCount
+	pt.mu.Unlock()
+	if gotMount != 1 {
+		t.Fatalf("expected 1 initial git status load on mount, got %d (busy=%v)", gotMount, a.panelSessionFor(a.activePanelScopePeek()).git.busy.Peek())
+	}
+
+	if err := tt.Click("切换分支"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "branch list", func() bool { return tt.HasText("feat/ui") && tt.HasText("新建分支") })
+
+	// Regaining window focus refreshes git status.
+	tt.SetWindowActive(false)
+	tt.Frame()
+	tt.SetWindowActive(true)
+	tt.Frame()
+	select {
+	case <-pt.secondStart:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected git status refresh when window becomes active again")
+	}
+	release()
+	waitForUI(t, tt, 2*time.Second, "focus refresh idle", func() bool {
+		return !a.panelSessionFor(a.activePanelScopePeek()).git.busy.Peek()
+	})
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
 type gitFolderTester struct {
 	*panelTester
 	state protocol.GitState
