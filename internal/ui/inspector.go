@@ -9,34 +9,34 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// inspectorView renders the quiet right-hand Diff & Host panel (or mobile sheet body)
-// using borderless inline tabs rather than heavy segmented control boxes.
+// sessionInspector renders the Rhea right-hand Changes & Host inspector panel
+// (or mobile sheet body) with compact segmented pill tabs and crisp diff stats.
 func (a *App) sessionInspector() {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colCanvasBg),
 	).Children(func() {
-		// Quiet borderless tab header
+		// Rhea segmented tab header
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Height(42), s.Padding(0, 12), s.Gap(8), s.NoShrink(true),
+			s.Height(44), s.Padding(0, 12), s.Gap(8), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4)).Children(func() {
-				quietTab(func() string { return a.str().DiffTab }, func() bool { return a.inspectorTab.Get() == 0 }, func() {
+			myui.Row().Style(segmentedTabsTrack()).Children(func() {
+				segmentedTab(func() string { return a.str().DiffTab }, func() bool { return a.inspectorTab.Get() == 0 }, func() {
 					a.inspectorTab.Set(0)
 				})
-				quietTab(func() string { return a.str().HostTab }, func() bool { return a.inspectorTab.Get() == 1 }, func() {
+				segmentedTab(func() string { return a.str().HostTab }, func() bool { return a.inspectorTab.Get() == 1 }, func() {
 					a.inspectorTab.Set(1)
 				})
 			})
 
 			myui.Show(func() bool { return a.inspectorTab.Get() == 0 && len(a.diffs.Get()) > 0 }, func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2)).Children(func() {
-					quietTab(func() string { return a.str().DiffUnified }, func() bool { return a.diffLayout.Get() == 0 }, func() {
+				myui.Row().Style(segmentedTabsTrack()).Children(func() {
+					segmentedTab(func() string { return a.str().DiffUnified }, func() bool { return a.diffLayout.Get() == 0 }, func() {
 						a.setDiffLayout(0)
 					})
-					quietTab(func() string { return a.str().DiffSplit }, func() bool { return a.diffLayout.Get() == 1 }, func() {
+					segmentedTab(func() string { return a.str().DiffSplit }, func() bool { return a.diffLayout.Get() == 1 }, func() {
 						a.setDiffLayout(1)
 					})
 				})
@@ -44,27 +44,6 @@ func (a *App) sessionInspector() {
 		})
 
 		myui.TabPanels(a.inspectorTab, a.diffInspectorTab, a.hostInspectorTab)
-	})
-}
-
-func quietTab(label func() string, active func() bool, onClick func()) {
-	el := myui.Row().Style(s.Dynamic(func() s.Attr {
-		return s.Of(
-			s.Padding(4, 9), s.Radius(6),
-			selectableRow(active()), s.Pressed(s.Background(colBarPressed)),
-			s.Cursor(s.CursorPointer), s.NoShrink(true),
-		)
-	})).Focusable().Role(myui.RoleTab).Label(label).OnClick(onClick)
-	el.Children(func() {
-		myui.Text(label).Style(s.Dynamic(func() s.Attr {
-			col := colTextTertiary
-			w := s.Regular
-			if active() {
-				col = s.Palette.Text
-				w = s.Medium
-			}
-			return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.NoWrap(true))
-		}))
 	})
 }
 
@@ -97,38 +76,54 @@ func (a *App) diffInspectorTab() {
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			myui.Column().Style(
-				s.Padding(6, 8), s.Gap(2), s.NoShrink(true),
+				s.Padding(8, 10), s.Gap(3), s.NoShrink(true),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 			).Children(func() {
 				for _, e := range entries {
 					e := e
 					isSel := e.file.Path == current.file.Path
+					badgeCol, badgeBg := s.Palette.Warning, colWarnWash
+					if e.file.Status == "A" {
+						badgeCol, badgeBg = s.Palette.Success, colSuccessWash
+					} else if e.file.Status == "D" {
+						badgeCol, badgeBg = s.Palette.Danger, colDangerWash
+					}
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-						s.Padding(5, 8), s.Radius(6), s.Gap(8),
-						selectableRow(isSel),
+						s.Height(32), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.Gap(8),
+						selectableRow(isSel), s.Pressed(s.Background(colBarPressed)),
 						s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(e.file.Path).
 						OnClick(func() { a.selectedDif.Set(e.file.Path) }).
 						Children(func() {
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
-								badgeCol := s.Palette.Warning
-								if e.file.Status == "A" {
-									badgeCol = s.Palette.Success
-								} else if e.file.Status == "D" {
-									badgeCol = s.Palette.Danger
-								}
-								myui.Text(e.file.Status).Style(
-									s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold),
-									s.TextColor(badgeCol), s.NoShrink(true),
-								)
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
+								myui.Row().Style(
+									s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap),
+									s.Align(s.Center), s.Justify(s.Center),
+									s.Background(badgeBg), s.NoShrink(true),
+								).Children(func() {
+									myui.Text(e.file.Status).Style(
+										s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Semibold),
+										s.TextColor(badgeCol), s.NoWrap(true),
+									)
+								})
 								myui.Text(e.file.Path).Style(
-									s.Font("monospace"), s.FontSize(12), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+									s.Font("monospace"), s.FontSize(12), s.When(isSel, s.FontWeight(s.Medium)),
+									s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 								)
 							})
-							myui.Text(fmt.Sprintf("+%d -%d", e.file.Additions, e.file.Deletions)).Style(
-								s.Font("monospace"), s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true),
-							)
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+								if e.file.Additions > 0 {
+									myui.Text(fmt.Sprintf("+%d", e.file.Additions)).Style(
+										s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Success), s.NoWrap(true),
+									)
+								}
+								if e.file.Deletions > 0 {
+									myui.Text(fmt.Sprintf("-%d", e.file.Deletions)).Style(
+										s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger), s.NoWrap(true),
+									)
+								}
+							})
 						})
 				}
 			})
@@ -148,7 +143,7 @@ func (a *App) hostInspectorTab() {
 			myui.Column().Style(s.Padding(14), s.Gap(14)).Children(func() {
 				// Grouped key-value card
 				myui.Column().Style(
-					s.Radius(10), s.Background(colSurfaceSubtle),
+					s.Radius(rheaRadiusPopover), s.Background(colSurfaceRaised),
 					s.BorderWidth(1), s.BorderColor(colHairline),
 				).Children(func() {
 					kvRow(h.Name, connLabel(cp, h.ConnState), true)
@@ -167,7 +162,7 @@ func (a *App) hostInspectorTab() {
 					myui.Column().Style(s.Gap(6)).Children(func() {
 						myui.Text(cp.Agents).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary))
 						myui.Column().Style(
-							s.Radius(10), s.Background(colSurfaceSubtle),
+							s.Radius(rheaRadiusPopover), s.Background(colSurfaceRaised),
 							s.BorderWidth(1), s.BorderColor(colHairline),
 						).Children(func() {
 							for i, p := range h.Providers {
@@ -248,7 +243,7 @@ func quietActionPill(label string, active bool, onClick func()) {
 		pressed = s.Pressed(s.Opacity(0.8))
 	}
 	el := myui.Row().Style(
-		s.Padding(5, 11), s.Radius(7),
+		s.Padding(5, 11), s.Radius(rheaRadiusControl),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(edge),
 		s.Hover(s.Background(hover)), pressed, s.Cursor(s.CursorPointer), s.NoShrink(true),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)

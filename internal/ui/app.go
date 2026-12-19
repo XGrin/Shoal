@@ -88,7 +88,7 @@ func (a *App) View() {
 
 	root := myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(colCanvasBg),
+		s.Background(colShellBg),
 	)
 
 	root.Children(func() {
@@ -204,7 +204,7 @@ func (a *App) setupToastViewport() {
 		}
 		t.Root.Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-			s.Padding(9, 12), s.Radius(10), s.MaxWidth(360),
+			s.Padding(10, 14), s.Radius(rheaRadiusPopover), s.MaxWidth(360),
 			s.Background(colSurfaceRaised),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colMenuShadow),
@@ -222,7 +222,7 @@ func (a *App) setupToastViewport() {
 		})
 		if t.Action != "" {
 			t.ActionButton().Style(
-				s.Padding(3, 8), s.Radius(6),
+				s.Padding(4, 9), s.Radius(rheaRadiusControl),
 				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			).Children(func() {
@@ -230,7 +230,7 @@ func (a *App) setupToastViewport() {
 			})
 		}
 		t.CloseButton().Label("Dismiss notice").Style(
-			s.Width(20), s.Height(20), s.Radius(5),
+			s.Width(22), s.Height(22), s.Radius(rheaRadiusKeycap),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Children(func() {
@@ -303,12 +303,12 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 			})
 		})
 
-		// Right: search quick button + diff count + inspector panel toggle
+		// Right: diff count pill + inspector panel controls
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 			myui.Show(func() bool { return !a.settingsOpen.Get() && len(a.diffs.Get()) > 0 }, func() {
-				myui.Text(func() string {
+				rheaPillBadge(func() string {
 					return fmt.Sprintf("%d", len(a.diffs.Get()))
-				}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.Padding(0, 2))
+				}, nil, colTextSecondary, colSurfaceSubtle, colHairline)
 			})
 			if mode == layoutDesktop {
 				myui.Show(func() bool { return a.inspectorOpen.Get() && !a.settingsOpen.Get() }, a.panelResizeButton)
@@ -357,7 +357,7 @@ func (a *App) frameInsets() s.Attr {
 }
 
 func (a *App) desktopLayout() {
-	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
+	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
 		rail := myui.NewAnimated(0, sidebarSlide)
 		a.desktopTitleBar(layoutDesktop, rail)
 
@@ -375,8 +375,8 @@ func (a *App) desktopLayout() {
 }
 
 const (
-	frameInset          float32 = 4
-	sidebarDefaultWidth float32 = 273
+	frameInset          float32 = 6
+	sidebarDefaultWidth float32 = 268
 	sidebarDividerWidth float32 = 6
 	panelDefaultWidth   float32 = 380
 	panelMinWidth       float32 = 320
@@ -459,7 +459,7 @@ func (a *App) sidebarShell(sideAnim *myui.Animated, minW, maxW, mainMinW float32
 						}),
 						s.NoShrink(true), s.Height(s.Fill),
 					).Children(func() {
-						a.framedSurface(func() { a.desktopSidebar() })
+						a.desktopSidebar()
 					})
 				})
 			})
@@ -706,7 +706,7 @@ func (a *App) desktopMainAndPanel() {
 }
 
 func (a *App) tabletLayout() {
-	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
+	myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colShellBg)).Children(func() {
 		rail := myui.NewAnimated(0, sidebarSlide)
 		a.desktopTitleBar(layoutTablet, rail)
 
@@ -723,13 +723,14 @@ func (a *App) tabletLayout() {
 	})
 }
 
-// framedSurface wraps a major workbench pane in Zeron's uniform 12px rounded container
-// with a whisper-quiet hairline edge floating inside the unified shell background.
+// framedSurface wraps a major workbench pane in Rhea's soft 16px inset card
+// with a subtle 1px ring and elevation shadow over the outer neutral shell.
 func (a *App) framedSurface(content func()) {
 	myui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Radius(12), s.Overflow(s.Clip),
+		s.Width(s.Fill), s.Height(s.Fill), s.Radius(rheaRadiusPane), s.Overflow(s.Clip),
 		s.Background(colCanvasBg),
 		s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Shadow(colPaneShadow),
 	).Children(content)
 }
 
@@ -737,7 +738,9 @@ func (a *App) mobileBackButton() {
 	backCircle := myui.Row().Style(
 		s.Width(34), s.Height(34), s.Radius(17), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-		s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+		s.Shadow(colTabShadow),
+		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer), s.NoShrink(true),
 	).Focusable().Role(myui.RoleButton).Label(a.strPeek().Back).
 		OnClick(func() { a.router.Back() })
 	backCircle.Children(func() { glyph(icChevLeft, 16, s.Palette.Text) })
@@ -752,11 +755,17 @@ func (a *App) mobileLayout() {
 
 		case r.Match("/draft"):
 			r.Title(a.strPeek().NewSession)
-			myui.Row().Style(s.Align(s.Center), s.Gap(10), s.Padding(10, 14, 8, 14), s.NoShrink(true)).Children(func() {
-				a.mobileBackButton()
-				myui.Text(a.strPeek().NewSession).Style(s.FontSize(16), s.FontWeight(s.Semibold))
+			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
+					s.Padding(10, 14, 9, 14), s.NoShrink(true),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+				).Children(func() {
+					a.mobileBackButton()
+					myui.Text(a.strPeek().NewSession).Style(s.FontSize(15.5), s.FontWeight(s.Semibold))
+				})
+				a.transcriptPane(layoutMobile)
 			})
-			a.transcriptPane(layoutMobile)
 
 		case r.Match("/session/{host}/{id}"):
 			hostID := r.Param("host")
@@ -767,10 +776,11 @@ func (a *App) mobileLayout() {
 			}
 			r.Title(a.activeSess.Peek().Title)
 			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasBg)).Children(func() {
-				// Zeron iOS session header: circular "<" button + 2-line title + workspace icon
+				// Mobile session header: circular back button + 2-line title + workspace inspector button
 				myui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-					s.Padding(10, 14, 8, 14), s.Gap(10), s.NoShrink(true),
+					s.Padding(10, 14, 9, 14), s.Gap(10), s.NoShrink(true),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 				).Children(func() {
 					a.mobileBackButton()
 
@@ -800,7 +810,7 @@ func (a *App) mobileLayout() {
 
 					iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 						a.mobileInspector.Set(true)
-					})
+					}).Style(s.Width(34), s.Height(34), s.Radius(17), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colTabShadow))
 				})
 				a.transcriptPane(layoutMobile)
 			})

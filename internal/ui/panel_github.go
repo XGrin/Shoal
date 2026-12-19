@@ -77,7 +77,7 @@ func (a *App) githubTitleLinks(ss client.Session, mode layoutMode) {
 			label += suffix
 			tip += suffix
 		}
-		myui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true), s.Padding(3, 6), s.Radius(5), s.Background(colSurfaceSubtle), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).
+		myui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true), s.Height(24), s.Padding(0, 7), s.Radius(rheaRadiusKeycap), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).
 			Focusable().Role(myui.RoleButton).Label(label).Tooltip(tip).OnClick(func() { st.openGitHub(u); a.showInspector(mode) }).Children(func() {
 			githubStatusIcon(u, state)
 			myui.Text("#"+u[strings.LastIndex(u, "/")+1:]).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
@@ -120,7 +120,7 @@ func (st *panelSessionState) openGitHub(url string) {
 func (p *workspacePanel) pullChip(c protocol.Revision) {
 	if url := c.PullURL; url != "" {
 		n := url[strings.LastIndex(url, "/")+1:]
-		myui.Row().Style(s.FontSize(11), s.TextColor(colAccentTint), s.Background(colRowSelected), s.Radius(4), s.Padding(2, 4), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(func() { p.state.openGitHub(url) }).Children(func() {
+		myui.Row().Style(s.Align(s.Center), s.Gap(3), s.FontSize(11), s.TextColor(colAccentTint), s.Background(colRowSelected), s.Radius(rheaRadiusKeycap), s.Padding(2, 5), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(func() { p.state.openGitHub(url) }).Children(func() {
 			glyph(icPull, 11, colAccentTint)
 			myui.Text(n).Style(s.FontSize(11), s.TextColor(colAccentTint))
 		})
@@ -149,7 +149,7 @@ func (p *workspacePanel) historyToolbar(h *panelHistoryState, reload func()) {
 				fmt.Sprintf("相对 %s：领先 %d，落后 %d", r.BaseBranch, r.Ahead, r.Behind),
 				fmt.Sprintf("%d ahead, %d behind %s", r.Ahead, r.Behind, r.BaseBranch),
 			)
-			myui.Row().Style(s.Align(s.Center), s.Gap(3), s.Radius(12), s.Padding(3, 7), s.Background(colRowSelected), s.NoShrink(true)).Tooltip(tip).Children(func() {
+			myui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(22), s.Radius(rheaRadiusControl), s.Padding(0, 8), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true)).Tooltip(tip).Children(func() {
 				myui.Text(fmt.Sprintf("↑%d", r.Ahead)).Style(s.FontSize(11), s.TextColor(colAccentTint))
 				myui.Text(fmt.Sprintf("↓%d", r.Behind)).Style(s.FontSize(11), s.TextColor(s.Palette.Warning))
 			})
@@ -297,7 +297,7 @@ func (p *workspacePanel) linkedItems() {
 					open := func() { p.state.openGitHub(u) }
 					state := func() string { return p.state.githubStates.Get()[u] }
 					status := func() string { return githubState(state(), p.panelTarget.lang) }
-					row := myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5), s.Padding(3, 6), s.Hover(s.Background(colRowHover)), s.Radius(6))
+					row := myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5), s.Padding(4, 8), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Radius(rheaRadiusControl))
 					rowClickArea(row, open).Children(func() {
 						myui.Row().Style(s.Align(s.Center), s.Gap(5), s.Grow(1), s.MinWidth(0)).Focusable().Role(myui.RoleButton).Label(githubLabel(u)).Description(status).OnClick(open).Children(func() {
 							myui.Dynamic(func() { githubStatusIcon(u, state()) })
@@ -518,7 +518,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 						p.githubChecks(v)
 						if v.Body != "" {
 							githubSection(p.tr("描述", "Description"), true, func() {
-								myui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Radius(10), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() { markdown.View(githubImageMarkup(v.Body), md) })
+								myui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusPopover), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() { markdown.View(githubImageMarkup(v.Body), md) })
 							})
 						}
 						labels := []string{}
@@ -538,7 +538,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 							}
 							githubSection(title, true, func() {
 								for _, ref := range v.Related {
-									myui.Row().Style(s.Align(s.Center), s.Width(s.Fill), s.Gap(7), s.Padding(6, 4), s.Radius(5), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ref.Title).OnClick(func() { p.state.openGitHub(ref.URL) }).Children(func() {
+									myui.Row().Style(s.Align(s.Center), s.Width(s.Fill), s.Gap(7), s.Padding(6, 8), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ref.Title).OnClick(func() { p.state.openGitHub(ref.URL) }).Children(func() {
 										myui.Dynamic(func() { githubStatusIcon(ref.URL, p.state.githubStates.Get()[ref.URL]) })
 										myui.Text(ref.Title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Tooltip(ref.Title)
 										if ref.Closing {
@@ -640,7 +640,7 @@ func (p *workspacePanel) githubChecks(v *protocol.GitHubItem) {
 		return
 	}
 	passed, result := checkSummary(checks)
-	myui.Column().Style(s.Width(s.Fill), s.Padding(6, 12), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Radius(10)).Children(func() {
+	myui.Column().Style(s.Width(s.Fill), s.Padding(6, 12), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Radius(rheaRadiusPopover)).Children(func() {
 		githubSectionHeader(fmt.Sprintf(p.tr("检查 %d/%d", "Checks %d/%d"), passed, len(checks)), false, result.icon, func() {
 			for _, c := range checks {
 				state := cmp.Or(c.Conclusion, c.State, c.Status)
@@ -830,7 +830,7 @@ func (p *workspacePanel) githubActivityRows(v *protocol.GitHubItem) []githubActi
 }
 func (p *workspacePanel) githubActivity(v *protocol.GitHubItem, rows []githubActivityRow, md *markdown.Options) {
 	for _, r := range rows {
-		myui.Column().Style(s.Gap(8), s.Width(s.Fill), s.When(r.body != "", s.Padding(10, 12), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Radius(8))).Children(func() {
+		myui.Column().Style(s.Gap(8), s.Width(s.Fill), s.When(r.body != "", s.Padding(10, 12), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline), s.Radius(rheaRadiusField))).Children(func() {
 			myui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
 				githubAuthor(r.author, p.historyAvatar(nil, v.AvatarKeys[r.author]), 20)
 				if r.title != "" {

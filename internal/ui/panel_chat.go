@@ -132,7 +132,7 @@ func (p *workspacePanel) deleteSideChatSession(key client.SessionKey) {
 func (p *workspacePanel) sideGroup(key client.SidebarGroupKey, label func() string, pad float32, header, children func()) {
 	folded := p.state.sideFolded
 	open := myui.NewMemo(func() bool { return !slices.Contains(folded.Get(), key) })
-	row := myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8, 0, pad), s.Align(s.Center), s.Gap(8), s.Radius(7), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+	row := myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8, 0, pad), s.Align(s.Center), s.Gap(8), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
 		if open.Peek() {
 			folded.Set(append(slices.Clone(folded.Peek()), key))
 		} else {
@@ -196,7 +196,7 @@ func (p *workspacePanel) sideList() {
 			s.Padding(20, 4, 6, 2), s.NoShrink(true),
 		).Children(func() {
 			myui.Row().Style(
-				s.Height(24), s.Align(s.Center), s.Padding(0, 6), s.Radius(6), s.Hover(s.Background(colRowHover)),
+				s.Height(24), s.Align(s.Center), s.Padding(0, 6), s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 				s.Cursor(s.CursorPointer), s.Grow(1),
 			).Focusable().Role(myui.RoleButton).Label(p.tr("侧边对话分组", "Side chat group")).OnClick(func() {
 				expanded.Set(!expanded.Peek())
@@ -207,8 +207,8 @@ func (p *workspacePanel) sideList() {
 				})
 			})
 			myui.Row().Style(
-				s.Width(compactControl), s.Height(compactControl), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap), s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			).Focusable().Role(myui.RoleButton).Label(p.tr("新建侧边对话", "New side chat")).OnClick(func() {
 				p.openDraftSideChatTab()
 			}).Children(func() {
@@ -261,8 +261,8 @@ func (p *workspacePanel) sideSessionRow(ss client.Session, last bool) {
 	}
 	row := menuTriggerRow().Style(
 		s.Height(32), s.Align(s.Center), s.Gap(8), s.Padding(0, 8, 0, 48),
-		s.When(isOpen, s.Background(colSurfaceSubtle)),
-		s.Hover(s.Background(colRowHover)), s.Radius(7), s.Cursor(s.CursorPointer),
+		s.When(isOpen, s.Background(colRowSelected)),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Radius(rheaRadiusControl), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(displaySessionTitle(cp, ss.Title)).OnClick(func() {
 		p.openSideChatTab(ss)
 	}).PopoverMenu(func(m *myui.Menu) {
@@ -430,8 +430,14 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 	a := tab.conversation
 	a.lane.panel = p
 	a.watchConversationDraft()
+	myui.Show(func() bool { return !a.lane.ready.Get() && !a.lane.failed.Get() }, func() {
+		panelLoading(p.tr("正在加载对话…", "Loading conversation…"))
+	})
 	myui.Show(a.lane.failed.Get, func() {
-		quietActionPill(p.tr("重试", "Retry"), false, a.lane.load)
+		myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(10)).Children(func() {
+			emptyMessage(icAlert, p.tr("无法加载侧边对话", "Couldn't load side chat"), "")
+			quietActionPill(p.tr("重试", "Retry"), false, a.lane.load)
+		})
 	})
 	myui.Show(a.lane.ready.Get, func() {
 		pane := myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))

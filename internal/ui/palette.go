@@ -84,8 +84,8 @@ func (a *App) paletteOverlay() {
 					s.Background(colBackdrop),
 				)
 				panel.Style(
-					s.Width(func() float32 { return min(width, max(0, size.Get().Width-24)) }), s.MaxWidth(width), s.Radius(14), s.Overflow(s.Clip),
-					s.Background(colCanvasBg),
+					s.Width(func() float32 { return min(width, max(0, size.Get().Width-24)) }), s.MaxWidth(width), s.Radius(rheaRadiusPane), s.Overflow(s.Clip),
+					s.Background(colSurfaceRaised),
 					s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 					s.Shadow(colMenuShadow),
 				)
@@ -300,7 +300,9 @@ func (a *App) renderSearchPaletteContent() {
 					shown += len(settingsItems)
 				}
 				if shown == 0 {
-					myui.Text(cp.NoMatches).Style(s.FontSize(12.5), s.TextColor(colTextTertiary), s.Padding(16, 10))
+					myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24, 12), s.Gap(6)).Children(func() {
+						emptyMessage(icSearch, cp.NoMatches, "")
+					})
 				}
 			})
 		})
@@ -333,8 +335,8 @@ func paletteScopeTab(label string, active bool, onClick func()) {
 		w = s.Medium
 	}
 	el := myui.Row().Style(
-		s.Padding(4, 9), s.Radius(6),
-		selectableRow(active), s.Cursor(s.CursorPointer),
+		s.Height(26), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Align(s.Center),
+		selectableRow(active), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	el.Children(func() {
 		myui.Text(label).Style(s.FontSize(11.5), s.FontWeight(w), s.TextColor(col), s.NoWrap(true))
@@ -351,8 +353,8 @@ func paletteGroup(title string, items []paletteItem) {
 			it := it
 			row := myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-				s.Padding(7, 10), s.Radius(8), s.Gap(10),
-				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+				s.Padding(7, 10), s.Radius(rheaRadiusControl), s.Gap(10),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 			).Focusable().Role(myui.RoleButton).Label(it.title).OnClick(it.run)
 			row.Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {

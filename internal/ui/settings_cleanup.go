@@ -314,7 +314,7 @@ func (a *App) settingsWorktreesSection() {
 					)
 					myui.Show(loadFailed.Get, func() {
 						retryBtn := myui.Row().Style(
-							s.Height(24), s.Padding(0, 10), s.Radius(6),
+							s.Height(26), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 							s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
@@ -370,11 +370,11 @@ func (a *App) settingsWorktreesSection() {
 						})
 						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
 							myui.Row().Style(
-								s.Direction(s.Horizontal), s.Align(s.Center), s.Height(30), s.Padding(0, 3), s.Radius(8),
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Height(30), s.Padding(0, 3), s.Radius(rheaRadiusControl),
 								s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.NoShrink(true),
 							).Disabled(func() bool { return !delInactive.Get() }).Children(func() {
 								decBtn := myui.Row().Style(
-									s.Width(compactControl), s.Height(compactControl), s.Radius(6),
+									s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap),
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 									s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
@@ -388,7 +388,7 @@ func (a *App) settingsWorktreesSection() {
 								}).Style(s.MinWidth(52), s.TextAlign(s.Center), s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true))
 
 								incBtn := myui.Row().Style(
-									s.Width(compactControl), s.Height(compactControl), s.Radius(6),
+									s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap),
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 									s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
@@ -448,7 +448,7 @@ func (a *App) settingsWorktreesSection() {
 									myui.Text(func() string { return cleanupRunDesc[a.lang.Get()] }).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 								})
 								btn := myui.Row().Style(
-									s.Height(30), s.Padding(0, 12), s.Radius(8),
+									s.Height(30), s.Padding(0, 12), s.Radius(rheaRadiusControl),
 									s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 									s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),

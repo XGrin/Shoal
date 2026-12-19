@@ -29,7 +29,7 @@ func (a *App) panelResizeButton() {
 		}
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-			s.Width(28), s.Height(28), s.Radius(7), s.NoShrink(true),
+			s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			s.Background(bg),
 			s.Hover(s.Background(colBarHover)),
 			s.Pressed(s.Background(colBarPressed)),
@@ -892,7 +892,7 @@ func (p *workspacePanel) tabStrip() {
 								}
 								return s.Of(
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-									s.Height(chipH), s.Padding(0, 6, 0, 8), s.Radius(7),
+									s.Height(chipH), s.Padding(0, 6, 0, 9), s.Radius(rheaRadiusControl),
 									s.MaxWidth(168), s.NoShrink(true),
 									s.Background(bg), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 								)
@@ -954,7 +954,7 @@ func (p *workspacePanel) tabStrip() {
 										op = 1
 									}
 									return s.Of(
-										s.Width(18), s.Height(18), s.Radius(5),
+										s.Width(18), s.Height(18), s.Radius(rheaRadiusKeycap),
 										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 										s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
 										s.Opacity(op), s.Cursor(s.CursorPointer),
@@ -977,7 +977,7 @@ func (p *workspacePanel) tabStrip() {
 					bg = colRowSelected
 				}
 				return s.Of(
-					s.Width(chipH), s.Height(chipH), s.Radius(7), s.NoShrink(true),
+					s.Width(chipH), s.Height(chipH), s.Radius(rheaRadiusControl), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center),
 					s.Background(bg),
 					s.Hover(s.Background(colBarHover)),
@@ -1002,7 +1002,7 @@ func panelRow(ic *myui.SVG, label string, click func()) {
 func panelCustomRow(leading func(), label, sub, hint string, click func()) {
 	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(11),
-		s.Height(34), s.Padding(0, 8), s.Radius(7), s.NoShrink(true), s.Width(s.Fill),
+		s.Height(34), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.NoShrink(true), s.Width(s.Fill),
 	)
 	if click != nil {
 		row = row.Role(myui.RoleButton).Label(label).Focusable().
@@ -1019,7 +1019,8 @@ func panelCustomRow(leading func(), label, sub, hint string, click func()) {
 		})
 		if hint != "" {
 			myui.Text(hint).Style(
-				s.Background(colKeycapBg), s.Radius(5), s.Padding(2, 6),
+				s.Background(colKeycapBg), s.Radius(rheaRadiusKeycap), s.Padding(2, 6),
+				s.BorderWidth(1), s.BorderColor(colHairline),
 				s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Medium),
 				s.TextColor(colTextSecondary), s.NoShrink(true),
 			)
@@ -1153,7 +1154,7 @@ func panelHeading(title string) {
 }
 
 func panelButton(label string, click func()) myui.Element {
-	return myui.Row().Style(s.Padding(4, 9), s.MinHeight(compactControl), s.Radius(6), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
+	return myui.Row().Style(s.Padding(4, 10), s.MinHeight(compactControl), s.Radius(rheaRadiusControl), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 	})
 }

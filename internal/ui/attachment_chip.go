@@ -80,10 +80,10 @@ var (
 // kind as a second line. The composer adds a remove action inside the chip.
 func attachmentChip(name string, l chipLayout, lang Lang, remove func()) myui.Element {
 	kind := attachmentKindFor(name)
-	el := myui.Row().Style(s.NoShrink(true), s.Height(l.height), s.MaxWidth(l.maxWidth), s.MinWidth(0), s.Radius(10), s.Background(colUserBubble), s.Padding(0, l.padR, 0, l.padL), s.Gap(l.gap), s.Align(s.Center)).Tooltip(name)
+	el := myui.Row().Style(s.NoShrink(true), s.Height(l.height), s.MaxWidth(l.maxWidth), s.MinWidth(0), s.Radius(rheaRadiusField), s.Background(colUserBubble), s.BorderWidth(1), s.BorderColor(colHairline), s.Padding(0, l.padR, 0, l.padL), s.Gap(l.gap), s.Align(s.Center)).Tooltip(name)
 	el.Children(func() {
 		if l.tile > 0 {
-			myui.Row().Style(s.Width(l.tile), s.Height(l.tile), s.Radius(8), s.Background(colSurfaceSubtle), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+			myui.Row().Style(s.Width(l.tile), s.Height(l.tile), s.Radius(rheaRadiusControl-2), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 				glyph(kind.icon, 18, colTextSecondary)
 			})
 		} else {

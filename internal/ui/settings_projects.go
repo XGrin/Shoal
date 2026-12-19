@@ -136,7 +136,7 @@ func (a *App) settingsProjectsSection() {
 			myui.Row().Style(settingsHeader()).Children(func() {
 				settingsTitle(cp.Workspaces)
 				myui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MinWidth(0)).Children(func() {
-					a.settingsSearchField(a.projectSearch, func() string { return projFindPlaceholder[lang] }, s.Width(180))
+					a.settingsSearchField(a.projectSearch, func() string { return projFindPlaceholder[lang] }, s.Width(pickerDimension(180, 140)))
 					addButton(cp.AddProject, 30, func() { a.openProjectPicker("", false, false) })
 				})
 			})
@@ -307,7 +307,7 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 		).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
 				iconTrigger := myui.Row().Style(
-					s.Radius(8), s.NoShrink(true),
+					s.Radius(rheaRadiusControl), s.NoShrink(true),
 					s.Hover(s.Opacity(0.85)), s.Pressed(s.Opacity(0.75)), s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Label(projChangeIcon[lang] + " · " + ws.Name).Tooltip(projChangeIcon[lang]).OnClick(func() {
 					a.openProjectIconPicker(h.ID, ws)
@@ -323,7 +323,7 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 
 			moreLabel := fmt.Sprintf(projMoreFor[lang], ws.Name)
 			moreBtn := menuTriggerRow().Style(
-				s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(8), s.NoShrink(true),
+				s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 				s.Cursor(s.CursorPointer),

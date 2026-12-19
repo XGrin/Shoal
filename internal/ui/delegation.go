@@ -269,9 +269,9 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 							myui.ButtonBase().Label(toggleLabel).OnClick(func() {
 								showFinished.Update(func(v bool) bool { return !v })
 							}).Style(
-								s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(7),
+								s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(rheaRadiusControl),
 								s.Justify(s.Start), s.Gap(6), s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(colRowHover)),
+								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 							).Children(func() {
 								if expanded {
 									glyph(icChevDown, 11, colTextTertiary)
@@ -350,8 +350,8 @@ func (a *App) subagentTrayRow(child subagentEntry, mode layoutMode) {
 	open := func() { a.openSubagent(child.Key(), mode) }
 	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-		s.MinHeight(30), s.Padding(0, 4, 0, 6), s.Gap(4), s.Radius(8),
-		s.Hover(s.Background(colRowHover)),
+		s.MinHeight(30), s.Padding(0, 4, 0, 6), s.Gap(4), s.Radius(rheaRadiusControl),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 	)
 	rowClickArea(row, open).Children(func() {
 		a.subagentLink(child, open)
@@ -386,7 +386,7 @@ func (a *App) subagentTrayRow(child subagentEntry, mode layoutMode) {
 		myui.Column().Style(s.Width(s.Fill), s.Padding(2, 6, 8, 28), s.Gap(8)).Children(func() {
 			if strings.TrimSpace(child.notice.ChildCommand) != "" {
 				myui.Column().Style(
-					s.Width(s.Fill), s.Padding(7, 10), s.Radius(8),
+					s.Width(s.Fill), s.Padding(7, 10), s.Radius(rheaRadiusField),
 					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 				).Children(func() {
 					myui.Text(child.notice.ChildCommand).Selectable().Style(
@@ -610,8 +610,8 @@ func (a *App) renderDelegationGroup(group *delegationGroup, mode layoutMode) {
 								row := myui.Row().Style(
 									s.Direction(s.Horizontal), s.Align(s.Center),
 									s.Margin(0, 0, 0, delTipX), s.Height(delRowH), s.Padding(0, 8, 0, 4),
-									s.Gap(8), s.Radius(6), s.MinWidth(0), s.Grow(1),
-									s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+									s.Gap(8), s.Radius(rheaRadiusControl), s.MinWidth(0), s.Grow(1),
+									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 								).Focusable().Role(myui.RoleButton).Label(child.title).Description(description).Description(provider).OnClick(func() {
 									a.openSubagent(child.key, mode)
 								})

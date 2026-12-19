@@ -19,32 +19,32 @@ func terminalFontFamily() string {
 
 func shoalTerminalLightTheme() *terminal.Theme {
 	return &terminal.Theme{
-		Foreground: s.Hex("#1b1b1e"),
+		Foreground: s.Hex("#0a0a0a"),
 		Background: s.Hex(canvasLight),
-		Cursor:     s.Hex("#1b1b1e"),
+		Cursor:     s.Hex("#0a0a0a"),
 		CursorText: s.Hex(canvasLight),
-		Selection:  s.RGBA(110, 126, 168, 0.26),
+		Selection:  s.RGBA(110, 126, 168, 0.24),
 		Palette: [16]s.Color{
-			s.Hex("#1b1b1e"), s.Hex("#c82829"), s.Hex("#1a7f37"), s.Hex("#9a6700"),
-			s.Hex("#0969da"), s.Hex("#8250df"), s.Hex("#0b7285"), s.Hex("#57606a"),
-			s.Hex("#6e7781"), s.Hex("#cf222e"), s.Hex("#2da44e"), s.Hex("#bf8700"),
-			s.Hex("#218bff"), s.Hex("#a475f9"), s.Hex("#1b7c83"), s.Hex("#8c959f"),
+			s.Hex("#171717"), s.Hex("#dc2626"), s.Hex("#16a34a"), s.Hex("#b4690e"),
+			s.Hex("#2563eb"), s.Hex("#7c3aed"), s.Hex("#0891b2"), s.Hex("#525252"),
+			s.Hex("#737373"), s.Hex("#ef4444"), s.Hex("#22c55e"), s.Hex("#d97706"),
+			s.Hex("#3b82f6"), s.Hex("#8b5cf6"), s.Hex("#06b6d4"), s.Hex("#a3a3a3"),
 		},
 	}
 }
 
 func shoalTerminalDarkTheme() *terminal.Theme {
 	return &terminal.Theme{
-		Foreground: s.Hex("#ededef"),
+		Foreground: s.Hex("#fafafa"),
 		Background: s.Hex(canvasDark),
-		Cursor:     s.Hex("#ededef"),
+		Cursor:     s.Hex("#fafafa"),
 		CursorText: s.Hex(canvasDark),
-		Selection:  s.RGBA(146, 162, 198, 0.30),
+		Selection:  s.RGBA(146, 162, 198, 0.28),
 		Palette: [16]s.Color{
-			s.Hex("#1e1e22"), s.Hex("#f87171"), s.Hex("#34d399"), s.Hex("#f5b942"),
-			s.Hex("#60a5fa"), s.Hex("#c084fc"), s.Hex("#22d3ee"), s.Hex("#d4d4d8"),
-			s.Hex("#71717a"), s.Hex("#fca5a5"), s.Hex("#6ee7b7"), s.Hex("#fcd34d"),
-			s.Hex("#93c5fd"), s.Hex("#d8b4fe"), s.Hex("#67e8f9"), s.Hex("#ffffff"),
+			s.Hex("#262626"), s.Hex("#ff6467"), s.Hex("#34d399"), s.Hex("#f5b942"),
+			s.Hex("#6aa6ff"), s.Hex("#c084fc"), s.Hex("#22d3ee"), s.Hex("#d4d4d4"),
+			s.Hex("#737373"), s.Hex("#fca5a5"), s.Hex("#6ee7b7"), s.Hex("#fcd34d"),
+			s.Hex("#93c5fd"), s.Hex("#d8b4fe"), s.Hex("#67e8f9"), s.Hex("#fafafa"),
 		},
 	}
 }

@@ -74,40 +74,47 @@ func (a *App) projectTrustDock() {
 			return
 		}
 		lang := a.lang.Get()
-		offline := a.hostByIDPeek(ask.HostID).ConnState != client.ConnConnected
+		offline := hostByID(a.hosts.Get(), ask.HostID).ConnState != client.ConnConnected
 		// Escape puts the question away; the draft stays and asking again brings it back.
 		myui.Shortcut(0, myui.KeyEscape, func() { a.projectTrustAsk.Set(projectTrustAsk{}) })
 		myui.Column().Style(
-			s.Width(s.Fill), s.Padding(12, 14), s.Radius(14), s.Gap(8),
+			s.Width(s.Fill), s.Padding(13, 15), s.Radius(rheaRadiusPane), s.Gap(10),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
 		).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MaxWidth(s.Fill)).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
-						statusDot(s.Palette.Warning, 6)
-						myui.Text(trustEyebrow[lang]).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary))
+						statusDot(s.Palette.Warning, 6.5)
+						myui.Text(trustEyebrow[lang]).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 					})
 					agentBadge("Pi")
 				})
-				myui.Text(fmt.Sprintf("%s @ %s", ask.Name, ask.HostName)).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+				rheaWrappingPillBadge(fmt.Sprintf("%s @ %s", ask.Name, ask.HostName), colTextSecondary, colSurfaceSubtle, colHairline)
 			})
 
-			myui.Text(ask.Path).Selectable().Style(s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium))
-			myui.ScrollView().Style(
-				s.Width(s.Fill), s.MaxHeight(140), s.Padding(8, 10), s.Radius(8),
-				s.Background(colSurfaceSubtle),
+			myui.Column().Style(
+				s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
+				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 			).Children(func() {
-				myui.Text(ask.Found+"\n"+trustConsequence[lang]).Selectable().Style(
-					s.FontSize(12), s.TextColor(colTextSecondary),
-				)
+				myui.Row().Style(s.Width(s.Fill), s.Padding(9, 12)).Children(func() {
+					myui.Text(ask.Path).Selectable().Style(s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium), s.MinWidth(0), s.Grow(1))
+				})
+				myui.ScrollView().Style(
+					s.Width(s.Fill), s.MaxHeight(120), s.Padding(8, 12),
+					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+				).Children(func() {
+					myui.Text(ask.Found+"\n"+trustConsequence[lang]).Selectable().Style(
+						s.FontSize(12), s.TextColor(colTextSecondary),
+					)
+				})
 			})
 
-			myui.Column().Style(s.Gap(5)).Children(func() {
+			myui.Column().Style(s.Gap(6)).Children(func() {
 				// Focused as it appears, so the keys answer and the composer stops typing.
-				approvalChoiceRow(trustAndSend[lang], "1", offline, func() { a.resolveProjectTrust(ask, true) }).AutoFocus()
-				approvalChoiceRow(trustSendWithout[lang], "2", offline, func() { a.resolveProjectTrust(ask, false) })
+				approvalChoiceRow(trustAndSend[lang], "1", true, offline, func() { a.resolveProjectTrust(ask, true) }).AutoFocus()
+				approvalChoiceRow(trustSendWithout[lang], "2", false, offline, func() { a.resolveProjectTrust(ask, false) })
 			})
 		})
 	})
@@ -115,12 +122,7 @@ func (a *App) projectTrustDock() {
 
 // agentBadge names the agent a confirmation is about, as a risk badge does.
 func agentBadge(label string) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Padding(2, 7), s.Radius(6), s.Background(colSurfaceSubtle), s.NoShrink(true),
-	).Children(func() {
-		myui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
-	})
+	rheaPillBadge(label, nil, colTextSecondary, colSurfaceSubtle, colHairline)
 }
 
 // resolveProjectTrust saves the decision, closes the question and lets the

@@ -76,8 +76,7 @@ func (p *workspacePanel) gitTab(tab *panelTab) {
 			case protocol.GitUnavailable:
 				label = p.tr("未检测到 Git", "Git not found")
 			}
-			glyph(icGitBranch, 32, colTextTertiary)
-			myui.Text(label).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
+			emptyMessage(icGitBranch, label, "")
 			quietActionPill(action, false, click)
 		})
 	})

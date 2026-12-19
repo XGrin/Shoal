@@ -203,7 +203,7 @@ func (a *App) renderProjectPickerContent() {
 							myui.Text(crumb.title).Style(s.MaxWidth(116), s.MinWidth(0), s.MaxLines(1), s.FontSize(12), s.TextColor(colTextSecondary))
 							continue
 						}
-						myui.ButtonBase().Label(crumb.title).Style(s.Height(pickerDimension(24, 44)), s.MaxWidth(116), s.MinWidth(0), s.Padding(0, 7), s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center), s.Radius(7), s.Background(colSurfaceSubtle), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).OnClick(func() { goTo(crumb) }).Children(func() {
+						myui.ButtonBase().Label(crumb.title).Style(s.Height(pickerDimension(24, 44)), s.MaxWidth(116), s.MinWidth(0), s.Padding(0, 7), s.Direction(s.Horizontal), s.Gap(4), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Background(colSurfaceSubtle), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).OnClick(func() { goTo(crumb) }).Children(func() {
 							glyph(icArrowLeft, 12, colTextTertiary)
 							myui.Text(crumb.title).Style(s.FontSize(12), s.MaxLines(1), s.MinWidth(0))
 						})
@@ -389,7 +389,7 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 				panelLoading(empty)
 				return
 			}
-			myui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { myui.Text(empty).Style(s.FontSize(13), s.TextColor(colTextSecondary)) })
+			myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(6)).Children(func() { emptyMessage(icFolder, empty, "") })
 		})
 		return nil
 	}
@@ -399,15 +399,15 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 			return
 		}
 		item := rows[l.index]
-		row := myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(8), s.Position(s.Relative))
+		row := myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Position(s.Relative))
 		if item.next != nil || item.add != "" || item.system {
-			row.Role(myui.RoleButton).Label(item.title).Style(s.Cursor(s.CursorPointer)).OnPointerMove(func(x, y float32) { active.Set(l.index) }).OnClick(func() { activate(item, ctx.Modifiers()&myui.Cmd != 0) })
+			row.Role(myui.RoleButton).Label(item.title).Style(s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).OnPointerMove(func(x, y float32) { active.Set(l.index) }).OnClick(func() { activate(item, ctx.Modifiers()&myui.Cmd != 0) })
 		} else {
 			row.Style(s.Opacity(.55))
 		}
 		row.Children(func() {
 			myui.Show(func() bool { return active.Get() == l.index }, func() {
-				myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(1), s.Bottom(1), s.Radius(8), s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colHairline), pickerSlide)
+				myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(1), s.Bottom(1), s.Radius(rheaRadiusControl), s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colHairline), pickerSlide)
 			})
 			glyph(item.icon, 16, colTextSecondary)
 			myui.Text(item.title).Style(s.FontSize(13), s.MaxLines(1), s.MinWidth(0), s.Grow(1))

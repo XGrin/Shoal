@@ -263,7 +263,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 		{"branch", icGitBranch, p.tr("分支", "Branch"), p.tr("这个分支离开基准分支以来的全部更改", "Changes since diverging from the base")},
 		{"turn", icChat, p.tr("上一轮", "Last turn"), p.tr("这个对话上一轮所做的更改", "Changes made in this chat’s last turn")},
 	}
-	anchor := myui.Row().Style(s.Height(24), s.Padding(0, 6), s.Gap(6), s.Align(s.Center), s.Radius(6), s.Dynamic(func() s.Attr { return selectableRow(g.scopeMenu.Get()) }), s.NoShrink(true), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("更改范围", "Change scope")).Disabled(g.busy.Get).OnClick(func() { g.scopeMenu.Set(!g.scopeMenu.Peek()) })
+	anchor := myui.Row().Style(s.Height(26), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Dynamic(func() s.Attr { return selectableRow(g.scopeMenu.Get()) }), s.NoShrink(true), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("更改范围", "Change scope")).Disabled(g.busy.Get).OnClick(func() { g.scopeMenu.Set(!g.scopeMenu.Peek()) })
 	anchor.Children(func() {
 		myui.Dynamic(func() {
 			current := g.scope.Get()
@@ -279,7 +279,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 		locationPanel(panel, 280)
 		panel.Children(func() {
 			for _, o := range options {
-				myui.Column().Style(s.Height(52), s.Width(s.Fill), s.Padding(8, 10), s.Gap(2), s.Radius(4), s.Justify(s.Center), s.Dynamic(func() s.Attr { return selectableRow(g.scope.Get() == o.key) }), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(o.label).OnClick(func() { g.scopeMenu.Set(false); choose(o.key, "") }).Children(func() {
+				myui.Column().Style(s.Height(52), s.Width(s.Fill), s.Padding(8, 10), s.Gap(2), s.Radius(rheaRadiusControl), s.Justify(s.Center), s.Dynamic(func() s.Attr { return selectableRow(g.scope.Get() == o.key) }), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(o.label).OnClick(func() { g.scopeMenu.Set(false); choose(o.key, "") }).Children(func() {
 					myui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() { glyph(o.icon, 14, colBarInk); myui.Text(o.label).Style(s.FontSize(13), s.FontWeight(s.Medium)) })
 					myui.Text(o.about).Style(s.Margin(0, 0, 0, 24), s.FontSize(12), s.TextColor(colTextSecondary))
 				})
@@ -626,7 +626,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							count++
 							selected := (!compare && activeRef != "" && ref == activeRef) || (compare && curBase != "" && (ref == curBase || name == curBase || strings.TrimPrefix(ref, "refs/remotes/") == curBase))
 							myui.Row().Style(
-								s.Width(s.Fill), s.Height(pickerDimension(pickerRowHeight, 48)), s.Align(s.Center), s.Gap(8), s.Padding(0, 10), s.Radius(6),
+								s.Width(s.Fill), s.Height(pickerDimension(pickerRowHeight, 48)), s.Align(s.Center), s.Gap(8), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 								selectableRow(selected), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer),
 							).Focusable().Role(myui.RoleButton).Label(name).OnClick(func() { choose(name, ref) }).Children(func() {
@@ -683,7 +683,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 	renderBranch := func() {
 		branchStyle := []s.Attr{
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-			s.Height(26), s.Padding(0, 6), s.Radius(6),
+			s.Height(26), s.Padding(0, 8), s.Radius(rheaRadiusControl),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 			s.Cursor(s.CursorPointer), s.MinWidth(38), s.Shrink(1),
@@ -791,7 +791,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				myui.Show(func() bool { return g.scope.Get() == "branch" }, func() {
 					myui.Text(p.tr("对比", "Against")).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
 					base := myui.Row().Style(
-						s.MinWidth(0), s.Height(26), s.Align(s.Center), s.Gap(4), s.Padding(0, 6), s.Radius(6),
+						s.MinWidth(0), s.Height(26), s.Align(s.Center), s.Gap(4), s.Padding(0, 8), s.Radius(rheaRadiusControl),
 						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(p.tr("比较对象", "Compare against")).Disabled(g.busy.Get)
 					onBaseActivate := suppressAutoFocusRing(base, g.baseMenu)
@@ -1014,11 +1014,11 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)})
 					var ta *myui.TextAreaElement
 					myui.Row().Style(
-						s.Width(s.Fill), s.Radius(10), s.Padding(8, 10), s.Gap(8), s.Align(s.End),
+						s.Width(s.Fill), s.Radius(rheaRadiusField), s.Padding(8, 11), s.Gap(8), s.Align(s.End),
 						s.Background(colSurfaceRaised),
 						s.BorderWidth(1), s.BorderColor(colComposerEdge),
 						s.Hover(s.BorderColor(colHairlineFirm)),
-						s.FocusWithin(s.BorderColor(s.LightDark(s.RGBA(27, 27, 30, 0.28), s.RGBA(237, 237, 239, 0.30)))),
+						s.FocusWithin(s.BorderColor(colFocusBorder)),
 					).OnClick(func() {
 						if ta != nil {
 							ta.Focus()
@@ -1220,7 +1220,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						commitDisabled := func() bool { return !canCommit() }
 
 						myui.Row().Style(
-							s.Height(28), s.Radius(8), s.Align(s.Center), s.Overflow(s.Clip),
+							s.Height(28), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Overflow(s.Clip),
 							s.Background(colPrimaryBg), s.NoShrink(true),
 							s.Opacity(func() float32 {
 								if commitDisabled() {
@@ -1463,8 +1463,8 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 		if dir != "." {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-				s.Height(32), s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 6), s.Radius(6),
-				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+				s.Height(32), s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 6), s.Radius(rheaRadiusControl),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 			).Role(myui.RoleButton).Label(dir).OnClick(func() {
 				expanded.Set(!expanded.Peek())
 			}).Children(func() {
@@ -1501,7 +1501,7 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 					// Keep constant 1px border width and row geometry across collapsed/expanded
 					// states so the filename and chevron never shift by even 1px on toggle.
 					myui.Column().Style(
-						s.Width(s.Fill), s.Radius(12), s.BorderWidth(1), s.Overflow(s.Clip),
+						s.Width(s.Fill), s.Radius(rheaRadiusField), s.BorderWidth(1), s.Overflow(s.Clip),
 						s.Dynamic(func() s.Attr {
 							if cardExpanded() {
 								return s.Of(s.Background(colSurfaceRaised), s.BorderColor(colHairline))
@@ -1572,7 +1572,7 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 							}, func() {
 								myui.Row().Style(
 									s.Height(20), s.Width(20), s.Align(s.Center), s.Justify(s.Center),
-									s.Radius(4), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+									s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 								).Focusable().Role(myui.RoleButton).Label(p.tr("放弃更改", "Discard changes") + " " + filePath).OnClick(func() {
 									onDiscard(fileChange.Peek())
 								}).Children(func() {
@@ -2022,7 +2022,7 @@ func branchChip(name string) {
 func refChipLabel(label string, ic *myui.SVG, bg, fg s.Color) {
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3),
-		s.Padding(1, 5), s.Radius(4), s.Background(bg), s.MaxWidth(124), s.NoShrink(true),
+		s.Padding(2, 6), s.Radius(rheaRadiusKeycap), s.Background(bg), s.MaxWidth(124), s.NoShrink(true),
 	).Children(func() {
 		glyph(ic, 10, fg)
 		myui.Text(label).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(fg), s.MaxLines(1), s.MinWidth(0)).Tooltip(label)

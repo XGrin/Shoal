@@ -275,7 +275,7 @@ func (p *workspacePanel) filesView() {
 							w = s.Medium
 						}
 						btn := myui.Row().Style(
-							s.Padding(3, 5), s.Radius(5), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Padding(3, 6), s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 							s.Cursor(s.CursorPointer),
 							s.When(shrinkable, s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip)),
 							s.When(!shrinkable, s.NoShrink(true)),
@@ -359,8 +359,8 @@ func (p *workspacePanel) filesView() {
 							isSel := f.Status != "dir" && full == sel
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-								s.Height(30), s.Padding(0, 8), s.Radius(6),
-								selectableRow(isSel),
+								s.Height(30), s.Padding(0, 8), s.Radius(rheaRadiusControl),
+								selectableRow(isSel), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer), s.Width(s.Fill),
 							).Focusable().Role(myui.RoleButton).Label(f.Path).OnClick(func() {
 								if f.Status == "dir" {
@@ -474,7 +474,7 @@ func (p *workspacePanel) fileOpenMenu(file string) {
 	abs := filepath.Join(p.dir, filepath.FromSlash(file))
 	menuTriggerRow().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(7), s.NoShrink(true),
+		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.NoShrink(true),
 		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(p.tr("打开", "Open")).
 		PopoverMenuButton(func(m *myui.Menu) {

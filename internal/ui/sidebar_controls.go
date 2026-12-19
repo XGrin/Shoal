@@ -60,7 +60,7 @@ func (a *App) sidebarControls() {
 			a.placeSession(key, "pinned")
 		}
 	})
-	menuTriggerRow().Style(s.Width(compactControl), s.Height(compactControl), s.Align(s.Center), s.Justify(s.Center), s.Radius(6), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return sideSidebarViewOptions[a.lang.Get()] }).PopoverMenuButton(func(m *myui.Menu) {
+	menuTriggerRow().Style(s.Width(toolbarControl), s.Height(toolbarControl), s.Align(s.Center), s.Justify(s.Center), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return sideSidebarViewOptions[a.lang.Get()] }).PopoverMenuButton(func(m *myui.Menu) {
 		lang := a.lang.Peek()
 		p := a.sidebarPrefs.Peek()
 		item := func(text [2]string, ic *myui.SVG) *myui.MenuItem {

@@ -128,7 +128,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			var cardEl, footerEl myui.Element
 			stack := myui.Column().Style(
 				s.Width(s.Fill), s.Gap(composerDockGap),
-				s.When(open.Get, s.Gap(0), s.Background(colComposerBg), s.Radius(23), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift)),
+				s.When(open.Get, s.Gap(0), s.Background(colComposerBg), s.Radius(rheaRadiusComposer), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift)),
 			)
 			if floating {
 				stack.PassThrough(func() bool { return !open.Get() })
@@ -153,7 +153,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					}
 					return 0
 				}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
-				cardEl = myui.Column().Style(s.Width(s.Fill), s.Radius(25), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift),
+				cardEl = myui.Column().Style(s.Width(s.Fill), s.Radius(rheaRadiusComposer), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.FocusWithin(s.BorderColor(colFocusBorder)), s.Shadow(colComposerLift),
 					s.Dynamic(func() s.Attr {
 						if a.activeSessionProjectRemoved() {
 							return s.Padding(12, 16)
@@ -246,8 +246,8 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
 							return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
 						}, func(v, _ bool) { expanded.Set(v) })
-						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
-						addBtn.Children(func() { glyph(icPlus, 18, s.Palette.Text) })
+						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+						addBtn.Children(func() { glyph(icPlus, 16, s.Palette.Text) })
 						myui.Row().Style(s.Position(s.Absolute), s.Right(controlInset), s.Bottom(controlInset), s.When(mode == layoutMobile, s.MaxWidth(s.Percent(80))), s.Gap(6), s.Align(s.Center)).Children(func() {
 							if mode == layoutMobile && centered {
 								myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
@@ -357,7 +357,7 @@ func (a *App) composerOfflineAction(mode layoutMode, showLabels func() bool) {
 		wide := showLabels()
 		el := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-			s.Height(24), s.Padding(0, 7), s.Radius(6), s.NoShrink(true),
+			s.Height(26), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(connLabel(cp, h.ConnState) + " · " + btnLabel).Disabled(busy).OnClick(onClick)
 		el.Children(func() {
@@ -387,45 +387,51 @@ func (a *App) approvalDock() {
 		offline := a.chatTargetHost().ConnState != client.ConnConnected
 
 		myui.Column().Style(
-			s.Width(s.Fill), s.Padding(12, 14), s.Radius(14), s.Gap(8),
+			s.Width(s.Fill), s.Padding(13, 15), s.Radius(rheaRadiusPane), s.Gap(10),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
 		).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MaxWidth(s.Fill)).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
-						statusDot(s.Palette.Warning, 6)
+						statusDot(s.Palette.Warning, 6.5)
 						myui.Text(cp.ApproveEyebrow).Style(
-							s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary),
+							s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
 						)
 					})
 					riskBadge(cp, ap.Risk)
 				})
-				myui.Text(fmt.Sprintf("%s @ %s", ap.WorkspaceName, ap.HostName)).Style(
-					s.FontSize(11.5), s.TextColor(colTextTertiary),
-				)
+				rheaWrappingPillBadge(fmt.Sprintf("%s @ %s", ap.WorkspaceName, ap.HostName), colTextSecondary, colSurfaceSubtle, colHairline)
 			})
 
-			myui.Text(ap.Command).Selectable().Style(
-				s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium),
-			)
-			if ap.Reason != "" {
-				myui.ScrollView().Style(
-					s.Width(s.Fill), s.MaxHeight(140), s.Padding(8, 10), s.Radius(8),
-					s.Background(colSurfaceSubtle),
-				).Children(func() {
-					myui.Text(ap.Reason).Selectable().Style(
-						s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
+			myui.Column().Style(
+				s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
+				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+			).Children(func() {
+				myui.Row().Style(s.Width(s.Fill), s.Padding(9, 12)).Children(func() {
+					myui.Text(ap.Command).Selectable().Style(
+						s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+						s.MinWidth(0), s.Grow(1),
 					)
 				})
-			}
+				if ap.Reason != "" {
+					myui.ScrollView().Style(
+						s.Width(s.Fill), s.MaxHeight(120), s.Padding(8, 12),
+						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+					).Children(func() {
+						myui.Text(ap.Reason).Selectable().Style(
+							s.FontSize(12), s.TextColor(colTextSecondary),
+						)
+					})
+				}
+			})
 
-			myui.Column().Style(s.Gap(5)).Children(func() {
-				approvalChoiceRow(cp.ApproveYes, "1", offline, func() {
+			myui.Column().Style(s.Gap(6)).Children(func() {
+				approvalChoiceRow(cp.ApproveYes, "1", true, offline, func() {
 					a.resolveApproval(ap.ID, true)
 				})
-				approvalChoiceRow(cp.ApproveNo, "2", offline, func() {
+				approvalChoiceRow(cp.ApproveNo, "2", false, offline, func() {
 					a.resolveApproval(ap.ID, false)
 				})
 			})
@@ -434,52 +440,45 @@ func (a *App) approvalDock() {
 }
 
 func riskBadge(cp copySet, risk client.ApprovalRisk) {
-	label := cp.RiskMedium
-	fg := colTextSecondary
-	bg := colWarnWash
 	if risk == client.RiskHigh {
-		label = cp.RiskHigh
-		fg = s.Palette.Danger
-		bg = colDangerWash
+		rheaPillBadge(cp.RiskHigh, icAlert, s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.28))
+		return
 	}
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Padding(2, 7), s.Radius(6), s.Background(bg), s.NoShrink(true),
-	).Children(func() {
-		if risk == client.RiskHigh {
-			glyph(icAlert, 11.5, fg)
-		} else {
-			glyph(icShield, 11.5, fg)
-		}
-		myui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
-	})
+	rheaPillBadge(cp.RiskMedium, icShield, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
 }
 
-func approvalChoiceRow(label, keycap string, disabled bool, onClick func()) myui.Element {
-	r := myui.Row().Style(
+func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick func()) myui.Element {
+	style := s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Height(34), s.Padding(0, 11), s.Radius(9),
+		s.Height(34), s.Padding(0, 12), s.Radius(rheaRadiusField),
 		s.Background(colSurfaceSubtle),
-		s.BorderWidth(1), s.BorderColor(colHairline),
+		s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Disabled(s.Opacity(0.45)),
 		s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick)
+	)
+	ink := s.Palette.Text
+	if primary {
+		style = s.Of(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Height(34), s.Padding(0, 12), s.Radius(rheaRadiusField),
+			s.Background(colPrimaryBg),
+			s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.84)),
+			s.Disabled(s.Opacity(0.45)),
+			s.Cursor(s.CursorPointer),
+		)
+		ink = colPrimaryInk
+	}
+	r := myui.Row().Style(style).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick)
 	r.Children(func() {
-		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-		keycapBadge(keycap)
+		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(ink))
+		rheaKbd(keycap, primary)
 	})
 	return r
 }
 
 func keycapBadge(label string) {
-	myui.Row().Style(
-		s.MinWidth(20), s.Height(20), s.Padding(0, 5), s.Radius(5),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Background(colKeycapBg), s.BorderWidth(1), s.BorderColor(colHairline),
-		s.NoShrink(true),
-	).Children(func() {
-		myui.Text(label).Style(s.FontSize(10.5), s.TextColor(colTextTertiary), s.NoWrap(true))
-	})
+	rheaKbd(label, false)
 }
 
 func permIconFor(mode string) *myui.SVG {
@@ -554,7 +553,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-			s.Height(height), s.Padding(0, 8), s.Radius(7), s.NoShrink(true),
+			s.Height(height), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			selectableRow(a.permMenuOpen.Get()), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Permission").
@@ -602,8 +601,8 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 func zeronPermOption(ic *myui.SVG, title, subtitle string, active bool, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(10),
-		s.MinHeight(pickerDimension(0, 60)), s.Padding(8, 10), s.Radius(6),
-		selectableRow(active), s.Cursor(s.CursorPointer),
+		s.MinHeight(pickerDimension(0, 60)), s.Padding(8, 10), s.Radius(rheaRadiusControl),
+		selectableRow(active), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(title).OnClick(onClick)
 	r.Children(func() {
 		myui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
@@ -630,7 +629,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-			s.Height(height), s.Padding(0, 8), s.Radius(7), s.MinWidth(0),
+			s.Height(height), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.MinWidth(0),
 			selectableRow(a.modelMenuOpen.Get()), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label("Model").
@@ -955,8 +954,8 @@ func compactModelRow(prov client.Provider, title, subProvider string, active, fa
 	}
 	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Height(pickerDimension(32, 48)), s.NoShrink(true), s.Padding(0, 6, 0, 10), s.Radius(6),
-		selectableRow(active),
+		s.Height(pickerDimension(32, 48)), s.NoShrink(true), s.Padding(0, 6, 0, 10), s.Radius(rheaRadiusControl),
+		selectableRow(active), s.Pressed(s.Background(colBarPressed)),
 	)
 	rowClickArea(row, onClick).Children(func() {
 		body := myui.Row().Style(
@@ -977,8 +976,8 @@ func compactModelRow(prov client.Provider, title, subProvider string, active, fa
 		})
 		if onToggleFav != nil {
 			starBtn := myui.Row().Style(
-				s.Width(pickerDimension(24, 44)), s.Height(pickerDimension(24, 44)), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-				s.Hover(s.Background(colBarHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Width(pickerDimension(24, 44)), s.Height(pickerDimension(24, 44)), s.Radius(rheaRadiusKeycap), s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			).Focusable().Role(myui.RoleButton).Label("Favorite " + title).OnClick(onToggleFav)
 			starBtn.Children(func() {
 				if favorite {
@@ -994,7 +993,7 @@ func compactModelRow(prov client.Provider, title, subProvider string, active, fa
 func compactDisabledModelRow(prov client.Provider, title, status string) {
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-		s.Height(30), s.Padding(0, 9), s.Radius(8), s.Opacity(0.48),
+		s.Height(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Opacity(0.48),
 	).Children(func() {
 		agentMark(prov, 14)
 		myui.Text(title).Style(s.FontSize(12.5), s.TextColor(colTextSecondary), s.MaxLines(1), s.Grow(1), s.MinWidth(0))
@@ -1146,7 +1145,7 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 				return false
 			}).
 			Style(
-				s.Width(s.Fill), s.Height(pickerDimension(28, 44)), s.Radius(8),
+				s.Width(s.Fill), s.Height(pickerDimension(28, 44)), s.Radius(rheaRadiusControl),
 				s.Cursor(s.CursorPointer),
 			)
 

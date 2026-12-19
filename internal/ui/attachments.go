@@ -220,10 +220,18 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 		}()
 	}
 	myui.DialogBase(open, func(back, panel myui.Element) {
-		back.Style(s.Background(s.RGBA(0, 0, 0, .45)))
-		panel.Style(s.Width(s.Percent(92)), s.MaxWidth(800), s.Height(s.Percent(80)), s.Radius(12), s.Background(colCanvasBg), s.Direction(s.Vertical), s.Overflow(s.Clip))
+		back.Style(s.Background(colBackdrop))
+		panel.Style(
+			s.Width(s.Percent(92)), s.MaxWidth(800), s.Height(s.Percent(80)),
+			s.Radius(rheaRadiusPane), s.Background(colSurfaceRaised),
+			s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow),
+			s.Direction(s.Vertical), s.Overflow(s.Clip),
+		)
 		panel.Children(func() {
-			myui.Row().Style(s.Padding(12, 16), s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			myui.Row().Style(
+				s.Padding(12, 16), s.Gap(10), s.Align(s.Center), s.NoShrink(true),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+			).Children(func() {
 				myui.Text(name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 				iconBtn(icClose, [2]string{"关闭附件", "Close attachment"}[lang], func() { open.Set(false) })
 			})
@@ -254,7 +262,10 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 					}
 				})
 				if view.phase == attachmentReady {
-					myui.Row().Style(s.Padding(12, 16), s.Gap(8), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+					myui.Row().Style(
+						s.Padding(12, 16), s.Gap(8), s.Justify(s.End), s.NoShrink(true),
+						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+					).Children(func() {
 						if a.openAttachment != nil && nativeAttachmentPreview(name) {
 							panelButton([2]string{"用其他应用打开", "Open with another app"}[lang], func() { act(false) }).Disabled(busy.Get)
 						}
@@ -271,7 +282,7 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 // picturePlaceholder holds a transcript thumbnail's place while its picture is
 // read, and after the read failed, with a retry.
 func picturePlaceholder(name string, lang Lang, failed bool, click func()) {
-	el := myui.ButtonBase().Label(name).Style(s.Width(120), s.Height(84), s.Radius(10), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(click)
+	el := myui.ButtonBase().Label(name).Style(s.Width(120), s.Height(84), s.Radius(rheaRadiusField), s.Overflow(s.Clip), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Cursor(s.CursorPointer), s.Hover(s.Opacity(.85)), chatMotion).OnClick(click)
 	el.Children(func() {
 		if !failed {
 			myui.Spinner().Style(s.Width(16), s.Height(16))

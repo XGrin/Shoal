@@ -536,7 +536,7 @@ func (a *App) queueView() {
 		return slices.Clone(a.compose.queues[key])
 	}, nil)
 	myui.Show(func() bool { return len(queueItems.Get()) > 0 }, func() {
-		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(14), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge)).Children(func() {
+		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(rheaRadiusPopover), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colPaneShadow)).Children(func() {
 			myui.For(queueItems.Get, func(m queuedMessage) uint64 { return m.id }, func(m queuedMessage) {
 				id := m.id
 				findIdx := func() (client.SessionKey, []queuedMessage, int) {
@@ -577,7 +577,7 @@ func (a *App) queueView() {
 							Disabled(!running || inFlight || a.compose.waiting[key] == queueInterrupting)
 						edit := [2]string{"编辑", "Edit"}[lang]
 						myui.Text(edit).Style(
-							s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(5),
+							s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
 							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 							s.Cursor(s.CursorPointer),
 						).Role(myui.RoleButton).Label(edit).Disabled(inFlight).OnClick(func() { a.editQueued(id) })

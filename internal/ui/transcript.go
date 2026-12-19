@@ -38,7 +38,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 							s.Padding(32), s.Gap(14),
 						).Children(func() {
 							myui.Row().Style(
-								s.Width(44), s.Height(44), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
+								s.Width(44), s.Height(44), s.Radius(rheaRadiusField), s.Align(s.Center), s.Justify(s.Center),
 								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 							).Children(func() {
 								glyph(icServer, 20, colTextSecondary)
@@ -76,7 +76,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 							s.Padding(32), s.Gap(12),
 						).Children(func() {
 							myui.Row().Style(
-								s.Width(44), s.Height(44), s.Radius(12), s.Align(s.Center), s.Justify(s.Center),
+								s.Width(44), s.Height(44), s.Radius(rheaRadiusField), s.Align(s.Center), s.Justify(s.Center),
 								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 							).Children(func() {
 								glyph(icFolder, 20, colTextSecondary)
@@ -92,9 +92,9 @@ func (a *App) transcriptPane(mode layoutMode) {
 							if h.ConnState == client.ConnConnected {
 								addBtn := myui.Row().Style(
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-									s.Margin(4, 0, 0, 0), s.Padding(7, 14), s.Radius(8),
+									s.Margin(4, 0, 0, 0), s.Padding(7, 14), s.Radius(rheaRadiusControl),
 									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-									s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 								).Focusable().Role(myui.RoleButton).Label(cp.AddProject).
 									OnClick(func() { a.openProjectPicker(h.ID, true, mode == layoutMobile) })
 								addBtn.Children(func() {
@@ -924,7 +924,7 @@ func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int,
 			s.Direction(s.Horizontal), s.Align(s.Center), s.AlignSelf(s.Start),
 			s.Height(22), s.Padding(0, foldPadX),
 			s.Margin(2, 0, bottom, max(indent-foldPadX, 0)),
-			s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
+			s.Radius(rheaRadiusKeycap), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
 			s.Pressed(s.Background(colBarPressed)),
 		).OnClick(func() {
 			wasOpen := open.Peek()
@@ -1316,9 +1316,9 @@ func commandSpans(command string) []myui.Span {
 // instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
 	command := func() string { return r.tool.Get().Command }
-	myui.Column().Style(s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)), s.Radius(8), s.Overflow(s.Clip), chatMotion,
+	myui.Column().Style(s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)), s.Radius(rheaRadiusField), s.Overflow(s.Clip), chatMotion,
 		s.When(func() bool { return r.expanded.Get() && command() != "" },
-			s.Background(colSurfaceSubtle), s.BorderColor(colHairlineFirm)),
+			s.Background(colSurfaceSubtle), s.BorderColor(colHairline)),
 	).Children(func() {
 		myui.DynamicOn(func() bool {
 			tc := r.tool.Get()
@@ -1354,7 +1354,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			}).
 				Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-					s.Width(s.Fill), s.Height(26), s.Padding(0, 5), s.Radius(6), chatMotion,
+					s.Width(s.Fill), s.Height(26), s.Padding(0, 7), s.Radius(rheaRadiusControl), chatMotion,
 					s.When(func() bool { return r.expanded.Get() && command() != "" },
 						s.Background(colComposerBg), s.Radius(0)),
 				).Children(func() {
@@ -1485,7 +1485,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 									myui.Text(lines).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
 									copied, copyOutput := newCopyFeedback()
 									copyButton := myui.ButtonBase().Label(cp.CopyOutput).Style(
-										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(5),
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
 										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 										s.Cursor(s.CursorPointer),
 									).OnClick(func() { copyOutput(tc.Output) })
@@ -1510,23 +1510,47 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 	})
 }
 
-// renderApprovalRecord mirrors Zeron's quiet single-line transcript status pill
-// ("Question Approve command → Yes") while pending actions live in the composer dock.
+// renderApprovalRecord renders a compact Rhea status pill in the transcript
+// while pending actions live in the elevated approval dock above the composer.
 func (a *App) renderApprovalRecord(r *transcriptRow) {
 	if r.approval == nil {
 		return
 	}
 	ap := r.approval
 	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-		s.Margin(4, 0), s.Padding(8, 12), s.Radius(10),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Wrap(true), s.Gap(6),
+		s.Width(s.Fill), s.Margin(4, 0), s.Padding(7, 11), s.Radius(rheaRadiusField),
 		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 	).Children(func() {
-		if ap.Risk == client.RiskHigh {
-			glyph(icAlert, 14, s.Palette.Danger)
-		} else {
-			glyph(icShield, 14, colTextSecondary)
-		}
+		myui.Dynamic(func() {
+			cp := a.str()
+			dec := r.decision.Get()
+			fg, bg, border := colTextSecondary, colSurfaceRaised, colHairline
+			ic := icShield
+			label := cp.AwaitingDecision
+			switch dec {
+			case client.ApprovalApproved:
+				fg, bg, border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.25)
+				ic = icCheck
+				label = "→ " + cp.Approved
+			case client.ApprovalDenied:
+				fg, bg, border = s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.25)
+				ic = icClose
+				label = "→ " + cp.Denied
+			case client.ApprovalExpired:
+				fg, bg, border = s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.25)
+				ic = icAlert
+				label = "→ " + cp.Expired
+			default:
+				if ap.Risk == client.RiskHigh {
+					fg, bg, border = s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.25)
+					ic = icAlert
+				} else {
+					fg, bg, border = s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28)
+				}
+			}
+			rheaPillBadge(label, ic, fg, bg, border)
+		})
 		myui.Text(func() string {
 			cp := a.str()
 			if ap.Risk == client.RiskHigh {
@@ -1534,32 +1558,12 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 			}
 			return cp.ApprovalRequired + " · " + cp.RiskMedium
 		}).Style(
-			s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoShrink(true),
+			s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+			s.MaxWidth(s.Fill), s.NoShrink(true),
 		)
-		myui.Text(func() string {
-			cp := a.str()
-			switch r.decision.Get() {
-			case client.ApprovalApproved:
-				return "→ " + cp.Approved
-			case client.ApprovalDenied:
-				return "→ " + cp.Denied
-			case client.ApprovalExpired:
-				return "→ " + cp.Expired
-			default:
-				return cp.AwaitingDecision
-			}
-		}).Style(s.Dynamic(func() s.Attr {
-			col := colTextTertiary
-			if r.decision.Get() == client.ApprovalDenied || r.decision.Get() == client.ApprovalExpired {
-				col = s.Palette.Danger
-			} else if r.decision.Get() == client.ApprovalApproved {
-				col = s.Palette.Text
-			}
-			return s.Of(s.FontSize(12.5), s.TextColor(col), s.NoShrink(true))
-		}))
 		myui.Text(ap.Command).Style(
 			s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary),
-			s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+			s.MaxLines(1), s.MinWidth(100), s.MaxWidth(s.Fill), s.Grow(1),
 		)
 	})
 }
@@ -1629,7 +1633,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 						}).
 						OnClick(copyMessage).
 						Style(
-							s.Width(24), s.Height(24), s.Radius(6),
+							s.Width(24), s.Height(24), s.Radius(rheaRadiusKeycap+2),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(s.Transparent),
 							s.Hover(s.Background(colRowHover)),
