@@ -1444,3 +1444,50 @@ func TestEngineClientSyncsProvidersSideChatsAndSessionMetaAcrossClients(t *testi
 		return len(ss) == 1 && ss[0].Title == newTitle && ss[0].Model == "" && ss[0].PermissionMode == newPerm && ss[0].ReasoningEffort == newEffort && ss[0].Usage == (protocol.ContextUsage{})
 	})
 }
+
+func TestProviderSessionIDPublishedLiveOnFirstTurn(t *testing.T) {
+	ad := &fakeAdapter{
+		provider: protocol.ProviderCodex,
+		onPrompt: func(_ context.Context, s *fakeSession, _ string) {
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, Text: "ok"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
+		},
+	}
+	_, _, wsURL, tok := startTestEngineServer(t, ad)
+	ec := client.NewEngineClient(client.EngineClientOptions{
+		RPCTimeout:    3 * time.Second,
+		DeltaCoalesce: -1,
+	})
+	defer ec.Close()
+	ec.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ec.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	ws, err := ec.AddWorkspace(ctx, "local", "proj", t.TempDir())
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := ec.CreateSession(ctx, "local", ws.ID, client.ProviderCodex, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if sess.ProviderSessionID != "" {
+		t.Fatalf("new session should start with empty ProviderSessionID, got %q", sess.ProviderSessionID)
+	}
+
+	if err := ec.SendMessage(ctx, sess.Key(), "hello", client.SendOptions{}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitFor(t, 3*time.Second, "client receives live ProviderSessionID", func() bool {
+		for _, s := range ec.Sessions("local", "") {
+			if s.ID == sess.ID && s.ProviderSessionID != "" {
+				return true
+			}
+		}
+		return false
+	})
+}

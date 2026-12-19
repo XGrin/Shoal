@@ -121,13 +121,33 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				hc.sessionOrder = append([]string{ps.ID}, hc.sessionOrder...)
 			}
 		} else if ev.Seq <= sc.titleSeq || ev.Seq <= sc.lastAppliedSeq {
+			// RecordProviderThread publishes a host summary without advancing last_seq,
+			// so accept a newer ProviderSessionID for the active provider without
+			// regressing title/model/usage fields.
+			if ps.ProviderSessionID != "" &&
+				ps.ProviderSessionID != sc.session.ProviderSessionID &&
+				(ps.Provider == "" || ps.Provider == sc.session.Provider) &&
+				ev.Seq >= sc.providerSeq {
+				sc.session.ProviderSessionID = ps.ProviderSessionID
+				sc.providerSeq = ev.Seq
+				copy := sc.session
+				return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: ps.ID, Session: &copy}}, false
+			}
 			return nil, false
 		}
 		sc.titleSeq = ev.Seq
 		sc.session.Title = ps.Title
 		sc.session.GitHub = ps.GitHub
 		if ps.Provider != "" {
+			if sc.session.Provider != ps.Provider {
+				sc.session.ProviderSessionID = ""
+				sc.providerSeq = max(sc.providerSeq, ev.Seq)
+			}
 			sc.session.Provider = ps.Provider
+		}
+		if ps.ProviderSessionID != "" && ev.Seq >= sc.providerSeq {
+			sc.session.ProviderSessionID = ps.ProviderSessionID
+			sc.providerSeq = ev.Seq
 		}
 		sc.session.Model = ps.Model
 		if ps.PermissionMode != "" {
@@ -287,6 +307,8 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			if p.Turn.Provider != "" {
 				if sc.session.Provider != p.Turn.Provider {
 					sc.session.Model = p.Model
+					sc.session.ProviderSessionID = ""
+					sc.providerSeq = max(sc.providerSeq, ev.Seq)
 				}
 				sc.session.Provider = p.Turn.Provider
 			}

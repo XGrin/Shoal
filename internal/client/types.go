@@ -88,6 +88,7 @@ const (
 	ProviderClaude = protocol.ProviderClaude
 	ProviderCodex  = protocol.ProviderCodex
 	ProviderPi     = protocol.ProviderPi
+	ProviderACP    = protocol.ProviderACP
 )
 
 // PermissionMode controls how the Agent requests approval on the target Host.
@@ -131,6 +132,7 @@ type Session struct {
 	SideParentSessionID string
 	Title               string
 	Provider            Provider
+	ProviderSessionID   string
 	Model               string
 	PermissionMode      PermissionMode
 	ReasoningEffort     string
