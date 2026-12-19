@@ -244,7 +244,7 @@ func (a *App) userMessageBody(r *transcriptRow) {
 				s.BorderWidth(1), s.BorderColor(colHairline),
 				s.MaxWidth(s.Percent(80)), s.MinWidth(0), foldMotion,
 			).Children(func() {
-				body := a.userText(text).Style(s.Padding(9.5, 15), s.FontSize(14), s.MinWidth(0))
+				body := a.userText(text).Style(s.Padding(9.5, 15), s.FontSize(a.messageFontSize), s.MinWidth(0))
 				a.foldMessage(body, r.expanded, 5, 15, 7)
 			})
 		})

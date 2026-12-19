@@ -27,27 +27,59 @@ func main() {
 
 	// Skip persisted window geometry when explicit dimensions are requested via CLI flags.
 	stateKey := "main"
+	themeFlagSet := false
+	langFlagSet := false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "width" || f.Name == "height" {
+		switch f.Name {
+		case "width", "height":
 			stateKey = ""
+		case "theme":
+			themeFlagSet = true
+		case "lang":
+			langFlagSet = true
 		}
 	})
 
-	initialTheme := parseTheme(*themeFlag)
-	applyNativeTheme(initialTheme)
-
 	opts := shoalui.Options{
-
-		Theme:         initialTheme,
+		AppVersion:    "0.1.0",
+		Theme:         parseTheme(*themeFlag),
 		Lang:          parseLang(*langFlag),
 		OnThemeChange: applyNativeTheme,
+		IsAppActive:   mygo.App.IsActive,
+		// The UI syncs the badge while NewApp still runs, before App.Run; MyGo only
+		// accepts it once the application is ready.
+		SetBadgeCount: func(n int) { mygo.App.WhenReady(func() { mygo.App.SetBadgeCount(n) }) },
+		SendNotification: func(title, subtitle, body string, silent bool) {
+			_ = mygo.NewNotification(mygo.NotificationOptions{
+				Title:    title,
+				Subtitle: subtitle,
+				Body:     body,
+				Silent:   silent,
+			}).Show()
+		},
 	}
 
 	cleanupAttachments := initAttachmentActions(&opts)
 	opts.RevealPath = mygo.Shell.ShowItemInFolder
 	opts.OpenPath = mygo.Shell.OpenPath
 	c, cleanup := initClient(bf, &opts)
+	if opts.GetAppPrefs != nil {
+		savedPrefs := opts.GetAppPrefs()
+		if !themeFlagSet {
+			opts.Theme = parseTheme(savedPrefs.Theme)
+		}
+		if !langFlagSet {
+			opts.Lang = parseLang(savedPrefs.Language)
+		}
+	}
+	applyNativeTheme(opts.Theme)
+
 	var app *shoalui.App
+	var winMu sync.Mutex
+	var mainWin *mygo.Window
+	var pendingAlwaysOnTop bool
+	wireDesktopWindowHooks(&opts, &winMu, &mainWin, &pendingAlwaysOnTop, func() *shoalui.App { return app })
+
 	var once sync.Once
 	runCleanup := func() {
 		once.Do(func() {
@@ -75,7 +107,7 @@ func main() {
 	app = shoalui.NewApp(c, opts)
 
 	mygo.App.WhenReady(func() {
-		mygo.NewWindow(mygo.WindowOptions{
+		w := mygo.NewWindow(mygo.WindowOptions{
 			Title:                "Shoal",
 			Width:                *width,
 			Height:               *height,
@@ -88,6 +120,13 @@ func main() {
 			BackgroundColor:      shoalui.WindowBackground,
 			Content:              ui.View(app.View),
 		})
+		winMu.Lock()
+		mainWin = w
+		onTop := pendingAlwaysOnTop
+		winMu.Unlock()
+		if onTop {
+			w.SetAlwaysOnTop(true)
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {

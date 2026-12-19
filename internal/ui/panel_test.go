@@ -700,7 +700,7 @@ func TestPanelConversationRisesAndKeepsProgressInTranscript(t *testing.T) {
 }
 
 func TestPanelTabOverflow(t *testing.T) {
-	st := newPanelSessionState()
+	st := newPanelSessionState(false)
 	p := &workspacePanel{state: st, panelTarget: panelTarget{lang: LangZH}}
 	tt := newUITester(t, p.tabStrip, 320, 50)
 	defer tt.Close()
@@ -1315,7 +1315,7 @@ func TestSideChatTitleSyncsWhilePanelCollapsed(t *testing.T) {
 func TestPanelSideListFold(t *testing.T) {
 	const width = 320
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	st := newPanelSessionState()
+	st := newPanelSessionState(false)
 	p := &workspacePanel{App: a, state: st, panelTarget: panelTarget{host: "test", name: "mac", lang: LangZH}}
 	a.workspacesByH.Set(map[string][]client.Workspace{"test": {{ID: "ws", Name: "Shoal"}}})
 	st.sideChats.Set([]client.Session{{ID: "one", Title: "测试任务"}, {ID: "two", WorkspaceID: "ws", Title: "独立任务"}})
@@ -1658,7 +1658,7 @@ func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 func TestSideChatDeleteConfirmation(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	pending := myui.NewSignal(client.SessionKey{})
-	p := &workspacePanel{App: a, state: newPanelSessionState(), deleting: pending, panelTarget: panelTarget{host: "test", lang: LangZH}}
+	p := &workspacePanel{App: a, state: newPanelSessionState(false), deleting: pending, panelTarget: panelTarget{host: "test", lang: LangZH}}
 	ss := client.Session{HostID: "test", ID: "chat", Title: "待删除对话"}
 	var removed client.SessionKey
 	tt := newUITester(t, func() {

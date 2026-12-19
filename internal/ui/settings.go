@@ -12,24 +12,32 @@ import (
 )
 
 const (
-	settingsSecAppearance = 0
-	settingsSecHosts      = 1
-	settingsSecProviders  = 2
-	settingsSecWorkspaces = 3
-	settingsSecShortcuts  = 4
-	settingsSecActivity   = 5
-	settingsSecWorktrees  = 6
+	settingsSecAppearance    = 0
+	settingsSecHosts         = 1
+	settingsSecProviders     = 2
+	settingsSecWorkspaces    = 3
+	settingsSecShortcuts     = 4
+	settingsSecActivity      = 5
+	settingsSecWorktrees     = 6
+	settingsSecGeneral       = 7
+	settingsSecConversation  = 8
+	settingsSecNotifications = 9
+	settingsSecDevTools      = 10
 )
 
 // Shared by the sidebar, the search palette and the settings navigation.
 var settingsIcons = [...]*myui.SVG{
-	settingsSecAppearance: icPalette,
-	settingsSecHosts:      icServer,
-	settingsSecProviders:  icCpu,
-	settingsSecWorkspaces: icFolder,
-	settingsSecShortcuts:  icKeyboard,
-	settingsSecActivity:   icInbox,
-	settingsSecWorktrees:  icWorktree,
+	settingsSecAppearance:    icPalette,
+	settingsSecHosts:         icServer,
+	settingsSecProviders:     icCpu,
+	settingsSecWorkspaces:    icFolder,
+	settingsSecShortcuts:     icKeyboard,
+	settingsSecActivity:      icInbox,
+	settingsSecWorktrees:     icWorktree,
+	settingsSecGeneral:       icSettings,
+	settingsSecConversation:  icChat,
+	settingsSecNotifications: icBell,
+	settingsSecDevTools:      icTerminal,
 }
 
 // desktopSettingsView shares the exact same rail width & 6px divider geometry as sidebarShell
@@ -84,15 +92,33 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 						}
 
 						myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
-							showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language")
+							showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language", appearanceExtraTerms[0], appearanceExtraTerms[1])
+							showGeneral := matches(genPageTitle[lang], genSearchTerms[0], genSearchTerms[1])
+							showConv := matches(convPageTitle[lang], convSearchTerms[0], convSearchTerms[1])
+							showNotif := matches(notifPageTitle[lang], notifSearchTerms[0], notifSearchTerms[1])
 							showActivity := matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
-							showKeys := matches(cp.Shortcuts, "shortcuts", "keyboard")
-							if showApp || showActivity || showKeys {
+							showKeys := matches(cp.Shortcuts, cp.EnterToSend, "shortcuts", "keyboard")
+							if showApp || showGeneral || showConv || showNotif || showActivity || showKeys {
 								myui.Column().Style(s.Gap(2)).Children(func() {
 									settingsGroupLabel(cp.SettingsGroupPersonal)
 									if showApp {
 										settingsNavRow(settingsIcons[settingsSecAppearance], func() string { return a.str().Appearance }, func() bool { return a.settingsSection.Get() == settingsSecAppearance }, func() {
 											a.visitSettings(settingsSecAppearance)
+										})
+									}
+									if showGeneral {
+										settingsNavRow(settingsIcons[settingsSecGeneral], func() string { return genPageTitle[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecGeneral }, func() {
+											a.visitSettings(settingsSecGeneral)
+										})
+									}
+									if showConv {
+										settingsNavRow(settingsIcons[settingsSecConversation], func() string { return convPageTitle[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecConversation }, func() {
+											a.visitSettings(settingsSecConversation)
+										})
+									}
+									if showNotif {
+										settingsNavRow(settingsIcons[settingsSecNotifications], func() string { return notifPageTitle[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecNotifications }, func() {
+											a.visitSettings(settingsSecNotifications)
 										})
 									}
 									if showActivity {
@@ -112,7 +138,8 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 							showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
 							showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
 							showWorktrees := matches(worktreesPageTitle[lang], cleanupTitle[lang], cleanupDelSessTitle[lang], cleanupMergedTitle[lang], cleanupInactTitle[lang], cleanupSearchTerms[0], cleanupSearchTerms[1])
-							if showHosts || showProviders || showWorkspaces || showWorktrees {
+							showDevTools := matches(devToolsPageTitle[lang], devToolsSearchTerms[0], devToolsSearchTerms[1])
+							if showHosts || showProviders || showWorkspaces || showWorktrees || showDevTools {
 								myui.Column().Style(s.Gap(2)).Children(func() {
 									settingsGroupLabel(cp.SettingsGroupDevices)
 									if showHosts {
@@ -135,6 +162,11 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 											a.visitSettings(settingsSecWorktrees)
 										})
 									}
+									if showDevTools {
+										settingsNavRow(settingsIcons[settingsSecDevTools], func() string { return devToolsPageTitle[a.lang.Get()] }, func() bool { return a.settingsSection.Get() == settingsSecDevTools }, func() {
+											a.visitSettings(settingsSecDevTools)
+										})
+									}
 								})
 							}
 						})
@@ -150,6 +182,12 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 						myui.Column().Style(s.Width(s.Fill), s.MaxWidth(620), s.Gap(20)).Children(func() {
 							myui.Dynamic(func() {
 								switch a.settingsSection.Get() {
+								case settingsSecGeneral:
+									a.settingsGeneralSection()
+								case settingsSecConversation:
+									a.settingsConversationSection()
+								case settingsSecNotifications:
+									a.settingsNotificationsSection()
 								case settingsSecActivity:
 									a.settingsActivitySection()
 								case settingsSecHosts:
@@ -160,6 +198,8 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 									a.settingsWorkspacesSection()
 								case settingsSecWorktrees:
 									a.settingsWorktreesSection()
+								case settingsSecDevTools:
+									a.settingsDevToolsSection()
 								case settingsSecShortcuts:
 									a.settingsShortcutsSection()
 								default:
@@ -189,7 +229,11 @@ func (a *App) mobileSettingsContent() {
 		a.settingsProvidersSection()
 		a.settingsWorkspacesSection()
 		a.settingsWorktreesSection()
+		a.settingsConversationSection()
+		a.settingsNotificationsSection()
+		a.settingsDevToolsSection()
 		myui.Dynamic(func() { a.settingsAppearanceSection() })
+		a.settingsGeneralSection()
 	})
 }
 
@@ -228,9 +272,9 @@ func (a *App) settingsAppearanceSection() {
 		myui.Column().Style(groupCard()).Children(func() {
 			settingsGroupRow(cp.ThemeModeTitle, cp.ThemeModeSub, true, func() {
 				segmentedPillTrack(func() {
-					segmentedPillChoice(cp.ThemeSystem, curTheme == ThemeSystem, func() { a.themeMode.Set(ThemeSystem) })
-					segmentedPillChoice(cp.ThemeLight, curTheme == ThemeLight, func() { a.themeMode.Set(ThemeLight) })
-					segmentedPillChoice(cp.ThemeDark, curTheme == ThemeDark, func() { a.themeMode.Set(ThemeDark) })
+					segmentedPillChoice(cp.ThemeSystem, curTheme == ThemeSystem, func() { a.setThemeMode(ThemeSystem) })
+					segmentedPillChoice(cp.ThemeLight, curTheme == ThemeLight, func() { a.setThemeMode(ThemeLight) })
+					segmentedPillChoice(cp.ThemeDark, curTheme == ThemeDark, func() { a.setThemeMode(ThemeDark) })
 				})
 			})
 
@@ -238,8 +282,8 @@ func (a *App) settingsAppearanceSection() {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Padding(14, 16), s.Gap(12), s.Wrap(true),
 			).Children(func() {
-				themePreviewCard(cp.ThemeLight, false, curTheme == ThemeLight, func() { a.themeMode.Set(ThemeLight) })
-				themePreviewCard(cp.ThemeDark, true, curTheme == ThemeDark, func() { a.themeMode.Set(ThemeDark) })
+				themePreviewCard(cp.ThemeLight, false, curTheme == ThemeLight, func() { a.setThemeMode(ThemeLight) })
+				themePreviewCard(cp.ThemeDark, true, curTheme == ThemeDark, func() { a.setThemeMode(ThemeDark) })
 			})
 		})
 
@@ -247,11 +291,13 @@ func (a *App) settingsAppearanceSection() {
 		myui.Column().Style(groupCard()).Children(func() {
 			settingsGroupRow(cp.Language, cp.LanguageSub, false, func() {
 				segmentedPillTrack(func() {
-					segmentedPillChoice("简体中文", curLang == LangZH, func() { a.lang.Set(LangZH) })
-					segmentedPillChoice("English", curLang == LangEN, func() { a.lang.Set(LangEN) })
+					segmentedPillChoice("简体中文", curLang == LangZH, func() { a.setLang(LangZH) })
+					segmentedPillChoice("English", curLang == LangEN, func() { a.setLang(LangEN) })
 				})
 			})
 		})
+
+		a.settingsAppearanceExtraCards()
 	})
 }
 
@@ -1721,7 +1767,8 @@ func primaryModKeycap() string {
 }
 
 func (a *App) settingsShortcutsSection() {
-	cp := a.str()
+	lang := a.lang.Get()
+	cp := stringsFor(lang)
 	mod := primaryModKeycap()
 
 	myui.Watch(a.enterToSend.Get, func(on, _ bool) {
@@ -1757,9 +1804,11 @@ func (a *App) settingsShortcutsSection() {
 			shortcutRow(cp.Search, mod+" K", true)
 			shortcutRow(cp.NewSession, mod+" N", true)
 			shortcutRow(cp.AddProject, shiftedShortcut("N"), true)
+			shortcutRow([2]string{"置顶当前会话", "Pin active session"}[lang], shiftedShortcut("P"), true)
 			shortcutRow(cp.SidebarToggle, mod+" B", true)
 			shortcutRow(cp.InspectorToggle, mod+" I", true)
-			shortcutRow(cp.Settings, mod+" ,", false)
+			shortcutRow(cp.Settings, mod+" ,", true)
+			shortcutRow([2]string{"允许 / 拒绝待审批操作", "Approve / deny pending request"}[lang], "1 / 2", false)
 		})
 	})
 }

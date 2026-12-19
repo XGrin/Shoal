@@ -33,6 +33,206 @@ func DefaultInputPrefs() InputPrefs {
 	}
 }
 
+// AppPrefs holds persisted client preferences across appearance, startup/exit,
+// conversation behavior, notifications, and developer tools (terminal & diff).
+type AppPrefs struct {
+	// Appearance & General
+	Theme              string  `json:"theme,omitempty"`
+	Language           string  `json:"language,omitempty"`
+	Zoom               float32 `json:"zoom,omitempty"`
+	TextSize           string  `json:"text_size,omitempty"`
+	CodeSize           string  `json:"code_size,omitempty"`
+	ReduceMotion       string  `json:"reduce_motion,omitempty"`
+	AlwaysOnTop        bool    `json:"always_on_top,omitempty"`
+	RestoreLastSession bool    `json:"restore_last_session"`
+	ConfirmQuit        bool    `json:"confirm_quit,omitempty"`
+	PreventSleep       string  `json:"prevent_sleep,omitempty"`
+
+	// Conversation & Composer
+	RunningSend        string            `json:"running_send,omitempty"`
+	RestoreOnCancel    bool              `json:"restore_on_cancel,omitempty"`
+	ConversationWidth  string            `json:"conversation_width,omitempty"`
+	WrapCodeBlocks     bool              `json:"wrap_code_blocks"`
+	ThinkingDefault    string            `json:"thinking_default,omitempty"`
+	AutoExpandTools    string            `json:"auto_expand_tools,omitempty"`
+	AutoCollapseSteps  bool              `json:"auto_collapse_steps"`
+	DefaultAgent       string            `json:"default_agent,omitempty"`
+	DefaultPermission  string            `json:"default_permission,omitempty"`
+	DefaultWorkspace   string            `json:"default_workspace,omitempty"`
+	LastWorkspaceModes map[string]string `json:"last_workspace_modes,omitempty"`
+
+	// Notifications
+	NotifyTiming       string `json:"notify_timing,omitempty"`
+	NotifyApproval     bool   `json:"notify_approval"`
+	NotifyTurnFinished bool   `json:"notify_turn_finished"`
+	NotifyError        bool   `json:"notify_error"`
+	NotifySound        bool   `json:"notify_sound"`
+	NotifyDockBadge    bool   `json:"notify_dock_badge"`
+
+	// Developer tools (Terminal & Diff)
+	TerminalFontFamily string  `json:"terminal_font_family,omitempty"`
+	TerminalFontSize   float32 `json:"terminal_font_size,omitempty"`
+	TerminalCopySelect bool    `json:"terminal_copy_select"`
+	TerminalOptionAlt  bool    `json:"terminal_option_alt"`
+	DefaultDiffLayout  string  `json:"default_diff_layout,omitempty"`
+	DiffWrapLines      bool    `json:"diff_wrap_lines"`
+}
+
+// DefaultAppPrefs returns Shoal's default client preferences.
+func DefaultAppPrefs() AppPrefs {
+	return AppPrefs{
+		Theme:              "system",
+		Language:           "zh",
+		Zoom:               1.0,
+		TextSize:           "default",
+		CodeSize:           "default",
+		ReduceMotion:       "system",
+		AlwaysOnTop:        false,
+		RestoreLastSession: true,
+		ConfirmQuit:        false,
+		PreventSleep:       "off",
+
+		RunningSend:       "queue",
+		RestoreOnCancel:   false,
+		ConversationWidth: "standard",
+		WrapCodeBlocks:    true,
+		ThinkingDefault:   "collapsed",
+		AutoExpandTools:   "none",
+		AutoCollapseSteps: true,
+		DefaultAgent:      "",
+		DefaultPermission: string(PermAsk),
+		DefaultWorkspace:  "local",
+
+		NotifyTiming:       "background",
+		NotifyApproval:     true,
+		NotifyTurnFinished: true,
+		NotifyError:        true,
+		NotifySound:        true,
+		NotifyDockBadge:    true,
+
+		TerminalFontFamily: "",
+		TerminalFontSize:   13,
+		TerminalCopySelect: true,
+		TerminalOptionAlt:  true,
+		DefaultDiffLayout:  "unified",
+		DiffWrapLines:      false,
+	}
+}
+
+func (p *AppPrefs) UnmarshalJSON(data []byte) error {
+	type raw AppPrefs
+	v := raw(DefaultAppPrefs())
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*p = AppPrefs(v).Normalized()
+	return nil
+}
+
+// Clone returns a deep copy safe for immutable signal updates.
+func (p AppPrefs) Clone() AppPrefs {
+	if len(p.LastWorkspaceModes) > 0 {
+		cp := make(map[string]string, len(p.LastWorkspaceModes))
+		for k, v := range p.LastWorkspaceModes {
+			cp[k] = v
+		}
+		p.LastWorkspaceModes = cp
+	}
+	return p
+}
+
+// Normalized sanitizes enum and numeric bounds while keeping valid user values.
+func (p AppPrefs) Normalized() AppPrefs {
+	switch p.Theme {
+	case "system", "light", "dark":
+	default:
+		p.Theme = "system"
+	}
+	switch p.Language {
+	case "zh", "en":
+	default:
+		p.Language = "zh"
+	}
+	switch p.Zoom {
+	case 0.8, 0.9, 1.0, 1.1, 1.25, 1.5:
+	default:
+		p.Zoom = 1.0
+	}
+	switch p.TextSize {
+	case "small", "default", "large":
+	default:
+		p.TextSize = "default"
+	}
+	switch p.CodeSize {
+	case "small", "default", "large":
+	default:
+		p.CodeSize = "default"
+	}
+	switch p.ReduceMotion {
+	case "system", "always":
+	default:
+		p.ReduceMotion = "system"
+	}
+	switch p.PreventSleep {
+	case "off", "running", "always":
+	default:
+		p.PreventSleep = "off"
+	}
+	switch p.RunningSend {
+	case "queue", "steer":
+	default:
+		p.RunningSend = "queue"
+	}
+	switch p.ConversationWidth {
+	case "standard", "wide":
+	default:
+		p.ConversationWidth = "standard"
+	}
+	switch p.ThinkingDefault {
+	case "collapsed", "expanded":
+	default:
+		p.ThinkingDefault = "collapsed"
+	}
+	switch p.AutoExpandTools {
+	case "none", "failed", "all":
+	default:
+		p.AutoExpandTools = "none"
+	}
+	switch p.DefaultAgent {
+	case "", string(ProviderCodex), string(ProviderPi), string(ProviderClaude):
+	default:
+		p.DefaultAgent = ""
+	}
+	switch PermissionMode(p.DefaultPermission) {
+	case PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess:
+	default:
+		p.DefaultPermission = string(PermAsk)
+	}
+	switch p.DefaultWorkspace {
+	case "local", "worktree", "remember":
+	default:
+		p.DefaultWorkspace = "local"
+	}
+	switch p.NotifyTiming {
+	case "background", "always", "off":
+	default:
+		p.NotifyTiming = "background"
+	}
+	p.TerminalFontFamily = strings.TrimSpace(p.TerminalFontFamily)
+	if len(p.TerminalFontFamily) > 100 {
+		p.TerminalFontFamily = p.TerminalFontFamily[:100]
+	}
+	if p.TerminalFontSize < 11 || p.TerminalFontSize > 18 {
+		p.TerminalFontSize = 13
+	}
+	switch p.DefaultDiffLayout {
+	case "unified", "split":
+	default:
+		p.DefaultDiffLayout = "unified"
+	}
+	return p
+}
+
 // AgentPrefs holds user enable/disable toggles for Agents and individual models,
 // favorite models, plus optional custom model IDs added in Settings -> Agent.
 type AgentPrefs protocol.AgentPreferences
@@ -210,6 +410,7 @@ func (p *SidebarPrefs) UnmarshalJSON(data []byte) error {
 }
 
 type prefsFile struct {
+	App               *AppPrefs     `json:"app,omitempty"`
 	Sidebar           *SidebarPrefs `json:"sidebar,omitempty"`
 	LastSession       *SessionKey   `json:"last_session,omitempty"`
 	AutoStartOnLaunch *bool         `json:"auto_start_on_launch,omitempty"`
@@ -354,6 +555,34 @@ func (s *PrefsStore) SaveInputPrefs(p InputPrefs) error {
 	}
 	v := p.EnterToSend
 	pf.EnterToSend = &v
+	return s.writeFileLocked(pf)
+}
+
+// LoadAppPrefs returns persisted client preferences, falling back to defaults when absent.
+func (s *PrefsStore) LoadAppPrefs() AppPrefs {
+	if s != nil && s.path != "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if pf, err := s.readFileLocked(); err == nil && pf.App != nil {
+			return pf.App.Clone().Normalized()
+		}
+	}
+	return DefaultAppPrefs()
+}
+
+// SaveAppPrefs atomically persists AppPrefs while preserving all other preference sections.
+func (s *PrefsStore) SaveAppPrefs(p AppPrefs) error {
+	if s == nil || s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pf, err := s.readFileLocked()
+	if err != nil {
+		return err
+	}
+	cp := p.Clone().Normalized()
+	pf.App = &cp
 	return s.writeFileLocked(pf)
 }
 

@@ -44,26 +44,45 @@ func (a *App) syncDefaultProviderForHost(h client.Host) {
 	prefs := a.agentsForHost(h.ID)
 	cur := client.Provider(a.provider.Peek())
 	curMdl := a.model.Peek()
+	prefProv := client.Provider(a.shellApp().appPrefs.Peek().DefaultAgent)
 	var selected client.ProviderCapability
 	var model string
-	for _, p := range h.Providers {
-		if !p.Available || !prefs.IsProviderEnabled(p.Provider) {
-			continue
-		}
-		if selected.Provider != "" && p.Provider != cur {
-			continue
-		}
-		enabled := prefs.EnabledModels(p)
-		if len(enabled) == 0 && len(p.ModelCatalog) > 0 {
-			continue
-		}
-		selected = p
-		model = enabled.DefaultID()
-		if p.Provider == cur {
-			if slices.ContainsFunc(enabled, func(m client.ModelInfo) bool { return m.ID == curMdl }) {
-				model = curMdl
+	// When no provider is locked in yet (or the current draft is empty), prefer the user's configured default agent.
+	if a.activeKey.Peek().SessionID == "" && prefProv != "" {
+		for _, p := range h.Providers {
+			if p.Provider == prefProv && p.Available && prefs.IsProviderEnabled(p.Provider) {
+				enabled := prefs.EnabledModels(p)
+				if len(enabled) > 0 || len(p.ModelCatalog) == 0 {
+					selected = p
+					model = enabled.DefaultID()
+					if p.Provider == cur && slices.ContainsFunc(enabled, func(m client.ModelInfo) bool { return m.ID == curMdl }) {
+						model = curMdl
+					}
+					break
+				}
 			}
-			break
+		}
+	}
+	if selected.Provider == "" {
+		for _, p := range h.Providers {
+			if !p.Available || !prefs.IsProviderEnabled(p.Provider) {
+				continue
+			}
+			if selected.Provider != "" && p.Provider != cur {
+				continue
+			}
+			enabled := prefs.EnabledModels(p)
+			if len(enabled) == 0 && len(p.ModelCatalog) > 0 {
+				continue
+			}
+			selected = p
+			model = enabled.DefaultID()
+			if p.Provider == cur {
+				if slices.ContainsFunc(enabled, func(m client.ModelInfo) bool { return m.ID == curMdl }) {
+					model = curMdl
+				}
+				break
+			}
 		}
 	}
 	if selected.Provider != "" {

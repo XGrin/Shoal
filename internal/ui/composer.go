@@ -104,7 +104,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 		})
 	}
 	outer.Children(func() {
-		inner := myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth), s.Gap(composerInnerGap))
+		inner := myui.Column().Style(s.Width(s.Fill), s.MaxWidth(a.conversationMaxWidth), s.Gap(composerInnerGap))
 		innerSize := inner.Size()
 		if floating {
 			inner.PassThrough(true)
@@ -1260,7 +1260,12 @@ func (a *App) sendCircleButton() {
 	hasContent := func() bool { return strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 }
 	myui.Show(isStopping, func() {
 		myui.Show(hasContent, func() {
-			iconBtn(icArrowUp, func() string { return [2]string{"加入队列", "Queue message"}[a.lang.Get()] }, a.sendMessage).Style(s.Width(size), s.Height(size))
+			iconBtn(icArrowUp, func() string {
+				if a.shellApp().appPrefs.Get().RunningSend == "steer" {
+					return [2]string{"立即发送", "Send now"}[a.lang.Get()]
+				}
+				return [2]string{"加入队列", "Queue message"}[a.lang.Get()]
+			}, a.sendMessage).Style(s.Width(size), s.Height(size))
 		})
 		btn := myui.Row().Style(
 			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),

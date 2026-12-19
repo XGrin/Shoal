@@ -120,13 +120,16 @@ type delegationGroup struct {
 	header  *transcriptRow
 }
 
-func (g *activityGroup) open(sess client.Session) bool {
+func (g *activityGroup) open(sess client.Session, autoCollapse bool) bool {
 	switch g.choice.Get() {
 	case activityExpanded:
 		return true
 	case activityCollapsed:
 		return false
 	default:
+		if !autoCollapse {
+			return true
+		}
 		return g.header.belongsToActiveTurn(sess) &&
 			(sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval)
 	}
@@ -260,6 +263,7 @@ func (a *App) prependEarlierItems(earlier []client.Item, hasMore bool) {
 		if transcriptItemDone(a.activeSess.Peek(), it) {
 			r.done.Set(true)
 		}
+		a.applyRowExpandPrefs(r)
 		a.rowByID[r.id] = r
 		prepended = append(prepended, r)
 	}
@@ -302,6 +306,7 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 			existing.text.Set(it.Markdown)
 			existing.done.Set(done)
 			existing.updateTool(it.Tool)
+			a.applyRowExpandPrefs(existing)
 			if it.Notice != nil && existing.notice != nil {
 				existing.notice.Set(*it.Notice)
 			}
@@ -316,6 +321,7 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 		if done && !r.done.Peek() {
 			r.done.Set(true)
 		}
+		a.applyRowExpandPrefs(r)
 		rows[i] = r
 		byID[r.id] = r
 	}
@@ -515,7 +521,7 @@ func (a *App) displayRows() []*transcriptRow {
 			if list := group.members.Peek(); len(list) > 0 && row == list[0] {
 				out = append(out, group.header)
 			}
-			if !group.open(sess) && !group.folding.Get() {
+			if !group.open(sess, a.shellApp().appPrefs.Get().AutoCollapseSteps) && !group.folding.Get() {
 				continue
 			}
 		} else if row.kind == client.ItemToolCall {

@@ -161,6 +161,9 @@ func (a *App) restoreOrBootstrapSession() {
 		return
 	}
 	sMap := a.sessionsByH.Peek()
+	if !a.shellApp().appPrefs.Peek().RestoreLastSession {
+		a.pendingRestore = client.SessionKey{}
+	}
 	if target := a.pendingRestore; target.HostID != "" && target.SessionID != "" {
 		if _, ok := findSessionInList(sMap[target.HostID], target.SessionID); ok {
 			a.pendingRestore = client.SessionKey{}
@@ -392,7 +395,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	if sess.PermissionMode != "" {
 		a.permission.Set(string(sess.PermissionMode))
 	} else {
-		a.permission.Set(string(client.PermAsk))
+		a.permission.Set(a.shellApp().appPrefs.Peek().DefaultPermission)
 	}
 	a.normalizePermissionFor(a.chatTargetHostPeek(), client.Provider(a.provider.Peek()), sess)
 	a.restoreReasoningEffort(sess)
@@ -407,15 +410,19 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		if transcriptItemDone(sess, it) {
 			r.done.Set(true)
 		}
+		a.applyRowExpandPrefs(r)
 		rows[i] = r
 		byID[r.id] = r
 	}
 	a.rowByID = byID
 	a.setTranscriptRows(rows)
 
+	diffWrap := a.shellApp().appPrefs.Peek().DiffWrapLines
 	diffEntries := make([]*diffEntry, len(diffs))
 	for i, df := range diffs {
-		diffEntries[i] = buildDiffEntry(df, a.diffLayout.Peek())
+		de := buildDiffEntry(df, a.diffLayout.Peek())
+		de.state.Wrap = diffWrap
+		diffEntries[i] = de
 	}
 	a.diffs.Set(diffEntries)
 	if len(diffEntries) > 0 {
@@ -488,8 +495,9 @@ func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) 
 	a.settingsOpen.Set(false)
 	a.activeHost.Set(host.ID)
 	a.draftWorkspaceID.Set(workspaceID)
-	a.draftLocation.Set(client.SessionLocation{NoProject: workspaceID == ""})
+	a.draftLocation.Set(a.defaultLocationForWorkspace(host.ID, workspaceID))
 	a.clearActiveSession()
+	a.permission.Set(a.shellApp().appPrefs.Peek().DefaultPermission)
 	a.syncDefaultProviderForHost(host)
 	if pushMobile && a.router.Path() != "/draft" {
 		a.router.Push("/draft")
@@ -612,8 +620,9 @@ func (a *App) setActiveSession(sess client.Session) {
 		a.clearFoldTail()
 	}
 	if prev.Key() == sess.Key() && prev.ActiveTurnID != "" && a.ctx != nil {
+		autoCollapse := a.shellApp().appPrefs.Peek().AutoCollapseSteps
 		for _, g := range a.activityGroups {
-			if g != nil && g.header != nil && g.header.turnID == prev.ActiveTurnID && g.open(prev) && !g.open(sess) {
+			if g != nil && g.header != nil && g.header.turnID == prev.ActiveTurnID && g.open(prev, autoCollapse) && !g.open(sess, autoCollapse) {
 				a.collapseActivityGroup(g, a.ctx, false)
 			}
 		}
@@ -786,8 +795,11 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 
 	case client.EventSessionUpdated:
+		var prevSess client.Session
+		var hasPrevSess bool
 		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
 			if a.lane == nil {
+				prevSess, hasPrevSess = findSessionInList(a.sessionsByH.Peek()[ev.HostID], ev.SessionID)
 				defer a.advanceQueue(*ev.Session)
 			}
 			if ev.Session.State == client.SessionIdle {
@@ -807,6 +819,9 @@ func (a *App) applyEvent(ev client.Event) {
 			}
 		}
 		a.refreshDirectory()
+		if hasPrevSess && ev.Session != nil {
+			a.maybeNotifySessionTransition(prevSess, *ev.Session)
+		}
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
 			prev := a.activeSess.Peek()
 			// Read before the follow logic below moves the composer to the session's new selection.
@@ -881,6 +896,7 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		r := newTranscriptRow(*ev.Item)
 		r.live = true
+		a.applyRowExpandPrefs(r)
 		a.rowByID[r.id] = r
 		a.setTranscriptRows(append(a.rows.Peek(), r))
 		if r.kind == client.ItemUserMessage && a.pendingRiseKey == cur {
@@ -928,6 +944,7 @@ func (a *App) applyEvent(ev client.Event) {
 			if r.updateTool(ev.Item.Tool) {
 				a.setTranscriptRows(a.rows.Peek())
 			}
+			a.applyRowExpandPrefs(r)
 		}
 
 	case client.EventApprovalUpdate:

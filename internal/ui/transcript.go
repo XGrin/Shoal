@@ -619,7 +619,9 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 		r.listRowEl = rowEl
 		myui.OnCleanup(func() { r.listRowEl = myui.Element{} })
 		attrs := []s.Attr{
-			s.When(func() bool { return g.folding.Get() && !g.open(a.activeSess.Get()) }, s.Collapse(true), s.Opacity(0)),
+			s.When(func() bool {
+				return g.folding.Get() && !g.open(a.activeSess.Get(), a.shellApp().appPrefs.Get().AutoCollapseSteps)
+			}, s.Collapse(true), s.Opacity(0)),
 			myui.Animate(&myui.Transition{Opacity: true, Animation: activityFoldAnim}),
 		}
 		if g.animateEnter {
@@ -652,7 +654,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 		})
 	}
 	rowEl.Children(func() {
-		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(conversationWidth)).Children(func() {
+		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(a.conversationMaxWidth)).Children(func() {
 			if r == a.loadEarlierRow {
 				myui.Row().Style(
 					s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.Center),
@@ -746,12 +748,14 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					wrap.Style(s.Enter(s.Opacity(0), s.Y(7)), chatMotion)
 				}
 				wrap.Children(func() {
-					var revealed myui.Reader[bool]
-					myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
-						md := markdown.Stream(r.text, r.done, &a.mdOpts)
-						revealed = md.Revealed()
+					myui.DynamicOn(a.shellApp().mdRevision.Get, func(_ int) {
+						var revealed myui.Reader[bool]
+						myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
+							md := markdown.Stream(r.text, r.done, &a.mdOpts)
+							revealed = md.Revealed()
+						})
+						a.renderMessageActionStrip(r, false, hovered, revealed, mode)
 					})
-					a.renderMessageActionStrip(r, false, hovered, revealed, mode)
 				})
 
 			case client.ItemApproval:
@@ -886,7 +890,7 @@ func foldChevron(open func() bool, size float32, color s.Color) {
 }
 
 func (a *App) renderThought(r *transcriptRow) {
-	body := myui.Text(r.text).Selectable().Style(s.Width(s.Fill), s.Padding(4, 0, 4, 22), s.FontSize(14), s.TextColor(colTextSecondary))
+	body := myui.Text(r.text).Selectable().Style(s.Width(s.Fill), s.Padding(4, 0, 4, 22), s.FontSize(a.messageFontSize), s.TextColor(colTextSecondary))
 	a.foldMessage(body, r.expanded, 4, 22, 0)
 }
 
@@ -1065,7 +1069,7 @@ func (a *App) renderActivityHeader(group *activityGroup) {
 	summary := myui.NewMemo(func() string { return activitySummary(group.members.Get(), a.lang.Get()) })
 	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(summary.Get).OnClick(func() {
 		a.holdTranscriptPlaceFor(activityFoldTime)
-		if group.open(a.activeSess.Peek()) {
+		if group.open(a.activeSess.Peek(), a.shellApp().appPrefs.Peek().AutoCollapseSteps) {
 			a.collapseActivityGroup(group, myui.Current(), true)
 		} else {
 			a.expandActivityGroup(group, myui.Current())
@@ -1075,7 +1079,7 @@ func (a *App) renderActivityHeader(group *activityGroup) {
 			sess := a.activeSess.Get()
 			return sess.State == client.SessionRunning && group.header.belongsToActiveTurn(sess)
 		}, thinkingSpinner, func() {
-			foldChevron(func() bool { return group.open(a.activeSess.Get()) }, 14, colTextSecondary)
+			foldChevron(func() bool { return group.open(a.activeSess.Get(), a.shellApp().appPrefs.Get().AutoCollapseSteps) }, 14, colTextSecondary)
 		})
 		myui.Text(summary.Get).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 	})

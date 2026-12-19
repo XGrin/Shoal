@@ -133,7 +133,7 @@ type panelSessionState struct {
 	files            *panelFilesState
 }
 
-func newPanelSessionState() *panelSessionState {
+func newPanelSessionState(diffWrap bool) *panelSessionState {
 	return &panelSessionState{
 		githubStates: myui.NewSignalFunc(map[string]string{}, nil),
 		sideExpanded: myui.NewSignal(true),
@@ -145,7 +145,7 @@ func newPanelSessionState() *panelSessionState {
 		ahead:        myui.NewSignal(0),
 		behind:       myui.NewSignal(0),
 		sideChats:    myui.NewSignalFunc([]client.Session(nil), nil),
-		git:          newPanelGitState(),
+		git:          newPanelGitState(diffWrap),
 		history:      newPanelHistoryState(),
 		files:        newPanelFilesState(),
 	}
@@ -278,7 +278,7 @@ func (a *App) panelSessionFor(scope string) *panelSessionState {
 	}
 	st, ok := a.panelSessions[scope]
 	if !ok {
-		st = newPanelSessionState()
+		st = newPanelSessionState(a.shellApp().appPrefs.Peek().DiffWrapLines)
 		a.panelSessions[scope] = st
 	}
 	return st

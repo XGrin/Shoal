@@ -197,8 +197,9 @@ func (a *App) sendMessage() {
 				a.compose.setWaiting(key, queueAfterTurn)
 			}
 			a.client.SaveDraft(key, "")
+			qid := a.compose.nextQueueID()
 			a.compose.setQueue(key, append(slices.Clone(a.compose.queues[key]), queuedMessage{
-				id:    a.compose.nextQueueID(),
+				id:    qid,
 				chats: chats,
 				text:  draft,
 				opts:  a.composerSendOptions(key.HostID),
@@ -206,6 +207,9 @@ func (a *App) sendMessage() {
 			a.draft.Set("")
 			a.compose.chats.Set(nil)
 			a.compose.files.Set(nil)
+			if st == client.SessionRunning && a.shellApp().appPrefs.Peek().RunningSend == "steer" {
+				a.sendQueuedNow(qid)
+			}
 			return
 		}
 	}
@@ -245,6 +249,7 @@ func (a *App) sendMessage() {
 		if a.askProjectTrust(hostID, protocol.ProjectTrustCheckParams{WorkspaceID: wsID, WorktreePath: location.WorktreePath, Provider: protocol.Provider(provider)}) {
 			return
 		}
+		a.rememberWorkspaceLocation(hostID, wsID, location)
 		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) && (a.lane != nil || location.NewWorktree || location.WorktreeBase != "") {
 			a.sendAtLocation(manager, hostID, wsID, snapshot, location)
@@ -521,6 +526,27 @@ func (a *App) cancelTurn() {
 		return
 	}
 	a.commitActiveSessionForInteraction()
+	if a.compose.waiting[key] != queueInterrupting && a.shellApp().appPrefs.Peek().RestoreOnCancel && strings.TrimSpace(a.draft.Peek()) == "" {
+		activeTurnID := a.activeSess.Peek().ActiveTurnID
+		rows := a.rows.Peek()
+		var restored string
+		for i := len(rows) - 1; i >= 0; i-- {
+			r := rows[i]
+			if r.kind != client.ItemUserMessage {
+				continue
+			}
+			if activeTurnID != "" && r.turnID != "" && r.turnID != activeTurnID {
+				continue
+			}
+			if txt := strings.TrimSpace(r.text.Peek()); txt != "" {
+				restored = r.text.Peek()
+				break
+			}
+		}
+		if restored != "" {
+			a.draft.Set(restored)
+		}
+	}
 	a.runAsync(func() func() {
 		err := a.client.CancelTurn(context.Background(), key)
 		if err == nil {
