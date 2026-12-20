@@ -200,13 +200,24 @@ func (a *App) transcriptPane(mode layoutMode) {
 						if n < 2 || rows[n-1] != a.runwayRow {
 							return nil
 						}
-						if n >= 3 && rows[n-2] == a.pendingThinkRow && rows[n-3].kind == client.ItemThinking && rows[n-3].group != nil && !rows[n-3].group.folding.Get() {
-							return rows[n-3]
+						if n >= 3 && rows[n-2] == a.pendingThinkRow {
+							prev := rows[n-3]
+							if prev.kind == client.ItemAssistantMessage ||
+								(prev.kind == client.ItemThinking && prev.group != nil && !prev.group.folding.Get()) {
+								return prev
+							}
 						}
 						if rows[n-2].kind != client.ItemAssistantMessage {
 							return nil
 						}
 						return rows[n-2]
+					})
+					stretchWithProgress := myui.NewMemo(func() bool {
+						if stretchRow.Get() == nil {
+							return false
+						}
+						rows := visibleRows.Get()
+						return len(rows) >= 3 && rows[len(rows)-2] == a.pendingThinkRow
 					})
 					metrics.riseRunwayH = func() float32 {
 						if stretchRow.Get() != nil {
@@ -218,8 +229,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 					list := myui.List(visibleRows.Get, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
 						if r == a.pendingThinkRow {
 							myui.Show(func() bool {
-								row := stretchRow.Get()
-								return row == nil || row.kind != client.ItemThinking
+								return !stretchWithProgress.Get()
 							}, func() { a.renderTranscriptRow(r, metrics, mode) })
 						} else if r.kind == client.ItemAssistantMessage || r.kind == client.ItemThinking {
 							myui.Column().Style(s.Width(s.Fill), s.MinHeight(func() float32 {
@@ -227,7 +237,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 									return 0
 								}
 								if space := currentRiseRunwayH(); space > 0 {
-									if r.kind == client.ItemThinking {
+									if stretchWithProgress.Get() {
 										return r.measuredH + a.pendingThinkRow.measuredH + space
 									}
 									return r.measuredH + space
@@ -235,9 +245,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 								return 0
 							})).Children(func() {
 								a.renderTranscriptRow(r, metrics, mode)
-								if r.kind == client.ItemThinking {
-									myui.Show(func() bool { return stretchRow.Get() == r }, func() { a.renderTranscriptRow(a.pendingThinkRow, metrics, mode) })
-								}
+								myui.Show(func() bool { return stretchRow.Get() == r && stretchWithProgress.Get() }, func() { a.renderTranscriptRow(a.pendingThinkRow, metrics, mode) })
 							})
 						} else {
 							a.renderTranscriptRow(r, metrics, mode)

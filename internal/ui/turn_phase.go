@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
-	s "github.com/egoist/mygo/style"
 )
 
 type toolClass uint8
@@ -116,21 +115,6 @@ func rowMatchesActiveTurn(r *transcriptRow, sess client.Session) bool {
 		return true
 	}
 	return r.turnID == sess.ActiveTurnID
-}
-
-func hasRunningToolInTurn(rows []*transcriptRow, sess client.Session) bool {
-	if sess.State != client.SessionRunning {
-		return false
-	}
-	for _, r := range rows {
-		if r == nil || !rowMatchesActiveTurn(r, sess) {
-			continue
-		}
-		if r.kind == client.ItemToolCall && r.tool != nil && toolEffectiveStatus(r.tool.Get()) == client.ToolRunning {
-			return true
-		}
-	}
-	return false
 }
 
 // turnPhase derives the current turn's user-facing activity phase from existing
@@ -293,32 +277,19 @@ func phaseSessionState(kind turnPhaseKind, fallback client.SessionState) client.
 	}
 }
 
-func sidebarPhaseColor(state client.SessionState, mobile bool) s.Color {
-	switch state {
-	case client.SessionWaitingApproval:
-		return s.Palette.Warning
-	case client.SessionError:
-		return s.Palette.Danger
-	default:
-		if mobile {
-			return colAccentTint
-		}
-		return colTextSecondary
-	}
-}
-
-// sidebarRowDisplayStatus resolves the trailing status text and effective state for a
-// sidebar row. The currently open session shows the live turnPhase text; all other
-// sessions keep the coarse sidebarRowStatus state.
-func (a *App) sidebarRowDisplayStatus(key client.SessionKey, effState client.SessionState, cp copySet, lang Lang) (text string, state client.SessionState, detailed bool) {
+// sidebarRowTooltipStatus resolves the hover tooltip text and icon state for a
+// desktop sidebar row without adding inline text that crowds the session title.
+// The active session uses the detailed turnPhase copy; other sessions keep the
+// coarse sidebarRowStatus state.
+func (a *App) sidebarRowTooltipStatus(key client.SessionKey, effState client.SessionState, cp copySet, lang Lang) (string, client.SessionState) {
 	if a.activeKey.Get() == key {
 		p := a.activeTurnPhase()
 		if t := phaseText(p.kind, p.count, lang); t != "" {
-			return t, phaseSessionState(p.kind, effState), true
+			return t, phaseSessionState(p.kind, effState)
 		}
 	}
 	if effState != client.SessionIdle {
-		return sessionStatusText(cp, effState), effState, false
+		return sessionStatusText(cp, effState), effState
 	}
-	return "", client.SessionIdle, false
+	return "", client.SessionIdle
 }

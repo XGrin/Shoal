@@ -343,13 +343,20 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	}
 	settleFrames(tt)
 
-	// Expect two occurrences of "正在运行 2 条命令": transcript progress row + active sidebar row.
-	if n := countTextOccurrences(tt.Texts(), "正在运行 2 条命令"); n < 2 {
-		t.Fatalf("expected 正在运行 2 条命令 in both transcript and sidebar, got %d occurrences: %v", n, tt.Texts())
+	// Expect "正在运行 2 条命令" in the transcript progress row, while desktop sidebar stays icon-only (no inline text crowding the title).
+	if n := countTextOccurrences(tt.Texts(), "正在运行 2 条命令"); n != 1 {
+		t.Fatalf("expected 正在运行 2 条命令 once in transcript progress row (desktop sidebar stays icon-only), got %d occurrences: %v", n, tt.Texts())
 	}
-	// Non-active waiting-approval session keeps coarse status icon only (no active-session phase text leak).
+	if tip, st := a.sidebarRowTooltipStatus(idleKey, client.SessionRunning, stringsFor(LangZH), LangZH); tip != "正在运行 2 条命令" || st != client.SessionRunning {
+		t.Fatalf("active sidebar tooltip = (%q, %s), want (正在运行 2 条命令, running)", tip, st)
+	}
+	// Non-active waiting-approval session keeps coarse status tooltip and never leaks active phase text.
+	otherApprovalKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}
+	if tip, st := a.sidebarRowTooltipStatus(otherApprovalKey, client.SessionWaitingApproval, stringsFor(LangZH), LangZH); tip != "待审批" || st != client.SessionWaitingApproval {
+		t.Fatalf("inactive sidebar tooltip = (%q, %s), want (待审批, waiting_approval)", tip, st)
+	}
 	if tt.HasText("等待你的授权") {
-		t.Fatal("non-active waiting-approval session should not display active phase text in sidebar")
+		t.Fatal("sidebar must not render redundant inline 等待你的授权 text")
 	}
 	if got := composerPlaceholderOf(t, tt); got != "排队一条消息 · Esc 停止" {
 		t.Fatalf("running queue placeholder = %q", got)
@@ -373,7 +380,7 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	a.compose.setWaiting(idleKey, queueHeld)
 	settleFrames(tt)
 
-	// Complete commands and stream an assistant reply -> sidebar switches to "正在回复".
+	// Complete commands and stream an assistant reply -> transcript progress row switches to "正在回复".
 	for _, id := range []string{"cmd-1", "cmd-2"} {
 		a.applyEvent(client.Event{
 			Kind:      client.EventItemCompleted,
@@ -410,12 +417,10 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	})
 	settleFrames(tt)
 	if !tt.HasText("正在回复") {
-		t.Fatalf("expected 正在回复 in sidebar while assistant streams: %v", tt.Texts())
+		t.Fatalf("expected 正在回复 in transcript progress row while assistant streams: %v", tt.Texts())
 	}
 
-	// Hang an approval -> sidebar shows "等待你的授权" and placeholder switches.
-	sess.State = client.SessionWaitingApproval
-	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: sess.HostID, SessionID: sess.ID, Session: &sess})
+	// Hang an approval while turn is running -> transcript progress shows "等待你的授权" and placeholder switches.
 	a.applyEvent(client.Event{
 		Kind:      client.EventItemAdded,
 		HostID:    sess.HostID,
@@ -437,13 +442,27 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	})
 	settleFrames(tt)
 	if !tt.HasText("等待你的授权") {
-		t.Fatal("expected 等待你的授权 when approval is pending")
+		t.Fatal("expected 等待你的授权 in transcript progress row when approval is pending during running turn")
 	}
 	if got := composerPlaceholderOf(t, tt); got != "处理上方授权，或直接回复" {
 		t.Fatalf("approval placeholder = %q", got)
 	}
 
-	// Resolve approval and enter SessionWaitingSubagents -> sidebar shows "等待后台任务", placeholder switches.
+	// Transition session state to SessionWaitingApproval -> desktop sidebar stays clean (no inline 等待你的授权), tooltip & placeholder stay in sync.
+	sess.State = client.SessionWaitingApproval
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: sess.HostID, SessionID: sess.ID, Session: &sess})
+	settleFrames(tt)
+	if tt.HasText("等待你的授权") {
+		t.Fatal("sidebar must stay icon-only during SessionWaitingApproval without inline 等待你的授权")
+	}
+	if tip, st := a.sidebarRowTooltipStatus(idleKey, client.SessionWaitingApproval, stringsFor(LangZH), LangZH); tip != "等待你的授权" || st != client.SessionWaitingApproval {
+		t.Fatalf("approval sidebar tooltip = (%q, %s)", tip, st)
+	}
+	if got := composerPlaceholderOf(t, tt); got != "处理上方授权，或直接回复" {
+		t.Fatalf("SessionWaitingApproval placeholder = %q", got)
+	}
+
+	// Resolve approval and enter SessionWaitingSubagents -> tooltip & placeholder switch.
 	a.applyEvent(client.Event{
 		Kind:      client.EventApprovalUpdate,
 		HostID:    sess.HostID,
@@ -466,14 +485,14 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	sess.State = client.SessionWaitingSubagents
 	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: sess.HostID, SessionID: sess.ID, Session: &sess})
 	settleFrames(tt)
-	if !tt.HasText("等待后台任务") {
-		t.Fatal("expected 等待后台任务 while waiting for subagents")
+	if tip, st := a.sidebarRowTooltipStatus(idleKey, client.SessionWaitingSubagents, stringsFor(LangZH), LangZH); tip != "等待后台任务" || st != client.SessionWaitingSubagents {
+		t.Fatalf("subagents sidebar tooltip = (%q, %s)", tip, st)
 	}
 	if got := composerPlaceholderOf(t, tt); got != "回复… · Esc 停止" {
 		t.Fatalf("waiting subagents placeholder = %q", got)
 	}
 
-	// Finish turn -> placeholder restores to "随便问…" and phase text disappears.
+	// Finish turn -> placeholder restores to "随便问…" and progress text disappears.
 	sess.State = client.SessionIdle
 	sess.ActiveTurnID = ""
 	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: sess.HostID, SessionID: sess.ID, Session: &sess})
@@ -481,7 +500,7 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	if got := composerPlaceholderOf(t, tt); got != "随便问…" {
 		t.Fatalf("post-turn idle placeholder = %q, want 随便问…", got)
 	}
-	if tt.HasText("等待后台任务") || tt.HasText("等待你的授权") || tt.HasText("正在运行 2 条命令") {
+	if tt.HasText("等待后台任务") || tt.HasText("等待你的授权") || tt.HasText("正在运行 2 条命令") || tt.HasText("正在回复") {
 		t.Fatal("stale phase text remained after turn finished")
 	}
 
@@ -492,7 +511,7 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 }
 
 func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
-	t.Run("narrow tablet drops Esc hint and sidebar stays single-line in dark EN", func(t *testing.T) {
+	t.Run("narrow tablet drops Esc hint and keeps sidebar icon-only in dark EN", func(t *testing.T) {
 		mc := client.NewMockClient(client.MockOptions{})
 		a := NewApp(mc, Options{Theme: ThemeDark, Lang: LangEN})
 		a.sidebarWidth.Set(210)
@@ -539,23 +558,21 @@ func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
 			t.Fatalf("narrow EN placeholder = %q, want Queue a message without Esc", gotPh)
 		}
 
-		// Active sidebar row status fits inside row bounds on a single line.
+		// Transcript progress row shows "Reading 1 file" on a single line inside the viewport,
+		// while the narrow sidebar stays icon-only without crowding the session title.
 		row, ok := tt.Find("Codex 流式输出与取消验证 · codex · Working")
 		if !ok {
 			t.Fatalf("missing active sidebar row; texts=%v", tt.Texts())
 		}
 		statusRect, ok := tt.Find("Reading 1 file")
 		if !ok {
-			t.Fatal("missing Reading 1 file text")
+			t.Fatal("missing Reading 1 file text in transcript progress")
 		}
-		if !rectInside(statusRect, row) {
-			t.Fatalf("sidebar phase label %+v overflowed narrow row %+v", statusRect, row)
+		if rectInside(statusRect, row) {
+			t.Fatalf("narrow desktop sidebar should stay icon-only, found inline phase %+v inside row %+v", statusRect, row)
 		}
-		if statusRect.H > 22 {
-			t.Fatalf("phase label wrapped vertically: %+v", statusRect)
-		}
-		if row.W <= 0 || row.H > 50 {
-			t.Fatalf("unexpected narrow sidebar row bounds: %+v", row)
+		if statusRect.H > 22 || statusRect.X+statusRect.W > 680 {
+			t.Fatalf("transcript phase label wrapped or overflowed: %+v", statusRect)
 		}
 
 		if u := tt.Untracked(); len(u) > 0 {
@@ -564,7 +581,7 @@ func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
 		assertNoFloatingOwnedWrites(t, tt)
 	})
 
-	t.Run("mobile list and detail never mention Esc and keep single-line status", func(t *testing.T) {
+	t.Run("mobile list keeps original status and detail never mentions Esc", func(t *testing.T) {
 		mc := client.NewMockClient(client.MockOptions{})
 		a := NewApp(mc, Options{Theme: ThemeLight, Lang: LangZH})
 		tt := newUITester(t, a.View, 390, 844)
@@ -572,72 +589,19 @@ func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
 		tt.SetInsets(59, 0, 34, 0)
 		settleFrames(tt)
 
+		// Mobile home list keeps original coarse status ("待审批") instead of redundant "等待你的授权".
+		if !tt.HasText("待审批") || tt.HasText("等待你的授权") {
+			t.Fatalf("mobile home list should keep 待审批 and not show 等待你的授权: %v", tt.Texts())
+		}
+
 		now := time.Now()
 		host := "local-mac"
-		p := a.sidebarPrefs.Peek()
-		p.WorkingShelf = false
-		a.saveSidebar(p)
-		settleFrames(tt)
-
-		// Put active session into running state with 2 commands, plus another non-active running session.
 		activeKey := client.SessionKey{HostID: host, SessionID: "sess-codex-stream"}
-		a.selectSession(activeKey, false)
+		a.selectSession(activeKey, true)
 		activeSess := a.activeSess.Peek()
 		activeSess.State = client.SessionRunning
 		activeSess.ActiveTurnID = "t-mob"
-		otherSess := client.Session{
-			ID:          "sess-other-run",
-			HostID:      host,
-			WorkspaceID: "ws-shoal",
-			Title:       "后台运行会话",
-			Provider:    client.ProviderCodex,
-			State:       client.SessionRunning,
-			UpdatedAt:   now,
-		}
-		list := append([]client.Session(nil), a.sessionsByH.Peek()[host]...)
-		for i := range list {
-			if list[i].ID == activeSess.ID {
-				list[i] = activeSess
-			}
-		}
-		list = append(list, otherSess)
-		a.sessionsByH.Set(map[string][]client.Session{host: list})
-		a.setActiveSession(activeSess)
-		a.setTranscriptRows([]*transcriptRow{
-			newTranscriptRow(client.Item{
-				ID: "m-cmd-1", TurnID: "t-mob", Kind: client.ItemToolCall,
-				Tool: &client.ToolCall{Command: "go test", Status: client.ToolRunning},
-			}),
-			newTranscriptRow(client.Item{
-				ID: "m-cmd-2", TurnID: "t-mob", Kind: client.ItemToolCall,
-				Tool: &client.ToolCall{Command: "go vet", Status: client.ToolRunning},
-			}),
-		})
-		settleFrames(tt)
-
-		// Mobile home list: active session shows phase text, other running session keeps coarse "运行中".
-		activeRow, ok := tt.Find("Codex 流式输出与取消验证 · codex · 运行中")
-		if !ok {
-			t.Fatal("missing active mobile row")
-		}
-		phaseRect, ok := tt.Find("正在运行 2 条命令")
-		if !ok || !rectInside(phaseRect, activeRow) {
-			t.Fatalf("mobile active phase %+v not inside row %+v", phaseRect, activeRow)
-		}
-		if phaseRect.H > 22 {
-			t.Fatalf("mobile active phase wrapped: %+v", phaseRect)
-		}
-		otherRow, ok := tt.Find("后台运行会话 · codex · 运行中")
-		if !ok {
-			t.Fatal("missing other running mobile row")
-		}
-		otherStatus, ok := tt.Find("运行中")
-		if !ok || !rectInside(otherStatus, otherRow) {
-			t.Fatalf("other session coarse status %+v not inside row %+v", otherStatus, otherRow)
-		}
-
-		// Navigate into mobile session detail view -> placeholder never mentions Esc and progress stays single-line.
-		a.selectSession(activeKey, true)
+		activeSess.UpdatedAt = now
 		a.setActiveSession(activeSess)
 		a.setTranscriptRows([]*transcriptRow{
 			newTranscriptRow(client.Item{

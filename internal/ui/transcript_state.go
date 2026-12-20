@@ -538,12 +538,6 @@ func (a *App) displayRows() []*transcriptRow {
 		out = append(out, row)
 	}
 	if sess.State == client.SessionRunning {
-		if len(rows) > 0 {
-			last := rows[len(rows)-1]
-			if last.belongsToActiveTurn(sess) && last.kind == client.ItemAssistantMessage && !last.done.Get() && !hasRunningToolInTurn(rows, sess) {
-				return a.appendRunwayIfRisen(out)
-			}
-		}
 		out = append(out, a.pendingThinkRow)
 	}
 	return a.appendRunwayIfRisen(out)
