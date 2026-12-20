@@ -781,10 +781,9 @@ func TestUnfocusedWindowShortcutsAndApprovalScope(t *testing.T) {
 	}
 	createdKey := app.activeKey.Peek()
 	app.deleteSession(createdKey)
-	tt.Frame()
-	if got := len(mock.Sessions("local-mac", "")); got != beforeSessions {
-		t.Fatalf("expected deleted session removed from host list: before=%d after=%d", beforeSessions, got)
-	}
+	waitForUI(t, tt, time.Second, "created session deletion", func() bool {
+		return len(mock.Sessions("local-mac", "")) == beforeSessions
+	})
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads: %v", u)
@@ -4694,7 +4693,9 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 
 		// Delete the sole local temporary fallback session before remote connects.
 		app.deleteSession(localNewest.Key())
-		settleFrames(tt)
+		waitForUI(t, tt, time.Second, "local fallback deletion", func() bool {
+			return len(c.Sessions("local", "")) == 0 && !app.sessionDeletePending(localNewest.Key())
+		})
 		app.Flush()
 		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != remoteOlder.Key() {
 			t.Fatalf("deleting local fallback wiped remote last_session: got %+v, want %+v", saved, remoteOlder.Key())

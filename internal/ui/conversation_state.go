@@ -544,11 +544,51 @@ func (a *App) deleteSession(key client.SessionKey) {
 	if key.HostID == "" || key.SessionID == "" {
 		return
 	}
-	sessions := a.sessionsByH.Peek()[key.HostID]
-	if err := a.client.DeleteSession(context.Background(), key); err != nil {
-		a.setClientErr(err)
+	sessions := slices.Clone(a.sessionsByH.Peek()[key.HostID])
+	deletedTree := sessionDeletionTree(key, sessions)
+	a.deleteMu.Lock()
+	if _, exists := a.deletingSessions[key]; exists {
+		a.deleteMu.Unlock()
 		return
 	}
+	for deleted := range deletedTree {
+		a.deletingSessions[deleted] = struct{}{}
+	}
+	a.deletingRoots[key] = struct{}{}
+	a.deleteMu.Unlock()
+	a.updateDeletingSignal()
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := a.client.DeleteSession(ctx, key)
+		return func() {
+			a.deleteMu.Lock()
+			for deleted := range deletedTree {
+				delete(a.deletingSessions, deleted)
+			}
+			delete(a.deletingRoots, key)
+			a.deleteMu.Unlock()
+			a.updateDeletingSignal()
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.finishDeleteSession(key, sessions, deletedTree)
+		}
+	})
+}
+
+func sessionDeletionTree(key client.SessionKey, sessions []client.Session) map[client.SessionKey]struct{} {
+	deleted := map[client.SessionKey]struct{}{key: {}}
+	for _, sess := range sessions {
+		if sess.ParentSessionID == key.SessionID || sess.SideParentSessionID == key.SessionID {
+			deleted[sess.Key()] = struct{}{}
+		}
+	}
+	return deleted
+}
+
+func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Session, deletedTree map[client.SessionKey]struct{}) {
 	a.clearSessionRename(key)
 	delete(a.seenErrorSessions, key)
 	a.compose.purgeSession(key)
@@ -569,18 +609,12 @@ func (a *App) deleteSession(key client.SessionKey) {
 	a.clearSessionReadState(key)
 	a.bannerErr.Set("")
 	a.refreshDirectory()
-	deletedTree := map[client.SessionKey]bool{key: true}
-	for _, ss := range sessions {
-		if ss.ParentSessionID == key.SessionID || ss.SideParentSessionID == key.SessionID {
-			deletedTree[ss.Key()] = true
-		}
-	}
-	if deletedTree[a.pendingRestore] {
+	if _, ok := deletedTree[a.pendingRestore]; ok {
 		a.pendingRestore = client.SessionKey{}
 	}
 	curKey := a.activeKey.Peek()
 	curSess := a.activeSess.Peek()
-	deletedActiveOrParent := curKey == key || (curKey.HostID == key.HostID && (curSess.ParentSessionID == key.SessionID || curSess.SideParentSessionID == key.SessionID))
+	deletedActiveOrParent := sessionBelongsToDeletionRoot(curKey, curSess, key)
 	if deletedActiveOrParent {
 		a.compose.chats.Set(nil)
 		a.compose.files.Set(nil)
@@ -600,7 +634,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 			}
 			a.normalizePermissionFor(a.hostByIDPeek(key.HostID), client.Provider(a.provider.Peek()), client.Session{})
 		}
-	} else if deletedTree[a.lastSavedSessionSnapshot()] && a.pendingRestore.SessionID == "" {
+	} else if _, deletedSaved := deletedTree[a.lastSavedSessionSnapshot()]; deletedSaved && a.pendingRestore.SessionID == "" {
 		if curKey.SessionID != "" {
 			a.saveLastSession(persistableSessionKey(curSess))
 		} else {
@@ -733,6 +767,11 @@ func (a *App) applyEvent(ev client.Event) {
 		for _, s := range a.sessionsByH.Peek()[ev.HostID] {
 			liveIDs[s.ID] = true
 		}
+		for key := range a.deletionSnapshot() {
+			if key.HostID == ev.HostID {
+				liveIDs[key.SessionID] = true
+			}
+		}
 		a.pruneDeletedPanelSessions(ev.HostID, liveIDs)
 		keepIDs := make(map[string]bool, len(liveIDs))
 		for id := range liveIDs {
@@ -758,6 +797,10 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
 			stillExists := liveIDs[curKey.SessionID]
+			if !stillExists && a.activeSessionInDeletionTree(curKey, a.activeSess.Peek()) {
+				stillExists = true
+				keepIDs[curKey.SessionID] = true
+			}
 			if !stillExists && a.activeSess.Peek().SideParentSessionID != "" {
 				if hasSideClient {
 					if _, _, _, err := sc.PanelSnapshot(curKey); err == nil {

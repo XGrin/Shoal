@@ -16,6 +16,416 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type blockingDeleteClient struct {
+	client.Client
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	err     error
+}
+
+type singleSessionDeleteClient struct {
+	*blockingDeleteClient
+	key client.SessionKey
+}
+
+func (c *singleSessionDeleteClient) Sessions(hostID, workspaceID string) []client.Session {
+	if hostID != c.key.HostID {
+		return nil
+	}
+	for _, sess := range c.Client.Sessions(hostID, workspaceID) {
+		if sess.Key() == c.key {
+			return []client.Session{sess}
+		}
+	}
+	return nil
+}
+
+type childSessionDeleteClient struct {
+	client.Client
+	child      client.Session
+	children   []client.Session
+	started    chan struct{}
+	release    chan struct{}
+	once       sync.Once
+	mu         sync.Mutex
+	childAlive bool
+	nextSub    uint64
+	subs       map[uint64]func(client.Event)
+}
+
+type mainSideDeleteClient struct {
+	client.Client
+	side    client.Session
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *mainSideDeleteClient) parentAlive() bool {
+	for _, sess := range c.Client.Sessions(c.side.HostID, "") {
+		if sess.ID == c.side.SideParentSessionID {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *mainSideDeleteClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	if key == c.side.Key() {
+		if !c.parentAlive() {
+			return client.Session{}, nil, nil, client.ErrSessionNotFound
+		}
+		return c.side, nil, nil, nil
+	}
+	return c.Client.SessionDetail(key)
+}
+
+func (*mainSideDeleteClient) CreateSessionAt(context.Context, string, string, client.Provider, string, client.SessionLocation) (client.Session, error) {
+	return client.Session{}, client.ErrSessionNotFound
+}
+
+func (*mainSideDeleteClient) Worktrees(context.Context, string, string) ([]client.Worktree, error) {
+	return nil, nil
+}
+
+func (*mainSideDeleteClient) ListSideChats(context.Context, client.SessionKey) ([]client.Session, error) {
+	return nil, nil
+}
+
+func (c *mainSideDeleteClient) PanelDetail(key client.SessionKey) (client.Session, []client.Item, error) {
+	sess, items, _, err := c.SessionDetail(key)
+	return sess, items, err
+}
+
+func (c *mainSideDeleteClient) PanelSnapshot(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	return c.SessionDetail(key)
+}
+
+func (c *mainSideDeleteClient) DeleteSession(ctx context.Context, key client.SessionKey) error {
+	c.once.Do(func() { close(c.started) })
+	select {
+	case <-c.release:
+		return c.Client.DeleteSession(ctx, key)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func newChildSessionDeleteClient(base client.Client, child client.Session) *childSessionDeleteClient {
+	c := &childSessionDeleteClient{Client: base, child: child, children: []client.Session{child}, childAlive: true, subs: make(map[uint64]func(client.Event)), started: make(chan struct{}), release: make(chan struct{})}
+	base.Subscribe(func(ev client.Event) {
+		c.mu.Lock()
+		if ev.Kind == client.EventHostChanged && ev.HostID == child.HostID {
+			c.childAlive = false
+		}
+		callbacks := make([]func(client.Event), 0, len(c.subs))
+		for _, fn := range c.subs {
+			callbacks = append(callbacks, fn)
+		}
+		c.mu.Unlock()
+		for _, fn := range callbacks {
+			fn(ev)
+		}
+	})
+	return c
+}
+
+func (c *childSessionDeleteClient) Hosts() []client.Host { return c.Client.Hosts() }
+
+func (c *childSessionDeleteClient) Sessions(hostID, workspaceID string) []client.Session {
+	list := c.Client.Sessions(hostID, workspaceID)
+	c.mu.Lock()
+	childAlive := c.childAlive
+	c.mu.Unlock()
+	if childAlive && hostID == c.child.HostID && (workspaceID == "" || workspaceID == c.child.WorkspaceID) {
+		list = append(list, c.children...)
+	}
+	return list
+}
+
+func (c *childSessionDeleteClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	for _, child := range c.children {
+		if key == child.Key() {
+			return child, nil, nil, nil
+		}
+	}
+	return c.Client.SessionDetail(key)
+}
+
+func (c *childSessionDeleteClient) Subscribe(fn func(client.Event)) func() {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	c.subs[id] = fn
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		delete(c.subs, id)
+		c.mu.Unlock()
+	}
+}
+
+func (c *childSessionDeleteClient) DeleteSession(ctx context.Context, key client.SessionKey) error {
+	c.once.Do(func() { close(c.started) })
+	select {
+	case <-c.release:
+		return c.Client.DeleteSession(ctx, key)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *blockingDeleteClient) DeleteSession(ctx context.Context, key client.SessionKey) error {
+	c.once.Do(func() { close(c.started) })
+	select {
+	case <-c.release:
+		if c.err != nil {
+			return c.err
+		}
+		return c.Client.DeleteSession(ctx, key)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestSidebarDeleteKeepsUIResponsiveWhileRPCIsPending(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	before := len(base.Sessions("nas-linux", ""))
+	c := &blockingDeleteClient{Client: base, started: make(chan struct{}), release: make(chan struct{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	const row = "WSS 证书轮换与断线补齐 · codex · 空闲"
+	if err := tt.RightClick(row); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if err := tt.Click("删除…"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("确定删除此会话？") {
+		t.Fatal("delete confirmation did not open")
+	}
+	if err := tt.Click("删除会话"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	tt.Frame()
+	if tt.HasText("确定删除此会话？") {
+		t.Fatal("delete confirmation remained open while RPC was pending")
+	}
+	if !tt.HasText("删除中…") {
+		t.Fatal("sidebar did not mark the session as deleting")
+	}
+
+	if err := tt.Click("侧边栏显示选项"); err != nil {
+		t.Fatal("sidebar interaction blocked by DeleteSession: ", err)
+	}
+	settleFrames(tt)
+	close(c.release)
+	waitForUI(t, tt, time.Second, "DeleteSession cleanup", func() bool {
+		return len(base.Sessions("nas-linux", "")) < before && !tt.HasText("删除中…")
+	})
+}
+
+func TestSidebarDeleteActiveSessionRestoresSelection(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	c := &blockingDeleteClient{Client: base, started: make(chan struct{}), release: make(chan struct{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	target := client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}
+	a.selectSession(target, false)
+	sess := a.activeSess.Peek()
+	sess.Draft = ""
+	a.activeSess.Set(sess)
+	a.draft.Set("未发送的文字")
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.deleteSession(target)
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	if a.activeKey.Peek() != target || a.draft.Peek() != "未发送的文字" {
+		t.Fatalf("active session changed before DeleteSession completed: key=%+v draft=%q", a.activeKey.Peek(), a.draft.Peek())
+	}
+	close(c.release)
+	waitForUI(t, tt, time.Second, "active session deletion cleanup", func() bool {
+		return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == ""
+	})
+	if got, want := a.permission.Peek(), string(a.activeSess.Peek().PermissionMode); got != want {
+		t.Fatalf("permission after fallback = %q, want %q", got, want)
+	}
+}
+
+func TestSidebarDeleteParentKeepsActiveChildUntilFallback(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	parent := client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}
+	child := client.Session{ID: "probe-child", HostID: parent.HostID, WorkspaceID: "ws-shoal", ParentSessionID: parent.SessionID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "子会话"}
+	c := newChildSessionDeleteClient(base, child)
+	var savedMu sync.Mutex
+	var saved []client.SessionKey
+	a := NewApp(c, Options{Lang: LangZH, SetLastSession: func(key client.SessionKey) error {
+		savedMu.Lock()
+		saved = append(saved, key)
+		savedMu.Unlock()
+		return nil
+	}})
+	a.selectSession(child.Key(), false)
+	sess := a.activeSess.Peek()
+	sess.Draft = ""
+	a.activeSess.Set(sess)
+	a.draft.Set("未发送的文字")
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.deleteSession(parent)
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	close(c.release)
+	waitForUI(t, tt, time.Second, "child session deletion cleanup", func() bool {
+		savedMu.Lock()
+		lastSaved := len(saved) > 0 && saved[len(saved)-1] == (client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"})
+		savedMu.Unlock()
+		return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == "" && lastSaved
+	})
+}
+
+func TestSidebarDeleteMainWindowSideChatKeepsActiveUntilFallback(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	parent := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	side := client.Session{ID: "probe-main-side", HostID: parent.HostID, WorkspaceID: "ws-shoal", SideParentSessionID: parent.SessionID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "主窗口 side chat"}
+	c := &mainSideDeleteClient{Client: base, side: side, started: make(chan struct{}), release: make(chan struct{})}
+	var savedMu sync.Mutex
+	var saved []client.SessionKey
+	a := NewApp(c, Options{Lang: LangZH, SetLastSession: func(key client.SessionKey) error {
+		savedMu.Lock()
+		saved = append(saved, key)
+		savedMu.Unlock()
+		return nil
+	}})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	a.selectSession(side.Key(), false)
+	sess := a.activeSess.Peek()
+	sess.Draft = ""
+	a.activeSess.Set(sess)
+	a.draft.Set("未发送的文字")
+	tt.Frame()
+
+	a.deleteSession(parent)
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	close(c.release)
+	waitForUI(t, tt, time.Second, "main side chat deletion cleanup", func() bool {
+		savedMu.Lock()
+		lastSaved := len(saved) > 0 && saved[len(saved)-1] == (client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"})
+		savedMu.Unlock()
+		return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == "" && lastSaved
+	})
+}
+
+func TestSidebarDeleteGrandchildDoesNotRemainActive(t *testing.T) {
+	for _, typed := range []string{"", "未发送的文字"} {
+		t.Run(typed, func(t *testing.T) {
+			base := client.NewMockClient(client.MockOptions{})
+			parent := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+			child := client.Session{ID: "probe-child", HostID: parent.HostID, WorkspaceID: "ws-shoal", ParentSessionID: parent.SessionID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "子会话"}
+			grandchild := client.Session{ID: "probe-grandchild", HostID: parent.HostID, WorkspaceID: "ws-shoal", ParentSessionID: child.ID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "孙子会话"}
+			c := newChildSessionDeleteClient(base, child)
+			c.children = append(c.children, grandchild)
+			a := NewApp(c, Options{Lang: LangZH})
+			a.selectSession(grandchild.Key(), false)
+			sess := a.activeSess.Peek()
+			sess.Draft = ""
+			a.activeSess.Set(sess)
+			a.draft.Set(typed)
+			tt := newUITester(t, a.View, 1280, 800)
+			defer tt.Close()
+			settleFrames(tt)
+
+			a.deleteSession(parent)
+			select {
+			case <-c.started:
+			case <-time.After(time.Second):
+				t.Fatal("DeleteSession did not start in the background")
+			}
+			close(c.release)
+			waitForUI(t, tt, time.Second, "grandchild deletion cleanup", func() bool {
+				if typed == "" {
+					return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == ""
+				}
+				return a.activeKey.Peek().SessionID == "" && a.draft.Peek() == typed
+			})
+			if a.activeKey.Peek().SessionID == grandchild.ID {
+				t.Fatal("deleted grandchild remained active")
+			}
+		})
+	}
+}
+
+func TestSidebarDeleteLastSessionRestoresDraftPage(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	target := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	blocking := &blockingDeleteClient{Client: base, started: make(chan struct{}), release: make(chan struct{})}
+	c := &singleSessionDeleteClient{blockingDeleteClient: blocking, key: target}
+	a := NewApp(c, Options{Lang: LangZH})
+	a.draft.Set("未发送的文字")
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.deleteSession(target)
+	select {
+	case <-blocking.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	close(blocking.release)
+	waitForUI(t, tt, time.Second, "last session deletion cleanup", func() bool {
+		return a.activeKey.Peek().SessionID == "" && a.draft.Peek() == "" && a.draftWorkspaceID.Peek() == "ws-shoal"
+	})
+}
+
+func TestSidebarDeleteFailureClearsPendingState(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	c := &blockingDeleteClient{Client: base, started: make(chan struct{}), release: make(chan struct{}), err: client.ErrHostOffline}
+	a := NewApp(c, Options{Lang: LangZH})
+	target := client.SessionKey{HostID: "nas-linux", SessionID: "sess-remote-edge"}
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.deleteSession(target)
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	close(c.release)
+	waitForUI(t, tt, time.Second, "failed DeleteSession cleanup", func() bool {
+		return a.bannerErr.Peek() != "" && !a.sessionDeletePending(target)
+	})
+}
+
 func TestSidebarProjectOrder(t *testing.T) {
 	sessions := []client.Session{{ID: "older", WorkspaceID: "one"}, {ID: "recent", WorkspaceID: "one", UpdatedAt: time.Unix(20, 0)}, {ID: "free", UpdatedAt: time.Unix(10, 0)}}
 	groups := sidebarGroups("host", []client.Workspace{{ID: "empty"}, {ID: "one", Name: "Project"}}, sessions, "Chats")

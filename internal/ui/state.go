@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -167,6 +168,10 @@ type App struct {
 	selectedDif       *myui.Signal[string]
 	diffLayout        *myui.Signal[int] // 0 unified, 1 split
 	seenErrorSessions map[client.SessionKey]sessionErrorMark
+	deleteMu          sync.Mutex
+	deletingSessions  map[client.SessionKey]struct{}
+	deletingRoots     map[client.SessionKey]struct{}
+	deletingSignal    *myui.Signal[map[client.SessionKey]struct{}]
 
 	// Composer state
 	draft            *myui.Signal[string]
@@ -365,6 +370,9 @@ func newConversationState(c client.Client, opts Options) *App {
 		selectedDif:          myui.NewSignal(""),
 		diffLayout:           myui.NewSignal(initDiffLayout),
 		seenErrorSessions:    make(map[client.SessionKey]sessionErrorMark),
+		deletingSessions:     make(map[client.SessionKey]struct{}),
+		deletingRoots:        make(map[client.SessionKey]struct{}),
+		deletingSignal:       myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
 		draft:                myui.NewSignal(""),
 		provider:             myui.NewSignal(""),
 		model:                myui.NewSignal(""),
@@ -443,6 +451,48 @@ func (a *App) runAsync(work func() func()) {
 			a.postUI(finish)
 		}
 	}()
+}
+
+func (a *App) updateDeletingSignal() {
+	a.deletingSignal.Set(a.deletionSnapshot())
+}
+
+func (a *App) deletionSnapshot() map[client.SessionKey]struct{} {
+	a.deleteMu.Lock()
+	defer a.deleteMu.Unlock()
+	deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
+	for pending := range a.deletingSessions {
+		deleting[pending] = struct{}{}
+	}
+	return deleting
+}
+
+func (a *App) deletionRootsSnapshot() map[client.SessionKey]struct{} {
+	a.deleteMu.Lock()
+	defer a.deleteMu.Unlock()
+	roots := make(map[client.SessionKey]struct{}, len(a.deletingRoots))
+	for root := range a.deletingRoots {
+		roots[root] = struct{}{}
+	}
+	return roots
+}
+
+func (a *App) activeSessionInDeletionTree(key client.SessionKey, sess client.Session) bool {
+	for root := range a.deletionRootsSnapshot() {
+		if sessionBelongsToDeletionRoot(key, sess, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func sessionBelongsToDeletionRoot(key client.SessionKey, sess client.Session, root client.SessionKey) bool {
+	return key == root || (key.HostID == root.HostID && (sess.ParentSessionID == root.SessionID || sess.SideParentSessionID == root.SessionID))
+}
+
+func (a *App) sessionDeletePending(key client.SessionKey) bool {
+	_, ok := a.deletingSignal.Get()[key]
+	return ok
 }
 
 func (a *App) refreshDirectory() {

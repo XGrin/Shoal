@@ -212,8 +212,8 @@ func (a *App) desktopSidebar() {
 		a.postUI(func() { a.clearSessionRename(client.SessionKey{}) })
 	})
 	elapsedClock := intervalClock(30 * time.Second)
-	deleting := myui.NewSignal(client.SessionKey{})
-	a.confirmChatDeletion(deleting, a.deleteSession)
+	deletePending := myui.NewSignal(client.SessionKey{})
+	a.confirmChatDeletion(deletePending, a.deleteSession)
 	renamer, canRename := a.client.(sessionRenamer)
 
 	myui.Column().Style(
@@ -343,7 +343,8 @@ func (a *App) desktopSidebar() {
 		render := func(v sidebarView, sess client.Session, section string, depth int, last bool) {
 			prefs, cp, lang, names, subs := v.prefs, v.cp, v.lang, v.names, v.subs
 			sKey := sess.Key()
-			busy := sidebarBusy(sess, subs[sKey])
+			deleting := a.sessionDeletePending(sKey)
+			busy := sidebarBusy(sess, subs[sKey]) || deleting
 			needsUser := sidebarNeedsUser(sess, v.needsApproval[sKey])
 			effState := sidebarRowStatus(sess, subs[sKey], v.needsApproval[sKey])
 			label := displaySessionTitle(cp, sess.Title)
@@ -400,7 +401,7 @@ func (a *App) desktopSidebar() {
 				} else {
 					actionMenu(m, a.sessionActions(sess, busy, needsUser, lang))
 				}
-				m.Item(sideDelete[lang]).Icon(sidebarIcons[icTrash]).Danger().Disabled(busy).OnClick(func() { deleting.Set(sKey) })
+				m.Item(sideDelete[lang]).Icon(sidebarIcons[icTrash]).Danger().Disabled(busy).OnClick(func() { deletePending.Set(sKey) })
 			})
 			if canRename {
 				row.OnPointer(func(e myui.PointerEvent) {
@@ -477,7 +478,9 @@ func (a *App) desktopSidebar() {
 						sidebarSubagentBadge(subs[sKey])
 					}
 					myui.Dynamic(func() {
-						if hover.Get() && !busy && section != "sleep" && !editing.Get() {
+						if deleting {
+							myui.Text(sideDeleting[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
+						} else if hover.Get() && !busy && section != "sleep" && !editing.Get() {
 							tip := sideArchive[lang]
 							dest := "archived"
 							if section == "archived" {

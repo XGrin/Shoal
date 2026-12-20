@@ -814,7 +814,17 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	a.selectSession(side.Key(), false)
 	settleFrames(tt)
 	a.deleteSession(side.Key())
-	settleFrames(tt)
+	waitForUI(t, tt, time.Second, "side chat deletion cleanup", func() bool {
+		if st.findSideChat(side.ID) != nil {
+			return false
+		}
+		for _, s := range st.sideChats.Peek() {
+			if s.ID == side.ID {
+				return false
+			}
+		}
+		return true
+	})
 	if st.findSideChat(side.ID) != nil {
 		t.Fatal("expected deleting side chat from main scope to prune its tab from parent panelSessionState")
 	}
