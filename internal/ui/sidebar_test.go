@@ -853,6 +853,7 @@ func TestSidebarAgentStatusReplacesTrailingTime(t *testing.T) {
 
 func TestSidebarErrorBadgeClearsOnViewAndSurvivesOtherSessionActivity(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{})
+	clearMockDrafts(mock)
 	a := NewApp(mock, Options{Lang: LangZH})
 	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
@@ -1946,15 +1947,35 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 
-	firstKey := a.activeKey.Peek()
 	const (
-		firstRowLabel  = "原生界面主题与自适应布局 · claude · 待审批"
-		secondRowLabel = "Codex 流式输出与取消验证 · codex · 空闲"
+		approvalRowLabel = "原生界面主题与自适应布局 · claude · 待审批"
+		firstIdleLabel   = "Codex 流式输出与取消验证 · codex · 空闲"
+		secondIdleLabel  = "1000 条长会话虚拟化样本 · claude · 空闲"
 	)
 
 	if countTextOccurrences(tt.Texts(), "草稿") != 0 {
 		t.Fatalf("unexpected draft badge on clean startup: %v", tt.Texts())
 	}
+
+	// Waiting-approval status badge takes precedence over draft in the trailing slot.
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("focus composer on approval session: %v", err)
+	}
+	tt.Type("待审批会话的草稿")
+	settleFrames(tt)
+	if countTextOccurrences(tt.Texts(), "草稿") != 0 {
+		t.Fatalf("approval status badge must take precedence over draft badge: %v", tt.Texts())
+	}
+	a.draft.Set("")
+	settleFrames(tt)
+
+	// Switch to an idle session (marking it read) to verify draft lifecycle in the trailing time slot.
+	if err := tt.Click(firstIdleLabel); err != nil {
+		t.Fatalf("open first idle session: %v", err)
+	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
+	settleFrames(tt)
+	firstIdleKey := a.activeKey.Peek()
 
 	// Whitespace-only input must not trigger the draft badge.
 	if err := tt.Focus("Message composer"); err != nil {
@@ -1966,49 +1987,53 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 		t.Fatalf("whitespace-only draft should not show badge: %v", tt.Texts())
 	}
 
-	// Typing in the active session shows the draft badge immediately alongside its waiting-approval status.
+	// Typing in the active idle session replaces elapsed time with the draft badge in the same trailing slot.
 	tt.Type("半句话")
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
-		t.Fatalf("expected 1 draft badge while typing in active session, got %d", got)
+		t.Fatalf("expected 1 draft badge while typing in active idle session, got %d", got)
 	}
-	firstRow, ok := tt.Find(firstRowLabel)
+	if tt.HasExactText("14分") {
+		t.Fatal("draft badge should replace elapsed time in the trailing slot")
+	}
+	firstRow, ok := tt.Find(firstIdleLabel)
 	if !ok {
-		t.Fatalf("missing first session row %q", firstRowLabel)
+		t.Fatalf("missing first idle session row %q", firstIdleLabel)
 	}
 	badgeRect, ok := tt.Find("草稿")
 	if !ok || !rectInside(badgeRect, firstRow) {
-		t.Fatalf("draft badge %+v not inside first row %+v", badgeRect, firstRow)
+		t.Fatalf("draft badge %+v not inside first idle row %+v", badgeRect, firstRow)
 	}
-	// Trailing status indicator stays visible to the right of the draft badge (not squeezed out).
-	if badgeRect.X+badgeRect.W >= firstRow.X+firstRow.W-16 {
-		t.Fatalf("draft badge %+v leaves no room for trailing status inside row %+v", badgeRect, firstRow)
+	if diff := absFloat32(badgeRect.Center().Y - firstRow.Center().Y); diff > 1.5 {
+		t.Fatalf("draft badge %+v is not vertically centered in row %+v", badgeRect, firstRow)
 	}
 
-	// Switching to another session keeps the badge on the first row.
-	if err := tt.Click(secondRowLabel); err != nil {
-		t.Fatalf("click second session: %v", err)
+	// Switching to another idle session keeps the draft badge on the first idle row.
+	if err := tt.Click(secondIdleLabel); err != nil {
+		t.Fatalf("click second idle session: %v", err)
 	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
-	if a.activeKey.Peek() == firstKey {
+	if a.activeKey.Peek() == firstIdleKey {
 		t.Fatal("expected active session to change")
 	}
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
-		t.Fatalf("expected 1 draft badge on inactive first row after switch, got %d", got)
+		t.Fatalf("expected 1 draft badge on inactive first idle row after switch, got %d", got)
 	}
+	firstRow, _ = tt.Find(firstIdleLabel)
 	badgeRect, ok = tt.Find("草稿")
 	if !ok || !rectInside(badgeRect, firstRow) {
-		t.Fatalf("expected draft badge %+v to stay on first row %+v", badgeRect, firstRow)
+		t.Fatalf("expected draft badge %+v to stay on first idle row %+v", badgeRect, firstRow)
 	}
 
-	// Typing in the second session shows badges on both rows; sending clears only the second.
+	// Typing in the second idle session shows badges on both rows; sending clears only the second.
 	if err := tt.Focus("Message composer"); err != nil {
-		t.Fatalf("focus composer on second session: %v", err)
+		t.Fatalf("focus composer on second idle session: %v", err)
 	}
 	tt.Type("准备发送的消息")
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 2 {
-		t.Fatalf("expected 2 draft badges across two sessions, got %d", got)
+		t.Fatalf("expected 2 draft badges across two idle sessions, got %d", got)
 	}
 	a.sendMessage()
 	settleFrames(tt)
@@ -2016,15 +2041,19 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 		t.Fatalf("expected 1 draft badge after sending second session message, got %d", got)
 	}
 
-	// Returning to the first session and clearing the text removes its badge immediately.
-	if err := tt.Click(firstRowLabel); err != nil {
-		t.Fatalf("click first session back: %v", err)
+	// Returning to the first idle session and clearing the text removes its badge and restores elapsed time.
+	if err := tt.Click(firstIdleLabel); err != nil {
+		t.Fatalf("click first idle session back: %v", err)
 	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	a.draft.Set("")
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 0 {
 		t.Fatalf("expected draft badge cleared after emptying text, got %d", got)
+	}
+	if !tt.HasExactText("14分") {
+		t.Fatalf("expected elapsed time restored after clearing draft, texts=%v", tt.Texts())
 	}
 
 	// Attachment-only draft appears live, survives switching away, and clears when removed.
@@ -2033,16 +2062,18 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
 		t.Fatalf("expected attachment-only draft badge, got %d", got)
 	}
-	if err := tt.Click(secondRowLabel); err != nil {
+	if err := tt.Click(secondIdleLabel); err != nil {
 		t.Fatalf("switch away with attachment draft: %v", err)
 	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
 		t.Fatalf("expected attachment-only draft badge preserved while inactive, got %d", got)
 	}
-	if err := tt.Click(firstRowLabel); err != nil {
+	if err := tt.Click(firstIdleLabel); err != nil {
 		t.Fatalf("switch back to clear attachment draft: %v", err)
 	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	a.compose.files.Set(nil)
 	settleFrames(tt)
@@ -2051,14 +2082,15 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	}
 
 	// Chat-mention-only draft appears live, survives switching away, and clears when removed.
-	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, token: "@「Codex」"}})
+	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}, token: "@「长会话」"}})
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
 		t.Fatalf("expected chat-mention draft badge, got %d", got)
 	}
-	if err := tt.Click(secondRowLabel); err != nil {
-		t.Fatalf("switch away with chat-mention draft: %v", err)
+	if err := tt.Click(approvalRowLabel); err != nil {
+		t.Fatalf("switch away to approval row with chat-mention draft: %v", err)
 	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
 		t.Fatalf("expected chat-mention draft badge preserved while inactive, got %d", got)
@@ -2072,9 +2104,10 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	a.lang.Set(LangZH)
 	settleFrames(tt)
 
-	if err := tt.Click(firstRowLabel); err != nil {
+	if err := tt.Click(firstIdleLabel); err != nil {
 		t.Fatalf("switch back to clear chat-mention draft: %v", err)
 	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	a.compose.chats.Set(nil)
 	settleFrames(tt)
@@ -2102,9 +2135,16 @@ func TestSidebarDraftBadgePreloadedAndAsyncClear(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 
-	// Preloaded draft on an inactive session renders immediately on startup.
+	// While the session is unread, the unread blue dot takes precedence over the preloaded draft.
+	if !hasUnreadDot(tt, LangZH, "Codex 流式输出与取消验证") || countTextOccurrences(tt.Texts(), "草稿") != 0 {
+		t.Fatalf("expected unread dot to take precedence over preloaded draft on startup")
+	}
+	// Once marked read, the preloaded draft badge renders immediately in the trailing slot.
+	codexSess, _ := findSessionInList(a.sessionsByH.Peek()[preloadedKey.HostID], preloadedKey.SessionID)
+	a.markSessionRead(preloadedKey, codexSess)
+	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
-		t.Fatalf("expected preloaded inactive draft badge, got %d", got)
+		t.Fatalf("expected preloaded inactive draft badge after read, got %d", got)
 	}
 
 	// Clearing the preloaded draft and switching away must not fall back to stale sessionsByH.
@@ -2149,7 +2189,7 @@ func TestSidebarDraftBadgePreloadedAndAsyncClear(t *testing.T) {
 }
 
 func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
-	t.Run("narrow sidebar preserves title and trailing status", func(t *testing.T) {
+	t.Run("narrow sidebar puts draft in trailing slot and prioritizes approval badge", func(t *testing.T) {
 		mc := client.NewMockClient(client.MockOptions{})
 		clearMockDrafts(mc)
 		targetKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
@@ -2157,6 +2197,8 @@ func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
 		a := NewApp(mc, Options{Lang: LangZH})
 		// Minimum desktop sidebar width (210 DIP).
 		a.sidebarWidth.Set(210)
+		codexSess, _ := findSessionInList(a.sessionsByH.Peek()[targetKey.HostID], targetKey.SessionID)
+		a.markSessionRead(targetKey, codexSess)
 
 		tt := newUITester(t, a.View, 1024, 760)
 		defer tt.Close()
@@ -2184,22 +2226,15 @@ func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
 		if titleRect.X+titleRect.W > badge.X+1 {
 			t.Fatalf("title overlaps draft badge: title=%+v badge=%+v", titleRect, badge)
 		}
-		if badge.X+badge.W > row.X+row.W-16 {
-			t.Fatalf("draft badge crowds out trailing metadata: badge=%+v row=%+v", badge, row)
+		if diff := absFloat32(badge.Center().Y - row.Center().Y); diff > 1.5 {
+			t.Fatalf("narrow draft badge not vertically centered: badge=%+v row=%+v", badge, row)
 		}
 
-		// Also verify coexistence with a waiting-approval session in the narrow sidebar.
+		// Waiting-approval session with a draft keeps its approval status badge instead of "草稿".
 		a.draft.Set("待审批会话草稿")
 		settleFrames(tt)
-		approvalRow, ok := tt.Find("原生界面主题与自适应布局 · claude · 待审批")
-		if !ok {
-			t.Fatal("missing waiting-approval row")
-		}
-		if got := countTextOccurrences(tt.Texts(), "草稿"); got != 2 {
-			t.Fatalf("expected 2 draft badges in narrow sidebar, got %d", got)
-		}
-		if approvalBadge, ok := tt.Find("草稿"); !ok || !rectInside(approvalBadge, approvalRow) {
-			t.Fatalf("expected first draft badge %+v inside waiting-approval row %+v", approvalBadge, approvalRow)
+		if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+			t.Fatalf("expected approval badge to take precedence over draft on waiting-approval row, got %d draft badges", got)
 		}
 		if u := tt.Untracked(); len(u) > 0 {
 			t.Fatalf("unexpected untracked reads: %v", u)
@@ -2256,6 +2291,17 @@ func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
 		if badge.X+badge.W > 390 {
 			t.Fatalf("mobile draft badge overflows viewport: %+v", badge)
 		}
+		if tt.HasExactText("6分") {
+			t.Fatal("mobile draft badge should replace elapsed time in the trailing slot")
+		}
+		// Waiting-approval session with a saved draft keeps its approval status badge instead of "草稿".
+		a.saveSessionDraft(client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}, "待审批手机草稿")
+		settleFrames(tt)
+		if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
+			t.Fatalf("expected approval badge to win over draft on mobile home, got %d draft badges", got)
+		}
+		a.saveSessionDraft(client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}, "")
+		settleFrames(tt)
 
 		// Re-open, clear draft, return: badge must disappear.
 		if err := tt.Click(rowLabel); err != nil {
@@ -2563,22 +2609,9 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	if tt.HasExactText("14分") {
 		t.Fatalf("unread row %q should replace elapsed time with unread dot", rowCodex)
 	}
-	// Draft badge coexists to the left of the unread dot without crowding or overlap.
-	// Edge (6m) is the first row with a draft in Activity order, so Find("草稿") locates its badge.
-	edgeRect, ok := tt.Find(rowEdge)
-	if !ok {
-		t.Fatalf("missing row %q", rowEdge)
-	}
-	edgeDot, ok := findUnreadDotInRow(tt, LangZH, titleEdge, edgeRect)
-	if !ok {
-		t.Fatalf("expected unread dot inside %q", rowEdge)
-	}
-	edgeDraft, ok := tt.Find("草稿")
-	if !ok || !rectInside(edgeDraft, edgeRect) {
-		t.Fatalf("expected draft badge alongside unread dot in %q (got %+v inside %+v)", rowEdge, edgeDraft, edgeRect)
-	}
-	if edgeDraft.X+edgeDraft.W > edgeDot.X+1 {
-		t.Fatalf("draft badge %+v overlaps unread dot %+v", edgeDraft, edgeDot)
+	// Unread blue dot shares the trailing slot with draft and takes precedence while unread.
+	if countTextOccurrences(tt.Texts(), "草稿") != 0 {
+		t.Fatalf("expected unread dot to take precedence over preloaded draft badges on startup: %v", tt.Texts())
 	}
 	if diff := absFloat32(codexDot.Center().Y - codexRect.Center().Y); diff > 1.5 {
 		t.Fatalf("unread dot %+v is not vertically centered in row %+v (dy=%.2f)", codexDot, codexRect, diff)
@@ -2589,7 +2622,7 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 		t.Fatalf("unread dot center X=%.2f, want %.2f (row=%+v, dot=%+v)", codexDot.Center().X, wantCenterX, codexRect, codexDot)
 	}
 
-	// Opening Codex marks it read: unread dot disappears and elapsed time returns once pointer leaves hover.
+	// Opening Codex (which has a preloaded draft) marks it read: unread dot gives way to draft badge in the same slot.
 	if err := tt.Click(rowCodex); err != nil {
 		t.Fatalf("open codex session: %v", err)
 	}
@@ -2598,8 +2631,22 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	if hasUnreadDot(tt, LangZH, titleCodex) {
 		t.Fatalf("expected unread dot cleared after opening %q", rowCodex)
 	}
+	codexRect, _ = tt.Find(rowCodex)
+	codexDraft, ok := tt.Find("草稿")
+	if !ok || !rectInside(codexDraft, codexRect) {
+		t.Fatalf("expected draft badge in trailing slot after reading %q, got %+v inside %+v", rowCodex, codexDraft, codexRect)
+	}
+	if tt.HasExactText("14分") {
+		t.Fatalf("draft badge should still occupy the time slot for %q", rowCodex)
+	}
+	// Clearing the draft restores elapsed time in the same trailing slot.
+	a.draft.Set("")
+	settleFrames(tt)
+	if countTextOccurrences(tt.Texts(), "草稿") != 0 {
+		t.Fatalf("expected draft badge cleared after emptying draft")
+	}
 	if !tt.HasExactText("14分") {
-		t.Fatalf("expected elapsed time restored after reading %q, texts=%v", rowCodex, tt.Texts())
+		t.Fatalf("expected elapsed time restored after clearing draft on %q, texts=%v", rowCodex, tt.Texts())
 	}
 
 	// Opening Long marks it read; completing a turn while Long is open and foreground keeps it read.
@@ -2769,7 +2816,7 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	a.lang.Set(LangEN)
 	a.markSessionUnread(keyEdge)
 	settleFrames(tt)
-	edgeRect, ok = tt.Find("WSS 证书轮换与断线补齐 · codex · Idle")
+	edgeRect, ok := tt.Find("WSS 证书轮换与断线补齐 · codex · Idle")
 	if !ok {
 		t.Fatalf("missing English edge row, texts=%v", tt.Texts())
 	}
@@ -2878,10 +2925,11 @@ func TestSidebarUnreadPreservedAcrossPlacementAndClearedOnDelete(t *testing.T) {
 }
 
 func TestSidebarUnreadNarrowAndMobileLayout(t *testing.T) {
-	t.Run("narrow sidebar aligns unread dot with draft badge and title", func(t *testing.T) {
+	t.Run("narrow sidebar aligns unread dot and transitions to draft in trailing slot", func(t *testing.T) {
 		mc := client.NewMockClient(client.MockOptions{})
 		clearMockDrafts(mc)
-		mc.SaveDraft(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, "窄侧栏草稿")
+		targetKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+		mc.SaveDraft(targetKey, "窄侧栏草稿")
 		a := NewApp(mc, Options{Lang: LangZH})
 		a.sidebarWidth.Set(210)
 
@@ -2901,22 +2949,42 @@ func TestSidebarUnreadNarrowAndMobileLayout(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected unread dot in narrow row %q", rowLabel)
 		}
-		draftRect, ok := tt.Find("草稿")
-		if !ok || !rectInside(draftRect, row) {
-			t.Fatalf("expected draft badge in narrow row %q (got %+v)", rowLabel, draftRect)
-		}
 		titleRect, ok := tt.Find(title)
 		if !ok || !rectInside(titleRect, row) {
 			t.Fatalf("title %q %+v not inside narrow row %+v", title, titleRect, row)
 		}
 		if titleRect.W < 40 {
-			t.Fatalf("title crushed in narrow sidebar: title=%+v draft=%+v dot=%+v row=%+v", titleRect, draftRect, dot, row)
+			t.Fatalf("title crushed in narrow sidebar: title=%+v dot=%+v row=%+v", titleRect, dot, row)
 		}
-		if titleRect.X+titleRect.W > draftRect.X+1 || draftRect.X+draftRect.W > dot.X+1 {
-			t.Fatalf("narrow row elements overlap: title=%+v draft=%+v dot=%+v", titleRect, draftRect, dot)
+		if titleRect.X+titleRect.W > dot.X+1 {
+			t.Fatalf("narrow row title overlaps unread dot: title=%+v dot=%+v", titleRect, dot)
 		}
 		if diff := absFloat32(dot.Center().Y - row.Center().Y); diff > 1.5 {
 			t.Fatalf("narrow unread dot not vertically centered: dot=%+v row=%+v", dot, row)
+		}
+		// Marking the row read replaces the unread dot with the draft badge in the same trailing slot.
+		codexSess, _ := findSessionInList(a.sessionsByH.Peek()[targetKey.HostID], targetKey.SessionID)
+		a.markSessionRead(targetKey, codexSess)
+		settleFrames(tt)
+		if hasUnreadDot(tt, LangZH, title) {
+			t.Fatalf("expected unread dot cleared after mark read in narrow row")
+		}
+		draftRect, ok := tt.Find("草稿")
+		if !ok || !rectInside(draftRect, row) {
+			t.Fatalf("expected draft badge in trailing slot after reading narrow row %q (got %+v)", rowLabel, draftRect)
+		}
+		titleRect, ok = tt.Find(title)
+		if !ok || !rectInside(titleRect, row) {
+			t.Fatalf("title %q %+v not inside narrow row %+v after draft badge transition", title, titleRect, row)
+		}
+		if titleRect.W < 40 {
+			t.Fatalf("title crushed in narrow sidebar after draft transition: title=%+v draft=%+v row=%+v", titleRect, draftRect, row)
+		}
+		if titleRect.X+titleRect.W > draftRect.X+1 {
+			t.Fatalf("narrow row title overlaps draft badge: title=%+v draft=%+v", titleRect, draftRect)
+		}
+		if diff := absFloat32(draftRect.Center().Y - row.Center().Y); diff > 1.5 {
+			t.Fatalf("narrow draft badge not vertically centered: draft=%+v row=%+v", draftRect, row)
 		}
 		if u := tt.Untracked(); len(u) > 0 {
 			t.Fatalf("unexpected untracked reads: %v", u)

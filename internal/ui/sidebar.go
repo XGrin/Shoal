@@ -473,9 +473,6 @@ func (a *App) desktopSidebar() {
 					})
 				})
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-					myui.Show(func() bool { return !editing.Get() && a.hasDraft(sKey) }, func() {
-						sidebarDraftBadge(lang)
-					})
 					if subs[sKey] > 0 {
 						sidebarSubagentBadge(subs[sKey])
 					}
@@ -496,6 +493,8 @@ func (a *App) desktopSidebar() {
 								})
 						} else if a.isUnread(sess) {
 							sidebarUnreadDot(lang, label)
+						} else if !editing.Get() && a.hasDraft(sKey) {
+							sidebarDraftBadge(lang)
 						} else {
 							myui.Text(func() string {
 								return formatSessionElapsed(sess, elapsedClock.Get(), lang)
@@ -946,9 +945,6 @@ func (a *App) mobileHomeView() {
 										)
 									})
 									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-										myui.Show(func() bool { return a.hasDraft(sKey) }, func() {
-											sidebarDraftBadge(lang)
-										})
 										if activeSubs > 0 {
 											sidebarSubagentBadge(activeSubs)
 										}
@@ -967,6 +963,8 @@ func (a *App) mobileHomeView() {
 											myui.Dynamic(func() {
 												if a.isUnread(sess) {
 													sidebarUnreadDot(lang, displaySessionTitle(cp, sess.Title))
+												} else if a.hasDraft(sKey) {
+													sidebarDraftBadge(lang)
 												} else {
 													myui.Text(func() string {
 														return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
