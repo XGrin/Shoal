@@ -664,7 +664,7 @@ func TestPanelConversationRisesAndKeepsProgressInTranscript(t *testing.T) {
 	if !ok || math.Abs(float64(prompt.Y-a.listEl.Bounds().Y-22)) > 4 {
 		t.Fatalf("prompt=%v list=%v", prompt, a.listEl.Bounds())
 	}
-	progress, ok := tt.Find(workingWord(0, LangZH))
+	progress, ok := tt.Find(phaseText(phaseThinking, 0, LangZH))
 	if !ok || progress.Y <= prompt.Y || progress.Y > prompt.Y+120 {
 		t.Fatalf("progress=%v prompt=%v", progress, prompt)
 	}

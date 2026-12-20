@@ -216,10 +216,12 @@ func (a *App) desktopSidebar() {
 	a.confirmChatDeletion(deleting, a.deleteSession)
 	renamer, canRename := a.client.(sessionRenamer)
 
-	myui.Column().Style(
+	sidebarCol := myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colShellBg),
-	).Children(func() {
+	)
+	sidebarSize := sidebarCol.Size()
+	sidebarCol.Children(func() {
 		// Compact Rhea sidebar top actions with keyboard shortcut chips.
 
 		myui.Column().Style(s.Padding(6, 6, 14, 6), s.Gap(2), s.NoShrink(true)).Children(func() {
@@ -486,17 +488,47 @@ func (a *App) desktopSidebar() {
 								dest = ""
 							}
 							iconBtn(icArchive, tip, func() { a.placeSession(sKey, dest) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
-						} else if effState != client.SessionIdle {
-							myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
-								Tooltip(sessionStatusText(cp, effState)).
-								Children(func() {
-									agentStatusIcon(effState, 14)
-								})
-						} else {
-							myui.Text(func() string {
-								return formatSessionElapsed(sess, elapsedClock.Get(), lang)
-							}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+							return
 						}
+						statusText, statusState, detailed := a.sidebarRowDisplayStatus(sKey, effState, cp, lang)
+						if statusState != client.SessionIdle {
+							if detailed && !editing.Get() {
+								col := sidebarPhaseColor(statusState, false)
+								maxW := func() float32 {
+									w := sidebarSize.Get().Width
+									if w <= 0 {
+										w = sidebarDefaultWidth
+									}
+									limit := min(float32(148), w-pad-126)
+									if a.hasDraft(sKey) && w < 240 {
+										limit -= 20
+									}
+									if subs[sKey] > 0 {
+										limit -= 24
+									}
+									return max(float32(36), limit)
+								}
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).
+									Tooltip(statusText).
+									Children(func() {
+										agentStatusIcon(statusState, 14)
+										myui.Text(statusText).Style(
+											s.FontSize(11), s.TextColor(col),
+											s.MaxLines(1), s.MinWidth(0), s.MaxWidth(maxW),
+										)
+									})
+								return
+							}
+							myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+								Tooltip(statusText).
+								Children(func() {
+									agentStatusIcon(statusState, 14)
+								})
+							return
+						}
+						myui.Text(func() string {
+							return formatSessionElapsed(sess, elapsedClock.Get(), lang)
+						}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
 					})
 				})
 			})
@@ -945,22 +977,23 @@ func (a *App) mobileHomeView() {
 										if activeSubs > 0 {
 											sidebarSubagentBadge(activeSubs)
 										}
-										if effState != client.SessionIdle {
-											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
-												agentStatusIcon(effState, 14)
-												col := colAccentTint
-												if effState == client.SessionWaitingApproval {
-													col = s.Palette.Warning
-												} else if effState == client.SessionError {
-													col = s.Palette.Danger
-												}
-												myui.Text(sessionStatusText(cp, effState)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
-											})
-										} else {
-											myui.Text(func() string {
-												return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
-											}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
-										}
+										myui.Dynamic(func() {
+											statusText, statusState, _ := a.sidebarRowDisplayStatus(sKey, effState, cp, lang)
+											if statusState != client.SessionIdle {
+												myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+													agentStatusIcon(statusState, 14)
+													col := sidebarPhaseColor(statusState, true)
+													myui.Text(statusText).Style(
+														s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col),
+														s.MaxLines(1), s.MinWidth(0), s.MaxWidth(160),
+													)
+												})
+											} else {
+												myui.Text(func() string {
+													return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
+												}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
+											}
+										})
 									})
 								})
 

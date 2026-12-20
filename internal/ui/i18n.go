@@ -742,32 +742,6 @@ func formatClientErr(cp copySet, err error) string {
 	}
 }
 
-func workingWord(seconds int, lang Lang) string {
-	words := [...][2]string{
-		{"思考", "Thinking"},
-		{"琢磨", "Pondering"},
-		{"筹划", "Scheming"},
-		{"酝酿", "Brewing"},
-		{"编织", "Weaving"},
-		{"捣鼓", "Tinkering"},
-		{"沉思", "Musing"},
-		{"构思", "Composing"},
-		{"筛拣", "Sifting"},
-		{"解结", "Untangling"},
-		{"提炼", "Distilling"},
-		{"勾勒", "Sketching"},
-		{"谋划", "Plotting"},
-		{"即兴发挥", "Riffing"},
-		{"奇思妙想", "Combobulating"},
-		{"灵感冒泡", "Percolating"},
-		{"慢慢入味", "Marinating"},
-		{"胡思妙想", "Noodling"},
-		{"破解谜题", "Puzzling"},
-		{"施展魔法", "Conjuring"},
-	}
-	return words[seconds/7%len(words)][lang] + "…"
-}
-
 func workingElapsed(seconds int, lang Lang) string {
 	h, m, sec := seconds/3600, seconds/60%60, seconds%60
 	if lang == LangEN {

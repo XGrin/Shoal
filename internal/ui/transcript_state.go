@@ -540,7 +540,7 @@ func (a *App) displayRows() []*transcriptRow {
 	if sess.State == client.SessionRunning {
 		if len(rows) > 0 {
 			last := rows[len(rows)-1]
-			if last.belongsToActiveTurn(sess) && last.kind == client.ItemAssistantMessage && !last.done.Get() {
+			if last.belongsToActiveTurn(sess) && last.kind == client.ItemAssistantMessage && !last.done.Get() && !hasRunningToolInTurn(rows, sess) {
 				return a.appendRunwayIfRisen(out)
 			}
 		}

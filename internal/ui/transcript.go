@@ -890,18 +890,32 @@ func (a *App) renderTurnProgress() {
 		}
 		return max(0, int(now.Get().Sub(start).Seconds()))
 	}
-	myui.Row().Style(s.Height(26), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-		thinkingSpinner()
-		myui.DynamicOn(func() string { return workingWord(elapsed(), a.lang.Get()) }, func(word string) {
-			letters := []rune(word)
-			myui.Row().Style(s.Direction(s.Horizontal), s.Overflow(s.Clip)).Label(word).Children(func() {
-				for i, ch := range letters {
-					delay := 165 * time.Millisecond * time.Duration(i) / time.Duration(max(1, len(letters)-1))
-					myui.Text(string(ch)).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.Enter(s.Y(4.55), s.Scale(.6), s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 550 * time.Millisecond, Delay: delay, Ease: myui.CubicBezier(.22, 1, .36, 1)}}))
-				}
-			})
+	phaseLabel := func() string {
+		p := a.activeTurnPhase()
+		if text := phaseText(p.kind, p.count, a.lang.Get()); text != "" {
+			return text
+		}
+		return phaseText(phaseThinking, 0, a.lang.Get())
+	}
+	myui.Row().Style(s.Width(s.Fill), s.Height(26), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+		myui.DynamicOn(func() bool { return a.activeTurnPhase().kind == phaseWaitingApproval }, func(waitingApproval bool) {
+			if waitingApproval {
+				glyph(icStatusApproval, 15, s.Palette.Warning)
+				return
+			}
+			thinkingSpinner()
 		})
-		myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(s.FontSize(13), s.TextColor(colTextTertiary))
+		myui.DynamicOn(phaseLabel, func(label string) {
+			myui.Text(label).Style(
+				s.FontSize(13), s.TextColor(colTextSecondary),
+				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+				s.Enter(s.Y(3), s.Opacity(0)),
+				myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.22, 1, .36, 1)}}),
+			)
+		})
+		myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(
+			s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true), s.MaxLines(1),
+		)
 	})
 }
 
