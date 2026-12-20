@@ -37,3 +37,24 @@ func TestApprovalSnapshotUsesItemStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertProtocolToolPreservesCategory(t *testing.T) {
+	payload, err := json.Marshal(protocol.ToolPayload{
+		Name:     "Edit",
+		Category: "edit",
+		FilePath: "internal/ui/turn_phase.go",
+		Status:   "running",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := convertProtocolItem(protocol.Item{
+		ID: "tool-1", Kind: protocol.ItemToolCall, Payload: payload,
+	}, Host{}, Workspace{})
+	if item.Tool == nil {
+		t.Fatal("expected tool payload")
+	}
+	if item.Tool.Category != "edit" || item.Tool.Name != "Edit" || item.Tool.Status != ToolRunning {
+		t.Fatalf("converted tool = %+v", *item.Tool)
+	}
+}
