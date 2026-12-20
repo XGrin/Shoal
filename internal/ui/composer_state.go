@@ -274,11 +274,6 @@ func (a *App) sendMessage() {
 			a.setClientErr(client.ErrWorkspaceRequired)
 			return
 		}
-		if wsID == "" && !location.NoProject {
-			if wss := a.workspacesByH.Peek()[hostID]; len(wss) > 0 {
-				wsID = wss[0].ID
-			}
-		}
 		if hostID == "" || (wsID == "" && !location.NoProject) {
 			a.openProjectPicker(hostID, true, false)
 			return
