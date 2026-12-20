@@ -24,9 +24,11 @@ var (
 	icTrash      = parseIcon(`<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>`)
 	icBack       = icArrowLeft
 	icNext       = parseIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
+	icCheckAll   = parseIcon(`<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>`)
+	icUnreadDot  = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="4.5"/></svg>`))
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff} {
+		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff, icDone, icCheckAll, icUnreadDot} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)
@@ -83,6 +85,7 @@ func (a *App) sidebarControls() {
 			a.visitSettings(settingsSecActivity)
 		})
 		item(sideAddProject, icFolderPlus).OnClick(func() { a.openProjectPicker("", true, false) })
+		item(sideMarkAllRead, icCheckAll).OnClick(a.markAllSessionsRead)
 		heading(sideOrganize)
 		for _, device := range []bool{p.DeviceFirst, !p.DeviceFirst} {
 			label, icon, hidden := sideByProject, icFolder, p.SkipProject

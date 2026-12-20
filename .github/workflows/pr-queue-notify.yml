@@ -3,8 +3,9 @@ name: PR Queue Conflict Notify
 on:
   push:
     branches: [main]
-  pull_request:
-    types: [auto_merge_enabled]
+  pull_request_target:
+    branches: [main]
+    types: [auto_merge_enabled, unlabeled]
   workflow_dispatch:
 
 permissions:
@@ -19,8 +20,9 @@ jobs:
   dispatch-head:
     name: Dispatch Head Conflicting PR
     if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name != 'pull_request_target'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

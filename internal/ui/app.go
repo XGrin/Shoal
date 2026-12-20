@@ -52,6 +52,18 @@ func (a *App) View() {
 	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
 		if prev && !open {
 			a.acknowledgeActiveSessionError()
+			a.markVisibleSessionRead()
+		}
+	})
+	winActive, winHidden := c.WindowActive(), c.WindowHidden()
+	winWatchReady := false
+	myui.Watch(func() bool { return winActive.Get() && !winHidden.Get() }, func(on, prev bool) {
+		if !winWatchReady {
+			winWatchReady = true
+			return
+		}
+		if on && !prev {
+			a.markVisibleSessionRead()
 		}
 	})
 
@@ -97,6 +109,7 @@ func (a *App) View() {
 			}
 		}
 		a.markVisibleRead(a.activeKey.Peek(), a.activeSeq)
+		a.markVisibleSessionRead()
 	})
 
 	winSize := c.Size()
