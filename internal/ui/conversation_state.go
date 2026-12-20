@@ -528,6 +528,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 	for deleted := range deletedTree {
 		a.deletingSessions[deleted] = struct{}{}
 	}
+	a.deletingRoots[key] = struct{}{}
 	a.deleteMu.Unlock()
 	a.updateDeletingSignal()
 	a.runAsync(func() func() {
@@ -539,6 +540,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 			for deleted := range deletedTree {
 				delete(a.deletingSessions, deleted)
 			}
+			delete(a.deletingRoots, key)
 			a.deleteMu.Unlock()
 			a.updateDeletingSignal()
 			if err != nil {
@@ -586,8 +588,7 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 	}
 	curKey := a.activeKey.Peek()
 	curSess := a.activeSess.Peek()
-	_, activeInDeletedTree := deletedTree[curKey]
-	deletedActiveOrParent := activeInDeletedTree || (curKey.HostID == key.HostID && (curSess.ParentSessionID == key.SessionID || curSess.SideParentSessionID == key.SessionID))
+	deletedActiveOrParent := sessionBelongsToDeletionRoot(curKey, curSess, key)
 	if deletedActiveOrParent {
 		a.compose.chats.Set(nil)
 		a.compose.files.Set(nil)

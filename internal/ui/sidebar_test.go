@@ -44,6 +44,7 @@ func (c *singleSessionDeleteClient) Sessions(hostID, workspaceID string) []clien
 type childSessionDeleteClient struct {
 	client.Client
 	child      client.Session
+	children   []client.Session
 	started    chan struct{}
 	release    chan struct{}
 	once       sync.Once
@@ -112,7 +113,7 @@ func (c *mainSideDeleteClient) DeleteSession(ctx context.Context, key client.Ses
 }
 
 func newChildSessionDeleteClient(base client.Client, child client.Session) *childSessionDeleteClient {
-	c := &childSessionDeleteClient{Client: base, child: child, childAlive: true, subs: make(map[uint64]func(client.Event)), started: make(chan struct{}), release: make(chan struct{})}
+	c := &childSessionDeleteClient{Client: base, child: child, children: []client.Session{child}, childAlive: true, subs: make(map[uint64]func(client.Event)), started: make(chan struct{}), release: make(chan struct{})}
 	base.Subscribe(func(ev client.Event) {
 		c.mu.Lock()
 		if ev.Kind == client.EventHostChanged && ev.HostID == child.HostID {
@@ -138,14 +139,16 @@ func (c *childSessionDeleteClient) Sessions(hostID, workspaceID string) []client
 	childAlive := c.childAlive
 	c.mu.Unlock()
 	if childAlive && hostID == c.child.HostID && (workspaceID == "" || workspaceID == c.child.WorkspaceID) {
-		list = append(list, c.child)
+		list = append(list, c.children...)
 	}
 	return list
 }
 
 func (c *childSessionDeleteClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
-	if key == c.child.Key() {
-		return c.child, nil, nil, nil
+	for _, child := range c.children {
+		if key == child.Key() {
+			return child, nil, nil, nil
+		}
 	}
 	return c.Client.SessionDetail(key)
 }
@@ -338,6 +341,45 @@ func TestSidebarDeleteMainWindowSideChatKeepsActiveUntilFallback(t *testing.T) {
 		savedMu.Unlock()
 		return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == "" && lastSaved
 	})
+}
+
+func TestSidebarDeleteGrandchildDoesNotRemainActive(t *testing.T) {
+	for _, typed := range []string{"", "未发送的文字"} {
+		t.Run(typed, func(t *testing.T) {
+			base := client.NewMockClient(client.MockOptions{})
+			parent := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+			child := client.Session{ID: "probe-child", HostID: parent.HostID, WorkspaceID: "ws-shoal", ParentSessionID: parent.SessionID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "子会话"}
+			grandchild := client.Session{ID: "probe-grandchild", HostID: parent.HostID, WorkspaceID: "ws-shoal", ParentSessionID: child.ID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "孙子会话"}
+			c := newChildSessionDeleteClient(base, child)
+			c.children = append(c.children, grandchild)
+			a := NewApp(c, Options{Lang: LangZH})
+			a.selectSession(grandchild.Key(), false)
+			sess := a.activeSess.Peek()
+			sess.Draft = ""
+			a.activeSess.Set(sess)
+			a.draft.Set(typed)
+			tt := newUITester(t, a.View, 1280, 800)
+			defer tt.Close()
+			settleFrames(tt)
+
+			a.deleteSession(parent)
+			select {
+			case <-c.started:
+			case <-time.After(time.Second):
+				t.Fatal("DeleteSession did not start in the background")
+			}
+			close(c.release)
+			waitForUI(t, tt, time.Second, "grandchild deletion cleanup", func() bool {
+				if typed == "" {
+					return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == ""
+				}
+				return a.activeKey.Peek().SessionID == "" && a.draft.Peek() == typed
+			})
+			if a.activeKey.Peek().SessionID == grandchild.ID {
+				t.Fatal("deleted grandchild remained active")
+			}
+		})
+	}
 }
 
 func TestSidebarDeleteLastSessionRestoresDraftPage(t *testing.T) {

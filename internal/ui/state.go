@@ -170,6 +170,7 @@ type App struct {
 	seenErrorSessions map[client.SessionKey]sessionErrorMark
 	deleteMu          sync.Mutex
 	deletingSessions  map[client.SessionKey]struct{}
+	deletingRoots     map[client.SessionKey]struct{}
 	deletingSignal    *myui.Signal[map[client.SessionKey]struct{}]
 
 	// Composer state
@@ -370,6 +371,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		diffLayout:           myui.NewSignal(initDiffLayout),
 		seenErrorSessions:    make(map[client.SessionKey]sessionErrorMark),
 		deletingSessions:     make(map[client.SessionKey]struct{}),
+		deletingRoots:        make(map[client.SessionKey]struct{}),
 		deletingSignal:       myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
 		draft:                myui.NewSignal(""),
 		provider:             myui.NewSignal(""),
@@ -465,13 +467,27 @@ func (a *App) deletionSnapshot() map[client.SessionKey]struct{} {
 	return deleting
 }
 
+func (a *App) deletionRootsSnapshot() map[client.SessionKey]struct{} {
+	a.deleteMu.Lock()
+	defer a.deleteMu.Unlock()
+	roots := make(map[client.SessionKey]struct{}, len(a.deletingRoots))
+	for root := range a.deletingRoots {
+		roots[root] = struct{}{}
+	}
+	return roots
+}
+
 func (a *App) activeSessionInDeletionTree(key client.SessionKey, sess client.Session) bool {
-	for root := range a.deletionSnapshot() {
-		if root == key || (root.HostID == key.HostID && (sess.ParentSessionID == root.SessionID || sess.SideParentSessionID == root.SessionID)) {
+	for root := range a.deletionRootsSnapshot() {
+		if sessionBelongsToDeletionRoot(key, sess, root) {
 			return true
 		}
 	}
 	return false
+}
+
+func sessionBelongsToDeletionRoot(key client.SessionKey, sess client.Session, root client.SessionKey) bool {
+	return key == root || (key.HostID == root.HostID && (sess.ParentSessionID == root.SessionID || sess.SideParentSessionID == root.SessionID))
 }
 
 func (a *App) sessionDeletePending(key client.SessionKey) bool {
