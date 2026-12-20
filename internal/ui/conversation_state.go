@@ -195,6 +195,14 @@ func (a *App) restoreOrBootstrapSession() {
 			}
 		}
 	}
+	workspaceID := ""
+	if workspaces := a.workspacesByH.Peek()[hosts[0].ID]; len(workspaces) > 0 {
+		workspaceID = workspaces[0].ID
+	}
+	if hosts[0].ConnState == client.ConnConnected && workspaceID != "" {
+		a.beginDraft(hosts[0], workspaceID, false)
+		return
+	}
 	a.activeHost.Set(hosts[0].ID)
 	a.syncDefaultProviderForHost(hosts[0])
 }
