@@ -839,6 +839,7 @@ var (
 	sideCreated                = [2]string{"创建时间", "Created"}
 	sideDelete                 = [2]string{"删除…", "Delete…"}
 	sideDeleteThisChat         = [2]string{"确定删除此会话？", "Delete this chat?"}
+	sideDeleting               = [2]string{"删除中…", "Deleting…"}
 	sideDraft                  = [2]string{"草稿", "Draft"}
 	sideDropSessions           = [2]string{"将会话拖到此处", "Drop sessions here"}
 	sideEmptyProjects          = [2]string{"空项目", "Empty projects"}

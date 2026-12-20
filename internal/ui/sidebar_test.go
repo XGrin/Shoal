@@ -16,6 +16,70 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type blockingDeleteClient struct {
+	client.Client
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *blockingDeleteClient) DeleteSession(ctx context.Context, key client.SessionKey) error {
+	c.once.Do(func() { close(c.started) })
+	select {
+	case <-c.release:
+		return c.Client.DeleteSession(ctx, key)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestSidebarDeleteKeepsUIResponsiveWhileRPCIsPending(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	before := len(base.Sessions("nas-linux", ""))
+	c := &blockingDeleteClient{Client: base, started: make(chan struct{}), release: make(chan struct{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	const row = "WSS 证书轮换与断线补齐 · codex · 空闲"
+	if err := tt.RightClick(row); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if err := tt.Click("删除…"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("确定删除此会话？") {
+		t.Fatal("delete confirmation did not open")
+	}
+	if err := tt.Click("删除会话"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	tt.Frame()
+	if tt.HasText("确定删除此会话？") {
+		t.Fatal("delete confirmation remained open while RPC was pending")
+	}
+	if !tt.HasText("删除中…") {
+		t.Fatal("sidebar did not mark the session as deleting")
+	}
+
+	if err := tt.Click("侧边栏显示选项"); err != nil {
+		t.Fatal("sidebar interaction blocked by DeleteSession: ", err)
+	}
+	settleFrames(tt)
+	close(c.release)
+	waitForUI(t, tt, time.Second, "DeleteSession cleanup", func() bool {
+		return len(base.Sessions("nas-linux", "")) < before && !tt.HasText("删除中…")
+	})
+}
+
 func TestSidebarProjectOrder(t *testing.T) {
 	sessions := []client.Session{{ID: "older", WorkspaceID: "one"}, {ID: "recent", WorkspaceID: "one", UpdatedAt: time.Unix(20, 0)}, {ID: "free", UpdatedAt: time.Unix(10, 0)}}
 	groups := sidebarGroups("host", []client.Workspace{{ID: "empty"}, {ID: "one", Name: "Project"}}, sessions, "Chats")

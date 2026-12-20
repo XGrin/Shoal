@@ -518,11 +518,42 @@ func (a *App) deleteSession(key client.SessionKey) {
 	if key.HostID == "" || key.SessionID == "" {
 		return
 	}
-	sessions := a.sessionsByH.Peek()[key.HostID]
-	if err := a.client.DeleteSession(context.Background(), key); err != nil {
-		a.setClientErr(err)
+	a.deleteMu.Lock()
+	if _, exists := a.deletingSessions[key]; exists {
+		a.deleteMu.Unlock()
 		return
 	}
+	a.deletingSessions[key] = struct{}{}
+	deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
+	for pending := range a.deletingSessions {
+		deleting[pending] = struct{}{}
+	}
+	a.deleteMu.Unlock()
+	a.deletingSignal.Set(deleting)
+	sessions := slices.Clone(a.sessionsByH.Peek()[key.HostID])
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := a.client.DeleteSession(ctx, key)
+		return func() {
+			a.deleteMu.Lock()
+			delete(a.deletingSessions, key)
+			deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
+			for pending := range a.deletingSessions {
+				deleting[pending] = struct{}{}
+			}
+			a.deleteMu.Unlock()
+			a.deletingSignal.Set(deleting)
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.finishDeleteSession(key, sessions)
+		}
+	})
+}
+
+func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Session) {
 	a.clearSessionRename(key)
 	delete(a.seenErrorSessions, key)
 	a.compose.purgeSession(key)

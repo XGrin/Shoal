@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -167,6 +168,9 @@ type App struct {
 	selectedDif       *myui.Signal[string]
 	diffLayout        *myui.Signal[int] // 0 unified, 1 split
 	seenErrorSessions map[client.SessionKey]sessionErrorMark
+	deleteMu          sync.Mutex
+	deletingSessions  map[client.SessionKey]struct{}
+	deletingSignal    *myui.Signal[map[client.SessionKey]struct{}]
 
 	// Composer state
 	draft            *myui.Signal[string]
@@ -365,6 +369,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		selectedDif:          myui.NewSignal(""),
 		diffLayout:           myui.NewSignal(initDiffLayout),
 		seenErrorSessions:    make(map[client.SessionKey]sessionErrorMark),
+		deletingSessions:     make(map[client.SessionKey]struct{}),
+		deletingSignal:       myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
 		draft:                myui.NewSignal(""),
 		provider:             myui.NewSignal(""),
 		model:                myui.NewSignal(""),

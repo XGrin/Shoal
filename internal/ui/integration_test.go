@@ -479,10 +479,9 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	// Verify real Engine session.delete removes session cleanly from SQLite and UI.
 	delKey := app2.activeKey.Peek()
 	app2.deleteSession(delKey)
-	tt2.Frame()
-	if got := len(ec2.Sessions("local", "")); got != 0 {
-		t.Fatalf("expected 0 sessions after DeleteSession on real Engine, got %d", got)
-	}
+	waitForUI(t, tt2, 2*time.Second, "DeleteSession to complete", func() bool {
+		return len(ec2.Sessions("local", "")) == 0
+	})
 	a := app2
 	a.draftWithoutProject("local", false)
 	tt2.Frame()
