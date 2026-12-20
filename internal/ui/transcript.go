@@ -764,6 +764,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						})
 						a.renderMessageActionStrip(r, false, hovered, revealed, mode)
 					})
+					a.renderTurnEdits(r)
 				})
 
 			case client.ItemApproval:
@@ -1113,8 +1114,10 @@ func (a *App) expandActivityGroup(group *activityGroup, ctx *myui.Context) {
 }
 
 func (a *App) renderActivityHeader(group *activityGroup) {
-	summary := myui.NewMemo(func() string { return activitySummary(group.members.Get(), a.lang.Get()) })
-	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(summary.Get).OnClick(func() {
+	summary := myui.NewMemo(func() string {
+		return activitySummary(group.members.Get(), a.shellApp().currentPanelTarget(), a.lang.Get())
+	})
+	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(summary.Get).OnClick(func() {
 		a.holdTranscriptPlaceFor(activityFoldTime)
 		if group.open(a.activeSess.Peek(), a.shellApp().appPrefs.Peek().AutoCollapseSteps) {
 			a.collapseActivityGroup(group, myui.Current(), true)
@@ -1128,71 +1131,8 @@ func (a *App) renderActivityHeader(group *activityGroup) {
 		}, thinkingSpinner, func() {
 			foldChevron(func() bool { return group.open(a.activeSess.Get(), a.shellApp().appPrefs.Get().AutoCollapseSteps) }, 14, colTextSecondary)
 		})
-		myui.Text(summary.Get).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+		myui.Text(summary.Get).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
 	})
-}
-
-type activityPhrase struct{ zh, one, many string }
-
-func activitySummary(rows []*transcriptRow, lang Lang) string {
-	phrases := []activityPhrase{
-		{"思考 %d 次", "Thought %d time", "Thought %d times"},
-		{"运行 %d 条命令", "Ran %d command", "Ran %d commands"},
-		{"编辑 %d 次", "Edited %d file", "Edited %d files"},
-		{"写入 %d 次", "Wrote %d file", "Wrote %d files"},
-		{"读取 %d 次", "Read %d file", "Read %d files"},
-		{"调用 %d 次工具", "Used %d tool", "Used %d tools"},
-	}
-	counts := make([]int, len(phrases))
-	failed := 0
-	for _, r := range rows {
-		if !r.isActivity() {
-			continue
-		}
-		index := 0
-		if r.kind == client.ItemToolCall {
-			index = 5
-			if r.tool != nil {
-				tool := r.tool.Get()
-				if toolEffectiveStatus(tool) == client.ToolFailed {
-					failed++
-				}
-				switch strings.ToLower(tool.Name) {
-				case "bash", "shell", "exec", "command", "run":
-					index = 1
-				case "edit":
-					index = 2
-				case "write":
-					index = 3
-				case "read":
-					index = 4
-				}
-			}
-		}
-		counts[index]++
-	}
-	var parts []string
-	for i, count := range counts {
-		if count == 0 {
-			continue
-		}
-		format := phrases[i].zh
-		if lang == LangEN {
-			format = phrases[i].one
-			if count > 1 {
-				format = phrases[i].many
-			}
-		}
-		parts = append(parts, fmt.Sprintf(format, count))
-	}
-	if failed > 0 {
-		format := "%d 次失败"
-		if lang == LangEN {
-			format = "%d failed"
-		}
-		parts = append(parts, fmt.Sprintf(format, failed))
-	}
-	return strings.Join(parts, " · ")
 }
 
 func thinkingSpinner() {
@@ -1722,12 +1662,7 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 	rows := a.rows.Get()
 	switch r.kind {
 	case client.ItemAssistantMessage:
-		for i := len(rows) - 1; i >= 0; i-- {
-			if rows[i].turnID == r.turnID && rows[i].kind == client.ItemAssistantMessage {
-				return timing, rows[i] == r
-			}
-		}
-		return client.TurnTiming{}, false
+		return timing, lastAssistantRow(rows, r)
 	case client.ItemStatusNotice:
 		if r.delegation {
 			return client.TurnTiming{}, false

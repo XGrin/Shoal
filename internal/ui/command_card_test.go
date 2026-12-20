@@ -254,7 +254,7 @@ func TestCommandCardFoldClickableInThemesAndMobile(t *testing.T) {
 			settleFrames(tt)
 
 			if tc.w < 640 {
-				if err := tt.Click("运行 1 条命令"); err != nil {
+				if err := tt.Click("运行了 1 条命令"); err != nil {
 					t.Fatalf("expand activity group on mobile: %v", err)
 				}
 				tt.Advance(300 * time.Millisecond)
@@ -291,7 +291,7 @@ func TestMockCodexSessionCommandCards(t *testing.T) {
 	app.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
 	settleFrames(tt)
 
-	if err := tt.Click("运行 3 条命令 · 1 次失败"); err != nil {
+	if err := tt.Click("运行了 3 条命令 · 1 个失败"); err != nil {
 		t.Fatalf("expand mock command group: %v", err)
 	}
 	tt.Advance(300 * time.Millisecond)

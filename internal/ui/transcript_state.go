@@ -51,6 +51,8 @@ type transcriptRow struct {
 	attachments    []string
 	tool           *myui.Signal[client.ToolCall]
 	expanded       *myui.Signal[bool]
+	editsExpanded  *myui.Signal[bool]  // an assistant reply's edits card
+	durationMS     *myui.Signal[int64] // a thought's time, set once it completes
 	outputExpanded *myui.Signal[bool]
 	approval       *client.Approval
 	decision       *myui.Signal[client.ApprovalDecision]
@@ -83,6 +85,12 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 	}
 	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage {
 		r.expanded = myui.NewSignal(false)
+	}
+	if it.Kind == client.ItemAssistantMessage {
+		r.editsExpanded = myui.NewSignal(false)
+	}
+	if it.Kind == client.ItemThinking {
+		r.durationMS = myui.NewSignal(it.DurationMS)
 	}
 	if it.Kind == client.ItemToolCall {
 		r.outputExpanded = myui.NewSignal(false)
@@ -310,6 +318,9 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 			existing.text.Set(it.Markdown)
 			existing.done.Set(done)
 			existing.updateTool(it.Tool)
+			if existing.durationMS != nil {
+				existing.durationMS.Set(it.DurationMS)
+			}
 			a.applyRowExpandPrefs(existing)
 			if it.Notice != nil && existing.notice != nil {
 				existing.notice.Set(*it.Notice)

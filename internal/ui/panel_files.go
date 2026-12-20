@@ -124,18 +124,30 @@ func workspaceLinkTarget(raw, root string) fileTarget {
 	return fileTarget{rel: name, pos: filePosition(suffix)}
 }
 
-func (a *App) openMarkdownLink(raw string) {
+// openWorkspaceFile opens raw, a path in the active conversation's workspace, in the
+// Files tab of its panel and reports whether it was one. The host may run another OS
+// than the UI, so the path is resolved the way the Files tab reads it.
+func (a *App) openWorkspaceFile(raw string) bool {
 	a = a.shellApp()
-	raw = strings.TrimSpace(raw)
 	target := myui.Untrack(a.currentPanelTarget)
-	if target.workspace != "" && target.dir != "" {
-		if file := workspaceLinkTarget(raw, target.dir); file.rel != "" {
-			st := a.panelSessionFor(target.scopeKey())
-			st.files.pending.Set(file)
-			st.openFilesTab(target.lang)
-			a.showInspector(classifyWidth(a.ctx.Size().Peek().Width))
-			return
-		}
+	if !target.hasCheckout() {
+		return false
+	}
+	file := workspaceLinkTarget(raw, target.dir)
+	if file.rel == "" {
+		return false
+	}
+	st := a.panelSessionFor(target.scopeKey())
+	st.files.pending.Set(file)
+	st.openFilesTab(target.lang)
+	a.showInspector(classifyWidth(a.ctx.Size().Peek().Width))
+	return true
+}
+
+func (a *App) openMarkdownLink(raw string) {
+	raw = strings.TrimSpace(raw)
+	if a.openWorkspaceFile(raw) {
+		return
 	}
 	a.openWebLink(raw)
 }
