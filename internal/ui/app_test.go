@@ -781,10 +781,9 @@ func TestUnfocusedWindowShortcutsAndApprovalScope(t *testing.T) {
 	}
 	createdKey := app.activeKey.Peek()
 	app.deleteSession(createdKey)
-	tt.Frame()
-	if got := len(mock.Sessions("local-mac", "")); got != beforeSessions {
-		t.Fatalf("expected deleted session removed from host list: before=%d after=%d", beforeSessions, got)
-	}
+	waitForUI(t, tt, time.Second, "created session deletion", func() bool {
+		return len(mock.Sessions("local-mac", "")) == beforeSessions
+	})
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads: %v", u)
