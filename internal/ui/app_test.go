@@ -3129,24 +3129,36 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 func TestTurnTimingDisplayAndLayout(t *testing.T) {
 	created := time.Date(2026, 12, 12, 14, 29, 47, 0, time.Local)
 	completed := created.Add(2*time.Minute + 13*time.Second) // 14:32:00
+	timing := func(state protocol.TurnState) client.TurnTiming {
+		return client.TurnTiming{State: state, CreatedAt: created, CompletedAt: completed}
+	}
+	// The clock alone on the turn's own day; the date joins once the day has passed,
+	// with the year in front when it differs from the viewer's.
+	sameDay := time.Date(2026, 12, 12, 16, 0, 0, 0, time.Local)
+	nextDay := time.Date(2026, 12, 13, 9, 0, 0, 0, time.Local)
+	nextYear := time.Date(2027, 1, 1, 9, 0, 0, 0, time.Local)
 
-	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCompleted, CreatedAt: created, CompletedAt: completed}, LangZH); got != "2分13秒 · 完成于 14:32" {
-		t.Fatalf("ZH completed timing = %q, want %q", got, "2分13秒 · 完成于 14:32")
-	}
-	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCompleted, CreatedAt: created, CompletedAt: completed}, LangEN); got != "2m 13s · finished at 2:32 PM" {
-		t.Fatalf("EN completed timing = %q, want %q", got, "2m 13s · finished at 2:32 PM")
-	}
-	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCancelled, CreatedAt: created, CompletedAt: completed}, LangZH); got != "2分13秒 · 取消于 14:32" {
-		t.Fatalf("ZH cancelled timing = %q, want %q", got, "2分13秒 · 取消于 14:32")
-	}
-	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnCancelled, CreatedAt: created, CompletedAt: completed}, LangEN); got != "2m 13s · cancelled at 2:32 PM" {
-		t.Fatalf("EN cancelled timing = %q, want %q", got, "2m 13s · cancelled at 2:32 PM")
-	}
-	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnFailed, CreatedAt: created, CompletedAt: completed}, LangZH); got != "2分13秒 · 失败于 14:32" {
-		t.Fatalf("ZH failed timing = %q, want %q", got, "2分13秒 · 失败于 14:32")
-	}
-	if got := formatTurnTiming(client.TurnTiming{State: protocol.TurnFailed, CreatedAt: created, CompletedAt: completed}, LangEN); got != "2m 13s · failed at 2:32 PM" {
-		t.Fatalf("EN failed timing = %q, want %q", got, "2m 13s · failed at 2:32 PM")
+	for _, tc := range []struct {
+		state  protocol.TurnState
+		now    time.Time
+		zh, en string
+	}{
+		{protocol.TurnCompleted, sameDay, "2分13秒 · 完成于 14:32", "2m 13s · finished at 2:32 PM"},
+		{protocol.TurnCompleted, nextDay, "2分13秒 · 完成于 12月12日 14:32", "2m 13s · finished at Dec 12, 2:32 PM"},
+		{protocol.TurnCompleted, nextYear, "2分13秒 · 完成于 2026年12月12日 14:32", "2m 13s · finished at Dec 12, 2026, 2:32 PM"},
+		{protocol.TurnCancelled, sameDay, "2分13秒 · 取消于 14:32", "2m 13s · cancelled at 2:32 PM"},
+		{protocol.TurnCancelled, nextDay, "2分13秒 · 取消于 12月12日 14:32", "2m 13s · cancelled at Dec 12, 2:32 PM"},
+		{protocol.TurnFailed, sameDay, "2分13秒 · 失败于 14:32", "2m 13s · failed at 2:32 PM"},
+		{protocol.TurnFailed, nextDay, "2分13秒 · 失败于 12月12日 14:32", "2m 13s · failed at Dec 12, 2:32 PM"},
+		{protocol.TurnInterrupted, sameDay, "2分13秒 · 中断于 14:32", "2m 13s · interrupted at 2:32 PM"},
+		{protocol.TurnInterrupted, nextYear, "2分13秒 · 中断于 2026年12月12日 14:32", "2m 13s · interrupted at Dec 12, 2026, 2:32 PM"},
+	} {
+		if got := formatTurnTiming(timing(tc.state), tc.now, LangZH); got != tc.zh {
+			t.Errorf("ZH timing (%v, now %s) = %q, want %q", tc.state, tc.now.Format("2006-01-02"), got, tc.zh)
+		}
+		if got := formatTurnTiming(timing(tc.state), tc.now, LangEN); got != tc.en {
+			t.Errorf("EN timing (%v, now %s) = %q, want %q", tc.state, tc.now.Format("2006-01-02"), got, tc.en)
+		}
 	}
 
 	// Build a multi-turn session:
@@ -3154,17 +3166,18 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 	// - turn-cancel: cancelled turn with partial assistant reply
 	// - turn-fail: failed turn with no assistant reply (only status notice)
 	// - turn-active: currently running turn (must NOT show finish time)
-	doneStart := time.Date(time.Now().Year(), 12, 12, 14, 29, 47, 0, time.Local)
+	now := time.Now()
+	doneStart := time.Date(now.Year(), 12, 12, 14, 29, 47, 0, time.Local)
 	doneEnd := doneStart.Add(2*time.Minute + 13*time.Second)
 	cancelStart := doneEnd.Add(1 * time.Minute)
 	cancelEnd := cancelStart.Add(42 * time.Second)
 	failStart := cancelEnd.Add(1 * time.Minute)
 	failEnd := failStart.Add(19 * time.Second)
 
-	wantDoneEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnCompleted, CreatedAt: doneStart, CompletedAt: doneEnd}, LangEN)
-	wantCancelEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnCancelled, CreatedAt: cancelStart, CompletedAt: cancelEnd}, LangEN)
-	wantFailEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnFailed, CreatedAt: failStart, CompletedAt: failEnd}, LangEN)
-	wantStampEN := formatMessageTimestamp(doneEnd, time.Now(), LangEN)
+	wantDoneEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnCompleted, CreatedAt: doneStart, CompletedAt: doneEnd}, now, LangEN)
+	wantCancelEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnCancelled, CreatedAt: cancelStart, CompletedAt: cancelEnd}, now, LangEN)
+	wantFailEN := formatTurnTiming(client.TurnTiming{State: protocol.TurnFailed, CreatedAt: failStart, CompletedAt: failEnd}, now, LangEN)
+	wantStampEN := formatMessageTimestamp(doneEnd, now, LangEN)
 
 	makeRows := func() []*transcriptRow {
 		return []*transcriptRow{
@@ -3217,7 +3230,7 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 		t.Fatalf("expected %q exactly once on final assistant reply, got %d", wantDoneEN, doneCount)
 	}
 	// Active turn shows live progress elapsed ("0s") and does NOT show a finish time.
-	activeFinish := formatTurnTiming(sess.TurnTimings["turn-active"], LangEN)
+	activeFinish := formatTurnTiming(sess.TurnTimings["turn-active"], now, LangEN)
 	if tt.HasText(activeFinish) {
 		t.Fatalf("active running turn must not display finish time %q", activeFinish)
 	}
@@ -3225,7 +3238,8 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 		t.Fatalf("expected live turn progress elapsed while running, texts=%v", tt.Texts())
 	}
 
-	// 2. Hovering the final completed assistant message reveals timestamp alongside the turn timing.
+	// 2. Hovering the final completed assistant message keeps the turn timing as the lane's only
+	// absolute time: its own timestamp, the same minute, is not repeated after it, and Copy remains.
 	finalRect, ok := tt.Find("Final completed answer")
 	if !ok {
 		t.Fatal("missing final completed assistant message")
@@ -3233,11 +3247,28 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 	tt.MoveTo(finalRect.Center())
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	if !tt.HasText(wantStampEN) || !tt.HasText(wantDoneEN) {
-		t.Fatalf("expected both timestamp %q and turn timing %q on hover, texts=%v", wantStampEN, wantDoneEN, tt.Texts())
+	if !tt.HasExactText(wantDoneEN) {
+		t.Fatalf("expected turn timing %q on hover, texts=%v", wantDoneEN, tt.Texts())
+	}
+	if tt.HasExactText(wantStampEN) {
+		t.Fatalf("final reply repeated its timestamp %q beside the turn timing, texts=%v", wantStampEN, tt.Texts())
+	}
+	clock := doneEnd.Format("3:04 PM")
+	clocks := 0
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, clock) {
+			clocks++
+		}
+	}
+	if clocks != 1 {
+		t.Fatalf("expected the %s clock once on the hovered final reply, got %d: %v", clock, clocks, tt.Texts())
+	}
+	if _, ok := tt.Find(app.strPeek().CopyMessage); !ok {
+		t.Fatalf("missing Copy message button on the final reply with turn timing, texts=%v", tt.Texts())
 	}
 
-	// 3. Narrow mobile and dark theme checks: single line, no overflow beyond viewport bounds.
+	// 3. Narrow mobile and dark theme checks on the longest line (a turn from an earlier year):
+	// single line, no overflow beyond viewport bounds, and no second time after the finish time.
 	for _, tc := range []struct {
 		name  string
 		lang  Lang
@@ -3248,17 +3279,19 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 		{name: "mobile-320-en-dark", lang: LangEN, theme: ThemeDark, w: 320, h: 1200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pastStart := time.Date(time.Now().Year()-1, 12, 12, 14, 29, 47, 0, time.Local)
+			pastEnd := pastStart.Add(2*time.Minute + 13*time.Second)
 			mApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: tc.lang, Theme: tc.theme})
 			ms := mApp.activeSess.Peek()
 			ms.State = client.SessionIdle
 			ms.ActiveTurnID = ""
 			ms.TurnTimings = map[string]client.TurnTiming{
-				"turn-done": {State: protocol.TurnCompleted, CreatedAt: doneStart, CompletedAt: doneEnd},
+				"turn-done": {State: protocol.TurnCompleted, CreatedAt: pastStart, CompletedAt: pastEnd},
 			}
 			mApp.setActiveSession(ms)
 			mApp.setTranscriptRows([]*transcriptRow{
-				newTranscriptRow(client.Item{ID: "u1", TurnID: "turn-done", Kind: client.ItemUserMessage, Markdown: "Question", CreatedAt: doneStart}),
-				newTranscriptRow(client.Item{ID: "a1", TurnID: "turn-done", Kind: client.ItemAssistantMessage, Markdown: "Completed reply", CreatedAt: doneEnd}),
+				newTranscriptRow(client.Item{ID: "u1", TurnID: "turn-done", Kind: client.ItemUserMessage, Markdown: "Question", CreatedAt: pastStart}),
+				newTranscriptRow(client.Item{ID: "a1", TurnID: "turn-done", Kind: client.ItemAssistantMessage, Markdown: "Completed reply", CreatedAt: pastEnd}),
 			})
 			mtt := newUITester(t, func() { mApp.transcriptPane(layoutMobile) }, tc.w, tc.h)
 			defer mtt.Close()
@@ -3266,7 +3299,7 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 			mtt.Advance(500 * time.Millisecond)
 			settleFrames(mtt)
 
-			wantTiming := formatTurnTiming(ms.TurnTimings["turn-done"], tc.lang)
+			wantTiming := formatTurnTiming(ms.TurnTimings["turn-done"], time.Now(), tc.lang)
 			timingRect, ok := mtt.Find(wantTiming)
 			if !ok {
 				t.Fatalf("missing turn timing %q in %s, texts=%v", wantTiming, tc.name, mtt.Texts())
@@ -3276,6 +3309,9 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 			}
 			if timingRect.H > 24 {
 				t.Fatalf("turn timing wrapped onto multiple lines: rect=%+v", timingRect)
+			}
+			if mtt.HasExactText(formatMessageTimestamp(pastEnd, time.Now(), tc.lang)) {
+				t.Fatalf("final reply repeated its timestamp beside turn timing in %s, texts=%v", tc.name, mtt.Texts())
 			}
 			copyRect, ok := mtt.Find(mApp.strPeek().CopyMessage)
 			if !ok {

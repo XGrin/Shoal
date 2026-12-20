@@ -762,13 +762,50 @@ func workingElapsed(seconds int, lang Lang) string {
 	return fmt.Sprintf("%d秒", sec)
 }
 
-func formatTurnTiming(t client.TurnTiming, lang Lang) string {
+// stampDate returns the localized calendar date of t as the prefix of a clock, ending in a
+// space: the month and day within now's year, the year in front when it differs.
+func stampDate(t, now time.Time, lang Lang) string {
+	lt := t.Local()
+	if lang == LangZH {
+		if lt.Year() != now.Local().Year() {
+			return lt.Format("2006年1月2日 ")
+		}
+		return lt.Format("1月2日 ")
+	}
+	if lt.Year() != now.Local().Year() {
+		return lt.Format("Jan 2, 2006, ")
+	}
+	return lt.Format("Jan 2, ")
+}
+
+// stampClock returns the localized wall-clock time of t: 24-hour in Chinese, 12-hour AM/PM in English.
+func stampClock(t time.Time, lang Lang) string {
+	if lang == LangZH {
+		return t.Format("15:04")
+	}
+	return t.Format("3:04 PM")
+}
+
+func sameCalendarDay(a, b time.Time) bool {
+	aY, aM, aD := a.Local().Date()
+	bY, bM, bD := b.Local().Date()
+	return aY == bY && aM == bM && aD == bD
+}
+
+// formatTurnTiming renders the Engine-authoritative turn line: the elapsed time and the
+// turn's finish time. That finish time is the only absolute time on the final reply's action
+// strip, so once the turn is not from today it carries its calendar date itself.
+func formatTurnTiming(t client.TurnTiming, now time.Time, lang Lang) string {
 	if t.CreatedAt.IsZero() || t.CompletedAt.IsZero() {
 		return ""
 	}
 	seconds := max(0, int(t.CompletedAt.Sub(t.CreatedAt)/time.Second))
 	elapsed := workingElapsed(seconds, lang)
 	doneLocal := t.CompletedAt.Local()
+	stamp := stampClock(doneLocal, lang)
+	if !sameCalendarDay(doneLocal, now) {
+		stamp = stampDate(doneLocal, now, lang) + stamp
+	}
 	if lang == LangZH {
 		verb := "完成于"
 		switch t.State {
@@ -779,7 +816,7 @@ func formatTurnTiming(t client.TurnTiming, lang Lang) string {
 		case protocol.TurnInterrupted:
 			verb = "中断于"
 		}
-		return fmt.Sprintf("%s · %s %s", elapsed, verb, doneLocal.Format("15:04"))
+		return fmt.Sprintf("%s · %s %s", elapsed, verb, stamp)
 	}
 	verb := "finished at"
 	switch t.State {
@@ -790,7 +827,7 @@ func formatTurnTiming(t client.TurnTiming, lang Lang) string {
 	case protocol.TurnInterrupted:
 		verb = "interrupted at"
 	}
-	return fmt.Sprintf("%s · %s %s", elapsed, verb, doneLocal.Format("3:04 PM"))
+	return fmt.Sprintf("%s · %s %s", elapsed, verb, stamp)
 }
 
 // Sidebar labels follow the LangZH, LangEN order.
