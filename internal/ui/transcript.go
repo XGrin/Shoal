@@ -785,7 +785,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						if !ok {
 							return ""
 						}
-						return formatTurnTiming(timing, a.lang.Get())
+						return formatTurnTiming(timing, time.Now(), a.lang.Get())
 					}
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
@@ -1759,7 +1759,7 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 // a fixed-height lane below user and assistant messages containing the muted timestamp (55% opacity)
 // and a 24x24 copy button with 1.2s checkmark feedback, hidden while streaming to avoid layout shift.
 // On the final assistant message of a finished turn, the Engine-authoritative duration and finish time
-// remain visible at the start of the lane alongside the timestamp and copy action.
+// remain visible at the start of the lane in place of the timestamp, followed by the copy action.
 func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
 	copied, triggerCopy := newCopyFeedback()
 	copyMessage := func() {
@@ -1792,7 +1792,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 		if !ok {
 			return ""
 		}
-		return formatTurnTiming(timing, a.lang.Get())
+		return formatTurnTiming(timing, time.Now(), a.lang.Get())
 	}
 	hasTurnTiming := func() bool {
 		return turnTimingText() != ""
@@ -1801,7 +1801,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 		if !ready() {
 			return false
 		}
-		if r.createdAt.IsZero() && strings.TrimSpace(r.text.Get()) == "" {
+		if strings.TrimSpace(r.text.Get()) == "" && (r.createdAt.IsZero() || hasTurnTiming()) {
 			return false
 		}
 		return hovered.Get() || copied.Get() || alwaysVisible
@@ -1828,19 +1828,16 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 					Opacity:   true,
 				}),
 			).Children(func() {
-				if !r.createdAt.IsZero() {
-					myui.Show(hasTurnTiming, func() {
-						myui.Text("·").Style(
-							s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.45), s.NoShrink(true),
-						)
-					})
+				// The final reply is created in the minute its turn completes, so beside the finish
+				// time its own timestamp would only repeat the clock; that lane keeps one time.
+				myui.Show(func() bool { return !r.createdAt.IsZero() && !hasTurnTiming() }, func() {
 					myui.Text(func() string {
 						return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
 					}).Style(
 						s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
 						s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 					)
-				}
+				})
 				myui.Show(func() bool { return strings.TrimSpace(r.text.Get()) != "" }, func() {
 					btn := myui.ButtonBase().
 						Label(func() string { return a.str().CopyMessage }).
@@ -1874,22 +1871,14 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 	})
 }
 
+// formatMessageTimestamp renders t as the message timestamp of a row without turn timing:
+// its calendar date followed by the clock, so a transcript read later still places each reply.
 func formatMessageTimestamp(t, now time.Time, lang Lang) string {
 	if t.IsZero() {
 		return ""
 	}
 	lt := t.Local()
-	sameYear := lt.Year() == now.Local().Year()
-	if lang == LangZH {
-		if sameYear {
-			return lt.Format("1月2日 15:04")
-		}
-		return lt.Format("2006年1月2日 15:04")
-	}
-	if sameYear {
-		return lt.Format("Jan 2, 3:04 PM")
-	}
-	return lt.Format("Jan 2, 2006, 3:04 PM")
+	return stampDate(t, now, lang) + stampClock(lt, lang)
 }
 
 func toolFileName(filePath string) string {
