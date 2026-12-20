@@ -4693,7 +4693,9 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 
 		// Delete the sole local temporary fallback session before remote connects.
 		app.deleteSession(localNewest.Key())
-		settleFrames(tt)
+		waitForUI(t, tt, time.Second, "local fallback deletion", func() bool {
+			return len(c.Sessions("local", "")) == 0 && !app.sessionDeletePending(localNewest.Key())
+		})
 		app.Flush()
 		if saved := client.NewPrefsStore(dir).LoadLastSession(); saved != remoteOlder.Key() {
 			t.Fatalf("deleting local fallback wiped remote last_session: got %+v, want %+v", saved, remoteOlder.Key())
