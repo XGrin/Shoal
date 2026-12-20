@@ -846,9 +846,13 @@ var (
 	sideKeepActiveChatsVisible = [2]string{"折叠时显示活跃会话", "Keep active chats visible"}
 	sideLastUpdated            = [2]string{"上次更新", "Last updated"}
 	sideLocation               = [2]string{"设备", "Device"}
+	sideMarkAllRead            = [2]string{"全部已读", "Mark all as read"}
+	sideMarkRead               = [2]string{"标为已读", "Mark as read"}
+	sideMarkUnread             = [2]string{"标为未读", "Mark as unread"}
 	sideMoveDown               = [2]string{"下移", "Move down"}
 	sideMoveUp                 = [2]string{"上移", "Move up"}
 	sideNewChat                = [2]string{"新建对话", "New chat"}
+	sideNoUnreadChats          = [2]string{"没有未读会话", "No unread chats"}
 	sideNone                   = [2]string{"无", "None"}
 	sideOrganize               = [2]string{"整理", "Organize"}
 	sidePin                    = [2]string{"置顶", "Pin"}
@@ -870,6 +874,7 @@ var (
 	sideTitle                  = [2]string{"标题", "Title"}
 	sideUnarchive              = [2]string{"取消归档", "Unarchive"}
 	sideUnpin                  = [2]string{"取消置顶", "Unpin"}
+	sideUnread                 = [2]string{"未读", "Unread"}
 	sideWake                   = [2]string{"唤醒", "Wake"}
 
 	// Activity (Feed) settings copy aligned with Zeron.
@@ -900,6 +905,19 @@ func archiveAfterLabel(lang Lang, days int) string {
 		return fmt.Sprintf("After %d days", days)
 	}
 	return fmt.Sprintf("%d 天后", days)
+}
+
+func markedAllReadToast(lang Lang, count int) string {
+	if count <= 0 {
+		return sideNoUnreadChats[lang]
+	}
+	if lang == LangEN {
+		if count == 1 {
+			return "Marked 1 chat as read"
+		}
+		return fmt.Sprintf("Marked %d chats as read", count)
+	}
+	return fmt.Sprintf("已将 %d 个会话标为已读", count)
 }
 
 var branchSearchLabel = [2]string{"搜索分支", "Search branches"}

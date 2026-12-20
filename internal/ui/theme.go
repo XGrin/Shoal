@@ -154,4 +154,5 @@ var (
 	// colSpinnerPulse is what its stretched arc fades toward in each appearance.
 	colSpinner      = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
 	colSpinnerPulse = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
+	colUnreadDot    = colSpinner
 )

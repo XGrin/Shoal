@@ -2506,3 +2506,500 @@ func TestSidebarCopySessionIDAndResumeCommand(t *testing.T) {
 		t.Fatalf("disabled English ACP item mutated clipboard to %q", got)
 	}
 }
+
+func findUnreadDotInRow(tt *myui.Tester, lang Lang, title string, row myui.Rect) (myui.Rect, bool) {
+	r, ok := tt.Find(sidebarUnreadDotLabel(lang, title))
+	if !ok || !rectInside(r, row) {
+		return myui.Rect{}, false
+	}
+	return r, true
+}
+
+func hasUnreadDot(tt *myui.Tester, lang Lang, title string) bool {
+	_, ok := tt.Find(sidebarUnreadDotLabel(lang, title))
+	return ok
+}
+
+func absFloat32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	const (
+		titleCodex = "Codex 流式输出与取消验证"
+		titleLong  = "1000 条长会话虚拟化样本"
+		titleEdge  = "WSS 证书轮换与断线补齐"
+		rowCodex   = "Codex 流式输出与取消验证 · codex · 空闲"
+		rowLong    = "1000 条长会话虚拟化样本 · claude · 空闲"
+		rowEdge    = "WSS 证书轮换与断线补齐 · codex · 空闲"
+	)
+	keyCodex := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	keyLong := client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}
+	keyEdge := client.SessionKey{HostID: "nas-linux", SessionID: "sess-remote-edge"}
+
+	// Startup: idle mock sessions with completed turns show unread dots in place of elapsed times.
+	for _, title := range []string{titleCodex, titleLong, titleEdge} {
+		if !hasUnreadDot(tt, LangZH, title) {
+			t.Fatalf("expected initial unread dot for completed session %q", title)
+		}
+	}
+	codexRect, ok := tt.Find(rowCodex)
+	if !ok {
+		t.Fatalf("missing row %q", rowCodex)
+	}
+	codexDot, ok := findUnreadDotInRow(tt, LangZH, titleCodex, codexRect)
+	if !ok {
+		t.Fatalf("expected unread dot inside %q", rowCodex)
+	}
+	if tt.HasExactText("14分") {
+		t.Fatalf("unread row %q should replace elapsed time with unread dot", rowCodex)
+	}
+	// Draft badge coexists to the left of the unread dot without crowding or overlap.
+	// Edge (6m) is the first row with a draft in Activity order, so Find("草稿") locates its badge.
+	edgeRect, ok := tt.Find(rowEdge)
+	if !ok {
+		t.Fatalf("missing row %q", rowEdge)
+	}
+	edgeDot, ok := findUnreadDotInRow(tt, LangZH, titleEdge, edgeRect)
+	if !ok {
+		t.Fatalf("expected unread dot inside %q", rowEdge)
+	}
+	edgeDraft, ok := tt.Find("草稿")
+	if !ok || !rectInside(edgeDraft, edgeRect) {
+		t.Fatalf("expected draft badge alongside unread dot in %q (got %+v inside %+v)", rowEdge, edgeDraft, edgeRect)
+	}
+	if edgeDraft.X+edgeDraft.W > edgeDot.X+1 {
+		t.Fatalf("draft badge %+v overlaps unread dot %+v", edgeDraft, edgeDot)
+	}
+	if diff := absFloat32(codexDot.Center().Y - codexRect.Center().Y); diff > 1.5 {
+		t.Fatalf("unread dot %+v is not vertically centered in row %+v (dy=%.2f)", codexDot, codexRect, diff)
+	}
+	// Trailing unread slot (width 16, right pad 8) aligns with the 16px trailing status icon slot.
+	wantCenterX := codexRect.X + codexRect.W - 8 - 8
+	if diff := absFloat32(codexDot.Center().X - wantCenterX); diff > 1.5 {
+		t.Fatalf("unread dot center X=%.2f, want %.2f (row=%+v, dot=%+v)", codexDot.Center().X, wantCenterX, codexRect, codexDot)
+	}
+
+	// Opening Codex marks it read: unread dot disappears and elapsed time returns once pointer leaves hover.
+	if err := tt.Click(rowCodex); err != nil {
+		t.Fatalf("open codex session: %v", err)
+	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
+	settleFrames(tt)
+	if hasUnreadDot(tt, LangZH, titleCodex) {
+		t.Fatalf("expected unread dot cleared after opening %q", rowCodex)
+	}
+	if !tt.HasExactText("14分") {
+		t.Fatalf("expected elapsed time restored after reading %q, texts=%v", rowCodex, tt.Texts())
+	}
+
+	// Opening Long marks it read; completing a turn while Long is open and foreground keeps it read.
+	if err := tt.Click(rowLong); err != nil {
+		t.Fatalf("open long session: %v", err)
+	}
+	settleFrames(tt)
+	if hasUnreadDot(tt, LangZH, titleLong) {
+		t.Fatalf("expected long session read after click")
+	}
+	prevTurns := len(a.activeSess.Peek().TurnTimings)
+	if err := mc.SendMessage(context.Background(), keyLong, "前台完成验证", client.SendOptions{}); err != nil {
+		t.Fatalf("send foreground message: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "foreground turn finished", func() bool {
+		s := a.activeSess.Peek()
+		return s.Key() == keyLong && s.State == client.SessionIdle && len(s.TurnTimings) > prevTurns
+	})
+	settleFrames(tt)
+	if hasUnreadDot(tt, LangZH, titleLong) {
+		t.Fatalf("turn finished while session open in foreground must not mark unread")
+	}
+
+	// Switching away to Codex and finishing a turn on Long makes Long unread again.
+	if err := tt.Click(rowCodex); err != nil {
+		t.Fatalf("switch to codex: %v", err)
+	}
+	settleFrames(tt)
+	longBefore, _ := findSessionInList(a.sessionsByH.Peek()[keyLong.HostID], keyLong.SessionID)
+	bgTurns := len(longBefore.TurnTimings)
+	if err := mc.SendMessage(context.Background(), keyLong, "后台完成验证", client.SendOptions{}); err != nil {
+		t.Fatalf("send background message: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "background turn finished on A while viewing B", func() bool {
+		s, ok := findSessionInList(a.sessionsByH.Peek()[keyLong.HostID], keyLong.SessionID)
+		return ok && s.State == client.SessionIdle && len(s.TurnTimings) > bgTurns
+	})
+	settleFrames(tt)
+	longRect, ok := tt.Find(rowLong)
+	if !ok {
+		t.Fatalf("missing row %q after background finish", rowLong)
+	}
+	if _, ok := findUnreadDotInRow(tt, LangZH, titleLong, longRect); !ok {
+		t.Fatalf("expected unread dot on %q after background turn completion", rowLong)
+	}
+
+	// Switching back to Long clears its unread dot.
+	if err := tt.Click(rowLong); err != nil {
+		t.Fatalf("switch back to long: %v", err)
+	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
+	settleFrames(tt)
+	if hasUnreadDot(tt, LangZH, titleLong) {
+		t.Fatalf("expected unread dot cleared after switching back to %q", rowLong)
+	}
+
+	// Turn finishing on the active session while the window is inactive marks it unread until window regains focus.
+	tt.SetWindowActive(false)
+	settleFrames(tt)
+	inactiveTurns := len(a.activeSess.Peek().TurnTimings)
+	if err := mc.SendMessage(context.Background(), keyLong, "失焦窗口完成验证", client.SendOptions{}); err != nil {
+		t.Fatalf("send message while window inactive: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "inactive window turn finished", func() bool {
+		s := a.activeSess.Peek()
+		return s.Key() == keyLong && s.State == client.SessionIdle && len(s.TurnTimings) > inactiveTurns
+	})
+	settleFrames(tt)
+	if !hasUnreadDot(tt, LangZH, titleLong) {
+		t.Fatalf("expected unread dot while window is inactive")
+	}
+	tt.SetWindowActive(true)
+	settleFrames(tt)
+	if hasUnreadDot(tt, LangZH, titleLong) {
+		t.Fatalf("expected unread dot cleared when window returns to foreground")
+	}
+
+	// Right-click menu toggles "标为未读" / "标为已读" based on current state.
+	if err := tt.RightClick(rowCodex); err != nil {
+		t.Fatalf("right click read session: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText(sideMarkUnread[LangZH]) || tt.HasText(sideMarkRead[LangZH]) {
+		t.Fatalf("expected %q for read session menu, texts=%v", sideMarkUnread[LangZH], tt.Texts())
+	}
+	if err := tt.Click(sideMarkUnread[LangZH]); err != nil {
+		t.Fatalf("click mark unread: %v", err)
+	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
+	settleFrames(tt)
+	codexRect, _ = tt.Find(rowCodex)
+	if _, ok := findUnreadDotInRow(tt, LangZH, titleCodex, codexRect); !ok {
+		t.Fatalf("expected unread dot after manual mark unread")
+	}
+	if tt.HasExactText("14分") {
+		t.Fatal("manual unread should replace elapsed time with blue dot")
+	}
+
+	if err := tt.RightClick(rowCodex); err != nil {
+		t.Fatalf("right click unread session: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText(sideMarkRead[LangZH]) || tt.HasText(sideMarkUnread[LangZH]) {
+		t.Fatalf("expected %q for unread session menu, texts=%v", sideMarkRead[LangZH], tt.Texts())
+	}
+	if err := tt.Click(sideMarkRead[LangZH]); err != nil {
+		t.Fatalf("click mark read: %v", err)
+	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
+	settleFrames(tt)
+	if hasUnreadDot(tt, LangZH, titleCodex) {
+		t.Fatalf("expected unread dot cleared after manual mark read")
+	}
+
+	// Right-clicking the currently active session to mark it unread keeps the dot visible.
+	if err := tt.RightClick(rowLong); err != nil {
+		t.Fatalf("right click active session: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(sideMarkUnread[LangZH]); err != nil {
+		t.Fatalf("mark active session unread: %v", err)
+	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
+	settleFrames(tt)
+	if !hasUnreadDot(tt, LangZH, titleLong) {
+		t.Fatalf("expected active session to stay unread after manual mark")
+	}
+
+	// Sidebar view menu "全部已读" clears all unread dots (Long + Edge = 2) and shows count toast.
+	if !hasUnreadDot(tt, LangZH, titleLong) || !hasUnreadDot(tt, LangZH, titleEdge) || hasUnreadDot(tt, LangZH, titleCodex) {
+		t.Fatalf("expected exactly Long and Edge unread before mark-all-read")
+	}
+	if err := tt.Click(sideSidebarViewOptions[LangZH]); err != nil {
+		t.Fatalf("open sidebar view menu: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(sideMarkAllRead[LangZH]); err != nil {
+		t.Fatalf("click mark all read: %v", err)
+	}
+	settleFrames(tt)
+	for _, title := range []string{titleCodex, titleLong, titleEdge} {
+		if hasUnreadDot(tt, LangZH, title) {
+			t.Fatalf("expected unread dot cleared for %q after mark all read", title)
+		}
+	}
+	if !tt.HasText("已将 2 个会话标为已读") {
+		t.Fatalf("expected mark-all-read count toast, texts=%v", tt.Texts())
+	}
+	if a.isUnreadPeek(client.Session{HostID: keyEdge.HostID, ID: keyEdge.SessionID}) || a.isUnreadPeek(client.Session{HostID: keyCodex.HostID, ID: keyCodex.SessionID}) {
+		t.Fatal("expected all sessions read after mark-all-read")
+	}
+
+	// Clicking "全部已读" again when none are unread shows empty-count toast.
+	if err := tt.Click(sideSidebarViewOptions[LangZH]); err != nil {
+		t.Fatalf("reopen sidebar view menu: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(sideMarkAllRead[LangZH]); err != nil {
+		t.Fatalf("click mark all read with 0 unread: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText(sideNoUnreadChats[LangZH]) {
+		t.Fatalf("expected %q toast when no unread chats, texts=%v", sideNoUnreadChats[LangZH], tt.Texts())
+	}
+
+	// English labels and singular count toast.
+	a.lang.Set(LangEN)
+	a.markSessionUnread(keyEdge)
+	settleFrames(tt)
+	edgeRect, ok = tt.Find("WSS 证书轮换与断线补齐 · codex · Idle")
+	if !ok {
+		t.Fatalf("missing English edge row, texts=%v", tt.Texts())
+	}
+	if _, ok := findUnreadDotInRow(tt, LangEN, titleEdge, edgeRect); !ok {
+		t.Fatalf("expected English Unread dot on edge row")
+	}
+	if err := tt.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatalf("open English sidebar view menu: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(sideMarkAllRead[LangEN]); err != nil {
+		t.Fatalf("click English mark all read: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("Marked 1 chat as read") {
+		t.Fatalf("expected English singular toast, texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarUnreadPreservedAcrossPlacementAndClearedOnDelete(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangZH})
+
+	keyCodex := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	keyLong := client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}
+	codexSess, ok := findSessionInList(a.sessionsByH.Peek()[keyCodex.HostID], keyCodex.SessionID)
+	if !ok {
+		t.Fatal("missing codex session")
+	}
+	longSess, ok := findSessionInList(a.sessionsByH.Peek()[keyLong.HostID], keyLong.SessionID)
+	if !ok {
+		t.Fatal("missing long session")
+	}
+
+	// Make Codex read and keep Long unread (also mark manually unread to test both ReadAt and Unread).
+	a.markSessionRead(keyCodex, codexSess)
+	a.markSessionUnread(keyLong)
+	if a.isUnreadPeek(codexSess) || !a.isUnreadPeek(longSess) {
+		t.Fatalf("unexpected initial read states: codexUnread=%v longUnread=%v", a.isUnreadPeek(codexSess), a.isUnreadPeek(longSess))
+	}
+
+	// Pin, unpin, snooze, wake, archive, unarchive must NOT alter read/unread state.
+	for _, fn := range []func(){
+		func() { a.placeSession(keyCodex, "pinned") },
+		func() { a.placeSession(keyCodex, "") },
+		func() { a.snooze(keyCodex, time.Now().Add(time.Hour)) },
+		func() { a.snooze(keyCodex, time.Time{}) },
+		func() { a.placeSession(keyCodex, "archived") },
+		func() { a.placeSession(keyCodex, "") },
+		func() { a.placeSession(keyLong, "pinned") },
+		func() { a.placeSession(keyLong, "") },
+		func() { a.snooze(keyLong, time.Now().Add(time.Hour)) },
+		func() { a.snooze(keyLong, time.Time{}) },
+		func() { a.placeSession(keyLong, "archived") },
+		func() { a.placeSession(keyLong, "") },
+	} {
+		fn()
+		if a.isUnreadPeek(codexSess) {
+			t.Fatal("placement change unexpectedly turned read session unread")
+		}
+		if !a.isUnreadPeek(longSess) {
+			t.Fatal("placement change unexpectedly cleared unread session")
+		}
+	}
+
+	// Deleting a session cleans up its ReadAt and Unread entries.
+	a.deleteSession(keyCodex)
+	a.deleteSession(keyLong)
+	p := a.sidebarPrefs.Peek()
+	if slices.ContainsFunc(p.ReadAt, func(r client.SidebarRead) bool { return r.Key == keyCodex || r.Key == keyLong }) {
+		t.Fatalf("deleted sessions still present in ReadAt: %+v", p.ReadAt)
+	}
+	if slices.Contains(p.Unread, keyCodex) || slices.Contains(p.Unread, keyLong) {
+		t.Fatalf("deleted sessions still present in Unread: %+v", p.Unread)
+	}
+
+	// Device-side ReadAt/Unread also survive Engine organization projections and clear on delete.
+	orgClient := &receiptClient{Client: client.NewMockClient(client.MockOptions{}), calls: make(chan int64, 4)}
+	store := client.NewPrefsStore(t.TempDir())
+	aOrg := NewApp(orgClient, Options{SidebarStore: store, Lang: LangZH})
+	aOrg.organizations = map[string]*organizationState{
+		"local-mac": {current: protocol.Organization{Revision: 1}},
+	}
+	aOrg.markSessionRead(keyCodex, codexSess)
+	aOrg.markSessionUnread(keyLong)
+	aOrg.projectOrganizations()
+	if aOrg.isUnreadPeek(codexSess) || !aOrg.isUnreadPeek(longSess) {
+		t.Fatalf("projectOrganizations clobbered device-side read state: %+v", aOrg.sidebarPrefs.Peek())
+	}
+	aOrg.deleteSession(keyCodex)
+	aOrg.deleteSession(keyLong)
+	pOrg := aOrg.sidebarPrefs.Peek()
+	if slices.ContainsFunc(pOrg.ReadAt, func(r client.SidebarRead) bool { return r.Key == keyCodex || r.Key == keyLong }) {
+		t.Fatalf("org client delete left ReadAt behind: %+v", pOrg.ReadAt)
+	}
+	if slices.Contains(pOrg.Unread, keyCodex) || slices.Contains(pOrg.Unread, keyLong) {
+		t.Fatalf("org client delete left Unread behind: %+v", pOrg.Unread)
+	}
+}
+
+func TestSidebarUnreadNarrowAndMobileLayout(t *testing.T) {
+	t.Run("narrow sidebar aligns unread dot with draft badge and title", func(t *testing.T) {
+		mc := client.NewMockClient(client.MockOptions{})
+		clearMockDrafts(mc)
+		mc.SaveDraft(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, "窄侧栏草稿")
+		a := NewApp(mc, Options{Lang: LangZH})
+		a.sidebarWidth.Set(210)
+
+		tt := newUITester(t, a.View, 1024, 760)
+		defer tt.Close()
+		settleFrames(tt)
+
+		const (
+			title    = "Codex 流式输出与取消验证"
+			rowLabel = "Codex 流式输出与取消验证 · codex · 空闲"
+		)
+		row, ok := tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("missing narrow row %q", rowLabel)
+		}
+		dot, ok := findUnreadDotInRow(tt, LangZH, title, row)
+		if !ok {
+			t.Fatalf("expected unread dot in narrow row %q", rowLabel)
+		}
+		draftRect, ok := tt.Find("草稿")
+		if !ok || !rectInside(draftRect, row) {
+			t.Fatalf("expected draft badge in narrow row %q (got %+v)", rowLabel, draftRect)
+		}
+		titleRect, ok := tt.Find(title)
+		if !ok || !rectInside(titleRect, row) {
+			t.Fatalf("title %q %+v not inside narrow row %+v", title, titleRect, row)
+		}
+		if titleRect.W < 40 {
+			t.Fatalf("title crushed in narrow sidebar: title=%+v draft=%+v dot=%+v row=%+v", titleRect, draftRect, dot, row)
+		}
+		if titleRect.X+titleRect.W > draftRect.X+1 || draftRect.X+draftRect.W > dot.X+1 {
+			t.Fatalf("narrow row elements overlap: title=%+v draft=%+v dot=%+v", titleRect, draftRect, dot)
+		}
+		if diff := absFloat32(dot.Center().Y - row.Center().Y); diff > 1.5 {
+			t.Fatalf("narrow unread dot not vertically centered: dot=%+v row=%+v", dot, row)
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Fatalf("unexpected owned writes: %v", w)
+		}
+	})
+
+	t.Run("mobile home renders unread dot, clears on open, and supports mark unread", func(t *testing.T) {
+		mc := client.NewMockClient(client.MockOptions{})
+		a := NewApp(mc, Options{Lang: LangZH})
+
+		tt := newUITester(t, a.View, 390, 844)
+		defer tt.Close()
+		tt.SetInsets(59, 0, 34, 0)
+		settleFrames(tt)
+
+		const (
+			title    = "WSS 证书轮换与断线补齐"
+			rowLabel = "WSS 证书轮换与断线补齐 · codex · 空闲"
+		)
+		row, ok := tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("missing mobile row %q", rowLabel)
+		}
+		dot, ok := findUnreadDotInRow(tt, LangZH, title, row)
+		if !ok {
+			t.Fatalf("expected unread dot on mobile row %q", rowLabel)
+		}
+		if dot.X+dot.W > 390 {
+			t.Fatalf("mobile unread dot overflows viewport: %+v", dot)
+		}
+		titleRect, ok := tt.Find(title)
+		if !ok || !rectInside(titleRect, row) {
+			t.Fatalf("mobile title %q %+v not inside row %+v", title, titleRect, row)
+		}
+		if titleRect.Y < dot.Y+dot.H-1 {
+			t.Fatalf("expected mobile title below meta line unread dot: title=%+v dot=%+v", titleRect, dot)
+		}
+
+		// Opening the session marks it read; returning to mobile home removes the dot.
+		if err := tt.Click(rowLabel); err != nil {
+			t.Fatalf("open mobile session: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if err := tt.Click("返回"); err != nil {
+			t.Fatalf("return to mobile home: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+
+		if hasUnreadDot(tt, LangZH, title) {
+			t.Fatalf("expected mobile unread dot cleared after opening session")
+		}
+
+		// Long-press action sheet offers "标为未读" and restores the dot on mobile home.
+		row, ok = tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("missing mobile row after return")
+		}
+		tt.FingerDown(row.Center())
+		tt.Advance(700 * time.Millisecond)
+		tt.FingerUp(row.Center())
+		tt.Advance(20 * time.Millisecond)
+		tt.Advance(500 * time.Millisecond)
+		settleFrames(tt)
+		if err := tt.Click(sideMarkUnread[LangZH]); err != nil {
+			t.Fatalf("tap mobile mark unread: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		row, _ = tt.Find(rowLabel)
+		if _, ok := findUnreadDotInRow(tt, LangZH, title, row); !ok {
+			t.Fatalf("expected mobile unread dot restored via action sheet")
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Fatalf("unexpected owned writes: %v", w)
+		}
+	})
+}
