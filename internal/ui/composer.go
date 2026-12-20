@@ -174,6 +174,26 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					end := len([]rune(a.draft.Peek()))
 					a.insertChat(a.composerEl, key, end, end)
 				})
+				var (
+					composingJustEnded bool
+					cancelComposeGuard func()
+				)
+				clearComposeGuard := func() {
+					if cancelComposeGuard != nil {
+						cancelComposeGuard()
+						cancelComposeGuard = nil
+					}
+					composingJustEnded = false
+				}
+				myui.OnCleanup(clearComposeGuard)
+				cardEl.OnKey(func(k myui.KeyEvent) bool {
+					if k.Key == myui.KeyEscape && k.Mods == 0 && !k.Repeat && composingJustEnded &&
+						a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Focused() {
+						clearComposeGuard()
+						return true
+					}
+					return a.composerEscapeKey(k)
+				})
 				size := cardEl.Size()
 				cardEl.Children(func() {
 					myui.DynamicOn(a.activeSessionProjectRemoved, func(removed bool) {
@@ -226,6 +246,25 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							s.Width(s.Fill), s.MinHeight(func() float32 { return 24 + 32*progress.Get() }), s.MaxHeight(240),
 							s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14))
 						a.composerEl = area
+						ctx := myui.Current()
+						myui.Watch(area.Composing, func(composing, prev bool) {
+							if composing {
+								clearComposeGuard()
+								return
+							}
+							if prev {
+								// On macOS, canceling IME composition can unmarkText before AppKit
+								// re-dispatches the withheld Escape via doCommandBySelector:. Guard
+								// that immediate post-composition Escape so it does not cancel the turn.
+								clearComposeGuard()
+								composingJustEnded = true
+								cancelComposeGuard = ctx.After(imeEscapeGuardWindow, func() {
+									cancelComposeGuard = nil
+									composingJustEnded = false
+								})
+							}
+						})
+						myui.OnCleanup(clearComposeGuard)
 						if a.lane != nil && a.lane.tab.autoFocus {
 							a.lane.tab.autoFocus = false
 							area.Focus()
