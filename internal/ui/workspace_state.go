@@ -95,18 +95,39 @@ func (a *App) currentWorkspace() client.Workspace {
 	if sess.ID != "" {
 		return a.workspaceFor(sess.HostID, sess.WorkspaceID)
 	}
-	if a.draftLocation.Get().NoProject {
+	hostID, workspaceID, location := a.draftTarget()
+	if location.NoProject {
 		return client.Workspace{}
 	}
-	hostID := a.activeHost.Get()
-	wsID := a.draftWorkspaceID.Get()
-	if wsID != "" {
-		return a.workspaceFor(hostID, wsID)
+	if workspaceID != "" {
+		return a.workspaceFor(hostID, workspaceID)
 	}
 	if wss := a.workspacesByH.Get()[hostID]; len(wss) > 0 {
 		return wss[0]
 	}
 	return client.Workspace{}
+}
+
+// resolveDraftTarget resolves an implicit draft target against the host's first project.
+func resolveDraftTarget(hostID, workspaceID string, location client.SessionLocation, workspaces []client.Workspace) (string, string, client.SessionLocation) {
+	if workspaceID == "" && !location.NoProject && len(workspaces) > 0 {
+		workspaceID = workspaces[0].ID
+	}
+	return hostID, workspaceID, location
+}
+
+// Callers that use the result to start an operation must keep the resolved target
+// so completion guards and in-flight checks refer to the same draft.
+func (a *App) draftTarget() (string, string, client.SessionLocation) {
+	hostID, workspaceID, location := a.activeHost.Get(), a.draftWorkspaceID.Get(), a.draftLocation.Get()
+	return resolveDraftTarget(hostID, workspaceID, location, a.workspacesByH.Get()[hostID])
+}
+
+func (a *App) draftTargetPeek() (hostID, workspaceID string, location client.SessionLocation) {
+	hostID = a.activeHost.Peek()
+	workspaceID = a.draftWorkspaceID.Peek()
+	location = a.draftLocation.Peek()
+	return resolveDraftTarget(hostID, workspaceID, location, a.workspacesByH.Peek()[hostID])
 }
 
 func (a *App) pickAndAddWorkspace(hostID string, autoCreateSession, pushMobile bool) {

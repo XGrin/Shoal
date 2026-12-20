@@ -30,7 +30,7 @@ func (a *App) creatingDraftSession() bool {
 	if a.activeKey.Get().SessionID != "" {
 		return false
 	}
-	hostID, workspaceID, location := a.activeHost.Get(), a.draftWorkspaceID.Get(), a.draftLocation.Get()
+	hostID, workspaceID, location := a.draftTarget()
 	return a.creatingSessions[sessionCreationTarget{hostID, workspaceID, location, a.draftGeneration}]
 }
 
@@ -262,9 +262,7 @@ func (a *App) sendMessage() {
 		if a.preparingLocation.Peek() {
 			return
 		}
-		hostID := a.activeHost.Peek()
-		wsID := a.draftWorkspaceID.Peek()
-		location := a.draftLocation.Peek()
+		hostID, wsID, location := a.draftTargetPeek()
 		if a.lane != nil {
 			if hostID != a.lane.panel.host {
 				a.setClientErr(client.ErrHostNotFound)
@@ -275,11 +273,6 @@ func (a *App) sendMessage() {
 		if wsID != "" && !slices.ContainsFunc(a.workspacesByH.Peek()[hostID], func(w client.Workspace) bool { return w.ID == wsID }) {
 			a.setClientErr(client.ErrWorkspaceRequired)
 			return
-		}
-		if wsID == "" && !location.NoProject {
-			if wss := a.workspacesByH.Peek()[hostID]; len(wss) > 0 {
-				wsID = wss[0].ID
-			}
 		}
 		if hostID == "" || (wsID == "" && !location.NoProject) {
 			a.openProjectPicker(hostID, true, false)
@@ -345,10 +338,9 @@ func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, host
 				return
 			}
 			a.refreshDirectory()
+			currentHost, currentWorkspace, currentLocation := a.draftTargetPeek()
 			stillDraftTarget := a.draftGeneration == draftGeneration && a.activeKey.Peek().SessionID == "" &&
-				a.activeHost.Peek() == hostID &&
-				a.draftWorkspaceID.Peek() == workspaceID &&
-				a.draftLocation.Peek() == location
+				currentHost == hostID && currentWorkspace == workspaceID && currentLocation == location
 			if stillDraftTarget {
 				latest := a.composerDraftSnapshot()
 				selectedProvider, selectedModel := a.provider.Peek(), a.model.Peek()

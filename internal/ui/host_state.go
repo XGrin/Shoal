@@ -302,6 +302,8 @@ func (a *App) startLocalEngineNow() {
 						if restored && a.activeKey.Peek() == target {
 							a.revealSessionInSidebar(target)
 						}
+					} else if a.pendingRestore.SessionID == "" {
+						a.beginDefaultDraft(h)
 					}
 				}
 				break

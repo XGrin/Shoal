@@ -151,6 +151,29 @@ func persistableSessionKey(sess client.Session) client.SessionKey {
 	return sess.Key()
 }
 
+func (a *App) beginDefaultDraft(host client.Host) bool {
+	if host.ConnState != client.ConnConnected {
+		return false
+	}
+	workspaces := a.workspacesByH.Peek()[host.ID]
+	if len(workspaces) == 0 {
+		return false
+	}
+	keepSettings := a.settingsOpen.Peek()
+	settingsSection := a.settingsSection.Peek()
+	prevSidebarStepping := a.sidebarStepping
+	if keepSettings {
+		a.sidebarStepping = true
+	}
+	a.beginDraft(host, workspaces[0].ID, false)
+	a.sidebarStepping = prevSidebarStepping
+	if keepSettings {
+		a.settingsSection.Set(settingsSection)
+		a.settingsOpen.Set(true)
+	}
+	return true
+}
+
 // restoreOrBootstrapSession selects the last opened session when available, or falls back
 // to the most recently updated top-level session. pushMobile stays false because mobile cold
 // launch intentionally lands on the unified /hosts feed while activeKey stays primed for
@@ -194,6 +217,9 @@ func (a *App) restoreOrBootstrapSession() {
 				return
 			}
 		}
+	}
+	if a.pendingRestore.SessionID == "" && a.beginDefaultDraft(hosts[0]) {
+		return
 	}
 	a.activeHost.Set(hosts[0].ID)
 	a.syncDefaultProviderForHost(hosts[0])
@@ -793,6 +819,9 @@ func (a *App) applyEvent(ev client.Event) {
 					}
 				}
 				if ev.Host != nil && (a.activeHost.Peek() == "" || a.activeHost.Peek() == ev.HostID) {
+					if a.pendingRestore.SessionID == "" && a.beginDefaultDraft(*ev.Host) {
+						return
+					}
 					a.activeHost.Set(ev.HostID)
 					a.syncDefaultProviderForHost(*ev.Host)
 				}

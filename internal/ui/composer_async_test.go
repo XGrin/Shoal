@@ -191,6 +191,155 @@ func TestAsyncCreationDoesNotBlockOtherTargets(t *testing.T) {
 	}
 }
 
+func emptyMockClient(t *testing.T) *client.MockClient {
+	t.Helper()
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	for _, host := range mock.Hosts() {
+		for _, sess := range mock.Sessions(host.ID, "") {
+			if sess.State == client.SessionRunning {
+				if err := mock.CancelTurn(context.Background(), sess.Key()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if sess.State == client.SessionWaitingApproval {
+				_, items, _, err := mock.SessionDetail(sess.Key())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range items {
+					if item.Kind == client.ItemApproval && item.Approval != nil && item.Approval.Decision == client.ApprovalPending {
+						if err := mock.ResolveApproval(context.Background(), sess.Key(), item.Approval.ID, false); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, host := range mock.Hosts() {
+		for _, sess := range mock.Sessions(host.ID, "") {
+			if err := mock.DeleteSession(context.Background(), sess.Key()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return mock
+}
+
+func TestStartupDraftAsyncCreationReplacesDraft(t *testing.T) {
+	mock := emptyMockClient(t)
+	c := &deferredComposerClient{Client: mock}
+	a := NewApp(c, Options{Lang: LangZH})
+	if a.activeKey.Peek().SessionID != "" || a.draftWorkspaceID.Peek() == "" {
+		t.Fatalf("startup did not enter an explicit project draft: key=%+v workspace=%q", a.activeKey.Peek(), a.draftWorkspaceID.Peek())
+	}
+	if got, want := a.draftLocation.Peek(), a.defaultLocationForWorkspace(a.activeHost.Peek(), a.draftWorkspaceID.Peek()); got != want {
+		t.Fatalf("startup draft location = %+v, want %+v", got, want)
+	}
+
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	a.draft.Set("启动草稿首条消息")
+	a.sendMessage()
+	if c.createDone == nil || !a.creatingDraftSession() {
+		t.Fatal("startup draft did not start asynchronous creation")
+	}
+	a.sendMessage()
+	if a.creatingSessions == nil || len(a.creatingSessions) != 1 {
+		t.Fatalf("duplicate send started another creation: %d", len(a.creatingSessions))
+	}
+	created, err := mock.CreateSession(context.Background(), a.activeHost.Peek(), a.draftWorkspaceID.Peek(), client.Provider(a.provider.Peek()), a.model.Peek())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.createDone(created, nil, nil, nil)
+	settleFrames(tt)
+	if a.activeKey.Peek() != created.Key() {
+		t.Fatalf("creation did not replace startup draft: got %+v want %+v", a.activeKey.Peek(), created.Key())
+	}
+	if len(c.sends) != 1 {
+		t.Fatalf("created session received %d sends, want 1", len(c.sends))
+	}
+	c.sendDone(nil)
+	settleFrames(tt)
+	if a.draft.Peek() != "" {
+		t.Fatalf("draft text remained after first send: %q", a.draft.Peek())
+	}
+}
+
+func TestImplicitStartupDraftAsyncCreationReplacesDraft(t *testing.T) {
+	mock := emptyMockClient(t)
+	c := &deferredComposerClient{Client: mock}
+	a := NewApp(c, Options{Lang: LangZH})
+	hostID := a.activeHost.Peek()
+	a.draftWorkspaceID.Set("")
+	a.draftLocation.Set(client.SessionLocation{})
+	workspaceID := mock.Workspaces(hostID)[0].ID
+
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	a.draft.Set("隐式启动草稿首条消息")
+	a.sendMessage()
+	if c.createDone == nil || !a.creatingDraftSession() {
+		t.Fatal("implicit startup draft did not start asynchronous creation")
+	}
+	a.sendMessage()
+	if len(a.creatingSessions) != 1 {
+		t.Fatalf("duplicate send started another creation: %d", len(a.creatingSessions))
+	}
+	created, err := mock.CreateSession(context.Background(), hostID, workspaceID, client.Provider(a.provider.Peek()), a.model.Peek())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.createDone(created, nil, nil, nil)
+	settleFrames(tt)
+	if a.activeKey.Peek() != created.Key() || len(c.sends) != 1 {
+		t.Fatalf("implicit creation did not replace draft: key=%+v sends=%d", a.activeKey.Peek(), len(c.sends))
+	}
+	c.sendDone(nil)
+	settleFrames(tt)
+	if a.draft.Peek() != "" || len(a.creatingSessions) != 0 {
+		t.Fatalf("implicit draft cleanup failed: draft=%q creating=%d", a.draft.Peek(), len(a.creatingSessions))
+	}
+	a.draft.Set("后续消息")
+	a.sendMessage()
+	if len(c.sends) != 2 || a.activeKey.Peek() != created.Key() {
+		t.Fatalf("second send did not reuse created session: sends=%d key=%+v", len(c.sends), a.activeKey.Peek())
+	}
+}
+
+func TestHostChangedStartsDraftWithDefaultLocation(t *testing.T) {
+	mock := emptyMockClient(t)
+	prefs := client.DefaultAppPrefs()
+	prefs.DefaultWorkspace = "worktree"
+	a := NewApp(&deferredComposerClient{Client: mock}, Options{
+		Lang:        LangZH,
+		GetAppPrefs: func() client.AppPrefs { return prefs },
+	})
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	host := a.hostByIDPeek(a.activeHost.Peek())
+	a.draftWorkspaceID.Set("")
+	a.draftLocation.Set(client.SessionLocation{})
+	a.visitSettings(settingsSecHosts)
+	settingsSection := a.settingsSection.Peek()
+	a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: host.ID, Host: &host})
+	settleFrames(tt)
+	if a.draftWorkspaceID.Peek() == "" || !a.settingsOpen.Peek() || a.settingsSection.Peek() != settingsSection {
+		t.Fatal("host refresh did not initialize the draft workspace")
+	}
+	if tt.Focused("Message composer") {
+		t.Fatal("host refresh focused the composer while settings were open")
+	}
+	want := a.defaultLocationForWorkspace(host.ID, a.draftWorkspaceID.Peek())
+	if a.draftLocation.Peek() != want || !a.draftLocation.Peek().NewWorktree {
+		t.Fatalf("host refresh draft location = %+v, want %+v", a.draftLocation.Peek(), want)
+	}
+}
+
 func TestAsyncSessionCreationMountsLoadedSnapshot(t *testing.T) {
 	for _, loadFails := range []bool{false, true} {
 		t.Run(map[bool]string{false: "loaded", true: "loading failed"}[loadFails], func(t *testing.T) {
