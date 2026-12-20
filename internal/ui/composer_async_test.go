@@ -318,12 +318,21 @@ func TestHostChangedStartsDraftWithDefaultLocation(t *testing.T) {
 		Lang:        LangZH,
 		GetAppPrefs: func() client.AppPrefs { return prefs },
 	})
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
 	host := a.hostByIDPeek(a.activeHost.Peek())
 	a.draftWorkspaceID.Set("")
 	a.draftLocation.Set(client.SessionLocation{})
+	a.visitSettings(settingsSecHosts)
+	settingsSection := a.settingsSection.Peek()
 	a.applyEvent(client.Event{Kind: client.EventHostChanged, HostID: host.ID, Host: &host})
-	if a.draftWorkspaceID.Peek() == "" {
+	settleFrames(tt)
+	if a.draftWorkspaceID.Peek() == "" || !a.settingsOpen.Peek() || a.settingsSection.Peek() != settingsSection {
 		t.Fatal("host refresh did not initialize the draft workspace")
+	}
+	if tt.Focused("Message composer") {
+		t.Fatal("host refresh focused the composer while settings were open")
 	}
 	want := a.defaultLocationForWorkspace(host.ID, a.draftWorkspaceID.Peek())
 	if a.draftLocation.Peek() != want || !a.draftLocation.Peek().NewWorktree {

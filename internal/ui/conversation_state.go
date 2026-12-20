@@ -159,7 +159,18 @@ func (a *App) beginDefaultDraft(host client.Host) bool {
 	if len(workspaces) == 0 {
 		return false
 	}
+	keepSettings := a.settingsOpen.Peek()
+	settingsSection := a.settingsSection.Peek()
+	prevSidebarStepping := a.sidebarStepping
+	if keepSettings {
+		a.sidebarStepping = true
+	}
 	a.beginDraft(host, workspaces[0].ID, false)
+	a.sidebarStepping = prevSidebarStepping
+	if keepSettings {
+		a.settingsSection.Set(settingsSection)
+		a.settingsOpen.Set(true)
+	}
 	return true
 }
 
