@@ -1377,6 +1377,131 @@ func TestJumpToLatestPillNeverOverlapsComposerControls(t *testing.T) {
 	}
 }
 
+// The jump-to-latest pill names what a scroll back returns to: the live phase while
+// the turn runs, what waits for the user or stopped the turn, and the action at rest.
+func TestJumpToLatestPillFollowsTurnState(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Click("1000 条长会话虚拟化样本 · claude · 空闲"); err != nil {
+		t.Fatalf("select long session: %v", err)
+	}
+	tt.Frame()
+	away := func() {
+		t.Helper()
+		listRect := a.listEl.Bounds()
+		tt.Scroll(myui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}, 0, -600)
+		tt.Advance(500 * time.Millisecond)
+		settleFrames(tt)
+		if a.listEl.AtEnd() {
+			t.Fatal("expected the scroll to leave the end")
+		}
+	}
+	away()
+	if !tt.HasExactText("回到底部") {
+		t.Fatalf("idle pill should read 回到底部: %v", tt.Texts())
+	}
+
+	// Running two commands: the phase is the pill's text, and its label adds the action.
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-jump"
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: sess.HostID, SessionID: sess.ID, Session: &sess})
+	for _, cmd := range []struct{ id, command string }{
+		{"jump-cmd-1", "go test ./internal/ui"},
+		{"jump-cmd-2", "go vet ./..."},
+	} {
+		a.applyEvent(client.Event{
+			Kind: client.EventItemAdded, HostID: sess.HostID, SessionID: sess.ID, ItemID: cmd.id,
+			Item: &client.Item{ID: cmd.id, SessionID: sess.ID, TurnID: sess.ActiveTurnID, Kind: client.ItemToolCall,
+				Tool: &client.ToolCall{Name: "Bash", Category: "execute", Command: cmd.command, Status: client.ToolRunning}},
+		})
+	}
+	settleFrames(tt)
+	if !tt.HasExactText("正在运行 2 条命令 · 回到底部") {
+		t.Fatalf("running pill should be labeled 正在运行 2 条命令 · 回到底部: %v", tt.Texts())
+	}
+	if text, label := a.jumpToLatestCopy(false); text != "正在运行 2 条命令" || label != "正在运行 2 条命令 · 回到底部" {
+		t.Fatalf("running copy = (%q, %q)", text, label)
+	}
+
+	// An approval waiting above names itself before the action.
+	a.applyEvent(client.Event{
+		Kind: client.EventItemAdded, HostID: sess.HostID, SessionID: sess.ID, ItemID: "jump-apr",
+		Item: &client.Item{ID: "jump-apr", SessionID: sess.ID, TurnID: sess.ActiveTurnID, Kind: client.ItemApproval,
+			Approval: &client.Approval{ID: "jump-apr", ToolName: "Bash", Command: "rm -rf build", Risk: client.RiskHigh, Decision: client.ApprovalPending}},
+	})
+	settleFrames(tt)
+	if !tt.HasExactText("等待你的授权 · 回到底部") {
+		t.Fatalf("approval pill should read 等待你的授权 · 回到底部: %v", tt.Texts())
+	}
+	if text, label := a.jumpToLatestCopy(true); text != "等待你的授权" || label != "等待你的授权 · 回到底部" {
+		t.Fatalf("short approval copy = (%q, %q)", text, label)
+	}
+
+	// Back at rest the pill is the action alone, and still returns to the end.
+	a.applyEvent(client.Event{
+		Kind: client.EventApprovalUpdate, HostID: sess.HostID, SessionID: sess.ID, ItemID: "jump-apr",
+		Item: &client.Item{ID: "jump-apr", SessionID: sess.ID, TurnID: sess.ActiveTurnID, Kind: client.ItemApproval,
+			Approval: &client.Approval{ID: "jump-apr", ToolName: "Bash", Command: "rm -rf build", Risk: client.RiskHigh, Decision: client.ApprovalDenied}},
+	})
+	sess.State = client.SessionIdle
+	sess.ActiveTurnID = ""
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: sess.HostID, SessionID: sess.ID, Session: &sess})
+	settleFrames(tt)
+	if !tt.HasExactText("回到底部") || tt.HasText("· 回到底部") {
+		t.Fatalf("idle pill should read 回到底部 alone: %v", tt.Texts())
+	}
+	if err := tt.Click("回到底部"); err != nil {
+		t.Fatalf("click jump-to-latest: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	if !a.listEl.AtEnd() {
+		t.Fatal("clicking jump-to-latest did not return list to end")
+	}
+
+	// A turn that stopped on an error says so. The event path acknowledges a failure on the
+	// visible session at once, so the state is set as a failure seen while away leaves it.
+	failed := sess
+	failed.State = client.SessionError
+	a.setActiveSession(failed)
+	settleFrames(tt)
+	if text, label := a.jumpToLatestCopy(false); text != "出错停止 · 回到底部" || label != text {
+		t.Fatalf("error copy = (%q, %q)", text, label)
+	}
+	if text, label := a.jumpToLatestCopy(true); text != "出错停止" || label != "出错停止 · 回到底部" {
+		t.Fatalf("short error copy = (%q, %q)", text, label)
+	}
+	away()
+	if !tt.HasExactText("出错停止 · 回到底部") {
+		t.Fatalf("error pill should read 出错停止 · 回到底部: %v", tt.Texts())
+	}
+
+	// Phones keep a running pill to the phase; the label still names the action.
+	a.setActiveSession(sess)
+	for _, id := range []string{"jump-cmd-1", "jump-cmd-2"} {
+		a.applyEvent(client.Event{
+			Kind: client.EventItemCompleted, HostID: sess.HostID, SessionID: sess.ID, ItemID: id,
+			Item: &client.Item{ID: id, SessionID: sess.ID, TurnID: "turn-jump", Kind: client.ItemToolCall,
+				Tool: &client.ToolCall{Name: "Bash", Category: "execute", Command: "done", Status: client.ToolDone}},
+		})
+	}
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-jump-2"
+	a.setActiveSession(sess)
+	if text, label := a.jumpToLatestCopy(true); text != "正在思考" || label != "正在思考 · 回到底部" {
+		t.Fatalf("short running copy = (%q, %q)", text, label)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
 // proModel lists a finer reasoning level set than the seeded Codex models, so a level
 // re-resolved for it differs from a slider index that was merely kept.
 var proModel = client.ModelInfo{
@@ -1965,6 +2090,13 @@ func settleFrames(tt *myui.Tester) {
 	}
 }
 
+// jumpPillLabel is what the jump-to-latest pill is called now, for tests that
+// look for it while the active session runs or waits rather than rests.
+func jumpPillLabel(a *App, short bool) string {
+	_, label := a.jumpToLatestCopy(short)
+	return label
+}
+
 func TestFloatingComposerOverlayDoesNotClipTranscriptAndPassesScrollThrough(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
 	parentSess := app.activeSess.Peek()
@@ -2051,7 +2183,7 @@ func TestFloatingComposerOverlayDoesNotClipTranscriptAndPassesScrollThrough(t *t
 	if !ok {
 		t.Fatal("missing subagent pill after scroll")
 	}
-	jumpRect, ok := tt.Find("回到底部")
+	jumpRect, ok := tt.Find(jumpPillLabel(app, false))
 	if !ok {
 		t.Fatal("missing jump-to-latest pill after scrolling up")
 	}
@@ -2169,7 +2301,7 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 			if app.listEl.AtEnd() {
 				t.Fatal("expected list to scroll away from end")
 			}
-			jumpRect, ok := tt.Find("回到底部")
+			jumpRect, ok := tt.Find(jumpPillLabel(app, tc.w < 640))
 			if !ok {
 				t.Fatal("missing jump-to-latest pill")
 			}
@@ -2208,7 +2340,7 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 				}
 			}
 			// Jump-to-latest must be unobscured and clickable.
-			if err := tt.Click("回到底部"); err != nil {
+			if err := tt.Click(jumpPillLabel(app, tc.w < 640)); err != nil {
 				t.Fatalf("click jump-to-latest failed: %v", err)
 			}
 			settleFrames(tt)
@@ -2551,13 +2683,13 @@ func TestWaitingSubagentsComposerButtonAndCenteredJumpAndLoadEarlierRow(t *testi
 	app.setActiveSession(sess)
 	settleFrames(tt)
 
-	// 2. When no subagent pill is shown, scrolling up centers "回到底部" dead-center in the transcript pane.
+	// 2. When no subagent pill is shown, scrolling up centers the jump-to-latest pill dead-center in the transcript pane.
 	listRect := app.listEl.Bounds()
 	tt.Scroll(myui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}, 0, -260)
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
 
-	jumpRect, ok := tt.Find("回到底部")
+	jumpRect, ok := tt.Find(jumpPillLabel(app, false))
 	if !ok {
 		t.Fatal("missing centered jump-to-latest pill")
 	}
@@ -2709,11 +2841,9 @@ func TestSendMessageClearsViewportAndRisesPromptToTop(t *testing.T) {
 	tt.Frame()
 	tt.Advance(100 * time.Millisecond)
 	tt.Frame()
-	if _, ok := tt.Find("回到底部"); ok {
-		t.Fatal("spurious '回到底部' pill shown mid-glide")
-	}
-	if _, ok := tt.Find("新回复"); ok {
-		t.Fatal("spurious '新回复' pill shown mid-glide")
+	// Every jump-to-latest pill copy ends in the action, so any of them shows these words.
+	if tt.HasText("回到底部") {
+		t.Fatal("spurious jump-to-latest pill shown mid-glide")
 	}
 	if app.unseenSinceScroll.Peek() != 0 {
 		t.Fatalf("expected unseenSinceScroll==0 mid-glide, got %d", app.unseenSinceScroll.Peek())
@@ -2735,8 +2865,8 @@ func TestSendMessageClearsViewportAndRisesPromptToTop(t *testing.T) {
 	if !app.listEl.AtEnd() {
 		t.Fatal("expected AtEnd()==true after rising sent prompt with pre-measured pendingThinkRow")
 	}
-	if _, ok := tt.Find("回到底部"); ok {
-		t.Fatal("spurious '回到底部' pill shown right after sending message")
+	if tt.HasText("回到底部") {
+		t.Fatal("spurious jump-to-latest pill shown right after sending message")
 	}
 	// Earlier history should have been swept above the viewport top edge.
 	if oldRect, ok := tt.Find("Earlier history message 15"); ok && oldRect.Y+oldRect.H > listRect.Y+1 {

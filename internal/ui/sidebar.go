@@ -129,7 +129,7 @@ func (a *App) toggleFold(key client.SidebarGroupKey, value bool) {
 	a.saveSidebar(p)
 }
 
-func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs client.SidebarPrefs, folded bool, depth int, last bool) {
+func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs client.SidebarPrefs, counts myui.Reader[groupCounts], folded bool, depth int, last bool) {
 	pad := float32(5 + depth*21)
 	if strings.HasPrefix(g.key.Section, "custom:") && a.sectionEditing.Get() == g.key {
 		a.sectionEditor(g)
@@ -174,9 +174,22 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 		} else {
 			sidebarProjectIcon(prefs, ws)
 		}
-		myui.Text(displayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.MaxLines(1), s.Grow(1), s.MinWidth(0))
-		if g.key.Section == "" && !removedProject {
-			actionFade := sidebarTween(over.Get, 160*time.Millisecond)
+		newSession := g.key.Section == "" && !removedProject
+		myui.Text(displayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
+			// Beside a summary the name keeps its width up to half the header, so the
+			// summary yields first; alone, or under the pointer as the summary gives
+			// way to the "+", it takes the room as before.
+			if counts.Get() != (groupCounts{}) && !(newSession && over.Get()) {
+				return s.Of(s.NoShrink(true), s.MaxWidth(s.Percent(50)))
+			}
+			return s.Grow(1)
+		}))
+		var actionFade *myui.Animated
+		if newSession {
+			actionFade = sidebarTween(over.Get, sidebarHoverMotion.Duration)
+		}
+		groupSummaryView(row, counts, actionFade, over, a.lang.Peek())
+		if newSession {
 			label := a.strPeek().NewSession + " · " + displayName
 			iconBtn(icPlus, label, func() {
 				if folded {
@@ -189,6 +202,54 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 				}
 			}).Style(s.Width(22), s.Height(22), s.Opacity(actionFade.Get)).Tooltip(label)
 		}
+	})
+}
+
+// sidebarHoverMotion times a project header's hover swap of its summary for the "+".
+var sidebarHoverMotion = myui.Animation{Duration: 160 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
+
+// Below this header width the text summary leaves no room for the name, so the
+// header shows only the dots that ask for the user.
+const sidebarSummaryNarrowWidth float32 = 240
+
+// groupSummaryView shows a header's counts at the end of its name: a text line
+// where the header has room for it, otherwise only the unread and waiting dots.
+// Where the header has a "+" that appears on hover, the summary gives way to it.
+func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionFade *myui.Animated, over *myui.Signal[bool], lang Lang) {
+	width := row.Size()
+	narrow := myui.NewMemo(func() bool { return width.Get().Width > 0 && width.Get().Width < sidebarSummaryNarrowWidth })
+	myui.Dynamic(func() {
+		c := counts.Get()
+		if c == (groupCounts{}) {
+			return
+		}
+		dots := narrow.Get()
+		attrs := []s.Attr{s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(4)}
+		if actionFade != nil {
+			attrs = append(attrs,
+				s.Collapse(over.Get),
+				s.Opacity(func() float32 { return 1 - actionFade.Get() }),
+				myui.Animate(&myui.Transition{Animation: sidebarHoverMotion}),
+			)
+		}
+		myui.Row().Style(attrs...).Children(func() {
+			if dots {
+				if c.needs > 0 {
+					summaryDot(s.Palette.Warning, fmt.Sprintf("%d %s", c.needs, sideSummaryNeeds[lang]))
+				}
+				if c.unread > 0 {
+					summaryDot(colUnreadDot, fmt.Sprintf("%d %s", c.unread, sideSummaryUnread[lang]))
+				}
+				return
+			}
+			myui.Text(groupSummaryText(c, lang)).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0))
+		})
+	})
+}
+
+func summaryDot(col s.Color, label string) {
+	myui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Role(myui.RoleImage).Label(label).Children(func() {
+		statusDot(col, 7)
 	})
 }
 
@@ -589,7 +650,16 @@ func (a *App) desktopSidebar() {
 							return
 						}
 						open := myui.NewMemo(func() bool { return !slices.Contains(a.sidebarPrefs.Get().Folded, g.key) })
-						header := func() { myui.Dynamic(func() { a.sidebarGroupHeader(g, v.ws[g.key], prefs, !open.Get(), depth, last) }) }
+						counts := myui.NewMemo(func() groupCounts {
+							// A device header nested under a project repeats the project's sessions.
+							if g.key.Section == "device" && depth > 0 {
+								return groupCounts{}
+							}
+							return a.groupSummary(g, v)
+						})
+						header := func() {
+							myui.Dynamic(func() { a.sidebarGroupHeader(g, v.ws[g.key], prefs, counts, !open.Get(), depth, last) })
+						}
 						if strings.HasPrefix(g.key.Section, "custom:") {
 							sectionSlot(g, header)
 						} else {

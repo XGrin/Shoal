@@ -350,6 +350,34 @@ func sidebarWorking(sess client.Session, subs int, childNeedsApproval bool) bool
 	return !sidebarNeedsUser(sess, childNeedsApproval) && (sess.State == client.SessionRunning || sess.State == client.SessionWaitingSubagents || subs > 0)
 }
 
+// groupCounts is what a group header summarizes: each session counts once per
+// attention kind, from the same judgements its row shows.
+type groupCounts struct {
+	needs, working, unread, drafts int
+}
+
+// groupSummary counts a group's own sessions. Child sessions are folded into subs
+// and needsApproval under their parent before this runs.
+func (a *App) groupSummary(g sidebarGroup, v sidebarView) groupCounts {
+	var c groupCounts
+	for _, sess := range g.sessions {
+		key := sess.Key()
+		switch {
+		case sidebarNeedsUser(sess, v.needsApproval[key]):
+			c.needs++
+		case sidebarWorking(sess, v.subs[key], v.needsApproval[key]):
+			c.working++
+		}
+		if a.isUnread(sess) {
+			c.unread++
+		}
+		if a.hasDraft(key) {
+			c.drafts++
+		}
+	}
+	return c
+}
+
 func parentNeedsApprovalMap(sessions []client.Session) map[string]bool {
 	var out map[string]bool
 	for _, sess := range sessions {

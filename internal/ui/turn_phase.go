@@ -229,6 +229,37 @@ func phaseText(kind turnPhaseKind, n int, lang Lang) string {
 	}
 }
 
+// jumpToLatestCopy is what the jump-to-latest pill shows and what assistive
+// technology calls it: the live phase while the turn runs, what waits for the
+// user or stopped the turn, a reply unseen, and the plain action at rest. The
+// text of a running phase or on a phone is the state alone; the label always
+// names the action too.
+func (a *App) jumpToLatestCopy(short bool) (text, label string) {
+	cp := a.str()
+	lang := a.lang.Get()
+	phase := a.activeTurnPhase()
+	state := ""
+	switch {
+	case phase.kind == phaseWaitingApproval:
+		state = phaseText(phaseWaitingApproval, 0, lang)
+	case a.activeSess.Get().State == client.SessionError:
+		state = sideStopped[lang]
+	case phase.kind != phaseNone:
+		state = phaseText(phase.kind, phase.count, lang)
+	case a.unseenSinceScroll.Get() > 0:
+		state = cp.NewReply
+	}
+	if state == "" {
+		return cp.JumpToLatest, cp.JumpToLatest
+	}
+	label = state + " · " + cp.JumpToLatest
+	text = label
+	if short || phase.kind != phaseNone && phase.kind != phaseWaitingApproval {
+		text = state
+	}
+	return text, label
+}
+
 func composerPlaceholder(phase turnPhaseState, short bool, lang Lang) string {
 	cp := stringsFor(lang)
 	switch phase.kind {
