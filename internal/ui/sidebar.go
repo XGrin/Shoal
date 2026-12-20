@@ -324,6 +324,7 @@ func (a *App) desktopSidebar() {
 		listPrefs := myui.NewMemoFunc(func() client.SidebarPrefs {
 			p := a.sidebarPrefs.Get()
 			p.Folded, p.OpenShelves, p.Unarchived = nil, nil, nil
+			p.ReadAt, p.Unread = nil, nil
 			p.Expanded, p.HideProvider = false, false
 			return p
 		}, func(a, b client.SidebarPrefs) bool { return reflect.DeepEqual(a, b) })
@@ -395,6 +396,7 @@ func (a *App) desktopSidebar() {
 				}
 				if section == "sleep" {
 					m.Item(sideWake[lang]).OnClick(func() { a.snooze(sKey, time.Time{}) })
+					actionMenu(m, []pickerAction{a.sessionReadAction(sess, lang)})
 				} else {
 					actionMenu(m, a.sessionActions(sess, busy, needsUser, lang))
 				}
@@ -471,9 +473,6 @@ func (a *App) desktopSidebar() {
 					})
 				})
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-					myui.Show(func() bool { return !editing.Get() && a.hasDraft(sKey) }, func() {
-						sidebarDraftBadge(lang)
-					})
 					if subs[sKey] > 0 {
 						sidebarSubagentBadge(subs[sKey])
 					}
@@ -492,6 +491,10 @@ func (a *App) desktopSidebar() {
 								Children(func() {
 									agentStatusIcon(effState, 14)
 								})
+						} else if a.isUnread(sess) {
+							sidebarUnreadDot(lang, label)
+						} else if !editing.Get() && a.hasDraft(sKey) {
+							sidebarDraftBadge(lang)
 						} else {
 							myui.Text(func() string {
 								return formatSessionElapsed(sess, elapsedClock.Get(), lang)
@@ -911,7 +914,10 @@ func (a *App) mobileHomeView() {
 							}
 							actions := func() []pickerAction {
 								if id == "sleep" {
-									return []pickerAction{{label: sideWake[lang], run: func() { a.snooze(sess.Key(), time.Time{}) }}}
+									return []pickerAction{
+										{label: sideWake[lang], run: func() { a.snooze(sess.Key(), time.Time{}) }},
+										a.sessionReadAction(sess, lang),
+									}
 								}
 								return a.sessionActions(sess, sidebarBusy(sess, activeSubs), sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang)
 							}
@@ -939,9 +945,6 @@ func (a *App) mobileHomeView() {
 										)
 									})
 									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-										myui.Show(func() bool { return a.hasDraft(sKey) }, func() {
-											sidebarDraftBadge(lang)
-										})
 										if activeSubs > 0 {
 											sidebarSubagentBadge(activeSubs)
 										}
@@ -957,9 +960,17 @@ func (a *App) mobileHomeView() {
 												myui.Text(sessionStatusText(cp, effState)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col))
 											})
 										} else {
-											myui.Text(func() string {
-												return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
-											}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
+											myui.Dynamic(func() {
+												if a.isUnread(sess) {
+													sidebarUnreadDot(lang, displaySessionTitle(cp, sess.Title))
+												} else if a.hasDraft(sKey) {
+													sidebarDraftBadge(lang)
+												} else {
+													myui.Text(func() string {
+														return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
+													}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
+												}
+											})
 										}
 									})
 								})
@@ -1020,6 +1031,18 @@ func firstTopLevelSession(sessions []client.Session) (client.Session, bool) {
 
 func sidebarDraftBadge(lang Lang) {
 	rheaPillBadge(sideDraft[lang], nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
+}
+
+func sidebarUnreadDotLabel(lang Lang, title string) string {
+	return sideUnread[lang] + " · " + title
+}
+
+func sidebarUnreadDot(lang Lang, title string) {
+	myui.Row().Style(
+		s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+	).Role(myui.RoleImage).Label(sidebarUnreadDotLabel(lang, title)).Tooltip(sideUnread[lang]).Children(func() {
+		statusDot(colUnreadDot, 7)
+	})
 }
 
 func sidebarSubagentBadge(count int) {

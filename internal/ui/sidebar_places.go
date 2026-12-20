@@ -104,6 +104,8 @@ func (a *App) forgetSidebarScope(host, workspace string) {
 		p.Archived = slices.DeleteFunc(slices.Clone(p.Archived), gone)
 		p.Snoozed = slices.DeleteFunc(slices.Clone(p.Snoozed), func(v client.SidebarSnooze) bool { return gone(v.Key) })
 		p.Unarchived = slices.DeleteFunc(slices.Clone(p.Unarchived), func(v client.SidebarUnarchived) bool { return gone(v.Key) })
+		p.ReadAt = slices.DeleteFunc(slices.Clone(p.ReadAt), func(v client.SidebarRead) bool { return gone(v.Key) })
+		p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), gone)
 		p.Sections = slices.DeleteFunc(slices.Clone(p.Sections), func(sec client.SidebarSection) bool { return sec.Host == host })
 		for i, sec := range p.Sections {
 			p.Sections[i].Sessions = slices.DeleteFunc(slices.Clone(sec.Sessions), gone)
@@ -120,14 +122,200 @@ func withoutUnarchived(list []client.SidebarUnarchived, key client.SessionKey) [
 	return slices.DeleteFunc(slices.Clone(list), func(v client.SidebarUnarchived) bool { return v.Key == key })
 }
 
+func withoutReadAt(list []client.SidebarRead, key client.SessionKey) []client.SidebarRead {
+	return slices.DeleteFunc(slices.Clone(list), func(v client.SidebarRead) bool { return v.Key == key })
+}
+
+func withReadAt(list []client.SidebarRead, key client.SessionKey, at time.Time) []client.SidebarRead {
+	out := slices.Clone(list)
+	for i := range out {
+		if out[i].Key == key {
+			out[i].At = at
+			return out
+		}
+	}
+	return append(out, client.SidebarRead{Key: key, At: at})
+}
+
+func sessionLatestCompletedAt(sess client.Session) time.Time {
+	var latest time.Time
+	for _, tm := range sess.TurnTimings {
+		if tm.CompletedAt.After(latest) {
+			latest = tm.CompletedAt
+		}
+	}
+	return latest
+}
+
+func sidebarReadAt(p client.SidebarPrefs, key client.SessionKey) time.Time {
+	for _, item := range p.ReadAt {
+		if item.Key == key {
+			return item.At
+		}
+	}
+	return time.Time{}
+}
+
+func sessionIsUnread(p client.SidebarPrefs, sess client.Session) bool {
+	if sess.ID == "" || sess.ParentSessionID != "" {
+		return false
+	}
+	key := sess.Key()
+	if slices.Contains(p.Unread, key) {
+		return true
+	}
+	completedAt := sessionLatestCompletedAt(sess)
+	if completedAt.IsZero() {
+		return false
+	}
+	return completedAt.After(sidebarReadAt(p, key))
+}
+
+func (a *App) isUnread(sess client.Session) bool {
+	return sessionIsUnread(a.sidebarPrefs.Get(), sess)
+}
+
+func (a *App) isUnreadPeek(sess client.Session) bool {
+	return sessionIsUnread(a.sidebarPrefs.Peek(), sess)
+}
+
+func (a *App) isWindowForeground() bool {
+	if a.isAppActive != nil && !a.isAppActive() {
+		return false
+	}
+	if a.ctx == nil {
+		return true
+	}
+	return myui.Untrack(a.ctx.WindowActive().Get) && !myui.Untrack(a.ctx.WindowHidden().Get)
+}
+
+func (a *App) isSessionForegroundVisible(key client.SessionKey) bool {
+	if a.lane != nil || a.ctx == nil {
+		return false
+	}
+	return a.isSessionVisible(key) && a.isWindowForeground()
+}
+
+func (a *App) markSessionRead(key client.SessionKey, sess client.Session) {
+	if a.lane != nil || key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	if sess.ParentSessionID != "" {
+		return
+	}
+	completedAt := sessionLatestCompletedAt(sess)
+	if listed, ok := findSessionInList(a.sessionsByH.Peek()[key.HostID], key.SessionID); ok {
+		if listed.ParentSessionID != "" {
+			return
+		}
+		if t := sessionLatestCompletedAt(listed); t.After(completedAt) {
+			completedAt = t
+		}
+	}
+	p := a.sidebarPrefs.Peek()
+	wasUnread := slices.Contains(p.Unread, key)
+	prevReadAt := sidebarReadAt(p, key)
+	if !wasUnread && (completedAt.IsZero() || !completedAt.After(prevReadAt)) {
+		return
+	}
+	at := time.Now()
+	if completedAt.After(at) {
+		at = completedAt
+	}
+	p.Unread = withoutKey(p.Unread, key)
+	if !completedAt.IsZero() || at.After(prevReadAt) {
+		p.ReadAt = withReadAt(p.ReadAt, key, at)
+	}
+	a.saveSidebar(p)
+}
+
+func (a *App) markVisibleSessionRead() {
+	key := a.activeKey.Peek()
+	if !a.isSessionForegroundVisible(key) {
+		return
+	}
+	a.markSessionRead(key, a.activeSess.Peek())
+}
+
+func (a *App) markSessionUnread(key client.SessionKey) {
+	if a.lane != nil || key.HostID == "" || key.SessionID == "" {
+		return
+	}
+	p := a.sidebarPrefs.Peek()
+	hasUnread := slices.Contains(p.Unread, key)
+	hasReadAt := slices.ContainsFunc(p.ReadAt, func(item client.SidebarRead) bool { return item.Key == key })
+	if hasUnread && !hasReadAt {
+		return
+	}
+	if !hasUnread {
+		p.Unread = append(slices.Clone(p.Unread), key)
+	}
+	if hasReadAt {
+		p.ReadAt = withoutReadAt(p.ReadAt, key)
+	}
+	a.saveSidebar(p)
+}
+
+func (a *App) markAllSessionsRead() {
+	p := a.sidebarPrefs.Peek()
+	now := time.Now()
+	count := 0
+	readAt := slices.Clone(p.ReadAt)
+	for _, list := range a.sessionsByH.Peek() {
+		for _, sess := range list {
+			if sess.ParentSessionID != "" || !sessionIsUnread(p, sess) {
+				continue
+			}
+			count++
+			at := now
+			if completedAt := sessionLatestCompletedAt(sess); completedAt.After(at) {
+				at = completedAt
+			}
+			readAt = withReadAt(readAt, sess.Key(), at)
+		}
+	}
+	if count > 0 || len(p.Unread) > 0 {
+		p.ReadAt = readAt
+		p.Unread = nil
+		a.saveSidebar(p)
+	}
+	kind := "info"
+	if count > 0 {
+		kind = "success"
+	}
+	a.notifyToast(markedAllReadToast(a.lang.Peek(), count), kind)
+}
+
+func (a *App) clearSessionReadState(key client.SessionKey) {
+	p := a.sidebarPrefs.Peek()
+	hasUnread := slices.Contains(p.Unread, key)
+	hasReadAt := slices.ContainsFunc(p.ReadAt, func(item client.SidebarRead) bool { return item.Key == key })
+	if !hasUnread && !hasReadAt {
+		return
+	}
+	p.Unread = withoutKey(p.Unread, key)
+	p.ReadAt = withoutReadAt(p.ReadAt, key)
+	a.saveSidebar(p)
+}
+
+func (a *App) sessionReadAction(sess client.Session, lang Lang) pickerAction {
+	key := sess.Key()
+	if a.isUnreadPeek(sess) {
+		return pickerAction{label: sideMarkRead[lang], icon: icDone, run: func() { a.markSessionRead(key, sess) }}
+	}
+	return pickerAction{label: sideMarkUnread[lang], icon: icUnreadDot, run: func() { a.markSessionUnread(key) }}
+}
+
 func (a *App) removeSidebarPlacement(key client.SessionKey) {
 	p := a.sidebarPrefs.Peek()
-	if slices.Contains(p.Pinned, key) || slices.Contains(p.Archived, key) || slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return slices.Contains(sec.Sessions, key) }) || slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key }) || slices.ContainsFunc(p.Unarchived, func(v client.SidebarUnarchived) bool { return v.Key == key }) {
+	if slices.Contains(p.Pinned, key) || slices.Contains(p.Archived, key) || slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return slices.Contains(sec.Sessions, key) }) || slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key }) || slices.ContainsFunc(p.Unarchived, func(v client.SidebarUnarchived) bool { return v.Key == key }) || slices.Contains(p.Unread, key) || slices.ContainsFunc(p.ReadAt, func(v client.SidebarRead) bool { return v.Key == key }) {
 		p.Snoozed = withoutSnooze(p.Snoozed, key)
 		p.Sections = detachSection(p.Sections, key)
 		p.Pinned = withoutKey(p.Pinned, key)
 		p.Archived = withoutKey(p.Archived, key)
 		p.Unarchived = withoutUnarchived(p.Unarchived, key)
+		p.Unread = withoutKey(p.Unread, key)
+		p.ReadAt = withoutReadAt(p.ReadAt, key)
 		a.saveSidebar(p)
 	}
 }
@@ -462,6 +650,7 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 	} else {
 		actions = append(actions, pickerAction{label: sidePin[lang], icon: icPin, shortcut: shiftedShortcut("P"), run: func() { a.placeSession(key, "pinned") }})
 	}
+	actions = append(actions, a.sessionReadAction(sess, lang))
 	copyText := func(text string) {
 		a.ctx.Clipboard().SetText(text)
 		a.notifyToast(a.strPeek().Copied, "success")

@@ -89,7 +89,18 @@ func TestSidebarPrefsDefaultsAndRoundTrip(t *testing.T) {
 		}
 	}
 	k := SessionKey{HostID: "mac", SessionID: "one"}
-	p := SidebarPrefs{Expanded: true, OpenShelves: []string{"archived"}, Folded: []SidebarGroupKey{{Host: "mac", Section: "work"}}, ByCreated: true, Sections: []SidebarSection{{Name: "one", Sessions: []SessionKey{k}}}, Snoozed: []SidebarSnooze{{Key: k, Until: time.Unix(123, 0).UTC()}}, Pinned: []SessionKey{k}}
+	k2 := SessionKey{HostID: "mac", SessionID: "two"}
+	p := SidebarPrefs{
+		Expanded:    true,
+		OpenShelves: []string{"archived"},
+		Folded:      []SidebarGroupKey{{Host: "mac", Section: "work"}},
+		ReadAt:      []SidebarRead{{Key: k, At: time.Unix(456, 0).UTC()}},
+		Unread:      []SessionKey{k2},
+		ByCreated:   true,
+		Sections:    []SidebarSection{{Name: "one", Sessions: []SessionKey{k}}},
+		Snoozed:     []SidebarSnooze{{Key: k, Until: time.Unix(123, 0).UTC()}},
+		Pinned:      []SessionKey{k},
+	}
 	if err := st.SaveSidebar(p); err != nil {
 		t.Fatal(err)
 	}

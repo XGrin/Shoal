@@ -122,6 +122,7 @@ func (a *App) leaveSettings() {
 	a.recordNavigation()
 	a.settingsOpen.Set(false)
 	a.acknowledgeActiveSessionError()
+	a.markVisibleSessionRead()
 }
 
 func (a *App) replaceDraftWithSnapshot(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile) {
@@ -221,6 +222,7 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 		a.settingsOpen.Set(r.settings)
 		if !r.settings {
 			a.acknowledgeActiveSessionError()
+			a.markVisibleSessionRead()
 		}
 		(*from)[i] = sidebarRoute{}
 		*from = (*from)[:i]

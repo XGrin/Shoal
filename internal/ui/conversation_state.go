@@ -236,6 +236,7 @@ func (a *App) commitActiveSessionForInteraction() {
 	a.pendingRestore = client.SessionKey{}
 	if key := a.activeKey.Peek(); key.SessionID != "" {
 		a.saveLastSession(persistableSessionKey(a.activeSess.Peek()))
+		a.markVisibleSessionRead()
 	}
 }
 
@@ -444,6 +445,9 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		a.router.Replace(target)
 	}
 	a.markVisibleRead(key, a.activeSeq)
+	if a.isSessionForegroundVisible(key) {
+		a.markSessionRead(key, sess)
+	}
 }
 
 // createSession enters an ephemeral draft-compose state targeted at (hostID, workspaceID)
@@ -536,6 +540,7 @@ func (a *App) deleteSession(key client.SessionKey) {
 	if _, ok := a.client.(organizationClient); !ok {
 		a.removeSidebarPlacement(key)
 	}
+	a.clearSessionReadState(key)
 	a.bannerErr.Set("")
 	a.refreshDirectory()
 	deletedTree := map[client.SessionKey]bool{key: true}
@@ -807,6 +812,13 @@ func (a *App) applyEvent(ev client.Event) {
 			if ev.Session.State == client.SessionIdle {
 				a.markVisibleRead(ev.Session.Key(), a.client.SessionSeq(ev.Session.Key()))
 			}
+			if nextCompleted := sessionLatestCompletedAt(*ev.Session); !nextCompleted.IsZero() && a.isSessionForegroundVisible(ev.Session.Key()) {
+				p := a.sidebarPrefs.Peek()
+				turnAdvanced := !hasPrevSess || nextCompleted.After(sessionLatestCompletedAt(prevSess))
+				if turnAdvanced || (!slices.Contains(p.Unread, ev.Session.Key()) && nextCompleted.After(sidebarReadAt(p, ev.Session.Key()))) {
+					a.markSessionRead(ev.Session.Key(), *ev.Session)
+				}
+			}
 			if ev.Session.State != client.SessionError {
 				delete(a.seenErrorSessions, ev.Session.Key())
 			} else if a.isSessionVisible(ev.Session.Key()) {
@@ -877,11 +889,18 @@ func (a *App) applyEvent(ev client.Event) {
 			a.acknowledgeSessionError(sess)
 			a.clearAcknowledgedErrorInList(cur)
 		}
+		prevCompleted := sessionLatestCompletedAt(a.activeSess.Peek())
 		sess = a.normalizeVisibleSessionError(sess)
 		defer a.advanceQueue(sess)
 		a.setActiveSession(sess)
 		a.activeSeq = a.client.SessionSeq(cur)
 		a.markVisibleRead(cur, a.activeSeq)
+		if nextCompleted := sessionLatestCompletedAt(sess); !nextCompleted.IsZero() && a.isSessionForegroundVisible(cur) {
+			p := a.sidebarPrefs.Peek()
+			if nextCompleted.After(prevCompleted) || (!slices.Contains(p.Unread, cur) && nextCompleted.After(sidebarReadAt(p, cur))) {
+				a.markSessionRead(cur, sess)
+			}
+		}
 		a.hasMoreItems.Set(a.client.SessionHasMore(cur))
 		a.reconcileRows(sess, items)
 

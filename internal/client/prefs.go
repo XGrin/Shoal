@@ -408,6 +408,11 @@ type SidebarUnarchived struct {
 	At  time.Time  `json:"at"`
 }
 
+type SidebarRead struct {
+	Key SessionKey `json:"key"`
+	At  time.Time  `json:"at"`
+}
+
 type SidebarGroupKey struct {
 	Host      string `json:"host"`
 	Workspace string `json:"workspace"`
@@ -442,6 +447,8 @@ type SidebarPrefs struct {
 
 	OpenShelves []string          `json:"openShelves"`
 	Folded      []SidebarGroupKey `json:"folded"`
+	ReadAt      []SidebarRead     `json:"readAt,omitempty"`
+	Unread      []SessionKey      `json:"unread,omitempty"`
 
 	// Projected from each Engine. Only device settings are persisted here.
 	ArchiveAfterDays int                 `json:"-"`
