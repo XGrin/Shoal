@@ -3481,3 +3481,157 @@ func TestSidebarUnreadNarrowAndMobileLayout(t *testing.T) {
 		}
 	})
 }
+
+func TestSidebarGroupSummary(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	clearMockDrafts(mc)
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	// Project headers exist outside Activity mode only.
+	p := a.sidebarPrefs.Peek()
+	p.Recent = false
+	a.saveSidebar(p)
+	settleFrames(tt)
+
+	host := "local-mac"
+	now := time.Now()
+	inShoal := func(sess client.Session) client.Session {
+		sess.HostID, sess.WorkspaceID, sess.UpdatedAt = host, "ws-shoal", now
+		return sess
+	}
+	inInfra := func(sess client.Session) client.Session {
+		sess.HostID, sess.WorkspaceID, sess.UpdatedAt = host, "ws-infra", now
+		return sess
+	}
+	approval := inShoal(client.Session{ID: "sum-apr", Title: "审批", State: client.SessionWaitingApproval})
+	running := inShoal(client.Session{ID: "sum-run", Title: "运行", State: client.SessionRunning})
+	fresh := inShoal(client.Session{ID: "sum-new", Title: "未读", State: client.SessionIdle})
+	draft := inShoal(client.Session{ID: "sum-draft", Title: "草稿", State: client.SessionIdle, Draft: "半句话"})
+	idle := inShoal(client.Session{ID: "sum-idle", Title: "闲置", State: client.SessionIdle})
+	set := func(sessions ...client.Session) {
+		t.Helper()
+		a.sessionsByH.Set(map[string][]client.Session{host: sessions})
+		settleFrames(tt)
+	}
+
+	// Nothing to summarize: the name stands alone.
+	set(idle)
+	for _, noun := range []string{"个等待确认", "个运行中", "个未读", "个草稿"} {
+		if tt.HasText(noun) {
+			t.Fatalf("idle project shows %q: %v", noun, tt.Texts())
+		}
+	}
+
+	// One waiting, one running, one unread: the exact line, once. The device header
+	// nested under the project repeats its sessions and adds no second line.
+	set(approval, running, fresh)
+	a.markSessionUnread(fresh.Key())
+	settleFrames(tt)
+	const summary = "1 个等待确认 · 1 个运行中 · 1 个未读"
+	if got := countTextOccurrences(tt.Texts(), summary); got != 1 {
+		t.Fatalf("summary %q shown %d times, want once: %v", summary, got, tt.Texts())
+	}
+	shoalRow, ok := tt.Find("Shoal")
+	if !ok {
+		t.Fatal("missing Shoal header")
+	}
+	summaryRect, ok := tt.Find(summary)
+	if !ok || !rectInside(summaryRect, shoalRow) {
+		t.Fatalf("summary %+v not inside the Shoal header %+v", summaryRect, shoalRow)
+	}
+
+	// A draft counts after the unread.
+	set(approval, running, fresh, draft)
+	const full = "1 个等待确认 · 1 个运行中 · 1 个未读 · 1 个草稿"
+	if !tt.HasExactText(full) {
+		t.Fatalf("missing %q: %v", full, tt.Texts())
+	}
+
+	// Child sessions count where their parent sits, once, and get no row of their own.
+	set(approval, running, fresh, draft,
+		inInfra(client.Session{ID: "sum-parent-run", Title: "子任务", State: client.SessionIdle}),
+		inInfra(client.Session{ID: "sum-child-run", Title: "运行中的子代理", State: client.SessionRunning, ParentSessionID: "sum-parent-run"}),
+		inInfra(client.Session{ID: "sum-parent-apr", Title: "子审批", State: client.SessionIdle}),
+		inInfra(client.Session{ID: "sum-child-apr", Title: "等待授权的子代理", State: client.SessionWaitingApproval, ParentSessionID: "sum-parent-apr"}),
+	)
+	const infra = "1 个等待确认 · 1 个运行中"
+	if got := countTextOccurrences(tt.Texts(), infra); got != 1 {
+		t.Fatalf("infra-tools summary %q shown %d times, want once: %v", infra, got, tt.Texts())
+	}
+	for _, child := range []string{"运行中的子代理", "等待授权的子代理"} {
+		if tt.HasText(child) {
+			t.Fatalf("child session %q got a row of its own", child)
+		}
+	}
+
+	// A folded group keeps its summary.
+	if err := tt.Click("infra-tools"); err != nil {
+		t.Fatalf("fold infra-tools: %v", err)
+	}
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasExactText(infra) {
+		t.Fatalf("folded group lost its summary: %v", tt.Texts())
+	}
+	if err := tt.Click("infra-tools"); err != nil {
+		t.Fatalf("unfold infra-tools: %v", err)
+	}
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	// Hovering a project header gives the summary's room to its "+".
+	if err := tt.Hover("Shoal"); err != nil {
+		t.Fatalf("hover Shoal header: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if r, ok := tt.Find(full); !ok || r.W > 0.5 {
+		t.Fatalf("summary %+v did not give way on hover", r)
+	}
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if r, ok := tt.Find(full); !ok || r.W < 100 {
+		t.Fatalf("summary %+v did not return after hover", r)
+	}
+
+	// A narrow sidebar has no room for the line: only the waiting and unread dots remain.
+	a.sidebarWidth.Set(210)
+	settleFrames(tt)
+	for _, text := range []string{full, infra, "1 个草稿", "1 个运行中"} {
+		if tt.HasText(text) {
+			t.Fatalf("narrow sidebar still shows %q: %v", text, tt.Texts())
+		}
+	}
+	if got := countTextOccurrences(tt.Texts(), "1 个等待确认"); got != 2 {
+		t.Fatalf("waiting dot labels shown %d times, want one per project: %v", got, tt.Texts())
+	}
+	if !tt.HasExactText("1 个未读") {
+		t.Fatalf("missing unread dot label: %v", tt.Texts())
+	}
+	shoalRow, _ = tt.Find("Shoal")
+	if dot, ok := tt.Find("1 个等待确认"); !ok || !rectInside(dot, shoalRow) {
+		t.Fatalf("waiting dot %+v not inside the Shoal header %+v", dot, shoalRow)
+	}
+
+	// English copy follows the language, drafts plural.
+	a.sidebarWidth.Set(sidebarDefaultWidth)
+	a.lang.Set(LangEN)
+	settleFrames(tt)
+	if !tt.HasExactText("1 awaiting approval · 1 running · 1 unread · 1 draft") {
+		t.Fatalf("missing English summary: %v", tt.Texts())
+	}
+	set(approval, running, fresh, draft, inShoal(client.Session{ID: "sum-draft-2", Title: "草稿二", State: client.SessionIdle, Draft: "另半句"}))
+	if !tt.HasExactText("1 awaiting approval · 1 running · 1 unread · 2 drafts") {
+		t.Fatalf("missing plural drafts summary: %v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}

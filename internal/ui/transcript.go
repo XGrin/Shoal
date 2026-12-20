@@ -550,7 +550,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 								s.Enter(s.Y(8), s.Opacity(0)), s.Exit(s.Y(8), s.Opacity(0)),
 								myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}, ExitDuration: 120 * time.Millisecond}),
 							).Focusable().Role(myui.RoleButton).
-								Label(func() string { return a.str().JumpToLatest }).
+								Label(func() string { _, label := a.jumpToLatestCopy(mode == layoutMobile); return label }).
 								OnClick(func() {
 									a.unseenSinceScroll.Set(0)
 									a.clearFoldTail()
@@ -567,13 +567,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 								myui.Show(func() bool { return a.unseenSinceScroll.Get() > 0 }, func() {
 									statusDot(colAccentTint, 6)
 								})
-								myui.Text(func() string {
-									cp := a.str()
-									if a.unseenSinceScroll.Get() > 0 {
-										return cp.NewReply
-									}
-									return cp.JumpToLatest
-								}).Style(s.FontSize(12), s.FontWeight(s.Medium))
+								myui.Text(func() string { text, _ := a.jumpToLatestCopy(mode == layoutMobile); return text }).Style(s.FontSize(12), s.FontWeight(s.Medium))
 
 							})
 						})

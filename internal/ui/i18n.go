@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -883,6 +884,11 @@ var (
 	sideSnooze                 = [2]string{"休眠", "Sleep"}
 	sideSnoozed                = [2]string{"已休眠", "Asleep"}
 	sideSort                   = [2]string{"排序", "Sort"}
+	sideStopped                = [2]string{"出错停止", "Stopped on an error"}
+	sideSummaryDraft           = [2]string{"个草稿", "draft"}
+	sideSummaryNeeds           = [2]string{"个等待确认", "awaiting approval"}
+	sideSummaryUnread          = [2]string{"个未读", "unread"}
+	sideSummaryWorking         = [2]string{"个运行中", "running"}
 	sideTitle                  = [2]string{"标题", "Title"}
 	sideUnarchive              = [2]string{"取消归档", "Unarchive"}
 	sideUnpin                  = [2]string{"取消置顶", "Unpin"}
@@ -930,6 +936,30 @@ func markedAllReadToast(lang Lang, count int) string {
 		return fmt.Sprintf("Marked %d chats as read", count)
 	}
 	return fmt.Sprintf("已将 %d 个会话标为已读", count)
+}
+
+// groupSummaryText lists a group header's counts, non-zero items only, in a
+// fixed order from what needs the user to what can wait.
+func groupSummaryText(c groupCounts, lang Lang) string {
+	part := func(n int, noun [2]string) string { return fmt.Sprintf("%d %s", n, noun[lang]) }
+	var parts []string
+	if c.needs > 0 {
+		parts = append(parts, part(c.needs, sideSummaryNeeds))
+	}
+	if c.working > 0 {
+		parts = append(parts, part(c.working, sideSummaryWorking))
+	}
+	if c.unread > 0 {
+		parts = append(parts, part(c.unread, sideSummaryUnread))
+	}
+	if c.drafts > 0 {
+		if lang == LangEN && c.drafts > 1 {
+			parts = append(parts, fmt.Sprintf("%d drafts", c.drafts))
+		} else {
+			parts = append(parts, part(c.drafts, sideSummaryDraft))
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 var branchSearchLabel = [2]string{"搜索分支", "Search branches"}

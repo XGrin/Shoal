@@ -31,6 +31,12 @@ func tallTranscriptRows(first, n int) []*transcriptRow {
 func phoneKeyboardTranscript(t *testing.T, rows []*transcriptRow) (*App, *myui.Tester, myui.Point) {
 	t.Helper()
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	// The jump pill names the session's state; an idle session keeps it saying "回到底部",
+	// which these tests read as the sign of being away from the end.
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionIdle
+	sess.ActiveTurnID = ""
+	a.setActiveSession(sess)
 	a.setTranscriptRows(rows)
 	tt := newUITester(t, func() { a.transcriptPane(layoutMobile) }, 390, 844)
 	t.Cleanup(tt.Close)
