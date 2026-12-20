@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
   actions: read
+  # The reusable CI workflow's notify-ci-failure job requests pull-requests: read.
+  # A caller must grant every permission a called job may request; GitHub checks this
+  # when the run starts, even though that job only runs for pull requests.
+  pull-requests: read
 concurrency:
   group: distribution-${{ github.ref }}
   cancel-in-progress: false
