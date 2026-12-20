@@ -308,7 +308,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	})
 
 	// Expand the completed tool row and confirm live output updated reactively.
-	if err := tt1.Click("运行 1 条命令 · 写入 1 次"); err != nil {
+	if err := tt1.Click("运行了 1 条命令 · 编辑了 1 个文件"); err != nil {
 		t.Fatal(err)
 	}
 	tt1.Advance(activityFoldTime)
@@ -454,7 +454,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	}
 	app2.listEl.ScrollTo(0, s.Start)
 	tt2.Frame()
-	if err := tt2.Click("写入 1 次"); err != nil {
+	if err := tt2.Click("编辑了 1 个文件"); err != nil {
 		t.Fatalf("expand partial history group: %v", err)
 	}
 	tt2.Frame()
@@ -470,7 +470,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if got := len(app2.rows.Peek()); got <= 20 {
 		t.Fatalf("expected more than 20 rows after loading earlier page, got %d", got)
 	}
-	if !tt2.HasText("运行 1 条命令 · 写入 1 次") || !tt2.HasText("+0") || !tt2.HasText("Run go test ./internal/client") {
+	if !tt2.HasText("运行了 1 条命令 · 编辑了 1 个文件") || !tt2.HasText("+0") || !tt2.HasText("Run go test ./internal/client") {
 		t.Fatalf("earlier history should complete the open group and preserve the line count; texts=%q", tt2.Texts())
 	}
 

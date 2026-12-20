@@ -1031,6 +1031,9 @@ func (a *App) applyEvent(ev client.Event) {
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
 			r.done.Set(!ev.Item.Streaming)
+			if r.durationMS != nil {
+				r.durationMS.Set(ev.Item.DurationMS)
+			}
 			if ev.Item.Notice != nil && r.notice != nil {
 				r.notice.Set(*ev.Item.Notice)
 			}

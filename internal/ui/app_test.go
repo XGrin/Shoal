@@ -172,7 +172,7 @@ func TestTranscriptDisclosureUnifiedUpwardCollapseAtBottom(t *testing.T) {
 	app.listEl.ScrollToEnd()
 	settleFrames(tt)
 
-	const headerLabel = "Thought 1 time · Ran 1 command"
+	const headerLabel = "Ran 1 command · Thought 1 time"
 	const replyLabel = "Final OK reply."
 	headerBefore, ok := tt.Find(headerLabel)
 	if !ok || !app.listEl.AtEnd() {
@@ -1279,13 +1279,14 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("Checking repository layout before editing.") || !tt.HasText("思考 1 次") {
+	if !tt.HasText("Checking repository layout before editing.") || !tt.HasText("思考了 1 次") {
 		t.Fatal("live activity must show its summary and thought together")
 	}
 	if rows := app.displayRows(); rows[len(rows)-1] != app.pendingThinkRow {
 		t.Fatal("missing turn progress")
 	}
-	// Complete the thinking block and turn -> collapses to Zeron's "思考 1 次" row.
+	// Complete the thinking block and turn -> the header takes the thought's time and
+	// collapses to Zeron's "思考了 2秒" row.
 	app.applyEvent(client.Event{
 		Kind:      client.EventItemCompleted,
 		HostID:    key.HostID,
@@ -1311,8 +1312,8 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	})
 	tt.Frame()
 
-	if !tt.HasText("思考 1 次") {
-		t.Fatalf("expected completed thinking row '思考 1 次'; texts=%q", tt.Texts())
+	if !tt.HasText("思考了 2秒") || tt.HasText("思考了 1 次") {
+		t.Fatalf("expected completed thinking row '思考了 2秒'; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Checking repository layout before editing.") {
 		t.Fatal("fold removed the thought before its exit animation")
@@ -1322,7 +1323,7 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	if tt.HasText("Checking repository layout before editing.") {
 		t.Fatalf("expected thought process content collapsed by default")
 	}
-	if err := tt.Click("思考 1 次"); err != nil {
+	if err := tt.Click("思考了 2秒"); err != nil {
 		t.Fatalf("click thought process disclosure: %v", err)
 	}
 	tt.Frame()
@@ -1330,7 +1331,7 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 		t.Fatalf("expected thought process content visible after expanding; texts=%q", tt.Texts())
 	}
 	for range 2 {
-		if err := tt.Click("思考 1 次"); err != nil {
+		if err := tt.Click("思考了 2秒"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Advance(55 * time.Millisecond)
@@ -1812,7 +1813,7 @@ func TestActivityProjectionKeepsTurnOrderAndDisclosure(t *testing.T) {
 	check("activity-turn:t1 user activity-turn:t2 thought progress run")
 	rows[5].decision.Set(client.ApprovalDenied)
 	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
-	if got := activitySummary(rows[2:], LangEN); got != "Thought 1 time · Ran 1 command" {
+	if got := activitySummary(rows[2:], panelTarget{}, LangEN); got != "Ran 1 command · Thought 1 time" {
 		t.Fatal(got)
 	}
 }
@@ -2907,7 +2908,7 @@ func TestSendMessageClearsViewportAndRisesPromptToTop(t *testing.T) {
 	emitThought(client.EventItemDelta)
 	checkPinned("expanded thought", 20)
 	for _, stage := range []string{"collapse group", "expand group"} {
-		if err := tt.Click("思考 1 次"); err != nil {
+		if err := tt.Click("思考了 1 次"); err != nil {
 			t.Fatal(err)
 		}
 		checkPinned(stage, 22)

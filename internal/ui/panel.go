@@ -72,6 +72,12 @@ func (t panelTarget) scopeKey() string {
 	return "draft|" + t.host + "|" + t.workspace + "|" + t.dir
 }
 
+// hasCheckout reports whether the panel can read this conversation's files: it has a
+// workspace and the checkout directory the Files tab lists.
+func (t panelTarget) hasCheckout() bool {
+	return t.workspace != "" && t.dir != ""
+}
+
 type panelTabKind uint8
 
 const (
