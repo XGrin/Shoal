@@ -770,6 +770,10 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if curKey.SessionID != "" && curKey.HostID == ev.HostID {
 			stillExists := liveIDs[curKey.SessionID]
+			if !stillExists && a.activeSessionInDeletionTree(curKey, a.activeSess.Peek()) {
+				stillExists = true
+				keepIDs[curKey.SessionID] = true
+			}
 			if !stillExists && a.activeSess.Peek().SideParentSessionID != "" {
 				if hasSideClient {
 					if _, _, _, err := sc.PanelSnapshot(curKey); err == nil {

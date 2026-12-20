@@ -465,6 +465,15 @@ func (a *App) deletionSnapshot() map[client.SessionKey]struct{} {
 	return deleting
 }
 
+func (a *App) activeSessionInDeletionTree(key client.SessionKey, sess client.Session) bool {
+	for root := range a.deletionSnapshot() {
+		if root == key || (root.HostID == key.HostID && (sess.ParentSessionID == root.SessionID || sess.SideParentSessionID == root.SessionID)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) sessionDeletePending(key client.SessionKey) bool {
 	_, ok := a.deletingSignal.Get()[key]
 	return ok

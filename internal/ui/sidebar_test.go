@@ -53,6 +53,64 @@ type childSessionDeleteClient struct {
 	subs       map[uint64]func(client.Event)
 }
 
+type mainSideDeleteClient struct {
+	client.Client
+	side    client.Session
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *mainSideDeleteClient) parentAlive() bool {
+	for _, sess := range c.Client.Sessions(c.side.HostID, "") {
+		if sess.ID == c.side.SideParentSessionID {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *mainSideDeleteClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	if key == c.side.Key() {
+		if !c.parentAlive() {
+			return client.Session{}, nil, nil, client.ErrSessionNotFound
+		}
+		return c.side, nil, nil, nil
+	}
+	return c.Client.SessionDetail(key)
+}
+
+func (*mainSideDeleteClient) CreateSessionAt(context.Context, string, string, client.Provider, string, client.SessionLocation) (client.Session, error) {
+	return client.Session{}, client.ErrSessionNotFound
+}
+
+func (*mainSideDeleteClient) Worktrees(context.Context, string, string) ([]client.Worktree, error) {
+	return nil, nil
+}
+
+func (*mainSideDeleteClient) ListSideChats(context.Context, client.SessionKey) ([]client.Session, error) {
+	return nil, nil
+}
+
+func (c *mainSideDeleteClient) PanelDetail(key client.SessionKey) (client.Session, []client.Item, error) {
+	sess, items, _, err := c.SessionDetail(key)
+	return sess, items, err
+}
+
+func (c *mainSideDeleteClient) PanelSnapshot(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	return c.SessionDetail(key)
+}
+
+func (c *mainSideDeleteClient) DeleteSession(ctx context.Context, key client.SessionKey) error {
+	c.once.Do(func() { close(c.started) })
+	select {
+	case <-c.release:
+		return c.Client.DeleteSession(ctx, key)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func newChildSessionDeleteClient(base client.Client, child client.Session) *childSessionDeleteClient {
 	c := &childSessionDeleteClient{Client: base, child: child, childAlive: true, subs: make(map[uint64]func(client.Event)), started: make(chan struct{}), release: make(chan struct{})}
 	base.Subscribe(func(ev client.Event) {
@@ -237,6 +295,44 @@ func TestSidebarDeleteParentKeepsActiveChildUntilFallback(t *testing.T) {
 	}
 	close(c.release)
 	waitForUI(t, tt, time.Second, "child session deletion cleanup", func() bool {
+		savedMu.Lock()
+		lastSaved := len(saved) > 0 && saved[len(saved)-1] == (client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"})
+		savedMu.Unlock()
+		return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == "" && lastSaved
+	})
+}
+
+func TestSidebarDeleteMainWindowSideChatKeepsActiveUntilFallback(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	parent := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	side := client.Session{ID: "probe-main-side", HostID: parent.HostID, WorkspaceID: "ws-shoal", SideParentSessionID: parent.SessionID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "主窗口 side chat"}
+	c := &mainSideDeleteClient{Client: base, side: side, started: make(chan struct{}), release: make(chan struct{})}
+	var savedMu sync.Mutex
+	var saved []client.SessionKey
+	a := NewApp(c, Options{Lang: LangZH, SetLastSession: func(key client.SessionKey) error {
+		savedMu.Lock()
+		saved = append(saved, key)
+		savedMu.Unlock()
+		return nil
+	}})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	a.selectSession(side.Key(), false)
+	sess := a.activeSess.Peek()
+	sess.Draft = ""
+	a.activeSess.Set(sess)
+	a.draft.Set("未发送的文字")
+	tt.Frame()
+
+	a.deleteSession(parent)
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	close(c.release)
+	waitForUI(t, tt, time.Second, "main side chat deletion cleanup", func() bool {
 		savedMu.Lock()
 		lastSaved := len(saved) > 0 && saved[len(saved)-1] == (client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"})
 		savedMu.Unlock()
