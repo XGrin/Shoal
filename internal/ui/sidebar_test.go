@@ -41,6 +41,80 @@ func (c *singleSessionDeleteClient) Sessions(hostID, workspaceID string) []clien
 	return nil
 }
 
+type childSessionDeleteClient struct {
+	client.Client
+	child      client.Session
+	started    chan struct{}
+	release    chan struct{}
+	once       sync.Once
+	mu         sync.Mutex
+	childAlive bool
+	nextSub    uint64
+	subs       map[uint64]func(client.Event)
+}
+
+func newChildSessionDeleteClient(base client.Client, child client.Session) *childSessionDeleteClient {
+	c := &childSessionDeleteClient{Client: base, child: child, childAlive: true, subs: make(map[uint64]func(client.Event)), started: make(chan struct{}), release: make(chan struct{})}
+	base.Subscribe(func(ev client.Event) {
+		c.mu.Lock()
+		if ev.Kind == client.EventHostChanged && ev.HostID == child.HostID {
+			c.childAlive = false
+		}
+		callbacks := make([]func(client.Event), 0, len(c.subs))
+		for _, fn := range c.subs {
+			callbacks = append(callbacks, fn)
+		}
+		c.mu.Unlock()
+		for _, fn := range callbacks {
+			fn(ev)
+		}
+	})
+	return c
+}
+
+func (c *childSessionDeleteClient) Hosts() []client.Host { return c.Client.Hosts() }
+
+func (c *childSessionDeleteClient) Sessions(hostID, workspaceID string) []client.Session {
+	list := c.Client.Sessions(hostID, workspaceID)
+	c.mu.Lock()
+	childAlive := c.childAlive
+	c.mu.Unlock()
+	if childAlive && hostID == c.child.HostID && (workspaceID == "" || workspaceID == c.child.WorkspaceID) {
+		list = append(list, c.child)
+	}
+	return list
+}
+
+func (c *childSessionDeleteClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	if key == c.child.Key() {
+		return c.child, nil, nil, nil
+	}
+	return c.Client.SessionDetail(key)
+}
+
+func (c *childSessionDeleteClient) Subscribe(fn func(client.Event)) func() {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	c.subs[id] = fn
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		delete(c.subs, id)
+		c.mu.Unlock()
+	}
+}
+
+func (c *childSessionDeleteClient) DeleteSession(ctx context.Context, key client.SessionKey) error {
+	c.once.Do(func() { close(c.started) })
+	select {
+	case <-c.release:
+		return c.Client.DeleteSession(ctx, key)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (c *blockingDeleteClient) DeleteSession(ctx context.Context, key client.SessionKey) error {
 	c.once.Do(func() { close(c.started) })
 	select {
@@ -131,6 +205,43 @@ func TestSidebarDeleteActiveSessionRestoresSelection(t *testing.T) {
 	if got, want := a.permission.Peek(), string(a.activeSess.Peek().PermissionMode); got != want {
 		t.Fatalf("permission after fallback = %q, want %q", got, want)
 	}
+}
+
+func TestSidebarDeleteParentKeepsActiveChildUntilFallback(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{})
+	parent := client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}
+	child := client.Session{ID: "probe-child", HostID: parent.HostID, WorkspaceID: "ws-shoal", ParentSessionID: parent.SessionID, Provider: client.ProviderCodex, State: client.SessionIdle, Title: "子会话"}
+	c := newChildSessionDeleteClient(base, child)
+	var savedMu sync.Mutex
+	var saved []client.SessionKey
+	a := NewApp(c, Options{Lang: LangZH, SetLastSession: func(key client.SessionKey) error {
+		savedMu.Lock()
+		saved = append(saved, key)
+		savedMu.Unlock()
+		return nil
+	}})
+	a.selectSession(child.Key(), false)
+	sess := a.activeSess.Peek()
+	sess.Draft = ""
+	a.activeSess.Set(sess)
+	a.draft.Set("未发送的文字")
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.deleteSession(parent)
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("DeleteSession did not start in the background")
+	}
+	close(c.release)
+	waitForUI(t, tt, time.Second, "child session deletion cleanup", func() bool {
+		savedMu.Lock()
+		lastSaved := len(saved) > 0 && saved[len(saved)-1] == (client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"})
+		savedMu.Unlock()
+		return a.activeKey.Peek().SessionID == "sess-shoal-ui" && a.draft.Peek() == "" && lastSaved
+	})
 }
 
 func TestSidebarDeleteLastSessionRestoresDraftPage(t *testing.T) {

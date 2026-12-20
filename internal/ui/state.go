@@ -452,13 +452,7 @@ func (a *App) runAsync(work func() func()) {
 }
 
 func (a *App) updateDeletingSignal() {
-	a.deleteMu.Lock()
-	deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
-	for pending := range a.deletingSessions {
-		deleting[pending] = struct{}{}
-	}
-	a.deleteMu.Unlock()
-	a.deletingSignal.Set(deleting)
+	a.deletingSignal.Set(a.deletionSnapshot())
 }
 
 func (a *App) deletionSnapshot() map[client.SessionKey]struct{} {
