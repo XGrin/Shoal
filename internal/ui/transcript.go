@@ -200,13 +200,24 @@ func (a *App) transcriptPane(mode layoutMode) {
 						if n < 2 || rows[n-1] != a.runwayRow {
 							return nil
 						}
-						if n >= 3 && rows[n-2] == a.pendingThinkRow && rows[n-3].kind == client.ItemThinking && rows[n-3].group != nil && !rows[n-3].group.folding.Get() {
-							return rows[n-3]
+						if n >= 3 && rows[n-2] == a.pendingThinkRow {
+							prev := rows[n-3]
+							if prev.kind == client.ItemAssistantMessage ||
+								(prev.kind == client.ItemThinking && prev.group != nil && !prev.group.folding.Get()) {
+								return prev
+							}
 						}
 						if rows[n-2].kind != client.ItemAssistantMessage {
 							return nil
 						}
 						return rows[n-2]
+					})
+					stretchWithProgress := myui.NewMemo(func() bool {
+						if stretchRow.Get() == nil {
+							return false
+						}
+						rows := visibleRows.Get()
+						return len(rows) >= 3 && rows[len(rows)-2] == a.pendingThinkRow
 					})
 					metrics.riseRunwayH = func() float32 {
 						if stretchRow.Get() != nil {
@@ -218,8 +229,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 					list := myui.List(visibleRows.Get, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
 						if r == a.pendingThinkRow {
 							myui.Show(func() bool {
-								row := stretchRow.Get()
-								return row == nil || row.kind != client.ItemThinking
+								return !stretchWithProgress.Get()
 							}, func() { a.renderTranscriptRow(r, metrics, mode) })
 						} else if r.kind == client.ItemAssistantMessage || r.kind == client.ItemThinking {
 							myui.Column().Style(s.Width(s.Fill), s.MinHeight(func() float32 {
@@ -227,7 +237,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 									return 0
 								}
 								if space := currentRiseRunwayH(); space > 0 {
-									if r.kind == client.ItemThinking {
+									if stretchWithProgress.Get() {
 										return r.measuredH + a.pendingThinkRow.measuredH + space
 									}
 									return r.measuredH + space
@@ -235,9 +245,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 								return 0
 							})).Children(func() {
 								a.renderTranscriptRow(r, metrics, mode)
-								if r.kind == client.ItemThinking {
-									myui.Show(func() bool { return stretchRow.Get() == r }, func() { a.renderTranscriptRow(a.pendingThinkRow, metrics, mode) })
-								}
+								myui.Show(func() bool { return stretchRow.Get() == r && stretchWithProgress.Get() }, func() { a.renderTranscriptRow(a.pendingThinkRow, metrics, mode) })
 							})
 						} else {
 							a.renderTranscriptRow(r, metrics, mode)
@@ -890,18 +898,32 @@ func (a *App) renderTurnProgress() {
 		}
 		return max(0, int(now.Get().Sub(start).Seconds()))
 	}
-	myui.Row().Style(s.Height(26), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-		thinkingSpinner()
-		myui.DynamicOn(func() string { return workingWord(elapsed(), a.lang.Get()) }, func(word string) {
-			letters := []rune(word)
-			myui.Row().Style(s.Direction(s.Horizontal), s.Overflow(s.Clip)).Label(word).Children(func() {
-				for i, ch := range letters {
-					delay := 165 * time.Millisecond * time.Duration(i) / time.Duration(max(1, len(letters)-1))
-					myui.Text(string(ch)).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.Enter(s.Y(4.55), s.Scale(.6), s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 550 * time.Millisecond, Delay: delay, Ease: myui.CubicBezier(.22, 1, .36, 1)}}))
-				}
-			})
+	phaseLabel := func() string {
+		p := a.activeTurnPhase()
+		if text := phaseText(p.kind, p.count, a.lang.Get()); text != "" {
+			return text
+		}
+		return phaseText(phaseThinking, 0, a.lang.Get())
+	}
+	myui.Row().Style(s.Width(s.Fill), s.Height(26), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+		myui.DynamicOn(func() bool { return a.activeTurnPhase().kind == phaseWaitingApproval }, func(waitingApproval bool) {
+			if waitingApproval {
+				glyph(icStatusApproval, 15, s.Palette.Warning)
+				return
+			}
+			thinkingSpinner()
 		})
-		myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(s.FontSize(13), s.TextColor(colTextTertiary))
+		myui.DynamicOn(phaseLabel, func(label string) {
+			myui.Text(label).Style(
+				s.FontSize(13), s.TextColor(colTextSecondary),
+				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+				s.Enter(s.Y(3), s.Opacity(0)),
+				myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.22, 1, .36, 1)}}),
+			)
+		})
+		myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(
+			s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true), s.MaxLines(1),
+		)
 	})
 }
 

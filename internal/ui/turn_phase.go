@@ -1,0 +1,295 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/XGrin/Shoal/internal/client"
+)
+
+type toolClass uint8
+
+const (
+	toolClassOther toolClass = iota
+	toolClassCommand
+	toolClassRead
+	toolClassEdit
+	toolClassSearch
+)
+
+// Single classification table shared across Category and Name lookups.
+var toolClassTable = map[string]toolClass{
+	// Command execution
+	"execute":  toolClassCommand,
+	"shell":    toolClassCommand,
+	"bash":     toolClassCommand,
+	"exec":     toolClassCommand,
+	"command":  toolClassCommand,
+	"run":      toolClassCommand,
+	"terminal": toolClassCommand,
+
+	// File reads
+	"read":      toolClassRead,
+	"read_file": toolClassRead,
+	"readfile":  toolClassRead,
+	"view":      toolClassRead,
+	"view_file": toolClassRead,
+	"file_read": toolClassRead,
+	"open_file": toolClassRead,
+	"cat":       toolClassRead,
+
+	// File edits / writes
+	"edit":               toolClassEdit,
+	"write":              toolClassEdit,
+	"edit_file":          toolClassEdit,
+	"write_file":         toolClassEdit,
+	"writefile":          toolClassEdit,
+	"patch":              toolClassEdit,
+	"apply_patch":        toolClassEdit,
+	"str_replace":        toolClassEdit,
+	"str_replace_editor": toolClassEdit,
+	"multiedit":          toolClassEdit,
+	"multi_edit":         toolClassEdit,
+	"notebookedit":       toolClassEdit,
+	"notebook_edit":      toolClassEdit,
+	"create_file":        toolClassEdit,
+	"delete_file":        toolClassEdit,
+	"delete":             toolClassEdit,
+	"move":               toolClassEdit,
+	"file_edit":          toolClassEdit,
+	"file_write":         toolClassEdit,
+
+	// Search / listing
+	"search":                toolClassSearch,
+	"grep":                  toolClassSearch,
+	"glob":                  toolClassSearch,
+	"find":                  toolClassSearch,
+	"rg":                    toolClassSearch,
+	"ripgrep":               toolClassSearch,
+	"ls":                    toolClassSearch,
+	"list_dir":              toolClassSearch,
+	"websearch":             toolClassSearch,
+	"web_search":            toolClassSearch,
+	"grep_search":           toolClassSearch,
+	"find_files":            toolClassSearch,
+	"find_by_name":          toolClassSearch,
+	"code_search":           toolClassSearch,
+	"shoal_sessions_search": toolClassSearch,
+}
+
+// classifyTool maps a tool call to a user-facing phase bucket: an explicit Command
+// always counts as command execution; otherwise Category is checked before Name.
+func classifyTool(tc client.ToolCall) toolClass {
+	if strings.TrimSpace(tc.Command) != "" {
+		return toolClassCommand
+	}
+	if cls := toolClassTable[strings.ToLower(strings.TrimSpace(tc.Category))]; cls != toolClassOther {
+		return cls
+	}
+	return toolClassTable[strings.ToLower(strings.TrimSpace(tc.Name))]
+}
+
+type turnPhaseKind uint8
+
+const (
+	phaseNone turnPhaseKind = iota
+	phaseWaitingApproval
+	phaseWaitingSubagents
+	phaseRunningCommands
+	phaseReadingFiles
+	phaseEditingFiles
+	phaseSearching
+	phaseUsingTools
+	phaseReplying
+	phaseThinking
+)
+
+type turnPhaseState struct {
+	kind         turnPhaseKind
+	count        int
+	interrupting bool
+}
+
+func rowMatchesActiveTurn(r *transcriptRow, sess client.Session) bool {
+	if sess.ActiveTurnID == "" {
+		return true
+	}
+	return r.turnID == sess.ActiveTurnID
+}
+
+// turnPhase derives the current turn's user-facing activity phase from existing
+// session, transcript, approval, and queue signals in strict priority order.
+func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptRow, waiting queueWait) turnPhaseState {
+	interrupting := waiting == queueInterrupting
+	if approval != nil || sess.State == client.SessionWaitingApproval {
+		return turnPhaseState{kind: phaseWaitingApproval, interrupting: interrupting}
+	}
+	if sess.State == client.SessionWaitingSubagents {
+		return turnPhaseState{kind: phaseWaitingSubagents, interrupting: interrupting}
+	}
+	if sess.State != client.SessionRunning {
+		return turnPhaseState{kind: phaseNone}
+	}
+
+	var counts [5]int
+	replying := false
+	for _, r := range rows {
+		if r == nil || !rowMatchesActiveTurn(r, sess) {
+			continue
+		}
+		switch r.kind {
+		case client.ItemToolCall:
+			if r.tool != nil {
+				tc := r.tool.Get()
+				if toolEffectiveStatus(tc) == client.ToolRunning {
+					counts[classifyTool(tc)]++
+				}
+			}
+		case client.ItemAssistantMessage:
+			if r.done != nil && !r.done.Get() {
+				replying = true
+			}
+		}
+	}
+
+	switch {
+	case counts[toolClassCommand] > 0:
+		return turnPhaseState{kind: phaseRunningCommands, count: counts[toolClassCommand], interrupting: interrupting}
+	case counts[toolClassRead] > 0:
+		return turnPhaseState{kind: phaseReadingFiles, count: counts[toolClassRead], interrupting: interrupting}
+	case counts[toolClassEdit] > 0:
+		return turnPhaseState{kind: phaseEditingFiles, count: counts[toolClassEdit], interrupting: interrupting}
+	case counts[toolClassSearch] > 0:
+		return turnPhaseState{kind: phaseSearching, count: counts[toolClassSearch], interrupting: interrupting}
+	case counts[toolClassOther] > 0:
+		return turnPhaseState{kind: phaseUsingTools, count: counts[toolClassOther], interrupting: interrupting}
+	case replying:
+		return turnPhaseState{kind: phaseReplying, interrupting: interrupting}
+	default:
+		return turnPhaseState{kind: phaseThinking, interrupting: interrupting}
+	}
+}
+
+func (a *App) activeTurnPhase() turnPhaseState {
+	key := a.activeKey.Get()
+	a.compose.revision.Get()
+	waiting := a.compose.waiting[key]
+	if a.shellApp().appPrefs.Get().RunningSend == "steer" {
+		waiting = queueInterrupting
+	}
+	return turnPhase(a.activeSess.Get(), a.rows.Get(), a.pendingApproval(), waiting)
+}
+
+func phaseText(kind turnPhaseKind, n int, lang Lang) string {
+	switch kind {
+	case phaseWaitingApproval:
+		return [2]string{"等待你的授权", "Waiting for approval"}[lang]
+	case phaseWaitingSubagents:
+		return [2]string{"等待后台任务", "Waiting for background tasks"}[lang]
+	case phaseRunningCommands:
+		if lang == LangEN {
+			if n == 1 {
+				return "Running 1 command"
+			}
+			return fmt.Sprintf("Running %d commands", n)
+		}
+		return fmt.Sprintf("正在运行 %d 条命令", n)
+	case phaseReadingFiles:
+		if lang == LangEN {
+			if n == 1 {
+				return "Reading 1 file"
+			}
+			return fmt.Sprintf("Reading %d files", n)
+		}
+		return fmt.Sprintf("正在读取 %d 个文件", n)
+	case phaseEditingFiles:
+		if lang == LangEN {
+			if n == 1 {
+				return "Editing 1 file"
+			}
+			return fmt.Sprintf("Editing %d files", n)
+		}
+		return fmt.Sprintf("正在编辑 %d 个文件", n)
+	case phaseSearching:
+		return [2]string{"正在搜索", "Searching"}[lang]
+	case phaseUsingTools:
+		if lang == LangEN {
+			if n == 1 {
+				return "Using 1 tool"
+			}
+			return fmt.Sprintf("Using %d tools", n)
+		}
+		return fmt.Sprintf("正在使用 %d 个工具", n)
+	case phaseReplying:
+		return [2]string{"正在回复", "Replying"}[lang]
+	case phaseThinking:
+		return [2]string{"正在思考", "Thinking"}[lang]
+	default:
+		return ""
+	}
+}
+
+func composerPlaceholder(phase turnPhaseState, short bool, lang Lang) string {
+	cp := stringsFor(lang)
+	switch phase.kind {
+	case phaseNone:
+		if short {
+			return cp.ComposerHintShort
+		}
+		return cp.ComposerHint
+	case phaseWaitingApproval:
+		if lang == LangEN {
+			if short {
+				return "Approve above, or reply"
+			}
+			return "Handle approval above, or reply"
+		}
+		return "处理上方授权，或直接回复"
+	case phaseWaitingSubagents:
+		if short {
+			return [2]string{"回复…", "Reply…"}[lang]
+		}
+		return [2]string{"回复… · Esc 停止", "Reply… · Esc to stop"}[lang]
+	default:
+		if phase.interrupting {
+			if short {
+				return [2]string{"立即发送 · 打断当前回合", "Send now · interrupts turn"}[lang]
+			}
+			return [2]string{"立即发送 · 打断当前回合 · Esc 停止", "Send now · interrupts turn · Esc to stop"}[lang]
+		}
+		if short {
+			return [2]string{"排队一条消息", "Queue a message"}[lang]
+		}
+		return [2]string{"排队一条消息 · Esc 停止", "Queue a message · Esc to stop"}[lang]
+	}
+}
+
+func phaseSessionState(kind turnPhaseKind, fallback client.SessionState) client.SessionState {
+	switch kind {
+	case phaseWaitingApproval:
+		return client.SessionWaitingApproval
+	case phaseWaitingSubagents:
+		return client.SessionWaitingSubagents
+	case phaseNone:
+		return fallback
+	default:
+		return client.SessionRunning
+	}
+}
+
+// sidebarRowTooltipStatus resolves the hover tooltip text and icon state for a
+// desktop sidebar row without adding inline text that crowds the session title.
+// The active session uses the detailed turnPhase copy; other sessions keep the
+// coarse sidebarRowStatus state.
+func (a *App) sidebarRowTooltipStatus(key client.SessionKey, effState client.SessionState, cp copySet, lang Lang) (string, client.SessionState) {
+	if a.activeKey.Get() == key {
+		p := a.activeTurnPhase()
+		if t := phaseText(p.kind, p.count, lang); t != "" {
+			return t, phaseSessionState(p.kind, effState)
+		}
+	}
+	if effState != client.SessionIdle {
+		return sessionStatusText(cp, effState), effState
+	}
+	return "", client.SessionIdle
+}

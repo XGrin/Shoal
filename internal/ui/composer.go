@@ -212,7 +212,15 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							return
 						}
 						a.cargoView()
-						area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string { return a.str().ComposerHint })
+						area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string {
+							short := mode == layoutMobile
+							if !short {
+								if w := size.Get().Width; w > 0 && w < 420 {
+									short = true
+								}
+							}
+							return composerPlaceholder(a.activeTurnPhase(), short, a.lang.Get())
+						})
 						// Track the text inset as the editor opens and closes.
 						anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return textInset + (16-textInset)*progress.Get() }))
 						referenceKey := a.bindReferences(area)

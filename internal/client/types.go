@@ -186,6 +186,7 @@ type ToolCall struct {
 	AddedLines *int
 	ExitCode   *int
 	Name       string
+	Category   string
 	Summary    string
 	Status     ToolStatus
 	Duration   string

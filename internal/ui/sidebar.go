@@ -485,21 +485,28 @@ func (a *App) desktopSidebar() {
 								dest = ""
 							}
 							iconBtn(icArchive, tip, func() { a.placeSession(sKey, dest) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
-						} else if effState != client.SessionIdle {
-							myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
-								Tooltip(sessionStatusText(cp, effState)).
-								Children(func() {
-									agentStatusIcon(effState, 14)
-								})
-						} else if a.isUnread(sess) {
-							sidebarUnreadDot(lang, label)
-						} else if !editing.Get() && a.hasDraft(sKey) {
-							sidebarDraftBadge(lang)
-						} else {
-							myui.Text(func() string {
-								return formatSessionElapsed(sess, elapsedClock.Get(), lang)
-							}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+							return
 						}
+						statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)
+						if statusState != client.SessionIdle {
+							myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+								Tooltip(statusText).
+								Children(func() {
+									agentStatusIcon(statusState, 14)
+								})
+							return
+						}
+						if a.isUnread(sess) {
+							sidebarUnreadDot(lang, label)
+							return
+						}
+						if !editing.Get() && a.hasDraft(sKey) {
+							sidebarDraftBadge(lang)
+							return
+						}
+						myui.Text(func() string {
+							return formatSessionElapsed(sess, elapsedClock.Get(), lang)
+						}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
 					})
 				})
 			})
