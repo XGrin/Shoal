@@ -451,6 +451,31 @@ func (a *App) runAsync(work func() func()) {
 	}()
 }
 
+func (a *App) updateDeletingSignal() {
+	a.deleteMu.Lock()
+	deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
+	for pending := range a.deletingSessions {
+		deleting[pending] = struct{}{}
+	}
+	a.deleteMu.Unlock()
+	a.deletingSignal.Set(deleting)
+}
+
+func (a *App) deletionSnapshot() map[client.SessionKey]struct{} {
+	a.deleteMu.Lock()
+	defer a.deleteMu.Unlock()
+	deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
+	for pending := range a.deletingSessions {
+		deleting[pending] = struct{}{}
+	}
+	return deleting
+}
+
+func (a *App) sessionDeletePending(key client.SessionKey) bool {
+	_, ok := a.deletingSignal.Get()[key]
+	return ok
+}
+
 func (a *App) refreshDirectory() {
 	if a.lane != nil {
 		return

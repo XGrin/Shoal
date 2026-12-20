@@ -343,10 +343,7 @@ func (a *App) desktopSidebar() {
 		render := func(v sidebarView, sess client.Session, section string, depth int, last bool) {
 			prefs, cp, lang, names, subs := v.prefs, v.cp, v.lang, v.names, v.subs
 			sKey := sess.Key()
-			deleting := func() bool {
-				_, ok := a.deletingSignal.Get()[sKey]
-				return ok
-			}()
+			deleting := a.sessionDeletePending(sKey)
 			busy := sidebarBusy(sess, subs[sKey]) || deleting
 			needsUser := sidebarNeedsUser(sess, v.needsApproval[sKey])
 			effState := sidebarRowStatus(sess, subs[sKey], v.needsApproval[sKey])

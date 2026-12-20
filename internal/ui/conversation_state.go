@@ -524,12 +524,8 @@ func (a *App) deleteSession(key client.SessionKey) {
 		return
 	}
 	a.deletingSessions[key] = struct{}{}
-	deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
-	for pending := range a.deletingSessions {
-		deleting[pending] = struct{}{}
-	}
 	a.deleteMu.Unlock()
-	a.deletingSignal.Set(deleting)
+	a.updateDeletingSignal()
 	sessions := slices.Clone(a.sessionsByH.Peek()[key.HostID])
 	a.runAsync(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -538,12 +534,8 @@ func (a *App) deleteSession(key client.SessionKey) {
 		return func() {
 			a.deleteMu.Lock()
 			delete(a.deletingSessions, key)
-			deleting := make(map[client.SessionKey]struct{}, len(a.deletingSessions))
-			for pending := range a.deletingSessions {
-				deleting[pending] = struct{}{}
-			}
 			a.deleteMu.Unlock()
-			a.deletingSignal.Set(deleting)
+			a.updateDeletingSignal()
 			if err != nil {
 				a.setClientErr(err)
 				return
@@ -737,6 +729,11 @@ func (a *App) applyEvent(ev client.Event) {
 		liveIDs := make(map[string]bool, len(a.sessionsByH.Peek()[ev.HostID]))
 		for _, s := range a.sessionsByH.Peek()[ev.HostID] {
 			liveIDs[s.ID] = true
+		}
+		for key := range a.deletionSnapshot() {
+			if key.HostID == ev.HostID {
+				liveIDs[key.SessionID] = true
+			}
 		}
 		a.pruneDeletedPanelSessions(ev.HostID, liveIDs)
 		keepIDs := make(map[string]bool, len(liveIDs))
