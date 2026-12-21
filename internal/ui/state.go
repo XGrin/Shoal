@@ -148,7 +148,6 @@ type App struct {
 	preparingLocation *myui.Signal[bool]
 	creatingSessions  map[sessionCreationTarget]bool
 	creatingRevision  *myui.Signal[int]
-	draftGeneration   uint64
 	activeKey         *myui.Signal[client.SessionKey]
 	activeSess        *myui.Signal[client.Session]
 	activeSeq         int64
@@ -211,6 +210,7 @@ type App struct {
 	autoSelecting               bool
 	sidebarRestoringSettings    bool
 	historyDraft                *homeDraft
+	homeDrafts                  map[string]*homeDraft // unsent new-session drafts by host, kept until sent or cleared
 	sidebarRows                 map[client.SessionKey]myui.Element
 	pendingSidebarScroll        client.SessionKey
 	sidebarScrollCancel         func()
@@ -357,6 +357,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		creatingRevision:     myui.NewSignal(0),
 		activeKey:            myui.NewSignal(client.SessionKey{}),
 		historyRevision:      myui.NewSignal(0),
+		homeDrafts:           make(map[string]*homeDraft),
 		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
 		rows:                 myui.NewSignalFunc[[]*transcriptRow](nil, nil),
 		rowByID:              make(map[string]*transcriptRow),

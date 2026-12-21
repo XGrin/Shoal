@@ -25,6 +25,7 @@
 - 遵循惯用 Go 的命名、错误处理和并发方式。注释用来说明原因及调用方依赖。修改范围围绕任务，修复指向根因，检查失败时保留真实错误和验证结果。
   - 状态机的进行中标记（如 `connecting`）若仅靠 `defer` 在解锁和 `emit` 事件之后清理，响应状态变更立即重试的调用方会命中旧标记被吞掉；应在提交成功/失败状态的同一把锁内（解锁与派发事件前）清理该标记，并为每次尝试递增代次（`gen++`），确保延迟 `defer` 不会误清后续尝试的状态。
   - `os/exec` 为 `cmd.Stderr`（`io.Writer`）启动独立拷贝协程且仅由 `cmd.Wait` 同步完成；子进程 stdout EOF 后读取 stderr 诊断尾部前须带超时等待 `ManagedProcess.Done()`（如 `StderrTail.Drain`），避免与 stderr 拷贝竞态丢掉崩溃详情。
+  - 打开中的新建会话草稿以 `activeHost` 为归属，离开时的 `retainHomeDraft` 据此保留；任何绕过 `beginDraft`/`mountSession` 切换主机的回退路径（如 `selectFallbackHostAfterRemoval`）必须先清掉旧主机的编辑器内容与 `historyDraft` 再改 `activeHost`，否则旧内容会被记到下一主机名下。草稿在用户已切走后变成会话的每条发送路径（原地 `replaceDraftWithSnapshot` 之外的异步建会话、`sendAtLocation`）都要走 `retireSentDraft`，否则已发送文字会经保留项或后退重现。
 
 ### 复用外部项目代码
 

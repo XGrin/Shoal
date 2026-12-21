@@ -95,6 +95,11 @@ func (a *App) runComposerCommand(text string) bool {
 		a.modelPickerTab.Set(a.provider.Peek())
 		a.modelMenuOpen.Set(true)
 	case "/new":
+		if a.activeKey.Peek().SessionID == "" && a.lane == nil {
+			// The host keeps its unsent draft until cleared; /new clears all of it.
+			a.compose.chats.Set(nil)
+			a.compose.files.Set(nil)
+		}
 		a.draft.Set("")
 		if a.lane != nil {
 			a.lane.panel.openDraftSideChatTab()

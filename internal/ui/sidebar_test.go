@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1771,7 +1772,11 @@ func TestHistorySkipsDuplicateAndRestoresDraftShortcut(t *testing.T) {
 	first := a.activeKey.Peek()
 	a.createSession(first.HostID, "", false)
 	a.draft.Set("第一份草稿")
+	// The host keeps one new-session draft, so entering it again shows the same text.
 	a.createSession(first.HostID, "", false)
+	if a.draft.Peek() != "第一份草稿" {
+		t.Fatalf("re-entering the draft lost its text: %q", a.draft.Peek())
+	}
 	a.draft.Set("第二份草稿")
 	tt.Key(myui.Cmd, myui.KeyComma)
 	settleFrames(tt)
@@ -1785,13 +1790,212 @@ func TestHistorySkipsDuplicateAndRestoresDraftShortcut(t *testing.T) {
 	}
 	a.sidebarBack = append(a.sidebarBack, a.currentRoute())
 	back()
-	if a.draft.Peek() != "第一份草稿" {
-		t.Fatal("duplicate history entry blocked previous draft")
+	if a.activeKey.Peek() != first {
+		t.Fatal("duplicate history entry blocked the session behind the draft")
+	}
+	a.createSession(first.HostID, "", false)
+	if a.draft.Peek() != "第二份草稿" {
+		t.Fatalf("draft not restored after leaving settings history: %q", a.draft.Peek())
 	}
 	a.locationMenuOpen.Set(true)
 	back()
 	if a.activeKey.Peek() != first || a.locationMenuOpen.Peek() {
 		t.Fatal("session restored with draft location picker")
+	}
+}
+
+func TestNewSessionDraftRestoredOnReenter(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	first := a.activeKey.Peek()
+	a.createSession(first.HostID, "", false)
+	a.draft.Set("未发送的内容")
+	a.compose.files.Set([]protocol.Attachment{{Name: "notes.txt", MIME: protocol.FileMIME, Data: []byte("notes")}})
+	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: first.HostID, SessionID: "sess-codex-stream"}, token: "@Codex"}})
+	a.provider.Set(string(client.ProviderCodex))
+	a.model.Set("gpt-5.4-mini")
+	a.permission.Set(string(client.PermWorkspaceWrite))
+	a.reasoningEffort.Set(1)
+	a.selectSession(first, false)
+	if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 {
+		t.Fatal("leaving the draft left it in the session's composer")
+	}
+	a.createSession(first.HostID, "", false)
+	if a.draft.Peek() != "未发送的内容" || len(a.compose.files.Peek()) != 1 || len(a.compose.chats.Peek()) != 1 {
+		t.Fatalf("draft not restored: text=%q files=%d chats=%d", a.draft.Peek(), len(a.compose.files.Peek()), len(a.compose.chats.Peek()))
+	}
+	if p, m, perm, effort := a.provider.Peek(), a.model.Peek(), a.permission.Peek(), a.reasoningEffort.Peek(); p != string(client.ProviderCodex) || m != "gpt-5.4-mini" || perm != string(client.PermWorkspaceWrite) || effort != 1 {
+		t.Fatalf("composer selections not restored: %s/%s %q effort=%v", p, m, perm, effort)
+	}
+	// The re-entered draft is the one already in history, so one back reaches the session.
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	if a.activeKey.Peek() != first {
+		t.Fatalf("back from the re-entered draft landed on %+v, want %+v", a.activeKey.Peek(), first)
+	}
+}
+
+func TestNewSessionDraftKeptPerHost(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	local, remote := first.HostID, "nas-linux"
+	a.createSession(local, "", false)
+	a.draft.Set("本机草稿")
+	a.selectSession(first, false)
+	a.createSession(remote, "", false)
+	if a.draft.Peek() != "" {
+		t.Fatalf("local draft shown on the remote host: %q", a.draft.Peek())
+	}
+	a.draft.Set("远程草稿")
+	a.selectSession(first, false)
+	a.createSession(local, "", false)
+	if a.draft.Peek() != "本机草稿" {
+		t.Fatalf("local draft lost after visiting the remote host: %q", a.draft.Peek())
+	}
+	a.selectSession(first, false)
+	a.createSession(remote, "", false)
+	if a.draft.Peek() != "远程草稿" {
+		t.Fatalf("remote draft lost after visiting the local host: %q", a.draft.Peek())
+	}
+	if got := a.homeDrafts[local]; got == nil || got.text != "本机草稿" {
+		t.Fatalf("local draft not kept: %+v", got)
+	}
+}
+
+func TestNewSessionDraftDroppedWhenClearedOrSent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		clear func(a *App)
+	}{
+		{"cleared", func(a *App) {
+			a.draft.Set("")
+			a.compose.files.Set(nil)
+		}},
+		{"sent", func(a *App) {
+			a.sendMessage()
+			if a.activeKey.Peek().SessionID == "" {
+				t.Fatal("sending from the draft did not create a session")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewApp(client.NewMockClient(client.MockOptions{InstantStreaming: true}), Options{Lang: LangZH})
+			first := a.activeKey.Peek()
+			a.createSession(first.HostID, "", false)
+			a.draft.Set("草稿内容")
+			tc.clear(a)
+			a.selectSession(first, false)
+			a.createSession(first.HostID, "", false)
+			if a.draft.Peek() != "" {
+				t.Fatalf("%s draft came back: %q", tc.name, a.draft.Peek())
+			}
+		})
+	}
+}
+
+// Removing a host drops only its own data: the next host's kept draft comes back intact.
+func TestNewSessionDraftSurvivesRemovingOtherHost(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	first := a.activeKey.Peek()
+	local, remote := first.HostID, "nas-linux"
+	a.createSession(local, "", false)
+	a.draft.Set("本机草稿")
+	a.compose.files.Set([]protocol.Attachment{{Name: "local.txt", MIME: protocol.FileMIME, Data: []byte("local")}})
+	a.selectSession(first, false)
+	a.createSession(remote, "", false)
+	a.draft.Set("远程草稿")
+	a.hosts.Set(slices.DeleteFunc(slices.Clone(a.hosts.Peek()), func(h client.Host) bool { return h.ID == remote }))
+	workspaces := maps.Clone(a.workspacesByH.Peek())
+	delete(workspaces, remote)
+	a.workspacesByH.Set(workspaces)
+	sessions := maps.Clone(a.sessionsByH.Peek())
+	delete(sessions, remote)
+	a.sessionsByH.Set(sessions)
+	delete(a.homeDrafts, remote)
+	a.selectFallbackHostAfterRemoval(remote, false)
+	settleFrames(tt)
+	a.createSession(local, "", false)
+	if files := a.compose.files.Peek(); a.draft.Peek() != "本机草稿" || len(files) != 1 || files[0].Name != "local.txt" {
+		t.Fatalf("local draft replaced by the removed host's: text=%q files=%d", a.draft.Peek(), len(files))
+	}
+}
+
+// A project group's + targets that project and the no-project group's + targets no project,
+// each with the host's kept text; the generic entry returns the draft to its own target.
+func TestNewSessionDraftHonorsExplicitTarget(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	host, other := first.HostID, "ws-infra"
+	a.createSession(host, "", false)
+	a.draft.Set("草稿")
+	a.draftLocation.Set(client.SessionLocation{NewWorktree: true})
+	a.selectSession(first, false)
+	a.createSession(host, other, false)
+	if ws, loc := a.draftWorkspaceID.Peek(), a.draftLocation.Peek(); ws != other || loc.NewWorktree || a.draft.Peek() != "草稿" {
+		t.Fatalf("project + targeted %q %+v with text %q, want %s at its default with the kept text", ws, loc, a.draft.Peek(), other)
+	}
+	a.draftWithoutProject(host, false)
+	if ws, loc := a.draftWorkspaceID.Peek(), a.draftLocation.Peek(); ws != "" || !loc.NoProject || a.draft.Peek() != "草稿" {
+		t.Fatalf("no-project + targeted %q %+v, want no project with the kept text", ws, loc)
+	}
+	a.selectSession(first, false)
+	a.createSession(host, "", false)
+	if ws, loc := a.draftWorkspaceID.Peek(), a.draftLocation.Peek(); ws != "" || !loc.NoProject || a.draft.Peek() != "草稿" {
+		t.Fatalf("generic entry lost the draft's own target: %q %+v text %q", ws, loc, a.draft.Peek())
+	}
+	a.createSession(host, other, false)
+	a.draftLocation.Set(client.SessionLocation{NewWorktree: true})
+	a.selectSession(first, false)
+	a.createSession(host, other, false)
+	if ws, loc := a.draftWorkspaceID.Peek(), a.draftLocation.Peek(); ws != other || !loc.NewWorktree || a.draft.Peek() != "草稿" {
+		t.Fatalf("+ on the draft's own project dropped its location: %q %+v text %q", ws, loc, a.draft.Peek())
+	}
+}
+
+// The generic entry resolves the kept draft's project and location from its latest state in
+// one go, after the open page retargeted it.
+func TestGenericEntryUsesLatestDraftTarget(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	host, other := first.HostID, "ws-infra"
+	a.createSession(host, "", false)
+	a.draft.Set("草稿")
+	a.compose.files.Set([]protocol.Attachment{{Name: "mine.txt", MIME: protocol.FileMIME, Data: []byte("mine")}})
+	a.selectSession(first, false)
+	a.createSession(host, other, false)
+	a.draftLocation.Set(client.SessionLocation{WorktreePath: "/infra/worktree"})
+	a.createSession(host, "", false)
+	if gotHost, ws, loc := a.draftTargetPeek(); gotHost != host || ws != other || loc.WorktreePath != "/infra/worktree" {
+		t.Fatalf("generic entry mixed targets: %s %q %+v, want %s %s /infra/worktree", gotHost, ws, loc, host, other)
+	}
+	if files := a.compose.files.Peek(); a.draft.Peek() != "草稿" || len(files) != 1 {
+		t.Fatalf("draft content lost: text=%q files=%d", a.draft.Peek(), len(files))
+	}
+}
+
+// A host without projects still returns its kept no-project draft from the generic entry.
+func TestGenericEntryRestoresNoProjectDraftWithoutProjects(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	host := first.HostID
+	a.draftWithoutProject(host, false)
+	a.draft.Set("无项目草稿")
+	a.compose.files.Set([]protocol.Attachment{{Name: "mine.txt", MIME: protocol.FileMIME, Data: []byte("mine")}})
+	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: host, SessionID: "sess-codex-stream"}, token: "@Codex"}})
+	a.selectSession(first, false)
+	workspaces := maps.Clone(a.workspacesByH.Peek())
+	workspaces[host] = nil
+	a.workspacesByH.Set(workspaces)
+	a.createSession(host, "", false)
+	if a.paletteOpen.Peek() || a.activeKey.Peek().SessionID != "" {
+		t.Fatalf("project picker opened instead of the kept no-project draft: palette=%v active=%+v", a.paletteOpen.Peek(), a.activeKey.Peek())
+	}
+	if loc := a.draftLocation.Peek(); !loc.NoProject || a.draftWorkspaceID.Peek() != "" || a.draft.Peek() != "无项目草稿" || len(a.compose.files.Peek()) != 1 || len(a.compose.chats.Peek()) != 1 {
+		t.Fatalf("no-project draft not restored: workspace=%q location=%+v text=%q files=%d chats=%d", a.draftWorkspaceID.Peek(), loc, a.draft.Peek(), len(a.compose.files.Peek()), len(a.compose.chats.Peek()))
 	}
 }
 
