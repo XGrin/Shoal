@@ -97,7 +97,10 @@ type PairedCredential struct {
 	Label     string
 	CreatedAt time.Time
 	RevokedAt *time.Time
-	Online    bool
+	// TerminalEnabled reports whether the device may open terminals on this Engine. A
+	// device starts without the right; the local admin grants it per device.
+	TerminalEnabled bool
+	Online          bool
 }
 
 // PairingCodeResult returns a one-click copyable pairing code and its issued credential metadata.
@@ -117,6 +120,9 @@ type HostSharingManager interface {
 	CreatePairingCode(ctx context.Context, hostID, label string) (PairingCodeResult, error)
 	ListPairedCredentials(ctx context.Context, hostID string) ([]PairedCredential, error)
 	RevokePairedCredential(ctx context.Context, hostID, credentialID string) error
+	// SetPairedCredentialTerminal grants or withdraws a paired device's right to open
+	// terminals on the host and returns the credential as stored.
+	SetPairedCredentialTerminal(ctx context.Context, hostID, credentialID string, enabled bool) (PairedCredential, error)
 }
 
 // ProviderManager is optionally implemented by EngineClient so Settings -> Agent can

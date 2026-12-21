@@ -27,13 +27,19 @@ type Client struct {
 	nextID  atomic.Int64
 
 	mu      sync.Mutex
-	pending map[int64]chan rpcResult
+	pending map[int64]pendingCall
 	closed  bool
 
 	events chan protocol.SessionEvent
+	terms  chan protocol.TerminalNotification
 	done   chan struct{}
 	ctx    context.Context
 	cancel context.CancelFunc
+}
+
+type pendingCall struct {
+	ch      chan rpcResult
+	onReply func(connCtx context.Context, raw json.RawMessage, err error)
 }
 
 type rpcResult struct {
@@ -65,23 +71,34 @@ func DialWithOptions(ctx context.Context, wsURL string, opts DialOptions) (*Clie
 		return nil, classifyDialError(err, resp)
 	}
 	ws.SetReadLimit(MaxFrameBytes)
+	return newClient(ws), nil
+}
 
+// newClient wraps an authenticated WebSocket with the Client's readers and channels.
+func newClient(ws *websocket.Conn) *Client {
 	connCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		ws:      ws,
-		pending: make(map[int64]chan rpcResult),
+		pending: make(map[int64]pendingCall),
 		events:  make(chan protocol.SessionEvent, 256),
+		terms:   make(chan protocol.TerminalNotification, 256),
 		done:    make(chan struct{}),
 		ctx:     connCtx,
 		cancel:  cancel,
 	}
 	go c.readLoop()
-	return c, nil
+	return c
 }
 
 // Events returns the channel of incoming session.event notifications.
 func (c *Client) Events() <-chan protocol.SessionEvent {
 	return c.events
+}
+
+// TerminalEvents returns the channel of terminal.output and terminal.exited notifications for
+// every terminal this client opened or reattached to. They are transient and not part of Events.
+func (c *Client) TerminalEvents() <-chan protocol.TerminalNotification {
+	return c.terms
 }
 
 // Done is closed when the underlying WebSocket connection terminates.
@@ -97,6 +114,10 @@ func (c *Client) Close() error {
 
 // Call invokes any JSON-RPC 2.0 method and decodes its result into out (if non-nil).
 func (c *Client) Call(ctx context.Context, method string, params, out any) error {
+	return c.call(ctx, method, params, out, nil)
+}
+
+func (c *Client) call(ctx context.Context, method string, params, out any, onReply func(connCtx context.Context, raw json.RawMessage, err error)) error {
 	id := c.nextID.Add(1)
 	ch := make(chan rpcResult, 1)
 
@@ -105,7 +126,7 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		c.mu.Unlock()
 		return errors.New("rpc client closed")
 	}
-	c.pending[id] = ch
+	c.pending[id] = pendingCall{ch: ch, onReply: onReply}
 	c.mu.Unlock()
 
 	// Marshal the request once so large attachments do not require a second base64 buffer.
@@ -217,6 +238,56 @@ func (c *Client) ListTokens(ctx context.Context) ([]protocol.Credential, error) 
 
 func (c *Client) RevokeToken(ctx context.Context, credentialID string) error {
 	return c.Call(ctx, protocol.MethodAuthTokenRevoke, protocol.TokenRevokeParams{CredentialID: credentialID}, nil)
+}
+
+// SetCredentialTerminal grants or withdraws a paired device's right to open terminals.
+func (c *Client) SetCredentialTerminal(ctx context.Context, credentialID string, enabled bool) (protocol.Credential, error) {
+	var out protocol.Credential
+	err := c.Call(ctx, protocol.MethodAuthCredentialTerminalSet, protocol.CredentialTerminalSetParams{
+		CredentialID: credentialID,
+		Enabled:      enabled,
+	}, &out)
+	return out, err
+}
+
+// OpenTerminal starts an Engine-hosted terminal, or with params.TerminalID set reattaches to
+// one this credential opened before. Output and exit arrive on TerminalEvents.
+func (c *Client) OpenTerminal(ctx context.Context, params protocol.TerminalOpenParams) (protocol.TerminalOpenResult, error) {
+	var out protocol.TerminalOpenResult
+	err := c.Call(ctx, protocol.MethodTerminalOpen, params, &out)
+	return out, err
+}
+
+// OpenTerminalWithHook is OpenTerminal with a callback invoked on the reader loop as soon as
+// the reply frame is read, before any subsequent WebSocket frame is read. This lets the
+// caller synchronize TerminalEvents notifications that arrived before the reply with those
+// that arrive after it.
+func (c *Client) OpenTerminalWithHook(ctx context.Context, params protocol.TerminalOpenParams, onReply func(connCtx context.Context, res protocol.TerminalOpenResult, err error)) (protocol.TerminalOpenResult, error) {
+	var out protocol.TerminalOpenResult
+	var hook func(context.Context, json.RawMessage, error)
+	if onReply != nil {
+		hook = func(connCtx context.Context, raw json.RawMessage, err error) {
+			var res protocol.TerminalOpenResult
+			if err == nil && len(raw) > 0 {
+				err = json.Unmarshal(raw, &res)
+			}
+			onReply(connCtx, res, err)
+		}
+	}
+	err := c.call(ctx, protocol.MethodTerminalOpen, params, &out, hook)
+	return out, err
+}
+
+func (c *Client) WriteTerminal(ctx context.Context, terminalID string, data []byte) error {
+	return c.Call(ctx, protocol.MethodTerminalInput, protocol.TerminalInputParams{TerminalID: terminalID, Data: data}, nil)
+}
+
+func (c *Client) ResizeTerminal(ctx context.Context, terminalID string, cols, rows uint16) error {
+	return c.Call(ctx, protocol.MethodTerminalResize, protocol.TerminalResizeParams{TerminalID: terminalID, Cols: cols, Rows: rows}, nil)
+}
+
+func (c *Client) CloseTerminal(ctx context.Context, terminalID string) error {
+	return c.Call(ctx, protocol.MethodTerminalClose, protocol.TerminalCloseParams{TerminalID: terminalID}, nil)
 }
 
 func (c *Client) AddWorkspace(ctx context.Context, params protocol.WorkspaceAddParams) (protocol.Workspace, error) {
@@ -357,16 +428,17 @@ func (c *Client) failAll(err error) {
 	c.mu.Lock()
 	c.closed = true
 	pending := c.pending
-	c.pending = make(map[int64]chan rpcResult)
+	c.pending = make(map[int64]pendingCall)
 	c.mu.Unlock()
-	for _, ch := range pending {
-		ch <- rpcResult{err: err}
+	for _, p := range pending {
+		p.ch <- rpcResult{err: err}
 	}
 }
 
 func (c *Client) readLoop() {
 	defer close(c.done)
 	defer close(c.events)
+	defer close(c.terms)
 	for {
 		_, data, err := c.ws.Read(c.ctx)
 		if err != nil {
@@ -375,6 +447,14 @@ func (c *Client) readLoop() {
 		}
 		var msg protocol.RPCMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if n, ok := terminalNotification(msg); ok {
+			select {
+			case c.terms <- n:
+			case <-c.ctx.Done():
+				return
+			}
 			continue
 		}
 		if msg.Method == protocol.MethodSessionEvent {
@@ -392,17 +472,44 @@ func (c *Client) readLoop() {
 			var id int64
 			if err := json.Unmarshal(msg.ID, &id); err == nil {
 				c.mu.Lock()
-				ch, ok := c.pending[id]
+				p, ok := c.pending[id]
 				delete(c.pending, id)
 				c.mu.Unlock()
 				if ok {
+					var replyErr error
 					if msg.Error != nil {
-						ch <- rpcResult{err: msg.Error}
+						replyErr = msg.Error
+					}
+					if p.onReply != nil {
+						p.onReply(c.ctx, msg.Result, replyErr)
+					}
+					if replyErr != nil {
+						p.ch <- rpcResult{err: replyErr}
 					} else {
-						ch <- rpcResult{raw: msg.Result}
+						p.ch <- rpcResult{raw: msg.Result}
 					}
 				}
 			}
 		}
 	}
+}
+
+// terminalNotification decodes a terminal.output or terminal.exited notification. A frame of
+// either method that does not decode is dropped: it has no id to answer.
+func terminalNotification(msg protocol.RPCMessage) (protocol.TerminalNotification, bool) {
+	switch msg.Method {
+	case protocol.MethodTerminalOutput:
+		var out protocol.TerminalOutput
+		if err := json.Unmarshal(msg.Params, &out); err != nil {
+			return nil, false
+		}
+		return out, true
+	case protocol.MethodTerminalExited:
+		var ev protocol.TerminalExited
+		if err := json.Unmarshal(msg.Params, &ev); err != nil {
+			return nil, false
+		}
+		return ev, true
+	}
+	return nil, false
 }

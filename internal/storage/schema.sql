@@ -104,11 +104,12 @@ CREATE TABLE request_dedup (
 );
 
 CREATE TABLE credentials (
-    id         TEXT PRIMARY KEY,
-    label      TEXT NOT NULL,
-    token_hash TEXT NOT NULL UNIQUE,
-    revoked_at INTEGER,
-    created_at INTEGER NOT NULL
+    id              TEXT PRIMARY KEY,
+    label           TEXT NOT NULL,
+    token_hash      TEXT NOT NULL UNIQUE,
+    terminal_enabled INTEGER NOT NULL DEFAULT 0,
+    revoked_at      INTEGER,
+    created_at      INTEGER NOT NULL
 );
 
 CREATE TABLE provider_threads (

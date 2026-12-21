@@ -1274,6 +1274,14 @@ func (a *App) settingsSharingSection(hostID string) {
 					if !cr.CreatedAt.IsZero() {
 						sub += " · " + formatMessageTimestamp(cr.CreatedAt, time.Now(), lang)
 					}
+					// The switch stands where the list has the device's right; a click moves it, and
+					// the list follows once the Engine stored the change, which draws the row anew.
+					sw := myui.NewSignal(cr.TerminalEnabled)
+					myui.Watch(sw.Get, func(on, _ bool) {
+						if on != cr.TerminalEnabled {
+							a.setPairedCredentialTerminal(hostID, cr.ID, on, sw)
+						}
+					})
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
 						s.MinHeight(settingsDetailHeight), s.Padding(10, 16),
@@ -1286,10 +1294,13 @@ func (a *App) settingsSharingSection(hostID string) {
 							})
 							myui.Text(sub).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(0, 0, 0, 14))
 						})
-						dangerActionBtn(cp.RevokeAccess, func() {
-							if !a.sharingBusy.Peek() {
-								a.revokePairedCredential(hostID, cr.ID)
-							}
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+							myui.Switch(sw, cp.AllowTerminal).Style(s.FontSize(12)).Label(lbl + " · " + cp.AllowTerminal).Disabled(a.sharingBusy.Get)
+							dangerActionBtn(cp.RevokeAccess, func() {
+								if !a.sharingBusy.Peek() {
+									a.revokePairedCredential(hostID, cr.ID)
+								}
+							})
 						})
 					})
 				}

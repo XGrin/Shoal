@@ -3,7 +3,9 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -146,4 +148,20 @@ func (p *ManagedProcess) Shutdown(grace time.Duration) error {
 	case <-time.After(2 * time.Second):
 		return fmt.Errorf("process %d did not exit after TerminateJobObject", p.PID())
 	}
+}
+
+// Hangup reports that Windows has no tty hangup signal; a pseudoconsole is closed instead.
+func Hangup(pid int) error {
+	return errors.New("hangup is not supported on windows")
+}
+
+// KillGroup reports that Windows has no Unix process group SIGKILL; callers fall back to
+// closing the pseudoconsole and killing the process.
+func KillGroup(pid int) error {
+	return errors.New("kill group is not supported on windows")
+}
+
+// PollableDup is a Unix-only helper for restoring netpoller-managed PTY I/O.
+func PollableDup(*os.File) (*os.File, error) {
+	return nil, errors.New("pollable dup is not supported on windows")
 }

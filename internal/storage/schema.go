@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 17
+const schemaVersion = 18
 
 //go:embed schema.sql
 var schemaSQL string

@@ -1,13 +1,14 @@
 name: PR Queue Conflict Notify
 
-# pull_request, not pull_request_target: GitHub's default policy blocks
-# pull_request_target in public repositories, and this job needs no
-# elevated trust. Same-repository pull requests expose secrets to
-# pull_request runs, and the job condition excludes forks.
+# pull_request_target is explicitly allowed for this single workflow via the
+# repository Actions event policy so auto_merge_enabled / unlabeled still fire
+# when a PR already has merge conflicts (standard pull_request is silently
+# skipped on conflicting PRs). This job never checks out or runs PR code and
+# strictly filters out fork PRs.
 on:
   push:
     branches: [main]
-  pull_request:
+  pull_request_target:
     branches: [main]
     types: [auto_merge_enabled, unlabeled]
   workflow_dispatch:
@@ -24,7 +25,7 @@ jobs:
   dispatch-head:
     name: Dispatch Head Conflicting PR
     if: >-
-      github.event_name != 'pull_request'
+      github.event_name != 'pull_request_target'
       || (github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
@@ -38,7 +39,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TRIGGER_EVENT: ${{ github.event_name }}
-          MAIN_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
+          MAIN_SHA: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
         run: |
           if [[ -z "$WEBHOOK_URL" || -z "$WEBHOOK_TOKEN" ]]; then
             echo "Kettu Bot webhook secrets not configured; skipping queue scan."
