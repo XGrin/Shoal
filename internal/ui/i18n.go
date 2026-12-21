@@ -65,6 +65,8 @@ type copySet struct {
 	ShowMoreLines          string
 	ShowFewerLines         string
 	CopyOutput             string
+	RunInTerminal          string
+	RunInTerminalTip       string
 	DiffTab                string
 	HostTab                string
 	DiffUnified            string
@@ -294,6 +296,8 @@ var copyZH = copySet{
 	ShowMoreLines:          "显示更多行",
 	ShowFewerLines:         "显示更少行",
 	CopyOutput:             "复制输出",
+	RunInTerminal:          "运行",
+	RunInTerminalTip:       "在该会话的终端里运行，不告诉 Agent",
 	DiffTab:                "变更",
 	HostTab:                "主机",
 	DiffUnified:            "单栏",
@@ -523,6 +527,8 @@ var copyEN = copySet{
 	ShowMoreLines:          "Show more lines",
 	ShowFewerLines:         "Show fewer lines",
 	CopyOutput:             "Copy output",
+	RunInTerminal:          "Run",
+	RunInTerminalTip:       "Run it in this conversation's terminal, without telling the Agent",
 	DiffTab:                "Changes",
 	HostTab:                "Host",
 	DiffUnified:            "Unified",

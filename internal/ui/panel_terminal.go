@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -62,6 +63,8 @@ type panelTerminal struct {
 	dropped     *myui.Signal[bool] // ended with the connection, so the shell may live on
 	overrun     *myui.Signal[bool] // ended because terminal output exceeded the client buffer
 	errText     *myui.Signal[string]
+	pending     []string // command cards' commands, in order, waiting for the shell the Engine is opening
+	lineEnd     string   // Enter for the shell's host: CR on Windows, LF elsewhere
 }
 
 func newPanelTerminal(dir string) *panelTerminal {
@@ -180,15 +183,21 @@ func (t *panelTerminal) start(a *App, tab *panelTab) {
 	if tab.hosted != nil {
 		opts.NoExitMessage = true
 	}
+	// Enter is the shell host's: Windows ConPTY + PowerShell (PSReadLine) submits a line on
+	// CR and takes LF as a newline in it; a shell elsewhere takes LF.
 	if tab.hosted == nil {
+		t.lineEnd = lineEnd(runtime.GOOS)
 		term, err := terminal.New(opts)
 		if err != nil {
-			t.errText.Set(err.Error())
+			t.fail(err.Error())
 			return
 		}
+		// The shell is there, and takes what is sent from now on; nothing waits for it, as
+		// start begins by closing what was.
 		t.term = term
 		return
 	}
+	t.lineEnd = lineEnd(a.hostGOOS(tab.hosted.hostID))
 	t.startHosted(a, tab, opts, mySeq)
 }
 
@@ -210,13 +219,13 @@ func (t *panelTerminal) startHosted(a *App, tab *panelTab, opts terminal.Options
 				return
 			}
 			if err != nil {
-				t.errText.Set(err.Error())
+				t.fail(err.Error())
 				return
 			}
 			opts.Conn = conn
 			term, err := terminal.New(opts)
 			if err != nil {
-				t.errText.Set(err.Error())
+				t.fail(err.Error())
 				go func() { _ = conn.Close() }()
 				return
 			}
@@ -224,6 +233,7 @@ func (t *panelTerminal) startHosted(a *App, tab *panelTab, opts terminal.Options
 			t.term = term
 			// The view shows the terminal once it is there.
 			t.gen.Update(func(v int) int { return v + 1 })
+			t.flushPending()
 		})
 	}()
 }
@@ -232,6 +242,68 @@ func (t *panelTerminal) restart(a *App, tab *panelTab) {
 	t.close()
 	t.start(a, tab)
 	t.gen.Update(func(v int) int { return v + 1 })
+}
+
+// submit has the shell run cmd, as Enter does. A shell not there yet, one the Engine is
+// opening, runs the commands in the order they came once it is.
+func (t *panelTerminal) submit(cmd string) {
+	if t.term == nil {
+		t.pending = append(t.pending, cmd)
+		return
+	}
+	t.term.Send([]byte(cmd + t.lineEnd))
+}
+
+// flushPending has the shell run the commands that waited for it, in order.
+func (t *panelTerminal) flushPending() {
+	for _, cmd := range t.pending {
+		t.term.Send([]byte(cmd + t.lineEnd))
+	}
+	t.pending = nil
+}
+
+// fail ends an attempt to start the shell, saying why in errText. The commands that waited
+// are dropped with it: the terminal's own 重试 opens a shell, and nothing runs in it
+// unasked; the card's 「运行」 sends a command again when asked.
+func (t *panelTerminal) fail(msg string) {
+	t.errText.Set(msg)
+	t.pending = nil
+}
+
+// ended reports whether the terminal's shell has ended, by the terminal itself: exited is
+// set a frame later, from OnExit, after the terminal has closed its input, and what is sent
+// to an ended terminal is dropped.
+func (t *panelTerminal) ended() bool {
+	if t.term == nil {
+		return false
+	}
+	select {
+	case <-t.term.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// lineEnd is Enter for a shell on goos: Windows ConPTY + PowerShell (PSReadLine) submits a
+// command line on CR and takes LF as a newline in it; elsewhere a shell takes LF.
+func lineEnd(goos string) string {
+	if goos == "windows" {
+		return "\r"
+	}
+	return "\n"
+}
+
+// hostGOOS is the operating system of the Engine of host hostID, as Host.OS names it
+// ("darwin/arm64"); "" when there is no such host.
+func (a *App) hostGOOS(hostID string) string {
+	for _, h := range a.hosts.Peek() {
+		if h.ID == hostID {
+			goos, _, _ := strings.Cut(h.OS, "/")
+			return goos
+		}
+	}
+	return ""
 }
 
 func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
@@ -272,6 +344,8 @@ func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
 
 func (t *panelTerminal) close() {
 	t.instanceSeq++
+	// What waited for the shell does not outlive the terminal.
+	t.pending = nil
 	if t.openCancel != nil {
 		t.openCancel()
 		t.openCancel = nil
@@ -281,4 +355,32 @@ func (t *panelTerminal) close() {
 		t.term = nil
 		go term.Close()
 	}
+}
+
+// runInTerminal has the panel's terminal run a command card's command, as the user typed
+// it and Enter: the terminal showing, else the last opened, is opened for the command if
+// there is none and reopened if its shell ended. It shows with the focus; the Agent is not
+// told, and the conversation keeps no record.
+func (p *workspacePanel) runInTerminal(cmd string) {
+	tab := p.state.terminalTab()
+	if tab == nil {
+		p.openTerminalTab()
+		if tab = p.state.terminalTab(); tab == nil {
+			return // openTerminalTab said why
+		}
+	}
+	if tab.term.ended() || tab.term.errText.Peek() != "" {
+		tab.term.restart(p.App, tab)
+	}
+	// A command ending in a newline would run the empty line after it.
+	tab.term.submit(strings.TrimRight(cmd, "\r\n"))
+	p.focusTerminal(tab)
+}
+
+// focusTerminal shows tab, a terminal of the panel, with the focus: its view is built
+// afresh and gives the terminal the focus, whether the tab was just chosen or was showing.
+func (p *workspacePanel) focusTerminal(tab *panelTab) {
+	p.state.activeTabID.Set(tab.id)
+	tab.term.gen.Update(func(v int) int { return v + 1 })
+	p.App.showInspector(classifyWidth(p.App.ctx.Size().Peek().Width))
 }

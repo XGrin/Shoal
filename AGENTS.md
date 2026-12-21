@@ -21,6 +21,7 @@
 - 对没有真实用户需要的功能说不。开关、回退分支、后台监视器几分钟就能加上，多出的状态却是代码腐化的头号来源：不加不必要的后台开销和新的系统权限，合理的默认值够用时不加设置项。从真实用户需求出发，不从只有开发者自己觉得聪明的点子出发。
 - 按 `go.mod` 使用锁定版本。使用 MyGo 或 Agent API 前查对应版本的源码和示例。框架缺陷先做最小复现，优先修上游。引入依赖前核对来源、维护状态和许可证。
   - `myui.Watch` 在挂载时会立即执行一次回调且首次 `prev` 为类型零值（如 `bool` 为 `false`）；仅监听挂载后跃迁的 `Watch` 须跳过首次回调，避免与 `ctx.After(0, ...)` 等初始加载叠加触发重复请求和意外的 `busy`/禁用窗口。
+  - `myui.Show` 的 body 是构建回调而非绑定：其中直接读信号（如 `currentPanelTarget()`、`activeSess.Get()`）会被 `Tester.Untracked()` 报为未追踪读取。需要随变化重建的读取放进 predicate 或 `Dynamic`，body 里取同一结果用 `myui.Untrack(...)`（如 `activePanelScopePeek` 的写法）。
   - MyGo 弹性行溢出时带 `Grow` 的子元素先让出宽度（缩到自身最小），其余子元素随后才收缩；要让行尾标签先于 `Grow(1)` 的标题让位，标题在有标签时改 `NoShrink` + `MaxWidth` 上限，标签放进 `Grow(1)`、`MinWidth(0)` 的容器。
   - MyGo 终端视图自绘单元格，`Tester.Texts()`/`HasText` 看不到终端内容，断言用 `Terminal.Text()`；终端对象在挂载后才就绪（如远程 `terminal.open` 返回后）须 `gen.Update` 让 `DynamicOn` 重新挂上 `terminal.View`，否则视图不出现。
   - MyGo 终端插件的 libghostty-vt 在 iOS/Android 没有构建（v1.0.0-beta.13/14，上游 PR egoist/mygo#3286 跟进）：`mygo build -platform android/ios` 会按 Go 依赖图检查 `mygo-plugin.json`，只要移动端导入 `github.com/egoist/mygo/plugins/terminal` 就在构建期失败；在上游补齐移动端构建前，须用 `//go:build !ios && !android` 隔离 `plugins/terminal` 导入，移动端保持无插件 stub，且用 `GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -deps ./cmd/shoal` 确认不含该插件。
@@ -73,7 +74,7 @@
 1. 读相关规范、源码和测试，确认问题及改动边界。按当前阶段列短计划，优先打通可运行的纵向切片。Phase 0 前只搭建当前切片需要的目录和功能。范围内的实现细节由执行者决定。
 2. 格式化改动的 Go 文件，运行相关测试、构建与必要的设备验证。核心状态机、协议、数据恢复和安全行为优先用测试固定预期，重要交互保留有价值的回归用例。测试聚焦行为，避免固定实现细节或像素。记录未覆盖的平台和明确的验证结果。
    - 跨重启释放并重绑同一端口的测试避免使用 `:0` 分配系统临时端口（Linux 默认 `32768–60999`，重绑窗口内可能被 `:0` 监听、后台重连拨号/TCP self-connect 或其他进程抢占），应从非临时端口区间（如 `20000–32000`）挑选空闲 loopback 端口，并在守护进程启动时先绑显式/持久化端口再绑 `:0` 监听。
-   - 涉及 `runAsync` 或其他后台 goroutine 的 UI 测试不要只用 `settleFrames`（仅推进 UI 帧，不等待异步调用落地，在慢速 CI 或 `-cpu=1` 下易读到旧值）；断言前应等待真实的完成信号（如测试 stub 的回调 channel）或带墙钟超时的条件轮询（如 `waitForUI`），再用 `settleFrames` 排空已投递的 UI 事件。
+   - 涉及 `runAsync` 或其他后台 goroutine 的 UI 测试不要只用 `settleFrames`（仅推进 UI 帧，不等待异步调用落地，在慢速 CI 或 `-cpu=1` 下易读到旧值）；断言前应等待真实的完成信号（如测试 stub 的回调 channel）或带墙钟超时的条件轮询（如 `waitForUI`），再用 `settleFrames` 排空已投递的 UI 事件。`myui.Tester` 下 `postUI` 投递的回调只在 `tt.Frame()` 推进时执行：后台结果经 `postUI` 落到 UI 状态后才有副作用的（如托管终端打开后才转发输入），先用 `waitForUI` 等到 UI 侧可见结果再读副作用，`-cpu=1` 下尤其如此。
    - 构造跨平台 `file://` URI 时不可直接拼接 `"file://" + filepath.ToSlash(abs)` 或把无前导 `/` 的路径传给 `url.URL.Path`（Windows 盘符 `C:/...` 会落入 authority `u.Host` 并在 `url.Parse` 后被拒绝），应先确保 `filepath.ToSlash` 路径以 `/` 开头再用 `(&url.URL{Scheme: "file", Path: p}).String()` 生成标准 `file:///...` URI。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
 4. PR 按[仓库模板](.github/pull_request_template.md)记录关联 Issue、改动范围、实际命令、结果和测试覆盖。
