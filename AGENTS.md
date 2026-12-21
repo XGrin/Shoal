@@ -30,6 +30,7 @@
   - `os/exec` 为 `cmd.Stderr`（`io.Writer`）启动独立拷贝协程且仅由 `cmd.Wait` 同步完成；子进程 stdout EOF 后读取 stderr 诊断尾部前须带超时等待 `ManagedProcess.Done()`（如 `StderrTail.Drain`），避免与 stderr 拷贝竞态丢掉崩溃详情。
   - go-pty 托管终端的读协程须在 `Start` 前启动并持续到流结束：macOS 上会话首进程退出会卡在 exiting 直到 master 被读取，否则 `Wait` 永不返回。结束终端要向 shell 进程组发 `SIGHUP`（`platform.Hangup`）并继续读排空，超时强杀时亦须对进程组发 `SIGKILL`（`platform.KillGroup`），避免忽略 `SIGHUP` 的子进程继续持有 slave fd；另外 `creack/pty` 打开 master 时调用 `Fd()` 会把 `*os.File` 切回阻塞模式，Linux 上 `Close` 无法打断阻塞的 `Read`/`Write`，须用 `platform.PollableDup` 复制为非阻塞 `*os.File` 交回 Go netpoller 管理。go-pty 的 `Command(name, args...)` 把 `name` 作 argv[0]、`args` 作 argv[1:]：登录 shell 用 `-l` 请求（argv[0] 前缀 `-` 设不了），不要把程序名再当参数传（zsh 报 `bad option`，pwsh 当脚本运行）；ConPTY 的 `Close` 不幂等（每次都调 `ClosePseudoConsole`），Engine 侧要用 `sync.Once` 包一层。
   - macOS PTY 默认带 `IMAXBEL`：一行输入长过 tty 输入缓冲（约 1 KiB）且队列里没有完整行时，多余输入被丢弃并回响铃，写入端永不阻塞。终端输入背压类测试要先等 shell 真正忙起来再灌短完整行（如 `x\n`），不能靠一条超长行或无换行的块产生背压；就绪标记用拆开写的命令（`sh -c 'printf "AR%s\n" MED; sleep 30'`）并对累计输出做包含匹配，命令回显才不会命中，ConPTY 分帧也能匹配。跨平台终端测试中，Windows ConPTY + PowerShell（PSReadLine）须用 `\r`（而非 `\n`）提交命令且 `t.TempDir()` 返回 8.3 短路径（比对前做 `filepath.EvalSymlinks`），Linux `dash` 的 `$ ` 提示符可能紧贴命令输出，断言标记行需带前导换行并剥离 ANSI 转义序列。
+  - 打开中的新建会话草稿以 `activeHost` 为归属，离开时的 `retainHomeDraft` 据此保留；任何绕过 `beginDraft`/`mountSession` 切换主机的回退路径（如 `selectFallbackHostAfterRemoval`）必须先清掉旧主机的编辑器内容与 `historyDraft` 再改 `activeHost`，否则旧内容会被记到下一主机名下。草稿在用户已切走后变成会话的每条发送路径（原地 `replaceDraftWithSnapshot` 之外的异步建会话、`sendAtLocation`）都要走 `retireSentDraft`，否则已发送文字会经保留项或后退重现。
 
 ### 复用外部项目代码
 

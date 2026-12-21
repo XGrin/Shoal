@@ -12,10 +12,13 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+// sessionCreationTarget identifies a draft creation in progress by the page it was sent
+// from and the target it was sent to, so re-entering that very draft shows it still creating
+// while an independent draft on the same target submits.
 type sessionCreationTarget struct {
 	hostID, workspaceID string
 	location            client.SessionLocation
-	generation          uint64
+	draft               *homeDraft
 }
 
 type composerDraftSnapshot struct {
@@ -23,21 +26,29 @@ type composerDraftSnapshot struct {
 	text      string
 	files     []protocol.Attachment
 	chats     []chatMention
+	// draft is the new-session page the content came from, nil for a session's composer.
+	draft *homeDraft
 }
 
 func (a *App) creatingDraftSession() bool {
 	a.creatingRevision.Get()
-	if a.activeKey.Get().SessionID != "" {
+	if a.activeKey.Get().SessionID != "" || a.historyDraft == nil {
 		return false
 	}
 	hostID, workspaceID, location := a.draftTarget()
-	return a.creatingSessions[sessionCreationTarget{hostID, workspaceID, location, a.draftGeneration}]
+	return a.creatingSessions[sessionCreationTarget{hostID, workspaceID, location, a.historyDraft}]
 }
 
 func (a *App) composerDraftSnapshot() composerDraftSnapshot {
 	url := a.compose.pendingGitHub[a.activeKey.Peek()]
-	if d := a.historyDraft; d != nil && d.githubURL != "" {
-		url = d.githubURL
+	var from *homeDraft
+	if a.activeKey.Peek().SessionID == "" {
+		// The page's navigation object identifies this draft once the user moves on.
+		if a.historyDraft == nil {
+			a.historyDraft = &homeDraft{}
+		}
+		from = a.historyDraft
+		url = from.githubURL
 	}
 	if url != "" {
 		// Editing the issue number can leave the original URL as a prefix.
@@ -50,6 +61,7 @@ func (a *App) composerDraftSnapshot() composerDraftSnapshot {
 		text:      a.draft.Peek(),
 		files:     slices.Clone(a.compose.files.Peek()),
 		chats:     slices.Clone(a.compose.chats.Peek()),
+		draft:     from,
 	}
 }
 
@@ -292,7 +304,7 @@ func (a *App) sendMessage() {
 		if asyncCreator, ok := a.client.(client.AsyncSessionCreator); ok && a.ctx != nil {
 			opts := a.composerSendOptions(hostID)
 			text, opts := prepareChats(hostID, draft, chats, opts)
-			a.createAndSendMessage(asyncCreator, hostID, wsID, provider, model, location, client.PermissionMode(permission), opts, text, snapshot, a.draftGeneration)
+			a.createAndSendMessage(asyncCreator, hostID, wsID, provider, model, location, client.PermissionMode(permission), opts, text, snapshot)
 			return
 		}
 		var sess client.Session
@@ -322,8 +334,8 @@ func (a *App) sendMessage() {
 	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
 	a.sendPreparedWithSnapshot(key, text, opts, snapshot)
 }
-func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation, permission client.PermissionMode, opts client.SendOptions, text string, snapshot composerDraftSnapshot, draftGeneration uint64) {
-	target := sessionCreationTarget{hostID, workspaceID, location, draftGeneration}
+func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation, permission client.PermissionMode, opts client.SendOptions, text string, snapshot composerDraftSnapshot) {
+	target := sessionCreationTarget{hostID, workspaceID, location, snapshot.draft}
 	if a.creatingSessions[target] {
 		return
 	}
@@ -338,8 +350,9 @@ func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, host
 				return
 			}
 			a.refreshDirectory()
+			// The page still showing this very draft at the same target is the one that sent it.
 			currentHost, currentWorkspace, currentLocation := a.draftTargetPeek()
-			stillDraftTarget := a.draftGeneration == draftGeneration && a.activeKey.Peek().SessionID == "" &&
+			stillDraftTarget := snapshot.draft != nil && a.historyDraft == snapshot.draft && a.activeKey.Peek().SessionID == "" &&
 				currentHost == hostID && currentWorkspace == workspaceID && currentLocation == location
 			if stillDraftTarget {
 				latest := a.composerDraftSnapshot()
@@ -354,6 +367,7 @@ func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, host
 				opts.PermissionMode = a.resolveComposerPermission(a.chatTargetHostPeek(), opts.Provider, a.activeSess.Peek(), permission)
 			}
 			if a.activeKey.Peek() != sess.Key() {
+				a.retireSentDraft(snapshot, sess.Key())
 				a.saveSessionDraft(sess.Key(), snapshot.text)
 				a.compose.savedChats[sess.Key()] = slices.Clone(snapshot.chats)
 				a.compose.saved[sess.Key()] = slices.Clone(snapshot.files)
@@ -545,10 +559,19 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 				a.compose.bumpDraftRevision()
 			}
 			a.refreshDirectory()
-			if sess.ID != "" &&
+			if sess.ID != "" && snapshot.draft != nil && a.historyDraft == snapshot.draft &&
 				a.activeKey.Peek().SessionID == "" && a.activeHost.Peek() == hostID &&
-				myui.Untrack(a.currentWorkspace).ID == workspaceID && a.draftLocation.Peek() == location && a.draft.Peek() == draft {
+				myui.Untrack(a.currentWorkspace).ID == workspaceID && a.draftLocation.Peek() == location {
+				// Only the page that sent it becomes the session; another draft at the same
+				// target stays. The first message went out with what was submitted; what was
+				// added while the worktree was created stays in the composer of the session.
+				latest := a.composerDraftSnapshot()
 				a.replaceDraft(sess.Key())
+				if !latest.matchesContent(snapshot.text, snapshot.files, snapshot.chats) {
+					latest.restore(a)
+				}
+			} else if sess.ID != "" {
+				a.retireSentDraft(snapshot, sess.Key())
 			}
 			if err != nil {
 				a.setClientErr(err)

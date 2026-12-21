@@ -15,6 +15,7 @@ type deferredComposerClient struct {
 	sends       []client.SendOptions
 	sendDone    func(error)
 	createDone  func(client.Session, []client.Item, []client.DiffFile, error)
+	creates     int
 	detailCalls int
 	activated   client.SessionKey
 }
@@ -29,6 +30,7 @@ func (c *deferredComposerClient) CreateSessionAsync(ctx context.Context, host, w
 }
 
 func (c *deferredComposerClient) CreateSessionAtAsync(_ context.Context, _, _ string, _ client.Provider, _ string, _ client.SessionLocation, done func(client.Session, []client.Item, []client.DiffFile, error)) {
+	c.creates++
 	c.createDone = done
 }
 
@@ -147,17 +149,21 @@ func TestAsyncQueueWaitsForObservedTurnBoundary(t *testing.T) {
 	}
 }
 
+// A draft creation in progress blocks only its own draft: an existing session and an
+// independent draft on the same target submit, while re-entering the very draft being created
+// shows it still creating and refuses a second submission of the same text.
 func TestAsyncCreationDoesNotBlockOtherTargets(t *testing.T) {
 	c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
 	a := NewApp(c, Options{})
 	previous := a.activeSess.Peek()
-	a.createSession(previous.HostID, previous.WorkspaceID, false)
+	host := previous.HostID
+	a.createSession(host, previous.WorkspaceID, false)
 	tt := newUITester(t, a.View, 1100, 800)
 	defer tt.Close()
 	tt.Frame()
 	a.draft.Set("first message")
 	snapshot := a.composerDraftSnapshot()
-	a.createAndSendMessage(c, previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model, a.draftLocation.Peek(), client.PermAsk, client.SendOptions{}, snapshot.text, snapshot, a.draftGeneration)
+	a.createAndSendMessage(c, host, previous.WorkspaceID, previous.Provider, previous.Model, a.draftLocation.Peek(), client.PermAsk, client.SendOptions{}, snapshot.text, snapshot)
 	done := c.createDone
 	a.selectSession(previous.Key(), false)
 	previous.State = client.SessionIdle
@@ -172,11 +178,26 @@ func TestAsyncCreationDoesNotBlockOtherTargets(t *testing.T) {
 	}
 	c.sendDone(nil)
 	tt.Frame()
-	a.createSession(previous.HostID, previous.WorkspaceID, false)
-	if a.creatingDraftSession() {
-		t.Fatal("a new draft generation inherited an earlier creation state")
+	// The generic entry returns to the draft being created, which still shows it creating.
+	a.createSession(host, "", false)
+	if a.draft.Peek() != "first message" || !a.creatingDraftSession() {
+		t.Fatalf("re-entering the draft lost its text or its creation state: text=%q creating=%v", a.draft.Peek(), a.creatingDraftSession())
 	}
-	created, err := c.Client.CreateSession(context.Background(), previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model)
+	a.sendMessage()
+	if c.creates != 1 {
+		t.Fatalf("the same draft submitted twice: creates=%d", c.creates)
+	}
+	// /new starts an independent draft on the same target, which submits normally.
+	a.runComposerCommand("/new")
+	if a.creatingDraftSession() {
+		t.Fatal("an independent draft inherited an earlier creation state")
+	}
+	a.draft.Set("independent draft")
+	a.sendMessage()
+	if c.creates != 2 {
+		t.Fatalf("independent draft cannot submit during another draft's creation: creates=%d", c.creates)
+	}
+	created, err := c.Client.CreateSession(context.Background(), host, previous.WorkspaceID, previous.Provider, previous.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,8 +207,51 @@ func TestAsyncCreationDoesNotBlockOtherTargets(t *testing.T) {
 	if a.activeKey.Peek().SessionID != "" || c.detailCalls != 0 {
 		t.Fatal("background creation activated a session or performed a synchronous load")
 	}
+	if a.draft.Peek() != "independent draft" {
+		t.Fatalf("the independent draft was taken over by the finished creation: %q", a.draft.Peek())
+	}
 	if len(c.sends) != 2 {
 		t.Fatal("background-created session did not submit its original message")
+	}
+}
+
+// Pressing the generic entry while the draft is still being created returns to that draft,
+// still creating, and a second press of send changes nothing; one session, one message.
+func TestAsyncCreationFollowsDraftOnReenter(t *testing.T) {
+	c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	host := first.HostID
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	a.createSession(host, "", false)
+	a.draft.Set("A")
+	a.sendMessage()
+	if c.creates != 1 {
+		t.Fatalf("creates=%d, want 1", c.creates)
+	}
+	a.createSession(host, "", false)
+	if a.draft.Peek() != "A" || !a.creatingDraftSession() {
+		t.Fatalf("re-entering the draft lost its text or its creation state: text=%q creating=%v", a.draft.Peek(), a.creatingDraftSession())
+	}
+	a.sendMessage()
+	if c.creates != 1 {
+		t.Fatalf("the same draft submitted twice: creates=%d", c.creates)
+	}
+	created, err := c.Client.CreateSession(context.Background(), host, a.draftWorkspaceID.Peek(), client.Provider(a.provider.Peek()), a.model.Peek())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.createDone(created, nil, nil, nil)
+	tt.Frame()
+	if a.activeKey.Peek() != created.Key() {
+		t.Fatalf("re-entered draft was not replaced in place by %+v, got %+v", created.Key(), a.activeKey.Peek())
+	}
+	c.sendDone(nil)
+	tt.Frame()
+	if a.draft.Peek() != "" || len(c.sends) != 1 || len(a.creatingSessions) != 0 {
+		t.Fatalf("after the send: draft=%q sends=%d pending=%d", a.draft.Peek(), len(c.sends), len(a.creatingSessions))
 	}
 }
 
@@ -340,6 +404,357 @@ func TestHostChangedStartsDraftWithDefaultLocation(t *testing.T) {
 	}
 }
 
+// A draft sent while the user moves elsewhere became a session; the host keeps no copy of it.
+func TestAsyncCreationDropsDraftLeftBehind(t *testing.T) {
+	c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	host := first.HostID
+	a.createSession(host, "", false)
+	a.draft.Set("first message")
+	a.sendMessage()
+	if c.createDone == nil {
+		t.Fatal("send did not start creating the session")
+	}
+	created, err := c.Client.CreateSession(context.Background(), host, a.draftWorkspaceID.Peek(), client.Provider(a.provider.Peek()), a.model.Peek())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.selectSession(first, false)
+	c.createDone(created, nil, nil, nil)
+	tt.Frame()
+	c.sendDone(nil)
+	tt.Frame()
+	a.createSession(host, "", false)
+	if a.draft.Peek() != "" {
+		t.Fatalf("draft already sent came back: %q", a.draft.Peek())
+	}
+}
+
+// Text typed after a send left the draft is the host's draft once that send lands.
+func TestAsyncCreationKeepsDraftTypedSinceSend(t *testing.T) {
+	c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	host := first.HostID
+	a.createSession(host, "", false)
+	a.draft.Set("A")
+	a.sendMessage()
+	created, err := c.Client.CreateSession(context.Background(), host, a.draftWorkspaceID.Peek(), client.Provider(a.provider.Peek()), a.model.Peek())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.selectSession(first, false)
+	a.createSession(host, "", false)
+	a.draft.Set("B")
+	a.compose.files.Set([]protocol.Attachment{{Name: "b.txt", MIME: protocol.FileMIME, Data: []byte("b")}})
+	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: host, SessionID: "sess-codex-stream"}, token: "@Codex"}})
+	a.selectSession(first, false)
+	c.createDone(created, nil, nil, nil)
+	tt.Frame()
+	c.sendDone(nil)
+	tt.Frame()
+	a.createSession(host, "", false)
+	if files, chats := a.compose.files.Peek(), a.compose.chats.Peek(); a.draft.Peek() != "B" || len(files) != 1 || len(chats) != 1 {
+		t.Fatalf("draft typed since the send was lost: text=%q files=%d chats=%d", a.draft.Peek(), len(files), len(chats))
+	}
+}
+
+// Once a draft left behind became a session, Back leads to that session, not to the text.
+func TestAsyncCreationRetiresDraftFromHistory(t *testing.T) {
+	c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	host := first.HostID
+	a.createSession(host, "", false)
+	a.draft.Set("A")
+	a.sendMessage()
+	created, err := c.Client.CreateSession(context.Background(), host, a.draftWorkspaceID.Peek(), client.Provider(a.provider.Peek()), a.model.Peek())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.selectSession(first, false)
+	c.createDone(created, nil, nil, nil)
+	tt.Frame()
+	c.sendDone(nil)
+	tt.Frame()
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	if a.activeKey.Peek() != created.Key() {
+		t.Fatalf("Back after the send opened %+v, want the session %+v the draft became", a.activeKey.Peek(), created.Key())
+	}
+	if a.draft.Peek() != "" {
+		t.Fatalf("sent draft is editable again: %q", a.draft.Peek())
+	}
+}
+
+type deferredWorktreeClient struct {
+	*client.MockClient
+	started, release chan struct{}
+}
+
+func (c *deferredWorktreeClient) CreateSessionAt(ctx context.Context, host, workspace string, provider client.Provider, model string, _ client.SessionLocation) (client.Session, error) {
+	c.started <- struct{}{}
+	<-c.release
+	return c.MockClient.CreateSession(ctx, host, workspace, provider, model)
+}
+
+func (*deferredWorktreeClient) Worktrees(context.Context, string, string) ([]client.Worktree, error) {
+	return nil, nil
+}
+
+// A new-worktree send reclaims the draft like any other once it becomes a session. Whatever
+// was changed while the worktree was created stays in the composer of the session that
+// opened; the first message carries only what was submitted.
+func TestWorktreeSendRetiresDraftLeftBehind(t *testing.T) {
+	type step struct {
+		name string
+		do   func(a *App)
+		// wantText and wantFiles are what the composer shows once the send landed, on the
+		// session for an in-place replace and on a fresh draft after leaving.
+		left      bool
+		wantText  string
+		wantFiles int
+	}
+	for _, tc := range []step{
+		{name: "left before creation", do: func(a *App) {}, left: true},
+		{name: "edited while creating", do: func(a *App) { a.draft.Set("A, edited") }, wantText: "A, edited"},
+		{name: "attachment added while creating", do: func(a *App) {
+			a.compose.files.Set([]protocol.Attachment{{Name: "next.txt", MIME: protocol.FileMIME, Data: []byte("next")}})
+		}, wantText: "A", wantFiles: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &deferredWorktreeClient{MockClient: client.NewMockClient(client.MockOptions{}), started: make(chan struct{}, 1), release: make(chan struct{})}
+			a := NewApp(c, Options{Lang: LangZH})
+			first := a.activeKey.Peek()
+			tt := newUITester(t, a.View, 1100, 800)
+			defer tt.Close()
+			settleFrames(tt)
+			host := first.HostID
+			a.createSession(host, "", false)
+			a.draftLocation.Set(client.SessionLocation{NewWorktree: true})
+			a.draft.Set("A")
+			a.sendMessage()
+			<-c.started
+			if tc.left {
+				a.selectSession(first, false)
+			} else {
+				tc.do(a)
+			}
+			close(c.release)
+			waitForUI(t, tt, time.Second, "worktree send to finish", func() bool { return !a.preparingLocation.Peek() })
+			created := a.activeSess.Peek()
+			if tc.left {
+				created = client.Session{}
+				for _, s := range c.Sessions(host, "") {
+					if s.Title == "A" {
+						created = s
+					}
+				}
+				if created.ID == "" {
+					t.Fatal("sent session not found")
+				}
+			}
+			if _, items, _, err := c.SessionDetail(created.Key()); err != nil {
+				t.Fatal(err)
+			} else if len(items) == 0 || items[0].Kind != client.ItemUserMessage || items[0].Markdown != "A" || len(items[0].Attachments) != 0 {
+				t.Fatalf("first message = %+v, want the submitted text without later attachments", items[0])
+			}
+			if !tc.left {
+				if a.activeKey.Peek() != created.Key() {
+					t.Fatalf("draft page became %+v, want the session %+v", a.activeKey.Peek(), created.Key())
+				}
+				if a.draft.Peek() != tc.wantText || len(a.compose.files.Peek()) != tc.wantFiles {
+					t.Fatalf("composer after the send = %q files=%d, want %q files=%d", a.draft.Peek(), len(a.compose.files.Peek()), tc.wantText, tc.wantFiles)
+				}
+				a.selectSession(first, false)
+			}
+			a.createSession(host, "", false)
+			if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 {
+				t.Fatalf("sent draft came back on a new draft: text=%q files=%d", a.draft.Peek(), len(a.compose.files.Peek()))
+			}
+		})
+	}
+}
+
+// A worktree creation replaces only the page that sent it. A draft started meanwhile at the
+// same target stays on the new-session page with its text and attachments, and comes back
+// on re-entry; the first message carries only what the first draft submitted.
+func TestWorktreeSendLeavesLaterDraftAtSameTargetAlone(t *testing.T) {
+	c := &deferredWorktreeClient{MockClient: client.NewMockClient(client.MockOptions{}), started: make(chan struct{}, 1), release: make(chan struct{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	host := first.HostID
+	a.createSession(host, "", false)
+	a.draftLocation.Set(client.SessionLocation{NewWorktree: true})
+	a.draft.Set("A")
+	a.sendMessage()
+	<-c.started
+	sent := a.historyDraft
+	if sent == nil {
+		t.Fatal("the sent draft has no navigation object")
+	}
+	a.runComposerCommand("/new")
+	a.draftLocation.Set(client.SessionLocation{NewWorktree: true})
+	a.draft.Set("B")
+	a.compose.files.Set([]protocol.Attachment{{Name: "next.txt", MIME: protocol.FileMIME, Data: []byte("next")}})
+	close(c.release)
+	waitForUI(t, tt, time.Second, "worktree send to finish", func() bool { return !a.preparingLocation.Peek() })
+	if a.activeKey.Peek().SessionID != "" {
+		t.Fatalf("draft B was replaced by A's session %+v", a.activeKey.Peek())
+	}
+	if a.historyDraft == sent {
+		t.Fatal("draft B shares the sent draft's navigation object")
+	}
+	if files := a.compose.files.Peek(); a.draft.Peek() != "B" || len(files) != 1 {
+		t.Fatalf("draft B lost on A's completion: text=%q files=%d", a.draft.Peek(), len(files))
+	}
+	created := client.Session{}
+	for _, s := range c.Sessions(host, "") {
+		if s.Title == "A" {
+			created = s
+		}
+	}
+	if _, items, _, err := c.SessionDetail(created.Key()); err != nil {
+		t.Fatal(err)
+	} else if len(items) == 0 || items[0].Markdown != "A" || len(items[0].Attachments) != 0 {
+		t.Fatalf("first message = %+v, want A's submitted content", items[0])
+	}
+	a.selectSession(first, false)
+	a.createSession(host, "", false)
+	if files := a.compose.files.Peek(); a.draft.Peek() != "B" || len(files) != 1 {
+		t.Fatalf("draft B not kept for re-entry: text=%q files=%d", a.draft.Peek(), len(files))
+	}
+}
+
+// /new from a session leaves that session's attachments and mentions with it; on a draft it
+// discards the host's kept draft in full.
+func TestNewCommandKeepsSessionCargo(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	first := a.activeKey.Peek()
+	files := []protocol.Attachment{{Name: "keep.txt", MIME: protocol.FileMIME, Data: []byte("keep")}}
+	chats := []chatMention{{key: client.SessionKey{HostID: first.HostID, SessionID: "sess-codex-stream"}, token: "@Codex"}}
+	a.compose.files.Set(files)
+	a.compose.chats.Set(chats)
+	a.runComposerCommand("/new")
+	if a.activeKey.Peek().SessionID != "" {
+		t.Fatal("/new did not open a draft")
+	}
+	a.selectSession(first, false)
+	if gotFiles, gotChats := a.compose.files.Peek(), a.compose.chats.Peek(); len(gotFiles) != 1 || len(gotChats) != 1 {
+		t.Fatalf("session lost its cargo through /new: files=%d chats=%d", len(gotFiles), len(gotChats))
+	}
+	a.createSession(first.HostID, "", false)
+	a.draft.Set("要丢弃的草稿")
+	a.compose.files.Set(files)
+	a.runComposerCommand("/new")
+	if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 {
+		t.Fatalf("/new on the draft kept its content: text=%q files=%d", a.draft.Peek(), len(a.compose.files.Peek()))
+	}
+	a.selectSession(first, false)
+	a.createSession(first.HostID, "", false)
+	if a.draft.Peek() != "" {
+		t.Fatalf("discarded draft came back: %q", a.draft.Peek())
+	}
+}
+
+// A GitHub draft starts from its link alone and leaves the host's kept draft untouched.
+func TestGitHubDraftLeavesKeptDraftAlone(t *testing.T) {
+	c := &deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(c, Options{Lang: LangZH})
+	previous := a.activeSess.Peek()
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	host := previous.HostID
+	a.createSession(host, "", false)
+	a.draft.Set("原草稿")
+	a.compose.files.Set([]protocol.Attachment{{Name: "mine.txt", MIME: protocol.FileMIME, Data: []byte("mine")}})
+	a.selectSession(previous.Key(), false)
+	panel := workspacePanel{App: a, panelTarget: panelTarget{host: host, workspace: previous.WorkspaceID, root: "/repo", dir: "/repo"}}
+	const url = "https://github.com/a/b/pull/290"
+	panel.newGitHubDraft(url)
+	if a.draft.Peek() != url || len(a.compose.files.Peek()) != 0 {
+		t.Fatalf("GitHub draft carried the kept draft: text=%q files=%d", a.draft.Peek(), len(a.compose.files.Peek()))
+	}
+	a.selectSession(previous.Key(), false)
+	a.createSession(host, "", false)
+	if files := a.compose.files.Peek(); a.draft.Peek() != "原草稿" || len(files) != 1 {
+		t.Fatalf("kept draft not protected: text=%q files=%d", a.draft.Peek(), len(files))
+	}
+}
+
+// A GitHub send retires only the draft it was sent from: a plain draft of the same host with
+// the same text keeps its content and its own history; the GitHub draft's entry leads to the
+// session it became.
+func TestGitHubSendRetiresOnlyItsOwnDraft(t *testing.T) {
+	c := &githubDraftClient{&deferredComposerClient{Client: client.NewMockClient(client.MockOptions{})}, make(chan client.SessionKey, 1), make(chan error, 1)}
+	a := NewApp(c, Options{Lang: LangZH})
+	previous := a.activeSess.Peek()
+	tt := newUITester(t, a.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	host := previous.HostID
+	const url = "https://github.com/a/b/pull/290"
+	a.createSession(host, "", false)
+	a.draft.Set(url)
+	a.compose.files.Set([]protocol.Attachment{{Name: "plain.txt", MIME: protocol.FileMIME, Data: []byte("plain")}})
+	a.selectSession(previous.Key(), false)
+	panel := workspacePanel{App: a, panelTarget: panelTarget{host: host, workspace: previous.WorkspaceID, root: "/repo", dir: "/repo"}}
+	panel.newGitHubDraft(url)
+	a.sendMessage()
+	created, err := c.Client.CreateSession(context.Background(), host, previous.WorkspaceID, client.Provider(a.provider.Peek()), a.model.Peek())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.selectSession(previous.Key(), false)
+	a.createSession(host, "", false)
+	if a.draft.Peek() != url || len(a.compose.files.Peek()) != 1 {
+		t.Fatalf("plain draft not re-entered: text=%q files=%d", a.draft.Peek(), len(a.compose.files.Peek()))
+	}
+	c.createDone(created, nil, nil, nil)
+	tt.Frame()
+	select {
+	case key := <-c.links:
+		if key != created.Key() {
+			t.Fatalf("linked %+v, want %+v", key, created.Key())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing PR link")
+	}
+	close(c.linked)
+	waitForUI(t, tt, 2*time.Second, "GitHub send to go out", func() bool { return c.sendDone != nil })
+	c.sendDone(nil)
+	tt.Frame()
+	if files := a.compose.files.Peek(); a.draft.Peek() != url || len(files) != 1 || files[0].Name != "plain.txt" {
+		t.Fatalf("GitHub send cleared the plain draft: text=%q files=%d", a.draft.Peek(), len(files))
+	}
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	if a.activeKey.Peek() != previous.Key() {
+		t.Fatalf("Back opened %+v, want %+v", a.activeKey.Peek(), previous.Key())
+	}
+	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	if a.activeKey.Peek() != created.Key() {
+		t.Fatalf("Back opened %+v, want the GitHub session %+v", a.activeKey.Peek(), created.Key())
+	}
+	a.selectSession(previous.Key(), false)
+	a.createSession(host, "", false)
+	if files := a.compose.files.Peek(); a.draft.Peek() != url || len(files) != 1 {
+		t.Fatalf("plain draft lost after the GitHub send: text=%q files=%d", a.draft.Peek(), len(files))
+	}
+}
+
 func TestAsyncSessionCreationMountsLoadedSnapshot(t *testing.T) {
 	for _, loadFails := range []bool{false, true} {
 		t.Run(map[bool]string{false: "loaded", true: "loading failed"}[loadFails], func(t *testing.T) {
@@ -352,7 +767,7 @@ func TestAsyncSessionCreationMountsLoadedSnapshot(t *testing.T) {
 			tt.Frame()
 			a.draft.Set("first message")
 			snapshot := a.composerDraftSnapshot()
-			a.createAndSendMessage(c, previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model, a.draftLocation.Peek(), client.PermAsk, client.SendOptions{}, snapshot.text, snapshot, a.draftGeneration)
+			a.createAndSendMessage(c, previous.HostID, previous.WorkspaceID, previous.Provider, previous.Model, a.draftLocation.Peek(), client.PermAsk, client.SendOptions{}, snapshot.text, snapshot)
 			if !a.creatingDraftSession() {
 				t.Fatal("current draft must show creation in progress")
 			}

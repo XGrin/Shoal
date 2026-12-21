@@ -292,13 +292,16 @@ func (p *workspacePanel) linkedItems() {
 func (p *workspacePanel) newGitHubDraft(url string) {
 	a := p.shellApp()
 	a.inspectorExpanded.Set(false)
-	if p.workspace == "" {
-		a.draftWithoutProject(p.host, false)
-	} else {
-		a.createSession(p.host, p.workspace, false)
-		if p.dir != p.root {
-			a.draftLocation.Set(client.SessionLocation{WorktreePath: p.dir})
-		}
+	host := a.hostByIDPeek(p.host)
+	if host.ID == "" {
+		a.setClientErr(client.ErrHostNotFound)
+		return
+	}
+	// A GitHub draft starts from the link alone: the host's own unsent draft, with its
+	// attachments and mentions, stays untouched for the next new session.
+	a.beginDraft(host, p.workspace, false)
+	if p.workspace != "" && p.dir != p.root {
+		a.draftLocation.Set(client.SessionLocation{WorktreePath: p.dir})
 	}
 	a.historyDraft = &homeDraft{githubURL: url}
 	a.draft.Set(url)
