@@ -234,6 +234,12 @@ func (a *App) addRemoteHost() {
 }
 
 func (a *App) selectFallbackHostAfterRemoval(removedHostID string, keepSavedWhenEmpty bool) {
+	// The removed host's open draft leaves with it before the next host takes its place,
+	// so nothing of it is kept under the next host's name and the next host's own draft stays.
+	a.draft.Set("")
+	a.compose.chats.Set(nil)
+	a.compose.files.Set(nil)
+	a.historyDraft = nil
 	a.draftWorkspaceID.Set("")
 	a.draftLocation.Set(client.SessionLocation{})
 	if hs := a.hosts.Peek(); len(hs) > 0 {
@@ -247,17 +253,16 @@ func (a *App) selectFallbackHostAfterRemoval(removedHostID string, keepSavedWhen
 			}
 			return
 		}
-		a.compose.chats.Set(nil)
-		a.compose.files.Set(nil)
 		a.clearActiveSession()
 		if a.pendingRestore.SessionID == "" && (!keepSavedWhenEmpty || (removedHostID != "" && a.lastSavedSessionSnapshot().HostID == removedHostID)) {
 			a.saveLastSession(client.SessionKey{})
 		}
+		if d := a.homeDrafts[next.ID]; d != nil {
+			a.restoreHomeDraft(d)
+		}
 		return
 	}
 	a.activeHost.Set("")
-	a.compose.chats.Set(nil)
-	a.compose.files.Set(nil)
 	a.clearActiveSession()
 	if !keepSavedWhenEmpty && a.pendingRestore.SessionID == "" {
 		a.saveLastSession(client.SessionKey{})
@@ -399,6 +404,7 @@ func (a *App) removeRemoteHost(hostID string) {
 	a.deletePictures(client.SessionKey{HostID: hostID})
 	a.githubCache.Forget(client.SessionKey{HostID: hostID}, a.githubCacheError)
 	delete(a.organizations, hostID)
+	delete(a.homeDrafts, hostID)
 	a.forgetSidebarScope(hostID, "")
 	delete(a.certPinDrafts, hostID)
 	delete(a.certPinErrs, hostID)

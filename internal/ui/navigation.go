@@ -2,6 +2,7 @@ package ui
 
 import (
 	"runtime"
+	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -71,6 +72,88 @@ func (a *App) recordNavigation() {
 	a.historyRevision.Set(a.historyRevision.Peek() + 1)
 }
 
+// retainHomeDraft keeps the unsent new-session draft of the host being left, so entering
+// that host's draft again brings it back until it is sent or cleared. The entry shares the
+// navigation snapshot, so history and the retained draft never hold two versions. A GitHub
+// draft is not the host's own draft, and a blank page drops the kept entry only when it is
+// that entry, so a fallback that lands on an empty composer leaves the host's draft alone.
+func (a *App) retainHomeDraft() {
+	host := a.activeHost.Peek()
+	if host == "" || a.activeKey.Peek().SessionID != "" {
+		return
+	}
+	d := a.currentRoute().draft
+	if d.githubURL != "" {
+		return
+	}
+	if strings.TrimSpace(d.text) == "" && len(d.files) == 0 && len(d.chats) == 0 {
+		if a.homeDrafts[host] == d {
+			delete(a.homeDrafts, host)
+		}
+		return
+	}
+	a.homeDrafts[host] = d
+}
+
+// showHomeDraft puts d's text, attachments, mentions and composer selections in the composer
+// as the current draft, reconciling provider, model and permission with what the host offers now.
+func (a *App) showHomeDraft(d *homeDraft) {
+	a.historyDraft = d
+	a.provider.Set(d.provider)
+	a.model.Set(d.model)
+	a.permission.Set(d.permission)
+	a.reasoningEffort.Set(d.effort)
+	a.syncDefaultProviderForHost(a.chatTargetHostPeek())
+	a.syncActiveModelAfterPrefChange()
+	a.compose.files.Set(d.files)
+	a.compose.chats.Set(d.chats)
+	a.draft.Set(d.text)
+}
+
+// restoreHomeDraft shows d as the current draft at the target it had.
+func (a *App) restoreHomeDraft(d *homeDraft) {
+	a.draftWorkspaceID.Set(d.workspace)
+	a.draftLocation.Set(d.location)
+	a.showHomeDraft(d)
+}
+
+// retireSentDraft runs when the draft s was sent from became key's session while the user
+// was elsewhere: that draft's kept entry and its history entries, as long as they still show
+// exactly what was sent, lead to the session now, while anything typed since stays a draft.
+// A page still showing that draft's sent content is cleared as a sent session's composer is.
+// Another draft of the same host is never touched, even with the same content.
+func (a *App) retireSentDraft(s composerDraftSnapshot, key client.SessionKey) {
+	d := s.draft
+	if d == nil {
+		return
+	}
+	a.retainHomeDraft()
+	sent := func(e *homeDraft) bool {
+		return e == d && s.matchesContent(e.text, e.files, e.chats)
+	}
+	if sent(a.homeDrafts[key.HostID]) {
+		delete(a.homeDrafts, key.HostID)
+	}
+	rewrote := false
+	for _, stack := range []*[]sidebarRoute{&a.sidebarBack, &a.sidebarForward} {
+		for i, r := range *stack {
+			if sent(r.draft) {
+				(*stack)[i].key = key
+				(*stack)[i].draft = nil
+				rewrote = true
+			}
+		}
+	}
+	if a.historyDraft == d && s.matches(a) {
+		a.draft.Set("")
+		a.compose.chats.Set(nil)
+		a.compose.files.Set(nil)
+	}
+	if rewrote {
+		a.historyRevision.Set(a.historyRevision.Peek() + 1)
+	}
+}
+
 // dismissWorkbenchTransients cancels in-progress sidebar inline edits and closes
 // non-modal popovers before hiding the persistent workbench behind Settings, so
 // Hidden's focus loss never commits a half-typed rename and stale menus do not
@@ -134,6 +217,10 @@ func (a *App) replaceDraftWithSnapshot(key client.SessionKey, sess client.Sessio
 	}
 	a.migrateDraftPanelSession(prevHost, prevWS.ID, prevDir, key)
 	draft := a.historyDraft
+	// The session now holds what the draft held; the host's next draft starts clean.
+	if a.homeDrafts[prevHost] == draft {
+		delete(a.homeDrafts, prevHost)
+	}
 	a.sidebarStepping = true
 	a.client.ActivateSession(key)
 	a.mountSession(key, sess, items, diffs, false)
@@ -196,17 +283,7 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			} else {
 				a.createSession(r.key.HostID, d.workspace, false)
 			}
-			a.historyDraft = d
-			a.draftLocation.Set(d.location)
-			a.provider.Set(d.provider)
-			a.model.Set(d.model)
-			a.permission.Set(d.permission)
-			a.reasoningEffort.Set(d.effort)
-			a.syncDefaultProviderForHost(a.hostByIDPeek(r.key.HostID))
-			a.syncActiveModelAfterPrefChange()
-			a.compose.files.Set(d.files)
-			a.compose.chats.Set(d.chats)
-			a.draft.Set(d.text)
+			a.restoreHomeDraft(d)
 		} else if cur.key != r.key {
 			a.sidebarRestoringSettings = r.settings
 			a.openAndRevealSession(r.key, false)

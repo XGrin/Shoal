@@ -165,7 +165,7 @@ func (a *App) beginDefaultDraft(host client.Host) bool {
 	if keepSettings {
 		a.sidebarStepping = true
 	}
-	a.beginDraft(host, workspaces[0].ID, false)
+	a.createSession(host.ID, "", false)
 	a.sidebarStepping = prevSidebarStepping
 	if keepSettings {
 		a.settingsSection.Set(settingsSection)
@@ -369,6 +369,7 @@ func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
 		a.setClientErr(err)
 		return
 	}
+	a.retainHomeDraft()
 	a.mountSession(key, sess, items, diffs, pushMobile)
 }
 func (a *App) mountSession(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile, pushMobile bool) {
@@ -389,7 +390,6 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	a.locationMenuOpen.Set(false)
 	a.activeKey.Set(key)
 	if prev != key {
-		a.draftGeneration++
 		a.locateGen++
 		a.resetLoadingEarlier()
 		a.replaceActivityGroups(nil)
@@ -476,8 +476,10 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	}
 }
 
-// createSession enters an ephemeral draft-compose state targeted at (hostID, workspaceID)
-// without persisting an empty session to SQLite until the user actually sends a message.
+// createSession enters the new-session draft targeted at (hostID, workspaceID) without
+// persisting an empty session to SQLite until the user actually sends a message. A given
+// workspace targets that project; without one the host's kept draft returns to its own
+// target, else the last-used or first project opens, or the picker when there is none.
 func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
 	if hostID == "" {
 		hostID = a.chatTargetHostPeek().ID
@@ -491,18 +493,31 @@ func (a *App) createSession(hostID, workspaceID string, pushMobile bool) {
 		a.setClientErr(client.ErrHostNotFound)
 		return
 	}
+	workspaces := a.workspacesByH.Peek()[hostID]
+	has := func(id string) bool {
+		return slices.ContainsFunc(workspaces, func(ws client.Workspace) bool { return ws.ID == id })
+	}
+	// The kept draft returns to where it is now, so the open page's latest target counts first.
+	a.retainHomeDraft()
+	d := a.homeDrafts[hostID]
+	noProject := d != nil && d.workspace == ""
+	if workspaceID == "" && len(workspaces) == 0 && !noProject {
+		a.openProjectPicker(hostID, true, pushMobile)
+		return
+	}
+	// The kept draft comes back where it was when the entry names its project or none.
+	if d != nil && (workspaceID == "" || d.workspace == workspaceID) && (noProject || has(d.workspace)) {
+		a.enterDraft(host, d.workspace, pushMobile)
+		a.draftLocation.Set(d.location)
+		return
+	}
 	if workspaceID == "" {
-		workspaces := a.workspacesByH.Peek()[hostID]
-		if len(workspaces) == 0 {
-			a.openProjectPicker(hostID, true, pushMobile)
-			return
-		}
 		workspaceID = workspaces[0].ID
-		if cur := a.draftWorkspaceID.Peek(); hostID == a.activeHost.Peek() && cur != "" && slices.ContainsFunc(workspaces, func(ws client.Workspace) bool { return ws.ID == cur }) {
+		if cur := a.draftWorkspaceID.Peek(); hostID == a.activeHost.Peek() && cur != "" && has(cur) {
 			workspaceID = cur
 		}
 	}
-	a.beginDraft(host, workspaceID, pushMobile)
+	a.enterDraft(host, workspaceID, pushMobile)
 }
 
 func (a *App) draftWithoutProject(hostID string, pushMobile bool) {
@@ -511,9 +526,20 @@ func (a *App) draftWithoutProject(hostID string, pushMobile bool) {
 		a.setClientErr(client.ErrHostNotFound)
 		return
 	}
-	a.beginDraft(host, "", pushMobile)
+	a.enterDraft(host, "", pushMobile)
 }
 
+// enterDraft opens the host's new-session draft at workspaceID ("" = no project) with what
+// the host kept unsent there.
+func (a *App) enterDraft(host client.Host, workspaceID string, pushMobile bool) {
+	a.beginDraft(host, workspaceID, pushMobile)
+	if d := a.homeDrafts[host.ID]; d != nil {
+		a.showHomeDraft(d)
+	}
+}
+
+// beginDraft opens an empty new-session draft targeted at (host, workspaceID) without
+// restoring what the host kept, for entries that supply their own content.
 func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) {
 	if a.activeKey.Peek().SessionID != "" || a.settingsOpen.Peek() || a.draft.Peek() != "" || len(a.compose.files.Peek()) > 0 {
 		a.recordNavigation()
@@ -521,6 +547,7 @@ func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) 
 	if prev := a.activeKey.Peek(); prev.SessionID != "" {
 		a.saveSessionDraft(prev, a.draft.Peek())
 	}
+	a.retainHomeDraft()
 	a.pendingRestore = client.SessionKey{}
 	a.bannerErr.Set("")
 	a.settingsOpen.Set(false)
@@ -633,6 +660,9 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 				a.draftWorkspaceID.Set(wss[0].ID)
 			}
 			a.normalizePermissionFor(a.hostByIDPeek(key.HostID), client.Provider(a.provider.Peek()), client.Session{})
+			if d := a.homeDrafts[key.HostID]; d != nil {
+				a.restoreHomeDraft(d)
+			}
 		}
 	} else if _, deletedSaved := deletedTree[a.lastSavedSessionSnapshot()]; deletedSaved && a.pendingRestore.SessionID == "" {
 		if curKey.SessionID != "" {
@@ -644,7 +674,6 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 }
 
 func (a *App) clearActiveSession() {
-	a.draftGeneration++
 	a.locationMenuOpen.Set(false)
 	a.historyDraft = nil
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})

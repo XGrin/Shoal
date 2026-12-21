@@ -100,28 +100,37 @@ func TestAttachmentPreviewAndDownloadAcrossDevices(t *testing.T) {
 				if err := tt.Click(file.Name); err != nil {
 					t.Fatal(err)
 				}
-				waitForUI(t, tt, 3*time.Second, "download action", func() bool { return tt.HasText("下载") })
+				// A picture opens in the viewer, at its size; the other attachments in
+				// their dialog with its download.
+				picture := isPicture(protocol.Attachment{MIME: file.MIME})
+				shown, closeLabel := "下载", "关闭附件"
+				if picture {
+					shown, closeLabel = "8 × 6", "关闭查看器"
+				}
+				waitForUI(t, tt, 3*time.Second, shown, func() bool { return tt.HasText(shown) })
 				if file.Name == "phone.txt" && !tt.HasText(string(file.Data)) {
 					t.Fatal("remote text was not previewed")
 				}
-				if file.MIME == "image/png" && len(a.compose.thumbCache) == 0 {
+				if picture && len(a.compose.thumbCache) == 0 {
 					t.Fatal("remote image was not decoded")
 				}
-				if err := tt.Click("下载"); err != nil {
-					t.Fatal(err)
-				}
-				var path string
-				waitForUI(t, tt, 3*time.Second, "saved file", func() bool {
-					select {
-					case path = <-saved:
-						return true
-					default:
-						return false
+				if !picture {
+					if err := tt.Click("下载"); err != nil {
+						t.Fatal(err)
 					}
-				})
-				body, err := os.ReadFile(path)
-				if err != nil || !bytes.Equal(body, file.Data) {
-					t.Fatalf("download changed: %v", err)
+					var path string
+					waitForUI(t, tt, 3*time.Second, "saved file", func() bool {
+						select {
+						case path = <-saved:
+							return true
+						default:
+							return false
+						}
+					})
+					body, err := os.ReadFile(path)
+					if err != nil || !bytes.Equal(body, file.Data) {
+						t.Fatalf("download changed: %v", err)
+					}
 				}
 				settleFrames(tt)
 				if file.Name == "report.pdf" {
@@ -137,7 +146,7 @@ func TestAttachmentPreviewAndDownloadAcrossDevices(t *testing.T) {
 						}
 					})
 				}
-				if err := tt.Click("关闭附件"); err != nil {
+				if err := tt.Click(closeLabel); err != nil {
 					t.Fatal(err)
 				}
 				settleFrames(tt)
@@ -176,7 +185,7 @@ func TestAttachmentReadCancelledOnCloseAndRetry(t *testing.T) {
 	key := client.SessionKey{HostID: "original-host", SessionID: "original-session"}
 	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
-		a.messageAttachment(key, "turn", 1, "a.txt", nil, LangZH)
+		a.messageAttachment(key, "turn", 1, "a.txt", nil, LangZH, func() []*protocol.Attachment { return nil })
 	}, 390, 760)
 	defer tt.Close()
 	for range 2 {
@@ -327,12 +336,12 @@ func TestRemotePictureThumbnailOnMount(t *testing.T) {
 	}
 	waitForUI(t, tt, time.Second, "cancelled thumbnail read", func() bool { return first.ctx.Err() != nil })
 	close(second.finish)
-	waitForUI(t, tt, 3*time.Second, "picture in the dialog", func() bool { return tt.HasText("下载") })
+	waitForUI(t, tt, 3*time.Second, "picture in the viewer", func() bool { return tt.HasText("8 × 6") })
 	// The read is kept while the dialog shows, as remembering would make the row anew.
 	if len(a.compose.pictures.Peek()) != 0 {
 		t.Fatal("picture remembered while the dialog shows")
 	}
-	if err := tt.Click("关闭附件"); err != nil {
+	if err := tt.Click("关闭查看器"); err != nil {
 		t.Fatal(err)
 	}
 	waitForUI(t, tt, time.Second, "thumbnail", func() bool { return thumbnailAt(tt, "photo.png") })
@@ -351,11 +360,11 @@ func TestRemotePictureThumbnailOnMount(t *testing.T) {
 	if err := tt.Click("photo.png"); err != nil {
 		t.Fatal(err)
 	}
-	waitForUI(t, tt, time.Second, "download action", func() bool { return tt.HasText("下载") })
+	waitForUI(t, tt, time.Second, "picture in the viewer", func() bool { return tt.HasText("8 × 6") })
 	if len(c.requests) != 0 {
 		t.Fatal("tapping the thumbnail read the picture again")
 	}
-	if err := tt.Click("关闭附件"); err != nil {
+	if err := tt.Click("关闭查看器"); err != nil {
 		t.Fatal(err)
 	}
 	settleFrames(tt)
