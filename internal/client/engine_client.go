@@ -81,6 +81,8 @@ type hostConn struct {
 	activeSessionID  string
 	panelWatched     map[string]int    // refcounted sessions kept live by open panel tabs
 	subs             map[string]string // sessionID -> subscriptionID
+	termCtl          chan termCtl      // this connection's terminal loop's inbox, set per connection
+	termOpenMu       sync.Mutex        // one terminal.open in flight per host
 	gen              uint64
 	connectCancel    context.CancelFunc
 	connecting       bool

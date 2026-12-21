@@ -543,11 +543,12 @@ func (c *EngineClient) CreatePairingCode(ctx context.Context, hostID, label stri
 
 func pairedCredential(cr protocol.Credential) PairedCredential {
 	return PairedCredential{
-		ID:        cr.ID,
-		Label:     cr.Label,
-		CreatedAt: cr.CreatedAt,
-		RevokedAt: cr.RevokedAt,
-		Online:    cr.Online,
+		ID:              cr.ID,
+		Label:           cr.Label,
+		CreatedAt:       cr.CreatedAt,
+		RevokedAt:       cr.RevokedAt,
+		TerminalEnabled: cr.TerminalEnabled,
+		Online:          cr.Online,
 	}
 }
 
@@ -575,6 +576,20 @@ func (c *EngineClient) RevokePairedCredential(ctx context.Context, hostID, crede
 		return err
 	}
 	return rpc.RevokeToken(ctx, credentialID)
+}
+
+// SetPairedCredentialTerminal grants or withdraws a paired device's right to open terminals
+// on the host, for a connected device at once, and returns the credential as stored.
+func (c *EngineClient) SetPairedCredentialTerminal(ctx context.Context, hostID, credentialID string, enabled bool) (PairedCredential, error) {
+	rpc, _, err := c.localRPCFor(hostID)
+	if err != nil {
+		return PairedCredential{}, err
+	}
+	cred, err := rpc.SetCredentialTerminal(ctx, credentialID, enabled)
+	if err != nil {
+		return PairedCredential{}, err
+	}
+	return pairedCredential(cred), nil
 }
 
 func (c *EngineClient) localRPCFor(hostID string) (*rpcclient.Client, string, error) {
