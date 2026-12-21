@@ -23,7 +23,17 @@ const (
 	maxLocalImagePixels    = 12_000_000
 )
 
-var errLocalImage = errors.New("local workspace image unavailable")
+// A local picture that cannot show fails with one of these. errLocalImage is one
+// left alone on purpose, as a remote address or a path outside the workspace,
+// which keeps its description as before; the others say why, where the picture
+// would show and in the viewer.
+var (
+	errLocalImage      = errors.New("local workspace image unavailable")
+	errImageMissing    = errors.New("image file missing or unreadable")
+	errImageOversized  = errors.New("image file too large")
+	errImageDimensions = errors.New("image dimensions too large")
+	errImageFormat     = errors.New("image not a decodable picture")
+)
 
 func isWindowsDrivePath(s string) bool {
 	if len(s) < 3 {
@@ -91,7 +101,7 @@ func resolveWorkspaceImagePath(root, raw string) (string, error) {
 	}
 	realPath, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
-		return "", errLocalImage
+		return "", errImageMissing
 	}
 	realPath, err = filepath.Abs(realPath)
 	if err != nil {
@@ -106,14 +116,14 @@ func resolveWorkspaceImagePath(root, raw string) (string, error) {
 	switch strings.ToLower(filepath.Ext(realPath)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".svg":
 	default:
-		return "", errLocalImage
+		return "", errImageFormat
 	}
 	return realPath, nil
 }
 
 // loadWorkspaceImage loads a local image strictly confined to root.
 // Remote URLs, data URIs, paths escaping root (including symlinks), and oversized
-// files fail quietly so Markdown keeps showing the image's alt text.
+// files fail with the reason, which Markdown shows beside the image's alt text.
 func loadWorkspaceImage(root, raw string) (myui.ImageSource, error) {
 	realPath, err := resolveWorkspaceImagePath(root, raw)
 	if err != nil {
@@ -121,29 +131,45 @@ func loadWorkspaceImage(root, raw string) (myui.ImageSource, error) {
 	}
 	f, err := os.Open(realPath)
 	if err != nil {
-		return nil, errLocalImage
+		return nil, errImageMissing
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxLocalImageBytes {
-		return nil, errLocalImage
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return nil, errImageMissing
+	}
+	if info.Size() > maxLocalImageBytes {
+		return nil, errImageOversized
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxLocalImageBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxLocalImageBytes {
-		return nil, errLocalImage
+	if err != nil || len(data) == 0 {
+		return nil, errImageMissing
+	}
+	if len(data) > maxLocalImageBytes {
+		return nil, errImageOversized
 	}
 	if strings.EqualFold(filepath.Ext(realPath), ".svg") {
-		return myui.ParseSVG(data)
+		src, err := myui.ParseSVG(data)
+		if err != nil {
+			return nil, errImageFormat
+		}
+		return src, nil
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || (format != "png" && format != "jpeg" && format != "gif") ||
-		cfg.Width <= 0 || cfg.Height <= 0 ||
+	if err != nil || (format != "png" && format != "jpeg" && format != "gif") {
+		return nil, errImageFormat
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
 		cfg.Width > maxLocalImageDimension || cfg.Height > maxLocalImageDimension ||
 		int64(cfg.Width)*int64(cfg.Height) > maxLocalImagePixels {
-		return nil, errLocalImage
+		return nil, errImageDimensions
 	}
-	return myui.DecodeBitmap(data)
+	bm, err := myui.DecodeBitmap(data)
+	if err != nil {
+		return nil, errImageFormat
+	}
+	return bm, nil
 }
 
 func (a *App) resolveLocalImageRoot() string {
@@ -155,7 +181,8 @@ func (a *App) resolveLocalImageRoot() string {
 }
 
 // chatMarkdownOpts returns a session/root-scoped markdown.Options so decoded image
-// caches never leak across workspaces or into remote-host conversations.
+// caches never leak across workspaces or into remote-host conversations. With a
+// workspace, the images a reply shows open in the viewer.
 func (a *App) chatMarkdownOpts() *markdown.Options {
 	shell := a.shellApp()
 	root := a.resolveLocalImageRoot()
@@ -173,6 +200,7 @@ func (a *App) chatMarkdownOpts() *markdown.Options {
 			opts.LoadImage = func(raw string) (myui.ImageSource, error) {
 				return loadWorkspaceImage(dir, raw)
 			}
+			opts.Block = newChatImages(a, dir, shell.mdOpts.Theme.FontSize).block
 		}
 		a.sessionMDOpts = opts
 		a.sessionMDRoot = root

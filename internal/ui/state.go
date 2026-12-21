@@ -64,7 +64,9 @@ type Options struct {
 	// GetAppPrefs / SetAppPrefs persist client preferences across restarts.
 	GetAppPrefs func() client.AppPrefs
 	SetAppPrefs func(client.AppPrefs) error
-	// DataDir and AppVersion supply display metadata for Settings -> General.
+	// DataDir and AppVersion supply display metadata for Settings -> General; the
+	// viewer saves copies of pictures into the directory the sent pictures are
+	// kept in under DataDir.
 	DataDir    string
 	AppVersion string
 	// Desktop platform hooks (nil on platforms or modes that do not support them).

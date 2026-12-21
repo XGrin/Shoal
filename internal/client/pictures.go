@@ -26,8 +26,12 @@ func NewPictureStore(dir string) *PictureStore {
 	if dir == "" {
 		return nil
 	}
-	return &PictureStore{dir: filepath.Join(dir, "sent-images")}
+	return &PictureStore{dir: PictureDir(dir)}
 }
+
+// PictureDir is the directory under dataDir where the pictures sent from this
+// device are kept, by session; copies saved from the viewer go there too.
+func PictureDir(dataDir string) string { return filepath.Join(dataDir, "sent-images") }
 
 func pictureID(id string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(id))) }
 func pictureSession(engine string, key SessionKey) string {

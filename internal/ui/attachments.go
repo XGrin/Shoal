@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"unicode/utf8"
@@ -40,8 +41,9 @@ const thumbnailReads = 2
 // Each mounted card captures its host/session/turn/index. Switching a session or
 // unmounting a row cancels its read; a late result cannot populate another card.
 // A picture this device has no bytes for is read for its thumbnail as the card is
-// made, and what was read joins the session's remembered pictures.
-func (a *App) messageAttachment(key client.SessionKey, turn string, index int, name string, local *protocol.Attachment, lang Lang) {
+// made, and what was read joins the session's remembered pictures. A picture the
+// card can decode opens in the viewer, moving among the message's pictures.
+func (a *App) messageAttachment(key client.SessionKey, turn string, index int, name string, local *protocol.Attachment, lang Lang, pictures func() []*protocol.Attachment) {
 	open := myui.NewSignal(false)
 	remote := local == nil && turn != "" && attachmentKindFor(name) == kindImage
 	initial := attachmentView{}
@@ -151,6 +153,28 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 			}
 		})
 	}
+	// viewerItems is the message's decodable pictures as they stand, this card's
+	// read in its place. The viewer opens at the card's own picture, wherever it
+	// is in the group by the time the viewer shows, and follows it by key.
+	viewerItems := func() []viewerItem {
+		var items []viewerItem
+		files := pictures()
+		for i := range max(len(files), index+1) {
+			var f *protocol.Attachment
+			if i < len(files) {
+				f = files[i]
+			}
+			if i == index && loaded.Peek().phase == attachmentReady {
+				file := loaded.Peek().file
+				f = &file
+			}
+			if f == nil || !isPicture(*f) || a.compose.cachedThumb(f.Data, transcriptThumbSide) == nil {
+				continue
+			}
+			items = append(items, attachmentViewerItem(*f, strconv.Itoa(i)))
+		}
+		return items
+	}
 	show := func() {
 		open.Set(true)
 		switch loaded.Peek().phase {
@@ -221,62 +245,77 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 	}
 	myui.DialogBase(open, func(back, panel myui.Element) {
 		back.Style(s.Background(colBackdrop))
+		compact, safe := compactPicker(), myui.Current().SafeArea()
 		panel.Style(
-			s.Width(s.Percent(92)), s.MaxWidth(800), s.Height(s.Percent(80)),
-			s.Radius(rheaRadiusPane), s.Background(colSurfaceRaised),
+			s.Dynamic(func() s.Attr {
+				if a.shownPicture(loaded.Get()) {
+					return viewerPanel(compact(), safe.Get())
+				}
+				return s.Of(s.Width(s.Percent(92)), s.MaxWidth(800), s.Height(s.Percent(80)), s.Radius(rheaRadiusPane))
+			}),
+			s.Background(colSurfaceRaised),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow),
 			s.Direction(s.Vertical), s.Overflow(s.Clip),
 		)
 		panel.Children(func() {
-			myui.Row().Style(
-				s.Padding(12, 16), s.Gap(10), s.Align(s.Center), s.NoShrink(true),
-				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
-			).Children(func() {
-				myui.Text(name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-				iconBtn(icClose, [2]string{"关闭附件", "Close attachment"}[lang], func() { open.Set(false) })
+			// A picture the card can decode shows in the viewer; the rest is an
+			// attachment's dialog, for what does not.
+			myui.Show(func() bool { return a.shownPicture(loaded.Get()) }, func() {
+				a.viewerBody(panel, viewerItems, func() string { return strconv.Itoa(index) }, open, lang)
 			})
-			myui.Dynamic(func() {
-				view := loaded.Get()
-				myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
-					switch view.phase {
-					case attachmentReady:
-						file := view.file
-						if isPicture(file) {
-							if bm := a.compose.cachedThumb(file.Data, 0); bm != nil {
-								myui.Image(bm).Fit(myui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-							}
-						} else if text, ok := attachmentText(file); ok {
-							myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-								myui.Text(text).Selectable().Style(s.Font("monospace"), s.FontSize(13), s.Width(s.Fill))
-							})
-						} else {
-							myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
-								glyph(attachmentKindFor(name).icon, 36, colTextSecondary)
-								myui.Text(fmt.Sprintf("%.1f MiB", float64(len(file.Data))/(1<<20))).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-							})
-						}
-					case attachmentLoading:
-						panelLoading([2]string{"加载中…", "Loading…"}[lang])
-					case attachmentFailed:
-						panelButton([2]string{"重试", "Retry"}[lang], func() { load(false) })
-					}
+			myui.Show(func() bool { return !a.shownPicture(loaded.Get()) }, func() {
+				myui.Row().Style(
+					s.Padding(12, 16), s.Gap(10), s.Align(s.Center), s.NoShrink(true),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+				).Children(func() {
+					myui.Text(name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+					iconBtn(icClose, [2]string{"关闭附件", "Close attachment"}[lang], func() { open.Set(false) })
 				})
-				if view.phase == attachmentReady {
-					myui.Row().Style(
-						s.Padding(12, 16), s.Gap(8), s.Justify(s.End), s.NoShrink(true),
-						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-					).Children(func() {
-						if a.openAttachment != nil && nativeAttachmentPreview(name) {
-							panelButton([2]string{"用其他应用打开", "Open with another app"}[lang], func() { act(false) }).Disabled(busy.Get)
-						}
-						if a.saveAttachment != nil {
-							panelButton([2]string{"下载", "Download"}[lang], func() { act(true) }).Disabled(busy.Get)
+				myui.Dynamic(func() {
+					view := loaded.Get()
+					myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
+						switch view.phase {
+						case attachmentReady:
+							file := view.file
+							if text, ok := attachmentText(file); ok {
+								myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+									myui.Text(text).Selectable().Style(s.Font("monospace"), s.FontSize(13), s.Width(s.Fill))
+								})
+							} else {
+								myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+									glyph(attachmentKindFor(name).icon, 36, colTextSecondary)
+									myui.Text(fmt.Sprintf("%.1f MiB", float64(len(file.Data))/(1<<20))).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+								})
+							}
+						case attachmentLoading:
+							panelLoading([2]string{"加载中…", "Loading…"}[lang])
+						case attachmentFailed:
+							panelButton([2]string{"重试", "Retry"}[lang], func() { load(false) })
 						}
 					})
-				}
+					if view.phase == attachmentReady {
+						myui.Row().Style(
+							s.Padding(12, 16), s.Gap(8), s.Justify(s.End), s.NoShrink(true),
+							s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+						).Children(func() {
+							if a.openAttachment != nil && nativeAttachmentPreview(name) {
+								panelButton([2]string{"用其他应用打开", "Open with another app"}[lang], func() { act(false) }).Disabled(busy.Get)
+							}
+							if a.saveAttachment != nil {
+								panelButton([2]string{"下载", "Download"}[lang], func() { act(true) }).Disabled(busy.Get)
+							}
+						})
+					}
+				})
 			})
 		})
 	})
+}
+
+// shownPicture tells whether an attachment ready to show is a picture this device
+// can decode, which shows in the viewer.
+func (a *App) shownPicture(view attachmentView) bool {
+	return view.phase == attachmentReady && isPicture(view.file) && a.compose.cachedThumb(view.file.Data, transcriptThumbSide) != nil
 }
 
 // picturePlaceholder holds a transcript thumbnail's place while its picture is

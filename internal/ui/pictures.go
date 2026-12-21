@@ -127,14 +127,12 @@ func pictureButton(bm *myui.Bitmap, name string, w, h float32, click func()) {
 	})
 }
 
-func pictureTile(bm *myui.Bitmap, name string, w, h float32) {
+// pictureTile is a picture attached in the composer: a thumbnail that opens the
+// viewer at the picture keyed key, each time it is tapped.
+func (a *App) pictureTile(bm *myui.Bitmap, file protocol.Attachment, w, h float32, items []viewerItem, key string) {
 	open := myui.NewSignal(false)
-	pictureButton(bm, name, w, h, func() { open.Set(true) })
-	myui.DialogBase(open, func(back, panel myui.Element) {
-		back.Style(s.Background(s.RGBA(0, 0, 0, .65)))
-		panel.Style(s.Width(s.Percent(90)), s.Height(s.Percent(88)), s.Enter(s.Scale(.96), s.Opacity(0)), chatMotion).OnClick(func() { open.Set(false) })
-		myui.Image(bm).Fit(myui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-	})
+	pictureButton(bm, file.Name, w, h, func() { open.Set(true) })
+	a.imageViewer(open, func() []viewerItem { return items }, func() string { return key })
 }
 
 // attachmentCardKey makes a message's attachment card anew once its picture is
@@ -193,19 +191,25 @@ func (a *App) userMessageBody(r *transcriptRow) {
 		}
 		return false
 	})
-	pictureAt := func(i int) *protocol.Attachment {
+	// pictures holds the message's attachments as this device has their pictures, in
+	// its order, for the cards and the viewer's moving among them.
+	pictures := func() []*protocol.Attachment {
+		out := make([]*protocol.Attachment, len(r.attachments))
 		p := match.Get()
 		if p == nil {
 			p = restored.Get()
 		}
 		if p == nil {
-			return nil
+			return out
 		}
-		if f, ok := p.picture(i); ok {
-			return &f
+		for i := range out {
+			if f, ok := p.picture(i); ok {
+				out[i] = &f
+			}
 		}
-		return nil
+		return out
 	}
+	pictureAt := func(i int) *protocol.Attachment { return pictures()[i] }
 	// Like Zeron: thumbnails and file chips wrap above the bubble, within its width.
 	// A card is made anew only once its own picture is at hand, so the reads and
 	// dialogs of its siblings go on as another picture arrives.
@@ -222,7 +226,7 @@ func (a *App) userMessageBody(r *transcriptRow) {
 						local = pictureAt(i)
 						return attachmentCardKey{local != nil, lang}
 					}, func(attachmentCardKey) {
-						a.messageAttachment(key, r.turnID, i, name, local, lang)
+						a.messageAttachment(key, r.turnID, i, name, local, lang, pictures)
 					})
 				}
 			})

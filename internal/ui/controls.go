@@ -141,7 +141,9 @@ func rheaSkeletonBar(width, height float32) {
 	myui.Box().Style(st)
 }
 
-func segmentedTab(label func() string, active func() bool, onClick func()) {
+// segmentedTab is one choice of a segmented track, active as active says; its role
+// is a tab's, which a caller with another kind of choice changes.
+func segmentedTab(label func() string, active func() bool, onClick func()) myui.Element {
 	el := myui.Row().Style(s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
@@ -169,6 +171,7 @@ func segmentedTab(label func() string, active func() bool, onClick func()) {
 			return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.NoWrap(true))
 		}))
 	})
+	return el
 }
 
 func addButton(label string, height float32, click func()) {

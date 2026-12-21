@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -429,13 +430,23 @@ func (a *App) cargoView() {
 		}
 		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(94)).Children(func() {
 			myui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+				// The viewer moves among the composer's pictures, each known by its
+				// place among them.
+				var items []viewerItem
+				position := make([]int, len(files))
+				for i, f := range files {
+					if isPicture(f) {
+						position[i] = len(items)
+						items = append(items, attachmentViewerItem(f, strconv.Itoa(position[i])))
+					}
+				}
 				for i, f := range files {
 					remove := func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) }
 					label := [2]string{"移除 ", "Remove "}[lang] + f.Name
 					if isPicture(f) {
 						if bm := a.compose.cachedThumb(f.Data, 0); bm != nil {
 							myui.Box().Style(s.Width(56), s.Height(40), s.Position(s.Relative), s.Enter(s.Scale(.9), s.Opacity(0)), chatMotion).Children(func() {
-								pictureTile(bm, f.Name, 56, 40)
+								a.pictureTile(bm, f, 56, 40, items, strconv.Itoa(position[i]))
 								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm))
 							})
 							continue

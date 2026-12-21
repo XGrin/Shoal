@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
 	"testing"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -52,5 +53,22 @@ func TestPicturesReopenIsolationAndRemoval(t *testing.T) {
 	}
 	if read("engine", key) != nil {
 		t.Fatal("pictures survived deletion")
+	}
+}
+
+func TestPictureDirIsWhereTheStoreKeepsPictures(t *testing.T) {
+	dir := t.TempDir()
+	store := client.NewPictureStore(dir)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 3))); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save("engine", client.SessionKey{HostID: "local", SessionID: "chat"}, "turn", []protocol.Attachment{{Name: "a.png", MIME: "image/png", Data: buf.Bytes()}}); err != nil {
+		t.Fatal(err)
+	}
+	// The store writes under PictureDir, where a copy saved from the viewer goes too.
+	entries, err := os.ReadDir(client.PictureDir(dir))
+	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		t.Fatalf("pictures not kept in PictureDir: entries=%v err=%v", entries, err)
 	}
 }
