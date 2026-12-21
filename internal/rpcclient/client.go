@@ -31,6 +31,7 @@ type Client struct {
 	closed  bool
 
 	events chan protocol.SessionEvent
+	terms  chan protocol.TerminalNotification
 	done   chan struct{}
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -65,23 +66,34 @@ func DialWithOptions(ctx context.Context, wsURL string, opts DialOptions) (*Clie
 		return nil, classifyDialError(err, resp)
 	}
 	ws.SetReadLimit(MaxFrameBytes)
+	return newClient(ws), nil
+}
 
+// newClient wraps an authenticated WebSocket with the Client's readers and channels.
+func newClient(ws *websocket.Conn) *Client {
 	connCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		ws:      ws,
 		pending: make(map[int64]chan rpcResult),
 		events:  make(chan protocol.SessionEvent, 256),
+		terms:   make(chan protocol.TerminalNotification, 256),
 		done:    make(chan struct{}),
 		ctx:     connCtx,
 		cancel:  cancel,
 	}
 	go c.readLoop()
-	return c, nil
+	return c
 }
 
 // Events returns the channel of incoming session.event notifications.
 func (c *Client) Events() <-chan protocol.SessionEvent {
 	return c.events
+}
+
+// TerminalEvents returns the channel of terminal.output and terminal.exited notifications for
+// every terminal this client opened or reattached to. They are transient and not part of Events.
+func (c *Client) TerminalEvents() <-chan protocol.TerminalNotification {
+	return c.terms
 }
 
 // Done is closed when the underlying WebSocket connection terminates.
@@ -217,6 +229,36 @@ func (c *Client) ListTokens(ctx context.Context) ([]protocol.Credential, error) 
 
 func (c *Client) RevokeToken(ctx context.Context, credentialID string) error {
 	return c.Call(ctx, protocol.MethodAuthTokenRevoke, protocol.TokenRevokeParams{CredentialID: credentialID}, nil)
+}
+
+// SetCredentialTerminal grants or withdraws a paired device's right to open terminals.
+func (c *Client) SetCredentialTerminal(ctx context.Context, credentialID string, enabled bool) (protocol.Credential, error) {
+	var out protocol.Credential
+	err := c.Call(ctx, protocol.MethodAuthCredentialTerminalSet, protocol.CredentialTerminalSetParams{
+		CredentialID: credentialID,
+		Enabled:      enabled,
+	}, &out)
+	return out, err
+}
+
+// OpenTerminal starts an Engine-hosted terminal, or with params.TerminalID set reattaches to
+// one this credential opened before. Output and exit arrive on TerminalEvents.
+func (c *Client) OpenTerminal(ctx context.Context, params protocol.TerminalOpenParams) (protocol.TerminalOpenResult, error) {
+	var out protocol.TerminalOpenResult
+	err := c.Call(ctx, protocol.MethodTerminalOpen, params, &out)
+	return out, err
+}
+
+func (c *Client) WriteTerminal(ctx context.Context, terminalID string, data []byte) error {
+	return c.Call(ctx, protocol.MethodTerminalInput, protocol.TerminalInputParams{TerminalID: terminalID, Data: data}, nil)
+}
+
+func (c *Client) ResizeTerminal(ctx context.Context, terminalID string, cols, rows uint16) error {
+	return c.Call(ctx, protocol.MethodTerminalResize, protocol.TerminalResizeParams{TerminalID: terminalID, Cols: cols, Rows: rows}, nil)
+}
+
+func (c *Client) CloseTerminal(ctx context.Context, terminalID string) error {
+	return c.Call(ctx, protocol.MethodTerminalClose, protocol.TerminalCloseParams{TerminalID: terminalID}, nil)
 }
 
 func (c *Client) AddWorkspace(ctx context.Context, params protocol.WorkspaceAddParams) (protocol.Workspace, error) {
@@ -367,6 +409,7 @@ func (c *Client) failAll(err error) {
 func (c *Client) readLoop() {
 	defer close(c.done)
 	defer close(c.events)
+	defer close(c.terms)
 	for {
 		_, data, err := c.ws.Read(c.ctx)
 		if err != nil {
@@ -375,6 +418,14 @@ func (c *Client) readLoop() {
 		}
 		var msg protocol.RPCMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if n, ok := terminalNotification(msg); ok {
+			select {
+			case c.terms <- n:
+			case <-c.ctx.Done():
+				return
+			}
 			continue
 		}
 		if msg.Method == protocol.MethodSessionEvent {
@@ -405,4 +456,24 @@ func (c *Client) readLoop() {
 			}
 		}
 	}
+}
+
+// terminalNotification decodes a terminal.output or terminal.exited notification. A frame of
+// either method that does not decode is dropped: it has no id to answer.
+func terminalNotification(msg protocol.RPCMessage) (protocol.TerminalNotification, bool) {
+	switch msg.Method {
+	case protocol.MethodTerminalOutput:
+		var out protocol.TerminalOutput
+		if err := json.Unmarshal(msg.Params, &out); err != nil {
+			return nil, false
+		}
+		return out, true
+	case protocol.MethodTerminalExited:
+		var ev protocol.TerminalExited
+		if err := json.Unmarshal(msg.Params, &ev); err != nil {
+			return nil, false
+		}
+		return ev, true
+	}
+	return nil, false
 }
