@@ -1431,6 +1431,12 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 					}).Style(s.Font("monospace"), s.TextColor(s.Palette.Success), s.FontSize(12), s.NoShrink(true), s.NoWrap(true))
 				})
 				myui.Box().Style(s.Grow(1), s.When(func() bool { return r.expanded.Get() && command() != "" }, s.Grow(0)))
+				myui.Show(func() bool { return a.canRunCommand(r) }, func() {
+					// The predicate tracks the panel; the body is built untracked.
+					p := myui.Untrack(a.commandPanel)
+					iconBtn(icPlay, func() string { return a.str().RunInTerminal }, func() { p.runInTerminal(r.tool.Peek().Command) }).
+						Tooltip(func() string { return a.str().RunInTerminalTip })
+				})
 				myui.Show(func() bool { return r.expanded.Get() && command() != "" }, func() {
 					copyIconBtn(
 						func() string { return a.str().CopyCommand },
@@ -1578,6 +1584,20 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			}, nil)
 		})
 	})
+}
+
+// canRunCommand reports whether a command card's command can run in a terminal from where
+// this transcript shows it: the command is finished, its card expanded, and the
+// conversation's panel has a terminal. The 「运行」 that leads 「复制命令」 in the card's
+// header then has the panel's terminal run it, as the user typed it and Enter: the Agent is
+// not told, and the conversation keeps no record.
+func (a *App) canRunCommand(r *transcriptRow) bool {
+	tc := r.tool.Get()
+	if !r.expanded.Get() || tc.Command == "" || tc.Status == client.ToolRunning {
+		return false
+	}
+	p := a.commandPanel()
+	return p != nil && p.canOpenTerminal()
 }
 
 // renderApprovalRecord renders a compact Rhea status pill in the transcript

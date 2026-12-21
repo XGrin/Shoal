@@ -20,3 +20,7 @@ func (*panelTerminal) start(*App, *panelTab)           {}
 func (*panelTerminal) view(*workspacePanel, *panelTab) {}
 func (*panelTerminal) close()                          {}
 func (*App) syncOpenTerminalsFont(_ client.AppPrefs)   {}
+
+// The phone offers no terminal to run a command card's command in: canOpenTerminal is
+// false on it, so no card shows the action.
+func (*workspacePanel) runInTerminal(string) {}

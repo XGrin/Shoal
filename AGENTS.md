@@ -21,6 +21,7 @@
 - 对没有真实用户需要的功能说不。开关、回退分支、后台监视器几分钟就能加上，多出的状态却是代码腐化的头号来源：不加不必要的后台开销和新的系统权限，合理的默认值够用时不加设置项。从真实用户需求出发，不从只有开发者自己觉得聪明的点子出发。
 - 按 `go.mod` 使用锁定版本。使用 MyGo 或 Agent API 前查对应版本的源码和示例。框架缺陷先做最小复现，优先修上游。引入依赖前核对来源、维护状态和许可证。
   - `myui.Watch` 在挂载时会立即执行一次回调且首次 `prev` 为类型零值（如 `bool` 为 `false`）；仅监听挂载后跃迁的 `Watch` 须跳过首次回调，避免与 `ctx.After(0, ...)` 等初始加载叠加触发重复请求和意外的 `busy`/禁用窗口。
+  - `myui.Show` 的 body 是构建回调而非绑定：其中直接读信号（如 `currentPanelTarget()`、`activeSess.Get()`）会被 `Tester.Untracked()` 报为未追踪读取。需要随变化重建的读取放进 predicate 或 `Dynamic`，body 里取同一结果用 `myui.Untrack(...)`（如 `activePanelScopePeek` 的写法）。
   - MyGo 弹性行溢出时带 `Grow` 的子元素先让出宽度（缩到自身最小），其余子元素随后才收缩；要让行尾标签先于 `Grow(1)` 的标题让位，标题在有标签时改 `NoShrink` + `MaxWidth` 上限，标签放进 `Grow(1)`、`MinWidth(0)` 的容器。
   - `Element.Disabled(true)` 作用在持有焦点的元素上时，MyGo 把焦点移到空处（没有 `Selectable` 作用域时），容器上的 `OnKey` 随即收不到按键；自身激活后会被禁用的控件（如到末尾的「下一个」）在禁用前把焦点交给持有按键的容器。
   - MyGo markdown 没有图片点击钩子（`Options` 只有 `LoadImage`/`SetImage`）：可点击的回复图片用 `Options.Block` 认领「仅含图片的段落」自行渲染，其余段落交回视图；被认领的段落不再经过视图的图片缓存，要自备按目标去重的缓存；加载前的 alt 占位与图片同为 `RoleImage` + alt 标签且不响应点击，测试要等图片像素而不是只按角色查找。
@@ -31,7 +32,7 @@
   - 状态机的进行中标记（如 `connecting`）若仅靠 `defer` 在解锁和 `emit` 事件之后清理，响应状态变更立即重试的调用方会命中旧标记被吞掉；应在提交成功/失败状态的同一把锁内（解锁与派发事件前）清理该标记，并为每次尝试递增代次（`gen++`），确保延迟 `defer` 不会误清后续尝试的状态。
   - `os/exec` 为 `cmd.Stderr`（`io.Writer`）启动独立拷贝协程且仅由 `cmd.Wait` 同步完成；子进程 stdout EOF 后读取 stderr 诊断尾部前须带超时等待 `ManagedProcess.Done()`（如 `StderrTail.Drain`），避免与 stderr 拷贝竞态丢掉崩溃详情。
   - go-pty 托管终端的读协程须在 `Start` 前启动并持续到流结束：macOS 上会话首进程退出会卡在 exiting 直到 master 被读取，否则 `Wait` 永不返回。结束终端要向 shell 进程组发 `SIGHUP`（`platform.Hangup`）并继续读排空，超时强杀时亦须对进程组发 `SIGKILL`（`platform.KillGroup`），避免忽略 `SIGHUP` 的子进程继续持有 slave fd；另外 `creack/pty` 打开 master 时调用 `Fd()` 会把 `*os.File` 切回阻塞模式，Linux 上 `Close` 无法打断阻塞的 `Read`/`Write`，须用 `platform.PollableDup` 复制为非阻塞 `*os.File` 交回 Go netpoller 管理。go-pty 的 `Command(name, args...)` 把 `name` 作 argv[0]、`args` 作 argv[1:]：登录 shell 用 `-l` 请求（argv[0] 前缀 `-` 设不了），不要把程序名再当参数传（zsh 报 `bad option`，pwsh 当脚本运行）；ConPTY 的 `Close` 不幂等（每次都调 `ClosePseudoConsole`），Engine 侧要用 `sync.Once` 包一层。
-  - macOS PTY 默认带 `IMAXBEL`：一行输入长过 tty 输入缓冲（约 1 KiB）且队列里没有完整行时，多余输入被丢弃并回响铃，写入端永不阻塞。终端输入背压类测试要先等 shell 真正忙起来再灌短完整行（如 `x\n`），不能靠一条超长行或无换行的块产生背压；就绪标记用拆开写的命令（`sh -c 'printf "AR%s\n" MED; sleep 30'`）并对累计输出做包含匹配，命令回显才不会命中，ConPTY 分帧也能匹配。跨平台终端测试中，Windows ConPTY + PowerShell（PSReadLine）须用 `\r`（而非 `\n`）提交命令且 `t.TempDir()` 返回 8.3 短路径（比对前做 `filepath.EvalSymlinks`），Linux `dash` 的 `$ ` 提示符可能紧贴命令输出，断言标记行需带前导换行并剥离 ANSI 转义序列。
+  - macOS PTY 默认带 `IMAXBEL`：一行输入长过 tty 输入缓冲（约 1 KiB）且队列里没有完整行时，多余输入被丢弃并回响铃，写入端永不阻塞。终端输入背压类测试要先等 shell 真正忙起来再灌短完整行（如 `x\n`），不能靠一条超长行或无换行的块产生背压；就绪标记用拆开写的命令（`sh -c 'printf "AR%s\n" MED; sleep 30'`）并对累计输出做包含匹配，命令回显才不会命中，ConPTY 分帧也能匹配。跨平台终端测试中，Windows ConPTY + PowerShell（PSReadLine）须用 `\r`（而非 `\n`）提交命令且 `t.TempDir()` 返回 8.3 短路径（比对前做 `filepath.EvalSymlinks`），Linux `dash` 的 `$ ` 提示符可能紧贴命令输出，断言标记行需带前导换行或拆写标记并剥离 ANSI 转义序列；以 `t.TempDir()` 作为工作目录的终端测试须在后续 `t.Cleanup` 中关闭终端并等待 `<-term.Done()`（或让 shell 退出），否则 Windows 上仍在运行的 shell 占用目录句柄会导致 `TempDir` 清理失败。
   - 打开中的新建会话草稿以 `activeHost` 为归属，离开时的 `retainHomeDraft` 据此保留；任何绕过 `beginDraft`/`mountSession` 切换主机的回退路径（如 `selectFallbackHostAfterRemoval`）必须先清掉旧主机的编辑器内容与 `historyDraft` 再改 `activeHost`，否则旧内容会被记到下一主机名下。草稿在用户已切走后变成会话的每条发送路径（原地 `replaceDraftWithSnapshot` 之外的异步建会话、`sendAtLocation`）都要走 `retireSentDraft`，否则已发送文字会经保留项或后退重现。
 
 ### 复用外部项目代码
@@ -76,7 +77,7 @@
 1. 读相关规范、源码和测试，确认问题及改动边界。按当前阶段列短计划，优先打通可运行的纵向切片。Phase 0 前只搭建当前切片需要的目录和功能。范围内的实现细节由执行者决定。
 2. 格式化改动的 Go 文件，运行相关测试、构建与必要的设备验证。核心状态机、协议、数据恢复和安全行为优先用测试固定预期，重要交互保留有价值的回归用例。测试聚焦行为，避免固定实现细节或像素。记录未覆盖的平台和明确的验证结果。
    - 跨重启释放并重绑同一端口的测试避免使用 `:0` 分配系统临时端口（Linux 默认 `32768–60999`，重绑窗口内可能被 `:0` 监听、后台重连拨号/TCP self-connect 或其他进程抢占），应从非临时端口区间（如 `20000–32000`）挑选空闲 loopback 端口，并在守护进程启动时先绑显式/持久化端口再绑 `:0` 监听。
-   - 涉及 `runAsync` 或其他后台 goroutine 的 UI 测试不要只用 `settleFrames`（仅推进 UI 帧，不等待异步调用落地，在慢速 CI 或 `-cpu=1` 下易读到旧值）；断言前应等待真实的完成信号（如测试 stub 的回调 channel）或带墙钟超时的条件轮询（如 `waitForUI`），再用 `settleFrames` 排空已投递的 UI 事件。
+   - 涉及 `runAsync` 或其他后台 goroutine 的 UI 测试不要只用 `settleFrames`（仅推进 UI 帧，不等待异步调用落地，在慢速 CI 或 `-cpu=1` 下易读到旧值）；断言前应等待真实的完成信号（如测试 stub 的回调 channel）或带墙钟超时的条件轮询（如 `waitForUI`），再用 `settleFrames` 排空已投递的 UI 事件。`myui.Tester` 下 `postUI` 投递的回调只在 `tt.Frame()` 推进时执行：后台结果经 `postUI` 落到 UI 状态后才有副作用的（如托管终端打开后才转发输入），先用 `waitForUI` 等到 UI 侧可见结果再读副作用，`-cpu=1` 下尤其如此。
    - `myui.Tester.Touch` 只把手指投递给 `OnTouch` 的元素，不合成指针事件；靠 `OnPointer` 跟随手指的拖动（Draggable 的方式，如图片查看器平移）在 Tester 里用 `Drag`/`PressButton` 验证，真机单指拖动另行验证；捏合用 `Tester.Pinch`。
    - 构造跨平台 `file://` URI 时不可直接拼接 `"file://" + filepath.ToSlash(abs)` 或把无前导 `/` 的路径传给 `url.URL.Path`（Windows 盘符 `C:/...` 会落入 authority `u.Host` 并在 `url.Parse` 后被拒绝），应先确保 `filepath.ToSlash` 路径以 `/` 开头再用 `(&url.URL{Scheme: "file", Path: p}).String()` 生成标准 `file:///...` URI。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
