@@ -364,8 +364,8 @@ func TestPanelTerminalSubmitRunsInALocalShell(t *testing.T) {
 		t.Skip("uses /bin/sh; TestPanelTerminalSubmitRunsInPowerShell covers Windows")
 	}
 	t.Setenv("SHELL", "/bin/sh")
-	pt := submitShell(t, "echo SHOAL_RUN")
-	waitForUI(t, pt.tester, 10*time.Second, "the command to run", func() bool { return strings.Contains(pt.screen(), "\nSHOAL_RUN\n") })
+	pt := submitShell(t, "echo SHOAL''_RUN")
+	waitForUI(t, pt.tester, 10*time.Second, "the command to run", func() bool { return strings.Contains(pt.screen(), "SHOAL_RUN") })
 	if u := pt.tester.Untracked(); len(u) > 0 {
 		t.Fatal(u)
 	}
@@ -377,8 +377,8 @@ func TestPanelTerminalSubmitRunsInPowerShell(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("PowerShell is the Windows shell")
 	}
-	pt := submitShell(t, "Write-Output 'SHOAL_WIN'")
-	waitForUI(t, pt.tester, 15*time.Second, "the command to run", func() bool { return strings.Count(pt.screen(), "SHOAL_WIN") >= 2 })
+	pt := submitShell(t, "Write-Output ('SHOAL' + '_WIN')")
+	waitForUI(t, pt.tester, 15*time.Second, "the command to run", func() bool { return strings.Contains(pt.screen(), "SHOAL_WIN") })
 	if u := pt.tester.Untracked(); len(u) > 0 {
 		t.Fatal(u)
 	}
@@ -397,9 +397,24 @@ func submitShell(t *testing.T, cmd string) submittedShell {
 	tab := &panelTab{id: "term-1", kind: tabTerminal, title: myui.NewSignal("Terminal 1")}
 	pt := newPanelTerminal(t.TempDir())
 	tab.term = pt
-	tt := newUITester(t, func() { pt.view(p, tab) }, 800, 600)
-	t.Cleanup(func() { tt.Close() })
+	tt := newUITester(t, func() {
+		if a.ctx == nil {
+			a.ctx = myui.Current()
+		}
+		pt.view(p, tab)
+	}, 800, 600)
+	t.Cleanup(func() {
+		tt.Close()
+		if term := pt.term; term != nil {
+			_ = term.Close()
+			select {
+			case <-term.Done():
+			case <-time.After(10 * time.Second):
+			}
+		}
+	})
 	pt.start(a, tab)
+	pt.gen.Update(func(v int) int { return v + 1 })
 	if pt.lineEnd != lineEnd(runtime.GOOS) {
 		t.Fatalf("local shell Enter = %q, want %q", pt.lineEnd, lineEnd(runtime.GOOS))
 	}
