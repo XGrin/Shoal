@@ -72,11 +72,12 @@ func LoadOrCreateTokenFile(path string) (string, error) {
 }
 
 type tokenEntry struct {
-	id        string
-	label     string
-	hash      [32]byte
-	localOnly bool
-	revoked   bool
+	id              string
+	label           string
+	hash            [32]byte
+	localOnly       bool
+	revoked         bool
+	terminalEnabled bool
 }
 
 // TokenStore validates bearer tokens in constant time using SHA-256 digests and supports live revocation
@@ -169,13 +170,21 @@ func (s *TokenStore) AddLocalOnlyToken(label, plaintext string) string {
 	return id
 }
 
-// AddHash registers an already-hashed credential under an explicit ID (e.g. loaded from SQLite).
+// AddHash registers an already-hashed credential under an explicit ID (e.g. loaded from SQLite)
+// without the right to open terminals.
 func (s *TokenStore) AddHash(id, label string, digest [32]byte) {
+	s.AddCredential(id, label, digest, false)
+}
+
+// AddCredential registers an already-hashed credential under an explicit ID with whether its
+// device may open terminals.
+func (s *TokenStore) AddCredential(id, label string, digest [32]byte, terminalEnabled bool) {
 	s.mu.Lock()
 	s.entries[id] = &tokenEntry{
-		id:    id,
-		label: label,
-		hash:  digest,
+		id:              id,
+		label:           label,
+		hash:            digest,
+		terminalEnabled: terminalEnabled,
 	}
 	s.mu.Unlock()
 }
@@ -193,9 +202,37 @@ func (s *TokenStore) LoadFromStore(st *storage.Store) error {
 		}
 		var digest [32]byte
 		copy(digest[:], raw)
-		s.AddHash(r.ID, r.Label, digest)
+		s.AddCredential(r.ID, r.Label, digest, r.TerminalEnabled)
 	}
 	return nil
+}
+
+// SetTerminalEnabledPersisted records whether a paired device may open terminals and applies it
+// to the credential's live entries at once, so a connected device is bound by it without a
+// reconnect. Returns the credential as stored.
+func (s *TokenStore) SetTerminalEnabledPersisted(st *storage.Store, credentialID string, enabled bool) (protocol.Credential, error) {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+
+	cred, err := st.SetCredentialTerminalEnabled(credentialID, enabled)
+	if err != nil {
+		return protocol.Credential{}, err
+	}
+	s.mu.Lock()
+	if e := s.entries[credentialID]; e != nil {
+		e.terminalEnabled = enabled
+	}
+	s.mu.Unlock()
+	return cred, nil
+}
+
+// TerminalEnabled reports whether clientID may open terminals: the local admin always may, a
+// paired device only after the admin enabled it for that device.
+func (s *TokenStore) TerminalEnabled(clientID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e := s.entries[clientID]
+	return e != nil && (e.localOnly || e.terminalEnabled)
 }
 
 // VerifyForListener checks Authorization bearer token in constant time, rejecting local-only

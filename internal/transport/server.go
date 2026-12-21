@@ -23,8 +23,13 @@ import (
 )
 
 const (
-	MaxFrameBytes           = rpcclient.MaxFrameBytes
-	ClientSendQueueSize     = 256
+	MaxFrameBytes       = rpcclient.MaxFrameBytes
+	ClientSendQueueSize = 256
+	// ClientTerminalQueueSize is how many terminal notifications a connection queues apart
+	// from its control plane, each up to one chunk of output. Full, the terminal's output
+	// waits, which is a shell's flow control; the control plane's queue is never theirs to
+	// fill, so a shell's output cannot make the connection a slow consumer.
+	ClientTerminalQueueSize = 64
 	MaxSubscriptionsPerConn = 32
 	DefaultMaxConnections   = 64
 	PingInterval            = 30 * time.Second
@@ -242,6 +247,10 @@ func (s *Server) disconnectClient(clientID string) {
 	for _, cc := range targets {
 		cc.close(websocket.StatusPolicyViolation, "token revoked")
 	}
+	// A revoked device's shells on this host end with its access, not at the idle timeout.
+	// After its connections: the client learns the connection ended, which is how a
+	// terminal it had there ends for it.
+	s.eng.CloseOwnerTerminals(clientID)
 }
 
 func (s *Server) broadcastHostEvent(ev protocol.SessionEvent) {
@@ -371,6 +380,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		ctx:         connCtx,
 		cancel:      connCancel,
 		sendCh:      make(chan []byte, ClientSendQueueSize),
+		termCh:      make(chan []byte, ClientTerminalQueueSize),
 		asyncSem:    make(asyncGate, maxAsyncRPCsPerConn),
 		subs:        make(map[string]*engine.Subscription),
 		subscribing: make(map[string]int64),
@@ -445,7 +455,8 @@ type clientConn struct {
 	ws       *websocket.Conn
 	ctx      context.Context
 	cancel   context.CancelFunc
-	sendCh   chan []byte
+	sendCh   chan []byte // RPC results and session events
+	termCh   chan []byte // terminal notifications, flow controlled on their own
 	asyncSem asyncGate
 
 	subMu       sync.Mutex
@@ -521,6 +532,44 @@ func (c *clientConn) enqueue(msg protocol.RPCMessage) bool {
 		c.close(websocket.StatusPolicyViolation, "slow consumer")
 		return false
 	}
+
+}
+
+// sendWait queues a message however long the connection's write side takes, for a stream
+// whose producer is flow controlled by this wait rather than evicted: terminal output. It
+// has a queue of its own, so waiting here never fills the one the control plane is evicted
+// from, and a terminal's backlog holds up that terminal alone.
+func (c *clientConn) sendWait(msg protocol.RPCMessage) {
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	select {
+	case c.termCh <- b:
+	case <-c.ctx.Done():
+	}
+}
+
+// terminalSink delivers a terminal's notifications to one connection over its terminal queue.
+// Output waits for room instead of having the connection closed as a slow consumer: a shell's
+// output backs up in its tty until the network catches up, as in any terminal, while the
+// connection's subscriptions, results and other terminals go on.
+type terminalSink struct{ cc *clientConn }
+
+func (s terminalSink) TerminalOutput(out protocol.TerminalOutput) {
+	s.cc.notifyTerminal(protocol.MethodTerminalOutput, out)
+}
+
+func (s terminalSink) TerminalExited(ev protocol.TerminalExited) {
+	s.cc.notifyTerminal(protocol.MethodTerminalExited, ev)
+}
+
+func (c *clientConn) notifyTerminal(method string, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	c.sendWait(protocol.RPCMessage{JSONRPC: protocol.JSONRPCVersion, Method: method, Params: raw})
 }
 
 func (c *clientConn) pingLoop() {
@@ -542,19 +591,30 @@ func (c *clientConn) pingLoop() {
 	}
 }
 
+// writeLoop writes what the connection queues, the control plane first when both have
+// something: a result or a session event never waits behind a terminal's output, while a
+// terminal's own notifications keep their order on the one queue they share.
 func (c *clientConn) writeLoop() {
 	for {
+		var data []byte
 		select {
 		case <-c.ctx.Done():
 			return
-		case data := <-c.sendCh:
-			writeCtx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-			err := c.ws.Write(writeCtx, websocket.MessageText, data)
-			cancel()
-			if err != nil {
-				c.close(websocket.StatusInternalError, "write failed")
+		case data = <-c.sendCh:
+		default:
+			select {
+			case <-c.ctx.Done():
 				return
+			case data = <-c.sendCh:
+			case data = <-c.termCh:
 			}
+		}
+		writeCtx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+		err := c.ws.Write(writeCtx, websocket.MessageText, data)
+		cancel()
+		if err != nil {
+			c.close(websocket.StatusInternalError, "write failed")
+			return
 		}
 	}
 }
@@ -706,6 +766,95 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			return
 		}
 		c.sendResult(req.ID, map[string]bool{"revoked": true})
+
+	case protocol.MethodAuthCredentialTerminalSet:
+		if !c.srv.loopbackOnly || !c.isAdmin {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "device management requires local loopback admin credentials")
+			return
+		}
+		var p protocol.CredentialTerminalSetParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.CredentialID) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid auth.credential.terminal.set params")
+			return
+		}
+		cred, err := c.srv.tokens.SetTerminalEnabledPersisted(c.srv.eng.Store(), p.CredentialID, p.Enabled)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		cred.Online = c.srv.tokens.Online(cred.ID)
+		c.sendResult(req.ID, cred)
+
+	case protocol.MethodTerminalOpen:
+		var p protocol.TerminalOpenParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid terminal.open params")
+			return
+		}
+		if !c.srv.tokens.TerminalEnabled(c.clientID) {
+			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "this device is not allowed to open terminals")
+			return
+		}
+		var res protocol.TerminalOpenResult
+		var err error
+		if p.TerminalID != "" {
+			res, err = c.srv.eng.AttachTerminal(p.TerminalID, c.clientID, terminalSink{c}, c.ctx.Done())
+		} else {
+			res, err = c.srv.eng.OpenTerminal(engine.TerminalOpenRequest{
+				Owner:     c.clientID,
+				SessionID: p.SessionID,
+				CWD:       p.CWD,
+				Cols:      p.Cols,
+				Rows:      p.Rows,
+				Sink:      terminalSink{c},
+				Done:      c.ctx.Done(),
+			})
+		}
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, res)
+
+	case protocol.MethodTerminalInput:
+		var p protocol.TerminalInputParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid terminal.input params")
+			return
+		}
+		if err := c.srv.eng.WriteTerminal(p.TerminalID, c.clientID, p.Data); err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, map[string]bool{"ok": true})
+
+	case protocol.MethodTerminalResize:
+		var p protocol.TerminalResizeParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid terminal.resize params")
+			return
+		}
+		if err := c.srv.eng.ResizeTerminal(p.TerminalID, c.clientID, p.Cols, p.Rows); err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, map[string]bool{"ok": true})
+
+	case protocol.MethodTerminalClose:
+		var p protocol.TerminalCloseParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid terminal.close params")
+			return
+		}
+		// The close waits for the shell to end, up to the kill grace for one that ignores
+		// the hangup; it is not what the connection's other requests wait behind.
+		c.runAsync(req.ID, func() {
+			if err := c.srv.eng.CloseTerminal(p.TerminalID, c.clientID); err != nil {
+				c.sendMappedError(req.ID, err)
+				return
+			}
+			c.sendResult(req.ID, map[string]bool{"ok": true})
+		})
 
 	case protocol.MethodWorktreeCleanupGet:
 		cfg, err := c.srv.eng.WorktreeCleanupSettings()
@@ -1231,8 +1380,14 @@ func (c *clientConn) sendError(id json.RawMessage, code int, message string) {
 
 func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 	switch {
-	case errors.Is(err, storage.ErrNotFound), errors.Is(err, engine.ErrNoActiveTurn), errors.Is(err, engine.ErrWorkspaceRemoved):
+	case errors.Is(err, storage.ErrNotFound), errors.Is(err, engine.ErrNoActiveTurn), errors.Is(err, engine.ErrWorkspaceRemoved), errors.Is(err, engine.ErrTerminalNotFound):
 		c.sendError(id, protocol.ErrCodeNotFound, err.Error())
+	case errors.Is(err, engine.ErrTerminalBusy):
+		c.sendError(id, protocol.ErrCodeTerminalBusy, err.Error())
+	case errors.Is(err, engine.ErrTerminalLimit):
+		c.sendError(id, protocol.ErrCodeTerminalLimit, err.Error())
+	case errors.Is(err, engine.ErrTerminalInput):
+		c.sendError(id, protocol.ErrCodeTerminalInput, err.Error())
 	case errors.Is(err, storage.ErrSessionBusy):
 		c.sendError(id, protocol.ErrCodeSessionBusy, err.Error())
 	case errors.Is(err, engine.ErrOrganizationConflict):
