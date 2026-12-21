@@ -22,37 +22,38 @@ const (
 
 // RPC method names (Shoal wire contract, strictly separate from provider protocols).
 const (
-	MethodSystemHello        = "system.hello"
-	MethodSystemShutdown     = "system.shutdown"
-	MethodRemoteAccessStatus = "system.remote.status"
-	MethodRemoteAccessSet    = "system.remote.set"
-	MethodWorktreeCleanupGet = "system.worktree_cleanup.get"
-	MethodWorktreeCleanupSet = "system.worktree_cleanup.set"
-	MethodWorktreeCleanupRun = "system.worktree_cleanup.run"
-	MethodAuthTokenCreate    = "auth.token.create"
-	MethodAuthTokenList      = "auth.token.list"
-	MethodAuthTokenRevoke    = "auth.token.revoke"
-	MethodWorkspaceList      = "workspace.list"
-	MethodComposerComplete   = "composer.complete"
-	MethodAttachmentRead     = "attachment.read"
-	MethodWorkspaceWorktrees = "workspace.worktrees"
-	MethodWorkspaceAdd       = "workspace.add"
-	MethodWorkspaceUpdate    = "workspace.update"
-	MethodWorkspaceRemove    = "workspace.remove"
-	MethodProviderList       = "provider.list"
-	MethodProviderConfigure  = "provider.configure"
-	MethodProviderInstall    = "provider.install"
-	MethodSessionList        = "session.list"
-	MethodSessionGet         = "session.get"
-	MethodSessionCreate      = "session.create"
-	MethodSessionDelegate    = "session.delegate"
-	MethodSessionUpdate      = "session.update"
-	MethodSessionDelete      = "session.delete"
-	MethodTurnStart          = "turn.start"
-	MethodTurnCancel         = "turn.cancel"
-	MethodApprovalRespond    = "approval.respond"
-	MethodSessionSubscribe   = "session.subscribe"
-	MethodSessionUnsubscribe = "session.unsubscribe"
+	MethodSystemHello               = "system.hello"
+	MethodSystemShutdown            = "system.shutdown"
+	MethodRemoteAccessStatus        = "system.remote.status"
+	MethodRemoteAccessSet           = "system.remote.set"
+	MethodWorktreeCleanupGet        = "system.worktree_cleanup.get"
+	MethodWorktreeCleanupSet        = "system.worktree_cleanup.set"
+	MethodWorktreeCleanupRun        = "system.worktree_cleanup.run"
+	MethodAuthTokenCreate           = "auth.token.create"
+	MethodAuthTokenList             = "auth.token.list"
+	MethodAuthTokenRevoke           = "auth.token.revoke"
+	MethodAuthCredentialTerminalSet = "auth.credential.terminal.set"
+	MethodWorkspaceList             = "workspace.list"
+	MethodComposerComplete          = "composer.complete"
+	MethodAttachmentRead            = "attachment.read"
+	MethodWorkspaceWorktrees        = "workspace.worktrees"
+	MethodWorkspaceAdd              = "workspace.add"
+	MethodWorkspaceUpdate           = "workspace.update"
+	MethodWorkspaceRemove           = "workspace.remove"
+	MethodProviderList              = "provider.list"
+	MethodProviderConfigure         = "provider.configure"
+	MethodProviderInstall           = "provider.install"
+	MethodSessionList               = "session.list"
+	MethodSessionGet                = "session.get"
+	MethodSessionCreate             = "session.create"
+	MethodSessionDelegate           = "session.delegate"
+	MethodSessionUpdate             = "session.update"
+	MethodSessionDelete             = "session.delete"
+	MethodTurnStart                 = "turn.start"
+	MethodTurnCancel                = "turn.cancel"
+	MethodApprovalRespond           = "approval.respond"
+	MethodSessionSubscribe          = "session.subscribe"
+	MethodSessionUnsubscribe        = "session.unsubscribe"
 
 	// Server-to-client notification carrying a persisted session event.
 	MethodSessionEvent = "session.event"
@@ -774,6 +775,9 @@ type Credential struct {
 	Label     string     `json:"label"`
 	CreatedAt time.Time  `json:"created_at"`
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	// TerminalEnabled reports whether the device may open terminals on this Engine. A device
+	// starts without it; the local admin grants it per device.
+	TerminalEnabled bool `json:"terminal_enabled"`
 	// Online reports an authenticated connection using this credential right now.
 	Online bool `json:"online,omitempty"`
 }
@@ -797,6 +801,13 @@ type TokenListResult struct {
 
 type TokenRevokeParams struct {
 	CredentialID string `json:"credential_id"`
+}
+
+// CredentialTerminalSetParams grants or withdraws a paired device's right to open terminals.
+// Only the local loopback admin may set it; the local admin itself is always allowed.
+type CredentialTerminalSetParams struct {
+	CredentialID string `json:"credential_id"`
+	Enabled      bool   `json:"enabled"`
 }
 
 // RemoteAccessStatus reports whether the Engine's remote WSS listener is active.
