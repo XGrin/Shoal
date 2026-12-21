@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -88,20 +89,28 @@ func shellScript(posix, pwsh string) string {
 	return posix
 }
 
+// lineEnd is Enter for the hosted shell on this OS: Windows ConPTY + PowerShell (PSReadLine)
+// submits command lines on CR (\r), whereas LF (\n) is treated as a literal newline.
+func lineEnd() string {
+	return shellScript("\n", "\r")
+}
+
 // printLine is a command that writes text on a line of its own.
 func printLine(text string) string {
 	return shellScript("printf '"+text+"\\n'", "Write-Output '"+text+"'")
 }
 
-// printPWD is a command that writes the directory the shell is in after PWD:.
+// printPWD is a command that writes the directory the shell is in on a fresh line starting
+// with PWD:. The leading newline separates the output from any shell prompt (such as dash's
+// "$ ") printed right before the command runs.
 func printPWD() string {
-	return shellScript(`printf 'PWD:%s\n' "$(pwd)"`, `Write-Output "PWD:$(pwd)"`)
+	return shellScript(`printf '\nPWD:%s\n' "$(pwd)"`, `Write-Output ""; Write-Output "PWD:$((Get-Location).Path)"`)
 }
 
 // runInTerminal writes a command line to the terminal and waits until the shell exited.
 func runInTerminal(t *testing.T, eng *Engine, owner string, id string, sink *recordSink, line string) {
 	t.Helper()
-	if err := eng.WriteTerminal(id, owner, []byte(line+"\n")); err != nil {
+	if err := eng.WriteTerminal(id, owner, []byte(line+lineEnd())); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 	waitFor(t, "exit", sink.hasExited)
@@ -126,11 +135,14 @@ func openEngine(t *testing.T) *Engine {
 	return eng
 }
 
+var ansiEscapeRE = regexp.MustCompile(`\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])`)
+
 // printedPWD is the directory the shell reported on the line starting with PWD:, which the
 // echoed command line, where the marker appears after the prompt, does not match.
 func printedPWD(out string) string {
-	for _, line := range strings.Split(out, "\n") {
-		if dir, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "PWD:"); ok {
+	clean := ansiEscapeRE.ReplaceAllString(out, "")
+	for _, line := range strings.Split(clean, "\n") {
+		if dir, ok := strings.CutPrefix(strings.TrimRight(line, "\r "), "PWD:"); ok {
 			return dir
 		}
 	}
@@ -322,7 +334,7 @@ func TestTerminalReattachRestartsIdleTimeout(t *testing.T) {
 		return err == nil
 	})
 	time.Sleep(2 * idle)
-	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(printLine("BACK"))); err != nil {
+	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(printLine("BACK")+lineEnd())); err != nil {
 		t.Fatalf("the reattached terminal is gone %v after the reattach: %v", 2*idle, err)
 	}
 	waitFor(t, "output after the reattach", func() bool { return strings.Contains(second.output(), "BACK") })
@@ -361,7 +373,7 @@ func TestTerminalCloseHangsUpShell(t *testing.T) {
 	res := openTerminal(t, eng, "device-a", t.TempDir(), sink, done)
 	// A job that outlasts the shell's own prompt: the hangup takes the shell, and the job
 	// with it, without waiting for the job.
-	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\n"))); err != nil {
+	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\r"))); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 	waitFor(t, "command echo", func() bool { return strings.Contains(sink.output(), "30") })
@@ -518,7 +530,7 @@ func TestEngineCloseEndsTerminalsAndRefusesNewOnes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenTerminal: %v", err)
 	}
-	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\n"))); err != nil {
+	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\r"))); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 
@@ -663,6 +675,9 @@ func TestTerminalOpenFailsCleanlyWhenTheShellDoesNotStart(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-shell")
 	t.Setenv("SHELL", missing)
 	t.Setenv("COMSPEC", missing)
+	origCmd := terminalCommandFunc
+	terminalCommandFunc = func() (string, []string, error) { return missing, nil, nil }
+	t.Cleanup(func() { terminalCommandFunc = origCmd })
 	eng := openEngine(t)
 	sink := newRecordSink()
 	done := make(chan struct{})
@@ -699,7 +714,7 @@ func TestTerminalInputIsWrittenInOrderWithoutBlockingTheCaller(t *testing.T) {
 	// A job that marks its own start and then reads no input while the rest arrives: what
 	// the job printed, not the echo of the command that prints it, is when the input may
 	// start. The mark is split in the command line, so the echo of it does not count.
-	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sh -c 'printf \"AR%s\\n\" MED; sleep 30'\n", "Write-Output ('AR' + 'MED'); Start-Sleep 30\n"))); err != nil {
+	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sh -c 'printf \"AR%s\\n\" MED; sleep 30'\n", "Write-Output ('AR' + 'MED'); Start-Sleep 30\r"))); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 	waitFor(t, "the job started", func() bool { return strings.Contains(sink.output(), "ARMED") })
@@ -763,7 +778,7 @@ func TestTerminalCloseIsIdempotent(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	res := openTerminal(t, eng, "device-a", t.TempDir(), sink, done)
-	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\n"))); err != nil {
+	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\r"))); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 	waitFor(t, "command echo", func() bool { return strings.Contains(sink.output(), "30") })
@@ -820,13 +835,13 @@ func TestTerminalIdleCloseYieldsToAReattach(t *testing.T) {
 	_, err := eng.AttachTerminal(res.TerminalID, "device-a", sink, attached)
 	if err == nil {
 		// Reattached in time: the timeout starts over, and the terminal still runs.
-		if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(printLine("KEPT")+"\n")); err != nil {
+		if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(printLine("KEPT")+lineEnd())); err != nil {
 			t.Fatalf("the reattached terminal is gone: %v", err)
 		}
 		waitFor(t, "output after the reattach", func() bool { return strings.Contains(sink.output(), "KEPT") })
 		// The terminal was still there a timeout later, the connection being attached.
 		time.Sleep(2 * idle)
-		if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(printLine("STILL-KEPT")+"\n")); err != nil {
+		if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte(printLine("STILL-KEPT")+lineEnd())); err != nil {
 			t.Fatalf("the reattached terminal was closed on the idle timeout it outran: %v", err)
 		}
 		close(attached)
@@ -943,7 +958,7 @@ func TestTerminalResizeRacingWithExit(t *testing.T) {
 		}
 		resizeErr <- nil
 	}()
-	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte("exit 0\n")); err != nil {
+	if err := eng.WriteTerminal(res.TerminalID, "device-a", []byte("exit 0"+lineEnd())); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 	waitFor(t, "terminal exit", sink.hasExited)
@@ -961,7 +976,7 @@ func TestCloseOwnerTerminalsEndsOnlyThatOwners(t *testing.T) {
 	defer close(done)
 	a := openTerminal(t, eng, "device-a", t.TempDir(), aSink, done)
 	b := openTerminal(t, eng, "device-b", t.TempDir(), bSink, done)
-	if err := eng.WriteTerminal(a.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\n"))); err != nil {
+	if err := eng.WriteTerminal(a.TerminalID, "device-a", []byte(shellScript("sleep 30\n", "Start-Sleep 30\r"))); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 	waitFor(t, "command echo", func() bool { return strings.Contains(aSink.output(), "30") })

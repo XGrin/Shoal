@@ -27,7 +27,7 @@ type Client struct {
 	nextID  atomic.Int64
 
 	mu      sync.Mutex
-	pending map[int64]chan rpcResult
+	pending map[int64]pendingCall
 	closed  bool
 
 	events chan protocol.SessionEvent
@@ -35,6 +35,11 @@ type Client struct {
 	done   chan struct{}
 	ctx    context.Context
 	cancel context.CancelFunc
+}
+
+type pendingCall struct {
+	ch      chan rpcResult
+	onReply func(connCtx context.Context, raw json.RawMessage, err error)
 }
 
 type rpcResult struct {
@@ -74,7 +79,7 @@ func newClient(ws *websocket.Conn) *Client {
 	connCtx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		ws:      ws,
-		pending: make(map[int64]chan rpcResult),
+		pending: make(map[int64]pendingCall),
 		events:  make(chan protocol.SessionEvent, 256),
 		terms:   make(chan protocol.TerminalNotification, 256),
 		done:    make(chan struct{}),
@@ -109,6 +114,10 @@ func (c *Client) Close() error {
 
 // Call invokes any JSON-RPC 2.0 method and decodes its result into out (if non-nil).
 func (c *Client) Call(ctx context.Context, method string, params, out any) error {
+	return c.call(ctx, method, params, out, nil)
+}
+
+func (c *Client) call(ctx context.Context, method string, params, out any, onReply func(connCtx context.Context, raw json.RawMessage, err error)) error {
 	id := c.nextID.Add(1)
 	ch := make(chan rpcResult, 1)
 
@@ -117,7 +126,7 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 		c.mu.Unlock()
 		return errors.New("rpc client closed")
 	}
-	c.pending[id] = ch
+	c.pending[id] = pendingCall{ch: ch, onReply: onReply}
 	c.mu.Unlock()
 
 	// Marshal the request once so large attachments do not require a second base64 buffer.
@@ -246,6 +255,26 @@ func (c *Client) SetCredentialTerminal(ctx context.Context, credentialID string,
 func (c *Client) OpenTerminal(ctx context.Context, params protocol.TerminalOpenParams) (protocol.TerminalOpenResult, error) {
 	var out protocol.TerminalOpenResult
 	err := c.Call(ctx, protocol.MethodTerminalOpen, params, &out)
+	return out, err
+}
+
+// OpenTerminalWithHook is OpenTerminal with a callback invoked on the reader loop as soon as
+// the reply frame is read, before any subsequent WebSocket frame is read. This lets the
+// caller synchronize TerminalEvents notifications that arrived before the reply with those
+// that arrive after it.
+func (c *Client) OpenTerminalWithHook(ctx context.Context, params protocol.TerminalOpenParams, onReply func(connCtx context.Context, res protocol.TerminalOpenResult, err error)) (protocol.TerminalOpenResult, error) {
+	var out protocol.TerminalOpenResult
+	var hook func(context.Context, json.RawMessage, error)
+	if onReply != nil {
+		hook = func(connCtx context.Context, raw json.RawMessage, err error) {
+			var res protocol.TerminalOpenResult
+			if err == nil && len(raw) > 0 {
+				err = json.Unmarshal(raw, &res)
+			}
+			onReply(connCtx, res, err)
+		}
+	}
+	err := c.call(ctx, protocol.MethodTerminalOpen, params, &out, hook)
 	return out, err
 }
 
@@ -399,10 +428,10 @@ func (c *Client) failAll(err error) {
 	c.mu.Lock()
 	c.closed = true
 	pending := c.pending
-	c.pending = make(map[int64]chan rpcResult)
+	c.pending = make(map[int64]pendingCall)
 	c.mu.Unlock()
-	for _, ch := range pending {
-		ch <- rpcResult{err: err}
+	for _, p := range pending {
+		p.ch <- rpcResult{err: err}
 	}
 }
 
@@ -443,14 +472,21 @@ func (c *Client) readLoop() {
 			var id int64
 			if err := json.Unmarshal(msg.ID, &id); err == nil {
 				c.mu.Lock()
-				ch, ok := c.pending[id]
+				p, ok := c.pending[id]
 				delete(c.pending, id)
 				c.mu.Unlock()
 				if ok {
+					var replyErr error
 					if msg.Error != nil {
-						ch <- rpcResult{err: msg.Error}
+						replyErr = msg.Error
+					}
+					if p.onReply != nil {
+						p.onReply(c.ctx, msg.Result, replyErr)
+					}
+					if replyErr != nil {
+						p.ch <- rpcResult{err: replyErr}
 					} else {
-						ch <- rpcResult{raw: msg.Result}
+						p.ch <- rpcResult{raw: msg.Result}
 					}
 				}
 			}

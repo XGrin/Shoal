@@ -5,10 +5,13 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // ManagedProcess wraps an Agent subprocess in its own process group so termination
@@ -143,4 +146,39 @@ func (p *ManagedProcess) Shutdown(grace time.Duration) error {
 // shell and, in a shell without job control, everything it runs.
 func Hangup(pid int) error {
 	return syscall.Kill(-pid, syscall.SIGHUP)
+}
+
+// KillGroup sends SIGKILL to the process group pid leads, ending any children that ignored
+// SIGHUP alongside the shell.
+func KillGroup(pid int) error {
+	return syscall.Kill(-pid, syscall.SIGKILL)
+}
+
+// PollableDup returns a new non-blocking *os.File referring to the same open file
+// description as f so Go's runtime netpoller manages its Read/Write operations and Close
+// unblocks them immediately. creack/pty's open calls f.Fd(), which leaves the original
+// *os.File in blocking mode where Close cannot interrupt an in-flight Read or Write.
+func PollableDup(f *os.File) (*os.File, error) {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var dupFd int
+	var dupErr error
+	if err := rc.Control(func(fd uintptr) {
+		dupFd, dupErr = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0)
+		if dupErr != nil {
+			return
+		}
+		if err := syscall.SetNonblock(dupFd, true); err != nil {
+			_ = syscall.Close(dupFd)
+			dupErr = err
+		}
+	}); err != nil {
+		return nil, err
+	}
+	if dupErr != nil {
+		return nil, dupErr
+	}
+	return os.NewFile(uintptr(dupFd), f.Name()), nil
 }

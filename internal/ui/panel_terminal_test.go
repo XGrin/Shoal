@@ -5,6 +5,8 @@ package ui
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -326,16 +328,28 @@ func TestDesktopOpensEngineHostedTerminalEndToEnd(t *testing.T) {
 	}
 	// The shell is the Engine's, in the project's directory.
 	waitForUI(t, tt, 15*time.Second, "the Engine's shell to show", func() bool {
-		return strings.Contains(screen(tab), "$") || strings.Contains(screen(tab), "#")
+		s := screen(tab)
+		if runtime.GOOS == "windows" {
+			return strings.Contains(s, ">")
+		}
+		return strings.Contains(s, "$") || strings.Contains(s, "#")
 	})
 	if err := tt.Focus("Terminal"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Type("pwd; echo ENGINE''OK")
+	wantDir := dir
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		wantDir = resolved
+	}
+	if runtime.GOOS == "windows" {
+		tt.Type("pwd; Write-Output ('ENGINE' + 'OK')")
+	} else {
+		tt.Type("pwd; echo ENGINE''OK")
+	}
 	tt.Key(0, myui.KeyEnter)
 	waitForUI(t, tt, 15*time.Second, "the command's output", func() bool {
-		screen := screen(tab)
-		return strings.Contains(screen, "ENGINEOK") && strings.Contains(screen, dir)
+		out := strings.ReplaceAll(screen(tab), "\n", "")
+		return strings.Contains(out, "ENGINEOK") && strings.Contains(out, wantDir)
 	})
 	tt.Type("exit 4")
 	tt.Key(0, myui.KeyEnter)

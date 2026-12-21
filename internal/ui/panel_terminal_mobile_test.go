@@ -1,9 +1,13 @@
+//go:build !ios && !android
+
 package ui
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -360,17 +364,32 @@ func TestPhoneOpensEngineHostedTerminalAfterTheGrantEndToEnd(t *testing.T) {
 	if err := tt.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
+	hasPrompt := func(s string) bool {
+		if runtime.GOOS == "windows" {
+			return strings.Contains(s, ">")
+		}
+		return strings.Contains(s, "$") || strings.Contains(s, "#")
+	}
 	waitForUI(t, tt, 15*time.Second, "the Engine's shell to show", func() bool {
-		return strings.Contains(screen(tab), "$") || strings.Contains(screen(tab), "#")
+		return hasPrompt(screen(tab))
 	})
 	// The shell is the Engine's, in the project's directory.
 	if err := tt.Focus("Terminal"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Type("pwd; echo PHONE''OK")
+	wantDir := dir
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		wantDir = resolved
+	}
+	if runtime.GOOS == "windows" {
+		tt.Type("pwd; Write-Output ('PHONE' + 'OK')")
+	} else {
+		tt.Type("pwd; echo PHONE''OK")
+	}
 	tt.Key(0, myui.KeyEnter)
 	waitForUI(t, tt, 15*time.Second, "the command's output", func() bool {
-		return strings.Contains(screen(tab), "PHONEOK") && strings.Contains(screen(tab), dir)
+		out := strings.ReplaceAll(screen(tab), "\n", "")
+		return strings.Contains(out, "PHONEOK") && strings.Contains(out, wantDir)
 	})
 	// The connection drops: the bar says the terminal was disconnected, not that the shell exited.
 	if err := ec.ReconnectHost(ctx, "mac"); err != nil {
@@ -385,7 +404,7 @@ func TestPhoneOpensEngineHostedTerminalAfterTheGrantEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForUI(t, tt, 15*time.Second, "the reopened shell", func() bool {
-		return !tt.HasText("终端连接已断开") && (strings.Contains(screen(tab), "$") || strings.Contains(screen(tab), "#"))
+		return !tt.HasText("终端连接已断开") && hasPrompt(screen(tab))
 	})
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatal(u)

@@ -231,9 +231,12 @@ func (t *hostedTerminal) Err() error {
 
 // termCtl is what OpenTerminal tells the connection's terminal loop about one terminal.open:
 // that it began, so output that outruns its reply is kept for the terminal; or how it ended.
+// When ack is non-nil, the loop drains all TerminalEvents already queued before handling the
+// message and closes ack once done, synchronizing wire order with the RPC reader loop.
 type termCtl struct {
 	open bool
 	conn *hostedTerminal
+	ack  chan struct{}
 }
 
 // OpenTerminal starts an Engine-hosted terminal for hostID. One terminal.open is in flight
@@ -266,9 +269,35 @@ func (c *EngineClient) OpenTerminal(ctx context.Context, hostID, sessionID, cwd 
 	}
 	// The call outlives the caller's cancellation, so its result is learned either way.
 	callCtx, cancel := withDefaultTimeout(context.WithoutCancel(ctx), c.opts.RPCTimeout)
+	var openMu sync.Mutex
+	var callerCanceled, hookRan bool
+	var conn *hostedTerminal
 	reply := make(chan terminalReply, 1)
 	go func() {
-		res, err := rpc.OpenTerminal(callCtx, protocol.TerminalOpenParams{SessionID: sessionID, CWD: cwd})
+		res, err := rpc.OpenTerminalWithHook(callCtx, protocol.TerminalOpenParams{SessionID: sessionID, CWD: cwd}, func(connCtx context.Context, res protocol.TerminalOpenResult, err error) {
+			openMu.Lock()
+			if callerCanceled {
+				openMu.Unlock()
+				return
+			}
+			hookRan = true
+			if err == nil {
+				conn = newHostedTerminal(res.TerminalID, c, rpc)
+			}
+			registered := conn
+			openMu.Unlock()
+
+			ack := make(chan struct{})
+			select {
+			case ctl <- termCtl{conn: registered, ack: ack}:
+			case <-connCtx.Done():
+				return
+			}
+			select {
+			case <-ack:
+			case <-connCtx.Done():
+			}
+		})
 		reply <- terminalReply{res, err}
 	}()
 	var r terminalReply
@@ -276,27 +305,45 @@ func (c *EngineClient) OpenTerminal(ctx context.Context, hostID, sessionID, cwd 
 	case r = <-reply:
 		cancel()
 	case <-ctx.Done():
-		select {
-		case ctl <- termCtl{}:
-		case <-rpc.Done():
+		openMu.Lock()
+		callerCanceled = true
+		registered := conn
+		openMu.Unlock()
+		if registered != nil {
+			go func() {
+				<-reply
+				cancel()
+			}()
+			go func() { _ = registered.Close() }()
+		} else {
+			select {
+			case ctl <- termCtl{}:
+			case <-rpc.Done():
+			}
+			go c.releaseUnwantedTerminal(rpc, cancel, reply)
 		}
-		go c.releaseUnwantedTerminal(rpc, cancel, reply)
 		return nil, ctx.Err()
 	}
 
-	msg := termCtl{}
-	if r.err == nil {
-		msg.conn = newHostedTerminal(r.res.TerminalID, c, rpc)
-	}
-	select {
-	case ctl <- msg:
-	case <-rpc.Done():
-		return nil, ErrHostOffline
+	openMu.Lock()
+	ran, registered := hookRan, conn
+	openMu.Unlock()
+	if !ran {
+		select {
+		case ctl <- termCtl{}:
+		case <-rpc.Done():
+			return nil, ErrHostOffline
+		}
 	}
 	if r.err != nil {
 		return nil, mapRPCError(r.err)
 	}
-	return msg.conn, nil
+	select {
+	case <-rpc.Done():
+		return nil, ErrHostOffline
+	default:
+	}
+	return registered, nil
 }
 
 // terminalReply is what a terminal.open came back with.
@@ -421,9 +468,45 @@ func (c *EngineClient) readTerminalsLoop(rpc *rpcclient.Client, ctl <-chan termC
 		earlyBytes[id] += size
 		earlyTotalBytes += size
 	}
+	handleNotification := func(n protocol.TerminalNotification) {
+		id := n.TerminalID()
+		t := terms[id]
+		if t == nil {
+			// Kept for the open in flight if one is; what the Engine still sends for a
+			// terminal that is over is dropped, as is what does not fit.
+			if opening {
+				keepEarly(id, n)
+			}
+			return
+		}
+		if !t.deliver(n) {
+			delete(terms, id)
+		}
+	}
 	for {
 		select {
 		case req := <-ctl:
+			if req.ack != nil {
+				// The RPC reader loop paused right at the terminal.open reply frame: drain
+				// every notification already pushed to TerminalEvents (all strictly before
+				// the reply on the wire) before registering or rejecting this terminal.
+			drainBeforeReply:
+				for {
+					select {
+					case n, ok := <-rpc.TerminalEvents():
+						if !ok {
+							for _, t := range terms {
+								t.end(ErrTerminalDropped)
+							}
+							close(req.ack)
+							return
+						}
+						handleNotification(n)
+					default:
+						break drainBeforeReply
+					}
+				}
+			}
 			switch {
 			case req.open:
 				opening = true
@@ -435,19 +518,22 @@ func (c *EngineClient) readTerminalsLoop(rpc *rpcclient.Client, ctl <-chan termC
 					req.conn.end(ErrTerminalOverrun)
 					go req.conn.Close()
 					resetEarly()
-					continue
-				}
-				terms[id] = req.conn
-				for _, n := range early[id] {
-					if !req.conn.deliver(n) {
-						delete(terms, id)
-						break
+				} else {
+					terms[id] = req.conn
+					for _, n := range early[id] {
+						if !req.conn.deliver(n) {
+							delete(terms, id)
+							break
+						}
 					}
+					resetEarly()
 				}
-				resetEarly()
 			default:
 				opening = false
 				resetEarly()
+			}
+			if req.ack != nil {
+				close(req.ack)
 			}
 		case n, ok := <-rpc.TerminalEvents():
 			if !ok {
@@ -456,19 +542,7 @@ func (c *EngineClient) readTerminalsLoop(rpc *rpcclient.Client, ctl <-chan termC
 				}
 				return
 			}
-			id := n.TerminalID()
-			t := terms[id]
-			if t == nil {
-				// Kept for the open in flight if one is; what the Engine still sends for a
-				// terminal that is over is dropped, as is what does not fit.
-				if opening {
-					keepEarly(id, n)
-				}
-				continue
-			}
-			if !t.deliver(n) {
-				delete(terms, id)
-			}
+			handleNotification(n)
 		}
 	}
 }

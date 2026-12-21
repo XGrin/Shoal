@@ -232,7 +232,7 @@ func TestEngineClientHostedTerminalRoundTrip(t *testing.T) {
 	// Split in the command line, so the shell's echo of it does not count as the output.
 	// PowerShell has no stty: its size is the one a reattach reports, and it is asked for
 	// its directory only.
-	line := shellScript("pwd; stty size; printf 'ENGINE-%s' 'OUT\\n'\r", "pwd; Write-Output 'ENGINE-OUT'\r")
+	line := shellScript("pwd; stty size; printf 'ENGINE-%s' 'OUT\\n'\r", "pwd; Write-Output ('ENGINE-' + 'OUT')\r")
 	if _, err := tc.Write([]byte(line)); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -240,8 +240,12 @@ func TestEngineClientHostedTerminalRoundTrip(t *testing.T) {
 	if runtime.GOOS != "windows" && !strings.Contains(out, "40 120") {
 		t.Fatalf("the terminal did not take the size set: %q", out)
 	}
-	if !strings.Contains(out, dir) {
-		t.Fatalf("the terminal did not start in %s: %q", dir, out)
+	wantDir := dir
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		wantDir = resolved
+	}
+	if !strings.Contains(out, wantDir) {
+		t.Fatalf("the terminal did not start in %s: %q", wantDir, out)
 	}
 	if _, err := tc.Write([]byte("exit 3\r")); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -398,7 +402,7 @@ func TestEngineClientHostedTerminalEndsWhenConnectionDrops(t *testing.T) {
 	if tc.ExitCode() != 0 {
 		t.Fatalf("a dropped terminal reports exit code %d", tc.ExitCode())
 	}
-	readUntil(t, r.open(t, t.TempDir()), "$")
+	readUntil(t, r.open(t, t.TempDir()), promptMark())
 }
 
 // fakeTerminalServer answers the handshake of an Engine, records every frame, and lets a
@@ -908,8 +912,8 @@ func TestEngineClientHostedTerminalConnectionDropEndsAllItsTerminals(t *testing.
 	r := newTerminalRig(t, true)
 	first := r.open(t, t.TempDir())
 	second := r.open(t, t.TempDir())
-	readUntil(t, first, "$")
-	readUntil(t, second, "$")
+	readUntil(t, first, promptMark())
+	readUntil(t, second, promptMark())
 	if err := r.ec.ReconnectHost(r.ctx, r.hostID); err != nil {
 		t.Fatalf("ReconnectHost: %v", err)
 	}

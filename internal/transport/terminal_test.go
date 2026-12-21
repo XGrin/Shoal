@@ -183,7 +183,7 @@ func TestTerminalEndToEndResizeInputOutputExit(t *testing.T) {
 	}
 	// PowerShell has no stty; the size it was given is the one a reattach reports, which
 	// TestTerminalReattachAfterDisconnectAndOwnership covers.
-	if err := dev.WriteTerminal(r.ctx, res.TerminalID, []byte(shellLine("stty size; printf 'HELLO\\\\n'; exit 5\n", "Write-Output 'HELLO'; exit 5\n"))); err != nil {
+	if err := dev.WriteTerminal(r.ctx, res.TerminalID, []byte(shellLine("stty size; printf 'HELLO\\\\n'; exit 5\n", "Write-Output 'HELLO'; exit 5\r"))); err != nil {
 		t.Fatalf("WriteTerminal: %v", err)
 	}
 	waitUntil(t, "exited", func() bool { _, ok := log.exited(); return ok })
@@ -374,7 +374,7 @@ func TestTerminalReattachAfterDisconnectAndOwnership(t *testing.T) {
 	if again.TerminalID != res.TerminalID || again.Cols != 111 || again.Rows != 33 {
 		t.Fatalf("reattach result = %+v", again)
 	}
-	if err := second.WriteTerminal(r.ctx, res.TerminalID, []byte(shellLine("printf 'AFTER\\\\n'; exit 9\n", "Write-Output 'AFTER'; exit 9\n"))); err != nil {
+	if err := second.WriteTerminal(r.ctx, res.TerminalID, []byte(shellLine("printf 'AFTER\\\\n'; exit 9\n", "Write-Output 'AFTER'; exit 9\r"))); err != nil {
 		t.Fatalf("WriteTerminal after reattach: %v", err)
 	}
 	waitUntil(t, "exit on reattached connection", func() bool { _, ok := secondLog.exited(); return ok })
@@ -506,7 +506,7 @@ func TestTerminalOutputBacklogDoesNotEvictTheControlPlane(t *testing.T) {
 	}
 	// Output for every buffer on the way to fill many times over: the Engine's terminal
 	// queue, the socket's, and this client's, which does not read.
-	flood := shellLine("yes\n", "while ($true) { Write-Output ('y' * 4000) }\n")
+	flood := shellLine("yes\n", "while ($true) { Write-Output ('y' * 4000) }\r")
 	dev.call(r.ctx, protocol.MethodTerminalInput, protocol.TerminalInputParams{TerminalID: res.TerminalID, Data: []byte(flood)})
 	time.Sleep(killGrace / 2)
 
@@ -574,7 +574,7 @@ func TestTerminalInputBacklogDoesNotBlockTheConnection(t *testing.T) {
 	// A job that marks its own start and then reads none of what is typed until it is done.
 	// What the job printed, not the echo of the command that prints it, is when the input
 	// may start: typed before the shell is busy, it would be read as commands.
-	dev.call(r.ctx, protocol.MethodTerminalInput, protocol.TerminalInputParams{TerminalID: res.TerminalID, Data: []byte(shellLine("sh -c 'printf \"AR%s\\n\" MED; sleep 30'\n", "Write-Output ('AR' + 'MED'); Start-Sleep 30\n"))})
+	dev.call(r.ctx, protocol.MethodTerminalInput, protocol.TerminalInputParams{TerminalID: res.TerminalID, Data: []byte(shellLine("sh -c 'printf \"AR%s\\n\" MED; sleep 30'\n", "Write-Output ('AR' + 'MED'); Start-Sleep 30\r"))})
 	dev.readUntil(r.ctx, "the job started", outputHolding("ARMED"))
 
 	// Every reply is read as it comes, so the client is no slow consumer of its own.

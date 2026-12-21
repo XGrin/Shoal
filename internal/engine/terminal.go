@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -83,6 +84,7 @@ type terminal struct {
 	id    string
 	owner string
 	pty   pty.Pty
+	io    io.ReadWriteCloser // pollable dup of Unix master, or pty itself on Windows
 	cmd   *pty.Cmd
 
 	input    chan []byte   // what the owner typed, written to the pty in order
@@ -120,7 +122,7 @@ func (e *Engine) OpenTerminal(req TerminalOpenRequest) (protocol.TerminalOpenRes
 	if err != nil {
 		return protocol.TerminalOpenResult{}, err
 	}
-	shell, args, err := terminalCommand()
+	shell, args, err := terminalCommandFunc()
 	if err != nil {
 		return protocol.TerminalOpenResult{}, err
 	}
@@ -376,6 +378,18 @@ func newTerminal(owner, dir string, cols, rows uint16, sink TerminalSink, shell 
 		_ = p.Close()
 		return nil, fmt.Errorf("size pty: %w", err)
 	}
+	var rw io.ReadWriteCloser = p
+	if u, ok := p.(pty.UnixPty); ok {
+		// creack/pty's open calls Master().Fd(), switching the master *os.File to blocking
+		// mode so Close cannot interrupt a blocked Read or Write on Linux. Duping it into a
+		// fresh non-blocking *os.File restores Go netpoller management.
+		dup, err := platform.PollableDup(u.Master())
+		if err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("dup pty master: %w", err)
+		}
+		rw = dup
+	}
 	cmd := p.Command(shell, args...)
 	cmd.Dir = dir
 	cmd.Env = terminalEnv()
@@ -383,6 +397,7 @@ func newTerminal(owner, dir string, cols, rows uint16, sink TerminalSink, shell 
 		id:       "term-" + uuid.NewString()[:8],
 		owner:    owner,
 		pty:      p,
+		io:       rw,
 		cmd:      cmd,
 		input:    make(chan []byte, terminalInputQueue),
 		waitDone: make(chan struct{}),
@@ -445,7 +460,7 @@ func (e *Engine) readTerminal(t *terminal) {
 	defer close(t.readDone)
 	buf := make([]byte, terminalOutputChunk)
 	for {
-		n, err := t.pty.Read(buf)
+		n, err := t.io.Read(buf)
 		if n > 0 {
 			t.mu.Lock()
 			sink := t.sink
@@ -470,7 +485,7 @@ func (e *Engine) writeTerminal(t *terminal) {
 		case <-t.dead:
 			return
 		case data := <-t.input:
-			if _, err := t.pty.Write(data); err != nil {
+			if _, err := t.io.Write(data); err != nil {
 				return
 			}
 		}
@@ -560,7 +575,14 @@ func (t *terminal) finishShutdown() {
 		return
 	case <-time.After(terminalKillGrace):
 	}
-	t.killOnce.Do(func() { _ = t.cmd.Process.Kill() })
+	t.killOnce.Do(func() {
+		if t.cmd.Process != nil {
+			if _, unix := t.pty.(pty.UnixPty); unix {
+				_ = platform.KillGroup(t.cmd.Process.Pid)
+			}
+			_ = t.cmd.Process.Kill()
+		}
+	})
 	<-t.dead
 }
 
@@ -583,7 +605,12 @@ func (t *terminal) hangup() {
 // ends a terminal, the shell's exit, the owner's close, the idle timeout and a shell that
 // failed to start, comes through here.
 func (t *terminal) closePty() {
-	t.ptyOnce.Do(func() { _ = t.pty.Close() })
+	t.ptyOnce.Do(func() {
+		if t.io != nil && t.io != t.pty {
+			_ = t.io.Close()
+		}
+		_ = t.pty.Close()
+	})
 }
 
 // releaseSlave drops the Engine's copy of the tty once the shell has its own, so the master
@@ -610,6 +637,10 @@ func (e *Engine) closeTerminals() {
 	}
 	wg.Wait()
 }
+
+// terminalCommandFunc is replaced in tests to inject a missing shell on platforms (such as
+// Windows) where shellCommand discovers an installed shell from PATH.
+var terminalCommandFunc = terminalCommand
 
 // terminalCommand is the user's shell as a login shell, the way terminal apps run it, so a
 // hosted terminal starts where the desktop's local one does.
