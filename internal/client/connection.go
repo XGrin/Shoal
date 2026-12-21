@@ -229,8 +229,10 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		}
 	}
 	hConnected := cloneHost(hc.host)
-	// Register readEventsLoop under c.mu so Close()'s wg.Wait cannot race.
-	c.wg.Add(1)
+	hc.termCtl = make(chan termCtl)
+	termCtl := hc.termCtl
+	// Register readEventsLoop and readTerminalsLoop under c.mu so Close()'s wg.Wait cannot race.
+	c.wg.Add(2)
 	c.mu.Unlock()
 
 	if prevRPC != nil && prevRPC != rpc {
@@ -256,6 +258,8 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		defer c.wg.Done()
 		c.readEventsLoop(hostID, targetHC, rpc)
 	}()
+	// And its terminal notifications, which the session events must not queue behind.
+	go c.readTerminalsLoop(rpc, termCtl)
 
 	c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hConnected})
 

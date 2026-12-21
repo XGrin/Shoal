@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,8 +13,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
-
-const terminalAvailable = true
 
 func terminalFontFamily() string {
 	return "monospace"
@@ -52,11 +52,15 @@ func shoalTerminalDarkTheme() *terminal.Theme {
 
 type panelTerminal struct {
 	term        *terminal.Terminal
+	conn        client.TerminalConn // the hosted terminal behind term, nil for a local shell
+	openCancel  context.CancelFunc  // ends the hosted terminal's open in flight, if the tab is closed first
 	dir         string
 	instanceSeq int
 	gen         *myui.Signal[int]
 	exited      *myui.Signal[bool]
 	exitCode    *myui.Signal[int]
+	dropped     *myui.Signal[bool] // ended with the connection, so the shell may live on
+	overrun     *myui.Signal[bool] // ended because terminal output exceeded the client buffer
 	errText     *myui.Signal[string]
 }
 
@@ -66,6 +70,8 @@ func newPanelTerminal(dir string) *panelTerminal {
 		gen:      myui.NewSignal(0),
 		exited:   myui.NewSignal(false),
 		exitCode: myui.NewSignal(0),
+		dropped:  myui.NewSignal(false),
+		overrun:  myui.NewSignal(false),
 		errText:  myui.NewSignal(""),
 	}
 }
@@ -100,6 +106,9 @@ func (a *App) syncOpenTerminalsFont(p client.AppPrefs) {
 	}
 }
 
+// start shows the conversation's terminal: a shell this machine runs for a conversation on
+// it, or one its Engine hosts. The one to run is the tab's: hosted is set for a conversation
+// whose Agent runs elsewhere, which on the phone is every conversation.
 func (t *panelTerminal) start(a *App, tab *panelTab) {
 	if t.term != nil {
 		select {
@@ -110,18 +119,24 @@ func (t *panelTerminal) start(a *App, tab *panelTab) {
 			return
 		}
 	}
+	t.close()
 	t.instanceSeq++
 	mySeq := t.instanceSeq
 	t.exited.Set(false)
+	t.dropped.Set(false)
+	t.overrun.Set(false)
 	t.errText.Set("")
+	t.conn = nil
 	p := a.shellApp().appPrefs.Peek()
 	copyOnSelect := terminal.CopyOnSelectNone
 	if p.TerminalCopySelect {
 		copyOnSelect = terminal.CopyOnSelectClipboard
 	}
-	term, err := terminal.New(terminal.Options{
+	// A hosted shell gets no prompt markers from the Engine, so its prompt is not
+	// cleared on resize the way a local zsh's is.
+	opts := terminal.Options{
 		Dir:              t.dir,
-		ShellIntegration: true,
+		ShellIntegration: tab.hosted == nil,
 		Font:             terminalFontForPrefs(p),
 		Theme:            shoalTerminalLightTheme(),
 		DarkTheme:        shoalTerminalDarkTheme(),
@@ -147,16 +162,70 @@ func (t *panelTerminal) start(a *App, tab *panelTab) {
 				if t.instanceSeq != mySeq {
 					return
 				}
+				// A hosted terminal ends by the Engine's word: the shell's code, or the
+				// connection's loss, which is no exit of the shell.
+				if t.conn != nil {
+					err := t.conn.Err()
+					t.overrun.Set(errors.Is(err, client.ErrTerminalOverrun))
+					t.dropped.Set(err != nil && !errors.Is(err, client.ErrTerminalOverrun))
+					code = t.conn.ExitCode()
+				}
 				t.exitCode.Set(code)
 				t.exited.Set(true)
 			})
 		},
-	})
-	if err != nil {
-		t.errText.Set(err.Error())
+	}
+	// The view says itself how a hosted terminal ended, with its code or the connection's
+	// loss, and offers to reopen it: the terminal's own dim line would say it a second time.
+	if tab.hosted != nil {
+		opts.NoExitMessage = true
+	}
+	if tab.hosted == nil {
+		term, err := terminal.New(opts)
+		if err != nil {
+			t.errText.Set(err.Error())
+			return
+		}
+		t.term = term
 		return
 	}
-	t.term = term
+	t.startHosted(a, tab, opts, mySeq)
+}
+
+// startHosted has the Engine start the shell, off the UI thread, and shows it once the
+// terminal is open. An open that fails, or that the tab closed while it was in flight,
+// leaves nothing behind: the open is canceled with the tab, and a shell the Engine started
+// anyway is closed at once.
+func (t *panelTerminal) startHosted(a *App, tab *panelTab, opts terminal.Options, mySeq int) {
+	src := tab.hosted
+	ctx, cancel := context.WithCancel(context.Background())
+	t.openCancel = cancel
+	go func() {
+		conn, err := src.client.OpenTerminal(ctx, src.hostID, src.sessionID, src.cwd)
+		a.postUI(func() {
+			if t.instanceSeq != mySeq {
+				if conn != nil {
+					go func() { _ = conn.Close() }()
+				}
+				return
+			}
+			if err != nil {
+				t.errText.Set(err.Error())
+				return
+			}
+			opts.Conn = conn
+			term, err := terminal.New(opts)
+			if err != nil {
+				t.errText.Set(err.Error())
+				go func() { _ = conn.Close() }()
+				return
+			}
+			t.conn = conn
+			t.term = term
+			// The view shows the terminal once it is there.
+			t.gen.Update(func(v int) int { return v + 1 })
+		})
+	}()
 }
 
 func (t *panelTerminal) restart(a *App, tab *panelTab) {
@@ -187,6 +256,12 @@ func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
 				s.Background(colSurfaceSubtle),
 			).Children(func() {
 				myui.Text(func() string {
+					if t.overrun.Get() {
+						return p.tr("终端输出过多，连接已关闭", "Terminal output exceeded the buffer and was closed")
+					}
+					if t.dropped.Get() {
+						return p.tr("终端连接已断开", "Terminal disconnected")
+					}
 					return fmt.Sprintf(p.tr("终端已退出 (状态码 %d)", "Terminal exited (code %d)"), t.exitCode.Get())
 				}).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 				quietActionPill(p.tr("重新打开", "Restart"), false, func() { t.restart(p.App, tab) })
@@ -197,6 +272,10 @@ func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
 
 func (t *panelTerminal) close() {
 	t.instanceSeq++
+	if t.openCancel != nil {
+		t.openCancel()
+		t.openCancel = nil
+	}
 	if t.term != nil {
 		term := t.term
 		t.term = nil

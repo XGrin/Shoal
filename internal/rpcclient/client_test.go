@@ -65,16 +65,7 @@ func pipedClient(t *testing.T) (*Client, *websocket.Conn) {
 		t.Fatal(err)
 	}
 	ws.SetReadLimit(MaxFrameBytes)
-	connCtx, cancel := context.WithCancel(context.Background())
-	c := &Client{
-		ws:      ws,
-		pending: make(map[int64]chan rpcResult),
-		events:  make(chan protocol.SessionEvent, 256),
-		done:    make(chan struct{}),
-		ctx:     connCtx,
-		cancel:  cancel,
-	}
-	go c.readLoop()
+	c := newClient(ws)
 	server := <-accepted
 	server.SetReadLimit(MaxTurnFrameBytes)
 	return c, server

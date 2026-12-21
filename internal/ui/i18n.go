@@ -237,6 +237,7 @@ type copySet struct {
 	AddressRequired       string
 	DeviceOnline          string
 	DeviceOffline         string
+	AllowTerminal         string
 	EnterToSend           string
 	NewLine               string
 	Favorites             string
@@ -465,6 +466,7 @@ var copyZH = copySet{
 	AddressRequired:       "请填写地址",
 	DeviceOnline:          "在线",
 	DeviceOffline:         "离线",
+	AllowTerminal:         "允许开终端",
 	EnterToSend:           "回车发送",
 	NewLine:               "换行",
 	Favorites:             "收藏",
@@ -693,6 +695,7 @@ var copyEN = copySet{
 	AddressRequired:       "Enter an address",
 	DeviceOnline:          "Online",
 	DeviceOffline:         "Offline",
+	AllowTerminal:         "Allow terminal",
 	EnterToSend:           "Enter to send",
 	NewLine:               "New line",
 	Favorites:             "Favorites",

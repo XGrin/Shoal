@@ -110,6 +110,17 @@ type panelTab struct {
 	conversation *App
 	autoFocus    bool
 	term         *panelTerminal // for tabTerminal
+	hosted       *hostedSource  // for tabTerminal: the Engine hosts the shell, not this desktop
+}
+
+// hostedSource is what a client needs to have the Engine host a terminal for a conversation
+// on one of its hosts. The Engine runs the shell in its own terminal; the client only shows
+// what it writes and forwards what the user types.
+type hostedSource struct {
+	client    client.TerminalHost
+	hostID    string
+	sessionID string
+	cwd       string
 }
 
 // panelSessionState persists open tabs, live PTY terminals, and Git/Files/History
@@ -635,13 +646,33 @@ func (p *workspacePanel) openHostTab() {
 	})
 }
 
+// terminalHost is how the client has an Engine host a terminal, when it can.
+func (p *workspacePanel) terminalHost() client.TerminalHost {
+	host, _ := p.client.(client.TerminalHost)
+	return host
+}
+
+// canOpenTerminal reports whether a terminal can be opened for this conversation: on the
+// desktop for a host that is this machine, and on a remote host's Engine, which runs the
+// shell where the conversation's Agent runs. The phone has only the latter: every host it
+// reaches is remote.
+func (p *workspacePanel) canOpenTerminal() bool {
+	if !terminalAvailable() {
+		return false
+	}
+	if p.local {
+		return localShell
+	}
+	return p.host != "" && p.terminalHost() != nil
+}
+
 func (p *workspacePanel) openTerminalTab() {
 	if p.activeSessionProjectRemovedPeek() {
 		p.setClientErr(client.ErrWorkspaceRequired)
 		return
 	}
-	if !p.local || !terminalAvailable {
-		p.notifyToast(p.tr("仅支持本机桌面终端", "Local desktop terminal only"), "error")
+	if !p.canOpenTerminal() {
+		p.notifyToast(p.tr("终端不可用", "Terminal unavailable"), "error")
 		return
 	}
 	p.state.nextTermNum++
@@ -653,6 +684,9 @@ func (p *workspacePanel) openTerminalTab() {
 		kind:  tabTerminal,
 		title: myui.NewSignal(label),
 		term:  term,
+	}
+	if !p.local {
+		tab.hosted = &hostedSource{client: p.terminalHost(), hostID: p.host, sessionID: p.parent, cwd: p.dir}
 	}
 	term.start(p.App, tab)
 	p.state.addOrFocus(tab)
@@ -1100,7 +1134,7 @@ func (p *workspacePanel) home() {
 				if p.workspace != "" {
 					choices = append(choices, homeChoice{icFolder, p.tr("文件查看器", "File viewer"), "files"})
 				}
-				if p.local && terminalAvailable {
+				if p.canOpenTerminal() {
 					choices = append(choices, homeChoice{icTerminal, p.tr("终端", "Terminal"), "terminal"})
 				}
 				if p.parent != "" {

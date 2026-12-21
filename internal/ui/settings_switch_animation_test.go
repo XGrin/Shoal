@@ -20,6 +20,14 @@ type fakeSharingClient struct {
 	creds         []client.PairedCredential
 	failSetRemote bool
 	failGate      chan struct{}
+	failTerminal  bool
+	terminal      []terminalGrant // the terminal rights set, in order
+}
+
+// terminalGrant is one SetPairedCredentialTerminal the fake was asked for.
+type terminalGrant struct {
+	id      string
+	enabled bool
 }
 
 func (f *fakeSharingClient) RemoteAccessStatus(context.Context, string) (client.RemoteAccessState, error) {
@@ -62,6 +70,28 @@ func (f *fakeSharingClient) ListPairedCredentials(context.Context, string) ([]cl
 
 func (f *fakeSharingClient) RevokePairedCredential(context.Context, string, string) error {
 	return nil
+}
+
+func (f *fakeSharingClient) SetPairedCredentialTerminal(_ context.Context, _, id string, enabled bool) (client.PairedCredential, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.terminal = append(f.terminal, terminalGrant{id, enabled})
+	if f.failTerminal {
+		return client.PairedCredential{}, errors.New("device management requires local loopback admin credentials")
+	}
+	i := slices.IndexFunc(f.creds, func(c client.PairedCredential) bool { return c.ID == id })
+	if i < 0 {
+		return client.PairedCredential{}, errors.New("credential not found")
+	}
+	f.creds[i].TerminalEnabled = enabled
+	return f.creds[i], nil
+}
+
+// grants are the terminal rights set so far.
+func (f *fakeSharingClient) grants() []terminalGrant {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.terminal)
 }
 
 func assertSwitchAnimatesWith(t *testing.T, tt *myui.Tester, desc string, trigger func()) {

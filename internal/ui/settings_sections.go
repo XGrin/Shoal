@@ -911,7 +911,7 @@ func (a *App) settingsDevToolsSection() {
 	myui.Column().Style(s.Gap(20), s.Width(s.Fill)).Children(func() {
 		myui.DynamicOn(a.lang.Get, func(lang Lang) { settingsTitle(devToolsPageTitle[lang]) })
 
-		if terminalAvailable {
+		if terminalAvailable() {
 			myui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 				settingsSectionHeading(func() string { return devTermGroup[a.lang.Get()] })
 				myui.Column().Style(groupCard()).Children(func() {

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -214,6 +215,36 @@ func (a *App) revokePairedCredential(hostID, credID string) {
 				return
 			}
 			a.sharingCreds.Set(creds)
+		}
+	})
+}
+
+// setPairedCredentialTerminal grants or withdraws a paired device's right to open terminals
+// on the host. The switch is sw, which the click already moved: the list takes the right as
+// the Engine stored it once the call returns, and a call that failed moves the switch back.
+func (a *App) setPairedCredentialTerminal(hostID, credID string, enabled bool, sw *myui.Signal[bool]) {
+	mgr, ok := a.client.(client.HostSharingManager)
+	if !ok || hostID == "" || credID == "" || a.sharingBusy.Peek() {
+		return
+	}
+	a.sharingBusy.Set(true)
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cred, err := mgr.SetPairedCredentialTerminal(ctx, hostID, credID, enabled)
+		return func() {
+			a.sharingBusy.Set(false)
+			if err != nil {
+				sw.Set(!enabled)
+				a.notifyToast(formatClientErr(a.strPeek(), err), "error")
+				return
+			}
+			creds := a.sharingCreds.Peek()
+			if i := slices.IndexFunc(creds, func(c client.PairedCredential) bool { return c.ID == cred.ID }); i >= 0 {
+				next := slices.Clone(creds)
+				next[i] = cred
+				a.sharingCreds.Set(next)
+			}
 		}
 	})
 }
