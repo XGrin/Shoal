@@ -137,3 +137,10 @@ func (p *ManagedProcess) Shutdown(grace time.Duration) error {
 		}
 	}
 }
+
+// Hangup sends SIGHUP to the process group pid leads, the signal a tty sends its session
+// when the terminal closes. The group is a session leader's, so the signal reaches the
+// shell and, in a shell without job control, everything it runs.
+func Hangup(pid int) error {
+	return syscall.Kill(-pid, syscall.SIGHUP)
+}

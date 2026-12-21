@@ -88,6 +88,10 @@ type Engine struct {
 
 	installMu sync.Mutex // serializes host-wide global package installs
 
+	termMu              sync.Mutex
+	terminals           map[string]*terminal // live hosted terminals by id
+	terminalIdleTimeout time.Duration        // how long a terminal lasts with no connection attached
+
 	pubMu          sync.Mutex
 	attachmentDirs map[string]string // turn ID -> staged file directory, guarded by pubMu
 	pendingTitles  map[string]string // first turn ID -> provisional label, guarded by pubMu
@@ -180,6 +184,8 @@ func Open(cfg Config) (*Engine, error) {
 		turnCancels:           make(map[string]context.CancelFunc),
 		subs:                  make(map[string]map[string]*subscriber),
 		hostHooks:             make(map[uint64]func(protocol.SessionEvent)),
+		terminals:             make(map[string]*terminal),
+		terminalIdleTimeout:   defaultTerminalIdleTimeout,
 	}
 	e.wg.Add(3)
 	go e.runOrganizationLoop()
@@ -220,6 +226,8 @@ func (e *Engine) Close() error {
 			_ = ps.Close()
 		}
 	}
+
+	e.closeTerminals()
 
 	e.wg.Wait()
 

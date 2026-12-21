@@ -18,5 +18,5 @@ for os in linux darwin windows; do
   check "$os" "$ui" ./internal/client
 done
 for os in ios android; do
-  GOARCH=arm64 CGO_ENABLED=1 check "$os" "$core|^github.com/creack/pty" ./cmd/shoal
+  GOARCH=arm64 CGO_ENABLED=1 check "$os" "$core|^github.com/(aymanbagabas/go-pty|creack/pty)" ./cmd/shoal
 done

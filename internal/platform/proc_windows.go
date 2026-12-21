@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"sync"
@@ -146,4 +147,9 @@ func (p *ManagedProcess) Shutdown(grace time.Duration) error {
 	case <-time.After(2 * time.Second):
 		return fmt.Errorf("process %d did not exit after TerminateJobObject", p.PID())
 	}
+}
+
+// Hangup reports that Windows has no tty hangup signal; a pseudoconsole is closed instead.
+func Hangup(pid int) error {
+	return errors.New("hangup is not supported on windows")
 }
