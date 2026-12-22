@@ -1193,7 +1193,7 @@ func panelHeading(title string) {
 }
 
 func panelButton(label string, click func()) myui.Element {
-	return myui.Row().Style(s.Padding(4, 10), s.MinHeight(compactControl), s.Radius(rheaRadiusControl), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
+	return myui.Row().Style(s.Padding(4, 10), s.MinHeight(compactControl), s.Radius(rheaRadiusControl), s.Align(s.Center), s.NoShrink(true), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 	})
 }
