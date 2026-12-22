@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/x509"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,7 @@ type sessionCache struct {
 	session          Session
 	items            []*Item
 	itemByID         map[string]*Item
+	streamBuilders   map[string]*strings.Builder
 	loaded           bool
 	lastAppliedSeq   int64
 	titleSeq         int64 // Metadata replies can arrive ahead of the ordered transcript stream.
