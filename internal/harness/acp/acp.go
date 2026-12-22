@@ -472,6 +472,14 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 		s.mu.Lock()
 		s.commands = commands
 		s.mu.Unlock()
+	case "plan":
+		if replay {
+			return
+		}
+		if plan, ok := extractACPPlan(env.Update); ok {
+			s.emit(harness.Event{Kind: harness.EventPlanUpdated, Plan: &plan})
+		}
+
 	case "agent_message_chunk":
 		text := extractContentText(env.Update["content"])
 		if text == "" {
@@ -537,6 +545,11 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 				Status:     status,
 			},
 		})
+		if !replay {
+			if plan, ok := extractACPTodoWritePlan(name, toolKind, env.Update["rawInput"]); ok {
+				s.emit(harness.Event{Kind: harness.EventPlanUpdated, Plan: &plan})
+			}
+		}
 	}
 }
 
@@ -600,7 +613,7 @@ func (s *session) emit(ev harness.Event) {
 	select {
 	case s.events <- ev:
 	default:
-		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested {
+		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested || ev.Kind == harness.EventPlanUpdated {
 			s.events <- ev
 		}
 	}
@@ -663,6 +676,83 @@ func extractRawInput(v any) (command, path string) {
 		}
 	}
 	return command, path
+}
+
+func extractACPPlan(update map[string]any) (protocol.Plan, bool) {
+	if update == nil {
+		return protocol.Plan{}, false
+	}
+	var rawEntries []any
+	var found bool
+	for _, key := range []string{"entries", "plan", "steps"} {
+		if list, ok := update[key].([]any); ok {
+			rawEntries = list
+			found = true
+			break
+		}
+	}
+	if !found {
+		return protocol.Plan{}, false
+	}
+	explanation, _ := update["explanation"].(string)
+	return protocol.Plan{
+		Explanation: strings.TrimSpace(explanation),
+		Steps:       normalizeACPPlanSteps(rawEntries),
+	}, true
+}
+
+func extractACPTodoWritePlan(name, toolKind string, rawInput any) (protocol.Plan, bool) {
+	m, ok := rawInput.(map[string]any)
+	if !ok {
+		return protocol.Plan{}, false
+	}
+	todos, hasTodos := m["todos"].([]any)
+	if !hasTodos {
+		return protocol.Plan{}, false
+	}
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	lowerKind := strings.ToLower(strings.TrimSpace(toolKind))
+	isTodoTool := lowerName == "todowrite" ||
+		lowerName == "todo_write" ||
+		lowerName == "updatetodos" ||
+		lowerName == "update_todos" ||
+		strings.Contains(lowerName, "todo") ||
+		lowerKind == "todo"
+	if !isTodoTool {
+		return protocol.Plan{}, false
+	}
+	return protocol.Plan{
+		Steps: normalizeACPPlanSteps(todos),
+	}, true
+}
+
+func normalizeACPPlanSteps(raw []any) []protocol.PlanStep {
+	steps := make([]protocol.PlanStep, 0, len(raw))
+	for _, el := range raw {
+		m, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		var label string
+		for _, key := range []string{"content", "step", "subject", "title", "text"} {
+			if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
+				label = strings.TrimSpace(s)
+				break
+			}
+		}
+		if label == "" {
+			continue
+		}
+		rawStatus, _ := m["status"].(string)
+		status := protocol.NormalizePlanStepStatus(rawStatus)
+		if rawStatus == "" {
+			if completed, ok := m["completed"].(bool); ok && completed {
+				status = protocol.PlanStepCompleted
+			}
+		}
+		steps = append(steps, protocol.PlanStep{Step: label, Status: status})
+	}
+	return steps
 }
 
 func (s *session) Commands(context.Context, string) ([]protocol.Completion, error) {

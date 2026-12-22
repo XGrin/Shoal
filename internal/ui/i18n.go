@@ -24,6 +24,12 @@ type copySet struct {
 	ProjectDirectory       string
 	NewWorktree            string
 	DelegatedAgents        string
+	PlanTasks              string
+	PlanDone               string
+	PlanAllDone            string
+	PlanDismiss            string
+	PlanShowAll            string
+	PlanShowFewer          string
 	ParentConversation     string
 	SubagentAllowOnce      string
 	SubagentDeny           string
@@ -48,6 +54,11 @@ type copySet struct {
 	ComposerHintShort      string
 	Send                   string
 	Stop                   string
+	InterruptedTitle       string
+	InterruptedDetail      string
+	ContinueTurn           string
+	Dismiss                string
+	ContinuePrompt         string
 	ApproveEyebrow         string
 	ApprovalRequired       string
 	ApproveYes             string
@@ -256,6 +267,12 @@ var copyZH = copySet{
 	ProjectDirectory:       "项目目录",
 	NewWorktree:            "新工作树",
 	DelegatedAgents:        "子代理",
+	PlanTasks:              "任务",
+	PlanDone:               "已完成",
+	PlanAllDone:            "全部任务已完成",
+	PlanDismiss:            "关闭任务清单",
+	PlanShowAll:            "显示全部 %d 项",
+	PlanShowFewer:          "收起部分任务",
 	ParentConversation:     "返回主会话",
 	SubagentAllowOnce:      "允许一次",
 	SubagentDeny:           "拒绝",
@@ -281,6 +298,11 @@ var copyZH = copySet{
 	ComposerHintShort:      "发消息…",
 	Send:                   "发送",
 	Stop:                   "停止",
+	InterruptedTitle:       "上一轮已中断",
+	InterruptedDetail:      "引擎在运行期间重启，可继续恢复或忽略",
+	ContinueTurn:           "继续",
+	Dismiss:                "忽略",
+	ContinuePrompt:         "请从上次中断的地方继续。",
 	ApproveEyebrow:         "命令权限确认",
 	ApprovalRequired:       "等待审批",
 	ApproveYes:             "允许执行",
@@ -489,6 +511,12 @@ var copyEN = copySet{
 	ProjectDirectory:       "Project directory",
 	NewWorktree:            "New worktree",
 	DelegatedAgents:        "Subagents",
+	PlanTasks:              "Tasks",
+	PlanDone:               "done",
+	PlanAllDone:            "All tasks completed",
+	PlanDismiss:            "Dismiss tasks",
+	PlanShowAll:            "Show all %d tasks",
+	PlanShowFewer:          "Show fewer",
 	ParentConversation:     "Return to parent chat",
 	SubagentAllowOnce:      "Allow once",
 	SubagentDeny:           "Deny",
@@ -514,6 +542,11 @@ var copyEN = copySet{
 	ComposerHintShort:      "Message",
 	Send:                   "Send",
 	Stop:                   "Stop",
+	InterruptedTitle:       "Previous turn interrupted",
+	InterruptedDetail:      "Engine restarted while this turn was active.",
+	ContinueTurn:           "Continue",
+	Dismiss:                "Dismiss",
+	ContinuePrompt:         "Continue from where you left off.",
 	ApproveEyebrow:         "APPROVE COMMAND",
 	ApprovalRequired:       "Approval",
 	ApproveYes:             "Yes, allow command",

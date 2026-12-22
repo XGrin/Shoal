@@ -108,6 +108,8 @@ func (a *App) clearAcknowledgedErrorInList(key client.SessionKey) {
 				cloned := slices.Clone(list)
 				cloned[i].State = client.SessionIdle
 				nextMap[key.HostID] = cloned
+				a.updateSidebarSessionSignal(cloned, cloned[i], cloned[i].ParentSessionID)
+				a.sidebarSessionsSyncGen++
 				a.sessionsByH.Set(nextMap)
 				changed = true
 			}
@@ -1125,7 +1127,9 @@ func (a *App) applyEvent(ev client.Event) {
 				a.snooze(wakeKey, time.Time{})
 			}
 		}
-		a.refreshDirectory()
+		if a.lane != nil || ev.Session == nil || ev.Session.HostID != ev.HostID || ev.Session.ID != ev.SessionID || !a.applySessionUpdated(ev.HostID, *ev.Session) {
+			a.refreshDirectory()
+		}
 		if hasPrevSess && ev.Session != nil {
 			a.maybeNotifySessionTransition(prevSess, *ev.Session)
 		}

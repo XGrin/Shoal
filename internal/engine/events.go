@@ -142,6 +142,48 @@ func (e *Engine) Subscribe(sessionID string, afterSeq int64) (*Subscription, err
 			}
 		}
 
+		// Concurrent commit+publish paths on the same session can deliver a higher seq to sub.live
+		// before a lower already-committed seq. Replay any (lastSent, targetSeq) gap from SQLite so
+		// subscribers receive strict seq order without dropping the slower publisher's event.
+		catchUpGap := func(targetSeq int64, emit func(protocol.SessionEvent) bool) bool {
+			for targetSeq > lastSent+1 {
+				select {
+				case <-sub.done:
+					return false
+				default:
+				}
+				batch, err := e.store.ListEventsAfter(sessionID, lastSent, replayPageSize)
+				if err != nil {
+					select {
+					case <-sub.done:
+					default:
+						sub.evict()
+					}
+					return false
+				}
+				if len(batch) == 0 {
+					return true
+				}
+				progressed := false
+				for _, missed := range batch {
+					if missed.Seq >= targetSeq {
+						return true
+					}
+					if missed.Seq <= lastSent {
+						continue
+					}
+					if !emit(missed) {
+						return false
+					}
+					progressed = true
+				}
+				if !progressed || len(batch) < replayPageSize {
+					return true
+				}
+			}
+			return true
+		}
+
 		// 1. Emit paginated historical replay until caught up with SQLite.
 		batch := firstBatch
 		for {
@@ -163,11 +205,37 @@ func (e *Engine) Subscribe(sessionID string, afterSeq int64) (*Subscription, err
 
 		// 2. Drain any live events buffered during replay in strict seq order.
 		for i := 0; i < len(liveBacklog); i++ {
-			if !emitWithDrain(liveBacklog[i]) {
+			ev := liveBacklog[i]
+			if ev.Seq <= lastSent {
+				continue
+			}
+			if ev.Seq > lastSent+1 && !catchUpGap(ev.Seq, emitWithDrain) {
+				return
+			}
+			if !emitWithDrain(ev) {
 				return
 			}
 		}
 		liveBacklog = nil
+
+		emitLive := func(ev protocol.SessionEvent) bool {
+			if ev.Seq <= lastSent {
+				return true
+			}
+			select {
+			case sub.out <- ev:
+				lastSent = ev.Seq
+				return true
+			case <-sub.done:
+				return false
+			default:
+				sub.evict()
+				return false
+			}
+		}
+		emitLiveReplay := func(ev protocol.SessionEvent) bool {
+			return emitLive(e.withEventBranch(ev))
+		}
 
 		// 3. Steady-state live forwarding (non-blocking eviction if consumer stops reading sub.out).
 		for {
@@ -176,13 +244,10 @@ func (e *Engine) Subscribe(sessionID string, afterSeq int64) (*Subscription, err
 				if ev.Seq <= lastSent {
 					continue
 				}
-				select {
-				case sub.out <- ev:
-					lastSent = ev.Seq
-				case <-sub.done:
+				if ev.Seq > lastSent+1 && !catchUpGap(ev.Seq, emitLiveReplay) {
 					return
-				default:
-					sub.evict()
+				}
+				if !emitLive(ev) {
 					return
 				}
 			case <-sub.done:

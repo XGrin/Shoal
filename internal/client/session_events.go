@@ -311,7 +311,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		return nil, true
 	}
 	sc.lastAppliedSeq = ev.Seq
-	if ev.Kind != protocol.EventContextUsage {
+	if ev.Kind != protocol.EventContextUsage && ev.Kind != protocol.EventPlanUpdated {
 		sc.session.UpdatedAt = ev.Timestamp
 		sc.session.ElapsedLabel = formatElapsed(ev.Timestamp)
 	}
@@ -328,7 +328,20 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				sc.failedUpTo = ev.Seq
 			}
 			copy := sc.session
+			copy.Plan = sc.session.Plan.Clone()
 			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &copy})
+		}
+
+	case protocol.EventPlanUpdated:
+		var p protocol.Plan
+		if json.Unmarshal(ev.Payload, &p) == nil {
+			sc.session.Plan = p.Clone()
+			if sc.failedSeq > 0 && ev.Seq > sc.failedUpTo {
+				sc.failedUpTo = ev.Seq
+			}
+			sCopy := sc.session
+			sCopy.Plan = sc.session.Plan.Clone()
+			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
 		}
 
 	case protocol.EventTurnAccepted:
@@ -566,6 +579,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				updated := sc.preserveNewerMeta(convertProtocolSession(hostID, ps), ev.Seq)
 				updated.Draft = sc.session.Draft
 				updated.TurnTimings = sc.session.TurnTimings
+				updated.Plan = sc.session.Plan.Clone()
 				if sc.failedSeq > 0 && updated.State == SessionIdle {
 					if ev.Seq > sc.failedUpTo {
 						sc.failedUpTo = ev.Seq

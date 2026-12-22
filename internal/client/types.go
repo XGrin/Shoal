@@ -132,6 +132,7 @@ type TurnTiming struct {
 type Session struct {
 	GitHub              []string
 	Usage               protocol.ContextUsage
+	Plan                *protocol.Plan
 	ID                  string
 	HostID              string
 	WorkspaceID         string
@@ -241,6 +242,8 @@ type StatusNotice struct {
 	Title           string
 	Detail          string
 	IsError         bool
+	Interrupted     bool
+	Dismissed       bool
 	ChildSessionID  string
 }
 

@@ -4335,6 +4335,10 @@ func (c *asyncStartupClient) CancelTurn(_ context.Context, _ client.SessionKey) 
 	return nil
 }
 
+func (c *asyncStartupClient) DismissInterruptedNotice(_ context.Context, _ client.SessionKey, _ string) error {
+	return nil
+}
+
 func (c *asyncStartupClient) DeleteSession(_ context.Context, key client.SessionKey) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -5108,5 +5112,215 @@ func TestDraftModelFollowsHostCatalog(t *testing.T) {
 	a.syncDefaultProviderForHost(h)
 	if got := a.model.Peek(); got != "" {
 		t.Fatalf("retained foreign model %q", got)
+	}
+}
+
+type interruptedRecoverySpyClient struct {
+	*client.MockClient
+	mu             sync.Mutex
+	sentTexts      []string
+	sentOpts       []client.SendOptions
+	dismissedItems []string
+	dismissCh      chan string
+}
+
+func (c *interruptedRecoverySpyClient) SendMessage(ctx context.Context, key client.SessionKey, content string, opts client.SendOptions) error {
+	c.mu.Lock()
+	c.sentTexts = append(c.sentTexts, content)
+	c.sentOpts = append(c.sentOpts, opts)
+	c.mu.Unlock()
+	return c.MockClient.SendMessage(ctx, key, content, opts)
+}
+
+func (c *interruptedRecoverySpyClient) DismissInterruptedNotice(ctx context.Context, key client.SessionKey, itemID string) error {
+	c.mu.Lock()
+	c.dismissedItems = append(c.dismissedItems, itemID)
+	c.mu.Unlock()
+	err := c.MockClient.DismissInterruptedNotice(ctx, key, itemID)
+	if c.dismissCh != nil {
+		select {
+		case c.dismissCh <- itemID:
+		default:
+		}
+	}
+	return err
+}
+
+func TestInterruptedTurnRecoveryBar(t *testing.T) {
+	base := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	spy := &interruptedRecoverySpyClient{
+		MockClient: base,
+		dismissCh:  make(chan string, 4),
+	}
+
+	app := NewApp(spy, Options{Lang: LangEN})
+	tt := newUITester(t, app.View, 1200, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Default mock session has a pending approval; injecting an interrupted notice must stay hidden behind approvalDock.
+	approvalKey := app.activeKey.Peek()
+	if approvalKey.SessionID == "" {
+		t.Fatal("expected an active session")
+	}
+	suppressedRow := newTranscriptRow(client.Item{
+		ID:        "item-int-suppressed",
+		SessionID: approvalKey.SessionID,
+		TurnID:    "turn-int-suppressed",
+		Kind:      client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			Title:       "Turn interrupted",
+			Detail:      "Engine restarted while this turn was active.",
+			IsError:     true,
+			Interrupted: true,
+		},
+	})
+	app.rowByID[suppressedRow.id] = suppressedRow
+	app.setTranscriptRows(append(slices.Clone(app.rows.Peek()), suppressedRow))
+	settleFrames(tt)
+	if tt.HasText("Previous turn interrupted") {
+		t.Fatal("expected interrupted recovery bar hidden while approval dock is active")
+	}
+
+	// Select an idle session to verify the recovery bar lifecycle.
+	var idleKey client.SessionKey
+	for _, h := range base.Hosts() {
+		for _, s := range base.Sessions(h.ID, "") {
+			if s.State == client.SessionIdle && s.ActiveTurnID == "" {
+				idleKey = s.Key()
+				break
+			}
+		}
+		if idleKey.SessionID != "" {
+			break
+		}
+	}
+	if idleKey.SessionID == "" {
+		t.Fatal("expected an idle mock session")
+	}
+	app.selectSession(idleKey, false)
+	settleFrames(tt)
+	key := app.activeKey.Peek()
+
+	// Inject an undismissed interrupted turn notice at the end of the transcript.
+	noticeRow := newTranscriptRow(client.Item{
+		ID:        "item-int-1",
+		SessionID: key.SessionID,
+		TurnID:    "turn-int-1",
+		Kind:      client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			Title:       "Turn interrupted",
+			Detail:      "Engine restarted while this turn was active.",
+			IsError:     true,
+			Interrupted: true,
+		},
+	})
+	rows := append(slices.Clone(app.rows.Peek()), noticeRow)
+	app.rowByID[noticeRow.id] = noticeRow
+	app.setTranscriptRows(rows)
+	settleFrames(tt)
+
+	if !tt.HasText("Previous turn interrupted") || !tt.HasText("Continue") || !tt.HasText("Dismiss") {
+		t.Fatalf("expected interrupted recovery bar to render; texts=%v", tt.Texts())
+	}
+
+	// Hide when host is offline, show again when reconnected.
+	if err := base.SetHostConnState(key.HostID, client.ConnOffline, "network down"); err != nil {
+		t.Fatalf("SetHostConnState offline: %v", err)
+	}
+	settleFrames(tt)
+	if tt.HasText("Previous turn interrupted") {
+		t.Fatal("expected interrupted recovery bar hidden while host is offline")
+	}
+	if err := base.SetHostConnState(key.HostID, client.ConnConnected, ""); err != nil {
+		t.Fatalf("SetHostConnState online: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("Previous turn interrupted") {
+		t.Fatal("expected interrupted recovery bar visible again when host reconnects")
+	}
+
+	// Hide when project trust dock is active.
+	app.projectTrustAsk.Set(projectTrustAsk{HostID: key.HostID, WorkspaceID: "ws-1", Name: "proj", Path: "/tmp/proj"})
+	settleFrames(tt)
+	if tt.HasText("Previous turn interrupted") {
+		t.Fatal("expected interrupted recovery bar hidden while project trust dock is active")
+	}
+	app.projectTrustAsk.Set(projectTrustAsk{})
+	settleFrames(tt)
+
+	// Clicking Continue sends a resume prompt with PreserveDraft=true and keeps unsent composer draft intact.
+	app.draft.Set("my unsent follow-up draft")
+	settleFrames(tt)
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatalf("Continue button click failed: %v", err)
+	}
+	settleFrames(tt)
+
+	if got := app.draft.Peek(); got != "my unsent follow-up draft" {
+		t.Fatalf("Continue overwrote unsent composer draft: got %q", got)
+	}
+	spy.mu.Lock()
+	sentCount := len(spy.sentTexts)
+	var sentText string
+	var sentOpt client.SendOptions
+	if sentCount > 0 {
+		sentText = spy.sentTexts[0]
+		sentOpt = spy.sentOpts[0]
+	}
+	spy.mu.Unlock()
+	if sentCount != 1 || sentText != app.strPeek().ContinuePrompt || !sentOpt.PreserveDraft {
+		t.Fatalf("unexpected Continue dispatch: count=%d text=%q opts=%+v", sentCount, sentText, sentOpt)
+	}
+	// A new turn was appended after Continue, so the recovery bar must hide.
+	if tt.HasText("Previous turn interrupted") {
+		t.Fatal("expected interrupted recovery bar hidden after Continue starts a new turn")
+	}
+
+	// Legacy notice (lacking Interrupted=true, matching Title=="Turn interrupted") is also recoverable,
+	// and clicking Dismiss hides the bar while keeping the passive transcript notice as history.
+	legacyRow := newTranscriptRow(client.Item{
+		ID:        "item-int-legacy",
+		SessionID: key.SessionID,
+		TurnID:    "turn-int-legacy",
+		Kind:      client.ItemStatusNotice,
+		Notice: &client.StatusNotice{
+			Title:   "Turn interrupted",
+			Detail:  "Engine restarted while this turn was active.",
+			IsError: true,
+		},
+	})
+	rows = append(slices.Clone(app.rows.Peek()), legacyRow)
+	app.rowByID[legacyRow.id] = legacyRow
+	app.setTranscriptRows(rows)
+	settleFrames(tt)
+
+	if !tt.HasText("Previous turn interrupted") {
+		t.Fatal("expected legacy Turn interrupted notice to show recovery bar")
+	}
+
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatalf("Dismiss button click failed: %v", err)
+	}
+	select {
+	case gotID := <-spy.dismissCh:
+		if gotID != legacyRow.id {
+			t.Fatalf("DismissInterruptedNotice itemID = %q, want %q", gotID, legacyRow.id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for DismissInterruptedNotice call")
+	}
+	// Simulate Engine's EventItemCompleted updating the notice payload to Dismissed=true.
+	n := legacyRow.notice.Peek()
+	n.Interrupted = true
+	n.Dismissed = true
+	legacyRow.notice.Set(n)
+	settleFrames(tt)
+
+	if tt.HasText("Previous turn interrupted") {
+		t.Fatal("expected interrupted recovery bar hidden after Dismiss")
+	}
+	if !tt.HasText("Turn interrupted") {
+		t.Fatal("expected passive Turn interrupted notice to remain in transcript history")
 	}
 }

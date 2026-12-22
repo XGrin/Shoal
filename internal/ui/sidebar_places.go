@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -356,16 +357,16 @@ type groupCounts struct {
 	needs, working, unread, drafts int
 }
 
-// groupSummary counts a group's own sessions. Child sessions are folded into subs
-// and needsApproval under their parent before this runs.
-func (a *App) groupSummary(g sidebarGroup, v sidebarView) groupCounts {
+// groupSummaryKeys counts a group's own sessions by reading each session's reactive signal.
+func (a *App) groupSummaryKeys(keys []client.SessionKey) groupCounts {
 	var c groupCounts
-	for _, sess := range g.sessions {
-		key := sess.Key()
+	for _, key := range keys {
+		d := a.sidebarSessionSignal(key).Get()
+		sess := d.session
 		switch {
-		case sidebarNeedsUser(sess, v.needsApproval[key]):
+		case sidebarNeedsUser(sess, d.needsApproval):
 			c.needs++
-		case sidebarWorking(sess, v.subs[key], v.needsApproval[key]):
+		case sidebarWorking(sess, d.subs, d.needsApproval):
 			c.working++
 		}
 		if a.isUnread(sess) {
@@ -376,6 +377,222 @@ func (a *App) groupSummary(g sidebarGroup, v sidebarView) groupCounts {
 		}
 	}
 	return c
+}
+
+type sidebarSessionData struct {
+	session       client.Session
+	subs          int
+	needsApproval bool
+}
+
+func sidebarSessionDataEqual(a, b sidebarSessionData) bool {
+	return a.subs == b.subs && a.needsApproval == b.needsApproval && sessionEqual(a.session, b.session)
+}
+
+func computeSessionChildState(hostSessions []client.Session, parentID string) (subs int, needsApproval bool) {
+	for _, child := range hostSessions {
+		if child.ParentSessionID != parentID {
+			continue
+		}
+		if isSubagentActive(child.State) {
+			subs++
+		}
+		if child.State == client.SessionWaitingApproval {
+			needsApproval = true
+		}
+	}
+	return subs, needsApproval
+}
+
+func (a *App) sidebarSessionSignal(key client.SessionKey) *myui.Signal[sidebarSessionData] {
+	if a.sidebarSessions == nil {
+		a.sidebarSessions = make(map[client.SessionKey]*myui.Signal[sidebarSessionData])
+	}
+	if sig, ok := a.sidebarSessions[key]; ok {
+		return sig
+	}
+	var initData sidebarSessionData
+	hostSessions := a.sessionsByH.Peek()[key.HostID]
+	if sess, ok := findSessionInList(hostSessions, key.SessionID); ok {
+		subs, needsApproval := computeSessionChildState(hostSessions, sess.ID)
+		initData = sidebarSessionData{session: sess, subs: subs, needsApproval: needsApproval}
+	}
+	sig := myui.NewSignalFunc(initData, sidebarSessionDataEqual)
+	a.sidebarSessions[key] = sig
+	return sig
+}
+
+func (a *App) setSidebarSessionData(key client.SessionKey, data sidebarSessionData) {
+	if a.sidebarSessions == nil {
+		a.sidebarSessions = make(map[client.SessionKey]*myui.Signal[sidebarSessionData])
+	}
+	if sig, ok := a.sidebarSessions[key]; ok {
+		sig.Set(data)
+		return
+	}
+	a.sidebarSessions[key] = myui.NewSignalFunc(data, sidebarSessionDataEqual)
+}
+
+func (a *App) updateSidebarSessionSignal(hostSessions []client.Session, sess client.Session, prevParentID string) {
+	key := sess.Key()
+	if sess.ParentSessionID == "" {
+		var subs int
+		var needsApproval bool
+		if sig, ok := a.sidebarSessions[key]; ok {
+			cur := sig.Peek()
+			subs, needsApproval = cur.subs, cur.needsApproval
+		} else {
+			subs, needsApproval = computeSessionChildState(hostSessions, sess.ID)
+		}
+		a.setSidebarSessionData(key, sidebarSessionData{
+			session:       sess,
+			subs:          subs,
+			needsApproval: needsApproval,
+		})
+	} else {
+		parentKey := client.SessionKey{HostID: sess.HostID, SessionID: sess.ParentSessionID}
+		if parent, ok := findSessionInList(hostSessions, sess.ParentSessionID); ok {
+			subs, needsApproval := computeSessionChildState(hostSessions, parent.ID)
+			a.setSidebarSessionData(parentKey, sidebarSessionData{
+				session:       parent,
+				subs:          subs,
+				needsApproval: needsApproval,
+			})
+		}
+	}
+	if prevParentID != "" && prevParentID != sess.ParentSessionID {
+		oldParentKey := client.SessionKey{HostID: sess.HostID, SessionID: prevParentID}
+		if parent, ok := findSessionInList(hostSessions, prevParentID); ok {
+			subs, needsApproval := computeSessionChildState(hostSessions, parent.ID)
+			a.setSidebarSessionData(oldParentKey, sidebarSessionData{
+				session:       parent,
+				subs:          subs,
+				needsApproval: needsApproval,
+			})
+		}
+	}
+}
+
+func (a *App) syncAllSidebarSessions(sessMap map[string][]client.Session) {
+	if a.sidebarSessions == nil {
+		a.sidebarSessions = make(map[client.SessionKey]*myui.Signal[sidebarSessionData])
+	}
+	live := make(map[client.SessionKey]struct{})
+	for _, list := range sessMap {
+		top, counts := partitionSidebarSessions(list)
+		needsApproval := parentNeedsApprovalMap(list)
+		for _, sess := range top {
+			key := sess.Key()
+			live[key] = struct{}{}
+			a.setSidebarSessionData(key, sidebarSessionData{
+				session:       sess,
+				subs:          counts[sess.ID],
+				needsApproval: needsApproval[sess.ID],
+			})
+		}
+	}
+	for key := range a.sidebarSessions {
+		if _, ok := live[key]; !ok {
+			delete(a.sidebarSessions, key)
+		}
+	}
+}
+
+type sidebarGroupLayout struct {
+	key      client.SidebarGroupKey
+	name     string
+	sessions []client.SessionKey
+	children []sidebarGroupLayout
+}
+
+type sidebarLayout struct {
+	slideDuration              time.Duration
+	prefs                      client.SidebarPrefs
+	lang                       Lang
+	names                      map[string]string
+	ws                         map[client.SidebarGroupKey]client.Workspace
+	topGroups                  []sidebarGroupLayout
+	mainGroups                 []sidebarGroupLayout
+	working, archive, sleeping []client.SessionKey
+}
+
+func sessionKeysOf(list []client.Session) []client.SessionKey {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]client.SessionKey, len(list))
+	for i, s := range list {
+		out[i] = s.Key()
+	}
+	return out
+}
+
+func toSidebarGroupLayout(g sidebarGroup) sidebarGroupLayout {
+	out := sidebarGroupLayout{
+		key:      g.key,
+		name:     g.name,
+		sessions: sessionKeysOf(g.sessions),
+	}
+	if len(g.children) > 0 {
+		out.children = make([]sidebarGroupLayout, len(g.children))
+		for i, c := range g.children {
+			out.children[i] = toSidebarGroupLayout(c)
+		}
+	}
+	return out
+}
+
+func toSidebarLayout(v sidebarView) sidebarLayout {
+	l := sidebarLayout{
+		slideDuration: v.slideDuration,
+		prefs:         v.prefs,
+		lang:          v.lang,
+		names:         v.names,
+		ws:            v.ws,
+		working:       sessionKeysOf(v.working),
+		archive:       sessionKeysOf(v.archive),
+		sleeping:      sessionKeysOf(v.sleeping),
+	}
+	i := 0
+	for i < len(v.groups) && (v.groups[i].key.Section == "pinned" || strings.HasPrefix(v.groups[i].key.Section, "custom:")) {
+		l.topGroups = append(l.topGroups, toSidebarGroupLayout(v.groups[i]))
+		i++
+	}
+	if i < len(v.groups) {
+		l.mainGroups = make([]sidebarGroupLayout, 0, len(v.groups)-i)
+		for ; i < len(v.groups); i++ {
+			l.mainGroups = append(l.mainGroups, toSidebarGroupLayout(v.groups[i]))
+		}
+	}
+	return l
+}
+
+func sidebarGroupLayoutEqual(a, b sidebarGroupLayout) bool {
+	return a.key == b.key &&
+		a.name == b.name &&
+		slices.Equal(a.sessions, b.sessions) &&
+		slices.EqualFunc(a.children, b.children, sidebarGroupLayoutEqual)
+}
+
+func sidebarLayoutEqual(a, b sidebarLayout) bool {
+	return a.lang == b.lang &&
+		reflect.DeepEqual(a.prefs, b.prefs) &&
+		maps.Equal(a.names, b.names) &&
+		maps.Equal(a.ws, b.ws) &&
+		slices.EqualFunc(a.topGroups, b.topGroups, sidebarGroupLayoutEqual) &&
+		slices.EqualFunc(a.mainGroups, b.mainGroups, sidebarGroupLayoutEqual) &&
+		slices.Equal(a.working, b.working) &&
+		slices.Equal(a.archive, b.archive) &&
+		slices.Equal(a.sleeping, b.sleeping)
+}
+
+func findGroupLayout(groups []sidebarGroupLayout, key client.SidebarGroupKey) (sidebarGroupLayout, bool) {
+	for _, g := range groups {
+		if g.key == key {
+			return g, true
+		}
+	}
+	return sidebarGroupLayout{}, false
 }
 
 func parentNeedsApprovalMap(sessions []client.Session) map[string]bool {

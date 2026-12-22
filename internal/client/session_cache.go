@@ -28,6 +28,7 @@ func (c *EngineClient) Sessions(hostID, workspaceID string) []Session {
 			continue
 		}
 		s := sc.session
+		s.Plan = sc.session.Plan.Clone()
 		s.ElapsedLabel = formatElapsed(s.UpdatedAt)
 		out = append(out, s)
 	}
@@ -156,6 +157,7 @@ func (c *EngineClient) PanelSnapshot(key SessionKey) (Session, []Item, []DiffFil
 		items[i] = cloneItem(it)
 	}
 	s := sc.session
+	s.Plan = sc.session.Plan.Clone()
 	s.ElapsedLabel = formatElapsed(s.UpdatedAt)
 	return s, items, nil, nil
 }
@@ -687,6 +689,21 @@ func (c *EngineClient) CancelTurn(ctx context.Context, key SessionKey) error {
 	return mapRPCError(err)
 }
 
+func (c *EngineClient) DismissInterruptedNotice(ctx context.Context, key SessionKey, itemID string) error {
+	rpc, err := c.connectedRPC(key.HostID)
+	if err != nil {
+		return err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+
+	err = rpc.DismissInterruptedNotice(callCtx, protocol.TurnDismissInterruptedParams{
+		SessionID: key.SessionID,
+		ItemID:    itemID,
+	})
+	return mapRPCError(err)
+}
+
 func (c *EngineClient) ResolveApproval(ctx context.Context, key SessionKey, approvalID string, approve bool) error {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {
@@ -749,6 +766,9 @@ func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
 		sc.titleSeq = seq
 	}
 	sess.Draft = sc.session.Draft
+	if sess.Plan == nil && sc.session.Plan != nil {
+		sess.Plan = sc.session.Plan.Clone()
+	}
 	if len(sess.TurnTimings) == 0 && len(sc.session.TurnTimings) > 0 {
 		sess.TurnTimings = sc.session.TurnTimings
 	}
@@ -821,6 +841,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		hc.sessionOrder = append([]string{snap.Session.ID}, hc.sessionOrder...)
 	}
 	sess.TurnTimings, _ = mergeTurnTimings(sess.TurnTimings, snap.Turns)
+	sess.Plan = snap.Plan.Clone()
 
 	ws := hc.workspaces[sess.WorkspaceID]
 	tailIDs := make(map[string]struct{}, len(snap.Items))

@@ -24,6 +24,7 @@ type composerDockMetrics struct {
 	parentPillWidth *myui.Signal[float32]
 	hasSubagentPill *myui.Signal[bool]
 	subagentPillW   *myui.Signal[float32]
+	hasPlanTray     *myui.Signal[bool]
 	dockOpen        *myui.Signal[bool]
 	forwardScroll   func(myui.ScrollEvent) bool
 	riseRunwayH     func() float32
@@ -35,7 +36,7 @@ type composerDockMetrics struct {
 // that collapsed pill's measured width. Visibility signals are decoupled from cached widths
 // so state toggles never drop measured widths or rely on fragile height heuristics.
 func pairedDockPillWidth(mode layoutMode, m *composerDockMetrics, hasApproval bool) (float32, bool) {
-	if m == nil || mode == layoutMobile || m.dockOpen.Get() || hasApproval || !m.jumpVisible.Get() {
+	if m == nil || mode == layoutMobile || m.dockOpen.Get() || (m.hasPlanTray != nil && m.hasPlanTray.Get()) || hasApproval || !m.jumpVisible.Get() {
 		return 0, false
 	}
 	hasParent := m.hasParentPill.Get()
@@ -124,6 +125,9 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
 				a.approvalDock()
 			})
+			myui.Show(func() bool { return a.pendingInterruptedNotice() != nil }, func() {
+				a.interruptedTurnDock()
+			})
 
 			var cardEl, footerEl myui.Element
 			stack := myui.Column().Style(
@@ -139,6 +143,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
 					myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2))
 				})
+				a.planTray(metrics, mode)
 				expanded := myui.NewSignal(centered)
 				// Both controls remain mounted while the field opens, preserving the IME and selection.
 				trailing := myui.NewMemo(func() float32 {
@@ -522,6 +527,78 @@ func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick fun
 		rheaKbd(keycap, primary)
 	})
 	return r
+}
+
+func (a *App) interruptedTurnDock() {
+	myui.Dynamic(func() {
+		row := a.pendingInterruptedNotice()
+		if row == nil || row.notice == nil {
+			return
+		}
+		cp := a.str()
+		itemID := row.id
+
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+			s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true),
+			s.Padding(10, 14), s.Radius(rheaRadiusPane),
+			s.Background(colWarnWash),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.32)),
+			s.Shadow(colComposerLift),
+		).Children(func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+				s.MinWidth(0), s.Grow(1),
+			).Children(func() {
+				statusDot(s.Palette.Warning, 6.5)
+				myui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1)).Children(func() {
+					myui.Text(cp.InterruptedTitle).Style(
+						s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+						s.MaxLines(1),
+					)
+					myui.Text(cp.InterruptedDetail).Style(
+						s.FontSize(11.5), s.TextColor(colTextSecondary),
+						s.MaxLines(2),
+					)
+				})
+			})
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				interruptedActionButton(cp.Dismiss, false, func() {
+					a.dismissInterruptedNotice(itemID)
+				})
+				interruptedActionButton(cp.ContinueTurn, true, func() {
+					a.continueInterruptedTurn()
+				})
+			})
+		})
+	})
+}
+
+func interruptedActionButton(label string, primary bool, onClick func()) myui.Element {
+	style := s.Of(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Height(28), s.Padding(0, 11), s.Radius(rheaRadiusField),
+		s.Background(colComposerBg),
+		s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	)
+	ink := s.Palette.Text
+	if primary {
+		style = s.Of(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Height(28), s.Padding(0, 12), s.Radius(rheaRadiusField),
+			s.Background(colPrimaryBg),
+			s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.84)),
+			s.Cursor(s.CursorPointer),
+		)
+		ink = colPrimaryInk
+	}
+	btn := myui.Row().Style(style).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
+	btn.Children(func() {
+		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ink), s.MaxLines(1))
+	})
+	return btn
 }
 
 func keycapBadge(label string) {

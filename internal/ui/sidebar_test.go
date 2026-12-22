@@ -3894,6 +3894,28 @@ func TestSidebarGroupSummary(t *testing.T) {
 	}
 }
 
+type benchSidebarClient struct {
+	client.Client
+	hostID   string
+	sessions []client.Session
+}
+
+func (c *benchSidebarClient) Sessions(hostID, workspaceID string) []client.Session {
+	if hostID != c.hostID {
+		return c.Client.Sessions(hostID, workspaceID)
+	}
+	if workspaceID == "" {
+		return slices.Clone(c.sessions)
+	}
+	var out []client.Session
+	for _, s := range c.sessions {
+		if s.WorkspaceID == workspaceID {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func captureButtonPixels(t *testing.T, tt *myui.Tester, label string) []uint8 {
 	t.Helper()
 	r, ok := tt.Find(label)
@@ -3915,6 +3937,312 @@ func captureButtonPixels(t *testing.T, tt *myui.Tester, label string) []uint8 {
 		out = append(out, img.Pix[off:off+(x1-x0)*4]...)
 	}
 	return out
+}
+
+func TestSidebarIncrementalUpdatePreservesRowsAndScroll(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	hosts := mock.Hosts()
+	hostID := hosts[0].ID
+	workspaces := mock.Workspaces(hostID)
+	wsIDs := make([]string, 0, len(workspaces))
+	for _, ws := range workspaces {
+		wsIDs = append(wsIDs, ws.ID)
+	}
+	if len(wsIDs) == 0 {
+		wsIDs = []string{""}
+	}
+
+	const total = 220
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	sessions := make([]client.Session, total)
+	for i := range sessions {
+		id := fmt.Sprintf("inc-sess-%03d", i)
+		sessions[i] = client.Session{
+			HostID:      hostID,
+			ID:          id,
+			WorkspaceID: wsIDs[i%len(wsIDs)],
+			Title:       fmt.Sprintf("Incremental Session %03d", i),
+			Provider:    client.ProviderCodex,
+			State:       client.SessionIdle,
+			CreatedAt:   base.Add(time.Duration(i) * time.Minute),
+			UpdatedAt:   base.Add(time.Duration(i) * time.Minute),
+		}
+	}
+	bc := &benchSidebarClient{Client: mock, hostID: hostID, sessions: sessions}
+	a := NewApp(bc, Options{Lang: LangEN})
+	p := a.sidebarPrefs.Peek()
+	p.Recent = false
+	a.saveSidebar(p)
+
+	var hostsNotified, workspacesNotified int
+	tt := newUITester(t, func() {
+		myui.Watch(func() int {
+			_ = a.hosts.Get()
+			hostsNotified++
+			return hostsNotified
+		}, func(_, _ int) {})
+		myui.Watch(func() int {
+			_ = a.workspacesByH.Get()
+			workspacesNotified++
+			return workspacesNotified
+		}, func(_, _ int) {})
+		a.View()
+	}, 1280, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Scroll down into the list.
+	firstTitle := fmt.Sprintf("Incremental Session %03d", total-1)
+	first, ok := tt.Find(firstTitle)
+	if !ok {
+		t.Fatalf("missing top row %q", firstTitle)
+	}
+	tt.Scroll(first.Center(), 0, 480)
+	settleFrames(tt)
+
+	// Find an anchor row currently visible inside the viewport.
+	var anchorTitle string
+	var anchorRect myui.Rect
+	for i := total - 1; i >= 0; i-- {
+		title := fmt.Sprintf("Incremental Session %03d", i)
+		if r, found := tt.Find(title); found && r.Y >= 80 && r.Y+r.H <= 640 {
+			anchorTitle = title
+			anchorRect = r
+			break
+		}
+	}
+	if anchorTitle == "" {
+		t.Fatal("could not find visible scrolled anchor row")
+	}
+
+	// Snapshot element identities for all rendered rows and reset directory write counters.
+	beforeRows := make(map[client.SessionKey]myui.Element, len(a.sidebarRows))
+	for k, el := range a.sidebarRows {
+		beforeRows[k] = el
+	}
+	if len(beforeRows) < total {
+		t.Fatalf("expected at least %d rendered sidebar rows, got %d", total, len(beforeRows))
+	}
+	hostsBefore, wsBefore := hostsNotified, workspacesNotified
+
+	// Dispatch single-session EventSessionUpdated changing both title and status.
+	targetIdx := total / 2
+	updated := sessions[targetIdx]
+	updated.Title = "Incremental Target Updated"
+	updated.State = client.SessionRunning
+	bc.sessions[targetIdx] = updated
+	sessCopy := updated
+	a.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    hostID,
+		SessionID: updated.ID,
+		Session:   &sessCopy,
+	})
+	settleFrames(tt)
+
+	if !tt.HasText("Incremental Target Updated") {
+		t.Fatalf("updated session title not rendered")
+	}
+	if hostsNotified != hostsBefore {
+		t.Fatalf("a.hosts was unexpectedly notified on EventSessionUpdated (%d -> %d)", hostsBefore, hostsNotified)
+	}
+	if workspacesNotified != wsBefore {
+		t.Fatalf("a.workspacesByH was unexpectedly notified on EventSessionUpdated (%d -> %d)", wsBefore, workspacesNotified)
+	}
+
+	// Verify untouched rows (and the updated row itself) kept exact myui.Element identity.
+	for k, prevEl := range beforeRows {
+		curEl, exists := a.sidebarRows[k]
+		if !exists {
+			t.Fatalf("row %v disappeared from a.sidebarRows after single-session update", k)
+		}
+		if curEl != prevEl {
+			t.Fatalf("row %v was recreated instead of preserved incrementally", k)
+		}
+	}
+
+	// Verify scroll offset was preserved.
+	if afterRect, found := tt.Find(anchorTitle); !found || afterRect.Y != anchorRect.Y {
+		t.Fatalf("scroll offset changed for %q: %v -> %v", anchorTitle, anchorRect, afterRect)
+	}
+
+	// Also verify refreshDirectory skips unchanged hosts/workspacesByH writes.
+	a.refreshDirectory()
+	settleFrames(tt)
+	if hostsNotified != hostsBefore {
+		t.Fatalf("refreshDirectory rewrote unchanged a.hosts (%d -> %d)", hostsBefore, hostsNotified)
+	}
+	if workspacesNotified != wsBefore {
+		t.Fatalf("refreshDirectory rewrote unchanged a.workspacesByH (%d -> %d)", wsBefore, workspacesNotified)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarIncrementalEdgeCases(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	hosts := mock.Hosts()
+	hostID := hosts[0].ID
+	workspaces := mock.Workspaces(hostID)
+	wsID := ""
+	if len(workspaces) > 0 {
+		wsID = workspaces[0].ID
+	}
+
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	s1 := client.Session{HostID: hostID, ID: "edge-1", WorkspaceID: wsID, Title: "Alpha", Provider: client.ProviderCodex, State: client.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(3 * time.Minute)}
+	s2 := client.Session{HostID: hostID, ID: "edge-2", WorkspaceID: wsID, Title: "Beta", Provider: client.ProviderCodex, State: client.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(2 * time.Minute)}
+	s3 := client.Session{HostID: hostID, ID: "edge-3", WorkspaceID: wsID, Title: "Gamma", Provider: client.ProviderCodex, State: client.SessionIdle, CreatedAt: base, UpdatedAt: base.Add(1 * time.Minute)}
+	child := client.Session{HostID: hostID, ID: "edge-child", ParentSessionID: "edge-1", WorkspaceID: wsID, Title: "Subagent", Provider: client.ProviderCodex, State: client.SessionIdle, CreatedAt: base, UpdatedAt: base}
+
+	bc := &benchSidebarClient{Client: mock, hostID: hostID, sessions: []client.Session{s1, s2, s3, child}}
+	a := NewApp(bc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. Reorder on UpdatedAt change preserves element identity for all rows while moving s3 above s1.
+	el1 := a.sidebarRows[s1.Key()]
+	el2 := a.sidebarRows[s2.Key()]
+	el3 := a.sidebarRows[s3.Key()]
+	if !el1.Valid() || !el2.Valid() || !el3.Valid() {
+		t.Fatal("expected initial rows to be valid")
+	}
+	s3.UpdatedAt = base.Add(10 * time.Minute)
+	bc.sessions[2] = s3
+	s3Copy := s3
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: hostID, SessionID: s3.ID, Session: &s3Copy})
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
+
+	if a.sidebarRows[s1.Key()] != el1 || a.sidebarRows[s2.Key()] != el2 || a.sidebarRows[s3.Key()] != el3 {
+		t.Fatal("reordering within same group should preserve keyed row element identity")
+	}
+	r3, ok3 := tt.Find("Gamma")
+	r1, ok1 := tt.Find("Alpha")
+	if !ok3 || !ok1 || !(r3.Y < r1.Y) {
+		t.Fatalf("expected Gamma above Alpha after UpdatedAt bump: Gamma=%v Alpha=%v", r3, r1)
+	}
+
+	// 2. Subagent state update propagates to parent approval state and badge.
+	child.State = client.SessionWaitingApproval
+	bc.sessions[3] = child
+	childCopy := child
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: hostID, SessionID: child.ID, Session: &childCopy})
+	settleFrames(tt)
+	if !tt.HasText("Alpha · codex · Approval") {
+		t.Fatalf("parent row label did not reflect child waiting approval: %v", tt.Texts())
+	}
+	child.State = client.SessionIdle
+	bc.sessions[3] = child
+	childCopy = child
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: hostID, SessionID: child.ID, Session: &childCopy})
+	settleFrames(tt)
+	if !tt.HasText("Alpha · codex · Idle") {
+		t.Fatalf("parent row label did not return to idle after child finished: %v", tt.Texts())
+	}
+
+	// 3. Shelf movement in Activity + WorkingShelf mode.
+	p := a.sidebarPrefs.Peek()
+	p.Recent = true
+	p.WorkingShelf = true
+	p.OpenShelves = []string{"working"}
+	a.saveSidebar(p)
+	settleFrames(tt)
+
+	s2.State = client.SessionRunning
+	bc.sessions[1] = s2
+	s2Copy := s2
+	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: hostID, SessionID: s2.ID, Session: &s2Copy})
+	settleFrames(tt)
+	if !tt.HasText("Working") || !tt.HasText("Beta · codex · Working") {
+		t.Fatalf("expected Beta in Working shelf: %v", tt.Texts())
+	}
+
+	// 4. Removing a session prunes its stale per-session signal from a.sidebarSessions.
+	removedKey := s3.Key()
+	if _, ok := a.sidebarSessions[removedKey]; !ok {
+		t.Fatalf("expected %v in a.sidebarSessions before removal", removedKey)
+	}
+	bc.sessions = []client.Session{s1, s2, child}
+	a.refreshDirectory()
+	settleFrames(tt)
+	if _, ok := a.sidebarSessions[removedKey]; ok {
+		t.Fatalf("stale signal for removed session %v leaked in a.sidebarSessions", removedKey)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func BenchmarkSidebarSingleSessionUpdate200(b *testing.B) {
+	mock := client.NewMockClient(client.MockOptions{})
+	hosts := mock.Hosts()
+	hostID := hosts[0].ID
+	workspaces := mock.Workspaces(hostID)
+	wsIDs := make([]string, 0, len(workspaces))
+	for _, ws := range workspaces {
+		wsIDs = append(wsIDs, ws.ID)
+	}
+	if len(wsIDs) == 0 {
+		wsIDs = []string{""}
+	}
+
+	const total = 220
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	sessions := make([]client.Session, total)
+	for i := range sessions {
+		id := fmt.Sprintf("bench-sess-%03d", i)
+		sessions[i] = client.Session{
+			HostID:      hostID,
+			ID:          id,
+			WorkspaceID: wsIDs[i%len(wsIDs)],
+			Title:       fmt.Sprintf("Bench Session %03d", i),
+			Provider:    client.ProviderCodex,
+			State:       client.SessionIdle,
+			CreatedAt:   base.Add(time.Duration(i) * time.Minute),
+			UpdatedAt:   base.Add(time.Duration(i) * time.Minute),
+		}
+	}
+	bc := &benchSidebarClient{Client: mock, hostID: hostID, sessions: sessions}
+	a := NewApp(bc, Options{Lang: LangEN})
+	tt := newUITester(b, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	targetIdx := total / 2
+	target := sessions[targetIdx]
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if i%2 == 0 {
+			target.State = client.SessionRunning
+			target.Title = fmt.Sprintf("Bench Session %03d (run %d)", targetIdx, i)
+		} else {
+			target.State = client.SessionIdle
+			target.Title = fmt.Sprintf("Bench Session %03d (idle %d)", targetIdx, i)
+		}
+		bc.sessions[targetIdx] = target
+		sessCopy := target
+		a.applyEvent(client.Event{
+			Kind:      client.EventSessionUpdated,
+			HostID:    hostID,
+			SessionID: target.ID,
+			Session:   &sessCopy,
+		})
+		tt.Frame()
+		tt.Frame()
+	}
 }
 
 func TestSidebarThemeToggle(t *testing.T) {

@@ -210,9 +210,10 @@ WHERE state IN (?, ?, ?)`,
 		}
 
 		noticePayload, _ := json.Marshal(protocol.NoticePayload{
-			Title:   "Turn interrupted",
-			Detail:  "Engine restarted while this turn was active.",
-			IsError: true,
+			Title:       "Turn interrupted",
+			Detail:      "Engine restarted while this turn was active.",
+			IsError:     true,
+			Interrupted: true,
 		})
 		itemID := "item-" + uuid.NewString()[:8]
 		if _, err := insertItemTx(tx, protocol.Item{
@@ -260,6 +261,96 @@ WHERE state IN (?, ?, ?)`,
 		return 0, err
 	}
 	return len(stale), nil
+}
+
+func isInterruptedNoticePayload(np protocol.NoticePayload) bool {
+	return np.Interrupted || np.Title == "Turn interrupted"
+}
+
+// DismissInterruptedNotice marks an interrupted-turn status notice (or all open ones
+// in the session when itemID is empty) as dismissed in SQLite and appends item-scoped
+// EventSessionUpdated journal entries so connected clients hide the recovery bar.
+func (s *Store) DismissInterruptedNotice(sessionID, itemID string) ([]protocol.SessionEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	if _, err := getSessionTx(tx, sessionID); err != nil {
+		return nil, err
+	}
+
+	events, err := dismissInterruptedNoticesTx(tx, sessionID, itemID, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func dismissInterruptedNoticesTx(tx *sql.Tx, sessionID, itemID string, now time.Time) ([]protocol.SessionEvent, error) {
+	query := `SELECT id, session_id, turn_id, status, payload, created_at FROM items WHERE session_id = ? AND kind = ?`
+	args := []any{sessionID, string(protocol.ItemStatusNotice)}
+	if itemID != "" {
+		query += ` AND id = ?`
+		args = append(args, itemID)
+	}
+	query += ` ORDER BY seq_order ASC`
+
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	type noticeRow struct {
+		item      protocol.Item
+		notice    protocol.NoticePayload
+		createdMS int64
+	}
+	var targets []noticeRow
+	for rows.Next() {
+		var r noticeRow
+		var rawPayload string
+		if err := rows.Scan(&r.item.ID, &r.item.SessionID, &r.item.TurnID, &r.item.Status, &rawPayload, &r.createdMS); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if json.Unmarshal([]byte(rawPayload), &r.notice) != nil {
+			continue
+		}
+		if !isInterruptedNoticePayload(r.notice) || r.notice.Dismissed {
+			continue
+		}
+		targets = append(targets, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var events []protocol.SessionEvent
+	for _, r := range targets {
+		r.notice.Interrupted = true
+		r.notice.Dismissed = true
+		r.item.Kind = protocol.ItemStatusNotice
+		r.item.CreatedAt = time.UnixMilli(r.createdMS).UTC()
+		r.item.UpdatedAt = now
+		r.item.Payload, _ = json.Marshal(r.notice)
+		if _, err := tx.Exec(`UPDATE items SET payload = ?, updated_at = ? WHERE id = ?`, string(r.item.Payload), now.UnixMilli(), r.item.ID); err != nil {
+			return nil, err
+		}
+		ev, err := appendEventTx(tx, r.item.SessionID, r.item.TurnID, r.item.ID, protocol.EventSessionUpdated, marshalItem(r.item), now)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, nil
 }
 
 func insertItemTx(tx *sql.Tx, it protocol.Item) (int64, error) {

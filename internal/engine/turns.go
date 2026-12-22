@@ -246,6 +246,19 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (prot
 	}, nil
 }
 
+// DismissInterruptedNotice persists dismissal of an interrupted-turn notice and publishes
+// the resulting item-scoped EventSessionUpdated event(s) to live subscribers.
+func (e *Engine) DismissInterruptedNotice(_ context.Context, sessionID, itemID string) error {
+	events, err := e.store.DismissInterruptedNotice(sessionID, itemID)
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		e.publish(ev)
+	}
+	return nil
+}
+
 func (e *Engine) armCancelWatchdog(ls *liveSession, turnID string, ps harness.Session) {
 	e.wg.Add(1)
 	go func() {
@@ -720,6 +733,14 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				continue
 			}
 			e.publish(committed)
+
+		case harness.EventPlanUpdated:
+			if ev.Plan == nil {
+				continue
+			}
+			if err := e.recordPlanUpdate(ls.sessionID, turnID, *ev.Plan); err != nil && !errors.Is(err, storage.ErrNotFound) {
+				slog.Error("save plan update", "error", err)
+			}
 
 		case harness.EventThinkingDelta:
 			if turnID == "" || ev.Text == "" {

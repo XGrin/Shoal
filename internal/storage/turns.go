@@ -260,6 +260,11 @@ func (s *Store) startTurnTx(
 		}
 		events = append(events, ev)
 	}
+	dismissEvents, err := dismissInterruptedNoticesTx(tx, sess.ID, "", now)
+	if err != nil {
+		return res, nil, false, err
+	}
+	events = append(events, dismissEvents...)
 	lastSeq := events[len(events)-1].Seq
 	if origin.parentTurnID != "" {
 		ev, err := registerSubagentTx(tx, sess, origin.parentTurnID, turn.ID, newTitle, now)
@@ -677,6 +682,54 @@ func (s *Store) RecordContextUsage(sessionID, turnID, model string, usage protoc
 		return zero, err
 	}
 	ev, err := appendEventWithTouchTx(tx, sessionID, turnID, "", protocol.EventContextUsage, payload, time.Now().UTC(), false)
+	if err != nil {
+		return zero, err
+	}
+	return ev, tx.Commit()
+}
+
+// RecordPlanUpdate persists a canonical plan snapshot in the session event journal atomically.
+func (s *Store) RecordPlanUpdate(sessionID, turnID string, plan protocol.Plan) (protocol.SessionEvent, error) {
+	var zero protocol.SessionEvent
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM sessions WHERE id = ?`, sessionID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return zero, ErrNotFound
+		}
+		return zero, err
+	}
+	if turnID == "" {
+		_ = tx.QueryRow(`SELECT id FROM turns WHERE session_id = ? AND state IN (?, ?, ?) ORDER BY +created_at DESC LIMIT 1`,
+			sessionID, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser),
+		).Scan(&turnID)
+	}
+	normalized := protocol.Plan{
+		Explanation: strings.TrimSpace(plan.Explanation),
+		Steps:       make([]protocol.PlanStep, 0, len(plan.Steps)),
+	}
+	for _, st := range plan.Steps {
+		label := strings.TrimSpace(st.Step)
+		if label == "" {
+			continue
+		}
+		normalized.Steps = append(normalized.Steps, protocol.PlanStep{
+			Step:   label,
+			Status: protocol.NormalizePlanStepStatus(string(st.Status)),
+		})
+	}
+	payload, err := json.Marshal(normalized)
+	if err != nil {
+		return zero, err
+	}
+	ev, err := appendEventWithTouchTx(tx, sessionID, turnID, "", protocol.EventPlanUpdated, payload, time.Now().UTC(), false)
 	if err != nil {
 		return zero, err
 	}

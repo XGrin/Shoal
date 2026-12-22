@@ -479,3 +479,73 @@ func TestTurnTimingsSurviveMetadataAndDirectoryUpdates(t *testing.T) {
 		t.Fatalf("EventSessionUpdated dropped TurnTimings: %+v", evs[0].Session.TurnTimings)
 	}
 }
+
+func TestPlanUpdatesAndPreservationAcrossMerges(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(HostConfig{ID: "h1", Name: "H1", Kind: HostLocal})
+	c.mu.Lock()
+	hc := c.hosts["h1"]
+	hc.sessions["s1"] = &sessionCache{
+		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Title: "Plan Chat"},
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{},
+		loaded:           true,
+		lastAppliedSeq:   1,
+	}
+	c.mu.Unlock()
+
+	planPayload, _ := json.Marshal(protocol.Plan{
+		Explanation: "Working",
+		Steps: []protocol.PlanStep{
+			{Step: "Step 1", Status: protocol.PlanStepCompleted},
+			{Step: "Step 2", Status: protocol.PlanStepInProgress},
+		},
+	})
+	evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventPlanUpdated, SessionID: "s1", Seq: 2, Payload: planPayload,
+	})
+	if resync || len(evs) != 1 || evs[0].Session.Plan == nil || len(evs[0].Session.Plan.Steps) != 2 {
+		t.Fatalf("expected EventPlanUpdated to update session.Plan: evs=%+v resync=%v", evs, resync)
+	}
+
+	// Directory merges and session.updated metadata must preserve the live plan.
+	c.mu.Lock()
+	merged := hc.sessions["s1"].mergeDirectorySession(Session{ID: "s1", HostID: "h1", Title: "Renamed"}, 2)
+	c.mu.Unlock()
+	if merged.Plan == nil || len(merged.Plan.Steps) != 2 {
+		t.Fatalf("mergeDirectorySession dropped Plan: %+v", merged.Plan)
+	}
+
+	updPayload, _ := json.Marshal(protocol.Session{ID: "s1", Title: "Renamed Again"})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionUpdated, SessionID: "s1", Seq: 3, Payload: updPayload,
+	})
+	if resync || len(evs) != 1 || evs[0].Session.Plan == nil || len(evs[0].Session.Plan.Steps) != 2 {
+		t.Fatalf("EventSessionUpdated dropped Plan: evs=%+v resync=%v", evs, resync)
+	}
+
+	// Clearing plan with empty steps sets Plan to nil.
+	emptyPayload, _ := json.Marshal(protocol.Plan{})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventPlanUpdated, SessionID: "s1", Seq: 4, Payload: emptyPayload,
+	})
+	if resync || len(evs) != 1 || evs[0].Session.Plan != nil {
+		t.Fatalf("expected empty plan update to clear Plan: evs=%+v resync=%v", evs, resync)
+	}
+
+	// Snapshot hydration restores Plan on session switch.
+	c.mu.Lock()
+	c.applySnapshotLocked(hc, protocol.SessionSnapshot{
+		Session: protocol.Session{ID: "s1", Provider: ProviderCodex, Title: "Plan Chat"},
+		LastSeq: 5,
+		Plan: &protocol.Plan{
+			Steps: []protocol.PlanStep{{Step: "Restored step", Status: protocol.PlanStepPending}},
+		},
+	})
+	restored := hc.sessions["s1"].session.Plan.Clone()
+	c.mu.Unlock()
+	if restored == nil || len(restored.Steps) != 1 || restored.Steps[0].Step != "Restored step" {
+		t.Fatalf("applySnapshotLocked did not restore Plan: %+v", restored)
+	}
+}

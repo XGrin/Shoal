@@ -19,6 +19,7 @@ import (
 	"github.com/XGrin/Shoal/internal/engine"
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/storage"
 	"github.com/XGrin/Shoal/internal/transport"
 	"github.com/coder/websocket"
 )
@@ -2229,5 +2230,150 @@ func TestEngineClientParallelMetadataFailureCancelsSiblings(t *testing.T) {
 				return len(hs) == 1 && hs[0].ConnState == client.ConnConnected
 			})
 		})
+	}
+}
+
+func TestDismissInterruptedNoticeLiveAndPersisted(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "engine.db")
+	st, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	ws, err := st.AddWorkspace("proj", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Title:       "Interrupted session",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-crash-1",
+		Input:     protocol.TurnInput{Text: "unfinished task"},
+	}); err != nil {
+		t.Fatalf("StartUserTurn: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("storage.Close: %v", err)
+	}
+
+	ad := &fakeAdapter{
+		provider: protocol.ProviderCodex,
+		onPrompt: func(_ context.Context, s *fakeSession, _ string) {
+			s.emit(harness.Event{Kind: harness.EventMessageDelta, Text: "resumed"})
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, Text: "resumed"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
+		},
+	}
+	eng, err := engine.Open(engine.Config{
+		DataDir:  dataDir,
+		Adapters: []harness.Adapter{ad},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	tok, err := transport.GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	ts := transport.NewTokenStore()
+	ts.AddHash("test-desktop", "test-desktop", transport.HashToken(tok))
+	srv := transport.NewServer(eng, ts, transport.ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		_ = eng.Close()
+		t.Fatalf("srv.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = srv.Close(ctx)
+		cancel()
+		_ = eng.Close()
+	})
+
+	connectClient := func() *client.EngineClient {
+		ec := client.NewEngineClient(client.EngineClientOptions{
+			RPCTimeout:    3 * time.Second,
+			DeltaCoalesce: -1,
+		})
+		t.Cleanup(func() { _ = ec.Close() })
+		ec.AddHost(client.HostConfig{ID: "local", Name: "Local", Kind: client.HostLocal, URL: wsURL, Token: tok})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := ec.ConnectHost(ctx, "local"); err != nil {
+			t.Fatalf("ConnectHost: %v", err)
+		}
+		return ec
+	}
+
+	ec1 := connectClient()
+	ec2 := connectClient()
+	key := client.SessionKey{HostID: "local", SessionID: sess.ID}
+
+	_, items1, _, err := ec1.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("ec1.SessionDetail: %v", err)
+	}
+	var noticeID string
+	for _, it := range items1 {
+		if it.Kind == client.ItemStatusNotice && it.Notice != nil && it.Notice.Interrupted {
+			if it.Notice.Dismissed {
+				t.Fatalf("expected undismissed interrupted notice, got %+v", it.Notice)
+			}
+			noticeID = it.ID
+		}
+	}
+	if noticeID == "" {
+		t.Fatalf("interrupted notice not found in SessionDetail items: %+v", items1)
+	}
+
+	// Load session on ec2 so it subscribes to live updates.
+	if _, _, _, err := ec2.SessionDetail(key); err != nil {
+		t.Fatalf("ec2.SessionDetail: %v", err)
+	}
+	dismissedCh := make(chan client.StatusNotice, 2)
+	unsub := ec2.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventItemCompleted && ev.ItemID == noticeID && ev.Item != nil && ev.Item.Notice != nil {
+			dismissedCh <- *ev.Item.Notice
+		}
+	})
+	defer unsub()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ec1.DismissInterruptedNotice(ctx, key, noticeID); err != nil {
+		t.Fatalf("DismissInterruptedNotice: %v", err)
+	}
+
+	select {
+	case got := <-dismissedCh:
+		if !got.Interrupted || !got.Dismissed {
+			t.Fatalf("live update missing dismissed flags: %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for live dismissed notice event on ec2")
+	}
+
+	// Fresh client reload must observe Dismissed=true from SQLite.
+	ec3 := connectClient()
+	_, items3, _, err := ec3.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("ec3.SessionDetail: %v", err)
+	}
+	var reloaded *client.StatusNotice
+	for _, it := range items3 {
+		if it.ID == noticeID {
+			reloaded = it.Notice
+			break
+		}
+	}
+	if reloaded == nil || !reloaded.Interrupted || !reloaded.Dismissed {
+		t.Fatalf("reloaded notice not dismissed: %+v", reloaded)
 	}
 }
