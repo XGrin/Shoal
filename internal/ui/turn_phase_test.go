@@ -435,8 +435,7 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 
 	// Switch to an idle session and verify default placeholder.
 	idleKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
-	a.selectSession(idleKey, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, a, idleKey, false)
 	if got := composerPlaceholderOf(t, tt); got != "随便问…" {
 		t.Fatalf("idle placeholder = %q, want 随便问…", got)
 	}
@@ -653,7 +652,7 @@ func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
 		settleFrames(tt)
 
 		key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
-		a.selectSession(key, false)
+		selectSessionAndWait(t, tt, a, key, false)
 		sess := a.activeSess.Peek()
 		sess.State = client.SessionRunning
 		sess.ActiveTurnID = "t-narrow"
@@ -725,7 +724,7 @@ func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
 		now := time.Now()
 		host := "local-mac"
 		activeKey := client.SessionKey{HostID: host, SessionID: "sess-codex-stream"}
-		a.selectSession(activeKey, true)
+		selectSessionAndWait(t, tt, a, activeKey, true)
 		activeSess := a.activeSess.Peek()
 		activeSess.State = client.SessionRunning
 		activeSess.ActiveTurnID = "t-mob"
@@ -786,7 +785,7 @@ func TestTurnPhaseNewToolClassesFallbackInUI(t *testing.T) {
 	settleFrames(tt)
 
 	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
-	a.selectSession(key, false)
+	selectSessionAndWait(t, tt, a, key, false)
 	sess := a.activeSess.Peek()
 	sess.State = client.SessionRunning
 	sess.ActiveTurnID = "turn-new-classes"

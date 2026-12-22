@@ -113,15 +113,14 @@ func (e *Engine) deleteSessionTreeBySettings(sessionID string) (protocol.Session
 }
 
 // deleteSessionTreeKeepingChoice carries out the user's choice for one worktree
-// of the tree, everything under cleanupMu: the keep decisions are written before
+// of the tree while holding per-worktree locks for the tree's working directories
+// in deterministic lexicographical order: the keep decisions are written before
 // the tree is deleted and the removal follows at once, so no cleanup sweep acts on
-// a worktree in between. The tree is deleted only while its working directories
-// are still what they were when the choice was checked, and a mark that cannot be
-// written fails the whole call before anything is deleted; a delete that fails
-// takes the marks back with it.
+// those worktrees in between, while unrelated worktrees remain unblocked. The tree
+// is deleted only while its working directories are still what they were when the
+// choice was checked, and a mark that cannot be written fails the whole call before
+// anything is deleted; a delete that fails takes the marks back with it.
 func (e *Engine) deleteSessionTreeKeepingChoice(sessionID, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error) {
-	e.cleanupMu.Lock()
-	defer e.cleanupMu.Unlock()
 	if err := e.baseCtx.Err(); err != nil {
 		return protocol.SessionDeleteResult{}, err
 	}
@@ -145,6 +144,12 @@ func (e *Engine) deleteSessionTreeKeepingChoice(sessionID, worktreePath string, 
 			return protocol.SessionDeleteResult{}, fmt.Errorf("%w: %s", ErrWorktreeNotInTree, requested)
 		}
 		target = filepath.Clean(cwds[i])
+	}
+
+	unlock := e.worktreeLocks.lockPaths(cwds)
+	defer unlock()
+	if err := e.baseCtx.Err(); err != nil {
+		return protocol.SessionDeleteResult{}, err
 	}
 	// External worktrees are recognized as checkouts of the tree's project, which the
 	// root session names; it is gone once the tree is deleted.

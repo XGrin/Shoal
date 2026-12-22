@@ -463,10 +463,10 @@ const turnEditsRoot = "/Users/dev/workspace/Shoal"
 
 // editsSessionPointsTo selects the mock session and points its checkout at the mock
 // workspace root, so the card resolves absolute paths against it.
-func editsSessionPointsTo(t *testing.T, app *App, pushMobile bool) {
+func editsSessionPointsTo(t *testing.T, tt *myui.Tester, app *App, pushMobile bool) {
 	t.Helper()
 	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
-	app.selectSession(key, pushMobile)
+	selectSessionAndWait(t, tt, app, key, pushMobile)
 	sess := app.activeSess.Peek()
 	sess.CWD = turnEditsRoot
 	app.setActiveSession(sess)
@@ -499,7 +499,7 @@ func TestTurnEditsCardListsFilesAndOpensInFilesTab(t *testing.T) {
 	tt := newUITester(t, app.View, 1280, 900)
 	defer tt.Close()
 	settleFrames(tt)
-	editsSessionPointsTo(t, app, false)
+	editsSessionPointsTo(t, tt, app, false)
 
 	rows := editsTranscript()
 	// The activity group of the first turn starts open, to show that folding it
@@ -581,7 +581,7 @@ func TestTurnEditsCardFollowsTheRunningTurn(t *testing.T) {
 	tt := newUITester(t, app.View, 1280, 900)
 	defer tt.Close()
 	settleFrames(tt)
-	editsSessionPointsTo(t, app, false)
+	editsSessionPointsTo(t, tt, app, false)
 
 	sess := app.activeSess.Peek()
 	sess.State = client.SessionRunning
@@ -637,7 +637,7 @@ func TestTurnEditsCardOnMobileOpensThePanel(t *testing.T) {
 	defer tt.Close()
 	tt.SetInsets(59, 0, 34, 0)
 	settleFrames(tt)
-	editsSessionPointsTo(t, app, true)
+	editsSessionPointsTo(t, tt, app, true)
 	app.setTranscriptRows(editsTranscript())
 	settleFrames(tt)
 	tt.Advance(activityFoldTime)
@@ -670,7 +670,7 @@ func TestTurnEditsCardKeepsFilesOutsideTheWorkspaceUnopenable(t *testing.T) {
 	tt := newUITester(t, app.View, 1280, 900)
 	defer tt.Close()
 	settleFrames(tt)
-	editsSessionPointsTo(t, app, false)
+	editsSessionPointsTo(t, tt, app, false)
 	app.setTranscriptRows([]*transcriptRow{
 		newTranscriptRow(client.Item{ID: "u1", TurnID: "t1", Kind: client.ItemUserMessage, Markdown: "Edit both"}),
 		toolRow("e1", "t1", editTool("/etc/hosts", nil)),
@@ -726,7 +726,7 @@ func TestTurnEditsCardInAConversationWithoutWorkspaceListsFilesAsText(t *testing
 	defer tt.Close()
 	settleFrames(tt)
 	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
-	app.selectSession(key, false)
+	selectSessionAndWait(t, tt, app, key, false)
 	// The session's workspace is gone, so the panel has a checkout but no workspace to list.
 	sess := app.activeSess.Peek()
 	sess.WorkspaceID = "ws-removed"
@@ -770,7 +770,7 @@ func TestTurnEditsCardMergesThePathsSpellingsOfAFile(t *testing.T) {
 	tt := newUITester(t, app.View, 1280, 900)
 	defer tt.Close()
 	settleFrames(tt)
-	editsSessionPointsTo(t, app, false)
+	editsSessionPointsTo(t, tt, app, false)
 	app.setTranscriptRows([]*transcriptRow{
 		newTranscriptRow(client.Item{ID: "u1", TurnID: "t1", Kind: client.ItemUserMessage, Markdown: "改同一个文件两次"}),
 		toolRow("e1", "t1", editTool(turnEditsRoot+"/internal/ui/a.go", intPtr(5))),

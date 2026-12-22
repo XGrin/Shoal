@@ -1168,7 +1168,7 @@ func TestClosingLastPanelTabCollapsesInspector(t *testing.T) {
 	}
 	settlePanelAnim(tt)
 	// Switch main session to otherMain and keep panel open on otherMain.
-	a.selectSession(otherMain.Key(), false)
+	selectSessionAndWait(t, tt, a, otherMain.Key(), false)
 	a.inspectorOpen.Set(true)
 	settlePanelAnim(tt)
 	a.pruneSessionFromPanels(sideOther.Key())
@@ -1178,7 +1178,7 @@ func TestClosingLastPanelTabCollapsesInspector(t *testing.T) {
 	}
 
 	// 5. Async loadSideChats() cleanup after same-scope panelTarget rebuild (p.mounted == false) still collapses the active panel.
-	a.selectSession(mainKey, false)
+	selectSessionAndWait(t, tt, a, mainKey, false)
 	sideAsync, err := pt.CreateSessionAt(context.Background(), mainKey.HostID, wsID, client.ProviderCodex, "gpt-5.3-codex", client.SessionLocation{SideParentSessionID: mainKey.SessionID})
 	if err != nil {
 		t.Fatalf("CreateSessionAt sideAsync: %v", err)

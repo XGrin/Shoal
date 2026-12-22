@@ -412,10 +412,9 @@ func TestMobileNewSessionOpensDraftComposer(t *testing.T) {
 	if err := tt.Click("发送"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !strings.HasPrefix(app.router.Path(), "/session/") {
-		t.Fatalf("created conversation route = %q", app.router.Path())
-	}
+	waitForUI(t, tt, 2*time.Second, "created conversation route", func() bool {
+		return strings.HasPrefix(app.router.Path(), "/session/")
+	})
 }
 
 func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
@@ -500,10 +499,10 @@ func TestMultiHostSwitchAndOfflineRecovery(t *testing.T) {
 	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
 		t.Fatalf("select remote session: %v", err)
 	}
-	tt.Frame()
-	if !tt.HasText("homelab-nas  ›  edge-gateway") {
-		t.Fatalf("expected remote host/workspace context; texts=%q", tt.Texts())
-	}
+	waitForUI(t, tt, 2*time.Second, "remote host/workspace context", func() bool {
+		return tt.HasText("homelab-nas  ›  edge-gateway")
+	})
+	settleFrames(tt)
 
 	// Simulate remote host going offline and verify quiet inline reconnect control (zero top banner) + draft preservation.
 	if err := mock.SetHostConnState("nas-linux", client.ConnOffline, "network unreachable"); err != nil {
@@ -552,10 +551,9 @@ func TestResponsiveMobileRouterAndSafeArea(t *testing.T) {
 	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
 		t.Fatalf("tap session on mobile: %v", err)
 	}
-	tt.Frame()
-	if !tt.HasText("命令权限确认") {
-		t.Fatalf("expected approval dock on mobile session detail; texts=%q", tt.Texts())
-	}
+	waitForUI(t, tt, 2*time.Second, "approval dock on mobile session detail", func() bool {
+		return tt.HasText("命令权限确认")
+	})
 
 	// Simulate soft keyboard opening.
 	tt.SetInsets(59, 0, 336, 0)
@@ -597,7 +595,10 @@ func TestChineseIMECompositionDoesNotPrematurelySubmit(t *testing.T) {
 	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
 		t.Fatalf("select idle session: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "idle session mounted", func() bool {
+		return app.activeKey.Peek().SessionID == "sess-remote-edge"
+	})
+	settleFrames(tt)
 
 	if err := tt.Focus("Message composer"); err != nil {
 		t.Fatalf("focus composer: %v", err)
@@ -646,11 +647,10 @@ func TestLongSession1000ItemsVirtualization(t *testing.T) {
 	if err := tt.Click("1000 条长会话虚拟化样本 · claude · 空闲"); err != nil {
 		t.Fatalf("select 1000-item session: %v", err)
 	}
-	tt.Frame()
-
-	if got := len(app.rows.Peek()); got != 1000 {
-		t.Fatalf("expected 1000 rows loaded, got %d", got)
-	}
+	waitForUI(t, tt, 2*time.Second, "1000 rows loaded", func() bool {
+		return len(app.rows.Peek()) == 1000
+	})
+	settleFrames(tt)
 	if !tt.HasText("1000") {
 		t.Fatalf("expected tail of 1000-item session in view; texts=%q", tt.Texts())
 	}
@@ -775,7 +775,10 @@ func TestUnfocusedWindowShortcutsAndApprovalScope(t *testing.T) {
 	if err := tt.Click("发送"); err != nil {
 		t.Fatalf("send first message in draft session: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "created session mounted", func() bool {
+		return app.activeKey.Peek().SessionID != ""
+	})
+	settleFrames(tt)
 	if got := len(mock.Sessions("local-mac", "")); got != beforeSessions+1 {
 		t.Fatalf("expected session persisted on first send: before=%d after=%d", beforeSessions, got)
 	}
@@ -801,7 +804,10 @@ func TestDesktopToMobileResizePreservesSelectedSessionAndDraft(t *testing.T) {
 	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
 		t.Fatalf("open session A on mobile: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "session A on mobile", func() bool {
+		return app.activeKey.Peek().SessionID == "sess-shoal-ui" && app.router.Path() != "/hosts"
+	})
+	settleFrames(tt)
 
 	// Expand to desktop, type draft in A, then switch to remote session B.
 	tt.Resize(1280, 844)
@@ -815,10 +821,10 @@ func TestDesktopToMobileResizePreservesSelectedSessionAndDraft(t *testing.T) {
 	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
 		t.Fatalf("switch to remote session B on desktop: %v", err)
 	}
-	tt.Frame()
-	if !tt.HasText("homelab-nas  ›  edge-gateway") {
-		t.Fatalf("expected session B context on desktop; texts=%q", tt.Texts())
-	}
+	waitForUI(t, tt, 2*time.Second, "session B context on desktop", func() bool {
+		return app.activeKey.Peek().SessionID == "sess-remote-edge" && tt.HasText("homelab-nas  ›  edge-gateway")
+	})
+	settleFrames(tt)
 
 	// Shrink back to mobile: active session MUST remain B, never silently reverting to A.
 	tt.Resize(390, 844)
@@ -836,7 +842,10 @@ func TestDesktopToMobileResizePreservesSelectedSessionAndDraft(t *testing.T) {
 	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
 		t.Fatalf("switch back to session A: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "switch back to session A", func() bool {
+		return app.activeKey.Peek().SessionID == "sess-shoal-ui"
+	})
+	settleFrames(tt)
 	if got := app.draft.Peek(); got != "本地草稿保留验证" {
 		t.Fatalf("expected session A draft preserved across switch, got %q", got)
 	}
@@ -1196,7 +1205,10 @@ func TestSettingsEnterToSendToggleSwapsSubmitAndNewline(t *testing.T) {
 	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
 		t.Fatalf("select idle session: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "idle session mounted", func() bool {
+		return app.activeKey.Peek().SessionID == "sess-remote-edge"
+	})
+	settleFrames(tt)
 
 	// Open Settings -> Shortcuts and disable Enter-to-send.
 	tt.Key(myui.Cmd, myui.KeyComma)
@@ -1249,7 +1261,10 @@ func TestThinkingRowStreamingAndCollapsibleThoughtProcess(t *testing.T) {
 	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
 		t.Fatalf("select idle session: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "idle session mounted", func() bool {
+		return app.activeKey.Peek().SessionID == "sess-remote-edge"
+	})
+	settleFrames(tt)
 
 	key := app.activeKey.Peek()
 	// Simulate active turn with a streaming ItemThinking row.
@@ -1354,7 +1369,10 @@ func TestJumpToLatestPillNeverOverlapsComposerControls(t *testing.T) {
 	if err := tt.Click("1000 条长会话虚拟化样本 · claude · 空闲"); err != nil {
 		t.Fatalf("select 1000-item session: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "1000-item session mounted", func() bool {
+		return len(app.rows.Peek()) == 1000
+	})
+	settleFrames(tt)
 	app.listEl.ScrollTo(100, s.Start)
 	tt.Frame()
 
@@ -1389,7 +1407,10 @@ func TestJumpToLatestPillFollowsTurnState(t *testing.T) {
 	if err := tt.Click("1000 条长会话虚拟化样本 · claude · 空闲"); err != nil {
 		t.Fatalf("select long session: %v", err)
 	}
-	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "1000-item session mounted", func() bool {
+		return len(a.rows.Peek()) == 1000
+	})
+	settleFrames(tt)
 	away := func() {
 		t.Helper()
 		listRect := a.listEl.Bounds()
@@ -1573,8 +1594,7 @@ func TestComposerSettingsPersistPerSession(t *testing.T) {
 	}
 	open := func(key client.SessionKey) {
 		t.Helper()
-		app.selectSession(key, false)
-		settleFrames(tt)
+		selectSessionAndWait(t, tt, app, key, false)
 	}
 	waitUpdated := func(want client.SessionKey) {
 		t.Helper()
@@ -1927,8 +1947,11 @@ func TestHostHandshakeBeforeFirstFrame(t *testing.T) {
 			if got := app.hostByIDPeek(id).ConnState; got != state {
 				t.Fatalf("first frame: host=%s, client=%s", got, state)
 			}
-			if state == client.ConnConnected && app.activeKey.Peek() != c.Sessions(id, "")[0].Key() {
-				t.Fatal("missed startup session directory")
+			if state == client.ConnConnected {
+				wantKey := c.Sessions(id, "")[0].Key()
+				waitForUI(t, tt, 2*time.Second, "startup session directory", func() bool {
+					return app.activeKey.Peek() == wantKey
+				})
 			}
 		})
 	}
@@ -2718,6 +2741,9 @@ func TestWaitingSubagentsComposerButtonAndCenteredJumpAndLoadEarlierRow(t *testi
 	if err := tt.Click("加载更早消息"); err != nil {
 		t.Fatalf("clicking '加载更早消息' failed: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "earlier items prepended", func() bool {
+		return !app.loadingEarlier.Peek() && !app.hasMoreItems.Peek()
+	})
 	settleFrames(tt)
 	firstVisible, _ := app.listEl.Visible()
 	if firstVisible < len(earlier)-1 {
@@ -3475,8 +3501,7 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 		settleFrames(mtt)
 
 		// Open the completed Codex mock session: its seeded 2m 13s turn timing should be visible immediately.
-		mApp.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
-		settleFrames(mtt)
+		selectSessionAndWait(t, mtt, mApp, client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
 		mtt.Advance(500 * time.Millisecond)
 		settleFrames(mtt)
 		if !hasSubstr(mtt, "2m 13s · finished at ") {
@@ -4146,7 +4171,7 @@ func TestLoadEarlierRemoteSessionSwitchClearsAndIgnoresStaleResponse(t *testing.
 	defer tt.Close()
 	settleFrames(tt)
 
-	app.selectSession(sessA.Key(), false)
+	selectSessionAndWait(t, tt, app, sessA.Key(), false)
 	app.hasMoreItems.Set(true)
 	settleFrames(tt)
 
@@ -4165,7 +4190,7 @@ func TestLoadEarlierRemoteSessionSwitchClearsAndIgnoresStaleResponse(t *testing.
 	}
 
 	// Switch to session B while A is still in flight -> loadingEarlier must reset immediately.
-	app.selectSession(sessB.Key(), false)
+	selectSessionAndWait(t, tt, app, sessB.Key(), false)
 	app.hasMoreItems.Set(true)
 	settleFrames(tt)
 	if app.loadingEarlier.Peek() {
@@ -4426,10 +4451,10 @@ func TestStartupHostReconciliationWritesOutsideView(t *testing.T) {
 				c.connectHost("remote", []client.Session{newest, older})
 				tt := newUITester(t, app.View, width, 800)
 				defer tt.Close()
+				waitForUI(t, tt, 2*time.Second, "restored session", func() bool {
+					return app.activeKey.Peek() == older.Key() && app.activeSess.Peek().Title == older.Title
+				})
 				settleFrames(tt)
-				if app.activeKey.Peek() != older.Key() || app.activeSess.Peek().Title != older.Title {
-					t.Fatalf("restored session = %+v, want %+v", app.activeSess.Peek(), older)
-				}
 				if got := app.hostByIDPeek("remote").ConnState; got != client.ConnConnected {
 					t.Fatalf("host state = %v", got)
 				}
@@ -4474,8 +4499,7 @@ func TestStartupRestoresLastOpenedSession(t *testing.T) {
 		t.Fatalf("first launch activeKey = %+v, want newest %+v", got, newest)
 	}
 
-	app1.selectSession(older, false)
-	settleFrames(tt1)
+	selectSessionAndWait(t, tt1, app1, older, false)
 
 	// Entering an unsent New Session draft before closing must not erase the last real session.
 	app1.createSession(hosts[0].ID, "", false)
@@ -4618,8 +4642,7 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 		settleFrames(tt)
 
 		// User manually picks localOlder before remote connects.
-		app.selectSession(localOlder.Key(), false)
-		settleFrames(tt)
+		selectSessionAndWait(t, tt, app, localOlder.Key(), false)
 
 		c.connectHost("remote", []client.Session{remoteNewest, remoteOlder})
 		settleFrames(tt)

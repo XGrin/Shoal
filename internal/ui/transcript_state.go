@@ -379,37 +379,28 @@ func (a *App) loadEarlierItems() {
 	if key.SessionID == "" || a.loadingEarlier.Peek() {
 		return
 	}
-	if a.hostByIDPeek(key.HostID).Kind == client.HostRemote {
-		a.loadingEarlierGen++
-		gen := a.loadingEarlierGen
-		a.loadingEarlier.Set(true)
-		a.runAsync(func() func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			earlier, hasMore, err := a.client.LoadEarlierItems(ctx, key)
-			return func() {
-				if gen != a.loadingEarlierGen {
-					return
-				}
-				a.loadingEarlier.Set(false)
-				if a.activeKey.Peek() != key {
-					return
-				}
-				if err != nil {
-					a.setClientErr(err)
-					return
-				}
-				a.prependEarlierItems(earlier, hasMore)
+	a.loadingEarlierGen++
+	gen := a.loadingEarlierGen
+	a.loadingEarlier.Set(true)
+	a.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		earlier, hasMore, err := a.client.LoadEarlierItems(ctx, key)
+		return func() {
+			if gen != a.loadingEarlierGen {
+				return
 			}
-		})
-		return
-	}
-	earlier, hasMore, err := a.client.LoadEarlierItems(context.Background(), key)
-	if err != nil {
-		a.setClientErr(err)
-		return
-	}
-	a.prependEarlierItems(earlier, hasMore)
+			a.loadingEarlier.Set(false)
+			if a.activeKey.Peek() != key {
+				return
+			}
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.prependEarlierItems(earlier, hasMore)
+		}
+	})
 }
 
 func (a *App) prependEarlierItems(earlier []client.Item, hasMore bool) {

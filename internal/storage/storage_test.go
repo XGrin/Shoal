@@ -1111,3 +1111,87 @@ func TestInterruptedNoticeRecoveryAndDismissal(t *testing.T) {
 		t.Fatalf("expected legacy notice auto-dismissed on new turn, got %+v", afterNewTurn)
 	}
 }
+
+func TestListSessionLocationRefsByCWDs(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ws, err := st.AddWorkspace("proj", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+
+	dirA := filepath.Join(t.TempDir(), "wt-a")
+	dirB := filepath.Join(t.TempDir(), "wt-b")
+	scratchRoot := t.TempDir()
+	scratchDir := filepath.Join(scratchRoot, "chat-1")
+
+	sessA, err := st.CreateSessionAt(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "A",
+	}, dirA, "")
+	if err != nil {
+		t.Fatalf("CreateSessionAt A: %v", err)
+	}
+	if _, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
+		SessionID: sessA.ID,
+		Input:     protocol.TurnInput{Text: "busy"},
+	}); err != nil {
+		t.Fatalf("StartUserTurn A: %v", err)
+	}
+
+	sessB, err := st.CreateSessionAt(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "B",
+	}, dirB, "")
+	if err != nil {
+		t.Fatalf("CreateSessionAt B: %v", err)
+	}
+
+	sessScratch, err := st.CreateSessionAt(protocol.SessionCreateParams{
+		Provider: protocol.ProviderPi,
+		Title:    "Scratch",
+	}, scratchDir, scratchRoot)
+	if err != nil {
+		t.Fatalf("CreateSessionAt scratch: %v", err)
+	}
+
+	// Empty input returns no refs without error.
+	empty, err := st.ListSessionLocationRefsByCWDs([]string{"", "   "})
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("ListSessionLocationRefsByCWDs(empty) = %+v, %v", empty, err)
+	}
+
+	// Querying dirA returns only sessA with Active=true.
+	refsA, err := st.ListSessionLocationRefsByCWDs([]string{dirA, dirA})
+	if err != nil {
+		t.Fatalf("ListSessionLocationRefsByCWDs(dirA): %v", err)
+	}
+	if len(refsA) != 1 || refsA[0].SessionID != sessA.ID || !refsA[0].Active || refsA[0].WorkspaceID != ws.ID {
+		t.Fatalf("refsA = %+v, want only active %s", refsA, sessA.ID)
+	}
+
+	// Querying dirB + scratchDir returns both, with scratch WorkspaceID normalized to "".
+	refsBS, err := st.ListSessionLocationRefsByCWDs([]string{dirB, scratchDir})
+	if err != nil {
+		t.Fatalf("ListSessionLocationRefsByCWDs(dirB, scratchDir): %v", err)
+	}
+	if len(refsBS) != 2 {
+		t.Fatalf("refsBS = %+v, want 2 refs", refsBS)
+	}
+	byID := make(map[string]SessionLocationRef, len(refsBS))
+	for _, r := range refsBS {
+		byID[r.SessionID] = r
+	}
+	if r, ok := byID[sessB.ID]; !ok || r.Active || r.WorkspaceID != ws.ID {
+		t.Fatalf("unexpected sessB ref: %+v", r)
+	}
+	if r, ok := byID[sessScratch.ID]; !ok || r.Active || r.WorkspaceID != "" {
+		t.Fatalf("unexpected sessScratch ref: %+v", r)
+	}
+}

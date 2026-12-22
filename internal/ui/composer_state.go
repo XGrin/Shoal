@@ -327,13 +327,16 @@ func (a *App) sendMessage() {
 			return
 		}
 		a.refreshDirectory()
-		a.replaceDraft(sess.Key())
-		a.compose.chats.Set(chats)
-		a.compose.files.Set(files)
-		a.draft.Set(draft)
-		a.permission.Set(permission)
-		a.reasoningEffort.Set(effort)
-		key = sess.Key()
+		a.replaceDraft(sess.Key(), func() {
+			a.compose.chats.Set(chats)
+			a.compose.files.Set(files)
+			a.draft.Set(draft)
+			a.permission.Set(permission)
+			a.reasoningEffort.Set(effort)
+			text, opts := prepareChats(sess.Key().HostID, draft, chats, a.composerSendOptions(sess.Key().HostID))
+			a.sendPreparedWithSnapshot(sess.Key(), text, opts, snapshot)
+		})
+		return
 	}
 	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
 	a.sendPreparedWithSnapshot(key, text, opts, snapshot)
@@ -570,10 +573,11 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 				// target stays. The first message went out with what was submitted; what was
 				// added while the worktree was created stays in the composer of the session.
 				latest := a.composerDraftSnapshot()
-				a.replaceDraft(sess.Key())
-				if !latest.matchesContent(snapshot.text, snapshot.files, snapshot.chats) {
-					latest.restore(a)
-				}
+				a.replaceDraft(sess.Key(), func() {
+					if !latest.matchesContent(snapshot.text, snapshot.files, snapshot.chats) {
+						latest.restore(a)
+					}
+				})
 			} else if sess.ID != "" {
 				a.retireSentDraft(snapshot, sess.Key())
 			}
