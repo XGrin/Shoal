@@ -12,13 +12,14 @@ import (
 )
 
 const (
-	defaultPageSize       = 100
-	defaultRPCTimeout     = 10 * time.Second
-	defaultDeltaCoalesce  = 20 * time.Millisecond
-	maxBackgroundSubs     = 8
-	maxReconnectAttempts  = 6
-	reconnectInitialDelay = 250 * time.Millisecond
-	reconnectMaxDelay     = 8 * time.Second
+	defaultPageSize          = 100
+	defaultRPCTimeout        = 10 * time.Second
+	defaultDeltaCoalesce     = 20 * time.Millisecond
+	maxBackgroundSubs        = 8
+	maxConnectSubConcurrency = 4
+	maxReconnectAttempts     = 6
+	reconnectInitialDelay    = 250 * time.Millisecond
+	reconnectMaxDelay        = 8 * time.Second
 )
 
 // HostConfig registers a local or remote Shoal Engine target with EngineClient.
