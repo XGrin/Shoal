@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -224,6 +225,8 @@ type App struct {
 	historyDraft                *homeDraft
 	homeDrafts                  map[string]*homeDraft // unsent new-session drafts by host, kept until sent or cleared
 	sidebarRows                 map[client.SessionKey]myui.Element
+	sidebarSessions             map[client.SessionKey]*myui.Signal[sidebarSessionData]
+	sidebarSessionsSyncGen      uint64
 	pendingSidebarScroll        client.SessionKey
 	sidebarScrollCancel         func()
 	inspectorOpen               *myui.Signal[bool]
@@ -361,6 +364,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		hostFilter:           myui.NewSignal(""),
 		workspacesByH:        myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
 		sessionsByH:          myui.NewSignalFunc[map[string][]client.Session](nil, nil),
+		sidebarSessions:      make(map[client.SessionKey]*myui.Signal[sidebarSessionData]),
 		activeHost:           myui.NewSignal(""),
 		settingsHost:         myui.NewSignal(""),
 		draftWorkspaceID:     myui.NewSignal(""),
@@ -552,6 +556,122 @@ func (a *App) sessionBusyPeek(key client.SessionKey) bool {
 	return ok || a.sessionStoppingPeek(key)
 }
 
+func hostEqual(a, b client.Host) bool {
+	return a.ID == b.ID &&
+		a.EngineID == b.EngineID &&
+		a.Name == b.Name &&
+		a.Kind == b.Kind &&
+		a.Address == b.Address &&
+		a.OS == b.OS &&
+		a.ConnState == b.ConnState &&
+		a.EngineVersion == b.EngineVersion &&
+		a.LatencyMS == b.LatencyMS &&
+		a.ErrorMessage == b.ErrorMessage &&
+		a.LastSyncedAt.Equal(b.LastSyncedAt) &&
+		a.CertFingerprint == b.CertFingerprint &&
+		a.ObservedCertFingerprint == b.ObservedCertFingerprint &&
+		a.SessionOnlyToken == b.SessionOnlyToken &&
+		slices.Equal(a.Features, b.Features) &&
+		reflect.DeepEqual(a.Providers, b.Providers)
+}
+
+func hostsEqual(a, b []client.Host) bool {
+	return slices.EqualFunc(a, b, hostEqual)
+}
+
+func workspacesByHostEqual(a, b map[string][]client.Workspace) bool {
+	return maps.EqualFunc(a, b, slices.Equal[[]client.Workspace])
+}
+
+func contextUsageEqual(a, b protocol.ContextUsage) bool {
+	if a.Window != b.Window {
+		return false
+	}
+	if a.Tokens == nil || b.Tokens == nil {
+		return a.Tokens == b.Tokens
+	}
+	return *a.Tokens == *b.Tokens
+}
+
+func turnTimingEqual(a, b client.TurnTiming) bool {
+	return a.State == b.State && a.CreatedAt.Equal(b.CreatedAt) && a.CompletedAt.Equal(b.CompletedAt)
+}
+
+func sessionEqual(a, b client.Session) bool {
+	return a.ID == b.ID &&
+		a.HostID == b.HostID &&
+		a.WorkspaceID == b.WorkspaceID &&
+		a.CWD == b.CWD &&
+		a.Branch == b.Branch &&
+		a.ParentSessionID == b.ParentSessionID &&
+		a.SideParentSessionID == b.SideParentSessionID &&
+		a.Title == b.Title &&
+		a.Provider == b.Provider &&
+		a.ProviderSessionID == b.ProviderSessionID &&
+		a.Model == b.Model &&
+		a.PermissionMode == b.PermissionMode &&
+		a.ReasoningEffort == b.ReasoningEffort &&
+		a.State == b.State &&
+		a.ActiveTurnID == b.ActiveTurnID &&
+		a.ElapsedLabel == b.ElapsedLabel &&
+		a.CreatedAt.Equal(b.CreatedAt) &&
+		a.UpdatedAt.Equal(b.UpdatedAt) &&
+		a.Draft == b.Draft &&
+		a.ErrorMessage == b.ErrorMessage &&
+		a.ErrorSeq == b.ErrorSeq &&
+		contextUsageEqual(a.Usage, b.Usage) &&
+		slices.Equal(a.GitHub, b.GitHub) &&
+		maps.EqualFunc(a.TurnTimings, b.TurnTimings, turnTimingEqual)
+}
+
+func (a *App) workspaceForPeek(hostID, wsID string) client.Workspace {
+	for _, ws := range a.workspacesByH.Peek()[hostID] {
+		if ws.ID == wsID {
+			return ws
+		}
+	}
+	return client.Workspace{}
+}
+
+func (a *App) applySessionUpdated(hostID string, sess client.Session) bool {
+	if a.lane != nil || hostID == "" || sess.ID == "" {
+		return false
+	}
+	if !slices.ContainsFunc(a.hosts.Peek(), func(h client.Host) bool { return h.ID == hostID }) {
+		return false
+	}
+	if sess.WorkspaceID != "" && !slices.ContainsFunc(a.workspacesByH.Peek()[hostID], func(w client.Workspace) bool { return w.ID == sess.WorkspaceID }) {
+		return false
+	}
+	norm := a.normalizeVisibleSessionError(sess)
+	curMap := a.sessionsByH.Peek()
+	curList := curMap[hostID]
+	idx := -1
+	for i := range curList {
+		if curList[i].ID == norm.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || curList[idx].WorkspaceID != norm.WorkspaceID {
+		return false
+	}
+	prevParentID := curList[idx].ParentSessionID
+	nextList := slices.Clone(curList)
+	nextList[idx] = norm
+	nextMap := maps.Clone(curMap)
+	if nextMap == nil {
+		nextMap = make(map[string][]client.Session, 1)
+	}
+	nextMap[hostID] = nextList
+	a.updateSidebarSessionSignal(nextList, norm, prevParentID)
+	a.sidebarSessionsSyncGen++
+	a.sessionsByH.Set(nextMap)
+	a.syncKeepAwake()
+	a.syncDockBadge()
+	return true
+}
+
 func (a *App) refreshDirectory() {
 	if a.lane != nil {
 		return
@@ -583,8 +703,14 @@ func (a *App) refreshDirectory() {
 			}
 		}
 	}
-	a.hosts.Set(hosts)
-	a.workspacesByH.Set(wsMap)
+	if !hostsEqual(a.hosts.Peek(), hosts) {
+		a.hosts.Set(hosts)
+	}
+	if !workspacesByHostEqual(a.workspacesByH.Peek(), wsMap) {
+		a.workspacesByH.Set(wsMap)
+	}
+	a.syncAllSidebarSessions(sessMap)
+	a.sidebarSessionsSyncGen++
 	a.sessionsByH.Set(sessMap)
 	a.syncKeepAwake()
 	a.syncDockBadge()
