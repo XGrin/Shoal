@@ -595,16 +595,20 @@ func (p *workspacePanel) probeRepoSummary() {
 	}()
 }
 
-func (p *workspacePanel) openChangesTab() {
-	if tab := p.state.findSingleton(tabChanges); tab != nil {
-		p.state.activeTabID.Set(tab.id)
+func (st *panelSessionState) openChangesTab(lang Lang) {
+	if tab := st.findSingleton(tabChanges); tab != nil {
+		st.activeTabID.Set(tab.id)
 		return
 	}
-	p.state.addOrFocus(&panelTab{
+	st.addOrFocus(&panelTab{
 		id:    "changes",
 		kind:  tabChanges,
-		title: myui.NewSignal(p.tr("更改", "Changes")),
+		title: myui.NewSignal([2]string{"更改", "Changes"}[lang]),
 	})
+}
+
+func (p *workspacePanel) openChangesTab() {
+	p.state.openChangesTab(p.panelTarget.lang)
 }
 
 func (p *workspacePanel) openHistoryTab() {

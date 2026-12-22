@@ -200,7 +200,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 				} else {
 					a.createSession(g.key.Host, g.key.Workspace, false)
 				}
-			}).Style(s.Width(22), s.Height(22), s.Opacity(actionFade.Get)).Tooltip(label)
+			}).Style(s.Width(22), s.Height(22), s.Opacity(actionFade.Get))
 		}
 	})
 }
@@ -543,10 +543,10 @@ func (a *App) desktopSidebar() {
 							tip := sideArchive[lang]
 							if section == "archived" {
 								tip = sideUnarchive[lang]
-								iconBtn(icArchive, tip, func() { a.placeSession(sKey, "") }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
+								iconBtn(icArchive, tip, func() { a.placeSession(sKey, "") }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap))
 								return
 							}
-							iconBtn(icArchive, tip, func() { a.archiveSession(sess) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
+							iconBtn(icArchive, tip, func() { a.archiveSession(sess) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap))
 							return
 						}
 						statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)

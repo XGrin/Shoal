@@ -37,13 +37,14 @@ func deviceBadge(label string) {
 	rheaPillBadge(label, nil, colTextSecondary, colSurfaceSubtle, colHairline)
 }
 
-func rheaPillBadge(label any, ic *myui.SVG, fg, bg, border s.Color) {
-	myui.Row().Style(
+func rheaPillBadge(label any, ic *myui.SVG, fg, bg, border s.Color) myui.Element {
+	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 		s.Height(20), s.Padding(0, 7.5), s.Radius(10),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
 		s.NoShrink(true),
-	).Children(func() {
+	)
+	el.Children(func() {
 		if ic != nil {
 			glyph(ic, 11, fg)
 		}
@@ -54,6 +55,7 @@ func rheaPillBadge(label any, ic *myui.SVG, fg, bg, border s.Color) {
 			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 		}
 	})
+	return el
 }
 
 // rheaWrappingPillBadge keeps the Rhea pill styling while allowing long
