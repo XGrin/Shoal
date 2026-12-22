@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -125,38 +126,72 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 		return err
 	}
 
-	wss, err := rpc.ListWorkspaces(dialCtx)
-	if err != nil {
-		_ = rpc.Close()
-		c.markConnectFailureGen(hostID, targetHC, myGen, err, scheduleRetryOnErr)
-		return err
-	}
-	var sessList []protocol.Session
-	seenIDs := map[string]bool{}
-	for offset := 0; ; offset += 200 {
-		var page []protocol.Session
-		page, err = rpc.ListSessions(dialCtx, protocol.SessionListParams{Limit: 200, Offset: offset})
-		if err != nil {
-			break
+	fetchCtx, fetchCancel := context.WithCancel(dialCtx)
+	var (
+		wss          []protocol.Workspace
+		sessList     []protocol.Session
+		organization protocol.Organization
+		fetchWG      sync.WaitGroup
+		errOnce      sync.Once
+		fetchErr     error
+	)
+	recordFetchErr := func(e error) {
+		if e == nil {
+			return
 		}
-		for _, s := range page {
-			if !seenIDs[s.ID] {
-				sessList = append(sessList, s)
-				seenIDs[s.ID] = true
+		errOnce.Do(func() {
+			fetchErr = e
+		})
+		fetchCancel()
+	}
+
+	fetchWG.Add(3)
+	go func() {
+		defer fetchWG.Done()
+		list, err := rpc.ListWorkspaces(fetchCtx)
+		if err != nil {
+			recordFetchErr(err)
+			return
+		}
+		wss = list
+	}()
+	go func() {
+		defer fetchWG.Done()
+		var list []protocol.Session
+		seenIDs := map[string]bool{}
+		for offset := 0; ; offset += 200 {
+			page, err := rpc.ListSessions(fetchCtx, protocol.SessionListParams{Limit: 200, Offset: offset})
+			if err != nil {
+				recordFetchErr(err)
+				return
+			}
+			for _, s := range page {
+				if !seenIDs[s.ID] {
+					list = append(list, s)
+					seenIDs[s.ID] = true
+				}
+			}
+			if len(page) < 200 {
+				break
 			}
 		}
-		if len(page) < 200 {
-			break
+		sessList = list
+	}()
+	go func() {
+		defer fetchWG.Done()
+		var org protocol.Organization
+		if err := rpc.Call(fetchCtx, protocol.MethodOrganizationGet, struct{}{}, &org); err != nil {
+			recordFetchErr(err)
+			return
 		}
-	}
-	var organization protocol.Organization
-	if err == nil {
-		err = rpc.Call(dialCtx, protocol.MethodOrganizationGet, struct{}{}, &organization)
-	}
-	if err != nil {
+		organization = org
+	}()
+	fetchWG.Wait()
+	fetchCancel()
+	if fetchErr != nil {
 		_ = rpc.Close()
-		c.markConnectFailureGen(hostID, targetHC, myGen, err, scheduleRetryOnErr)
-		return err
+		c.markConnectFailureGen(hostID, targetHC, myGen, fetchErr, scheduleRetryOnErr)
+		return fetchErr
 	}
 
 	latencyMS := int(time.Since(start).Milliseconds())
@@ -215,14 +250,22 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 
 	activeSessID := hc.activeSessionID
 	var watchedPanelIDs []string
+	watchedSet := make(map[string]struct{}, len(hc.panelWatched))
 	for sid, n := range hc.panelWatched {
 		if n > 0 && sid != activeSessID {
 			watchedPanelIDs = append(watchedPanelIDs, sid)
+			watchedSet[sid] = struct{}{}
 		}
 	}
 	var activeTurnSessIDs []string
 	for _, sid := range hc.sessionOrder {
-		if sc := hc.sessions[sid]; sc != nil && sessionHasBackgroundWork(sc.session) && sid != activeSessID {
+		if sid == activeSessID {
+			continue
+		}
+		if _, watched := watchedSet[sid]; watched {
+			continue
+		}
+		if sc := hc.sessions[sid]; sc != nil && sessionHasBackgroundWork(sc.session) {
 			activeTurnSessIDs = append(activeTurnSessIDs, sid)
 			if len(activeTurnSessIDs) >= maxBackgroundSubs {
 				break
@@ -264,26 +307,55 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 
 	c.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &hConnected})
 
-	// Resync active session and re-subscribe background active turns with a fresh RPC timeout
-	// so slow directory fetches never starve post-connect subscription recovery.
+	// Resync active session, watched panels, and background active turns with bounded concurrency
+	// and a fresh RPC timeout per task so slow directory fetches never starve post-connect recovery.
+	type subRecoveryTask struct {
+		sessionID string
+		reload    bool
+	}
+	tasks := make([]subRecoveryTask, 0, 1+len(watchedPanelIDs)+len(activeTurnSessIDs))
 	if activeSessID != "" {
-		subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
-		if err := c.reloadAndSubscribe(subCtx, hostID, activeSessID, rpc); err == nil {
-			c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: activeSessID})
-		}
-		subCancel()
+		tasks = append(tasks, subRecoveryTask{sessionID: activeSessID, reload: true})
 	}
 	for _, sid := range watchedPanelIDs {
-		subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
-		if err := c.reloadAndSubscribe(subCtx, hostID, sid, rpc); err == nil {
-			c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: sid})
-		}
-		subCancel()
+		tasks = append(tasks, subRecoveryTask{sessionID: sid, reload: true})
 	}
 	for _, sid := range activeTurnSessIDs {
-		subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
-		_ = c.subscribeSessionLockedRPC(subCtx, hostID, sid, rpc)
-		subCancel()
+		tasks = append(tasks, subRecoveryTask{sessionID: sid, reload: false})
+	}
+	if len(tasks) > 0 {
+		sem := make(chan struct{}, maxConnectSubConcurrency)
+		var subWG sync.WaitGroup
+	recoveryLoop:
+		for _, task := range tasks {
+			select {
+			case sem <- struct{}{}:
+			case <-c.baseCtx.Done():
+				break recoveryLoop
+			}
+			c.mu.Lock()
+			stillCurrent := !c.closed && c.hosts[hostID] == targetHC && targetHC.rpc == rpc
+			c.mu.Unlock()
+			if !stillCurrent {
+				<-sem
+				break recoveryLoop
+			}
+			subWG.Add(1)
+			go func(t subRecoveryTask) {
+				defer subWG.Done()
+				defer func() { <-sem }()
+				subCtx, subCancel := context.WithTimeout(c.baseCtx, c.opts.RPCTimeout)
+				defer subCancel()
+				if t.reload {
+					if err := c.reloadAndSubscribe(subCtx, hostID, t.sessionID, rpc); err == nil {
+						c.emit(Event{Kind: EventSessionReloaded, HostID: hostID, SessionID: t.sessionID})
+					}
+				} else {
+					_ = c.subscribeSessionLockedRPC(subCtx, hostID, t.sessionID, rpc)
+				}
+			}(task)
+		}
+		subWG.Wait()
 	}
 	return nil
 }

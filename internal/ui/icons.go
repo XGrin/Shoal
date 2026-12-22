@@ -120,7 +120,7 @@ func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func
 			}
 			turns.Set(turns.Peek() + 1)
 			reload()
-		}).Disabled(busy.Get).Tooltip(label)
+		}).Disabled(busy.Get)
 		el.Children(func() {
 			glyph(icRefresh, 15, colBarInk).Style(s.Rotate(angle.Get), s.When(busy.Get, s.TextColor(colTextTertiary)))
 		})
@@ -137,9 +137,9 @@ func iconButtonBase(label any, onClick func()) myui.Element {
 	).Focusable().Role(myui.RoleButton).OnClick(onClick)
 	switch v := label.(type) {
 	case string:
-		el.Label(v)
+		el.Label(v).Tooltip(v)
 	case func() string:
-		el.Label(v)
+		el.Label(v).Tooltip(v)
 	}
 	return el
 }

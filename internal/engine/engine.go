@@ -25,13 +25,15 @@ import (
 )
 
 const (
-	defaultCancelGrace     = 8 * time.Second
-	defaultApprovalTimeout = 15 * time.Minute
-	defaultWakeRetryDelay  = 2 * time.Second
-	maxWakeRetries         = 3
-	replayPageSize         = 500
-	subscriberQueueCap     = 256
-	maxLiveBacklog         = 2048
+	defaultCancelGrace              = 8 * time.Second
+	defaultApprovalTimeout          = 15 * time.Minute
+	defaultWakeRetryDelay           = 2 * time.Second
+	defaultStreamCheckpointInterval = 250 * time.Millisecond
+	defaultStreamCheckpointBytes    = 4096
+	maxWakeRetries                  = 3
+	replayPageSize                  = 500
+	subscriberQueueCap              = 256
+	maxLiveBacklog                  = 2048
 )
 
 var (
@@ -74,6 +76,8 @@ type Engine struct {
 	approvalTimeout             time.Duration
 	wakeRetryDelay              time.Duration
 	worktreeSweepInterval       time.Duration
+	streamCheckpointInterval    time.Duration
+	streamCheckpointBytes       int
 
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
@@ -166,32 +170,34 @@ func Open(cfg Config) (*Engine, error) {
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	e := &Engine{
-		inFlightWorktrees:     make(map[string]int),
-		githubCache:           newGitHubHistoryCache(filepath.Join(cfg.DataDir, "cache", "github")),
-		dataDir:               cfg.DataDir,
-		engineID:              engineID,
-		hostname:              hostname,
-		lock:                  lock,
-		store:                 st,
-		adapters:              adapters,
-		cancelGrace:           cancelGrace,
-		approvalTimeout:       approvalTimeout,
-		wakeRetryDelay:        defaultWakeRetryDelay,
-		worktreeSweepInterval: cfg.WorktreeCleanupInterval,
-		baseCtx:               baseCtx,
-		baseCancel:            baseCancel,
-		subagentWake:          make(chan struct{}, 1),
-		wakeFailures:          make(map[string]wakeRetryState),
-		wakeTurns:             make(map[string]bool),
-		live:                  make(map[string]*liveSession),
-		attachmentDirs:        make(map[string]string),
-		pendingTitles:         make(map[string]string),
-		cancelPending:         make(map[string]bool),
-		turnCancels:           make(map[string]context.CancelFunc),
-		subs:                  make(map[string]map[string]*subscriber),
-		hostHooks:             make(map[uint64]func(protocol.SessionEvent)),
-		terminals:             make(map[string]*terminal),
-		terminalIdleTimeout:   defaultTerminalIdleTimeout,
+		inFlightWorktrees:        make(map[string]int),
+		githubCache:              newGitHubHistoryCache(filepath.Join(cfg.DataDir, "cache", "github")),
+		dataDir:                  cfg.DataDir,
+		engineID:                 engineID,
+		hostname:                 hostname,
+		lock:                     lock,
+		store:                    st,
+		adapters:                 adapters,
+		cancelGrace:              cancelGrace,
+		approvalTimeout:          approvalTimeout,
+		wakeRetryDelay:           defaultWakeRetryDelay,
+		worktreeSweepInterval:    cfg.WorktreeCleanupInterval,
+		streamCheckpointInterval: defaultStreamCheckpointInterval,
+		streamCheckpointBytes:    defaultStreamCheckpointBytes,
+		baseCtx:                  baseCtx,
+		baseCancel:               baseCancel,
+		subagentWake:             make(chan struct{}, 1),
+		wakeFailures:             make(map[string]wakeRetryState),
+		wakeTurns:                make(map[string]bool),
+		live:                     make(map[string]*liveSession),
+		attachmentDirs:           make(map[string]string),
+		pendingTitles:            make(map[string]string),
+		cancelPending:            make(map[string]bool),
+		turnCancels:              make(map[string]context.CancelFunc),
+		subs:                     make(map[string]map[string]*subscriber),
+		hostHooks:                make(map[uint64]func(protocol.SessionEvent)),
+		terminals:                make(map[string]*terminal),
+		terminalIdleTimeout:      defaultTerminalIdleTimeout,
 	}
 	e.wg.Add(3)
 	go e.runOrganizationLoop()

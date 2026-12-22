@@ -447,7 +447,7 @@ func (a *App) cargoView() {
 						if bm := a.compose.cachedThumb(f.Data, 0); bm != nil {
 							myui.Box().Style(s.Width(56), s.Height(40), s.Position(s.Relative), s.Enter(s.Scale(.9), s.Opacity(0)), chatMotion).Children(func() {
 								a.pictureTile(bm, f, 56, 40, items, strconv.Itoa(position[i]))
-								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm))
+								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm)).Tooltip([2]string{"移除", "Remove"}[lang])
 							})
 							continue
 						}

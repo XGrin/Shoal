@@ -340,9 +340,22 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 		// Right: diff count pill + inspector panel controls
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 			myui.Show(func() bool { return !a.settingsOpen.Get() && len(a.diffs.Get()) > 0 }, func() {
+				diffLabel := func() string {
+					return diffBadgeLabel(a.lang.Get(), len(a.diffs.Get()))
+				}
 				rheaPillBadge(func() string {
 					return fmt.Sprintf("%d", len(a.diffs.Get()))
-				}, nil, colTextSecondary, colSurfaceSubtle, colHairline)
+				}, nil, colTextSecondary, colSurfaceSubtle, colHairline).
+					Style(
+						s.Hover(s.Background(colRowHover)),
+						s.Pressed(s.Background(colBarPressed)),
+						s.Cursor(s.CursorPointer),
+					).
+					Focusable().
+					Role(myui.RoleButton).
+					Label(diffLabel).
+					Tooltip(diffLabel).
+					OnClick(func() { a.openDiffInspector(mode) })
 			})
 			if mode == layoutDesktop {
 				myui.Show(func() bool { return a.inspectorOpen.Get() && !a.settingsOpen.Get() }, a.panelResizeButton)
@@ -355,6 +368,25 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 			})
 		})
 	})
+}
+
+func diffBadgeLabel(lang Lang, count int) string {
+	if lang == LangZH {
+		return fmt.Sprintf("%d 个变更文件", count)
+	}
+	if count == 1 {
+		return "1 changed file"
+	}
+	return fmt.Sprintf("%d changed files", count)
+}
+
+func (a *App) openDiffInspector(mode layoutMode) {
+	a.inspectorTab.Set(0)
+	if _, ok := a.client.(repositoryClient); ok {
+		target := myui.Untrack(a.currentPanelTarget)
+		a.panelSessionFor(target.scopeKey()).openChangesTab(target.lang)
+	}
+	a.showInspector(mode)
 }
 
 func (a *App) closeInspector() {

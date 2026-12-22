@@ -196,7 +196,7 @@ func (a *App) settingsAllowedLinksCard() {
 						myui.Text(host).Style(s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
 						iconBtn(icClose, fmt.Sprintf(convAllowedHostRemove[lang], host), func() {
 							a.removeAllowedLinkHost(host)
-						}).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+						}).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap)).Tooltip([2]string{"移除", "Remove"}[lang])
 					})
 				}
 			})

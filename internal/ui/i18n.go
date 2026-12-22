@@ -76,6 +76,8 @@ type copySet struct {
 	ThemeSystem            string
 	ThemeLight             string
 	ThemeDark              string
+	SwitchToLightMode      string
+	SwitchToDarkMode       string
 	Language               string
 	LanguageSub            string
 	Devices                string
@@ -307,6 +309,8 @@ var copyZH = copySet{
 	ThemeSystem:            "跟随系统",
 	ThemeLight:             "浅色",
 	ThemeDark:              "深色",
+	SwitchToLightMode:      "切换到浅色模式",
+	SwitchToDarkMode:       "切换到深色模式",
 	Language:               "界面语言",
 	LanguageSub:            "立即切换所有界面文案。",
 	Devices:                "主机",
@@ -538,6 +542,8 @@ var copyEN = copySet{
 	ThemeSystem:            "System",
 	ThemeLight:             "Light",
 	ThemeDark:              "Dark",
+	SwitchToLightMode:      "Switch to light mode",
+	SwitchToDarkMode:       "Switch to dark mode",
 	Language:               "Language",
 	LanguageSub:            "Updates every visible label immediately.",
 	Devices:                "Hosts",

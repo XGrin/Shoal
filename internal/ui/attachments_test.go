@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -452,5 +453,94 @@ func TestRemotePictureThumbnailsReadFewAtATime(t *testing.T) {
 		if f, ok := groups[0].picture(i); !ok || f.Name != name {
 			t.Fatalf("picture %d = %+v, ok=%v", i, f, ok)
 		}
+	}
+}
+
+func TestAttachmentActionsDisabledWhileBusy(t *testing.T) {
+	pdf := protocol.Attachment{Name: "report.pdf", MIME: protocol.FileMIME, Data: []byte("%PDF-1.7\x00test")}
+	c := &gatedReads{
+		Client:   client.NewMockClient(client.MockOptions{}),
+		answer:   func(int) (protocol.Attachment, error) { return pdf, nil },
+		requests: make(chan attachmentRead, 2),
+	}
+	saveStarted := make(chan struct{}, 2)
+	saveRelease := make(chan struct{})
+	openStarted := make(chan struct{}, 2)
+	var saveCalls, openCalls atomic.Int32
+
+	a := NewApp(c, Options{
+		Lang: LangZH,
+		SaveAttachment: func(protocol.Attachment) (bool, error) {
+			saveCalls.Add(1)
+			saveStarted <- struct{}{}
+			<-saveRelease
+			return true, nil
+		},
+		OpenAttachment: func(protocol.Attachment) error {
+			openCalls.Add(1)
+			openStarted <- struct{}{}
+			return nil
+		},
+	})
+	a.activeKey.Set(client.SessionKey{HostID: "local", SessionID: "session"})
+	row := newTranscriptRow(client.Item{Kind: client.ItemUserMessage, TurnID: "turn", Attachments: []string{pdf.Name}})
+	tt := mountUserMessage(t, a, row)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click(pdf.Name); err != nil {
+		t.Fatal(err)
+	}
+	close(c.started(t, tt).finish)
+	waitForUI(t, tt, 2*time.Second, "attachment actions ready", func() bool {
+		return tt.HasText("下载") && tt.HasText("用其他应用打开")
+	})
+
+	if err := tt.Click("下载"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 2*time.Second, "save started", func() bool {
+		select {
+		case <-saveStarted:
+			return true
+		default:
+			return false
+		}
+	})
+	settleFrames(tt)
+
+	for _, label := range []string{"下载", "用其他应用打开"} {
+		info, ok := tt.AccessNamed(label)
+		if !ok || !info.Disabled {
+			t.Fatalf("button %q while busy: ok=%v disabled=%v", label, ok, info.Disabled)
+		}
+		_ = tt.Click(label)
+	}
+	settleFrames(tt)
+	if saveCalls.Load() != 1 || openCalls.Load() != 0 {
+		t.Fatalf("busy clicks triggered actions: save=%d open=%d", saveCalls.Load(), openCalls.Load())
+	}
+
+	close(saveRelease)
+	waitForUI(t, tt, 2*time.Second, "attachment actions re-enabled", func() bool {
+		info, ok := tt.AccessNamed("用其他应用打开")
+		return ok && !info.Disabled
+	})
+	if err := tt.Click("用其他应用打开"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 2*time.Second, "open started after recovery", func() bool {
+		select {
+		case <-openStarted:
+			return true
+		default:
+			return false
+		}
+	})
+	if openCalls.Load() != 1 {
+		t.Fatalf("expected open action after recovery, got %d", openCalls.Load())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
 	}
 }

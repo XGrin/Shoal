@@ -34,9 +34,12 @@ func collectSubagents(parent client.SessionKey, hostSessions []client.Session, r
 	if parent.SessionID == "" {
 		return nil
 	}
-	byID := make(map[string]subagentEntry)
+	var byID map[string]subagentEntry
 	for _, child := range hostSessions {
 		if child.ParentSessionID == parent.SessionID {
+			if byID == nil {
+				byID = make(map[string]subagentEntry)
+			}
 			byID[child.ID] = subagentEntry{Session: child}
 		}
 	}
@@ -53,6 +56,9 @@ func collectSubagents(parent client.SessionKey, hostSessions []client.Session, r
 		if notice.ChildSessionID == "" {
 			continue
 		}
+		if byID == nil {
+			byID = make(map[string]subagentEntry)
+		}
 		child := byID[notice.ChildSessionID]
 		child.ID = notice.ChildSessionID
 		child.HostID = parent.HostID
@@ -66,6 +72,9 @@ func collectSubagents(parent client.SessionKey, hostSessions []client.Session, r
 		child.started = row.createdAt
 		child.notice = notice
 		byID[child.ID] = child
+	}
+	if len(byID) == 0 {
+		return nil
 	}
 	children := slices.Collect(maps.Values(byID))
 	slices.SortFunc(children, func(left, right subagentEntry) int {
@@ -94,7 +103,7 @@ func pendingSubagentApprovalID(children []subagentEntry) string {
 
 func (a *App) hasActiveSubagentPeek() bool {
 	parent := a.activeKey.Peek()
-	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.rows.Peek(), false)
+	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.transcriptIndex.noticeRows, false)
 	for _, c := range children {
 		if isSubagentActive(c.State) {
 			return true
@@ -105,7 +114,7 @@ func (a *App) hasActiveSubagentPeek() bool {
 
 func (a *App) hasPendingSubagentApproval() bool {
 	parent := a.activeKey.Peek()
-	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.rows.Peek(), false)
+	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.transcriptIndex.noticeRows, false)
 	return pendingSubagentApprovalID(children) != ""
 }
 
@@ -117,7 +126,8 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 	}
 	children := myui.NewMemoFunc(func() []subagentEntry {
 		parent := a.activeKey.Get()
-		return collectSubagents(parent, a.sessionsByH.Get()[parent.HostID], a.rows.Get(), true)
+		a.rows.Get()
+		return collectSubagents(parent, a.sessionsByH.Get()[parent.HostID], a.transcriptIndex.noticeRows, true)
 	}, func(a, b []subagentEntry) bool { return reflect.DeepEqual(a, b) })
 	hasActiveChildren := func() bool {
 		for _, c := range children.Get() {

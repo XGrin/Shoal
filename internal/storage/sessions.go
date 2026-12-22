@@ -700,15 +700,18 @@ func (s *Store) ListSessionsByParams(params protocol.SessionListParams) ([]proto
 SELECT
 	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,
 	s.model, s.permission_mode, s.reasoning_effort, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window, s.github,
-	COALESCE((SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
-	COALESCE((SELECT t.state FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?) ORDER BY t.created_at DESC LIMIT 1), ''),
+	COALESCE(t.id, ''),
+	COALESCE(t.state, ''),
 	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL)
-FROM sessions s`
+FROM sessions s
+LEFT JOIN turns t ON t.id = (
+	SELECT t2.id FROM turns t2
+	WHERE t2.session_id = s.id AND t2.state IN (?, ?, ?)
+	ORDER BY +t2.created_at DESC
+	LIMIT 1
+)`
 
 	activeArgs := []any{
-		string(protocol.TurnAccepted),
-		string(protocol.TurnRunning),
-		string(protocol.TurnAwaitingUser),
 		string(protocol.TurnAccepted),
 		string(protocol.TurnRunning),
 		string(protocol.TurnAwaitingUser),
@@ -775,7 +778,7 @@ FROM sessions WHERE id = ?`, sessionID,
 	err = tx.QueryRow(`
 SELECT id, state FROM turns
 WHERE session_id = ? AND state IN (?, ?, ?)
-ORDER BY created_at DESC LIMIT 1`,
+ORDER BY +created_at DESC LIMIT 1`,
 		sess.ID,
 		string(protocol.TurnAccepted),
 		string(protocol.TurnRunning),
