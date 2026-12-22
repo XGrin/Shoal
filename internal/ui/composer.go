@@ -24,6 +24,7 @@ type composerDockMetrics struct {
 	parentPillWidth *myui.Signal[float32]
 	hasSubagentPill *myui.Signal[bool]
 	subagentPillW   *myui.Signal[float32]
+	hasPlanTray     *myui.Signal[bool]
 	dockOpen        *myui.Signal[bool]
 	forwardScroll   func(myui.ScrollEvent) bool
 	riseRunwayH     func() float32
@@ -35,7 +36,7 @@ type composerDockMetrics struct {
 // that collapsed pill's measured width. Visibility signals are decoupled from cached widths
 // so state toggles never drop measured widths or rely on fragile height heuristics.
 func pairedDockPillWidth(mode layoutMode, m *composerDockMetrics, hasApproval bool) (float32, bool) {
-	if m == nil || mode == layoutMobile || m.dockOpen.Get() || hasApproval || !m.jumpVisible.Get() {
+	if m == nil || mode == layoutMobile || m.dockOpen.Get() || (m.hasPlanTray != nil && m.hasPlanTray.Get()) || hasApproval || !m.jumpVisible.Get() {
 		return 0, false
 	}
 	hasParent := m.hasParentPill.Get()
@@ -139,6 +140,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
 					myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2))
 				})
+				a.planTray(metrics, mode)
 				expanded := myui.NewSignal(centered)
 				// Both controls remain mounted while the field opens, preserving the IME and selection.
 				trailing := myui.NewMemo(func() float32 {

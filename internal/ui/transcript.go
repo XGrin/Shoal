@@ -138,6 +138,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						parentPillWidth: myui.NewSignal(float32(0)),
 						hasSubagentPill: myui.NewSignal(a.hasActiveSubagentPeek()),
 						subagentPillW:   myui.NewSignal(float32(0)),
+						hasPlanTray:     myui.NewSignal(a.activePlanVisible(a.activeSess.Peek())),
 						dockOpen:        myui.NewSignal(a.hasPendingSubagentApproval()),
 					}
 					paneSize := pane.Size()
@@ -1212,6 +1213,8 @@ func toolVerb(name string, status client.ToolStatus, lang Lang) string {
 		return [2]string{"关联 GitHub", "Link GitHub"}[lang]
 	case "shoal_sessions_read":
 		return [2]string{"读取会话", "Read session"}[lang]
+	case "shoal_plan_update", "TodoWrite", "todo_write", "update_todos":
+		return [2]string{"更新任务清单", "Update tasks"}[lang]
 	case "Delegation", "shoal_subagents_start", "shoal_subagents_start_many":
 		return [2]string{"委派子任务", "Delegate"}[lang]
 	}

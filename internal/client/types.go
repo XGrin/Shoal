@@ -132,6 +132,7 @@ type TurnTiming struct {
 type Session struct {
 	GitHub              []string
 	Usage               protocol.ContextUsage
+	Plan                *protocol.Plan
 	ID                  string
 	HostID              string
 	WorkspaceID         string

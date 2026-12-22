@@ -282,6 +282,7 @@ type EventKind string
 
 const (
 	EventContextUsage      EventKind = "context.usage"
+	EventPlanUpdated       EventKind = "plan.updated"
 	EventTurnAccepted      EventKind = "turn.accepted"
 	EventTurnStarted       EventKind = "turn.started"
 	EventTurnFinished      EventKind = "turn.finished"
@@ -512,6 +513,101 @@ type ContextUsage struct {
 
 func (u ContextUsage) Valid() bool {
 	return u.Window >= 0 && (u.Tokens != nil && *u.Tokens >= 0 || u.Tokens == nil && u.Window > 0)
+}
+
+// PlanStepStatus is the canonical lifecycle state of a single checklist step.
+type PlanStepStatus string
+
+const (
+	PlanStepPending    PlanStepStatus = "pending"
+	PlanStepInProgress PlanStepStatus = "in_progress"
+	PlanStepCompleted  PlanStepStatus = "completed"
+	PlanStepCancelled  PlanStepStatus = "cancelled"
+)
+
+// NormalizePlanStepStatus maps provider-specific step status strings to canonical values.
+func NormalizePlanStepStatus(raw string) PlanStepStatus {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "-", "_")
+	s = strings.ReplaceAll(s, " ", "_")
+	switch s {
+	case "in_progress", "inprogress", "running", "active", "working", "started":
+		return PlanStepInProgress
+	case "completed", "complete", "done", "finished", "succeeded":
+		return PlanStepCompleted
+	case "cancelled", "canceled", "skipped", "aborted":
+		return PlanStepCancelled
+	default:
+		return PlanStepPending
+	}
+}
+
+// PlanStep is one ordered step in an agent's live task checklist.
+type PlanStep struct {
+	Step   string         `json:"step"`
+	Status PlanStepStatus `json:"status"`
+}
+
+// Plan is the canonical cross-harness task checklist snapshot for a session.
+type Plan struct {
+	Explanation string     `json:"explanation,omitempty"`
+	Steps       []PlanStep `json:"steps"`
+}
+
+// Clone returns a deep copy of the plan, or nil if p is nil or has no steps.
+func (p *Plan) Clone() *Plan {
+	if p == nil || len(p.Steps) == 0 {
+		return nil
+	}
+	return &Plan{
+		Explanation: p.Explanation,
+		Steps:       slices.Clone(p.Steps),
+	}
+}
+
+// Counts returns (completed, total) step counts.
+func (p *Plan) Counts() (completed, total int) {
+	if p == nil {
+		return 0, 0
+	}
+	total = len(p.Steps)
+	for _, st := range p.Steps {
+		if st.Status == PlanStepCompleted {
+			completed++
+		}
+	}
+	return completed, total
+}
+
+// AllDone reports whether the plan has at least one step and every step is completed or cancelled.
+func (p *Plan) AllDone() bool {
+	if p == nil || len(p.Steps) == 0 {
+		return false
+	}
+	for _, st := range p.Steps {
+		if st.Status != PlanStepCompleted && st.Status != PlanStepCancelled {
+			return false
+		}
+	}
+	return true
+}
+
+// ActiveStep returns the first in_progress step, or the first pending step if none is active.
+func (p *Plan) ActiveStep() (PlanStep, bool) {
+	if p == nil || len(p.Steps) == 0 {
+		return PlanStep{}, false
+	}
+	for _, st := range p.Steps {
+		if st.Status == PlanStepInProgress {
+			return st, true
+		}
+	}
+	for _, st := range p.Steps {
+		if st.Status == PlanStepPending {
+			return st, true
+		}
+	}
+	return p.Steps[len(p.Steps)-1], true
 }
 
 // Session represents a persisted conversation and its most recently selected provider,
@@ -767,6 +863,7 @@ type SessionSnapshot struct {
 	Turns            []Turn     `json:"turns,omitempty"`
 	Items            []Item     `json:"items"`
 	PendingApprovals []Approval `json:"pending_approvals"`
+	Plan             *Plan      `json:"plan,omitempty"`
 	LastSeq          int64      `json:"last_seq"`
 	TotalItems       int        `json:"total_items,omitempty"`
 	HasMoreBefore    bool       `json:"has_more_before,omitempty"`

@@ -1,0 +1,379 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
+)
+
+const (
+	planTrayFoldLimit = 6
+	planTrayMaxHeight = 180
+)
+
+func planSignature(p *protocol.Plan) string {
+	if p == nil || len(p.Steps) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(p.Explanation)
+	for _, st := range p.Steps {
+		b.WriteByte('\x1f')
+		b.WriteString(st.Step)
+		b.WriteByte('=')
+		b.WriteString(string(st.Status))
+	}
+	return b.String()
+}
+
+func (a *App) isPlanDismissed(key client.SessionKey, p *protocol.Plan) bool {
+	if p == nil || len(p.Steps) == 0 {
+		return true
+	}
+	if !p.AllDone() {
+		return false
+	}
+	if a.planDismissed == nil {
+		return false
+	}
+	return a.planDismissed[key] == planSignature(p)
+}
+
+func (a *App) dismissPlan(key client.SessionKey, p *protocol.Plan) {
+	if p == nil || len(p.Steps) == 0 {
+		return
+	}
+	if a.planDismissed == nil {
+		a.planDismissed = make(map[client.SessionKey]string)
+	}
+	a.planDismissed[key] = planSignature(p)
+	a.planDismissRev.Set(a.planDismissRev.Peek() + 1)
+}
+
+func (a *App) activePlanVisible(sess client.Session) bool {
+	if sess.Plan == nil || len(sess.Plan.Steps) == 0 {
+		return false
+	}
+	return !a.isPlanDismissed(sess.Key(), sess.Plan)
+}
+
+func isPlanUpdateTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "shoal_plan_update", "todowrite", "todo_write", "updatetodos", "update_todos":
+		return true
+	default:
+		return false
+	}
+}
+
+func planVisibleSteps(steps []protocol.PlanStep, showAll bool) ([]protocol.PlanStep, int) {
+	if showAll || len(steps) <= planTrayFoldLimit {
+		return steps, 0
+	}
+	// Center the 6-item window around the active in_progress or first pending step so the
+	// user always sees completed context, the current step, and upcoming steps.
+	focus := -1
+	for i, st := range steps {
+		if st.Status == protocol.PlanStepInProgress {
+			focus = i
+			break
+		}
+	}
+	if focus < 0 {
+		for i, st := range steps {
+			if st.Status == protocol.PlanStepPending {
+				focus = i
+				break
+			}
+		}
+	}
+	start := 0
+	if focus >= 0 {
+		start = focus - 2
+		if start < 0 {
+			start = 0
+		}
+		if start+planTrayFoldLimit > len(steps) {
+			start = len(steps) - planTrayFoldLimit
+		}
+	}
+	return steps[start : start+planTrayFoldLimit], len(steps) - planTrayFoldLimit
+}
+
+func planHeaderSummary(p *protocol.Plan, cp copySet) string {
+	if p == nil || len(p.Steps) == 0 {
+		return ""
+	}
+	if p.AllDone() {
+		return cp.PlanAllDone
+	}
+	if active, ok := p.ActiveStep(); ok {
+		return active.Step
+	}
+	return ""
+}
+
+func planHeaderCounter(p *protocol.Plan, cp copySet) string {
+	done, total := p.Counts()
+	if p.AllDone() {
+		return fmt.Sprintf("%d/%d %s", done, total, cp.PlanDone)
+	}
+	return fmt.Sprintf("%d/%d", done, total)
+}
+
+func planHasInProgress(p *protocol.Plan) bool {
+	if p == nil {
+		return false
+	}
+	for _, st := range p.Steps {
+		if st.Status == protocol.PlanStepInProgress {
+			return true
+		}
+	}
+	return false
+}
+
+func planPendingDot() {
+	myui.Box().Style(
+		s.Width(13), s.Height(13), s.Radius(999),
+		s.BorderWidth(1.25), s.BorderColor(colHairlineFirm),
+		s.NoShrink(true),
+	)
+}
+
+// planTray renders the collapsible live task checklist docked directly above the composer card.
+func (a *App) planTray(metrics *composerDockMetrics, mode layoutMode) {
+	expanded := myui.NewSignal(false)
+	showAll := myui.NewSignal(false)
+
+	type planWatchState struct {
+		key     client.SessionKey
+		sig     string
+		allDone bool
+		hasPlan bool
+	}
+
+	visible := func() bool {
+		a.planDismissRev.Get()
+		sess := a.activeSess.Get()
+		return a.activePlanVisible(sess)
+	}
+
+	initialized := false
+	myui.Watch(func() planWatchState {
+		sess := a.activeSess.Get()
+		p := sess.Plan
+		return planWatchState{
+			key:     sess.Key(),
+			sig:     planSignature(p),
+			allDone: p.AllDone(),
+			hasPlan: p != nil && len(p.Steps) > 0,
+		}
+	}, func(cur, prev planWatchState) {
+		if !initialized {
+			initialized = true
+			return
+		}
+		switch {
+		case cur.key != prev.key:
+			showAll.Set(false)
+			if !cur.hasPlan || cur.allDone {
+				expanded.Set(false)
+			}
+		case !cur.hasPlan:
+			expanded.Set(false)
+			showAll.Set(false)
+		case cur.allDone && !prev.allDone:
+			// Auto-collapse when every checklist step finishes so the composer stays clean.
+			expanded.Set(false)
+			showAll.Set(false)
+		}
+	})
+
+	if metrics != nil && metrics.hasPlanTray != nil {
+		myui.Watch(visible, func(v, _ bool) {
+			metrics.hasPlanTray.Set(v)
+		})
+	}
+
+	padX := float32(13)
+	if mode == layoutMobile {
+		padX = 11
+	}
+
+	myui.Show(visible, func() {
+		myui.Column().Style(
+			s.Width(s.Fill),
+			s.Radius(rheaRadiusPane),
+			s.Background(colComposerBg),
+			s.BorderWidth(1), s.BorderColor(colComposerEdge),
+			s.Shadow(colPaneShadow),
+			s.Overflow(s.Clip),
+		).Children(func() {
+			// Single-row header bar: status icon + "Tasks" + active step + counter + dismiss + chevron.
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+				s.Gap(6), s.Padding(0, padX, 0, padX),
+			).Children(func() {
+				headerBtn := myui.Row().Style(
+					s.Direction(s.Horizontal), s.Grow(1), s.MinWidth(0), s.Align(s.Center),
+					s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(8, 0),
+					s.Cursor(s.CursorPointer),
+				).Focusable().Role(myui.RoleButton).Label(func() string {
+					cp := a.str()
+					p := a.activeSess.Get().Plan
+					return fmt.Sprintf("%s %s", cp.PlanTasks, planHeaderCounter(p, cp))
+				}).OnClick(func() {
+					expanded.Set(!expanded.Peek())
+				})
+				headerBtn.Children(func() {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
+						myui.Dynamic(func() {
+							p := a.activeSess.Get().Plan
+							switch {
+							case planHasInProgress(p):
+								thinkingSpinnerSized(14)
+							case p.AllDone():
+								glyph(icStatusDone, 14, s.Palette.Success)
+							default:
+								planPendingDot()
+							}
+						})
+						myui.Text(func() string { return a.str().PlanTasks }).Style(
+							s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoShrink(true),
+						)
+						myui.Text("·").Style(s.FontSize(12.5), s.TextColor(colTextTertiary), s.NoShrink(true))
+						myui.Text(func() string {
+							return planHeaderSummary(a.activeSess.Get().Plan, a.str())
+						}).Style(
+							s.FontSize(12.5), s.TextColor(colTextSecondary),
+							s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+						)
+					})
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+						myui.Text(func() string {
+							return planHeaderCounter(a.activeSess.Get().Plan, a.str())
+						}).Style(
+							s.Font("monospace"), s.FontSize(11.5), s.NoShrink(true),
+							s.Dynamic(func() s.Attr {
+								if a.activeSess.Get().Plan.AllDone() {
+									return s.TextColor(s.Palette.Success)
+								}
+								return s.TextColor(colTextSecondary)
+							}),
+						)
+						myui.DynamicOn(expanded.Get, func(open bool) {
+							if open {
+								glyph(icChevUp, 14, colTextSecondary)
+							} else {
+								glyph(icChevDown, 14, colTextSecondary)
+							}
+						})
+					})
+				})
+				myui.Show(func() bool { return a.activeSess.Get().Plan.AllDone() }, func() {
+					dismissBtn := myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+						s.Width(22), s.Height(22), s.Radius(rheaRadiusControl), s.NoShrink(true),
+						s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+						s.Cursor(s.CursorPointer),
+					).Focusable().Role(myui.RoleButton).
+						Label(func() string { return a.str().PlanDismiss }).
+						Tooltip(func() string { return a.str().PlanDismiss }).
+						OnClick(func() {
+							sess := a.activeSess.Peek()
+							a.dismissPlan(sess.Key(), sess.Plan)
+						})
+					dismissBtn.Children(func() {
+						glyph(icClose, 13, colTextTertiary)
+					})
+				})
+			})
+
+			// Expanded scrollable checklist (max-height 180px) with folding for >6 items.
+			myui.Show(expanded.Get, func() {
+				myui.Column().Style(
+					s.Width(s.Fill),
+					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+				).Children(func() {
+					myui.ScrollView().Scrollbars(true).Style(
+						s.Width(s.Fill), s.MaxHeight(planTrayMaxHeight),
+					).Children(func() {
+						myui.Dynamic(func() {
+							p := a.activeSess.Get().Plan
+							if p == nil || len(p.Steps) == 0 {
+								return
+							}
+							steps, _ := planVisibleSteps(p.Steps, showAll.Get())
+							myui.Column().Style(s.Width(s.Fill)).Children(func() {
+								for i, st := range steps {
+									step := st
+									rowAttrs := []s.Attr{
+										s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+										s.Gap(9), s.Padding(7, padX),
+									}
+									if i > 0 {
+										rowAttrs = append(rowAttrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline))
+									}
+									if step.Status == protocol.PlanStepInProgress {
+										rowAttrs = append(rowAttrs, s.Background(colSurfaceSubtle))
+									}
+									myui.Row().Style(rowAttrs...).Children(func() {
+										switch step.Status {
+										case protocol.PlanStepCompleted:
+											glyph(icStatusDone, 14, s.Palette.Success)
+										case protocol.PlanStepInProgress:
+											thinkingSpinnerSized(14)
+										case protocol.PlanStepCancelled:
+											glyph(icMinus, 14, colTextTertiary)
+										default:
+											planPendingDot()
+										}
+										textAttrs := []s.Attr{
+											s.FontSize(12.5), s.MinWidth(0), s.Grow(1),
+										}
+										switch step.Status {
+										case protocol.PlanStepInProgress:
+											textAttrs = append(textAttrs, s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+										case protocol.PlanStepCompleted:
+											textAttrs = append(textAttrs, s.TextColor(colTextSecondary), s.Strikethrough(true), s.DecorationColor(colHairlineFirm))
+										case protocol.PlanStepCancelled:
+											textAttrs = append(textAttrs, s.TextColor(colTextTertiary), s.Strikethrough(true), s.DecorationColor(colHairline))
+										default:
+											textAttrs = append(textAttrs, s.TextColor(colTextSecondary))
+										}
+										myui.Text(step.Step).Style(textAttrs...)
+									})
+								}
+							})
+						})
+					})
+					myui.Dynamic(func() {
+						p := a.activeSess.Get().Plan
+						if p == nil || len(p.Steps) <= planTrayFoldLimit {
+							return
+						}
+						cp := a.str()
+						toggleLabel := fmt.Sprintf(cp.PlanShowAll, len(p.Steps))
+						if showAll.Get() {
+							toggleLabel = cp.PlanShowFewer
+						}
+						myui.Row().Style(
+							s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+							s.Padding(6, padX), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+							s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+						).Focusable().Role(myui.RoleButton).Label(toggleLabel).OnClick(func() {
+							showAll.Set(!showAll.Peek())
+						}).Children(func() {
+							myui.Text(toggleLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+						})
+					})
+				})
+			})
+		})
+	})
+}

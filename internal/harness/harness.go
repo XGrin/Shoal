@@ -145,6 +145,7 @@ const (
 	EventSessionReady      EventKind = "session_ready"
 	EventSessionTitle      EventKind = "session_title"
 	EventContextUsage      EventKind = "context_usage"
+	EventPlanUpdated       EventKind = "plan_updated"
 	EventMessageDelta      EventKind = "message_delta"
 	EventMessageCompleted  EventKind = "message_completed"
 	EventThinkingDelta     EventKind = "thinking_delta"
@@ -193,6 +194,7 @@ type Event struct {
 	Text              string
 	Tool              *ToolInfo
 	Approval          *ApprovalRequest
+	Plan              *protocol.Plan
 	Error             string
 }
 

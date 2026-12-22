@@ -241,12 +241,29 @@ ORDER BY created_at ASC`,
 		}
 	}
 
+	var latestPlan *protocol.Plan
+	var planRaw string
+	if err := tx.QueryRow(`
+SELECT payload FROM events
+WHERE session_id = ? AND kind = ?
+ORDER BY seq DESC LIMIT 1`,
+		params.SessionID, string(protocol.EventPlanUpdated),
+	).Scan(&planRaw); err == nil && planRaw != "" {
+		var p protocol.Plan
+		if json.Unmarshal([]byte(planRaw), &p) == nil && len(p.Steps) > 0 {
+			latestPlan = &p
+		}
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return protocol.SessionSnapshot{}, err
+	}
+
 	return protocol.SessionSnapshot{
 		Session:          sess,
 		ActiveTurn:       activeTurn,
 		Turns:            turns,
 		Items:            items,
 		PendingApprovals: approvals,
+		Plan:             latestPlan,
 		LastSeq:          sess.LastSeq,
 		TotalItems:       totalItems,
 		HasMoreBefore:    hasMoreBefore,

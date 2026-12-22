@@ -304,3 +304,72 @@ func TestNativeSessionTitle(t *testing.T) {
 		t.Fatal("title lost")
 	}
 }
+
+func TestACPPlanAndTodoWriteNormalization(t *testing.T) {
+	s := session{sessionID: "a", events: make(chan harness.Event, 8), turnActive: true}
+
+	// Replay updates should be ignored.
+	planRaw := json.RawMessage(`{
+		"sessionId":"a",
+		"update":{
+			"sessionUpdate":"plan",
+			"entries":[
+				{"content":"Inspect codebase","status":"completed"},
+				{"content":"Add plan tray","status":"in_progress"},
+				{"content":"Write tests","status":"pending"},
+				{"content":"Skip old path","status":"cancelled"}
+			]
+		}
+	}`)
+	s.handleSessionUpdate(planRaw, true)
+	if len(s.events) != 0 {
+		t.Fatalf("expected replay plan update to be skipped, got %d events", len(s.events))
+	}
+
+	s.handleSessionUpdate(planRaw, false)
+	if len(s.events) != 1 {
+		t.Fatalf("expected 1 plan event, got %d", len(s.events))
+	}
+	ev := <-s.events
+	if ev.Kind != harness.EventPlanUpdated || ev.Plan == nil || len(ev.Plan.Steps) != 4 {
+		t.Fatalf("unexpected ACP plan event: %+v", ev)
+	}
+	if ev.Plan.Steps[0].Step != "Inspect codebase" || ev.Plan.Steps[0].Status != protocol.PlanStepCompleted ||
+		ev.Plan.Steps[1].Status != protocol.PlanStepInProgress ||
+		ev.Plan.Steps[2].Status != protocol.PlanStepPending ||
+		ev.Plan.Steps[3].Status != protocol.PlanStepCancelled {
+		t.Fatalf("unexpected ACP plan steps: %+v", ev.Plan.Steps)
+	}
+
+	// Claude TodoWrite tool call emits both tool event and normalized EventPlanUpdated.
+	todoRaw := json.RawMessage(`{
+		"sessionId":"a",
+		"update":{
+			"sessionUpdate":"tool_call",
+			"toolCallId":"tc-todo-1",
+			"title":"TodoWrite",
+			"status":"completed",
+			"rawInput":{
+				"todos":[
+					{"content":"Parse events","status":"completed"},
+					{"content":"Render tray","status":"in_progress"}
+				]
+			}
+		}
+	}`)
+	s.handleSessionUpdate(todoRaw, false)
+	var sawTool, sawPlan bool
+	for len(s.events) > 0 {
+		e := <-s.events
+		if e.Kind == harness.EventToolCompleted && e.Tool != nil && e.Tool.Name == "TodoWrite" {
+			sawTool = true
+		}
+		if e.Kind == harness.EventPlanUpdated && e.Plan != nil && len(e.Plan.Steps) == 2 &&
+			e.Plan.Steps[0].Step == "Parse events" && e.Plan.Steps[1].Status == protocol.PlanStepInProgress {
+			sawPlan = true
+		}
+	}
+	if !sawTool || !sawPlan {
+		t.Fatalf("expected both TodoWrite tool event and normalized plan event: sawTool=%v sawPlan=%v", sawTool, sawPlan)
+	}
+}
