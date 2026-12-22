@@ -6,7 +6,13 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 18
+const schemaVersion = 19
+
+const migrateV18ToV19SQL = `
+CREATE INDEX IF NOT EXISTS idx_turns_session_state_created ON turns(session_id, state, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_items_session_turn_order ON items(session_id, turn_id, seq_order);
+CREATE INDEX IF NOT EXISTS idx_approvals_turn_status ON approvals(turn_id, status);
+`
 
 //go:embed schema.sql
 var schemaSQL string
@@ -29,6 +35,13 @@ func prepareSchema(db *sql.DB) error {
 	case empty && version == 0:
 		if _, err := tx.Exec(schemaSQL); err != nil {
 			return fmt.Errorf("create schema: %w", err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	case !empty && version == 18:
+		if _, err := tx.Exec(migrateV18ToV19SQL); err != nil {
+			return fmt.Errorf("migrate schema v18 to v%d: %w", schemaVersion, err)
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return fmt.Errorf("set schema version: %w", err)
