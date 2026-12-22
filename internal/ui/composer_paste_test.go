@@ -23,6 +23,9 @@ func TestComposerPasteImageFromEditMenu(t *testing.T) {
 	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
 		t.Fatalf("open session on mobile: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "mobile session opened", func() bool {
+		return a.router.Path() != "/hosts"
+	})
 	settleFrames(tt)
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {

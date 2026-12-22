@@ -8,9 +8,28 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/XGrin/Shoal/internal/client"
 	myui "github.com/egoist/mygo/ui"
 )
+
+func selectSessionAndWait(t *testing.T, tt *myui.Tester, app *App, key client.SessionKey, pushMobile bool) {
+	t.Helper()
+	targetPath := fmt.Sprintf("/session/%s/%s", key.HostID, key.SessionID)
+	app.selectSession(key, pushMobile)
+	wantGen := app.selectGen
+	waitForUI(t, tt, 2*time.Second, fmt.Sprintf("select session %s", key.SessionID), func() bool {
+		if app.selectDoneGen < wantGen || app.activeKey.Peek() != key {
+			return false
+		}
+		if pushMobile && app.router.Path() != targetPath {
+			return false
+		}
+		return true
+	})
+	settleFrames(tt)
+}
 
 func newUITester(t testing.TB, view func(), width, height float32) *myui.Tester {
 	t.Helper()

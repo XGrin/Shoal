@@ -51,7 +51,7 @@ func (a *App) diffInspectorTab() {
 	myui.Dynamic(func() {
 		entries := a.diffs.Get()
 		selected := a.selectedDif.Get()
-		_ = a.diffLayout.Get() // subscribe to layout changes so DiffView redraws with updated state
+		layoutIdx := a.diffLayout.Get() // subscribe to layout changes so DiffView redraws with updated state
 		cp := a.str()
 
 		if len(entries) == 0 {
@@ -72,6 +72,11 @@ func (a *App) diffInspectorTab() {
 		}
 		if current == nil {
 			current = entries[0]
+		}
+		if current.state == nil {
+			de := buildDiffEntry(current.file, layoutIdx)
+			de.state.Wrap = a.shellApp().appPrefs.Peek().DiffWrapLines
+			current.state = de.state
 		}
 
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {

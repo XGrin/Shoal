@@ -341,7 +341,7 @@ func TestPhoneOpensEngineHostedTerminalAfterTheGrantEndToEnd(t *testing.T) {
 	waitForUI(t, tt, 10*time.Second, "the session to reach the phone", func() bool {
 		return slices.ContainsFunc(app.sessionsByH.Peek()["mac"], func(s client.Session) bool { return s.ID == sess.ID })
 	})
-	app.selectSession(sess.Key(), true)
+	selectSessionAndWait(t, tt, app, sess.Key(), true)
 	tt.Advance(400 * time.Millisecond)
 	settleFrames(tt)
 	if err := tt.Click("右侧边栏"); err != nil {

@@ -159,6 +159,8 @@ type App struct {
 	activityGroups    map[string]*activityGroup
 	delegationGroups  map[string]*delegationGroup
 	locateGen         uint64
+	selectGen         uint64
+	selectDoneGen     uint64
 	loadEarlierRow    *transcriptRow
 	pendingThinkRow   *transcriptRow
 	runwayRow         *transcriptRow

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ type deferredComposerClient struct {
 	sendDone    func(error)
 	createDone  func(client.Session, []client.Item, []client.DiffFile, error)
 	creates     int
-	detailCalls int
+	detailCalls atomic.Int64
 	activated   client.SessionKey
 }
 
@@ -35,7 +36,7 @@ func (c *deferredComposerClient) CreateSessionAtAsync(_ context.Context, _, _ st
 }
 
 func (c *deferredComposerClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
-	c.detailCalls++
+	c.detailCalls.Add(1)
 	return c.Client.SessionDetail(key)
 }
 
@@ -74,14 +75,14 @@ func TestAsyncSendDraftAcrossNavigation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a.selectSession(other.Key(), false)
+			selectSessionAndWait(t, tt, a, other.Key(), false)
 			var sendErr error
 			if scenario == "failed" {
 				sendErr = context.DeadlineExceeded
 			}
 			c.sendDone(sendErr)
 			tt.Frame()
-			a.selectSession(key, false)
+			selectSessionAndWait(t, tt, a, key, false)
 			wantText, wantFiles := "send this", 1
 			switch scenario {
 			case "accepted":
@@ -117,7 +118,7 @@ func TestAsyncQueueWaitsForObservedTurnBoundary(t *testing.T) {
 			defer tt.Close()
 			tt.Frame()
 			a.compose.setQueue(key, []queuedMessage{{id: 1, text: "first"}, {id: 2, text: "second"}})
-			c.detailCalls = 0
+			c.detailCalls.Store(0)
 			a.sendQueued(key)
 			if len(a.compose.queues[key]) != 2 || len(c.sends) != 1 {
 				t.Fatal("in-flight queue item must remain until accepted")
@@ -142,8 +143,8 @@ func TestAsyncQueueWaitsForObservedTurnBoundary(t *testing.T) {
 				}
 				boundary()
 			}
-			if len(c.sends) != 2 || c.detailCalls != 0 || c.activated != (client.SessionKey{}) {
-				t.Fatalf("queue progress must use observed state without activating/loading a session: sends=%d loads=%d active=%v", len(c.sends), c.detailCalls, c.activated)
+			if len(c.sends) != 2 || c.detailCalls.Load() != 0 || c.activated != (client.SessionKey{}) {
+				t.Fatalf("queue progress must use observed state without activating/loading a session: sends=%d loads=%d active=%v", len(c.sends), c.detailCalls.Load(), c.activated)
 			}
 		})
 	}
@@ -165,7 +166,7 @@ func TestAsyncCreationDoesNotBlockOtherTargets(t *testing.T) {
 	snapshot := a.composerDraftSnapshot()
 	a.createAndSendMessage(c, host, previous.WorkspaceID, previous.Provider, previous.Model, a.draftLocation.Peek(), client.PermAsk, client.SendOptions{}, snapshot.text, snapshot)
 	done := c.createDone
-	a.selectSession(previous.Key(), false)
+	selectSessionAndWait(t, tt, a, previous.Key(), false)
 	previous.State = client.SessionIdle
 	a.setActiveSession(previous)
 	if a.creatingDraftSession() {
@@ -201,10 +202,10 @@ func TestAsyncCreationDoesNotBlockOtherTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.detailCalls = 0
+	c.detailCalls.Store(0)
 	done(created, nil, nil, nil)
 	tt.Frame()
-	if a.activeKey.Peek().SessionID != "" || c.detailCalls != 0 {
+	if a.activeKey.Peek().SessionID != "" || c.detailCalls.Load() != 0 {
 		t.Fatal("background creation activated a session or performed a synchronous load")
 	}
 	if a.draft.Peek() != "independent draft" {
@@ -450,12 +451,12 @@ func TestAsyncCreationKeepsDraftTypedSinceSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.selectSession(first, false)
+	selectSessionAndWait(t, tt, a, first, false)
 	a.createSession(host, "", false)
 	a.draft.Set("B")
 	a.compose.files.Set([]protocol.Attachment{{Name: "b.txt", MIME: protocol.FileMIME, Data: []byte("b")}})
 	a.compose.chats.Set([]chatMention{{key: client.SessionKey{HostID: host, SessionID: "sess-codex-stream"}, token: "@Codex"}})
-	a.selectSession(first, false)
+	selectSessionAndWait(t, tt, a, first, false)
 	c.createDone(created, nil, nil, nil)
 	tt.Frame()
 	c.sendDone(nil)
@@ -545,12 +546,21 @@ func TestWorktreeSendRetiresDraftLeftBehind(t *testing.T) {
 			a.sendMessage()
 			<-c.started
 			if tc.left {
-				a.selectSession(first, false)
+				selectSessionAndWait(t, tt, a, first, false)
 			} else {
 				tc.do(a)
 			}
 			close(c.release)
-			waitForUI(t, tt, time.Second, "worktree send to finish", func() bool { return !a.preparingLocation.Peek() })
+			waitForUI(t, tt, 2*time.Second, "worktree send to finish", func() bool {
+				if a.preparingLocation.Peek() {
+					return false
+				}
+				if !tc.left {
+					return a.activeKey.Peek().SessionID != ""
+				}
+				return true
+			})
+			settleFrames(tt)
 			created := a.activeSess.Peek()
 			if tc.left {
 				created = client.Session{}
@@ -575,7 +585,7 @@ func TestWorktreeSendRetiresDraftLeftBehind(t *testing.T) {
 				if a.draft.Peek() != tc.wantText || len(a.compose.files.Peek()) != tc.wantFiles {
 					t.Fatalf("composer after the send = %q files=%d, want %q files=%d", a.draft.Peek(), len(a.compose.files.Peek()), tc.wantText, tc.wantFiles)
 				}
-				a.selectSession(first, false)
+				selectSessionAndWait(t, tt, a, first, false)
 			}
 			a.createSession(host, "", false)
 			if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 {
@@ -681,14 +691,14 @@ func TestGitHubDraftLeavesKeptDraftAlone(t *testing.T) {
 	a.createSession(host, "", false)
 	a.draft.Set("原草稿")
 	a.compose.files.Set([]protocol.Attachment{{Name: "mine.txt", MIME: protocol.FileMIME, Data: []byte("mine")}})
-	a.selectSession(previous.Key(), false)
+	selectSessionAndWait(t, tt, a, previous.Key(), false)
 	panel := workspacePanel{App: a, panelTarget: panelTarget{host: host, workspace: previous.WorkspaceID, root: "/repo", dir: "/repo"}}
 	const url = "https://github.com/a/b/pull/290"
 	panel.newGitHubDraft(url)
 	if a.draft.Peek() != url || len(a.compose.files.Peek()) != 0 {
 		t.Fatalf("GitHub draft carried the kept draft: text=%q files=%d", a.draft.Peek(), len(a.compose.files.Peek()))
 	}
-	a.selectSession(previous.Key(), false)
+	selectSessionAndWait(t, tt, a, previous.Key(), false)
 	a.createSession(host, "", false)
 	if files := a.compose.files.Peek(); a.draft.Peek() != "原草稿" || len(files) != 1 {
 		t.Fatalf("kept draft not protected: text=%q files=%d", a.draft.Peek(), len(files))
@@ -710,7 +720,7 @@ func TestGitHubSendRetiresOnlyItsOwnDraft(t *testing.T) {
 	a.createSession(host, "", false)
 	a.draft.Set(url)
 	a.compose.files.Set([]protocol.Attachment{{Name: "plain.txt", MIME: protocol.FileMIME, Data: []byte("plain")}})
-	a.selectSession(previous.Key(), false)
+	selectSessionAndWait(t, tt, a, previous.Key(), false)
 	panel := workspacePanel{App: a, panelTarget: panelTarget{host: host, workspace: previous.WorkspaceID, root: "/repo", dir: "/repo"}}
 	panel.newGitHubDraft(url)
 	a.sendMessage()
@@ -718,7 +728,7 @@ func TestGitHubSendRetiresOnlyItsOwnDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.selectSession(previous.Key(), false)
+	selectSessionAndWait(t, tt, a, previous.Key(), false)
 	a.createSession(host, "", false)
 	if a.draft.Peek() != url || len(a.compose.files.Peek()) != 1 {
 		t.Fatalf("plain draft not re-entered: text=%q files=%d", a.draft.Peek(), len(a.compose.files.Peek()))
@@ -741,14 +751,14 @@ func TestGitHubSendRetiresOnlyItsOwnDraft(t *testing.T) {
 		t.Fatalf("GitHub send cleared the plain draft: text=%q files=%d", a.draft.Peek(), len(files))
 	}
 	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
-	if a.activeKey.Peek() != previous.Key() {
-		t.Fatalf("Back opened %+v, want %+v", a.activeKey.Peek(), previous.Key())
-	}
+	waitForUI(t, tt, 2*time.Second, "Back to previous session", func() bool {
+		return a.activeKey.Peek() == previous.Key()
+	})
 	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
-	if a.activeKey.Peek() != created.Key() {
-		t.Fatalf("Back opened %+v, want the GitHub session %+v", a.activeKey.Peek(), created.Key())
-	}
-	a.selectSession(previous.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "Back to GitHub session", func() bool {
+		return a.activeKey.Peek() == created.Key()
+	})
+	selectSessionAndWait(t, tt, a, previous.Key(), false)
 	a.createSession(host, "", false)
 	if files := a.compose.files.Peek(); a.draft.Peek() != url || len(files) != 1 {
 		t.Fatalf("plain draft lost after the GitHub send: text=%q files=%d", a.draft.Peek(), len(files))
@@ -776,14 +786,14 @@ func TestAsyncSessionCreationMountsLoadedSnapshot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.detailCalls = 0
+			c.detailCalls.Store(0)
 			var loadErr error
 			if loadFails {
 				loadErr = errors.New("subscribe failed")
 			}
 			c.createDone(created, nil, nil, loadErr)
 			tt.Frame()
-			if c.detailCalls != 0 || a.activeKey.Peek() != created.Key() || c.activated != created.Key() {
+			if c.detailCalls.Load() != 0 || a.activeKey.Peek() != created.Key() || c.activated != created.Key() {
 				t.Fatal("creation completion must mount and activate the loaded snapshot without SessionDetail")
 			}
 			if a.draft.Peek() != "edited while creating" || len(a.creatingSessions) != 0 {
@@ -839,6 +849,9 @@ func TestGitHubDraftFirstSend(t *testing.T) {
 	}
 	a.draft.Set(url + " review")
 	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
+	waitForUI(t, tt, 2*time.Second, "step back to previous session", func() bool {
+		return a.activeKey.Peek() == previous.Key() && len(a.sidebarForward) > 0
+	})
 	a.stepSidebar(&a.sidebarForward, &a.sidebarBack)
 	a.sendMessage()
 	if c.createDone == nil {
@@ -880,7 +893,7 @@ func TestGitHubDraftFirstSend(t *testing.T) {
 	if len(c.sends) != 1 {
 		t.Fatal("expected first send after association")
 	}
-	a.selectSession(previous.Key(), false)
+	selectSessionAndWait(t, tt, a, previous.Key(), false)
 	c.sendDone(nil)
 	tt.Frame()
 }
