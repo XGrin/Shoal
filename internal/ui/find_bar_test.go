@@ -546,7 +546,8 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	key := app.activeKey.Peek()
 	sess := app.activeSess.Peek()
 
-	userText := "这是一段非常长的前置说明文字用来确保整条消息行不会被涂满底色，末尾出现 靶心词。"
+	// Use an explicit newline so the unmatched first line never depends on platform font metrics or CJK line wrapping.
+	userText := "这是一段非常长的前置说明文字用来确保整条消息行不会被涂满底色。\n第二行末尾出现 靶心词。"
 	asstText := "这是一段非常长的助手回复前缀说明文字用来验证只有搜索词本身高亮，末尾出现 **靶心词**。"
 	app.mountSession(key, sess, []client.Item{
 		{ID: "hl-user", TurnID: "t-1", Kind: client.ItemUserMessage, Markdown: userText},
@@ -606,7 +607,8 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	if asstHL*5 >= asstArea {
 		t.Fatalf("assistant highlight covers too much area (%d / %d px); expected inline term only", asstHL, asstArea)
 	}
-	userTopLine := myui.Rect{X: userRect.X, Y: userRect.Y, W: userRect.W, H: userRect.H * 0.4}
+	// Keep safe vertical clearance above the second line's rounded highlight pill.
+	userTopLine := myui.Rect{X: userRect.X, Y: userRect.Y, W: userRect.W, H: userRect.H * 0.35}
 	asstLeftHalf := myui.Rect{X: asstRect.X, Y: asstRect.Y, W: asstRect.W * 0.45, H: asstRect.H * 0.4}
 	if got := countWarmHighlightDeltaPixels(imgBase, img, userTopLine); got != 0 {
 		t.Fatalf("expected 0 highlight pixels on unmatched user first line %+v, got %d", userTopLine, got)
