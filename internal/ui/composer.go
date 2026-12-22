@@ -293,7 +293,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
 							return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
 						}, func(v, _ bool) { expanded.Set(v) })
-						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
 						addBtn.Children(func() { glyph(icPlus, 16, s.Palette.Text) })
 						myui.Row().Style(s.Position(s.Absolute), s.Right(controlInset), s.Bottom(controlInset), s.When(mode == layoutMobile, s.MaxWidth(s.Percent(80))), s.Gap(6), s.Align(s.Center)).Children(func() {
 							if mode == layoutMobile && centered {
@@ -501,7 +501,7 @@ func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick fun
 		s.Background(colSurfaceSubtle),
 		s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Disabled(s.Opacity(0.45)),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		s.Cursor(s.CursorPointer),
 	)
 	ink := s.Palette.Text
@@ -511,7 +511,7 @@ func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick fun
 			s.Height(34), s.Padding(0, 12), s.Radius(rheaRadiusField),
 			s.Background(colPrimaryBg),
 			s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.84)),
-			s.Disabled(s.Opacity(0.45)),
+			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 			s.Cursor(s.CursorPointer),
 		)
 		ink = colPrimaryInk

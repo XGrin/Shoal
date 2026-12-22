@@ -197,7 +197,7 @@ func dialogSurface(width float32) s.Attr {
 }
 
 func destructiveButton(label string, click func()) myui.Element {
-	button := myui.Row().Style(s.Height(30), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger), s.Hover(s.Opacity(.9)), s.Pressed(s.Opacity(.78)), s.Disabled(s.Opacity(.45)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click)
+	button := myui.Row().Style(s.Height(30), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger), s.Hover(s.Opacity(.9)), s.Pressed(s.Opacity(.78)), s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click)
 	button.Children(func() {
 		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
 	})

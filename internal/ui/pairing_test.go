@@ -2,8 +2,11 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +15,8 @@ import (
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/transport"
+	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
 )
 
 func TestPairingCodeChosenAddressAndDevicePresence(t *testing.T) {
@@ -150,4 +155,211 @@ func TestPairingCodeChosenAddressAndDevicePresence(t *testing.T) {
 			t.Errorf("unexpected untracked signal reads: %v", u)
 		}
 	}
+}
+
+type gatedRemoteHostClient struct {
+	client.Client
+	addStarted chan struct{}
+	addRelease chan error
+	addCalls   atomic.Int32
+	pinStarted chan struct{}
+	pinRelease chan error
+	pinCalls   atomic.Int32
+}
+
+func (c *gatedRemoteHostClient) AddRemoteHost(_ context.Context, _ client.RemoteHostRequest) (client.Host, error) {
+	c.addCalls.Add(1)
+	c.addStarted <- struct{}{}
+	err := <-c.addRelease
+	return client.Host{}, err
+}
+
+func (c *gatedRemoteHostClient) RemoveHost(_ context.Context, _ string) error {
+	return nil
+}
+
+func (c *gatedRemoteHostClient) UpdateHostCertPin(_ context.Context, _, _ string) error {
+	c.pinCalls.Add(1)
+	c.pinStarted <- struct{}{}
+	return <-c.pinRelease
+}
+
+func (c *gatedRemoteHostClient) ResumeAllHosts(_ context.Context) {}
+
+func TestPairingAndCertPinButtonsDisabledWhileBusy(t *testing.T) {
+	stub := &gatedRemoteHostClient{
+		Client:     client.NewMockClient(client.MockOptions{}),
+		addStarted: make(chan struct{}, 2),
+		addRelease: make(chan error, 2),
+		pinStarted: make(chan struct{}, 2),
+		pinRelease: make(chan error, 2),
+	}
+
+	t.Run("pairing submit button", func(t *testing.T) {
+		a := NewApp(stub, Options{Theme: ThemeDark, Lang: LangEN})
+		a.pairingMode.Set(1)
+		a.remoteURL.Set("wss://127.0.0.1:9999/rpc")
+		a.remoteToken.Set("secret-token")
+
+		tt := newUITester(t, func() {
+			a.ctx = myui.Current()
+			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				myui.Dynamic(func() {
+					a.remotePairingFields(false)
+				})
+			})
+		}, 640, 480)
+		defer tt.Close()
+		settleFrames(tt)
+
+		cp := a.strPeek()
+		info, ok := tt.AccessNamed(cp.ConnectHost)
+		if !ok || info.Disabled {
+			t.Fatalf("Connect button before click: ok=%v disabled=%v", ok, info.Disabled)
+		}
+		if err := tt.Click(cp.ConnectHost); err != nil {
+			t.Fatal(err)
+		}
+		waitForUI(t, tt, 2*time.Second, "pairing request started", func() bool {
+			select {
+			case <-stub.addStarted:
+				return true
+			default:
+				return false
+			}
+		})
+		settleFrames(tt)
+
+		info, ok = tt.AccessNamed(cp.Connecting)
+		if !ok || !info.Disabled {
+			t.Fatalf("Connecting button while busy: ok=%v disabled=%v", ok, info.Disabled)
+		}
+		_ = tt.Click(cp.Connecting)
+		settleFrames(tt)
+		if got := stub.addCalls.Load(); got != 1 {
+			t.Fatalf("busy pairing click triggered duplicate request: calls=%d", got)
+		}
+
+		stub.addRelease <- errors.New("connection refused")
+		waitForUI(t, tt, 2*time.Second, "pairing recovered after failure", func() bool {
+			return !a.pairingBusy.Peek()
+		})
+		settleFrames(tt)
+
+		info, ok = tt.AccessNamed(cp.ConnectHost)
+		if !ok || info.Disabled {
+			t.Fatalf("Connect button after completion: ok=%v disabled=%v", ok, info.Disabled)
+		}
+		if err := tt.Click(cp.ConnectHost); err != nil {
+			t.Fatal(err)
+		}
+		waitForUI(t, tt, 2*time.Second, "second pairing request started", func() bool {
+			select {
+			case <-stub.addStarted:
+				return true
+			default:
+				return false
+			}
+		})
+		stub.addRelease <- errors.New("still refused")
+		waitForUI(t, tt, 2*time.Second, "second pairing finished", func() bool {
+			return !a.pairingBusy.Peek()
+		})
+		if got := stub.addCalls.Load(); got != 2 {
+			t.Fatalf("expected 2 pairing calls after recovery, got %d", got)
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("unexpected untracked signal reads: %v", u)
+		}
+	})
+
+	t.Run("cert pin confirm pill", func(t *testing.T) {
+		fp := "sha256:" + strings.Repeat("b", 64)
+		host := client.Host{
+			ID:                      "remote-cert",
+			Name:                    "Remote Box",
+			Kind:                    client.HostRemote,
+			ConnState:               client.ConnTLSFailed,
+			ObservedCertFingerprint: fp,
+		}
+		a := NewApp(stub, Options{Theme: ThemeDark, Lang: LangEN})
+		a.hosts.Set(append(a.hosts.Peek(), host))
+		a.certPinDraftFor(host.ID).Set(fp)
+
+		tt := newUITester(t, func() {
+			a.ctx = myui.Current()
+			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				myui.Dynamic(func() {
+					a.certMismatchPanel(host, false)
+				})
+			})
+		}, 640, 320)
+		defer tt.Close()
+		settleFrames(tt)
+
+		cp := a.strPeek()
+		info, ok := tt.AccessNamed(cp.ConfirmCertPin)
+		if !ok || info.Disabled {
+			t.Fatalf("ConfirmCertPin pill before click: ok=%v disabled=%v", ok, info.Disabled)
+		}
+		if err := tt.Click(cp.ConfirmCertPin); err != nil {
+			t.Fatal(err)
+		}
+		waitForUI(t, tt, 2*time.Second, "cert pin update started", func() bool {
+			select {
+			case <-stub.pinStarted:
+				return true
+			default:
+				return false
+			}
+		})
+		settleFrames(tt)
+
+		info, ok = tt.AccessNamed(cp.ConfirmCertPin)
+		if !ok || !info.Disabled {
+			t.Fatalf("ConfirmCertPin pill while busy: ok=%v disabled=%v", ok, info.Disabled)
+		}
+		_ = tt.Click(cp.ConfirmCertPin)
+		settleFrames(tt)
+		if got := stub.pinCalls.Load(); got != 1 {
+			t.Fatalf("busy cert pin click triggered duplicate request: calls=%d", got)
+		}
+
+		stub.pinRelease <- errors.New("temporary failure")
+		waitForUI(t, tt, 2*time.Second, "cert pin recovered after error", func() bool {
+			return !a.certPinBusyFor(host.ID).Peek()
+		})
+		settleFrames(tt)
+
+		info, ok = tt.AccessNamed(cp.ConfirmCertPin)
+		if !ok || info.Disabled {
+			t.Fatalf("ConfirmCertPin pill after error: ok=%v disabled=%v", ok, info.Disabled)
+		}
+		if err := tt.Click(cp.ConfirmCertPin); err != nil {
+			t.Fatal(err)
+		}
+		waitForUI(t, tt, 2*time.Second, "second cert pin update started", func() bool {
+			select {
+			case <-stub.pinStarted:
+				return true
+			default:
+				return false
+			}
+		})
+		stub.pinRelease <- nil
+		waitForUI(t, tt, 2*time.Second, "second cert pin update finished", func() bool {
+			return !a.certPinBusyFor(host.ID).Peek()
+		})
+		if got := stub.pinCalls.Load(); got != 2 {
+			t.Fatalf("expected 2 cert pin calls after recovery, got %d", got)
+		}
+
+		a.removeRemoteHost(host.ID)
+		if _, exists := a.certPinBusy[host.ID]; exists {
+			t.Fatalf("removeRemoteHost leaked certPinBusy entry for %q", host.ID)
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("unexpected untracked signal reads: %v", u)
+		}
+	})
 }
