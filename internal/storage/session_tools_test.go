@@ -575,13 +575,14 @@ func TestSessionToolsQueryPlans(t *testing.T) {
 		t.Fatalf("expected listing plan to use idx_turns_session_created, got:\n%s", listPlan)
 	}
 
-	// 2. Search items batch query uses idx_items_session_order.
+	// 2. Search items batch query uses a session_id-leading index on items (no full table scan).
 	searchItemsPlan := explain(
 		`SELECT session_id, id, kind, payload, seq_order, created_at FROM items WHERE session_id IN (?, ?) AND kind IN ('user_message', 'assistant_message') AND INSTR(LOWER(payload), ?) > 0 LIMIT 100`,
 		"s1", "s2", "needle",
 	)
-	if !strings.Contains(searchItemsPlan, "idx_items_session_order") {
-		t.Fatalf("expected search items plan to use idx_items_session_order, got:\n%s", searchItemsPlan)
+	if !strings.Contains(searchItemsPlan, "SEARCH items USING INDEX idx_items_session_order") &&
+		!strings.Contains(searchItemsPlan, "SEARCH items USING INDEX idx_items_session_turn_order") {
+		t.Fatalf("expected search items plan to use idx_items_session_order or idx_items_session_turn_order, got:\n%s", searchItemsPlan)
 	}
 
 	// 3. Canonical position count uses idx_items_session_order.
