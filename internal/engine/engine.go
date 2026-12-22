@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/harness"
@@ -52,22 +53,27 @@ type Config struct {
 // Engine is the authoritative Headless Shoal service managing SQLite state,
 // Agent subprocess lifecycles, and ordered per-session event fanout.
 type Engine struct {
-	turnTreeMu            sync.Mutex
-	cleanupMu             sync.Mutex
-	pinMu                 sync.Mutex
-	inFlightWorktrees     map[string]int
-	githubCache           *githubHistoryCache
-	branches              branches // what each HEAD file last said, and the branch it names
-	dataDir               string
-	engineID              string
-	hostname              string
-	lock                  *platform.InstanceLock
-	store                 *storage.Store
-	adapters              map[protocol.Provider]harness.Adapter
-	cancelGrace           time.Duration
-	approvalTimeout       time.Duration
-	wakeRetryDelay        time.Duration
-	worktreeSweepInterval time.Duration
+	turnTreeMu                  sync.Mutex
+	worktreeLocks               worktreeLockTable
+	cleanupSweepMu              sync.Mutex
+	pinMu                       sync.Mutex
+	inFlightWorktrees           map[string]int
+	onCleanupWorktree           func(canonicalDir string) // test hook invoked while holding a candidate's path lock
+	cleanupFullRefScans         atomic.Int64
+	cleanupTargetedRefScans     atomic.Int64
+	cleanupDefaultBranchLookups atomic.Int64
+	githubCache                 *githubHistoryCache
+	branches                    branches // what each HEAD file last said, and the branch it names
+	dataDir                     string
+	engineID                    string
+	hostname                    string
+	lock                        *platform.InstanceLock
+	store                       *storage.Store
+	adapters                    map[protocol.Provider]harness.Adapter
+	cancelGrace                 time.Duration
+	approvalTimeout             time.Duration
+	wakeRetryDelay              time.Duration
+	worktreeSweepInterval       time.Duration
 
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc

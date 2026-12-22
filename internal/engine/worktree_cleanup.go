@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -144,9 +146,119 @@ const (
 	cleanupInactive
 )
 
+type worktreeLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// worktreeLockTable serializes cleanup and interactive operations per canonical
+// worktree path without blocking unrelated worktrees. Unused entries are evicted
+// when their reference count drops to zero.
+type worktreeLockTable struct {
+	mu      sync.Mutex
+	entries map[string]*worktreeLockEntry
+}
+
+func (t *worktreeLockTable) lockKey(key string) func() {
+	if key == "" {
+		return func() {}
+	}
+	t.mu.Lock()
+	if t.entries == nil {
+		t.entries = make(map[string]*worktreeLockEntry)
+	}
+	entry := t.entries[key]
+	if entry == nil {
+		entry = &worktreeLockEntry{}
+		t.entries[key] = entry
+	}
+	entry.refs++
+	t.mu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			t.mu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(t.entries, key)
+			}
+			t.mu.Unlock()
+		})
+	}
+}
+
+func (t *worktreeLockTable) lockPath(dir string) func() {
+	return t.lockKey(canonicalPathKey(dir))
+}
+
+// lockPaths acquires per-path locks for all distinct canonical keys in
+// deterministic lexicographical order to prevent deadlocks when multiple
+// operations touch overlapping worktree sets.
+func (t *worktreeLockTable) lockPaths(dirs []string) func() {
+	keys := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if key := canonicalPathKey(dir); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return func() {}
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+
+	unlocks := make([]func(), 0, len(keys))
+	for _, key := range keys {
+		unlocks = append(unlocks, t.lockKey(key))
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := len(unlocks) - 1; i >= 0; i-- {
+				unlocks[i]()
+			}
+		})
+	}
+}
+
+type cachedDefaultBranch struct {
+	ref   string
+	short string
+}
+
+func (e *Engine) listAllSessionLocationRefs() ([]storage.SessionLocationRef, error) {
+	e.cleanupFullRefScans.Add(1)
+	return e.store.ListSessionLocationRefs()
+}
+
+func (e *Engine) sessionLocationRefsForPath(canonicalDir string, aliases ...string) ([]storage.SessionLocationRef, error) {
+	paths := make([]string, 0, 1+len(aliases))
+	if trimmed := strings.TrimSpace(canonicalDir); trimmed != "" {
+		paths = append(paths, trimmed)
+		if clean := filepath.Clean(trimmed); clean != trimmed && clean != "." {
+			paths = append(paths, clean)
+		}
+	}
+	for _, alias := range aliases {
+		if trimmed := strings.TrimSpace(alias); trimmed != "" {
+			paths = append(paths, trimmed)
+			if clean := filepath.Clean(trimmed); clean != trimmed && clean != "." {
+				paths = append(paths, clean)
+			}
+		}
+	}
+	e.cleanupTargetedRefScans.Add(1)
+	return e.store.ListSessionLocationRefsByCWDs(paths)
+}
+
 func (e *Engine) runWorktreeCleanupAt(ctx context.Context, now time.Time, manual bool) (protocol.WorktreeCleanupResult, error) {
-	e.cleanupMu.Lock()
-	defer e.cleanupMu.Unlock()
+	if !e.cleanupSweepMu.TryLock() {
+		return protocol.WorktreeCleanupResult{}, nil
+	}
+	defer e.cleanupSweepMu.Unlock()
 
 	if e.baseCtx.Err() != nil {
 		return protocol.WorktreeCleanupResult{}, e.baseCtx.Err()
@@ -168,7 +280,7 @@ func (e *Engine) runWorktreeCleanupAt(ctx context.Context, now time.Time, manual
 		return protocol.WorktreeCleanupResult{}, err
 	}
 
-	refs, err := e.store.ListSessionLocationRefs()
+	refs, err := e.listAllSessionLocationRefs()
 	if err != nil {
 		return protocol.WorktreeCleanupResult{}, err
 	}
@@ -176,6 +288,7 @@ func (e *Engine) runWorktreeCleanupAt(ctx context.Context, now time.Time, manual
 
 	var result protocol.WorktreeCleanupResult
 	prunedRepos := make(map[string]struct{})
+	defaultBranchCache := make(map[string]cachedDefaultBranch)
 	inactiveCutoff := now.Add(-time.Duration(cfg.InactiveDays) * 24 * time.Hour)
 
 	for _, entry := range entries {
@@ -197,103 +310,146 @@ func (e *Engine) runWorktreeCleanupAt(ctx context.Context, now time.Time, manual
 		dirKey := canonicalPathKey(canonicalDir)
 		linked := refsByPath[dirKey]
 
-		commonDir, gitDir, head, branch, gitOK := e.worktreeGitInfo(ctx, canonicalDir)
-		if !gitOK {
-			// Never recursively delete an unrecognized directory; only reap if already empty.
-			if len(linked) == 0 && cfg.DeleteOnSessionDelete && !e.isWorktreePinned(canonicalDir) {
-				if freshRefs, err := e.store.ListSessionLocationRefs(); err == nil && len(indexSessionLocationRefs(freshRefs)[dirKey]) == 0 {
-					if os.Remove(canonicalDir) == nil {
-						result.Removed++
-					}
-				}
-			}
-			continue
-		}
-		if e.isWorktreeKept(gitDir) {
-			continue
-		}
-
-		reason := cleanupNone
-		switch {
-		case len(linked) == 0 && cfg.DeleteOnSessionDelete:
-			if !manual {
-				if info, statErr := entry.Info(); statErr == nil && now.Sub(info.ModTime()) < orphanWorktreeGracePeriod {
-					continue
-				}
-			}
-			reason = cleanupOrphaned
-		case cfg.DeleteMerged && e.isWorktreeMergedIntoDefault(ctx, commonDir, head, branch):
-			reason = cleanupMerged
-		case len(linked) > 0 && cfg.DeleteInactive:
-			// Only remove inactive worktrees that are still on their managed shoal/<name> branch
-			// or detached HEAD so a custom branch switched to in the Git panel is never silently dropped.
-			if branch == "" || branch == "shoal/"+wtName {
-				latest := latestSessionActivity(linked)
-				if !latest.IsZero() && latest.Before(inactiveCutoff) {
-					reason = cleanupInactive
-				}
-			}
-		}
-		if reason == cleanupNone {
-			continue
-		}
-
-		// Re-query DB right before removal and close any idle hot subprocesses to prevent TOCTOU
-		// races with concurrent CreateSession / StartTurn and avoid Windows directory handle locks.
-		if e.isWorktreePinned(canonicalDir) {
-			result.SkippedActive++
-			continue
-		}
-		freshAll, err := e.store.ListSessionLocationRefs()
+		prunedCommonDir, err := e.processWorktreeCleanupCandidate(
+			ctx, now, manual, cfg, inactiveCutoff,
+			entry, candidate, canonicalDir, wtName, linked,
+			defaultBranchCache, &result,
+		)
 		if err != nil {
 			return result, err
 		}
-		freshLinked := indexSessionLocationRefs(freshAll)[dirKey]
-		if reason == cleanupOrphaned && len(freshLinked) > 0 {
-			continue
+		if prunedCommonDir != "" {
+			prunedRepos[prunedCommonDir] = struct{}{}
 		}
-		if reason == cleanupInactive {
-			latest := latestSessionActivity(freshLinked)
-			if latest.IsZero() || !latest.Before(inactiveCutoff) {
-				continue
-			}
-		}
-		if hasActiveTurnRef(freshLinked) {
-			result.SkippedActive++
-			continue
-		}
-
-		dirty := e.isWorktreeDirty(ctx, canonicalDir, gitDir)
-		// Never silently discard uncommitted work on merged/inactive sweeps;
-		// KeepDirtyWorktrees=false only relaxes the guard for orphaned/deleted sessions.
-		if dirty && (cfg.KeepDirtyWorktrees || reason != cleanupOrphaned) {
-			result.SkippedDirty++
-			continue
-		}
-
-		// Close any idle warm subprocesses bound to this worktree before removing the directory.
-		if hadActive := e.closeIdleLiveSessions(sessionIDsOf(freshLinked)); hadActive {
-			result.SkippedActive++
-			continue
-		}
-		// Final pin check after releasing liveMu in case StartTurn/CreateSession raced in.
-		if e.isWorktreePinned(canonicalDir) {
-			result.SkippedActive++
-			continue
-		}
-
-		if err := e.removeManagedWorktree(ctx, commonDir, canonicalDir, branch, head, reason); err != nil {
-			slog.Warn("worktree cleanup removal skipped", "error", err)
-			continue
-		}
-		prunedRepos[commonDir] = struct{}{}
-		result.Removed++
 	}
 
 	for commonDir := range prunedRepos {
 		e.pruneRepoWorktrees(ctx, commonDir)
 	}
 	return result, nil
+}
+
+func (e *Engine) processWorktreeCleanupCandidate(
+	ctx context.Context,
+	now time.Time,
+	manual bool,
+	cfg protocol.WorktreeCleanupSettings,
+	inactiveCutoff time.Time,
+	entry os.DirEntry,
+	candidate, canonicalDir, wtName string,
+	linked []storage.SessionLocationRef,
+	defaultBranchCache map[string]cachedDefaultBranch,
+	result *protocol.WorktreeCleanupResult,
+) (string, error) {
+	unlock := e.worktreeLocks.lockPath(canonicalDir)
+	defer unlock()
+
+	if e.onCleanupWorktree != nil {
+		e.onCleanupWorktree(canonicalDir)
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if e.isWorktreePinned(canonicalDir) {
+		return "", nil
+	}
+
+	refAliases := make([]string, 0, 1+len(linked))
+	refAliases = append(refAliases, candidate)
+	for _, r := range linked {
+		refAliases = append(refAliases, r.CWD)
+	}
+
+	commonDir, gitDir, head, branch, gitOK := e.worktreeGitInfo(ctx, canonicalDir)
+	if !gitOK {
+		// Never recursively delete an unrecognized directory; only reap if already empty.
+		if len(linked) == 0 && cfg.DeleteOnSessionDelete && !e.isWorktreePinned(canonicalDir) {
+			if freshRefs, err := e.sessionLocationRefsForPath(canonicalDir, refAliases...); err == nil && len(freshRefs) == 0 {
+				if os.Remove(canonicalDir) == nil {
+					result.Removed++
+				}
+			}
+		}
+		return "", nil
+	}
+	if e.isWorktreeKept(gitDir) {
+		return "", nil
+	}
+
+	reason := cleanupNone
+	switch {
+	case len(linked) == 0 && cfg.DeleteOnSessionDelete:
+		if !manual {
+			if info, statErr := entry.Info(); statErr == nil && now.Sub(info.ModTime()) < orphanWorktreeGracePeriod {
+				return "", nil
+			}
+		}
+		reason = cleanupOrphaned
+	case cfg.DeleteMerged && e.isWorktreeMergedIntoDefault(ctx, commonDir, head, branch, defaultBranchCache):
+		reason = cleanupMerged
+	case len(linked) > 0 && cfg.DeleteInactive:
+		// Only remove inactive worktrees that are still on their managed shoal/<name> branch
+		// or detached HEAD so a custom branch switched to in the Git panel is never silently dropped.
+		if branch == "" || branch == "shoal/"+wtName {
+			latest := latestSessionActivity(linked)
+			if !latest.IsZero() && latest.Before(inactiveCutoff) {
+				reason = cleanupInactive
+			}
+		}
+	}
+	if reason == cleanupNone {
+		return "", nil
+	}
+
+	// Re-query DB right before removal and close any idle hot subprocesses to prevent TOCTOU
+	// races with concurrent CreateSession / StartTurn and avoid Windows directory handle locks.
+	if e.isWorktreePinned(canonicalDir) {
+		result.SkippedActive++
+		return "", nil
+	}
+	freshLinked, err := e.sessionLocationRefsForPath(canonicalDir, refAliases...)
+	if err != nil {
+		return "", err
+	}
+	if reason == cleanupOrphaned && len(freshLinked) > 0 {
+		return "", nil
+	}
+	if reason == cleanupInactive {
+		latest := latestSessionActivity(freshLinked)
+		if latest.IsZero() || !latest.Before(inactiveCutoff) {
+			return "", nil
+		}
+	}
+	if hasActiveTurnRef(freshLinked) {
+		result.SkippedActive++
+		return "", nil
+	}
+
+	dirty := e.isWorktreeDirty(ctx, canonicalDir, gitDir)
+	// Never silently discard uncommitted work on merged/inactive sweeps;
+	// KeepDirtyWorktrees=false only relaxes the guard for orphaned/deleted sessions.
+	if dirty && (cfg.KeepDirtyWorktrees || reason != cleanupOrphaned) {
+		result.SkippedDirty++
+		return "", nil
+	}
+
+	// Close any idle warm subprocesses bound to this worktree before removing the directory.
+	if hadActive := e.closeIdleLiveSessions(sessionIDsOf(freshLinked)); hadActive {
+		result.SkippedActive++
+		return "", nil
+	}
+	// Final pin check after releasing liveMu in case StartTurn/CreateSession raced in.
+	if e.isWorktreePinned(canonicalDir) {
+		result.SkippedActive++
+		return "", nil
+	}
+
+	if err := e.removeManagedWorktree(ctx, commonDir, canonicalDir, branch, head, reason); err != nil {
+		slog.Warn("worktree cleanup removal skipped", "error", err)
+		return "", nil
+	}
+	result.Removed++
+	return commonDir, nil
 }
 
 // scheduleDeletedSessionCleanup removes Shoal-managed worktrees (and empty scratch dirs) belonging
@@ -339,21 +495,10 @@ func (e *Engine) cleanupDeletedSessionCWDs(cwds []string, worktrees bool) {
 	if len(cwds) == 0 || e.baseCtx.Err() != nil {
 		return
 	}
-	e.cleanupMu.Lock()
-	defer e.cleanupMu.Unlock()
-
-	if e.baseCtx.Err() != nil {
-		return
-	}
 	cfg, err := e.WorktreeCleanupSettings()
 	if err != nil {
 		return
 	}
-	refs, err := e.store.ListSessionLocationRefs()
-	if err != nil {
-		return
-	}
-	refsByPath := indexSessionLocationRefs(refs)
 
 	ctx, cancel := context.WithTimeout(e.baseCtx, 15*time.Second)
 	defer cancel()
@@ -361,7 +506,7 @@ func (e *Engine) cleanupDeletedSessionCWDs(cwds []string, worktrees bool) {
 	prunedRepos := make(map[string]struct{})
 	seen := make(map[string]struct{}, len(cwds))
 	for _, raw := range cwds {
-		if raw == "" {
+		if raw == "" || ctx.Err() != nil {
 			continue
 		}
 		if canonicalScratch, ok := e.managedScratchDir(raw); ok {
@@ -370,10 +515,14 @@ func (e *Engine) cleanupDeletedSessionCWDs(cwds []string, worktrees bool) {
 				continue
 			}
 			seen[key] = struct{}{}
-			if len(refsByPath[key]) == 0 {
-				// Only removes empty scratch directories; never deletes user files.
-				_ = os.Remove(canonicalScratch)
-			}
+			func() {
+				unlock := e.worktreeLocks.lockKey(key)
+				defer unlock()
+				if refs, err := e.sessionLocationRefsForPath(canonicalScratch, raw); err == nil && len(refs) == 0 {
+					// Only removes empty scratch directories; never deletes user files.
+					_ = os.Remove(canonicalScratch)
+				}
+			}()
 			continue
 		}
 
@@ -389,37 +538,49 @@ func (e *Engine) cleanupDeletedSessionCWDs(cwds []string, worktrees bool) {
 			continue
 		}
 		seen[key] = struct{}{}
-		if e.isWorktreePinned(canonicalDir) || len(refsByPath[key]) > 0 {
-			continue
+		if commonDir := e.cleanupDeletedWorktreeCandidate(ctx, cfg, key, canonicalDir, raw); commonDir != "" {
+			prunedRepos[commonDir] = struct{}{}
 		}
-
-		commonDir, gitDir, head, branch, gitOK := e.worktreeGitInfo(ctx, canonicalDir)
-		if !gitOK {
-			_ = os.Remove(canonicalDir)
-			continue
-		}
-		if e.isWorktreeKept(gitDir) {
-			continue
-		}
-		if cfg.KeepDirtyWorktrees && e.isWorktreeDirty(ctx, canonicalDir, gitDir) {
-			continue
-		}
-		// Re-check refs and pins right before removal.
-		if e.isWorktreePinned(canonicalDir) {
-			continue
-		}
-		if freshRefs, err := e.store.ListSessionLocationRefs(); err != nil || len(indexSessionLocationRefs(freshRefs)[key]) > 0 {
-			continue
-		}
-		if err := e.removeManagedWorktree(ctx, commonDir, canonicalDir, branch, head, cleanupOrphaned); err != nil {
-			slog.Warn("delete-session worktree cleanup skipped", "error", err)
-			continue
-		}
-		prunedRepos[commonDir] = struct{}{}
 	}
 	for commonDir := range prunedRepos {
 		e.pruneRepoWorktrees(ctx, commonDir)
 	}
+}
+
+func (e *Engine) cleanupDeletedWorktreeCandidate(ctx context.Context, cfg protocol.WorktreeCleanupSettings, key, canonicalDir, raw string) string {
+	unlock := e.worktreeLocks.lockKey(key)
+	defer unlock()
+
+	if ctx.Err() != nil || e.isWorktreePinned(canonicalDir) {
+		return ""
+	}
+	if refs, err := e.sessionLocationRefsForPath(canonicalDir, raw); err != nil || len(refs) > 0 {
+		return ""
+	}
+
+	commonDir, gitDir, head, branch, gitOK := e.worktreeGitInfo(ctx, canonicalDir)
+	if !gitOK {
+		_ = os.Remove(canonicalDir)
+		return ""
+	}
+	if e.isWorktreeKept(gitDir) {
+		return ""
+	}
+	if cfg.KeepDirtyWorktrees && e.isWorktreeDirty(ctx, canonicalDir, gitDir) {
+		return ""
+	}
+	// Re-check refs and pins right before removal.
+	if e.isWorktreePinned(canonicalDir) {
+		return ""
+	}
+	if freshRefs, err := e.sessionLocationRefsForPath(canonicalDir, raw); err != nil || len(freshRefs) > 0 {
+		return ""
+	}
+	if err := e.removeManagedWorktree(ctx, commonDir, canonicalDir, branch, head, cleanupOrphaned); err != nil {
+		slog.Warn("delete-session worktree cleanup skipped", "error", err)
+		return ""
+	}
+	return commonDir
 }
 
 // ensureManagedWorktreeReady restores an inactive Shoal-managed worktree from its preserved
@@ -447,8 +608,11 @@ func (e *Engine) ensureManagedWorktreeReady(ctx context.Context, workspaceRoot s
 		return nil
 	}
 
-	e.cleanupMu.Lock()
-	defer e.cleanupMu.Unlock()
+	unlock := e.worktreeLocks.lockPath(targetDir)
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if info, err := os.Lstat(targetDir); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
@@ -649,43 +813,48 @@ func (e *Engine) worktreeGitInfo(ctx context.Context, wtDir string) (commonDir, 
 		return cmd, nil
 	}
 
-	resolveRevParse := func(flag string) (string, bool) {
-		cmd, err := gitWithCeiling("-C", wtDir, "rev-parse", "--path-format=absolute", flag)
+	resolveRevParsePaths := func() (topLevel, gitDir, commonDir string, ok bool) {
+		parse := func(out []byte) (string, string, string, bool) {
+			trimmed := strings.TrimRight(string(out), "\r\n")
+			lines := strings.Split(trimmed, "\n")
+			if len(lines) != 3 {
+				return "", "", "", false
+			}
+			for i := range lines {
+				val := strings.TrimRight(lines[i], "\r")
+				if val == "" {
+					return "", "", "", false
+				}
+				if !filepath.IsAbs(val) {
+					val = filepath.Join(wtDir, val)
+				}
+				lines[i] = filepath.Clean(val)
+			}
+			return lines[0], lines[1], lines[2], true
+		}
+
+		cmd, err := gitWithCeiling("-C", wtDir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 		if err != nil {
-			return "", false
+			return "", "", "", false
 		}
 		out, err := cmd.Output()
 		if err != nil {
 			// Older Git fallback (< 2.31) without --path-format=absolute.
-			cmd2, err2 := gitWithCeiling("-C", wtDir, "rev-parse", flag)
+			cmd2, err2 := gitWithCeiling("-C", wtDir, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
 			if err2 != nil {
-				return "", false
+				return "", "", "", false
 			}
 			out, err = cmd2.Output()
 			if err != nil {
-				return "", false
+				return "", "", "", false
 			}
 		}
-		val := strings.TrimSpace(string(out))
-		if val == "" {
-			return "", false
-		}
-		if !filepath.IsAbs(val) {
-			val = filepath.Join(wtDir, val)
-		}
-		return filepath.Clean(val), true
+		return parse(out)
 	}
 
-	topLevel, ok := resolveRevParse("--show-toplevel")
+	var topLevel string
+	topLevel, gitDir, commonDir, ok = resolveRevParsePaths()
 	if !ok || canonicalPathKey(topLevel) != canonicalPathKey(wtDir) {
-		return "", "", "", "", false
-	}
-	gitDir, ok = resolveRevParse("--git-dir")
-	if !ok {
-		return "", "", "", "", false
-	}
-	commonDir, ok = resolveRevParse("--git-common-dir")
-	if !ok {
 		return "", "", "", "", false
 	}
 	// Linked worktree git-dir (.git/worktrees/<name>) must be distinct from git-common-dir (.git).
@@ -729,6 +898,7 @@ func (e *Engine) isWorktreeDirty(ctx context.Context, wtDir, gitDir string) bool
 }
 
 func (e *Engine) defaultBranchRef(ctx context.Context, commonDir string) (ref, short string) {
+	e.cleanupDefaultBranchLookups.Add(1)
 	if cmd, err := e.safeGitCmd(ctx, "--git-dir", commonDir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
 		if out, err := cmd.Output(); err == nil {
 			if r := strings.TrimSpace(string(out)); r != "" {
@@ -767,7 +937,20 @@ func (e *Engine) recordedShoalBase(ctx context.Context, commonDir, branch string
 	return strings.TrimSpace(string(out))
 }
 
-func (e *Engine) isWorktreeMergedIntoDefault(ctx context.Context, commonDir, head, branch string) bool {
+func (e *Engine) cachedDefaultBranchRef(ctx context.Context, commonDir string, cache map[string]cachedDefaultBranch) (ref, short string) {
+	if cache == nil {
+		return e.defaultBranchRef(ctx, commonDir)
+	}
+	key := canonicalPathKey(commonDir)
+	if entry, ok := cache[key]; ok {
+		return entry.ref, entry.short
+	}
+	ref, short = e.defaultBranchRef(ctx, commonDir)
+	cache[key] = cachedDefaultBranch{ref: ref, short: short}
+	return ref, short
+}
+
+func (e *Engine) isWorktreeMergedIntoDefault(ctx context.Context, commonDir, head, branch string, defaultBranchCache map[string]cachedDefaultBranch) bool {
 	// Strictly fail-closed: only Shoal-managed branches with a recorded base commit and at least
 	// one new commit since creation can be considered merged into the default branch.
 	if head == "" || !strings.HasPrefix(branch, "shoal/") {
@@ -777,7 +960,7 @@ func (e *Engine) isWorktreeMergedIntoDefault(ctx context.Context, commonDir, hea
 	if base == "" || base == head {
 		return false
 	}
-	defaultRef, defaultShort := e.defaultBranchRef(ctx, commonDir)
+	defaultRef, defaultShort := e.cachedDefaultBranchRef(ctx, commonDir, defaultBranchCache)
 	if defaultRef == "" || branch == defaultShort {
 		return false
 	}
@@ -894,10 +1077,11 @@ func (e *Engine) keepWorktrees(ctx context.Context, paths []string) (marks []str
 
 // removeDeletedWorktree removes one worktree of a deleted session tree, uncommitted
 // changes included, as the user confirmed, and deletes its fully merged shoal/
-// branch unless keepBranch is set. The pins and references are read right before
-// the removal, as the cleanup sweep does: a session that began working in the
-// worktree meanwhile, or a turn pinning it, keeps it, and a worktree that is not a
-// checkout of the tree's project stays as well. Each case is reported.
+// branch unless keepBranch is set. The caller must hold the worktree path lock for
+// target. The pins and references are read right before the removal, as the cleanup
+// sweep does: a session that began working in the worktree meanwhile, or a turn
+// pinning it, keeps it, and a worktree that is not a checkout of the tree's project
+// stays as well. Each case is reported.
 func (e *Engine) removeDeletedWorktree(ctx context.Context, root, target string, keepBranch bool) protocol.WorktreeRemoval {
 	dir := filepath.Clean(target)
 	canonicalDir, _, managed := e.managedWorktreeDir(dir)
@@ -922,12 +1106,12 @@ func (e *Engine) removeDeletedWorktree(ctx context.Context, root, target string,
 		removal.Skipped = protocol.WorktreeSkipPinned
 		return removal
 	}
-	refs, err := e.store.ListSessionLocationRefs()
+	refs, err := e.sessionLocationRefsForPath(canonicalDir, dir)
 	if err != nil {
 		removal.Error = err.Error()
 		return removal
 	}
-	if len(indexSessionLocationRefs(refs)[canonicalPathKey(canonicalDir)]) > 0 {
+	if len(refs) > 0 {
 		removal.Skipped = protocol.WorktreeSkipShared
 		return removal
 	}
@@ -1018,6 +1202,10 @@ func canonicalPathKey(p string) string {
 	}
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		clean = resolved
+	} else if errors.Is(err, os.ErrNotExist) {
+		if resolvedParent, pErr := filepath.EvalSymlinks(filepath.Dir(clean)); pErr == nil {
+			clean = filepath.Join(resolvedParent, filepath.Base(clean))
+		}
 	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		return strings.ToLower(clean)
