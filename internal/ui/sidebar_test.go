@@ -322,7 +322,7 @@ func TestSidebarDeleteMainWindowSideChatKeepsActiveUntilFallback(t *testing.T) {
 	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
 	settleFrames(tt)
-	a.selectSession(side.Key(), false)
+	selectSessionAndWait(t, tt, a, side.Key(), false)
 	sess := a.activeSess.Peek()
 	sess.Draft = ""
 	a.activeSess.Set(sess)
@@ -1312,14 +1312,13 @@ func TestSidebarErrorBadgeClearsOnViewAndSurvivesOtherSessionActivity(t *testing
 	}
 
 	// 3. Clicking/opening session A acknowledges the error immediately without needing a retry.
-	a.selectSession(sessA.Key(), false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, a, sessA.Key(), false)
 	if !tt.HasText("31分") {
 		t.Fatalf("expected viewing failed session A to clear its error badge and restore elapsed time; texts=%q", tt.Texts())
 	}
 
 	// 4. Switching back to session B keeps the acknowledged error cleared.
-	a.selectSession(sessB.Key(), false)
+	selectSessionAndWait(t, tt, a, sessB.Key(), false)
 	a.sessionsByH.Set(map[string][]client.Session{
 		host: {
 			a.normalizeVisibleSessionError(idleB),
@@ -1406,6 +1405,9 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	if err := tt.Click(chipLabel); err != nil {
 		t.Fatalf("click mention chip: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "mention target selected", func() bool {
+		return a.activeKey.Peek() == target.Key()
+	})
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
 
@@ -1420,7 +1422,7 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	}
 
 	// 2. Non-Activity mode with ShowArchived=false and collapsed archived shelf -> enables ShowArchived and opens shelf.
-	a.selectSession(activeBefore, false)
+	selectSessionAndWait(t, tt, a, activeBefore, false)
 	p := a.sidebarPrefs.Peek()
 	p.Recent = false
 	p.ShowArchived = false
@@ -1432,6 +1434,9 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 		t.Fatalf("expected target %q hidden when ShowArchived=false", target.Title)
 	}
 	a.openAndRevealSession(target.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "reveal archived target", func() bool {
+		return a.activeKey.Peek() == target.Key()
+	})
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
 	p = a.sidebarPrefs.Peek()
@@ -1443,7 +1448,7 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	}
 
 	// 3. Snoozed session with collapsed "已休眠" shelf -> auto-opens "sleep" shelf.
-	a.selectSession(activeBefore, false)
+	selectSessionAndWait(t, tt, a, activeBefore, false)
 	a.placeSession(target.Key(), "")
 	a.snooze(target.Key(), time.Now().Add(time.Hour))
 	p = a.sidebarPrefs.Peek()
@@ -1456,6 +1461,9 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 		t.Fatalf("expected snoozed target %q hidden while sleep shelf is collapsed", target.Title)
 	}
 	a.openAndRevealSession(target.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "reveal snoozed target", func() bool {
+		return a.activeKey.Peek() == target.Key()
+	})
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
 	if !slices.Contains(a.sidebarPrefs.Peek().OpenShelves, "sleep") {
@@ -1466,7 +1474,7 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	}
 
 	// 4. Grouped mode: folded heading + folded project + folded device + mismatched project filter -> clears filter and unfolds all ancestors.
-	a.selectSession(activeBefore, false)
+	selectSessionAndWait(t, tt, a, activeBefore, false)
 	a.snooze(target.Key(), time.Time{})
 	p = a.sidebarPrefs.Peek()
 	p.Recent = false
@@ -1487,6 +1495,9 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 		t.Fatalf("expected filtered/folded target %q to be hidden", target.Title)
 	}
 	a.openAndRevealSession(target.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "reveal grouped target", func() bool {
+		return a.activeKey.Peek() == target.Key()
+	})
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
 	p = a.sidebarPrefs.Peek()
@@ -1501,7 +1512,7 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	}
 
 	// 5. Folded custom section and folded pinned group -> unfolds them.
-	a.selectSession(activeBefore, false)
+	selectSessionAndWait(t, tt, a, activeBefore, false)
 	p = a.sidebarPrefs.Peek()
 	p.ShowFilter = false
 	p.Sections = []client.SidebarSection{{Name: "评审", Sessions: []client.SessionKey{target.Key()}}}
@@ -1513,6 +1524,9 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 		t.Fatalf("expected custom-section target %q hidden while folded", target.Title)
 	}
 	a.openAndRevealSession(target.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "reveal custom-section target", func() bool {
+		return a.activeKey.Peek() == target.Key()
+	})
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
 	if slices.Contains(a.sidebarPrefs.Peek().Folded, client.SidebarGroupKey{Section: "custom:评审"}) {
@@ -1523,7 +1537,7 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	}
 
 	// 6. Working shelf in Activity mode: collapsed "进行中" shelf -> auto-opens "working" shelf.
-	a.selectSession(activeBefore, false)
+	selectSessionAndWait(t, tt, a, activeBefore, false)
 	byHost := make(map[string][]client.Session, len(a.sessionsByH.Peek()))
 	for hID, list := range a.sessionsByH.Peek() {
 		cloned := slices.Clone(list)
@@ -1551,6 +1565,9 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 		t.Fatalf("expected working target %q hidden while working shelf is collapsed", target.Title)
 	}
 	a.openAndRevealSession(target.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "reveal working target", func() bool {
+		return a.activeKey.Peek() == target.Key()
+	})
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
 	if !slices.Contains(a.sidebarPrefs.Peek().OpenShelves, "working") {
@@ -1748,9 +1765,10 @@ func TestHistoryRestoresDraftSettingsAndBranches(t *testing.T) {
 		t.Fatal("draft lost")
 	}
 	back()
-	if a.activeKey.Peek() != first {
-		t.Fatal("session not restored")
-	}
+	waitForUI(t, tt, 2*time.Second, "session restored via Back", func() bool {
+		return a.activeKey.Peek() == first
+	})
+	settleFrames(tt)
 	if err := tt.Click("前进"); err != nil {
 		t.Fatal(err)
 	}
@@ -1758,7 +1776,7 @@ func TestHistoryRestoresDraftSettingsAndBranches(t *testing.T) {
 	if a.draft.Peek() != "待发送的消息" {
 		t.Fatal("forward lost draft")
 	}
-	a.selectSession(first, false)
+	selectSessionAndWait(t, tt, a, first, false)
 	if len(a.sidebarForward) != 0 {
 		t.Fatal("forward branch retained")
 	}
@@ -1790,16 +1808,20 @@ func TestHistorySkipsDuplicateAndRestoresDraftShortcut(t *testing.T) {
 	}
 	a.sidebarBack = append(a.sidebarBack, a.currentRoute())
 	back()
-	if a.activeKey.Peek() != first {
-		t.Fatal("duplicate history entry blocked the session behind the draft")
-	}
+	waitForUI(t, tt, 2*time.Second, "session behind duplicate draft", func() bool {
+		return a.activeKey.Peek() == first
+	})
+	settleFrames(tt)
 	a.createSession(first.HostID, "", false)
 	if a.draft.Peek() != "第二份草稿" {
 		t.Fatalf("draft not restored after leaving settings history: %q", a.draft.Peek())
 	}
 	a.locationMenuOpen.Set(true)
 	back()
-	if a.activeKey.Peek() != first || a.locationMenuOpen.Peek() {
+	waitForUI(t, tt, 2*time.Second, "session restored without draft location picker", func() bool {
+		return a.activeKey.Peek() == first
+	})
+	if a.locationMenuOpen.Peek() {
 		t.Fatal("session restored with draft location picker")
 	}
 }
@@ -1818,7 +1840,7 @@ func TestNewSessionDraftRestoredOnReenter(t *testing.T) {
 	a.model.Set("gpt-5.4-mini")
 	a.permission.Set(string(client.PermWorkspaceWrite))
 	a.reasoningEffort.Set(1)
-	a.selectSession(first, false)
+	selectSessionAndWait(t, tt, a, first, false)
 	if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 {
 		t.Fatal("leaving the draft left it in the session's composer")
 	}
@@ -1831,9 +1853,9 @@ func TestNewSessionDraftRestoredOnReenter(t *testing.T) {
 	}
 	// The re-entered draft is the one already in history, so one back reaches the session.
 	a.stepSidebar(&a.sidebarBack, &a.sidebarForward)
-	if a.activeKey.Peek() != first {
-		t.Fatalf("back from the re-entered draft landed on %+v, want %+v", a.activeKey.Peek(), first)
-	}
+	waitForUI(t, tt, 2*time.Second, "back from re-entered draft", func() bool {
+		return a.activeKey.Peek() == first
+	})
 }
 
 func TestNewSessionDraftKeptPerHost(t *testing.T) {
@@ -2587,6 +2609,9 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if err := tt.Click(firstIdleLabel); err != nil {
 		t.Fatalf("open first idle session: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "first idle session mounted", func() bool {
+		return a.activeKey.Peek().SessionID == "sess-codex-stream"
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	firstIdleKey := a.activeKey.Peek()
@@ -2626,11 +2651,11 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if err := tt.Click(secondIdleLabel); err != nil {
 		t.Fatalf("click second idle session: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "second idle session mounted", func() bool {
+		return a.activeKey.Peek() != firstIdleKey
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
-	if a.activeKey.Peek() == firstIdleKey {
-		t.Fatal("expected active session to change")
-	}
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
 		t.Fatalf("expected 1 draft badge on inactive first idle row after switch, got %d", got)
 	}
@@ -2659,6 +2684,9 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if err := tt.Click(firstIdleLabel); err != nil {
 		t.Fatalf("click first idle session back: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "first idle session restored", func() bool {
+		return a.activeKey.Peek() == firstIdleKey
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	a.draft.Set("")
@@ -2679,6 +2707,9 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if err := tt.Click(secondIdleLabel); err != nil {
 		t.Fatalf("switch away with attachment draft: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "switched away with attachment draft", func() bool {
+		return a.activeKey.Peek() != firstIdleKey
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
@@ -2687,6 +2718,9 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if err := tt.Click(firstIdleLabel); err != nil {
 		t.Fatalf("switch back to clear attachment draft: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "switch back to clear attachment draft", func() bool {
+		return a.activeKey.Peek() == firstIdleKey
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	a.compose.files.Set(nil)
@@ -2704,6 +2738,9 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if err := tt.Click(approvalRowLabel); err != nil {
 		t.Fatalf("switch away to approval row with chat-mention draft: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "switch away to approval row", func() bool {
+		return a.activeKey.Peek() != firstIdleKey
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
@@ -2721,6 +2758,9 @@ func TestSidebarDraftBadgeLifecycle(t *testing.T) {
 	if err := tt.Click(firstIdleLabel); err != nil {
 		t.Fatalf("switch back to clear chat-mention draft: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "switch back to clear chat-mention draft", func() bool {
+		return a.activeKey.Peek() == firstIdleKey
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	a.compose.chats.Set(nil)
@@ -2762,20 +2802,17 @@ func TestSidebarDraftBadgePreloadedAndAsyncClear(t *testing.T) {
 	}
 
 	// Clearing the preloaded draft and switching away must not fall back to stale sessionsByH.
-	a.selectSession(preloadedKey, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, a, preloadedKey, false)
 	a.draft.Set("")
 	settleFrames(tt)
 	firstKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}
-	a.selectSession(firstKey, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, a, firstKey, false)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 0 {
 		t.Fatalf("cleared preloaded draft reappeared after switching away: got %d", got)
 	}
 
 	// Async send completion while on another session clears the original row's draft badge.
-	a.selectSession(preloadedKey, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, a, preloadedKey, false)
 	a.draft.Set("异步发送中的草稿")
 	settleFrames(tt)
 	a.sendMessage()
@@ -2783,8 +2820,7 @@ func TestSidebarDraftBadgePreloadedAndAsyncClear(t *testing.T) {
 	if c.sendDone == nil {
 		t.Fatal("expected deferred async send")
 	}
-	a.selectSession(firstKey, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, a, firstKey, false)
 	if got := countTextOccurrences(tt.Texts(), "草稿"); got != 1 {
 		t.Fatalf("expected draft badge while async send in flight, got %d", got)
 	}
@@ -2875,6 +2911,9 @@ func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
 		if err := tt.Click(rowLabel); err != nil {
 			t.Fatalf("open mobile session: %v", err)
 		}
+		waitForUI(t, tt, 2*time.Second, "mobile session opened", func() bool {
+			return a.router.Path() != "/hosts"
+		})
 		tt.Advance(400 * time.Millisecond)
 		settleFrames(tt)
 
@@ -2921,6 +2960,9 @@ func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
 		if err := tt.Click(rowLabel); err != nil {
 			t.Fatalf("reopen mobile session: %v", err)
 		}
+		waitForUI(t, tt, 2*time.Second, "mobile session reopened", func() bool {
+			return a.router.Path() != "/hosts"
+		})
 		tt.Advance(400 * time.Millisecond)
 		settleFrames(tt)
 		a.draft.Set("")
@@ -3240,6 +3282,9 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	if err := tt.Click(rowCodex); err != nil {
 		t.Fatalf("open codex session: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "codex session opened", func() bool {
+		return a.activeKey.Peek().SessionID == "sess-codex-stream"
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	if hasUnreadDot(tt, LangZH, titleCodex) {
@@ -3288,6 +3333,9 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	if err := tt.Click(rowCodex); err != nil {
 		t.Fatalf("switch to codex: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "switch to codex", func() bool {
+		return a.activeKey.Peek().SessionID == "sess-codex-stream"
+	})
 	settleFrames(tt)
 	longBefore, _ := findSessionInList(a.sessionsByH.Peek()[keyLong.HostID], keyLong.SessionID)
 	bgTurns := len(longBefore.TurnTimings)
@@ -3311,6 +3359,9 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	if err := tt.Click(rowLong); err != nil {
 		t.Fatalf("switch back to long: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "switch back to long", func() bool {
+		return a.activeKey.Peek() == keyLong
+	})
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	if hasUnreadDot(tt, LangZH, titleLong) {
@@ -3644,6 +3695,9 @@ func TestSidebarUnreadNarrowAndMobileLayout(t *testing.T) {
 		if err := tt.Click(rowLabel); err != nil {
 			t.Fatalf("open mobile session: %v", err)
 		}
+		waitForUI(t, tt, 2*time.Second, "mobile session opened", func() bool {
+			return a.router.Path() != "/hosts"
+		})
 		tt.Advance(400 * time.Millisecond)
 		settleFrames(tt)
 		if err := tt.Click("返回"); err != nil {

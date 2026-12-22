@@ -258,10 +258,11 @@ func (a *App) selectFallbackHostAfterRemoval(removedHostID string, keepSavedWhen
 		a.activeHost.Set(next.ID)
 		a.syncDefaultProviderForHost(next)
 		if target, restored, ok := a.pickBootstrapSession(next.ID); ok {
-			a.selectSessionWithoutHistory(target, false)
-			if restored && a.activeKey.Peek() == target {
-				a.revealSessionInSidebar(target)
+			var onMounted func()
+			if restored {
+				onMounted = func() { a.revealSessionInSidebar(target) }
 			}
+			a.selectSessionWithoutHistoryWithCallback(target, false, onMounted)
 			return
 		}
 		a.clearActiveSession()
@@ -303,10 +304,9 @@ func (a *App) startLocalEngineNow() {
 				}
 				if a.pendingRestore.HostID == h.ID && a.pendingRestore.SessionID != "" && !a.userDraftModified(a.activeKey.Peek()) {
 					if target, restored, ok := a.pickBootstrapSession(h.ID); ok && restored {
-						a.selectSessionWithoutHistory(target, false)
-						if a.activeKey.Peek() == target {
+						a.selectSessionWithoutHistoryWithCallback(target, false, func() {
 							a.revealSessionInSidebar(target)
-						}
+						})
 						break
 					}
 				}
@@ -314,10 +314,11 @@ func (a *App) startLocalEngineNow() {
 					a.activeHost.Set(h.ID)
 					a.syncDefaultProviderForHost(h)
 					if target, restored, ok := a.pickBootstrapSession(h.ID); ok {
-						a.selectSessionWithoutHistory(target, false)
-						if restored && a.activeKey.Peek() == target {
-							a.revealSessionInSidebar(target)
+						var onMounted func()
+						if restored {
+							onMounted = func() { a.revealSessionInSidebar(target) }
 						}
+						a.selectSessionWithoutHistoryWithCallback(target, false, onMounted)
 					} else if a.pendingRestore.SessionID == "" {
 						a.beginDefaultDraft(h)
 					}
