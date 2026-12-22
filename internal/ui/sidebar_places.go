@@ -1114,10 +1114,9 @@ func (a *App) cancelSidebarScroll() {
 
 // openAndRevealSession selects a session and ensures its containing sidebar shelf or group is unfolded.
 func (a *App) openAndRevealSession(key client.SessionKey, pushMobile bool) {
-	a.selectSession(key, pushMobile)
-	if a.activeKey.Peek() == key {
+	a.selectSessionWithCallback(key, pushMobile, func() {
 		a.revealSessionInSidebar(key)
-	}
+	})
 }
 
 // revealSessionInSidebar unfolds any collapsed shelf, heading, group, or hidden archive/filter

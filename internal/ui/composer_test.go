@@ -631,6 +631,9 @@ func TestComposerQueueControlsAbovePhoneKeyboard(t *testing.T) {
 	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
 		t.Fatalf("open session on mobile: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "mobile session opened", func() bool {
+		return a.router.Path() != "/hosts"
+	})
 	settleFrames(tt)
 	a.setTranscriptRows(tallTranscriptRows(1, 2))
 	sess := a.activeSess.Peek()
@@ -1133,6 +1136,9 @@ func TestContextMeterTouch(t *testing.T) {
 	if err := tt.Click("原生界面主题与自适应布局 · claude · 待审批"); err != nil {
 		t.Fatalf("open session on mobile: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "mobile session opened", func() bool {
+		return a.router.Path() != "/hosts"
+	})
 	settleFrames(tt)
 	n := int64(14399)
 	sess := a.activeSess.Peek()
