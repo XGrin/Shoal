@@ -46,6 +46,8 @@ func (e *Engine) sessionTools(currentSessionID string) *harness.SessionTools {
 				return e.callGitHubTool(ctx, currentSessionID, name, args)
 			case "shoal_suggest_title":
 				return e.suggestTitle(currentSessionID, args)
+			case "shoal_plan_update":
+				return e.callPlanUpdate(currentSessionID, args)
 			case "shoal_sessions_list":
 				return e.callSessionsList(currentSessionID, args)
 			case "shoal_sessions_search":
@@ -57,6 +59,55 @@ func (e *Engine) sessionTools(currentSessionID string) *harness.SessionTools {
 			}
 		},
 	}
+}
+
+func (e *Engine) recordPlanUpdate(sessionID, turnID string, plan protocol.Plan) error {
+	committed, err := e.store.RecordPlanUpdate(sessionID, turnID, plan)
+	if err != nil {
+		return err
+	}
+	e.publish(committed)
+	return nil
+}
+
+func (e *Engine) callPlanUpdate(sessionID string, raw json.RawMessage) (string, error) {
+	var req struct {
+		Explanation string `json:"explanation"`
+		Steps       []struct {
+			Step   string `json:"step"`
+			Status string `json:"status"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	if req.Steps == nil {
+		return "", errors.New("steps is required")
+	}
+	plan := protocol.Plan{
+		Explanation: strings.TrimSpace(req.Explanation),
+		Steps:       make([]protocol.PlanStep, 0, len(req.Steps)),
+	}
+	for _, st := range req.Steps {
+		label := strings.TrimSpace(st.Step)
+		if label == "" {
+			continue
+		}
+		plan.Steps = append(plan.Steps, protocol.PlanStep{
+			Step:   label,
+			Status: protocol.NormalizePlanStepStatus(st.Status),
+		})
+	}
+	if err := e.recordPlanUpdate(sessionID, "", plan); err != nil {
+		return "", err
+	}
+	done, total := plan.Counts()
+	out, err := json.Marshal(map[string]any{
+		"ok":        true,
+		"completed": done,
+		"total":     total,
+	})
+	return string(out), err
 }
 
 func (e *Engine) callGitHubTool(ctx context.Context, sessionID, name string, args json.RawMessage) (string, error) {

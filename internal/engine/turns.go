@@ -721,6 +721,14 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			}
 			e.publish(committed)
 
+		case harness.EventPlanUpdated:
+			if ev.Plan == nil {
+				continue
+			}
+			if err := e.recordPlanUpdate(ls.sessionID, turnID, *ev.Plan); err != nil && !errors.Is(err, storage.ErrNotFound) {
+				slog.Error("save plan update", "error", err)
+			}
+
 		case harness.EventThinkingDelta:
 			if turnID == "" || ev.Text == "" {
 				continue

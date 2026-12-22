@@ -818,10 +818,13 @@ func (a *App) replaceActivityGroups(groups map[string]*activityGroup) {
 func (a *App) displayRows() []*transcriptRow {
 	rows := a.rows.Get()
 	sess := a.activeSess.Get()
+	a.planDismissRev.Get()
+	planActive := a.activePlanVisible(sess)
 	out := make([]*transcriptRow, 0, len(rows)+2)
 	if a.hasMoreItems.Get() && len(rows) > 0 {
 		out = append(out, a.loadEarlierRow)
 	}
+	emittedGroups := make(map[*activityGroup]bool)
 	for _, row := range rows {
 		if dg := row.delGroup; dg != nil {
 			if list := dg.members.Peek(); len(list) > 0 && row == list[0] {
@@ -830,7 +833,14 @@ func (a *App) displayRows() []*transcriptRow {
 			continue
 		}
 		if group := row.group; group != nil {
-			if list := group.members.Peek(); len(list) > 0 && row == list[0] {
+			if planActive && row.kind == client.ItemToolCall && row.tool != nil {
+				tc := row.tool.Get()
+				if isPlanUpdateTool(tc.Name) && tc.Status != client.ToolFailed {
+					continue
+				}
+			}
+			if !emittedGroups[group] {
+				emittedGroups[group] = true
 				out = append(out, group.header)
 			}
 			if !group.open(sess, a.shellApp().appPrefs.Get().AutoCollapseSteps) && !group.folding.Get() {

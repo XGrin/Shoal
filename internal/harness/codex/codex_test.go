@@ -432,10 +432,67 @@ func TestCodexToolSchemasAndDynamicSessionToolDispatch(t *testing.T) {
 	}
 	want := []string{
 		"shoal_subagents_start", "shoal_subagents_start_many", "shoal_models_list", "shoal_agents_list",
-		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_github_link", "shoal_github_read", "shoal_github_unlink", "shoal_suggest_title",
+		"shoal_sessions_list", "shoal_sessions_search", "shoal_sessions_read", "shoal_github_link", "shoal_github_read", "shoal_github_unlink", "shoal_suggest_title", "shoal_plan_update",
 	}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("tool names = %v, want %v", names, want)
+	}
+}
+
+func TestCodexPlanAndTodoListNormalization(t *testing.T) {
+	s := &session{
+		threadID:        "thread-1",
+		events:          make(chan harness.Event, 8),
+		completedItems:  make(map[string]struct{}),
+		startedThinking: make(map[string]bool),
+		completedTurns:  make(map[string]struct{}),
+	}
+
+	// 1. turn/plan/updated notification
+	s.handleNotification("turn/plan/updated", json.RawMessage(`{
+		"threadId": "thread-1",
+		"turnId": "turn-1",
+		"explanation": "Executing migration",
+		"plan": [
+			{"step": "Inspect schema", "status": "completed"},
+			{"step": "Normalize events", "status": "inProgress"},
+			{"step": "Run tests", "status": "pending"}
+		]
+	}`))
+	ev := <-s.events
+	if ev.Kind != harness.EventPlanUpdated || ev.Plan == nil {
+		t.Fatalf("expected EventPlanUpdated, got %+v", ev)
+	}
+	if ev.Plan.Explanation != "Executing migration" || len(ev.Plan.Steps) != 3 {
+		t.Fatalf("unexpected plan: %+v", ev.Plan)
+	}
+	if ev.Plan.Steps[0].Status != protocol.PlanStepCompleted ||
+		ev.Plan.Steps[1].Status != protocol.PlanStepInProgress ||
+		ev.Plan.Steps[2].Status != protocol.PlanStepPending {
+		t.Fatalf("unexpected step statuses: %+v", ev.Plan.Steps)
+	}
+
+	// 2. todoList item notification
+	s.handleNotification("item/completed", json.RawMessage(`{
+		"threadId": "thread-1",
+		"item": {
+			"id": "todo-1",
+			"type": "todoList",
+			"items": [
+				{"text": "Inspect schema", "completed": true},
+				{"text": "Normalize events", "status": "in_progress"},
+				{"text": "Cleanup", "status": "canceled"}
+			]
+		}
+	}`))
+	ev2 := <-s.events
+	if ev2.Kind != harness.EventPlanUpdated || ev2.Plan == nil || len(ev2.Plan.Steps) != 3 {
+		t.Fatalf("expected todoList EventPlanUpdated with 3 steps, got %+v", ev2)
+	}
+	if ev2.Plan.Steps[0].Status != protocol.PlanStepCompleted ||
+		ev2.Plan.Steps[1].Status != protocol.PlanStepInProgress ||
+		ev2.Plan.Steps[2].Status != protocol.PlanStepCancelled {
+		t.Fatalf("unexpected todoList statuses: %+v", ev2.Plan.Steps)
 	}
 }
 

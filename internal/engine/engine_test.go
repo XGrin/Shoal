@@ -644,6 +644,76 @@ func TestEnginePaginatedReplayOver2000EventsAndSlowSubscriberEviction(t *testing
 	}
 }
 
+func TestSubscribeOutOfOrderPublishReplaysGapWithoutDropping(t *testing.T) {
+	eng, err := Open(Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{&fakeAdapter{provider: protocol.ProviderCodex}},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Order", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{WorkspaceID: ws.ID, Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	ev1, err := eng.Store().RecordPlanUpdate(sess.ID, "", protocol.Plan{
+		Steps: []protocol.PlanStep{{Step: "First", Status: protocol.PlanStepInProgress}},
+	})
+	if err != nil {
+		t.Fatalf("RecordPlanUpdate: %v", err)
+	}
+	ev2, err := eng.Store().UpsertItemAndEventTx(protocol.Item{
+		ID:        "item-after-plan",
+		SessionID: sess.ID,
+		Kind:      protocol.ItemAssistantMessage,
+		Status:    "completed",
+		Payload:   []byte(`{"text":"done"}`),
+	}, protocol.EventMessageCompleted, nil)
+	if err != nil {
+		t.Fatalf("UpsertItemAndEventTx: %v", err)
+	}
+	ev3, err := eng.Store().RecordPlanUpdate(sess.ID, "", protocol.Plan{
+		Steps: []protocol.PlanStep{{Step: "First", Status: protocol.PlanStepCompleted}},
+	})
+	if err != nil {
+		t.Fatalf("RecordPlanUpdate 2: %v", err)
+	}
+
+	// Publish out of order: seq 2 arrives before seq 1, then seq 1, then seq 3.
+	eng.publish(ev2)
+	eng.publish(ev1)
+	eng.publish(ev3)
+
+	wantSeqs := []int64{ev1.Seq, ev2.Seq, ev3.Seq}
+	wantKinds := []protocol.EventKind{protocol.EventPlanUpdated, protocol.EventMessageCompleted, protocol.EventPlanUpdated}
+	for i := range wantSeqs {
+		select {
+		case got, ok := <-sub.Events:
+			if !ok {
+				t.Fatalf("subscription closed early at event %d (evicted=%v)", i, sub.Evicted())
+			}
+			if got.Seq != wantSeqs[i] || got.Kind != wantKinds[i] {
+				t.Fatalf("event %d: got seq=%d kind=%s, want seq=%d kind=%s", i, got.Seq, got.Kind, wantSeqs[i], wantKinds[i])
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for event %d (want seq=%d kind=%s)", i, wantSeqs[i], wantKinds[i])
+		}
+	}
+}
+
 type configurableFakeAdapter struct {
 	fakeAdapter
 	bin string

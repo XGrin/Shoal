@@ -194,6 +194,8 @@ type App struct {
 	modelPickerTab   *myui.Signal[string]  // "favorites" or provider id ("codex", "pi", "claude")
 	modelSearchQuery *myui.Signal[string]
 	composerEl       *myui.TextAreaElement
+	planDismissed    map[client.SessionKey]string
+	planDismissRev   *myui.Signal[int]
 
 	// Command palette & settings search
 	paletteOpen    *myui.Signal[bool]
@@ -361,6 +363,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		transcriptRiseUI:     newTranscriptRiseUI(),
 		lastSessionSync:      newLastSessionSync(initLastSession),
 		hosts:                myui.NewSignalFunc[[]client.Host](nil, nil),
+		planDismissed:        make(map[client.SessionKey]string),
+		planDismissRev:       myui.NewSignal(0),
 		hostFilter:           myui.NewSignal(""),
 		workspacesByH:        myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
 		sessionsByH:          myui.NewSignalFunc[map[string][]client.Session](nil, nil),

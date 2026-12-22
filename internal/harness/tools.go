@@ -59,6 +59,10 @@ var sessionTools = []ToolDefinition{
 		Description: "Set a concise title for this Shoal conversation (main chat, side chat, or subagent) when Shoal requests it on the first turn.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":64}},"required":["title"],"additionalProperties":false}`),
 	},
+	{Name: "shoal_plan_update",
+		Description: "Update the live task checklist displayed above the composer with ordered steps and their current status (pending, in_progress, completed, or cancelled). Pass an empty steps array to clear the checklist.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"explanation":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"step":{"type":"string","minLength":1},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled"]}},"required":["step","status"],"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}`),
+	},
 }
 
 func (o StartOptions) Tools() []ToolDefinition {

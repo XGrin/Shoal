@@ -24,6 +24,12 @@ type copySet struct {
 	ProjectDirectory       string
 	NewWorktree            string
 	DelegatedAgents        string
+	PlanTasks              string
+	PlanDone               string
+	PlanAllDone            string
+	PlanDismiss            string
+	PlanShowAll            string
+	PlanShowFewer          string
 	ParentConversation     string
 	SubagentAllowOnce      string
 	SubagentDeny           string
@@ -256,6 +262,12 @@ var copyZH = copySet{
 	ProjectDirectory:       "项目目录",
 	NewWorktree:            "新工作树",
 	DelegatedAgents:        "子代理",
+	PlanTasks:              "任务",
+	PlanDone:               "已完成",
+	PlanAllDone:            "全部任务已完成",
+	PlanDismiss:            "关闭任务清单",
+	PlanShowAll:            "显示全部 %d 项",
+	PlanShowFewer:          "收起部分任务",
 	ParentConversation:     "返回主会话",
 	SubagentAllowOnce:      "允许一次",
 	SubagentDeny:           "拒绝",
@@ -489,6 +501,12 @@ var copyEN = copySet{
 	ProjectDirectory:       "Project directory",
 	NewWorktree:            "New worktree",
 	DelegatedAgents:        "Subagents",
+	PlanTasks:              "Tasks",
+	PlanDone:               "done",
+	PlanAllDone:            "All tasks completed",
+	PlanDismiss:            "Dismiss tasks",
+	PlanShowAll:            "Show all %d tasks",
+	PlanShowFewer:          "Show fewer",
 	ParentConversation:     "Return to parent chat",
 	SubagentAllowOnce:      "Allow once",
 	SubagentDeny:           "Deny",

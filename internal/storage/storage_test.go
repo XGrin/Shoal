@@ -1058,3 +1058,77 @@ func TestListSessionLocationRefsByCWDs(t *testing.T) {
 		t.Fatalf("unexpected sessScratch ref: %+v", r)
 	}
 }
+
+func TestPlanPersistenceInSessionSnapshot(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "plan.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ws, err := st.AddWorkspace("proj", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "Plan session",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Initially no plan.
+	snap, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot initial: %v", err)
+	}
+	if snap.Plan != nil {
+		t.Fatalf("expected nil initial plan, got %+v", snap.Plan)
+	}
+
+	// Record first plan and verify latest snapshot returns it.
+	ev1, err := st.RecordPlanUpdate(sess.ID, "turn-1", protocol.Plan{
+		Explanation: "Step 1",
+		Steps: []protocol.PlanStep{
+			{Step: "Analyze", Status: protocol.PlanStepCompleted},
+			{Step: "Implement", Status: protocol.PlanStepInProgress},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RecordPlanUpdate 1: %v", err)
+	}
+	if ev1.Kind != protocol.EventPlanUpdated || ev1.Seq <= 0 {
+		t.Fatalf("unexpected plan event: %+v", ev1)
+	}
+
+	// Record updated plan and verify snapshot returns the latest one.
+	if _, err := st.RecordPlanUpdate(sess.ID, "turn-1", protocol.Plan{
+		Steps: []protocol.PlanStep{
+			{Step: "Analyze", Status: protocol.PlanStepCompleted},
+			{Step: "Implement", Status: protocol.PlanStepCompleted},
+			{Step: "Verify", Status: protocol.PlanStepInProgress},
+		},
+	}); err != nil {
+		t.Fatalf("RecordPlanUpdate 2: %v", err)
+	}
+	snap, err = st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot after update: %v", err)
+	}
+	if snap.Plan == nil || len(snap.Plan.Steps) != 3 || snap.Plan.Steps[2].Step != "Verify" {
+		t.Fatalf("unexpected snapshot plan: %+v", snap.Plan)
+	}
+
+	// Clearing plan with empty steps results in nil snapshot.Plan.
+	if _, err := st.RecordPlanUpdate(sess.ID, "turn-1", protocol.Plan{}); err != nil {
+		t.Fatalf("RecordPlanUpdate clear: %v", err)
+	}
+	snap, err = st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot after clear: %v", err)
+	}
+	if snap.Plan != nil {
+		t.Fatalf("expected cleared snapshot plan to be nil, got %+v", snap.Plan)
+	}
+}

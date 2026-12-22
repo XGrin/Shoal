@@ -830,3 +830,102 @@ func TestSideChatSuggestTitleUpdatesSession(t *testing.T) {
 		t.Fatalf("side chat title=%q want %q", updated.Title, "架构报错分析")
 	}
 }
+
+func TestShoalPlanUpdateToolAndSnapshot(t *testing.T) {
+	ctx := context.Background()
+	var tools *harness.SessionTools
+	toolReady := make(chan struct{}, 1)
+	fake := &captureAdapter{
+		provider: protocol.ProviderPi,
+		onStart: func(opts harness.StartOptions) {
+			tools = opts.SessionTools
+			select {
+			case toolReady <- struct{}{}:
+			default:
+			}
+		},
+	}
+
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{fake}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Shoal", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "Plan test",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sub, err := eng.Subscribe(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	if _, err := eng.StartTurn(ctx, "ui", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		Input:     protocol.TurnInput{Text: "Track tasks"},
+	}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	select {
+	case <-toolReady:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for session tools")
+	}
+
+	raw, err := tools.Call(ctx, "shoal_plan_update", json.RawMessage(`{
+		"explanation":"Building todo tray",
+		"steps":[
+			{"step":"Normalize protocol","status":"completed"},
+			{"step":"Render composer tray","status":"in_progress"},
+			{"step":"Add tests","status":"pending"}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("shoal_plan_update: %v", err)
+	}
+	if !strings.Contains(raw, `"total":3`) || !strings.Contains(raw, `"completed":1`) {
+		t.Fatalf("unexpected shoal_plan_update response: %s", raw)
+	}
+
+	// Verify live plan.updated event was broadcast.
+	deadline := time.After(3 * time.Second)
+	var sawPlanEvent bool
+	for !sawPlanEvent {
+		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatalf("subscription closed before plan.updated event (evicted=%v)", sub.Evicted())
+			}
+			if ev.Kind == protocol.EventPlanUpdated {
+				var p protocol.Plan
+				if err := json.Unmarshal(ev.Payload, &p); err != nil {
+					t.Fatalf("unmarshal plan event: %v", err)
+				}
+				if len(p.Steps) == 3 && p.Steps[1].Status == protocol.PlanStepInProgress {
+					sawPlanEvent = true
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for plan.updated event")
+		}
+	}
+
+	// Verify session snapshot carries the persisted plan.
+	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
+	if err != nil {
+		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if snap.Plan == nil || len(snap.Plan.Steps) != 3 || snap.Plan.Steps[0].Step != "Normalize protocol" {
+		t.Fatalf("unexpected snapshot plan: %+v", snap.Plan)
+	}
+}

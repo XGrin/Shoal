@@ -582,6 +582,11 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 			s.mu.Unlock()
 		}
 
+	case "turn/plan/updated":
+		if plan, ok := extractCodexPlan(params); ok {
+			s.emit(harness.Event{Kind: harness.EventPlanUpdated, Plan: &plan})
+		}
+
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		itemID := strField(params, "itemId", "item_id")
 		delta := strField(params, "delta", "textDelta")
@@ -712,6 +717,11 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 					Status:     status,
 				},
 			})
+		case "todoList", "todo_list":
+			if plan, ok := extractCodexTodoList(item); ok {
+				s.emit(harness.Event{Kind: harness.EventPlanUpdated, Plan: &plan})
+			}
+
 		case "mcpToolCall", "mcp_tool_call", "dynamicToolCall":
 			toolName := strField(item, "tool", "name")
 			if toolName == "" {
@@ -957,6 +967,73 @@ func firstChangePath(m map[string]any) string {
 		}
 	}
 	return strField(m, "path")
+}
+
+func extractCodexPlan(params map[string]any) (protocol.Plan, bool) {
+	if params == nil {
+		return protocol.Plan{}, false
+	}
+	var rawSteps []any
+	var found bool
+	for _, key := range []string{"plan", "steps", "items", "todos"} {
+		if list, ok := params[key].([]any); ok {
+			rawSteps = list
+			found = true
+			break
+		}
+	}
+	if !found {
+		return protocol.Plan{}, false
+	}
+	plan := protocol.Plan{
+		Explanation: strings.TrimSpace(strField(params, "explanation")),
+		Steps:       normalizeCodexSteps(rawSteps),
+	}
+	return plan, true
+}
+
+func extractCodexTodoList(item map[string]any) (protocol.Plan, bool) {
+	if item == nil {
+		return protocol.Plan{}, false
+	}
+	var rawSteps []any
+	var found bool
+	for _, key := range []string{"items", "todos", "steps", "plan"} {
+		if list, ok := item[key].([]any); ok {
+			rawSteps = list
+			found = true
+			break
+		}
+	}
+	if !found {
+		return protocol.Plan{}, false
+	}
+	return protocol.Plan{
+		Explanation: strings.TrimSpace(strField(item, "explanation", "title")),
+		Steps:       normalizeCodexSteps(rawSteps),
+	}, true
+}
+
+func normalizeCodexSteps(raw []any) []protocol.PlanStep {
+	steps := make([]protocol.PlanStep, 0, len(raw))
+	for _, el := range raw {
+		m, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		label := strings.TrimSpace(strField(m, "step", "text", "content", "title"))
+		if label == "" {
+			continue
+		}
+		status := protocol.PlanStepPending
+		if rawStatus := strField(m, "status", "state"); rawStatus != "" {
+			status = protocol.NormalizePlanStepStatus(rawStatus)
+		} else if completed, ok := m["completed"].(bool); ok && completed {
+			status = protocol.PlanStepCompleted
+		}
+		steps = append(steps, protocol.PlanStep{Step: label, Status: status})
+	}
+	return steps
 }
 
 func extractCodexReasoningText(item map[string]any) string {
