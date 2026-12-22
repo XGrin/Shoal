@@ -201,6 +201,12 @@ type WorktreeCleanupResult struct {
 	SkippedActive int
 }
 
+// SessionTreeDeleter deletes a session tree with an explicit disposition for the
+// worktrees its sessions worked in, and reports what became of them.
+type SessionTreeDeleter interface {
+	DeleteSessionTree(ctx context.Context, key SessionKey, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error)
+}
+
 // WorktreeCleanupManager configures and triggers Engine-side worktree cleanup policies.
 type WorktreeCleanupManager interface {
 	WorktreeCleanupSettings(ctx context.Context, hostID string) (WorktreeCleanupSettings, error)

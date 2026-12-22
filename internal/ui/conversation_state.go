@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -567,42 +569,137 @@ func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) 
 	}
 }
 
-func (a *App) deleteSession(key client.SessionKey) {
+// sessionDeletion is one session-tree deletion in flight: its root, the directory
+// snapshot it was planned from, and every session it covers.
+type sessionDeletion struct {
+	root     client.SessionKey
+	sessions []client.Session
+	tree     map[client.SessionKey]struct{}
+}
+
+// beginSessionDeletion marks a session tree as deleting, so its rows wait and its
+// events are held, and reports false when it already is. extra names sessions the
+// directory cannot list, such as side chats that were never opened.
+func (a *App) beginSessionDeletion(key client.SessionKey, extra []client.Session) (*sessionDeletion, bool) {
 	if key.HostID == "" || key.SessionID == "" {
-		return
+		return nil, false
 	}
 	sessions := slices.Clone(a.sessionsByH.Peek()[key.HostID])
-	deletedTree := sessionDeletionTree(key, sessions)
+	d := &sessionDeletion{root: key, sessions: sessions, tree: sessionDeletionTree(key, sessions)}
+	for _, sess := range extra {
+		if sess.HostID == key.HostID {
+			d.tree[sess.Key()] = struct{}{}
+		}
+	}
 	a.deleteMu.Lock()
 	if _, exists := a.deletingSessions[key]; exists {
 		a.deleteMu.Unlock()
-		return
+		return nil, false
 	}
-	for deleted := range deletedTree {
+	for deleted := range d.tree {
 		a.deletingSessions[deleted] = struct{}{}
 	}
 	a.deletingRoots[key] = struct{}{}
 	a.deleteMu.Unlock()
 	a.updateDeletingSignal()
+	return d, true
+}
+
+// endSessionDeletion unmarks a deletion that did not happen.
+func (a *App) endSessionDeletion(d *sessionDeletion) {
+	a.deleteMu.Lock()
+	for deleted := range d.tree {
+		delete(a.deletingSessions, deleted)
+	}
+	delete(a.deletingRoots, d.root)
+	a.deleteMu.Unlock()
+	a.updateDeletingSignal()
+}
+
+// deleteRPCAttempts bounds how long a deletion keeps retrying a tree the Engine
+// still reports as busy: a cancelled turn takes a moment to settle, and a wedged
+// provider is force-cancelled by the Engine within 8 seconds.
+var deleteRPCAttempts = stopTimeout
+
+// performSessionDeletion deletes the tree on the Engine, retrying while the Engine
+// reports a turn still in flight, and finishes on the UI thread. The worktrees go
+// as worktree says, and the result is reported to done. held queues, cleared while
+// the work was stopped, go back if the Engine did not delete the tree.
+func (a *App) performSessionDeletion(d *sessionDeletion, worktreePath string, worktree protocol.WorktreeDisposition, held map[client.SessionKey][]queuedMessage, done func(protocol.SessionDeleteResult)) {
 	a.runAsync(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), deleteRPCAttempts+15*time.Second)
 		defer cancel()
-		err := a.client.DeleteSession(ctx, key)
-		return func() {
-			a.deleteMu.Lock()
-			for deleted := range deletedTree {
-				delete(a.deletingSessions, deleted)
+		deadline := time.Now().Add(deleteRPCAttempts)
+		var result protocol.SessionDeleteResult
+		var err error
+		for {
+			result, err = a.deleteTreeRPC(ctx, d.root, worktreePath, worktree)
+			if err == nil || !errors.Is(err, client.ErrSessionBusy) || !time.Now().Before(deadline) {
+				break
 			}
-			delete(a.deletingRoots, key)
-			a.deleteMu.Unlock()
-			a.updateDeletingSignal()
+			select {
+			case <-ctx.Done():
+			case <-time.After(400 * time.Millisecond):
+			}
+		}
+		return func() {
+			a.endSessionDeletion(d)
+			// The tree stayed closed to new sends from the confirmation to here; over,
+			// one way or the other, it opens again.
+			a.setStopping(slices.Collect(maps.Keys(d.tree)), false)
+			if errors.Is(err, client.ErrWorktreeOutcomeUnreported) {
+				// The Engine confirmed the deletion; only the chosen worktree's fate is
+				// unknown. The session is gone either way, and nothing of it is put back.
+				a.finishDeleteSession(d.root, d.sessions, d.tree)
+				a.notifyToast(fmt.Sprintf(invWorktreeOutcomeUnknown[a.lang.Peek()], worktreeName(worktreePath)), "error")
+				if done != nil {
+					done(result)
+				}
+				return
+			}
 			if err != nil {
+				for key, q := range held {
+					a.compose.setQueue(key, q)
+				}
+				if errors.Is(err, client.ErrSessionBusy) {
+					// The stop did not take; say so rather than ask to stop what was already being stopped.
+					a.notifyToast(stopFailureText(errStopTimedOut, sessionDelete, a.lang.Peek()), "error")
+					return
+				}
+				if errors.Is(err, client.ErrSessionTreeChanged) || errors.Is(err, client.ErrWorktreeNotInTree) {
+					// Nothing was deleted; what the user confirmed no longer holds.
+					a.notifyToast(stopFailureText(err, sessionDelete, a.lang.Peek()), "error")
+					return
+				}
 				a.setClientErr(err)
 				return
 			}
-			a.finishDeleteSession(key, sessions, deletedTree)
+			a.finishDeleteSession(d.root, d.sessions, d.tree)
+			if done != nil {
+				done(result)
+			}
 		}
 	})
+}
+
+// deleteTreeRPC deletes the tree through the Engine. A chosen worktree disposition
+// takes the call that carries it; without a client that can, it is an error rather
+// than a plain delete, which would leave the worktree to the cleanup settings. The
+// plain delete is for when that is exactly what was asked.
+func (a *App) deleteTreeRPC(ctx context.Context, key client.SessionKey, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error) {
+	if worktree != protocol.WorktreeBySettings {
+		c, ok := a.client.(client.SessionTreeDeleter)
+		if !ok {
+			return protocol.SessionDeleteResult{}, client.ErrWorktreeChoiceUnsupported
+		}
+		result, err := c.DeleteSessionTree(ctx, key, worktreePath, worktree)
+		if err == nil && worktreePath != "" && result.Worktree == nil {
+			// The deletion stands; the chosen worktree's fate is not known.
+			return result, client.ErrWorktreeOutcomeUnreported
+		}
+		return result, err
+	}
+	return protocol.SessionDeleteResult{}, a.client.DeleteSession(ctx, key)
 }
 
 func sessionDeletionTree(key client.SessionKey, sessions []client.Session) map[client.SessionKey]struct{} {

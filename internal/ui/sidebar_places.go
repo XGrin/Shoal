@@ -707,7 +707,7 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 	if archived {
 		return append(actions, pickerAction{label: sideUnarchive[lang], icon: icArchive, run: func() { a.placeSession(key, "") }})
 	}
-	return append(actions, pickerAction{label: sideArchive[lang], icon: icArchive, disabled: busy, run: func() { a.placeSession(key, "archived") }})
+	return append(actions, pickerAction{label: sideArchive[lang], icon: icArchive, run: func() { a.archiveSession(sess) }})
 }
 
 // resumeCommand builds the CLI command to continue a session in its provider's

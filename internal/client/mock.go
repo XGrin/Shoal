@@ -22,6 +22,19 @@ var (
 	ErrProviderUnavailable   = errors.New("provider adapter is not available on this host")
 	ErrWorkspaceRequired     = errors.New("add a project workspace before creating a session")
 	ErrEngineIdentityChanged = errors.New("engine identity changed; re-pair required")
+	// ErrWorktreeChoiceUnsupported: the Engine does not advertise choosing a
+	// worktree's fate when deleting, so the choice was not sent; nothing was deleted.
+	ErrWorktreeChoiceUnsupported = errors.New("engine does not support choosing what becomes of the worktree")
+	// ErrWorktreeOutcomeUnreported: a worktree choice was sent, but the Engine's
+	// answer did not say what became of the worktree. The deletion it confirmed
+	// stands; only the worktree's fate is unknown.
+	ErrWorktreeOutcomeUnreported = errors.New("engine did not report what became of the worktree")
+	// ErrSessionTreeChanged: the Engine found the session tree other than when the
+	// user confirmed, and deleted nothing; the confirmation has to be made anew.
+	ErrSessionTreeChanged = errors.New("session tree changed since it was confirmed")
+	// ErrWorktreeNotInTree: the worktree a delete named is not one of the session
+	// tree's as the Engine sees it; nothing was deleted.
+	ErrWorktreeNotInTree = errors.New("worktree is not one of the deleted session tree's")
 )
 
 // MockOptions tunes MockClient timing for interactive previews vs deterministic tests.
@@ -449,32 +462,39 @@ func (m *MockClient) UpdateSession(_ context.Context, key SessionKey, params pro
 	return nil
 }
 
-func (m *MockClient) DeleteSession(_ context.Context, key SessionKey) error {
+func (m *MockClient) DeleteSession(ctx context.Context, key SessionKey) error {
+	_, err := m.DeleteSessionTree(ctx, key, "", protocol.WorktreeBySettings)
+	return err
+}
+
+// DeleteSessionTree mirrors the Engine: a tree with a turn in flight is refused. The
+// mock has no worktrees, so the choice is echoed back as its outcome.
+func (m *MockClient) DeleteSessionTree(_ context.Context, key SessionKey, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error) {
 	m.mu.Lock()
 	host, ok := m.hostLocked(key.HostID)
 	if !ok {
 		m.mu.Unlock()
-		return ErrHostNotFound
+		return protocol.SessionDeleteResult{}, ErrHostNotFound
 	}
 	if host.ConnState != ConnConnected {
 		m.mu.Unlock()
-		return ErrHostOffline
+		return protocol.SessionDeleteResult{}, ErrHostOffline
 	}
 	s, ok := m.sessions[key]
 	if !ok {
 		m.mu.Unlock()
-		return ErrSessionNotFound
+		return protocol.SessionDeleteResult{}, ErrSessionNotFound
 	}
 	if s.State == SessionRunning || s.State == SessionWaitingApproval || s.State == SessionWaitingSubagents {
 		m.mu.Unlock()
-		return ErrSessionBusy
+		return protocol.SessionDeleteResult{}, ErrSessionBusy
 	}
 	removed := map[SessionKey]struct{}{key: {}}
 	for k, cs := range m.sessions {
 		if k.HostID == key.HostID && cs.ParentSessionID == key.SessionID {
 			if cs.State == SessionRunning || cs.State == SessionWaitingApproval {
 				m.mu.Unlock()
-				return ErrSessionBusy
+				return protocol.SessionDeleteResult{}, ErrSessionBusy
 			}
 			removed[k] = struct{}{}
 		}
@@ -495,7 +515,27 @@ func (m *MockClient) DeleteSession(_ context.Context, key SessionKey) error {
 	m.mu.Unlock()
 
 	m.emit(Event{Kind: EventHostChanged, HostID: key.HostID, Host: &hostCopy})
-	return nil
+	return protocol.SessionDeleteResult{Deleted: true, Worktree: MockWorktreeOutcome(worktreePath, worktree)}, nil
+}
+
+// MockWorktreeOutcome answers for the chosen worktree the way the Engine would
+// for a Shoal-managed one whose branch is fully merged. Test clients that stand in
+// for an Engine use it to answer a worktree choice the same way. It is nil when
+// nothing was chosen, as with a keep for the whole tree.
+func MockWorktreeOutcome(path string, worktree protocol.WorktreeDisposition) *protocol.WorktreeRemoval {
+	if worktree == protocol.WorktreeBySettings || path == "" {
+		return nil
+	}
+	outcome := protocol.WorktreeRemoval{Path: path, Branch: "shoal/" + filepath.Base(path)}
+	switch worktree {
+	case protocol.WorktreeKeep:
+		outcome.Kept = true
+	case protocol.WorktreeRemove:
+		outcome.Removed, outcome.BranchDeleted = true, true
+	case protocol.WorktreeRemoveKeepBranch:
+		outcome.Removed = true
+	}
+	return &outcome
 }
 
 func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content string, opts SendOptions) error {
@@ -1104,6 +1144,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
+			Features:      []string{protocol.FeatureSessionDeleteWorktree},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1116,6 +1157,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
+			Features:      []string{protocol.FeatureSessionDeleteWorktree},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,

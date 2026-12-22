@@ -264,6 +264,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
+		Features:      []string{protocol.FeatureSessionDeleteWorktree},
 	}
 }
 

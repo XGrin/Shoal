@@ -74,6 +74,12 @@ const (
 	ErrCodeCursorExpired       = -32006
 	ErrCodeApprovalConflict    = -32007
 	ErrCodeProviderUnavailable = -32008
+	// ErrCodeSessionChanged: the session tree is not as the caller read it when it
+	// confirmed; nothing was changed, and the confirmation has to be made anew.
+	ErrCodeSessionChanged = -32013
+	// ErrCodeWorktreeNotInTree: the worktree a delete named is not one of the session
+	// tree's, as the Engine sees it; nothing was changed.
+	ErrCodeWorktreeNotInTree = -32014
 )
 
 // RPCMessage is a JSON-RPC 2.0 envelope (request, response, or notification).
@@ -362,7 +368,15 @@ type HelloResult struct {
 	ProtocolMajor int            `json:"protocol_major"`
 	ProtocolMinor int            `json:"protocol_minor"`
 	Providers     []Capabilities `json:"providers"`
+	// Features names what this Engine can do beyond the protocol version, so a
+	// client never asks an Engine for something it would silently ignore.
+	Features []string `json:"features,omitempty"`
 }
+
+// FeatureSessionDeleteWorktree: session.delete takes worktree_path and worktree,
+// and reports what became of the worktree. Without it the Engine handles a
+// deleted session's worktrees by its cleanup settings alone.
+const FeatureSessionDeleteWorktree = "session.delete_worktree"
 
 // IsPlaceholderTitle reports whether a session title is still an unset default placeholder.
 func IsPlaceholderTitle(title string) bool {
@@ -642,8 +656,57 @@ type WorkspaceListResult struct {
 	Workspaces []Workspace `json:"workspaces"`
 }
 
+// WorktreeDisposition is what deleting a session tree does with one worktree of
+// it, the one the user was shown and chose for. The tree's other worktrees are
+// kept. The empty value leaves every worktree to the cleanup settings.
+type WorktreeDisposition string
+
+const (
+	WorktreeBySettings       WorktreeDisposition = ""
+	WorktreeKeep             WorktreeDisposition = "keep"               // kept, whatever the cleanup settings say
+	WorktreeRemove           WorktreeDisposition = "remove"             // removed; a fully merged shoal/ branch goes with it
+	WorktreeRemoveKeepBranch WorktreeDisposition = "remove_keep_branch" // removed; its branch stays
+)
+
+// WorktreeSkip names why a worktree stayed although its session asked for removal.
+type WorktreeSkip string
+
+const (
+	WorktreeSkipShared    WorktreeSkip = "shared"    // another session still works in it
+	WorktreeSkipPinned    WorktreeSkip = "pinned"    // a turn or a session creation is using it
+	WorktreeSkipUnrelated WorktreeSkip = "unrelated" // not a worktree of the deleted tree's project
+)
+
+// WorktreeRemoval is what became of one worktree a deleted session tree worked in.
+type WorktreeRemoval struct {
+	Path          string       `json:"path"`
+	Branch        string       `json:"branch,omitempty"`
+	Removed       bool         `json:"removed"`
+	BranchDeleted bool         `json:"branch_deleted,omitempty"`
+	Kept          bool         `json:"kept,omitempty"`
+	Skipped       WorktreeSkip `json:"skipped,omitempty"`
+	Error         string       `json:"error,omitempty"`
+}
+
+// SessionDeleteParams deletes a session tree. WorktreePath with Worktree names
+// one of its worktrees and what to do with it; the tree's other worktrees are
+// kept. A keep without a path keeps every worktree of the tree. The path has to
+// be a checkout of the tree as the Engine sees it, or nothing is deleted. Without
+// Worktree the cleanup settings decide for all of them, as they always did.
 type SessionDeleteParams struct {
-	SessionID string `json:"session_id"`
+	SessionID    string              `json:"session_id"`
+	WorktreePath string              `json:"worktree_path,omitempty"`
+	Worktree     WorktreeDisposition `json:"worktree,omitempty"`
+}
+
+// SessionDeleteResult reports a deleted session tree and, when the caller chose
+// a disposition, what became of the worktree it named and of the tree's other
+// worktrees. Worktree is set for every named path; OtherWorktrees lists the rest,
+// kept. Without a choice both are empty: the cleanup settings decide.
+type SessionDeleteResult struct {
+	Deleted        bool              `json:"deleted"`
+	Worktree       *WorktreeRemoval  `json:"worktree,omitempty"`
+	OtherWorktrees []WorktreeRemoval `json:"other_worktrees,omitempty"`
 }
 
 type SessionListParams struct {

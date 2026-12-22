@@ -1752,12 +1752,13 @@ func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 
 func TestSideChatDeleteConfirmation(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-	pending := myui.NewSignal(client.SessionKey{})
-	p := &workspacePanel{App: a, state: newPanelSessionState(false), deleting: pending, panelTarget: panelTarget{host: "test", lang: LangZH}}
+	p := &workspacePanel{App: a, state: newPanelSessionState(false), panelTarget: panelTarget{host: "test", lang: LangZH}}
 	ss := client.Session{HostID: "test", ID: "chat", Title: "待删除对话"}
 	var removed client.SessionKey
 	tt := newUITester(t, func() {
-		a.confirmChatDeletion(pending, func(k client.SessionKey) { removed = k })
+		a.confirmSessionAction(a.deleteConfirm, sessionDelete, func(sess client.Session, _ []client.Session, _ string, _ protocol.WorktreeDisposition) {
+			removed = sess.Key()
+		})
 		myui.Column().Children(func() { p.sideSessionRow(ss, true) })
 	}, 480, 350)
 	defer tt.Close()

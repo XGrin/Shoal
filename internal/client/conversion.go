@@ -202,6 +202,10 @@ func mapRPCError(err error) error {
 			return fmt.Errorf("%w: %s", ErrApprovalMissing, rpcErr.Message)
 		case protocol.ErrCodeProviderUnavailable:
 			return fmt.Errorf("%w: %s", ErrProviderUnavailable, rpcErr.Message)
+		case protocol.ErrCodeSessionChanged:
+			return ErrSessionTreeChanged
+		case protocol.ErrCodeWorktreeNotInTree:
+			return ErrWorktreeNotInTree
 		}
 	}
 	return err

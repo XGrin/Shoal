@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -490,15 +491,32 @@ func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Sess
 }
 
 func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error {
+	_, err := c.DeleteSessionTree(ctx, key, "", protocol.WorktreeBySettings)
+	return err
+}
+
+// DeleteSessionTree deletes a session tree, handling the worktree at worktreePath
+// as worktree says, then drops the tree from the cache as DeleteSession does.
+// A choice for the worktree goes only to an Engine that advertises it: an older
+// one would ignore the choice, delete by its cleanup settings and answer as if
+// all had gone as asked. That is caught before anything is sent. An answer that
+// says nothing of the chosen worktree is reported as such, with the deletion it
+// confirmed: the session is gone either way, and only its worktree is unknown.
+func (c *EngineClient) DeleteSessionTree(ctx context.Context, key SessionKey, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error) {
+	result := protocol.SessionDeleteResult{}
 	c.mu.Lock()
 	hc, ok := c.hosts[key.HostID]
 	if !ok {
 		c.mu.Unlock()
-		return ErrHostNotFound
+		return result, ErrHostNotFound
 	}
 	if hc.host.ConnState != ConnConnected || hc.rpc == nil {
 		c.mu.Unlock()
-		return ErrHostOffline
+		return result, ErrHostOffline
+	}
+	if worktree != protocol.WorktreeBySettings && !hostSupportsWorktreeChoice(hc.host) {
+		c.mu.Unlock()
+		return result, ErrWorktreeChoiceUnsupported
 	}
 	rpc := hc.rpc
 	subID := hc.subs[key.SessionID]
@@ -507,9 +525,29 @@ func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error 
 	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()
 
-	if err := rpc.DeleteSession(callCtx, key.SessionID); err != nil {
-		return mapRPCError(err)
+	result, err := rpc.DeleteSessionTree(callCtx, key.SessionID, worktreePath, worktree)
+	if err != nil {
+		return protocol.SessionDeleteResult{}, mapRPCError(err)
 	}
+	unreported := worktreePath != "" && result.Worktree == nil
+	c.dropSessionTree(key, subID)
+	if unreported {
+		return result, ErrWorktreeOutcomeUnreported
+	}
+	return result, nil
+}
+
+// dropSessionTree forgets a session tree the Engine deleted, as its events would
+// make the cache do in time, and releases its subscription.
+func (c *EngineClient) dropSessionTree(key SessionKey, subID string) {
+	c.mu.Lock()
+	hc, ok := c.hosts[key.HostID]
+	if !ok || hc.rpc == nil {
+		c.mu.Unlock()
+		return
+	}
+	rpc := hc.rpc
+	c.mu.Unlock()
 	if subID != "" {
 		unsubCtx, unsubCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = rpc.Unsubscribe(unsubCtx, subID)
@@ -542,7 +580,6 @@ func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error 
 	c.mu.Unlock()
 
 	c.emit(Event{Kind: EventHostChanged, HostID: key.HostID, Host: &hostCopy})
-	return nil
 }
 
 func (c *EngineClient) SendMessageAsync(ctx context.Context, key SessionKey, content string, opts SendOptions, done func(error)) {
@@ -938,4 +975,11 @@ func (c *EngineClient) updateMetadata(ctx context.Context, key SessionKey, param
 	c.mu.Unlock()
 	c.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
 	return nil
+}
+
+// hostSupportsWorktreeChoice reports whether the Engine behind host takes a
+// worktree choice with a session delete; only an Engine that said so in its
+// hello is asked.
+func hostSupportsWorktreeChoice(host Host) bool {
+	return slices.Contains(host.Features, protocol.FeatureSessionDeleteWorktree)
 }

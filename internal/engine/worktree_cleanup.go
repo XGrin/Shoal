@@ -209,6 +209,9 @@ func (e *Engine) runWorktreeCleanupAt(ctx context.Context, now time.Time, manual
 			}
 			continue
 		}
+		if e.isWorktreeKept(gitDir) {
+			continue
+		}
 
 		reason := cleanupNone
 		switch {
@@ -295,7 +298,9 @@ func (e *Engine) runWorktreeCleanupAt(ctx context.Context, now time.Time, manual
 
 // scheduleDeletedSessionCleanup removes Shoal-managed worktrees (and empty scratch dirs) belonging
 // to a deleted session tree asynchronously under e.wg so DeleteSession never blocks UI or RPCs.
-func (e *Engine) scheduleDeletedSessionCleanup(cwds []string, closedSessions []*liveSession) {
+// With worktrees false the worktrees were already handled as the user chose, and only
+// empty scratch dirs are reaped.
+func (e *Engine) scheduleDeletedSessionCleanup(cwds []string, closedSessions []*liveSession, worktrees bool) {
 	if len(cwds) == 0 {
 		return
 	}
@@ -323,13 +328,14 @@ func (e *Engine) scheduleDeletedSessionCleanup(cwds []string, closedSessions []*
 	go func() {
 		defer e.wg.Done()
 		waitLiveSessionsDone(closedSessions, liveSessionCloseWait)
-		e.cleanupDeletedSessionCWDs(cwds)
+		e.cleanupDeletedSessionCWDs(cwds, worktrees)
 	}()
 }
 
 // cleanupDeletedSessionCWDs removes Shoal-managed worktrees (and empty scratch dirs) that belonged
-// to a deleted session tree and are no longer referenced by any remaining session.
-func (e *Engine) cleanupDeletedSessionCWDs(cwds []string) {
+// to a deleted session tree and are no longer referenced by any remaining session, by the
+// cleanup settings. With worktrees false it only reaps empty scratch dirs.
+func (e *Engine) cleanupDeletedSessionCWDs(cwds []string, worktrees bool) {
 	if len(cwds) == 0 || e.baseCtx.Err() != nil {
 		return
 	}
@@ -371,7 +377,7 @@ func (e *Engine) cleanupDeletedSessionCWDs(cwds []string) {
 			continue
 		}
 
-		if !cfg.DeleteOnSessionDelete {
+		if !worktrees || !cfg.DeleteOnSessionDelete {
 			continue
 		}
 		canonicalDir, _, ok := e.managedWorktreeDir(raw)
@@ -390,6 +396,9 @@ func (e *Engine) cleanupDeletedSessionCWDs(cwds []string) {
 		commonDir, gitDir, head, branch, gitOK := e.worktreeGitInfo(ctx, canonicalDir)
 		if !gitOK {
 			_ = os.Remove(canonicalDir)
+			continue
+		}
+		if e.isWorktreeKept(gitDir) {
 			continue
 		}
 		if cfg.KeepDirtyWorktrees && e.isWorktreeDirty(ctx, canonicalDir, gitDir) {
@@ -529,29 +538,63 @@ func (e *Engine) managedWorktreeTarget(dir string) (name, target string, ok bool
 	return base, filepath.Join(expectedRoot, base), true
 }
 
+// worktreeState is what the Engine could determine about a path as one of its
+// managed worktrees. The sweeps only ever remove what they know to be managed, so
+// a path that is certainly not managed is in no need of a keep; one that could not
+// be determined may be, and is never promised anything.
+type worktreeState uint8
+
+const (
+	worktreeUnmanaged worktreeState = iota // certainly not Shoal-managed: no cleanup touches it
+	worktreeManaged                        // a Shoal-managed worktree
+	worktreeUnknown                        // not determined: the path may still be managed
+)
+
 func (e *Engine) managedWorktreeDir(dir string) (canonicalDir, name string, ok bool) {
+	canonicalDir, name, state := e.managedWorktreeState(dir)
+	return canonicalDir, name, state == worktreeManaged
+}
+
+// managedWorktreeState tells whether dir is one of the Shoal-managed worktrees
+// under the Engine's data directory. A missing path, a symlink, a file or a
+// directory elsewhere is certainly not managed; a lookup that fails for any
+// other reason, a directory that cannot be entered included, leaves the question
+// open.
+func (e *Engine) managedWorktreeState(dir string) (canonicalDir, name string, state worktreeState) {
 	clean := filepath.Clean(dir)
-	root := filepath.Join(e.dataDir, "worktrees")
-	canonicalRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", "", false
-	}
 	info, err := os.Lstat(clean)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", "", false
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "", worktreeUnmanaged
+		}
+		return "", "", worktreeUnknown
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", "", worktreeUnmanaged
 	}
 	canonicalDir, err = filepath.EvalSymlinks(clean)
 	if err != nil {
-		return "", "", false
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "", worktreeUnmanaged
+		}
+		return "", "", worktreeUnknown
+	}
+	root := filepath.Join(e.dataDir, "worktrees")
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "", worktreeUnmanaged
+		}
+		return "", "", worktreeUnknown
 	}
 	if !sameHostPath(filepath.Dir(canonicalDir), canonicalRoot) {
-		return "", "", false
+		return "", "", worktreeUnmanaged
 	}
 	base := filepath.Base(canonicalDir)
 	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
-		return "", "", false
+		return "", "", worktreeUnmanaged
 	}
-	return canonicalDir, base, true
+	return canonicalDir, base, worktreeManaged
 }
 
 func (e *Engine) managedScratchDir(dir string) (string, bool) {
@@ -746,12 +789,8 @@ func (e *Engine) isWorktreeMergedIntoDefault(ctx context.Context, commonDir, hea
 }
 
 func (e *Engine) removeManagedWorktree(ctx context.Context, commonDir, wtDir, branch, verifiedHead string, reason cleanupReason) error {
-	rmCmd, err := e.safeGitCmd(ctx, "--git-dir", commonDir, "worktree", "remove", "--force", "--", wtDir)
-	if err != nil {
+	if err := e.removeWorktreeDir(ctx, commonDir, wtDir); err != nil {
 		return err
-	}
-	if out, err := rmCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git worktree remove failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	if reason == cleanupInactive || !strings.HasPrefix(branch, "shoal/") {
 		return nil
@@ -768,11 +807,140 @@ func (e *Engine) removeManagedWorktree(ctx context.Context, commonDir, wtDir, br
 			}
 		}
 	}
-	// Safe delete (-d): removes merged/unmodified Shoal branches while preserving any unmerged commits.
-	if brCmd, err := e.safeGitCmd(ctx, "--git-dir", commonDir, "branch", "-d", "--", branch); err == nil {
-		_ = brCmd.Run()
+	e.deleteMergedBranch(ctx, commonDir, branch)
+	return nil
+}
+
+// removeWorktreeDir runs git worktree remove --force: the caller has confirmed that the
+// worktree's uncommitted changes go with it.
+func (e *Engine) removeWorktreeDir(ctx context.Context, commonDir, wtDir string) error {
+	rmCmd, err := e.safeGitCmd(ctx, "--git-dir", commonDir, "worktree", "remove", "--force", "--", wtDir)
+	if err != nil {
+		return err
+	}
+	if out, err := rmCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git worktree remove failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// deleteMergedBranch runs git branch -d, which refuses a branch holding unmerged
+// commits, and reports whether the branch is gone.
+func (e *Engine) deleteMergedBranch(ctx context.Context, commonDir, branch string) bool {
+	brCmd, err := e.safeGitCmd(ctx, "--git-dir", commonDir, "branch", "-d", "--", branch)
+	if err != nil {
+		return false
+	}
+	return brCmd.Run() == nil
+}
+
+// worktreeKeepMarker names the file in a linked worktree's Git directory that marks
+// it as kept: the user chose to keep it when deleting its session, so no cleanup
+// pass removes it. It lives in the repository's metadata, not the working tree.
+const worktreeKeepMarker = "shoal-keep"
+
+func (e *Engine) isWorktreeKept(gitDir string) bool {
+	_, err := os.Lstat(filepath.Join(gitDir, worktreeKeepMarker))
+	return err == nil
+}
+
+// keepWorktrees marks the Shoal-managed worktrees among paths as kept and reports
+// each one. It returns the marks it wrote so that a delete failing afterwards can
+// take them back; the first mark that cannot be written fails the call, which the
+// caller runs before anything is deleted. A kept worktree is only ever reported
+// once its keep is recorded: a path that is certainly not Shoal-managed is in no
+// need of a mark, and a directory that certainly has no .git file is no worktree,
+// which a sweep reaps only when empty. Anything that could not be determined, a
+// path that may be managed or a .git that cannot be looked at, and a worktree Git
+// will not read, may hold anything: failing to record its keep fails the call.
+func (e *Engine) keepWorktrees(ctx context.Context, paths []string) (marks []string, kept []protocol.WorktreeRemoval, err error) {
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		canonicalDir, _, state := e.managedWorktreeState(raw)
+		switch state {
+		case worktreeUnmanaged:
+			continue
+		case worktreeUnknown:
+			return marks, kept, fmt.Errorf("worktree %s: it could not be determined whether Shoal manages it, so keeping it could not be recorded", filepath.Clean(raw))
+		}
+		key := canonicalPathKey(canonicalDir)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		_, gitDir, _, _, gitOK := e.worktreeGitInfo(ctx, canonicalDir)
+		if !gitOK {
+			// Only a .git that is certainly absent makes this no worktree. Any other
+			// failure to look at it, a directory that cannot be entered included, leaves
+			// a worktree that may hold anything with its keep unrecorded.
+			if _, err := os.Lstat(filepath.Join(canonicalDir, ".git")); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return marks, kept, fmt.Errorf("worktree %s: its .git could not be examined, so keeping it could not be recorded: %w", canonicalDir, err)
+			}
+			return marks, kept, fmt.Errorf("worktree %s: Git could not read it, so keeping it could not be recorded", canonicalDir)
+		}
+		if !e.isWorktreeKept(gitDir) {
+			mark := filepath.Join(gitDir, worktreeKeepMarker)
+			if err := os.WriteFile(mark, []byte("kept\n"), 0o644); err != nil {
+				return marks, kept, fmt.Errorf("record keeping worktree %s: %w", canonicalDir, err)
+			}
+			marks = append(marks, mark)
+		}
+		kept = append(kept, protocol.WorktreeRemoval{Path: canonicalDir, Kept: true})
+	}
+	return marks, kept, nil
+}
+
+// removeDeletedWorktree removes one worktree of a deleted session tree, uncommitted
+// changes included, as the user confirmed, and deletes its fully merged shoal/
+// branch unless keepBranch is set. The pins and references are read right before
+// the removal, as the cleanup sweep does: a session that began working in the
+// worktree meanwhile, or a turn pinning it, keeps it, and a worktree that is not a
+// checkout of the tree's project stays as well. Each case is reported.
+func (e *Engine) removeDeletedWorktree(ctx context.Context, root, target string, keepBranch bool) protocol.WorktreeRemoval {
+	dir := filepath.Clean(target)
+	canonicalDir, _, managed := e.managedWorktreeDir(dir)
+	if !managed {
+		registered, err := registeredCheckout(ctx, root, dir)
+		if err != nil {
+			return protocol.WorktreeRemoval{Path: dir, Skipped: protocol.WorktreeSkipUnrelated}
+		}
+		canonicalDir = registered
+	}
+	removal := protocol.WorktreeRemoval{Path: canonicalDir}
+	commonDir, _, _, branch, gitOK := e.worktreeGitInfo(ctx, canonicalDir)
+	if !gitOK {
+		// Never recursively delete an unrecognized directory; only reap if already empty.
+		if os.Remove(canonicalDir) != nil {
+			removal.Error = "not a Git worktree"
+		}
+		return removal
+	}
+	removal.Branch = branch
+	if e.isWorktreePinned(canonicalDir) {
+		removal.Skipped = protocol.WorktreeSkipPinned
+		return removal
+	}
+	refs, err := e.store.ListSessionLocationRefs()
+	if err != nil {
+		removal.Error = err.Error()
+		return removal
+	}
+	if len(indexSessionLocationRefs(refs)[canonicalPathKey(canonicalDir)]) > 0 {
+		removal.Skipped = protocol.WorktreeSkipShared
+		return removal
+	}
+	if err := e.removeWorktreeDir(ctx, commonDir, canonicalDir); err != nil {
+		removal.Error = err.Error()
+		return removal
+	}
+	removal.Removed = true
+	if managed && !keepBranch && strings.HasPrefix(branch, "shoal/") && e.deleteMergedBranch(ctx, commonDir, branch) {
+		removal.BranchDeleted = true
+	}
+	e.pruneRepoWorktrees(ctx, commonDir)
+	return removal
 }
 
 func (e *Engine) pruneRepoWorktrees(ctx context.Context, commonDir string) {

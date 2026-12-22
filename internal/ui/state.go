@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -173,6 +174,9 @@ type App struct {
 	deletingSessions  map[client.SessionKey]struct{}
 	deletingRoots     map[client.SessionKey]struct{}
 	deletingSignal    *myui.Signal[map[client.SessionKey]struct{}]
+	stopMu            sync.Mutex
+	stopping          map[client.SessionKey]struct{}
+	stoppingSignal    *myui.Signal[map[client.SessionKey]struct{}]
 
 	// Composer state
 	draft            *myui.Signal[string]
@@ -241,6 +245,8 @@ type App struct {
 	permMenuOpen   *myui.Signal[bool]
 	modelMenuOpen  *myui.Signal[bool]
 	pendingWebLink *myui.Signal[webLinkConfirm]
+	archiveConfirm *myui.Signal[*client.Session]
+	deleteConfirm  *myui.Signal[*client.Session]
 
 	mdOpts        markdown.Options
 	sessionMDOpts *markdown.Options
@@ -376,6 +382,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		deletingSessions:     make(map[client.SessionKey]struct{}),
 		deletingRoots:        make(map[client.SessionKey]struct{}),
 		deletingSignal:       myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
+		stopping:             map[client.SessionKey]struct{}{},
+		stoppingSignal:       myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
 		draft:                myui.NewSignal(""),
 		provider:             myui.NewSignal(""),
 		model:                myui.NewSignal(""),
@@ -416,6 +424,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		permMenuOpen:         myui.NewSignal(false),
 		modelMenuOpen:        myui.NewSignal(false),
 		pendingWebLink:       myui.NewSignal(webLinkConfirm{}),
+		archiveConfirm:       myui.NewSignal[*client.Session](nil),
+		deleteConfirm:        myui.NewSignal[*client.Session](nil),
 		light:                LightTheme(),
 		dark:                 DarkTheme(),
 	}
@@ -496,6 +506,41 @@ func sessionBelongsToDeletionRoot(key client.SessionKey, sess client.Session, ro
 func (a *App) sessionDeletePending(key client.SessionKey) bool {
 	_, ok := a.deletingSignal.Get()[key]
 	return ok
+}
+
+// setStopping flags sessions whose work a confirmation is stopping before a delete
+// or an archive: their rows are busy and their composer refuses messages until it is over.
+func (a *App) setStopping(keys []client.SessionKey, on bool) {
+	a.stopMu.Lock()
+	for _, key := range keys {
+		if on {
+			a.stopping[key] = struct{}{}
+		} else {
+			delete(a.stopping, key)
+		}
+	}
+	snapshot := maps.Clone(a.stopping)
+	a.stopMu.Unlock()
+	a.stoppingSignal.Set(snapshot)
+}
+
+// sessionStopping is for views; handlers and background work read sessionStoppingPeek.
+func (a *App) sessionStopping(key client.SessionKey) bool {
+	_, ok := a.stoppingSignal.Get()[key]
+	return ok
+}
+
+func (a *App) sessionStoppingPeek(key client.SessionKey) bool {
+	a.stopMu.Lock()
+	defer a.stopMu.Unlock()
+	_, ok := a.stopping[key]
+	return ok
+}
+
+// sessionBusyPeek reports whether a delete or archive of the session is already under way.
+func (a *App) sessionBusyPeek(key client.SessionKey) bool {
+	_, ok := a.deletionSnapshot()[key]
+	return ok || a.sessionStoppingPeek(key)
 }
 
 func (a *App) refreshDirectory() {

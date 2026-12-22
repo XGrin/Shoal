@@ -1170,15 +1170,16 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.delete params")
 			return
 		}
-		// Run asynchronously because session deletion may remove a managed Git worktree.
+		// Run asynchronously because session deletion may remove a Git worktree.
 		reqID := req.ID
-		sessID := p.SessionID
+		params := p
 		c.runAsync(reqID, func() {
-			if err := c.srv.eng.DeleteSession(sessID); err != nil {
+			result, err := c.srv.eng.DeleteSessionTree(params.SessionID, params.WorktreePath, params.Worktree)
+			if err != nil {
 				c.sendMappedError(reqID, err)
 				return
 			}
-			c.sendResult(reqID, map[string]bool{"deleted": true})
+			c.sendResult(reqID, result)
 		})
 
 	case protocol.MethodSessionDelegate:
@@ -1400,6 +1401,10 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeCursorExpired, err.Error())
 	case errors.Is(err, engine.ErrProviderUnavailable):
 		c.sendError(id, protocol.ErrCodeProviderUnavailable, err.Error())
+	case errors.Is(err, storage.ErrSessionTreeChanged):
+		c.sendError(id, protocol.ErrCodeSessionChanged, "the session tree changed since it was confirmed; confirm again")
+	case errors.Is(err, engine.ErrWorktreeNotInTree):
+		c.sendError(id, protocol.ErrCodeWorktreeNotInTree, "worktree_path is not a worktree of the deleted session tree")
 	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:
