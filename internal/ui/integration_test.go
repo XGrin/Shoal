@@ -443,12 +443,10 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 
 	tt2 := newUITester(t, app2.View, 1280, 800)
 	defer tt2.Close()
-	tt2.Frame()
-
-	// Latest 20 items loaded + Load earlier pill visible.
-	if got := len(app2.rows.Peek()); got != 20 {
-		t.Fatalf("expected initial tail page of 20 items, got %d", got)
-	}
+	waitForUI(t, tt2, 2*time.Second, "initial tail page of 20 items", func() bool {
+		return len(app2.rows.Peek()) == 20
+	})
+	settleFrames(tt2)
 	if !tt2.HasText("加载更早消息") || !tt2.HasText("历史条目-18") {
 		t.Fatalf("expected Load earlier button and latest item; texts=%q", tt2.Texts())
 	}
@@ -466,10 +464,10 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	if err := tt2.Click("加载更早消息"); err != nil {
 		t.Fatalf("click Load earlier: %v", err)
 	}
-	tt2.Frame()
-	if got := len(app2.rows.Peek()); got <= 20 {
-		t.Fatalf("expected more than 20 rows after loading earlier page, got %d", got)
-	}
+	waitForUI(t, tt2, 2*time.Second, "earlier page to load", func() bool {
+		return len(app2.rows.Peek()) > 20 && !app2.loadingEarlier.Peek()
+	})
+	settleFrames(tt2)
 	if !tt2.HasText("运行了 1 条命令 · 编辑了 1 个文件") || !tt2.HasText("+0") || !tt2.HasText("Run go test ./internal/client") {
 		t.Fatalf("earlier history should complete the open group and preserve the line count; texts=%q", tt2.Texts())
 	}

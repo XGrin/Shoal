@@ -163,6 +163,8 @@ type App struct {
 	pendingApprovalMemo *myui.Memo[*transcriptRow]
 	activeTurnPhaseMemo *myui.Memo[turnPhaseState]
 	locateGen           uint64
+	selectGen           uint64
+	selectDoneGen       uint64
 	loadEarlierRow      *transcriptRow
 	pendingThinkRow     *transcriptRow
 	runwayRow           *transcriptRow

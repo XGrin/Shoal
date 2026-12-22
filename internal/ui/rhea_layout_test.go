@@ -176,11 +176,11 @@ func TestRheaMobileNavigationSafeAreaAndSheets(t *testing.T) {
 	if err := tt.Click("WSS 证书轮换与断线补齐 · codex · 空闲"); err != nil {
 		t.Fatalf("open mobile session: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "mobile session route", func() bool {
+		return app.router.Path() != "/hosts"
+	})
 	tt.Advance(400 * time.Millisecond)
 	settleFrames(tt)
-	if app.router.Path() == "/hosts" {
-		t.Fatalf("expected session route, stayed on %q", app.router.Path())
-	}
 	if err := tt.Click("右侧边栏"); err != nil {
 		t.Fatalf("open mobile inspector: %v", err)
 	}

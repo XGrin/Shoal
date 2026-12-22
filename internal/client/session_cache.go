@@ -188,7 +188,7 @@ func (c *EngineClient) sessionDetail(key SessionKey, activate bool) (Session, []
 	c.mu.Unlock()
 
 	if connected && prevSubID != "" {
-		c.unsubscribeWithTimeout(c.baseCtx, rpc, prevSubID)
+		go c.unsubscribeWithTimeout(c.baseCtx, rpc, prevSubID)
 	}
 
 	if connected && needsLoad {
