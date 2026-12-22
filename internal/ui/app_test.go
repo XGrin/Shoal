@@ -5198,8 +5198,7 @@ func TestInterruptedTurnRecoveryBar(t *testing.T) {
 	if idleKey.SessionID == "" {
 		t.Fatal("expected an idle mock session")
 	}
-	app.selectSession(idleKey, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, app, idleKey, false)
 	key := app.activeKey.Peek()
 
 	// Inject an undismissed interrupted turn notice at the end of the transcript.
@@ -5228,17 +5227,17 @@ func TestInterruptedTurnRecoveryBar(t *testing.T) {
 	if err := base.SetHostConnState(key.HostID, client.ConnOffline, "network down"); err != nil {
 		t.Fatalf("SetHostConnState offline: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "interrupted recovery bar hidden while host is offline", func() bool {
+		return !tt.HasText("Previous turn interrupted")
+	})
 	settleFrames(tt)
-	if tt.HasText("Previous turn interrupted") {
-		t.Fatal("expected interrupted recovery bar hidden while host is offline")
-	}
 	if err := base.SetHostConnState(key.HostID, client.ConnConnected, ""); err != nil {
 		t.Fatalf("SetHostConnState online: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "interrupted recovery bar visible again when host reconnects", func() bool {
+		return tt.HasText("Previous turn interrupted")
+	})
 	settleFrames(tt)
-	if !tt.HasText("Previous turn interrupted") {
-		t.Fatal("expected interrupted recovery bar visible again when host reconnects")
-	}
 
 	// Hide when project trust dock is active.
 	app.projectTrustAsk.Set(projectTrustAsk{HostID: key.HostID, WorkspaceID: "ws-1", Name: "proj", Path: "/tmp/proj"})
@@ -5255,6 +5254,11 @@ func TestInterruptedTurnRecoveryBar(t *testing.T) {
 	if err := tt.Click("Continue"); err != nil {
 		t.Fatalf("Continue button click failed: %v", err)
 	}
+	// A new turn was appended after Continue, so the recovery bar must hide and the instant turn settle back to Idle.
+	waitForUI(t, tt, 2*time.Second, "Continue turn to hide recovery bar and settle idle", func() bool {
+		sess := app.activeSess.Peek()
+		return !tt.HasText("Previous turn interrupted") && sess.State == client.SessionIdle && sess.ActiveTurnID == ""
+	})
 	settleFrames(tt)
 
 	if got := app.draft.Peek(); got != "my unsent follow-up draft" {
@@ -5271,10 +5275,6 @@ func TestInterruptedTurnRecoveryBar(t *testing.T) {
 	spy.mu.Unlock()
 	if sentCount != 1 || sentText != app.strPeek().ContinuePrompt || !sentOpt.PreserveDraft {
 		t.Fatalf("unexpected Continue dispatch: count=%d text=%q opts=%+v", sentCount, sentText, sentOpt)
-	}
-	// A new turn was appended after Continue, so the recovery bar must hide.
-	if tt.HasText("Previous turn interrupted") {
-		t.Fatal("expected interrupted recovery bar hidden after Continue starts a new turn")
 	}
 
 	// Legacy notice (lacking Interrupted=true, matching Title=="Turn interrupted") is also recoverable,

@@ -87,6 +87,7 @@ type Options struct {
 // App owns the shared native UI view model backed strictly by client.Client.
 type App struct {
 	mainPane            myui.Element
+	lanePane            myui.Element
 	visibleLane         *App
 	lane                *conversationLane
 	pictureStore        *client.PictureStore
@@ -138,6 +139,7 @@ type App struct {
 	workspaceManageUI
 	transcriptRiseUI
 	lastSessionSync
+	find transcriptFindUI
 
 	// Multi-host & session state
 	hosts               *myui.Signal[[]client.Host]
@@ -362,6 +364,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		workspaceManageUI:    newWorkspaceManageUI(),
 		transcriptRiseUI:     newTranscriptRiseUI(),
 		lastSessionSync:      newLastSessionSync(initLastSession),
+		find:                 newTranscriptFindUI(),
 		hosts:                myui.NewSignalFunc[[]client.Host](nil, nil),
 		planDismissed:        make(map[client.SessionKey]string),
 		planDismissRev:       myui.NewSignal(0),

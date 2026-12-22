@@ -1814,6 +1814,7 @@ func (a *App) settingsShortcutsSection() {
 				return "↵"
 			}, true)
 			shortcutRow(cp.Search, mod+" K", true)
+			shortcutRow(findTitleCopy[lang], mod+" F", true)
 			shortcutRow(cp.NewSession, mod+" N", true)
 			shortcutRow(cp.AddProject, shiftedShortcut("N"), true)
 			shortcutRow([2]string{"置顶当前会话", "Pin active session"}[lang], shiftedShortcut("P"), true)

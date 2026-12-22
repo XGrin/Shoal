@@ -436,6 +436,7 @@ func (a *App) prependEarlierItems(earlier []client.Item, hasMore bool) {
 			a.listEl.HoldPlace()
 		}
 		a.setTranscriptRows(append(prepended, a.rows.Peek()...))
+		a.onFindRowsChanged()
 		if anchorID != "" && a.listEl != nil && a.listEl.Valid() {
 			myui.Flush()
 			display := myui.Untrack(a.displayRows)
@@ -484,6 +485,7 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 	}
 	a.rowByID = byID
 	a.setTranscriptRows(rows)
+	a.onFindRowsChanged()
 	if a.pendingRiseKey == cur {
 		for i := len(rows) - 1; i >= 0; i-- {
 			if rows[i].kind == client.ItemUserMessage {

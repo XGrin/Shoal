@@ -1,0 +1,654 @@
+package ui
+
+import (
+	"fmt"
+	"image"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	myui "github.com/egoist/mygo/ui"
+)
+
+func TestMarkdownPlainTextStripsSyntax(t *testing.T) {
+	cases := []struct {
+		name      string
+		src       string
+		streaming bool
+		want      []string
+		unwant    []string
+	}{
+		{
+			name:   "emphasis and links strip markup and destinations",
+			src:    "检查 **超时重试** 与 ~~旧逻辑~~，见 [部署文档](https://secret.example.invalid/hidden-path)。",
+			want:   []string{"超时重试", "旧逻辑", "部署文档"},
+			unwant: []string{"**", "~~", "secret.example.invalid", "hidden-path"},
+		},
+		{
+			name:   "autolink keeps visible address",
+			src:    "访问 <https://docs.example.com/guide> 查看详情",
+			want:   []string{"https://docs.example.com/guide", "查看详情"},
+			unwant: []string{"<", ">"},
+		},
+		{
+			name:   "inline code and fenced code block keep code body and strip fence",
+			src:    "运行 `go test ./...` 或：\n```bash\nshoalctl status --json\n```",
+			want:   []string{"go test ./...", "shoalctl status --json"},
+			unwant: []string{"```", "```bash"},
+		},
+		{
+			name:   "headings quotes lists and tables",
+			src:    "### 故障排查\n\n> 第一条结论\n\n- 列表项 A\n- 列表项 B\n\n| 列一 | 列二 |\n| --- | --- |\n| 单元格甲 | 单元格乙 |",
+			want:   []string{"故障排查", "第一条结论", "列表项 A", "单元格甲", "单元格乙"},
+			unwant: []string{"###", "---", "|"},
+		},
+		{
+			name:      "streaming unclosed emphasis strips opening markers",
+			src:       "正在分析 **网络抖动原因",
+			streaming: true,
+			want:      []string{"正在分析", "网络抖动原因"},
+			unwant:    []string{"**"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := markdownPlainText(tc.src, tc.streaming)
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("markdownPlainText(%q) = %q, expected to contain %q", tc.src, got, w)
+				}
+			}
+			for _, u := range tc.unwant {
+				if strings.Contains(got, u) {
+					t.Errorf("markdownPlainText(%q) = %q, should not contain %q", tc.src, got, u)
+				}
+			}
+		})
+	}
+}
+
+func seedFindConversation(t *testing.T, lang Lang) (*App, *client.MockClient, client.SessionKey, [3]string) {
+	t.Helper()
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: lang, Theme: ThemeLight})
+	key := app.activeKey.Peek()
+	if key.SessionID == "" {
+		t.Fatal("expected an active session in mock client")
+	}
+
+	var items []client.Item
+	hitIDs := [3]string{"find-hit-1", "find-hit-2", "find-hit-3"}
+
+	items = append(items, client.Item{
+		ID:       hitIDs[0],
+		TurnID:   "ft-1",
+		Kind:     client.ItemUserMessage,
+		Markdown: "请排查第一个 **超时重试** 问题，参考 [工单说明](https://hidden.example.invalid/only-in-url)。",
+	})
+	items = append(items, client.Item{
+		ID:       "find-think-ignored",
+		TurnID:   "ft-1",
+		Kind:     client.ItemThinking,
+		Markdown: "内部思考：这里也提到了 超时重试 和 TimeoutError，但不应该被搜到。",
+	})
+	items = append(items, client.Item{
+		ID:     "find-tool-ignored",
+		TurnID: "ft-1",
+		Kind:   client.ItemToolCall,
+		Tool: &client.ToolCall{
+			Name:    "bash",
+			Summary: "grep 超时重试",
+			Command: "grep 超时重试 app.log",
+			Output:  "TimeoutError 超时重试",
+			Status:  client.ToolDone,
+		},
+	})
+	for i := 1; i <= 18; i++ {
+		items = append(items, client.Item{
+			ID:       fmt.Sprintf("find-filler-a-%02d", i),
+			TurnID:   fmt.Sprintf("ft-fa-%d", i),
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("中间普通说明段落 #%d，用于撑开对话高度以测试虚拟列表滚动定位。", i),
+		})
+	}
+	items = append(items, client.Item{
+		ID:       hitIDs[1],
+		TurnID:   "ft-2",
+		Kind:     client.ItemAssistantMessage,
+		Markdown: "第二处结论：触发了 `TimeoutError`，建议增加 **超时重试** 退避间隔。",
+	})
+	for i := 1; i <= 18; i++ {
+		items = append(items, client.Item{
+			ID:       fmt.Sprintf("find-filler-b-%02d", i),
+			TurnID:   fmt.Sprintf("ft-fb-%d", i),
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("后续普通说明段落 #%d，继续拉远两条命中消息之间的滚动距离。", i),
+		})
+	}
+	items = append(items, client.Item{
+		ID:       hitIDs[2],
+		TurnID:   "ft-3",
+		Kind:     client.ItemAssistantMessage,
+		Markdown: "第三处命令示例：\n```sh\nshoalctl retry --reason 超时重试 --code timeouterror\n```",
+	})
+
+	sess := app.activeSess.Peek()
+	app.mountSession(key, sess, items, nil, false)
+	return app, mc, key, hitIDs
+}
+
+func rowVisibleInList(app *App, rowID string) bool {
+	if app.listEl == nil || !app.listEl.Valid() {
+		return false
+	}
+	first, last := app.listEl.Visible()
+	display := myui.Untrack(app.displayRows)
+	for i, r := range display {
+		if r != nil && r.id == rowID {
+			return i >= first && i <= last
+		}
+	}
+	return false
+}
+
+func TestFindBarWorkflowAndNavigation(t *testing.T) {
+	app, _, _, hitIDs := seedFindConversation(t, LangZH)
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Open find bar via Cmd+F (Ctrl+F on Windows/Linux).
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 2*time.Second, "find bar opened and indexed", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek() && app.find.inputEl != nil && app.find.inputEl.Focused()
+	})
+	settleFrames(tt)
+
+	// Fewer than 2 characters must not search (test both 1 CJK rune and 1 ASCII rune).
+	tt.Type("超")
+	settleFrames(tt)
+	if len(app.find.matches.Peek()) != 0 || app.find.activeRowID.Peek() != "" {
+		t.Fatalf("1 CJK character should not trigger search; matches=%v active=%q", app.find.matches.Peek(), app.find.activeRowID.Peek())
+	}
+	if slices.Contains(tt.Texts(), "没有找到") || slices.Contains(tt.Texts(), "1 / 3") {
+		t.Fatalf("1-character query should not show match status; texts=%v", tt.Texts())
+	}
+
+	// Complete the 2-character Chinese query "超时" -> 3 hits (tool card & thinking block excluded).
+	tt.Type("时")
+	waitForUI(t, tt, 2*time.Second, "match count 1 / 3", func() bool {
+		return slices.Contains(tt.Texts(), "1 / 3")
+	})
+	settleFrames(tt)
+	if got := app.find.activeRowID.Peek(); got != hitIDs[0] {
+		t.Fatalf("first match activeRowID = %q, want %q", got, hitIDs[0])
+	}
+	if !rowVisibleInList(app, hitIDs[0]) {
+		t.Fatalf("expected first match %q to scroll into view", hitIDs[0])
+	}
+
+	// Enter advances to 2 / 3, then 3 / 3, then wraps to 1 / 3.
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "2 / 3") || app.find.activeRowID.Peek() != hitIDs[1] {
+		t.Fatalf("after Enter expected 2 / 3 on %q, got active=%q texts=%v", hitIDs[1], app.find.activeRowID.Peek(), tt.Texts())
+	}
+	if !rowVisibleInList(app, hitIDs[1]) {
+		t.Fatalf("expected second match %q to scroll into view", hitIDs[1])
+	}
+
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "3 / 3") || app.find.activeRowID.Peek() != hitIDs[2] {
+		t.Fatalf("after 2nd Enter expected 3 / 3 on %q, got active=%q", hitIDs[2], app.find.activeRowID.Peek())
+	}
+	if !rowVisibleInList(app, hitIDs[2]) {
+		t.Fatalf("expected third match %q to scroll into view", hitIDs[2])
+	}
+
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "1 / 3") || app.find.activeRowID.Peek() != hitIDs[0] {
+		t.Fatalf("after wrapping Enter expected 1 / 3 on %q, got active=%q", hitIDs[0], app.find.activeRowID.Peek())
+	}
+
+	// Shift+Enter steps backward and wraps from 1 / 3 to 3 / 3.
+	tt.Key(myui.Shift, myui.KeyEnter)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "3 / 3") || app.find.activeRowID.Peek() != hitIDs[2] {
+		t.Fatalf("after Shift+Enter expected 3 / 3 on %q, got active=%q", hitIDs[2], app.find.activeRowID.Peek())
+	}
+
+	// Clicking the "上一个" and "下一个" buttons navigates matches as well.
+	if err := tt.Click("上一个"); err != nil {
+		t.Fatalf("failed to click 上一个 button: %v", err)
+	}
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "2 / 3") || app.find.activeRowID.Peek() != hitIDs[1] {
+		t.Fatalf("after clicking 上一个 expected 2 / 3 on %q, got active=%q", hitIDs[1], app.find.activeRowID.Peek())
+	}
+	if err := tt.Click("下一个"); err != nil {
+		t.Fatalf("failed to click 下一个 button: %v", err)
+	}
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "3 / 3") || app.find.activeRowID.Peek() != hitIDs[2] {
+		t.Fatalf("after clicking 下一个 expected 3 / 3 on %q, got active=%q", hitIDs[2], app.find.activeRowID.Peek())
+	}
+
+	// Case-insensitive search matches both "TimeoutError" and "timeouterror", excluding thinking & tool rows.
+	// Current active row (hitIDs[2]) also contains "timeouterror", so refining stays on it (2 / 2) without jumping,
+	// and Enter wraps cleanly to 1 / 2 (hitIDs[1]).
+	app.find.query.Set("TIMEOUTERROR")
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "2 / 2") || app.find.activeRowID.Peek() != hitIDs[2] {
+		t.Fatalf("case-insensitive query expected 2 / 2 on %q, got active=%q texts=%v", hitIDs[2], app.find.activeRowID.Peek(), tt.Texts())
+	}
+	tt.Key(myui.Cmd, myui.KeyF)
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "1 / 2") || app.find.activeRowID.Peek() != hitIDs[1] {
+		t.Fatalf("case-insensitive query after Enter expected 1 / 2 on %q, got active=%q texts=%v", hitIDs[1], app.find.activeRowID.Peek(), tt.Texts())
+	}
+
+	// Markdown syntax and link URLs must NOT match.
+	app.find.query.Set("only-in-url")
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "没有找到") || app.find.activeRowID.Peek() != "" {
+		t.Fatalf("hidden link URL should report 没有找到; active=%q texts=%v", app.find.activeRowID.Peek(), tt.Texts())
+	}
+
+	// English locale copy for no matches.
+	app.lang.Set(LangEN)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "No matches") {
+		t.Fatalf("expected English no-match copy 'No matches'; texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangZH)
+	settleFrames(tt)
+
+	// Re-select a match, then press Esc -> closes find bar, clears highlight, focuses composer.
+	app.find.query.Set("超时")
+	settleFrames(tt)
+	if app.find.activeRowID.Peek() == "" {
+		t.Fatal("expected active match before Esc")
+	}
+	tt.Key(myui.Cmd, myui.KeyF) // refocus find input
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if app.find.open.Peek() {
+		t.Fatal("expected Esc to close find bar")
+	}
+	if app.find.activeRowID.Peek() != "" || len(app.find.matches.Peek()) != 0 {
+		t.Fatalf("expected Esc to clear highlights; active=%q matches=%v", app.find.activeRowID.Peek(), app.find.matches.Peek())
+	}
+	if app.composerEl == nil || !app.composerEl.Focused() {
+		t.Fatal("expected Esc to return focus to composer")
+	}
+
+	// Reopen with Cmd+F (query preserved and selected), focus "下一个" button, and verify Esc on bar still closes.
+	tt.Key(myui.Cmd, myui.KeyF)
+	settleFrames(tt)
+	if !app.find.open.Peek() || !slices.Contains(tt.Texts(), "1 / 3") {
+		t.Fatalf("expected reopening Cmd+F to restore matches; open=%v texts=%v", app.find.open.Peek(), tt.Texts())
+	}
+	if err := tt.Focus("下一个"); err != nil {
+		t.Fatalf("focus 下一个: %v", err)
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if app.find.open.Peek() || app.find.activeRowID.Peek() != "" {
+		t.Fatalf("expected Esc while button focused to close find bar; open=%v active=%q", app.find.open.Peek(), app.find.activeRowID.Peek())
+	}
+	if app.composerEl == nil || !app.composerEl.Focused() {
+		t.Fatal("expected Esc from bar button to return focus to composer")
+	}
+
+	// Reopen and close via the 关闭 button.
+	tt.Key(myui.Cmd, myui.KeyF)
+	settleFrames(tt)
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("click 关闭: %v", err)
+	}
+	settleFrames(tt)
+	if app.find.open.Peek() || app.find.activeRowID.Peek() != "" {
+		t.Fatalf("expected 关闭 button to close find bar and clear highlight; open=%v active=%q", app.find.open.Peek(), app.find.activeRowID.Peek())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestFindBarBackgroundIndexingNotice(t *testing.T) {
+	app, _, _, _ := seedFindConversation(t, LangZH)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	app.find.beforeIndexBatch = func() {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+
+	tt := newUITester(t, app.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	tt.Key(myui.Cmd, myui.KeyF)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background indexing goroutine did not start")
+	}
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "正在为对话建立索引，结果可能不全") {
+		t.Fatalf("expected ZH indexing notice while indexing is running; texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangEN)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "Indexing conversation, results may be incomplete") {
+		t.Fatalf("expected EN indexing notice while indexing is running; texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangZH)
+	app.find.query.Set("超时")
+	settleFrames(tt)
+
+	close(release)
+	waitForUI(t, tt, 2*time.Second, "indexing finishes and populates matches", func() bool {
+		return !app.find.indexing.Peek() && slices.Contains(tt.Texts(), "1 / 3")
+	})
+	settleFrames(tt)
+	if slices.Contains(tt.Texts(), "正在为对话建立索引，结果可能不全") {
+		t.Fatalf("indexing notice should hide after indexing completes; texts=%v", tt.Texts())
+	}
+}
+
+func TestFindBarStreamingLastRow(t *testing.T) {
+	app, _, key, _ := seedFindConversation(t, LangZH)
+	tt := newUITester(t, app.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 2*time.Second, "initial indexing done", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek()
+	})
+	app.find.query.Set("流式命中")
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "没有找到") {
+		t.Fatalf("expected no match before streaming text arrives; texts=%v", tt.Texts())
+	}
+
+	// Add a streaming assistant message and deliver deltas.
+	streamItem := client.Item{
+		ID:        "stream-tail",
+		TurnID:    "ft-stream",
+		Kind:      client.ItemAssistantMessage,
+		Markdown:  "正在输出 ",
+		Streaming: true,
+	}
+	app.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: streamItem.ID, Item: &streamItem})
+	streamDelta := streamItem
+	streamDelta.Markdown = "正在输出 **流式命中"
+	app.applyEvent(client.Event{Kind: client.EventItemDelta, HostID: key.HostID, SessionID: key.SessionID, ItemID: streamItem.ID, Item: &streamDelta})
+
+	waitForUI(t, tt, 2*time.Second, "streaming row matched", func() bool {
+		return slices.Contains(tt.Texts(), "1 / 1") && app.find.activeRowID.Peek() == "stream-tail"
+	})
+
+	streamDone := streamDelta
+	streamDone.Markdown = "正在输出 **流式命中** 完成。"
+	streamDone.Streaming = false
+	app.applyEvent(client.Event{Kind: client.EventItemCompleted, HostID: key.HostID, SessionID: key.SessionID, ItemID: streamItem.ID, Item: &streamDone})
+	waitForUI(t, tt, 2*time.Second, "completed streaming row remains matched", func() bool {
+		return !app.find.buildRunning && app.find.activeRowID.Peek() == "stream-tail" && slices.Contains(tt.Texts(), "1 / 1")
+	})
+}
+
+func TestFindBarSessionSwitchAndMobileDisabled(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	sessions := mc.Sessions("local-mac", "")
+	if len(sessions) < 2 {
+		t.Fatal("expected at least 2 sessions in mock client")
+	}
+
+	tt := newUITester(t, app.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 2*time.Second, "find bar open", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek()
+	})
+	app.find.query.Set("Shoal")
+	settleFrames(tt)
+
+	// Switch to another session -> find bar closes and clears query & highlight.
+	var other client.SessionKey
+	cur := app.activeKey.Peek()
+	for _, s := range sessions {
+		if s.Key() != cur && s.ParentSessionID == "" {
+			other = s.Key()
+			break
+		}
+	}
+	if other.SessionID == "" {
+		t.Fatal("could not find a second top-level session")
+	}
+	selectSessionAndWait(t, tt, app, other, false)
+	if app.find.open.Peek() || app.find.query.Peek() != "" || app.find.activeRowID.Peek() != "" {
+		t.Fatalf("expected session switch to close and reset find bar; open=%v query=%q active=%q",
+			app.find.open.Peek(), app.find.query.Peek(), app.find.activeRowID.Peek())
+	}
+
+	// Mobile width (< 640 DIP): Cmd+F must not open find bar.
+	mobApp := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	mtt := newUITester(t, mobApp.View, 390, 844)
+	defer mtt.Close()
+	settleFrames(mtt)
+	mtt.Key(myui.Cmd, myui.KeyF)
+	settleFrames(mtt)
+	if mobApp.find.open.Peek() {
+		t.Fatal("expected Cmd+F to be disabled on mobile layout")
+	}
+}
+
+func TestFindBarNarrowWindowThemesAndThousandMessagePerf(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeDark})
+	app.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}, false)
+
+	// Narrow desktop/tablet window (680x720) in Dark theme.
+	tt := newUITester(t, app.View, 680, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	indexStart := time.Now()
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 5*time.Second, "1000-message index build completes", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek() && len(app.find.cache) == 1000
+	})
+	indexElapsed := time.Since(indexStart)
+
+	queryStart := time.Now()
+	app.find.query.Set("第 200 条")
+	tt.Frame()
+	queryElapsed := time.Since(queryStart)
+	settleFrames(tt)
+	t.Logf("1000-message mock: background index=%v, query-to-result=%v", indexElapsed, queryElapsed)
+
+	if !slices.Contains(tt.Texts(), "1 / 1") || app.find.activeRowID.Peek() != "long-0200" {
+		t.Fatalf("expected 1 / 1 match on long-0200; active=%q texts=%v", app.find.activeRowID.Peek(), tt.Texts())
+	}
+	if !rowVisibleInList(app, "long-0200") {
+		t.Fatal("expected long-0200 to scroll into view in 1000-message list")
+	}
+	if queryElapsed > 250*time.Millisecond {
+		t.Fatalf("query-to-result took %v, expected < 250ms", queryElapsed)
+	}
+
+	// Verify narrow window keeps all find bar action buttons inside viewport bounds in both themes.
+	for _, theme := range []ThemeMode{ThemeDark, ThemeLight} {
+		app.themeMode.Set(theme)
+		settleFrames(tt)
+		for _, label := range []string{"上一个", "下一个", "关闭"} {
+			rc, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("theme %v: missing find bar control %q", theme, label)
+			}
+			if rc.X < 0 || rc.X+rc.W > 680 {
+				t.Fatalf("theme %v: find bar control %q clipped outside 680px window: %+v", theme, label, rc)
+			}
+		}
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func countWarmHighlightDeltaPixels(base, img *image.RGBA, rc myui.Rect) int {
+	b := base.Bounds().Intersect(img.Bounds())
+	x0 := max(b.Min.X, int(rc.X))
+	y0 := max(b.Min.Y, int(rc.Y))
+	x1 := min(b.Max.X, int(rc.X+rc.W))
+	y1 := min(b.Max.Y, int(rc.Y+rc.H))
+	n := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			bc := base.RGBAAt(x, y)
+			c := img.RGBAAt(x, y)
+			if c == bc {
+				continue
+			}
+			// Amber/yellow inline marks tint pixels distinctly warmer than the unhighlighted
+			// baseline, filtering out static ClearType subpixel fringes on unchanged glyphs.
+			cRB := int(c.R) - int(c.B)
+			cGB := int(c.G) - int(c.B)
+			dRB := cRB - (int(bc.R) - int(bc.B))
+			dGB := cGB - (int(bc.G) - int(bc.B))
+			if cRB >= 25 && cGB >= 12 && dRB >= 25 && dGB >= 12 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func TestFindBarInlineHighlightOnly(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := app.activeKey.Peek()
+	sess := app.activeSess.Peek()
+
+	// Mount non-matching lead-in messages first so the floating top-right find bar never overlaps
+	// userRect (otherwise find bar input/counter text updates add Windows ClearType subpixel deltas
+	// inside userRect). Use an explicit newline so the unmatched first line never depends on
+	// platform font metrics or CJK line wrapping.
+	userText := "这是一段非常长的前置说明文字用来确保整条消息行不会被涂满底色。\n第二行末尾出现 靶心词。"
+	asstText := "这是一段非常长的助手回复前缀说明文字用来验证只有搜索词本身高亮，末尾出现 **靶心词**。"
+	app.mountSession(key, sess, []client.Item{
+		{ID: "hl-pad-user", TurnID: "t-0", Kind: client.ItemUserMessage, Markdown: "前置占位消息一，用于把待测消息移出右上角悬浮查找栏的覆盖区域。"},
+		{ID: "hl-pad-asst", TurnID: "t-0", Kind: client.ItemAssistantMessage, Markdown: "前置占位回复一，确保后续待测气泡与顶部悬浮查找栏在纵向上完全分离。"},
+		{ID: "hl-user", TurnID: "t-1", Kind: client.ItemUserMessage, Markdown: userText},
+		{ID: "hl-asst", TurnID: "t-1", Kind: client.ItemAssistantMessage, Markdown: asstText},
+	}, nil, false)
+
+	tt := newUITester(t, app.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+	imgBeforeOpen := tt.Image()
+
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 2*time.Second, "find bar indexed", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek()
+	})
+	// Let the find bar enter transition settle before capturing the unhighlighted baseline.
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	imgBase := tt.Image()
+
+	app.find.query.Set("靶心词")
+	settleFrames(tt)
+	// Advance once more for TextHighlight post-layout paint pass.
+	tt.Advance(20 * time.Millisecond)
+	settleFrames(tt)
+
+	if !slices.Contains(tt.Texts(), "1 / 2") {
+		t.Fatalf("expected 1 / 2 matches; texts=%v", tt.Texts())
+	}
+
+	userRect, okU := tt.Find(userText)
+	asstRect, okA := tt.Find("这是一段非常长的助手回复前缀说明文字用来验证只有搜索词本身高亮，末尾出现 靶心词。")
+	closeRect, okC := tt.Find("关闭")
+	if !okU || !okA || !okC {
+		t.Fatalf("expected both message texts and find bar close button in tester; okU=%v okA=%v okC=%v texts=%v", okU, okA, okC, tt.Texts())
+	}
+	if closeRect.Y+closeRect.H+16 >= userRect.Y {
+		t.Fatalf("expected user message %+v strictly below floating find bar close button %+v", userRect, closeRect)
+	}
+
+	img := tt.Image()
+	userHL := countWarmHighlightDeltaPixels(imgBase, img, userRect)
+	asstHL := countWarmHighlightDeltaPixels(imgBase, img, asstRect)
+	if userHL == 0 {
+		t.Fatalf("expected inline highlight pixels inside user message rect %+v, got 0", userRect)
+	}
+	if asstHL == 0 {
+		t.Fatalf("expected inline highlight pixels inside assistant message rect %+v, got 0", asstRect)
+	}
+
+	// Verify only the short searched term is highlighted (small fraction of each message rect,
+	// and 0 highlight pixels on the unmatched first line), never the full conversation row.
+	userArea := int(userRect.W * userRect.H)
+	asstArea := int(asstRect.W * asstRect.H)
+	t.Logf("inline highlight delta pixels: user=%d/%d (%.2f%%) asst=%d/%d (%.2f%%)",
+		userHL, userArea, float64(userHL)*100/float64(userArea),
+		asstHL, asstArea, float64(asstHL)*100/float64(asstArea))
+	if userHL*5 >= userArea {
+		t.Fatalf("user highlight covers too much area (%d / %d px); expected inline term only", userHL, userArea)
+	}
+	if asstHL*5 >= asstArea {
+		t.Fatalf("assistant highlight covers too much area (%d / %d px); expected inline term only", asstHL, asstArea)
+	}
+	// Keep safe vertical clearance above the second line's rounded highlight pill.
+	userTopLine := myui.Rect{X: userRect.X, Y: userRect.Y, W: userRect.W, H: userRect.H * 0.35}
+	asstLeftHalf := myui.Rect{X: asstRect.X, Y: asstRect.Y, W: asstRect.W * 0.45, H: asstRect.H * 0.4}
+	if got := countWarmHighlightDeltaPixels(imgBase, img, userTopLine); got != 0 {
+		t.Fatalf("expected 0 highlight pixels on unmatched user first line %+v, got %d", userTopLine, got)
+	}
+	if got := countWarmHighlightDeltaPixels(imgBase, img, asstLeftHalf); got != 0 {
+		t.Fatalf("expected 0 highlight pixels on unmatched assistant prefix %+v, got %d", asstLeftHalf, got)
+	}
+	// Also verify the empty canvas margin to the left of the right-aligned user bubble is untouched.
+	rowLeftMargin := myui.Rect{X: asstRect.X, Y: userRect.Y, W: max(0, userRect.X-asstRect.X-8), H: userRect.H}
+	if rowLeftMargin.W > 10 {
+		if got := countWarmHighlightDeltaPixels(imgBase, img, rowLeftMargin); got != 0 {
+			t.Fatalf("expected 0 highlight pixels in empty margin left of user bubble %+v, got %d", rowLeftMargin, got)
+		}
+	}
+
+	// Closing the find bar must clear all inline highlight pixels.
+	tt.Key(myui.Cmd, myui.KeyF)
+	settleFrames(tt)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+
+	imgClosed := tt.Image()
+	if got := countWarmHighlightDeltaPixels(imgBeforeOpen, imgClosed, userRect); got != 0 {
+		t.Fatalf("expected 0 highlight pixels in user message after closing find bar, got %d", got)
+	}
+	if got := countWarmHighlightDeltaPixels(imgBeforeOpen, imgClosed, asstRect); got != 0 {
+		t.Fatalf("expected 0 highlight pixels in assistant message after closing find bar, got %d", got)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}

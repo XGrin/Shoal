@@ -498,6 +498,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	if prev != key {
 		a.locateGen++
 		a.resetLoadingEarlier()
+		a.resetFindBar()
 		a.replaceActivityGroups(nil)
 		a.delegationGroups = nil
 		a.clearRise()
@@ -869,6 +870,7 @@ func (a *App) clearActiveSession() {
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
 	a.activeKey.Set(client.SessionKey{})
 	a.resetLoadingEarlier()
+	a.resetFindBar()
 	a.activeSess.Set(client.Session{})
 	a.sessionMDOpts = nil
 	a.activeSeq = 0
@@ -1034,6 +1036,7 @@ func (a *App) applyEvent(ev client.Event) {
 				a.compose.files.Set(nil)
 				a.activeKey.Set(client.SessionKey{})
 				a.resetLoadingEarlier()
+				a.resetFindBar()
 				a.activeSess.Set(client.Session{})
 				a.setTranscriptRows(nil)
 				a.rowByID = make(map[string]*transcriptRow)
@@ -1156,10 +1159,17 @@ func (a *App) applyEvent(ev client.Event) {
 			}
 			switch ev.Session.State {
 			case client.SessionIdle, client.SessionError, client.SessionWaitingSubagents:
+				settledAssistant := false
 				for _, r := range a.rows.Peek() {
 					if (r.kind == client.ItemThinking || r.kind == client.ItemAssistantMessage) && !r.done.Peek() {
 						r.done.Set(true)
+						if r.kind == client.ItemAssistantMessage {
+							settledAssistant = true
+						}
 					}
+				}
+				if settledAssistant {
+					a.onFindRowsChanged()
 				}
 				if a.pendingRiseKey == cur && prev.State == client.SessionRunning {
 					a.pendingRiseKey = client.SessionKey{}
@@ -1214,6 +1224,9 @@ func (a *App) applyEvent(ev client.Event) {
 		a.applyRowExpandPrefs(r)
 		a.rowByID[r.id] = r
 		a.appendTranscriptRow(r)
+		if isFindableRow(r) {
+			a.onFindRowsChanged()
+		}
 		if r.kind == client.ItemUserMessage && a.pendingRiseKey == cur {
 			a.pendingRiseKey = client.SessionKey{}
 			a.pendingRisePrevUserID = ""
@@ -1237,6 +1250,9 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
+			if isFindableRow(r) {
+				a.onFindRowsChanged()
+			}
 			if r.kind == client.ItemAssistantMessage && !a.riseGliding.Peek() && a.listEl != nil && a.listEl.Valid() && !a.listEl.AtEnd() {
 				a.unseenSinceScroll.Set(1)
 			}
@@ -1253,6 +1269,9 @@ func (a *App) applyEvent(ev client.Event) {
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
 			r.done.Set(!ev.Item.Streaming)
+			if isFindableRow(r) {
+				a.onFindRowsChanged()
+			}
 			if r.durationMS != nil {
 				r.durationMS.Set(ev.Item.DurationMS)
 			}

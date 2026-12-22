@@ -397,6 +397,7 @@ func dialRaw(t *testing.T, ctx context.Context, url, tok string) *rawClient {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
+	c.SetReadLimit(rpcclient.MaxFrameBytes)
 	t.Cleanup(func() { _ = c.CloseNow() })
 	return &rawClient{t: t, c: c}
 }
