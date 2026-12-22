@@ -185,6 +185,90 @@ func TestActivitySummaryByToolClass(t *testing.T) {
 			en: "Read a.go · 2 failed",
 		},
 		{
+			name: "one web search",
+			rows: []*transcriptRow{
+				toolRow("ws1", "t", client.ToolCall{Name: "web_search", Status: client.ToolDone}),
+			},
+			zh: "搜索了 1 次网页",
+			en: "Searched the web once",
+		},
+		{
+			name: "multiple web searches across spellings and ACP",
+			rows: []*transcriptRow{
+				toolRow("ws1", "t", client.ToolCall{Name: "WebSearch", Status: client.ToolDone}),
+				toolRow("ws2", "t", client.ToolCall{Name: `Search "mygo ui"`, Category: "fetch", Status: client.ToolDone}),
+			},
+			zh: "搜索了 2 次网页",
+			en: "Searched the web 2 times",
+		},
+		{
+			name: "one web fetch",
+			rows: []*transcriptRow{
+				toolRow("wf1", "t", client.ToolCall{Name: "web_fetch", Status: client.ToolDone}),
+			},
+			zh: "获取了 1 个网页",
+			en: "Fetched 1 page",
+		},
+		{
+			name: "multiple web fetches across spellings and ACP",
+			rows: []*transcriptRow{
+				toolRow("wf1", "t", client.ToolCall{Name: "Fetch https://go.dev", Category: "fetch", Status: client.ToolDone}),
+				toolRow("wf2", "t", client.ToolCall{Name: "open_url", Category: "tool", Status: client.ToolDone}),
+				toolRow("wf3", "t", client.ToolCall{Name: "read_url", Status: client.ToolDone}),
+			},
+			zh: "获取了 3 个网页",
+			en: "Fetched 3 pages",
+		},
+		{
+			name: "one plan update",
+			rows: []*transcriptRow{
+				toolRow("p1", "t", client.ToolCall{Name: "update_plan", Category: "tool", Status: client.ToolDone}),
+			},
+			zh: "更新了计划",
+			en: "Updated the plan",
+		},
+		{
+			name: "multiple plan updates stay concise",
+			rows: []*transcriptRow{
+				toolRow("p1", "t", client.ToolCall{Name: "TodoWrite", Status: client.ToolDone}),
+				toolRow("p2", "t", client.ToolCall{Name: "write_plan", Status: client.ToolDone}),
+			},
+			zh: "更新了计划",
+			en: "Updated the plan",
+		},
+		{
+			name: "web search does not count as code search",
+			rows: []*transcriptRow{
+				toolRow("s1", "t", client.ToolCall{Name: "Grep", Status: client.ToolDone}),
+				toolRow("ws1", "t", client.ToolCall{Name: "web_search", Status: client.ToolDone}),
+			},
+			zh: "搜索了 1 次 · 搜索了 1 次网页",
+			en: "Searched once · Searched the web once",
+		},
+		{
+			name: "web search, web fetch, and plan turn has no uncategorized tools phrase",
+			rows: []*transcriptRow{
+				toolRow("ws1", "t", client.ToolCall{Name: "web_search", Status: client.ToolDone}),
+				toolRow("ws2", "t", client.ToolCall{Name: `Search "shoal"`, Category: "fetch", Status: client.ToolDone}),
+				toolRow("wf1", "t", client.ToolCall{Name: "Fetch https://example.com/1", Category: "fetch", Status: client.ToolDone}),
+				toolRow("wf2", "t", client.ToolCall{Name: "WebFetch", Status: client.ToolDone}),
+				toolRow("wf3", "t", client.ToolCall{Name: "open_url", Status: client.ToolDone}),
+				toolRow("p1", "t", client.ToolCall{Name: "TodoWrite", Status: client.ToolDone}),
+				toolRow("p2", "t", client.ToolCall{Name: "update_plan", Category: "tool", Status: client.ToolDone}),
+			},
+			zh: "搜索了 2 次网页 · 获取了 3 个网页 · 更新了计划",
+			en: "Searched the web 2 times · Fetched 3 pages · Updated the plan",
+		},
+		{
+			name: "other tools still report beside new classes",
+			rows: []*transcriptRow{
+				toolRow("wf1", "t", client.ToolCall{Name: "web_fetch", Status: client.ToolDone}),
+				toolRow("o1", "t", client.ToolCall{Name: "mcp_weather", Category: "tool", Status: client.ToolDone}),
+			},
+			zh: "获取了 1 个网页 · 使用了 1 个工具",
+			en: "Fetched 1 page · Used 1 tool",
+		},
+		{
 			name: "other tools",
 			rows: []*transcriptRow{
 				toolRow("o1", "t", client.ToolCall{Name: "mcp_lookup", Status: client.ToolDone}),
@@ -303,6 +387,49 @@ func TestActivityHeaderShowsToolClassSummary(t *testing.T) {
 	settleFrames(tt)
 	if !tt.HasExactText("go build ./...") {
 		t.Fatalf("expected the expanded group to list its tool rows; texts=%q", tt.Texts())
+	}
+}
+
+func TestActivityHeaderShowsWebAndPlanSummary(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangZH})
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	app.selectSession(key, false)
+	rows := []*transcriptRow{
+		newTranscriptRow(client.Item{ID: "u1", TurnID: "t1", Kind: client.ItemUserMessage, Markdown: "查一下资料并更新计划"}),
+		toolRow("ws1", "t1", client.ToolCall{Name: `Search "mygo layout"`, Category: "fetch", Status: client.ToolDone}),
+		toolRow("ws2", "t1", client.ToolCall{Name: "web_search", Status: client.ToolDone}),
+		toolRow("wf1", "t1", client.ToolCall{Name: "Fetch https://go.dev/doc", Category: "fetch", Status: client.ToolDone}),
+		toolRow("wf2", "t1", client.ToolCall{Name: "WebFetch", Status: client.ToolDone}),
+		toolRow("wf3", "t1", client.ToolCall{Name: "open_url", Status: client.ToolDone}),
+		toolRow("p1", "t1", client.ToolCall{Name: "TodoWrite", Status: client.ToolDone}),
+		toolRow("p2", "t1", client.ToolCall{Name: "update_plan", Category: "tool", Status: client.ToolDone}),
+		newTranscriptRow(client.Item{ID: "a1", TurnID: "t1", Kind: client.ItemAssistantMessage, Markdown: "资料已整理并更新计划。"}),
+	}
+	app.setTranscriptRows(rows)
+
+	tt := newUITester(t, app.View, 1280, 900)
+	defer tt.Close()
+	settleFrames(tt)
+
+	const zh = "搜索了 2 次网页 · 获取了 3 个网页 · 更新了计划"
+	if !tt.HasExactText(zh) {
+		t.Fatalf("missing ZH web/plan summary %q; texts=%q", zh, tt.Texts())
+	}
+	if strings.Contains(strings.Join(tt.Texts(), "\n"), "使用了") {
+		t.Fatalf("web/plan turn must not fall back to uncategorized tools phrase; texts=%q", tt.Texts())
+	}
+
+	app.lang.Set(LangEN)
+	settleFrames(tt)
+	const en = "Searched the web 2 times · Fetched 3 pages · Updated the plan"
+	if !tt.HasExactText(en) {
+		t.Fatalf("missing EN web/plan summary %q; texts=%q", en, tt.Texts())
+	}
+	if strings.Contains(strings.Join(tt.Texts(), "\n"), "Used ") {
+		t.Fatalf("web/plan turn must not fall back to Used N tools in EN; texts=%q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
 	}
 }
 

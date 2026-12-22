@@ -27,7 +27,7 @@ type fileEdit struct {
 // order first seen, and the pathless counts are the succeeded calls that named no file,
 // as a patch or a change whose details had not arrived yet.
 type turnStats struct {
-	calls         [5]int
+	calls         [toolClassCount]int
 	failed        int
 	thinking      int
 	thinkMS       int64
@@ -118,7 +118,7 @@ func (p activityPhrase) format(n int, lang Lang) string {
 	format := p.zh
 	if lang == LangEN {
 		format = p.one
-		if n > 1 {
+		if n > 1 && p.many != "" {
 			format = p.many
 		}
 	}
@@ -132,18 +132,34 @@ func (p activityPhrase) format(n int, lang Lang) string {
 // folds the rest into a count.
 const activitySummaryMaxPhrases = 3
 
+type activityClassEntry struct {
+	class  toolClass
+	phrase activityPhrase
+}
+
+// activityClassPhrases lists the call-counted tool classes shown after reads,
+// commands, and edits, in display order before thinking and other tools.
+var activityClassPhrases = []activityClassEntry{
+	{toolClassSearch, activityPhrase{"搜索了 %d 次", "Searched once", "Searched %d times"}},
+	{toolClassWebSearch, activityPhrase{"搜索了 %d 次网页", "Searched the web once", "Searched the web %d times"}},
+	{toolClassWebFetch, activityPhrase{"获取了 %d 个网页", "Fetched %d page", "Fetched %d pages"}},
+	{toolClassPlan, activityPhrase{"更新了计划", "Updated the plan", "Updated the plan"}},
+}
+
 // activitySummary says in one line what the rows did, by tool class in the order a
-// reader looks for it: the files read by name, the commands, the edits, the searches,
-// the thinking and the other tools.
+// reader looks for it: the files read by name, the commands, the edits, the searches
+// and web/plan calls, the thinking and the other tools.
 func activitySummary(rows []*transcriptRow, ws panelTarget, lang Lang) string {
 	st := turnToolStats(rows, "", ws)
-	phrases := make([]string, 0, 6)
+	phrases := make([]string, 0, toolClassCount+1)
 	if st.filesRead() > 0 {
 		phrases = append(phrases, readActivityPhrase(st.readFiles, st.pathlessReads, lang))
 	}
 	phrases = appendActivityPhrase(phrases, st.calls[toolClassCommand], activityPhrase{"运行了 %d 条命令", "Ran %d command", "Ran %d commands"}, lang)
 	phrases = appendActivityPhrase(phrases, st.filesEdited(), activityPhrase{"编辑了 %d 个文件", "Edited %d file", "Edited %d files"}, lang)
-	phrases = appendActivityPhrase(phrases, st.calls[toolClassSearch], activityPhrase{"搜索了 %d 次", "Searched once", "Searched %d times"}, lang)
+	for _, entry := range activityClassPhrases {
+		phrases = appendActivityPhrase(phrases, st.calls[entry.class], entry.phrase, lang)
+	}
 	if st.thinking > 0 {
 		phrases = append(phrases, st.thinkingPhrase(lang))
 	}

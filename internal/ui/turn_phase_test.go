@@ -84,6 +84,81 @@ func TestClassifyTool(t *testing.T) {
 			tool: client.ToolCall{Name: "shoal_subagents_start", Category: "Delegation"},
 			want: toolClassOther,
 		},
+		{
+			name: "web_search maps to web search, not code search",
+			tool: client.ToolCall{Name: "web_search", Category: "tool"},
+			want: toolClassWebSearch,
+		},
+		{
+			name: "WebSearch maps to web search",
+			tool: client.ToolCall{Name: "WebSearch"},
+			want: toolClassWebSearch,
+		},
+		{
+			name: "ACP WebSearch under kind fetch splits by Search title prefix",
+			tool: client.ToolCall{Name: `Search "golang context"`, Category: "fetch"},
+			want: toolClassWebSearch,
+		},
+		{
+			name: "ACP WebSearch without query under kind fetch splits by Web search title",
+			tool: client.ToolCall{Name: "Web search", Category: "fetch"},
+			want: toolClassWebSearch,
+		},
+		{
+			name: "WebSearch under kind search maps to web search",
+			tool: client.ToolCall{Name: "WebSearch", Category: "search"},
+			want: toolClassWebSearch,
+		},
+		{
+			name: "ACP WebFetch under kind fetch maps to web fetch",
+			tool: client.ToolCall{Name: "Fetch https://go.dev/doc", Category: "fetch"},
+			want: toolClassWebFetch,
+		},
+		{
+			name: "web_fetch maps to web fetch",
+			tool: client.ToolCall{Name: "web_fetch", Category: "tool"},
+			want: toolClassWebFetch,
+		},
+		{
+			name: "WebFetch maps to web fetch",
+			tool: client.ToolCall{Name: "WebFetch"},
+			want: toolClassWebFetch,
+		},
+		{
+			name: "open_url maps to web fetch",
+			tool: client.ToolCall{Name: "open_url", Category: "tool"},
+			want: toolClassWebFetch,
+		},
+		{
+			name: "read_url maps to web fetch",
+			tool: client.ToolCall{Name: "read_url"},
+			want: toolClassWebFetch,
+		},
+		{
+			name: "TodoWrite maps to plan",
+			tool: client.ToolCall{Name: "TodoWrite"},
+			want: toolClassPlan,
+		},
+		{
+			name: "todo_write maps to plan",
+			tool: client.ToolCall{Name: "todo_write", Category: "tool"},
+			want: toolClassPlan,
+		},
+		{
+			name: "update_plan maps to plan",
+			tool: client.ToolCall{Name: "update_plan", Category: "tool"},
+			want: toolClassPlan,
+		},
+		{
+			name: "plan maps to plan",
+			tool: client.ToolCall{Name: "plan"},
+			want: toolClassPlan,
+		},
+		{
+			name: "write_plan maps to plan",
+			tool: client.ToolCall{Name: "write_plan"},
+			want: toolClassPlan,
+		},
 	}
 
 	for _, tc := range cases {
@@ -156,6 +231,9 @@ func TestTurnPhasePriorityAndCopy(t *testing.T) {
 	read3 := toolRow("r3", "t2", client.ToolRunning, client.ToolCall{Name: "read_file", FilePath: "c.go"})
 	edit1 := toolRow("e1", "t2", client.ToolRunning, client.ToolCall{Name: "Edit", Category: "edit", FilePath: "a.go"})
 	search1 := toolRow("s1", "t2", client.ToolRunning, client.ToolCall{Name: "Grep"})
+	webSearch1 := toolRow("ws1", "t2", client.ToolRunning, client.ToolCall{Name: "web_search"})
+	webFetch1 := toolRow("wf1", "t2", client.ToolRunning, client.ToolCall{Name: "web_fetch"})
+	plan1 := toolRow("p1", "t2", client.ToolRunning, client.ToolCall{Name: "update_plan", Category: "tool"})
 	other1 := toolRow("o1", "t2", client.ToolRunning, client.ToolCall{Name: "mcp_lookup"})
 	other2 := toolRow("o2", "t2", client.ToolRunning, client.ToolCall{Name: "mcp_query"})
 
@@ -208,6 +286,38 @@ func TestTurnPhasePriorityAndCopy(t *testing.T) {
 			wantEN: "Searching",
 		},
 		{
+			name:   "web search maps to searching phase and beats web fetch and plan",
+			rows:   []*transcriptRow{webSearch1, webFetch1, plan1},
+			want:   phaseSearching,
+			count:  1,
+			wantZH: "正在搜索",
+			wantEN: "Searching",
+		},
+		{
+			name:   "web fetch falls back to using tools phase",
+			rows:   []*transcriptRow{webFetch1},
+			want:   phaseUsingTools,
+			count:  1,
+			wantZH: "正在使用 1 个工具",
+			wantEN: "Using 1 tool",
+		},
+		{
+			name:   "plan update falls back to using tools phase",
+			rows:   []*transcriptRow{plan1},
+			want:   phaseUsingTools,
+			count:  1,
+			wantZH: "正在使用 1 个工具",
+			wantEN: "Using 1 tool",
+		},
+		{
+			name:   "web fetch and plan combine under using tools phase",
+			rows:   []*transcriptRow{webFetch1, plan1},
+			want:   phaseUsingTools,
+			count:  2,
+			wantZH: "正在使用 2 个工具",
+			wantEN: "Using 2 tools",
+		},
+		{
 			name:   "other running tools",
 			rows:   []*transcriptRow{other1, other2},
 			want:   phaseUsingTools,
@@ -244,6 +354,24 @@ func TestTurnPhasePriorityAndCopy(t *testing.T) {
 				t.Fatalf("EN = %q, want %q", en, tc.wantEN)
 			}
 		})
+	}
+
+	// Every toolClass maps to a non-empty running phase with non-empty phaseText and composerPlaceholder.
+	for cls := toolClass(0); cls < toolClassCount; cls++ {
+		pk := toolClassPhase[cls]
+		if pk == phaseNone {
+			t.Fatalf("toolClass %d has no phase mapping", cls)
+		}
+		for _, lang := range []Lang{LangZH, LangEN} {
+			if txt := phaseText(pk, 1, lang); txt == "" {
+				t.Fatalf("phaseText(%v, 1, %v) for toolClass %d is empty", pk, lang, cls)
+			}
+			for _, short := range []bool{false, true} {
+				if ph := composerPlaceholder(turnPhaseState{kind: pk, count: 1}, short, lang); ph == "" {
+					t.Fatalf("composerPlaceholder(%v, short=%v, lang=%v) for toolClass %d is empty", pk, short, lang, cls)
+				}
+			}
+		}
 	}
 
 	// Idle and error sessions return phaseNone.
@@ -648,4 +776,79 @@ func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
 		}
 		assertNoFloatingOwnedWrites(t, tt)
 	})
+}
+
+func TestTurnPhaseNewToolClassesFallbackInUI(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Theme: ThemeLight, Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	a.selectSession(key, false)
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-new-classes"
+	a.setActiveSession(sess)
+
+	cases := []struct {
+		name   string
+		tool   client.ToolCall
+		wantZH string
+		wantEN string
+	}{
+		{
+			name:   "web_search",
+			tool:   client.ToolCall{Name: "web_search", Category: "tool", Status: client.ToolRunning},
+			wantZH: "正在搜索",
+			wantEN: "Searching",
+		},
+		{
+			name:   "web_fetch",
+			tool:   client.ToolCall{Name: "Fetch https://go.dev", Category: "fetch", Status: client.ToolRunning},
+			wantZH: "正在使用 1 个工具",
+			wantEN: "Using 1 tool",
+		},
+		{
+			name:   "update_plan",
+			tool:   client.ToolCall{Name: "update_plan", Category: "tool", Status: client.ToolRunning},
+			wantZH: "正在使用 1 个工具",
+			wantEN: "Using 1 tool",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a.setTranscriptRows([]*transcriptRow{
+				newTranscriptRow(client.Item{ID: "tc-" + tc.name, TurnID: sess.ActiveTurnID, Kind: client.ItemToolCall, Tool: &tc.tool}),
+			})
+			a.lang.Set(LangZH)
+			settleFrames(tt)
+			if !tt.HasExactText(tc.wantZH) {
+				t.Fatalf("missing ZH phase text %q; texts=%q", tc.wantZH, tt.Texts())
+			}
+			if tip, st := a.sidebarRowTooltipStatus(key, client.SessionRunning, stringsFor(LangZH), LangZH); tip != tc.wantZH || st != client.SessionRunning {
+				t.Fatalf("ZH sidebar tooltip = (%q, %s), want (%q, running)", tip, st, tc.wantZH)
+			}
+			if got := composerPlaceholderOf(t, tt); got == "" {
+				t.Fatal("ZH composer placeholder must not be empty")
+			}
+
+			a.lang.Set(LangEN)
+			settleFrames(tt)
+			if !tt.HasExactText(tc.wantEN) {
+				t.Fatalf("missing EN phase text %q; texts=%q", tc.wantEN, tt.Texts())
+			}
+			if tip, st := a.sidebarRowTooltipStatus(key, client.SessionRunning, stringsFor(LangEN), LangEN); tip != tc.wantEN || st != client.SessionRunning {
+				t.Fatalf("EN sidebar tooltip = (%q, %s), want (%q, running)", tip, st, tc.wantEN)
+			}
+			if got := composerPlaceholderOf(t, tt); got == "" {
+				t.Fatal("EN composer placeholder must not be empty")
+			}
+		})
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
 }
