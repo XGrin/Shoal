@@ -381,9 +381,8 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		cancel:      connCancel,
 		sendCh:      make(chan []byte, ClientSendQueueSize),
 		termCh:      make(chan []byte, ClientTerminalQueueSize),
-		asyncSem:    make(asyncGate, maxAsyncRPCsPerConn),
 		subs:        make(map[string]*engine.Subscription),
-		subscribing: make(map[string]int64),
+		subscribing: make(map[uint64]pendingSubscribe),
 	}
 
 	// Re-verify closing state and token revocation under s.mu before registering cc so a
@@ -417,65 +416,97 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		detach()
 	}()
 
+	cc.asyncPool = newAsyncPool(connCtx, maxAsyncRPCsPerConn, maxAsyncRPCQueuePerConn)
 	go cc.writeLoop()
 	go cc.pingLoop()
 	cc.readLoop()
 }
 
-const maxAsyncRPCsPerConn = 8
+const (
+	maxAsyncRPCsPerConn     = 8
+	maxAsyncRPCQueuePerConn = 32
+)
 
-// asyncRPCWait bounds how long a request waits for one of its connection's handler slots.
-var asyncRPCWait = 5 * time.Second
+// asyncPool runs blocking RPC handlers on a fixed per-connection worker pool fed by a
+// bounded non-blocking queue. readLoop submits work without waiting so Pong frames,
+// terminal input, and turn cancellation never stall behind slow probes or disk I/O.
+type asyncPool struct {
+	ctx   context.Context
+	queue chan func()
+	wg    sync.WaitGroup
+}
 
-// asyncGate hands out a connection's handler slots. A request that finds them all taken
-// waits for one to free instead of failing: on a slow machine the UI's own read requests
-// can hold every slot, and a rejection there drops the user's next send.
-type asyncGate chan struct{}
+func newAsyncPool(ctx context.Context, workers, queueSize int) *asyncPool {
+	p := &asyncPool{
+		ctx:   ctx,
+		queue: make(chan func(), queueSize),
+	}
+	p.wg.Add(workers)
+	for range workers {
+		go p.worker()
+	}
+	return p
+}
 
-// acquire blocks until a slot frees, wait elapses or ctx ends; it reports whether the work may run.
-func (g asyncGate) acquire(ctx context.Context, wait time.Duration) bool {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case g <- struct{}{}:
-		return true
-	case <-timer.C:
+func (p *asyncPool) worker() {
+	defer p.wg.Done()
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case fn := <-p.queue:
+			if p.ctx.Err() != nil {
+				return
+			}
+			fn()
+		}
+	}
+}
+
+// submit enqueues fn without blocking and reports whether it was accepted.
+func (p *asyncPool) submit(fn func()) bool {
+	if p.ctx.Err() != nil {
 		return false
-	case <-ctx.Done():
+	}
+	select {
+	case p.queue <- fn:
+		return true
+	default:
 		return false
 	}
 }
 
-func (g asyncGate) release() { <-g }
+type pendingSubscribe struct {
+	sessionID string
+	afterSeq  int64
+}
 
 type clientConn struct {
-	srv      *Server
-	clientID string
-	isAdmin  bool
-	ws       *websocket.Conn
-	ctx      context.Context
-	cancel   context.CancelFunc
-	sendCh   chan []byte // RPC results and session events
-	termCh   chan []byte // terminal notifications, flow controlled on their own
-	asyncSem asyncGate
+	srv       *Server
+	clientID  string
+	isAdmin   bool
+	ws        *websocket.Conn
+	ctx       context.Context
+	cancel    context.CancelFunc
+	sendCh    chan []byte // RPC results and session events
+	termCh    chan []byte // terminal notifications, flow controlled on their own
+	asyncPool *asyncPool
 
 	subMu       sync.Mutex
+	subClosed   bool
+	nextSubSeq  uint64
 	subs        map[string]*engine.Subscription
-	subscribing map[string]int64 // sessionID -> cursor of the session.subscribe in flight
+	subscribing map[uint64]pendingSubscribe // in-flight session.subscribe requests
 	closeOnce   sync.Once
 }
 
 func (c *clientConn) runAsync(reqID json.RawMessage, fn func()) {
-	if !c.asyncSem.acquire(c.ctx, asyncRPCWait) {
+	if !c.asyncPool.submit(fn) {
 		if c.ctx.Err() == nil {
 			c.sendError(reqID, protocol.ErrCodeInternal, "too many concurrent requests on this connection")
 		}
 		return
 	}
-	go func() {
-		defer c.asyncSem.release()
-		fn()
-	}()
 }
 
 func (c *clientConn) close(code websocket.StatusCode, reason string) {
@@ -488,6 +519,7 @@ func (c *clientConn) close(code websocket.StatusCode, reason string) {
 func (c *clientConn) cleanup() {
 	c.cancel()
 	c.subMu.Lock()
+	c.subClosed = true
 	for _, sub := range c.subs {
 		sub.Close()
 	}
@@ -506,8 +538,10 @@ func (c *clientConn) subscriptionCarries(sessionID string, seq int64) bool {
 	// A session being subscribed to counts as well: the Engine registers the subscription's live
 	// queue before replaying, so from that point on the subscription carries every event and a
 	// direct copy could only overtake the replay.
-	if after, ok := c.subscribing[sessionID]; ok && seq > after {
-		return true
+	for _, p := range c.subscribing {
+		if p.sessionID == sessionID && seq > p.afterSeq {
+			return true
+		}
 	}
 	for _, sub := range c.subs {
 		if sub.SessionID == sessionID && seq > sub.AfterSeq {
@@ -795,26 +829,30 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendError(req.ID, protocol.ErrCodeUnauthorized, "this device is not allowed to open terminals")
 			return
 		}
-		var res protocol.TerminalOpenResult
-		var err error
-		if p.TerminalID != "" {
-			res, err = c.srv.eng.AttachTerminal(p.TerminalID, c.clientID, terminalSink{c}, c.ctx.Done())
-		} else {
-			res, err = c.srv.eng.OpenTerminal(engine.TerminalOpenRequest{
-				Owner:     c.clientID,
-				SessionID: p.SessionID,
-				CWD:       p.CWD,
-				Cols:      p.Cols,
-				Rows:      p.Rows,
-				Sink:      terminalSink{c},
-				Done:      c.ctx.Done(),
-			})
-		}
-		if err != nil {
-			c.sendMappedError(req.ID, err)
-			return
-		}
-		c.sendResult(req.ID, res)
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			var res protocol.TerminalOpenResult
+			var err error
+			if params.TerminalID != "" {
+				res, err = c.srv.eng.AttachTerminal(params.TerminalID, c.clientID, terminalSink{c}, c.ctx.Done())
+			} else {
+				res, err = c.srv.eng.OpenTerminal(engine.TerminalOpenRequest{
+					Owner:     c.clientID,
+					SessionID: params.SessionID,
+					CWD:       params.CWD,
+					Cols:      params.Cols,
+					Rows:      params.Rows,
+					Sink:      terminalSink{c},
+					Done:      c.ctx.Done(),
+				})
+			}
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
 
 	case protocol.MethodTerminalInput:
 		var p protocol.TerminalInputParams
@@ -967,14 +1005,18 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		if len(req.Params) > 0 {
 			_ = json.Unmarshal(req.Params, &p)
 		}
-		var providers []protocol.Capabilities
-		if p.Refresh {
-			providers = c.srv.eng.RefreshProviders()
-		} else {
-			providers = c.srv.eng.ListProviders()
-		}
-		c.sendResult(req.ID, protocol.ProviderListResult{
-			Providers: providers,
+		reqID := req.ID
+		refresh := p.Refresh
+		c.runAsync(reqID, func() {
+			var providers []protocol.Capabilities
+			if refresh {
+				providers = c.srv.eng.RefreshProviders()
+			} else {
+				providers = c.srv.eng.ListProviders()
+			}
+			c.sendResult(reqID, protocol.ProviderListResult{
+				Providers: providers,
+			})
 		})
 
 	case protocol.MethodProviderConfigure:
@@ -987,12 +1029,16 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid provider.configure params")
 			return
 		}
-		cap, err := c.srv.eng.ConfigureProvider(p)
-		if err != nil {
-			c.sendMappedError(req.ID, err)
-			return
-		}
-		c.sendResult(req.ID, cap)
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			cap, err := c.srv.eng.ConfigureProvider(params)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, cap)
+		})
 
 	case protocol.MethodProviderInstall:
 		if !c.srv.loopbackOnly || !c.isAdmin {
@@ -1228,12 +1274,16 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "turn metadata exceeds transport limit")
 			return
 		}
-		res, err := c.srv.eng.StartTurn(c.ctx, c.clientID, p)
-		if err != nil {
-			c.sendMappedError(req.ID, err)
-			return
-		}
-		c.sendResult(req.ID, res)
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.StartTurn(c.ctx, c.clientID, params)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
 
 	case protocol.MethodTurnCancel:
 		var p protocol.TurnCancelParams
@@ -1270,64 +1320,80 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.subscribe params")
 			return
 		}
-		c.subMu.Lock()
-		tooMany := len(c.subs) >= MaxSubscriptionsPerConn
-		if !tooMany {
-			c.subscribing[p.SessionID] = p.AfterSeq
-		}
-		c.subMu.Unlock()
-		if tooMany {
-			c.sendError(req.ID, protocol.ErrCodeInvalidRequest, "too many active subscriptions on connection")
-			return
-		}
-		sub, err := c.srv.eng.Subscribe(p.SessionID, p.AfterSeq)
-		if c.srv.subscribeRegistered != nil {
-			c.srv.subscribeRegistered()
-		}
-		// Hand over from subscribing to subscribed under one lock, so a lifecycle broadcast never
-		// finds the connection in neither state.
-		c.subMu.Lock()
-		delete(c.subscribing, p.SessionID)
-		if err == nil {
-			c.subs[sub.ID] = sub
-		}
-		c.subMu.Unlock()
-		if err != nil {
-			c.sendMappedError(req.ID, err)
-			return
-		}
-
-		c.sendResult(req.ID, protocol.SessionSubscribeResult{
-			SubscriptionID: sub.ID,
-			SessionID:      p.SessionID,
-			StartAfterSeq:  p.AfterSeq,
-		})
-
-		go func() {
-			defer func() {
-				c.subMu.Lock()
-				delete(c.subs, sub.ID)
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			c.subMu.Lock()
+			if c.subClosed {
 				c.subMu.Unlock()
+				return
+			}
+			tooMany := len(c.subs)+len(c.subscribing) >= MaxSubscriptionsPerConn
+			var token uint64
+			if !tooMany {
+				c.nextSubSeq++
+				token = c.nextSubSeq
+				c.subscribing[token] = pendingSubscribe{sessionID: params.SessionID, afterSeq: params.AfterSeq}
+			}
+			c.subMu.Unlock()
+			if tooMany {
+				c.sendError(reqID, protocol.ErrCodeInvalidRequest, "too many active subscriptions on connection")
+				return
+			}
+			sub, err := c.srv.eng.Subscribe(params.SessionID, params.AfterSeq)
+			if c.srv.subscribeRegistered != nil {
+				c.srv.subscribeRegistered()
+			}
+			// Hand over from subscribing to subscribed under one lock, so a lifecycle broadcast never
+			// finds the connection in neither state.
+			c.subMu.Lock()
+			delete(c.subscribing, token)
+			closed := c.subClosed
+			if err == nil && !closed {
+				c.subs[sub.ID] = sub
+			}
+			c.subMu.Unlock()
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			if closed {
+				sub.Close()
+				return
+			}
+
+			c.sendResult(reqID, protocol.SessionSubscribeResult{
+				SubscriptionID: sub.ID,
+				SessionID:      params.SessionID,
+				StartAfterSeq:  params.AfterSeq,
+			})
+
+			go func() {
+				defer func() {
+					c.subMu.Lock()
+					delete(c.subs, sub.ID)
+					c.subMu.Unlock()
+				}()
+				for ev := range sub.Events {
+					raw, err := json.Marshal(ev)
+					if err != nil {
+						continue
+					}
+					if !c.enqueue(protocol.RPCMessage{
+						JSONRPC: protocol.JSONRPCVersion,
+						Method:  protocol.MethodSessionEvent,
+						Params:  raw,
+					}) {
+						sub.Close()
+						return
+					}
+				}
+				if sub.Evicted() {
+					// Per protocol spec: disconnect slow subscriber so it reconnects and catches up.
+					c.close(websocket.StatusPolicyViolation, "slow consumer; reconnect and catch up")
+				}
 			}()
-			for ev := range sub.Events {
-				raw, err := json.Marshal(ev)
-				if err != nil {
-					continue
-				}
-				if !c.enqueue(protocol.RPCMessage{
-					JSONRPC: protocol.JSONRPCVersion,
-					Method:  protocol.MethodSessionEvent,
-					Params:  raw,
-				}) {
-					sub.Close()
-					return
-				}
-			}
-			if sub.Evicted() {
-				// Per protocol spec: disconnect slow subscriber so it reconnects and catches up.
-				c.close(websocket.StatusPolicyViolation, "slow consumer; reconnect and catch up")
-			}
-		}()
+		})
 
 	case protocol.MethodSessionUnsubscribe:
 		var p protocol.SessionUnsubscribeParams
