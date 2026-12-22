@@ -294,7 +294,7 @@ type conversationLane struct {
 	panel                *workspacePanel
 	release, unsubscribe func()
 	closed               bool
-	loading              bool
+	loading              *myui.Signal[bool]
 	ready, failed        *myui.Signal[bool]
 }
 
@@ -378,7 +378,7 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 	if tab.conversation == nil {
 		a := newConversationState(p.client, Options{Lang: p.panelTarget.lang, PictureStore: p.pictureStore, PickFiles: p.pickFiles, PickDirectory: p.pickDirectory, SaveAttachment: p.saveAttachment, OpenAttachment: p.openAttachment})
 		tab.conversation = a
-		l := &conversationLane{shell: p.App, parent: p.parent, tab: tab, panel: p, failed: myui.NewSignal(false), ready: myui.NewSignal(tab.sessionID == "")}
+		l := &conversationLane{shell: p.App, parent: p.parent, tab: tab, panel: p, loading: myui.NewSignal(false), failed: myui.NewSignal(false), ready: myui.NewSignal(tab.sessionID == "")}
 		a.lane = l
 		a.ctx = p.ctx
 		a.lang, a.themeMode, a.enterToSend = p.App.lang, p.themeMode, p.enterToSend
@@ -431,7 +431,7 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 	myui.Show(a.lane.failed.Get, func() {
 		myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(10)).Children(func() {
 			emptyMessage(icAlert, p.tr("无法加载侧边对话", "Couldn't load side chat"), "")
-			quietActionPill(p.tr("重试", "Retry"), false, a.lane.load)
+			quietActionPill(p.tr("重试", "Retry"), false, a.lane.load).Disabled(a.lane.loading.Get)
 		})
 	})
 	myui.Show(a.lane.ready.Get, func() {
@@ -460,10 +460,10 @@ func (a *App) shellApp() *App {
 }
 
 func (l *conversationLane) load() {
-	if l.closed || l.loading {
+	if l.closed || l.loading.Peek() {
 		return
 	}
-	l.loading = true
+	l.loading.Set(true)
 	a := l.tab.conversation
 	c := a.client.(sideClient)
 	key := client.SessionKey{HostID: l.panel.host, SessionID: l.tab.sessionID}
@@ -471,7 +471,7 @@ func (l *conversationLane) load() {
 	go func() {
 		_, _, err := c.PanelDetail(key)
 		a.postUI(func() {
-			l.loading = false
+			l.loading.Set(false)
 			if l.closed {
 				return
 			}

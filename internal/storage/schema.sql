@@ -52,6 +52,7 @@ CREATE TABLE turns (
     subagents_stopped INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_turns_session_created ON turns(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_turns_session_state_created ON turns(session_id, state, created_at DESC);
 
 CREATE TABLE items (
     id         TEXT PRIMARY KEY,
@@ -65,6 +66,7 @@ CREATE TABLE items (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX idx_items_session_order ON items(session_id, seq_order ASC);
+CREATE INDEX IF NOT EXISTS idx_items_session_turn_order ON items(session_id, turn_id, seq_order);
 
 CREATE TABLE events (
     session_id     TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -92,6 +94,7 @@ CREATE TABLE approvals (
     resolved_at          INTEGER
 );
 CREATE INDEX idx_approvals_session_status ON approvals(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_approvals_turn_status ON approvals(turn_id, status);
 
 CREATE TABLE request_dedup (
     client_id    TEXT NOT NULL,

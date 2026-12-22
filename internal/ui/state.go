@@ -141,44 +141,48 @@ type App struct {
 	find transcriptFindUI
 
 	// Multi-host & session state
-	hosts             *myui.Signal[[]client.Host]
-	hostFilter        *myui.Signal[string] // "" = all hosts, or specific hostID
-	workspacesByH     *myui.Signal[map[string][]client.Workspace]
-	sessionsByH       *myui.Signal[map[string][]client.Session]
-	activeHost        *myui.Signal[string]
-	settingsHost      *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
-	draftWorkspaceID  *myui.Signal[string] // target workspace when composing an ephemeral new session
-	draftLocation     *myui.Signal[client.SessionLocation]
-	locationMenuOpen  *myui.Signal[bool]
-	preparingLocation *myui.Signal[bool]
-	creatingSessions  map[sessionCreationTarget]bool
-	creatingRevision  *myui.Signal[int]
-	activeKey         *myui.Signal[client.SessionKey]
-	activeSess        *myui.Signal[client.Session]
-	activeSeq         int64
-	rows              *myui.Signal[[]*transcriptRow]
-	rowByID           map[string]*transcriptRow
-	activityGroups    map[string]*activityGroup
-	delegationGroups  map[string]*delegationGroup
-	locateGen         uint64
-	loadEarlierRow    *transcriptRow
-	pendingThinkRow   *transcriptRow
-	runwayRow         *transcriptRow
-	turnObservedAt    *myui.Signal[time.Time]
-	hasMoreItems      *myui.Signal[bool]
-	loadingEarlier    *myui.Signal[bool]
-	loadingEarlierGen uint64
-	diffs             *myui.Signal[[]*diffEntry]
-	selectedDif       *myui.Signal[string]
-	diffLayout        *myui.Signal[int] // 0 unified, 1 split
-	seenErrorSessions map[client.SessionKey]sessionErrorMark
-	deleteMu          sync.Mutex
-	deletingSessions  map[client.SessionKey]struct{}
-	deletingRoots     map[client.SessionKey]struct{}
-	deletingSignal    *myui.Signal[map[client.SessionKey]struct{}]
-	stopMu            sync.Mutex
-	stopping          map[client.SessionKey]struct{}
-	stoppingSignal    *myui.Signal[map[client.SessionKey]struct{}]
+	hosts               *myui.Signal[[]client.Host]
+	hostFilter          *myui.Signal[string] // "" = all hosts, or specific hostID
+	workspacesByH       *myui.Signal[map[string][]client.Workspace]
+	sessionsByH         *myui.Signal[map[string][]client.Session]
+	activeHost          *myui.Signal[string]
+	settingsHost        *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
+	draftWorkspaceID    *myui.Signal[string] // target workspace when composing an ephemeral new session
+	draftLocation       *myui.Signal[client.SessionLocation]
+	locationMenuOpen    *myui.Signal[bool]
+	preparingLocation   *myui.Signal[bool]
+	creatingSessions    map[sessionCreationTarget]bool
+	creatingRevision    *myui.Signal[int]
+	activeKey           *myui.Signal[client.SessionKey]
+	activeSess          *myui.Signal[client.Session]
+	activeSeq           int64
+	rows                *myui.Signal[[]*transcriptRow]
+	rowByID             map[string]*transcriptRow
+	activityGroups      map[string]*activityGroup
+	delegationGroups    map[string]*delegationGroup
+	groupState          transcriptGroupState
+	transcriptIndex     transcriptIndex
+	pendingApprovalMemo *myui.Memo[*transcriptRow]
+	activeTurnPhaseMemo *myui.Memo[turnPhaseState]
+	locateGen           uint64
+	loadEarlierRow      *transcriptRow
+	pendingThinkRow     *transcriptRow
+	runwayRow           *transcriptRow
+	turnObservedAt      *myui.Signal[time.Time]
+	hasMoreItems        *myui.Signal[bool]
+	loadingEarlier      *myui.Signal[bool]
+	loadingEarlierGen   uint64
+	diffs               *myui.Signal[[]*diffEntry]
+	selectedDif         *myui.Signal[string]
+	diffLayout          *myui.Signal[int] // 0 unified, 1 split
+	seenErrorSessions   map[client.SessionKey]sessionErrorMark
+	deleteMu            sync.Mutex
+	deletingSessions    map[client.SessionKey]struct{}
+	deletingRoots       map[client.SessionKey]struct{}
+	deletingSignal      *myui.Signal[map[client.SessionKey]struct{}]
+	stopMu              sync.Mutex
+	stopping            map[client.SessionKey]struct{}
+	stoppingSignal      *myui.Signal[map[client.SessionKey]struct{}]
 
 	// Composer state
 	draft            *myui.Signal[string]
@@ -432,6 +436,9 @@ func newConversationState(c client.Client, opts Options) *App {
 		light:                LightTheme(),
 		dark:                 DarkTheme(),
 	}
+
+	a.pendingApprovalMemo = myui.NewMemo(a.computePendingApproval)
+	a.activeTurnPhaseMemo = myui.NewMemo(a.computeActiveTurnPhase)
 
 	// Chat Markdown loads only local images confined to the active workspace
 	// via chatMarkdownOpts; remote/data images stay as alt text, and external links confirm before opening.

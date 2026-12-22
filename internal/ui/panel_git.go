@@ -263,7 +263,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 		{"branch", icGitBranch, p.tr("分支", "Branch"), p.tr("这个分支离开基准分支以来的全部更改", "Changes since diverging from the base")},
 		{"turn", icChat, p.tr("上一轮", "Last turn"), p.tr("这个对话上一轮所做的更改", "Changes made in this chat’s last turn")},
 	}
-	anchor := myui.Row().Style(s.Height(26), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Dynamic(func() s.Attr { return selectableRow(g.scopeMenu.Get()) }), s.NoShrink(true), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("更改范围", "Change scope")).Disabled(g.busy.Get).OnClick(func() { g.scopeMenu.Set(!g.scopeMenu.Peek()) })
+	anchor := myui.Row().Style(s.Height(26), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Dynamic(func() s.Attr { return selectableRow(g.scopeMenu.Get()) }), s.NoShrink(true), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("更改范围", "Change scope")).Disabled(g.busy.Get).OnClick(func() { g.scopeMenu.Set(!g.scopeMenu.Peek()) })
 	anchor.Children(func() {
 		myui.Dynamic(func() {
 			current := g.scope.Get()
@@ -799,7 +799,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					myui.Text(p.tr("对比", "Against")).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
 					base := myui.Row().Style(
 						s.MinWidth(0), s.Height(26), s.Align(s.Center), s.Gap(4), s.Padding(0, 8), s.Radius(rheaRadiusControl),
-						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(p.tr("比较对象", "Compare against")).Disabled(g.busy.Get)
 					onBaseActivate := suppressAutoFocusRing(base, g.baseMenu)
 					base.OnClick(func() {
@@ -1002,9 +1002,9 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						myui.Text(msg).Style(s.FontSize(12), s.MaxLines(3), s.TextColor(colTextSecondary))
 						myui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							quietActionPill(p.tr("重试", "Retry"), false, push)
+							quietActionPill(p.tr("重试", "Retry"), false, push).Disabled(g.busy.Get)
 							if strings.Contains(strings.ToLower(msg), "rejected") {
-								quietActionPill(p.tr("先拉取，再推送", "Pull then push"), true, func() { runActionWith(protocol.RepositoryRequest{Action: "pull"}, func() bool { push(); return true }) })
+								quietActionPill(p.tr("先拉取，再推送", "Pull then push"), true, func() { runActionWith(protocol.RepositoryRequest{Action: "pull"}, func() bool { push(); return true }) }).Disabled(g.busy.Get)
 							}
 							iconBtn(icClose, p.tr("关闭", "Close"), func() { g.pushError.Set("") })
 						})
@@ -1210,7 +1210,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						if st.Ahead > 0 {
 							lbl = fmt.Sprintf("%s %d", p.tr("推送", "Push"), st.Ahead)
 						}
-						quietActionPill(lbl, false, push)
+						quietActionPill(lbl, false, push).Disabled(g.busy.Get)
 					})
 
 					myui.Show(func() bool { return g.scope.Get() == "working" }, func() {
@@ -1332,7 +1332,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 										loadingMessage(p.tr("正在读取更改…", "Loading changes…"))
 									} else {
 										emptyMessage(icAlert, p.tr("无法读取仓库", "Cannot read repository"), "")
-										quietActionPill(p.tr("重试", "Retry"), false, loadStatus)
+										quietActionPill(p.tr("重试", "Retry"), false, loadStatus).Disabled(g.busy.Get)
 									}
 									return
 								}
@@ -1971,7 +1971,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 		}
 		det := h.revDetail.Get()
 		if det == nil || det.Revision == nil {
-			quietActionPill(p.tr("重试", "Retry"), false, func() { loadRevision(tab.revision) })
+			quietActionPill(p.tr("重试", "Retry"), false, func() { loadRevision(tab.revision) }).Disabled(h.revLoading.Get)
 			return
 		}
 		p.revisionDetails(h, det)

@@ -15,7 +15,33 @@ const (
 	toolClassRead
 	toolClassEdit
 	toolClassSearch
+	toolClassWebSearch
+	toolClassWebFetch
+	toolClassPlan
+	toolClassCount
 )
+
+type toolTitlePrefix struct {
+	prefix string
+	class  toolClass
+}
+
+// toolKindTitles splits a shared tool category by title prefix before falling
+// back to toolClassTable (for example, ACP reports both WebSearch and WebFetch
+// under kind "fetch").
+var toolKindTitles = map[string][]toolTitlePrefix{
+	"fetch": {
+		{prefix: `search "`, class: toolClassWebSearch},
+		{prefix: "web search", class: toolClassWebSearch},
+		{prefix: "websearch", class: toolClassWebSearch},
+		{prefix: "web_search", class: toolClassWebSearch},
+	},
+	"search": {
+		{prefix: "web search", class: toolClassWebSearch},
+		{prefix: "websearch", class: toolClassWebSearch},
+		{prefix: "web_search", class: toolClassWebSearch},
+	},
+}
 
 // Single classification table shared across Category and Name lookups.
 var toolClassTable = map[string]toolClass{
@@ -68,25 +94,49 @@ var toolClassTable = map[string]toolClass{
 	"ripgrep":               toolClassSearch,
 	"ls":                    toolClassSearch,
 	"list_dir":              toolClassSearch,
-	"websearch":             toolClassSearch,
-	"web_search":            toolClassSearch,
 	"grep_search":           toolClassSearch,
 	"find_files":            toolClassSearch,
 	"find_by_name":          toolClassSearch,
 	"code_search":           toolClassSearch,
 	"shoal_sessions_search": toolClassSearch,
+
+	// Web search
+	"websearch":  toolClassWebSearch,
+	"web_search": toolClassWebSearch,
+
+	// Web fetch
+	"fetch":     toolClassWebFetch,
+	"webfetch":  toolClassWebFetch,
+	"web_fetch": toolClassWebFetch,
+	"open_url":  toolClassWebFetch,
+	"read_url":  toolClassWebFetch,
+
+	// Plan updates
+	"todo_write":  toolClassPlan,
+	"todowrite":   toolClassPlan,
+	"update_plan": toolClassPlan,
+	"plan":        toolClassPlan,
+	"write_plan":  toolClassPlan,
 }
 
 // classifyTool maps a tool call to a user-facing phase bucket: an explicit Command
-// always counts as command execution; otherwise Category is checked before Name.
+// always counts as command execution; otherwise Category title-prefix rules and
+// Category are checked before Name.
 func classifyTool(tc client.ToolCall) toolClass {
 	if strings.TrimSpace(tc.Command) != "" {
 		return toolClassCommand
 	}
-	if cls := toolClassTable[strings.ToLower(strings.TrimSpace(tc.Category))]; cls != toolClassOther {
+	cat := strings.ToLower(strings.TrimSpace(tc.Category))
+	name := strings.ToLower(strings.TrimSpace(tc.Name))
+	for _, rule := range toolKindTitles[cat] {
+		if strings.HasPrefix(name, rule.prefix) {
+			return rule.class
+		}
+	}
+	if cls := toolClassTable[cat]; cls != toolClassOther {
 		return cls
 	}
-	return toolClassTable[strings.ToLower(strings.TrimSpace(tc.Name))]
+	return toolClassTable[name]
 }
 
 type turnPhaseKind uint8
@@ -102,7 +152,29 @@ const (
 	phaseUsingTools
 	phaseReplying
 	phaseThinking
+	phaseCount
 )
+
+// toolClassPhase maps each toolClass to the live turn phase shown while calls
+// of that class are running. Unmapped classes fall back to phaseUsingTools.
+var toolClassPhase = [toolClassCount]turnPhaseKind{
+	toolClassOther:     phaseUsingTools,
+	toolClassCommand:   phaseRunningCommands,
+	toolClassRead:      phaseReadingFiles,
+	toolClassEdit:      phaseEditingFiles,
+	toolClassSearch:    phaseSearching,
+	toolClassWebSearch: phaseSearching,
+	toolClassWebFetch:  phaseUsingTools,
+	toolClassPlan:      phaseUsingTools,
+}
+
+var runningPhaseOrder = [...]turnPhaseKind{
+	phaseRunningCommands,
+	phaseReadingFiles,
+	phaseEditingFiles,
+	phaseSearching,
+	phaseUsingTools,
+}
 
 type turnPhaseState struct {
 	kind         turnPhaseKind
@@ -131,7 +203,7 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 		return turnPhaseState{kind: phaseNone}
 	}
 
-	var counts [5]int
+	var counts [phaseCount]int
 	replying := false
 	for _, r := range rows {
 		if r == nil || !rowMatchesActiveTurn(r, sess) {
@@ -142,7 +214,11 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 			if r.tool != nil {
 				tc := r.tool.Get()
 				if toolEffectiveStatus(tc) == client.ToolRunning {
-					counts[classifyTool(tc)]++
+					pk := toolClassPhase[classifyTool(tc)]
+					if pk == phaseNone {
+						pk = phaseUsingTools
+					}
+					counts[pk]++
 				}
 			}
 		case client.ItemAssistantMessage:
@@ -152,32 +228,42 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 		}
 	}
 
-	switch {
-	case counts[toolClassCommand] > 0:
-		return turnPhaseState{kind: phaseRunningCommands, count: counts[toolClassCommand], interrupting: interrupting}
-	case counts[toolClassRead] > 0:
-		return turnPhaseState{kind: phaseReadingFiles, count: counts[toolClassRead], interrupting: interrupting}
-	case counts[toolClassEdit] > 0:
-		return turnPhaseState{kind: phaseEditingFiles, count: counts[toolClassEdit], interrupting: interrupting}
-	case counts[toolClassSearch] > 0:
-		return turnPhaseState{kind: phaseSearching, count: counts[toolClassSearch], interrupting: interrupting}
-	case counts[toolClassOther] > 0:
-		return turnPhaseState{kind: phaseUsingTools, count: counts[toolClassOther], interrupting: interrupting}
-	case replying:
-		return turnPhaseState{kind: phaseReplying, interrupting: interrupting}
-	default:
-		return turnPhaseState{kind: phaseThinking, interrupting: interrupting}
+	for _, pk := range runningPhaseOrder {
+		if counts[pk] > 0 {
+			return turnPhaseState{kind: pk, count: counts[pk], interrupting: interrupting}
+		}
 	}
+	if replying {
+		return turnPhaseState{kind: phaseReplying, interrupting: interrupting}
+	}
+	return turnPhaseState{kind: phaseThinking, interrupting: interrupting}
 }
 
-func (a *App) activeTurnPhase() turnPhaseState {
+func (a *App) computeActiveTurnPhase() turnPhaseState {
 	key := a.activeKey.Get()
 	a.compose.revision.Get()
 	waiting := a.compose.waiting[key]
 	if a.shellApp().appPrefs.Get().RunningSend == "steer" {
 		waiting = queueInterrupting
 	}
-	return turnPhase(a.activeSess.Get(), a.rows.Get(), a.pendingApproval(), waiting)
+	sess := a.activeSess.Get()
+	approval := a.pendingApproval()
+	if approval != nil || sess.State == client.SessionWaitingApproval || sess.State == client.SessionWaitingSubagents || sess.State != client.SessionRunning {
+		return turnPhase(sess, nil, approval, waiting)
+	}
+	rows := a.rows.Get()
+	if sess.ActiveTurnID != "" {
+		if entry := a.transcriptIndex.turns[sess.ActiveTurnID]; entry != nil {
+			rows = entry.phaseRows
+		} else {
+			rows = nil
+		}
+	}
+	return turnPhase(sess, rows, approval, waiting)
+}
+
+func (a *App) activeTurnPhase() turnPhaseState {
+	return a.activeTurnPhaseMemo.Get()
 }
 
 func phaseText(kind turnPhaseKind, n int, lang Lang) string {

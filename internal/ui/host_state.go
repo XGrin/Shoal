@@ -24,6 +24,7 @@ type remotePairingUI struct {
 	pairingErr        *myui.Signal[string]
 	certPinDrafts     map[string]*myui.Signal[string]
 	certPinErrs       map[string]*myui.Signal[string]
+	certPinBusy       map[string]*myui.Signal[bool]
 	renamingHostID    *myui.Signal[string]
 	removingHostID    *myui.Signal[string]
 	renameHostDraft   *myui.Signal[string]
@@ -44,6 +45,7 @@ func newRemotePairingUI() remotePairingUI {
 		pairingErr:        myui.NewSignal(""),
 		certPinDrafts:     make(map[string]*myui.Signal[string]),
 		certPinErrs:       make(map[string]*myui.Signal[string]),
+		certPinBusy:       make(map[string]*myui.Signal[bool]),
 		renamingHostID:    myui.NewSignal(""),
 		removingHostID:    myui.NewSignal(""),
 		renameHostDraft:   myui.NewSignal(""),
@@ -140,6 +142,15 @@ func (a *App) certPinErrFor(hostID string) *myui.Signal[string] {
 	}
 	sig := myui.NewSignal("")
 	a.certPinErrs[hostID] = sig
+	return sig
+}
+
+func (a *App) certPinBusyFor(hostID string) *myui.Signal[bool] {
+	if sig, ok := a.certPinBusy[hostID]; ok {
+		return sig
+	}
+	sig := myui.NewSignal(false)
+	a.certPinBusy[hostID] = sig
 	return sig
 }
 
@@ -408,6 +419,7 @@ func (a *App) removeRemoteHost(hostID string) {
 	a.forgetSidebarScope(hostID, "")
 	delete(a.certPinDrafts, hostID)
 	delete(a.certPinErrs, hostID)
+	delete(a.certPinBusy, hostID)
 	a.bannerErr.Set("")
 	if a.hostFilter.Peek() == hostID {
 		a.hostFilter.Set("")
@@ -437,6 +449,10 @@ func (a *App) confirmHostCertPin(hostID string) {
 	if !ok || hostID == "" {
 		return
 	}
+	busySig := a.certPinBusyFor(hostID)
+	if busySig.Peek() {
+		return
+	}
 	h := a.hostByIDPeek(hostID)
 	draftSig := a.certPinDraftFor(hostID)
 	errSig := a.certPinErrFor(hostID)
@@ -445,10 +461,12 @@ func (a *App) confirmHostCertPin(hostID string) {
 		errSig.Set(a.strPeek().CertPinMismatchErr)
 		return
 	}
+	busySig.Set(true)
 	errSig.Set("")
 	a.runAsync(func() func() {
 		err := mgr.UpdateHostCertPin(context.Background(), hostID, typed)
 		return func() {
+			busySig.Set(false)
 			if err != nil {
 				errSig.Set(formatClientErr(a.strPeek(), err))
 				return

@@ -1420,7 +1420,7 @@ func (a *App) remotePairingFields(showCancel bool) {
 				if a.pairingBusy.Get() {
 					btnLabel = cp.Connecting
 				}
-				sizedActionBtn(btnLabel, 30, true, a.addRemoteHost)
+				sizedActionBtn(btnLabel, 30, true, a.addRemoteHost).Disabled(a.pairingBusy.Get)
 			})
 		})
 	})
@@ -1430,6 +1430,7 @@ func (a *App) certMismatchPanel(h client.Host, divider bool) {
 	cp := a.str()
 	draftSig := a.certPinDraftFor(h.ID)
 	errSig := a.certPinErrFor(h.ID)
+	busySig := a.certPinBusyFor(h.ID)
 	bw := float32(0)
 	if divider {
 		bw = 1
@@ -1460,7 +1461,7 @@ func (a *App) certMismatchPanel(h client.Host, divider bool) {
 			)
 			quietActionPill(cp.ConfirmCertPin, true, func() {
 				a.confirmHostCertPin(h.ID)
-			})
+			}).Disabled(busySig.Get)
 		})
 		myui.Show(func() bool { return errSig.Get() != "" }, func() {
 			myui.Text(errSig).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))

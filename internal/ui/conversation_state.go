@@ -1127,7 +1127,7 @@ func (a *App) applyEvent(ev client.Event) {
 		r.live = true
 		a.applyRowExpandPrefs(r)
 		a.rowByID[r.id] = r
-		a.setTranscriptRows(append(a.rows.Peek(), r))
+		a.appendTranscriptRow(r)
 		if isFindableRow(r) {
 			a.onFindRowsChanged()
 		}
