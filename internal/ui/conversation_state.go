@@ -132,6 +132,10 @@ func (a *App) acknowledgeActiveSessionError() {
 // selectSessionWithoutHistory loads a session for automatic startup/fallback transitions
 // without pushing an unvisited pre-bootstrap draft onto sidebarBack.
 func (a *App) selectSessionWithoutHistory(key client.SessionKey, pushMobile bool) {
+	a.selectSessionWithoutHistoryWithCallback(key, pushMobile, nil)
+}
+
+func (a *App) selectSessionWithoutHistoryWithCallback(key client.SessionKey, pushMobile bool, onMounted func()) bool {
 	prevStep := a.sidebarStepping
 	prevAuto := a.autoSelecting
 	a.sidebarStepping = true
@@ -140,7 +144,7 @@ func (a *App) selectSessionWithoutHistory(key client.SessionKey, pushMobile bool
 		a.sidebarStepping = prevStep
 		a.autoSelecting = prevAuto
 	}()
-	a.selectSession(key, pushMobile)
+	return a.selectSessionWithCallback(key, pushMobile, onMounted)
 }
 
 func persistableSessionKey(sess client.Session) client.SessionKey {
@@ -192,9 +196,9 @@ func (a *App) restoreOrBootstrapSession() {
 	if target := a.pendingRestore; target.HostID != "" && target.SessionID != "" {
 		if _, ok := findSessionInList(sMap[target.HostID], target.SessionID); ok {
 			a.pendingRestore = client.SessionKey{}
-			a.selectSessionWithoutHistory(target, false)
-			if a.activeKey.Peek() == target {
+			if a.selectSessionWithoutHistoryWithCallback(target, false, func() {
 				a.revealSessionInSidebar(target)
+			}) {
 				return
 			}
 		}
@@ -357,22 +361,120 @@ func (a *App) lastSavedSessionSnapshot() client.SessionKey {
 // selectSession loads a specific (hostID, sessionID) pair while preserving the previous draft.
 // catchUpWithClient brings the view to what the client kept while nothing
 
+type panelSnapshotter interface {
+	PanelSnapshot(client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error)
+}
+
 func (a *App) selectSession(key client.SessionKey, pushMobile bool) {
+	a.selectSessionWithCallback(key, pushMobile, nil)
+}
+
+func (a *App) selectSessionWithCallback(key client.SessionKey, pushMobile bool, onMounted func()) bool {
 	if a.lane != nil {
-		a.lane.shell.selectSession(key, pushMobile)
-		return
+		return a.lane.shell.selectSessionWithCallback(key, pushMobile, onMounted)
 	}
 	prev := a.activeKey.Peek()
 	if prev.SessionID != "" && prev != key {
 		a.saveSessionDraft(prev, a.draft.Peek())
 	}
-	sess, items, diffs, err := a.client.SessionDetail(key)
-	if err != nil {
-		a.setClientErr(err)
+	a.retainHomeDraft()
+
+	a.selectGen++
+	gen := a.selectGen
+	sidebarStepping := a.sidebarStepping
+	autoSelecting := a.autoSelecting
+	restoringSettings := a.sidebarRestoringSettings
+	if !autoSelecting {
+		a.pendingRestore = client.SessionKey{}
+	}
+
+	mountedCached := false
+	if a.ctx != nil {
+		if snap, ok := a.client.(panelSnapshotter); ok {
+			if cachedSess, cachedItems, cachedDiffs, err := snap.PanelSnapshot(key); err == nil && len(cachedItems) > 0 {
+				a.mountSession(key, cachedSess, cachedItems, cachedDiffs, pushMobile)
+				mountedCached = true
+				if onMounted != nil {
+					onMounted()
+				}
+			}
+		}
+	}
+
+	mountedSync := false
+	a.runAsync(func() func() {
+		sess, items, diffs, err := a.client.SessionDetail(key)
+		return func() {
+			if gen != a.selectGen {
+				return
+			}
+			a.selectDoneGen = gen
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			if mountedCached && a.activeKey.Peek() == key {
+				a.refreshMountedSession(key, sess, items, diffs)
+				return
+			}
+			prevStep := a.sidebarStepping
+			prevAuto := a.autoSelecting
+			prevRestoring := a.sidebarRestoringSettings
+			a.sidebarStepping = sidebarStepping
+			a.autoSelecting = autoSelecting
+			a.sidebarRestoringSettings = restoringSettings
+			defer func() {
+				a.sidebarStepping = prevStep
+				a.autoSelecting = prevAuto
+				a.sidebarRestoringSettings = prevRestoring
+			}()
+			a.mountSession(key, sess, items, diffs, pushMobile)
+			mountedSync = true
+			if onMounted != nil {
+				onMounted()
+			}
+		}
+	})
+	return a.ctx != nil || mountedSync
+}
+
+func (a *App) refreshMountedSession(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile) {
+	if !a.sidebarRestoringSettings && !a.settingsOpen.Peek() && !a.mobileSettings.Peek() {
+		a.acknowledgeSessionError(sess)
+		a.clearAcknowledgedErrorInList(key)
+	}
+	sess = a.normalizeVisibleSessionError(sess)
+	a.setActiveSession(sess)
+	a.activeSeq = a.client.SessionSeq(key)
+	a.hasMoreItems.Set(a.client.SessionHasMore(key))
+	a.reconcileRows(sess, items)
+	a.setDiffEntries(diffs, true)
+	a.markVisibleRead(key, a.activeSeq)
+	if a.isSessionForegroundVisible(key) {
+		a.markSessionRead(key, sess)
+	}
+}
+
+func (a *App) setDiffEntries(diffs []client.DiffFile, preserveSelection bool) {
+	diffEntries := make([]*diffEntry, len(diffs))
+	for i, df := range diffs {
+		diffEntries[i] = &diffEntry{file: df}
+	}
+	a.diffs.Set(diffEntries)
+	if len(diffEntries) == 0 {
+		a.selectedDif.Set("")
 		return
 	}
-	a.retainHomeDraft()
-	a.mountSession(key, sess, items, diffs, pushMobile)
+	if preserveSelection {
+		if cur := a.selectedDif.Peek(); cur != "" {
+			for _, de := range diffEntries {
+				if de.file.Path == cur {
+					return
+				}
+			}
+		}
+	}
+	a.selectedDif.Set(diffEntries[0].file.Path)
 }
 func (a *App) mountSession(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile, pushMobile bool) {
 	prev := a.activeKey.Peek()
@@ -448,19 +550,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	a.rowByID = byID
 	a.setTranscriptRows(rows)
 
-	diffWrap := a.shellApp().appPrefs.Peek().DiffWrapLines
-	diffEntries := make([]*diffEntry, len(diffs))
-	for i, df := range diffs {
-		de := buildDiffEntry(df, a.diffLayout.Peek())
-		de.state.Wrap = diffWrap
-		diffEntries[i] = de
-	}
-	a.diffs.Set(diffEntries)
-	if len(diffEntries) > 0 {
-		a.selectedDif.Set(diffEntries[0].file.Path)
-	} else {
-		a.selectedDif.Set("")
-	}
+	a.setDiffEntries(diffs, false)
 
 	target := fmt.Sprintf("/session/%s/%s", key.HostID, key.SessionID)
 	currentPath := myui.Untrack(a.router.Path)
@@ -772,6 +862,7 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 }
 
 func (a *App) clearActiveSession() {
+	a.selectGen++
 	a.locationMenuOpen.Set(false)
 	a.historyDraft = nil
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
@@ -961,9 +1052,9 @@ func (a *App) applyEvent(ev client.Event) {
 			} else {
 				if _, ok := findSessionInList(a.sessionsByH.Peek()[ev.HostID], target.SessionID); ok {
 					a.pendingRestore = client.SessionKey{}
-					a.selectSessionWithoutHistory(target, false)
-					if a.activeKey.Peek() == target {
+					if a.selectSessionWithoutHistoryWithCallback(target, false, func() {
 						a.revealSessionInSidebar(target)
+					}) {
 						return
 					}
 				}
@@ -980,10 +1071,11 @@ func (a *App) applyEvent(ev client.Event) {
 				return
 			}
 			if target, restored, ok := a.pickBootstrapSession(ev.HostID); ok {
-				a.selectSessionWithoutHistory(target, false)
-				if restored && a.activeKey.Peek() == target {
-					a.revealSessionInSidebar(target)
+				var onMounted func()
+				if restored {
+					onMounted = func() { a.revealSessionInSidebar(target) }
 				}
+				a.selectSessionWithoutHistoryWithCallback(target, false, onMounted)
 			} else {
 				if ev.Host != nil && ev.Host.ConnState == client.ConnConnected {
 					if saved := a.lastSavedSessionSnapshot(); saved.HostID == ev.HostID && !liveIDs[saved.SessionID] && a.pendingRestore.SessionID == "" {

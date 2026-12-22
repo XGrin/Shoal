@@ -441,8 +441,7 @@ func TestFindBarSessionSwitchAndMobileDisabled(t *testing.T) {
 	if other.SessionID == "" {
 		t.Fatal("could not find a second top-level session")
 	}
-	app.selectSession(other, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, app, other, false)
 	if app.find.open.Peek() || app.find.query.Peek() != "" || app.find.activeRowID.Peek() != "" {
 		t.Fatalf("expected session switch to close and reset find bar; open=%v query=%q active=%q",
 			app.find.open.Peek(), app.find.query.Peek(), app.find.activeRowID.Peek())

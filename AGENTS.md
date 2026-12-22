@@ -86,6 +86,7 @@
    - `myui.Tester.Touch` 只把手指投递给 `OnTouch` 的元素，不合成指针事件；靠 `OnPointer` 跟随手指的拖动（Draggable 的方式，如图片查看器平移）在 Tester 里用 `Drag`/`PressButton` 验证，真机单指拖动另行验证；捏合用 `Tester.Pinch`。
    - 构造跨平台 `file://` URI 时不可直接拼接 `"file://" + filepath.ToSlash(abs)` 或把无前导 `/` 的路径传给 `url.URL.Path`（Windows 盘符 `C:/...` 会落入 authority `u.Host` 并在 `url.Parse` 后被拒绝），应先确保 `filepath.ToSlash` 路径以 `/` 开头再用 `(&url.URL{Scheme: "file", Path: p}).String()` 生成标准 `file:///...` URI。
    - Windows 上 `git worktree list` 等命令输出 `/` 分隔的展开路径，而原生路径与 `t.TempDir()` 使用 `\` 且可能含 8.3 短路径或大小写差异，不可直接拿原生路径对 Git 输出做 `strings.Contains`；核对 worktree 注册状态应通过 `worktrees`（`--porcelain -z` + `filepath.FromSlash`）并按 `canonicalPathKey`（`filepath.EvalSymlinks` + 大小写无关）比对。
+   - SQLite 的 `EXPLAIN QUERY PLAN` 在无 `ANALYZE` 统计且查询只命中索引前缀列（如仅 `session_id`）时，可在同前缀索引间任意择一；测试若只关心走索引避免全表扫描，应断言使用前缀索引且不含 `SCAN <table>`，只在查询依赖特定排序或多列前缀时才绑定单个索引名。
    - Windows DirectWrite ClearType 3x1 RGB 次像素抗锯齿会在浅色背景文字笔画边缘产生暖色/冷色彩边，`myui.Tester` 像素颜色断言须与未高亮基准帧做差分，不可直接对原始 RGB 阈值计数。
    - 读取 Engine `terminal.output` 的原始 WebSocket 测试客户端须显式调用 `SetReadLimit(rpcclient.MaxFrameBytes)`，因单块 32 KiB PTY 输出经 base64 封装后会超过 `coder/websocket` 默认 32 KiB 上限。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。

@@ -3,11 +3,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,13 +64,15 @@ func runGitIn(t *testing.T, dir string, args ...string) string {
 
 func waitPathRemoved(t *testing.T, eng *Engine, path string) {
 	t.Helper()
+	lockKey := canonicalPathKey(path)
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Lstat(path); os.IsNotExist(err) {
 			// The directory disappears before branch deletion. Once removal has
-			// started, acquiring cleanupMu waits for the rest of this cleanup pass.
-			eng.cleanupMu.Lock()
-			eng.cleanupMu.Unlock()
+			// started, acquiring this worktree's path lock waits for the rest of
+			// its cleanup pass.
+			unlock := eng.worktreeLocks.lockKey(lockKey)
+			unlock()
 			return
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -1400,5 +1404,368 @@ func TestWorktreeCleanupSafetyGuards(t *testing.T) {
 	}
 	if out := runGitIn(t, repo, "branch", "--list", "shoal/"+subName); out != "" {
 		t.Fatalf("read-only subagent restore must stay detached without creating branch, got %q", out)
+	}
+}
+
+func TestWorktreeLockTableEvictionAndOrdering(t *testing.T) {
+	var table worktreeLockTable
+	dirA := filepath.Join(t.TempDir(), "wt-a")
+	dirB := filepath.Join(t.TempDir(), "wt-b")
+	dirC := filepath.Join(t.TempDir(), "wt-c")
+
+	var wg sync.WaitGroup
+	orders := [][]string{
+		{dirA, dirB, dirC},
+		{dirC, dirB, dirA},
+		{dirB, dirA, dirC, dirA},
+		{dirC, dirA},
+	}
+	for _, order := range orders {
+		wg.Add(1)
+		go func(paths []string) {
+			defer wg.Done()
+			for range 50 {
+				unlock := table.lockPaths(paths)
+				unlock()
+				// Idempotent double unlock must not corrupt refcounts.
+				unlock()
+			}
+		}(order)
+	}
+	wg.Wait()
+
+	table.mu.Lock()
+	remaining := len(table.entries)
+	table.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected all lock entries evicted after release, got %d remaining", remaining)
+	}
+}
+
+func TestWorktreeCleanupDoesNotBlockUnrelatedOperations(t *testing.T) {
+	repo := initCleanupTestRepo(t)
+	eng, err := Open(Config{
+		DataDir:                 t.TempDir(),
+		Adapters:                []harness.Adapter{&fakeAdapter{provider: protocol.ProviderPi}},
+		WorktreeCleanupInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	if _, err := eng.SetWorktreeCleanupSettings(protocol.WorktreeCleanupSettings{
+		DeleteOnSessionDelete: true,
+		DeleteMerged:          true,
+		DeleteInactive:        false,
+		InactiveDays:          14,
+		KeepDirtyWorktrees:    true,
+	}); err != nil {
+		t.Fatalf("SetWorktreeCleanupSettings: %v", err)
+	}
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Repo", RootPath: repo})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+
+	sessA, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "Worktree A",
+		NewWorktree: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession A: %v", err)
+	}
+	sessB, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "Worktree B",
+		NewWorktree: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+	sessC, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderPi,
+		Title:       "Worktree C",
+		NewWorktree: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession C: %v", err)
+	}
+
+	// Remove worktree B's directory on disk so ensureManagedWorktreeReady must acquire
+	// its per-worktree path lock and restore it.
+	runGitIn(t, repo, "worktree", "remove", "--force", "--", sessB.CWD)
+	if _, err := os.Lstat(sessB.CWD); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree B to be removed before restore, got err=%v", err)
+	}
+
+	inWorktreeA := make(chan struct{})
+	releaseWorktreeA := make(chan struct{})
+	var enteredOnce sync.Once
+	keyA := canonicalPathKey(sessA.CWD)
+	eng.onCleanupWorktree = func(canonicalDir string) {
+		if canonicalPathKey(canonicalDir) == keyA {
+			enteredOnce.Do(func() { close(inWorktreeA) })
+			<-releaseWorktreeA
+		}
+	}
+
+	sweepDone := make(chan error, 1)
+	go func() {
+		_, err := eng.RunWorktreeCleanup(context.Background())
+		sweepDone <- err
+	}()
+
+	select {
+	case <-inWorktreeA:
+	case <-time.After(5 * time.Second):
+		close(releaseWorktreeA)
+		t.Fatalf("timed out waiting for cleanup sweep to enter worktree A")
+	}
+	defer func() {
+		select {
+		case <-releaseWorktreeA:
+		default:
+			close(releaseWorktreeA)
+		}
+		if err := <-sweepDone; err != nil {
+			t.Errorf("RunWorktreeCleanup: %v", err)
+		}
+	}()
+
+	// 1. Overlapping RunWorktreeCleanup must return immediately without blocking.
+	overlapDone := make(chan error, 1)
+	go func() {
+		_, err := eng.RunWorktreeCleanup(context.Background())
+		overlapDone <- err
+	}()
+	select {
+	case err := <-overlapDone:
+		if err != nil {
+			t.Fatalf("overlapping RunWorktreeCleanup: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("overlapping RunWorktreeCleanup blocked on active sweep")
+	}
+
+	// 2. ensureManagedWorktreeReady on unrelated worktree B completes immediately.
+	readyDone := make(chan error, 1)
+	go func() {
+		readyDone <- eng.ensureManagedWorktreeReady(context.Background(), repo, sessB)
+	}()
+	select {
+	case err := <-readyDone:
+		if err != nil {
+			t.Fatalf("ensureManagedWorktreeReady(B): %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("ensureManagedWorktreeReady(B) stalled while sweep was blocked in worktree A")
+	}
+	if _, err := os.Stat(sessB.CWD); err != nil {
+		t.Fatalf("expected worktree B to be restored, got %v", err)
+	}
+
+	// 3. DeleteSessionTree with explicit worktree choice on unrelated worktree C completes immediately.
+	delDone := make(chan error, 1)
+	go func() {
+		res, err := eng.DeleteSessionTree(sessC.ID, sessC.CWD, protocol.WorktreeKeep)
+		if err == nil && (res.Worktree == nil || !res.Worktree.Kept) {
+			err = fmt.Errorf("expected worktree C kept, got %+v", res)
+		}
+		delDone <- err
+	}()
+	select {
+	case err := <-delDone:
+		if err != nil {
+			t.Fatalf("DeleteSessionTree(C): %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("DeleteSessionTree(C) stalled while sweep was blocked in worktree A")
+	}
+}
+
+func TestConcurrentDeleteSessionTreeOverlappingWorktrees(t *testing.T) {
+	repo := initCleanupTestRepo(t)
+	eng, err := Open(Config{
+		DataDir:                 t.TempDir(),
+		Adapters:                []harness.Adapter{&fakeAdapter{provider: protocol.ProviderPi}},
+		WorktreeCleanupInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Repo", RootPath: repo})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+
+	for round := range 5 {
+		root1, err := eng.CreateSession(protocol.SessionCreateParams{
+			WorkspaceID: ws.ID,
+			Provider:    protocol.ProviderPi,
+			Title:       fmt.Sprintf("root1-%d", round),
+			NewWorktree: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateSession root1: %v", err)
+		}
+		root2, err := eng.CreateSession(protocol.SessionCreateParams{
+			WorkspaceID: ws.ID,
+			Provider:    protocol.ProviderPi,
+			Title:       fmt.Sprintf("root2-%d", round),
+			NewWorktree: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateSession root2: %v", err)
+		}
+
+		// Attach child sessions in opposite worktree order so both trees overlap on {wt1, wt2}.
+		if _, err := eng.CreateSession(protocol.SessionCreateParams{
+			WorkspaceID:     ws.ID,
+			ParentSessionID: root1.ID,
+			Provider:        protocol.ProviderPi,
+			Title:           fmt.Sprintf("child1-%d", round),
+			WorktreePath:    root2.CWD,
+		}); err != nil {
+			t.Fatalf("CreateSession child1: %v", err)
+		}
+		if _, err := eng.CreateSession(protocol.SessionCreateParams{
+			WorkspaceID:     ws.ID,
+			ParentSessionID: root2.ID,
+			Provider:        protocol.ProviderPi,
+			Title:           fmt.Sprintf("child2-%d", round),
+			WorktreePath:    root1.CWD,
+		}); err != nil {
+			t.Fatalf("CreateSession child2: %v", err)
+		}
+
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := eng.DeleteSessionTree(root1.ID, root1.CWD, protocol.WorktreeKeep)
+			errs <- err
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := eng.DeleteSessionTree(root2.ID, root2.CWD, protocol.WorktreeKeep)
+			errs <- err
+		}()
+		close(start)
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: concurrent DeleteSessionTree deadlocked", round)
+		}
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: concurrent DeleteSessionTree error: %v", round, err)
+			}
+		}
+	}
+}
+
+func TestWorktreeCleanupQueryCountAndDefaultBranchCache(t *testing.T) {
+	repo := initCleanupTestRepo(t)
+	eng, err := Open(Config{
+		DataDir:                 t.TempDir(),
+		Adapters:                []harness.Adapter{&fakeAdapter{provider: protocol.ProviderPi}},
+		WorktreeCleanupInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	if _, err := eng.SetWorktreeCleanupSettings(protocol.WorktreeCleanupSettings{
+		DeleteOnSessionDelete: true,
+		DeleteMerged:          true,
+		DeleteInactive:        false,
+		InactiveDays:          14,
+		KeepDirtyWorktrees:    true,
+	}); err != nil {
+		t.Fatalf("SetWorktreeCleanupSettings: %v", err)
+	}
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "Repo", RootPath: repo})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+
+	// Create unrelated sessions to verify targeted lookups avoid O(W * S) full scans.
+	for i := range 10 {
+		if _, err := eng.CreateSession(protocol.SessionCreateParams{
+			WorkspaceID: ws.ID,
+			Provider:    protocol.ProviderPi,
+			Title:       fmt.Sprintf("unrelated-%d", i),
+		}); err != nil {
+			t.Fatalf("CreateSession unrelated %d: %v", i, err)
+		}
+	}
+
+	// Create 5 managed worktrees sharing the same repo, each with a merged commit.
+	const numMerged = 5
+	for i := range numMerged {
+		sess, err := eng.CreateSession(protocol.SessionCreateParams{
+			WorkspaceID: ws.ID,
+			Provider:    protocol.ProviderPi,
+			Title:       fmt.Sprintf("merged-%d", i),
+			NewWorktree: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateSession merged %d: %v", i, err)
+		}
+		branch := runGitIn(t, sess.CWD, "symbolic-ref", "--short", "HEAD")
+		file := filepath.Join(sess.CWD, fmt.Sprintf("merged-%d.txt", i))
+		if err := os.WriteFile(file, []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(t, sess.CWD, "add", ".")
+		runGitIn(t, sess.CWD, "commit", "-m", fmt.Sprintf("commit-%d", i))
+		runGitIn(t, repo, "merge", "--no-ff", branch, "-m", fmt.Sprintf("merge-%d", i))
+	}
+
+	fullBefore := eng.cleanupFullRefScans.Load()
+	targetedBefore := eng.cleanupTargetedRefScans.Load()
+	defaultBranchBefore := eng.cleanupDefaultBranchLookups.Load()
+
+	res, err := eng.runWorktreeCleanupAt(context.Background(), time.Now(), true)
+	if err != nil {
+		t.Fatalf("runWorktreeCleanupAt: %v", err)
+	}
+	if res.Removed != numMerged {
+		t.Fatalf("Removed = %d, want %d (result=%+v)", res.Removed, numMerged, res)
+	}
+
+	fullDelta := eng.cleanupFullRefScans.Load() - fullBefore
+	targetedDelta := eng.cleanupTargetedRefScans.Load() - targetedBefore
+	defaultBranchDelta := eng.cleanupDefaultBranchLookups.Load() - defaultBranchBefore
+
+	if fullDelta != 1 {
+		t.Fatalf("full ListSessionLocationRefs scans = %d, want 1", fullDelta)
+	}
+	if targetedDelta != numMerged {
+		t.Fatalf("targeted ListSessionLocationRefsByCWDs scans = %d, want %d", targetedDelta, numMerged)
+	}
+	if defaultBranchDelta != 1 {
+		t.Fatalf("defaultBranchRef lookups for 1 shared repo = %d, want 1", defaultBranchDelta)
 	}
 }

@@ -89,3 +89,63 @@ func TestAsyncCreatedSessionIsSubscribedBeforeCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionDetailSwitchesSessionsAndUnsubscribesPreviousAsync(t *testing.T) {
+	_, _, url, token := startTestEngineServer(t, &fakeAdapter{provider: protocol.ProviderPi})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{ID: "local", Name: "Test", Kind: client.HostLocal, URL: url, Token: token})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "test", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessA, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessB, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Open session A so it becomes active and subscribed.
+	if _, _, _, err := c.SessionDetail(sessA.Key()); err != nil {
+		t.Fatalf("SessionDetail(A): %v", err)
+	}
+	// Switching to session B dispatches prevSubID unsubscribe asynchronously and subscribes B.
+	if _, _, _, err := c.SessionDetail(sessB.Key()); err != nil {
+		t.Fatalf("SessionDetail(B): %v", err)
+	}
+
+	gotB := make(chan struct{}, 1)
+	unsub := c.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventItemAdded && ev.SessionID == sessB.ID {
+			select {
+			case gotB <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer unsub()
+
+	writer := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer writer.Close()
+	writer.AddHost(client.HostConfig{ID: "local", Name: "Test", Kind: client.HostLocal, URL: url, Token: token})
+	if err := writer.ConnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.SendMessage(ctx, sessB.Key(), "hello B", client.SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gotB:
+	case <-ctx.Done():
+		t.Fatal("session B did not receive live events after switching from session A")
+	}
+}

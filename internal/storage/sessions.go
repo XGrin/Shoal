@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -366,6 +367,67 @@ WHERE s.cwd <> ''`,
 	}
 	defer rows.Close()
 
+	return scanSessionLocationRefs(rows)
+}
+
+// ListSessionLocationRefsByCWDs returns sessions whose CWD matches any of cwds along with
+// whether each session currently has an active turn or undelivered subagent task.
+// Matching is case-insensitive on macOS and Windows to match host filesystem semantics.
+func (s *Store) ListSessionLocationRefsByCWDs(cwds []string) ([]SessionLocationRef, error) {
+	caseInsensitive := runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+	seen := make(map[string]struct{}, len(cwds))
+	unique := make([]string, 0, len(cwds))
+	for _, raw := range cwds {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		key := trimmed
+		if caseInsensitive {
+			key = strings.ToLower(trimmed)
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, key)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+
+	args := make([]any, 0, 3+len(unique))
+	args = append(args, string(protocol.TurnAccepted), string(protocol.TurnRunning), string(protocol.TurnAwaitingUser))
+	placeholders := make([]string, len(unique))
+	for i, p := range unique {
+		placeholders[i] = "?"
+		args = append(args, p)
+	}
+	whereExpr := "s.cwd IN (" + strings.Join(placeholders, ",") + ")"
+	if caseInsensitive {
+		whereExpr = "LOWER(s.cwd) IN (" + strings.Join(placeholders, ",") + ")"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(`
+SELECT s.id, s.workspace_id, s.cwd, s.updated_at,
+	EXISTS(SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.state IN (?, ?, ?))
+	OR EXISTS(SELECT 1 FROM subagent_tasks st WHERE (st.parent_session_id = s.id OR st.child_session_id = s.id) AND st.dismissed = 0 AND st.outcome = '')
+FROM sessions s
+WHERE `+whereExpr,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return scanSessionLocationRefs(rows)
+}
+
+func scanSessionLocationRefs(rows *sql.Rows) ([]SessionLocationRef, error) {
 	var refs []SessionLocationRef
 	for rows.Next() {
 		var r SessionLocationRef

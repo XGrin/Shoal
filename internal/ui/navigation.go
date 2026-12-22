@@ -209,6 +209,7 @@ func (a *App) leaveSettings() {
 }
 
 func (a *App) replaceDraftWithSnapshot(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile) {
+	a.selectGen++
 	prevHost := a.activeHost.Peek()
 	prevWS := myui.Untrack(a.currentWorkspace)
 	prevDir := a.draftLocation.Peek().WorktreePath
@@ -237,13 +238,25 @@ func (a *App) replaceDraftWithSnapshot(key client.SessionKey, sess client.Sessio
 	a.historyRevision.Set(a.historyRevision.Peek() + 1)
 }
 
-func (a *App) replaceDraft(key client.SessionKey) {
-	sess, items, diffs, err := a.client.SessionDetail(key)
-	if err != nil {
-		a.setClientErr(err)
-		return
-	}
-	a.replaceDraftWithSnapshot(key, sess, items, diffs)
+func (a *App) replaceDraft(key client.SessionKey, after func()) {
+	a.selectGen++
+	gen := a.selectGen
+	a.runAsync(func() func() {
+		sess, items, diffs, err := a.client.SessionDetail(key)
+		return func() {
+			if gen != a.selectGen {
+				return
+			}
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			a.replaceDraftWithSnapshot(key, sess, items, diffs)
+			if after != nil {
+				after()
+			}
+		}
+	})
 }
 
 func (a *App) canVisit(r sidebarRoute) bool {
@@ -277,6 +290,23 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			*from = (*from)[:i]
 			continue
 		}
+		finish := func() {
+			if r.settings && !a.settingsOpen.Peek() {
+				a.dismissWorkbenchTransients()
+			}
+			a.settingsSection.Set(r.section)
+			a.settingsOpen.Set(r.settings)
+			if !r.settings {
+				a.acknowledgeActiveSessionError()
+				a.markVisibleSessionRead()
+			}
+			if len(*from) > 0 && (*from)[len(*from)-1].same(r) {
+				(*from)[len(*from)-1] = sidebarRoute{}
+				*from = (*from)[:len(*from)-1]
+			}
+			*to = pushRoute(*to, cur)
+			a.historyRevision.Set(a.historyRevision.Peek() + 1)
+		}
 		if d := r.draft; d != nil && (d != cur.draft || cur.key != r.key) {
 			if d.location.NoProject || d.workspace == "" {
 				a.draftWithoutProject(r.key.HostID, false)
@@ -284,26 +314,18 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 				a.createSession(r.key.HostID, d.workspace, false)
 			}
 			a.restoreHomeDraft(d)
+			finish()
+			return
 		} else if cur.key != r.key {
 			a.sidebarRestoringSettings = r.settings
-			a.openAndRevealSession(r.key, false)
+			a.selectSessionWithCallback(r.key, false, func() {
+				a.revealSessionInSidebar(r.key)
+				finish()
+			})
 			a.sidebarRestoringSettings = false
-			if a.activeKey.Peek() != r.key {
-				return
-			}
+			return
 		}
-		if r.settings && !a.settingsOpen.Peek() {
-			a.dismissWorkbenchTransients()
-		}
-		a.settingsSection.Set(r.section)
-		a.settingsOpen.Set(r.settings)
-		if !r.settings {
-			a.acknowledgeActiveSessionError()
-			a.markVisibleSessionRead()
-		}
-		(*from)[i] = sidebarRoute{}
-		*from = (*from)[:i]
-		*to = pushRoute(*to, cur)
+		finish()
 		return
 	}
 }
