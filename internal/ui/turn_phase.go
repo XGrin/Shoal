@@ -239,14 +239,31 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 	return turnPhaseState{kind: phaseThinking, interrupting: interrupting}
 }
 
-func (a *App) activeTurnPhase() turnPhaseState {
+func (a *App) computeActiveTurnPhase() turnPhaseState {
 	key := a.activeKey.Get()
 	a.compose.revision.Get()
 	waiting := a.compose.waiting[key]
 	if a.shellApp().appPrefs.Get().RunningSend == "steer" {
 		waiting = queueInterrupting
 	}
-	return turnPhase(a.activeSess.Get(), a.rows.Get(), a.pendingApproval(), waiting)
+	sess := a.activeSess.Get()
+	approval := a.pendingApproval()
+	if approval != nil || sess.State == client.SessionWaitingApproval || sess.State == client.SessionWaitingSubagents || sess.State != client.SessionRunning {
+		return turnPhase(sess, nil, approval, waiting)
+	}
+	rows := a.rows.Get()
+	if sess.ActiveTurnID != "" {
+		if entry := a.transcriptIndex.turns[sess.ActiveTurnID]; entry != nil {
+			rows = entry.phaseRows
+		} else {
+			rows = nil
+		}
+	}
+	return turnPhase(sess, rows, approval, waiting)
+}
+
+func (a *App) activeTurnPhase() turnPhaseState {
+	return a.activeTurnPhaseMemo.Get()
 }
 
 func phaseText(kind turnPhaseKind, n int, lang Lang) string {

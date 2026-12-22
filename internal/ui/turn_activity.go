@@ -43,8 +43,11 @@ type turnStats struct {
 // workspace the panel can list opens.
 func turnToolStats(rows []*transcriptRow, turnID string, ws panelTarget) turnStats {
 	var st turnStats
-	readSeen := map[string]bool{}
-	editAt := map[string]int{}
+	if len(rows) == 0 {
+		return st
+	}
+	var readSeen map[string]bool
+	var editAt map[string]int
 	for _, r := range rows {
 		if r == nil || (turnID != "" && r.turnID != turnID) || !r.isActivity() {
 			continue
@@ -77,12 +80,18 @@ func turnToolStats(rows []*transcriptRow, turnID string, ws panelTarget) turnSta
 		}
 		switch class {
 		case toolClassRead:
+			if readSeen == nil {
+				readSeen = map[string]bool{}
+			}
 			if readSeen[file] {
 				continue
 			}
 			readSeen[file] = true
 			st.readFiles = append(st.readFiles, toolFileName(file))
 		case toolClassEdit:
+			if editAt == nil {
+				editAt = map[string]int{}
+			}
 			edit := fileEdit{path: file, open: open}
 			if tc.AddedLines != nil {
 				edit.added, edit.hasAdded = *tc.AddedLines, true
@@ -221,31 +230,21 @@ func readActivityPhrase(files []string, pathless int, lang Lang) string {
 	}
 }
 
-// lastAssistantRow reports whether r is the last assistant reply of its turn, where the
-// turn's timing and its edits card go.
-func lastAssistantRow(rows []*transcriptRow, r *transcriptRow) bool {
-	if r.turnID == "" {
-		return false
-	}
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].turnID == r.turnID && rows[i].kind == client.ItemAssistantMessage {
-			return rows[i] == r
-		}
-	}
-	return false
-}
-
 // renderTurnEdits renders the edits card under the last assistant reply of a turn: the
 // files the turn's edit-class calls named, each once with the lines added, opening in
 // the Files tab on click. It belongs to the reply rather than to the activity group, so
 // folding the intermediate steps leaves it in place.
 func (a *App) renderTurnEdits(r *transcriptRow) {
 	edits := myui.NewMemoFunc(func() []fileEdit {
-		rows := a.rows.Get()
-		if !lastAssistantRow(rows, r) {
+		if r == nil || r.turnID == "" {
 			return nil
 		}
-		return turnToolStats(rows, r.turnID, a.shellApp().currentPanelTarget()).edits
+		a.rows.Get()
+		entry := a.transcriptIndex.turns[r.turnID]
+		if entry == nil || entry.lastAssistant != r || len(entry.activityRows) == 0 {
+			return nil
+		}
+		return turnToolStats(entry.activityRows, r.turnID, a.shellApp().currentPanelTarget()).edits
 	}, slices.Equal[[]fileEdit])
 	myui.Show(func() bool { return len(edits.Get()) > 0 }, func() {
 		open := r.editsExpanded

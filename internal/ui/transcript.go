@@ -775,13 +775,13 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					if notice.IsError {
 						textCol = s.Palette.Danger
 					}
-					noticeTiming := func() string {
+					noticeTiming := myui.NewMemo(func() string {
 						timing, ok := a.turnTimingForRow(r)
 						if !ok {
 							return ""
 						}
 						return formatTurnTiming(timing, time.Now(), a.lang.Get())
-					}
+					})
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
 						s.Align(s.Center), s.Gap(6), s.Padding(2, 0), s.Overflow(s.Clip),
@@ -796,11 +796,11 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 								s.MaxLines(1), s.MinWidth(0), s.Shrink(2),
 							)
 						}
-						myui.Show(func() bool { return noticeTiming() != "" }, func() {
+						myui.Show(func() bool { return noticeTiming.Get() != "" }, func() {
 							myui.Text("·").Style(
 								s.FontSize(12), s.TextColor(colTextTertiary), s.Opacity(0.75), s.NoShrink(true),
 							)
-							myui.Text(noticeTiming).Style(
+							myui.Text(noticeTiming.Get).Style(
 								s.FontSize(12), s.TextColor(colTextTertiary),
 								s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 							)
@@ -1673,10 +1673,14 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 	if !ok || timing.CreatedAt.IsZero() || timing.CompletedAt.IsZero() {
 		return client.TurnTiming{}, false
 	}
-	rows := a.rows.Get()
+	a.rows.Get()
+	entry := a.transcriptIndex.turns[r.turnID]
+	if entry == nil {
+		return client.TurnTiming{}, false
+	}
 	switch r.kind {
 	case client.ItemAssistantMessage:
-		return timing, lastAssistantRow(rows, r)
+		return timing, entry.lastAssistant == r
 	case client.ItemStatusNotice:
 		if r.delegation {
 			return client.TurnTiming{}, false
@@ -1684,21 +1688,10 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 		if _, _, ok := r.providerSwitch(); ok {
 			return client.TurnTiming{}, false
 		}
-		var lastNotice *transcriptRow
-		for _, row := range rows {
-			if row.turnID != r.turnID {
-				continue
-			}
-			if row.kind == client.ItemAssistantMessage {
-				return client.TurnTiming{}, false
-			}
-			if row.kind == client.ItemStatusNotice && !row.delegation {
-				if _, _, isSwitch := row.providerSwitch(); !isSwitch {
-					lastNotice = row
-				}
-			}
+		if entry.hasAssistant {
+			return client.TurnTiming{}, false
 		}
-		return timing, lastNotice == r
+		return timing, entry.lastTerminalNotice == r
 	default:
 		return client.TurnTiming{}, false
 	}
@@ -1733,7 +1726,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 		}
 		return revealed == nil || revealed.Get()
 	}
-	turnTimingText := func() string {
+	turnTimingText := myui.NewMemo(func() string {
 		if alignEnd || !ready() {
 			return ""
 		}
@@ -1742,9 +1735,9 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 			return ""
 		}
 		return formatTurnTiming(timing, time.Now(), a.lang.Get())
-	}
+	})
 	hasTurnTiming := func() bool {
-		return turnTimingText() != ""
+		return turnTimingText.Get() != ""
 	}
 	showHoverControls := func() bool {
 		if !ready() {
@@ -1762,7 +1755,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 		s.Align(s.Center), s.Justify(justify), s.Gap(6), s.Overflow(s.Clip),
 	).Children(func() {
 		myui.Show(hasTurnTiming, func() {
-			myui.Text(turnTimingText).Style(
+			myui.Text(turnTimingText.Get).Style(
 				s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
