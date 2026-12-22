@@ -1836,6 +1836,17 @@ func startDelayedMockEngine(t *testing.T, workspaces []protocol.Workspace, sessi
 			go func(req protocol.RPCMessage) {
 				defer handlerWG.Done()
 
+				var finishInFlight func()
+				var finishOnce sync.Once
+				markDone := func() {
+					finishOnce.Do(func() {
+						if finishInFlight != nil {
+							finishInFlight()
+						}
+					})
+				}
+				defer markDone()
+
 				resp := protocol.RPCMessage{JSONRPC: protocol.JSONRPCVersion, ID: req.ID}
 				switch req.Method {
 				case protocol.MethodSystemHello:
@@ -1860,11 +1871,11 @@ func startDelayedMockEngine(t *testing.T, workspaces []protocol.Workspace, sessi
 					blockTimeout := m.blockTimeout
 					m.mu.Unlock()
 
-					defer func() {
+					finishInFlight = func() {
 						m.mu.Lock()
 						m.metaInFlight--
 						m.mu.Unlock()
-					}()
+					}
 
 					if failMethod != "" && req.Method == failMethod {
 						resp.Error = &protocol.RPCError{Code: -32000, Message: failMsg}
@@ -1913,11 +1924,11 @@ func startDelayedMockEngine(t *testing.T, workspaces []protocol.Workspace, sessi
 					}
 					m.mu.Unlock()
 
-					defer func() {
+					finishInFlight = func() {
 						m.mu.Lock()
 						m.subInFlight--
 						m.mu.Unlock()
-					}()
+					}
 
 					if m.rpcDelay > 0 {
 						select {
@@ -1944,11 +1955,11 @@ func startDelayedMockEngine(t *testing.T, workspaces []protocol.Workspace, sessi
 					}
 					m.mu.Unlock()
 
-					defer func() {
+					finishInFlight = func() {
 						m.mu.Lock()
 						m.subInFlight--
 						m.mu.Unlock()
-					}()
+					}
 
 					if m.rpcDelay > 0 {
 						select {
@@ -1974,6 +1985,9 @@ func startDelayedMockEngine(t *testing.T, workspaces []protocol.Workspace, sessi
 				}
 
 				out, _ := json.Marshal(resp)
+				// Decrement in-flight counters before writing the response so the client cannot
+				// observe the reply and send a follow-up RPC while this handler's defer is pending.
+				markDone()
 				writeMu.Lock()
 				_ = ws.Write(connCtx, websocket.MessageText, out)
 				writeMu.Unlock()
