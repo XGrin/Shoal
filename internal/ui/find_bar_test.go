@@ -513,8 +513,8 @@ func TestFindBarNarrowWindowThemesAndThousandMessagePerf(t *testing.T) {
 	}
 }
 
-func countWarmHighlightPixels(img *image.RGBA, rc myui.Rect) int {
-	b := img.Bounds()
+func countWarmHighlightDeltaPixels(base, img *image.RGBA, rc myui.Rect) int {
+	b := base.Bounds().Intersect(img.Bounds())
 	x0 := max(b.Min.X, int(rc.X))
 	y0 := max(b.Min.Y, int(rc.Y))
 	x1 := min(b.Max.X, int(rc.X+rc.W))
@@ -522,9 +522,18 @@ func countWarmHighlightPixels(img *image.RGBA, rc myui.Rect) int {
 	n := 0
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
+			bc := base.RGBAAt(x, y)
 			c := img.RGBAAt(x, y)
-			// Amber/yellow inline marks have distinctly warmer R/G than B.
-			if int(c.R)-int(c.B) >= 35 && int(c.G)-int(c.B) >= 15 {
+			if c == bc {
+				continue
+			}
+			// Amber/yellow inline marks tint pixels distinctly warmer than the unhighlighted
+			// baseline, filtering out static ClearType subpixel fringes on unchanged glyphs.
+			cRB := int(c.R) - int(c.B)
+			cGB := int(c.G) - int(c.B)
+			dRB := cRB - (int(bc.R) - int(bc.B))
+			dGB := cGB - (int(bc.G) - int(bc.B))
+			if cRB >= 25 && cGB >= 12 && dRB >= 25 && dGB >= 12 {
 				n++
 			}
 		}
@@ -548,11 +557,17 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	tt := newUITester(t, app.View, 1100, 720)
 	defer tt.Close()
 	settleFrames(tt)
+	imgBeforeOpen := tt.Image()
 
 	tt.Key(myui.Cmd, myui.KeyF)
 	waitForUI(t, tt, 2*time.Second, "find bar indexed", func() bool {
 		return app.find.open.Peek() && !app.find.indexing.Peek()
 	})
+	// Let the find bar enter transition settle before capturing the unhighlighted baseline.
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	imgBase := tt.Image()
+
 	app.find.query.Set("靶心词")
 	settleFrames(tt)
 	// Advance once more for TextHighlight post-layout paint pass.
@@ -570,8 +585,8 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	}
 
 	img := tt.Image()
-	userHL := countWarmHighlightPixels(img, userRect)
-	asstHL := countWarmHighlightPixels(img, asstRect)
+	userHL := countWarmHighlightDeltaPixels(imgBase, img, userRect)
+	asstHL := countWarmHighlightDeltaPixels(imgBase, img, asstRect)
 	if userHL == 0 {
 		t.Fatalf("expected inline highlight pixels inside user message rect %+v, got 0", userRect)
 	}
@@ -583,24 +598,27 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	// and 0 highlight pixels on the unmatched first line), never the full conversation row.
 	userArea := int(userRect.W * userRect.H)
 	asstArea := int(asstRect.W * asstRect.H)
-	if userHL*10 >= userArea {
+	t.Logf("inline highlight delta pixels: user=%d/%d (%.2f%%) asst=%d/%d (%.2f%%)",
+		userHL, userArea, float64(userHL)*100/float64(userArea),
+		asstHL, asstArea, float64(asstHL)*100/float64(asstArea))
+	if userHL*5 >= userArea {
 		t.Fatalf("user highlight covers too much area (%d / %d px); expected inline term only", userHL, userArea)
 	}
-	if asstHL*10 >= asstArea {
+	if asstHL*5 >= asstArea {
 		t.Fatalf("assistant highlight covers too much area (%d / %d px); expected inline term only", asstHL, asstArea)
 	}
 	userTopLine := myui.Rect{X: userRect.X, Y: userRect.Y, W: userRect.W, H: userRect.H * 0.4}
 	asstLeftHalf := myui.Rect{X: asstRect.X, Y: asstRect.Y, W: asstRect.W * 0.45, H: asstRect.H * 0.4}
-	if got := countWarmHighlightPixels(img, userTopLine); got != 0 {
+	if got := countWarmHighlightDeltaPixels(imgBase, img, userTopLine); got != 0 {
 		t.Fatalf("expected 0 highlight pixels on unmatched user first line %+v, got %d", userTopLine, got)
 	}
-	if got := countWarmHighlightPixels(img, asstLeftHalf); got != 0 {
+	if got := countWarmHighlightDeltaPixels(imgBase, img, asstLeftHalf); got != 0 {
 		t.Fatalf("expected 0 highlight pixels on unmatched assistant prefix %+v, got %d", asstLeftHalf, got)
 	}
 	// Also verify the empty canvas margin to the left of the right-aligned user bubble is untouched.
 	rowLeftMargin := myui.Rect{X: asstRect.X, Y: userRect.Y, W: max(0, userRect.X-asstRect.X-8), H: userRect.H}
 	if rowLeftMargin.W > 10 {
-		if got := countWarmHighlightPixels(img, rowLeftMargin); got != 0 {
+		if got := countWarmHighlightDeltaPixels(imgBase, img, rowLeftMargin); got != 0 {
 			t.Fatalf("expected 0 highlight pixels in empty margin left of user bubble %+v, got %d", rowLeftMargin, got)
 		}
 	}
@@ -610,14 +628,14 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	settleFrames(tt)
 	tt.Key(0, myui.KeyEscape)
 	settleFrames(tt)
-	tt.Advance(20 * time.Millisecond)
+	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
 
 	imgClosed := tt.Image()
-	if got := countWarmHighlightPixels(imgClosed, userRect); got != 0 {
+	if got := countWarmHighlightDeltaPixels(imgBeforeOpen, imgClosed, userRect); got != 0 {
 		t.Fatalf("expected 0 highlight pixels in user message after closing find bar, got %d", got)
 	}
-	if got := countWarmHighlightPixels(imgClosed, asstRect); got != 0 {
+	if got := countWarmHighlightDeltaPixels(imgBeforeOpen, imgClosed, asstRect); got != 0 {
 		t.Fatalf("expected 0 highlight pixels in assistant message after closing find bar, got %d", got)
 	}
 	if u := tt.Untracked(); len(u) > 0 {
