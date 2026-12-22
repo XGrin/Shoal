@@ -217,6 +217,7 @@ func (a *App) View() {
 		a.mobileSettingsContent()
 	})
 	a.webLinkDialog()
+	a.sessionActionDialogs()
 }
 
 // setupToastViewport installs a restrained native floating toast layer anchored at the

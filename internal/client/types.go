@@ -46,6 +46,7 @@ type Host struct {
 	ErrorMessage            string
 	LastSyncedAt            time.Time
 	Providers               []ProviderCapability
+	Features                []string
 	CertFingerprint         string
 	ObservedCertFingerprint string
 	SessionOnlyToken        bool

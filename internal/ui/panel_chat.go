@@ -113,20 +113,14 @@ func (p *workspacePanel) upsertSideChat(ss client.Session) {
 	p.state.sideChats.Set(next)
 }
 
-func (p *workspacePanel) deleteSideChatSession(key client.SessionKey) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := p.client.DeleteSession(ctx, key); err != nil {
-			p.postUI(func() { p.setClientErr(err) })
-			return
+// sideChat finds a side chat among those listed for the parent by its key.
+func (p *workspacePanel) sideChat(key client.SessionKey) (client.Session, bool) {
+	for _, ss := range p.state.sideChats.Peek() {
+		if ss.Key() == key {
+			return ss, true
 		}
-		p.postUI(func() {
-			p.compose.purgeSession(key)
-			p.deletePictures(key)
-			p.pruneSessionFromPanels(key)
-		})
-	}()
+	}
+	return client.Session{}, false
 }
 
 func (p *workspacePanel) sideGroup(key client.SidebarGroupKey, label func() string, pad float32, header, children func()) {
@@ -274,7 +268,7 @@ func (p *workspacePanel) sideSessionRow(ss client.Session, last bool) {
 		})
 		m.Separator()
 		m.Item(sideDelete[p.panelTarget.lang]).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() {
-			p.deleting.Set(ss.Key())
+			p.deleteConfirm.Set(&ss)
 		})
 	})
 	sidebarTree(row, 48, last)

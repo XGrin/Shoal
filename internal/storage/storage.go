@@ -23,6 +23,7 @@ var (
 	ErrWorkspaceRemoved     = errors.New("project has been removed")
 	ErrInvalidInput         = errors.New("invalid input")
 	ErrSessionBusy          = errors.New("session already has an active turn")
+	ErrSessionTreeChanged   = errors.New("session tree changed since it was read")
 	ErrIdempotencyConflict  = errors.New("request_id reused with different payload")
 	ErrApprovalConflict     = errors.New("approval is no longer pending")
 	ErrCursorExpired        = errors.New("event cursor expired; reload snapshot")

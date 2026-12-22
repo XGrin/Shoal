@@ -373,6 +373,15 @@ func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	return c.Call(ctx, protocol.MethodSessionDelete, protocol.SessionDeleteParams{SessionID: sessionID}, nil)
 }
 
+// DeleteSessionTree deletes a session tree, handling the worktree at worktreePath
+// as worktree says, and reports what became of it. The Engine must advertise
+// protocol.FeatureSessionDeleteWorktree; an older one ignores both fields.
+func (c *Client) DeleteSessionTree(ctx context.Context, sessionID, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error) {
+	var result protocol.SessionDeleteResult
+	err := c.Call(ctx, protocol.MethodSessionDelete, protocol.SessionDeleteParams{SessionID: sessionID, WorktreePath: worktreePath, Worktree: worktree}, &result)
+	return result, err
+}
+
 func (c *Client) ListSessions(ctx context.Context, params protocol.SessionListParams) ([]protocol.Session, error) {
 	var out protocol.SessionListResult
 	err := c.Call(ctx, protocol.MethodSessionList, params, &out)

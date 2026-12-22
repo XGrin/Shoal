@@ -1,11 +1,14 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,14 +64,165 @@ func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Se
 }
 
 func (e *Engine) DeleteSession(sessionID string) error {
+	_, err := e.DeleteSessionTree(sessionID, "", protocol.WorktreeBySettings)
+	return err
+}
+
+// DeleteSessionTree removes a session tree and handles one of its worktrees as
+// told: kept whatever the cleanup settings say, removed with its merged Shoal
+// branch, or removed with its branch kept. The tree's other worktrees are kept,
+// since the user's choice was shown for one; a keep without a path keeps them all.
+// The empty disposition leaves every worktree to the cleanup rules, as
+// DeleteSession always did. A chosen disposition is carried out before the call
+// returns, so its outcome is reported, not logged.
+func (e *Engine) DeleteSessionTree(sessionID, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error) {
+	var result protocol.SessionDeleteResult
 	if strings.TrimSpace(sessionID) == "" {
-		return fmt.Errorf("session_id is required")
+		return result, fmt.Errorf("session_id is required")
 	}
-	deletedIDs, deletedCWDs, err := e.store.DeleteSessionTreeWithCWDs(sessionID)
+	switch worktree {
+	case protocol.WorktreeBySettings, protocol.WorktreeKeep, protocol.WorktreeRemove, protocol.WorktreeRemoveKeepBranch:
+	default:
+		return result, fmt.Errorf("invalid worktree disposition %q", worktree)
+	}
+	if worktree == protocol.WorktreeBySettings {
+		return e.deleteSessionTreeBySettings(sessionID)
+	}
+	if strings.TrimSpace(worktreePath) == "" && worktree != protocol.WorktreeKeep {
+		return result, fmt.Errorf("worktree_path is required to remove a worktree")
+	}
+	return e.deleteSessionTreeKeepingChoice(sessionID, worktreePath, worktree)
+}
+
+// ErrWorktreeNotInTree: the worktree a delete named is not one the session tree
+// worked in, as the Engine sees it. Nothing was deleted.
+var ErrWorktreeNotInTree = errors.New("worktree is not one of the deleted session tree's")
+
+// deleteSessionTreeBySettings is the plain delete: what becomes of the tree's
+// worktrees is left to the cleanup rules, which run on their own afterwards.
+func (e *Engine) deleteSessionTreeBySettings(sessionID string) (protocol.SessionDeleteResult, error) {
+	deletedIDs, deletedCWDs, closedSessions, err := e.removeSessionTree(sessionID, nil)
 	if err != nil {
-		return err
+		return protocol.SessionDeleteResult{}, err
 	}
-	var closedSessions []*liveSession
+	e.scheduleDeletedSessionCleanup(deletedCWDs, closedSessions, true)
+	if err := e.sweepOrganization(time.Now(), deletedIDs); err != nil {
+		slog.Warn("organization cleanup after session deletion", "error", err)
+	}
+	return protocol.SessionDeleteResult{Deleted: true}, nil
+}
+
+// deleteSessionTreeKeepingChoice carries out the user's choice for one worktree
+// of the tree, everything under cleanupMu: the keep decisions are written before
+// the tree is deleted and the removal follows at once, so no cleanup sweep acts on
+// a worktree in between. The tree is deleted only while its working directories
+// are still what they were when the choice was checked, and a mark that cannot be
+// written fails the whole call before anything is deleted; a delete that fails
+// takes the marks back with it.
+func (e *Engine) deleteSessionTreeKeepingChoice(sessionID, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error) {
+	e.cleanupMu.Lock()
+	defer e.cleanupMu.Unlock()
+	if err := e.baseCtx.Err(); err != nil {
+		return protocol.SessionDeleteResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(e.baseCtx, 30*time.Second)
+	defer cancel()
+
+	cwds, err := e.store.SessionTreeCWDs(sessionID)
+	if err != nil {
+		return protocol.SessionDeleteResult{}, err
+	}
+	// The choice names a checkout of this tree as the Engine sees it, or it is not
+	// carried out: a path from elsewhere may be anybody's worktree. From here on the
+	// target is the tree's own record of that checkout, whatever name the caller
+	// gave it: an alias to the same checkout is accepted, and the keep is written to
+	// the worktree rather than promised to the link.
+	target := ""
+	if strings.TrimSpace(worktreePath) != "" {
+		requested := filepath.Clean(worktreePath)
+		i := slices.IndexFunc(cwds, func(cwd string) bool { return canonicalPathKey(cwd) == canonicalPathKey(requested) })
+		if i < 0 {
+			return protocol.SessionDeleteResult{}, fmt.Errorf("%w: %s", ErrWorktreeNotInTree, requested)
+		}
+		target = filepath.Clean(cwds[i])
+	}
+	// External worktrees are recognized as checkouts of the tree's project, which the
+	// root session names; it is gone once the tree is deleted.
+	root := ""
+	if sess, err := e.store.GetSession(sessionID); err == nil {
+		if ws, err := e.store.GetWorkspace(sess.WorkspaceID); err == nil {
+			root = ws.RootPath
+		}
+	}
+	var keptPaths []string
+	for _, cwd := range cwds {
+		if filepath.Clean(cwd) != target {
+			keptPaths = append(keptPaths, cwd)
+		}
+	}
+	if worktree == protocol.WorktreeKeep && target != "" {
+		keptPaths = append(keptPaths, target)
+	}
+	marks, kept, err := e.keepWorktrees(ctx, keptPaths)
+	if err != nil {
+		e.unkeepWorktrees(marks)
+		return protocol.SessionDeleteResult{}, err
+	}
+	deletedIDs, deletedCWDs, closedSessions, err := e.removeSessionTree(sessionID, cwds)
+	if err != nil {
+		e.unkeepWorktrees(marks)
+		return protocol.SessionDeleteResult{}, err
+	}
+	result := protocol.SessionDeleteResult{Deleted: true, OtherWorktrees: kept}
+	chosen := slices.IndexFunc(kept, func(r protocol.WorktreeRemoval) bool {
+		return target != "" && canonicalPathKey(r.Path) == canonicalPathKey(target)
+	})
+	switch {
+	case target == "":
+	case worktree != protocol.WorktreeKeep:
+		// Provider processes keep their working directory open on Windows; let them exit first.
+		waitLiveSessionsDone(closedSessions, liveSessionCloseWait)
+		removal := e.removeDeletedWorktree(ctx, root, target, worktree == protocol.WorktreeRemoveKeepBranch)
+		result.Worktree = &removal
+	case chosen >= 0:
+		// Marked above; answer for the chosen path on its own, not among the others.
+		result.OtherWorktrees = slices.Delete(slices.Clone(kept), chosen, chosen+1)
+		result.Worktree = &kept[chosen]
+	default:
+		// Not Shoal-managed: no cleanup ever touches it, so it needs no mark; the
+		// path the user chose is still answered for.
+		if resolved, err := filepath.EvalSymlinks(target); err == nil {
+			result.Worktree = &protocol.WorktreeRemoval{Path: resolved, Kept: true}
+		} else {
+			result.Worktree = &protocol.WorktreeRemoval{Path: target, Error: "worktree no longer exists"}
+		}
+	}
+	e.scheduleDeletedSessionCleanup(deletedCWDs, nil, false)
+	if err := e.sweepOrganization(time.Now(), deletedIDs); err != nil {
+		slog.Warn("organization cleanup after session deletion", "error", err)
+	}
+	return result, nil
+}
+
+func (e *Engine) unkeepWorktrees(marks []string) {
+	for _, mark := range marks {
+		_ = os.Remove(mark)
+	}
+}
+
+// removeSessionTree deletes the tree from storage and closes what the Engine held
+// for it: provider processes, turn trees and subscriptions. With expect set, the
+// tree is deleted only while its working directories still are expect. Callers
+// publish the deletion before they return, as it does.
+func (e *Engine) removeSessionTree(sessionID string, expect []string) (deletedIDs, deletedCWDs []string, closedSessions []*liveSession, err error) {
+	if expect != nil {
+		deletedIDs, deletedCWDs, err = e.store.DeleteSessionTreeChecked(sessionID, expect)
+	} else {
+		deletedIDs, deletedCWDs, err = e.store.DeleteSessionTreeWithCWDs(sessionID)
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	e.liveMu.Lock()
 	for _, id := range deletedIDs {
 		if ls := e.live[id]; ls != nil {
@@ -100,11 +254,7 @@ func (e *Engine) DeleteSession(sessionID string) error {
 	for _, id := range deletedIDs {
 		e.publishHost(protocol.SessionEvent{Kind: protocol.EventSessionDeleted, SessionID: id, Timestamp: time.Now().UTC()})
 	}
-	e.scheduleDeletedSessionCleanup(deletedCWDs, closedSessions)
-	if err := e.sweepOrganization(time.Now(), deletedIDs); err != nil {
-		slog.Warn("organization cleanup after session deletion", "error", err)
-	}
-	return nil
+	return deletedIDs, deletedCWDs, closedSessions, nil
 }
 
 func (e *Engine) GetSessionSnapshot(params protocol.SessionGetParams) (protocol.SessionSnapshot, error) {

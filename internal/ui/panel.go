@@ -426,7 +426,6 @@ func (a *App) pruneDeletedPanelSessions(hostID string, liveMainIDs map[string]bo
 type workspacePanel struct {
 	*App
 	panelTarget
-	deleting  *myui.Signal[client.SessionKey]
 	state     *panelSessionState
 	panelSize myui.Reader[myui.Size]
 	wide      myui.Reader[bool]
@@ -458,10 +457,8 @@ func (a *App) inspectorView() {
 				panelSize:   panelSize,
 				wide:        wide,
 				mounted:     true,
-				deleting:    myui.NewSignal(client.SessionKey{}),
 			}
 			myui.OnCleanup(func() { p.mounted = false })
-			a.confirmChatDeletion(p.deleting, p.deleteSideChatSession)
 
 			if t.workspace != "" && !st.branchFetched && !st.branchLoading {
 				p.probeRepoSummary()
@@ -949,7 +946,9 @@ func (p *workspacePanel) tabStrip() {
 										})
 										m.Separator()
 										m.Item(sideDelete[p.panelTarget.lang]).Icon(sidebarIcons[icTrash]).Danger().OnClick(func() {
-											p.deleting.Set(key)
+											if ss, ok := p.sideChat(key); ok {
+												p.deleteConfirm.Set(&ss)
+											}
 										})
 										m.Separator()
 									}

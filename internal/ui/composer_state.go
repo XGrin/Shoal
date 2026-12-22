@@ -128,7 +128,7 @@ func (a *App) messageSending(key client.SessionKey) bool {
 }
 
 func (a *App) dispatchMessage(key client.SessionKey, text, githubURL string, opts client.SendOptions, done func(error)) bool {
-	if a.compose.isSending(key) {
+	if a.compose.isSending(key) || a.sessionStoppingPeek(key) {
 		return false
 	}
 	if opts.RequestID == "" {
@@ -235,6 +235,10 @@ func (a *App) sendMessage() {
 		return
 	}
 	key := a.activeKey.Peek()
+	if key.SessionID != "" && a.sessionStoppingPeek(key) {
+		// Its work is being stopped for a delete or an archive; a message now would outlive it.
+		return
+	}
 	if a.compose.isSending(key) {
 		state := a.activeSess.Peek().State
 		if key.SessionID == "" || (state != client.SessionRunning && state != client.SessionWaitingApproval) {

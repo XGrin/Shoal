@@ -198,6 +198,7 @@ func (c *EngineClient) connectHostInstance(ctx context.Context, hostID string, e
 	hc.host.ObservedCertFingerprint = ""
 	hc.host.LastSyncedAt = now
 	hc.host.Providers = hello.Providers
+	hc.host.Features = hello.Features
 	if !hc.hasCustomName && hc.cfg.Kind == HostRemote && hello.Hostname != "" {
 		hc.host.Name = hello.Hostname
 	}

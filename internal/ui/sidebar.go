@@ -273,8 +273,6 @@ func (a *App) desktopSidebar() {
 		a.postUI(func() { a.clearSessionRename(client.SessionKey{}) })
 	})
 	elapsedClock := intervalClock(30 * time.Second)
-	deletePending := myui.NewSignal(client.SessionKey{})
-	a.confirmChatDeletion(deletePending, a.deleteSession)
 	renamer, canRename := a.client.(sessionRenamer)
 
 	myui.Column().Style(
@@ -405,7 +403,7 @@ func (a *App) desktopSidebar() {
 			prefs, cp, lang, names, subs := v.prefs, v.cp, v.lang, v.names, v.subs
 			sKey := sess.Key()
 			deleting := a.sessionDeletePending(sKey)
-			busy := sidebarBusy(sess, subs[sKey]) || deleting
+			busy := sidebarBusy(sess, subs[sKey]) || deleting || a.sessionStopping(sKey)
 			needsUser := sidebarNeedsUser(sess, v.needsApproval[sKey])
 			effState := sidebarRowStatus(sess, subs[sKey], v.needsApproval[sKey])
 			label := displaySessionTitle(cp, sess.Title)
@@ -462,7 +460,7 @@ func (a *App) desktopSidebar() {
 				} else {
 					actionMenu(m, a.sessionActions(sess, busy, needsUser, lang))
 				}
-				m.Item(sideDelete[lang]).Icon(sidebarIcons[icTrash]).Danger().Disabled(busy).OnClick(func() { deletePending.Set(sKey) })
+				m.Item(sideDelete[lang]).Icon(sidebarIcons[icTrash]).Danger().Disabled(deleting || a.sessionStoppingPeek(sKey)).OnClick(func() { a.deleteConfirm.Set(&sess) })
 			})
 			if canRename {
 				row.OnPointer(func(e myui.PointerEvent) {
@@ -541,14 +539,14 @@ func (a *App) desktopSidebar() {
 					myui.Dynamic(func() {
 						if deleting {
 							myui.Text(sideDeleting[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
-						} else if hover.Get() && !busy && section != "sleep" && !editing.Get() {
+						} else if hover.Get() && !deleting && !a.sessionStopping(sKey) && section != "sleep" && !editing.Get() {
 							tip := sideArchive[lang]
-							dest := "archived"
 							if section == "archived" {
 								tip = sideUnarchive[lang]
-								dest = ""
+								iconBtn(icArchive, tip, func() { a.placeSession(sKey, "") }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
+								return
 							}
-							iconBtn(icArchive, tip, func() { a.placeSession(sKey, dest) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
+							iconBtn(icArchive, tip, func() { a.archiveSession(sess) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
 							return
 						}
 						statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)
@@ -999,7 +997,9 @@ func (a *App) mobileHomeView() {
 										a.sessionReadAction(sess, lang),
 									}
 								}
-								return a.sessionActions(sess, sidebarBusy(sess, activeSubs), sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang)
+								busy := sidebarBusy(sess, activeSubs) || a.sessionStoppingPeek(sess.Key())
+								return append(a.sessionActions(sess, busy, sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang),
+									pickerAction{}, a.sessionDeleteAction(sess, lang))
 							}
 							row := myui.Column().Style(
 								s.Padding(11, 10), s.Gap(4), s.Radius(rheaRadiusControl),

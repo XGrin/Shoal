@@ -153,7 +153,110 @@ VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
 // DeleteSessionTreeWithCWDs removes a session tree atomically and returns both the deleted
 // session IDs and the distinct non-empty working directories previously used by those sessions.
 // Active turns and undelivered running subagent tasks block deletion with ErrSessionBusy.
+// sessionTree lists the IDs of a session tree: sessionID first, then every
+// descendant down either parent link.
+func sessionTree(tx *sql.Tx, sessionID string) ([]string, error) {
+	rows, err := tx.Query(`
+WITH RECURSIVE tree(id) AS (
+	SELECT id FROM sessions WHERE id = ?
+	UNION
+	SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id OR s.side_parent_session_id = t.id
+)
+SELECT id FROM tree WHERE id <> ?`, sessionID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{sessionID}
+	for rows.Next() {
+		var cid string
+		if err := rows.Scan(&cid); err != nil {
+			return nil, err
+		}
+		ids = append(ids, cid)
+	}
+	return ids, rows.Err()
+}
+
+// sameStringSet reports whether a and b hold the same strings, whatever their order.
+func sameStringSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, s := range a {
+		seen[s]++
+	}
+	for _, s := range b {
+		if seen[s] == 0 {
+			return false
+		}
+		seen[s]--
+	}
+	return true
+}
+
+// SessionTreeCWDs lists the distinct non-empty working directories of a session
+// tree without changing anything, for what must happen to them before the tree goes.
+func (s *Store) SessionTreeCWDs(sessionID string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	ids, err := sessionTree(tx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return treeCWDs(tx, ids)
+}
+
+// treeCWDs returns the distinct non-empty working directories of the given sessions.
+func treeCWDs(tx *sql.Tx, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := tx.Query(`SELECT cwd FROM sessions WHERE id IN (`+placeholders+`) AND cwd <> ''`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var cwds []string
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var cwd string
+		if err := rows.Scan(&cwd); err != nil {
+			return nil, err
+		}
+		if _, ok := seen[cwd]; ok {
+			continue
+		}
+		seen[cwd] = struct{}{}
+		cwds = append(cwds, cwd)
+	}
+	return cwds, rows.Err()
+}
+
 func (s *Store) DeleteSessionTreeWithCWDs(sessionID string) ([]string, []string, error) {
+	return s.deleteSessionTree(sessionID, nil)
+}
+
+// DeleteSessionTreeChecked removes a session tree as DeleteSessionTreeWithCWDs does,
+// but only while its working directories still are expect, as SessionTreeCWDs
+// listed them: a tree that changed in between is left alone with ErrSessionTreeChanged.
+func (s *Store) DeleteSessionTreeChecked(sessionID string, expect []string) ([]string, []string, error) {
+	return s.deleteSessionTree(sessionID, expect)
+}
+
+func (s *Store) deleteSessionTree(sessionID string, expect []string) ([]string, []string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -163,34 +266,11 @@ func (s *Store) DeleteSessionTreeWithCWDs(sessionID string) ([]string, []string,
 	}
 	defer tx.Rollback()
 
-	childRows, err := tx.Query(`
-WITH RECURSIVE tree(id) AS (
-	SELECT id FROM sessions WHERE parent_session_id = ? OR side_parent_session_id = ?
-	UNION
-	SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id OR s.side_parent_session_id = t.id
-)
-SELECT id FROM tree`, sessionID, sessionID)
+	allIDs, err := sessionTree(tx, sessionID)
 	if err != nil {
 		return nil, nil, err
 	}
-	var childIDs []string
-	for childRows.Next() {
-		var cid string
-		if err := childRows.Scan(&cid); err != nil {
-			childRows.Close()
-			return nil, nil, err
-		}
-		if cid != sessionID {
-			childIDs = append(childIDs, cid)
-		}
-	}
-	if err := childRows.Err(); err != nil {
-		childRows.Close()
-		return nil, nil, err
-	}
-	childRows.Close()
-
-	allIDs := append([]string{sessionID}, childIDs...)
+	childIDs := allIDs[1:]
 	placeholders := strings.Repeat("?,", len(allIDs))
 	placeholders = placeholders[:len(placeholders)-1]
 
@@ -225,28 +305,13 @@ SELECT id FROM tree`, sessionID, sessionID)
 		return nil, nil, ErrSessionBusy
 	}
 
-	var cwds []string
-	cwdSeen := make(map[string]struct{})
-	cwdRows, err := tx.Query(`SELECT cwd FROM sessions WHERE id IN (`+placeholders+`) AND cwd <> ''`, subArgs...)
+	cwds, err := treeCWDs(tx, allIDs)
 	if err != nil {
 		return nil, nil, err
 	}
-	for cwdRows.Next() {
-		var cwd string
-		if err := cwdRows.Scan(&cwd); err != nil {
-			cwdRows.Close()
-			return nil, nil, err
-		}
-		if _, ok := cwdSeen[cwd]; !ok {
-			cwdSeen[cwd] = struct{}{}
-			cwds = append(cwds, cwd)
-		}
+	if expect != nil && !sameStringSet(cwds, expect) {
+		return nil, nil, ErrSessionTreeChanged
 	}
-	if err := cwdRows.Err(); err != nil {
-		cwdRows.Close()
-		return nil, nil, err
-	}
-	cwdRows.Close()
 
 	if len(childIDs) > 0 {
 		childPlaceholders := strings.Repeat("?,", len(childIDs))

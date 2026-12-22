@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -201,19 +200,6 @@ func destructiveButton(label string, click func()) myui.Element {
 		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
 	})
 	return button
-}
-
-func (a *App) confirmChatDeletion(pending *myui.Signal[client.SessionKey], remove func(client.SessionKey)) {
-	myui.DialogFor(pending, func(key client.SessionKey, panel myui.Element) {
-		cp := a.strPeek()
-		closeDialog := func() { pending.Set(client.SessionKey{}) }
-		panel.Style(dialogSurface(340))
-		myui.Text(sideDeleteThisChat[a.lang.Peek()]).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-		myui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-			sizedActionBtn(cp.Cancel, 30, false, closeDialog)
-			destructiveButton(cp.DeleteSession, func() { closeDialog(); remove(key) })
-		})
-	})
 }
 
 func formField() s.Attr {
