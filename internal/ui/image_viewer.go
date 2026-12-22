@@ -321,7 +321,7 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 				item := myui.Untrack(current)
 				busy.Set(true)
 				a.saveViewerPicture(ctx, item, lang, func() { busy.Set(false) })
-			}).Tooltip(save).Disabled(busy.Get)
+			}).Disabled(busy.Get)
 		})
 		myui.Show(func() bool { item := current(); return item.key != "" && item.path != "" }, func() {
 			panelButton([2]string{"在文件面板中显示", "Show in Files panel"}[lang], func() {
