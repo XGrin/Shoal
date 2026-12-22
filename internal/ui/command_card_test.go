@@ -288,8 +288,7 @@ func TestMockCodexSessionCommandCards(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 
-	app.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
-	settleFrames(tt)
+	selectSessionAndWait(t, tt, app, client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
 
 	if err := tt.Click("运行了 3 条命令 · 1 个失败"); err != nil {
 		t.Fatalf("expand mock command group: %v", err)
