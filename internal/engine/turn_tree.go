@@ -71,17 +71,22 @@ func copyFileIfExists(src, dst string) bool {
 }
 
 func seedTempIndex(ctx context.Context, dir, hooks, tempIndex string, extraEnv []string) error {
+	idxRel := ""
+	if out, err := panelGitEnv(ctx, dir, hooks, "", extraEnv, "rev-parse", "--git-path", "index"); err == nil {
+		idxRel = strings.TrimSpace(out)
+	}
+	return seedTempIndexFromPath(ctx, dir, hooks, tempIndex, idxRel, extraEnv)
+}
+
+func seedTempIndexFromPath(ctx context.Context, dir, hooks, tempIndex, idxRel string, extraEnv []string) error {
 	// Copying the existing index preserves stat cache entries so `git add -A` does not
 	// re-read and re-hash every unchanged tracked file on each snapshot/status call.
-	if idxRel, err := panelGitEnv(ctx, dir, hooks, "", extraEnv, "rev-parse", "--git-path", "index"); err == nil {
-		idxPath := strings.TrimSpace(idxRel)
-		if idxPath != "" {
-			if !filepath.IsAbs(idxPath) {
-				idxPath = filepath.Join(dir, idxPath)
-			}
-			if copyFileIfExists(idxPath, tempIndex) {
-				return nil
-			}
+	if idxPath := filepath.FromSlash(strings.TrimSpace(idxRel)); idxPath != "" {
+		if !filepath.IsAbs(idxPath) {
+			idxPath = filepath.Join(dir, idxPath)
+		}
+		if copyFileIfExists(idxPath, tempIndex) {
+			return nil
 		}
 	}
 	seed := "HEAD"
@@ -95,19 +100,24 @@ func seedTempIndex(ctx context.Context, dir, hooks, tempIndex string, extraEnv [
 // withEphemeralWorktreeTree builds a snapshot tree of the working directory using an isolated
 // temporary index and temporary GIT_OBJECT_DIRECTORY (with the repository's objects as alternates),
 // so read-only branch/turn status queries never write dangling objects into the user's .git/objects.
-func (e *Engine) withEphemeralWorktreeTree(ctx context.Context, dir, hooks string, fn func(tree string, runGit func(args ...string) (string, error)) error) error {
+func (e *Engine) withEphemeralWorktreeTree(ctx context.Context, dir, hooks string, fn func(tree string, runGit func(ctx context.Context, args ...string) (string, error)) error) error {
 	temp, err := os.MkdirTemp("", "shoal-index-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(temp)
-	commonDir, err := panelGit(ctx, dir, hooks, "", "rev-parse", "--git-common-dir")
+	pathsOut, err := panelGit(ctx, dir, hooks, "", "rev-parse", "--git-common-dir", "--git-path", "index")
 	if err != nil {
 		return err
 	}
-	commonPath := strings.TrimSpace(commonDir)
+	lines := strings.Split(strings.TrimRight(pathsOut, "\r\n"), "\n")
+	commonPath := filepath.FromSlash(strings.TrimSpace(lines[0]))
 	if !filepath.IsAbs(commonPath) {
 		commonPath = filepath.Join(dir, commonPath)
+	}
+	idxRel := ""
+	if len(lines) > 1 {
+		idxRel = strings.TrimSpace(lines[1])
 	}
 	tempObjects := filepath.Join(temp, "objects")
 	if err := os.Mkdir(tempObjects, 0700); err != nil {
@@ -118,7 +128,7 @@ func (e *Engine) withEphemeralWorktreeTree(ctx context.Context, dir, hooks strin
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(commonPath, "objects"),
 	}
 	tempIndex := filepath.Join(temp, "index")
-	if err := seedTempIndex(ctx, dir, hooks, tempIndex, extraEnv); err != nil {
+	if err := seedTempIndexFromPath(ctx, dir, hooks, tempIndex, idxRel, extraEnv); err != nil {
 		return err
 	}
 	if _, err := panelGitEnv(ctx, dir, hooks, tempIndex, extraEnv, "add", "-A", "--", "."); err != nil {
@@ -128,8 +138,8 @@ func (e *Engine) withEphemeralWorktreeTree(ctx context.Context, dir, hooks strin
 	if err != nil {
 		return err
 	}
-	runGit := func(args ...string) (string, error) {
-		return panelGitEnv(ctx, dir, hooks, "", extraEnv, args...)
+	runGit := func(callCtx context.Context, args ...string) (string, error) {
+		return panelGitEnv(callCtx, dir, hooks, "", extraEnv, args...)
 	}
 	return fn(strings.TrimSpace(tree), runGit)
 }
