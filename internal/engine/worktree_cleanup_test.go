@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -444,8 +445,14 @@ func TestDeleteSessionWorktreeDisposition(t *testing.T) {
 	if childBranch != "" && runGitIn(t, repo, "branch", "--list", childBranch) == "" {
 		t.Fatalf("subagent branch %q lost with the parent's worktree", childBranch)
 	}
-	if !strings.Contains(runGitIn(t, repo, "worktree", "list"), child.CWD) || strings.TrimSpace(runGitIn(t, child.CWD, "rev-parse", "HEAD")) != childHead {
-		t.Fatal("subagent worktree no longer registered at its commit")
+	registered, err := worktrees(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("worktrees: %v", err)
+	}
+	if !slices.ContainsFunc(registered, func(wt protocol.Worktree) bool {
+		return canonicalPathKey(wt.Path) == canonicalPathKey(child.CWD) && wt.Head == childHead
+	}) {
+		t.Fatalf("subagent worktree %q no longer registered at %s: %+v", child.CWD, childHead, registered)
 	}
 	if _, err := eng.store.GetSession(child.ID); err == nil {
 		t.Fatal("child session survived the deletion of its tree")

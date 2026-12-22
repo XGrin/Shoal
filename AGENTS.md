@@ -85,6 +85,7 @@
    - 涉及 `runAsync` 或其他后台 goroutine 的 UI 测试不要只用 `settleFrames`（仅推进 UI 帧，不等待异步调用落地，在慢速 CI 或 `-cpu=1` 下易读到旧值）；断言前应等待真实的完成信号（如测试 stub 的回调 channel）或带墙钟超时的条件轮询（如 `waitForUI`），再用 `settleFrames` 排空已投递的 UI 事件。`myui.Tester` 下 `postUI` 投递的回调只在 `tt.Frame()` 推进时执行：后台结果经 `postUI` 落到 UI 状态后才有副作用的（如托管终端打开后才转发输入），先用 `waitForUI` 等到 UI 侧可见结果再读副作用，`-cpu=1` 下尤其如此。
    - `myui.Tester.Touch` 只把手指投递给 `OnTouch` 的元素，不合成指针事件；靠 `OnPointer` 跟随手指的拖动（Draggable 的方式，如图片查看器平移）在 Tester 里用 `Drag`/`PressButton` 验证，真机单指拖动另行验证；捏合用 `Tester.Pinch`。
    - 构造跨平台 `file://` URI 时不可直接拼接 `"file://" + filepath.ToSlash(abs)` 或把无前导 `/` 的路径传给 `url.URL.Path`（Windows 盘符 `C:/...` 会落入 authority `u.Host` 并在 `url.Parse` 后被拒绝），应先确保 `filepath.ToSlash` 路径以 `/` 开头再用 `(&url.URL{Scheme: "file", Path: p}).String()` 生成标准 `file:///...` URI。
+   - Windows 上 `git worktree list` 等命令输出 `/` 分隔的展开路径，而原生路径与 `t.TempDir()` 使用 `\` 且可能含 8.3 短路径或大小写差异，不可直接拿原生路径对 Git 输出做 `strings.Contains`；核对 worktree 注册状态应通过 `worktrees`（`--porcelain -z` + `filepath.FromSlash`）并按 `canonicalPathKey`（`filepath.EvalSymlinks` + 大小写无关）比对。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
 4. PR 按[仓库模板](.github/pull_request_template.md)记录关联 Issue、改动范围、实际命令、结果和测试覆盖。
 5. 工作区已有 `docs/STATUS.md` 时，更新完成项、验证结果、风险与下一步。改变已批准的架构时记录 ADR。
