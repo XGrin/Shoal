@@ -96,7 +96,7 @@ func attachmentChip(name string, l chipLayout, lang Lang, remove func()) myui.El
 			}
 		})
 		if remove != nil {
-			iconBtn(icClose, [2]string{"移除 ", "Remove "}[lang]+name, remove)
+			iconBtn(icClose, [2]string{"移除 ", "Remove "}[lang]+name, remove).Tooltip([2]string{"移除", "Remove"}[lang])
 		}
 	})
 	return el

@@ -281,7 +281,7 @@ func (p *workspacePanel) linkedItems() {
 							myui.Text(githubShortURL(u)).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 							myui.Text(status).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoShrink(true))
 						})
-						iconBtn(icGitHubUnlink, p.tr("解除关联", "Unlink")+" "+githubLabel(u), func() { p.changeLink(u, true) })
+						iconBtn(icGitHubUnlink, p.tr("解除关联", "Unlink")+" "+githubLabel(u), func() { p.changeLink(u, true) }).Tooltip(p.tr("解除关联", "Unlink"))
 					})
 				}
 			})

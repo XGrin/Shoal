@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -840,33 +841,628 @@ func TestServerCloseWaitsForServeToCloseListener(t *testing.T) {
 	}
 }
 
-func TestAsyncGateWaitsForASlotInsteadOfRejecting(t *testing.T) {
-	gate := make(asyncGate, 1)
-	if !gate.acquire(context.Background(), time.Second) {
-		t.Fatal("first acquire")
+func TestAsyncPoolQueuesWorkWithoutBlockingCaller(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pool := newAsyncPool(ctx, 1, 1)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	secondRan := make(chan struct{})
+
+	if !pool.submit(func() {
+		close(started)
+		<-release
+	}) {
+		t.Fatal("first submit must succeed")
 	}
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		gate.release()
-	}()
+	<-started
+
 	start := time.Now()
-	if !gate.acquire(context.Background(), time.Second) {
-		t.Fatal("a request must wait for a slot to free rather than fail")
+	if !pool.submit(func() {
+		close(secondRan)
+	}) {
+		t.Fatal("second submit must queue instead of failing")
 	}
-	if time.Since(start) < 20*time.Millisecond {
-		t.Fatal("the request did not wait for the slot")
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("submit blocked caller for %v while worker was busy", elapsed)
+	}
+
+	close(release)
+	select {
+	case <-secondRan:
+	case <-time.After(time.Second):
+		t.Fatal("queued work did not run after worker freed")
 	}
 }
 
-func TestAsyncGateRejectsOnceTheWaitBudgetIsSpent(t *testing.T) {
-	gate := make(asyncGate, 1)
-	gate.acquire(context.Background(), time.Second)
-	if gate.acquire(context.Background(), 20*time.Millisecond) {
-		t.Fatal("a spent budget must not hand out a slot")
-	}
+func TestAsyncPoolRejectsImmediatelyWhenQueueIsFullAndStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	pool := newAsyncPool(ctx, 1, 1)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	if !pool.submit(func() {
+		close(started)
+		<-release
+	}) {
+		t.Fatal("first submit must succeed")
+	}
+	<-started
+
+	if !pool.submit(func() {}) {
+		t.Fatal("queued submit must succeed")
+	}
+
+	start := time.Now()
+	if pool.submit(func() {}) {
+		t.Fatal("submit must reject immediately when workers and queue are full")
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("full queue rejection blocked caller for %v", elapsed)
+	}
+
 	cancel()
-	if gate.acquire(ctx, time.Second) {
-		t.Fatal("a closing connection must not hand out a slot")
+	if pool.submit(func() {}) {
+		t.Fatal("a closing connection must not accept new async work")
+	}
+	close(release)
+
+	done := make(chan struct{})
+	go func() {
+		pool.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("worker pool did not exit cleanly after context cancellation")
+	}
+}
+
+type slowProbeAdapter struct {
+	stubAdapter
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (a *slowProbeAdapter) Capabilities() protocol.Capabilities {
+	if a.armed.Load() {
+		select {
+		case a.entered <- struct{}{}:
+		default:
+		}
+		<-a.release
+	}
+	return a.stubAdapter.Capabilities()
+}
+
+func TestSlowProviderProbeDoesNotStallTerminalInputCancelOrPing(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+
+	probe := &slowProbeAdapter{
+		stubAdapter: stubAdapter{release: make(chan struct{})},
+		entered:     make(chan struct{}, 1),
+		release:     make(chan struct{}),
+	}
+	defer close(probe.stubAdapter.release)
+
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{probe},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddLocalOnlyToken("local-admin", tok)
+
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Close(closeCtx)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c, err := rpcclient.Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+	go func() {
+		for range c.Events() {
+		}
+	}()
+	go func() {
+		for range c.TerminalEvents() {
+		}
+	}()
+
+	term, err := c.OpenTerminal(ctx, protocol.TerminalOpenParams{CWD: t.TempDir(), Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenTerminal: %v", err)
+	}
+	defer func() { _ = c.CloseTerminal(ctx, term.TerminalID) }()
+
+	sess, err := c.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	turn, err := c.StartTurn(ctx, protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "turn-cancel-probe",
+		Input:     protocol.TurnInput{Text: "hello"},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	probe.armed.Store(true)
+	refreshErr := make(chan error, 1)
+	go func() {
+		_, err := c.RefreshProviders(ctx)
+		refreshErr <- err
+	}()
+	select {
+	case <-probe.entered:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for provider probe to block")
+	}
+
+	// While provider.list is blocked inside Capabilities(), terminal input, turn cancellation,
+	// and WebSocket Ping/Pong must all proceed without waiting for the probe.
+	inputCtx, inputCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer inputCancel()
+	if err := c.WriteTerminal(inputCtx, term.TerminalID, []byte("echo ok\n")); err != nil {
+		t.Fatalf("WriteTerminal stalled behind slow provider probe: %v", err)
+	}
+
+	cancelCtx, cancelTurnCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelTurnCancel()
+	if _, err := c.CancelTurn(cancelCtx, protocol.TurnCancelParams{SessionID: sess.ID, TurnID: turn.Turn.ID}); err != nil {
+		t.Fatalf("CancelTurn stalled behind slow provider probe: %v", err)
+	}
+
+	srv.mu.Lock()
+	var cc *clientConn
+	for conn := range srv.conns {
+		cc = conn
+		break
+	}
+	srv.mu.Unlock()
+	if cc == nil {
+		t.Fatal("expected active server connection")
+	}
+	pingCtx, pingCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer pingCancel()
+	if err := cc.ws.Ping(pingCtx); err != nil {
+		t.Fatalf("WebSocket Ping/Pong stalled behind slow provider probe: %v", err)
+	}
+
+	close(probe.release)
+	if err := <-refreshErr; err != nil {
+		t.Fatalf("RefreshProviders: %v", err)
+	}
+}
+
+func TestAsyncBurstRejectsImmediatelyWithoutStallingControlPlane(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+
+	probe := &slowProbeAdapter{
+		stubAdapter: stubAdapter{release: make(chan struct{})},
+		entered:     make(chan struct{}, maxAsyncRPCsPerConn+maxAsyncRPCQueuePerConn),
+		release:     make(chan struct{}),
+	}
+	var releaseProbeOnce sync.Once
+	releaseProbe := func() { releaseProbeOnce.Do(func() { close(probe.release) }) }
+	defer releaseProbe()
+	defer close(probe.stubAdapter.release)
+
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{probe},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddLocalOnlyToken("local-admin", tok)
+
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		releaseProbe()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Close(closeCtx)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c, err := rpcclient.Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+	go func() {
+		for range c.Events() {
+		}
+	}()
+	go func() {
+		for range c.TerminalEvents() {
+		}
+	}()
+
+	term, err := c.OpenTerminal(ctx, protocol.TerminalOpenParams{CWD: t.TempDir(), Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenTerminal: %v", err)
+	}
+	defer func() { _ = c.CloseTerminal(ctx, term.TerminalID) }()
+
+	sess, err := c.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	turn, err := c.StartTurn(ctx, protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "turn-burst-cancel",
+		Input:     protocol.TurnInput{Text: "hello"},
+	})
+	if err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+
+	probe.armed.Store(true)
+	totalAccepted := maxAsyncRPCsPerConn + maxAsyncRPCQueuePerConn
+	errCh := make(chan error, totalAccepted)
+
+	// Fill all workers first and wait until every worker is blocked inside Capabilities().
+	for range maxAsyncRPCsPerConn {
+		go func() {
+			_, err := c.RefreshProviders(ctx)
+			errCh <- err
+		}()
+	}
+	for range maxAsyncRPCsPerConn {
+		select {
+		case <-probe.entered:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for workers to saturate")
+		}
+	}
+
+	// Fill the bounded queue, then wait until the server queue is full before sending overflow.
+	for range maxAsyncRPCQueuePerConn {
+		go func() {
+			_, err := c.RefreshProviders(ctx)
+			errCh <- err
+		}()
+	}
+	srv.mu.Lock()
+	var cc *clientConn
+	for conn := range srv.conns {
+		cc = conn
+		break
+	}
+	srv.mu.Unlock()
+	if cc == nil {
+		t.Fatal("expected active server connection")
+	}
+	waitUntil(t, "async queue full", func() bool {
+		return len(cc.asyncPool.queue) == maxAsyncRPCQueuePerConn
+	})
+
+	// Overflow request must be rejected immediately without stalling readLoop.
+	overflowCtx, overflowCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer overflowCancel()
+	_, err = c.RefreshProviders(overflowCtx)
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeInternal {
+		t.Fatalf("overflow RefreshProviders = %v, want ErrCodeInternal", err)
+	}
+
+	// Fast control path, TurnCancel, and Ping/Pong must remain responsive while all workers and queue are full.
+	if err := c.WriteTerminal(overflowCtx, term.TerminalID, []byte("echo ok\n")); err != nil {
+		t.Fatalf("WriteTerminal failed under async burst: %v", err)
+	}
+	if _, err := c.CancelTurn(overflowCtx, protocol.TurnCancelParams{SessionID: sess.ID, TurnID: turn.Turn.ID}); err != nil {
+		t.Fatalf("CancelTurn failed under async burst: %v", err)
+	}
+	if err := cc.ws.Ping(overflowCtx); err != nil {
+		t.Fatalf("Ping failed under async burst: %v", err)
+	}
+
+	releaseProbe()
+	for range totalAccepted {
+		if err := <-errCh; err != nil {
+			t.Fatalf("accepted RefreshProviders failed: %v", err)
+		}
+	}
+}
+
+func TestConcurrentSessionSubscribeRespectsLimitAndSubscribingIsolation(t *testing.T) {
+	eng, err := engine.Open(engine.Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{stubAdapter{}},
+	})
+	if err != nil {
+		t.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddLocalOnlyToken("local-admin", tok)
+
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	var hookMu sync.Mutex
+	var hook func()
+	srv.subscribeRegistered = func() {
+		hookMu.Lock()
+		fn := hook
+		hookMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Close(closeCtx)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c, err := rpcclient.Dial(ctx, wsURL, tok)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+	go func() {
+		for range c.Events() {
+		}
+	}()
+
+	sess, err := c.CreateSession(ctx, protocol.SessionCreateParams{Provider: protocol.ProviderCodex})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Phase 1: Two concurrent subscribes for the same session with different cursors must
+	// not stall readLoop and must not overwrite or delete each other's subscribing state.
+	var callNum atomic.Int32
+	inWindow1 := make(chan struct{})
+	inWindow2 := make(chan struct{})
+	release1 := make(chan struct{})
+	release2 := make(chan struct{})
+	hookMu.Lock()
+	hook = func() {
+		switch callNum.Add(1) {
+		case 1:
+			close(inWindow1)
+			<-release1
+		case 2:
+			close(inWindow2)
+			<-release2
+		}
+	}
+	hookMu.Unlock()
+
+	sub1Ch := make(chan protocol.SessionSubscribeResult, 1)
+	sub2Ch := make(chan protocol.SessionSubscribeResult, 1)
+	subErrCh := make(chan error, 2)
+	go func() {
+		res, err := c.Subscribe(ctx, sess.ID, 10)
+		if err != nil {
+			subErrCh <- err
+			return
+		}
+		sub1Ch <- res
+	}()
+	<-inWindow1
+
+	// While subscribe 1 is blocked, fast control RPCs and a second subscribe must proceed.
+	if _, err := c.Hello(ctx, protocol.HelloParams{ClientName: "sub-check"}); err != nil {
+		t.Fatalf("Hello stalled behind session.subscribe: %v", err)
+	}
+
+	go func() {
+		res, err := c.Subscribe(ctx, sess.ID, 2)
+		if err != nil {
+			subErrCh <- err
+			return
+		}
+		sub2Ch <- res
+	}()
+	<-inWindow2
+
+	srv.mu.Lock()
+	var cc *clientConn
+	for conn := range srv.conns {
+		cc = conn
+		break
+	}
+	srv.mu.Unlock()
+	if cc == nil {
+		t.Fatal("expected active server connection")
+	}
+
+	// Release subscribe 1 (afterSeq=10); subscribe 2 (afterSeq=2) is still in flight, so
+	// seq=5 must still be carried by subscribe 2's subscribing entry.
+	close(release1)
+	select {
+	case err := <-subErrCh:
+		t.Fatalf("subscribe 1 failed: %v", err)
+	case <-sub1Ch:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for subscribe 1")
+	}
+
+	if !cc.subscriptionCarries(sess.ID, 5) {
+		t.Fatal("subscribe 1 completion erased concurrent subscribe 2 from subscribing state")
+	}
+
+	close(release2)
+	select {
+	case err := <-subErrCh:
+		t.Fatalf("subscribe 2 failed: %v", err)
+	case <-sub2Ch:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for subscribe 2")
+	}
+
+	// Phase 2: Enforce MaxSubscriptionsPerConn across active + in-flight subscriptions.
+	hookMu.Lock()
+	hook = nil
+	hookMu.Unlock()
+	// Already have 2 active subscriptions; open up to MaxSubscriptionsPerConn-1 active.
+	for i := 2; i < MaxSubscriptionsPerConn-1; i++ {
+		if _, err := c.Subscribe(ctx, sess.ID, 0); err != nil {
+			t.Fatalf("Subscribe %d: %v", i, err)
+		}
+	}
+
+	// Hold the MaxSubscriptionsPerConn-th subscription in flight; an extra subscribe must fail.
+	lastInWindow := make(chan struct{})
+	lastRelease := make(chan struct{})
+	var lastOnce sync.Once
+	hookMu.Lock()
+	hook = func() {
+		lastOnce.Do(func() {
+			close(lastInWindow)
+			<-lastRelease
+		})
+	}
+	hookMu.Unlock()
+
+	lastErr := make(chan error, 1)
+	go func() {
+		_, err := c.Subscribe(ctx, sess.ID, 0)
+		lastErr <- err
+	}()
+	<-lastInWindow
+
+	_, err = c.Subscribe(ctx, sess.ID, 0)
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeInvalidRequest {
+		t.Fatalf("Subscribe past MaxSubscriptionsPerConn = %v, want ErrCodeInvalidRequest", err)
+	}
+
+	close(lastRelease)
+	if err := <-lastErr; err != nil {
+		t.Fatalf("final allowed Subscribe failed: %v", err)
+	}
+}
+
+func BenchmarkTerminalInputDuringSlowProviderProbe(b *testing.B) {
+	b.Setenv("SHELL", "/bin/sh")
+
+	probe := &slowProbeAdapter{
+		stubAdapter: stubAdapter{},
+		entered:     make(chan struct{}, 1),
+		release:     make(chan struct{}),
+	}
+	eng, err := engine.Open(engine.Config{
+		DataDir:  b.TempDir(),
+		Adapters: []harness.Adapter{probe},
+	})
+	if err != nil {
+		b.Fatalf("engine.Open: %v", err)
+	}
+	defer eng.Close()
+
+	tokens := NewTokenStore()
+	tok, err := GenerateToken()
+	if err != nil {
+		b.Fatalf("GenerateToken: %v", err)
+	}
+	tokens.AddLocalOnlyToken("local-admin", tok)
+
+	srv := NewServer(eng, tokens, ServerOptions{LoopbackOnly: true})
+	wsURL, err := srv.Start("127.0.0.1:0")
+	if err != nil {
+		b.Fatalf("srv.Start: %v", err)
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Close(closeCtx)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	c, err := rpcclient.Dial(ctx, wsURL, tok)
+	if err != nil {
+		b.Fatalf("Dial: %v", err)
+	}
+	defer c.Close()
+	go func() {
+		for range c.Events() {
+		}
+	}()
+	go func() {
+		for range c.TerminalEvents() {
+		}
+	}()
+
+	term, err := c.OpenTerminal(ctx, protocol.TerminalOpenParams{CWD: b.TempDir(), Cols: 80, Rows: 24})
+	if err != nil {
+		b.Fatalf("OpenTerminal: %v", err)
+	}
+	defer func() { _ = c.CloseTerminal(ctx, term.TerminalID) }()
+
+	probe.armed.Store(true)
+	refreshDone := make(chan error, 1)
+	go func() {
+		_, err := c.RefreshProviders(ctx)
+		refreshDone <- err
+	}()
+	<-probe.entered
+
+	b.ResetTimer()
+	for b.Loop() {
+		if err := c.WriteTerminal(ctx, term.TerminalID, []byte("\n")); err != nil {
+			b.Fatalf("WriteTerminal: %v", err)
+		}
+	}
+	b.StopTimer()
+
+	close(probe.release)
+	if err := <-refreshDone; err != nil {
+		b.Fatalf("RefreshProviders: %v", err)
 	}
 }

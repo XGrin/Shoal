@@ -3,10 +3,13 @@ package engine
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/protocol"
 )
@@ -538,4 +541,387 @@ func TestRepositoryProbeAndInit(t *testing.T) {
 	if check(t, root, "probe").GitState != protocol.GitUnavailable {
 		t.Fatal("missing git")
 	}
+}
+
+func TestRepositoryStatusSubprocessBudget(t *testing.T) {
+	root := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(root, "init", "-b", "main")
+	git(root, "config", "core.autocrlf", "false")
+	git(root, "config", "user.name", "Budget Tester")
+	git(root, "config", "user.email", "budget@example.invalid")
+
+	e, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "budget", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	measure := func(req protocol.RepositoryRequest) (protocol.RepositoryResult, []string, error) {
+		t.Helper()
+		var (
+			mu   sync.Mutex
+			cmds []string
+		)
+		obs := func(dir string, args []string) {
+			if canonicalPathKey(dir) != canonicalPathKey(root) {
+				return
+			}
+			mu.Lock()
+			cmds = append(cmds, strings.Join(args, " "))
+			mu.Unlock()
+		}
+		prev := panelGitObserver.Swap(&obs)
+		defer panelGitObserver.Store(prev)
+		res, err := e.Repository(t.Context(), req)
+		return res, cmds, err
+	}
+
+	// 1. Unborn HEAD with staged+modified (AM) and untracked file: <= 3 subprocesses.
+	if err := os.WriteFile(filepath.Join(root, "unborn.txt"), []byte("1\n2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(root, "add", "unborn.txt")
+	if err := os.WriteFile(filepath.Join(root, "unborn.txt"), []byte("1\n2\n3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "extra.txt"), []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, cmds, err := measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 3 {
+		t.Fatalf("unborn status spawned %d git subprocesses (want <= 3): %v", len(cmds), cmds)
+	}
+	if st.Branch != "main" || st.BaseBranch != "" || st.CanPublish || st.Author != "Budget Tester" || len(st.Changes) != 2 {
+		t.Fatalf("unexpected unborn status: %+v", st)
+	}
+
+	// Commit and push to bare remote.
+	git(root, "add", "-A")
+	git(root, "commit", "-m", "initial")
+	remote := t.TempDir()
+	git(remote, "init", "--bare", "-b", "main")
+	git(root, "remote", "add", "origin", remote)
+	git(root, "push", "-u", "origin", "main")
+
+	// 2. Clean working-tree with upstream: <= 3 subprocesses.
+	st, cmds, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 3 {
+		t.Fatalf("clean working status spawned %d git subprocesses (want <= 3): %v", len(cmds), cmds)
+	}
+	if st.Branch != "main" || st.Upstream != "origin/main" || st.Ahead != 0 || st.Behind != 0 || st.BaseBranch != "origin/main" || st.CanPublish || len(st.Changes) != 0 || st.Tree != "" {
+		t.Fatalf("unexpected clean status: %+v", st)
+	}
+
+	// 3. Clean working-tree on new local branch without upstream (CanPublish=true): <= 3 subprocesses.
+	git(root, "checkout", "-b", "feat/publishable")
+	st, cmds, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 3 {
+		t.Fatalf("publishable clean status spawned %d git subprocesses (want <= 3): %v", len(cmds), cmds)
+	}
+	if st.Branch != "feat/publishable" || st.Upstream != "" || !st.CanPublish || st.BaseBranch != "origin/main" {
+		t.Fatalf("unexpected publishable status: %+v", st)
+	}
+
+	// 4. Untracked-only working tree skips diff HEAD --numstat: <= 3 subprocesses.
+	if err := os.WriteFile(filepath.Join(root, "only-untracked.txt"), []byte("line1\nline2\nline3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, cmds, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 3 {
+		t.Fatalf("untracked-only status spawned %d git subprocesses (want <= 3): %v", len(cmds), cmds)
+	}
+	if len(st.Changes) != 1 || st.Changes[0].Status != "?" || st.Changes[0].Added != 3 || st.Tree == "" {
+		t.Fatalf("unexpected untracked-only status: %+v", st)
+	}
+
+	// 5. Dirty working-tree with tracked + untracked changes: <= 4 subprocesses.
+	if err := os.WriteFile(filepath.Join(root, "unborn.txt"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, cmds, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 4 {
+		t.Fatalf("dirty working status spawned %d git subprocesses (want <= 4): %v", len(cmds), cmds)
+	}
+	if len(st.Changes) != 2 || st.Tree == "" {
+		t.Fatalf("unexpected dirty status: %+v", st)
+	}
+	_ = os.Remove(filepath.Join(root, "only-untracked.txt"))
+	git(root, "checkout", "--", "unborn.txt")
+
+	// 6. Detached HEAD: <= 3 subprocesses, Detached=true, Branch=7-char short SHA, CanPublish=false.
+	fullHead := git(root, "rev-parse", "HEAD")
+	git(root, "checkout", "--detach", "HEAD")
+	st, cmds, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 3 {
+		t.Fatalf("detached HEAD status spawned %d git subprocesses (want <= 3): %v", len(cmds), cmds)
+	}
+	if !st.Detached || st.Branch != fullHead[:7] || st.CanPublish {
+		t.Fatalf("unexpected detached status: %+v (head=%s)", st, fullHead)
+	}
+
+	// 7. Conflict detection (`u UU` record in porcelain v2).
+	git(root, "checkout", "main")
+	git(root, "checkout", "-b", "conflict-side")
+	if err := os.WriteFile(filepath.Join(root, "unborn.txt"), []byte("side\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(root, "commit", "-am", "side")
+	git(root, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(root, "unborn.txt"), []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(root, "commit", "-am", "main")
+	_ = exec.Command("git", "-C", root, "merge", "conflict-side").Run()
+	st, _, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Conflicts != 1 || len(st.Changes) != 1 || st.Changes[0].Status != "U" {
+		t.Fatalf("expected conflict U entry, got %+v", st)
+	}
+	git(root, "merge", "--abort")
+
+	// 8. Subdirectory of a Git repo fails fast with 0 subprocesses.
+	sub := filepath.Join(root, "subdir")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	subWS, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "sub", RootPath: sub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: subWS.ID, Action: "status"}); err == nil {
+		t.Fatal("expected error for status in git subdirectory")
+	}
+}
+
+func TestCountLinesStreaming(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	// 3-byte UTF-8 rune split across the 32 KiB chunk boundary.
+	boundary3 := strings.Repeat("a", countLinesChunkSize-1) + "中\nsecond\n"
+	// 4-byte UTF-8 rune split across the 32 KiB chunk boundary.
+	boundary4 := strings.Repeat("b", countLinesChunkSize-2) + "🚀\nline2"
+	// Invalid UTF-8 at chunk boundary.
+	invalidUTF8 := strings.Repeat("c", countLinesChunkSize-1) + string([]byte{0xff, 0xfe}) + "\n"
+	// Binary NUL byte past first chunk.
+	withNul := strings.Repeat("d", countLinesChunkSize+10) + "\x00tail\n"
+	// Truncated trailing UTF-8 at EOF.
+	truncatedEOF := "hello\n" + string([]byte{0xe4, 0xb8})
+
+	cases := []struct {
+		name    string
+		content []byte
+		want    int
+	}{
+		{"empty", nil, 0},
+		{"no_trailing_newline", []byte("one\ntwo"), 2},
+		{"utf8_3byte_boundary", []byte(boundary3), 2},
+		{"utf8_4byte_boundary", []byte(boundary4), 2},
+		{"invalid_utf8_boundary", []byte(invalidUTF8), 0},
+		{"nul_byte_second_chunk", []byte(withNul), 0},
+		{"truncated_utf8_eof", []byte(truncatedEOF), 0},
+		{"over_limit", make([]byte, panelLimit+1), 0},
+	}
+
+	buf := make([]byte, countLinesChunkSize+utf8.UTFMax)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, tc.name), tc.content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := countLinesWithBuf(root, tc.name, buf); got != tc.want {
+				t.Fatalf("countLinesWithBuf(%s) = %d, want %d", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegisteredCheckoutCanonicalMatch(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	git("init", "-b", "main")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "f.txt")
+	git("commit", "-m", "init")
+
+	wt := filepath.Join(t.TempDir(), "wt-linked")
+	git("worktree", "add", "-b", "wt-linked", wt)
+
+	got, err := registeredCheckout(t.Context(), root, wt)
+	if err != nil {
+		t.Fatalf("registeredCheckout direct: %v", err)
+	}
+	if canonicalPathKey(got) != canonicalPathKey(wt) {
+		t.Fatalf("got %q, want canonical %q", got, wt)
+	}
+
+	link := filepath.Join(t.TempDir(), "wt-alias")
+	if err := os.Symlink(wt, link); err == nil {
+		gotLink, err := registeredCheckout(t.Context(), root, link)
+		if err != nil {
+			t.Fatalf("registeredCheckout symlink: %v", err)
+		}
+		if canonicalPathKey(gotLink) != canonicalPathKey(wt) {
+			t.Fatalf("symlink got %q, want canonical %q", gotLink, wt)
+		}
+	}
+
+	if _, err := registeredCheckout(t.Context(), root, filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("expected error for missing checkout")
+	}
+}
+
+func BenchmarkRepositoryStatus(b *testing.B) {
+	root := b.TempDir()
+	git := func(dir string, args ...string) {
+		b.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			b.Fatal(err, string(out))
+		}
+	}
+	git(root, "init", "-b", "main")
+	git(root, "config", "core.autocrlf", "false")
+	git(root, "config", "user.name", "Bench")
+	git(root, "config", "user.email", "bench@example.invalid")
+
+	remote := b.TempDir()
+	git(remote, "init", "--bare", "-b", "main")
+	git(root, "remote", "add", "origin", remote)
+
+	for i := range 20 {
+		name := "tracked-" + strconv.Itoa(i) + ".txt"
+		if err := os.WriteFile(root+"/"+name, []byte(strings.Repeat("tracked line\n", 100)), 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	git(root, "add", "-A")
+	git(root, "commit", "-m", "initial")
+	git(root, "push", "-u", "origin", "main")
+
+	// Create multiple linked worktrees to exercise registeredCheckout and multi-worktree repos.
+	var lastWorktree string
+	for i := range 5 {
+		wt := b.TempDir() + "/wt-" + strconv.Itoa(i)
+		git(root, "worktree", "add", "-b", "wt-"+strconv.Itoa(i), wt)
+		lastWorktree = wt
+	}
+
+	// Make lastWorktree have a commit ahead of main for branch-scope benchmarking.
+	if err := os.WriteFile(lastWorktree+"/feature.txt", []byte("feature line\n"), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	git(lastWorktree, "add", "feature.txt")
+	git(lastWorktree, "commit", "-m", "feat: branch work")
+
+	e, err := Open(Config{DataDir: b.TempDir()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "bench", RootPath: root})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("working-clean", func(b *testing.B) {
+		req := protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"}
+		b.ResetTimer()
+		for range b.N {
+			if _, err := e.Repository(b.Context(), req); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("working-dirty-untracked", func(b *testing.B) {
+		// Modify 2 tracked files and create 20 untracked ~64 KiB files.
+		payload := []byte(strings.Repeat("untracked benchmark line with utf8 内容\n", 1600))
+		for i := range 20 {
+			name := root + "/untracked-" + strconv.Itoa(i) + ".txt"
+			if err := os.WriteFile(name, payload, 0o600); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(root+"/tracked-0.txt", []byte("modified\n"), 0o600); err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() {
+			for i := range 20 {
+				_ = os.Remove(root + "/untracked-" + strconv.Itoa(i) + ".txt")
+			}
+			git(root, "checkout", "--", "tracked-0.txt")
+		})
+		req := protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"}
+		b.ResetTimer()
+		for range b.N {
+			if _, err := e.Repository(b.Context(), req); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("working-worktree", func(b *testing.B) {
+		req := protocol.RepositoryRequest{WorkspaceID: w.ID, Checkout: lastWorktree, Action: "status", Scope: "working"}
+		b.ResetTimer()
+		for range b.N {
+			if _, err := e.Repository(b.Context(), req); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("branch-scope", func(b *testing.B) {
+		req := protocol.RepositoryRequest{WorkspaceID: w.ID, Checkout: lastWorktree, Action: "status", Scope: "branch"}
+		b.ResetTimer()
+		for range b.N {
+			if _, err := e.Repository(b.Context(), req); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

@@ -69,6 +69,84 @@ func TestSessionCacheStreamingAndCompletion(t *testing.T) {
 	}
 }
 
+func TestSessionCacheDeferredDeltaMaterializationAndPanelSnapshot(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: 20 * time.Millisecond})
+	defer c.Close()
+
+	c.AddHost(HostConfig{ID: "h1", Name: "H1", Kind: HostLocal})
+	c.mu.Lock()
+	hc := c.hosts["h1"]
+	hc.sessions["s1"] = &sessionCache{
+		session:          Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
+		itemByID:         map[string]*Item{},
+		pendingApprovals: map[string]bool{},
+		loaded:           true,
+	}
+	c.mu.Unlock()
+
+	now := time.Now().UTC()
+	// First delta creates the item and emits EventItemAdded with initial text.
+	evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventMessageDelta, SessionID: "s1", TurnID: "t1", ItemID: "m1", Seq: 1, Timestamp: now,
+		Payload: json.RawMessage(`{"delta":"chunk-1 "}`),
+	})
+	if resync || len(evs) != 1 || evs[0].Kind != EventItemAdded || evs[0].Item == nil || evs[0].Item.Markdown != "chunk-1 " {
+		t.Fatalf("unexpected initial delta event: evs=%+v resync=%v", evs, resync)
+	}
+
+	// Subsequent deltas under coalescing must append into strings.Builder without cloning Item per chunk.
+	for i, chunk := range []string{"chunk-2 ", "chunk-3"} {
+		evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+			Kind: protocol.EventMessageDelta, SessionID: "s1", TurnID: "t1", ItemID: "m1", Seq: int64(i + 2), Timestamp: now,
+			Payload: json.RawMessage(`{"delta":"` + chunk + `"}`),
+		})
+		if resync || len(evs) != 1 || evs[0].Kind != EventItemDelta {
+			t.Fatalf("unexpected coalesced delta %d: evs=%+v resync=%v", i, evs, resync)
+		}
+		if evs[0].Item != nil {
+			t.Fatalf("expected deferred materialization (Item == nil) for uncoalesced delta %d, got %+v", i, evs[0].Item)
+		}
+	}
+
+	// PanelSnapshot must materialize the buffered builder text immediately.
+	_, items, _, err := c.PanelSnapshot(SessionKey{HostID: "h1", SessionID: "s1"})
+	if err != nil || len(items) != 1 || items[0].Markdown != "chunk-1 chunk-2 chunk-3" {
+		t.Fatalf("PanelSnapshot did not materialize buffered deltas: items=%+v err=%v", items, err)
+	}
+
+	// Backward compatibility: explicit "text" payload replaces builder contents.
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventMessageDelta, SessionID: "s1", TurnID: "t1", ItemID: "m1", Seq: 4, Timestamp: now,
+		Payload: json.RawMessage(`{"text":"rewritten"}`),
+	})
+	if resync || len(evs) != 1 || evs[0].Kind != EventItemDelta || evs[0].Item != nil {
+		t.Fatalf("unexpected rewrite delta: evs=%+v resync=%v", evs, resync)
+	}
+	_, items, _, err = c.PanelSnapshot(SessionKey{HostID: "h1", SessionID: "s1"})
+	if err != nil || len(items) != 1 || items[0].Markdown != "rewritten" {
+		t.Fatalf("PanelSnapshot after rewrite: items=%+v err=%v", items, err)
+	}
+
+	// Completion clears the per-item streamBuilder and sets authoritative text.
+	msgPayload, _ := json.Marshal(protocol.MessagePayload{Text: "final text"})
+	itemPayload, _ := json.Marshal(protocol.Item{
+		ID: "m1", SessionID: "s1", TurnID: "t1", Kind: protocol.ItemAssistantMessage, Status: "completed", Payload: msgPayload,
+	})
+	evs, resync = c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventMessageCompleted, SessionID: "s1", TurnID: "t1", ItemID: "m1", Seq: 5, Timestamp: now,
+		Payload: itemPayload,
+	})
+	if resync || len(evs) != 1 || evs[0].Kind != EventItemCompleted || evs[0].Item.Markdown != "final text" || evs[0].Item.Streaming {
+		t.Fatalf("unexpected completion event: evs=%+v resync=%v", evs, resync)
+	}
+	c.mu.Lock()
+	_, builderStillPresent := c.hosts["h1"].sessions["s1"].streamBuilders["m1"]
+	c.mu.Unlock()
+	if builderStillPresent {
+		t.Fatal("expected streamBuilder to be cleaned up on item completion")
+	}
+}
+
 func TestSessionCacheMergeDirectoryAndApprovalSettlement(t *testing.T) {
 	sc := &sessionCache{
 		session: Session{

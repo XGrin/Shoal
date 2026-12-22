@@ -200,7 +200,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroup, ws client.Workspace, prefs clie
 				} else {
 					a.createSession(g.key.Host, g.key.Workspace, false)
 				}
-			}).Style(s.Width(22), s.Height(22), s.Opacity(actionFade.Get)).Tooltip(label)
+			}).Style(s.Width(22), s.Height(22), s.Opacity(actionFade.Get))
 		}
 	})
 }
@@ -543,10 +543,10 @@ func (a *App) desktopSidebar() {
 							tip := sideArchive[lang]
 							if section == "archived" {
 								tip = sideUnarchive[lang]
-								iconBtn(icArchive, tip, func() { a.placeSession(sKey, "") }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
+								iconBtn(icArchive, tip, func() { a.placeSession(sKey, "") }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap))
 								return
 							}
-							iconBtn(icArchive, tip, func() { a.archiveSession(sess) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap)).Tooltip(tip)
+							iconBtn(icArchive, tip, func() { a.archiveSession(sess) }).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap))
 							return
 						}
 						statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)
@@ -838,24 +838,30 @@ func (a *App) sidebarFooterBar() {
 		})
 
 		// Right: quick Light/Dark theme toggle
+		themeLabel := func() string {
+			if a.resolvedDark() {
+				return a.str().SwitchToLightMode
+			}
+			return a.str().SwitchToDarkMode
+		}
 		themeBtn := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 			s.Width(28), s.Height(28), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer),
 		).Focusable().Role(myui.RoleButton).
-			Label(func() string { return a.str().Appearance }).
-			Tooltip(func() string { return a.str().Appearance }).
+			Label(themeLabel).
+			Tooltip(themeLabel).
 			OnClick(func() {
-				if a.themeMode.Peek() == ThemeDark {
-					a.themeMode.Set(ThemeLight)
+				if a.resolvedDarkPeek() {
+					a.setThemeMode(ThemeLight)
 				} else {
-					a.themeMode.Set(ThemeDark)
+					a.setThemeMode(ThemeDark)
 				}
 			})
 		themeBtn.Children(func() {
 			myui.Dynamic(func() {
-				if a.themeMode.Get() == ThemeDark {
+				if a.resolvedDark() {
 					glyph(icSun, 14.5, colBarInk)
 				} else {
 					glyph(icMoon, 14.5, colBarInk)
@@ -863,6 +869,24 @@ func (a *App) sidebarFooterBar() {
 			})
 		})
 	})
+}
+
+func (a *App) resolvedDark() bool {
+	if a.ctx != nil {
+		if t := a.ctx.Theme(); t != nil {
+			return t.Dark
+		}
+	}
+	return a.themeMode.Get() == ThemeDark
+}
+
+func (a *App) resolvedDarkPeek() bool {
+	if a.ctx != nil {
+		if t := a.ctx.Theme(); t != nil {
+			return t.Dark
+		}
+	}
+	return a.themeMode.Peek() == ThemeDark
 }
 
 func sidebarActionRow(ic *myui.SVG, label func() string, shortcut string, onClick func()) {

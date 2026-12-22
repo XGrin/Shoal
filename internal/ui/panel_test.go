@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1782,5 +1783,193 @@ func TestSideChatDeleteConfirmation(t *testing.T) {
 	}
 	if removed != ss.Key() {
 		t.Fatalf("deleted %v, want %v", removed, ss.Key())
+	}
+}
+
+func TestQuietActionPillDisabledBlocksClicks(t *testing.T) {
+	busy := myui.NewSignal(false)
+	var clicks atomic.Int32
+
+	tt := newUITester(t, func() {
+		myui.Row().Children(func() {
+			quietActionPill("Retry", false, func() {
+				clicks.Add(1)
+			}).Disabled(busy.Get)
+		})
+	}, 320, 120)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := clicks.Load(); got != 1 {
+		t.Fatalf("enabled pill clicks=%d, want 1", got)
+	}
+
+	busy.Set(true)
+	settleFrames(tt)
+	info, ok := tt.AccessNamed("Retry")
+	if !ok || !info.Disabled {
+		t.Fatalf("disabled pill state: ok=%v disabled=%v", ok, info.Disabled)
+	}
+	_ = tt.Click("Retry")
+	settleFrames(tt)
+	if got := clicks.Load(); got != 1 {
+		t.Fatalf("disabled pill click was not blocked: clicks=%d", got)
+	}
+
+	busy.Set(false)
+	settleFrames(tt)
+	info, ok = tt.AccessNamed("Retry")
+	if !ok || info.Disabled {
+		t.Fatalf("re-enabled pill state: ok=%v disabled=%v", ok, info.Disabled)
+	}
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if got := clicks.Load(); got != 2 {
+		t.Fatalf("re-enabled pill clicks=%d, want 2", got)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+type gatedGitActionTester struct {
+	*panelTester
+	pullStarted chan struct{}
+	pullRelease chan error
+	pullCalls   atomic.Int32
+	pushCalls   atomic.Int32
+	pushErr     error
+}
+
+func (c *gatedGitActionTester) Repository(ctx context.Context, host string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	switch p.Action {
+	case "pull":
+		c.pullCalls.Add(1)
+		c.pullStarted <- struct{}{}
+		if err := <-c.pullRelease; err != nil {
+			return protocol.RepositoryResult{}, err
+		}
+		return protocol.RepositoryResult{
+			Branch:     "main",
+			BaseBranch: "origin/main",
+			Upstream:   "origin/main",
+			Ahead:      1,
+			Changes:    []protocol.Change{{Path: "src/demo.go", Status: "M", Added: 1}},
+		}, nil
+	case "push":
+		n := c.pushCalls.Add(1)
+		if n == 1 && c.pushErr != nil {
+			return protocol.RepositoryResult{}, c.pushErr
+		}
+		return protocol.RepositoryResult{
+			Branch:     "main",
+			BaseBranch: "origin/main",
+			Upstream:   "origin/main",
+			Ahead:      0,
+			Changes:    []protocol.Change{{Path: "src/demo.go", Status: "M", Added: 1}},
+		}, nil
+	}
+	return c.panelTester.Repository(ctx, host, p)
+}
+
+func TestGitQuietActionPillsDisabledWhileBusy(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	gt := &gatedGitActionTester{
+		panelTester: newPanelTester(mock),
+		pullStarted: make(chan struct{}, 2),
+		pullRelease: make(chan error, 2),
+		pushErr:     fmt.Errorf("non-fast-forward rejected"),
+	}
+	a := NewApp(gt, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+	if err := tt.Click("更改"); err != nil {
+		t.Fatalf("open Changes tab: %v", err)
+	}
+	settleFrames(tt)
+
+	mainKey := a.activeKey.Peek()
+	st := a.panelSessionFor("sess|" + mainKey.HostID + "|" + mainKey.SessionID)
+	waitForUI(t, tt, 2*time.Second, "Git status loaded", func() bool {
+		return st.git.status.Peek() != nil && !st.git.busy.Peek()
+	})
+	settleFrames(tt)
+
+	// Push pill disables and blocks clicks while g.busy is true.
+	st.git.busy.Set(true)
+	settleFrames(tt)
+	info, ok := tt.AccessNamed("推送 1")
+	if !ok || !info.Disabled {
+		t.Fatalf("Push pill while busy: ok=%v disabled=%v", ok, info.Disabled)
+	}
+	_ = tt.Click("推送 1")
+	settleFrames(tt)
+	if got := gt.pushCalls.Load(); got != 0 {
+		t.Fatalf("busy Push pill triggered request: calls=%d", got)
+	}
+	st.git.busy.Set(false)
+	settleFrames(tt)
+
+	// Trigger rejected push so Retry and Pull-then-push pills appear.
+	if err := tt.Click("推送 1"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 2*time.Second, "push error shown", func() bool {
+		return !st.git.busy.Peek() && st.git.pushError.Peek() != ""
+	})
+	settleFrames(tt)
+
+	for _, label := range []string{"重试", "先拉取，再推送"} {
+		info, ok := tt.AccessNamed(label)
+		if !ok || info.Disabled {
+			t.Fatalf("pill %q before busy: ok=%v disabled=%v", label, ok, info.Disabled)
+		}
+	}
+
+	// While another Git operation marks g.busy true, both error-recovery pills disable and block clicks.
+	st.git.busy.Set(true)
+	settleFrames(tt)
+	for _, label := range []string{"重试", "先拉取，再推送"} {
+		info, ok := tt.AccessNamed(label)
+		if !ok || !info.Disabled {
+			t.Fatalf("pill %q while busy: ok=%v disabled=%v", label, ok, info.Disabled)
+		}
+		_ = tt.Click(label)
+	}
+	settleFrames(tt)
+	if gt.pullCalls.Load() != 0 || gt.pushCalls.Load() != 1 {
+		t.Fatalf("busy clicks triggered duplicate actions: pull=%d push=%d", gt.pullCalls.Load(), gt.pushCalls.Load())
+	}
+
+	// Clearing g.busy re-enables both pills so Pull-then-push runs and succeeds.
+	st.git.busy.Set(false)
+	settleFrames(tt)
+	if err := tt.Click("先拉取，再推送"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 2*time.Second, "pull started", func() bool {
+		select {
+		case <-gt.pullStarted:
+			return true
+		default:
+			return false
+		}
+	})
+	gt.pullRelease <- nil
+	waitForUI(t, tt, 2*time.Second, "pull-then-push completed", func() bool {
+		return !st.git.busy.Peek() && st.git.pushError.Peek() == "" && gt.pushCalls.Load() == 2
+	})
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads: %v", u)
 	}
 }

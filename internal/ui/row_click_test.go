@@ -62,7 +62,7 @@ func TestLinkedItemRowClickTargets(t *testing.T) {
 	open := rowControlBounds(t, tt, githubLabel(url))
 	unlink := rowControlBounds(t, tt, "解除关联 "+githubLabel(url))
 	assertRowButtons(t, tt, myui.Rect{Y: unlink.Y, W: 360, H: unlink.H}, map[string]string{
-		githubLabel(url): "已合并", "解除关联 " + githubLabel(url): "",
+		githubLabel(url): "已合并", "解除关联 " + githubLabel(url): "解除关联",
 	})
 	status, ok := tt.Find("已合并")
 	if !ok {
@@ -228,7 +228,7 @@ func TestSubagentTrayRowClickTargets(t *testing.T) {
 	main := rowControlBounds(t, tt, sess.Title)
 	stop := rowControlBounds(t, tt, a.strPeek().Stop)
 	assertRowButtons(t, tt, myui.Rect{Y: main.Y, W: 360, H: main.H}, map[string]string{
-		sess.Title: "Working\nCodex", a.strPeek().Stop: "",
+		sess.Title: "Working\nCodex", a.strPeek().Stop: a.strPeek().Stop,
 	})
 	for _, point := range []myui.Point{
 		{X: main.X - 3, Y: main.Center().Y},

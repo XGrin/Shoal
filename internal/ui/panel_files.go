@@ -420,7 +420,7 @@ func (p *workspacePanel) filesView() {
 								}
 								return p.tr("隐藏文件列表", "Hide file list")
 							}
-							iconBtn(icPanelLeft, listToggle, func() { fs.listHidden.Update(func(v bool) bool { return !v }) }).Tooltip(listToggle)
+							iconBtn(icPanelLeft, listToggle, func() { fs.listHidden.Update(func(v bool) bool { return !v }) })
 						}
 						glyph(icFile, 14, colTextSecondary)
 						myui.Text(sel).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1))

@@ -3893,3 +3893,198 @@ func TestSidebarGroupSummary(t *testing.T) {
 		t.Fatalf("unexpected owned writes: %v", w)
 	}
 }
+
+func captureButtonPixels(t *testing.T, tt *myui.Tester, label string) []uint8 {
+	t.Helper()
+	r, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("button %q not found", label)
+	}
+	img := tt.Image()
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(r.X))
+	y0 := max(b.Min.Y, int(r.Y))
+	x1 := min(b.Max.X, int(r.X+r.W))
+	y1 := min(b.Max.Y, int(r.Y+r.H))
+	if x1 <= x0 || y1 <= y0 {
+		t.Fatalf("button %q has empty rect %+v", label, r)
+	}
+	out := make([]uint8, 0, (x1-x0)*(y1-y0)*4)
+	for y := y0; y < y1; y++ {
+		off := img.PixOffset(x0, y)
+		out = append(out, img.Pix[off:off+(x1-x0)*4]...)
+	}
+	return out
+}
+
+func TestSidebarThemeToggle(t *testing.T) {
+	// Reference button pixels for explicit dark (icSun) and light (icMoon) themes.
+	refPixels := func(mode ThemeMode, label string) []uint8 {
+		mc := client.NewMockClient(client.MockOptions{})
+		a := NewApp(mc, Options{Theme: mode, Lang: LangZH})
+		tt := newUITester(t, a.View, 1280, 800)
+		defer tt.Close()
+		settleFrames(tt)
+		return captureButtonPixels(t, tt, label)
+	}
+	wantDarkBtn := refPixels(ThemeDark, "切换到浅色模式")
+	wantLightBtn := refPixels(ThemeLight, "切换到深色模式")
+	if slices.Equal(wantDarkBtn, wantLightBtn) {
+		t.Fatal("expected dark and light theme toggle buttons to render differently")
+	}
+
+	t.Run("ThemeSystem on dark OS", func(t *testing.T) {
+		var saved []string
+		mc := client.NewMockClient(client.MockOptions{})
+		a := NewApp(mc, Options{
+			Theme: ThemeSystem,
+			Lang:  LangZH,
+			SetAppPrefs: func(p client.AppPrefs) error {
+				saved = append(saved, p.Theme)
+				return nil
+			},
+		})
+		tt := newUITester(t, a.View, 1280, 800)
+		defer tt.Close()
+		tt.SetDark(true)
+		settleFrames(tt)
+
+		if a.themeMode.Peek() != ThemeSystem {
+			t.Fatalf("initial themeMode = %v, want ThemeSystem", a.themeMode.Peek())
+		}
+		if a.ctx == nil || a.ctx.Theme() == nil || !a.ctx.Theme().Dark {
+			t.Fatalf("expected resolved dark theme on dark OS")
+		}
+		if _, ok := tt.AccessByRole(myui.RoleButton, "切换到浅色模式"); !ok {
+			t.Fatalf("expected initial label %q on dark OS", "切换到浅色模式")
+		}
+		if got := captureButtonPixels(t, tt, "切换到浅色模式"); !slices.Equal(got, wantDarkBtn) {
+			t.Fatal("expected ThemeSystem on dark OS to render icSun matching ThemeDark")
+		}
+
+		// First click flips immediately to light and persists via setAppPrefs.
+		if err := tt.Click("切换到浅色模式"); err != nil {
+			t.Fatalf("first click on theme toggle: %v", err)
+		}
+		settleFrames(tt)
+
+		if a.themeMode.Peek() != ThemeLight {
+			t.Fatalf("after first click themeMode = %v, want ThemeLight", a.themeMode.Peek())
+		}
+		if a.ctx.Theme().Dark {
+			t.Fatal("after first click expected light resolved theme")
+		}
+		if _, ok := tt.AccessByRole(myui.RoleButton, "切换到深色模式"); !ok {
+			t.Fatalf("expected label %q after switching to light", "切换到深色模式")
+		}
+		tt.ClickAt(myui.Point{X: 800, Y: 400})
+		settleFrames(tt)
+		if got := captureButtonPixels(t, tt, "切换到深色模式"); !slices.Equal(got, wantLightBtn) {
+			t.Fatal("expected icMoon after switching to light")
+		}
+		if !slices.Equal(saved, []string{"light"}) {
+			t.Fatalf("saved themes = %v, want [light]", saved)
+		}
+
+		// Second click flips back to dark and persists.
+		if err := tt.Click("切换到深色模式"); err != nil {
+			t.Fatalf("second click on theme toggle: %v", err)
+		}
+		settleFrames(tt)
+
+		if a.themeMode.Peek() != ThemeDark || !a.ctx.Theme().Dark {
+			t.Fatalf("after second click themeMode=%v dark=%v, want ThemeDark/true", a.themeMode.Peek(), a.ctx.Theme().Dark)
+		}
+		if !slices.Equal(saved, []string{"light", "dark"}) {
+			t.Fatalf("saved themes = %v, want [light dark]", saved)
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Fatalf("unexpected owned writes: %v", w)
+		}
+	})
+
+	t.Run("ThemeSystem on light OS", func(t *testing.T) {
+		var saved []string
+		mc := client.NewMockClient(client.MockOptions{})
+		a := NewApp(mc, Options{
+			Theme: ThemeSystem,
+			Lang:  LangZH,
+			SetAppPrefs: func(p client.AppPrefs) error {
+				saved = append(saved, p.Theme)
+				return nil
+			},
+		})
+		tt := newUITester(t, a.View, 1280, 800)
+		defer tt.Close()
+		tt.SetDark(false)
+		settleFrames(tt)
+
+		if a.themeMode.Peek() != ThemeSystem || a.ctx.Theme().Dark {
+			t.Fatalf("expected ThemeSystem with light resolved theme, got mode=%v dark=%v", a.themeMode.Peek(), a.ctx.Theme().Dark)
+		}
+		if _, ok := tt.AccessByRole(myui.RoleButton, "切换到深色模式"); !ok {
+			t.Fatalf("expected initial label %q on light OS", "切换到深色模式")
+		}
+		if got := captureButtonPixels(t, tt, "切换到深色模式"); !slices.Equal(got, wantLightBtn) {
+			t.Fatal("expected ThemeSystem on light OS to render icMoon matching ThemeLight")
+		}
+
+		// OS appearance flips while in ThemeSystem: label and icon update reactively.
+		tt.SetDark(true)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleButton, "切换到浅色模式"); !ok {
+			t.Fatalf("expected label to reactively update to %q when OS turns dark", "切换到浅色模式")
+		}
+		if got := captureButtonPixels(t, tt, "切换到浅色模式"); !slices.Equal(got, wantDarkBtn) {
+			t.Fatal("expected icon to reactively update to icSun when OS turns dark")
+		}
+		tt.SetDark(false)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleButton, "切换到深色模式"); !ok {
+			t.Fatalf("expected label to reactively return to %q when OS turns light", "切换到深色模式")
+		}
+
+		// First click flips immediately to dark and persists via setAppPrefs.
+		if err := tt.Click("切换到深色模式"); err != nil {
+			t.Fatalf("first click on theme toggle: %v", err)
+		}
+		settleFrames(tt)
+
+		if a.themeMode.Peek() != ThemeDark || !a.ctx.Theme().Dark {
+			t.Fatalf("after first click themeMode=%v dark=%v, want ThemeDark/true", a.themeMode.Peek(), a.ctx.Theme().Dark)
+		}
+		if _, ok := tt.AccessByRole(myui.RoleButton, "切换到浅色模式"); !ok {
+			t.Fatalf("expected label %q after switching to dark", "切换到浅色模式")
+		}
+		if !slices.Equal(saved, []string{"dark"}) {
+			t.Fatalf("saved themes = %v, want [dark]", saved)
+		}
+
+		// English labels follow resolved theme as well.
+		a.lang.Set(LangEN)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleButton, "Switch to light mode"); !ok {
+			t.Fatalf("expected English label %q in dark mode", "Switch to light mode")
+		}
+		if err := tt.Click("Switch to light mode"); err != nil {
+			t.Fatalf("click English theme toggle: %v", err)
+		}
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleButton, "Switch to dark mode"); !ok {
+			t.Fatalf("expected English label %q in light mode", "Switch to dark mode")
+		}
+		if !slices.Equal(saved, []string{"dark", "light"}) {
+			t.Fatalf("saved themes = %v, want [dark light]", saved)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Fatalf("unexpected owned writes: %v", w)
+		}
+	})
+}

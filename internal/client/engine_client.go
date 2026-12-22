@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/x509"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,13 +12,14 @@ import (
 )
 
 const (
-	defaultPageSize       = 100
-	defaultRPCTimeout     = 10 * time.Second
-	defaultDeltaCoalesce  = 20 * time.Millisecond
-	maxBackgroundSubs     = 8
-	maxReconnectAttempts  = 6
-	reconnectInitialDelay = 250 * time.Millisecond
-	reconnectMaxDelay     = 8 * time.Second
+	defaultPageSize          = 100
+	defaultRPCTimeout        = 10 * time.Second
+	defaultDeltaCoalesce     = 20 * time.Millisecond
+	maxBackgroundSubs        = 8
+	maxConnectSubConcurrency = 4
+	maxReconnectAttempts     = 6
+	reconnectInitialDelay    = 250 * time.Millisecond
+	reconnectMaxDelay        = 8 * time.Second
 )
 
 // HostConfig registers a local or remote Shoal Engine target with EngineClient.
@@ -55,6 +57,7 @@ type sessionCache struct {
 	session          Session
 	items            []*Item
 	itemByID         map[string]*Item
+	streamBuilders   map[string]*strings.Builder
 	loaded           bool
 	lastAppliedSeq   int64
 	titleSeq         int64 // Metadata replies can arrive ahead of the ordered transcript stream.
