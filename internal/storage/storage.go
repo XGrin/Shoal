@@ -32,9 +32,12 @@ var (
 
 // Store owns the Engine's SQLite database and provides transactional state/event updates.
 type Store struct {
-	switching map[string]bool
-	db        *sql.DB
-	mu        sync.Mutex
+	switching        map[string]bool
+	db               *sql.DB
+	mu               sync.Mutex
+	stmtBumpSeqTouch *sql.Stmt
+	stmtBumpSeqBatch *sql.Stmt
+	stmtInsertEvent  *sql.Stmt
 }
 
 // Open opens (or creates) the Engine SQLite database in WAL mode with the current schema.
@@ -61,13 +64,44 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	if err := s.prepareHotStatements(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) prepareHotStatements() error {
+	var err error
+	s.stmtBumpSeqTouch, err = s.db.Prepare(`UPDATE sessions SET last_seq = last_seq + 1, updated_at = ? WHERE id = ? RETURNING last_seq`)
+	if err != nil {
+		return fmt.Errorf("prepare bump seq touch: %w", err)
+	}
+	s.stmtBumpSeqBatch, err = s.db.Prepare(`UPDATE sessions SET last_seq = last_seq + ?, updated_at = ? WHERE id = ? RETURNING last_seq`)
+	if err != nil {
+		return fmt.Errorf("prepare bump seq batch: %w", err)
+	}
+	s.stmtInsertEvent, err = s.db.Prepare(`INSERT INTO events(session_id, seq, turn_id, item_id, kind, payload, schema_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("prepare insert event: %w", err)
+	}
+	return nil
 }
 
 // Close closes the underlying SQLite connection.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
+	}
+	if s.stmtBumpSeqTouch != nil {
+		_ = s.stmtBumpSeqTouch.Close()
+	}
+	if s.stmtBumpSeqBatch != nil {
+		_ = s.stmtBumpSeqBatch.Close()
+	}
+	if s.stmtInsertEvent != nil {
+		_ = s.stmtInsertEvent.Close()
 	}
 	return s.db.Close()
 }
@@ -246,11 +280,22 @@ func appendEventTx(tx *sql.Tx, sessionID, turnID, itemID string, kind protocol.E
 }
 
 func appendEventWithTouchTx(tx *sql.Tx, sessionID, turnID, itemID string, kind protocol.EventKind, payload json.RawMessage, now time.Time, touchUpdatedAt bool) (protocol.SessionEvent, error) {
-	var lastSeq int64
-	if err := tx.QueryRow(`SELECT last_seq FROM sessions WHERE id = ?`, sessionID).Scan(&lastSeq); err != nil {
+	var nextSeq int64
+	var err error
+	if touchUpdatedAt {
+		err = tx.QueryRow(
+			`UPDATE sessions SET last_seq = last_seq + 1, updated_at = ? WHERE id = ? RETURNING last_seq`,
+			now.UnixMilli(), sessionID,
+		).Scan(&nextSeq)
+	} else {
+		err = tx.QueryRow(
+			`UPDATE sessions SET last_seq = last_seq + 1 WHERE id = ? RETURNING last_seq`,
+			sessionID,
+		).Scan(&nextSeq)
+	}
+	if err != nil {
 		return protocol.SessionEvent{}, err
 	}
-	nextSeq := lastSeq + 1
 	if len(payload) == 0 {
 		payload = json.RawMessage(`{}`)
 	}
@@ -260,20 +305,34 @@ func appendEventWithTouchTx(tx *sql.Tx, sessionID, turnID, itemID string, kind p
 	); err != nil {
 		return protocol.SessionEvent{}, err
 	}
-	var updateErr error
-	if touchUpdatedAt {
-		_, updateErr = tx.Exec(
-			`UPDATE sessions SET last_seq = ?, updated_at = ? WHERE id = ?`,
-			nextSeq, now.UnixMilli(), sessionID,
-		)
-	} else {
-		_, updateErr = tx.Exec(
-			`UPDATE sessions SET last_seq = ? WHERE id = ?`,
-			nextSeq, sessionID,
-		)
+	return protocol.SessionEvent{
+		SessionID:     sessionID,
+		Seq:           nextSeq,
+		TurnID:        turnID,
+		ItemID:        itemID,
+		Kind:          kind,
+		Payload:       payload,
+		SchemaVersion: protocol.EventSchemaV1,
+		Timestamp:     now,
+	}, nil
+}
+
+func (s *Store) appendEventPreparedTx(tx *sql.Tx, sessionID, turnID, itemID string, kind protocol.EventKind, payload json.RawMessage, now time.Time) (protocol.SessionEvent, error) {
+	var nextSeq int64
+	stmt := tx.Stmt(s.stmtBumpSeqTouch)
+	err := stmt.QueryRow(now.UnixMilli(), sessionID).Scan(&nextSeq)
+	_ = stmt.Close()
+	if err != nil {
+		return protocol.SessionEvent{}, err
 	}
-	if updateErr != nil {
-		return protocol.SessionEvent{}, updateErr
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{}`)
+	}
+	ins := tx.Stmt(s.stmtInsertEvent)
+	_, err = ins.Exec(sessionID, nextSeq, turnID, itemID, string(kind), string(payload), protocol.EventSchemaV1, now.UnixMilli())
+	_ = ins.Close()
+	if err != nil {
+		return protocol.SessionEvent{}, err
 	}
 	return protocol.SessionEvent{
 		SessionID:     sessionID,

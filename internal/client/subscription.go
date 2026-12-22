@@ -129,15 +129,19 @@ func (c *EngineClient) readEventsLoop(hostID string, targetHC *hostConn, rpc *rp
 		for k, ev := range pendingDeltas {
 			if sessionID == "" || k.sessionID == sessionID {
 				delete(pendingDeltas, k)
-				// Guard against emitting a coalesced stale delta after a newer snapshot/completion.
+				// Guard against emitting a coalesced stale delta after a newer snapshot/completion,
+				// and materialize the authoritative Item.Markdown from the per-item builder once per flush.
 				c.mu.Lock()
-				stale := false
+				stale := true
 				if hc, ok := c.hosts[hostID]; ok && hc == targetHC && hc.rpc == rpc {
 					if sc, ok := hc.sessions[k.sessionID]; ok {
-						if ev.Seq > 0 && ev.Seq < sc.lastAppliedSeq {
-							stale = true
-						} else if cur, ok := sc.itemByID[k.itemID]; !ok || !cur.Streaming {
-							stale = true
+						if ev.Seq == 0 || ev.Seq >= sc.lastAppliedSeq {
+							if cur, ok := sc.itemByID[k.itemID]; ok && cur.Streaming {
+								sc.materializeStreamingItem(k.itemID, cur)
+								cp := cloneItem(cur)
+								ev.Item = &cp
+								stale = false
+							}
 						}
 					}
 				}

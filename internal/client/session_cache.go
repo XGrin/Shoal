@@ -150,6 +150,9 @@ func (c *EngineClient) PanelSnapshot(key SessionKey) (Session, []Item, []DiffFil
 	}
 	items := make([]Item, len(sc.items))
 	for i, it := range sc.items {
+		if it.Streaming {
+			sc.materializeStreamingItem(it.ID, it)
+		}
 		items[i] = cloneItem(it)
 	}
 	s := sc.session
