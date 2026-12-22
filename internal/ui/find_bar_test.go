@@ -546,10 +546,15 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	key := app.activeKey.Peek()
 	sess := app.activeSess.Peek()
 
-	// Use an explicit newline so the unmatched first line never depends on platform font metrics or CJK line wrapping.
+	// Mount non-matching lead-in messages first so the floating top-right find bar never overlaps
+	// userRect (otherwise find bar input/counter text updates add Windows ClearType subpixel deltas
+	// inside userRect). Use an explicit newline so the unmatched first line never depends on
+	// platform font metrics or CJK line wrapping.
 	userText := "这是一段非常长的前置说明文字用来确保整条消息行不会被涂满底色。\n第二行末尾出现 靶心词。"
 	asstText := "这是一段非常长的助手回复前缀说明文字用来验证只有搜索词本身高亮，末尾出现 **靶心词**。"
 	app.mountSession(key, sess, []client.Item{
+		{ID: "hl-pad-user", TurnID: "t-0", Kind: client.ItemUserMessage, Markdown: "前置占位消息一，用于把待测消息移出右上角悬浮查找栏的覆盖区域。"},
+		{ID: "hl-pad-asst", TurnID: "t-0", Kind: client.ItemAssistantMessage, Markdown: "前置占位回复一，确保后续待测气泡与顶部悬浮查找栏在纵向上完全分离。"},
 		{ID: "hl-user", TurnID: "t-1", Kind: client.ItemUserMessage, Markdown: userText},
 		{ID: "hl-asst", TurnID: "t-1", Kind: client.ItemAssistantMessage, Markdown: asstText},
 	}, nil, false)
@@ -580,8 +585,12 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 
 	userRect, okU := tt.Find(userText)
 	asstRect, okA := tt.Find("这是一段非常长的助手回复前缀说明文字用来验证只有搜索词本身高亮，末尾出现 靶心词。")
-	if !okU || !okA {
-		t.Fatalf("expected both message texts in tester; okU=%v okA=%v texts=%v", okU, okA, tt.Texts())
+	closeRect, okC := tt.Find("关闭")
+	if !okU || !okA || !okC {
+		t.Fatalf("expected both message texts and find bar close button in tester; okU=%v okA=%v okC=%v texts=%v", okU, okA, okC, tt.Texts())
+	}
+	if closeRect.Y+closeRect.H+16 >= userRect.Y {
+		t.Fatalf("expected user message %+v strictly below floating find bar close button %+v", userRect, closeRect)
 	}
 
 	img := tt.Image()

@@ -557,6 +557,7 @@ func TestSessionInventoryDeleteStopsRunningTreeThenDeletes(t *testing.T) {
 		parent.CWD = "/Users/dev/workspace/Shoal/.worktrees/feat-x"
 		c.sessions[0] = parent
 		a, tt := openDeleteDialog(t, c, parent, LangZH, true)
+		waitText(t, tt, tc.name+" tree", "3 个子会话会一起删除。")
 		waitText(t, tt, tc.name, "工作树「feat-x」（分支 shoal/feat-x）会保留。")
 		if tc.worktree != protocol.WorktreeKeep {
 			if err := tt.Click("同时删除工作树"); err != nil {
@@ -798,6 +799,7 @@ func TestSessionInventoryDeleteKeepsSubagentWorktrees(t *testing.T) {
 	c.setCWD(invSub.ID, "/Users/dev/workspace/Shoal/.worktrees/sub-y")
 	a, tt := openDeleteDialog(t, c, parent, LangZH, false)
 	waitText(t, tt, "other worktrees", "子代理的另外 1 个工作树会保留。")
+	waitText(t, tt, "git status", "工作树「feat-x」（分支 shoal/feat-x）会保留；它的 2 个未提交的文件留在工作树里。")
 	if err := tt.Click("同时删除工作树"); err != nil {
 		t.Fatal(err)
 	}
