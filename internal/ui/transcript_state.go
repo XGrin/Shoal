@@ -147,6 +147,21 @@ func (g *activityGroup) open(sess client.Session, autoCollapse bool) bool {
 	}
 }
 
+func (g *activityGroup) openPeek(sess client.Session, autoCollapse bool) bool {
+	switch g.choice.Peek() {
+	case activityExpanded:
+		return true
+	case activityCollapsed:
+		return false
+	default:
+		if !autoCollapse {
+			return true
+		}
+		return g.header.belongsToActiveTurn(sess) &&
+			(sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval)
+	}
+}
+
 func (r *transcriptRow) belongsToActiveTurn(sess client.Session) bool {
 	return r.turnID != "" && r.turnID == sess.ActiveTurnID
 }
@@ -174,18 +189,98 @@ type diffEntry struct {
 	state *editor.DiffState
 }
 
-func (a *App) pendingApproval() *transcriptRow {
-	for _, r := range a.rows.Get() {
-		if r.kind == client.ItemApproval && r.approval != nil && r.decision != nil && r.decision.Get() == client.ApprovalPending {
+type groupRunKind uint8
+
+const (
+	runNone groupRunKind = iota
+	runActivity
+	runDelegation
+)
+
+type transcriptGroupState struct {
+	delegationTurns map[string]bool
+	activeActGroup  map[string]*activityGroup // turnID -> current activity group before next delegation
+	actSegCount     map[string]int            // turnID -> number of activity segments created
+	delSegCount     map[string]int            // turnID -> number of delegation segments created
+	lastKind        groupRunKind
+	lastTurn        string
+	lastActGroup    *activityGroup   // non-nil when lastKind == runActivity && lastTurn == ""
+	lastDelGroup    *delegationGroup // non-nil when lastKind == runDelegation
+}
+
+type turnIndexEntry struct {
+	lastAssistant      *transcriptRow
+	lastTerminalNotice *transcriptRow
+	hasAssistant       bool
+	activityRows       []*transcriptRow
+	phaseRows          []*transcriptRow
+}
+
+type transcriptIndex struct {
+	turns      map[string]*turnIndexEntry
+	approvals  []*transcriptRow
+	noticeRows []*transcriptRow
+}
+
+func (idx *transcriptIndex) addRow(r *transcriptRow) {
+	if r == nil {
+		return
+	}
+	if r.kind == client.ItemApproval && r.approval != nil && r.decision != nil {
+		idx.approvals = append(idx.approvals, r)
+	}
+	if r.notice != nil {
+		idx.noticeRows = append(idx.noticeRows, r)
+	}
+	if r.turnID == "" {
+		return
+	}
+	if idx.turns == nil {
+		idx.turns = make(map[string]*turnIndexEntry)
+	}
+	e := idx.turns[r.turnID]
+	if e == nil {
+		e = &turnIndexEntry{}
+		idx.turns[r.turnID] = e
+	}
+	if r.isActivity() {
+		e.activityRows = append(e.activityRows, r)
+	}
+	switch r.kind {
+	case client.ItemToolCall:
+		if r.tool != nil {
+			e.phaseRows = append(e.phaseRows, r)
+		}
+	case client.ItemAssistantMessage:
+		e.hasAssistant = true
+		e.lastAssistant = r
+		e.phaseRows = append(e.phaseRows, r)
+	case client.ItemStatusNotice:
+		if !r.delegation {
+			if _, _, isSwitch := r.providerSwitch(); !isSwitch {
+				e.lastTerminalNotice = r
+			}
+		}
+	}
+}
+
+func (a *App) computePendingApproval() *transcriptRow {
+	a.rows.Get()
+	for _, r := range a.transcriptIndex.approvals {
+		if r.decision.Get() == client.ApprovalPending {
 			return r
 		}
 	}
 	return nil
 }
 
+func (a *App) pendingApproval() *transcriptRow {
+	return a.pendingApprovalMemo.Get()
+}
+
 func (a *App) pendingApprovalPeek() *transcriptRow {
-	for _, r := range a.rows.Peek() {
-		if r.kind == client.ItemApproval && r.approval != nil && r.decision != nil && r.decision.Peek() == client.ApprovalPending {
+	for _, r := range a.transcriptIndex.approvals {
+		if r.decision.Peek() == client.ApprovalPending {
 			return r
 		}
 	}
@@ -359,25 +454,21 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 
 func (a *App) setTranscriptRows(rows []*transcriptRow) {
 	delegationTurns := make(map[string]bool)
+	var idx transcriptIndex
 	for _, row := range rows {
 		row.group = nil
 		row.delGroup = nil
 		if row.delegation && row.turnID != "" {
 			delegationTurns[row.turnID] = true
 		}
+		idx.addRow(row)
 	}
 
 	// Build contiguous runs so legacy items (turnID == "") can be keyed by their last
 	// item (stable across loadEarlier prepends), while turn items split cleanly around
 	// standalone delegation blocks without splitting around intermediate assistant messages.
-	type runKind uint8
-	const (
-		runNone runKind = iota
-		runActivity
-		runDelegation
-	)
 	type groupedRun struct {
-		kind   runKind
+		kind   groupRunKind
 		turnID string
 		rows   []*transcriptRow
 	}
@@ -438,8 +529,11 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 	delGroups := make(map[string]*delegationGroup)
 	actSegCount := make(map[string]int)
 	delSegCount := make(map[string]int)
+	activeActGroup := make(map[string]*activityGroup, len(actByTurn))
+	var lastActGroup *activityGroup
+	var lastDelGroup *delegationGroup
 
-	for _, run := range runs {
+	for i, run := range runs {
 		if len(run.rows) == 0 {
 			continue
 		}
@@ -471,6 +565,13 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 				row.group = group
 			}
 			group.members.Set(run.rows)
+			if run.turnID != "" {
+				if openIdx, ok := actByTurn[run.turnID]; ok && openIdx == i {
+					activeActGroup[run.turnID] = group
+				}
+			} else if i == len(runs)-1 && lastKind == runActivity && lastTurn == "" {
+				lastActGroup = group
+			}
 
 		case runDelegation:
 			var key string
@@ -500,12 +601,217 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 				row.delGroup = dg
 			}
 			dg.members.Set(run.rows)
+			if i == len(runs)-1 && lastKind == runDelegation {
+				lastDelGroup = dg
+			}
 		}
 	}
 
 	a.replaceActivityGroups(groups)
 	a.delegationGroups = delGroups
+	a.groupState = transcriptGroupState{
+		delegationTurns: delegationTurns,
+		activeActGroup:  activeActGroup,
+		actSegCount:     actSegCount,
+		delSegCount:     delSegCount,
+		lastKind:        lastKind,
+		lastTurn:        lastTurn,
+		lastActGroup:    lastActGroup,
+		lastDelGroup:    lastDelGroup,
+	}
+	a.transcriptIndex = idx
 	a.rows.Set(rows)
+}
+
+func (a *App) appendTranscriptRow(r *transcriptRow) {
+	if r == nil {
+		return
+	}
+	gs := &a.groupState
+	// When a turn receives its first delegation notice and already contains a completed
+	// delegation tool call, that earlier tool call must be removed from its activity group.
+	if r.delegation && r.turnID != "" && !gs.delegationTurns[r.turnID] {
+		if entry := a.transcriptIndex.turns[r.turnID]; entry != nil {
+			for _, act := range entry.activityRows {
+				if act.kind == client.ItemToolCall && act.tool != nil && isCompletedDelegationCall(act.tool.Peek()) {
+					a.setTranscriptRows(append(a.rows.Peek(), r))
+					return
+				}
+			}
+		}
+	}
+
+	r.group = nil
+	r.delGroup = nil
+	if a.activityGroups == nil {
+		a.activityGroups = make(map[string]*activityGroup)
+	}
+	if a.delegationGroups == nil {
+		a.delegationGroups = make(map[string]*delegationGroup)
+	}
+	if gs.delegationTurns == nil {
+		gs.delegationTurns = make(map[string]bool)
+	}
+	if gs.activeActGroup == nil {
+		gs.activeActGroup = make(map[string]*activityGroup)
+	}
+	if gs.actSegCount == nil {
+		gs.actSegCount = make(map[string]int)
+	}
+	if gs.delSegCount == nil {
+		gs.delSegCount = make(map[string]int)
+	}
+
+	skip := (r.kind == client.ItemToolCall && r.tool != nil && r.turnID != "" &&
+		gs.delegationTurns[r.turnID] && isCompletedDelegationCall(r.tool.Peek())) ||
+		(r.kind == client.ItemApproval && r.decision != nil && r.decision.Peek() == client.ApprovalApproved)
+
+	if !skip {
+		switch {
+		case r.delegation:
+			if r.turnID != "" {
+				gs.delegationTurns[r.turnID] = true
+				delete(gs.activeActGroup, r.turnID)
+			}
+			if gs.lastKind == runDelegation && gs.lastTurn == r.turnID && gs.lastDelGroup != nil {
+				if r.turnID != "" {
+					dg := gs.lastDelGroup
+					r.delGroup = dg
+					dg.members.Set(append(slices.Clone(dg.members.Peek()), r))
+				} else {
+					old := gs.lastDelGroup
+					nextMembers := append(slices.Clone(old.members.Peek()), r)
+					delete(a.delegationGroups, old.id)
+					key := "delegation:" + r.id
+					dg := &delegationGroup{
+						id:      key,
+						turnID:  "",
+						open:    myui.NewSignal(true),
+						members: myui.NewSignalFunc(nextMembers, slices.Equal),
+					}
+					dg.header = &transcriptRow{id: key, turnID: "", delGroup: dg}
+					for _, m := range nextMembers {
+						m.delGroup = dg
+					}
+					a.delegationGroups[key] = dg
+					gs.lastDelGroup = dg
+				}
+			} else {
+				var key string
+				if r.turnID != "" {
+					n := gs.delSegCount[r.turnID]
+					gs.delSegCount[r.turnID] = n + 1
+					if n == 0 {
+						key = "delegation-turn:" + r.turnID
+					} else {
+						key = fmt.Sprintf("delegation-turn:%s#%d", r.turnID, n)
+					}
+				} else {
+					key = "delegation:" + r.id
+				}
+				dg := a.delegationGroups[key]
+				if dg == nil {
+					dg = &delegationGroup{
+						id:      key,
+						turnID:  r.turnID,
+						open:    myui.NewSignal(true),
+						members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
+					}
+					dg.header = &transcriptRow{id: key, turnID: r.turnID, delGroup: dg}
+					a.delegationGroups[key] = dg
+				}
+				r.delGroup = dg
+				dg.members.Set([]*transcriptRow{r})
+				gs.lastDelGroup = dg
+			}
+			gs.lastKind = runDelegation
+			gs.lastTurn = r.turnID
+			gs.lastActGroup = nil
+
+		case r.isActivity():
+			if r.turnID != "" {
+				if g := gs.activeActGroup[r.turnID]; g != nil {
+					r.group = g
+					g.members.Set(append(slices.Clone(g.members.Peek()), r))
+				} else {
+					n := gs.actSegCount[r.turnID]
+					gs.actSegCount[r.turnID] = n + 1
+					var key string
+					if n == 0 {
+						key = "activity-turn:" + r.turnID
+					} else {
+						key = fmt.Sprintf("activity-turn:%s#%d", r.turnID, n)
+					}
+					g := a.activityGroups[key]
+					if g == nil {
+						g = &activityGroup{
+							choice:  myui.NewSignal(activityAutomatic),
+							folding: myui.NewSignal(false),
+							members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
+						}
+						g.header = &transcriptRow{id: key, turnID: r.turnID, group: g}
+						a.activityGroups[key] = g
+					}
+					r.group = g
+					g.members.Set([]*transcriptRow{r})
+					gs.activeActGroup[r.turnID] = g
+				}
+				gs.lastActGroup = nil
+			} else if gs.lastKind == runActivity && gs.lastTurn == "" && gs.lastActGroup != nil {
+				old := gs.lastActGroup
+				nextMembers := append(slices.Clone(old.members.Peek()), r)
+				delete(a.activityGroups, old.header.id)
+				old.cancelEnter()
+				old.cancelFold()
+				key := "activity:" + r.id
+				g := &activityGroup{
+					choice:  myui.NewSignal(activityAutomatic),
+					folding: myui.NewSignal(false),
+					members: myui.NewSignalFunc(nextMembers, slices.Equal),
+				}
+				g.header = &transcriptRow{id: key, turnID: "", group: g}
+				for _, m := range nextMembers {
+					m.group = g
+				}
+				a.activityGroups[key] = g
+				gs.lastActGroup = g
+			} else {
+				key := "activity:" + r.id
+				g := a.activityGroups[key]
+				if g == nil {
+					g = &activityGroup{
+						choice:  myui.NewSignal(activityAutomatic),
+						folding: myui.NewSignal(false),
+						members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
+					}
+					g.header = &transcriptRow{id: key, turnID: "", group: g}
+					a.activityGroups[key] = g
+				}
+				r.group = g
+				g.members.Set([]*transcriptRow{r})
+				gs.lastActGroup = g
+			}
+			gs.lastKind = runActivity
+			gs.lastTurn = r.turnID
+			gs.lastDelGroup = nil
+
+		default:
+			if r.turnID == "" {
+				gs.lastKind = runNone
+				gs.lastTurn = ""
+				gs.lastActGroup = nil
+				gs.lastDelGroup = nil
+			} else if gs.lastKind == runDelegation {
+				gs.lastKind = runNone
+				gs.lastTurn = ""
+				gs.lastActGroup = nil
+				gs.lastDelGroup = nil
+			}
+		}
+	}
+
+	a.transcriptIndex.addRow(r)
+	a.rows.Set(append(a.rows.Peek(), r))
 }
 
 func (a *App) replaceActivityGroups(groups map[string]*activityGroup) {
@@ -725,20 +1031,45 @@ func (a *App) risenTurnSignature() string {
 	if promptID == "" {
 		return ""
 	}
-	display := a.displayRows()
+	rows := a.rows.Get()
+	startIdx := -1
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].id == promptID {
+			startIdx = i
+			break
+		}
+	}
+	if startIdx < 0 {
+		return ""
+	}
+	sess := a.activeSess.Get()
 	var b strings.Builder
-	inTurn := false
-	for _, r := range display {
-		if r == a.runwayRow {
+	for _, row := range rows[startIdx:] {
+		if dg := row.delGroup; dg != nil {
+			if list := dg.members.Peek(); len(list) > 0 && row == list[0] {
+				b.WriteString(dg.header.id)
+				b.WriteByte('\n')
+			}
 			continue
 		}
-		if r.id == promptID {
-			inTurn = true
-		}
-		if !inTurn {
+		if group := row.group; group != nil {
+			if list := group.members.Peek(); len(list) > 0 && row == list[0] {
+				b.WriteString(group.header.id)
+				b.WriteByte('\n')
+			}
+			if !group.open(sess, a.shellApp().appPrefs.Get().AutoCollapseSteps) && !group.folding.Get() {
+				continue
+			}
+		} else if row.kind == client.ItemToolCall {
+			continue
+		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Get() == client.ApprovalApproved {
 			continue
 		}
-		b.WriteString(r.id)
+		b.WriteString(row.id)
+		b.WriteByte('\n')
+	}
+	if sess.State == client.SessionRunning {
+		b.WriteString(a.pendingThinkRow.id)
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -761,24 +1092,54 @@ func (a *App) syncRisenContentHeight() {
 		}
 		return
 	}
-	display := myui.Untrack(a.displayRows)
-	inTurn := false
+	rows := a.rows.Peek()
+	startIdx := -1
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].id == promptID {
+			startIdx = i
+			break
+		}
+	}
+	if startIdx < 0 {
+		return
+	}
+	sess := a.activeSess.Peek()
+	autoCollapse := a.shellApp().appPrefs.Peek().AutoCollapseSteps
 	var sum float32
 	measured := 0
-	for _, r := range display {
-		if r == a.runwayRow {
+	for _, row := range rows[startIdx:] {
+		if dg := row.delGroup; dg != nil {
+			if list := dg.members.Peek(); len(list) > 0 && row == list[0] {
+				if dg.header.measuredH > 0 {
+					sum += dg.header.measuredH
+					measured++
+				}
+			}
 			continue
 		}
-		if r.id == promptID {
-			inTurn = true
-		}
-		if !inTurn {
+		if group := row.group; group != nil {
+			if list := group.members.Peek(); len(list) > 0 && row == list[0] {
+				if group.header.measuredH > 0 {
+					sum += group.header.measuredH
+					measured++
+				}
+			}
+			if !group.openPeek(sess, autoCollapse) && !group.folding.Peek() {
+				continue
+			}
+		} else if row.kind == client.ItemToolCall {
+			continue
+		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved {
 			continue
 		}
-		if r.measuredH > 0 {
-			sum += r.measuredH
+		if row.measuredH > 0 {
+			sum += row.measuredH
 			measured++
 		}
+	}
+	if sess.State == client.SessionRunning && a.pendingThinkRow.measuredH > 0 {
+		sum += a.pendingThinkRow.measuredH
+		measured++
 	}
 	if measured == 0 {
 		return
