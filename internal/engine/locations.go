@@ -353,8 +353,15 @@ func registeredCheckout(ctx context.Context, root, requested string) (string, er
 	if err != nil {
 		return "", err
 	}
+	var targetKey string
 	for _, checkout := range checkouts {
-		if canonical, err := filepath.EvalSymlinks(checkout.Path); err == nil && canonical == path {
+		if sameHostPath(checkout.Path, requested) || sameHostPath(checkout.Path, path) {
+			return checkout.Path, nil
+		}
+		if targetKey == "" {
+			targetKey = canonicalPathKey(path)
+		}
+		if canonicalPathKey(checkout.Path) == targetKey {
 			return checkout.Path, nil
 		}
 	}

@@ -141,6 +141,30 @@ FROM items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
 		hasMoreBefore = itemOffset > 0
 	}
 
+	// Reconstruct any streaming thinking/assistant items from their persisted delta events
+	// so snapshots match sess.LastSeq even between periodic items.payload checkpoints.
+	for i := range items {
+		if items[i].Status != "streaming" {
+			continue
+		}
+		var deltaKind protocol.EventKind
+		switch items[i].Kind {
+		case protocol.ItemThinking:
+			deltaKind = protocol.EventThinkingDelta
+		case protocol.ItemAssistantMessage:
+			deltaKind = protocol.EventMessageDelta
+		default:
+			continue
+		}
+		rebuilt, ok, err := reconstructStreamingPayloadTx(tx, params.SessionID, items[i].ID, deltaKind, items[i].Payload)
+		if err != nil {
+			return protocol.SessionSnapshot{}, err
+		}
+		if ok {
+			items[i].Payload = rebuilt
+		}
+	}
+
 	apRows, err := tx.Query(`
 SELECT id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at
 FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
@@ -275,4 +299,58 @@ FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+func reconstructStreamingPayloadTx(tx *sql.Tx, sessionID, itemID string, deltaKind protocol.EventKind, basePayload json.RawMessage) (json.RawMessage, bool, error) {
+	rows, err := tx.Query(`
+SELECT payload FROM events
+WHERE session_id = ? AND item_id = ? AND kind = ?
+ORDER BY seq ASC`,
+		sessionID, itemID, string(deltaKind),
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	var (
+		b        strings.Builder
+		sawDelta bool
+	)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, false, err
+		}
+		var p struct {
+			Delta string `json:"delta"`
+			Text  string `json:"text"`
+		}
+		if json.Unmarshal([]byte(raw), &p) != nil {
+			continue
+		}
+		sawDelta = true
+		if p.Text != "" {
+			b.Reset()
+			b.WriteString(p.Text)
+		} else {
+			b.WriteString(p.Delta)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if !sawDelta {
+		return nil, false, nil
+	}
+	var mp protocol.MessagePayload
+	if len(basePayload) > 0 {
+		_ = json.Unmarshal(basePayload, &mp)
+	}
+	mp.Text = b.String()
+	rebuilt, err := json.Marshal(mp)
+	if err != nil {
+		return nil, false, err
+	}
+	return rebuilt, true, nil
 }

@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/rpcclient"
@@ -18,7 +19,35 @@ func (sc *sessionCache) appendNoticeItem(hostID string, ev protocol.SessionEvent
 	return Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, ItemID: em.ID, Item: &em}, true
 }
 
+func (sc *sessionCache) streamBuilder(itemID, seed string) *strings.Builder {
+	if sc.streamBuilders == nil {
+		sc.streamBuilders = make(map[string]*strings.Builder)
+	}
+	b := sc.streamBuilders[itemID]
+	if b == nil {
+		b = &strings.Builder{}
+		if seed != "" {
+			b.WriteString(seed)
+		}
+		sc.streamBuilders[itemID] = b
+	}
+	return b
+}
+
+func (sc *sessionCache) materializeStreamingItem(itemID string, it *Item) {
+	if it == nil || sc.streamBuilders == nil {
+		return
+	}
+	if b := sc.streamBuilders[itemID]; b != nil {
+		it.Markdown = b.String()
+	}
+}
+
 func (sc *sessionCache) applyStreamingDelta(hostID string, ev protocol.SessionEvent, kind ItemKind) (Event, bool) {
+	return sc.applyStreamingDeltaMode(hostID, ev, kind, true)
+}
+
+func (sc *sessionCache) applyStreamingDeltaMode(hostID string, ev protocol.SessionEvent, kind ItemKind, materialize bool) (Event, bool) {
 	var p struct {
 		Delta string `json:"delta"`
 		Text  string `json:"text"`
@@ -27,12 +56,18 @@ func (sc *sessionCache) applyStreamingDelta(hostID string, ev protocol.SessionEv
 		return Event{}, false
 	}
 	if existing, ok := sc.itemByID[ev.ItemID]; ok {
+		b := sc.streamBuilder(ev.ItemID, existing.Markdown)
 		if p.Text != "" {
-			existing.Markdown = p.Text
+			b.Reset()
+			b.WriteString(p.Text)
 		} else {
-			existing.Markdown += p.Delta
+			b.WriteString(p.Delta)
 		}
 		existing.Streaming = true
+		if !materialize {
+			return Event{Kind: EventItemDelta, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, ItemID: ev.ItemID, Delta: p.Delta}, true
+		}
+		existing.Markdown = b.String()
 		cp := cloneItem(existing)
 		return Event{Kind: EventItemDelta, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, ItemID: ev.ItemID, Delta: p.Delta, Item: &cp}, true
 	}
@@ -49,6 +84,9 @@ func (sc *sessionCache) applyStreamingDelta(hostID string, ev protocol.SessionEv
 		Streaming: true,
 		CreatedAt: ev.Timestamp,
 	})
+	b := sc.streamBuilder(ev.ItemID, "")
+	b.Reset()
+	b.WriteString(text)
 	return Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: cp.ID, Item: &cp}, true
 }
 
@@ -62,6 +100,7 @@ func (sc *sessionCache) applyProtocolItem(hostID string, ev protocol.SessionEven
 		ci.Streaming = false
 	}
 	if existing, ok := sc.itemByID[ci.ID]; ok {
+		delete(sc.streamBuilders, ci.ID)
 		update(existing, ci)
 		cp := cloneItem(existing)
 		return ci, Event{Kind: EventItemCompleted, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &cp}, true
@@ -408,7 +447,16 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 
 	case protocol.EventThinkingDelta:
-		if deltaEv, ok := sc.applyStreamingDelta(hostID, ev, ItemThinking); ok {
+		var (
+			deltaEv Event
+			ok      bool
+		)
+		if c.opts.DeltaCoalesce <= 0 {
+			deltaEv, ok = sc.applyStreamingDelta(hostID, ev, ItemThinking)
+		} else {
+			deltaEv, ok = sc.applyStreamingDeltaMode(hostID, ev, ItemThinking, false)
+		}
+		if ok {
 			out = append(out, deltaEv)
 		}
 
@@ -422,7 +470,16 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 
 	case protocol.EventMessageDelta:
-		if deltaEv, ok := sc.applyStreamingDelta(hostID, ev, ItemAssistantMessage); ok {
+		var (
+			deltaEv Event
+			ok      bool
+		)
+		if c.opts.DeltaCoalesce <= 0 {
+			deltaEv, ok = sc.applyStreamingDelta(hostID, ev, ItemAssistantMessage)
+		} else {
+			deltaEv, ok = sc.applyStreamingDeltaMode(hostID, ev, ItemAssistantMessage, false)
+		}
+		if ok {
 			out = append(out, deltaEv)
 		}
 

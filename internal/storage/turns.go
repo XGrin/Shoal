@@ -516,7 +516,7 @@ func (s *Store) UpsertItemAndEventTx(item protocol.Item, eventKind protocol.Even
 	if len(eventPayload) == 0 {
 		eventPayload = marshalItem(item)
 	}
-	ev, err := appendEventTx(tx, item.SessionID, item.TurnID, item.ID, eventKind, eventPayload, now)
+	ev, err := s.appendEventPreparedTx(tx, item.SessionID, item.TurnID, item.ID, eventKind, eventPayload, now)
 	if err != nil {
 		return protocol.SessionEvent{}, err
 	}
@@ -524,6 +524,99 @@ func (s *Store) UpsertItemAndEventTx(item protocol.Item, eventKind protocol.Even
 		return protocol.SessionEvent{}, err
 	}
 	return ev, nil
+}
+
+// PendingEvent describes a single session journal event to persist in a batch transaction.
+type PendingEvent struct {
+	SessionID string
+	TurnID    string
+	ItemID    string
+	Kind      protocol.EventKind
+	Payload   json.RawMessage
+}
+
+// PersistStreamingBatchTx atomically commits an optional items.payload checkpoint alongside one or
+// more delta events for a single session in one SQLite transaction, preserving strict monotonic
+// per-session sequence ordering while minimizing Store.mu contention and WAL commit overhead.
+func (s *Store) PersistStreamingBatchTx(checkpoint *protocol.Item, events []PendingEvent) ([]protocol.SessionEvent, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+
+	if checkpoint != nil {
+		item := *checkpoint
+		if item.CreatedAt.IsZero() {
+			item.CreatedAt = now
+		}
+		item.UpdatedAt = now
+
+		var exists int
+		err = tx.QueryRow(`SELECT 1 FROM items WHERE id = ?`, item.ID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			if _, err := insertItemTx(tx, item); err != nil {
+				return nil, err
+			}
+		} else if err == nil {
+			if _, err := tx.Exec(
+				`UPDATE items SET status = ?, payload = ?, updated_at = ? WHERE id = ?`,
+				item.Status, string(item.Payload), nowMS, item.ID,
+			); err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, err
+		}
+	}
+
+	sessionID := events[0].SessionID
+	var endSeq int64
+	bump := tx.Stmt(s.stmtBumpSeqBatch)
+	err = bump.QueryRow(len(events), nowMS, sessionID).Scan(&endSeq)
+	_ = bump.Close()
+	if err != nil {
+		return nil, err
+	}
+
+	startSeq := endSeq - int64(len(events))
+	ins := tx.Stmt(s.stmtInsertEvent)
+	defer ins.Close()
+
+	committed := make([]protocol.SessionEvent, len(events))
+	for i, pe := range events {
+		payload := pe.Payload
+		if len(payload) == 0 {
+			payload = json.RawMessage(`{}`)
+		}
+		seq := startSeq + int64(i) + 1
+		if _, err := ins.Exec(pe.SessionID, seq, pe.TurnID, pe.ItemID, string(pe.Kind), string(payload), protocol.EventSchemaV1, nowMS); err != nil {
+			return nil, err
+		}
+		committed[i] = protocol.SessionEvent{
+			SessionID:     pe.SessionID,
+			Seq:           seq,
+			TurnID:        pe.TurnID,
+			ItemID:        pe.ItemID,
+			Kind:          pe.Kind,
+			Payload:       payload,
+			SchemaVersion: protocol.EventSchemaV1,
+			Timestamp:     now,
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return committed, nil
 }
 
 func getTurnTx(tx *sql.Tx, turnID string) (protocol.Turn, error) {

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/transport"
+	"github.com/coder/websocket"
 )
 
 // fakeAdapter drives deterministic streaming, tool calls, approvals, and long-running turns
@@ -1767,5 +1770,464 @@ func TestTurnTimingsConsistentAcrossLiveAndReopenedClients(t *testing.T) {
 		if reopenT.CompletedAt.Before(reopenT.CreatedAt) {
 			t.Fatalf("turn %s CompletedAt before CreatedAt: %+v", tid, reopenT)
 		}
+	}
+}
+
+type delayedMockEngine struct {
+	url        string
+	workspaces []protocol.Workspace
+	sessions   []protocol.Session
+	rpcDelay   time.Duration
+
+	mu              sync.Mutex
+	failMethod      string
+	failMsg         string
+	blockSiblings   bool
+	blockTimeout    time.Duration
+	metaInFlight    int64
+	maxMetaInFlight int64
+	subInFlight     int64
+	maxSubInFlight  int64
+	getCounts       map[string]int
+	subCounts       map[string]int
+	subSeq          atomic.Int64
+}
+
+func startDelayedMockEngine(t *testing.T, workspaces []protocol.Workspace, sessions []protocol.Session, rpcDelay time.Duration) *delayedMockEngine {
+	t.Helper()
+	m := &delayedMockEngine{
+		workspaces: workspaces,
+		sessions:   sessions,
+		rpcDelay:   rpcDelay,
+		getCounts:  make(map[string]int),
+		subCounts:  make(map[string]int),
+	}
+	sessByID := make(map[string]protocol.Session, len(sessions))
+	for _, s := range sessions {
+		sessByID[s.ID] = s
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+
+		connCtx, connCancel := context.WithCancel(r.Context())
+		defer connCancel()
+
+		var writeMu sync.Mutex
+		var handlerWG sync.WaitGroup
+		defer handlerWG.Wait()
+
+		for {
+			_, data, err := ws.Read(connCtx)
+			if err != nil {
+				connCancel()
+				return
+			}
+			var req protocol.RPCMessage
+			if err := json.Unmarshal(data, &req); err != nil || len(req.ID) == 0 {
+				continue
+			}
+
+			handlerWG.Add(1)
+			go func(req protocol.RPCMessage) {
+				defer handlerWG.Done()
+
+				var finishInFlight func()
+				var finishOnce sync.Once
+				markDone := func() {
+					finishOnce.Do(func() {
+						if finishInFlight != nil {
+							finishInFlight()
+						}
+					})
+				}
+				defer markDone()
+
+				resp := protocol.RPCMessage{JSONRPC: protocol.JSONRPCVersion, ID: req.ID}
+				switch req.Method {
+				case protocol.MethodSystemHello:
+					resp.Result, _ = json.Marshal(protocol.HelloResult{
+						EngineID:      "delayed-mock-engine",
+						Hostname:      "mock-host",
+						OS:            "linux",
+						Arch:          "amd64",
+						PathSeparator: "/",
+						ProtocolMajor: protocol.ProtocolMajor,
+						ProtocolMinor: protocol.ProtocolMinor,
+					})
+				case protocol.MethodWorkspaceList, protocol.MethodSessionList, protocol.MethodOrganizationGet:
+					m.mu.Lock()
+					m.metaInFlight++
+					if m.metaInFlight > m.maxMetaInFlight {
+						m.maxMetaInFlight = m.metaInFlight
+					}
+					failMethod := m.failMethod
+					failMsg := m.failMsg
+					blockSiblings := m.blockSiblings
+					blockTimeout := m.blockTimeout
+					m.mu.Unlock()
+
+					finishInFlight = func() {
+						m.mu.Lock()
+						m.metaInFlight--
+						m.mu.Unlock()
+					}
+
+					if failMethod != "" && req.Method == failMethod {
+						resp.Error = &protocol.RPCError{Code: -32000, Message: failMsg}
+					} else if blockSiblings {
+						if blockTimeout <= 0 {
+							blockTimeout = 2 * time.Second
+						}
+						select {
+						case <-connCtx.Done():
+							return
+						case <-time.After(blockTimeout):
+						}
+					} else if m.rpcDelay > 0 {
+						select {
+						case <-connCtx.Done():
+							return
+						case <-time.After(m.rpcDelay):
+						}
+					}
+
+					if resp.Error == nil {
+						switch req.Method {
+						case protocol.MethodWorkspaceList:
+							resp.Result, _ = json.Marshal(protocol.WorkspaceListResult{Workspaces: m.workspaces})
+						case protocol.MethodSessionList:
+							var p protocol.SessionListParams
+							_ = json.Unmarshal(req.Params, &p)
+							var page []protocol.Session
+							if p.Offset < len(m.sessions) {
+								end := len(m.sessions)
+								if p.Limit > 0 && p.Offset+p.Limit < end {
+									end = p.Offset + p.Limit
+								}
+								page = m.sessions[p.Offset:end]
+							}
+							resp.Result, _ = json.Marshal(protocol.SessionListResult{Sessions: page})
+						case protocol.MethodOrganizationGet:
+							resp.Result, _ = json.Marshal(protocol.Organization{})
+						}
+					}
+				case protocol.MethodSessionGet:
+					m.mu.Lock()
+					m.subInFlight++
+					if m.subInFlight > m.maxSubInFlight {
+						m.maxSubInFlight = m.subInFlight
+					}
+					m.mu.Unlock()
+
+					finishInFlight = func() {
+						m.mu.Lock()
+						m.subInFlight--
+						m.mu.Unlock()
+					}
+
+					if m.rpcDelay > 0 {
+						select {
+						case <-connCtx.Done():
+							return
+						case <-time.After(m.rpcDelay):
+						}
+					}
+					var p protocol.SessionGetParams
+					_ = json.Unmarshal(req.Params, &p)
+					m.mu.Lock()
+					m.getCounts[p.SessionID]++
+					m.mu.Unlock()
+					sess := sessByID[p.SessionID]
+					resp.Result, _ = json.Marshal(protocol.SessionSnapshot{
+						Session: sess,
+						LastSeq: sess.LastSeq,
+					})
+				case protocol.MethodSessionSubscribe:
+					m.mu.Lock()
+					m.subInFlight++
+					if m.subInFlight > m.maxSubInFlight {
+						m.maxSubInFlight = m.subInFlight
+					}
+					m.mu.Unlock()
+
+					finishInFlight = func() {
+						m.mu.Lock()
+						m.subInFlight--
+						m.mu.Unlock()
+					}
+
+					if m.rpcDelay > 0 {
+						select {
+						case <-connCtx.Done():
+							return
+						case <-time.After(m.rpcDelay):
+						}
+					}
+					var p protocol.SessionSubscribeParams
+					_ = json.Unmarshal(req.Params, &p)
+					m.mu.Lock()
+					m.subCounts[p.SessionID]++
+					m.mu.Unlock()
+					resp.Result, _ = json.Marshal(protocol.SessionSubscribeResult{
+						SubscriptionID: fmt.Sprintf("sub-%d", m.subSeq.Add(1)),
+						SessionID:      p.SessionID,
+						StartAfterSeq:  p.AfterSeq,
+					})
+				case protocol.MethodSessionUnsubscribe:
+					resp.Result, _ = json.Marshal(struct{}{})
+				default:
+					resp.Error = &protocol.RPCError{Code: protocol.ErrCodeMethodNotFound, Message: "unknown method: " + req.Method}
+				}
+
+				out, _ := json.Marshal(resp)
+				// Decrement in-flight counters before writing the response so the client cannot
+				// observe the reply and send a follow-up RPC while this handler's defer is pending.
+				markDone()
+				writeMu.Lock()
+				_ = ws.Write(connCtx, websocket.MessageText, out)
+				writeMu.Unlock()
+			}(req)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m.url = "ws" + srv.URL[len("http"):]
+	return m
+}
+
+func (m *delayedMockEngine) resetMetrics() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.maxMetaInFlight = 0
+	m.maxSubInFlight = 0
+	m.getCounts = make(map[string]int)
+	m.subCounts = make(map[string]int)
+}
+
+func (m *delayedMockEngine) snapshotMetrics() (maxMeta, maxSub int64, gets, subs map[string]int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gets = make(map[string]int, len(m.getCounts))
+	for k, v := range m.getCounts {
+		gets[k] = v
+	}
+	subs = make(map[string]int, len(m.subCounts))
+	for k, v := range m.subCounts {
+		subs[k] = v
+	}
+	return m.maxMetaInFlight, m.maxSubInFlight, gets, subs
+}
+
+func TestEngineClientParallelConnectAndReconnect(t *testing.T) {
+	const rpcDelay = 50 * time.Millisecond
+
+	workspaces := []protocol.Workspace{{ID: "ws-1", Name: "Shoal", RootPath: "/tmp/shoal"}}
+	sessions := []protocol.Session{
+		{ID: "sess-active", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, LastSeq: 5},
+		// Watched panel that also has an active turn: must be deduplicated so it only reloads/subscribes once.
+		{ID: "sess-panel-1", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, ActiveTurnID: "turn-p1", ActiveTurnState: protocol.TurnRunning, LastSeq: 6},
+		{ID: "sess-panel-2", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, LastSeq: 7},
+		{ID: "sess-panel-3", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, LastSeq: 8},
+		{ID: "sess-bg-1", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, ActiveTurnID: "turn-1", ActiveTurnState: protocol.TurnRunning, LastSeq: 1},
+		{ID: "sess-bg-2", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, ActiveTurnID: "turn-2", ActiveTurnState: protocol.TurnRunning, LastSeq: 2},
+		{ID: "sess-bg-3", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, ActiveTurnID: "turn-3", ActiveTurnState: protocol.TurnRunning, LastSeq: 3},
+		{ID: "sess-bg-4", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, WaitingForSubagents: true, LastSeq: 4},
+		{ID: "sess-idle", WorkspaceID: "ws-1", Provider: protocol.ProviderCodex, LastSeq: 9},
+	}
+
+	mock := startDelayedMockEngine(t, workspaces, sessions, rpcDelay)
+	c := client.NewEngineClient(client.EngineClientOptions{
+		RPCTimeout:    5 * time.Second,
+		DeltaCoalesce: -1,
+	})
+	defer c.Close()
+	c.AddHost(client.HostConfig{
+		ID:    "local",
+		Name:  "Mock",
+		Kind:  client.HostLocal,
+		URL:   mock.url,
+		Token: "test-token",
+	})
+
+	// Register 3 watched panels before initial ConnectHost.
+	unwatch1 := c.WatchPanelSession(client.SessionKey{HostID: "local", SessionID: "sess-panel-1"})
+	defer unwatch1()
+	unwatch2 := c.WatchPanelSession(client.SessionKey{HostID: "local", SessionID: "sess-panel-2"})
+	defer unwatch2()
+	unwatch3 := c.WatchPanelSession(client.SessionKey{HostID: "local", SessionID: "sess-panel-3"})
+	defer unwatch3()
+
+	var reloadedMu sync.Mutex
+	reloaded := make(map[string]int)
+	unsub := c.Subscribe(func(ev client.Event) {
+		if ev.Kind == client.EventSessionReloaded && ev.HostID == "local" {
+			reloadedMu.Lock()
+			reloaded[ev.SessionID]++
+			reloadedMu.Unlock()
+		}
+	})
+	defer unsub()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Initial ConnectHost:
+	// Serial round-trip sum = 3 metadata + 3*2 watched panels + 4 background turns = 13 * 50ms = 650ms.
+	start := time.Now()
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	connectElapsed := time.Since(start)
+	connectSerialSum := 13 * rpcDelay
+	if connectElapsed >= connectSerialSum {
+		t.Fatalf("ConnectHost took %v, expected faster than serial sum %v", connectElapsed, connectSerialSum)
+	}
+
+	maxMeta, maxSub, gets, subs := mock.snapshotMetrics()
+	if maxMeta < 2 {
+		t.Fatalf("expected concurrent metadata fetches on ConnectHost, maxMetaInFlight=%d", maxMeta)
+	}
+	if maxSub < 2 || maxSub > 4 {
+		t.Fatalf("expected bounded concurrent subscription recovery (2..4) on ConnectHost, maxSubInFlight=%d", maxSub)
+	}
+	for _, sid := range []string{"sess-panel-1", "sess-panel-2", "sess-panel-3"} {
+		if gets[sid] != 1 || subs[sid] != 1 {
+			t.Fatalf("ConnectHost watched panel %s: gets=%d subs=%d, want 1/1", sid, gets[sid], subs[sid])
+		}
+		reloadedMu.Lock()
+		n := reloaded[sid]
+		reloadedMu.Unlock()
+		if n != 1 {
+			t.Fatalf("ConnectHost EventSessionReloaded(%s) = %d, want 1", sid, n)
+		}
+	}
+	for _, sid := range []string{"sess-bg-1", "sess-bg-2", "sess-bg-3", "sess-bg-4"} {
+		if gets[sid] != 0 || subs[sid] != 1 {
+			t.Fatalf("ConnectHost background session %s: gets=%d subs=%d, want 0/1", sid, gets[sid], subs[sid])
+		}
+	}
+	if subs["sess-idle"] != 0 || gets["sess-idle"] != 0 {
+		t.Fatalf("ConnectHost unexpectedly subscribed idle session: gets=%d subs=%d", gets["sess-idle"], subs["sess-idle"])
+	}
+
+	// 2. Activate a session and run ReconnectHost:
+	// Serial round-trip sum = 3 metadata + 4*2 (active + 3 panels) + 4 background turns = 15 * 50ms = 750ms.
+	c.ActivateSession(client.SessionKey{HostID: "local", SessionID: "sess-active"})
+	mock.resetMetrics()
+	reloadedMu.Lock()
+	reloaded = make(map[string]int)
+	reloadedMu.Unlock()
+
+	start = time.Now()
+	if err := c.ReconnectHost(ctx, "local"); err != nil {
+		t.Fatalf("ReconnectHost: %v", err)
+	}
+	reconnectElapsed := time.Since(start)
+	reconnectSerialSum := 15 * rpcDelay
+	if reconnectElapsed >= reconnectSerialSum {
+		t.Fatalf("ReconnectHost took %v, expected faster than serial sum %v", reconnectElapsed, reconnectSerialSum)
+	}
+
+	maxMeta, maxSub, gets, subs = mock.snapshotMetrics()
+	if maxMeta < 2 {
+		t.Fatalf("expected concurrent metadata fetches on ReconnectHost, maxMetaInFlight=%d", maxMeta)
+	}
+	if maxSub < 2 || maxSub > 4 {
+		t.Fatalf("expected bounded concurrent subscription recovery (2..4) on ReconnectHost, maxSubInFlight=%d", maxSub)
+	}
+	for _, sid := range []string{"sess-active", "sess-panel-1", "sess-panel-2", "sess-panel-3"} {
+		if gets[sid] != 1 || subs[sid] != 1 {
+			t.Fatalf("ReconnectHost reloaded session %s: gets=%d subs=%d, want 1/1", sid, gets[sid], subs[sid])
+		}
+		reloadedMu.Lock()
+		n := reloaded[sid]
+		reloadedMu.Unlock()
+		if n != 1 {
+			t.Fatalf("ReconnectHost EventSessionReloaded(%s) = %d, want 1", sid, n)
+		}
+	}
+	for _, sid := range []string{"sess-bg-1", "sess-bg-2", "sess-bg-3", "sess-bg-4"} {
+		if gets[sid] != 0 || subs[sid] != 1 {
+			t.Fatalf("ReconnectHost background session %s: gets=%d subs=%d, want 0/1", sid, gets[sid], subs[sid])
+		}
+	}
+	if subs["sess-idle"] != 0 || gets["sess-idle"] != 0 {
+		t.Fatalf("ReconnectHost unexpectedly subscribed idle session: gets=%d subs=%d", gets["sess-idle"], subs["sess-idle"])
+	}
+}
+
+func TestEngineClientParallelMetadataFailureCancelsSiblings(t *testing.T) {
+	methods := []string{
+		protocol.MethodWorkspaceList,
+		protocol.MethodSessionList,
+		protocol.MethodOrganizationGet,
+	}
+
+	for _, failMethod := range methods {
+		t.Run(failMethod, func(t *testing.T) {
+			mock := startDelayedMockEngine(t, nil, nil, 0)
+			wantMsg := "boom:" + failMethod
+			mock.mu.Lock()
+			mock.failMethod = failMethod
+			mock.failMsg = wantMsg
+			mock.blockSiblings = true
+			mock.blockTimeout = 2 * time.Second
+			mock.mu.Unlock()
+
+			c := client.NewEngineClient(client.EngineClientOptions{
+				RPCTimeout:    5 * time.Second,
+				DeltaCoalesce: -1,
+			})
+			defer c.Close()
+			c.AddHost(client.HostConfig{
+				ID:    "local",
+				Name:  "Mock",
+				Kind:  client.HostLocal,
+				URL:   mock.url,
+				Token: "test-token",
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			start := time.Now()
+			err := c.ConnectHost(ctx, "local")
+			elapsed := time.Since(start)
+			if err == nil {
+				t.Fatalf("ConnectHost(%s failure) succeeded, want error", failMethod)
+			}
+			if errors.Is(err, context.Canceled) {
+				t.Fatalf("ConnectHost returned sibling cancellation instead of real failure: %v", err)
+			}
+			if !strings.Contains(err.Error(), wantMsg) {
+				t.Fatalf("ConnectHost error = %q, want substring %q", err.Error(), wantMsg)
+			}
+			if elapsed >= time.Second {
+				t.Fatalf("ConnectHost waited %v for blocked sibling RPCs instead of cancelling promptly", elapsed)
+			}
+
+			hosts := c.Hosts()
+			if len(hosts) != 1 || hosts[0].ConnState != client.ConnReconnecting || !strings.Contains(hosts[0].ErrorMessage, wantMsg) {
+				t.Fatalf("unexpected host state after metadata failure: %+v", hosts)
+			}
+
+			// Clear the fault and verify the host can immediately reconnect cleanly.
+			mock.mu.Lock()
+			mock.failMethod = ""
+			mock.blockSiblings = false
+			mock.mu.Unlock()
+
+			if err := c.ReconnectHost(ctx, "local"); err != nil {
+				t.Fatalf("ReconnectHost after clearing fault: %v", err)
+			}
+			waitFor(t, 3*time.Second, "host connected after fault cleared", func() bool {
+				hs := c.Hosts()
+				return len(hs) == 1 && hs[0].ConnState == client.ConnConnected
+			})
+		})
 	}
 }

@@ -17,27 +17,38 @@ import (
 	"github.com/google/uuid"
 )
 
+type streamCheckpoint struct {
+	lastAt    time.Time
+	lastBytes int
+}
+
+type streamDeltaPayload struct {
+	Delta string `json:"delta"`
+}
+
 type liveSession struct {
-	mu              sync.Mutex
-	sessionID       string
-	providerSess    harness.Session
-	provider        protocol.Provider
-	permissionMode  protocol.PermissionMode
-	projectTrust    protocol.ProjectTrust
-	cwd             string
-	done            chan struct{}
-	activeTurnID    string
-	usageModel      string
-	msgItemIDs      map[string]string
-	msgBuffers      map[string]*strings.Builder
-	msgCompleted    map[string]bool
-	thinkItemIDs    map[string]string
-	thinkBuffers    map[string]*strings.Builder
-	thinkStartedAt  map[string]time.Time
-	thinkCompleted  map[string]bool
-	toolItemIDs     map[string]string
-	approvalCorr    map[string]string // approvalID -> provider correlationID
-	cancelRequested bool
+	mu               sync.Mutex
+	sessionID        string
+	providerSess     harness.Session
+	provider         protocol.Provider
+	permissionMode   protocol.PermissionMode
+	projectTrust     protocol.ProjectTrust
+	cwd              string
+	done             chan struct{}
+	activeTurnID     string
+	usageModel       string
+	msgItemIDs       map[string]string
+	msgBuffers       map[string]*strings.Builder
+	msgCheckpoints   map[string]streamCheckpoint
+	msgCompleted     map[string]bool
+	thinkItemIDs     map[string]string
+	thinkBuffers     map[string]*strings.Builder
+	thinkCheckpoints map[string]streamCheckpoint
+	thinkStartedAt   map[string]time.Time
+	thinkCompleted   map[string]bool
+	toolItemIDs      map[string]string
+	approvalCorr     map[string]string // approvalID -> provider correlationID
+	cancelRequested  bool
 }
 
 type wakeRetryState struct {
@@ -436,9 +447,11 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 	ls.cancelRequested = false
 	ls.msgItemIDs = make(map[string]string)
 	ls.msgBuffers = make(map[string]*strings.Builder)
+	ls.msgCheckpoints = make(map[string]streamCheckpoint)
 	ls.msgCompleted = make(map[string]bool)
 	ls.thinkItemIDs = make(map[string]string)
 	ls.thinkBuffers = make(map[string]*strings.Builder)
+	ls.thinkCheckpoints = make(map[string]streamCheckpoint)
 	ls.thinkStartedAt = make(map[string]time.Time)
 	ls.thinkCompleted = make(map[string]bool)
 	ls.toolItemIDs = make(map[string]string)
@@ -581,22 +594,24 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 	}
 
 	ls := &liveSession{
-		sessionID:      sess.ID,
-		providerSess:   ps,
-		provider:       sess.Provider,
-		permissionMode: sess.PermissionMode,
-		projectTrust:   trust,
-		cwd:            cwd,
-		done:           make(chan struct{}),
-		msgItemIDs:     make(map[string]string),
-		msgBuffers:     make(map[string]*strings.Builder),
-		msgCompleted:   make(map[string]bool),
-		thinkItemIDs:   make(map[string]string),
-		thinkBuffers:   make(map[string]*strings.Builder),
-		thinkStartedAt: make(map[string]time.Time),
-		thinkCompleted: make(map[string]bool),
-		toolItemIDs:    make(map[string]string),
-		approvalCorr:   make(map[string]string),
+		sessionID:        sess.ID,
+		providerSess:     ps,
+		provider:         sess.Provider,
+		permissionMode:   sess.PermissionMode,
+		projectTrust:     trust,
+		cwd:              cwd,
+		done:             make(chan struct{}),
+		msgItemIDs:       make(map[string]string),
+		msgBuffers:       make(map[string]*strings.Builder),
+		msgCheckpoints:   make(map[string]streamCheckpoint),
+		msgCompleted:     make(map[string]bool),
+		thinkItemIDs:     make(map[string]string),
+		thinkBuffers:     make(map[string]*strings.Builder),
+		thinkCheckpoints: make(map[string]streamCheckpoint),
+		thinkStartedAt:   make(map[string]time.Time),
+		thinkCompleted:   make(map[string]bool),
+		toolItemIDs:      make(map[string]string),
+		approvalCorr:     make(map[string]string),
 	}
 
 	e.liveMu.Lock()
@@ -643,7 +658,25 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 	defer close(ls.done)
 	defer e.dropLiveSession(ls.sessionID, ls)
 
-	for ev := range ps.Events() {
+	evCh := ps.Events()
+	var (
+		pendingEv harness.Event
+		hasNext   bool
+		streamEOF bool
+	)
+	for !streamEOF {
+		var ev harness.Event
+		if hasNext {
+			ev = pendingEv
+			hasNext = false
+		} else {
+			var ok bool
+			ev, ok = <-evCh
+			if !ok {
+				break
+			}
+		}
+
 		ls.mu.Lock()
 		turnID := ls.activeTurnID
 		model := ls.usageModel
@@ -696,12 +729,43 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			if key == "" {
 				key = turnID + "-think"
 			}
+			chunks := []string{ev.Text}
+			batchBytes := len(ev.Text)
+			maxBatchBytes := e.streamCheckpointBytes
+			if maxBatchBytes <= 0 {
+				maxBatchBytes = defaultStreamCheckpointBytes
+			}
+			for batchBytes < maxBatchBytes && len(chunks) < 256 {
+				select {
+				case next, ok := <-evCh:
+					if !ok {
+						streamEOF = true
+						goto flushThinkBatch
+					}
+					nextKey := next.ItemID
+					if nextKey == "" {
+						nextKey = turnID + "-think"
+					}
+					if next.Kind == harness.EventThinkingDelta && nextKey == key && next.Text != "" {
+						chunks = append(chunks, next.Text)
+						batchBytes += len(next.Text)
+						continue
+					}
+					pendingEv = next
+					hasNext = true
+					goto flushThinkBatch
+				default:
+					goto flushThinkBatch
+				}
+			}
+		flushThinkBatch:
 			ls.mu.Lock()
 			if ls.thinkCompleted[key] {
 				ls.mu.Unlock()
 				continue
 			}
 			itemID, ok := ls.thinkItemIDs[key]
+			firstDelta := !ok
 			if !ok {
 				itemID = "item-" + uuid.NewString()[:8]
 				ls.thinkItemIDs[key] = itemID
@@ -712,21 +776,46 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				buf = &strings.Builder{}
 				ls.thinkBuffers[key] = buf
 			}
-			buf.WriteString(ev.Text)
-			fullText := buf.String()
+			for _, chunk := range chunks {
+				buf.WriteString(chunk)
+			}
+			now := time.Now()
+			cp := ls.thinkCheckpoints[key]
+			shouldCheckpoint := e.shouldCheckpointStream(firstDelta, buf.Len(), cp, now)
+			var fullText string
+			if shouldCheckpoint {
+				fullText = buf.String()
+				ls.thinkCheckpoints[key] = streamCheckpoint{lastAt: now, lastBytes: buf.Len()}
+			}
 			ls.mu.Unlock()
 
-			payload, _ := json.Marshal(protocol.MessagePayload{Text: fullText})
-			deltaPayload, _ := json.Marshal(map[string]any{"delta": ev.Text, "text": fullText})
-			if committed, err := e.store.UpsertItemAndEventTx(protocol.Item{
-				ID:        itemID,
-				SessionID: ls.sessionID,
-				TurnID:    turnID,
-				Kind:      protocol.ItemThinking,
-				Status:    "streaming",
-				Payload:   payload,
-			}, protocol.EventThinkingDelta, deltaPayload); err == nil {
-				e.publish(committed)
+			var checkpointItem *protocol.Item
+			if shouldCheckpoint {
+				payload, _ := json.Marshal(protocol.MessagePayload{Text: fullText})
+				checkpointItem = &protocol.Item{
+					ID:        itemID,
+					SessionID: ls.sessionID,
+					TurnID:    turnID,
+					Kind:      protocol.ItemThinking,
+					Status:    "streaming",
+					Payload:   payload,
+				}
+			}
+			batch := make([]storage.PendingEvent, len(chunks))
+			for i, chunk := range chunks {
+				deltaPayload, _ := json.Marshal(streamDeltaPayload{Delta: chunk})
+				batch[i] = storage.PendingEvent{
+					SessionID: ls.sessionID,
+					TurnID:    turnID,
+					ItemID:    itemID,
+					Kind:      protocol.EventThinkingDelta,
+					Payload:   deltaPayload,
+				}
+			}
+			if committed, err := e.store.PersistStreamingBatchTx(checkpointItem, batch); err == nil {
+				for _, cev := range committed {
+					e.publish(cev)
+				}
 			}
 
 		case harness.EventThinkingCompleted:
@@ -780,12 +869,43 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			if key == "" {
 				key = turnID + "-msg"
 			}
+			chunks := []string{ev.Text}
+			batchBytes := len(ev.Text)
+			maxBatchBytes := e.streamCheckpointBytes
+			if maxBatchBytes <= 0 {
+				maxBatchBytes = defaultStreamCheckpointBytes
+			}
+			for batchBytes < maxBatchBytes && len(chunks) < 256 {
+				select {
+				case next, ok := <-evCh:
+					if !ok {
+						streamEOF = true
+						goto flushMsgBatch
+					}
+					nextKey := next.ItemID
+					if nextKey == "" {
+						nextKey = turnID + "-msg"
+					}
+					if next.Kind == harness.EventMessageDelta && nextKey == key && next.Text != "" {
+						chunks = append(chunks, next.Text)
+						batchBytes += len(next.Text)
+						continue
+					}
+					pendingEv = next
+					hasNext = true
+					goto flushMsgBatch
+				default:
+					goto flushMsgBatch
+				}
+			}
+		flushMsgBatch:
 			ls.mu.Lock()
 			if ls.msgCompleted[key] {
 				ls.mu.Unlock()
 				continue
 			}
 			itemID, ok := ls.msgItemIDs[key]
+			firstDelta := !ok
 			if !ok {
 				itemID = "item-" + uuid.NewString()[:8]
 				ls.msgItemIDs[key] = itemID
@@ -795,21 +915,46 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				buf = &strings.Builder{}
 				ls.msgBuffers[key] = buf
 			}
-			buf.WriteString(ev.Text)
-			fullText := buf.String()
+			for _, chunk := range chunks {
+				buf.WriteString(chunk)
+			}
+			now := time.Now()
+			cp := ls.msgCheckpoints[key]
+			shouldCheckpoint := e.shouldCheckpointStream(firstDelta, buf.Len(), cp, now)
+			var fullText string
+			if shouldCheckpoint {
+				fullText = buf.String()
+				ls.msgCheckpoints[key] = streamCheckpoint{lastAt: now, lastBytes: buf.Len()}
+			}
 			ls.mu.Unlock()
 
-			payload, _ := json.Marshal(protocol.MessagePayload{Text: fullText})
-			deltaPayload, _ := json.Marshal(map[string]any{"delta": ev.Text, "text": fullText})
-			if committed, err := e.store.UpsertItemAndEventTx(protocol.Item{
-				ID:        itemID,
-				SessionID: ls.sessionID,
-				TurnID:    turnID,
-				Kind:      protocol.ItemAssistantMessage,
-				Status:    "streaming",
-				Payload:   payload,
-			}, protocol.EventMessageDelta, deltaPayload); err == nil {
-				e.publish(committed)
+			var checkpointItem *protocol.Item
+			if shouldCheckpoint {
+				payload, _ := json.Marshal(protocol.MessagePayload{Text: fullText})
+				checkpointItem = &protocol.Item{
+					ID:        itemID,
+					SessionID: ls.sessionID,
+					TurnID:    turnID,
+					Kind:      protocol.ItemAssistantMessage,
+					Status:    "streaming",
+					Payload:   payload,
+				}
+			}
+			batch := make([]storage.PendingEvent, len(chunks))
+			for i, chunk := range chunks {
+				deltaPayload, _ := json.Marshal(streamDeltaPayload{Delta: chunk})
+				batch[i] = storage.PendingEvent{
+					SessionID: ls.sessionID,
+					TurnID:    turnID,
+					ItemID:    itemID,
+					Kind:      protocol.EventMessageDelta,
+					Payload:   deltaPayload,
+				}
+			}
+			if committed, err := e.store.PersistStreamingBatchTx(checkpointItem, batch); err == nil {
+				for _, cev := range committed {
+					e.publish(cev)
+				}
 			}
 
 		case harness.EventMessageCompleted:
@@ -951,7 +1096,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 	cancelReq := ls.cancelRequested
 	ls.mu.Unlock()
 	if leftoverTurn != "" {
-		e.finalizeOpenThinking(ls, leftoverTurn)
+		e.finalizeOpenStreamingItems(ls, leftoverTurn)
 		ls.mu.Lock()
 		if ls.activeTurnID == leftoverTurn {
 			ls.activeTurnID = ""
@@ -1019,7 +1164,20 @@ func (e *Engine) armApprovalDeadline(ls *liveSession, ps harness.Session, turnID
 	}()
 }
 
-func (e *Engine) finalizeOpenThinking(ls *liveSession, turnID string) {
+func (e *Engine) shouldCheckpointStream(firstDelta bool, curBytes int, cp streamCheckpoint, now time.Time) bool {
+	if firstDelta {
+		return true
+	}
+	if e.streamCheckpointBytes > 0 && curBytes-cp.lastBytes >= e.streamCheckpointBytes {
+		return true
+	}
+	if e.streamCheckpointInterval > 0 && now.Sub(cp.lastAt) >= e.streamCheckpointInterval {
+		return true
+	}
+	return false
+}
+
+func (e *Engine) finalizeOpenStreamingItems(ls *liveSession, turnID string) {
 	if ls == nil || turnID == "" {
 		return
 	}
@@ -1028,7 +1186,14 @@ func (e *Engine) finalizeOpenThinking(ls *liveSession, turnID string) {
 		text   string
 		durMS  int64
 	}
-	var pending []pendingThink
+	type pendingMsg struct {
+		itemID string
+		text   string
+	}
+	var (
+		pendingThinks []pendingThink
+		pendingMsgs   []pendingMsg
+	)
 	ls.mu.Lock()
 	if ls.activeTurnID != turnID {
 		ls.mu.Unlock()
@@ -1047,10 +1212,21 @@ func (e *Engine) finalizeOpenThinking(ls *liveSession, turnID string) {
 		if st, ok := ls.thinkStartedAt[key]; ok && !st.IsZero() {
 			durMS = time.Since(st).Milliseconds()
 		}
-		pending = append(pending, pendingThink{itemID: itemID, text: txt, durMS: durMS})
+		pendingThinks = append(pendingThinks, pendingThink{itemID: itemID, text: txt, durMS: durMS})
+	}
+	for key, itemID := range ls.msgItemIDs {
+		if ls.msgCompleted[key] {
+			continue
+		}
+		ls.msgCompleted[key] = true
+		var txt string
+		if buf, ok := ls.msgBuffers[key]; ok && buf != nil {
+			txt = buf.String()
+		}
+		pendingMsgs = append(pendingMsgs, pendingMsg{itemID: itemID, text: txt})
 	}
 	ls.mu.Unlock()
-	for _, pt := range pending {
+	for _, pt := range pendingThinks {
 		payload, _ := json.Marshal(protocol.MessagePayload{Text: pt.text, DurationMS: pt.durMS})
 		if committed, err := e.store.UpsertItemAndEventTx(protocol.Item{
 			ID:        pt.itemID,
@@ -1063,12 +1239,25 @@ func (e *Engine) finalizeOpenThinking(ls *liveSession, turnID string) {
 			e.publish(committed)
 		}
 	}
+	for _, pm := range pendingMsgs {
+		payload, _ := json.Marshal(protocol.MessagePayload{Text: pm.text})
+		if committed, err := e.store.UpsertItemAndEventTx(protocol.Item{
+			ID:        pm.itemID,
+			SessionID: ls.sessionID,
+			TurnID:    turnID,
+			Kind:      protocol.ItemAssistantMessage,
+			Status:    "completed",
+			Payload:   payload,
+		}, protocol.EventMessageCompleted, nil); err == nil {
+			e.publish(committed)
+		}
+	}
 }
 
 func (e *Engine) finishTurn(ls *liveSession, turnID string, state protocol.TurnState, errMsg string, kind protocol.EventKind) {
 	sessionID := ""
 	if ls != nil {
-		e.finalizeOpenThinking(ls, turnID)
+		e.finalizeOpenStreamingItems(ls, turnID)
 		sessionID = ls.sessionID
 		ls.mu.Lock()
 		if ls.activeTurnID == turnID {
@@ -1183,7 +1372,7 @@ func (e *Engine) recordWakeFailure(parentID string) {
 
 func (e *Engine) failTurn(ls *liveSession, sessionID, turnID, errMsg string) {
 	if ls != nil {
-		e.finalizeOpenThinking(ls, turnID)
+		e.finalizeOpenStreamingItems(ls, turnID)
 		ls.mu.Lock()
 		if ls.activeTurnID == turnID {
 			ls.activeTurnID = ""

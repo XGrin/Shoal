@@ -18,13 +18,30 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
-const panelLimit = 1 << 20
+const (
+	panelLimit           = 1 << 20
+	countLinesChunkSize  = 32 * 1024
+	countLinesMaxWorkers = 8
+)
+
+// panelGitObserver is an optional test hook called whenever panelGitEnv runs a Git subprocess.
+var panelGitObserver atomic.Pointer[func(dir string, args []string)]
+
+var baseBranchRefSpecs = []string{
+	"refs/remotes/origin/HEAD",
+	"refs/remotes/origin/main",
+	"refs/remotes/origin/master",
+	"refs/heads/main",
+	"refs/heads/master",
+}
 
 var objectID = regexp.MustCompile("^[a-f0-9]{40}([a-f0-9]{24})?$")
 
@@ -170,30 +187,6 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		}
 		return string(b), nil
 	}
-	countLines := func(rel string) int {
-		if err := ensureNoSymlink(root, rel); err != nil {
-			return 0
-		}
-		info, err := root.Lstat(rel)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > panelLimit || info.Size() == 0 {
-			return 0
-		}
-		f, err := root.Open(rel)
-		if err != nil {
-			return 0
-		}
-		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, panelLimit))
-		if err != nil || len(b) == 0 || !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
-			return 0
-		}
-		n := bytes.Count(b, []byte{'\n'})
-		if b[len(b)-1] != '\n' {
-			n++
-		}
-		return n
-	}
-
 	defer func() {
 		for _, v := range []string{r.Before, r.After} {
 			if len(v) > panelLimit || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
@@ -291,7 +284,17 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		return r, nil
 	}
 
-	if prefix, err := git("rev-parse", "--show-prefix"); err != nil || strings.TrimRight(prefix, "\r\n") != "" {
+	if p.Action == "status" {
+		likelyRoot, missingGit := isLikelyGitRoot(root)
+		if missingGit {
+			return r, panelError("请选择 Git 仓库根目录")
+		}
+		if !likelyRoot {
+			if prefix, err := git("rev-parse", "--show-prefix"); err != nil || strings.TrimRight(prefix, "\r\n") != "" {
+				return r, panelError("请选择 Git 仓库根目录")
+			}
+		}
+	} else if prefix, err := git("rev-parse", "--show-prefix"); err != nil || strings.TrimRight(prefix, "\r\n") != "" {
 		return r, panelError("请选择 Git 仓库根目录")
 	}
 
@@ -331,7 +334,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		return e == nil
 	}
 
-	resolveBaseBranch := func(curBranch string) (name, mergeBase string) {
+	resolveBaseBranch := func(curBranch string, headExists, needMergeBase bool, preloadedRefs string, hasPreloadedRefs bool) (name, mergeBase string) {
 		if p.Scope == "branch" && p.Branch != "" {
 			ref := "refs/heads/" + p.Branch
 			if strings.HasPrefix(p.Branch, "refs/remotes/") {
@@ -346,22 +349,20 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			}
 			return strings.TrimPrefix(p.Branch, "refs/remotes/"), strings.TrimSpace(mb)
 		}
-		candidates := []string{}
-		if ref, e := git("symbolic-ref", "--short", "refs/remotes/origin/HEAD"); e == nil {
-			if trimmed := strings.TrimSpace(ref); trimmed != "" {
-				candidates = append(candidates, trimmed)
+		if !headExists {
+			return "", ""
+		}
+		refsOut := preloadedRefs
+		if !hasPreloadedRefs {
+			var e error
+			refsOut, e = git(append([]string{"for-each-ref", "--format=%(refname)%09%(symref:short)"}, baseBranchRefSpecs...)...)
+			if e != nil {
+				return "", ""
 			}
 		}
-		candidates = append(candidates, "origin/main", "origin/master", "main", "master")
-		for _, cand := range candidates {
-			if cand == curBranch || cand == "origin/"+curBranch {
-				// Still allow merge-base against origin/<cur> if different from local HEAD? Prefer base branches.
-				if cand == curBranch {
-					continue
-				}
-			}
-			if _, e := git("rev-parse", "--verify", "--quiet", cand); e != nil {
-				continue
+		for _, cand := range parseBaseBranchCandidates(refsOut, curBranch) {
+			if !needMergeBase {
+				return cand, ""
 			}
 			if mb, e := git("merge-base", cand, "HEAD"); e == nil {
 				return cand, strings.TrimSpace(mb)
@@ -712,220 +713,159 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		} else {
 			e.githubCache.hydrate(&r)
 		}
-	case "status", "revision":
-		if p.Action == "status" {
-			branch, branchErr := git("rev-parse", "--abbrev-ref", "HEAD")
-			if branchErr != nil {
-				branch, branchErr = git("symbolic-ref", "--short", "HEAD")
-				if branchErr != nil {
-					return r, branchErr
-				}
-			}
-			r.Branch = strings.TrimSpace(branch)
-			if r.Branch == "HEAD" {
-				r.Detached = true
-				if sha, se := git("rev-parse", "--short", "HEAD"); se == nil {
-					r.Branch = strings.TrimSpace(sha)
-				}
-			}
-			if author, ae := git("config", "user.name"); ae == nil {
-				r.Author = strings.TrimSpace(author)
-			}
-			if up, ue := git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); ue == nil {
-				r.Upstream = strings.TrimSpace(up)
-				if hasHead() {
-					if e := tracking("HEAD", "@{u}"); e != nil {
-						return r, e
-					}
-				}
-			}
-			if r.Upstream == "" && !r.Detached && hasHead() {
-				remotes, e := git("remote")
-				if e != nil {
-					return r, e
-				}
-				r.CanPublish = strings.TrimSpace(remotes) != ""
-			}
-			baseName, mergeBase := resolveBaseBranch(r.Branch)
-			if p.Scope == "branch" && p.Branch != "" && mergeBase == "" {
-				return r, panelError("无法解析比较分支或共同祖先")
-			}
-			r.BaseBranch = baseName
+	case "status":
+		scope := p.Scope
+		if scope == "" {
+			scope = "working"
+		}
+		isWorking := scope == "working"
+		needBaseRefs := !(scope == "branch" && p.Branch != "")
 
-			scope := p.Scope
-			if scope == "" {
-				scope = "working"
-			}
-			if scope == "branch" || scope == "turn" {
-				if scope == "turn" {
-					mergeBase = turnTree
-				}
-				if mergeBase == "" {
-					return r, nil
-				}
-				if e := e.withEphemeralWorktreeTree(ctx, dir, hooks, func(tree string, runGit func(args ...string) (string, error)) error {
-					r.Tree = tree
-					nsOut, e := runGit("diff", mergeBase, tree, "--no-renames", "--name-status", "-z")
-					if e != nil {
-						return e
-					}
-					numOut, e := runGit("diff", mergeBase, tree, "--no-renames", "--numstat", "-z")
-					if e != nil {
-						return e
-					}
-					stats := map[string][2]int{}
-					for _, line := range strings.Split(numOut, "\x00") {
-						f := strings.SplitN(line, "\t", 3)
-						if len(f) != 3 {
-							continue
-						}
-						a, _ := strconv.Atoi(f[0])
-						d, _ := strconv.Atoi(f[1])
-						stats[f[2]] = [2]int{a, d}
-					}
-					parts := strings.Split(nsOut, "\x00")
-					for i := 0; i+1 < len(parts); i += 2 {
-						st := strings.TrimSpace(parts[i])
-						rel := parts[i+1]
-						if st == "" || rel == "" {
-							continue
-						}
-						v := stats[rel]
-						r.Changes = append(r.Changes, protocol.Change{Path: rel, Status: st[:1], Added: v[0], Deleted: v[1]})
-					}
-					return nil
-				}); e != nil {
-					return r, e
-				}
-				return r, nil
-			}
+		// Phase 1: run independent read-only Git queries concurrently.
+		groupCtx, groupCancel := context.WithCancel(ctx)
+		defer groupCancel()
+		groupGit := func(args ...string) (string, error) { return panelGit(groupCtx, dir, hooks, "", args...) }
 
-			out, e := git("status", "--porcelain=v1", "--no-renames", "-z", "-uall")
-			if e != nil {
-				return r, e
+		var (
+			statusOut string
+			statusErr error
+			cfgOut    string
+			refsOut   string
+			refsErr   error
+			wg        sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			args := []string{"status", "--porcelain=v2", "--branch", "--no-renames", "-z"}
+			if isWorking {
+				args = append(args, "-uall")
+			} else {
+				args = append(args, "--untracked-files=no")
 			}
-			byPath := map[string]int{}
-			for _, line := range strings.Split(out, "\x00") {
-				if len(line) < 4 {
-					continue
-				}
-				rel := line[3:]
-				if strings.HasSuffix(rel, "/") {
-					continue
-				}
-				switch line[:2] {
-				case "DD", "AU", "UD", "UA", "DU", "AA", "UU":
-					r.Conflicts++
-					if idx, exists := byPath[rel]; exists {
-						r.Changes[idx] = protocol.Change{Path: rel, Status: "U"}
-					} else {
-						byPath[rel] = len(r.Changes)
-						r.Changes = append(r.Changes, protocol.Change{Path: rel, Status: "U"})
-					}
-					continue
-				}
-				ch := protocol.Change{Path: rel, Status: line[:1], Staged: line[0] != ' ' && line[0] != '?'}
-				if !ch.Staged {
-					ch.Status = line[1:2]
-				} else if line[1] != ' ' {
-					ch.Partial = true
-				}
-				if ch.Status == "?" {
-					ch.Added = countLines(ch.Path)
-				}
-				// Merge duplicate paths (e.g. `git rm --cached` yields both `D  f` and `?? f`).
-				if idx, exists := byPath[rel]; exists {
-					prev := r.Changes[idx]
-					if prev.Status != "U" {
-						prev.Partial = true
-						prev.Staged = prev.Staged || ch.Staged
-						if ch.Added > prev.Added {
-							prev.Added = ch.Added
-						}
-						r.Changes[idx] = prev
-					}
-					continue
-				}
-				byPath[rel] = len(r.Changes)
-				r.Changes = append(r.Changes, ch)
+			statusOut, statusErr = groupGit(args...)
+			if statusErr != nil {
+				groupCancel()
 			}
-		} else {
-			if p.Revision == "" {
-				return r, panelError("请选择提交")
-			}
-			if meta, me := git("log", "-1", "-z", "--format=%H%x00%s%x00%b%x00%an%x00%as%x00%at%x00%P%x00%D", p.Revision); me == nil {
-				fields := strings.Split(meta, "\x00")
-				if len(fields) >= 8 {
-					ts, _ := strconv.ParseInt(strings.TrimSpace(fields[5]), 10, 64)
-					r.Revision = &protocol.Revision{
-						ID:        strings.TrimSpace(fields[0]),
-						Title:     fields[1],
-						Body:      strings.TrimSpace(fields[2]),
-						Author:    fields[3],
-						Date:      fields[4],
-						Timestamp: ts,
-						Parents:   strings.Fields(fields[6]),
-						Refs:      parseRefs(fields[7]),
-					}
-				}
-			}
+		}()
+		go func() {
+			defer wg.Done()
+			cfgOut, _ = groupGit("config", "--null", "--get-regexp", `^(user\.name|remote\..+\.(url|vcs))$`)
+		}()
+		if needBaseRefs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				refsOut, refsErr = groupGit(append([]string{"for-each-ref", "--format=%(refname)%09%(symref:short)"}, baseBranchRefSpecs...)...)
+			}()
+		}
+		wg.Wait()
+		if statusErr != nil {
+			return r, statusErr
 		}
 
-		stats := map[string][2]int{}
-		statuses := map[string]string{}
-		headExists := hasHead()
-		if p.Action == "revision" {
-			args := []string{"diff"}
-			parents, e := git("rev-list", "--parents", "-1", p.Revision)
-			if e != nil {
-				return r, e
+		parsed := parsePorcelainV2Status(statusOut, isWorking)
+		r.Branch = parsed.branch
+		r.Detached = parsed.detached
+		r.Upstream = parsed.upstream
+		r.Ahead = parsed.ahead
+		r.Behind = parsed.behind
+		r.Conflicts = parsed.conflicts
+		r.Changes = parsed.changes
+
+		author, hasRemote := parseStatusConfig(cfgOut)
+		r.Author = author
+		if r.Upstream == "" && !r.Detached && parsed.headExists {
+			r.CanPublish = hasRemote
+		}
+
+		baseName, mergeBase := resolveBaseBranch(r.Branch, parsed.headExists, scope == "branch", refsOut, needBaseRefs && refsErr == nil)
+		if scope == "branch" && p.Branch != "" && mergeBase == "" {
+			return r, panelError("无法解析比较分支或共同祖先")
+		}
+		r.BaseBranch = baseName
+
+		if scope == "branch" || scope == "turn" {
+			if scope == "turn" {
+				mergeBase = turnTree
 			}
-			if ids := strings.Fields(parents); len(ids) > 1 {
-				args = []string{"diff", ids[1], p.Revision}
-			} else {
-				args = []string{"diff-tree", "-r", "--root", "--no-commit-id", p.Revision}
+			if mergeBase == "" {
+				return r, nil
 			}
-			if nsOut, ne := git(append(append([]string{}, args...), "--no-renames", "--name-status", "-z")...); ne == nil {
+			if e := e.withEphemeralWorktreeTree(ctx, dir, hooks, func(tree string, runGit func(ctx context.Context, args ...string) (string, error)) error {
+				r.Tree = tree
+				diffCtx, diffCancel := context.WithCancel(ctx)
+				defer diffCancel()
+				var (
+					nsOut, numOut string
+					nsErr, numErr error
+					diffWG        sync.WaitGroup
+				)
+				diffWG.Add(2)
+				go func() {
+					defer diffWG.Done()
+					nsOut, nsErr = runGit(diffCtx, "diff", mergeBase, tree, "--no-renames", "--name-status", "-z")
+					if nsErr != nil {
+						diffCancel()
+					}
+				}()
+				go func() {
+					defer diffWG.Done()
+					numOut, numErr = runGit(diffCtx, "diff", mergeBase, tree, "--no-renames", "--numstat", "-z")
+					if numErr != nil {
+						diffCancel()
+					}
+				}()
+				diffWG.Wait()
+				if nsErr != nil {
+					return nsErr
+				}
+				if numErr != nil {
+					return numErr
+				}
+				stats := parseNumstat(numOut)
 				parts := strings.Split(nsOut, "\x00")
 				for i := 0; i+1 < len(parts); i += 2 {
 					st := strings.TrimSpace(parts[i])
-					if st != "" && parts[i+1] != "" {
-						statuses[parts[i+1]] = st[:1]
-					}
-				}
-			}
-			out, e := git(append(args, "--no-renames", "--numstat", "-z")...)
-			if e != nil {
-				return r, e
-			}
-			for _, line := range strings.Split(out, "\x00") {
-				f := strings.SplitN(line, "\t", 3)
-				if len(f) != 3 {
-					continue
-				}
-				a, _ := strconv.Atoi(f[0])
-				d, _ := strconv.Atoi(f[1])
-				st := statuses[f[2]]
-				if st == "" {
-					st = "M"
-				}
-				r.Changes = append(r.Changes, protocol.Change{Path: f[2], Status: st, Added: a, Deleted: d})
-			}
-		} else {
-			if headExists {
-				out, e := git("diff", "HEAD", "--no-renames", "--numstat", "-z")
-				if e != nil {
-					return r, e
-				}
-				for _, line := range strings.Split(out, "\x00") {
-					f := strings.SplitN(line, "\t", 3)
-					if len(f) != 3 {
+					rel := parts[i+1]
+					if st == "" || rel == "" {
 						continue
 					}
-					a, _ := strconv.Atoi(f[0])
-					d, _ := strconv.Atoi(f[1])
-					stats[f[2]] = [2]int{a, d}
+					v := stats[rel]
+					r.Changes = append(r.Changes, protocol.Change{Path: rel, Status: st[:1], Added: v[0], Deleted: v[1]})
 				}
+				return nil
+			}); e != nil {
+				return r, e
+			}
+			return r, nil
+		}
+
+		// Working scope Phase 2: compute line stats for tracked and untracked files concurrently.
+		var countIndices []int
+		if parsed.headExists {
+			for i, c := range r.Changes {
+				if c.Status == "?" {
+					countIndices = append(countIndices, i)
+				}
+			}
+			if parsed.hasTrackedChanges {
+				var (
+					numOut string
+					numErr error
+					statWG sync.WaitGroup
+				)
+				statWG.Add(1)
+				go func() {
+					defer statWG.Done()
+					numOut, numErr = git("diff", "HEAD", "--no-renames", "--numstat", "-z")
+				}()
+				countLinesParallel(root, r.Changes, countIndices)
+				statWG.Wait()
+				if numErr != nil {
+					return r, numErr
+				}
+				stats := parseNumstat(numOut)
 				for i, c := range r.Changes {
 					if c.Status != "?" {
 						v := stats[c.Path]
@@ -934,32 +874,92 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 					}
 				}
 			} else {
-				// Unborn HEAD: compute line counts directly from working tree files so status
-				// matches diff even for AM/AD partially staged files.
-				for i, c := range r.Changes {
-					if c.Status != "?" {
-						r.Changes[i].Added = countLines(c.Path)
-						r.Changes[i].Deleted = 0
+				countLinesParallel(root, r.Changes, countIndices)
+			}
+		} else {
+			// Unborn HEAD: compute line counts directly from working tree files so status
+			// matches diff even for AM/AD partially staged files.
+			countIndices = make([]int, len(r.Changes))
+			for i := range r.Changes {
+				countIndices[i] = i
+				r.Changes[i].Deleted = 0
+			}
+			countLinesParallel(root, r.Changes, countIndices)
+		}
+
+		// Lightweight read-only fingerprint of dirty files (avoids full-repo re-hashing
+		// and never writes dangling objects into .git/objects).
+		if len(r.Changes) > 0 {
+			h := sha256.New()
+			if parsed.headExists && parsed.headSHA != "" {
+				h.Write([]byte(parsed.headSHA))
+			}
+			for _, c := range r.Changes {
+				fmt.Fprintf(h, "\x00%s|%s|%t|%t|%d|%d", c.Path, c.Status, c.Staged, c.Partial, c.Added, c.Deleted)
+				if err := ensureNoParentSymlink(root, c.Path); err == nil {
+					if info, se := root.Lstat(c.Path); se == nil {
+						fmt.Fprintf(h, "|%d|%d|%d", info.Mode(), info.Size(), info.ModTime().UnixNano())
 					}
 				}
 			}
-			// Lightweight read-only fingerprint of dirty files (avoids full-repo re-hashing
-			// and never writes dangling objects into .git/objects).
-			if len(r.Changes) > 0 {
-				h := sha256.New()
-				if headSHA, he := git("rev-parse", "--verify", "--quiet", "HEAD"); he == nil {
-					h.Write([]byte(strings.TrimSpace(headSHA)))
+			r.Tree = hex.EncodeToString(h.Sum(nil))
+		}
+	case "revision":
+		if p.Revision == "" {
+			return r, panelError("请选择提交")
+		}
+		if meta, me := git("log", "-1", "-z", "--format=%H%x00%s%x00%b%x00%an%x00%as%x00%at%x00%P%x00%D", p.Revision); me == nil {
+			fields := strings.Split(meta, "\x00")
+			if len(fields) >= 8 {
+				ts, _ := strconv.ParseInt(strings.TrimSpace(fields[5]), 10, 64)
+				r.Revision = &protocol.Revision{
+					ID:        strings.TrimSpace(fields[0]),
+					Title:     fields[1],
+					Body:      strings.TrimSpace(fields[2]),
+					Author:    fields[3],
+					Date:      fields[4],
+					Timestamp: ts,
+					Parents:   strings.Fields(fields[6]),
+					Refs:      parseRefs(fields[7]),
 				}
-				for _, c := range r.Changes {
-					fmt.Fprintf(h, "\x00%s|%s|%t|%t|%d|%d", c.Path, c.Status, c.Staged, c.Partial, c.Added, c.Deleted)
-					if err := ensureNoParentSymlink(root, c.Path); err == nil {
-						if info, se := root.Lstat(c.Path); se == nil {
-							fmt.Fprintf(h, "|%d|%d|%d", info.Mode(), info.Size(), info.ModTime().UnixNano())
-						}
-					}
-				}
-				r.Tree = hex.EncodeToString(h.Sum(nil))
 			}
+		}
+		statuses := map[string]string{}
+		args := []string{"diff"}
+		parents, e := git("rev-list", "--parents", "-1", p.Revision)
+		if e != nil {
+			return r, e
+		}
+		if ids := strings.Fields(parents); len(ids) > 1 {
+			args = []string{"diff", ids[1], p.Revision}
+		} else {
+			args = []string{"diff-tree", "-r", "--root", "--no-commit-id", p.Revision}
+		}
+		if nsOut, ne := git(append(append([]string{}, args...), "--no-renames", "--name-status", "-z")...); ne == nil {
+			parts := strings.Split(nsOut, "\x00")
+			for i := 0; i+1 < len(parts); i += 2 {
+				st := strings.TrimSpace(parts[i])
+				if st != "" && parts[i+1] != "" {
+					statuses[parts[i+1]] = st[:1]
+				}
+			}
+		}
+		out, e := git(append(args, "--no-renames", "--numstat", "-z")...)
+		if e != nil {
+			return r, e
+		}
+		for _, line := range strings.Split(out, "\x00") {
+			f := strings.SplitN(line, "\t", 3)
+			if len(f) != 3 {
+				continue
+			}
+			a, _ := strconv.Atoi(f[0])
+			d, _ := strconv.Atoi(f[1])
+			st := statuses[f[2]]
+			if st == "" {
+				st = "M"
+			}
+			r.Changes = append(r.Changes, protocol.Change{Path: f[2], Status: st, Added: a, Deleted: d})
 		}
 	case "diff":
 		blob := func(ref string) (string, error) {
@@ -995,7 +995,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 				if e != nil {
 					return r, e
 				}
-				_, mergeBase := resolveBaseBranch(strings.TrimSpace(branch))
+				_, mergeBase := resolveBaseBranch(strings.TrimSpace(branch), true, true, "", false)
 				if mergeBase == "" {
 					return r, panelError("无法解析比较分支或共同祖先")
 				}
@@ -1024,6 +1024,9 @@ func panelGit(ctx context.Context, dir, hooks, index string, args ...string) (st
 }
 
 func panelGitEnv(ctx context.Context, dir, hooks, index string, extraEnv []string, args ...string) (string, error) {
+	if obs := panelGitObserver.Load(); obs != nil {
+		(*obs)(dir, args)
+	}
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "--literal-pathspecs", "-C", dir, "-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false"}, args...)...)
 	// Resolve the checkout from -C, independent of the Git process that
 	// launched the Engine. Apply our own index and object paths below.
@@ -1069,4 +1072,333 @@ func panelGitEnv(ctx context.Context, dir, hooks, index string, extraEnv []strin
 		return "", panelError("git " + args[0] + " 执行失败")
 	}
 	return string(b), nil
+}
+
+func isLikelyGitRoot(root *os.Root) (likelyRoot, missing bool) {
+	info, err := root.Lstat(".git")
+	if err != nil {
+		return false, os.IsNotExist(err)
+	}
+	if info.Mode().IsRegular() {
+		return true, false
+	}
+	if info.IsDir() {
+		if _, err := root.Lstat(".git/HEAD"); err == nil {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+type porcelainV2Status struct {
+	branch            string
+	detached          bool
+	upstream          string
+	ahead             int
+	behind            int
+	headExists        bool
+	headSHA           string
+	conflicts         int
+	changes           []protocol.Change
+	hasTrackedChanges bool
+}
+
+func parsePorcelainV2Status(out string, parseEntries bool) porcelainV2Status {
+	var st porcelainV2Status
+	byPath := map[string]int{}
+	records := strings.Split(out, "\x00")
+	for i := 0; i < len(records); i++ {
+		rec := records[i]
+		if rec == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(rec, "# "):
+			if oid, ok := strings.CutPrefix(rec, "# branch.oid "); ok {
+				oid = strings.TrimSpace(oid)
+				if oid != "" && oid != "(initial)" {
+					st.headExists = true
+					st.headSHA = oid
+				}
+			} else if head, ok := strings.CutPrefix(rec, "# branch.head "); ok {
+				head = strings.TrimSpace(head)
+				if head == "(detached)" {
+					st.detached = true
+				} else {
+					st.branch = head
+				}
+			} else if up, ok := strings.CutPrefix(rec, "# branch.upstream "); ok {
+				st.upstream = strings.TrimSpace(up)
+			} else if ab, ok := strings.CutPrefix(rec, "# branch.ab "); ok {
+				fields := strings.Fields(ab)
+				if len(fields) >= 2 {
+					if a, err := strconv.Atoi(strings.TrimPrefix(fields[0], "+")); err == nil {
+						st.ahead = a
+					}
+					if b, err := strconv.Atoi(strings.TrimPrefix(fields[1], "-")); err == nil {
+						st.behind = b
+					}
+				}
+			}
+		case !parseEntries:
+			if strings.HasPrefix(rec, "2 ") {
+				i++
+			}
+		case strings.HasPrefix(rec, "1 "):
+			parts := strings.SplitN(rec, " ", 9)
+			if len(parts) < 9 || len(parts[1]) < 2 {
+				continue
+			}
+			xy, rel := parts[1], parts[8]
+			if strings.HasSuffix(rel, "/") {
+				continue
+			}
+			x, y := xy[0], xy[1]
+			ch := protocol.Change{Path: rel, Status: string(x), Staged: x != '.'}
+			if !ch.Staged {
+				ch.Status = string(y)
+			} else if y != '.' {
+				ch.Partial = true
+			}
+			st.hasTrackedChanges = true
+			mergeStatusChange(&st.changes, byPath, ch)
+		case strings.HasPrefix(rec, "2 "):
+			// --no-renames is passed, so rename/copy records should not appear;
+			// skip the extra NUL-terminated origPath defensively if present.
+			i++
+		case strings.HasPrefix(rec, "u "):
+			parts := strings.SplitN(rec, " ", 11)
+			if len(parts) < 11 {
+				continue
+			}
+			rel := parts[10]
+			if strings.HasSuffix(rel, "/") {
+				continue
+			}
+			st.conflicts++
+			st.hasTrackedChanges = true
+			if idx, exists := byPath[rel]; exists {
+				st.changes[idx] = protocol.Change{Path: rel, Status: "U"}
+			} else {
+				byPath[rel] = len(st.changes)
+				st.changes = append(st.changes, protocol.Change{Path: rel, Status: "U"})
+			}
+		case strings.HasPrefix(rec, "? "):
+			rel := rec[2:]
+			if rel == "" || strings.HasSuffix(rel, "/") {
+				continue
+			}
+			mergeStatusChange(&st.changes, byPath, protocol.Change{Path: rel, Status: "?"})
+		}
+	}
+	if st.detached {
+		if len(st.headSHA) >= 7 {
+			st.branch = st.headSHA[:7]
+		} else if st.headSHA != "" {
+			st.branch = st.headSHA
+		} else {
+			st.branch = "HEAD"
+		}
+	}
+	return st
+}
+
+func mergeStatusChange(changes *[]protocol.Change, byPath map[string]int, ch protocol.Change) {
+	// Merge duplicate paths (e.g. `git rm --cached` yields both `1 D. ... f` and `? f`).
+	if idx, exists := byPath[ch.Path]; exists {
+		prev := (*changes)[idx]
+		if prev.Status != "U" {
+			prev.Partial = true
+			prev.Staged = prev.Staged || ch.Staged
+			if ch.Added > prev.Added {
+				prev.Added = ch.Added
+			}
+			(*changes)[idx] = prev
+		}
+		return
+	}
+	byPath[ch.Path] = len(*changes)
+	*changes = append(*changes, ch)
+}
+
+func parseStatusConfig(out string) (author string, hasRemote bool) {
+	for _, entry := range strings.Split(out, "\x00") {
+		if entry == "" {
+			continue
+		}
+		key, val, _ := strings.Cut(entry, "\n")
+		if key == "user.name" {
+			author = strings.TrimSpace(val)
+		} else if strings.HasPrefix(key, "remote.") && (strings.HasSuffix(key, ".url") || strings.HasSuffix(key, ".vcs")) {
+			if strings.TrimSpace(val) != "" {
+				hasRemote = true
+			}
+		}
+	}
+	return author, hasRemote
+}
+
+func parseBaseBranchCandidates(out, curBranch string) []string {
+	var originHead string
+	existing := make(map[string]bool, 5)
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		ref, sym, _ := strings.Cut(line, "\t")
+		ref = strings.TrimSpace(ref)
+		sym = strings.TrimSpace(sym)
+		switch ref {
+		case "refs/remotes/origin/HEAD":
+			if sym != "" {
+				originHead = sym
+				existing[sym] = true
+			}
+		case "refs/remotes/origin/main":
+			existing["origin/main"] = true
+		case "refs/remotes/origin/master":
+			existing["origin/master"] = true
+		case "refs/heads/main":
+			existing["main"] = true
+		case "refs/heads/master":
+			existing["master"] = true
+		}
+	}
+	ordered := make([]string, 0, 5)
+	if originHead != "" {
+		ordered = append(ordered, originHead)
+	}
+	ordered = append(ordered, "origin/main", "origin/master", "main", "master")
+	seen := make(map[string]bool, len(ordered))
+	candidates := make([]string, 0, len(ordered))
+	for _, cand := range ordered {
+		if cand == "" || cand == curBranch || seen[cand] || !existing[cand] {
+			continue
+		}
+		seen[cand] = true
+		candidates = append(candidates, cand)
+	}
+	return candidates
+}
+
+func parseNumstat(out string) map[string][2]int {
+	stats := map[string][2]int{}
+	for _, line := range strings.Split(out, "\x00") {
+		f := strings.SplitN(line, "\t", 3)
+		if len(f) != 3 {
+			continue
+		}
+		a, _ := strconv.Atoi(f[0])
+		d, _ := strconv.Atoi(f[1])
+		stats[f[2]] = [2]int{a, d}
+	}
+	return stats
+}
+
+// utf8CompletePrefix returns the end offset of the longest prefix of data that
+// does not end in an incomplete multi-byte UTF-8 sequence.
+func utf8CompletePrefix(data []byte) int {
+	n := len(data)
+	if n == 0 || data[n-1] < utf8.RuneSelf {
+		return n
+	}
+	limit := max(0, n-(utf8.UTFMax-1))
+	for i := n - 1; i >= limit; i-- {
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				return i
+			}
+			return n
+		}
+	}
+	return n
+}
+
+func countLinesWithBuf(root *os.Root, rel string, buf []byte) int {
+	if err := ensureNoSymlink(root, rel); err != nil {
+		return 0
+	}
+	info, err := root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > panelLimit || info.Size() == 0 {
+		return 0
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+
+	lr := io.LimitReader(f, panelLimit)
+	carryLen := 0
+	lines := 0
+	totalRead := 0
+	var lastByte byte
+	for {
+		n, rerr := lr.Read(buf[carryLen:])
+		if n > 0 {
+			totalRead += n
+			lastByte = buf[carryLen+n-1]
+		}
+		data := buf[:carryLen+n]
+		if len(data) > 0 {
+			if bytes.IndexByte(data, 0) >= 0 {
+				return 0
+			}
+			validEnd := len(data)
+			if rerr == nil {
+				validEnd = utf8CompletePrefix(data)
+			}
+			if !utf8.Valid(data[:validEnd]) {
+				return 0
+			}
+			lines += bytes.Count(data[:validEnd], []byte{'\n'})
+			carryLen = len(data) - validEnd
+			if carryLen > 0 {
+				copy(buf[:carryLen], data[validEnd:])
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return 0
+		}
+	}
+	if totalRead == 0 || carryLen > 0 {
+		return 0
+	}
+	if lastByte != '\n' {
+		lines++
+	}
+	return lines
+}
+
+func countLinesParallel(root *os.Root, changes []protocol.Change, indices []int) {
+	if len(indices) == 0 {
+		return
+	}
+	if len(indices) == 1 {
+		buf := make([]byte, countLinesChunkSize+utf8.UTFMax)
+		idx := indices[0]
+		changes[idx].Added = countLinesWithBuf(root, changes[idx].Path, buf)
+		return
+	}
+	workers := min(len(indices), countLinesMaxWorkers)
+	jobs := make(chan int, len(indices))
+	for _, idx := range indices {
+		jobs <- idx
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, countLinesChunkSize+utf8.UTFMax)
+			for idx := range jobs {
+				changes[idx].Added = countLinesWithBuf(root, changes[idx].Path, buf)
+			}
+		}()
+	}
+	wg.Wait()
 }
