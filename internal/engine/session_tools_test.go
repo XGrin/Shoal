@@ -902,7 +902,10 @@ func TestShoalPlanUpdateToolAndSnapshot(t *testing.T) {
 	var sawPlanEvent bool
 	for !sawPlanEvent {
 		select {
-		case ev := <-sub.Events:
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatalf("subscription closed before plan.updated event (evicted=%v)", sub.Evicted())
+			}
 			if ev.Kind == protocol.EventPlanUpdated {
 				var p protocol.Plan
 				if err := json.Unmarshal(ev.Payload, &p); err != nil {
