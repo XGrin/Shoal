@@ -260,6 +260,11 @@ func (s *Store) startTurnTx(
 		}
 		events = append(events, ev)
 	}
+	dismissEvents, err := dismissInterruptedNoticesTx(tx, sess.ID, "", now)
+	if err != nil {
+		return res, nil, false, err
+	}
+	events = append(events, dismissEvents...)
 	lastSeq := events[len(events)-1].Seq
 	if origin.parentTurnID != "" {
 		ev, err := registerSubagentTx(tx, sess, origin.parentTurnID, turn.ID, newTitle, now)

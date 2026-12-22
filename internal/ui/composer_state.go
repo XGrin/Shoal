@@ -674,3 +674,67 @@ func (a *App) resolveApproval(approvalID string, approve bool) {
 	}
 	a.bannerErr.Set("")
 }
+
+func (a *App) continueInterruptedTurn() {
+	key := a.activeKey.Peek()
+	if key.SessionID == "" {
+		return
+	}
+	if a.chatTargetHostPeek().ConnState != client.ConnConnected {
+		return
+	}
+	if a.activeSessionProjectRemovedPeek() {
+		a.notifyToast(projRemovedSendToast[a.lang.Peek()], "error")
+		return
+	}
+	if a.sessionStoppingPeek(key) || a.compose.isSending(key) {
+		return
+	}
+	sess := a.activeSess.Peek()
+	if sess.State != client.SessionIdle || sess.ActiveTurnID != "" {
+		return
+	}
+	a.commitActiveSessionForInteraction()
+	opts := a.composerSendOptions(key.HostID)
+	// Preserve any unsent composer draft text, files, and mentions when resuming.
+	opts.Attachments = nil
+	opts.OnStarted = nil
+	opts.PreserveDraft = true
+	prompt := a.strPeek().ContinuePrompt
+	a.dispatchMessage(key, prompt, "", opts, func(err error) {
+		if err != nil {
+			if a.activeKey.Peek() == key {
+				a.setClientErr(err)
+			}
+			return
+		}
+		if a.activeKey.Peek() == key {
+			a.bannerErr.Set("")
+		}
+		a.unseenSinceScroll.Set(0)
+	})
+}
+
+func (a *App) dismissInterruptedNotice(itemID string) {
+	key := a.activeKey.Peek()
+	if key.SessionID == "" {
+		return
+	}
+	if a.chatTargetHostPeek().ConnState != client.ConnConnected {
+		return
+	}
+	if a.activeSessionProjectRemovedPeek() {
+		return
+	}
+	a.runAsync(func() func() {
+		err := a.client.DismissInterruptedNotice(context.Background(), key, itemID)
+		if err == nil {
+			return nil
+		}
+		return func() {
+			if a.activeKey.Peek() == key {
+				a.setClientErr(err)
+			}
+		}
+	})
+}

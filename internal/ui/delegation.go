@@ -174,7 +174,7 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 		})
 	}
 	pillShiftX := func() float32 {
-		if _, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil); paired {
+		if _, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil || a.pendingInterruptedNotice() != nil); paired {
 			return (metrics.jumpWidth.Get() + composerDockGap) / 2
 		}
 		return 0
