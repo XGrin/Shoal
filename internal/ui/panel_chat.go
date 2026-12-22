@@ -318,6 +318,7 @@ func (l *conversationLane) close() {
 	if l.release != nil {
 		l.release()
 	}
+	l.tab.conversation.resetFindBar()
 	l.tab.conversation.stopRiseGlideTimer()
 }
 
@@ -435,8 +436,10 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 	})
 	myui.Show(a.lane.ready.Get, func() {
 		pane := myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+		a.lanePane = pane
 		p.App.visibleLane = a
 		myui.OnCleanup(func() {
+			a.lanePane = myui.Element{}
 			if p.App.visibleLane == a {
 				p.App.visibleLane = nil
 			}

@@ -118,7 +118,15 @@ func (a *App) transcriptPane(mode layoutMode) {
 				// Full-height virtualized transcript with a floating Zeron-style composer overlay
 				// and soft edge fades so scrolled content glides smoothly behind the composer
 				// rather than stopping at a hard opaque blank band.
-				pane := myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative), s.Overflow(s.Clip))
+				pane := myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative), s.Overflow(s.Clip)).OnKey(func(k myui.KeyEvent) bool {
+					if k.Key == myui.KeyEscape && k.Mods == 0 && !k.Repeat && a.find.open.Peek() {
+						if a.composerEl == nil || !a.composerEl.Valid() || !a.composerEl.Focused() {
+							a.closeFindBar(true)
+							return true
+						}
+					}
+					return false
+				})
 				pane.Children(func() {
 					padX := float32(28)
 					defaultBase := float32(94)
@@ -522,6 +530,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 					).OnScroll(metrics.forwardScroll)
 
 					a.composerView(mode, false, metrics)
+					a.findBarView(mode)
 
 					// Subtle floating "Jump to latest" pill centered above the composer (matching Zeron):
 					// sits dead-center when alone or above an expanded/approval/stacked dock, and pairs
@@ -754,6 +763,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						var revealed myui.Reader[bool]
 						myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
 							md := markdown.Stream(r.text, r.done, a.chatMarkdownOpts())
+							a.attachFindHighlight(md.Element, r.id)
 							revealed = md.Revealed()
 						})
 						a.renderMessageActionStrip(r, false, hovered, revealed, mode)

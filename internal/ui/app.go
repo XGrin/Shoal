@@ -81,6 +81,7 @@ func (a *App) View() {
 		}
 	})
 	myui.OnCleanup(func() {
+		a.cancelFindIndex()
 		a.closeAllPanelSessions()
 		a.flushOrganizations()
 		a.flushSidebar()
@@ -116,6 +117,19 @@ func (a *App) View() {
 	modeMemo := myui.NewMemo(func() layoutMode {
 		return classifyWidth(winSize.Get().Width)
 	})
+	modeWatchReady := false
+	myui.Watch(modeMemo.Get, func(mode, _ layoutMode) {
+		if !modeWatchReady {
+			modeWatchReady = true
+			return
+		}
+		if mode == layoutMobile {
+			a.closeFindBar(false)
+			if lane := a.visibleLane; lane != nil {
+				lane.closeFindBar(false)
+			}
+		}
+	})
 
 	root := myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
@@ -149,6 +163,12 @@ func (a *App) View() {
 		})
 		myui.Shortcut(myui.Cmd, myui.KeyK, func() {
 			a.openSearchPalette()
+		})
+		myui.Shortcut(myui.Cmd, myui.KeyF, func() {
+			if modeMemo.Peek() == layoutMobile {
+				return
+			}
+			a.handleFindShortcut()
 		})
 		// A registered window shortcut consumes the native text event even if
 		// its callback returns early. Let focused editors receive the key.
