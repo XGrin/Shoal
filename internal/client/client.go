@@ -34,6 +34,7 @@ type Client interface {
 	// running turns are stopped asynchronously via CancelTurn (MockClient starts a mock turn immediately).
 	SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error
 	CancelTurn(ctx context.Context, key SessionKey) error
+	DismissInterruptedNotice(ctx context.Context, key SessionKey, itemID string) error
 	ResolveApproval(ctx context.Context, key SessionKey, approvalID string, approve bool) error
 	SaveDraft(key SessionKey, draft string)
 	ClearDraftIfMatch(key SessionKey, expected string) bool

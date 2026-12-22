@@ -287,6 +287,62 @@ func (a *App) pendingApprovalPeek() *transcriptRow {
 	return nil
 }
 
+func isInterruptedStatusNotice(n client.StatusNotice) bool {
+	return n.Interrupted || n.Title == "Turn interrupted"
+}
+
+// pendingInterruptedNotice returns the latest undismissed interrupted-turn notice
+// row when the active session is idle, connected, writable, and no higher-priority
+// approval or project trust dock is shown.
+func (a *App) pendingInterruptedNotice() *transcriptRow {
+	key := a.activeKey.Get()
+	if key.SessionID == "" {
+		return nil
+	}
+	sess := a.activeSess.Get()
+	if sess.State != client.SessionIdle || sess.ActiveTurnID != "" {
+		return nil
+	}
+	if a.messageSending(key) || a.sessionStopping(key) {
+		return nil
+	}
+	if a.chatTargetHost().ConnState != client.ConnConnected {
+		return nil
+	}
+	if a.activeSessionProjectRemoved() {
+		return nil
+	}
+	if a.projectTrustAsk.Get() != (projectTrustAsk{}) || a.pendingApproval() != nil {
+		return nil
+	}
+	rows := a.rows.Get()
+	var latestTurnID string
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r == nil || r.delegation || r.id == "" {
+			continue
+		}
+		if latestTurnID == "" && r.turnID != "" {
+			latestTurnID = r.turnID
+		} else if latestTurnID != "" && r.turnID != "" && r.turnID != latestTurnID {
+			break
+		}
+		if r.kind == client.ItemStatusNotice && r.notice != nil {
+			n := r.notice.Get()
+			if isInterruptedStatusNotice(n) {
+				if n.Dismissed {
+					return nil
+				}
+				return r
+			}
+		}
+		if latestTurnID == "" && (r.kind == client.ItemUserMessage || r.kind == client.ItemAssistantMessage) {
+			break
+		}
+	}
+	return nil
+}
+
 func buildDiffEntry(df client.DiffFile, layoutIdx int) *diffEntry {
 	oldBuf := editor.NewBuffer(df.OldText)
 	newBuf := editor.NewBuffer(df.NewText)

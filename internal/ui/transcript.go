@@ -531,7 +531,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						myui.Row().PassThrough(true).Style(
 							s.Position(s.Absolute),
 							s.Bottom(func() float32 {
-								if _, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil); paired {
+								if _, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil || a.pendingInterruptedNotice() != nil); paired {
 									return metrics.baseHeight.Get() + composerDockGap
 								}
 								return metrics.dockHeight.Get() + composerDockGap
@@ -543,7 +543,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 								dockPill(),
 								s.Gap(5),
 								s.X(func() float32 {
-									if pillW, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil); paired {
+									if pillW, paired := pairedDockPillWidth(mode, metrics, a.pendingApproval() != nil || a.pendingInterruptedNotice() != nil); paired {
 										return -(pillW + composerDockGap) / 2
 									}
 									return 0

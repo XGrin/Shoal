@@ -51,6 +51,7 @@ const (
 	MethodSessionDelete             = "session.delete"
 	MethodTurnStart                 = "turn.start"
 	MethodTurnCancel                = "turn.cancel"
+	MethodTurnDismissInterrupted    = "turn.dismiss_interrupted"
 	MethodApprovalRespond           = "approval.respond"
 	MethodSessionSubscribe          = "session.subscribe"
 	MethodSessionUnsubscribe        = "session.unsubscribe"
@@ -714,6 +715,8 @@ type NoticePayload struct {
 	Title            string   `json:"title"`
 	Detail           string   `json:"detail,omitempty"`
 	IsError          bool     `json:"is_error,omitempty"`
+	Interrupted      bool     `json:"interrupted,omitempty"`
+	Dismissed        bool     `json:"dismissed,omitempty"`
 	ChildSessionID   string   `json:"child_session_id,omitempty"`
 	DelegationResult string   `json:"delegation_result,omitempty"`
 }
@@ -901,6 +904,11 @@ type TurnCancelParams struct {
 type TurnCancelResult struct {
 	TurnID string    `json:"turn_id"`
 	State  TurnState `json:"state"`
+}
+
+type TurnDismissInterruptedParams struct {
+	SessionID string `json:"session_id"`
+	ItemID    string `json:"item_id,omitempty"`
 }
 
 type ApprovalRespondParams struct {

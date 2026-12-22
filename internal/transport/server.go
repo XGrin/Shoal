@@ -1285,6 +1285,18 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendResult(reqID, res)
 		})
 
+	case protocol.MethodTurnDismissInterrupted:
+		var p protocol.TurnDismissInterruptedParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.SessionID == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid turn.dismiss_interrupted params")
+			return
+		}
+		if err := c.srv.eng.DismissInterruptedNotice(c.ctx, p.SessionID, p.ItemID); err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, struct{}{})
+
 	case protocol.MethodTurnCancel:
 		var p protocol.TurnCancelParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {

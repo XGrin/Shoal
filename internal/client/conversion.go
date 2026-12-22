@@ -144,6 +144,8 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 				Title:           np.Title,
 				Detail:          np.Detail,
 				IsError:         np.IsError,
+				Interrupted:     np.Interrupted,
+				Dismissed:       np.Dismissed,
 			}
 		}
 	}

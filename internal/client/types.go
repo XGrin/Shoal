@@ -242,6 +242,8 @@ type StatusNotice struct {
 	Title           string
 	Detail          string
 	IsError         bool
+	Interrupted     bool
+	Dismissed       bool
 	ChildSessionID  string
 }
 

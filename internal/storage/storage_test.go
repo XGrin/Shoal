@@ -975,6 +975,143 @@ func TestSessionSnapshotAndTerminalEventsCarryTurnTimings(t *testing.T) {
 	}
 }
 
+func TestInterruptedNoticeRecoveryAndDismissal(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "interrupted-recovery.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	ws, err := st.AddWorkspace("proj", t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := st.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Title:       "Recovery test",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, _, _, _, err := st.StartUserTurn("c1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-1",
+		Input:     protocol.TurnInput{Text: "first turn"},
+	}); err != nil {
+		t.Fatalf("StartUserTurn 1: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	st2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+
+	recovered, err := st2.RecoverInterruptedOnStartup()
+	if err != nil || recovered != 1 {
+		t.Fatalf("RecoverInterruptedOnStartup: count=%d err=%v", recovered, err)
+	}
+
+	findInterruptedNotice := func(s *Store) (protocol.Item, protocol.NoticePayload) {
+		t.Helper()
+		snap, err := s.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID, ItemLimit: 50})
+		if err != nil {
+			t.Fatalf("GetSessionSnapshot: %v", err)
+		}
+		for i := len(snap.Items) - 1; i >= 0; i-- {
+			it := snap.Items[i]
+			if it.Kind != protocol.ItemStatusNotice {
+				continue
+			}
+			var np protocol.NoticePayload
+			if err := json.Unmarshal(it.Payload, &np); err != nil {
+				t.Fatalf("unmarshal notice: %v", err)
+			}
+			if np.Title == "Turn interrupted" || np.Interrupted {
+				return it, np
+			}
+		}
+		t.Fatalf("interrupted notice not found in snapshot items: %+v", snap.Items)
+		return protocol.Item{}, protocol.NoticePayload{}
+	}
+
+	noticeItem, notice := findInterruptedNotice(st2)
+	if !notice.Interrupted || notice.Dismissed {
+		t.Fatalf("expected Interrupted=true Dismissed=false after startup recovery, got %+v", notice)
+	}
+
+	// Dismissing persists Dismissed=true and emits EventSessionUpdated.
+	dismissEvs, err := st2.DismissInterruptedNotice(sess.ID, noticeItem.ID)
+	if err != nil {
+		t.Fatalf("DismissInterruptedNotice: %v", err)
+	}
+	if len(dismissEvs) != 1 || dismissEvs[0].Kind != protocol.EventSessionUpdated || dismissEvs[0].ItemID != noticeItem.ID {
+		t.Fatalf("unexpected dismiss events: %+v", dismissEvs)
+	}
+	_, reloaded := findInterruptedNotice(st2)
+	if !reloaded.Interrupted || !reloaded.Dismissed {
+		t.Fatalf("expected persisted Interrupted=true Dismissed=true, got %+v", reloaded)
+	}
+
+	// Repeated dismissal is idempotent.
+	againEvs, err := st2.DismissInterruptedNotice(sess.ID, noticeItem.ID)
+	if err != nil || len(againEvs) != 0 {
+		t.Fatalf("expected idempotent empty dismiss, got evs=%+v err=%v", againEvs, err)
+	}
+
+	// Starting a new user turn automatically dismisses any open interrupted notice (including legacy rows).
+	res2, _, _, _, err := st2.StartUserTurn("c1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-2",
+		Input:     protocol.TurnInput{Text: "second turn"},
+	})
+	if err != nil {
+		t.Fatalf("StartUserTurn 2: %v", err)
+	}
+	// Simulate crash + restart recovery on turn 2.
+	if _, err := st2.RecoverInterruptedOnStartup(); err != nil {
+		t.Fatalf("RecoverInterruptedOnStartup 2: %v", err)
+	}
+	notice2, np2 := findInterruptedNotice(st2)
+	if notice2.TurnID != res2.Turn.ID || !np2.Interrupted || np2.Dismissed {
+		t.Fatalf("expected undismissed interrupted notice for turn 2, got item=%+v notice=%+v", notice2, np2)
+	}
+	// Strip Interrupted flag directly in SQLite to simulate a legacy notice row.
+	legacyPayload, _ := json.Marshal(protocol.NoticePayload{
+		Title:   "Turn interrupted",
+		Detail:  "Engine restarted while this turn was active.",
+		IsError: true,
+	})
+	if _, err := st2.db.Exec(`UPDATE items SET payload = ? WHERE id = ?`, string(legacyPayload), notice2.ID); err != nil {
+		t.Fatalf("rewrite legacy payload: %v", err)
+	}
+
+	_, _, startEvs, _, err := st2.StartUserTurn("c1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-3",
+		Input:     protocol.TurnInput{Text: "continue"},
+	})
+	if err != nil {
+		t.Fatalf("StartUserTurn 3: %v", err)
+	}
+	sawDismissEvent := false
+	for _, ev := range startEvs {
+		if ev.Kind == protocol.EventSessionUpdated && ev.ItemID == notice2.ID {
+			sawDismissEvent = true
+		}
+	}
+	if !sawDismissEvent {
+		t.Fatalf("expected EventSessionUpdated dismissing legacy notice %s in StartUserTurn events: %+v", notice2.ID, startEvs)
+	}
+	_, afterNewTurn := findInterruptedNotice(st2)
+	if !afterNewTurn.Interrupted || !afterNewTurn.Dismissed {
+		t.Fatalf("expected legacy notice auto-dismissed on new turn, got %+v", afterNewTurn)
+	}
+}
+
 func TestListSessionLocationRefsByCWDs(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "engine.db"))
 	if err != nil {

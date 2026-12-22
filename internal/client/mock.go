@@ -635,6 +635,14 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 		Streaming: true,
 		CreatedAt: now,
 	}
+	var dismissed []Item
+	for _, it := range m.items[key] {
+		if it.Kind == ItemStatusNotice && it.Notice != nil && (it.Notice.Interrupted || it.Notice.Title == "Turn interrupted") && !it.Notice.Dismissed {
+			it.Notice.Interrupted = true
+			it.Notice.Dismissed = true
+			dismissed = append(dismissed, cloneItem(it))
+		}
+	}
 	m.items[key] = append(m.items[key], userItem, toolItem, replyItem)
 
 	turnCtx, cancel := context.WithCancel(context.Background())
@@ -653,6 +661,10 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 	}
 
 	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sessCopy})
+	for i := range dismissed {
+		cp := dismissed[i]
+		m.emit(Event{Kind: EventItemCompleted, HostID: key.HostID, SessionID: key.SessionID, ItemID: cp.ID, Item: &cp})
+	}
 	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: userCopy.ID, Item: &userCopy})
 	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: toolCopy.ID, Item: &toolCopy})
 	m.emit(Event{Kind: EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, ItemID: replyCopy.ID, Item: &replyCopy})
@@ -851,6 +863,43 @@ func (m *MockClient) CancelTurn(_ context.Context, key SessionKey) error {
 	m.mu.Unlock()
 	if ok {
 		cancel()
+	}
+	return nil
+}
+
+func (m *MockClient) DismissInterruptedNotice(_ context.Context, key SessionKey, itemID string) error {
+	m.mu.Lock()
+	host, ok := m.hostLocked(key.HostID)
+	if !ok {
+		m.mu.Unlock()
+		return ErrHostNotFound
+	}
+	if host.ConnState != ConnConnected {
+		m.mu.Unlock()
+		return ErrHostOffline
+	}
+	if _, ok := m.sessions[key]; !ok {
+		m.mu.Unlock()
+		return ErrSessionNotFound
+	}
+	var updated []Item
+	for _, it := range m.items[key] {
+		if it.Kind != ItemStatusNotice || it.Notice == nil {
+			continue
+		}
+		if itemID != "" && it.ID != itemID {
+			continue
+		}
+		if (it.Notice.Interrupted || it.Notice.Title == "Turn interrupted") && !it.Notice.Dismissed {
+			it.Notice.Interrupted = true
+			it.Notice.Dismissed = true
+			updated = append(updated, cloneItem(it))
+		}
+	}
+	m.mu.Unlock()
+	for i := range updated {
+		cp := updated[i]
+		m.emit(Event{Kind: EventItemCompleted, HostID: key.HostID, SessionID: key.SessionID, ItemID: cp.ID, Item: &cp})
 	}
 	return nil
 }

@@ -406,6 +406,10 @@ func (c *Client) CancelTurn(ctx context.Context, params protocol.TurnCancelParam
 	return out, err
 }
 
+func (c *Client) DismissInterruptedNotice(ctx context.Context, params protocol.TurnDismissInterruptedParams) error {
+	return c.Call(ctx, protocol.MethodTurnDismissInterrupted, params, nil)
+}
+
 func (c *Client) RespondApproval(ctx context.Context, params protocol.ApprovalRespondParams) (protocol.ApprovalRespondResult, error) {
 	var out protocol.ApprovalRespondResult
 	err := c.Call(ctx, protocol.MethodApprovalRespond, params, &out)
