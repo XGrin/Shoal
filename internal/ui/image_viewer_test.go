@@ -446,9 +446,10 @@ func TestReplyPictureThatCannotShowSaysWhy(t *testing.T) {
 	waitForUI(t, tt, 3*time.Second, "reasons where the pictures would show", func() bool {
 		return tt.HasText(tooBig) && tt.HasText(noFormat)
 	})
-	if info, ok := tt.AccessByRole(myui.RoleImage, "Fine"); !ok || sampleImageCenter(tt, 1400, info) != viewerRed {
-		t.Fatal("the picture that loads does not show")
-	}
+	waitForUI(t, tt, 3*time.Second, "the picture that loads to show", func() bool {
+		info, ok := tt.AccessByRole(myui.RoleImage, "Fine")
+		return ok && info.Bounds.W > 0 && sampleImageCenter(tt, 1400, info) == viewerRed
+	})
 	// The viewer says it at length, with the file locatable.
 	if info, ok := tt.AccessByRole(myui.RoleImage, tooBig); !ok {
 		t.Fatalf("no placeholder labelled %q", tooBig)
