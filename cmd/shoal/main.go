@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -41,7 +42,7 @@ func main() {
 	})
 
 	opts := shoalui.Options{
-		AppVersion:    "0.1.0",
+		AppVersion:    resolveAppVersion(mygo.App.Version(), mainModuleVersion()),
 		Theme:         parseTheme(*themeFlag),
 		Lang:          parseLang(*langFlag),
 		OnThemeChange: applyNativeTheme,
@@ -143,6 +144,23 @@ func applyNativeTheme(mode shoalui.ThemeMode) {
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
+}
+
+func mainModuleVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return bi.Main.Version
+	}
+	return ""
+}
+
+func resolveAppVersion(bundleVersion, moduleVersion string) string {
+	if v := strings.TrimSpace(bundleVersion); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(moduleVersion); v != "" && v != "(devel)" {
+		return v
+	}
+	return ""
 }
 
 func parseTheme(v string) shoalui.ThemeMode {

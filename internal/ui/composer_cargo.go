@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -52,10 +54,11 @@ func sendFingerprint(text string, opts client.SendOptions) [32]byte {
 }
 
 type queuedMessage struct {
-	id    uint64
-	chats []chatMention
-	text  string
-	opts  client.SendOptions
+	id        uint64
+	chats     []chatMention
+	text      string
+	filePaths []string
+	opts      client.SendOptions
 }
 
 // queueWait is how the head of a session's queue waits to go out.
@@ -67,16 +70,27 @@ const (
 	queueInterrupting                  // a "Send now" cancel is in flight; whatever is queued goes out at the turn boundary it brings
 )
 
+type sentTurnAttachments struct {
+	key    client.SessionKey
+	turnID string
+	files  []protocol.Attachment
+	paths  []string
+}
+
 type composerShared struct {
-	pictures      *myui.Signal[[]*sentPictures]
-	queues        map[client.SessionKey][]queuedMessage
-	revision      *myui.Signal[int]
-	waiting       map[client.SessionKey]queueWait
-	sending       map[client.SessionKey]string
-	retrySends    map[client.SessionKey]sendRequest
-	pendingGitHub map[client.SessionKey]string
-	nextQID       uint64
-	thumbCache    map[thumbKey]*myui.Bitmap
+	pictures            *myui.Signal[[]*sentPictures]
+	queues              map[client.SessionKey][]queuedMessage
+	revision            *myui.Signal[int]
+	waiting             map[client.SessionKey]queueWait
+	sending             map[client.SessionKey]string
+	retrySends          map[client.SessionKey]sendRequest
+	pendingGitHub       map[client.SessionKey]string
+	pendingPermissions  map[client.SessionKey]client.PermissionMode
+	resolvedPermissions map[client.SessionKey]client.PermissionMode
+	pendingPermRev      *myui.Signal[int]
+	sentAttachments     []*sentTurnAttachments
+	nextQID             uint64
+	thumbCache          map[thumbKey]*myui.Bitmap
 }
 
 // thumbKey identifies a decoded picture by its bytes and the longer side its
@@ -86,34 +100,53 @@ type thumbKey struct {
 	maxSide int
 }
 
+type pendingRefill struct {
+	gen     uint64
+	hadText bool
+	cancel  context.CancelFunc
+}
+
 type composerState struct {
 	*composerShared
 	chats         *myui.Signal[[]chatMention]
 	savedChats    map[client.SessionKey][]chatMention
 	files         *myui.Signal[[]protocol.Attachment]
+	filePaths     []string
 	saved         map[client.SessionKey][]protocol.Attachment
+	savedPaths    map[client.SessionKey][]string
 	savedText     map[client.SessionKey]string
 	draftRevision *myui.Signal[int]
+	refills       map[client.SessionKey]*pendingRefill
+	refillNotices map[client.SessionKey]string
+	refillRev     *myui.Signal[int]
+	refillSeq     uint64
 }
 
 func newComposerState() composerState {
 	return composerState{
 		composerShared: &composerShared{
-			pictures:      myui.NewSignalFunc[[]*sentPictures](nil, nil),
-			queues:        make(map[client.SessionKey][]queuedMessage),
-			revision:      myui.NewSignal(0),
-			waiting:       make(map[client.SessionKey]queueWait),
-			sending:       make(map[client.SessionKey]string),
-			retrySends:    make(map[client.SessionKey]sendRequest),
-			pendingGitHub: make(map[client.SessionKey]string),
-			thumbCache:    make(map[thumbKey]*myui.Bitmap),
+			pictures:            myui.NewSignalFunc[[]*sentPictures](nil, nil),
+			queues:              make(map[client.SessionKey][]queuedMessage),
+			revision:            myui.NewSignal(0),
+			waiting:             make(map[client.SessionKey]queueWait),
+			sending:             make(map[client.SessionKey]string),
+			retrySends:          make(map[client.SessionKey]sendRequest),
+			pendingGitHub:       make(map[client.SessionKey]string),
+			pendingPermissions:  make(map[client.SessionKey]client.PermissionMode),
+			resolvedPermissions: make(map[client.SessionKey]client.PermissionMode),
+			pendingPermRev:      myui.NewSignal(0),
+			thumbCache:          make(map[thumbKey]*myui.Bitmap),
 		},
 		chats:         myui.NewSignalFunc[[]chatMention](nil, nil),
 		savedChats:    make(map[client.SessionKey][]chatMention),
 		files:         myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
 		saved:         make(map[client.SessionKey][]protocol.Attachment),
+		savedPaths:    make(map[client.SessionKey][]string),
 		savedText:     make(map[client.SessionKey]string),
 		draftRevision: myui.NewSignal(0),
+		refills:       make(map[client.SessionKey]*pendingRefill),
+		refillNotices: make(map[client.SessionKey]string),
+		refillRev:     myui.NewSignal(0),
 	}
 }
 
@@ -174,6 +207,161 @@ func (c *composerState) setSavedText(key client.SessionKey, text string) {
 	c.bumpDraftRevision()
 }
 
+func (c *composerState) currentFilePaths() []string {
+	files := c.files.Peek()
+	if len(files) == 0 {
+		return nil
+	}
+	if len(c.filePaths) == len(files) {
+		return slices.Clone(c.filePaths)
+	}
+	return make([]string, len(files))
+}
+
+func (c *composerState) setFiles(files []protocol.Attachment, paths []string) {
+	if len(files) == 0 {
+		c.filePaths = nil
+		c.files.Set(nil)
+		return
+	}
+	if len(paths) == len(files) {
+		c.filePaths = slices.Clone(paths)
+	} else {
+		c.filePaths = make([]string, len(files))
+	}
+	c.files.Set(files)
+}
+
+func (c *composerState) appendFiles(added []protocol.Attachment, paths []string) error {
+	if len(added) == 0 {
+		return nil
+	}
+	curFiles := c.files.Peek()
+	curPaths := c.currentFilePaths()
+	nextFiles := append(slices.Clone(curFiles), added...)
+	if err := protocol.ValidateAttachments(nextFiles); err != nil {
+		return err
+	}
+	addedPaths := make([]string, len(added))
+	if len(paths) == len(added) {
+		copy(addedPaths, paths)
+	}
+	c.filePaths = append(curPaths, addedPaths...)
+	c.files.Set(nextFiles)
+	return nil
+}
+
+func (c *composerState) removeFileAt(i int) {
+	files := c.files.Peek()
+	if i < 0 || i >= len(files) {
+		return
+	}
+	paths := c.currentFilePaths()
+	c.filePaths = slices.Delete(paths, i, i+1)
+	c.files.Set(slices.Delete(slices.Clone(files), i, i+1))
+}
+
+func (c *composerState) appendSavedFiles(key client.SessionKey, added []protocol.Attachment, paths []string) error {
+	if key.SessionID == "" || len(added) == 0 {
+		return nil
+	}
+	curFiles := c.saved[key]
+	curPaths := c.savedPaths[key]
+	if len(curPaths) != len(curFiles) {
+		curPaths = make([]string, len(curFiles))
+	} else {
+		curPaths = slices.Clone(curPaths)
+	}
+	nextFiles := append(slices.Clone(curFiles), added...)
+	if err := protocol.ValidateAttachments(nextFiles); err != nil {
+		return err
+	}
+	addedPaths := make([]string, len(added))
+	if len(paths) == len(added) {
+		copy(addedPaths, paths)
+	}
+	c.saved[key] = nextFiles
+	c.savedPaths[key] = append(curPaths, addedPaths...)
+	c.bumpDraftRevision()
+	return nil
+}
+
+func (c *composerState) bumpRefillRev() {
+	c.refillRev.Set(c.refillRev.Peek() + 1)
+}
+
+func (c *composerState) isRefilling(key client.SessionKey) bool {
+	c.refillRev.Get()
+	return key.SessionID != "" && c.refills[key] != nil
+}
+
+func (c *composerState) isRefillingPeek(key client.SessionKey) bool {
+	return key.SessionID != "" && c.refills[key] != nil
+}
+
+func (c *composerState) beginRefill(key client.SessionKey, hadText bool, cancel context.CancelFunc) uint64 {
+	if old := c.refills[key]; old != nil && old.cancel != nil {
+		old.cancel()
+	}
+	delete(c.refillNotices, key)
+	c.refillSeq++
+	gen := c.refillSeq
+	c.refills[key] = &pendingRefill{gen: gen, hadText: hadText, cancel: cancel}
+	c.bumpRefillRev()
+	return gen
+}
+
+func (c *composerState) finishRefill(key client.SessionKey, gen uint64) bool {
+	pr := c.refills[key]
+	if pr == nil || pr.gen != gen {
+		return false
+	}
+	delete(c.refills, key)
+	c.bumpRefillRev()
+	return true
+}
+
+func (c *composerState) cancelRefill(key client.SessionKey) {
+	delete(c.refillNotices, key)
+	pr := c.refills[key]
+	if pr == nil {
+		return
+	}
+	if pr.cancel != nil {
+		pr.cancel()
+	}
+	delete(c.refills, key)
+	c.bumpRefillRev()
+}
+
+func (c *composerState) cancelRefillIfCleared(key client.SessionKey, draft string, hasFilesOrChats bool) {
+	pr := c.refills[key]
+	if pr == nil || !pr.hadText || strings.TrimSpace(draft) != "" || hasFilesOrChats {
+		return
+	}
+	c.cancelRefill(key)
+}
+
+func (c *composerState) cancelAllRefills() {
+	clear(c.refillNotices)
+	if len(c.refills) == 0 {
+		return
+	}
+	for k, pr := range c.refills {
+		if pr != nil && pr.cancel != nil {
+			pr.cancel()
+		}
+		delete(c.refills, k)
+	}
+	c.bumpRefillRev()
+}
+
+func (c *composerState) takeRefillNotice(key client.SessionKey) string {
+	msg := c.refillNotices[key]
+	delete(c.refillNotices, key)
+	return msg
+}
+
 func (c *composerState) switchDraft(prev, next client.SessionKey) {
 	if prev == next && prev.SessionID != "" {
 		return
@@ -189,9 +377,11 @@ func (c *composerState) switchDraft(prev, next client.SessionKey) {
 		}
 		if files := c.files.Peek(); len(files) > 0 {
 			c.saved[prev] = files
+			c.savedPaths[prev] = c.currentFilePaths()
 			changed = true
 		} else if _, ok := c.saved[prev]; ok {
 			delete(c.saved, prev)
+			delete(c.savedPaths, prev)
 			changed = true
 		}
 	}
@@ -203,11 +393,74 @@ func (c *composerState) switchDraft(prev, next client.SessionKey) {
 	}
 	c.chats.Set(c.savedChats[next])
 	delete(c.savedChats, next)
-	c.files.Set(c.saved[next])
+	c.setFiles(c.saved[next], c.savedPaths[next])
 	delete(c.saved, next)
+	delete(c.savedPaths, next)
 	if changed {
 		c.bumpDraftRevision()
 	}
+}
+
+func (c *composerState) pendingPermission(key client.SessionKey) client.PermissionMode {
+	c.pendingPermRev.Get()
+	return c.pendingPermissions[key]
+}
+
+func (c *composerState) pendingPermissionPeek(key client.SessionKey) client.PermissionMode {
+	return c.pendingPermissions[key]
+}
+
+func (c *composerState) setPendingPermission(key client.SessionKey, mode client.PermissionMode) {
+	if key.SessionID == "" {
+		return
+	}
+	delete(c.resolvedPermissions, key)
+	cur, ok := c.pendingPermissions[key]
+	if mode == "" {
+		if !ok {
+			return
+		}
+		delete(c.pendingPermissions, key)
+	} else {
+		if ok && cur == mode {
+			return
+		}
+		c.pendingPermissions[key] = mode
+	}
+	c.pendingPermRev.Set(c.pendingPermRev.Peek() + 1)
+}
+
+func (c *composerState) rememberSentAttachments(key client.SessionKey, turnID string, files []protocol.Attachment, paths []string) {
+	if key.SessionID == "" || turnID == "" || len(files) == 0 {
+		return
+	}
+	rec := &sentTurnAttachments{
+		key:    key,
+		turnID: turnID,
+		files:  slices.Clone(files),
+		paths:  slices.Clone(paths),
+	}
+	next := make([]*sentTurnAttachments, 0, min(len(c.sentAttachments)+1, 32))
+	next = append(next, rec)
+	for _, old := range c.sentAttachments {
+		if old.key == key && old.turnID == turnID {
+			continue
+		}
+		if len(next) >= 32 {
+			break
+		}
+		next = append(next, old)
+	}
+	c.sentAttachments = next
+}
+
+func (c *composerState) sentAttachmentsFor(key client.SessionKey, turnID string) *sentTurnAttachments {
+	for _, rec := range c.sentAttachments {
+		if rec.key == key && (turnID == "" || rec.turnID == turnID) {
+			return rec
+		}
+	}
+	return nil
 }
 
 func (c *composerState) purgeSession(key client.SessionKey) {
@@ -215,17 +468,26 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	_, hadFiles := c.saved[key]
 	_, hadChats := c.savedChats[key]
 	_, hadText := c.savedText[key]
+	_, hadPendingPerm := c.pendingPermissions[key]
 	delete(c.queues, key)
 	delete(c.waiting, key)
 	delete(c.sending, key)
 	delete(c.pendingGitHub, key)
+	delete(c.pendingPermissions, key)
+	delete(c.resolvedPermissions, key)
 	delete(c.retrySends, key)
 	delete(c.saved, key)
+	delete(c.savedPaths, key)
 	delete(c.savedChats, key)
 	delete(c.savedText, key)
+	c.cancelRefill(key)
+	c.sentAttachments = slices.DeleteFunc(c.sentAttachments, func(r *sentTurnAttachments) bool { return r.key == key })
 	c.forgetPictures(func(k client.SessionKey) bool { return k == key })
 	if hadQueue {
 		c.revision.Set(c.revision.Peek() + 1)
+	}
+	if hadPendingPerm {
+		c.pendingPermRev.Set(c.pendingPermRev.Peek() + 1)
 	}
 	if hadFiles || hadChats || hadText {
 		c.bumpDraftRevision()
@@ -238,6 +500,7 @@ func (c *composerState) purgeHost(hostID string) {
 
 func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	c.forgetPictures(func(k client.SessionKey) bool { return k.HostID == hostID && !live[k.SessionID] })
+	c.sentAttachments = slices.DeleteFunc(c.sentAttachments, func(r *sentTurnAttachments) bool { return r.key.HostID == hostID && !live[r.key.SessionID] })
 	changed := false
 	draftChanged := false
 	for k := range c.queues {
@@ -261,6 +524,36 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 			delete(c.pendingGitHub, k)
 		}
 	}
+	pendingPermChanged := false
+	for k := range c.pendingPermissions {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.pendingPermissions, k)
+			pendingPermChanged = true
+		}
+	}
+	for k := range c.resolvedPermissions {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.resolvedPermissions, k)
+		}
+	}
+	refillChanged := false
+	for k, pr := range c.refills {
+		if k.HostID == hostID && !live[k.SessionID] {
+			if pr != nil && pr.cancel != nil {
+				pr.cancel()
+			}
+			delete(c.refills, k)
+			refillChanged = true
+		}
+	}
+	for k := range c.refillNotices {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.refillNotices, k)
+		}
+	}
+	if refillChanged {
+		c.bumpRefillRev()
+	}
 	for k := range c.retrySends {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.retrySends, k)
@@ -269,7 +562,13 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	for k := range c.saved {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.saved, k)
+			delete(c.savedPaths, k)
 			draftChanged = true
+		}
+	}
+	for k := range c.savedPaths {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.savedPaths, k)
 		}
 	}
 	for k := range c.savedChats {
@@ -286,6 +585,9 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	}
 	if changed {
 		c.revision.Set(c.revision.Peek() + 1)
+	}
+	if pendingPermChanged {
+		c.pendingPermRev.Set(c.pendingPermRev.Peek() + 1)
 	}
 	if draftChanged {
 		c.bumpDraftRevision()
@@ -340,12 +642,10 @@ func (a *App) addFiles(paths []string) {
 			a.setClientErr(err)
 			return
 		}
-		files := append(slices.Clone(a.compose.files.Peek()), loaded...)
-		if err := protocol.ValidateAttachments(files); err != nil {
+		if err := a.compose.appendFiles(loaded, paths); err != nil {
 			a.setClientErr(err)
 			return
 		}
-		a.compose.files.Set(files)
 	}
 	if a.ctx == nil {
 		loaded, err := readAttachmentFiles(paths)
@@ -387,14 +687,161 @@ func (a *App) pickAttachments() {
 				a.setClientErr(loadErr)
 				return
 			}
-			files := append(slices.Clone(a.compose.files.Peek()), loaded...)
-			if err := protocol.ValidateAttachments(files); err != nil {
+			if err := a.compose.appendFiles(loaded, paths); err != nil {
 				a.setClientErr(err)
 				return
 			}
-			a.compose.files.Set(files)
 		})
 	}()
+}
+
+func missingAttachmentsToast(lang Lang, count int) string {
+	if lang == LangEN {
+		if count == 1 {
+			return "1 attachment is no longer available and could not be restored"
+		}
+		return fmt.Sprintf("%d attachments are no longer available and could not be restored", count)
+	}
+	return fmt.Sprintf("有 %d 个附件已不在，未能放回", count)
+}
+
+func (a *App) activeRefilling() bool {
+	return a.compose.isRefilling(a.activeKey.Get())
+}
+
+func (a *App) refillTurnAttachments(key client.SessionKey, turnID string, names []string, hadText bool) {
+	if len(names) == 0 || key.SessionID == "" {
+		return
+	}
+	rec := a.compose.sentAttachmentsFor(key, turnID)
+	reader, hasReader := a.client.(client.AttachmentReader)
+	namesCopy := slices.Clone(names)
+	refillCtx, cancel := context.WithCancel(context.Background())
+	gen := a.compose.beginRefill(key, hadText, cancel)
+
+	a.runAsync(func() func() {
+		defer cancel()
+		type refillEntry struct {
+			path string
+			file *protocol.Attachment
+		}
+		var entries []refillEntry
+		var diskPaths []string
+		missing := 0
+		for i := range namesCopy {
+			if refillCtx.Err() != nil {
+				return nil
+			}
+			// Only check local files that were selected on this device for this turn;
+			// transcript attachment names are never interpreted as local filesystem paths.
+			if rec != nil && i < len(rec.paths) && rec.paths[i] != "" {
+				path := rec.paths[i]
+				info, err := os.Stat(path)
+				if err != nil || !info.Mode().IsRegular() {
+					missing++
+					continue
+				}
+				diskPaths = append(diskPaths, path)
+				entries = append(entries, refillEntry{path: path})
+				continue
+			}
+			if rec != nil && i < len(rec.files) {
+				f := rec.files[i]
+				entries = append(entries, refillEntry{file: &f})
+				continue
+			}
+			if hasReader && turnID != "" {
+				readCtx, readCancel := context.WithTimeout(refillCtx, 10*time.Second)
+				f, err := reader.ReadAttachment(readCtx, key, turnID, i)
+				readCancel()
+				if refillCtx.Err() != nil {
+					return nil
+				}
+				if err != nil {
+					missing++
+					continue
+				}
+				entries = append(entries, refillEntry{file: &f})
+				continue
+			}
+			missing++
+		}
+
+		var diskLoaded []protocol.Attachment
+		var loadErr error
+		if len(diskPaths) > 0 && refillCtx.Err() == nil {
+			diskLoaded, loadErr = readAttachmentFiles(diskPaths)
+		}
+
+		var restored []protocol.Attachment
+		var restoredPaths []string
+		if loadErr == nil && len(entries) > 0 && refillCtx.Err() == nil {
+			diskIdx := 0
+			restored = make([]protocol.Attachment, 0, len(entries))
+			restoredPaths = make([]string, 0, len(entries))
+			for _, ent := range entries {
+				if ent.file != nil {
+					restored = append(restored, *ent.file)
+					restoredPaths = append(restoredPaths, "")
+				} else if diskIdx < len(diskLoaded) {
+					restored = append(restored, diskLoaded[diskIdx])
+					restoredPaths = append(restoredPaths, ent.path)
+					diskIdx++
+				}
+			}
+		}
+
+		return func() {
+			pr := a.compose.refills[key]
+			if pr == nil || pr.gen != gen {
+				return
+			}
+			isActive := key == a.activeKey.Peek()
+			var curDraft string
+			var hasFilesOrChats bool
+			if isActive {
+				curDraft = a.draft.Peek()
+				hasFilesOrChats = len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0
+			} else {
+				if saved, ok := a.compose.savedText[key]; ok {
+					curDraft = saved
+				} else if sess, ok := a.sessionSnapshot(key); ok {
+					curDraft = sess.Draft
+				}
+				hasFilesOrChats = len(a.compose.saved[key]) > 0 || len(a.compose.savedChats[key]) > 0
+			}
+			if pr.hadText && strings.TrimSpace(curDraft) == "" && !hasFilesOrChats {
+				a.compose.cancelRefill(key)
+				return
+			}
+			if !a.compose.finishRefill(key, gen) {
+				return
+			}
+			if loadErr != nil {
+				if isActive {
+					a.setClientErr(loadErr)
+				} else {
+					a.compose.refillNotices[key] = formatClientErr(a.strPeek(), loadErr)
+				}
+			} else if len(restored) > 0 {
+				if isActive {
+					if err := a.compose.appendFiles(restored, restoredPaths); err != nil {
+						a.setClientErr(err)
+					}
+				} else if err := a.compose.appendSavedFiles(key, restored, restoredPaths); err != nil {
+					a.compose.refillNotices[key] = formatClientErr(a.strPeek(), err)
+				}
+			}
+			if missing > 0 {
+				msg := missingAttachmentsToast(a.lang.Peek(), missing)
+				if isActive {
+					a.notifyToast(msg, "warning")
+				} else {
+					a.compose.refillNotices[key] = msg
+				}
+			}
+		}
+	})
 }
 
 // cachedThumb decodes data once, to a bitmap whose longer side is at most
@@ -441,7 +888,7 @@ func (a *App) cargoView() {
 					}
 				}
 				for i, f := range files {
-					remove := func() { a.compose.files.Set(slices.Delete(slices.Clone(files), i, i+1)) }
+					remove := func() { a.compose.removeFileAt(i) }
 					label := [2]string{"移除 ", "Remove "}[lang] + f.Name
 					if isPicture(f) {
 						if bm := a.compose.cachedThumb(f.Data, 0); bm != nil {
@@ -505,6 +952,12 @@ func (a *App) advanceQueue(sess client.Session) {
 	if a.compose.waiting[key] == queueInterrupting {
 		a.compose.setWaiting(key, queueAfterTurn)
 	}
+	// Apply any pending permission mode when a turn ends before dispatching the next queued message.
+	if sess.ActiveTurnID == "" && a.compose.pendingPermissionPeek(key) != "" {
+		if resolved, ok := a.applyPendingPermission(key, sess, key == a.activeKey.Peek()); ok {
+			sess.PermissionMode = resolved
+		}
+	}
 	if len(a.compose.queues[key]) == 0 {
 		a.compose.setWaiting(key, queueHeld)
 		return
@@ -514,17 +967,61 @@ func (a *App) advanceQueue(sess client.Session) {
 	}
 	a.compose.setWaiting(key, queueHeld)
 	if sess.State == client.SessionIdle || sess.State == client.SessionWaitingSubagents {
-		a.sendQueued(key)
+		a.sendQueuedFor(key, sess)
 	}
 }
 
 func (a *App) sendQueued(key client.SessionKey) {
+	sess, _ := a.sessionSnapshot(key)
+	a.sendQueuedFor(key, sess)
+}
+
+func (a *App) laneAppForSession(key client.SessionKey) *App {
+	if key.SessionID == "" {
+		return nil
+	}
+	shell := a.shellApp()
+	for _, st := range shell.panelSessions {
+		if st == nil {
+			continue
+		}
+		for _, tab := range st.tabs.Peek() {
+			if tab.conversation != nil && tab.conversation.activeKey.Peek() == key {
+				return tab.conversation
+			}
+		}
+	}
+	return nil
+}
+
+func (a *App) sendQueuedFor(key client.SessionKey, sess client.Session) {
 	q := a.compose.queues[key]
 	if len(q) == 0 || a.compose.isSending(key) {
 		return
 	}
 	queuedID := q[0].id
 	text, opts := prepareChats(key.HostID, q[0].text, q[0].chats, q[0].opts)
+	host := a.hostByIDPeek(key.HostID)
+	prov := opts.Provider
+	if prov == "" {
+		prov = sess.Provider
+	}
+	var rawPerm client.PermissionMode
+	if key == a.activeKey.Peek() {
+		rawPerm = client.PermissionMode(a.permission.Peek())
+	} else if resolved, ok := a.compose.resolvedPermissions[key]; ok {
+		rawPerm = resolved
+	} else if lane := a.laneAppForSession(key); lane != nil {
+		rawPerm = client.PermissionMode(lane.permission.Peek())
+	} else if sess.PermissionMode != "" {
+		rawPerm = sess.PermissionMode
+	} else {
+		rawPerm = opts.PermissionMode
+	}
+	if rawPerm != "" {
+		opts.PermissionMode = a.resolveComposerPermission(host, prov, sess, rawPerm)
+	}
+	delete(a.compose.resolvedPermissions, key)
 	opts.PreserveDraft = true
 	opts.RequestID = a.compose.requestID(key, text, opts)
 	next := slices.Clone(q)
@@ -542,8 +1039,8 @@ func (a *App) sendQueued(key client.SessionKey) {
 		}
 		a.bannerErr.Set("")
 		if a.compose.waiting[key] != queueHeld {
-			if sess, ok := a.sessionSnapshot(key); ok {
-				a.advanceQueue(sess)
+			if snap, ok := a.sessionSnapshot(key); ok {
+				a.advanceQueue(snap)
 			}
 		}
 	})
@@ -575,10 +1072,11 @@ func (a *App) editQueued(id uint64) {
 		return
 	}
 	m := q[idx]
+	a.compose.cancelRefill(key)
 	a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
 	a.draft.Set(m.text)
 	a.compose.chats.Set(m.chats)
-	a.compose.files.Set(m.opts.Attachments)
+	a.compose.setFiles(m.opts.Attachments, m.filePaths)
 	if a.composerEl != nil && a.composerEl.Valid() {
 		a.composerEl.Focus()
 	}
@@ -682,12 +1180,10 @@ func queuedLabel(text string, files []protocol.Attachment) string {
 }
 
 func (a *App) attach(file protocol.Attachment) bool {
-	files := append(slices.Clone(a.compose.files.Peek()), file)
-	if err := protocol.ValidateAttachments(files); err != nil {
+	if err := a.compose.appendFiles([]protocol.Attachment{file}, []string{""}); err != nil {
 		a.setClientErr(err)
 		return false
 	}
-	a.compose.files.Set(files)
 	return true
 }
 

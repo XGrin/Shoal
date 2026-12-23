@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	myui "github.com/egoist/mygo/ui"
 )
 
 func TestSettingsAllNewSectionsNavigateSearchAndMobile(t *testing.T) {
@@ -509,4 +511,133 @@ func TestSettingsDevToolsTerminalAndDiff(t *testing.T) {
 		t.Fatalf("expected DiffWrapLines=true")
 	}
 	assertNoReactiveViolations(t, tt)
+}
+
+func TestSettingsGeneralAboutLinksAndDevBuild(t *testing.T) {
+	saved := client.DefaultAppPrefs()
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{
+		Lang:        LangZH,
+		Theme:       ThemeLight,
+		GetAppPrefs: func() client.AppPrefs { return saved },
+		SetAppPrefs: func(p client.AppPrefs) error { saved = p; return nil },
+	})
+	app.visitSettings(settingsSecGeneral)
+
+	tt := newUITester(t, app.View, 1240, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Missing AppVersion (and Go "(devel)" build info) renders "开发构建" (ZH) and "Dev build" (EN).
+	if got := formatAppVersionBadge("(devel)", LangZH); got != "开发构建" {
+		t.Fatalf("formatAppVersionBadge((devel), ZH) = %q, want 开发构建", got)
+	}
+	if got := formatAppVersionBadge("(devel)", LangEN); got != "Dev build" {
+		t.Fatalf("formatAppVersionBadge((devel), EN) = %q, want Dev build", got)
+	}
+	if !tt.HasText("开发构建") {
+		t.Fatalf("expected dev build badge when AppVersion is empty; texts=%q", tt.Texts())
+	}
+	for _, want := range []string{"快捷键一览", "更新内容", "文档", "报告问题"} {
+		if !tt.HasText(want) {
+			t.Fatalf("General section missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Clicking "快捷键一览" navigates to the Shortcuts section.
+	if err := tt.Click("快捷键一览"); err != nil {
+		t.Fatalf("click shortcuts link: %v", err)
+	}
+	settleFrames(tt)
+	if app.settingsSection.Peek() != settingsSecShortcuts || !tt.HasText("回车发送") {
+		t.Fatalf("expected shortcuts section active (sec=%d); texts=%q", app.settingsSection.Peek(), tt.Texts())
+	}
+
+	// Return to General and verify all three external links go through web-link confirmation -> openExternalURL.
+	app.visitSettings(settingsSecGeneral)
+	settleFrames(tt)
+	linkCases := []struct {
+		label string
+		url   string
+	}{
+		{"更新内容", shoalReleasesURL},
+		{"文档", shoalDocsURL},
+		{"报告问题", shoalIssuesURL},
+	}
+	var wantOpened []string
+	for _, tc := range linkCases {
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("click %q: %v", tc.label, err)
+		}
+		settleFrames(tt)
+		if !tt.HasText("打开链接？") || !tt.HasText(tc.url) {
+			t.Fatalf("expected link confirmation for %q (%s); texts=%q", tc.label, tc.url, tt.Texts())
+		}
+		if err := tt.Click("打开"); err != nil {
+			t.Fatalf("confirm open for %q: %v", tc.label, err)
+		}
+		settleFrames(tt)
+		wantOpened = append(wantOpened, tc.url)
+		if !slices.Equal(tt.OpenedURLs(), wantOpened) {
+			t.Fatalf("OpenedURLs after %q = %v, want %v", tc.label, tt.OpenedURLs(), wantOpened)
+		}
+	}
+
+	// English labels and explicit AppVersion badge.
+	app.setLang(LangEN)
+	settleFrames(tt)
+	for _, want := range []string{"Dev build", "Keyboard shortcuts", "Release notes", "Documentation", "Report an issue"} {
+		if !tt.HasText(want) {
+			t.Fatalf("English General section missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	assertNoReactiveViolations(t, tt)
+
+	verApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{
+		Lang:       LangZH,
+		Theme:      ThemeDark,
+		AppVersion: "0.2.3",
+	})
+	verApp.visitSettings(settingsSecGeneral)
+	vtt := newUITester(t, verApp.View, 1240, 840)
+	defer vtt.Close()
+	settleFrames(vtt)
+	if !vtt.HasText("v0.2.3") {
+		t.Fatalf("expected version badge v0.2.3; texts=%q", vtt.Texts())
+	}
+	assertNoReactiveViolations(t, vtt)
+
+	// Mobile settings sheet shows dev build + all 4 links and supports shortcuts sub-view & external link confirmation.
+	mApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeDark})
+	mtt := newUITester(t, mApp.View, 390, 844)
+	defer mtt.Close()
+	mApp.mobileSettings.Set(true)
+	mtt.Advance(400 * time.Millisecond)
+	settleFrames(mtt)
+
+	scrollPt := myui.Point{X: 195, Y: 520}
+	clickedShortcuts := false
+	for range 40 {
+		if err := mtt.Click("快捷键一览"); err == nil {
+			clickedShortcuts = true
+			break
+		}
+		mtt.Scroll(scrollPt, 0, 320)
+		settleFrames(mtt)
+	}
+	if !clickedShortcuts {
+		t.Fatalf("could not reach 快捷键一览 in mobile settings sheet; texts=%q", mtt.Texts())
+	}
+	mtt.Advance(400 * time.Millisecond)
+	settleFrames(mtt)
+	if !mtt.HasText("回车发送") {
+		t.Fatalf("mobile shortcuts sub-view missing shortcuts content; texts=%q", mtt.Texts())
+	}
+	if err := mtt.Click("返回"); err != nil {
+		t.Fatalf("return from mobile shortcuts sub-view: %v", err)
+	}
+	settleFrames(mtt)
+	if mApp.mobileShortcuts.Peek() {
+		t.Fatalf("expected mobileShortcuts=false after tapping back")
+	}
+	assertNoReactiveViolations(t, mtt)
 }

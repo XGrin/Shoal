@@ -312,6 +312,7 @@ func (l *conversationLane) syncTabMeta(ss client.Session) {
 
 func (l *conversationLane) close() {
 	l.closed = true
+	l.tab.conversation.compose.cancelAllRefills()
 	if l.unsubscribe != nil {
 		l.unsubscribe()
 	}
@@ -350,7 +351,7 @@ func (l *conversationLane) created(a *App, ss client.Session, draft string, chat
 	l.panel.upsertSideChat(ss)
 	l.syncTabMeta(ss)
 	// A worktree may take seconds to create. Keep edits made after the first send.
-	nextDraft, nextFiles, nextChats := a.draft.Peek(), a.compose.files.Peek(), a.compose.chats.Peek()
+	nextDraft, nextFiles, nextPaths, nextChats := a.draft.Peek(), a.compose.files.Peek(), a.compose.currentFilePaths(), a.compose.chats.Peek()
 	permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
 	a.mountSession(ss.Key(), ss, nil, nil, false)
 	a.permission.Set(permission)
@@ -359,13 +360,13 @@ func (l *conversationLane) created(a *App, ss client.Session, draft string, chat
 	opts.PermissionMode = a.resolveComposerPermission(a.chatTargetHostPeek(), ss.Provider, ss, client.PermissionMode(a.permission.Peek()))
 	a.draft.Set(draft)
 	a.compose.chats.Set(chats)
-	a.compose.files.Set(files)
+	a.compose.setFiles(files, nil)
 	sameFiles := slices.EqualFunc(nextFiles, files, func(x, y protocol.Attachment) bool {
 		return x.Name == y.Name && x.MIME == y.MIME && bytes.Equal(x.Data, y.Data)
 	})
 	if a.sendPrepared(ss.Key(), text, opts) && (nextDraft != draft || !sameFiles || !slices.Equal(nextChats, chats)) {
 		a.draft.Set(nextDraft)
-		a.compose.files.Set(nextFiles)
+		a.compose.setFiles(nextFiles, nextPaths)
 		a.compose.chats.Set(nextChats)
 	}
 }

@@ -14,8 +14,8 @@ var (
 	// Section titles & search terms
 	genPageTitle   = [2]string{"通用", "General"}
 	genSearchTerms = [2]string{
-		"通用 启动 退出 恢复上次会话 开机自启动 防止休眠 退出询问 数据文件夹 版本 关于",
-		"general startup exit restore last session launch open at login prevent sleep confirm quit data folder version about",
+		"通用 启动 退出 恢复上次会话 开机自启动 防止休眠 退出询问 数据文件夹 版本 关于 快捷键一览 更新内容 文档 报告问题",
+		"general startup exit restore last session launch open at login prevent sleep confirm quit data folder version about shortcuts release notes changelog docs documentation report issue bug",
 	}
 	convPageTitle   = [2]string{"对话", "Conversation"}
 	convSearchTerms = [2]string{
@@ -57,23 +57,28 @@ var (
 	appMotionAlways   = [2]string{"始终", "Always"}
 
 	// General copy
-	genStartupGroup = [2]string{"启动与退出", "Startup & exit"}
-	genRestoreTitle = [2]string{"启动时恢复上次的会话", "Restore the last session on launch"}
-	genRestoreSub   = [2]string{"重新打开 Shoal 时自动回到上次正在查看的对话。", "Reopen the conversation you were viewing last time."}
-	genLoginTitle   = [2]string{"开机自启动", "Open at login"}
-	genLoginSub     = [2]string{"登录系统后自动启动 Shoal。", "Launch Shoal automatically when you sign in."}
-	genSleepTitle   = [2]string{"防止系统空闲休眠", "Prevent idle sleep"}
-	genSleepSub     = [2]string{"防止电脑在 Agent 执行长任务期间自动休眠。", "Keep this computer awake during long Agent runs."}
-	genSleepOff     = [2]string{"关闭", "Off"}
-	genSleepRunning = [2]string{"运行任务时", "While running"}
-	genSleepAlways  = [2]string{"始终", "Always"}
-	genQuitTitle    = [2]string{"退出前先询问", "Ask before quitting"}
-	genQuitSub      = [2]string{"关闭应用前弹出确认提示，避免误操作中断工作。", "Show a confirmation dialog before quitting Shoal."}
-	genDataGroup    = [2]string{"数据与关于", "Data & about"}
-	genDataFolder   = [2]string{"数据文件夹", "Data folder"}
-	genOpenFolder   = [2]string{"打开文件夹", "Open folder"}
-	genVersionTitle = [2]string{"版本", "Version"}
-	genVersionSub   = [2]string{"轻量原生多 Agent 工作台", "Lightweight native multi-Agent workbench"}
+	genStartupGroup  = [2]string{"启动与退出", "Startup & exit"}
+	genRestoreTitle  = [2]string{"启动时恢复上次的会话", "Restore the last session on launch"}
+	genRestoreSub    = [2]string{"重新打开 Shoal 时自动回到上次正在查看的对话。", "Reopen the conversation you were viewing last time."}
+	genLoginTitle    = [2]string{"开机自启动", "Open at login"}
+	genLoginSub      = [2]string{"登录系统后自动启动 Shoal。", "Launch Shoal automatically when you sign in."}
+	genSleepTitle    = [2]string{"防止系统空闲休眠", "Prevent idle sleep"}
+	genSleepSub      = [2]string{"防止电脑在 Agent 执行长任务期间自动休眠。", "Keep this computer awake during long Agent runs."}
+	genSleepOff      = [2]string{"关闭", "Off"}
+	genSleepRunning  = [2]string{"运行任务时", "While running"}
+	genSleepAlways   = [2]string{"始终", "Always"}
+	genQuitTitle     = [2]string{"退出前先询问", "Ask before quitting"}
+	genQuitSub       = [2]string{"关闭应用前弹出确认提示，避免误操作中断工作。", "Show a confirmation dialog before quitting Shoal."}
+	genDataGroup     = [2]string{"数据与关于", "Data & about"}
+	genDataFolder    = [2]string{"数据文件夹", "Data folder"}
+	genOpenFolder    = [2]string{"打开文件夹", "Open folder"}
+	genVersionTitle  = [2]string{"版本", "Version"}
+	genVersionSub    = [2]string{"轻量原生多 Agent 工作台", "Lightweight native multi-Agent workbench"}
+	genDevBuild      = [2]string{"开发构建", "Dev build"}
+	genShortcutsLink = [2]string{"快捷键一览", "Keyboard shortcuts"}
+	genReleasesLink  = [2]string{"更新内容", "Release notes"}
+	genDocsLink      = [2]string{"文档", "Documentation"}
+	genReportIssue   = [2]string{"报告问题", "Report an issue"}
 
 	// Conversation copy
 	convComposerGroup    = [2]string{"输入框", "Composer"}
@@ -178,6 +183,41 @@ func zoomLabel(z float32) string {
 		}
 	}
 	return "100%"
+}
+
+const (
+	shoalReleasesURL = "https://github.com/XGrin/Shoal/releases"
+	shoalDocsURL     = "https://github.com/XGrin/Shoal#readme"
+	shoalIssuesURL   = "https://github.com/XGrin/Shoal/issues/new/choose"
+)
+
+func formatAppVersionBadge(version string, lang Lang) string {
+	v := strings.TrimSpace(version)
+	if v == "" || strings.EqualFold(v, "(devel)") || strings.EqualFold(v, "devel") {
+		return genDevBuild[lang]
+	}
+	return "v" + strings.TrimPrefix(v, "v")
+}
+
+func settingsLinkRow(ic *myui.SVG, label func() string, trailing *myui.SVG, divider bool, onClick func()) {
+	bw := float32(0)
+	if divider {
+		bw = 1
+	}
+	r := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.MinHeight(settingsRowHeight), s.Padding(10, 16), s.Gap(12),
+		s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
+	r.Children(func() {
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.MinWidth(0), s.Grow(1)).Children(func() {
+			glyph(ic, 15, colTextSecondary)
+			myui.Text(label).Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+		})
+		glyph(trailing, 14, colTextTertiary)
+	})
 }
 
 func settingsSectionHeading(label func() string) {
@@ -432,10 +472,6 @@ func (a *App) settingsGeneralSection() {
 		})
 
 		// Data & about
-		version := a.appVersion
-		if version == "" {
-			version = "0.1.0"
-		}
 		myui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 			settingsSectionHeading(func() string { return genDataGroup[a.lang.Get()] })
 			myui.Column().Style(groupCard()).Children(func() {
@@ -458,11 +494,29 @@ func (a *App) settingsGeneralSection() {
 				settingsDynamicRow(
 					func() string { return genVersionTitle[a.lang.Get()] },
 					func() string { return genVersionSub[a.lang.Get()] },
-					false,
+					true,
 					func() {
-						rheaPillBadge("v"+version, nil, colTextSecondary, colSurfaceSubtle, colHairline)
+						rheaPillBadge(func() string {
+							return formatAppVersionBadge(a.appVersion, a.lang.Get())
+						}, nil, colTextSecondary, colSurfaceSubtle, colHairline)
 					},
 				)
+				settingsLinkRow(icKeyboard, func() string { return genShortcutsLink[a.lang.Get()] }, icChevRight, true, func() {
+					if a.mobileSettings.Peek() {
+						a.mobileShortcuts.Set(true)
+					} else {
+						a.visitSettings(settingsSecShortcuts)
+					}
+				})
+				settingsLinkRow(icTag, func() string { return genReleasesLink[a.lang.Get()] }, icExternal, true, func() {
+					a.openWebLink(shoalReleasesURL)
+				})
+				settingsLinkRow(icFileText, func() string { return genDocsLink[a.lang.Get()] }, icExternal, true, func() {
+					a.openWebLink(shoalDocsURL)
+				})
+				settingsLinkRow(icAlert, func() string { return genReportIssue[a.lang.Get()] }, icExternal, false, func() {
+					a.openWebLink(shoalIssuesURL)
+				})
 			})
 		})
 	})
