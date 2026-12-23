@@ -66,6 +66,17 @@ type suggestion struct {
 	scope                 int
 }
 
+var (
+	completionHintGeneric = [2]string{
+		"↑↓ 移动 · ↵ 插入 · Esc 关闭",
+		"↑↓ Move · ↵ Insert · Esc Close",
+	}
+	completionHintAt = [2]string{
+		"↑↓ 移动 · Tab 切换范围 · ↵ 插入 · Esc 关闭",
+		"↑↓ Move · Tab Switch scope · ↵ Insert · Esc Close",
+	}
+)
+
 var localCommands = []struct {
 	name        string
 	description [2]string
@@ -98,7 +109,7 @@ func (a *App) runComposerCommand(text string) bool {
 		if a.activeKey.Peek().SessionID == "" && a.lane == nil {
 			// The host keeps its unsent draft until cleared; /new clears all of it.
 			a.compose.chats.Set(nil)
-			a.compose.files.Set(nil)
+			a.compose.setFiles(nil, nil)
 		}
 		a.draft.Set("")
 		if a.lane != nil {
@@ -372,14 +383,19 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				if width <= 0 {
 					return
 				}
-				// Reserve room for the input and the section tabs on short windows.
+				// Reserve room for the input, section tabs, and keyboard hint on short windows.
 				in := ctx.SafeArea().Get()
-				available := ctx.Size().Get().Height - in.Top - in.Bottom - anchor.Size().Get().Height - 32
+				winSize := ctx.Size().Get()
+				showHint := classifyWidth(winSize.Width) != layoutMobile
+				available := winSize.Height - in.Top - in.Bottom - anchor.Size().Get().Height - 32
 				if centered || a.activeKey.Get().SessionID == "" {
 					available /= 2
 				}
 				if t.trigger == "@" {
 					available -= 34
+				}
+				if showHint {
+					available -= 28
 				}
 				rowHeight := pickerDimension(pickerRowHeight, 44)
 				visible := min(7, max(1, int(available/(rowHeight+2))))
@@ -393,21 +409,37 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				}
 				if len(items) == 0 {
 					myui.Text([2]string{"没有匹配的选项", "No matches"}[lang]).Style(s.Padding(8), s.FontSize(12), s.TextColor(colTextSecondary))
-					return
+				} else {
+					first := min(max(0, index-visible+1), max(0, len(items)-visible))
+					for i := first; i < min(first+visible, len(items)); i++ {
+						v := items[i]
+						myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(rheaRadiusControl), selectableRow(i == index), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
+							label := v.label
+							if v.scope == 2 {
+								glyph(icChat, 15, colTextSecondary)
+								label = strings.TrimPrefix(label, "@")
+							}
+							myui.Spans(completionSpans(label, t.query)).Style(s.MaxLines(1), s.MaxWidth(width-30), s.NoShrink(true), s.FontSize(13))
+							if v.detail != "" && myui.Current().ShapeText(v.label, s.FontSize(13), 0).Width < width-82 {
+								myui.Text(v.detail).Style(s.MaxLines(1), s.Width(0), s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(colTextTertiary))
+							}
+						})
+					}
 				}
-				first := min(max(0, index-visible+1), max(0, len(items)-visible))
-				for i := first; i < min(first+visible, len(items)); i++ {
-					v := items[i]
-					myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(8), s.Align(s.Center), s.Radius(rheaRadiusControl), selectableRow(i == index), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
-						label := v.label
-						if v.scope == 2 {
-							glyph(icChat, 15, colTextSecondary)
-							label = strings.TrimPrefix(label, "@")
-						}
-						myui.Spans(completionSpans(label, t.query)).Style(s.MaxLines(1), s.MaxWidth(width-30), s.NoShrink(true), s.FontSize(13))
-						if v.detail != "" && myui.Current().ShapeText(v.label, s.FontSize(13), 0).Width < width-82 {
-							myui.Text(v.detail).Style(s.MaxLines(1), s.Width(0), s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(colTextTertiary))
-						}
+				if showHint {
+					hint := completionHintGeneric[lang]
+					if t.trigger == "@" {
+						hint = completionHintAt[lang]
+					}
+					myui.Row().KeepFocus().Style(
+						s.Width(s.Fill),
+						s.Margin(4, 0, 0, 0),
+						s.Padding(6, 10, 2, 10),
+						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+					).Children(func() {
+						myui.Text(hint).KeepFocus().Style(
+							s.Width(s.Fill), s.FontSize(11), s.TextColor(colTextTertiary),
+						)
 					})
 				}
 			})

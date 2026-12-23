@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ type composerDraftSnapshot struct {
 	githubURL string
 	text      string
 	files     []protocol.Attachment
+	filePaths []string
 	chats     []chatMention
 	// draft is the new-session page the content came from, nil for a session's composer.
 	draft *homeDraft
@@ -60,6 +62,7 @@ func (a *App) composerDraftSnapshot() composerDraftSnapshot {
 		githubURL: url,
 		text:      a.draft.Peek(),
 		files:     slices.Clone(a.compose.files.Peek()),
+		filePaths: a.compose.currentFilePaths(),
 		chats:     slices.Clone(a.compose.chats.Peek()),
 		draft:     from,
 	}
@@ -77,7 +80,7 @@ func (s composerDraftSnapshot) matchesContent(text string, files []protocol.Atta
 
 func (s composerDraftSnapshot) restore(a *App) {
 	a.draft.Set(s.text)
-	a.compose.files.Set(slices.Clone(s.files))
+	a.compose.setFiles(slices.Clone(s.files), slices.Clone(s.filePaths))
 	a.compose.chats.Set(slices.Clone(s.chats))
 }
 
@@ -107,10 +110,11 @@ func (a *App) hasDraft(key client.SessionKey) bool {
 	if a.activeKey.Get() == key {
 		return strings.TrimSpace(a.draft.Get()) != "" ||
 			len(a.compose.files.Get()) > 0 ||
-			len(a.compose.chats.Get()) > 0
+			len(a.compose.chats.Get()) > 0 ||
+			a.compose.isRefilling(key)
 	}
 	a.compose.draftRevision.Get()
-	if len(a.compose.saved[key]) > 0 || len(a.compose.savedChats[key]) > 0 {
+	if len(a.compose.saved[key]) > 0 || len(a.compose.savedChats[key]) > 0 || a.compose.isRefilling(key) {
 		return true
 	}
 	if text, ok := a.compose.savedText[key]; ok {
@@ -221,8 +225,16 @@ func (a *App) sendMessage() {
 		return
 	}
 	draft := a.draft.Peek()
+	key := a.activeKey.Peek()
 	files := a.compose.files.Peek()
+	filePaths := a.compose.currentFilePaths()
 	chats := a.compose.chats.Peek()
+	if key.SessionID != "" {
+		a.compose.cancelRefillIfCleared(key, draft, len(files) > 0 || len(chats) > 0)
+		if a.compose.isRefillingPeek(key) {
+			return
+		}
+	}
 	text := strings.TrimSpace(draft)
 	if len(files) == 0 && (text == "" || a.runComposerCommand(text)) {
 		return
@@ -234,7 +246,6 @@ func (a *App) sendMessage() {
 		a.notifyToast(projRemovedSendToast[a.lang.Peek()], "error")
 		return
 	}
-	key := a.activeKey.Peek()
 	if key.SessionID != "" && a.sessionStoppingPeek(key) {
 		// Its work is being stopped for a delete or an archive; a message now would outlive it.
 		return
@@ -256,14 +267,15 @@ func (a *App) sendMessage() {
 			a.saveSessionDraft(key, "")
 			qid := a.compose.nextQueueID()
 			a.compose.setQueue(key, append(slices.Clone(a.compose.queues[key]), queuedMessage{
-				id:    qid,
-				chats: chats,
-				text:  draft,
-				opts:  a.composerSendOptions(key.HostID),
+				id:        qid,
+				chats:     chats,
+				text:      draft,
+				filePaths: filePaths,
+				opts:      a.composerSendOptions(key.HostID),
 			}))
 			a.draft.Set("")
 			a.compose.chats.Set(nil)
-			a.compose.files.Set(nil)
+			a.compose.setFiles(nil, nil)
 			if st == client.SessionRunning && a.shellApp().appPrefs.Peek().RunningSend == "steer" {
 				a.sendQueuedNow(qid)
 			}
@@ -329,7 +341,7 @@ func (a *App) sendMessage() {
 		a.refreshDirectory()
 		a.replaceDraft(sess.Key(), func() {
 			a.compose.chats.Set(chats)
-			a.compose.files.Set(files)
+			a.compose.setFiles(files, filePaths)
 			a.draft.Set(draft)
 			a.permission.Set(permission)
 			a.reasoningEffort.Set(effort)
@@ -378,6 +390,7 @@ func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, host
 				a.saveSessionDraft(sess.Key(), snapshot.text)
 				a.compose.savedChats[sess.Key()] = slices.Clone(snapshot.chats)
 				a.compose.saved[sess.Key()] = slices.Clone(snapshot.files)
+				a.compose.savedPaths[sess.Key()] = slices.Clone(snapshot.filePaths)
 				a.compose.bumpDraftRevision()
 			}
 			if err != nil {
@@ -411,6 +424,7 @@ func (a *App) sendPreparedWithSnapshot(key client.SessionKey, text string, opts 
 				a.clearSessionDraftIfMatch(key, snapshot.text) {
 				delete(a.compose.savedChats, key)
 				delete(a.compose.saved, key)
+				delete(a.compose.savedPaths, key)
 				a.compose.bumpDraftRevision()
 			}
 			return
@@ -420,7 +434,7 @@ func (a *App) sendPreparedWithSnapshot(key client.SessionKey, text string, opts 
 			a.clearSessionDraftIfMatch(key, snapshot.text)
 			a.draft.Set("")
 			a.compose.chats.Set(nil)
-			a.compose.files.Set(nil)
+			a.compose.setFiles(nil, nil)
 		}
 		a.unseenSinceScroll.Set(0)
 	})
@@ -436,15 +450,24 @@ func (a *App) composerSendOptions(hostID string) client.SendOptions {
 		Model:          a.model.Peek(),
 		PermissionMode: perm,
 	}
-	if slices.ContainsFunc(opts.Attachments, isPicture) {
-		files := opts.Attachments
+	if len(opts.Attachments) > 0 {
+		files := slices.Clone(opts.Attachments)
+		paths := a.compose.currentFilePaths()
+		hasPics := slices.ContainsFunc(files, isPicture)
 		opts.OnStarted = func(key client.SessionKey, turn string) {
-			a.pictureStore.SaveAsync(host.EngineID, key, turn, files, func(error) {
-				a.postUI(func() {
-					a.notifyToast([2]string{"图片已发送，本机保存失败", "Image sent but could not be saved locally"}[a.lang.Peek()], "error")
+			if hasPics {
+				a.pictureStore.SaveAsync(host.EngineID, key, turn, files, func(error) {
+					a.postUI(func() {
+						a.notifyToast([2]string{"图片已发送，本机保存失败", "Image sent but could not be saved locally"}[a.lang.Peek()], "error")
+					})
 				})
+			}
+			a.postUI(func() {
+				a.compose.rememberSentAttachments(key, turn, files, paths)
+				if hasPics {
+					a.compose.rememberPictures(host.EngineID, key, turn, files)
+				}
 			})
-			a.postUI(func() { a.compose.rememberPictures(host.EngineID, key, turn, files) })
 		}
 	}
 	if a.modelSupportsEffort(host, opts.Provider, opts.Model) {
@@ -518,6 +541,43 @@ func (a *App) persistComposerSettings() {
 	})
 }
 
+func (a *App) applyPendingPermission(key client.SessionKey, sess client.Session, active bool) (client.PermissionMode, bool) {
+	if key.SessionID == "" {
+		return "", false
+	}
+	pending := a.compose.pendingPermissionPeek(key)
+	if pending == "" {
+		return "", false
+	}
+	a.compose.setPendingPermission(key, "")
+	h := a.hostByIDPeek(sess.HostID)
+	prov := sess.Provider
+	if active && a.provider.Peek() != "" {
+		prov = client.Provider(a.provider.Peek())
+	}
+	resolved := a.resolveComposerPermission(h, prov, sess, pending)
+	a.compose.resolvedPermissions[key] = resolved
+	if active {
+		a.permission.Set(string(resolved))
+		a.persistComposerSettings()
+	} else if saver, ok := a.client.(sessionSettingsClient); ok {
+		mode := resolved
+		a.runAsync(func() func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := saver.UpdateSession(ctx, key, protocol.SessionUpdateParams{PermissionMode: &mode}); err != nil {
+				return func() { a.setClientErr(err) }
+			}
+			return nil
+		})
+	}
+	if resolved != pending {
+		lang := a.lang.Peek()
+		a.notifyToast(fmt.Sprintf(permNormalizedToastFmt[lang], permissionLabel(stringsFor(lang), string(resolved))), "warning")
+	}
+	return resolved, true
+}
+
 func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, workspaceID string, snapshot composerDraftSnapshot, location client.SessionLocation) {
 	draft := snapshot.text
 	if a.lane == nil {
@@ -563,6 +623,7 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 				a.compose.savedText[sess.Key()] = draft
 				a.compose.savedChats[sess.Key()] = chats
 				a.compose.saved[sess.Key()] = files
+				a.compose.savedPaths[sess.Key()] = snapshot.filePaths
 				a.compose.bumpDraftRevision()
 			}
 			a.refreshDirectory()
@@ -628,10 +689,10 @@ func (a *App) cancelTurn() {
 		return
 	}
 	a.commitActiveSessionForInteraction()
-	if a.compose.waiting[key] != queueInterrupting && a.shellApp().appPrefs.Peek().RestoreOnCancel && strings.TrimSpace(a.draft.Peek()) == "" {
+	if a.compose.waiting[key] != queueInterrupting && a.shellApp().appPrefs.Peek().RestoreOnCancel && !a.compose.isRefillingPeek(key) && strings.TrimSpace(a.draft.Peek()) == "" && len(a.compose.files.Peek()) == 0 {
 		activeTurnID := a.activeSess.Peek().ActiveTurnID
 		rows := a.rows.Peek()
-		var restored string
+		var restoredRow *transcriptRow
 		for i := len(rows) - 1; i >= 0; i-- {
 			r := rows[i]
 			if r.kind != client.ItemUserMessage {
@@ -640,13 +701,21 @@ func (a *App) cancelTurn() {
 			if activeTurnID != "" && r.turnID != "" && r.turnID != activeTurnID {
 				continue
 			}
-			if txt := strings.TrimSpace(r.text.Peek()); txt != "" {
-				restored = r.text.Peek()
+			if strings.TrimSpace(r.text.Peek()) != "" || len(r.attachments) > 0 {
+				restoredRow = r
 				break
 			}
 		}
-		if restored != "" {
-			a.draft.Set(restored)
+		if restoredRow != nil {
+			hadText := false
+			if restored := restoredRow.text.Peek(); strings.TrimSpace(restored) != "" {
+				hadText = true
+				a.draft.Set(restored)
+				a.saveSessionDraft(key, restored)
+			}
+			if len(restoredRow.attachments) > 0 {
+				a.refillTurnAttachments(key, restoredRow.turnID, restoredRow.attachments, hadText)
+			}
 		}
 	}
 	a.runAsync(func() func() {

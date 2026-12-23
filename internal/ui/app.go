@@ -51,6 +51,7 @@ func (a *App) View() {
 	a.watchLinkedStatuses()
 	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
 		if prev && !open {
+			a.mobileShortcuts.Set(false)
 			a.acknowledgeActiveSessionError()
 			a.markVisibleSessionRead()
 		}
@@ -81,6 +82,7 @@ func (a *App) View() {
 		}
 	})
 	myui.OnCleanup(func() {
+		a.compose.cancelAllRefills()
 		a.cancelFindIndex()
 		a.closeAllPanelSessions()
 		a.flushOrganizations()
@@ -236,6 +238,24 @@ func (a *App) View() {
 		panel.Style(s.Padding(12, 6, 20, 6))
 		a.mobileSettingsContent()
 	})
+	pickerSheet(a.mobileShortcuts, a.strPeek().Shortcuts, sheetList, func(panel myui.Element) {
+		panel.Style(s.Padding(12, 6, 20, 6))
+		myui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+			backRow := myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+				s.Height(pickerDimension(32, 44)), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+			).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).
+				OnClick(func() { a.mobileShortcuts.Set(false) })
+			backRow.Children(func() {
+				glyph(icArrowLeft, 14, colTextSecondary)
+				myui.Text(func() string { return a.str().Settings }).Style(
+					s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+				)
+			})
+			myui.Dynamic(func() { a.settingsShortcutsSection() })
+		})
+	})
 	a.webLinkDialog()
 	a.sessionActionDialogs()
 }
@@ -253,6 +273,8 @@ func (a *App) setupToastViewport() {
 		switch t.Type {
 		case "error":
 			dotCol = s.Palette.Danger
+		case "warning":
+			dotCol = s.Palette.Warning
 		case "success":
 			dotCol = s.Palette.Success
 		}
@@ -910,6 +932,7 @@ func (a *App) mobileLayout() {
 func (a *App) watchConversationDraft() {
 	myui.Watch(a.draft.Get, func(d, _ string) {
 		if key := a.activeKey.Peek(); key.SessionID != "" {
+			a.compose.cancelRefillIfCleared(key, d, len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0)
 			a.client.SaveDraft(key, d)
 		}
 	})

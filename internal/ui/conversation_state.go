@@ -519,6 +519,10 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		}
 	}
 	a.draft.Set(sess.Draft)
+	a.compose.cancelRefillIfCleared(key, sess.Draft, len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0)
+	if notice := a.compose.takeRefillNotice(key); notice != "" {
+		a.notifyToast(notice, "warning")
+	}
 	if sess.Provider != "" {
 		a.provider.Set(string(sess.Provider))
 	}
@@ -533,6 +537,9 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		a.permission.Set(a.shellApp().appPrefs.Peek().DefaultPermission)
 	}
 	a.normalizePermissionFor(a.chatTargetHostPeek(), client.Provider(a.provider.Peek()), sess)
+	if sess.ActiveTurnID == "" {
+		a.applyPendingPermission(key, sess, true)
+	}
 	a.restoreReasoningEffort(sess)
 	a.unseenSinceScroll.Set(0)
 	a.activeSeq = a.client.SessionSeq(key)
@@ -834,7 +841,7 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 	deletedActiveOrParent := sessionBelongsToDeletionRoot(curKey, curSess, key)
 	if deletedActiveOrParent {
 		a.compose.chats.Set(nil)
-		a.compose.files.Set(nil)
+		a.compose.setFiles(nil, nil)
 		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[key.HostID]); ok {
 			if a.pendingRestore.SessionID != "" {
 				a.selectSessionWithoutHistory(first.Key(), false)
@@ -931,6 +938,9 @@ func (a *App) setActiveSession(sess client.Session) {
 		}
 	}
 	a.activeSess.Set(sess)
+	if prev.Key() == sess.Key() && prev.ActiveTurnID != "" && sess.ActiveTurnID == "" {
+		a.applyPendingPermission(sess.Key(), sess, true)
+	}
 }
 
 // reconcileRows brings the view's rows to the client's items in place, so
@@ -1033,7 +1043,7 @@ func (a *App) applyEvent(ev client.Event) {
 			a.compose.pruneSessions(ev.HostID, keepIDs)
 			if !stillExists {
 				a.compose.chats.Set(nil)
-				a.compose.files.Set(nil)
+				a.compose.setFiles(nil, nil)
 				a.activeKey.Set(client.SessionKey{})
 				a.resetLoadingEarlier()
 				a.resetFindBar()
@@ -1099,10 +1109,18 @@ func (a *App) applyEvent(ev client.Event) {
 	case client.EventSessionUpdated:
 		var prevSess client.Session
 		var hasPrevSess bool
+		var queueSess client.Session
+		var hasQueueSess bool
 		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
 			if a.lane == nil {
 				prevSess, hasPrevSess = findSessionInList(a.sessionsByH.Peek()[ev.HostID], ev.SessionID)
-				defer a.advanceQueue(*ev.Session)
+				queueSess = *ev.Session
+				hasQueueSess = true
+				defer func() {
+					if hasQueueSess {
+						a.advanceQueue(queueSess)
+					}
+				}()
 			}
 			if ev.Session.State == client.SessionIdle {
 				a.markVisibleRead(ev.Session.Key(), a.client.SessionSeq(ev.Session.Key()))
@@ -1132,6 +1150,16 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if hasPrevSess && ev.Session != nil {
 			a.maybeNotifySessionTransition(prevSess, *ev.Session)
+		}
+		if ev.Session != nil && ev.Session.HostID == ev.HostID && ev.Session.ID == ev.SessionID {
+			if resolved, ok := a.compose.resolvedPermissions[ev.Session.Key()]; ok && (ev.Session.ActiveTurnID != "" || ev.Session.PermissionMode == resolved) {
+				delete(a.compose.resolvedPermissions, ev.Session.Key())
+			}
+			if ev.Session.ActiveTurnID == "" && ev.Session.Key() != a.activeKey.Peek() {
+				if resolved, ok := a.applyPendingPermission(ev.Session.Key(), *ev.Session, false); ok && hasQueueSess {
+					queueSess.PermissionMode = resolved
+				}
+			}
 		}
 		if cur := a.activeKey.Peek(); ev.HostID == cur.HostID && ev.SessionID == cur.SessionID && ev.Session != nil {
 			prev := a.activeSess.Peek()

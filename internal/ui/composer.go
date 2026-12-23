@@ -128,6 +128,9 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			myui.Show(func() bool { return a.pendingInterruptedNotice() != nil }, func() {
 				a.interruptedTurnDock()
 			})
+			myui.Show(func() bool { return a.activePendingPermission() != "" }, func() {
+				a.permissionPendingDock()
+			})
 
 			var cardEl, footerEl myui.Element
 			stack := myui.Column().Style(
@@ -672,8 +675,75 @@ func (a *App) normalizePermissionFor(h client.Host, prov client.Provider, sessio
 	}
 }
 
+var (
+	permAfterTurnFmt       = [2]string{"%s · 本轮结束后", "%s · after turn"}
+	permPendingDockFmt     = [2]string{"本轮结束后将切换为 %s", "Switching to %s after this turn"}
+	permNormalizedToastFmt = [2]string{"当前 Agent 不支持该权限模式，已切换为 %s", "Mode adjusted for this Agent: switched to %s"}
+)
+
+func (a *App) activePendingPermission() client.PermissionMode {
+	key := a.activeKey.Get()
+	if key.SessionID == "" || a.activeSess.Get().ActiveTurnID == "" {
+		return ""
+	}
+	return a.compose.pendingPermission(key)
+}
+
+func (a *App) hasComposerNoticeDock() bool {
+	return a.pendingApproval() != nil || a.pendingInterruptedNotice() != nil || a.activePendingPermission() != ""
+}
+
+func (a *App) cancelPendingPermission() {
+	key := a.activeKey.Peek()
+	if key.SessionID == "" {
+		return
+	}
+	a.compose.setPendingPermission(key, "")
+}
+
+func (a *App) permissionPendingDock() {
+	myui.Dynamic(func() {
+		pending := a.activePendingPermission()
+		if pending == "" {
+			return
+		}
+		lang := a.lang.Get()
+		cp := stringsFor(lang)
+		modeLabel := permissionLabel(cp, string(pending))
+
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+			s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true),
+			s.Padding(9, 14), s.Radius(rheaRadiusPane),
+			s.Background(colComposerBg),
+			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Shadow(colComposerLift),
+		).Children(func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+				s.MinWidth(0), s.Grow(1),
+			).Children(func() {
+				statusDot(s.Palette.Warning, 6.5)
+				myui.Text(fmt.Sprintf(permPendingDockFmt[lang], modeLabel)).Style(
+					s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+					s.MinWidth(0), s.Grow(1),
+				)
+			})
+			interruptedActionButton(cp.Cancel, false, a.cancelPendingPermission)
+		})
+	})
+}
+
 func (a *App) permissionTrigger(showLabels func() bool) {
 	height := pickerDimension(26, 44)
+	displayLabel := func() string {
+		lang := a.lang.Get()
+		cp := stringsFor(lang)
+		if pending := a.activePendingPermission(); pending != "" {
+			return fmt.Sprintf(permAfterTurnFmt[lang], permissionLabel(cp, string(pending)))
+		}
+		return permissionLabel(cp, a.permission.Get())
+	}
 	anchor := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
@@ -685,18 +755,32 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 			if showLabels() {
 				return ""
 			}
-			return permissionLabel(a.str(), a.permission.Get())
+			return displayLabel()
 		}).
 		OnClick(func() { a.permMenuOpen.Set(!a.permMenuOpen.Peek()) })
 
 	anchor.Children(func() {
 		myui.Dynamic(func() {
-			glyph(permIconFor(a.permission.Get()), 12.5, colTextTertiary)
+			pending := a.activePendingPermission()
+			mode := a.permission.Get()
+			if pending != "" {
+				mode = string(pending)
+			}
+			if pending != "" && !showLabels() {
+				myui.Box().Style(s.Position(s.Relative), s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+					glyph(permIconFor(mode), 12.5, colTextTertiary)
+					myui.Box().Style(
+						s.Position(s.Absolute), s.Top(0), s.Right(0),
+						s.Width(5), s.Height(5), s.Radius(2.5),
+						s.Background(s.Palette.Warning),
+					)
+				})
+				return
+			}
+			glyph(permIconFor(mode), 12.5, colTextTertiary)
 		})
 		myui.Show(showLabels, func() {
-			myui.Text(func() string {
-				return permissionLabel(a.str(), a.permission.Get())
-			}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
+			myui.Text(displayLabel).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
 		})
 	})
 
@@ -708,11 +792,27 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 			prov := client.Provider(a.provider.Get())
 			session := a.activeSess.Get()
 			cur := client.PermissionMode(a.permission.Get())
+			selected := a.activePendingPermission()
+			if selected == "" {
+				selected = cur
+			}
 			modes := a.availablePermissionModes(h, prov, session)
 			for _, mode := range modes {
 				mode := mode
 				ic, title, desc := permMeta(cp, mode)
-				zeronPermOption(ic, title, desc, cur == mode, func() {
+				zeronPermOption(ic, title, desc, selected == mode, func() {
+					key := a.activeKey.Peek()
+					sess := a.activeSess.Peek()
+					if key.SessionID != "" && sess.ActiveTurnID != "" {
+						if mode == client.PermissionMode(a.permission.Peek()) {
+							a.compose.setPendingPermission(key, "")
+						} else {
+							a.compose.setPendingPermission(key, mode)
+						}
+						a.permMenuOpen.Set(false)
+						return
+					}
+					a.compose.setPendingPermission(key, "")
 					a.permission.Set(string(mode))
 					a.permMenuOpen.Set(false)
 					a.persistComposerSettings()
@@ -1389,7 +1489,7 @@ func (a *App) sendCircleButton() {
 					return [2]string{"立即发送", "Send now"}[a.lang.Get()]
 				}
 				return [2]string{"加入队列", "Queue message"}[a.lang.Get()]
-			}, a.sendMessage).Style(s.Width(size), s.Height(size))
+			}, a.sendMessage).Disabled(a.activeRefilling).Style(s.Width(size), s.Height(size))
 		})
 		btn := myui.Row().Style(
 			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
@@ -1404,7 +1504,7 @@ func (a *App) sendCircleButton() {
 	}, func() {
 		creatingDraft := a.creatingDraftSession
 		canSend := func() bool {
-			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() || creatingDraft() || a.messageSending(a.activeKey.Get()) {
+			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() || creatingDraft() || a.activeRefilling() || a.messageSending(a.activeKey.Get()) {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {
@@ -1414,7 +1514,7 @@ func (a *App) sendCircleButton() {
 			return st == client.SessionIdle || st == client.SessionError || st == client.SessionWaitingSubagents
 		}
 		waiting := func() bool {
-			return creatingDraft() || a.preparingLocation.Get() || a.messageSending(a.activeKey.Get())
+			return creatingDraft() || a.preparingLocation.Get() || a.activeRefilling() || a.messageSending(a.activeKey.Get())
 		}
 		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
 			op := float32(1)

@@ -23,6 +23,7 @@ type homeDraft struct {
 	location                                     client.SessionLocation
 	effort                                       float64
 	files                                        []protocol.Attachment
+	filePaths                                    []string
 	chats                                        []chatMention
 }
 
@@ -38,7 +39,7 @@ func (a *App) currentRoute() sidebarRoute {
 			githubURL: r.draft.githubURL,
 			workspace: a.draftWorkspaceID.Peek(), location: a.draftLocation.Peek(), text: a.draft.Peek(),
 			provider: a.provider.Peek(), model: a.model.Peek(), permission: a.permission.Peek(), effort: a.reasoningEffort.Peek(),
-			files: a.compose.files.Peek(), chats: a.compose.chats.Peek(),
+			files: a.compose.files.Peek(), filePaths: a.compose.currentFilePaths(), chats: a.compose.chats.Peek(),
 		}
 	}
 	return r
@@ -105,7 +106,7 @@ func (a *App) showHomeDraft(d *homeDraft) {
 	a.reasoningEffort.Set(d.effort)
 	a.syncDefaultProviderForHost(a.chatTargetHostPeek())
 	a.syncActiveModelAfterPrefChange()
-	a.compose.files.Set(d.files)
+	a.compose.setFiles(d.files, d.filePaths)
 	a.compose.chats.Set(d.chats)
 	a.draft.Set(d.text)
 }
@@ -147,7 +148,7 @@ func (a *App) retireSentDraft(s composerDraftSnapshot, key client.SessionKey) {
 	if a.historyDraft == d && s.matches(a) {
 		a.draft.Set("")
 		a.compose.chats.Set(nil)
-		a.compose.files.Set(nil)
+		a.compose.setFiles(nil, nil)
 	}
 	if rewrote {
 		a.historyRevision.Set(a.historyRevision.Peek() + 1)
