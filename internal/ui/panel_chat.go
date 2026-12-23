@@ -292,6 +292,7 @@ type conversationLane struct {
 	parent               string
 	tab                  *panelTab
 	panel                *workspacePanel
+	splitPane            *splitPaneRuntime
 	release, unsubscribe func()
 	closed               bool
 	loading              *myui.Signal[bool]
@@ -310,20 +311,38 @@ func (l *conversationLane) syncTabMeta(ss client.Session) {
 	}
 }
 
-func (l *conversationLane) close() {
-	l.closed = true
+func (l *conversationLane) laneApp() *App {
 	if l.tab != nil && l.tab.conversation != nil {
-		l.tab.conversation.compose.cancelAllRefills()
+		return l.tab.conversation
+	}
+	if l.splitPane != nil {
+		return l.splitPane.app
+	}
+	return nil
+}
+
+func (l *conversationLane) close() {
+	if l.closed {
+		return
+	}
+	l.closed = true
+	app := l.laneApp()
+	if app != nil {
+		app.compose.cancelAllRefills()
 	}
 	if l.unsubscribe != nil {
-		l.unsubscribe()
+		unsub := l.unsubscribe
+		l.unsubscribe = nil
+		unsub()
 	}
 	if l.release != nil {
-		l.release()
+		rel := l.release
+		l.release = nil
+		rel()
 	}
-	if l.tab != nil && l.tab.conversation != nil {
-		l.tab.conversation.resetFindBar()
-		l.tab.conversation.stopRiseGlideTimer()
+	if app != nil {
+		app.resetFindBar()
+		app.stopRiseGlideTimer()
 	}
 }
 

@@ -283,6 +283,7 @@ type App struct {
 // NewApp creates a Shoal UI instance wired strictly to c.
 func NewApp(c client.Client, opts Options) *App {
 	a := newConversationState(c, opts)
+	a.initSplitState(a.appPrefs.Peek())
 	cache, err := opts.SidebarStore.GitHubStatuses()
 	a.githubCache = cache
 	if err != nil {
@@ -462,7 +463,6 @@ func newConversationState(c client.Client, opts Options) *App {
 
 	a.pendingApprovalMemo = myui.NewMemo(a.computePendingApproval)
 	a.activeTurnPhaseMemo = myui.NewMemo(a.computeActiveTurnPhase)
-	a.initSplitState(initAppPrefs)
 
 	// Chat Markdown loads only local images confined to the active workspace
 	// via chatMarkdownOpts; remote/data images stay as alt text, and external links confirm before opening.

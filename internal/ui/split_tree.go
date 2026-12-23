@@ -1,6 +1,11 @@
 package ui
 
-import "github.com/XGrin/Shoal/internal/client"
+import (
+	"strconv"
+	"strings"
+
+	"github.com/XGrin/Shoal/internal/client"
+)
 
 const (
 	maxSplitPanes              = client.MaxSplitPanes
@@ -161,21 +166,7 @@ func splitCloseLeaf(root *client.SplitNode, targetID string) (*client.SplitNode,
 		}
 		cp := *cur
 		cp.First = prune(cur.First)
-		if cp.First == nil {
-			promoted := cur.Second.Clone()
-			if fallback == "" {
-				fallback = firstLeafIDOf(promoted)
-			}
-			return promoted
-		}
 		cp.Second = prune(cur.Second)
-		if cp.Second == nil {
-			promoted := cp.First
-			if fallback == "" {
-				fallback = firstLeafIDOf(promoted)
-			}
-			return promoted
-		}
 		return &cp
 	}
 	next := prune(root)
@@ -327,4 +318,54 @@ func collectSplitBranchIDs(n *client.SplitNode, out map[string]struct{}) {
 	out[n.ID] = struct{}{}
 	collectSplitBranchIDs(n.First, out)
 	collectSplitBranchIDs(n.Second, out)
+}
+
+// splitStructureEqual compares split tree topology and node IDs while ignoring
+// leaf Session assignments and branch Ratios, so switching sessions does not
+// rebuild the workspace or composer subtree.
+func splitStructureEqual(a, b *client.SplitNode) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.ID != b.ID || a.Axis != b.Axis || isSplitBranch(a) != isSplitBranch(b) {
+		return false
+	}
+	if !isSplitBranch(a) {
+		return true
+	}
+	return splitStructureEqual(a.First, b.First) && splitStructureEqual(a.Second, b.Second)
+}
+
+func splitHasNodeID(n *client.SplitNode, id string) bool {
+	if n == nil || id == "" {
+		return false
+	}
+	if n.ID == id {
+		return true
+	}
+	if !isSplitBranch(n) {
+		return false
+	}
+	return splitHasNodeID(n.First, id) || splitHasNodeID(n.Second, id)
+}
+
+func splitMaxSeq(n *client.SplitNode) uint64 {
+	if n == nil {
+		return 0
+	}
+	var maxSeq uint64
+	if idx := strings.LastIndexByte(n.ID, '-'); idx >= 0 && idx+1 < len(n.ID) {
+		if v, err := strconv.ParseUint(n.ID[idx+1:], 10, 64); err == nil && v > maxSeq {
+			maxSeq = v
+		}
+	}
+	if isSplitBranch(n) {
+		if f := splitMaxSeq(n.First); f > maxSeq {
+			maxSeq = f
+		}
+		if s := splitMaxSeq(n.Second); s > maxSeq {
+			maxSeq = s
+		}
+	}
+	return maxSeq
 }

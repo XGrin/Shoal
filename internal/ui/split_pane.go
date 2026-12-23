@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
@@ -25,17 +24,19 @@ var (
 )
 
 type splitPaneRuntime struct {
-	paneID      string
-	shell       *App
-	app         *App
-	sessionKey  client.SessionKey
-	release     func()
-	unsubscribe func()
-	loadGen     uint64
-	loading     *myui.Signal[bool]
-	ready       *myui.Signal[bool]
-	failed      *myui.Signal[bool]
-	closed      bool
+	paneID     string
+	shell      *App
+	app        *App
+	lane       *conversationLane
+	sessionKey client.SessionKey
+	loadGen    uint64
+	loading    *myui.Signal[bool]
+	ready      *myui.Signal[bool]
+	failed     *myui.Signal[bool]
+}
+
+func (rt *splitPaneRuntime) isClosed() bool {
+	return rt == nil || rt.lane == nil || rt.lane.closed
 }
 
 func (a *App) newSplitPaneRuntime(paneID string, key client.SessionKey) *splitPaneRuntime {
@@ -75,15 +76,18 @@ func (a *App) newSplitPaneRuntime(paneID string, key client.SessionKey) *splitPa
 		ready:   myui.NewSignal(key.SessionID == ""),
 		failed:  myui.NewSignal(false),
 	}
-	laneApp.lane = &conversationLane{
-		shell:   a,
-		loading: rt.loading,
-		ready:   rt.ready,
-		failed:  rt.failed,
+	lane := &conversationLane{
+		shell:     a,
+		splitPane: rt,
+		loading:   rt.loading,
+		ready:     rt.ready,
+		failed:    rt.failed,
 	}
+	rt.lane = lane
+	laneApp.lane = lane
 
-	rt.unsubscribe = a.subscribePanelEvents(func(ev client.Event) {
-		if rt.closed || rt.sessionKey.SessionID == "" {
+	lane.unsubscribe = a.subscribePanelEvents(func(ev client.Event) {
+		if rt.isClosed() || rt.sessionKey.SessionID == "" {
 			return
 		}
 		if ev.HostID != rt.sessionKey.HostID || ev.SessionID != rt.sessionKey.SessionID || ev.Kind == client.EventHostChanged {
@@ -109,15 +113,40 @@ func (a *App) newSplitPaneRuntime(paneID string, key client.SessionKey) *splitPa
 }
 
 func (rt *splitPaneRuntime) releaseWatch() {
-	if rt.release != nil {
-		rel := rt.release
-		rt.release = nil
+	if rt.lane != nil && rt.lane.release != nil {
+		rel := rt.lane.release
+		rt.lane.release = nil
 		rel()
 	}
 }
 
+func (rt *splitPaneRuntime) bindMountedSession(key client.SessionKey) {
+	if rt.isClosed() {
+		return
+	}
+	if rt.sessionKey != key {
+		rt.releaseWatch()
+		rt.sessionKey = key
+		if key.SessionID != "" {
+			if w, ok := rt.shell.client.(panelSessionWatcher); ok {
+				rt.lane.release = w.WatchPanelSession(key)
+			}
+		}
+	} else if key.SessionID != "" && rt.lane.release == nil {
+		if w, ok := rt.shell.client.(panelSessionWatcher); ok {
+			rt.lane.release = w.WatchPanelSession(key)
+		}
+	}
+	if key.SessionID != "" {
+		rt.loading.Set(false)
+		rt.failed.Set(false)
+		rt.ready.Set(true)
+	}
+	rt.shell.syncSplitLeafSession(rt.paneID, key)
+}
+
 func (rt *splitPaneRuntime) switchSession(key client.SessionKey) {
-	if rt.closed {
+	if rt.isClosed() {
 		return
 	}
 	if rt.sessionKey.SessionID != "" && rt.sessionKey != key {
@@ -132,14 +161,13 @@ func (rt *splitPaneRuntime) switchSession(key client.SessionKey) {
 		rt.loading.Set(false)
 		rt.failed.Set(false)
 		rt.ready.Set(true)
+		rt.shell.syncSplitLeafSession(rt.paneID, client.SessionKey{})
 		return
 	}
-	if rt.app.ctx == nil && rt.shell.ctx != nil {
-		rt.app.ctx = rt.shell.ctx
-	}
 	if w, ok := rt.shell.client.(panelSessionWatcher); ok {
-		rt.release = w.WatchPanelSession(key)
+		rt.lane.release = w.WatchPanelSession(key)
 	}
+	rt.shell.syncSplitLeafSession(rt.paneID, key)
 	if snap, ok := rt.shell.client.(panelSnapshotter); ok {
 		if ss, items, diffs, err := snap.PanelSnapshot(key); err == nil && ss.ID != "" {
 			rt.app.mountSession(key, ss, items, diffs, false)
@@ -157,7 +185,7 @@ func (rt *splitPaneRuntime) switchSession(key client.SessionKey) {
 			_, _, _, loadErr = rt.shell.client.SessionDetail(key)
 		}
 		return func() {
-			if rt.closed || gen != rt.loadGen {
+			if rt.isClosed() || gen != rt.loadGen {
 				return
 			}
 			rt.loading.Set(false)
@@ -184,27 +212,19 @@ func (rt *splitPaneRuntime) switchSession(key client.SessionKey) {
 }
 
 func (rt *splitPaneRuntime) close() {
-	if rt.closed {
+	if rt.isClosed() {
 		return
 	}
-	rt.closed = true
 	if rt.sessionKey.SessionID != "" {
 		rt.app.saveSessionDraft(rt.sessionKey, rt.app.draft.Peek())
 	}
-	rt.app.compose.cancelAllRefills()
-	if rt.unsubscribe != nil {
-		rt.unsubscribe()
-		rt.unsubscribe = nil
-	}
-	rt.releaseWatch()
-	rt.app.resetFindBar()
-	rt.app.stopRiseGlideTimer()
+	rt.lane.close()
 }
 
 func (a *App) initSplitState(initAppPrefs client.AppPrefs) {
 	a.splitPrimaryID = "pane-1"
 	a.splitSeq = 1
-	a.splitRoot = myui.NewSignalFunc(newSingleSplitRoot(a.splitPrimaryID, client.SessionKey{}), nil)
+	a.splitRoot = myui.NewSignalFunc(newSingleSplitRoot(a.splitPrimaryID, client.SessionKey{}), splitStructureEqual)
 	a.splitFocusedID = myui.NewSignal(a.splitPrimaryID)
 	a.splitPanes = make(map[string]*splitPaneRuntime)
 	a.splitRatios = make(map[string]*myui.Signal[float32])
@@ -214,8 +234,24 @@ func (a *App) initSplitState(initAppPrefs client.AppPrefs) {
 }
 
 func (a *App) nextSplitID(prefix string) string {
-	a.splitSeq++
-	return fmt.Sprintf("%s-%d", prefix, a.splitSeq)
+	var root *client.SplitNode
+	if a.splitRoot != nil {
+		root = a.splitRoot.Peek()
+	}
+	for {
+		a.splitSeq++
+		id := fmt.Sprintf("%s-%d", prefix, a.splitSeq)
+		if splitHasNodeID(root, id) {
+			continue
+		}
+		if _, exists := a.splitPanes[id]; exists {
+			continue
+		}
+		if _, exists := a.splitRatios[id]; exists {
+			continue
+		}
+		return id
+	}
 }
 
 func (a *App) splitRatioSignal(branchID string, initial float32) *myui.Signal[float32] {
@@ -284,12 +320,12 @@ func (a *App) isSplitMultiPanePeek() bool {
 	return shell.splitRoot != nil && splitLeafCount(shell.splitRoot.Peek()) > 1
 }
 
-func (a *App) syncPrimarySplitLeaf(key client.SessionKey) {
-	if a.lane != nil || a.splitRoot == nil || a.splitPrimaryID == "" {
+func (a *App) syncSplitLeafSession(paneID string, key client.SessionKey) {
+	if a.lane != nil || a.splitRoot == nil || paneID == "" {
 		return
 	}
 	cur := a.splitRoot.Peek()
-	leaf := splitFindLeaf(cur, a.splitPrimaryID)
+	leaf := splitFindLeaf(cur, paneID)
 	if leaf == nil {
 		return
 	}
@@ -300,11 +336,19 @@ func (a *App) syncPrimarySplitLeaf(key client.SessionKey) {
 	if curKey == key {
 		return
 	}
-	next := splitSetLeafSession(cur, a.splitPrimaryID, key)
-	a.splitRoot.Set(next)
-	if splitLeafCount(next) > 1 {
+	if key.HostID != "" && key.SessionID != "" {
+		k := key
+		leaf.Session = &k
+	} else {
+		leaf.Session = nil
+	}
+	if splitLeafCount(cur) > 1 {
 		a.persistSplitLayout()
 	}
+}
+
+func (a *App) syncPrimarySplitLeaf(key client.SessionKey) {
+	a.syncSplitLeafSession(a.splitPrimaryID, key)
 }
 
 func (a *App) persistSplitLayout() {
@@ -397,9 +441,6 @@ func (a *App) focusSplitPane(paneID string) {
 		focused.acknowledgeActiveSessionError()
 	}
 	shell.markVisibleSessionRead()
-	if splitLeafCount(shell.splitRoot.Peek()) > 1 {
-		shell.persistSplitLayout()
-	}
 }
 
 func (a *App) focusSplitPaneByIndex(index int) bool {
@@ -429,7 +470,28 @@ func (a *App) closeSplitPane(paneID string) bool {
 		delete(shell.splitPanes, paneID)
 	}
 	if paneID == shell.splitPrimaryID {
-		shell.splitPrimaryID = ""
+		promotedID := fallbackFocus
+		if promotedID == "" || splitFindLeaf(next, promotedID) == nil {
+			promotedID = firstLeafIDOf(next)
+		}
+		var promotedKey client.SessionKey
+		if rt, ok := shell.splitPanes[promotedID]; ok && rt != nil {
+			promotedKey = rt.app.activeKey.Peek()
+			if promotedKey.SessionID == "" {
+				promotedKey = rt.sessionKey
+			}
+			rt.close()
+			delete(shell.splitPanes, promotedID)
+		} else if lf := splitFindLeaf(next, promotedID); lf != nil && lf.Session != nil {
+			promotedKey = *lf.Session
+		}
+		shell.splitPrimaryID = promotedID
+		next = splitSetLeafSession(next, promotedID, promotedKey)
+		if promotedKey.SessionID != "" {
+			shell.selectSessionWithoutHistory(promotedKey, false)
+		} else {
+			shell.clearActiveSession()
+		}
 	}
 	wasFocused := shell.splitFocusedID.Peek() == paneID
 	shell.pruneUnusedSplitRatios(next)
@@ -449,6 +511,22 @@ func (a *App) closeFocusedSplitPane() bool {
 	return shell.closeSplitPane(shell.splitFocusedID.Peek())
 }
 
+func (a *App) newSessionInFocusedPane(pushMobile bool) {
+	shell := a.shellApp()
+	focusedID := shell.splitFocusedID.Peek()
+	if !pushMobile && shell.isSplitMultiPanePeek() && focusedID != shell.splitPrimaryID {
+		if rt, ok := shell.splitPanes[focusedID]; ok && rt != nil {
+			if shell.settingsOpen.Peek() {
+				shell.settingsOpen.Set(false)
+			}
+			rt.app.draft.Set("")
+			rt.switchSession(client.SessionKey{})
+			return
+		}
+	}
+	shell.createSession("", "", pushMobile)
+}
+
 func (a *App) selectSessionInFocusedPane(key client.SessionKey, pushMobile bool) {
 	shell := a.shellApp()
 	focusedID := shell.splitFocusedID.Peek()
@@ -465,9 +543,6 @@ func (a *App) selectSessionInFocusedPane(key client.SessionKey, pushMobile bool)
 		shell.settingsOpen.Set(false)
 	}
 	rt.switchSession(key)
-	next := splitSetLeafSession(shell.splitRoot.Peek(), focusedID, key)
-	shell.splitRoot.Set(next)
-	shell.persistSplitLayout()
 }
 
 func (a *App) closeAllSplitPanes() {
@@ -494,6 +569,8 @@ func (a *App) pruneDeletedSplitSessions(deleted map[client.SessionKey]struct{}) 
 			a.closeSplitPane(leaf.ID)
 		} else if rt, ok := a.splitPanes[leaf.ID]; ok && rt != nil {
 			rt.switchSession(client.SessionKey{})
+		} else {
+			a.syncSplitLeafSession(leaf.ID, client.SessionKey{})
 		}
 	}
 }
@@ -525,11 +602,23 @@ func (a *App) restoreSplitLayoutIfReady() {
 	a.splitPendingRestore = nil
 	sMap := a.sessionsByH.Peek()
 	pruned := pruneMissingSplitSessions(saved.Root, func(k client.SessionKey) bool {
+		h := a.hostByIDPeek(k.HostID)
+		if h.ID == "" {
+			return false
+		}
+		if h.ConnState != client.ConnConnected {
+			// Keep panes belonging to offline/disconnected/auth-failed hosts so they
+			// stay visible with the retry UI rather than permanently losing the layout.
+			return true
+		}
 		_, ok := findSessionInList(sMap[k.HostID], k.SessionID)
 		return ok
 	})
 	if pruned == nil {
 		return
+	}
+	if maxSeq := splitMaxSeq(pruned); maxSeq > a.splitSeq {
+		a.splitSeq = maxSeq
 	}
 	pruned = ensureSplitNodeIDs(pruned, a.nextSplitID)
 	keptLeaves := splitLeaves(pruned)
@@ -673,6 +762,59 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 				return splitResizeVertLabel[a.lang.Get()]
 			}).
 			OnHover(divHovered.Set).
+			OnKey(func(k myui.KeyEvent) bool {
+				if k.Mods != 0 {
+					return false
+				}
+				b := container.LayoutBounds()
+				var avail, m1, m2 float32
+				if isRow {
+					avail, m1, m2 = b.W, minW1, minW2
+				} else {
+					avail, m1, m2 = b.H, minH1, minH2
+				}
+				usable := avail - splitDividerSize
+				step := float32(0.05)
+				if usable > 0 {
+					step = 24 / usable
+				}
+				cur := clampSplitRatio(ratioSig.Peek(), avail, m1, m2)
+				switch k.Key {
+				case myui.KeyLeft:
+					if !isRow {
+						return false
+					}
+					ratioSig.Set(clampSplitRatio(cur-step, avail, m1, m2))
+					a.persistSplitLayout()
+					return true
+				case myui.KeyRight:
+					if !isRow {
+						return false
+					}
+					ratioSig.Set(clampSplitRatio(cur+step, avail, m1, m2))
+					a.persistSplitLayout()
+					return true
+				case myui.KeyUp:
+					if isRow {
+						return false
+					}
+					ratioSig.Set(clampSplitRatio(cur-step, avail, m1, m2))
+					a.persistSplitLayout()
+					return true
+				case myui.KeyDown:
+					if isRow {
+						return false
+					}
+					ratioSig.Set(clampSplitRatio(cur+step, avail, m1, m2))
+					a.persistSplitLayout()
+					return true
+				case myui.KeyEnter, myui.KeySpace:
+					ratioSig.Set(splitDefaultRatio)
+					a.persistSplitLayout()
+					return true
+				}
+				return false
+			}).
 			OnPointer(func(ev myui.PointerEvent) {
 				b := container.LayoutBounds()
 				var avail, pos, m1, m2 float32
@@ -787,9 +929,6 @@ func (a *App) renderSplitLeafBody(paneID string, paneApp *App, rt *splitPaneRunt
 		paneApp.transcriptPane(layoutDesktop)
 		return
 	}
-	if paneApp.ctx == nil && a.ctx != nil {
-		paneApp.ctx = a.ctx
-	}
 	paneApp.watchConversationDraft()
 	myui.Show(func() bool { return !rt.ready.Get() && !rt.failed.Get() }, func() {
 		panelLoading([2]string{"正在加载对话…", "Loading conversation…"}[a.lang.Peek()])
@@ -869,7 +1008,7 @@ func (a *App) renderSplitPaneHeader(paneID string, paneApp *App, index int, isFo
 					})
 				default:
 					if sess.Provider != "" {
-						provLabel := strings.ToUpper(string(sess.Provider)[:1]) + string(sess.Provider)[1:]
+						provLabel := providerDisplayName(sess.Provider)
 						myui.Row().Style(
 							s.Direction(s.Horizontal), s.Align(s.Center),
 							s.Padding(2, 6), s.Radius(rheaRadiusKeycap), s.NoShrink(true),

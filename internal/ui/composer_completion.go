@@ -114,6 +114,8 @@ func (a *App) runComposerCommand(text string) bool {
 		a.draft.Set("")
 		if a.lane != nil && a.lane.panel != nil {
 			a.lane.panel.openDraftSideChatTab()
+		} else if a.lane != nil && a.lane.splitPane != nil {
+			a.lane.splitPane.switchSession(client.SessionKey{})
 		} else if a.lane != nil {
 			a.lane.shell.createSession("", "", mobile)
 		} else {

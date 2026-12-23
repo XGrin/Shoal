@@ -14,6 +14,11 @@ import (
 func (a *App) View() {
 	c := myui.Current()
 	a.ctx = c
+	for _, rt := range a.splitPanes {
+		if rt != nil && rt.app != nil {
+			rt.app.ctx = c
+		}
+	}
 
 	c.SetThemes(a.light, a.dark)
 	a.setupToastViewport()
@@ -84,6 +89,7 @@ func (a *App) View() {
 	myui.OnCleanup(func() {
 		a.compose.cancelAllRefills()
 		a.cancelFindIndex()
+		a.persistSplitLayout()
 		a.closeAllSplitPanes()
 		a.closeAllPanelSessions()
 		a.flushOrganizations()
@@ -159,7 +165,7 @@ func (a *App) View() {
 			}
 		})
 		myui.Shortcut(myui.Cmd, myui.KeyN, func() {
-			a.createSession("", "", modeMemo.Peek() == layoutMobile)
+			a.newSessionInFocusedPane(modeMemo.Peek() == layoutMobile)
 		})
 		myui.Shortcut(myui.Cmd|myui.Shift, myui.KeyN, func() {
 			a.openProjectPicker("", true, modeMemo.Peek() == layoutMobile)

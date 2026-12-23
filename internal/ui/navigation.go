@@ -224,7 +224,9 @@ func (a *App) replaceDraftWithSnapshot(key client.SessionKey, sess client.Sessio
 		delete(a.homeDrafts, prevHost)
 	}
 	a.sidebarStepping = true
-	a.client.ActivateSession(key)
+	if a.lane == nil {
+		a.client.ActivateSession(key)
+	}
 	a.mountSession(key, sess, items, diffs, false)
 	a.sidebarStepping = false
 	if draft != nil {

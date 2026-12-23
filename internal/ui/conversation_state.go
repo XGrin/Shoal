@@ -49,15 +49,20 @@ func (a *App) isSessionVisible(key client.SessionKey) bool {
 	if key.SessionID == "" || a.settingsOpen.Peek() || a.mobileSettings.Peek() {
 		return false
 	}
-	if a.ctx != nil && classifyWidth(a.ctx.Size().Peek().Width) == layoutMobile {
-		return a.activeKey.Peek() == key && strings.HasPrefix(myui.Untrack(a.router.Path), "/session/")
+	if a.ctx != nil {
+		switch classifyWidth(a.ctx.Size().Peek().Width) {
+		case layoutMobile:
+			return a.activeKey.Peek() == key && strings.HasPrefix(myui.Untrack(a.router.Path), "/session/")
+		case layoutTablet:
+			return a.focusedConversationPeek().activeKey.Peek() == key
+		}
 	}
 	if a.activeKey.Peek() == key {
 		return true
 	}
 	if a.lane == nil && a.ctx != nil && classifyWidth(a.ctx.Size().Peek().Width) == layoutDesktop {
 		for _, rt := range a.splitPanes {
-			if rt != nil && !rt.closed && rt.app != nil && rt.app.activeKey.Peek() == key {
+			if rt != nil && !rt.isClosed() && rt.app != nil && rt.app.activeKey.Peek() == key {
 				return true
 			}
 		}
@@ -505,7 +510,11 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	a.historyDraft = nil
 	a.locationMenuOpen.Set(false)
 	a.activeKey.Set(key)
-	a.syncPrimarySplitLeaf(key)
+	if a.lane != nil && a.lane.panel == nil && a.lane.splitPane != nil {
+		a.lane.splitPane.bindMountedSession(key)
+	} else {
+		a.syncPrimarySplitLeaf(key)
+	}
 	if prev != key {
 		a.locateGen++
 		a.resetLoadingEarlier()
@@ -888,7 +897,11 @@ func (a *App) clearActiveSession() {
 	a.historyDraft = nil
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
 	a.activeKey.Set(client.SessionKey{})
-	a.syncPrimarySplitLeaf(client.SessionKey{})
+	if a.lane != nil && a.lane.panel == nil && a.lane.splitPane != nil {
+		a.lane.splitPane.bindMountedSession(client.SessionKey{})
+	} else {
+		a.syncPrimarySplitLeaf(client.SessionKey{})
+	}
 	a.resetLoadingEarlier()
 	a.resetFindBar()
 	a.activeSess.Set(client.Session{})
