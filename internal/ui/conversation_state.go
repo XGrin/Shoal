@@ -46,13 +46,28 @@ func makeSessionErrorMark(sess client.Session) sessionErrorMark {
 }
 
 func (a *App) isSessionVisible(key client.SessionKey) bool {
-	if key.SessionID == "" || a.activeKey.Peek() != key || a.settingsOpen.Peek() || a.mobileSettings.Peek() {
+	if key.SessionID == "" || a.settingsOpen.Peek() || a.mobileSettings.Peek() {
 		return false
 	}
-	if a.ctx != nil && classifyWidth(a.ctx.Size().Peek().Width) == layoutMobile {
-		return strings.HasPrefix(myui.Untrack(a.router.Path), "/session/")
+	if a.ctx != nil {
+		switch classifyWidth(a.ctx.Size().Peek().Width) {
+		case layoutMobile:
+			return a.activeKey.Peek() == key && strings.HasPrefix(myui.Untrack(a.router.Path), "/session/")
+		case layoutTablet:
+			return a.focusedConversationPeek().activeKey.Peek() == key
+		}
 	}
-	return true
+	if a.activeKey.Peek() == key {
+		return true
+	}
+	if a.lane == nil && a.ctx != nil && classifyWidth(a.ctx.Size().Peek().Width) == layoutDesktop {
+		for _, rt := range a.splitPanes {
+			if rt != nil && !rt.isClosed() && rt.app != nil && rt.app.activeKey.Peek() == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *App) acknowledgeSessionError(sess client.Session) bool {
@@ -495,6 +510,11 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	a.historyDraft = nil
 	a.locationMenuOpen.Set(false)
 	a.activeKey.Set(key)
+	if a.lane != nil && a.lane.panel == nil && a.lane.splitPane != nil {
+		a.lane.splitPane.bindMountedSession(key)
+	} else {
+		a.syncPrimarySplitLeaf(key)
+	}
 	if prev != key {
 		a.locateGen++
 		a.resetLoadingEarlier()
@@ -819,6 +839,7 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 	a.deletePictures(key)
 	a.closePanelSession(key)
 	a.pruneSessionFromPanels(key)
+	a.pruneDeletedSplitSessions(deletedTree)
 	for _, ss := range sessions {
 		if ss.ParentSessionID == key.SessionID || ss.SideParentSessionID == key.SessionID {
 			a.compose.purgeSession(ss.Key())
@@ -876,6 +897,11 @@ func (a *App) clearActiveSession() {
 	a.historyDraft = nil
 	a.compose.switchDraft(a.activeKey.Peek(), client.SessionKey{})
 	a.activeKey.Set(client.SessionKey{})
+	if a.lane != nil && a.lane.panel == nil && a.lane.splitPane != nil {
+		a.lane.splitPane.bindMountedSession(client.SessionKey{})
+	} else {
+		a.syncPrimarySplitLeaf(client.SessionKey{})
+	}
 	a.resetLoadingEarlier()
 	a.resetFindBar()
 	a.activeSess.Set(client.Session{})
@@ -982,6 +1008,7 @@ func (a *App) applyEvent(ev client.Event) {
 		return
 	case client.EventHostChanged:
 		a.refreshDirectory()
+		a.restoreSplitLayoutIfReady()
 		a.githubCache.Reconcile(a.hostByIDPeek(ev.HostID), a.sessionsByH.Peek()[ev.HostID], a.githubCacheError)
 		a.syncOrganization(a.hostByIDPeek(ev.HostID))
 		curKey := a.activeKey.Peek()

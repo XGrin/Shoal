@@ -326,3 +326,95 @@ func TestAllowedLinkHostsNormalizationAndClone(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitLayoutPrefsRoundTripAndNormalization(t *testing.T) {
+	dir := t.TempDir()
+	st := NewPrefsStore(dir)
+
+	p := DefaultAppPrefs()
+	if !p.RestoreSplitLayout {
+		t.Fatalf("expected RestoreSplitLayout default true")
+	}
+	p.SplitLayout = &SplitLayoutState{
+		FocusedID: "pane-2",
+		Root: &SplitNode{
+			ID:    "split-1",
+			Axis:  SplitRow,
+			Ratio: 0.6,
+			First: &SplitNode{
+				ID:      "pane-1",
+				Session: &SessionKey{HostID: "local", SessionID: "s1"},
+			},
+			Second: &SplitNode{
+				ID:    "split-2",
+				Axis:  SplitCol,
+				Ratio: 0.4,
+				First: &SplitNode{
+					ID:      "pane-2",
+					Session: &SessionKey{HostID: "local", SessionID: "s2"},
+				},
+				Second: &SplitNode{
+					ID:      "pane-3",
+					Session: &SessionKey{HostID: "local", SessionID: "s3"},
+				},
+			},
+		},
+	}
+	if err := st.SaveAppPrefs(p); err != nil {
+		t.Fatalf("SaveAppPrefs: %v", err)
+	}
+	got := NewPrefsStore(dir).LoadAppPrefs()
+	if !reflect.DeepEqual(got.SplitLayout, p.SplitLayout) {
+		t.Fatalf("SplitLayout round-trip mismatch:\ngot  %+v\nwant %+v", got.SplitLayout, p.SplitLayout)
+	}
+
+	// Clone must isolate nested pointers.
+	cp := got.Clone()
+	cp.SplitLayout.Root.First.Session.SessionID = "mutated"
+	if got.SplitLayout.Root.First.Session.SessionID != "s1" {
+		t.Fatalf("Clone did not isolate SplitLayout leaf session")
+	}
+
+	// Normalization clamps invalid ratios, fixes missing FocusedID, and caps leaves at MaxSplitPanes (9).
+	var deep *SplitNode
+	for i := 0; i < 12; i++ {
+		leaf := &SplitNode{
+			ID:      "p" + string(rune('a'+i)),
+			Session: &SessionKey{HostID: "local", SessionID: "s"},
+		}
+		if deep == nil {
+			deep = leaf
+		} else {
+			deep = &SplitNode{
+				ID:     "b" + string(rune('a'+i)),
+				Axis:   SplitRow,
+				Ratio:  9.9,
+				First:  deep,
+				Second: leaf,
+			}
+		}
+	}
+	norm := (&SplitLayoutState{Root: deep, FocusedID: "missing"}).Normalized()
+	if norm == nil || norm.Root == nil {
+		t.Fatalf("expected normalized split layout")
+	}
+	var countLeaves func(*SplitNode) int
+	countLeaves = func(n *SplitNode) int {
+		if n == nil {
+			return 0
+		}
+		if n.Axis == SplitRow || n.Axis == SplitCol {
+			if n.Ratio != 0.5 {
+				t.Errorf("expected out-of-range ratio clamped to 0.5, got %v", n.Ratio)
+			}
+			return countLeaves(n.First) + countLeaves(n.Second)
+		}
+		return 1
+	}
+	if n := countLeaves(norm.Root); n != MaxSplitPanes {
+		t.Fatalf("expected leaf count capped at %d, got %d", MaxSplitPanes, n)
+	}
+	if norm.FocusedID != "pa" {
+		t.Fatalf("expected fallback FocusedID 'pa', got %q", norm.FocusedID)
+	}
+}

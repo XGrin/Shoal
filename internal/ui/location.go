@@ -469,7 +469,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		}
 		submenu(icLaptop, nil, h.Name, func() {
 			for _, host := range a.hosts.Peek() {
-				if a.lane != nil && host.ID != a.lane.panel.host {
+				if a.lane != nil && a.lane.panel != nil && host.ID != a.lane.panel.host {
 					continue
 				}
 				locationRow(icLaptop, host.Name, "", host.ID == h.ID, func() {

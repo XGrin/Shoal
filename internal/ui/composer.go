@@ -281,7 +281,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							}
 						})
 						myui.OnCleanup(clearComposeGuard)
-						if a.lane != nil && a.lane.tab.autoFocus {
+						if a.lane != nil && a.lane.tab != nil && a.lane.tab.autoFocus {
 							a.lane.tab.autoFocus = false
 							area.Focus()
 						}

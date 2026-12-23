@@ -254,6 +254,16 @@ type App struct {
 	unseenSinceScroll           *myui.Signal[int]
 	bannerErr                   *myui.Signal[string]
 
+	// Desktop recursive split-pane tree state (shell App only)
+	splitRoot           *myui.Signal[*client.SplitNode]
+	splitFocusedID      *myui.Signal[string]
+	splitPrimaryID      string
+	splitSeq            uint64
+	splitPanes          map[string]*splitPaneRuntime
+	splitRatios         map[string]*myui.Signal[float32]
+	splitPendingRestore *client.SplitLayoutState
+	splitRestoring      bool
+
 	// Popover & dialog states
 	hostFilterOpen *myui.Signal[bool]
 	permMenuOpen   *myui.Signal[bool]
@@ -273,6 +283,7 @@ type App struct {
 // NewApp creates a Shoal UI instance wired strictly to c.
 func NewApp(c client.Client, opts Options) *App {
 	a := newConversationState(c, opts)
+	a.initSplitState(a.appPrefs.Peek())
 	cache, err := opts.SidebarStore.GitHubStatuses()
 	a.githubCache = cache
 	if err != nil {
@@ -284,6 +295,7 @@ func NewApp(c client.Client, opts Options) *App {
 		a.githubCache.Reconcile(h, a.sessionsByH.Peek()[h.ID], a.githubCacheError)
 	}
 	a.restoreOrBootstrapSession()
+	a.restoreSplitLayoutIfReady()
 	return a
 }
 
@@ -475,7 +487,8 @@ func (a *App) postUI(fn func()) {
 // runAsync runs work off the UI thread when mounted (or inline in headless tests)
 // and posts the returned UI update callback back onto the UI thread.
 func (a *App) runAsync(work func() func()) {
-	if a.ctx == nil {
+	ctx := a.ctx
+	if ctx == nil {
 		if finish := work(); finish != nil {
 			finish()
 		}
@@ -483,7 +496,7 @@ func (a *App) runAsync(work func() func()) {
 	}
 	go func() {
 		if finish := work(); finish != nil {
-			a.postUI(finish)
+			ctx.Post(finish)
 		}
 	}()
 }

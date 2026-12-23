@@ -292,6 +292,7 @@ type conversationLane struct {
 	parent               string
 	tab                  *panelTab
 	panel                *workspacePanel
+	splitPane            *splitPaneRuntime
 	release, unsubscribe func()
 	closed               bool
 	loading              *myui.Signal[bool]
@@ -310,22 +311,46 @@ func (l *conversationLane) syncTabMeta(ss client.Session) {
 	}
 }
 
+func (l *conversationLane) laneApp() *App {
+	if l.tab != nil && l.tab.conversation != nil {
+		return l.tab.conversation
+	}
+	if l.splitPane != nil {
+		return l.splitPane.app
+	}
+	return nil
+}
+
 func (l *conversationLane) close() {
+	if l.closed {
+		return
+	}
 	l.closed = true
-	l.tab.conversation.compose.cancelAllRefills()
+	app := l.laneApp()
+	if app != nil {
+		app.compose.cancelAllRefills()
+	}
 	if l.unsubscribe != nil {
-		l.unsubscribe()
+		unsub := l.unsubscribe
+		l.unsubscribe = nil
+		unsub()
 	}
 	if l.release != nil {
-		l.release()
+		rel := l.release
+		l.release = nil
+		rel()
 	}
-	l.tab.conversation.resetFindBar()
-	l.tab.conversation.stopRiseGlideTimer()
+	if app != nil {
+		app.resetFindBar()
+		app.stopRiseGlideTimer()
+	}
 }
 
 func (a *App) conversationSnapshot(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
 	if a.lane != nil {
-		return a.client.(sideClient).PanelSnapshot(key)
+		if sc, ok := a.client.(panelSnapshotter); ok {
+			return sc.PanelSnapshot(key)
+		}
 	}
 	return a.client.SessionDetail(key)
 }

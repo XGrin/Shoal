@@ -158,7 +158,7 @@ func (a *App) handleFindShortcut() {
 		a.deleteConfirm.Peek() != nil || a.hostFilterOpen.Peek() {
 		return
 	}
-	target := a
+	target := a.focusedConversationPeek()
 	if a.inspectorOpen.Peek() {
 		if a.inspectorExpanded.Peek() {
 			if a.visibleLane == nil {

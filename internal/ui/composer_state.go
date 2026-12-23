@@ -291,7 +291,7 @@ func (a *App) sendMessage() {
 			return
 		}
 		hostID, wsID, location := a.draftTargetPeek()
-		if a.lane != nil {
+		if a.lane != nil && a.lane.panel != nil {
 			if hostID != a.lane.panel.host {
 				a.setClientErr(client.ErrHostNotFound)
 				return
@@ -313,7 +313,7 @@ func (a *App) sendMessage() {
 		}
 		a.rememberWorkspaceLocation(hostID, wsID, location)
 		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
-		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) && (a.lane != nil || location.NewWorktree || location.WorktreeBase != "") {
+		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) && ((a.lane != nil && a.lane.panel != nil) || location.NewWorktree || location.WorktreeBase != "") {
 			a.sendAtLocation(manager, hostID, wsID, snapshot, location)
 			return
 		}
@@ -326,7 +326,7 @@ func (a *App) sendMessage() {
 		var sess client.Session
 		var err error
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) {
-			if a.lane != nil || location.NewWorktree || location.WorktreeBase != "" {
+			if (a.lane != nil && a.lane.panel != nil) || location.NewWorktree || location.WorktreeBase != "" {
 				a.sendAtLocation(manager, hostID, wsID, snapshot, location)
 				return
 			}
@@ -590,7 +590,7 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		sess, err := manager.CreateSessionAt(ctx, hostID, workspaceID, opts.Provider, opts.Model, location)
-		if a.lane != nil {
+		if a.lane != nil && a.lane.panel != nil {
 			a.postUI(func() {
 				a.preparingLocation.Set(false)
 				if err != nil {
