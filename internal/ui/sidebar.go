@@ -315,8 +315,9 @@ func (a *App) desktopSidebar() {
 			if a.settingsOpen.Get() {
 				return client.SessionKey{}
 			}
-			curKey := a.activeKey.Get()
-			if parentID := a.activeSess.Get().ParentSessionID; parentID != "" && curKey.HostID != "" {
+			focused := a.focusedConversation()
+			curKey := focused.activeKey.Get()
+			if parentID := focused.activeSess.Get().ParentSessionID; parentID != "" && curKey.HostID != "" {
 				return client.SessionKey{HostID: curKey.HostID, SessionID: parentID}
 			}
 			return curKey
@@ -456,10 +457,10 @@ func (a *App) desktopSidebar() {
 					return
 				}
 				// A standalone child also highlights its parent; compare the actual session.
-				if a.activeKey.Peek() == sKey && !a.settingsOpen.Peek() {
+				if a.focusedConversationPeek().activeKey.Peek() == sKey && !a.settingsOpen.Peek() {
 					return
 				}
-				a.selectSession(sKey, false)
+				a.selectSessionInFocusedPane(sKey, false)
 			}).PopoverMenu(func(m *myui.Menu) {
 				styleActionMenu(m)
 				d := rowData.Peek()
@@ -470,6 +471,16 @@ func (a *App) desktopSidebar() {
 				stopping := a.sessionStoppingPeek(sKey)
 				busy := sidebarBusy(sess, d.subs) || deleting || stopping
 				needsUser := sidebarNeedsUser(sess, d.needsApproval)
+				if a.ctx == nil || classifyWidth(a.ctx.Size().Peek().Width) == layoutDesktop {
+					atMax := splitLeafCount(a.splitRoot.Peek()) >= maxSplitPanes
+					m.Item(splitOpenRightCopy[lang]).Icon(sidebarIcons[icSplitRight]).Disabled(atMax || deleting).OnClick(func() {
+						a.openSessionInSplit(sKey, client.SplitRow)
+					})
+					m.Item(splitOpenBelowCopy[lang]).Icon(sidebarIcons[icSplitDown]).Disabled(atMax || deleting).OnClick(func() {
+						a.openSessionInSplit(sKey, client.SplitCol)
+					})
+					m.Separator()
+				}
 				if canRename {
 					m.Item(cp.RenameHost).Icon(sidebarIcons[icPencil]).OnClick(func() { a.startSessionRename(sKey, sess.Title) })
 				}

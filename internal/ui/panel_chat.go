@@ -312,20 +312,26 @@ func (l *conversationLane) syncTabMeta(ss client.Session) {
 
 func (l *conversationLane) close() {
 	l.closed = true
-	l.tab.conversation.compose.cancelAllRefills()
+	if l.tab != nil && l.tab.conversation != nil {
+		l.tab.conversation.compose.cancelAllRefills()
+	}
 	if l.unsubscribe != nil {
 		l.unsubscribe()
 	}
 	if l.release != nil {
 		l.release()
 	}
-	l.tab.conversation.resetFindBar()
-	l.tab.conversation.stopRiseGlideTimer()
+	if l.tab != nil && l.tab.conversation != nil {
+		l.tab.conversation.resetFindBar()
+		l.tab.conversation.stopRiseGlideTimer()
+	}
 }
 
 func (a *App) conversationSnapshot(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
 	if a.lane != nil {
-		return a.client.(sideClient).PanelSnapshot(key)
+		if sc, ok := a.client.(panelSnapshotter); ok {
+			return sc.PanelSnapshot(key)
+		}
 	}
 	return a.client.SessionDetail(key)
 }

@@ -262,8 +262,9 @@ func (st *panelSessionState) closeTab(id string) (closed, wasActive bool) {
 }
 
 func (a *App) currentPanelTarget() panelTarget {
-	h, w, ss := a.chatTargetHost(), a.currentWorkspace(), a.activeSess.Get()
-	dir := a.draftLocation.Get().WorktreePath
+	focused := a.focusedConversation()
+	h, w, ss := focused.chatTargetHost(), focused.currentWorkspace(), focused.activeSess.Get()
+	dir := focused.draftLocation.Get().WorktreePath
 	if ss.ID != "" {
 		dir = ss.CWD
 	}
@@ -340,7 +341,7 @@ func (a *App) activePanelLane() *App {
 	if !a.inspectorOpen.Get() || a.panelSessions == nil {
 		return nil
 	}
-	ss := a.activeSess.Get()
+	ss := a.focusedConversation().activeSess.Get()
 	if ss.ID == "" {
 		return nil
 	}
@@ -740,10 +741,10 @@ func (a *App) openChildInPanel(key client.SessionKey) bool {
 		return false
 	}
 	var st *panelSessionState
-	if a.lane != nil {
+	if a.lane != nil && a.lane.panel != nil {
 		st = a.lane.panel.state
 	} else {
-		st = a.panelSessionFor("sess|" + parent.HostID + "|" + parent.ID)
+		st = a.shellApp().panelSessionFor("sess|" + parent.HostID + "|" + parent.ID)
 	}
 	if tab := st.findSideChat(key.SessionID); tab != nil {
 		st.activeTabID.Set(tab.id)

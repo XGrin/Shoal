@@ -84,6 +84,7 @@ func (a *App) View() {
 	myui.OnCleanup(func() {
 		a.compose.cancelAllRefills()
 		a.cancelFindIndex()
+		a.closeAllSplitPanes()
 		a.closeAllPanelSessions()
 		a.flushOrganizations()
 		a.flushSidebar()
@@ -172,6 +173,39 @@ func (a *App) View() {
 			}
 			a.handleFindShortcut()
 		})
+		// Desktop split-pane shortcuts: Cmd+D (split right), Cmd+Shift+D (split below),
+		// Cmd+W (close focused pane when >1 pane open), Cmd+1..Cmd+9 (focus pane by index).
+		myui.Shortcut(myui.Cmd, myui.KeyD, func() {
+			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+				return
+			}
+			a.splitFocusedPane(client.SplitRow)
+		})
+		myui.Shortcut(myui.Cmd|myui.Shift, myui.KeyD, func() {
+			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+				return
+			}
+			a.splitFocusedPane(client.SplitCol)
+		})
+		myui.Shortcut(myui.Cmd, myui.KeyW, func() {
+			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+				return
+			}
+			a.closeFocusedSplitPane()
+		})
+		for idx, k := range []myui.Key{
+			myui.Key1, myui.Key2, myui.Key3,
+			myui.Key4, myui.Key5, myui.Key6,
+			myui.Key7, myui.Key8, myui.Key9,
+		} {
+			paneIdx := idx + 1
+			myui.Shortcut(myui.Cmd, k, func() {
+				if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+					return
+				}
+				a.focusSplitPaneByIndex(paneIdx)
+			})
+		}
 		// A registered window shortcut consumes the native text event even if
 		// its callback returns early. Let focused editors receive the key.
 		approveKey := func(key myui.Key) bool {
@@ -189,7 +223,7 @@ func (a *App) View() {
 			if modeMemo.Peek() == layoutMobile && !strings.HasPrefix(a.router.Path(), "/session/") {
 				return false
 			}
-			return a.approvalKey(key)
+			return a.focusedConversationPeek().approvalKey(key)
 		}
 		root.OnKey(func(k myui.KeyEvent) bool {
 			return k.Mods == 0 && !k.Repeat && approveKey(k.Key)
@@ -210,7 +244,9 @@ func (a *App) View() {
 				return lane != nil && lane.pendingApproval() != nil &&
 					!lane.paletteOpen.Get() && !lane.locationMenuOpen.Get() && !lane.modelMenuOpen.Get() && !lane.permMenuOpen.Get()
 			}
-			return a.pendingApproval() != nil
+			focused := a.focusedConversation()
+			return focused != nil && focused.pendingApproval() != nil &&
+				!focused.paletteOpen.Get() && !focused.locationMenuOpen.Get() && !focused.modelMenuOpen.Get() && !focused.permMenuOpen.Get()
 		}, func() {
 			myui.Shortcut(0, myui.Key1, func() { approveKey(myui.Key1) })
 			myui.Shortcut(0, myui.Key2, func() { approveKey(myui.Key2) })
@@ -368,7 +404,8 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					)
 					return
 				}
-				sess := a.activeSess.Get()
+				focused := a.focusedConversation()
+				sess := focused.activeSess.Get()
 				if sess.ID == "" {
 					return
 				}
@@ -381,12 +418,12 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 
 		// Right: diff count pill + inspector panel controls
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-			myui.Show(func() bool { return !a.settingsOpen.Get() && len(a.diffs.Get()) > 0 }, func() {
+			myui.Show(func() bool { return !a.settingsOpen.Get() && len(a.focusedConversation().diffs.Get()) > 0 }, func() {
 				diffLabel := func() string {
-					return diffBadgeLabel(a.lang.Get(), len(a.diffs.Get()))
+					return diffBadgeLabel(a.lang.Get(), len(a.focusedConversation().diffs.Get()))
 				}
 				rheaPillBadge(func() string {
-					return fmt.Sprintf("%d", len(a.diffs.Get()))
+					return fmt.Sprintf("%d", len(a.focusedConversation().diffs.Get()))
 				}, nil, colTextSecondary, colSurfaceSubtle, colHairline).
 					Style(
 						s.Hover(s.Background(colRowHover)),
@@ -741,7 +778,7 @@ func (a *App) desktopMainAndPanel() {
 				}
 				return s.MinWidth(0)
 			})).Children(func() {
-				a.framedSurface(func() { a.transcriptPane(layoutDesktop) })
+				a.desktopSplitWorkspace()
 			})
 		})
 
@@ -823,7 +860,10 @@ func (a *App) tabletLayout() {
 				Hidden(a.settingsOpen.Get).
 				Children(func() {
 					a.sidebarShell(rail, 200, 300, 360, func() {
-						a.framedSurface(func() { a.transcriptPane(layoutTablet) })
+						myui.Dynamic(func() {
+							focused := a.focusedConversation()
+							a.framedSurface(func() { focused.transcriptPane(layoutTablet) })
+						})
 					})
 				})
 			myui.Show(a.settingsOpen.Get, func() { a.desktopSettingsView(200, 300, 360) })

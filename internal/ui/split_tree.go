@@ -1,0 +1,330 @@
+package ui
+
+import "github.com/XGrin/Shoal/internal/client"
+
+const (
+	maxSplitPanes              = client.MaxSplitPanes
+	splitPaneMinWidth  float32 = 320
+	splitPaneMinHeight float32 = 220
+	splitDividerSize   float32 = 6
+	splitDefaultRatio  float32 = 0.5
+)
+
+func isSplitBranch(n *client.SplitNode) bool {
+	return n != nil && (n.Axis == client.SplitRow || n.Axis == client.SplitCol)
+}
+
+func newSingleSplitRoot(id string, key client.SessionKey) *client.SplitNode {
+	var sess *client.SessionKey
+	if key.HostID != "" && key.SessionID != "" {
+		k := key
+		sess = &k
+	}
+	return &client.SplitNode{
+		ID:      id,
+		Session: sess,
+	}
+}
+
+func splitLeafCount(n *client.SplitNode) int {
+	if n == nil {
+		return 0
+	}
+	if isSplitBranch(n) {
+		return splitLeafCount(n.First) + splitLeafCount(n.Second)
+	}
+	return 1
+}
+
+// splitLeaves returns all leaf nodes in deterministic left-to-right, top-to-bottom DFS order.
+func splitLeaves(n *client.SplitNode) []*client.SplitNode {
+	if n == nil {
+		return nil
+	}
+	var out []*client.SplitNode
+	var walk func(*client.SplitNode)
+	walk = func(cur *client.SplitNode) {
+		if cur == nil {
+			return
+		}
+		if isSplitBranch(cur) {
+			walk(cur.First)
+			walk(cur.Second)
+			return
+		}
+		out = append(out, cur)
+	}
+	walk(n)
+	return out
+}
+
+func splitFindLeaf(n *client.SplitNode, paneID string) *client.SplitNode {
+	if n == nil || paneID == "" {
+		return nil
+	}
+	if isSplitBranch(n) {
+		if found := splitFindLeaf(n.First, paneID); found != nil {
+			return found
+		}
+		return splitFindLeaf(n.Second, paneID)
+	}
+	if n.ID == paneID {
+		return n
+	}
+	return nil
+}
+
+// splitSplitLeaf splits targetID along axis, placing a new leaf in Second.
+// Returns (nextRoot, true) on success, or (root, false) if the 9-pane cap is reached or targetID is missing.
+func splitSplitLeaf(root *client.SplitNode, targetID string, axis client.SplitAxis, newPaneID, newBranchID string, session client.SessionKey) (*client.SplitNode, bool) {
+	if root == nil || targetID == "" || (axis != client.SplitRow && axis != client.SplitCol) {
+		return root, false
+	}
+	if splitLeafCount(root) >= maxSplitPanes {
+		return root, false
+	}
+	var didSplit bool
+	var replace func(*client.SplitNode) *client.SplitNode
+	replace = func(cur *client.SplitNode) *client.SplitNode {
+		if cur == nil {
+			return nil
+		}
+		if isSplitBranch(cur) {
+			cp := *cur
+			cp.First = replace(cur.First)
+			cp.Second = replace(cur.Second)
+			return &cp
+		}
+		if cur.ID != targetID {
+			return cur.Clone()
+		}
+		didSplit = true
+		return &client.SplitNode{
+			ID:     newBranchID,
+			Axis:   axis,
+			Ratio:  splitDefaultRatio,
+			First:  cur.Clone(),
+			Second: newSingleSplitRoot(newPaneID, session),
+		}
+	}
+	next := replace(root)
+	if !didSplit {
+		return root, false
+	}
+	return next, true
+}
+
+func firstLeafIDOf(n *client.SplitNode) string {
+	if n == nil {
+		return ""
+	}
+	if isSplitBranch(n) {
+		if id := firstLeafIDOf(n.First); id != "" {
+			return id
+		}
+		return firstLeafIDOf(n.Second)
+	}
+	return n.ID
+}
+
+// splitCloseLeaf removes targetID and promotes its sibling to replace the parent branch.
+// Returns (nextRoot, fallbackFocusID, closed). Cannot close the last remaining leaf.
+func splitCloseLeaf(root *client.SplitNode, targetID string) (*client.SplitNode, string, bool) {
+	if root == nil || targetID == "" || splitLeafCount(root) <= 1 {
+		return root, "", false
+	}
+	var closed bool
+	var fallback string
+	var prune func(*client.SplitNode) *client.SplitNode
+	prune = func(cur *client.SplitNode) *client.SplitNode {
+		if cur == nil {
+			return nil
+		}
+		if !isSplitBranch(cur) {
+			if cur.ID == targetID {
+				closed = true
+				return nil
+			}
+			return cur.Clone()
+		}
+		if !isSplitBranch(cur.First) && cur.First != nil && cur.First.ID == targetID {
+			closed = true
+			promoted := cur.Second.Clone()
+			fallback = firstLeafIDOf(promoted)
+			return promoted
+		}
+		if !isSplitBranch(cur.Second) && cur.Second != nil && cur.Second.ID == targetID {
+			closed = true
+			promoted := cur.First.Clone()
+			fallback = firstLeafIDOf(promoted)
+			return promoted
+		}
+		cp := *cur
+		cp.First = prune(cur.First)
+		if cp.First == nil {
+			promoted := cur.Second.Clone()
+			if fallback == "" {
+				fallback = firstLeafIDOf(promoted)
+			}
+			return promoted
+		}
+		cp.Second = prune(cur.Second)
+		if cp.Second == nil {
+			promoted := cp.First
+			if fallback == "" {
+				fallback = firstLeafIDOf(promoted)
+			}
+			return promoted
+		}
+		return &cp
+	}
+	next := prune(root)
+	if !closed || next == nil {
+		return root, "", false
+	}
+	if fallback == "" {
+		fallback = firstLeafIDOf(next)
+	}
+	return next, fallback, true
+}
+
+func splitSetLeafSession(root *client.SplitNode, paneID string, key client.SessionKey) *client.SplitNode {
+	if root == nil || paneID == "" {
+		return root
+	}
+	var walk func(*client.SplitNode) *client.SplitNode
+	walk = func(cur *client.SplitNode) *client.SplitNode {
+		if cur == nil {
+			return nil
+		}
+		if isSplitBranch(cur) {
+			cp := *cur
+			cp.First = walk(cur.First)
+			cp.Second = walk(cur.Second)
+			return &cp
+		}
+		cp := cur.Clone()
+		if cp.ID == paneID {
+			if key.HostID != "" && key.SessionID != "" {
+				k := key
+				cp.Session = &k
+			} else {
+				cp.Session = nil
+			}
+		}
+		return cp
+	}
+	return walk(root)
+}
+
+// splitMinSize computes the recursive minimum width and height (in DIP) needed
+// so every leaf pane stays at least 320x220 DIP.
+func splitMinSize(n *client.SplitNode) (minW, minH float32) {
+	if n == nil {
+		return 0, 0
+	}
+	if !isSplitBranch(n) {
+		return splitPaneMinWidth, splitPaneMinHeight
+	}
+	w1, h1 := splitMinSize(n.First)
+	w2, h2 := splitMinSize(n.Second)
+	if n.Axis == client.SplitRow {
+		return w1 + w2 + splitDividerSize, max(h1, h2)
+	}
+	return max(w1, w2), h1 + h2 + splitDividerSize
+}
+
+// clampSplitRatio clamps ratio so neither child shrinks below its recursive minimum size.
+func clampSplitRatio(ratio, avail, minFirst, minSecond float32) float32 {
+	if ratio < 0.1 {
+		ratio = 0.1
+	}
+	if ratio > 0.9 {
+		ratio = 0.9
+	}
+	usable := avail - splitDividerSize
+	if usable <= 0 {
+		return ratio
+	}
+	minR := minFirst / usable
+	maxR := 1 - minSecond/usable
+	if minR > maxR {
+		if minFirst+minSecond > 0 {
+			return minFirst / (minFirst + minSecond)
+		}
+		return splitDefaultRatio
+	}
+	if ratio < minR {
+		return minR
+	}
+	if ratio > maxR {
+		return maxR
+	}
+	return ratio
+}
+
+// pruneMissingSplitSessions drops leaves whose saved sessions no longer exist,
+// collapsing any parent branch that loses a child.
+func pruneMissingSplitSessions(root *client.SplitNode, exists func(client.SessionKey) bool) *client.SplitNode {
+	if root == nil {
+		return nil
+	}
+	if isSplitBranch(root) {
+		first := pruneMissingSplitSessions(root.First, exists)
+		second := pruneMissingSplitSessions(root.Second, exists)
+		if first == nil {
+			return second
+		}
+		if second == nil {
+			return first
+		}
+		cp := *root
+		cp.First = first
+		cp.Second = second
+		return &cp
+	}
+	if root.Session != nil && root.Session.HostID != "" && root.Session.SessionID != "" {
+		if !exists(*root.Session) {
+			return nil
+		}
+	}
+	return root.Clone()
+}
+
+func ensureSplitNodeIDs(n *client.SplitNode, nextID func(prefix string) string) *client.SplitNode {
+	if n == nil {
+		return nil
+	}
+	cp := n.Clone()
+	seen := make(map[string]bool)
+	var walk func(*client.SplitNode)
+	walk = func(cur *client.SplitNode) {
+		if cur == nil {
+			return
+		}
+		if isSplitBranch(cur) {
+			if cur.ID == "" || seen[cur.ID] {
+				cur.ID = nextID("split")
+			}
+			seen[cur.ID] = true
+			walk(cur.First)
+			walk(cur.Second)
+			return
+		}
+		if cur.ID == "" || seen[cur.ID] {
+			cur.ID = nextID("pane")
+		}
+		seen[cur.ID] = true
+	}
+	walk(cp)
+	return cp
+}
+
+func collectSplitBranchIDs(n *client.SplitNode, out map[string]struct{}) {
+	if n == nil || !isSplitBranch(n) {
+		return
+	}
+	out[n.ID] = struct{}{}
+	collectSplitBranchIDs(n.First, out)
+	collectSplitBranchIDs(n.Second, out)
+}

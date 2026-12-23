@@ -5,7 +5,7 @@ package ui
 // when the transcript shows no conversation.
 func (a *App) commandPanel() *workspacePanel {
 	shell := a.shellApp()
-	if a.lane != nil {
+	if a.lane != nil && a.lane.panel != nil {
 		return a.lane.panel
 	}
 	tgt := shell.currentPanelTarget()

@@ -254,6 +254,16 @@ type App struct {
 	unseenSinceScroll           *myui.Signal[int]
 	bannerErr                   *myui.Signal[string]
 
+	// Desktop recursive split-pane tree state (shell App only)
+	splitRoot           *myui.Signal[*client.SplitNode]
+	splitFocusedID      *myui.Signal[string]
+	splitPrimaryID      string
+	splitSeq            uint64
+	splitPanes          map[string]*splitPaneRuntime
+	splitRatios         map[string]*myui.Signal[float32]
+	splitPendingRestore *client.SplitLayoutState
+	splitRestoring      bool
+
 	// Popover & dialog states
 	hostFilterOpen *myui.Signal[bool]
 	permMenuOpen   *myui.Signal[bool]
@@ -284,6 +294,7 @@ func NewApp(c client.Client, opts Options) *App {
 		a.githubCache.Reconcile(h, a.sessionsByH.Peek()[h.ID], a.githubCacheError)
 	}
 	a.restoreOrBootstrapSession()
+	a.restoreSplitLayoutIfReady()
 	return a
 }
 
@@ -451,6 +462,7 @@ func newConversationState(c client.Client, opts Options) *App {
 
 	a.pendingApprovalMemo = myui.NewMemo(a.computePendingApproval)
 	a.activeTurnPhaseMemo = myui.NewMemo(a.computeActiveTurnPhase)
+	a.initSplitState(initAppPrefs)
 
 	// Chat Markdown loads only local images confined to the active workspace
 	// via chatMarkdownOpts; remote/data images stay as alt text, and external links confirm before opening.
@@ -475,7 +487,8 @@ func (a *App) postUI(fn func()) {
 // runAsync runs work off the UI thread when mounted (or inline in headless tests)
 // and posts the returned UI update callback back onto the UI thread.
 func (a *App) runAsync(work func() func()) {
-	if a.ctx == nil {
+	ctx := a.ctx
+	if ctx == nil {
 		if finish := work(); finish != nil {
 			finish()
 		}
@@ -483,7 +496,7 @@ func (a *App) runAsync(work func() func()) {
 	}
 	go func() {
 		if finish := work(); finish != nil {
-			a.postUI(finish)
+			ctx.Post(finish)
 		}
 	}()
 }

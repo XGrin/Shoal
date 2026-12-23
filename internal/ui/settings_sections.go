@@ -57,28 +57,30 @@ var (
 	appMotionAlways   = [2]string{"始终", "Always"}
 
 	// General copy
-	genStartupGroup  = [2]string{"启动与退出", "Startup & exit"}
-	genRestoreTitle  = [2]string{"启动时恢复上次的会话", "Restore the last session on launch"}
-	genRestoreSub    = [2]string{"重新打开 Shoal 时自动回到上次正在查看的对话。", "Reopen the conversation you were viewing last time."}
-	genLoginTitle    = [2]string{"开机自启动", "Open at login"}
-	genLoginSub      = [2]string{"登录系统后自动启动 Shoal。", "Launch Shoal automatically when you sign in."}
-	genSleepTitle    = [2]string{"防止系统空闲休眠", "Prevent idle sleep"}
-	genSleepSub      = [2]string{"防止电脑在 Agent 执行长任务期间自动休眠。", "Keep this computer awake during long Agent runs."}
-	genSleepOff      = [2]string{"关闭", "Off"}
-	genSleepRunning  = [2]string{"运行任务时", "While running"}
-	genSleepAlways   = [2]string{"始终", "Always"}
-	genQuitTitle     = [2]string{"退出前先询问", "Ask before quitting"}
-	genQuitSub       = [2]string{"关闭应用前弹出确认提示，避免误操作中断工作。", "Show a confirmation dialog before quitting Shoal."}
-	genDataGroup     = [2]string{"数据与关于", "Data & about"}
-	genDataFolder    = [2]string{"数据文件夹", "Data folder"}
-	genOpenFolder    = [2]string{"打开文件夹", "Open folder"}
-	genVersionTitle  = [2]string{"版本", "Version"}
-	genVersionSub    = [2]string{"轻量原生多 Agent 工作台", "Lightweight native multi-Agent workbench"}
-	genDevBuild      = [2]string{"开发构建", "Dev build"}
-	genShortcutsLink = [2]string{"快捷键一览", "Keyboard shortcuts"}
-	genReleasesLink  = [2]string{"更新内容", "Release notes"}
-	genDocsLink      = [2]string{"文档", "Documentation"}
-	genReportIssue   = [2]string{"报告问题", "Report an issue"}
+	genStartupGroup      = [2]string{"启动与退出", "Startup & exit"}
+	genRestoreTitle      = [2]string{"启动时恢复上次的会话", "Restore the last session on launch"}
+	genRestoreSub        = [2]string{"重新打开 Shoal 时自动回到上次正在查看的对话。", "Reopen the conversation you were viewing last time."}
+	genRestoreSplitTitle = [2]string{"启动时恢复分屏布局", "Restore split layout on launch"}
+	genRestoreSplitSub   = [2]string{"重新打开 Shoal 时恢复上次的桌面多窗格分屏布局。", "Reopen your saved desktop split-pane layout on launch."}
+	genLoginTitle        = [2]string{"开机自启动", "Open at login"}
+	genLoginSub          = [2]string{"登录系统后自动启动 Shoal。", "Launch Shoal automatically when you sign in."}
+	genSleepTitle        = [2]string{"防止系统空闲休眠", "Prevent idle sleep"}
+	genSleepSub          = [2]string{"防止电脑在 Agent 执行长任务期间自动休眠。", "Keep this computer awake during long Agent runs."}
+	genSleepOff          = [2]string{"关闭", "Off"}
+	genSleepRunning      = [2]string{"运行任务时", "While running"}
+	genSleepAlways       = [2]string{"始终", "Always"}
+	genQuitTitle         = [2]string{"退出前先询问", "Ask before quitting"}
+	genQuitSub           = [2]string{"关闭应用前弹出确认提示，避免误操作中断工作。", "Show a confirmation dialog before quitting Shoal."}
+	genDataGroup         = [2]string{"数据与关于", "Data & about"}
+	genDataFolder        = [2]string{"数据文件夹", "Data folder"}
+	genOpenFolder        = [2]string{"打开文件夹", "Open folder"}
+	genVersionTitle      = [2]string{"版本", "Version"}
+	genVersionSub        = [2]string{"轻量原生多 Agent 工作台", "Lightweight native multi-Agent workbench"}
+	genDevBuild          = [2]string{"开发构建", "Dev build"}
+	genShortcutsLink     = [2]string{"快捷键一览", "Keyboard shortcuts"}
+	genReleasesLink      = [2]string{"更新内容", "Release notes"}
+	genDocsLink          = [2]string{"文档", "Documentation"}
+	genReportIssue       = [2]string{"报告问题", "Report an issue"}
 
 	// Conversation copy
 	convComposerGroup    = [2]string{"输入框", "Composer"}
@@ -393,6 +395,11 @@ func (a *App) settingsGeneralSection() {
 			a.updateAppPrefs(func(p *client.AppPrefs) { p.RestoreLastSession = on })
 		}
 	})
+	myui.Watch(a.restoreSplitLayoutSig.Get, func(on, _ bool) {
+		if on != a.appPrefs.Peek().RestoreSplitLayout {
+			a.updateAppPrefs(func(p *client.AppPrefs) { p.RestoreSplitLayout = on })
+		}
+	})
 	myui.Watch(a.openAtLoginSig.Get, func(on, _ bool) {
 		if on != a.lastSavedOpenAtLogin {
 			a.setOpenAtLogin(on)
@@ -419,11 +426,21 @@ func (a *App) settingsGeneralSection() {
 				settingsDynamicRow(
 					func() string { return genRestoreTitle[a.lang.Get()] },
 					func() string { return genRestoreSub[a.lang.Get()] },
-					showLogin || showSleep || showQuit,
+					isDesktop || showLogin || showSleep || showQuit,
 					func() {
 						myui.Switch(a.restoreLastSessSig, "").Label(func() string { return genRestoreTitle[a.lang.Get()] })
 					},
 				)
+				if isDesktop {
+					settingsDynamicRow(
+						func() string { return genRestoreSplitTitle[a.lang.Get()] },
+						func() string { return genRestoreSplitSub[a.lang.Get()] },
+						showLogin || showSleep || showQuit,
+						func() {
+							myui.Switch(a.restoreSplitLayoutSig, "").Label(func() string { return genRestoreSplitTitle[a.lang.Get()] })
+						},
+					)
+				}
 				if showLogin {
 					settingsDynamicRow(
 						func() string { return genLoginTitle[a.lang.Get()] },

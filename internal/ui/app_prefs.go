@@ -19,6 +19,7 @@ type appPrefsUI struct {
 	openAtLoginSig        *myui.Signal[bool]
 	lastSavedOpenAtLogin  bool
 	restoreLastSessSig    *myui.Signal[bool]
+	restoreSplitLayoutSig *myui.Signal[bool]
 	confirmQuitSig        *myui.Signal[bool]
 	restoreOnCancelSig    *myui.Signal[bool]
 	wrapCodeSig           *myui.Signal[bool]
@@ -47,6 +48,7 @@ func newAppPrefsUI(p client.AppPrefs, openAtLogin bool) appPrefsUI {
 		openAtLoginSig:        myui.NewSignal(openAtLogin),
 		lastSavedOpenAtLogin:  openAtLogin,
 		restoreLastSessSig:    myui.NewSignal(p.RestoreLastSession),
+		restoreSplitLayoutSig: myui.NewSignal(p.RestoreSplitLayout),
 		confirmQuitSig:        myui.NewSignal(p.ConfirmQuit),
 		restoreOnCancelSig:    myui.NewSignal(p.RestoreOnCancel),
 		wrapCodeSig:           myui.NewSignal(p.WrapCodeBlocks),
@@ -88,6 +90,9 @@ func (a *App) syncAppPrefSignals(p client.AppPrefs) {
 	}
 	if a.restoreLastSessSig.Peek() != p.RestoreLastSession {
 		a.restoreLastSessSig.Set(p.RestoreLastSession)
+	}
+	if a.restoreSplitLayoutSig.Peek() != p.RestoreSplitLayout {
+		a.restoreSplitLayoutSig.Set(p.RestoreSplitLayout)
 	}
 	if a.confirmQuitSig.Peek() != p.ConfirmQuit {
 		a.confirmQuitSig.Set(p.ConfirmQuit)
@@ -181,6 +186,11 @@ func (a *App) applyAppPrefsSideEffects(prev, next client.AppPrefs) {
 	// Markdown typography & code block wrap
 	if prev.TextSize != next.TextSize || prev.CodeSize != next.CodeSize || prev.WrapCodeBlocks != next.WrapCodeBlocks {
 		a.applyMarkdownPrefs(next)
+		for _, rt := range a.splitPanes {
+			if rt != nil && rt.app != nil {
+				rt.app.applyMarkdownPrefs(next)
+			}
+		}
 		a.mdRevision.Set(a.mdRevision.Peek() + 1)
 	}
 

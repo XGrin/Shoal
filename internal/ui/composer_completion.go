@@ -112,8 +112,10 @@ func (a *App) runComposerCommand(text string) bool {
 			a.compose.setFiles(nil, nil)
 		}
 		a.draft.Set("")
-		if a.lane != nil {
+		if a.lane != nil && a.lane.panel != nil {
 			a.lane.panel.openDraftSideChatTab()
+		} else if a.lane != nil {
+			a.lane.shell.createSession("", "", mobile)
 		} else {
 			a.createSession("", "", mobile)
 		}

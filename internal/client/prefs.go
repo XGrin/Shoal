@@ -35,20 +35,164 @@ func DefaultInputPrefs() InputPrefs {
 	}
 }
 
+// SplitAxis identifies the direction of a desktop split-pane branch.
+type SplitAxis string
+
+const (
+	SplitRow SplitAxis = "row" // horizontal side-by-side (left | right)
+	SplitCol SplitAxis = "col" // vertical stacked (top / bottom)
+)
+
+// MaxSplitPanes caps the number of simultaneous desktop split panes.
+const MaxSplitPanes = 9
+
+// SplitNode represents a node in the recursive desktop split-pane tree.
+// A leaf node has Axis == "" and optional Session; a branch node has Axis ("row" or "col"),
+// Ratio in (0, 1), and non-nil First/Second children.
+type SplitNode struct {
+	ID      string      `json:"id,omitempty"`
+	Axis    SplitAxis   `json:"axis,omitempty"`
+	Ratio   float32     `json:"ratio,omitempty"`
+	First   *SplitNode  `json:"first,omitempty"`
+	Second  *SplitNode  `json:"second,omitempty"`
+	Session *SessionKey `json:"session,omitempty"`
+}
+
+// Clone returns a deep copy of the split node subtree.
+func (n *SplitNode) Clone() *SplitNode {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	if n.Session != nil {
+		k := *n.Session
+		cp.Session = &k
+	}
+	if n.First != nil {
+		cp.First = n.First.Clone()
+	}
+	if n.Second != nil {
+		cp.Second = n.Second.Clone()
+	}
+	return &cp
+}
+
+// SplitLayoutState stores the persisted desktop split tree and focused leaf ID.
+type SplitLayoutState struct {
+	Root      *SplitNode `json:"root,omitempty"`
+	FocusedID string     `json:"focused_id,omitempty"`
+}
+
+// Clone returns a deep copy of the split layout state.
+func (s *SplitLayoutState) Clone() *SplitLayoutState {
+	if s == nil {
+		return nil
+	}
+	return &SplitLayoutState{
+		Root:      s.Root.Clone(),
+		FocusedID: s.FocusedID,
+	}
+}
+
+func normalizeSplitNode(n *SplitNode, leaves *int) *SplitNode {
+	if n == nil {
+		return nil
+	}
+	if n.Axis == SplitRow || n.Axis == SplitCol {
+		first := normalizeSplitNode(n.First, leaves)
+		second := normalizeSplitNode(n.Second, leaves)
+		if first == nil {
+			return second
+		}
+		if second == nil {
+			return first
+		}
+		ratio := n.Ratio
+		if ratio < 0.1 || ratio > 0.9 {
+			ratio = 0.5
+		}
+		return &SplitNode{
+			ID:     strings.TrimSpace(n.ID),
+			Axis:   n.Axis,
+			Ratio:  ratio,
+			First:  first,
+			Second: second,
+		}
+	}
+	if *leaves >= MaxSplitPanes {
+		return nil
+	}
+	*leaves++
+	var sess *SessionKey
+	if n.Session != nil && n.Session.HostID != "" && n.Session.SessionID != "" {
+		k := *n.Session
+		sess = &k
+	}
+	return &SplitNode{
+		ID:      strings.TrimSpace(n.ID),
+		Session: sess,
+	}
+}
+
+func splitNodeHasLeafID(n *SplitNode, id string) bool {
+	if n == nil || id == "" {
+		return false
+	}
+	if n.Axis == SplitRow || n.Axis == SplitCol {
+		return splitNodeHasLeafID(n.First, id) || splitNodeHasLeafID(n.Second, id)
+	}
+	return n.ID == id
+}
+
+func firstSplitLeafID(n *SplitNode) string {
+	if n == nil {
+		return ""
+	}
+	if n.Axis == SplitRow || n.Axis == SplitCol {
+		if id := firstSplitLeafID(n.First); id != "" {
+			return id
+		}
+		return firstSplitLeafID(n.Second)
+	}
+	return n.ID
+}
+
+// Normalized returns a sanitized copy of the split layout state (max 9 leaves, clamped ratios).
+func (s *SplitLayoutState) Normalized() *SplitLayoutState {
+	if s == nil || s.Root == nil {
+		return nil
+	}
+	leaves := 0
+	root := normalizeSplitNode(s.Root, &leaves)
+	if root == nil {
+		return nil
+	}
+	focused := strings.TrimSpace(s.FocusedID)
+	if !splitNodeHasLeafID(root, focused) {
+		focused = firstSplitLeafID(root)
+	}
+	return &SplitLayoutState{
+		Root:      root,
+		FocusedID: focused,
+	}
+}
+
 // AppPrefs holds persisted client preferences across appearance, startup/exit,
 // conversation behavior, notifications, and developer tools (terminal & diff).
 type AppPrefs struct {
 	// Appearance & General
-	Theme              string  `json:"theme,omitempty"`
-	Language           string  `json:"language,omitempty"`
-	Zoom               float32 `json:"zoom,omitempty"`
-	TextSize           string  `json:"text_size,omitempty"`
-	CodeSize           string  `json:"code_size,omitempty"`
-	ReduceMotion       string  `json:"reduce_motion,omitempty"`
-	AlwaysOnTop        bool    `json:"always_on_top,omitempty"`
-	RestoreLastSession bool    `json:"restore_last_session"`
-	ConfirmQuit        bool    `json:"confirm_quit,omitempty"`
-	PreventSleep       string  `json:"prevent_sleep,omitempty"`
+	Theme              string            `json:"theme,omitempty"`
+	Language           string            `json:"language,omitempty"`
+	Zoom               float32           `json:"zoom,omitempty"`
+	TextSize           string            `json:"text_size,omitempty"`
+	CodeSize           string            `json:"code_size,omitempty"`
+	ReduceMotion       string            `json:"reduce_motion,omitempty"`
+	AlwaysOnTop        bool              `json:"always_on_top,omitempty"`
+	RestoreLastSession bool              `json:"restore_last_session"`
+	RestoreSplitLayout bool              `json:"restore_split_layout"`
+	SplitLayout        *SplitLayoutState `json:"split_layout,omitempty"`
+	ConfirmQuit        bool              `json:"confirm_quit,omitempty"`
+	PreventSleep       string            `json:"prevent_sleep,omitempty"`
 
 	// Conversation & Composer
 	RunningSend        string            `json:"running_send,omitempty"`
@@ -92,6 +236,7 @@ func DefaultAppPrefs() AppPrefs {
 		ReduceMotion:       "system",
 		AlwaysOnTop:        false,
 		RestoreLastSession: true,
+		RestoreSplitLayout: true,
 		ConfirmQuit:        false,
 		PreventSleep:       "off",
 
@@ -143,6 +288,9 @@ func (p AppPrefs) Clone() AppPrefs {
 	}
 	if len(p.AllowedLinkHosts) > 0 {
 		p.AllowedLinkHosts = slices.Clone(p.AllowedLinkHosts)
+	}
+	if p.SplitLayout != nil {
+		p.SplitLayout = p.SplitLayout.Clone()
 	}
 	return p
 }
@@ -291,6 +439,7 @@ func (p AppPrefs) Normalized() AppPrefs {
 	} else {
 		p.AllowedLinkHosts = nil
 	}
+	p.SplitLayout = p.SplitLayout.Normalized()
 	return p
 }
 

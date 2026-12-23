@@ -291,7 +291,7 @@ func (a *App) sendMessage() {
 			return
 		}
 		hostID, wsID, location := a.draftTargetPeek()
-		if a.lane != nil {
+		if a.lane != nil && a.lane.panel != nil {
 			if hostID != a.lane.panel.host {
 				a.setClientErr(client.ErrHostNotFound)
 				return
