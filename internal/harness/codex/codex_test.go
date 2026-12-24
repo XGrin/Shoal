@@ -148,6 +148,8 @@ func TestHelperFakeCodex(t *testing.T) {
 			case "cancel-me":
 				waitingCancel = true
 				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "starting..."}})
+			case "steer-me":
+				write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": tid, "itemId": msgID, "delta": "working..."}})
 			case "need-approval":
 				waitingApproval = true
 				write(map[string]any{"jsonrpc": "2.0", "method": "item/started", "params": map[string]any{
@@ -181,6 +183,22 @@ func TestHelperFakeCodex(t *testing.T) {
 				write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"threadId": tid, "item": map[string]any{"id": msgID, "type": "agentMessage", "text": reply}}})
 				write(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"threadId": tid, "turn": map[string]any{"id": curTurn, "status": "completed"}}})
 			}
+		case "turn/steer":
+			if f := os.Getenv("FAKE_CODEX_STEER_LOG"); f != "" {
+				b, _ := json.Marshal(params)
+				_ = os.WriteFile(f, b, 0o600)
+			}
+			expected, _ := params["expectedTurnId"].(string)
+			if expected == "" || expected != activeTurn {
+				write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32600, "message": "expectedTurnId does not match active turn"}})
+				continue
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"turnId": activeTurn}})
+			steeredMsgID := fmt.Sprintf("msg-steered-%d", turnSeq)
+			write(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"threadId": "th-1", "itemId": steeredMsgID, "delta": "steered ok"}})
+			write(map[string]any{"jsonrpc": "2.0", "method": "item/completed", "params": map[string]any{"threadId": "th-1", "item": map[string]any{"id": steeredMsgID, "type": "agentMessage", "text": "steered ok"}}})
+			write(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"threadId": "th-1", "turn": map[string]any{"id": activeTurn, "status": "completed"}}})
+			activeTurn = ""
 		case "turn/interrupt":
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 			if waitingCancel {

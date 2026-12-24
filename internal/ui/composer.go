@@ -1486,6 +1486,11 @@ func (a *App) sendCircleButton() {
 		myui.Show(hasContent, func() {
 			iconBtn(icArrowUp, func() string {
 				if a.shellApp().appPrefs.Get().RunningSend == "steer" {
+					key := a.activeKey.Get()
+					sess := a.activeSess.Get()
+					if sess.State == client.SessionRunning && a.canSteerSession(hostByID(a.hosts.Get(), key.HostID), sess.Provider) {
+						return [2]string{"立即引导", "Steer now"}[a.lang.Get()]
+					}
 					return [2]string{"立即发送", "Send now"}[a.lang.Get()]
 				}
 				return [2]string{"加入队列", "Queue message"}[a.lang.Get()]

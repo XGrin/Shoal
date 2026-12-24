@@ -718,6 +718,10 @@ func (a *App) cancelTurn() {
 			}
 		}
 	}
+	a.cancelTurnForKey(key)
+}
+
+func (a *App) cancelTurnForKey(key client.SessionKey) {
 	a.runAsync(func() func() {
 		err := a.client.CancelTurn(context.Background(), key)
 		if err == nil {

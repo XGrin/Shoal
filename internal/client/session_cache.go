@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -596,50 +597,56 @@ func (c *EngineClient) SendMessageAsync(ctx context.Context, key SessionKey, con
 	}()
 }
 
-func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error {
-	content = strings.TrimSpace(content)
-	if content == "" && len(opts.Attachments) == 0 {
-		return nil
-	}
+func (c *EngineClient) SteerTurnAsync(ctx context.Context, key SessionKey, content string, opts SendOptions, done func(protocol.TurnSteerResult, error)) {
+	go func() {
+		res, err := c.SteerTurn(ctx, key, content, opts)
+		if done != nil {
+			done(res, err)
+		}
+	}()
+}
+
+func (c *EngineClient) prepareTurnRPC(
+	ctx context.Context,
+	key SessionKey,
+	opts SendOptions,
+	check func(hc *hostConn, sc *sessionCache) error,
+) (*rpcclient.Client, context.Context, context.CancelFunc, string, error) {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {
-		return err
+		return nil, nil, nil, "", err
 	}
 
 	c.mu.Lock()
 	hc := c.hosts[key.HostID]
 	if hc == nil {
 		c.mu.Unlock()
-		return ErrHostNotFound
+		return nil, nil, nil, "", ErrHostNotFound
 	}
 	sc := hc.sessions[key.SessionID]
 	if sc == nil {
 		c.mu.Unlock()
-		return ErrSessionNotFound
+		return nil, nil, nil, "", ErrSessionNotFound
 	}
-	// Waiting on background subagents does not block the user from starting a new parent turn.
-	// A stable request ID may replay a request whose accepted response was lost;
-	// let the Engine's deduplication check run before rejecting its busy session.
-	if opts.RequestID == "" && (sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingApprovals) > 0) {
-		c.mu.Unlock()
-		return ErrSessionBusy
-	}
-	var provider protocol.Provider
-	if opts.Provider != "" && opts.Provider != sc.session.Provider {
-		provider = opts.Provider
+	if check != nil {
+		if err := check(hc, sc); err != nil {
+			c.mu.Unlock()
+			return nil, nil, nil, "", err
+		}
 	}
 	needSub := hc.subs[key.SessionID] == ""
 	c.mu.Unlock()
+
 	timeout := c.opts.RPCTimeout
 	// Allow for upload time over a remote connection. Explicit caller deadlines still win.
 	for _, f := range opts.Attachments {
 		timeout += time.Duration(len(f.Data)) * time.Second / (512 << 10)
 	}
 	callCtx, cancel := withDefaultTimeout(ctx, timeout)
-	defer cancel()
 	if needSub {
 		if err := c.reloadAndSubscribe(callCtx, key.HostID, key.SessionID, rpc); err != nil {
-			return mapRPCError(err)
+			cancel()
+			return nil, nil, nil, "", mapRPCError(err)
 		}
 	}
 
@@ -647,6 +654,62 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 	if requestID == "" {
 		requestID = "req-" + uuid.NewString()
 	}
+	return rpc, callCtx, cancel, requestID, nil
+}
+
+func (c *EngineClient) SteerTurn(ctx context.Context, key SessionKey, content string, opts SendOptions) (protocol.TurnSteerResult, error) {
+	content = strings.TrimSpace(content)
+	if content == "" && len(opts.Attachments) == 0 {
+		return protocol.TurnSteerResult{}, nil
+	}
+	rpc, callCtx, cancel, requestID, err := c.prepareTurnRPC(ctx, key, opts, func(hc *hostConn, _ *sessionCache) error {
+		if !slices.Contains(hc.host.Features, protocol.FeatureTurnSteer) {
+			return fmt.Errorf("host %s does not support turn.steer", key.HostID)
+		}
+		return nil
+	})
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	defer cancel()
+
+	res, err := rpc.SteerTurn(callCtx, protocol.TurnSteerParams{
+		SessionID: key.SessionID,
+		RequestID: requestID,
+		Input: protocol.TurnInput{
+			Text:        content,
+			Attachments: opts.Attachments,
+		},
+	})
+	if err != nil {
+		return protocol.TurnSteerResult{}, mapRPCError(err)
+	}
+	return res, nil
+}
+
+func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error {
+	content = strings.TrimSpace(content)
+	if content == "" && len(opts.Attachments) == 0 {
+		return nil
+	}
+	var provider protocol.Provider
+	rpc, callCtx, cancel, requestID, err := c.prepareTurnRPC(ctx, key, opts, func(_ *hostConn, sc *sessionCache) error {
+		// Waiting on background subagents does not block the user from starting a new parent turn.
+		// A stable request ID may replay a request whose accepted response was lost;
+		// let the Engine's deduplication check run before rejecting its busy session.
+		if opts.RequestID == "" && (sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingApprovals) > 0) {
+			return ErrSessionBusy
+		}
+		if opts.Provider != "" && opts.Provider != sc.session.Provider {
+			provider = opts.Provider
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	defer cancel()
+
 	started, err := rpc.StartTurn(callCtx, protocol.TurnStartParams{
 		SessionID:       key.SessionID,
 		Provider:        provider,

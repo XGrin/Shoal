@@ -288,8 +288,8 @@ func TestSettingsConversationBehaviors(t *testing.T) {
 		t.Fatalf("unexpected conversation switch prefs: %+v", saved)
 	}
 
-	// 3. RunningSend=steer interrupts running turn via CancelTurn
-	if err := tt.Click("立即发送"); err != nil {
+	// 3. RunningSend=steer interrupts running turn via CancelTurn on non-steerable client
+	if err := tt.Click(convRunningSteer[LangZH]); err != nil {
 		t.Fatalf("click steer mode: %v", err)
 	}
 	settleFrames(tt)

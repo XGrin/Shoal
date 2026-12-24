@@ -87,9 +87,9 @@ var (
 	convSendWithTitle    = [2]string{"发送快捷键", "Send with"}
 	convSendWithSub      = [2]string{"选择发送消息的按键方式，另一组合用于换行。", "Choose how to submit messages; the other shortcut inserts a new line."}
 	convRunningSendTitle = [2]string{"运行中发送消息", "While a turn is running"}
-	convRunningSendSub   = [2]string{"决定回复进行中再发消息时是排队等待还是打断后立即发送。", "Queue follow-ups until the turn finishes, or interrupt and send immediately."}
+	convRunningSendSub   = [2]string{"决定回复进行中再发消息时是排队等待，还是直接引导当前回合（不支持时打断并立即发送）。", "Queue follow-ups until the turn finishes, or steer the active turn (interrupts and resends when unsupported)."}
 	convRunningQueue     = [2]string{"加入队列", "Queue"}
-	convRunningSteer     = [2]string{"立即发送", "Send now"}
+	convRunningSteer     = [2]string{"引导 / 立即发送", "Steer / Send now"}
 	convRestoreTitle     = [2]string{"打断输出后回填上一条提示词", "Restore last prompt after interrupting"}
 	convRestoreSub       = [2]string{"停止正在生成的回复且输入框为空时，自动填回刚发出的提示词。", "Put your interrupted prompt back in the composer when it is empty."}
 

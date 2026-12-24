@@ -208,6 +208,8 @@ func mapRPCError(err error) error {
 			return ErrSessionTreeChanged
 		case protocol.ErrCodeWorktreeNotInTree:
 			return ErrWorktreeNotInTree
+		case protocol.ErrCodeSteerUnavailable:
+			return fmt.Errorf("%w: %s", ErrSteerUnavailable, rpcErr.Message)
 		}
 	}
 	return err

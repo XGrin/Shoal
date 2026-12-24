@@ -51,6 +51,13 @@ type AsyncMessageSender interface {
 	SendMessageAsync(ctx context.Context, key SessionKey, content string, opts SendOptions, done func(error))
 }
 
+// TurnSteerer is optionally implemented by EngineClient to inject follow-up
+// user input into an active turn without cancelling in-flight provider work.
+// done may run on a background goroutine; callers must marshal UI updates.
+type TurnSteerer interface {
+	SteerTurnAsync(ctx context.Context, key SessionKey, content string, opts SendOptions, done func(protocol.TurnSteerResult, error))
+}
+
 // AsyncSessionCreator runs session creation and initial session loading outside the UI event handler.
 // done may run on a background goroutine; a nonzero session with an error means creation succeeded but loading failed.
 type AsyncSessionCreator interface {

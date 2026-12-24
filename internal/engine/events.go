@@ -292,12 +292,12 @@ func (e *Engine) publish(ev protocol.SessionEvent) {
 	if protocol.IsLifecycleEvent(ev.Kind) {
 		e.publishHost(ev)
 	}
-	var dir string
+	var dirs []string
 	e.pubMu.Lock()
 	switch ev.Kind {
 	case protocol.EventTurnFinished, protocol.EventTurnCancelled, protocol.EventTurnFailed, protocol.EventTurnInterrupted:
 		delete(e.pendingTitles, ev.TurnID)
-		dir = e.attachmentDirs[ev.TurnID]
+		dirs = e.attachmentDirs[ev.TurnID]
 		delete(e.attachmentDirs, ev.TurnID)
 	}
 	group := e.subs[ev.SessionID]
@@ -306,7 +306,9 @@ func (e *Engine) publish(ev protocol.SessionEvent) {
 		targets = append(targets, sub)
 	}
 	e.pubMu.Unlock()
-	removeAttachmentDir(dir)
+	for _, dir := range dirs {
+		removeAttachmentDir(dir)
+	}
 
 	for _, sub := range targets {
 		select {

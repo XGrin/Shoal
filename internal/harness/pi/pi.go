@@ -343,6 +343,7 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 			protocol.PermFullAccess,
 		},
 		Streaming:       true,
+		Steering:        true,
 		ReasoningEffort: true,
 	}
 	if bin == "" {
@@ -733,6 +734,7 @@ type session struct {
 	activeEffort     string
 	turnActive       bool
 	cancelRequested  bool
+	pendingSteers    int
 	turnSeq          int64
 	usageTurnID      string
 	msgSeq           int64
@@ -812,6 +814,7 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	s.msgSeq = 0
 	s.turnActive = true
 	s.cancelRequested = false
+	s.pendingSteers = 0
 	s.toolArgs = make(map[string]map[string]any)
 	s.startedBlocks = make(map[string]bool)
 	s.lastErrMsg = ""
@@ -833,6 +836,58 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 		return s.wrapErr("pi prompt", err)
 	}
 	return nil
+}
+
+// Steer sends a Pi RPC steer command for the active turn.
+//
+// Pi's RPC steer handler calls _queueSteer without rejecting non-streaming state:
+// once Pi acknowledges the steer RPC with success, the message is queued and any
+// steer not consumed before agent_end is drained at the start of the next run by
+// pi-agent-core (agent-loop.js "Check for steering messages at start"). Returning
+// SteerInjected unconditionally on RPC success prevents the Engine/UI from
+// re-sending the same text via turn.start.
+//
+// Errors returned by Pi's steer RPC come from non-queueable extension commands or
+// input handler failures, so they are surfaced directly unless the tracked turn
+// has already ended (!stillActive).
+func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness.SteerOutcome, error) {
+	s.mu.Lock()
+	if !s.turnActive || s.closed || s.cancelRequested {
+		s.mu.Unlock()
+		return harness.SteerPromptRequired, nil
+	}
+	turnSeq := s.turnSeq
+	s.pendingSteers++
+	s.mu.Unlock()
+
+	params := map[string]any{
+		"type":    "steer",
+		"message": input.AgentText(),
+	}
+	var images []map[string]any
+	for _, f := range input.Images {
+		images = append(images, map[string]any{"type": "image", "data": f.Data, "mimeType": f.MIME})
+	}
+	if len(images) > 0 {
+		params["images"] = images
+	}
+
+	if _, err := s.rpc.Call(ctx, params); err != nil {
+		s.mu.Lock()
+		if s.turnSeq == turnSeq && s.pendingSteers > 0 {
+			s.pendingSteers--
+		}
+		stillActive := s.turnActive && !s.closed && s.turnSeq == turnSeq
+		s.mu.Unlock()
+		if !stillActive {
+			return harness.SteerPromptRequired, nil
+		}
+		return "", s.wrapErr("pi steer", err)
+	}
+
+	// Once Pi acknowledges the steer RPC with success, the steer has been accepted
+	// even if agent_end races ahead and clears turnActive before this goroutine resumes.
+	return harness.SteerInjected, nil
 }
 
 func (s *session) Cancel(ctx context.Context) error {
@@ -1027,6 +1082,15 @@ func (s *session) handleMessageStart(raw json.RawMessage) {
 		} `json:"message"`
 	}
 	if json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	if msg.Message.Role == "user" {
+		s.mu.Lock()
+		if s.pendingSteers > 0 {
+			s.pendingSteers--
+			s.msgSeq++
+		}
+		s.mu.Unlock()
 		return
 	}
 	if msg.Message.Role == "" || msg.Message.Role == "assistant" {
@@ -1281,6 +1345,7 @@ func (s *session) handleAgentEnd(raw json.RawMessage) {
 	errMsg := s.lastErrMsg
 	s.turnActive = false
 	s.cancelRequested = false
+	s.pendingSteers = 0
 	s.mu.Unlock()
 
 	for i := len(msg.Messages) - 1; i >= 0; i-- {

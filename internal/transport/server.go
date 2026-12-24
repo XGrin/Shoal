@@ -667,7 +667,7 @@ func (c *clientConn) readLoop() {
 			c.sendError(json.RawMessage("null"), protocol.ErrCodeParseError, "invalid JSON")
 			continue
 		}
-		if len(data) > MaxFrameBytes && (req.Method != protocol.MethodTurnStart || len(data)-len(req.Params) > MaxFrameBytes) {
+		if len(data) > MaxFrameBytes && ((req.Method != protocol.MethodTurnStart && req.Method != protocol.MethodTurnSteer) || len(data)-len(req.Params) > MaxFrameBytes) {
 			c.sendError(json.RawMessage("null"), protocol.ErrCodeInvalidRequest, "request exceeds transport limit")
 			continue
 		}
@@ -1285,6 +1285,31 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendResult(reqID, res)
 		})
 
+	case protocol.MethodTurnSteer:
+		var p protocol.TurnSteerParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || p.SessionID == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid turn.steer params")
+			return
+		}
+		metadataBytes := frameBytes
+		for _, f := range p.Input.Attachments {
+			metadataBytes -= base64.StdEncoding.EncodedLen(len(f.Data))
+		}
+		if metadataBytes > MaxFrameBytes {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "turn metadata exceeds transport limit")
+			return
+		}
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.SteerTurn(c.ctx, c.clientID, params)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
+
 	case protocol.MethodTurnDismissInterrupted:
 		var p protocol.TurnDismissInterruptedParams
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.SessionID == "" {
@@ -1483,7 +1508,9 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeSessionChanged, "the session tree changed since it was confirmed; confirm again")
 	case errors.Is(err, engine.ErrWorktreeNotInTree):
 		c.sendError(id, protocol.ErrCodeWorktreeNotInTree, "worktree_path is not a worktree of the deleted session tree")
-	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
+	case errors.Is(err, engine.ErrSteerUnavailable):
+		c.sendError(id, protocol.ErrCodeSteerUnavailable, err.Error())
+	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, engine.ErrSteerUnsupported), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:
 		// Never leak raw OS paths, subprocess stderr, or internal stack traces over RPC.

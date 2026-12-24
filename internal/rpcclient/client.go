@@ -142,7 +142,7 @@ func (c *Client) call(ctx context.Context, method string, params, out any, onRep
 	}
 
 	limit := MaxFrameBytes
-	if method == protocol.MethodTurnStart {
+	if method == protocol.MethodTurnStart || method == protocol.MethodTurnSteer {
 		limit = MaxTurnFrameBytes
 	}
 	if len(frame) > limit {
@@ -397,6 +397,12 @@ func (c *Client) GetSession(ctx context.Context, params protocol.SessionGetParam
 func (c *Client) StartTurn(ctx context.Context, params protocol.TurnStartParams) (protocol.TurnStartResult, error) {
 	var out protocol.TurnStartResult
 	err := c.Call(ctx, protocol.MethodTurnStart, params, &out)
+	return out, err
+}
+
+func (c *Client) SteerTurn(ctx context.Context, params protocol.TurnSteerParams) (protocol.TurnSteerResult, error) {
+	var out protocol.TurnSteerResult
+	err := c.Call(ctx, protocol.MethodTurnSteer, params, &out)
 	return out, err
 }
 

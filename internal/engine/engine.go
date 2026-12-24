@@ -40,6 +40,8 @@ var (
 	ErrProviderUnavailable = errors.New("provider adapter is not available on this engine")
 	ErrPermissionMode      = errors.New("permission mode is unsupported by the selected Agent")
 	ErrNoActiveTurn        = errors.New("session has no active turn")
+	ErrSteerUnsupported    = errors.New("provider does not support mid-turn steering")
+	ErrSteerUnavailable    = errors.New("active turn is temporarily unavailable for mid-turn steering")
 	ErrWorkspaceRemoved    = storage.ErrWorkspaceRemoved
 )
 
@@ -103,8 +105,8 @@ type Engine struct {
 	terminalIdleTimeout time.Duration        // how long a terminal lasts with no connection attached
 
 	pubMu          sync.Mutex
-	attachmentDirs map[string]string // turn ID -> staged file directory, guarded by pubMu
-	pendingTitles  map[string]string // first turn ID -> provisional label, guarded by pubMu
+	attachmentDirs map[string][]string // turn ID -> staged file directories, guarded by pubMu
+	pendingTitles  map[string]string   // first turn ID -> provisional label, guarded by pubMu
 	subs           map[string]map[string]*subscriber
 	organizationMu sync.Mutex
 	nextHostHookID uint64
@@ -190,7 +192,7 @@ func Open(cfg Config) (*Engine, error) {
 		wakeFailures:             make(map[string]wakeRetryState),
 		wakeTurns:                make(map[string]bool),
 		live:                     make(map[string]*liveSession),
-		attachmentDirs:           make(map[string]string),
+		attachmentDirs:           make(map[string][]string),
 		pendingTitles:            make(map[string]string),
 		cancelPending:            make(map[string]bool),
 		turnCancels:              make(map[string]context.CancelFunc),
@@ -251,10 +253,12 @@ func (e *Engine) Close() error {
 	}
 	e.subs = make(map[string]map[string]*subscriber)
 	dirs := e.attachmentDirs
-	e.attachmentDirs = make(map[string]string)
+	e.attachmentDirs = make(map[string][]string)
 	e.pubMu.Unlock()
-	for _, dir := range dirs {
-		removeAttachmentDir(dir)
+	for _, list := range dirs {
+		for _, dir := range list {
+			removeAttachmentDir(dir)
+		}
 	}
 
 	errStore := e.store.Close()
@@ -276,7 +280,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureSessionDeleteWorktree},
+		Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer},
 	}
 }
 

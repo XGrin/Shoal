@@ -100,6 +100,17 @@ func TestHelperFakePi(t *testing.T) {
 				"type":     "agent_end",
 				"messages": []map[string]any{{"role": "assistant", "stopReason": "aborted"}},
 			})
+		case "steer":
+			if f := os.Getenv("FAKE_PI_STEER_LOG"); f != "" {
+				b, _ := json.Marshal(msg)
+				_ = os.WriteFile(f, b, 0o600)
+			}
+			write(map[string]any{"id": id, "type": "response", "command": "steer", "success": true})
+			write(map[string]any{"type": "message_start", "message": map[string]any{"role": "user"}})
+			write(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+			write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "contentIndex": 0, "delta": "steered reply"}})
+			write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_end", "contentIndex": 0, "content": "steered reply"}})
+			write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
 		case "prompt":
 			text, _ := msg["message"].(string)
 			write(map[string]any{"id": id, "type": "response", "command": "prompt", "success": true, "data": map[string]any{"disposition": "accepted"}})
@@ -131,6 +142,14 @@ func TestHelperFakePi(t *testing.T) {
 					"type": "message_update",
 					"assistantMessageEvent": map[string]any{
 						"type": "text_delta", "delta": "working...",
+					},
+				})
+			case "steer-me":
+				write(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				write(map[string]any{
+					"type": "message_update",
+					"assistantMessageEvent": map[string]any{
+						"type": "text_delta", "contentIndex": 0, "delta": "working...",
 					},
 				})
 			case "need-confirm":

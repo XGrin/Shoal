@@ -35,6 +35,11 @@ var (
 	// ErrWorktreeNotInTree: the worktree a delete named is not one of the session
 	// tree's as the Engine sees it; nothing was deleted.
 	ErrWorktreeNotInTree = errors.New("worktree is not one of the deleted session tree's")
+	// ErrSteerUnavailable: the session still has an active turn, but it cannot
+	// accept a mid-turn steer right now (for example, while the provider subprocess
+	// is initializing or the turn is already cancelling). Callers can fall back
+	// to cancel-and-resend.
+	ErrSteerUnavailable = errors.New("active turn is temporarily unavailable for mid-turn steering")
 )
 
 // MockOptions tunes MockClient timing for interactive previews vs deterministic tests.
