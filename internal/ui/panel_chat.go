@@ -342,6 +342,7 @@ func (l *conversationLane) close() {
 	}
 	if app != nil {
 		app.resetFindBar()
+		app.resetQuoteUI()
 		app.stopRiseGlideTimer()
 	}
 }
@@ -361,7 +362,7 @@ func (l *conversationLane) watch(key client.SessionKey) {
 	}
 }
 
-func (l *conversationLane) created(a *App, ss client.Session, draft string, chats []chatMention, files []protocol.Attachment, text string, opts client.SendOptions) {
+func (l *conversationLane) created(a *App, ss client.Session, draft string, chats []chatMention, quotes []quoteItem, files []protocol.Attachment, text string, opts client.SendOptions) {
 	if l.closed {
 		// Tab was closed while CreateSessionAt was in flight: clean up the unused orphan session/worktree.
 		go func() {
@@ -376,7 +377,7 @@ func (l *conversationLane) created(a *App, ss client.Session, draft string, chat
 	l.panel.upsertSideChat(ss)
 	l.syncTabMeta(ss)
 	// A worktree may take seconds to create. Keep edits made after the first send.
-	nextDraft, nextFiles, nextPaths, nextChats := a.draft.Peek(), a.compose.files.Peek(), a.compose.currentFilePaths(), a.compose.chats.Peek()
+	nextDraft, nextFiles, nextPaths, nextChats, nextQuotes := a.draft.Peek(), a.compose.files.Peek(), a.compose.currentFilePaths(), a.compose.chats.Peek(), a.compose.quotes.Peek()
 	permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
 	a.mountSession(ss.Key(), ss, nil, nil, false)
 	a.permission.Set(permission)
@@ -385,14 +386,16 @@ func (l *conversationLane) created(a *App, ss client.Session, draft string, chat
 	opts.PermissionMode = a.resolveComposerPermission(a.chatTargetHostPeek(), ss.Provider, ss, client.PermissionMode(a.permission.Peek()))
 	a.draft.Set(draft)
 	a.compose.chats.Set(chats)
+	a.compose.setQuotes(quotes)
 	a.compose.setFiles(files, nil)
 	sameFiles := slices.EqualFunc(nextFiles, files, func(x, y protocol.Attachment) bool {
 		return x.Name == y.Name && x.MIME == y.MIME && bytes.Equal(x.Data, y.Data)
 	})
-	if a.sendPrepared(ss.Key(), text, opts) && (nextDraft != draft || !sameFiles || !slices.Equal(nextChats, chats)) {
+	if a.sendPrepared(ss.Key(), text, opts) && (nextDraft != draft || !sameFiles || !slices.Equal(nextChats, chats) || !slices.Equal(nextQuotes, quotes)) {
 		a.draft.Set(nextDraft)
 		a.compose.setFiles(nextFiles, nextPaths)
 		a.compose.chats.Set(nextChats)
+		a.compose.setQuotes(nextQuotes)
 	}
 }
 

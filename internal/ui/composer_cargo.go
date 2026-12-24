@@ -57,6 +57,7 @@ func sendFingerprint(text string, opts client.SendOptions) [32]byte {
 type queuedMessage struct {
 	id        uint64
 	chats     []chatMention
+	quotes    []quoteItem
 	text      string
 	filePaths []string
 	opts      client.SendOptions
@@ -92,6 +93,7 @@ type composerShared struct {
 	pendingPermRev      *myui.Signal[int]
 	sentAttachments     []*sentTurnAttachments
 	nextQID             uint64
+	nextQuoteID         uint64
 	thumbCache          map[thumbKey]*myui.Bitmap
 }
 
@@ -112,6 +114,9 @@ type composerState struct {
 	*composerShared
 	chats         *myui.Signal[[]chatMention]
 	savedChats    map[client.SessionKey][]chatMention
+	quotes        *myui.Signal[[]quoteItem]
+	savedQuotes   map[client.SessionKey][]quoteItem
+	quoteTrayMode *myui.Signal[quoteTrayDisclosure]
 	files         *myui.Signal[[]protocol.Attachment]
 	filePaths     []string
 	saved         map[client.SessionKey][]protocol.Attachment
@@ -142,6 +147,9 @@ func newComposerState() composerState {
 		},
 		chats:         myui.NewSignalFunc[[]chatMention](nil, nil),
 		savedChats:    make(map[client.SessionKey][]chatMention),
+		quotes:        myui.NewSignalFunc[[]quoteItem](nil, slices.Equal),
+		savedQuotes:   make(map[client.SessionKey][]quoteItem),
+		quoteTrayMode: myui.NewSignal(quoteTrayAuto),
 		files:         myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
 		saved:         make(map[client.SessionKey][]protocol.Attachment),
 		savedPaths:    make(map[client.SessionKey][]string),
@@ -214,6 +222,57 @@ func (c *composerState) inFlight(key client.SessionKey, m queuedMessage) bool {
 func (c *composerState) nextQueueID() uint64 {
 	c.nextQID++
 	return c.nextQID
+}
+
+func (c *composerState) addQuote(q quoteItem) quoteItem {
+	cur := c.quotes.Peek()
+	for _, existing := range cur {
+		if existing.sameTarget(q) {
+			return existing
+		}
+	}
+	c.nextQuoteID++
+	q.id = c.nextQuoteID
+	next := append(slices.Clone(cur), q)
+	c.quotes.Set(next)
+	return q
+}
+
+func (c *composerState) removeQuote(id uint64) {
+	cur := c.quotes.Peek()
+	idx := slices.IndexFunc(cur, func(q quoteItem) bool { return q.id == id })
+	if idx < 0 {
+		return
+	}
+	next := slices.Delete(slices.Clone(cur), idx, idx+1)
+	if len(next) == 0 {
+		c.quoteTrayMode.Set(quoteTrayAuto)
+	}
+	c.quotes.Set(next)
+}
+
+func (c *composerState) clearQuotes() {
+	if len(c.quotes.Peek()) > 0 {
+		c.quotes.Set(nil)
+	}
+	if c.quoteTrayMode.Peek() != quoteTrayAuto {
+		c.quoteTrayMode.Set(quoteTrayAuto)
+	}
+}
+
+func (c *composerState) setQuotes(quotes []quoteItem) {
+	if len(quotes) == 0 {
+		c.clearQuotes()
+		return
+	}
+	out := slices.Clone(quotes)
+	for i := range out {
+		if out[i].id == 0 {
+			c.nextQuoteID++
+			out[i].id = c.nextQuoteID
+		}
+	}
+	c.quotes.Set(out)
 }
 
 func (c *composerState) bumpDraftRevision() {
@@ -399,6 +458,13 @@ func (c *composerState) switchDraft(prev, next client.SessionKey) {
 			delete(c.savedChats, prev)
 			changed = true
 		}
+		if quotes := c.quotes.Peek(); len(quotes) > 0 {
+			c.savedQuotes[prev] = quotes
+			changed = true
+		} else if _, ok := c.savedQuotes[prev]; ok {
+			delete(c.savedQuotes, prev)
+			changed = true
+		}
 		if files := c.files.Peek(); len(files) > 0 {
 			c.saved[prev] = files
 			c.savedPaths[prev] = c.currentFilePaths()
@@ -412,11 +478,17 @@ func (c *composerState) switchDraft(prev, next client.SessionKey) {
 	if _, ok := c.savedChats[next]; ok {
 		changed = true
 	}
+	if _, ok := c.savedQuotes[next]; ok {
+		changed = true
+	}
 	if _, ok := c.saved[next]; ok {
 		changed = true
 	}
 	c.chats.Set(c.savedChats[next])
 	delete(c.savedChats, next)
+	c.quoteTrayMode.Set(quoteTrayAuto)
+	c.setQuotes(c.savedQuotes[next])
+	delete(c.savedQuotes, next)
 	c.setFiles(c.saved[next], c.savedPaths[next])
 	delete(c.saved, next)
 	delete(c.savedPaths, next)
@@ -491,6 +563,7 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	_, hadQueue := c.queues[key]
 	_, hadFiles := c.saved[key]
 	_, hadChats := c.savedChats[key]
+	_, hadQuotes := c.savedQuotes[key]
 	_, hadText := c.savedText[key]
 	_, hadPendingPerm := c.pendingPermissions[key]
 	delete(c.queues, key)
@@ -503,6 +576,7 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	delete(c.saved, key)
 	delete(c.savedPaths, key)
 	delete(c.savedChats, key)
+	delete(c.savedQuotes, key)
 	delete(c.savedText, key)
 	c.cancelRefill(key)
 	c.sentAttachments = slices.DeleteFunc(c.sentAttachments, func(r *sentTurnAttachments) bool { return r.key == key })
@@ -513,7 +587,7 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	if hadPendingPerm {
 		c.pendingPermRev.Set(c.pendingPermRev.Peek() + 1)
 	}
-	if hadFiles || hadChats || hadText {
+	if hadFiles || hadChats || hadQuotes || hadText {
 		c.bumpDraftRevision()
 	}
 }
@@ -598,6 +672,12 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	for k := range c.savedChats {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.savedChats, k)
+			draftChanged = true
+		}
+	}
+	for k := range c.savedQuotes {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.savedQuotes, k)
 			draftChanged = true
 		}
 	}
@@ -825,14 +905,14 @@ func (a *App) refillTurnAttachments(key client.SessionKey, turnID string, names 
 			var hasFilesOrChats bool
 			if isActive {
 				curDraft = a.draft.Peek()
-				hasFilesOrChats = len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0
+				hasFilesOrChats = len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0 || len(a.compose.quotes.Peek()) > 0
 			} else {
 				if saved, ok := a.compose.savedText[key]; ok {
 					curDraft = saved
 				} else if sess, ok := a.sessionSnapshot(key); ok {
 					curDraft = sess.Draft
 				}
-				hasFilesOrChats = len(a.compose.saved[key]) > 0 || len(a.compose.savedChats[key]) > 0
+				hasFilesOrChats = len(a.compose.saved[key]) > 0 || len(a.compose.savedChats[key]) > 0 || len(a.compose.savedQuotes[key]) > 0
 			}
 			if pr.hadText && strings.TrimSpace(curDraft) == "" && !hasFilesOrChats {
 				a.compose.cancelRefill(key)
@@ -1025,6 +1105,7 @@ func (a *App) sendQueuedFor(key client.SessionKey, sess client.Session) {
 	}
 	queuedID := q[0].id
 	text, opts := prepareChats(key.HostID, q[0].text, q[0].chats, q[0].opts)
+	text = prepareQuotedMessage(text, q[0].quotes)
 	host := a.hostByIDPeek(key.HostID)
 	prov := opts.Provider
 	if prov == "" {
@@ -1095,6 +1176,7 @@ func (a *App) sendQueuedNow(id uint64) {
 	if steerer, ok := a.client.(client.TurnSteerer); ok && sess.State == client.SessionRunning && a.canSteerSession(host, sess.Provider) {
 		m := q[idx]
 		text, opts := prepareChats(key.HostID, m.text, m.chats, m.opts)
+		text = prepareQuotedMessage(text, m.quotes)
 		opts.PreserveDraft = true
 		opts.RequestID = a.compose.requestID(key, text, opts)
 		next := slices.Clone(q)
@@ -1182,6 +1264,7 @@ func (a *App) editQueued(id uint64) {
 	a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
 	a.draft.Set(m.text)
 	a.compose.chats.Set(m.chats)
+	a.compose.setQuotes(m.quotes)
 	a.compose.setFiles(m.opts.Attachments, m.filePaths)
 	if a.composerEl != nil && a.composerEl.Valid() {
 		a.composerEl.Focus()
@@ -1233,7 +1316,7 @@ func (a *App) queueView() {
 						}
 						cur := q[idx]
 						inFlight := a.compose.inFlight(key, cur)
-						myui.Text(queuedLabel(cur.text, cur.opts.Attachments)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
+						myui.Text(queuedLabel(cur.text, cur.opts.Attachments, cur.quotes, lang)).Style(s.MinWidth(0), s.Grow(1), s.FontSize(13), s.MaxLines(1))
 						if inFlight {
 							glyph(icClock, 13, colTextTertiary)
 						}
@@ -1280,10 +1363,20 @@ func turnRunning(state client.SessionState) bool {
 }
 
 // queuedLabel is what the queue panel shows for a waiting message: its text, or its
-// attachment names when it has none.
-func queuedLabel(text string, files []protocol.Attachment) string {
+// quote/attachment summary when it has none.
+func queuedLabel(text string, files []protocol.Attachment, quotes []quoteItem, lang Lang) string {
 	if strings.TrimSpace(text) != "" {
 		return text
+	}
+	if len(quotes) == 1 {
+		if c := normalizeInlineComment(quotes[0].comment); c != "" {
+			return c
+		}
+		if p := quotes[0].preview(); p != "" {
+			return "“" + p + "”"
+		}
+	} else if len(quotes) > 1 {
+		return fmt.Sprintf(quoteQueuedMultiLabelFmt[lang], len(quotes))
 	}
 	if names := protocol.AttachmentNames(files); len(names) > 0 {
 		return "📎 " + strings.Join(names, ", ")

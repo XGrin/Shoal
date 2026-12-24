@@ -249,6 +249,7 @@ func (a *App) selectFallbackHostAfterRemoval(removedHostID string, keepSavedWhen
 	// so nothing of it is kept under the next host's name and the next host's own draft stays.
 	a.draft.Set("")
 	a.compose.chats.Set(nil)
+	a.compose.clearQuotes()
 	a.compose.setFiles(nil, nil)
 	a.historyDraft = nil
 	a.draftWorkspaceID.Set("")

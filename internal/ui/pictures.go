@@ -242,16 +242,28 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			a.renderDelegatedSenderCaption(a.activeSess.Peek())
 			bubbleTopPad = 2
 		}
+		quotes, bodyText := parseUserQuotedMessage(text)
+		hasBody := strings.TrimSpace(bodyText) != ""
 		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(bubbleTopPad, 0, 0, 0)).Children(func() {
-			myui.Column().Style(
+			bubble := myui.Column().Style(
 				s.Radius(18), s.Background(colUserBubble),
 				s.BorderWidth(1), s.BorderColor(colHairline),
 				s.MaxWidth(s.Percent(80)), s.MinWidth(0), foldMotion,
-			).Children(func() {
-				body := a.userText(text).Style(s.Padding(9.5, 15), s.FontSize(a.messageFontSize), s.MinWidth(0))
-				a.attachFindHighlight(body, r.id)
-				a.foldMessage(body, r.expanded, 5, 15, 7)
+			)
+			bubble.Children(func() {
+				if len(quotes) > 0 {
+					renderUserQuotedBlocks(quotes, hasBody)
+				}
+				if hasBody {
+					topPad := float32(9.5)
+					if len(quotes) > 0 {
+						topPad = 7.5
+					}
+					body := a.userText(bodyText).Style(s.Padding(topPad, 15, 9.5, 15), s.FontSize(a.messageFontSize), s.MinWidth(0))
+					a.foldMessage(body, r.expanded, 5, 15, 7)
+				}
 			})
+			a.attachFindHighlight(bubble, r.id)
 		})
 	})
 }

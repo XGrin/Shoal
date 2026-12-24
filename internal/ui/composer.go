@@ -151,7 +151,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				expanded := myui.NewSignal(centered)
 				// Both controls remain mounted while the field opens, preserving the IME and selection.
 				trailing := myui.NewMemo(func() float32 {
-					if a.parentRunning() && strings.TrimSpace(a.draft.Get()) != "" {
+					if a.parentRunning() && (strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 || len(a.compose.quotes.Get()) > 0) {
 						return controlSize + 6
 					}
 					return 0
@@ -220,6 +220,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							})
 							return
 						}
+						a.composerQuotesView(mode)
 						a.cargoView()
 						area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string {
 							short := mode == layoutMobile
@@ -295,7 +296,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						myui.Watch(func() bool {
 							text := a.draft.Get()
 							width := size.Get().Width
-							if centered || len(a.compose.files.Get()) > 0 || strings.Contains(text, "\n") {
+							if centered || len(a.compose.files.Get()) > 0 || len(a.compose.quotes.Get()) > 0 || strings.Contains(text, "\n") {
 								return true
 							}
 							if width <= 0 || text == "" {
@@ -1488,7 +1489,9 @@ func sendSpinner() {
 func (a *App) sendCircleButton() {
 	size := pickerDimension(28, 44)
 	isStopping := a.parentRunning
-	hasContent := func() bool { return strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 }
+	hasContent := func() bool {
+		return strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 || len(a.compose.quotes.Get()) > 0
+	}
 	myui.Show(isStopping, func() {
 		myui.Show(hasContent, func() {
 			iconBtn(icArrowUp, func() string {

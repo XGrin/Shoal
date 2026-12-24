@@ -109,6 +109,7 @@ func (a *App) runComposerCommand(text string) bool {
 		if a.activeKey.Peek().SessionID == "" && a.lane == nil {
 			// The host keeps its unsent draft until cleared; /new clears all of it.
 			a.compose.chats.Set(nil)
+			a.compose.clearQuotes()
 			a.compose.setFiles(nil, nil)
 		}
 		a.draft.Set("")

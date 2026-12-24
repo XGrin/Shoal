@@ -532,6 +532,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 
 					a.composerView(mode, false, metrics)
 					a.findBarView(mode)
+					a.quoteSelectionPopover()
 
 					// Subtle floating "Jump to latest" pill centered above the composer (matching Zeron):
 					// sits dead-center when alone or above an expanded/approval/stacked dock, and pairs
@@ -782,6 +783,8 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
 							md := markdown.Stream(r.text, r.done, a.chatMarkdownOpts())
 							a.attachFindHighlight(md.Element, r.id)
+							a.attachQuoteHighlight(md.Element, r.id)
+							a.attachQuoteSelection(md.Element, r.id)
 							revealed = md.Revealed()
 						})
 						a.renderMessageActionStrip(r, false, hovered, revealed, mode)
