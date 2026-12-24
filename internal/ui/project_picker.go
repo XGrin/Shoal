@@ -30,7 +30,7 @@ type projectChoice struct {
 
 type projectListing struct {
 	protocol.FolderListing
-	failed bool
+	err string
 }
 
 func (a *App) renderProjectPickerContent() {
@@ -67,24 +67,44 @@ func (a *App) renderProjectPickerContent() {
 			placeholder = [2]string{"搜索位置…", "Search locations…"}[lang]
 		}
 		listing := myui.NewSignal[*projectListing](nil)
+		var cancelLoad context.CancelFunc
+		myui.OnCleanup(func() {
+			if cancelLoad != nil {
+				cancelLoad()
+			}
+		})
+		var loadFolders func()
 		if remote || p.dir != "" {
-			request, cancel := context.WithCancel(context.Background())
-			myui.OnCleanup(cancel)
 			ctx := myui.Current()
-			go func() {
-				var data protocol.FolderListing
-				var err error
-				if remote {
-					data, err = a.client.ProjectFolders(request, p.host, p.dir)
-				} else {
-					data, err = client.LocalProjectFolders(request, p.dir)
+			loadFolders = func() {
+				if cancelLoad != nil {
+					cancelLoad()
 				}
-				ctx.Post(func() {
-					if request.Err() == nil {
-						listing.Set(&projectListing{data, err != nil})
+				request, cancel := context.WithCancel(context.Background())
+				cancelLoad = cancel
+				if listing.Peek() != nil {
+					listing.Set(nil)
+				}
+				go func() {
+					var data protocol.FolderListing
+					var err error
+					if remote {
+						data, err = a.client.ProjectFolders(request, p.host, p.dir)
+					} else {
+						data, err = client.LocalProjectFolders(request, p.dir)
 					}
-				})
-			}()
+					ctx.Post(func() {
+						if request.Err() == nil {
+							errMsg := ""
+							if err != nil {
+								errMsg = formatClientErr(stringsFor(lang), err)
+							}
+							listing.Set(&projectListing{FolderListing: data, err: errMsg})
+						}
+					})
+				}()
+			}
+			loadFolders()
 		}
 		var rows []projectChoice
 		var active *myui.Signal[int]
@@ -227,6 +247,7 @@ func (a *App) renderProjectPickerContent() {
 				}
 			}
 			empty := cp.NoMatches
+			errMsg := ""
 			loading := false
 			switch {
 			case p.host == "":
@@ -282,8 +303,9 @@ func (a *App) renderProjectPickerContent() {
 				if data == nil {
 					loading = true
 					empty = [2]string{"正在加载文件夹…", "Loading folders…"}[lang]
-				} else if data.failed {
+				} else if data.err != "" {
 					empty = [2]string{"无法读取文件夹", "Could not read folder"}[lang]
+					errMsg = data.err
 				} else {
 					hint := data.Path
 					if !remote {
@@ -303,7 +325,7 @@ func (a *App) renderProjectPickerContent() {
 				}
 			}
 			active = myui.NewSignal(0)
-			reveal = projectPickerRows(rows, active, empty, activate, height, loading)
+			reveal = projectPickerRows(rows, active, empty, errMsg, lang, loadFolders, activate, height, loading)
 			if myui.Untrack(compactPicker()) {
 				return
 			}
@@ -352,7 +374,7 @@ var pickerSlide = myui.Animate(&myui.Transition{Match: pickerHighlight{}, Animat
 	return 1 - u*u*u*u*u
 }}})
 
-func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty string, activate func(projectChoice, bool), height *myui.Animated, loading bool) func(int) {
+func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, errMsg string, lang Lang, onRetry func(), activate func(projectChoice, bool), height *myui.Animated, loading bool) func(int) {
 	type line struct {
 		heading string
 		index   int
@@ -387,6 +409,12 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty str
 		myui.Column().Style(s.Height(height.Get), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			if loading {
 				panelLoading(empty)
+				return
+			}
+			if errMsg != "" {
+				myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					compactErrorState(empty, errMsg, [2]string{"重试", "Retry"}[lang], nil, onRetry)
+				})
 				return
 			}
 			myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(6)).Children(func() { emptyMessage(icFolder, empty, "") })
