@@ -517,7 +517,7 @@ func TestWorktreeSetupRejectsSymlinkEscapeAndSkipsSubagentCommands(t *testing.T)
 	if err != nil {
 		t.Fatalf("createSessionAt child: %v", err)
 	}
-	if st := eng.maybeStartWorktreeSetup(child, "main"); st != nil {
+	if st, _ := eng.prepareWorktreeSetup(child, "main"); st != nil {
 		t.Fatalf("expected subagent worktree to skip setup flow, got %+v", st)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {

@@ -266,16 +266,6 @@ func (e *Engine) prepareWorktreeSetup(sess protocol.Session, baseRef string) (*p
 	return snap, start
 }
 
-func (e *Engine) maybeStartWorktreeSetup(sess protocol.Session, baseRef string) *protocol.WorktreeSetup {
-	snap, start := e.prepareWorktreeSetup(sess, baseRef)
-	if snap == nil {
-		return nil
-	}
-	e.publishWorktreeSetup(snap)
-	start()
-	return snap
-}
-
 func buildInitialSetupSteps(baseRef string, includePresent, hasCopy bool, commands []string) []protocol.WorktreeSetupStep {
 	copyStatus := protocol.WorktreeStepSkipped
 	if hasCopy {
