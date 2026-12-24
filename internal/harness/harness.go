@@ -138,6 +138,21 @@ type Session interface {
 	Close() error
 }
 
+// SteerOutcome reports whether a live provider session accepted a mid-turn steer
+// or whether the active turn has already ended and needs a normal Prompt.
+type SteerOutcome = protocol.SteerOutcome
+
+const (
+	SteerInjected       = protocol.SteerOutcomeInjected
+	SteerPromptRequired = protocol.SteerOutcomePromptRequired
+)
+
+// SteerableSession is optionally implemented by provider sessions that can inject
+// follow-up user input into a running turn without cancelling in-flight work.
+type SteerableSession interface {
+	Steer(ctx context.Context, input PromptInput) (SteerOutcome, error)
+}
+
 // EventKind identifies normalized provider events delivered to the Engine session service.
 type EventKind string
 

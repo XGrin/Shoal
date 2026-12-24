@@ -50,6 +50,7 @@ const (
 	MethodSessionUpdate             = "session.update"
 	MethodSessionDelete             = "session.delete"
 	MethodTurnStart                 = "turn.start"
+	MethodTurnSteer                 = "turn.steer"
 	MethodTurnCancel                = "turn.cancel"
 	MethodTurnDismissInterrupted    = "turn.dismiss_interrupted"
 	MethodApprovalRespond           = "approval.respond"
@@ -342,6 +343,7 @@ type Capabilities struct {
 	Approvals       bool             `json:"approvals"`
 	PermissionModes []PermissionMode `json:"permission_modes"`
 	Streaming       bool             `json:"streaming"`
+	Steering        bool             `json:"steering,omitempty"`
 	ReasoningEffort bool             `json:"reasoning_effort,omitempty"`
 	ModelCatalog    ModelCatalog     `json:"model_catalog,omitempty"`
 	Detail          string           `json:"detail,omitempty"`
@@ -379,6 +381,11 @@ type HelloResult struct {
 // and reports what became of the worktree. Without it the Engine handles a
 // deleted session's worktrees by its cleanup settings alone.
 const FeatureSessionDeleteWorktree = "session.delete_worktree"
+
+// FeatureTurnSteer: turn.steer injects follow-up user input into an active turn
+// without cancelling in-flight provider work, returning prompt_required if the
+// turn ended before injection.
+const FeatureTurnSteer = "turn.steer"
 
 // IsPlaceholderTitle reports whether a session title is still an unset default placeholder.
 func IsPlaceholderTitle(title string) bool {
@@ -894,6 +901,27 @@ const MaxReasoningEffortLen = 32
 type TurnStartResult struct {
 	Turn    Turn  `json:"turn"`
 	LastSeq int64 `json:"last_seq"`
+}
+
+// SteerOutcome reports whether a turn.steer request was injected into an active
+// turn or whether the turn already ended and requires a normal turn.start.
+type SteerOutcome string
+
+const (
+	SteerOutcomeInjected       SteerOutcome = "injected"
+	SteerOutcomePromptRequired SteerOutcome = "prompt_required"
+)
+
+type TurnSteerParams struct {
+	SessionID string    `json:"session_id"`
+	RequestID string    `json:"request_id,omitempty"`
+	Input     TurnInput `json:"input"`
+}
+
+type TurnSteerResult struct {
+	TurnID  string       `json:"turn_id,omitempty"`
+	Outcome SteerOutcome `json:"outcome"`
+	LastSeq int64        `json:"last_seq,omitempty"`
 }
 
 type TurnCancelParams struct {

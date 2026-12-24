@@ -128,7 +128,7 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	prompt := harness.PromptInput{Text: params.Input.Text, Model: params.Model, ReasoningEffort: params.ReasoningEffort}
 	e.pubMu.Lock()
 	if dir != "" {
-		e.attachmentDirs[res.Turn.ID] = dir
+		e.attachmentDirs[res.Turn.ID] = append(e.attachmentDirs[res.Turn.ID], dir)
 	}
 	if title != "" {
 		e.pendingTitles[res.Turn.ID] = title
@@ -151,6 +151,113 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	}
 	prompt.Text += fileNote
 	e.launchTurn(res, events, prompt)
+	return res, nil
+}
+
+// SteerTurn injects follow-up user input into a session's active turn without
+// cancelling in-flight provider work. If no active turn remains, it returns
+// outcome="prompt_required" so the caller can fall back to turn.start cleanly.
+func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol.TurnSteerParams) (protocol.TurnSteerResult, error) {
+	if err := protocol.ValidateAttachments(params.Input.Attachments); err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	if strings.TrimSpace(params.Input.Text) == "" && len(params.Input.Attachments) == 0 {
+		return protocol.TurnSteerResult{}, fmt.Errorf("%w: turn input text is empty", storage.ErrInvalidInput)
+	}
+	e.admitMu.Lock()
+	if e.closing {
+		e.admitMu.Unlock()
+		return protocol.TurnSteerResult{}, errors.New("engine is shutting down")
+	}
+	e.admitWG.Add(1)
+	e.admitMu.Unlock()
+	defer e.admitWG.Done()
+
+	if res, dup, err := e.store.LookupSteerDedup(clientID, params); err != nil {
+		return protocol.TurnSteerResult{}, err
+	} else if dup {
+		return res, nil
+	}
+
+	sess, err := e.store.GetSession(params.SessionID)
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	if sess.ActiveTurnID == "" {
+		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+	}
+
+	e.liveMu.Lock()
+	ls := e.live[params.SessionID]
+	e.liveMu.Unlock()
+	if ls == nil {
+		if latest, gerr := e.store.GetSession(params.SessionID); gerr == nil && latest.ActiveTurnID == "" {
+			return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+		}
+		return protocol.TurnSteerResult{}, fmt.Errorf("%w: session has no live steerable runtime", ErrSteerUnsupported)
+	}
+
+	ls.mu.Lock()
+	activeTurnID := ls.activeTurnID
+	ps := ls.providerSess
+	cancelRequested := ls.cancelRequested
+	provider := ls.provider
+	ls.mu.Unlock()
+
+	if activeTurnID == "" || ps == nil || cancelRequested {
+		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+	}
+	steerable, ok := ps.(harness.SteerableSession)
+	if !ok {
+		return protocol.TurnSteerResult{}, fmt.Errorf("%w: %s", ErrSteerUnsupported, provider)
+	}
+
+	dir, fileNote, err := stageFiles(params.Input.Attachments)
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	prompt := harness.PromptInput{
+		TurnID: activeTurnID,
+		Text:   params.Input.Text,
+	}
+	if refNote := e.referencedSessionsPrompt(params.SessionID, provider, params.Input.Text); refNote != "" {
+		prompt.Text += refNote
+	}
+	for _, f := range params.Input.Attachments {
+		if strings.HasPrefix(f.MIME, "image/") {
+			prompt.Images = append(prompt.Images, f)
+		}
+	}
+	prompt.Text += fileNote
+
+	outcome, err := steerable.Steer(ctx, prompt)
+	if err != nil {
+		removeAttachmentDir(dir)
+		return protocol.TurnSteerResult{}, err
+	}
+	if outcome != harness.SteerInjected {
+		removeAttachmentDir(dir)
+		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+	}
+
+	res, ev, dup, err := e.store.AppendSteerMessageTx(clientID, params)
+	if err != nil || dup || res.Outcome != protocol.SteerOutcomeInjected {
+		removeAttachmentDir(dir)
+	}
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+	if dup {
+		return res, nil
+	}
+	if res.Outcome == protocol.SteerOutcomeInjected {
+		if dir != "" {
+			e.pubMu.Lock()
+			e.attachmentDirs[res.TurnID] = append(e.attachmentDirs[res.TurnID], dir)
+			e.pubMu.Unlock()
+		}
+		e.publish(ev)
+	}
 	return res, nil
 }
 

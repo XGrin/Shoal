@@ -343,6 +343,7 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 			protocol.PermFullAccess,
 		},
 		Streaming:       true,
+		Steering:        true,
 		ReasoningEffort: true,
 	}
 	if bin == "" {
@@ -733,6 +734,7 @@ type session struct {
 	activeEffort     string
 	turnActive       bool
 	cancelRequested  bool
+	pendingSteers    int
 	turnSeq          int64
 	usageTurnID      string
 	msgSeq           int64
@@ -812,6 +814,7 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	s.msgSeq = 0
 	s.turnActive = true
 	s.cancelRequested = false
+	s.pendingSteers = 0
 	s.toolArgs = make(map[string]map[string]any)
 	s.startedBlocks = make(map[string]bool)
 	s.lastErrMsg = ""
@@ -833,6 +836,57 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 		return s.wrapErr("pi prompt", err)
 	}
 	return nil
+}
+
+func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness.SteerOutcome, error) {
+	s.mu.Lock()
+	active := s.turnActive && !s.closed && !s.cancelRequested
+	s.mu.Unlock()
+	if !active {
+		return harness.SteerPromptRequired, nil
+	}
+
+	params := map[string]any{
+		"type":    "steer",
+		"message": input.AgentText(),
+	}
+	var images []map[string]any
+	for _, f := range input.Images {
+		images = append(images, map[string]any{"type": "image", "data": f.Data, "mimeType": f.MIME})
+	}
+	if len(images) > 0 {
+		params["images"] = images
+	}
+
+	if _, err := s.rpc.Call(ctx, params); err != nil {
+		s.mu.Lock()
+		stillActive := s.turnActive && !s.closed
+		s.mu.Unlock()
+		if !stillActive || isPiTurnEndedSteerErr(err) {
+			return harness.SteerPromptRequired, nil
+		}
+		return "", s.wrapErr("pi steer", err)
+	}
+
+	s.mu.Lock()
+	if !s.turnActive || s.closed {
+		s.mu.Unlock()
+		return harness.SteerPromptRequired, nil
+	}
+	s.pendingSteers++
+	s.mu.Unlock()
+	return harness.SteerInjected, nil
+}
+
+func isPiTurnEndedSteerErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not streaming") ||
+		strings.Contains(msg, "no active") ||
+		strings.Contains(msg, "not running") ||
+		strings.Contains(msg, "idle")
 }
 
 func (s *session) Cancel(ctx context.Context) error {
@@ -1027,6 +1081,15 @@ func (s *session) handleMessageStart(raw json.RawMessage) {
 		} `json:"message"`
 	}
 	if json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	if msg.Message.Role == "user" {
+		s.mu.Lock()
+		if s.pendingSteers > 0 {
+			s.pendingSteers--
+			s.msgSeq++
+		}
+		s.mu.Unlock()
 		return
 	}
 	if msg.Message.Role == "" || msg.Message.Role == "assistant" {
@@ -1281,6 +1344,7 @@ func (s *session) handleAgentEnd(raw json.RawMessage) {
 	errMsg := s.lastErrMsg
 	s.turnActive = false
 	s.cancelRequested = false
+	s.pendingSteers = 0
 	s.mu.Unlock()
 
 	for i := len(msg.Messages) - 1; i >= 0; i-- {

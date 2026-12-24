@@ -85,6 +85,7 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 			protocol.PermFullAccess,
 		},
 		Streaming:       true,
+		Steering:        true,
 		ReasoningEffort: true,
 	}
 	if bin == "" {
@@ -435,6 +436,75 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 		s.mu.Unlock()
 	}
 	return nil
+}
+
+func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness.SteerOutcome, error) {
+	s.mu.Lock()
+	active := s.turnActive && !s.closed
+	expectedTurnID := s.activeTurnID
+	s.mu.Unlock()
+	if !active {
+		return harness.SteerPromptRequired, nil
+	}
+	// If turn/start is still initializing activeTurnID, wait briefly for it to arrive.
+	if expectedTurnID == "" {
+		deadline := time.Now().Add(200 * time.Millisecond)
+		for expectedTurnID == "" && time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+			s.mu.Lock()
+			active = s.turnActive && !s.closed
+			expectedTurnID = s.activeTurnID
+			s.mu.Unlock()
+			if !active {
+				return harness.SteerPromptRequired, nil
+			}
+		}
+		if expectedTurnID == "" {
+			return "", fmt.Errorf("codex turn/steer: active turn ID unavailable")
+		}
+	}
+
+	var blocks []map[string]any
+	if text := input.AgentText(); text != "" || len(input.Images) == 0 {
+		blocks = append(blocks, map[string]any{"type": "text", "text": text})
+	}
+	for _, f := range input.Images {
+		blocks = append(blocks, map[string]any{"type": "image", "url": "data:" + f.MIME + ";base64," + base64.StdEncoding.EncodeToString(f.Data)})
+	}
+
+	_, err := s.rpc.Request(ctx, "turn/steer", map[string]any{
+		"threadId":       s.threadID,
+		"expectedTurnId": expectedTurnID,
+		"input":          blocks,
+	})
+	if err != nil {
+		s.mu.Lock()
+		stillSameTurn := s.turnActive && !s.closed && s.activeTurnID == expectedTurnID
+		s.mu.Unlock()
+		if !stillSameTurn || isCodexTurnEndedSteerErr(err) {
+			return harness.SteerPromptRequired, nil
+		}
+		return "", s.wrapErr("codex turn/steer", err)
+	}
+	return harness.SteerInjected, nil
+}
+
+func isCodexTurnEndedSteerErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no active turn") ||
+		strings.Contains(msg, "not active") ||
+		strings.Contains(msg, "already completed") ||
+		strings.Contains(msg, "expectedturnid") ||
+		strings.Contains(msg, "expected_turn_id") ||
+		strings.Contains(msg, "turn not found") ||
+		strings.Contains(msg, "turn ended")
 }
 
 func (s *session) Cancel(ctx context.Context) error {

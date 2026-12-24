@@ -306,6 +306,155 @@ func (s *Store) startTurnTx(
 	return res, events, false, nil
 }
 
+// LookupSteerDedup checks whether (clientID, params.RequestID) was already
+// committed in request_dedup so Engine.SteerTurn can replay the result without
+// invoking the provider adapter a second time.
+func (s *Store) LookupSteerDedup(clientID string, params protocol.TurnSteerParams) (protocol.TurnSteerResult, bool, error) {
+	var res protocol.TurnSteerResult
+	if params.RequestID == "" {
+		return res, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reqHash := hashRequest(params)
+	var existingHash, resultJSON string
+	err := s.db.QueryRow(
+		`SELECT request_hash, result_json FROM request_dedup WHERE client_id = ? AND request_id = ?`,
+		clientID, params.RequestID,
+	).Scan(&existingHash, &resultJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return res, false, nil
+	}
+	if err != nil {
+		return res, false, err
+	}
+	if existingHash != reqHash {
+		return res, false, ErrIdempotencyConflict
+	}
+	if err := json.Unmarshal([]byte(resultJSON), &res); err != nil {
+		return res, false, err
+	}
+	return res, true, nil
+}
+
+// AppendSteerMessageTx persists a steered user message under the session's active
+// turn, stores any attachments at the next available positions on that turn, emits
+// message.created, and honors request_id idempotency. If the session no longer has
+// an active turn, it returns outcome="prompt_required" without writing request_dedup
+// so the caller can fall back to turn.start with the same request_id.
+func (s *Store) AppendSteerMessageTx(
+	clientID string,
+	params protocol.TurnSteerParams,
+) (res protocol.TurnSteerResult, ev protocol.SessionEvent, duplicate bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return res, ev, false, err
+	}
+	defer tx.Rollback()
+
+	reqHash := hashRequest(params)
+	if params.RequestID != "" {
+		var existingHash, resultJSON string
+		err := tx.QueryRow(
+			`SELECT request_hash, result_json FROM request_dedup WHERE client_id = ? AND request_id = ?`,
+			clientID, params.RequestID,
+		).Scan(&existingHash, &resultJSON)
+		if err == nil {
+			if existingHash != reqHash {
+				return res, ev, false, ErrIdempotencyConflict
+			}
+			if err := json.Unmarshal([]byte(resultJSON), &res); err != nil {
+				return res, ev, false, err
+			}
+			return res, ev, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return res, ev, false, err
+		}
+	}
+
+	sess, err := getSessionTx(tx, params.SessionID)
+	if err != nil {
+		return res, ev, false, err
+	}
+	if sess.ActiveTurnID == "" {
+		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, ev, false, nil
+	}
+
+	now := time.Now().UTC()
+	nowMS := now.UnixMilli()
+
+	var basePos int
+	if len(params.Input.Attachments) > 0 {
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(position), -1) + 1 FROM attachments WHERE turn_id = ?`, sess.ActiveTurnID).Scan(&basePos); err != nil {
+			return res, ev, false, err
+		}
+		for i, file := range params.Input.Attachments {
+			pos := basePos + i
+			if _, err := tx.Exec(`INSERT INTO attachments(turn_id, position, name, mime, size) VALUES (?, ?, ?, ?, ?)`,
+				sess.ActiveTurnID, pos, file.Name, file.MIME, len(file.Data)); err != nil {
+				return res, ev, false, err
+			}
+			part := 0
+			for data := range slices.Chunk(file.Data, attachmentPartSize) {
+				if _, err := tx.Exec("INSERT INTO attachment_chunks(turn_id,position,part,data) VALUES(?,?,?,?)", sess.ActiveTurnID, pos, part, data); err != nil {
+					return res, ev, false, err
+				}
+				part++
+			}
+		}
+	}
+
+	msgPayload, _ := json.Marshal(protocol.MessagePayload{
+		Text:        params.Input.Text,
+		Attachments: protocol.AttachmentNames(params.Input.Attachments),
+	})
+	userItem := protocol.Item{
+		ID:        "item-" + uuid.NewString()[:8],
+		SessionID: sess.ID,
+		TurnID:    sess.ActiveTurnID,
+		Kind:      protocol.ItemUserMessage,
+		Status:    "completed",
+		Payload:   msgPayload,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if _, err := insertItemTx(tx, userItem); err != nil {
+		return res, ev, false, err
+	}
+	if _, err := tx.Exec(`UPDATE sessions SET updated_at = ? WHERE id = ?`, nowMS, sess.ID); err != nil {
+		return res, ev, false, err
+	}
+	ev, err = appendEventTx(tx, sess.ID, sess.ActiveTurnID, userItem.ID, protocol.EventMessageCreated, marshalItem(userItem), now)
+	if err != nil {
+		return res, ev, false, err
+	}
+
+	res = protocol.TurnSteerResult{
+		TurnID:  sess.ActiveTurnID,
+		Outcome: protocol.SteerOutcomeInjected,
+		LastSeq: ev.Seq,
+	}
+	if params.RequestID != "" {
+		resBytes, _ := json.Marshal(res)
+		if _, err := tx.Exec(
+			`INSERT INTO request_dedup(client_id, request_id, request_hash, status, result_json, created_at) VALUES (?, ?, ?, 'accepted', ?, ?)`,
+			clientID, params.RequestID, reqHash, string(resBytes), nowMS,
+		); err != nil {
+			return res, ev, false, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return res, ev, false, err
+	}
+	return res, ev, false, nil
+}
+
 // TransitionTurnTx updates a turn's state and appends a corresponding journal event atomically.
 func (s *Store) TransitionTurnTx(sessionID, turnID string, next protocol.TurnState, errMsg string, kind protocol.EventKind) (protocol.SessionEvent, error) {
 	return s.transitionTurnTx(sessionID, turnID, next, errMsg, kind, nil)

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -594,6 +595,72 @@ func (c *EngineClient) SendMessageAsync(ctx context.Context, key SessionKey, con
 			done(err)
 		}
 	}()
+}
+
+func (c *EngineClient) SteerTurnAsync(ctx context.Context, key SessionKey, content string, opts SendOptions, done func(protocol.TurnSteerResult, error)) {
+	go func() {
+		res, err := c.SteerTurn(ctx, key, content, opts)
+		if done != nil {
+			done(res, err)
+		}
+	}()
+}
+
+func (c *EngineClient) SteerTurn(ctx context.Context, key SessionKey, content string, opts SendOptions) (protocol.TurnSteerResult, error) {
+	content = strings.TrimSpace(content)
+	if content == "" && len(opts.Attachments) == 0 {
+		return protocol.TurnSteerResult{}, nil
+	}
+	rpc, err := c.connectedRPC(key.HostID)
+	if err != nil {
+		return protocol.TurnSteerResult{}, err
+	}
+
+	c.mu.Lock()
+	hc := c.hosts[key.HostID]
+	if hc == nil {
+		c.mu.Unlock()
+		return protocol.TurnSteerResult{}, ErrHostNotFound
+	}
+	if !slices.Contains(hc.host.Features, protocol.FeatureTurnSteer) {
+		c.mu.Unlock()
+		return protocol.TurnSteerResult{}, fmt.Errorf("host %s does not support turn.steer", key.HostID)
+	}
+	if hc.sessions[key.SessionID] == nil {
+		c.mu.Unlock()
+		return protocol.TurnSteerResult{}, ErrSessionNotFound
+	}
+	needSub := hc.subs[key.SessionID] == ""
+	c.mu.Unlock()
+
+	timeout := c.opts.RPCTimeout
+	for _, f := range opts.Attachments {
+		timeout += time.Duration(len(f.Data)) * time.Second / (512 << 10)
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, timeout)
+	defer cancel()
+	if needSub {
+		if err := c.reloadAndSubscribe(callCtx, key.HostID, key.SessionID, rpc); err != nil {
+			return protocol.TurnSteerResult{}, mapRPCError(err)
+		}
+	}
+
+	requestID := opts.RequestID
+	if requestID == "" {
+		requestID = "req-" + uuid.NewString()
+	}
+	res, err := rpc.SteerTurn(callCtx, protocol.TurnSteerParams{
+		SessionID: key.SessionID,
+		RequestID: requestID,
+		Input: protocol.TurnInput{
+			Text:        content,
+			Attachments: opts.Attachments,
+		},
+	})
+	if err != nil {
+		return protocol.TurnSteerResult{}, mapRPCError(err)
+	}
+	return res, nil
 }
 
 func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content string, opts SendOptions) error {

@@ -83,6 +83,7 @@ type composerShared struct {
 	revision            *myui.Signal[int]
 	waiting             map[client.SessionKey]queueWait
 	sending             map[client.SessionKey]string
+	steering            map[client.SessionKey]string
 	retrySends          map[client.SessionKey]sendRequest
 	pendingGitHub       map[client.SessionKey]string
 	pendingPermissions  map[client.SessionKey]client.PermissionMode
@@ -130,6 +131,7 @@ func newComposerState() composerState {
 			revision:            myui.NewSignal(0),
 			waiting:             make(map[client.SessionKey]queueWait),
 			sending:             make(map[client.SessionKey]string),
+			steering:            make(map[client.SessionKey]string),
 			retrySends:          make(map[client.SessionKey]sendRequest),
 			pendingGitHub:       make(map[client.SessionKey]string),
 			pendingPermissions:  make(map[client.SessionKey]client.PermissionMode),
@@ -181,10 +183,31 @@ func (c *composerState) isSending(key client.SessionKey) bool {
 	return c.sending[key] != ""
 }
 
-// inFlight reports whether m is the queued message whose send the Engine has not
-// accepted yet; it leaves the queue only once that send does.
+func (c *composerState) isSteering(key client.SessionKey) bool {
+	return c.steering[key] != ""
+}
+
+func (c *composerState) setSteering(key client.SessionKey, requestID string) {
+	if requestID == "" {
+		delete(c.steering, key)
+	} else {
+		c.steering[key] = requestID
+	}
+	c.revision.Set(c.revision.Peek() + 1)
+}
+
+func (c *composerState) clearSteering(key client.SessionKey, requestID string) {
+	if c.steering[key] != requestID {
+		return
+	}
+	delete(c.steering, key)
+	c.revision.Set(c.revision.Peek() + 1)
+}
+
+// inFlight reports whether m is the queued message whose send or steer the Engine
+// has not accepted yet; it leaves the queue only once that request succeeds.
 func (c *composerState) inFlight(key client.SessionKey, m queuedMessage) bool {
-	return m.opts.RequestID != "" && c.sending[key] == m.opts.RequestID
+	return m.opts.RequestID != "" && (c.sending[key] == m.opts.RequestID || c.steering[key] == m.opts.RequestID)
 }
 
 func (c *composerState) nextQueueID() uint64 {
@@ -962,7 +985,7 @@ func (a *App) advanceQueue(sess client.Session) {
 		a.compose.setWaiting(key, queueHeld)
 		return
 	}
-	if a.compose.waiting[key] == queueHeld || a.compose.isSending(key) {
+	if a.compose.waiting[key] == queueHeld || a.compose.isSending(key) || a.compose.isSteering(key) {
 		return
 	}
 	a.compose.setWaiting(key, queueHeld)
@@ -996,7 +1019,7 @@ func (a *App) laneAppForSession(key client.SessionKey) *App {
 
 func (a *App) sendQueuedFor(key client.SessionKey, sess client.Session) {
 	q := a.compose.queues[key]
-	if len(q) == 0 || a.compose.isSending(key) {
+	if len(q) == 0 || a.compose.isSending(key) || a.compose.isSteering(key) {
 		return
 	}
 	queuedID := q[0].id
@@ -1046,13 +1069,75 @@ func (a *App) sendQueuedFor(key client.SessionKey, sess client.Session) {
 	})
 }
 
-// sendQueuedNow sends a queued message next: it moves to the head of the queue and
-// the running turn is cancelled, so advanceQueue sends it once the session is idle.
+// canSteerSession reports whether the active client, host Engine, and provider
+// all support native mid-turn steering without cancelling the running turn.
+func (a *App) canSteerSession(host client.Host, prov client.Provider) bool {
+	if _, ok := a.client.(client.TurnSteerer); !ok {
+		return false
+	}
+	return slices.Contains(host.Features, protocol.FeatureTurnSteer) && host.Capability(prov).Steering
+}
+
+// sendQueuedNow steers a queued message into the running turn when both the host
+// Engine and provider support native turn.steer; otherwise it moves the message
+// to the head of the queue and cancels the running turn so advanceQueue sends it
+// once the session is idle.
 func (a *App) sendQueuedNow(id uint64) {
 	key := a.activeKey.Peek()
 	q := a.compose.queues[key]
 	idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
-	if idx < 0 || !a.parentRunningPeek() || a.compose.waiting[key] == queueInterrupting || a.compose.inFlight(key, q[idx]) {
+	if idx < 0 || !a.parentRunningPeek() || a.compose.waiting[key] == queueInterrupting || a.compose.isSteering(key) || a.compose.inFlight(key, q[idx]) {
+		return
+	}
+	sess := a.activeSess.Peek()
+	host := a.hostByIDPeek(key.HostID)
+	if steerer, ok := a.client.(client.TurnSteerer); ok && sess.State == client.SessionRunning && a.canSteerSession(host, sess.Provider) {
+		m := q[idx]
+		text, opts := prepareChats(key.HostID, m.text, m.chats, m.opts)
+		opts.PreserveDraft = true
+		opts.RequestID = a.compose.requestID(key, text, opts)
+		next := slices.Clone(q)
+		next[idx].opts.RequestID = opts.RequestID
+		a.compose.setQueue(key, next)
+		a.compose.setSteering(key, opts.RequestID)
+		steerer.SteerTurnAsync(context.Background(), key, text, opts, func(res protocol.TurnSteerResult, err error) {
+			a.postUI(func() {
+				a.compose.clearSteering(key, opts.RequestID)
+				if err != nil {
+					a.setClientErr(err)
+					return
+				}
+				if res.Outcome == protocol.SteerOutcomePromptRequired {
+					// The turn finished before the steer landed; fall back to turn.start
+					// with the same request_id so no prompt is dropped.
+					a.dispatchMessage(key, text, "", opts, func(sendErr error) {
+						if sendErr != nil {
+							a.setClientErr(sendErr)
+							return
+						}
+						current := a.compose.queues[key]
+						curIdx := slices.IndexFunc(current, func(x queuedMessage) bool { return x.id == id })
+						if curIdx >= 0 && current[curIdx].opts.RequestID == opts.RequestID {
+							a.compose.setQueue(key, slices.Delete(slices.Clone(current), curIdx, curIdx+1))
+						}
+						a.bannerErr.Set("")
+						if a.compose.waiting[key] != queueHeld {
+							if snap, ok := a.sessionSnapshot(key); ok {
+								a.advanceQueue(snap)
+							}
+						}
+					})
+					return
+				}
+				a.compose.finishRequest(key, opts.RequestID, nil)
+				current := a.compose.queues[key]
+				curIdx := slices.IndexFunc(current, func(x queuedMessage) bool { return x.id == id })
+				if curIdx >= 0 && current[curIdx].opts.RequestID == opts.RequestID {
+					a.compose.setQueue(key, slices.Delete(slices.Clone(current), curIdx, curIdx+1))
+				}
+				a.bannerErr.Set("")
+			})
+		})
 		return
 	}
 	if idx > 0 {
@@ -1134,8 +1219,14 @@ func (a *App) queueView() {
 						if idx == 0 && !running && !a.messageSending(key) {
 							iconBtn(icArrowUp, [2]string{"发送下一条", "Send next"}[lang], func() { a.sendQueued(key) })
 						}
-						iconBtn(icReturn, [2]string{"立即发送", "Send now"}[lang], func() { a.sendQueuedNow(id) }).
-							Disabled(!running || inFlight || a.compose.waiting[key] == queueInterrupting)
+						sess := a.activeSess.Get()
+						canSteer := sess.State == client.SessionRunning && a.canSteerSession(hostByID(a.hosts.Get(), key.HostID), sess.Provider)
+						sendNowLabel := [2]string{"立即发送", "Send now"}[lang]
+						if canSteer {
+							sendNowLabel = [2]string{"立即引导", "Steer now"}[lang]
+						}
+						iconBtn(icReturn, sendNowLabel, func() { a.sendQueuedNow(id) }).
+							Disabled(!running || inFlight || a.compose.waiting[key] == queueInterrupting || a.compose.isSteering(key))
 						edit := [2]string{"编辑", "Edit"}[lang]
 						myui.Text(edit).Style(
 							s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
@@ -1144,7 +1235,7 @@ func (a *App) queueView() {
 						).Role(myui.RoleButton).Label(edit).Disabled(inFlight).OnClick(func() { a.editQueued(id) })
 						iconBtn(icClose, [2]string{"撤回", "Remove from queue"}[lang], func() {
 							key, q, idx := findIdx()
-							if idx >= 0 && !a.compose.isSending(key) {
+							if idx >= 0 && !a.compose.isSending(key) && !a.compose.isSteering(key) {
 								a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
 							}
 						})

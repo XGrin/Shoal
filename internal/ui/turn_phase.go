@@ -180,6 +180,7 @@ type turnPhaseState struct {
 	kind         turnPhaseKind
 	count        int
 	interrupting bool
+	steering     bool
 }
 
 func rowMatchesActiveTurn(r *transcriptRow, sess client.Session) bool {
@@ -243,10 +244,15 @@ func (a *App) computeActiveTurnPhase() turnPhaseState {
 	key := a.activeKey.Get()
 	a.compose.revision.Get()
 	waiting := a.compose.waiting[key]
-	if a.shellApp().appPrefs.Get().RunningSend == "steer" {
-		waiting = queueInterrupting
-	}
 	sess := a.activeSess.Get()
+	steering := false
+	if a.shellApp().appPrefs.Get().RunningSend == "steer" {
+		if sess.State == client.SessionRunning && a.canSteerSession(hostByID(a.hosts.Get(), key.HostID), sess.Provider) {
+			steering = true
+		} else {
+			waiting = queueInterrupting
+		}
+	}
 	approval := a.pendingApproval()
 	if approval != nil || sess.State == client.SessionWaitingApproval || sess.State == client.SessionWaitingSubagents || sess.State != client.SessionRunning {
 		return turnPhase(sess, nil, approval, waiting)
@@ -259,7 +265,9 @@ func (a *App) computeActiveTurnPhase() turnPhaseState {
 			rows = nil
 		}
 	}
-	return turnPhase(sess, rows, approval, waiting)
+	st := turnPhase(sess, rows, approval, waiting)
+	st.steering = steering
+	return st
 }
 
 func (a *App) activeTurnPhase() turnPhaseState {
@@ -368,6 +376,12 @@ func composerPlaceholder(phase turnPhaseState, short bool, lang Lang) string {
 		}
 		return [2]string{"回复… · Esc 停止", "Reply… · Esc to stop"}[lang]
 	default:
+		if phase.steering {
+			if short {
+				return [2]string{"引导当前回合", "Steer active turn"}[lang]
+			}
+			return [2]string{"引导当前回合 · Esc 停止", "Steer active turn · Esc to stop"}[lang]
+		}
 		if phase.interrupting {
 			if short {
 				return [2]string{"立即发送 · 打断当前回合", "Send now · interrupts turn"}[lang]
