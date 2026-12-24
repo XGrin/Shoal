@@ -105,10 +105,12 @@ type panelHistoryState struct {
 	filter        *myui.Signal[string]
 	busy          *myui.Signal[bool]
 	enriching     *myui.Signal[bool]
+	historyErr    *myui.Signal[string]
 	selectedRev   *myui.Signal[string]
 	graphFocus    *historyGraphFocus
 	revDetail     *myui.Signal[*protocol.RepositoryResult]
 	revLoading    *myui.Signal[bool]
+	revErr        *myui.Signal[string]
 	expanded      map[string]*myui.Signal[bool]
 	full          *myui.Signal[bool]
 	cancelHistory context.CancelFunc
@@ -130,10 +132,12 @@ func newPanelHistoryState() *panelHistoryState {
 		filter:      myui.NewSignal(""),
 		busy:        myui.NewSignal(false),
 		enriching:   myui.NewSignal(false),
+		historyErr:  myui.NewSignal(""),
 		selectedRev: myui.NewSignal(""),
 		graphFocus:  newHistoryGraphFocus(),
 		revDetail:   myui.NewSignal[*protocol.RepositoryResult](nil),
 		revLoading:  myui.NewSignal(false),
+		revErr:      myui.NewSignal(""),
 		expanded:    map[string]*myui.Signal[bool]{},
 		full:        myui.NewSignal(false),
 	}
@@ -1654,6 +1658,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 		h.revSeq++
 		seq := h.revSeq
 		h.revLoading.Set(true)
+		h.revErr.Set("")
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -1669,9 +1674,13 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 				}
 				h.revLoading.Set(false)
 				if err != nil {
-					p.setClientErr(err)
+					h.revErr.Set(formatClientErr(stringsFor(p.panelTarget.lang), err))
+					if h.revDetail.Peek() != nil {
+						p.setClientErr(err)
+					}
 					return
 				}
+				h.revErr.Set("")
 				h.revDetail.Set(&r)
 			})
 		}()
@@ -1792,6 +1801,7 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 		seq := h.historySeq
 		h.busy.Set(true)
 		h.enriching.Set(false)
+		h.historyErr.Set("")
 		go func() {
 			defer cancel()
 			r, err := p.client.(repositoryClient).Repository(ctx, p.host, protocol.RepositoryRequest{
@@ -1807,9 +1817,13 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 				}
 				h.busy.Set(false)
 				if err != nil {
-					p.setClientErr(err)
+					h.historyErr.Set(formatClientErr(stringsFor(p.panelTarget.lang), err))
+					if len(h.commits.Peek()) > 0 {
+						p.setClientErr(err)
+					}
 					return
 				}
+				h.historyErr.Set("")
 				avatarErrs := r.AvatarErrors + p.cacheGitHubAvatars(h, r.Avatars)
 				if avatarErrs > 0 {
 					p.notifyToast(fmt.Sprintf(p.tr("%d 个头像加载失败", "%d avatars failed to load"), avatarErrs), "error")
@@ -1871,6 +1885,14 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 							if len(commits) == 0 {
 								if h.busy.Get() {
 									panelLoading(p.tr("正在加载提交历史…", "Loading history…"))
+								} else if errMsg := h.historyErr.Get(); errMsg != "" {
+									panelErrorState(
+										p.tr("无法加载提交历史", "Couldn't load commit history"),
+										errMsg,
+										p.tr("重试", "Retry"),
+										h.busy.Get,
+										func() { loadHistory(true) },
+									)
 								} else {
 									panelEmptyCenter(icPanelHistory, p.tr("暂无提交记录", "No commits yet"))
 								}
@@ -1971,7 +1993,13 @@ func (p *workspacePanel) gitHistoryView(tab *panelTab) {
 		}
 		det := h.revDetail.Get()
 		if det == nil || det.Revision == nil {
-			quietActionPill(p.tr("重试", "Retry"), false, func() { loadRevision(tab.revision) }).Disabled(h.revLoading.Get)
+			panelErrorState(
+				p.tr("无法加载提交详情", "Couldn't load commit"),
+				h.revErr.Get(),
+				p.tr("重试", "Retry"),
+				h.revLoading.Get,
+				func() { loadRevision(tab.revision) },
+			)
 			return
 		}
 		p.revisionDetails(h, det)

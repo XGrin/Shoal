@@ -204,7 +204,7 @@ func (p *workspacePanel) filesView() {
 				}
 				fs.loadingDir.Set(false)
 				if err != nil {
-					fs.dirErr.Set(err.Error())
+					fs.dirErr.Set(formatClientErr(stringsFor(p.panelTarget.lang), err))
 					fs.entries.Set(nil)
 					return
 				}
@@ -236,7 +236,7 @@ func (p *workspacePanel) filesView() {
 				}
 				fs.loadingFile.Set(false)
 				if err != nil {
-					fs.fileErr.Set(err.Error())
+					fs.fileErr.Set(formatClientErr(stringsFor(p.panelTarget.lang), err))
 					fs.fileContent.Set("")
 					return
 				}
@@ -342,7 +342,13 @@ func (p *workspacePanel) filesView() {
 						return
 					}
 					if errMsg := fs.dirErr.Get(); errMsg != "" {
-						panelEmptyCenter(icAlert, errMsg)
+						panelErrorState(
+							p.tr("无法加载目录", "Couldn't load folder"),
+							errMsg,
+							p.tr("重试", "Retry"),
+							fs.loadingDir.Get,
+							func() { loadDir(fs.curDir.Peek()) },
+						)
 						return
 					}
 					entries := fs.entries.Get()
@@ -398,6 +404,12 @@ func (p *workspacePanel) filesView() {
 		})
 	}
 
+	refreshFile := newRefreshButton(p.tr("重新加载文件", "Reload file"), fs.loadingFile, func() {
+		if rel := fs.selected.Peek(); rel != "" {
+			loadFile(fileTarget{rel: rel, pos: fs.position.Peek()})
+		}
+	})
+
 	renderPreview := func(showBack bool) {
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			myui.Dynamic(func() {
@@ -425,6 +437,7 @@ func (p *workspacePanel) filesView() {
 						glyph(icFile, 14, colTextSecondary)
 						myui.Text(sel).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 					})
+					refreshFile()
 					// Refresh keeps the open document's place; rebuilding would jump back to the linked line.
 					iconBtn(icGitWrap, p.tr("自动换行", "Wrap lines"), func() {
 						on := !fs.wrap.Peek()
@@ -448,7 +461,13 @@ func (p *workspacePanel) filesView() {
 					return
 				}
 				if errMsg := fs.fileErr.Get(); errMsg != "" {
-					panelEmptyCenter(icAlert, errMsg)
+					panelErrorState(
+						p.tr("无法加载文件", "Couldn't load file"),
+						errMsg,
+						p.tr("重试", "Retry"),
+						fs.loadingFile.Get,
+						func() { loadFile(fileTarget{rel: sel, pos: fs.position.Peek()}) },
+					)
 					return
 				}
 				preview := newFilePreview(sel, fs.fileContent.Get(), fs.position.Get())

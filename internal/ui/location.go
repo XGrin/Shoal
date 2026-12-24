@@ -161,28 +161,42 @@ func (a *App) locationTrigger(showLabels func() bool) {
 			initial = branchesLoading
 		}
 		state := myui.NewSignal(initial)
+		branchErr := myui.NewSignal("")
 		trees := myui.NewSignalFunc[[]client.Worktree](nil, nil)
 		refs := myui.NewMemoFunc(func() []locationBranch { return locationBranches(key.paths, key.root, trees.Get()) }, nil)
 		mounted := true
 		myui.OnCleanup(func() { mounted = false })
+		var reqSeq uint64
 		// A cancelled write can close the shared WebSocket. Ignore stale replies on the UI thread.
 		fetch := func() {
+			reqSeq++
+			seq := reqSeq
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
 				result, err := manager.Worktrees(ctx, key.hostID, key.workspaceID)
 				a.postUI(func() {
-					if !mounted {
+					if !mounted || seq != reqSeq {
 						return
 					}
 					trees.Set(result)
 					if err != nil {
+						branchErr.Set(formatClientErr(a.strPeek(), err))
 						state.Set(branchesFailed)
 					} else {
+						branchErr.Set("")
 						state.Set(branchesReady)
 					}
 				})
 			}()
+		}
+		retry := func() {
+			if !canLoad || state.Peek() == branchesLoading {
+				return
+			}
+			state.Set(branchesLoading)
+			branchErr.Set("")
+			fetch()
 		}
 		if canLoad {
 			fetch()
@@ -247,8 +261,7 @@ func (a *App) locationTrigger(showLabels func() bool) {
 			}
 			side.Set(preferred)
 			if canLoad && state.Peek() == branchesFailed {
-				state.Set(branchesLoading)
-				fetch()
+				retry()
 			}
 			a.locationMenuOpen.Set(true)
 		})
@@ -260,7 +273,7 @@ func (a *App) locationTrigger(showLabels func() bool) {
 		})
 		myui.DynamicOn(side.Get, func(preferred myui.Side) {
 			adaptivePicker(button, a.locationMenuOpen, [2]string{"工作位置", "Work location"}[a.lang.Peek()], sheetList, func(panel myui.Element) {
-				render := func(push func(string, func())) { a.locationPicker(state, trees, refs.Get, push) }
+				render := func(push func(string, func())) { a.locationPicker(state, branchErr, trees, refs.Get, retry, push) }
 				compact := myui.Untrack(compactPicker())
 				if !compact {
 					locationPanel(panel, 280)
@@ -380,7 +393,7 @@ func locationRowItem(icon *myui.SVG, ws *client.Workspace, title, detail string,
 	return row
 }
 
-func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal[[]client.Worktree], refs func() []locationBranch, push func(string, func())) {
+func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Signal[string], trees *myui.Signal[[]client.Worktree], refs func() []locationBranch, retry func(), push func(string, func())) {
 	lang := a.lang.Peek()
 
 	query := myui.NewSignal("")
@@ -624,6 +637,10 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 		})
 		myui.Dynamic(func() {
 			status := state.Get()
+			errMsg := ""
+			if branchErr != nil {
+				errMsg = branchErr.Get()
+			}
 			list := refs()
 			curLoc := a.draftLocation.Get()
 			term := strings.TrimSpace(debouncedQuery.Get())
@@ -668,7 +685,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 				reveal = func(i int) { list.ScrollTo(i, 0) }
 				reveal(selectedIndex)
 			} else {
-				myui.Column().Style(s.Height(branchEmptyHeight), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				myui.Column().Style(s.MinHeight(branchEmptyHeight), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 					title := [2]string{"没有分支", "No branches"}[lang]
 					hint := [2]string{"此项目的文件夹中还没有分支。", "This project's folder has none yet."}[lang]
 					switch status {
@@ -680,7 +697,12 @@ func (a *App) locationPicker(state *myui.Signal[branchState], trees *myui.Signal
 						hint = [2]string{"设备恢复连接后将显示其分支。", "Its branches show once it's back."}[lang]
 					case branchesFailed:
 						title = [2]string{"无法读取分支", "Couldn't read the branches"}[lang]
-						hint = [2]string{"Git 未响应此项目的请求。", "Git didn't answer for this project."}[lang]
+						hint = errMsg
+						if hint == "" {
+							hint = [2]string{"Git 未响应此项目的请求。", "Git didn't answer for this project."}[lang]
+						}
+						compactErrorState(title, hint, [2]string{"重试", "Retry"}[lang], func() bool { return state.Get() == branchesLoading }, retry)
+						return
 					default:
 						if filter != "" {
 							title = branchNoMatches[lang]

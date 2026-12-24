@@ -77,6 +77,8 @@ type githubDetail struct {
 	page         *myui.Signal[int]
 	note         *myui.Signal[string]
 	patch        *myui.Signal[*string]
+	viewErr      *myui.Signal[string]
+	diffErr      *myui.Signal[string]
 	files        *panelHistoryState
 	fetched      time.Time
 }
@@ -89,6 +91,7 @@ func (st *panelSessionState) openGitHub(url string) {
 	detail := &githubDetail{
 		item: myui.NewSignal[*protocol.GitHubItem](nil), busy: myui.NewSignal(false),
 		page: myui.NewSignal(0), note: myui.NewSignal(""), patch: myui.NewSignal[*string](nil),
+		viewErr: myui.NewSignal(""), diffErr: myui.NewSignal(""),
 		files: newPanelHistoryState(),
 	}
 	st.addOrFocus(&panelTab{id: url, kind: tabGitHub, title: myui.NewSignal(githubLabel(url)), github: detail})
@@ -331,7 +334,7 @@ func (a *App) updateGitHubLink(key client.SessionKey, change protocol.LinkChange
 func (p *workspacePanel) githubView(tab *panelTab) {
 	u, d := tab.id, tab.github
 	pr := strings.Contains(u, "/pull/")
-	item, page, busy, note, patch, files := d.item, d.page, d.busy, d.note, d.patch, d.files
+	item, page, busy, note, patch, viewErr, diffErr, files := d.item, d.page, d.busy, d.note, d.patch, d.viewErr, d.diffErr, d.files
 	var request func(string, string)
 	request = func(action, scope string) {
 		if busy.Peek() {
@@ -342,6 +345,9 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 		}
 		if action == "view" {
 			d.pendingView = false
+			viewErr.Set("")
+		} else if action == "diff" {
+			diffErr.Set("")
 		}
 		busy.Set(true)
 		req := protocol.RepositoryRequest{Action: "github." + action, WorkspaceID: p.workspace, GitHubURL: u, Scope: scope}
@@ -360,7 +366,23 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 					}
 				}()
 				if err != nil {
-					if p.state.findTabByID(u) == tab || action == "comment" || action == "review" {
+					if p.state.findTabByID(u) == tab {
+						msg := formatClientErr(stringsFor(p.panelTarget.lang), err)
+						switch action {
+						case "view":
+							viewErr.Set(msg)
+							if item.Peek() != nil {
+								p.setClientErr(err)
+							}
+						case "diff":
+							diffErr.Set(msg)
+							if patch.Peek() != nil {
+								p.setClientErr(err)
+							}
+						default:
+							p.setClientErr(err)
+						}
+					} else if action == "comment" || action == "review" {
 						p.setClientErr(err)
 					}
 					return
@@ -373,6 +395,8 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 					if n := r.AvatarErrors + p.cacheGitHubAvatars(nil, r.Avatars); n > 0 {
 						p.notifyToast(fmt.Sprintf(p.tr("%d 个头像加载失败", "%d avatars failed to load"), n), "error")
 					}
+					viewErr.Set("")
+					diffErr.Set("")
 					patch.Set(nil)
 					item.Set(r.GitHub)
 					if r.GitHub != nil {
@@ -391,6 +415,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 						p.storeGitHubStates(p.state, client.SessionKey{HostID: p.host, SessionID: p.parent}, states)
 					}
 				case "diff":
+					diffErr.Set("")
 					patch.Set(&r.After)
 				default:
 					d.fetched = time.Time{}
@@ -473,6 +498,18 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 			})
 			myui.Show(busy.Get, func() { loadingMessage(p.tr("正在加载…", "Loading…")) })
 			if v == nil {
+				myui.Dynamic(func() {
+					if busy.Get() {
+						return
+					}
+					if errMsg := viewErr.Get(); errMsg != "" {
+						title := p.tr("无法加载 Issue", "Couldn't load issue")
+						if pr {
+							title = p.tr("无法加载 Pull Request", "Couldn't load pull request")
+						}
+						panelErrorState(title, errMsg, p.tr("重试", "Retry"), busy.Get, func() { request("view", "") })
+					}
+				})
 				return
 			}
 			if d.md == nil {
@@ -547,14 +584,20 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 				tabs.Choice(i).Style(s.FontSize(13), s.Padding(10, 8))
 			}
 			myui.TabPanels(page, summary, func() {
-				if patch.Peek() == nil {
+				if patch.Peek() == nil && diffErr.Peek() == "" {
 					myui.OnCleanup(p.ctx.After(0, func() { request("diff", "") }))
 				}
 				myui.Dynamic(func() {
 					if data := patch.Get(); data != nil {
 						p.githubPatch(files, *data)
 					} else if !busy.Get() {
-						panelButton(p.tr("重试", "Retry"), func() { request("diff", "") })
+						panelErrorState(
+							p.tr("无法加载代码差异", "Couldn't load diff"),
+							diffErr.Get(),
+							p.tr("重试", "Retry"),
+							busy.Get,
+							func() { request("diff", "") },
+						)
 					}
 				})
 			}, func() {

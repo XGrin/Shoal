@@ -297,6 +297,82 @@ func panelLoading(label string) {
 	})
 }
 
+func errorIconBadge(boxSize, iconSize, radius float32) {
+	myui.Row().Style(
+		s.Width(boxSize), s.Height(boxSize), s.Radius(radius),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Background(colDangerWash), s.NoShrink(true),
+	).Children(func() {
+		glyph(icAlert, iconSize, s.Palette.Danger)
+	})
+}
+
+func errorRetryPill(retryLabel string, busy func() bool, onRetry func()) {
+	if onRetry == nil || retryLabel == "" {
+		return
+	}
+	btn := quietActionPill(retryLabel, false, onRetry)
+	if busy != nil {
+		btn.Disabled(busy)
+	}
+}
+
+// panelErrorState renders a centered recoverable error state with a danger-tinted
+// alert badge, heading, optional detail copy, and a quietActionPill retry control.
+func panelErrorState(title, detail, retryLabel string, busy func() bool, onRetry func()) {
+	myui.Column().Style(
+		s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+		s.Padding(20), s.Gap(12),
+	).Children(func() {
+		errorIconBadge(40, 20, rheaRadiusField)
+		myui.Column().Style(s.Align(s.Center), s.Gap(4), s.MaxWidth(280)).Children(func() {
+			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
+			if detail != "" && detail != title {
+				myui.Text(detail).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
+			}
+		})
+		errorRetryPill(retryLabel, busy, onRetry)
+	})
+}
+
+// compactErrorState renders a tighter centered error state for compact popovers
+// such as the branch picker where vertical space is limited.
+func compactErrorState(title, detail, retryLabel string, busy func() bool, onRetry func()) {
+	myui.Column().Style(
+		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+		s.Padding(8, 12), s.Gap(6),
+	).Children(func() {
+		errorIconBadge(28, 15, rheaRadiusControl)
+		myui.Column().Style(s.Align(s.Center), s.Gap(2), s.MaxWidth(246)).Children(func() {
+			myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
+			if detail != "" && detail != title {
+				myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxLines(2))
+			}
+		})
+		errorRetryPill(retryLabel, busy, onRetry)
+	})
+}
+
+// inlineErrorRow renders a compact horizontal error row with a danger-tinted alert
+// badge, message, and inline Retry pill for embedded contexts like inline diffs.
+func inlineErrorRow(title, detail, retryLabel string, busy func() bool, onRetry func()) {
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+		s.Justify(s.SpaceBetween), s.Padding(10, 12), s.Gap(10),
+	).Children(func() {
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+			errorIconBadge(24, 14, rheaRadiusKeycap)
+			myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MinWidth(0))
+				if detail != "" && detail != title {
+					myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.MinWidth(0))
+				}
+			})
+		})
+		errorRetryPill(retryLabel, busy, onRetry)
+	})
+}
+
 // MyGo uses Accent for both keyboard selection and the open submenu's parent.
 // Scope it to menu triggers so primary controls keep their own accent.
 func menuTriggerRow() myui.Element {
