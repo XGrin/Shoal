@@ -840,11 +840,13 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 
 func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness.SteerOutcome, error) {
 	s.mu.Lock()
-	active := s.turnActive && !s.closed && !s.cancelRequested
-	s.mu.Unlock()
-	if !active {
+	if !s.turnActive || s.closed || s.cancelRequested {
+		s.mu.Unlock()
 		return harness.SteerPromptRequired, nil
 	}
+	turnSeq := s.turnSeq
+	s.pendingSteers++
+	s.mu.Unlock()
 
 	params := map[string]any{
 		"type":    "steer",
@@ -860,7 +862,10 @@ func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness
 
 	if _, err := s.rpc.Call(ctx, params); err != nil {
 		s.mu.Lock()
-		stillActive := s.turnActive && !s.closed
+		if s.turnSeq == turnSeq && s.pendingSteers > 0 {
+			s.pendingSteers--
+		}
+		stillActive := s.turnActive && !s.closed && s.turnSeq == turnSeq
 		s.mu.Unlock()
 		if !stillActive || isPiTurnEndedSteerErr(err) {
 			return harness.SteerPromptRequired, nil
@@ -868,13 +873,8 @@ func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness
 		return "", s.wrapErr("pi steer", err)
 	}
 
-	s.mu.Lock()
-	if !s.turnActive || s.closed {
-		s.mu.Unlock()
-		return harness.SteerPromptRequired, nil
-	}
-	s.pendingSteers++
-	s.mu.Unlock()
+	// Once Pi acknowledges the steer RPC with success, the steer has been accepted
+	// even if agent_end races ahead and clears turnActive before this goroutine resumes.
 	return harness.SteerInjected, nil
 }
 
