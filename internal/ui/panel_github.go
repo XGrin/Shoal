@@ -70,6 +70,7 @@ const (
 // Keep content and in-flight requests with the open tab, not its mounted view.
 type githubDetail struct {
 	pendingView  bool
+	pendingDiff  bool
 	md           *markdown.Options
 	cancelImages context.CancelFunc
 	item         *myui.Signal[*protocol.GitHubItem]
@@ -340,6 +341,8 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 		if busy.Peek() {
 			if action == "view" {
 				d.pendingView = true
+			} else if action == "diff" {
+				d.pendingDiff = true
 			}
 			return
 		}
@@ -347,6 +350,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 			d.pendingView = false
 			viewErr.Set("")
 		} else if action == "diff" {
+			d.pendingDiff = false
 			diffErr.Set("")
 		}
 		busy.Set(true)
@@ -361,8 +365,16 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 			p.postUI(func() {
 				busy.Set(false)
 				defer func() {
-					if d.pendingView && p.state.findTabByID(u) == tab {
+					if p.state.findTabByID(u) != tab {
+						return
+					}
+					if d.pendingView {
 						request("view", "")
+					} else if d.pendingDiff {
+						d.pendingDiff = false
+						if patch.Peek() == nil && diffErr.Peek() == "" && page.Peek() == 1 {
+							request("diff", "")
+						}
 					}
 				}()
 				if err != nil {
@@ -590,10 +602,10 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 				myui.Dynamic(func() {
 					if data := patch.Get(); data != nil {
 						p.githubPatch(files, *data)
-					} else if !busy.Get() {
+					} else if errMsg := diffErr.Get(); errMsg != "" && !busy.Get() {
 						panelErrorState(
 							p.tr("无法加载代码差异", "Couldn't load diff"),
-							diffErr.Get(),
+							errMsg,
 							p.tr("重试", "Retry"),
 							busy.Get,
 							func() { request("diff", "") },

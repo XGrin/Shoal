@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -16,10 +17,13 @@ type flakyErrorClient struct {
 	*historyTester
 	mu           sync.Mutex
 	repoErrs     map[string][]error
+	repoDone     map[string]int
+	repoBlocks   map[string]chan struct{}
 	readText     string
 	folderErrs   []error
 	folderResult protocol.FolderListing
 	worktreeErrs []error
+	worktreeDone int
 	worktrees    []client.Worktree
 	extraHosts   []client.Host
 }
@@ -28,8 +32,22 @@ func newFlakyErrorClient() *flakyErrorClient {
 	return &flakyErrorClient{
 		historyTester: &historyTester{panelTester: newPanelTester(client.NewMockClient(client.MockOptions{}))},
 		repoErrs:      make(map[string][]error),
+		repoDone:      make(map[string]int),
+		repoBlocks:    make(map[string]chan struct{}),
 		readText:      "# First version\n",
 	}
+}
+
+func (c *flakyErrorClient) repoDoneCount(action string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.repoDone[action]
+}
+
+func (c *flakyErrorClient) worktreeDoneCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.worktreeDone
 }
 
 func (c *flakyErrorClient) popRepoErr(action string) error {
@@ -45,6 +63,24 @@ func (c *flakyErrorClient) popRepoErr(action string) error {
 }
 
 func (c *flakyErrorClient) Repository(ctx context.Context, h string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	c.mu.Lock()
+	block := c.repoBlocks[p.Action]
+	if block != nil {
+		delete(c.repoBlocks, p.Action)
+	}
+	c.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return protocol.RepositoryResult{}, ctx.Err()
+		}
+	}
+	defer func() {
+		c.mu.Lock()
+		c.repoDone[p.Action]++
+		c.mu.Unlock()
+	}()
 	if err := c.popRepoErr(p.Action); err != nil {
 		return protocol.RepositoryResult{}, err
 	}
@@ -84,6 +120,11 @@ func (c *flakyErrorClient) ProjectFolders(ctx context.Context, hostID, dir strin
 }
 
 func (c *flakyErrorClient) Worktrees(ctx context.Context, hostID, workspaceID string) ([]client.Worktree, error) {
+	defer func() {
+		c.mu.Lock()
+		c.worktreeDone++
+		c.mu.Unlock()
+	}()
 	c.mu.Lock()
 	var err error
 	if len(c.worktreeErrs) > 0 {
@@ -139,8 +180,13 @@ func TestGitHubViewAndDiffErrorStateRetry(t *testing.T) {
 		return d.item.Peek() != nil && tt.HasText("Review title")
 	})
 
-	// Switch to Code tab and verify diff error state + retry.
+	// Switch to Code tab and verify no premature error flash on the first frame,
+	// then diff error state + retry recovery.
 	d.page.Set(1)
+	tt.Frame()
+	if tt.HasText("Couldn't load diff") && d.diffErr.Peek() == "" {
+		t.Fatalf("Code tab flashed error state before diff request failed: %v", tt.Texts())
+	}
 	waitForUI(t, tt, 2*time.Second, "github diff error", func() bool {
 		return tt.HasText("Couldn't load diff") && tt.HasText(wantDetail) && tt.HasText("Retry")
 	})
@@ -149,6 +195,27 @@ func TestGitHubViewAndDiffErrorStateRetry(t *testing.T) {
 	}
 	waitForUI(t, tt, 2*time.Second, "github diff recovered", func() bool {
 		return d.patch.Peek() != nil && !tt.HasText("Couldn't load diff")
+	})
+
+	// Switching to Code tab while a view refresh is in flight should queue pendingDiff
+	// and load the diff once busy clears, without showing a false error state.
+	d.page.Set(0)
+	settleFrames(tt)
+	releaseView := make(chan struct{})
+	c.mu.Lock()
+	c.repoBlocks["github.view"] = releaseView
+	c.mu.Unlock()
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh on PR view: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "github view refresh busy", func() bool {
+		return d.busy.Peek()
+	})
+	d.page.Set(1)
+	settleFrames(tt)
+	close(releaseView)
+	waitForUI(t, tt, 2*time.Second, "pending github diff loaded", func() bool {
+		return d.patch.Peek() != nil && !d.busy.Peek() && !tt.HasText("Couldn't load diff")
 	})
 }
 
@@ -246,8 +313,14 @@ func TestGitPatchErrorStateRetryInlineAndFullPane(t *testing.T) {
 				t.Fatalf("click Retry in gitPatch: %v", err)
 			}
 			waitForUI(t, tt, 2*time.Second, "patch recovered", func() bool {
-				return !tt.HasText("Couldn't load diff") && !tt.HasText("Retry")
+				return c.repoDoneCount("diff") >= 2 &&
+					!tt.HasText("Loading diff…") &&
+					!tt.HasText("Couldn't load diff") &&
+					!tt.HasText("Retry")
 			})
+			if tt.HasText("Empty file") || tt.HasText("No textual changes") {
+				t.Fatalf("expected non-empty diff view after retry, got texts=%v", tt.Texts())
+			}
 			assertNoFloatingOwnedWrites(t, tt)
 		})
 	}
@@ -310,7 +383,11 @@ func TestProjectPickerFolderErrorStateRetry(t *testing.T) {
 		Kind:      client.HostRemote,
 		ConnState: client.ConnConnected,
 	}}
-	c.folderErrs = []error{client.ErrHostOffline}
+	// Verify long multi-line error messages keep the Retry button clickable inside the compact container.
+	c.folderErrs = []error{
+		client.ErrHostOffline,
+		errors.New("permission denied while scanning /home/dev/very/long/nested/workspace/directory/path/that/wraps/across/multiple/lines/in/the/picker/dialog"),
+	}
 	c.folderResult = protocol.FolderListing{
 		Path:    "/home/dev/work",
 		Folders: []protocol.ProjectFolder{{Name: "shoal-repo", Path: "/home/dev/work/shoal-repo", Repository: true}},
@@ -332,6 +409,12 @@ func TestProjectPickerFolderErrorStateRetry(t *testing.T) {
 
 	if err := tt.Click("Retry"); err != nil {
 		t.Fatalf("click Retry in project picker: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "long folder error", func() bool {
+		return tt.HasText("Could not read folder") && tt.HasText("Retry") && !tt.HasText(wantDetail)
+	})
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on long folder error in project picker: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "folder recovered", func() bool {
 		return tt.HasText("shoal-repo")
@@ -357,6 +440,9 @@ func TestLocationPickerBranchErrorStateRetry(t *testing.T) {
 		myui.Column().Style(s.Width(900), s.Height(600), s.Justify(s.End), s.Padding(12)).Children(a.composerLocationButton)
 	}, 1024, 768)
 	defer tt.Close()
+	waitForUI(t, tt, 2*time.Second, "initial worktrees fetch completed", func() bool {
+		return c.worktreeDoneCount() >= 1
+	})
 	settleFrames(tt)
 
 	trigRect := locationTriggerRect(t, tt)
@@ -365,7 +451,10 @@ func TestLocationPickerBranchErrorStateRetry(t *testing.T) {
 
 	wantDetail := copyEN.ErrHostOffline
 	waitForUI(t, tt, 2*time.Second, "branch error", func() bool {
-		return tt.HasText("Couldn't read the branches") && tt.HasText(wantDetail) && tt.HasText("Retry")
+		return c.worktreeDoneCount() >= 2 &&
+			tt.HasText("Couldn't read the branches") &&
+			tt.HasText(wantDetail) &&
+			tt.HasText("Retry")
 	})
 	if tt.HasText(client.ErrHostOffline.Error()) {
 		t.Fatalf("raw error leaked in location picker: %v", tt.Texts())

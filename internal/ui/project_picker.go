@@ -412,7 +412,9 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, er
 				return
 			}
 			if errMsg != "" {
-				panelErrorState(empty, errMsg, [2]string{"重试", "Retry"}[lang], nil, onRetry)
+				myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					compactErrorState(empty, errMsg, [2]string{"重试", "Retry"}[lang], nil, onRetry)
+				})
 				return
 			}
 			myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(6)).Children(func() { emptyMessage(icFolder, empty, "") })

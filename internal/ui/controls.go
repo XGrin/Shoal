@@ -346,7 +346,7 @@ func compactErrorState(title, detail, retryLabel string, busy func() bool, onRet
 		myui.Column().Style(s.Align(s.Center), s.Gap(2), s.MaxWidth(246)).Children(func() {
 			myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
 			if detail != "" && detail != title {
-				myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxLines(2))
+				myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxLines(2)).Tooltip(detail)
 			}
 		})
 		errorRetryPill(retryLabel, busy, onRetry)
