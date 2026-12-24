@@ -491,3 +491,144 @@ func TestChatMarkdownRichReviewEdgeCases(t *testing.T) {
 		t.Fatal("expected oversized pie chart to return an error")
 	}
 }
+
+func TestChatMarkdownRichSecondReviewFixes(t *testing.T) {
+	// 1. parseFlowNodeExpr falls back to single-char delimiters when double-char suffix doesn't match.
+	nodeCases := []struct {
+		expr      string
+		wantID    string
+		wantLabel string
+		wantShape mfShape
+	}{
+		{"A[(Optional) Step]", "A", "(Optional) Step", mfRect},
+		{"A[[0] Init]", "A", "[0] Init", mfRect},
+		{"A((a + b) * c)", "A", "(a + b) * c", mfRounded},
+		{"DB[(Postgres)]", "DB", "Postgres", mfDatabase},
+		{"C((OK))", "C", "OK", mfCircle},
+	}
+	for _, tc := range nodeCases {
+		id, lbl, shape, err := parseFlowNodeExpr(tc.expr)
+		if err != nil {
+			t.Fatalf("parseFlowNodeExpr(%q) failed: %v", tc.expr, err)
+		}
+		if id != tc.wantID || lbl != tc.wantLabel || shape != tc.wantShape {
+			t.Fatalf("parseFlowNodeExpr(%q) = (%q, %q, %v), want (%q, %q, %v)",
+				tc.expr, id, lbl, shape, tc.wantID, tc.wantLabel, tc.wantShape)
+		}
+	}
+	if _, _, _, err := parseFlowNodeExpr("A[(unclosed"); err == nil {
+		t.Fatal("expected error for unclosed node delimiter")
+	}
+
+	// 2. \limits and \nolimits stay attached to the operator and override limits mode.
+	sumLim, err := parseLatex(`\sum\limits_{i=1}^n`)
+	if err != nil {
+		t.Fatalf("parse \\sum\\limits_{i=1}^n failed: %v", err)
+	}
+	if sumLim.kind != mnScript || sumLim.base == nil || sumLim.base.text != "∑" || sumLim.limits != mlAlwaysLimits {
+		t.Fatalf("unexpected AST for \\sum\\limits_{i=1}^n: %+v", sumLim)
+	}
+	intLim, err := parseLatex(`\int\limits_0^1`)
+	if err != nil {
+		t.Fatalf("parse \\int\\limits_0^1 failed: %v", err)
+	}
+	if intLim.kind != mnScript || intLim.base == nil || intLim.base.text != "∫" || intLim.limits != mlAlwaysLimits {
+		t.Fatalf("unexpected AST for \\int\\limits_0^1: %+v", intLim)
+	}
+	sumNoLim, err := parseLatex(`\sum\nolimits_{i=1}^n`)
+	if err != nil {
+		t.Fatalf("parse \\sum\\nolimits_{i=1}^n failed: %v", err)
+	}
+	if sumNoLim.kind != mnScript || sumNoLim.base == nil || sumNoLim.base.text != "∑" || sumNoLim.limits != mlNoLimits {
+		t.Fatalf("unexpected AST for \\sum\\nolimits_{i=1}^n: %+v", sumNoLim)
+	}
+
+	// 3. \limsup and \liminf match isLimitOp via "lim sup" / "lim inf".
+	for _, tex := range []string{`\limsup_{n\to\infty}`, `\liminf_{n\to\infty}`} {
+		n, err := parseLatex(tex)
+		if err != nil {
+			t.Fatalf("parse %s failed: %v", tex, err)
+		}
+		if n.kind != mnScript || n.limits != mlDisplayLimits {
+			t.Fatalf("expected mlDisplayLimits for %s, got kind=%v limits=%v", tex, n.kind, n.limits)
+		}
+	}
+
+	// 4. Math cache skips error entries and shares layout across light/dark themes.
+	mock := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mock, Options{Lang: LangEN, Theme: ThemeLight})
+	cm := newChatMath(app, 14)
+	validBoxLight, err := cm.lookupOrLayout(`x^2 + y^2`, 14, false)
+	if err != nil || validBoxLight == nil {
+		t.Fatalf("expected valid layout, got err=%v", err)
+	}
+	// Streaming partial syntax errors must not pollute cache.
+	for i := range maxMathCacheEntries + 20 {
+		if _, err := cm.lookupOrLayout(fmt.Sprintf(`\frac{%d`, i), 14, false); err == nil {
+			t.Fatalf("expected syntax error for partial \\frac{%d", i)
+		}
+	}
+	cm.mu.Lock()
+	entriesAfterErrs := len(cm.entries)
+	cm.mu.Unlock()
+	if entriesAfterErrs != 1 {
+		t.Fatalf("expected 1 cached entry after streaming errors, got %d", entriesAfterErrs)
+	}
+	// Switching to dark theme reuses the same cached mathBox without adding a duplicate key.
+	app.themeMode.Set(ThemeDark)
+	validBoxDark, err := cm.lookupOrLayout(`x^2 + y^2`, 14, false)
+	if err != nil || validBoxDark != validBoxLight {
+		t.Fatalf("expected dark theme to reuse cached mathBox pointer")
+	}
+	cm.mu.Lock()
+	entriesAfterTheme := len(cm.entries)
+	cm.mu.Unlock()
+	if entriesAfterTheme != 1 {
+		t.Fatalf("expected 1 cached entry across themes, got %d", entriesAfterTheme)
+	}
+
+	// 5. classDiagram direction, undirected --, unclosed class {, and colon-first operator parsing.
+	if _, _, err := renderMermaidSVG("classDiagram\n  class Broken {\n    +x int\n  A --> B", false); err == nil {
+		t.Fatal("expected error for unclosed class block")
+	}
+	_, rawUndir, err := renderMermaidSVG("classDiagram\n  A -- B : maps --> C", false)
+	if err != nil {
+		t.Fatalf("classDiagram undirected with colon failed: %v", err)
+	}
+	if strings.Contains(string(rawUndir), "<polygon") {
+		t.Fatalf("expected undirected class association '--' to omit arrowheads: %s", string(rawUndir))
+	}
+	if !strings.Contains(string(rawUndir), "maps --&gt; C") {
+		t.Fatalf("expected label after ':' to be preserved intact: %s", string(rawUndir))
+	}
+	_, rawInherit, err := renderMermaidSVG("classDiagram\n  Animal <|-- Dog : extends", false)
+	if err != nil {
+		t.Fatalf("classDiagram inheritance failed: %v", err)
+	}
+	if !strings.Contains(string(rawInherit), "<polygon") {
+		t.Fatalf("expected inheritance arrow polygon in SVG: %s", string(rawInherit))
+	}
+	// Sequence diagram message containing higher-priority operator after ':'.
+	_, rawSeqColon, err := renderMermaidSVG("sequenceDiagram\n  A->B: emit -->> event", false)
+	if err != nil {
+		t.Fatalf("sequenceDiagram with operator in message failed: %v", err)
+	}
+	if strings.Contains(string(rawSeqColon), `stroke-dasharray="5 4"`) {
+		t.Fatalf("expected solid '->' arrow, not dashed '-->>' from message text: %s", string(rawSeqColon))
+	}
+	if !strings.Contains(string(rawSeqColon), "emit --&gt;&gt; event") {
+		t.Fatalf("expected message text after ':' to be preserved: %s", string(rawSeqColon))
+	}
+
+	// 6. CJK width estimation and sequence diagram dynamic width for rightmost self-call.
+	if wCJK, wASCII := estimateMermaidTextWidth("数据库同步服务", 13), estimateMermaidTextWidth("abcdefg", 13); wCJK <= wASCII*1.3 {
+		t.Fatalf("expected CJK width %.1f to exceed ASCII width %.1f significantly", wCJK, wASCII)
+	}
+	svgSelf, _, err := renderMermaidSVG("sequenceDiagram\n  participant A as 客户端应用\n  participant B as 核心调度服务\n  B->>B: 执行周期性健康检查与重试", false)
+	if err != nil {
+		t.Fatalf("sequenceDiagram CJK self-call failed: %v", err)
+	}
+	if w, _ := svgSelf.Size(); w <= 344 {
+		t.Fatalf("expected dynamic svgW expansion for CJK actors and rightmost self-call, got %.1f", w)
+	}
+}

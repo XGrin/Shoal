@@ -788,10 +788,7 @@ func parseFlowNodeExpr(expr string) (id, label string, shape mfShape, err error)
 		{"{", "}", mfDiamond},
 	}
 	for _, d := range delims {
-		if strings.HasPrefix(rest, d.open) {
-			if !strings.HasSuffix(rest, d.close) || len(rest) < len(d.open)+len(d.close) {
-				return "", "", mfRect, errMermaidSyntax
-			}
+		if strings.HasPrefix(rest, d.open) && strings.HasSuffix(rest, d.close) && len(rest) >= len(d.open)+len(d.close) {
 			inner := strings.TrimSpace(rest[len(d.open) : len(rest)-len(d.close)])
 			inner = strings.Trim(inner, `"'`)
 			inner = strings.ReplaceAll(inner, "<br/>", "\n")
@@ -802,17 +799,40 @@ func parseFlowNodeExpr(expr string) (id, label string, shape mfShape, err error)
 	return "", "", mfRect, errMermaidSyntax
 }
 
+func estimateMermaidTextWidth(s string, fontSize float64) float64 {
+	var units float64
+	for _, r := range s {
+		if isWideMermaidRune(r) {
+			units += 1.02
+		} else {
+			units += 0.62
+		}
+	}
+	return units * fontSize
+}
+
+func isWideMermaidRune(r rune) bool {
+	return (r >= 0x1100 && r <= 0x115F) ||
+		(r >= 0x2E80 && r <= 0xA4CF) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE6F) ||
+		(r >= 0xFF00 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x20000 && r <= 0x2FA1F)
+}
+
 func (g *mfGraph) layoutAndSVG(pal mermaidPalette) (string, error) {
 	// Measure node boxes
 	for _, n := range g.nodes {
 		lines := strings.Split(n.label, "\n")
-		maxChars := 0
+		maxLineW := 0.0
 		for _, l := range lines {
-			if r := len([]rune(l)); r > maxChars {
-				maxChars = r
+			if w := estimateMermaidTextWidth(l, 13); w > maxLineW {
+				maxLineW = w
 			}
 		}
-		textW := float64(maxChars)*8.2 + 28
+		textW := maxLineW + 28
 		textH := float64(len(lines))*18 + 20
 		if textW < 76 {
 			textW = 76
@@ -1057,7 +1077,7 @@ func (g *mfGraph) layoutAndSVG(pal mermaidPalette) (string, error) {
 				writeArrowhead(&b, cx, cy, x2, y2, pal.edgeStroke)
 			}
 			if e.label != "" {
-				lw := float64(len([]rune(e.label)))*7.2 + 12
+				lw := estimateMermaidTextWidth(e.label, 11) + 12
 				fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="18" rx="4" fill="%s" stroke="%s" stroke-width="0.8"/>`,
 					lx-lw/2, ly-9, lw, pal.bg, pal.subStroke)
 				fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="middle" font-size="11" fill="%s">%s</text>`,
@@ -1076,7 +1096,7 @@ func (g *mfGraph) layoutAndSVG(pal mermaidPalette) (string, error) {
 		}
 		if e.label != "" {
 			mx, my := (x1+x2)/2, (y1+y2)/2
-			lw := float64(len([]rune(e.label)))*7.2 + 12
+			lw := estimateMermaidTextWidth(e.label, 11) + 12
 			fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="18" rx="4" fill="%s" stroke="%s" stroke-width="0.8"/>`,
 				mx-lw/2, my-9, lw, pal.bg, pal.subStroke)
 			fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="middle" font-size="11" fill="%s">%s</text>`,
@@ -1247,33 +1267,36 @@ func renderMermaidSequence(lines []string, pal mermaidPalette) (string, error) {
 			strings.HasPrefix(low, "else") || strings.HasPrefix(low, "opt ") {
 			continue
 		}
-		matched := false
-		for _, op := range seqOps {
-			if idx := strings.Index(line, op.tok); idx > 0 {
-				from := strings.TrimSpace(line[:idx])
-				rest := line[idx+len(op.tok):]
-				to, msg := rest, ""
-				if colon := strings.IndexByte(rest, ':'); colon >= 0 {
-					to = strings.TrimSpace(rest[:colon])
-					msg = strings.TrimSpace(rest[colon+1:])
-				} else {
-					to = strings.TrimSpace(rest)
+		relPart, msg := line, ""
+		if colon := strings.IndexByte(line, ':'); colon >= 0 {
+			relPart = strings.TrimSpace(line[:colon])
+			msg = strings.TrimSpace(line[colon+1:])
+		}
+		bestIdx, bestOpIdx := -1, -1
+		for i, op := range seqOps {
+			if idx := strings.Index(relPart, op.tok); idx > 0 {
+				if bestIdx < 0 || idx < bestIdx || (idx == bestIdx && len(op.tok) > len(seqOps[bestOpIdx].tok)) {
+					bestIdx = idx
+					bestOpIdx = i
 				}
-				to = strings.TrimLeft(to, "+-")
-				if err := ensureActor(from, ""); err != nil {
-					return "", err
-				}
-				if err := ensureActor(to, ""); err != nil {
-					return "", err
-				}
-				events = append(events, seqEvent{from: from, to: to, text: msg, dashed: op.dashed})
-				matched = true
-				break
 			}
 		}
-		if !matched {
+		if bestOpIdx < 0 {
 			return "", errMermaidSyntax
 		}
+		op := seqOps[bestOpIdx]
+		from := strings.TrimSpace(relPart[:bestIdx])
+		to := strings.TrimLeft(strings.TrimSpace(relPart[bestIdx+len(op.tok):]), "+-")
+		if from == "" || to == "" {
+			return "", errMermaidSyntax
+		}
+		if err := ensureActor(from, ""); err != nil {
+			return "", err
+		}
+		if err := ensureActor(to, ""); err != nil {
+			return "", err
+		}
+		events = append(events, seqEvent{from: from, to: to, text: msg, dashed: op.dashed})
 	}
 	if len(actors) == 0 {
 		return "", errMermaidSyntax
@@ -1281,19 +1304,39 @@ func renderMermaidSequence(lines []string, pal mermaidPalette) (string, error) {
 
 	const padX = 24.0
 	const padY = 20.0
-	const colW = 148.0
-	const boxW = 112.0
 	const boxH = 34.0
 	const rowH = 44.0
 
-	svgW := padX*2 + float64(len(actors))*colW
-	svgH := padY*2 + boxH*2 + float64(len(events))*rowH + 28
-	if svgW > maxMermaidDimension || svgH > maxMermaidDimension {
-		return "", errMermaidOversized
+	boxW := 112.0
+	for _, act := range actors {
+		if w := estimateMermaidTextWidth(act.label, 12) + 24; w > boxW {
+			boxW = w
+		}
 	}
+	colW := math.Max(148.0, boxW+36.0)
 
 	cx := func(id string) float64 {
 		return padX + float64(actorIdx[id])*colW + colW/2
+	}
+
+	svgW := padX*2 + float64(len(actors))*colW
+	for _, ev := range events {
+		x1 := cx(ev.from)
+		if ev.isNote {
+			nw := math.Max(90, estimateMermaidTextWidth(ev.text, 11)+18)
+			if right := x1 + nw/2 + padX; right > svgW {
+				svgW = right
+			}
+		} else if ev.from == ev.to {
+			selfRight := x1 + 42 + estimateMermaidTextWidth(ev.text, 12) + padX
+			if selfRight > svgW {
+				svgW = selfRight
+			}
+		}
+	}
+	svgH := padY*2 + boxH*2 + float64(len(events))*rowH + 28
+	if svgW > maxMermaidDimension || svgH > maxMermaidDimension {
+		return "", errMermaidOversized
 	}
 
 	var b strings.Builder
@@ -1318,7 +1361,7 @@ func renderMermaidSequence(lines []string, pal mermaidPalette) (string, error) {
 		y := topY + boxH + 28 + float64(i)*rowH
 		x1, x2 := cx(ev.from), cx(ev.to)
 		if ev.isNote {
-			nw := math.Max(90, float64(len([]rune(ev.text)))*7.4+18)
+			nw := math.Max(90, estimateMermaidTextWidth(ev.text, 11)+18)
 			fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="24" rx="4" fill="%s" stroke="%s" stroke-width="1.1"/>`,
 				x1-nw/2, y-14, nw, pal.noteFill, pal.noteStroke)
 			fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="middle" font-size="11" fill="%s">%s</text>`,
@@ -1517,16 +1560,25 @@ func renderMermaidClass(lines []string, pal mermaidPalette) (string, error) {
 	inClass := ""
 	classMembers := map[string][]string{}
 	relOps := []struct {
-		tok    string
-		dashed bool
+		tok     string
+		dashed  bool
+		arrow   bool
+		reverse bool
 	}{
-		{"<|--", false},
-		{"<|..", true},
-		{"*--", false},
-		{"o--", false},
-		{"-->", false},
-		{"..>", true},
-		{"--", false},
+		{"<|--", false, true, true},
+		{"<|..", true, true, true},
+		{"--|>", false, true, false},
+		{"..|>", true, true, false},
+		{"<--", false, true, true},
+		{"<..", true, true, true},
+		{"*--", false, true, true},
+		{"o--", false, true, true},
+		{"--*", false, true, false},
+		{"--o", false, true, false},
+		{"-->", false, true, false},
+		{"..>", true, true, false},
+		{"..", true, false, false},
+		{"--", false, false, false},
 	}
 
 	for _, line := range lines {
@@ -1553,25 +1605,42 @@ func renderMermaidClass(lines []string, pal mermaidPalette) (string, error) {
 			}
 			continue
 		}
-		for _, op := range relOps {
-			if idx := strings.Index(line, op.tok); idx > 0 {
-				left := strings.TrimSpace(line[:idx])
-				rest := strings.TrimSpace(line[idx+len(op.tok):])
-				right, lbl := rest, ""
-				if colon := strings.IndexByte(rest, ':'); colon >= 0 {
-					right = strings.TrimSpace(rest[:colon])
-					lbl = strings.TrimSpace(rest[colon+1:])
+		relPart, lbl := line, ""
+		if colon := strings.IndexByte(line, ':'); colon >= 0 {
+			relPart = strings.TrimSpace(line[:colon])
+			lbl = strings.TrimSpace(line[colon+1:])
+		}
+		bestIdx, bestOpIdx := -1, -1
+		for i, op := range relOps {
+			if idx := strings.Index(relPart, op.tok); idx > 0 {
+				if bestIdx < 0 || idx < bestIdx || (idx == bestIdx && len(op.tok) > len(relOps[bestOpIdx].tok)) {
+					bestIdx = idx
+					bestOpIdx = i
 				}
-				if _, err := g.ensureNode(left, left, mfRect, ""); err != nil {
-					return "", err
-				}
-				if _, err := g.ensureNode(right, right, mfRect, ""); err != nil {
-					return "", err
-				}
-				g.edges = append(g.edges, mfEdge{from: left, to: right, label: lbl, dashed: op.dashed, arrow: true})
-				break
 			}
 		}
+		if bestOpIdx >= 0 {
+			op := relOps[bestOpIdx]
+			left := strings.TrimSpace(relPart[:bestIdx])
+			right := strings.TrimSpace(relPart[bestIdx+len(op.tok):])
+			if left == "" || right == "" {
+				return "", errMermaidSyntax
+			}
+			if _, err := g.ensureNode(left, left, mfRect, ""); err != nil {
+				return "", err
+			}
+			if _, err := g.ensureNode(right, right, mfRect, ""); err != nil {
+				return "", err
+			}
+			from, to := left, right
+			if op.reverse {
+				from, to = right, left
+			}
+			g.edges = append(g.edges, mfEdge{from: from, to: to, label: lbl, dashed: op.dashed, arrow: op.arrow})
+		}
+	}
+	if inClass != "" {
+		return "", errMermaidSyntax
 	}
 	for id, members := range classMembers {
 		if n := g.nodeByID[id]; n != nil && len(members) > 0 {

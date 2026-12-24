@@ -30,19 +30,13 @@ type mathCacheKey struct {
 	tex     string
 	sizeQ   int
 	display bool
-	dark    bool
-}
-
-type mathCacheEntry struct {
-	box *mathBox
-	err error
 }
 
 type chatMath struct {
 	a        *App
 	fontSize float32
 	mu       sync.Mutex
-	entries  map[mathCacheKey]mathCacheEntry
+	entries  map[mathCacheKey]*mathBox
 	order    []mathCacheKey
 }
 
@@ -53,7 +47,7 @@ func newChatMath(a *App, fontSize float32) *chatMath {
 	return &chatMath{
 		a:        a,
 		fontSize: fontSize,
-		entries:  make(map[mathCacheKey]mathCacheEntry),
+		entries:  make(map[mathCacheKey]*mathBox),
 	}
 }
 
@@ -65,28 +59,26 @@ func (m *chatMath) lookupOrLayout(tex string, size float32, display bool) (*math
 		tex:     tex,
 		sizeQ:   int(math.Round(float64(size * 10))),
 		display: display,
-		dark:    m.a.markdownDarkMode(),
 	}
 	m.mu.Lock()
-	if ent, ok := m.entries[key]; ok {
+	if box, ok := m.entries[key]; ok {
 		m.mu.Unlock()
-		return ent.box, ent.err
+		return box, nil
 	}
 	m.mu.Unlock()
 
 	node, err := parseLatex(tex)
-	var box *mathBox
-	if err == nil {
-		box = layoutMath(node, size, display)
-		if box == nil || box.width <= 0 || box.ascent+box.descent <= 0 {
-			err = errMathSyntax
-			box = nil
-		}
+	if err != nil {
+		return nil, err
+	}
+	box := layoutMath(node, size, display)
+	if box == nil || box.width <= 0 || box.ascent+box.descent <= 0 {
+		return nil, errMathSyntax
 	}
 
 	m.mu.Lock()
 	if _, exists := m.entries[key]; !exists {
-		m.entries[key] = mathCacheEntry{box: box, err: err}
+		m.entries[key] = box
 		m.order = append(m.order, key)
 		for len(m.order) > maxMathCacheEntries {
 			evict := m.order[0]
@@ -95,7 +87,7 @@ func (m *chatMath) lookupOrLayout(tex string, size float32, display bool) (*math
 		}
 	}
 	m.mu.Unlock()
-	return box, err
+	return box, nil
 }
 
 func (m *chatMath) inlineObject(tex string, size float32) (markdown.InlineObject, bool) {
@@ -115,7 +107,6 @@ func (m *chatMath) inlineObject(tex string, size float32) (markdown.InlineObject
 
 func (m *chatMath) displayBlock(tex string) {
 	a := m.a
-	shell := a.shellApp()
 	showSource := myui.NewSignal(false)
 	copied := myui.NewSignal(false)
 	c := myui.Current()
@@ -208,48 +199,40 @@ func (m *chatMath) displayBlock(tex string) {
 		myui.Show(showSource.Get, func() {
 			renderMathSourceBody(tex, m.fontSize)
 		}, func() {
-			myui.Dynamic(func() {
-				if shell.themeMode != nil {
-					_ = shell.themeMode.Get()
-				}
-				if shell.ctx != nil {
-					_ = shell.ctx.Theme()
-				}
-				layoutBox, err := m.lookupOrLayout(tex, m.fontSize*1.2, true)
-				if err != nil || layoutBox == nil {
-					lang := a.lang.Get()
-					reason := mathErrorMessage(err, lang)
-					myui.Column().Style(s.Width(s.Fill)).Children(func() {
-						myui.Row().Style(
-							s.Align(s.Center),
-							s.Gap(6),
-							s.Padding(6, 12),
-							s.Background(colDangerWash),
-						).Children(func() {
-							glyph(icAlert, 13, s.Palette.Danger)
-							myui.Text(reason).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-						})
-						renderMathSourceBody(tex, m.fontSize)
+			layoutBox, err := m.lookupOrLayout(tex, m.fontSize*1.2, true)
+			if err != nil || layoutBox == nil {
+				myui.Column().Style(s.Width(s.Fill)).Children(func() {
+					myui.Row().Style(
+						s.Align(s.Center),
+						s.Gap(6),
+						s.Padding(6, 12),
+						s.Background(colDangerWash),
+					).Children(func() {
+						glyph(icAlert, 13, s.Palette.Danger)
+						myui.Text(func() string {
+							return mathErrorMessage(err, a.lang.Get())
+						}).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 					})
-					return
-				}
-				padX, padY := float32(12), float32(10)
-				w := layoutBox.width + padX*2
-				h := layoutBox.ascent + layoutBox.descent + padY*2
-				myui.Column().Style(
-					s.Width(s.Fill),
-					s.Overflow(s.ScrollX),
-					s.Padding(6, 8),
-					s.Background(colCanvasBg),
-				).Children(func() {
-					myui.Row().Style(s.MinWidth(s.Percent(100)), s.Justify(s.Center)).Children(func() {
-						myui.Box().Style(
-							s.Width(w),
-							s.Height(h),
-							s.NoShrink(true),
-						).Draw(func(p *myui.Painter, r myui.Rect) {
-							layoutBox.draw(p, r.X+padX, r.Y+padY+layoutBox.ascent, mathInkColor(p))
-						})
+					renderMathSourceBody(tex, m.fontSize)
+				})
+				return
+			}
+			padX, padY := float32(12), float32(10)
+			w := layoutBox.width + padX*2
+			h := layoutBox.ascent + layoutBox.descent + padY*2
+			myui.Column().Style(
+				s.Width(s.Fill),
+				s.Overflow(s.ScrollX),
+				s.Padding(6, 8),
+				s.Background(colCanvasBg),
+			).Children(func() {
+				myui.Row().Style(s.MinWidth(s.Percent(100)), s.Justify(s.Center)).Children(func() {
+					myui.Box().Style(
+						s.Width(w),
+						s.Height(h),
+						s.NoShrink(true),
+					).Draw(func(p *myui.Painter, r myui.Rect) {
+						layoutBox.draw(p, r.X+padX, r.Y+padY+layoutBox.ascent, mathInkColor(p))
 					})
 				})
 			})
@@ -324,6 +307,14 @@ const (
 	mfStyleOp
 )
 
+type mathLimitsMode int
+
+const (
+	mlNoLimits mathLimitsMode = iota
+	mlDisplayLimits
+	mlAlwaysLimits
+)
+
 type mathNode struct {
 	kind     mathNodeKind
 	text     string
@@ -333,10 +324,10 @@ type mathNode struct {
 	noRule   bool      // \binom
 	base     *mathNode // mnScript
 	sub, sup *mathNode // mnScript
-	limits   bool      // big op limits
-	left     string    // mnDelim / mnMatrix
-	right    string    // mnDelim / mnMatrix
-	accent   string    // mnAccent
+	limits   mathLimitsMode
+	left     string // mnDelim / mnMatrix
+	right    string // mnDelim / mnMatrix
+	accent   string // mnAccent
 	rows     [][]*mathNode
 	spaceEm  float32
 }
@@ -429,10 +420,21 @@ func (p *latexParser) parseSeq(stopChar string, stopEnv string) (*mathNode, erro
 		}
 		// Attach subscripts and superscripts
 		var sub, sup *mathNode
+		limitsOverride := 0 // 0 = auto, 1 = \limits, -1 = \nolimits
 		for {
 			p.skipSpaces()
 			if p.pos >= len(p.src) {
 				break
+			}
+			if hasLatexCommandPrefix(p.src, p.pos, `\limits`) {
+				p.pos += len(`\limits`)
+				limitsOverride = 1
+				continue
+			}
+			if hasLatexCommandPrefix(p.src, p.pos, `\nolimits`) {
+				p.pos += len(`\nolimits`)
+				limitsOverride = -1
+				continue
 			}
 			ch := p.src[p.pos]
 			if ch == '_' && sub == nil {
@@ -470,7 +472,17 @@ func (p *latexParser) parseSeq(stopChar string, stopEnv string) (*mathNode, erro
 			break
 		}
 		if sub != nil || sup != nil {
-			limits := atom.kind == mnText && atom.style == mfStyleOp && isLimitOp(atom.text)
+			var limits mathLimitsMode
+			switch limitsOverride {
+			case 1:
+				limits = mlAlwaysLimits
+			case -1:
+				limits = mlNoLimits
+			default:
+				if atom.kind == mnText && atom.style == mfStyleOp && isLimitOp(atom.text) {
+					limits = mlDisplayLimits
+				}
+			}
 			atom = &mathNode{
 				kind:   mnScript,
 				base:   atom,
@@ -941,7 +953,7 @@ func mapBlackboardBold(s string) string {
 
 func isLimitOp(sym string) bool {
 	switch sym {
-	case "∑", "∏", "⋃", "⋂", "⨁", "⨂", "lim", "limsup", "liminf", "sup", "inf", "max", "min":
+	case "∑", "∏", "∐", "⋃", "⋂", "⨁", "⨂", "⋁", "⋀", "lim", "lim sup", "lim inf", "sup", "inf", "max", "min":
 		return true
 	}
 	return false
@@ -1214,7 +1226,7 @@ func layoutMath(n *mathNode, size float32, display bool) *mathBox {
 		if n.sup != nil {
 			supB = layoutMath(n.sup, scSize, false)
 		}
-		if n.limits && display {
+		if n.limits == mlAlwaysLimits || (n.limits == mlDisplayLimits && display) {
 			w := baseB.width
 			if subB != nil && subB.width > w {
 				w = subB.width
