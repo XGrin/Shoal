@@ -15,6 +15,7 @@ import (
 
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 const (
@@ -180,30 +181,84 @@ func (a *App) resolveLocalImageRoot() string {
 	return target.dir
 }
 
-// chatMarkdownOpts returns a session/root-scoped markdown.Options so decoded image
-// caches never leak across workspaces or into remote-host conversations. With a
-// workspace, the images a reply shows open in the viewer.
+type sessionMDKey struct {
+	root     string
+	theme    *markdown.Theme
+	fontSize float32
+	codeSize float32
+	wrapCode bool
+	dark     bool
+	mdRev    int
+}
+
+func (a *App) markdownDarkMode() bool {
+	shell := a.shellApp()
+	if shell.themeMode != nil {
+		switch shell.themeMode.Peek() {
+		case ThemeDark:
+			return true
+		case ThemeLight:
+			return false
+		}
+	}
+	if shell.ctx != nil {
+		if th := myui.Untrack(shell.ctx.Theme); th != nil {
+			return th.Dark
+		}
+	}
+	return false
+}
+
+// chatMarkdownOpts returns a session/root-scoped markdown.Options so decoded image,
+// diagram, and math caches never leak across workspaces, themes, or font settings.
 func (a *App) chatMarkdownOpts() *markdown.Options {
 	shell := a.shellApp()
 	root := a.resolveLocalImageRoot()
-	if a.sessionMDOpts == nil || a.sessionMDRoot != root ||
-		a.sessionMDOpts.Theme != shell.mdOpts.Theme ||
-		a.sessionMDOpts.WrapCode != shell.mdOpts.WrapCode {
+	var fontSize, codeSize float32
+	if shell.mdOpts.Theme != nil {
+		fontSize = shell.mdOpts.Theme.FontSize
+		codeSize = shell.mdOpts.Theme.CodeSize
+	}
+	if fontSize <= 0 {
+		fontSize = baseFontSize()
+	}
+	var mdRev int
+	if shell.mdRevision != nil {
+		mdRev = shell.mdRevision.Peek()
+	}
+	key := sessionMDKey{
+		root:     root,
+		theme:    shell.mdOpts.Theme,
+		fontSize: fontSize,
+		codeSize: codeSize,
+		wrapCode: shell.mdOpts.WrapCode,
+		dark:     a.markdownDarkMode(),
+		mdRev:    mdRev,
+	}
+	if a.sessionMDOpts == nil || a.sessionMDKey != key {
+		mermaid := newChatMermaid(a)
+		math := newChatMath(a, fontSize)
 		opts := &markdown.Options{
-			Theme:    shell.mdOpts.Theme,
-			WrapCode: shell.mdOpts.WrapCode,
-			Reveal:   shell.mdOpts.Reveal,
-			OnLink:   a.openMarkdownLink,
+			Theme:      shell.mdOpts.Theme,
+			Extensions: parser.Default | parser.ExtDollarMath,
+			WrapCode:   shell.mdOpts.WrapCode,
+			Reveal:     shell.mdOpts.Reveal,
+			OnLink:     a.openMarkdownLink,
+			Code: map[string]func(*markdown.CodeBlockView){
+				"mermaid": mermaid.codeBlock,
+			},
+			Math:       math.displayBlock,
+			InlineMath: math.inlineObject,
 		}
 		if root != "" {
 			dir := root
 			opts.LoadImage = func(raw string) (myui.ImageSource, error) {
 				return loadWorkspaceImage(dir, raw)
 			}
-			opts.Block = newChatImages(a, dir, shell.mdOpts.Theme.FontSize).block
+			opts.Block = newChatImages(a, dir, fontSize).block
 		}
 		a.sessionMDOpts = opts
-		a.sessionMDRoot = root
+		a.sessionMDKey = key
 	}
 	return a.sessionMDOpts
 }

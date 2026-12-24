@@ -274,7 +274,7 @@ type App struct {
 
 	mdOpts        markdown.Options
 	sessionMDOpts *markdown.Options
-	sessionMDRoot string
+	sessionMDKey  sessionMDKey
 	light         *myui.Theme
 	dark          *myui.Theme
 	unsubEvt      func()
