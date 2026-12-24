@@ -978,7 +978,7 @@ func (a *App) mobileLayout() {
 func (a *App) watchConversationDraft() {
 	myui.Watch(a.draft.Get, func(d, _ string) {
 		if key := a.activeKey.Peek(); key.SessionID != "" {
-			a.compose.cancelRefillIfCleared(key, d, len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0)
+			a.compose.cancelRefillIfCleared(key, d, len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0 || len(a.compose.quotes.Peek()) > 0)
 			a.client.SaveDraft(key, d)
 		}
 	})

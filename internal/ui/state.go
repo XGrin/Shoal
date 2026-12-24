@@ -139,7 +139,8 @@ type App struct {
 	workspaceManageUI
 	transcriptRiseUI
 	lastSessionSync
-	find transcriptFindUI
+	find  transcriptFindUI
+	quote transcriptQuoteUI
 
 	// Multi-host & session state
 	hosts                     *myui.Signal[[]client.Host]
@@ -383,6 +384,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		transcriptRiseUI:          newTranscriptRiseUI(),
 		lastSessionSync:           newLastSessionSync(initLastSession),
 		find:                      newTranscriptFindUI(),
+		quote:                     newTranscriptQuoteUI(),
 		hosts:                     myui.NewSignalFunc[[]client.Host](nil, nil),
 		planDismissed:             make(map[client.SessionKey]string),
 		planDismissRev:            myui.NewSignal(0),

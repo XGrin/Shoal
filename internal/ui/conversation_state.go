@@ -266,7 +266,7 @@ func (a *App) pickBootstrapSession(hostID string) (key client.SessionKey, restor
 }
 
 func (a *App) userDraftModified(curKey client.SessionKey) bool {
-	if len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 {
+	if len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 || len(a.compose.quotes.Peek()) != 0 {
 		return true
 	}
 	if curKey.SessionID == "" {
@@ -519,6 +519,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		a.locateGen++
 		a.resetLoadingEarlier()
 		a.resetFindBar()
+		a.resetQuoteUI()
 		a.replaceActivityGroups(nil)
 		a.delegationGroups = nil
 		a.clearRise()
@@ -539,7 +540,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		}
 	}
 	a.draft.Set(sess.Draft)
-	a.compose.cancelRefillIfCleared(key, sess.Draft, len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0)
+	a.compose.cancelRefillIfCleared(key, sess.Draft, len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0 || len(a.compose.quotes.Peek()) > 0)
 	if notice := a.compose.takeRefillNotice(key); notice != "" {
 		a.notifyToast(notice, "warning")
 	}
@@ -862,6 +863,7 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 	deletedActiveOrParent := sessionBelongsToDeletionRoot(curKey, curSess, key)
 	if deletedActiveOrParent {
 		a.compose.chats.Set(nil)
+		a.compose.clearQuotes()
 		a.compose.setFiles(nil, nil)
 		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[key.HostID]); ok {
 			if a.pendingRestore.SessionID != "" {
@@ -904,6 +906,7 @@ func (a *App) clearActiveSession() {
 	}
 	a.resetLoadingEarlier()
 	a.resetFindBar()
+	a.resetQuoteUI()
 	a.activeSess.Set(client.Session{})
 	a.sessionMDOpts = nil
 	a.activeSeq = 0
@@ -1070,10 +1073,12 @@ func (a *App) applyEvent(ev client.Event) {
 			a.compose.pruneSessions(ev.HostID, keepIDs)
 			if !stillExists {
 				a.compose.chats.Set(nil)
+				a.compose.clearQuotes()
 				a.compose.setFiles(nil, nil)
 				a.activeKey.Set(client.SessionKey{})
 				a.resetLoadingEarlier()
 				a.resetFindBar()
+				a.resetQuoteUI()
 				a.activeSess.Set(client.Session{})
 				a.setTranscriptRows(nil)
 				a.rowByID = make(map[string]*transcriptRow)
@@ -1106,7 +1111,7 @@ func (a *App) applyEvent(ev client.Event) {
 			}
 		}
 		if curKey.SessionID == "" {
-			if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 {
+			if a.draft.Peek() != "" || len(a.compose.files.Peek()) != 0 || len(a.compose.chats.Peek()) != 0 || len(a.compose.quotes.Peek()) != 0 {
 				return
 			}
 			if target, restored, ok := a.pickBootstrapSession(ev.HostID); ok {
