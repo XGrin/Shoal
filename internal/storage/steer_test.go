@@ -127,21 +127,58 @@ func TestAppendSteerMessageTx(t *testing.T) {
 		t.Fatalf("late ack result = (%+v, ev=%+v, dup=%v), want injected on %s", lateRes, lateEv, dup, turnID)
 	}
 
-	// Verify snapshot contains all three user messages under the same turn.
+	// Start a subsequent turn T2 while a late-acked steer for T1 arrives:
+	// targetTurnID (T1) must take precedence over sess.ActiveTurnID (T2).
+	startRes2, _, _, _, err := st.StartUserTurn("client-1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-turn-2",
+		Input:     protocol.TurnInput{Text: "second turn prompt"},
+	})
+	if err != nil {
+		t.Fatalf("StartUserTurn(turn 2): %v", err)
+	}
+	turnID2 := startRes2.Turn.ID
+	if turnID2 == turnID {
+		t.Fatalf("expected distinct second turn ID, got %s", turnID2)
+	}
+	lateT1WhileT2Active := protocol.TurnSteerParams{
+		SessionID: sess.ID,
+		RequestID: "req-steer-late-t1-during-t2",
+		Input:     protocol.TurnInput{Text: "late ack for T1 while T2 active"},
+	}
+	lateT1Res, lateT1Ev, dup, err := st.AppendSteerMessageTx("client-1", lateT1WhileT2Active, turnID)
+	if err != nil {
+		t.Fatalf("AppendSteerMessageTx(late T1 during T2): %v", err)
+	}
+	if dup || lateT1Res.Outcome != protocol.SteerOutcomeInjected || lateT1Res.TurnID != turnID || lateT1Ev.TurnID != turnID {
+		t.Fatalf("late T1 during T2 result = (%+v, ev=%+v, dup=%v), want injected on %s (not %s)", lateT1Res, lateT1Ev, dup, turnID, turnID2)
+	}
+
+	// Verify snapshot contains all four T1 user messages under T1 and only the T2 prompt under T2.
 	snap, err := st.GetSessionSnapshotWithParams(protocol.SessionGetParams{SessionID: sess.ID})
 	if err != nil {
 		t.Fatalf("GetSessionSnapshotWithParams: %v", err)
 	}
-	var userTexts []string
+	var userTextsT1, userTextsT2 []string
 	for _, item := range snap.Items {
-		if item.Kind == protocol.ItemUserMessage && item.TurnID == turnID {
-			var p protocol.MessagePayload
-			if json.Unmarshal(item.Payload, &p) == nil {
-				userTexts = append(userTexts, p.Text)
-			}
+		if item.Kind != protocol.ItemUserMessage {
+			continue
+		}
+		var p protocol.MessagePayload
+		if json.Unmarshal(item.Payload, &p) != nil {
+			continue
+		}
+		switch item.TurnID {
+		case turnID:
+			userTextsT1 = append(userTextsT1, p.Text)
+		case turnID2:
+			userTextsT2 = append(userTextsT2, p.Text)
 		}
 	}
-	if len(userTexts) != 3 || userTexts[0] != "initial prompt" || userTexts[1] != "check internal/engine instead" || userTexts[2] != "acked just before turn finished" {
-		t.Fatalf("unexpected user messages under active turn: %+v", userTexts)
+	if len(userTextsT1) != 4 || userTextsT1[0] != "initial prompt" || userTextsT1[1] != "check internal/engine instead" || userTextsT1[2] != "acked just before turn finished" || userTextsT1[3] != "late ack for T1 while T2 active" {
+		t.Fatalf("unexpected user messages under T1: %+v", userTextsT1)
+	}
+	if len(userTextsT2) != 1 || userTextsT2[0] != "second turn prompt" {
+		t.Fatalf("unexpected user messages under T2: %+v", userTextsT2)
 	}
 }

@@ -124,3 +124,18 @@ func TestCodexSteer(t *testing.T) {
 		t.Fatalf("Steer(after completion) = (%q, %v), want (%q, nil)", outcome, err, harness.SteerPromptRequired)
 	}
 }
+
+func TestCodexSteerTurnIDReadyTimeoutReturnsPromptRequired(t *testing.T) {
+	s := &session{
+		threadID:    "th-timeout",
+		turnActive:  true,
+		turnIDReady: make(chan struct{}),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	outcome, err := s.Steer(ctx, harness.PromptInput{Text: "early steer"})
+	if err != nil || outcome != harness.SteerPromptRequired {
+		t.Fatalf("Steer(turnIDReady timeout) = (%q, %v), want (%q, nil)", outcome, err, harness.SteerPromptRequired)
+	}
+}

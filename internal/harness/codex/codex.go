@@ -477,7 +477,9 @@ func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness
 		}
 	}
 	if expectedTurnID == "" {
-		return "", fmt.Errorf("codex turn/steer: active turn ID unavailable")
+		// Turn ID did not arrive within the wait budget; let Engine map this to
+		// ErrSteerUnavailable (if still active in store) or prompt_required (if idle).
+		return harness.SteerPromptRequired, nil
 	}
 
 	var blocks []map[string]any

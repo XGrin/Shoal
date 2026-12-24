@@ -384,9 +384,9 @@ func (s *Store) AppendSteerMessageTx(
 	if err != nil {
 		return res, ev, false, err
 	}
-	turnID := sess.ActiveTurnID
+	turnID := targetTurnID
 	if turnID == "" {
-		turnID = targetTurnID
+		turnID = sess.ActiveTurnID
 	}
 	if turnID == "" {
 		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, ev, false, nil
