@@ -27,6 +27,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request_target'
       || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner
       && github.event.pull_request.base.ref == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -57,6 +58,9 @@ jobs:
                     number
                     title
                     url
+                    author {
+                      login
+                    }
                     headRefName
                     headRefOid
                     baseRefName
@@ -84,11 +88,12 @@ jobs:
               -f query="$query" \
               -f owner="$owner" \
               -f name="$name" \
-              | jq --arg repo "$REPO" '
+              | jq --arg repo "$REPO" --arg owner "$owner" '
                 [
                   .data.repository.pullRequests.nodes[]
                   | select(.baseRefName == "main")
                   | select(.headRepository.nameWithOwner == $repo)
+                  | select((.author.login // "") == $owner)
                   | select(.autoMergeRequest != null)
                   | select((.labels.nodes | map(.name) | any(. == "needs-human" or . == "paused" or . == "blocked")) | not)
                 ]
