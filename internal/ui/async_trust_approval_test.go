@@ -14,11 +14,27 @@ import (
 
 type blockingTrustClient struct {
 	*client.MockClient
-	calls   atomic.Int64
-	started chan protocol.ProjectTrustCheckParams
-	release chan struct{}
-	result  protocol.ProjectTrustStatus
-	err     error
+	calls         atomic.Int64
+	createCalls   atomic.Int64
+	sendCalls     atomic.Int64
+	lastCreateMod atomic.Value
+	lastSendMod   atomic.Value
+	started       chan protocol.ProjectTrustCheckParams
+	release       chan struct{}
+	result        protocol.ProjectTrustStatus
+	err           error
+}
+
+func (c *blockingTrustClient) CreateSession(ctx context.Context, hostID, workspaceID string, provider client.Provider, model string) (client.Session, error) {
+	c.createCalls.Add(1)
+	c.lastCreateMod.Store(model)
+	return c.MockClient.CreateSession(ctx, hostID, workspaceID, provider, model)
+}
+
+func (c *blockingTrustClient) SendMessage(ctx context.Context, key client.SessionKey, content string, opts client.SendOptions) error {
+	c.sendCalls.Add(1)
+	c.lastSendMod.Store(opts.Model)
+	return c.MockClient.SendMessage(ctx, key, content, opts)
 }
 
 func (c *blockingTrustClient) ProjectTrustCheck(_ context.Context, _ string, params protocol.ProjectTrustCheckParams) (protocol.ProjectTrustStatus, error) {
@@ -252,6 +268,122 @@ func TestAsyncTrustCheckDropsStaleResultOnNavigationOrDraftEdit(t *testing.T) {
 				t.Fatalf("draft modified unexpectedly: %q", a.draft.Peek())
 			}
 		})
+	}
+}
+
+func TestAsyncTrustCheckDropsResultWhenLaneClosed(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	hostID := mock.Hosts()[0].ID
+	ws := mock.Workspaces(hostID)[0]
+	bc := &blockingTrustClient{
+		MockClient: mock,
+		started:    make(chan protocol.ProjectTrustCheckParams, 2),
+		release:    make(chan struct{}),
+		result:     protocol.ProjectTrustStatus{Required: false},
+	}
+
+	a := NewApp(bc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if !a.openSessionInSplit(client.SessionKey{}, client.SplitRow) {
+		t.Fatal("openSessionInSplit failed")
+	}
+	settleFrames(tt)
+	paneID := a.splitFocusedID.Peek()
+	rt := a.splitPanes[paneID]
+	if rt == nil || rt.app == nil || rt.app.lane == nil {
+		t.Fatal("expected secondary split pane runtime with conversation lane")
+	}
+
+	laneApp := rt.app
+	laneApp.draftWorkspaceID.Set(ws.ID)
+	laneApp.provider.Set(string(client.ProviderPi))
+	laneApp.draft.Set("lane draft prompt")
+	tt.Frame()
+
+	laneApp.sendMessage()
+	select {
+	case <-bc.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ProjectTrustCheck did not start")
+	}
+
+	// Closing the split pane sets lane.closed = true without clearing activeKey,
+	// historyDraft, draft, or provider on laneApp.
+	a.closeSplitPane(paneID)
+	settleFrames(tt)
+	if !laneApp.lane.closed {
+		t.Fatal("expected laneApp.lane.closed to be true after closeSplitPane")
+	}
+
+	close(bc.release)
+	waitForUI(t, tt, 2*time.Second, "in-flight trust check cleared", func() bool {
+		return len(laneApp.trustChecks) == 0
+	})
+	settleFrames(tt)
+
+	if got := bc.createCalls.Load(); got != 0 {
+		t.Fatalf("closed lane created %d sessions, want 0", got)
+	}
+	if got := bc.sendCalls.Load(); got != 0 {
+		t.Fatalf("closed lane sent %d messages, want 0", got)
+	}
+	if laneApp.projectTrustAsk.Peek() != (projectTrustAsk{}) {
+		t.Fatalf("closed lane opened projectTrustAsk: %+v", laneApp.projectTrustAsk.Peek())
+	}
+	if laneApp.activeKey.Peek().SessionID != "" {
+		t.Fatalf("closed lane mounted unexpected session %+v", laneApp.activeKey.Peek())
+	}
+}
+
+func TestAsyncTrustCheckDraftUsesUpdatedModelAfterInFlightSwitch(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	hostID := mock.Hosts()[0].ID
+	ws := mock.Workspaces(hostID)[0]
+	bc := &blockingTrustClient{
+		MockClient: mock,
+		started:    make(chan protocol.ProjectTrustCheckParams, 2),
+		release:    make(chan struct{}),
+		result:     protocol.ProjectTrustStatus{Required: false},
+	}
+
+	a := NewApp(bc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.createSession("", "", false)
+	settleFrames(tt)
+	a.draftWorkspaceID.Set(ws.ID)
+	a.provider.Set(string(client.ProviderPi))
+	a.model.Set("pi-model-old")
+	a.draft.Set("draft with switched model")
+	tt.Frame()
+
+	a.sendMessage()
+	select {
+	case <-bc.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ProjectTrustCheck did not start")
+	}
+
+	// Switch model under the same Pi provider while ProjectTrustCheck is in flight.
+	a.model.Set("pi-model-new")
+	tt.Frame()
+
+	close(bc.release)
+	waitForUI(t, tt, 2*time.Second, "draft session created and sent", func() bool {
+		return !a.checkingProjectTrustPeek() && a.activeKey.Peek().SessionID != "" && a.draft.Peek() == ""
+	})
+	settleFrames(tt)
+
+	if got, _ := bc.lastCreateMod.Load().(string); got != "pi-model-new" {
+		t.Fatalf("CreateSession model = %q, want %q", got, "pi-model-new")
+	}
+	if got, _ := bc.lastSendMod.Load().(string); got != "pi-model-new" {
+		t.Fatalf("SendMessage opts.Model = %q, want %q", got, "pi-model-new")
 	}
 }
 

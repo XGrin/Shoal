@@ -327,7 +327,7 @@ func (a *App) sendMessage() {
 		return
 	}
 	a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
-	provider, model := client.Provider(a.provider.Peek()), a.model.Peek()
+	provider := client.Provider(a.provider.Peek())
 	a.askProjectTrust(hostID, protocol.ProjectTrustCheckParams{WorkspaceID: wsID, WorktreePath: location.WorktreePath, Provider: protocol.Provider(provider)}, trustCheckGuard{
 		target:   trustCheckTarget{draft: sessionCreationTarget{hostID, wsID, draftLoc, snapshot.draft}},
 		snapshot: snapshot,
@@ -337,6 +337,7 @@ func (a *App) sendMessage() {
 			return
 		}
 		a.rememberWorkspaceLocation(hostID, wsID, location)
+		model := a.model.Peek()
 		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) && ((a.lane != nil && a.lane.panel != nil) || location.NewWorktree || location.WorktreeBase != "") {
 			a.sendAtLocation(manager, hostID, wsID, snapshot, location)

@@ -74,6 +74,9 @@ func (a *App) checkingProjectTrustPeek() bool {
 }
 
 func (a *App) trustCheckStillCurrent(guard trustCheckGuard) bool {
+	if a.lane != nil && a.lane.closed {
+		return false
+	}
 	if a.activeKey.Peek() != guard.target.session {
 		return false
 	}
