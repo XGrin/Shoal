@@ -1,110 +1,73 @@
 name: PR Review Bot
 
+# pull_request_target ensures the workflow always runs from the default branch
+# and still fires when a PR is outdated or has merge conflicts. This job never
+# checks out or executes PR code and only triggers when the repository owner
+# applies the "review" label.
 on:
-  issue_comment:
-    types: [created]
-  pull_request_review_comment:
-    types: [created]
+  pull_request_target:
+    types: [labeled]
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
+  pull-requests: read
 
 jobs:
   dispatch-review:
-    name: Dispatch /review to Kettu Bot
-    # Align with repository webhook policy: only trigger when the repository
-    # owner posts a /review command on a Pull Request.
+    name: Dispatch review label to Kettu Bot
     if: >-
-      github.event.comment.user.type != 'Bot'
-      && github.event.comment.user.login == github.repository_owner
-      && (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null)
-      && contains(github.event.comment.body, '/review')
+      github.event.label.name == 'review'
+      && github.event.sender.type != 'Bot'
+      && github.event.sender.login == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify /review command and notify Kettu PR Reviewer Bot
+      - name: Notify Kettu PR Reviewer Bot
         env:
           WEBHOOK_URL: ${{ secrets.KETTU_PR_REVIEW_WEBHOOK_URL }}
           WEBHOOK_TOKEN: ${{ secrets.KETTU_PR_REVIEW_WEBHOOK_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TRIGGER_TYPE: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event_name == 'pull_request_review_comment' && github.event.pull_request.number || github.event.issue.number }}
-          PR_URL: ${{ github.event_name == 'pull_request_review_comment' && github.event.pull_request.html_url || github.event.issue.html_url }}
-          COMMENT_ID: ${{ github.event.comment.id }}
-          COMMENT_URL: ${{ github.event.comment.html_url }}
-          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
-          REVIEW_PATH: ${{ github.event_name == 'pull_request_review_comment' && github.event.comment.path || '' }}
-          REVIEW_LINE: ${{ github.event_name == 'pull_request_review_comment' && (github.event.comment.line || github.event.comment.original_line || '') || '' }}
-          IN_REPLY_TO_ID: ${{ github.event_name == 'pull_request_review_comment' && (github.event.comment.in_reply_to_id || '') || '' }}
-          DIFF_HUNK: ${{ github.event_name == 'pull_request_review_comment' && github.event.comment.diff_hunk || '' }}
-          DELIVERY_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.comment.id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          LABEL_NAME: ${{ github.event.label.name }}
+          TRIGGERED_BY: ${{ github.event.sender.login }}
+          DELIVERY_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-
-          # Ignore /review inside Markdown quotes or fenced code blocks, and
-          # require /review at the start of a line so URLs or file paths like
-          # "docs/review" never trigger accidentally.
-          matched=$(python3 - <<'PY'
-          import os, re
-          body = os.environ.get("COMMENT_BODY", "")
-          body = re.sub(r"```.*?```", "", body, flags=re.S)
-          lines = [line for line in body.splitlines() if not line.lstrip().startswith(">")]
-          hit = any(re.match(r"^\s*/review(?:\s|$)", line) for line in lines)
-          print("1" if hit else "0")
-          PY
-          )
-
-          if [[ "$matched" != "1" ]]; then
-            echo "No active /review command outside quotes/code blocks; skipping."
-            exit 0
-          fi
 
           if [[ -z "$WEBHOOK_URL" || -z "$WEBHOOK_TOKEN" ]]; then
             echo "Kettu PR Reviewer webhook secrets not configured; skipping notification."
             exit 0
           fi
 
-          # Acknowledge the triggering comment with an 👀 reaction (best-effort).
-          if [[ "$TRIGGER_TYPE" == "pull_request_review_comment" ]]; then
-            gh api "repos/${REPO}/pulls/comments/${COMMENT_ID}/reactions" \
-              -X POST -f content='eyes' >/dev/null 2>&1 || true
-          else
-            gh api "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" \
-              -X POST -f content='eyes' >/dev/null 2>&1 || true
-          fi
-
           payload=$(jq -n \
             --arg event "pr_review_request" \
-            --arg trigger_type "$TRIGGER_TYPE" \
+            --arg trigger_type "pull_request_labeled" \
             --arg repo "$REPO" \
             --argjson pr_number "$PR_NUMBER" \
+            --arg pr_title "$PR_TITLE" \
             --arg pr_url "$PR_URL" \
-            --argjson comment_id "$COMMENT_ID" \
-            --arg comment_url "$COMMENT_URL" \
-            --arg comment_author "$COMMENT_AUTHOR" \
-            --arg comment_body "$COMMENT_BODY" \
-            --arg review_comment_path "$REVIEW_PATH" \
-            --arg review_comment_line "$REVIEW_LINE" \
-            --arg in_reply_to_id "$IN_REPLY_TO_ID" \
-            --arg diff_hunk "$DIFF_HUNK" \
+            --arg head_ref "$HEAD_REF" \
+            --arg head_sha "$HEAD_SHA" \
+            --arg base_ref "$BASE_REF" \
+            --arg label "$LABEL_NAME" \
+            --arg triggered_by "$TRIGGERED_BY" \
             '{
               event: $event,
               trigger_type: $trigger_type,
               repo: $repo,
               pr_number: $pr_number,
+              pr_title: $pr_title,
               pr_url: $pr_url,
-              comment_id: $comment_id,
-              comment_url: $comment_url,
-              comment_author: $comment_author,
-              comment_body: $comment_body,
-              review_comment_path: (if $review_comment_path == "" then null else $review_comment_path end),
-              review_comment_line: (if $review_comment_line == "" then null else ($review_comment_line | tonumber? // $review_comment_line) end),
-              in_reply_to_id: (if $in_reply_to_id == "" then null else ($in_reply_to_id | tonumber? // $in_reply_to_id) end),
-              diff_hunk: (if $diff_hunk == "" then null else $diff_hunk end)
+              head_ref: $head_ref,
+              head_sha: $head_sha,
+              base_ref: $base_ref,
+              label: $label,
+              triggered_by: $triggered_by
             }')
 
           session_key="shoal-pr-review-${PR_NUMBER}"
@@ -117,4 +80,4 @@ jobs:
             -H "x-kettu-delivery: $DELIVERY_ID" \
             --data "$payload"
 
-          echo "Dispatched pr_review_request for ${REPO}#${PR_NUMBER} (comment ${COMMENT_ID}, key=${session_key})"
+          echo "Dispatched pr_review_request for ${REPO}#${PR_NUMBER} (label=${LABEL_NAME}, key=${session_key})"
