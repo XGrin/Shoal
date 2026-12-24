@@ -215,22 +215,22 @@ func (e *Engine) publishWorktreeSetup(st *protocol.WorktreeSetup) {
 	})
 }
 
-func (e *Engine) maybeStartWorktreeSetup(sess protocol.Session, baseRef string) *protocol.WorktreeSetup {
+func (e *Engine) prepareWorktreeSetup(sess protocol.Session, baseRef string) (*protocol.WorktreeSetup, func()) {
 	if sess.ParentSessionID != "" || sess.WorkspaceID == "" || sess.CWD == "" {
-		return nil
+		return nil, nil
 	}
 	ws, err := e.store.GetWorkspace(sess.WorkspaceID)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	cfg := e.loadWorkspaceWorktreeSettings(ws.ID)
 	includePresent, includePatterns, includeErr := readWorktreeIncludeFile(ws.RootPath)
 	merged := mergeCopyPatterns(includePatterns, cfg.CopyFiles)
 	if !includePresent && includeErr == nil && len(merged) == 0 && len(cfg.SetupCommands) == 0 {
-		return nil
+		return nil, nil
 	}
 	if len(merged) == 0 && includeErr == nil && len(cfg.SetupCommands) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	now := time.Now().UTC()
@@ -260,8 +260,19 @@ func (e *Engine) maybeStartWorktreeSetup(sess protocol.Session, baseRef string) 
 	snap := ent.state.Clone()
 	e.setupMu.Unlock()
 
+	start := func() {
+		e.launchWorktreeSetup(runCtx, ent, 1, cfg, includePresent, includePatterns, includeErr)
+	}
+	return snap, start
+}
+
+func (e *Engine) maybeStartWorktreeSetup(sess protocol.Session, baseRef string) *protocol.WorktreeSetup {
+	snap, start := e.prepareWorktreeSetup(sess, baseRef)
+	if snap == nil {
+		return nil
+	}
 	e.publishWorktreeSetup(snap)
-	e.launchWorktreeSetup(runCtx, ent, 1, cfg, includePresent, includePatterns, includeErr)
+	start()
 	return snap
 }
 
@@ -725,12 +736,7 @@ func runSetupCommand(ctx context.Context, worktreeDir, cmdStr string, outBuf *se
 	_, _ = outBuf.Write([]byte("$ " + cmdStr + "\n"))
 	outBuf.FlushNow()
 
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.Command("cmd", "/C", cmdStr)
-	} else {
-		cmd = exec.Command("sh", "-c", cmdStr)
-	}
+	cmd := platform.ShellCommand(cmdStr)
 	cmd.Dir = worktreeDir
 	cmd.Env = setupCommandEnv()
 	cmd.Stdout = outBuf

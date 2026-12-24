@@ -154,6 +154,11 @@ func KillGroup(pid int) error {
 	return syscall.Kill(-pid, syscall.SIGKILL)
 }
 
+// ShellCommand builds a command that executes script in the platform shell.
+func ShellCommand(script string) *exec.Cmd {
+	return exec.Command("sh", "-c", script)
+}
+
 // PollableDup returns a new non-blocking *os.File referring to the same open file
 // description as f so Go's runtime netpoller manages its Read/Write operations and Close
 // unblocks them immediately. creack/pty's open calls f.Fd(), which leaves the original

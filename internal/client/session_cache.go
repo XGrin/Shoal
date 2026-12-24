@@ -478,10 +478,20 @@ func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Sess
 	c.mu.Lock()
 	if hc, ok := c.hosts[hostID]; ok {
 		if current := hc.sessions[sess.ID]; current != nil && current.loaded && current.lastAppliedSeq >= psess.LastSeq {
+			current.session.WorktreeSetup = mergeWorktreeSetup(current.session.WorktreeSetup, sess.WorktreeSetup)
 			sess = current.session
+			sess.Plan = current.session.Plan.Clone()
+			sess.WorktreeSetup = current.session.WorktreeSetup.Clone()
 			c.mu.Unlock()
 			return sess
-		} else if current == nil && sess.SideParentSessionID == "" {
+		} else if current != nil {
+			// Host broadcasts (session.summary + worktree.setup.updated) can arrive
+			// before the CreateSession RPC response returns.
+			sess.WorktreeSetup = mergeWorktreeSetup(current.session.WorktreeSetup, sess.WorktreeSetup)
+			if current.session.Plan != nil && sess.Plan == nil {
+				sess.Plan = current.session.Plan.Clone()
+			}
+		} else if sess.SideParentSessionID == "" {
 			hc.sessionOrder = append([]string{sess.ID}, hc.sessionOrder...)
 		}
 		hc.sessions[sess.ID] = &sessionCache{
@@ -492,11 +502,16 @@ func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Sess
 			pendingApprovals: make(map[string]bool),
 		}
 	}
+	sCopy := sess
+	sCopy.Plan = sess.Plan.Clone()
+	sCopy.WorktreeSetup = sess.WorktreeSetup.Clone()
 	c.mu.Unlock()
 
-	sCopy := sess
 	c.emit(Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: sess.ID, Session: &sCopy})
-	return sess
+	ret := sCopy
+	ret.Plan = sCopy.Plan.Clone()
+	ret.WorktreeSetup = sCopy.WorktreeSetup.Clone()
+	return ret
 }
 
 func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error {

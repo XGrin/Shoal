@@ -30,14 +30,21 @@ func (e *Engine) CreateSession(params protocol.SessionCreateParams) (protocol.Se
 		return sess, err
 	}
 	sess = e.withBranch(sess)
+	var startSetup func()
 	if params.NewWorktree && params.ParentSessionID == "" && sess.WorkspaceID != "" && sess.CWD != "" {
 		baseRef := e.resolveWorktreeBaseLabel(sess.WorkspaceID, params.WorktreeBase)
-		if setup := e.maybeStartWorktreeSetup(sess, baseRef); setup != nil {
+		if setup, start := e.prepareWorktreeSetup(sess, baseRef); setup != nil {
 			sess.WorktreeSetup = setup
+			startSetup = start
 		}
 	}
+	// Publish the session summary before launching setup so other connected clients
+	// register the session before any worktree.setup.updated events arrive.
 	if raw, err := json.Marshal(sess); err == nil {
 		e.publishHost(protocol.SessionEvent{Kind: protocol.EventSessionSummary, SessionID: sess.ID, Payload: raw, Timestamp: time.Now().UTC()})
+	}
+	if startSetup != nil {
+		startSetup()
 	}
 	return sess, nil
 }

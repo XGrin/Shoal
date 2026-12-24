@@ -549,3 +549,54 @@ func TestPlanUpdatesAndPreservationAcrossMerges(t *testing.T) {
 		t.Fatalf("applySnapshotLocked did not restore Plan: %+v", restored)
 	}
 }
+
+func TestRememberCreatedSessionPreservesNewerWorktreeSetup(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(HostConfig{ID: "h1", Name: "H1", Kind: HostLocal})
+
+	initial := protocol.Session{
+		ID:          "s-wt",
+		WorkspaceID: "ws1",
+		Provider:    protocol.ProviderCodex,
+		WorktreeSetup: &protocol.WorktreeSetup{
+			SessionID: "s-wt",
+			Revision:  1,
+			Status:    protocol.WorktreeSetupRunning,
+		},
+	}
+	summaryPayload, err := json.Marshal(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventSessionSummary, SessionID: "s-wt", Payload: summaryPayload,
+	}); resync || len(evs) != 1 {
+		t.Fatalf("expected summary insert, got evs=%+v resync=%v", evs, resync)
+	}
+
+	failedPayload, err := json.Marshal(protocol.WorktreeSetup{
+		SessionID: "s-wt",
+		Revision:  5,
+		Status:    protocol.WorktreeSetupFailed,
+		Error:     "exit status 7",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evs, resync := c.applyProtocolEvent("h1", nil, protocol.SessionEvent{
+		Kind: protocol.EventWorktreeSetupUpdated, SessionID: "s-wt", Payload: failedPayload,
+	}); resync || len(evs) != 1 {
+		t.Fatalf("expected worktree setup update, got evs=%+v resync=%v", evs, resync)
+	}
+
+	// RPC response arrives later with the initial Revision 1 snapshot; cache must not regress.
+	got := c.rememberCreatedSession("h1", initial)
+	if got.WorktreeSetup == nil || got.WorktreeSetup.Revision != 5 || got.WorktreeSetup.Status != protocol.WorktreeSetupFailed {
+		t.Fatalf("rememberCreatedSession regressed WorktreeSetup: %+v", got.WorktreeSetup)
+	}
+	list := c.Sessions("h1", "ws1")
+	if len(list) != 1 || list[0].WorktreeSetup == nil || list[0].WorktreeSetup.Status != protocol.WorktreeSetupFailed {
+		t.Fatalf("cached session regressed WorktreeSetup: %+v", list)
+	}
+}
