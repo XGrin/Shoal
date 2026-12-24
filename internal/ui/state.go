@@ -154,6 +154,8 @@ type App struct {
 	preparingLocation   *myui.Signal[bool]
 	creatingSessions    map[sessionCreationTarget]bool
 	creatingRevision    *myui.Signal[int]
+	resolvingApprovals  map[pendingApprovalKey]bool
+	approvalRevision    *myui.Signal[int]
 	activeKey           *myui.Signal[client.SessionKey]
 	activeSess          *myui.Signal[client.Session]
 	activeSeq           int64
@@ -393,6 +395,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		preparingLocation:    myui.NewSignal(false),
 		creatingSessions:     make(map[sessionCreationTarget]bool),
 		creatingRevision:     myui.NewSignal(0),
+		resolvingApprovals:   make(map[pendingApprovalKey]bool),
+		approvalRevision:     myui.NewSignal(0),
 		activeKey:            myui.NewSignal(client.SessionKey{}),
 		historyRevision:      myui.NewSignal(0),
 		homeDrafts:           make(map[string]*homeDraft),
@@ -499,6 +503,20 @@ func (a *App) runAsync(work func() func()) {
 			ctx.Post(finish)
 		}
 	}()
+}
+
+type pendingApprovalKey struct {
+	session    client.SessionKey
+	approvalID string
+}
+
+func (a *App) approvalResolving(key client.SessionKey, approvalID string) bool {
+	a.approvalRevision.Get()
+	return a.resolvingApprovals[pendingApprovalKey{session: key, approvalID: approvalID}]
+}
+
+func (a *App) approvalResolvingPeek(key client.SessionKey, approvalID string) bool {
+	return a.resolvingApprovals[pendingApprovalKey{session: key, approvalID: approvalID}]
 }
 
 func (a *App) updateDeletingSignal() {

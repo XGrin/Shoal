@@ -439,7 +439,7 @@ func (a *App) approvalDock() {
 		}
 		ap := row.approval
 		cp := a.str()
-		offline := a.chatTargetHost().ConnState != client.ConnConnected
+		disabled := a.chatTargetHost().ConnState != client.ConnConnected || a.approvalResolving(a.activeKey.Get(), ap.ID)
 
 		myui.Column().Style(
 			s.Width(s.Fill), s.Padding(13, 15), s.Radius(rheaRadiusPane), s.Gap(10),
@@ -483,10 +483,10 @@ func (a *App) approvalDock() {
 			})
 
 			myui.Column().Style(s.Gap(6)).Children(func() {
-				approvalChoiceRow(cp.ApproveYes, "1", true, offline, func() {
+				approvalChoiceRow(cp.ApproveYes, "1", true, disabled, func() {
 					a.resolveApproval(ap.ID, true)
 				})
-				approvalChoiceRow(cp.ApproveNo, "2", false, offline, func() {
+				approvalChoiceRow(cp.ApproveNo, "2", false, disabled, func() {
 					a.resolveApproval(ap.ID, false)
 				})
 			})
@@ -1509,7 +1509,7 @@ func (a *App) sendCircleButton() {
 	}, func() {
 		creatingDraft := a.creatingDraftSession
 		canSend := func() bool {
-			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() || creatingDraft() || a.activeRefilling() || a.messageSending(a.activeKey.Get()) {
+			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() || creatingDraft() || a.checkingProjectTrust() || a.activeRefilling() || a.messageSending(a.activeKey.Get()) {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {
@@ -1519,7 +1519,7 @@ func (a *App) sendCircleButton() {
 			return st == client.SessionIdle || st == client.SessionError || st == client.SessionWaitingSubagents
 		}
 		waiting := func() bool {
-			return creatingDraft() || a.preparingLocation.Get() || a.activeRefilling() || a.messageSending(a.activeKey.Get())
+			return creatingDraft() || a.checkingProjectTrust() || a.preparingLocation.Get() || a.activeRefilling() || a.messageSending(a.activeKey.Get())
 		}
 		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
 			op := float32(1)
