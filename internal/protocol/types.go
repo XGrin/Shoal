@@ -400,15 +400,16 @@ func IsPlaceholderTitle(title string) bool {
 
 // Workspace represents a host directory registered on an Engine.
 type Workspace struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	RootPath  string       `json:"root_path"`
-	Branch    string       `json:"branch,omitempty"`
-	Icon      string       `json:"icon,omitempty"`
-	RepoMeta  string       `json:"repo_meta,omitempty"`
-	PiTrust   ProjectTrust `json:"pi_trust,omitempty"`
-	CreatedAt time.Time    `json:"created_at"`
-	UpdatedAt time.Time    `json:"updated_at"`
+	ID                  string              `json:"id"`
+	Name                string              `json:"name"`
+	RootPath            string              `json:"root_path"`
+	Branch              string              `json:"branch,omitempty"`
+	Icon                string              `json:"icon,omitempty"`
+	RepoMeta            string              `json:"repo_meta,omitempty"`
+	PiTrust             ProjectTrust        `json:"pi_trust,omitempty"`
+	DefaultWorktreeMode WorktreeDefaultMode `json:"default_worktree_mode,omitempty"`
+	CreatedAt           time.Time           `json:"created_at"`
+	UpdatedAt           time.Time           `json:"updated_at"`
 }
 
 // ProjectTrust is Shoal's decision on a project's Pi resources: the .pi
@@ -645,6 +646,7 @@ type Session struct {
 	ActiveTurnID        string         `json:"active_turn_id,omitempty"`
 	ActiveTurnState     TurnState      `json:"active_turn_state,omitempty"`
 	WaitingForSubagents bool           `json:"waiting_for_subagents,omitempty"`
+	WorktreeSetup       *WorktreeSetup `json:"worktree_setup,omitempty"`
 	LastSeq             int64          `json:"last_seq"`
 	CreatedAt           time.Time      `json:"created_at"`
 	UpdatedAt           time.Time      `json:"updated_at"`
@@ -838,6 +840,7 @@ type SessionCreateParams struct {
 	NewWorktree         bool           `json:"new_worktree,omitempty"`
 	WorktreeBase        string         `json:"worktree_base,omitempty"`
 	WorktreePath        string         `json:"worktree_path,omitempty"`
+	BranchHint          string         `json:"branch_hint,omitempty"`
 	Provider            Provider       `json:"provider"`
 	Model               string         `json:"model,omitempty"`
 	PermissionMode      PermissionMode `json:"permission_mode,omitempty"`

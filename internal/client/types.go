@@ -62,15 +62,16 @@ type RemoteHostRequest struct {
 
 // Workspace represents a project directory managed on a specific Host.
 type Workspace struct {
-	ID            string
-	HostID        string
-	Name          string
-	RootPath      string
-	Icon          string
-	Branch        string
-	DirtyCount    int
-	WorktreeCount int
-	PiTrust       protocol.ProjectTrust
+	ID                  string
+	HostID              string
+	Name                string
+	RootPath            string
+	Icon                string
+	Branch              string
+	DirtyCount          int
+	WorktreeCount       int
+	PiTrust             protocol.ProjectTrust
+	DefaultWorktreeMode protocol.WorktreeDefaultMode
 }
 
 func (h Host) Capability(provider Provider) ProviderCapability {
@@ -133,6 +134,7 @@ type Session struct {
 	GitHub              []string
 	Usage               protocol.ContextUsage
 	Plan                *protocol.Plan
+	WorktreeSetup       *protocol.WorktreeSetup
 	ID                  string
 	HostID              string
 	WorkspaceID         string

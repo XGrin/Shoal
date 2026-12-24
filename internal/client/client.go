@@ -148,6 +148,7 @@ type SessionLocation struct {
 	NewWorktree         bool
 	WorktreePath        string
 	WorktreeBase        string
+	BranchHint          string
 }
 
 type Worktree struct {
@@ -220,4 +221,13 @@ type WorktreeCleanupManager interface {
 	WorktreeCleanupSettings(ctx context.Context, hostID string) (WorktreeCleanupSettings, error)
 	SetWorktreeCleanupSettings(ctx context.Context, hostID string, settings WorktreeCleanupSettings) (WorktreeCleanupSettings, error)
 	RunWorktreeCleanup(ctx context.Context, hostID string) (WorktreeCleanupResult, error)
+}
+
+// WorktreeSetupManager manages per-project worktree setup configuration and
+// interactive retry/skip controls for active worktree preparations.
+type WorktreeSetupManager interface {
+	WorkspaceWorktreeSettings(ctx context.Context, hostID, workspaceID string) (protocol.WorkspaceWorktreeSettingsResult, error)
+	SetWorkspaceWorktreeSettings(ctx context.Context, hostID, workspaceID string, settings protocol.WorkspaceWorktreeSettings) (protocol.WorkspaceWorktreeSettingsResult, error)
+	RetryWorktreeSetup(ctx context.Context, key SessionKey) (protocol.WorktreeSetup, error)
+	SkipWorktreeSetup(ctx context.Context, key SessionKey) (protocol.WorktreeSetup, error)
 }

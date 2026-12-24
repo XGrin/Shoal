@@ -521,6 +521,14 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 				e.failTurn(nil, sessionID, turnID, wtErr.Error())
 				return
 			}
+			if setupErr := e.waitForWorktreeSetup(sessionID, turnID); setupErr != nil {
+				if e.consumeCancelPending(turnID) || errors.Is(setupErr, context.Canceled) {
+					e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
+					return
+				}
+				e.failTurn(nil, sessionID, turnID, setupErr.Error())
+				return
+			}
 		}
 	} else {
 		// Genuine no-project session: ensure its scratch directory exists on disk.

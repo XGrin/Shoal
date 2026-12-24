@@ -30,6 +30,7 @@ func (c *EngineClient) Sessions(hostID, workspaceID string) []Session {
 		}
 		s := sc.session
 		s.Plan = sc.session.Plan.Clone()
+		s.WorktreeSetup = sc.session.WorktreeSetup.Clone()
 		s.ElapsedLabel = formatElapsed(s.UpdatedAt)
 		out = append(out, s)
 	}
@@ -159,6 +160,7 @@ func (c *EngineClient) PanelSnapshot(key SessionKey) (Session, []Item, []DiffFil
 	}
 	s := sc.session
 	s.Plan = sc.session.Plan.Clone()
+	s.WorktreeSetup = sc.session.WorktreeSetup.Clone()
 	s.ElapsedLabel = formatElapsed(s.UpdatedAt)
 	return s, items, nil, nil
 }
@@ -363,6 +365,7 @@ func (c *EngineClient) CreateSessionAt(ctx context.Context, hostID, workspaceID 
 		NewWorktree:         location.NewWorktree,
 		WorktreePath:        location.WorktreePath,
 		WorktreeBase:        location.WorktreeBase,
+		BranchHint:          location.BranchHint,
 		ForkFrom:            location.ForkFrom,
 		SideParentSessionID: location.SideParentSessionID,
 	})
@@ -832,6 +835,7 @@ func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
 	if sess.Plan == nil && sc.session.Plan != nil {
 		sess.Plan = sc.session.Plan.Clone()
 	}
+	sess.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, sess.WorktreeSetup)
 	if len(sess.TurnTimings) == 0 && len(sc.session.TurnTimings) > 0 {
 		sess.TurnTimings = sc.session.TurnTimings
 	}

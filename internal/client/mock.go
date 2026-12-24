@@ -56,6 +56,10 @@ type MockOptions struct {
 	// and adds a generic ACP session so -mock verification can reach both disabled
 	// resume-command menu states without altering the default mock dataset.
 	IncludeResumeFixtures bool
+	// IncludeWorktreeSetupFixtures adds running and failed worktree preparation
+	// sessions so -mock verification can inspect both preparation card states
+	// without altering the default mock dataset.
+	IncludeWorktreeSetupFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -72,6 +76,7 @@ type MockClient struct {
 	activeCancel      map[SessionKey]context.CancelFunc
 	activeTurnStarted map[SessionKey]time.Time
 	cleanupSettings   map[string]WorktreeCleanupSettings
+	worktreeSettings  map[string]protocol.WorkspaceWorktreeSettingsResult // hostID+"\x00"+workspaceID
 	subs              map[uint64]func(Event)
 	nextSub           uint64
 	nextID            atomic.Int64
@@ -91,6 +96,7 @@ func NewMockClient(opts MockOptions) *MockClient {
 		activeCancel:      make(map[SessionKey]context.CancelFunc),
 		activeTurnStarted: make(map[SessionKey]time.Time),
 		cleanupSettings:   make(map[string]WorktreeCleanupSettings),
+		worktreeSettings:  make(map[string]protocol.WorkspaceWorktreeSettingsResult),
 		subs:              make(map[uint64]func(Event)),
 	}
 	m.nextID.Store(5000)
@@ -132,6 +138,176 @@ func (m *MockClient) RunWorktreeCleanup(_ context.Context, hostID string) (Workt
 		return WorktreeCleanupResult{}, err
 	}
 	return WorktreeCleanupResult{}, nil
+}
+
+func mockWorkspaceSettingsKey(hostID, workspaceID string) string {
+	return hostID + "\x00" + workspaceID
+}
+
+func (m *MockClient) WorkspaceWorktreeSettings(_ context.Context, hostID, workspaceID string) (protocol.WorkspaceWorktreeSettingsResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.requireConnectedHostLocked(hostID); err != nil {
+		return protocol.WorkspaceWorktreeSettingsResult{}, err
+	}
+	if !m.hasWorkspaceLocked(hostID, workspaceID) {
+		return protocol.WorkspaceWorktreeSettingsResult{}, ErrSessionNotFound
+	}
+	if res, ok := m.worktreeSettings[mockWorkspaceSettingsKey(hostID, workspaceID)]; ok {
+		res.Settings = res.Settings.Clone()
+		res.IncludePatterns = append([]string(nil), res.IncludePatterns...)
+		return res, nil
+	}
+	return protocol.WorkspaceWorktreeSettingsResult{
+		WorkspaceID: workspaceID,
+		Settings:    protocol.DefaultWorkspaceWorktreeSettings(),
+	}, nil
+}
+
+func (m *MockClient) SetWorkspaceWorktreeSettings(_ context.Context, hostID, workspaceID string, settings protocol.WorkspaceWorktreeSettings) (protocol.WorkspaceWorktreeSettingsResult, error) {
+	m.mu.Lock()
+	if err := m.requireConnectedHostLocked(hostID); err != nil {
+		m.mu.Unlock()
+		return protocol.WorkspaceWorktreeSettingsResult{}, err
+	}
+	if !m.hasWorkspaceLocked(hostID, workspaceID) {
+		m.mu.Unlock()
+		return protocol.WorkspaceWorktreeSettingsResult{}, ErrSessionNotFound
+	}
+	norm := settings.Normalize()
+	for _, pat := range norm.CopyFiles {
+		if err := protocol.ValidateCopyPattern(pat); err != nil {
+			m.mu.Unlock()
+			return protocol.WorkspaceWorktreeSettingsResult{}, err
+		}
+	}
+	key := mockWorkspaceSettingsKey(hostID, workspaceID)
+	res := m.worktreeSettings[key]
+	res.WorkspaceID = workspaceID
+	res.Settings = norm.Clone()
+	m.worktreeSettings[key] = res
+
+	list := m.workspaces[hostID]
+	for i := range list {
+		if list[i].ID == workspaceID {
+			list[i].DefaultWorktreeMode = norm.DefaultWorkspace
+			break
+		}
+	}
+	m.workspaces[hostID] = list
+	host, _ := m.hostLocked(hostID)
+	out := res
+	out.Settings = out.Settings.Clone()
+	out.IncludePatterns = append([]string(nil), out.IncludePatterns...)
+	m.mu.Unlock()
+
+	m.emit(Event{Kind: EventHostChanged, HostID: hostID, Host: &host})
+	return out, nil
+}
+
+func (m *MockClient) RetryWorktreeSetup(_ context.Context, key SessionKey) (protocol.WorktreeSetup, error) {
+	m.mu.Lock()
+	if err := m.requireConnectedHostLocked(key.HostID); err != nil {
+		m.mu.Unlock()
+		return protocol.WorktreeSetup{}, err
+	}
+	s, ok := m.sessions[key]
+	if !ok {
+		m.mu.Unlock()
+		return protocol.WorktreeSetup{}, ErrSessionNotFound
+	}
+	now := time.Now().UTC()
+	var rev int64 = 1
+	branch := s.Branch
+	baseRef := "main"
+	waitForSetup := true
+	if s.WorktreeSetup != nil {
+		rev = s.WorktreeSetup.Revision + 1
+		if s.WorktreeSetup.Branch != "" {
+			branch = s.WorktreeSetup.Branch
+		}
+		if s.WorktreeSetup.BaseRef != "" {
+			baseRef = s.WorktreeSetup.BaseRef
+		}
+		waitForSetup = s.WorktreeSetup.WaitForSetup
+	}
+	next := protocol.WorktreeSetup{
+		SessionID:    s.ID,
+		Revision:     rev,
+		Status:       protocol.WorktreeSetupDone,
+		Branch:       branch,
+		BaseRef:      baseRef,
+		WaitForSetup: waitForSetup,
+		Steps: []protocol.WorktreeSetupStep{
+			{Kind: protocol.WorktreeStepCreate, Status: protocol.WorktreeStepDone, Detail: baseRef},
+			{Kind: protocol.WorktreeStepCopy, Status: protocol.WorktreeStepDone, HasIncludeFile: true, CopiedFiles: []string{".env.local", ".npmrc"}},
+			{Kind: protocol.WorktreeStepCommand, Status: protocol.WorktreeStepDone, Command: "npm ci"},
+		},
+		Output:     "$ npm ci\nadded 412 packages, and audited 413 packages in 6s\nfound 0 vulnerabilities\n",
+		StartedAt:  now.Add(-6 * time.Second),
+		FinishedAt: &now,
+	}
+	s.WorktreeSetup = next.Clone()
+	if s.State == SessionError {
+		s.State = SessionIdle
+		s.ActiveTurnID = ""
+		s.ErrorMessage = ""
+	}
+	cp := *s
+	cp.WorktreeSetup = s.WorktreeSetup.Clone()
+	m.mu.Unlock()
+	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &cp})
+	return next, nil
+}
+
+func (m *MockClient) SkipWorktreeSetup(_ context.Context, key SessionKey) (protocol.WorktreeSetup, error) {
+	m.mu.Lock()
+	if err := m.requireConnectedHostLocked(key.HostID); err != nil {
+		m.mu.Unlock()
+		return protocol.WorktreeSetup{}, err
+	}
+	s, ok := m.sessions[key]
+	if !ok {
+		m.mu.Unlock()
+		return protocol.WorktreeSetup{}, ErrSessionNotFound
+	}
+	now := time.Now().UTC()
+	var next protocol.WorktreeSetup
+	if s.WorktreeSetup != nil {
+		next = *s.WorktreeSetup.Clone()
+	} else {
+		next = protocol.WorktreeSetup{SessionID: s.ID, Branch: s.Branch, BaseRef: "main", StartedAt: now}
+	}
+	next.Revision++
+	next.Status = protocol.WorktreeSetupSkipped
+	next.Error = ""
+	next.ExitCode = nil
+	next.FinishedAt = &now
+	for i := range next.Steps {
+		if next.Steps[i].Status != protocol.WorktreeStepDone {
+			next.Steps[i].Status = protocol.WorktreeStepSkipped
+		}
+	}
+	s.WorktreeSetup = next.Clone()
+	if s.State == SessionError {
+		s.State = SessionIdle
+		s.ActiveTurnID = ""
+		s.ErrorMessage = ""
+	}
+	cp := *s
+	cp.WorktreeSetup = s.WorktreeSetup.Clone()
+	m.mu.Unlock()
+	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &cp})
+	return next, nil
+}
+
+func (m *MockClient) hasWorkspaceLocked(hostID, workspaceID string) bool {
+	for _, w := range m.workspaces[hostID] {
+		if w.ID == workspaceID {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *MockClient) requireConnectedHostLocked(hostID string) error {
@@ -1198,7 +1374,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree},
+			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1211,7 +1387,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree},
+			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,
@@ -1247,6 +1423,19 @@ func (m *MockClient) seed() {
 			Branch:        "release/2.4",
 			DirtyCount:    1,
 			WorktreeCount: 1,
+		},
+	}
+
+	m.worktreeSettings[mockWorkspaceSettingsKey("local-mac", "ws-shoal")] = protocol.WorkspaceWorktreeSettingsResult{
+		WorkspaceID:        "ws-shoal",
+		IncludeFilePresent: true,
+		IncludePatterns:    []string{".env.local", ".npmrc"},
+		Settings: protocol.WorkspaceWorktreeSettings{
+			DefaultWorkspace: protocol.WorktreeDefaultGlobal,
+			BranchTemplate:   "{type}/{slug}/{issue}",
+			CopyFiles:        []string{".env.local", ".env.test", "config/local.json"},
+			SetupCommands:    []string{"npm ci", "npx prisma generate"},
+			WaitForSetup:     true,
 		},
 	}
 
@@ -1627,6 +1816,104 @@ func (m *MockClient) seed() {
 				UpdatedAt:         now.Add(-10 * time.Minute),
 			},
 			nil,
+			nil,
+		)
+	}
+
+	if m.opts.IncludeWorktreeSetupFixtures {
+		exitOne := 1
+		failFinished := now.Add(-4 * time.Second)
+		addSess(
+			&Session{
+				ID:                "sess-wt-setup-running",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				CWD:               "/Users/dev/.shoal/worktrees/wt-auth-timeout",
+				Branch:            "feat/auth-timeout",
+				Title:             "修复登录测试环境",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-wt-setup-running",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionRunning,
+				ActiveTurnID:      "t-wt-run",
+				ElapsedLabel:      "刚刚",
+				CreatedAt:         now.Add(-12 * time.Second),
+				UpdatedAt:         now,
+				WorktreeSetup: &protocol.WorktreeSetup{
+					SessionID:    "sess-wt-setup-running",
+					Revision:     4,
+					Status:       protocol.WorktreeSetupRunning,
+					Branch:       "feat/auth-timeout",
+					BaseRef:      "main",
+					WaitForSetup: true,
+					StartedAt:    now.Add(-12 * time.Second),
+					Steps: []protocol.WorktreeSetupStep{
+						{Kind: protocol.WorktreeStepCreate, Status: protocol.WorktreeStepDone, Detail: "main"},
+						{Kind: protocol.WorktreeStepCopy, Status: protocol.WorktreeStepDone, HasIncludeFile: true, CopiedFiles: []string{".env.local", ".npmrc"}},
+						{Kind: protocol.WorktreeStepCommand, Status: protocol.WorktreeStepRunning, Command: "npm ci"},
+					},
+					Output: "$ npm ci\nadded 412 packages, and audited 413 packages in 11s\nrunning postinstall scripts...\n",
+				},
+			},
+			[]*Item{
+				{
+					ID:        "it-wt-run-1",
+					SessionID: "sess-wt-setup-running",
+					TurnID:    "t-wt-run",
+					Kind:      ItemUserMessage,
+					Markdown:  "帮我跑一下 auth 模块的集成测试，看看 token 刷新为什么超时。",
+					CreatedAt: now.Add(-12 * time.Second),
+				},
+			},
+			nil,
+		)
+		addSess(
+			&Session{
+				ID:                "sess-wt-setup-failed",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				CWD:               "/Users/dev/.shoal/worktrees/wt-deps-fail",
+				Branch:            "feat/auth-timeout",
+				Title:             "工作树初始化失败排查",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-wt-setup-failed",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionRunning,
+				ActiveTurnID:      "t-wt-fail",
+				ElapsedLabel:      "1m",
+				CreatedAt:         now.Add(-1 * time.Minute),
+				UpdatedAt:         now.Add(-4 * time.Second),
+				WorktreeSetup: &protocol.WorktreeSetup{
+					SessionID:    "sess-wt-setup-failed",
+					Revision:     5,
+					Status:       protocol.WorktreeSetupFailed,
+					Branch:       "feat/auth-timeout",
+					BaseRef:      "main",
+					WaitForSetup: true,
+					StartedAt:    now.Add(-18 * time.Second),
+					FinishedAt:   &failFinished,
+					ExitCode:     &exitOne,
+					Error:        "exit status 1",
+					Steps: []protocol.WorktreeSetupStep{
+						{Kind: protocol.WorktreeStepCreate, Status: protocol.WorktreeStepDone, Detail: "main"},
+						{Kind: protocol.WorktreeStepCopy, Status: protocol.WorktreeStepDone, HasIncludeFile: true, CopiedFiles: []string{".env.local", ".npmrc"}},
+						{Kind: protocol.WorktreeStepCommand, Status: protocol.WorktreeStepFailed, Command: "npm ci", ExitCode: &exitOne},
+					},
+					Output: "$ npm ci\nnpm ERR! code ERESOLVE\nnpm ERR! Could not resolve dependency:\npeer react@\"^18.0.0\" from @acme/ui@2.1.0\n",
+				},
+			},
+			[]*Item{
+				{
+					ID:        "it-wt-fail-1",
+					SessionID: "sess-wt-setup-failed",
+					TurnID:    "t-wt-fail",
+					Kind:      ItemUserMessage,
+					Markdown:  "帮我跑一下 auth 模块的集成测试，看看 token 刷新为什么超时。",
+					CreatedAt: now.Add(-18 * time.Second),
+				},
+			},
 			nil,
 		)
 	}

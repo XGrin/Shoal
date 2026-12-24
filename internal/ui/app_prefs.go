@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -468,6 +469,14 @@ func (a *App) sendTestNotification() {
 func (a *App) defaultLocationForWorkspace(hostID, workspaceID string) client.SessionLocation {
 	if workspaceID == "" {
 		return client.SessionLocation{NoProject: true}
+	}
+	if ws := a.workspaceFor(hostID, workspaceID); ws.ID != "" {
+		switch ws.DefaultWorktreeMode {
+		case protocol.WorktreeDefaultWorktree:
+			return client.SessionLocation{NewWorktree: true}
+		case protocol.WorktreeDefaultLocal:
+			return client.SessionLocation{}
+		}
 	}
 	p := a.shellApp().appPrefs.Peek()
 	switch p.DefaultWorkspace {
