@@ -13,18 +13,18 @@ permissions:
 
 jobs:
   dispatch-review:
-    name: Dispatch @pr-reviewer to Kettu Bot
+    name: Dispatch /review to Kettu Bot
     # Align with repository webhook policy: only trigger when the repository
-    # owner explicitly mentions @pr-reviewer on a Pull Request.
+    # owner posts a /review command on a Pull Request.
     if: >-
       github.event.comment.user.type != 'Bot'
       && github.event.comment.user.login == github.repository_owner
       && (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null)
-      && contains(github.event.comment.body, '@pr-reviewer')
+      && contains(github.event.comment.body, '/review')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify mention and notify Kettu PR Reviewer Bot
+      - name: Verify /review command and notify Kettu PR Reviewer Bot
         env:
           WEBHOOK_URL: ${{ secrets.KETTU_PR_REVIEW_WEBHOOK_URL }}
           WEBHOOK_TOKEN: ${{ secrets.KETTU_PR_REVIEW_WEBHOOK_TOKEN }}
@@ -45,18 +45,21 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Ignore @pr-reviewer inside Markdown quotes or fenced code blocks.
-          cleaned_body=$(python3 - <<'PY'
+          # Ignore /review inside Markdown quotes or fenced code blocks, and
+          # require /review at the start of a line so URLs or file paths like
+          # "docs/review" never trigger accidentally.
+          matched=$(python3 - <<'PY'
           import os, re
           body = os.environ.get("COMMENT_BODY", "")
           body = re.sub(r"```.*?```", "", body, flags=re.S)
           lines = [line for line in body.splitlines() if not line.lstrip().startswith(">")]
-          print("\n".join(lines))
+          hit = any(re.match(r"^\s*/review(?:\s|$)", line) for line in lines)
+          print("1" if hit else "0")
           PY
           )
 
-          if ! printf '%s\n' "$cleaned_body" | grep -Eq '(^|[^A-Za-z0-9_-])@pr-reviewer([^A-Za-z0-9_-]|$)'; then
-            echo "No active @pr-reviewer mention outside quotes/code blocks; skipping."
+          if [[ "$matched" != "1" ]]; then
+            echo "No active /review command outside quotes/code blocks; skipping."
             exit 0
           fi
 
