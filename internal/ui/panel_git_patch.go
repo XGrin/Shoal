@@ -19,10 +19,17 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool, re
 	myui.OnCleanup(cancel)
 	result := myui.NewSignal[*client.DiffFile](nil)
 	problem := myui.NewSignal("")
+	loading := myui.NewSignal(true)
 	var reqSeq uint64
 	fetch := func() {
 		reqSeq++
 		seq := reqSeq
+		if !loading.Peek() {
+			loading.Set(true)
+		}
+		if problem.Peek() != "" {
+			problem.Set("")
+		}
 		req := protocol.RepositoryRequest{WorkspaceID: p.workspace, Checkout: p.dir, SessionID: p.parent, Action: "diff", Path: file, Revision: revision}
 		if revision == "" {
 			req.Scope = g.scope.Peek()
@@ -36,8 +43,9 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool, re
 				if ctx.Err() != nil || seq != reqSeq {
 					return
 				}
+				loading.Set(false)
 				if err != nil {
-					problem.Set(err.Error())
+					problem.Set(formatClientErr(stringsFor(p.panelTarget.lang), err))
 					return
 				}
 				if problem.Peek() != "" {
@@ -62,26 +70,24 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool, re
 			fetch()
 		})
 	}
-	notice := func(text string, isErr bool) {
-		col := colTextTertiary
-		if isErr {
-			col = s.Palette.Danger
-		}
+	notice := func(text string) {
 		if inline {
 			myui.Row().Style(s.Width(s.Fill), s.Padding(12, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				myui.Text(text).Style(s.FontSize(12), s.TextColor(col))
+				myui.Text(text).Style(s.FontSize(12), s.TextColor(colTextTertiary))
 			})
 			return
 		}
-		icon := icPanelChanges
-		if isErr {
-			icon = icAlert
-		}
-		panelEmptyCenter(icon, text)
+		panelEmptyCenter(icPanelChanges, text)
 	}
 	myui.Dynamic(func() {
 		if msg := problem.Get(); msg != "" {
-			notice(msg, true)
+			title := p.tr("无法加载差异", "Couldn't load diff")
+			retryLabel := p.tr("重试", "Retry")
+			if inline {
+				inlineErrorRow(title, msg, retryLabel, loading.Get, fetch)
+			} else {
+				panelErrorState(title, msg, retryLabel, loading.Get, fetch)
+			}
 			return
 		}
 		f := result.Get()
@@ -94,11 +100,11 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool, re
 			return
 		}
 		if f.OldText == "" && f.NewText == "" {
-			notice(p.tr("空文件", "Empty file"), false)
+			notice(p.tr("空文件", "Empty file"))
 			return
 		}
 		if f.OldText == f.NewText {
-			notice(p.tr("没有文本差异", "No textual changes"), false)
+			notice(p.tr("没有文本差异", "No textual changes"))
 			return
 		}
 		d := buildDiffEntry(*f, p.diffLayout.Get()).state

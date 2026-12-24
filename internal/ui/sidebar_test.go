@@ -2053,7 +2053,7 @@ func TestLocationBranchPickerDetached(t *testing.T) {
 	ws := a.currentWorkspace()
 	list := myui.NewSignalFunc([]client.Worktree{{Path: ws.RootPath, Head: "112233445566"}, {Path: "/private/independent-checkout", Head: "abcdef334455"}}, nil)
 	tt := newUITester(t, func() {
-		a.locationPicker(myui.NewSignal(branchesReady), list, func() []locationBranch { return locationBranches(locationPaths{}, ws.RootPath, list.Get()) }, nil)
+		a.locationPicker(myui.NewSignal(branchesReady), myui.NewSignal(""), list, func() []locationBranch { return locationBranches(locationPaths{}, ws.RootPath, list.Get()) }, nil, nil)
 	}, 350, 500)
 	defer tt.Close()
 	settleFrames(tt)

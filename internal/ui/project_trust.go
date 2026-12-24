@@ -35,34 +35,122 @@ type projectTrustAsk struct {
 	Found       string
 }
 
-// askProjectTrust opens the trust question for a Pi conversation whose project
-// still needs a decision, and reports whether the message waits: the draft
-// stays in the composer and sendMessage runs again once the answer is saved.
-// A check that fails keeps the draft too, with the error shown: a message
-// sent without a decision would start Pi on its own trust records.
-func (a *App) askProjectTrust(hostID string, params protocol.ProjectTrustCheckParams) bool {
+// trustCheckTarget identifies an in-flight ProjectTrustCheck for either an
+// existing session or a draft target.
+type trustCheckTarget struct {
+	session client.SessionKey
+	draft   sessionCreationTarget
+}
+
+type trustCheckGuard struct {
+	target   trustCheckTarget
+	snapshot composerDraftSnapshot
+	provider protocol.Provider
+}
+
+func (a *App) checkingProjectTrust() bool {
+	a.trustCheckRevision.Get()
+	key := a.activeKey.Get()
+	if key.SessionID != "" {
+		return a.trustChecks[trustCheckTarget{session: key}]
+	}
+	if a.historyDraft == nil {
+		return false
+	}
+	hostID, workspaceID, location := a.draftTarget()
+	return a.trustChecks[trustCheckTarget{draft: sessionCreationTarget{hostID, workspaceID, location, a.historyDraft}}]
+}
+
+func (a *App) checkingProjectTrustPeek() bool {
+	key := a.activeKey.Peek()
+	if key.SessionID != "" {
+		return a.trustChecks[trustCheckTarget{session: key}]
+	}
+	if a.historyDraft == nil {
+		return false
+	}
+	hostID, workspaceID, location := a.draftTargetPeek()
+	return a.trustChecks[trustCheckTarget{draft: sessionCreationTarget{hostID, workspaceID, location, a.historyDraft}}]
+}
+
+func (a *App) trustCheckStillCurrent(guard trustCheckGuard) bool {
+	if a.lane != nil && a.lane.closed {
+		return false
+	}
+	if a.activeKey.Peek() != guard.target.session {
+		return false
+	}
+	if guard.target.session.SessionID == "" {
+		if guard.target.draft.draft == nil || a.historyDraft != guard.target.draft.draft {
+			return false
+		}
+		hostID, workspaceID, location := a.draftTargetPeek()
+		if hostID != guard.target.draft.hostID || workspaceID != guard.target.draft.workspaceID || location != guard.target.draft.location {
+			return false
+		}
+	}
+	if !guard.snapshot.matches(a) {
+		return false
+	}
+	curProvider := protocol.Provider(a.provider.Peek())
+	if curProvider == "" && guard.target.session.SessionID != "" {
+		curProvider = protocol.Provider(a.activeSess.Peek().Provider)
+	}
+	return curProvider == guard.provider
+}
+
+// askProjectTrust checks asynchronously whether a Pi conversation's project
+// still needs a trust decision. When trust is not required (or not applicable),
+// it invokes onAllowed on the UI thread; when trust is required it opens
+// projectTrustDock and keeps the draft intact. A check that fails keeps the
+// draft too, with the error shown: a message sent without a decision would
+// start Pi on its own trust records.
+func (a *App) askProjectTrust(hostID string, params protocol.ProjectTrustCheckParams, guard trustCheckGuard, onAllowed func()) {
+	provider := params.Provider
+	if provider == "" && params.SessionID != "" {
+		provider = protocol.Provider(a.activeSess.Peek().Provider)
+	}
+	if provider != protocol.ProviderPi || (params.SessionID == "" && params.WorkspaceID == "") {
+		onAllowed()
+		return
+	}
 	checker, ok := a.client.(client.ProjectTrustChecker)
 	if !ok {
-		return false
+		onAllowed()
+		return
 	}
-	st, err := checker.ProjectTrustCheck(context.Background(), hostID, params)
-	if err != nil {
-		a.setClientErr(fmt.Errorf("%s: %w", trustCheckFailed[a.lang.Peek()], err))
-		return true
+	if a.trustChecks[guard.target] {
+		return
 	}
-	if !st.Required {
-		return false
-	}
-	lang := a.lang.Peek()
-	a.projectTrustAsk.Set(projectTrustAsk{
-		HostID:      hostID,
-		HostName:    a.hostByIDPeek(hostID).Name,
-		WorkspaceID: st.Workspace.ID,
-		Name:        st.Workspace.Name,
-		Path:        st.Workspace.RootPath,
-		Found:       fmt.Sprintf(trustFound[lang], len(st.Resources), strings.Join(st.Resources, " · ")),
+	a.trustChecks[guard.target] = true
+	a.trustCheckRevision.Set(a.trustCheckRevision.Peek() + 1)
+	a.runAsync(func() func() {
+		st, err := checker.ProjectTrustCheck(context.Background(), hostID, params)
+		return func() {
+			delete(a.trustChecks, guard.target)
+			a.trustCheckRevision.Set(a.trustCheckRevision.Peek() + 1)
+			if !a.trustCheckStillCurrent(guard) {
+				return
+			}
+			if err != nil {
+				a.setClientErr(fmt.Errorf("%s: %w", trustCheckFailed[a.lang.Peek()], err))
+				return
+			}
+			if st.Required {
+				lang := a.lang.Peek()
+				a.projectTrustAsk.Set(projectTrustAsk{
+					HostID:      hostID,
+					HostName:    a.hostByIDPeek(hostID).Name,
+					WorkspaceID: st.Workspace.ID,
+					Name:        st.Workspace.Name,
+					Path:        st.Workspace.RootPath,
+					Found:       fmt.Sprintf(trustFound[lang], len(st.Resources), strings.Join(st.Resources, " · ")),
+				})
+				return
+			}
+			onAllowed()
+		}
 	})
-	return true
 }
 
 // projectTrustDock asks, above the composer as an approval does, whether the

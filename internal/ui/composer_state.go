@@ -218,7 +218,7 @@ func (a *App) dispatchMessage(key client.SessionKey, text, githubURL string, opt
 }
 
 func (a *App) sendMessage() {
-	if a.creatingDraftSession() {
+	if a.creatingDraftSession() || a.checkingProjectTrustPeek() {
 		return
 	}
 	if a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Composing() {
@@ -282,36 +282,62 @@ func (a *App) sendMessage() {
 			return
 		}
 	}
-	if key.SessionID != "" && a.askProjectTrust(key.HostID, protocol.ProjectTrustCheckParams{SessionID: key.SessionID, Provider: protocol.Provider(a.provider.Peek())}) {
-		return
-	}
 	snapshot := a.composerDraftSnapshot()
-	if key.SessionID == "" {
-		if a.preparingLocation.Peek() {
-			return
+	if key.SessionID != "" {
+		provider := protocol.Provider(a.provider.Peek())
+		effectiveProvider := provider
+		if effectiveProvider == "" {
+			effectiveProvider = protocol.Provider(a.activeSess.Peek().Provider)
 		}
-		hostID, wsID, location := a.draftTargetPeek()
-		if a.lane != nil && a.lane.panel != nil {
-			if hostID != a.lane.panel.host {
-				a.setClientErr(client.ErrHostNotFound)
+		a.askProjectTrust(key.HostID, protocol.ProjectTrustCheckParams{SessionID: key.SessionID, Provider: provider}, trustCheckGuard{
+			target:   trustCheckTarget{session: key},
+			snapshot: snapshot,
+			provider: effectiveProvider,
+		}, func() {
+			if a.chatTargetHostPeek().ConnState != client.ConnConnected || a.activeSessionProjectRemovedPeek() || a.sessionStoppingPeek(key) || a.compose.isSending(key) {
 				return
 			}
-			location.SideParentSessionID = a.lane.parent
-		}
-		if wsID != "" && !slices.ContainsFunc(a.workspacesByH.Peek()[hostID], func(w client.Workspace) bool { return w.ID == wsID }) {
-			a.setClientErr(client.ErrWorkspaceRequired)
+			st := a.activeSess.Peek().State
+			if st == client.SessionRunning || st == client.SessionWaitingApproval {
+				return
+			}
+			text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
+			a.sendPreparedWithSnapshot(key, text, opts, snapshot)
+		})
+		return
+	}
+	if a.preparingLocation.Peek() {
+		return
+	}
+	hostID, wsID, location := a.draftTargetPeek()
+	draftLoc := location
+	if a.lane != nil && a.lane.panel != nil {
+		if hostID != a.lane.panel.host {
+			a.setClientErr(client.ErrHostNotFound)
 			return
 		}
-		if hostID == "" || (wsID == "" && !location.NoProject) {
-			a.openProjectPicker(hostID, true, false)
-			return
-		}
-		a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
-		provider, model := client.Provider(a.provider.Peek()), a.model.Peek()
-		if a.askProjectTrust(hostID, protocol.ProjectTrustCheckParams{WorkspaceID: wsID, WorktreePath: location.WorktreePath, Provider: protocol.Provider(provider)}) {
+		location.SideParentSessionID = a.lane.parent
+	}
+	if wsID != "" && !slices.ContainsFunc(a.workspacesByH.Peek()[hostID], func(w client.Workspace) bool { return w.ID == wsID }) {
+		a.setClientErr(client.ErrWorkspaceRequired)
+		return
+	}
+	if hostID == "" || (wsID == "" && !location.NoProject) {
+		a.openProjectPicker(hostID, true, false)
+		return
+	}
+	a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
+	provider := client.Provider(a.provider.Peek())
+	a.askProjectTrust(hostID, protocol.ProjectTrustCheckParams{WorkspaceID: wsID, WorktreePath: location.WorktreePath, Provider: protocol.Provider(provider)}, trustCheckGuard{
+		target:   trustCheckTarget{draft: sessionCreationTarget{hostID, wsID, draftLoc, snapshot.draft}},
+		snapshot: snapshot,
+		provider: protocol.Provider(provider),
+	}, func() {
+		if a.creatingDraftSession() || a.preparingLocation.Peek() || a.chatTargetHostPeek().ConnState != client.ConnConnected {
 			return
 		}
 		a.rememberWorkspaceLocation(hostID, wsID, location)
+		model := a.model.Peek()
 		permission, effort := a.permission.Peek(), a.reasoningEffort.Peek()
 		if manager, ok := a.client.(client.SessionLocationManager); ok && location != (client.SessionLocation{}) && ((a.lane != nil && a.lane.panel != nil) || location.NewWorktree || location.WorktreeBase != "") {
 			a.sendAtLocation(manager, hostID, wsID, snapshot, location)
@@ -348,10 +374,7 @@ func (a *App) sendMessage() {
 			text, opts := prepareChats(sess.Key().HostID, draft, chats, a.composerSendOptions(sess.Key().HostID))
 			a.sendPreparedWithSnapshot(sess.Key(), text, opts, snapshot)
 		})
-		return
-	}
-	text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
-	a.sendPreparedWithSnapshot(key, text, opts, snapshot)
+	})
 }
 func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation, permission client.PermissionMode, opts client.SendOptions, text string, snapshot composerDraftSnapshot) {
 	target := sessionCreationTarget{hostID, workspaceID, location, snapshot.draft}
@@ -759,12 +782,29 @@ func (a *App) resolveApproval(approvalID string, approve bool) {
 	if key.SessionID == "" {
 		return
 	}
-	a.commitActiveSessionForInteraction()
-	if err := a.client.ResolveApproval(context.Background(), key, approvalID, approve); err != nil {
-		a.setClientErr(err)
+	if a.approvalResolvingPeek(key, approvalID) {
 		return
 	}
-	a.bannerErr.Set("")
+	a.commitActiveSessionForInteraction()
+	pending := pendingApprovalKey{session: key, approvalID: approvalID}
+	a.resolvingApprovals[pending] = true
+	a.approvalRevision.Set(a.approvalRevision.Peek() + 1)
+	a.runAsync(func() func() {
+		err := a.client.ResolveApproval(context.Background(), key, approvalID, approve)
+		return func() {
+			delete(a.resolvingApprovals, pending)
+			a.approvalRevision.Set(a.approvalRevision.Peek() + 1)
+			if err != nil {
+				if a.activeKey.Peek() == key {
+					a.setClientErr(err)
+				}
+				return
+			}
+			if a.activeKey.Peek() == key {
+				a.bannerErr.Set("")
+			}
+		}
+	})
 }
 
 func (a *App) continueInterruptedTurn() {

@@ -1,0 +1,469 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
+	myui "github.com/egoist/mygo/ui"
+)
+
+type flakyErrorClient struct {
+	*historyTester
+	mu           sync.Mutex
+	repoErrs     map[string][]error
+	repoDone     map[string]int
+	repoBlocks   map[string]chan struct{}
+	readText     string
+	folderErrs   []error
+	folderResult protocol.FolderListing
+	worktreeErrs []error
+	worktreeDone int
+	worktrees    []client.Worktree
+	extraHosts   []client.Host
+}
+
+func newFlakyErrorClient() *flakyErrorClient {
+	return &flakyErrorClient{
+		historyTester: &historyTester{panelTester: newPanelTester(client.NewMockClient(client.MockOptions{}))},
+		repoErrs:      make(map[string][]error),
+		repoDone:      make(map[string]int),
+		repoBlocks:    make(map[string]chan struct{}),
+		readText:      "# First version\n",
+	}
+}
+
+func (c *flakyErrorClient) repoDoneCount(action string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.repoDone[action]
+}
+
+func (c *flakyErrorClient) worktreeDoneCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.worktreeDone
+}
+
+func (c *flakyErrorClient) popRepoErr(action string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	q := c.repoErrs[action]
+	if len(q) == 0 {
+		return nil
+	}
+	err := q[0]
+	c.repoErrs[action] = q[1:]
+	return err
+}
+
+func (c *flakyErrorClient) Repository(ctx context.Context, h string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	c.mu.Lock()
+	block := c.repoBlocks[p.Action]
+	if block != nil {
+		delete(c.repoBlocks, p.Action)
+	}
+	c.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return protocol.RepositoryResult{}, ctx.Err()
+		}
+	}
+	defer func() {
+		c.mu.Lock()
+		c.repoDone[p.Action]++
+		c.mu.Unlock()
+	}()
+	if err := c.popRepoErr(p.Action); err != nil {
+		return protocol.RepositoryResult{}, err
+	}
+	if p.Action == "read" {
+		c.mu.Lock()
+		text := c.readText
+		c.mu.Unlock()
+		return protocol.RepositoryResult{After: text}, nil
+	}
+	return c.historyTester.Repository(ctx, h, p)
+}
+
+func (c *flakyErrorClient) Hosts() []client.Host {
+	hosts := c.Client.Hosts()
+	c.mu.Lock()
+	extra := append([]client.Host(nil), c.extraHosts...)
+	c.mu.Unlock()
+	return append(hosts, extra...)
+}
+
+func (c *flakyErrorClient) ProjectFolders(ctx context.Context, hostID, dir string) (protocol.FolderListing, error) {
+	c.mu.Lock()
+	var err error
+	if len(c.folderErrs) > 0 {
+		err = c.folderErrs[0]
+		c.folderErrs = c.folderErrs[1:]
+	}
+	res := c.folderResult
+	c.mu.Unlock()
+	if err != nil {
+		return protocol.FolderListing{}, err
+	}
+	if res.Path != "" || len(res.Folders) > 0 {
+		return res, nil
+	}
+	return c.Client.ProjectFolders(ctx, hostID, dir)
+}
+
+func (c *flakyErrorClient) Worktrees(ctx context.Context, hostID, workspaceID string) ([]client.Worktree, error) {
+	defer func() {
+		c.mu.Lock()
+		c.worktreeDone++
+		c.mu.Unlock()
+	}()
+	c.mu.Lock()
+	var err error
+	if len(c.worktreeErrs) > 0 {
+		err = c.worktreeErrs[0]
+		c.worktreeErrs = c.worktreeErrs[1:]
+	}
+	wt := append([]client.Worktree(nil), c.worktrees...)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if len(wt) > 0 {
+		return wt, nil
+	}
+	if mgr, ok := c.Client.(client.SessionLocationManager); ok {
+		return mgr.Worktrees(ctx, hostID, workspaceID)
+	}
+	return nil, nil
+}
+
+func TestGitHubViewAndDiffErrorStateRetry(t *testing.T) {
+	c := newFlakyErrorClient()
+	c.repoErrs["github.view"] = []error{client.ErrHostOffline}
+	c.repoErrs["github.diff"] = []error{client.ErrHostOffline}
+
+	a := NewApp(c, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	st := a.panelSessionFor(a.activePanelScopePeek())
+	const pr = "https://github.com/a/b/pull/142"
+	st.openGitHub(pr)
+	d := st.findTabByID(pr).github
+	a.inspectorOpen.Set(true)
+	settlePanelAnim(tt)
+
+	wantDetail := copyEN.ErrHostOffline
+	waitForUI(t, tt, 2*time.Second, "github view error", func() bool {
+		return tt.HasText("Couldn't load pull request") && tt.HasText(wantDetail) && tt.HasText("Retry")
+	})
+	if !tt.HasText("a/b #142") {
+		t.Fatalf("URL header missing on error state: %v", tt.Texts())
+	}
+	if tt.HasText(client.ErrHostOffline.Error()) {
+		t.Fatalf("raw error string leaked to UI: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on PR view: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "github view recovered", func() bool {
+		return d.item.Peek() != nil && tt.HasText("Review title")
+	})
+
+	// Switch to Code tab and verify no premature error flash on the first frame,
+	// then diff error state + retry recovery.
+	d.page.Set(1)
+	tt.Frame()
+	if tt.HasText("Couldn't load diff") && d.diffErr.Peek() == "" {
+		t.Fatalf("Code tab flashed error state before diff request failed: %v", tt.Texts())
+	}
+	waitForUI(t, tt, 2*time.Second, "github diff error", func() bool {
+		return tt.HasText("Couldn't load diff") && tt.HasText(wantDetail) && tt.HasText("Retry")
+	})
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on PR diff: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "github diff recovered", func() bool {
+		return d.patch.Peek() != nil && !tt.HasText("Couldn't load diff")
+	})
+
+	// Switching to Code tab while a view refresh is in flight should queue pendingDiff
+	// and load the diff once busy clears, without showing a false error state.
+	d.page.Set(0)
+	settleFrames(tt)
+	releaseView := make(chan struct{})
+	c.mu.Lock()
+	c.repoBlocks["github.view"] = releaseView
+	c.mu.Unlock()
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh on PR view: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "github view refresh busy", func() bool {
+		return d.busy.Peek()
+	})
+	d.page.Set(1)
+	settleFrames(tt)
+	close(releaseView)
+	waitForUI(t, tt, 2*time.Second, "pending github diff loaded", func() bool {
+		return d.patch.Peek() != nil && !d.busy.Peek() && !tt.HasText("Couldn't load diff")
+	})
+}
+
+func TestFilesPanelErrorStateRetryAndPreviewRefresh(t *testing.T) {
+	c := newFlakyErrorClient()
+	c.repoErrs["files"] = []error{client.ErrHostOffline}
+	c.repoErrs["read"] = []error{client.ErrHostOffline}
+
+	a := NewApp(c, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click("Right sidebar"); err != nil {
+		t.Fatalf("open right sidebar: %v", err)
+	}
+	settlePanelAnim(tt)
+	if err := tt.Click("File viewer"); err != nil {
+		t.Fatalf("open files tab: %v", err)
+	}
+	settlePanelAnim(tt)
+
+	wantDetail := copyEN.ErrHostOffline
+	waitForUI(t, tt, 2*time.Second, "dir error state", func() bool {
+		return tt.HasText("Couldn't load folder") && tt.HasText(wantDetail) && tt.HasText("Retry")
+	})
+	if tt.HasText(client.ErrHostOffline.Error()) {
+		t.Fatalf("raw error leaked in files dir error: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on dir error: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "dir recovered", func() bool { return tt.HasText("README.md") })
+
+	if err := tt.Click("README.md"); err != nil {
+		t.Fatalf("click README.md: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "file error state", func() bool {
+		return tt.HasText("Couldn't load file") && tt.HasText(wantDetail) && tt.HasText("Retry")
+	})
+
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on file error: %v", err)
+	}
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+	waitForUI(t, tt, 2*time.Second, "file recovered", func() bool {
+		return !fs.loadingFile.Peek() && fs.fileContent.Peek() == "# First version\n"
+	})
+
+	// Update file content and reload via preview header refresh button.
+	c.mu.Lock()
+	c.readText = "# Updated version\n"
+	c.mu.Unlock()
+	if err := tt.Click("Reload file"); err != nil {
+		t.Fatalf("click Reload file: %v\ntexts=%v", err, tt.Texts())
+	}
+	waitForUI(t, tt, 2*time.Second, "file refreshed", func() bool {
+		return !fs.loadingFile.Peek() && fs.fileContent.Peek() == "# Updated version\n"
+	})
+}
+
+func TestGitPatchErrorStateRetryInlineAndFullPane(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		inline bool
+	}{
+		{name: "inline", inline: true},
+		{name: "full_pane", inline: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newFlakyErrorClient()
+			c.repoErrs["diff"] = []error{client.ErrHostOffline}
+
+			a := NewApp(c, Options{Lang: LangEN})
+			g := newPanelGitState(false)
+			tt := newUITester(t, func() {
+				a.ctx = myui.Current()
+				p := &workspacePanel{App: a, panelTarget: myui.Untrack(a.currentPanelTarget)}
+				myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					p.gitPatch(g, "src/demo.go", tc.inline, "1111111")
+				})
+			}, 560, 420)
+			defer tt.Close()
+
+			wantDetail := copyEN.ErrHostOffline
+			waitForUI(t, tt, 2*time.Second, "patch error", func() bool {
+				return tt.HasText("Couldn't load diff") && tt.HasText(wantDetail) && tt.HasText("Retry")
+			})
+			if tt.HasText(client.ErrHostOffline.Error()) {
+				t.Fatalf("raw error leaked in gitPatch: %v", tt.Texts())
+			}
+
+			if err := tt.Click("Retry"); err != nil {
+				t.Fatalf("click Retry in gitPatch: %v", err)
+			}
+			waitForUI(t, tt, 2*time.Second, "patch recovered", func() bool {
+				return c.repoDoneCount("diff") >= 2 &&
+					!tt.HasText("Loading diff…") &&
+					!tt.HasText("Couldn't load diff") &&
+					!tt.HasText("Retry")
+			})
+			if tt.HasText("Empty file") || tt.HasText("No textual changes") {
+				t.Fatalf("expected non-empty diff view after retry, got texts=%v", tt.Texts())
+			}
+			assertNoFloatingOwnedWrites(t, tt)
+		})
+	}
+}
+
+func TestGitHistoryAndRevisionErrorStateRetry(t *testing.T) {
+	c := newFlakyErrorClient()
+	c.repoErrs["history"] = []error{client.ErrHostOffline}
+	c.repoErrs["revision"] = []error{client.ErrHostOffline}
+
+	a := NewApp(c, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click("Right sidebar"); err != nil {
+		t.Fatalf("open right sidebar: %v", err)
+	}
+	settlePanelAnim(tt)
+	if err := tt.Click("History"); err != nil {
+		t.Fatalf("open history tab: %v", err)
+	}
+	settlePanelAnim(tt)
+
+	wantDetail := copyEN.ErrHostOffline
+	waitForUI(t, tt, 2*time.Second, "history error", func() bool {
+		return tt.HasText("Couldn't load commit history") && tt.HasText(wantDetail) && tt.HasText("Retry")
+	})
+	if tt.HasText("No commits yet") {
+		t.Fatalf("history failure mislabeled as empty state: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on history: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "history recovered", func() bool {
+		return tt.HasText("fix (#290)")
+	})
+
+	// Open revision detail tab and verify revision error state + retry.
+	if err := tt.Click("fix (#290)"); err != nil {
+		t.Fatalf("open commit detail: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "revision error", func() bool {
+		return tt.HasText("Couldn't load commit") && tt.HasText(wantDetail) && tt.HasText("Retry")
+	})
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on revision: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "revision recovered", func() bool {
+		return !tt.HasText("Couldn't load commit") && tt.HasText("src/demo.go")
+	})
+}
+
+func TestProjectPickerFolderErrorStateRetry(t *testing.T) {
+	c := newFlakyErrorClient()
+	c.extraHosts = []client.Host{{
+		ID:        "remote-linux",
+		Name:      "Linux Box",
+		Kind:      client.HostRemote,
+		ConnState: client.ConnConnected,
+	}}
+	// Verify long multi-line error messages keep the Retry button clickable inside the compact container.
+	c.folderErrs = []error{
+		client.ErrHostOffline,
+		errors.New("permission denied while scanning /home/dev/very/long/nested/workspace/directory/path/that/wraps/across/multiple/lines/in/the/picker/dialog"),
+	}
+	c.folderResult = protocol.FolderListing{
+		Path:    "/home/dev/work",
+		Folders: []protocol.ProjectFolder{{Name: "shoal-repo", Path: "/home/dev/work/shoal-repo", Repository: true}},
+	}
+
+	a := NewApp(c, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1100, 740)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.openProjectPicker("remote-linux", true, false)
+	wantDetail := copyEN.ErrHostOffline
+	waitForUI(t, tt, 2*time.Second, "folder error", func() bool {
+		return tt.HasText("Could not read folder") && tt.HasText(wantDetail) && tt.HasText("Retry")
+	})
+	if tt.HasText(client.ErrHostOffline.Error()) {
+		t.Fatalf("raw error leaked in project picker: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry in project picker: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "long folder error", func() bool {
+		return tt.HasText("Could not read folder") && tt.HasText("Retry") && !tt.HasText(wantDetail)
+	})
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on long folder error in project picker: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "folder recovered", func() bool {
+		return tt.HasText("shoal-repo")
+	})
+}
+
+func TestLocationPickerBranchErrorStateRetry(t *testing.T) {
+	c := newFlakyErrorClient()
+	a := NewApp(c, Options{Lang: LangEN})
+	a.createSession("local-mac", "", false)
+	ws := a.currentWorkspace()
+	// Fail both the initial mount fetch and the auto-retry on opening the popover,
+	// then succeed when the user clicks the inline Retry button inside the popover.
+	c.worktreeErrs = []error{client.ErrHostOffline, client.ErrHostOffline}
+	c.worktrees = []client.Worktree{{
+		Path:     ws.RootPath,
+		Branch:   "main",
+		Branches: []string{"main", "feature/error-states"},
+	}}
+
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		myui.Column().Style(s.Width(900), s.Height(600), s.Justify(s.End), s.Padding(12)).Children(a.composerLocationButton)
+	}, 1024, 768)
+	defer tt.Close()
+	waitForUI(t, tt, 2*time.Second, "initial worktrees fetch completed", func() bool {
+		return c.worktreeDoneCount() >= 1
+	})
+	settleFrames(tt)
+
+	trigRect := locationTriggerRect(t, tt)
+	tt.ClickAt(trigRect.Center())
+	settleFrames(tt)
+
+	wantDetail := copyEN.ErrHostOffline
+	waitForUI(t, tt, 2*time.Second, "branch error", func() bool {
+		return c.worktreeDoneCount() >= 2 &&
+			tt.HasText("Couldn't read the branches") &&
+			tt.HasText(wantDetail) &&
+			tt.HasText("Retry")
+	})
+	if tt.HasText(client.ErrHostOffline.Error()) {
+		t.Fatalf("raw error leaked in location picker: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry in location picker: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "branches recovered", func() bool {
+		return tt.HasText("feature/error-states")
+	})
+}

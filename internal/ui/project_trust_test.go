@@ -76,6 +76,7 @@ func TestProjectTrustAskedBeforeSending(t *testing.T) {
 	askWorkspaceID, askName = first.ID, first.Name
 	newDraftIn(first)
 	typeIn("信任后发送")
+	waitForUI(t, tt, 2*time.Second, "first trust prompt", func() bool { return tt.HasText("信任此项目？") })
 	settleFrames(tt)
 	for _, want := range []string{"信任此项目？", "检测到 2 项 Pi 项目配置：.pi/skills · .pi/mcp.json", first.Name + " @ ", "信任并发送", "不信任，直接发送"} {
 		if !tt.HasText(want) {
@@ -108,6 +109,7 @@ func TestProjectTrustAskedBeforeSending(t *testing.T) {
 	askWorkspaceID, askName = second.ID, second.Name
 	newDraftIn(second)
 	typeIn("不信任也发送")
+	waitForUI(t, tt, 2*time.Second, "second trust prompt", func() bool { return tt.HasText("信任此项目？") })
 	settleFrames(tt)
 	if !tt.HasText("信任此项目？") || !tt.HasText(second.Name+" @ ") {
 		t.Fatalf("second project not asked: %v", tt.Texts())
@@ -124,6 +126,7 @@ func TestProjectTrustAskedBeforeSending(t *testing.T) {
 	}
 	tt.Key(0, myui.KeyEnter)
 	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "reopened trust prompt", func() bool { return tt.HasText("信任此项目？") })
 	settleFrames(tt)
 	if !tt.HasText("信任此项目？") {
 		t.Fatalf("sending again did not bring the question back: %v", tt.Texts())
@@ -189,6 +192,7 @@ func TestProjectTrustCheckFailureKeepsDraft(t *testing.T) {
 	tt.Type("不能悄悄发送")
 	tt.Key(0, myui.KeyEnter)
 	tt.Frame()
+	waitForUI(t, tt, 2*time.Second, "trust check error", func() bool { return tt.HasText("检查项目信任失败") })
 	settleFrames(tt)
 	if a.draft.Peek() != "不能悄悄发送" || a.activeKey.Peek().SessionID != "" || !tt.HasText("检查项目信任失败") {
 		t.Fatalf("failed check did not keep the draft: draft=%q key=%+v texts=%v", a.draft.Peek(), a.activeKey.Peek(), tt.Texts())
