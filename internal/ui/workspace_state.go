@@ -17,6 +17,8 @@ type workspaceManageUI struct {
 	removingProjectBusy *myui.Signal[bool]
 	iconPickingProject  *myui.Signal[projectIconTarget]
 	projectTrustAsk     *myui.Signal[projectTrustAsk]
+	trustChecks         map[trustCheckTarget]bool
+	trustCheckRevision  *myui.Signal[int]
 	pickerHostID        *myui.Signal[string]
 	pickerAutoSession   bool
 	pickerPushMobile    bool
@@ -31,6 +33,8 @@ func newWorkspaceManageUI() workspaceManageUI {
 		removingProjectBusy: myui.NewSignal(false),
 		iconPickingProject:  myui.NewSignal(projectIconTarget{}),
 		projectTrustAsk:     myui.NewSignal(projectTrustAsk{}),
+		trustChecks:         make(map[trustCheckTarget]bool),
+		trustCheckRevision:  myui.NewSignal(0),
 		pickerHostID:        myui.NewSignal(""),
 	}
 }

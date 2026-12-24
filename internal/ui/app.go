@@ -1006,6 +1006,9 @@ func (a *App) approvalKey(key myui.Key) bool {
 	if row == nil || row.approval == nil {
 		return false
 	}
+	if a.approvalResolvingPeek(a.activeKey.Peek(), row.approval.ID) {
+		return false
+	}
 	a.resolveApproval(row.approval.ID, key == myui.Key1)
 	return true
 }
