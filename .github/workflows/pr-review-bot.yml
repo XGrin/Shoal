@@ -1,0 +1,117 @@
+name: PR Review Bot
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  dispatch-review:
+    name: Dispatch @pr-reviewer to Kettu Bot
+    # Align with repository webhook policy: only trigger when the repository
+    # owner explicitly mentions @pr-reviewer on a Pull Request.
+    if: >-
+      github.event.comment.user.type != 'Bot'
+      && github.event.comment.user.login == github.repository_owner
+      && (github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null)
+      && contains(github.event.comment.body, '@pr-reviewer')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify mention and notify Kettu PR Reviewer Bot
+        env:
+          WEBHOOK_URL: ${{ secrets.KETTU_PR_REVIEW_WEBHOOK_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.KETTU_PR_REVIEW_WEBHOOK_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TRIGGER_TYPE: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event_name == 'pull_request_review_comment' && github.event.pull_request.number || github.event.issue.number }}
+          PR_URL: ${{ github.event_name == 'pull_request_review_comment' && github.event.pull_request.html_url || github.event.issue.html_url }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          REVIEW_PATH: ${{ github.event_name == 'pull_request_review_comment' && github.event.comment.path || '' }}
+          REVIEW_LINE: ${{ github.event_name == 'pull_request_review_comment' && (github.event.comment.line || github.event.comment.original_line || '') || '' }}
+          IN_REPLY_TO_ID: ${{ github.event_name == 'pull_request_review_comment' && (github.event.comment.in_reply_to_id || '') || '' }}
+          DIFF_HUNK: ${{ github.event_name == 'pull_request_review_comment' && github.event.comment.diff_hunk || '' }}
+          DELIVERY_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.comment.id }}
+        run: |
+          set -euo pipefail
+
+          # Ignore @pr-reviewer inside Markdown quotes or fenced code blocks.
+          cleaned_body=$(python3 - <<'PY'
+          import os, re
+          body = os.environ.get("COMMENT_BODY", "")
+          body = re.sub(r"```.*?```", "", body, flags=re.S)
+          lines = [line for line in body.splitlines() if not line.lstrip().startswith(">")]
+          print("\n".join(lines))
+          PY
+          )
+
+          if ! printf '%s\n' "$cleaned_body" | grep -Eq '(^|[^A-Za-z0-9_-])@pr-reviewer([^A-Za-z0-9_-]|$)'; then
+            echo "No active @pr-reviewer mention outside quotes/code blocks; skipping."
+            exit 0
+          fi
+
+          if [[ -z "$WEBHOOK_URL" || -z "$WEBHOOK_TOKEN" ]]; then
+            echo "Kettu PR Reviewer webhook secrets not configured; skipping notification."
+            exit 0
+          fi
+
+          # Acknowledge the triggering comment with an 👀 reaction (best-effort).
+          if [[ "$TRIGGER_TYPE" == "pull_request_review_comment" ]]; then
+            gh api "repos/${REPO}/pulls/comments/${COMMENT_ID}/reactions" \
+              -X POST -f content='eyes' >/dev/null 2>&1 || true
+          else
+            gh api "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" \
+              -X POST -f content='eyes' >/dev/null 2>&1 || true
+          fi
+
+          payload=$(jq -n \
+            --arg event "pr_review_request" \
+            --arg trigger_type "$TRIGGER_TYPE" \
+            --arg repo "$REPO" \
+            --argjson pr_number "$PR_NUMBER" \
+            --arg pr_url "$PR_URL" \
+            --argjson comment_id "$COMMENT_ID" \
+            --arg comment_url "$COMMENT_URL" \
+            --arg comment_author "$COMMENT_AUTHOR" \
+            --arg comment_body "$COMMENT_BODY" \
+            --arg review_comment_path "$REVIEW_PATH" \
+            --arg review_comment_line "$REVIEW_LINE" \
+            --arg in_reply_to_id "$IN_REPLY_TO_ID" \
+            --arg diff_hunk "$DIFF_HUNK" \
+            '{
+              event: $event,
+              trigger_type: $trigger_type,
+              repo: $repo,
+              pr_number: $pr_number,
+              pr_url: $pr_url,
+              comment_id: $comment_id,
+              comment_url: $comment_url,
+              comment_author: $comment_author,
+              comment_body: $comment_body,
+              review_comment_path: (if $review_comment_path == "" then null else $review_comment_path end),
+              review_comment_line: (if $review_comment_line == "" then null else ($review_comment_line | tonumber? // $review_comment_line) end),
+              in_reply_to_id: (if $in_reply_to_id == "" then null else ($in_reply_to_id | tonumber? // $in_reply_to_id) end),
+              diff_hunk: (if $diff_hunk == "" then null else $diff_hunk end)
+            }')
+
+          session_key="shoal-pr-review-${PR_NUMBER}"
+
+          curl --fail-with-body --silent --show-error --max-time 20 \
+            -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -H "x-kettu-token: $WEBHOOK_TOKEN" \
+            -H "x-kettu-key: $session_key" \
+            -H "x-kettu-delivery: $DELIVERY_ID" \
+            --data "$payload"
+
+          echo "Dispatched pr_review_request for ${REPO}#${PR_NUMBER} (comment ${COMMENT_ID}, key=${session_key})"
