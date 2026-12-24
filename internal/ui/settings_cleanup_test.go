@@ -43,7 +43,7 @@ func TestSettingsCleanupSection(t *testing.T) {
 	app := NewApp(mc, Options{Lang: LangZH})
 	app.visitSettings(settingsSecWorktrees)
 
-	tt := newUITester(t, app.View, 1180, 820)
+	tt := newUITester(t, app.View, 1180, 1500)
 	defer tt.Close()
 	waitForUI(t, tt, 2*time.Second, "cleanup settings", func() bool { return tt.HasText("8 天") })
 	settleFrames(tt)
@@ -154,7 +154,7 @@ func TestSettingsCleanupLoadRetryAndOfflineHost(t *testing.T) {
 	app := NewApp(mc, Options{Lang: LangZH})
 	app.visitSettings(settingsSecWorktrees)
 
-	tt := newUITester(t, app.View, 1180, 820)
+	tt := newUITester(t, app.View, 1180, 1500)
 	defer tt.Close()
 	waitForUI(t, tt, 2*time.Second, "retry button", func() bool { return tt.HasText("重试") })
 	settleFrames(tt)

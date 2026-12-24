@@ -98,6 +98,9 @@ type Engine struct {
 	cancelPending map[string]bool               // turnID -> cancelled before live prompt started
 	turnCancels   map[string]context.CancelFunc // turnID -> cancel pre-prompt work such as turn snapshot
 
+	setupMu        sync.Mutex
+	worktreeSetups map[string]*worktreeSetupEntry
+
 	installMu sync.Mutex // serializes host-wide global package installs
 
 	termMu              sync.Mutex
@@ -196,6 +199,7 @@ func Open(cfg Config) (*Engine, error) {
 		pendingTitles:            make(map[string]string),
 		cancelPending:            make(map[string]bool),
 		turnCancels:              make(map[string]context.CancelFunc),
+		worktreeSetups:           make(map[string]*worktreeSetupEntry),
 		subs:                     make(map[string]map[string]*subscriber),
 		hostHooks:                make(map[uint64]func(protocol.SessionEvent)),
 		terminals:                make(map[string]*terminal),
@@ -224,6 +228,7 @@ func (e *Engine) Close() error {
 	e.admitWG.Wait()
 
 	e.baseCancel()
+	e.cancelAllWorktreeSetups()
 
 	e.liveMu.Lock()
 	sessions := make([]*liveSession, 0, len(e.live))
@@ -280,7 +285,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer},
+		Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup},
 	}
 }
 

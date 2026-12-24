@@ -612,7 +612,22 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
-		sess, err := manager.CreateSessionAt(ctx, hostID, workspaceID, opts.Provider, opts.Model, location)
+		createLoc := location
+		if createLoc.NewWorktree && createLoc.BranchHint == "" {
+			hint := strings.TrimSpace(snapshot.githubURL)
+			if firstLine, _, _ := strings.Cut(strings.TrimSpace(draft), "\n"); firstLine != "" {
+				if hint != "" {
+					hint += " " + firstLine
+				} else {
+					hint = firstLine
+				}
+			}
+			if len(hint) > 160 {
+				hint = hint[:160]
+			}
+			createLoc.BranchHint = hint
+		}
+		sess, err := manager.CreateSessionAt(ctx, hostID, workspaceID, opts.Provider, opts.Model, createLoc)
 		if a.lane != nil && a.lane.panel != nil {
 			a.postUI(func() {
 				a.preparingLocation.Set(false)

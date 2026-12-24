@@ -30,8 +30,21 @@ func (e *Engine) CreateSession(params protocol.SessionCreateParams) (protocol.Se
 		return sess, err
 	}
 	sess = e.withBranch(sess)
+	var startSetup func()
+	if params.NewWorktree && params.ParentSessionID == "" && sess.WorkspaceID != "" && sess.CWD != "" {
+		baseRef := e.resolveWorktreeBaseLabel(sess.WorkspaceID, params.WorktreeBase)
+		if setup, start := e.prepareWorktreeSetup(sess, baseRef); setup != nil {
+			sess.WorktreeSetup = setup
+			startSetup = start
+		}
+	}
+	// Publish the session summary before launching setup so other connected clients
+	// register the session before any worktree.setup.updated events arrive.
 	if raw, err := json.Marshal(sess); err == nil {
 		e.publishHost(protocol.SessionEvent{Kind: protocol.EventSessionSummary, SessionID: sess.ID, Payload: raw, Timestamp: time.Now().UTC()})
+	}
+	if startSetup != nil {
+		startSetup()
 	}
 	return sess, nil
 }
@@ -240,6 +253,9 @@ func (e *Engine) removeSessionTree(sessionID string, expect []string) (deletedID
 		if ls.providerSess != nil {
 			_ = ls.providerSess.Close()
 		}
+	}
+	for _, id := range deletedIDs {
+		e.cancelWorktreeSetup(id)
 	}
 	e.deleteTurnTrees(deletedIDs)
 	// Close all subscriptions for the deleted session tree so connection quotas are freed immediately,

@@ -131,6 +131,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			myui.Show(func() bool { return a.activePendingPermission() != "" }, func() {
 				a.permissionPendingDock()
 			})
+			a.worktreeSetupDock(mode)
 
 			var cardEl, footerEl myui.Element
 			stack := myui.Column().Style(
@@ -226,6 +227,12 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 								if w := size.Get().Width; w > 0 && w < 420 {
 									short = true
 								}
+							}
+							if worktreeSetupBlockingTurn(a.activeSess.Get()) && worktreeSetupRunning(a.activeSess.Get()) {
+								if short {
+									return wtSetupComposerHintMob[a.lang.Get()]
+								}
+								return wtSetupComposerHint[a.lang.Get()]
 							}
 							return composerPlaceholder(a.activeTurnPhase(), short, a.lang.Get())
 						})

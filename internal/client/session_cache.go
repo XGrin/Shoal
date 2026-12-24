@@ -30,6 +30,7 @@ func (c *EngineClient) Sessions(hostID, workspaceID string) []Session {
 		}
 		s := sc.session
 		s.Plan = sc.session.Plan.Clone()
+		s.WorktreeSetup = sc.session.WorktreeSetup.Clone()
 		s.ElapsedLabel = formatElapsed(s.UpdatedAt)
 		out = append(out, s)
 	}
@@ -159,6 +160,7 @@ func (c *EngineClient) PanelSnapshot(key SessionKey) (Session, []Item, []DiffFil
 	}
 	s := sc.session
 	s.Plan = sc.session.Plan.Clone()
+	s.WorktreeSetup = sc.session.WorktreeSetup.Clone()
 	s.ElapsedLabel = formatElapsed(s.UpdatedAt)
 	return s, items, nil, nil
 }
@@ -363,6 +365,7 @@ func (c *EngineClient) CreateSessionAt(ctx context.Context, hostID, workspaceID 
 		NewWorktree:         location.NewWorktree,
 		WorktreePath:        location.WorktreePath,
 		WorktreeBase:        location.WorktreeBase,
+		BranchHint:          location.BranchHint,
 		ForkFrom:            location.ForkFrom,
 		SideParentSessionID: location.SideParentSessionID,
 	})
@@ -475,10 +478,20 @@ func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Sess
 	c.mu.Lock()
 	if hc, ok := c.hosts[hostID]; ok {
 		if current := hc.sessions[sess.ID]; current != nil && current.loaded && current.lastAppliedSeq >= psess.LastSeq {
+			current.session.WorktreeSetup = mergeWorktreeSetup(current.session.WorktreeSetup, sess.WorktreeSetup)
 			sess = current.session
+			sess.Plan = current.session.Plan.Clone()
+			sess.WorktreeSetup = current.session.WorktreeSetup.Clone()
 			c.mu.Unlock()
 			return sess
-		} else if current == nil && sess.SideParentSessionID == "" {
+		} else if current != nil {
+			// Host broadcasts (session.summary + worktree.setup.updated) can arrive
+			// before the CreateSession RPC response returns.
+			sess.WorktreeSetup = mergeWorktreeSetup(current.session.WorktreeSetup, sess.WorktreeSetup)
+			if current.session.Plan != nil && sess.Plan == nil {
+				sess.Plan = current.session.Plan.Clone()
+			}
+		} else if sess.SideParentSessionID == "" {
 			hc.sessionOrder = append([]string{sess.ID}, hc.sessionOrder...)
 		}
 		hc.sessions[sess.ID] = &sessionCache{
@@ -489,11 +502,16 @@ func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Sess
 			pendingApprovals: make(map[string]bool),
 		}
 	}
+	sCopy := sess
+	sCopy.Plan = sess.Plan.Clone()
+	sCopy.WorktreeSetup = sess.WorktreeSetup.Clone()
 	c.mu.Unlock()
 
-	sCopy := sess
 	c.emit(Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: sess.ID, Session: &sCopy})
-	return sess
+	ret := sCopy
+	ret.Plan = sCopy.Plan.Clone()
+	ret.WorktreeSetup = sCopy.WorktreeSetup.Clone()
+	return ret
 }
 
 func (c *EngineClient) DeleteSession(ctx context.Context, key SessionKey) error {
@@ -832,6 +850,7 @@ func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
 	if sess.Plan == nil && sc.session.Plan != nil {
 		sess.Plan = sc.session.Plan.Clone()
 	}
+	sess.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, sess.WorktreeSetup)
 	if len(sess.TurnTimings) == 0 && len(sc.session.TurnTimings) > 0 {
 		sess.TurnTimings = sc.session.TurnTimings
 	}

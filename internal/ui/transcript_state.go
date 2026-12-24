@@ -913,7 +913,7 @@ func (a *App) displayRows() []*transcriptRow {
 		}
 		out = append(out, row)
 	}
-	if sess.State == client.SessionRunning {
+	if sess.State == client.SessionRunning && !worktreeSetupBlockingTurn(sess) {
 		out = append(out, a.pendingThinkRow)
 	}
 	return a.appendRunwayIfRisen(out)

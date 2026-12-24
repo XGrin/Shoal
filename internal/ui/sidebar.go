@@ -573,15 +573,19 @@ func (a *App) desktopSidebar() {
 						if hostName == "" {
 							hostName = a.hostByIDPeek(d.HostID).Name
 						}
-						details := make([]string, 0, 3)
+						details := make([]string, 0, 4)
 						if ws.Name != "" && !prefs.HideProject {
 							details = append(details, ws.Name)
 						}
-						if !prefs.HideLocation {
-							details = append(details, hostName)
-						}
-						if !prefs.HideBranch && d.Branch != "" {
-							details = append(details, d.Branch)
+						if worktreeSetupRunning(d) {
+							details = append(details, wtSetupSidebarSubtitle[a.lang.Get()])
+						} else {
+							if !prefs.HideLocation {
+								details = append(details, hostName)
+							}
+							if !prefs.HideBranch && d.Branch != "" {
+								details = append(details, d.Branch)
+							}
 						}
 						detailsText := strings.Join(details, " · ")
 						myui.Row().Style(s.Gap(4), s.Align(s.Center), s.Dynamic(func() s.Attr { return s.Of(s.Opacity(expanded.Get()), s.Height(15*expanded.Get())) })).Children(func() {

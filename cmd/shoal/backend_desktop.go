@@ -127,7 +127,8 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		opts.SetOpenAtLogin = func(on bool) error { mockOpenAtLogin = on; return nil }
 		opts.SetKeepAwake = func(bool) {}
 		return client.NewMockClient(client.MockOptions{
-			IncludeResumeFixtures: os.Getenv("SHOAL_MOCK_RESUME_STATES") == "1",
+			IncludeResumeFixtures:        os.Getenv("SHOAL_MOCK_RESUME_STATES") == "1",
+			IncludeWorktreeSetupFixtures: os.Getenv("SHOAL_MOCK_WORKTREE_SETUP") == "1",
 		}), nil
 	}
 

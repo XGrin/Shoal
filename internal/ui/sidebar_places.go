@@ -702,11 +702,11 @@ func sidebarRowStatus(sess client.Session, subs int, childNeedsApproval bool) cl
 	switch {
 	case sess.State == client.SessionWaitingApproval || childNeedsApproval:
 		return client.SessionWaitingApproval
-	case sess.State == client.SessionError:
+	case sess.State == client.SessionError || worktreeSetupFailed(sess):
 		return client.SessionError
 	case sess.State == client.SessionWaitingSubagents:
 		return client.SessionWaitingSubagents
-	case sess.State == client.SessionRunning || subs > 0:
+	case sess.State == client.SessionRunning || worktreeSetupRunning(sess) || subs > 0:
 		return client.SessionRunning
 	default:
 		return client.SessionIdle

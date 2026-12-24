@@ -18,13 +18,14 @@ import (
 
 func convertProtocolWorkspace(hostID string, ws protocol.Workspace) Workspace {
 	return Workspace{
-		ID:       ws.ID,
-		HostID:   hostID,
-		Name:     ws.Name,
-		RootPath: ws.RootPath,
-		Branch:   ws.Branch,
-		Icon:     ws.Icon,
-		PiTrust:  ws.PiTrust,
+		ID:                  ws.ID,
+		HostID:              hostID,
+		Name:                ws.Name,
+		RootPath:            ws.RootPath,
+		Branch:              ws.Branch,
+		Icon:                ws.Icon,
+		PiTrust:             ws.PiTrust,
+		DefaultWorktreeMode: ws.DefaultWorktreeMode,
 	}
 }
 
@@ -41,6 +42,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 	}
 	return Session{
 		Usage:               ps.Usage,
+		WorktreeSetup:       ps.WorktreeSetup.Clone(),
 		ID:                  ps.ID,
 		HostID:              hostID,
 		WorkspaceID:         ps.WorkspaceID,

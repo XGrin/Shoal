@@ -13,7 +13,7 @@ import (
 var (
 	worktreesPageTitle  = [2]string{"工作树", "Worktrees"}
 	cleanupTitle        = [2]string{"清理", "Cleanup"}
-	cleanupSearchTerms  = [2]string{"清理 工作树 合并 不活跃 删除 会话 高级", "cleanup worktree merged inactive delete session advanced"}
+	cleanupSearchTerms  = [2]string{"清理 工作树 合并 不活跃 删除 会话 高级 按项目 分支 模板 复制 文件 worktreeinclude 初始化 命令 等待", "cleanup worktree merged inactive delete session advanced project branch template copy files worktreeinclude setup commands wait"}
 	cleanupDelSessTitle = [2]string{"删除会话时删除工作树", "Delete worktrees on session delete"}
 	cleanupDelSessKeep  = [2]string{"删除活跃或已归档会话时，移除不再使用的工作树。保留有本地更改的工作树。", "Remove unused worktrees when deleting active or archived sessions. Keeps worktrees with local changes."}
 	cleanupDelSessForce = [2]string{"删除活跃或已归档会话时，移除不再使用的工作树。包括有本地更改的工作树。", "Remove unused worktrees when deleting active or archived sessions, including ones with local changes."}
@@ -79,6 +79,8 @@ func (a *App) settingsWorktreesSection() {
 			myui.Dynamic(func() { settingsTitle(worktreesPageTitle[a.lang.Get()]) })
 			a.settingsHostSwitcherPill()
 		})
+
+		a.settingsWorktreeProjectSection()
 
 		if !hasMgr {
 			return

@@ -142,52 +142,55 @@ type App struct {
 	find transcriptFindUI
 
 	// Multi-host & session state
-	hosts               *myui.Signal[[]client.Host]
-	hostFilter          *myui.Signal[string] // "" = all hosts, or specific hostID
-	workspacesByH       *myui.Signal[map[string][]client.Workspace]
-	sessionsByH         *myui.Signal[map[string][]client.Session]
-	activeHost          *myui.Signal[string]
-	settingsHost        *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
-	draftWorkspaceID    *myui.Signal[string] // target workspace when composing an ephemeral new session
-	draftLocation       *myui.Signal[client.SessionLocation]
-	locationMenuOpen    *myui.Signal[bool]
-	preparingLocation   *myui.Signal[bool]
-	creatingSessions    map[sessionCreationTarget]bool
-	creatingRevision    *myui.Signal[int]
-	resolvingApprovals  map[pendingApprovalKey]bool
-	approvalRevision    *myui.Signal[int]
-	activeKey           *myui.Signal[client.SessionKey]
-	activeSess          *myui.Signal[client.Session]
-	activeSeq           int64
-	rows                *myui.Signal[[]*transcriptRow]
-	rowByID             map[string]*transcriptRow
-	activityGroups      map[string]*activityGroup
-	delegationGroups    map[string]*delegationGroup
-	groupState          transcriptGroupState
-	transcriptIndex     transcriptIndex
-	pendingApprovalMemo *myui.Memo[*transcriptRow]
-	activeTurnPhaseMemo *myui.Memo[turnPhaseState]
-	locateGen           uint64
-	selectGen           uint64
-	selectDoneGen       uint64
-	loadEarlierRow      *transcriptRow
-	pendingThinkRow     *transcriptRow
-	runwayRow           *transcriptRow
-	turnObservedAt      *myui.Signal[time.Time]
-	hasMoreItems        *myui.Signal[bool]
-	loadingEarlier      *myui.Signal[bool]
-	loadingEarlierGen   uint64
-	diffs               *myui.Signal[[]*diffEntry]
-	selectedDif         *myui.Signal[string]
-	diffLayout          *myui.Signal[int] // 0 unified, 1 split
-	seenErrorSessions   map[client.SessionKey]sessionErrorMark
-	deleteMu            sync.Mutex
-	deletingSessions    map[client.SessionKey]struct{}
-	deletingRoots       map[client.SessionKey]struct{}
-	deletingSignal      *myui.Signal[map[client.SessionKey]struct{}]
-	stopMu              sync.Mutex
-	stopping            map[client.SessionKey]struct{}
-	stoppingSignal      *myui.Signal[map[client.SessionKey]struct{}]
+	hosts                     *myui.Signal[[]client.Host]
+	hostFilter                *myui.Signal[string] // "" = all hosts, or specific hostID
+	workspacesByH             *myui.Signal[map[string][]client.Workspace]
+	sessionsByH               *myui.Signal[map[string][]client.Session]
+	activeHost                *myui.Signal[string]
+	settingsHost              *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
+	settingsWorktreeProjectID *myui.Signal[string] // selected workspace inside Settings -> Worktrees -> Per-project settings
+	draftWorkspaceID          *myui.Signal[string] // target workspace when composing an ephemeral new session
+	worktreeSetupDismissed    map[client.SessionKey]string
+	worktreeSetupDismissRev   *myui.Signal[int]
+	draftLocation             *myui.Signal[client.SessionLocation]
+	locationMenuOpen          *myui.Signal[bool]
+	preparingLocation         *myui.Signal[bool]
+	creatingSessions          map[sessionCreationTarget]bool
+	creatingRevision          *myui.Signal[int]
+	resolvingApprovals        map[pendingApprovalKey]bool
+	approvalRevision          *myui.Signal[int]
+	activeKey                 *myui.Signal[client.SessionKey]
+	activeSess                *myui.Signal[client.Session]
+	activeSeq                 int64
+	rows                      *myui.Signal[[]*transcriptRow]
+	rowByID                   map[string]*transcriptRow
+	activityGroups            map[string]*activityGroup
+	delegationGroups          map[string]*delegationGroup
+	groupState                transcriptGroupState
+	transcriptIndex           transcriptIndex
+	pendingApprovalMemo       *myui.Memo[*transcriptRow]
+	activeTurnPhaseMemo       *myui.Memo[turnPhaseState]
+	locateGen                 uint64
+	selectGen                 uint64
+	selectDoneGen             uint64
+	loadEarlierRow            *transcriptRow
+	pendingThinkRow           *transcriptRow
+	runwayRow                 *transcriptRow
+	turnObservedAt            *myui.Signal[time.Time]
+	hasMoreItems              *myui.Signal[bool]
+	loadingEarlier            *myui.Signal[bool]
+	loadingEarlierGen         uint64
+	diffs                     *myui.Signal[[]*diffEntry]
+	selectedDif               *myui.Signal[string]
+	diffLayout                *myui.Signal[int] // 0 unified, 1 split
+	seenErrorSessions         map[client.SessionKey]sessionErrorMark
+	deleteMu                  sync.Mutex
+	deletingSessions          map[client.SessionKey]struct{}
+	deletingRoots             map[client.SessionKey]struct{}
+	deletingSignal            *myui.Signal[map[client.SessionKey]struct{}]
+	stopMu                    sync.Mutex
+	stopping                  map[client.SessionKey]struct{}
+	stoppingSignal            *myui.Signal[map[client.SessionKey]struct{}]
 
 	// Composer state
 	draft            *myui.Signal[string]
@@ -335,134 +338,137 @@ func newConversationState(c client.Client, opts Options) *App {
 	}
 	initSidebarPrefs := opts.SidebarStore.LoadSidebar()
 	a := &App{
-		client:               c,
-		compose:              newComposerState(),
-		pictureStore:         opts.PictureStore,
-		thumbReads:           make(chan struct{}, thumbnailReads),
-		pickFiles:            opts.PickFiles,
-		saveAttachment:       opts.SaveAttachment,
-		openAttachment:       opts.OpenAttachment,
-		revealPath:           opts.RevealPath,
-		openPath:             opts.OpenPath,
-		pickDirectory:        opts.PickDirectory,
-		onThemeChange:        opts.OnThemeChange,
-		getLocalEnginePrefs:  opts.GetLocalEnginePrefs,
-		setLocalEnginePrefs:  opts.SetLocalEnginePrefs,
-		getInputPrefs:        opts.GetInputPrefs,
-		setInputPrefs:        opts.SetInputPrefs,
-		setLastSession:       opts.SetLastSession,
-		getAppPrefs:          opts.GetAppPrefs,
-		setAppPrefs:          opts.SetAppPrefs,
-		dataDir:              opts.DataDir,
-		appVersion:           opts.AppVersion,
-		setAlwaysOnTopHook:   opts.SetAlwaysOnTop,
-		getOpenAtLoginHook:   opts.GetOpenAtLogin,
-		setOpenAtLoginHook:   opts.SetOpenAtLogin,
-		setKeepAwake:         opts.SetKeepAwake,
-		sendNotification:     opts.SendNotification,
-		isAppActive:          opts.IsAppActive,
-		setBadgeCount:        opts.SetBadgeCount,
-		startLocalEngine:     opts.StartLocalEngine,
-		stopLocalEngine:      opts.StopLocalEngine,
-		themeMode:            myui.NewSignal(opts.Theme),
-		lang:                 myui.NewSignal(opts.Lang),
-		enterToSend:          myui.NewSignal(initInputPrefs.EnterToSend),
-		lastSavedEnterToSend: initInputPrefs.EnterToSend,
-		localAutoStart:       myui.NewSignal(initEngPrefs.AutoStartOnLaunch),
-		localStopOnExit:      myui.NewSignal(initEngPrefs.StopOnExit),
-		localEngineBusy:      myui.NewSignal(false),
-		lastSavedEngPrefs:    initEngPrefs,
-		appPrefsUI:           newAppPrefsUI(initAppPrefs, initOpenAtLogin),
-		remotePairingUI:      newRemotePairingUI(),
-		hostSharingUI:        newHostSharingUI(),
-		providerConfigUI:     newProviderConfigUI(),
-		workspaceManageUI:    newWorkspaceManageUI(),
-		transcriptRiseUI:     newTranscriptRiseUI(),
-		lastSessionSync:      newLastSessionSync(initLastSession),
-		find:                 newTranscriptFindUI(),
-		hosts:                myui.NewSignalFunc[[]client.Host](nil, nil),
-		planDismissed:        make(map[client.SessionKey]string),
-		planDismissRev:       myui.NewSignal(0),
-		hostFilter:           myui.NewSignal(""),
-		workspacesByH:        myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
-		sessionsByH:          myui.NewSignalFunc[map[string][]client.Session](nil, nil),
-		sidebarSessions:      make(map[client.SessionKey]*myui.Signal[sidebarSessionData]),
-		activeHost:           myui.NewSignal(""),
-		settingsHost:         myui.NewSignal(""),
-		draftWorkspaceID:     myui.NewSignal(""),
-		draftLocation:        myui.NewSignal(client.SessionLocation{}),
-		locationMenuOpen:     myui.NewSignal(false),
-		preparingLocation:    myui.NewSignal(false),
-		creatingSessions:     make(map[sessionCreationTarget]bool),
-		creatingRevision:     myui.NewSignal(0),
-		resolvingApprovals:   make(map[pendingApprovalKey]bool),
-		approvalRevision:     myui.NewSignal(0),
-		activeKey:            myui.NewSignal(client.SessionKey{}),
-		historyRevision:      myui.NewSignal(0),
-		homeDrafts:           make(map[string]*homeDraft),
-		activeSess:           myui.NewSignalFunc(client.Session{}, nil),
-		rows:                 myui.NewSignalFunc[[]*transcriptRow](nil, nil),
-		rowByID:              make(map[string]*transcriptRow),
-		loadEarlierRow:       &transcriptRow{id: "__load_earlier__"},
-		pendingThinkRow:      &transcriptRow{id: "__thinking_pending__"},
-		runwayRow:            &transcriptRow{id: "__send_runway__"},
-		turnObservedAt:       myui.NewSignal(time.Time{}),
-		hasMoreItems:         myui.NewSignal(false),
-		loadingEarlier:       myui.NewSignal(false),
-		diffs:                myui.NewSignalFunc[[]*diffEntry](nil, nil),
-		selectedDif:          myui.NewSignal(""),
-		diffLayout:           myui.NewSignal(initDiffLayout),
-		seenErrorSessions:    make(map[client.SessionKey]sessionErrorMark),
-		deletingSessions:     make(map[client.SessionKey]struct{}),
-		deletingRoots:        make(map[client.SessionKey]struct{}),
-		deletingSignal:       myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
-		stopping:             map[client.SessionKey]struct{}{},
-		stoppingSignal:       myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
-		draft:                myui.NewSignal(""),
-		provider:             myui.NewSignal(""),
-		model:                myui.NewSignal(""),
-		permission:           myui.NewSignal(initAppPrefs.DefaultPermission),
-		reasoningEffort:      myui.NewSignal(2.0), // High default matching Zeron
-		modelPickerTab:       myui.NewSignal(""),
-		modelSearchQuery:     myui.NewSignal(""),
-		paletteOpen:          myui.NewSignal(false),
-		paletteMode:          myui.NewSignal(0),
-		paletteQuery:         myui.NewSignal(""),
-		paletteScope:         myui.NewSignal(0),
-		settingsSearch:       myui.NewSignal(""),
-		sidebarOpen:          myui.NewSignal(true),
-		sidebarStore:         opts.SidebarStore,
-		sectionEditing:       myui.NewSignal(client.SidebarGroupKey{}),
-		sectionEditName:      myui.NewSignal(""),
-		sessionRenaming:      myui.NewSignal(client.SessionKey{}),
-		sessionRenameDraft:   myui.NewSignal(""),
-		sidebarPrefs:         myui.NewSignalFunc(initSidebarPrefs, nil),
-		activityRecentSig:    myui.NewSignal(initSidebarPrefs.Recent),
-		activityWorkingSig:   myui.NewSignal(initSidebarPrefs.WorkingShelf),
-		inspectorOpen:        myui.NewSignal(false),
-		inspectorExpanded:    myui.NewSignal(false),
-		inspectorTab:         myui.NewSignal(0),
-		settingsOpen:         myui.NewSignal(false),
-		settingsSection:      myui.NewSignal(0),
-		mobileInspector:      myui.NewSignal(false),
-		mobileSettings:       myui.NewSignal(false),
-		mobileShortcuts:      myui.NewSignal(false),
-		sidebarWidth:         myui.NewSignal(sidebarDefaultWidth),
-		inspectorWidth:       myui.NewSignal[float32](380),
-		panelListeners:       make(map[uint64]func(client.Event)),
-		panelSessions:        make(map[string]*panelSessionState),
-		githubAvatars:        make(map[string]githubBitmap),
-		router:               myui.NewRouter("/hosts"),
-		unseenSinceScroll:    myui.NewSignal(0),
-		bannerErr:            myui.NewSignal(""),
-		hostFilterOpen:       myui.NewSignal(false),
-		permMenuOpen:         myui.NewSignal(false),
-		modelMenuOpen:        myui.NewSignal(false),
-		pendingWebLink:       myui.NewSignal(webLinkConfirm{}),
-		archiveConfirm:       myui.NewSignal[*client.Session](nil),
-		deleteConfirm:        myui.NewSignal[*client.Session](nil),
-		light:                LightTheme(),
-		dark:                 DarkTheme(),
+		client:                    c,
+		compose:                   newComposerState(),
+		pictureStore:              opts.PictureStore,
+		thumbReads:                make(chan struct{}, thumbnailReads),
+		pickFiles:                 opts.PickFiles,
+		saveAttachment:            opts.SaveAttachment,
+		openAttachment:            opts.OpenAttachment,
+		revealPath:                opts.RevealPath,
+		openPath:                  opts.OpenPath,
+		pickDirectory:             opts.PickDirectory,
+		onThemeChange:             opts.OnThemeChange,
+		getLocalEnginePrefs:       opts.GetLocalEnginePrefs,
+		setLocalEnginePrefs:       opts.SetLocalEnginePrefs,
+		getInputPrefs:             opts.GetInputPrefs,
+		setInputPrefs:             opts.SetInputPrefs,
+		setLastSession:            opts.SetLastSession,
+		getAppPrefs:               opts.GetAppPrefs,
+		setAppPrefs:               opts.SetAppPrefs,
+		dataDir:                   opts.DataDir,
+		appVersion:                opts.AppVersion,
+		setAlwaysOnTopHook:        opts.SetAlwaysOnTop,
+		getOpenAtLoginHook:        opts.GetOpenAtLogin,
+		setOpenAtLoginHook:        opts.SetOpenAtLogin,
+		setKeepAwake:              opts.SetKeepAwake,
+		sendNotification:          opts.SendNotification,
+		isAppActive:               opts.IsAppActive,
+		setBadgeCount:             opts.SetBadgeCount,
+		startLocalEngine:          opts.StartLocalEngine,
+		stopLocalEngine:           opts.StopLocalEngine,
+		themeMode:                 myui.NewSignal(opts.Theme),
+		lang:                      myui.NewSignal(opts.Lang),
+		enterToSend:               myui.NewSignal(initInputPrefs.EnterToSend),
+		lastSavedEnterToSend:      initInputPrefs.EnterToSend,
+		localAutoStart:            myui.NewSignal(initEngPrefs.AutoStartOnLaunch),
+		localStopOnExit:           myui.NewSignal(initEngPrefs.StopOnExit),
+		localEngineBusy:           myui.NewSignal(false),
+		lastSavedEngPrefs:         initEngPrefs,
+		appPrefsUI:                newAppPrefsUI(initAppPrefs, initOpenAtLogin),
+		remotePairingUI:           newRemotePairingUI(),
+		hostSharingUI:             newHostSharingUI(),
+		providerConfigUI:          newProviderConfigUI(),
+		workspaceManageUI:         newWorkspaceManageUI(),
+		transcriptRiseUI:          newTranscriptRiseUI(),
+		lastSessionSync:           newLastSessionSync(initLastSession),
+		find:                      newTranscriptFindUI(),
+		hosts:                     myui.NewSignalFunc[[]client.Host](nil, nil),
+		planDismissed:             make(map[client.SessionKey]string),
+		planDismissRev:            myui.NewSignal(0),
+		worktreeSetupDismissed:    make(map[client.SessionKey]string),
+		worktreeSetupDismissRev:   myui.NewSignal(0),
+		hostFilter:                myui.NewSignal(""),
+		workspacesByH:             myui.NewSignalFunc[map[string][]client.Workspace](nil, nil),
+		sessionsByH:               myui.NewSignalFunc[map[string][]client.Session](nil, nil),
+		sidebarSessions:           make(map[client.SessionKey]*myui.Signal[sidebarSessionData]),
+		activeHost:                myui.NewSignal(""),
+		settingsHost:              myui.NewSignal(""),
+		settingsWorktreeProjectID: myui.NewSignal(""),
+		draftWorkspaceID:          myui.NewSignal(""),
+		draftLocation:             myui.NewSignal(client.SessionLocation{}),
+		locationMenuOpen:          myui.NewSignal(false),
+		preparingLocation:         myui.NewSignal(false),
+		creatingSessions:          make(map[sessionCreationTarget]bool),
+		creatingRevision:          myui.NewSignal(0),
+		resolvingApprovals:        make(map[pendingApprovalKey]bool),
+		approvalRevision:          myui.NewSignal(0),
+		activeKey:                 myui.NewSignal(client.SessionKey{}),
+		historyRevision:           myui.NewSignal(0),
+		homeDrafts:                make(map[string]*homeDraft),
+		activeSess:                myui.NewSignalFunc(client.Session{}, nil),
+		rows:                      myui.NewSignalFunc[[]*transcriptRow](nil, nil),
+		rowByID:                   make(map[string]*transcriptRow),
+		loadEarlierRow:            &transcriptRow{id: "__load_earlier__"},
+		pendingThinkRow:           &transcriptRow{id: "__thinking_pending__"},
+		runwayRow:                 &transcriptRow{id: "__send_runway__"},
+		turnObservedAt:            myui.NewSignal(time.Time{}),
+		hasMoreItems:              myui.NewSignal(false),
+		loadingEarlier:            myui.NewSignal(false),
+		diffs:                     myui.NewSignalFunc[[]*diffEntry](nil, nil),
+		selectedDif:               myui.NewSignal(""),
+		diffLayout:                myui.NewSignal(initDiffLayout),
+		seenErrorSessions:         make(map[client.SessionKey]sessionErrorMark),
+		deletingSessions:          make(map[client.SessionKey]struct{}),
+		deletingRoots:             make(map[client.SessionKey]struct{}),
+		deletingSignal:            myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
+		stopping:                  map[client.SessionKey]struct{}{},
+		stoppingSignal:            myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
+		draft:                     myui.NewSignal(""),
+		provider:                  myui.NewSignal(""),
+		model:                     myui.NewSignal(""),
+		permission:                myui.NewSignal(initAppPrefs.DefaultPermission),
+		reasoningEffort:           myui.NewSignal(2.0), // High default matching Zeron
+		modelPickerTab:            myui.NewSignal(""),
+		modelSearchQuery:          myui.NewSignal(""),
+		paletteOpen:               myui.NewSignal(false),
+		paletteMode:               myui.NewSignal(0),
+		paletteQuery:              myui.NewSignal(""),
+		paletteScope:              myui.NewSignal(0),
+		settingsSearch:            myui.NewSignal(""),
+		sidebarOpen:               myui.NewSignal(true),
+		sidebarStore:              opts.SidebarStore,
+		sectionEditing:            myui.NewSignal(client.SidebarGroupKey{}),
+		sectionEditName:           myui.NewSignal(""),
+		sessionRenaming:           myui.NewSignal(client.SessionKey{}),
+		sessionRenameDraft:        myui.NewSignal(""),
+		sidebarPrefs:              myui.NewSignalFunc(initSidebarPrefs, nil),
+		activityRecentSig:         myui.NewSignal(initSidebarPrefs.Recent),
+		activityWorkingSig:        myui.NewSignal(initSidebarPrefs.WorkingShelf),
+		inspectorOpen:             myui.NewSignal(false),
+		inspectorExpanded:         myui.NewSignal(false),
+		inspectorTab:              myui.NewSignal(0),
+		settingsOpen:              myui.NewSignal(false),
+		settingsSection:           myui.NewSignal(0),
+		mobileInspector:           myui.NewSignal(false),
+		mobileSettings:            myui.NewSignal(false),
+		mobileShortcuts:           myui.NewSignal(false),
+		sidebarWidth:              myui.NewSignal(sidebarDefaultWidth),
+		inspectorWidth:            myui.NewSignal[float32](380),
+		panelListeners:            make(map[uint64]func(client.Event)),
+		panelSessions:             make(map[string]*panelSessionState),
+		githubAvatars:             make(map[string]githubBitmap),
+		router:                    myui.NewRouter("/hosts"),
+		unseenSinceScroll:         myui.NewSignal(0),
+		bannerErr:                 myui.NewSignal(""),
+		hostFilterOpen:            myui.NewSignal(false),
+		permMenuOpen:              myui.NewSignal(false),
+		modelMenuOpen:             myui.NewSignal(false),
+		pendingWebLink:            myui.NewSignal(webLinkConfirm{}),
+		archiveConfirm:            myui.NewSignal[*client.Session](nil),
+		deleteConfirm:             myui.NewSignal[*client.Session](nil),
+		light:                     LightTheme(),
+		dark:                      DarkTheme(),
 	}
 
 	a.pendingApprovalMemo = myui.NewMemo(a.computePendingApproval)

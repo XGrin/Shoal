@@ -244,6 +244,109 @@ func (c *EngineClient) RunWorktreeCleanup(ctx context.Context, hostID string) (W
 	}, nil
 }
 
+func mergeWorktreeSetup(existing, incoming *protocol.WorktreeSetup) *protocol.WorktreeSetup {
+	if incoming == nil {
+		return existing.Clone()
+	}
+	if existing != nil && incoming.Revision < existing.Revision {
+		return existing.Clone()
+	}
+	return incoming.Clone()
+}
+
+func (c *EngineClient) WorkspaceWorktreeSettings(ctx context.Context, hostID, workspaceID string) (protocol.WorkspaceWorktreeSettingsResult, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return protocol.WorkspaceWorktreeSettingsResult{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var out protocol.WorkspaceWorktreeSettingsResult
+	if err := rpc.Call(callCtx, protocol.MethodWorkspaceWorktreeSettingsGet, protocol.WorkspaceWorktreeSettingsGetParams{
+		WorkspaceID: workspaceID,
+	}, &out); err != nil {
+		return protocol.WorkspaceWorktreeSettingsResult{}, mapRPCError(err)
+	}
+	return out, nil
+}
+
+func (c *EngineClient) SetWorkspaceWorktreeSettings(ctx context.Context, hostID, workspaceID string, settings protocol.WorkspaceWorktreeSettings) (protocol.WorkspaceWorktreeSettingsResult, error) {
+	rpc, err := c.connectedRPC(hostID)
+	if err != nil {
+		return protocol.WorkspaceWorktreeSettingsResult{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var out protocol.WorkspaceWorktreeSettingsResult
+	if err := rpc.Call(callCtx, protocol.MethodWorkspaceWorktreeSettingsSet, protocol.WorkspaceWorktreeSettingsSetParams{
+		WorkspaceID: workspaceID,
+		Settings:    settings,
+	}, &out); err != nil {
+		return protocol.WorkspaceWorktreeSettingsResult{}, mapRPCError(err)
+	}
+	c.mu.Lock()
+	if hc, ok := c.hosts[hostID]; ok {
+		if ws, exists := hc.workspaces[workspaceID]; exists {
+			ws.DefaultWorktreeMode = out.Settings.DefaultWorkspace
+			hc.workspaces[workspaceID] = ws
+		}
+	}
+	c.mu.Unlock()
+	return out, nil
+}
+
+func (c *EngineClient) RetryWorktreeSetup(ctx context.Context, key SessionKey) (protocol.WorktreeSetup, error) {
+	rpc, err := c.connectedRPC(key.HostID)
+	if err != nil {
+		return protocol.WorktreeSetup{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var out protocol.WorktreeSetup
+	if err := rpc.Call(callCtx, protocol.MethodWorktreeSetupRetry, protocol.WorktreeSetupActionParams{
+		SessionID: key.SessionID,
+	}, &out); err != nil {
+		return protocol.WorktreeSetup{}, mapRPCError(err)
+	}
+	c.applyWorktreeSetupResult(key, out)
+	return out, nil
+}
+
+func (c *EngineClient) SkipWorktreeSetup(ctx context.Context, key SessionKey) (protocol.WorktreeSetup, error) {
+	rpc, err := c.connectedRPC(key.HostID)
+	if err != nil {
+		return protocol.WorktreeSetup{}, err
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
+	defer cancel()
+	var out protocol.WorktreeSetup
+	if err := rpc.Call(callCtx, protocol.MethodWorktreeSetupSkip, protocol.WorktreeSetupActionParams{
+		SessionID: key.SessionID,
+	}, &out); err != nil {
+		return protocol.WorktreeSetup{}, mapRPCError(err)
+	}
+	c.applyWorktreeSetupResult(key, out)
+	return out, nil
+}
+
+func (c *EngineClient) applyWorktreeSetupResult(key SessionKey, setup protocol.WorktreeSetup) {
+	c.mu.Lock()
+	var sCopy *Session
+	if hc, ok := c.hosts[key.HostID]; ok {
+		if sc, ok := hc.sessions[key.SessionID]; ok {
+			sc.session.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, &setup)
+			cp := sc.session
+			cp.Plan = sc.session.Plan.Clone()
+			cp.WorktreeSetup = sc.session.WorktreeSetup.Clone()
+			sCopy = &cp
+		}
+	}
+	c.mu.Unlock()
+	if sCopy != nil {
+		c.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: sCopy})
+	}
+}
+
 func (c *EngineClient) replaceWorkspacesLocked(hc *hostConn, list []protocol.Workspace) {
 	hc.workspaces = make(map[string]Workspace, len(list))
 	hc.workspaceOrder = make([]string, 0, len(list))

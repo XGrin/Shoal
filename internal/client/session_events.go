@@ -141,6 +141,27 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 	if !ok || hc.rpc != rpc {
 		return nil, false
 	}
+	if ev.Kind == protocol.EventWorktreeSetupUpdated {
+		var setup protocol.WorktreeSetup
+		if json.Unmarshal(ev.Payload, &setup) != nil || setup.SessionID == "" {
+			return nil, false
+		}
+		sc, ok := hc.sessions[setup.SessionID]
+		if !ok {
+			return nil, false
+		}
+		if sc.session.WorktreeSetup != nil && setup.Revision < sc.session.WorktreeSetup.Revision {
+			return nil, false
+		}
+		sc.session.WorktreeSetup = setup.Clone()
+		if setup.Branch != "" {
+			sc.session.Branch = setup.Branch
+		}
+		sCopy := sc.session
+		sCopy.Plan = sc.session.Plan.Clone()
+		sCopy.WorktreeSetup = sc.session.WorktreeSetup.Clone()
+		return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: setup.SessionID, Session: &sCopy}}, false
+	}
 	// Session summaries carry host-wide metadata updates without advancing lastAppliedSeq,
 	// so subscribed transcript streams keep strict causal ordering for lifecycle & item events.
 	if ev.Kind == protocol.EventSessionSummary {
@@ -195,11 +216,13 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		sc.session.ReasoningEffort = ps.ReasoningEffort
 		sc.session.Branch = ps.Branch
 		sc.session.Usage = ps.Usage
+		sc.session.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, ps.WorktreeSetup)
 		if ps.UpdatedAt.After(sc.session.UpdatedAt) {
 			sc.session.UpdatedAt = ps.UpdatedAt
 			sc.session.ElapsedLabel = formatElapsed(ps.UpdatedAt)
 		}
 		copy := sc.session
+		copy.WorktreeSetup = sc.session.WorktreeSetup.Clone()
 		return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: ps.ID, Session: &copy}}, false
 	}
 	if ev.Kind == protocol.EventReadThrough {
@@ -580,6 +603,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				updated.Draft = sc.session.Draft
 				updated.TurnTimings = sc.session.TurnTimings
 				updated.Plan = sc.session.Plan.Clone()
+				updated.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, updated.WorktreeSetup)
 				if sc.failedSeq > 0 && updated.State == SessionIdle {
 					if ev.Seq > sc.failedUpTo {
 						sc.failedUpTo = ev.Seq

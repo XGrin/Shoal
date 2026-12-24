@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -159,6 +160,19 @@ func Hangup(pid int) error {
 // closing the pseudoconsole and killing the process.
 func KillGroup(pid int) error {
 	return errors.New("kill group is not supported on windows")
+}
+
+// ShellCommand builds a cmd.exe command that executes script verbatim.
+// Passing script as an argv element lets Go's syscall.EscapeArg rewrite inner
+// double quotes to \", which cmd.exe treats as a literal backslash rather than
+// an escape; /S /C "<script>" via SysProcAttr.CmdLine strips only the outer
+// quotes and leaves inner quotes intact.
+func ShellCommand(script string) *exec.Cmd {
+	cmd := exec.Command("cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: `cmd.exe /S /C "` + script + `"`,
+	}
+	return cmd
 }
 
 // PollableDup is a Unix-only helper for restoring netpoller-managed PTY I/O.

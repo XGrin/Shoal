@@ -747,6 +747,23 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				}
 				wrap.Children(func() {
 					a.userMessageBody(r)
+					myui.Dynamic(func() {
+						sess := a.activeSess.Get()
+						if !worktreeSetupBlockingTurn(sess) || (sess.ActiveTurnID != "" && r.turnID != "" && r.turnID != sess.ActiveTurnID) {
+							return
+						}
+						lang := a.lang.Get()
+						capText := wtSetupWaitBubbleCap[lang]
+						if worktreeSetupFailed(sess) {
+							capText = wtSetupUnsentBubbleCap[lang]
+						}
+						myui.Row().Style(
+							s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End),
+							s.Padding(4, 2, 0, 0),
+						).Children(func() {
+							myui.Text(capText).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true))
+						})
+					})
 					a.renderMessageActionStrip(r, true, hovered, nil, mode)
 				})
 

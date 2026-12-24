@@ -214,6 +214,18 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 	unpin := e.pinWorktreePath(dir)
 	defer unpin()
 	branch := "shoal/" + name
+	if params.ParentSessionID == "" {
+		if cfg := e.loadWorkspaceWorktreeSettings(workspace.ID); cfg.BranchTemplate != "" {
+			hint := strings.TrimSpace(params.BranchHint)
+			if hint == "" {
+				hint = params.Title
+			}
+			candidate := protocol.ExpandBranchTemplate(cfg.BranchTemplate, hint, name)
+			if candidate != "" {
+				branch = e.uniqueLocalBranch(ctx, workspace.RootPath, candidate, name)
+			}
+		}
+	}
 	var args []string
 	var gitSafetyFlags []string
 	if params.ParentSessionID != "" {
@@ -269,6 +281,42 @@ func (e *Engine) createSessionAt(params protocol.SessionCreateParams, sharedScra
 		return protocol.Session{}, nil, err
 	}
 	return session, cleanupWorktree, nil
+}
+
+func (e *Engine) uniqueLocalBranch(ctx context.Context, repoRoot, candidate, fallbackID string) string {
+	exists := func(name string) bool {
+		return exec.CommandContext(ctx, "git", "-C", repoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+name).Run() == nil
+	}
+	if !exists(candidate) {
+		return candidate
+	}
+	short := fallbackID
+	if len(short) > 4 {
+		short = short[:4]
+	}
+	suffixed := candidate + "-" + short
+	if !exists(suffixed) {
+		return suffixed
+	}
+	return "shoal/" + fallbackID
+}
+
+func (e *Engine) resolveWorktreeBaseLabel(workspaceID, worktreeBase string) string {
+	if b, ok := strings.CutPrefix(worktreeBase, "refs/heads/"); ok && b != "" {
+		return b
+	}
+	if worktreeBase != "" {
+		if len(worktreeBase) > 8 {
+			return worktreeBase[:8]
+		}
+		return worktreeBase
+	}
+	if ws, err := e.store.GetWorkspace(workspaceID); err == nil {
+		if b := e.withBranch(protocol.Session{CWD: ws.RootPath}).Branch; b != "" {
+			return b
+		}
+	}
+	return "HEAD"
 }
 
 func (e *Engine) ensureSessionScratchDir(sessionID string) (string, error) {

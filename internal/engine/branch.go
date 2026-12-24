@@ -57,6 +57,7 @@ func (e *Engine) withBranch(sess protocol.Session) protocol.Session {
 
 func (e *Engine) withWorkspaceBranch(ws protocol.Workspace) protocol.Workspace {
 	ws.Branch = e.withBranch(protocol.Session{CWD: ws.RootPath}).Branch
+	ws.DefaultWorktreeMode = e.loadWorkspaceWorktreeSettings(ws.ID).DefaultWorkspace
 	return ws
 }
 
@@ -90,6 +91,7 @@ func (e *Engine) fillBranches(sessions []protocol.Session) {
 	heads := map[string]string{}
 	read := map[string]string{}
 	for i := range sessions {
+		sessions[i].WorktreeSetup = e.sessionWorktreeSetup(sessions[i].ID)
 		dir := sessions[i].CWD
 		if dir == "" {
 			root, known := roots[sessions[i].WorkspaceID]

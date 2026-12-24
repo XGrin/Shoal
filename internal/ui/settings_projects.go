@@ -340,6 +340,13 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 					a.renameProjectDraft.Set(ws.Name)
 					a.renamingProjectKey.Set(key)
 				})
+				if _, hasSetup := a.client.(client.WorktreeSetupManager); hasSetup {
+					add(wtProjMenuOpenSettings[lang], icWorktree, func() {
+						a.settingsHost.Set(h.ID)
+						a.settingsWorktreeProjectID.Set(ws.ID)
+						a.visitSettings(settingsSecWorktrees)
+					})
+				}
 				// A decided project changes its mind here; an undecided one is asked
 				// when its next Pi conversation starts.
 				switch ws.PiTrust {

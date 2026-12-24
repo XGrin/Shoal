@@ -926,6 +926,74 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendResult(reqID, res)
 		})
 
+	case protocol.MethodWorkspaceWorktreeSettingsGet:
+		var p protocol.WorkspaceWorktreeSettingsGetParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.WorkspaceID) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid workspace.worktree_settings.get params")
+			return
+		}
+		reqID := req.ID
+		wsID := p.WorkspaceID
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.WorkspaceWorktreeSettings(wsID)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
+
+	case protocol.MethodWorkspaceWorktreeSettingsSet:
+		var p protocol.WorkspaceWorktreeSettingsSetParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.WorkspaceID) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid workspace.worktree_settings.set params")
+			return
+		}
+		reqID := req.ID
+		params := p
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.SetWorkspaceWorktreeSettings(params)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
+
+	case protocol.MethodWorktreeSetupRetry:
+		var p protocol.WorktreeSetupActionParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.SessionID) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.worktree_setup.retry params")
+			return
+		}
+		reqID := req.ID
+		sessID := p.SessionID
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.RetryWorktreeSetup(sessID)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
+
+	case protocol.MethodWorktreeSetupSkip:
+		var p protocol.WorktreeSetupActionParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.SessionID) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.worktree_setup.skip params")
+			return
+		}
+		reqID := req.ID
+		sessID := p.SessionID
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.SkipWorktreeSetup(sessID)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
+
 	case protocol.MethodWorkspaceFolders:
 		var q *protocol.FolderQuery
 		if json.Unmarshal(req.Params, &q) != nil || q == nil || len(q.After) > 4096 {

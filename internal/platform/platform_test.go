@@ -1,7 +1,9 @@
 package platform
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -114,4 +116,26 @@ func TestManagedProcessShutdownKillsTree(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("grandchild pid %d survived managed process group shutdown", childPID)
+}
+
+func TestShellCommandPreservesDoubleQuotes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dir with spaces")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	gate := filepath.Join(dir, "ready.flag")
+	script := `test -f "` + gate + `" || (echo "missing" >&2; exit 7)`
+	if runtime.GOOS == "windows" {
+		script = `if not exist "` + gate + `" (echo missing 1>&2 & exit /b 7)`
+	}
+
+	if err := ShellCommand(script).Run(); err == nil {
+		t.Fatalf("expected ShellCommand to fail before gate exists")
+	}
+	if err := os.WriteFile(gate, []byte("ok"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if out, err := ShellCommand(script).CombinedOutput(); err != nil {
+		t.Fatalf("expected ShellCommand to succeed once gate exists: %v\n%s", err, out)
+	}
 }
