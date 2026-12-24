@@ -838,6 +838,18 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	return nil
 }
 
+// Steer sends a Pi RPC steer command for the active turn.
+//
+// Pi's RPC steer handler calls _queueSteer without rejecting non-streaming state:
+// once Pi acknowledges the steer RPC with success, the message is queued and any
+// steer not consumed before agent_end is drained at the start of the next run by
+// pi-agent-core (agent-loop.js "Check for steering messages at start"). Returning
+// SteerInjected unconditionally on RPC success prevents the Engine/UI from
+// re-sending the same text via turn.start.
+//
+// Errors returned by Pi's steer RPC come from non-queueable extension commands or
+// input handler failures, so they are surfaced directly unless the tracked turn
+// has already ended (!stillActive).
 func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness.SteerOutcome, error) {
 	s.mu.Lock()
 	if !s.turnActive || s.closed || s.cancelRequested {
@@ -867,7 +879,7 @@ func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness
 		}
 		stillActive := s.turnActive && !s.closed && s.turnSeq == turnSeq
 		s.mu.Unlock()
-		if !stillActive || isPiTurnEndedSteerErr(err) {
+		if !stillActive {
 			return harness.SteerPromptRequired, nil
 		}
 		return "", s.wrapErr("pi steer", err)
@@ -876,17 +888,6 @@ func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness
 	// Once Pi acknowledges the steer RPC with success, the steer has been accepted
 	// even if agent_end races ahead and clears turnActive before this goroutine resumes.
 	return harness.SteerInjected, nil
-}
-
-func isPiTurnEndedSteerErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not streaming") ||
-		strings.Contains(msg, "no active") ||
-		strings.Contains(msg, "not running") ||
-		strings.Contains(msg, "idle")
 }
 
 func (s *session) Cancel(ctx context.Context) error {

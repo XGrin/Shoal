@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1104,6 +1105,26 @@ func (a *App) sendQueuedNow(id uint64) {
 			a.postUI(func() {
 				a.compose.clearSteering(key, opts.RequestID)
 				if err != nil {
+					if errors.Is(err, client.ErrSteerUnavailable) {
+						// Active turn exists in Engine store, but cannot accept a mid-turn steer
+						// right now (e.g. provider subprocess initializing or turn already cancelling).
+						// Fall back to cancel-and-resend so the queued message is not stuck.
+						current := a.compose.queues[key]
+						curIdx := slices.IndexFunc(current, func(x queuedMessage) bool { return x.id == id })
+						if curIdx >= 0 && current[curIdx].opts.RequestID == opts.RequestID {
+							if curIdx > 0 {
+								current = slices.Insert(slices.Delete(slices.Clone(current), curIdx, curIdx+1), 0, current[curIdx])
+								a.compose.setQueue(key, current)
+							}
+							a.compose.setWaiting(key, queueInterrupting)
+							if snap, ok := a.sessionSnapshot(key); ok && !turnRunning(snap.State) {
+								a.advanceQueue(snap)
+							} else {
+								a.cancelTurnForKey(key)
+							}
+						}
+						return
+					}
 					a.setClientErr(err)
 					return
 				}

@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,24 @@ import (
 	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
 )
+
+func TestIsCodexTurnEndedSteerErr(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{errors.New("expected active turn id `turn-1` but found `turn-2` (code -32600)"), true},
+		{errors.New("no active turn to steer (code -32600)"), true},
+		{errors.New("no active turn to steer (code -32603)"), false},
+		{errors.New("invalid params (code -32600)"), false},
+		{nil, false},
+	}
+	for _, tc := range cases {
+		if got := isCodexTurnEndedSteerErr(tc.err); got != tc.want {
+			t.Fatalf("isCodexTurnEndedSteerErr(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
 
 func TestCodexSteer(t *testing.T) {
 	ad := fakeCodexAdapter(t)

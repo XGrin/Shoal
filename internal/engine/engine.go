@@ -41,6 +41,7 @@ var (
 	ErrPermissionMode      = errors.New("permission mode is unsupported by the selected Agent")
 	ErrNoActiveTurn        = errors.New("session has no active turn")
 	ErrSteerUnsupported    = errors.New("provider does not support mid-turn steering")
+	ErrSteerUnavailable    = errors.New("active turn is temporarily unavailable for mid-turn steering")
 	ErrWorkspaceRemoved    = storage.ErrWorkspaceRemoved
 )
 

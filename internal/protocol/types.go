@@ -82,6 +82,11 @@ const (
 	// ErrCodeWorktreeNotInTree: the worktree a delete named is not one of the session
 	// tree's, as the Engine sees it; nothing was changed.
 	ErrCodeWorktreeNotInTree = -32014
+	// ErrCodeSteerUnavailable: the session still has an active turn, but it cannot
+	// accept a mid-turn steer right now (for example, while the provider subprocess
+	// is still initializing or the turn is already cancelling). Callers can fall
+	// back to cancel-and-resend instead of calling turn.start immediately.
+	ErrCodeSteerUnavailable = -32015
 )
 
 // RPCMessage is a JSON-RPC 2.0 envelope (request, response, or notification).

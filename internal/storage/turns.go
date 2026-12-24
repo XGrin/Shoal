@@ -339,13 +339,16 @@ func (s *Store) LookupSteerDedup(clientID string, params protocol.TurnSteerParam
 }
 
 // AppendSteerMessageTx persists a steered user message under the session's active
-// turn, stores any attachments at the next available positions on that turn, emits
-// message.created, and honors request_id idempotency. If the session no longer has
-// an active turn, it returns outcome="prompt_required" without writing request_dedup
-// so the caller can fall back to turn.start with the same request_id.
+// turn (or targetTurnID when the provider already acknowledged injection and the
+// turn completed before this transaction ran), stores any attachments at the next
+// available positions on that turn, emits message.created, and honors request_id
+// idempotency. If targetTurnID is empty and the session has no active turn, it
+// returns outcome="prompt_required" without writing request_dedup so the caller
+// can fall back to turn.start with the same request_id.
 func (s *Store) AppendSteerMessageTx(
 	clientID string,
 	params protocol.TurnSteerParams,
+	targetTurnID string,
 ) (res protocol.TurnSteerResult, ev protocol.SessionEvent, duplicate bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -381,7 +384,11 @@ func (s *Store) AppendSteerMessageTx(
 	if err != nil {
 		return res, ev, false, err
 	}
-	if sess.ActiveTurnID == "" {
+	turnID := sess.ActiveTurnID
+	if turnID == "" {
+		turnID = targetTurnID
+	}
+	if turnID == "" {
 		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, ev, false, nil
 	}
 
@@ -390,18 +397,18 @@ func (s *Store) AppendSteerMessageTx(
 
 	var basePos int
 	if len(params.Input.Attachments) > 0 {
-		if err := tx.QueryRow(`SELECT COALESCE(MAX(position), -1) + 1 FROM attachments WHERE turn_id = ?`, sess.ActiveTurnID).Scan(&basePos); err != nil {
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(position), -1) + 1 FROM attachments WHERE turn_id = ?`, turnID).Scan(&basePos); err != nil {
 			return res, ev, false, err
 		}
 		for i, file := range params.Input.Attachments {
 			pos := basePos + i
 			if _, err := tx.Exec(`INSERT INTO attachments(turn_id, position, name, mime, size) VALUES (?, ?, ?, ?, ?)`,
-				sess.ActiveTurnID, pos, file.Name, file.MIME, len(file.Data)); err != nil {
+				turnID, pos, file.Name, file.MIME, len(file.Data)); err != nil {
 				return res, ev, false, err
 			}
 			part := 0
 			for data := range slices.Chunk(file.Data, attachmentPartSize) {
-				if _, err := tx.Exec("INSERT INTO attachment_chunks(turn_id,position,part,data) VALUES(?,?,?,?)", sess.ActiveTurnID, pos, part, data); err != nil {
+				if _, err := tx.Exec("INSERT INTO attachment_chunks(turn_id,position,part,data) VALUES(?,?,?,?)", turnID, pos, part, data); err != nil {
 					return res, ev, false, err
 				}
 				part++
@@ -416,7 +423,7 @@ func (s *Store) AppendSteerMessageTx(
 	userItem := protocol.Item{
 		ID:        "item-" + uuid.NewString()[:8],
 		SessionID: sess.ID,
-		TurnID:    sess.ActiveTurnID,
+		TurnID:    turnID,
 		Kind:      protocol.ItemUserMessage,
 		Status:    "completed",
 		Payload:   msgPayload,
@@ -429,13 +436,13 @@ func (s *Store) AppendSteerMessageTx(
 	if _, err := tx.Exec(`UPDATE sessions SET updated_at = ? WHERE id = ?`, nowMS, sess.ID); err != nil {
 		return res, ev, false, err
 	}
-	ev, err = appendEventTx(tx, sess.ID, sess.ActiveTurnID, userItem.ID, protocol.EventMessageCreated, marshalItem(userItem), now)
+	ev, err = appendEventTx(tx, sess.ID, turnID, userItem.ID, protocol.EventMessageCreated, marshalItem(userItem), now)
 	if err != nil {
 		return res, ev, false, err
 	}
 
 	res = protocol.TurnSteerResult{
-		TurnID:  sess.ActiveTurnID,
+		TurnID:  turnID,
 		Outcome: protocol.SteerOutcomeInjected,
 		LastSeq: ev.Seq,
 	}

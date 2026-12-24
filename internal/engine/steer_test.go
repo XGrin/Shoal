@@ -15,10 +15,12 @@ import (
 )
 
 type steerableTestAdapter struct {
-	provider  protocol.Provider
-	steerable bool
-	mu        sync.Mutex
-	sess      *steerableTestSession
+	provider   protocol.Provider
+	steerable  bool
+	startBlock chan struct{}
+	startHit   chan struct{}
+	mu         sync.Mutex
+	sess       *steerableTestSession
 }
 
 func (a *steerableTestAdapter) Provider() protocol.Provider { return a.provider }
@@ -32,7 +34,20 @@ func (a *steerableTestAdapter) Capabilities() protocol.Capabilities {
 		PermissionModes: []protocol.PermissionMode{protocol.PermAsk, protocol.PermWorkspaceWrite},
 	}
 }
-func (a *steerableTestAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Session, error) {
+func (a *steerableTestAdapter) Start(ctx context.Context, _ harness.StartOptions) (harness.Session, error) {
+	if a.startHit != nil {
+		select {
+		case a.startHit <- struct{}{}:
+		default:
+		}
+	}
+	if a.startBlock != nil {
+		select {
+		case <-a.startBlock:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	s := &steerableTestSession{
 		events:  make(chan harness.Event, 16),
 		promptC: make(chan harness.PromptInput, 4),
@@ -233,17 +248,52 @@ running:
 		}
 	}
 
-	// When provider returns SteerPromptRequired, Engine returns prompt_required.
+	// When provider returns SteerPromptRequired while the store still has an active
+	// turn, Engine returns ErrSteerUnavailable (not prompt_required) so callers do
+	// not immediately hit ErrSessionBusy on turn.start.
 	codexAd.sess.mu.Lock()
 	codexAd.sess.outcome = harness.SteerPromptRequired
 	codexAd.sess.mu.Unlock()
-	raceRes, err := eng.SteerTurn(ctx, "client-1", protocol.TurnSteerParams{
+	if _, err := eng.SteerTurn(ctx, "client-1", protocol.TurnSteerParams{
 		SessionID: sess.ID,
 		RequestID: "req-steer-race",
 		Input:     protocol.TurnInput{Text: "late steer"},
+	}); !errors.Is(err, ErrSteerUnavailable) {
+		t.Fatalf("SteerTurn(provider prompt_required while store active) error = %v, want ErrSteerUnavailable", err)
+	}
+
+	// When CancelTurn has been requested while the turn is still active in store,
+	// SteerTurn must return ErrSteerUnavailable rather than prompt_required.
+	if _, err := eng.CancelTurn(ctx, sess.ID, ""); err != nil {
+		t.Fatalf("CancelTurn: %v", err)
+	}
+	if _, err := eng.SteerTurn(ctx, "client-1", protocol.TurnSteerParams{
+		SessionID: sess.ID,
+		RequestID: "req-steer-cancelling",
+		Input:     protocol.TurnInput{Text: "steer during cancel"},
+	}); !errors.Is(err, ErrSteerUnavailable) {
+		t.Fatalf("SteerTurn(cancelling) error = %v, want ErrSteerUnavailable", err)
+	}
+	// Once the turn actually finishes in store, SteerTurn returns prompt_required.
+	codexAd.sess.events <- harness.Event{Kind: harness.EventTurnCancelled}
+	idleDeadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, err := eng.store.GetSession(sess.ID)
+		if err == nil && cur.ActiveTurnID == "" {
+			break
+		}
+		if time.Now().After(idleDeadline) {
+			t.Fatal("timed out waiting for turn cancellation to commit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	afterCancelRes, err := eng.SteerTurn(ctx, "client-1", protocol.TurnSteerParams{
+		SessionID: sess.ID,
+		RequestID: "req-steer-cancelling",
+		Input:     protocol.TurnInput{Text: "steer after cancel"},
 	})
-	if err != nil || raceRes.Outcome != protocol.SteerOutcomePromptRequired {
-		t.Fatalf("SteerTurn(race) = (%+v, %v), want prompt_required", raceRes, err)
+	if err != nil || afterCancelRes.Outcome != protocol.SteerOutcomePromptRequired {
+		t.Fatalf("SteerTurn(after cancel) = (%+v, %v), want prompt_required", afterCancelRes, err)
 	}
 
 	// Non-steerable provider (ACP) returns ErrSteerUnsupported.
@@ -283,5 +333,71 @@ acpRunning:
 		Input:     protocol.TurnInput{Text: "try steer"},
 	}); !errors.Is(err, ErrSteerUnsupported) {
 		t.Fatalf("SteerTurn(ACP) error = %v, want ErrSteerUnsupported", err)
+	}
+}
+
+func TestSteerTurnDuringProviderInitReturnsUnavailable(t *testing.T) {
+	codexAd := &steerableTestAdapter{
+		provider:   protocol.ProviderCodex,
+		steerable:  true,
+		startBlock: make(chan struct{}),
+		startHit:   make(chan struct{}, 1),
+	}
+	eng, err := Open(Config{
+		DataDir:  t.TempDir(),
+		Adapters: []harness.Adapter{codexAd},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() {
+		select {
+		case <-codexAd.startBlock:
+		default:
+			close(codexAd.startBlock)
+		}
+		_ = eng.Close()
+	}()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "repo", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := eng.StartTurn(ctx, "client-1", protocol.TurnStartParams{
+		SessionID: sess.ID,
+		RequestID: "req-init-start",
+		Input:     protocol.TurnInput{Text: "cold start prompt"},
+	}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	select {
+	case <-codexAd.startHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for provider Start to block")
+	}
+
+	// While provider Start is still initializing, SteerTurn must return
+	// ErrSteerUnavailable (not ErrSteerUnsupported) so UI falls back to cancel-and-resend.
+	_, err = eng.SteerTurn(ctx, "client-1", protocol.TurnSteerParams{
+		SessionID: sess.ID,
+		RequestID: "req-init-steer",
+		Input:     protocol.TurnInput{Text: "steer during cold start"},
+	})
+	if !errors.Is(err, ErrSteerUnavailable) {
+		t.Fatalf("SteerTurn(during provider init) error = %v, want ErrSteerUnavailable", err)
+	}
+	if errors.Is(err, ErrSteerUnsupported) {
+		t.Fatalf("SteerTurn(during provider init) must not return ErrSteerUnsupported: %v", err)
 	}
 }

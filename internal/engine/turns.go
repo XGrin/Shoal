@@ -141,22 +141,42 @@ func (e *Engine) StartTurn(_ context.Context, clientID string, params protocol.T
 	if sideNote := e.sideParentSessionPrompt(sess, provider); sideNote != "" {
 		prompt.Text += sideNote
 	}
-	if refNote := e.referencedSessionsPrompt(params.SessionID, provider, params.Input.Text); refNote != "" {
+	e.populatePromptAttachments(&prompt, params.SessionID, provider, params.Input, fileNote)
+	e.launchTurn(res, events, prompt)
+	return res, nil
+}
+
+func (e *Engine) populatePromptAttachments(prompt *harness.PromptInput, sessionID string, provider protocol.Provider, input protocol.TurnInput, fileNote string) {
+	if refNote := e.referencedSessionsPrompt(sessionID, provider, input.Text); refNote != "" {
 		prompt.Text += refNote
 	}
-	for _, f := range params.Input.Attachments {
+	for _, f := range input.Attachments {
 		if strings.HasPrefix(f.MIME, "image/") {
 			prompt.Images = append(prompt.Images, f)
 		}
 	}
 	prompt.Text += fileNote
-	e.launchTurn(res, events, prompt)
-	return res, nil
 }
 
 // SteerTurn injects follow-up user input into a session's active turn without
-// cancelling in-flight provider work. If no active turn remains, it returns
-// outcome="prompt_required" so the caller can fall back to turn.start cleanly.
+// cancelling in-flight provider work.
+//
+// Outcome semantics:
+//   - outcome="injected": provider accepted the steer and the user message was
+//     persisted under the turn.
+//   - outcome="prompt_required": the store confirmed the session has no active
+//     turn (ActiveTurnID == ""), so callers may immediately fall back to
+//     turn.start with the same request_id.
+//   - ErrSteerUnavailable: the store still has an active turn, but the turn
+//     cannot accept a mid-turn steer right now (for example, while the provider
+//     subprocess is still initializing or the turn is already cancelling);
+//     callers can fall back to cancel-and-resend.
+//   - ErrSteerUnsupported: the session's provider does not support steering.
+//
+// Note on idempotency: LookupSteerDedup is a pre-check before calling the
+// provider RPC; at-most-once provider injection relies on caller single-flighting
+// per session (e.g. the UI's isSteering guard), while AppendSteerMessageTx
+// enforces storage and event deduplication.
 func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol.TurnSteerParams) (protocol.TurnSteerResult, error) {
 	if err := protocol.ValidateAttachments(params.Input.Attachments); err != nil {
 		return protocol.TurnSteerResult{}, err
@@ -173,6 +193,8 @@ func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol
 	e.admitMu.Unlock()
 	defer e.admitWG.Done()
 
+	// Pre-check dedup before invoking the provider RPC (at-most-once provider
+	// injection relies on caller single-flighting per session).
 	if res, dup, err := e.store.LookupSteerDedup(clientID, params); err != nil {
 		return protocol.TurnSteerResult{}, err
 	} else if dup {
@@ -194,7 +216,10 @@ func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol
 		if latest, gerr := e.store.GetSession(params.SessionID); gerr == nil && latest.ActiveTurnID == "" {
 			return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
 		}
-		return protocol.TurnSteerResult{}, fmt.Errorf("%w: session has no live steerable runtime", ErrSteerUnsupported)
+		if ad := e.adapters[sess.Provider]; ad == nil || !ad.Capabilities().Steering {
+			return protocol.TurnSteerResult{}, fmt.Errorf("%w: %s", ErrSteerUnsupported, sess.Provider)
+		}
+		return protocol.TurnSteerResult{}, fmt.Errorf("%w: provider runtime is still initializing", ErrSteerUnavailable)
 	}
 
 	ls.mu.Lock()
@@ -205,7 +230,10 @@ func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol
 	ls.mu.Unlock()
 
 	if activeTurnID == "" || ps == nil || cancelRequested {
-		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+		if latest, gerr := e.store.GetSession(params.SessionID); gerr == nil && latest.ActiveTurnID == "" {
+			return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+		}
+		return protocol.TurnSteerResult{}, ErrSteerUnavailable
 	}
 	steerable, ok := ps.(harness.SteerableSession)
 	if !ok {
@@ -220,15 +248,7 @@ func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol
 		TurnID: activeTurnID,
 		Text:   params.Input.Text,
 	}
-	if refNote := e.referencedSessionsPrompt(params.SessionID, provider, params.Input.Text); refNote != "" {
-		prompt.Text += refNote
-	}
-	for _, f := range params.Input.Attachments {
-		if strings.HasPrefix(f.MIME, "image/") {
-			prompt.Images = append(prompt.Images, f)
-		}
-	}
-	prompt.Text += fileNote
+	e.populatePromptAttachments(&prompt, params.SessionID, provider, params.Input, fileNote)
 
 	outcome, err := steerable.Steer(ctx, prompt)
 	if err != nil {
@@ -237,10 +257,16 @@ func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol
 	}
 	if outcome != harness.SteerInjected {
 		removeAttachmentDir(dir)
-		return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+		if latest, gerr := e.store.GetSession(params.SessionID); gerr == nil && latest.ActiveTurnID == "" {
+			return protocol.TurnSteerResult{Outcome: protocol.SteerOutcomePromptRequired}, nil
+		}
+		return protocol.TurnSteerResult{}, ErrSteerUnavailable
 	}
 
-	res, ev, dup, err := e.store.AppendSteerMessageTx(clientID, params)
+	// Provider already accepted the steer; pass activeTurnID so the message is
+	// persisted under that turn even if the turn completed before this tx ran,
+	// preventing prompt_required -> turn.start duplicate delivery.
+	res, ev, dup, err := e.store.AppendSteerMessageTx(clientID, params, activeTurnID)
 	if err != nil || dup || res.Outcome != protocol.SteerOutcomeInjected {
 		removeAttachmentDir(dir)
 	}
@@ -252,9 +278,13 @@ func (e *Engine) SteerTurn(ctx context.Context, clientID string, params protocol
 	}
 	if res.Outcome == protocol.SteerOutcomeInjected {
 		if dir != "" {
-			e.pubMu.Lock()
-			e.attachmentDirs[res.TurnID] = append(e.attachmentDirs[res.TurnID], dir)
-			e.pubMu.Unlock()
+			if latest, gerr := e.store.GetSession(params.SessionID); gerr == nil && latest.ActiveTurnID != res.TurnID {
+				removeAttachmentDir(dir)
+			} else {
+				e.pubMu.Lock()
+				e.attachmentDirs[res.TurnID] = append(e.attachmentDirs[res.TurnID], dir)
+				e.pubMu.Unlock()
+			}
 		}
 		e.publish(ev)
 	}

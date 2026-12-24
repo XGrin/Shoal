@@ -373,11 +373,19 @@ type session struct {
 	mu               sync.Mutex
 	activeTurnID     string
 	turnActive       bool
+	turnIDReady      chan struct{}
 	pendingApprovals map[string]pendingApproval
 	completedItems   map[string]struct{}
 	completedTurns   map[string]struct{}
 	startedThinking  map[string]bool
 	closed           bool
+}
+
+func (s *session) signalTurnIDReadyLocked() {
+	if s.turnIDReady != nil {
+		close(s.turnIDReady)
+		s.turnIDReady = nil
+	}
 }
 
 func (s *session) ProviderSessionID() string    { return s.threadID }
@@ -389,8 +397,10 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 		blocks = append(blocks, map[string]any{"type": "image", "url": "data:" + f.MIME + ";base64," + base64.StdEncoding.EncodeToString(f.Data)})
 	}
 	s.mu.Lock()
+	s.signalTurnIDReadyLocked()
 	s.turnActive = true
 	s.activeTurnID = ""
+	s.turnIDReady = make(chan struct{})
 	if len(s.completedItems) > 512 {
 		s.completedItems = make(map[string]struct{})
 	}
@@ -414,6 +424,7 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	if err != nil {
 		s.mu.Lock()
 		s.turnActive = false
+		s.signalTurnIDReadyLocked()
 		s.mu.Unlock()
 		return s.wrapErr("codex turn/start", err)
 	}
@@ -428,13 +439,12 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	if tid == "" {
 		tid = resp.TurnID
 	}
-	if tid != "" {
-		s.mu.Lock()
-		if s.activeTurnID == "" {
-			s.activeTurnID = tid
-		}
-		s.mu.Unlock()
+	s.mu.Lock()
+	if tid != "" && s.activeTurnID == "" {
+		s.activeTurnID = tid
 	}
+	s.signalTurnIDReadyLocked()
+	s.mu.Unlock()
 	return nil
 }
 
@@ -442,30 +452,32 @@ func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness
 	s.mu.Lock()
 	active := s.turnActive && !s.closed
 	expectedTurnID := s.activeTurnID
+	ready := s.turnIDReady
 	s.mu.Unlock()
 	if !active {
 		return harness.SteerPromptRequired, nil
 	}
-	// If turn/start is still initializing activeTurnID, wait briefly for it to arrive.
+	// If turn/start is still initializing activeTurnID, wait for the turn/start
+	// response or turn/started notification instead of polling.
+	if expectedTurnID == "" && ready != nil {
+		timer := time.NewTimer(200 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		s.mu.Lock()
+		active = s.turnActive && !s.closed
+		expectedTurnID = s.activeTurnID
+		s.mu.Unlock()
+		if !active {
+			return harness.SteerPromptRequired, nil
+		}
+	}
 	if expectedTurnID == "" {
-		deadline := time.Now().Add(200 * time.Millisecond)
-		for expectedTurnID == "" && time.Now().Before(deadline) {
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(20 * time.Millisecond):
-			}
-			s.mu.Lock()
-			active = s.turnActive && !s.closed
-			expectedTurnID = s.activeTurnID
-			s.mu.Unlock()
-			if !active {
-				return harness.SteerPromptRequired, nil
-			}
-		}
-		if expectedTurnID == "" {
-			return "", fmt.Errorf("codex turn/steer: active turn ID unavailable")
-		}
+		return "", fmt.Errorf("codex turn/steer: active turn ID unavailable")
 	}
 
 	var blocks []map[string]any
@@ -493,18 +505,19 @@ func (s *session) Steer(ctx context.Context, input harness.PromptInput) (harness
 	return harness.SteerInjected, nil
 }
 
+// isCodexTurnEndedSteerErr matches Codex app-server invalid-request (-32600)
+// errors indicating the expected active turn already ended or changed
+// (NotSubmittedReason::NoActiveTurn / ExpectedTurnMismatch).
 func isCodexTurnEndedSteerErr(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "-32600") {
+		return false
+	}
 	return strings.Contains(msg, "no active turn") ||
-		strings.Contains(msg, "not active") ||
-		strings.Contains(msg, "already completed") ||
-		strings.Contains(msg, "expectedturnid") ||
-		strings.Contains(msg, "expected_turn_id") ||
-		strings.Contains(msg, "turn not found") ||
-		strings.Contains(msg, "turn ended")
+		strings.Contains(msg, "expected active turn id")
 }
 
 func (s *session) Cancel(ctx context.Context) error {
@@ -571,6 +584,7 @@ func (s *session) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.signalTurnIDReadyLocked()
 	cancel := s.cancel
 	s.mu.Unlock()
 
@@ -600,6 +614,7 @@ func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg) {
 			s.mu.Lock()
 			wasActive := s.turnActive
 			s.turnActive = false
+			s.signalTurnIDReadyLocked()
 			closed := s.closed
 			s.mu.Unlock()
 			if wasActive && !closed {
@@ -649,6 +664,7 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 			s.mu.Lock()
 			s.activeTurnID = tid
 			s.turnActive = true
+			s.signalTurnIDReadyLocked()
 			s.mu.Unlock()
 		}
 
@@ -854,6 +870,7 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 			s.completedTurns[tid] = struct{}{}
 		}
 		s.turnActive = false
+		s.signalTurnIDReadyLocked()
 		s.mu.Unlock()
 
 		status := ""
@@ -887,6 +904,7 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 		}
 		s.mu.Lock()
 		s.turnActive = false
+		s.signalTurnIDReadyLocked()
 		s.mu.Unlock()
 		s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: msg})
 	}

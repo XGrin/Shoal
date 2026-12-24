@@ -2,8 +2,6 @@ package ui
 
 import (
 	"context"
-	"image/png"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -35,10 +33,6 @@ func (c *steerTestClient) Hosts() []client.Host {
 
 func (c *steerTestClient) SendMessageAsync(_ context.Context, key client.SessionKey, text string, opts client.SendOptions, done func(error)) {
 	c.sends = append(c.sends, steerSentMsg{key: key, text: text, opts: opts})
-	if c.sendDone != nil {
-		c.sendDone = done
-		return
-	}
 	c.sendDone = done
 }
 
@@ -103,10 +97,17 @@ func TestSteerCapabilityGatedDispatchAndCopy(t *testing.T) {
 	a.updateAppPrefs(func(p *client.AppPrefs) { p.RunningSend = "steer" })
 	settleFrames(tt)
 
-	// Placeholder reflects live steering rather than interrupt.
+	// Placeholder and composer send button tooltip reflect live steering rather than interrupt.
 	if got := composerPlaceholderOf(t, tt); got != "Steer active turn · Esc to stop" {
 		t.Fatalf("steerable Codex placeholder = %q, want %q", got, "Steer active turn · Esc to stop")
 	}
+	a.draft.Set("check button tooltip")
+	settleFrames(tt)
+	if steerBtns := queuedControls(t, tt, "Steer now"); len(steerBtns) != 1 {
+		t.Fatalf("expected composer Steer now button in steer mode, got %+v", steerBtns)
+	}
+	a.draft.Set("")
+	settleFrames(tt)
 
 	// Queue two messages in queue mode, then click "Steer now" on the second message.
 	a.updateAppPrefs(func(p *client.AppPrefs) { p.RunningSend = "queue" })
@@ -119,17 +120,6 @@ func TestSteerCapabilityGatedDispatchAndCopy(t *testing.T) {
 	buttons := queuedControls(t, tt, "Steer now")
 	if len(buttons) != 2 || buttons[0].Disabled || buttons[1].Disabled {
 		t.Fatalf("expected 2 enabled Steer now buttons, got %+v", buttons)
-	}
-	if shotPath := os.Getenv("SHOAL_STEER_SCREENSHOT"); shotPath != "" {
-		a.updateAppPrefs(func(p *client.AppPrefs) { p.RunningSend = "steer" })
-		settleFrames(tt)
-		if f, err := os.Create(shotPath); err == nil {
-			_ = png.Encode(f, tt.Image())
-			_ = f.Close()
-		}
-		a.updateAppPrefs(func(p *client.AppPrefs) { p.RunningSend = "queue" })
-		settleFrames(tt)
-		buttons = queuedControls(t, tt, "Steer now")
 	}
 	tt.ClickAt(buttons[1].Bounds.Center())
 	settleFrames(tt)
@@ -236,5 +226,65 @@ func TestSteerFallsBackWhenHostLacksFeature(t *testing.T) {
 	<-c.cancels
 	if len(c.steers) != 0 {
 		t.Fatalf("older host must not invoke SteerTurnAsync: %+v", c.steers)
+	}
+}
+
+func TestSteerUnavailableFallsBackToCancelAndResend(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	c := &steerTestClient{
+		Client:  mc,
+		hosts:   newSteerTestHosts(true),
+		cancels: make(chan client.SessionKey, 4),
+	}
+	a := NewApp(c, Options{Theme: ThemeLight, Lang: LangEN})
+	tt := newUITester(t, a.View, 1100, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	selectSessionAndWait(t, tt, a, client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
+
+	sess := a.activeSess.Peek()
+	sess.Provider = client.ProviderCodex
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-cold-start"
+	a.setActiveSession(sess)
+	key := sess.Key()
+
+	// Queue two messages, then steer the second one while the provider is still initializing.
+	a.updateAppPrefs(func(p *client.AppPrefs) { p.RunningSend = "queue" })
+	a.draft.Set("first queued")
+	a.sendMessage()
+	a.draft.Set("second queued")
+	a.sendMessage()
+	settleFrames(tt)
+
+	buttons := queuedControls(t, tt, "Steer now")
+	if len(buttons) != 2 {
+		t.Fatalf("expected 2 Steer now buttons, got %+v", buttons)
+	}
+	tt.ClickAt(buttons[1].Bounds.Center())
+	settleFrames(tt)
+	if len(c.steers) != 1 || c.steers[0].text != "second queued" {
+		t.Fatalf("expected 1 steer call for 'second queued', got %+v", c.steers)
+	}
+
+	// Engine responds with ErrSteerUnavailable (e.g. subprocess initializing or turn cancelling).
+	// UI must fall back to cancel-and-resend: move item to queue head, set queueInterrupting,
+	// invoke CancelTurn, and not show an error banner.
+	c.steerDone(protocol.TurnSteerResult{}, client.ErrSteerUnavailable)
+	settleFrames(tt)
+
+	waitForUI(t, tt, time.Second, "steer unavailable cancel fallback", func() bool { return len(c.cancels) == 1 })
+	if gotKey := <-c.cancels; gotKey != key {
+		t.Fatalf("CancelTurn called for %+v, want %+v", gotKey, key)
+	}
+	if got := a.compose.waiting[key]; got != queueInterrupting {
+		t.Fatalf("compose.waiting[%+v] = %v, want queueInterrupting", key, got)
+	}
+	if q := a.compose.queues[key]; len(q) != 2 || q[0].text != "second queued" || q[1].text != "first queued" {
+		t.Fatalf("queue after ErrSteerUnavailable fallback = %+v, want ['second queued', 'first queued']", q)
+	}
+	if gotErr := a.bannerErr.Peek(); gotErr != "" {
+		t.Fatalf("unexpected error toast/banner on ErrSteerUnavailable fallback: %q", gotErr)
 	}
 }
