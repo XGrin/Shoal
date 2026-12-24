@@ -242,7 +242,14 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			a.renderDelegatedSenderCaption(a.activeSess.Peek())
 			bubbleTopPad = 2
 		}
-		quotes, bodyText := parseUserQuotedMessage(text)
+		var quotes []parsedUserQuote
+		bodyText := text
+		if hasLeadingQuotePrefix(text) {
+			a.compose.sentQuotesRev.Get()
+			if rec := a.compose.sentQuotesFor(key, r.turnID, text); rec == nil || !rec.manualPlain {
+				quotes, bodyText = parseUserQuotedMessage(text)
+			}
+		}
 		hasBody := strings.TrimSpace(bodyText) != ""
 		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(bubbleTopPad, 0, 0, 0)).Children(func() {
 			bubble := myui.Column().Style(

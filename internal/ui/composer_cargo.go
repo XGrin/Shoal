@@ -79,6 +79,15 @@ type sentTurnAttachments struct {
 	paths  []string
 }
 
+type sentTurnQuotes struct {
+	key         client.SessionKey
+	turnID      string
+	wireText    string
+	body        string
+	quotes      []quoteItem
+	manualPlain bool
+}
+
 type composerShared struct {
 	pictures            *myui.Signal[[]*sentPictures]
 	queues              map[client.SessionKey][]queuedMessage
@@ -92,6 +101,8 @@ type composerShared struct {
 	resolvedPermissions map[client.SessionKey]client.PermissionMode
 	pendingPermRev      *myui.Signal[int]
 	sentAttachments     []*sentTurnAttachments
+	sentQuotes          []*sentTurnQuotes
+	sentQuotesRev       *myui.Signal[int]
 	nextQID             uint64
 	nextQuoteID         uint64
 	thumbCache          map[thumbKey]*myui.Bitmap
@@ -143,6 +154,7 @@ func newComposerState() composerState {
 			pendingPermissions:  make(map[client.SessionKey]client.PermissionMode),
 			resolvedPermissions: make(map[client.SessionKey]client.PermissionMode),
 			pendingPermRev:      myui.NewSignal(0),
+			sentQuotesRev:       myui.NewSignal(0),
 			thumbCache:          make(map[thumbKey]*myui.Bitmap),
 		},
 		chats:         myui.NewSignalFunc[[]chatMention](nil, nil),
@@ -559,6 +571,57 @@ func (c *composerState) sentAttachmentsFor(key client.SessionKey, turnID string)
 	return nil
 }
 
+func (c *composerState) rememberSentQuotes(key client.SessionKey, turnID, wireText, body string, quotes []quoteItem, manualPlain bool) {
+	if key.SessionID == "" || turnID == "" || (len(quotes) == 0 && !manualPlain) {
+		return
+	}
+	trimmedWire := strings.TrimSpace(wireText)
+	rec := &sentTurnQuotes{
+		key:         key,
+		turnID:      turnID,
+		wireText:    trimmedWire,
+		body:        body,
+		quotes:      slices.Clone(quotes),
+		manualPlain: manualPlain,
+	}
+	next := make([]*sentTurnQuotes, 0, min(len(c.sentQuotes)+1, 32))
+	next = append(next, rec)
+	for _, old := range c.sentQuotes {
+		if old.key == key && old.turnID == turnID && old.wireText == trimmedWire {
+			continue
+		}
+		if len(next) >= 32 {
+			break
+		}
+		next = append(next, old)
+	}
+	c.sentQuotes = next
+	c.sentQuotesRev.Set(c.sentQuotesRev.Peek() + 1)
+}
+
+func (c *composerState) sentQuotesFor(key client.SessionKey, turnID, rawText string) *sentTurnQuotes {
+	if key.SessionID == "" || turnID == "" {
+		return nil
+	}
+	trimmed := strings.TrimSpace(rawText)
+	var turnFallback *sentTurnQuotes
+	for _, rec := range c.sentQuotes {
+		if rec.key != key || rec.turnID != turnID {
+			continue
+		}
+		if trimmed != "" && rec.wireText != "" {
+			if rec.wireText == trimmed {
+				return rec
+			}
+			continue
+		}
+		if turnFallback == nil {
+			turnFallback = rec
+		}
+	}
+	return turnFallback
+}
+
 func (c *composerState) purgeSession(key client.SessionKey) {
 	_, hadQueue := c.queues[key]
 	_, hadFiles := c.saved[key]
@@ -580,6 +643,11 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	delete(c.savedText, key)
 	c.cancelRefill(key)
 	c.sentAttachments = slices.DeleteFunc(c.sentAttachments, func(r *sentTurnAttachments) bool { return r.key == key })
+	beforeSentQuotes := len(c.sentQuotes)
+	c.sentQuotes = slices.DeleteFunc(c.sentQuotes, func(r *sentTurnQuotes) bool { return r.key == key })
+	if len(c.sentQuotes) != beforeSentQuotes {
+		c.sentQuotesRev.Set(c.sentQuotesRev.Peek() + 1)
+	}
 	c.forgetPictures(func(k client.SessionKey) bool { return k == key })
 	if hadQueue {
 		c.revision.Set(c.revision.Peek() + 1)
@@ -599,6 +667,11 @@ func (c *composerState) purgeHost(hostID string) {
 func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 	c.forgetPictures(func(k client.SessionKey) bool { return k.HostID == hostID && !live[k.SessionID] })
 	c.sentAttachments = slices.DeleteFunc(c.sentAttachments, func(r *sentTurnAttachments) bool { return r.key.HostID == hostID && !live[r.key.SessionID] })
+	beforeSentQuotes := len(c.sentQuotes)
+	c.sentQuotes = slices.DeleteFunc(c.sentQuotes, func(r *sentTurnQuotes) bool { return r.key.HostID == hostID && !live[r.key.SessionID] })
+	if len(c.sentQuotes) != beforeSentQuotes {
+		c.sentQuotesRev.Set(c.sentQuotesRev.Peek() + 1)
+	}
 	changed := false
 	draftChanged := false
 	for k := range c.queues {
@@ -1105,7 +1178,7 @@ func (a *App) sendQueuedFor(key client.SessionKey, sess client.Session) {
 	}
 	queuedID := q[0].id
 	text, opts := prepareChats(key.HostID, q[0].text, q[0].chats, q[0].opts)
-	text = prepareQuotedMessage(text, q[0].quotes)
+	text, opts = a.prepareQuotedSend(text, q[0].quotes, opts)
 	host := a.hostByIDPeek(key.HostID)
 	prov := opts.Provider
 	if prov == "" {
@@ -1175,8 +1248,8 @@ func (a *App) sendQueuedNow(id uint64) {
 	host := a.hostByIDPeek(key.HostID)
 	if steerer, ok := a.client.(client.TurnSteerer); ok && sess.State == client.SessionRunning && a.canSteerSession(host, sess.Provider) {
 		m := q[idx]
-		text, opts := prepareChats(key.HostID, m.text, m.chats, m.opts)
-		text = prepareQuotedMessage(text, m.quotes)
+		bodyText, opts := prepareChats(key.HostID, m.text, m.chats, m.opts)
+		text, opts := a.prepareQuotedSend(bodyText, m.quotes, opts)
 		opts.PreserveDraft = true
 		opts.RequestID = a.compose.requestID(key, text, opts)
 		next := slices.Clone(q)
@@ -1233,6 +1306,11 @@ func (a *App) sendQueuedNow(id uint64) {
 					return
 				}
 				a.compose.finishRequest(key, opts.RequestID, nil)
+				steerTurnID := res.TurnID
+				if steerTurnID == "" {
+					steerTurnID = sess.ActiveTurnID
+				}
+				a.rememberQuotedTurn(key, steerTurnID, text, bodyText, m.quotes)
 				current := a.compose.queues[key]
 				curIdx := slices.IndexFunc(current, func(x queuedMessage) bool { return x.id == id })
 				if curIdx >= 0 && current[curIdx].opts.RequestID == opts.RequestID {

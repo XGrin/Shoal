@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -57,12 +58,19 @@ func (q quoteItem) sourceHint(lang Lang) string {
 	}
 }
 
-func quotePreviewText(raw string) string {
+func normalizeQuoteMatchText(raw string) string {
 	fields := strings.Fields(strings.ReplaceAll(raw, "\uFFFC", " "))
 	if len(fields) == 0 {
 		return ""
 	}
-	joined := strings.Join(fields, " ")
+	return strings.Join(fields, " ")
+}
+
+func quotePreviewText(raw string) string {
+	joined := normalizeQuoteMatchText(raw)
+	if joined == "" {
+		return ""
+	}
 	const maxPreviewRunes = 160
 	if utf8.RuneCountInString(joined) <= maxPreviewRunes {
 		return joined
@@ -196,9 +204,10 @@ func extractSelectedQuoteText(parts []myui.SelectedText) string {
 
 // prepareQuotedMessage formats attached quotes and inline comments as leading
 // Markdown blockquote blocks. A per-quote inline comment sits on the line
-// immediately beneath its blockquote (no blank line) so Agents and history
-// rendering pair each comment with its exact passage, while blank lines separate
-// distinct quote items and the final message body.
+// immediately beneath its blockquote prefixed with "- " so CommonMark terminates
+// the preceding blockquote cleanly (avoiding lazy continuation merging) while
+// keeping each comment unambiguously paired with its passage; blank lines
+// separate distinct quote items and the final message body.
 func prepareQuotedMessage(body string, quotes []quoteItem) string {
 	if len(quotes) == 0 {
 		return body
@@ -226,7 +235,7 @@ func prepareQuotedMessage(body string, quotes []quoteItem) string {
 			}
 		}
 		if comment := normalizeInlineComment(q.comment); comment != "" {
-			b.WriteByte('\n')
+			b.WriteString("\n- ")
 			b.WriteString(comment)
 		}
 		written++
@@ -242,47 +251,130 @@ func prepareQuotedMessage(body string, quotes []quoteItem) string {
 	return b.String()
 }
 
+func nonEmptyQuotes(quotes []quoteItem) []quoteItem {
+	if len(quotes) == 0 {
+		return nil
+	}
+	out := make([]quoteItem, 0, len(quotes))
+	for _, q := range quotes {
+		if strings.TrimSpace(strings.ReplaceAll(q.text, "\r\n", "\n")) == "" {
+			continue
+		}
+		out = append(out, q)
+	}
+	return out
+}
+
+func hasLeadingQuotePrefix(raw string) bool {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	trimmedLeft := strings.TrimLeft(normalized, "\n")
+	return strings.HasPrefix(trimmedLeft, "> ")
+}
+
+func cutQuoteContinuation(line string) (string, bool) {
+	if after, ok := strings.CutPrefix(line, "> "); ok {
+		return after, true
+	}
+	if line == ">" {
+		return "", true
+	}
+	return "", false
+}
+
+// prepareQuotedSend serializes attached quotes into the wire message and chains
+// opts.OnStarted (preserving any existing attachment callback) so the session
+// remembers exact quote metadata and distinguishes manual "> " plain messages
+// from chip-sent quotes.
+func (a *App) prepareQuotedSend(body string, quotes []quoteItem, opts client.SendOptions) (string, client.SendOptions) {
+	wire := prepareQuotedMessage(body, quotes)
+	validQuotes := nonEmptyQuotes(quotes)
+	manualPlain := len(validQuotes) == 0 && hasLeadingQuotePrefix(strings.TrimSpace(wire))
+	if len(validQuotes) == 0 && !manualPlain {
+		return wire, opts
+	}
+	recordedBody := body
+	if strings.TrimSpace(recordedBody) == "" {
+		recordedBody = ""
+	}
+	recordedQuotes := slices.Clone(validQuotes)
+	prevOnStarted := opts.OnStarted
+	opts.OnStarted = func(key client.SessionKey, turn string) {
+		if prevOnStarted != nil {
+			prevOnStarted(key, turn)
+		}
+		a.postUI(func() {
+			a.compose.rememberSentQuotes(key, turn, wire, recordedBody, recordedQuotes, manualPlain)
+		})
+	}
+	return wire, opts
+}
+
+func (a *App) rememberQuotedTurn(key client.SessionKey, turnID, wire, body string, quotes []quoteItem) {
+	validQuotes := nonEmptyQuotes(quotes)
+	manualPlain := len(validQuotes) == 0 && hasLeadingQuotePrefix(strings.TrimSpace(wire))
+	if len(validQuotes) == 0 && !manualPlain {
+		return
+	}
+	recordedBody := body
+	if strings.TrimSpace(recordedBody) == "" {
+		recordedBody = ""
+	}
+	a.compose.rememberSentQuotes(key, turnID, wire, recordedBody, validQuotes, manualPlain)
+}
+
 type parsedUserQuote struct {
 	text    string
 	comment string
 }
 
 // parseUserQuotedMessage splits leading Markdown blockquote blocks (each with
-// an optional tightly attached inline comment on the following non-blank line)
+// an optional single-line "- " inline comment on the immediately following line)
 // from the user's message body so historical user bubbles render quoted passages
-// and per-passage comments distinctly.
+// and per-passage comments distinctly. Non-matching Markdown such as ">100",
+// lazy continuation lines, or multi-line bullet lists returns (nil, raw).
 func parseUserQuotedMessage(raw string) ([]parsedUserQuote, string) {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	trimmedLeft := strings.TrimLeft(normalized, "\n")
-	if !strings.HasPrefix(trimmedLeft, ">") {
+	if !strings.HasPrefix(trimmedLeft, "> ") {
 		return nil, raw
 	}
 	lines := strings.Split(trimmedLeft, "\n")
 	var quotes []parsedUserQuote
 	i := 0
 	for i < len(lines) {
-		if !strings.HasPrefix(lines[i], ">") {
+		if !strings.HasPrefix(lines[i], "> ") {
 			break
 		}
 		var qLines []string
-		for i < len(lines) && strings.HasPrefix(lines[i], ">") {
-			line := strings.TrimPrefix(lines[i], ">")
-			if strings.HasPrefix(line, " ") {
-				line = line[1:]
+		for i < len(lines) {
+			content, ok := cutQuoteContinuation(lines[i])
+			if !ok {
+				break
 			}
-			qLines = append(qLines, line)
-			i++
-		}
-		var cLines []string
-		for i < len(lines) && strings.TrimSpace(lines[i]) != "" && !strings.HasPrefix(lines[i], ">") {
-			cLines = append(cLines, lines[i])
+			qLines = append(qLines, content)
 			i++
 		}
 		joined := strings.TrimSpace(strings.Join(qLines, "\n"))
-		comment := strings.TrimSpace(strings.Join(cLines, "\n"))
-		if joined != "" {
-			quotes = append(quotes, parsedUserQuote{text: joined, comment: comment})
+		if joined == "" {
+			return nil, raw
 		}
+		comment := ""
+		if i < len(lines) && strings.TrimSpace(lines[i]) != "" {
+			after, ok := strings.CutPrefix(lines[i], "- ")
+			if !ok {
+				return nil, raw
+			}
+			comment = strings.TrimSpace(after)
+			if comment == "" {
+				return nil, raw
+			}
+			i++
+			// An inline comment must be a single line followed by EOF or a blank line.
+			if i < len(lines) && strings.TrimSpace(lines[i]) != "" {
+				return nil, raw
+			}
+		}
+		quotes = append(quotes, parsedUserQuote{text: joined, comment: comment})
 		// Consume blank separator lines between quote blocks or before body.
 		for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
 			i++
@@ -293,6 +385,57 @@ func parseUserQuotedMessage(raw string) ([]parsedUserQuote, string) {
 	}
 	body := strings.Join(lines[i:], "\n")
 	return quotes, body
+}
+
+// restoreParsedQuoteItems converts parsed quotes into composer quote items and
+// scans preceding assistant rows (nearest first) with whitespace-normalized
+// plain text matching to recover sourceRow when in-memory turn metadata is absent.
+func restoreParsedQuoteItems(rows []*transcriptRow, beforeIdx int, parsed []parsedUserQuote) []quoteItem {
+	if len(parsed) == 0 {
+		return nil
+	}
+	if beforeIdx > len(rows) {
+		beforeIdx = len(rows)
+	}
+	var plainCache []string
+	var plainReady []bool
+	if beforeIdx > 0 {
+		plainCache = make([]string, beforeIdx)
+		plainReady = make([]bool, beforeIdx)
+	}
+	findSource := func(quoteText string) string {
+		needle := normalizeQuoteMatchText(quoteText)
+		if needle == "" || beforeIdx <= 0 {
+			return ""
+		}
+		for i := beforeIdx - 1; i >= 0; i-- {
+			r := rows[i]
+			if r == nil || r.kind != client.ItemAssistantMessage || r.id == "" {
+				continue
+			}
+			if !plainReady[i] {
+				plainReady[i] = true
+				if raw := r.text.Peek(); strings.TrimSpace(raw) != "" {
+					streaming := r.done != nil && !r.done.Peek()
+					plainCache[i] = normalizeQuoteMatchText(markdownPlainText(raw, streaming))
+				}
+			}
+			if plainCache[i] != "" && strings.Contains(plainCache[i], needle) {
+				return r.id
+			}
+		}
+		return ""
+	}
+	items := make([]quoteItem, 0, len(parsed))
+	for _, pq := range parsed {
+		items = append(items, quoteItem{
+			kind:      quoteReply,
+			text:      pq.text,
+			comment:   pq.comment,
+			sourceRow: findSource(pq.text),
+		})
+	}
+	return items
 }
 
 func quoteHighlightTerms(text string) []string {
@@ -310,12 +453,12 @@ func (a *App) addReplyQuote(rowID, text string, focusComposer bool) {
 	a.addReplyQuoteItem(rowID, text, "", focusComposer)
 }
 
-func (a *App) addReplyComment(rowID, text, comment string) {
+func (a *App) addReplyComment(rowID, text, comment string, focusComposer bool) {
 	comment = normalizeInlineComment(comment)
 	if comment == "" {
 		return
 	}
-	a.addReplyQuoteItem(rowID, text, comment, false)
+	a.addReplyQuoteItem(rowID, text, comment, focusComposer)
 }
 
 func (a *App) addReplyQuoteItem(rowID, text, comment string, focusComposer bool) {
@@ -516,7 +659,9 @@ func (a *App) quoteSelectionPopover() {
 					if text == "" {
 						return
 					}
-					a.addReplyComment(sel.rowID, sel.text, text)
+					// Focus the composer before closing the popover so popLayer does not
+					// restore focus back to the transcript selection.
+					a.addReplyComment(sel.rowID, sel.text, text, true)
 					open.Set(false)
 				}
 

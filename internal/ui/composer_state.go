@@ -309,7 +309,7 @@ func (a *App) sendMessage() {
 				return
 			}
 			text, opts := prepareChats(key.HostID, draft, chats, a.composerSendOptions(key.HostID))
-			text = prepareQuotedMessage(text, quotes)
+			text, opts = a.prepareQuotedSend(text, quotes, opts)
 			a.sendPreparedWithSnapshot(key, text, opts, snapshot)
 		})
 		return
@@ -354,7 +354,7 @@ func (a *App) sendMessage() {
 		if asyncCreator, ok := a.client.(client.AsyncSessionCreator); ok && a.ctx != nil {
 			opts := a.composerSendOptions(hostID)
 			text, opts := prepareChats(hostID, draft, chats, opts)
-			text = prepareQuotedMessage(text, quotes)
+			text, opts = a.prepareQuotedSend(text, quotes, opts)
 			a.createAndSendMessage(asyncCreator, hostID, wsID, provider, model, location, client.PermissionMode(permission), opts, text, snapshot)
 			return
 		}
@@ -382,7 +382,7 @@ func (a *App) sendMessage() {
 			a.permission.Set(permission)
 			a.reasoningEffort.Set(effort)
 			text, opts := prepareChats(sess.Key().HostID, draft, chats, a.composerSendOptions(sess.Key().HostID))
-			text = prepareQuotedMessage(text, quotes)
+			text, opts = a.prepareQuotedSend(text, quotes, opts)
 			a.sendPreparedWithSnapshot(sess.Key(), text, opts, snapshot)
 		})
 	})
@@ -622,7 +622,7 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 	}
 	chats, files, quotes := snapshot.chats, snapshot.files, snapshot.quotes
 	text, opts := prepareChats(hostID, draft, chats, a.composerSendOptions(hostID))
-	text = prepareQuotedMessage(text, quotes)
+	text, opts = a.prepareQuotedSend(text, quotes, opts)
 	a.preparingLocation.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
@@ -747,6 +747,7 @@ func (a *App) cancelTurn() {
 		activeTurnID := a.activeSess.Peek().ActiveTurnID
 		rows := a.rows.Peek()
 		var restoredRow *transcriptRow
+		restoredIdx := -1
 		for i := len(rows) - 1; i >= 0; i-- {
 			r := rows[i]
 			if r.kind != client.ItemUserMessage {
@@ -757,6 +758,7 @@ func (a *App) cancelTurn() {
 			}
 			if strings.TrimSpace(r.text.Peek()) != "" || len(r.attachments) > 0 {
 				restoredRow = r
+				restoredIdx = i
 				break
 			}
 		}
@@ -764,17 +766,32 @@ func (a *App) cancelTurn() {
 			hadText := false
 			if restored := restoredRow.text.Peek(); strings.TrimSpace(restored) != "" {
 				hadText = true
-				if parsedQuotes, body := parseUserQuotedMessage(restored); len(parsedQuotes) > 0 {
-					items := make([]quoteItem, 0, len(parsedQuotes))
-					for _, pq := range parsedQuotes {
-						items = append(items, quoteItem{kind: quoteReply, text: pq.text, comment: pq.comment})
+				rec := a.compose.sentQuotesFor(key, restoredRow.turnID, restored)
+				switch {
+				case rec != nil && rec.manualPlain:
+					a.draft.Set(restored)
+					a.saveSessionDraft(key, restored)
+				case rec != nil && len(rec.quotes) > 0:
+					parsedQuotes, body := parseUserQuotedMessage(restored)
+					if len(parsedQuotes) != len(rec.quotes) && rec.body != "" {
+						body = rec.body
+					}
+					items := slices.Clone(rec.quotes)
+					for i := range items {
+						items[i].id = 0
 					}
 					a.compose.setQuotes(items)
 					a.draft.Set(body)
 					a.saveSessionDraft(key, body)
-				} else {
-					a.draft.Set(restored)
-					a.saveSessionDraft(key, restored)
+				default:
+					if parsedQuotes, body := parseUserQuotedMessage(restored); len(parsedQuotes) > 0 {
+						a.compose.setQuotes(restoreParsedQuoteItems(rows, restoredIdx, parsedQuotes))
+						a.draft.Set(body)
+						a.saveSessionDraft(key, body)
+					} else {
+						a.draft.Set(restored)
+						a.saveSessionDraft(key, restored)
+					}
 				}
 			}
 			if len(restoredRow.attachments) > 0 {
