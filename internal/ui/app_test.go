@@ -457,10 +457,10 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 	if err := tt.Click("允许执行"); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
-	tt.Frame()
-	if app.pendingApprovalPeek() != nil {
-		t.Fatalf("expected pending approval cleared after click; texts=%q", tt.Texts())
-	}
+	waitForUI(t, tt, 2*time.Second, "pending approval cleared after click", func() bool {
+		return app.pendingApprovalPeek() == nil
+	})
+	settleFrames(tt)
 	if tt.HasText("已允许") || tt.HasText("允许执行") {
 		t.Fatalf("approved permission entry should be hidden from transcript; texts=%q", tt.Texts())
 	}
@@ -748,13 +748,10 @@ func TestUnfocusedWindowShortcutsAndApprovalScope(t *testing.T) {
 	tt.Key(myui.Cmd, myui.KeyComma)
 	tt.Frame()
 	tt.Key(0, myui.Key2)
-	tt.Frame()
-	if app.pendingApprovalPeek() != nil {
-		t.Fatalf("expected shortcut '2' to deny visible pending approval")
-	}
-	if !tt.HasText("已拒绝") {
-		t.Fatalf("expected denied state text after pressing '2'; texts=%q", tt.Texts())
-	}
+	waitForUI(t, tt, 2*time.Second, "shortcut '2' denies visible pending approval", func() bool {
+		return app.pendingApprovalPeek() == nil && tt.HasText("已拒绝")
+	})
+	settleFrames(tt)
 
 	// Cmd+N with no focus enters ephemeral draft-compose mode without prematurely persisting an empty session.
 	beforeSessions := len(mock.Sessions("local-mac", ""))
@@ -2071,7 +2068,10 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 	// Matching Zeron: waiting on background subagents does NOT show a Stop button or block sending a new message.
 	if ap := app.pendingApprovalPeek(); ap != nil && ap.approval != nil {
 		app.resolveApproval(ap.approval.ID, true)
-		tt.Frame()
+		waitForUI(t, tt, 2*time.Second, "pending approval resolved", func() bool {
+			return app.pendingApprovalPeek() == nil
+		})
+		settleFrames(tt)
 	}
 	sess := app.activeSess.Peek()
 	sess.State = client.SessionWaitingSubagents
