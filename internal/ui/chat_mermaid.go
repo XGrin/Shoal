@@ -167,6 +167,9 @@ func (m *chatMermaid) codeBlock(b *markdown.CodeBlockView) {
 				if shell.themeMode != nil {
 					_ = shell.themeMode.Get()
 				}
+				if shell.ctx != nil {
+					_ = shell.ctx.Theme()
+				}
 				dark := a.markdownDarkMode()
 				sig := m.lookupOrStart(ctx, code, dark)
 				myui.Dynamic(func() {
@@ -337,7 +340,7 @@ func cleanMermaidLines(code string) []string {
 			continue
 		}
 		// Strip trailing inline comment outside quotes
-		if idx := strings.Index(t, "%%"); idx >= 0 {
+		if idx := indexUnquoted(t, "%%"); idx >= 0 {
 			t = strings.TrimSpace(t[:idx])
 			if t == "" {
 				continue
@@ -346,6 +349,27 @@ func cleanMermaidLines(code string) []string {
 		out = append(out, t)
 	}
 	return out
+}
+
+func indexUnquoted(s, sub string) int {
+	var inQuote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inQuote != 0 {
+			if c == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inQuote = c
+			continue
+		}
+		if strings.HasPrefix(s[i:], sub) {
+			return i
+		}
+	}
+	return -1
 }
 
 // --- Flowchart / Graph Renderer ---
@@ -1363,6 +1387,9 @@ func renderMermaidPie(lines []string, pal mermaidPalette) (string, error) {
 		if err != nil || val <= 0 || math.IsNaN(val) || math.IsInf(val, 0) {
 			return "", errMermaidSyntax
 		}
+		if len(slices) >= maxMermaidNodes {
+			return "", errMermaidOversized
+		}
 		slices = append(slices, pieSlice{label: lbl, value: val})
 		total += val
 	}
@@ -1377,6 +1404,9 @@ func renderMermaidPie(lines []string, pal mermaidPalette) (string, error) {
 	}
 	svgW := 380.0
 	svgH := math.Max(cy+r+24, float64(len(slices))*24+60)
+	if svgW > maxMermaidDimension || svgH > maxMermaidDimension {
+		return "", errMermaidOversized
+	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%.0f" height="%.0f" viewBox="0 0 %.0f %.0f">`, svgW, svgH, svgW, svgH)

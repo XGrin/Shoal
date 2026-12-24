@@ -179,6 +179,9 @@ func (m *chatMath) displayBlock(tex string) {
 				s.FontSize(12),
 				s.Hover(s.Background(colRowHover)),
 			).Role(myui.RoleButton).Label("Copy LaTeX").Focusable().OnClick(func() {
+				if c == nil {
+					return
+				}
 				c.WriteClipboard(tex)
 				copied.Set(true)
 				if cancelCopy != nil {
@@ -208,6 +211,9 @@ func (m *chatMath) displayBlock(tex string) {
 			myui.Dynamic(func() {
 				if shell.themeMode != nil {
 					_ = shell.themeMode.Get()
+				}
+				if shell.ctx != nil {
+					_ = shell.ctx.Theme()
 				}
 				layoutBox, err := m.lookupOrLayout(tex, m.fontSize*1.2, true)
 				if err != nil || layoutBox == nil {
@@ -395,13 +401,16 @@ func (p *latexParser) parseSeq(stopChar string, stopEnv string) (*mathNode, erro
 			}
 			break
 		}
-		if stopChar != "" && strings.HasPrefix(p.src[p.pos:], stopChar) {
-			break
+		if stopChar != "" {
+			if stopChar == `\right` {
+				if hasLatexCommandPrefix(p.src, p.pos, `\right`) {
+					break
+				}
+			} else if strings.HasPrefix(p.src[p.pos:], stopChar) {
+				break
+			}
 		}
 		if stopEnv != "" && strings.HasPrefix(p.src[p.pos:], `\end{`) {
-			break
-		}
-		if stopChar == `\right` && strings.HasPrefix(p.src[p.pos:], `\right`) {
 			break
 		}
 		if stopEnv != "" && (p.src[p.pos] == '&' || strings.HasPrefix(p.src[p.pos:], `\\`)) {
@@ -544,7 +553,7 @@ func (p *latexParser) parseAtom() (*mathNode, error) {
 		}
 		p.pos++
 		return node, nil
-	case '}':
+	case '}', '_', '^':
 		return nil, errMathSyntax
 	case '\\':
 		return p.parseCommand()
@@ -601,6 +610,14 @@ func (p *latexParser) readCommandName() string {
 
 func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func hasLatexCommandPrefix(src string, pos int, cmd string) bool {
+	if !strings.HasPrefix(src[pos:], cmd) {
+		return false
+	}
+	next := pos + len(cmd)
+	return next >= len(src) || !isASCIIAlpha(src[next])
 }
 
 func (p *latexParser) parseDelimiterToken() (string, error) {
@@ -708,7 +725,7 @@ func (p *latexParser) parseCommand() (*mathNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !strings.HasPrefix(p.src[p.pos:], `\right`) {
+		if !hasLatexCommandPrefix(p.src, p.pos, `\right`) {
 			return nil, errMathSyntax
 		}
 		p.pos += len(`\right`)
@@ -858,6 +875,15 @@ func (p *latexParser) parseEnvironment() (*mathNode, error) {
 			p.pos += 2
 			rows = append(rows, curRow)
 			curRow = nil
+			p.skipSpaces()
+			if strings.HasPrefix(p.src[p.pos:], `\end{`) {
+				p.pos += len(`\end`)
+				endEnv, err := p.parseRawBraced()
+				if err != nil || strings.TrimSpace(endEnv) != env {
+					return nil, errMathSyntax
+				}
+				break
+			}
 			continue
 		}
 		if strings.HasPrefix(p.src[p.pos:], `\end{`) {
@@ -990,7 +1016,11 @@ type mathBox struct {
 
 func shapeMathText(txt string, size float32, st mathFontStyle) *mathBox {
 	if txt == "" {
-		return &mathBox{ascent: size * 0.7, descent: size * 0.2}
+		return &mathBox{
+			ascent:  size * 0.7,
+			descent: size * 0.2,
+			draw:    func(*myui.Painter, float32, float32, s.Color) {},
+		}
 	}
 	attr := s.Of(s.FontSize(size))
 	switch st {

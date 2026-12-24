@@ -431,3 +431,63 @@ func TestChatMathDisplayAndInlineRenderingAndFallback(t *testing.T) {
 		t.Fatalf("copied LaTeX = %q", got)
 	}
 }
+
+func TestChatMarkdownRichReviewEdgeCases(t *testing.T) {
+	// 1. Empty \text{} must not panic when drawn.
+	mock := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mock, Options{Lang: LangEN, Theme: ThemeLight})
+	cm := newChatMath(app, 14)
+	box, err := cm.lookupOrLayout(`a + \text{} + b`, 14, true)
+	if err != nil || box == nil {
+		t.Fatalf("expected valid layout for empty \\text{}, got box=%v err=%v", box, err)
+	}
+	opts := app.chatMarkdownOpts()
+	opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+	tt := newUITester(t, func() {
+		myui.Column().Style(s.Width(480), s.Padding(8)).Children(func() {
+			markdown.View("$$a + \\text{} + b$$\n", opts)
+		})
+	}, 520, 180)
+	tt.Frame()
+	tt.Close()
+
+	// 2. \left( ... \rightarrow ... \right) must not treat \rightarrow as \right.
+	if _, err := parseLatex(`\left( a \rightarrow b \right)`); err != nil {
+		t.Fatalf("expected \\left( a \\rightarrow b \\right) to parse, got %v", err)
+	}
+
+	// 3. Trailing \\ before \end{pmatrix} must not append an extra empty row.
+	matNode, err := parseLatex(`\begin{pmatrix} 1 & 2 \\ 3 & 4 \\ \end{pmatrix}`)
+	if err != nil {
+		t.Fatalf("expected matrix with trailing \\\\ to parse, got %v", err)
+	}
+	if matNode.kind != mnMatrix || len(matNode.rows) != 2 {
+		t.Fatalf("expected 2 matrix rows, got kind=%v rows=%d", matNode.kind, len(matNode.rows))
+	}
+
+	// 4. Duplicate subscripts/superscripts return syntax errors.
+	for _, bad := range []string{`x_1_2`, `x^2^3`, `_a`, `^2`} {
+		if _, err := parseLatex(bad); err == nil {
+			t.Fatalf("expected syntax error for %q", bad)
+		}
+	}
+
+	// 5. Mermaid quoted "%%" is preserved while unquoted trailing "%%" comment is stripped.
+	svg, raw, err := renderMermaidSVG("graph TD\n  A[\"100%% done\"] --> B[End] %% trailing comment\n", false)
+	if err != nil || svg == nil {
+		t.Fatalf("expected quoted %%%% mermaid label to render, got err=%v", err)
+	}
+	if !strings.Contains(string(raw), "100%% done") || strings.Contains(string(raw), "trailing comment") {
+		t.Fatalf("unexpected mermaid SVG content: %s", string(raw))
+	}
+
+	// 6. Oversized pie chart fails with errMermaidOversized.
+	var hugePie strings.Builder
+	hugePie.WriteString("pie title Huge\n")
+	for i := range maxMermaidNodes + 5 {
+		fmt.Fprintf(&hugePie, "  \"S%d\" : 1\n", i)
+	}
+	if _, _, err := renderMermaidSVG(hugePie.String(), false); err == nil {
+		t.Fatal("expected oversized pie chart to return an error")
+	}
+}
