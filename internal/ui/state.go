@@ -196,16 +196,17 @@ type App struct {
 	stoppingSignal            *myui.Signal[map[client.SessionKey]struct{}]
 
 	// Composer state
-	draft            *myui.Signal[string]
-	provider         *myui.Signal[string]
-	model            *myui.Signal[string]
-	permission       *myui.Signal[string]
-	reasoningEffort  *myui.Signal[float64] // 0=Low, 1=Medium, 2=High, 3=Max (driven by ui.SliderBase)
-	modelPickerTab   *myui.Signal[string]  // "favorites" or provider id ("codex", "pi", "claude")
-	modelSearchQuery *myui.Signal[string]
-	composerEl       *myui.TextAreaElement
-	planDismissed    map[client.SessionKey]string
-	planDismissRev   *myui.Signal[int]
+	draft                *myui.Signal[string]
+	provider             *myui.Signal[string]
+	model                *myui.Signal[string]
+	permission           *myui.Signal[string]
+	reasoningEffort      *myui.Signal[float64] // 0=Low, 1=Medium, 2=High, 3=Max (driven by ui.SliderBase)
+	modelPickerTab       *myui.Signal[string]  // "favorites" or provider id ("codex", "pi", "claude")
+	modelSearchQuery     *myui.Signal[string]
+	composerEl           *myui.TextAreaElement
+	pendingComposerFocus bool
+	planDismissed        map[client.SessionKey]string
+	planDismissRev       *myui.Signal[int]
 
 	// Command palette & settings search
 	paletteOpen    *myui.Signal[bool]

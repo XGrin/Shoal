@@ -273,6 +273,16 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 								a.lane.tab.autoFocus = false
 								area.Focus()
 							}
+							if a.pendingComposerFocus {
+								a.pendingComposerFocus = false
+								shell := a.shellApp()
+								isFocusedPane := shell.splitFocusedID == nil ||
+									(a.lane == nil && shell.splitFocusedID.Peek() == shell.splitPrimaryID) ||
+									(a.lane != nil && a.lane.splitPane != nil && shell.splitFocusedID.Peek() == a.lane.splitPane.paneID)
+								if isFocusedPane {
+									area.Focus()
+								}
+							}
 							myui.Watch(func() bool {
 								text := a.draft.Get()
 								width := size.Get().Width

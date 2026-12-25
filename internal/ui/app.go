@@ -185,19 +185,19 @@ func (a *App) View() {
 		// Desktop split-pane shortcuts: split right, split below,
 		// close focused pane when >1 pane open, Cmd+1..Cmd+9 (focus pane by index).
 		a.bindShortcut(shortcutSplitRight, func() {
-			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+			if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
 				return
 			}
 			a.splitFocusedPane(client.SplitRow)
 		})
 		a.bindShortcut(shortcutSplitBelow, func() {
-			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+			if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
 				return
 			}
 			a.splitFocusedPane(client.SplitCol)
 		})
 		a.bindShortcut(shortcutCloseSplitPane, func() {
-			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+			if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
 				return
 			}
 			a.closeFocusedSplitPane()
@@ -209,7 +209,7 @@ func (a *App) View() {
 		} {
 			paneIdx := idx + 1
 			myui.Shortcut(myui.Cmd, k, func() {
-				if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
+				if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
 					return
 				}
 				a.focusSplitPaneByIndex(paneIdx)
@@ -446,6 +446,24 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					OnClick(func() { a.openDiffInspector(mode) })
 			})
 			if mode == layoutDesktop {
+				myui.Show(func() bool { return !a.settingsOpen.Get() }, func() {
+					atLimit := func() bool {
+						return a.splitRoot != nil && splitLeafCount(a.splitRoot.Get()) >= maxSplitPanes
+					}
+					splitTitleBarBtn := func(ic *myui.SVG, label func() string, axis client.SplitAxis) {
+						el := iconButtonBase(label, func() {
+							if a.splitRoot != nil && splitLeafCount(a.splitRoot.Peek()) >= maxSplitPanes {
+								return
+							}
+							a.splitFocusedPane(axis)
+						}).Disabled(atLimit).Style(s.When(atLimit, s.Opacity(0.45), s.Cursor(s.CursorDefault)))
+						el.Children(func() {
+							glyph(ic, 15, colBarInk).Style(s.When(atLimit, s.TextColor(colTextTertiary)))
+						})
+					}
+					splitTitleBarBtn(icSplitRight, func() string { return splitRightActionCopy[a.lang.Get()] }, client.SplitRow)
+					splitTitleBarBtn(icSplitDown, func() string { return splitBelowActionCopy[a.lang.Get()] }, client.SplitCol)
+				})
 				myui.Show(func() bool { return a.inspectorOpen.Get() && !a.settingsOpen.Get() }, a.panelResizeButton)
 			}
 			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {

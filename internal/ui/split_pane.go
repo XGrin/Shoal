@@ -382,6 +382,22 @@ func (a *App) persistSplitLayout() {
 	})
 }
 
+func (a *App) focusSplitPaneComposer(paneID string, deferUntilMount bool) {
+	shell := a.shellApp()
+	paneApp := shell.splitPaneApp(paneID)
+	if paneApp == nil {
+		return
+	}
+	if deferUntilMount {
+		paneApp.pendingComposerFocus = true
+	}
+	if paneApp.composerEl != nil && paneApp.composerEl.Valid() {
+		paneApp.composerEl.Focus()
+		return
+	}
+	paneApp.pendingComposerFocus = true
+}
+
 func (a *App) openSessionInSplit(key client.SessionKey, axis client.SplitAxis) bool {
 	shell := a.shellApp()
 	if shell.splitRoot == nil {
@@ -414,6 +430,7 @@ func (a *App) openSessionInSplit(key client.SessionKey, axis client.SplitAxis) b
 	}
 	shell.splitRoot.Set(next)
 	shell.splitFocusedID.Set(newPaneID)
+	shell.focusSplitPaneComposer(newPaneID, true)
 	shell.persistSplitLayout()
 	return true
 }
@@ -440,6 +457,7 @@ func (a *App) focusSplitPane(paneID string) {
 	if focused := shell.splitPaneApp(paneID); focused != nil {
 		focused.acknowledgeActiveSessionError()
 	}
+	shell.focusSplitPaneComposer(paneID, false)
 	shell.markVisibleSessionRead()
 }
 
@@ -452,7 +470,9 @@ func (a *App) focusSplitPaneByIndex(index int) bool {
 	if index < 1 || index > len(leaves) {
 		return false
 	}
-	shell.focusSplitPane(leaves[index-1].ID)
+	targetID := leaves[index-1].ID
+	shell.focusSplitPane(targetID)
+	shell.focusSplitPaneComposer(targetID, false)
 	return true
 }
 
@@ -496,9 +516,12 @@ func (a *App) closeSplitPane(paneID string) bool {
 	wasFocused := shell.splitFocusedID.Peek() == paneID
 	shell.pruneUnusedSplitRatios(next)
 	shell.splitRoot.Set(next)
+	targetFocus := shell.splitFocusedID.Peek()
 	if wasFocused {
 		shell.splitFocusedID.Set(fallbackFocus)
+		targetFocus = fallbackFocus
 	}
+	shell.focusSplitPaneComposer(targetFocus, true)
 	shell.persistSplitLayout()
 	return true
 }
@@ -521,10 +544,46 @@ func (a *App) newSessionInFocusedPane(pushMobile bool) {
 			}
 			rt.app.draft.Set("")
 			rt.switchSession(client.SessionKey{})
+			shell.focusSplitPaneComposer(focusedID, false)
 			return
 		}
 	}
 	shell.createSession("", "", pushMobile)
+}
+
+func (a *App) createSessionInFocusedPane(hostID, workspaceID string, pushMobile bool) {
+	shell := a.shellApp()
+	focusedID := shell.splitFocusedID.Peek()
+	if !pushMobile && shell.isSplitMultiPanePeek() && focusedID != shell.splitPrimaryID {
+		if rt, ok := shell.splitPanes[focusedID]; ok && rt != nil {
+			if hostID == "" {
+				hostID = rt.app.chatTargetHostPeek().ID
+			}
+			if hostID == "" {
+				shell.openProjectPicker("", true, pushMobile)
+				return
+			}
+			host := shell.hostByIDPeek(hostID)
+			if host.ID == "" {
+				rt.app.setClientErr(client.ErrHostNotFound)
+				return
+			}
+			if shell.settingsOpen.Peek() {
+				shell.settingsOpen.Set(false)
+			}
+			rt.app.bannerErr.Set("")
+			rt.app.activeHost.Set(host.ID)
+			rt.app.draftWorkspaceID.Set(workspaceID)
+			rt.app.draftLocation.Set(rt.app.defaultLocationForWorkspace(host.ID, workspaceID))
+			rt.app.draft.Set("")
+			rt.switchSession(client.SessionKey{})
+			rt.app.permission.Set(shell.appPrefs.Peek().DefaultPermission)
+			rt.app.syncDefaultProviderForHost(host)
+			shell.focusSplitPaneComposer(focusedID, false)
+			return
+		}
+	}
+	shell.createSession(hostID, workspaceID, pushMobile)
 }
 
 func (a *App) selectSessionInFocusedPane(key client.SessionKey, pushMobile bool) {
