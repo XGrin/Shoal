@@ -606,7 +606,7 @@ func TestSettingsGeneralAboutLinksAndDevBuild(t *testing.T) {
 	}
 	assertNoReactiveViolations(t, vtt)
 
-	// Mobile settings sheet shows dev build + all 4 links and supports shortcuts sub-view & external link confirmation.
+	// Mobile settings sheet navigates from index -> General -> Keyboard shortcuts and back to index.
 	mApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeDark})
 	mtt := newUITester(t, mApp.View, 390, 844)
 	defer mtt.Close()
@@ -615,29 +615,49 @@ func TestSettingsGeneralAboutLinksAndDevBuild(t *testing.T) {
 	settleFrames(mtt)
 
 	scrollPt := myui.Point{X: 195, Y: 520}
+	clickedGeneral := false
+	for range 12 {
+		if err := mtt.Click("通用"); err == nil {
+			clickedGeneral = true
+			break
+		}
+		mtt.Scroll(scrollPt, 0, 240)
+		settleFrames(mtt)
+	}
+	if !clickedGeneral {
+		t.Fatalf("could not reach 通用 in mobile settings index; texts=%q", mtt.Texts())
+	}
+	mtt.Advance(400 * time.Millisecond)
+	settleFrames(mtt)
+
 	clickedShortcuts := false
-	for range 40 {
+	for range 20 {
 		if err := mtt.Click("快捷键一览"); err == nil {
 			clickedShortcuts = true
 			break
 		}
-		mtt.Scroll(scrollPt, 0, 320)
+		mtt.Scroll(scrollPt, 0, 240)
 		settleFrames(mtt)
 	}
 	if !clickedShortcuts {
-		t.Fatalf("could not reach 快捷键一览 in mobile settings sheet; texts=%q", mtt.Texts())
+		t.Fatalf("could not reach 快捷键一览 in mobile General section; texts=%q", mtt.Texts())
 	}
 	mtt.Advance(400 * time.Millisecond)
 	settleFrames(mtt)
-	if !mtt.HasText("回车发送") {
-		t.Fatalf("mobile shortcuts sub-view missing shortcuts content; texts=%q", mtt.Texts())
+	if mApp.settingsSection.Peek() != settingsSecShortcuts || mApp.mobileSettingsSection.Peek() != settingsSecShortcuts || !mtt.HasText("回车发送") {
+		t.Fatalf("mobile shortcuts detail view missing shortcuts content (sec=%d mobileSec=%d); texts=%q",
+			mApp.settingsSection.Peek(), mApp.mobileSettingsSection.Peek(), mtt.Texts())
+	}
+	if mApp.settingsOpen.Peek() {
+		t.Fatalf("expected desktop settingsOpen=false on mobile")
 	}
 	if err := mtt.Click("返回"); err != nil {
-		t.Fatalf("return from mobile shortcuts sub-view: %v", err)
+		t.Fatalf("return from mobile shortcuts detail view: %v", err)
 	}
+	mtt.Advance(400 * time.Millisecond)
 	settleFrames(mtt)
-	if mApp.mobileShortcuts.Peek() {
-		t.Fatalf("expected mobileShortcuts=false after tapping back")
+	if mApp.mobileSettingsSection.Peek() != mobileSettingsIndex {
+		t.Fatalf("expected mobileSettingsSection=index (%d) after tapping back, got %d", mobileSettingsIndex, mApp.mobileSettingsSection.Peek())
 	}
 	assertNoReactiveViolations(t, mtt)
 }

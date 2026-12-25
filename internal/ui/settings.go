@@ -79,25 +79,14 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 						cp := a.str()
 						lang := a.lang.Get()
 						q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
-						matches := func(terms ...string) bool {
-							if q == "" {
-								return true
-							}
-							for _, t := range terms {
-								if strings.Contains(strings.ToLower(t), q) {
-									return true
-								}
-							}
-							return false
-						}
 
 						myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
-							showApp := matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language", appearanceExtraTerms[0], appearanceExtraTerms[1])
-							showGeneral := matches(genPageTitle[lang], genSearchTerms[0], genSearchTerms[1])
-							showConv := matches(convPageTitle[lang], convSearchTerms[0], convSearchTerms[1])
-							showNotif := matches(notifPageTitle[lang], notifSearchTerms[0], notifSearchTerms[1])
-							showActivity := matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
-							showKeys := matches(cp.Shortcuts, cp.EnterToSend, "shortcuts", "keyboard")
+							showApp := settingsSectionMatches(cp, lang, q, settingsSecAppearance)
+							showGeneral := settingsSectionMatches(cp, lang, q, settingsSecGeneral)
+							showConv := settingsSectionMatches(cp, lang, q, settingsSecConversation)
+							showNotif := settingsSectionMatches(cp, lang, q, settingsSecNotifications)
+							showActivity := settingsSectionMatches(cp, lang, q, settingsSecActivity)
+							showKeys := settingsSectionMatches(cp, lang, q, settingsSecShortcuts)
 							if showApp || showGeneral || showConv || showNotif || showActivity || showKeys {
 								myui.Column().Style(s.Gap(2)).Children(func() {
 									settingsGroupLabel(cp.SettingsGroupPersonal)
@@ -134,11 +123,11 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 								})
 							}
 
-							showHosts := matches(cp.Devices, cp.AddRemoteHost, "hosts", "remote", "wss")
-							showProviders := matches(cp.Agents, "claude", "codex", "providers", "runtime")
-							showWorkspaces := matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
-							showWorktrees := matches(worktreesPageTitle[lang], cleanupTitle[lang], cleanupDelSessTitle[lang], cleanupMergedTitle[lang], cleanupInactTitle[lang], cleanupSearchTerms[0], cleanupSearchTerms[1])
-							showDevTools := matches(devToolsPageTitle[lang], devToolsSearchTerms[0], devToolsSearchTerms[1])
+							showHosts := settingsSectionMatches(cp, lang, q, settingsSecHosts)
+							showProviders := settingsSectionMatches(cp, lang, q, settingsSecProviders)
+							showWorkspaces := settingsSectionMatches(cp, lang, q, settingsSecWorkspaces)
+							showWorktrees := settingsSectionMatches(cp, lang, q, settingsSecWorktrees)
+							showDevTools := settingsSectionMatches(cp, lang, q, settingsSecDevTools)
 							if showHosts || showProviders || showWorkspaces || showWorktrees || showDevTools {
 								myui.Column().Style(s.Gap(2)).Children(func() {
 									settingsGroupLabel(cp.SettingsGroupDevices)
@@ -181,30 +170,7 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 					myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(32, 32)).Children(func() {
 						myui.Column().Style(s.Width(s.Fill), s.MaxWidth(620), s.Gap(20)).Children(func() {
 							myui.Dynamic(func() {
-								switch a.settingsSection.Get() {
-								case settingsSecGeneral:
-									a.settingsGeneralSection()
-								case settingsSecConversation:
-									a.settingsConversationSection()
-								case settingsSecNotifications:
-									a.settingsNotificationsSection()
-								case settingsSecActivity:
-									a.settingsActivitySection()
-								case settingsSecHosts:
-									a.settingsHostsSection(false)
-								case settingsSecProviders:
-									a.settingsProvidersSection()
-								case settingsSecWorkspaces:
-									a.settingsWorkspacesSection()
-								case settingsSecWorktrees:
-									a.settingsWorktreesSection()
-								case settingsSecDevTools:
-									a.settingsDevToolsSection()
-								case settingsSecShortcuts:
-									a.settingsShortcutsSection()
-								default:
-									a.settingsAppearanceSection()
-								}
+								a.renderSettingsSection(a.settingsSection.Get(), false)
 							})
 						})
 					})
@@ -214,6 +180,73 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 	})
 }
 
+func settingsSectionMatches(cp copySet, lang Lang, q string, sec int) bool {
+	if q == "" {
+		return true
+	}
+	matches := func(terms ...string) bool {
+		for _, t := range terms {
+			if strings.Contains(strings.ToLower(t), q) {
+				return true
+			}
+		}
+		return false
+	}
+	switch sec {
+	case settingsSecAppearance:
+		return matches(cp.Appearance, cp.Language, cp.ThemeDark, cp.ThemeLight, "appearance", "theme", "language", appearanceExtraTerms[0], appearanceExtraTerms[1])
+	case settingsSecGeneral:
+		return matches(genPageTitle[lang], genSearchTerms[0], genSearchTerms[1])
+	case settingsSecConversation:
+		return matches(convPageTitle[lang], convSearchTerms[0], convSearchTerms[1])
+	case settingsSecNotifications:
+		return matches(notifPageTitle[lang], notifSearchTerms[0], notifSearchTerms[1])
+	case settingsSecActivity:
+		return matches(sideActivity[lang], actViewLabel[lang], actWorkingLabel[lang], actSleepLabel[lang], actArchiveLabel[lang], actSearchTerms[0], actSearchTerms[1])
+	case settingsSecShortcuts:
+		return matches(cp.Shortcuts, cp.EnterToSend, "shortcuts", "keyboard")
+	case settingsSecHosts:
+		return matches(cp.Devices, cp.AddRemoteHost, "devices", "hosts", "remote", "wss")
+	case settingsSecProviders:
+		return matches(cp.Agents, "claude", "codex", "providers", "runtime")
+	case settingsSecWorkspaces:
+		return matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
+	case settingsSecWorktrees:
+		return matches(worktreesPageTitle[lang], cleanupTitle[lang], cleanupDelSessTitle[lang], cleanupMergedTitle[lang], cleanupInactTitle[lang], cleanupSearchTerms[0], cleanupSearchTerms[1])
+	case settingsSecDevTools:
+		return matches(devToolsPageTitle[lang], devToolsSearchTerms[0], devToolsSearchTerms[1])
+	default:
+		return false
+	}
+}
+
+func (a *App) renderSettingsSection(sec int, mobile bool) {
+	switch sec {
+	case settingsSecGeneral:
+		a.settingsGeneralSection()
+	case settingsSecConversation:
+		a.settingsConversationSection()
+	case settingsSecNotifications:
+		a.settingsNotificationsSection()
+	case settingsSecActivity:
+		a.settingsActivitySection()
+	case settingsSecHosts:
+		a.settingsHostsSection(mobile)
+	case settingsSecProviders:
+		a.settingsProvidersSection()
+	case settingsSecWorkspaces:
+		a.settingsWorkspacesSection()
+	case settingsSecWorktrees:
+		a.settingsWorktreesSection()
+	case settingsSecDevTools:
+		a.settingsDevToolsSection()
+	case settingsSecShortcuts:
+		a.settingsShortcutsSection()
+	default:
+		a.settingsAppearanceSection()
+	}
+}
+
 func settingsGroupLabel(title string) {
 	myui.Text(title).Style(
 		s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary),
@@ -221,19 +254,179 @@ func settingsGroupLabel(title string) {
 	)
 }
 
-// mobileSettingsContent renders the stacked grouped settings inside a mobile bottom Sheet.
-// Hosts come first on mobile so remote WSS pairing is immediately visible without scrolling.
+// mobileSettingsContent renders a 2-level indexed settings flow inside a mobile bottom Sheet:
+// Level 1 shows search + DEVICE (with Hosts first for fast remote pairing) and PERSONAL cards;
+// Level 2 drills into a single section detail view with a 48 DIP back header.
 func (a *App) mobileSettingsContent() {
-	myui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
-		myui.Dynamic(func() { a.settingsHostsSection(true) })
-		a.settingsProvidersSection()
-		a.settingsWorkspacesSection()
-		a.settingsWorktreesSection()
-		a.settingsConversationSection()
-		a.settingsNotificationsSection()
-		a.settingsDevToolsSection()
-		myui.Dynamic(func() { a.settingsAppearanceSection() })
-		a.settingsGeneralSection()
+	debouncedSettingsSearch := debouncedString(a.settingsSearch, searchDebounceDelay)
+
+	myui.Column().Style(s.Width(s.Fill), s.Gap(14)).Hidden(func() bool {
+		return a.mobileSettingsSection.Get() >= 0
+	}).Children(func() {
+		// Sheet top bar: Settings title + circular close button
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Width(s.Fill), s.Padding(2, 2, 0, 2),
+		).Children(func() {
+			myui.Text(func() string { return a.str().Settings }).Style(
+				s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+			)
+			closeBtn := myui.Row().Style(
+				s.Width(32), s.Height(32), s.Radius(16),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(colSurfaceSubtle),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+				s.Cursor(s.CursorPointer), s.NoShrink(true),
+			).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"关闭", "Close"}[a.lang.Get()] }).
+				OnClick(func() { a.leaveSettings() })
+			closeBtn.Children(func() {
+				glyph(icClose, 16, colTextSecondary)
+			})
+		})
+
+		// Touch-friendly search bar
+		myui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Height(44),
+			s.Padding(0, 8, 0, 12), s.Radius(rheaRadiusField),
+			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		).Children(func() {
+			glyph(icSearch, 16, colTextTertiary)
+			myui.TextInputBase(a.settingsSearch).
+				Placeholder(func() string { return a.str().SearchSettingsHint }).
+				Label(func() string { return a.str().SearchSettingsHint }).
+				Style(s.Grow(1), s.MinWidth(0), s.Height(40), s.Padding(0), s.FontSize(14))
+			clearSearch(a.settingsSearch, a.lang.Peek())
+		})
+
+		// Grouped section cards (DEVICE first, then PERSONAL)
+		myui.Dynamic(func() {
+			cp := a.str()
+			lang := a.lang.Get()
+			q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
+			targetHost := a.settingsTargetHost()
+			hostSummary := ""
+			if targetHost.ID != "" {
+				hostSummary = targetHost.Name + " · " + connLabel(cp, targetHost.ConnState)
+			}
+
+			type mobileSecItem struct {
+				sec     int
+				title   string
+				summary string
+			}
+			filterItems := func(all []mobileSecItem) []mobileSecItem {
+				var out []mobileSecItem
+				for _, it := range all {
+					if settingsSectionMatches(cp, lang, q, it.sec) {
+						out = append(out, it)
+					}
+				}
+				return out
+			}
+			deviceItems := filterItems([]mobileSecItem{
+				{settingsSecHosts, cp.Devices, hostSummary},
+				{settingsSecProviders, cp.Agents, ""},
+				{settingsSecWorkspaces, cp.Workspaces, ""},
+				{settingsSecWorktrees, worktreesPageTitle[lang], ""},
+				{settingsSecDevTools, devToolsPageTitle[lang], ""},
+			})
+			personalItems := filterItems([]mobileSecItem{
+				{settingsSecAppearance, cp.Appearance, ""},
+				{settingsSecGeneral, genPageTitle[lang], ""},
+				{settingsSecConversation, convPageTitle[lang], ""},
+				{settingsSecNotifications, notifPageTitle[lang], ""},
+				{settingsSecActivity, sideActivity[lang], ""},
+				{settingsSecShortcuts, cp.Shortcuts, ""},
+			})
+
+			renderGroup := func(heading string, items []mobileSecItem) {
+				if len(items) == 0 {
+					return
+				}
+				myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					myui.Text(heading).Style(
+						s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary),
+						s.Padding(0, 4),
+					)
+					myui.Column().Style(groupCard()).Children(func() {
+						for i, it := range items {
+							it := it
+							borderBottom := float32(0)
+							if i < len(items)-1 {
+								borderBottom = 1
+							}
+							row := myui.Row().Style(
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+								s.Width(s.Fill), s.MinHeight(48), s.Padding(0, 14), s.Gap(10),
+								s.BorderWidth(0, 0, borderBottom, 0), s.BorderColor(colHairline),
+								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+								s.Cursor(s.CursorPointer),
+							).Focusable().Role(myui.RoleButton).Label(it.title).OnClick(func() {
+								a.settingsSection.Set(it.sec)
+								a.mobileSettingsSection.Set(it.sec)
+							})
+							row.Children(func() {
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.MinWidth(0), s.Grow(1)).Children(func() {
+									glyph(settingsIcons[it.sec], 17, colBarInk)
+									myui.Text(it.title).Style(
+										s.FontSize(15), s.FontWeight(s.Regular), s.TextColor(s.Palette.Text),
+										s.MaxLines(1), s.MinWidth(0),
+									)
+								})
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+									if it.summary != "" {
+										myui.Text(it.summary).Style(
+											s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1),
+										)
+									}
+									glyph(icChevRight, 15, colTextTertiary)
+								})
+							})
+						}
+					})
+				})
+			}
+
+			myui.Column().Style(s.Width(s.Fill), s.Gap(18)).Children(func() {
+				if len(deviceItems) == 0 && len(personalItems) == 0 {
+					emptyMessage(icSearch, [2]string{"没有匹配的设置项", "No matching settings"}[lang], "")
+					return
+				}
+				renderGroup(cp.SettingsGroupDevices, deviceItems)
+				renderGroup(cp.SettingsGroupPersonal, personalItems)
+			})
+		})
+	})
+
+	myui.Dynamic(func() {
+		sec := a.mobileSettingsSection.Get()
+		if sec < 0 {
+			return
+		}
+		pop := func() {
+			a.stopShortcutRecording()
+			a.mobileSettingsSection.Set(mobileSettingsIndex)
+		}
+		myui.Column().Style(
+			s.Width(s.Fill), s.Gap(14),
+			s.Enter(s.X(32), s.Opacity(0)),
+			myui.Animate(&myui.Transition{Animation: myui.Snappy}),
+		).OverlayShortcut(0, myui.KeyEscape, pop).Children(func() {
+			myui.Row().Style(
+				s.Width(s.Fill), s.Height(48), s.Align(s.Center), s.Gap(8),
+				s.Padding(0, 10), s.Radius(rheaRadiusControl),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+				s.Cursor(s.CursorPointer),
+			).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).OnClick(pop).Children(func() {
+				glyph(icChevLeft, 16, colBarInk)
+				myui.Text(func() string { return a.str().Settings }).Style(
+					s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0),
+				)
+			})
+			myui.Dynamic(func() {
+				a.renderSettingsSection(sec, true)
+			})
+		})
 	})
 }
 

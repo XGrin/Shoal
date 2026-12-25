@@ -192,10 +192,27 @@ func (a *App) dismissWorkbenchTransients() {
 	}
 }
 
-func (a *App) visitSettings(section int) {
+const mobileSettingsIndex = -1
+
+func (a *App) visitSettingsForMode(section int, mobile bool) {
 	if a.lane != nil {
-		a.lane.shell.visitSettings(section)
+		a.lane.shell.visitSettingsForMode(section, mobile)
 		return
+	}
+	if mobile {
+		if !a.mobileSettings.Peek() {
+			a.dismissWorkbenchTransients()
+		}
+		a.settingsOpen.Set(false)
+		if section >= 0 {
+			a.settingsSection.Set(section)
+		}
+		a.mobileSettingsSection.Set(section)
+		a.mobileSettings.Set(true)
+		return
+	}
+	if section < 0 {
+		section = a.settingsSection.Peek()
 	}
 	if !a.settingsOpen.Peek() || a.settingsSection.Peek() != section {
 		a.recordNavigation()
@@ -203,11 +220,26 @@ func (a *App) visitSettings(section int) {
 	if !a.settingsOpen.Peek() {
 		a.dismissWorkbenchTransients()
 	}
+	a.mobileSettings.Set(false)
 	a.settingsSection.Set(section)
 	a.settingsOpen.Set(true)
 }
 
+func (a *App) visitSettings(section int) {
+	a.visitSettingsForMode(section, a.isMobileViewportPeek())
+}
+
 func (a *App) leaveSettings() {
+	if a.lane != nil {
+		a.lane.shell.leaveSettings()
+		return
+	}
+	if a.mobileSettings.Peek() {
+		a.stopShortcutRecording()
+		a.mobileSettings.Set(false)
+		a.settingsOpen.Set(false)
+		return
+	}
 	if !a.settingsOpen.Peek() {
 		return
 	}
