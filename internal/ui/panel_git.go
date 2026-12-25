@@ -19,112 +19,128 @@ import (
 )
 
 type panelGitState struct {
-	pushing              *myui.Signal[bool]
-	opFailure            *myui.Signal[*gitOpFailure]
-	opFailureDetails     *myui.Signal[bool]
-	remoteBranches       *myui.Signal[[]string]
-	baseFilter           *myui.Signal[string]
-	base                 string
-	scopeMenu, baseMenu  *myui.Signal[bool]
-	scope                *myui.Signal[string] // working, branch or turn
-	status               *myui.Signal[*protocol.RepositoryResult]
-	filter               *myui.Signal[string]
-	commitMsg            *myui.Signal[string]
-	busy                 *myui.Signal[bool]
-	selected             *myui.Signal[string]
-	expanded             map[string]*myui.Signal[bool]
-	branches             *myui.Signal[[]string]
-	branchMenuOpen       *myui.Signal[bool]
-	branchFilter         *myui.Signal[string]
-	branchTags           *myui.Signal[map[string]string]
-	newBranchName        *myui.Signal[string]
-	moreMenuOpen         *myui.Signal[bool]
-	commitMenuOpen       *myui.Signal[bool]
-	discardTarget        *myui.Signal[string] // Empty selects all listed changes.
-	discardOpen          *myui.Signal[bool]
-	collapsedDirs        map[string]*myui.Signal[bool]
-	statusSeq            uint64
-	branchesSeq          uint64
-	needsRefresh         bool
-	refreshTrigger       *myui.Signal[uint64]
-	commitDialogOpen     *myui.Signal[bool]
-	commitDialogMode     *myui.Signal[commitDialogMode]
-	dialogSelectedPaths  *myui.Signal[[]string]
-	dialogPreselectHint  []string
-	dialogSelectionInit  bool
-	dialogFilesExpanded  *myui.Signal[bool]
-	dialogAmend          *myui.Signal[bool]
-	dialogBaseBranch     *myui.Signal[string]
-	dialogBaseMenuOpen   *myui.Signal[bool]
-	dialogBaseFilter     *myui.Signal[string]
-	dialogPRTitle        *myui.Signal[string]
-	dialogPRBody         *myui.Signal[string]
-	dialogPRDraft        *myui.Signal[bool]
-	dialogDrafting       *myui.Signal[bool]
-	dialogDraftSource    *myui.Signal[string]
-	dialogDraftSeq       uint64
-	dialogPRDirty        bool
-	dialogRunning        *myui.Signal[bool]
-	dialogStageLabel     *myui.Signal[string]
-	dialogCommitDone     *myui.Signal[bool]
-	dialogPushDone       *myui.Signal[bool]
-	dialogFailure        *myui.Signal[*gitOpFailure]
-	dialogFailureDetails *myui.Signal[bool]
-	dialogNewBranchMode  *myui.Signal[bool]
-	dialogNewBranchInput *myui.Signal[string]
+	pushing               *myui.Signal[bool]
+	opFailure             *myui.Signal[*gitOpFailure]
+	opFailureDetails      *myui.Signal[bool]
+	remoteBranches        *myui.Signal[[]string]
+	baseFilter            *myui.Signal[string]
+	base                  string
+	scopeMenu, baseMenu   *myui.Signal[bool]
+	scope                 *myui.Signal[string] // working, branch or turn
+	status                *myui.Signal[*protocol.RepositoryResult]
+	filter                *myui.Signal[string]
+	commitMsg             *myui.Signal[string]
+	busy                  *myui.Signal[bool]
+	selected              *myui.Signal[string]
+	expanded              map[string]*myui.Signal[bool]
+	branches              *myui.Signal[[]string]
+	branchMenuOpen        *myui.Signal[bool]
+	branchFilter          *myui.Signal[string]
+	branchTags            *myui.Signal[map[string]string]
+	newBranchName         *myui.Signal[string]
+	moreMenuOpen          *myui.Signal[bool]
+	commitMenuOpen        *myui.Signal[bool]
+	discardTarget         *myui.Signal[string] // Empty selects all listed changes.
+	discardOpen           *myui.Signal[bool]
+	collapsedDirs         map[string]*myui.Signal[bool]
+	statusSeq             uint64
+	branchesSeq           uint64
+	needsRefresh          bool
+	refreshTrigger        *myui.Signal[uint64]
+	commitDialogOpen      *myui.Signal[bool]
+	commitDialogMode      *myui.Signal[commitDialogMode]
+	dialogSelectedPaths   *myui.Signal[[]string]
+	dialogPreselectHint   []string
+	dialogSelectionInit   bool
+	dialogFilesExpanded   *myui.Signal[bool]
+	dialogAmend           *myui.Signal[bool]
+	dialogBaseBranch      *myui.Signal[string]
+	dialogBaseMenuOpen    *myui.Signal[bool]
+	dialogBaseFilter      *myui.Signal[string]
+	dialogPRTitle         *myui.Signal[string]
+	dialogPRBody          *myui.Signal[string]
+	dialogPRDraft         *myui.Signal[bool]
+	dialogDrafting        *myui.Signal[bool]
+	dialogDraftSource     *myui.Signal[string]
+	dialogDraftSeq        uint64
+	dialogPRDirty         bool
+	dialogRunning         *myui.Signal[bool]
+	dialogStageLabel      *myui.Signal[string]
+	dialogCommitDone      *myui.Signal[bool]
+	dialogPushDone        *myui.Signal[bool]
+	dialogFailure         *myui.Signal[*gitOpFailure]
+	dialogFailureDetails  *myui.Signal[bool]
+	dialogNewBranchMode   *myui.Signal[bool]
+	dialogNewBranchInput  *myui.Signal[string]
+	stashMenuOpen         *myui.Signal[bool]
+	stashes               *myui.Signal[[]protocol.StashEntry]
+	stashLoading          *myui.Signal[bool]
+	stashLoaded           bool
+	stashNote             *myui.Signal[string]
+	stashIncludeUntracked *myui.Signal[bool]
+	stashSeq              uint64
+	commitDrafting        *myui.Signal[bool]
+	commitDraftSeq        uint64
+	commitDraftCancel     context.CancelFunc
 
 	wrap *myui.Signal[bool]
 }
 
 func newPanelGitState(wrap bool) *panelGitState {
 	return &panelGitState{
-		pushing:              myui.NewSignal(false),
-		opFailure:            myui.NewSignal[*gitOpFailure](nil),
-		opFailureDetails:     myui.NewSignal(false),
-		remoteBranches:       myui.NewSignalFunc([]string(nil), slices.Equal[[]string]),
-		baseFilter:           myui.NewSignal(""),
-		scope:                myui.NewSignal("working"),
-		scopeMenu:            myui.NewSignal(false),
-		baseMenu:             myui.NewSignal(false),
-		wrap:                 myui.NewSignal(wrap),
-		status:               myui.NewSignal[*protocol.RepositoryResult](nil),
-		filter:               myui.NewSignal(""),
-		commitMsg:            myui.NewSignal(""),
-		busy:                 myui.NewSignal(false),
-		selected:             myui.NewSignal(""),
-		expanded:             make(map[string]*myui.Signal[bool]),
-		branches:             myui.NewSignalFunc([]string(nil), nil),
-		branchMenuOpen:       myui.NewSignal(false),
-		branchFilter:         myui.NewSignal(""),
-		branchTags:           myui.NewSignalFunc(map[string]string(nil), nil),
-		newBranchName:        myui.NewSignal(""),
-		moreMenuOpen:         myui.NewSignal(false),
-		commitMenuOpen:       myui.NewSignal(false),
-		discardTarget:        myui.NewSignal(""),
-		discardOpen:          myui.NewSignal(false),
-		collapsedDirs:        make(map[string]*myui.Signal[bool]),
-		refreshTrigger:       myui.NewSignal[uint64](0),
-		commitDialogOpen:     myui.NewSignal(false),
-		commitDialogMode:     myui.NewSignal(commitModeCommit),
-		dialogSelectedPaths:  myui.NewSignalFunc([]string(nil), slices.Equal[[]string]),
-		dialogFilesExpanded:  myui.NewSignal(false),
-		dialogAmend:          myui.NewSignal(false),
-		dialogBaseBranch:     myui.NewSignal(""),
-		dialogBaseMenuOpen:   myui.NewSignal(false),
-		dialogBaseFilter:     myui.NewSignal(""),
-		dialogPRTitle:        myui.NewSignal(""),
-		dialogPRBody:         myui.NewSignal(""),
-		dialogPRDraft:        myui.NewSignal(false),
-		dialogDrafting:       myui.NewSignal(false),
-		dialogDraftSource:    myui.NewSignal(""),
-		dialogRunning:        myui.NewSignal(false),
-		dialogStageLabel:     myui.NewSignal(""),
-		dialogCommitDone:     myui.NewSignal(false),
-		dialogPushDone:       myui.NewSignal(false),
-		dialogFailure:        myui.NewSignal[*gitOpFailure](nil),
-		dialogFailureDetails: myui.NewSignal(false),
-		dialogNewBranchMode:  myui.NewSignal(false),
-		dialogNewBranchInput: myui.NewSignal(""),
+		pushing:               myui.NewSignal(false),
+		opFailure:             myui.NewSignal[*gitOpFailure](nil),
+		opFailureDetails:      myui.NewSignal(false),
+		remoteBranches:        myui.NewSignalFunc([]string(nil), slices.Equal[[]string]),
+		baseFilter:            myui.NewSignal(""),
+		scope:                 myui.NewSignal("working"),
+		scopeMenu:             myui.NewSignal(false),
+		baseMenu:              myui.NewSignal(false),
+		wrap:                  myui.NewSignal(wrap),
+		status:                myui.NewSignal[*protocol.RepositoryResult](nil),
+		filter:                myui.NewSignal(""),
+		commitMsg:             myui.NewSignal(""),
+		busy:                  myui.NewSignal(false),
+		selected:              myui.NewSignal(""),
+		expanded:              make(map[string]*myui.Signal[bool]),
+		branches:              myui.NewSignalFunc([]string(nil), nil),
+		branchMenuOpen:        myui.NewSignal(false),
+		branchFilter:          myui.NewSignal(""),
+		branchTags:            myui.NewSignalFunc(map[string]string(nil), nil),
+		newBranchName:         myui.NewSignal(""),
+		moreMenuOpen:          myui.NewSignal(false),
+		commitMenuOpen:        myui.NewSignal(false),
+		discardTarget:         myui.NewSignal(""),
+		discardOpen:           myui.NewSignal(false),
+		collapsedDirs:         make(map[string]*myui.Signal[bool]),
+		refreshTrigger:        myui.NewSignal[uint64](0),
+		commitDialogOpen:      myui.NewSignal(false),
+		commitDialogMode:      myui.NewSignal(commitModeCommit),
+		dialogSelectedPaths:   myui.NewSignalFunc([]string(nil), slices.Equal[[]string]),
+		dialogFilesExpanded:   myui.NewSignal(false),
+		dialogAmend:           myui.NewSignal(false),
+		dialogBaseBranch:      myui.NewSignal(""),
+		dialogBaseMenuOpen:    myui.NewSignal(false),
+		dialogBaseFilter:      myui.NewSignal(""),
+		dialogPRTitle:         myui.NewSignal(""),
+		dialogPRBody:          myui.NewSignal(""),
+		dialogPRDraft:         myui.NewSignal(false),
+		dialogDrafting:        myui.NewSignal(false),
+		dialogDraftSource:     myui.NewSignal(""),
+		dialogRunning:         myui.NewSignal(false),
+		dialogStageLabel:      myui.NewSignal(""),
+		dialogCommitDone:      myui.NewSignal(false),
+		dialogPushDone:        myui.NewSignal(false),
+		dialogFailure:         myui.NewSignal[*gitOpFailure](nil),
+		dialogFailureDetails:  myui.NewSignal(false),
+		dialogNewBranchMode:   myui.NewSignal(false),
+		dialogNewBranchInput:  myui.NewSignal(""),
+		stashMenuOpen:         myui.NewSignal(false),
+		stashes:               myui.NewSignalFunc([]protocol.StashEntry(nil), slices.Equal[[]protocol.StashEntry]),
+		stashLoading:          myui.NewSignal(false),
+		stashNote:             myui.NewSignal(""),
+		stashIncludeUntracked: myui.NewSignal(false),
+		commitDrafting:        myui.NewSignal(false),
 	}
 }
 
@@ -403,6 +419,9 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				if !reflect.DeepEqual(g.status.Peek(), &r) {
 					g.status.Set(&r)
 				}
+				if g.stashLoaded && len(g.stashes.Peek()) != r.StashCount {
+					g.stashLoaded = false
+				}
 				if g.commitDialogOpen.Peek() {
 					g.syncDialogSelection(&r)
 				}
@@ -619,6 +638,8 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		g.moreMenuOpen.Set(false)
 		g.commitMenuOpen.Set(false)
 		g.dialogBaseMenuOpen.Set(false)
+		g.stashMenuOpen.Set(false)
+		p.cancelCommitDraft(g)
 	})
 
 	if history == nil {
@@ -927,6 +948,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 			})
 			if history == nil {
 				renderBranch()
+				p.renderStashControl(g, viewCtx, loadStatus)
 			}
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 				moreAnchor := iconBtn(icMoreHoriz, p.tr("更多操作", "More actions"), func() {
@@ -1161,6 +1183,23 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					if retryFn == nil {
 						retryFn = push
 					}
+					var stashAndContinue func()
+					if (fail.action == "switch" || fail.action == "pull") && p.hasRepositoryStashFeature() {
+						stashAction := fail.action
+						stashAndContinue = func() {
+							runActionWith(protocol.RepositoryRequest{
+								Action:           "stash.push",
+								Message:          "Shoal: auto-stash before " + stashAction,
+								IncludeUntracked: true,
+							}, func() bool {
+								if p.mounted {
+									p.notifyToast(p.tr("已自动 Stash 本地更改，正在继续操作…", "Stashed local changes; continuing…"), "info")
+								}
+								retryFn()
+								return true
+							})
+						}
+					}
 					renderGitErrorCard(fe, p.panelTarget.lang, g.busy.Get, g.opFailureDetails, gitErrorCardActions{
 						onRetry: retryFn,
 						onPullThenPush: func() {
@@ -1169,6 +1208,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						onAskAgent: func() {
 							p.askAgentResolveDivergence(branch, upstream)
 						},
+						onStashAndContinue: stashAndContinue,
 						onOpenCommitModal: func() {
 							g.opFailure.Set(nil)
 							g.requestCommitDialog(commitModeCommit, nil)
@@ -1209,7 +1249,11 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							}),
 						)
 						sv.Children(func() {
-							ta = myui.TextAreaBase(g.commitMsg).Lines(1, 999).Placeholder(p.tr("改了什么，为什么", "What changed and why"))
+							ta = myui.TextAreaBase(g.commitMsg).Lines(1, 999).Placeholder(p.tr("改了什么，为什么", "What changed and why")).OnChange(func() {
+								if g.commitDrafting.Peek() {
+									p.cancelCommitDraft(g)
+								}
+							})
 							ta.Disabled(g.busy.Get).Label(p.tr("提交信息", "Commit message")).Style(
 								s.Width(s.Fill),
 								s.MinHeight(func() float32 {
@@ -1318,21 +1362,27 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 								return false
 							})
 						})
-						myui.Show(func() bool { return g.commitMsg.Get() != "" }, func() {
-							myui.Text(func() string {
-								line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
-								return fmt.Sprintf("%d/50", utf8.RuneCountInString(line))
-							}).Style(s.FontSize(10.5), s.NoShrink(true), s.Padding(0, 0, 1, 0), s.Dynamic(func() s.Attr {
-								line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
-								n := utf8.RuneCountInString(line)
-								if n > 72 {
-									return s.TextColor(s.Palette.Danger)
-								}
-								if n > 50 {
-									return s.TextColor(s.Palette.Warning)
-								}
-								return s.TextColor(colTextTertiary)
-							}))
+						myui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+							p.renderCommitDraftButton(g, viewCtx, func() bool {
+								st := g.status.Get()
+								return g.busy.Get() || st == nil || st.Conflicts > 0 || len(st.Changes) == 0
+							})
+							myui.Show(func() bool { return g.commitMsg.Get() != "" }, func() {
+								myui.Text(func() string {
+									line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
+									return fmt.Sprintf("%d/50", utf8.RuneCountInString(line))
+								}).Style(s.FontSize(10.5), s.NoShrink(true), s.Padding(0, 0, 1, 0), s.Dynamic(func() s.Attr {
+									line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
+									n := utf8.RuneCountInString(line)
+									if n > 72 {
+										return s.TextColor(s.Palette.Danger)
+									}
+									if n > 50 {
+										return s.TextColor(s.Palette.Warning)
+									}
+									return s.TextColor(colTextTertiary)
+								}))
+							})
 						})
 					})
 				})
@@ -1380,6 +1430,19 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							lbl = fmt.Sprintf("%s %d", p.tr("推送", "Push"), st.Ahead)
 						}
 						quietActionPill(lbl, false, push).Disabled(g.busy.Get)
+					})
+
+					myui.Dynamic(func() {
+						st := g.status.Get()
+						if st == nil || st.Detached || st.Conflicts > 0 || !p.hasRepositoryPRFeature() {
+							return
+						}
+						if st.Ahead == 0 && !st.CanPublish && (st.DefaultBranch == "" || st.Branch == "" || st.Branch == st.DefaultBranch) {
+							return
+						}
+						quietActionPill(p.tr("创建 PR", "Create PR"), false, func() {
+							g.requestCommitDialog(commitModePR, nil)
+						}).Disabled(g.busy.Get)
 					})
 
 					myui.Show(func() bool { return g.scope.Get() == "working" }, func() {

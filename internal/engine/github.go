@@ -8,11 +8,59 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/protocol"
 )
 
+func buildGHPRCreateArgs(baseBranch, headBranch, title, body string, draft bool) ([]string, error) {
+	baseBranch = strings.TrimSpace(baseBranch)
+	headBranch = strings.TrimSpace(headBranch)
+	if baseBranch == "" || strings.HasPrefix(baseBranch, "-") || baseBranch == "@" || baseBranch == "HEAD" {
+		return nil, panelError("无效目标分支")
+	}
+	if headBranch == "" || strings.HasPrefix(headBranch, "-") || headBranch == "@" || headBranch == "HEAD" {
+		return nil, panelError("无效源分支")
+	}
+	if headBranch == baseBranch {
+		return nil, panelError(fmt.Sprintf("源分支与目标分支均为 %s，无法直接创建 PR", headBranch))
+	}
+	title = strings.TrimSpace(title)
+	if title == "" || utf8.RuneCountInString(title) > 256 || strings.ContainsAny(title, "\r\n") || strings.IndexFunc(title, unicode.IsControl) >= 0 {
+		return nil, panelError("请输入有效的 PR 标题")
+	}
+	if len(body) > 65536 {
+		return nil, panelError("PR 描述过长")
+	}
+	args := []string{
+		"pr", "create",
+		"--base", baseBranch,
+		"--head", headBranch,
+		"--title", title,
+		"--body-file", "-",
+	}
+	if draft {
+		args = append(args, "--draft")
+	}
+	return args, nil
+}
+
 func (c *githubHistoryCache) githubRequest(ctx context.Context, p protocol.RepositoryRequest) (r protocol.RepositoryResult, err error) {
+	if p.Action == "github.create_pr" {
+		args, err := buildGHPRCreateArgs(p.Base, p.Branch, p.Title, p.Body, p.Draft)
+		if err != nil {
+			return r, err
+		}
+		out, err := runGHInDir(ctx, p.Checkout, p.Body, args...)
+		if err != nil {
+			return r, err
+		}
+		r.Branch = strings.TrimSpace(p.Branch)
+		r.BaseBranch = strings.TrimSpace(p.Base)
+		r.PullURL, r.PullNumber = parsePullURLAndNumber(string(out))
+		return r, nil
+	}
 	u, err := protocol.GitHubURL(p.GitHubURL)
 	if err != nil {
 		return r, err

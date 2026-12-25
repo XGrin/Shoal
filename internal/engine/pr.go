@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/harness"
@@ -23,7 +22,7 @@ import (
 const (
 	gitDiagLimit  = 600
 	prDiffCap     = 6 * 1024
-	prDraftMaxTTL = 18 * time.Second
+	prDraftMaxTTL = 30 * time.Second
 )
 
 var urlCredRe = regexp.MustCompile(`(https?://)([^/\s@:]+:[^/\s@]+@)`)
@@ -189,27 +188,9 @@ func (e *Engine) handlePRCreate(ctx context.Context, dir string, p protocol.Repo
 	if err != nil {
 		return r, err
 	}
-	if headBranch == baseBranch {
-		return r, panelError(fmt.Sprintf("源分支与目标分支均为 %s，无法直接创建 PR", headBranch))
-	}
-
-	title := strings.TrimSpace(p.Title)
-	if title == "" || utf8.RuneCountInString(title) > 256 || strings.ContainsAny(title, "\r\n") || strings.IndexFunc(title, unicode.IsControl) >= 0 {
-		return r, panelError("请输入有效的 PR 标题")
-	}
-	if len(p.Body) > 65536 {
-		return r, panelError("PR 描述过长")
-	}
-
-	args := []string{
-		"pr", "create",
-		"--base", baseBranch,
-		"--head", headBranch,
-		"--title", title,
-		"--body-file", "-",
-	}
-	if p.Draft {
-		args = append(args, "--draft")
+	args, err := buildGHPRCreateArgs(baseBranch, headBranch, p.Title, p.Body, p.Draft)
+	if err != nil {
+		return r, err
 	}
 
 	out, err := runGHInDir(ctx, dir, p.Body, args...)
@@ -220,6 +201,14 @@ func (e *Engine) handlePRCreate(ctx context.Context, dir string, p protocol.Repo
 	r.BaseBranch = baseBranch
 	r.Remote = remoteName
 	r.PullURL, r.PullNumber = parsePullURLAndNumber(string(out))
+	if r.PullURL != "" && p.SessionID != "" {
+		if ss, serr := e.store.GetSession(p.SessionID); serr == nil && ss.WorkspaceID == p.WorkspaceID {
+			_, _ = e.UpdateSession(protocol.SessionUpdateParams{
+				SessionID: p.SessionID,
+				GitHub:    &protocol.LinkChange{URL: r.PullURL},
+			})
+		}
+	}
 	return r, nil
 }
 
@@ -332,107 +321,17 @@ func (e *Engine) handlePRDraft(ctx context.Context, dir string, p protocol.Repos
 }
 
 func (e *Engine) draftPRWithAI(ctx context.Context, dir string, preferred protocol.Provider, model string, dctx prDraftContext) (string, string, bool) {
-	if len(e.adapters) == 0 {
-		return "", "", false
-	}
-	// Try preferred provider first, then other installed providers in deterministic order.
-	order := []protocol.Provider{preferred, protocol.ProviderClaude, protocol.ProviderCodex, protocol.ProviderPi}
-	seen := make(map[protocol.Provider]bool, len(e.adapters))
-	var candidates []harness.Adapter
-	for _, prov := range order {
-		if prov == "" || seen[prov] {
-			continue
-		}
-		if ad, ok := e.adapters[prov]; ok && ad != nil {
-			seen[prov] = true
-			candidates = append(candidates, ad)
-		}
-	}
-	for prov, ad := range e.adapters {
-		if ad != nil && !seen[prov] {
-			seen[prov] = true
-			candidates = append(candidates, ad)
-		}
-	}
-
 	prompt := buildPRDraftPrompt(dctx)
-	for _, ad := range candidates {
-		caps := ad.Capabilities()
-		if !caps.Available {
-			continue
+	var title, body string
+	ok := e.runIsolatedDraftTurn(ctx, dir, preferred, model, "pr-draft", prompt, prDraftMaxTTL, func(raw string) bool {
+		t, b, parsed := parsePRDraftJSON(raw)
+		if !parsed {
+			return false
 		}
-		useModel := ""
-		if ad.Provider() == preferred {
-			useModel = model
-		}
-		perm := protocol.NormalizePermissionMode(protocol.PermReadOnly, caps.PermissionModes)
-		draftCtx, cancel := context.WithTimeout(ctx, prDraftMaxTTL)
-		sess, err := ad.Start(draftCtx, harness.StartOptions{
-			CWD:            dir,
-			Model:          useModel,
-			PermissionMode: perm,
-		})
-		if err != nil {
-			cancel()
-			continue
-		}
-		raw, ok := collectSingleTurnText(draftCtx, sess, prompt)
-		_ = sess.Close()
-		cancel()
-		if !ok {
-			continue
-		}
-		if title, body, parsed := parsePRDraftJSON(raw); parsed {
-			return title, body, true
-		}
-	}
-	return "", "", false
-}
-
-func collectSingleTurnText(ctx context.Context, sess harness.Session, prompt string) (string, bool) {
-	if err := sess.Prompt(ctx, harness.PromptInput{
-		TurnID: "pr-draft",
-		Text:   prompt,
-	}); err != nil {
-		return "", false
-	}
-	var delta strings.Builder
-	var completed string
-	for {
-		select {
-		case <-ctx.Done():
-			_ = sess.Cancel(context.Background())
-			return "", false
-		case ev, ok := <-sess.Events():
-			if !ok {
-				out := strings.TrimSpace(completed)
-				if out == "" {
-					out = strings.TrimSpace(delta.String())
-				}
-				return out, out != ""
-			}
-			switch ev.Kind {
-			case harness.EventMessageDelta:
-				delta.WriteString(ev.Text)
-			case harness.EventMessageCompleted:
-				if strings.TrimSpace(ev.Text) != "" {
-					completed = ev.Text
-				}
-			case harness.EventApprovalRequested:
-				if ev.Approval != nil {
-					_ = sess.RespondApproval(ctx, ev.Approval.CorrelationID, false)
-				}
-			case harness.EventTurnCompleted:
-				out := strings.TrimSpace(completed)
-				if out == "" {
-					out = strings.TrimSpace(delta.String())
-				}
-				return out, out != ""
-			case harness.EventTurnFailed, harness.EventTurnCancelled:
-				return "", false
-			}
-		}
-	}
+		title, body = t, b
+		return true
+	})
+	return title, body, ok
 }
 
 func buildPRDraftPrompt(dctx prDraftContext) string {

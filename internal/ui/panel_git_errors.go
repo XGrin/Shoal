@@ -212,11 +212,12 @@ func containsAny(s string, patterns ...string) bool {
 }
 
 type gitErrorCardActions struct {
-	onRetry           func()
-	onPullThenPush    func()
-	onAskAgent        func()
-	onOpenCommitModal func()
-	onClose           func()
+	onRetry            func()
+	onPullThenPush     func()
+	onAskAgent         func()
+	onStashAndContinue func()
+	onOpenCommitModal  func()
+	onClose            func()
 }
 
 func gitErrorActionBtn(label string, primary bool, busy func() bool, onClick func()) myui.Element {
@@ -285,8 +286,11 @@ func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDe
 					gitErrorActionBtn(tr("让 Agent 解决", "Ask Agent to help"), true, busy, act.onAskAgent)
 				}
 			case gitErrLocalOverwrite:
+				if act.onStashAndContinue != nil {
+					gitErrorActionBtn(tr("一键 Stash 并继续", "Stash & continue"), true, busy, act.onStashAndContinue)
+				}
 				if act.onOpenCommitModal != nil {
-					gitErrorActionBtn(tr("先提交更改", "Commit changes"), true, busy, act.onOpenCommitModal)
+					gitErrorActionBtn(tr("先提交更改", "Commit changes"), act.onStashAndContinue == nil, busy, act.onOpenCommitModal)
 				}
 			}
 			if act.onRetry != nil {

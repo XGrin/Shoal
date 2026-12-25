@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
 )
@@ -34,6 +35,7 @@ type mockRepoState struct {
 	changes       []protocol.Change
 	branches      []string
 	remoteBranch  []string
+	stashes       []protocol.StashEntry
 }
 
 // NewMockGitPRClient constructs a MockClient wrapped with mock Git/PR fixtures.
@@ -64,6 +66,24 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 			{Path: "internal/ui/panel_git_errors.go", Status: "A", Added: 148},
 			{Path: "internal/ui/turn_activity.go", Status: "M", Added: 34, Deleted: 8},
 			{Path: "internal/engine/pr.go", Status: "A", Added: 215},
+		},
+		stashes: []protocol.StashEntry{
+			{
+				Index:     0,
+				Ref:       "stash@{0}",
+				OID:       "1111111111111111111111111111111111111111",
+				Message:   "wip: experiment with compact diff layout",
+				Branch:    "feat/git-pr-flow",
+				Timestamp: time.Now().Add(-25 * time.Minute).Unix(),
+			},
+			{
+				Index:     1,
+				Ref:       "stash@{1}",
+				OID:       "2222222222222222222222222222222222222222",
+				Message:   "temp: debug remote host reconnect",
+				Branch:    "main",
+				Timestamp: time.Now().Add(-3 * time.Hour).Unix(),
+			},
 		},
 	}
 	c.repoByDir["/Users/dev/shoal/.worktrees/conflict"] = &mockRepoState{
@@ -138,6 +158,7 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			Conflicts:     conflicts,
 			Author:        "Developer",
 			Changes:       slices.Clone(st.changes),
+			StashCount:    len(st.stashes),
 		}, nil
 	case "branches":
 		return protocol.RepositoryResult{
@@ -199,7 +220,66 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			st.branches = append([]string{name}, st.branches...)
 		}
 		return protocol.RepositoryResult{Branch: name}, nil
-	case "pr.draft":
+	case "stash.list":
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "stash.push":
+		msg := strings.TrimSpace(p.Message)
+		if msg == "" {
+			msg = "WIP on " + st.branch
+		}
+		oid := fmt.Sprintf("%040x", len(st.stashes)+100)
+		entry := protocol.StashEntry{
+			Index:     0,
+			Ref:       "stash@{0}",
+			OID:       oid,
+			Message:   msg,
+			Branch:    st.branch,
+			Timestamp: time.Now().Unix(),
+		}
+		st.stashes = append([]protocol.StashEntry{entry}, st.stashes...)
+		for i := range st.stashes {
+			st.stashes[i].Index = i
+			st.stashes[i].Ref = fmt.Sprintf("stash@{%d}", i)
+		}
+		st.changes = nil
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "stash.apply":
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "stash.pop", "stash.drop":
+		idx := slices.IndexFunc(st.stashes, func(e protocol.StashEntry) bool { return e.OID == p.Revision })
+		if idx < 0 {
+			return protocol.RepositoryResult{}, errors.New("指定的 Stash 已变更或不存在，请刷新后重试")
+		}
+		st.stashes = slices.Delete(st.stashes, idx, idx+1)
+		for i := range st.stashes {
+			st.stashes[i].Index = i
+			st.stashes[i].Ref = fmt.Sprintf("stash@{%d}", i)
+		}
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "git.draft_commit":
+		if p.Language == "en" {
+			return protocol.RepositoryResult{
+				CommitMessage: "feat(git): add native stash actions and AI commit drafting",
+				DraftSource:   "ai",
+			}, nil
+		}
+		return protocol.RepositoryResult{
+			CommitMessage: "feat(git): 支持 Git Stash 管理与 AI 辅助提交/PR 起草",
+			DraftSource:   "ai",
+		}, nil
+	case "pr.draft", "git.draft_pr":
 		if p.Language == "en" {
 			return protocol.RepositoryResult{
 				Branch:      st.branch,
@@ -218,7 +298,7 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			PRBody:      "- 新增提交对话框与三档操作切换（提交 / 提交并推送 / 提交、推送并创建 PR）\n- 集成 AI 自动起草 PR 标题与描述，支持目标分支选择与草稿 PR\n- 新增合并冲突「让 Agent 解决冲突」入口与 7 类人话失败原因卡片",
 			DraftSource: "ai",
 		}, nil
-	case "pr.create":
+	case "pr.create", "github.create_pr":
 		base := strings.TrimSpace(p.Base)
 		if base == "" {
 			base = st.defaultBranch

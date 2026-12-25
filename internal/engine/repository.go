@@ -182,7 +182,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		r.GitHubRefs, err = githubLinkedStatuses(ctx, ss.GitHub)
 		return r, err
 	}
-	if strings.HasPrefix(p.Action, "github.") {
+	if strings.HasPrefix(p.Action, "github.") && p.Action != "github.create_pr" {
 		return e.githubCache.githubRequest(ctx, p)
 	}
 	dir := w.RootPath
@@ -408,7 +408,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 
 	switch p.Action {
-	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch", "pr.create":
+	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch", "pr.create", "github.create_pr", "stash.push", "stash.apply", "stash.pop", "stash.drop":
 		release, e := e.store.BeginCheckoutAt(p.WorkspaceID, dir)
 		if e != nil {
 			return r, e
@@ -916,7 +916,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			args := []string{"status", "--porcelain=v2", "--branch", "--no-renames", "-z"}
+			args := []string{"status", "--porcelain=v2", "--branch", "--show-stash", "--no-renames", "-z"}
 			if isWorking {
 				args = append(args, "-uall")
 			} else {
@@ -951,6 +951,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		r.Behind = parsed.behind
 		r.Conflicts = parsed.conflicts
 		r.Changes = parsed.changes
+		r.StashCount = parsed.stashCount
 
 		author, defaultRemote := parseStatusConfig(cfgOut)
 		r.Author = author
@@ -1206,9 +1207,21 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 				err = nil
 			}
 		}
-	case "pr.draft":
+	case "stash.list":
+		return e.handleStashList(git)
+	case "stash.push":
+		return e.handleStashPush(p, git, hasHead)
+	case "stash.apply":
+		return e.handleStashApply(p, git)
+	case "stash.pop":
+		return e.handleStashPop(p, git)
+	case "stash.drop":
+		return e.handleStashDrop(p, git)
+	case "git.draft_commit":
+		return e.handleCommitDraft(ctx, dir, p, git, hasHead)
+	case "pr.draft", "git.draft_pr":
 		return e.handlePRDraft(ctx, dir, p, git)
-	case "pr.create":
+	case "pr.create", "github.create_pr":
 		return e.handlePRCreate(ctx, dir, p, git)
 	default:
 		err = panelError("未知操作")
@@ -1224,7 +1237,14 @@ func panelGitEnv(ctx context.Context, dir, hooks, index string, extraEnv []strin
 	if obs := panelGitObserver.Load(); obs != nil {
 		(*obs)(dir, args)
 	}
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "--literal-pathspecs", "-C", dir, "-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false"}, args...)...)
+	baseArgs := []string{"--no-pager"}
+	// --literal-pathspecs breaks `git stash push --include-untracked` because git
+	// internally passes magic pathspecs when archiving/cleaning untracked files.
+	if len(args) == 0 || args[0] != "stash" {
+		baseArgs = append(baseArgs, "--literal-pathspecs")
+	}
+	baseArgs = append(baseArgs, "-C", dir, "-c", "core.hooksPath="+hooks, "-c", "core.fsmonitor=false")
+	cmd := exec.CommandContext(ctx, "git", append(baseArgs, args...)...)
 	// Resolve the checkout from -C, independent of the Git process that
 	// launched the Engine. Apply our own index and object paths below.
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
@@ -1299,6 +1319,7 @@ type porcelainV2Status struct {
 	upstream          string
 	ahead             int
 	behind            int
+	stashCount        int
 	headExists        bool
 	headSHA           string
 	conflicts         int
@@ -1341,6 +1362,10 @@ func parsePorcelainV2Status(out string, parseEntries bool) porcelainV2Status {
 					if b, err := strconv.Atoi(strings.TrimPrefix(fields[1], "-")); err == nil {
 						st.behind = b
 					}
+				}
+			} else if nStr, ok := strings.CutPrefix(rec, "# stash "); ok {
+				if n, err := strconv.Atoi(strings.TrimSpace(nStr)); err == nil && n >= 0 {
+					st.stashCount = n
 				}
 			}
 		case !parseEntries:

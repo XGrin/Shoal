@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/XGrin/Shoal/internal/harness"
 	"github.com/XGrin/Shoal/internal/protocol"
+	"github.com/XGrin/Shoal/internal/storage"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	unicodeenc "golang.org/x/text/encoding/unicode"
 )
@@ -1136,5 +1139,286 @@ func TestRepositoryReadWriteStatAndConflict(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(root, "hello.go")); strings.Contains(string(got), "inWorktree") {
 		t.Fatalf("main root should not be modified by worktree write: %q", string(got))
+	}
+}
+
+func TestRepositoryStashLifecycleAndOIDVerification(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	git("init", "-b", "main")
+	git("config", "core.autocrlf", "false")
+	git("config", "user.name", "Tester")
+	git("config", "user.email", "tester@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	git("commit", "-m", "chore: init")
+
+	e, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "stash-test", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty stash list initially.
+	list0, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "stash.list"})
+	if err != nil || len(list0.Stashes) != 0 || list0.StashCount != 0 {
+		t.Fatalf("initial stash.list = %+v err=%v", list0, err)
+	}
+
+	// Push on clean working tree returns friendly error.
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "stash.push", Message: "empty",
+	}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("expected clean-tree stash error, got %v", err)
+	}
+
+	// Modify tracked file and create untracked file; push with message + IncludeUntracked.
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("v2-stashed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("hello untracked\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pushed1, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID:      w.ID,
+		Action:           "stash.push",
+		Message:          "wip: first stash",
+		IncludeUntracked: true,
+	})
+	if err != nil {
+		t.Fatalf("stash.push #1: %v", err)
+	}
+	if pushed1.StashCount != 1 || len(pushed1.Stashes) != 1 || pushed1.Stashes[0].Message != "wip: first stash" || pushed1.Stashes[0].Branch != "main" {
+		t.Fatalf("unexpected stash.push #1 result: %+v", pushed1)
+	}
+	firstOID := pushed1.Stashes[0].OID
+
+	// Working tree must be clean and untracked file removed.
+	if _, err := os.Stat(filepath.Join(root, "untracked.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected untracked.txt stashed away, stat err=%v", err)
+	}
+	st1, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status"})
+	if err != nil || len(st1.Changes) != 0 || st1.StashCount != 1 {
+		t.Fatalf("status after push #1 = %+v err=%v", st1, err)
+	}
+
+	// Push a second stash so firstOID shifts from stash@{0} to stash@{1}.
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("v3-second\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pushed2, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "stash.push",
+		Message:     "wip: second stash",
+	})
+	if err != nil || pushed2.StashCount != 2 {
+		t.Fatalf("stash.push #2: %+v err=%v", pushed2, err)
+	}
+	secondOID := pushed2.Stashes[0].OID
+	if pushed2.Stashes[1].OID != firstOID || pushed2.Stashes[1].Ref != "stash@{1}" {
+		t.Fatalf("expected firstOID shifted to stash@{1}, got %+v", pushed2.Stashes)
+	}
+
+	// OID mismatch must be rejected before mutating anything.
+	fakeOID := strings.Repeat("a", 40)
+	for _, action := range []string{"stash.apply", "stash.pop", "stash.drop"} {
+		if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+			WorkspaceID: w.ID, Action: action, Revision: fakeOID,
+		}); !errors.Is(err, ErrSessionLocation) {
+			t.Fatalf("%s with mismatched OID: expected ErrSessionLocation, got %v", action, err)
+		}
+	}
+
+	// Apply firstOID (now at stash@{1}) by OID -> restores tracked.txt and untracked.txt while keeping both stashes.
+	applied, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "stash.apply", Revision: firstOID,
+	})
+	if err != nil || applied.StashCount != 2 {
+		t.Fatalf("stash.apply firstOID: %+v err=%v", applied, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "tracked.txt")); string(got) != "v2-stashed\n" {
+		t.Fatalf("tracked.txt after apply = %q", string(got))
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "untracked.txt")); string(got) != "hello untracked\n" {
+		t.Fatalf("untracked.txt after apply = %q", string(got))
+	}
+
+	// Clean working tree and drop firstOID by OID.
+	git("checkout", "--", "tracked.txt")
+	_ = os.Remove(filepath.Join(root, "untracked.txt"))
+	dropped, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "stash.drop", Revision: firstOID,
+	})
+	if err != nil || dropped.StashCount != 1 || dropped.Stashes[0].OID != secondOID {
+		t.Fatalf("stash.drop firstOID: %+v err=%v", dropped, err)
+	}
+
+	// Dropping the same OID again must fail (stale OID).
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "stash.drop", Revision: firstOID,
+	}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("expected stale OID error on second drop, got %v", err)
+	}
+
+	// Pop remaining secondOID by OID.
+	popped, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "stash.pop", Revision: secondOID,
+	})
+	if err != nil || popped.StashCount != 0 || len(popped.Stashes) != 0 {
+		t.Fatalf("stash.pop secondOID: %+v err=%v", popped, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "tracked.txt")); string(got) != "v3-second\n" {
+		t.Fatalf("tracked.txt after pop = %q", string(got))
+	}
+
+	// Checkout lock must reject mutating stash actions with storage.ErrSessionBusy.
+	release, err := e.Store().BeginCheckoutAt(w.ID, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "stash.push", Message: "blocked",
+	}); !errors.Is(err, storage.ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy while checkout locked, got %v", err)
+	}
+}
+
+type commitDraftTestAdapter struct {
+	provider       protocol.Provider
+	models         protocol.ModelCatalog
+	reply          string
+	sendApproval   bool
+	lastModel      string
+	lastPerm       protocol.PermissionMode
+	lastPrompt     string
+	approvalDenied bool
+}
+
+func (a *commitDraftTestAdapter) Provider() protocol.Provider { return a.provider }
+
+func (a *commitDraftTestAdapter) Capabilities() protocol.Capabilities {
+	return protocol.Capabilities{
+		Provider:        a.provider,
+		Available:       true,
+		PermissionModes: []protocol.PermissionMode{protocol.PermReadOnly, protocol.PermAsk},
+		ModelCatalog:    a.models,
+	}
+}
+
+func (a *commitDraftTestAdapter) Start(_ context.Context, opts harness.StartOptions) (harness.Session, error) {
+	a.lastModel = opts.Model
+	a.lastPerm = opts.PermissionMode
+	return &commitDraftTestSession{adapter: a, events: make(chan harness.Event, 6)}, nil
+}
+
+func (a *commitDraftTestAdapter) Resume(context.Context, harness.ResumeOptions) (harness.Session, error) {
+	return nil, harness.ErrResumeUnsupported
+}
+
+type commitDraftTestSession struct {
+	adapter *commitDraftTestAdapter
+	events  chan harness.Event
+}
+
+func (s *commitDraftTestSession) ProviderSessionID() string { return "commit-draft-sess" }
+func (s *commitDraftTestSession) Prompt(_ context.Context, in harness.PromptInput) error {
+	s.adapter.lastPrompt = in.Text
+	if s.adapter.sendApproval {
+		s.events <- harness.Event{
+			Kind:     harness.EventApprovalRequested,
+			Approval: &harness.ApprovalRequest{CorrelationID: "c1", ToolName: "bash"},
+		}
+	}
+	s.events <- harness.Event{Kind: harness.EventMessageCompleted, Text: s.adapter.reply}
+	s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+	return nil
+}
+func (s *commitDraftTestSession) Cancel(context.Context) error { return nil }
+func (s *commitDraftTestSession) RespondApproval(_ context.Context, _ string, approve bool) error {
+	if !approve {
+		s.adapter.approvalDenied = true
+	}
+	return nil
+}
+func (s *commitDraftTestSession) Events() <-chan harness.Event { return s.events }
+func (s *commitDraftTestSession) Close() error                 { return nil }
+
+func TestRepositoryCommitDraft(t *testing.T) {
+	repoDir, _ := initTestRepoWithOrigin(t)
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Demo\n\n"+strings.Repeat("x", 40*1024)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := &commitDraftTestAdapter{
+		provider: protocol.ProviderClaude,
+		models: protocol.ModelCatalog{
+			{ID: "claude-sonnet-4-5"},
+			{ID: "claude-3-5-haiku-latest"},
+		},
+		reply:        "```\nfeat(git): add stash actions and commit drafting\n```",
+		sendApproval: true,
+	}
+	e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{adapter}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "draft-test", RootPath: repoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Working tree fallback + 32 KiB diff truncation + lightweight model + approval auto-deny.
+	res, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "git.draft_commit",
+		Language:    "en",
+	})
+	if err != nil {
+		t.Fatalf("git.draft_commit failed: %v", err)
+	}
+	if res.CommitMessage != "feat(git): add stash actions and commit drafting" || res.DraftSource != "ai" {
+		t.Fatalf("unexpected commit draft result: %+v", res)
+	}
+	if adapter.lastModel != "claude-3-5-haiku-latest" {
+		t.Fatalf("expected lightweight haiku model, got %q", adapter.lastModel)
+	}
+	if adapter.lastPerm != protocol.PermReadOnly {
+		t.Fatalf("expected read-only permission mode, got %q", adapter.lastPerm)
+	}
+	if !adapter.approvalDenied {
+		t.Fatal("expected tool approval request to be automatically denied")
+	}
+	if !strings.Contains(adapter.lastPrompt, "… [truncated]") || !strings.Contains(adapter.lastPrompt, "chore: initial commit") {
+		t.Fatalf("expected truncated diff and recent commit subject in prompt")
+	}
+
+	// No adapter configured returns friendly error.
+	eNoAI, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eNoAI.Close()
+	wNoAI, err := eNoAI.AddWorkspace(protocol.WorkspaceAddParams{Name: "no-ai", RootPath: repoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eNoAI.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: wNoAI.ID,
+		Action:      "git.draft_commit",
+	}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("expected ErrSessionLocation when no AI adapter available, got %v", err)
 	}
 }
