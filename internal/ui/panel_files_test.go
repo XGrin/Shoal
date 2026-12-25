@@ -365,8 +365,8 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 	tt.Type("发给远程 Agent 检查")
 	settleFrames(tt)
 	click("加入")
-	if got := len(a.compose.quotes.Peek()); got != 2 {
-		t.Fatalf("expected 2nd commented file quote chip in composer, got %d", got)
+	if qs := a.compose.quotes.Peek(); len(qs) != 1 || qs[0].comment != "发给远程 Agent 检查" {
+		t.Fatalf("expected existing file quote chip upgraded in-place with comment, got %+v", qs)
 	}
 	if got := a.draft.Peek(); got != "远程草稿保留" {
 		t.Fatalf("adding note quote modified existing draft: %q", got)
