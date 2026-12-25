@@ -56,7 +56,9 @@ func (a *App) View() {
 	a.watchLinkedStatuses()
 	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
 		if prev && !open {
-			a.mobileShortcuts.Set(false)
+			a.stopShortcutRecording()
+			a.mobileSettingsSection.Set(mobileSettingsIndex)
+			a.settingsSearch.Set("")
 			a.acknowledgeActiveSessionError()
 			a.markVisibleSessionRead()
 		}
@@ -127,9 +129,14 @@ func (a *App) View() {
 		return classifyWidth(winSize.Get().Width)
 	})
 	modeWatchReady := false
-	myui.Watch(modeMemo.Get, func(mode, _ layoutMode) {
+	myui.Watch(modeMemo.Get, func(mode, prev layoutMode) {
 		if !modeWatchReady {
 			modeWatchReady = true
+			if mode == layoutMobile && a.settingsOpen.Peek() {
+				a.settingsOpen.Set(false)
+				a.mobileSettingsSection.Set(a.settingsSection.Peek())
+				a.mobileSettings.Set(true)
+			}
 			return
 		}
 		if mode == layoutMobile {
@@ -137,6 +144,17 @@ func (a *App) View() {
 			if lane := a.visibleLane; lane != nil {
 				lane.closeFindBar(false)
 			}
+			if a.settingsOpen.Peek() {
+				a.settingsOpen.Set(false)
+				a.mobileSettingsSection.Set(a.settingsSection.Peek())
+				a.mobileSettings.Set(true)
+			}
+		} else if prev == layoutMobile && a.mobileSettings.Peek() {
+			if sec := a.mobileSettingsSection.Peek(); sec >= 0 {
+				a.settingsSection.Set(sec)
+			}
+			a.settingsOpen.Set(true)
+			a.mobileSettings.Set(false)
 		}
 	})
 
@@ -154,14 +172,10 @@ func (a *App) View() {
 			a.toggleInspector(modeMemo.Peek())
 		})
 		a.bindShortcut(shortcutSettings, func() {
-			if modeMemo.Peek() == layoutMobile {
-				a.mobileSettings.Set(true)
+			if a.settingsOpen.Peek() || a.mobileSettings.Peek() {
+				a.leaveSettings()
 			} else {
-				if a.settingsOpen.Peek() {
-					a.leaveSettings()
-				} else {
-					a.visitSettings(a.settingsSection.Peek())
-				}
+				a.visitSettings(a.settingsSection.Peek())
 			}
 		})
 		a.bindShortcut(shortcutNewSession, func() {
@@ -280,26 +294,8 @@ func (a *App) View() {
 
 	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, func(myui.Element) { a.inspectorView() })
 	pickerSheet(a.mobileSettings, a.strPeek().Settings, sheetList, func(panel myui.Element) {
-		panel.Style(s.Padding(12, 6, 20, 6))
+		panel.Style(s.Padding(4, 4, 20, 4))
 		a.mobileSettingsContent()
-	})
-	pickerSheet(a.mobileShortcuts, a.strPeek().Shortcuts, sheetList, func(panel myui.Element) {
-		panel.Style(s.Padding(12, 6, 20, 6))
-		myui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-			backRow := myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-				s.Height(pickerDimension(32, 44)), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-			).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).
-				OnClick(func() { a.mobileShortcuts.Set(false) })
-			backRow.Children(func() {
-				glyph(icArrowLeft, 14, colTextSecondary)
-				myui.Text(func() string { return a.str().Settings }).Style(
-					s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
-				)
-			})
-			myui.Dynamic(func() { a.settingsShortcutsSection() })
-		})
 	})
 	a.webLinkDialog()
 	a.sessionActionDialogs()
