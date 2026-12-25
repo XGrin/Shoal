@@ -1119,8 +1119,11 @@ func (a *App) hideCompletedDelegationToolRow(r *transcriptRow) {
 	}
 	r.group = nil
 	if len(nextMembers) == 0 {
-		if a.groupState.actSegCount[r.turnID] > 1 {
-			// Removing an earlier segment shifts #N keys of subsequent segments in this turn.
+		if a.groupState.actSegCount[r.turnID] > 1 ||
+			a.groupState.delSegCount[r.turnID] > 1 ||
+			(a.groupState.lastKind == runActivity && a.groupState.lastTurn == r.turnID) {
+			// Removing an earlier segment can shift #N keys, leave groupState.lastKind
+			// pointing at the deleted run, or allow adjacent delegation runs in this turn to merge.
 			a.setTranscriptRows(a.rows.Peek())
 			return
 		}

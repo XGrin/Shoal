@@ -666,6 +666,36 @@ func TestDisplayRowsCacheParityAcrossMutations(t *testing.T) {
 	assertDisplayMatchesFreshRebuild(t, app, "after AutoCollapseSteps=false")
 	app.updateAppPrefs(func(p *client.AppPrefs) { p.AutoCollapseSteps = true })
 	assertDisplayMatchesFreshRebuild(t, app, "after AutoCollapseSteps=true")
+
+	// Delegation notice -> running delegation tool -> tool completed -> second delegation notice.
+	// Deleting the emptied activity group must not leave groupState.lastKind stuck on runActivity.
+	addItem(client.Item{ID: "t3-d1", TurnID: "t3", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 1", ChildSessionID: "child-t3-1"}})
+	addItem(client.Item{ID: "t3-deleg-tool", TurnID: "t3", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolRunning}})
+	assertDisplayMatchesFreshRebuild(t, app, "after t3 delegation tool added after notice")
+
+	emit(client.Event{
+		Kind:   client.EventItemCompleted,
+		ItemID: "t3-deleg-tool",
+		Item:   &client.Item{ID: "t3-deleg-tool", TurnID: "t3", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolDone}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after t3 delegation tool completed")
+
+	addItem(client.Item{ID: "t3-d2", TurnID: "t3", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 2", ChildSessionID: "child-t3-2"}})
+	assertDisplayMatchesFreshRebuild(t, app, "after t3 second delegation notice merged")
+
+	// Delegation notice -> running delegation tool -> second delegation notice -> tool completed.
+	// Removing the sole separating activity group must merge the two delegation segments.
+	addItem(client.Item{ID: "t4-d1", TurnID: "t4", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 1", ChildSessionID: "child-t4-1"}})
+	addItem(client.Item{ID: "t4-deleg-tool", TurnID: "t4", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolRunning}})
+	addItem(client.Item{ID: "t4-d2", TurnID: "t4", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 2", ChildSessionID: "child-t4-2"}})
+	assertDisplayMatchesFreshRebuild(t, app, "after t4 sandwiched delegation tool")
+
+	emit(client.Event{
+		Kind:   client.EventItemCompleted,
+		ItemID: "t4-deleg-tool",
+		Item:   &client.Item{ID: "t4-deleg-tool", TurnID: "t4", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolDone}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after t4 sandwiched delegation tool completed")
 }
 
 func TestHiddenAppendDoesNotInvalidateListAndAllocatesConstant(t *testing.T) {
