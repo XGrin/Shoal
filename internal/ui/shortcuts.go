@@ -341,7 +341,8 @@ var reservedSystemOrEditCopy = [2]string{"系统 / 文本编辑保留", "System 
 
 // isReservedBinding reports whether b is reserved by built-in non-customizable
 // shortcuts (Cmd+1..9, non-macOS Alt+Left/Right), text editing chords
-// (Cmd/Ctrl+A/C/X/V/Z), or OS-level hotkeys (macOS Cmd+Q/H/M/Tab/Space, Alt+F4).
+// (Cmd/Ctrl+A/C/X/V/Z, Cmd/Ctrl+Shift+Z), or OS-level hotkeys
+// (macOS Cmd+Q/H/M/Tab/Space, Alt+F4, Alt+Tab).
 func isReservedBinding(b shortcutBinding, lang Lang) (string, bool) {
 	if b.Mods == myui.Cmd && b.Key >= myui.Key1 && b.Key <= myui.Key9 {
 		return splitFocusPaneCopy[lang], true
@@ -360,14 +361,20 @@ func isReservedBinding(b shortcutBinding, lang Lang) (string, bool) {
 			return reservedSystemOrEditCopy[lang], true
 		}
 	}
+	if (b.Mods == myui.Cmd|myui.Shift || b.Mods == myui.Ctrl|myui.Shift) && b.Key == myui.KeyZ {
+		return reservedSystemOrEditCopy[lang], true
+	}
 	if b.Mods == myui.Super {
 		switch b.Key {
 		case myui.KeyQ, myui.KeyH, myui.KeyM, myui.KeyTab, myui.KeySpace:
 			return reservedSystemOrEditCopy[lang], true
 		}
 	}
-	if b.Mods == myui.Alt && b.Key == myui.KeyF4 {
-		return reservedSystemOrEditCopy[lang], true
+	if b.Mods == myui.Alt {
+		switch b.Key {
+		case myui.KeyF4, myui.KeyTab:
+			return reservedSystemOrEditCopy[lang], true
+		}
 	}
 	return "", false
 }

@@ -56,15 +56,18 @@ func TestShortcutRegistryDefaultsFallbackAndConflicts(t *testing.T) {
 	if owner, ok := findShortcutConflict(prefs, shortcutSearch, shortcutBinding{Mods: myui.Cmd, Key: myui.Key1}, LangEN); !ok || owner != splitFocusPaneCopy[LangEN] {
 		t.Fatalf("expected conflict with reserved %q, got ok=%v owner=%q", splitFocusPaneCopy[LangEN], ok, owner)
 	}
-	// Reserved text editing chords (Cmd/Ctrl + A/C/X/V/Z) are reported as conflicts.
+	// Reserved text editing chords (Cmd/Ctrl + A/C/X/V/Z, Cmd/Ctrl + Shift + Z) are reported as conflicts.
 	for _, mod := range []myui.Modifiers{myui.Cmd, myui.Ctrl} {
 		for _, key := range []myui.Key{myui.KeyA, myui.KeyC, myui.KeyX, myui.KeyV, myui.KeyZ} {
 			if owner, ok := findShortcutConflict(prefs, shortcutSearch, shortcutBinding{Mods: mod, Key: key}, LangZH); !ok || owner != reservedSystemOrEditCopy[LangZH] {
 				t.Fatalf("expected text editing chord (%v, %v) to conflict with %q, got ok=%v owner=%q", mod, key, reservedSystemOrEditCopy[LangZH], ok, owner)
 			}
 		}
+		if owner, ok := findShortcutConflict(prefs, shortcutSearch, shortcutBinding{Mods: mod | myui.Shift, Key: myui.KeyZ}, LangZH); !ok || owner != reservedSystemOrEditCopy[LangZH] {
+			t.Fatalf("expected redo chord (%v|Shift, Z) to conflict with %q, got ok=%v owner=%q", mod, reservedSystemOrEditCopy[LangZH], ok, owner)
+		}
 	}
-	// Reserved OS-level hotkeys (macOS Cmd/Super + Q/H/M/Tab/Space, Windows Alt+F4).
+	// Reserved OS-level hotkeys (macOS Cmd/Super + Q/H/M/Tab/Space, Windows/Linux Alt+F4, Alt+Tab).
 	for _, b := range []shortcutBinding{
 		{Mods: myui.Super, Key: myui.KeyQ},
 		{Mods: myui.Super, Key: myui.KeyH},
@@ -72,6 +75,7 @@ func TestShortcutRegistryDefaultsFallbackAndConflicts(t *testing.T) {
 		{Mods: myui.Super, Key: myui.KeyTab},
 		{Mods: myui.Super, Key: myui.KeySpace},
 		{Mods: myui.Alt, Key: myui.KeyF4},
+		{Mods: myui.Alt, Key: myui.KeyTab},
 	} {
 		if owner, ok := findShortcutConflict(prefs, shortcutSearch, b, LangEN); !ok || owner != reservedSystemOrEditCopy[LangEN] {
 			t.Fatalf("expected system combo %+v to conflict with %q, got ok=%v owner=%q", b, reservedSystemOrEditCopy[LangEN], ok, owner)
