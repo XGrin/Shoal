@@ -364,7 +364,9 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 									})
 									myui.Box().Style(s.Grow(1))
 									stashRowBtn(p.tr("删除", "Drop"), true, func() {
-										runStashOp(protocol.RepositoryRequest{Action: "stash.drop", Revision: entry.OID}, "已删除 Stash", "Dropped stash", false)
+										target := entry
+										g.stashDropTarget.Set(&target)
+										g.stashDropOpen.Set(true)
 									})
 								})
 							})
@@ -374,4 +376,31 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 			})
 		})
 	}, myui.Placement{Side: myui.SideBottom, Align: s.End, Offset: 4})
+
+	// Drop confirmation dialog (native modal, matching Discard confirmation pattern).
+	myui.Dialog(g.stashDropOpen, func(panel myui.Element) {
+		target := g.stashDropTarget.Peek()
+		if target == nil {
+			return
+		}
+		title := target.Message
+		if title == "" {
+			title = target.Ref
+		}
+		panel.Style(dialogSurface(360)).Children(func() {
+			myui.Text(p.tr("删除此 Stash 记录？", "Drop this stash?")).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+			body := fmt.Sprintf(
+				p.tr("将永久删除 %s（%s）。此操作无法撤销。", "This will permanently drop %s (%s). This cannot be undone."),
+				target.Ref, title,
+			)
+			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+			myui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+				sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() { g.stashDropOpen.Set(false) })
+				destructiveButton(p.tr("删除", "Drop"), func() {
+					g.stashDropOpen.Set(false)
+					runStashOp(protocol.RepositoryRequest{Action: "stash.drop", Revision: target.OID}, "已删除 Stash", "Dropped stash", false)
+				})
+			})
+		})
+	})
 }

@@ -1405,6 +1405,33 @@ func TestRepositoryCommitDraft(t *testing.T) {
 		t.Fatalf("expected truncated diff and recent commit subject in prompt")
 	}
 
+	// Session-scoped commit draft must NOT fall back across providers when the session's provider returns empty output.
+	emptyClaude := &commitDraftTestAdapter{provider: protocol.ProviderClaude, reply: ""}
+	otherCodex := &commitDraftTestAdapter{provider: protocol.ProviderCodex, reply: "feat: should not leak to codex"}
+	eIsolated, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{emptyClaude, otherCodex}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eIsolated.Close()
+	wIso, err := eIsolated.AddWorkspace(protocol.WorkspaceAddParams{Name: "iso-test", RootPath: repoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssIso, err := eIsolated.Store().CreateSession(protocol.SessionCreateParams{WorkspaceID: wIso.ID, Provider: protocol.ProviderClaude})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eIsolated.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: wIso.ID,
+		SessionID:   ssIso.ID,
+		Action:      "git.draft_commit",
+	}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("expected ErrSessionLocation when session provider fails, got %v", err)
+	}
+	if otherCodex.lastPrompt != "" {
+		t.Fatalf("raw diff leaked to non-session provider codex: %q", otherCodex.lastPrompt)
+	}
+
 	// No adapter configured returns friendly error.
 	eNoAI, err := Open(Config{DataDir: t.TempDir()})
 	if err != nil {

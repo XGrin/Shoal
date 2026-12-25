@@ -78,6 +78,8 @@ type panelGitState struct {
 	stashLoaded           bool
 	stashNote             *myui.Signal[string]
 	stashIncludeUntracked *myui.Signal[bool]
+	stashDropTarget       *myui.Signal[*protocol.StashEntry]
+	stashDropOpen         *myui.Signal[bool]
 	stashSeq              uint64
 	commitDrafting        *myui.Signal[bool]
 	commitDraftSeq        uint64
@@ -140,6 +142,8 @@ func newPanelGitState(wrap bool) *panelGitState {
 		stashLoading:          myui.NewSignal(false),
 		stashNote:             myui.NewSignal(""),
 		stashIncludeUntracked: myui.NewSignal(false),
+		stashDropTarget:       myui.NewSignal[*protocol.StashEntry](nil),
+		stashDropOpen:         myui.NewSignal(false),
 		commitDrafting:        myui.NewSignal(false),
 	}
 }
@@ -639,6 +643,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		g.commitMenuOpen.Set(false)
 		g.dialogBaseMenuOpen.Set(false)
 		g.stashMenuOpen.Set(false)
+		g.stashDropOpen.Set(false)
 		p.cancelCommitDraft(g)
 	})
 
@@ -1229,8 +1234,8 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						return 0
 					}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)})
 					var ta *myui.TextAreaElement
-					myui.Row().Style(
-						s.Width(s.Fill), s.Radius(rheaRadiusField), s.Padding(8, 11), s.Gap(8), s.Align(s.End),
+					myui.Column().Style(
+						s.Width(s.Fill), s.Radius(rheaRadiusField), s.Padding(8, 11, 6, 11), s.Gap(6),
 						s.Background(colSurfaceRaised),
 						s.BorderWidth(1), s.BorderColor(colComposerEdge),
 						s.Hover(s.BorderColor(colHairlineFirm)),
@@ -1243,7 +1248,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						// Smoothly expand to a fixed 3-line scrollable viewport once text is entered,
 						// hiding scrollbars while preserving wheel/trackpad and caret scrolling.
 						sv := myui.ScrollView().Scrollbars(false).Style(
-							s.Grow(1), s.MinWidth(0),
+							s.Width(s.Fill),
 							s.Height(func() float32 {
 								return commitLineH + commitLineH*2*commitExpand.Get()
 							}),
@@ -1362,7 +1367,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 								return false
 							})
 						})
-						myui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+						myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(6), s.NoShrink(true)).Children(func() {
 							p.renderCommitDraftButton(g, viewCtx, func() bool {
 								st := g.status.Get()
 								return g.busy.Get() || st == nil || st.Conflicts > 0 || len(st.Changes) == 0

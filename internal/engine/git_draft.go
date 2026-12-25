@@ -31,12 +31,15 @@ func pickLightweightModel(caps protocol.Capabilities, fallback string) string {
 }
 
 // runIsolatedDraftTurn runs a one-shot, read-only, tool-free AI session against
-// the first available adapter without persisting anything to user chat history.
+// an available adapter without persisting anything to user chat history.
+// When allowCrossProviderFallback is false, only the session's preferred provider
+// is tried (or, if no preferred provider is set, at most the first available adapter).
 func (e *Engine) runIsolatedDraftTurn(
 	ctx context.Context,
 	dir string,
 	preferred protocol.Provider,
 	preferredModel string,
+	allowCrossProviderFallback bool,
 	turnID string,
 	prompt string,
 	timeout time.Duration,
@@ -45,27 +48,36 @@ func (e *Engine) runIsolatedDraftTurn(
 	if len(e.adapters) == 0 {
 		return false
 	}
-	order := []protocol.Provider{preferred, protocol.ProviderClaude, protocol.ProviderCodex, protocol.ProviderPi}
-	seen := make(map[protocol.Provider]bool, len(e.adapters))
 	var candidates []harness.Adapter
-	for _, prov := range order {
-		if prov == "" || seen[prov] {
-			continue
-		}
-		if ad, ok := e.adapters[prov]; ok && ad != nil {
-			seen[prov] = true
+	if !allowCrossProviderFallback && preferred != "" {
+		if ad, ok := e.adapters[preferred]; ok && ad != nil {
 			candidates = append(candidates, ad)
 		}
-	}
-	for prov, ad := range e.adapters {
-		if ad != nil && !seen[prov] {
-			seen[prov] = true
-			candidates = append(candidates, ad)
+	} else {
+		order := []protocol.Provider{preferred, protocol.ProviderClaude, protocol.ProviderCodex, protocol.ProviderPi}
+		seen := make(map[protocol.Provider]bool, len(e.adapters))
+		for _, prov := range order {
+			if prov == "" || seen[prov] {
+				continue
+			}
+			if ad, ok := e.adapters[prov]; ok && ad != nil {
+				seen[prov] = true
+				candidates = append(candidates, ad)
+			}
+		}
+		for prov, ad := range e.adapters {
+			if ad != nil && !seen[prov] {
+				seen[prov] = true
+				candidates = append(candidates, ad)
+			}
 		}
 	}
 
+	draftCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	for _, ad := range candidates {
-		if ctx.Err() != nil {
+		if draftCtx.Err() != nil {
 			return false
 		}
 		caps := ad.Capabilities()
@@ -78,24 +90,30 @@ func (e *Engine) runIsolatedDraftTurn(
 		}
 		useModel := pickLightweightModel(caps, fallbackModel)
 		perm := protocol.NormalizePermissionMode(protocol.PermReadOnly, caps.PermissionModes)
-		draftCtx, cancel := context.WithTimeout(ctx, timeout)
 		sess, err := ad.Start(draftCtx, harness.StartOptions{
 			CWD:            dir,
 			Model:          useModel,
 			PermissionMode: perm,
 		})
 		if err != nil {
-			cancel()
+			if !allowCrossProviderFallback {
+				return false
+			}
 			continue
 		}
 		raw, ok := collectSingleTurnTextWithID(draftCtx, sess, turnID, prompt)
 		_ = sess.Close()
-		cancel()
 		if !ok {
+			if !allowCrossProviderFallback {
+				return false
+			}
 			continue
 		}
 		if parse(raw) {
 			return true
+		}
+		if !allowCrossProviderFallback {
+			return false
 		}
 	}
 	return false
@@ -219,7 +237,7 @@ func (e *Engine) handleCommitDraft(ctx context.Context, dir string, p protocol.R
 
 	prompt := buildCommitDraftPrompt(dctx)
 	var drafted string
-	ok := e.runIsolatedDraftTurn(ctx, dir, preferredProvider, preferredModel, "commit-draft", prompt, commitDraftMaxTTL, func(raw string) bool {
+	ok := e.runIsolatedDraftTurn(ctx, dir, preferredProvider, preferredModel, false, "commit-draft", prompt, commitDraftMaxTTL, func(raw string) bool {
 		cleaned := sanitizeCommitMessage(raw)
 		if cleaned == "" {
 			return false

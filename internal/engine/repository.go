@@ -182,7 +182,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		r.GitHubRefs, err = githubLinkedStatuses(ctx, ss.GitHub)
 		return r, err
 	}
-	if strings.HasPrefix(p.Action, "github.") && p.Action != "github.create_pr" {
+	if strings.HasPrefix(p.Action, "github.") {
 		return e.githubCache.githubRequest(ctx, p)
 	}
 	dir := w.RootPath
@@ -408,7 +408,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 
 	switch p.Action {
-	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch", "pr.create", "github.create_pr", "stash.push", "stash.apply", "stash.pop", "stash.drop":
+	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch", "pr.create", "stash.push", "stash.apply", "stash.pop", "stash.drop":
 		release, e := e.store.BeginCheckoutAt(p.WorkspaceID, dir)
 		if e != nil {
 			return r, e
@@ -1219,9 +1219,9 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		return e.handleStashDrop(p, git)
 	case "git.draft_commit":
 		return e.handleCommitDraft(ctx, dir, p, git, hasHead)
-	case "pr.draft", "git.draft_pr":
+	case "pr.draft":
 		return e.handlePRDraft(ctx, dir, p, git)
-	case "pr.create", "github.create_pr":
+	case "pr.create":
 		return e.handlePRCreate(ctx, dir, p, git)
 	default:
 		err = panelError("未知操作")

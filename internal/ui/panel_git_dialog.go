@@ -399,7 +399,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 			Language:    langStr,
 		}
 		go func() {
-			ctx, cancel := context.WithTimeout(viewCtx, 25*time.Second)
+			ctx, cancel := context.WithTimeout(viewCtx, 35*time.Second)
 			defer cancel()
 			res, err := p.client.(repositoryClient).Repository(ctx, p.host, req)
 			p.postUI(func() {
@@ -733,18 +733,6 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 						if created.PullURL != "" {
 							if canonical, err := protocol.GitHubURL(created.PullURL); err == nil {
 								p.state.openGitHub(canonical)
-								if p.parent != "" {
-									if glc, ok := p.client.(githubLinkClient); ok {
-										key := client.SessionKey{HostID: p.host, SessionID: p.parent}
-										if !slices.Contains(p.activeSess.Peek().GitHub, canonical) {
-											go func() {
-												lctx, lcancel := context.WithTimeout(context.Background(), 10*time.Second)
-												defer lcancel()
-												_ = glc.ChangeGitHubLink(lctx, key, protocol.LinkChange{URL: canonical})
-											}()
-										}
-									}
-								}
 							}
 						}
 					}

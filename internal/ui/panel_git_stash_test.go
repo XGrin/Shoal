@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/png"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +31,6 @@ type stashAndDraftStub struct {
 	draftCommitMsg string
 	draftCommitErr error
 	draftBlockCh   chan struct{}
-	linkedURLs     []string
 	reqs           []protocol.RepositoryRequest
 	stashPushCalls atomic.Int32
 	switchCalls    atomic.Int32
@@ -68,15 +68,6 @@ func newStashAndDraftStub(mc *client.MockClient) *stashAndDraftStub {
 			},
 		},
 	}
-}
-
-func (s *stashAndDraftStub) ChangeGitHubLink(_ context.Context, _ client.SessionKey, change protocol.LinkChange) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !change.Remove && !slices.Contains(s.linkedURLs, change.URL) {
-		s.linkedURLs = append(s.linkedURLs, change.URL)
-	}
-	return nil
 }
 
 func (s *stashAndDraftStub) Repository(ctx context.Context, _ string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
@@ -187,7 +178,7 @@ func (s *stashAndDraftStub) Repository(ctx context.Context, _ string, p protocol
 			CommitMessage: s.draftCommitMsg,
 			DraftSource:   "ai",
 		}, nil
-	case "pr.draft", "git.draft_pr":
+	case "pr.draft":
 		return protocol.RepositoryResult{
 			Branch:      s.branch,
 			BaseBranch:  s.defaultBranch,
@@ -195,7 +186,7 @@ func (s *stashAndDraftStub) Repository(ctx context.Context, _ string, p protocol
 			PRBody:      "- 新增 Git Stash 应用、弹出与删除操作\n- 集成 AI 辅助提交信息与 PR 内容起草",
 			DraftSource: "ai",
 		}, nil
-	case "pr.create", "github.create_pr":
+	case "pr.create":
 		return protocol.RepositoryResult{
 			Branch:     s.branch,
 			BaseBranch: p.Base,
@@ -277,12 +268,21 @@ func TestGitPanelStashPopoverAndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected stash.push request: %+v", pushReq)
 	}
 
-	// Drop the top stash entry and verify OID was sent in Revision.
+	// Clicking Drop opens confirmation dialog first and does NOT drop immediately.
 	if err := tt.Click("删除 stash@{0}"); err != nil {
 		t.Fatalf("click 删除 stash@{0}: %v", err)
 	}
-	waitForUI(t, tt, 3*time.Second, "top stash dropped", func() bool {
-		return !tt.HasText("wip: before switching branch") && len(g.stashes.Peek()) == 2
+	waitForUI(t, tt, 3*time.Second, "drop confirmation dialog visible", func() bool {
+		return g.stashDropOpen.Peek() && tt.HasText("删除此 Stash 记录？")
+	})
+	if len(g.stashes.Peek()) != 3 {
+		t.Fatalf("expected stash not dropped before confirmation, got %d", len(g.stashes.Peek()))
+	}
+	if err := tt.Click("删除"); err != nil {
+		t.Fatalf("click confirm 删除: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "top stash dropped after confirmation", func() bool {
+		return !g.stashDropOpen.Peek() && !tt.HasText("wip: before switching branch") && len(g.stashes.Peek()) == 2
 	})
 }
 
@@ -391,7 +391,7 @@ func TestGitPanelAICommitDraftFillCancelFailureAndCreatePRPill(t *testing.T) {
 	}
 	settleFrames(tt)
 
-	// 4. Bottom dock "创建 PR" pill opens PR dialog and auto-links created PR URL.
+	// 4. Bottom dock "创建 PR" pill opens PR dialog and submits pr.create with SessionID for Engine-side linking.
 	if err := tt.Click("创建 PR"); err != nil {
 		t.Fatalf("click 创建 PR: %v", err)
 	}
@@ -401,16 +401,29 @@ func TestGitPanelAICommitDraftFillCancelFailureAndCreatePRPill(t *testing.T) {
 	if err := tt.Click("提交、推送并创建 PR → origin/main"); err != nil {
 		t.Fatalf("click submit PR: %v", err)
 	}
-	waitForUI(t, tt, 3*time.Second, "PR created and linked to session", func() bool {
+	waitForUI(t, tt, 3*time.Second, "pr.create sent with session ID and PR opened", func() bool {
 		stub.mu.Lock()
 		defer stub.mu.Unlock()
-		return slices.Contains(stub.linkedURLs, "https://github.com/xgrin/shoal/pull/208")
+		var createdWithSession, openedPR bool
+		for _, r := range stub.reqs {
+			if r.Action == "pr.create" && r.SessionID == "sess-git-pr-flow" {
+				createdWithSession = true
+			}
+			if r.Action == "github.view" && r.GitHubURL == "https://github.com/xgrin/shoal/pull/208" {
+				openedPR = true
+			}
+		}
+		return createdWithSession && openedPR
 	})
 }
 
 func TestGitPanelStashAndPRVisualScreenshots(t *testing.T) {
 	if os.Getenv("SHOAL_CAPTURE_SCREENSHOTS") != "1" {
 		t.Skip("set SHOAL_CAPTURE_SCREENSHOTS=1 to capture PNG verification screenshots")
+	}
+	outDir := strings.TrimSpace(os.Getenv("SHOAL_SCREENSHOT_DIR"))
+	if outDir == "" {
+		outDir = t.TempDir()
 	}
 
 	for _, tc := range []struct {
@@ -445,7 +458,7 @@ func TestGitPanelStashAndPRVisualScreenshots(t *testing.T) {
 			return tt.HasText("wip: experiment with compact diff layout")
 		})
 		settleFrames(tt)
-		f1, err := os.Create(fmt.Sprintf("/tmp/shoal-git-stash-%s.png", tc.name))
+		f1, err := os.Create(filepath.Join(outDir, fmt.Sprintf("shoal-git-stash-%s.png", tc.name)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -465,7 +478,7 @@ func TestGitPanelStashAndPRVisualScreenshots(t *testing.T) {
 			return g.commitDialogOpen.Peek() && tt.HasText("AI 已起草")
 		})
 		settleFrames(tt)
-		f2, err := os.Create(fmt.Sprintf("/tmp/shoal-git-pr-%s.png", tc.name))
+		f2, err := os.Create(filepath.Join(outDir, fmt.Sprintf("shoal-git-pr-%s.png", tc.name)))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -47,20 +47,6 @@ func buildGHPRCreateArgs(baseBranch, headBranch, title, body string, draft bool)
 }
 
 func (c *githubHistoryCache) githubRequest(ctx context.Context, p protocol.RepositoryRequest) (r protocol.RepositoryResult, err error) {
-	if p.Action == "github.create_pr" {
-		args, err := buildGHPRCreateArgs(p.Base, p.Branch, p.Title, p.Body, p.Draft)
-		if err != nil {
-			return r, err
-		}
-		out, err := runGHInDir(ctx, p.Checkout, p.Body, args...)
-		if err != nil {
-			return r, err
-		}
-		r.Branch = strings.TrimSpace(p.Branch)
-		r.BaseBranch = strings.TrimSpace(p.Base)
-		r.PullURL, r.PullNumber = parsePullURLAndNumber(string(out))
-		return r, nil
-	}
 	u, err := protocol.GitHubURL(p.GitHubURL)
 	if err != nil {
 		return r, err

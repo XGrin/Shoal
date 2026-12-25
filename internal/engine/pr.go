@@ -323,7 +323,7 @@ func (e *Engine) handlePRDraft(ctx context.Context, dir string, p protocol.Repos
 func (e *Engine) draftPRWithAI(ctx context.Context, dir string, preferred protocol.Provider, model string, dctx prDraftContext) (string, string, bool) {
 	prompt := buildPRDraftPrompt(dctx)
 	var title, body string
-	ok := e.runIsolatedDraftTurn(ctx, dir, preferred, model, "pr-draft", prompt, prDraftMaxTTL, func(raw string) bool {
+	ok := e.runIsolatedDraftTurn(ctx, dir, preferred, model, true, "pr-draft", prompt, prDraftMaxTTL, func(raw string) bool {
 		t, b, parsed := parsePRDraftJSON(raw)
 		if !parsed {
 			return false

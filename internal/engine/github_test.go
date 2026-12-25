@@ -382,17 +382,6 @@ func TestGitHubCreatePR(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX test executable")
 	}
-	cache := newGitHubHistoryCache("")
-
-	// Same source and target branch must be rejected before invoking gh.
-	if _, err := cache.githubRequest(t.Context(), protocol.RepositoryRequest{
-		Action: "github.create_pr",
-		Base:   "main",
-		Branch: "main",
-		Title:  "feat: invalid same branch",
-	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "main") {
-		t.Fatalf("expected same-branch rejection, got %v", err)
-	}
 
 	binDir := t.TempDir()
 	argsFile := filepath.Join(binDir, "args.txt")
@@ -410,51 +399,6 @@ func TestGitHubCreatePR(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	// Direct githubRequest("github.create_pr") with --draft and stdin body.
-	res, err := cache.githubRequest(t.Context(), protocol.RepositoryRequest{
-		Action: "github.create_pr",
-		Base:   "main",
-		Branch: "feat/stash-ai-pr",
-		Title:  "feat(git): stash & AI commit/PR workflow",
-		Body:   "- Add stash actions\n- Add AI commit drafting",
-		Draft:  true,
-	})
-	if err != nil {
-		t.Fatalf("github.create_pr failed: %v", err)
-	}
-	if res.PullURL != "https://github.com/xgrin/shoal/pull/321" || res.PullNumber != 321 {
-		t.Fatalf("unexpected create_pr result: %+v", res)
-	}
-	gotArgsBytes, err := os.ReadFile(argsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotArgs := strings.Split(strings.TrimSpace(string(gotArgsBytes)), "\n")
-	wantArgs := []string{"pr", "create", "--base", "main", "--head", "feat/stash-ai-pr", "--title", "feat(git): stash & AI commit/PR workflow", "--body-file", "-", "--draft"}
-	if !slices.Equal(gotArgs, wantArgs) {
-		t.Fatalf("gh args = %v, want %v", gotArgs, wantArgs)
-	}
-	gotBody, err := os.ReadFile(bodyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotBody) != "- Add stash actions\n- Add AI commit drafting" {
-		t.Fatalf("gh stdin body = %q", string(gotBody))
-	}
-
-	// gh failure error mapping preserves actionable stderr diagnostic.
-	t.Setenv("GH_FAIL", "1")
-	if _, err := cache.githubRequest(t.Context(), protocol.RepositoryRequest{
-		Action: "github.create_pr",
-		Base:   "main",
-		Branch: "feat/stash-ai-pr",
-		Title:  "feat: should fail",
-	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "gh auth login") {
-		t.Fatalf("expected mapped gh auth error, got %v", err)
-	}
-
-	// End-to-end Engine.Repository("github.create_pr") auto-links the new PR URL to the session.
-	t.Setenv("GH_FAIL", "0")
 	repoDir, _ := initTestRepoWithOrigin(t)
 	e, err := Open(Config{DataDir: t.TempDir()})
 	if err != nil {
@@ -469,6 +413,17 @@ func TestGitHubCreatePR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Same source and target branch must be rejected before invoking gh.
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "pr.create",
+		Base:        "main",
+		Title:       "feat: invalid same branch",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "main") {
+		t.Fatalf("expected same-branch rejection, got %v", err)
+	}
+
 	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
 		WorkspaceID:  w.ID,
 		Action:       "switch",
@@ -477,19 +432,50 @@ func TestGitHubCreatePR(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
+	// gh failure error mapping preserves actionable stderr diagnostic.
+	t.Setenv("GH_FAIL", "1")
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "pr.create",
+		Base:        "main",
+		Title:       "feat: should fail",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "gh auth login") {
+		t.Fatalf("expected mapped gh auth error, got %v", err)
+	}
+
+	// End-to-end Engine.Repository("pr.create") passes --draft and stdin body, and auto-links the new PR URL to the session.
+	t.Setenv("GH_FAIL", "0")
 	created, err := e.Repository(t.Context(), protocol.RepositoryRequest{
 		WorkspaceID: w.ID,
 		SessionID:   ss.ID,
-		Action:      "github.create_pr",
+		Action:      "pr.create",
 		Base:        "main",
-		Title:       "feat: auto-link PR to session",
-		Body:        "body",
+		Title:       "feat(git): stash & AI commit/PR workflow",
+		Body:        "- Add stash actions\n- Add AI commit drafting",
+		Draft:       true,
 	})
 	if err != nil {
-		t.Fatalf("Repository github.create_pr failed: %v", err)
+		t.Fatalf("Repository pr.create failed: %v", err)
 	}
-	if created.PullURL != "https://github.com/xgrin/shoal/pull/321" {
-		t.Fatalf("unexpected created PR URL: %+v", created)
+	if created.PullURL != "https://github.com/xgrin/shoal/pull/321" || created.PullNumber != 321 {
+		t.Fatalf("unexpected created PR result: %+v", created)
+	}
+	gotArgsBytes, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotArgs := strings.Split(strings.TrimSpace(string(gotArgsBytes)), "\n")
+	wantArgs := []string{"pr", "create", "--base", "main", "--head", "feat/auto-link", "--title", "feat(git): stash & AI commit/PR workflow", "--body-file", "-", "--draft"}
+	if !slices.Equal(gotArgs, wantArgs) {
+		t.Fatalf("gh args = %v, want %v", gotArgs, wantArgs)
+	}
+	gotBody, err := os.ReadFile(bodyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBody) != "- Add stash actions\n- Add AI commit drafting" {
+		t.Fatalf("gh stdin body = %q", string(gotBody))
 	}
 	updated, err := e.Store().GetSession(ss.ID)
 	if err != nil {

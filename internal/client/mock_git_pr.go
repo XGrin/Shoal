@@ -279,7 +279,7 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			CommitMessage: "feat(git): 支持 Git Stash 管理与 AI 辅助提交/PR 起草",
 			DraftSource:   "ai",
 		}, nil
-	case "pr.draft", "git.draft_pr":
+	case "pr.draft":
 		if p.Language == "en" {
 			return protocol.RepositoryResult{
 				Branch:      st.branch,
@@ -298,7 +298,7 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			PRBody:      "- 新增提交对话框与三档操作切换（提交 / 提交并推送 / 提交、推送并创建 PR）\n- 集成 AI 自动起草 PR 标题与描述，支持目标分支选择与草稿 PR\n- 新增合并冲突「让 Agent 解决冲突」入口与 7 类人话失败原因卡片",
 			DraftSource: "ai",
 		}, nil
-	case "pr.create", "github.create_pr":
+	case "pr.create":
 		base := strings.TrimSpace(p.Base)
 		if base == "" {
 			base = st.defaultBranch
