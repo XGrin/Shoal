@@ -1117,6 +1117,7 @@ func TestReplySelectionPopoverPositionedNearSelectedText(t *testing.T) {
 
 	longPara := strings.Repeat("这是一段用于测试自动折行的较长回复文本，确保最后几行位于段落下方。", 6) + "末尾选中目标短语。"
 	headingText := "二级标题用于验证右侧选区与标题浮窗定位精度"
+	wrappedHeading := strings.Repeat("折行标题定位验证", 7)
 	app.mountSession(key, sess, []client.Item{
 		{
 			ID:       "pos-u-1",
@@ -1128,7 +1129,7 @@ func TestReplySelectionPopoverPositionedNearSelectedText(t *testing.T) {
 			ID:       "pos-a-1",
 			TurnID:   "pt-1",
 			Kind:     client.ItemAssistantMessage,
-			Markdown: "## " + headingText + "\n\n" + longPara + "\n\n直接说需求就行。",
+			Markdown: "## " + headingText + "\n\n## " + wrappedHeading + "\n\n" + longPara + "\n\n直接说需求就行。",
 		},
 	}, nil, false)
 
@@ -1204,7 +1205,7 @@ func TestReplySelectionPopoverPositionedNearSelectedText(t *testing.T) {
 		40,
 	)
 
-	// 4. Right side of a Markdown heading -> scales cleanly with heading font height.
+	// 4. Right side of a Markdown heading -> matches heading font metrics directly.
 	headRect, ok := tt.Find(headingText)
 	if !ok {
 		t.Fatalf("could not find heading; texts=%v", tt.Texts())
@@ -1214,6 +1215,24 @@ func TestReplySelectionPopoverPositionedNearSelectedText(t *testing.T) {
 		myui.Point{X: headRect.X + 240, Y: headRect.Y + headRect.H/2},
 		myui.Point{X: headRect.X + 360, Y: headRect.Y + headRect.H/2},
 		headRect.Y,
+		40,
+	)
+
+	// 5. Lower wrapped line of a multi-line Markdown heading -> uses heading wrap geometry.
+	wrappedHeadRect, ok := tt.Find(wrappedHeading)
+	if !ok {
+		t.Fatalf("could not find wrapped heading; texts=%v", tt.Texts())
+	}
+	if wrappedHeadRect.H <= headRect.H*1.5 {
+		t.Fatalf("expected wrapped multi-line heading, got H=%v (single line H=%v)", wrappedHeadRect.H, headRect.H)
+	}
+	wrappedBottomY := wrappedHeadRect.Y + wrappedHeadRect.H - headRect.H/2
+	wrappedBottomLineTop := wrappedHeadRect.Y + wrappedHeadRect.H - headRect.H
+	assertPopoverNear(
+		"wrapped heading line 2",
+		myui.Point{X: wrappedHeadRect.X + 4, Y: wrappedBottomY},
+		myui.Point{X: wrappedHeadRect.X + 120, Y: wrappedBottomY},
+		wrappedBottomLineTop,
 		40,
 	)
 

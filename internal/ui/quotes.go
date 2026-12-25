@@ -12,6 +12,7 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 // quoteKind identifies what kind of source a composer quote chip references.
@@ -989,8 +990,9 @@ type quoteSelectionSnap struct {
 // selectionAnchorRect computes an approximate bounding box of the selected runes
 // in container's coordinate space so the floating quote/reply popover anchors
 // directly to the selected phrase rather than the full-width paragraph block.
-// It shapes the paragraph text with the chat theme's body/code metrics (single-style
-// approximation) and snapshots the rect when the selection is committed.
+// It shapes the paragraph text with the chat theme's matching block style
+// (body, code block, Markdown heading, or footnote) and snapshots the rect when
+// the selection is committed.
 func (a *App) selectionAnchorRect(container myui.Element, part myui.SelectedText) (myui.Rect, bool) {
 	colRect := container.LayoutBounds()
 	elRect := part.Element.LayoutBounds()
@@ -1003,11 +1005,14 @@ func (a *App) selectionAnchorRect(container myui.Element, part myui.SelectedText
 		return myui.Rect{X: baseX, Y: baseY, W: elRect.W, H: elRect.H}, true
 	}
 
-	fontSize := baseFontSize()
-	lineHeight := float32(1.48)
-	codeSize := float32(0.85)
-	codeLineHeight := float32(1.38)
-	var font, codeFont string
+	defTheme := markdown.DefaultTheme(myui.Untrack(a.ctx.Theme))
+	fontSize := defTheme.FontSize
+	lineHeight := defTheme.LineHeight
+	codeSize := defTheme.CodeSize
+	codeLineHeight := defTheme.CodeLineHeight
+	font := defTheme.Font
+	codeFont := defTheme.CodeFont
+	headings := defTheme.Headings
 	wrapCode := false
 	if shell := a.shellApp(); shell != nil {
 		wrapCode = shell.mdOpts.WrapCode
@@ -1024,30 +1029,83 @@ func (a *App) selectionAnchorRect(container myui.Element, part myui.SelectedText
 			if th.CodeLineHeight > 0 {
 				codeLineHeight = th.CodeLineHeight
 			}
-			font = th.Font
-			codeFont = th.CodeFont
+			if th.Font != "" {
+				font = th.Font
+			}
+			if th.CodeFont != "" {
+				codeFont = th.CodeFont
+			}
+			for i := range headings {
+				if th.Headings[i].Size > 0 {
+					headings[i].Size = th.Headings[i].Size
+				}
+				if th.Headings[i].Weight != 0 {
+					headings[i].Weight = th.Headings[i].Weight
+				}
+			}
 		}
 	}
 
-	bodyAttrs := s.Of(s.FontSize(fontSize), s.LineHeight(lineHeight))
-	if font != "" {
-		bodyAttrs = s.Of(bodyAttrs, s.Font(font))
-	}
-	lay := a.ctx.ShapeText(part.Text, bodyAttrs, elRect.W)
-	if strings.Contains(part.Text, "\n") {
-		if codeFont == "" {
-			codeFont = "monospace"
+	withFont := func(attrs s.Attr) s.Attr {
+		if font != "" {
+			return s.Of(attrs, s.Font(font))
 		}
-		codeAttrs := s.Of(s.Font(codeFont), s.FontSize(fontSize*codeSize), s.LineHeight(codeLineHeight))
+		return attrs
+	}
+	lay := a.ctx.ShapeText(part.Text, withFont(s.Of(s.FontSize(fontSize), s.LineHeight(lineHeight))), elRect.W)
+	bestErr := math.Inf(1)
+	if lay != nil && len(lay.Runes) > 0 {
+		bestErr = math.Abs(float64(lay.Height - elRect.H))
+	}
+	tryStyle := func(attrs s.Attr, width float32) {
+		cand := a.ctx.ShapeText(part.Text, attrs, width)
+		if cand == nil || len(cand.Runes) == 0 {
+			return
+		}
+		if err := math.Abs(float64(cand.Height - elRect.H)); err+0.25 < bestErr {
+			lay = cand
+			bestErr = err
+		}
+	}
+
+	tryCode := func() {
+		cf := codeFont
+		if cf == "" {
+			cf = "monospace"
+		}
+		codeAttrs := s.Of(s.Font(cf), s.FontSize(fontSize*codeSize), s.LineHeight(codeLineHeight))
 		codeW := float32(0)
 		if wrapCode {
 			codeW = elRect.W
 		}
-		if codeLay := a.ctx.ShapeText(part.Text, codeAttrs, codeW); codeLay != nil &&
-			(lay == nil || math.Abs(float64(codeLay.Height-elRect.H)) < math.Abs(float64(lay.Height-elRect.H))) {
-			lay = codeLay
+		tryStyle(codeAttrs, codeW)
+	}
+	hasNewline := strings.Contains(part.Text, "\n")
+	if hasNewline {
+		tryCode()
+	}
+	if bestErr > 0.5 {
+		for _, h := range headings {
+			if h.Size <= 0 {
+				continue
+			}
+			hAttrs := withFont(s.Of(s.FontSize(fontSize*h.Size), s.LineHeight(lineHeight)))
+			if h.Weight != 0 {
+				hAttrs = s.Of(hAttrs, s.FontWeight(h.Weight))
+			}
+			tryStyle(hAttrs, elRect.W)
+			if bestErr <= 0.5 {
+				break
+			}
 		}
 	}
+	if bestErr > 0.5 {
+		tryStyle(withFont(s.Of(s.FontSize(fontSize*0.875), s.LineHeight(lineHeight))), elRect.W)
+		if !hasNewline {
+			tryCode()
+		}
+	}
+
 	if lay == nil || len(lay.Runes) == 0 {
 		return myui.Rect{X: baseX, Y: baseY, W: elRect.W, H: elRect.H}, true
 	}
@@ -1072,10 +1130,6 @@ func (a *App) selectionAnchorRect(container myui.Element, part myui.SelectedText
 		if yScale < 0.95 || yScale > 1.05 {
 			ry *= yScale
 			rh *= yScale
-			if len(lay.Lines) == 1 {
-				rx *= yScale
-				rw *= yScale
-			}
 		}
 	}
 	rx = min(max(rx, 0), max(elRect.W-1, 0))
