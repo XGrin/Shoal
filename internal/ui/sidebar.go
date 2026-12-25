@@ -254,7 +254,7 @@ func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionF
 		if c == (groupCounts{}) {
 			return
 		}
-		touch := noHover != nil && noHover()
+		touch := noHover()
 		dots := narrow.Get() || touch
 		if touch && c.needs == 0 && c.unread == 0 {
 			return
@@ -292,13 +292,21 @@ func summaryDot(col s.Color, label string) {
 
 type sidebarMatch client.SessionKey
 
+func sidebarSessionRowHeight(expanded float32, noHover bool) float32 {
+	h := 30 + 16*expanded
+	if noHover {
+		return max(h, 44)
+	}
+	return h
+}
+
 // Keep the gap inside the drop target so moving a row never uncovers the pointer.
-func sidebarDropGap(target myui.Element, expanded *myui.Animated, direction func(client.SessionKey) int) {
+func sidebarDropGap(target myui.Element, expanded *myui.Animated, noHover func() bool, direction func(client.SessionKey) int) {
 	gap := myui.NewAnimated(0, myui.Animation{})
 	target.OnDragOver(func(source client.SessionKey, over bool) {
 		var to float32
 		if over {
-			to = (32 + 16*expanded.Peek()) * float32(direction(source))
+			to = (sidebarSessionRowHeight(expanded.Peek(), myui.Untrack(noHover)) + 2) * float32(direction(source))
 		}
 		gap.Animate(to, myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)})
 	}).Style(s.Dynamic(func() s.Attr { v := gap.Get(); return s.Padding(max(0, -v), 0, max(0, v), 0) }))
@@ -470,10 +478,9 @@ func (a *App) desktopSidebar() {
 				myui.Animate(&myui.Transition{Position: true, Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: layout.Peek().slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}),
 				s.Dynamic(func() s.Attr {
 					touch := a.noHover()
-					rowHeight := 30 + 16*expanded.Get()
+					rowHeight := sidebarSessionRowHeight(expanded.Get(), touch)
 					rightPad := float32(8)
 					if touch {
-						rowHeight = max(rowHeight, 44)
 						rightPad = 4
 					}
 					return s.Of(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, rightPad, 0, pad), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Gap(7), selectableRow(selectedKey.Get() == sKey), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer))
@@ -712,7 +719,7 @@ func (a *App) desktopSidebar() {
 					a.assignSection(key, sectionName)
 				}
 			})
-			sidebarDropGap(slot, expanded, func(source client.SessionKey) int {
+			sidebarDropGap(slot, expanded, a.noHover, func(source client.SessionKey) int {
 				if source.HostID != gk.Host || slices.Contains(groupMemo.Peek().sessions, source) {
 					return 0
 				}
@@ -745,7 +752,7 @@ func (a *App) desktopSidebar() {
 					}
 					a.movePin(source, sKey)
 				})
-				sidebarDropGap(slot, expanded, func(source client.SessionKey) int {
+				sidebarDropGap(slot, expanded, a.noHover, func(source client.SessionKey) int {
 					if source == sKey || source.HostID != sKey.HostID {
 						return 0
 					}

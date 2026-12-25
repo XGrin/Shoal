@@ -4754,3 +4754,78 @@ func TestSidebarHoverPreservedWhenNoHoverFalse(t *testing.T) {
 		t.Fatalf("unexpected owned writes: %v", w)
 	}
 }
+
+func TestSidebarNoHoverDropGap(t *testing.T) {
+	now := time.Now()
+	const hostID = "local-mac"
+	pinnedSess := client.Session{
+		ID:          "nh-pin-target",
+		HostID:      hostID,
+		WorkspaceID: "ws-shoal",
+		Provider:    client.ProviderCodex,
+		State:       client.SessionIdle,
+		Title:       "Pinned Touch Session",
+		UpdatedAt:   now,
+	}
+	dragSess := client.Session{
+		ID:          "nh-pin-source",
+		HostID:      hostID,
+		WorkspaceID: "ws-shoal",
+		Provider:    client.ProviderCodex,
+		State:       client.SessionIdle,
+		Title:       "Dragged Touch Session",
+		UpdatedAt:   now.Add(-time.Minute),
+	}
+	base := client.NewMockClient(client.MockOptions{})
+	c := &benchSidebarClient{Client: base, hostID: hostID, sessions: []client.Session{pinnedSess, dragSess}}
+	a := NewApp(c, Options{Lang: LangEN})
+	a.sidebarPrefs.Set(client.SidebarPrefs{
+		HideDevice: true,
+		Pinned:     []client.SessionKey{pinnedSess.Key()},
+	})
+
+	tt := newUITester(t, a.View, 820, 800)
+	defer tt.Close()
+	tt.SetPreferences(myui.Preferences{NoHover: true})
+	settleFrames(tt)
+
+	pinnedLabel := "Pinned Touch Session · codex · Idle"
+	dragLabel := "Dragged Touch Session · codex · Idle"
+	beforeRect, ok := tt.Find(pinnedLabel)
+	if !ok {
+		t.Fatalf("missing pinned row %q", pinnedLabel)
+	}
+	if beforeRect.H != 44 {
+		t.Fatalf("pinned row height = %.1f, want 44", beforeRect.H)
+	}
+	fromRect, ok := tt.Find(dragLabel)
+	if !ok {
+		t.Fatalf("missing source row %q", dragLabel)
+	}
+
+	tt.Press(fromRect.Center(), 0)
+	tt.MoveTo(beforeRect.Center())
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+
+	afterRect, ok := tt.Find(pinnedLabel)
+	if !ok {
+		t.Fatalf("missing pinned row %q during drag", pinnedLabel)
+	}
+	gap := afterRect.Y - beforeRect.Y
+	if gap < 45.5 || gap > 46.5 {
+		t.Fatalf("NoHover compact drop gap = %.1f, want 46 (44 + 2)", gap)
+	}
+
+	tt.Release(beforeRect.Center())
+	tt.Advance(260 * time.Millisecond)
+	settleFrames(tt)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
