@@ -352,7 +352,7 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 											s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 											s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 											s.Cursor(s.CursorPointer), s.NoShrink(true),
-										).Focusable().Role(myui.RoleButton).Label(label + " " + entry.Ref).Disabled(g.stashLoading.Get).OnClick(onClick).Children(func() {
+										).Focusable().Role(myui.RoleButton).Label(label + " " + entry.Ref).Disabled(func() bool { return g.busy.Get() || g.stashLoading.Get() }).OnClick(onClick).Children(func() {
 											myui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 										})
 									}
@@ -397,9 +397,12 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 			myui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 				sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() { g.stashDropOpen.Set(false) })
 				destructiveButton(p.tr("删除", "Drop"), func() {
+					if g.busy.Peek() || g.stashLoading.Peek() {
+						return
+					}
 					g.stashDropOpen.Set(false)
 					runStashOp(protocol.RepositoryRequest{Action: "stash.drop", Revision: target.OID}, "已删除 Stash", "Dropped stash", false)
-				})
+				}).Disabled(func() bool { return g.busy.Get() || g.stashLoading.Get() })
 			})
 		})
 	})

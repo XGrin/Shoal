@@ -229,7 +229,7 @@ func TestGitPanelStashPopoverAndLifecycle(t *testing.T) {
 	settleFrames(tt)
 
 	waitForUI(t, tt, 3*time.Second, "Stash button with count 2 rendered", func() bool {
-		return tt.HasExactText("Stash") && tt.HasExactText("2")
+		return !g.busy.Peek() && tt.HasExactText("Stash") && tt.HasExactText("2")
 	})
 
 	// Open Stash popover.
@@ -237,7 +237,7 @@ func TestGitPanelStashPopoverAndLifecycle(t *testing.T) {
 		t.Fatalf("click 管理 Stash: %v", err)
 	}
 	waitForUI(t, tt, 3*time.Second, "stash entries listed in popover", func() bool {
-		return tt.HasText("wip: experiment with compact diff layout") && tt.HasText("temp: debug remote host reconnect")
+		return !g.busy.Peek() && !g.stashLoading.Peek() && tt.HasText("wip: experiment with compact diff layout") && tt.HasText("temp: debug remote host reconnect")
 	})
 
 	// Enter note, toggle Include untracked, and click Stash changes.
@@ -251,7 +251,7 @@ func TestGitPanelStashPopoverAndLifecycle(t *testing.T) {
 		t.Fatalf("click 暂存更改: %v", err)
 	}
 	waitForUI(t, tt, 3*time.Second, "new stash pushed", func() bool {
-		return stub.stashPushCalls.Load() == 1 && tt.HasText("wip: before switching branch")
+		return !g.busy.Peek() && !g.stashLoading.Peek() && stub.stashPushCalls.Load() == 1 && tt.HasText("wip: before switching branch")
 	})
 
 	// Verify stash.push request carried message and IncludeUntracked=true.
@@ -290,14 +290,14 @@ func TestGitPanelStashAndContinueOnSwitchOverwrite(t *testing.T) {
 	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true, IncludeGitPRFixtures: true})
 	stub := newStashAndDraftStub(mc)
 	stub.switchErr = errors.New("error: Your local changes to the following files would be overwritten by checkout:\n\tinternal/engine/stash.go")
-	a, _ := openChangesTabForTest(t, stub, LangZH)
+	a, g := openChangesTabForTest(t, stub, LangZH)
 
 	tt := newUITester(t, a.View, 1360, 860)
 	defer tt.Close()
 	settleFrames(tt)
 
 	waitForUI(t, tt, 3*time.Second, "branch button ready", func() bool {
-		return tt.HasText("feat/git-stash-ai-draft")
+		return !g.busy.Peek() && tt.HasText("feat/git-stash-ai-draft")
 	})
 
 	// Trigger switch to main, which fails with local overwrite error.
@@ -311,7 +311,7 @@ func TestGitPanelStashAndContinueOnSwitchOverwrite(t *testing.T) {
 		t.Fatalf("click main: %v", err)
 	}
 	waitForUI(t, tt, 3*time.Second, "local overwrite error card with Stash & continue CTA", func() bool {
-		return tt.HasText("本地更改会被覆盖") && tt.HasExactText("一键 Stash 并继续")
+		return !g.busy.Peek() && tt.HasText("本地更改会被覆盖") && tt.HasExactText("一键 Stash 并继续")
 	})
 
 	// Click "一键 Stash 并继续": must run stash.push then retry switch to main.
@@ -333,7 +333,7 @@ func TestGitPanelAICommitDraftFillCancelFailureAndCreatePRPill(t *testing.T) {
 	settleFrames(tt)
 
 	waitForUI(t, tt, 3*time.Second, "dock AI Draft and Create PR pill ready", func() bool {
-		return tt.HasExactText("AI 生成") && tt.HasExactText("创建 PR")
+		return !g.busy.Peek() && tt.HasExactText("AI 生成") && tt.HasExactText("创建 PR")
 	})
 
 	// 1. Click AI 生成 -> fills commit input.
@@ -446,7 +446,7 @@ func TestGitPanelStashAndPRVisualScreenshots(t *testing.T) {
 		tt := newUITester(t, a.View, 1360, 860)
 		settleFrames(tt)
 		waitForUI(t, tt, 3*time.Second, "changes panel loaded", func() bool {
-			return tt.HasExactText("Stash") && tt.HasExactText("AI 生成")
+			return !g.busy.Peek() && tt.HasExactText("Stash") && tt.HasExactText("AI 生成")
 		})
 		settleFrames(tt)
 
