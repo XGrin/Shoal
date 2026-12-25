@@ -37,6 +37,68 @@ func newProviderConfigUI() providerConfigUI {
 	}
 }
 
+type agentGroup struct {
+	spec   providerSpec
+	models []client.ModelInfo
+}
+
+func collectAgentGroups(h client.Host, prefs client.AgentPrefs) []agentGroup {
+	var groups []agentGroup
+	for _, spec := range supportedProvidersCatalog {
+		if !prefs.IsProviderEnabled(spec.provider) {
+			continue
+		}
+		cap := h.Capability(spec.provider)
+		if !cap.Available {
+			continue
+		}
+		enabled := prefs.EnabledModels(cap)
+		if len(enabled) > 0 {
+			groups = append(groups, agentGroup{spec: spec, models: enabled})
+		}
+	}
+	return groups
+}
+
+func hostHasReadyAgent(h client.Host, prefs client.AgentPrefs) bool {
+	for _, spec := range supportedProvidersCatalog {
+		if !prefs.IsProviderEnabled(spec.provider) {
+			continue
+		}
+		cap := h.Capability(spec.provider)
+		if !cap.Available {
+			continue
+		}
+		if len(prefs.EnabledModels(cap)) > 0 || len(prefs.ModelsFor(cap)) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) hostHasReadyAgentPeek(hostID string) bool {
+	h := a.hostByIDPeek(hostID)
+	return hostHasReadyAgent(h, a.agentsForHostPeek(h.ID))
+}
+
+func (a *App) chatTargetHostHasReadyAgentPeek() bool {
+	h := a.chatTargetHostPeek()
+	return hostHasReadyAgent(h, a.agentsForHostPeek(h.ID))
+}
+
+func (a *App) openAgentSettings(mode layoutMode) {
+	if a.lane != nil {
+		a.lane.shell.openAgentSettings(mode)
+		return
+	}
+	if mode == layoutMobile {
+		a.settingsSection.Set(settingsSecProviders)
+		a.mobileSettings.Set(true)
+		return
+	}
+	a.visitSettings(settingsSecProviders)
+}
+
 func (a *App) syncDefaultProviderForHost(h client.Host) {
 	if len(h.Providers) == 0 {
 		return
