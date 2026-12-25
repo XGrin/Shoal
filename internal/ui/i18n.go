@@ -26,6 +26,8 @@ type copySet struct {
 	DelegatedAgents        string
 	PlanTasks              string
 	PlanDone               string
+	PlanStopped            string
+	PlanFailed             string
 	PlanAllDone            string
 	PlanDismiss            string
 	PlanShowAll            string
@@ -270,6 +272,8 @@ var copyZH = copySet{
 	DelegatedAgents:        "子代理",
 	PlanTasks:              "任务",
 	PlanDone:               "已完成",
+	PlanStopped:            "已停止",
+	PlanFailed:             "已失败",
 	PlanAllDone:            "全部任务已完成",
 	PlanDismiss:            "关闭任务清单",
 	PlanShowAll:            "显示全部 %d 项",
@@ -515,6 +519,8 @@ var copyEN = copySet{
 	DelegatedAgents:        "Subagents",
 	PlanTasks:              "Tasks",
 	PlanDone:               "done",
+	PlanStopped:            "stopped",
+	PlanFailed:             "failed",
 	PlanAllDone:            "All tasks completed",
 	PlanDismiss:            "Dismiss tasks",
 	PlanShowAll:            "Show all %d tasks",

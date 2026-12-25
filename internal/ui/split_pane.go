@@ -55,6 +55,8 @@ func (a *App) newSplitPaneRuntime(paneID string, key client.SessionKey) *splitPa
 	laneApp.agentPrefs = a.agentPrefs
 	laneApp.hosts, laneApp.workspacesByH, laneApp.sessionsByH = a.hosts, a.workspacesByH, a.sessionsByH
 	laneApp.seenErrorSessions = a.seenErrorSessions
+	laneApp.planDismissed = a.planDismissed
+	laneApp.planDismissRev = a.planDismissRev
 	laneApp.compose.shareWith(&a.compose)
 	laneApp.applyMarkdownPrefs(a.appPrefs.Peek())
 

@@ -722,3 +722,316 @@ func TestMobilePillRowNoJumpGhostOnMountOrDismiss(t *testing.T) {
 	}
 	assertNoFloatingOwnedWrites(t, tt)
 }
+
+func countDangerRedPixels(img image.Image, rc myui.Rect) int {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(float64(rc.X))))
+	y0 := max(b.Min.Y, int(math.Floor(float64(rc.Y))))
+	x1 := min(b.Max.X, int(math.Ceil(float64(rc.X+rc.W))))
+	y1 := min(b.Max.Y, int(math.Ceil(float64(rc.Y+rc.H))))
+	count := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if a == 0 {
+				continue
+			}
+			r8, g8, b8 := int(r>>8), int(g>>8), int(bl>>8)
+			if r8-b8 > 60 && r8 > g8 {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
+	unfinishedPlan := &protocol.Plan{
+		Steps: []protocol.PlanStep{
+			{Step: "Analyze legacy token parser", Status: protocol.PlanStepCompleted},
+			{Step: "Design new AST nodes", Status: protocol.PlanStepCompleted},
+			{Step: "Implement error recovery", Status: protocol.PlanStepInProgress},
+			{Step: "Write unit tests", Status: protocol.PlanStepPending},
+			{Step: "Drop obsolete fallback", Status: protocol.PlanStepCancelled},
+		},
+	}
+
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-stop-test"
+	sess.Plan = unfinishedPlan.Clone()
+	app.setActiveSession(sess)
+
+	tt := newUITester(t, app.View, 1100, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. While SessionRunning with unfinished steps, Dismiss tasks must NOT be shown.
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected Dismiss tasks to be hidden while session is running with unfinished steps")
+	}
+	// Expand while running.
+	if err := tt.Click("Tasks 2/5"); err != nil {
+		t.Fatalf("expand running plan tray: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("Implement error recovery") {
+		t.Fatal("expected expanded plan tray to show in_progress step while running")
+	}
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected Dismiss tasks to stay hidden in expanded header while running")
+	}
+
+	// 2. Transitioning from SessionRunning -> SessionIdle with unfinished steps auto-collapses the tray
+	// and reveals Dismiss tasks on the collapsed pill.
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionIdle
+	sess.ActiveTurnID = ""
+	app.setActiveSession(sess)
+	settleFrames(tt)
+
+	if tt.HasText("Implement error recovery") {
+		t.Fatal("expected expanded plan tray to auto-collapse when running session becomes idle")
+	}
+	if _, found := tt.Find("Dismiss tasks"); !found {
+		t.Fatal("expected Dismiss tasks button on collapsed pill when session is idle")
+	}
+
+	// 3. User can manually re-expand the stopped tray; header shows "2/5 stopped", no spinner,
+	// no active row background highlight, and Dismiss tasks is available.
+	if err := tt.Click("Tasks 2/5"); err != nil {
+		t.Fatalf("re-expand stopped plan tray: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("2/5 stopped") {
+		t.Fatalf("expected stopped counter '2/5 stopped', texts=%v", tt.Texts())
+	}
+	if _, found := tt.Find("Dismiss tasks"); !found {
+		t.Fatal("expected Dismiss tasks button in expanded stopped header")
+	}
+	headerRect, ok := tt.Find("Tasks 2/5 stopped")
+	if !ok {
+		t.Fatalf("missing expanded stopped header 'Tasks 2/5 stopped', texts=%v", tt.Texts())
+	}
+	inProgRect, ok := tt.Find("Implement error recovery")
+	if !ok {
+		t.Fatal("missing in_progress step in expanded stopped tray")
+	}
+	headerIconRect := myui.Rect{X: headerRect.X, Y: headerRect.Y, W: 16, H: headerRect.H}
+	stepIconRect := myui.Rect{X: headerRect.X, Y: inProgRect.Y, W: 16, H: inProgRect.H}
+	if n := countSpinnerBluePixels(tt.Image(), headerIconRect); n != 0 {
+		t.Fatalf("expected zero spinner pixels in stopped header, got %d", n)
+	}
+	if n := countSpinnerBluePixels(tt.Image(), stepIconRect); n != 0 {
+		t.Fatalf("expected zero spinner pixels in stopped step row, got %d", n)
+	}
+	// Verify the in_progress row no longer has colSurfaceSubtle (#f4f4f5) background fill in light mode:
+	// sample an empty background strip near the right end of the Grow(1) text box, well past the label.
+	rowBgSample := myui.Rect{X: inProgRect.X + inProgRect.W - 44, Y: inProgRect.Y + 2, W: 24, H: inProgRect.H - 4}
+	if n := countNonWhitePixels(tt.Image(), rowBgSample); n != 0 {
+		t.Fatalf("expected no active row background highlight on stopped in_progress row, got %d non-white px", n)
+	}
+	savePlanTrayShot(t, tt, "plan_tray_stopped_light.png")
+	app.themeMode.Set(ThemeDark)
+	settleFrames(tt)
+	savePlanTrayShot(t, tt, "plan_tray_stopped_dark.png")
+	app.themeMode.Set(ThemeLight)
+	settleFrames(tt)
+
+	// Verify Chinese localization for stopped suffix.
+	app.lang.Set(LangZH)
+	settleFrames(tt)
+	if !tt.HasText("2/5 已停止") {
+		t.Fatalf("expected localized stopped counter '2/5 已停止', texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangEN)
+	settleFrames(tt)
+
+	// 4. Transition from SessionRunning -> SessionError auto-collapses; re-expanding shows
+	// "2/5 failed", danger-colored icStatusFailed icon, zero blue spinner, and Dismiss tasks.
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-err-test"
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	if !tt.HasText("Implement error recovery") {
+		t.Fatal("expected tray to stay expanded when transitioning back to running")
+	}
+
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionError
+	sess.ActiveTurnID = ""
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	if tt.HasText("Implement error recovery") {
+		t.Fatal("expected expanded plan tray to auto-collapse when running session errors")
+	}
+	if err := tt.Click("Tasks 2/5"); err != nil {
+		t.Fatalf("re-expand errored plan tray: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("2/5 failed") {
+		t.Fatalf("expected failed counter '2/5 failed', texts=%v", tt.Texts())
+	}
+	errHeaderRect, ok := tt.Find("Tasks 2/5 failed")
+	if !ok {
+		t.Fatalf("missing expanded failed header 'Tasks 2/5 failed', texts=%v", tt.Texts())
+	}
+	errInProgRect, ok := tt.Find("Implement error recovery")
+	if !ok {
+		t.Fatal("missing in_progress step in expanded errored tray")
+	}
+	errHeaderIconRect := myui.Rect{X: errHeaderRect.X, Y: errHeaderRect.Y, W: 16, H: errHeaderRect.H}
+	errStepIconRect := myui.Rect{X: errHeaderRect.X, Y: errInProgRect.Y, W: 16, H: errInProgRect.H}
+	if n := countSpinnerBluePixels(tt.Image(), errHeaderIconRect); n != 0 {
+		t.Fatalf("expected zero spinner pixels in errored header, got %d", n)
+	}
+	if n := countDangerRedPixels(tt.Image(), errHeaderIconRect); n == 0 {
+		t.Fatal("expected danger-colored failed icon in errored plan header")
+	}
+	if n := countDangerRedPixels(tt.Image(), errStepIconRect); n == 0 {
+		t.Fatal("expected danger-colored failed icon in errored in_progress step row")
+	}
+	savePlanTrayShot(t, tt, "plan_tray_failed_light.png")
+
+	app.lang.Set(LangZH)
+	settleFrames(tt)
+	if !tt.HasText("2/5 已失败") {
+		t.Fatalf("expected localized failed counter '2/5 已失败', texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangEN)
+	settleFrames(tt)
+
+	// 5. Clicking Dismiss tasks on an unfinished stopped/errored plan immediately hides the tray.
+	if err := tt.Click("Dismiss tasks"); err != nil {
+		t.Fatalf("click Dismiss tasks on unfinished errored plan: %v", err)
+	}
+	settleFrames(tt)
+	if tt.HasText("Tasks") {
+		t.Fatal("expected unfinished errored plan tray to hide immediately after clicking Dismiss tasks")
+	}
+
+	// 6. Sending a fresh plan with a different signature cleanly re-shows the tray.
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-fresh"
+	sess.Plan = &protocol.Plan{
+		Steps: []protocol.PlanStep{
+			{Step: "Start fresh checklist", Status: protocol.PlanStepInProgress},
+		},
+	}
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	if _, ok := tt.Find("Tasks 0/1"); !ok {
+		t.Fatalf("expected fresh plan signature to re-show collapsed pill 'Tasks 0/1', texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestPlanTrayDismissSharedAcrossSplitPanes(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) == 0 {
+		t.Fatalf("expected at least 1 mock session on %q", hostID)
+	}
+	key := sessions[0].Key()
+
+	app := NewApp(mock, Options{Lang: LangEN, Theme: ThemeLight})
+	tt := newUITester(t, app.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	app.selectSession(key, false)
+	waitForUI(t, tt, 2*time.Second, "primary session mounted", func() bool {
+		return app.activeKey.Peek() == key
+	})
+
+	// Open the same session in a split pane.
+	if !app.openSessionInSplit(key, client.SplitRow) {
+		t.Fatal("openSessionInSplit returned false")
+	}
+	waitForUI(t, tt, 2*time.Second, "split pane ready", func() bool {
+		for _, rt := range app.splitPanes {
+			if rt.ready.Peek() && rt.app.activeKey.Peek() == key {
+				return true
+			}
+		}
+		return false
+	})
+	var paneApp *App
+	for _, rt := range app.splitPanes {
+		if rt.app.activeKey.Peek() == key {
+			paneApp = rt.app
+			break
+		}
+	}
+	if paneApp == nil {
+		t.Fatal("expected split pane app bound to same session key")
+	}
+
+	// Mount an identical stopped unfinished plan in both panes.
+	stoppedPlan := &protocol.Plan{
+		Steps: []protocol.PlanStep{
+			{Step: "Audit parser", Status: protocol.PlanStepCompleted},
+			{Step: "Patch handler", Status: protocol.PlanStepInProgress},
+			{Step: "Add regression tests", Status: protocol.PlanStepPending},
+		},
+	}
+	for _, target := range []*App{app, paneApp} {
+		s := target.activeSess.Peek()
+		s.State = client.SessionIdle
+		s.ActiveTurnID = ""
+		s.Plan = stoppedPlan.Clone()
+		target.setActiveSession(s)
+	}
+	settleFrames(tt)
+
+	if !app.activePlanVisible(app.activeSess.Peek()) || !paneApp.activePlanVisible(paneApp.activeSess.Peek()) {
+		t.Fatal("expected stopped plan to be visible in both panes before dismissal")
+	}
+	if _, ok := tt.Find("Tasks 1/3"); !ok {
+		t.Fatalf("expected collapsed plan pill 'Tasks 1/3' in split view, texts=%v", tt.Texts())
+	}
+
+	// Dismissing the plan in the split pane immediately hides it in the primary pane as well.
+	paneApp.dismissPlan(key, paneApp.activeSess.Peek().Plan)
+	settleFrames(tt)
+
+	if app.activePlanVisible(app.activeSess.Peek()) {
+		t.Fatal("expected primary pane to hide plan after split pane dismissed it")
+	}
+	if paneApp.activePlanVisible(paneApp.activeSess.Peek()) {
+		t.Fatal("expected split pane to hide plan after dismissing it")
+	}
+	if tt.HasText("Tasks") {
+		t.Fatalf("expected plan tray to be hidden across all split panes, texts=%v", tt.Texts())
+	}
+
+	// A fresh plan with a new signature re-appears in both panes.
+	freshPlan := &protocol.Plan{
+		Steps: []protocol.PlanStep{
+			{Step: "New task", Status: protocol.PlanStepInProgress},
+		},
+	}
+	for _, target := range []*App{app, paneApp} {
+		s := target.activeSess.Peek()
+		s.State = client.SessionRunning
+		s.Plan = freshPlan.Clone()
+		target.setActiveSession(s)
+	}
+	settleFrames(tt)
+	if !app.activePlanVisible(app.activeSess.Peek()) || !paneApp.activePlanVisible(paneApp.activeSess.Peek()) {
+		t.Fatal("expected fresh plan signature to re-appear in both panes")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
