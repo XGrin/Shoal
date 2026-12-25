@@ -597,9 +597,19 @@ func (a *App) applyPendingPermission(key client.SessionKey, sess client.Session,
 	prov := sess.Provider
 	if active && a.provider.Peek() != "" {
 		prov = client.Provider(a.provider.Peek())
+	} else if !active {
+		if lane := a.laneAppForSession(key); lane != nil && lane.provider.Peek() != "" {
+			prov = client.Provider(lane.provider.Peek())
+		}
 	}
 	resolved := a.resolveComposerPermission(h, prov, sess, pending)
 	a.compose.resolvedPermissions[key] = resolved
+	shell := a.shellApp()
+	for _, rt := range shell.splitPanes {
+		if rt != nil && rt.app != nil && rt.app != a && rt.app.activeKey.Peek() == key {
+			rt.app.permission.Set(string(resolved))
+		}
+	}
 	if active {
 		a.permission.Set(string(resolved))
 		a.persistComposerSettings()

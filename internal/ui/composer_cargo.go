@@ -1215,6 +1215,16 @@ func (a *App) laneAppForSession(key client.SessionKey) *App {
 		return nil
 	}
 	shell := a.shellApp()
+	if shell.splitFocusedID != nil {
+		if rt, ok := shell.splitPanes[shell.splitFocusedID.Peek()]; ok && rt != nil && rt.app != nil && rt.app.activeKey.Peek() == key {
+			return rt.app
+		}
+	}
+	for _, rt := range shell.splitPanes {
+		if rt != nil && rt.app != nil && rt.app.activeKey.Peek() == key {
+			return rt.app
+		}
+	}
 	for _, st := range shell.panelSessions {
 		if st == nil {
 			continue

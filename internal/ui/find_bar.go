@@ -150,12 +150,17 @@ func (f *transcriptFindUI) matchKind(rowID string) findMatchKind {
 	return findMatchNone
 }
 
+func (a *App) hasBlockingOverlay() bool {
+	shell := a.shellApp()
+	return shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileInspector.Peek() ||
+		shell.paletteOpen.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" ||
+		shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" ||
+		shell.pendingWebLink.Peek() != (webLinkConfirm{}) || shell.archiveConfirm.Peek() != nil ||
+		shell.deleteConfirm.Peek() != nil || shell.hostFilterOpen.Peek()
+}
+
 func (a *App) handleFindShortcut() {
-	if a.settingsOpen.Peek() || a.mobileSettings.Peek() || a.mobileInspector.Peek() ||
-		a.paletteOpen.Peek() || a.remoteAddFormOpen.Peek() || a.renamingHostID.Peek() != "" ||
-		a.iconPickingProject.Peek().WorkspaceID != "" || a.removingProject.Peek().WorkspaceID != "" ||
-		a.pendingWebLink.Peek() != (webLinkConfirm{}) || a.archiveConfirm.Peek() != nil ||
-		a.deleteConfirm.Peek() != nil || a.hostFilterOpen.Peek() {
+	if a.hasBlockingOverlay() {
 		return
 	}
 	target := a.focusedConversationPeek()

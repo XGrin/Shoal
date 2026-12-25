@@ -106,7 +106,7 @@ type paletteItem struct {
 	run       func()
 }
 
-func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs client.AppPrefs, hosts []client.Host, wsMap map[string][]client.Workspace, sessMap map[string][]client.Session) (cmds, sessions, projects, settingsItems []paletteItem) {
+func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs client.AppPrefs, hosts []client.Host, wsMap map[string][]client.Workspace, sessMap map[string][]client.Session, desktop, multiPane bool) (cmds, sessions, projects, settingsItems []paletteItem) {
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	match := func(parts ...string) bool {
 		if q == "" {
@@ -133,12 +133,26 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 		inspectMode = layoutMobile
 	}
 	allCmds := []paletteItem{
-		{icon: icPlus, title: cp.NewSession, shortcut: keycapFor(shortcutNewSession), run: func() { a.paletteOpen.Set(false); a.createSession("", "", isMobile) }},
+		{icon: icPlus, title: cp.NewSession, shortcut: keycapFor(shortcutNewSession), run: func() { a.paletteOpen.Set(false); a.newSessionInFocusedPane(isMobile) }},
 		{icon: icFolderPlus, title: cp.AddProject, shortcut: keycapFor(shortcutAddProject), run: func() { a.openProjectPicker("", true, isMobile) }},
-		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: keycapFor(shortcutToggleSidebar), run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
-		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: keycapFor(shortcutToggleInspector), run: func() { a.paletteOpen.Set(false); a.toggleInspector(inspectMode) }},
-		{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { openSettings(mobileSettingsIndex) }},
 	}
+	if desktop {
+		allCmds = append(allCmds,
+			paletteItem{icon: icSplitRight, title: splitRightActionCopy[lang], shortcut: keycapFor(shortcutSplitRight), run: func() { a.paletteOpen.Set(false); a.splitFocusedPane(client.SplitRow) }},
+			paletteItem{icon: icSplitDown, title: splitBelowActionCopy[lang], shortcut: keycapFor(shortcutSplitBelow), run: func() { a.paletteOpen.Set(false); a.splitFocusedPane(client.SplitCol) }},
+		)
+		if multiPane {
+			allCmds = append(allCmds, paletteItem{
+				icon: icClose, title: splitClosePaneCopy[lang], shortcut: keycapFor(shortcutCloseSplitPane),
+				run: func() { a.paletteOpen.Set(false); a.closeFocusedSplitPane() },
+			})
+		}
+	}
+	allCmds = append(allCmds,
+		paletteItem{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: keycapFor(shortcutToggleSidebar), run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
+		paletteItem{icon: icPanelRight, title: cp.InspectorToggle, shortcut: keycapFor(shortcutToggleInspector), run: func() { a.paletteOpen.Set(false); a.toggleInspector(inspectMode) }},
+		paletteItem{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { openSettings(mobileSettingsIndex) }},
+	)
 	for _, it := range allCmds {
 		if match(it.title) {
 			cmds = append(cmds, it)
@@ -166,7 +180,8 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 					subtitle: sub,
 					run: func() {
 						a.paletteOpen.Set(false)
-						a.openAndRevealSession(sess.Key(), isMobile)
+						a.selectSessionInFocusedPane(sess.Key(), isMobile)
+						a.shellApp().revealSessionInSidebar(sess.Key())
 					},
 				})
 			}
@@ -186,7 +201,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 					subtitle:  sub,
 					run: func() {
 						a.paletteOpen.Set(false)
-						a.createSession(h.ID, ws.ID, isMobile)
+						a.createSessionInFocusedPane(h.ID, ws.ID, isMobile)
 					},
 				})
 			}
@@ -246,6 +261,7 @@ func paletteFirstRun(scope int, cmds, sessions, projects, settingsItems []palett
 
 func (a *App) renderSearchPaletteContent() {
 	debouncedQuery := debouncedString(a.paletteQuery, searchDebounceDelay)
+	winSize := myui.Current().Size()
 
 	// Top search bar (mounted outside Dynamic so debounced rebuilds keep input focus)
 	myui.Row().Style(
@@ -257,9 +273,10 @@ func (a *App) renderSearchPaletteContent() {
 		inp := myui.TextInput(a.paletteQuery).Placeholder(func() string {
 			return a.str().SearchPaletteHint
 		}).OnSubmit(func() {
+			desktop := classifyWidth(winSize.Peek().Width) == layoutDesktop
 			cmds, sessions, projects, settingsItems := a.buildPaletteLists(
 				a.paletteQuery.Peek(), a.strPeek(), a.lang.Peek(), a.shellApp().appPrefs.Peek(),
-				a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(),
+				a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), desktop, a.isSplitMultiPanePeek(),
 			)
 			if run := paletteFirstRun(a.paletteScope.Peek(), cmds, sessions, projects, settingsItems); run != nil {
 				run()
@@ -283,9 +300,12 @@ func (a *App) renderSearchPaletteContent() {
 		cp := a.str()
 		lang := a.lang.Get()
 		scope := a.paletteScope.Get()
+		shell := a.shellApp()
+		desktop := classifyWidth(winSize.Get().Width) == layoutDesktop
+		multiPane := shell.splitRoot != nil && splitLeafCount(shell.splitRoot.Get()) > 1
 		cmds, sessions, projects, settingsItems := a.buildPaletteLists(
-			debouncedQuery.Get(), cp, lang, a.shellApp().appPrefs.Get(),
-			a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(),
+			debouncedQuery.Get(), cp, lang, shell.appPrefs.Get(),
+			a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(), desktop, multiPane,
 		)
 
 		// Scope filter strip with counts

@@ -88,6 +88,7 @@ func TestMobileSettingsDeepLinkRouting(t *testing.T) {
 		cmds, _, _, settingsItems := app.buildPaletteLists(
 			"", app.strPeek(), app.lang.Peek(), app.appPrefs.Peek(),
 			app.hosts.Peek(), app.workspacesByH.Peek(), app.sessionsByH.Peek(),
+			app.isDesktopLayoutPeek(), app.isSplitMultiPanePeek(),
 		)
 		// Seed a non-default last section so we verify top-level entries still open the mobile index.
 		app.visitSettings(settingsSecNotifications)

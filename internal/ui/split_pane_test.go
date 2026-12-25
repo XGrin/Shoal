@@ -622,3 +622,527 @@ func TestSplitPaneDividerKeyboardResize(t *testing.T) {
 		t.Fatalf("expected KeyEnter on splitter to reset ratio to 0.5, got %v", ratioSig.Peek())
 	}
 }
+
+type gatedSplitDetailClient struct {
+	*client.MockClient
+	target client.SessionKey
+	gate   chan struct{}
+}
+
+func (c *gatedSplitDetailClient) PanelSnapshot(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	if key == c.target {
+		select {
+		case <-c.gate:
+		default:
+			return client.Session{}, nil, nil, client.ErrSessionNotFound
+		}
+	}
+	return c.MockClient.SessionDetail(key)
+}
+
+func (c *gatedSplitDetailClient) SessionDetail(key client.SessionKey) (client.Session, []client.Item, []client.DiffFile, error) {
+	if key == c.target {
+		<-c.gate
+	}
+	return c.MockClient.SessionDetail(key)
+}
+
+func TestSplitPaneTitleBarControlsAndCap(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	s1 := sessions[0]
+
+	a := NewApp(wc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	settleFrames(tt)
+
+	// Single-pane desktop mode shows Split right and Split below in the title bar without a pane header.
+	if _, ok := tt.Find(splitRightActionCopy[LangEN]); !ok {
+		t.Fatalf("expected title bar %q button in single-pane mode", splitRightActionCopy[LangEN])
+	}
+	if _, ok := tt.Find(splitBelowActionCopy[LangEN]); !ok {
+		t.Fatalf("expected title bar %q button in single-pane mode", splitBelowActionCopy[LangEN])
+	}
+	if tt.HasText("1 · " + s1.Title) {
+		t.Fatalf("single-pane mode should not render split pane header")
+	}
+
+	// Clicking title bar Split right splits into 2 panes and focuses the new pane's composer.
+	tt.Click(splitRightActionCopy[LangEN])
+	waitForUI(t, tt, 2*time.Second, "2 panes after title bar split right", func() bool {
+		if splitLeafCount(a.splitRoot.Peek()) != 2 {
+			return false
+		}
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && rt.app.composerEl != nil && rt.app.composerEl.Focused()
+	})
+
+	// Settings open hides the title bar split buttons.
+	a.visitSettings(settingsSecAppearance)
+	settleFrames(tt)
+	if _, ok := tt.Find(splitRightActionCopy[LangEN]); ok {
+		t.Fatalf("expected title bar split buttons hidden while Settings is open")
+	}
+	a.leaveSettings()
+	settleFrames(tt)
+	if _, ok := tt.Find(splitRightActionCopy[LangEN]); !ok {
+		t.Fatalf("expected title bar split buttons visible after leaving Settings")
+	}
+
+	// Fill up to maxSplitPanes and verify clicking title bar split buttons does not exceed maxSplitPanes.
+	for splitLeafCount(a.splitRoot.Peek()) < maxSplitPanes {
+		if !a.splitFocusedPane(client.SplitRow) {
+			t.Fatalf("expected split up to %d panes to succeed", maxSplitPanes)
+		}
+	}
+	settleFrames(tt)
+	tt.Click(splitRightActionCopy[LangEN])
+	tt.Click(splitBelowActionCopy[LangEN])
+	settleFrames(tt)
+	if got := splitLeafCount(a.splitRoot.Peek()); got != maxSplitPanes {
+		t.Fatalf("expected pane count to stay capped at %d, got %d", maxSplitPanes, got)
+	}
+
+	// Tablet width (<960 DIP) omits title bar split buttons.
+	tt.Resize(820, 840)
+	settleFrames(tt)
+	if _, ok := tt.Find(splitRightActionCopy[LangEN]); ok {
+		t.Fatalf("expected title bar split buttons hidden on tablet width")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestSplitPaneComposerFocusHandoffAndDelayedReady(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	s1, s2 := sessions[0], sessions[1]
+
+	a := NewApp(wc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	settleFrames(tt)
+
+	// Cmd+D splits right and moves focus to pane 2's composer.
+	tt.Key(myui.Cmd, myui.KeyD)
+	waitForUI(t, tt, 2*time.Second, "pane 2 composer focused after Cmd+D", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && rt.app.composerEl != nil && rt.app.composerEl.Focused()
+	})
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+
+	// Cmd+1 focuses pane 1's composer.
+	tt.Key(myui.Cmd, myui.Key1)
+	settleFrames(tt)
+	if a.composerEl == nil || !a.composerEl.Focused() {
+		t.Fatalf("expected pane 1 composer focused after Cmd+1")
+	}
+
+	// Cmd+2 focuses pane 2's composer.
+	tt.Key(myui.Cmd, myui.Key2)
+	settleFrames(tt)
+	if pane2.app.composerEl == nil || !pane2.app.composerEl.Focused() {
+		t.Fatalf("expected pane 2 composer focused after Cmd+2")
+	}
+
+	// Cmd+Shift+D splits below and focuses pane 3's composer.
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyD)
+	waitForUI(t, tt, 2*time.Second, "pane 3 composer focused after Cmd+Shift+D", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return splitLeafCount(a.splitRoot.Peek()) == 3 && rt != nil && rt.ready.Peek() && rt.app.composerEl != nil && rt.app.composerEl.Focused()
+	})
+
+	// Cmd+W closes pane 3 and focuses pane 2's composer; second Cmd+W returns to single-pane and focuses pane 1's composer.
+	tt.Key(myui.Cmd, myui.KeyW)
+	waitForUI(t, tt, 2*time.Second, "pane 2 composer focused after Cmd+W", func() bool {
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && pane2.app.composerEl != nil && pane2.app.composerEl.Focused() && !pane2.app.pendingComposerFocus
+	})
+	tt.Key(myui.Cmd, myui.KeyW)
+	waitForUI(t, tt, 2*time.Second, "pane 1 composer focused after returning to single pane", func() bool {
+		return splitLeafCount(a.splitRoot.Peek()) == 1 && a.composerEl != nil && a.composerEl.Focused() && !a.pendingComposerFocus
+	})
+
+	// Delayed ready: open a secondary pane whose PanelDetail is gated until released.
+	gatedMock := client.NewMockClient(client.MockOptions{})
+	gSessions := gatedMock.Sessions(gatedMock.Hosts()[0].ID, "")
+	gs1, gs2 := gSessions[0], gSessions[1]
+	gate := make(chan struct{})
+	gc := &gatedSplitDetailClient{MockClient: gatedMock, target: gs2.Key(), gate: gate}
+	gApp := NewApp(gc, Options{Lang: LangEN})
+	gTT := newUITester(t, gApp.View, 1400, 840)
+	defer gTT.Close()
+	settleFrames(gTT)
+
+	gApp.selectSession(gs1.Key(), false)
+	waitForUI(t, gTT, 2*time.Second, "gs1 mounted", func() bool { return gApp.activeKey.Peek() == gs1.Key() })
+	settleFrames(gTT)
+
+	if !gApp.openSessionInSplit(gs2.Key(), client.SplitRow) {
+		t.Fatalf("openSessionInSplit(gs2) returned false")
+	}
+	settleFrames(gTT)
+	delayedRT := gApp.splitPanes[gApp.splitFocusedID.Peek()]
+	if delayedRT == nil || delayedRT.ready.Peek() {
+		t.Fatalf("expected delayed split pane to start not ready while PanelDetail is blocked")
+	}
+
+	close(gate)
+	waitForUI(t, gTT, 2*time.Second, "delayed pane composer focused once ready", func() bool {
+		return delayedRT.ready.Peek() && delayedRT.app.composerEl != nil && delayedRT.app.composerEl.Focused()
+	})
+	_ = s2
+}
+
+func TestSplitPaneShortcutsBlockedByOverlays(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	s1, s2 := sessions[0], sessions[1]
+
+	a := NewApp(wc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	if !a.openSessionInSplit(s2.Key(), client.SplitRow) {
+		t.Fatalf("openSessionInSplit failed")
+	}
+	waitForUI(t, tt, 2*time.Second, "2 panes ready", func() bool { return splitLeafCount(a.splitRoot.Peek()) == 2 })
+	settleFrames(tt)
+	pane2ID := a.splitFocusedID.Peek()
+
+	overlays := []struct {
+		name  string
+		open  func()
+		close func()
+	}{
+		{"paletteOpen", func() { a.paletteOpen.Set(true) }, func() { a.paletteOpen.Set(false) }},
+		{"remoteAddFormOpen", func() { a.remoteAddFormOpen.Set(true) }, func() { a.remoteAddFormOpen.Set(false) }},
+		{"renamingHostID", func() { a.renamingHostID.Set(hostID) }, func() { a.renamingHostID.Set("") }},
+		{"archiveConfirm", func() { s := s1; a.archiveConfirm.Set(&s) }, func() { a.archiveConfirm.Set(nil) }},
+		{"deleteConfirm", func() { s := s1; a.deleteConfirm.Set(&s) }, func() { a.deleteConfirm.Set(nil) }},
+		{"hostFilterOpen", func() { a.hostFilterOpen.Set(true) }, func() { a.hostFilterOpen.Set(false) }},
+	}
+
+	for _, ov := range overlays {
+		ov.open()
+		settleFrames(tt)
+
+		tt.Key(myui.Cmd, myui.KeyD)
+		tt.Key(myui.Cmd|myui.Shift, myui.KeyD)
+		tt.Key(myui.Cmd, myui.Key1)
+		tt.Key(myui.Cmd, myui.KeyW)
+		settleFrames(tt)
+
+		if got := splitLeafCount(a.splitRoot.Peek()); got != 2 {
+			t.Fatalf("%s: split shortcuts modified pane count to %d, want 2", ov.name, got)
+		}
+		if got := a.splitFocusedID.Peek(); got != pane2ID {
+			t.Fatalf("%s: Cmd+1 changed focused pane to %q, want %q", ov.name, got, pane2ID)
+		}
+
+		ov.close()
+		settleFrames(tt)
+	}
+}
+
+func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hosts := mock.Hosts()
+	hostID := hosts[0].ID
+	workspaces := mock.Workspaces(hostID)
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 3 || len(workspaces) < 1 {
+		t.Fatalf("expected at least 3 mock sessions and 1 workspace")
+	}
+	s1, s2, s3 := sessions[0], sessions[1], sessions[2]
+	ws := workspaces[0]
+
+	a := NewApp(wc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	settleFrames(tt)
+
+	// Single-pane palette includes Split right and Split below, but omits Close pane.
+	cmds, _, _, _ := a.buildPaletteLists("", a.strPeek(), LangEN, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), a.isDesktopLayoutPeek(), a.isSplitMultiPanePeek())
+	findCmd := func(list []paletteItem, title string) *paletteItem {
+		for i := range list {
+			if list[i].title == title {
+				return &list[i]
+			}
+		}
+		return nil
+	}
+	splitRightCmd := findCmd(cmds, splitRightActionCopy[LangEN])
+	if splitRightCmd == nil {
+		t.Fatalf("expected %q command in single-pane palette", splitRightActionCopy[LangEN])
+	}
+	if findCmd(cmds, splitBelowActionCopy[LangEN]) == nil {
+		t.Fatalf("expected %q command in single-pane palette", splitBelowActionCopy[LangEN])
+	}
+	if findCmd(cmds, splitClosePaneCopy[LangEN]) != nil {
+		t.Fatalf("did not expect %q command in single-pane palette", splitClosePaneCopy[LangEN])
+	}
+
+	// Execute Split right from palette -> 2 panes, pane 2 focused.
+	splitRightCmd.run()
+	waitForUI(t, tt, 2*time.Second, "pane 2 ready after palette split", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek()
+	})
+	pane2 := a.splitPanes[a.splitFocusedID.Peek()]
+
+	// Multi-pane palette includes Close pane.
+	cmds2, palSessions, palProjects, _ := a.buildPaletteLists("", a.strPeek(), LangEN, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), a.isDesktopLayoutPeek(), a.isSplitMultiPanePeek())
+	closeCmd := findCmd(cmds2, splitClosePaneCopy[LangEN])
+	if closeCmd == nil {
+		t.Fatalf("expected %q command in multi-pane palette", splitClosePaneCopy[LangEN])
+	}
+
+	// Selecting a session from the palette updates pane 2, leaving pane 1 on s1.
+	var pickS3 *paletteItem
+	for i := range palSessions {
+		if palSessions[i].title == displaySessionTitle(a.strPeek(), s3.Title) {
+			pickS3 = &palSessions[i]
+			break
+		}
+	}
+	if pickS3 == nil {
+		t.Fatalf("session %q not found in palette", s3.Title)
+	}
+	pickS3.run()
+	waitForUI(t, tt, 2*time.Second, "pane 2 switched to s3 via palette", func() bool {
+		return pane2.app.activeKey.Peek() == s3.Key()
+	})
+	if got := a.activeKey.Peek(); got != s1.Key() {
+		t.Fatalf("primary pane session changed to %v, want %v", got, s1.Key())
+	}
+
+	// Write an unsent draft in pane 2 for s3, then select a project from the palette.
+	// Pane 2 switches to a new draft for that workspace without clobbering s3's saved draft or disturbing pane 1.
+	const s3Draft = "unsent draft in pane 2 before project switch"
+	pane2.app.draft.Set(s3Draft)
+	settleFrames(tt)
+	var pickWS *paletteItem
+	for i := range palProjects {
+		if palProjects[i].workspace != nil && palProjects[i].workspace.ID == ws.ID {
+			pickWS = &palProjects[i]
+			break
+		}
+	}
+	if pickWS == nil {
+		t.Fatalf("workspace %q not found in palette", ws.Name)
+	}
+	pickWS.run()
+	settleFrames(tt)
+	if pane2.app.activeKey.Peek().SessionID != "" {
+		t.Fatalf("expected pane 2 cleared to draft after project selection, got %v", pane2.app.activeKey.Peek())
+	}
+	if got := pane2.app.draft.Peek(); got != "" {
+		t.Fatalf("expected pane 2 composer draft cleared for new project draft, got %q", got)
+	}
+	if s3After, _, _, err := mock.SessionDetail(s3.Key()); err != nil || s3After.Draft != s3Draft {
+		t.Fatalf("expected s3 saved draft preserved as %q, got %q (err=%v)", s3Draft, s3After.Draft, err)
+	}
+	if pane2.app.draftWorkspaceID.Peek() != ws.ID || pane2.app.activeHost.Peek() != hostID {
+		t.Fatalf("expected pane 2 draft at (%q, %q), got (%q, %q)", hostID, ws.ID, pane2.app.activeHost.Peek(), pane2.app.draftWorkspaceID.Peek())
+	}
+	if got := a.activeKey.Peek(); got != s1.Key() {
+		t.Fatalf("primary pane disturbed by project selection: got %v, want %v", got, s1.Key())
+	}
+
+	// Mount s2 in pane 2, write an unsent draft, then run New session from palette -> clears pane 2 without clobbering s2's draft or disturbing pane 1.
+	a.selectSessionInFocusedPane(s2.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "pane 2 switched to s2", func() bool { return pane2.app.activeKey.Peek() == s2.Key() })
+	const s2Draft = "unsent draft in pane 2 before new session"
+	pane2.app.draft.Set(s2Draft)
+	settleFrames(tt)
+	newSessCmd := findCmd(cmds2, a.strPeek().NewSession)
+	if newSessCmd == nil {
+		t.Fatalf("New session command not found in palette")
+	}
+	newSessCmd.run()
+	settleFrames(tt)
+	if pane2.app.activeKey.Peek().SessionID != "" {
+		t.Fatalf("expected pane 2 cleared by palette New session, got %v", pane2.app.activeKey.Peek())
+	}
+	if got := pane2.app.draft.Peek(); got != "" {
+		t.Fatalf("expected pane 2 composer draft cleared for new session, got %q", got)
+	}
+	if s2After, _, _, err := mock.SessionDetail(s2.Key()); err != nil || s2After.Draft != s2Draft {
+		t.Fatalf("expected s2 saved draft preserved as %q, got %q (err=%v)", s2Draft, s2After.Draft, err)
+	}
+	if got := a.activeKey.Peek(); got != s1.Key() {
+		t.Fatalf("primary pane disturbed by palette New session: got %v, want %v", got, s1.Key())
+	}
+
+	// Run Close pane from palette -> back to 1 pane.
+	closeCmd.run()
+	settleFrames(tt)
+	if got := splitLeafCount(a.splitRoot.Peek()); got != 1 {
+		t.Fatalf("expected 1 pane after palette Close pane, got %d", got)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads on desktop: %v", u)
+	}
+
+	// Tablet width (900x700): command palette must omit split commands and splitFocusedPane must be a no-op.
+	tabletMock := client.NewMockClient(client.MockOptions{})
+	tabletApp := NewApp(tabletMock, Options{Lang: LangEN})
+	tabletTT := newUITester(t, tabletApp.View, 900, 700)
+	defer tabletTT.Close()
+	settleFrames(tabletTT)
+
+	tabletCmds, _, _, _ := tabletApp.buildPaletteLists("", tabletApp.strPeek(), LangEN, tabletApp.appPrefs.Peek(), tabletApp.hosts.Peek(), tabletApp.workspacesByH.Peek(), tabletApp.sessionsByH.Peek(), tabletApp.isDesktopLayoutPeek(), tabletApp.isSplitMultiPanePeek())
+	if findCmd(tabletCmds, splitRightActionCopy[LangEN]) != nil {
+		t.Fatalf("did not expect %q command in tablet palette", splitRightActionCopy[LangEN])
+	}
+	if findCmd(tabletCmds, splitBelowActionCopy[LangEN]) != nil {
+		t.Fatalf("did not expect %q command in tablet palette", splitBelowActionCopy[LangEN])
+	}
+	if findCmd(tabletCmds, splitClosePaneCopy[LangEN]) != nil {
+		t.Fatalf("did not expect %q command in tablet palette", splitClosePaneCopy[LangEN])
+	}
+	if tabletApp.splitFocusedPane(client.SplitRow) {
+		t.Fatalf("expected splitFocusedPane to return false on tablet width")
+	}
+	if got := splitLeafCount(tabletApp.splitRoot.Peek()); got != 1 {
+		t.Fatalf("expected 1 pane on tablet width, got %d", got)
+	}
+	if tabletApp.appPrefs.Peek().SplitLayout != nil {
+		t.Fatalf("expected no persisted SplitLayout on tablet width, got %+v", tabletApp.appPrefs.Peek().SplitLayout)
+	}
+	if u := tabletTT.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads on tablet: %v", u)
+	}
+}
+
+func TestSplitPaneSecondaryPendingPermissionAndQueueSync(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	spy := &spySendMockClient{MockClient: mock}
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	s1, s2 := sessions[0], sessions[1]
+
+	a := NewApp(spy, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.permission.Set(string(client.PermAsk))
+
+	if !a.openSessionInSplit(s2.Key(), client.SplitRow) {
+		t.Fatalf("openSessionInSplit(s2) failed")
+	}
+	waitForUI(t, tt, 2*time.Second, "pane 2 mounted", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	rt := a.splitPanes[a.splitFocusedID.Peek()]
+
+	// laneAppForSession must find secondary split pane apps.
+	if got := a.laneAppForSession(s2.Key()); got != rt.app {
+		t.Fatalf("laneAppForSession(s2) = %p, want %p", got, rt.app)
+	}
+
+	// Put pane 2's session into a running turn with PermAsk, queue a pending switch to PermAuto + follow-up message.
+	running := rt.app.activeSess.Peek()
+	running.State = client.SessionRunning
+	running.ActiveTurnID = "split-turn-1"
+	running.PermissionMode = client.PermAsk
+	rt.app.mountSession(s2.Key(), running, nil, nil, false)
+	rt.app.permission.Set(string(client.PermAsk))
+	rt.app.compose.setPendingPermission(s2.Key(), client.PermAuto)
+	rt.app.draft.Set("pane 2 queued follow-up")
+	rt.app.sendMessage()
+	if len(a.compose.queues[s2.Key()]) != 1 {
+		t.Fatalf("expected 1 queued message for pane 2, got %d", len(a.compose.queues[s2.Key()]))
+	}
+
+	// Emit turn-finished EventSessionUpdated with the OLD PermAsk snapshot.
+	before := spy.sentCount()
+	done := running
+	done.State = client.SessionIdle
+	done.ActiveTurnID = ""
+	a.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    s2.HostID,
+		SessionID: s2.ID,
+		Session:   &done,
+	})
+	waitForUI(t, tt, 2*time.Second, "pane 2 queued message dispatched", func() bool {
+		return spy.sentCount() > before && len(a.compose.queues[s2.Key()]) == 0
+	})
+	settleFrames(tt)
+
+	if got := rt.app.permission.Peek(); got != string(client.PermAuto) {
+		t.Fatalf("pane 2 permission signal = %q, want %q", got, client.PermAuto)
+	}
+	if got := spy.lastSent().PermissionMode; got != client.PermAuto {
+		t.Fatalf("pane 2 queued message PermissionMode = %q, want %q", got, client.PermAuto)
+	}
+	if got := a.permission.Peek(); got != string(client.PermAsk) {
+		t.Fatalf("pane 1 permission signal changed to %q, want %q", got, client.PermAsk)
+	}
+
+	// Cancel the newly started mock turn and test pending permission sync WITHOUT a queued message (with provider normalization).
+	_ = spy.CancelTurn(context.Background(), s2.Key())
+	waitForUI(t, tt, 2*time.Second, "s2 idle after cancel", func() bool {
+		s, _, _, err := spy.SessionDetail(s2.Key())
+		return err == nil && s.ActiveTurnID == ""
+	})
+
+	piRunning := running
+	piRunning.Provider = client.ProviderPi
+	piRunning.State = client.SessionRunning
+	piRunning.ActiveTurnID = "split-turn-pi"
+	piRunning.PermissionMode = client.PermAsk
+	rt.app.mountSession(s2.Key(), piRunning, nil, nil, false)
+	rt.app.provider.Set(string(client.ProviderPi))
+	rt.app.permission.Set(string(client.PermAsk))
+	rt.app.compose.setPendingPermission(s2.Key(), client.PermAuto)
+
+	wantNorm := rt.app.resolveComposerPermission(a.hostByIDPeek(hostID), client.ProviderPi, piRunning, client.PermAuto)
+	piDone := piRunning
+	piDone.State = client.SessionIdle
+	piDone.ActiveTurnID = ""
+	a.applyEvent(client.Event{
+		Kind:      client.EventSessionUpdated,
+		HostID:    s2.HostID,
+		SessionID: s2.ID,
+		Session:   &piDone,
+	})
+	settleFrames(tt)
+
+	if got := rt.app.permission.Peek(); got != string(wantNorm) {
+		t.Fatalf("pane 2 normalized permission signal = %q, want %q", got, wantNorm)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
