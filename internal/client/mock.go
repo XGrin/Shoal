@@ -65,6 +65,9 @@ type MockOptions struct {
 	// inspect collapsed plan pills, expanded checklists, and stopped indicators
 	// without altering the default mock dataset.
 	IncludePlanFixtures bool
+	// IncludeGitPRFixtures adds sessions with turn edit cards, conflicts, and
+	// same-branch setups for -mock verification of the commit/push/PR flow.
+	IncludeGitPRFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -1379,7 +1382,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup},
+			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryPR},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1392,7 +1395,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup},
+			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryPR},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,
@@ -2126,6 +2129,166 @@ func (m *MockClient) seed() {
 					Kind:      ItemAssistantMessage,
 					Markdown:  "全部 3 项任务均已完成，收起态胶囊显示绿色对勾、3/3 计数与一键关闭按钮，点击主体仍可展开复看。",
 					CreatedAt: now.Add(-9 * time.Minute),
+				},
+			},
+			nil,
+		)
+	}
+
+	if m.opts.IncludeGitPRFixtures {
+		intPtr := func(v int) *int { return &v }
+		addSess(
+			&Session{
+				ID:                "sess-git-pr-flow",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				CWD:               "/Users/dev/shoal",
+				Branch:            "feat/git-pr-flow",
+				Title:             "提交与 AI 起草 PR 示例",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-git-pr-flow",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionIdle,
+				CreatedAt:         now.Add(-12 * time.Minute),
+				UpdatedAt:         now.Add(-1 * time.Minute),
+			},
+			[]*Item{
+				{
+					ID:        "it-gitpr-u1",
+					SessionID: "sess-git-pr-flow",
+					TurnID:    "t-gitpr-1",
+					Kind:      ItemUserMessage,
+					Markdown:  "补齐改动卡片「提交并创建 PR」入口、三档提交对话框和 AI 起草 PR。",
+					CreatedAt: now.Add(-5 * time.Minute),
+				},
+				{
+					ID:        "it-gitpr-t1",
+					SessionID: "sess-git-pr-flow",
+					TurnID:    "t-gitpr-1",
+					Kind:      ItemToolCall,
+					Tool:      &ToolCall{Name: "Edit", FilePath: "/Users/dev/shoal/internal/ui/panel_git.go", AddedLines: intPtr(142), Status: ToolDone},
+					CreatedAt: now.Add(-4 * time.Minute),
+				},
+				{
+					ID:        "it-gitpr-t2",
+					SessionID: "sess-git-pr-flow",
+					TurnID:    "t-gitpr-1",
+					Kind:      ItemToolCall,
+					Tool:      &ToolCall{Name: "Edit", FilePath: "/Users/dev/shoal/internal/engine/repository.go", AddedLines: intPtr(86), Status: ToolDone},
+					CreatedAt: now.Add(-3 * time.Minute),
+				},
+				{
+					ID:        "it-gitpr-t3",
+					SessionID: "sess-git-pr-flow",
+					TurnID:    "t-gitpr-1",
+					Kind:      ItemToolCall,
+					Tool:      &ToolCall{Name: "Edit", FilePath: "/Users/dev/shoal/internal/protocol/panel.go", AddedLines: intPtr(18), Status: ToolDone},
+					CreatedAt: now.Add(-2 * time.Minute),
+				},
+				{
+					ID:        "it-gitpr-a1",
+					SessionID: "sess-git-pr-flow",
+					TurnID:    "t-gitpr-1",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "已完成 Git 提交流程与 AI 起草 PR 实现并通过测试，可直接点击下方改动卡片的「提交并创建 PR」完成提交、推送与建 PR。",
+					CreatedAt: now.Add(-1 * time.Minute),
+				},
+			},
+			nil,
+		)
+		addSess(
+			&Session{
+				ID:                "sess-git-conflict",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				CWD:               "/Users/dev/shoal/.worktrees/conflict",
+				Branch:            "feat/conflict-demo",
+				Title:             "Git 冲突与推送失败示例",
+				Provider:          ProviderCodex,
+				ProviderSessionID: "codex-git-conflict",
+				Model:             "gpt-5.4",
+				PermissionMode:    PermAuto,
+				State:             SessionIdle,
+				CreatedAt:         now.Add(-20 * time.Minute),
+				UpdatedAt:         now.Add(-2 * time.Minute),
+			},
+			[]*Item{
+				{
+					ID:        "it-gitcf-u1",
+					SessionID: "sess-git-conflict",
+					TurnID:    "t-gitcf-1",
+					Kind:      ItemUserMessage,
+					Markdown:  "检查当前分支的合并冲突与远端推送状态。",
+					CreatedAt: now.Add(-6 * time.Minute),
+				},
+				{
+					ID:        "it-gitcf-t1",
+					SessionID: "sess-git-conflict",
+					TurnID:    "t-gitcf-1",
+					Kind:      ItemToolCall,
+					Tool:      &ToolCall{Name: "Edit", FilePath: "/Users/dev/shoal/.worktrees/conflict/internal/ui/panel_git.go", AddedLines: intPtr(48), Status: ToolDone},
+					CreatedAt: now.Add(-5 * time.Minute),
+				},
+				{
+					ID:        "it-gitcf-t2",
+					SessionID: "sess-git-conflict",
+					TurnID:    "t-gitcf-1",
+					Kind:      ItemToolCall,
+					Tool:      &ToolCall{Name: "Edit", FilePath: "/Users/dev/shoal/.worktrees/conflict/internal/engine/repository.go", AddedLines: intPtr(31), Status: ToolDone},
+					CreatedAt: now.Add(-4 * time.Minute),
+				},
+				{
+					ID:        "it-gitcf-a1",
+					SessionID: "sess-git-conflict",
+					TurnID:    "t-gitcf-1",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "检测到当前分支 `feat/conflict-demo` 存在 2 个合并冲突文件，且远端有新提交。请在右侧「更改」面板查看冲突文件或点击「让 Agent 解决冲突」。",
+					CreatedAt: now.Add(-2 * time.Minute),
+				},
+			},
+			nil,
+		)
+		addSess(
+			&Session{
+				ID:                "sess-git-same-branch",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				CWD:               "/Users/dev/shoal/.worktrees/main-block",
+				Branch:            "main",
+				Title:             "主分支同分支阻止示例",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-git-main-block",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionIdle,
+				CreatedAt:         now.Add(-25 * time.Minute),
+				UpdatedAt:         now.Add(-3 * time.Minute),
+			},
+			[]*Item{
+				{
+					ID:        "it-gitmb-u1",
+					SessionID: "sess-git-same-branch",
+					TurnID:    "t-gitmb-1",
+					Kind:      ItemUserMessage,
+					Markdown:  "修复推送失败提示与冲突视图入口。",
+					CreatedAt: now.Add(-7 * time.Minute),
+				},
+				{
+					ID:        "it-gitmb-t1",
+					SessionID: "sess-git-same-branch",
+					TurnID:    "t-gitmb-1",
+					Kind:      ItemToolCall,
+					Tool:      &ToolCall{Name: "Edit", FilePath: "/Users/dev/shoal/.worktrees/main-block/internal/ui/panel_git.go", AddedLines: intPtr(24), Status: ToolDone},
+					CreatedAt: now.Add(-5 * time.Minute),
+				},
+				{
+					ID:        "it-gitmb-a1",
+					SessionID: "sess-git-same-branch",
+					TurnID:    "t-gitmb-1",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "修改已完成，当前位于默认分支 `main`，打开「提交并创建 PR」时会阻止向同分支建 PR 并提示新建功能分支。",
+					CreatedAt: now.Add(-3 * time.Minute),
 				},
 			},
 			nil,

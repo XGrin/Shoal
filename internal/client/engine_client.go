@@ -228,6 +228,8 @@ func (c *EngineClient) Repository(ctx context.Context, host string, p protocol.R
 	if err != nil {
 		return r, err
 	}
-	err = rpc.Call(ctx, protocol.MethodRepository, p, &r)
-	return
+	if err = rpc.Call(ctx, protocol.MethodRepository, p, &r); err != nil {
+		return r, mapRPCError(err)
+	}
+	return r, nil
 }
