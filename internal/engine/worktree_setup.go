@@ -838,51 +838,7 @@ func copyWorktreeFiles(ctx context.Context, repoRoot, worktreeDir string, patter
 	}
 
 	if len(globPatterns) > 0 {
-		wantNodeModules := false
-		for _, g := range globPatterns {
-			if strings.Contains(g, "node_modules") {
-				wantNodeModules = true
-				break
-			}
-		}
-		err := filepath.WalkDir(canonRoot, func(p string, d fs.DirEntry, walkErr error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if walkErr != nil {
-				return nil
-			}
-			if p == canonRoot {
-				return nil
-			}
-			name := d.Name()
-			if name == ".git" {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if name == "node_modules" && !wantNodeModules && d.IsDir() {
-				return filepath.SkipDir
-			}
-			rel, rerr := filepath.Rel(canonRoot, p)
-			if rerr != nil {
-				return nil
-			}
-			relSlash := filepath.ToSlash(rel)
-			for _, g := range globPatterns {
-				if matchWorktreeGlob(g, relSlash) {
-					matchedSet[relSlash] = struct{}{}
-					if d.IsDir() {
-						// Copying the matched directory copies its subtree once.
-						return filepath.SkipDir
-					}
-					break
-				}
-			}
-			return nil
-		})
-		if err != nil {
+		if err := collectWorktreeGlobMatches(ctx, canonRoot, globPatterns, matchedSet, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -993,40 +949,294 @@ func copyRegularFile(src, dst, canonWT string, perm fs.FileMode) error {
 	return out.Close()
 }
 
-// matchWorktreeGlob matches a slash-separated relative path against a glob
-// pattern supporting '*', '?', '[...]', and '**' multi-segment wildcards.
-func matchWorktreeGlob(pattern, relSlash string) bool {
-	patSegs := strings.Split(pattern, "/")
-	pathSegs := strings.Split(relSlash, "/")
-	return matchGlobSegments(patSegs, pathSegs)
+type compiledGlobSegment struct {
+	raw          string
+	isDoubleStar bool
+	isWildcard   bool
 }
 
-func matchGlobSegments(pat, segs []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			// Collapse consecutive "**".
-			for len(pat) > 1 && pat[1] == "**" {
-				pat = pat[1:]
+func (s compiledGlobSegment) matchSegment(seg string) bool {
+	if !s.isWildcard {
+		return s.raw == seg
+	}
+	ok, err := path.Match(s.raw, seg)
+	return err == nil && ok
+}
+
+type compiledWorktreeGlob struct {
+	segments        []compiledGlobSegment
+	staticPrefix    string
+	hasDoubleStar   bool
+	firstDoubleStar int
+}
+
+func validPathMatchSegment(seg string) bool {
+	if !strings.ContainsRune(seg, '[') {
+		_, err := path.Match(seg, "")
+		return err == nil
+	}
+	for i := 0; i < len(seg); i++ {
+		if seg[i] != '[' {
+			continue
+		}
+		if _, err := path.Match(seg[i:], "a"); err != nil {
+			return false
+		}
+		closeIdx := strings.IndexByte(seg[i+1:], ']')
+		if closeIdx < 0 {
+			return false
+		}
+		i += closeIdx + 1
+	}
+	return true
+}
+
+func compileWorktreeGlobs(patterns []string) []compiledWorktreeGlob {
+	compiled := make([]compiledWorktreeGlob, 0, len(patterns))
+	for _, pattern := range patterns {
+		rawSegs := strings.Split(pattern, "/")
+		segs := make([]compiledGlobSegment, 0, len(rawSegs))
+		valid := true
+		hasDoubleStar := false
+		firstDoubleStar := -1
+		firstWildcard := -1
+		for _, raw := range rawSegs {
+			if raw == "" || raw == "." {
+				valid = false
+				break
 			}
-			if len(pat) == 1 {
-				return true
+			if raw == "**" {
+				if len(segs) > 0 && segs[len(segs)-1].isDoubleStar {
+					continue
+				}
+				if firstWildcard == -1 {
+					firstWildcard = len(segs)
+				}
+				if !hasDoubleStar {
+					hasDoubleStar = true
+					firstDoubleStar = len(segs)
+				}
+				segs = append(segs, compiledGlobSegment{raw: "**", isDoubleStar: true, isWildcard: true})
+				continue
 			}
-			for i := 0; i <= len(segs); i++ {
-				if matchGlobSegments(pat[1:], segs[i:]) {
-					return true
+			isWild := strings.ContainsAny(raw, "*?[")
+			if isWild {
+				if !validPathMatchSegment(raw) {
+					valid = false
+					break
+				}
+				if firstWildcard == -1 {
+					firstWildcard = len(segs)
 				}
 			}
-			return false
+			segs = append(segs, compiledGlobSegment{raw: raw, isWildcard: isWild})
 		}
-		if len(segs) == 0 {
-			return false
+		if !valid || len(segs) == 0 {
+			continue
 		}
-		ok, err := path.Match(pat[0], segs[0])
-		if err != nil || !ok {
-			return false
+		staticPrefix := ""
+		if firstWildcard == -1 {
+			staticPrefix = pattern
+		} else if firstWildcard > 0 {
+			prefixParts := make([]string, firstWildcard)
+			for i := 0; i < firstWildcard; i++ {
+				prefixParts[i] = segs[i].raw
+			}
+			staticPrefix = strings.Join(prefixParts, "/")
 		}
-		pat = pat[1:]
-		segs = segs[1:]
+		compiled = append(compiled, compiledWorktreeGlob{
+			segments:        segs,
+			staticPrefix:    staticPrefix,
+			hasDoubleStar:   hasDoubleStar,
+			firstDoubleStar: firstDoubleStar,
+		})
 	}
-	return len(segs) == 0
+	return compiled
+}
+
+func dedupeWalkRoots(globs []compiledWorktreeGlob) []string {
+	prefixes := make([]string, 0, len(globs))
+	for _, g := range globs {
+		if g.staticPrefix == "" {
+			return []string{""}
+		}
+		prefixes = append(prefixes, g.staticPrefix)
+	}
+	slices.Sort(prefixes)
+	roots := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		covered := false
+		for _, existing := range roots {
+			if p == existing || strings.HasPrefix(p, existing+"/") {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			roots = append(roots, p)
+		}
+	}
+	return roots
+}
+
+func resolveStaticWalkRoot(canonRoot, prefix string) (string, bool) {
+	if prefix == "" {
+		return canonRoot, true
+	}
+	parts := strings.Split(prefix, "/")
+	cur := canonRoot
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." || part == ".git" {
+			return "", false
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return "", false
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			// Intermediate components must be real directories (not symlinks or files),
+			// matching filepath.WalkDir(canonRoot) which does not follow directory symlinks.
+			return "", false
+		}
+	}
+	return cur, true
+}
+
+func collectWorktreeGlobMatches(ctx context.Context, canonRoot string, globPatterns []string, matchedSet map[string]struct{}, onVisit func(relSlash string)) error {
+	compiled := compileWorktreeGlobs(globPatterns)
+	if len(compiled) == 0 {
+		return nil
+	}
+	wantNodeModules := false
+	for _, g := range globPatterns {
+		if strings.Contains(g, "node_modules") {
+			wantNodeModules = true
+			break
+		}
+	}
+	walkRoots := dedupeWalkRoots(compiled)
+	for _, rootPrefix := range walkRoots {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		startDir, ok := resolveStaticWalkRoot(canonRoot, rootPrefix)
+		if !ok {
+			continue
+		}
+		err := filepath.WalkDir(startDir, func(p string, d fs.DirEntry, walkErr error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if walkErr != nil {
+				return nil
+			}
+			if p == canonRoot {
+				return nil
+			}
+			name := d.Name()
+			if name == ".git" {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if name == "node_modules" && !wantNodeModules && d.IsDir() {
+				return filepath.SkipDir
+			}
+			rel, rerr := filepath.Rel(canonRoot, p)
+			if rerr != nil {
+				return nil
+			}
+			relSlash := filepath.ToSlash(rel)
+			if onVisit != nil {
+				onVisit(relSlash)
+			}
+			pathSegs := strings.Split(relSlash, "/")
+			matched := false
+			for i := range compiled {
+				if compiled[i].match(pathSegs) {
+					matchedSet[relSlash] = struct{}{}
+					matched = true
+					if d.IsDir() {
+						// Copying the matched directory copies its subtree once.
+						return filepath.SkipDir
+					}
+					break
+				}
+			}
+			if !matched && d.IsDir() {
+				canDescend := false
+				for i := range compiled {
+					if compiled[i].canMatchDescendant(pathSegs) {
+						canDescend = true
+						break
+					}
+				}
+				if !canDescend {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// match matches a pre-split relative path against the compiled glob in linear
+// time without exponential backtracking across multiple '**' segments.
+func (g compiledWorktreeGlob) match(segs []string) bool {
+	pat := g.segments
+	pi, si := 0, 0
+	starIdx := -1
+	matchIdx := 0
+	for si < len(segs) {
+		if pi < len(pat) && pat[pi].isDoubleStar {
+			if pi == len(pat)-1 {
+				return true
+			}
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if pi < len(pat) && pat[pi].matchSegment(segs[si]) {
+			pi++
+			si++
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(pat) && pat[pi].isDoubleStar {
+		pi++
+	}
+	return pi == len(pat)
+}
+
+// canMatchDescendant reports whether g can match any strict descendant of the
+// directory represented by dirSegs.
+func (g compiledWorktreeGlob) canMatchDescendant(dirSegs []string) bool {
+	if !g.hasDoubleStar {
+		if len(dirSegs) >= len(g.segments) {
+			return false
+		}
+		for i, seg := range dirSegs {
+			if !g.segments[i].matchSegment(seg) {
+				return false
+			}
+		}
+		return true
+	}
+	limit := min(len(dirSegs), g.firstDoubleStar)
+	for i := 0; i < limit; i++ {
+		if !g.segments[i].matchSegment(dirSegs[i]) {
+			return false
+		}
+	}
+	return true
 }

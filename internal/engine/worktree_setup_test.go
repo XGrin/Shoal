@@ -2,8 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -524,4 +528,462 @@ func TestWorktreeSetupRejectsSymlinkEscapeAndSkipsSubagentCommands(t *testing.T)
 		t.Fatal("subagent worktree must not execute setup commands")
 	}
 	_ = storage.ErrInvalidInput
+}
+
+func buildSyntheticLargeRepo(tb testing.TB) string {
+	tb.Helper()
+	root := tb.TempDir()
+	write := func(rel, content string) {
+		tb.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			tb.Fatalf("MkdirAll %s: %v", full, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			tb.Fatalf("WriteFile %s: %v", full, err)
+		}
+	}
+
+	// 4 target files.
+	write(".env.local", "SECRET=1\n")
+	write(".env.test", "SECRET=2\n")
+	write("config/local.json", `{"env":"local"}`)
+	write("config/dev.json", `{"env":"dev"}`)
+
+	// 25,000 unrelated files across 5 top-level dirs x 50 subdirs x 100 files
+	// (25,004 files + 256 dirs = 25,260 entries).
+	topDirs := []string{"target", "vendor", ".venv", "dist", "src"}
+	payload := []byte("x\n")
+	for _, top := range topDirs {
+		for d := 0; d < 50; d++ {
+			dirPath := filepath.Join(root, top, fmt.Sprintf("pkg%02d", d))
+			if err := os.MkdirAll(dirPath, 0o755); err != nil {
+				tb.Fatalf("MkdirAll %s: %v", dirPath, err)
+			}
+			for f := 0; f < 100; f++ {
+				filePath := filepath.Join(dirPath, fmt.Sprintf("file%02d.txt", f))
+				if err := os.WriteFile(filePath, payload, 0o600); err != nil {
+					tb.Fatalf("WriteFile %s: %v", filePath, err)
+				}
+			}
+		}
+	}
+	return root
+}
+
+func refMatchGlobSegments(pat, segs []string) bool {
+	for len(pat) > 0 {
+		if pat[0] == "**" {
+			for len(pat) > 1 && pat[1] == "**" {
+				pat = pat[1:]
+			}
+			if len(pat) == 1 {
+				return true
+			}
+			for i := 0; i <= len(segs); i++ {
+				if refMatchGlobSegments(pat[1:], segs[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(segs) == 0 {
+			return false
+		}
+		ok, err := path.Match(pat[0], segs[0])
+		if err != nil || !ok {
+			return false
+		}
+		pat = pat[1:]
+		segs = segs[1:]
+	}
+	return len(segs) == 0
+}
+
+func refCollectWorktreeGlobMatches(t *testing.T, canonRoot string, patterns []string) []string {
+	t.Helper()
+	wantNodeModules := false
+	for _, g := range patterns {
+		if strings.Contains(g, "node_modules") {
+			wantNodeModules = true
+			break
+		}
+	}
+	matchedSet := make(map[string]struct{})
+	err := filepath.WalkDir(canonRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || p == canonRoot {
+			return nil
+		}
+		name := d.Name()
+		if name == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if name == "node_modules" && !wantNodeModules && d.IsDir() {
+			return filepath.SkipDir
+		}
+		rel, err := filepath.Rel(canonRoot, p)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		for _, g := range patterns {
+			if refMatchGlobSegments(strings.Split(g, "/"), strings.Split(relSlash, "/")) {
+				matchedSet[relSlash] = struct{}{}
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ref walk: %v", err)
+	}
+	out := make([]string, 0, len(matchedSet))
+	for rel := range matchedSet {
+		out = append(out, rel)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestCopyWorktreeFilesGlobEquivalence(t *testing.T) {
+	repo := t.TempDir()
+	files := []string{
+		".git/config",
+		".git/HEAD",
+		"node_modules/pkg/index.js",
+		"node_modules/pkg/.env.local",
+		".env",
+		".env.local",
+		".env.prod",
+		"config/local.json",
+		"config/dev.json",
+		"config/nested/deep.json",
+		"packages/web/.env.local",
+		"packages/api/.env.local",
+		"packages/api/sub/.env.local",
+		"services/auth/local.yaml",
+		"services/auth/v2/local.yaml",
+		"services/billing/local.yaml",
+		"deep/a/b/c",
+		"deep/a/x/b/c",
+		"deep/a/x/b/y/c/file.txt",
+		"dirmatch/sub/a.txt",
+		"dirmatch/sub/nested/b.txt",
+		"a/x.txt",
+		"a-b/x.txt",
+		"a/b/x.txt",
+		"chars/a1.txt",
+		"chars/b2.txt",
+		"chars/c3.txt",
+	}
+	for _, rel := range files {
+		writeFileForTest(t, filepath.Join(repo, filepath.FromSlash(rel)), rel)
+	}
+
+	canonRoot, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		patterns []string
+	}{
+		{name: "shallow_globs", patterns: []string{".env.*", "config/*.json"}},
+		{name: "static_prefix", patterns: []string{"packages/*/.env.local"}},
+		{name: "recursive_double_star", patterns: []string{"services/**/local.yaml"}},
+		{name: "multi_double_star", patterns: []string{"**/a/**/b/**/c"}},
+		{name: "consecutive_double_star", patterns: []string{"deep/**/**/a/**/**/c"}},
+		{name: "dir_match_skipdir_trailing_star", patterns: []string{"dirmatch/*"}},
+		{name: "dir_match_skipdir_double_star", patterns: []string{"dirmatch/**"}},
+		{name: "ascii_sibling_and_child_prefixes", patterns: []string{"a/*.txt", "a-b/*.txt", "a/b/*.txt"}},
+		{name: "char_class_and_qmark", patterns: []string{"chars/[a-b]?.txt"}},
+		{name: "missing_static_prefix", patterns: []string{"does-not-exist/*.json", "packages/missing/*.env"}},
+		{name: "skip_node_modules_by_default", patterns: []string{"**/.env.local"}},
+		{name: "explicit_node_modules", patterns: []string{"node_modules/*/.env.local"}},
+		{name: "invalid_glob_syntax", patterns: []string{"[bad", "config/[z-a].json", "config/a[.json"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := refCollectWorktreeGlobMatches(t, canonRoot, tc.patterns)
+			wt := t.TempDir()
+			got, err := copyWorktreeFiles(context.Background(), repo, wt, tc.patterns)
+			if err != nil {
+				t.Fatalf("copyWorktreeFiles(%v): %v", tc.patterns, err)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("patterns %v:\n got: %v\nwant: %v", tc.patterns, got, want)
+			}
+		})
+	}
+
+	// Verify directory match copies nested subtree contents once.
+	wtDir := t.TempDir()
+	copied, err := copyWorktreeFiles(context.Background(), repo, wtDir, []string{"dirmatch/*"})
+	if err != nil {
+		t.Fatalf("copyWorktreeFiles dir match: %v", err)
+	}
+	if !slices.Equal(copied, []string{"dirmatch/sub"}) {
+		t.Fatalf("expected [dirmatch/sub], got %v", copied)
+	}
+	if _, err := os.Stat(filepath.Join(wtDir, "dirmatch", "sub", "nested", "b.txt")); err != nil {
+		t.Fatalf("expected nested file inside matched directory to be copied: %v", err)
+	}
+}
+
+func TestCompiledWorktreeGlobMultiDoubleStarLinearTime(t *testing.T) {
+	compiled := compileWorktreeGlobs([]string{"**/a/**/b/**/c/**/d/**/e"})
+	if len(compiled) != 1 {
+		t.Fatalf("expected 1 compiled glob, got %d", len(compiled))
+	}
+	g := compiled[0]
+
+	// Deep non-matching path that triggers exponential backtracking in recursive matchers.
+	nonMatch := make([]string, 0, 41)
+	for i := 0; i < 10; i++ {
+		nonMatch = append(nonMatch, "a", "b", "c", "d")
+	}
+	nonMatch = append(nonMatch, "z")
+
+	start := time.Now()
+	if g.match(nonMatch) {
+		t.Fatal("expected non-matching deep path to return false")
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("multi-** match took too long (%v); expected linear time", elapsed)
+	}
+
+	matching := []string{"x", "a", "y", "b", "c", "z", "d", "w", "e"}
+	if !g.match(matching) {
+		t.Fatal("expected matching multi-** path to return true")
+	}
+}
+
+func TestCopyWorktreeFilesPrunesVisitedEntries(t *testing.T) {
+	repo := buildSyntheticLargeRepo(t)
+	canonRoot, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		patterns   []string
+		maxVisited int
+		wantCount  int
+	}{
+		{
+			name:       "two_shallow_patterns",
+			patterns:   []string{".env.*", "config/*.json"},
+			maxVisited: 15,
+			wantCount:  4,
+		},
+		{
+			name: "six_shallow_patterns",
+			patterns: []string{
+				".env.*",
+				"config/*.json",
+				".npmrc*",
+				".tool-versions*",
+				"local/*.yaml",
+				"scripts/*.local.sh",
+			},
+			maxVisited: 15,
+			wantCount:  4,
+		},
+		{
+			name:       "static_prefix_only",
+			patterns:   []string{"config/*.json"},
+			maxVisited: 5,
+			wantCount:  2,
+		},
+		{
+			name:       "missing_static_prefix",
+			patterns:   []string{"missing/sub/*.json"},
+			maxVisited: 0,
+			wantCount:  0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			visited := 0
+			matched := make(map[string]struct{})
+			err := collectWorktreeGlobMatches(context.Background(), canonRoot, tc.patterns, matched, func(string) {
+				visited++
+			})
+			if err != nil {
+				t.Fatalf("collectWorktreeGlobMatches: %v", err)
+			}
+			if len(matched) != tc.wantCount {
+				t.Fatalf("matched %d entries, want %d (%v)", len(matched), tc.wantCount, matched)
+			}
+			if visited > tc.maxVisited {
+				t.Fatalf("visited %d entries, want <= %d", visited, tc.maxVisited)
+			}
+		})
+	}
+}
+
+func TestCopyWorktreeFilesGlobSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+
+	repo := t.TempDir()
+	writeFileForTest(t, filepath.Join(repo, "shared", "base.env"), "OK=1\n")
+	if err := os.MkdirAll(filepath.Join(repo, "links"), 0o755); err != nil {
+		t.Fatalf("MkdirAll links: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "shared", "base.env"), filepath.Join(repo, "links", "valid.env")); err != nil {
+		t.Fatalf("Symlink valid: %v", err)
+	}
+
+	// Valid in-repo symlink matched by glob is copied.
+	wt := t.TempDir()
+	copied, err := copyWorktreeFiles(context.Background(), repo, wt, []string{"links/*.env"})
+	if err != nil {
+		t.Fatalf("copyWorktreeFiles valid symlink: %v", err)
+	}
+	if !slices.Equal(copied, []string{"links/valid.env"}) {
+		t.Fatalf("expected [links/valid.env], got %v", copied)
+	}
+	data, err := os.ReadFile(filepath.Join(wt, "links", "valid.env"))
+	if err != nil || string(data) != "OK=1\n" {
+		t.Fatalf("unexpected copied symlink content: %q, err=%v", string(data), err)
+	}
+
+	// Escaping symlink matched by glob must be rejected.
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.env")
+	writeFileForTest(t, outsideFile, "SECRET=bad\n")
+	if err := os.MkdirAll(filepath.Join(repo, "escape"), 0o755); err != nil {
+		t.Fatalf("MkdirAll escape: %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(repo, "escape", "leak.env")); err != nil {
+		t.Fatalf("Symlink escape: %v", err)
+	}
+	wtEscape := t.TempDir()
+	if _, err := copyWorktreeFiles(context.Background(), repo, wtEscape, []string{"escape/*.env"}); err == nil || !strings.Contains(err.Error(), "escapes project root") {
+		t.Fatalf("expected escapes project root error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wtEscape, "escape", "leak.env")); !os.IsNotExist(err) {
+		t.Fatal("escaping symlink must not be copied")
+	}
+
+	// Symlinked intermediate directory in static prefix must not be traversed.
+	writeFileForTest(t, filepath.Join(outsideDir, "sub", "outside.env"), "OUTSIDE=1\n")
+	if err := os.Symlink(outsideDir, filepath.Join(repo, "symdir")); err != nil {
+		t.Fatalf("Symlink symdir: %v", err)
+	}
+	wtSymDir := t.TempDir()
+	copied, err = copyWorktreeFiles(context.Background(), repo, wtSymDir, []string{"symdir/sub/*.env"})
+	if err != nil {
+		t.Fatalf("copyWorktreeFiles symdir: %v", err)
+	}
+	if len(copied) != 0 {
+		t.Fatalf("expected symlinked intermediate dir not to be traversed, got %v", copied)
+	}
+}
+
+func TestCopyWorktreeFilesContextCancel(t *testing.T) {
+	repo := t.TempDir()
+	writeFileForTest(t, filepath.Join(repo, ".env.local"), "A=1\n")
+	writeFileForTest(t, filepath.Join(repo, "config", "a.json"), "{}")
+	writeFileForTest(t, filepath.Join(repo, "config", "b.json"), "{}")
+
+	// Already canceled context fails immediately with no copied files.
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	wt := t.TempDir()
+	if _, err := copyWorktreeFiles(canceledCtx, repo, wt, []string{".env.*", "config/*.json"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	entries, err := os.ReadDir(wt)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected empty worktree after canceled copy, got %v (err=%v)", entries, err)
+	}
+
+	// Canceling mid-walk stops traversal promptly.
+	canonRoot, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	midCtx, cancelMid := context.WithCancel(context.Background())
+	visited := 0
+	matched := make(map[string]struct{})
+	err = collectWorktreeGlobMatches(midCtx, canonRoot, []string{".env.*", "config/*.json"}, matched, func(string) {
+		visited++
+		if visited == 1 {
+			cancelMid()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled mid-walk, got %v", err)
+	}
+	if visited != 1 {
+		t.Fatalf("expected walk to stop after first visit on cancel, visited %d", visited)
+	}
+}
+
+func BenchmarkCopyWorktreeFiles(b *testing.B) {
+	repo := buildSyntheticLargeRepo(b)
+
+	cases := []struct {
+		name     string
+		patterns []string
+		want     int
+	}{
+		{
+			name:     "Direct4Files_NoGlob",
+			patterns: []string{".env.local", ".env.test", "config/local.json", "config/dev.json"},
+			want:     4,
+		},
+		{
+			name:     "Glob2ShallowPatterns",
+			patterns: []string{".env.*", "config/*.json"},
+			want:     4,
+		},
+		{
+			name: "Glob6ShallowPatterns",
+			patterns: []string{
+				".env.*",
+				"config/*.json",
+				".npmrc*",
+				".tool-versions*",
+				"local/*.yaml",
+				"scripts/*.local.sh",
+			},
+			want: 4,
+		},
+		{
+			name:     "GlobStaticPrefixOnly",
+			patterns: []string{"config/*.json"},
+			want:     2,
+		},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			wt := b.TempDir()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				copied, err := copyWorktreeFiles(context.Background(), repo, wt, tc.patterns)
+				if err != nil {
+					b.Fatalf("copyWorktreeFiles: %v", err)
+				}
+				if len(copied) != tc.want {
+					b.Fatalf("copied %d files, want %d (%v)", len(copied), tc.want, copied)
+				}
+			}
+		})
+	}
 }
