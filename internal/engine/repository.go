@@ -98,17 +98,6 @@ func ensureNoParentSymlink(root *os.Root, rel string) error {
 	return ensureNoSymlink(root, dir)
 }
 
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = strings.TrimSpace(s[:i])
-	}
-	if len(s) > 200 {
-		s = s[:200] + "…"
-	}
-	return s
-}
-
 func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (r protocol.RepositoryResult, err error) {
 	w, err := e.store.GetWorkspace(p.WorkspaceID)
 	if err != nil {
@@ -229,7 +218,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 
 	switch p.Action {
-	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch":
+	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch", "pr.create":
 		release, e := e.store.BeginCheckoutAt(p.WorkspaceID, dir)
 		if e != nil {
 			return r, e
@@ -773,17 +762,31 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		r.Conflicts = parsed.conflicts
 		r.Changes = parsed.changes
 
-		author, hasRemote := parseStatusConfig(cfgOut)
+		author, defaultRemote := parseStatusConfig(cfgOut)
 		r.Author = author
+		if r.Upstream != "" {
+			if rem, _, ok := strings.Cut(r.Upstream, "/"); ok && rem != "" {
+				r.Remote = rem
+			}
+		}
+		if r.Remote == "" {
+			r.Remote = defaultRemote
+		}
 		if r.Upstream == "" && !r.Detached && parsed.headExists {
-			r.CanPublish = hasRemote
+			r.CanPublish = defaultRemote != ""
 		}
 
+		if needBaseRefs && refsErr == nil {
+			r.DefaultBranch = parseDefaultBranch(refsOut)
+		}
 		baseName, mergeBase := resolveBaseBranch(r.Branch, parsed.headExists, scope == "branch", refsOut, needBaseRefs && refsErr == nil)
 		if scope == "branch" && p.Branch != "" && mergeBase == "" {
 			return r, panelError("无法解析比较分支或共同祖先")
 		}
 		r.BaseBranch = baseName
+		if r.DefaultBranch == "" && baseName != "" {
+			r.DefaultBranch = stripRemotePrefix(baseName, r.Remote)
+		}
 
 		if scope == "branch" || scope == "turn" {
 			if scope == "turn" {
@@ -1013,6 +1016,10 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 				err = nil
 			}
 		}
+	case "pr.draft":
+		return e.handlePRDraft(ctx, dir, p, git)
+	case "pr.create":
+		return e.handlePRCreate(ctx, dir, p, git)
 	default:
 		err = panelError("未知操作")
 	}
@@ -1066,7 +1073,13 @@ func panelGitEnv(ctx context.Context, dir, hooks, index string, extraEnv []strin
 		return "", panelError("结果超过 1 MB")
 	}
 	if wait != nil {
-		if msg := firstLine(stderr.String()); msg != "" {
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return "", panelError("operation timed out")
+			}
+			return "", ctx.Err()
+		}
+		if msg := compactGitDiagnostic(stderr.String()); msg != "" {
 			return "", panelError(msg)
 		}
 		return "", panelError("git " + args[0] + " 执行失败")
@@ -1221,7 +1234,9 @@ func mergeStatusChange(changes *[]protocol.Change, byPath map[string]int, ch pro
 	*changes = append(*changes, ch)
 }
 
-func parseStatusConfig(out string) (author string, hasRemote bool) {
+func parseStatusConfig(out string) (author string, remote string) {
+	var remotes []string
+	seen := make(map[string]bool)
 	for _, entry := range strings.Split(out, "\x00") {
 		if entry == "" {
 			continue
@@ -1231,11 +1246,73 @@ func parseStatusConfig(out string) (author string, hasRemote bool) {
 			author = strings.TrimSpace(val)
 		} else if strings.HasPrefix(key, "remote.") && (strings.HasSuffix(key, ".url") || strings.HasSuffix(key, ".vcs")) {
 			if strings.TrimSpace(val) != "" {
-				hasRemote = true
+				name := strings.TrimPrefix(key, "remote.")
+				name = strings.TrimSuffix(name, ".url")
+				name = strings.TrimSuffix(name, ".vcs")
+				if name != "" && !seen[name] {
+					seen[name] = true
+					remotes = append(remotes, name)
+				}
 			}
 		}
 	}
-	return author, hasRemote
+	sort.Strings(remotes)
+	for _, name := range remotes {
+		if name == "origin" {
+			return author, "origin"
+		}
+	}
+	if len(remotes) > 0 {
+		return author, remotes[0]
+	}
+	return author, ""
+}
+
+func parseDefaultBranch(out string) string {
+	var originHead string
+	existing := make(map[string]bool, 5)
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		ref, sym, _ := strings.Cut(line, "\t")
+		ref = strings.TrimSpace(ref)
+		sym = strings.TrimSpace(sym)
+		switch ref {
+		case "refs/remotes/origin/HEAD":
+			if sym != "" {
+				originHead = stripRemotePrefix(sym, "origin")
+			}
+		case "refs/remotes/origin/main":
+			existing["main"] = true
+		case "refs/remotes/origin/master":
+			existing["master"] = true
+		case "refs/heads/main":
+			existing["main"] = true
+		case "refs/heads/master":
+			existing["master"] = true
+		}
+	}
+	if originHead != "" {
+		return originHead
+	}
+	if existing["main"] {
+		return "main"
+	}
+	if existing["master"] {
+		return "master"
+	}
+	return ""
+}
+
+func stripRemotePrefix(ref, remote string) string {
+	ref = strings.TrimSpace(ref)
+	ref = strings.TrimPrefix(ref, "refs/remotes/")
+	if remote != "" {
+		ref = strings.TrimPrefix(ref, remote+"/")
+	}
+	ref = strings.TrimPrefix(ref, "origin/")
+	return strings.TrimPrefix(ref, "refs/heads/")
 }
 
 func parseBaseBranchCandidates(out, curBranch string) []string {

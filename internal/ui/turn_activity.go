@@ -252,34 +252,65 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 			return activityPhrase{"%d 个文件有改动", "%d file changed", "%d files changed"}.format(len(edits.Get()), a.lang.Get())
 		}
 		var listH float32
+		toggleOpen := func() {
+			wasOpen := open.Peek()
+			anim := toolRevealExpandAnim
+			if wasOpen {
+				anim = toolRevealCollapseAnim
+			}
+			a.holdTranscriptPlaceFor(anim.Duration)
+			if wasOpen {
+				if listH > 0.5 {
+					a.absorbFoldDelta(listH, anim)
+				}
+			} else {
+				a.absorbFoldDelta(0, anim)
+			}
+			open.Set(!wasOpen)
+		}
 		myui.Column().Style(
 			s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
 			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 		).Children(func() {
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Width(s.Fill), s.Height(30),
-				s.Padding(0, 9), s.Cursor(s.CursorPointer),
+			headerRow := myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Height(36),
+				s.Padding(0, 10),
 				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-			).Focusable().Role(myui.RoleButton).Label(title).OnClick(func() {
-				wasOpen := open.Peek()
-				anim := toolRevealExpandAnim
-				if wasOpen {
-					anim = toolRevealCollapseAnim
-				}
-				a.holdTranscriptPlaceFor(anim.Duration)
-				if wasOpen {
-					if listH > 0.5 {
-						a.absorbFoldDelta(listH, anim)
+			)
+			rowClickArea(headerRow, toggleOpen).Children(func() {
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+					s.Cursor(s.CursorPointer),
+				).Focusable().Role(myui.RoleButton).Label(title).OnClick(toggleOpen).Children(func() {
+					glyph(icPencil, 13.5, colTextSecondary)
+					myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+				})
+				myui.Show(func() bool {
+					return a.canOpenCommitPR()
+				}, func() {
+					prLabel := func() string {
+						if a.lang.Get() == LangZH {
+							return "提交并创建 PR"
+						}
+						return "Commit & PR"
 					}
-				} else {
-					a.absorbFoldDelta(0, anim)
-				}
-				open.Set(!wasOpen)
-			}).Children(func() {
-				glyph(icPencil, 14, colTextSecondary)
-				myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
-				myui.Box().Style(s.Grow(1))
-				foldChevron(open.Get, 12, colTextTertiary)
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+						s.Height(24), s.Padding(0, 9), s.Radius(rheaRadiusKeycap+2), s.NoShrink(true),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+						s.Shadow(colTabShadow),
+						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+						s.Cursor(s.CursorPointer),
+					).Focusable().Role(myui.RoleButton).Label(prLabel).OnClick(func() {
+						a.openCommitPRFromTurnEdits(edits.Peek())
+					}).Children(func() {
+						glyph(icPull, 12, colTextSecondary)
+						myui.Text(prLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
+					})
+				})
+				myui.Row().Style(s.Padding(0, 0, 0, 2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					foldChevron(open.Get, 12, colTextTertiary)
+				})
 			})
 			animatedReveal(open.Get, true, func() {
 				panel := myui.Column().Style(s.Width(s.Fill), s.Padding(4, 6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline))
