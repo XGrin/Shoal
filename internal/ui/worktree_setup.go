@@ -87,13 +87,13 @@ func worktreeSetupCopyText(st *protocol.WorktreeSetup) string {
 
 func worktreeSetupActionBtn(label string, height float32, primary, spinning bool, onClick func()) myui.Element {
 	b, fg := actionButtonBase(label, height, primary, onClick)
-	b.Style(s.Gap(6))
-	b.Children(func() {
-		if spinning {
+	var leading func()
+	if spinning {
+		leading = func() {
 			myui.Spinner().Label(label).Style(s.Width(12), s.Height(12))
 		}
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
-	})
+	}
+	actionBtnChildren(b, fg, label, leading)
 	return b
 }
 
@@ -651,47 +651,33 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 								if st.OutputTruncated {
 									myui.Row().Style(
 										s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-										s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(5, 8, 5, 12),
+										s.Padding(5, 12),
 										s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 									).Children(func() {
 										myui.Text(wtSetupOutputTruncated[lang]).Style(
 											s.FontSize(11), s.TextColor(colTextTertiary), s.Grow(1), s.MinWidth(0),
 										)
-										copyIconBtn(
-											func() string { return wtSetupCopyLogHint[a.lang.Get()] },
-											func() string { return cp.Copied },
-											func() string { return copyText },
-										).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
 									})
+								}
+								myui.Box().Style(s.Width(s.Fill)).Children(func() {
 									myui.ScrollView().TrackScroll(logScroll).Style(
-										s.Width(s.Fill), s.MaxHeight(132), s.Padding(10, 12),
+										s.Width(s.Fill), s.MaxHeight(132), s.Padding(10, 38, 10, 12),
 									).Children(func() {
 										myui.Text(logText).Selectable().Style(
 											s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.45),
 											s.TextColor(colTextSecondary),
 										)
 									})
-								} else {
-									myui.Box().Style(s.Width(s.Fill)).Children(func() {
-										myui.ScrollView().TrackScroll(logScroll).Style(
-											s.Width(s.Fill), s.MaxHeight(132), s.Padding(10, 38, 10, 12),
-										).Children(func() {
-											myui.Text(logText).Selectable().Style(
-												s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.45),
-												s.TextColor(colTextSecondary),
-											)
-										})
-										myui.Row().Style(
-											s.Position(s.Absolute), s.Top(6), s.Right(6),
-										).Children(func() {
-											copyIconBtn(
-												func() string { return wtSetupCopyLogHint[a.lang.Get()] },
-												func() string { return cp.Copied },
-												func() string { return copyText },
-											).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
-										})
+									myui.Row().Style(
+										s.Position(s.Absolute), s.Top(6), s.Right(6),
+									).Children(func() {
+										copyIconBtn(
+											func() string { return wtSetupCopyLogHint[a.lang.Get()] },
+											func() string { return cp.Copied },
+											func() string { return copyText },
+										).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
 									})
-								}
+								})
 							})
 						}
 					})
@@ -740,15 +726,11 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 							btnH := pickerDimension(30, 44)
 							settingsBtn := func(grow bool) {
 								b, fg := actionButtonBase(wtSetupOpenSettingsBtn[lang], btnH, false, openProjectSettings)
-								b.Style(s.Gap(6))
 								if grow {
 									b.Style(s.Width(s.Fill))
 								}
-								b.Children(func() {
+								actionBtnChildren(b, fg, wtSetupOpenSettingsBtn[lang], func() {
 									glyph(icSettings, 13, colTextSecondary)
-									myui.Text(wtSetupOpenSettingsBtn[lang]).Style(
-										s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true),
-									)
 								})
 							}
 							if mobile {

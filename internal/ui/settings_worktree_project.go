@@ -54,7 +54,6 @@ var (
 )
 
 type worktreeProjectPendingSwitch struct {
-	active      bool
 	hostID      string
 	workspaceID string
 }
@@ -63,18 +62,16 @@ type worktreeProjectGuard struct {
 	gen           int
 	isDirtyPeek   func() bool
 	pendingSwitch *myui.Signal[worktreeProjectPendingSwitch]
-	confirmOpen   *myui.Signal[bool]
 }
 
 func newWorktreeProjectGuard() *worktreeProjectGuard {
 	return &worktreeProjectGuard{
 		pendingSwitch: myui.NewSignal(worktreeProjectPendingSwitch{}),
-		confirmOpen:   myui.NewSignal(false),
 	}
 }
 
 func (g *worktreeProjectGuard) isDirty() bool {
-	return g != nil && g.isDirtyPeek != nil && g.isDirtyPeek()
+	return g.isDirtyPeek != nil && g.isDirtyPeek()
 }
 
 func (g *worktreeProjectGuard) requestProjectSwitch(a *App, workspaceID, currentID string) {
@@ -82,8 +79,7 @@ func (g *worktreeProjectGuard) requestProjectSwitch(a *App, workspaceID, current
 		return
 	}
 	if g.isDirty() {
-		g.pendingSwitch.Set(worktreeProjectPendingSwitch{active: true, workspaceID: workspaceID})
-		g.confirmOpen.Set(true)
+		g.pendingSwitch.Set(worktreeProjectPendingSwitch{workspaceID: workspaceID})
 		return
 	}
 	a.settingsWorktreeProjectID.Set(workspaceID)
@@ -94,8 +90,7 @@ func (g *worktreeProjectGuard) requestHostSwitch(a *App, hostID string) {
 		return
 	}
 	if g.isDirty() {
-		g.pendingSwitch.Set(worktreeProjectPendingSwitch{active: true, hostID: hostID})
-		g.confirmOpen.Set(true)
+		g.pendingSwitch.Set(worktreeProjectPendingSwitch{hostID: hostID})
 		return
 	}
 	a.settingsHost.Set(hostID)
@@ -103,11 +98,7 @@ func (g *worktreeProjectGuard) requestHostSwitch(a *App, hostID string) {
 
 func (g *worktreeProjectGuard) confirmDiscard(a *App) {
 	p := g.pendingSwitch.Peek()
-	g.confirmOpen.Set(false)
 	g.pendingSwitch.Set(worktreeProjectPendingSwitch{})
-	if !p.active {
-		return
-	}
 	if p.hostID != "" {
 		a.settingsHost.Set(p.hostID)
 		return
@@ -171,13 +162,10 @@ func (a *App) settingsWorktreeProjectSection(guard *worktreeProjectGuard) {
 	if !hasMgr {
 		return
 	}
-	if guard == nil {
-		guard = newWorktreeProjectGuard()
-	}
 
 	pickerOpen := myui.NewSignal(false)
 
-	myui.Dialog(guard.confirmOpen, func(panel myui.Element) {
+	myui.DialogFor(guard.pendingSwitch, func(_ worktreeProjectPendingSwitch, panel myui.Element) {
 		lang := a.lang.Peek()
 		cp := a.strPeek()
 		panel.Style(dialogSurface(380)).Children(func() {
@@ -188,7 +176,6 @@ func (a *App) settingsWorktreeProjectSection(guard *worktreeProjectGuard) {
 				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
 			).Children(func() {
 				sizedActionBtn(cp.Cancel, 30, false, func() {
-					guard.confirmOpen.Set(false)
 					guard.pendingSwitch.Set(worktreeProjectPendingSwitch{})
 				})
 				destructiveButton(wtProjDiscardConfirm[lang], func() {

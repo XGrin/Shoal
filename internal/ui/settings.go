@@ -744,10 +744,22 @@ func modalInlineBtn(label string, primary bool, onClick func()) {
 
 func sizedActionBtn(label string, height float32, primary bool, onClick func()) myui.Element {
 	b, fg := actionButtonBase(label, height, primary, onClick)
+	actionBtnChildren(b, fg, label, nil)
+	return b
+}
+
+// actionBtnChildren fills an actionButtonBase row with an optional leading
+// glyph/spinner followed by its 12pt medium label.
+func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func()) {
+	if leading != nil {
+		b.Style(s.Gap(6))
+	}
 	b.Children(func() {
+		if leading != nil {
+			leading()
+		}
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 	})
-	return b
 }
 func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, s.Color) {
 	bg := colSurfaceRaised
