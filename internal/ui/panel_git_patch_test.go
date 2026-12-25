@@ -202,7 +202,7 @@ func TestBasicInspectorDiffQuoteSharedTrayAndHistory(t *testing.T) {
 	}
 	settleFrames(tt)
 
-	if !tt.HasText("2 条引用 · 会和下面的话一起发出") || !tt.HasText("internal/ui/transcript.go:1-3") || !tt.HasText(longNote) {
+	if !tt.HasText("1 条引用、1 条评论 · 会和下面的话一起发出") || !tt.HasText("internal/ui/transcript.go:1-3") || !tt.HasText(longNote) {
 		t.Fatalf("expected shared multi-quote tray with multi-line diff quote + reply quote, texts=%v", tt.Texts())
 	}
 

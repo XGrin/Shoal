@@ -51,6 +51,7 @@ type transcriptRow struct {
 	attachments    []string
 	tool           *myui.Signal[client.ToolCall]
 	expanded       *myui.Signal[bool]
+	quoteExpanded  map[int]*myui.Signal[bool]
 	editsExpanded  *myui.Signal[bool]  // an assistant reply's edits card
 	durationMS     *myui.Signal[int64] // a thought's time, set once it completes
 	outputExpanded *myui.Signal[bool]
@@ -62,6 +63,21 @@ type transcriptRow struct {
 	delGroup       *delegationGroup
 	measuredH      float32
 	listRowEl      myui.Element
+}
+
+func (r *transcriptRow) quoteExpandedSignal(idx int) *myui.Signal[bool] {
+	if r == nil {
+		return myui.NewSignal(false)
+	}
+	if r.quoteExpanded == nil {
+		r.quoteExpanded = make(map[int]*myui.Signal[bool])
+	}
+	if sig, ok := r.quoteExpanded[idx]; ok {
+		return sig
+	}
+	sig := myui.NewSignal(false)
+	r.quoteExpanded[idx] = sig
+	return sig
 }
 
 // Only the active turn still produces text. The Engine keeps a reply stopped by the

@@ -332,11 +332,13 @@ func TestReplySelectionQuoteVsInlineComment(t *testing.T) {
 	if len(quotes) != 2 || quotes[1].comment != "这里必须先持久化 keep 标记" {
 		t.Fatalf("expected 2nd item with inline comment, got %+v", quotes)
 	}
-	if !tt.HasText("2 条评论 · 会和下面的话一起发出") || !tt.HasText("这里必须先持久化 keep 标记") {
+	if !tt.HasText("1 条引用、1 条评论 · 会和下面的话一起发出") || !tt.HasText("这里必须先持久化 keep 标记") {
 		t.Fatalf("expected merged multi-quote tray showing inline comment; texts=%v", tt.Texts())
 	}
 
-	// 3. Open inline comment card again and submit with Enter key.
+	// 3. Open inline comment card on the already-quoted first paragraph and submit with Enter:
+	// upgrades quotes[0] in-place instead of appending a duplicate card.
+	firstID := quotes[0].id
 	dragSelectParagraph(t, tt, "前端状态机说明：删除确认弹窗关闭后立即清除 stopping 标记。")
 	waitForUI(t, tt, 2*time.Second, "third selection popover visible", func() bool {
 		return tt.HasText("回复")
@@ -349,8 +351,12 @@ func TestReplySelectionQuoteVsInlineComment(t *testing.T) {
 	tt.Type("stopping 标记要保留到删除结束")
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)
-	if app.quote.selection.Peek().gen != 0 || len(app.compose.quotes.Peek()) != 3 {
-		t.Fatalf("expected Enter to submit inline comment; gen=%d quotes=%d", app.quote.selection.Peek().gen, len(app.compose.quotes.Peek()))
+	quotes = app.compose.quotes.Peek()
+	if app.quote.selection.Peek().gen != 0 || len(quotes) != 2 {
+		t.Fatalf("expected Enter to upgrade existing quote in-place; gen=%d quotes=%d", app.quote.selection.Peek().gen, len(quotes))
+	}
+	if quotes[0].id != firstID || quotes[0].comment != "stopping 标记要保留到删除结束" {
+		t.Fatalf("expected quotes[0] upgraded in-place preserving id=%d, got %+v", firstID, quotes[0])
 	}
 	if app.composerEl == nil || !app.composerEl.Focused() {
 		t.Fatalf("pressing Enter in inline comment card should focus the composer")
@@ -358,8 +364,8 @@ func TestReplySelectionQuoteVsInlineComment(t *testing.T) {
 	if enterAnchor.Valid() && enterAnchor.Focused() {
 		t.Fatalf("transcript selection anchor should not regain focus after Enter submit")
 	}
-	if !tt.HasText("3 条评论 · 会和下面的话一起发出") {
-		t.Fatalf("expected 3 comments header; texts=%v", tt.Texts())
+	if !tt.HasText("2 条评论 · 会和下面的话一起发出") {
+		t.Fatalf("expected 2 comments header; texts=%v", tt.Texts())
 	}
 
 	// 4. Open inline comment card and press Escape to dismiss without adding.
@@ -376,7 +382,7 @@ func TestReplySelectionQuoteVsInlineComment(t *testing.T) {
 	if app.quote.selection.Peek().gen != 0 || app.quote.replying.Peek() {
 		t.Fatalf("expected Escape to dismiss inline comment card")
 	}
-	if len(app.compose.quotes.Peek()) != 3 {
+	if len(app.compose.quotes.Peek()) != 2 {
 		t.Fatalf("Escape should not add a comment; got %d", len(app.compose.quotes.Peek()))
 	}
 }
@@ -441,21 +447,21 @@ func TestQuoteMultiTrayExpandCollapseRemoveClearAndMobile(t *testing.T) {
 		settleFrames(tt)
 
 		// Desktop defaults to expanded multi-quote tray.
-		if !tt.HasText("2 条评论 · 会和下面的话一起发出") || !slices.Contains(tt.Texts(), q1) || !slices.Contains(tt.Texts(), "旧子代理也要取消") {
+		if !tt.HasText("1 条引用、1 条评论 · 会和下面的话一起发出") || !slices.Contains(tt.Texts(), q1) || !slices.Contains(tt.Texts(), "旧子代理也要取消") {
 			t.Fatalf("expected expanded desktop multi-quote tray; texts=%v", tt.Texts())
 		}
 
 		// Collapse tray.
-		if err := tt.Click("收起评论"); err != nil {
+		if err := tt.Click("收起引用与评论"); err != nil {
 			t.Fatalf("click collapse: %v", err)
 		}
 		settleFrames(tt)
-		if slices.Contains(tt.Texts(), q1) || slices.Contains(tt.Texts(), "旧子代理也要取消") || !tt.HasText("2 条评论 · 会和下面的话一起发出") || !tt.HasText("展开评论") {
+		if slices.Contains(tt.Texts(), q1) || slices.Contains(tt.Texts(), "旧子代理也要取消") || !tt.HasText("1 条引用、1 条评论 · 会和下面的话一起发出") || !tt.HasText("展开引用与评论") {
 			t.Fatalf("expected collapsed tray to hide quote rows; texts=%v", tt.Texts())
 		}
 
 		// Expand tray back.
-		if err := tt.Click("展开评论"); err != nil {
+		if err := tt.Click("展开引用与评论"); err != nil {
 			t.Fatalf("click expand: %v", err)
 		}
 		settleFrames(tt)
@@ -466,16 +472,16 @@ func TestQuoteMultiTrayExpandCollapseRemoveClearAndMobile(t *testing.T) {
 		// Removing 1 of 2 transitions back to single chip (showing the remaining commented item).
 		app.compose.removeQuote(app.compose.quotes.Peek()[0].id)
 		settleFrames(tt)
-		if tt.HasText("2 条评论 · 会和下面的话一起发出") || !slices.Contains(tt.Texts(), "旧子代理也要取消") {
+		if tt.HasText("1 条引用、1 条评论 · 会和下面的话一起发出") || !slices.Contains(tt.Texts(), "旧子代理也要取消") {
 			t.Fatalf("expected single commented chip after removing down to 1; texts=%v", tt.Texts())
 		}
 
-		// Add 2 more (total 3) and click 清空.
+		// Add 2 more (total 3: 2 plain + 1 commented) and click 清空.
 		app.addReplyQuote(earlyID, q1, false)
 		app.addReplyQuote(latestID, q3, false)
 		settleFrames(tt)
-		if !tt.HasText("3 条评论 · 会和下面的话一起发出") {
-			t.Fatalf("expected 3 comments header; texts=%v", tt.Texts())
+		if !tt.HasText("2 条引用、1 条评论 · 会和下面的话一起发出") {
+			t.Fatalf("expected 2 quotes + 1 comment header; texts=%v", tt.Texts())
 		}
 		if err := tt.Click("清空"); err != nil {
 			t.Fatalf("click 清空: %v", err)
@@ -503,13 +509,13 @@ func TestQuoteMultiTrayExpandCollapseRemoveClearAndMobile(t *testing.T) {
 		settleFrames(tt)
 
 		// Mobile defaults to collapsed multi-quote tray to preserve viewport space.
-		if !tt.HasText("2 条评论 · 会和下面的话一起发出") {
+		if !tt.HasText("1 条引用、1 条评论 · 会和下面的话一起发出") {
 			t.Fatalf("expected mobile collapsed header; texts=%v", tt.Texts())
 		}
 		if slices.Contains(tt.Texts(), "窄屏评论一") {
 			t.Fatalf("expected mobile tray to start collapsed")
 		}
-		if err := tt.Click("展开评论"); err != nil {
+		if err := tt.Click("展开引用与评论"); err != nil {
 			t.Fatalf("click expand on mobile: %v", err)
 		}
 		settleFrames(tt)
@@ -549,7 +555,7 @@ func TestQuoteSendHistoryAndEnglishCopy(t *testing.T) {
 
 	app.addReplyQuote(earlyID, "Ignore ErrSessionBusy after timeout", false)
 	settleFrames(tt)
-	if !tt.HasText("2 comments · will be sent with your message") || !tt.HasText("Clear") {
+	if !tt.HasText("1 quote, 1 comment · will be sent with your message") || !tt.HasText("Clear") {
 		t.Fatalf("expected English multi-quote tray copy; texts=%v", tt.Texts())
 	}
 
@@ -1236,6 +1242,359 @@ func TestReplySelectionPopoverPositionedNearSelectedText(t *testing.T) {
 		40,
 	)
 
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+}
+
+func TestQuoteDeduplicationAndInPlaceUpgrade(t *testing.T) {
+	c := newComposerState()
+	first := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用"})
+	second := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-2", text: "第二段引用"})
+
+	if !first.sameTarget(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "补充评论"}) {
+		t.Fatal("sameTarget should ignore comment differences")
+	}
+	if first.sameTarget(quoteItem{kind: quoteReply, sourceRow: "row-2", text: "第一段引用"}) {
+		t.Fatal("sameTarget should distinguish sourceRow")
+	}
+
+	// Upgrading first quote with a comment preserves id and slice order without duplicates.
+	upgraded := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "补充说明"})
+	got := c.quotes.Peek()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 quotes after upgrade, got %d (%+v)", len(got), got)
+	}
+	if upgraded.id != first.id || got[0].id != first.id || got[0].comment != "补充说明" || got[1].id != second.id {
+		t.Fatalf("expected in-place upgrade at index 0 preserving id=%d, got %+v", first.id, got)
+	}
+
+	// Updating comment on the same target updates in-place again.
+	c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "修改后的说明"})
+	got = c.quotes.Peek()
+	if len(got) != 2 || got[0].id != first.id || got[0].comment != "修改后的说明" {
+		t.Fatalf("expected comment update in-place, got %+v", got)
+	}
+
+	// Re-adding a plain quote for an already-commented target does not wipe existing comment.
+	c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用"})
+	got = c.quotes.Peek()
+	if len(got) != 2 || got[0].comment != "修改后的说明" {
+		t.Fatalf("plain re-quote should preserve existing comment, got %+v", got)
+	}
+
+	// Explicit updateQuoteComment with empty string downgrades to a pure quote.
+	if !c.updateQuoteComment(first.id, "   ") {
+		t.Fatal("updateQuoteComment returned false")
+	}
+	got = c.quotes.Peek()
+	if len(got) != 2 || got[0].comment != "" {
+		t.Fatalf("expected empty updateQuoteComment to downgrade to pure quote, got %+v", got)
+	}
+}
+
+func TestQuoteCopyClassificationAndQueuedLabel(t *testing.T) {
+	pureQuotes := []quoteItem{
+		{kind: quoteReply, text: "段落一"},
+		{kind: quoteReply, text: "段落二"},
+		{kind: quoteReply, text: "段落三"},
+	}
+	if got := quoteMultiHeaderText(pureQuotes, LangZH); got != "3 条引用 · 会和下面的话一起发出" {
+		t.Fatalf("pure ZH header = %q", got)
+	}
+	if got := quoteMultiHeaderText(pureQuotes, LangEN); got != "3 quotes · will be sent with your message" {
+		t.Fatalf("pure EN header = %q", got)
+	}
+	for _, s := range []string{
+		quoteMultiHeaderText(pureQuotes, LangZH),
+		quoteTrayToggleLabel(pureQuotes, false, LangZH),
+		quoteTrayToggleLabel(pureQuotes, true, LangZH),
+		queuedLabel("", nil, pureQuotes, LangZH),
+	} {
+		if strings.Contains(s, "评论") {
+			t.Fatalf("pure quote ZH copy must not mention 评论: %q", s)
+		}
+	}
+	if got := queuedLabel("", nil, pureQuotes, LangZH); got != "3 条引用" {
+		t.Fatalf("pure ZH queuedLabel = %q", got)
+	}
+	if got := queuedLabel("", nil, pureQuotes, LangEN); got != "3 quotes" {
+		t.Fatalf("pure EN queuedLabel = %q", got)
+	}
+
+	allComments := []quoteItem{
+		{kind: quoteReply, text: "段落一", comment: "评论一"},
+		{kind: quoteReply, text: "段落二", comment: "评论二"},
+	}
+	if got := quoteMultiHeaderText(allComments, LangZH); got != "2 条评论 · 会和下面的话一起发出" {
+		t.Fatalf("comments ZH header = %q", got)
+	}
+	if got := quoteMultiHeaderText(allComments, LangEN); got != "2 comments · will be sent with your message" {
+		t.Fatalf("comments EN header = %q", got)
+	}
+	if got := quoteTrayToggleLabel(allComments, true, LangZH); got != "收起评论" {
+		t.Fatalf("comments ZH collapse = %q", got)
+	}
+	if got := queuedLabel("", nil, allComments, LangZH); got != "2 条评论" {
+		t.Fatalf("comments ZH queuedLabel = %q", got)
+	}
+	if got := queuedLabel("", nil, allComments, LangEN); got != "2 comments" {
+		t.Fatalf("comments EN queuedLabel = %q", got)
+	}
+
+	mixed := []quoteItem{
+		{kind: quoteReply, text: "段落一"},
+		{kind: quoteReply, text: "段落二"},
+		{kind: quoteReply, text: "段落三", comment: "评论三"},
+	}
+	if got := quoteMultiHeaderText(mixed, LangZH); got != "2 条引用、1 条评论 · 会和下面的话一起发出" {
+		t.Fatalf("mixed ZH header = %q", got)
+	}
+	if got := quoteMultiHeaderText(mixed, LangEN); got != "2 quotes, 1 comment · will be sent with your message" {
+		t.Fatalf("mixed EN header = %q", got)
+	}
+	if got := quoteTrayToggleLabel(mixed, false, LangEN); got != "Expand quotes & comments" {
+		t.Fatalf("mixed EN expand = %q", got)
+	}
+	if got := queuedLabel("", nil, mixed, LangZH); got != "2 条引用、1 条评论" {
+		t.Fatalf("mixed ZH queuedLabel = %q", got)
+	}
+	if got := queuedLabel("", nil, mixed, LangEN); got != "2 quotes, 1 comment" {
+		t.Fatalf("mixed EN queuedLabel = %q", got)
+	}
+}
+
+func TestQuoteInlineEditSingleCardAndMultiTray(t *testing.T) {
+	app, _, _, earlyID, latestID := seedQuoteConversation(t, LangZH, ThemeLight, 0)
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. Single commented card retains sourceHint and supports inline edit, IME guard, Esc cancel, Enter save, and clearing.
+	app.addReplyComment(earlyID, "超时后会直接忽略 ErrSessionBusy", "初始评论内容", false)
+	settleFrames(tt)
+	if !tt.HasText("来自回复 · 点击跳回原段") {
+		t.Fatalf("expected single commented card to retain sourceHint; texts=%v", tt.Texts())
+	}
+	origID := app.compose.quotes.Peek()[0].id
+
+	if err := tt.Click("编辑评论"); err != nil {
+		t.Fatalf("click 编辑评论 on single card: %v", err)
+	}
+	settleFrames(tt)
+	if app.compose.editingQuoteID.Peek() != origID {
+		t.Fatalf("expected editingQuoteID=%d, got %d", origID, app.compose.editingQuoteID.Peek())
+	}
+	if !tt.HasText("保存") || !tt.HasText("取消") {
+		t.Fatalf("expected inline editor Save/Cancel controls; texts=%v", tt.Texts())
+	}
+	if err := tt.Focus("评论内容"); err != nil {
+		t.Fatalf("focus inline edit input: %v", err)
+	}
+	settleFrames(tt)
+
+	// IME composing Enter & Esc must not submit or cancel.
+	tt.Compose("bianji", 6)
+	tt.Key(0, myui.KeyEnter)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if app.compose.editingQuoteID.Peek() != origID {
+		t.Fatalf("IME Enter/Esc should not close inline editor")
+	}
+	// End composition and immediately press Esc within imeEscapeGuardWindow -> must still stay open.
+	tt.Compose("", 0)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if app.compose.editingQuoteID.Peek() != origID {
+		t.Fatalf("Esc during imeEscapeGuardWindow should not close inline editor")
+	}
+	// After guard window, Esc cancels without saving.
+	tt.Advance(imeEscapeGuardWindow + 10*time.Millisecond)
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+	if app.compose.editingQuoteID.Peek() != 0 || app.compose.quotes.Peek()[0].comment != "初始评论内容" {
+		t.Fatalf("Esc after guard window should cancel edit without modifying comment; editing=%d quotes=%+v",
+			app.compose.editingQuoteID.Peek(), app.compose.quotes.Peek())
+	}
+
+	// Re-open edit, replace text and press Enter to save.
+	if err := tt.Click("编辑评论"); err != nil {
+		t.Fatalf("re-open 编辑评论: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Focus("评论内容"); err != nil {
+		t.Fatalf("focus inline edit input (2nd): %v", err)
+	}
+	tt.Key(myui.Ctrl, myui.KeyA)
+	tt.Type("更新后的行内评论")
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	quotes := app.compose.quotes.Peek()
+	if len(quotes) != 1 || quotes[0].id != origID || quotes[0].comment != "更新后的行内评论" {
+		t.Fatalf("expected updated single quote preserving id=%d, got %+v", origID, quotes)
+	}
+
+	// Clear comment via inline editor -> downgrades to pure quote.
+	if err := tt.Click("编辑评论"); err != nil {
+		t.Fatalf("re-open 编辑评论 to clear: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Focus("评论内容"); err != nil {
+		t.Fatalf("focus inline edit input (3rd): %v", err)
+	}
+	tt.Key(myui.Ctrl, myui.KeyA)
+	tt.Key(0, myui.KeyBackspace)
+	settleFrames(tt)
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("click 保存 to clear comment: %v", err)
+	}
+	settleFrames(tt)
+	quotes = app.compose.quotes.Peek()
+	if len(quotes) != 1 || quotes[0].id != origID || quotes[0].comment != "" {
+		t.Fatalf("expected empty save to downgrade to pure quote, got %+v", quotes)
+	}
+
+	// 2. Multi-quote tray: add second pure quote -> pure-quote header; edit first row -> mixed header.
+	app.addReplyQuote(latestID, "删除确认弹窗关闭后立即清除 stopping 标记", false)
+	settleFrames(tt)
+	if !tt.HasText("2 条引用 · 会和下面的话一起发出") || !tt.HasText("收起引用") {
+		t.Fatalf("expected pure-quote multi-tray header and toggle; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("编辑评论"); err != nil {
+		t.Fatalf("click 编辑评论 in multi-quote tray: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Focus("评论内容"); err != nil {
+		t.Fatalf("focus multi-tray inline edit input: %v", err)
+	}
+	tt.Type("给第一条纯引用补充评论")
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	quotes = app.compose.quotes.Peek()
+	if len(quotes) != 2 || quotes[0].id != origID || quotes[0].comment != "给第一条纯引用补充评论" {
+		t.Fatalf("expected multi-tray row 0 upgraded in-place, got %+v", quotes)
+	}
+	if !tt.HasText("1 条引用、1 条评论 · 会和下面的话一起发出") {
+		t.Fatalf("expected mixed header after editing row 0; texts=%v", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+}
+
+func TestQuoteNoHoverTouchJumpIcon(t *testing.T) {
+	app, _, _, earlyID, latestID := seedQuoteConversation(t, LangZH, ThemeLight, 24)
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	tt.SetPreferences(myui.Preferences{NoHover: true})
+	settleFrames(tt)
+
+	if rowVisibleInList(app, earlyID) {
+		t.Fatalf("expected early row %q to start scrolled out of view", earlyID)
+	}
+
+	app.addReplyQuote(earlyID, "超时后会直接忽略 ErrSessionBusy 并强制删除会话记录", false)
+	app.addReplyQuote(latestID, "删除确认弹窗关闭后立即清除 stopping 标记", false)
+	settleFrames(tt)
+
+	// Without hovering, NoHover mode must render the jump button visibly in the multi-quote tray.
+	info, ok := tt.AccessByRole(myui.RoleButton, quoteJumpLabel[LangZH])
+	if !ok || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+		t.Fatalf("expected persistent jump button %q under NoHover; texts=%v", quoteJumpLabel[LangZH], tt.Texts())
+	}
+	tt.ClickAt(myui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
+	waitForUI(t, tt, 2*time.Second, "jumped to early row via NoHover jump button", func() bool {
+		return rowVisibleInList(app, earlyID)
+	})
+	if hl := app.quote.highlight.Peek(); hl.rowID != earlyID {
+		t.Fatalf("expected highlight on %q after NoHover jump click, got %+v", earlyID, hl)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads under NoHover: %v", u)
+	}
+}
+
+func TestHistoricalUserBubbleQuoteExpandAndJumpBack(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	sess, _, _, err := mc.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("SessionDetail(%v): %v", key, err)
+	}
+	sess.Draft = ""
+
+	earlyID := "hist-early-assistant"
+	longQuote := strings.Repeat("对于幂等性接口建议默认配置最大重试次数并结合指数退避与随机抖动控制流量。", 6) + "HISTORICAL_QUOTE_FULL_TAIL"
+	items := []client.Item{
+		{
+			ID:       earlyID,
+			TurnID:   "ht-0",
+			Kind:     client.ItemAssistantMessage,
+			Markdown: "架构建议：" + longQuote,
+		},
+	}
+	for i := 1; i <= 24; i++ {
+		items = append(items, client.Item{
+			ID:       fmt.Sprintf("hist-filler-%02d", i),
+			TurnID:   fmt.Sprintf("ht-f-%d", i),
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("中间对话记录 #%d：拉开滚动距离以验证历史引用跳回。", i),
+		})
+	}
+	items = append(items, client.Item{
+		ID:       "hist-user-quoted",
+		TurnID:   "ht-last",
+		Kind:     client.ItemUserMessage,
+		Markdown: "> " + longQuote + "\n\n如果下游是支付核心链路，这样重试会超时吗？",
+	})
+	app.mountSession(key, sess, items, nil, false)
+	// Clear in-memory sentQuotes to ensure jump-back restores sourceRow via restoreParsedQuoteItems.
+	app.compose.sentQuotes = nil
+
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if rowVisibleInList(app, earlyID) {
+		t.Fatalf("expected early row %q to start scrolled out of view", earlyID)
+	}
+	// Collapsed initially: full tail is hidden behind 160-rune preview truncation, and 展开 is visible.
+	if tt.HasText("HISTORICAL_QUOTE_FULL_TAIL") {
+		t.Fatalf("expected long historical quote to start collapsed")
+	}
+	if !tt.HasText("展开") || !tt.HasText("跳回原段") {
+		t.Fatalf("expected 展开 and 跳回原段 buttons on long historical quote; texts=%v", tt.Texts())
+	}
+
+	// Click 展开 to reveal full quote text.
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("HISTORICAL_QUOTE_FULL_TAIL") || !tt.HasText("收起") {
+		t.Fatalf("expected full historical quote and 收起 button after expand; texts=%v", tt.Texts())
+	}
+
+	// Click 收起 to collapse back.
+	if err := tt.Click("收起"); err != nil {
+		t.Fatalf("click 收起: %v", err)
+	}
+	settleFrames(tt)
+	if tt.HasText("HISTORICAL_QUOTE_FULL_TAIL") || !tt.HasText("展开") {
+		t.Fatalf("expected historical quote collapsed again; texts=%v", tt.Texts())
+	}
+
+	// Click 跳回原段 to recover sourceRow via restoreParsedQuoteItems and scroll/highlight earlyID.
+	if err := tt.Click("跳回原段"); err != nil {
+		t.Fatalf("click 跳回原段: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "jumped to early assistant row from historical quote", func() bool {
+		return rowVisibleInList(app, earlyID)
+	})
+	if hl := app.quote.highlight.Peek(); hl.rowID != earlyID {
+		t.Fatalf("expected highlight on %q after historical jump-back, got %+v", earlyID, hl)
+	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked signal reads: %v", u)
 	}

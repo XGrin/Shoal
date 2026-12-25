@@ -261,7 +261,7 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			)
 			bubble.Children(func() {
 				if len(quotes) > 0 {
-					a.renderUserQuotedBlocks(quotes, hasBody, lang, canJumpCode)
+					a.renderUserQuotedBlocks(key, r, quotes, hasBody, lang, canJumpCode)
 				}
 				if hasBody {
 					topPad := float32(9.5)
