@@ -1425,7 +1425,7 @@ func TestQuoteInlineEditSingleCardAndMultiTray(t *testing.T) {
 	if err := tt.Focus("评论内容"); err != nil {
 		t.Fatalf("focus inline edit input (2nd): %v", err)
 	}
-	tt.Key(myui.Ctrl, myui.KeyA)
+	tt.Key(myui.Cmd, myui.KeyA)
 	tt.Type("更新后的行内评论")
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)
@@ -1442,7 +1442,7 @@ func TestQuoteInlineEditSingleCardAndMultiTray(t *testing.T) {
 	if err := tt.Focus("评论内容"); err != nil {
 		t.Fatalf("focus inline edit input (3rd): %v", err)
 	}
-	tt.Key(myui.Ctrl, myui.KeyA)
+	tt.Key(myui.Cmd, myui.KeyA)
 	tt.Key(0, myui.KeyBackspace)
 	settleFrames(tt)
 	if err := tt.Click("保存"); err != nil {
