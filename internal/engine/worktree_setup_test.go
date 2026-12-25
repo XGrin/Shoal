@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -524,4 +527,215 @@ func TestWorktreeSetupRejectsSymlinkEscapeAndSkipsSubagentCommands(t *testing.T)
 		t.Fatal("subagent worktree must not execute setup commands")
 	}
 	_ = storage.ErrInvalidInput
+}
+
+func TestWorktreeSetupRejectsDirectorySymlinkLoopAndDAG(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+
+	// 1. Directory symlink cycle (a/loop -> ..) via full Engine worktree setup.
+	repo := initSetupTestGitRepo(t)
+	if err := os.MkdirAll(filepath.Join(repo, "a"), 0o755); err != nil {
+		t.Fatalf("MkdirAll a: %v", err)
+	}
+	writeFileForTest(t, filepath.Join(repo, ".worktreeinclude"), "a\n")
+	writeFileForTest(t, filepath.Join(repo, "payload.txt"), "inert-marker\n")
+	if err := os.Symlink("..", filepath.Join(repo, "a", "loop")); err != nil {
+		t.Fatalf("Symlink loop: %v", err)
+	}
+
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{&setupProbeAdapter{}}, WorktreeCleanupInterval: time.Hour})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "LoopRepo", RootPath: repo})
+	if err != nil {
+		t.Fatalf("AddWorkspace: %v", err)
+	}
+	sess, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		NewWorktree: true,
+		Provider:    protocol.ProviderCodex,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	failed := waitForSetupTerminal(t, eng, sess.ID, protocol.WorktreeSetupFailed, 10*time.Second)
+	if !strings.Contains(failed.Error, "a/loop") || !strings.Contains(failed.Error, "symlink") {
+		t.Fatalf("expected symlink error mentioning a/loop, got %+v", failed)
+	}
+
+	maxDepth := 0
+	payloadCopies := 0
+	if err := filepath.WalkDir(sess.CWD, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if p == sess.CWD {
+			return nil
+		}
+		if d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(sess.CWD, p)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			depth := len(strings.Split(filepath.ToSlash(rel), "/"))
+			if depth > maxDepth {
+				maxDepth = depth
+			}
+		} else if d.Name() == "payload.txt" {
+			payloadCopies++
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkDir worktree: %v", err)
+	}
+	if maxDepth > 2 {
+		t.Fatalf("expected max directory depth <= 2, got %d", maxDepth)
+	}
+	if payloadCopies > 2 {
+		t.Fatalf("expected payload.txt copies <= 2, got %d", payloadCopies)
+	}
+
+	// 2. Multi-level symlink DAG (d0/{l1,l2} -> ../d1, d1/{l1,l2} -> ../d2).
+	dagRepo := t.TempDir()
+	dagWT := t.TempDir()
+	for _, d := range []string{"d0", "d1", "d2"} {
+		if err := os.MkdirAll(filepath.Join(dagRepo, d), 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", d, err)
+		}
+	}
+	writeFileForTest(t, filepath.Join(dagRepo, "d2", "leaf.txt"), "payload\n")
+	for _, name := range []string{"l1", "l2"} {
+		if err := os.Symlink(filepath.Join("..", "d1"), filepath.Join(dagRepo, "d0", name)); err != nil {
+			t.Fatalf("Symlink d0/%s: %v", name, err)
+		}
+		if err := os.Symlink(filepath.Join("..", "d2"), filepath.Join(dagRepo, "d1", name)); err != nil {
+			t.Fatalf("Symlink d1/%s: %v", name, err)
+		}
+	}
+	if _, err := copyWorktreeFiles(context.Background(), dagRepo, dagWT, []string{"d0"}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected symlink DAG to be rejected, got err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dagWT, "d0", "l1")); !os.IsNotExist(err) {
+		t.Fatalf("expected d0/l1 not to be copied, stat err=%v", err)
+	}
+
+	// 3. Top-level directory symlink and directory via symlink parent are rejected.
+	topRepo := t.TempDir()
+	topWT := t.TempDir()
+	writeFileForTest(t, filepath.Join(topRepo, "realdir", "sub", "f.txt"), "hello\n")
+	writeFileForTest(t, filepath.Join(topRepo, ".env.real"), "KEY=val\n")
+	if err := os.Symlink("realdir", filepath.Join(topRepo, "dirlink")); err != nil {
+		t.Fatalf("Symlink dirlink: %v", err)
+	}
+	if err := os.Symlink(".env.real", filepath.Join(topRepo, ".env.link")); err != nil {
+		t.Fatalf("Symlink .env.link: %v", err)
+	}
+
+	if _, err := copyWorktreeFiles(context.Background(), topRepo, topWT, []string{"dirlink"}); err == nil || !strings.Contains(err.Error(), "directory symlink") {
+		t.Fatalf("expected top-level directory symlink to fail, got err=%v", err)
+	}
+	if _, err := copyWorktreeFiles(context.Background(), topRepo, topWT, []string{"dirlink/sub"}); err == nil || !strings.Contains(err.Error(), "directory symlink") {
+		t.Fatalf("expected directory via symlink parent to fail, got err=%v", err)
+	}
+
+	// 4. Top-level regular-file symlink inside repo remains allowed.
+	copied, err := copyWorktreeFiles(context.Background(), topRepo, topWT, []string{".env.link"})
+	if err != nil {
+		t.Fatalf("expected top-level in-repo file symlink to succeed, got %v", err)
+	}
+	if !slices.Equal(copied, []string{".env.link"}) {
+		t.Fatalf("unexpected copied list: %v", copied)
+	}
+	dstEnv := filepath.Join(topWT, ".env.link")
+	st, err := os.Lstat(dstEnv)
+	if err != nil {
+		t.Fatalf("Lstat copied file: %v", err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		t.Fatalf("expected copied destination to be a regular file, got mode %v", st.Mode())
+	}
+	data, err := os.ReadFile(dstEnv)
+	if err != nil || string(data) != "KEY=val\n" {
+		t.Fatalf("unexpected copied content: %q, err=%v", string(data), err)
+	}
+}
+
+func TestCopyWorktreeFilesEnforcesQuotasAndCleansPartialFiles(t *testing.T) {
+	// 1. Max depth quota.
+	depthRepo := t.TempDir()
+	depthWT := t.TempDir()
+	writeFileForTest(t, filepath.Join(depthRepo, "d0", "d1", "d2", "d3", "leaf.txt"), "deep")
+	if _, err := copyWorktreeFilesWithLimits(context.Background(), depthRepo, depthWT, []string{"d0"}, worktreeCopyLimits{
+		maxDepth:   2,
+		maxEntries: 100,
+		maxBytes:   1024 * 1024,
+	}); err == nil || !strings.Contains(err.Error(), "copy depth exceeds limit") || !strings.Contains(err.Error(), "d0/d1/d2/d3:") || strings.Contains(err.Error(), "d0/d1:") {
+		t.Fatalf("expected depth limit error with single leaf relative path, got %v", err)
+	}
+
+	// 2. Max entries quota.
+	entriesRepo := t.TempDir()
+	entriesWT := t.TempDir()
+	for i := 0; i < 6; i++ {
+		writeFileForTest(t, filepath.Join(entriesRepo, "items", fmt.Sprintf("f%d.txt", i)), "x")
+	}
+	if _, err := copyWorktreeFilesWithLimits(context.Background(), entriesRepo, entriesWT, []string{"items"}, worktreeCopyLimits{
+		maxDepth:   16,
+		maxEntries: 4,
+		maxBytes:   1024 * 1024,
+	}); err == nil || !strings.Contains(err.Error(), "copy entry count exceeds limit") {
+		t.Fatalf("expected entry count limit error, got %v", err)
+	}
+
+	// 3. Max bytes quota across multiple files.
+	bytesRepo := t.TempDir()
+	bytesWT := t.TempDir()
+	writeFileForTest(t, filepath.Join(bytesRepo, "blobs", "a.bin"), strings.Repeat("a", 60))
+	writeFileForTest(t, filepath.Join(bytesRepo, "blobs", "b.bin"), strings.Repeat("b", 60))
+	if _, err := copyWorktreeFilesWithLimits(context.Background(), bytesRepo, bytesWT, []string{"blobs"}, worktreeCopyLimits{
+		maxDepth:   16,
+		maxEntries: 100,
+		maxBytes:   100,
+	}); err == nil || !strings.Contains(err.Error(), "copy total size exceeds limit") || !strings.Contains(err.Error(), "blobs/b.bin:") {
+		t.Fatalf("expected byte size limit error mentioning blobs/b.bin, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bytesWT, "blobs", "b.bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected oversized file b.bin not to remain in destination, stat err=%v", err)
+	}
+
+	// 4. io.LimitReader enforcement and incomplete file cleanup when actual readable bytes exceed expectedSize.
+	partialRepo := t.TempDir()
+	partialWT := t.TempDir()
+	srcFile := filepath.Join(partialRepo, "growing.bin")
+	dstFile := filepath.Join(partialWT, "growing.bin")
+	writeFileForTest(t, srcFile, strings.Repeat("z", 128))
+	canonWT, err := filepath.EvalSymlinks(partialWT)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	state := newWorktreeCopyState(worktreeCopyLimits{maxDepth: 16, maxEntries: 100, maxBytes: 64})
+	if err := copyRegularFile(context.Background(), srcFile, dstFile, canonWT, 0o600, 0, state); err == nil || !strings.Contains(err.Error(), "copy total size exceeds limit") {
+		t.Fatalf("expected io.LimitReader size limit error, got %v", err)
+	}
+	if _, err := os.Stat(dstFile); !os.IsNotExist(err) {
+		t.Fatalf("expected incomplete destination file to be removed, stat err=%v", err)
+	}
+
+	// 5. Context deadline exceeded aborts copy.
+	expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if _, err := copyWorktreeFiles(expiredCtx, bytesRepo, t.TempDir(), []string{"blobs"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
 }
