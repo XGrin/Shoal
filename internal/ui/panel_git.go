@@ -31,6 +31,7 @@ type panelGitState struct {
 	filter                *myui.Signal[string]
 	commitMsg             *myui.Signal[string]
 	busy                  *myui.Signal[bool]
+	refreshing            *myui.Signal[bool]
 	selected              *myui.Signal[string]
 	expanded              map[string]*myui.Signal[bool]
 	branches              *myui.Signal[[]string]
@@ -103,6 +104,7 @@ func newPanelGitState(wrap bool) *panelGitState {
 		filter:                myui.NewSignal(""),
 		commitMsg:             myui.NewSignal(""),
 		busy:                  myui.NewSignal(false),
+		refreshing:            myui.NewSignal(false),
 		selected:              myui.NewSignal(""),
 		expanded:              make(map[string]*myui.Signal[bool]),
 		branches:              myui.NewSignalFunc([]string(nil), nil),
@@ -391,7 +393,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 	loadStatus = func() {
 		g.statusSeq++
 		seq := g.statusSeq
-		g.busy.Set(true)
+		g.refreshing.Set(true)
 		scope := g.scope.Peek()
 		req := protocol.RepositoryRequest{
 			WorkspaceID: p.workspace,
@@ -409,7 +411,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				if seq != g.statusSeq {
 					return
 				}
-				g.busy.Set(false)
+				g.refreshing.Set(false)
 				if err != nil {
 					if viewCtx.Err() != nil {
 						return
@@ -445,7 +447,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						g.selected.Set(r.Changes[0].Path)
 					}
 				}
-				if g.needsRefresh && p.mounted {
+				if g.needsRefresh && p.mounted && !g.busy.Peek() {
 					g.needsRefresh = false
 					loadStatus()
 				}
@@ -489,6 +491,10 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		origReq := req
 		req.WorkspaceID = p.workspace
 		req.Checkout = p.dir
+		// Invalidate any in-flight read-only status refresh so a stale snapshot cannot
+		// overwrite state after this mutation begins.
+		g.statusSeq++
+		g.refreshing.Set(false)
 		g.opFailure.Set(nil)
 		g.opFailureDetails.Set(false)
 		g.pushing.Set(req.Action == "push")
@@ -581,7 +587,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		was := running
 		running = ev.Session.State == client.SessionRunning
 		if was && !running {
-			if g.busy.Peek() {
+			if g.busy.Peek() || g.refreshing.Peek() {
 				g.needsRefresh = true
 			} else {
 				loadStatus()
@@ -590,7 +596,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 	})
 	// Defer the initial load outside the component render body to avoid owned writes.
 	cancelInit := p.ctx.After(0, func() {
-		if p.mounted && !g.busy.Peek() {
+		if p.mounted && !g.busy.Peek() && !g.refreshing.Peek() {
 			loadStatus()
 		}
 	})
@@ -603,7 +609,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 			watchReady = true
 			return
 		}
-		if on && !prev && !g.busy.Peek() && !g.discardOpen.Peek() {
+		if on && !prev && !g.busy.Peek() && !g.refreshing.Peek() && !g.discardOpen.Peek() {
 			loadStatus()
 		}
 	})
@@ -616,7 +622,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		if seq == prev {
 			return
 		}
-		if g.busy.Peek() {
+		if g.busy.Peek() || g.refreshing.Peek() {
 			g.needsRefresh = true
 		} else {
 			loadStatus()
@@ -625,7 +631,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 	var cancelTick func()
 	var refresh func()
 	refresh = func() {
-		if !myui.Untrack(hidden.Get) && !g.busy.Peek() && !g.discardOpen.Peek() && !g.commitMenuOpen.Peek() && !g.commitDialogOpen.Peek() {
+		if !myui.Untrack(hidden.Get) && !g.busy.Peek() && !g.refreshing.Peek() && !g.discardOpen.Peek() && !g.commitMenuOpen.Peek() && !g.commitDialogOpen.Peek() {
 			loadStatus()
 		}
 		cancelTick = p.ctx.After(time.Minute, refresh)
@@ -636,6 +642,8 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		cancelInit()
 		cancelTick()
 		unsub()
+		g.statusSeq++
+		g.refreshing.Set(false)
 		g.branchMenuOpen.Set(false)
 		g.baseMenu.Set(false)
 		g.scopeMenu.Set(false)
@@ -1567,7 +1575,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					if !hasChanges {
 						myui.Dynamic(func() {
 							st := g.status.Get()
-							loading := st == nil && g.busy.Get()
+							loading := st == nil && (g.refreshing.Get() || g.busy.Get())
 							scope := g.scope.Get()
 							myui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(7), s.Padding(20)).Children(func() {
 								if st == nil {
@@ -1575,7 +1583,9 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 										loadingMessage(p.tr("正在读取更改…", "Loading changes…"))
 									} else {
 										emptyMessage(icAlert, p.tr("无法读取仓库", "Cannot read repository"), "")
-										quietActionPill(p.tr("重试", "Retry"), false, loadStatus).Disabled(g.busy.Get)
+										quietActionPill(p.tr("重试", "Retry"), false, loadStatus).Disabled(func() bool {
+											return g.busy.Get() || g.refreshing.Get()
+										})
 									}
 									return
 								}
