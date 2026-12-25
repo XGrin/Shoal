@@ -522,7 +522,7 @@ func TestReplyImageOpensViewerAndLocatesItsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForUI(t, tt, 3*time.Second, "file in the Files panel", func() bool {
-		return !tt.HasText("关闭查看器") && a.inspectorOpen.Peek() && tt.HasText("文件查看器")
+		return !tt.HasText("关闭查看器") && a.inspectorOpen.Peek() && tt.HasText("文件")
 	})
 	if tab := a.panelSessionFor(a.activePanelScopePeek()).activeTabID.Peek(); tab != "files" {
 		t.Fatalf("Files tab not active: %q", tab)

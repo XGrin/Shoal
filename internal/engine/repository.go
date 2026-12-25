@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,6 +25,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/protocol"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	unicodeenc "golang.org/x/text/encoding/unicode"
 )
 
 const (
@@ -45,7 +49,69 @@ var baseBranchRefSpecs = []string{
 
 var objectID = regexp.MustCompile("^[a-f0-9]{40}([a-f0-9]{24})?$")
 
+var ErrFileConflict = errors.New("file changed on disk")
+
 func panelError(s string) error { return fmt.Errorf("%w: %s", ErrSessionLocation, s) }
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func looksLikeBinary(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	sample := b
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	ctrl := 0
+	for _, c := range sample {
+		if c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != '\v' && c != 0x1b {
+			ctrl++
+		}
+	}
+	return ctrl*20 > len(sample)
+}
+
+func decodeReadFile(b []byte) (text, encoding string, readOnly bool, err error) {
+	if len(b) > panelLimit {
+		return "", "", false, panelError("仅支持 1 MB 以内的文本文件")
+	}
+	if len(b) >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)) {
+		dec := unicodeenc.UTF16(unicodeenc.LittleEndian, unicodeenc.ExpectBOM).NewDecoder()
+		out, derr := dec.Bytes(b)
+		if derr == nil && utf8.Valid(out) && bytes.IndexByte(out, 0) < 0 {
+			return string(out), "utf-16", true, nil
+		}
+		return "", "", false, panelError("无法预览二进制或过大的文件")
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return "", "", false, panelError("无法预览二进制或过大的文件")
+	}
+	if utf8.Valid(b) {
+		return string(b), "utf-8", false, nil
+	}
+	if looksLikeBinary(b) {
+		return "", "", false, panelError("无法预览二进制或过大的文件")
+	}
+	if out, derr := simplifiedchinese.GB18030.NewDecoder().Bytes(b); derr == nil && utf8.Valid(out) && !bytes.Contains(out, []byte("\uFFFD")) {
+		return string(out), "gb18030", true, nil
+	}
+	if out, derr := charmap.Windows1252.NewDecoder().Bytes(b); derr == nil && utf8.Valid(out) {
+		return string(out), "non-utf8", true, nil
+	}
+	return strings.ToValidUTF8(string(b), "\uFFFD"), "non-utf8", true, nil
+}
+
+func randomTempSuffix() (string, error) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
 
 func validateRepoRelPath(rel string) error {
 	if rel == "" {
@@ -151,26 +217,36 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		return r, err
 	}
 	defer root.Close()
-	readFile := func(rel string) (string, error) {
+	readRawFile := func(rel string) ([]byte, os.FileInfo, error) {
 		if rel == "" {
-			return "", panelError("请选择文件")
+			return nil, nil, panelError("请选择文件")
 		}
 		if err := ensureNoSymlink(root, rel); err != nil {
-			return "", err
+			return nil, nil, err
 		}
 		info, err := root.Lstat(rel)
 		if err != nil {
-			return "", err
+			return nil, nil, err
 		}
 		if !info.Mode().IsRegular() || info.Size() > panelLimit {
-			return "", panelError("仅支持 1 MB 以内的文本文件")
+			return nil, nil, panelError("仅支持 1 MB 以内的文本文件")
 		}
 		f, err := root.Open(rel)
 		if err != nil {
-			return "", err
+			return nil, nil, err
 		}
 		defer f.Close()
 		b, err := io.ReadAll(io.LimitReader(f, panelLimit+1))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(b) > panelLimit {
+			return nil, nil, panelError("仅支持 1 MB 以内的文本文件")
+		}
+		return b, info, nil
+	}
+	readFile := func(rel string) (string, error) {
+		b, _, err := readRawFile(rel)
 		if err != nil {
 			return "", err
 		}
@@ -178,7 +254,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 	defer func() {
 		for _, v := range []string{r.Before, r.After} {
-			if len(v) > panelLimit || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+			if (p.Action != "read" && len(v) > panelLimit) || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
 				r = protocol.RepositoryResult{}
 				err = panelError("无法预览二进制或过大的文件")
 			}
@@ -187,8 +263,122 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 
 	switch p.Action {
 	case "read":
-		r.After, err = readFile(p.Path)
-		return
+		raw, info, rerr := readRawFile(p.Path)
+		if rerr != nil {
+			return r, rerr
+		}
+		text, enc, ro, derr := decodeReadFile(raw)
+		if derr != nil {
+			return r, derr
+		}
+		r.After = text
+		r.FileHash = sha256Hex(raw)
+		r.Encoding = enc
+		r.ReadOnly = ro
+		r.ModTime = info.ModTime().UnixNano()
+		return r, nil
+	case "stat":
+		r.FileHashes = make(map[string]string, len(targetPaths))
+		for _, rel := range targetPaths {
+			raw, _, rerr := readRawFile(rel)
+			if rerr != nil {
+				r.FileHashes[rel] = ""
+				continue
+			}
+			r.FileHashes[rel] = sha256Hex(raw)
+		}
+		return r, nil
+	case "write":
+		if p.Path == "" {
+			return r, panelError("请选择文件")
+		}
+		if len(p.Content) > panelLimit {
+			return r, panelError("仅支持 1 MB 以内的文本文件")
+		}
+		if !utf8.ValidString(p.Content) || strings.ContainsRune(p.Content, 0) {
+			return r, panelError("仅支持保存 UTF-8 文本文件")
+		}
+		e.fileWriteMu.Lock()
+		defer e.fileWriteMu.Unlock()
+
+		if err := ensureNoParentSymlink(root, p.Path); err != nil {
+			return r, err
+		}
+		var perm os.FileMode = 0o644
+		info, statErr := root.Lstat(p.Path)
+		switch {
+		case statErr == nil:
+			if info.Mode()&os.ModeSymlink != 0 {
+				return r, panelError("无效路径")
+			}
+			if !info.Mode().IsRegular() {
+				return r, panelError("仅支持保存普通文本文件")
+			}
+			perm = info.Mode().Perm()
+			if perm == 0 {
+				perm = 0o644
+			}
+			curRaw, _, rerr := readRawFile(p.Path)
+			if rerr != nil {
+				return r, rerr
+			}
+			curHash := sha256Hex(curRaw)
+			if !p.Force {
+				if p.ExpectedHash != "" && curHash != p.ExpectedHash {
+					return protocol.RepositoryResult{FileHash: curHash}, ErrFileConflict
+				}
+				if !utf8.Valid(curRaw) || bytes.IndexByte(curRaw, 0) >= 0 {
+					return r, panelError("非 UTF-8 文件以只读方式打开，无法保存")
+				}
+			}
+		case os.IsNotExist(statErr):
+			if !p.Force {
+				if p.ExpectedHash != "" {
+					return protocol.RepositoryResult{}, ErrFileConflict
+				}
+				return r, statErr
+			}
+		default:
+			return r, statErr
+		}
+
+		suffix, serr := randomTempSuffix()
+		if serr != nil {
+			return r, serr
+		}
+		dirPart := path.Dir(p.Path)
+		tmpName := ".shoal-save-" + suffix + ".tmp"
+		tmpRel := tmpName
+		if dirPart != "." && dirPart != "" {
+			tmpRel = dirPart + "/" + tmpName
+		}
+		tmpFile, oerr := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+		if oerr != nil {
+			return r, oerr
+		}
+		data := []byte(p.Content)
+		_, werr := tmpFile.Write(data)
+		if werr == nil {
+			werr = tmpFile.Sync()
+		}
+		cerr := tmpFile.Close()
+		if werr != nil || cerr != nil {
+			_ = root.Remove(tmpRel)
+			if werr != nil {
+				return r, werr
+			}
+			return r, cerr
+		}
+		if rerr := root.Rename(tmpRel, p.Path); rerr != nil {
+			_ = root.Remove(tmpRel)
+			return r, rerr
+		}
+		if afterInfo, aerr := root.Lstat(p.Path); aerr == nil {
+			r.ModTime = afterInfo.ModTime().UnixNano()
+		}
+		r.FileHash = sha256Hex(data)
+		r.Encoding = "utf-8"
+		return r, nil
 	case "files":
 		path := p.Path
 		if path == "" {

@@ -23,6 +23,9 @@ type RepositoryRequest struct {
 	CreateBranch  bool     `json:"create_branch,omitempty"`
 	Amend         bool     `json:"amend,omitempty"`
 	All           bool     `json:"all,omitempty"`
+	Content       string   `json:"content,omitempty"`
+	ExpectedHash  string   `json:"expected_hash,omitempty"`
+	Force         bool     `json:"force,omitempty"`
 	Title         string   `json:"title,omitempty"`
 	Body          string   `json:"body,omitempty"`
 	Base          string   `json:"base,omitempty"`
@@ -88,6 +91,11 @@ type RepositoryResult struct {
 	Branches       []string          `json:"branches,omitempty"`
 	Before         string            `json:"before,omitempty"`
 	After          string            `json:"after,omitempty"`
+	FileHash       string            `json:"file_hash,omitempty"`
+	FileHashes     map[string]string `json:"file_hashes,omitempty"`
+	ReadOnly       bool              `json:"read_only,omitempty"`
+	Encoding       string            `json:"encoding,omitempty"`
+	ModTime        int64             `json:"mod_time,omitempty"`
 	Revision       *Revision         `json:"revision,omitempty"`
 	Changes        []Change          `json:"changes,omitempty"`
 	History        []Revision        `json:"history,omitempty"`

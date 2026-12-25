@@ -58,6 +58,7 @@ type Config struct {
 // Agent subprocess lifecycles, and ordered per-session event fanout.
 type Engine struct {
 	turnTreeMu                  sync.Mutex
+	fileWriteMu                 sync.Mutex
 	worktreeLocks               worktreeLockTable
 	cleanupSweepMu              sync.Mutex
 	pinMu                       sync.Mutex
@@ -285,7 +286,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryPR},
+		Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR},
 	}
 }
 

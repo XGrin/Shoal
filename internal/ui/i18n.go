@@ -122,6 +122,7 @@ type copySet struct {
 	ErrNotFound            string
 	ErrProviderUnavailable string
 	ErrWorkspaceRequired   string
+	ErrFileConflict        string
 	AddWorkspace           string
 	RemoveWorkspace        string
 	Workspaces             string
@@ -366,6 +367,7 @@ var copyZH = copySet{
 	ErrNotFound:            "未找到对应的主机、会话或审批记录。",
 	ErrProviderUnavailable: "当前主机未安装所选 Agent 运行时，请切换可用模型或在设置中检查路径。",
 	ErrWorkspaceRequired:   "请先添加一个项目目录，再新建会话。",
+	ErrFileConflict:        "文件已在磁盘上被更改。",
 	AddWorkspace:           "添加项目目录",
 	RemoveWorkspace:        "移除",
 	Workspaces:             "项目",
@@ -610,6 +612,7 @@ var copyEN = copySet{
 	ErrNotFound:            "Requested host, session, or approval was not found.",
 	ErrProviderUnavailable: "Selected Agent runtime is not installed on this host.",
 	ErrWorkspaceRequired:   "Add a project workspace before creating a session.",
+	ErrFileConflict:        "File was modified on disk.",
 	AddWorkspace:           "Add folder",
 	RemoveWorkspace:        "Remove",
 	Workspaces:             "Projects",
@@ -786,6 +789,8 @@ func formatClientErr(cp copySet, err error) string {
 		return cp.ErrProviderUnavailable
 	case errors.Is(err, client.ErrWorkspaceRequired):
 		return cp.ErrWorkspaceRequired
+	case errors.Is(err, client.ErrFileConflict):
+		return cp.ErrFileConflict
 	default:
 		return err.Error()
 	}

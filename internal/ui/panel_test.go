@@ -192,7 +192,7 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 			t.Fatalf("panel home should not render shortcut hint %q; texts=%v", hint, texts)
 		}
 	}
-	if err := tt.Focus("文件查看器"); err != nil {
+	if err := tt.Focus("文件"); err != nil {
 		t.Fatal(err)
 	}
 	for _, k := range []myui.Key{myui.KeyF, myui.KeyT, myui.KeyS, myui.KeyC, myui.KeyH} {
@@ -311,7 +311,7 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 
 	// Multi-tab: click "+" to return to Panel Home while keeping Changes tab open
 	click("新建标签页")
-	wait("文件查看器")
+	wait("文件")
 	if !tt.HasText("更改") {
 		t.Fatal("expected Changes tab to remain in tab strip on Panel Home")
 	}
@@ -394,8 +394,8 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 
 	// Open File Viewer in wide mode and drill deep into nested folders -> verify breadcrumb never overlaps Refresh button!
 	click("新建标签页")
-	wait("文件查看器")
-	click("文件查看器")
+	wait("文件")
+	click("文件")
 	wait(".agents")
 	click("放大面板")
 	click(".agents")
@@ -1103,7 +1103,7 @@ func TestClosingLastPanelTabCollapsesInspector(t *testing.T) {
 	// Reopening the panel starts cleanly on Panel Home.
 	a.inspectorOpen.Set(true)
 	settlePanelAnim(tt)
-	if !tt.HasText("文件查看器") || !tt.HasText("侧边对话") {
+	if !tt.HasText("文件") || !tt.HasText("侧边对话") {
 		t.Fatalf("expected reopened panel to show Panel Home, texts=%v", tt.Texts())
 	}
 
@@ -1726,7 +1726,7 @@ func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 	if slices.Contains(tt.Texts(), "Git") {
 		t.Fatal("unexpected placeholder while waiting for branch")
 	}
-	before, ok := tt.Find("文件查看器")
+	before, ok := tt.Find("文件")
 	if !ok {
 		t.Fatal(tt.Texts())
 	}
@@ -1735,7 +1735,7 @@ func TestPanelBranchSummaryKeepsHomeLayout(t *testing.T) {
 	settleFrames(tt)
 	check := func() {
 		t.Helper()
-		after, ok := tt.Find("文件查看器")
+		after, ok := tt.Find("文件")
 		if !ok || !tt.HasText("feature/panel-ready") || before.Y != after.Y {
 			t.Fatalf("branch changed layout: %v -> %v, %v", before, after, tt.Texts())
 		}

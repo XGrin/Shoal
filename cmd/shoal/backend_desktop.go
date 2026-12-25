@@ -134,7 +134,11 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		if os.Getenv("SHOAL_MOCK_GIT_PR") == "1" {
 			return client.NewMockGitPRClient(mockOpts), nil
 		}
-		return client.NewMockClient(mockOpts), nil
+		mc := client.NewMockClient(mockOpts)
+		if os.Getenv("SHOAL_MOCK_FILES") == "1" {
+			return client.WithMockRepository(mc, os.Getenv("SHOAL_MOCK_FILES_CONFLICT") == "1"), nil
+		}
+		return mc, nil
 	}
 
 	opts.PickFiles = pickAttachmentPaths

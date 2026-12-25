@@ -87,6 +87,9 @@ const (
 	// is still initializing or the turn is already cancelling). Callers can fall
 	// back to cancel-and-resend instead of calling turn.start immediately.
 	ErrCodeSteerUnavailable = -32015
+	// ErrCodeFileConflict: workspace.repository write found the file on disk changed
+	// since the caller last read or saved it; nothing was written.
+	ErrCodeFileConflict = -32016
 )
 
 // RPCMessage is a JSON-RPC 2.0 envelope (request, response, or notification).
@@ -391,6 +394,11 @@ const FeatureSessionDeleteWorktree = "session.delete_worktree"
 // without cancelling in-flight provider work, returning prompt_required if the
 // turn ended before injection.
 const FeatureTurnSteer = "turn.steer"
+
+// FeatureRepositoryWrite: workspace.repository supports actions "write" (with
+// optimistic expected_hash concurrency and force overwrite) and "stat", and
+// reports file_hash / read_only / encoding on "read".
+const FeatureRepositoryWrite = "repository.write"
 
 // IsPlaceholderTitle reports whether a session title is still an unset default placeholder.
 func IsPlaceholderTitle(title string) bool {

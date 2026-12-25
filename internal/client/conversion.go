@@ -212,6 +212,8 @@ func mapRPCError(err error) error {
 			return ErrWorktreeNotInTree
 		case protocol.ErrCodeSteerUnavailable:
 			return fmt.Errorf("%w: %s", ErrSteerUnavailable, rpcErr.Message)
+		case protocol.ErrCodeFileConflict:
+			return fmt.Errorf("%w: %s", ErrFileConflict, rpcErr.Message)
 		}
 	}
 	return err

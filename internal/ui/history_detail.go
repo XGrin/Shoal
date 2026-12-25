@@ -127,10 +127,25 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 						open = myui.NewSignal(false)
 						h.expanded[ch.Path] = open
 					}
-					myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Padding(0, 10), s.Gap(7), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ch.Path).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
-						myui.Text(ch.Status).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(changeStatusColor(ch.Status)), s.Width(13))
-						myui.Text(ch.Path).Style(s.FontSize(12), s.MaxLines(1), s.Grow(1), s.MinWidth(0)).Tooltip(ch.Path)
-						gitStats(ch.Added, ch.Deleted)
+					ch := ch
+					row := menuTriggerRow().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Padding(0, 10), s.Gap(7), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer))
+					rowClickArea(row, func() { open.Set(!open.Peek()) }).Children(func() {
+						myui.Row().Style(s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).
+							Focusable().Role(myui.RoleButton).Label(ch.Path).OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
+							myui.Text(ch.Status).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(changeStatusColor(ch.Status)), s.Width(13))
+							myui.Text(ch.Path).Style(s.FontSize(12), s.MaxLines(1), s.Grow(1), s.MinWidth(0)).Tooltip(ch.Path)
+							gitStats(ch.Added, ch.Deleted)
+						})
+						if ch.Status != "D" {
+							myui.Row().Style(
+								s.Height(20), s.Width(20), s.Align(s.Center), s.Justify(s.Center),
+								s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+							).Focusable().Role(myui.RoleButton).Label(p.tr("打开文件", "Open file") + " " + ch.Path).Tooltip(p.tr("打开文件", "Open file")).OnClick(func() {
+								p.openWorkspaceFile(ch.Path)
+							}).Children(func() {
+								glyph(icFile, 13, colBarInk)
+							})
+						}
 						myui.DynamicOn(open.Get, func(on bool) {
 							ic := icChevDown
 							if on {
@@ -139,6 +154,14 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 							glyph(ic, 12, colTextSecondary)
 						})
 					})
+					if ch.Status != "D" {
+						row.PopoverMenu(func(m *myui.Menu) {
+							styleActionMenu(m)
+							m.Item(p.tr("打开文件", "Open file")).Icon(sidebarIcons[icFile]).OnClick(func() {
+								p.openWorkspaceFile(ch.Path)
+							})
+						})
+					}
 					myui.Show(open.Get, func() { show(i) })
 				}
 				if shown == 0 {
