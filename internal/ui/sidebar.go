@@ -301,13 +301,13 @@ func (a *App) desktopSidebar() {
 		// Compact Rhea sidebar top actions with keyboard shortcut chips.
 
 		myui.Column().Style(s.Padding(6, 6, 14, 6), s.Gap(2), s.NoShrink(true)).Children(func() {
-			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, primaryModKeycap()+" N", func() { a.createSession("", "", false) })
-			sidebarActionRow(icSearch, func() string { return a.str().Search }, primaryModKeycap()+" K", a.openSearchPalette)
-			sidebarActionRow(icPull, func() string { return sidePullRequests[a.lang.Get()] }, "", func() {
+			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, func() string { return a.effectiveShortcutKeycaps(shortcutNewSession) }, func() { a.createSession("", "", false) })
+			sidebarActionRow(icSearch, func() string { return a.str().Search }, func() string { return a.effectiveShortcutKeycaps(shortcutSearch) }, a.openSearchPalette)
+			sidebarActionRow(icPull, func() string { return sidePullRequests[a.lang.Get()] }, nil, func() {
 				a.openProjectReviews()
 			})
 			myui.Show(func() bool { return len(a.workspacesByH.Get()[a.chatTargetHost().ID]) == 0 }, func() {
-				sidebarActionRow(icFolderPlus, func() string { return a.str().AddProject }, shiftedShortcut("N"), func() { a.openProjectPicker("", true, false) })
+				sidebarActionRow(icFolderPlus, func() string { return a.str().AddProject }, func() string { return a.effectiveShortcutKeycaps(shortcutAddProject) }, func() { a.openProjectPicker("", true, false) })
 			})
 		})
 		// Unified session feed across all hosts (T3-style: no sidebar host switcher; host management lives in Settings)
@@ -1042,7 +1042,7 @@ func (a *App) resolvedDarkPeek() bool {
 	return a.themeMode.Peek() == ThemeDark
 }
 
-func sidebarActionRow(ic *myui.SVG, label func() string, shortcut string, onClick func()) {
+func sidebarActionRow(ic *myui.SVG, label func() string, shortcut func() string, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 		s.Height(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Gap(8),
@@ -1054,8 +1054,12 @@ func sidebarActionRow(ic *myui.SVG, label func() string, shortcut string, onClic
 			glyph(ic, 14, colBarInk)
 			myui.Text(label).Style(s.FontSize(13), s.When(ic == icPlus, s.FontWeight(s.Medium)), s.TextColor(s.Palette.Text), s.MaxLines(1))
 		})
-		if shortcut != "" {
-			rheaKbd(shortcut, false)
+		if shortcut != nil {
+			myui.DynamicOn(shortcut, func(ks string) {
+				if ks != "" {
+					rheaKbd(ks, false)
+				}
+			})
 		}
 	})
 }

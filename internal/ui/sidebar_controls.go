@@ -51,7 +51,7 @@ func sidebarProjectIcon(p client.SidebarPrefs, ws client.Workspace) {
 }
 
 func (a *App) sidebarControls() {
-	myui.Shortcut(myui.Cmd|myui.Shift, myui.KeyP, func() {
+	a.bindShortcut(shortcutPinSession, func() {
 		key := a.activeKey.Peek()
 		if key.SessionID == "" || a.activeSess.Peek().ParentSessionID != "" {
 			return

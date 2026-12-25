@@ -45,7 +45,10 @@ func TestSettingsCleanupSection(t *testing.T) {
 
 	tt := newUITester(t, app.View, 1180, 1500)
 	defer tt.Close()
-	waitForUI(t, tt, 2*time.Second, "cleanup settings", func() bool { return tt.HasText("8 天") })
+	waitForUI(t, tt, 2*time.Second, "cleanup settings", func() bool {
+		info, ok := tt.AccessNamed("增加天数")
+		return ok && !info.Disabled && tt.HasText("8 天")
+	})
 	settleFrames(tt)
 
 	for _, want := range []string{

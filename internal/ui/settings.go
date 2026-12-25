@@ -1764,13 +1764,6 @@ func (a *App) settingsWorkspacesSection() {
 	a.settingsProjectsSection()
 }
 
-func shiftedShortcut(key string) string {
-	if myui.Cmd == myui.Super {
-		return "⇧ ⌘ " + key
-	}
-	return "Ctrl Shift " + key
-}
-
 func primaryModKeycap() string {
 	if myui.Cmd == myui.Super {
 		return "⌘"
@@ -1782,6 +1775,7 @@ func (a *App) settingsShortcutsSection() {
 	lang := a.lang.Get()
 	cp := stringsFor(lang)
 	mod := primaryModKeycap()
+	shell := a.shellApp()
 
 	myui.Watch(a.enterToSend.Get, func(on, _ bool) {
 		if on != a.lastSavedEnterToSend {
@@ -1794,13 +1788,11 @@ func (a *App) settingsShortcutsSection() {
 		myui.Column().Style(groupCard()).Children(func() {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-				s.Padding(13, 16),
+				s.Padding(13, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 			).Children(func() {
 				myui.Text(cp.EnterToSend).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
 				myui.Switch(a.enterToSend, "").Label(cp.EnterToSend)
 			})
-		})
-		myui.Column().Style(groupCard()).Children(func() {
 			dynamicShortcutRow(cp.Send, func() string {
 				if a.enterToSend.Get() {
 					return "↵"
@@ -1812,20 +1804,194 @@ func (a *App) settingsShortcutsSection() {
 					return mod + " ↵"
 				}
 				return "↵"
-			}, true)
-			shortcutRow(cp.Search, mod+" K", true)
-			shortcutRow(findTitleCopy[lang], mod+" F", true)
-			shortcutRow(cp.NewSession, mod+" N", true)
-			shortcutRow(cp.AddProject, shiftedShortcut("N"), true)
-			shortcutRow([2]string{"置顶当前会话", "Pin active session"}[lang], shiftedShortcut("P"), true)
-			shortcutRow(cp.SidebarToggle, mod+" B", true)
-			shortcutRow(cp.InspectorToggle, mod+" I", true)
-			shortcutRow(splitRightActionCopy[lang], mod+" D", true)
-			shortcutRow(splitBelowActionCopy[lang], shiftedShortcut("D"), true)
-			shortcutRow(splitClosePaneCopy[lang], mod+" W", true)
+			}, false)
+		})
+
+		myui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+				s.Gap(10), s.Padding(0, 4), s.Wrap(true),
+			).Children(func() {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+					myui.Text([2]string{"应用快捷键", "App shortcuts"}[lang]).Style(
+						s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary),
+					)
+					myui.DynamicOn(func() int {
+						return customShortcutCountFromPrefs(shell.appPrefs.Get())
+					}, func(n int) {
+						if n > 0 {
+							badgeText := [2]string{
+								fmt.Sprintf("已自定义 %d 项", n),
+								fmt.Sprintf("%d customized", n),
+							}[lang]
+							rheaPillBadge(badgeText, nil, colTextSecondary, colSurfaceSubtle, colHairline)
+						}
+					})
+				})
+				quietActionPill([2]string{"恢复全部默认", "Reset all"}[lang], false, a.resetAllShortcuts).
+					Disabled(func() bool { return customShortcutCountFromPrefs(shell.appPrefs.Get()) == 0 })
+			})
+
+			myui.Column().Style(groupCard()).Children(func() {
+				for i, spec := range shortcutRegistry {
+					a.customizableShortcutRow(spec, lang, i < len(shortcutRegistry)-1)
+				}
+			})
+		})
+
+		myui.Column().Style(groupCard()).Children(func() {
 			shortcutRow(splitFocusPaneCopy[lang], mod+" 1–9", true)
-			shortcutRow(cp.Settings, mod+" ,", true)
 			shortcutRow([2]string{"允许 / 拒绝待审批操作", "Approve / deny pending request"}[lang], "1 / 2", false)
+		})
+	})
+}
+
+func (a *App) customizableShortcutRow(spec shortcutSpec, lang Lang, divider bool) {
+	shell := a.shellApp()
+	title := spec.Label(lang)
+	bw := float32(0)
+	if divider {
+		bw = 1
+	}
+
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.MinHeight(settingsRowHeight), s.Padding(10, 16), s.Gap(12), s.Wrap(true),
+		s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
+	).Children(func() {
+		myui.OnCleanup(func() {
+			if shell.recordingShortcutID.Peek() == spec.ID {
+				a.stopShortcutRecording()
+			}
+		})
+		myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
+			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+			myui.DynamicOn(func() string {
+				fb := shell.shortcutRecordHint.Get()
+				if fb.ActionID == spec.ID {
+					return fb.Message
+				}
+				return ""
+			}, func(msg string) {
+				if msg != "" {
+					myui.Text(msg).Style(s.FontSize(11.5), s.TextColor(s.Palette.Danger))
+				}
+			})
+		})
+
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			myui.Show(func() bool {
+				return isShortcutCustomized(shell.appPrefs.Get(), spec.ID)
+			}, func() {
+				resetLabel := [2]string{"重置 " + title, "Reset " + title}[lang]
+				myui.Row().Style(
+					s.Height(24), s.Padding(0, 8), s.Radius(rheaRadiusKeycap),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+					s.Cursor(s.CursorPointer), s.NoShrink(true),
+				).Focusable().Role(myui.RoleButton).Label(resetLabel).OnClick(func() {
+					a.resetShortcut(spec.ID)
+				}).Children(func() {
+					myui.Text([2]string{"重置", "Reset"}[lang]).Style(
+						s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true),
+					)
+				})
+			})
+
+			recordLabel := [2]string{title + " 快捷键", title + " shortcut"}[lang]
+			var recBtn myui.Element
+			recBtn = myui.Row().Style(s.Dynamic(func() s.Attr {
+				recording := shell.recordingShortcutID.Get() == spec.ID
+				if recording {
+					return s.Of(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(4),
+						s.MinHeight(28), s.MinWidth(88), s.Padding(4, 10), s.Radius(rheaRadiusControl),
+						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colFocusBorder),
+						s.Cursor(s.CursorPointer), s.NoShrink(true),
+					)
+				}
+				return s.Of(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(4),
+					s.MinHeight(28), s.Padding(4, 8), s.Radius(rheaRadiusControl),
+					s.BorderWidth(1), s.BorderColor(s.Transparent),
+					s.Hover(s.Background(colRowHover), s.BorderColor(colHairline)),
+					s.Pressed(s.Background(colBarPressed)),
+					s.Cursor(s.CursorPointer), s.NoShrink(true),
+				)
+			})).Focusable().Role(myui.RoleButton).Label(recordLabel).OnClick(func() {
+				if shell.recordingShortcutID.Peek() == spec.ID {
+					a.stopShortcutRecording()
+					return
+				}
+				shell.shortcutRecordHint.Set(shortcutRecordFeedback{})
+				shell.recordingShortcutID.Set(spec.ID)
+				recBtn.Focus(myui.FocusOptions{PreventScroll: true})
+			}).OnFocus(func(focused bool) {
+				if !focused && shell.recordingShortcutID.Peek() == spec.ID {
+					a.stopShortcutRecording()
+				}
+			}).OnKey(func(k myui.KeyEvent) bool {
+				if shell.recordingShortcutID.Peek() != spec.ID {
+					return false
+				}
+				if k.Repeat {
+					return true
+				}
+				if k.Key == myui.KeyEscape && k.Mods == 0 {
+					a.stopShortcutRecording()
+					return true
+				}
+				if k.Key == myui.KeyUnknown {
+					return true
+				}
+				candidate := shortcutBinding{Mods: k.Mods, Key: k.Key}
+				if !isValidShortcutBinding(candidate) {
+					shell.shortcutRecordHint.Set(shortcutRecordFeedback{
+						ActionID: spec.ID,
+						Message: [2]string{
+							"请配合修饰键（如 " + primaryModKeycap() + " / Alt）或功能键使用",
+							"Include a modifier key (e.g. " + primaryModKeycap() + " / Alt) or use a function key",
+						}[lang],
+					})
+					return true
+				}
+				if owner, conflict := findShortcutConflict(shell.appPrefs.Peek(), spec.ID, candidate, lang); conflict {
+					shell.shortcutRecordHint.Set(shortcutRecordFeedback{
+						ActionID: spec.ID,
+						Message: [2]string{
+							fmt.Sprintf("已被「%s」占用", owner),
+							fmt.Sprintf("Already used by \"%s\"", owner),
+						}[lang],
+					})
+					return true
+				}
+				a.setShortcutOverride(spec.ID, candidate)
+				a.stopShortcutRecording()
+				return true
+			})
+
+			type recState struct {
+				recording bool
+				keycaps   string
+			}
+			recBtn.Children(func() {
+				myui.DynamicOn(func() recState {
+					return recState{
+						recording: shell.recordingShortcutID.Get() == spec.ID,
+						keycaps:   shortcutKeycaps(effectiveBindingFromPrefs(shell.appPrefs.Get(), spec.ID)),
+					}
+				}, func(st recState) {
+					if st.recording {
+						myui.Text([2]string{"按下快捷键…", "Press keys…"}[lang]).Style(
+							s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colAccentTint), s.NoWrap(true),
+						)
+						return
+					}
+					for _, k := range strings.Fields(st.keycaps) {
+						keycapBadge(k)
+					}
+				})
+			})
 		})
 	})
 }

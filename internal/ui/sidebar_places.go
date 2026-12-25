@@ -893,7 +893,7 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 			}
 		}
 	} else {
-		actions = append(actions, pickerAction{label: sidePin[lang], icon: icPin, shortcut: shiftedShortcut("P"), run: func() { a.placeSession(key, "pinned") }})
+		actions = append(actions, pickerAction{label: sidePin[lang], icon: icPin, shortcut: a.effectiveShortcutKeycapsPeek(shortcutPinSession), run: func() { a.placeSession(key, "pinned") }})
 	}
 	actions = append(actions, a.sessionReadAction(sess, lang))
 	copyText := func(text string) {

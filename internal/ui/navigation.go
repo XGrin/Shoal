@@ -211,6 +211,7 @@ func (a *App) leaveSettings() {
 	if !a.settingsOpen.Peek() {
 		return
 	}
+	a.stopShortcutRecording()
 	a.recordNavigation()
 	a.settingsOpen.Set(false)
 	a.acknowledgeActiveSessionError()
@@ -342,7 +343,7 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 }
 
 func (a *App) navigationButtons() {
-	button := func(icon *myui.SVG, label [2]string, key, systemKey, arrow myui.Key, from, to *[]sidebarRoute) {
+	button := func(icon *myui.SVG, label [2]string, actionID string, systemKey, arrow myui.Key, from, to *[]sidebarRoute) {
 		disabled := func() bool {
 			a.historyRevision.Get()
 			a.sessionsByH.Get()
@@ -361,13 +362,13 @@ func (a *App) navigationButtons() {
 			return true
 		}
 		goThere := func() { a.stepSidebar(from, to) }
-		myui.Shortcut(myui.Cmd, key, goThere)
+		a.bindShortcut(actionID, goThere)
 		myui.Shortcut(0, systemKey, goThere)
 		if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
 			myui.Shortcut(myui.Alt, arrow, goThere)
 		}
 		iconBtn(icon, func() string { return label[a.lang.Get()] }, goThere).Style(s.Width(24), s.Height(24)).Disabled(disabled)
 	}
-	button(icBack, sideBack, myui.KeyBracketLeft, myui.KeyBack, myui.KeyLeft, &a.sidebarBack, &a.sidebarForward)
-	button(icNext, sideForward, myui.KeyBracketRight, myui.KeyForward, myui.KeyRight, &a.sidebarForward, &a.sidebarBack)
+	button(icBack, sideBack, shortcutHistoryBack, myui.KeyBack, myui.KeyLeft, &a.sidebarBack, &a.sidebarForward)
+	button(icNext, sideForward, shortcutHistoryForward, myui.KeyForward, myui.KeyRight, &a.sidebarForward, &a.sidebarBack)
 }
