@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -310,7 +311,7 @@ func TestReplySelectionQuoteVsInlineComment(t *testing.T) {
 	}
 
 	// Commit comment text and click 加入 -> adds commented quote to composer, closes card, and focuses composer.
-	addAnchor := app.quote.selection.Peek().anchor
+	addAnchor := app.quote.selection.Peek().sourceEl
 	tt.Compose("", 0)
 	tt.Type("这里必须先持久化 keep 标记")
 	settleFrames(tt)
@@ -340,7 +341,7 @@ func TestReplySelectionQuoteVsInlineComment(t *testing.T) {
 	waitForUI(t, tt, 2*time.Second, "third selection popover visible", func() bool {
 		return tt.HasText("回复")
 	})
-	enterAnchor := app.quote.selection.Peek().anchor
+	enterAnchor := app.quote.selection.Peek().sourceEl
 	if err := tt.Click("回复"); err != nil {
 		t.Fatalf("click 回复 (3rd): %v", err)
 	}
@@ -1101,5 +1102,122 @@ func TestCodeQuoteMobileReadOnlyHistoryAndNoEntry(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked signal reads on mobile: %v", u)
+	}
+}
+
+func TestReplySelectionPopoverPositionedNearSelectedText(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	sess, _, _, err := mc.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("SessionDetail(%v): %v", key, err)
+	}
+	sess.Draft = ""
+
+	longPara := strings.Repeat("这是一段用于测试自动折行的较长回复文本，确保最后几行位于段落下方。", 6) + "末尾选中目标短语。"
+	headingText := "二级标题用于验证右侧选区与标题浮窗定位精度"
+	app.mountSession(key, sess, []client.Item{
+		{
+			ID:       "pos-u-1",
+			TurnID:   "pt-1",
+			Kind:     client.ItemUserMessage,
+			Markdown: "你好",
+		},
+		{
+			ID:       "pos-a-1",
+			TurnID:   "pt-1",
+			Kind:     client.ItemAssistantMessage,
+			Markdown: "## " + headingText + "\n\n" + longPara + "\n\n直接说需求就行。",
+		},
+	}, nil, false)
+
+	tt := newUITester(t, app.View, 1280, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	assertPopoverNear := func(name string, from, to myui.Point, lineTop, maxDX float32) {
+		t.Helper()
+		tt.Drag(from, to)
+		waitForUI(t, tt, 2*time.Second, "selection popover visible for "+name, func() bool {
+			return tt.HasText("引用") && tt.HasText("回复")
+		})
+		settleFrames(tt)
+		quoteBtn, okQ := tt.AccessByRole(myui.RoleButton, "引用")
+		replyBtn, okR := tt.AccessByRole(myui.RoleButton, "回复")
+		if !okQ || !okR {
+			t.Fatalf("%s: expected 引用 and 回复 buttons, got okQ=%v okR=%v", name, okQ, okR)
+		}
+		popCenterX := (quoteBtn.Bounds.X + replyBtn.Bounds.X + replyBtn.Bounds.W) / 2
+		selCenterX := (from.X + to.X) / 2
+		if dx := float32(math.Abs(float64(popCenterX - selCenterX))); dx > maxDX {
+			t.Fatalf("%s: popover too far horizontally: popCenterX=%.1f selCenterX=%.1f dx=%.1f (max %.1f)",
+				name, popCenterX, selCenterX, dx, maxDX)
+		}
+		popBottom := max(quoteBtn.Bounds.Y+quoteBtn.Bounds.H, replyBtn.Bounds.Y+replyBtn.Bounds.H)
+		if gap := lineTop - popBottom; gap < -4 || gap > 30 {
+			t.Fatalf("%s: popover too far vertically from selected line: popBottom=%.1f lineTop=%.1f gap=%.1f",
+				name, popBottom, lineTop, gap)
+		}
+	}
+
+	// 1. Short prefix ("直接说") at the left edge of a wide full-width paragraph.
+	paraRect, ok := tt.Find("直接说需求就行。")
+	if !ok {
+		t.Fatalf("could not find short paragraph; texts=%v", tt.Texts())
+	}
+	if paraRect.W < 400 {
+		t.Fatalf("expected wide paragraph container for regression test, got W=%v", paraRect.W)
+	}
+	assertPopoverNear(
+		"left prefix",
+		myui.Point{X: paraRect.X + 2, Y: paraRect.Y + paraRect.H/2},
+		myui.Point{X: paraRect.X + 46, Y: paraRect.Y + paraRect.H/2},
+		paraRect.Y,
+		40,
+	)
+
+	// 2. Right half of a wide paragraph (regression guard against Element.Shown() coordinate mismatch).
+	longRect, ok := tt.Find(longPara)
+	if !ok {
+		t.Fatalf("could not find long paragraph; texts=%v", tt.Texts())
+	}
+	if longRect.H < 60 {
+		t.Fatalf("expected wrapped multi-line paragraph, got H=%v", longRect.H)
+	}
+	assertPopoverNear(
+		"right half line 1",
+		myui.Point{X: longRect.X + longRect.W - 200, Y: longRect.Y + 10},
+		myui.Point{X: longRect.X + longRect.W - 80, Y: longRect.Y + 10},
+		longRect.Y,
+		40,
+	)
+
+	// 3. Lower wrapped line of the multi-line paragraph -> popover sits directly above that line.
+	bottomY := longRect.Y + longRect.H - 8
+	bottomLineTop := longRect.Y + longRect.H - paraRect.H
+	assertPopoverNear(
+		"bottom wrapped line",
+		myui.Point{X: longRect.X + 4, Y: bottomY},
+		myui.Point{X: longRect.X + 120, Y: bottomY},
+		bottomLineTop,
+		40,
+	)
+
+	// 4. Right side of a Markdown heading -> scales cleanly with heading font height.
+	headRect, ok := tt.Find(headingText)
+	if !ok {
+		t.Fatalf("could not find heading; texts=%v", tt.Texts())
+	}
+	assertPopoverNear(
+		"heading right side",
+		myui.Point{X: headRect.X + 240, Y: headRect.Y + headRect.H/2},
+		myui.Point{X: headRect.X + 360, Y: headRect.Y + headRect.H/2},
+		headRect.Y,
+		40,
+	)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
 	}
 }

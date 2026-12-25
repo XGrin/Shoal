@@ -18,25 +18,35 @@ import (
 )
 
 type panelFilesState struct {
-	pending          *myui.Signal[fileTarget]
-	position         *myui.Signal[editor.Pos]
-	curDir           *myui.Signal[string]
-	entries          *myui.Signal[[]protocol.Change]
-	selected         *myui.Signal[string]
-	fileContent      *myui.Signal[string]
-	loadingDir       *myui.Signal[bool]
-	loadingFile      *myui.Signal[bool]
-	listHidden       *myui.Signal[bool]
-	wrap             *myui.Signal[bool]
-	preview          *editor.State
-	dirErr           *myui.Signal[string]
-	fileErr          *myui.Signal[string]
-	dirSeq           uint64
-	fileSeq          uint64
-	pendingSeq       uint64
-	pendingHighlight [2]int // 1-based inclusive [start, end]
-	cancelHighlight  func()
-	loadedOnce       bool
+	pending         *myui.Signal[fileTarget]
+	position        *myui.Signal[editor.Pos]
+	curDir          *myui.Signal[string]
+	entries         *myui.Signal[[]protocol.Change]
+	selected        *myui.Signal[string]
+	fileContent     *myui.Signal[string]
+	loadingDir      *myui.Signal[bool]
+	loadingFile     *myui.Signal[bool]
+	listHidden      *myui.Signal[bool]
+	wrap            *myui.Signal[bool]
+	preview         *editor.State
+	dirErr          *myui.Signal[string]
+	fileErr         *myui.Signal[string]
+	dirSeq          uint64
+	fileSeq         uint64
+	pendingSeq      uint64
+	viewGen         uint64
+	highlightGen    uint64
+	activeHighlight fileLineHighlight
+	cancelHighlight func()
+	loadedOnce      bool
+}
+
+type fileLineHighlight struct {
+	rel       string
+	startLine int // 1-based inclusive
+	endLine   int // 1-based inclusive
+	gen       uint64
+	started   bool
 }
 
 func newPanelFilesState() *panelFilesState {
@@ -259,41 +269,68 @@ func fileQuoteActionLabel(qsel editorQuoteSelection, lang Lang) string {
 	return fmt.Sprintf(fileQuoteSingleLineFmt[lang], qsel.startLine)
 }
 
-func fileQuoteToolbarLabel(qsel editorQuoteSelection, lang Lang) string {
-	if qsel.endLine > qsel.startLine {
-		return fmt.Sprintf(fileQuoteToolbarRangeFmt[lang], qsel.startLine, qsel.endLine)
-	}
-	return fmt.Sprintf(fileQuoteToolbarLineFmt[lang], qsel.startLine)
-}
-
-func applyPreviewLineHighlight(ctx *myui.Context, fs *panelFilesState, preview *editor.State, startLine, endLine int) {
+func clearPreviewHighlight(fs *panelFilesState) {
 	if fs.cancelHighlight != nil {
 		fs.cancelHighlight()
 		fs.cancelHighlight = nil
 	}
-	if preview == nil || preview.Buffer == nil || startLine <= 0 {
+	fs.activeHighlight = fileLineHighlight{}
+}
+
+func armPreviewHighlight(fs *panelFilesState, rel string, startLine, endLine int) {
+	if fs.cancelHighlight != nil {
+		fs.cancelHighlight()
+		fs.cancelHighlight = nil
+	}
+	if rel == "" || startLine <= 0 {
+		fs.activeHighlight = fileLineHighlight{}
+		return
+	}
+	if endLine < startLine {
+		endLine = startLine
+	}
+	fs.highlightGen++
+	fs.activeHighlight = fileLineHighlight{
+		rel:       rel,
+		startLine: startLine,
+		endLine:   endLine,
+		gen:       fs.highlightGen,
+	}
+}
+
+func syncPreviewHighlight(ctx *myui.Context, fs *panelFilesState, preview *editor.State, rel string) {
+	hl := fs.activeHighlight
+	if hl.gen == 0 || hl.rel != rel || hl.startLine <= 0 || preview == nil || preview.Buffer == nil {
 		return
 	}
 	n := preview.Buffer.LineCount()
 	if n == 0 {
 		return
 	}
-	first := max(0, min(startLine-1, n-1))
-	last := max(first, min(max(startLine, endLine)-1, n-1))
+	first := max(0, min(hl.startLine-1, n-1))
+	last := max(first, min(max(hl.startLine, hl.endLine)-1, n-1))
 	preview.LineBackgrounds = []editor.LineBackground{{
 		First: first,
 		Last:  last,
 		Color: colFindCurrentBg,
 	}}
 	preview.Refresh()
-	if ctx != nil {
-		fs.cancelHighlight = ctx.After(quoteJumpHighlightDuration, func() {
-			fs.cancelHighlight = nil
-			if fs.preview == preview {
-				preview.LineBackgrounds = nil
-				preview.Refresh()
-			}
-		})
+	if !hl.started {
+		fs.activeHighlight.started = true
+		if ctx != nil {
+			gen := hl.gen
+			fs.cancelHighlight = ctx.After(quoteJumpHighlightDuration, func() {
+				fs.cancelHighlight = nil
+				if fs.activeHighlight.gen != gen {
+					return
+				}
+				fs.activeHighlight = fileLineHighlight{}
+				if fs.preview != nil {
+					fs.preview.LineBackgrounds = nil
+					fs.preview.Refresh()
+				}
+			})
+		}
 	}
 }
 
@@ -372,8 +409,8 @@ func (p *workspacePanel) openFileQuotePopup(preview *editor.State, filePath stri
 					header:      func() string { return headerText },
 					headerMono:  true,
 					headerIcon:  icCode,
-					placeholder: func() string { return fileQuoteNotePlaceholder[lang] },
-					inputLabel:  func() string { return fileQuoteNoteInputLabel[lang] },
+					placeholder: func() string { return quoteCommentPlaceholder[lang] },
+					inputLabel:  func() string { return quoteCommentInputLabel[lang] },
 					onClose:     closePopup,
 					showClose:   true,
 					onAdd:       submitAdd,
@@ -398,11 +435,11 @@ func (p *workspacePanel) openFileQuotePopup(preview *editor.State, filePath stri
 						myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
 					})
 				}
-				actionBtn(icQuote, fileQuoteActionLabel(qsel, lang), func() {
+				actionBtn(icQuote, quoteActionCopy[lang], func() {
 					submitAdd("")
 				})
 				myui.Box().Style(s.Width(1), s.Height(16), s.Background(colHairline), s.Margin(0, 1), s.NoShrink(true))
-				actionBtn(icPencil, fileQuoteNoteActionCopy[lang], func() {
+				actionBtn(icPencil, quoteCommentActionCopy[lang], func() {
 					commenting.Set(true)
 				})
 			})
@@ -460,7 +497,7 @@ func (p *workspacePanel) bindFilePreviewQuotes(fs *panelFilesState, preview *edi
 		m.Item(fileQuoteActionLabel(qsel, lang)).OnClick(func() {
 			p.quoteFileSelection(filePath, qsel, "")
 		})
-		m.Item(fileQuoteNoteActionCopy[lang] + "…").OnClick(func() {
+		m.Item(quoteCommentActionCopy[lang] + "…").OnClick(func() {
 			p.openFileQuotePopup(preview, filePath, qsel, true)
 		})
 	}
@@ -529,6 +566,9 @@ func (p *workspacePanel) filesView() {
 
 	loadFile := func(file fileTarget) {
 		rel := file.rel
+		if file.endLine == 0 {
+			clearPreviewHighlight(fs)
+		}
 		fs.position.Set(file.pos)
 		fs.fileSeq++
 		seq := fs.fileSeq
@@ -566,24 +606,28 @@ func (p *workspacePanel) filesView() {
 		}
 		fs.pending.Set(fileTarget{})
 		fs.loadedOnce = true
+		if file.endLine > 0 {
+			armPreviewHighlight(fs, rel, file.pos.Line+1, file.endLine)
+		} else {
+			clearPreviewHighlight(fs)
+		}
 		// For quote jump-backs (endLine > 0) to the already-open file, jump and
-		// highlight in place without forcing an extra Engine read round-trip.
+		// highlight without forcing an extra Engine read round-trip. When the panel
+		// just expanded from collapsed or switched back from another tab, fs.preview
+		// is nil until renderPreview mounts and applies fs.activeHighlight.
 		// Regular file links (endLine == 0) always reload so edits made after the
 		// file was opened become visible.
-		if file.endLine > 0 && fs.selected.Peek() == rel && !fs.loadingFile.Peek() && fs.fileErr.Peek() == "" && fs.preview != nil {
+		if file.endLine > 0 && fs.selected.Peek() == rel && !fs.loadingFile.Peek() && fs.fileErr.Peek() == "" {
 			fs.position.Set(file.pos)
-			pos := file.pos
-			if fs.preview.Buffer != nil && fs.preview.Buffer.LineCount() > 0 {
-				pos.Line = min(pos.Line, fs.preview.Buffer.LineCount()-1)
+			if fs.preview != nil {
+				pos := file.pos
+				if fs.preview.Buffer != nil && fs.preview.Buffer.LineCount() > 0 {
+					pos.Line = min(pos.Line, fs.preview.Buffer.LineCount()-1)
+				}
+				fs.preview.GoTo(pos)
+				syncPreviewHighlight(p.ctx, fs, fs.preview, rel)
 			}
-			fs.preview.GoTo(pos)
-			applyPreviewLineHighlight(p.ctx, fs, fs.preview, file.pos.Line+1, file.endLine)
 			return
-		}
-		if file.endLine > 0 {
-			fs.pendingHighlight = [2]int{file.pos.Line + 1, file.endLine}
-		} else {
-			fs.pendingHighlight = [2]int{}
 		}
 		dir := path.Dir(rel)
 		if dir == "." {
@@ -592,10 +636,11 @@ func (p *workspacePanel) filesView() {
 		loadDir(dir)
 		loadFile(file)
 	})
+	fs.viewGen++
+	viewGen := fs.viewGen
 	myui.OnCleanup(func() {
-		if fs.cancelHighlight != nil {
-			fs.cancelHighlight()
-			fs.cancelHighlight = nil
+		if fs.viewGen == viewGen {
+			clearPreviewHighlight(fs)
 		}
 	})
 	if !fs.loadedOnce {
@@ -765,10 +810,12 @@ func (p *workspacePanel) filesView() {
 					preview.SoftWrap = fs.wrap.Peek()
 					p.bindFilePreviewQuotes(fs, preview, sel)
 					fs.preview = preview
-					if hl := fs.pendingHighlight; hl[0] > 0 {
-						fs.pendingHighlight = [2]int{}
-						applyPreviewLineHighlight(p.ctx, fs, preview, hl[0], hl[1])
-					}
+					myui.OnCleanup(func() {
+						if fs.preview == preview {
+							fs.preview = nil
+						}
+					})
+					syncPreviewHighlight(p.ctx, fs, preview, sel)
 				}
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 					s.Height(36), s.Padding(0, 8), s.Gap(6), s.NoShrink(true),
@@ -788,35 +835,6 @@ func (p *workspacePanel) filesView() {
 						}
 						glyph(icFile, 14, colTextSecondary)
 						myui.Text(sel).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
-						if preview != nil {
-							myui.Dynamic(func() {
-								if p.isMobileViewport() {
-									return
-								}
-								qsel, ok := extractEditorQuoteSelection(preview, false)
-								if !ok {
-									return
-								}
-								disabled := p.focusedConversation().activeSessionProjectRemoved()
-								label := fileQuoteToolbarLabel(qsel, p.panelTarget.lang)
-								btn := myui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-									s.Height(compactControl), s.Padding(0, 8), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
-									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-									s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-									s.Cursor(s.CursorPointer),
-								).Disabled(disabled).Focusable().Role(myui.RoleButton).Label(label).Tooltip(fileQuoteActionLabel(qsel, p.panelTarget.lang)).OnClick(func() {
-									if preview.PopupShown() {
-										preview.ClosePopup()
-									}
-									p.quoteFileSelection(sel, qsel, "")
-								})
-								btn.Children(func() {
-									myui.Text(label).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
-								})
-							})
-						}
 					})
 					refreshFile()
 					// Refresh keeps the open document's place; rebuilding would jump back to the linked line.

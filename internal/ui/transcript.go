@@ -780,11 +780,12 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				wrap.Children(func() {
 					myui.DynamicOn(a.shellApp().mdRevision.Get, func(_ int) {
 						var revealed myui.Reader[bool]
-						myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
+						mdCol := myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0))
+						mdCol.Children(func() {
 							md := markdown.Stream(r.text, r.done, a.chatMarkdownOpts())
 							a.attachFindHighlight(md.Element, r.id)
 							a.attachQuoteHighlight(md.Element, r.id)
-							a.attachQuoteSelection(md.Element, r.id)
+							a.attachQuoteSelection(mdCol, md.Element, r.id)
 							revealed = md.Revealed()
 						})
 						a.renderMessageActionStrip(r, false, hovered, revealed, mode)

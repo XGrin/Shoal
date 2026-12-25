@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,6 +273,7 @@ const quoteJumpHighlightDuration = 2400 * time.Millisecond
 var (
 	quoteActionCopy               = [2]string{"引用", "Quote"}
 	quoteReplyActionCopy          = [2]string{"回复", "Reply"}
+	quoteCommentActionCopy        = [2]string{"评论", "Comment"}
 	quoteCommentPlaceholder       = [2]string{"写评论…", "Write a comment…"}
 	quoteCommentInputLabel        = [2]string{"评论内容", "Comment"}
 	quoteCommentAddCopy           = [2]string{"加入", "Add"}
@@ -302,19 +304,17 @@ var (
 	fileQuoteLinesFmt        = [2]string{"在对话中引用第 %d–%d 行", "Quote lines %d–%d in chat"}
 	fileQuoteSingleLineFmt   = [2]string{"在对话中引用第 %d 行", "Quote line %d in chat"}
 	fileQuoteSelectionCopy   = [2]string{"引用选中的内容", "Quote selection"}
-	fileQuoteToolbarRangeFmt = [2]string{"引用 L%d–%d", "Quote L%d–%d"}
-	fileQuoteToolbarLineFmt  = [2]string{"引用 L%d", "Quote L%d"}
-	fileQuoteNoteActionCopy  = [2]string{"写备注", "Add note"}
 	fileQuoteNotePlaceholder = [2]string{"写备注…", "Write a note…"}
 	fileQuoteNoteInputLabel  = [2]string{"备注内容", "Note"}
 	diffQuoteDirectTipCopy   = [2]string{"在对话中引用选中的行", "Quote selected lines in chat"}
 )
 
 type activeQuoteSelection struct {
-	gen    uint64
-	rowID  string
-	text   string
-	anchor myui.Element
+	gen      uint64
+	rowID    string
+	text     string
+	anchor   myui.Element
+	sourceEl myui.Element // underlying focusable text element of the selection
 }
 
 type quoteJumpHighlight struct {
@@ -983,10 +983,132 @@ type quoteSelectionSnap struct {
 	selecting bool
 	key       string
 	text      string
-	anchor    myui.Element
+	first     myui.SelectedText
 }
 
-func (a *App) attachQuoteSelection(mdEl myui.Element, rowID string) {
+// selectionAnchorRect computes an approximate bounding box of the selected runes
+// in container's coordinate space so the floating quote/reply popover anchors
+// directly to the selected phrase rather than the full-width paragraph block.
+// It shapes the paragraph text with the chat theme's body/code metrics (single-style
+// approximation) and snapshots the rect when the selection is committed.
+func (a *App) selectionAnchorRect(container myui.Element, part myui.SelectedText) (myui.Rect, bool) {
+	colRect := container.LayoutBounds()
+	elRect := part.Element.LayoutBounds()
+	if colRect.W <= 0 || elRect.W <= 0 || elRect.H <= 0 {
+		return myui.Rect{}, false
+	}
+	baseX := elRect.X - colRect.X
+	baseY := elRect.Y - colRect.Y
+	if a.ctx == nil || part.Text == "" || part.End <= part.Start {
+		return myui.Rect{X: baseX, Y: baseY, W: elRect.W, H: elRect.H}, true
+	}
+
+	fontSize := baseFontSize()
+	lineHeight := float32(1.48)
+	codeSize := float32(0.85)
+	codeLineHeight := float32(1.38)
+	var font, codeFont string
+	wrapCode := false
+	if shell := a.shellApp(); shell != nil {
+		wrapCode = shell.mdOpts.WrapCode
+		if th := shell.mdOpts.Theme; th != nil {
+			if th.FontSize > 0 {
+				fontSize = th.FontSize
+			}
+			if th.LineHeight > 0 {
+				lineHeight = th.LineHeight
+			}
+			if th.CodeSize > 0 {
+				codeSize = th.CodeSize
+			}
+			if th.CodeLineHeight > 0 {
+				codeLineHeight = th.CodeLineHeight
+			}
+			font = th.Font
+			codeFont = th.CodeFont
+		}
+	}
+
+	bodyAttrs := s.Of(s.FontSize(fontSize), s.LineHeight(lineHeight))
+	if font != "" {
+		bodyAttrs = s.Of(bodyAttrs, s.Font(font))
+	}
+	lay := a.ctx.ShapeText(part.Text, bodyAttrs, elRect.W)
+	if strings.Contains(part.Text, "\n") {
+		if codeFont == "" {
+			codeFont = "monospace"
+		}
+		codeAttrs := s.Of(s.Font(codeFont), s.FontSize(fontSize*codeSize), s.LineHeight(codeLineHeight))
+		codeW := float32(0)
+		if wrapCode {
+			codeW = elRect.W
+		}
+		if codeLay := a.ctx.ShapeText(part.Text, codeAttrs, codeW); codeLay != nil &&
+			(lay == nil || math.Abs(float64(codeLay.Height-elRect.H)) < math.Abs(float64(lay.Height-elRect.H))) {
+			lay = codeLay
+		}
+	}
+	if lay == nil || len(lay.Runes) == 0 {
+		return myui.Rect{X: baseX, Y: baseY, W: elRect.W, H: elRect.H}, true
+	}
+	start := max(0, min(part.Start, len(lay.Runes)))
+	end := max(start, min(part.End, len(lay.Runes)))
+	rects := lay.Selection(start, end)
+	if len(rects) == 0 {
+		return myui.Rect{X: baseX, Y: baseY, W: elRect.W, H: elRect.H}, true
+	}
+	r0 := rects[0]
+	for _, r := range rects {
+		if r.W > 0.5 {
+			r0 = r
+			break
+		}
+	}
+	lastR := rects[len(rects)-1]
+	rx, ry, rw := r0.X, r0.Y, r0.W
+	rh := max(r0.H, (lastR.Y+lastR.H)-r0.Y)
+	if lay.Height > 0 {
+		yScale := elRect.H / lay.Height
+		if yScale < 0.95 || yScale > 1.05 {
+			ry *= yScale
+			rh *= yScale
+			if len(lay.Lines) == 1 {
+				rx *= yScale
+				rw *= yScale
+			}
+		}
+	}
+	rx = min(max(rx, 0), max(elRect.W-1, 0))
+	ry = min(max(ry, 0), max(elRect.H-1, 0))
+	rw = max(min(rw, elRect.W-rx), 1)
+	rh = max(min(rh, elRect.H-ry), 1)
+	out := myui.Rect{X: baseX + rx, Y: baseY + ry, W: rw, H: rh}
+	if shown := part.Element.Shown(); !shown.Empty() {
+		// Element.Shown() returns the visible clip rectangle relative to part.Element's own box.
+		visMinX := baseX + shown.X
+		visMaxX := baseX + shown.X + shown.W
+		left := max(out.X, visMinX)
+		right := min(out.X+out.W, visMaxX)
+		if right > left {
+			out.X = left
+			out.W = right - left
+		} else {
+			out.X = min(max(out.X, visMinX), max(visMaxX-1, visMinX))
+			out.W = 1
+		}
+	}
+	return out, true
+}
+
+func (a *App) attachQuoteSelection(container, mdEl myui.Element, rowID string) {
+	anchorRect := myui.NewSignal(myui.Rect{W: 1, H: 1})
+	anchorBox := myui.Box().IgnoreInput(true).AccessHidden(true).Style(
+		s.Position(s.Absolute),
+		s.Left(func() float32 { return anchorRect.Get().X }),
+		s.Top(func() float32 { return anchorRect.Get().Y }),
+		s.Width(func() float32 { return anchorRect.Get().W }),
+		s.Height(func() float32 { return anchorRect.Get().H }),
+	)
 	watchReady := false
 	myui.Watch(func() quoteSelectionSnap {
 		selecting := mdEl.Selecting()
@@ -1005,7 +1127,7 @@ func (a *App) attachQuoteSelection(mdEl myui.Element, rowID string) {
 			selecting: selecting,
 			key:       key,
 			text:      text,
-			anchor:    first.Element,
+			first:     first,
 		}
 	}, func(cur, prev quoteSelectionSnap) {
 		if !watchReady {
@@ -1023,13 +1145,19 @@ func (a *App) attachQuoteSelection(mdEl myui.Element, rowID string) {
 			return
 		}
 		if cur.key != prev.key || prev.selecting {
+			anchor := cur.first.Element
+			if rect, ok := a.selectionAnchorRect(container, cur.first); ok {
+				anchorRect.Set(rect)
+				anchor = anchorBox
+			}
 			a.quote.nextSelGen++
 			a.quote.replying.Set(false)
 			a.quote.selection.Set(activeQuoteSelection{
-				gen:    a.quote.nextSelGen,
-				rowID:  rowID,
-				text:   cur.text,
-				anchor: cur.anchor,
+				gen:      a.quote.nextSelGen,
+				rowID:    rowID,
+				text:     cur.text,
+				anchor:   anchor,
+				sourceEl: cur.first.Element,
 			})
 		}
 	})
@@ -1337,7 +1465,7 @@ func (a *App) quoteSelectionPopover() {
 					})
 				})
 			})
-		}, myui.Placement{Side: myui.SideTop, Align: s.Center, Offset: 8})
+		}, myui.Placement{Side: myui.SideTop, Align: s.Center, Offset: 6})
 	})
 }
 
