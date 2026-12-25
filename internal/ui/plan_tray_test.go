@@ -589,14 +589,46 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 		t.Fatal("expected blue spinner pixels in expanded in_progress step row while SessionWaitingSubagents")
 	}
 
+	// Transitioning from running (SessionWaitingSubagents) -> SessionIdle auto-collapses the
+	// unfinished tray; verify it collapses, then re-expand and sample the refreshed icon rects
+	// rather than stale pre-collapse coordinates (which would fall on underlying content).
 	s = app.activeSess.Peek()
 	s.State = client.SessionIdle
 	app.setActiveSession(s)
 	settleFrames(tt)
-	if n := countSpinnerBluePixels(tt.Image(), headerIconRect); n != 0 {
+	if tt.HasText("Analyze parser") {
+		t.Fatal("expected expanded plan panel to auto-collapse when SessionIdle")
+	}
+	if err := tt.Click("Tasks 1/3"); err != nil {
+		t.Fatalf("re-expand idle plan panel: %v", err)
+	}
+	settleFrames(tt)
+	idleHeaderRect, ok := tt.Find("Tasks 1/3 stopped")
+	if !ok {
+		t.Fatalf("missing re-expanded idle plan header 'Tasks 1/3 stopped', texts=%v", tt.Texts())
+	}
+	idleFirstStepRect, ok := tt.Find("Analyze parser")
+	if !ok {
+		t.Fatal("missing first expanded plan step when SessionIdle")
+	}
+	idleLastStepRect, ok := tt.Find("Add tests")
+	if !ok {
+		t.Fatal("missing last expanded plan step when SessionIdle")
+	}
+	idleHeaderIconRect := myui.Rect{X: idleHeaderRect.X, Y: idleHeaderRect.Y, W: 16, H: idleHeaderRect.H}
+	idleStepIconRect := myui.Rect{
+		X: idleHeaderRect.X,
+		Y: idleFirstStepRect.Y,
+		W: 16,
+		H: (idleLastStepRect.Y + idleLastStepRect.H) - idleFirstStepRect.Y,
+	}
+	if idleStepIconRect.X+idleStepIconRect.W > idleFirstStepRect.X-2 {
+		t.Fatalf("idleStepIconRect %+v encroaches on step text %+v", idleStepIconRect, idleFirstStepRect)
+	}
+	if n := countSpinnerBluePixels(tt.Image(), idleHeaderIconRect); n != 0 {
 		t.Fatalf("expected zero spinner pixels in expanded plan header when SessionIdle, got %d", n)
 	}
-	if n := countSpinnerBluePixels(tt.Image(), stepIconRect); n != 0 {
+	if n := countSpinnerBluePixels(tt.Image(), idleStepIconRect); n != 0 {
 		t.Fatalf("expected zero spinner pixels in expanded step row when SessionIdle, got %d", n)
 	}
 
