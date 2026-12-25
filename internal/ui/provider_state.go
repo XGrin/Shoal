@@ -37,6 +37,72 @@ func newProviderConfigUI() providerConfigUI {
 	}
 }
 
+type agentGroup struct {
+	spec   providerSpec
+	models []client.ModelInfo
+}
+
+func collectAgentGroups(h client.Host, prefs client.AgentPrefs) []agentGroup {
+	var groups []agentGroup
+	for _, spec := range supportedProvidersCatalog {
+		if !prefs.IsProviderEnabled(spec.provider) {
+			continue
+		}
+		cap := h.Capability(spec.provider)
+		if !cap.Available {
+			continue
+		}
+		enabled := prefs.EnabledModels(cap)
+		if len(enabled) > 0 {
+			groups = append(groups, agentGroup{spec: spec, models: enabled})
+		}
+	}
+	return groups
+}
+
+// providerReady reports whether cap is an enabled, available provider that can run on its host.
+// An empty model catalog (e.g., when model/list probing failed) does not mean the agent is
+// unavailable, so a provider with no known models still counts as ready, matching the selection
+// rule shared with syncDefaultProviderForHost.
+func providerReady(cap client.ProviderCapability, prefs client.AgentPrefs) bool {
+	if !cap.Available || !prefs.IsProviderEnabled(cap.Provider) {
+		return false
+	}
+	return len(prefs.EnabledModels(cap)) > 0 || len(prefs.ModelsFor(cap)) == 0
+}
+
+func hostHasReadyAgent(h client.Host, prefs client.AgentPrefs) bool {
+	for _, spec := range supportedProvidersCatalog {
+		if providerReady(h.Capability(spec.provider), prefs) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) hostHasReadyAgentPeek(hostID string) bool {
+	h := a.hostByIDPeek(hostID)
+	return hostHasReadyAgent(h, a.agentsForHostPeek(h.ID))
+}
+
+func (a *App) chatTargetHostHasReadyAgentPeek() bool {
+	h := a.chatTargetHostPeek()
+	return hostHasReadyAgent(h, a.agentsForHostPeek(h.ID))
+}
+
+func (a *App) openAgentSettings(mode layoutMode) {
+	if a.lane != nil {
+		a.lane.shell.openAgentSettings(mode)
+		return
+	}
+	if mode == layoutMobile {
+		a.settingsSection.Set(settingsSecProviders)
+		a.mobileSettings.Set(true)
+		return
+	}
+	a.visitSettings(settingsSecProviders)
+}
+
 func (a *App) syncDefaultProviderForHost(h client.Host) {
 	if len(h.Providers) == 0 {
 		return
@@ -50,31 +116,26 @@ func (a *App) syncDefaultProviderForHost(h client.Host) {
 	// When no provider is locked in yet (or the current draft is empty), prefer the user's configured default agent.
 	if a.activeKey.Peek().SessionID == "" && prefProv != "" {
 		for _, p := range h.Providers {
-			if p.Provider == prefProv && p.Available && prefs.IsProviderEnabled(p.Provider) {
+			if p.Provider == prefProv && providerReady(p, prefs) {
 				enabled := prefs.EnabledModels(p)
-				if len(enabled) > 0 || len(p.ModelCatalog) == 0 {
-					selected = p
-					model = enabled.DefaultID()
-					if p.Provider == cur && slices.ContainsFunc(enabled, func(m client.ModelInfo) bool { return m.ID == curMdl }) {
-						model = curMdl
-					}
-					break
+				selected = p
+				model = enabled.DefaultID()
+				if p.Provider == cur && slices.ContainsFunc(enabled, func(m client.ModelInfo) bool { return m.ID == curMdl }) {
+					model = curMdl
 				}
+				break
 			}
 		}
 	}
 	if selected.Provider == "" {
 		for _, p := range h.Providers {
-			if !p.Available || !prefs.IsProviderEnabled(p.Provider) {
+			if !providerReady(p, prefs) {
 				continue
 			}
 			if selected.Provider != "" && p.Provider != cur {
 				continue
 			}
 			enabled := prefs.EnabledModels(p)
-			if len(enabled) == 0 && len(p.ModelCatalog) > 0 {
-				continue
-			}
 			selected = p
 			model = enabled.DefaultID()
 			if p.Provider == cur {

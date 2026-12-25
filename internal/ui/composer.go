@@ -127,6 +127,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
 						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2))
 					})
+					a.composerAgentReadinessNotice(mode)
 					a.planExpandedPanel(planSt, mode)
 					expanded := myui.NewSignal(centered)
 					// Both controls remain mounted while the field opens, preserving the IME and selection.
@@ -496,6 +497,56 @@ func (a *App) composerPillRow(mode layoutMode, metrics *composerDockMetrics, sub
 			myui.Show(planPillVisible, func() {
 				a.planCollapsedPill(planSt, subagentSt.open)
 			})
+		})
+	})
+}
+
+// composerAgentReadinessNotice renders a quiet Rhea-Neutral inline prompt when the target
+// host is connected but has no enabled, available coding agent with an enabled model.
+func (a *App) composerAgentReadinessNotice(mode layoutMode) {
+	showNotice := func() bool {
+		if a.activeSessionProjectRemoved() {
+			return false
+		}
+		h := a.chatTargetHost()
+		return h.ID != "" && h.ConnState == client.ConnConnected && !hostHasReadyAgent(h, a.agentsForHost(h.ID))
+	}
+	myui.Show(showNotice, func() {
+		myui.Dynamic(func() {
+			a.agentReadinessNotice(a.chatTargetHost(), a.str(), mode, false)
+		})
+	})
+}
+
+func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, centeredMaxWidth bool) {
+	msg := cp.NoReadyAgent
+	if name := strings.TrimSpace(h.Name); name != "" {
+		msg = fmt.Sprintf(cp.NoReadyAgentOnHostFmt, name)
+	}
+	barStyle := s.Of(
+		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Gap(10), s.Wrap(true), s.Padding(7, 12), s.Radius(rheaRadiusField),
+		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+	)
+	if centeredMaxWidth {
+		barStyle = s.Of(barStyle, s.MaxWidth(420), s.Margin(8, 0, 0, 0))
+	}
+	myui.Row().Style(barStyle).Children(func() {
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1),
+		).Children(func() {
+			glyph(icInfo, 14, colTextTertiary)
+			myui.Text(msg).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(2))
+		})
+		btn := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+			s.Height(pickerDimension(26, 36)), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.NoShrink(true),
+			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+		).Focusable().Role(myui.RoleButton).Label(cp.OpenAgentSettings).
+			OnClick(func() { a.openAgentSettings(mode) })
+		btn.Children(func() {
+			myui.Text(cp.OpenAgentSettings).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
 		})
 	})
 }
@@ -1013,27 +1064,6 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 	adaptivePicker(anchor, a.modelMenuOpen, [2]string{"选择模型", "Choose model"}[a.lang.Peek()], sheetModels, func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.Width(316), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
 
-		type agentGroup struct {
-			spec   providerSpec
-			models []client.ModelInfo
-		}
-		collectGroups := func(h client.Host, prefs client.AgentPrefs) []agentGroup {
-			var groups []agentGroup
-			for _, spec := range supportedProvidersCatalog {
-				if !prefs.IsProviderEnabled(spec.provider) {
-					continue
-				}
-				cap := h.Capability(spec.provider)
-				if !cap.Available {
-					continue
-				}
-				enabled := prefs.EnabledModels(cap)
-				if len(enabled) > 0 {
-					groups = append(groups, agentGroup{spec: spec, models: enabled})
-				}
-			}
-			return groups
-		}
 		resolveTab := func(tab string, groups []agentGroup) string {
 			if tab == "favorites" {
 				return "favorites"
@@ -1054,7 +1084,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 			h := a.chatTargetHost()
 			prefs := a.agentsForHost(h.ID)
 			cp := a.str()
-			groups := collectGroups(h, prefs)
+			groups := collectAgentGroups(h, prefs)
 			if len(groups) == 0 {
 				return
 			}
@@ -1103,7 +1133,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 		// 2. Zeron-style model search bar (stays mounted across tab switches so typing never loses focus).
 		embeddedSearch(a.modelSearchQuery, func() string {
 			cp := a.str()
-			groups := collectGroups(a.chatTargetHost(), a.agentsForHost(a.chatTargetHost().ID))
+			groups := collectAgentGroups(a.chatTargetHost(), a.agentsForHost(a.chatTargetHost().ID))
 			tab := resolveTab(a.modelPickerTab.Get(), groups)
 			if tab == "favorites" {
 				return cp.SearchFavModels
@@ -1159,7 +1189,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 						return
 					}
 
-					groups := collectGroups(h, prefs)
+					groups := collectAgentGroups(h, prefs)
 					if len(groups) == 0 {
 						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", false, false, func() {
 							a.modelMenuOpen.Set(false)
@@ -1617,7 +1647,8 @@ func (a *App) sendCircleButton() {
 	}, func() {
 		creatingDraft := a.creatingDraftSession
 		canSend := func() bool {
-			if a.chatTargetHost().ConnState != client.ConnConnected || !hasContent() || creatingDraft() || a.checkingProjectTrust() || a.activeRefilling() || a.messageSending(a.activeKey.Get()) {
+			h := a.chatTargetHost()
+			if h.ConnState != client.ConnConnected || !hostHasReadyAgent(h, a.agentsForHost(h.ID)) || !hasContent() || creatingDraft() || a.checkingProjectTrust() || a.activeRefilling() || a.messageSending(a.activeKey.Get()) {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {

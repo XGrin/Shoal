@@ -4700,7 +4700,17 @@ func TestStartupRestoresLastOpenedSessionAsyncMultiHost(t *testing.T) {
 
 		c := newAsyncStartupClient(
 			[]client.Host{
-				{ID: "local", Name: "Local", Kind: client.HostLocal, ConnState: client.ConnConnected},
+				{
+					ID:        "local",
+					Name:      "Local",
+					Kind:      client.HostLocal,
+					ConnState: client.ConnConnected,
+					Providers: []client.ProviderCapability{{
+						Provider:     client.ProviderCodex,
+						Available:    true,
+						ModelCatalog: []client.ModelInfo{{ID: "gpt-5.4", IsDefault: true}},
+					}},
+				},
 				{ID: "remote", Name: "Remote", Kind: client.HostRemote, ConnState: client.ConnConnecting},
 			},
 			map[string][]client.Session{
