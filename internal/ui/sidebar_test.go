@@ -4416,3 +4416,341 @@ func TestSidebarThemeToggle(t *testing.T) {
 		}
 	})
 }
+
+func pixelsHaveVariation(px []uint8) bool {
+	if len(px) < 8 {
+		return false
+	}
+	r0, g0, b0, a0 := px[0], px[1], px[2], px[3]
+	for i := 4; i+3 < len(px); i += 4 {
+		if px[i] != r0 || px[i+1] != g0 || px[i+2] != b0 || px[i+3] != a0 {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSidebarNoHoverTouchActions(t *testing.T) {
+	now := time.Now()
+	const hostID = "local-mac"
+	inShoal := func(sess client.Session) client.Session {
+		sess.HostID = hostID
+		sess.WorkspaceID = "ws-shoal"
+		sess.Provider = client.ProviderCodex
+		if sess.UpdatedAt.IsZero() {
+			sess.UpdatedAt = now
+		}
+		return sess
+	}
+	inInfra := func(sess client.Session) client.Session {
+		sess.HostID = hostID
+		sess.WorkspaceID = "ws-infra"
+		sess.Provider = client.ProviderCodex
+		if sess.UpdatedAt.IsZero() {
+			sess.UpdatedAt = now
+		}
+		return sess
+	}
+
+	activeIdle := inShoal(client.Session{ID: "nh-active", Title: "Active Idle Session", State: client.SessionIdle, UpdatedAt: now})
+	otherIdle := inShoal(client.Session{ID: "nh-other-idle", Title: "Archive Target Session", State: client.SessionIdle, UpdatedAt: now.Add(-time.Minute)})
+	running := inShoal(client.Session{ID: "nh-running", Title: "Running Session", State: client.SessionRunning, UpdatedAt: now.Add(-2 * time.Minute)})
+	approval := inShoal(client.Session{ID: "nh-approval", Title: "Approval Session", State: client.SessionWaitingApproval, UpdatedAt: now.Add(-3 * time.Minute)})
+	errored := inShoal(client.Session{ID: "nh-error", Title: "Error Session", State: client.SessionError, UpdatedAt: now.Add(-4 * time.Minute)})
+	unread := inShoal(client.Session{ID: "nh-unread", Title: "Unread Session", State: client.SessionIdle, UpdatedAt: now.Add(-5 * time.Minute)})
+	draftSess := inShoal(client.Session{ID: "nh-draft", Title: "Draft Session", State: client.SessionIdle, Draft: "unsent text", UpdatedAt: now.Add(-6 * time.Minute)})
+	sleeping := inShoal(client.Session{ID: "nh-sleep", Title: "Sleeping Session", State: client.SessionIdle, UpdatedAt: now.Add(-7 * time.Minute)})
+	archived := inShoal(client.Session{ID: "nh-archived", Title: "Archived Session", State: client.SessionIdle, UpdatedAt: now.Add(-8 * time.Minute)})
+	infraSess := inInfra(client.Session{ID: "nh-infra", Title: "Infra Session", State: client.SessionIdle, UpdatedAt: now.Add(-9 * time.Minute)})
+
+	base := client.NewMockClient(client.MockOptions{})
+	c := &benchSidebarClient{
+		Client:   base,
+		hostID:   hostID,
+		sessions: []client.Session{activeIdle, otherIdle, running, approval, errored, unread, draftSess, sleeping, archived, infraSess},
+	}
+	a := NewApp(c, Options{Lang: LangEN})
+	a.sidebarPrefs.Set(client.SidebarPrefs{
+		HideDevice:   true,
+		ShowArchived: true,
+		OpenShelves:  []string{"sleep", "archived"},
+		Unread:       []client.SessionKey{unread.Key()},
+		Snoozed:      []client.SidebarSnooze{{Key: sleeping.Key(), Until: now.Add(time.Hour)}},
+		Archived:     []client.SessionKey{archived.Key()},
+		Folded:       []client.SidebarGroupKey{{Host: hostID, Workspace: "ws-infra"}},
+	})
+	a.selectSession(activeIdle.Key(), false)
+
+	// Tablet split-view width (640-959 DIP) with NoHover enabled.
+	tt := newUITester(t, a.View, 820, 800)
+	defer tt.Close()
+	tt.SetPreferences(myui.Preferences{NoHover: true})
+	settleFrames(tt)
+
+	// 1. Project header height is 40 DIP, '+' button is >= 36x36 DIP and visibly rendered without hover,
+	//    and compact summary dots stay visible beside '+' (instead of text summary).
+	shoalHeader, ok := tt.Find("Shoal")
+	if !ok {
+		t.Fatal("missing Shoal project header")
+	}
+	if shoalHeader.H != 40 {
+		t.Fatalf("Shoal header height = %.1f, want 40", shoalHeader.H)
+	}
+	shoalPlus, ok := tt.Find("New session · Shoal")
+	if !ok {
+		t.Fatal("missing Shoal '+' button")
+	}
+	if shoalPlus.W < 36 || shoalPlus.H < 36 {
+		t.Fatalf("Shoal '+' bounds = %+v, want >= 36x36", shoalPlus)
+	}
+	if !pixelsHaveVariation(captureButtonPixels(t, tt, "New session · Shoal")) {
+		t.Fatal("Shoal '+' button appears invisible under NoHover (expected opacity 1)")
+	}
+	if dot, ok := tt.Find("2 awaiting approval"); !ok || !rectInside(dot, shoalHeader) {
+		t.Fatalf("expected compact awaiting-approval dot inside Shoal header, got ok=%v rect=%+v header=%+v", ok, dot, shoalHeader)
+	}
+	if dot, ok := tt.Find("1 unread"); !ok || !rectInside(dot, shoalHeader) {
+		t.Fatalf("expected compact unread dot inside Shoal header, got ok=%v rect=%+v header=%+v", ok, dot, shoalHeader)
+	}
+	if tt.HasText("1 awaiting approval · 1 running") {
+		t.Fatalf("NoHover header should show compact dots instead of text summary: %v", tt.Texts())
+	}
+
+	// 2. Clicking '+' on a folded project unfolds it and starts a new session without re-folding.
+	infraKey := client.SidebarGroupKey{Host: hostID, Workspace: "ws-infra"}
+	if !slices.Contains(a.sidebarPrefs.Peek().Folded, infraKey) {
+		t.Fatal("expected infra-tools to start folded")
+	}
+	infraPlus, ok := tt.Find("New session · infra-tools")
+	if !ok {
+		t.Fatal("missing infra-tools '+' button")
+	}
+	if infraPlus.W < 36 || infraPlus.H < 36 {
+		t.Fatalf("infra-tools '+' bounds = %+v, want >= 36x36", infraPlus)
+	}
+	tt.ClickAt(infraPlus.Center())
+	settleFrames(tt)
+	if slices.Contains(a.sidebarPrefs.Peek().Folded, infraKey) {
+		t.Fatal("clicking '+' on folded project re-folded or left it folded")
+	}
+	if got := a.draftWorkspaceID.Peek(); got != "ws-infra" {
+		t.Fatalf("draftWorkspaceID after clicking infra '+' = %q, want ws-infra", got)
+	}
+
+	// Re-select activeIdle so we can verify archive/unarchive do not switch active session.
+	a.activeKey.Set(activeIdle.Key())
+	a.activeSess.Set(activeIdle)
+	settleFrames(tt)
+
+	// 3. Eligible session rows have height >= 44 DIP and persistently show 36x36 Archive button
+	//    side-by-side with status icons, unread dot, and draft badge.
+	eligibleRows := []struct {
+		rowLabel   string
+		title      string
+		checkExtra func(t *testing.T, rowBounds myui.Rect)
+	}{
+		{
+			rowLabel: "Running Session · codex · Working",
+			title:    "Running Session",
+		},
+		{
+			rowLabel: "Approval Session · codex · Approval",
+			title:    "Approval Session",
+		},
+		{
+			rowLabel: "Error Session · codex · Error",
+			title:    "Error Session",
+		},
+		{
+			rowLabel: "Unread Session · codex · Idle",
+			title:    "Unread Session",
+			checkExtra: func(t *testing.T, rowBounds myui.Rect) {
+				if dot, ok := tt.Find(sidebarUnreadDotLabel(LangEN, "Unread Session")); !ok || !rectInside(dot, rowBounds) {
+					t.Fatalf("unread dot missing beside archive button: ok=%v dot=%+v row=%+v", ok, dot, rowBounds)
+				}
+			},
+		},
+		{
+			rowLabel: "Draft Session · codex · Idle",
+			title:    "Draft Session",
+			checkExtra: func(t *testing.T, rowBounds myui.Rect) {
+				if badge, ok := tt.Find("Draft"); !ok || !rectInside(badge, rowBounds) {
+					t.Fatalf("draft badge missing beside archive button: ok=%v badge=%+v row=%+v", ok, badge, rowBounds)
+				}
+			},
+		},
+	}
+	for _, tc := range eligibleRows {
+		rowBounds, ok := tt.Find(tc.rowLabel)
+		if !ok {
+			t.Fatalf("missing session row %q", tc.rowLabel)
+		}
+		if rowBounds.H < 44 {
+			t.Fatalf("row %q height = %.1f, want >= 44", tc.rowLabel, rowBounds.H)
+		}
+		btnLabel := "Archive · " + tc.title
+		btnBounds, ok := tt.Find(btnLabel)
+		if !ok || !rectInside(btnBounds, rowBounds) {
+			t.Fatalf("row %q missing visible Archive button %q: ok=%v btn=%+v row=%+v", tc.rowLabel, btnLabel, ok, btnBounds, rowBounds)
+		}
+		if btnBounds.W < 36 || btnBounds.H < 36 {
+			t.Fatalf("row %q Archive button bounds = %+v, want >= 36x36", tc.rowLabel, btnBounds)
+		}
+		if tc.checkExtra != nil {
+			tc.checkExtra(t, rowBounds)
+		}
+	}
+
+	// 4. Clicking Archive on a non-active idle session archives it without switching active session.
+	targetBtn, ok := tt.Find("Archive · Archive Target Session")
+	if !ok {
+		t.Fatal("missing Archive Target Session archive button")
+	}
+	tt.ClickAt(targetBtn.Center())
+	settleFrames(tt)
+	if !slices.Contains(a.sidebarPrefs.Peek().Archived, otherIdle.Key()) {
+		t.Fatal("clicking Archive button did not archive target session")
+	}
+	if got := a.activeKey.Peek(); got != activeIdle.Key() {
+		t.Fatalf("activeKey changed to %+v after clicking Archive, want %+v", got, activeIdle.Key())
+	}
+
+	// 5. Archived shelf rows show 36x36 Unarchive button, and clicking restores without switching active session.
+	archivedRow, ok := tt.Find("Archived Session · codex · Idle")
+	if !ok {
+		t.Fatal("missing Archived Session row")
+	}
+	if archivedRow.H < 44 {
+		t.Fatalf("Archived Session row height = %.1f, want >= 44", archivedRow.H)
+	}
+	unarchiveBtn, ok := tt.Find("Unarchive · Archived Session")
+	if !ok || !rectInside(unarchiveBtn, archivedRow) {
+		t.Fatalf("Archived Session missing Unarchive button: ok=%v btn=%+v row=%+v", ok, unarchiveBtn, archivedRow)
+	}
+	if unarchiveBtn.W < 36 || unarchiveBtn.H < 36 {
+		t.Fatalf("Unarchive button bounds = %+v, want >= 36x36", unarchiveBtn)
+	}
+	tt.ClickAt(unarchiveBtn.Center())
+	settleFrames(tt)
+	if slices.Contains(a.sidebarPrefs.Peek().Archived, archived.Key()) {
+		t.Fatal("clicking Unarchive button did not restore archived session")
+	}
+	if got := a.activeKey.Peek(); got != activeIdle.Key() {
+		t.Fatalf("activeKey changed to %+v after clicking Unarchive, want %+v", got, activeIdle.Key())
+	}
+
+	// 6. Sleeping, deleting, and stopping rows must NOT render Archive buttons.
+	if _, ok := tt.Find("Sleeping Session · codex · Idle"); !ok {
+		t.Fatal("missing Sleeping Session row")
+	}
+	if _, ok := tt.Find("Archive · Sleeping Session"); ok {
+		t.Fatal("sleeping session should not render Archive button")
+	}
+
+	a.deletingSignal.Set(map[client.SessionKey]struct{}{draftSess.Key(): {}})
+	settleFrames(tt)
+	if _, ok := tt.Find("Archive · Draft Session"); ok {
+		t.Fatal("deleting session should not render Archive button")
+	}
+	a.deletingSignal.Set(map[client.SessionKey]struct{}{})
+
+	a.stoppingSignal.Set(map[client.SessionKey]struct{}{draftSess.Key(): {}})
+	settleFrames(tt)
+	if _, ok := tt.Find("Archive · Draft Session"); ok {
+		t.Fatal("stopping session should not render Archive button")
+	}
+	a.stoppingSignal.Set(map[client.SessionKey]struct{}{})
+	settleFrames(tt)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarHoverPreservedWhenNoHoverFalse(t *testing.T) {
+	now := time.Now()
+	const hostID = "local-mac"
+	sess := client.Session{
+		ID:          "desk-idle",
+		HostID:      hostID,
+		WorkspaceID: "ws-shoal",
+		Provider:    client.ProviderCodex,
+		State:       client.SessionIdle,
+		Title:       "Desktop Idle Session",
+		UpdatedAt:   now,
+	}
+	base := client.NewMockClient(client.MockOptions{})
+	c := &benchSidebarClient{Client: base, hostID: hostID, sessions: []client.Session{sess}}
+	a := NewApp(c, Options{Lang: LangEN})
+	a.sidebarPrefs.Set(client.SidebarPrefs{HideDevice: true})
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetPreferences(myui.Preferences{NoHover: false})
+	settleFrames(tt)
+
+	// Header remains 30 DIP with 22x22 '+' button invisible until hovered.
+	shoalHeader, ok := tt.Find("Shoal")
+	if !ok {
+		t.Fatal("missing Shoal header")
+	}
+	if shoalHeader.H != 30 {
+		t.Fatalf("desktop Shoal header height = %.1f, want 30", shoalHeader.H)
+	}
+	shoalPlus, ok := tt.Find("New session · Shoal")
+	if !ok {
+		t.Fatal("missing Shoal '+' button")
+	}
+	if shoalPlus.W != 22 || shoalPlus.H != 22 {
+		t.Fatalf("desktop Shoal '+' bounds = %+v, want 22x22", shoalPlus)
+	}
+	if pixelsHaveVariation(captureButtonPixels(t, tt, "New session · Shoal")) {
+		t.Fatal("desktop Shoal '+' button should be hidden (opacity 0) before hover")
+	}
+
+	// Compact session row remains 30 DIP and hides Archive button until hovered.
+	rowLabel := "Desktop Idle Session · codex · Idle"
+	rowBounds, ok := tt.Find(rowLabel)
+	if !ok {
+		t.Fatal("missing desktop session row")
+	}
+	if rowBounds.H != 30 {
+		t.Fatalf("desktop compact session row height = %.1f, want 30", rowBounds.H)
+	}
+	if _, ok := tt.Find("Archive · Desktop Idle Session"); ok {
+		t.Fatal("desktop session row should not render Archive button before hover")
+	}
+
+	// Hovering session row reveals 20x20 Archive button.
+	if err := tt.Hover(rowLabel); err != nil {
+		t.Fatalf("hover desktop session row: %v", err)
+	}
+	settleFrames(tt)
+	archiveBtn, ok := tt.Find("Archive · Desktop Idle Session")
+	if !ok || !rectInside(archiveBtn, rowBounds) {
+		t.Fatalf("hovered desktop session row missing Archive button: ok=%v btn=%+v row=%+v", ok, archiveBtn, rowBounds)
+	}
+	if archiveBtn.W != 20 || archiveBtn.H != 20 {
+		t.Fatalf("desktop hovered Archive button bounds = %+v, want 20x20", archiveBtn)
+	}
+
+	// Hovering project header reveals '+' button.
+	if err := tt.Hover("Shoal"); err != nil {
+		t.Fatalf("hover Shoal header: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if !pixelsHaveVariation(captureButtonPixels(t, tt, "New session · Shoal")) {
+		t.Fatal("desktop Shoal '+' button should become visible on hover")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
