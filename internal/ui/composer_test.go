@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -1661,5 +1663,156 @@ func TestSideChatComposerEscapeCancelsRunningTurn(t *testing.T) {
 	case extra := <-c.cancels:
 		t.Fatalf("unexpected extra CancelTurn(%v)", extra)
 	default:
+	}
+}
+
+type countingAtCompletionStub struct {
+	client.Client
+	mu      sync.Mutex
+	calls   []protocol.CompletionParams
+	atCount atomic.Int64
+	fn      func(p protocol.CompletionParams, callNum int64) ([]protocol.Completion, error)
+}
+
+func (c *countingAtCompletionStub) Complete(_ context.Context, _ string, p protocol.CompletionParams) ([]protocol.Completion, error) {
+	if p.Trigger != "@" {
+		return nil, nil
+	}
+	n := c.atCount.Add(1)
+	c.mu.Lock()
+	c.calls = append(c.calls, p)
+	c.mu.Unlock()
+	return c.fn(p, n)
+}
+
+func TestComposerAtCompletionLocalFilterZeroRPCAndNoFlicker(t *testing.T) {
+	stub := &countingAtCompletionStub{
+		Client: client.NewMockClient(client.MockOptions{}),
+		fn: func(_ protocol.CompletionParams, _ int64) ([]protocol.Completion, error) {
+			return []protocol.Completion{
+				{Value: "src/alpha.go"},
+				{Value: "src/alpha_test.go"},
+				{Value: "src/beta.go"},
+			}, nil
+		},
+	}
+	a := NewApp(stub, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1050, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt.Type("@src")
+	tt.Frame()
+	tt.Advance(160 * time.Millisecond)
+	waitForUI(t, tt, time.Second, "initial @src completions", func() bool {
+		return tt.HasText("@src/alpha.go") && tt.HasText("@src/beta.go")
+	})
+	if got := stub.atCount.Load(); got != 1 {
+		t.Fatalf("initial @src RPC count = %d, want 1", got)
+	}
+
+	// Narrowing a non-truncated (<100) result set must filter locally with 0 extra RPCs and no flicker.
+	tt.Type("/alpha")
+	tt.Frame()
+	if !tt.HasText("@src/alpha.go") || !tt.HasText("@src/alpha_test.go") || tt.HasText("@src/beta.go") {
+		t.Fatalf("local filter did not update immediately without flicker: texts=%v", tt.Texts())
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if got := stub.atCount.Load(); got != 1 {
+		t.Fatalf("refining non-truncated @src/alpha triggered extra RPCs: count=%d, want 1", got)
+	}
+
+	// Case-insensitive refinement must also stay local with 0 extra RPCs.
+	tt.Type("_TEST")
+	tt.Frame()
+	if !tt.HasText("@src/alpha_test.go") || tt.HasText("@src/alpha.go") {
+		t.Fatalf("case-insensitive local filter failed: texts=%v", tt.Texts())
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if got := stub.atCount.Load(); got != 1 {
+		t.Fatalf("case-insensitive refinement triggered extra RPCs: count=%d, want 1", got)
+	}
+}
+
+func TestComposerAtCompletionTruncatedRequeriesWithoutFlicker(t *testing.T) {
+	secondStarted := make(chan struct{}, 1)
+	releaseSecond := make(chan struct{})
+	hundred := make([]protocol.Completion, 100)
+	for i := range hundred {
+		hundred[i] = protocol.Completion{Value: fmt.Sprintf("file_%03d.go", i)}
+	}
+	stub := &countingAtCompletionStub{
+		Client: client.NewMockClient(client.MockOptions{}),
+		fn: func(_ protocol.CompletionParams, callNum int64) ([]protocol.Completion, error) {
+			if callNum == 1 {
+				return hundred, nil
+			}
+			select {
+			case secondStarted <- struct{}{}:
+			default:
+			}
+			<-releaseSecond
+			return []protocol.Completion{
+				{Value: "file_099.go"},
+				{Value: "file_09_extra.go"},
+			}, nil
+		},
+	}
+	a := NewApp(stub, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1050, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt.Type("@f")
+	tt.Frame()
+	tt.Advance(160 * time.Millisecond)
+	waitForUI(t, tt, time.Second, "initial truncated @f completions", func() bool {
+		return tt.HasText("@file_000.go")
+	})
+	if got := stub.atCount.Load(); got != 1 {
+		t.Fatalf("initial @f RPC count = %d, want 1", got)
+	}
+
+	// Further typing after a 100-item truncated result must trigger a backend re-query,
+	// while keeping the existing locally-matched items visible (no blank flicker) until it returns.
+	tt.Type("ile_09")
+	tt.Frame()
+	if !tt.HasText("@file_090.go") {
+		t.Fatalf("existing matches cleared before re-query returned (flicker): texts=%v", tt.Texts())
+	}
+	tt.Advance(160 * time.Millisecond)
+	tt.Frame()
+	select {
+	case <-secondStarted:
+	case <-time.After(time.Second):
+		t.Fatal("truncated @ result did not trigger backend re-query on further typing")
+	}
+	if !tt.HasText("@file_090.go") {
+		t.Fatalf("existing matches cleared while re-query was in-flight: texts=%v", tt.Texts())
+	}
+
+	close(releaseSecond)
+	waitForUI(t, tt, time.Second, "re-queried @file_09 completions", func() bool {
+		return tt.HasText("@file_09_extra.go")
+	})
+	if got := stub.atCount.Load(); got != 2 {
+		t.Fatalf("post-requery RPC count = %d, want 2", got)
+	}
+
+	// Now that the latest response is non-truncated (2 < 100), further refinement must not RPC.
+	tt.Type("_extra")
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText("@file_09_extra.go") || stub.atCount.Load() != 2 {
+		t.Fatalf("non-truncated follow-up triggered extra RPC: count=%d texts=%v", stub.atCount.Load(), tt.Texts())
 	}
 }

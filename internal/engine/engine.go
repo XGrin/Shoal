@@ -68,6 +68,7 @@ type Engine struct {
 	cleanupTargetedRefScans     atomic.Int64
 	cleanupDefaultBranchLookups atomic.Int64
 	githubCache                 *githubHistoryCache
+	composerIndex               *composerFileIndexCache
 	branches                    branches // what each HEAD file last said, and the branch it names
 	dataDir                     string
 	engineID                    string
@@ -178,6 +179,7 @@ func Open(cfg Config) (*Engine, error) {
 	e := &Engine{
 		inFlightWorktrees:        make(map[string]int),
 		githubCache:              newGitHubHistoryCache(filepath.Join(cfg.DataDir, "cache", "github")),
+		composerIndex:            newComposerFileIndexCache(),
 		dataDir:                  cfg.DataDir,
 		engineID:                 engineID,
 		hostname:                 hostname,

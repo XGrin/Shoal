@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -276,5 +279,295 @@ func TestDraftAndReopenedSkillCatalog(t *testing.T) {
 				t.Fatalf("catalog %v: %v %v", tc, items, err)
 			}
 		}
+	}
+}
+
+func runTestGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"LC_ALL=C",
+		"GIT_AUTHOR_NAME=test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func completionValues(items []protocol.Completion) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.Value
+	}
+	return out
+}
+
+func TestCompleteAtGitIgnoreAndDerivedDirs(t *testing.T) {
+	root := t.TempDir()
+	writeFile := func(rel, content string) {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile(".gitignore", "dist/\ntarget/\n")
+	writeFile("src/pkg/main.go", "package pkg\n")
+	writeFile("dist/bundle.js", "ignored")
+	writeFile("target/app.o", "ignored")
+	writeFile(".secret/hidden.go", "secret")
+	writeFile(".env", "SECRET=1")
+
+	runTestGit(t, root, "init", "-q")
+	runTestGit(t, root, "add", ".gitignore", "src/pkg/main.go")
+	runTestGit(t, root, "commit", "-q", "-m", "init")
+
+	// Untracked non-ignored file should be included via --others --exclude-standard.
+	writeFile("src/pkg/untracked.go", "package pkg\n")
+
+	symlinkCreated := os.Symlink(
+		filepath.Join(root, "src", "pkg", "main.go"),
+		filepath.Join(root, "src", "link.go"),
+	) == nil
+
+	eng, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "git-repo", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "",
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	vals := completionValues(items)
+	for _, want := range []string{"src/", "src/pkg/", "src/pkg/main.go", "src/pkg/untracked.go"} {
+		if !slices.Contains(vals, want) {
+			t.Fatalf("missing expected completion %q in %v", want, vals)
+		}
+	}
+	for _, forbidden := range []string{"dist/", "dist/bundle.js", "target/", "target/app.o", ".secret/", ".secret/hidden.go", ".env", ".gitignore"} {
+		if slices.Contains(vals, forbidden) {
+			t.Fatalf("unexpected ignored/dot completion %q in %v", forbidden, vals)
+		}
+	}
+	if symlinkCreated && slices.Contains(vals, "src/link.go") {
+		t.Fatalf("symlink src/link.go should be excluded: %v", vals)
+	}
+}
+
+func TestCompleteAtCacheTTLAndSingleflight(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "initial.go"), []byte("package src\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, root, "init", "-q")
+	runTestGit(t, root, "add", "src/initial.go")
+	runTestGit(t, root, "commit", "-q", "-m", "init")
+
+	eng, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "sf-repo", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var nowMu sync.Mutex
+	curTime := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	eng.composerIndex.now = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curTime
+	}
+
+	var builds atomic.Int64
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	origBuild := eng.composerIndex.buildFn
+	eng.composerIndex.buildFn = func(ctx context.Context, r string, maxEntries int) ([]composerIndexEntry, error) {
+		n := builds.Add(1)
+		if n == 1 {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		return origBuild(ctx, r, maxEntries)
+	}
+
+	const concurrency = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, concurrency)
+	for range concurrency {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			items, err := eng.Complete(context.Background(), protocol.CompletionParams{
+				WorkspaceID: ws.ID,
+				Provider:    protocol.ProviderCodex,
+				Trigger:     "@",
+				Query:       "initial",
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !slices.Contains(completionValues(items), "src/initial.go") {
+				errs <- fmt.Errorf("missing src/initial.go in %v", items)
+			}
+		}()
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for singleflight build to start")
+	}
+	// Give sibling goroutines time to join the in-flight build before releasing it.
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if got := builds.Load(); got != 1 {
+		t.Fatalf("concurrent cold build count = %d, want 1", got)
+	}
+
+	// Cache hit within TTL must not trigger a rebuild.
+	items, err := eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "initial",
+	})
+	if err != nil || !slices.Contains(completionValues(items), "src/initial.go") {
+		t.Fatalf("cache hit failed: items=%v err=%v", items, err)
+	}
+	if got := builds.Load(); got != 1 {
+		t.Fatalf("cache hit triggered rebuild: builds=%d, want 1", got)
+	}
+
+	// Create a new file and advance clock past TTL to verify refresh.
+	if err := os.WriteFile(filepath.Join(root, "src", "after_ttl.go"), []byte("package src\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nowMu.Lock()
+	curTime = curTime.Add(composerIndexTTL + time.Second)
+	nowMu.Unlock()
+
+	items, err = eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "after_ttl",
+	})
+	if err != nil {
+		t.Fatalf("post-TTL Complete: %v", err)
+	}
+	if !slices.Contains(completionValues(items), "src/after_ttl.go") {
+		t.Fatalf("new file not visible after TTL expiry: %v", completionValues(items))
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("post-TTL build count = %d, want 2", got)
+	}
+}
+
+func TestCompleteAtNonGitFallbackAndSymlinks(t *testing.T) {
+	root := t.TempDir()
+	writeFile := func(rel string) {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile("src/app.go")
+	writeFile("dist/a.js")
+	writeFile("target/b.o")
+	writeFile("__pycache__/c.pyc")
+	writeFile("Pods/d.m")
+	writeFile("DerivedData/e.o")
+	writeFile("node_modules/f.js")
+	writeFile("vendor/g.go")
+	writeFile("build/h.out")
+	writeFile(".hidden/i.go")
+
+	symlinkCreated := os.Symlink(
+		filepath.Join(root, "src", "app.go"),
+		filepath.Join(root, "src", "link.go"),
+	) == nil
+
+	eng, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "plain-dir", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "",
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	vals := completionValues(items)
+	for _, want := range []string{"src/", "src/app.go"} {
+		if !slices.Contains(vals, want) {
+			t.Fatalf("missing %q in %v", want, vals)
+		}
+	}
+	for _, forbidden := range []string{
+		"dist/", "dist/a.js",
+		"target/", "target/b.o",
+		"__pycache__/", "__pycache__/c.pyc",
+		"Pods/", "Pods/d.m",
+		"DerivedData/", "DerivedData/e.o",
+		"node_modules/", "node_modules/f.js",
+		"vendor/", "vendor/g.go",
+		"build/", "build/h.out",
+		".hidden/", ".hidden/i.go",
+	} {
+		if slices.Contains(vals, forbidden) {
+			t.Fatalf("fallback walk should exclude %q: %v", forbidden, vals)
+		}
+	}
+	if symlinkCreated && slices.Contains(vals, "src/link.go") {
+		t.Fatalf("fallback walk should exclude symlink src/link.go: %v", vals)
 	}
 }

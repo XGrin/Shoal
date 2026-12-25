@@ -275,8 +275,8 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		}
 	}
 	// A watch owns its timer and response. Never cancel an in-flight write on the shared WebSocket.
-	load := func(r request, dst *myui.Signal[[]protocol.Completion], delay time.Duration, clear, silent bool) {
-		if clear {
+	load := func(r request, dst *myui.Signal[[]protocol.Completion], delay time.Duration, clear, silent bool, onLoaded func([]protocol.Completion)) {
+		if clear && len(dst.Peek()) > 0 {
 			dst.Set(nil)
 		}
 		c, ok := a.client.(completionClient)
@@ -298,6 +298,9 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 							a.setClientErr(err)
 						}
 						return
+					}
+					if onLoaded != nil {
+						onLoaded(items)
 					}
 					dst.Set(items)
 					clampActive()
@@ -322,7 +325,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		s := a.activeSess.Get()
 		return catalogKey{target.Get(), s.ActiveTurnID, s.State}
 	}, func(k, prev catalogKey) {
-		load(k.request, commands, 0, k.request != prev.request, true)
+		load(k.request, commands, 0, k.request != prev.request, true, nil)
 	})
 	myui.Watch(token.Get, func(t, prev composerToken) {
 		if t.trigger != prev.trigger || t.start != prev.start {
@@ -330,6 +333,18 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		}
 		active.Set(0)
 	})
+	const maxFileCompletionResults = 100
+	type fileCompletionState struct {
+		valid     bool
+		target    request
+		query     string
+		truncated bool
+	}
+	var fileState fileCompletionState
+	fileTargetOf := func(r request) request {
+		r.params.Query = ""
+		return r
+	}
 	myui.Watch(func() request {
 		t := token.Get()
 		if t.trigger != "@" || !area.Focused() || scope.Get() > 1 {
@@ -339,7 +354,32 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		r.params.Trigger = "@"
 		r.params.Query = t.query
 		return r
-	}, func(r, _ request) { load(r, files, 140*time.Millisecond, true, false) })
+	}, func(r, _ request) {
+		if r.host == "" {
+			fileState = fileCompletionState{}
+			if len(files.Peek()) > 0 {
+				files.Set(nil)
+			}
+			return
+		}
+		tKey := fileTargetOf(r)
+		qLower := strings.ToLower(r.params.Query)
+		if fileState.valid && fileState.target == tKey && !fileState.truncated && strings.Contains(qLower, fileState.query) {
+			return
+		}
+		targetChanged := !fileState.valid || fileState.target != tKey
+		if targetChanged {
+			fileState = fileCompletionState{}
+		}
+		load(r, files, 140*time.Millisecond, targetChanged, false, func(items []protocol.Completion) {
+			fileState = fileCompletionState{
+				valid:     true,
+				target:    tKey,
+				query:     qLower,
+				truncated: len(items) >= maxFileCompletionResults,
+			}
+		})
+	})
 	choose := func(t composerToken, v suggestion) {
 		if t != current() {
 			return

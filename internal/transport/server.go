@@ -497,16 +497,42 @@ type clientConn struct {
 	nextSubSeq  uint64
 	subs        map[string]*engine.Subscription
 	subscribing map[uint64]pendingSubscribe // in-flight session.subscribe requests
-	closeOnce   sync.Once
+
+	completeMu     sync.Mutex
+	completeSeq    uint64
+	completeCancel context.CancelFunc
+
+	closeOnce sync.Once
 }
 
-func (c *clientConn) runAsync(reqID json.RawMessage, fn func()) {
+func (c *clientConn) beginAtCompletion() (context.Context, func()) {
+	c.completeMu.Lock()
+	if c.completeCancel != nil {
+		c.completeCancel()
+	}
+	c.completeSeq++
+	seq := c.completeSeq
+	reqCtx, cancel := context.WithCancel(c.ctx)
+	c.completeCancel = cancel
+	c.completeMu.Unlock()
+	return reqCtx, func() {
+		cancel()
+		c.completeMu.Lock()
+		if c.completeSeq == seq {
+			c.completeCancel = nil
+		}
+		c.completeMu.Unlock()
+	}
+}
+
+func (c *clientConn) runAsync(reqID json.RawMessage, fn func()) bool {
 	if !c.asyncPool.submit(fn) {
 		if c.ctx.Err() == nil {
 			c.sendError(reqID, protocol.ErrCodeInternal, "too many concurrent requests on this connection")
 		}
-		return
+		return false
 	}
+	return true
 }
 
 func (c *clientConn) close(code websocket.StatusCode, reason string) {
@@ -518,6 +544,12 @@ func (c *clientConn) close(code websocket.StatusCode, reason string) {
 
 func (c *clientConn) cleanup() {
 	c.cancel()
+	c.completeMu.Lock()
+	if c.completeCancel != nil {
+		c.completeCancel()
+		c.completeCancel = nil
+	}
+	c.completeMu.Unlock()
 	c.subMu.Lock()
 	c.subClosed = true
 	for _, sub := range c.subs {
@@ -1189,6 +1221,25 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			return
 		}
 		reqID := req.ID
+		if p.Trigger == "@" {
+			reqCtx, finish := c.beginAtCompletion()
+			if !c.runAsync(reqID, func() {
+				defer finish()
+				if reqCtx.Err() != nil {
+					c.sendMappedError(reqID, reqCtx.Err())
+					return
+				}
+				list, err := c.srv.eng.Complete(reqCtx, p)
+				if err != nil {
+					c.sendMappedError(reqID, err)
+					return
+				}
+				c.sendResult(reqID, list)
+			}) {
+				finish()
+			}
+			return
+		}
 		c.runAsync(reqID, func() {
 			list, err := c.srv.eng.Complete(c.ctx, p)
 			if err != nil {
