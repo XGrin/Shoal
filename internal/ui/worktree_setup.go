@@ -13,38 +13,44 @@ import (
 )
 
 var (
-	wtSetupPreparingTitle   = [2]string{"正在准备新工作树…", "Preparing new worktree…"}
-	wtSetupReadyTitle       = [2]string{"工作树已就绪", "Worktree ready"}
-	wtSetupFailedTitle      = [2]string{"工作树准备失败", "Worktree setup failed"}
-	wtSetupSkippedTitle     = [2]string{"已跳过工作树初始化", "Worktree setup skipped"}
-	wtSetupStepCreate       = [2]string{"建立 Git 工作树", "Create Git worktree"}
-	wtSetupStepCopy         = [2]string{"复制项目文件", "Copy project files"}
-	wtSetupStepCopyInclude  = [2]string{"复制项目文件 (.worktreeinclude)", "Copy project files (.worktreeinclude)"}
-	wtSetupStepCommand      = [2]string{"运行初始化命令", "Run setup commands"}
-	wtSetupBasedOnFmt       = [2]string{"基于 %s", "Based on %s"}
-	wtSetupCopiedItemsFmt   = [2]string{"已复制 %d 项", "Copied %d"}
-	wtSetupCopiedShortFmt   = [2]string{"%d 项", "%d items"}
-	wtSetupNoMatchFiles     = [2]string{"无匹配文件", "No matching files"}
-	wtSetupStepPending      = [2]string{"等待中", "Pending"}
-	wtSetupStepRunning      = [2]string{"执行中", "Running"}
-	wtSetupStepCopying      = [2]string{"复制中", "Copying"}
-	wtSetupStepDone         = [2]string{"已完成", "Done"}
-	wtSetupStepSkipped      = [2]string{"已跳过", "Skipped"}
-	wtSetupStepFailed       = [2]string{"失败", "Failed"}
-	wtSetupWaitHint         = [2]string{"第一条消息会等工作树准备好再发", "First message waits until the worktree is ready"}
-	wtSetupFailedHint       = [2]string{"可修复环境后重试，或跳过初始化直接发送第一条消息。", "Fix the environment and retry, or skip setup to send the first message now."}
-	wtSetupSkipBtn          = [2]string{"跳过并继续", "Skip & continue"}
-	wtSetupRetryBtn         = [2]string{"重试", "Retry"}
-	wtSetupExitCodeFmt      = [2]string{"退出码 %d", "Exit code %d"}
-	wtSetupWaitBubbleCap    = [2]string{"等待工作树就绪", "Waiting for worktree setup"}
-	wtSetupUnsentBubbleCap  = [2]string{"首条消息尚未发出", "First message not sent yet"}
-	wtSetupSidebarSubtitle  = [2]string{"准备工作树", "Preparing worktree"}
-	wtSetupComposerHint     = [2]string{"工作树就绪后自动发送首条消息，可继续输入…", "First message sends once worktree is ready…"}
-	wtSetupComposerHintMob  = [2]string{"等待工作树就绪…", "Waiting for worktree…"}
-	wtSetupCopyLogHint      = [2]string{"复制日志", "Copy log"}
-	wtSetupToggleDetailHint = [2]string{"展开或收起准备详情", "Toggle worktree setup details"}
-	wtSetupDismissHint      = [2]string{"关闭工作树准备摘要", "Dismiss worktree setup summary"}
-	wtSetupActionFailed     = [2]string{"操作工作树准备失败", "Worktree setup action failed"}
+	wtSetupPreparingTitle    = [2]string{"正在准备新工作树…", "Preparing new worktree…"}
+	wtSetupReadyTitle        = [2]string{"工作树已就绪", "Worktree ready"}
+	wtSetupFailedTitle       = [2]string{"工作树准备失败", "Worktree setup failed"}
+	wtSetupSkippedTitle      = [2]string{"已跳过工作树初始化", "Worktree setup skipped"}
+	wtSetupStepCreate        = [2]string{"建立 Git 工作树", "Create Git worktree"}
+	wtSetupStepCopy          = [2]string{"复制项目文件", "Copy project files"}
+	wtSetupStepCopyInclude   = [2]string{"复制项目文件 (.worktreeinclude)", "Copy project files (.worktreeinclude)"}
+	wtSetupStepCommand       = [2]string{"运行初始化命令", "Run setup commands"}
+	wtSetupBasedOnFmt        = [2]string{"基于 %s", "Based on %s"}
+	wtSetupCopiedItemsFmt    = [2]string{"已复制 %d 项", "Copied %d"}
+	wtSetupCopiedShortFmt    = [2]string{"%d 项", "%d items"}
+	wtSetupNoMatchFiles      = [2]string{"无匹配文件", "No matching files"}
+	wtSetupStepPending       = [2]string{"等待中", "Pending"}
+	wtSetupStepRunning       = [2]string{"执行中", "Running"}
+	wtSetupStepCopying       = [2]string{"复制中", "Copying"}
+	wtSetupStepDone          = [2]string{"已完成", "Done"}
+	wtSetupStepSkipped       = [2]string{"已跳过", "Skipped"}
+	wtSetupStepFailed        = [2]string{"失败", "Failed"}
+	wtSetupWaitHint          = [2]string{"第一条消息会等工作树准备好再发", "First message waits until the worktree is ready"}
+	wtSetupFailedHint        = [2]string{"可修复环境后重试，或跳过初始化直接发送第一条消息。", "Fix the environment and retry, or skip setup to send the first message now."}
+	wtSetupOpenSettingsBtn   = [2]string{"项目工作树设置", "Project worktree settings"}
+	wtSetupSkipBtn           = [2]string{"跳过并继续", "Skip & continue"}
+	wtSetupSkippingBtn       = [2]string{"正在跳过…", "Skipping…"}
+	wtSetupRetryBtn          = [2]string{"重试", "Retry"}
+	wtSetupRetryingBtn       = [2]string{"正在重试…", "Retrying…"}
+	wtSetupExitCodeFmt       = [2]string{"退出码 %d", "Exit code %d"}
+	wtSetupWaitBubbleCap     = [2]string{"等待工作树就绪", "Waiting for worktree setup"}
+	wtSetupUnsentBubbleCap   = [2]string{"首条消息尚未发出", "First message not sent yet"}
+	wtSetupSidebarSubtitle   = [2]string{"准备工作树", "Preparing worktree"}
+	wtSetupComposerHint      = [2]string{"工作树就绪后自动发送首条消息，可继续输入…", "First message sends once worktree is ready…"}
+	wtSetupComposerHintMob   = [2]string{"等待工作树就绪…", "Waiting for worktree…"}
+	wtSetupComposerFailed    = [2]string{"工作树准备失败，请在上方重试、调整配置或跳过…", "Worktree setup failed — retry, adjust settings, or skip above…"}
+	wtSetupComposerFailedMob = [2]string{"工作树准备失败，请在上方处理…", "Worktree setup failed — resolve above…"}
+	wtSetupOutputTruncated   = [2]string{"输出过长，仅保留最新部分日志", "Output truncated, showing latest logs only"}
+	wtSetupCopyLogHint       = [2]string{"复制日志", "Copy log"}
+	wtSetupToggleDetailHint  = [2]string{"展开或收起准备详情", "Toggle worktree setup details"}
+	wtSetupDismissHint       = [2]string{"关闭工作树准备摘要", "Dismiss worktree setup summary"}
+	wtSetupActionFailed      = [2]string{"操作工作树准备失败", "Worktree setup action failed"}
 )
 
 func worktreeSetupBlockingTurn(sess client.Session) bool {
@@ -61,6 +67,34 @@ func worktreeSetupRunning(sess client.Session) bool {
 
 func worktreeSetupFailed(sess client.Session) bool {
 	return sess.WorktreeSetup != nil && sess.WorktreeSetup.Status == protocol.WorktreeSetupFailed
+}
+
+func worktreeSetupCopyText(st *protocol.WorktreeSetup) string {
+	if st == nil {
+		return ""
+	}
+	output := strings.TrimRight(st.Output, "\r\n")
+	errText := strings.TrimSpace(st.Error)
+	switch {
+	case output != "" && errText != "":
+		return output + "\n\nError: " + errText
+	case output != "":
+		return output
+	default:
+		return errText
+	}
+}
+
+func worktreeSetupActionBtn(label string, height float32, primary, spinning bool, onClick func()) myui.Element {
+	b, fg := actionButtonBase(label, height, primary, onClick)
+	var leading func()
+	if spinning {
+		leading = func() {
+			myui.Spinner().Label(label).Style(s.Width(12), s.Height(12))
+		}
+	}
+	actionBtnChildren(b, fg, label, leading)
+	return b
 }
 
 func worktreeSetupSignature(st *protocol.WorktreeSetup) string {
@@ -226,8 +260,10 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 		initialExpanded = initSetup.Status == protocol.WorktreeSetupRunning || initSetup.Status == protocol.WorktreeSetupFailed
 	}
 	expanded := myui.NewSignal(initialExpanded)
-	actionBusy := myui.NewSignal(false)
+	busyAction := myui.NewSignal("")
 	tick := myui.NewSignal(time.Now())
+	logScroll := myui.NewScrollState()
+	logAutoFollow := true
 
 	ctx := myui.Current()
 	mounted := true
@@ -288,7 +324,7 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 		}
 		if !cur.has {
 			stopTick()
-			actionBusy.Set(false)
+			busyAction.Set("")
 			return
 		}
 		if cur.status == protocol.WorktreeSetupRunning {
@@ -298,16 +334,40 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 		}
 		switch {
 		case cur.key != prev.key:
-			actionBusy.Set(false)
+			busyAction.Set("")
+			logAutoFollow = true
 			expanded.Set(cur.status == protocol.WorktreeSetupRunning || cur.status == protocol.WorktreeSetupFailed)
 		case (cur.status == protocol.WorktreeSetupDone || cur.status == protocol.WorktreeSetupSkipped) &&
 			(prev.status == protocol.WorktreeSetupRunning || prev.status == protocol.WorktreeSetupFailed):
 			// Auto-collapse into a compact single-line summary once finished.
 			expanded.Set(false)
 		case cur.status == protocol.WorktreeSetupFailed && prev.status != protocol.WorktreeSetupFailed:
+			logAutoFollow = true
 			expanded.Set(true)
 		case cur.status == protocol.WorktreeSetupRunning && prev.status != protocol.WorktreeSetupRunning:
+			logAutoFollow = true
 			expanded.Set(true)
+		}
+	})
+
+	type logScrollSnap struct {
+		y    float32
+		maxY float32
+	}
+	myui.Watch(func() logScrollSnap {
+		return logScrollSnap{y: logScroll.Y(), maxY: logScroll.MaxY()}
+	}, func(cur, prev logScrollSnap) {
+		if cur.maxY <= 0 {
+			return
+		}
+		if cur.maxY > prev.maxY {
+			if logAutoFollow {
+				logScroll.ScrollTo(0, cur.maxY)
+			}
+			return
+		}
+		if cur.y != prev.y {
+			logAutoFollow = cur.maxY-cur.y <= 8
 		}
 	})
 
@@ -316,16 +376,36 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 		return a.activeWorktreeSetupVisible(a.activeSess.Get())
 	}
 
+	openProjectSettings := func() {
+		sess := a.activeSess.Peek()
+		hostID := sess.HostID
+		if hostID == "" {
+			hostID = a.activeKey.Peek().HostID
+		}
+		shell := a.shellApp()
+		if hostID != "" {
+			shell.settingsHost.Set(hostID)
+		}
+		if sess.WorkspaceID != "" {
+			shell.settingsWorktreeProjectID.Set(sess.WorkspaceID)
+		}
+		a.visitSettings(settingsSecWorktrees)
+	}
+
 	runAction := func(retry bool) {
 		mgr, ok := a.client.(client.WorktreeSetupManager)
-		if !ok || actionBusy.Peek() {
+		if !ok || busyAction.Peek() != "" {
 			return
 		}
 		key := a.activeKey.Peek()
 		if key.SessionID == "" {
 			return
 		}
-		actionBusy.Set(true)
+		if retry {
+			busyAction.Set("retry")
+		} else {
+			busyAction.Set("skip")
+		}
 		go func() {
 			reqCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -339,7 +419,7 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 				if !mounted {
 					return
 				}
-				actionBusy.Set(false)
+				busyAction.Set("")
 				if err != nil {
 					a.notifyToast(wtSetupActionFailed[a.lang.Peek()]+": "+formatClientErr(a.strPeek(), err), "error")
 				}
@@ -365,7 +445,8 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 			isTerminal := isDone || isSkipped
 			offline := a.chatTargetHost().ConnState != client.ConnConnected
 			_, hasMgr := a.client.(client.WorktreeSetupManager)
-			busy := actionBusy.Get()
+			busyAct := busyAction.Get()
+			busy := busyAct != ""
 			isOpen := expanded.Get()
 
 			borderCol := colHairlineFirm
@@ -491,19 +572,27 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 								s.Grow(1), s.MinWidth(0), s.Wrap(false),
 							).Children(func() {
 								worktreeSetupStepIcon(step.Status)
-								myui.Text(worktreeSetupStepLabel(step, mobile, lang)).Style(
+								labelStyle := s.Of(
 									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 									s.MaxLines(1), s.MinWidth(0),
 								)
 								if step.Kind == protocol.WorktreeStepCommand && step.Command != "" {
+									labelStyle = s.Of(labelStyle, s.NoShrink(true))
+								}
+								myui.Text(worktreeSetupStepLabel(step, mobile, lang)).Style(labelStyle)
+								if step.Kind == protocol.WorktreeStepCommand && step.Command != "" {
+									cmdMaxW := float32(240)
+									if mobile {
+										cmdMaxW = 140
+									}
 									myui.Row().Style(
 										s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
 										s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-										s.NoShrink(true),
+										s.MinWidth(0), s.Shrink(1), s.MaxWidth(cmdMaxW), s.Overflow(s.Clip),
 									).Children(func() {
-										myui.Text(step.Command).Style(
+										myui.Text(step.Command).TooltipTruncated().Style(
 											s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
-											s.MaxLines(1),
+											s.MaxLines(1), s.MinWidth(0),
 										)
 									})
 								}
@@ -519,41 +608,90 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 					}
 				})
 
-				// Streaming / captured log box
+				// Inline error summary bar + streaming/captured log box
 				logText := strings.TrimRight(st.Output, "\r\n")
-				if logText == "" && st.Error != "" {
-					logText = st.Error
-				}
-				if logText != "" {
+				errText := strings.TrimSpace(st.Error)
+				copyText := worktreeSetupCopyText(st)
+				showErrBar := isFailed && errText != ""
+				if showErrBar || logText != "" {
 					myui.Column().Style(
-						s.Width(s.Fill), s.Padding(8, 14, 10, 14),
+						s.Width(s.Fill), s.Padding(8, 14, 10, 14), s.Gap(8),
 					).Children(func() {
-						myui.Box().Style(
-							s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-						).Children(func() {
-							myui.ScrollView().Style(
-								s.Width(s.Fill), s.MaxHeight(132), s.Padding(10, 38, 10, 12),
-							).Children(func() {
-								myui.Text(logText).Selectable().Style(
-									s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.45),
-									s.TextColor(colTextSecondary),
-								)
-							})
+						if showErrBar {
 							myui.Row().Style(
-								s.Position(s.Absolute), s.Top(6), s.Right(6),
+								s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+								s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(8, 12),
+								s.Radius(rheaRadiusField), s.Background(colDangerWash),
+								s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.28)),
 							).Children(func() {
-								copyIconBtn(
-									func() string { return wtSetupCopyLogHint[a.lang.Get()] },
-									func() string { return cp.Copied },
-									func() string { return logText },
-								).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+									s.Grow(1), s.MinWidth(0),
+								).Children(func() {
+									glyph(icAlert, 15, s.Palette.Danger)
+									myui.Text(errText).Selectable().Style(
+										s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium),
+										s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0),
+									)
+								})
+								if logText == "" {
+									copyIconBtn(
+										func() string { return wtSetupCopyLogHint[a.lang.Get()] },
+										func() string { return cp.Copied },
+										func() string { return copyText },
+									).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+								}
 							})
-						})
+						}
+						if logText != "" {
+							myui.Column().Style(
+								s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
+								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+							).Children(func() {
+								if st.OutputTruncated {
+									myui.Row().Style(
+										s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+										s.Padding(5, 12),
+										s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+									).Children(func() {
+										myui.Text(wtSetupOutputTruncated[lang]).Style(
+											s.FontSize(11), s.TextColor(colTextTertiary), s.Grow(1), s.MinWidth(0),
+										)
+									})
+								}
+								myui.Box().Style(s.Width(s.Fill)).Children(func() {
+									myui.ScrollView().TrackScroll(logScroll).Style(
+										s.Width(s.Fill), s.MaxHeight(132), s.Padding(10, 38, 10, 12),
+									).Children(func() {
+										myui.Text(logText).Selectable().Style(
+											s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.45),
+											s.TextColor(colTextSecondary),
+										)
+									})
+									myui.Row().Style(
+										s.Position(s.Absolute), s.Top(6), s.Right(6),
+									).Children(func() {
+										copyIconBtn(
+											func() string { return wtSetupCopyLogHint[a.lang.Get()] },
+											func() string { return cp.Copied },
+											func() string { return copyText },
+										).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+									})
+								})
+							})
+						}
 					})
 				}
 
 				// Footer / recovery actions
+				skipLabel := wtSetupSkipBtn[lang]
+				if busyAct == "skip" {
+					skipLabel = wtSetupSkippingBtn[lang]
+				}
+				retryLabel := wtSetupRetryBtn[lang]
+				if busyAct == "retry" {
+					retryLabel = wtSetupRetryingBtn[lang]
+				}
 				if isRunning {
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
@@ -571,7 +709,7 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 							myui.Box().Style(s.Grow(1))
 						}
 						if hasMgr {
-							sizedActionBtn(wtSetupSkipBtn[lang], pickerDimension(28, 36), false, func() {
+							worktreeSetupActionBtn(skipLabel, pickerDimension(28, 36), false, busyAct == "skip", func() {
 								runAction(false)
 							}).Disabled(busy || offline)
 						}
@@ -586,21 +724,34 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 						)
 						if hasMgr {
 							btnH := pickerDimension(30, 44)
+							settingsBtn := func(grow bool) {
+								b, fg := actionButtonBase(wtSetupOpenSettingsBtn[lang], btnH, false, openProjectSettings)
+								if grow {
+									b.Style(s.Width(s.Fill))
+								}
+								actionBtnChildren(b, fg, wtSetupOpenSettingsBtn[lang], func() {
+									glyph(icSettings, 13, colTextSecondary)
+								})
+							}
 							if mobile {
-								myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Gap(10)).Children(func() {
-									sizedActionBtn(wtSetupSkipBtn[lang], btnH, false, func() {
-										runAction(false)
-									}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
-									sizedActionBtn(wtSetupRetryBtn[lang], btnH, true, func() {
-										runAction(true)
-									}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
+								myui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+									settingsBtn(true)
+									myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
+										worktreeSetupActionBtn(skipLabel, btnH, false, busyAct == "skip", func() {
+											runAction(false)
+										}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
+										worktreeSetupActionBtn(retryLabel, btnH, true, busyAct == "retry", func() {
+											runAction(true)
+										}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
+									})
 								})
 							} else {
-								myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-									sizedActionBtn(wtSetupSkipBtn[lang], btnH, false, func() {
+								myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Wrap(true)).Children(func() {
+									settingsBtn(false)
+									worktreeSetupActionBtn(skipLabel, btnH, false, busyAct == "skip", func() {
 										runAction(false)
 									}).Disabled(busy || offline)
-									sizedActionBtn(wtSetupRetryBtn[lang], btnH, true, func() {
+									worktreeSetupActionBtn(retryLabel, btnH, true, busyAct == "retry", func() {
 										runAction(true)
 									}).Disabled(busy || offline)
 								})

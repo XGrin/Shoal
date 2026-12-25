@@ -54,6 +54,20 @@ func (a *App) agentsForHost(id string) client.AgentPrefs {
 	return shell.agentPrefs.Get()
 }
 
+func (a *App) agentsForHostPeek(id string) client.AgentPrefs {
+	shell := a.shellApp()
+	if st := shell.organizations[id]; st != nil {
+		if st.agents != nil {
+			return st.agents.Peek()
+		}
+		return client.AgentPrefs(st.desired().Agents)
+	}
+	if _, ok := shell.client.(organizationClient); ok {
+		return client.AgentPrefs{}
+	}
+	return shell.agentPrefs.Peek()
+}
+
 func deviceSidebar(p client.SidebarPrefs) client.SidebarPrefs {
 	p.ArchiveAfterDays = 0
 	p.Pinned = nil

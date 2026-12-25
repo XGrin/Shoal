@@ -744,10 +744,22 @@ func modalInlineBtn(label string, primary bool, onClick func()) {
 
 func sizedActionBtn(label string, height float32, primary bool, onClick func()) myui.Element {
 	b, fg := actionButtonBase(label, height, primary, onClick)
+	actionBtnChildren(b, fg, label, nil)
+	return b
+}
+
+// actionBtnChildren fills an actionButtonBase row with an optional leading
+// glyph/spinner followed by its 12pt medium label.
+func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func()) {
+	if leading != nil {
+		b.Style(s.Gap(6))
+	}
 	b.Children(func() {
+		if leading != nil {
+			leading()
+		}
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 	})
-	return b
 }
 func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, s.Color) {
 	bg := colSurfaceRaised
@@ -1509,6 +1521,10 @@ func providerSpecFor(p client.Provider) providerSpec {
 // settingsHostSwitcherPill renders a T3-style host selector inside Settings so users can
 // switch which host's runtimes and workspaces they are configuring without affecting chat routing.
 func (a *App) settingsHostSwitcherPill() {
+	a.settingsHostSwitcherPillOnSelect(nil)
+}
+
+func (a *App) settingsHostSwitcherPillOnSelect(onSelect func(hostID string)) {
 	myui.Dynamic(func() {
 		hosts := a.hosts.Get()
 		curHost := a.settingsTargetHost()
@@ -1561,8 +1577,12 @@ func (a *App) settingsHostSwitcherPill() {
 					sub = h.OS + " · " + sub
 				}
 				popOptionRow(h.Name, sub, h.ID == selectedID, func() {
-					a.settingsHost.Set(h.ID)
 					a.hostFilterOpen.Set(false)
+					if onSelect != nil {
+						onSelect(h.ID)
+						return
+					}
+					a.settingsHost.Set(h.ID)
 				})
 			}
 		}, myui.Placement{Side: myui.SideBottom, Offset: 4})

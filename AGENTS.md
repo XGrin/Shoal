@@ -36,7 +36,7 @@
   - 协议版本之外的 Engine 能力在 `HelloResult.Features` 里声明（如 `session.delete_worktree`）。旧 Engine 会忽略请求里它不认识的可选字段并照常回答成功，所以带可选项的请求发送前先查主机 `Features`，并核对结果里确实带有该项的回报；客户端缺对应接口时返回错误，不要静默退回普通调用。
   - 停止会话树前先等在途发送落地、再清空并暂存队列：发送回调只从当前队列移除已送达的队首，先清空会让失败恢复时把已送达的那条也放回；该发送刚开启的回合要无条件取消（列表里的运行状态可能还没到），归档的空闲分支同样要先过这道等待。
   - 确认框承诺保留的工作树（包括子代理自建的）要随删除显式发送 `keep`：根在项目根、只有子代理有工作树时路径留空表示整棵树保留；按设置的普通删除会把这些工作树清掉。Engine 对带处置的删除先按规范化路径核对目标属于该树，并在存储事务里核对工作树快照，不匹配时什么都不删并回 `session.changed` / `worktree.not_in_tree`，UI 提示重新确认；Engine 已确认删除但没回报所选工作树时，客户端照常同步删除并单独报告工作树结果未知；带处置的删除统一以会话记录的真实路径为目标（客户端传来的符号链接别名先解析到该路径，标记写在真实工作树而不是链接上）；回报 kept 之前必须已写入保留标记；托管归属、`.git` 查看、Git 读取、标记写入任一步无法确认（只有 `os.ErrNotExist` 才算「不是工作树」，权限等探测错误一律算「未能确定」）时，在删除会话之前明确失败。依赖 POSIX 权限语义的测试要用运行时探测（`chmod` 后实际读/进/写一次），在 Windows 或 root 下只跳过该场景，跨平台的保留与清理覆盖单独保留。删除确认之后的 `stopping` 标记要持续到删除成功或失败（含 busy 重试期间），否则删除在途时仍能发出新消息。
-  - 状态机的进行中标记（如 `connecting`）若仅靠 `defer` 在解锁和 `emit` 事件之后清理，响应状态变更立即重试的调用方会命中旧标记被吞掉；应在提交成功/失败状态的同一把锁内（解锁与派发事件前）清理该标记，并为每次尝试递增代次（`gen++`），确保延迟 `defer` 不会误清后续尝试的状态。
+  - 状态机的进行中标记（如 `connecting`）若仅靠 `defer` 在解锁和 `emit` 事件之后清理，响应状态变更立即重试的调用方会命中旧标记被吞掉；应在提交成功/失败状态的同一把锁内（解锁与派发事件前）清理该标记，并为每次尝试递增代次（`gen++`），确保延迟 `defer` 不会误清后续尝试的状态。同理，UI 面板的只读状态刷新（如 Git `loadStatus`）不可与写操作互斥锁（`busy`）共用同一信号，应拆分为独立的 `refreshing` 并在写操作开始时递增代次失效在途刷新，避免失败后立刻刷新的过程禁用错误恢复按钮并吞掉点击。
   - `os/exec` 为 `cmd.Stderr`（`io.Writer`）启动独立拷贝协程且仅由 `cmd.Wait` 同步完成；子进程 stdout EOF 后读取 stderr 诊断尾部前须带超时等待 `ManagedProcess.Done()`（如 `StderrTail.Drain`），避免与 stderr 拷贝竞态丢掉崩溃详情。
   - Windows 上用 `exec.Command("cmd", "/C", script)` 传任意命令串会被 Go 的 `syscall.EscapeArg` 将内层 `"` 改写为 `\"`，而 `cmd.exe` 把 `\` 当字面字符导致带引号路径全部失效；执行平台 Shell 命令串统一走 `platform.ShellCommand`（Windows 通过 `SysProcAttr.CmdLine` 传 `cmd.exe /S /C "<script>"`）。
   - Engine `CreateSession` 启动会话级后台异步流程（如 worktree setup）时，须先广播 `EventSessionSummary` 再启动 goroutine，避免其他已连客户端因尚未登记该会话而丢弃抢先到达的状态事件；调用方客户端在 `rememberCreatedSession` 落缓存时亦须对未 `loaded` 的已有条目合并更新的 `WorktreeSetup` revision，防止较晚返回的 RPC 响应回退已收到的广播状态。
@@ -94,7 +94,7 @@
    - SQLite 的 `EXPLAIN QUERY PLAN` 在无 `ANALYZE` 统计且查询只命中索引前缀列（如仅 `session_id`）时，可在同前缀索引间任意择一；测试若只关心走索引避免全表扫描，应断言使用前缀索引且不含 `SCAN <table>`，只在查询依赖特定排序或多列前缀时才绑定单个索引名。
    - Windows DirectWrite ClearType 3x1 RGB 次像素抗锯齿会在浅色背景文字笔画边缘产生暖色/冷色彩边，`myui.Tester` 像素颜色断言须与未高亮基准帧做差分，不可直接对原始 RGB 阈值计数；纯图标像素采样区须严格限定在图标自身宽度内（留出与相邻文本的间距），跨平台文本区域像素断言须避开悬浮层（如右上角查找栏文本更新会在重叠区引入新的 ClearType 彩边差分）且勿依赖字体度量与隐式 CJK 自动折行点，应通过前置占位、显式换行（`\n`）或明确前缀区域隔离未命中区。
    - `myui.Tester` 里触发全选/复制/粘贴/撤销等平台快捷键须用 `myui.Cmd`（macOS/iOS 为 `Super`、其余平台为 `Ctrl`），不可硬编码 `myui.Ctrl`（macOS 上 `Ctrl+A` 会走 Emacs 行首移动导致文本替换与清空测试失败）。
-   - 读取 Engine `terminal.output` 的原始 WebSocket 测试客户端须显式调用 `SetReadLimit(rpcclient.MaxFrameBytes)`，因单块 32 KiB PTY 输出经 base64 封装后会超过 `coder/websocket` 默认 32 KiB 上限。
+   - 读取 Engine `terminal.output` 的原始 WebSocket 测试客户端须显式调用 `SetReadLimit(rpcclient.MaxFrameBytes)`，因单块 32 KiB PTY 输出经 base64 封装后会超过 `coder/websocket` 默认 32 KiB 上限；此外 `rpcclient.Dial` 在 HTTP 101 写出后即返回，早于服务端 `handleRPC` 将连接登记进 `s.conns`，多连接测试中等待广播的连接在另一连接触发事件前须先完成一次同步 RPC（如 `Hello`），避免错过首批广播。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
 4. PR 按[仓库模板](.github/pull_request_template.md)记录关联 Issue、改动范围、实际命令、结果和测试覆盖。
 5. 工作区已有 `docs/STATUS.md` 时，更新完成项、验证结果、风险与下一步。改变已批准的架构时记录 ADR。
