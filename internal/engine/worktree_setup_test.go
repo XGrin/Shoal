@@ -891,6 +891,16 @@ func TestCopyWorktreeFilesGlobSymlinks(t *testing.T) {
 	if len(copied) != 0 {
 		t.Fatalf("expected symlinked intermediate dir not to be traversed, got %v", copied)
 	}
+
+	// Symlinked final component of static prefix must not be followed by WalkDir.
+	wtSymLeaf := t.TempDir()
+	copied, err = copyWorktreeFiles(context.Background(), repo, wtSymLeaf, []string{"symdir/*.env"})
+	if err != nil {
+		t.Fatalf("copyWorktreeFiles symdir leaf: %v", err)
+	}
+	if len(copied) != 0 {
+		t.Fatalf("expected symlinked static-prefix leaf dir not to be traversed, got %v", copied)
+	}
 }
 
 func TestCopyWorktreeFilesContextCancel(t *testing.T) {

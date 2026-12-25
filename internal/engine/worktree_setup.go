@@ -971,24 +971,10 @@ type compiledWorktreeGlob struct {
 }
 
 func validPathMatchSegment(seg string) bool {
-	if !strings.ContainsRune(seg, '[') {
-		_, err := path.Match(seg, "")
-		return err == nil
-	}
-	for i := 0; i < len(seg); i++ {
-		if seg[i] != '[' {
-			continue
-		}
-		if _, err := path.Match(seg[i:], "a"); err != nil {
-			return false
-		}
-		closeIdx := strings.IndexByte(seg[i+1:], ']')
-		if closeIdx < 0 {
-			return false
-		}
-		i += closeIdx + 1
-	}
-	return true
+	// path.Match validates the full pattern syntax before returning a non-match,
+	// sharing the exact same syntax rules as matchSegment.
+	_, err := path.Match(seg, "")
+	return err == nil
 }
 
 func compileWorktreeGlobs(patterns []string) []compiledWorktreeGlob {
