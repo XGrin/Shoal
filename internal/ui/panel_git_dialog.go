@@ -399,7 +399,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 			Language:    langStr,
 		}
 		go func() {
-			ctx, cancel := context.WithTimeout(viewCtx, 25*time.Second)
+			ctx, cancel := context.WithTimeout(viewCtx, 35*time.Second)
 			defer cancel()
 			res, err := p.client.(repositoryClient).Repository(ctx, p.host, req)
 			p.postUI(func() {
@@ -731,8 +731,8 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 							p.notifyToast(p.tr("已创建 PR", "Pull request created"), "info")
 						}
 						if created.PullURL != "" {
-							if _, err := protocol.GitHubURL(created.PullURL); err == nil {
-								p.state.openGitHub(created.PullURL)
+							if canonical, err := protocol.GitHubURL(created.PullURL); err == nil {
+								p.state.openGitHub(canonical)
 							}
 						}
 					}
@@ -987,24 +987,33 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 				}, func() {
 					myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						// Label rows share one height so the label-to-field gap matches the PR fields.
-						myui.Row().Style(s.Width(s.Fill), s.Height(18), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						myui.Row().Style(s.Width(s.Fill), s.Height(22), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 							myui.Text(p.tr("提交信息", "Commit message")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-							myui.Text(func() string {
-								line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
-								return fmt.Sprintf("%d/50", utf8.RuneCountInString(line))
-							}).Style(s.FontSize(11), s.Dynamic(func() s.Attr {
-								line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
-								n := utf8.RuneCountInString(line)
-								if n > 72 {
-									return s.TextColor(s.Palette.Danger)
-								}
-								if n > 50 {
-									return s.TextColor(s.Palette.Warning)
-								}
-								return s.TextColor(colTextTertiary)
-							}))
+							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+								p.renderCommitDraftButton(g, viewCtx, func() bool {
+									return g.dialogRunning.Get()
+								})
+								myui.Text(func() string {
+									line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
+									return fmt.Sprintf("%d/50", utf8.RuneCountInString(line))
+								}).Style(s.FontSize(11), s.Dynamic(func() s.Attr {
+									line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
+									n := utf8.RuneCountInString(line)
+									if n > 72 {
+										return s.TextColor(s.Palette.Danger)
+									}
+									if n > 50 {
+										return s.TextColor(s.Palette.Warning)
+									}
+									return s.TextColor(colTextTertiary)
+								}))
+							})
 						})
-						myui.TextAreaBase(g.commitMsg).Lines(1, 3).Placeholder(p.tr("改了什么，为什么", "What changed and why")).Disabled(g.dialogRunning.Get).Label(p.tr("提交对话框信息", "Dialog commit message")).Style(
+						myui.TextAreaBase(g.commitMsg).Lines(1, 3).Placeholder(p.tr("改了什么，为什么", "What changed and why")).Disabled(g.dialogRunning.Get).OnChange(func() {
+							if g.commitDrafting.Peek() {
+								p.cancelCommitDraft(g)
+							}
+						}).Label(p.tr("提交对话框信息", "Dialog commit message")).Style(
 							s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusField),
 							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 							s.FocusWithin(s.BorderColor(colFocusBorder)),

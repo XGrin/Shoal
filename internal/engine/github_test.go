@@ -377,3 +377,111 @@ func TestGitHubDetailAvatarBudget(t *testing.T) {
 		t.Fatalf("fetches %d, cached %s", calls.Load(), cached)
 	}
 }
+
+func TestGitHubCreatePR(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX test executable")
+	}
+
+	binDir := t.TempDir()
+	argsFile := filepath.Join(binDir, "args.txt")
+	bodyFile := filepath.Join(binDir, "body.txt")
+	ghScript := "#!/bin/sh\n" +
+		"if [ \"$GH_FAIL\" = \"1\" ]; then\n" +
+		"  echo 'You are not logged into any GitHub hosts. To log in, run: gh auth login' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"printf '%s\\n' \"$@\" > '" + argsFile + "'\n" +
+		"cat > '" + bodyFile + "'\n" +
+		"echo 'https://github.com/XGrin/Shoal/pull/321'\n"
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte(ghScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	repoDir, _ := initTestRepoWithOrigin(t)
+	e, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "demo", RootPath: repoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, err := e.Store().CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: protocol.ProviderClaude})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same source and target branch must be rejected before invoking gh.
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "pr.create",
+		Base:        "main",
+		Title:       "feat: invalid same branch",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "main") {
+		t.Fatalf("expected same-branch rejection, got %v", err)
+	}
+
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID:  w.ID,
+		Action:       "switch",
+		Branch:       "feat/auto-link",
+		CreateBranch: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// gh failure error mapping preserves actionable stderr diagnostic.
+	t.Setenv("GH_FAIL", "1")
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "pr.create",
+		Base:        "main",
+		Title:       "feat: should fail",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "gh auth login") {
+		t.Fatalf("expected mapped gh auth error, got %v", err)
+	}
+
+	// End-to-end Engine.Repository("pr.create") passes --draft and stdin body, and auto-links the new PR URL to the session.
+	t.Setenv("GH_FAIL", "0")
+	created, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		SessionID:   ss.ID,
+		Action:      "pr.create",
+		Base:        "main",
+		Title:       "feat(git): stash & AI commit/PR workflow",
+		Body:        "- Add stash actions\n- Add AI commit drafting",
+		Draft:       true,
+	})
+	if err != nil {
+		t.Fatalf("Repository pr.create failed: %v", err)
+	}
+	if created.PullURL != "https://github.com/xgrin/shoal/pull/321" || created.PullNumber != 321 {
+		t.Fatalf("unexpected created PR result: %+v", created)
+	}
+	gotArgsBytes, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotArgs := strings.Split(strings.TrimSpace(string(gotArgsBytes)), "\n")
+	wantArgs := []string{"pr", "create", "--base", "main", "--head", "feat/auto-link", "--title", "feat(git): stash & AI commit/PR workflow", "--body-file", "-", "--draft"}
+	if !slices.Equal(gotArgs, wantArgs) {
+		t.Fatalf("gh args = %v, want %v", gotArgs, wantArgs)
+	}
+	gotBody, err := os.ReadFile(bodyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBody) != "- Add stash actions\n- Add AI commit drafting" {
+		t.Fatalf("gh stdin body = %q", string(gotBody))
+	}
+	updated, err := e.Store().GetSession(ss.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(updated.GitHub, "https://github.com/xgrin/shoal/pull/321") {
+		t.Fatalf("expected created PR URL auto-linked to session GitHub list, got %v", updated.GitHub)
+	}
+}

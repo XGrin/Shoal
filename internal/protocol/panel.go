@@ -6,31 +6,50 @@ const MethodRepository = "workspace.repository"
 // drafting ("pr.draft") and GitHub PR creation ("pr.create").
 const FeatureRepositoryPR = "repository.pr"
 
+// FeatureRepositoryStash advertises workspace.repository Git stash lifecycle actions
+// ("stash.list", "stash.push", "stash.apply", "stash.pop", "stash.drop").
+const FeatureRepositoryStash = "repository.stash"
+
+// FeatureRepositoryCommitDraft advertises workspace.repository AI commit message
+// drafting ("git.draft_commit").
+const FeatureRepositoryCommitDraft = "repository.commit_draft"
+
 type RepositoryRequest struct {
-	RefreshGitHub bool     `json:"refresh_github,omitempty"`
-	GitHubURL     string   `json:"github_url,omitempty"`
-	SessionID     string   `json:"session_id,omitempty"`
-	WorkspaceID   string   `json:"workspace_id"`
-	Checkout      string   `json:"checkout,omitempty"`
-	Action        string   `json:"action"`
-	Path          string   `json:"path,omitempty"`
-	Paths         []string `json:"paths,omitempty"`
-	Revision      string   `json:"revision,omitempty"`
-	Message       string   `json:"message,omitempty"`
-	Scope         string   `json:"scope,omitempty"` // "working" (default) / "branch" / "turn"
-	Branch        string   `json:"branch,omitempty"`
-	TrackRef      string   `json:"track_ref,omitempty"`
-	CreateBranch  bool     `json:"create_branch,omitempty"`
-	Amend         bool     `json:"amend,omitempty"`
-	All           bool     `json:"all,omitempty"`
-	Content       string   `json:"content,omitempty"`
-	ExpectedHash  string   `json:"expected_hash,omitempty"`
-	Force         bool     `json:"force,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Body          string   `json:"body,omitempty"`
-	Base          string   `json:"base,omitempty"`
-	Draft         bool     `json:"draft,omitempty"`
-	Language      string   `json:"language,omitempty"`
+	RefreshGitHub    bool     `json:"refresh_github,omitempty"`
+	GitHubURL        string   `json:"github_url,omitempty"`
+	SessionID        string   `json:"session_id,omitempty"`
+	WorkspaceID      string   `json:"workspace_id"`
+	Checkout         string   `json:"checkout,omitempty"`
+	Action           string   `json:"action"`
+	Path             string   `json:"path,omitempty"`
+	Paths            []string `json:"paths,omitempty"`
+	Revision         string   `json:"revision,omitempty"`
+	Message          string   `json:"message,omitempty"`
+	Scope            string   `json:"scope,omitempty"` // "working" (default) / "branch" / "turn"
+	Branch           string   `json:"branch,omitempty"`
+	TrackRef         string   `json:"track_ref,omitempty"`
+	CreateBranch     bool     `json:"create_branch,omitempty"`
+	Amend            bool     `json:"amend,omitempty"`
+	All              bool     `json:"all,omitempty"`
+	IncludeUntracked bool     `json:"include_untracked,omitempty"`
+	Content          string   `json:"content,omitempty"`
+	ExpectedHash     string   `json:"expected_hash,omitempty"`
+	Force            bool     `json:"force,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Body             string   `json:"body,omitempty"`
+	Base             string   `json:"base,omitempty"`
+	Draft            bool     `json:"draft,omitempty"`
+	Language         string   `json:"language,omitempty"`
+}
+
+type StashEntry struct {
+	Index     int    `json:"index"`
+	Ref       string `json:"ref"`
+	OID       string `json:"oid"`
+	Message   string `json:"message"`
+	Branch    string `json:"branch,omitempty"`
+	Date      string `json:"date,omitempty"`
+	Timestamp int64  `json:"timestamp,omitempty"`
 }
 
 type Change struct {
@@ -103,5 +122,8 @@ type RepositoryResult struct {
 	PullNumber     int               `json:"pull_number,omitempty"`
 	PRTitle        string            `json:"pr_title,omitempty"`
 	PRBody         string            `json:"pr_body,omitempty"`
+	CommitMessage  string            `json:"commit_message,omitempty"`
 	DraftSource    string            `json:"draft_source,omitempty"` // "ai" or "commits"
+	Stashes        []StashEntry      `json:"stashes,omitempty"`
+	StashCount     int               `json:"stash_count,omitempty"`
 }

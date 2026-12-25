@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
 )
@@ -34,6 +35,7 @@ type mockRepoState struct {
 	changes       []protocol.Change
 	branches      []string
 	remoteBranch  []string
+	stashes       []protocol.StashEntry
 }
 
 // NewMockGitPRClient constructs a MockClient wrapped with mock Git/PR fixtures.
@@ -64,6 +66,24 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 			{Path: "internal/ui/panel_git_errors.go", Status: "A", Added: 148},
 			{Path: "internal/ui/turn_activity.go", Status: "M", Added: 34, Deleted: 8},
 			{Path: "internal/engine/pr.go", Status: "A", Added: 215},
+		},
+		stashes: []protocol.StashEntry{
+			{
+				Index:     0,
+				Ref:       "stash@{0}",
+				OID:       "1111111111111111111111111111111111111111",
+				Message:   "wip: experiment with compact diff layout",
+				Branch:    "feat/git-pr-flow",
+				Timestamp: time.Now().Add(-25 * time.Minute).Unix(),
+			},
+			{
+				Index:     1,
+				Ref:       "stash@{1}",
+				OID:       "2222222222222222222222222222222222222222",
+				Message:   "temp: debug remote host reconnect",
+				Branch:    "main",
+				Timestamp: time.Now().Add(-3 * time.Hour).Unix(),
+			},
 		},
 	}
 	c.repoByDir["/Users/dev/shoal/.worktrees/conflict"] = &mockRepoState{
@@ -138,6 +158,7 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			Conflicts:     conflicts,
 			Author:        "Developer",
 			Changes:       slices.Clone(st.changes),
+			StashCount:    len(st.stashes),
 		}, nil
 	case "branches":
 		return protocol.RepositoryResult{
@@ -199,6 +220,65 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			st.branches = append([]string{name}, st.branches...)
 		}
 		return protocol.RepositoryResult{Branch: name}, nil
+	case "stash.list":
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "stash.push":
+		msg := strings.TrimSpace(p.Message)
+		if msg == "" {
+			msg = "WIP on " + st.branch
+		}
+		oid := fmt.Sprintf("%040x", len(st.stashes)+100)
+		entry := protocol.StashEntry{
+			Index:     0,
+			Ref:       "stash@{0}",
+			OID:       oid,
+			Message:   msg,
+			Branch:    st.branch,
+			Timestamp: time.Now().Unix(),
+		}
+		st.stashes = append([]protocol.StashEntry{entry}, st.stashes...)
+		for i := range st.stashes {
+			st.stashes[i].Index = i
+			st.stashes[i].Ref = fmt.Sprintf("stash@{%d}", i)
+		}
+		st.changes = nil
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "stash.apply":
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "stash.pop", "stash.drop":
+		idx := slices.IndexFunc(st.stashes, func(e protocol.StashEntry) bool { return e.OID == p.Revision })
+		if idx < 0 {
+			return protocol.RepositoryResult{}, errors.New("指定的 Stash 已变更或不存在，请刷新后重试")
+		}
+		st.stashes = slices.Delete(st.stashes, idx, idx+1)
+		for i := range st.stashes {
+			st.stashes[i].Index = i
+			st.stashes[i].Ref = fmt.Sprintf("stash@{%d}", i)
+		}
+		return protocol.RepositoryResult{
+			Stashes:    slices.Clone(st.stashes),
+			StashCount: len(st.stashes),
+		}, nil
+	case "git.draft_commit":
+		if p.Language == "en" {
+			return protocol.RepositoryResult{
+				CommitMessage: "feat(git): add native stash actions and AI commit drafting",
+				DraftSource:   "ai",
+			}, nil
+		}
+		return protocol.RepositoryResult{
+			CommitMessage: "feat(git): 支持 Git Stash 管理与 AI 辅助提交/PR 起草",
+			DraftSource:   "ai",
+		}, nil
 	case "pr.draft":
 		if p.Language == "en" {
 			return protocol.RepositoryResult{
