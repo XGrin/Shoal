@@ -450,7 +450,7 @@ func TestPlanPillRowAlignmentWrapScrollPassThroughAndMutualExclusion(t *testing.
 	assertNoFloatingOwnedWrites(t, ttMob)
 }
 
-func countSpinnerBluePixels(img image.Image, rc myui.Rect) int {
+func countPixelsMatching(img image.Image, rc myui.Rect, pred func(r8, g8, b8 int) bool) int {
 	b := img.Bounds()
 	x0 := max(b.Min.X, int(math.Floor(float64(rc.X))))
 	y0 := max(b.Min.Y, int(math.Floor(float64(rc.Y))))
@@ -463,13 +463,24 @@ func countSpinnerBluePixels(img image.Image, rc myui.Rect) int {
 			if a == 0 {
 				continue
 			}
-			r8, g8, b8 := int(r>>8), int(g>>8), int(bl>>8)
-			if b8-r8 > 60 && b8 > g8 {
+			if pred(int(r>>8), int(g>>8), int(bl>>8)) {
 				count++
 			}
 		}
 	}
 	return count
+}
+
+func countSpinnerBluePixels(img image.Image, rc myui.Rect) int {
+	return countPixelsMatching(img, rc, func(r8, g8, b8 int) bool { return b8-r8 > 60 && b8 > g8 })
+}
+
+func countNonWhitePixels(img image.Image, rc myui.Rect) int {
+	return countPixelsMatching(img, rc, func(r8, g8, b8 int) bool { return r8 < 248 || g8 < 248 || b8 < 248 })
+}
+
+func countDangerRedPixels(img image.Image, rc myui.Rect) int {
+	return countPixelsMatching(img, rc, func(r8, g8, b8 int) bool { return r8-b8 > 60 && r8 > g8 })
 }
 
 func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
@@ -485,12 +496,13 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	for _, tc := range []struct {
 		state   client.SessionState
 		running bool
+		stopped bool
 	}{
-		{client.SessionRunning, true},
-		{client.SessionWaitingSubagents, true},
-		{client.SessionIdle, false},
-		{client.SessionError, false},
-		{client.SessionWaitingApproval, false},
+		{client.SessionRunning, true, false},
+		{client.SessionWaitingSubagents, true, false},
+		{client.SessionWaitingApproval, false, false},
+		{client.SessionIdle, false, true},
+		{client.SessionError, false, true},
 	} {
 		sess := client.Session{State: tc.state, Plan: inProgressPlan}
 		if got := planSessionRunning(sess); got != tc.running {
@@ -498,6 +510,9 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 		}
 		if got := planHasActiveWork(sess); got != tc.running {
 			t.Fatalf("planHasActiveWork(%s) = %v, want %v", tc.state, got, tc.running)
+		}
+		if got := planSessionStopped(sess); got != tc.stopped {
+			t.Fatalf("planSessionStopped(%s) = %v, want %v", tc.state, got, tc.stopped)
 		}
 	}
 
@@ -638,25 +653,6 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
-func countNonWhitePixels(img image.Image, rc myui.Rect) int {
-	b := img.Bounds()
-	x0 := max(b.Min.X, int(math.Floor(float64(rc.X))))
-	y0 := max(b.Min.Y, int(math.Floor(float64(rc.Y))))
-	x1 := min(b.Max.X, int(math.Ceil(float64(rc.X+rc.W))))
-	y1 := min(b.Max.Y, int(math.Ceil(float64(rc.Y+rc.H))))
-	count := 0
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			r, g, bl, _ := img.At(x, y).RGBA()
-			r8, g8, b8 := int(r>>8), int(g>>8), int(bl>>8)
-			if r8 < 248 || g8 < 248 || b8 < 248 {
-				count++
-			}
-		}
-	}
-	return count
-}
-
 func TestMobilePillRowNoJumpGhostOnMountOrDismiss(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{IncludePlanFixtures: true}), Options{Lang: LangZH, Theme: ThemeLight})
 	tt := newUITester(t, app.View, 390, 760)
@@ -755,28 +751,6 @@ func TestMobilePillRowNoJumpGhostOnMountOrDismiss(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
-func countDangerRedPixels(img image.Image, rc myui.Rect) int {
-	b := img.Bounds()
-	x0 := max(b.Min.X, int(math.Floor(float64(rc.X))))
-	y0 := max(b.Min.Y, int(math.Floor(float64(rc.Y))))
-	x1 := min(b.Max.X, int(math.Ceil(float64(rc.X+rc.W))))
-	y1 := min(b.Max.Y, int(math.Ceil(float64(rc.Y+rc.H))))
-	count := 0
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			r, g, bl, a := img.At(x, y).RGBA()
-			if a == 0 {
-				continue
-			}
-			r8, g8, b8 := int(r>>8), int(g>>8), int(bl>>8)
-			if r8-b8 > 60 && r8 > g8 {
-				count++
-			}
-		}
-	}
-	return count
-}
-
 func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	unfinishedPlan := &protocol.Plan{
 		Steps: []protocol.PlanStep{
@@ -815,7 +789,26 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 		t.Fatal("expected Dismiss tasks to stay hidden in expanded header while running")
 	}
 
-	// 2. Transitioning from SessionRunning -> SessionIdle with unfinished steps auto-collapses the tray
+	// 1b. Transitioning SessionRunning -> SessionWaitingApproval (keeping ActiveTurnID) is still
+	// an active turn: panel stays expanded, Dismiss tasks remains hidden, and header stays "2/5".
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionWaitingApproval
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	if !tt.HasText("Implement error recovery") {
+		t.Fatal("expected expanded plan tray to stay expanded while waiting for approval")
+	}
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected Dismiss tasks to stay hidden while waiting for approval")
+	}
+	if _, ok := tt.Find("Tasks 2/5"); !ok {
+		t.Fatalf("expected header 'Tasks 2/5' while waiting for approval, texts=%v", tt.Texts())
+	}
+	if tt.HasText("2/5 stopped") {
+		t.Fatalf("did not expect stopped suffix while waiting for approval, texts=%v", tt.Texts())
+	}
+
+	// 2. Transitioning from SessionWaitingApproval -> SessionIdle with unfinished steps auto-collapses the tray
 	// and reveals Dismiss tasks on the collapsed pill.
 	sess = app.activeSess.Peek()
 	sess.State = client.SessionIdle
@@ -942,6 +935,27 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	settleFrames(tt)
 	if tt.HasText("Tasks") {
 		t.Fatal("expected unfinished errored plan tray to hide immediately after clicking Dismiss tasks")
+	}
+
+	// 5b. Re-entering an active turn (running -> waiting_approval) with the same plan signature
+	// must stay visible and NOT flicker/hide at the approval boundary.
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-retry-approval"
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	if _, ok := tt.Find("Tasks 2/5"); !ok {
+		t.Fatalf("expected dismissed plan to re-show while running, texts=%v", tt.Texts())
+	}
+	sess = app.activeSess.Peek()
+	sess.State = client.SessionWaitingApproval
+	app.setActiveSession(sess)
+	settleFrames(tt)
+	if _, ok := tt.Find("Tasks 2/5"); !ok {
+		t.Fatalf("expected plan tray to remain visible when entering waiting_approval, texts=%v", tt.Texts())
+	}
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected Dismiss tasks to stay hidden during waiting_approval")
 	}
 
 	// 6. Sending a fresh plan with a different signature cleanly re-shows the tray.

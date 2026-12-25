@@ -31,7 +31,7 @@ func planSignature(p *protocol.Plan) string {
 }
 
 func planCanDismiss(sess client.Session) bool {
-	return sess.Plan != nil && len(sess.Plan.Steps) > 0 && (sess.Plan.AllDone() || !planSessionRunning(sess))
+	return sess.Plan != nil && len(sess.Plan.Steps) > 0 && (sess.Plan.AllDone() || planSessionStopped(sess))
 }
 
 func (a *App) isPlanDismissed(sess client.Session) bool {
@@ -39,7 +39,7 @@ func (a *App) isPlanDismissed(sess client.Session) bool {
 	if p == nil || len(p.Steps) == 0 {
 		return true
 	}
-	if !p.AllDone() && planSessionRunning(sess) {
+	if !p.AllDone() && !planSessionStopped(sess) {
 		return false
 	}
 	if a.planDismissed == nil {
@@ -128,7 +128,7 @@ func planHeaderCounter(sess client.Session, cp copySet) string {
 	if p.AllDone() {
 		return fmt.Sprintf("%d/%d %s", done, total, cp.PlanDone)
 	}
-	if !planSessionRunning(sess) {
+	if planSessionStopped(sess) {
 		if sess.State == client.SessionError {
 			return fmt.Sprintf("%d/%d %s", done, total, cp.PlanFailed)
 		}
@@ -144,6 +144,10 @@ func planCompactCounter(p *protocol.Plan) string {
 
 func planSessionRunning(sess client.Session) bool {
 	return sess.State == client.SessionRunning || sess.State == client.SessionWaitingSubagents
+}
+
+func planSessionStopped(sess client.Session) bool {
+	return sess.State == client.SessionIdle || sess.State == client.SessionError
 }
 
 func planHasInProgress(p *protocol.Plan) bool {
@@ -199,7 +203,7 @@ func (a *App) newPlanTrayState() *planTrayState {
 		sig     string
 		allDone bool
 		hasPlan bool
-		running bool
+		stopped bool
 	}
 
 	visible := func() bool {
@@ -217,7 +221,7 @@ func (a *App) newPlanTrayState() *planTrayState {
 			sig:     planSignature(p),
 			allDone: p.AllDone(),
 			hasPlan: p != nil && len(p.Steps) > 0,
-			running: planSessionRunning(sess),
+			stopped: planSessionStopped(sess),
 		}
 	}, func(cur, prev planWatchState) {
 		if !initialized {
@@ -237,8 +241,8 @@ func (a *App) newPlanTrayState() *planTrayState {
 			// Auto-collapse when every checklist step finishes so the composer stays clean.
 			expanded.Set(false)
 			showAll.Set(false)
-		case prev.running && !cur.running && !cur.allDone:
-			// Auto-collapse when a running turn stops or errors with unfinished steps.
+		case !prev.stopped && cur.stopped && !cur.allDone:
+			// Auto-collapse when an active turn stops or errors with unfinished steps.
 			expanded.Set(false)
 			showAll.Set(false)
 		}
