@@ -2,9 +2,13 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
 )
 
 func TestClientConnBeginAtCompletionCancelsPrevious(t *testing.T) {
@@ -81,6 +85,28 @@ func TestClientConnBeginAtCompletionCancelsPrevious(t *testing.T) {
 	for i, ctx := range ctxs {
 		if ctx.Err() == nil {
 			t.Fatalf("context %d still active after finish", i)
+		}
+	}
+}
+
+func TestSendMappedErrorContextCanceled(t *testing.T) {
+	connCtx, connCancel := context.WithCancel(context.Background())
+	defer connCancel()
+	cc := &clientConn{
+		ctx:    connCtx,
+		cancel: connCancel,
+		sendCh: make(chan []byte, 4),
+	}
+
+	for i, err := range []error{context.Canceled, fmt.Errorf("wrapped: %w", context.Canceled)} {
+		cc.sendMappedError(json.RawMessage(fmt.Sprintf("%d", i+1)), err)
+		raw := <-cc.sendCh
+		var msg protocol.RPCMessage
+		if uerr := json.Unmarshal(raw, &msg); uerr != nil {
+			t.Fatalf("unmarshal response %d: %v", i, uerr)
+		}
+		if msg.Error == nil || msg.Error.Code != protocol.ErrCodeRequestSuperseded {
+			t.Fatalf("case %d: error = %+v, want code %d", i, msg.Error, protocol.ErrCodeRequestSuperseded)
 		}
 	}
 }

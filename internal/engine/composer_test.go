@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -569,5 +570,218 @@ func TestCompleteAtNonGitFallbackAndSymlinks(t *testing.T) {
 	}
 	if symlinkCreated && slices.Contains(vals, "src/link.go") {
 		t.Fatalf("fallback walk should exclude symlink src/link.go: %v", vals)
+	}
+}
+
+func TestCompleteAtSingleflightCancelDoesNotPoisonNewCaller(t *testing.T) {
+	root := t.TempDir()
+	eng, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "sf-cancel", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstStarted := make(chan struct{})
+	firstCanceled := make(chan struct{})
+	firstTeardownGate := make(chan struct{})
+	firstExited := make(chan struct{})
+	var builds atomic.Int64
+
+	eng.composerIndex.buildFn = func(ctx context.Context, _ string, _ int) ([]composerIndexEntry, error) {
+		if builds.Add(1) == 1 {
+			close(firstStarted)
+			<-ctx.Done()
+			close(firstCanceled)
+			// Hold the first goroutine in teardown so caller B arrives before it exits.
+			<-firstTeardownGate
+			defer close(firstExited)
+			return nil, ctx.Err()
+		}
+		return []composerIndexEntry{{value: "src/fresh.go", lower: "src/fresh.go"}}, nil
+	}
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, err := eng.Complete(ctxA, protocol.CompletionParams{
+			WorkspaceID: ws.ID,
+			Provider:    protocol.ProviderCodex,
+			Trigger:     "@",
+			Query:       "fresh",
+		})
+		errA <- err
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first build never started")
+	}
+
+	cancelA()
+	select {
+	case <-firstCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first build context was not canceled")
+	}
+	select {
+	case got := <-errA:
+		if !errors.Is(got, context.Canceled) {
+			t.Fatalf("caller A err = %v, want context.Canceled", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("caller A did not return after cancel")
+	}
+
+	// While flight A is still in teardown, caller B must start a fresh flight and succeed.
+	items, err := eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "fresh",
+	})
+	if err != nil {
+		t.Fatalf("caller B failed while flight A was tearing down: %v", err)
+	}
+	if !slices.Contains(completionValues(items), "src/fresh.go") {
+		t.Fatalf("caller B items = %v, want src/fresh.go", completionValues(items))
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("builds = %d, want 2", got)
+	}
+
+	// Release flight A teardown and verify it does not corrupt the cache populated by B.
+	close(firstTeardownGate)
+	select {
+	case <-firstExited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first build goroutine did not exit")
+	}
+	items, err = eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "fresh",
+	})
+	if err != nil || !slices.Contains(completionValues(items), "src/fresh.go") {
+		t.Fatalf("post-teardown cache hit failed: items=%v err=%v", items, err)
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("post-teardown cache hit triggered rebuild: builds=%d, want 2", got)
+	}
+}
+
+func TestCompleteAtDeadlineReturnsPartialEntriesFromCanceledBuild(t *testing.T) {
+	root := t.TempDir()
+	eng, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "partial-timeout", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var builds atomic.Int64
+	eng.composerIndex.buildFn = func(ctx context.Context, _ string, _ int) ([]composerIndexEntry, error) {
+		if builds.Add(1) == 1 {
+			<-ctx.Done()
+			// Simulate buildComposerGitIndex returning partial entries when get()
+			// cancels buildCtx upon caller deadline expiry.
+			return []composerIndexEntry{{value: "src/partial.go", lower: "src/partial.go"}}, ctx.Err()
+		}
+		return []composerIndexEntry{
+			{value: "src/partial.go", lower: "src/partial.go"},
+			{value: "src/complete.go", lower: "src/complete.go"},
+		}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	items, err := eng.Complete(ctx, protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "partial",
+	})
+	if err != nil {
+		t.Fatalf("expected partial results without error on deadline, got err=%v", err)
+	}
+	if !slices.Contains(completionValues(items), "src/partial.go") {
+		t.Fatalf("missing partial match in %v", completionValues(items))
+	}
+
+	// Partial results must not be cached, so a follow-up call runs a full build.
+	items, err = eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "complete",
+	})
+	if err != nil {
+		t.Fatalf("follow-up Complete: %v", err)
+	}
+	if !slices.Contains(completionValues(items), "src/complete.go") {
+		t.Fatalf("missing src/complete.go in %v", completionValues(items))
+	}
+	if got := builds.Load(); got != 2 {
+		t.Fatalf("builds = %d, want 2 (partial result should not be cached)", got)
+	}
+}
+
+func TestCompleteAtIgnoredSubdirWorkspaceFallsBackToWalk(t *testing.T) {
+	parent := t.TempDir()
+	writeFile := func(base, rel, content string) {
+		full := filepath.Join(base, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile(parent, ".gitignore", "dist/\n")
+	writeFile(parent, "README.md", "root\n")
+	runTestGit(t, parent, "init", "-q")
+	runTestGit(t, parent, "add", ".gitignore", "README.md")
+	runTestGit(t, parent, "commit", "-q", "-m", "init")
+
+	subRoot := filepath.Join(parent, "dist", "app")
+	writeFile(subRoot, "main.go", "package main\n")
+	writeFile(subRoot, "sub/util.go", "package sub\n")
+
+	eng, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "ignored-subdir", RootPath: subRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := eng.Complete(context.Background(), protocol.CompletionParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderCodex,
+		Trigger:     "@",
+		Query:       "",
+	})
+	if err != nil {
+		t.Fatalf("Complete in ignored subdir workspace: %v", err)
+	}
+	vals := completionValues(items)
+	for _, want := range []string{"main.go", "sub/", "sub/util.go"} {
+		if !slices.Contains(vals, want) {
+			t.Fatalf("missing %q in ignored-subdir walk fallback results %v", want, vals)
+		}
 	}
 }

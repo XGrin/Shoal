@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -294,7 +295,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 						return
 					}
 					if err != nil {
-						if !silent {
+						if !silent && !errors.Is(err, client.ErrRequestSuperseded) {
 							a.setClientErr(err)
 						}
 						return

@@ -89,11 +89,7 @@ func (c *composerFileIndexCache) get(ctx, baseCtx context.Context, root string) 
 		flight.waiters++
 		c.mu.Unlock()
 	} else {
-		parent := baseCtx
-		if parent == nil {
-			parent = context.Background()
-		}
-		buildCtx, buildCancel := context.WithTimeout(parent, 2*time.Second)
+		buildCtx, buildCancel := context.WithTimeout(baseCtx, 2*time.Second)
 		flight = &composerIndexFlight{
 			done:    make(chan struct{}),
 			waiters: 1,
@@ -106,7 +102,9 @@ func (c *composerFileIndexCache) get(ctx, baseCtx context.Context, root string) 
 			defer buildCancel()
 			entries, err := c.buildFn(buildCtx, root, c.maxEntries)
 			c.mu.Lock()
-			delete(c.inFlight, key)
+			if c.inFlight[key] == flight {
+				delete(c.inFlight, key)
+			}
 			if err == nil {
 				c.storeLocked(key, entries, c.now())
 			}
@@ -126,6 +124,9 @@ func (c *composerFileIndexCache) get(ctx, baseCtx context.Context, root string) 
 		lastWaiter := flight.waiters == 0
 		if lastWaiter {
 			flight.cancel()
+			if c.inFlight[key] == flight {
+				delete(c.inFlight, key)
+			}
 		}
 		c.mu.Unlock()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) && lastWaiter {
@@ -275,10 +276,10 @@ func buildComposerGitIndex(ctx context.Context, root string, maxEntries int) ([]
 	waitErr := cmd.Wait()
 
 	if ctx.Err() != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return entries, true, context.DeadlineExceeded
-		}
-		return nil, true, ctx.Err()
+		// Caller budget expires before buildCtx's 2s budget, so get() stops the
+		// build via cancel; keep entries read so far and let get() decide whether
+		// to return them (on deadline) or discard them (on cancel).
+		return entries, true, ctx.Err()
 	}
 	if capped {
 		return entries, true, nil
@@ -286,7 +287,23 @@ func buildComposerGitIndex(ctx context.Context, root string, maxEntries int) ([]
 	if waitErr != nil {
 		return nil, false, nil
 	}
+	if len(entries) == 0 && hasNonDotChild(root) {
+		return nil, false, nil
+	}
 	return entries, true, nil
+}
+
+func hasNonDotChild(root string) bool {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func buildComposerWalkIndex(ctx context.Context, root string, maxEntries int) ([]composerIndexEntry, error) {
@@ -403,16 +420,7 @@ func (e *Engine) Complete(ctx context.Context, p protocol.CompletionParams) ([]p
 		if root == "" {
 			return nil, nil
 		}
-		cache := e.composerIndex
-		if cache == nil {
-			entries, err := buildComposerFileIndex(ctx, root, composerIndexMaxEntries)
-			out = matchComposerEntries(entries, q)
-			if err != nil && errors.Is(err, context.DeadlineExceeded) && len(out) > 0 {
-				return out, nil
-			}
-			return out, err
-		}
-		entries, err := cache.get(ctx, e.baseCtx, root)
+		entries, err := e.composerIndex.get(ctx, e.baseCtx, root)
 		out = matchComposerEntries(entries, q)
 		if err != nil && errors.Is(err, context.DeadlineExceeded) && len(out) > 0 {
 			return out, nil

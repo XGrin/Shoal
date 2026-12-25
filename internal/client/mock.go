@@ -43,6 +43,9 @@ var (
 	// ErrFileConflict: saving a workspace file failed because the file on disk
 	// changed since the client last read or saved it.
 	ErrFileConflict = errors.New("file changed on disk")
+	// ErrRequestSuperseded: the request was canceled on the server because a
+	// newer request superseded it.
+	ErrRequestSuperseded = errors.New("request superseded")
 )
 
 // MockOptions tunes MockClient timing for interactive previews vs deterministic tests.

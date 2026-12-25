@@ -1816,3 +1816,32 @@ func TestComposerAtCompletionTruncatedRequeriesWithoutFlicker(t *testing.T) {
 		t.Fatalf("non-truncated follow-up triggered extra RPC: count=%d texts=%v", stub.atCount.Load(), tt.Texts())
 	}
 }
+
+func TestComposerAtCompletionIgnoresSupersededError(t *testing.T) {
+	var called atomic.Int64
+	stub := &countingAtCompletionStub{
+		Client: client.NewMockClient(client.MockOptions{}),
+		fn: func(_ protocol.CompletionParams, _ int64) ([]protocol.Completion, error) {
+			called.Add(1)
+			return nil, client.ErrRequestSuperseded
+		},
+	}
+	a := NewApp(stub, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1050, 760)
+	defer tt.Close()
+	settleFrames(tt)
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt.Type("@src")
+	tt.Frame()
+	tt.Advance(160 * time.Millisecond)
+	waitForUI(t, tt, time.Second, "superseded @src RPC", func() bool {
+		return called.Load() == 1
+	})
+	settleFrames(tt)
+	if got := a.bannerErr.Peek(); got != "" {
+		t.Fatalf("ErrRequestSuperseded surfaced as bannerErr = %q, want empty", got)
+	}
+}
