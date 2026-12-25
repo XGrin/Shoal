@@ -452,9 +452,6 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					}
 					splitTitleBarBtn := func(ic *myui.SVG, label func() string, axis client.SplitAxis) {
 						el := iconButtonBase(label, func() {
-							if a.splitRoot != nil && splitLeafCount(a.splitRoot.Peek()) >= maxSplitPanes {
-								return
-							}
 							a.splitFocusedPane(axis)
 						}).Disabled(atLimit).Style(s.When(atLimit, s.Opacity(0.45), s.Cursor(s.CursorDefault)))
 						el.Children(func() {

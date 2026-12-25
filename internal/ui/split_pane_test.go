@@ -770,11 +770,11 @@ func TestSplitPaneComposerFocusHandoffAndDelayedReady(t *testing.T) {
 	// Cmd+W closes pane 3 and focuses pane 2's composer; second Cmd+W returns to single-pane and focuses pane 1's composer.
 	tt.Key(myui.Cmd, myui.KeyW)
 	waitForUI(t, tt, 2*time.Second, "pane 2 composer focused after Cmd+W", func() bool {
-		return splitLeafCount(a.splitRoot.Peek()) == 2 && pane2.app.composerEl != nil && pane2.app.composerEl.Focused()
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && pane2.app.composerEl != nil && pane2.app.composerEl.Focused() && !pane2.app.pendingComposerFocus
 	})
 	tt.Key(myui.Cmd, myui.KeyW)
 	waitForUI(t, tt, 2*time.Second, "pane 1 composer focused after returning to single pane", func() bool {
-		return splitLeafCount(a.splitRoot.Peek()) == 1 && a.composerEl != nil && a.composerEl.Focused()
+		return splitLeafCount(a.splitRoot.Peek()) == 1 && a.composerEl != nil && a.composerEl.Focused() && !a.pendingComposerFocus
 	})
 
 	// Delayed ready: open a secondary pane whose PanelDetail is gated until released.
@@ -887,7 +887,7 @@ func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
 	settleFrames(tt)
 
 	// Single-pane palette includes Split right and Split below, but omits Close pane.
-	cmds, _, _, _ := a.buildPaletteLists("", a.strPeek(), LangEN, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), a.isSplitMultiPanePeek())
+	cmds, _, _, _ := a.buildPaletteLists("", a.strPeek(), LangEN, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), a.isDesktopLayoutPeek(), a.isSplitMultiPanePeek())
 	findCmd := func(list []paletteItem, title string) *paletteItem {
 		for i := range list {
 			if list[i].title == title {
@@ -916,7 +916,7 @@ func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
 	pane2 := a.splitPanes[a.splitFocusedID.Peek()]
 
 	// Multi-pane palette includes Close pane.
-	cmds2, palSessions, palProjects, _ := a.buildPaletteLists("", a.strPeek(), LangEN, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), a.isSplitMultiPanePeek())
+	cmds2, palSessions, palProjects, _ := a.buildPaletteLists("", a.strPeek(), LangEN, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), a.isDesktopLayoutPeek(), a.isSplitMultiPanePeek())
 	closeCmd := findCmd(cmds2, splitClosePaneCopy[LangEN])
 	if closeCmd == nil {
 		t.Fatalf("expected %q command in multi-pane palette", splitClosePaneCopy[LangEN])
@@ -941,7 +941,11 @@ func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
 		t.Fatalf("primary pane session changed to %v, want %v", got, s1.Key())
 	}
 
-	// Selecting a project from the palette starts a new draft in pane 2 for that workspace without disturbing pane 1.
+	// Write an unsent draft in pane 2 for s3, then select a project from the palette.
+	// Pane 2 switches to a new draft for that workspace without clobbering s3's saved draft or disturbing pane 1.
+	const s3Draft = "unsent draft in pane 2 before project switch"
+	pane2.app.draft.Set(s3Draft)
+	settleFrames(tt)
 	var pickWS *paletteItem
 	for i := range palProjects {
 		if palProjects[i].workspace != nil && palProjects[i].workspace.ID == ws.ID {
@@ -957,6 +961,12 @@ func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
 	if pane2.app.activeKey.Peek().SessionID != "" {
 		t.Fatalf("expected pane 2 cleared to draft after project selection, got %v", pane2.app.activeKey.Peek())
 	}
+	if got := pane2.app.draft.Peek(); got != "" {
+		t.Fatalf("expected pane 2 composer draft cleared for new project draft, got %q", got)
+	}
+	if s3After, _, _, err := mock.SessionDetail(s3.Key()); err != nil || s3After.Draft != s3Draft {
+		t.Fatalf("expected s3 saved draft preserved as %q, got %q (err=%v)", s3Draft, s3After.Draft, err)
+	}
 	if pane2.app.draftWorkspaceID.Peek() != ws.ID || pane2.app.activeHost.Peek() != hostID {
 		t.Fatalf("expected pane 2 draft at (%q, %q), got (%q, %q)", hostID, ws.ID, pane2.app.activeHost.Peek(), pane2.app.draftWorkspaceID.Peek())
 	}
@@ -964,9 +974,12 @@ func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
 		t.Fatalf("primary pane disturbed by project selection: got %v, want %v", got, s1.Key())
 	}
 
-	// Mount s2 in pane 2, then run New session from palette -> clears pane 2 without disturbing pane 1.
+	// Mount s2 in pane 2, write an unsent draft, then run New session from palette -> clears pane 2 without clobbering s2's draft or disturbing pane 1.
 	a.selectSessionInFocusedPane(s2.Key(), false)
 	waitForUI(t, tt, 2*time.Second, "pane 2 switched to s2", func() bool { return pane2.app.activeKey.Peek() == s2.Key() })
+	const s2Draft = "unsent draft in pane 2 before new session"
+	pane2.app.draft.Set(s2Draft)
+	settleFrames(tt)
 	newSessCmd := findCmd(cmds2, a.strPeek().NewSession)
 	if newSessCmd == nil {
 		t.Fatalf("New session command not found in palette")
@@ -975,6 +988,12 @@ func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
 	settleFrames(tt)
 	if pane2.app.activeKey.Peek().SessionID != "" {
 		t.Fatalf("expected pane 2 cleared by palette New session, got %v", pane2.app.activeKey.Peek())
+	}
+	if got := pane2.app.draft.Peek(); got != "" {
+		t.Fatalf("expected pane 2 composer draft cleared for new session, got %q", got)
+	}
+	if s2After, _, _, err := mock.SessionDetail(s2.Key()); err != nil || s2After.Draft != s2Draft {
+		t.Fatalf("expected s2 saved draft preserved as %q, got %q (err=%v)", s2Draft, s2After.Draft, err)
 	}
 	if got := a.activeKey.Peek(); got != s1.Key() {
 		t.Fatalf("primary pane disturbed by palette New session: got %v, want %v", got, s1.Key())
@@ -985,6 +1004,39 @@ func TestSplitPanePaletteCommandsAndFocusedRouting(t *testing.T) {
 	settleFrames(tt)
 	if got := splitLeafCount(a.splitRoot.Peek()); got != 1 {
 		t.Fatalf("expected 1 pane after palette Close pane, got %d", got)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads on desktop: %v", u)
+	}
+
+	// Tablet width (900x700): command palette must omit split commands and splitFocusedPane must be a no-op.
+	tabletMock := client.NewMockClient(client.MockOptions{})
+	tabletApp := NewApp(tabletMock, Options{Lang: LangEN})
+	tabletTT := newUITester(t, tabletApp.View, 900, 700)
+	defer tabletTT.Close()
+	settleFrames(tabletTT)
+
+	tabletCmds, _, _, _ := tabletApp.buildPaletteLists("", tabletApp.strPeek(), LangEN, tabletApp.appPrefs.Peek(), tabletApp.hosts.Peek(), tabletApp.workspacesByH.Peek(), tabletApp.sessionsByH.Peek(), tabletApp.isDesktopLayoutPeek(), tabletApp.isSplitMultiPanePeek())
+	if findCmd(tabletCmds, splitRightActionCopy[LangEN]) != nil {
+		t.Fatalf("did not expect %q command in tablet palette", splitRightActionCopy[LangEN])
+	}
+	if findCmd(tabletCmds, splitBelowActionCopy[LangEN]) != nil {
+		t.Fatalf("did not expect %q command in tablet palette", splitBelowActionCopy[LangEN])
+	}
+	if findCmd(tabletCmds, splitClosePaneCopy[LangEN]) != nil {
+		t.Fatalf("did not expect %q command in tablet palette", splitClosePaneCopy[LangEN])
+	}
+	if tabletApp.splitFocusedPane(client.SplitRow) {
+		t.Fatalf("expected splitFocusedPane to return false on tablet width")
+	}
+	if got := splitLeafCount(tabletApp.splitRoot.Peek()); got != 1 {
+		t.Fatalf("expected 1 pane on tablet width, got %d", got)
+	}
+	if tabletApp.appPrefs.Peek().SplitLayout != nil {
+		t.Fatalf("expected no persisted SplitLayout on tablet width, got %+v", tabletApp.appPrefs.Peek().SplitLayout)
+	}
+	if u := tabletTT.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads on tablet: %v", u)
 	}
 }
 

@@ -382,16 +382,23 @@ func (a *App) persistSplitLayout() {
 	})
 }
 
-func (a *App) focusSplitPaneComposer(paneID string, deferUntilMount bool) {
+func (a *App) isDesktopLayoutPeek() bool {
+	shell := a.shellApp()
+	return shell.ctx == nil || classifyWidth(shell.ctx.Size().Peek().Width) == layoutDesktop
+}
+
+func (a *App) focusSplitPaneComposer(paneID string, remounting bool) {
 	shell := a.shellApp()
 	paneApp := shell.splitPaneApp(paneID)
 	if paneApp == nil {
 		return
 	}
-	if deferUntilMount {
+	if remounting {
 		paneApp.pendingComposerFocus = true
+		return
 	}
 	if paneApp.composerEl != nil && paneApp.composerEl.Valid() {
+		paneApp.pendingComposerFocus = false
 		paneApp.composerEl.Focus()
 		return
 	}
@@ -437,6 +444,9 @@ func (a *App) openSessionInSplit(key client.SessionKey, axis client.SplitAxis) b
 
 func (a *App) splitFocusedPane(axis client.SplitAxis) bool {
 	shell := a.shellApp()
+	if !shell.isDesktopLayoutPeek() {
+		return false
+	}
 	focused := shell.focusedConversationPeek()
 	key := focused.activeKey.Peek()
 	return shell.openSessionInSplit(key, axis)
@@ -542,7 +552,6 @@ func (a *App) newSessionInFocusedPane(pushMobile bool) {
 			if shell.settingsOpen.Peek() {
 				shell.settingsOpen.Set(false)
 			}
-			rt.app.draft.Set("")
 			rt.switchSession(client.SessionKey{})
 			shell.focusSplitPaneComposer(focusedID, false)
 			return
@@ -575,7 +584,6 @@ func (a *App) createSessionInFocusedPane(hostID, workspaceID string, pushMobile 
 			rt.app.activeHost.Set(host.ID)
 			rt.app.draftWorkspaceID.Set(workspaceID)
 			rt.app.draftLocation.Set(rt.app.defaultLocationForWorkspace(host.ID, workspaceID))
-			rt.app.draft.Set("")
 			rt.switchSession(client.SessionKey{})
 			rt.app.permission.Set(shell.appPrefs.Peek().DefaultPermission)
 			rt.app.syncDefaultProviderForHost(host)
