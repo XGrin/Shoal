@@ -89,24 +89,50 @@ func TestClientConnBeginAtCompletionCancelsPrevious(t *testing.T) {
 	}
 }
 
-func TestSendMappedErrorContextCanceled(t *testing.T) {
+func TestAtCompletionSupersededErrorMapping(t *testing.T) {
 	connCtx, connCancel := context.WithCancel(context.Background())
 	defer connCancel()
 	cc := &clientConn{
 		ctx:    connCtx,
 		cancel: connCancel,
-		sendCh: make(chan []byte, 4),
+		sendCh: make(chan []byte, 8),
 	}
 
-	for i, err := range []error{context.Canceled, fmt.Errorf("wrapped: %w", context.Canceled)} {
-		cc.sendMappedError(json.RawMessage(fmt.Sprintf("%d", i+1)), err)
+	readErrCode := func(t *testing.T) int {
+		t.Helper()
 		raw := <-cc.sendCh
 		var msg protocol.RPCMessage
-		if uerr := json.Unmarshal(raw, &msg); uerr != nil {
-			t.Fatalf("unmarshal response %d: %v", i, uerr)
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
 		}
-		if msg.Error == nil || msg.Error.Code != protocol.ErrCodeRequestSuperseded {
-			t.Fatalf("case %d: error = %+v, want code %d", i, msg.Error, protocol.ErrCodeRequestSuperseded)
+		if msg.Error == nil {
+			t.Fatalf("expected error response, got %+v", msg)
 		}
+		return msg.Error.Code
+	}
+
+	// Superseded @ completion context maps context.Canceled (direct or wrapped) to ErrCodeRequestSuperseded.
+	ctx1, finish1 := cc.beginAtCompletion()
+	ctx2, finish2 := cc.beginAtCompletion()
+	defer finish1()
+	defer finish2()
+
+	for i, err := range []error{ctx1.Err(), context.Canceled, fmt.Errorf("wrapped: %w", context.Canceled)} {
+		cc.sendAtCompletionError(json.RawMessage(fmt.Sprintf("%d", i+1)), ctx1, err)
+		if code := readErrCode(t); code != protocol.ErrCodeRequestSuperseded {
+			t.Fatalf("superseded case %d: code = %d, want %d", i, code, protocol.ErrCodeRequestSuperseded)
+		}
+	}
+
+	// Active @ completion context receiving an unrelated context.Canceled does not claim superseded.
+	cc.sendAtCompletionError(json.RawMessage("10"), ctx2, context.Canceled)
+	if code := readErrCode(t); code != protocol.ErrCodeInternal {
+		t.Fatalf("active @ completion with unrelated context.Canceled: code = %d, want %d", code, protocol.ErrCodeInternal)
+	}
+
+	// Generic sendMappedError leaves context.Canceled untouched (maps to ErrCodeInternal).
+	cc.sendMappedError(json.RawMessage("11"), context.Canceled)
+	if code := readErrCode(t); code != protocol.ErrCodeInternal {
+		t.Fatalf("generic sendMappedError(context.Canceled): code = %d, want %d", code, protocol.ErrCodeInternal)
 	}
 }

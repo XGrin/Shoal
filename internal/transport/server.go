@@ -525,6 +525,14 @@ func (c *clientConn) beginAtCompletion() (context.Context, func()) {
 	}
 }
 
+func (c *clientConn) sendAtCompletionError(id json.RawMessage, reqCtx context.Context, err error) {
+	if errors.Is(err, context.Canceled) && reqCtx.Err() != nil {
+		c.sendError(id, protocol.ErrCodeRequestSuperseded, "request superseded")
+		return
+	}
+	c.sendMappedError(id, err)
+}
+
 func (c *clientConn) runAsync(reqID json.RawMessage, fn func()) bool {
 	if !c.asyncPool.submit(fn) {
 		if c.ctx.Err() == nil {
@@ -1226,12 +1234,12 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			if !c.runAsync(reqID, func() {
 				defer finish()
 				if reqCtx.Err() != nil {
-					c.sendMappedError(reqID, reqCtx.Err())
+					c.sendAtCompletionError(reqID, reqCtx, reqCtx.Err())
 					return
 				}
 				list, err := c.srv.eng.Complete(reqCtx, p)
 				if err != nil {
-					c.sendMappedError(reqID, err)
+					c.sendAtCompletionError(reqID, reqCtx, err)
 					return
 				}
 				c.sendResult(reqID, list)
@@ -1631,8 +1639,6 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeSteerUnavailable, err.Error())
 	case errors.Is(err, engine.ErrFileConflict):
 		c.sendError(id, protocol.ErrCodeFileConflict, err.Error())
-	case errors.Is(err, context.Canceled):
-		c.sendError(id, protocol.ErrCodeRequestSuperseded, "request superseded")
 	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, engine.ErrSteerUnsupported), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:
