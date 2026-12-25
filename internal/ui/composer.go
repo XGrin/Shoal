@@ -13,53 +13,17 @@ import (
 )
 
 type composerDockMetrics struct {
-	dockHeight      *myui.Signal[float32]
-	baseHeight      *myui.Signal[float32]
-	footerHeight    *myui.Signal[float32]
-	paneWidth       *myui.Signal[float32]
-	paneHeight      *myui.Signal[float32]
-	jumpVisible     *myui.Signal[bool]
-	jumpWidth       *myui.Signal[float32]
-	hasParentPill   *myui.Signal[bool]
-	parentPillWidth *myui.Signal[float32]
-	hasSubagentPill *myui.Signal[bool]
-	subagentPillW   *myui.Signal[float32]
-	hasPlanTray     *myui.Signal[bool]
-	dockOpen        *myui.Signal[bool]
-	forwardScroll   func(myui.ScrollEvent) bool
-	riseRunwayH     func() float32
-	foldTail        *myui.Signal[float32]
-}
-
-// pairedDockPillWidth reports whether the "Jump to latest" pill should pair horizontally
-// beside a single collapsed dock pill ("Subagents" or "Return to parent chat"), returning
-// that collapsed pill's measured width. Visibility signals are decoupled from cached widths
-// so state toggles never drop measured widths or rely on fragile height heuristics.
-func pairedDockPillWidth(mode layoutMode, m *composerDockMetrics, hasApproval bool) (float32, bool) {
-	if m == nil || mode == layoutMobile || m.dockOpen.Get() || (m.hasPlanTray != nil && m.hasPlanTray.Get()) || hasApproval || !m.jumpVisible.Get() {
-		return 0, false
-	}
-	hasParent := m.hasParentPill.Get()
-	hasSub := m.hasSubagentPill.Get()
-	if hasParent == hasSub {
-		// Either zero collapsed pills or two stacked pills: Jump pill centers alone.
-		return 0, false
-	}
-	var pillW float32
-	if hasSub {
-		pillW = m.subagentPillW.Get()
-	} else {
-		pillW = m.parentPillWidth.Get()
-	}
-	jumpW := m.jumpWidth.Get()
-	if pillW <= 0 || jumpW <= 0 {
-		return 0, false
-	}
-	paneW := m.paneWidth.Get()
-	if paneW > 0 && jumpW+pillW+composerDockGap+36 > paneW {
-		return 0, false
-	}
-	return pillW, true
+	dockHeight    *myui.Signal[float32]
+	baseHeight    *myui.Signal[float32]
+	footerHeight  *myui.Signal[float32]
+	paneWidth     *myui.Signal[float32]
+	paneHeight    *myui.Signal[float32]
+	jumpVisible   *myui.Signal[bool]
+	scrollToEnd   func()
+	dockOpen      *myui.Signal[bool]
+	forwardScroll func(myui.ScrollEvent) bool
+	riseRunwayH   func() float32
+	foldTail      *myui.Signal[float32]
 }
 
 func setFloatIfChanged(sig *myui.Signal[float32], v float32) {
@@ -97,12 +61,6 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 		outer.PassThrough(true).Style(
 			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
 		)
-		dockSize := outer.Size()
-		myui.Watch(dockSize.Get, func(sz, _ myui.Size) {
-			if sz.Height > 0 {
-				setFloatIfChanged(metrics.dockHeight, sz.Height)
-			}
-		})
 	}
 	outer.Children(func() {
 		inner := myui.Column().Style(s.Width(s.Fill), s.MaxWidth(a.conversationMaxWidth), s.Gap(composerInnerGap))
@@ -117,283 +75,426 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 			} else {
 				open = myui.NewSignal(false)
 			}
-			// Zeron-style structured approval dock (supervised-approval.png), and the
-			// project trust question before a Pi conversation starts.
-			myui.Show(func() bool { return a.projectTrustAsk.Get() != (projectTrustAsk{}) }, func() {
-				a.projectTrustDock()
-			})
-			myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
-				a.approvalDock()
-			})
-			myui.Show(func() bool { return a.pendingInterruptedNotice() != nil }, func() {
-				a.interruptedTurnDock()
-			})
-			myui.Show(func() bool { return a.activePendingPermission() != "" }, func() {
-				a.permissionPendingDock()
-			})
-			a.worktreeSetupDock(mode)
-
-			var cardEl, footerEl myui.Element
-			stack := myui.Column().Style(
-				s.Width(s.Fill), s.Gap(composerDockGap),
-				s.When(open.Get, s.Gap(0), s.Background(colComposerBg), s.Radius(rheaRadiusComposer), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift)),
-			)
-			if floating {
-				stack.PassThrough(func() bool { return !open.Get() })
-			}
-			stack.Children(func() {
-				a.delegationDock(open, metrics, mode)
-				a.queueView()
-				myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
-					myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2))
-				})
-				a.planTray(metrics, mode)
-				expanded := myui.NewSignal(centered)
-				// Both controls remain mounted while the field opens, preserving the IME and selection.
-				trailing := myui.NewMemo(func() float32 {
-					if a.parentRunning() && (strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 || len(a.compose.quotes.Get()) > 0) {
-						return controlSize + 6
-					}
-					return 0
-				})
-				progress := myui.AnimateTo(func() float32 {
-					if expanded.Get() {
-						return 1
-					}
-					return 0
-				}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
-				cardEl = myui.Column().Style(s.Width(s.Fill), s.Radius(rheaRadiusComposer), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.FocusWithin(s.BorderColor(colFocusBorder)), s.Shadow(colComposerLift),
-					s.Dynamic(func() s.Attr {
-						if a.activeSessionProjectRemoved() {
-							return s.Padding(12, 16)
-						}
-						v := progress.Get()
-						return s.Padding(textPaddingY+(16-textPaddingY)*v, textInset+(16-textInset)*v+trailing.Get()*(1-v), textPaddingY+(footerPadding-textPaddingY)*v, textInset+(16-textInset)*v)
-					}),
-					s.When(open.Get, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)))
-				cardEl.OnFileDrop(func(paths []string) {
-					if !a.activeSessionProjectRemovedPeek() {
-						a.addFiles(paths)
-					}
-				})
-				cardEl.OnDrop(func(key client.SessionKey, _ myui.Point) {
-					if a.activeSessionProjectRemovedPeek() || a.composerEl == nil || !a.composerEl.Valid() || a.composerEl.Composing() {
-						return
-					}
-					end := len([]rune(a.draft.Peek()))
-					a.insertChat(a.composerEl, key, end, end)
-				})
-				var (
-					composingJustEnded bool
-					cancelComposeGuard func()
-				)
-				clearComposeGuard := func() {
-					if cancelComposeGuard != nil {
-						cancelComposeGuard()
-						cancelComposeGuard = nil
-					}
-					composingJustEnded = false
+			planSt := a.newPlanTrayState()
+			subagentSt := a.newSubagentDockState(open, planSt.expanded)
+			pillRowH := myui.NewSignal(float32(0))
+			hasPersistentPill := func() bool {
+				if a.parentPillID() != "" {
+					return true
 				}
-				myui.OnCleanup(clearComposeGuard)
-				cardEl.OnKey(func(k myui.KeyEvent) bool {
-					if k.Key == myui.KeyEscape && k.Mods == 0 && !k.Repeat && composingJustEnded &&
-						a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Focused() {
-						clearComposeGuard()
-						return true
-					}
-					return a.composerEscapeKey(k)
+				if subagentSt.visible() && !open.Get() {
+					return true
+				}
+				return planSt.visible() && !planSt.expanded.Get()
+			}
+			if !centered {
+				a.composerPillRow(mode, metrics, subagentSt, planSt, pillRowH)
+			}
+
+			body := myui.Column().Style(s.Width(s.Fill), s.Gap(composerInnerGap))
+			if floating {
+				body.PassThrough(true)
+			}
+			body.Children(func() {
+				// Zeron-style structured approval dock (supervised-approval.png), and the
+				// project trust question before a Pi conversation starts.
+				myui.Show(func() bool { return a.projectTrustAsk.Get() != (projectTrustAsk{}) }, func() {
+					a.projectTrustDock()
 				})
-				size := cardEl.Size()
-				cardEl.Children(func() {
-					myui.DynamicOn(a.activeSessionProjectRemoved, func(removed bool) {
-						if removed {
-							a.composerEl = nil
-							myui.Dynamic(func() {
-								lang := a.lang.Get()
-								myui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-									s.Gap(8), s.Width(s.Fill),
-								).Children(func() {
-									glyph(icFolder, 14, colTextTertiary)
-									myui.Text(projRemovedReadOnly[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1))
-								})
-							})
+				myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
+					a.approvalDock()
+				})
+				myui.Show(func() bool { return a.pendingInterruptedNotice() != nil }, func() {
+					a.interruptedTurnDock()
+				})
+				myui.Show(func() bool { return a.activePendingPermission() != "" }, func() {
+					a.permissionPendingDock()
+				})
+				a.worktreeSetupDock(mode)
+
+				var cardEl, footerEl myui.Element
+				subagentExpanded := func() bool { return subagentSt.visible() && open.Get() }
+				stack := myui.Column().Style(
+					s.Width(s.Fill), s.Gap(composerDockGap),
+					s.When(subagentExpanded, s.Gap(0), s.Background(colComposerBg), s.Radius(rheaRadiusComposer), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colComposerLift)),
+				)
+				if floating {
+					stack.PassThrough(func() bool { return !subagentExpanded() })
+				}
+				stack.Children(func() {
+					a.subagentExpandedDrawer(subagentSt, mode)
+					a.queueView()
+					myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
+						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2))
+					})
+					a.planExpandedPanel(planSt, mode)
+					expanded := myui.NewSignal(centered)
+					// Both controls remain mounted while the field opens, preserving the IME and selection.
+					trailing := myui.NewMemo(func() float32 {
+						if a.parentRunning() && (strings.TrimSpace(a.draft.Get()) != "" || len(a.compose.files.Get()) > 0 || len(a.compose.quotes.Get()) > 0) {
+							return controlSize + 6
+						}
+						return 0
+					})
+					progress := myui.AnimateTo(func() float32 {
+						if expanded.Get() {
+							return 1
+						}
+						return 0
+					}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
+					cardEl = myui.Column().Style(s.Width(s.Fill), s.Radius(rheaRadiusComposer), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.FocusWithin(s.BorderColor(colFocusBorder)), s.Shadow(colComposerLift),
+						s.Dynamic(func() s.Attr {
+							if a.activeSessionProjectRemoved() {
+								return s.Padding(12, 16)
+							}
+							v := progress.Get()
+							return s.Padding(textPaddingY+(16-textPaddingY)*v, textInset+(16-textInset)*v+trailing.Get()*(1-v), textPaddingY+(footerPadding-textPaddingY)*v, textInset+(16-textInset)*v)
+						}),
+						s.When(subagentExpanded, s.Shadow([]s.BoxShadow(nil)), s.BorderWidth(0), s.Background(s.Transparent)))
+					cardEl.OnFileDrop(func(paths []string) {
+						if !a.activeSessionProjectRemovedPeek() {
+							a.addFiles(paths)
+						}
+					})
+					cardEl.OnDrop(func(key client.SessionKey, _ myui.Point) {
+						if a.activeSessionProjectRemovedPeek() || a.composerEl == nil || !a.composerEl.Valid() || a.composerEl.Composing() {
 							return
 						}
-						a.composerQuotesView(mode)
-						a.cargoView()
-						area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string {
-							short := mode == layoutMobile
-							if !short {
-								if w := size.Get().Width; w > 0 && w < 420 {
-									short = true
-								}
-							}
-							if worktreeSetupBlockingTurn(a.activeSess.Get()) && worktreeSetupRunning(a.activeSess.Get()) {
-								if short {
-									return wtSetupComposerHintMob[a.lang.Get()]
-								}
-								return wtSetupComposerHint[a.lang.Get()]
-							}
-							return composerPlaceholder(a.activeTurnPhase(), short, a.lang.Get())
-						})
-						// Track the text inset as the editor opens and closes.
-						anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return textInset + (16-textInset)*progress.Get() }))
-						referenceKey := a.bindReferences(area)
-						complete := a.completionMenu(area, anchor, centered)
-						// Every paste (keyboard, menu, a held finger's edit menu) offers Paste for
-						// an image too, which the composer attaches.
-						area.OnPaste(func(string) bool { return a.pasteClipboardImage() })
-						area.OnTextKey(func(k myui.TextKey) bool {
-							if complete(k) || referenceKey(k) {
-								return true
-							}
-							if k.Key != myui.KeyEnter {
-								return false
-							}
-							sendMods := myui.Cmd
-							if a.enterToSend.Peek() {
-								sendMods = 0
-							}
-							if k.Mods == sendMods {
-								a.sendMessage()
-								return true
-							}
-							if k.Mods == myui.Cmd || k.Mods == myui.Shift || k.Mods == 0 {
-								start, end := area.TextSelection()
-								area.ReplaceText(markdownBreak(k.Text(), start, end))
-								return true
-							}
-							return false
-						})
-						area.Label("Message composer").Style(
-							s.Width(s.Fill), s.MinHeight(func() float32 { return 24 + 32*progress.Get() }), s.MaxHeight(240),
-							s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14))
-						a.composerEl = area
-						ctx := myui.Current()
-						myui.Watch(area.Composing, func(composing, prev bool) {
-							if composing {
-								clearComposeGuard()
+						end := len([]rune(a.draft.Peek()))
+						a.insertChat(a.composerEl, key, end, end)
+					})
+					var (
+						composingJustEnded bool
+						cancelComposeGuard func()
+					)
+					clearComposeGuard := func() {
+						if cancelComposeGuard != nil {
+							cancelComposeGuard()
+							cancelComposeGuard = nil
+						}
+						composingJustEnded = false
+					}
+					myui.OnCleanup(clearComposeGuard)
+					cardEl.OnKey(func(k myui.KeyEvent) bool {
+						if k.Key == myui.KeyEscape && k.Mods == 0 && !k.Repeat && composingJustEnded &&
+							a.composerEl != nil && a.composerEl.Valid() && a.composerEl.Focused() {
+							clearComposeGuard()
+							return true
+						}
+						return a.composerEscapeKey(k)
+					})
+					size := cardEl.Size()
+					cardEl.Children(func() {
+						myui.DynamicOn(a.activeSessionProjectRemoved, func(removed bool) {
+							if removed {
+								a.composerEl = nil
+								myui.Dynamic(func() {
+									lang := a.lang.Get()
+									myui.Row().Style(
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+										s.Gap(8), s.Width(s.Fill),
+									).Children(func() {
+										glyph(icFolder, 14, colTextTertiary)
+										myui.Text(projRemovedReadOnly[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1))
+									})
+								})
 								return
 							}
-							if prev {
-								// On macOS, canceling IME composition can unmarkText before AppKit
-								// re-dispatches the withheld Escape via doCommandBySelector:. Guard
-								// that immediate post-composition Escape so it does not cancel the turn.
-								clearComposeGuard()
-								composingJustEnded = true
-								cancelComposeGuard = ctx.After(imeEscapeGuardWindow, func() {
-									cancelComposeGuard = nil
-									composingJustEnded = false
-								})
-							}
-						})
-						myui.OnCleanup(clearComposeGuard)
-						if a.lane != nil && a.lane.tab != nil && a.lane.tab.autoFocus {
-							a.lane.tab.autoFocus = false
-							area.Focus()
-						}
-						myui.Watch(func() bool {
-							text := a.draft.Get()
-							width := size.Get().Width
-							if centered || len(a.compose.files.Get()) > 0 || len(a.compose.quotes.Get()) > 0 || strings.Contains(text, "\n") {
-								return true
-							}
-							if width <= 0 || text == "" {
+							a.composerQuotesView(mode)
+							a.cargoView()
+							area := myui.TextArea(a.draft).Lines(1, 12).Placeholder(func() string {
+								short := mode == layoutMobile
+								if !short {
+									if w := size.Get().Width; w > 0 && w < 420 {
+										short = true
+									}
+								}
+								if worktreeSetupBlockingTurn(a.activeSess.Get()) && worktreeSetupRunning(a.activeSess.Get()) {
+									if short {
+										return wtSetupComposerHintMob[a.lang.Get()]
+									}
+									return wtSetupComposerHint[a.lang.Get()]
+								}
+								return composerPlaceholder(a.activeTurnPhase(), short, a.lang.Get())
+							})
+							// Track the text inset as the editor opens and closes.
+							anchor := myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Right(0), s.Left(func() float32 { return textInset + (16-textInset)*progress.Get() }))
+							referenceKey := a.bindReferences(area)
+							complete := a.completionMenu(area, anchor, centered)
+							// Every paste (keyboard, menu, a held finger's edit menu) offers Paste for
+							// an image too, which the composer attaches.
+							area.OnPaste(func(string) bool { return a.pasteClipboardImage() })
+							area.OnTextKey(func(k myui.TextKey) bool {
+								if complete(k) || referenceKey(k) {
+									return true
+								}
+								if k.Key != myui.KeyEnter {
+									return false
+								}
+								sendMods := myui.Cmd
+								if a.enterToSend.Peek() {
+									sendMods = 0
+								}
+								if k.Mods == sendMods {
+									a.sendMessage()
+									return true
+								}
+								if k.Mods == myui.Cmd || k.Mods == myui.Shift || k.Mods == 0 {
+									start, end := area.TextSelection()
+									area.ReplaceText(markdownBreak(k.Text(), start, end))
+									return true
+								}
 								return false
+							})
+							area.Label("Message composer").Style(
+								s.Width(s.Fill), s.MinHeight(func() float32 { return 24 + 32*progress.Get() }), s.MaxHeight(240),
+								s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14))
+							a.composerEl = area
+							ctx := myui.Current()
+							myui.Watch(area.Composing, func(composing, prev bool) {
+								if composing {
+									clearComposeGuard()
+									return
+								}
+								if prev {
+									// On macOS, canceling IME composition can unmarkText before AppKit
+									// re-dispatches the withheld Escape via doCommandBySelector:. Guard
+									// that immediate post-composition Escape so it does not cancel the turn.
+									clearComposeGuard()
+									composingJustEnded = true
+									cancelComposeGuard = ctx.After(imeEscapeGuardWindow, func() {
+										cancelComposeGuard = nil
+										composingJustEnded = false
+									})
+								}
+							})
+							myui.OnCleanup(clearComposeGuard)
+							if a.lane != nil && a.lane.tab != nil && a.lane.tab.autoFocus {
+								a.lane.tab.autoFocus = false
+								area.Focus()
 							}
-							room := width - 2*(textInset+1) - trailing.Get()
-							if expanded.Peek() {
-								room -= 32
-							}
-							chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
-							return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
-						}, func(v, _ bool) { expanded.Set(v) })
-						addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
-						addBtn.Children(func() { glyph(icPlus, 16, s.Palette.Text) })
-						myui.Row().Style(s.Position(s.Absolute), s.Right(controlInset), s.Bottom(controlInset), s.When(mode == layoutMobile, s.MaxWidth(s.Percent(80))), s.Gap(6), s.Align(s.Center)).Children(func() {
-							if mode == layoutMobile && centered {
-								myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
-							}
-							a.sendCircleButton()
+							myui.Watch(func() bool {
+								text := a.draft.Get()
+								width := size.Get().Width
+								if centered || len(a.compose.files.Get()) > 0 || len(a.compose.quotes.Get()) > 0 || strings.Contains(text, "\n") {
+									return true
+								}
+								if width <= 0 || text == "" {
+									return false
+								}
+								room := width - 2*(textInset+1) - trailing.Get()
+								if expanded.Peek() {
+									room -= 32
+								}
+								chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
+								return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
+							}, func(v, _ bool) { expanded.Set(v) })
+							addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+							addBtn.Children(func() { glyph(icPlus, 16, s.Palette.Text) })
+							myui.Row().Style(s.Position(s.Absolute), s.Right(controlInset), s.Bottom(controlInset), s.When(mode == layoutMobile, s.MaxWidth(s.Percent(80))), s.Gap(6), s.Align(s.Center)).Children(func() {
+								if mode == layoutMobile && centered {
+									myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
+								}
+								a.sendCircleButton()
+							})
 						})
 					})
+				})
+				// Zeron-style quiet context & controls bar directly underneath the composer card:
+				// [🔒 Permission]  [📁 Host › Project › Branch]  ..............  [✦ Model · High]
+				// One width rule for every layout: below 420 the two left controls collapse to icons so
+				// the model name keeps its place on the same row, and the footer never wraps.
+				showLabels := myui.NewMemo(func() bool { return innerSize.Get().Width >= 420 }).Get
+				if mode != layoutMobile {
+					footerEl = myui.Row().Style(
+						s.Width(s.Fill), s.Padding(0, 4), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+					)
+					if floating {
+						footerEl.PassThrough(true)
+						if metrics.forwardScroll != nil {
+							footerEl.OnScroll(metrics.forwardScroll)
+						}
+					}
+					footerEl.Children(func() {
+						leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
+						if floating {
+							leftGroup.PassThrough(true)
+						}
+						leftGroup.Children(func() {
+							myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() { a.permissionTrigger(showLabels) })
+							a.locationTrigger(showLabels)
+							a.composerOfflineAction(mode, showLabels)
+						})
+						myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Justify(s.End), s.When(showLabels, s.NoShrink(true))).Children(func() {
+							myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
+								a.modelPickerButton(func() bool { return showLabels() || a.chatTargetHost().ConnState == client.ConnConnected })
+							})
+							myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, a.contextMeter)
+						})
+					})
+				} else {
+					footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween))
+					if floating {
+						footerEl.PassThrough(true)
+						if metrics.forwardScroll != nil {
+							footerEl.OnScroll(metrics.forwardScroll)
+						}
+					}
+					footerEl.Children(func() {
+						// Same grouping as the wider layouts: both left controls stay together while
+						// SpaceBetween keeps the model at the trailing edge, on one row at any width.
+						leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
+						if floating {
+							leftGroup.PassThrough(true)
+						}
+						leftGroup.Children(func() {
+							myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() { a.permissionTrigger(showLabels) })
+							a.locationTrigger(showLabels)
+						})
+						myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() {
+							myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.When(showLabels, s.NoShrink(true))).Children(func() {
+								myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.modelTrigger)
+								a.contextMeter()
+							})
+						})
+					})
+				}
+				if floating {
+					cardSize := cardEl.Size()
+					footerSize := footerEl.Size()
+					myui.Watch(func() [2]float32 {
+						return [2]float32{cardSize.Get().Height, footerSize.Get().Height}
+					}, func(v, _ [2]float32) {
+						ch, fh := v[0], v[1]
+						if fh > 0 {
+							setFloatIfChanged(metrics.footerHeight, fh+padBottom)
+						}
+						if ch > 0 && fh > 0 {
+							setFloatIfChanged(metrics.baseHeight, ch+fh+composerInnerGap+padBottom)
+						}
+					})
+				}
+			})
+			if floating {
+				bodySize := body.Size()
+				var persistentPillH float32
+				type dockMeasure struct {
+					bodyH         float32
+					pillH         float32
+					hasPersistent bool
+					jumpVis       bool
+				}
+				myui.Watch(func() dockMeasure {
+					return dockMeasure{
+						bodyH:         bodySize.Get().Height,
+						pillH:         pillRowH.Get(),
+						hasPersistent: hasPersistentPill(),
+						jumpVis:       metrics.jumpVisible.Get(),
+					}
+				}, func(v, _ dockMeasure) {
+					if v.bodyH <= 0 {
+						return
+					}
+					if !v.hasPersistent {
+						persistentPillH = 0
+						setFloatIfChanged(metrics.dockHeight, v.bodyH+padBottom)
+						return
+					}
+					if !v.jumpVis && v.pillH > 0 {
+						persistentPillH = v.pillH
+					}
+					ph := persistentPillH
+					if ph <= 0 {
+						ph = floatingPillHeight
+					}
+					setFloatIfChanged(metrics.dockHeight, v.bodyH+padBottom+composerInnerGap+ph)
+				})
+			}
+		})
+	})
+}
+
+// composerPillRow renders all collapsed floating pills ("Jump to latest", "Return to parent chat",
+// "Subagents", and "Tasks") in a single centered, wrapping flex row above the composer dock.
+func (a *App) composerPillRow(mode layoutMode, metrics *composerDockMetrics, subagentSt *subagentDockState, planSt *planTrayState, rowHeight *myui.Signal[float32]) {
+	jumpVisible := func() bool {
+		return metrics != nil && metrics.jumpVisible != nil && metrics.jumpVisible.Get()
+	}
+	subagentPillVisible := func() bool {
+		return subagentSt.visible() && !subagentSt.open.Get()
+	}
+	planPillVisible := func() bool {
+		return planSt.visible() && !planSt.expanded.Get()
+	}
+	anyVisible := func() bool {
+		return jumpVisible() || a.parentPillID() != "" || subagentPillVisible() || planPillVisible()
+	}
+	pillGap := composerDockGap
+	if mode == layoutMobile {
+		pillGap = composerMobilePillGap
+	}
+	myui.Show(anyVisible, func() {
+		row := myui.Row().PassThrough(true).Style(
+			s.Direction(s.Horizontal), s.Width(s.Fill),
+			s.Justify(s.Center), s.Align(s.Center), s.Wrap(true),
+			s.Gap(pillGap),
+		)
+		if rowHeight != nil {
+			rsz := row.Size()
+			myui.Watch(rsz.Get, func(sz, _ myui.Size) {
+				if sz.Height > 0 {
+					setFloatIfChanged(rowHeight, sz.Height)
+				}
+			})
+		}
+		row.Children(func() {
+			myui.Show(jumpVisible, func() {
+				// Omit s.Exit inside this centered flex Row: MyGo keeps an exiting
+				// node painting at its pre-removal rect while immediately re-centering
+				// sibling pills on top of it.
+				pill := myui.Row().Style(
+					dockPill(), s.Gap(5), s.NoShrink(true), s.MaxWidth(s.Fill),
+					s.Enter(s.Y(6), s.Opacity(0)),
+					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}}),
+				).Focusable().Role(myui.RoleButton).
+					Label(func() string { _, label := a.jumpToLatestCopy(mode == layoutMobile); return label }).
+					OnClick(func() {
+						if metrics != nil && metrics.scrollToEnd != nil {
+							metrics.scrollToEnd()
+						}
+					})
+				pill.Children(func() {
+					glyph(icArrowDown, 14, s.Palette.Text)
+					myui.Show(func() bool { return a.unseenSinceScroll.Get() > 0 }, func() {
+						statusDot(colAccentTint, 6)
+					})
+					myui.Text(func() string { text, _ := a.jumpToLatestCopy(mode == layoutMobile); return text }).Style(
+						s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true),
+					)
 				})
 			})
-			// Zeron-style quiet context & controls bar directly underneath the composer card:
-			// [🔒 Permission]  [📁 Host › Project › Branch]  ..............  [✦ Model · High]
-			// One width rule for every layout: below 420 the two left controls collapse to icons so
-			// the model name keeps its place on the same row, and the footer never wraps.
-			showLabels := myui.NewMemo(func() bool { return innerSize.Get().Width >= 420 }).Get
-			if mode != layoutMobile {
-				footerEl = myui.Row().Style(
-					s.Width(s.Fill), s.Padding(0, 4), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
-				)
-				if floating {
-					footerEl.PassThrough(true)
-					if metrics.forwardScroll != nil {
-						footerEl.OnScroll(metrics.forwardScroll)
-					}
+			myui.DynamicOn(a.parentPillID, func(id string) {
+				if id == "" {
+					return
 				}
-				footerEl.Children(func() {
-					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
-					if floating {
-						leftGroup.PassThrough(true)
-					}
-					leftGroup.Children(func() {
-						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() { a.permissionTrigger(showLabels) })
-						a.locationTrigger(showLabels)
-						a.composerOfflineAction(mode, showLabels)
-					})
-					myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Justify(s.End), s.When(showLabels, s.NoShrink(true))).Children(func() {
-						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
-							a.modelPickerButton(func() bool { return showLabels() || a.chatTargetHost().ConnState == client.ConnConnected })
-						})
-						myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, a.contextMeter)
-					})
+				btn := myui.ButtonBase().Label(func() string { return a.str().ParentConversation }).
+					OnClick(func() {
+						a.openAndRevealSession(client.SessionKey{HostID: a.activeKey.Peek().HostID, SessionID: id}, false)
+					}).
+					Style(dockPill(), s.NoShrink(true), s.MaxWidth(s.Fill))
+				btn.Children(func() {
+					glyph(icArrowLeft, 14, colTextSecondary)
+					myui.Text(func() string { return a.str().ParentConversation }).Style(
+						s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true),
+					)
 				})
-			} else {
-				footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween))
-				if floating {
-					footerEl.PassThrough(true)
-					if metrics.forwardScroll != nil {
-						footerEl.OnScroll(metrics.forwardScroll)
-					}
-				}
-				footerEl.Children(func() {
-					// Same grouping as the wider layouts: both left controls stay together while
-					// SpaceBetween keeps the model at the trailing edge, on one row at any width.
-					leftGroup := myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Grow(1))
-					if floating {
-						leftGroup.PassThrough(true)
-					}
-					leftGroup.Children(func() {
-						myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() { a.permissionTrigger(showLabels) })
-						a.locationTrigger(showLabels)
-					})
-					myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() {
-						myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.When(showLabels, s.NoShrink(true))).Children(func() {
-							myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.modelTrigger)
-							a.contextMeter()
-						})
-					})
-				})
-			}
-			if floating {
-				cardSize := cardEl.Size()
-				footerSize := footerEl.Size()
-				myui.Watch(func() [2]float32 {
-					return [2]float32{cardSize.Get().Height, footerSize.Get().Height}
-				}, func(v, _ [2]float32) {
-					ch, fh := v[0], v[1]
-					if fh > 0 {
-						setFloatIfChanged(metrics.footerHeight, fh+padBottom)
-					}
-					if ch > 0 && fh > 0 {
-						setFloatIfChanged(metrics.baseHeight, ch+fh+composerInnerGap+padBottom)
-					}
-				})
-			}
+			})
+			myui.Show(subagentPillVisible, func() {
+				a.subagentCollapsedPill(subagentSt, planSt.expanded)
+			})
+			myui.Show(planPillVisible, func() {
+				a.planCollapsedPill(planSt, subagentSt.open)
+			})
 		})
 	})
 }
@@ -695,10 +796,6 @@ func (a *App) activePendingPermission() client.PermissionMode {
 		return ""
 	}
 	return a.compose.pendingPermission(key)
-}
-
-func (a *App) hasComposerNoticeDock() bool {
-	return a.pendingApproval() != nil || a.pendingInterruptedNotice() != nil || a.activePendingPermission() != ""
 }
 
 func (a *App) cancelPendingPermission() {

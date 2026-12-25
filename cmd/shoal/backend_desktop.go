@@ -129,6 +129,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		return client.NewMockClient(client.MockOptions{
 			IncludeResumeFixtures:        os.Getenv("SHOAL_MOCK_RESUME_STATES") == "1",
 			IncludeWorktreeSetupFixtures: os.Getenv("SHOAL_MOCK_WORKTREE_SETUP") == "1",
+			IncludePlanFixtures:          os.Getenv("SHOAL_MOCK_PLAN") == "1",
 		}), nil
 	}
 

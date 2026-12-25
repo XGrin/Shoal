@@ -2295,15 +2295,17 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 	}
 
 	cases := []struct {
-		name        string
-		w, h        float32
-		withParent  bool
-		expectAbove bool
+		name       string
+		w, h       float32
+		withParent bool
+		expectGap  float32
+		expectWrap bool
 	}{
-		{name: "mobile_390", w: 390, h: 760, withParent: false, expectAbove: true},
-		{name: "narrow_desktop_with_sidebar", w: 720, h: 760, withParent: false, expectAbove: false},
-		{name: "ultra_narrow_tablet_overflow_fallback", w: 640, h: 760, withParent: false, expectAbove: false},
-		{name: "wide_desktop_stacked_parent_and_subagent_pills", w: 1160, h: 760, withParent: true, expectAbove: true},
+		{name: "mobile_390", w: 390, h: 760, withParent: false, expectGap: composerMobilePillGap, expectWrap: false},
+		{name: "mobile_390_wrapped_three_pills", w: 390, h: 760, withParent: true, expectGap: composerMobilePillGap, expectWrap: true},
+		{name: "narrow_desktop_with_sidebar", w: 720, h: 760, withParent: false, expectGap: composerDockGap, expectWrap: false},
+		{name: "ultra_narrow_tablet_same_row", w: 640, h: 760, withParent: false, expectGap: composerDockGap, expectWrap: false},
+		{name: "wide_desktop_parent_and_subagent_same_row", w: 1160, h: 760, withParent: true, expectGap: composerDockGap, expectWrap: false},
 	}
 
 	for _, tc := range cases {
@@ -2337,30 +2339,46 @@ func TestFloatingComposerNarrowAndStackedPillCollisionAvoidance(t *testing.T) {
 				t.Fatalf("jump-to-latest pill overlaps subagent pill: jump=%+v sub=%+v", jumpRect, subRect)
 			}
 			paneCenter := listRect.X + listRect.W/2
-			if tc.expectAbove {
-				if jumpRect.Y+jumpRect.H > subRect.Y+1 {
-					t.Fatalf("expected jump-to-latest pill above subagent pill on %s: jump=%+v sub=%+v", tc.name, jumpRect, subRect)
-				}
-				jumpCenter := jumpRect.X + jumpRect.W/2
-				if math.Abs(float64(jumpCenter-paneCenter)) > 2.5 {
-					t.Fatalf("stacked jump-to-latest pill not centered on %s: jumpCenter=%.1f paneCenter=%.1f", tc.name, jumpCenter, paneCenter)
-				}
-			} else {
-				pairCenter := (jumpRect.X + subRect.X + subRect.W) / 2
-				if math.Abs(float64(pairCenter-paneCenter)) > 2.5 {
-					t.Fatalf("paired pills not centered on %s: pairCenter=%.1f paneCenter=%.1f", tc.name, pairCenter, paneCenter)
-				}
-				if gap := subRect.X - (jumpRect.X + jumpRect.W); math.Abs(float64(gap-composerDockGap)) > 2.5 {
-					t.Fatalf("paired pill gap on %s = %.1f, want %.1f", tc.name, gap, composerDockGap)
-				}
-			}
 			if tc.withParent {
 				parentRect, ok := tt.Find("返回主会话")
 				if !ok {
 					t.Fatal("missing parent conversation pill")
 				}
-				if rectsOverlap(jumpRect, parentRect) || jumpRect.Y+jumpRect.H > parentRect.Y+1 {
-					t.Fatalf("expected jump-to-latest pill above parent conversation pill: jump=%+v parent=%+v", jumpRect, parentRect)
+				if rectsOverlap(jumpRect, parentRect) || rectsOverlap(parentRect, subRect) {
+					t.Fatalf("parent conversation pill overlaps sibling pills: jump=%+v parent=%+v sub=%+v", jumpRect, parentRect, subRect)
+				}
+				if tc.expectWrap {
+					// On 390px mobile with 3 pills, check all pills fit inside viewport without overlap.
+					for _, rc := range []myui.Rect{jumpRect, parentRect, subRect} {
+						if rc.X < 0 || rc.X+rc.W > tc.w+0.5 {
+							t.Fatalf("pill overflows narrow viewport %.0f: rect=%+v", tc.w, rc)
+						}
+					}
+				} else {
+					if math.Abs(float64(jumpRect.Y-parentRect.Y)) > 1 || math.Abs(float64(parentRect.Y-subRect.Y)) > 1 {
+						t.Fatalf("expected all 3 pills on same row on %s: jump=%+v parent=%+v sub=%+v", tc.name, jumpRect, parentRect, subRect)
+					}
+					rowCenter := (jumpRect.X + subRect.X + subRect.W) / 2
+					if math.Abs(float64(rowCenter-paneCenter)) > 2.5 {
+						t.Fatalf("3-pill row not centered on %s: rowCenter=%.1f paneCenter=%.1f", tc.name, rowCenter, paneCenter)
+					}
+					if gap1 := parentRect.X - (jumpRect.X + jumpRect.W); math.Abs(float64(gap1-tc.expectGap)) > 2.5 {
+						t.Fatalf("jump->parent gap on %s = %.1f, want %.1f", tc.name, gap1, tc.expectGap)
+					}
+					if gap2 := subRect.X - (parentRect.X + parentRect.W); math.Abs(float64(gap2-tc.expectGap)) > 2.5 {
+						t.Fatalf("parent->subagent gap on %s = %.1f, want %.1f", tc.name, gap2, tc.expectGap)
+					}
+				}
+			} else {
+				if math.Abs(float64(jumpRect.Y-subRect.Y)) > 1 {
+					t.Fatalf("expected 2 pills on same row on %s: jump=%+v sub=%+v", tc.name, jumpRect, subRect)
+				}
+				pairCenter := (jumpRect.X + subRect.X + subRect.W) / 2
+				if math.Abs(float64(pairCenter-paneCenter)) > 2.5 {
+					t.Fatalf("paired pills not centered on %s: pairCenter=%.1f paneCenter=%.1f", tc.name, pairCenter, paneCenter)
+				}
+				if gap := subRect.X - (jumpRect.X + jumpRect.W); math.Abs(float64(gap-tc.expectGap)) > 2.5 {
+					t.Fatalf("paired pill gap on %s = %.1f, want %.1f", tc.name, gap, tc.expectGap)
 				}
 			}
 			// Jump-to-latest must be unobscured and clickable.
@@ -2748,21 +2766,6 @@ func TestWaitingSubagentsComposerButtonAndCenteredJumpAndLoadEarlierRow(t *testi
 	firstVisible, _ := app.listEl.Visible()
 	if firstVisible < len(earlier)-1 {
 		t.Fatalf("loading earlier items lost scroll anchor: firstVisible=%d (jumped into oldest prepended items, want around %d)", firstVisible, len(earlier))
-	}
-
-	// 4. Verify width-overflow fallback in pairedDockPillWidth cleanly disables side-by-side pairing on narrow panes.
-	narrowMetrics := &composerDockMetrics{
-		paneWidth:       myui.NewSignal(float32(210)),
-		jumpVisible:     myui.NewSignal(true),
-		jumpWidth:       myui.NewSignal(float32(96)),
-		hasParentPill:   myui.NewSignal(false),
-		parentPillWidth: myui.NewSignal(float32(0)),
-		hasSubagentPill: myui.NewSignal(true),
-		subagentPillW:   myui.NewSignal(float32(96)),
-		dockOpen:        myui.NewSignal(false),
-	}
-	if _, paired := pairedDockPillWidth(layoutDesktop, narrowMetrics, false); paired {
-		t.Fatal("expected pairedDockPillWidth to fall back to stacked layout when paneWidth < jumpW+pillW+gap+36")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
