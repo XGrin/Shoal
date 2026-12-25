@@ -123,9 +123,18 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 	keycapFor := func(id string) string {
 		return shortcutKeycaps(effectiveBindingFromPrefs(prefs, id))
 	}
+	isMobile := a.isMobileViewportPeek()
+	openSettings := func(sec int) {
+		a.paletteOpen.Set(false)
+		a.visitSettingsForMode(sec, isMobile)
+	}
+	inspectMode := layoutDesktop
+	if isMobile {
+		inspectMode = layoutMobile
+	}
 	allCmds := []paletteItem{
-		{icon: icPlus, title: cp.NewSession, shortcut: keycapFor(shortcutNewSession), run: func() { a.paletteOpen.Set(false); a.newSessionInFocusedPane(false) }},
-		{icon: icFolderPlus, title: cp.AddProject, shortcut: keycapFor(shortcutAddProject), run: func() { a.openProjectPicker("", true, false) }},
+		{icon: icPlus, title: cp.NewSession, shortcut: keycapFor(shortcutNewSession), run: func() { a.paletteOpen.Set(false); a.newSessionInFocusedPane(isMobile) }},
+		{icon: icFolderPlus, title: cp.AddProject, shortcut: keycapFor(shortcutAddProject), run: func() { a.openProjectPicker("", true, isMobile) }},
 	}
 	if desktop {
 		allCmds = append(allCmds,
@@ -141,8 +150,8 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 	}
 	allCmds = append(allCmds,
 		paletteItem{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: keycapFor(shortcutToggleSidebar), run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
-		paletteItem{icon: icPanelRight, title: cp.InspectorToggle, shortcut: keycapFor(shortcutToggleInspector), run: func() { a.paletteOpen.Set(false); a.toggleInspector(layoutDesktop) }},
-		paletteItem{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { a.paletteOpen.Set(false); a.visitSettings(mobileSettingsIndex) }},
+		paletteItem{icon: icPanelRight, title: cp.InspectorToggle, shortcut: keycapFor(shortcutToggleInspector), run: func() { a.paletteOpen.Set(false); a.toggleInspector(inspectMode) }},
+		paletteItem{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { openSettings(mobileSettingsIndex) }},
 	)
 	for _, it := range allCmds {
 		if match(it.title) {
@@ -171,7 +180,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 					subtitle: sub,
 					run: func() {
 						a.paletteOpen.Set(false)
-						a.selectSessionInFocusedPane(sess.Key(), false)
+						a.selectSessionInFocusedPane(sess.Key(), isMobile)
 						a.shellApp().revealSessionInSidebar(sess.Key())
 					},
 				})
@@ -192,7 +201,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 					subtitle:  sub,
 					run: func() {
 						a.paletteOpen.Set(false)
-						a.createSessionInFocusedPane(h.ID, ws.ID, false)
+						a.createSessionInFocusedPane(h.ID, ws.ID, isMobile)
 					},
 				})
 			}
@@ -222,8 +231,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 				icon:  settingsIcons[st.sec],
 				title: st.title,
 				run: func() {
-					a.paletteOpen.Set(false)
-					a.visitSettings(st.sec)
+					openSettings(st.sec)
 				},
 			})
 		}
@@ -276,9 +284,16 @@ func (a *App) renderSearchPaletteContent() {
 		})
 		clearSearch(a.paletteQuery, a.lang.Peek())
 		inp.Label("Command palette search").Style(
-			s.Grow(1), s.MinWidth(0), s.Height(28),
+			s.Grow(1), s.MinWidth(0), s.Height(pickerDimension(28, 44)),
 			s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(13),
 		)
+		if a.ctx != nil {
+			a.ctx.Post(func() {
+				if a.paletteOpen.Peek() && a.paletteMode.Peek() == 0 {
+					inp.Focus()
+				}
+			})
+		}
 	})
 
 	myui.Dynamic(func() {

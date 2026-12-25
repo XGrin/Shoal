@@ -19,149 +19,152 @@ const (
 )
 
 type copySet struct {
-	AllHosts               string
-	NoProject              string
-	ProjectDirectory       string
-	NewWorktree            string
-	DelegatedAgents        string
-	PlanTasks              string
-	PlanDone               string
-	PlanAllDone            string
-	PlanDismiss            string
-	PlanShowAll            string
-	PlanShowFewer          string
-	ParentConversation     string
-	SubagentAllowOnce      string
-	SubagentDeny           string
-	SubagentFinished       string
-	NewSession             string
-	Sessions               string
-	Settings               string
-	SidebarToggle          string
-	InspectorToggle        string
-	Connected              string
-	Connecting             string
-	Reconnecting           string
-	Offline                string
-	AuthFailed             string
-	TLSFailed              string
-	VersionMismatch        string
-	Reconnect              string
-	CachedBanner           string
-	OfflineComposerTip     string
-	EmptySessionBody       string
-	ComposerHint           string
-	ComposerHintShort      string
-	Send                   string
-	Stop                   string
-	InterruptedTitle       string
-	InterruptedDetail      string
-	ContinueTurn           string
-	Dismiss                string
-	ContinuePrompt         string
-	ApproveEyebrow         string
-	ApprovalRequired       string
-	ApproveYes             string
-	ApproveNo              string
-	Approved               string
-	Denied                 string
-	AwaitingDecision       string
-	RiskHigh               string
-	RiskMedium             string
-	ToolRunning            string
-	ToolFailed             string
-	NoOutput               string
-	JumpToLatest           string
-	NewReply               string
-	ShowMoreLines          string
-	ShowFewerLines         string
-	CopyOutput             string
-	RunInTerminal          string
-	RunInTerminalTip       string
-	DiffTab                string
-	HostTab                string
-	DiffUnified            string
-	DiffSplit              string
-	NoDiffs                string
-	Appearance             string
-	ThemeSystem            string
-	ThemeLight             string
-	ThemeDark              string
-	SwitchToLightMode      string
-	SwitchToDarkMode       string
-	Language               string
-	LanguageSub            string
-	Devices                string
-	DevicesSub             string
-	Shortcuts              string
-	SimulateOffline        string
-	SimulateReconnect      string
-	SimulateAuthErr        string
-	RestoreOnline          string
-	PrototypeNote          string
-	Back                   string
-	InvalidWebLink         string
-	StateIdle              string
-	StateRunning           string
-	StateApproval          string
-	StateWaitingSubagents  string
-	StateError             string
-	PermAsk                string
-	PermAskDesc            string
-	PermWrite              string
-	PermWriteDesc          string
-	PermAuto               string
-	PermAutoDesc           string
-	PermReadOnly           string
-	PermReadOnlyDesc       string
-	PermFullAccess         string
-	PermFullAccessDesc     string
-	HostFilterTitle        string
-	ErrHostOffline         string
-	ErrSessionBusy         string
-	ErrNotFound            string
-	ErrProviderUnavailable string
-	ErrWorkspaceRequired   string
-	ErrFileConflict        string
-	AddWorkspace           string
-	RemoveWorkspace        string
-	Workspaces             string
-	NoWorkspacesTitle      string
-	NoWorkspacesBody       string
-	NoSessionsTitle        string
-	NoSessionsBody         string
-	Agents                 string
-	Available              string
-	Unavailable            string
-	LoadEarlier            string
-	Expired                string
-	EngineRunningNote      string
-	WorkspacePathHint      string
-	RepairHost             string
-	AddRemoteHost          string
-	RemoveHost             string
-	HostNameHint           string
-	HostURLHint            string
-	HostTokenHint          string
-	HostFingerprintHint    string
-	ConnectHost            string
-	VerifyNewCert          string
-	PinnedCertLabel        string
-	ObservedCertLabel      string
-	CertMismatchHint       string
-	ConfirmCertPinHint     string
-	ConfirmCertPin         string
-	CertPinMismatchErr     string
-	PairingFieldsRequired  string
-	RemoteTrustNotice      string
-	SessionOnlyTokenNote   string
-	MobileNoHostsTitle     string
-	MobileNoHostsBody      string
-	Search                 string
-	SearchPaletteHint      string
-	AddProject             string
-	AddProjectTitle        string
-	AddProjectBody         string
+	AllHosts                 string
+	NoProject                string
+	ProjectDirectory         string
+	NewWorktree              string
+	DelegatedAgents          string
+	PlanTasks                string
+	PlanDone                 string
+	PlanAllDone              string
+	PlanDismiss              string
+	PlanShowAll              string
+	PlanShowFewer            string
+	ParentConversation       string
+	SubagentAllowOnce        string
+	SubagentDeny             string
+	SubagentFinished         string
+	NewSession               string
+	Sessions                 string
+	Settings                 string
+	SidebarToggle            string
+	InspectorToggle          string
+	Connected                string
+	Connecting               string
+	Reconnecting             string
+	Offline                  string
+	AuthFailed               string
+	TLSFailed                string
+	VersionMismatch          string
+	Reconnect                string
+	CachedBanner             string
+	OfflineComposerTip       string
+	EmptySessionBody         string
+	ComposerHint             string
+	ComposerHintShort        string
+	Send                     string
+	Stop                     string
+	InterruptedTitle         string
+	InterruptedDetail        string
+	ContinueTurn             string
+	Dismiss                  string
+	ContinuePrompt           string
+	ApproveEyebrow           string
+	ApprovalRequired         string
+	ApproveYes               string
+	ApproveNo                string
+	Approved                 string
+	Denied                   string
+	AwaitingDecision         string
+	RiskHigh                 string
+	RiskMedium               string
+	ToolRunning              string
+	ToolFailed               string
+	NoOutput                 string
+	JumpToLatest             string
+	NewReply                 string
+	ShowMoreLines            string
+	ShowFewerLines           string
+	CopyOutput               string
+	RunInTerminal            string
+	RunInTerminalTip         string
+	DiffTab                  string
+	HostTab                  string
+	DiffUnified              string
+	DiffSplit                string
+	NoDiffs                  string
+	Appearance               string
+	ThemeSystem              string
+	ThemeLight               string
+	ThemeDark                string
+	SwitchToLightMode        string
+	SwitchToDarkMode         string
+	Language                 string
+	LanguageSub              string
+	Devices                  string
+	DevicesSub               string
+	Shortcuts                string
+	SimulateOffline          string
+	SimulateReconnect        string
+	SimulateAuthErr          string
+	RestoreOnline            string
+	PrototypeNote            string
+	Back                     string
+	InvalidWebLink           string
+	StateIdle                string
+	StateRunning             string
+	StateApproval            string
+	StateWaitingSubagents    string
+	StateError               string
+	PermAsk                  string
+	PermAskDesc              string
+	PermWrite                string
+	PermWriteDesc            string
+	PermAuto                 string
+	PermAutoDesc             string
+	PermReadOnly             string
+	PermReadOnlyDesc         string
+	PermFullAccess           string
+	PermFullAccessDesc       string
+	HostFilterTitle          string
+	ErrHostOffline           string
+	ErrSessionBusy           string
+	ErrNotFound              string
+	ErrProviderUnavailable   string
+	ErrWorkspaceRequired     string
+	ErrFileConflict          string
+	AddWorkspace             string
+	RemoveWorkspace          string
+	Workspaces               string
+	NoWorkspacesTitle        string
+	NoWorkspacesBody         string
+	NoSessionsTitle          string
+	NoSessionsBody           string
+	Agents                   string
+	Available                string
+	Unavailable              string
+	LoadEarlier              string
+	Expired                  string
+	EngineRunningNote        string
+	WorkspacePathHint        string
+	RepairHost               string
+	AddRemoteHost            string
+	RemoveHost               string
+	HostNameHint             string
+	HostURLHint              string
+	HostTokenHint            string
+	HostFingerprintHint      string
+	ConnectHost              string
+	VerifyNewCert            string
+	PinnedCertLabel          string
+	ObservedCertLabel        string
+	CertMismatchHint         string
+	ConfirmCertPinHint       string
+	ConfirmCertPin           string
+	CertPinMismatchErr       string
+	PairingFieldsRequired    string
+	RemoteTrustNotice        string
+	SessionOnlyTokenNote     string
+	MobileNoHostsTitle       string
+	MobileNoHostsBody        string
+	MobileFilteredEmptyTitle string
+	MobileFilteredEmptyBody  string
+	ResetFilters             string
+	Search                   string
+	SearchPaletteHint        string
+	AddProject               string
+	AddProjectTitle          string
+	AddProjectBody           string
 
 	StartChatWithoutProject string
 	NoReadyAgent            string
@@ -269,149 +272,152 @@ type copySet struct {
 }
 
 var copyZH = copySet{
-	NoProject:              "无项目",
-	ProjectDirectory:       "项目目录",
-	NewWorktree:            "新工作树",
-	DelegatedAgents:        "子代理",
-	PlanTasks:              "任务",
-	PlanDone:               "已完成",
-	PlanAllDone:            "全部任务已完成",
-	PlanDismiss:            "关闭任务清单",
-	PlanShowAll:            "显示全部 %d 项",
-	PlanShowFewer:          "收起部分任务",
-	ParentConversation:     "返回主会话",
-	SubagentAllowOnce:      "允许一次",
-	SubagentDeny:           "拒绝",
-	SubagentFinished:       "已完成",
-	AllHosts:               "全部主机",
-	NewSession:             "新建会话",
-	Sessions:               "会话",
-	Settings:               "设置",
-	SidebarToggle:          "左侧边栏",
-	InspectorToggle:        "右侧边栏",
-	Connected:              "已连接",
-	Connecting:             "连接中",
-	Reconnecting:           "重连中",
-	Offline:                "已断开",
-	AuthFailed:             "认证失效",
-	TLSFailed:              "TLS 校验失败",
-	VersionMismatch:        "协议版本不兼容",
-	Reconnect:              "重新连接",
-	CachedBanner:           "显示缓存快照 · 写入与审批已暂停，草稿已保留",
-	OfflineComposerTip:     "主机未连接，草稿已保存在本机。",
-	EmptySessionBody:       "选择模型与权限策略，按 Cmd/Ctrl+Enter 发送。",
-	ComposerHint:           "随便问…",
-	ComposerHintShort:      "发消息…",
-	Send:                   "发送",
-	Stop:                   "停止",
-	InterruptedTitle:       "上一轮已中断",
-	InterruptedDetail:      "引擎在运行期间重启，可继续恢复或忽略",
-	ContinueTurn:           "继续",
-	Dismiss:                "忽略",
-	ContinuePrompt:         "请从上次中断的地方继续。",
-	ApproveEyebrow:         "命令权限确认",
-	ApprovalRequired:       "等待审批",
-	ApproveYes:             "允许执行",
-	ApproveNo:              "拒绝",
-	Approved:               "已允许",
-	Denied:                 "已拒绝",
-	AwaitingDecision:       "等待你的确认…",
-	RiskHigh:               "高风险",
-	RiskMedium:             "中风险",
-	ToolRunning:            "运行中",
-	ToolFailed:             "失败",
-	NoOutput:               "没有输出",
-	JumpToLatest:           "回到底部",
-	NewReply:               "新回复",
-	ShowMoreLines:          "显示更多行",
-	ShowFewerLines:         "显示更少行",
-	CopyOutput:             "复制输出",
-	RunInTerminal:          "运行",
-	RunInTerminalTip:       "在该会话的终端里运行，不告诉 Agent",
-	DiffTab:                "变更",
-	HostTab:                "主机",
-	DiffUnified:            "单栏",
-	DiffSplit:              "双栏",
-	NoDiffs:                "当前会话暂无文件变更",
-	Appearance:             "外观",
-	ThemeSystem:            "跟随系统",
-	ThemeLight:             "浅色",
-	ThemeDark:              "深色",
-	SwitchToLightMode:      "切换到浅色模式",
-	SwitchToDarkMode:       "切换到深色模式",
-	Language:               "界面语言",
-	LanguageSub:            "立即切换所有界面文案。",
-	Devices:                "主机",
-	DevicesSub:             "管理本机与远程主机。",
-	Shortcuts:              "快捷键",
-	SimulateOffline:        "模拟断网",
-	SimulateReconnect:      "模拟重连",
-	SimulateAuthErr:        "认证失效",
-	RestoreOnline:          "恢复连接",
-	PrototypeNote:          "Phase 1 原型：数据经由 client.Client 接口注入，不含真实进程执行。",
-	Back:                   "返回",
-	InvalidWebLink:         "无法打开此链接",
-	StateIdle:              "空闲",
-	StateRunning:           "运行中",
-	StateApproval:          "待审批",
-	StateWaitingSubagents:  "等待子代理",
-	StateError:             "异常",
-	PermAsk:                "需审批",
-	PermAskDesc:            "执行命令和修改文件前询问。",
-	PermWrite:              "自动接受编辑",
-	PermWriteDesc:          "自动批准编辑，其他操作前询问。",
-	PermAuto:               "自动",
-	PermAutoDesc:           "沙箱内自动审核并批准常规操作。",
-	PermReadOnly:           "只读",
-	PermReadOnlyDesc:       "仅读取与分析，禁止写入工作区。",
-	PermFullAccess:         "完全访问",
-	PermFullAccessDesc:     "允许执行命令和编辑，无需确认。",
-	HostFilterTitle:        "筛选主机",
-	ErrHostOffline:         "主机未连接，请先恢复连接后再操作。",
-	ErrSessionBusy:         "当前会话正在运行或等待审批，请先完成或停止当前步骤。",
-	ErrNotFound:            "未找到对应的主机、会话或审批记录。",
-	ErrProviderUnavailable: "当前主机未安装所选 Agent 运行时，请切换可用模型或在设置中检查路径。",
-	ErrWorkspaceRequired:   "请先添加一个项目目录，再新建会话。",
-	ErrFileConflict:        "文件已在磁盘上被更改。",
-	AddWorkspace:           "添加项目目录",
-	RemoveWorkspace:        "移除",
-	Workspaces:             "项目",
-	NoWorkspacesTitle:      "添加项目目录以开始",
-	NoWorkspacesBody:       "本地 Engine 已就绪。选择一个本机代码目录，即可发起 Codex 或 Claude 会话。",
-	NoSessionsTitle:        "还没有会话",
-	NoSessionsBody:         "在当前工作区中新建会话以开始协作。",
-	Agents:                 "Agent",
-	Available:              "可用",
-	Unavailable:            "未安装",
-	LoadEarlier:            "加载更早消息",
-	Expired:                "已过期",
-	EngineRunningNote:      "本地 Engine 独立运行：关闭窗口不会中断正在执行的 Agent 任务，重新打开将自动恢复。",
-	WorkspacePathHint:      "输入本机目录路径，例如 /Users/you/project",
-	RepairHost:             "重新配对",
-	AddRemoteHost:          "添加远程主机",
-	RemoveHost:             "移除",
-	HostNameHint:           "",
-	HostURLHint:            "wss://...",
-	HostTokenHint:          "",
-	HostFingerprintHint:    "sha256:...",
-	ConnectHost:            "连接",
-	VerifyNewCert:          "核对新证书",
-	PinnedCertLabel:        "已固定指纹",
-	ObservedCertLabel:      "对端呈现指纹",
-	CertMismatchHint:       "证书已变化。请先在目标主机终端核对 shoald 输出的新指纹，再粘贴或输入确认替换。",
-	ConfirmCertPinHint:     "输入主机终端核对后的 sha256:... 指纹",
-	ConfirmCertPin:         "确认新指纹",
-	CertPinMismatchErr:     "输入的指纹与对端当前证书不一致，已拒绝替换。",
-	PairingFieldsRequired:  "请填写 WSS 地址与 Bearer Token。",
-	RemoteTrustNotice:      "已配对的远程主机授予目标机器 OS 用户级 Agent 权限，仅连接你信任的主机。",
-	SessionOnlyTokenNote:   "系统凭据库不可用，令牌仅保留在本次会话内存中。",
-	MobileNoHostsTitle:     "连接远程 Engine",
-	MobileNoHostsBody:      "在电脑或服务器运行 shoald -remote-listen 后，填入 WSS 地址、证书指纹与令牌即可接入。",
-	Search:                 "搜索",
-	SearchPaletteHint:      "搜索会话、项目、命令与设置…",
-	AddProject:             "添加项目",
-	AddProjectTitle:        "添加项目以开始使用",
-	AddProjectBody:         "项目是你的一台设备上的文件夹。",
+	NoProject:                "无项目",
+	ProjectDirectory:         "项目目录",
+	NewWorktree:              "新工作树",
+	DelegatedAgents:          "子代理",
+	PlanTasks:                "任务",
+	PlanDone:                 "已完成",
+	PlanAllDone:              "全部任务已完成",
+	PlanDismiss:              "关闭任务清单",
+	PlanShowAll:              "显示全部 %d 项",
+	PlanShowFewer:            "收起部分任务",
+	ParentConversation:       "返回主会话",
+	SubagentAllowOnce:        "允许一次",
+	SubagentDeny:             "拒绝",
+	SubagentFinished:         "已完成",
+	AllHosts:                 "全部主机",
+	NewSession:               "新建会话",
+	Sessions:                 "会话",
+	Settings:                 "设置",
+	SidebarToggle:            "左侧边栏",
+	InspectorToggle:          "右侧边栏",
+	Connected:                "已连接",
+	Connecting:               "连接中",
+	Reconnecting:             "重连中",
+	Offline:                  "已断开",
+	AuthFailed:               "认证失效",
+	TLSFailed:                "TLS 校验失败",
+	VersionMismatch:          "协议版本不兼容",
+	Reconnect:                "重新连接",
+	CachedBanner:             "显示缓存快照 · 写入与审批已暂停，草稿已保留",
+	OfflineComposerTip:       "主机未连接，草稿已保存在本机。",
+	EmptySessionBody:         "选择模型与权限策略，按 Cmd/Ctrl+Enter 发送。",
+	ComposerHint:             "随便问…",
+	ComposerHintShort:        "发消息…",
+	Send:                     "发送",
+	Stop:                     "停止",
+	InterruptedTitle:         "上一轮已中断",
+	InterruptedDetail:        "引擎在运行期间重启，可继续恢复或忽略",
+	ContinueTurn:             "继续",
+	Dismiss:                  "忽略",
+	ContinuePrompt:           "请从上次中断的地方继续。",
+	ApproveEyebrow:           "命令权限确认",
+	ApprovalRequired:         "等待审批",
+	ApproveYes:               "允许执行",
+	ApproveNo:                "拒绝",
+	Approved:                 "已允许",
+	Denied:                   "已拒绝",
+	AwaitingDecision:         "等待你的确认…",
+	RiskHigh:                 "高风险",
+	RiskMedium:               "中风险",
+	ToolRunning:              "运行中",
+	ToolFailed:               "失败",
+	NoOutput:                 "没有输出",
+	JumpToLatest:             "回到底部",
+	NewReply:                 "新回复",
+	ShowMoreLines:            "显示更多行",
+	ShowFewerLines:           "显示更少行",
+	CopyOutput:               "复制输出",
+	RunInTerminal:            "运行",
+	RunInTerminalTip:         "在该会话的终端里运行，不告诉 Agent",
+	DiffTab:                  "变更",
+	HostTab:                  "主机",
+	DiffUnified:              "单栏",
+	DiffSplit:                "双栏",
+	NoDiffs:                  "当前会话暂无文件变更",
+	Appearance:               "外观",
+	ThemeSystem:              "跟随系统",
+	ThemeLight:               "浅色",
+	ThemeDark:                "深色",
+	SwitchToLightMode:        "切换到浅色模式",
+	SwitchToDarkMode:         "切换到深色模式",
+	Language:                 "界面语言",
+	LanguageSub:              "立即切换所有界面文案。",
+	Devices:                  "主机",
+	DevicesSub:               "管理本机与远程主机。",
+	Shortcuts:                "快捷键",
+	SimulateOffline:          "模拟断网",
+	SimulateReconnect:        "模拟重连",
+	SimulateAuthErr:          "认证失效",
+	RestoreOnline:            "恢复连接",
+	PrototypeNote:            "Phase 1 原型：数据经由 client.Client 接口注入，不含真实进程执行。",
+	Back:                     "返回",
+	InvalidWebLink:           "无法打开此链接",
+	StateIdle:                "空闲",
+	StateRunning:             "运行中",
+	StateApproval:            "待审批",
+	StateWaitingSubagents:    "等待子代理",
+	StateError:               "异常",
+	PermAsk:                  "需审批",
+	PermAskDesc:              "执行命令和修改文件前询问。",
+	PermWrite:                "自动接受编辑",
+	PermWriteDesc:            "自动批准编辑，其他操作前询问。",
+	PermAuto:                 "自动",
+	PermAutoDesc:             "沙箱内自动审核并批准常规操作。",
+	PermReadOnly:             "只读",
+	PermReadOnlyDesc:         "仅读取与分析，禁止写入工作区。",
+	PermFullAccess:           "完全访问",
+	PermFullAccessDesc:       "允许执行命令和编辑，无需确认。",
+	HostFilterTitle:          "筛选主机",
+	ErrHostOffline:           "主机未连接，请先恢复连接后再操作。",
+	ErrSessionBusy:           "当前会话正在运行或等待审批，请先完成或停止当前步骤。",
+	ErrNotFound:              "未找到对应的主机、会话或审批记录。",
+	ErrProviderUnavailable:   "当前主机未安装所选 Agent 运行时，请切换可用模型或在设置中检查路径。",
+	ErrWorkspaceRequired:     "请先添加一个项目目录，再新建会话。",
+	ErrFileConflict:          "文件已在磁盘上被更改。",
+	AddWorkspace:             "添加项目目录",
+	RemoveWorkspace:          "移除",
+	Workspaces:               "项目",
+	NoWorkspacesTitle:        "添加项目目录以开始",
+	NoWorkspacesBody:         "本地 Engine 已就绪。选择一个本机代码目录，即可发起 Codex 或 Claude 会话。",
+	NoSessionsTitle:          "还没有会话",
+	NoSessionsBody:           "新建一个会话以开始协作。",
+	Agents:                   "Agent",
+	Available:                "可用",
+	Unavailable:              "未安装",
+	LoadEarlier:              "加载更早消息",
+	Expired:                  "已过期",
+	EngineRunningNote:        "本地 Engine 独立运行：关闭窗口不会中断正在执行的 Agent 任务，重新打开将自动恢复。",
+	WorkspacePathHint:        "输入本机目录路径，例如 /Users/you/project",
+	RepairHost:               "重新配对",
+	AddRemoteHost:            "添加远程主机",
+	RemoveHost:               "移除",
+	HostNameHint:             "",
+	HostURLHint:              "wss://...",
+	HostTokenHint:            "",
+	HostFingerprintHint:      "sha256:...",
+	ConnectHost:              "连接",
+	VerifyNewCert:            "核对新证书",
+	PinnedCertLabel:          "已固定指纹",
+	ObservedCertLabel:        "对端呈现指纹",
+	CertMismatchHint:         "证书已变化。请先在目标主机终端核对 shoald 输出的新指纹，再粘贴或输入确认替换。",
+	ConfirmCertPinHint:       "输入主机终端核对后的 sha256:... 指纹",
+	ConfirmCertPin:           "确认新指纹",
+	CertPinMismatchErr:       "输入的指纹与对端当前证书不一致，已拒绝替换。",
+	PairingFieldsRequired:    "请填写 WSS 地址与 Bearer Token。",
+	RemoteTrustNotice:        "已配对的远程主机授予目标机器 OS 用户级 Agent 权限，仅连接你信任的主机。",
+	SessionOnlyTokenNote:     "系统凭据库不可用，令牌仅保留在本次会话内存中。",
+	MobileNoHostsTitle:       "连接远程 Engine",
+	MobileNoHostsBody:        "在电脑或服务器运行 shoald -remote-listen 后，填入 WSS 地址、证书指纹与令牌即可接入。",
+	MobileFilteredEmptyTitle: "没有匹配的会话",
+	MobileFilteredEmptyBody:  "当前筛选或归档设置隐藏了全部会话。",
+	ResetFilters:             "重置筛选",
+	Search:                   "搜索",
+	SearchPaletteHint:        "搜索会话、项目、命令与设置…",
+	AddProject:               "添加项目",
+	AddProjectTitle:          "添加项目以开始使用",
+	AddProjectBody:           "项目是你的一台设备上的文件夹。",
 
 	StartChatWithoutProject: "无项目直接对话",
 	NoReadyAgent:            "当前没有可用的编程 Agent",
@@ -519,149 +525,152 @@ var copyZH = copySet{
 }
 
 var copyEN = copySet{
-	NoProject:              "No project",
-	ProjectDirectory:       "Project directory",
-	NewWorktree:            "New worktree",
-	DelegatedAgents:        "Subagents",
-	PlanTasks:              "Tasks",
-	PlanDone:               "done",
-	PlanAllDone:            "All tasks completed",
-	PlanDismiss:            "Dismiss tasks",
-	PlanShowAll:            "Show all %d tasks",
-	PlanShowFewer:          "Show fewer",
-	ParentConversation:     "Return to parent chat",
-	SubagentAllowOnce:      "Allow once",
-	SubagentDeny:           "Deny",
-	SubagentFinished:       "Finished",
-	AllHosts:               "All hosts",
-	NewSession:             "New session",
-	Sessions:               "Sessions",
-	Settings:               "Settings",
-	SidebarToggle:          "Left sidebar",
-	InspectorToggle:        "Right sidebar",
-	Connected:              "Connected",
-	Connecting:             "Connecting",
-	Reconnecting:           "Reconnecting",
-	Offline:                "Offline",
-	AuthFailed:             "Auth failed",
-	TLSFailed:              "TLS error",
-	VersionMismatch:        "Version mismatch",
-	Reconnect:              "Reconnect",
-	CachedBanner:           "Cached snapshot · Writes & approvals paused, drafts preserved",
-	OfflineComposerTip:     "Host disconnected — draft preserved locally.",
-	EmptySessionBody:       "Choose a model and access mode, then press Cmd/Ctrl+Enter.",
-	ComposerHint:           "Do anything…",
-	ComposerHintShort:      "Message",
-	Send:                   "Send",
-	Stop:                   "Stop",
-	InterruptedTitle:       "Previous turn interrupted",
-	InterruptedDetail:      "Engine restarted while this turn was active.",
-	ContinueTurn:           "Continue",
-	Dismiss:                "Dismiss",
-	ContinuePrompt:         "Continue from where you left off.",
-	ApproveEyebrow:         "APPROVE COMMAND",
-	ApprovalRequired:       "Approval",
-	ApproveYes:             "Yes, allow command",
-	ApproveNo:              "No, deny",
-	Approved:               "Allowed",
-	Denied:                 "Denied",
-	AwaitingDecision:       "Awaiting your answer…",
-	RiskHigh:               "High risk",
-	RiskMedium:             "Medium risk",
-	ToolRunning:            "Running",
-	ToolFailed:             "Failed",
-	NoOutput:               "No output",
-	JumpToLatest:           "Jump to latest",
-	NewReply:               "New reply",
-	ShowMoreLines:          "Show more lines",
-	ShowFewerLines:         "Show fewer lines",
-	CopyOutput:             "Copy output",
-	RunInTerminal:          "Run",
-	RunInTerminalTip:       "Run it in this conversation's terminal, without telling the Agent",
-	DiffTab:                "Changes",
-	HostTab:                "Host",
-	DiffUnified:            "Unified",
-	DiffSplit:              "Split",
-	NoDiffs:                "No workspace changes in this session",
-	Appearance:             "Appearance",
-	ThemeSystem:            "System",
-	ThemeLight:             "Light",
-	ThemeDark:              "Dark",
-	SwitchToLightMode:      "Switch to light mode",
-	SwitchToDarkMode:       "Switch to dark mode",
-	Language:               "Language",
-	LanguageSub:            "Updates every visible label immediately.",
-	Devices:                "Hosts",
-	DevicesSub:             "Manage local and remote hosts.",
-	Shortcuts:              "Shortcuts",
-	SimulateOffline:        "Offline",
-	SimulateReconnect:      "Reconnecting",
-	SimulateAuthErr:        "Auth error",
-	RestoreOnline:          "Reconnect",
-	PrototypeNote:          "Phase 1 prototype: data flows through client.Client with no subprocess execution.",
-	Back:                   "Back",
-	InvalidWebLink:         "Cannot open this link",
-	StateIdle:              "Idle",
-	StateRunning:           "Working",
-	StateApproval:          "Approval",
-	StateWaitingSubagents:  "Waiting for subagents",
-	StateError:             "Error",
-	PermAsk:                "Supervised",
-	PermAskDesc:            "Ask before commands and file changes.",
-	PermWrite:              "Auto-accept edits",
-	PermWriteDesc:          "Auto-approve edits, ask before other actions.",
-	PermAuto:               "Auto",
-	PermAutoDesc:           "Auto-review and approve routine actions in the sandbox.",
-	PermReadOnly:           "Read only",
-	PermReadOnlyDesc:       "Inspect and analyze without modifying files.",
-	PermFullAccess:         "Full access",
-	PermFullAccessDesc:     "Allow commands and edits without prompts.",
-	HostFilterTitle:        "Filter host",
-	ErrHostOffline:         "Host is disconnected. Reconnect before sending or approving.",
-	ErrSessionBusy:         "Session is busy or waiting for approval.",
-	ErrNotFound:            "Requested host, session, or approval was not found.",
-	ErrProviderUnavailable: "Selected Agent runtime is not installed on this host.",
-	ErrWorkspaceRequired:   "Add a project workspace before creating a session.",
-	ErrFileConflict:        "File was modified on disk.",
-	AddWorkspace:           "Add folder",
-	RemoveWorkspace:        "Remove",
-	Workspaces:             "Projects",
-	NoWorkspacesTitle:      "Add a project folder to begin",
-	NoWorkspacesBody:       "Local Engine is ready. Pick a local project folder to start a Codex or Claude session.",
-	NoSessionsTitle:        "No sessions yet",
-	NoSessionsBody:         "Create a new session in this workspace to start working.",
-	Agents:                 "Agent",
-	Available:              "Available",
-	Unavailable:            "Unavailable",
-	LoadEarlier:            "Load earlier messages",
-	Expired:                "Expired",
-	EngineRunningNote:      "Local Engine runs independently: closing this window never interrupts active Agent turns.",
-	WorkspacePathHint:      "Enter a local folder path, e.g. /Users/you/project",
-	RepairHost:             "Re-pair",
-	AddRemoteHost:          "Add remote host",
-	RemoveHost:             "Remove",
-	HostNameHint:           "",
-	HostURLHint:            "wss://...",
-	HostTokenHint:          "",
-	HostFingerprintHint:    "sha256:...",
-	ConnectHost:            "Connect",
-	VerifyNewCert:          "Verify new cert",
-	PinnedCertLabel:        "Pinned",
-	ObservedCertLabel:      "Observed",
-	CertMismatchHint:       "Certificate changed. Verify the new fingerprint on the host console before entering it below.",
-	ConfirmCertPinHint:     "Enter console-verified sha256:... fingerprint",
-	ConfirmCertPin:         "Confirm new pin",
-	CertPinMismatchErr:     "Entered fingerprint does not match the peer certificate; pin unchanged.",
-	PairingFieldsRequired:  "Enter both WSS URL and bearer token.",
-	RemoteTrustNotice:      "Paired hosts grant OS-user Agent access on that machine. Only pair hosts you trust.",
-	SessionOnlyTokenNote:   "OS credential store unavailable — token kept in memory for this session only.",
-	MobileNoHostsTitle:     "Connect a remote Engine",
-	MobileNoHostsBody:      "Run shoald -remote-listen on your desktop or server, then pair its WSS URL, fingerprint, and token.",
-	Search:                 "Search",
-	SearchPaletteHint:      "Search sessions, projects, commands, and settings…",
-	AddProject:             "Add project",
-	AddProjectTitle:        "Add a project to begin",
-	AddProjectBody:         "A project is a folder on one of your hosts.",
+	NoProject:                "No project",
+	ProjectDirectory:         "Project directory",
+	NewWorktree:              "New worktree",
+	DelegatedAgents:          "Subagents",
+	PlanTasks:                "Tasks",
+	PlanDone:                 "done",
+	PlanAllDone:              "All tasks completed",
+	PlanDismiss:              "Dismiss tasks",
+	PlanShowAll:              "Show all %d tasks",
+	PlanShowFewer:            "Show fewer",
+	ParentConversation:       "Return to parent chat",
+	SubagentAllowOnce:        "Allow once",
+	SubagentDeny:             "Deny",
+	SubagentFinished:         "Finished",
+	AllHosts:                 "All hosts",
+	NewSession:               "New session",
+	Sessions:                 "Sessions",
+	Settings:                 "Settings",
+	SidebarToggle:            "Left sidebar",
+	InspectorToggle:          "Right sidebar",
+	Connected:                "Connected",
+	Connecting:               "Connecting",
+	Reconnecting:             "Reconnecting",
+	Offline:                  "Offline",
+	AuthFailed:               "Auth failed",
+	TLSFailed:                "TLS error",
+	VersionMismatch:          "Version mismatch",
+	Reconnect:                "Reconnect",
+	CachedBanner:             "Cached snapshot · Writes & approvals paused, drafts preserved",
+	OfflineComposerTip:       "Host disconnected — draft preserved locally.",
+	EmptySessionBody:         "Choose a model and access mode, then press Cmd/Ctrl+Enter.",
+	ComposerHint:             "Do anything…",
+	ComposerHintShort:        "Message",
+	Send:                     "Send",
+	Stop:                     "Stop",
+	InterruptedTitle:         "Previous turn interrupted",
+	InterruptedDetail:        "Engine restarted while this turn was active.",
+	ContinueTurn:             "Continue",
+	Dismiss:                  "Dismiss",
+	ContinuePrompt:           "Continue from where you left off.",
+	ApproveEyebrow:           "APPROVE COMMAND",
+	ApprovalRequired:         "Approval",
+	ApproveYes:               "Yes, allow command",
+	ApproveNo:                "No, deny",
+	Approved:                 "Allowed",
+	Denied:                   "Denied",
+	AwaitingDecision:         "Awaiting your answer…",
+	RiskHigh:                 "High risk",
+	RiskMedium:               "Medium risk",
+	ToolRunning:              "Running",
+	ToolFailed:               "Failed",
+	NoOutput:                 "No output",
+	JumpToLatest:             "Jump to latest",
+	NewReply:                 "New reply",
+	ShowMoreLines:            "Show more lines",
+	ShowFewerLines:           "Show fewer lines",
+	CopyOutput:               "Copy output",
+	RunInTerminal:            "Run",
+	RunInTerminalTip:         "Run it in this conversation's terminal, without telling the Agent",
+	DiffTab:                  "Changes",
+	HostTab:                  "Host",
+	DiffUnified:              "Unified",
+	DiffSplit:                "Split",
+	NoDiffs:                  "No workspace changes in this session",
+	Appearance:               "Appearance",
+	ThemeSystem:              "System",
+	ThemeLight:               "Light",
+	ThemeDark:                "Dark",
+	SwitchToLightMode:        "Switch to light mode",
+	SwitchToDarkMode:         "Switch to dark mode",
+	Language:                 "Language",
+	LanguageSub:              "Updates every visible label immediately.",
+	Devices:                  "Hosts",
+	DevicesSub:               "Manage local and remote hosts.",
+	Shortcuts:                "Shortcuts",
+	SimulateOffline:          "Offline",
+	SimulateReconnect:        "Reconnecting",
+	SimulateAuthErr:          "Auth error",
+	RestoreOnline:            "Reconnect",
+	PrototypeNote:            "Phase 1 prototype: data flows through client.Client with no subprocess execution.",
+	Back:                     "Back",
+	InvalidWebLink:           "Cannot open this link",
+	StateIdle:                "Idle",
+	StateRunning:             "Working",
+	StateApproval:            "Approval",
+	StateWaitingSubagents:    "Waiting for subagents",
+	StateError:               "Error",
+	PermAsk:                  "Supervised",
+	PermAskDesc:              "Ask before commands and file changes.",
+	PermWrite:                "Auto-accept edits",
+	PermWriteDesc:            "Auto-approve edits, ask before other actions.",
+	PermAuto:                 "Auto",
+	PermAutoDesc:             "Auto-review and approve routine actions in the sandbox.",
+	PermReadOnly:             "Read only",
+	PermReadOnlyDesc:         "Inspect and analyze without modifying files.",
+	PermFullAccess:           "Full access",
+	PermFullAccessDesc:       "Allow commands and edits without prompts.",
+	HostFilterTitle:          "Filter host",
+	ErrHostOffline:           "Host is disconnected. Reconnect before sending or approving.",
+	ErrSessionBusy:           "Session is busy or waiting for approval.",
+	ErrNotFound:              "Requested host, session, or approval was not found.",
+	ErrProviderUnavailable:   "Selected Agent runtime is not installed on this host.",
+	ErrWorkspaceRequired:     "Add a project workspace before creating a session.",
+	ErrFileConflict:          "File was modified on disk.",
+	AddWorkspace:             "Add folder",
+	RemoveWorkspace:          "Remove",
+	Workspaces:               "Projects",
+	NoWorkspacesTitle:        "Add a project folder to begin",
+	NoWorkspacesBody:         "Local Engine is ready. Pick a local project folder to start a Codex or Claude session.",
+	NoSessionsTitle:          "No sessions yet",
+	NoSessionsBody:           "Create a new session to start working.",
+	Agents:                   "Agent",
+	Available:                "Available",
+	Unavailable:              "Unavailable",
+	LoadEarlier:              "Load earlier messages",
+	Expired:                  "Expired",
+	EngineRunningNote:        "Local Engine runs independently: closing this window never interrupts active Agent turns.",
+	WorkspacePathHint:        "Enter a local folder path, e.g. /Users/you/project",
+	RepairHost:               "Re-pair",
+	AddRemoteHost:            "Add remote host",
+	RemoveHost:               "Remove",
+	HostNameHint:             "",
+	HostURLHint:              "wss://...",
+	HostTokenHint:            "",
+	HostFingerprintHint:      "sha256:...",
+	ConnectHost:              "Connect",
+	VerifyNewCert:            "Verify new cert",
+	PinnedCertLabel:          "Pinned",
+	ObservedCertLabel:        "Observed",
+	CertMismatchHint:         "Certificate changed. Verify the new fingerprint on the host console before entering it below.",
+	ConfirmCertPinHint:       "Enter console-verified sha256:... fingerprint",
+	ConfirmCertPin:           "Confirm new pin",
+	CertPinMismatchErr:       "Entered fingerprint does not match the peer certificate; pin unchanged.",
+	PairingFieldsRequired:    "Enter both WSS URL and bearer token.",
+	RemoteTrustNotice:        "Paired hosts grant OS-user Agent access on that machine. Only pair hosts you trust.",
+	SessionOnlyTokenNote:     "OS credential store unavailable — token kept in memory for this session only.",
+	MobileNoHostsTitle:       "Connect a remote Engine",
+	MobileNoHostsBody:        "Run shoald -remote-listen on your desktop or server, then pair its WSS URL, fingerprint, and token.",
+	MobileFilteredEmptyTitle: "No matching sessions",
+	MobileFilteredEmptyBody:  "Current filters or archive settings hide all sessions.",
+	ResetFilters:             "Reset filters",
+	Search:                   "Search",
+	SearchPaletteHint:        "Search sessions, projects, commands, and settings…",
+	AddProject:               "Add project",
+	AddProjectTitle:          "Add a project to begin",
+	AddProjectBody:           "A project is a folder on one of your hosts.",
 
 	StartChatWithoutProject: "Start chat without project",
 	NoReadyAgent:            "No coding agent ready",
