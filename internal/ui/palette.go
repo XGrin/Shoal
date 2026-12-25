@@ -123,7 +123,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 	keycapFor := func(id string) string {
 		return shortcutKeycaps(effectiveBindingFromPrefs(prefs, id))
 	}
-	isMobile := a.ctx != nil && classifyWidth(a.ctx.Size().Peek().Width) == layoutMobile
+	isMobile := a.isMobileViewportPeek()
 	openSettings := func(sec int) {
 		a.paletteOpen.Set(false)
 		if isMobile {

@@ -86,7 +86,8 @@ func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, body fun
 		}
 		return []float32{height / h}
 	}}, func() {
-		// A modal focuses its first focusable element. Keep search opt-in.
+		// A modal focuses its first focusable element. Keep search opt-in by default
+		// (the search palette is an intentional exception and explicitly focuses its input on open).
 		var start float32
 		myui.Row().Style(s.Height(func() float32 {
 			in := safe.Get()
