@@ -362,7 +362,9 @@ func (p *workspacePanel) renderConflictBanner(g *panelGitState, st *protocol.Rep
 					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 					s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(refreshLabel).Disabled(g.busy.Get).OnClick(loadStatus).Children(func() {
+				).Focusable().Role(myui.RoleButton).Label(refreshLabel).Disabled(func() bool {
+					return g.busy.Get() || g.refreshing.Get()
+				}).OnClick(loadStatus).Children(func() {
 					myui.Text(refreshLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
 				})
 			})
@@ -443,7 +445,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 				g.syncDialogSelection(st)
 			}
 			loadBranches()
-			if g.status.Peek() == nil && !g.busy.Peek() {
+			if g.status.Peek() == nil && !g.busy.Peek() && !g.refreshing.Peek() {
 				loadStatus()
 			}
 			if g.commitDialogMode.Peek() == commitModePR {
