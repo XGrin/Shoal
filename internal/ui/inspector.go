@@ -6,7 +6,6 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 )
 
 // sessionInspector renders the Rhea right-hand Changes & Host inspector panel
@@ -31,7 +30,7 @@ func (a *App) sessionInspector() {
 				})
 			})
 
-			myui.Show(func() bool { return a.inspectorTab.Get() == 0 && len(a.diffs.Get()) > 0 }, func() {
+			myui.Show(func() bool { return a.inspectorTab.Get() == 0 && len(a.focusedConversation().diffs.Get()) > 0 }, func() {
 				myui.Row().Style(segmentedTabsTrack()).Children(func() {
 					segmentedTab(func() string { return a.str().DiffUnified }, func() bool { return a.diffLayout.Get() == 0 }, func() {
 						a.setDiffLayout(0)
@@ -49,9 +48,11 @@ func (a *App) sessionInspector() {
 
 func (a *App) diffInspectorTab() {
 	myui.Dynamic(func() {
-		entries := a.diffs.Get()
-		selected := a.selectedDif.Get()
+		focused := a.focusedConversation()
+		entries := focused.diffs.Get()
+		selected := focused.selectedDif.Get()
 		layoutIdx := a.diffLayout.Get() // subscribe to layout changes so DiffView redraws with updated state
+		isMobile := a.isMobileViewport()
 		cp := a.str()
 
 		if len(entries) == 0 {
@@ -99,7 +100,7 @@ func (a *App) diffInspectorTab() {
 						selectableRow(isSel), s.Pressed(s.Background(colBarPressed)),
 						s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(e.file.Path).
-						OnClick(func() { a.selectedDif.Set(e.file.Path) }).
+						OnClick(func() { focused.selectedDif.Set(e.file.Path) }).
 						Children(func() {
 							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
 								myui.Row().Style(
@@ -133,7 +134,10 @@ func (a *App) diffInspectorTab() {
 				}
 			})
 
-			editor.DiffView(current.state).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(180))
+			a.renderDiffViewWithQuotePopover(current.state, current.file.Path, s.Of(s.Grow(1), s.Width(s.Fill), s.MinHeight(180)), !isMobile, nil, func() {
+				a.inspectorExpanded.Set(false)
+				a.mobileInspector.Set(false)
+			})
 		})
 	})
 }

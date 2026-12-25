@@ -251,6 +251,8 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			}
 		}
 		hasBody := strings.TrimSpace(bodyText) != ""
+		lang := a.lang.Get()
+		canJumpCode := !a.isMobileViewport()
 		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(bubbleTopPad, 0, 0, 0)).Children(func() {
 			bubble := myui.Column().Style(
 				s.Radius(18), s.Background(colUserBubble),
@@ -259,7 +261,7 @@ func (a *App) userMessageBody(r *transcriptRow) {
 			)
 			bubble.Children(func() {
 				if len(quotes) > 0 {
-					renderUserQuotedBlocks(quotes, hasBody)
+					a.renderUserQuotedBlocks(quotes, hasBody, lang, canJumpCode)
 				}
 				if hasBody {
 					topPad := float32(9.5)
