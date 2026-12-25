@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -111,88 +112,395 @@ func (p *workspacePanel) gitPatch(g *panelGitState, file string, inline bool, re
 		d.Wrap = g.wrap.Get()
 		d.FitContent = inline
 		d.Theme = &editor.Theme{Background: colSurfaceRaised}
-		if revision == "" {
-			p.gitComments(d, file)
-		}
+		viewStyle := s.Of(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 		if inline {
-			editor.DiffView(d).Style(s.Width(s.Fill))
-			return
+			viewStyle = s.Width(s.Fill)
 		}
-		editor.DiffView(d).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+		p.renderDiffViewWithQuotePopover(d, file, viewStyle, !p.isMobileViewport(), func() bool {
+			return p.activePanelScopePeek() == p.scopeKey()
+		}, func() {
+			p.inspectorExpanded.Set(false)
+			p.mobileInspector.Set(false)
+		})
 	})
 }
 
-func (p *workspacePanel) gitComments(d *editor.DiffState, file string) {
-	note := myui.NewSignal("")
-	var lines editor.DiffLineRange
-	d.LineSelection = true
-	d.OnGutterButton = func(line editor.DiffLineRange) {
-		if sel, ok := d.SelectedLines(); ok && sel.Side == line.Side && sel.Start <= line.Start && line.Start <= sel.End {
-			line = sel
-		}
-		lines = line
-		d.Annotations = []editor.DiffAnnotation{{Side: line.Side, Line: line.End, Key: line, Height: 100}}
-		d.Refresh()
+func buildDiffQuoteItem(d *editor.DiffState, file string, lines editor.DiffLineRange, note string) (quoteItem, bool) {
+	if d == nil {
+		return quoteItem{}, false
 	}
-	closeNote := func() { d.Annotations = nil; note.Set(""); d.Refresh() }
-	submitNote := func() {
-		if strings.TrimSpace(note.Peek()) == "" || p.activePanelScopePeek() != p.scopeKey() {
-			return
-		}
-		comment := gitCommentText(d, file, lines, note.Peek())
-		draft := p.draft.Peek()
-		if draft != "" {
-			draft += "\n\n"
-		}
-		p.draft.Set(draft + comment)
-		closeNote()
-		p.inspectorExpanded.Set(false)
-	}
-	d.RenderAnnotation = func(_ editor.DiffAnnotation) {
-		myui.Column().Style(s.Width(s.Fill), s.Padding(5), s.Gap(4), s.Background(colCanvasBg)).Children(func() {
-			ta := myui.TextArea(note).Lines(1, 2).Placeholder(p.tr("说说这里要怎么改…", "Suggest a change…"))
-			ta.AutoFocus().Style(s.Width(s.Fill), s.MinWidth(0), s.MinHeight(36), s.Height(48), s.FontSize(12))
-			ta.OnKey(func(ev myui.KeyEvent) bool {
-				if ev.Key == myui.KeyEscape {
-					closeNote()
-					return true
-				}
-				if ev.Key == myui.KeyEnter && (ev.Mods == myui.Cmd || ev.Mods == myui.Ctrl) && !ta.Composing() {
-					submitNote()
-					return true
-				}
-				return false
-			})
-			myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(6)).Children(func() {
-				iconBtn(icClose, p.tr("取消", "Cancel"), closeNote)
-				canSubmit := func() bool { return strings.TrimSpace(note.Get()) != "" }
-				myui.Row().Style(
-					s.Height(26), s.Padding(0, 11), s.Align(s.Center), s.Radius(rheaRadiusControl),
-					s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.8)),
-					s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Disabled(func() bool { return !canSubmit() }).Focusable().Role(myui.RoleButton).Label(p.tr("添加到对话", "Add to chat")).OnClick(submitNote).Children(func() {
-					myui.Text(p.tr("添加到对话", "Add to chat")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
-				})
-			})
-		})
-	}
-}
-
-func gitCommentText(d *editor.DiffState, file string, lines editor.DiffLineRange, note string) string {
 	buf, side := d.New, "new"
 	if lines.Side == editor.DiffOld {
 		buf, side = d.Old, "old"
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s:%d", file, lines.Start+1)
+	if buf == nil || buf.LineCount() == 0 {
+		return quoteItem{}, false
+	}
+	n := buf.LineCount()
+	start := max(0, min(lines.Start, n-1))
+	end := max(start, min(lines.End, n-1))
+	snippetLines := make([]string, 0, end-start+1)
+	for i := start; i <= end; i++ {
+		snippetLines = append(snippetLines, buf.Line(i))
+	}
+	return quoteItem{
+		kind:       quoteDiffLines,
+		sourceFile: file,
+		startLine:  start + 1,
+		endLine:    end + 1,
+		diffSide:   side,
+		text:       strings.Join(snippetLines, "\n"),
+		comment:    normalizeInlineComment(note),
+	}, true
+}
+
+func diffQuoteHeaderLabel(file string, lines editor.DiffLineRange) string {
+	side := "new"
+	if lines.Side == editor.DiffOld {
+		side = "old"
+	}
 	if lines.End > lines.Start {
-		fmt.Fprintf(&b, "-%d", lines.End+1)
+		return fmt.Sprintf("%s:%d-%d (%s)", file, lines.Start+1, lines.End+1, side)
 	}
-	fmt.Fprintf(&b, " (%s)\n", side)
-	for i := lines.Start; i <= lines.End; i++ {
-		fmt.Fprintf(&b, "> %s\n", buf.Line(i))
+	return fmt.Sprintf("%s:%d (%s)", file, lines.Start+1, side)
+}
+
+func diffLineAtY(d *editor.DiffState, side editor.DiffSide, contentY float64) int {
+	buf := d.New
+	if side == editor.DiffOld {
+		buf = d.Old
 	}
-	b.WriteString(strings.TrimSpace(note))
-	return b.String()
+	if buf == nil || buf.LineCount() <= 1 {
+		return 0
+	}
+	n := buf.LineCount()
+	idx := sort.Search(n, func(i int) bool {
+		return d.LineTop(side, i) > contentY
+	}) - 1
+	return max(0, min(idx, n-1))
+}
+
+// renderDiffViewWithQuotePopover renders editor.DiffView and, on non-mobile
+// viewports, attaches a floating PopoverBase comment card anchored to the
+// selected diff line range (single click, Shift+click, gutter line-number drag,
+// or dragging the gutter + button across multiple lines) so commenting floats
+// over code without shifting subsequent diff lines downward.
+func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, viewStyle s.Attr, enableQuotes bool, canAct func() bool, afterCommit func()) {
+	if d == nil {
+		return
+	}
+	d.Annotations = nil
+	d.RenderAnnotation = nil
+	if !enableQuotes {
+		d.LineSelection = false
+		d.OnLineSelection = nil
+		d.OnGutterButton = nil
+		d.RenderGutterButton = nil
+		editor.DiffView(d).Style(viewStyle)
+		return
+	}
+
+	open := myui.NewSignal(false)
+	note := myui.NewSignal("")
+	linesSig := myui.NewSignal(editor.DiffLineRange{})
+	anchorX := myui.NewSignal(float32(16))
+	anchorY := myui.NewSignal(float32(0))
+	draggingLine := myui.NewSignal(false)
+	var selGen uint64
+	var keepSelectionOnClose bool
+	mounted := true
+
+	wrap := myui.Box().Style(s.Position(s.Relative), viewStyle)
+
+	openPopoverFor := func(line editor.DiffLineRange) {
+		if !mounted || a.isMobileViewportPeek() {
+			return
+		}
+		if focused := a.focusedConversationPeek(); focused == nil || focused.activeSessionProjectRemovedPeek() {
+			return
+		}
+		if canAct != nil && !canAct() {
+			return
+		}
+		y := float32(d.LineTop(line.Side, line.End) - d.ScrollY())
+		if !d.FitContent {
+			if vh := float32(d.ViewportHeight()); vh > 24 {
+				y = min(y, vh-24)
+			}
+		}
+		y = max(0, y)
+		x := float32(16)
+		if d.Layout == editor.DiffSplit && line.Side == editor.DiffNew {
+			if w := wrap.LayoutBounds().W; w > 40 {
+				x = w/2 + 16
+			}
+		}
+		anchorX.Set(x)
+		anchorY.Set(y)
+		linesSig.Set(line)
+		note.Set("")
+		open.Set(true)
+	}
+
+	closeCard := func() {
+		open.Set(false)
+		note.Set("")
+		if !d.DraggingLines() && !draggingLine.Peek() {
+			d.SetSelectedLines(editor.DiffLineRange{}, false)
+		}
+	}
+
+	watchReady := false
+	myui.Watch(open.Get, func(isOpen, prev bool) {
+		if !watchReady {
+			watchReady = true
+			return
+		}
+		if prev && !isOpen {
+			note.Set("")
+			if keepSelectionOnClose {
+				keepSelectionOnClose = false
+				return
+			}
+			if !d.DraggingLines() && !draggingLine.Peek() {
+				d.SetSelectedLines(editor.DiffLineRange{}, false)
+			}
+		}
+	})
+	myui.OnCleanup(func() {
+		mounted = false
+		if draggingLine.Peek() {
+			draggingLine.Set(false)
+		}
+		if open.Peek() {
+			open.Set(false)
+		}
+	})
+
+	// While the user drags across gutter line numbers, wait until the pointer
+	// releases on a subsequent frame before popping the floating comment card.
+	myui.Show(draggingLine.Get, func() {
+		myui.OnFrame(func(myui.Frame) bool {
+			if !mounted {
+				return false
+			}
+			if d.DraggingLines() {
+				return true
+			}
+			draggingLine.Set(false)
+			if sel, ok := d.SelectedLines(); ok {
+				openPopoverFor(sel)
+			}
+			return false
+		})
+	})
+
+	commitQuote := func(comment string) {
+		if a.isMobileViewportPeek() {
+			return
+		}
+		if canAct != nil && !canAct() {
+			return
+		}
+		item, ok := buildDiffQuoteItem(d, file, linesSig.Peek(), comment)
+		if !ok {
+			return
+		}
+		if !a.addCodeQuoteItem(item, true) {
+			return
+		}
+		closeCard()
+		if afterCommit != nil {
+			afterCommit()
+		}
+		a.focusComposerAfterPanelQuote()
+	}
+
+	d.LineSelection = true
+	d.OnLineSelection = func(_ editor.DiffLineRange) {
+		if !mounted || a.isMobileViewportPeek() {
+			return
+		}
+		if focused := a.focusedConversationPeek(); focused == nil || focused.activeSessionProjectRemovedPeek() {
+			return
+		}
+		if canAct != nil && !canAct() {
+			return
+		}
+		selGen++
+		gen := selGen
+		if _, ok := d.SelectedLines(); !ok {
+			draggingLine.Set(false)
+			if open.Peek() {
+				open.Set(false)
+			}
+			return
+		}
+		// Keep the card closed while actively selecting lines; inspect DraggingLines
+		// after pressLine finishes calling ed.startDrag.
+		if open.Peek() {
+			keepSelectionOnClose = true
+			open.Set(false)
+		}
+		finish := func() {
+			if !mounted || gen != selGen {
+				return
+			}
+			sel, ok := d.SelectedLines()
+			if !ok {
+				draggingLine.Set(false)
+				return
+			}
+			if d.DraggingLines() {
+				draggingLine.Set(true)
+				return
+			}
+			draggingLine.Set(false)
+			openPopoverFor(sel)
+		}
+		if a.ctx != nil {
+			a.ctx.Post(finish)
+		} else {
+			finish()
+		}
+	}
+	var gutterBtnDragging bool
+	var gutterBtnMoved bool
+	var gutterBtnStart editor.DiffLineRange
+	var gutterBtnRange editor.DiffLineRange
+	var suppressGutterClick bool
+
+	d.OnGutterButton = func(line editor.DiffLineRange) {
+		if suppressGutterClick {
+			suppressGutterClick = false
+			return
+		}
+		if !mounted || a.isMobileViewportPeek() {
+			return
+		}
+		if focused := a.focusedConversationPeek(); focused == nil || focused.activeSessionProjectRemovedPeek() {
+			return
+		}
+		if canAct != nil && !canAct() {
+			return
+		}
+		if sel, ok := d.SelectedLines(); ok && sel.Side == line.Side && sel.Start <= line.Start && line.Start <= sel.End {
+			line = sel
+		}
+		draggingLine.Set(false)
+		d.SetSelectedLines(line, true)
+		openPopoverFor(line)
+	}
+	d.RenderGutterButton = func(btn myui.Element, line editor.DiffLineRange) {
+		editor.DefaultGutterButton(btn, line)
+		btn.OnPointer(func(ev myui.PointerEvent) {
+			switch ev.Kind {
+			case myui.PointerPress:
+				if ev.Button != 0 {
+					return
+				}
+				gutterBtnDragging = true
+				gutterBtnMoved = false
+				gutterBtnStart = line
+				gutterBtnRange = line
+				suppressGutterClick = false
+			case myui.PointerMove:
+				if !gutterBtnDragging {
+					return
+				}
+				contentY := float64(ev.Window.Y-wrap.LayoutBounds().Y) + d.ScrollY()
+				target := diffLineAtY(d, gutterBtnStart.Side, contentY)
+				if !gutterBtnMoved && target == gutterBtnStart.Start {
+					return
+				}
+				if !gutterBtnMoved {
+					gutterBtnMoved = true
+					if open.Peek() {
+						keepSelectionOnClose = true
+						open.Set(false)
+					}
+				}
+				r := editor.DiffLineRange{
+					Side:  gutterBtnStart.Side,
+					Start: min(gutterBtnStart.Start, target),
+					End:   max(gutterBtnStart.Start, target),
+				}
+				if r != gutterBtnRange {
+					gutterBtnRange = r
+					d.SetSelectedLines(r, true)
+				}
+			case myui.PointerRelease:
+				if !gutterBtnDragging {
+					return
+				}
+				moved, r := gutterBtnMoved, gutterBtnRange
+				gutterBtnDragging = false
+				gutterBtnMoved = false
+				if moved {
+					suppressGutterClick = true
+					if a.ctx != nil {
+						a.ctx.Post(func() { suppressGutterClick = false })
+					}
+					d.SetSelectedLines(r, true)
+					openPopoverFor(r)
+				}
+			case myui.PointerCancel:
+				gutterBtnDragging = false
+				gutterBtnMoved = false
+			}
+		})
+	}
+
+	var anchor myui.Element
+	wrap.Children(func() {
+		diffStyle := s.Width(s.Fill)
+		if !d.FitContent {
+			diffStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+		}
+		editor.DiffView(d).Style(diffStyle)
+		anchor = myui.Box().IgnoreInput(true).Style(
+			s.Position(s.Absolute),
+			s.Left(anchorX.Get), s.Top(anchorY.Get),
+			s.Width(1), s.Height(20),
+		)
+	})
+
+	myui.PopoverBase(anchor, open, func(panel myui.Element) {
+		ctx := myui.Current()
+		panel.Style(
+			s.Radius(rheaRadiusPopover),
+			s.Background(colSurfaceRaised),
+			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Shadow(colMenuShadow),
+			s.Enter(s.Y(4), s.Opacity(0)), s.Exit(s.Y(4), s.Opacity(0)),
+			myui.Animate(&myui.Transition{
+				Animation:    myui.Animation{Duration: 140 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)},
+				ExitDuration: 90 * time.Millisecond,
+			}),
+		)
+		myui.Column().Style(
+			s.Dynamic(func() s.Attr {
+				winW := ctx.Size().Get().Width
+				w := float32(340)
+				if winW > 0 {
+					w = min(w, max(240, winW-24))
+				}
+				return s.Width(w)
+			}),
+		).Children(func() {
+			a.renderInlineQuoteCard(inlineQuoteCardOpts{
+				draft:       note,
+				header:      func() string { return diffQuoteHeaderLabel(file, linesSig.Get()) },
+				headerMono:  true,
+				headerIcon:  icCode,
+				placeholder: func() string { return fileQuoteNotePlaceholder[a.lang.Get()] },
+				inputLabel:  func() string { return fileQuoteNoteInputLabel[a.lang.Get()] },
+				directQuote: func() { commitQuote("") },
+				onClose:     closeCard,
+				showClose:   true,
+				onAdd:       func(text string) { commitQuote(text) },
+				canAct:      func() bool { return !a.focusedConversation().activeSessionProjectRemoved() },
+			})
+		})
+	}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 6})
 }

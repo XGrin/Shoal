@@ -1450,10 +1450,16 @@ func queuedLabel(text string, files []protocol.Attachment, quotes []quoteItem, l
 		if c := normalizeInlineComment(quotes[0].comment); c != "" {
 			return c
 		}
+		if loc := quotes[0].locationLabel(); loc != "" {
+			return loc
+		}
 		if p := quotes[0].preview(); p != "" {
 			return "“" + p + "”"
 		}
 	} else if len(quotes) > 1 {
+		if slices.ContainsFunc(quotes, func(q quoteItem) bool { return q.isCodeQuote() }) {
+			return fmt.Sprintf(quoteQueuedMixedMultiLabelFmt[lang], len(quotes))
+		}
 		return fmt.Sprintf(quoteQueuedMultiLabelFmt[lang], len(quotes))
 	}
 	if names := protocol.AttachmentNames(files); len(names) > 0 {

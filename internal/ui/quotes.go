@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,12 +14,19 @@ import (
 )
 
 // quoteKind identifies what kind of source a composer quote chip references.
-// Keeping this typed enum lets future file-line quotes share the exact same
-// composer chip, tray, serialization, and jump-back machinery.
+// Reply quotes, file-line quotes, and diff-line quotes all share the same
+// composer chip, merged tray, serialization, and jump-back machinery.
 type quoteKind uint8
 
 const (
 	quoteReply quoteKind = iota
+	quoteFileLines
+	quoteDiffLines
+)
+
+const (
+	maxQuoteSnippetLines = 120
+	maxQuoteSnippetBytes = 12 * 1024
 )
 
 type quoteItem struct {
@@ -30,6 +38,12 @@ type quoteItem struct {
 	sourceFile string
 	startLine  int
 	endLine    int
+	diffSide   string // "", "old", or "new" for quoteDiffLines
+	truncated  bool
+}
+
+func (q quoteItem) isCodeQuote() bool {
+	return q.kind == quoteFileLines || q.kind == quoteDiffLines
 }
 
 func (q quoteItem) sameTarget(other quoteItem) bool {
@@ -38,16 +52,67 @@ func (q quoteItem) sameTarget(other quoteItem) bool {
 		q.sourceFile == other.sourceFile &&
 		q.startLine == other.startLine &&
 		q.endLine == other.endLine &&
+		q.diffSide == other.diffSide &&
 		q.text == other.text &&
 		q.comment == other.comment
 }
 
+func (q quoteItem) lineRangeLabel() string {
+	if q.startLine <= 0 {
+		return ""
+	}
+	if q.endLine > q.startLine {
+		return fmt.Sprintf("%d-%d", q.startLine, q.endLine)
+	}
+	return fmt.Sprintf("%d", q.startLine)
+}
+
+func (q quoteItem) locationLabel() string {
+	if q.sourceFile == "" {
+		return ""
+	}
+	if lr := q.lineRangeLabel(); lr != "" {
+		return q.sourceFile + ":" + lr
+	}
+	return q.sourceFile
+}
+
+func (q quoteItem) diffBadgeLabel() string {
+	if q.kind != quoteDiffLines {
+		return ""
+	}
+	if q.diffSide == "old" || q.diffSide == "new" {
+		return "Diff · " + q.diffSide
+	}
+	return "Diff"
+}
+
 func (q quoteItem) preview() string {
+	if q.isCodeQuote() {
+		return codeQuoteFirstLine(q.text)
+	}
 	return quotePreviewText(q.text)
 }
 
 func (q quoteItem) sourceHint(lang Lang) string {
 	switch q.kind {
+	case quoteFileLines:
+		if q.sourceFile != "" {
+			return quoteSourceFileJump[lang]
+		}
+		return quoteSourceFile[lang]
+	case quoteDiffLines:
+		if q.sourceFile != "" {
+			switch q.diffSide {
+			case "old":
+				return quoteSourceDiffOldJump[lang]
+			case "new":
+				return quoteSourceDiffNewJump[lang]
+			default:
+				return quoteSourceDiffJump[lang]
+			}
+		}
+		return quoteSourceDiff[lang]
 	case quoteReply:
 		if q.sourceRow != "" {
 			return quoteSourceReplyJump[lang]
@@ -56,6 +121,108 @@ func (q quoteItem) sourceHint(lang Lang) string {
 	default:
 		return quoteSourceReply[lang]
 	}
+}
+
+func isBinarySnippet(raw string) bool {
+	return strings.IndexByte(raw, 0) >= 0
+}
+
+func truncateCodeSnippet(raw string) (string, bool) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	normalized = strings.TrimRight(normalized, "\n")
+	if normalized == "" {
+		return "", false
+	}
+	truncated := false
+	lines := strings.Split(normalized, "\n")
+	if len(lines) > maxQuoteSnippetLines {
+		lines = lines[:maxQuoteSnippetLines]
+		truncated = true
+	}
+	out := strings.Join(lines, "\n")
+	if len(out) > maxQuoteSnippetBytes {
+		cut := maxQuoteSnippetBytes
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		out = strings.TrimRight(out[:cut], "\n")
+		truncated = true
+	}
+	return out, truncated
+}
+
+func codeQuoteFirstLine(raw string) string {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		const maxRunes = 120
+		if utf8.RuneCountInString(trimmed) <= maxRunes {
+			return trimmed
+		}
+		runes := []rune(trimmed)
+		return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+	}
+	return ""
+}
+
+func codeQuoteMultiLinePreview(raw string, maxLines int) string {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	rawLines := strings.Split(normalized, "\n")
+	// Skip leading blank lines while keeping relative indentation across shown lines.
+	start := 0
+	for start < len(rawLines) && strings.TrimSpace(rawLines[start]) == "" {
+		start++
+	}
+	if start >= len(rawLines) {
+		return ""
+	}
+	end := len(rawLines)
+	for end > start && strings.TrimSpace(rawLines[end-1]) == "" {
+		end--
+	}
+	slice := rawLines[start:end]
+	clipped := false
+	if maxLines > 0 && len(slice) > maxLines {
+		slice = slice[:maxLines]
+		clipped = true
+	}
+	minIndent := -1
+	for _, l := range slice {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		n := 0
+		for n < len(l) && (l[n] == ' ' || l[n] == '\t') {
+			n++
+		}
+		if minIndent < 0 || n < minIndent {
+			minIndent = n
+		}
+	}
+	if minIndent < 0 {
+		minIndent = 0
+	}
+	out := make([]string, len(slice))
+	for i, l := range slice {
+		if len(l) >= minIndent {
+			l = l[minIndent:]
+		}
+		l = strings.ReplaceAll(l, "\t", "  ")
+		const maxLineRunes = 120
+		if utf8.RuneCountInString(l) > maxLineRunes {
+			l = strings.TrimRight(string([]rune(l)[:maxLineRunes]), " ") + "…"
+		}
+		out[i] = l
+	}
+	res := strings.Join(out, "\n")
+	if clipped {
+		res += "\n…"
+	}
+	return res
 }
 
 func normalizeQuoteMatchText(raw string) string {
@@ -103,22 +270,44 @@ const (
 const quoteJumpHighlightDuration = 2400 * time.Millisecond
 
 var (
-	quoteActionCopy          = [2]string{"引用", "Quote"}
-	quoteReplyActionCopy     = [2]string{"回复", "Reply"}
-	quoteCommentPlaceholder  = [2]string{"写评论…", "Write a comment…"}
-	quoteCommentInputLabel   = [2]string{"评论内容", "Comment"}
-	quoteCommentAddCopy      = [2]string{"加入", "Add"}
-	quoteSourceReplyJump     = [2]string{"来自回复 · 点击跳回原段", "From reply · Click to jump"}
-	quoteSourceReply         = [2]string{"来自回复", "From reply"}
-	quoteMultiHeaderFmt      = [2]string{"%d 条评论 · 会和下面的话一起发出", "%d comments · will be sent with your message"}
-	quoteClearAllCopy        = [2]string{"清空", "Clear"}
-	quoteClearAllLabel       = [2]string{"清空全部引用", "Clear all quotes"}
-	quoteExpandTrayLabel     = [2]string{"展开评论", "Expand comments"}
-	quoteCollapseTrayLabel   = [2]string{"收起评论", "Collapse comments"}
-	quoteRemoveLabel         = [2]string{"移除引用", "Remove quote"}
-	quoteJumpLabel           = [2]string{"跳回原段", "Jump to passage"}
-	quoteTargetMissingToast  = [2]string{"原消息不在当前视图中", "Original passage is not in view"}
-	quoteQueuedMultiLabelFmt = [2]string{"%d 条评论", "%d comments"}
+	quoteActionCopy               = [2]string{"引用", "Quote"}
+	quoteReplyActionCopy          = [2]string{"回复", "Reply"}
+	quoteCommentPlaceholder       = [2]string{"写评论…", "Write a comment…"}
+	quoteCommentInputLabel        = [2]string{"评论内容", "Comment"}
+	quoteCommentAddCopy           = [2]string{"加入", "Add"}
+	quoteSourceReplyJump          = [2]string{"来自回复 · 点击跳回原段", "From reply · Click to jump"}
+	quoteSourceReply              = [2]string{"来自回复", "From reply"}
+	quoteSourceFileJump           = [2]string{"来自文件 · 点击跳转", "From file · Click to jump"}
+	quoteSourceFile               = [2]string{"来自文件", "From file"}
+	quoteSourceDiffJump           = [2]string{"来自 Diff · 点击跳转", "From Diff · Click to jump"}
+	quoteSourceDiffOldJump        = [2]string{"来自 Diff (old) · 点击跳转", "From Diff (old) · Click to jump"}
+	quoteSourceDiffNewJump        = [2]string{"来自 Diff (new) · 点击跳转", "From Diff (new) · Click to jump"}
+	quoteSourceDiff               = [2]string{"来自 Diff", "From Diff"}
+	quoteMultiHeaderFmt           = [2]string{"%d 条评论 · 会和下面的话一起发出", "%d comments · will be sent with your message"}
+	quoteMixedMultiHeaderFmt      = [2]string{"%d 条引用 · 会和下面的话一起发出", "%d quotes · will be sent with your message"}
+	quoteClearAllCopy             = [2]string{"清空", "Clear"}
+	quoteClearAllLabel            = [2]string{"清空全部引用", "Clear all quotes"}
+	quoteExpandTrayLabel          = [2]string{"展开评论", "Expand comments"}
+	quoteCollapseTrayLabel        = [2]string{"收起评论", "Collapse comments"}
+	quoteRemoveLabel              = [2]string{"移除引用", "Remove quote"}
+	quoteJumpLabel                = [2]string{"跳回原段", "Jump to passage"}
+	quoteJumpFileLabel            = [2]string{"跳转到文件", "Jump to file"}
+	quoteTargetMissingToast       = [2]string{"原消息不在当前视图中", "Original passage is not in view"}
+	quoteFileTargetMissingToast   = [2]string{"无法打开对应文件", "Couldn't open source file"}
+	quoteBinaryFileToast          = [2]string{"二进制文件不支持引用代码行", "Binary files cannot be quoted"}
+	quoteSnippetTruncatedToastFmt = [2]string{"选中片段过长，已截取前 %d 行 / 12 KB", "Selection truncated to %d lines / 12 KB"}
+	quoteQueuedMultiLabelFmt      = [2]string{"%d 条评论", "%d comments"}
+	quoteQueuedMixedMultiLabelFmt = [2]string{"%d 条引用", "%d quotes"}
+
+	fileQuoteLinesFmt        = [2]string{"在对话中引用第 %d–%d 行", "Quote lines %d–%d in chat"}
+	fileQuoteSingleLineFmt   = [2]string{"在对话中引用第 %d 行", "Quote line %d in chat"}
+	fileQuoteSelectionCopy   = [2]string{"引用选中的内容", "Quote selection"}
+	fileQuoteToolbarRangeFmt = [2]string{"引用 L%d–%d", "Quote L%d–%d"}
+	fileQuoteToolbarLineFmt  = [2]string{"引用 L%d", "Quote L%d"}
+	fileQuoteNoteActionCopy  = [2]string{"写备注", "Add note"}
+	fileQuoteNotePlaceholder = [2]string{"写备注…", "Write a note…"}
+	fileQuoteNoteInputLabel  = [2]string{"备注内容", "Note"}
+	diffQuoteDirectTipCopy   = [2]string{"在对话中引用选中的行", "Quote selected lines in chat"}
 )
 
 type activeQuoteSelection struct {
@@ -202,8 +391,62 @@ func extractSelectedQuoteText(parts []myui.SelectedText) string {
 	return strings.TrimSpace(b.String())
 }
 
+func formatCodeQuoteHeader(q quoteItem) string {
+	loc := q.locationLabel()
+	if loc == "" {
+		return ""
+	}
+	header := "`" + loc + "`"
+	if q.kind == quoteDiffLines && (q.diffSide == "old" || q.diffSide == "new") {
+		header += " (" + q.diffSide + ")"
+	}
+	return header
+}
+
+func parseCodeQuoteHeader(header string) (sourceFile string, startLine, endLine int, diffSide string, ok bool) {
+	trimmed := strings.TrimSpace(header)
+	if after, found := strings.CutSuffix(trimmed, " (old)"); found {
+		diffSide = "old"
+		trimmed = after
+	} else if after, found := strings.CutSuffix(trimmed, " (new)"); found {
+		diffSide = "new"
+		trimmed = after
+	}
+	if len(trimmed) < 4 || trimmed[0] != '`' || trimmed[len(trimmed)-1] != '`' {
+		return "", 0, 0, "", false
+	}
+	inner := trimmed[1 : len(trimmed)-1]
+	if strings.ContainsAny(inner, "`\r\n\x00") {
+		return "", 0, 0, "", false
+	}
+	colon := strings.LastIndexByte(inner, ':')
+	if colon <= 0 || colon >= len(inner)-1 {
+		return "", 0, 0, "", false
+	}
+	filePart := inner[:colon]
+	linePart := inner[colon+1:]
+	if filePart == "." || filePart == ".." || strings.HasPrefix(filePart, "../") || strings.Contains(filePart, "/../") {
+		return "", 0, 0, "", false
+	}
+	if loStr, hiStr, hasDash := strings.Cut(linePart, "-"); hasDash {
+		lo, err1 := strconv.Atoi(loStr)
+		hi, err2 := strconv.Atoi(hiStr)
+		if err1 != nil || err2 != nil || lo <= 0 || hi < lo {
+			return "", 0, 0, "", false
+		}
+		return filePart, lo, hi, diffSide, true
+	}
+	n, err := strconv.Atoi(linePart)
+	if err != nil || n <= 0 {
+		return "", 0, 0, "", false
+	}
+	return filePart, n, n, diffSide, true
+}
+
 // prepareQuotedMessage formats attached quotes and inline comments as leading
-// Markdown blockquote blocks. A per-quote inline comment sits on the line
+// Markdown blockquote blocks. Code quotes open with a backtick-wrapped
+// `path:start-end` (and optional diff side) header line followed by the exact
+// indented snippet lines. A per-quote inline comment sits on the line
 // immediately beneath its blockquote prefixed with "- " so CommonMark terminates
 // the preceding blockquote cleanly (avoiding lazy continuation merging) while
 // keeping each comment unambiguously paired with its passage; blank lines
@@ -215,7 +458,35 @@ func prepareQuotedMessage(body string, quotes []quoteItem) string {
 	var b strings.Builder
 	written := 0
 	for _, q := range quotes {
-		text := strings.TrimSpace(strings.ReplaceAll(q.text, "\r\n", "\n"))
+		normalized := strings.ReplaceAll(q.text, "\r\n", "\n")
+		normalized = strings.ReplaceAll(normalized, "\r", "\n")
+		if q.isCodeQuote() && q.sourceFile != "" && q.startLine > 0 {
+			snippet := strings.TrimRight(normalized, "\n")
+			if strings.TrimSpace(snippet) == "" {
+				continue
+			}
+			if written > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString("> ")
+			b.WriteString(formatCodeQuoteHeader(q))
+			for _, line := range strings.Split(snippet, "\n") {
+				b.WriteByte('\n')
+				if line == "" {
+					b.WriteByte('>')
+				} else {
+					b.WriteString("> ")
+					b.WriteString(line)
+				}
+			}
+			if comment := normalizeInlineComment(q.comment); comment != "" {
+				b.WriteString("\n- ")
+				b.WriteString(comment)
+			}
+			written++
+			continue
+		}
+		text := strings.TrimSpace(normalized)
 		if text == "" {
 			continue
 		}
@@ -323,15 +594,38 @@ func (a *App) rememberQuotedTurn(key client.SessionKey, turnID, wire, body strin
 }
 
 type parsedUserQuote struct {
-	text    string
-	comment string
+	kind       quoteKind
+	text       string
+	comment    string
+	sourceFile string
+	startLine  int
+	endLine    int
+	diffSide   string
+}
+
+func (pq parsedUserQuote) isCodeQuote() bool {
+	return pq.kind == quoteFileLines || pq.kind == quoteDiffLines
+}
+
+func (pq parsedUserQuote) locationLabel() string {
+	if pq.sourceFile == "" {
+		return ""
+	}
+	if pq.startLine <= 0 {
+		return pq.sourceFile
+	}
+	if pq.endLine > pq.startLine {
+		return fmt.Sprintf("%s:%d-%d", pq.sourceFile, pq.startLine, pq.endLine)
+	}
+	return fmt.Sprintf("%s:%d", pq.sourceFile, pq.startLine)
 }
 
 // parseUserQuotedMessage splits leading Markdown blockquote blocks (each with
 // an optional single-line "- " inline comment on the immediately following line)
-// from the user's message body so historical user bubbles render quoted passages
-// and per-passage comments distinctly. Non-matching Markdown such as ">100",
-// lazy continuation lines, or multi-line bullet lists returns (nil, raw).
+// from the user's message body so historical user bubbles render quoted passages,
+// file/diff code quotes, and per-passage comments distinctly. Non-matching
+// Markdown such as ">100", lazy continuation lines, or multi-line bullet lists
+// returns (nil, raw).
 func parseUserQuotedMessage(raw string) ([]parsedUserQuote, string) {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	trimmedLeft := strings.TrimLeft(normalized, "\n")
@@ -354,27 +648,51 @@ func parseUserQuotedMessage(raw string) ([]parsedUserQuote, string) {
 			qLines = append(qLines, content)
 			i++
 		}
-		joined := strings.TrimSpace(strings.Join(qLines, "\n"))
-		if joined == "" {
-			return nil, raw
+		var pq parsedUserQuote
+		if len(qLines) >= 2 {
+			if file, start, end, side, ok := parseCodeQuoteHeader(qLines[0]); ok {
+				code := strings.Join(qLines[1:], "\n")
+				if strings.TrimSpace(code) == "" {
+					return nil, raw
+				}
+				kind := quoteFileLines
+				if side != "" {
+					kind = quoteDiffLines
+				}
+				pq = parsedUserQuote{
+					kind:       kind,
+					text:       code,
+					sourceFile: file,
+					startLine:  start,
+					endLine:    end,
+					diffSide:   side,
+				}
+			}
 		}
-		comment := ""
+		if pq.text == "" {
+			joined := strings.TrimSpace(strings.Join(qLines, "\n"))
+			if joined == "" {
+				return nil, raw
+			}
+			pq = parsedUserQuote{kind: quoteReply, text: joined}
+		}
 		if i < len(lines) && strings.TrimSpace(lines[i]) != "" {
 			after, ok := strings.CutPrefix(lines[i], "- ")
 			if !ok {
 				return nil, raw
 			}
-			comment = strings.TrimSpace(after)
+			comment := strings.TrimSpace(after)
 			if comment == "" {
 				return nil, raw
 			}
+			pq.comment = comment
 			i++
 			// An inline comment must be a single line followed by EOF or a blank line.
 			if i < len(lines) && strings.TrimSpace(lines[i]) != "" {
 				return nil, raw
 			}
 		}
-		quotes = append(quotes, parsedUserQuote{text: joined, comment: comment})
+		quotes = append(quotes, pq)
 		// Consume blank separator lines between quote blocks or before body.
 		for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
 			i++
@@ -389,7 +707,8 @@ func parseUserQuotedMessage(raw string) ([]parsedUserQuote, string) {
 
 // restoreParsedQuoteItems converts parsed quotes into composer quote items and
 // scans preceding assistant rows (nearest first) with whitespace-normalized
-// plain text matching to recover sourceRow when in-memory turn metadata is absent.
+// plain text matching to recover sourceRow for reply quotes when in-memory turn
+// metadata is absent.
 func restoreParsedQuoteItems(rows []*transcriptRow, beforeIdx int, parsed []parsedUserQuote) []quoteItem {
 	if len(parsed) == 0 {
 		return nil
@@ -428,6 +747,18 @@ func restoreParsedQuoteItems(rows []*transcriptRow, beforeIdx int, parsed []pars
 	}
 	items := make([]quoteItem, 0, len(parsed))
 	for _, pq := range parsed {
+		if pq.isCodeQuote() {
+			items = append(items, quoteItem{
+				kind:       pq.kind,
+				text:       pq.text,
+				comment:    pq.comment,
+				sourceFile: pq.sourceFile,
+				startLine:  pq.startLine,
+				endLine:    pq.endLine,
+				diffSide:   pq.diffSide,
+			})
+			continue
+		}
 		items = append(items, quoteItem{
 			kind:      quoteReply,
 			text:      pq.text,
@@ -480,7 +811,87 @@ func (a *App) addReplyQuoteItem(rowID, text, comment string, focusComposer bool)
 	}
 }
 
+func (a *App) isMobileViewport() bool {
+	if a == nil || a.ctx == nil {
+		return false
+	}
+	return classifyWidth(a.ctx.Size().Get().Width) == layoutMobile
+}
+
+func (a *App) isMobileViewportPeek() bool {
+	if a == nil || a.ctx == nil {
+		return false
+	}
+	return classifyWidth(a.ctx.Size().Peek().Width) == layoutMobile
+}
+
+func (a *App) addCodeQuoteItem(item quoteItem, focusComposer bool) bool {
+	target := a.focusedConversationPeek()
+	if target == nil || target.activeSessionProjectRemovedPeek() {
+		return false
+	}
+	lang := target.lang.Peek()
+	if isBinarySnippet(item.text) {
+		target.notifyToast(quoteBinaryFileToast[lang], "warning")
+		return false
+	}
+	snippet, trunc := truncateCodeSnippet(item.text)
+	if strings.TrimSpace(snippet) == "" {
+		return false
+	}
+	item.text = snippet
+	item.truncated = item.truncated || trunc
+	item.comment = normalizeInlineComment(item.comment)
+	if item.startLine > 0 && item.endLine < item.startLine {
+		item.endLine = item.startLine
+	}
+	target.compose.addQuote(item)
+	if item.truncated {
+		target.notifyToast(fmt.Sprintf(quoteSnippetTruncatedToastFmt[lang], maxQuoteSnippetLines), "info")
+	}
+	if focusComposer && target.composerEl != nil && target.composerEl.Valid() {
+		target.composerEl.Focus()
+	}
+	return true
+}
+
+func (a *App) focusComposerAfterPanelQuote() {
+	shell := a.shellApp()
+	wasExpanded := shell.inspectorExpanded.Peek()
+	if wasExpanded {
+		shell.inspectorExpanded.Set(false)
+	}
+	shell.mobileInspector.Set(false)
+	focus := func() {
+		if target := shell.focusedConversationPeek(); target != nil && target.composerEl != nil && target.composerEl.Valid() {
+			target.composerEl.Focus()
+		}
+	}
+	if wasExpanded {
+		myui.Flush()
+	}
+	focus()
+	if shell.ctx != nil {
+		shell.ctx.After(0, focus)
+	}
+}
+
 func (a *App) jumpToQuote(q quoteItem) {
+	if q.isCodeQuote() {
+		if a.isMobileViewportPeek() {
+			return
+		}
+		if q.sourceFile != "" {
+			if a.openWorkspaceFileRange(q.sourceFile, q.startLine, q.endLine) {
+				return
+			}
+			if a.openBasicDiffFile(q.sourceFile) {
+				return
+			}
+		}
+		a.notifyToast(quoteFileTargetMissingToast[a.lang.Peek()], "info")
+		return
+	}
 	if q.sourceRow == "" || a.listEl == nil || !a.listEl.Valid() {
 		a.notifyToast(quoteTargetMissingToast[a.lang.Peek()], "info")
 		return
@@ -500,6 +911,31 @@ func (a *App) jumpToQuote(q quoteItem) {
 	}
 	a.listEl.ScrollTo(targetIdx, s.Center)
 	a.triggerQuoteHighlight(q.sourceRow, q.id, q.text)
+}
+
+func (a *App) openBasicDiffFile(filePath string) bool {
+	shell := a.shellApp()
+	if _, ok := shell.client.(repositoryClient); ok || filePath == "" {
+		return false
+	}
+	focused := shell.focusedConversationPeek()
+	if focused == nil {
+		return false
+	}
+	found := false
+	for _, e := range focused.diffs.Peek() {
+		if e != nil && e.file.Path == filePath {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	focused.selectedDif.Set(filePath)
+	shell.inspectorTab.Set(0)
+	shell.showInspector(classifyWidth(shell.ctx.Size().Peek().Width))
+	return true
 }
 
 func (a *App) triggerQuoteHighlight(rowID string, quoteID uint64, text string) {
@@ -604,6 +1040,209 @@ func (a *App) attachQuoteSelection(mdEl myui.Element, rowID string) {
 	})
 }
 
+type inlineQuoteCardOpts struct {
+	draft       *myui.Signal[string]
+	header      func() string
+	headerMono  bool
+	headerIcon  *myui.SVG
+	placeholder func() string
+	inputLabel  func() string
+	directQuote func()
+	onClose     func()
+	showClose   bool
+	onAdd       func(text string)
+	canAct      func() bool
+}
+
+// renderInlineQuoteCard renders the shared Rhea inline comment card used by
+// reply inline comments, file-panel note popups, and diff line comment popups:
+// Row 1 shows the subtle vertical bar + quoted context (+ optional compact actions),
+// Row 2 spans a full-width borderless auto-growing multi-line TextAreaBase (1–5 lines),
+// and Row 3 right-aligns the primary "加入 / Add" button beneath the input so long notes
+// fill the full card width cleanly without leaving empty space above buttons.
+func (a *App) renderInlineQuoteCard(opts inlineQuoteCardOpts) {
+	ctx := myui.Current()
+	var composingJustEnded bool
+	var cancelComposeGuard func()
+	clearComposeGuard := func() {
+		if cancelComposeGuard != nil {
+			cancelComposeGuard()
+			cancelComposeGuard = nil
+		}
+		composingJustEnded = false
+	}
+	myui.OnCleanup(clearComposeGuard)
+
+	canAct := func() bool {
+		if opts.canAct != nil {
+			return opts.canAct()
+		}
+		return true
+	}
+	canAdd := func() bool {
+		return normalizeInlineComment(opts.draft.Get()) != "" && canAct()
+	}
+	submitAdd := func() {
+		text := normalizeInlineComment(opts.draft.Peek())
+		if text == "" || !myui.Untrack(canAct) || opts.onAdd == nil {
+			return
+		}
+		opts.onAdd(text)
+	}
+
+	myui.Column().Style(
+		s.Width(s.Fill), s.Padding(10, 12, 10, 12), s.Gap(8),
+	).Children(func() {
+		// Row 1: quoted context header with subtle vertical bar and optional quiet actions.
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+			s.Justify(s.SpaceBetween), s.Gap(8), s.MinWidth(0),
+		).Children(func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+				s.MinWidth(0), s.Grow(1),
+			).Children(func() {
+				myui.Box().Style(
+					s.Width(2), s.Height(15), s.Radius(1),
+					s.Background(colHairlineFirm), s.NoShrink(true),
+				)
+				if opts.headerIcon != nil {
+					glyph(opts.headerIcon, 12, colTextTertiary)
+				}
+				txtStyle := s.Of(
+					s.FontSize(12.5), s.TextColor(colTextSecondary),
+					s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+				)
+				if opts.headerMono {
+					txtStyle = s.Of(
+						s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+						s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+					)
+				}
+				myui.Text(opts.header).Tooltip(opts.header).Style(txtStyle)
+			})
+
+			if opts.directQuote != nil || (opts.showClose && opts.onClose != nil) {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					if opts.directQuote != nil {
+						quoteBtn := myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+							s.Gap(4), s.Height(22), s.Padding(0, 6), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+							s.Cursor(s.CursorPointer),
+						).Disabled(func() bool { return !canAct() }).Focusable().Role(myui.RoleButton).
+							Label(func() string { return quoteActionCopy[a.lang.Get()] }).
+							Tooltip(func() string { return diffQuoteDirectTipCopy[a.lang.Get()] }).
+							OnClick(opts.directQuote)
+						quoteBtn.Children(func() {
+							glyph(icQuote, 11.5, colTextSecondary)
+							myui.Text(func() string { return quoteActionCopy[a.lang.Get()] }).Style(
+								s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true),
+							)
+						})
+					}
+					if opts.showClose && opts.onClose != nil {
+						iconBtn(icClose, func() string { return [2]string{"取消", "Cancel"}[a.lang.Get()] }, opts.onClose).
+							Style(s.Width(22), s.Height(22), s.Radius(rheaRadiusKeycap))
+					}
+				})
+			}
+		})
+
+		// Row 2: full-width borderless auto-growing multi-line input.
+		var inp *myui.TextAreaElement
+		inp = myui.TextAreaBase(opts.draft).
+			Lines(1, 5).
+			Placeholder(opts.placeholder).
+			OnTextKey(func(k myui.TextKey) bool {
+				if inp.Composing() {
+					return false
+				}
+				switch k.Key {
+				case myui.KeyEnter:
+					if k.Mods == myui.Shift {
+						return false
+					}
+					if k.Mods == 0 || k.Mods == myui.Cmd || k.Mods == myui.Ctrl {
+						submitAdd()
+						return true
+					}
+				case myui.KeyEscape:
+					if k.Mods == 0 {
+						if !composingJustEnded && opts.onClose != nil {
+							opts.onClose()
+						}
+						return true
+					}
+				}
+				return false
+			})
+		inp.Label(opts.inputLabel).
+			AutoFocus().
+			Style(
+				s.Width(s.Fill), s.MinWidth(0), s.MinHeight(pickerDimension(26, 34)),
+				s.Padding(2, 2), s.BorderWidth(0), s.Background(s.Transparent),
+				s.FontSize(13.5),
+			)
+		myui.Watch(inp.Composing, func(composing, prev bool) {
+			if composing {
+				clearComposeGuard()
+				return
+			}
+			if prev {
+				clearComposeGuard()
+				composingJustEnded = true
+				cancelComposeGuard = ctx.After(imeEscapeGuardWindow, func() {
+					cancelComposeGuard = nil
+					composingJustEnded = false
+				})
+			}
+		})
+
+		// Row 3: right-aligned primary "加入 / Add" button beneath the input.
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End),
+		).Children(func() {
+			addBtn := myui.Row().Style(s.Dynamic(func() s.Attr {
+				if canAdd() {
+					return s.Of(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+						s.Height(pickerDimension(28, 36)), s.Padding(0, 14),
+						s.Radius(rheaRadiusControl), s.NoShrink(true),
+						s.Background(colPrimaryBg),
+						s.Hover(s.Background(colPrimaryHover)),
+						s.Pressed(s.Opacity(0.84)),
+						s.Cursor(s.CursorPointer),
+					)
+				}
+				return s.Of(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+					s.Height(pickerDimension(28, 36)), s.Padding(0, 14),
+					s.Radius(rheaRadiusControl), s.NoShrink(true),
+					s.Background(colSurfaceSubtle),
+					s.BorderWidth(1), s.BorderColor(colHairline),
+					s.Cursor(s.CursorDefault),
+				)
+			})).Focusable().Role(myui.RoleButton).
+				Label(func() string { return quoteCommentAddCopy[a.lang.Get()] }).
+				Disabled(func() bool { return !canAdd() }).
+				OnClick(submitAdd)
+			addBtn.Children(func() {
+				myui.Text(func() string { return quoteCommentAddCopy[a.lang.Get()] }).Style(
+					s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true),
+					s.Dynamic(func() s.Attr {
+						if canAdd() {
+							return s.TextColor(colPrimaryInk)
+						}
+						return s.TextColor(colTextTertiary)
+					}),
+				)
+			})
+		})
+	})
+}
+
 func (a *App) quoteSelectionPopover() {
 	myui.DynamicOn(func() activeQuoteSelection {
 		if a.activeSessionProjectRemoved() {
@@ -643,28 +1282,6 @@ func (a *App) quoteSelectionPopover() {
 			)
 			myui.Show(a.quote.replying.Get, func() {
 				commentDraft := myui.NewSignal("")
-				var composingJustEnded bool
-				var cancelComposeGuard func()
-				clearComposeGuard := func() {
-					if cancelComposeGuard != nil {
-						cancelComposeGuard()
-						cancelComposeGuard = nil
-					}
-					composingJustEnded = false
-				}
-				myui.OnCleanup(clearComposeGuard)
-
-				submitComment := func() {
-					text := normalizeInlineComment(commentDraft.Peek())
-					if text == "" {
-						return
-					}
-					// Focus the composer before closing the popover so popLayer does not
-					// restore focus back to the transcript selection.
-					a.addReplyComment(sel.rowID, sel.text, text, true)
-					open.Set(false)
-				}
-
 				preview := quotePreviewText(sel.text)
 				myui.Column().Style(
 					s.Dynamic(func() s.Attr {
@@ -675,109 +1292,19 @@ func (a *App) quoteSelectionPopover() {
 						}
 						return s.Width(w)
 					}),
-					s.Padding(10, 12, 10, 12), s.Gap(8),
 				).Children(func() {
-					// Quoted passage header with subtle vertical bar (matches inline comment card).
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-						s.Gap(8), s.MinWidth(0),
-					).Children(func() {
-						myui.Box().Style(
-							s.Width(2), s.Height(15), s.Radius(1),
-							s.Background(colHairlineFirm), s.NoShrink(true),
-						)
-						myui.Text(preview).Style(
-							s.FontSize(12.5), s.TextColor(colTextSecondary),
-							s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-						)
-					})
-
-					// Inline comment field + primary "加入 / Add" button.
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-						s.Gap(8), s.MinWidth(0),
-					).Children(func() {
-						var inp *myui.TextInputElement
-						inp = myui.TextInputBase(commentDraft).
-							Placeholder(func() string { return quoteCommentPlaceholder[a.lang.Get()] }).
-							OnTextKey(func(k myui.TextKey) bool {
-								if inp.Composing() {
-									return false
-								}
-								switch k.Key {
-								case myui.KeyEnter:
-									if k.Mods == 0 {
-										submitComment()
-										return true
-									}
-								case myui.KeyEscape:
-									if k.Mods == 0 {
-										if !composingJustEnded {
-											open.Set(false)
-										}
-										return true
-									}
-								}
-								return false
-							})
-						inp.Label(func() string { return quoteCommentInputLabel[a.lang.Get()] }).
-							AutoFocus().
-							Style(
-								s.Grow(1), s.MinWidth(0), s.Height(pickerDimension(30, 38)),
-								s.Padding(0, 2), s.BorderWidth(0), s.Background(s.Transparent),
-								s.FontSize(13.5),
-							)
-						myui.Watch(inp.Composing, func(composing, prev bool) {
-							if composing {
-								clearComposeGuard()
-								return
-							}
-							if prev {
-								clearComposeGuard()
-								composingJustEnded = true
-								cancelComposeGuard = ctx.After(imeEscapeGuardWindow, func() {
-									cancelComposeGuard = nil
-									composingJustEnded = false
-								})
-							}
-						})
-
-						canAdd := func() bool { return normalizeInlineComment(commentDraft.Get()) != "" }
-						addBtn := myui.Row().Style(s.Dynamic(func() s.Attr {
-							if canAdd() {
-								return s.Of(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-									s.Height(pickerDimension(30, 36)), s.Padding(0, 14),
-									s.Radius(rheaRadiusControl), s.NoShrink(true),
-									s.Background(colPrimaryBg),
-									s.Hover(s.Background(colPrimaryHover)),
-									s.Pressed(s.Opacity(0.84)),
-									s.Cursor(s.CursorPointer),
-								)
-							}
-							return s.Of(
-								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-								s.Height(pickerDimension(30, 36)), s.Padding(0, 14),
-								s.Radius(rheaRadiusControl), s.NoShrink(true),
-								s.Background(colSurfaceSubtle),
-								s.BorderWidth(1), s.BorderColor(colHairline),
-								s.Cursor(s.CursorDefault),
-							)
-						})).Focusable().Role(myui.RoleButton).
-							Label(func() string { return quoteCommentAddCopy[a.lang.Get()] }).
-							Disabled(func() bool { return !canAdd() }).
-							OnClick(submitComment)
-						addBtn.Children(func() {
-							myui.Text(func() string { return quoteCommentAddCopy[a.lang.Get()] }).Style(
-								s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true),
-								s.Dynamic(func() s.Attr {
-									if canAdd() {
-										return s.TextColor(colPrimaryInk)
-									}
-									return s.TextColor(colTextTertiary)
-								}),
-							)
-						})
+					a.renderInlineQuoteCard(inlineQuoteCardOpts{
+						draft:       commentDraft,
+						header:      func() string { return preview },
+						placeholder: func() string { return quoteCommentPlaceholder[a.lang.Get()] },
+						inputLabel:  func() string { return quoteCommentInputLabel[a.lang.Get()] },
+						onClose:     func() { open.Set(false) },
+						onAdd: func(text string) {
+							// Focus the composer before closing the popover so popLayer does not
+							// restore focus back to the transcript selection.
+							a.addReplyComment(sel.rowID, sel.text, text, true)
+							open.Set(false)
+						},
 					})
 				})
 			}, func() {
@@ -862,12 +1389,16 @@ func (a *App) composerQuotesView(mode layoutMode) {
 				s.Enter(s.Y(4), s.Opacity(0)), chatMotion,
 			).Children(func() {
 				preview := q.preview()
+				btnLabel := preview
+				if q.isCodeQuote() && q.locationLabel() != "" {
+					btnLabel = q.locationLabel()
+				}
 				jumpBtn := myui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 					s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(rheaRadiusControl-2),
 					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(preview).Tooltip(q.sourceHint(lang)).OnClick(func() {
+				).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(q.sourceHint(lang)).OnClick(func() {
 					a.jumpToQuote(q)
 				})
 				jumpBtn.Children(func() {
@@ -880,28 +1411,66 @@ func (a *App) composerQuotesView(mode layoutMode) {
 							return s.Background(colHairlineFirm)
 						}),
 					)
-					glyph(icQuote, 13, colTextTertiary)
-					myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						if q.comment != "" {
-							myui.Text(preview).Style(
-								s.FontSize(11.5), s.TextColor(colTextSecondary),
-								s.MaxLines(1), s.MinWidth(0),
-							)
-							myui.Text(q.comment).Style(
-								s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-								s.MaxLines(2), s.MinWidth(0),
-							)
-						} else {
-							myui.Text(preview).Style(
-								s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-								s.MaxLines(1), s.MinWidth(0),
-							)
-							myui.Text(q.sourceHint(lang)).Style(
-								s.FontSize(11), s.TextColor(colTextTertiary),
-								s.MaxLines(1), s.MinWidth(0),
-							)
-						}
-					})
+					if q.isCodeQuote() {
+						myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
+								glyph(icCode, 12.5, colTextSecondary)
+								myui.Text(q.locationLabel()).Style(
+									s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+									s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+								)
+								if badge := q.diffBadgeLabel(); badge != "" {
+									myui.Row().Style(
+										s.Height(18), s.Padding(0, 5.5), s.Radius(rheaRadiusKeycap),
+										s.Align(s.Center), s.Justify(s.Center),
+										s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+										s.NoShrink(true),
+									).Children(func() {
+										myui.Text(badge).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+									})
+								}
+								myui.Text(q.sourceHint(lang)).Style(
+									s.FontSize(11), s.TextColor(colTextTertiary),
+									s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+								)
+							})
+							if preview != "" {
+								myui.Text(preview).Style(
+									s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+									s.MaxLines(1), s.MinWidth(0),
+								)
+							}
+							if q.comment != "" {
+								myui.Text(q.comment).Style(
+									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+									s.MaxLines(2), s.MinWidth(0),
+								)
+							}
+						})
+					} else {
+						glyph(icQuote, 13, colTextTertiary)
+						myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							if q.comment != "" {
+								myui.Text(preview).Style(
+									s.FontSize(11.5), s.TextColor(colTextSecondary),
+									s.MaxLines(1), s.MinWidth(0),
+								)
+								myui.Text(q.comment).Style(
+									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+									s.MaxLines(2), s.MinWidth(0),
+								)
+							} else {
+								myui.Text(preview).Style(
+									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+									s.MaxLines(1), s.MinWidth(0),
+								)
+								myui.Text(q.sourceHint(lang)).Style(
+									s.FontSize(11), s.TextColor(colTextTertiary),
+									s.MaxLines(1), s.MinWidth(0),
+								)
+							}
+						})
+					}
 				})
 				iconBtn(icClose, quoteRemoveLabel[lang], func() {
 					a.compose.removeQuote(q.id)
@@ -913,7 +1482,12 @@ func (a *App) composerQuotesView(mode layoutMode) {
 		// Multi-quote merged tray (2+ quotes/comments).
 		expanded := a.quoteTrayOpen(mode)
 		btnSize := pickerDimension(24, 32)
-		headerText := fmt.Sprintf(quoteMultiHeaderFmt[lang], len(quotes))
+		hasCodeQuote := slices.ContainsFunc(quotes, func(q quoteItem) bool { return q.isCodeQuote() })
+		headerFmt := quoteMultiHeaderFmt[lang]
+		if hasCodeQuote {
+			headerFmt = quoteMixedMultiHeaderFmt[lang]
+		}
+		headerText := fmt.Sprintf(headerFmt, len(quotes))
 		myui.Column().Style(
 			s.Width(s.Fill), s.Margin(0, 0, 8, 0),
 			s.Radius(rheaRadiusField), s.Overflow(s.Clip),
@@ -974,13 +1548,21 @@ func (a *App) composerQuotesView(mode layoutMode) {
 
 			if expanded {
 				myui.ScrollView().Scrollbars(false).Style(
-					s.Width(s.Fill), s.MaxHeight(148),
+					s.Width(s.Fill), s.MaxHeight(168),
 					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 				).Children(func() {
 					myui.Column().Style(s.Width(s.Fill), s.Padding(4, 6), s.Gap(2)).Children(func() {
 						for _, q := range quotes {
 							q := q
 							preview := q.preview()
+							btnLabel := preview
+							tipLabel := quoteJumpLabel[lang]
+							if q.isCodeQuote() {
+								if loc := q.locationLabel(); loc != "" {
+									btnLabel = loc
+								}
+								tipLabel = quoteJumpFileLabel[lang]
+							}
 							rowHovered := myui.NewSignal(false)
 							row := myui.Row().Style(
 								s.Direction(s.Horizontal), s.Width(s.Fill), s.MinHeight(pickerDimension(28, 38)),
@@ -993,12 +1575,12 @@ func (a *App) composerQuotesView(mode layoutMode) {
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
 									s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(rheaRadiusKeycap),
 									s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-								).Focusable().Role(myui.RoleButton).Label(preview).Tooltip(quoteJumpLabel[lang]).OnClick(func() {
+								).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(tipLabel).OnClick(func() {
 									a.jumpToQuote(q)
 								})
 								jumpBtn.Children(func() {
 									barMinH := float32(16)
-									if q.comment != "" {
+									if q.comment != "" || q.isCodeQuote() {
 										barMinH = 28
 									}
 									myui.Box().Style(
@@ -1010,7 +1592,39 @@ func (a *App) composerQuotesView(mode layoutMode) {
 											return s.Background(colHairlineFirm)
 										}),
 									)
-									if q.comment != "" {
+									if q.isCodeQuote() {
+										myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
+												glyph(icCode, 12, colTextSecondary)
+												myui.Text(q.locationLabel()).Style(
+													s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+													s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+												)
+												if badge := q.diffBadgeLabel(); badge != "" {
+													myui.Row().Style(
+														s.Height(17), s.Padding(0, 5), s.Radius(rheaRadiusKeycap),
+														s.Align(s.Center), s.Justify(s.Center),
+														s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+														s.NoShrink(true),
+													).Children(func() {
+														myui.Text(badge).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+													})
+												}
+											})
+											if preview != "" {
+												myui.Text(preview).Style(
+													s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
+													s.MaxLines(1), s.MinWidth(0),
+												)
+											}
+											if q.comment != "" {
+												myui.Text(q.comment).Style(
+													s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+													s.MaxLines(2), s.MinWidth(0),
+												)
+											}
+										})
+									} else if q.comment != "" {
 										myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1.5)).Children(func() {
 											myui.Text(preview).Style(
 												s.FontSize(11.5), s.TextColor(colTextSecondary),
@@ -1045,7 +1659,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 	})
 }
 
-func renderUserQuotedBlocks(quotes []parsedUserQuote, hasBody bool) {
+func (a *App) renderUserQuotedBlocks(quotes []parsedUserQuote, hasBody bool, lang Lang, canJumpCode bool) {
 	if len(quotes) == 0 {
 		return
 	}
@@ -1054,8 +1668,10 @@ func renderUserQuotedBlocks(quotes []parsedUserQuote, hasBody bool) {
 		bottomPad = 7
 	}
 	maxLines := 2
+	codeMaxLines := 3
 	if len(quotes) > 1 {
 		maxLines = 1
+		codeMaxLines = 2
 	}
 	myui.Column().Style(
 		s.Width(s.Fill), s.MinWidth(0),
@@ -1064,6 +1680,70 @@ func renderUserQuotedBlocks(quotes []parsedUserQuote, hasBody bool) {
 		s.When(hasBody, s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)),
 	).Children(func() {
 		for _, q := range quotes {
+			q := q
+			if q.isCodeQuote() {
+				loc := q.locationLabel()
+				locDisplay := loc
+				if q.diffSide == "old" || q.diffSide == "new" {
+					locDisplay += " (" + q.diffSide + ")"
+				}
+				snippet := codeQuoteMultiLinePreview(q.text, codeMaxLines)
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
+					s.Align(s.Start), s.Gap(8),
+				).Children(func() {
+					myui.Box().Style(
+						s.Width(2.5), s.MinHeight(20), s.AlignSelf(s.Stretch),
+						s.Radius(1.5), s.Background(colHairlineFirm), s.NoShrink(true),
+					)
+					myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+						badgeStyle := s.Of(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+							s.Height(22), s.Padding(0, 7), s.Radius(rheaRadiusKeycap),
+							s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+							s.MaxWidth(s.Fill), s.MinWidth(0), s.AlignSelf(s.Start),
+						)
+						badge := myui.Row().Style(badgeStyle)
+						if canJumpCode && q.sourceFile != "" {
+							badge.Style(
+								s.Hover(s.Background(colRowHover)),
+								s.Pressed(s.Background(colBarPressed)),
+								s.Cursor(s.CursorPointer),
+							).Focusable().Role(myui.RoleButton).Label(locDisplay).Tooltip(quoteJumpFileLabel[lang]).OnClick(func() {
+								a.jumpToQuote(quoteItem{
+									kind:       q.kind,
+									sourceFile: q.sourceFile,
+									startLine:  q.startLine,
+									endLine:    q.endLine,
+									diffSide:   q.diffSide,
+									text:       q.text,
+								})
+							})
+						}
+						badge.Children(func() {
+							glyph(icCode, 11.5, colTextSecondary)
+							myui.Text(locDisplay).Style(
+								s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+								s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+							)
+						})
+						if snippet != "" {
+							myui.Text(snippet).Selectable().Style(
+								s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+								s.MinWidth(0),
+							)
+						}
+						if q.comment != "" {
+							myui.Text(q.comment).Selectable().Style(
+								s.FontSize(13), s.TextColor(s.Palette.Text),
+								s.MinWidth(0),
+							)
+						}
+					})
+				})
+				continue
+			}
+
 			preview := quotePreviewText(q.text)
 			myui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(3)).Children(func() {
 				myui.Row().Style(

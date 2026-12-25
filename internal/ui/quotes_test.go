@@ -934,3 +934,172 @@ func TestQuoteRestoreOnCancelSourceRowRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestCodeQuoteSerializeParseAndLimits(t *testing.T) {
+	t.Run("file and diff quotes round-trip preserving indentation and blank lines", func(t *testing.T) {
+		qs := []quoteItem{
+			{
+				kind:       quoteFileLines,
+				sourceFile: "cmd/shoal/main.go",
+				startLine:  12,
+				endLine:    16,
+				text:       "func boot() error {\n\tctx := context.Background()\n\n\treturn run(ctx)\n}",
+				comment:    "这里应该复用已有的函数",
+			},
+			{
+				kind:       quoteDiffLines,
+				sourceFile: "internal/ui/panel_files.go",
+				startLine:  42,
+				endLine:    42,
+				diffSide:   "old",
+				text:       "\treturn p.engine.ReadRemoteFile(req.Path)",
+			},
+			{
+				kind:      quoteReply,
+				text:      "远程主机不需要 Engine 重读文件",
+				comment:   "同意这个方案",
+				sourceRow: "row-1",
+			},
+		}
+		body := "请把这几处一起处理。"
+		wire := prepareQuotedMessage(body, qs)
+		wantWire := "> `cmd/shoal/main.go:12-16`\n" +
+			"> func boot() error {\n" +
+			"> \tctx := context.Background()\n" +
+			">\n" +
+			"> \treturn run(ctx)\n" +
+			"> }\n" +
+			"- 这里应该复用已有的函数\n\n" +
+			"> `internal/ui/panel_files.go:42` (old)\n" +
+			"> \treturn p.engine.ReadRemoteFile(req.Path)\n\n" +
+			"> 远程主机不需要 Engine 重读文件\n" +
+			"- 同意这个方案\n\n" +
+			body
+		if wire != wantWire {
+			t.Fatalf("wire mismatch:\ngot:\n%s\nwant:\n%s", wire, wantWire)
+		}
+
+		parsed, gotBody := parseUserQuotedMessage(wire)
+		if gotBody != body || len(parsed) != 3 {
+			t.Fatalf("parsed=(%d, %q), want (3, %q)", len(parsed), gotBody, body)
+		}
+		if parsed[0].kind != quoteFileLines || parsed[0].sourceFile != "cmd/shoal/main.go" ||
+			parsed[0].startLine != 12 || parsed[0].endLine != 16 || parsed[0].diffSide != "" ||
+			parsed[0].text != qs[0].text || parsed[0].comment != qs[0].comment {
+			t.Fatalf("parsed[0] = %+v", parsed[0])
+		}
+		if parsed[1].kind != quoteDiffLines || parsed[1].sourceFile != "internal/ui/panel_files.go" ||
+			parsed[1].startLine != 42 || parsed[1].endLine != 42 || parsed[1].diffSide != "old" ||
+			parsed[1].text != qs[1].text || parsed[1].comment != "" {
+			t.Fatalf("parsed[1] = %+v", parsed[1])
+		}
+		if parsed[2].kind != quoteReply || parsed[2].text != qs[2].text || parsed[2].comment != qs[2].comment {
+			t.Fatalf("parsed[2] = %+v", parsed[2])
+		}
+
+		restored := restoreParsedQuoteItems(nil, 0, parsed)
+		if len(restored) != 3 || restored[0].kind != quoteFileLines || restored[0].sourceFile != "cmd/shoal/main.go" ||
+			restored[0].startLine != 12 || restored[0].endLine != 16 ||
+			restored[1].kind != quoteDiffLines || restored[1].diffSide != "old" {
+			t.Fatalf("restored = %+v", restored)
+		}
+	})
+
+	t.Run("invalid code headers stay plain reply quotes", func(t *testing.T) {
+		for _, raw := range []string{
+			"> `only-header.go:10`",
+			"> `../escape.go:1-2`\n> line",
+			"> `bad-range.go:20-10`\n> line",
+			"> `zero.go:0`\n> line",
+		} {
+			parsed, _ := parseUserQuotedMessage(raw)
+			if len(parsed) != 1 || parsed[0].kind != quoteReply {
+				t.Fatalf("raw %q should parse as plain reply quote, got %+v", raw, parsed)
+			}
+		}
+	})
+
+	t.Run("snippet line, UTF-8 byte cap, binary detection, and queuedLabel", func(t *testing.T) {
+		var manyLines strings.Builder
+		for i := 1; i <= maxQuoteSnippetLines+25; i++ {
+			fmt.Fprintf(&manyLines, "line %d\n", i)
+		}
+		got, trunc := truncateCodeSnippet(manyLines.String())
+		if !trunc || len(strings.Split(got, "\n")) != maxQuoteSnippetLines {
+			t.Fatalf("line truncation failed: trunc=%v lines=%d", trunc, len(strings.Split(got, "\n")))
+		}
+
+		longUTF8 := strings.Repeat("中文代码注释", 1000)
+		gotUTF8, truncUTF8 := truncateCodeSnippet(longUTF8)
+		if !truncUTF8 || len(gotUTF8) > maxQuoteSnippetBytes {
+			t.Fatalf("byte truncation failed: trunc=%v bytes=%d", truncUTF8, len(gotUTF8))
+		}
+		if !isBinarySnippet("abc\x00def") || isBinarySnippet("package main\n") {
+			t.Fatal("binary detection mismatch")
+		}
+
+		fileQuote := quoteItem{kind: quoteFileLines, sourceFile: "cmd/shoal/main.go", startLine: 12, endLine: 20, text: "func main() {}"}
+		if lbl := queuedLabel("", nil, []quoteItem{fileQuote}, LangZH); lbl != "cmd/shoal/main.go:12-20" {
+			t.Fatalf("queuedLabel single file quote = %q", lbl)
+		}
+		if lbl := queuedLabel("", nil, []quoteItem{fileQuote, fileQuote}, LangZH); lbl != "2 条引用" {
+			t.Fatalf("queuedLabel multi mixed = %q", lbl)
+		}
+		if lbl := queuedLabel("", nil, []quoteItem{fileQuote, fileQuote}, LangEN); lbl != "2 quotes" {
+			t.Fatalf("queuedLabel multi mixed EN = %q", lbl)
+		}
+	})
+}
+
+func TestCodeQuoteMobileReadOnlyHistoryAndNoEntry(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	sess, _, diffs, err := mc.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("SessionDetail: %v", err)
+	}
+	sess.Draft = ""
+
+	wire := prepareQuotedMessage("请顺便检查远程主机的调用路径。", []quoteItem{{
+		kind:       quoteFileLines,
+		sourceFile: "cmd/shoal/main.go",
+		startLine:  12,
+		endLine:    20,
+		text:       "func bootWorkspace(cfg Config) error {\n\treturn initRuntime(cfg)\n}",
+		comment:    "这里应该复用已有的函数",
+	}})
+	items := []client.Item{
+		{ID: "mob-u1", TurnID: "mt-1", Kind: client.ItemUserMessage, Markdown: wire},
+		{ID: "mob-a1", TurnID: "mt-1", Kind: client.ItemAssistantMessage, Markdown: "已检查调用路径。"},
+	}
+	app.mountSession(key, sess, items, diffs, false)
+
+	tt := newUITester(t, app.View, 390, 844)
+	defer tt.Close()
+	app.router.Replace(fmt.Sprintf("/session/%s/%s", key.HostID, key.SessionID))
+	settleFrames(tt)
+
+	// Historical file quote badge, code preview, note, and message body are visible on mobile.
+	for _, want := range []string{"cmd/shoal/main.go:12-20", "这里应该复用已有的函数", "请顺便检查远程主机的调用路径。"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected mobile history text %q, got texts=%v", want, tt.Texts())
+		}
+	}
+	// Badge is read-only on mobile (no button role for jump-back).
+	if _, ok := tt.AccessByRole(myui.RoleButton, "cmd/shoal/main.go:12-20"); ok {
+		t.Fatal("mobile historical file quote badge should be read-only, not a jump button")
+	}
+
+	// Opening mobile inspector must not enable Diff line-quote entry points on < 640 DIP.
+	app.mobileInspector.Set(true)
+	settlePanelAnim(tt)
+	for _, e := range app.diffs.Peek() {
+		if e.state != nil && (e.state.LineSelection || e.state.OnGutterButton != nil) {
+			t.Fatalf("mobile inspector diff should not enable line-quote entry points: %+v", e.state)
+		}
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads on mobile: %v", u)
+	}
+}
