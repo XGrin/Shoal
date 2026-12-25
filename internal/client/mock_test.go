@@ -2,10 +2,13 @@ package client
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
 )
 
 func TestMockClientHostAndDraftIsolation(t *testing.T) {
@@ -225,5 +228,15 @@ func TestMockClientStreamingBusyAndCancel(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Contains(kinds, EventItemDelta) || !slices.Contains(kinds, EventItemCompleted) {
 		t.Fatalf("missing streaming/cancel events: %v", kinds)
+	}
+}
+
+func TestMapRPCErrorRequestSuperseded(t *testing.T) {
+	err := mapRPCError(&protocol.RPCError{
+		Code:    protocol.ErrCodeRequestSuperseded,
+		Message: "request superseded",
+	})
+	if !errors.Is(err, ErrRequestSuperseded) {
+		t.Fatalf("mapRPCError(ErrCodeRequestSuperseded) = %v, want ErrRequestSuperseded", err)
 	}
 }

@@ -90,6 +90,9 @@ const (
 	// ErrCodeFileConflict: workspace.repository write found the file on disk changed
 	// since the caller last read or saved it; nothing was written.
 	ErrCodeFileConflict = -32016
+	// ErrCodeRequestSuperseded: the request was canceled on the server because a
+	// newer request of the same kind on the connection superseded it.
+	ErrCodeRequestSuperseded = -32017
 )
 
 // RPCMessage is a JSON-RPC 2.0 envelope (request, response, or notification).

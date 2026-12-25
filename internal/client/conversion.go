@@ -214,6 +214,8 @@ func mapRPCError(err error) error {
 			return fmt.Errorf("%w: %s", ErrSteerUnavailable, rpcErr.Message)
 		case protocol.ErrCodeFileConflict:
 			return fmt.Errorf("%w: %s", ErrFileConflict, rpcErr.Message)
+		case protocol.ErrCodeRequestSuperseded:
+			return ErrRequestSuperseded
 		}
 	}
 	return err
