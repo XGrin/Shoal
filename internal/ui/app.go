@@ -238,7 +238,7 @@ func (a *App) View() {
 			return k.Mods == 0 && !k.Repeat && approveKey(k.Key)
 		})
 		myui.Show(func() bool {
-			if root.FocusWithin() || a.settingsOpen.Get() || a.mobileSettings.Get() || a.mobileInspector.Get() ||
+			if root.FocusWithin() || a.settingsOpen.Get() || a.mobileSettings.Get() || a.mobileViewOptions.Get() || a.mobileInspector.Get() ||
 				a.paletteOpen.Get() || a.remoteAddFormOpen.Get() || a.renamingHostID.Get() != "" ||
 				a.iconPickingProject.Get().WorkspaceID != "" || a.removingProject.Get().WorkspaceID != "" ||
 				a.pendingWebLink.Get() != (webLinkConfirm{}) ||
@@ -283,6 +283,7 @@ func (a *App) View() {
 		panel.Style(s.Padding(12, 6, 20, 6))
 		a.mobileSettingsContent()
 	})
+	a.mobileViewOptionsSheet()
 	pickerSheet(a.mobileShortcuts, a.strPeek().Shortcuts, sheetList, func(panel myui.Element) {
 		panel.Style(s.Padding(12, 6, 20, 6))
 		myui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
@@ -992,7 +993,7 @@ func (a *App) approvalKey(key myui.Key) bool {
 		return false
 	}
 	shell := a.shellApp()
-	if shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileInspector.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" || shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" || a.chatTargetHostPeek().ConnState != client.ConnConnected {
+	if shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileViewOptions.Peek() || shell.mobileInspector.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" || shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" || a.chatTargetHostPeek().ConnState != client.ConnConnected {
 		return false
 	}
 	for _, pane := range []*App{shell, shell.visibleLane} {

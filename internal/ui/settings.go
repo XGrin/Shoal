@@ -229,6 +229,7 @@ func (a *App) mobileSettingsContent() {
 		a.settingsProvidersSection()
 		a.settingsWorkspacesSection()
 		a.settingsWorktreesSection()
+		myui.Dynamic(func() { a.settingsActivitySection() })
 		a.settingsConversationSection()
 		a.settingsNotificationsSection()
 		a.settingsDevToolsSection()

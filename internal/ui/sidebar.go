@@ -1086,18 +1086,22 @@ func (a *App) mobileHomeView() {
 			s.Padding(10, 14, 9, 14), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
 				myui.Image(mobileAppIcon()).Fit(myui.Contain).Style(s.Width(26), s.Height(26), s.Radius(rheaRadiusKeycap), s.NoShrink(true))
-				myui.Text("Shoal").Style(s.FontSize(16), s.FontWeight(s.Semibold))
+				myui.Text("Shoal").Style(s.FontSize(16), s.FontWeight(s.Semibold), s.MaxLines(1), s.NoWrap(true))
 			})
 
-			// Right grouped action pill: [ +  |  ⚙ ]
+			// Right grouped action pill: [ search | view options | + | settings ]
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-				s.Height(34), s.Padding(0, 4), s.Radius(17),
+				s.Height(34), s.Padding(0, 4), s.Radius(17), s.NoShrink(true),
 				s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 				s.Shadow(colTabShadow),
 			).Children(func() {
+				iconBtn(icSearch, func() string { return a.str().Search }, a.openSearchPalette)
+				iconBtn(icPalette, func() string { return sideSidebarViewOptions[a.lang.Get()] }, func() {
+					a.mobileViewOptions.Set(true)
+				}).Style(s.When(a.mobileViewOptions.Get, s.Background(colRowSelected)))
 				iconBtn(icPlus, func() string { return a.str().NewSession }, func() {
 					a.createSession("", "", true)
 				})
@@ -1131,6 +1135,28 @@ func (a *App) mobileHomeView() {
 						})
 						return
 					}
+					if mobileSidebarSessionCount(v) == 0 {
+						totalTopLevel := 0
+						for _, h := range hosts {
+							top, _ := partitionSidebarSessions(sessMap[h.ID])
+							totalTopLevel += len(top)
+						}
+						myui.Column().Style(
+							s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+							s.Padding(64, 18), s.Gap(10),
+						).Children(func() {
+							if totalTopLevel == 0 {
+								emptyMessage(icInbox, cp.NoSessionsTitle, cp.NoSessionsBody)
+								quietActionPill(cp.NewSession, true, func() {
+									a.createSession("", "", true)
+								})
+							} else {
+								emptyMessage(icSearch, cp.MobileFilteredEmptyTitle, cp.MobileFilteredEmptyBody)
+								quietActionPill(cp.ResetFilters, true, a.resetMobileSidebarFilters)
+							}
+						})
+						return
+					}
 					groups := v.groups
 					for _, shelf := range []struct {
 						id, name string
@@ -1157,11 +1183,18 @@ func (a *App) mobileHomeView() {
 								rows = append(rows, child.sessions...)
 							}
 						}
+						if len(rows) == 0 {
+							if g.name != "" {
+								myui.Text(cp.NoSessionsYetHint).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(2, 10, 8, 10))
+							}
+							continue
+						}
 						for i, sess := range rows {
 							sKey := sess.Key()
 							h := a.hostByIDPeek(sess.HostID)
 							activeSubs := v.subs[sKey]
 							effState := sidebarRowStatus(sess, activeSubs, v.needsApproval[sKey])
+							title := displaySessionTitle(cp, sess.Title)
 							ws := a.workspaceFor(h.ID, sess.WorkspaceID)
 							wsLabel := ws.Name
 							if wsLabel == "" {
@@ -1187,7 +1220,7 @@ func (a *App) mobileHomeView() {
 								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer),
 							).Focusable().Role(myui.RoleButton).
-								Label(fmt.Sprintf("%s · %s · %s", sess.Title, sess.Provider, sessionStatusText(cp, effState))).
+								Label(fmt.Sprintf("%s · %s · %s", title, sess.Provider, sessionStatusText(cp, effState))).
 								OnClick(func() { a.selectSession(sess.Key(), true) }).
 								PopoverMenu(func(m *myui.Menu) {
 									styleActionMenu(m)
@@ -1223,7 +1256,7 @@ func (a *App) mobileHomeView() {
 										} else {
 											myui.Dynamic(func() {
 												if a.isUnread(sess) {
-													sidebarUnreadDot(lang, displaySessionTitle(cp, sess.Title))
+													sidebarUnreadDot(lang, title)
 												} else if a.hasDraft(sKey) {
 													sidebarDraftBadge(lang)
 												} else {
@@ -1237,7 +1270,7 @@ func (a *App) mobileHomeView() {
 								})
 
 								// Line 2: crisp session title
-								myui.Text(sess.Title).Style(s.FontSize(15.5), s.FontWeight(s.Medium), s.MaxLines(1))
+								myui.Text(title).Style(s.FontSize(15.5), s.FontWeight(s.Medium), s.MaxLines(1))
 
 								// Line 3: agent mark + git branch
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {

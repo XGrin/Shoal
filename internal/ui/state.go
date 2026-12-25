@@ -249,6 +249,7 @@ type App struct {
 	mobileInspector             *myui.Signal[bool]
 	mobileSettings              *myui.Signal[bool]
 	mobileShortcuts             *myui.Signal[bool]
+	mobileViewOptions           *myui.Signal[bool]
 	sidebarWidth                *myui.Signal[float32]
 	sidebarBack, sidebarForward []sidebarRoute
 	historyRevision             *myui.Signal[int]
@@ -459,6 +460,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		mobileInspector:           myui.NewSignal(false),
 		mobileSettings:            myui.NewSignal(false),
 		mobileShortcuts:           myui.NewSignal(false),
+		mobileViewOptions:         myui.NewSignal(false),
 		sidebarWidth:              myui.NewSignal(sidebarDefaultWidth),
 		inspectorWidth:            myui.NewSignal[float32](380),
 		panelListeners:            make(map[uint64]func(client.Event)),
