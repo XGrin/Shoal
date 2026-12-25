@@ -507,7 +507,7 @@ func menuChoice(label string, checked bool) func(myui.MenuItemContent) {
 }
 
 func styleActionMenu(m *myui.Menu) {
-	m.MaxWidth(230).Style(menuSurface(), s.Width(230)).ItemStyle(actionRowStyle())
+	m.MaxWidth(230).Style(menuSurface(), s.Width(230), popoverMotion()).ItemStyle(actionRowStyle())
 }
 
 func (a *App) openProjectReviews() {

@@ -47,6 +47,7 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 	shellRow := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill),
 		s.MinWidth(0), s.MinHeight(0),
+		viewFadeMotion(),
 	)
 	rowSize := shellRow.Size()
 	shellRow.Children(func() {
@@ -169,8 +170,12 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 				myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 					myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(32, 32)).Children(func() {
 						myui.Column().Style(s.Width(s.Fill), s.MaxWidth(620), s.Gap(20)).Children(func() {
-							myui.Dynamic(func() {
-								a.renderSettingsSection(a.settingsSection.Get(), false)
+							myui.DynamicOn(a.settingsSection.Get, func(sec int) {
+								myui.Column().Style(s.Width(s.Fill), s.Gap(20), viewFadeMotion()).Children(func() {
+									myui.Dynamic(func() {
+										a.renderSettingsSection(sec, false)
+									})
+								})
 							})
 						})
 					})
@@ -409,8 +414,7 @@ func (a *App) mobileSettingsContent() {
 		}
 		myui.Column().Style(
 			s.Width(s.Fill), s.Gap(14),
-			s.Enter(s.X(32), s.Opacity(0)),
-			myui.Animate(&myui.Transition{Animation: myui.Snappy}),
+			drilldownPageMotion(),
 		).OverlayShortcut(0, myui.KeyEscape, pop).Children(func() {
 			myui.Row().Style(
 				s.Width(s.Fill), s.Height(48), s.Align(s.Center), s.Gap(8),

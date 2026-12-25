@@ -1374,7 +1374,6 @@ func (a *App) displayRows() []*transcriptRow {
 		a.displayCacheRev.Get()
 	}
 	sess := a.activeSess.Get()
-	a.planDismissRev.Get()
 	autoCollapse := a.shellApp().appPrefs.Get().AutoCollapseSteps
 	hasMore := a.hasMoreItems.Get()
 	rows := a.rows.Peek()

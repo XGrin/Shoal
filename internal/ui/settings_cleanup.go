@@ -415,13 +415,7 @@ func (a *App) settingsWorktreesSection() {
 					).Focusable().Role(myui.RoleButton).Label(func() string { return cleanupAdvanced[a.lang.Get()] }).
 						OnClick(func() { advancedOpen.Set(!advancedOpen.Peek()) })
 					advBtn.Children(func() {
-						myui.Dynamic(func() {
-							ic := icChevRight
-							if advancedOpen.Get() {
-								ic = icChevDown
-							}
-							glyph(ic, 12, colTextSecondary)
-						})
+						foldChevron(advancedOpen.Get, 12, colTextSecondary)
 						myui.Text(func() string { return cleanupAdvanced[a.lang.Get()] }).Style(
 							s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
 						)
@@ -431,6 +425,7 @@ func (a *App) settingsWorktreesSection() {
 						myui.Column().Style(
 							s.Width(s.Fill),
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+							collapseRevealMotion(),
 						).Children(func() {
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),

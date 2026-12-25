@@ -67,7 +67,7 @@ func noUntrackedReads(t *testing.T, tt *myui.Tester) {
 
 // viewerPicture waits for the viewer to show the picture named name, its title
 // reading dims and its position pos in its group when it has one, and returns
-// the picture's box as it shows.
+// the picture's box once the viewer's enter transition has settled.
 func viewerPicture(t *testing.T, tt *myui.Tester, name, dims, pos string) myui.Rect {
 	t.Helper()
 	var info myui.AccessInfo
@@ -79,6 +79,13 @@ func viewerPicture(t *testing.T, tt *myui.Tester, name, dims, pos string) myui.R
 		info, ok = tt.AccessByRole(myui.RoleImage, name)
 		return ok && info.Bounds.W > 0
 	})
+	if tt.Animating() {
+		tt.Advance(250 * time.Millisecond)
+		settleFrames(tt)
+		if settled, ok := tt.AccessByRole(myui.RoleImage, name); ok {
+			info = settled
+		}
+	}
 	return info.Bounds
 }
 

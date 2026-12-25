@@ -398,6 +398,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 			panel.Style(
 				s.Width(func() float32 { return min(float32(440), anchor.Size().Get().Width) }),
 				pickerSurface(),
+				popoverMotionFor(myui.SideTop),
 			)
 			panel.KeepFocus().OnScroll(func(e myui.ScrollEvent) bool {
 				items := myui.Untrack(choices)

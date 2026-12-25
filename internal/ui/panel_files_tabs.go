@@ -182,7 +182,7 @@ func (p *workspacePanel) renderFileTabBar(
 									return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Shrink(1), s.Y(-0.5))
 								}))
 								p.renderFileTabStatus(tab, false)
-								myui.Row().Style(s.Dynamic(func() s.Attr {
+								myui.Row().Style(hoverFadeMotion(), s.Dynamic(func() s.Attr {
 									op := float32(0)
 									if hovered.Get() || isActive() || ctx.Preferences().NoHover {
 										op = 1

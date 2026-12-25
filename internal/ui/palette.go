@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
@@ -70,12 +69,12 @@ func (a *App) paletteOverlay() {
 			return
 		}
 		myui.DialogBase(a.paletteOpen, func(backdrop, panel myui.Element) {
+			panel.Style(dialogMotion())
 			myui.DynamicOn(a.paletteMode.Get, func(mode int) {
 				project := mode == 1
 				width, top := float32(580), float32(68)
 				if project {
 					width, top = 640, 88
-					panel.Style(s.Enter(s.Opacity(0), s.Scale(.97)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond, Ease: func(t float32) float32 { u := 1 - t; return 1 - u*u*u*u }}}))
 				}
 				size := myui.Current().Size()
 				backdrop.Style(

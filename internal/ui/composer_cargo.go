@@ -133,6 +133,8 @@ type composerState struct {
 	editingQuoteAutoFocus bool
 	files                 *myui.Signal[[]protocol.Attachment]
 	filePaths             []string
+	fileIDs               []uint64
+	nextFileID            uint64
 	saved                 map[client.SessionKey][]protocol.Attachment
 	savedPaths            map[client.SessionKey][]string
 	savedText             map[client.SessionKey]string
@@ -370,9 +372,41 @@ func (c *composerState) currentFilePaths() []string {
 	return make([]string, len(files))
 }
 
+const fallbackFileIDBit uint64 = 1 << 63
+
+// currentFileIDs returns stable attachment IDs without mutating composerState so it is safe to call
+// from reactive memos and views. Tests that bypass setFiles/appendFiles via files.Set still get
+// distinct non-colliding fallback IDs.
+func (c *composerState) currentFileIDs(files []protocol.Attachment) []uint64 {
+	if len(files) == 0 {
+		return nil
+	}
+	if len(c.fileIDs) == len(files) {
+		return slices.Clone(c.fileIDs)
+	}
+	ids := make([]uint64, len(files))
+	for i := range ids {
+		ids[i] = fallbackFileIDBit | uint64(i)
+	}
+	return ids
+}
+
+func (c *composerState) allocFileIDs(n int) []uint64 {
+	if n <= 0 {
+		return nil
+	}
+	ids := make([]uint64, n)
+	for i := range ids {
+		c.nextFileID++
+		ids[i] = c.nextFileID
+	}
+	return ids
+}
+
 func (c *composerState) setFiles(files []protocol.Attachment, paths []string) {
 	if len(files) == 0 {
 		c.filePaths = nil
+		c.fileIDs = nil
 		c.files.Set(nil)
 		return
 	}
@@ -381,6 +415,7 @@ func (c *composerState) setFiles(files []protocol.Attachment, paths []string) {
 	} else {
 		c.filePaths = make([]string, len(files))
 	}
+	c.fileIDs = c.allocFileIDs(len(files))
 	c.files.Set(files)
 }
 
@@ -390,6 +425,12 @@ func (c *composerState) appendFiles(added []protocol.Attachment, paths []string)
 	}
 	curFiles := c.files.Peek()
 	curPaths := c.currentFilePaths()
+	curIDs := c.fileIDs
+	if len(curIDs) != len(curFiles) {
+		curIDs = c.allocFileIDs(len(curFiles))
+	} else {
+		curIDs = slices.Clone(curIDs)
+	}
 	nextFiles := append(slices.Clone(curFiles), added...)
 	if err := protocol.ValidateAttachments(nextFiles); err != nil {
 		return err
@@ -399,6 +440,7 @@ func (c *composerState) appendFiles(added []protocol.Attachment, paths []string)
 		copy(addedPaths, paths)
 	}
 	c.filePaths = append(curPaths, addedPaths...)
+	c.fileIDs = append(curIDs, c.allocFileIDs(len(added))...)
 	c.files.Set(nextFiles)
 	return nil
 }
@@ -409,8 +451,23 @@ func (c *composerState) removeFileAt(i int) {
 		return
 	}
 	paths := c.currentFilePaths()
+	ids := c.fileIDs
+	if len(ids) != len(files) {
+		ids = c.allocFileIDs(len(files))
+	} else {
+		ids = slices.Clone(ids)
+	}
 	c.filePaths = slices.Delete(paths, i, i+1)
+	c.fileIDs = slices.Delete(ids, i, i+1)
 	c.files.Set(slices.Delete(slices.Clone(files), i, i+1))
+}
+
+func (c *composerState) removeFileByID(id uint64) {
+	files := c.files.Peek()
+	ids := c.currentFileIDs(files)
+	if idx := slices.Index(ids, id); idx >= 0 {
+		c.removeFileAt(idx)
+	}
 }
 
 func (c *composerState) appendSavedFiles(key client.SessionKey, added []protocol.Attachment, paths []string) error {
@@ -1102,39 +1159,59 @@ func (c *composerState) cachedThumb(data []byte, maxSide int) *myui.Bitmap {
 	return bm
 }
 
+type cargoEntry struct {
+	id   uint64
+	file protocol.Attachment
+}
+
 func (a *App) cargoView() {
-	myui.Dynamic(func() {
+	entries := myui.NewMemoFunc(func() []cargoEntry {
 		files := a.compose.files.Get()
-		lang := a.lang.Get()
 		if len(files) == 0 {
-			return
+			return nil
 		}
-		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(94)).Children(func() {
+		ids := a.compose.currentFileIDs(files)
+		out := make([]cargoEntry, len(files))
+		for i, f := range files {
+			out[i] = cargoEntry{id: ids[i], file: f}
+		}
+		return out
+	}, nil)
+	viewerItems := func() []viewerItem {
+		files := a.compose.files.Peek()
+		ids := a.compose.currentFileIDs(files)
+		var items []viewerItem
+		for i, f := range files {
+			if isPicture(f) {
+				items = append(items, attachmentViewerItem(f, strconv.FormatUint(ids[i], 10)))
+			}
+		}
+		return items
+	}
+	myui.Show(func() bool { return len(entries.Get()) > 0 }, func() {
+		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(94), dockRevealMotion()).Children(func() {
 			myui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
-				// The viewer moves among the composer's pictures, each known by its
-				// place among them.
-				var items []viewerItem
-				position := make([]int, len(files))
-				for i, f := range files {
-					if isPicture(f) {
-						position[i] = len(items)
-						items = append(items, attachmentViewerItem(f, strconv.Itoa(position[i])))
-					}
-				}
-				for i, f := range files {
-					remove := func() { a.compose.removeFileAt(i) }
-					label := [2]string{"移除 ", "Remove "}[lang] + f.Name
+				myui.For(entries.Get, func(e cargoEntry) uint64 { return e.id }, func(e cargoEntry) {
+					id := e.id
+					f := e.file
+					remove := func() { a.compose.removeFileByID(id) }
+					label := func() string { return [2]string{"移除 ", "Remove "}[a.lang.Get()] + f.Name }
+					tip := func() string { return [2]string{"移除", "Remove"}[a.lang.Get()] }
 					if isPicture(f) {
 						if bm := a.compose.cachedThumb(f.Data, 0); bm != nil {
-							myui.Box().Style(s.Width(56), s.Height(40), s.Position(s.Relative), s.Enter(s.Scale(.9), s.Opacity(0)), chatMotion).Children(func() {
-								a.pictureTile(bm, f, 56, 40, items, strconv.Itoa(position[i]))
-								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm)).Tooltip([2]string{"移除", "Remove"}[lang])
+							myui.Box().Style(s.Width(56), s.Height(40), s.Position(s.Relative), chipMotion()).Children(func() {
+								a.pictureTile(bm, f, 56, 40, viewerItems, strconv.FormatUint(id, 10))
+								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm)).Tooltip(tip)
 							})
-							continue
+							return
 						}
 					}
-					attachmentChip(f.Name, chipComposer, lang, remove)
-				}
+					myui.Box().Style(chipMotion()).Children(func() {
+						myui.DynamicOn(a.lang.Get, func(lang Lang) {
+							attachmentChip(f.Name, chipComposer, lang, remove)
+						})
+					})
+				})
 			})
 		})
 	})
@@ -1431,7 +1508,7 @@ func (a *App) queueView() {
 		return slices.Clone(a.compose.queues[key])
 	}, nil)
 	myui.Show(func() bool { return len(queueItems.Get()) > 0 }, func() {
-		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(rheaRadiusPopover), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colPaneShadow)).Children(func() {
+		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(112), s.Radius(rheaRadiusPopover), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.Shadow(colPaneShadow), dockRevealMotion()).Children(func() {
 			myui.For(queueItems.Get, func(m queuedMessage) uint64 { return m.id }, func(m queuedMessage) {
 				id := m.id
 				findIdx := func() (client.SessionKey, []queuedMessage, int) {
@@ -1440,7 +1517,7 @@ func (a *App) queueView() {
 					idx := slices.IndexFunc(q, func(x queuedMessage) bool { return x.id == id })
 					return key, q, idx
 				}
-				myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(3, 9), s.Gap(4)).Children(func() {
+				myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(3, 9), s.Gap(4), queueItemMotion()).Children(func() {
 					myui.Text(func() string {
 						key := a.activeKey.Get()
 						a.compose.revision.Get()

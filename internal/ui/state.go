@@ -205,8 +205,6 @@ type App struct {
 	modelSearchQuery     *myui.Signal[string]
 	composerEl           *myui.TextAreaElement
 	pendingComposerFocus bool
-	planDismissed        map[client.SessionKey]string
-	planDismissRev       *myui.Signal[int]
 
 	// Command palette & settings search
 	paletteOpen    *myui.Signal[bool]
@@ -390,8 +388,6 @@ func newConversationState(c client.Client, opts Options) *App {
 		find:                      newTranscriptFindUI(),
 		quote:                     newTranscriptQuoteUI(),
 		hosts:                     myui.NewSignalFunc[[]client.Host](nil, nil),
-		planDismissed:             make(map[client.SessionKey]string),
-		planDismissRev:            myui.NewSignal(0),
 		worktreeSetupDismissed:    make(map[client.SessionKey]string),
 		worktreeSetupDismissRev:   myui.NewSignal(0),
 		hostFilter:                myui.NewSignal(""),

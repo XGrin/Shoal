@@ -428,337 +428,367 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 	}
 
 	myui.Show(visible, func() {
-		myui.Dynamic(func() {
-			a.worktreeSetupDismissRev.Get()
-			sess := a.activeSess.Get()
-			st := sess.WorktreeSetup
-			if st == nil || a.isWorktreeSetupDismissed(sess.Key(), st) {
-				return
-			}
-			lang := a.lang.Get()
-			cp := a.str()
-			mobile := mode == layoutMobile
-			isRunning := st.Status == protocol.WorktreeSetupRunning
-			isFailed := st.Status == protocol.WorktreeSetupFailed
-			isDone := st.Status == protocol.WorktreeSetupDone
-			isSkipped := st.Status == protocol.WorktreeSetupSkipped
-			isTerminal := isDone || isSkipped
-			offline := a.chatTargetHost().ConnState != client.ConnConnected
-			_, hasMgr := a.client.(client.WorktreeSetupManager)
-			busyAct := busyAction.Get()
-			busy := busyAct != ""
-			isOpen := expanded.Get()
-
-			borderCol := colHairlineFirm
-			if isFailed {
-				borderCol = s.Palette.Danger.Alpha(0.32)
-			}
-
-			headerTitle := wtSetupPreparingTitle[lang]
-			switch st.Status {
-			case protocol.WorktreeSetupDone:
-				headerTitle = wtSetupReadyTitle[lang]
-			case protocol.WorktreeSetupFailed:
-				headerTitle = wtSetupFailedTitle[lang]
-			case protocol.WorktreeSetupSkipped:
-				headerTitle = wtSetupSkippedTitle[lang]
-			}
-
-			branchName := st.Branch
-			if branchName == "" {
-				branchName = sess.Branch
-			}
-
+		myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+			// Keep the card shell, header controls, and expanded Show wrapper outside Dynamic so
+			// streaming setup progress or unrelated session summaries never replay Enter/Exit.
 			myui.Column().Style(
 				s.Width(s.Fill), s.Radius(rheaRadiusPane), s.Overflow(s.Clip),
 				s.Background(colComposerBg),
-				s.BorderWidth(1), s.BorderColor(borderCol),
+				s.BorderWidth(1),
+				s.Dynamic(func() s.Attr {
+					if st := a.activeSess.Get().WorktreeSetup; st != nil && st.Status == protocol.WorktreeSetupFailed {
+						return s.BorderColor(s.Palette.Danger.Alpha(0.32))
+					}
+					return s.BorderColor(colHairlineFirm)
+				}),
 				s.Shadow(colComposerLift),
 			).Children(func() {
 				// Card header row
-				headerPadY := float32(10)
-				if !isOpen {
-					headerPadY = 8
-				}
 				myui.Row().Style(
 					s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-					s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(headerPadY, 14),
+					s.Justify(s.SpaceBetween), s.Gap(8),
+					s.Dynamic(func() s.Attr {
+						if expanded.Get() {
+							return s.Padding(10, 14)
+						}
+						return s.Padding(8, 14)
+					}),
 				).Children(func() {
 					// Left clickable toggle area
+					toggleLabel := func() string { return wtSetupToggleDetailHint[a.lang.Get()] }
 					toggleRow := myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
 						s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(wtSetupToggleDetailHint[lang]).OnClick(func() {
+					).Focusable().Role(myui.RoleButton).Label(toggleLabel).OnClick(func() {
 						expanded.Set(!expanded.Peek())
 					})
 					toggleRow.Children(func() {
-						switch st.Status {
-						case protocol.WorktreeSetupRunning:
-							thinkingSpinnerSized(14)
-						case protocol.WorktreeSetupDone:
-							glyph(icStatusDone, 15, s.Palette.Success)
-						case protocol.WorktreeSetupFailed:
-							glyph(icStatusFailed, 15, s.Palette.Danger)
-						default:
-							glyph(icClock, 14, colTextSecondary)
-						}
-						myui.Text(headerTitle).Style(
-							s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
-							s.MaxLines(1), s.MinWidth(0),
-						)
-						if branchName != "" && !isFailed && !mobile {
-							rheaPillBadge(branchName, nil, colTextSecondary, colSurfaceSubtle, colHairline)
-						}
+						myui.Dynamic(func() {
+							sess := a.activeSess.Get()
+							st := sess.WorktreeSetup
+							if st == nil {
+								return
+							}
+							lang := a.lang.Get()
+							mobile := mode == layoutMobile
+							isFailed := st.Status == protocol.WorktreeSetupFailed
+
+							headerTitle := wtSetupPreparingTitle[lang]
+							switch st.Status {
+							case protocol.WorktreeSetupDone:
+								headerTitle = wtSetupReadyTitle[lang]
+							case protocol.WorktreeSetupFailed:
+								headerTitle = wtSetupFailedTitle[lang]
+							case protocol.WorktreeSetupSkipped:
+								headerTitle = wtSetupSkippedTitle[lang]
+							}
+
+							branchName := st.Branch
+							if branchName == "" {
+								branchName = sess.Branch
+							}
+
+							switch st.Status {
+							case protocol.WorktreeSetupRunning:
+								thinkingSpinnerSized(14)
+							case protocol.WorktreeSetupDone:
+								glyph(icStatusDone, 15, s.Palette.Success)
+							case protocol.WorktreeSetupFailed:
+								glyph(icStatusFailed, 15, s.Palette.Danger)
+							default:
+								glyph(icClock, 14, colTextSecondary)
+							}
+							myui.Text(headerTitle).Style(
+								s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+								s.MaxLines(1), s.MinWidth(0),
+							)
+							if branchName != "" && !isFailed && !mobile {
+								rheaPillBadge(branchName, nil, colTextSecondary, colSurfaceSubtle, colHairline)
+							}
+						})
 					})
 
 					// Right badges & controls
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-						if isFailed && st.ExitCode != nil {
-							rheaPillBadge(
-								fmt.Sprintf(wtSetupExitCodeFmt[lang], *st.ExitCode),
-								nil, s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.28),
-							)
-						} else if !isFailed {
-							elapsedFn := func() string {
-								now := tick.Get()
-								return formatWorktreeSetupElapsed(st, now)
+						myui.Dynamic(func() {
+							st := a.activeSess.Get().WorktreeSetup
+							if st == nil {
+								return
 							}
-							myui.Text(elapsedFn).Style(
-								s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true),
-							)
-						}
-						chev := icChevDown
-						if isOpen {
-							chev = icChevUp
-						}
-						iconBtn(chev, wtSetupToggleDetailHint[lang], func() {
-							expanded.Set(!expanded.Peek())
-						}).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
-						if isTerminal {
-							iconBtn(icClose, wtSetupDismissHint[lang], func() {
-								a.dismissWorktreeSetup(sess.Key(), st)
-							}).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
-						}
-					})
-				})
-
-				if !isOpen {
-					return
-				}
-
-				// Steps section
-				myui.Column().Style(
-					s.Width(s.Fill),
-					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-				).Children(func() {
-					for i, step := range st.Steps {
-						step := step
-						bw := float32(0)
-						if i < len(st.Steps)-1 {
-							bw = 1
-						}
-						rowBg := s.Transparent
-						if step.Status == protocol.WorktreeStepRunning {
-							rowBg = colSurfaceSubtle.Alpha(0.55)
-						}
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-							s.Justify(s.SpaceBetween), s.Gap(10), s.Padding(8, 14),
-							s.Background(rowBg),
-							s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-						).Children(func() {
-							myui.Row().Style(
-								s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-								s.Grow(1), s.MinWidth(0), s.Wrap(false),
-							).Children(func() {
-								worktreeSetupStepIcon(step.Status)
-								labelStyle := s.Of(
-									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-									s.MaxLines(1), s.MinWidth(0),
+							lang := a.lang.Get()
+							isFailed := st.Status == protocol.WorktreeSetupFailed
+							if isFailed && st.ExitCode != nil {
+								rheaPillBadge(
+									fmt.Sprintf(wtSetupExitCodeFmt[lang], *st.ExitCode),
+									nil, s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.28),
 								)
-								if step.Kind == protocol.WorktreeStepCommand && step.Command != "" {
-									labelStyle = s.Of(labelStyle, s.NoShrink(true))
+							} else if !isFailed {
+								elapsedFn := func() string {
+									now := tick.Get()
+									return formatWorktreeSetupElapsed(st, now)
 								}
-								myui.Text(worktreeSetupStepLabel(step, mobile, lang)).Style(labelStyle)
-								if step.Kind == protocol.WorktreeStepCommand && step.Command != "" {
-									cmdMaxW := float32(240)
-									if mobile {
-										cmdMaxW = 140
-									}
-									myui.Row().Style(
-										s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
-										s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-										s.MinWidth(0), s.Shrink(1), s.MaxWidth(cmdMaxW), s.Overflow(s.Clip),
-									).Children(func() {
-										myui.Text(step.Command).TooltipTruncated().Style(
-											s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
-											s.MaxLines(1), s.MinWidth(0),
-										)
-									})
-								}
-							})
-							meta := worktreeSetupStepMeta(step, st, mobile, lang)
-							if meta != "" {
-								myui.Text(meta).Style(
-									s.FontSize(11.5), s.TextColor(colTextSecondary),
-									s.MaxLines(1), s.NoShrink(true),
+								myui.Text(elapsedFn).Style(
+									s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true),
 								)
 							}
 						})
-					}
+						toggleBtn := iconButtonBase(toggleLabel, func() {
+							expanded.Set(!expanded.Peek())
+						}).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+						toggleBtn.Children(func() {
+							foldChevronDown(expanded.Get, 14, colBarInk)
+						})
+						myui.Dynamic(func() {
+							sess := a.activeSess.Get()
+							st := sess.WorktreeSetup
+							if st == nil {
+								return
+							}
+							if st.Status == protocol.WorktreeSetupDone || st.Status == protocol.WorktreeSetupSkipped {
+								lang := a.lang.Get()
+								iconBtn(icClose, wtSetupDismissHint[lang], func() {
+									a.dismissWorktreeSetup(sess.Key(), st)
+								}).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+							}
+						})
+					})
 				})
 
-				// Inline error summary bar + streaming/captured log box
-				logText := strings.TrimRight(st.Output, "\r\n")
-				errText := strings.TrimSpace(st.Error)
-				copyText := worktreeSetupCopyText(st)
-				showErrBar := isFailed && errText != ""
-				if showErrBar || logText != "" {
-					myui.Column().Style(
-						s.Width(s.Fill), s.Padding(8, 14, 10, 14), s.Gap(8),
-					).Children(func() {
-						if showErrBar {
-							myui.Row().Style(
-								s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-								s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(8, 12),
-								s.Radius(rheaRadiusField), s.Background(colDangerWash),
-								s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.28)),
-							).Children(func() {
-								myui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-									s.Grow(1), s.MinWidth(0),
-								).Children(func() {
-									glyph(icAlert, 15, s.Palette.Danger)
-									myui.Text(errText).Selectable().Style(
-										s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium),
-										s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0),
-									)
-								})
-								if logText == "" {
-									copyIconBtn(
-										func() string { return wtSetupCopyLogHint[a.lang.Get()] },
-										func() string { return cp.Copied },
-										func() string { return copyText },
-									).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
-								}
-							})
-						}
-						if logText != "" {
+				myui.Show(expanded.Get, func() {
+					myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+						myui.Dynamic(func() {
+							a.worktreeSetupDismissRev.Get()
+							sess := a.activeSess.Get()
+							st := sess.WorktreeSetup
+							if st == nil || a.isWorktreeSetupDismissed(sess.Key(), st) {
+								return
+							}
+							lang := a.lang.Get()
+							cp := a.str()
+							mobile := mode == layoutMobile
+							isRunning := st.Status == protocol.WorktreeSetupRunning
+							isFailed := st.Status == protocol.WorktreeSetupFailed
+							offline := a.chatTargetHost().ConnState != client.ConnConnected
+							_, hasMgr := a.client.(client.WorktreeSetupManager)
+							busyAct := busyAction.Get()
+							busy := busyAct != ""
+
+							// Steps section
 							myui.Column().Style(
-								s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+								s.Width(s.Fill),
+								s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 							).Children(func() {
-								if st.OutputTruncated {
+								for i, step := range st.Steps {
+									step := step
+									bw := float32(0)
+									if i < len(st.Steps)-1 {
+										bw = 1
+									}
+									rowBg := s.Transparent
+									if step.Status == protocol.WorktreeStepRunning {
+										rowBg = colSurfaceSubtle.Alpha(0.55)
+									}
 									myui.Row().Style(
 										s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-										s.Padding(5, 12),
-										s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+										s.Justify(s.SpaceBetween), s.Gap(10), s.Padding(8, 14),
+										s.Background(rowBg),
+										s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 									).Children(func() {
-										myui.Text(wtSetupOutputTruncated[lang]).Style(
-											s.FontSize(11), s.TextColor(colTextTertiary), s.Grow(1), s.MinWidth(0),
-										)
+										myui.Row().Style(
+											s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+											s.Grow(1), s.MinWidth(0), s.Wrap(false),
+										).Children(func() {
+											worktreeSetupStepIcon(step.Status)
+											labelStyle := s.Of(
+												s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+												s.MaxLines(1), s.MinWidth(0),
+											)
+											if step.Kind == protocol.WorktreeStepCommand && step.Command != "" {
+												labelStyle = s.Of(labelStyle, s.NoShrink(true))
+											}
+											myui.Text(worktreeSetupStepLabel(step, mobile, lang)).Style(labelStyle)
+											if step.Kind == protocol.WorktreeStepCommand && step.Command != "" {
+												cmdMaxW := float32(240)
+												if mobile {
+													cmdMaxW = 140
+												}
+												myui.Row().Style(
+													s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
+													s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+													s.MinWidth(0), s.Shrink(1), s.MaxWidth(cmdMaxW), s.Overflow(s.Clip),
+												).Children(func() {
+													myui.Text(step.Command).TooltipTruncated().Style(
+														s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
+														s.MaxLines(1), s.MinWidth(0),
+													)
+												})
+											}
+										})
+										meta := worktreeSetupStepMeta(step, st, mobile, lang)
+										if meta != "" {
+											myui.Text(meta).Style(
+												s.FontSize(11.5), s.TextColor(colTextSecondary),
+												s.MaxLines(1), s.NoShrink(true),
+											)
+										}
 									})
 								}
-								myui.Box().Style(s.Width(s.Fill)).Children(func() {
-									myui.ScrollView().TrackScroll(logScroll).Style(
-										s.Width(s.Fill), s.MaxHeight(132), s.Padding(10, 38, 10, 12),
-									).Children(func() {
-										myui.Text(logText).Selectable().Style(
-											s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.45),
-											s.TextColor(colTextSecondary),
-										)
-									})
-									myui.Row().Style(
-										s.Position(s.Absolute), s.Top(6), s.Right(6),
-									).Children(func() {
-										copyIconBtn(
-											func() string { return wtSetupCopyLogHint[a.lang.Get()] },
-											func() string { return cp.Copied },
-											func() string { return copyText },
-										).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
-									})
-								})
 							})
-						}
-					})
-				}
 
-				// Footer / recovery actions
-				skipLabel := wtSetupSkipBtn[lang]
-				if busyAct == "skip" {
-					skipLabel = wtSetupSkippingBtn[lang]
-				}
-				retryLabel := wtSetupRetryBtn[lang]
-				if busyAct == "retry" {
-					retryLabel = wtSetupRetryingBtn[lang]
-				}
-				if isRunning {
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-						s.Justify(s.SpaceBetween), s.Gap(10), s.Padding(9, 14), s.Wrap(true),
-						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-					).Children(func() {
-						if st.WaitForSetup {
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
-								glyph(icClock, 13, colTextSecondary)
-								myui.Text(wtSetupWaitHint[lang]).Style(
-									s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(0), s.Grow(1),
-								)
-							})
-						} else {
-							myui.Box().Style(s.Grow(1))
-						}
-						if hasMgr {
-							worktreeSetupActionBtn(skipLabel, pickerDimension(28, 36), false, busyAct == "skip", func() {
-								runAction(false)
-							}).Disabled(busy || offline)
-						}
-					})
-				} else if isFailed {
-					myui.Column().Style(
-						s.Width(s.Fill), s.Gap(10), s.Padding(10, 14, 12, 14),
-						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-					).Children(func() {
-						myui.Text(wtSetupFailedHint[lang]).Style(
-							s.FontSize(12), s.TextColor(colTextSecondary),
-						)
-						if hasMgr {
-							btnH := pickerDimension(30, 44)
-							settingsBtn := func(grow bool) {
-								b, fg := actionButtonBase(wtSetupOpenSettingsBtn[lang], btnH, false, openProjectSettings)
-								if grow {
-									b.Style(s.Width(s.Fill))
-								}
-								actionBtnChildren(b, fg, wtSetupOpenSettingsBtn[lang], func() {
-									glyph(icSettings, 13, colTextSecondary)
+							// Inline error summary bar + streaming/captured log box
+							logText := strings.TrimRight(st.Output, "\r\n")
+							errText := strings.TrimSpace(st.Error)
+							copyText := worktreeSetupCopyText(st)
+							showErrBar := isFailed && errText != ""
+							if showErrBar || logText != "" {
+								myui.Column().Style(
+									s.Width(s.Fill), s.Padding(8, 14, 10, 14), s.Gap(8),
+								).Children(func() {
+									if showErrBar {
+										myui.Row().Style(
+											s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+											s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(8, 12),
+											s.Radius(rheaRadiusField), s.Background(colDangerWash),
+											s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.28)),
+										).Children(func() {
+											myui.Row().Style(
+												s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+												s.Grow(1), s.MinWidth(0),
+											).Children(func() {
+												glyph(icAlert, 15, s.Palette.Danger)
+												myui.Text(errText).Selectable().Style(
+													s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium),
+													s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0),
+												)
+											})
+											if logText == "" {
+												copyIconBtn(
+													func() string { return wtSetupCopyLogHint[a.lang.Get()] },
+													func() string { return cp.Copied },
+													func() string { return copyText },
+												).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+											}
+										})
+									}
+									if logText != "" {
+										myui.Column().Style(
+											s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
+											s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+										).Children(func() {
+											if st.OutputTruncated {
+												myui.Row().Style(
+													s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+													s.Padding(5, 12),
+													s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+												).Children(func() {
+													myui.Text(wtSetupOutputTruncated[lang]).Style(
+														s.FontSize(11), s.TextColor(colTextTertiary), s.Grow(1), s.MinWidth(0),
+													)
+												})
+											}
+											myui.Box().Style(s.Width(s.Fill)).Children(func() {
+												myui.ScrollView().TrackScroll(logScroll).Style(
+													s.Width(s.Fill), s.MaxHeight(132), s.Padding(10, 38, 10, 12),
+												).Children(func() {
+													myui.Text(logText).Selectable().Style(
+														s.Font("monospace"), s.FontSize(11.5), s.LineHeight(1.45),
+														s.TextColor(colTextSecondary),
+													)
+												})
+												myui.Row().Style(
+													s.Position(s.Absolute), s.Top(6), s.Right(6),
+												).Children(func() {
+													copyIconBtn(
+														func() string { return wtSetupCopyLogHint[a.lang.Get()] },
+														func() string { return cp.Copied },
+														func() string { return copyText },
+													).Style(s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap))
+												})
+											})
+										})
+									}
 								})
 							}
-							if mobile {
-								myui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-									settingsBtn(true)
-									myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
-										worktreeSetupActionBtn(skipLabel, btnH, false, busyAct == "skip", func() {
+
+							// Footer / recovery actions
+							skipLabel := wtSetupSkipBtn[lang]
+							if busyAct == "skip" {
+								skipLabel = wtSetupSkippingBtn[lang]
+							}
+							retryLabel := wtSetupRetryBtn[lang]
+							if busyAct == "retry" {
+								retryLabel = wtSetupRetryingBtn[lang]
+							}
+							if isRunning {
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+									s.Justify(s.SpaceBetween), s.Gap(10), s.Padding(9, 14), s.Wrap(true),
+									s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+								).Children(func() {
+									if st.WaitForSetup {
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
+											glyph(icClock, 13, colTextSecondary)
+											myui.Text(wtSetupWaitHint[lang]).Style(
+												s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(0), s.Grow(1),
+											)
+										})
+									} else {
+										myui.Box().Style(s.Grow(1))
+									}
+									if hasMgr {
+										worktreeSetupActionBtn(skipLabel, pickerDimension(28, 36), false, busyAct == "skip", func() {
 											runAction(false)
-										}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
-										worktreeSetupActionBtn(retryLabel, btnH, true, busyAct == "retry", func() {
-											runAction(true)
-										}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
-									})
+										}).Disabled(busy || offline)
+									}
 								})
-							} else {
-								myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Wrap(true)).Children(func() {
-									settingsBtn(false)
-									worktreeSetupActionBtn(skipLabel, btnH, false, busyAct == "skip", func() {
-										runAction(false)
-									}).Disabled(busy || offline)
-									worktreeSetupActionBtn(retryLabel, btnH, true, busyAct == "retry", func() {
-										runAction(true)
-									}).Disabled(busy || offline)
+							} else if isFailed {
+								myui.Column().Style(
+									s.Width(s.Fill), s.Gap(10), s.Padding(10, 14, 12, 14),
+									s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+								).Children(func() {
+									myui.Text(wtSetupFailedHint[lang]).Style(
+										s.FontSize(12), s.TextColor(colTextSecondary),
+									)
+									if hasMgr {
+										btnH := pickerDimension(30, 44)
+										settingsBtn := func(grow bool) {
+											b, fg := actionButtonBase(wtSetupOpenSettingsBtn[lang], btnH, false, openProjectSettings)
+											if grow {
+												b.Style(s.Width(s.Fill))
+											}
+											actionBtnChildren(b, fg, wtSetupOpenSettingsBtn[lang], func() {
+												glyph(icSettings, 13, colTextSecondary)
+											})
+										}
+										if mobile {
+											myui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+												settingsBtn(true)
+												myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
+													worktreeSetupActionBtn(skipLabel, btnH, false, busyAct == "skip", func() {
+														runAction(false)
+													}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
+													worktreeSetupActionBtn(retryLabel, btnH, true, busyAct == "retry", func() {
+														runAction(true)
+													}).Style(s.Grow(1), s.MinWidth(0)).Disabled(busy || offline)
+												})
+											})
+										} else {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Wrap(true)).Children(func() {
+												settingsBtn(false)
+												worktreeSetupActionBtn(skipLabel, btnH, false, busyAct == "skip", func() {
+													runAction(false)
+												}).Disabled(busy || offline)
+												worktreeSetupActionBtn(retryLabel, btnH, true, busyAct == "retry", func() {
+													runAction(true)
+												}).Disabled(busy || offline)
+											})
+										}
+									}
 								})
 							}
-						}
+						})
 					})
-				}
+				})
 			})
 		})
 	})

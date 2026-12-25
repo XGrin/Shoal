@@ -410,6 +410,9 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 					viewErr.Set("")
 					diffErr.Set("")
 					patch.Set(nil)
+					if pr && page.Peek() == 1 {
+						d.pendingDiff = true
+					}
 					item.Set(r.GitHub)
 					if r.GitHub != nil {
 						if r.GitHub.TimelineError == "" {
@@ -450,6 +453,12 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 		}
 	})
 	summaryScroll, activityScroll := myui.NewScrollState(), myui.NewScrollState()
+	ensureMarkdown := func() *markdown.Options {
+		if d.md == nil {
+			d.md, d.cancelImages = githubMarkdown(&p.mdOpts, p.App.openWebLink)
+		}
+		return d.md
+	}
 	myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 		myui.Dynamic(func() {
 			v := item.Get()
@@ -508,79 +517,121 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 					})
 				}
 			})
-			myui.Show(busy.Get, func() { loadingMessage(p.tr("正在加载…", "Loading…")) })
-			if v == nil {
-				myui.Dynamic(func() {
-					if busy.Get() {
-						return
+		})
+		myui.Show(busy.Get, func() { loadingMessage(p.tr("正在加载…", "Loading…")) })
+		myui.Show(func() bool { return item.Get() == nil }, func() {
+			myui.Dynamic(func() {
+				if busy.Get() {
+					return
+				}
+				if errMsg := viewErr.Get(); errMsg != "" {
+					title := p.tr("无法加载 Issue", "Couldn't load issue")
+					if pr {
+						title = p.tr("无法加载 Pull Request", "Couldn't load pull request")
 					}
-					if errMsg := viewErr.Get(); errMsg != "" {
-						title := p.tr("无法加载 Issue", "Couldn't load issue")
-						if pr {
-							title = p.tr("无法加载 Pull Request", "Couldn't load pull request")
-						}
-						panelErrorState(title, errMsg, p.tr("重试", "Retry"), busy.Get, func() { request("view", "") })
-					}
-				})
-				return
-			}
-			if d.md == nil {
-				d.md, d.cancelImages = githubMarkdown(&p.mdOpts, p.App.openWebLink)
-			}
-			md := d.md
-			rows := p.githubActivityRows(v)
+					panelErrorState(title, errMsg, p.tr("重试", "Retry"), busy.Get, func() { request("view", "") })
+				}
+			})
+		})
+
+		// Keep collapsible sections outside item.Get() Dynamics so refreshing a PR/Issue
+		// preserves disclosure state and never replays collapseRevealMotion.
+		myui.Show(func() bool { return item.Get() != nil }, func() {
 			comment := func() {
 				githubSection(p.tr("发表评论", "Write a comment"), false, func() {
 					myui.TextArea(note).Lines(3, 8).Placeholder(p.tr("发表评论", "Write a comment")).Disabled(busy.Get)
-					myui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
-						sizedActionBtn(p.tr("评论", "Comment"), toolbarControl, true, func() { request("comment", "") }).Disabled(busy.Get)
-						if pr && v.State == "OPEN" {
-							sizedActionBtn(p.tr("批准", "Approve"), toolbarControl, false, func() { request("review", "approve") }).Disabled(busy.Get)
-							sizedActionBtn(p.tr("要求更改", "Request changes"), toolbarControl, false, func() { request("review", "request-changes") }).Disabled(busy.Get)
-						}
+					myui.Dynamic(func() {
+						v := item.Get()
+						myui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
+							sizedActionBtn(p.tr("评论", "Comment"), toolbarControl, true, func() { request("comment", "") }).Disabled(busy.Get)
+							if pr && v != nil && v.State == "OPEN" {
+								sizedActionBtn(p.tr("批准", "Approve"), toolbarControl, false, func() { request("review", "approve") }).Disabled(busy.Get)
+								sizedActionBtn(p.tr("要求更改", "Request changes"), toolbarControl, false, func() { request("review", "request-changes") }).Disabled(busy.Get)
+							}
+						})
 					})
 				})
 			}
 			summary := func() {
 				myui.ScrollView().TrackScroll(summaryScroll).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 					myui.Column().Style(s.Width(s.Fill), s.Padding(10, 16, 24, 16), s.Gap(10)).Children(func() {
-						p.githubChecks(v)
-						if v.Body != "" {
+						p.githubChecks(item)
+						myui.Show(func() bool {
+							v := item.Get()
+							return v != nil && v.Body != ""
+						}, func() {
 							githubSection(p.tr("描述", "Description"), true, func() {
-								myui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusPopover), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() { markdown.View(githubImageMarkup(v.Body), md) })
+								myui.Dynamic(func() {
+									v := item.Get()
+									if v == nil || v.Body == "" {
+										return
+									}
+									md := ensureMarkdown()
+									myui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusPopover), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() { markdown.View(githubImageMarkup(v.Body), md) })
+								})
 							})
-						}
-						labels := []string{}
-						for _, l := range v.Labels {
-							labels = append(labels, l.Name)
-						}
-						users := []string{}
-						for _, a := range v.Assignees {
-							users = append(users, a.Login)
-						}
-						p.githubField(icTag, p.tr("标签", "Labels"), labels)
-						p.githubField(icGitHubUser, p.tr("受理人", "Assignees"), users)
-						if len(v.Related) > 0 {
+						})
+						myui.Dynamic(func() {
+							v := item.Get()
+							if v == nil {
+								return
+							}
+							labels := []string{}
+							for _, l := range v.Labels {
+								labels = append(labels, l.Name)
+							}
+							users := []string{}
+							for _, a := range v.Assignees {
+								users = append(users, a.Login)
+							}
+							p.githubField(icTag, p.tr("标签", "Labels"), labels)
+							p.githubField(icGitHubUser, p.tr("受理人", "Assignees"), users)
+						})
+						myui.Show(func() bool {
+							v := item.Get()
+							return v != nil && len(v.Related) > 0
+						}, func() {
 							title := p.tr("已关联 PR", "Linked PRs")
 							if pr {
 								title = p.tr("已关联 Issue", "Linked issues")
 							}
 							githubSection(title, true, func() {
-								for _, ref := range v.Related {
-									myui.Row().Style(s.Align(s.Center), s.Width(s.Fill), s.Gap(7), s.Padding(6, 8), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ref.Title).OnClick(func() { p.state.openGitHub(ref.URL) }).Children(func() {
-										myui.Dynamic(func() { githubStatusIcon(ref.URL, p.state.githubStates.Get()[ref.URL]) })
-										myui.Text(ref.Title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Tooltip(ref.Title)
-										if ref.Closing {
-											githubMeta(p.tr("将关闭此 Issue", "Closes issue")).Hidden(func() bool { return !p.isWide() })
-										}
-										githubMeta(githubShortURL(ref.URL))
-									})
-								}
+								myui.Dynamic(func() {
+									v := item.Get()
+									if v == nil {
+										return
+									}
+									for _, ref := range v.Related {
+										ref := ref
+										myui.Row().Style(s.Align(s.Center), s.Width(s.Fill), s.Gap(7), s.Padding(6, 8), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(ref.Title).OnClick(func() { p.state.openGitHub(ref.URL) }).Children(func() {
+											myui.Dynamic(func() { githubStatusIcon(ref.URL, p.state.githubStates.Get()[ref.URL]) })
+											myui.Text(ref.Title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Tooltip(ref.Title)
+											if ref.Closing {
+												githubMeta(p.tr("将关闭此 Issue", "Closes issue")).Hidden(func() bool { return !p.isWide() })
+											}
+											githubMeta(githubShortURL(ref.URL))
+										})
+									}
+								})
 							})
-						}
+						})
 
 						if !pr {
-							githubSection(fmt.Sprintf(p.tr("活动（%d）", "Activity (%d)"), len(rows)), true, func() { p.githubActivity(v, rows, md) })
+							githubSection(func() string {
+								v := item.Get()
+								if v == nil {
+									return p.tr("活动（0）", "Activity (0)")
+								}
+								return fmt.Sprintf(p.tr("活动（%d）", "Activity (%d)"), len(p.githubActivityRows(v)))
+							}, true, func() {
+								myui.Dynamic(func() {
+									v := item.Get()
+									if v == nil {
+										return
+									}
+									p.githubActivity(v, p.githubActivityRows(v), ensureMarkdown())
+								})
+							})
 							comment()
 						}
 					})
@@ -590,11 +641,18 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 				summary()
 				return
 			}
-			tabs := myui.Tabs(page, p.tr("摘要", "Summary"), fmt.Sprintf(p.tr("代码 %d", "Code %d"), v.ChangedFiles), fmt.Sprintf(p.tr("动态 %d", "Activity %d"), len(rows)))
-			tabs.Style(s.Width(s.Fill), s.Padding(0, 10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
-			for i := range 3 {
-				tabs.Choice(i).Style(s.FontSize(13), s.Padding(10, 8))
-			}
+			myui.Dynamic(func() {
+				v := item.Get()
+				if v == nil {
+					return
+				}
+				rows := p.githubActivityRows(v)
+				tabs := myui.Tabs(page, p.tr("摘要", "Summary"), fmt.Sprintf(p.tr("代码 %d", "Code %d"), v.ChangedFiles), fmt.Sprintf(p.tr("动态 %d", "Activity %d"), len(rows)))
+				tabs.Style(s.Width(s.Fill), s.Padding(0, 10), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
+				for i := range 3 {
+					tabs.Choice(i).Style(s.FontSize(13), s.Padding(10, 8))
+				}
+			})
 			myui.TabPanels(page, summary, func() {
 				if patch.Peek() == nil && diffErr.Peek() == "" {
 					myui.OnCleanup(p.ctx.After(0, func() { request("diff", "") }))
@@ -614,7 +672,16 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 				})
 			}, func() {
 				myui.ScrollView().TrackScroll(activityScroll).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-					myui.Column().Style(s.Width(s.Fill), s.Padding(14, 16, 24, 16), s.Gap(12)).Children(func() { p.githubActivity(v, rows, md); comment() })
+					myui.Column().Style(s.Width(s.Fill), s.Padding(14, 16, 24, 16), s.Gap(12)).Children(func() {
+						myui.Dynamic(func() {
+							v := item.Get()
+							if v == nil {
+								return
+							}
+							p.githubActivity(v, p.githubActivityRows(v), ensureMarkdown())
+						})
+						comment()
+					})
 				})
 			}).Style(s.Width(s.Fill))
 		})
@@ -669,23 +736,45 @@ func (result checkResult) icon() {
 	}
 }
 
-func (p *workspacePanel) githubChecks(v *protocol.GitHubItem) {
-	checks := v.StatusCheckRollup
-	if len(checks) == 0 {
-		return
-	}
-	passed, result := checkSummary(checks)
-	myui.Column().Style(s.Width(s.Fill), s.Padding(6, 12), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Radius(rheaRadiusPopover)).Children(func() {
-		githubSectionHeader(fmt.Sprintf(p.tr("检查 %d/%d", "Checks %d/%d"), passed, len(checks)), false, result.icon, func() {
-			for _, c := range checks {
-				state := cmp.Or(c.Conclusion, c.State, c.Status)
-				myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(10, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline)).Children(func() {
-					checkOutcome(c).icon()
-					name := cmp.Or(c.Name, c.Context)
-					myui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Medium)).Tooltip(name)
-					githubMeta(githubState(state, p.panelTarget.lang))
+func (p *workspacePanel) githubChecks(item *myui.Signal[*protocol.GitHubItem]) {
+	myui.Show(func() bool {
+		v := item.Get()
+		return v != nil && len(v.StatusCheckRollup) > 0
+	}, func() {
+		myui.Column().Style(s.Width(s.Fill), s.Padding(6, 12), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Radius(rheaRadiusPopover)).Children(func() {
+			githubSectionHeader(func() string {
+				v := item.Get()
+				if v == nil || len(v.StatusCheckRollup) == 0 {
+					return p.tr("检查 0/0", "Checks 0/0")
+				}
+				passed, _ := checkSummary(v.StatusCheckRollup)
+				return fmt.Sprintf(p.tr("检查 %d/%d", "Checks %d/%d"), passed, len(v.StatusCheckRollup))
+			}, false, func() {
+				myui.Dynamic(func() {
+					v := item.Get()
+					if v == nil || len(v.StatusCheckRollup) == 0 {
+						return
+					}
+					_, result := checkSummary(v.StatusCheckRollup)
+					result.icon()
 				})
-			}
+			}, func() {
+				myui.Dynamic(func() {
+					v := item.Get()
+					if v == nil {
+						return
+					}
+					for _, c := range v.StatusCheckRollup {
+						state := cmp.Or(c.Conclusion, c.State, c.Status)
+						myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(10, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline)).Children(func() {
+							checkOutcome(c).icon()
+							name := cmp.Or(c.Name, c.Context)
+							myui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Medium)).Tooltip(name)
+							githubMeta(githubState(state, p.panelTarget.lang))
+						})
+					}
+				})
+			})
 		})
 	})
 }
@@ -793,7 +882,7 @@ func githubAuthor(name string, bm *myui.Bitmap, size float32) {
 	}
 	myui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Medium))
 }
-func githubMeta(text string) myui.Element {
+func githubMeta[T myui.StringValue](text T) myui.Element {
 	return myui.Text(text).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 }
 func (p *workspacePanel) githubField(icon *myui.SVG, label string, values []string) {
@@ -807,26 +896,22 @@ func (p *workspacePanel) githubField(icon *myui.SVG, label string, values []stri
 		}
 	})
 }
-func githubSection(label string, initial bool, body func()) {
+func githubSection[T myui.StringValue](label T, initial bool, body func()) {
 	githubSectionHeader(label, initial, nil, body)
 }
 
-func githubSectionHeader(label string, initial bool, leading, body func()) {
+func githubSectionHeader[T myui.StringValue](label T, initial bool, leading, body func()) {
 	expanded := myui.NewSignal(initial)
 	myui.Row().Style(s.Gap(5), s.Align(s.Center), s.Padding(5, 0), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() { expanded.Set(!expanded.Peek()) }).Children(func() {
 		if leading != nil {
 			leading()
 		}
 		githubMeta(label)
-		myui.DynamicOn(expanded.Get, func(open bool) {
-			if open {
-				glyph(icChevDown, 12, colTextTertiary)
-			} else {
-				glyph(icChevRight, 12, colTextTertiary)
-			}
-		})
+		foldChevron(expanded.Get, 12, colTextTertiary)
 	})
-	myui.Show(expanded.Get, body)
+	myui.Show(expanded.Get, func() {
+		myui.Column().Style(s.Width(s.Fill), s.Gap(6), collapseRevealMotion()).Children(body)
+	})
 }
 
 type githubActivityRow struct{ author, at, title, body string }

@@ -814,69 +814,107 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 
 			// Scrollable body for desktop (mobile pickerSheet already wraps body in a ScrollView).
 			renderDialogBody := func() {
-				// File selection section
-				myui.Dynamic(func() {
-					st := g.status.Get()
-					changes := nonConflictChanges(st)
-					commitDone := g.dialogCommitDone.Get()
-					pushDone := g.dialogPushDone.Get()
-					if commitDone {
-						myui.Row().Style(
-							s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
-							s.Radius(rheaRadiusField), s.Background(colSuccessWash),
-							s.BorderWidth(1), s.BorderColor(s.Palette.Success.Alpha(0.28)),
-						).Children(func() {
-							glyph(icDone, 14, s.Palette.Success)
-							msg := p.tr("本地更改已提交，继续操作将跳过提交步骤。", "Changes are already committed; continuing will skip committing.")
-							if pushDone {
-								msg = p.tr("提交与推送已完成，继续操作将仅创建 PR。", "Commit and push succeeded; continuing will only create the PR.")
+				// 1. Committed/pushed status notice.
+				myui.Show(g.dialogCommitDone.Get, func() {
+					myui.Row().Style(
+						s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
+						s.Radius(rheaRadiusField), s.Background(colSuccessWash),
+						s.BorderWidth(1), s.BorderColor(s.Palette.Success.Alpha(0.28)),
+					).Children(func() {
+						glyph(icDone, 14, s.Palette.Success)
+						myui.Text(func() string {
+							if g.dialogPushDone.Get() {
+								return p.tr("提交与推送已完成，继续操作将仅创建 PR。", "Commit and push succeeded; continuing will only create the PR.")
 							}
-							myui.Text(msg).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
-						})
-						return
-					}
-					if len(changes) == 0 {
-						if st != nil && (st.Ahead > 0 || st.CanPublish) {
-							myui.Row().Style(
-								s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
-								s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
-								s.BorderWidth(1), s.BorderColor(colHairline),
-							).Children(func() {
-								glyph(icUpload, 14, colTextSecondary)
-								myui.Text(p.tr(
-									fmt.Sprintf("工作区没有待提交的文件，将直接推送已有提交（领先 %d 个提交）。", st.Ahead),
-									fmt.Sprintf("No uncommitted files; will push existing commits (%d ahead).", st.Ahead),
-								)).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Grow(1), s.MinWidth(0))
-							})
-						}
-						return
-					}
+							return p.tr("本地更改已提交，继续操作将跳过提交步骤。", "Changes are already committed; continuing will skip committing.")
+						}).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+					})
+				})
 
-					selected := g.dialogSelectedPaths.Get()
-					selSet := make(map[string]bool, len(selected))
-					for _, pth := range selected {
-						selSet[pth] = true
+				// 2. Clean working tree with existing ahead/publishable commits notice.
+				myui.Show(func() bool {
+					if g.dialogCommitDone.Get() {
+						return false
 					}
-					selCount, addSum, delSum := 0, 0, 0
-					for _, c := range changes {
-						if selSet[c.Path] {
-							selCount++
-							addSum += c.Added
-							delSum += c.Deleted
-						}
-					}
-					allSelected := selCount == len(changes) && len(changes) > 0
-					mixedSelected := selCount > 0 && selCount < len(changes)
-					selSummary := p.tr(
-						fmt.Sprintf("已选 %d/%d 个文件", selCount, len(changes)),
-						fmt.Sprintf("%d/%d files selected", selCount, len(changes)),
-					)
+					st := g.status.Get()
+					return len(nonConflictChanges(st)) == 0 && st != nil && (st.Ahead > 0 || st.CanPublish)
+				}, func() {
+					myui.Row().Style(
+						s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
+						s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
+						s.BorderWidth(1), s.BorderColor(colHairline),
+					).Children(func() {
+						glyph(icUpload, 14, colTextSecondary)
+						myui.Text(func() string {
+							ahead := 0
+							if st := g.status.Get(); st != nil {
+								ahead = st.Ahead
+							}
+							return p.tr(
+								fmt.Sprintf("工作区没有待提交的文件，将直接推送已有提交（领先 %d 个提交）。", ahead),
+								fmt.Sprintf("No uncommitted files; will push existing commits (%d ahead).", ahead),
+							)
+						}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Grow(1), s.MinWidth(0))
+					})
+				})
 
+				// 3. File selection section: keep the compact Show(dialogFilesExpanded) wrapper
+				// outside selection/status Dynamics so toggling checkboxes or refreshing status
+				// never replays collapseRevealMotion.
+				hasChanges := func() bool {
+					if g.dialogCommitDone.Get() {
+						return false
+					}
+					return len(nonConflictChanges(g.status.Get())) > 0
+				}
+				myui.Show(hasChanges, func() {
+					type dialogSelStats struct {
+						total, selected, added, deleted int
+						all, mixed                      bool
+					}
+					selStats := myui.NewMemo(func() dialogSelStats {
+						changes := nonConflictChanges(g.status.Get())
+						selected := g.dialogSelectedPaths.Get()
+						selSet := make(map[string]bool, len(selected))
+						for _, pth := range selected {
+							selSet[pth] = true
+						}
+						st := dialogSelStats{total: len(changes)}
+						for _, c := range changes {
+							if selSet[c.Path] {
+								st.selected++
+								st.added += c.Added
+								st.deleted += c.Deleted
+							}
+						}
+						st.all = st.selected == st.total && st.total > 0
+						st.mixed = st.selected > 0 && st.selected < st.total
+						return st
+					})
+					selSummaryFn := func() string {
+						st := selStats.Get()
+						return p.tr(
+							fmt.Sprintf("已选 %d/%d 个文件", st.selected, st.total),
+							fmt.Sprintf("%d/%d files selected", st.selected, st.total),
+						)
+					}
 					toggleAll := func() {
 						if g.dialogRunning.Peek() {
 							return
 						}
-						if allSelected {
+						changes := nonConflictChanges(g.status.Peek())
+						selected := g.dialogSelectedPaths.Peek()
+						selSet := make(map[string]bool, len(selected))
+						for _, pth := range selected {
+							selSet[pth] = true
+						}
+						selCount := 0
+						for _, c := range changes {
+							if selSet[c.Path] {
+								selCount++
+							}
+						}
+						if selCount == len(changes) && len(changes) > 0 {
 							g.dialogSelectedPaths.Set(nil)
 						} else {
 							all := make([]string, 0, len(changes))
@@ -889,40 +927,44 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 
 					renderList := func() {
 						listBody := func() {
-							myui.Column().Style(s.Width(s.Fill)).Children(func() {
-								for i, c := range changes {
-									c := c
-									checked := selSet[c.Path]
-									toggleFile := func() {
-										if g.dialogRunning.Peek() {
-											return
+							myui.Dynamic(func() {
+								changes := nonConflictChanges(g.status.Get())
+								myui.Column().Style(s.Width(s.Fill)).Children(func() {
+									for i, c := range changes {
+										c := c
+										toggleFile := func() {
+											if g.dialogRunning.Peek() {
+												return
+											}
+											cur := slices.Clone(g.dialogSelectedPaths.Peek())
+											if idx := slices.Index(cur, c.Path); idx >= 0 {
+												cur = slices.Delete(cur, idx, idx+1)
+											} else {
+												cur = append(cur, c.Path)
+											}
+											g.dialogSelectedPaths.Set(cur)
 										}
-										cur := slices.Clone(g.dialogSelectedPaths.Peek())
-										if idx := slices.Index(cur, c.Path); idx >= 0 {
-											cur = slices.Delete(cur, idx, idx+1)
-										} else {
-											cur = append(cur, c.Path)
+										stCode := c.Status
+										if stCode == "?" {
+											stCode = "A"
 										}
-										g.dialogSelectedPaths.Set(cur)
+										rowStyle := []s.Attr{
+											s.Width(s.Fill), s.Height(pickerDimension(30, 44)), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
+											s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+										}
+										if i < len(changes)-1 {
+											rowStyle = append(rowStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
+										}
+										myui.Row().Style(rowStyle...).Focusable().Role(myui.RoleButton).Label(p.tr("选择 ", "Select ") + c.Path).OnClick(toggleFile).Children(func() {
+											myui.Dynamic(func() {
+												gitCheckboxGlyph(slices.Contains(g.dialogSelectedPaths.Get(), c.Path), false)
+											})
+											myui.Text(stCode).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(changeStatusColor(stCode)), s.Width(13), s.NoShrink(true))
+											myui.Text(c.Path).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+											gitStats(c.Added, c.Deleted)
+										})
 									}
-									stCode := c.Status
-									if stCode == "?" {
-										stCode = "A"
-									}
-									rowStyle := []s.Attr{
-										s.Width(s.Fill), s.Height(pickerDimension(30, 44)), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
-										s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-									}
-									if i < len(changes)-1 {
-										rowStyle = append(rowStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
-									}
-									myui.Row().Style(rowStyle...).Focusable().Role(myui.RoleButton).Label(p.tr("选择 ", "Select ") + c.Path).OnClick(toggleFile).Children(func() {
-										gitCheckboxGlyph(checked, false)
-										myui.Text(stCode).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(changeStatusColor(stCode)), s.Width(13), s.NoShrink(true))
-										myui.Text(c.Path).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
-										gitStats(c.Added, c.Deleted)
-									})
-								}
+								})
 							})
 						}
 						if compact {
@@ -939,39 +981,52 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 					}
 
 					if compact {
-						expanded := g.dialogFilesExpanded.Get()
 						myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 							myui.Row().Style(
 								s.Width(s.Fill), s.MinHeight(44), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
 								s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
 								s.BorderWidth(1), s.BorderColor(colHairline),
 								s.Cursor(s.CursorPointer),
-							).Focusable().Role(myui.RoleButton).Label(selSummary).OnClick(func() {
+							).Focusable().Role(myui.RoleButton).Label(selSummaryFn).OnClick(func() {
 								g.dialogFilesExpanded.Update(func(v bool) bool { return !v })
 							}).Children(func() {
 								glyph(icPanelChanges, 15, colTextSecondary)
-								myui.Text(selSummary).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
-								gitStats(addSum, delSum)
-								glyph(icChevRight, 13, colTextTertiary).Style(s.When(func() bool { return expanded }, s.Rotate(90)))
-							})
-							if expanded {
-								myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("全选", "Select all")).OnClick(toggleAll).Children(func() {
-									gitCheckboxGlyph(allSelected, mixedSelected)
-									myui.Text(p.tr("全选", "Select all")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+								myui.Text(selSummaryFn).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+								myui.Dynamic(func() {
+									st := selStats.Get()
+									gitStats(st.added, st.deleted)
 								})
-								renderList()
-							}
+								foldChevron(g.dialogFilesExpanded.Get, 13, colTextTertiary)
+							})
+							myui.Show(g.dialogFilesExpanded.Get, func() {
+								myui.Column().Style(s.Width(s.Fill), s.Gap(6), collapseRevealMotion()).Children(func() {
+									myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("全选", "Select all")).OnClick(toggleAll).Children(func() {
+										myui.Dynamic(func() {
+											st := selStats.Get()
+											gitCheckboxGlyph(st.all, st.mixed)
+										})
+										myui.Text(p.tr("全选", "Select all")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+									})
+									renderList()
+								})
+							})
 						})
 						return
 					}
 
 					myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							myui.Text(selSummary).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-							gitStats(addSum, delSum)
+							myui.Text(selSummaryFn).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+							myui.Dynamic(func() {
+								st := selStats.Get()
+								gitStats(st.added, st.deleted)
+							})
 							myui.Box().Style(s.Grow(1))
 							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("全选", "Select all")).OnClick(toggleAll).Children(func() {
-								gitCheckboxGlyph(allSelected, mixedSelected)
+								myui.Dynamic(func() {
+									st := selStats.Get()
+									gitCheckboxGlyph(st.all, st.mixed)
+								})
 								myui.Text(p.tr("全选", "Select all")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 							})
 						})
@@ -1091,6 +1146,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 					prSectionStyle := s.Of(
 						s.Width(s.Fill), s.Padding(10, 0, 0, 0), s.Gap(10),
 						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+						collapseRevealMotion(),
 					)
 					myui.Column().Style(prSectionStyle).Children(func() {
 						// Source -> Target branch row + AI redraft button
@@ -1361,16 +1417,15 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 						return
 					}
 					fe := classifyGitError(fail.err, p.panelTarget.lang)
-					st := g.status.Get()
-					branch, upstream := "", ""
-					if st != nil {
-						branch, upstream = st.Branch, st.Upstream
-					}
 					renderGitErrorCard(fe, p.panelTarget.lang, g.dialogRunning.Get, g.dialogFailureDetails, gitErrorCardActions{
 						onRetry:        runCommitPRFlow,
 						onPullThenPush: pullThenResumeFlow,
 						onAskAgent: func() {
 							g.commitDialogOpen.Set(false)
+							branch, upstream := "", ""
+							if st := g.status.Peek(); st != nil {
+								branch, upstream = st.Branch, st.Upstream
+							}
 							p.askAgentResolveDivergence(branch, upstream)
 						},
 						onClose: func() {

@@ -54,7 +54,10 @@ const (
 func adaptivePicker(anchor myui.Element, open *myui.Signal[bool], label string, kind sheetKind, body func(myui.Element), place myui.Placement) {
 	myui.DynamicOn(pickerPresentation(open), func(compact bool) {
 		if !compact {
-			myui.Popover(anchor, open, body, place)
+			myui.Popover(anchor, open, func(panel myui.Element) {
+				panel.Style(popoverMotionFor(place.Side))
+				body(panel)
+			}, place)
 			return
 		}
 		pickerSheet(open, label, kind, body)
@@ -164,7 +167,7 @@ func pickerPages(back string, root func(func(string, func()))) {
 			return
 		}
 		pop := func() { page.Set(nil) }
-		myui.Column().Style(s.Width(s.Fill), s.Enter(s.X(32), s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Snappy})).OverlayShortcut(0, myui.KeyEscape, pop).Children(func() {
+		myui.Column().Style(s.Width(s.Fill), drilldownPageMotion()).OverlayShortcut(0, myui.KeyEscape, pop).Children(func() {
 			myui.Row().Style(s.Height(48), s.Align(s.Center), s.Gap(8), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(back).OnClick(pop).Children(func() {
 				glyph(icChevLeft, 16, colBarInk)
 				myui.Text(p.title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0))

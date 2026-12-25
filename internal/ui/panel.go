@@ -506,33 +506,35 @@ func (a *App) inspectorView() {
 			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 				p.tabStrip()
 				myui.DynamicOn(st.activeTabID.Get, func(activeID string) {
-					if activeID == "" {
-						p.home()
-						return
-					}
-					tab := st.findTabByID(activeID)
-					if tab == nil {
-						p.home()
-						return
-					}
-					switch tab.kind {
-					case tabChanges, tabHistory, tabRevision:
-						p.gitTab(tab)
-					case tabLinked:
-						p.linkedItems()
-					case tabGitHub:
-						p.githubView(tab)
-					case tabFiles:
-						p.filesView()
-					case tabTerminal:
-						tab.term.view(p, tab)
-					case tabSideChat:
-						p.sideChatView(tab)
-					case tabHost:
-						p.hostInspectorTab()
-					default:
-						p.home()
-					}
+					myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), viewFadeMotion()).Children(func() {
+						if activeID == "" {
+							p.home()
+							return
+						}
+						tab := st.findTabByID(activeID)
+						if tab == nil {
+							p.home()
+							return
+						}
+						switch tab.kind {
+						case tabChanges, tabHistory, tabRevision:
+							p.gitTab(tab)
+						case tabLinked:
+							p.linkedItems()
+						case tabGitHub:
+							p.githubView(tab)
+						case tabFiles:
+							p.filesView()
+						case tabTerminal:
+							tab.term.view(p, tab)
+						case tabSideChat:
+							p.sideChatView(tab)
+						case tabHost:
+							p.hostInspectorTab()
+						default:
+							p.home()
+						}
+					})
 				})
 			})
 		})
@@ -995,7 +997,7 @@ func (p *workspacePanel) tabStrip() {
 									}
 									return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 								}))
-								myui.Row().Style(s.Dynamic(func() s.Attr {
+								myui.Row().Style(hoverFadeMotion(), s.Dynamic(func() s.Attr {
 									op := float32(0)
 									if hovered.Get() || (isActive() && ctx.Preferences().NoHover) {
 										op = 1

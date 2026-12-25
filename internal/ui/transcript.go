@@ -954,6 +954,10 @@ func foldChevron(open func() bool, size float32, color s.Color) {
 	glyph(icChevRight, size, color).Style(s.When(open, s.Rotate(90)), chatMotion)
 }
 
+func foldChevronDown(open func() bool, size float32, color s.Color) {
+	glyph(icChevDown, size, color).Style(s.When(open, s.Rotate(180)), chatMotion)
+}
+
 func (a *App) renderThought(r *transcriptRow) {
 	body := myui.Text(r.text).Selectable().Style(s.Width(s.Fill), s.Padding(4, 0, 4, 22), s.FontSize(a.messageFontSize), s.TextColor(colTextSecondary))
 	a.foldMessage(body, r.expanded, 4, 22, 0)

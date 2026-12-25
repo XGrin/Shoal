@@ -256,6 +256,7 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 			s.Background(colSurfaceRaised),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow),
 			s.Direction(s.Vertical), s.Overflow(s.Clip),
+			dialogMotion(),
 		)
 		panel.Children(func() {
 			// A picture the card can decode shows in the viewer; the rest is an

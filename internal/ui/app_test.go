@@ -925,7 +925,8 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	if err := tt.Click("Model"); err != nil {
 		t.Fatalf("reopen Model trigger for Codex: %v", err)
 	}
-	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
 	if !tt.HasText("推理强度") {
 		t.Fatalf("expected Codex to show reasoning effort slider; texts=%q", tt.Texts())
 	}

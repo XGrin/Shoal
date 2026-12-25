@@ -29,7 +29,6 @@ type copySet struct {
 	PlanStopped              string
 	PlanFailed               string
 	PlanAllDone              string
-	PlanDismiss              string
 	PlanShowAll              string
 	PlanShowFewer            string
 	ParentConversation       string
@@ -283,7 +282,6 @@ var copyZH = copySet{
 	PlanStopped:              "已停止",
 	PlanFailed:               "已失败",
 	PlanAllDone:              "全部任务已完成",
-	PlanDismiss:              "关闭任务清单",
 	PlanShowAll:              "显示全部 %d 项",
 	PlanShowFewer:            "收起部分任务",
 	ParentConversation:       "返回主会话",
@@ -538,7 +536,6 @@ var copyEN = copySet{
 	PlanStopped:              "stopped",
 	PlanFailed:               "failed",
 	PlanAllDone:              "All tasks completed",
-	PlanDismiss:              "Dismiss tasks",
 	PlanShowAll:              "Show all %d tasks",
 	PlanShowFewer:            "Show fewer",
 	ParentConversation:       "Return to parent chat",

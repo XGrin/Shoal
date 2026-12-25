@@ -83,19 +83,19 @@ func viewerFailure(err error, lang Lang) string {
 // whose key is start's each time it opens, and closes as open does. start is read
 // as the viewer shows, so the group may have grown since the picture was tapped.
 func (a *App) imageViewer(open *myui.Signal[bool], items func() []viewerItem, start func() string) {
-	lang := a.lang.Get()
 	compact, safe := compactPicker(), myui.Current().SafeArea()
 	myui.DialogBase(open, func(back, panel myui.Element) {
+		lang := a.lang.Peek()
 		back.Style(s.Background(colBackdrop))
 		panel.Style(s.Dynamic(func() s.Attr { return viewerPanel(compact(), safe.Get()) }), viewerSurface)
 		panel.Children(func() { a.viewerBody(panel, items, start, open, lang) })
 	})
 }
 
-// viewerSurface is the viewer panel's look: a floating card that scales in.
+// viewerSurface is the viewer panel's look: a floating card that scales in and out.
 var viewerSurface = s.Of(
 	s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow),
-	s.Direction(s.Vertical), s.Overflow(s.Clip), s.Enter(s.Scale(.96), s.Opacity(0)), chatMotion,
+	s.Direction(s.Vertical), s.Overflow(s.Clip), dialogMotion(),
 )
 
 // viewerPanel is how the viewer fills the window: all of it on a phone, keeping

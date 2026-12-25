@@ -322,6 +322,7 @@ func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDe
 					s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusKeycap+2),
 					s.Background(colCanvasBg),
 					s.BorderWidth(1), s.BorderColor(colHairline),
+					collapseRevealMotion(),
 				).Children(func() {
 					myui.Text(fe.raw).Style(s.Font("monospace"), s.FontSize(11), s.LineHeight(1.4), s.TextColor(colTextSecondary))
 				})
