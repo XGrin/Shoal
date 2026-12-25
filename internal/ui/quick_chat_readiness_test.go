@@ -249,4 +249,37 @@ func TestAgentReadinessHelperDisabledProvidersAndModels(t *testing.T) {
 	if !hostHasReadyAgent(h, prefs) {
 		t.Fatal("expected hostHasReadyAgent=true after re-enabling model")
 	}
+
+	// An available, enabled provider with an empty ModelCatalog (e.g., failed model/list probe)
+	// still counts as ready, matching syncDefaultProviderForHost.
+	emptyCatalogHost := client.Host{
+		ID:        "local",
+		Name:      "Local",
+		ConnState: client.ConnConnected,
+		Providers: []client.ProviderCapability{{
+			Provider:     client.ProviderCodex,
+			Available:    true,
+			ModelCatalog: nil,
+		}},
+	}
+	emptyPrefs := client.DefaultAgentPrefs()
+	if !hostHasReadyAgent(emptyCatalogHost, emptyPrefs) {
+		t.Fatal("expected hostHasReadyAgent=true when provider is available with empty ModelCatalog")
+	}
+
+	// If custom models are configured on an empty-catalog provider and all of them are disabled,
+	// both hostHasReadyAgent and syncDefaultProviderForHost treat the provider as not ready.
+	emptyPrefs.CustomModels[string(client.ProviderCodex)] = []string{"custom-gpt"}
+	emptyPrefs.DisabledModels[client.ModelPrefKey(client.ProviderCodex, "custom-gpt")] = true
+	if hostHasReadyAgent(emptyCatalogHost, emptyPrefs) {
+		t.Fatal("expected hostHasReadyAgent=false when empty-catalog provider has all custom models disabled")
+	}
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{})
+	app.provider.Set(string(client.ProviderClaude))
+	app.model.Set("claude-sonnet")
+	app.agentPrefs.Set(emptyPrefs)
+	app.syncDefaultProviderForHost(emptyCatalogHost)
+	if got := app.provider.Peek(); got != string(client.ProviderClaude) {
+		t.Fatalf("expected syncDefaultProviderForHost to skip provider with all custom models disabled, got %q", got)
+	}
 }

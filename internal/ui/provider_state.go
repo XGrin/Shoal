@@ -60,16 +60,20 @@ func collectAgentGroups(h client.Host, prefs client.AgentPrefs) []agentGroup {
 	return groups
 }
 
+// providerReady reports whether cap is an enabled, available provider that can run on its host.
+// An empty model catalog (e.g., when model/list probing failed) does not mean the agent is
+// unavailable, so a provider with no known models still counts as ready, matching the selection
+// rule shared with syncDefaultProviderForHost.
+func providerReady(cap client.ProviderCapability, prefs client.AgentPrefs) bool {
+	if !cap.Available || !prefs.IsProviderEnabled(cap.Provider) {
+		return false
+	}
+	return len(prefs.EnabledModels(cap)) > 0 || len(prefs.ModelsFor(cap)) == 0
+}
+
 func hostHasReadyAgent(h client.Host, prefs client.AgentPrefs) bool {
 	for _, spec := range supportedProvidersCatalog {
-		if !prefs.IsProviderEnabled(spec.provider) {
-			continue
-		}
-		cap := h.Capability(spec.provider)
-		if !cap.Available {
-			continue
-		}
-		if len(prefs.EnabledModels(cap)) > 0 || len(prefs.ModelsFor(cap)) == 0 {
+		if providerReady(h.Capability(spec.provider), prefs) {
 			return true
 		}
 	}
@@ -112,31 +116,26 @@ func (a *App) syncDefaultProviderForHost(h client.Host) {
 	// When no provider is locked in yet (or the current draft is empty), prefer the user's configured default agent.
 	if a.activeKey.Peek().SessionID == "" && prefProv != "" {
 		for _, p := range h.Providers {
-			if p.Provider == prefProv && p.Available && prefs.IsProviderEnabled(p.Provider) {
+			if p.Provider == prefProv && providerReady(p, prefs) {
 				enabled := prefs.EnabledModels(p)
-				if len(enabled) > 0 || len(p.ModelCatalog) == 0 {
-					selected = p
-					model = enabled.DefaultID()
-					if p.Provider == cur && slices.ContainsFunc(enabled, func(m client.ModelInfo) bool { return m.ID == curMdl }) {
-						model = curMdl
-					}
-					break
+				selected = p
+				model = enabled.DefaultID()
+				if p.Provider == cur && slices.ContainsFunc(enabled, func(m client.ModelInfo) bool { return m.ID == curMdl }) {
+					model = curMdl
 				}
+				break
 			}
 		}
 	}
 	if selected.Provider == "" {
 		for _, p := range h.Providers {
-			if !p.Available || !prefs.IsProviderEnabled(p.Provider) {
+			if !providerReady(p, prefs) {
 				continue
 			}
 			if selected.Provider != "" && p.Provider != cur {
 				continue
 			}
 			enabled := prefs.EnabledModels(p)
-			if len(enabled) == 0 && len(p.ModelCatalog) > 0 {
-				continue
-			}
 			selected = p
 			model = enabled.DefaultID()
 			if p.Provider == cur {
