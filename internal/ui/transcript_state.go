@@ -114,14 +114,35 @@ const (
 	activityCollapsed
 )
 
+type displaySignal[T comparable] struct {
+	sig      *myui.Signal[T]
+	onChange func()
+}
+
+func newDisplaySignal[T comparable](v T, onChange func()) *displaySignal[T] {
+	return &displaySignal[T]{sig: myui.NewSignal(v), onChange: onChange}
+}
+
+func (s *displaySignal[T]) Get() T  { return s.sig.Get() }
+func (s *displaySignal[T]) Peek() T { return s.sig.Peek() }
+func (s *displaySignal[T]) Set(v T) {
+	if s.sig.Peek() == v {
+		return
+	}
+	s.sig.Set(v)
+	if s.onChange != nil {
+		s.onChange()
+	}
+}
+
 type activityGroup struct {
-	folding      *myui.Signal[bool]
+	folding      *displaySignal[bool]
 	stopFold     func()
 	animateEnter bool
 	stopEnter    func()
 	header       *transcriptRow
 	members      *myui.Signal[[]*transcriptRow]
-	choice       *myui.Signal[activityDisclosure]
+	choice       *displaySignal[activityDisclosure]
 }
 
 type delegationGroup struct {
@@ -196,6 +217,85 @@ const (
 	runActivity
 	runDelegation
 )
+
+type displayCacheKey struct {
+	activeTurnID   string
+	activeTurnOpen bool
+	autoCollapse   bool
+	planActive     bool
+}
+
+type displayOutBuf struct {
+	rows           []*transcriptRow
+	rebuildGen     uint64
+	hasLoadEarlier bool
+	syncedBaseLen  int
+}
+
+type transcriptDisplayCache struct {
+	valid          bool
+	key            displayCacheKey
+	base           []*transcriptRow
+	baseGen        uint64
+	baseRebuildGen uint64
+	emittedGroups  map[*activityGroup]bool
+	approvalHidden map[*transcriptRow]bool
+
+	risenCheckedID string
+	risenBaseGen   uint64
+	risenPresent   bool
+
+	outBufs    [3]displayOutBuf
+	activeBuf  int
+	memoBufIdx int
+	outValid   bool
+	outBaseGen uint64
+	outPrefix  bool
+	outPending bool
+	outRunway  bool
+}
+
+func displayRowsEqual(a, b []*transcriptRow) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	if &a[0] == &b[0] {
+		return true
+	}
+	return slices.Equal(a, b)
+}
+
+func isPlanHiddenToolRow(row *transcriptRow) bool {
+	if row == nil || row.kind != client.ItemToolCall || row.tool == nil {
+		return false
+	}
+	tc := row.tool.Peek()
+	return isPlanUpdateTool(tc.Name) && tc.Status != client.ToolFailed
+}
+
+func (a *App) newActivityGroup(key, turnID string, members []*transcriptRow) *activityGroup {
+	g := &activityGroup{
+		choice:  newDisplaySignal(activityAutomatic, a.invalidateDisplayCache),
+		folding: newDisplaySignal(false, a.invalidateDisplayCache),
+		members: myui.NewSignalFunc(members, slices.Equal),
+	}
+	g.header = &transcriptRow{id: key, turnID: turnID, group: g}
+	return g
+}
+
+func (a *App) bumpDisplayCacheRev() {
+	if a.displayCacheRev != nil {
+		a.displayCacheRev.Set(a.displayCacheRev.Peek() + 1)
+	}
+}
+
+func (a *App) invalidateDisplayCache() {
+	a.displayCache.valid = false
+	a.bumpDisplayCacheRev()
+}
 
 type transcriptGroupState struct {
 	delegationTurns map[string]bool
@@ -602,12 +702,7 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 			}
 			group := a.activityGroups[key]
 			if group == nil {
-				group = &activityGroup{
-					choice:  myui.NewSignal(activityAutomatic),
-					folding: myui.NewSignal(false),
-					members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
-				}
-				group.header = &transcriptRow{id: key, turnID: run.turnID, group: group}
+				group = a.newActivityGroup(key, run.turnID, nil)
 			}
 			groups[key] = group
 			for _, row := range run.rows {
@@ -670,6 +765,7 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 	}
 	a.transcriptIndex = idx
 	a.rows.Set(rows)
+	a.invalidateDisplayCache()
 }
 
 func (a *App) appendTranscriptRow(r *transcriptRow) {
@@ -715,6 +811,7 @@ func (a *App) appendTranscriptRow(r *transcriptRow) {
 		gs.delegationTurns[r.turnID] && isCompletedDelegationCall(r.tool.Peek())) ||
 		(r.kind == client.ItemApproval && r.decision != nil && r.decision.Peek() == client.ApprovalApproved)
 
+	invalidateCache := false
 	if !skip {
 		switch {
 		case r.delegation:
@@ -744,6 +841,7 @@ func (a *App) appendTranscriptRow(r *transcriptRow) {
 					}
 					a.delegationGroups[key] = dg
 					gs.lastDelGroup = dg
+					invalidateCache = true
 				}
 			} else {
 				var key string
@@ -793,12 +891,7 @@ func (a *App) appendTranscriptRow(r *transcriptRow) {
 					}
 					g := a.activityGroups[key]
 					if g == nil {
-						g = &activityGroup{
-							choice:  myui.NewSignal(activityAutomatic),
-							folding: myui.NewSignal(false),
-							members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
-						}
-						g.header = &transcriptRow{id: key, turnID: r.turnID, group: g}
+						g = a.newActivityGroup(key, r.turnID, nil)
 						a.activityGroups[key] = g
 					}
 					r.group = g
@@ -813,27 +906,18 @@ func (a *App) appendTranscriptRow(r *transcriptRow) {
 				old.cancelEnter()
 				old.cancelFold()
 				key := "activity:" + r.id
-				g := &activityGroup{
-					choice:  myui.NewSignal(activityAutomatic),
-					folding: myui.NewSignal(false),
-					members: myui.NewSignalFunc(nextMembers, slices.Equal),
-				}
-				g.header = &transcriptRow{id: key, turnID: "", group: g}
+				g := a.newActivityGroup(key, "", nextMembers)
 				for _, m := range nextMembers {
 					m.group = g
 				}
 				a.activityGroups[key] = g
 				gs.lastActGroup = g
+				invalidateCache = true
 			} else {
 				key := "activity:" + r.id
 				g := a.activityGroups[key]
 				if g == nil {
-					g = &activityGroup{
-						choice:  myui.NewSignal(activityAutomatic),
-						folding: myui.NewSignal(false),
-						members: myui.NewSignalFunc([]*transcriptRow(nil), slices.Equal),
-					}
-					g.header = &transcriptRow{id: key, turnID: "", group: g}
+					g = a.newActivityGroup(key, "", nil)
 					a.activityGroups[key] = g
 				}
 				r.group = g
@@ -859,8 +943,14 @@ func (a *App) appendTranscriptRow(r *transcriptRow) {
 		}
 	}
 
+	wasEmpty := len(a.rows.Peek()) == 0
 	a.transcriptIndex.addRow(r)
 	a.rows.Set(append(a.rows.Peek(), r))
+	if invalidateCache {
+		a.invalidateDisplayCache()
+	} else {
+		a.appendRowToDisplayCache(r, wasEmpty)
+	}
 }
 
 func (a *App) replaceActivityGroups(groups map[string]*activityGroup) {
@@ -873,69 +963,437 @@ func (a *App) replaceActivityGroups(groups map[string]*activityGroup) {
 	a.activityGroups = groups
 }
 
-func (a *App) displayRows() []*transcriptRow {
-	rows := a.rows.Get()
-	sess := a.activeSess.Get()
-	a.planDismissRev.Get()
-	planActive := a.activePlanVisible(sess)
-	out := make([]*transcriptRow, 0, len(rows)+2)
-	if a.hasMoreItems.Get() && len(rows) > 0 {
-		out = append(out, a.loadEarlierRow)
+func (a *App) displayCacheKeyFor(sess client.Session, autoCollapse bool) displayCacheKey {
+	return displayCacheKey{
+		activeTurnID:   sess.ActiveTurnID,
+		activeTurnOpen: sess.State == client.SessionRunning || sess.State == client.SessionWaitingApproval,
+		autoCollapse:   autoCollapse,
+		planActive:     a.activePlanVisible(sess),
 	}
-	emittedGroups := make(map[*activityGroup]bool)
+}
+
+func (a *App) appendRowToDisplayCache(r *transcriptRow, wasEmpty bool) {
+	c := &a.displayCache
+	sess := a.activeSess.Peek()
+	autoCollapse := a.shellApp().appPrefs.Peek().AutoCollapseSteps
+	key := a.displayCacheKeyFor(sess, autoCollapse)
+	if !c.valid || c.key != key {
+		c.valid = false
+		a.bumpDisplayCacheRev()
+		return
+	}
+
+	prevBaseGen := c.baseGen
+	changed := false
+	appendVisible := func(v *transcriptRow) {
+		c.base = append(c.base, v)
+		if c.risenCheckedID != "" && v.id == c.risenCheckedID {
+			c.risenPresent = true
+		}
+		changed = true
+	}
+
+	if dg := r.delGroup; dg != nil {
+		if list := dg.members.Peek(); len(list) > 0 && r == list[0] {
+			appendVisible(dg.header)
+		}
+	} else if group := r.group; group != nil {
+		if key.planActive && isPlanHiddenToolRow(r) {
+			// Hidden plan-update tool call while live plan tray is active.
+		} else {
+			if !c.emittedGroups[group] {
+				if c.emittedGroups == nil {
+					c.emittedGroups = make(map[*activityGroup]bool)
+				}
+				c.emittedGroups[group] = true
+				appendVisible(group.header)
+			}
+			if group.openPeek(sess, autoCollapse) || group.folding.Peek() {
+				appendVisible(r)
+			}
+		}
+	} else if r.kind == client.ItemToolCall {
+		// Hidden tool call without payload or superseded completed delegation call.
+	} else if r.kind == client.ItemApproval {
+		hidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved
+		if c.approvalHidden == nil {
+			c.approvalHidden = make(map[*transcriptRow]bool)
+		}
+		c.approvalHidden[r] = hidden
+		if !hidden {
+			appendVisible(r)
+		}
+	} else {
+		appendVisible(r)
+	}
+
+	if changed {
+		c.baseGen++
+		if c.risenCheckedID != "" && c.risenBaseGen == prevBaseGen {
+			c.risenBaseGen = c.baseGen
+		}
+		a.bumpDisplayCacheRev()
+	} else if wasEmpty && a.hasMoreItems.Peek() {
+		// Transitioning from 0 to 1 rows reveals loadEarlierRow when hasMoreItems is set.
+		a.bumpDisplayCacheRev()
+	}
+}
+
+func (a *App) removeRowsFromDisplayCache(targets ...*transcriptRow) {
+	c := &a.displayCache
+	if !c.valid {
+		a.bumpDisplayCacheRev()
+		return
+	}
+	removed := false
+	risenRemoved := false
+	out := c.base[:0]
+	for _, r := range c.base {
+		match := false
+		for _, t := range targets {
+			if t != nil && r == t {
+				match = true
+				break
+			}
+		}
+		if match {
+			removed = true
+			if c.risenCheckedID != "" && r.id == c.risenCheckedID {
+				risenRemoved = true
+			}
+			continue
+		}
+		out = append(out, r)
+	}
+	c.base = out
+	if removed {
+		c.baseGen++
+		c.baseRebuildGen++
+		if risenRemoved {
+			c.risenBaseGen = 0
+		} else if c.risenCheckedID != "" && c.risenBaseGen == c.baseGen-1 {
+			c.risenBaseGen = c.baseGen
+		}
+		a.bumpDisplayCacheRev()
+	}
+}
+
+func (a *App) applyToolCompletion(r *transcriptRow, tool *client.ToolCall) {
+	if r == nil || tool == nil {
+		return
+	}
+	wasNil := r.tool == nil
+	wasPlanHidden := isPlanHiddenToolRow(r)
+	delegChanged := r.updateTool(tool)
+	nowPlanHidden := isPlanHiddenToolRow(r)
+
+	if wasNil {
+		a.setTranscriptRows(a.rows.Peek())
+		return
+	}
+	if delegChanged && r.turnID != "" && a.groupState.delegationTurns[r.turnID] {
+		if isCompletedDelegationCall(*tool) {
+			a.hideCompletedDelegationToolRow(r)
+		} else {
+			a.setTranscriptRows(a.rows.Peek())
+		}
+		return
+	}
+	if wasPlanHidden != nowPlanHidden && a.activePlanVisible(a.activeSess.Peek()) {
+		a.invalidateDisplayCache()
+	}
+}
+
+func (a *App) hideCompletedDelegationToolRow(r *transcriptRow) {
+	g := r.group
+	if g == nil {
+		return
+	}
+	oldMembers := g.members.Peek()
+	wasFirst := len(oldMembers) > 0 && oldMembers[0] == r
+	nextMembers := make([]*transcriptRow, 0, len(oldMembers))
+	for _, m := range oldMembers {
+		if m != r {
+			nextMembers = append(nextMembers, m)
+		}
+	}
+	r.group = nil
+	if len(nextMembers) == 0 {
+		if a.groupState.actSegCount[r.turnID] > 1 {
+			// Removing an earlier segment shifts #N keys of subsequent segments in this turn.
+			a.setTranscriptRows(a.rows.Peek())
+			return
+		}
+		delete(a.activityGroups, g.header.id)
+		g.cancelEnter()
+		g.cancelFold()
+		if a.groupState.activeActGroup[r.turnID] == g {
+			delete(a.groupState.activeActGroup, r.turnID)
+		}
+		if a.groupState.actSegCount[r.turnID] > 0 {
+			a.groupState.actSegCount[r.turnID]--
+		}
+		if a.groupState.lastActGroup == g {
+			a.groupState.lastActGroup = nil
+		}
+		delete(a.displayCache.emittedGroups, g)
+		a.removeRowsFromDisplayCache(g.header, r)
+		return
+	}
+	g.members.Set(nextMembers)
+	if a.displayCache.valid && (wasFirst || a.displayCache.key.planActive) {
+		// Removing the first member can shift group.header past an intermediate assistant row,
+		// and under planActive the remaining members may all be hidden plan updates.
+		a.invalidateDisplayCache()
+		return
+	}
+	a.removeRowsFromDisplayCache(r)
+}
+
+func (a *App) applyApprovalUpdate(r *transcriptRow, decision client.ApprovalDecision) {
+	if r == nil || r.decision == nil {
+		return
+	}
+	wasApproved := r.decision.Peek() == client.ApprovalApproved
+	r.decision.Set(decision)
+	nowApproved := decision == client.ApprovalApproved
+	if wasApproved == nowApproved {
+		return
+	}
+	// If an approval sits between two mergeable legacy or delegation runs, hiding/unhiding it
+	// can merge or split those runs; fall back to full regrouping in that rare case.
+	rows := a.rows.Peek()
+	idx := -1
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i] == r {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 && idx+1 < len(rows) {
+		if r.turnID == "" {
+			a.setTranscriptRows(rows)
+			return
+		}
+		if idx > 0 && rows[idx-1].delegation && rows[idx+1].delegation && rows[idx-1].turnID == rows[idx+1].turnID {
+			a.setTranscriptRows(rows)
+			return
+		}
+	}
+	if a.displayCache.approvalHidden != nil {
+		a.displayCache.approvalHidden[r] = nowApproved
+	}
+	if nowApproved {
+		a.removeRowsFromDisplayCache(r)
+	} else {
+		a.invalidateDisplayCache()
+	}
+}
+
+func (a *App) rebuildDisplayCache(rows []*transcriptRow, sess client.Session, autoCollapse bool, key displayCacheKey) {
+	c := &a.displayCache
+	if cap(c.base) < len(rows) {
+		c.base = make([]*transcriptRow, 0, len(rows)+16)
+	} else {
+		c.base = c.base[:0]
+	}
+	if c.emittedGroups == nil {
+		c.emittedGroups = make(map[*activityGroup]bool, len(a.activityGroups))
+	} else {
+		clear(c.emittedGroups)
+	}
+	if c.approvalHidden != nil {
+		clear(c.approvalHidden)
+	}
+
+	risenID := c.risenCheckedID
+	risenFound := false
+
 	for _, row := range rows {
 		if dg := row.delGroup; dg != nil {
 			if list := dg.members.Peek(); len(list) > 0 && row == list[0] {
-				out = append(out, dg.header)
+				c.base = append(c.base, dg.header)
+				if risenID != "" && dg.header.id == risenID {
+					risenFound = true
+				}
 			}
 			continue
 		}
 		if group := row.group; group != nil {
-			if planActive && row.kind == client.ItemToolCall && row.tool != nil {
-				tc := row.tool.Get()
-				if isPlanUpdateTool(tc.Name) && tc.Status != client.ToolFailed {
-					continue
+			if key.planActive && isPlanHiddenToolRow(row) {
+				continue
+			}
+			if !c.emittedGroups[group] {
+				c.emittedGroups[group] = true
+				c.base = append(c.base, group.header)
+				if risenID != "" && group.header.id == risenID {
+					risenFound = true
 				}
 			}
-			if !emittedGroups[group] {
-				emittedGroups[group] = true
-				out = append(out, group.header)
-			}
-			if !group.open(sess, a.shellApp().appPrefs.Get().AutoCollapseSteps) && !group.folding.Get() {
+			if !group.openPeek(sess, autoCollapse) && !group.folding.Peek() {
 				continue
 			}
 		} else if row.kind == client.ItemToolCall {
 			// A historical record may have no decodable tool payload, or a completed delegation call superseded by a delegation block.
 			continue
-		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Get() == client.ApprovalApproved {
-			// Hide approved permission rows from the transcript (executed tool calls already live in the activity block), matching Zeron.
-			continue
+		} else if row.kind == client.ItemApproval {
+			hidden := row.decision != nil && row.decision.Peek() == client.ApprovalApproved
+			if c.approvalHidden == nil {
+				c.approvalHidden = make(map[*transcriptRow]bool)
+			}
+			c.approvalHidden[row] = hidden
+			if hidden {
+				// Hide approved permission rows from the transcript (executed tool calls already live in the activity block), matching Zeron.
+				continue
+			}
 		}
-		out = append(out, row)
+		c.base = append(c.base, row)
+		if risenID != "" && row.id == risenID {
+			risenFound = true
+		}
 	}
-	if sess.State == client.SessionRunning && !worktreeSetupBlockingTurn(sess) {
-		out = append(out, a.pendingThinkRow)
+
+	c.valid = true
+	c.key = key
+	c.baseGen++
+	c.baseRebuildGen++
+	if risenID != "" {
+		c.risenBaseGen = c.baseGen
+		c.risenPresent = risenFound
 	}
-	return a.appendRunwayIfRisen(out)
 }
 
-func (a *App) appendRunwayIfRisen(out []*transcriptRow) []*transcriptRow {
-	if len(out) == 0 {
-		return out
+func (a *App) hasRisenPromptInBase(promptID string) bool {
+	c := &a.displayCache
+	if c.risenCheckedID == promptID && c.risenBaseGen == c.baseGen {
+		return c.risenPresent
 	}
-	if a.foldTailActive.Get() {
-		return append(out, a.runwayRow)
-	}
-	promptID := a.risenPromptID.Get()
-	if promptID == "" {
-		return out
-	}
-	for _, r := range out {
-		if r.id == promptID {
-			return append(out, a.runwayRow)
+	found := false
+	for i := len(c.base) - 1; i >= 0; i-- {
+		if c.base[i].id == promptID {
+			found = true
+			break
 		}
 	}
-	return out
+	c.risenCheckedID = promptID
+	c.risenBaseGen = c.baseGen
+	c.risenPresent = found
+	return found
+}
+
+func (a *App) assembleDisplayRows(hasLoadEarlier, hasPendingThink, hasRunway bool) []*transcriptRow {
+	c := &a.displayCache
+	if c.outValid &&
+		c.outBaseGen == c.baseGen &&
+		c.outPrefix == hasLoadEarlier &&
+		c.outPending == hasPendingThink &&
+		c.outRunway == hasRunway {
+		return c.outBufs[c.activeBuf].rows
+	}
+
+	nextIdx := 0
+	for i := range c.outBufs {
+		if i != c.activeBuf && i != c.memoBufIdx {
+			nextIdx = i
+			break
+		}
+	}
+	b := &c.outBufs[nextIdx]
+	prefixLen := 0
+	if hasLoadEarlier {
+		prefixLen = 1
+	}
+	suffixLen := 0
+	if hasPendingThink {
+		suffixLen++
+	}
+	if hasRunway {
+		suffixLen++
+	}
+	need := prefixLen + len(c.base) + suffixLen
+
+	if b.rebuildGen != 0 && b.rebuildGen == c.baseRebuildGen && b.hasLoadEarlier == hasLoadEarlier && b.syncedBaseLen <= len(c.base) {
+		out := b.rows[:prefixLen+b.syncedBaseLen]
+		out = append(out, c.base[b.syncedBaseLen:]...)
+		if hasPendingThink {
+			out = append(out, a.pendingThinkRow)
+		}
+		if hasRunway {
+			out = append(out, a.runwayRow)
+		}
+		b.rows = out
+		b.syncedBaseLen = len(c.base)
+	} else {
+		out := b.rows[:0]
+		if cap(out) < need {
+			out = make([]*transcriptRow, 0, need+16)
+		}
+		if hasLoadEarlier {
+			out = append(out, a.loadEarlierRow)
+		}
+		out = append(out, c.base...)
+		if hasPendingThink {
+			out = append(out, a.pendingThinkRow)
+		}
+		if hasRunway {
+			out = append(out, a.runwayRow)
+		}
+		b.rows = out
+		b.rebuildGen = c.baseRebuildGen
+		b.hasLoadEarlier = hasLoadEarlier
+		b.syncedBaseLen = len(c.base)
+	}
+
+	c.activeBuf = nextIdx
+	c.outValid = true
+	c.outBaseGen = c.baseGen
+	c.outPrefix = hasLoadEarlier
+	c.outPending = hasPendingThink
+	c.outRunway = hasRunway
+	return b.rows
+}
+
+func (a *App) displayRows() []*transcriptRow {
+	if a.displayCacheRev != nil {
+		a.displayCacheRev.Get()
+	}
+	sess := a.activeSess.Get()
+	a.planDismissRev.Get()
+	autoCollapse := a.shellApp().appPrefs.Get().AutoCollapseSteps
+	hasMore := a.hasMoreItems.Get()
+	rows := a.rows.Peek()
+
+	key := a.displayCacheKeyFor(sess, autoCollapse)
+	if a.displayCache.valid && len(a.displayCache.approvalHidden) > 0 {
+		for r, wasHidden := range a.displayCache.approvalHidden {
+			nowHidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved
+			if nowHidden != wasHidden {
+				a.displayCache.valid = false
+				break
+			}
+		}
+	}
+	if !a.displayCache.valid || a.displayCache.key != key {
+		a.rebuildDisplayCache(rows, sess, autoCollapse, key)
+	}
+
+	hasLoadEarlier := hasMore && len(rows) > 0
+	hasPendingThink := sess.State == client.SessionRunning && !worktreeSetupBlockingTurn(sess)
+	hasAny := hasLoadEarlier || len(a.displayCache.base) > 0 || hasPendingThink
+	hasRunway := false
+	if hasAny {
+		if a.foldTailActive.Get() {
+			hasRunway = true
+		} else if promptID := a.risenPromptID.Get(); promptID != "" {
+			if (hasLoadEarlier && a.loadEarlierRow.id == promptID) ||
+				(hasPendingThink && a.pendingThinkRow.id == promptID) ||
+				a.hasRisenPromptInBase(promptID) {
+				hasRunway = true
+			}
+		}
+	}
+
+	return a.assembleDisplayRows(hasLoadEarlier, hasPendingThink, hasRunway)
 }
 
 func (a *App) lastUserRowIDPeek() string {
