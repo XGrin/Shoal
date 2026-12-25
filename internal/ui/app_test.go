@@ -541,7 +541,7 @@ func TestResponsiveMobileRouterAndSafeArea(t *testing.T) {
 	tt.SetInsets(59, 0, 34, 0)
 	tt.Frame()
 
-	if app.router.SystemStack || !tt.HasText("Shoal") || slices.Index(tt.Texts(), "新建会话") != 1 {
+	if app.router.SystemStack || !tt.HasText("Shoal") || slices.Index(tt.Texts(), "搜索") != 1 || slices.Index(tt.Texts(), "新建会话") != 3 {
 		t.Fatalf("expected one custom mobile header with app icon: %v", tt.Texts())
 	}
 	if !tt.HasText("原生界面主题与自适应布局") {
