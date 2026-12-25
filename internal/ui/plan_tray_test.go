@@ -635,8 +635,16 @@ func TestMobilePillRowNoJumpGhostOnMountOrDismiss(t *testing.T) {
 	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-plan-running"}
 	app.selectSession(key, false)
 	app.router.Push(fmt.Sprintf("/session/%s/%s", key.HostID, key.SessionID))
-	// Step frame-by-frame through the initial mount and route push: the Jump-to-latest pill
-	// must NEVER flash or leave an exiting ghost colliding with Subagents.
+	// Wait for the async selectSession load while stepping through initial mount and route push:
+	// the Jump-to-latest pill must NEVER flash or leave an exiting ghost colliding with Subagents.
+	waitForUI(t, tt, 2*time.Second, "mobile subagents and plan pills mounted", func() bool {
+		if _, found := tt.Find(jumpPillLabel(app, true)); found {
+			t.Fatalf("jump-to-latest pill flashed while mounting mobile route push")
+		}
+		_, hasSub := tt.Find("子代理")
+		_, hasPlan := tt.Find("任务 2/5")
+		return hasSub && hasPlan
+	})
 	for i := range 6 {
 		tt.Frame()
 		tt.Advance(20 * time.Millisecond)
