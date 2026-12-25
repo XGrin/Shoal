@@ -515,13 +515,14 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 
-	// Measure only the left icon box of the pill (no text inside, avoiding ClearType fringing).
+	// Measure only the 14px left icon box of the pill (padding 12 + 14px icon, well before
+	// the 6px gap and "Tasks" label) so Windows ClearType text fringes are never sampled.
 	pillIconRect := func() myui.Rect {
 		rc, ok := tt.Find("Tasks 1/3")
 		if !ok {
 			t.Fatal("missing collapsed plan pill 'Tasks 1/3'")
 		}
-		return myui.Rect{X: rc.X + 8, Y: rc.Y + 2, W: 22, H: rc.H - 4}
+		return myui.Rect{X: rc.X + 11, Y: rc.Y + 2, W: 16, H: rc.H - 4}
 	}
 
 	if n := countSpinnerBluePixels(tt.Image(), pillIconRect()); n == 0 {
@@ -553,6 +554,8 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	}
 
 	// Expand panel and verify both expanded header and in_progress step row stop spinning when idle.
+	// Keep both icon rects strictly within the 14px icon column (before the 7px/9px gap and label text)
+	// so Windows ClearType subpixel fringes on "Tasks" / step labels are never sampled.
 	if err := tt.Click("Tasks 1/3"); err != nil {
 		t.Fatalf("expand plan panel: %v", err)
 	}
@@ -561,7 +564,27 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	if !ok {
 		t.Fatal("missing expanded plan header")
 	}
-	stepIconRect := myui.Rect{X: headerRect.X, Y: headerRect.Y + headerRect.H, W: 32, H: 96}
+	firstStepRect, ok := tt.Find("Analyze parser")
+	if !ok {
+		t.Fatal("missing first expanded plan step")
+	}
+	lastStepRect, ok := tt.Find("Add tests")
+	if !ok {
+		t.Fatal("missing last expanded plan step")
+	}
+	headerIconRect := myui.Rect{X: headerRect.X, Y: headerRect.Y, W: 16, H: headerRect.H}
+	stepIconRect := myui.Rect{
+		X: headerRect.X,
+		Y: firstStepRect.Y,
+		W: 16,
+		H: (lastStepRect.Y + lastStepRect.H) - firstStepRect.Y,
+	}
+	if stepIconRect.X+stepIconRect.W > firstStepRect.X-2 {
+		t.Fatalf("stepIconRect %+v encroaches on step text %+v", stepIconRect, firstStepRect)
+	}
+	if n := countSpinnerBluePixels(tt.Image(), headerIconRect); n == 0 {
+		t.Fatal("expected blue spinner pixels in expanded plan header while SessionWaitingSubagents")
+	}
 	if n := countSpinnerBluePixels(tt.Image(), stepIconRect); n == 0 {
 		t.Fatal("expected blue spinner pixels in expanded in_progress step row while SessionWaitingSubagents")
 	}
@@ -570,7 +593,6 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	s.State = client.SessionIdle
 	app.setActiveSession(s)
 	settleFrames(tt)
-	headerIconRect := myui.Rect{X: headerRect.X, Y: headerRect.Y, W: 28, H: headerRect.H}
 	if n := countSpinnerBluePixels(tt.Image(), headerIconRect); n != 0 {
 		t.Fatalf("expected zero spinner pixels in expanded plan header when SessionIdle, got %d", n)
 	}
