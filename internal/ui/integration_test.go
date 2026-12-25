@@ -493,8 +493,13 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	}
 	waitForUI(t, tt2, 10*time.Second, "projectless turn", func() bool {
 		sess := a.activeSess.Peek()
-		return sess.ID != "" && sess.WorkspaceID == "" && sess.CWD != "" && sess.State == client.SessionWaitingApproval
+		return sess.ID != "" && sess.WorkspaceID == "" && sess.CWD != "" &&
+			sess.State == client.SessionWaitingApproval && a.pendingApprovalPeek() != nil
 	})
+	// Advance past approvalDock's dockRevealMotion (s.Enter(s.Collapse(true))) so hit-testing reaches "拒绝"
+	// even when composerView mounted on an earlier frame than EventApprovalRequested.
+	tt2.Advance(250 * time.Millisecond)
+	settleFrames(tt2)
 	if err := tt2.Click("拒绝"); err != nil {
 		t.Fatal(err)
 	}
