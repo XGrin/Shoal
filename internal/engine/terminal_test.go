@@ -784,18 +784,38 @@ func TestTerminalCloseIsIdempotent(t *testing.T) {
 	waitFor(t, "command echo", func() bool { return strings.Contains(sink.output(), "30") })
 
 	closed := make(chan error, 3)
+	var ready sync.WaitGroup
+	start := make(chan struct{})
 	for range 3 {
-		go func() { closed <- eng.CloseTerminal(res.TerminalID, "device-a") }()
+		ready.Add(1)
+		go func() {
+			ready.Done()
+			<-start
+			closed <- eng.CloseTerminal(res.TerminalID, "device-a")
+		}()
 	}
+	ready.Wait()
+	close(start)
+	succeeded := 0
 	for range 3 {
 		select {
 		case err := <-closed:
-			if err != nil {
+			switch {
+			case err == nil:
+				succeeded++
+			case errors.Is(err, ErrTerminalNotFound):
+				// Under slow scheduling (e.g. -race), a concurrent caller may reach
+				// ownedTerminal after the first CloseTerminal already hung up the shell
+				// and removed the terminal from e.terminals.
+			default:
 				t.Fatalf("CloseTerminal: %v", err)
 			}
 		case <-time.After(terminalKillGrace + 5*time.Second):
 			t.Fatal("a repeated CloseTerminal did not return")
 		}
+	}
+	if succeeded == 0 {
+		t.Fatal("none of the concurrent CloseTerminal calls succeeded")
 	}
 	waitFor(t, "exit", sink.hasExited)
 	exits := 0

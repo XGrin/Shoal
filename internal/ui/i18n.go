@@ -162,6 +162,11 @@ type copySet struct {
 	AddProject             string
 	AddProjectTitle        string
 	AddProjectBody         string
+
+	StartChatWithoutProject string
+	NoReadyAgent            string
+	NoReadyAgentOnHostFmt   string
+
 	SearchHostHint         string
 	BrowseDirHint          string
 	AddCurrentDir          string
@@ -407,6 +412,11 @@ var copyZH = copySet{
 	AddProject:             "添加项目",
 	AddProjectTitle:        "添加项目以开始使用",
 	AddProjectBody:         "项目是你的一台设备上的文件夹。",
+
+	StartChatWithoutProject: "无项目直接对话",
+	NoReadyAgent:            "当前没有可用的编程 Agent",
+	NoReadyAgentOnHostFmt:   "%s 上没有可用的编程 Agent",
+
 	SearchHostHint:         "搜索设备…",
 	BrowseDirHint:          "搜索文件夹…",
 	AddCurrentDir:          "添加此文件夹",
@@ -652,6 +662,11 @@ var copyEN = copySet{
 	AddProject:             "Add project",
 	AddProjectTitle:        "Add a project to begin",
 	AddProjectBody:         "A project is a folder on one of your hosts.",
+
+	StartChatWithoutProject: "Start chat without project",
+	NoReadyAgent:            "No coding agent ready",
+	NoReadyAgentOnHostFmt:   "No coding agent ready on %s",
+
 	SearchHostHint:         "Search devices…",
 	BrowseDirHint:          "Search folders…",
 	AddCurrentDir:          "Add this folder",

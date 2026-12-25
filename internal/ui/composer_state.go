@@ -247,6 +247,9 @@ func (a *App) sendMessage() {
 	if a.chatTargetHostPeek().ConnState != client.ConnConnected {
 		return
 	}
+	if !a.chatTargetHostHasReadyAgentPeek() {
+		return
+	}
 	if a.activeSessionProjectRemovedPeek() {
 		a.notifyToast(projRemovedSendToast[a.lang.Peek()], "error")
 		return
@@ -301,7 +304,7 @@ func (a *App) sendMessage() {
 			snapshot: snapshot,
 			provider: effectiveProvider,
 		}, func() {
-			if a.chatTargetHostPeek().ConnState != client.ConnConnected || a.activeSessionProjectRemovedPeek() || a.sessionStoppingPeek(key) || a.compose.isSending(key) {
+			if a.chatTargetHostPeek().ConnState != client.ConnConnected || !a.chatTargetHostHasReadyAgentPeek() || a.activeSessionProjectRemovedPeek() || a.sessionStoppingPeek(key) || a.compose.isSending(key) {
 				return
 			}
 			st := a.activeSess.Peek().State
@@ -334,6 +337,9 @@ func (a *App) sendMessage() {
 		a.openProjectPicker(hostID, true, false)
 		return
 	}
+	if !a.hostHasReadyAgentPeek(hostID) {
+		return
+	}
 	a.syncDefaultProviderForHost(a.hostByIDPeek(hostID))
 	provider := client.Provider(a.provider.Peek())
 	a.askProjectTrust(hostID, protocol.ProjectTrustCheckParams{WorkspaceID: wsID, WorktreePath: location.WorktreePath, Provider: protocol.Provider(provider)}, trustCheckGuard{
@@ -341,7 +347,7 @@ func (a *App) sendMessage() {
 		snapshot: snapshot,
 		provider: protocol.Provider(provider),
 	}, func() {
-		if a.creatingDraftSession() || a.preparingLocation.Peek() || a.chatTargetHostPeek().ConnState != client.ConnConnected {
+		if a.creatingDraftSession() || a.preparingLocation.Peek() || a.chatTargetHostPeek().ConnState != client.ConnConnected || !a.hostHasReadyAgentPeek(hostID) {
 			return
 		}
 		a.rememberWorkspaceLocation(hostID, wsID, location)
