@@ -165,37 +165,42 @@ type copySet struct {
 	AddProject               string
 	AddProjectTitle          string
 	AddProjectBody           string
-	SearchHostHint           string
-	BrowseDirHint            string
-	AddCurrentDir            string
-	UseSystemPicker          string
-	NoMatches                string
-	ScopeAll                 string
-	ScopeCommands            string
-	BackToChat               string
-	SearchSettingsHint       string
-	SettingsGroupPersonal    string
-	SettingsGroupDevices     string
-	ProvidersSectionSub      string
-	ThemeModeTitle           string
-	ThemeModeSub             string
-	ReasoningEffort          string
-	SessionProviderLocked    string
-	NewSessionDefaultTitle   string
-	ToggleRemoteForm         string
-	OpenDirHint              string
-	CloseHint                string
-	InstallGuide             string
-	InstallCommand           string
-	CopyCommand              string
-	CopyMessage              string
-	Copied                   string
-	RecheckRuntime           string
-	RuntimeEnvHint           string
-	SupportedModels          string
-	ProviderHostLabel        string
-	ProviderInstalled        string
-	ProviderNotInstalled     string
+
+	StartChatWithoutProject string
+	NoReadyAgent            string
+	NoReadyAgentOnHostFmt   string
+
+	SearchHostHint         string
+	BrowseDirHint          string
+	AddCurrentDir          string
+	UseSystemPicker        string
+	NoMatches              string
+	ScopeAll               string
+	ScopeCommands          string
+	BackToChat             string
+	SearchSettingsHint     string
+	SettingsGroupPersonal  string
+	SettingsGroupDevices   string
+	ProvidersSectionSub    string
+	ThemeModeTitle         string
+	ThemeModeSub           string
+	ReasoningEffort        string
+	SessionProviderLocked  string
+	NewSessionDefaultTitle string
+	ToggleRemoteForm       string
+	OpenDirHint            string
+	CloseHint              string
+	InstallGuide           string
+	InstallCommand         string
+	CopyCommand            string
+	CopyMessage            string
+	Copied                 string
+	RecheckRuntime         string
+	RuntimeEnvHint         string
+	SupportedModels        string
+	ProviderHostLabel      string
+	ProviderInstalled      string
+	ProviderNotInstalled   string
 
 	DeleteSession         string
 	SwitchHost            string
@@ -413,37 +418,42 @@ var copyZH = copySet{
 	AddProject:               "添加项目",
 	AddProjectTitle:          "添加项目以开始使用",
 	AddProjectBody:           "项目是你的一台设备上的文件夹。",
-	SearchHostHint:           "搜索设备…",
-	BrowseDirHint:            "搜索文件夹…",
-	AddCurrentDir:            "添加此文件夹",
-	UseSystemPicker:          "系统选择器…",
-	NoMatches:                "没有匹配的目录或项目",
-	ScopeAll:                 "全部",
-	ScopeCommands:            "操作",
-	BackToChat:               "返回对话",
-	SearchSettingsHint:       "搜索设置",
-	SettingsGroupPersonal:    "个人",
-	SettingsGroupDevices:     "设备",
-	ProvidersSectionSub:      "检测当前主机上已安装的 Agent 运行时与可用模型。",
-	ThemeModeTitle:           "模式",
-	ThemeModeSub:             "浅色、深色或跟随系统。",
-	ReasoningEffort:          "推理强度",
-	SessionProviderLocked:    "当前会话已锁定运行时，新建会话可切换",
-	NewSessionDefaultTitle:   "新会话",
-	ToggleRemoteForm:         "配对远程主机",
-	OpenDirHint:              "打开",
-	CloseHint:                "关闭",
-	InstallGuide:             "安装与运行环境",
-	InstallCommand:           "安装命令",
-	CopyCommand:              "复制命令",
-	CopyMessage:              "复制消息",
-	Copied:                   "已复制",
-	RecheckRuntime:           "重新检测",
-	RuntimeEnvHint:           "自定义路径环境变量",
-	SupportedModels:          "支持的模型",
-	ProviderHostLabel:        "运行于主机",
-	ProviderInstalled:        "已安装",
-	ProviderNotInstalled:     "未安装",
+
+	StartChatWithoutProject: "无项目直接对话",
+	NoReadyAgent:            "当前没有可用的编程 Agent",
+	NoReadyAgentOnHostFmt:   "%s 上没有可用的编程 Agent",
+
+	SearchHostHint:         "搜索设备…",
+	BrowseDirHint:          "搜索文件夹…",
+	AddCurrentDir:          "添加此文件夹",
+	UseSystemPicker:        "系统选择器…",
+	NoMatches:              "没有匹配的目录或项目",
+	ScopeAll:               "全部",
+	ScopeCommands:          "操作",
+	BackToChat:             "返回对话",
+	SearchSettingsHint:     "搜索设置",
+	SettingsGroupPersonal:  "个人",
+	SettingsGroupDevices:   "设备",
+	ProvidersSectionSub:    "检测当前主机上已安装的 Agent 运行时与可用模型。",
+	ThemeModeTitle:         "模式",
+	ThemeModeSub:           "浅色、深色或跟随系统。",
+	ReasoningEffort:        "推理强度",
+	SessionProviderLocked:  "当前会话已锁定运行时，新建会话可切换",
+	NewSessionDefaultTitle: "新会话",
+	ToggleRemoteForm:       "配对远程主机",
+	OpenDirHint:            "打开",
+	CloseHint:              "关闭",
+	InstallGuide:           "安装与运行环境",
+	InstallCommand:         "安装命令",
+	CopyCommand:            "复制命令",
+	CopyMessage:            "复制消息",
+	Copied:                 "已复制",
+	RecheckRuntime:         "重新检测",
+	RuntimeEnvHint:         "自定义路径环境变量",
+	SupportedModels:        "支持的模型",
+	ProviderHostLabel:      "运行于主机",
+	ProviderInstalled:      "已安装",
+	ProviderNotInstalled:   "未安装",
 
 	DeleteSession:         "删除会话",
 	SwitchHost:            "切换主机",
@@ -661,37 +671,42 @@ var copyEN = copySet{
 	AddProject:               "Add project",
 	AddProjectTitle:          "Add a project to begin",
 	AddProjectBody:           "A project is a folder on one of your hosts.",
-	SearchHostHint:           "Search devices…",
-	BrowseDirHint:            "Search folders…",
-	AddCurrentDir:            "Add this folder",
-	UseSystemPicker:          "System dialog…",
-	NoMatches:                "No matching folders or items",
-	ScopeAll:                 "All",
-	ScopeCommands:            "Actions",
-	BackToChat:               "Back to chat",
-	SearchSettingsHint:       "Search settings",
-	SettingsGroupPersonal:    "PERSONAL",
-	SettingsGroupDevices:     "DEVICE",
-	ProvidersSectionSub:      "Detected Agent runtimes and available models on the active host.",
-	ThemeModeTitle:           "Mode",
-	ThemeModeSub:             "Light, dark, or match your system.",
-	ReasoningEffort:          "Reasoning effort",
-	SessionProviderLocked:    "Provider is fixed for this session — start a new session to switch",
-	NewSessionDefaultTitle:   "New session",
-	ToggleRemoteForm:         "Pair remote host",
-	OpenDirHint:              "Open",
-	CloseHint:                "Close",
-	InstallGuide:             "Installation & Runtime",
-	InstallCommand:           "Install command",
-	CopyCommand:              "Copy",
-	CopyMessage:              "Copy message",
-	Copied:                   "Copied",
-	RecheckRuntime:           "Re-check",
-	RuntimeEnvHint:           "Custom binary env var",
-	SupportedModels:          "Models",
-	ProviderHostLabel:        "Host environment",
-	ProviderInstalled:        "Installed",
-	ProviderNotInstalled:     "Not installed",
+
+	StartChatWithoutProject: "Start chat without project",
+	NoReadyAgent:            "No coding agent ready",
+	NoReadyAgentOnHostFmt:   "No coding agent ready on %s",
+
+	SearchHostHint:         "Search devices…",
+	BrowseDirHint:          "Search folders…",
+	AddCurrentDir:          "Add this folder",
+	UseSystemPicker:        "System dialog…",
+	NoMatches:              "No matching folders or items",
+	ScopeAll:               "All",
+	ScopeCommands:          "Actions",
+	BackToChat:             "Back to chat",
+	SearchSettingsHint:     "Search settings",
+	SettingsGroupPersonal:  "PERSONAL",
+	SettingsGroupDevices:   "DEVICE",
+	ProvidersSectionSub:    "Detected Agent runtimes and available models on the active host.",
+	ThemeModeTitle:         "Mode",
+	ThemeModeSub:           "Light, dark, or match your system.",
+	ReasoningEffort:        "Reasoning effort",
+	SessionProviderLocked:  "Provider is fixed for this session — start a new session to switch",
+	NewSessionDefaultTitle: "New session",
+	ToggleRemoteForm:       "Pair remote host",
+	OpenDirHint:            "Open",
+	CloseHint:              "Close",
+	InstallGuide:           "Installation & Runtime",
+	InstallCommand:         "Install command",
+	CopyCommand:            "Copy",
+	CopyMessage:            "Copy message",
+	Copied:                 "Copied",
+	RecheckRuntime:         "Re-check",
+	RuntimeEnvHint:         "Custom binary env var",
+	SupportedModels:        "Models",
+	ProviderHostLabel:      "Host environment",
+	ProviderInstalled:      "Installed",
+	ProviderNotInstalled:   "Not installed",
 
 	DeleteSession:         "Delete session",
 	SwitchHost:            "Switch host",

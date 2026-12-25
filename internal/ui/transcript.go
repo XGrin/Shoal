@@ -69,8 +69,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 					}
 
 					if h.ID != "" && len(wss) == 0 && !a.draftLocation.Get().NoProject && a.activeSess.Get().ID == "" {
-						// Exact Zeron empty-workbench state (zeron-04-empty-workbench.png):
-						// single calm focal action, no competing bottom composer.
+						readyAgent := hostHasReadyAgent(h, a.agentsForHost(h.ID))
 						myui.Column().Style(
 							s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
 							s.Padding(32), s.Gap(12),
@@ -90,17 +89,37 @@ func (a *App) transcriptPane(mode layoutMode) {
 								)
 							})
 							if h.ConnState == client.ConnConnected {
-								addBtn := myui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-									s.Margin(4, 0, 0, 0), s.Padding(7, 14), s.Radius(rheaRadiusControl),
-									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-								).Focusable().Role(myui.RoleButton).Label(cp.AddProject).
-									OnClick(func() { a.openProjectPicker(h.ID, true, mode == layoutMobile) })
-								addBtn.Children(func() {
-									glyph(icFolderPlus, 13.5, colTextSecondary)
-									myui.Text(cp.AddProject).Style(s.FontSize(13), s.FontWeight(s.Medium))
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+									s.Gap(8), s.Wrap(true), s.Margin(4, 0, 0, 0),
+								).Children(func() {
+									addBtn := myui.Row().Style(
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+										s.Padding(7, 14), s.Radius(rheaRadiusControl),
+										s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg),
+										s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.85)), s.Cursor(s.CursorPointer),
+									).Focusable().Role(myui.RoleButton).Label(cp.AddProject).
+										OnClick(func() { a.openProjectPicker(h.ID, true, mode == layoutMobile) })
+									addBtn.Children(func() {
+										glyph(icFolderPlus, 13.5, colPrimaryInk)
+										myui.Text(cp.AddProject).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk))
+									})
+
+									quickBtn := myui.Row().Style(
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+										s.Padding(7, 14), s.Radius(rheaRadiusControl),
+										s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+									).Focusable().Role(myui.RoleButton).Label(cp.StartChatWithoutProject).
+										OnClick(func() { a.draftWithoutProject(h.ID, mode == layoutMobile) })
+									quickBtn.Children(func() {
+										glyph(icChat, 13.5, colTextSecondary)
+										myui.Text(cp.StartChatWithoutProject).Style(s.FontSize(13), s.FontWeight(s.Medium))
+									})
 								})
+								if !readyAgent {
+									a.agentReadinessNotice(h, cp, mode, true)
+								}
 							}
 						})
 						return
