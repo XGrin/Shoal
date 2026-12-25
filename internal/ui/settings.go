@@ -1509,6 +1509,10 @@ func providerSpecFor(p client.Provider) providerSpec {
 // settingsHostSwitcherPill renders a T3-style host selector inside Settings so users can
 // switch which host's runtimes and workspaces they are configuring without affecting chat routing.
 func (a *App) settingsHostSwitcherPill() {
+	a.settingsHostSwitcherPillOnSelect(nil)
+}
+
+func (a *App) settingsHostSwitcherPillOnSelect(onSelect func(hostID string)) {
 	myui.Dynamic(func() {
 		hosts := a.hosts.Get()
 		curHost := a.settingsTargetHost()
@@ -1561,8 +1565,12 @@ func (a *App) settingsHostSwitcherPill() {
 					sub = h.OS + " · " + sub
 				}
 				popOptionRow(h.Name, sub, h.ID == selectedID, func() {
-					a.settingsHost.Set(h.ID)
 					a.hostFilterOpen.Set(false)
+					if onSelect != nil {
+						onSelect(h.ID)
+						return
+					}
+					a.settingsHost.Set(h.ID)
 				})
 			}
 		}, myui.Placement{Side: myui.SideBottom, Offset: 4})

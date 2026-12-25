@@ -209,11 +209,20 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 										short = true
 									}
 								}
-								if worktreeSetupBlockingTurn(a.activeSess.Get()) && worktreeSetupRunning(a.activeSess.Get()) {
-									if short {
-										return wtSetupComposerHintMob[a.lang.Get()]
+								sess := a.activeSess.Get()
+								if worktreeSetupBlockingTurn(sess) {
+									if worktreeSetupFailed(sess) {
+										if short {
+											return wtSetupComposerFailedMob[a.lang.Get()]
+										}
+										return wtSetupComposerFailed[a.lang.Get()]
 									}
-									return wtSetupComposerHint[a.lang.Get()]
+									if worktreeSetupRunning(sess) {
+										if short {
+											return wtSetupComposerHintMob[a.lang.Get()]
+										}
+										return wtSetupComposerHint[a.lang.Get()]
+									}
 								}
 								return composerPlaceholder(a.activeTurnPhase(), short, a.lang.Get())
 							})

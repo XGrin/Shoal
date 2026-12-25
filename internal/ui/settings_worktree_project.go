@@ -45,9 +45,77 @@ var (
 	wtProjSavedToast       = [2]string{"已保存工作树项目配置", "Saved project worktree settings"}
 	wtProjSaveFailed       = [2]string{"无法保存工作树项目配置", "Couldn't save project worktree settings"}
 	wtProjLoadFailed       = [2]string{"无法加载工作树项目配置", "Couldn't load project worktree settings"}
+	wtProjLoading          = [2]string{"正在加载项目工作树配置…", "Loading project worktree settings…"}
+	wtProjDiscardTitle     = [2]string{"放弃未保存的更改？", "Discard unsaved changes?"}
+	wtProjDiscardBody      = [2]string{"当前项目的配置有未保存的修改。切换后这些修改将会丢失。", "You have unsaved changes for the current project. Switching now will discard them."}
+	wtProjDiscardConfirm   = [2]string{"放弃并切换", "Discard & switch"}
 	wtProjMenuOpenSettings = [2]string{"工作树配置…", "Worktree settings…"}
 	wtProjSelectLabel      = [2]string{"选择项目", "Select project"}
 )
+
+type worktreeProjectPendingSwitch struct {
+	active      bool
+	hostID      string
+	workspaceID string
+}
+
+type worktreeProjectGuard struct {
+	gen           int
+	isDirtyPeek   func() bool
+	pendingSwitch *myui.Signal[worktreeProjectPendingSwitch]
+	confirmOpen   *myui.Signal[bool]
+}
+
+func newWorktreeProjectGuard() *worktreeProjectGuard {
+	return &worktreeProjectGuard{
+		pendingSwitch: myui.NewSignal(worktreeProjectPendingSwitch{}),
+		confirmOpen:   myui.NewSignal(false),
+	}
+}
+
+func (g *worktreeProjectGuard) isDirty() bool {
+	return g != nil && g.isDirtyPeek != nil && g.isDirtyPeek()
+}
+
+func (g *worktreeProjectGuard) requestProjectSwitch(a *App, workspaceID, currentID string) {
+	if workspaceID == currentID {
+		return
+	}
+	if g.isDirty() {
+		g.pendingSwitch.Set(worktreeProjectPendingSwitch{active: true, workspaceID: workspaceID})
+		g.confirmOpen.Set(true)
+		return
+	}
+	a.settingsWorktreeProjectID.Set(workspaceID)
+}
+
+func (g *worktreeProjectGuard) requestHostSwitch(a *App, hostID string) {
+	if hostID == a.settingsTargetHostPeek().ID {
+		return
+	}
+	if g.isDirty() {
+		g.pendingSwitch.Set(worktreeProjectPendingSwitch{active: true, hostID: hostID})
+		g.confirmOpen.Set(true)
+		return
+	}
+	a.settingsHost.Set(hostID)
+}
+
+func (g *worktreeProjectGuard) confirmDiscard(a *App) {
+	p := g.pendingSwitch.Peek()
+	g.confirmOpen.Set(false)
+	g.pendingSwitch.Set(worktreeProjectPendingSwitch{})
+	if !p.active {
+		return
+	}
+	if p.hostID != "" {
+		a.settingsHost.Set(p.hostID)
+		return
+	}
+	if p.workspaceID != "" {
+		a.settingsWorktreeProjectID.Set(p.workspaceID)
+	}
+}
 
 type worktreeProjectKey struct {
 	hostID      string
@@ -98,13 +166,37 @@ func (a *App) resolveWorktreeProjectSelection(h client.Host, wss []client.Worksp
 	return client.Workspace{}
 }
 
-func (a *App) settingsWorktreeProjectSection() {
+func (a *App) settingsWorktreeProjectSection(guard *worktreeProjectGuard) {
 	mgr, hasMgr := a.client.(client.WorktreeSetupManager)
 	if !hasMgr {
 		return
 	}
+	if guard == nil {
+		guard = newWorktreeProjectGuard()
+	}
 
 	pickerOpen := myui.NewSignal(false)
+
+	myui.Dialog(guard.confirmOpen, func(panel myui.Element) {
+		lang := a.lang.Peek()
+		cp := a.strPeek()
+		panel.Style(dialogSurface(380)).Children(func() {
+			myui.Text(wtProjDiscardTitle[lang]).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			myui.Text(wtProjDiscardBody[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
+				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
+			).Children(func() {
+				sizedActionBtn(cp.Cancel, 30, false, func() {
+					guard.confirmOpen.Set(false)
+					guard.pendingSwitch.Set(worktreeProjectPendingSwitch{})
+				})
+				destructiveButton(wtProjDiscardConfirm[lang], func() {
+					guard.confirmDiscard(a)
+				})
+			})
+		})
+	})
 
 	myui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 		// Section header + project selector pill (rebuilds independently of the form card).
@@ -122,7 +214,7 @@ func (a *App) settingsWorktreeProjectSection() {
 					s.FontSize(13.5), s.FontWeight(s.Semibold),
 				)
 				if len(wss) > 0 {
-					a.settingsWorktreeProjectPicker(wss, selected, pickerOpen, lang)
+					a.settingsWorktreeProjectPicker(wss, selected, pickerOpen, guard, lang)
 				}
 			})
 		})
@@ -140,6 +232,8 @@ func (a *App) settingsWorktreeProjectSection() {
 			}
 		}, func(pk worktreeProjectKey) {
 			if pk.workspaceID == "" {
+				guard.gen++
+				guard.isDirtyPeek = nil
 				myui.Dynamic(func() {
 					lang := a.lang.Get()
 					cp := a.str()
@@ -149,12 +243,12 @@ func (a *App) settingsWorktreeProjectSection() {
 				})
 				return
 			}
-			a.settingsWorktreeProjectCard(mgr, pk)
+			a.settingsWorktreeProjectCard(mgr, pk, guard)
 		})
 	})
 }
 
-func (a *App) settingsWorktreeProjectPicker(wss []client.Workspace, selected client.Workspace, open *myui.Signal[bool], lang Lang) {
+func (a *App) settingsWorktreeProjectPicker(wss []client.Workspace, selected client.Workspace, open *myui.Signal[bool], guard *worktreeProjectGuard, lang Lang) {
 	if len(wss) == 1 {
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
@@ -188,19 +282,20 @@ func (a *App) settingsWorktreeProjectPicker(wss []client.Workspace, selected cli
 		for _, ws := range wss {
 			ws := ws
 			popOptionRow(ws.Name, ws.RootPath, ws.ID == selected.ID, func() {
-				a.settingsWorktreeProjectID.Set(ws.ID)
 				open.Set(false)
+				guard.requestProjectSwitch(a, ws.ID, selected.ID)
 			})
 		}
 	}, myui.Placement{Side: myui.SideBottom, Align: s.End, Offset: 4})
 }
 
-func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key worktreeProjectKey) {
+func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key worktreeProjectKey, guard *worktreeProjectGuard) {
 	ctx := myui.Current()
 	defaults := protocol.DefaultWorkspaceWorktreeSettings()
 	savedCfg := myui.NewSignalFunc(defaults, nil)
 	loaded := myui.NewSignal(false)
 	loadFailed := myui.NewSignal(false)
+	loadErr := myui.NewSignal("")
 	saving := myui.NewSignal(false)
 	includePresent := myui.NewSignal(false)
 	includeCount := myui.NewSignal(0)
@@ -259,11 +354,30 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 		return !currentDraft().Equal(savedCfg.Get())
 	}
 
+	isDirtyPeek := func() bool {
+		if !loaded.Peek() {
+			return false
+		}
+		return !currentDraftPeek().Equal(savedCfg.Peek())
+	}
+
+	if guard != nil {
+		guard.gen++
+		myGen := guard.gen
+		guard.isDirtyPeek = isDirtyPeek
+		myui.OnCleanup(func() {
+			if guard.gen == myGen {
+				guard.isDirtyPeek = nil
+			}
+		})
+	}
+
 	fetch := func() {
 		if !key.connected || key.hostID == "" || key.workspaceID == "" {
 			return
 		}
 		loadFailed.Set(false)
+		loadErr.Set("")
 		loadSeq++
 		seq := loadSeq
 		go func() {
@@ -275,11 +389,14 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 					return
 				}
 				if err != nil {
+					msg := formatClientErr(a.strPeek(), err)
+					loadErr.Set(msg)
 					loadFailed.Set(true)
-					a.notifyToast(wtProjLoadFailed[a.lang.Peek()]+": "+formatClientErr(a.strPeek(), err), "error")
+					a.notifyToast(wtProjLoadFailed[a.lang.Peek()]+": "+msg, "error")
 					return
 				}
 				loadFailed.Set(false)
+				loadErr.Set("")
 				includePresent.Set(res.IncludeFilePresent)
 				includeCount.Set(len(res.IncludePatterns))
 				applyDraft(res.Settings)
@@ -338,9 +455,28 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 	}
 
 	myui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+		myui.Show(func() bool { return key.connected && !loaded.Get() && !loadFailed.Get() }, func() {
+			myui.Dynamic(func() {
+				lang := a.lang.Get()
+				myui.Row().Style(
+					s.Width(s.Fill), s.Padding(8, 12), s.Radius(rheaRadiusField),
+					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+				).Children(func() {
+					loadingMessage(wtProjLoading[lang])
+				})
+			})
+		})
+
 		myui.Show(loadFailed.Get, func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Width(s.Fill)).Children(func() {
-				sizedActionBtn(cleanupRetryBtn[a.lang.Peek()], 28, false, fetch)
+			myui.Dynamic(func() {
+				lang := a.lang.Get()
+				detail := loadErr.Get()
+				myui.Column().Style(
+					s.Width(s.Fill), s.Radius(rheaRadiusField),
+					s.Background(colDangerWash), s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.28)),
+				).Children(func() {
+					inlineErrorRow(wtProjLoadFailed[lang], detail, cleanupRetryBtn[lang], nil, fetch)
+				})
 			})
 		})
 
@@ -473,6 +609,12 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 					lang := a.lang.Get()
 					if !key.connected {
 						return wtProjOfflineFooter[lang]
+					}
+					if loadFailed.Get() {
+						return wtProjLoadFailed[lang]
+					}
+					if !loaded.Get() {
+						return wtProjLoading[lang]
 					}
 					if isDirty() {
 						return wtProjDirtyFooter[lang]
