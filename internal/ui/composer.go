@@ -209,7 +209,8 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 										short = true
 									}
 								}
-								if worktreeSetupBlockingTurn(a.activeSess.Get()) && worktreeSetupRunning(a.activeSess.Get()) {
+								sess := a.activeSess.Get()
+								if worktreeSetupBlockingTurn(sess) && worktreeSetupRunning(sess) {
 									if short {
 										return wtSetupComposerHintMob[a.lang.Get()]
 									}

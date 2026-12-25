@@ -73,14 +73,17 @@ func cleanupResultToast(lang Lang, res client.WorktreeCleanupResult) string {
 
 func (a *App) settingsWorktreesSection() {
 	mgr, hasMgr := a.client.(client.WorktreeCleanupManager)
+	guard := newWorktreeProjectGuard()
 
 	myui.Column().Style(s.Gap(20), s.Width(s.Fill)).Children(func() {
 		myui.Row().Style(settingsHeader()).Children(func() {
 			myui.Dynamic(func() { settingsTitle(worktreesPageTitle[a.lang.Get()]) })
-			a.settingsHostSwitcherPill()
+			a.settingsHostSwitcherPillOnSelect(func(hostID string) {
+				guard.requestHostSwitch(a, hostID)
+			})
 		})
 
-		a.settingsWorktreeProjectSection()
+		a.settingsWorktreeProjectSection(guard)
 
 		if !hasMgr {
 			return

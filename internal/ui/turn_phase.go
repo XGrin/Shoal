@@ -143,6 +143,7 @@ type turnPhaseKind uint8
 
 const (
 	phaseNone turnPhaseKind = iota
+	phaseWorktreeSetupFailed
 	phaseWaitingApproval
 	phaseWaitingSubagents
 	phaseRunningCommands
@@ -200,6 +201,9 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 	if sess.State == client.SessionWaitingSubagents {
 		return turnPhaseState{kind: phaseWaitingSubagents, interrupting: interrupting}
 	}
+	if worktreeSetupBlockingTurn(sess) && worktreeSetupFailed(sess) {
+		return turnPhaseState{kind: phaseWorktreeSetupFailed}
+	}
 	if sess.State != client.SessionRunning {
 		return turnPhaseState{kind: phaseNone}
 	}
@@ -254,7 +258,7 @@ func (a *App) computeActiveTurnPhase() turnPhaseState {
 		}
 	}
 	approval := a.pendingApproval()
-	if approval != nil || sess.State == client.SessionWaitingApproval || sess.State == client.SessionWaitingSubagents || sess.State != client.SessionRunning {
+	if approval != nil || sess.State == client.SessionWaitingApproval || sess.State == client.SessionWaitingSubagents || (worktreeSetupBlockingTurn(sess) && worktreeSetupFailed(sess)) || sess.State != client.SessionRunning {
 		return turnPhase(sess, nil, approval, waiting)
 	}
 	rows := a.rows.Get()
@@ -276,6 +280,8 @@ func (a *App) activeTurnPhase() turnPhaseState {
 
 func phaseText(kind turnPhaseKind, n int, lang Lang) string {
 	switch kind {
+	case phaseWorktreeSetupFailed:
+		return wtSetupFailedTitle[lang]
 	case phaseWaitingApproval:
 		return [2]string{"等待你的授权", "Waiting for approval"}[lang]
 	case phaseWaitingSubagents:
@@ -362,6 +368,11 @@ func composerPlaceholder(phase turnPhaseState, short bool, lang Lang) string {
 			return cp.ComposerHintShort
 		}
 		return cp.ComposerHint
+	case phaseWorktreeSetupFailed:
+		if short {
+			return wtSetupComposerFailedMob[lang]
+		}
+		return wtSetupComposerFailed[lang]
 	case phaseWaitingApproval:
 		if lang == LangEN {
 			if short {
@@ -397,6 +408,8 @@ func composerPlaceholder(phase turnPhaseState, short bool, lang Lang) string {
 
 func phaseSessionState(kind turnPhaseKind, fallback client.SessionState) client.SessionState {
 	switch kind {
+	case phaseWorktreeSetupFailed:
+		return client.SessionError
 	case phaseWaitingApproval:
 		return client.SessionWaitingApproval
 	case phaseWaitingSubagents:
