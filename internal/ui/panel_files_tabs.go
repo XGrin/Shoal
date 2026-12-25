@@ -43,7 +43,7 @@ func fileTabDisplayLabels(tabs []*openFileTab) map[string]string {
 	return labels
 }
 
-func (p *workspacePanel) renderFileTabStatus(tab *openFileTab) {
+func (p *workspacePanel) renderFileTabStatus(tab *openFileTab, includeReadOnly bool) {
 	myui.Dynamic(func() {
 		switch {
 		case tab.saving.Get():
@@ -52,8 +52,8 @@ func (p *workspacePanel) renderFileTabStatus(tab *openFileTab) {
 			glyph(icAlert, 12, s.Palette.Warning)
 		case tab.isDirty():
 			myui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Warning), s.NoShrink(true))
-		case tab.readOnly.Get():
-			glyph(icLock, 11, colTextTertiary)
+		case includeReadOnly && tab.readOnly.Get():
+			glyph(icLock, 12, colTextTertiary)
 		}
 	})
 }
@@ -63,8 +63,6 @@ func (p *workspacePanel) renderFileTabBar(
 	showBack bool,
 	activateTab func(string, bool),
 	closeFileTab func(string),
-	closeOtherTabs func(string),
-	closeRightTabs func(string),
 ) {
 	ctx := myui.Current()
 	const (
@@ -117,8 +115,7 @@ func (p *workspacePanel) renderFileTabBar(
 					myui.Dynamic(func() {
 						tabs := fs.tabs.Get()
 						labels := fileTabDisplayLabels(tabs)
-						for idx, tab := range tabs {
-							idx := idx
+						for _, tab := range tabs {
 							tab := tab
 							displayName := labels[tab.path]
 							hovered := myui.NewSignal(false)
@@ -142,12 +139,7 @@ func (p *workspacePanel) renderFileTabBar(
 								OnClick(func() { activateTab(tab.path, true) }).
 								PopoverMenu(func(m *myui.Menu) {
 									styleActionMenu(m)
-									curTabs := fs.tabs.Peek()
-									hasOthers := len(curTabs) > 1
-									hasRight := idx < len(curTabs)-1
 									m.Item(p.tr("关闭", "Close")).Icon(sidebarIcons[icClose]).OnClick(func() { closeFileTab(tab.path) })
-									m.Item(p.tr("关闭其他", "Close others")).Disabled(!hasOthers).OnClick(func() { closeOtherTabs(tab.path) })
-									m.Item(p.tr("关闭右侧", "Close to the right")).Disabled(!hasRight).OnClick(func() { closeRightTabs(tab.path) })
 									m.Separator()
 									m.Item(p.tr("复制路径", "Copy path")).Icon(sidebarIcons[icCopy]).OnClick(func() {
 										ctx.WriteClipboard(tab.path)
@@ -187,9 +179,9 @@ func (p *workspacePanel) renderFileTabBar(
 										col = s.Palette.Text
 										w = s.Medium
 									}
-									return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+									return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Shrink(1), s.Y(-0.5))
 								}))
-								p.renderFileTabStatus(tab)
+								p.renderFileTabStatus(tab, false)
 								myui.Row().Style(s.Dynamic(func() s.Attr {
 									op := float32(0)
 									if hovered.Get() || isActive() || ctx.Preferences().NoHover {
@@ -280,39 +272,10 @@ func (p *workspacePanel) renderFileTabBar(
 											s.FontSize(12.5), s.When(active, s.FontWeight(s.Medium)),
 											s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 										).Tooltip(tab.path)
-										p.renderFileTabStatus(tab)
+										p.renderFileTabStatus(tab, true)
 									})
 								}
 							})
-						})
-					})
-					myui.Dynamic(func() {
-						tabs := fs.tabs.Get()
-						sel := fs.selected.Get()
-						selIdx := -1
-						for i, t := range tabs {
-							if t.path == sel {
-								selIdx = i
-								break
-							}
-						}
-						if selIdx < 0 || len(tabs) <= 1 {
-							return
-						}
-						myui.Column().Style(
-							s.Width(s.Fill), s.Padding(4), s.Gap(2),
-							s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-						).Children(func() {
-							gitMenuRow(icClose, p.tr("关闭其他", "Close others"), false, func() {
-								fs.overflowOpen.Set(false)
-								closeOtherTabs(sel)
-							})
-							if selIdx < len(tabs)-1 {
-								gitMenuRow(icClose, p.tr("关闭右侧", "Close to the right"), false, func() {
-									fs.overflowOpen.Set(false)
-									closeRightTabs(sel)
-								})
-							}
 						})
 					})
 				})
@@ -324,7 +287,6 @@ func (p *workspacePanel) renderFileTabBar(
 func (p *workspacePanel) renderFileDialogs(
 	fs *panelFilesState,
 	saveFileTab func(*openFileTab, bool, func()),
-	activateTab func(string, bool),
 ) {
 	// Single-tab close confirmation dialog ("要保存吗").
 	myui.Dialog(fs.closeConfirmOpen, func(panel myui.Element) {
@@ -370,86 +332,6 @@ func (p *workspacePanel) renderFileDialogs(
 							})
 						}
 					})
-				})
-			})
-		})
-	})
-
-	// Batch close blocked-reasons dialog ("以下 N 个标签页无法关闭").
-	myui.Dialog(fs.batchBlockedOpen, func(panel myui.Element) {
-		st := fs.batchBlocked.Peek()
-		n := len(st.items)
-		panel.Style(dialogSurface(420)).Children(func() {
-			title := fmt.Sprintf(p.tr("以下 %d 个标签页无法关闭", "%d tabs couldn't be closed"), n)
-			if n == 1 && p.panelTarget.lang == LangEN {
-				title = "1 tab couldn't be closed"
-			}
-			var subtitle string
-			if st.closedCount > 0 {
-				subtitle = fmt.Sprintf(
-					p.tr("其余 %d 个标签页已关闭。请先处理以下文件后再关闭：", "%s closed. Resolve these files first:"),
-					st.closedCount,
-				)
-				if p.panelTarget.lang == LangEN {
-					subtitle = fmt.Sprintf("%s closed. Resolve these files first:", gitPlural(st.closedCount, "other tab was", "other tabs were"))
-				}
-			} else {
-				subtitle = p.tr("请先处理以下文件后再关闭：", "Resolve these files before closing:")
-			}
-
-			myui.Column().Style(s.Gap(4)).Children(func() {
-				myui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				myui.Text(subtitle).Style(s.FontSize(12.5), s.TextColor(colTextSecondary))
-			})
-
-			myui.Column().Style(groupCard()).Children(func() {
-				for i, item := range st.items {
-					item := item
-					var borderBottom float32
-					if i < len(st.items)-1 {
-						borderBottom = 1
-					}
-					row := myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
-						s.Width(s.Fill), s.Padding(10, 12),
-						s.BorderWidth(0, 0, borderBottom, 0), s.BorderColor(colHairline),
-						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-						s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(item.path).OnClick(func() {
-						fs.batchBlockedOpen.Set(false)
-						activateTab(item.path, false)
-					})
-					row.Children(func() {
-						glyph(icFile, 15, colTextSecondary)
-						myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							myui.Text(path.Base(item.path)).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1))
-							myui.Text(item.path).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1))
-						})
-						switch item.reason {
-						case "saving":
-							rheaPillBadge(p.tr("正在保存中", "Saving"), nil, colTextSecondary, colSurfaceSubtle, colHairline)
-						case "conflict":
-							rheaPillBadge(p.tr("存在磁盘冲突", "Disk conflict"), icAlert, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.25))
-						default:
-							rheaPillBadge(p.tr("有未保存更改", "Unsaved changes"), nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.25))
-						}
-						glyph(icChevRight, 12, colTextTertiary)
-					})
-				}
-			})
-
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
-				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
-			).Children(func() {
-				if n > 0 {
-					sizedActionBtn(p.tr("定位到首个文件", "Jump to first file"), 30, false, func() {
-						fs.batchBlockedOpen.Set(false)
-						activateTab(st.items[0].path, false)
-					})
-				}
-				sizedActionBtn(p.tr("知道了", "Got it"), 30, true, func() {
-					fs.batchBlockedOpen.Set(false)
 				})
 			})
 		})

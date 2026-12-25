@@ -140,7 +140,7 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 							myui.Row().Style(
 								s.Height(20), s.Width(20), s.Align(s.Center), s.Justify(s.Center),
 								s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-							).Focusable().Role(myui.RoleButton).Label(p.tr("在文件查看器中打开", "Open in file viewer") + " " + ch.Path).Tooltip(p.tr("在文件查看器中打开", "Open in file viewer")).OnClick(func() {
+							).Focusable().Role(myui.RoleButton).Label(p.tr("打开文件", "Open file") + " " + ch.Path).Tooltip(p.tr("打开文件", "Open file")).OnClick(func() {
 								p.openWorkspaceFile(ch.Path)
 							}).Children(func() {
 								glyph(icFile, 13, colBarInk)
@@ -157,7 +157,7 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 					if ch.Status != "D" {
 						row.PopoverMenu(func(m *myui.Menu) {
 							styleActionMenu(m)
-							m.Item(p.tr("在文件查看器中打开", "Open in file viewer")).Icon(sidebarIcons[icFile]).OnClick(func() {
+							m.Item(p.tr("打开文件", "Open file")).Icon(sidebarIcons[icFile]).OnClick(func() {
 								p.openWorkspaceFile(ch.Path)
 							})
 						})

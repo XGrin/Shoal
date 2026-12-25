@@ -1408,7 +1408,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 													}
 												}
 											}
-											iconBtn(icFile, p.tr("在文件查看器中打开", "Open in file viewer"), func() {
+											iconBtn(icFile, p.tr("打开文件", "Open file"), func() {
 												p.openWorkspaceFile(file)
 											})
 										})
@@ -1631,7 +1631,7 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 							styleActionMenu(m)
 							f := fileChange.Peek()
 							if f.Status != "D" {
-								m.Item(p.tr("在文件查看器中打开", "Open in file viewer")).Icon(sidebarIcons[icFile]).OnClick(func() {
+								m.Item(p.tr("打开文件", "Open file")).Icon(sidebarIcons[icFile]).OnClick(func() {
 									p.openWorkspaceFile(f.Path)
 								})
 							}

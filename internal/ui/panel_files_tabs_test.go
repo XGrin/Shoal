@@ -268,13 +268,13 @@ func TestFilesPanelMultiTabsEntriesDisambiguationAndSessionScope(t *testing.T) {
 		settlePanelAnim(tt)
 	}
 
-	// Open from Diff view ("在文件查看器中打开") -> opens as a tab.
+	// Open from Diff view ("打开文件") -> opens as a tab.
 	click("右侧边栏")
 	click("更改")
 	wait("a.go")
 	click("放大面板")
-	wait("在文件查看器中打开")
-	click("在文件查看器中打开")
+	wait("打开文件")
+	click("打开文件")
 
 	fs1 := a.panelSessionFor(a.activePanelScopePeek()).files
 	waitForUI(t, tt, 2*time.Second, "a.go opened from diff", func() bool {
@@ -365,15 +365,18 @@ func TestFilesPanelMultiTabsEntriesDisambiguationAndSessionScope(t *testing.T) {
 	})
 	settleFrames(tt)
 
-	// Narrow viewport (390px) -> shows open-files count switcher pill and overflow popover.
+	// Narrow viewport (390px) -> shows open-files count switcher pill and overflow popover (without batch close rows).
 	tt.Resize(390, 760)
 	a.mobileInspector.Set(true)
 	settleFrames(tt)
 	wait("已打开的文件")
 	click("已打开的文件")
-	wait("关闭其他")
-	if !tt.HasText("sub1/cfg.go") || !tt.HasText("sub2/cfg.go") {
+	wait("sub1/cfg.go")
+	if !tt.HasText("sub2/cfg.go") {
 		t.Fatalf("overflow popover missing open tabs; texts=%v", tt.Texts())
+	}
+	if tt.HasText("关闭其他") || tt.HasText("关闭右侧") {
+		t.Fatalf("overflow popover should not render batch close items; texts=%v", tt.Texts())
 	}
 
 	// Switch to EN + Dark theme and verify clean rendering with zero untracked reads.
@@ -608,19 +611,15 @@ func TestFilesPanelDiskConflictReloadKeepMineAndCleanAutoReload(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
-func TestFilesPanelCloseConfirmAndBatchBlockedReasons(t *testing.T) {
+func TestFilesPanelCloseConfirmAndSavingGuard(t *testing.T) {
 	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	ec := newEditableFilesClient(mc, map[string]*editableRepoFile{
-		"keep.go":     {content: "package keep\n"},
-		"clean1.go":   {content: "package clean1\n"},
-		"dirty.go":    {content: "package dirty\n"},
-		"saving.go":   {content: "package saving\n"},
-		"conflict.go": {content: "package conflict\n"},
-		"clean2.go":   {content: "package clean2\n"},
+		"keep.go":   {content: "package keep\n"},
+		"clean1.go": {content: "package clean1\n"},
+		"dirty.go":  {content: "package dirty\n"},
+		"saving.go": {content: "package saving\n"},
 	})
 	a := NewApp(ec, Options{Lang: LangZH, Theme: ThemeLight})
-	// Select an idle session so SendMessage runs a turn cleanly.
-	a.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
 	tt := newUITester(t, a.View, 1400, 840)
 	defer tt.Close()
 	settleFrames(tt)
@@ -633,13 +632,13 @@ func TestFilesPanelCloseConfirmAndBatchBlockedReasons(t *testing.T) {
 		settlePanelAnim(tt)
 	}
 
-	for _, rel := range []string{"keep.go", "clean1.go", "dirty.go", "saving.go", "conflict.go", "clean2.go"} {
+	for _, rel := range []string{"keep.go", "clean1.go", "dirty.go", "saving.go"} {
 		a.openWorkspaceFile(rel)
 	}
 	a.inspectorExpanded.Set(true)
 	fs := a.panelSessionFor(a.activePanelScopePeek()).files
-	waitForUI(t, tt, 2*time.Second, "all 6 tabs loaded", func() bool {
-		if len(fs.tabs.Peek()) != 6 {
+	waitForUI(t, tt, 2*time.Second, "all 4 tabs loaded", func() bool {
+		if len(fs.tabs.Peek()) != 4 {
 			return false
 		}
 		for _, t := range fs.tabs.Peek() {
@@ -657,7 +656,7 @@ func TestFilesPanelCloseConfirmAndBatchBlockedReasons(t *testing.T) {
 		t.Fatalf("clean tab did not close immediately: open=%v", fs.closeConfirmOpen.Peek())
 	}
 
-	// 2. Single-tab close on dirty tab opens "要保存吗" dialog -> Cancel keeps, Don't Save closes.
+	// 2. Single-tab close on dirty tab opens "要保存吗" dialog -> Cancel keeps, Save saves & closes.
 	dirtyTab := fs.tabByPath("dirty.go")
 	editFileTabText(dirtyTab, "// unsaved\n")
 	settleFrames(tt)
@@ -670,7 +669,6 @@ func TestFilesPanelCloseConfirmAndBatchBlockedReasons(t *testing.T) {
 		t.Fatal("Cancel should keep dirty tab open")
 	}
 
-	// Test Save in close-confirm dialog -> saves and closes tab.
 	click("关闭 dirty.go")
 	waitForUI(t, tt, 2*time.Second, "close confirm reopened", func() bool { return fs.closeConfirmOpen.Peek() })
 	click("保存")
@@ -678,7 +676,7 @@ func TestFilesPanelCloseConfirmAndBatchBlockedReasons(t *testing.T) {
 		return fs.tabByPath("dirty.go") == nil && strings.Contains(ec.diskContent("dirty.go"), "// unsaved")
 	})
 
-	// Re-open dirty.go and test Don't Save.
+	// 3. Re-open dirty.go and verify Don't Save discards edits without writing to disk.
 	a.openWorkspaceFile("dirty.go")
 	waitForUI(t, tt, 2*time.Second, "dirty.go reopened", func() bool {
 		tab := fs.tabByPath("dirty.go")
@@ -686,40 +684,6 @@ func TestFilesPanelCloseConfirmAndBatchBlockedReasons(t *testing.T) {
 	})
 	editFileTabText(fs.tabByPath("dirty.go"), "// discard me\n")
 	settleFrames(tt)
-
-	// Mark saving.go as in-flight saving and conflict.go as diskConflict.
-	fs.tabByPath("saving.go").saving.Set(true)
-	fs.tabByPath("conflict.go").diskConflict.Set(true)
-
-	// Switch to keep.go and trigger "关闭其他" via overflow menu.
-	click("keep.go")
-	click("已打开的文件")
-	waitForUI(t, tt, 2*time.Second, "overflow close others", func() bool { return tt.HasText("关闭其他") })
-	click("关闭其他")
-
-	// clean2.go should be closed; saving.go, conflict.go, dirty.go must stay open with reason list dialog.
-	waitForUI(t, tt, 2*time.Second, "batch blocked dialog", func() bool {
-		return fs.batchBlockedOpen.Peek() &&
-			tt.HasText("以下 3 个标签页无法关闭") &&
-			tt.HasText("正在保存中") &&
-			tt.HasText("存在磁盘冲突") &&
-			tt.HasText("有未保存更改")
-	})
-	if fs.tabByPath("clean2.go") != nil {
-		t.Fatal("clean2.go should have been closed by Close others")
-	}
-	if fs.tabByPath("saving.go") == nil || fs.tabByPath("conflict.go") == nil || fs.tabByPath("dirty.go") == nil {
-		t.Fatal("blocked tabs should remain open")
-	}
-
-	// Click "定位到首个文件" -> closes dialog and focuses the first blocked tab.
-	firstBlocked := fs.batchBlocked.Peek().items[0].path
-	click("定位到首个文件")
-	if fs.batchBlockedOpen.Peek() || fs.selected.Peek() != firstBlocked {
-		t.Fatalf("Jump to first file failed: open=%v sel=%q want=%q", fs.batchBlockedOpen.Peek(), fs.selected.Peek(), firstBlocked)
-	}
-
-	// Test Don't Save on dirty.go -> closes without writing "// discard me".
 	click("关闭 dirty.go")
 	waitForUI(t, tt, 2*time.Second, "confirm discard dialog", func() bool { return fs.closeConfirmOpen.Peek() })
 	click("不保存")
@@ -730,31 +694,18 @@ func TestFilesPanelCloseConfirmAndBatchBlockedReasons(t *testing.T) {
 		t.Fatal("Don't Save should not write edits to disk")
 	}
 
-	// Clear saving flag so cleanup is tidy, and also verify "关闭右侧 / Close to the right".
+	// 4. Attempting to close a tab while saving keeps it open and reports via toast.
+	fs.tabByPath("saving.go").saving.Set(true)
+	settleFrames(tt)
+	click("关闭 saving.go")
+	if fs.tabByPath("saving.go") == nil {
+		t.Fatal("saving tab should remain open while save is in flight")
+	}
+	waitForUI(t, tt, 2*time.Second, "saving close guard toast", func() bool {
+		return tt.HasText("文件正在保存中，请稍候再关闭")
+	})
 	fs.tabByPath("saving.go").saving.Set(false)
-	a.openWorkspaceFile("clean1.go")
-	waitForUI(t, tt, 2*time.Second, "clean1.go reopened on right", func() bool {
-		tab := fs.tabByPath("clean1.go")
-		return tab != nil && !tab.loading.Peek()
-	})
-	// Tabs now: keep.go, saving.go (clean), conflict.go (conflict), clean1.go (clean).
-	// Trigger "关闭右侧" from keep.go -> closes saving.go & clean1.go, blocks conflict.go.
-	click("keep.go")
-	click("已打开的文件")
-	waitForUI(t, tt, 2*time.Second, "overflow close right", func() bool { return tt.HasText("关闭右侧") })
-	click("关闭右侧")
-	waitForUI(t, tt, 2*time.Second, "close right blocked dialog", func() bool {
-		return fs.batchBlockedOpen.Peek() &&
-			tt.HasText("以下 1 个标签页无法关闭") &&
-			tt.HasText("存在磁盘冲突")
-	})
-	if fs.tabByPath("saving.go") != nil || fs.tabByPath("clean1.go") != nil {
-		t.Fatal("clean tabs to the right should have closed")
-	}
-	if fs.tabByPath("keep.go") == nil || fs.tabByPath("conflict.go") == nil {
-		t.Fatal("anchor tab and conflicted tab should remain open")
-	}
-	click("知道了")
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads: %v", u)
 	}

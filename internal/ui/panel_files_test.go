@@ -45,7 +45,7 @@ func openFilesPanelWide(t *testing.T, a *App) filesPanel {
 		settlePanelAnim(tt)
 	}
 	click("右侧边栏")
-	click("文件查看器")
+	click("文件")
 	wait("README.md")
 	click("放大面板")
 	wait("刷新")
@@ -264,7 +264,7 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 	}
 
 	click("右侧边栏")
-	click("文件查看器")
+	click("文件")
 	wait("main.go")
 	click("放大面板")
 	click("main.go")

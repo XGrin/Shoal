@@ -559,7 +559,7 @@ func (p *workspacePanel) tabLabel(tab *panelTab) string {
 	case tabHistory:
 		return p.tr("历史", "History")
 	case tabFiles:
-		return p.tr("文件查看器", "Files")
+		return p.tr("文件", "Files")
 	case tabSideChat:
 		title := tab.title.Get()
 		if tab.sessionID == "" {
@@ -635,7 +635,7 @@ func (st *panelSessionState) openFilesTab(lang Lang) {
 	st.addOrFocus(&panelTab{
 		id:    "files",
 		kind:  tabFiles,
-		title: myui.NewSignal([2]string{"文件查看器", "Files"}[lang]),
+		title: myui.NewSignal([2]string{"文件", "Files"}[lang]),
 	})
 }
 
@@ -1139,7 +1139,7 @@ func (p *workspacePanel) home() {
 				}
 				var choices []homeChoice
 				if p.workspace != "" {
-					choices = append(choices, homeChoice{icFolder, p.tr("文件查看器", "File viewer"), "files"})
+					choices = append(choices, homeChoice{icFolder, p.tr("文件", "Files"), "files"})
 				}
 				if p.canOpenTerminal() {
 					choices = append(choices, homeChoice{icTerminal, p.tr("终端", "Terminal"), "terminal"})

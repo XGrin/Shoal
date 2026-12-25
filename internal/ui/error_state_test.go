@@ -233,7 +233,7 @@ func TestFilesPanelErrorStateRetryAndPreviewRefresh(t *testing.T) {
 		t.Fatalf("open right sidebar: %v", err)
 	}
 	settlePanelAnim(tt)
-	if err := tt.Click("File viewer"); err != nil {
+	if err := tt.Click("Files"); err != nil {
 		t.Fatalf("open files tab: %v", err)
 	}
 	settlePanelAnim(tt)

@@ -79,37 +79,11 @@ func (t *openFileTab) isDirtyPeek() bool {
 	return t.preview.Buffer.Modified()
 }
 
-func (t *openFileTab) blockReasonPeek() string {
-	if t == nil {
-		return ""
-	}
-	if t.saving.Peek() {
-		return "saving"
-	}
-	if t.diskConflict.Peek() {
-		return "conflict"
-	}
-	if t.isDirtyPeek() {
-		return "dirty"
-	}
-	return ""
-}
-
 func (t *openFileTab) stopHighlight() {
 	if t != nil && t.cancelHighlight != nil {
 		t.cancelHighlight()
 		t.cancelHighlight = nil
 	}
-}
-
-type blockedFileTab struct {
-	path   string
-	reason string // "dirty", "saving", "conflict"
-}
-
-type batchBlockedState struct {
-	closedCount int
-	items       []blockedFileTab
 }
 
 type panelFilesState struct {
@@ -130,8 +104,6 @@ type panelFilesState struct {
 	overflowOpen     *myui.Signal[bool]
 	closeConfirmOpen *myui.Signal[bool]
 	closeConfirmPath *myui.Signal[string]
-	batchBlockedOpen *myui.Signal[bool]
-	batchBlocked     *myui.Signal[batchBlockedState]
 	statSeq          uint64
 	triggerSave      func()
 
@@ -161,8 +133,6 @@ func newPanelFilesState() *panelFilesState {
 		overflowOpen:     myui.NewSignal(false),
 		closeConfirmOpen: myui.NewSignal(false),
 		closeConfirmPath: myui.NewSignal(""),
-		batchBlockedOpen: myui.NewSignal(false),
-		batchBlocked:     myui.NewSignalFunc(batchBlockedState{}, nil),
 	}
 }
 
@@ -1127,11 +1097,7 @@ func (p *workspacePanel) filesView() {
 			return
 		}
 		if tab.saving.Peek() {
-			fs.batchBlocked.Set(batchBlockedState{
-				closedCount: 0,
-				items:       []blockedFileTab{{path: rel, reason: "saving"}},
-			})
-			fs.batchBlockedOpen.Set(true)
+			p.notifyToast(p.tr("文件正在保存中，请稍候再关闭", "File is saving; please wait before closing"), "warning")
 			return
 		}
 		if tab.isDirtyPeek() || tab.diskConflict.Peek() {
@@ -1140,53 +1106,6 @@ func (p *workspacePanel) filesView() {
 			return
 		}
 		fs.removeTabNow(rel)
-	}
-
-	closeBatchTabs := func(targets []*openFileTab) {
-		var closable []string
-		var blocked []blockedFileTab
-		for _, t := range targets {
-			if reason := t.blockReasonPeek(); reason != "" {
-				blocked = append(blocked, blockedFileTab{path: t.path, reason: reason})
-			} else {
-				closable = append(closable, t.path)
-			}
-		}
-		for _, rel := range closable {
-			fs.removeTabNow(rel)
-		}
-		if len(blocked) > 0 {
-			fs.batchBlocked.Set(batchBlockedState{
-				closedCount: len(closable),
-				items:       blocked,
-			})
-			fs.batchBlockedOpen.Set(true)
-		}
-	}
-
-	closeOtherTabs := func(keepRel string) {
-		var targets []*openFileTab
-		for _, t := range fs.tabs.Peek() {
-			if t.path != keepRel {
-				targets = append(targets, t)
-			}
-		}
-		closeBatchTabs(targets)
-	}
-
-	closeRightTabs := func(anchorRel string) {
-		tabs := fs.tabs.Peek()
-		idx := -1
-		for i, t := range tabs {
-			if t.path == anchorRel {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 || idx >= len(tabs)-1 {
-			return
-		}
-		closeBatchTabs(tabs[idx+1:])
 	}
 
 	fs.triggerSave = func() {
@@ -1260,8 +1179,8 @@ func (p *workspacePanel) filesView() {
 		}))
 	}
 
-	// Render close confirmation and batch blocked-reasons dialogs.
-	p.renderFileDialogs(fs, saveFileTab, activateTab)
+	// Render close confirmation dialog.
+	p.renderFileDialogs(fs, saveFileTab)
 
 	renderBreadcrumb := func() {
 		myui.Row().Style(
@@ -1419,7 +1338,7 @@ func (p *workspacePanel) filesView() {
 
 	renderEditorPane := func(showBack bool) {
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-			p.renderFileTabBar(fs, showBack, activateTab, closeFileTab, closeOtherTabs, closeRightTabs)
+			p.renderFileTabBar(fs, showBack, activateTab, closeFileTab)
 			myui.DynamicOn(fs.selected.Get, func(sel string) {
 				if sel == "" {
 					panelEmptyCenter(icFile, p.tr("选择一个文件以预览", "Select a file to view"))
@@ -1523,14 +1442,14 @@ func (p *workspacePanel) renderFileSubToolbar(
 		s.Height(36), s.Padding(0, 10), s.Gap(6), s.NoShrink(true),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 	).Children(func() {
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(s.Fill), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
 			displayPath := sel
 			if narrow {
 				displayPath = shortDisplayPath(sel)
 			}
 			myui.Text(displayPath).Style(
 				s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium),
-				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+				s.MaxLines(1), s.MinWidth(0), s.Shrink(1), s.Y(-1),
 			).Tooltip(sel)
 
 			myui.Dynamic(func() {
@@ -1579,7 +1498,7 @@ func (p *workspacePanel) renderFileSubToolbar(
 			})
 		})
 
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(s.Fill), s.Gap(4), s.NoShrink(true)).Children(func() {
 			// Show Revert + Save + divider ONLY when editable and unsaved (or currently saving).
 			myui.Show(func() bool {
 				return !tab.readOnly.Get() && !tab.loading.Get() && tab.errMsg.Get() == "" && (tab.isDirty() || tab.saving.Get())
@@ -1589,23 +1508,17 @@ func (p *workspacePanel) renderFileSubToolbar(
 						revertFileTab(tab)
 					}).Disabled(tab.saving.Get)
 
-					saveBtn := myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-						s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.NoShrink(true),
-						s.Background(colPrimaryBg),
-						s.Hover(s.Background(colPrimaryHover)),
-						s.Pressed(s.Opacity(0.8)),
-						s.Disabled(s.Opacity(0.55), s.Cursor(s.CursorDefault)),
-						s.Cursor(s.CursorPointer),
-					).Disabled(tab.saving.Get).Focusable().Role(myui.RoleButton).Label(p.tr("保存", "Save")).Tooltip(saveTip).OnClick(func() {
+					saveBtn := iconButtonBase(saveTip, func() {
 						saveFileTab(tab, false, nil)
-					})
+					}).Style(
+						s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+					).Disabled(tab.saving.Get).Label(p.tr("保存", "Save"))
 					saveBtn.Children(func() {
 						myui.DynamicOn(tab.saving.Get, func(saving bool) {
 							if saving {
-								myui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(colPrimaryInk))
+								myui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(colBarInk))
 							} else {
-								glyph(icSave, 15, colPrimaryInk)
+								glyph(icSave, 15, colBarInk)
 							}
 						})
 					})

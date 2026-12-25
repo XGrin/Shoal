@@ -137,7 +137,7 @@ func WithMockRepository(mc *MockClient, conflictFirstSave bool) *MockRepositoryC
 				"003 | 华南区节点_03 | 状态: 维护中 | 延迟: --",
 				"",
 				"说明：",
-				"1. 此文件包含传统 GBK 多字节中文字符，用于验证文件查看器只读解码。",
+				"1. 此文件包含传统 GBK 多字节中文字符，用于验证文件面板只读解码。",
 				"2. 为防止编码损坏，编辑器已自动锁定写入权限。",
 				"3. 如需修改内容，请先在外部工具中转换为 UTF-8 编码。",
 				"EOF",
