@@ -638,6 +638,11 @@ func TestLifecycleBroadcastReachesSubscribedConnectionAtCursor(t *testing.T) {
 		t.Fatalf("Dial subscribed: %v", err)
 	}
 	defer subscribed.Close()
+	// Ensure handleRPC has registered subscribed in s.conns before bystander starts the turn:
+	// websocket.Dial returns once HTTP 101 is written, ahead of server-side connection registration.
+	if _, err := subscribed.Hello(ctx, protocol.HelloParams{ClientName: "subscribed"}); err != nil {
+		t.Fatalf("Hello subscribed: %v", err)
+	}
 	bystander, err := rpcclient.Dial(ctx, wsURL, tok)
 	if err != nil {
 		t.Fatalf("Dial bystander: %v", err)
