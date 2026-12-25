@@ -169,6 +169,8 @@ type App struct {
 	delegationGroups          map[string]*delegationGroup
 	groupState                transcriptGroupState
 	transcriptIndex           transcriptIndex
+	displayCacheRev           *myui.Signal[uint64]
+	displayCache              transcriptDisplayCache
 	pendingApprovalMemo       *myui.Memo[*transcriptRow]
 	activeTurnPhaseMemo       *myui.Memo[turnPhaseState]
 	locateGen                 uint64
@@ -411,6 +413,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		activeSess:                myui.NewSignalFunc(client.Session{}, nil),
 		rows:                      myui.NewSignalFunc[[]*transcriptRow](nil, nil),
 		rowByID:                   make(map[string]*transcriptRow),
+		displayCacheRev:           myui.NewSignal[uint64](0),
+		displayCache:              transcriptDisplayCache{memoBufIdx: -1},
 		loadEarlierRow:            &transcriptRow{id: "__load_earlier__"},
 		pendingThinkRow:           &transcriptRow{id: "__thinking_pending__"},
 		runwayRow:                 &transcriptRow{id: "__send_runway__"},

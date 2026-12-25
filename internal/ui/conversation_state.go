@@ -1338,9 +1338,7 @@ func (a *App) applyEvent(ev client.Event) {
 			if ev.Item.Notice != nil && r.notice != nil {
 				r.notice.Set(*ev.Item.Notice)
 			}
-			if r.updateTool(ev.Item.Tool) {
-				a.setTranscriptRows(a.rows.Peek())
-			}
+			a.applyToolCompletion(r, ev.Item.Tool)
 			a.applyRowExpandPrefs(r)
 		}
 
@@ -1353,10 +1351,7 @@ func (a *App) applyEvent(ev client.Event) {
 			a.activeSeq = ev.Seq
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok && r.decision != nil {
-			r.decision.Set(ev.Item.Approval.Decision)
-			if ev.Item.Approval.Decision == client.ApprovalApproved {
-				a.setTranscriptRows(a.rows.Peek())
-			}
+			a.applyApprovalUpdate(r, ev.Item.Approval.Decision)
 		}
 	}
 }

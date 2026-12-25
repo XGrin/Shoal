@@ -488,3 +488,368 @@ func BenchmarkLongTranscript10StreamingItems(b *testing.B) {
 		}
 	}
 }
+
+func assertDisplayMatchesFreshRebuild(t *testing.T, app *App, label string) {
+	t.Helper()
+	got := rowIDs(myui.Untrack(app.displayRows))
+
+	// Build a clean reference projection by forcing a full rebuild on a fresh App
+	// with the same rows, session, prefs, group disclosure states, and rise flags.
+	ref := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	ref.updateAppPrefs(func(p *client.AppPrefs) {
+		p.AutoCollapseSteps = app.shellApp().appPrefs.Peek().AutoCollapseSteps
+	})
+	ref.setActiveSession(app.activeSess.Peek())
+	ref.hasMoreItems.Set(app.hasMoreItems.Peek())
+	ref.foldTailActive.Set(app.foldTailActive.Peek())
+	ref.risenPromptID.Set(app.risenPromptID.Peek())
+
+	srcRows := app.rows.Peek()
+	cloned := make([]*transcriptRow, len(srcRows))
+	for i, r := range srcRows {
+		it := client.Item{
+			ID:          r.id,
+			TurnID:      r.turnID,
+			Kind:        r.kind,
+			Markdown:    r.text.Peek(),
+			Streaming:   !r.done.Peek(),
+			Attachments: r.attachments,
+			CreatedAt:   r.createdAt,
+		}
+		if r.durationMS != nil {
+			it.DurationMS = r.durationMS.Peek()
+		}
+		if r.tool != nil {
+			tc := r.tool.Peek()
+			it.Tool = &tc
+		}
+		if r.approval != nil {
+			ap := *r.approval
+			if r.decision != nil {
+				ap.Decision = r.decision.Peek()
+			}
+			it.Approval = &ap
+		}
+		if r.notice != nil {
+			n := r.notice.Peek()
+			it.Notice = &n
+		}
+		cloned[i] = newTranscriptRow(it)
+	}
+	ref.setTranscriptRows(cloned)
+	for k, g := range app.activityGroups {
+		if rg := ref.activityGroups[k]; rg != nil {
+			rg.choice.Set(g.choice.Peek())
+			rg.folding.Set(g.folding.Peek())
+		}
+	}
+	want := rowIDs(myui.Untrack(ref.displayRows))
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s: displayRows mismatch:\n got: %v\nwant: %v", label, got, want)
+	}
+}
+
+func TestDisplayRowsCacheParityAcrossMutations(t *testing.T) {
+	now := time.Now()
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	key := app.activeKey.Peek()
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "t2"
+	sess.Plan = &protocol.Plan{
+		Steps: []protocol.PlanStep{{Step: "Implement cache", Status: protocol.PlanStepInProgress}},
+	}
+	app.setActiveSession(sess)
+	app.setTranscriptRows(nil)
+
+	seq := app.activeSeq
+	emit := func(ev client.Event) {
+		seq++
+		ev.HostID = key.HostID
+		ev.SessionID = key.SessionID
+		ev.Seq = seq
+		app.applyEvent(ev)
+	}
+	addItem := func(it client.Item) {
+		it.SessionID = key.SessionID
+		it.CreatedAt = now
+		emit(client.Event{Kind: client.EventItemAdded, Item: &it})
+	}
+
+	// Historical turn t1 (collapsed by AutoCollapseSteps) + active turn t2.
+	addItem(client.Item{ID: "t1-user", TurnID: "t1", Kind: client.ItemUserMessage, Markdown: "old prompt"})
+	addItem(client.Item{ID: "t1-think", TurnID: "t1", Kind: client.ItemThinking, Markdown: "old thought"})
+	addItem(client.Item{ID: "t1-asst", TurnID: "t1", Kind: client.ItemAssistantMessage, Markdown: "old reply"})
+	assertDisplayMatchesFreshRebuild(t, app, "after t1")
+
+	oldGroup := app.activityGroups["activity-turn:t1"]
+	if oldGroup == nil {
+		t.Fatal("expected historical activity group for t1")
+	}
+
+	// Active turn t2 with risen prompt, tools, plan update tool, delegation tool, and approval.
+	addItem(client.Item{ID: "t2-user", TurnID: "t2", Kind: client.ItemUserMessage, Markdown: "new prompt"})
+	app.risenPromptID.Set("t2-user")
+	assertDisplayMatchesFreshRebuild(t, app, "after risen prompt")
+
+	addItem(client.Item{ID: "t2-plan", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_plan_update", Status: client.ToolRunning}})
+	assertDisplayMatchesFreshRebuild(t, app, "after hidden plan tool added")
+
+	// Plan tool fails -> becomes visible under active plan!
+	emit(client.Event{
+		Kind:   client.EventItemCompleted,
+		ItemID: "t2-plan",
+		Item:   &client.Item{ID: "t2-plan", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_plan_update", Status: client.ToolFailed}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after plan tool failed")
+
+	// Regular tool added and completed.
+	addItem(client.Item{ID: "t2-read", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "Read", Status: client.ToolRunning}})
+	emit(client.Event{
+		Kind:   client.EventItemCompleted,
+		ItemID: "t2-read",
+		Item:   &client.Item{ID: "t2-read", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "Read", Status: client.ToolDone}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after regular tool completed")
+
+	// Delegation tool running -> delegation notice -> delegation tool completed (targeted hide).
+	addItem(client.Item{ID: "t2-deleg-tool", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolRunning}})
+	addItem(client.Item{ID: "t2-deleg-notice", TurnID: "t2", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child", ChildSessionID: "child-1"}})
+	assertDisplayMatchesFreshRebuild(t, app, "after delegation notice")
+
+	emit(client.Event{
+		Kind:   client.EventItemCompleted,
+		ItemID: "t2-deleg-tool",
+		Item:   &client.Item{ID: "t2-deleg-tool", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolDone}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after delegation tool completed")
+
+	// Approval pending -> approved -> denied (targeted updates, must preserve oldGroup).
+	addItem(client.Item{ID: "t2-ap", TurnID: "t2", Kind: client.ItemApproval, Approval: &client.Approval{ID: "ap1", Command: "ls", Decision: client.ApprovalPending}})
+	assertDisplayMatchesFreshRebuild(t, app, "after pending approval")
+
+	emit(client.Event{
+		Kind:   client.EventApprovalUpdate,
+		ItemID: "t2-ap",
+		Item:   &client.Item{ID: "t2-ap", Approval: &client.Approval{ID: "ap1", Decision: client.ApprovalApproved}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after approval approved")
+
+	emit(client.Event{
+		Kind:   client.EventApprovalUpdate,
+		ItemID: "t2-ap",
+		Item:   &client.Item{ID: "t2-ap", Approval: &client.Approval{ID: "ap1", Decision: client.ApprovalDenied}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after approval denied")
+
+	if app.activityGroups["activity-turn:t1"] != oldGroup {
+		t.Fatal("targeted tool/approval updates rebuilt unrelated historical activity group")
+	}
+
+	// Group expand/collapse toggles and folding state transitions.
+	oldGroup.choice.Set(activityExpanded)
+	assertDisplayMatchesFreshRebuild(t, app, "after expanding t1")
+	oldGroup.folding.Set(true)
+	oldGroup.choice.Set(activityCollapsed)
+	assertDisplayMatchesFreshRebuild(t, app, "while folding t1")
+	oldGroup.folding.Set(false)
+	assertDisplayMatchesFreshRebuild(t, app, "after folding t1 finished")
+
+	// Plan visibility toggle.
+	sess = app.activeSess.Peek()
+	sess.Plan = nil
+	app.setActiveSession(sess)
+	assertDisplayMatchesFreshRebuild(t, app, "after clearing active plan")
+
+	// AutoCollapseSteps toggle.
+	app.updateAppPrefs(func(p *client.AppPrefs) { p.AutoCollapseSteps = false })
+	assertDisplayMatchesFreshRebuild(t, app, "after AutoCollapseSteps=false")
+	app.updateAppPrefs(func(p *client.AppPrefs) { p.AutoCollapseSteps = true })
+	assertDisplayMatchesFreshRebuild(t, app, "after AutoCollapseSteps=true")
+
+	// Delegation notice -> running delegation tool -> tool completed -> second delegation notice.
+	// Deleting the emptied activity group must not leave groupState.lastKind stuck on runActivity.
+	addItem(client.Item{ID: "t3-d1", TurnID: "t3", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 1", ChildSessionID: "child-t3-1"}})
+	addItem(client.Item{ID: "t3-deleg-tool", TurnID: "t3", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolRunning}})
+	assertDisplayMatchesFreshRebuild(t, app, "after t3 delegation tool added after notice")
+
+	emit(client.Event{
+		Kind:   client.EventItemCompleted,
+		ItemID: "t3-deleg-tool",
+		Item:   &client.Item{ID: "t3-deleg-tool", TurnID: "t3", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolDone}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after t3 delegation tool completed")
+
+	addItem(client.Item{ID: "t3-d2", TurnID: "t3", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 2", ChildSessionID: "child-t3-2"}})
+	assertDisplayMatchesFreshRebuild(t, app, "after t3 second delegation notice merged")
+
+	// Delegation notice -> running delegation tool -> second delegation notice -> tool completed.
+	// Removing the sole separating activity group must merge the two delegation segments.
+	addItem(client.Item{ID: "t4-d1", TurnID: "t4", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 1", ChildSessionID: "child-t4-1"}})
+	addItem(client.Item{ID: "t4-deleg-tool", TurnID: "t4", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolRunning}})
+	addItem(client.Item{ID: "t4-d2", TurnID: "t4", Kind: client.ItemStatusNotice, Notice: &client.StatusNotice{Title: "Child 2", ChildSessionID: "child-t4-2"}})
+	assertDisplayMatchesFreshRebuild(t, app, "after t4 sandwiched delegation tool")
+
+	emit(client.Event{
+		Kind:   client.EventItemCompleted,
+		ItemID: "t4-deleg-tool",
+		Item:   &client.Item{ID: "t4-deleg-tool", TurnID: "t4", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "shoal_subagents_start", Status: client.ToolDone}},
+	})
+	assertDisplayMatchesFreshRebuild(t, app, "after t4 sandwiched delegation tool completed")
+}
+
+func TestHiddenAppendDoesNotInvalidateListAndAllocatesConstant(t *testing.T) {
+	now := time.Now()
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangEN})
+	key := app.activeKey.Peek()
+
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "t-live"
+	sess.Plan = &protocol.Plan{
+		Steps: []protocol.PlanStep{{Step: "Step 1", Status: protocol.PlanStepInProgress}},
+	}
+	app.setActiveSession(sess)
+	app.setTranscriptRows([]*transcriptRow{
+		newTranscriptRow(client.Item{ID: "old-u", TurnID: "t-old", Kind: client.ItemUserMessage, Markdown: "old", CreatedAt: now}),
+		newTranscriptRow(client.Item{ID: "old-th1", TurnID: "t-old", Kind: client.ItemThinking, Markdown: "old thought 1", CreatedAt: now}),
+		newTranscriptRow(client.Item{ID: "live-u", TurnID: "t-live", Kind: client.ItemUserMessage, Markdown: "live", CreatedAt: now}),
+	})
+
+	// Watch visibleRows with displayRowsEqual just like myui.List does.
+	var listUpdates int
+	var lastSeen []*transcriptRow
+	app.displayCache.memoBufIdx = -1
+	visibleMemo := myui.NewMemoFunc(func() []*transcriptRow {
+		rows := app.displayRows()
+		if app.displayCache.memoBufIdx < 0 {
+			app.displayCache.memoBufIdx = app.displayCache.activeBuf
+		}
+		return rows
+	}, func(prev, next []*transcriptRow) bool {
+		if displayRowsEqual(prev, next) {
+			return true
+		}
+		app.displayCache.memoBufIdx = app.displayCache.activeBuf
+		return false
+	})
+	myui.Effect(func() {
+		listUpdates++
+		lastSeen = visibleMemo.Get()
+	})
+	myui.Flush()
+	if listUpdates != 1 {
+		t.Fatalf("initial listUpdates = %d, want 1", listUpdates)
+	}
+	initialRev := app.displayCacheRev.Peek()
+	initialSlice := lastSeen
+
+	// 1. Append a hidden row to an already-collapsed historical activity group.
+	seq := app.activeSeq + 1
+	hiddenOldThought := client.Item{
+		ID:        "old-th2",
+		SessionID: key.SessionID,
+		TurnID:    "t-old",
+		Kind:      client.ItemThinking,
+		Markdown:  "hidden thought in collapsed group",
+		CreatedAt: now,
+	}
+	app.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, Seq: seq, Item: &hiddenOldThought})
+	myui.Flush()
+	if listUpdates != 1 || app.displayCacheRev.Peek() != initialRev {
+		t.Fatalf("collapsed group hidden append invalidated list: updates=%d rev=%d (want 1, %d)", listUpdates, app.displayCacheRev.Peek(), initialRev)
+	}
+
+	// 2. Append a hidden plan-update tool call while live plan tray is active.
+	seq++
+	hiddenPlanTool := client.Item{
+		ID:        "live-plan-1",
+		SessionID: key.SessionID,
+		TurnID:    "t-live",
+		Kind:      client.ItemToolCall,
+		Tool:      &client.ToolCall{Name: "shoal_plan_update", Status: client.ToolDone},
+		CreatedAt: now,
+	}
+	app.applyEvent(client.Event{Kind: client.EventItemAdded, HostID: key.HostID, SessionID: key.SessionID, Seq: seq, Item: &hiddenPlanTool})
+	myui.Flush()
+	if listUpdates != 1 || app.displayCacheRev.Peek() != initialRev {
+		t.Fatalf("active plan hidden tool append invalidated list: updates=%d rev=%d (want 1, %d)", listUpdates, app.displayCacheRev.Peek(), initialRev)
+	}
+
+	// 3. Unrelated session metadata update should not trigger myui.List setItems (equality check skips it).
+	sess = app.activeSess.Peek()
+	sess.Title = "Renamed while streaming"
+	app.setActiveSession(sess)
+	myui.Flush()
+	if listUpdates != 1 || !displayRowsEqual(initialSlice, lastSeen) {
+		t.Fatalf("unrelated session metadata update dirtied list: updates=%d", listUpdates)
+	}
+
+	// 4. Verify streaming 2000-row session allocates constant bytes/allocs independent of history size.
+	measureStreamBytes := func(historyCount int) int64 {
+		res := testing.Benchmark(func(b *testing.B) {
+			a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangEN})
+			k := a.activeKey.Peek()
+			hist := make([]*transcriptRow, 0, historyCount+32)
+			byID := make(map[string]*transcriptRow, historyCount+32)
+			for i := range historyCount {
+				kind := client.ItemUserMessage
+				if i%2 == 1 {
+					kind = client.ItemAssistantMessage
+				}
+				r := newTranscriptRow(client.Item{
+					ID:        fmt.Sprintf("h-%d", i),
+					TurnID:    fmt.Sprintf("turn-%d", i/2),
+					Kind:      kind,
+					Markdown:  "history",
+					CreatedAt: now,
+				})
+				hist = append(hist, r)
+				byID[r.id] = r
+			}
+			a.rowByID = byID
+			a.setTranscriptRows(hist)
+			s := a.activeSess.Peek()
+			s.State = client.SessionRunning
+			s.ActiveTurnID = "live-turn"
+			a.setActiveSession(s)
+			// Warm cache and output buffers.
+			_ = myui.Untrack(a.displayRows)
+			for w := range 3 {
+				a.appendTranscriptRow(newTranscriptRow(client.Item{
+					ID: fmt.Sprintf("warm-%d", w), TurnID: "live-turn", Kind: client.ItemThinking, Markdown: "warm", CreatedAt: now,
+				}))
+				_ = myui.Untrack(a.displayRows)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				it := client.Item{
+					ID:        fmt.Sprintf("stream-%d", i),
+					SessionID: k.SessionID,
+					TurnID:    "live-turn",
+					Kind:      client.ItemThinking,
+					Markdown:  "thinking",
+					Streaming: true,
+					CreatedAt: now,
+				}
+				a.applyEvent(client.Event{
+					Kind:      client.EventItemAdded,
+					HostID:    k.HostID,
+					SessionID: k.SessionID,
+					Seq:       a.activeSeq + 1,
+					Item:      &it,
+				})
+				_ = myui.Untrack(a.displayRows)
+			}
+		})
+		return res.AllocedBytesPerOp()
+	}
+
+	smallBytes := measureStreamBytes(100)
+	largeBytes := measureStreamBytes(2000)
+	if largeBytes > smallBytes*2+2048 {
+		t.Fatalf("streaming append bytes/op grew linearly with history size: 100 rows = %d B/op, 2000 rows = %d B/op", smallBytes, largeBytes)
+	}
+}

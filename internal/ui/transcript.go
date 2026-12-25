@@ -193,7 +193,20 @@ func (a *App) transcriptPane(mode layoutMode) {
 					// Reserve the unused viewport height on the growing row. A separate
 					// spacer updates one frame after a wrap and lets FollowEnd jump.
 					// Keep the progress indicator directly beneath streaming thoughts.
-					visibleRows := myui.NewMemoFunc(a.displayRows, nil)
+					a.displayCache.memoBufIdx = -1
+					visibleRows := myui.NewMemoFunc(func() []*transcriptRow {
+						rows := a.displayRows()
+						if a.displayCache.memoBufIdx < 0 {
+							a.displayCache.memoBufIdx = a.displayCache.activeBuf
+						}
+						return rows
+					}, func(prev, next []*transcriptRow) bool {
+						if displayRowsEqual(prev, next) {
+							return true
+						}
+						a.displayCache.memoBufIdx = a.displayCache.activeBuf
+						return false
+					})
 					stretchRow := myui.NewMemo(func() *transcriptRow {
 						if a.risenPromptID.Get() == "" || a.foldTailActive.Get() {
 							return nil
