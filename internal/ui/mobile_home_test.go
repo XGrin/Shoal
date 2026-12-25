@@ -104,13 +104,16 @@ func TestMobileHomeSearchSheetOpensAndNavigates(t *testing.T) {
 	if err := tt.Click(target.Title); err != nil {
 		t.Fatalf("click search result %q: %v (texts=%v)", target.Title, err, tt.Texts())
 	}
+	wantPath := fmt.Sprintf("/session/%s/%s", target.HostID, target.ID)
+	waitForUI(t, tt, 2*time.Second, "mobile router navigated to selected session", func() bool {
+		return !app.paletteOpen.Peek() && app.router.Path() == wantPath
+	})
 	tt.Advance(400 * time.Millisecond)
 	settleFrames(tt)
 
 	if app.paletteOpen.Peek() {
 		t.Fatal("expected search sheet to close after selecting session")
 	}
-	wantPath := fmt.Sprintf("/session/%s/%s", target.HostID, target.ID)
 	if app.router.Path() != wantPath {
 		t.Fatalf("expected mobile router path %q, got %q", wantPath, app.router.Path())
 	}
