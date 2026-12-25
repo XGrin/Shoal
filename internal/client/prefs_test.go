@@ -418,3 +418,64 @@ func TestSplitLayoutPrefsRoundTripAndNormalization(t *testing.T) {
 		t.Fatalf("expected fallback FocusedID 'pa', got %q", norm.FocusedID)
 	}
 }
+
+func TestAppPrefsKeybindingsNormalizationAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	st := NewPrefsStore(dir)
+
+	// Legacy JSON without keybindings field loads cleanly with nil Keybindings.
+	if err := os.WriteFile(st.path, []byte(`{"app":{"theme":"dark"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := st.LoadAppPrefs()
+	if legacy.Theme != "dark" || legacy.Keybindings != nil {
+		t.Fatalf("unexpected legacy load: theme=%q keybindings=%+v", legacy.Theme, legacy.Keybindings)
+	}
+
+	// Normalization canonicalizes modifier order, rejects invalid entries, and drops duplicate values deterministically.
+	p := DefaultAppPrefs()
+	p.Keybindings = map[string]string{
+		"search":         "Shift+Cmd+P",
+		"find":           "cmd+shift+p", // duplicate of "search" (after "find" < "search" alphabetically, "find" wins)
+		"new_session":    "  ALT+Cmd+N ",
+		"toggle_sidebar": "f6",
+		"bad_plain":      "k",
+		"bad_shift_only": "shift+k",
+		"bad_mod_only":   "cmd+",
+		"bad_escape":     "cmd+escape",
+		"bad_unknown":    "cmd+notakey",
+		"   ":            "cmd+j",
+	}
+	norm := p.Normalized()
+	want := map[string]string{
+		"find":           "cmd+shift+p",
+		"new_session":    "cmd+alt+n",
+		"toggle_sidebar": "f6",
+	}
+	if !reflect.DeepEqual(norm.Keybindings, want) {
+		t.Fatalf("normalized Keybindings = %+v, want %+v", norm.Keybindings, want)
+	}
+
+	// Clone deep-copies Keybindings.
+	cp := norm.Clone()
+	cp.Keybindings["find"] = "cmd+l"
+	if norm.Keybindings["find"] != "cmd+shift+p" {
+		t.Fatalf("Clone did not isolate Keybindings: %+v", norm.Keybindings)
+	}
+
+	// JSON round-trip via PrefsStore.
+	if err := st.SaveAppPrefs(norm); err != nil {
+		t.Fatalf("SaveAppPrefs: %v", err)
+	}
+	reloaded := NewPrefsStore(dir).LoadAppPrefs()
+	if !reflect.DeepEqual(reloaded.Keybindings, want) {
+		t.Fatalf("reloaded Keybindings = %+v, want %+v", reloaded.Keybindings, want)
+	}
+
+	// Empty/invalid-only Keybindings normalizes to nil.
+	empty := DefaultAppPrefs()
+	empty.Keybindings = map[string]string{"bad": "a"}
+	if got := empty.Normalized().Keybindings; got != nil {
+		t.Fatalf("expected nil Keybindings when all entries invalid, got %+v", got)
+	}
+}

@@ -223,6 +223,9 @@ type AppPrefs struct {
 	TerminalOptionAlt  bool    `json:"terminal_option_alt"`
 	DefaultDiffLayout  string  `json:"default_diff_layout,omitempty"`
 	DiffWrapLines      bool    `json:"diff_wrap_lines"`
+
+	// Shortcuts: action ID -> canonical key combo string (e.g. "cmd+k", "cmd+shift+n").
+	Keybindings map[string]string `json:"keybindings,omitempty"`
 }
 
 // DefaultAppPrefs returns Shoal's default client preferences.
@@ -292,7 +295,105 @@ func (p AppPrefs) Clone() AppPrefs {
 	if p.SplitLayout != nil {
 		p.SplitLayout = p.SplitLayout.Clone()
 	}
+	if len(p.Keybindings) > 0 {
+		cp := make(map[string]string, len(p.Keybindings))
+		for k, v := range p.Keybindings {
+			cp[k] = v
+		}
+		p.Keybindings = cp
+	}
 	return p
+}
+
+var validKeybindingKeys = map[string]bool{
+	"a": true, "b": true, "c": true, "d": true, "e": true, "f": true, "g": true,
+	"h": true, "i": true, "j": true, "k": true, "l": true, "m": true, "n": true,
+	"o": true, "p": true, "q": true, "r": true, "s": true, "t": true, "u": true,
+	"v": true, "w": true, "x": true, "y": true, "z": true,
+	"0": true, "1": true, "2": true, "3": true, "4": true,
+	"5": true, "6": true, "7": true, "8": true, "9": true,
+	"f1": true, "f2": true, "f3": true, "f4": true, "f5": true, "f6": true,
+	"f7": true, "f8": true, "f9": true, "f10": true, "f11": true, "f12": true,
+	"minus": true, "equal": true, "comma": true, "period": true, "slash": true,
+	"semicolon": true, "quote": true, "bracketleft": true, "bracketright": true,
+	"backslash": true, "backquote": true,
+	"enter": true, "backspace": true, "tab": true, "space": true,
+	"delete": true, "insert": true, "home": true, "end": true,
+	"pageup": true, "pagedown": true, "left": true, "right": true, "up": true, "down": true,
+}
+
+func isFunctionKeyToken(k string) bool {
+	if len(k) < 2 || k[0] != 'f' {
+		return false
+	}
+	switch k {
+	case "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12":
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeKeybinding validates and canonicalizes a persisted shortcut combo
+// string (e.g. "Shift+Cmd+N" -> "cmd+shift+n"). A valid binding must contain
+// a recognized key token and at least one primary modifier (cmd/ctrl/alt/super)
+// unless it is a function key (f1..f12).
+func NormalizeKeybinding(raw string) (string, bool) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return "", false
+	}
+	parts := strings.Split(s, "+")
+	var hasCmd, hasCtrl, hasAlt, hasShift, hasSuper bool
+	var key string
+	for _, part := range parts {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			return "", false
+		}
+		switch tok {
+		case "cmd", "mod":
+			hasCmd = true
+		case "ctrl", "control":
+			hasCtrl = true
+		case "alt", "option":
+			hasAlt = true
+		case "shift":
+			hasShift = true
+		case "super", "meta":
+			hasSuper = true
+		default:
+			if key != "" || !validKeybindingKeys[tok] {
+				return "", false
+			}
+			key = tok
+		}
+	}
+	if key == "" {
+		return "", false
+	}
+	hasPrimary := hasCmd || hasCtrl || hasAlt || hasSuper
+	if !hasPrimary && !isFunctionKeyToken(key) {
+		return "", false
+	}
+	out := make([]string, 0, 6)
+	if hasCmd {
+		out = append(out, "cmd")
+	}
+	if hasCtrl {
+		out = append(out, "ctrl")
+	}
+	if hasAlt {
+		out = append(out, "alt")
+	}
+	if hasShift {
+		out = append(out, "shift")
+	}
+	if hasSuper {
+		out = append(out, "super")
+	}
+	out = append(out, key)
+	return strings.Join(out, "+"), true
 }
 
 // NormalizeLinkHost returns the canonical host key used for AllowedLinkHosts.
@@ -440,6 +541,37 @@ func (p AppPrefs) Normalized() AppPrefs {
 		p.AllowedLinkHosts = nil
 	}
 	p.SplitLayout = p.SplitLayout.Normalized()
+	if len(p.Keybindings) > 0 {
+		ids := make([]string, 0, len(p.Keybindings))
+		for id := range p.Keybindings {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		cleaned := make(map[string]string, len(p.Keybindings))
+		seenCombos := make(map[string]bool, len(p.Keybindings))
+		for _, rawID := range ids {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			if _, exists := cleaned[id]; exists {
+				continue
+			}
+			combo, ok := NormalizeKeybinding(p.Keybindings[rawID])
+			if !ok || seenCombos[combo] {
+				continue
+			}
+			seenCombos[combo] = true
+			cleaned[id] = combo
+		}
+		if len(cleaned) == 0 {
+			p.Keybindings = nil
+		} else {
+			p.Keybindings = cleaned
+		}
+	} else {
+		p.Keybindings = nil
+	}
 	return p
 }
 

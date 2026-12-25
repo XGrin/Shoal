@@ -147,13 +147,13 @@ func (a *App) View() {
 
 	root.Children(func() {
 		// Window-level shortcuts work even when no element currently holds focus.
-		myui.Shortcut(myui.Cmd, myui.KeyB, func() {
+		a.bindShortcut(shortcutToggleSidebar, func() {
 			a.sidebarOpen.Update(func(v bool) bool { return !v })
 		})
-		myui.Shortcut(myui.Cmd, myui.KeyI, func() {
+		a.bindShortcut(shortcutToggleInspector, func() {
 			a.toggleInspector(modeMemo.Peek())
 		})
-		myui.Shortcut(myui.Cmd, myui.KeyComma, func() {
+		a.bindShortcut(shortcutSettings, func() {
 			if modeMemo.Peek() == layoutMobile {
 				a.mobileSettings.Set(true)
 			} else {
@@ -164,39 +164,39 @@ func (a *App) View() {
 				}
 			}
 		})
-		myui.Shortcut(myui.Cmd, myui.KeyN, func() {
+		a.bindShortcut(shortcutNewSession, func() {
 			a.newSessionInFocusedPane(modeMemo.Peek() == layoutMobile)
 		})
-		myui.Shortcut(myui.Cmd|myui.Shift, myui.KeyN, func() {
+		a.bindShortcut(shortcutAddProject, func() {
 			a.openProjectPicker("", true, modeMemo.Peek() == layoutMobile)
 		})
-		myui.Shortcut(myui.Cmd, myui.KeyK, func() {
+		a.bindShortcut(shortcutSearch, func() {
 			a.openSearchPalette()
 		})
-		myui.Shortcut(myui.Cmd, myui.KeyF, func() {
+		a.bindShortcut(shortcutFind, func() {
 			if modeMemo.Peek() == layoutMobile {
 				return
 			}
 			a.handleFindShortcut()
 		})
-		myui.Shortcut(myui.Cmd, myui.KeyS, func() {
+		a.bindShortcut(shortcutSaveFile, func() {
 			a.saveActiveWorkspaceFile()
 		})
-		// Desktop split-pane shortcuts: Cmd+D (split right), Cmd+Shift+D (split below),
-		// Cmd+W (close focused pane when >1 pane open), Cmd+1..Cmd+9 (focus pane by index).
-		myui.Shortcut(myui.Cmd, myui.KeyD, func() {
+		// Desktop split-pane shortcuts: split right, split below,
+		// close focused pane when >1 pane open, Cmd+1..Cmd+9 (focus pane by index).
+		a.bindShortcut(shortcutSplitRight, func() {
 			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
 				return
 			}
 			a.splitFocusedPane(client.SplitRow)
 		})
-		myui.Shortcut(myui.Cmd|myui.Shift, myui.KeyD, func() {
+		a.bindShortcut(shortcutSplitBelow, func() {
 			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
 				return
 			}
 			a.splitFocusedPane(client.SplitCol)
 		})
-		myui.Shortcut(myui.Cmd, myui.KeyW, func() {
+		a.bindShortcut(shortcutCloseSplitPane, func() {
 			if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
 				return
 			}
@@ -209,6 +209,9 @@ func (a *App) View() {
 		} {
 			paneIdx := idx + 1
 			myui.Shortcut(myui.Cmd, k, func() {
+				if a.recordingShortcutID.Peek() != "" {
+					return
+				}
 				if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
 					return
 				}

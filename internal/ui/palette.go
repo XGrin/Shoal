@@ -106,7 +106,7 @@ type paletteItem struct {
 	run       func()
 }
 
-func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, hosts []client.Host, wsMap map[string][]client.Workspace, sessMap map[string][]client.Session) (cmds, sessions, projects, settingsItems []paletteItem) {
+func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs client.AppPrefs, hosts []client.Host, wsMap map[string][]client.Workspace, sessMap map[string][]client.Session) (cmds, sessions, projects, settingsItems []paletteItem) {
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	match := func(parts ...string) bool {
 		if q == "" {
@@ -120,12 +120,15 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, hosts []
 		return false
 	}
 
+	keycapFor := func(id string) string {
+		return shortcutKeycaps(effectiveBindingFromPrefs(prefs, id))
+	}
 	allCmds := []paletteItem{
-		{icon: icPlus, title: cp.NewSession, shortcut: primaryModKeycap() + " N", run: func() { a.paletteOpen.Set(false); a.createSession("", "", false) }},
-		{icon: icFolderPlus, title: cp.AddProject, shortcut: shiftedShortcut("N"), run: func() { a.openProjectPicker("", true, false) }},
-		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: primaryModKeycap() + " B", run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
-		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: primaryModKeycap() + " I", run: func() { a.paletteOpen.Set(false); a.toggleInspector(layoutDesktop) }},
-		{icon: icSettings, title: cp.Settings, shortcut: primaryModKeycap() + " ,", run: func() { a.paletteOpen.Set(false); a.visitSettings(a.settingsSection.Peek()) }},
+		{icon: icPlus, title: cp.NewSession, shortcut: keycapFor(shortcutNewSession), run: func() { a.paletteOpen.Set(false); a.createSession("", "", false) }},
+		{icon: icFolderPlus, title: cp.AddProject, shortcut: keycapFor(shortcutAddProject), run: func() { a.openProjectPicker("", true, false) }},
+		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: keycapFor(shortcutToggleSidebar), run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
+		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: keycapFor(shortcutToggleInspector), run: func() { a.paletteOpen.Set(false); a.toggleInspector(layoutDesktop) }},
+		{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { a.paletteOpen.Set(false); a.visitSettings(a.settingsSection.Peek()) }},
 	}
 	for _, it := range allCmds {
 		if match(it.title) {
@@ -247,7 +250,7 @@ func (a *App) renderSearchPaletteContent() {
 			return a.str().SearchPaletteHint
 		}).OnSubmit(func() {
 			cmds, sessions, projects, settingsItems := a.buildPaletteLists(
-				a.paletteQuery.Peek(), a.strPeek(), a.lang.Peek(),
+				a.paletteQuery.Peek(), a.strPeek(), a.lang.Peek(), a.shellApp().appPrefs.Peek(),
 				a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(),
 			)
 			if run := paletteFirstRun(a.paletteScope.Peek(), cmds, sessions, projects, settingsItems); run != nil {
@@ -266,7 +269,7 @@ func (a *App) renderSearchPaletteContent() {
 		lang := a.lang.Get()
 		scope := a.paletteScope.Get()
 		cmds, sessions, projects, settingsItems := a.buildPaletteLists(
-			debouncedQuery.Get(), cp, lang,
+			debouncedQuery.Get(), cp, lang, a.shellApp().appPrefs.Get(),
 			a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(),
 		)
 

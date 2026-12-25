@@ -35,8 +35,10 @@ type appPrefsUI struct {
 	diffWrapSig           *myui.Signal[bool]
 	termFontDraft         *myui.Signal[string]
 
-	keepAwakeActive bool
-	lastBadgeCount  int
+	keepAwakeActive     bool
+	lastBadgeCount      int
+	recordingShortcutID *myui.Signal[string]
+	shortcutRecordHint  *myui.Signal[shortcutRecordFeedback]
 }
 
 func newAppPrefsUI(p client.AppPrefs, openAtLogin bool) appPrefsUI {
@@ -64,6 +66,8 @@ func newAppPrefsUI(p client.AppPrefs, openAtLogin bool) appPrefsUI {
 		diffWrapSig:           myui.NewSignal(p.DiffWrapLines),
 		termFontDraft:         myui.NewSignal(p.TerminalFontFamily),
 		lastBadgeCount:        -1,
+		recordingShortcutID:   myui.NewSignal(""),
+		shortcutRecordHint:    myui.NewSignal(shortcutRecordFeedback{}),
 	}
 }
 
