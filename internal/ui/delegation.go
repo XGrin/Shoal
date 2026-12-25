@@ -101,24 +101,19 @@ func pendingSubagentApprovalID(children []subagentEntry) string {
 	return ""
 }
 
-func (a *App) hasActiveSubagentPeek() bool {
-	parent := a.activeKey.Peek()
-	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.transcriptIndex.noticeRows, false)
-	for _, c := range children {
-		if isSubagentActive(c.State) {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) hasPendingSubagentApproval() bool {
 	parent := a.activeKey.Peek()
 	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.transcriptIndex.noticeRows, false)
 	return pendingSubagentApprovalID(children) != ""
 }
 
-func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetrics, mode layoutMode) {
+type subagentDockState struct {
+	open     *myui.Signal[bool]
+	children *myui.Memo[[]subagentEntry]
+	visible  func() bool
+}
+
+func (a *App) newSubagentDockState(open, planExpanded *myui.Signal[bool]) *subagentDockState {
 	type dockTriggerState struct {
 		parent      client.SessionKey
 		hasChildren bool
@@ -156,112 +151,97 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 	}, func(cur, prev dockTriggerState) {
 		switch {
 		case cur.parent != prev.parent:
-			open.Set(cur.pendingID != "")
+			shouldOpen := cur.pendingID != ""
+			open.Set(shouldOpen)
+			if shouldOpen && planExpanded != nil {
+				planExpanded.Set(false)
+			}
 		case !cur.hasChildren:
 			open.Set(false)
 		case cur.pendingID != "" && cur.pendingID != prev.pendingID:
+			if planExpanded != nil {
+				planExpanded.Set(false)
+			}
 			open.Set(true)
 		}
 	})
-	if metrics != nil {
-		myui.Watch(func() bool {
-			return a.parentPillID() != ""
-		}, func(hasParent, _ bool) {
-			metrics.hasParentPill.Set(hasParent)
-		})
-		myui.Watch(dockVisible, func(visible, _ bool) {
-			metrics.hasSubagentPill.Set(visible)
-		})
+	return &subagentDockState{
+		open:     open,
+		children: children,
+		visible:  dockVisible,
 	}
-	pillShiftX := func() float32 {
-		if _, paired := pairedDockPillWidth(mode, metrics, a.hasComposerNoticeDock()); paired {
-			return (metrics.jumpWidth.Get() + composerDockGap) / 2
-		}
-		return 0
-	}
-	pillShiftAnim := myui.Animate(&myui.Transition{
-		Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)},
-		Pose:      true,
+}
+
+func (a *App) subagentCollapsedPill(st *subagentDockState, planExpanded *myui.Signal[bool]) {
+	btn := myui.ButtonBase().Label(func() string { return a.str().DelegatedAgents }).
+		OnClick(func() {
+			if planExpanded != nil {
+				planExpanded.Set(false)
+			}
+			st.open.Set(true)
+		}).
+		Style(dockPill(), s.NoShrink(true), s.MaxWidth(s.Fill))
+	btn.Children(func() {
+		myui.DynamicOn(func() bool {
+			return pendingSubagentApprovalID(st.children.Get()) != ""
+		}, func(needsApproval bool) {
+			if needsApproval {
+				glyph(icStatusApproval, 14, s.Palette.Warning)
+			} else {
+				glyph(icSubagent, 14, colTextSecondary)
+			}
+		})
+		myui.Text(func() string { return a.str().DelegatedAgents }).Style(
+			s.FontSize(12), s.FontWeight(s.Semibold), s.NoWrap(true),
+		)
+		myui.Text(func() string {
+			active, finished := splitSubagents(st.children.Get())
+			if len(active) > 0 {
+				return fmt.Sprint(len(active))
+			}
+			return fmt.Sprint(len(finished))
+		}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
+		glyph(icChevUp, 12, colTextSecondary)
 	})
+}
+
+func (a *App) subagentExpandedDrawer(st *subagentDockState, mode layoutMode) {
 	myui.DynamicOn(a.activeKey.Get, func(parent client.SessionKey) {
 		if parent.SessionID == "" {
 			return
 		}
 		showFinished := myui.NewSignal(false)
-		myui.DynamicOn(a.parentPillID, func(id string) {
-			if id != "" {
-				myui.Row().PassThrough(true).Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-					btn := myui.ButtonBase().Label(func() string { return a.str().ParentConversation }).
-						OnClick(func() { a.openAndRevealSession(client.SessionKey{HostID: parent.HostID, SessionID: id}, false) }).
-						Style(dockPill(), s.X(pillShiftX), pillShiftAnim)
-					if metrics != nil {
-						bsz := btn.Size()
-						myui.Watch(bsz.Get, func(sz, _ myui.Size) {
-							if sz.Width > 0 {
-								setFloatIfChanged(metrics.parentPillWidth, sz.Width)
-							}
-						})
-					}
-					btn.Children(func() {
-						glyph(icArrowLeft, 14, colTextSecondary)
-						myui.Text(func() string { return a.str().ParentConversation }).Style(s.FontSize(12), s.FontWeight(s.Medium))
-					})
-				})
-			}
-		})
-		myui.Show(dockVisible, func() {
-			myui.Column().PassThrough(func() bool { return !open.Get() }).Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				co := myui.CollapsibleBase(open)
-				co.Trigger.Label(func() string { return a.str().DelegatedAgents }).Style(
-					dockPillBase(),
-					s.When(func() bool { return !open.Get() }, s.Hover(s.Background(colSurfaceRaised))),
-					s.X(pillShiftX),
-					pillShiftAnim,
-					s.When(open.Get, s.Width(s.Fill), s.Height(s.Auto), s.X(0), s.Padding(9, 16, 5), s.Shadow([]s.BoxShadow(nil)), s.Background(s.Transparent), s.BorderWidth(0)),
-				)
-				if metrics != nil {
-					tsz := co.Trigger.Size()
-					myui.Watch(tsz.Get, func(sz, _ myui.Size) {
-						if sz.Width > 0 && !open.Peek() {
-							setFloatIfChanged(metrics.subagentPillW, sz.Width)
-						}
-					})
-				}
-				co.Trigger.Children(func() {
-					myui.DynamicOn(func() bool {
-						return !open.Get() && pendingSubagentApprovalID(children.Get()) != ""
-					}, func(needsApproval bool) {
-						if needsApproval {
-							glyph(icStatusApproval, 14, s.Palette.Warning)
-						} else {
-							glyph(icSubagent, 14, colTextSecondary)
-						}
-					})
+		myui.Show(func() bool { return st.visible() && st.open.Get() }, func() {
+			myui.Column().Style(s.Width(s.Fill)).Children(func() {
+				header := myui.ButtonBase().Label(func() string { return a.str().DelegatedAgents }).
+					OnClick(func() { st.open.Set(false) }).
+					Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+						s.Width(s.Fill), s.Padding(9, 16, 5),
+						s.Background(s.Transparent), s.BorderWidth(0), s.Cursor(s.CursorPointer),
+					)
+				header.Children(func() {
+					glyph(icSubagent, 14, colTextSecondary)
 					myui.Text(func() string { return a.str().DelegatedAgents }).Style(s.FontSize(12), s.FontWeight(s.Semibold))
 					myui.Text(func() string {
-						active, finished := splitSubagents(children.Get())
+						active, finished := splitSubagents(st.children.Get())
 						if len(active) > 0 {
 							return fmt.Sprint(len(active))
 						}
 						return fmt.Sprint(len(finished))
 					}).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-					myui.DynamicOn(open.Get, func(expanded bool) {
-						if expanded {
-							myui.Box().Style(s.Grow(1))
-							glyph(icChevDown, 12, colTextSecondary)
-						} else {
-							glyph(icChevUp, 12, colTextSecondary)
-						}
-					})
+					myui.Box().Style(s.Grow(1))
+					glyph(icChevDown, 12, colTextSecondary)
 				})
-				co.Panel(func(panel myui.Element) {
-					panel.Style(s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Padding(2, 10, 8),
-						s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4)), s.Exit(s.Collapse(true), s.Opacity(0), s.Y(4)),
-						myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}}))
+				myui.Column().Style(
+					s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Padding(2, 10, 8),
+					s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4)), s.Exit(s.Collapse(true), s.Opacity(0), s.Y(4)),
+					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}}),
+				).Children(func() {
 					myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
 						myui.Dynamic(func() {
 							cp := a.str()
-							active, finished := splitSubagents(children.Get())
+							active, finished := splitSubagents(st.children.Get())
 							for _, child := range active {
 								a.subagentTrayRow(child, mode)
 							}
@@ -304,9 +284,10 @@ func (a *App) delegationDock(open *myui.Signal[bool], metrics *composerDockMetri
 }
 
 const (
-	floatingPillHeight = float32(30)
-	composerDockGap    = float32(8)
-	composerInnerGap   = float32(8)
+	floatingPillHeight    = float32(30)
+	composerDockGap       = float32(8)
+	composerMobilePillGap = float32(6)
+	composerInnerGap      = float32(8)
 )
 
 func dockPill() s.Attr {

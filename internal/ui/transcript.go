@@ -135,19 +135,13 @@ func (a *App) transcriptPane(mode layoutMode) {
 						defaultBase = 128
 					}
 					metrics := &composerDockMetrics{
-						dockHeight:      myui.NewSignal(defaultBase),
-						baseHeight:      myui.NewSignal(defaultBase),
-						footerHeight:    myui.NewSignal(float32(36)),
-						paneWidth:       myui.NewSignal(float32(0)),
-						paneHeight:      myui.NewSignal(float32(0)),
-						jumpVisible:     myui.NewSignal(false),
-						jumpWidth:       myui.NewSignal(float32(0)),
-						hasParentPill:   myui.NewSignal(myui.Untrack(a.parentPillID) != ""),
-						parentPillWidth: myui.NewSignal(float32(0)),
-						hasSubagentPill: myui.NewSignal(a.hasActiveSubagentPeek()),
-						subagentPillW:   myui.NewSignal(float32(0)),
-						hasPlanTray:     myui.NewSignal(a.activePlanVisible(a.activeSess.Peek())),
-						dockOpen:        myui.NewSignal(a.hasPendingSubagentApproval()),
+						dockHeight:   myui.NewSignal(defaultBase),
+						baseHeight:   myui.NewSignal(defaultBase),
+						footerHeight: myui.NewSignal(float32(36)),
+						paneWidth:    myui.NewSignal(float32(0)),
+						paneHeight:   myui.NewSignal(float32(0)),
+						jumpVisible:  myui.NewSignal(false),
+						dockOpen:     myui.NewSignal(a.hasPendingSubagentApproval()),
 					}
 					paneSize := pane.Size()
 					myui.Watch(paneSize.Get, func(sz, _ myui.Size) {
@@ -466,10 +460,25 @@ func (a *App) transcriptPane(mode layoutMode) {
 						}
 						return list.ScrollBy(ev.DY)
 					}
+					metrics.scrollToEnd = func() {
+						a.unseenSinceScroll.Set(0)
+						a.clearFoldTail()
+						list.ScrollToEnd()
+					}
+					jumpWatchReady := false
 					myui.Watch(func() [3]bool {
 						return [3]bool{list.AtEnd(), a.riseGliding.Get(), a.foldTailActive.Get()}
 					}, func(v, _ [3]bool) {
 						atEnd, gliding, tailActive := v[0], v[1], v[2]
+						if !jumpWatchReady {
+							jumpWatchReady = true
+							// Before the first layout pass, FollowEnd() lists report AtEnd() == false
+							// as the zero value. Keep jumpVisible false until layout settles so the
+							// jump pill never flashes on initial mount or mobile route push.
+							if !atEnd {
+								return
+							}
+						}
 						metrics.jumpVisible.Set(!atEnd && !gliding && !tailActive)
 						if atEnd {
 							a.unseenSinceScroll.Set(0)
@@ -533,56 +542,6 @@ func (a *App) transcriptPane(mode layoutMode) {
 					a.composerView(mode, false, metrics)
 					a.findBarView(mode)
 					a.quoteSelectionPopover()
-
-					// Subtle floating "Jump to latest" pill centered above the composer (matching Zeron):
-					// sits dead-center when alone or above an expanded/approval/stacked dock, and pairs
-					// symmetrically beside a single collapsed pill with an 8pt gap when viewport width permits.
-					myui.Show(func() bool { return !list.AtEnd() && !a.riseGliding.Get() && !a.foldTailActive.Get() }, func() {
-						myui.Row().PassThrough(true).Style(
-							s.Position(s.Absolute),
-							s.Bottom(func() float32 {
-								if _, paired := pairedDockPillWidth(mode, metrics, a.hasComposerNoticeDock()); paired {
-									return metrics.baseHeight.Get() + composerDockGap
-								}
-								return metrics.dockHeight.Get() + composerDockGap
-							}),
-							s.Left(0), s.Right(0),
-							s.Direction(s.Horizontal), s.Justify(s.Center),
-						).Children(func() {
-							pill := myui.Row().Style(
-								dockPill(),
-								s.Gap(5),
-								s.X(func() float32 {
-									if pillW, paired := pairedDockPillWidth(mode, metrics, a.hasComposerNoticeDock()); paired {
-										return -(pillW + composerDockGap) / 2
-									}
-									return 0
-								}),
-								s.Enter(s.Y(8), s.Opacity(0)), s.Exit(s.Y(8), s.Opacity(0)),
-								myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}, ExitDuration: 120 * time.Millisecond}),
-							).Focusable().Role(myui.RoleButton).
-								Label(func() string { _, label := a.jumpToLatestCopy(mode == layoutMobile); return label }).
-								OnClick(func() {
-									a.unseenSinceScroll.Set(0)
-									a.clearFoldTail()
-									list.ScrollToEnd()
-								})
-							psz := pill.Size()
-							myui.Watch(psz.Get, func(sz, _ myui.Size) {
-								if sz.Width > 0 {
-									setFloatIfChanged(metrics.jumpWidth, sz.Width)
-								}
-							})
-							pill.Children(func() {
-								glyph(icArrowDown, 14, s.Palette.Text)
-								myui.Show(func() bool { return a.unseenSinceScroll.Get() > 0 }, func() {
-									statusDot(colAccentTint, 6)
-								})
-								myui.Text(func() string { text, _ := a.jumpToLatestCopy(mode == layoutMobile); return text }).Style(s.FontSize(12), s.FontWeight(s.Medium))
-
-							})
-						})
-					})
 				})
 			})
 		})

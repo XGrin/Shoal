@@ -125,6 +125,15 @@ func planHeaderCounter(p *protocol.Plan, cp copySet) string {
 	return fmt.Sprintf("%d/%d", done, total)
 }
 
+func planCompactCounter(p *protocol.Plan) string {
+	done, total := p.Counts()
+	return fmt.Sprintf("%d/%d", done, total)
+}
+
+func planSessionRunning(sess client.Session) bool {
+	return sess.State == client.SessionRunning || sess.State == client.SessionWaitingSubagents
+}
+
 func planHasInProgress(p *protocol.Plan) bool {
 	if p == nil {
 		return false
@@ -137,6 +146,10 @@ func planHasInProgress(p *protocol.Plan) bool {
 	return false
 }
 
+func planHasActiveWork(sess client.Session) bool {
+	return planSessionRunning(sess) && planHasInProgress(sess.Plan)
+}
+
 func planPendingDot() {
 	myui.Box().Style(
 		s.Width(13), s.Height(13), s.Radius(999),
@@ -145,8 +158,43 @@ func planPendingDot() {
 	)
 }
 
-// planTray renders the collapsible live task checklist docked directly above the composer card.
-func (a *App) planTray(metrics *composerDockMetrics, mode layoutMode) {
+// planPausedDot renders a static double-ring dot when a session is stopped, idle,
+// waiting for approval, or errored yet still holds an in_progress plan step.
+func planPausedDot() {
+	myui.Row().Style(
+		s.Width(13), s.Height(13), s.Radius(999),
+		s.BorderWidth(1.25), s.BorderColor(colTextSecondary),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.NoShrink(true),
+	).Children(func() {
+		myui.Box().Style(
+			s.Width(5), s.Height(5), s.Radius(999),
+			s.Background(colTextSecondary),
+		)
+	})
+}
+
+func planHeaderStatusIcon(sess client.Session) {
+	p := sess.Plan
+	switch {
+	case p.AllDone():
+		glyph(icStatusDone, 14, s.Palette.Success)
+	case planHasActiveWork(sess):
+		thinkingSpinnerSized(14)
+	case planHasInProgress(p):
+		planPausedDot()
+	default:
+		planPendingDot()
+	}
+}
+
+type planTrayState struct {
+	expanded *myui.Signal[bool]
+	showAll  *myui.Signal[bool]
+	visible  func() bool
+}
+
+func (a *App) newPlanTrayState() *planTrayState {
 	expanded := myui.NewSignal(false)
 	showAll := myui.NewSignal(false)
 
@@ -194,18 +242,93 @@ func (a *App) planTray(metrics *composerDockMetrics, mode layoutMode) {
 		}
 	})
 
-	if metrics != nil && metrics.hasPlanTray != nil {
-		myui.Watch(visible, func(v, _ bool) {
-			metrics.hasPlanTray.Set(v)
-		})
+	return &planTrayState{
+		expanded: expanded,
+		showAll:  showAll,
+		visible:  visible,
 	}
+}
 
+// planCollapsedPill renders the compact floating task pill in the shared dock pill row.
+func (a *App) planCollapsedPill(st *planTrayState, subagentOpen *myui.Signal[bool]) {
+	allDone := func() bool { return a.activeSess.Get().Plan.AllDone() }
+	myui.Row().Style(
+		dockPillBase(),
+		s.Padding(0), s.Gap(0), s.NoShrink(true), s.MaxWidth(s.Fill),
+	).Children(func() {
+		trigger := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+			s.Height(s.Fill),
+			s.Dynamic(func() s.Attr {
+				if allDone() {
+					return s.Of(s.Padding(0, 5, 0, 12), s.Radius(floatingPillHeight/2-1, 0, 0, floatingPillHeight/2-1))
+				}
+				return s.Of(s.Padding(0, 12), s.Radius(floatingPillHeight/2-1))
+			}),
+			s.Hover(s.Background(colSurfaceRaised)),
+			s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer),
+		).Focusable().Role(myui.RoleButton).Label(func() string {
+			cp := a.str()
+			p := a.activeSess.Get().Plan
+			return fmt.Sprintf("%s %s", cp.PlanTasks, planCompactCounter(p))
+		}).OnClick(func() {
+			if subagentOpen != nil {
+				subagentOpen.Set(false)
+			}
+			st.expanded.Set(true)
+		})
+		trigger.Children(func() {
+			myui.Dynamic(func() {
+				planHeaderStatusIcon(a.activeSess.Get())
+			})
+			myui.Text(func() string { return a.str().PlanTasks }).Style(
+				s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+				s.NoWrap(true), s.NoShrink(true),
+			)
+			myui.Text(func() string {
+				return planCompactCounter(a.activeSess.Get().Plan)
+			}).Style(
+				s.Font("monospace"), s.FontSize(11.5), s.NoWrap(true), s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					if allDone() {
+						return s.TextColor(s.Palette.Success)
+					}
+					return s.TextColor(colTextSecondary)
+				}),
+			)
+			myui.Show(func() bool { return !allDone() }, func() {
+				glyph(icChevUp, 12, colTextSecondary)
+			})
+		})
+		myui.Show(allDone, func() {
+			dismissBtn := myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+				s.Width(22), s.Height(22), s.Margin(0, 4, 0, 1), s.Radius(11), s.NoShrink(true),
+				s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+				s.Cursor(s.CursorPointer),
+			).Focusable().Role(myui.RoleButton).
+				Label(func() string { return a.str().PlanDismiss }).
+				Tooltip(func() string { return a.str().PlanDismiss }).
+				OnClick(func() {
+					sess := a.activeSess.Peek()
+					a.dismissPlan(sess.Key(), sess.Plan)
+				})
+			dismissBtn.Children(func() {
+				glyph(icClose, 12, colTextTertiary)
+			})
+		})
+	})
+}
+
+// planExpandedPanel renders the full live task checklist card directly above the composer when expanded.
+func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 	padX := float32(13)
 	if mode == layoutMobile {
 		padX = 11
 	}
 
-	myui.Show(visible, func() {
+	myui.Show(func() bool { return st.visible() && st.expanded.Get() }, func() {
 		myui.Column().Style(
 			s.Width(s.Fill),
 			s.Radius(rheaRadiusPane),
@@ -214,7 +337,7 @@ func (a *App) planTray(metrics *composerDockMetrics, mode layoutMode) {
 			s.Shadow(colPaneShadow),
 			s.Overflow(s.Clip),
 		).Children(func() {
-			// Single-row header bar: status icon + "Tasks" + active step + counter + dismiss + chevron.
+			// Header bar: status icon + "Tasks" + active step + counter + collapse chevron (+ dismiss when done).
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
 				s.Gap(6), s.Padding(0, padX, 0, padX),
@@ -228,20 +351,12 @@ func (a *App) planTray(metrics *composerDockMetrics, mode layoutMode) {
 					p := a.activeSess.Get().Plan
 					return fmt.Sprintf("%s %s", cp.PlanTasks, planHeaderCounter(p, cp))
 				}).OnClick(func() {
-					expanded.Set(!expanded.Peek())
+					st.expanded.Set(false)
 				})
 				headerBtn.Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1)).Children(func() {
 						myui.Dynamic(func() {
-							p := a.activeSess.Get().Plan
-							switch {
-							case planHasInProgress(p):
-								thinkingSpinnerSized(14)
-							case p.AllDone():
-								glyph(icStatusDone, 14, s.Palette.Success)
-							default:
-								planPendingDot()
-							}
+							planHeaderStatusIcon(a.activeSess.Get())
 						})
 						myui.Text(func() string { return a.str().PlanTasks }).Style(
 							s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoShrink(true),
@@ -266,13 +381,7 @@ func (a *App) planTray(metrics *composerDockMetrics, mode layoutMode) {
 								return s.TextColor(colTextSecondary)
 							}),
 						)
-						myui.DynamicOn(expanded.Get, func(open bool) {
-							if open {
-								glyph(icChevUp, 14, colTextSecondary)
-							} else {
-								glyph(icChevDown, 14, colTextSecondary)
-							}
-						})
+						glyph(icChevDown, 14, colTextSecondary)
 					})
 				})
 				myui.Show(func() bool { return a.activeSess.Get().Plan.AllDone() }, func() {
@@ -295,82 +404,85 @@ func (a *App) planTray(metrics *composerDockMetrics, mode layoutMode) {
 			})
 
 			// Expanded scrollable checklist (max-height 180px) with folding for >6 items.
-			myui.Show(expanded.Get, func() {
-				myui.Column().Style(
-					s.Width(s.Fill),
-					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+			myui.Column().Style(
+				s.Width(s.Fill),
+				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+			).Children(func() {
+				myui.ScrollView().Scrollbars(true).Style(
+					s.Width(s.Fill), s.MaxHeight(planTrayMaxHeight),
 				).Children(func() {
-					myui.ScrollView().Scrollbars(true).Style(
-						s.Width(s.Fill), s.MaxHeight(planTrayMaxHeight),
-					).Children(func() {
-						myui.Dynamic(func() {
-							p := a.activeSess.Get().Plan
-							if p == nil || len(p.Steps) == 0 {
-								return
-							}
-							steps, _ := planVisibleSteps(p.Steps, showAll.Get())
-							myui.Column().Style(s.Width(s.Fill)).Children(func() {
-								for i, st := range steps {
-									step := st
-									rowAttrs := []s.Attr{
-										s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-										s.Gap(9), s.Padding(7, padX),
-									}
-									if i > 0 {
-										rowAttrs = append(rowAttrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline))
-									}
-									if step.Status == protocol.PlanStepInProgress {
-										rowAttrs = append(rowAttrs, s.Background(colSurfaceSubtle))
-									}
-									myui.Row().Style(rowAttrs...).Children(func() {
-										switch step.Status {
-										case protocol.PlanStepCompleted:
-											glyph(icStatusDone, 14, s.Palette.Success)
-										case protocol.PlanStepInProgress:
-											thinkingSpinnerSized(14)
-										case protocol.PlanStepCancelled:
-											glyph(icMinus, 14, colTextTertiary)
-										default:
-											planPendingDot()
-										}
-										textAttrs := []s.Attr{
-											s.FontSize(12.5), s.MinWidth(0), s.Grow(1),
-										}
-										switch step.Status {
-										case protocol.PlanStepInProgress:
-											textAttrs = append(textAttrs, s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
-										case protocol.PlanStepCompleted:
-											textAttrs = append(textAttrs, s.TextColor(colTextSecondary), s.Strikethrough(true), s.DecorationColor(colHairlineFirm))
-										case protocol.PlanStepCancelled:
-											textAttrs = append(textAttrs, s.TextColor(colTextTertiary), s.Strikethrough(true), s.DecorationColor(colHairline))
-										default:
-											textAttrs = append(textAttrs, s.TextColor(colTextSecondary))
-										}
-										myui.Text(step.Step).Style(textAttrs...)
-									})
-								}
-							})
-						})
-					})
 					myui.Dynamic(func() {
-						p := a.activeSess.Get().Plan
-						if p == nil || len(p.Steps) <= planTrayFoldLimit {
+						sess := a.activeSess.Get()
+						p := sess.Plan
+						if p == nil || len(p.Steps) == 0 {
 							return
 						}
-						cp := a.str()
-						toggleLabel := fmt.Sprintf(cp.PlanShowAll, len(p.Steps))
-						if showAll.Get() {
-							toggleLabel = cp.PlanShowFewer
-						}
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
-							s.Padding(6, padX), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-							s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-						).Focusable().Role(myui.RoleButton).Label(toggleLabel).OnClick(func() {
-							showAll.Set(!showAll.Peek())
-						}).Children(func() {
-							myui.Text(toggleLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+						running := planSessionRunning(sess)
+						steps, _ := planVisibleSteps(p.Steps, st.showAll.Get())
+						myui.Column().Style(s.Width(s.Fill)).Children(func() {
+							for i, step := range steps {
+								rowAttrs := []s.Attr{
+									s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
+									s.Gap(9), s.Padding(7, padX),
+								}
+								if i > 0 {
+									rowAttrs = append(rowAttrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline))
+								}
+								if step.Status == protocol.PlanStepInProgress {
+									rowAttrs = append(rowAttrs, s.Background(colSurfaceSubtle))
+								}
+								myui.Row().Style(rowAttrs...).Children(func() {
+									switch step.Status {
+									case protocol.PlanStepCompleted:
+										glyph(icStatusDone, 14, s.Palette.Success)
+									case protocol.PlanStepInProgress:
+										if running {
+											thinkingSpinnerSized(14)
+										} else {
+											planPausedDot()
+										}
+									case protocol.PlanStepCancelled:
+										glyph(icMinus, 14, colTextTertiary)
+									default:
+										planPendingDot()
+									}
+									textAttrs := []s.Attr{
+										s.FontSize(12.5), s.MinWidth(0), s.Grow(1),
+									}
+									switch step.Status {
+									case protocol.PlanStepInProgress:
+										textAttrs = append(textAttrs, s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
+									case protocol.PlanStepCompleted:
+										textAttrs = append(textAttrs, s.TextColor(colTextSecondary), s.Strikethrough(true), s.DecorationColor(colHairlineFirm))
+									case protocol.PlanStepCancelled:
+										textAttrs = append(textAttrs, s.TextColor(colTextTertiary), s.Strikethrough(true), s.DecorationColor(colHairline))
+									default:
+										textAttrs = append(textAttrs, s.TextColor(colTextSecondary))
+									}
+									myui.Text(step.Step).Style(textAttrs...)
+								})
+							}
 						})
+					})
+				})
+				myui.Dynamic(func() {
+					p := a.activeSess.Get().Plan
+					if p == nil || len(p.Steps) <= planTrayFoldLimit {
+						return
+					}
+					cp := a.str()
+					toggleLabel := fmt.Sprintf(cp.PlanShowAll, len(p.Steps))
+					if st.showAll.Get() {
+						toggleLabel = cp.PlanShowFewer
+					}
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+						s.Padding(6, padX), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+						s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+					).Focusable().Role(myui.RoleButton).Label(toggleLabel).OnClick(func() {
+						st.showAll.Set(!st.showAll.Peek())
+					}).Children(func() {
+						myui.Text(toggleLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 					})
 				})
 			})
