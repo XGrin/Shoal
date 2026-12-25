@@ -820,25 +820,27 @@ type worktreeCopyState struct {
 	limits      worktreeCopyLimits
 	entries     int
 	bytesCopied int64
-	activeDirs  map[string]struct{}
 	visitedDirs map[string]struct{}
 }
 
 func newWorktreeCopyState(limits worktreeCopyLimits) *worktreeCopyState {
-	if limits.maxDepth <= 0 {
-		limits.maxDepth = defaultWorktreeCopyMaxDepth
-	}
-	if limits.maxEntries <= 0 {
-		limits.maxEntries = defaultWorktreeCopyMaxEntries
-	}
-	if limits.maxBytes <= 0 {
-		limits.maxBytes = defaultWorktreeCopyMaxBytes
-	}
 	return &worktreeCopyState{
 		limits:      limits,
-		activeDirs:  make(map[string]struct{}),
 		visitedDirs: make(map[string]struct{}),
 	}
+}
+
+type worktreeCopyPathError struct {
+	rel string
+	err error
+}
+
+func (e *worktreeCopyPathError) Error() string {
+	return fmt.Sprintf("%s: %v", e.rel, e.err)
+}
+
+func (e *worktreeCopyPathError) Unwrap() error {
+	return e.err
 }
 
 type ctxReader struct {
@@ -1070,15 +1072,10 @@ func copyEntryChecked(ctx context.Context, canonRoot, canonWT, src, dst string, 
 
 func copyDirChecked(ctx context.Context, canonRoot, canonWT, srcDir, dstDir string, perm fs.FileMode, depth int, state *worktreeCopyState) error {
 	dirKey := canonicalPathKey(srcDir)
-	if _, active := state.activeDirs[dirKey]; active {
-		return fmt.Errorf("directory cycle detected")
-	}
 	if _, seen := state.visitedDirs[dirKey]; seen {
 		return nil
 	}
-	state.activeDirs[dirKey] = struct{}{}
 	state.visitedDirs[dirKey] = struct{}{}
-	defer delete(state.activeDirs, dirKey)
 
 	if err := os.MkdirAll(dstDir, perm|0o700); err != nil {
 		return err
@@ -1097,6 +1094,12 @@ func copyDirChecked(ctx context.Context, canonRoot, canonWT, srcDir, dstDir stri
 		childSrc := filepath.Join(srcDir, entry.Name())
 		childDst := filepath.Join(dstDir, entry.Name())
 		if err := copyEntryChecked(ctx, canonRoot, canonWT, childSrc, childDst, depth+1, state); err != nil {
+			var pathErr *worktreeCopyPathError
+			if !errors.As(err, &pathErr) {
+				if rel, relErr := filepath.Rel(canonRoot, childSrc); relErr == nil {
+					return &worktreeCopyPathError{rel: filepath.ToSlash(rel), err: err}
+				}
+			}
 			return err
 		}
 	}

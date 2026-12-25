@@ -564,8 +564,8 @@ func TestWorktreeSetupRejectsDirectorySymlinkLoopAndDAG(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	failed := waitForSetupTerminal(t, eng, sess.ID, protocol.WorktreeSetupFailed, 10*time.Second)
-	if !strings.Contains(failed.Error, "symlink") {
-		t.Fatalf("expected symlink error for loop, got %+v", failed)
+	if !strings.Contains(failed.Error, "a/loop") || !strings.Contains(failed.Error, "symlink") {
+		t.Fatalf("expected symlink error mentioning a/loop, got %+v", failed)
 	}
 
 	maxDepth := 0
@@ -680,8 +680,8 @@ func TestCopyWorktreeFilesEnforcesQuotasAndCleansPartialFiles(t *testing.T) {
 		maxDepth:   2,
 		maxEntries: 100,
 		maxBytes:   1024 * 1024,
-	}); err == nil || !strings.Contains(err.Error(), "copy depth exceeds limit") {
-		t.Fatalf("expected depth limit error, got %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "copy depth exceeds limit") || !strings.Contains(err.Error(), "d0/d1/d2/d3:") || strings.Contains(err.Error(), "d0/d1:") {
+		t.Fatalf("expected depth limit error with single leaf relative path, got %v", err)
 	}
 
 	// 2. Max entries quota.
@@ -707,8 +707,8 @@ func TestCopyWorktreeFilesEnforcesQuotasAndCleansPartialFiles(t *testing.T) {
 		maxDepth:   16,
 		maxEntries: 100,
 		maxBytes:   100,
-	}); err == nil || !strings.Contains(err.Error(), "copy total size exceeds limit") {
-		t.Fatalf("expected byte size limit error, got %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "copy total size exceeds limit") || !strings.Contains(err.Error(), "blobs/b.bin:") {
+		t.Fatalf("expected byte size limit error mentioning blobs/b.bin, got %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(bytesWT, "blobs", "b.bin")); !os.IsNotExist(err) {
 		t.Fatalf("expected oversized file b.bin not to remain in destination, stat err=%v", err)
