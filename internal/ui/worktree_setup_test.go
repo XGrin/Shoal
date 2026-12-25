@@ -551,8 +551,10 @@ func TestSettingsWorktreeProjectDirtyGuardAndLoadStates(t *testing.T) {
 	if err := tt.Click("放弃并切换"); err != nil {
 		t.Fatalf("click 放弃并切换: %v", err)
 	}
-	waitForUI(t, tt, 2*time.Second, "switched to infra-tools", func() bool {
-		return app.settingsWorktreeProjectID.Peek() == "ws-infra" && !tt.HasText("已修改 · 仅作用于此项目")
+	waitForUI(t, tt, 2*time.Second, "switched to infra-tools and loaded settings", func() bool {
+		return app.settingsWorktreeProjectID.Peek() == "ws-infra" &&
+			tt.HasExactText("仅作用于此项目") &&
+			!tt.HasText("正在加载项目工作树配置…")
 	})
 	settleFrames(tt)
 
@@ -598,7 +600,7 @@ func TestSettingsWorktreeProjectDirtyGuardAndLoadStates(t *testing.T) {
 		t.Fatalf("click 放弃并切换 on host switch: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "switched host to nas-linux", func() bool {
-		return app.settingsTargetHostPeek().ID == "nas-linux"
+		return app.settingsTargetHostPeek().ID == "nas-linux" && !tt.HasText("正在加载项目工作树配置…")
 	})
 	settleFrames(tt)
 	if u := tt.Untracked(); len(u) > 0 {
