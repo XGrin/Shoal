@@ -22,6 +22,17 @@ import (
 // in the background; childTask and childAnswer keep each one's apart.
 const delegatedChildren = 9
 
+func (a *App) hasActiveSubagentPeek() bool {
+	parent := a.activeKey.Peek()
+	children := collectSubagents(parent, a.sessionsByH.Peek()[parent.HostID], a.transcriptIndex.noticeRows, false)
+	for _, c := range children {
+		if isSubagentActive(c.State) {
+			return true
+		}
+	}
+	return false
+}
+
 func childTask(i int) string { return fmt.Sprintf("计算 %d 乘 7", i+6) }
 
 func childAnswer(prompt string) string {

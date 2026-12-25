@@ -20,7 +20,7 @@
 - 按功能组织代码，先找现有调用链和复用点，从标准库、MyGo 现有组件和成熟的窄用途库中选择。只在真实差异边界引入接口。避免无需求的微服务、插件平台、泛化框架、复杂依赖注入和多层转发。
 - 对没有真实用户需要的功能说不。开关、回退分支、后台监视器几分钟就能加上，多出的状态却是代码腐化的头号来源：不加不必要的后台开销和新的系统权限，合理的默认值够用时不加设置项。从真实用户需求出发，不从只有开发者自己觉得聪明的点子出发。
 - 按 `go.mod` 使用锁定版本。使用 MyGo 或 Agent API 前查对应版本的源码和示例。框架缺陷先做最小复现，优先修上游。引入依赖前核对来源、维护状态和许可证。
-  - `myui.Watch` 在挂载时会立即执行一次回调且首次 `prev` 为类型零值（如 `bool` 为 `false`）；仅监听挂载后跃迁的 `Watch` 须跳过首次回调，避免与 `ctx.After(0, ...)` 等初始加载叠加触发重复请求和意外的 `busy`/禁用窗口。
+  - `myui.Watch` 在挂载时会立即执行一次回调且首次 `prev` 为类型零值（如 `bool` 为 `false`）；仅监听挂载后跃迁的 `Watch` 须跳过首次回调，避免与 `ctx.After(0, ...)` 等初始加载叠加触发重复请求和意外的 `busy`/禁用窗口。同理，`myui.List.AtEnd()` 在首次布局前返回零值 `false`，监听其显隐「回到底部」胶囊时须跳过首次 `!atEnd`，且在 `Justify(s.Center)` 弹性行内的条件胶囊不可带 `s.Exit`（退场节点脱离流但仍在原位绘制，会与立即重新居中的兄弟胶囊重叠）。
   - `myui.Show` 的 body 是构建回调而非绑定：其中直接读信号（如 `currentPanelTarget()`、`activeSess.Get()`）会被 `Tester.Untracked()` 报为未追踪读取。需要随变化重建的读取放进 predicate 或 `Dynamic`，body 里取同一结果用 `myui.Untrack(...)`（如 `activePanelScopePeek` 的写法）。
   - MyGo 弹性行溢出时带 `Grow` 的子元素先让出宽度（缩到自身最小），其余子元素随后才收缩；要让行尾标签先于 `Grow(1)` 的标题让位，标题在有标签时改 `NoShrink` + `MaxWidth` 上限，标签放进 `Grow(1)`、`MinWidth(0)` 的容器。
   - `Element.Disabled(true)` 作用在持有焦点的元素上时，MyGo 把焦点移到空处（没有 `Selectable` 作用域时），容器上的 `OnKey` 随即收不到按键；自身激活后会被禁用的控件（如到末尾的「下一个」）在禁用前把焦点交给持有按键的容器。
@@ -91,7 +91,7 @@
    - 构造跨平台 `file://` URI 时不可直接拼接 `"file://" + filepath.ToSlash(abs)` 或把无前导 `/` 的路径传给 `url.URL.Path`（Windows 盘符 `C:/...` 会落入 authority `u.Host` 并在 `url.Parse` 后被拒绝），应先确保 `filepath.ToSlash` 路径以 `/` 开头再用 `(&url.URL{Scheme: "file", Path: p}).String()` 生成标准 `file:///...` URI。
    - Windows 上 `git worktree list` 等命令输出 `/` 分隔的展开路径，而原生路径与 `t.TempDir()` 使用 `\` 且可能含 8.3 短路径或大小写差异，不可直接拿原生路径对 Git 输出做 `strings.Contains`；核对 worktree 注册状态应通过 `worktrees`（`--porcelain -z` + `filepath.FromSlash`）并按 `canonicalPathKey`（`filepath.EvalSymlinks` + 大小写无关）比对。
    - SQLite 的 `EXPLAIN QUERY PLAN` 在无 `ANALYZE` 统计且查询只命中索引前缀列（如仅 `session_id`）时，可在同前缀索引间任意择一；测试若只关心走索引避免全表扫描，应断言使用前缀索引且不含 `SCAN <table>`，只在查询依赖特定排序或多列前缀时才绑定单个索引名。
-   - Windows DirectWrite ClearType 3x1 RGB 次像素抗锯齿会在浅色背景文字笔画边缘产生暖色/冷色彩边，`myui.Tester` 像素颜色断言须与未高亮基准帧做差分，不可直接对原始 RGB 阈值计数；跨平台文本区域像素断言须避开悬浮层（如右上角查找栏文本更新会在重叠区引入新的 ClearType 彩边差分）且勿依赖字体度量与隐式 CJK 自动折行点，应通过前置占位、显式换行（`\n`）或明确前缀区域隔离未命中区。
+   - Windows DirectWrite ClearType 3x1 RGB 次像素抗锯齿会在浅色背景文字笔画边缘产生暖色/冷色彩边，`myui.Tester` 像素颜色断言须与未高亮基准帧做差分，不可直接对原始 RGB 阈值计数；纯图标像素采样区须严格限定在图标自身宽度内（留出与相邻文本的间距），跨平台文本区域像素断言须避开悬浮层（如右上角查找栏文本更新会在重叠区引入新的 ClearType 彩边差分）且勿依赖字体度量与隐式 CJK 自动折行点，应通过前置占位、显式换行（`\n`）或明确前缀区域隔离未命中区。
    - 读取 Engine `terminal.output` 的原始 WebSocket 测试客户端须显式调用 `SetReadLimit(rpcclient.MaxFrameBytes)`，因单块 32 KiB PTY 输出经 base64 封装后会超过 `coder/websocket` 默认 32 KiB 上限。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
 4. PR 按[仓库模板](.github/pull_request_template.md)记录关联 Issue、改动范围、实际命令、结果和测试覆盖。

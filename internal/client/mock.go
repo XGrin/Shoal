@@ -60,6 +60,11 @@ type MockOptions struct {
 	// sessions so -mock verification can inspect both preparation card states
 	// without altering the default mock dataset.
 	IncludeWorktreeSetupFixtures bool
+	// IncludePlanFixtures adds running, stopped-with-residual-in-progress, and
+	// all-done plan sessions (plus running subagents) so -mock verification can
+	// inspect collapsed plan pills, expanded checklists, and stopped indicators
+	// without altering the default mock dataset.
+	IncludePlanFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -1912,6 +1917,215 @@ func (m *MockClient) seed() {
 					Kind:      ItemUserMessage,
 					Markdown:  "帮我跑一下 auth 模块的集成测试，看看 token 刷新为什么超时。",
 					CreatedAt: now.Add(-18 * time.Second),
+				},
+			},
+			nil,
+		)
+	}
+
+	if m.opts.IncludePlanFixtures {
+		planRunItems := make([]*Item, 0, 14)
+		planRunItems = append(planRunItems, &Item{
+			ID:        "it-plan-run-u1",
+			SessionID: "sess-plan-running",
+			TurnID:    "t-plan-run",
+			Kind:      ItemUserMessage,
+			Markdown:  "重构多主机连接池与任务面板布局，确保断线重连后不丢失子代理上下文，并补充单元测试。",
+			CreatedAt: now.Add(-3 * time.Minute),
+		})
+		for i := 1; i <= 10; i++ {
+			planRunItems = append(planRunItems, &Item{
+				ID:        fmt.Sprintf("it-plan-run-a%02d", i),
+				SessionID: "sess-plan-running",
+				TurnID:    "t-plan-run",
+				Kind:      ItemAssistantMessage,
+				Markdown:  fmt.Sprintf("阶段 %02d 进展：已核对连接状态机与事件序列号边界，确保重连回放期间活跃子代理会话状态保持一致。", i),
+				CreatedAt: now.Add(-3*time.Minute + time.Duration(i)*10*time.Second),
+			})
+		}
+		planRunItems = append(planRunItems,
+			&Item{
+				ID:        "it-plan-run-sub1",
+				SessionID: "sess-plan-running",
+				TurnID:    "t-plan-run",
+				Kind:      ItemStatusNotice,
+				Notice: &StatusNotice{
+					ChildSessionID: "sess-plan-sub-1",
+					Title:          "连接池断线恢复回归",
+					Detail:         "running",
+					Provider:       ProviderCodex,
+				},
+				CreatedAt: now.Add(-40 * time.Second),
+			},
+			&Item{
+				ID:        "it-plan-run-sub2",
+				SessionID: "sess-plan-running",
+				TurnID:    "t-plan-run",
+				Kind:      ItemStatusNotice,
+				Notice: &StatusNotice{
+					ChildSessionID: "sess-plan-sub-2",
+					Title:          "窄屏胶囊折行验证",
+					Detail:         "running",
+					Provider:       ProviderClaude,
+				},
+				CreatedAt: now.Add(-25 * time.Second),
+			},
+		)
+		addSess(
+			&Session{
+				ID:                "sess-plan-running",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "main",
+				Title:             "任务胶囊与子代理并排示例",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-plan-running",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionRunning,
+				ActiveTurnID:      "t-plan-run",
+				ElapsedLabel:      "1m",
+				CreatedAt:         now.Add(-3 * time.Minute),
+				UpdatedAt:         now,
+				Plan: &protocol.Plan{
+					Steps: []protocol.PlanStep{
+						{Step: "分析现有词法解析器", Status: protocol.PlanStepCompleted},
+						{Step: "设计新的 AST 节点结构", Status: protocol.PlanStepCompleted},
+						{Step: "实现错误恢复逻辑", Status: protocol.PlanStepInProgress},
+						{Step: "补充单元测试", Status: protocol.PlanStepPending},
+						{Step: "移除旧版回退逻辑", Status: protocol.PlanStepCancelled},
+					},
+				},
+			},
+			planRunItems,
+			nil,
+		)
+		addSess(
+			&Session{
+				ID:                "sess-plan-sub-1",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				ParentSessionID:   "sess-plan-running",
+				Branch:            "main",
+				Title:             "连接池断线恢复回归",
+				Provider:          ProviderCodex,
+				ProviderSessionID: "codex-plan-sub-1",
+				Model:             "gpt-5.4",
+				PermissionMode:    PermReadOnly,
+				State:             SessionRunning,
+				ActiveTurnID:      "t-sub-1",
+				CreatedAt:         now.Add(-40 * time.Second),
+				UpdatedAt:         now,
+			},
+			nil,
+			nil,
+		)
+		addSess(
+			&Session{
+				ID:                "sess-plan-sub-2",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				ParentSessionID:   "sess-plan-running",
+				Branch:            "main",
+				Title:             "窄屏胶囊折行验证",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-plan-sub-2",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermReadOnly,
+				State:             SessionRunning,
+				ActiveTurnID:      "t-sub-2",
+				CreatedAt:         now.Add(-25 * time.Second),
+				UpdatedAt:         now,
+			},
+			nil,
+			nil,
+		)
+
+		addSess(
+			&Session{
+				ID:                "sess-plan-stopped",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "main",
+				Title:             "已停止会话的任务清单",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-plan-stopped",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionIdle,
+				ElapsedLabel:      "5m",
+				CreatedAt:         now.Add(-6 * time.Minute),
+				UpdatedAt:         now.Add(-5 * time.Minute),
+				Plan: &protocol.Plan{
+					Steps: []protocol.PlanStep{
+						{Step: "分析现有词法解析器", Status: protocol.PlanStepCompleted},
+						{Step: "设计新的 AST 节点结构", Status: protocol.PlanStepCompleted},
+						{Step: "实现错误恢复逻辑", Status: protocol.PlanStepInProgress},
+						{Step: "补充单元测试", Status: protocol.PlanStepPending},
+						{Step: "移除旧版回退逻辑", Status: protocol.PlanStepCancelled},
+					},
+				},
+			},
+			[]*Item{
+				{
+					ID:        "it-plan-stop-u1",
+					SessionID: "sess-plan-stopped",
+					TurnID:    "t-plan-stop",
+					Kind:      ItemUserMessage,
+					Markdown:  "执行一半时被用户手动停止，任务清单中仍残留一个进行中的步骤。",
+					CreatedAt: now.Add(-6 * time.Minute),
+				},
+				{
+					ID:        "it-plan-stop-a1",
+					SessionID: "sess-plan-stopped",
+					TurnID:    "t-plan-stop",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "已完成前两个步骤，当前会话已停止。任务胶囊和展开面板中的残留进行中步骤应展示为静态双环指示点，不再继续转圈。",
+					CreatedAt: now.Add(-5 * time.Minute),
+				},
+			},
+			nil,
+		)
+
+		addSess(
+			&Session{
+				ID:                "sess-plan-done",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "main",
+				Title:             "全部完成的任务清单",
+				Provider:          ProviderCodex,
+				ProviderSessionID: "codex-plan-done",
+				Model:             "gpt-5.4",
+				PermissionMode:    PermAuto,
+				State:             SessionIdle,
+				ElapsedLabel:      "9m",
+				CreatedAt:         now.Add(-10 * time.Minute),
+				UpdatedAt:         now.Add(-9 * time.Minute),
+				Plan: &protocol.Plan{
+					Steps: []protocol.PlanStep{
+						{Step: "统一悬浮胶囊行容器", Status: protocol.PlanStepCompleted},
+						{Step: "接入静态双环停滞指示器", Status: protocol.PlanStepCompleted},
+						{Step: "补充布局与状态回归测试", Status: protocol.PlanStepCompleted},
+					},
+				},
+			},
+			[]*Item{
+				{
+					ID:        "it-plan-done-u1",
+					SessionID: "sess-plan-done",
+					TurnID:    "t-plan-done",
+					Kind:      ItemUserMessage,
+					Markdown:  "所有任务均已完成时的收起胶囊形态验证。",
+					CreatedAt: now.Add(-10 * time.Minute),
+				},
+				{
+					ID:        "it-plan-done-a1",
+					SessionID: "sess-plan-done",
+					TurnID:    "t-plan-done",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "全部 3 项任务均已完成，收起态胶囊显示绿色对勾、3/3 计数与一键关闭按钮，点击主体仍可展开复看。",
+					CreatedAt: now.Add(-9 * time.Minute),
 				},
 			},
 			nil,
