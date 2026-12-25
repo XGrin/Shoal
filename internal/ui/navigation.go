@@ -203,9 +203,6 @@ func (a *App) visitSettings(section int) {
 	if !a.settingsOpen.Peek() {
 		a.dismissWorkbenchTransients()
 	}
-	if section != settingsSecShortcuts {
-		a.stopShortcutRecording()
-	}
 	a.settingsSection.Set(section)
 	a.settingsOpen.Set(true)
 }
@@ -366,19 +363,9 @@ func (a *App) navigationButtons() {
 		}
 		goThere := func() { a.stepSidebar(from, to) }
 		a.bindShortcut(actionID, goThere)
-		myui.Shortcut(0, systemKey, func() {
-			if a.shellApp().recordingShortcutID.Peek() != "" {
-				return
-			}
-			goThere()
-		})
+		myui.Shortcut(0, systemKey, goThere)
 		if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
-			myui.Shortcut(myui.Alt, arrow, func() {
-				if a.shellApp().recordingShortcutID.Peek() != "" {
-					return
-				}
-				goThere()
-			})
+			myui.Shortcut(myui.Alt, arrow, goThere)
 		}
 		iconBtn(icon, func() string { return label[a.lang.Get()] }, goThere).Style(s.Width(24), s.Height(24)).Disabled(disabled)
 	}

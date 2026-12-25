@@ -209,9 +209,6 @@ func (a *App) View() {
 		} {
 			paneIdx := idx + 1
 			myui.Shortcut(myui.Cmd, k, func() {
-				if a.recordingShortcutID.Peek() != "" {
-					return
-				}
 				if modeMemo.Peek() != layoutDesktop || a.settingsOpen.Peek() {
 					return
 				}

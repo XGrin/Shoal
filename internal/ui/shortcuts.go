@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -24,15 +25,6 @@ const (
 	shortcutHistoryForward  = "history_forward"
 )
 
-type shortcutGroup uint8
-
-const (
-	shortcutGroupGeneral shortcutGroup = iota
-	shortcutGroupSession
-	shortcutGroupLayout
-	shortcutGroupNavigation
-)
-
 // shortcutBinding is a comparable key combination used both as the DynamicOn
 // cache key for reactive myui.Shortcut registration and for conflict detection.
 type shortcutBinding struct {
@@ -42,11 +34,8 @@ type shortcutBinding struct {
 
 type shortcutSpec struct {
 	ID      string
-	Group   shortcutGroup
 	Default shortcutBinding
 	Label   func(Lang) string
-	// Global reserves an extension slot for future OS-level global hotkeys.
-	Global bool
 }
 
 type shortcutRecordFeedback struct {
@@ -57,85 +46,71 @@ type shortcutRecordFeedback struct {
 var shortcutRegistry = []shortcutSpec{
 	{
 		ID:      shortcutSearch,
-		Group:   shortcutGroupGeneral,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyK},
 		Label:   func(l Lang) string { return stringsFor(l).Search },
 	},
 	{
 		ID:      shortcutFind,
-		Group:   shortcutGroupGeneral,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyF},
 		Label:   func(l Lang) string { return findTitleCopy[l] },
 	},
 	{
 		ID:      shortcutNewSession,
-		Group:   shortcutGroupSession,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyN},
 		Label:   func(l Lang) string { return stringsFor(l).NewSession },
 	},
 	{
 		ID:      shortcutAddProject,
-		Group:   shortcutGroupSession,
 		Default: shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyN},
 		Label:   func(l Lang) string { return stringsFor(l).AddProject },
 	},
 	{
 		ID:      shortcutPinSession,
-		Group:   shortcutGroupSession,
 		Default: shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyP},
 		Label:   func(l Lang) string { return [2]string{"置顶当前会话", "Pin active session"}[l] },
 	},
 	{
 		ID:      shortcutToggleSidebar,
-		Group:   shortcutGroupLayout,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyB},
 		Label:   func(l Lang) string { return stringsFor(l).SidebarToggle },
 	},
 	{
 		ID:      shortcutToggleInspector,
-		Group:   shortcutGroupLayout,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyI},
 		Label:   func(l Lang) string { return stringsFor(l).InspectorToggle },
 	},
 	{
 		ID:      shortcutSaveFile,
-		Group:   shortcutGroupGeneral,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyS},
 		Label:   func(l Lang) string { return [2]string{"保存文件", "Save file"}[l] },
 	},
 	{
 		ID:      shortcutSplitRight,
-		Group:   shortcutGroupLayout,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyD},
 		Label:   func(l Lang) string { return splitRightActionCopy[l] },
 	},
 	{
 		ID:      shortcutSplitBelow,
-		Group:   shortcutGroupLayout,
 		Default: shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyD},
 		Label:   func(l Lang) string { return splitBelowActionCopy[l] },
 	},
 	{
 		ID:      shortcutCloseSplitPane,
-		Group:   shortcutGroupLayout,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyW},
 		Label:   func(l Lang) string { return splitClosePaneCopy[l] },
 	},
 	{
 		ID:      shortcutSettings,
-		Group:   shortcutGroupGeneral,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyComma},
 		Label:   func(l Lang) string { return stringsFor(l).Settings },
 	},
 	{
 		ID:      shortcutHistoryBack,
-		Group:   shortcutGroupNavigation,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyBracketLeft},
 		Label:   func(l Lang) string { return sideBack[l] },
 	},
 	{
 		ID:      shortcutHistoryForward,
-		Group:   shortcutGroupNavigation,
 		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyBracketRight},
 		Label:   func(l Lang) string { return sideForward[l] },
 	},
@@ -362,13 +337,44 @@ func customShortcutCountFromPrefs(prefs client.AppPrefs) int {
 	return n
 }
 
-func isReservedSplitFocusBinding(b shortcutBinding) bool {
-	return b.Mods == myui.Cmd && b.Key >= myui.Key1 && b.Key <= myui.Key9
+var reservedSystemOrEditCopy = [2]string{"系统 / 文本编辑保留", "System / text editing"}
+
+// isReservedBinding reports whether b is reserved by built-in non-customizable
+// shortcuts (Cmd+1..9, non-macOS Alt+Left/Right), text editing chords
+// (Cmd/Ctrl+A/C/X/V/Z), or OS-level hotkeys (macOS Cmd+Q/H/M/Tab/Space, Alt+F4).
+func isReservedBinding(b shortcutBinding, lang Lang) (string, bool) {
+	if b.Mods == myui.Cmd && b.Key >= myui.Key1 && b.Key <= myui.Key9 {
+		return splitFocusPaneCopy[lang], true
+	}
+	if runtime.GOOS != "darwin" && runtime.GOOS != "ios" && b.Mods == myui.Alt {
+		switch b.Key {
+		case myui.KeyLeft:
+			return sideBack[lang], true
+		case myui.KeyRight:
+			return sideForward[lang], true
+		}
+	}
+	if b.Mods == myui.Cmd || b.Mods == myui.Ctrl {
+		switch b.Key {
+		case myui.KeyA, myui.KeyC, myui.KeyX, myui.KeyV, myui.KeyZ:
+			return reservedSystemOrEditCopy[lang], true
+		}
+	}
+	if b.Mods == myui.Super {
+		switch b.Key {
+		case myui.KeyQ, myui.KeyH, myui.KeyM, myui.KeyTab, myui.KeySpace:
+			return reservedSystemOrEditCopy[lang], true
+		}
+	}
+	if b.Mods == myui.Alt && b.Key == myui.KeyF4 {
+		return reservedSystemOrEditCopy[lang], true
+	}
+	return "", false
 }
 
 // findShortcutConflict returns the conflicting action's label (in lang) if
 // candidate is already used by another customizable action or a reserved
-// built-in shortcut (Cmd+1..9).
+// built-in, text-editing, or OS-level shortcut.
 func findShortcutConflict(prefs client.AppPrefs, actionID string, candidate shortcutBinding, lang Lang) (string, bool) {
 	for _, spec := range shortcutRegistry {
 		if spec.ID == actionID {
@@ -378,8 +384,8 @@ func findShortcutConflict(prefs client.AppPrefs, actionID string, candidate shor
 			return spec.Label(lang), true
 		}
 	}
-	if isReservedSplitFocusBinding(candidate) {
-		return splitFocusPaneCopy[lang], true
+	if owner, reserved := isReservedBinding(candidate, lang); reserved {
+		return owner, true
 	}
 	return "", false
 }
@@ -442,21 +448,12 @@ func (a *App) resetAllShortcuts() {
 }
 
 // bindShortcut registers a window shortcut for actionID that reactively
-// re-binds whenever the effective keybinding changes in AppPrefs, and pauses
-// execution while the user is recording a new shortcut in Settings.
+// re-binds whenever the effective keybinding changes in AppPrefs.
 func (a *App) bindShortcut(actionID string, fn func()) {
 	shell := a.shellApp()
 	myui.DynamicOn(func() shortcutBinding {
 		return effectiveBindingFromPrefs(shell.appPrefs.Get(), actionID)
 	}, func(b shortcutBinding) {
-		if b.Key == myui.KeyUnknown {
-			return
-		}
-		myui.Shortcut(b.Mods, b.Key, func() {
-			if shell.recordingShortcutID.Peek() != "" {
-				return
-			}
-			fn()
-		})
+		myui.Shortcut(b.Mods, b.Key, fn)
 	})
 }

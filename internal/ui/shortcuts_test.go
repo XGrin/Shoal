@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +9,22 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	myui "github.com/egoist/mygo/ui"
 )
+
+func TestShortcutKeyTableMatchesClientTokens(t *testing.T) {
+	for _, meta := range shortcutKeyTable {
+		if _, ok := client.NormalizeKeybinding("cmd+" + meta.token); !ok {
+			t.Fatalf("client.NormalizeKeybinding rejected UI shortcutKeyTable token %q", meta.token)
+		}
+	}
+	for _, tok := range client.KeybindingKeyTokens {
+		if _, ok := shortcutMetaByToken[tok]; !ok {
+			t.Fatalf("ui.shortcutKeyTable missing client.KeybindingKeyTokens entry %q", tok)
+		}
+	}
+	if len(shortcutKeyTable) != len(client.KeybindingKeyTokens) {
+		t.Fatalf("token table length mismatch: ui=%d client=%d", len(shortcutKeyTable), len(client.KeybindingKeyTokens))
+	}
+}
 
 func TestShortcutRegistryDefaultsFallbackAndConflicts(t *testing.T) {
 	// Empty, corrupt, or deprecated action IDs fall back silently to defaults.
@@ -38,6 +55,36 @@ func TestShortcutRegistryDefaultsFallbackAndConflicts(t *testing.T) {
 	// Reserved Cmd+1..9 split pane focus shortcuts are reported as conflicts.
 	if owner, ok := findShortcutConflict(prefs, shortcutSearch, shortcutBinding{Mods: myui.Cmd, Key: myui.Key1}, LangEN); !ok || owner != splitFocusPaneCopy[LangEN] {
 		t.Fatalf("expected conflict with reserved %q, got ok=%v owner=%q", splitFocusPaneCopy[LangEN], ok, owner)
+	}
+	// Reserved text editing chords (Cmd/Ctrl + A/C/X/V/Z) are reported as conflicts.
+	for _, mod := range []myui.Modifiers{myui.Cmd, myui.Ctrl} {
+		for _, key := range []myui.Key{myui.KeyA, myui.KeyC, myui.KeyX, myui.KeyV, myui.KeyZ} {
+			if owner, ok := findShortcutConflict(prefs, shortcutSearch, shortcutBinding{Mods: mod, Key: key}, LangZH); !ok || owner != reservedSystemOrEditCopy[LangZH] {
+				t.Fatalf("expected text editing chord (%v, %v) to conflict with %q, got ok=%v owner=%q", mod, key, reservedSystemOrEditCopy[LangZH], ok, owner)
+			}
+		}
+	}
+	// Reserved OS-level hotkeys (macOS Cmd/Super + Q/H/M/Tab/Space, Windows Alt+F4).
+	for _, b := range []shortcutBinding{
+		{Mods: myui.Super, Key: myui.KeyQ},
+		{Mods: myui.Super, Key: myui.KeyH},
+		{Mods: myui.Super, Key: myui.KeyM},
+		{Mods: myui.Super, Key: myui.KeyTab},
+		{Mods: myui.Super, Key: myui.KeySpace},
+		{Mods: myui.Alt, Key: myui.KeyF4},
+	} {
+		if owner, ok := findShortcutConflict(prefs, shortcutSearch, b, LangEN); !ok || owner != reservedSystemOrEditCopy[LangEN] {
+			t.Fatalf("expected system combo %+v to conflict with %q, got ok=%v owner=%q", b, reservedSystemOrEditCopy[LangEN], ok, owner)
+		}
+	}
+	// Non-macOS hardcoded Alt+Left/Right history navigation shortcuts are reserved.
+	if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
+		if owner, ok := findShortcutConflict(prefs, shortcutSearch, shortcutBinding{Mods: myui.Alt, Key: myui.KeyLeft}, LangZH); !ok || owner != sideBack[LangZH] {
+			t.Fatalf("expected Alt+Left to conflict with %q, got ok=%v owner=%q", sideBack[LangZH], ok, owner)
+		}
+		if owner, ok := findShortcutConflict(prefs, shortcutSearch, shortcutBinding{Mods: myui.Alt, Key: myui.KeyRight}, LangEN); !ok || owner != sideForward[LangEN] {
+			t.Fatalf("expected Alt+Right to conflict with %q, got ok=%v owner=%q", sideForward[LangEN], ok, owner)
+		}
 	}
 
 	// Round-trip formatShortcutCombo <-> parseShortcutCombo.
@@ -205,6 +252,43 @@ func TestSettingsShortcutsRecorderConflictResetAndDynamicRebind(t *testing.T) {
 	settleFrames(tt)
 	if len(app.appPrefs.Peek().Keybindings) != 0 {
 		t.Fatalf("expected all keybinding overrides cleared after reset all, got %+v", app.appPrefs.Peek().Keybindings)
+	}
+
+	assertNoReactiveViolations(t, tt)
+}
+
+func TestSettingsShortcutsRecordingClearedOnHistoryBack(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	app.visitSettings(settingsSecShortcuts)
+
+	tt := newUITester(t, app.View, 1240, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click("搜索 快捷键"); err != nil {
+		t.Fatalf("click search recorder: %v", err)
+	}
+	settleFrames(tt)
+	if got := app.recordingShortcutID.Peek(); got != shortcutSearch {
+		t.Fatalf("recordingShortcutID = %q, want %q", got, shortcutSearch)
+	}
+
+	// Navigating back via history bypasses leaveSettings(); row cleanup must clear recording state.
+	app.stepSidebar(&app.sidebarBack, &app.sidebarForward)
+	settleFrames(tt)
+
+	if app.settingsOpen.Peek() {
+		t.Fatal("expected settingsOpen=false after stepping back")
+	}
+	if got := app.recordingShortcutID.Peek(); got != "" {
+		t.Fatalf("expected recordingShortcutID cleared after history back, got %q", got)
+	}
+
+	// Window shortcuts must continue working after navigating back.
+	tt.Key(myui.Cmd, myui.KeyK)
+	settleFrames(tt)
+	if !app.paletteOpen.Peek() {
+		t.Fatal("expected Cmd+K to open search palette after history back")
 	}
 
 	assertNoReactiveViolations(t, tt)

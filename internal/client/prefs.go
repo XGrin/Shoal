@@ -305,22 +305,31 @@ func (p AppPrefs) Clone() AppPrefs {
 	return p
 }
 
-var validKeybindingKeys = map[string]bool{
-	"a": true, "b": true, "c": true, "d": true, "e": true, "f": true, "g": true,
-	"h": true, "i": true, "j": true, "k": true, "l": true, "m": true, "n": true,
-	"o": true, "p": true, "q": true, "r": true, "s": true, "t": true, "u": true,
-	"v": true, "w": true, "x": true, "y": true, "z": true,
-	"0": true, "1": true, "2": true, "3": true, "4": true,
-	"5": true, "6": true, "7": true, "8": true, "9": true,
-	"f1": true, "f2": true, "f3": true, "f4": true, "f5": true, "f6": true,
-	"f7": true, "f8": true, "f9": true, "f10": true, "f11": true, "f12": true,
-	"minus": true, "equal": true, "comma": true, "period": true, "slash": true,
-	"semicolon": true, "quote": true, "bracketleft": true, "bracketright": true,
-	"backslash": true, "backquote": true,
-	"enter": true, "backspace": true, "tab": true, "space": true,
-	"delete": true, "insert": true, "home": true, "end": true,
-	"pageup": true, "pagedown": true, "left": true, "right": true, "up": true, "down": true,
+// KeybindingKeyTokens lists all key tokens accepted by NormalizeKeybinding.
+var KeybindingKeyTokens = []string{
+	"a", "b", "c", "d", "e", "f", "g",
+	"h", "i", "j", "k", "l", "m", "n",
+	"o", "p", "q", "r", "s", "t", "u",
+	"v", "w", "x", "y", "z",
+	"0", "1", "2", "3", "4",
+	"5", "6", "7", "8", "9",
+	"f1", "f2", "f3", "f4", "f5", "f6",
+	"f7", "f8", "f9", "f10", "f11", "f12",
+	"minus", "equal", "comma", "period", "slash",
+	"semicolon", "quote", "bracketleft", "bracketright",
+	"backslash", "backquote",
+	"enter", "backspace", "tab", "space",
+	"delete", "insert", "home", "end",
+	"pageup", "pagedown", "left", "right", "up", "down",
 }
+
+var validKeybindingKeys = func() map[string]bool {
+	m := make(map[string]bool, len(KeybindingKeyTokens))
+	for _, tok := range KeybindingKeyTokens {
+		m[tok] = true
+	}
+	return m
+}()
 
 func isFunctionKeyToken(k string) bool {
 	if len(k) < 2 || k[0] != 'f' {

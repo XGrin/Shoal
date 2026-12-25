@@ -1859,6 +1859,11 @@ func (a *App) customizableShortcutRow(spec shortcutSpec, lang Lang, divider bool
 		s.MinHeight(settingsRowHeight), s.Padding(10, 16), s.Gap(12), s.Wrap(true),
 		s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 	).Children(func() {
+		myui.OnCleanup(func() {
+			if shell.recordingShortcutID.Peek() == spec.ID {
+				a.stopShortcutRecording()
+			}
+		})
 		myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
 			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
 			myui.DynamicOn(func() string {
