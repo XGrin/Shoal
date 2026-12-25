@@ -45,6 +45,7 @@ type panelGitState struct {
 	statusSeq           uint64
 	branchesSeq         uint64
 	needsRefresh        bool
+	refreshTrigger      *myui.Signal[uint64]
 
 	wrap *myui.Signal[bool]
 }
@@ -75,6 +76,7 @@ func newPanelGitState(wrap bool) *panelGitState {
 		discardTarget:  myui.NewSignal(""),
 		discardOpen:    myui.NewSignal(false),
 		collapsedDirs:  make(map[string]*myui.Signal[bool]),
+		refreshTrigger: myui.NewSignal[uint64](0),
 	}
 }
 
@@ -505,6 +507,21 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 			return
 		}
 		if on && !prev && !g.busy.Peek() && !g.discardOpen.Peek() {
+			loadStatus()
+		}
+	})
+	saveRefreshReady := false
+	myui.Watch(g.refreshTrigger.Get, func(seq, prev uint64) {
+		if !saveRefreshReady {
+			saveRefreshReady = true
+			return
+		}
+		if seq == prev {
+			return
+		}
+		if g.busy.Peek() {
+			g.needsRefresh = true
+		} else {
 			loadStatus()
 		}
 	})
@@ -1377,8 +1394,24 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							myui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Gap(16)).Children(func() {
 								myui.Column().Style(s.Width(360), s.NoShrink(true), s.Height(s.Fill)).Children(func() { renderFileListPane(true) })
 								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), groupCard()).Children(func() {
-									myui.Row().Style(s.Width(s.Fill), s.Height(41), s.Padding(0, 12), s.Align(s.Center), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
+									myui.Row().Style(s.Width(s.Fill), s.Height(41), s.Padding(0, 12), s.Gap(8), s.Align(s.Center), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
 										myui.Text(func() string { return g.selected.Get() }).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+										myui.Dynamic(func() {
+											file := g.selected.Get()
+											if file == "" {
+												return
+											}
+											if st := g.status.Get(); st != nil {
+												for _, c := range st.Changes {
+													if c.Path == file && c.Status == "D" {
+														return
+													}
+												}
+											}
+											iconBtn(icFile, p.tr("在文件查看器中打开", "Open in file viewer"), func() {
+												p.openWorkspaceFile(file)
+											})
+										})
 									})
 									myui.DynamicOn(g.selected.Get, func(file string) {
 										if file != "" {
@@ -1596,12 +1629,20 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 						})
 						row.PopoverMenu(func(m *myui.Menu) {
 							styleActionMenu(m)
+							f := fileChange.Peek()
+							if f.Status != "D" {
+								m.Item(p.tr("在文件查看器中打开", "Open in file viewer")).Icon(sidebarIcons[icFile]).OnClick(func() {
+									p.openWorkspaceFile(f.Path)
+								})
+							}
 							if g.scope.Peek() != "working" {
 								return
 							}
-							f := fileChange.Peek()
 							if f.Status == "U" {
 								return
+							}
+							if f.Status != "D" {
+								m.Separator()
 							}
 							label := p.tr("暂存", "Stage")
 							if f.Staged {

@@ -28,7 +28,7 @@ var (
 	icUnreadDot  = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="4.5"/></svg>`))
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff, icDone, icCheckAll, icUnreadDot, icSplitRight, icSplitDown} {
+		for _, svg := range []*myui.SVG{icGrip, icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icFile, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff, icDone, icCheckAll, icUnreadDot, icSplitRight, icSplitDown} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)

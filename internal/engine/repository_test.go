@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/protocol"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	unicodeenc "golang.org/x/text/encoding/unicode"
 )
 
 func TestRepositoryPanel(t *testing.T) {
@@ -924,4 +929,212 @@ func BenchmarkRepositoryStatus(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestRepositoryReadWriteStatAndConflict(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	git("init", "-b", "main")
+	git("config", "core.autocrlf", "false")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.invalid")
+
+	if err := os.WriteFile(filepath.Join(root, "hello.go"), []byte("package main\n\nfunc hello() {}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	gbkText := "测试 GBK 中文内容\n第二行\n"
+	gbkBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(gbkText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "legacy_gbk.txt"), gbkBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	utf16Bytes, err := unicodeenc.UTF16(unicodeenc.LittleEndian, unicodeenc.UseBOM).NewEncoder().Bytes([]byte("hello utf16\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "legacy_utf16.txt"), utf16Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "binary.bin"), []byte{0x89, 'P', 'N', 'G', 0x00, 0x01, 0x02}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "hello.go")
+	git("commit", "-m", "initial")
+
+	e, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if !slices.Contains(e.Hello().Features, protocol.FeatureRepositoryWrite) {
+		t.Fatalf("Hello().Features missing %q: %v", protocol.FeatureRepositoryWrite, e.Hello().Features)
+	}
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "repo-write", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read UTF-8 file: returns content, SHA-256 hash, utf-8 encoding, editable.
+	readRes, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "read", Path: "hello.go",
+	})
+	if err != nil {
+		t.Fatalf("read hello.go: %v", err)
+	}
+	if readRes.ReadOnly || readRes.Encoding != "utf-8" || readRes.FileHash == "" || readRes.ModTime == 0 {
+		t.Fatalf("unexpected utf-8 read metadata: %+v", readRes)
+	}
+
+	// 2. Write with matching ExpectedHash succeeds atomically and preserves file mode on Unix.
+	updated := "package main\n\nfunc helloRenamed() {}\n"
+	writeRes, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "write", Path: "hello.go",
+		Content: updated, ExpectedHash: readRes.FileHash,
+	})
+	if err != nil {
+		t.Fatalf("write hello.go: %v", err)
+	}
+	if writeRes.FileHash == "" || writeRes.FileHash == readRes.FileHash || writeRes.Encoding != "utf-8" {
+		t.Fatalf("unexpected write result: %+v", writeRes)
+	}
+	gotBytes, err := os.ReadFile(filepath.Join(root, "hello.go"))
+	if err != nil || string(gotBytes) != updated {
+		t.Fatalf("disk content mismatch: got=%q err=%v", string(gotBytes), err)
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(filepath.Join(root, "hello.go")); err != nil || info.Mode().Perm() != 0o640 {
+			t.Fatalf("file mode not preserved: perm=%o err=%v", info.Mode().Perm(), err)
+		}
+	}
+	// Verify no temporary save files left behind.
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".shoal-save-") {
+			t.Fatalf("leftover temp file: %s", entry.Name())
+		}
+	}
+
+	// 3. External modification -> write with stale ExpectedHash returns ErrFileConflict without overwriting.
+	external := "package main\n\nfunc agentEdit() {}\n"
+	if err := os.WriteFile(filepath.Join(root, "hello.go"), []byte(external), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	conflictRes, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "write", Path: "hello.go",
+		Content: "package main\n\nfunc userEdit() {}\n", ExpectedHash: writeRes.FileHash,
+	})
+	if !errors.Is(err, ErrFileConflict) {
+		t.Fatalf("expected ErrFileConflict, got res=%+v err=%v", conflictRes, err)
+	}
+	if conflictRes.FileHash == "" || conflictRes.FileHash == writeRes.FileHash {
+		t.Fatalf("expected conflict result to carry current disk hash, got %+v", conflictRes)
+	}
+	if diskNow, _ := os.ReadFile(filepath.Join(root, "hello.go")); string(diskNow) != external {
+		t.Fatalf("conflicted write clobbered disk: %q", string(diskNow))
+	}
+
+	// 4. Force write ("Keep mine") overwrites external modification cleanly.
+	keepMine := "package main\n\nfunc userWins() {}\n"
+	forceRes, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "write", Path: "hello.go",
+		Content: keepMine, ExpectedHash: writeRes.FileHash, Force: true,
+	})
+	if err != nil {
+		t.Fatalf("force write failed: %v", err)
+	}
+	if diskNow, _ := os.ReadFile(filepath.Join(root, "hello.go")); string(diskNow) != keepMine {
+		t.Fatalf("force write did not persist: %q", string(diskNow))
+	}
+
+	// 5. Batch stat reports exact hashes and empty string for missing files.
+	statRes, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "stat", Paths: []string{"hello.go", "missing.go"},
+	})
+	if err != nil {
+		t.Fatalf("stat failed: %v", err)
+	}
+	if statRes.FileHashes["hello.go"] != forceRes.FileHash || statRes.FileHashes["missing.go"] != "" {
+		t.Fatalf("unexpected stat hashes: %+v want hello.go=%q", statRes.FileHashes, forceRes.FileHash)
+	}
+
+	// 6. Non-UTF-8 files (GBK & UTF-16) open read-only with decoded text; binary still errors.
+	gbkRes, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "read", Path: "legacy_gbk.txt",
+	})
+	if err != nil {
+		t.Fatalf("read GBK file: %v", err)
+	}
+	if !gbkRes.ReadOnly || gbkRes.Encoding != "gb18030" || gbkRes.After != gbkText || gbkRes.FileHash == "" {
+		t.Fatalf("unexpected GBK read: %+v", gbkRes)
+	}
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "write", Path: "legacy_gbk.txt",
+		Content: "overwrite", ExpectedHash: gbkRes.FileHash,
+	}); err == nil {
+		t.Fatal("expected non-UTF-8 write without force to be rejected")
+	}
+	utf16Res, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "read", Path: "legacy_utf16.txt",
+	})
+	if err != nil || !utf16Res.ReadOnly || utf16Res.Encoding != "utf-16" || utf16Res.After != "hello utf16\n" {
+		t.Fatalf("unexpected UTF-16 read: %+v err=%v", utf16Res, err)
+	}
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Action: "read", Path: "binary.bin",
+	}); err == nil {
+		t.Fatal("expected binary file with NUL bytes to be rejected")
+	}
+
+	// 7. Workspace containment & invalid write inputs.
+	outside := filepath.Join(t.TempDir(), "escape.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(outside, filepath.Join(root, "escape_link.txt"))
+	_ = os.Symlink(".git", filepath.Join(root, "gitlink"))
+	for _, bad := range []protocol.RepositoryRequest{
+		{WorkspaceID: w.ID, Action: "write", Path: "../outside.txt", Content: "x"},
+		{WorkspaceID: w.ID, Action: "write", Path: ".git/config", Content: "x"},
+		{WorkspaceID: w.ID, Action: "write", Path: "escape_link.txt", Content: "x"},
+		{WorkspaceID: w.ID, Action: "write", Path: "gitlink/config", Content: "x"},
+		{WorkspaceID: w.ID, Action: "write", Path: "hello.go", Content: "has\x00nul", Force: true},
+		{WorkspaceID: w.ID, Action: "write", Path: "hello.go", Content: string([]byte{0xff, 0xfe}), Force: true},
+		{WorkspaceID: w.ID, Action: "write", Path: "hello.go", Content: string(bytes.Repeat([]byte("a"), panelLimit+1)), Force: true},
+	} {
+		if _, err := e.Repository(t.Context(), bad); err == nil {
+			t.Fatalf("expected write rejection for %+v", bad)
+		}
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "secret" {
+		t.Fatalf("outside file modified: %q", string(got))
+	}
+
+	// 8. Worktree isolation: writing with Checkout writes inside the worktree only.
+	wt := filepath.Join(t.TempDir(), "wt")
+	git("worktree", "add", "-b", "wt-edit", wt)
+	wtRead, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Checkout: wt, Action: "read", Path: "hello.go",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID, Checkout: wt, Action: "write", Path: "hello.go",
+		Content: "package main\n\nfunc inWorktree() {}\n", ExpectedHash: wtRead.FileHash,
+	}); err != nil {
+		t.Fatalf("worktree write failed: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(wt, "hello.go")); !strings.Contains(string(got), "inWorktree") {
+		t.Fatalf("worktree file not updated: %q", string(got))
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "hello.go")); strings.Contains(string(got), "inWorktree") {
+		t.Fatalf("main root should not be modified by worktree write: %q", string(got))
+	}
 }

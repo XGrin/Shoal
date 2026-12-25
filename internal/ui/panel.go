@@ -172,6 +172,9 @@ func (st *panelSessionState) closeResources() {
 	if st.history != nil && st.history.cancelHistory != nil {
 		st.history.cancelHistory()
 	}
+	if st.files != nil {
+		st.files.closeResources()
+	}
 	for _, tab := range st.tabs.Peek() {
 		tab.release()
 	}

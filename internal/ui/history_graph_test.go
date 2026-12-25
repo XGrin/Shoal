@@ -904,7 +904,7 @@ func TestWorkspaceLinkScroll(t *testing.T) {
 		{"main.go", 0, 0},
 	} {
 		target := workspaceLinkTarget(tc.link, "/work")
-		preview := newFilePreview(target.rel, text, target.pos)
+		preview := newFileEditor(target.rel, text, target.pos, true, false)
 		tt := newUITester(t, func() {
 			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				editor.View(preview).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))

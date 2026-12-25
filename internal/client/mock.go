@@ -40,6 +40,9 @@ var (
 	// is initializing or the turn is already cancelling). Callers can fall back
 	// to cancel-and-resend.
 	ErrSteerUnavailable = errors.New("active turn is temporarily unavailable for mid-turn steering")
+	// ErrFileConflict: saving a workspace file failed because the file on disk
+	// changed since the client last read or saved it.
+	ErrFileConflict = errors.New("file changed on disk")
 )
 
 // MockOptions tunes MockClient timing for interactive previews vs deterministic tests.
@@ -1379,7 +1382,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup},
+			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1392,7 +1395,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup},
+			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,

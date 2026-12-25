@@ -1578,6 +1578,8 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeWorktreeNotInTree, "worktree_path is not a worktree of the deleted session tree")
 	case errors.Is(err, engine.ErrSteerUnavailable):
 		c.sendError(id, protocol.ErrCodeSteerUnavailable, err.Error())
+	case errors.Is(err, engine.ErrFileConflict):
+		c.sendError(id, protocol.ErrCodeFileConflict, err.Error())
 	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, engine.ErrSteerUnsupported), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:

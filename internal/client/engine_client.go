@@ -229,5 +229,5 @@ func (c *EngineClient) Repository(ctx context.Context, host string, p protocol.R
 		return r, err
 	}
 	err = rpc.Call(ctx, protocol.MethodRepository, p, &r)
-	return
+	return r, mapRPCError(err)
 }

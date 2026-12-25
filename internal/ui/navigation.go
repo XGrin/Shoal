@@ -178,8 +178,9 @@ func (a *App) dismissWorkbenchTransients() {
 			st.git.moreMenuOpen.Set(false)
 			st.git.commitMenuOpen.Set(false)
 		}
-		if st.files != nil && st.files.preview != nil && st.files.preview.PopupShown() {
-			st.files.preview.ClosePopup()
+		if st.files != nil {
+			st.files.closePopups()
+			st.files.overflowOpen.Set(false)
 		}
 		for _, tab := range st.tabs.Peek() {
 			if tab.conversation != nil {

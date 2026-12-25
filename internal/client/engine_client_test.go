@@ -1183,8 +1183,28 @@ func TestPanelParallelSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := c.Repository(ctx, "local", protocol.RepositoryRequest{WorkspaceID: ws.ID, Action: "read", Path: "file"})
-	if err != nil || r.After != "sample" {
+	if err != nil || r.After != "sample" || r.FileHash == "" || r.ReadOnly {
 		t.Fatal(r, err)
+	}
+	// Verify write, external conflict mapping (ErrFileConflict), and force overwrite over RPC.
+	w1, err := c.Repository(ctx, "local", protocol.RepositoryRequest{
+		WorkspaceID: ws.ID, Action: "write", Path: "file", Content: "edited", ExpectedHash: r.FileHash,
+	})
+	if err != nil || w1.FileHash == "" || w1.FileHash == r.FileHash {
+		t.Fatalf("rpc write failed: %+v err=%v", w1, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Repository(ctx, "local", protocol.RepositoryRequest{
+		WorkspaceID: ws.ID, Action: "write", Path: "file", Content: "mine", ExpectedHash: w1.FileHash,
+	}); !errors.Is(err, client.ErrFileConflict) {
+		t.Fatalf("expected client.ErrFileConflict over RPC, got %v", err)
+	}
+	if w2, err := c.Repository(ctx, "local", protocol.RepositoryRequest{
+		WorkspaceID: ws.ID, Action: "write", Path: "file", Content: "mine", ExpectedHash: w1.FileHash, Force: true,
+	}); err != nil || w2.FileHash == "" {
+		t.Fatalf("rpc force write failed: %+v err=%v", w2, err)
 	}
 	create := func(from string) client.SessionKey {
 		ss, err := c.CreateSessionAt(ctx, "local", ws.ID, client.ProviderPi, "", client.SessionLocation{ForkFrom: from})

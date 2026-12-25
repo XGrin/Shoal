@@ -126,11 +126,15 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		opts.GetOpenAtLogin = func() bool { return mockOpenAtLogin }
 		opts.SetOpenAtLogin = func(on bool) error { mockOpenAtLogin = on; return nil }
 		opts.SetKeepAwake = func(bool) {}
-		return client.NewMockClient(client.MockOptions{
+		mc := client.NewMockClient(client.MockOptions{
 			IncludeResumeFixtures:        os.Getenv("SHOAL_MOCK_RESUME_STATES") == "1",
 			IncludeWorktreeSetupFixtures: os.Getenv("SHOAL_MOCK_WORKTREE_SETUP") == "1",
 			IncludePlanFixtures:          os.Getenv("SHOAL_MOCK_PLAN") == "1",
-		}), nil
+		})
+		if os.Getenv("SHOAL_MOCK_FILES") == "1" {
+			return client.WithMockRepository(mc, os.Getenv("SHOAL_MOCK_FILES_CONFLICT") == "1"), nil
+		}
+		return mc, nil
 	}
 
 	opts.PickFiles = pickAttachmentPaths

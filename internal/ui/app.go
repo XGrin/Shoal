@@ -179,6 +179,9 @@ func (a *App) View() {
 			}
 			a.handleFindShortcut()
 		})
+		myui.Shortcut(myui.Cmd, myui.KeyS, func() {
+			a.saveActiveWorkspaceFile()
+		})
 		// Desktop split-pane shortcuts: Cmd+D (split right), Cmd+Shift+D (split below),
 		// Cmd+W (close focused pane when >1 pane open), Cmd+1..Cmd+9 (focus pane by index).
 		myui.Shortcut(myui.Cmd, myui.KeyD, func() {
