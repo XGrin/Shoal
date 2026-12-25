@@ -223,11 +223,13 @@ func TestSettingsProviderSwitchesAnimateDesktopAndMobile(t *testing.T) {
 
 	t.Run("mobile", func(t *testing.T) {
 		app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
-		app.mobileSettings.Set(true)
 
 		tt := newUITester(t, app.View, 390, 844)
 		defer tt.Close()
 		tt.SetInsets(59, 0, 34, 0)
+		settleFrames(tt)
+		app.visitSettings(settingsSecProviders)
+		tt.Advance(400 * time.Millisecond)
 		settleFrames(tt)
 
 		// Scroll mobile settings sheet down so the Agents section is visible.

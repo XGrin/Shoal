@@ -1102,7 +1102,7 @@ func (a *App) mobileHomeView() {
 					a.createSession("", "", true)
 				})
 				iconBtn(icSettings, func() string { return a.str().Settings }, func() {
-					a.mobileSettings.Set(true)
+					a.visitSettingsForMode(mobileSettingsIndex, true)
 				})
 			})
 		})
@@ -1126,7 +1126,7 @@ func (a *App) mobileHomeView() {
 						).Children(func() {
 							emptyMessage(icServer, cp.MobileNoHostsTitle, cp.MobileNoHostsBody)
 							quietActionPill(cp.AddRemoteHost, true, func() {
-								a.mobileSettings.Set(true)
+								a.visitSettingsForMode(settingsSecHosts, true)
 							})
 						})
 						return

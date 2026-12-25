@@ -155,16 +155,7 @@ func (a *App) certPinBusyFor(hostID string) *myui.Signal[bool] {
 }
 
 func (a *App) openHostSettings(mode layoutMode) {
-	if a.lane != nil {
-		a.lane.shell.openHostSettings(mode)
-		return
-	}
-	if mode == layoutMobile {
-		a.settingsSection.Set(settingsSecHosts)
-		a.mobileSettings.Set(true)
-		return
-	}
-	a.visitSettings(settingsSecHosts)
+	a.visitSettingsForMode(settingsSecHosts, mode == layoutMobile || a.isMobileViewportPeek())
 }
 
 func (a *App) addRemoteHost() {
