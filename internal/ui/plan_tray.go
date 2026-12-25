@@ -30,17 +30,22 @@ func planSignature(p *protocol.Plan) string {
 	return b.String()
 }
 
-func (a *App) isPlanDismissed(key client.SessionKey, p *protocol.Plan) bool {
+func planCanDismiss(sess client.Session) bool {
+	return sess.Plan != nil && len(sess.Plan.Steps) > 0 && (sess.Plan.AllDone() || planSessionStopped(sess))
+}
+
+func (a *App) isPlanDismissed(sess client.Session) bool {
+	p := sess.Plan
 	if p == nil || len(p.Steps) == 0 {
 		return true
 	}
-	if !p.AllDone() {
+	if !p.AllDone() && !planSessionStopped(sess) {
 		return false
 	}
 	if a.planDismissed == nil {
 		return false
 	}
-	return a.planDismissed[key] == planSignature(p)
+	return a.planDismissed[sess.Key()] == planSignature(p)
 }
 
 func (a *App) dismissPlan(key client.SessionKey, p *protocol.Plan) {
@@ -58,7 +63,7 @@ func (a *App) activePlanVisible(sess client.Session) bool {
 	if sess.Plan == nil || len(sess.Plan.Steps) == 0 {
 		return false
 	}
-	return !a.isPlanDismissed(sess.Key(), sess.Plan)
+	return !a.isPlanDismissed(sess)
 }
 
 func isPlanUpdateTool(name string) bool {
@@ -117,10 +122,17 @@ func planHeaderSummary(p *protocol.Plan, cp copySet) string {
 	return ""
 }
 
-func planHeaderCounter(p *protocol.Plan, cp copySet) string {
+func planHeaderCounter(sess client.Session, cp copySet) string {
+	p := sess.Plan
 	done, total := p.Counts()
 	if p.AllDone() {
 		return fmt.Sprintf("%d/%d %s", done, total, cp.PlanDone)
+	}
+	if planSessionStopped(sess) {
+		if sess.State == client.SessionError {
+			return fmt.Sprintf("%d/%d %s", done, total, cp.PlanFailed)
+		}
+		return fmt.Sprintf("%d/%d %s", done, total, cp.PlanStopped)
 	}
 	return fmt.Sprintf("%d/%d", done, total)
 }
@@ -132,6 +144,10 @@ func planCompactCounter(p *protocol.Plan) string {
 
 func planSessionRunning(sess client.Session) bool {
 	return sess.State == client.SessionRunning || sess.State == client.SessionWaitingSubagents
+}
+
+func planSessionStopped(sess client.Session) bool {
+	return sess.State == client.SessionIdle || sess.State == client.SessionError
 }
 
 func planHasInProgress(p *protocol.Plan) bool {
@@ -158,22 +174,6 @@ func planPendingDot() {
 	)
 }
 
-// planPausedDot renders a static double-ring dot when a session is stopped, idle,
-// waiting for approval, or errored yet still holds an in_progress plan step.
-func planPausedDot() {
-	myui.Row().Style(
-		s.Width(13), s.Height(13), s.Radius(999),
-		s.BorderWidth(1.25), s.BorderColor(colTextSecondary),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.NoShrink(true),
-	).Children(func() {
-		myui.Box().Style(
-			s.Width(5), s.Height(5), s.Radius(999),
-			s.Background(colTextSecondary),
-		)
-	})
-}
-
 func planHeaderStatusIcon(sess client.Session) {
 	p := sess.Plan
 	switch {
@@ -181,8 +181,8 @@ func planHeaderStatusIcon(sess client.Session) {
 		glyph(icStatusDone, 14, s.Palette.Success)
 	case planHasActiveWork(sess):
 		thinkingSpinnerSized(14)
-	case planHasInProgress(p):
-		planPausedDot()
+	case sess.State == client.SessionError:
+		glyph(icStatusFailed, 14, s.Palette.Danger)
 	default:
 		planPendingDot()
 	}
@@ -203,6 +203,7 @@ func (a *App) newPlanTrayState() *planTrayState {
 		sig     string
 		allDone bool
 		hasPlan bool
+		stopped bool
 	}
 
 	visible := func() bool {
@@ -220,6 +221,7 @@ func (a *App) newPlanTrayState() *planTrayState {
 			sig:     planSignature(p),
 			allDone: p.AllDone(),
 			hasPlan: p != nil && len(p.Steps) > 0,
+			stopped: planSessionStopped(sess),
 		}
 	}, func(cur, prev planWatchState) {
 		if !initialized {
@@ -239,6 +241,10 @@ func (a *App) newPlanTrayState() *planTrayState {
 			// Auto-collapse when every checklist step finishes so the composer stays clean.
 			expanded.Set(false)
 			showAll.Set(false)
+		case !prev.stopped && cur.stopped && !cur.allDone:
+			// Auto-collapse when an active turn stops or errors with unfinished steps.
+			expanded.Set(false)
+			showAll.Set(false)
 		}
 	})
 
@@ -251,7 +257,7 @@ func (a *App) newPlanTrayState() *planTrayState {
 
 // planCollapsedPill renders the compact floating task pill in the shared dock pill row.
 func (a *App) planCollapsedPill(st *planTrayState, subagentOpen *myui.Signal[bool]) {
-	allDone := func() bool { return a.activeSess.Get().Plan.AllDone() }
+	canDismiss := func() bool { return planCanDismiss(a.activeSess.Get()) }
 	myui.Row().Style(
 		dockPillBase(),
 		s.Padding(0), s.Gap(0), s.NoShrink(true), s.MaxWidth(s.Fill),
@@ -260,7 +266,7 @@ func (a *App) planCollapsedPill(st *planTrayState, subagentOpen *myui.Signal[boo
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(s.Fill),
 			s.Dynamic(func() s.Attr {
-				if allDone() {
+				if canDismiss() {
 					return s.Of(s.Padding(0, 5, 0, 12), s.Radius(floatingPillHeight/2-1, 0, 0, floatingPillHeight/2-1))
 				}
 				return s.Of(s.Padding(0, 12), s.Radius(floatingPillHeight/2-1))
@@ -291,17 +297,21 @@ func (a *App) planCollapsedPill(st *planTrayState, subagentOpen *myui.Signal[boo
 			}).Style(
 				s.Font("monospace"), s.FontSize(11.5), s.NoWrap(true), s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
-					if allDone() {
+					sess := a.activeSess.Get()
+					if sess.Plan.AllDone() {
 						return s.TextColor(s.Palette.Success)
+					}
+					if sess.State == client.SessionError {
+						return s.TextColor(s.Palette.Danger)
 					}
 					return s.TextColor(colTextSecondary)
 				}),
 			)
-			myui.Show(func() bool { return !allDone() }, func() {
+			myui.Show(func() bool { return !canDismiss() }, func() {
 				glyph(icChevUp, 12, colTextSecondary)
 			})
 		})
-		myui.Show(allDone, func() {
+		myui.Show(canDismiss, func() {
 			dismissBtn := myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 				s.Width(22), s.Height(22), s.Margin(0, 4, 0, 1), s.Radius(11), s.NoShrink(true),
@@ -348,8 +358,8 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 					s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Label(func() string {
 					cp := a.str()
-					p := a.activeSess.Get().Plan
-					return fmt.Sprintf("%s %s", cp.PlanTasks, planHeaderCounter(p, cp))
+					sess := a.activeSess.Get()
+					return fmt.Sprintf("%s %s", cp.PlanTasks, planHeaderCounter(sess, cp))
 				}).OnClick(func() {
 					st.expanded.Set(false)
 				})
@@ -371,12 +381,16 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 					})
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 						myui.Text(func() string {
-							return planHeaderCounter(a.activeSess.Get().Plan, a.str())
+							return planHeaderCounter(a.activeSess.Get(), a.str())
 						}).Style(
 							s.Font("monospace"), s.FontSize(11.5), s.NoShrink(true),
 							s.Dynamic(func() s.Attr {
-								if a.activeSess.Get().Plan.AllDone() {
+								sess := a.activeSess.Get()
+								if sess.Plan.AllDone() {
 									return s.TextColor(s.Palette.Success)
+								}
+								if sess.State == client.SessionError {
+									return s.TextColor(s.Palette.Danger)
 								}
 								return s.TextColor(colTextSecondary)
 							}),
@@ -384,7 +398,7 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 						glyph(icChevDown, 14, colTextSecondary)
 					})
 				})
-				myui.Show(func() bool { return a.activeSess.Get().Plan.AllDone() }, func() {
+				myui.Show(func() bool { return planCanDismiss(a.activeSess.Get()) }, func() {
 					dismissBtn := myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 						s.Width(22), s.Height(22), s.Radius(rheaRadiusControl), s.NoShrink(true),
@@ -428,7 +442,7 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 								if i > 0 {
 									rowAttrs = append(rowAttrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline))
 								}
-								if step.Status == protocol.PlanStepInProgress {
+								if running && step.Status == protocol.PlanStepInProgress {
 									rowAttrs = append(rowAttrs, s.Background(colSurfaceSubtle))
 								}
 								myui.Row().Style(rowAttrs...).Children(func() {
@@ -438,8 +452,10 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 									case protocol.PlanStepInProgress:
 										if running {
 											thinkingSpinnerSized(14)
+										} else if sess.State == client.SessionError {
+											glyph(icStatusFailed, 14, s.Palette.Danger)
 										} else {
-											planPausedDot()
+											planPendingDot()
 										}
 									case protocol.PlanStepCancelled:
 										glyph(icMinus, 14, colTextTertiary)
