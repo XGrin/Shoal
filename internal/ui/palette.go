@@ -126,12 +126,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 	isMobile := a.isMobileViewportPeek()
 	openSettings := func(sec int) {
 		a.paletteOpen.Set(false)
-		if isMobile {
-			a.settingsSection.Set(sec)
-			a.mobileSettings.Set(true)
-			return
-		}
-		a.visitSettings(sec)
+		a.visitSettingsForMode(sec, isMobile)
 	}
 	inspectMode := layoutDesktop
 	if isMobile {
@@ -142,7 +137,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 		{icon: icFolderPlus, title: cp.AddProject, shortcut: keycapFor(shortcutAddProject), run: func() { a.openProjectPicker("", true, isMobile) }},
 		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: keycapFor(shortcutToggleSidebar), run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
 		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: keycapFor(shortcutToggleInspector), run: func() { a.paletteOpen.Set(false); a.toggleInspector(inspectMode) }},
-		{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { openSettings(a.settingsSection.Peek()) }},
+		{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { openSettings(mobileSettingsIndex) }},
 	}
 	for _, it := range allCmds {
 		if match(it.title) {

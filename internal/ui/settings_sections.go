@@ -519,11 +519,7 @@ func (a *App) settingsGeneralSection() {
 					},
 				)
 				settingsLinkRow(icKeyboard, func() string { return genShortcutsLink[a.lang.Get()] }, icChevRight, true, func() {
-					if a.mobileSettings.Peek() {
-						a.mobileShortcuts.Set(true)
-					} else {
-						a.visitSettings(settingsSecShortcuts)
-					}
+					a.visitSettings(settingsSecShortcuts)
 				})
 				settingsLinkRow(icTag, func() string { return genReleasesLink[a.lang.Get()] }, icExternal, true, func() {
 					a.openWebLink(shoalReleasesURL)

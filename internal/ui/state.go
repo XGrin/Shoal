@@ -248,7 +248,7 @@ type App struct {
 	settingsSection             *myui.Signal[int] // 0 Appearance, 1 Hosts, 2 Shortcuts
 	mobileInspector             *myui.Signal[bool]
 	mobileSettings              *myui.Signal[bool]
-	mobileShortcuts             *myui.Signal[bool]
+	mobileSettingsSection       *myui.Signal[int] // mobileSettingsIndex (-1) = index, >=0 = section detail
 	mobileViewOptions           *myui.Signal[bool]
 	sidebarWidth                *myui.Signal[float32]
 	sidebarBack, sidebarForward []sidebarRoute
@@ -459,7 +459,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		settingsSection:           myui.NewSignal(0),
 		mobileInspector:           myui.NewSignal(false),
 		mobileSettings:            myui.NewSignal(false),
-		mobileShortcuts:           myui.NewSignal(false),
+		mobileSettingsSection:     myui.NewSignal(mobileSettingsIndex),
 		mobileViewOptions:         myui.NewSignal(false),
 		sidebarWidth:              myui.NewSignal(sidebarDefaultWidth),
 		inspectorWidth:            myui.NewSignal[float32](380),

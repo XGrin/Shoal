@@ -20,21 +20,23 @@ import (
 
 type stashAndDraftStub struct {
 	client.Client
-	mu             sync.Mutex
-	branch         string
-	defaultBranch  string
-	remote         string
-	changes        []protocol.Change
-	branches       []string
-	stashes        []protocol.StashEntry
-	switchErr      error
-	draftCommitMsg string
-	draftCommitErr error
-	draftBlockCh   chan struct{}
-	reqs           []protocol.RepositoryRequest
-	stashPushCalls atomic.Int32
-	switchCalls    atomic.Int32
-	draftCalls     atomic.Int32
+	mu              sync.Mutex
+	branch          string
+	defaultBranch   string
+	remote          string
+	changes         []protocol.Change
+	branches        []string
+	stashes         []protocol.StashEntry
+	switchErr       error
+	draftCommitMsg  string
+	draftCommitErr  error
+	draftBlockCh    chan struct{}
+	statusBlockCh   chan struct{}
+	statusBlockedCh chan struct{}
+	reqs            []protocol.RepositoryRequest
+	stashPushCalls  atomic.Int32
+	switchCalls     atomic.Int32
+	draftCalls      atomic.Int32
 }
 
 func newStashAndDraftStub(mc *client.MockClient) *stashAndDraftStub {
@@ -74,6 +76,8 @@ func (s *stashAndDraftStub) Repository(ctx context.Context, _ string, p protocol
 	s.mu.Lock()
 	s.reqs = append(s.reqs, p)
 	blockCh := s.draftBlockCh
+	statusBlockCh := s.statusBlockCh
+	statusBlockedCh := s.statusBlockedCh
 	s.mu.Unlock()
 
 	if p.Action == "git.draft_commit" && blockCh != nil {
@@ -81,6 +85,19 @@ func (s *stashAndDraftStub) Repository(ctx context.Context, _ string, p protocol
 		case <-ctx.Done():
 			return protocol.RepositoryResult{}, ctx.Err()
 		case <-blockCh:
+		}
+	}
+	if p.Action == "status" && statusBlockCh != nil {
+		if statusBlockedCh != nil {
+			select {
+			case statusBlockedCh <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return protocol.RepositoryResult{}, ctx.Err()
+		case <-statusBlockCh:
 		}
 	}
 
@@ -320,6 +337,77 @@ func TestGitPanelStashAndContinueOnSwitchOverwrite(t *testing.T) {
 	}
 	waitForUI(t, tt, 3*time.Second, "stash pushed and switch retried cleanly", func() bool {
 		return stub.stashPushCalls.Load() == 1 && stub.switchCalls.Load() >= 2 && tt.HasText("main") && !tt.HasText("本地更改会被覆盖")
+	})
+}
+
+// Regression test: an in-flight read-only status refresh triggered after a failed switch
+// must not disable or swallow the error card's "Stash & continue" action.
+func TestGitPanelStashAndContinueWorksWhileStatusRefreshInFlight(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true, IncludeGitPRFixtures: true})
+	stub := newStashAndDraftStub(mc)
+	stub.switchErr = errors.New("error: Your local changes to the following files would be overwritten by checkout:\n\tinternal/engine/stash.go")
+	a, g := openChangesTabForTest(t, stub, LangZH)
+
+	tt := newUITester(t, a.View, 1360, 860)
+	defer tt.Close()
+	settleFrames(tt)
+
+	waitForUI(t, tt, 3*time.Second, "initial status loaded and branch button ready", func() bool {
+		return g.status.Peek() != nil && tt.HasText("feat/git-stash-ai-draft")
+	})
+
+	// Block subsequent status refreshes so the post-failure loadStatus() stays in flight
+	// when the user clicks "一键 Stash 并继续".
+	blockStatus := make(chan struct{})
+	statusEntered := make(chan struct{}, 1)
+	stub.mu.Lock()
+	stub.statusBlockCh = blockStatus
+	stub.statusBlockedCh = statusEntered
+	stub.mu.Unlock()
+	defer func() {
+		stub.mu.Lock()
+		if stub.statusBlockCh != nil {
+			close(stub.statusBlockCh)
+			stub.statusBlockCh = nil
+		}
+		stub.mu.Unlock()
+	}()
+
+	if err := tt.Click("切换分支"); err != nil {
+		t.Fatalf("click 切换分支: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "branch list open", func() bool {
+		return tt.HasExactText("main")
+	})
+	if err := tt.Click("main"); err != nil {
+		t.Fatalf("click main: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "local overwrite error card visible while status refresh blocked", func() bool {
+		return tt.HasText("本地更改会被覆盖") && tt.HasExactText("一键 Stash 并继续")
+	})
+	select {
+	case <-statusEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected post-failure status refresh to be in flight")
+	}
+	if !g.refreshing.Peek() {
+		t.Fatal("expected g.refreshing to be true while post-failure status refresh is blocked")
+	}
+
+	if err := tt.Click("一键 Stash 并继续"); err != nil {
+		t.Fatalf("click 一键 Stash 并继续: %v", err)
+	}
+	waitForUI(t, tt, 3*time.Second, "stash pushed and switch retried while status refresh was blocked", func() bool {
+		return stub.stashPushCalls.Load() == 1 && stub.switchCalls.Load() >= 2
+	})
+
+	stub.mu.Lock()
+	close(stub.statusBlockCh)
+	stub.statusBlockCh = nil
+	stub.mu.Unlock()
+
+	waitForUI(t, tt, 3*time.Second, "branch switched cleanly after unblocking status refresh", func() bool {
+		return tt.HasText("main") && !tt.HasText("本地更改会被覆盖")
 	})
 }
 

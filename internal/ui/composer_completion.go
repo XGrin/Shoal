@@ -127,13 +127,7 @@ func (a *App) runComposerCommand(text string) bool {
 	case "/resume":
 		a.shellApp().openSearchPalette()
 	case "/settings":
-		if a.lane != nil {
-			a.lane.shell.visitSettings(a.lane.shell.settingsSection.Peek())
-		} else if mobile {
-			a.mobileSettings.Set(true)
-		} else {
-			a.visitSettings(a.settingsSection.Peek())
-		}
+		a.visitSettings(mobileSettingsIndex)
 	case "/stop":
 		if !myui.Untrack(a.parentRunning) {
 			return false

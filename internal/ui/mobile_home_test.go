@@ -287,6 +287,19 @@ func TestMobileSettingsIncludesActivitySection(t *testing.T) {
 			tt.Advance(400 * time.Millisecond)
 			settleFrames(tt)
 
+			if !tt.HasText(sideActivity[lang]) {
+				t.Fatalf("missing Activity row %q in mobile settings index: %v", sideActivity[lang], tt.Texts())
+			}
+			app.settingsSearch.Set(sideActivity[lang])
+			tt.Advance(searchDebounceDelay + 50*time.Millisecond)
+			settleFrames(tt)
+
+			if err := tt.Click(sideActivity[lang]); err != nil {
+				t.Fatalf("open Activity section in mobile settings: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+
 			for _, want := range []string{actViewLabel[lang], actWorkingLabel[lang], actArchiveLabel[lang]} {
 				if !tt.HasText(want) {
 					t.Fatalf("missing Activity settings text %q in mobile settings: %v", want, tt.Texts())

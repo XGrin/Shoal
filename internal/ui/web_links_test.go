@@ -110,11 +110,7 @@ func TestWebLinkConfirmCopyCancelRememberAndClear(t *testing.T) {
 		settleFrames(tt)
 
 		// Clearing trusted hosts in Settings -> Conversation restores confirmation.
-		if width == 1400 {
-			a.visitSettings(settingsSecConversation)
-		} else {
-			a.mobileSettings.Set(true)
-		}
+		a.visitSettings(settingsSecConversation)
 		settleFrames(tt)
 		if !tt.HasText("docs.example.org") || !tt.HasText("全部清除") {
 			t.Fatalf("width=%v allowed host should be visible in settings; texts=%v", width, tt.Texts())
@@ -136,11 +132,7 @@ func TestWebLinkConfirmCopyCancelRememberAndClear(t *testing.T) {
 		if len(saved.AllowedLinkHosts) != 0 {
 			t.Fatalf("width=%v AllowedLinkHosts not cleared: %v", width, saved.AllowedLinkHosts)
 		}
-		if width == 1400 {
-			a.leaveSettings()
-		} else {
-			a.mobileSettings.Set(false)
-		}
+		a.leaveSettings()
 		settleFrames(tt)
 
 		a.mdOpts.OnLink(firstURL)
