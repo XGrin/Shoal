@@ -1925,7 +1925,7 @@ func TestGitQuietActionPillsDisabledWhileBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForUI(t, tt, 2*time.Second, "push error shown", func() bool {
-		return !st.git.busy.Peek() && st.git.pushError.Peek() != ""
+		return !st.git.busy.Peek() && st.git.opFailure.Peek() != nil
 	})
 	settleFrames(tt)
 
@@ -1967,7 +1967,7 @@ func TestGitQuietActionPillsDisabledWhileBusy(t *testing.T) {
 	})
 	gt.pullRelease <- nil
 	waitForUI(t, tt, 2*time.Second, "pull-then-push completed", func() bool {
-		return !st.git.busy.Peek() && st.git.pushError.Peek() == "" && gt.pushCalls.Load() == 2
+		return !st.git.busy.Peek() && st.git.opFailure.Peek() == nil && gt.pushCalls.Load() == 2
 	})
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads: %v", u)

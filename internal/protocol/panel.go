@@ -2,6 +2,10 @@ package protocol
 
 const MethodRepository = "workspace.repository"
 
+// FeatureRepositoryPR advertises workspace.repository actions for AI-assisted PR
+// drafting ("pr.draft") and GitHub PR creation ("pr.create").
+const FeatureRepositoryPR = "repository.pr"
+
 type RepositoryRequest struct {
 	RefreshGitHub bool     `json:"refresh_github,omitempty"`
 	GitHubURL     string   `json:"github_url,omitempty"`
@@ -22,6 +26,11 @@ type RepositoryRequest struct {
 	Content       string   `json:"content,omitempty"`
 	ExpectedHash  string   `json:"expected_hash,omitempty"`
 	Force         bool     `json:"force,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Body          string   `json:"body,omitempty"`
+	Base          string   `json:"base,omitempty"`
+	Draft         bool     `json:"draft,omitempty"`
+	Language      string   `json:"language,omitempty"`
 }
 
 type Change struct {
@@ -76,7 +85,9 @@ type RepositoryResult struct {
 	Ahead          int               `json:"ahead,omitempty"`
 	Behind         int               `json:"behind,omitempty"`
 	Author         string            `json:"author,omitempty"`
+	Remote         string            `json:"remote,omitempty"`
 	BaseBranch     string            `json:"base_branch,omitempty"`
+	DefaultBranch  string            `json:"default_branch,omitempty"`
 	Branches       []string          `json:"branches,omitempty"`
 	Before         string            `json:"before,omitempty"`
 	After          string            `json:"after,omitempty"`
@@ -88,4 +99,9 @@ type RepositoryResult struct {
 	Revision       *Revision         `json:"revision,omitempty"`
 	Changes        []Change          `json:"changes,omitempty"`
 	History        []Revision        `json:"history,omitempty"`
+	PullURL        string            `json:"pull_url,omitempty"`
+	PullNumber     int               `json:"pull_number,omitempty"`
+	PRTitle        string            `json:"pr_title,omitempty"`
+	PRBody         string            `json:"pr_body,omitempty"`
+	DraftSource    string            `json:"draft_source,omitempty"` // "ai" or "commits"
 }

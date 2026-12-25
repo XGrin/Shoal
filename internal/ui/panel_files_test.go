@@ -280,8 +280,8 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 		t.Fatalf("expected 1 initial read of main.go, got %d", initialReads)
 	}
 
-	// 1. Drag across gutter line numbers 8–12 (0-based 7..11) -> triggers real pointer selection,
-	// toolbar pill "引用 L8–12", and floating Rhea popup automatically on pointer up.
+	// 1. Drag across gutter line numbers 8–12 (0-based 7..11) -> triggers real pointer selection
+	// and floating Rhea popup automatically on pointer up.
 	preview := fs.preview
 	edRect, foundEd := tt.Find("Code editor")
 	if !foundEd {
@@ -292,9 +292,12 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 	toPt := myui.Point{X: gutterX, Y: edRect.Y + float32(preview.LineTop(11)) + 6}
 	tt.Drag(fromPt, toPt)
 	waitForUI(t, tt, 2*time.Second, "file quote popup after gutter drag", func() bool {
-		return tt.HasText("引用 L8–12") && tt.HasText("在对话中引用第 8–12 行") && tt.HasText("写备注")
+		return tt.HasText("引用") && tt.HasText("评论")
 	})
 	settleFrames(tt)
+	if tt.HasText("引用 L8–12") {
+		t.Fatalf("redundant header toolbar pill 引用 L8–12 should be removed; texts=%v", tt.Texts())
+	}
 
 	qsel, ok := extractEditorQuoteSelection(preview, false)
 	if !ok || !qsel.isLines || qsel.startLine != 8 || qsel.endLine != 12 {
@@ -304,8 +307,8 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 		t.Fatalf("untracked reads with file quote popup open: %v", u)
 	}
 
-	// Click "在对话中引用第 8–12 行" -> chip enters composer, expanded panel restores, composer focuses, zero extra Engine read.
-	click("在对话中引用第 8–12 行")
+	// Click "引用" -> chip enters composer, expanded panel restores, composer focuses, zero extra Engine read.
+	click("引用")
 	if a.inspectorExpanded.Peek() {
 		t.Fatal("expected expanded panel to restore after quoting into composer")
 	}
@@ -323,7 +326,7 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 		t.Fatalf("remote quote must not re-read file from Engine: reads=%d want %d", got, initialReads)
 	}
 
-	// 2. Drag gutter again (narrow panel rebuilt preview) -> click "写备注" -> verify empty note disabled & IME Enter guard -> add note & send via composer.
+	// 2. Drag gutter again (narrow panel rebuilt preview) -> click "评论" -> verify empty comment disabled & IME Enter guard -> add comment & send via composer.
 	preview = fs.preview
 	edRect, foundEd = tt.Find("Code editor")
 	if !foundEd {
@@ -334,22 +337,22 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 	toPt = myui.Point{X: gutterX, Y: edRect.Y + float32(preview.LineTop(11)) + 6}
 	tt.Drag(fromPt, toPt)
 	waitForUI(t, tt, 2*time.Second, "file quote popup reopened", func() bool {
-		return tt.HasText("写备注")
+		return tt.HasText("评论")
 	})
 	settleFrames(tt)
-	click("写备注")
+	click("评论")
 	if !tt.HasText("加入") || tt.HasText("直接发送") {
-		t.Fatalf("expected note card with only 加入 button; texts=%v", tt.Texts())
+		t.Fatalf("expected comment card with only 加入 button; texts=%v", tt.Texts())
 	}
-	// Empty note does not submit.
+	// Empty comment does not submit.
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)
 	if len(a.compose.quotes.Peek()) != 1 {
-		t.Fatalf("empty note submitted unexpectedly: %+v", a.compose.quotes.Peek())
+		t.Fatalf("empty comment submitted unexpectedly: %+v", a.compose.quotes.Peek())
 	}
 	// IME composition Enter does not submit prematurely.
-	if err := tt.Focus("备注内容"); err != nil {
-		t.Fatalf("focus note input: %v", err)
+	if err := tt.Focus("评论内容"); err != nil {
+		t.Fatalf("focus comment input: %v", err)
 	}
 	settleFrames(tt)
 	tt.Compose("beizhu", 6)
@@ -437,7 +440,7 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 		t.Fatalf("expected binary file toast; texts=%v", tt.Texts())
 	}
 
-	// 5. English copy check for toolbar pill and floating popup.
+	// 5. English copy check for floating popup.
 	a.lang.Set(LangEN)
 	settleFrames(tt)
 	preview = fs.preview
@@ -450,8 +453,11 @@ func TestFilesPanelQuoteLinesNoteSendRemoteZeroRereadAndJumpBack(t *testing.T) {
 	toPt = myui.Point{X: gutterX, Y: edRect.Y + float32(preview.LineTop(11)) + 6}
 	tt.Drag(fromPt, toPt)
 	waitForUI(t, tt, 2*time.Second, "EN file quote popup", func() bool {
-		return tt.HasText("Quote L8–12") && tt.HasText("Quote lines 8–12 in chat") && tt.HasText("Add note")
+		return tt.HasText("Quote") && tt.HasText("Comment")
 	})
+	if tt.HasText("Quote L8–12") {
+		t.Fatalf("redundant EN header toolbar pill Quote L8–12 should be removed; texts=%v", tt.Texts())
+	}
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked signal reads: %v", u)
@@ -507,6 +513,161 @@ func TestFilesPanelQuoteTargetsFocusedSplitPane(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads in split pane quote test: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestFileQuoteJumpHighlightsWhenPanelCollapsed(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	var mainLines []string
+	for i := 1; i <= 24; i++ {
+		mainLines = append(mainLines, fmt.Sprintf("line %02d: value := %d", i, i))
+	}
+	mainCode := strings.Join(mainLines, "\n") + "\n"
+	rt := &richFilePanelTester{
+		panelTester: newPanelTester(mc),
+		files: map[string]string{
+			"main.go":  mainCode,
+			"other.go": "package main\n\nfunc other() {}\n",
+		},
+	}
+	a := NewApp(rt, Options{Lang: LangZH, Theme: ThemeLight})
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}
+	a.selectSession(key, false)
+
+	tt := newUITester(t, a.View, 1440, 860)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Attach a file quote chip in the composer while the right sidebar is collapsed.
+	if !a.addCodeQuoteItem(quoteItem{
+		kind:       quoteFileLines,
+		sourceFile: "main.go",
+		startLine:  8,
+		endLine:    12,
+		text:       "line 08: value := 8\nline 09: value := 9",
+	}, false) {
+		t.Fatal("addCodeQuoteItem failed")
+	}
+	settleFrames(tt)
+	if a.inspectorOpen.Peek() {
+		t.Fatal("expected right sidebar to start collapsed")
+	}
+
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+
+	// 1. Sidebar collapsed & file not yet loaded -> click quote chip -> opens sidebar, loads file, highlights lines 8–12.
+	clickQuoteChipButton(t, tt, "main.go:8-12")
+	waitForUI(t, tt, 2*time.Second, "collapsed panel opens and highlights freshly loaded file", func() bool {
+		return a.inspectorOpen.Peek() &&
+			fs.selected.Peek() == "main.go" &&
+			!fs.loadingFile.Peek() &&
+			fs.preview != nil &&
+			len(fs.preview.LineBackgrounds) == 1
+	})
+	settlePanelAnim(tt)
+	if len(fs.preview.LineBackgrounds) != 1 || fs.preview.LineBackgrounds[0].First != 7 || fs.preview.LineBackgrounds[0].Last != 11 {
+		t.Fatalf("fresh collapsed jump highlight = %+v, want lines 7..11", fs.preview.LineBackgrounds)
+	}
+	readsAfterFirst := rt.readCount("main.go")
+	if readsAfterFirst != 1 {
+		t.Fatalf("expected 1 read of main.go, got %d", readsAfterFirst)
+	}
+
+	// 2. Collapse sidebar completely (unmounting inspectorView & filesView while fs.selected stays "main.go").
+	a.closeInspector()
+	settlePanelAnim(tt)
+	if a.inspectorOpen.Peek() {
+		t.Fatal("expected sidebar collapsed")
+	}
+	if fs.preview != nil {
+		t.Fatal("expected fs.preview cleared after filesView unmount")
+	}
+
+	// Click quote chip again while collapsed -> opens sidebar and highlights already-cached file without re-reading.
+	clickQuoteChipButton(t, tt, "main.go:8-12")
+	waitForUI(t, tt, 2*time.Second, "reopened collapsed panel highlights cached file", func() bool {
+		return a.inspectorOpen.Peek() &&
+			fs.preview != nil &&
+			len(fs.preview.LineBackgrounds) == 1
+	})
+	settlePanelAnim(tt)
+	if len(fs.preview.LineBackgrounds) != 1 || fs.preview.LineBackgrounds[0].First != 7 || fs.preview.LineBackgrounds[0].Last != 11 {
+		t.Fatalf("cached collapsed jump highlight = %+v, want lines 7..11", fs.preview.LineBackgrounds)
+	}
+	if gotLine := fs.preview.Buffer.Pos(fs.preview.Selection().Head).Line; gotLine != 7 {
+		t.Fatalf("cached collapsed jump cursor line = %d, want 7 (1-based line 8)", gotLine)
+	}
+	if got := rt.readCount("main.go"); got != readsAfterFirst {
+		t.Fatalf("cached collapsed jump should not re-read file: reads=%d want %d", got, readsAfterFirst)
+	}
+
+	// 3. Expanding the panel across panelWideBreakpoint during the highlight window must preserve the highlight.
+	a.inspectorExpanded.Set(true)
+	settlePanelAnim(tt)
+	if fs.preview == nil || len(fs.preview.LineBackgrounds) != 1 || fs.preview.LineBackgrounds[0].First != 7 || fs.preview.LineBackgrounds[0].Last != 11 {
+		t.Fatalf("highlight lost after expanding panel across wide breakpoint: preview=%v bgs=%+v", fs.preview != nil, fs.preview.LineBackgrounds)
+	}
+	a.inspectorExpanded.Set(false)
+	settlePanelAnim(tt)
+
+	// 4. Consecutive jump to a different line range in the same open file moves highlight & resets timer.
+	tt.Advance(quoteJumpHighlightDuration / 2)
+	settleFrames(tt)
+	a.jumpToQuote(quoteItem{kind: quoteFileLines, sourceFile: "main.go", startLine: 18, endLine: 20, text: "line 18"})
+	settleFrames(tt)
+	if len(fs.preview.LineBackgrounds) != 1 || fs.preview.LineBackgrounds[0].First != 17 || fs.preview.LineBackgrounds[0].Last != 19 {
+		t.Fatalf("consecutive jump highlight = %+v, want lines 17..19", fs.preview.LineBackgrounds)
+	}
+	if gotLine := fs.preview.Buffer.Pos(fs.preview.Selection().Head).Line; gotLine != 17 {
+		t.Fatalf("consecutive jump cursor line = %d, want 17 (1-based line 18)", gotLine)
+	}
+	// Halfway through the original timer + a bit more: the reset timer must still keep the new highlight alive.
+	tt.Advance(quoteJumpHighlightDuration/2 + 100*time.Millisecond)
+	settleFrames(tt)
+	if len(fs.preview.LineBackgrounds) != 1 || fs.preview.LineBackgrounds[0].First != 17 || fs.preview.LineBackgrounds[0].Last != 19 {
+		t.Fatalf("reset timer expired too early: bgs=%+v", fs.preview.LineBackgrounds)
+	}
+
+	// 5. Switch to Changes tab (unmounting filesView) -> click quote chip -> switches back to Files tab and highlights.
+	st := a.panelSessionFor(a.activePanelScopePeek())
+	st.openChangesTab(LangZH)
+	settleFrames(tt)
+	clickQuoteChipButton(t, tt, "main.go:8-12")
+	waitForUI(t, tt, 2*time.Second, "tab switch back to files highlights cached file", func() bool {
+		return st.activeTabID.Peek() == "files" &&
+			fs.preview != nil &&
+			len(fs.preview.LineBackgrounds) == 1
+	})
+	if fs.preview.LineBackgrounds[0].First != 7 || fs.preview.LineBackgrounds[0].Last != 11 {
+		t.Fatalf("tab-switch jump highlight = %+v, want lines 7..11", fs.preview.LineBackgrounds)
+	}
+
+	// 6. Regular file link (endLine == 0) reloads the file and clears the quote highlight.
+	if !a.openWorkspaceFile("main.go:3") {
+		t.Fatal("openWorkspaceFile(main.go:3) failed")
+	}
+	waitForUI(t, tt, 2*time.Second, "regular link reloads without highlight", func() bool {
+		return rt.readCount("main.go") == readsAfterFirst+1 && !fs.loadingFile.Peek() && fs.preview != nil
+	})
+	settleFrames(tt)
+	if len(fs.preview.LineBackgrounds) != 0 {
+		t.Fatalf("regular file link should clear highlight, got %+v", fs.preview.LineBackgrounds)
+	}
+
+	// 7. Highlight clears cleanly after quoteJumpHighlightDuration elapses.
+	clickQuoteChipButton(t, tt, "main.go:8-12")
+	settleFrames(tt)
+	if len(fs.preview.LineBackgrounds) != 1 {
+		t.Fatalf("expected highlight active before timeout, got %+v", fs.preview.LineBackgrounds)
+	}
+	tt.Advance(quoteJumpHighlightDuration + 50*time.Millisecond)
+	settleFrames(tt)
+	if len(fs.preview.LineBackgrounds) != 0 {
+		t.Fatalf("expected highlight to clear after timeout, got %+v", fs.preview.LineBackgrounds)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
 }
