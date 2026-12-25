@@ -66,9 +66,6 @@ type transcriptRow struct {
 }
 
 func (r *transcriptRow) quoteExpandedSignal(idx int) *myui.Signal[bool] {
-	if r == nil {
-		return myui.NewSignal(false)
-	}
 	if r.quoteExpanded == nil {
 		r.quoteExpanded = make(map[int]*myui.Signal[bool])
 	}

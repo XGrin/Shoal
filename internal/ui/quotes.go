@@ -186,10 +186,10 @@ func codeQuoteMultiLinePreview(raw string, maxLines int) (string, bool) {
 		end--
 	}
 	slice := rawLines[start:end]
-	clipped := false
+	linesClipped := false
 	if maxLines > 0 && len(slice) > maxLines {
 		slice = slice[:maxLines]
-		clipped = true
+		linesClipped = true
 	}
 	minIndent := -1
 	for _, l := range slice {
@@ -208,22 +208,24 @@ func codeQuoteMultiLinePreview(raw string, maxLines int) (string, bool) {
 		minIndent = 0
 	}
 	out := make([]string, len(slice))
+	lineTruncated := false
 	for i, l := range slice {
 		if len(l) >= minIndent {
 			l = l[minIndent:]
 		}
 		l = strings.ReplaceAll(l, "\t", "  ")
 		const maxLineRunes = 120
-		if utf8.RuneCountInString(l) > maxLineRunes {
+		if maxLines > 0 && utf8.RuneCountInString(l) > maxLineRunes {
 			l = strings.TrimRight(string([]rune(l)[:maxLineRunes]), " ") + "…"
+			lineTruncated = true
 		}
 		out[i] = l
 	}
 	res := strings.Join(out, "\n")
-	if clipped {
+	if linesClipped {
 		res += "\n…"
 	}
-	return res, clipped
+	return res, linesClipped || lineTruncated
 }
 
 func normalizeQuoteMatchText(raw string) string {
@@ -314,6 +316,7 @@ var (
 	quoteFileTargetMissingToast    = [2]string{"无法打开对应文件", "Couldn't open source file"}
 	quoteBinaryFileToast           = [2]string{"二进制文件不支持引用代码行", "Binary files cannot be quoted"}
 	quoteSnippetTruncatedToastFmt  = [2]string{"选中片段过长，已截取前 %d 行 / 12 KB", "Selection truncated to %d lines / 12 KB"}
+	quoteCommentUpdatedToast       = [2]string{"已更新该引用的评论", "Updated comment on existing quote"}
 	quoteQueuedCommentsLabelFmt    = [2]string{"%d 条评论", "%d comments"}
 	quoteQueuedQuotesLabelFmt      = [2]string{"%d 条引用", "%d quotes"}
 
@@ -887,12 +890,18 @@ func (a *App) addReplyQuoteItem(rowID, text, comment string, focusComposer bool)
 	if a.activeSessionProjectRemovedPeek() {
 		return
 	}
-	a.compose.addQuote(quoteItem{
+	_, replaced := a.compose.addQuote(quoteItem{
 		kind:      quoteReply,
 		text:      text,
 		comment:   normalizeInlineComment(comment),
 		sourceRow: rowID,
 	})
+	if replaced {
+		if len(a.compose.quotes.Peek()) >= 2 {
+			a.compose.quoteTrayMode.Set(quoteTrayExpanded)
+		}
+		a.notifyToast(quoteCommentUpdatedToast[a.lang.Peek()], "info")
+	}
 	if focusComposer && a.composerEl != nil && a.composerEl.Valid() {
 		a.composerEl.Focus()
 	}
@@ -932,7 +941,13 @@ func (a *App) addCodeQuoteItem(item quoteItem, focusComposer bool) bool {
 	if item.startLine > 0 && item.endLine < item.startLine {
 		item.endLine = item.startLine
 	}
-	target.compose.addQuote(item)
+	_, replaced := target.compose.addQuote(item)
+	if replaced {
+		if len(target.compose.quotes.Peek()) >= 2 {
+			target.compose.quoteTrayMode.Set(quoteTrayExpanded)
+		}
+		target.notifyToast(quoteCommentUpdatedToast[lang], "info")
+	}
 	if item.truncated {
 		target.notifyToast(fmt.Sprintf(quoteSnippetTruncatedToastFmt[lang], maxQuoteSnippetLines), "info")
 	}
@@ -1622,9 +1637,7 @@ func (a *App) quoteTrayOpen(mode layoutMode) bool {
 
 func (a *App) toggleQuoteTray(mode layoutMode) {
 	if a.quoteTrayOpenPeek(mode) {
-		if a.compose.editingQuoteID.Peek() != 0 {
-			a.compose.editingQuoteID.Set(0)
-		}
+		a.compose.clearQuoteEdit()
 		a.compose.quoteTrayMode.Set(quoteTrayCollapsed)
 	} else {
 		a.compose.quoteTrayMode.Set(quoteTrayExpanded)
@@ -1643,9 +1656,7 @@ func (a *App) quoteTrayOpenPeek(mode layoutMode) bool {
 }
 
 func (a *App) finishQuoteInlineEdit(focusComposer bool) {
-	if a.compose.editingQuoteID.Peek() != 0 {
-		a.compose.editingQuoteID.Set(0)
-	}
+	a.compose.clearQuoteEdit()
 	if focusComposer && a.composerEl != nil && a.composerEl.Valid() {
 		a.composerEl.Focus()
 	}
@@ -1653,7 +1664,7 @@ func (a *App) finishQuoteInlineEdit(focusComposer bool) {
 
 func (a *App) renderQuoteInlineEditor(q quoteItem, lang Lang) {
 	ctx := myui.Current()
-	draft := myui.NewSignal(q.comment)
+	draft := a.compose.editingQuoteDraft
 	var composingJustEnded bool
 	var cancelComposeGuard func()
 	clearComposeGuard := func() {
@@ -1731,7 +1742,6 @@ func (a *App) renderQuoteInlineEditor(q quoteItem, lang Lang) {
 						return false
 					})
 				inp.Label(inputLabel).
-					AutoFocus().
 					Style(
 						s.Grow(1), s.MinWidth(0), s.Height(ctrlH),
 						s.Padding(0, 10), s.Radius(rheaRadiusControl),
@@ -1740,6 +1750,10 @@ func (a *App) renderQuoteInlineEditor(q quoteItem, lang Lang) {
 						s.Focused(s.BorderColor(colFocusBorder)),
 						s.FontSize(12.5), s.TextColor(s.Palette.Text),
 					)
+				if a.compose.editingQuoteAutoFocus {
+					a.compose.editingQuoteAutoFocus = false
+					inp.AutoFocus()
+				}
 				myui.Watch(inp.Composing, func(composing, prev bool) {
 					if composing {
 						clearComposeGuard()
@@ -1915,7 +1929,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 						}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
 					}
 					iconBtn(icPencil, quoteEditCommentLabel[lang], func() {
-						a.compose.editingQuoteID.Set(q.id)
+						a.compose.startQuoteEdit(q)
 					}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
 					iconBtn(icClose, quoteRemoveLabel[lang], func() {
 						a.compose.removeQuote(q.id)
@@ -2094,7 +2108,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 										}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
 									})
 									iconBtn(icPencil, quoteEditCommentLabel[lang], func() {
-										a.compose.editingQuoteID.Set(q.id)
+										a.compose.startQuoteEdit(q)
 									}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
 									iconBtn(icClose, quoteRemoveLabel[lang], func() {
 										a.compose.removeQuote(q.id)
@@ -2121,17 +2135,15 @@ func (a *App) jumpToHistoricalQuote(key client.SessionKey, row *transcriptRow, q
 		})
 		return
 	}
-	if row != nil {
-		if rec := a.compose.sentQuotesFor(key, row.turnID, row.text.Peek()); rec != nil && quoteIdx >= 0 && quoteIdx < len(rec.quotes) {
-			if cand := rec.quotes[quoteIdx]; !cand.isCodeQuote() && cand.sourceRow != "" && cand.text == q.text {
-				a.jumpToQuote(cand)
-				return
-			}
+	if rec := a.compose.sentQuotesFor(key, row.turnID, row.text.Peek()); rec != nil && quoteIdx >= 0 && quoteIdx < len(rec.quotes) {
+		if cand := rec.quotes[quoteIdx]; !cand.isCodeQuote() && cand.sourceRow != "" && cand.text == q.text {
+			a.jumpToQuote(cand)
+			return
 		}
 	}
 	rows := a.rows.Peek()
 	beforeIdx := len(rows)
-	if row != nil && row.id != "" {
+	if row.id != "" {
 		for i, cur := range rows {
 			if cur != nil && cur.id == row.id {
 				beforeIdx = i

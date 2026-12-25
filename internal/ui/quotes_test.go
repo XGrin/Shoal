@@ -1249,8 +1249,14 @@ func TestReplySelectionPopoverPositionedNearSelectedText(t *testing.T) {
 
 func TestQuoteDeduplicationAndInPlaceUpgrade(t *testing.T) {
 	c := newComposerState()
-	first := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用"})
-	second := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-2", text: "第二段引用"})
+	first, replaced := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用"})
+	if replaced {
+		t.Fatal("initial addQuote should not report replaced")
+	}
+	second, replaced := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-2", text: "第二段引用"})
+	if replaced {
+		t.Fatal("second addQuote should not report replaced")
+	}
 
 	if !first.sameTarget(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "补充评论"}) {
 		t.Fatal("sameTarget should ignore comment differences")
@@ -1260,7 +1266,10 @@ func TestQuoteDeduplicationAndInPlaceUpgrade(t *testing.T) {
 	}
 
 	// Upgrading first quote with a comment preserves id and slice order without duplicates.
-	upgraded := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "补充说明"})
+	upgraded, replaced := c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "补充说明"})
+	if replaced {
+		t.Fatal("upgrading pure quote to comment should not report replaced")
+	}
 	got := c.quotes.Peek()
 	if len(got) != 2 {
 		t.Fatalf("expected 2 quotes after upgrade, got %d (%+v)", len(got), got)
@@ -1269,15 +1278,21 @@ func TestQuoteDeduplicationAndInPlaceUpgrade(t *testing.T) {
 		t.Fatalf("expected in-place upgrade at index 0 preserving id=%d, got %+v", first.id, got)
 	}
 
-	// Updating comment on the same target updates in-place again.
-	c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "修改后的说明"})
+	// Updating comment on the same target updates in-place again and reports replaced=true.
+	_, replaced = c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用", comment: "修改后的说明"})
+	if !replaced {
+		t.Fatal("overwriting existing non-empty comment should report replaced=true")
+	}
 	got = c.quotes.Peek()
 	if len(got) != 2 || got[0].id != first.id || got[0].comment != "修改后的说明" {
 		t.Fatalf("expected comment update in-place, got %+v", got)
 	}
 
 	// Re-adding a plain quote for an already-commented target does not wipe existing comment.
-	c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用"})
+	_, replaced = c.addQuote(quoteItem{kind: quoteReply, sourceRow: "row-1", text: "第一段引用"})
+	if replaced {
+		t.Fatal("plain re-quote should not report replaced")
+	}
 	got = c.quotes.Peek()
 	if len(got) != 2 || got[0].comment != "修改后的说明" {
 		t.Fatalf("plain re-quote should preserve existing comment, got %+v", got)
@@ -1594,6 +1609,123 @@ func TestHistoricalUserBubbleQuoteExpandAndJumpBack(t *testing.T) {
 	})
 	if hl := app.quote.highlight.Peek(); hl.rowID != earlyID {
 		t.Fatalf("expected highlight on %q after historical jump-back, got %+v", earlyID, hl)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+}
+
+func TestQuoteInlineEditPreservesDraftAndFocusAcrossRebuild(t *testing.T) {
+	app, _, _, earlyID, latestID := seedQuoteConversation(t, LangZH, ThemeLight, 0)
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	app.addReplyComment(earlyID, "超时后会直接忽略 ErrSessionBusy", "初始评论内容", false)
+	settleFrames(tt)
+	origID := app.compose.quotes.Peek()[0].id
+
+	if err := tt.Click("编辑评论"); err != nil {
+		t.Fatalf("click 编辑评论: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Focus("评论内容"); err != nil {
+		t.Fatalf("focus inline edit input: %v", err)
+	}
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Type("未保存的草稿")
+	settleFrames(tt)
+
+	// Adding another quote with focusComposer=true rebuilds composerQuotesView;
+	// unsaved draft must survive and composerEl must keep focus.
+	app.addReplyQuote(latestID, "删除确认弹窗关闭后立即清除 stopping 标记", true)
+	settleFrames(tt)
+
+	if app.compose.editingQuoteID.Peek() != origID {
+		t.Fatalf("expected editingQuoteID=%d to remain active, got %d", origID, app.compose.editingQuoteID.Peek())
+	}
+	if got := app.compose.editingQuoteDraft.Peek(); got != "未保存的草稿" {
+		t.Fatalf("expected unsaved draft preserved across rebuild, got %q", got)
+	}
+	if app.composerEl == nil || !app.composerEl.Focused() {
+		t.Fatalf("expected composerEl to retain focus instead of inline editor stealing it")
+	}
+
+	// Overwriting an existing non-empty comment while tray is collapsed expands tray and emits toast.
+	app.toggleQuoteTray(layoutDesktop)
+	settleFrames(tt)
+	if app.compose.quoteTrayMode.Peek() != quoteTrayCollapsed {
+		t.Fatalf("expected tray collapsed before overwrite test")
+	}
+	app.addReplyComment(earlyID, "超时后会直接忽略 ErrSessionBusy", "覆盖后的新评论", false)
+	settleFrames(tt)
+	if app.compose.quoteTrayMode.Peek() != quoteTrayExpanded {
+		t.Fatalf("expected collapsed tray to expand on comment overwrite, got %v", app.compose.quoteTrayMode.Peek())
+	}
+	if !tt.HasText(quoteCommentUpdatedToast[LangZH]) {
+		t.Fatalf("expected overwrite feedback toast %q; texts=%v", quoteCommentUpdatedToast[LangZH], tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+}
+
+func TestHistoricalCodeQuoteSingleLongLineExpand(t *testing.T) {
+	longLine := "const veryLongIdentifier = " + strings.Repeat("abcdef0123", 14) + "CODE_QUOTE_LINE_END"
+	snippet, clipped := codeQuoteMultiLinePreview(longLine, 3)
+	if !clipped {
+		t.Fatalf("expected single long code line (>120 runes) to report clipped=true")
+	}
+	if strings.Contains(snippet, "CODE_QUOTE_LINE_END") {
+		t.Fatalf("expected collapsed preview to truncate long line, got %q", snippet)
+	}
+	full, fullClipped := codeQuoteMultiLinePreview(longLine, 0)
+	if fullClipped || !strings.Contains(full, "CODE_QUOTE_LINE_END") || strings.HasSuffix(full, "…") {
+		t.Fatalf("expected expanded preview (maxLines=0) to preserve full line without ellipsis, got clipped=%v text=%q", fullClipped, full)
+	}
+
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	sess, _, _, err := mc.SessionDetail(key)
+	if err != nil {
+		t.Fatalf("SessionDetail(%v): %v", key, err)
+	}
+	sess.Draft = ""
+	wire := prepareQuotedMessage("请看这行长代码", []quoteItem{
+		{
+			kind:       quoteFileLines,
+			sourceFile: "internal/ui/quotes.go",
+			startLine:  42,
+			endLine:    42,
+			text:       longLine,
+		},
+	})
+	app.mountSession(key, sess, []client.Item{
+		{
+			ID:       "hist-code-long-line",
+			TurnID:   "ht-code-1",
+			Kind:     client.ItemUserMessage,
+			Markdown: wire,
+		},
+	}, nil, false)
+
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if tt.HasText("CODE_QUOTE_LINE_END") {
+		t.Fatalf("expected long single-line code quote to start truncated")
+	}
+	if !tt.HasText("展开") {
+		t.Fatalf("expected 展开 button for truncated single-line code quote; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开 on code quote: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("CODE_QUOTE_LINE_END") || !tt.HasText("收起") {
+		t.Fatalf("expected full code line and 收起 button after expand; texts=%v", tt.Texts())
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked signal reads: %v", u)

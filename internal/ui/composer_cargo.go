@@ -123,22 +123,24 @@ type pendingRefill struct {
 
 type composerState struct {
 	*composerShared
-	chats          *myui.Signal[[]chatMention]
-	savedChats     map[client.SessionKey][]chatMention
-	quotes         *myui.Signal[[]quoteItem]
-	savedQuotes    map[client.SessionKey][]quoteItem
-	quoteTrayMode  *myui.Signal[quoteTrayDisclosure]
-	editingQuoteID *myui.Signal[uint64]
-	files          *myui.Signal[[]protocol.Attachment]
-	filePaths      []string
-	saved          map[client.SessionKey][]protocol.Attachment
-	savedPaths     map[client.SessionKey][]string
-	savedText      map[client.SessionKey]string
-	draftRevision  *myui.Signal[int]
-	refills        map[client.SessionKey]*pendingRefill
-	refillNotices  map[client.SessionKey]string
-	refillRev      *myui.Signal[int]
-	refillSeq      uint64
+	chats                 *myui.Signal[[]chatMention]
+	savedChats            map[client.SessionKey][]chatMention
+	quotes                *myui.Signal[[]quoteItem]
+	savedQuotes           map[client.SessionKey][]quoteItem
+	quoteTrayMode         *myui.Signal[quoteTrayDisclosure]
+	editingQuoteID        *myui.Signal[uint64]
+	editingQuoteDraft     *myui.Signal[string]
+	editingQuoteAutoFocus bool
+	files                 *myui.Signal[[]protocol.Attachment]
+	filePaths             []string
+	saved                 map[client.SessionKey][]protocol.Attachment
+	savedPaths            map[client.SessionKey][]string
+	savedText             map[client.SessionKey]string
+	draftRevision         *myui.Signal[int]
+	refills               map[client.SessionKey]*pendingRefill
+	refillNotices         map[client.SessionKey]string
+	refillRev             *myui.Signal[int]
+	refillSeq             uint64
 }
 
 func newComposerState() composerState {
@@ -158,20 +160,21 @@ func newComposerState() composerState {
 			sentQuotesRev:       myui.NewSignal(0),
 			thumbCache:          make(map[thumbKey]*myui.Bitmap),
 		},
-		chats:          myui.NewSignalFunc[[]chatMention](nil, nil),
-		savedChats:     make(map[client.SessionKey][]chatMention),
-		quotes:         myui.NewSignalFunc[[]quoteItem](nil, slices.Equal),
-		savedQuotes:    make(map[client.SessionKey][]quoteItem),
-		quoteTrayMode:  myui.NewSignal(quoteTrayAuto),
-		editingQuoteID: myui.NewSignal(uint64(0)),
-		files:          myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
-		saved:          make(map[client.SessionKey][]protocol.Attachment),
-		savedPaths:     make(map[client.SessionKey][]string),
-		savedText:      make(map[client.SessionKey]string),
-		draftRevision:  myui.NewSignal(0),
-		refills:        make(map[client.SessionKey]*pendingRefill),
-		refillNotices:  make(map[client.SessionKey]string),
-		refillRev:      myui.NewSignal(0),
+		chats:             myui.NewSignalFunc[[]chatMention](nil, nil),
+		savedChats:        make(map[client.SessionKey][]chatMention),
+		quotes:            myui.NewSignalFunc[[]quoteItem](nil, slices.Equal),
+		savedQuotes:       make(map[client.SessionKey][]quoteItem),
+		quoteTrayMode:     myui.NewSignal(quoteTrayAuto),
+		editingQuoteID:    myui.NewSignal(uint64(0)),
+		editingQuoteDraft: myui.NewSignal(""),
+		files:             myui.NewSignalFunc[[]protocol.Attachment](nil, nil),
+		saved:             make(map[client.SessionKey][]protocol.Attachment),
+		savedPaths:        make(map[client.SessionKey][]string),
+		savedText:         make(map[client.SessionKey]string),
+		draftRevision:     myui.NewSignal(0),
+		refills:           make(map[client.SessionKey]*pendingRefill),
+		refillNotices:     make(map[client.SessionKey]string),
+		refillRev:         myui.NewSignal(0),
 	}
 }
 
@@ -238,24 +241,44 @@ func (c *composerState) nextQueueID() uint64 {
 	return c.nextQID
 }
 
-func (c *composerState) addQuote(q quoteItem) quoteItem {
+func (c *composerState) startQuoteEdit(q quoteItem) {
+	c.editingQuoteDraft.Set(q.comment)
+	c.editingQuoteAutoFocus = true
+	c.editingQuoteID.Set(q.id)
+}
+
+func (c *composerState) clearQuoteEdit() {
+	c.editingQuoteAutoFocus = false
+	if c.editingQuoteDraft.Peek() != "" {
+		c.editingQuoteDraft.Set("")
+	}
+	if c.editingQuoteID.Peek() != 0 {
+		c.editingQuoteID.Set(0)
+	}
+}
+
+func (c *composerState) addQuote(q quoteItem) (quoteItem, bool) {
 	cur := c.quotes.Peek()
 	for i, existing := range cur {
 		if existing.sameTarget(q) {
 			if q.comment != "" && existing.comment != q.comment {
+				replaced := existing.comment != ""
 				next := slices.Clone(cur)
 				next[i].comment = q.comment
+				if c.editingQuoteID.Peek() == existing.id {
+					c.clearQuoteEdit()
+				}
 				c.quotes.Set(next)
-				return next[i]
+				return next[i], replaced
 			}
-			return existing
+			return existing, false
 		}
 	}
 	c.nextQuoteID++
 	q.id = c.nextQuoteID
 	next := append(slices.Clone(cur), q)
 	c.quotes.Set(next)
-	return q
+	return q, false
 }
 
 func (c *composerState) updateQuoteComment(id uint64, comment string) bool {
@@ -263,7 +286,7 @@ func (c *composerState) updateQuoteComment(id uint64, comment string) bool {
 	idx := slices.IndexFunc(cur, func(q quoteItem) bool { return q.id == id })
 	if idx < 0 {
 		if c.editingQuoteID.Peek() == id {
-			c.editingQuoteID.Set(0)
+			c.clearQuoteEdit()
 		}
 		return false
 	}
@@ -274,7 +297,7 @@ func (c *composerState) updateQuoteComment(id uint64, comment string) bool {
 		c.quotes.Set(next)
 	}
 	if c.editingQuoteID.Peek() == id {
-		c.editingQuoteID.Set(0)
+		c.clearQuoteEdit()
 	}
 	return true
 }
@@ -290,7 +313,7 @@ func (c *composerState) removeQuote(id uint64) {
 		c.quoteTrayMode.Set(quoteTrayAuto)
 	}
 	if c.editingQuoteID.Peek() == id {
-		c.editingQuoteID.Set(0)
+		c.clearQuoteEdit()
 	}
 	c.quotes.Set(next)
 }
@@ -302,15 +325,11 @@ func (c *composerState) clearQuotes() {
 	if c.quoteTrayMode.Peek() != quoteTrayAuto {
 		c.quoteTrayMode.Set(quoteTrayAuto)
 	}
-	if c.editingQuoteID.Peek() != 0 {
-		c.editingQuoteID.Set(0)
-	}
+	c.clearQuoteEdit()
 }
 
 func (c *composerState) setQuotes(quotes []quoteItem) {
-	if c.editingQuoteID.Peek() != 0 {
-		c.editingQuoteID.Set(0)
-	}
+	c.clearQuoteEdit()
 	if len(quotes) == 0 {
 		c.clearQuotes()
 		return
