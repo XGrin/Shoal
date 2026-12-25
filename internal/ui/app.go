@@ -132,11 +132,6 @@ func (a *App) View() {
 	myui.Watch(modeMemo.Get, func(mode, prev layoutMode) {
 		if !modeWatchReady {
 			modeWatchReady = true
-			if mode == layoutMobile && a.settingsOpen.Peek() {
-				a.settingsOpen.Set(false)
-				a.mobileSettingsSection.Set(a.settingsSection.Peek())
-				a.mobileSettings.Set(true)
-			}
 			return
 		}
 		if mode == layoutMobile {
@@ -175,7 +170,7 @@ func (a *App) View() {
 			if a.settingsOpen.Peek() || a.mobileSettings.Peek() {
 				a.leaveSettings()
 			} else {
-				a.visitSettings(a.settingsSection.Peek())
+				a.visitSettings(mobileSettingsIndex)
 			}
 		})
 		a.bindShortcut(shortcutNewSession, func() {

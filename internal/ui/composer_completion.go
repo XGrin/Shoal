@@ -127,7 +127,7 @@ func (a *App) runComposerCommand(text string) bool {
 	case "/resume":
 		a.shellApp().openSearchPalette()
 	case "/settings":
-		a.visitSettings(a.shellApp().settingsSection.Peek())
+		a.visitSettings(mobileSettingsIndex)
 	case "/stop":
 		if !myui.Untrack(a.parentRunning) {
 			return false

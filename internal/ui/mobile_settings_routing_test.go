@@ -89,6 +89,14 @@ func TestMobileSettingsDeepLinkRouting(t *testing.T) {
 			"", app.strPeek(), app.lang.Peek(), app.appPrefs.Peek(),
 			app.hosts.Peek(), app.workspacesByH.Peek(), app.sessionsByH.Peek(),
 		)
+		// Seed a non-default last section so we verify top-level entries still open the mobile index.
+		app.visitSettings(settingsSecNotifications)
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		app.leaveSettings()
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+
 		var ranTopSettings bool
 		for _, item := range cmds {
 			if item.title == app.strPeek().Settings {
@@ -99,6 +107,10 @@ func TestMobileSettingsDeepLinkRouting(t *testing.T) {
 				if !app.mobileSettings.Peek() || app.settingsOpen.Peek() {
 					t.Fatalf("palette top Settings: mobile=%v desktop=%v", app.mobileSettings.Peek(), app.settingsOpen.Peek())
 				}
+				if app.mobileSettingsSection.Peek() != mobileSettingsIndex {
+					t.Fatalf("palette top Settings: expected index (%d), got %d",
+						mobileSettingsIndex, app.mobileSettingsSection.Peek())
+				}
 				app.leaveSettings()
 				tt.Advance(400 * time.Millisecond)
 				settleFrames(tt)
@@ -108,6 +120,30 @@ func TestMobileSettingsDeepLinkRouting(t *testing.T) {
 		if !ranTopSettings {
 			t.Fatal("missing top-level Settings command in palette")
 		}
+		// Verify /settings slash command and Cmd+, shortcut also open the mobile index after visiting a section.
+		if !app.runComposerCommand("/settings") {
+			t.Fatal("expected /settings composer command to be handled")
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if !app.mobileSettings.Peek() || app.settingsOpen.Peek() || app.mobileSettingsSection.Peek() != mobileSettingsIndex {
+			t.Fatalf("/settings on mobile: expected open index, got mobile=%v desktop=%v sec=%d",
+				app.mobileSettings.Peek(), app.settingsOpen.Peek(), app.mobileSettingsSection.Peek())
+		}
+		app.leaveSettings()
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+
+		tt.Key(myui.Cmd, myui.KeyComma)
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if !app.mobileSettings.Peek() || app.settingsOpen.Peek() || app.mobileSettingsSection.Peek() != mobileSettingsIndex {
+			t.Fatalf("Cmd+, on mobile: expected open index, got mobile=%v desktop=%v sec=%d",
+				app.mobileSettings.Peek(), app.settingsOpen.Peek(), app.mobileSettingsSection.Peek())
+		}
+		app.leaveSettings()
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
 		if len(settingsItems) != 11 {
 			t.Fatalf("expected 11 palette Settings items, got %d", len(settingsItems))
 		}
@@ -338,6 +374,37 @@ func TestMobileSettingsIndexNavigationSearchAndTouchTargets(t *testing.T) {
 	}
 	if app.settingsSearch.Peek() != "activity" {
 		t.Fatalf("expected search query preserved on Back, got %q", app.settingsSearch.Peek())
+	}
+
+	// Re-enter Activity detail and verify Escape pops to index first (preserving search),
+	// then a second Escape dismisses the mobile settings sheet.
+	if err := tt.Click("Activity"); err != nil {
+		t.Fatalf("re-enter Activity row: %v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if app.mobileSettingsSection.Peek() != settingsSecActivity {
+		t.Fatalf("expected Activity detail before Escape, got %d", app.mobileSettingsSection.Peek())
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if app.mobileSettingsSection.Peek() != mobileSettingsIndex {
+		t.Fatalf("expected Escape from detail to return to index (%d), got %d",
+			mobileSettingsIndex, app.mobileSettingsSection.Peek())
+	}
+	if !app.mobileSettings.Peek() {
+		t.Fatal("expected mobileSettings sheet to remain open after first Escape from detail")
+	}
+	if app.settingsSearch.Peek() != "activity" {
+		t.Fatalf("expected search query preserved after Escape from detail, got %q", app.settingsSearch.Peek())
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if app.mobileSettings.Peek() || app.settingsOpen.Peek() {
+		t.Fatalf("expected second Escape from index to close sheet, got mobile=%v desktop=%v",
+			app.mobileSettings.Peek(), app.settingsOpen.Peek())
 	}
 	assertNoReactiveViolations(t, tt)
 }

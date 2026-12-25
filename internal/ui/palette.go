@@ -128,7 +128,7 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 		{icon: icFolderPlus, title: cp.AddProject, shortcut: keycapFor(shortcutAddProject), run: func() { a.openProjectPicker("", true, false) }},
 		{icon: icPanelLeft, title: cp.SidebarToggle, shortcut: keycapFor(shortcutToggleSidebar), run: func() { a.paletteOpen.Set(false); a.sidebarOpen.Update(func(v bool) bool { return !v }) }},
 		{icon: icPanelRight, title: cp.InspectorToggle, shortcut: keycapFor(shortcutToggleInspector), run: func() { a.paletteOpen.Set(false); a.toggleInspector(layoutDesktop) }},
-		{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { a.paletteOpen.Set(false); a.visitSettings(a.settingsSection.Peek()) }},
+		{icon: icSettings, title: cp.Settings, shortcut: keycapFor(shortcutSettings), run: func() { a.paletteOpen.Set(false); a.visitSettings(mobileSettingsIndex) }},
 	}
 	for _, it := range allCmds {
 		if match(it.title) {
