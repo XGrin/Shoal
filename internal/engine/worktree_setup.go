@@ -28,6 +28,10 @@ const (
 	workspaceWorktreeMetaPrefix      = "workspace_worktree_settings:"
 	worktreeIncludeFileName          = ".worktreeinclude"
 	maxWorktreeIncludeBytes          = 256 * 1024
+	defaultWorktreeCopyTimeout       = 2 * time.Minute
+	defaultWorktreeCopyMaxDepth      = 64
+	defaultWorktreeCopyMaxEntries    = 10_000
+	defaultWorktreeCopyMaxBytes      = 512 * 1024 * 1024
 	defaultWorktreeSetupCmdTimeout   = 10 * time.Minute
 	worktreeSetupOutputFlushInterval = 120 * time.Millisecond
 )
@@ -570,12 +574,18 @@ func (e *Engine) runWorktreeSetup(runCtx context.Context, ent *worktreeSetupEntr
 		} else {
 			return
 		}
-		copied, err := copyWorktreeFiles(runCtx, ent.repoRoot, ent.worktreeDir, merged)
+		copyCtx, cancelCopy := context.WithTimeout(runCtx, defaultWorktreeCopyTimeout)
+		copied, err := copyWorktreeFiles(copyCtx, ent.repoRoot, ent.worktreeDir, merged)
+		cancelCopy()
 		if err != nil {
 			if runCtx.Err() != nil {
 				return
 			}
-			fail(1, err.Error(), nil)
+			errMsg := err.Error()
+			if errors.Is(copyCtx.Err(), context.DeadlineExceeded) {
+				errMsg = fmt.Sprintf("file copy timed out after %s", defaultWorktreeCopyTimeout)
+			}
+			fail(1, errMsg, nil)
 			return
 		}
 		if snap, ok := update(func(st *protocol.WorktreeSetup) {
@@ -792,7 +802,91 @@ func isWithinDir(base, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
+type worktreeCopyLimits struct {
+	maxDepth   int
+	maxEntries int
+	maxBytes   int64
+}
+
+func defaultWorktreeCopyLimits() worktreeCopyLimits {
+	return worktreeCopyLimits{
+		maxDepth:   defaultWorktreeCopyMaxDepth,
+		maxEntries: defaultWorktreeCopyMaxEntries,
+		maxBytes:   defaultWorktreeCopyMaxBytes,
+	}
+}
+
+type worktreeCopyState struct {
+	limits      worktreeCopyLimits
+	entries     int
+	bytesCopied int64
+	activeDirs  map[string]struct{}
+	visitedDirs map[string]struct{}
+}
+
+func newWorktreeCopyState(limits worktreeCopyLimits) *worktreeCopyState {
+	if limits.maxDepth <= 0 {
+		limits.maxDepth = defaultWorktreeCopyMaxDepth
+	}
+	if limits.maxEntries <= 0 {
+		limits.maxEntries = defaultWorktreeCopyMaxEntries
+	}
+	if limits.maxBytes <= 0 {
+		limits.maxBytes = defaultWorktreeCopyMaxBytes
+	}
+	return &worktreeCopyState{
+		limits:      limits,
+		activeDirs:  make(map[string]struct{}),
+		visitedDirs: make(map[string]struct{}),
+	}
+}
+
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+func hasSymlinkParent(canonRoot, target string) (bool, error) {
+	rel, err := filepath.Rel(canonRoot, target)
+	if err != nil {
+		return false, err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false, nil
+	}
+	parent := filepath.Dir(rel)
+	if parent == "." || parent == "" {
+		return false, nil
+	}
+	cur := canonRoot
+	for _, part := range strings.Split(parent, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func copyWorktreeFiles(ctx context.Context, repoRoot, worktreeDir string, patterns []string) ([]string, error) {
+	return copyWorktreeFilesWithLimits(ctx, repoRoot, worktreeDir, patterns, defaultWorktreeCopyLimits())
+}
+
+func copyWorktreeFilesWithLimits(ctx context.Context, repoRoot, worktreeDir string, patterns []string, limits worktreeCopyLimits) ([]string, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
@@ -896,6 +990,7 @@ func copyWorktreeFiles(ctx context.Context, repoRoot, worktreeDir string, patter
 	}
 	slices.Sort(matched)
 
+	state := newWorktreeCopyState(limits)
 	copied := make([]string, 0, len(matched))
 	for _, rel := range matched {
 		if ctx.Err() != nil {
@@ -903,7 +998,7 @@ func copyWorktreeFiles(ctx context.Context, repoRoot, worktreeDir string, patter
 		}
 		src := filepath.Join(canonRoot, filepath.FromSlash(rel))
 		dst := filepath.Join(canonWT, filepath.FromSlash(rel))
-		if err := copyEntryChecked(ctx, canonRoot, canonWT, src, dst); err != nil {
+		if err := copyEntryChecked(ctx, canonRoot, canonWT, src, dst, 0, state); err != nil {
 			return nil, fmt.Errorf("copy %s: %w", rel, err)
 		}
 		copied = append(copied, rel)
@@ -911,10 +1006,23 @@ func copyWorktreeFiles(ctx context.Context, repoRoot, worktreeDir string, patter
 	return copied, nil
 }
 
-func copyEntryChecked(ctx context.Context, canonRoot, canonWT, src, dst string) error {
+func copyEntryChecked(ctx context.Context, canonRoot, canonWT, src, dst string, depth int, state *worktreeCopyState) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if depth > state.limits.maxDepth {
+		return fmt.Errorf("copy depth exceeds limit (%d)", state.limits.maxDepth)
+	}
+
+	linfo, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	isSymlink := linfo.Mode()&os.ModeSymlink != 0
+	if isSymlink && depth > 0 {
+		return fmt.Errorf("symlink is not allowed inside copied directory")
+	}
+
 	resolvedSrc, err := filepath.EvalSymlinks(src)
 	if err != nil {
 		return err
@@ -926,19 +1034,52 @@ func copyEntryChecked(ctx context.Context, canonRoot, canonWT, src, dst string) 
 	if err != nil {
 		return err
 	}
+	if info.IsDir() {
+		if isSymlink {
+			return fmt.Errorf("directory symlink is not allowed")
+		}
+		if depth == 0 {
+			symlinkParent, err := hasSymlinkParent(canonRoot, src)
+			if err != nil {
+				return err
+			}
+			if symlinkParent {
+				return fmt.Errorf("directory symlink is not allowed")
+			}
+		}
+	}
 	if !isWithinDir(canonWT, dst) {
 		return fmt.Errorf("destination escapes worktree")
 	}
 	if info.IsDir() {
-		return copyDirChecked(ctx, canonRoot, canonWT, resolvedSrc, dst, info.Mode().Perm())
+		state.entries++
+		if state.entries > state.limits.maxEntries {
+			return fmt.Errorf("copy entry count exceeds limit (%d)", state.limits.maxEntries)
+		}
+		return copyDirChecked(ctx, canonRoot, canonWT, resolvedSrc, dst, info.Mode().Perm(), depth, state)
 	}
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	return copyRegularFile(resolvedSrc, dst, canonWT, info.Mode().Perm())
+	state.entries++
+	if state.entries > state.limits.maxEntries {
+		return fmt.Errorf("copy entry count exceeds limit (%d)", state.limits.maxEntries)
+	}
+	return copyRegularFile(ctx, resolvedSrc, dst, canonWT, info.Mode().Perm(), info.Size(), state)
 }
 
-func copyDirChecked(ctx context.Context, canonRoot, canonWT, srcDir, dstDir string, perm fs.FileMode) error {
+func copyDirChecked(ctx context.Context, canonRoot, canonWT, srcDir, dstDir string, perm fs.FileMode, depth int, state *worktreeCopyState) error {
+	dirKey := canonicalPathKey(srcDir)
+	if _, active := state.activeDirs[dirKey]; active {
+		return fmt.Errorf("directory cycle detected")
+	}
+	if _, seen := state.visitedDirs[dirKey]; seen {
+		return nil
+	}
+	state.activeDirs[dirKey] = struct{}{}
+	state.visitedDirs[dirKey] = struct{}{}
+	defer delete(state.activeDirs, dirKey)
+
 	if err := os.MkdirAll(dstDir, perm|0o700); err != nil {
 		return err
 	}
@@ -955,14 +1096,25 @@ func copyDirChecked(ctx context.Context, canonRoot, canonWT, srcDir, dstDir stri
 		}
 		childSrc := filepath.Join(srcDir, entry.Name())
 		childDst := filepath.Join(dstDir, entry.Name())
-		if err := copyEntryChecked(ctx, canonRoot, canonWT, childSrc, childDst); err != nil {
+		if err := copyEntryChecked(ctx, canonRoot, canonWT, childSrc, childDst, depth+1, state); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func copyRegularFile(src, dst, canonWT string, perm fs.FileMode) error {
+func copyRegularFile(ctx context.Context, src, dst, canonWT string, perm fs.FileMode, expectedSize int64, state *worktreeCopyState) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	remaining := state.limits.maxBytes - state.bytesCopied
+	if remaining < 0 {
+		remaining = 0
+	}
+	if expectedSize > remaining {
+		return fmt.Errorf("copy total size exceeds limit (%d bytes)", state.limits.maxBytes)
+	}
+
 	parent := filepath.Dir(dst)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
@@ -986,11 +1138,23 @@ func copyRegularFile(src, dst, canonWT string, perm fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	written, copyErr := io.Copy(out, ctxReader{ctx: ctx, r: io.LimitReader(in, remaining+1)})
+	if copyErr != nil {
 		_ = out.Close()
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if written > remaining {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return fmt.Errorf("copy total size exceeds limit (%d bytes)", state.limits.maxBytes)
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
 		return err
 	}
-	return out.Close()
+	state.bytesCopied += written
+	return nil
 }
 
 // matchWorktreeGlob matches a slash-separated relative path against a glob
