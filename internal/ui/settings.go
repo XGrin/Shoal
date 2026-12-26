@@ -276,17 +276,9 @@ func (a *App) mobileSettingsContent() {
 			myui.Text(func() string { return a.str().Settings }).Style(
 				s.FontSize(22), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
 			)
-			closeBtn := myui.Row().Style(
-				s.Width(32), s.Height(32), s.Radius(16),
-				s.Align(s.Center), s.Justify(s.Center),
-				s.Background(colSurfaceSubtle),
-				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-				s.Cursor(s.CursorPointer), s.NoShrink(true),
-			).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"关闭", "Close"}[a.lang.Get()] }).
-				OnClick(func() { a.leaveSettings() })
-			closeBtn.Children(func() {
-				glyph(icClose, 16, colTextSecondary)
-			})
+			mobileIconBtn(icClose, func() string { return [2]string{"关闭", "Close"}[a.lang.Get()] }, func() {
+				a.leaveSettings()
+			}).Style(s.Background(colSurfaceSubtle))
 		})
 
 		// Touch-friendly search bar

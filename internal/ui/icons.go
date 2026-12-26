@@ -116,6 +116,16 @@ func iconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
 	return el
 }
 
+// mobileIconBtn draws a 44×44 DIP touch-friendly icon button with a 16 DIP Rhea glyph
+// and circular 22 DIP radius for mobile headers, capsules, sheets, and row actions.
+func mobileIconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
+	el := iconButtonBase(label, onClick).Style(
+		s.Width(mobileTouchTarget), s.Height(mobileTouchTarget), s.Radius(mobileTouchTarget/2),
+	)
+	el.Children(func() { glyph(ic, 16, colBarInk) })
+	return el
+}
+
 // Keep the angle outside the result view so a fast response cannot cut a turn short.
 func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func() {
 	turns := myui.NewSignal(0)
