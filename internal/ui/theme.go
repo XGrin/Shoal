@@ -83,7 +83,7 @@ func DarkTheme() *myui.Theme {
 		Border:          s.RGBA(255, 255, 255, 0.10),
 		BorderStrong:    s.RGBA(255, 255, 255, 0.16),
 		Text:            s.Hex("#fafafa"),
-		TextMuted:       s.Hex("#a3a3a3"),
+		TextMuted:       s.Hex("#969696"),
 		Accent:          s.Hex("#e5e5e5"),
 		AccentHover:     s.Hex("#ffffff"),
 		AccentPressed:   s.Hex("#d4d4d4"),
@@ -120,7 +120,7 @@ var (
 	colSurfaceRaised   = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
 	colSurfaceSubtle   = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
 	colComposerBg      = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
-	colComposerEdge    = s.LightDark(s.RGBA(10, 10, 10, 0.11), s.RGBA(255, 255, 255, 0.12))
+	colComposerEdge    = s.Palette.BorderStrong
 	colFocusBorder     = s.LightDark(s.RGBA(10, 10, 10, 0.50), s.RGBA(255, 255, 255, 0.42))
 	colControlBorder   = s.LightDark(s.RGBA(10, 10, 10, 0.46), s.RGBA(255, 255, 255, 0.38))
 	colUserBubble      = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
@@ -131,10 +131,10 @@ var (
 	colBarHover        = colRowHover
 	colBarPressed      = s.LightDark(s.RGBA(10, 10, 10, 0.09), s.RGBA(255, 255, 255, 0.11))
 	colBarInk          = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
-	colHairline        = s.LightDark(s.RGBA(10, 10, 10, 0.08), s.RGBA(255, 255, 255, 0.10))
-	colHairlineFirm    = s.LightDark(s.RGBA(10, 10, 10, 0.14), s.RGBA(255, 255, 255, 0.16))
+	colHairline        = s.Palette.Border
+	colHairlineFirm    = s.Palette.BorderStrong
 	colTextSecondary   = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
-	colTextTertiary    = s.LightDark(s.Hex("#636363"), s.Hex("#969696"))
+	colTextTertiary    = s.Palette.TextMuted
 	colPrimaryBg       = s.LightDark(s.Hex("#171717"), s.Hex("#e5e5e5"))
 	colPrimaryHover    = s.LightDark(s.Hex("#2e2e2e"), s.Hex("#ffffff"))
 	colPrimaryInk      = s.LightDark(s.Hex("#fafafa"), s.Hex("#171717"))
