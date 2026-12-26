@@ -325,6 +325,46 @@ func (a *App) closeAllPanelSessions() {
 	}
 }
 
+func dirtyFileCount(st *panelSessionState) int {
+	if st == nil || st.files == nil {
+		return 0
+	}
+	n := 0
+	for _, t := range st.files.tabs.Peek() {
+		if t.isDirtyPeek() {
+			n++
+		}
+	}
+	return n
+}
+
+func (a *App) dirtyFileCountForSession(key client.SessionKey) int {
+	if a == nil || key.HostID == "" || key.SessionID == "" {
+		return 0
+	}
+	shell := a.shellApp()
+	if shell.panelSessions == nil {
+		return 0
+	}
+	return dirtyFileCount(shell.panelSessions["sess|"+key.HostID+"|"+key.SessionID])
+}
+
+// UnsavedFileCount returns the total number of unsaved file editor tabs across all panel sessions.
+func (a *App) UnsavedFileCount() int {
+	if a == nil {
+		return 0
+	}
+	shell := a.shellApp()
+	if shell.panelSessions == nil {
+		return 0
+	}
+	n := 0
+	for _, st := range shell.panelSessions {
+		n += dirtyFileCount(st)
+	}
+	return n
+}
+
 func (a *App) closePanelSession(key client.SessionKey) {
 	a.githubCache.Forget(key, a.githubCacheError)
 	if a.panelSessions == nil || key.HostID == "" || key.SessionID == "" {

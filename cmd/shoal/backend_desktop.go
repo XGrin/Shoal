@@ -82,25 +82,14 @@ func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **
 			return
 		}
 		app := getApp()
-		if app == nil || !app.ShouldConfirmQuit() {
+		if app == nil {
 			return
 		}
-		lang := app.CurrentLang()
-		title := "退出 Shoal？"
-		msg := "确定要退出 Shoal 吗？"
-		detail := ""
-		buttons := []string{"退出", "取消"}
-		if running := app.ActiveRunningCount(); running > 0 {
-			detail = fmt.Sprintf("当前有 %d 个活跃会话仍在运行。", running)
+		unsaved := app.UnsavedFileCount()
+		if !app.ShouldConfirmQuit() && unsaved == 0 {
+			return
 		}
-		if lang == shoalui.LangEN {
-			title = "Quit Shoal?"
-			msg = "Are you sure you want to quit Shoal?"
-			buttons = []string{"Quit", "Cancel"}
-			if running := app.ActiveRunningCount(); running > 0 {
-				detail = fmt.Sprintf("%d active session(s) are still running.", running)
-			}
-		}
+		title, msg, detail, buttons := quitConfirmPrompt(app.CurrentLang(), app.ActiveRunningCount(), unsaved)
 		winMu.Lock()
 		parent := *mainWin
 		winMu.Unlock()
@@ -117,6 +106,34 @@ func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **
 			e.PreventDefault()
 		}
 	})
+}
+
+func quitConfirmPrompt(lang shoalui.Lang, running, unsaved int) (title, msg, detail string, buttons []string) {
+	var details []string
+	if lang == shoalui.LangEN {
+		title = "Quit Shoal?"
+		msg = "Are you sure you want to quit Shoal?"
+		buttons = []string{"Quit", "Cancel"}
+		if running > 0 {
+			details = append(details, fmt.Sprintf("%d active session(s) are still running.", running))
+		}
+		if unsaved == 1 {
+			details = append(details, "1 unsaved file has changes that will be lost.")
+		} else if unsaved > 1 {
+			details = append(details, fmt.Sprintf("%d unsaved files have changes that will be lost.", unsaved))
+		}
+		return title, msg, strings.Join(details, "\n"), buttons
+	}
+	title = "退出 Shoal？"
+	msg = "确定要退出 Shoal 吗？"
+	buttons = []string{"退出", "取消"}
+	if running > 0 {
+		details = append(details, fmt.Sprintf("当前有 %d 个活跃会话仍在运行。", running))
+	}
+	if unsaved > 0 {
+		details = append(details, fmt.Sprintf("当前有 %d 个未保存的文件编辑，退出后将会丢失。", unsaved))
+	}
+	return title, msg, strings.Join(details, "\n"), buttons
 }
 
 func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) {
