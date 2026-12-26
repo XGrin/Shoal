@@ -356,7 +356,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						})
 					})
 				} else {
-					footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween))
+					footerEl = myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6))
 					if floating {
 						footerEl.PassThrough(true)
 						if metrics.forwardScroll != nil {
@@ -373,10 +373,13 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 						leftGroup.Children(func() {
 							myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() { a.permissionTrigger(showLabels) })
 							a.locationTrigger(showLabels)
+							a.composerOfflineAction(mode, showLabels)
 						})
 						myui.Show(func() bool { return a.activeKey.Get().SessionID != "" }, func() {
 							myui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.When(showLabels, s.NoShrink(true))).Children(func() {
-								myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, a.modelTrigger)
+								myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
+									a.modelPickerButton(func() bool { return showLabels() || a.chatTargetHost().ConnState == client.ConnConnected })
+								})
 								a.contextMeter()
 							})
 						})
@@ -593,8 +596,9 @@ func (a *App) composerOfflineAction(mode layoutMode, showLabels func() bool) {
 		wide := showLabels()
 		el := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-			s.Height(26), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.NoShrink(true),
-			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+			s.Height(pickerDimension(26, 44)), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.NoShrink(true),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
 		).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(connLabel(cp, h.ConnState) + " · " + btnLabel).Disabled(busy).OnClick(onClick)
 		el.Children(func() {
 			statusDot(connColor(h.ConnState), 5.5)
