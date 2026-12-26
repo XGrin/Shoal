@@ -83,7 +83,7 @@ func DarkTheme() *myui.Theme {
 		Border:          s.RGBA(255, 255, 255, 0.10),
 		BorderStrong:    s.RGBA(255, 255, 255, 0.16),
 		Text:            s.Hex("#fafafa"),
-		TextMuted:       s.Hex("#858585"),
+		TextMuted:       s.Hex("#949494"),
 		Accent:          s.Hex("#e5e5e5"),
 		AccentHover:     s.Hex("#ffffff"),
 		AccentPressed:   s.Hex("#d4d4d4"),
