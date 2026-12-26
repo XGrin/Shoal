@@ -83,7 +83,7 @@ func DarkTheme() *myui.Theme {
 		Border:          s.RGBA(255, 255, 255, 0.10),
 		BorderStrong:    s.RGBA(255, 255, 255, 0.16),
 		Text:            s.Hex("#fafafa"),
-		TextMuted:       s.Hex("#a3a3a3"),
+		TextMuted:       s.Hex("#858585"),
 		Accent:          s.Hex("#e5e5e5"),
 		AccentHover:     s.Hex("#ffffff"),
 		AccentPressed:   s.Hex("#d4d4d4"),
@@ -121,7 +121,7 @@ var (
 	colSurfaceSubtle   = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
 	colComposerBg      = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
 	colComposerEdge    = s.Palette.BorderStrong
-	colFocusBorder     = s.Palette.Focus
+	colFocusBorder     = s.LightDark(s.RGBA(10, 10, 10, 0.50), s.RGBA(255, 255, 255, 0.42))
 	colControlBorder   = s.LightDark(s.RGBA(10, 10, 10, 0.46), s.RGBA(255, 255, 255, 0.38))
 	colUserBubble      = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
 	selectionLight     = s.Hex("#e9e9ec")

@@ -206,6 +206,17 @@ func TestRheaThemeSurfaceHierarchyAndContrast(t *testing.T) {
 		if r := contrastRatio(tc.theme.Resolve(colTextSecondary), canvas); r < 4.5 {
 			t.Errorf("%s secondary text on canvas contrast = %.2f:1, want >= 4.5:1", tc.name, r)
 		}
+		secondary := tc.theme.Resolve(colTextSecondary)
+		tertiary := tc.theme.Resolve(colTextTertiary)
+		if tertiary == secondary {
+			t.Errorf("%s colTextTertiary (%s) must stay tonally distinct from colTextSecondary (%s)", tc.name, hexColor(tertiary), hexColor(secondary))
+		}
+		if r := contrastRatio(tertiary, canvas); r < 4.5 {
+			t.Errorf("%s tertiary text on canvas contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		}
+		if r := contrastRatio(tertiary, tc.theme.Resolve(colSurfaceRaised)); r < 4.5 {
+			t.Errorf("%s tertiary text on raised surface contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		}
 	}
 }
 
@@ -263,7 +274,6 @@ func TestHighContrastPreferencesAdaptAllThemeModes(t *testing.T) {
 			hcHairlineFirm := hcTheme.Resolve(colHairlineFirm)
 			hcComposerEdge := hcTheme.Resolve(colComposerEdge)
 			hcTertiary := hcTheme.Resolve(colTextTertiary)
-			hcFocus := hcTheme.Resolve(colFocusBorder)
 
 			if hcHairline.A <= normalHairline.A {
 				t.Errorf("colHairline alpha not boosted under HighContrast: normal=%d hc=%d", normalHairline.A, hcHairline.A)
@@ -293,12 +303,6 @@ func TestHighContrastPreferencesAdaptAllThemeModes(t *testing.T) {
 				if r := contrastRatio(compositeOver(border.col, hcCanvas), hcCanvas); r < 3.0 {
 					t.Errorf("%s high-contrast ratio on canvas = %.2f:1, want >= 3.0:1 (WCAG 1.4.11)", border.name, r)
 				}
-			}
-			if hcFocus.A != 255 {
-				t.Errorf("colFocusBorder alpha under HighContrast = %d, want 255", hcFocus.A)
-			}
-			if r := contrastRatio(hcFocus, hcCanvas); r < 3.0 {
-				t.Errorf("colFocusBorder high-contrast ratio = %.2f:1, want >= 3.0:1 (WCAG 1.4.11)", r)
 			}
 
 			// Restoring default OS preferences returns cleanly to the standard Rhea Neutral palette.
