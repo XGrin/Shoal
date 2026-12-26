@@ -607,13 +607,80 @@ func sessionIsStreaming(sess client.Session) bool {
 	return sess.ActiveTurnID != "" || sess.State == client.SessionRunning
 }
 
+// sessionForkBlocked reports whether a session's state prevents cleanly forking it
+// (active turn, running, awaiting approval, or waiting for subagents).
+func sessionForkBlocked(sess client.Session) bool {
+	return sidebarBusy(sess, 0) || sessionIsStreaming(sess)
+}
+
+func (a *App) sessionForking(key client.SessionKey) bool {
+	if key.SessionID == "" {
+		return false
+	}
+	shell := a.shellApp()
+	if shell.forkingSignal == nil {
+		return false
+	}
+	_, ok := shell.forkingSignal.Get()[key]
+	return ok
+}
+
+func (a *App) sessionForkingPeek(key client.SessionKey) bool {
+	if key.SessionID == "" {
+		return false
+	}
+	shell := a.shellApp()
+	if shell.forkingSignal == nil {
+		return false
+	}
+	_, ok := shell.forkingSignal.Peek()[key]
+	return ok
+}
+
+func (a *App) setSessionForking(key client.SessionKey, active bool) {
+	shell := a.shellApp()
+	if shell.forkingSessions == nil {
+		shell.forkingSessions = make(map[client.SessionKey]struct{})
+	}
+	if active {
+		shell.forkingSessions[key] = struct{}{}
+	} else {
+		delete(shell.forkingSessions, key)
+	}
+	if shell.forkingSignal != nil {
+		snapshot := make(map[client.SessionKey]struct{}, len(shell.forkingSessions))
+		for k := range shell.forkingSessions {
+			snapshot[k] = struct{}{}
+		}
+		shell.forkingSignal.Set(snapshot)
+	}
+}
+
+func (a *App) forkBlocked(sess client.Session) bool {
+	shell := a.shellApp()
+	key := sess.Key()
+	stopping := shell.stoppingSignal != nil && shell.sessionStopping(key)
+	return sessionForkBlocked(sess) || stopping || shell.sessionForking(key)
+}
+
+func (a *App) forkBlockedPeek(sess client.Session) bool {
+	shell := a.shellApp()
+	key := sess.Key()
+	return sessionForkBlocked(sess) || shell.sessionStoppingPeek(key) || shell.sessionForkingPeek(key)
+}
+
 // forkSession creates a new session forked from a top-level session's completed messages,
 // refreshes the catalog, and reveals/opens the newly forked session.
 func (a *App) forkSession(sess client.Session, pushMobile bool) {
 	if !canForkSession(sess) {
 		return
 	}
-	if sessionIsStreaming(sess) {
+	key := sess.Key()
+	if a.sessionForkingPeek(key) {
+		return
+	}
+	shell := a.shellApp()
+	if sessionForkBlocked(sess) || shell.sessionStoppingPeek(key) {
 		a.notifyToast(sideForkStreamingHint[a.lang.Peek()], "warning")
 		return
 	}
@@ -629,10 +696,11 @@ func (a *App) forkSession(sess client.Session, pushMobile bool) {
 	if sess.WorkspaceID != "" && sess.CWD != "" {
 		loc.WorktreePath = sess.CWD
 	}
-	shell := a.shellApp()
+	a.setSessionForking(key, true)
 	a.runAsync(func() func() {
 		created, err := manager.CreateSessionAt(context.Background(), sess.HostID, sess.WorkspaceID, sess.Provider, sess.Model, loc)
 		return func() {
+			a.setSessionForking(key, false)
 			if err != nil {
 				a.setClientErr(err)
 				return

@@ -5392,6 +5392,7 @@ type forkRecordingClient struct {
 	mu      sync.Mutex
 	calls   []forkCall
 	created []client.Session
+	gate    chan struct{}
 }
 
 func (c *forkRecordingClient) CreateSessionAt(ctx context.Context, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation) (client.Session, error) {
@@ -5403,7 +5404,11 @@ func (c *forkRecordingClient) CreateSessionAt(ctx context.Context, hostID, works
 		model:       model,
 		location:    location,
 	})
+	gate := c.gate
 	c.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 
 	ws := workspaceID
 	if ws == "" {
@@ -5498,10 +5503,14 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	sideSess := idleSess
 	sideSess.SideParentSessionID = "parent-1"
 	a.forkSession(sideSess, false)
-	// Streaming session cannot be forked and shows warning toast.
+	// Streaming and waiting-for-subagents sessions cannot be forked and show warning toast.
 	streamSess := idleSess
 	streamSess.ActiveTurnID = "turn-1"
 	a.forkSession(streamSess, false)
+	waitingSubSess := idleSess
+	waitingSubSess.ActiveTurnID = ""
+	waitingSubSess.State = client.SessionWaitingSubagents
+	a.forkSession(waitingSubSess, false)
 	settleFrames(tt)
 	if fc.callCount() != 0 {
 		t.Fatalf("expected 0 fork calls for guarded sessions, got %d", fc.callCount())
@@ -5543,6 +5552,80 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	}
 	if call2.location.ForkFrom != noProjSess.ID || !call2.location.NoProject || call2.location.WorktreePath != "" {
 		t.Fatalf("unexpected no-project fork location: %+v", call2.location)
+	}
+
+	// In-flight deduplication: rapid double fork on the same session triggers only one CreateSessionAt call.
+	dedupSess := a.activeSess.Peek()
+	gate := make(chan struct{})
+	fc.mu.Lock()
+	fc.gate = gate
+	fc.mu.Unlock()
+	a.forkSession(dedupSess, false)
+	if !a.sessionForkingPeek(dedupSess.Key()) {
+		t.Fatal("expected sessionForkingPeek true while fork is in flight")
+	}
+	a.forkSession(dedupSess, false)
+	waitForUI(t, tt, 2*time.Second, "gated fork call recorded", func() bool {
+		return fc.callCount() == 3
+	})
+	close(gate)
+	fc.mu.Lock()
+	fc.gate = nil
+	fc.mu.Unlock()
+	waitForUI(t, tt, 2*time.Second, "deduplicated fork completed", func() bool {
+		return !a.sessionForkingPeek(dedupSess.Key())
+	})
+	settleFrames(tt)
+	if fc.callCount() != 3 {
+		t.Fatalf("expected rapid duplicate fork to be deduplicated (3 calls total), got %d", fc.callCount())
+	}
+
+	// Split-pane lane fork: forking from a focused secondary split pane opens the forked session
+	// in that pane while keeping the primary pane intact and showing the new session in the sidebar.
+	primaryKey := a.activeKey.Peek()
+	var splitTarget client.Session
+	for _, list := range a.sessionsByH.Peek() {
+		for _, s := range list {
+			if s.Key() != primaryKey && canForkSession(s) && !sessionForkBlocked(s) {
+				splitTarget = s
+				break
+			}
+		}
+		if splitTarget.ID != "" {
+			break
+		}
+	}
+	if splitTarget.ID == "" {
+		t.Fatal("expected a second idle top-level session for split-pane fork test")
+	}
+	if !a.openSessionInSplit(splitTarget.Key(), client.SplitRow) {
+		t.Fatal("openSessionInSplit failed")
+	}
+	waitForUI(t, tt, 2*time.Second, "secondary split pane mounted", func() bool {
+		focused := a.focusedConversationPeek()
+		return focused != nil && focused.lane != nil && focused.lane.splitPane != nil && focused.activeKey.Peek() == splitTarget.Key()
+	})
+	settleFrames(tt)
+	focusedSplit := a.focusedConversationPeek()
+	focusedSplit.forkSession(focusedSplit.activeSess.Peek(), false)
+	waitForUI(t, tt, 2*time.Second, "split-pane fork opened in secondary pane", func() bool {
+		created, ok := fc.lastCreated()
+		return ok && fc.callCount() == 4 && focusedSplit.activeKey.Peek() == created.Key()
+	})
+	settleFrames(tt)
+	forkedInSplit, _ := fc.lastCreated()
+	if a.activeKey.Peek() != primaryKey {
+		t.Fatalf("primary pane changed after split-pane fork: got %v, want %v", a.activeKey.Peek(), primaryKey)
+	}
+	foundInSidebar := false
+	for _, s := range a.sessionsByH.Peek()[forkedInSplit.HostID] {
+		if s.ID == forkedInSplit.ID {
+			foundInSidebar = true
+			break
+		}
+	}
+	if !foundInSidebar {
+		t.Fatalf("expected forked split-pane session %q in sidebar directory", forkedInSplit.ID)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -5592,6 +5675,13 @@ func TestSidebarMenuAndPaletteForkSession(t *testing.T) {
 	if !ok || !streamAct.disabled {
 		t.Fatalf("expected fork action disabled when streaming: ok=%v disabled=%v", ok, streamAct.disabled)
 	}
+	waitingSub := orig
+	waitingSub.ActiveTurnID = ""
+	waitingSub.State = client.SessionWaitingSubagents
+	waitAct, ok := findAction(a.sessionActions(waitingSub, false, false, LangZH), sideForkSession[LangZH])
+	if !ok || !waitAct.disabled {
+		t.Fatalf("expected fork action disabled when waiting for subagents: ok=%v disabled=%v", ok, waitAct.disabled)
+	}
 
 	// Subagent and side-chat sessions omit the fork action.
 	sub := orig
@@ -5640,11 +5730,12 @@ func TestSidebarMenuAndPaletteForkSession(t *testing.T) {
 		t.Fatalf("expected palette fork from %q, got %+v", current.ID, call)
 	}
 
-	// Command palette omits Fork session when active session is streaming, a subagent, or a draft.
+	// Command palette omits Fork session when active session is streaming, waiting for subagents, a subagent, or a draft.
 	for name, sess := range map[string]client.Session{
-		"streaming": {HostID: current.HostID, ID: current.ID, ActiveTurnID: "turn-1"},
-		"subagent":  {HostID: current.HostID, ID: "child-1", ParentSessionID: current.ID},
-		"draft":     {},
+		"streaming":        {HostID: current.HostID, ID: current.ID, ActiveTurnID: "turn-1"},
+		"waitingSubagents": {HostID: current.HostID, ID: current.ID, State: client.SessionWaitingSubagents},
+		"subagent":         {HostID: current.HostID, ID: "child-1", ParentSessionID: current.ID},
+		"draft":            {},
 	} {
 		a.activeSess.Set(sess)
 		cmds, _, _, _ := a.buildPaletteLists("", a.strPeek(), LangZH, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), true, false)

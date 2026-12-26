@@ -900,7 +900,7 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 		actions = append(actions, pickerAction{
 			label:    sideForkSession[lang],
 			icon:     icGitBranch,
-			disabled: busy || sessionIsStreaming(sess),
+			disabled: busy || a.forkBlockedPeek(sess),
 			run:      func() { a.forkSession(sess, a.isMobileViewportPeek()) },
 		})
 	}

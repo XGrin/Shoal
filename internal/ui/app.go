@@ -420,15 +420,15 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				)
 				if canForkSession(sess) {
-					streaming := sessionIsStreaming(sess)
+					blocked := func() bool {
+						return focused.forkBlocked(sess)
+					}
 					btn := iconButtonBase(func() string { return sideForkSession[a.lang.Get()] }, func() {
 						focused.forkSession(sess, false)
-					}).Disabled(streaming).Style(
+					}).Disabled(blocked).Style(
 						s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
+						s.When(blocked, s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 					)
-					if streaming {
-						btn.Style(s.Opacity(0.45))
-					}
 					btn.Children(func() {
 						glyph(icGitBranch, 13.5, colTextSecondary)
 					})

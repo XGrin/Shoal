@@ -139,15 +139,17 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 	allCmds := []paletteItem{
 		{icon: icPlus, title: cp.NewSession, shortcut: keycapFor(shortcutNewSession), run: func() { a.paletteOpen.Set(false); a.newSessionInFocusedPane(isMobile) }},
 	}
-	if activeSess := a.focusedConversationPeek().activeSess.Peek(); canForkSession(activeSess) && !sessionIsStreaming(activeSess) {
-		allCmds = append(allCmds, paletteItem{
-			icon:  icGitBranch,
-			title: sideForkSession[lang],
-			run: func() {
-				a.paletteOpen.Set(false)
-				a.focusedConversationPeek().forkSession(activeSess, isMobile)
-			},
-		})
+	if focused := a.focusedConversationPeek(); focused != nil {
+		if activeSess := focused.activeSess.Peek(); canForkSession(activeSess) && !focused.forkBlockedPeek(activeSess) {
+			allCmds = append(allCmds, paletteItem{
+				icon:  icGitBranch,
+				title: sideForkSession[lang],
+				run: func() {
+					a.paletteOpen.Set(false)
+					focused.forkSession(activeSess, isMobile)
+				},
+			})
+		}
 	}
 	allCmds = append(allCmds,
 		paletteItem{icon: icFolderPlus, title: cp.AddProject, shortcut: keycapFor(shortcutAddProject), run: func() { a.openProjectPicker("", true, isMobile) }},
@@ -319,7 +321,9 @@ func (a *App) renderSearchPaletteContent() {
 		shell := a.shellApp()
 		desktop := classifyWidth(winSize.Get().Width) == layoutDesktop
 		multiPane := shell.splitRoot != nil && splitLeafCount(shell.splitRoot.Get()) > 1
-		_ = a.focusedConversation().activeSess.Get()
+		focused := a.focusedConversation()
+		activeSess := focused.activeSess.Get()
+		_ = focused.forkBlocked(activeSess)
 		cmds, sessions, projects, settingsItems := a.buildPaletteLists(
 			debouncedQuery.Get(), cp, lang, shell.appPrefs.Get(),
 			a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(), desktop, multiPane,
