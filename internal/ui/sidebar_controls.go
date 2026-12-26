@@ -55,88 +55,26 @@ func desktopPopoverSectionLabel(label string) {
 	)
 }
 
-func desktopPopoverSwitchVisual(on bool) {
-	trackBg := colSurfaceSubtle
-	trackBorder := colHairlineFirm
-	thumbBg := colSurfaceRaised
-	justify := s.Start
-	if on {
-		trackBg = colPrimaryBg
-		trackBorder = colPrimaryBg
-		thumbBg = colPrimaryInk
-		justify = s.End
-	}
-	myui.Row().Style(
-		s.Width(28), s.Height(16), s.Radius(8), s.Padding(2),
-		s.Align(s.Center), s.Justify(justify), s.NoShrink(true),
-		s.Background(trackBg), s.BorderWidth(1), s.BorderColor(trackBorder),
-		colorMotion(),
-	).Children(func() {
-		myui.Box().Style(s.Width(10), s.Height(10), s.Radius(5), s.Background(thumbBg))
-	})
-}
-
-func desktopPopoverCheckRow(label string, checked bool, onClick func()) {
-	myui.Row().Style(
+func desktopPopoverRow(label string, leading *myui.SVG, trailing func(), onClick func()) myui.Element {
+	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(pickerDimension(28, 44)),
 		s.Padding(0, 8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		s.Radius(rheaRadiusControl),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-		if checked {
-			glyph(icCheck, 14, s.Palette.Text)
+	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
+	row.Children(func() {
+		myui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+			if leading != nil {
+				glyph(leading, 14.5, colTextSecondary)
+			}
+			myui.Text(label).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+		})
+		if trailing != nil {
+			trailing()
 		}
 	})
-}
-
-func desktopPopoverSwitchRow(label string, on bool, onClick func()) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(pickerDimension(28, 44)),
-		s.Padding(0, 8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-		s.Radius(rheaRadiusControl),
-		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-		desktopPopoverSwitchVisual(on)
-	})
-}
-
-func desktopPopoverActionRow(label string, icon *myui.SVG, onClick func()) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(pickerDimension(30, 44)),
-		s.Padding(0, 8), s.Align(s.Center), s.Gap(8),
-		s.Radius(rheaRadiusControl),
-		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		glyph(icon, 14.5, colTextSecondary)
-		myui.Text(label).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-	})
-}
-
-func desktopSortChoice(label string, active bool, onClick func()) {
-	st := s.Of(
-		s.Height(22), s.Padding(0, 6), s.Radius(rheaRadiusControl-2),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Grow(1), s.MinWidth(0),
-		s.Cursor(s.CursorPointer),
-		colorMotion(),
-	)
-	fg := colTextSecondary
-	w := s.Regular
-	if active {
-		st = s.Of(st, s.Background(colTabActive), s.Shadow(colTabShadow))
-		fg = s.Palette.Text
-		w = s.Medium
-	} else {
-		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
-	}
-	myui.Row().Style(st).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
-	})
+	return row
 }
 
 func (a *App) sidebarControls() {
@@ -187,17 +125,32 @@ func (a *App) sidebarControls() {
 						a.desktopViewOptions.Set(false)
 						fn()
 					}
+					checkRow := func(label string, checked bool, onClick func()) {
+						desktopPopoverRow(label, nil, func() {
+							if checked {
+								glyph(icCheck, 14, s.Palette.Text)
+							}
+						}, onClick).Role(myui.RoleCheckBox).Checked(checked)
+					}
+					switchRow := func(label string, on bool, onClick func()) {
+						desktopPopoverRow(label, nil, func() {
+							switchVisual(on, 28, 16)
+						}, onClick).Role(myui.RoleSwitch).Checked(on)
+					}
+					actionRow := func(label string, icon *myui.SVG, onClick func()) {
+						desktopPopoverRow(label, icon, nil, onClick).Style(s.Height(pickerDimension(30, 44)))
+					}
 					myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 						// 1. Mode segmented control: Activity vs Grouped
 						segmentedTrack(true, func() {
-							segmentedChoice(sideActivity[lang], p.Recent, true, func() {
+							segmentedChoicePad(sideActivity[lang], p.Recent, true, 6, func() {
 								if a.sidebarPrefs.Peek().Recent {
 									return
 								}
 								updatePref(func(next *client.SidebarPrefs) { next.Recent = true })
 								a.sweepAutoArchive(time.Now())
 							})
-							segmentedChoice(sideGrouped[lang], !p.Recent, true, func() {
+							segmentedChoicePad(sideGrouped[lang], !p.Recent, true, 6, func() {
 								if !a.sidebarPrefs.Peek().Recent {
 									return
 								}
@@ -210,19 +163,19 @@ func (a *App) sidebarControls() {
 							myui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 								desktopPopoverSectionLabel(sideSort[lang])
 								segmentedTrack(true, func() {
-									desktopSortChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, func() {
+									segmentedChoicePad(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, true, 6, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = false
 											next.ByTitle = false
 										})
 									})
-									desktopSortChoice(sideCreated[lang], p.ByCreated, func() {
+									segmentedChoicePad(sideCreated[lang], p.ByCreated, true, 6, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = true
 											next.ByTitle = false
 										})
 									})
-									desktopSortChoice(sideTitle[lang], p.ByTitle, func() {
+									segmentedChoicePad(sideTitle[lang], p.ByTitle, true, 6, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByTitle = true
 											next.ByCreated = false
@@ -233,13 +186,13 @@ func (a *App) sidebarControls() {
 
 							myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 								desktopPopoverSectionLabel(sideOrganize[lang])
-								desktopPopoverCheckRow(sideByProject[lang], !p.SkipProject, func() {
+								checkRow(sideByProject[lang], !p.SkipProject, func() {
 									updatePref(func(next *client.SidebarPrefs) { next.SkipProject = !next.SkipProject })
 								})
-								desktopPopoverCheckRow(sideByDevice[lang], !p.HideDevice, func() {
+								checkRow(sideByDevice[lang], !p.HideDevice, func() {
 									updatePref(func(next *client.SidebarPrefs) { next.HideDevice = !next.HideDevice })
 								})
-								desktopPopoverCheckRow(sideNone[lang], p.SkipProject && p.HideDevice, func() {
+								checkRow(sideNone[lang], p.SkipProject && p.HideDevice, func() {
 									updatePref(func(next *client.SidebarPrefs) {
 										next.SkipProject = true
 										next.HideDevice = true
@@ -250,19 +203,14 @@ func (a *App) sidebarControls() {
 									if p.ProjectFirst {
 										orderLabel = sideOrderProjectFirst[lang]
 									}
-									myui.Row().Style(
-										s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(pickerDimension(30, 44)),
-										s.Margin(3, 0, 0, 0), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-										s.Radius(rheaRadiusControl),
-										s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-										s.Cursor(s.CursorPointer), s.NoShrink(true),
-									).Focusable().Role(myui.RoleButton).Label(orderLabel).OnClick(func() {
-										updatePref(func(next *client.SidebarPrefs) { next.ProjectFirst = !next.ProjectFirst })
-									}).Children(func() {
-										myui.Text(orderLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+									desktopPopoverRow(orderLabel, nil, func() {
 										glyph(icSwapVert, 14, colTextSecondary)
-									})
+									}, func() {
+										updatePref(func(next *client.SidebarPrefs) { next.ProjectFirst = !next.ProjectFirst })
+									}).Style(
+										s.Height(pickerDimension(30, 44)), s.Margin(3, 0, 0, 0), s.Padding(0, 10),
+										s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+									)
 								}
 							})
 						}
@@ -270,32 +218,32 @@ func (a *App) sidebarControls() {
 						// 3. Display switches (mode-appropriate only, zero disabled placeholders)
 						myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 							desktopPopoverSectionLabel(sideShow[lang])
-							desktopPopoverSwitchRow(sideBranch[lang], !p.HideBranch, func() {
+							switchRow(sideBranch[lang], !p.HideBranch, func() {
 								updatePref(func(next *client.SidebarPrefs) { next.HideBranch = !next.HideBranch })
 							})
-							desktopPopoverSwitchRow(sideProvider[lang], !p.HideProvider, func() {
+							switchRow(sideProvider[lang], !p.HideProvider, func() {
 								updatePref(func(next *client.SidebarPrefs) { next.HideProvider = !next.HideProvider })
 							})
-							desktopPopoverSwitchRow(sideProjectIcon[lang], !p.HideProject, func() {
+							switchRow(sideProjectIcon[lang], !p.HideProject, func() {
 								updatePref(func(next *client.SidebarPrefs) { next.HideProject = !next.HideProject })
 							})
-							desktopPopoverSwitchRow(sideLocation[lang], !p.HideLocation, func() {
+							switchRow(sideLocation[lang], !p.HideLocation, func() {
 								updatePref(func(next *client.SidebarPrefs) { next.HideLocation = !next.HideLocation })
 							})
-							desktopPopoverSwitchRow(sideProjectFilter[lang], p.ShowFilter, func() {
+							switchRow(sideProjectFilter[lang], p.ShowFilter, func() {
 								updatePref(func(next *client.SidebarPrefs) { next.ShowFilter = !next.ShowFilter })
 							})
-							desktopPopoverSwitchRow(sideCompact[lang], !p.Expanded, func() {
+							switchRow(sideCompact[lang], !p.Expanded, func() {
 								updatePref(func(next *client.SidebarPrefs) { next.Expanded = !next.Expanded })
 							})
 							if !p.Recent {
-								desktopPopoverSwitchRow(sideArchived[lang], p.ShowArchived, func() {
+								switchRow(sideArchived[lang], p.ShowArchived, func() {
 									updatePref(func(next *client.SidebarPrefs) { next.ShowArchived = !next.ShowArchived })
 								})
-								desktopPopoverSwitchRow(sideEmptyProjects[lang], p.ShowEmpty, func() {
+								switchRow(sideEmptyProjects[lang], p.ShowEmpty, func() {
 									updatePref(func(next *client.SidebarPrefs) { next.ShowEmpty = !next.ShowEmpty })
 								})
-								desktopPopoverSwitchRow(sideKeepActiveChatsVisible[lang], !p.HideActive, func() {
+								switchRow(sideKeepActiveChatsVisible[lang], !p.HideActive, func() {
 									updatePref(func(next *client.SidebarPrefs) { next.HideActive = !next.HideActive })
 								})
 							}
@@ -307,19 +255,19 @@ func (a *App) sidebarControls() {
 							s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 						).Children(func() {
 							if p.Recent {
-								desktopPopoverActionRow(sideActivitySettings[lang], icSettings, func() {
+								actionRow(sideActivitySettings[lang], icSettings, func() {
 									runAction(func() { a.visitSettings(settingsSecActivity) })
 								})
 							}
-							desktopPopoverActionRow(sideAddProject[lang], icFolderPlus, func() {
+							actionRow(sideAddProject[lang], icFolderPlus, func() {
 								runAction(func() { a.openProjectPicker("", true, false) })
 							})
 							if !p.Recent {
-								desktopPopoverActionRow(sideCreateSection[lang], icPlus, func() {
+								actionRow(sideCreateSection[lang], icPlus, func() {
 									runAction(a.createSidebarSection)
 								})
 							}
-							desktopPopoverActionRow(sideMarkAllRead[lang], icCheckAll, func() {
+							actionRow(sideMarkAllRead[lang], icCheckAll, func() {
 								runAction(a.markAllSessionsRead)
 							})
 						})
@@ -332,13 +280,7 @@ func (a *App) sidebarControls() {
 					renderBody()
 					return
 				}
-				myui.ScrollView().Scrollbars(false).Style(
-					s.Width(s.Fill),
-					s.Dynamic(func() s.Attr {
-						h := a.ctx.Size().Get().Height
-						return s.MaxHeight(max(180, h-72))
-					}),
-				).Children(renderBody)
+				myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill)).Children(renderBody)
 			})
 		}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 4})
 	})
@@ -369,26 +311,6 @@ func (a *App) resetMobileSidebarFilters() {
 		}
 	}
 	a.saveSidebar(next)
-}
-
-func mobileSheetSwitchVisual(on bool) {
-	trackBg := colSurfaceSubtle
-	trackBorder := colHairlineFirm
-	thumbBg := colSurfaceRaised
-	justify := s.Start
-	if on {
-		trackBg = colPrimaryBg
-		trackBorder = colPrimaryBg
-		thumbBg = colPrimaryInk
-		justify = s.End
-	}
-	myui.Row().Style(
-		s.Width(36), s.Height(20), s.Radius(10), s.Padding(2),
-		s.Align(s.Center), s.Justify(justify), s.NoShrink(true),
-		s.Background(trackBg), s.BorderWidth(1), s.BorderColor(trackBorder),
-	).Children(func() {
-		myui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(thumbBg))
-	})
 }
 
 func mobileSheetOptionRow(label string, leading *myui.SVG, disabled bool, trailing func(), onClick func()) {
@@ -484,7 +406,7 @@ func (a *App) mobileViewOptionsSheet() {
 
 							// Show archived
 							mobileSheetOptionRow(sideArchived[lang], nil, p.Recent, func() {
-								mobileSheetSwitchVisual(p.Recent || p.ShowArchived)
+								switchVisual(p.Recent || p.ShowArchived, 36, 20)
 							}, func() {
 								next := a.sidebarPrefs.Peek()
 								next.ShowArchived = !next.ShowArchived
@@ -627,7 +549,7 @@ func (a *App) mobileViewOptionsSheet() {
 
 							// Empty projects
 							mobileSheetOptionRow(sideEmptyProjects[lang], nil, p.Recent, func() {
-								mobileSheetSwitchVisual(p.ShowEmpty)
+								switchVisual(p.ShowEmpty, 36, 20)
 							}, func() {
 								next := a.sidebarPrefs.Peek()
 								next.ShowEmpty = !next.ShowEmpty

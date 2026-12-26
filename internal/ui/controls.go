@@ -309,9 +309,35 @@ func segmentedTrack(fill bool, children func()) {
 	myui.Row().Style(st).Children(children)
 }
 
+func switchVisual(on bool, w, h float32) {
+	trackBg := colSurfaceSubtle
+	trackBorder := colHairlineFirm
+	thumbBg := colSurfaceRaised
+	justify := s.Start
+	if on {
+		trackBg = colPrimaryBg
+		trackBorder = colPrimaryBg
+		thumbBg = colPrimaryInk
+		justify = s.End
+	}
+	thumb := h - 6
+	myui.Row().Style(
+		s.Width(w), s.Height(h), s.Radius(h/2), s.Padding(2),
+		s.Align(s.Center), s.Justify(justify), s.NoShrink(true),
+		s.Background(trackBg), s.BorderWidth(1), s.BorderColor(trackBorder),
+		colorMotion(),
+	).Children(func() {
+		myui.Box().Style(s.Width(thumb), s.Height(thumb), s.Radius(thumb/2), s.Background(thumbBg))
+	})
+}
+
 func segmentedChoice(label string, active, fill bool, onClick func()) {
+	segmentedChoicePad(label, active, fill, 10, onClick)
+}
+
+func segmentedChoicePad(label string, active, fill bool, padX float32, onClick func()) {
 	st := s.Of(
-		s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+		s.Height(22), s.Padding(0, padX), s.Radius(rheaRadiusControl-2),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		colorMotion(),

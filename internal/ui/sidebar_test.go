@@ -5034,6 +5034,10 @@ func TestDesktopViewOptionsPopoverActivityAndContinuousToggles(t *testing.T) {
 		{sideCompact[LangZH], func(p client.SidebarPrefs) bool { return p.Expanded }},
 	}
 	for _, tc := range toggles {
+		before := tt.Checked(tc.label)
+		if !before {
+			t.Fatalf("expected %q switch to expose Checked=true before toggle", tc.label)
+		}
 		if err := tt.Click(tc.label); err != nil {
 			t.Fatalf("toggle %q: %v", tc.label, err)
 		}
@@ -5043,6 +5047,9 @@ func TestDesktopViewOptionsPopoverActivityAndContinuousToggles(t *testing.T) {
 		}
 		if !tc.check(a.sidebarPrefs.Peek()) {
 			t.Fatalf("expected sidebarPrefs to update after toggling %q", tc.label)
+		}
+		if tt.Checked(tc.label) {
+			t.Fatalf("expected %q switch to expose Checked=false after toggle", tc.label)
 		}
 	}
 
@@ -5171,12 +5178,18 @@ func TestDesktopViewOptionsPopoverGroupedModeAndKeyboardHierarchy(t *testing.T) 
 	}
 
 	// Disabling By device hides the hierarchy order toggle.
+	if !tt.Checked(sideByDevice[LangEN]) {
+		t.Fatal("expected By device check row to expose Checked=true before toggle")
+	}
 	if err := tt.Click(sideByDevice[LangEN]); err != nil {
 		t.Fatalf("toggle By device off: %v", err)
 	}
 	settleFrames(tt)
 	if !a.sidebarPrefs.Peek().HideDevice {
 		t.Fatal("expected HideDevice=true")
+	}
+	if tt.Checked(sideByDevice[LangEN]) {
+		t.Fatal("expected By device check row to expose Checked=false after toggle")
 	}
 	if tt.HasText(sideOrderDeviceFirst[LangEN]) || tt.HasText(sideOrderProjectFirst[LangEN]) {
 		t.Fatal("expected hierarchy order button to hide when only one grouping level is active")
@@ -5288,7 +5301,11 @@ func TestDesktopViewOptionsPopoverOneShotActionsAndGuards(t *testing.T) {
 	}
 
 	// 5. Constrained window height keeps popover scrollable within viewport bounds.
-	ttShort := newUITester(t, a.View, 1100, 500)
+	aShort := NewApp(mc, Options{Lang: LangEN})
+	pShort := aShort.sidebarPrefs.Peek()
+	pShort.Recent = false
+	aShort.sidebarPrefs.Set(pShort)
+	ttShort := newUITester(t, aShort.View, 1100, 500)
 	defer ttShort.Close()
 	settleFrames(ttShort)
 	if err := ttShort.Click(sideSidebarViewOptions[LangEN]); err != nil {
@@ -5296,7 +5313,7 @@ func TestDesktopViewOptionsPopoverOneShotActionsAndGuards(t *testing.T) {
 	}
 	ttShort.Advance(200 * time.Millisecond)
 	settleFrames(ttShort)
-	if !a.desktopViewOptions.Peek() {
+	if !aShort.desktopViewOptions.Peek() {
 		t.Fatal("expected popover to open on constrained window height")
 	}
 	if !ttShort.HasText(sideSort[LangEN]) {
