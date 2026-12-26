@@ -965,7 +965,7 @@ func (p *workspacePanel) tabStrip() {
 								}
 								return s.Of(
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-									s.Height(chipH), s.Padding(0, 6, 0, 9), s.Radius(rheaRadiusControl),
+									s.Height(chipH), s.Padding(0, 2, 0, 9), s.Radius(rheaRadiusControl),
 									s.MaxWidth(168), s.NoShrink(true),
 									s.Background(bg), s.Pressed(s.Background(colBarPressed)),
 								)
@@ -1028,23 +1028,23 @@ func (p *workspacePanel) tabStrip() {
 										}))
 									})
 								closeFocused := myui.NewSignal(false)
-								focusableButton(p.tr("关闭标签页", "Close tab"), func() { p.closeTab(tab.id) }).
-									OnFocus(closeFocused.Set).
-									Style(hoverFadeMotion(), s.Dynamic(func() s.Attr {
-										op := float32(0)
-										if hovered.Get() || closeFocused.Get() || (isActive() && ctx.Preferences().NoHover) {
-											op = 1
-										}
-										return s.Of(
-											s.Width(18), s.Height(18), s.Radius(rheaRadiusKeycap),
-											s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-											s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-											s.Opacity(op),
-										)
-									})).
-									Children(func() {
+								hitTarget(p.tr("关闭标签页", "Close tab"), func() { p.closeTab(tab.id) }, func() {
+									myui.Row().Style(
+										s.Width(18), s.Height(18), s.Radius(rheaRadiusKeycap),
+										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+									).Children(func() {
 										glyph(icClose, 10, colTextSecondary)
 									})
+								}).OnFocus(closeFocused.Set).Style(
+									s.Width(minTargetSize), s.Height(minTargetSize),
+									hoverFadeMotion(),
+									s.Opacity(func() float32 {
+										if hovered.Get() || closeFocused.Get() || (isActive() && ctx.Preferences().NoHover) {
+											return 1
+										}
+										return 0
+									}),
+								)
 							})
 						}
 					})

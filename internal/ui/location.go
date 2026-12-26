@@ -291,13 +291,17 @@ func (a *App) locationTrigger(showLabels func() bool) {
 	})
 }
 
-// suppressAutoFocusRing prevents a popover's AutoFocus text field from leaving
-// a keyboard focus ring on a pointer-clicked trigger when MyGo's popLayer restores
-// focus on close. Callers must not attach another OnFocus handler to trigger because
-// MyGo's Element.OnFocus replaces previous handlers.
+// suppressAutoFocusRing prevents a popover's AutoFocus text field from flashing
+// a keyboard focus ring on a pointer-clicked trigger when dismissed by pointer
+// (e.g. clicking outside). Once closed, FocusRing(true) is restored and keyboard
+// Escape dismissal reveals the focus ring on the trigger (WCAG 2.4.7).
+// Callers must not attach another OnFocus handler to trigger because MyGo's
+// Element.OnFocus replaces previous handlers.
 // Follow-up: upstream MyGo popLayer should restore the trigger's pre-open focusVisible.
 func suppressAutoFocusRing(trigger myui.Element, open *myui.Signal[bool]) func() {
 	ctx := myui.Current()
+	// Prime held-key tracking so KeyDown(KeyEscape) observes Escape dismissals.
+	myui.Untrack(ctx.KeysDown)
 	hidden := false
 	mounted := true
 	var cancel func()
@@ -322,15 +326,21 @@ func suppressAutoFocusRing(trigger myui.Element, open *myui.Signal[bool]) func()
 			restore()
 		}
 	})
-	myui.Watch(open.Get, func(isOpen, _ bool) {
+	myui.Watch(open.Get, func(isOpen, prev bool) {
 		stop()
-		if !isOpen && hidden {
-			cancel = ctx.After(0, func() {
-				cancel = nil
-				if mounted && !open.Peek() && !trigger.Focused() {
-					restore()
-				}
-			})
+		if !isOpen && prev {
+			escaped := myui.Untrack(func() bool { return ctx.KeyDown(myui.KeyEscape) })
+			if hidden || escaped {
+				cancel = ctx.After(0, func() {
+					cancel = nil
+					if mounted && !open.Peek() {
+						restore()
+						if escaped {
+							trigger.Focus(myui.FocusOptions{FocusVisible: true, PreventScroll: true})
+						}
+					}
+				})
+			}
 		}
 	})
 	return func() {

@@ -526,7 +526,7 @@ func syncPreviewHighlight(ctx *myui.Context, fs *panelFilesState, preview *edito
 	preview.LineBackgrounds = []editor.LineBackground{{
 		First: first,
 		Last:  last,
-		Color: colFindCurrentBg,
+		Color: colPreviewLineHighlight,
 	}}
 	preview.Refresh()
 	if !hl.started {
@@ -1253,8 +1253,7 @@ func (p *workspacePanel) filesView() {
 						btn := compactTextButton(label, func() {
 							loadDir(target)
 						},
-							s.Padding(3, 6),
-							s.When(shrinkable, s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip)),
+							s.When(shrinkable, s.Shrink(1), s.Overflow(s.Clip)),
 							s.When(!shrinkable, s.NoShrink(true)),
 						)
 						btn.Children(func() {

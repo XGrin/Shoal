@@ -342,16 +342,17 @@ func (a *App) setupToastViewport() {
 		if t.Action != "" {
 			t.ActionButton().Style(
 				s.Padding(4, 9), s.Radius(rheaRadiusControl),
-				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			).Children(func() {
 				myui.Text(t.Action).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
 			})
 		}
 		t.CloseButton().Label("Dismiss notice").Style(
-			s.Width(22), s.Height(22), s.Radius(rheaRadiusKeycap),
+			s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(rheaRadiusKeycap),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Children(func() {
 			glyph(icClose, 11.5, colTextTertiary)
 		})
@@ -450,7 +451,7 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 				isOpen := func() bool { return a.focusedConversation().find.open.Get() }
 				iconBtn(icSearch, func() string { return findTitleCopy[a.lang.Get()] }, func() {
 					a.focusedConversationPeek().openFindBar()
-				}).Style(s.When(isOpen, s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colHairlineFirm)))
+				}).Style(s.When(isOpen, s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colControlBorder)))
 			})
 			if mode == layoutDesktop {
 				myui.Show(func() bool { return !a.settingsOpen.Get() }, func() {
@@ -826,7 +827,7 @@ func (a *App) framedSurface(content func()) {
 
 func (a *App) mobileBackButton() {
 	mobileIconBtn(icChevLeft, func() string { return a.str().Back }, func() { a.router.Back() }).Style(
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.Shadow(colTabShadow),
 	)
 }
@@ -895,7 +896,7 @@ func (a *App) mobileLayout() {
 
 					mobileIconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 						a.mobileInspector.Set(true)
-					}).Style(s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colTabShadow))
+					}).Style(s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder), s.Shadow(colTabShadow))
 				})
 				a.transcriptPane(layoutMobile)
 			})

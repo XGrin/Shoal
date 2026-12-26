@@ -10,6 +10,7 @@ import (
 
 const (
 	pickerRowHeight      = 32
+	minTargetSize        = 24
 	compactControl       = 24
 	toolbarControl       = 28
 	mobileTouchTarget    = 44
@@ -296,10 +297,37 @@ func rheaKbd(label string, inverted bool) {
 	})
 }
 
+// hitTarget wraps a compact visual element inside a centered interactive
+// container of at least minTargetSize×minTargetSize (24×24 DIP) to satisfy
+// WCAG 2.2 SC 2.5.8 Target Size (Minimum) without enlarging visual chrome.
+// Accessibility role, label, focusability, and hover/pressed feedback stay on
+// the outer container so assistive tech and pointer hit-testing cover the full
+// 24×24 DIP region.
+func hitTarget(label any, onClick func(), visual func()) myui.Element {
+	el := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+		s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)),
+		s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).OnClick(onClick)
+	switch v := label.(type) {
+	case string:
+		el.Label(v)
+	case func() string:
+		el.Label(v)
+	}
+	if visual != nil {
+		el.Children(visual)
+	}
+	return el
+}
+
 func segmentedTabsTrack() s.Attr {
 	return s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-		s.Height(30), s.Padding(3), s.Radius(rheaRadiusField),
+		s.Height(30), s.Padding(2), s.Radius(rheaRadiusField),
 		s.Background(colTabTrack), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
 	)
 }
@@ -330,13 +358,13 @@ func choiceState[V myui.BoolValue](el myui.Element, role myui.AccessRole, active
 
 func segmentedChoiceWithRole(label string, active, fill bool, role myui.AccessRole, onClick func()) {
 	st := s.Of(
-		s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+		s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		colorMotion(),
 	)
 	if fill {
-		st = s.Of(st, s.Grow(1), s.MinWidth(0))
+		st = s.Of(st, s.Grow(1))
 	} else {
 		st = s.Of(st, s.NoShrink(true))
 	}
@@ -387,14 +415,14 @@ func segmentedTabWithRole(label func() string, active func() bool, role myui.Acc
 	el := choiceState(myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
-				s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+				s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colTabActive), s.Shadow(colTabShadow),
 				s.Cursor(s.CursorPointer), s.NoShrink(true),
 			)
 		}
 		return s.Of(
-			s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+			s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
@@ -472,10 +500,13 @@ func focusableButton(label string, onClick func()) myui.Element {
 }
 
 // compactTextButton creates a compact Rhea-styled focusable button (e.g. breadcrumbs
-// and inline queue actions) with consistent keycap radius and hover/pressed feedback.
+// and inline queue actions) with consistent keycap radius, 24 DIP minimum target size,
+// and hover/pressed feedback.
 func compactTextButton(label string, onClick func(), attrs ...s.Attr) myui.Element {
 	btn := focusableButton(label, onClick).Style(
-		s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+		s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)),
 	)
@@ -485,25 +516,33 @@ func compactTextButton(label string, onClick func(), attrs ...s.Attr) myui.Eleme
 	return btn
 }
 
-// tristateCheckbox renders a focusable 15x15 square checkbox exposing RoleCheckBox,
-// Checked, AccessMixed, and an optional localized mixed-state description.
+// tristateCheckbox renders a focusable 15x15 square checkbox centered inside a
+// 24x24 DIP hit target exposing RoleCheckBox, Checked, AccessMixed, and an
+// optional localized mixed-state description.
 func tristateCheckbox(checked, mixed bool, label, mixedDesc string, onClick func()) myui.Element {
 	box := myui.Row().Style(
-		s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
-		s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colHairlineFirm)),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(minTargetSize), s.Height(minTargetSize),
+		s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleCheckBox).Checked(checked).AccessMixed(mixed).Label(label).OnClick(onClick)
 	if mixed && mixedDesc != "" {
 		box.Description(mixedDesc)
 	}
 	box.Children(func() {
-		if checked {
-			glyph(icCheck, 10, colPrimaryInk)
-		} else if mixed {
-			glyph(icMinus, 10, colPrimaryInk)
-		}
+		myui.Row().Style(
+			s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
+			s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colControlBorder)),
+		).Children(func() {
+			if checked {
+				glyph(icCheck, 10, colPrimaryInk)
+			} else if mixed {
+				glyph(icMinus, 10, colPrimaryInk)
+			}
+		})
 	})
 	return box
 }
@@ -620,7 +659,7 @@ func horizontalResizeDivider(cfg horizontalResizeDividerConfig) {
 }
 
 func formField() s.Attr {
-	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.FontSize(13))
+	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.FontSize(13))
 }
 
 func clearSearch(query *myui.Signal[string], lang Lang) {
@@ -630,7 +669,7 @@ func clearSearch(query *myui.Signal[string], lang Lang) {
 }
 
 func (a *App) settingsSearchField(query *myui.Signal[string], label func() string, width s.Attr) {
-	myui.Row().Style(width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() {
+	myui.Row().Style(width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder)).Children(func() {
 		glyph(icSearch, 14, colTextTertiary)
 		myui.TextInputBase(query).Placeholder(label).Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0), s.FontSize(13))
 		clearSearch(query, a.lang.Peek())

@@ -304,7 +304,7 @@ func gitCheckboxGlyph(checked, mixed bool) {
 		s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
-		s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colHairlineFirm)),
+		s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colControlBorder)),
 	).Children(func() {
 		if checked {
 			glyph(icCheck, 10, colPrimaryInk)
@@ -314,7 +314,7 @@ func gitCheckboxGlyph(checked, mixed bool) {
 	})
 }
 
-// gitCheckbox renders a focusable 15x15 tri-state checkbox for staging/unstaging files.
+// gitCheckbox renders a focusable 15x15 tri-state checkbox centered inside a 24x24 DIP hit target.
 func gitCheckbox(checked, mixed bool, label string, lang Lang, onClick func()) {
 	tristateCheckbox(checked, mixed, label, checkboxMixedDesc[lang], onClick)
 }
@@ -1892,7 +1892,7 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 								}
 								f := fileChange.Get()
 								if f.Status == "U" {
-									myui.Box().Style(s.Width(15))
+									myui.Box().Style(s.Width(minTargetSize), s.NoShrink(true))
 									return
 								}
 								label := p.tr("暂存", "Stage")
@@ -1926,14 +1926,15 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 								}
 								return hovered.Get() || (open.Get() && (cardExpanded() || p.ctx.Preferences().NoHover))
 							}, func() {
-								myui.Row().Style(
-									s.Height(20), s.Width(20), s.Align(s.Center), s.Justify(s.Center),
-									s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-								).Focusable().Role(myui.RoleButton).Label(p.tr("放弃更改", "Discard changes") + " " + filePath).OnClick(func() {
+								hitTarget(p.tr("放弃更改", "Discard changes")+" "+filePath, func() {
 									onDiscard(fileChange.Peek())
-								}).Children(func() {
-									glyph(icDiscard, 13, colBarInk)
-								})
+								}, func() {
+									myui.Row().Style(
+										s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+									).Children(func() {
+										glyph(icDiscard, 13, colBarInk)
+									})
+								}).Style(s.Width(minTargetSize), s.Height(minTargetSize), s.Hover(s.Background(colBarPressed)))
 							})
 							if !wide {
 								glyph(icChevDown, 12, colTextSecondary).Style(s.When(open.Get, s.Rotate(180)), chatMotion)

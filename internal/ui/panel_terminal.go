@@ -112,6 +112,30 @@ func (a *App) syncOpenTerminalsFont(p client.AppPrefs) {
 	}
 }
 
+func panelTerminalOptions(dir string, hosted bool, p client.AppPrefs) terminal.Options {
+	copyOnSelect := terminal.CopyOnSelectNone
+	if p.TerminalCopySelect {
+		copyOnSelect = terminal.CopyOnSelectClipboard
+	}
+	// A hosted shell gets no prompt markers from the Engine, so its prompt is not
+	// cleared on resize the way a local zsh's is.
+	// The view says itself how a hosted terminal ended, with its code or the connection's
+	// loss, and offers to reopen it: the terminal's own dim line would say it a second time.
+	return terminal.Options{
+		Dir:              dir,
+		ShellIntegration: !hosted,
+		Font:             terminalFontForPrefs(p),
+		Theme:            shoalTerminalLightTheme(),
+		DarkTheme:        shoalTerminalDarkTheme(),
+		Padding:          terminal.Padding{X: 12, Y: 10},
+		PaddingColor:     terminal.PaddingExtend,
+		MinimumContrast:  4.5,
+		CopyOnSelect:     copyOnSelect,
+		OptionAsAlt:      p.TerminalOptionAlt,
+		NoExitMessage:    hosted,
+	}
+}
+
 // start shows the conversation's terminal: a shell this machine runs for a conversation on
 // it, or one its Engine hosts. The one to run is the tab's: hosted is set for a conversation
 // whose Agent runs elsewhere, which on the phone is every conversation.
@@ -134,57 +158,35 @@ func (t *panelTerminal) start(a *App, tab *panelTab) {
 	t.errText.Set("")
 	t.conn = nil
 	p := a.shellApp().appPrefs.Peek()
-	copyOnSelect := terminal.CopyOnSelectNone
-	if p.TerminalCopySelect {
-		copyOnSelect = terminal.CopyOnSelectClipboard
-	}
-	// A hosted shell gets no prompt markers from the Engine, so its prompt is not
-	// cleared on resize the way a local zsh's is.
-	opts := terminal.Options{
-		Dir:              t.dir,
-		ShellIntegration: tab.hosted == nil,
-		Font:             terminalFontForPrefs(p),
-		Theme:            shoalTerminalLightTheme(),
-		DarkTheme:        shoalTerminalDarkTheme(),
-		Padding:          terminal.Padding{X: 12, Y: 10},
-		PaddingColor:     terminal.PaddingExtend,
-		MinimumContrast:  3.0,
-		CopyOnSelect:     copyOnSelect,
-		OptionAsAlt:      p.TerminalOptionAlt,
-		OnTitle: func(title string) {
-			title = strings.TrimSpace(title)
-			if title == "" || tab == nil {
+	opts := panelTerminalOptions(t.dir, tab.hosted != nil, p)
+	opts.OnTitle = func(title string) {
+		title = strings.TrimSpace(title)
+		if title == "" || tab == nil {
+			return
+		}
+		a.postUI(func() {
+			if t.instanceSeq != mySeq {
 				return
 			}
-			a.postUI(func() {
-				if t.instanceSeq != mySeq {
-					return
-				}
-				tab.title.Set(title)
-			})
-		},
-		OnExit: func(code int) {
-			a.postUI(func() {
-				if t.instanceSeq != mySeq {
-					return
-				}
-				// A hosted terminal ends by the Engine's word: the shell's code, or the
-				// connection's loss, which is no exit of the shell.
-				if t.conn != nil {
-					err := t.conn.Err()
-					t.overrun.Set(errors.Is(err, client.ErrTerminalOverrun))
-					t.dropped.Set(err != nil && !errors.Is(err, client.ErrTerminalOverrun))
-					code = t.conn.ExitCode()
-				}
-				t.exitCode.Set(code)
-				t.exited.Set(true)
-			})
-		},
+			tab.title.Set(title)
+		})
 	}
-	// The view says itself how a hosted terminal ended, with its code or the connection's
-	// loss, and offers to reopen it: the terminal's own dim line would say it a second time.
-	if tab.hosted != nil {
-		opts.NoExitMessage = true
+	opts.OnExit = func(code int) {
+		a.postUI(func() {
+			if t.instanceSeq != mySeq {
+				return
+			}
+			// A hosted terminal ends by the Engine's word: the shell's code, or the
+			// connection's loss, which is no exit of the shell.
+			if t.conn != nil {
+				err := t.conn.Err()
+				t.overrun.Set(errors.Is(err, client.ErrTerminalOverrun))
+				t.dropped.Set(err != nil && !errors.Is(err, client.ErrTerminalOverrun))
+				code = t.conn.ExitCode()
+			}
+			t.exitCode.Set(code)
+			t.exited.Set(true)
+		})
 	}
 	// Enter is the shell host's: Windows ConPTY + PowerShell (PSReadLine) submits a line on
 	// CR and takes LF as a newline in it; a shell elsewhere takes LF.
