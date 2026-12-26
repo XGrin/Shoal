@@ -1,6 +1,6 @@
-# Shoal Rhea 设计规范
+# Shoal 设计规范（Linear × macOS 原生质感）
 
-> **视觉基准**：[shadcn/ui Rhea](https://ui.shadcn.com/docs/changelog/2026-05-rhea) · Neutral 配色体系、柔和圆角、紧凑间距与高信息密度。\
+> **视觉基准**：Shoal Linear × macOS 原生质感（基于 [shadcn/ui Rhea](https://ui.shadcn.com/docs/changelog/2026-05-rhea) Neutral 配色体系调校）· 清晰表面层级、利落紧凑圆角、克制字重与统一四档按钮原语。\
 > **技术栈**：Go + MyGo Native UI（`github.com/egoist/mygo v1.0.0-beta.13`）。\
 > **适用范围**：Shoal 全量原生界面（桌面端、平板端、手机端）。
 
@@ -34,17 +34,21 @@
 
 ---
 
-## 2. Rhea 视觉原则与原生映射
+## 2. Linear × macOS 视觉原则与原生映射
 
-1. **双层柔和画布（Sidebar-Inset Hierarchy）**：
-   - 窗口外壳、标题栏、左侧会话侧边栏及桌面/平板设置左侧导航栏直接位于柔和中性底色 `colShellBg` 上，保持通透。
-   - 主对话区、右侧工作区面板及设置内容区通过 `framedSurface` 以 `16 DIP` 圆角内嵌画布 `colCanvasBg` 浮于外壳之上，配 `1px` 极细边环（`colHairline`）与轻投影（`colPaneShadow`）。
-2. **中性色克制与清晰对比（Official Neutral Light / Dark）**：
-   - 亮色模式：纯白画布 `#ffffff` 配微暖中性外壳 `#f5f5f6` 与 `#f4f4f5` 柔灰填充，主文本 `#0a0a0a`（对比度 > 19:1）。
-   - 暗色模式：深炭黑画布 `#0a0a0a` 配 `#171717` 外壳/卡片与 `#262626` 次级填充，主文本 `#fafafa`（对比度 > 19:1）。
-   - 保留 Shoal 语义色：工作态旋转指示器固定为 Shoal 蓝（`#2563eb` / `#6aa6ff`，满足 WCAG >= 3:1 非文本对比度）；语义色（成功/警告/危险）仅用于状态点、风险徽章、Diff 统计和破坏性操作。
-3. **紧凑控件密度与跨端触控尺度**：
-   - 桌面控件遵循 Rhea 紧凑高度（`24 / 28 / 30 / 32 DIP`）与统一圆角阶梯（`6 / 10 / 12 / 14 / 16 / 20 DIP`）。
+1. **四层中性表面深度（Shell → Subtle Canvas → Main Canvas → Elevated Surface）**：
+   - 窗口外壳、标题栏、左侧会话侧边栏及桌面/平板设置左侧导航栏落于外壳层 `colShellBg`（亮色 `#f5f5f7` / 暗色 `#101012`）。
+   - 底部提交 Dock、表单凹槽、空态图标底与轻量状态条落于柔和子画布 `colCanvasSubtle`（亮色 `#fafafa` / 暗色 `#121214`），与主画布形成克制分隔。
+   - 主对话区、右侧工作区面板及设置内容区通过 `framedSurface` 以 `14 DIP` 圆角内嵌画布 `colCanvasBg`（亮色 `#ffffff` / 暗色 `#161618`）浮于外壳之上，配 `1px` 极细边环（`colHairline`）与轻投影（`colPaneShadow`）。
+   - 分组卡片（`groupCard`）、浮层菜单与模态弹窗落于抬升表面 `colSurfaceRaised`（亮色 `#ffffff` / 暗色 `#1d1d20`），通过细边环与轻投影（`colCardShadow` / `colMenuShadow`）呈现原生层次。
+2. **中性色克制、字重分层与清晰对比**：
+   - 常规正文与标签优先 `Regular` 字重，仅主标题、当前分支、关键数字与主按钮使用 `Medium` / `Semibold`，避免全屏粗体造成视觉噪音。
+   - 主文本 `#0a0a0a` / `#fafafa` 与画布对比度保持远高于 WCAG AA；保留 Shoal 语义色：工作态旋转指示器固定为 Shoal 蓝（`#2563eb` / `#6aa6ff`，满足 WCAG >= 3:1 非文本对比度）；语义色（成功/警告/危险）仅用于状态点、风险徽章、Diff 统计和破坏性操作。
+3. **四档按钮语义与单主按钮约束**：
+   - 全站交互按钮统一收口至 `internal/ui/controls.go` 的四档原语：**Ghost**（透明无边框，悬停浮出轻底，用于工具栏与轻量行内动作）、**Elevated Secondary**（白底/暗色微抬升 + 细边 + 微投影，作为全站最主要的常规操作按钮）、**Primary**（深炭黑 `#18181b` / 亮灰白 `#f4f4f5` 实心，内置独立禁用态 `colPrimaryDisabledBg`/`colPrimaryDisabledInk`）、**Destructive**（克制的柔和危险洗底 + 细红边 + 危险文字）。
+   - **同一视口最多出现 1 个实心 Primary 按钮**，仅用于当前唯一可执行的核心确认动作（如发送、提交、保存、新建确认）；其余操作统一降级为 Elevated Secondary 或 Ghost。
+4. **利落圆角阶梯与跨端触控尺度**：
+   - 桌面控件遵循紧凑高度（`24 / 28 / 30 / 32 DIP`）与收紧后的圆角阶梯（`5 / 7 / 9 / 12 / 14 / 16 DIP`）。
    - 手机与紧凑触控场景通过 `pickerDimension(desktop, touch)` 保证列表项与关键触发器达到 `44–48 DIP` 最小点击高度，并结合 `ctx.SafeArea()` 处理顶部刘海、底部指示条与软键盘避让。
 
 ---
@@ -55,41 +59,48 @@
 
 | Token | 语义 | Light | Dark | 用途 |
 | --- | --- | --- | --- | --- |
-| `colShellBg` | `--sidebar` | `#f5f5f6` | `#171717` | 窗口外壳、标题栏、左侧会话栏与设置导航栏 |
-| `colCanvasBg` | `--background` | `#ffffff` | `#0a0a0a` | 内嵌主对话画布、右侧工作区画布、设置内容区、移动端页底 |
-| `colSurfaceRaised` | `--card` / `--popover` | `#ffffff` | `#171717` | 分组卡片、输入框、审批卡、搜索面板、浮层菜单与 Sheet |
-| `colSurfaceSubtle` | `--muted` / `--secondary` | `#f4f4f5` | `#262626` | 表单输入底、代码块、轻量图标底、空态徽标底 |
-| `colTabTrack` / `colTabActive` | 分段轨道 / 活动滑块 | `#f4f4f5` / `#ffffff` | `#1b1b1d` / `#2e2e32` | 设置外观/语言/配对/项目图标/检查器/Diff 分段控件 |
-| `colUserBubble` | 用户消息气泡 | `#f4f4f5` | `#262626` | 用户消息气泡、附件卡片 |
-| `colRowSelected` | `--sidebar-accent` | `#e9e9ec` | `#262626` | 侧栏、列表、菜单与标签选中态 |
-| `colRowHover` / `colBarHover` | 悬停态 | `rgba(10,10,10,0.045)` | `rgba(255,255,255,0.06)` | 列表行、工具栏按钮与分段未选项悬停 |
-| `colBarPressed` | 按下态 | `rgba(10,10,10,0.09)` | `rgba(255,255,255,0.11)` | 所有可点击行项与按钮的按压反馈 |
-| `Palette.Text` | `--foreground` | `#0a0a0a` | `#fafafa` | 主标题、正文与选中标签文字 |
-| `colTextSecondary` | `--muted-foreground` | `#525252` | `#a3a3a3` | 次级描述、元数据、未选中标签 |
-| `colTextTertiary` | 弱化文本 | `#737373` | `#737373` | 占位符、时间戳、分组标题 |
-| `colPrimaryBg` / `colPrimaryHover` | `--primary` | `#171717` / `#2e2e2e` | `#e5e5e5` / `#ffffff` | 主操作按钮（发送、允许、保存、添加） |
-| `colPrimaryInk` | `--primary-foreground` | `#fafafa` | `#171717` | 主按钮文字与图标 |
-| `colHairline` | `--border` | `rgba(10,10,10,0.08)` | `rgba(255,255,255,0.10)` | 分割线、卡片内线、画布边环 |
-| `colHairlineFirm` | `--input` / ring | `rgba(10,10,10,0.14)` | `rgba(255,255,255,0.16)` | 按钮描边、输入框、浮层与弹窗外环 |
-| `colFocusBorder` | `--ring` | `rgba(10,10,10,0.30)` | `rgba(255,255,255,0.34)` | 聚焦输入框边环 |
-| `Palette.Danger` / `colDangerWash` | `--destructive` | `#dc2626` / `9%` | `#ff6467` / `16%` | 错误、高风险审批、删除/移除 |
-| `Palette.Warning` / `colWarnWash` | 审批/警告 | `#b4690e` / `10%` | `#f5b942` / `15%` | 待审批、证书不匹配、中风险 |
-| `Palette.Success` / `colSuccessWash` | 成功/新增 | `#16a34a` / `10%` | `#34d399` / `15%` | 已连接、通过检查、Diff 新增 |
+| `colShellBg` | 外壳层 | `#f5f5f7` | `#101012` | 窗口外壳、标题栏、左侧会话栏与设置导航栏 |
+| `colCanvasSubtle` | 柔和子画布 | `#fafafa` | `#121214` | 底部 Dock、表单输入凹槽、空态图标底与轻量状态条 |
+| `colCanvasBg` | 主画布 | `#ffffff` | `#161618` | 内嵌主对话画布、右侧工作区画布、设置内容区、移动端页底 |
+| `colSurfaceRaised` | 抬升表面 | `#ffffff` | `#1d1d20` | 分组卡片、输入框卡片、审批卡、搜索面板、浮层菜单与 Sheet |
+| `colSurfaceSubtle` | 次级柔灰底 | `#f4f4f5` | `#262628` | 代码块、骨架屏、轻量徽章底 |
+| `colTabTrack` / `colTabActive` | 分段轨道 / 活动滑块 | `#f4f4f5` / `#ffffff` | `#141417` / `#2a2a2f` | 设置外观/语言/配对/项目图标/检查器/Diff 分段控件 |
+| `colUserBubble` | 用户消息气泡 | `#f4f4f5` | `#262628` | 用户消息气泡、附件卡片 |
+| `colRowSelected` | 选中行底 | `#e9e9ec` | `#26262a` | 侧栏、列表、菜单与标签选中态 |
+| `colRowHover` / `colBarHover` | 悬停态 | `rgba(10,10,14,0.05)` | `rgba(255,255,255,0.06)` | 列表行、Ghost 按钮与分段未选项悬停 |
+| `colBarPressed` | 按下态 | `rgba(10,10,14,0.09)` | `rgba(255,255,255,0.11)` | 可点击行项与 Ghost 按钮按压反馈 |
+| `Palette.Text` | 主文本 | `#0a0a0a` | `#fafafa` | 主标题、正文与选中标签文字 |
+| `colTextSecondary` | 次级文本 | `#525252` | `#a3a3a3` | 次级描述、元数据、未选中标签 |
+| `colTextTertiary` | 弱化文本 | `#636363` | `#969696` | 占位符、时间戳、分组标题（兼顾 WCAG AA 4.5:1） |
+| `colPrimaryBg` / `colPrimaryHover` | Primary 按钮底 | `#18181b` / `#27272a` | `#f4f4f5` / `#ffffff` | 单视口唯一核心主操作按钮 |
+| `colPrimaryInk` | Primary 按钮文字 | `#fafafa` | `#18181b` | 主按钮文字与图标 |
+| `colPrimaryDisabledBg` / `colPrimaryDisabledInk` | Primary 独立禁用态 | `#f4f4f5` / `#a1a1aa` | `#202024` / `#52525b` | 主按钮禁用态（不透明净色，替代半透明脏灰） |
+| `colPrimaryDisabledBorder` | Primary 禁用边环 | `rgba(10,10,14,0.08)` | `rgba(255,255,255,0.08)` | 主按钮禁用态极细边线 |
+| `colSecondaryBtnBg` / `colSecondaryBtnHover` | Secondary 按钮底 | `#ffffff` / `#f7f7f9` | `#222226` / `#2a2a2f` | 白底/暗色微投影常规操作按钮 |
+| `colSecondaryBtnBorder` | Secondary 边环 | `rgba(10,10,14,0.10)` | `rgba(255,255,255,0.10)` | 次级按钮细描边 |
+| `colHairline` | 装饰分割线 | `rgba(10,10,14,0.07)` | `rgba(255,255,255,0.08)` | 分割线、卡片内线、画布边环 |
+| `colHairlineFirm` | 强边环 | `rgba(10,10,14,0.11)` | `rgba(255,255,255,0.14)` | 浮层与弹窗外环 |
+| `colControlBorder` | 交互控件描边 | `rgba(10,10,14,0.46)` | `rgba(255,255,255,0.38)` | 输入框与复选框高对比度边界（>= 3:1） |
+| `colFocusBorder` | 聚焦边环 | `rgba(10,10,14,0.50)` | `rgba(255,255,255,0.42)` | 聚焦输入框边环 |
+| `Palette.Danger` / `colDangerWash` / `colDangerBorder` | Destructive 语义 | `#b91c1c` / `9%` / `24%` | `#ff8587` / `16%` / `28%` | 错误、高风险审批、克制的危险按钮 |
+| `Palette.Warning` / `colWarnWash` | 审批/警告 | `#8a4b08` / `10%` | `#f5b942` / `15%` | 待审批、证书不匹配、中风险 |
+| `Palette.Success` / `colSuccessWash` | 成功/新增 | `#116932` / `10%` | `#34d399` / `15%` | 已连接、通过检查、Diff 新增 |
 | `colSpinner` | Shoal 工作态蓝 | `#2563eb` | `#6aa6ff` | 运行中旋转指示器 |
-| `colAccentTint` | 品牌点缀 | `#6d4aff` | `#9375ff` | GitHub 链接、子代理计数、收藏星标 |
+| `colAccentTint` | 品牌点缀 | `#5b37f0` | `#a88fff` | GitHub 链接、子代理计数、收藏星标 |
 
 ### 3.2 圆角、尺寸与阴影 Token
 
 | Token | 数值（DIP） | 使用位置 |
 | --- | --- | --- |
-| `rheaRadiusKeycap` | `6` | 快捷键徽章（`rheaKbd`）、小标签、面包屑项、紧凑辅助图标按钮 |
-| `rheaRadiusControl` | `10` | 标准按钮、图标按钮、侧栏/设置/面板/选择器/移动端会话行、标签页项 |
-| `rheaRadiusField` | `12` | 表单输入框、分段控件轨道、代码/命令块、附件芯片、图片缩略图、活动卡片 |
-| `rheaRadiusPopover` | `14` | 分组卡片（`groupCard`）、下拉菜单、Popover、Toast、队列浮条、GitHub 摘要卡 |
-| `rheaRadiusPane` | `16` | 内嵌工作区画布（`framedSurface`）、对话框（`dialogSurface`）、搜索面板、附件预览窗 |
-| `rheaRadiusComposer` | `20` | 悬浮消息输入框卡片 |
+| `rheaRadiusKeycap` | `5` | 快捷键徽章（`rheaKbd`）、小标签、面包屑项、紧凑辅助图标按钮 |
+| `rheaRadiusControl` | `7` | 标准按钮、图标按钮、侧栏/设置/面板/选择器/移动端会话行、分段活动块 |
+| `rheaRadiusField` | `9` | 表单输入框、分段控件轨道、代码/命令块、附件芯片、状态微条 |
+| `rheaRadiusPopover` | `12` | 分组卡片（`groupCard`）、下拉菜单、Popover、Toast、队列浮条 |
+| `rheaRadiusPane` | `14` | 内嵌工作区画布（`framedSurface`）、对话框（`dialogSurface`）、搜索面板 |
+| `rheaRadiusComposer` | `16` | 悬浮消息输入框卡片 |
 | `compactControl` / `toolbarControl` / `pickerRowHeight` | `24 / 28 / 32` | 极紧凑按钮、标题栏/工具栏按钮、选择器与表单标准行高 |
 | `settingsRowHeight` / `settingsDetailHeight` | `48 / 56` | 设置页单行与带副标题行最小高度 |
+| `colSecondaryBtnShadow` / `colCardShadow` | `Y:1 Blur:2` | Elevated Secondary 按钮微投影、分组卡片轻浮影 |
 | `colPaneShadow` / `colTabShadow` | `Y:1 Blur:4` / `Y:1 Blur:2` | 内嵌画布轻浮影、分段活动滑块与移动端悬浮胶囊投影 |
 | `colComposerLift` / `colMenuShadow` | `Y:6 Blur:20` / `Y:12 Blur:32` | 输入框/审批浮卡投影、浮层菜单/弹窗/Toast 投影 |
 
@@ -97,12 +108,16 @@
 
 ## 4. 共享控件与状态规范（`internal/ui/controls.go`）
 
-- **画布与卡片**：`framedSurface`（`Radius(16)` 内嵌画布）、`groupCard`（`Radius(14)` 设置/历史分组卡片）、`menuSurface` / `pickerSurface`（`Radius(14)` 浮层菜单与选择器）、`dialogSurface`（`Radius(16)` 自适应模态对话框）。
-- **分段控件**：`segmentedTabsTrack` + `segmentedTab`（动态标签）、`segmentedTrack` + `segmentedChoice`（通用紧凑/撑满分段切换），统一复用 `colTabTrack`、`colTabActive`、`colTabShadow`。
-- **按钮与徽章**：`addButton`、`sizedActionBtn` / `actionButtonBase`、`destructiveButton`、`dangerActionBtn`、`quietActionPill`、`iconBtn` / `iconButtonBase`、`copyIconBtn`、`panelButton`、`rheaPillBadge`、`rheaKbd` / `keycapBadge`。
-- **输入与搜索**：`formField`、`settingsSearchField`、`embeddedSearch`、`clearSearch`。
+- **画布与卡片**：`framedSurface`（`Radius(14)` 内嵌画布）、`groupCard`（`Radius(12)` + `colCardShadow` 分组卡片）、`menuSurface` / `pickerSurface`（`Radius(12)` 浮层菜单与选择器）、`dialogSurface`（`Radius(14)` 自适应模态对话框）。
+- **分段控件**：`segmentedTabsTrack` + `segmentedTab`（动态标签）、`segmentedTrack` + `segmentedChoice`（通用紧凑/撑满分段切换），外轨 `Radius(9)` 配同心内块 `Radius(7)`，复用 `colTabTrack`、`colTabActive`、`colTabShadow`。
+- **四档统一按钮原语**：全部按钮统一由 `controls.go` 的 `buttonBase(tier, label, height, onClick)` 驱动（`buttonGhost` / `buttonSecondary` / `buttonPrimary` / `buttonDestructive`），既有调用入口统一收口于 `controls.go`：
+  - Ghost：`panelButton`、`iconBtn` / `iconButtonBase`、`copyIconBtn`、`compactTextButton`
+  - Elevated Secondary：`sizedActionBtn(..., false, ...)`、`quietActionPill(..., false, ...)`、`actionButtonBase(..., false, ...)`
+  - Primary：`sizedActionBtn(..., true, ...)`、`quietActionPill(..., true, ...)`、`addButton`（禁用时通过 `s.Disabled(s.Opacity(1), s.Background(colPrimaryDisabledBg), ...)` + 子节点 `s.Disabled(s.TextColor(colPrimaryDisabledInk))` 切换为独立净色禁用态）
+  - Destructive：`destructiveButton`、`dangerActionBtn`
+- **徽章与输入**：`rheaPillBadge`、`rheaWrappingPillBadge`、`rheaKbd` / `keycapBadge`、`formField`（`colCanvasSubtle` + `Radius(9)` + `colControlBorder` + `colFocusBorder`）、`settingsSearchField`、`embeddedSearch`、`clearSearch`。
 - **可达状态与交互反馈**：
-  - 所有交互控件区分 **悬停**（`colRowHover` / `colBarHover`）、**按下**（`colBarPressed` / `Opacity`）、**键盘焦点**（`FocusRingWidth: 2`）、**选中**（`colRowSelected` / `colTabActive`）和 **禁用**（`Opacity(0.45)` + `CursorDefault` + 拦截点击）。
+  - 所有交互控件区分 **悬停**、**按下**、**键盘焦点**（`FocusRingWidth: 2`）、**选中** 和 **禁用**（Primary 使用独立净色禁用 Token，其余档位使用清晰降权与 `CursorDefault` 并拦截点击）。
   - 加载态优先使用 `rheaSkeletonBar` 或 `loadingMessage` / `panelLoading`；空态统一复用 `emptyMessage` 并提供下一步动作；错误态明确说明原因并提供重试入口。
   - 无悬停触控设备通过 `ctx.Preferences().NoHover` 与 `pickerDimension` 保证关闭/删除/放弃等次级操作常驻可达。
 

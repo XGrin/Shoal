@@ -1698,17 +1698,26 @@ func (a *App) sendCircleButton() {
 		waiting := func() bool {
 			return creatingDraft() || a.checkingProjectTrust() || a.preparingLocation.Get() || a.activeRefilling() || a.messageSending(a.activeKey.Get())
 		}
-		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
-			op := float32(1)
-			if !canSend() && !waiting() {
-				op = 0.2
-			}
-			return s.Of(
-				s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
-				s.Opacity(op), s.Cursor(s.CursorPointer), s.NoShrink(true),
-			)
-		})).Focusable().Role(myui.RoleButton).
+		btn := myui.Row().Style(
+			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
+			s.BorderWidth(1), s.Cursor(s.CursorPointer), s.NoShrink(true), colorMotion(),
+			s.Dynamic(func() s.Attr {
+				if !canSend() && !waiting() {
+					return s.Of(
+						s.Background(colPrimaryDisabledBg),
+						s.BorderColor(colPrimaryDisabledBorder),
+						s.Disabled(s.Opacity(1), s.Cursor(s.CursorDefault)),
+					)
+				}
+				return s.Of(
+					s.Background(colPrimaryBg),
+					s.BorderColor(colPrimaryBg),
+					s.Hover(s.Background(colPrimaryHover), s.BorderColor(colPrimaryHover)),
+					s.Pressed(s.Opacity(0.82)),
+					s.Disabled(s.Opacity(1), s.Cursor(s.CursorDefault)),
+				)
+			}),
+		).Focusable().Role(myui.RoleButton).
 			Label(func() string { return a.str().Send }).
 			Disabled(func() bool { return !canSend() }).
 			OnClick(a.sendMessage)
@@ -1716,7 +1725,7 @@ func (a *App) sendCircleButton() {
 			myui.Show(waiting, func() {
 				sendSpinner()
 			}, func() {
-				glyph(icArrowUp, 14.5, colPrimaryInk)
+				glyph(icArrowUp, 14.5, colPrimaryInk).Style(s.Disabled(s.TextColor(colPrimaryDisabledInk)))
 			})
 		})
 	})

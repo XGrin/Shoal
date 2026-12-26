@@ -842,8 +842,8 @@ func (a *App) tabletLayout() {
 	})
 }
 
-// framedSurface wraps a major workbench pane in Rhea's soft 16px inset card
-// with a subtle 1px ring and elevation shadow over the outer neutral shell.
+// framedSurface wraps a major workbench pane in a crisp 14px inset card
+// with a subtle 1px hairline ring and elevation shadow over the outer shell.
 func (a *App) framedSurface(content func()) {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Radius(rheaRadiusPane), s.Overflow(s.Clip),
@@ -855,8 +855,8 @@ func (a *App) framedSurface(content func()) {
 
 func (a *App) mobileBackButton() {
 	mobileIconBtn(icChevLeft, func() string { return a.str().Back }, func() { a.router.Back() }).Style(
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
-		s.Shadow(colTabShadow),
+		s.Background(colSecondaryBtnBg), s.BorderWidth(1), s.BorderColor(colSecondaryBtnBorder),
+		s.Shadow(colSecondaryBtnShadow),
 	)
 }
 
