@@ -251,9 +251,6 @@ func (c *EngineClient) OpenTerminal(ctx context.Context, hostID, sessionID, cwd 
 		c.mu.Unlock()
 		return nil, ErrHostNotFound
 	}
-	if hc.termOpenSem == nil {
-		hc.termOpenSem = make(chan struct{}, 1)
-	}
 	rpc, ctl, openSem := hc.rpc, hc.termCtl, hc.termOpenSem
 	c.mu.Unlock()
 	if rpc == nil {

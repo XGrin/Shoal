@@ -286,13 +286,7 @@ func (t *panelTerminal) cancelOpen(msg string) {
 	if !t.opening.Peek() {
 		return
 	}
-	t.instanceSeq++
-	t.pending = nil
-	if t.openCancel != nil {
-		t.openCancel()
-		t.openCancel = nil
-	}
-	t.opening.Set(false)
+	t.close()
 	t.errText.Set(msg)
 }
 
