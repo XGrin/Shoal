@@ -650,6 +650,11 @@ func (a *App) desktopSidebar() {
 						}
 					})
 					myui.Dynamic(func() {
+						if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
+							renderSidebarJourneyMark(info)
+						}
+					})
+					myui.Dynamic(func() {
 						d := rowData.Get()
 						sess := d.session
 						lang := a.lang.Get()
@@ -1325,13 +1330,22 @@ func (a *App) mobileHomeView() {
 								// Line 2: crisp session title
 								myui.Text(title).Style(s.FontSize(15.5), s.FontWeight(s.Medium), s.MaxLines(1))
 
-								// Line 3: agent mark + git branch
+								// Line 3: agent mark + git branch + journey badge
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
 									agentMark(sess.Provider, 13)
-									if ws.Branch != "" {
-										glyph(icGitBranch, 12, colTextTertiary)
-										myui.Text(ws.Branch).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1))
+									branchLabel := sess.Branch
+									if branchLabel == "" {
+										branchLabel = ws.Branch
 									}
+									if branchLabel != "" {
+										glyph(icGitBranch, 12, colTextTertiary)
+										myui.Text(branchLabel).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+									}
+									myui.Dynamic(func() {
+										if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
+											renderSidebarJourneyMark(info)
+										}
+									})
 								})
 							})
 							if i < len(rows)-1 {

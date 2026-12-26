@@ -55,6 +55,8 @@ func (a *App) View() {
 
 	a.watchConversationDraft()
 	a.watchLinkedStatuses()
+	a.watchGitJourneySync()
+	a.watchSidebarJourneyProbes()
 	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
 		if prev && !open {
 			a.stopShortcutRecording()
@@ -416,6 +418,7 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				)
 				a.githubTitleLinks(sess, mode)
+				a.gitJourneyTitlePill(sess, mode)
 			})
 		})
 

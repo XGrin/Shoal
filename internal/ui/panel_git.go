@@ -431,13 +431,10 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				if g.commitDialogOpen.Peek() {
 					g.syncDialogSelection(&r)
 				}
-				p.state.branch.Set(r.Branch)
-				if scope == "working" {
-					p.state.branchFetched = true
-					p.state.dirtyCount.Set(len(r.Changes))
+				p.App.applyRepoStatusToSessionState(p.state, client.SessionKey{HostID: p.host, SessionID: p.parent}, &r, scope == "working")
+				if history == nil && p.hasRepositoryJourneyFeature() && !r.Detached && r.Branch != "" && r.Branch != r.DefaultBranch && r.GitHubOrigin != "" && r.BranchPR == nil && r.PRProbeState == "" && !p.state.prLoading.Peek() {
+					p.refreshJourneyPRStatus(viewCtx, r.Branch, false)
 				}
-				p.state.ahead.Set(r.Ahead)
-				p.state.behind.Set(r.Behind)
 
 				cur := g.selected.Peek()
 				if !slices.ContainsFunc(r.Changes, func(c protocol.Change) bool { return c.Path == cur }) {
@@ -502,7 +499,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			_, err := p.client.(repositoryClient).Repository(ctx, p.host, req)
+			res, err := p.client.(repositoryClient).Repository(ctx, p.host, req)
 			p.postUI(func() {
 				g.busy.Set(false)
 				g.pushing.Set(false)
@@ -521,6 +518,17 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					}
 					return
 				}
+				if origReq.Action == "fetch" {
+					if res.LastFetchedAt > 0 {
+						p.state.lastFetchedAt.Set(res.LastFetchedAt)
+					} else {
+						p.state.lastFetchedAt.Set(time.Now().Unix())
+					}
+				}
+				if origReq.Action == "switch" {
+					p.state.branchPR.Set(nil)
+					p.state.prProbeState.Set("")
+				}
 				if history != nil && onHistoryReload != nil && viewCtx.Err() == nil {
 					onHistoryReload()
 				}
@@ -529,6 +537,16 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				}
 				if p.mounted {
 					loadStatus()
+					if history == nil && (origReq.Action == "fetch" || origReq.Action == "push" || origReq.Action == "pull" || origReq.Action == "switch") {
+						br := res.Branch
+						if br == "" {
+							br = p.state.branch.Peek()
+						}
+						if origReq.Action == "switch" && origReq.Branch != "" {
+							br = origReq.Branch
+						}
+						p.refreshJourneyPRStatus(viewCtx, br, true)
+					}
 				}
 			})
 		}()
@@ -1446,7 +1464,11 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 
 					myui.Dynamic(func() {
 						st := g.status.Get()
+						pr := p.state.branchPR.Get()
 						if st == nil || st.Detached || st.Conflicts > 0 || !p.hasRepositoryPRFeature() {
+							return
+						}
+						if pr != nil && (pr.State == "OPEN" || pr.State == "MERGED") {
 							return
 						}
 						if st.Ahead == 0 && !st.CanPublish && (st.DefaultBranch == "" || st.Branch == "" || st.Branch == st.DefaultBranch) {
@@ -1545,8 +1567,28 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 
 	// Keep top toolbar and bottom dock mounted across layout-width and status changes
 	// so popovers, filter focus, scroll position, and commit input focus are never reset.
+	refreshJourney := func() {
+		st := g.status.Peek()
+		if st != nil && (st.Remote != "" || st.Upstream != "") {
+			runAction(protocol.RepositoryRequest{Action: "fetch"}, func() {
+				if p.mounted {
+					p.notifyToast(p.tr("已同步远程状态", "Fetched from remote"), "info")
+				}
+			})
+			return
+		}
+		loadStatus()
+		if st != nil && st.Branch != "" {
+			p.refreshJourneyPRStatus(viewCtx, st.Branch, true)
+		}
+	}
+	openNewBranchDialog := func() {
+		g.newBranchName.Set("")
+		naming.Set(true)
+	}
 	myui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Grow(1)).Children(func() {
 		renderTopToolbar()
+		p.renderGitJourneyBar(g, refreshJourney, runAction, push, openNewBranchDialog)
 		// Dock overlays from the bottom while the body reserves only the fixed
 		// resting dock height, so multi-line commit input expansion grows upward
 		// without shifting or shrinking the file list, diff, or empty state above.
@@ -1574,6 +1616,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					if !hasChanges {
 						myui.Dynamic(func() {
 							st := g.status.Get()
+							pr := p.state.branchPR.Get()
 							loading := st == nil && (g.refreshing.Get() || g.busy.Get())
 							scope := g.scope.Get()
 							myui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(7), s.Padding(20)).Children(func() {
@@ -1614,6 +1657,61 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 										title = p.tr("还没有看到一轮", "No turn recorded yet")
 										body = p.tr("这个对话开始下一轮后，这里会显示自那时以来的更改。", "Changes will appear here after the next turn starts.")
 									}
+								}
+								if scope == "working" && pr != nil && (pr.State == "OPEN" || pr.State == "MERGED") && st.Ahead == 0 && st.Behind == 0 {
+									defBranch := st.DefaultBranch
+									if defBranch == "" && st.BaseBranch != "" {
+										defBranch = normalizeBaseShortName(st.BaseBranch, st.Remote)
+									}
+									badgeCol, badgeBg := s.Palette.Success, colSuccessWash
+									badgeIcon := icCheck
+									heading := p.tr("工作区已全部提交并推送", "All changes committed and pushed")
+									detail := p.tr(
+										fmt.Sprintf("PR #%d（%s → %s）已就绪，可在 GitHub 合并或点击查看 PR 详情", pr.Number, st.Branch, defBranch),
+										fmt.Sprintf("PR #%d (%s → %s) is ready. Merge on GitHub or view PR details.", pr.Number, st.Branch, defBranch),
+									)
+									if pr.State == "MERGED" {
+										badgeCol, badgeBg = colAccentTint, colAccentTint.Alpha(0.14)
+										badgeIcon = pullMergedIcon
+										heading = p.tr(fmt.Sprintf("PR #%d 已合并", pr.Number), fmt.Sprintf("PR #%d merged", pr.Number))
+										detail = p.tr(
+											fmt.Sprintf("该分支的改动已合入 %s，可以切回 %s 继续开发。", defBranch, defBranch),
+											fmt.Sprintf("Changes from this branch have been merged into %s.", defBranch),
+										)
+									} else if pr.ChecksFailed > 0 {
+										badgeCol, badgeBg = s.Palette.Danger, colDangerWash
+										badgeIcon = icAlert
+										heading = p.tr(fmt.Sprintf("PR #%d 有 %d 项检查失败", pr.Number, pr.ChecksFailed), fmt.Sprintf("PR #%d has %d failing checks", pr.Number, pr.ChecksFailed))
+										detail = p.tr("请点击上方按钮让 Agent 修复，或查看 PR 详情检查日志。", "Use the journey action above to ask the Agent, or inspect PR details.")
+									}
+									myui.Row().Style(
+										s.Width(36), s.Height(36), s.Radius(rheaRadiusControl),
+										s.Align(s.Center), s.Justify(s.Center),
+										s.Background(badgeBg), s.BorderWidth(1), s.BorderColor(badgeCol.Alpha(0.28)),
+									).Children(func() {
+										glyph(badgeIcon, 18, badgeCol)
+									})
+									myui.Text(heading).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
+									myui.Text(detail).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxWidth(360))
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(6, 0, 0, 0), s.Wrap(true)).Children(func() {
+										if pr.URL != "" {
+											prURL := pr.URL
+											quietActionPill(p.tr(fmt.Sprintf("查看 PR #%d", pr.Number), fmt.Sprintf("View PR #%d", pr.Number)), false, func() {
+												p.state.openGitHub(prURL)
+											})
+										}
+										if defBranch != "" && st.Branch != defBranch {
+											target := defBranch
+											quietActionPill(p.tr(fmt.Sprintf("切回 %s", target), fmt.Sprintf("Switch to %s", target)), false, func() {
+												runAction(protocol.RepositoryRequest{Action: "switch", Branch: target}, func() {
+													if p.mounted {
+														p.notifyToast(fmt.Sprintf(p.tr("已切回 %s", "Switched to %s"), target), "info")
+													}
+												})
+											}).Disabled(g.busy.Get)
+										}
+									})
+									return
 								}
 								emptyMessage(icon, title, body)
 							})

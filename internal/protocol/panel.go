@@ -14,6 +14,10 @@ const FeatureRepositoryStash = "repository.stash"
 // drafting ("git.draft_commit").
 const FeatureRepositoryCommitDraft = "repository.commit_draft"
 
+// FeatureRepositoryJourney advertises workspace.repository Git journey metadata
+// (LastFetchedAt, BranchPR, PRProbeState) and the "pr.status" action.
+const FeatureRepositoryJourney = "repository.journey"
+
 type RepositoryRequest struct {
 	RefreshGitHub    bool     `json:"refresh_github,omitempty"`
 	GitHubURL        string   `json:"github_url,omitempty"`
@@ -84,6 +88,21 @@ const (
 	GitUnavailable   GitState = "unavailable"
 )
 
+type BranchPRSummary struct {
+	URL           string   `json:"url,omitempty"`
+	Number        int      `json:"number,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	State         string   `json:"state,omitempty"` // OPEN, MERGED, CLOSED
+	IsDraft       bool     `json:"is_draft,omitempty"`
+	Mergeable     string   `json:"mergeable,omitempty"`       // MERGEABLE, CONFLICTING, UNKNOWN
+	ReviewState   string   `json:"review_decision,omitempty"` // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED
+	ChecksTotal   int      `json:"checks_total,omitempty"`
+	ChecksPassed  int      `json:"checks_passed,omitempty"`
+	ChecksFailed  int      `json:"checks_failed,omitempty"`
+	ChecksPending int      `json:"checks_pending,omitempty"`
+	FailedChecks  []string `json:"failed_checks,omitempty"`
+}
+
 type RepositoryResult struct {
 	GitHubRefs     []GitHubReference `json:"github_refs,omitempty"`
 	GitState       GitState          `json:"git_state,omitempty"`
@@ -107,6 +126,9 @@ type RepositoryResult struct {
 	Remote         string            `json:"remote,omitempty"`
 	BaseBranch     string            `json:"base_branch,omitempty"`
 	DefaultBranch  string            `json:"default_branch,omitempty"`
+	LastFetchedAt  int64             `json:"last_fetched_at,omitempty"`
+	BranchPR       *BranchPRSummary  `json:"branch_pr,omitempty"`
+	PRProbeState   string            `json:"pr_probe_state,omitempty"` // "", "found", "none", "unavailable"
 	Branches       []string          `json:"branches,omitempty"`
 	Before         string            `json:"before,omitempty"`
 	After          string            `json:"after,omitempty"`

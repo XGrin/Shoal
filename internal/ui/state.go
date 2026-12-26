@@ -238,6 +238,8 @@ type App struct {
 	sidebarRows                 map[client.SessionKey]myui.Element
 	sidebarSessions             map[client.SessionKey]*myui.Signal[sidebarSessionData]
 	sidebarSessionsSyncGen      uint64
+	sessionJourney              map[client.SessionKey]*myui.Signal[sidebarJourneyInfo]
+	journeyProbed               map[string]time.Time
 	pendingSidebarScroll        client.SessionKey
 	sidebarScrollCancel         func()
 	inspectorOpen               *myui.Signal[bool]

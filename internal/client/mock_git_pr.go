@@ -30,8 +30,12 @@ type mockRepoState struct {
 	defaultBranch string
 	remote        string
 	upstream      string
+	githubOrigin  string
 	ahead         int
 	behind        int
+	lastFetchedAt int64
+	branchPR      *protocol.BranchPRSummary
+	prProbeState  string
 	changes       []protocol.Change
 	branches      []string
 	remoteBranch  []string
@@ -42,6 +46,11 @@ type mockRepoState struct {
 func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 	opts.IncludeGitPRFixtures = true
 	mc := NewMockClient(opts)
+	for i := range mc.hosts {
+		if !slices.Contains(mc.hosts[i].Features, protocol.FeatureRepositoryJourney) {
+			mc.hosts[i].Features = append(mc.hosts[i].Features, protocol.FeatureRepositoryJourney)
+		}
+	}
 	c := &MockGitPRClient{
 		MockClient: mc,
 		repoByDir:  make(map[string]*mockRepoState),
@@ -50,12 +59,16 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 			"/Users/dev/shoal/.worktrees/conflict": "To https://github.com/XGrin/Shoal.git\n ! [rejected]        feat/conflict-demo -> feat/conflict-demo (non-fast-forward)\nerror: failed to push some refs to 'https://github.com/XGrin/Shoal.git'\nhint: Updates were rejected because the tip of your current branch is behind",
 		},
 	}
+	now := time.Now()
 	c.repoByDir["/Users/dev/shoal"] = &mockRepoState{
 		branch:        "feat/git-pr-flow",
 		defaultBranch: "main",
 		remote:        "origin",
 		upstream:      "origin/feat/git-pr-flow",
+		githubOrigin:  "https://github.com/xgrin/shoal",
 		ahead:         1,
+		lastFetchedAt: now.Add(-2 * time.Minute).Unix(),
+		prProbeState:  "none",
 		branches:      []string{"feat/git-pr-flow", "main", "release/v1"},
 		remoteBranch:  []string{"origin/main", "origin/feat/git-pr-flow", "origin/release/v1"},
 		changes: []protocol.Change{
@@ -91,8 +104,11 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 		defaultBranch: "main",
 		remote:        "origin",
 		upstream:      "origin/feat/conflict-demo",
+		githubOrigin:  "https://github.com/xgrin/shoal",
 		ahead:         2,
 		behind:        1,
+		lastFetchedAt: now.Add(-4 * time.Minute).Unix(),
+		prProbeState:  "none",
 		branches:      []string{"feat/conflict-demo", "main"},
 		remoteBranch:  []string{"origin/main", "origin/feat/conflict-demo"},
 		changes: []protocol.Change{
@@ -108,7 +124,10 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 		defaultBranch: "main",
 		remote:        "origin",
 		upstream:      "origin/main",
+		githubOrigin:  "https://github.com/xgrin/shoal",
 		ahead:         0,
+		lastFetchedAt: now.Add(-3 * time.Minute).Unix(),
+		prProbeState:  "none",
 		branches:      []string{"main", "release/v1"},
 		remoteBranch:  []string{"origin/main", "origin/release/v1"},
 		changes: []protocol.Change{
@@ -120,6 +139,99 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 			{Path: "internal/client/engine_client.go", Status: "M", Added: 4, Deleted: 1},
 			{Path: "internal/ui/icons.go", Status: "M", Added: 1},
 		},
+	}
+	c.repoByDir["/Users/dev/shoal/.worktrees/journey-unpushed"] = &mockRepoState{
+		branch:        "feat/git-journey-bar",
+		defaultBranch: "main",
+		remote:        "origin",
+		upstream:      "origin/feat/git-journey-bar",
+		githubOrigin:  "https://github.com/xgrin/shoal",
+		ahead:         3,
+		behind:        0,
+		lastFetchedAt: now.Add(-2 * time.Minute).Unix(),
+		prProbeState:  "none",
+		branches:      []string{"feat/git-journey-bar", "main"},
+		remoteBranch:  []string{"origin/main", "origin/feat/git-journey-bar"},
+	}
+	c.repoByDir["/Users/dev/shoal/.worktrees/pr-failed"] = &mockRepoState{
+		branch:        "fix/pr-check-retry",
+		defaultBranch: "main",
+		remote:        "origin",
+		upstream:      "origin/fix/pr-check-retry",
+		githubOrigin:  "https://github.com/xgrin/shoal",
+		ahead:         0,
+		behind:        0,
+		lastFetchedAt: now.Add(-2 * time.Minute).Unix(),
+		prProbeState:  "found",
+		branchPR: &protocol.BranchPRSummary{
+			URL:          "https://github.com/xgrin/shoal/pull/118",
+			Number:       118,
+			Title:        "fix(git): retry failed PR checks from journey bar",
+			State:        "OPEN",
+			Mergeable:    "MERGEABLE",
+			ChecksTotal:  4,
+			ChecksPassed: 3,
+			ChecksFailed: 1,
+			FailedChecks: []string{"ci/lint"},
+		},
+		branches:     []string{"fix/pr-check-retry", "main"},
+		remoteBranch: []string{"origin/main", "origin/fix/pr-check-retry"},
+	}
+	c.repoByDir["/Users/dev/shoal/.worktrees/diverged"] = &mockRepoState{
+		branch:        "refactor/sync-diverged",
+		defaultBranch: "main",
+		remote:        "origin",
+		upstream:      "origin/refactor/sync-diverged",
+		githubOrigin:  "https://github.com/xgrin/shoal",
+		ahead:         2,
+		behind:        3,
+		lastFetchedAt: now.Add(-3 * time.Minute).Unix(),
+		prProbeState:  "none",
+		branches:      []string{"refactor/sync-diverged", "main"},
+		remoteBranch:  []string{"origin/main", "origin/refactor/sync-diverged"},
+	}
+	c.repoByDir["/Users/dev/shoal/.worktrees/mergeable"] = &mockRepoState{
+		branch:        "feat/journey-mergeable",
+		defaultBranch: "main",
+		remote:        "origin",
+		upstream:      "origin/feat/journey-mergeable",
+		githubOrigin:  "https://github.com/xgrin/shoal",
+		ahead:         0,
+		behind:        0,
+		lastFetchedAt: now.Add(-1 * time.Minute).Unix(),
+		prProbeState:  "found",
+		branchPR: &protocol.BranchPRSummary{
+			URL:          "https://github.com/xgrin/shoal/pull/119",
+			Number:       119,
+			Title:        "feat(ui): add Git change-to-merge journey bar",
+			State:        "OPEN",
+			Mergeable:    "MERGEABLE",
+			ChecksTotal:  4,
+			ChecksPassed: 4,
+		},
+		branches:     []string{"feat/journey-mergeable", "main"},
+		remoteBranch: []string{"origin/main", "origin/feat/journey-mergeable"},
+	}
+	c.repoByDir["/Users/dev/shoal/.worktrees/merged"] = &mockRepoState{
+		branch:        "chore/cleanup-old",
+		defaultBranch: "main",
+		remote:        "origin",
+		upstream:      "origin/chore/cleanup-old",
+		githubOrigin:  "https://github.com/xgrin/shoal",
+		ahead:         0,
+		behind:        0,
+		lastFetchedAt: now.Add(-5 * time.Minute).Unix(),
+		prProbeState:  "found",
+		branchPR: &protocol.BranchPRSummary{
+			URL:          "https://github.com/xgrin/shoal/pull/112",
+			Number:       112,
+			Title:        "chore: remove legacy temporary migration helpers",
+			State:        "MERGED",
+			ChecksTotal:  4,
+			ChecksPassed: 4,
+		},
+		branches:     []string{"chore/cleanup-old", "main"},
+		remoteBranch: []string{"origin/main", "origin/chore/cleanup-old"},
 	}
 	return c
 }
@@ -146,8 +258,15 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 				conflicts++
 			}
 		}
+		var prCopy *protocol.BranchPRSummary
+		if st.branchPR != nil {
+			cp := *st.branchPR
+			cp.FailedChecks = slices.Clone(st.branchPR.FailedChecks)
+			prCopy = &cp
+		}
 		return protocol.RepositoryResult{
 			GitState:      protocol.GitReady,
+			GitHubOrigin:  st.githubOrigin,
 			Branch:        st.branch,
 			DefaultBranch: st.defaultBranch,
 			BaseBranch:    st.remote + "/" + st.defaultBranch,
@@ -157,9 +276,67 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			Behind:        st.behind,
 			Conflicts:     conflicts,
 			Author:        "Developer",
+			LastFetchedAt: st.lastFetchedAt,
+			BranchPR:      prCopy,
+			PRProbeState:  st.prProbeState,
 			Changes:       slices.Clone(st.changes),
 			StashCount:    len(st.stashes),
 		}, nil
+	case "pr.status":
+		var prCopy *protocol.BranchPRSummary
+		if st.branchPR != nil {
+			cp := *st.branchPR
+			cp.FailedChecks = slices.Clone(st.branchPR.FailedChecks)
+			prCopy = &cp
+		}
+		return protocol.RepositoryResult{
+			GitState:      protocol.GitReady,
+			GitHubOrigin:  st.githubOrigin,
+			Branch:        st.branch,
+			DefaultBranch: st.defaultBranch,
+			Remote:        st.remote,
+			LastFetchedAt: st.lastFetchedAt,
+			BranchPR:      prCopy,
+			PRProbeState:  st.prProbeState,
+		}, nil
+	case "github.status":
+		var refs []protocol.GitHubReference
+		for _, rs := range c.repoByDir {
+			if rs.branchPR != nil && rs.branchPR.URL != "" {
+				refs = append(refs, protocol.GitHubReference{
+					URL:     rs.branchPR.URL,
+					Title:   rs.branchPR.Title,
+					State:   rs.branchPR.State,
+					IsDraft: rs.branchPR.IsDraft,
+				})
+			}
+		}
+		return protocol.RepositoryResult{GitHubRefs: refs}, nil
+	case "github.view":
+		for _, rs := range c.repoByDir {
+			if rs.branchPR != nil && strings.EqualFold(rs.branchPR.URL, p.GitHubURL) {
+				checks := make([]protocol.GitHubCheck, 0, rs.branchPR.ChecksTotal)
+				for i := 0; i < rs.branchPR.ChecksPassed; i++ {
+					checks = append(checks, protocol.GitHubCheck{Name: fmt.Sprintf("ci/check-%d", i+1), Conclusion: "SUCCESS"})
+				}
+				for _, failed := range rs.branchPR.FailedChecks {
+					checks = append(checks, protocol.GitHubCheck{Name: failed, Conclusion: "FAILURE"})
+				}
+				return protocol.RepositoryResult{
+					GitHub: &protocol.GitHubItem{
+						Title:             rs.branchPR.Title,
+						Body:              "Mock GitHub pull request details for Git journey verification.",
+						State:             rs.branchPR.State,
+						IsDraft:           rs.branchPR.IsDraft,
+						HeadRefName:       rs.branch,
+						BaseRefName:       rs.defaultBranch,
+						Author:            protocol.GitHubActor{Login: "developer"},
+						StatusCheckRollup: checks,
+					},
+				}, nil
+			}
+		}
+		return protocol.RepositoryResult{}, errors.New("not found")
 	case "branches":
 		return protocol.RepositoryResult{
 			Branch:         st.branch,
@@ -209,13 +386,18 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 		st.behind = 0
 		return protocol.RepositoryResult{}, nil
 	case "fetch":
-		return protocol.RepositoryResult{}, nil
+		st.lastFetchedAt = time.Now().Unix()
+		return protocol.RepositoryResult{LastFetchedAt: st.lastFetchedAt}, nil
 	case "switch":
 		name := strings.TrimSpace(p.Branch)
 		if name == "" {
 			return protocol.RepositoryResult{}, errors.New("无效分支名")
 		}
 		st.branch = name
+		if name == st.defaultBranch {
+			st.branchPR = nil
+			st.prProbeState = "none"
+		}
 		if !slices.Contains(st.branches, name) {
 			st.branches = append([]string{name}, st.branches...)
 		}
@@ -307,12 +489,24 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 			return protocol.RepositoryResult{}, fmt.Errorf("源分支与目标分支均为 %s，无法直接创建 PR", st.branch)
 		}
 		c.prCounter++
+		prURL := fmt.Sprintf("https://github.com/xgrin/shoal/pull/%d", c.prCounter)
+		st.branchPR = &protocol.BranchPRSummary{
+			URL:          prURL,
+			Number:       c.prCounter,
+			Title:        strings.TrimSpace(p.Title),
+			State:        "OPEN",
+			IsDraft:      p.Draft,
+			Mergeable:    "MERGEABLE",
+			ChecksTotal:  4,
+			ChecksPassed: 4,
+		}
+		st.prProbeState = "found"
 		return protocol.RepositoryResult{
 			Branch:     st.branch,
 			BaseBranch: base,
 			Remote:     st.remote,
 			PullNumber: c.prCounter,
-			PullURL:    fmt.Sprintf("https://github.com/XGrin/Shoal/pull/%d", c.prCounter),
+			PullURL:    prURL,
 		}, nil
 	case "diff":
 		return protocol.RepositoryResult{
