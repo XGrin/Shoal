@@ -159,6 +159,8 @@ type App struct {
 	preparingLocation         *myui.Signal[bool]
 	creatingSessions          map[sessionCreationTarget]bool
 	creatingRevision          *myui.Signal[int]
+	forkingSessions           map[client.SessionKey]struct{}
+	forkingSignal             *myui.Signal[map[client.SessionKey]struct{}]
 	resolvingApprovals        map[pendingApprovalKey]bool
 	approvalRevision          *myui.Signal[int]
 	activeKey                 *myui.Signal[client.SessionKey]
@@ -411,6 +413,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		preparingLocation:         myui.NewSignal(false),
 		creatingSessions:          make(map[sessionCreationTarget]bool),
 		creatingRevision:          myui.NewSignal(0),
+		forkingSessions:           make(map[client.SessionKey]struct{}),
+		forkingSignal:             myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
 		resolvingApprovals:        make(map[pendingApprovalKey]bool),
 		approvalRevision:          myui.NewSignal(0),
 		activeKey:                 myui.NewSignal(client.SessionKey{}),

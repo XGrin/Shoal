@@ -775,7 +775,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 		}()
 	}
 
-	pickerDialog(g.commitDialogOpen, p.tr("提交更改", "Commit changes"), func(panel myui.Element) {
+	pickerDialog(g.commitDialogOpen, p.tr("提交更改", "Commit changes"), p.panelTarget.lang, func(panel myui.Element) {
 		compact := myui.Untrack(compactPicker())
 		if compact {
 			panel.Style(s.Padding(2, 2, 10, 2), s.Gap(12))
@@ -1195,7 +1195,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 								glyph(icChevDown, 11, colTextTertiary)
 							})
 
-							adaptivePicker(baseAnchor, g.dialogBaseMenuOpen, p.tr("选择目标分支", "Target branch"), sheetList, func(menuPanel myui.Element) {
+							adaptivePicker(baseAnchor, g.dialogBaseMenuOpen, p.tr("选择目标分支", "Target branch"), sheetList, p.panelTarget.lang, func(menuPanel myui.Element) {
 								locationPanel(menuPanel, 240)
 								menuPanel.Style(s.Padding(0), s.Gap(0)).Children(func() {
 									embeddedSearch(g.dialogBaseFilter, func() string { return p.tr("筛选分支", "Filter branches") }, p.panelTarget.lang, false)

@@ -106,7 +106,7 @@ func TestPopoverAndActionMenuAnimateEnterAndExit(t *testing.T) {
 	tt := newUITester(t, func() {
 		myui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(32), s.Gap(16), s.Align(s.Start)).Children(func() {
 			anchor := myui.Button("Open picker").OnClick(func() { open.Set(!open.Peek()) })
-			adaptivePicker(anchor, open, "Picker", sheetActions, func(panel myui.Element) {
+			adaptivePicker(anchor, open, "Picker", sheetActions, LangEN, func(panel myui.Element) {
 				panel.Style(pickerSurface(), s.Width(200)).Children(func() {
 					myui.Text("Picker item")
 				})
@@ -336,7 +336,7 @@ func TestImageViewerAndCompactPickerTransitions(t *testing.T) {
 	mob := newUITester(t, func() {
 		myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
 			anchor := myui.Button("Open sheet").OnClick(func() { sheetOpen.Set(true) })
-			adaptivePicker(anchor, sheetOpen, "Sheet picker", sheetActions, func(panel myui.Element) {
+			adaptivePicker(anchor, sheetOpen, "Sheet picker", sheetActions, LangEN, func(panel myui.Element) {
 				panel.Style(pickerSurface(), s.Width(200)).Children(func() {
 					myui.Text("Sheet option")
 				})

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -10,6 +11,7 @@ import (
 
 const (
 	pickerRowHeight      = 32
+	minTargetSize        = 24
 	compactControl       = 24
 	toolbarControl       = 28
 	mobileTouchTarget    = 44
@@ -296,10 +298,37 @@ func rheaKbd(label string, inverted bool) {
 	})
 }
 
+// hitTarget wraps a compact visual element inside a centered interactive
+// container of at least minTargetSize×minTargetSize (24×24 DIP) to satisfy
+// WCAG 2.2 SC 2.5.8 Target Size (Minimum) without enlarging visual chrome.
+// Accessibility role, label, focusability, and hover/pressed feedback stay on
+// the outer container so assistive tech and pointer hit-testing cover the full
+// 24×24 DIP region.
+func hitTarget(label any, onClick func(), visual func()) myui.Element {
+	el := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+		s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)),
+		s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).OnClick(onClick)
+	switch v := label.(type) {
+	case string:
+		el.Label(v)
+	case func() string:
+		el.Label(v)
+	}
+	if visual != nil {
+		el.Children(visual)
+	}
+	return el
+}
+
 func segmentedTabsTrack() s.Attr {
 	return s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-		s.Height(30), s.Padding(3), s.Radius(rheaRadiusField),
+		s.Height(30), s.Padding(2), s.Radius(rheaRadiusField),
 		s.Background(colTabTrack), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
 	)
 }
@@ -330,13 +359,13 @@ func choiceState[V myui.BoolValue](el myui.Element, role myui.AccessRole, active
 
 func segmentedChoiceWithRole(label string, active, fill bool, role myui.AccessRole, onClick func()) {
 	st := s.Of(
-		s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+		s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		colorMotion(),
 	)
 	if fill {
-		st = s.Of(st, s.Grow(1), s.MinWidth(0))
+		st = s.Of(st, s.Grow(1))
 	} else {
 		st = s.Of(st, s.NoShrink(true))
 	}
@@ -387,14 +416,14 @@ func segmentedTabWithRole(label func() string, active func() bool, role myui.Acc
 	el := choiceState(myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
-				s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+				s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colTabActive), s.Shadow(colTabShadow),
 				s.Cursor(s.CursorPointer), s.NoShrink(true),
 			)
 		}
 		return s.Of(
-			s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+			s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
@@ -464,8 +493,283 @@ func destructiveButton(label string, click func()) myui.Element {
 	return button
 }
 
+// focusableButton creates a keyboard-focusable button row with pointer cursor
+// and button semantics so callers inherit Tab reachability by default.
+func focusableButton(label string, onClick func()) myui.Element {
+	return myui.Row().Style(s.Cursor(s.CursorPointer)).
+		Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
+}
+
+// compactTextButton creates a compact Rhea-styled focusable button (e.g. breadcrumbs
+// and inline queue actions) with consistent keycap radius, 24 DIP minimum target size,
+// and hover/pressed feedback.
+func compactTextButton(label string, onClick func(), attrs ...s.Attr) myui.Element {
+	btn := focusableButton(label, onClick).Style(
+		s.Align(s.Center), s.Justify(s.Center),
+		s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+		s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)),
+	)
+	if len(attrs) > 0 {
+		btn.Style(attrs...)
+	}
+	return btn
+}
+
+// tristateCheckbox renders a focusable 15x15 square checkbox centered inside a
+// 24x24 DIP hit target exposing RoleCheckBox, Checked, AccessMixed, and an
+// optional localized mixed-state description.
+func tristateCheckbox(checked, mixed bool, label, mixedDesc string, onClick func()) myui.Element {
+	box := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(minTargetSize), s.Height(minTargetSize),
+		s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleCheckBox).Checked(checked).AccessMixed(mixed).Label(label).OnClick(onClick)
+	if mixed && mixedDesc != "" {
+		box.Description(mixedDesc)
+	}
+	box.Children(func() {
+		myui.Row().Style(
+			s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
+			s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colControlBorder)),
+		).Children(func() {
+			if checked {
+				glyph(icCheck, 10, colPrimaryInk)
+			} else if mixed {
+				glyph(icMinus, 10, colPrimaryInk)
+			}
+		})
+	})
+	return box
+}
+
+// disclosureHeader renders a focusable collapsible section header exposing Expanded state.
+func disclosureHeader(label string, expanded func() bool, onToggle func(), attrs ...s.Attr) myui.Element {
+	el := focusableButton(label, onToggle).Expanded(expanded).Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		s.Width(s.Fill), s.NoShrink(true), s.Radius(rheaRadiusControl),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+	)
+	if len(attrs) > 0 {
+		el.Style(attrs...)
+	}
+	return el
+}
+
+type horizontalResizeDividerConfig struct {
+	width    float32
+	label    func() string
+	visible  func() bool
+	dragging *myui.Signal[bool]
+	invert   bool // true when the resized pane sits to the right of the divider
+	current  func() float32
+	minWidth float32
+	maxWidth func() float32
+	defaultW float32
+	clamp    func(w float32) float32
+	setWidth func(w float32)
+}
+
+// horizontalResizeDivider renders a keyboard-operable and pointer-draggable horizontal
+// resize splitter with RoleSplitter, Hidden visibility, and Left/Right/Home/End/Enter support.
+func horizontalResizeDivider(cfg horizontalResizeDividerConfig) {
+	divHovered := myui.NewSignal(false)
+	divFocused := myui.NewSignal(false)
+	isVisible := func() bool {
+		return cfg.visible == nil || cfg.visible()
+	}
+	sign := float32(1)
+	if cfg.invert {
+		sign = -1
+	}
+	var dragStartX, dragStartW float32
+	divider := myui.Row().Style(
+		s.Width(cfg.width), s.Height(s.Fill), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorResizeEW),
+	).Hidden(func() bool { return !isVisible() }).
+		Focusable().Role(myui.RoleSplitter).
+		Label(cfg.label).
+		OnHover(divHovered.Set).
+		OnFocus(divFocused.Set).
+		OnKey(func(ev myui.KeyEvent) bool {
+			if ev.Mods != 0 || !myui.Untrack(isVisible) {
+				return false
+			}
+			const step float32 = 16
+			cur := cfg.clamp(cfg.current())
+			switch ev.Key {
+			case myui.KeyLeft:
+				cfg.setWidth(cfg.clamp(cur - sign*step))
+				return true
+			case myui.KeyRight:
+				cfg.setWidth(cfg.clamp(cur + sign*step))
+				return true
+			case myui.KeyHome:
+				cfg.setWidth(cfg.clamp(cfg.minWidth))
+				return true
+			case myui.KeyEnd:
+				cfg.setWidth(cfg.clamp(cfg.maxWidth()))
+				return true
+			case myui.KeyEnter:
+				cfg.setWidth(cfg.clamp(cfg.defaultW))
+				return true
+			}
+			return false
+		}).
+		OnPointer(func(ev myui.PointerEvent) {
+			switch ev.Kind {
+			case myui.PointerPress:
+				if ev.Button != 0 || !myui.Untrack(isVisible) {
+					return
+				}
+				if ev.Clicks >= 2 {
+					cfg.setWidth(cfg.clamp(cfg.defaultW))
+					return
+				}
+				dragStartX = ev.Window.X
+				dragStartW = cfg.clamp(cfg.current())
+				cfg.dragging.Set(true)
+			case myui.PointerMove:
+				if !cfg.dragging.Peek() || !myui.Untrack(isVisible) {
+					return
+				}
+				cfg.setWidth(cfg.clamp(dragStartW + sign*(ev.Window.X-dragStartX)))
+			case myui.PointerRelease, myui.PointerCancel:
+				if cfg.dragging.Peek() {
+					cfg.dragging.Set(false)
+				}
+			}
+		})
+	divider.Children(func() {
+		myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
+			if cfg.dragging.Get() {
+				return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
+			}
+			if divHovered.Get() || divFocused.Get() {
+				return s.Of(s.Width(2), s.Height(40), s.Radius(1), s.Background(colHairlineFirm))
+			}
+			return s.Of(s.Width(0), s.Height(0))
+		}))
+	})
+}
+
 func formField() s.Attr {
 	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.FontSize(13))
+}
+
+// bindFieldError links one or more form controls to a rendered formErrorText
+// element via aria-errormessage (WCAG 3.3.1) so assistive technologies read the
+// error reason when focused without double-announcing alongside RoleAlert.
+func bindFieldError(errEl myui.Element, controls ...myui.Element) myui.Element {
+	for _, el := range controls {
+		el.ErrorMessage(errEl)
+	}
+	return errEl
+}
+
+// bindFieldInvalid marks a form control's value as invalid (WCAG 3.3.1) without
+// emitting a separate announcement when a formErrorText RoleAlert is rendered.
+func bindFieldInvalid[V myui.BoolValue](el myui.Element, invalid V) myui.Element {
+	return el.Invalid(invalid)
+}
+
+// liveStatus marks an element as a polite status live region (WCAG 4.1.3).
+func liveStatus(el myui.Element) myui.Element {
+	return el.Role(myui.RoleStatus)
+}
+
+// liveAlert marks an element as an assertive alert live region (WCAG 3.3.1 / 4.1.3).
+func liveAlert(el myui.Element) myui.Element {
+	return el.Role(myui.RoleAlert)
+}
+
+// formErrorText renders inline form validation copy with RoleAlert and Rhea danger styling.
+func formErrorText[V myui.StringValue](msg V) myui.Element {
+	return liveAlert(myui.Text(msg)).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+}
+
+// announceStatus asks assistive technologies to read a non-empty status message
+// politely without moving keyboard focus (WCAG 4.1.3).
+func announceStatus(ctx *myui.Context, msg string) {
+	msg = strings.TrimSpace(msg)
+	if ctx == nil || msg == "" {
+		return
+	}
+	ctx.Announce(msg)
+}
+
+// statusAnnouncer coalesces rapid continuous status updates (such as zoom or
+// live filtering) into a single polite screen-reader announcement after delay.
+type statusAnnouncer struct {
+	ctx      *myui.Context
+	delay    time.Duration
+	cancel   func()
+	lastSent string
+}
+
+func newStatusAnnouncer(delay time.Duration) *statusAnnouncer {
+	a := &statusAnnouncer{
+		ctx:   myui.Current(),
+		delay: delay,
+	}
+	myui.OnCleanup(a.Cancel)
+	return a
+}
+
+// Say schedules msg to be announced after the debounce delay, replacing any
+// previously queued message so rapid actions do not pile up stale announcements.
+func (a *statusAnnouncer) Say(msg string) {
+	if a == nil {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	if msg == "" || a.ctx == nil {
+		return
+	}
+	if a.delay <= 0 {
+		a.lastSent = msg
+		a.ctx.Announce(msg)
+		return
+	}
+	a.cancel = a.ctx.After(a.delay, func() {
+		a.cancel = nil
+		a.lastSent = msg
+		a.ctx.Announce(msg)
+	})
+}
+
+// SayIfChanged schedules msg only when it differs from the last announced text.
+func (a *statusAnnouncer) SayIfChanged(msg string) {
+	if a == nil {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	if msg == "" || msg == a.lastSent {
+		return
+	}
+	a.Say(msg)
+}
+
+// Cancel drops any pending debounced announcement and resets deduplication state.
+func (a *statusAnnouncer) Cancel() {
+	if a == nil {
+		return
+	}
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	a.lastSent = ""
 }
 
 func clearSearch(query *myui.Signal[string], lang Lang) {
@@ -540,14 +844,14 @@ func emptyMessage(icon *myui.SVG, title, detail string) {
 // loadingMessage marks a panel waiting on host data with the muted progress
 // spinner; the accent spinner is the running agent's mark.
 func loadingMessage(label string) {
-	myui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+	liveStatus(myui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Width(s.Fill)).Label(label)).Busy(true).Children(func() {
 		myui.Spinner().Label(label).Style(s.Width(16), s.Height(16))
 		myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 	})
 }
 
 func panelLoading(label string) {
-	myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(14)).Children(func() {
+	myui.Column().Busy(true).Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(14)).Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(260), s.MinWidth(0), s.Gap(8)).Children(func() {
 			rheaSkeletonBar(120, 12)
 			rheaSkeletonBar(0, 10)
@@ -573,7 +877,7 @@ func errorRetryPill(retryLabel string, busy func() bool, onRetry func()) {
 	}
 	btn := quietActionPill(retryLabel, false, onRetry)
 	if busy != nil {
-		btn.Disabled(busy)
+		btn.Disabled(busy).Busy(busy)
 	}
 }
 
@@ -585,7 +889,7 @@ func panelErrorState(title, detail, retryLabel string, busy func() bool, onRetry
 		s.Padding(20), s.Gap(12),
 	).Children(func() {
 		errorIconBadge(40, 20, rheaRadiusField)
-		myui.Column().Style(s.Align(s.Center), s.Gap(4), s.MaxWidth(280)).Children(func() {
+		liveAlert(myui.Column().Style(s.Align(s.Center), s.Gap(4), s.MaxWidth(280))).Children(func() {
 			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
 			if detail != "" && detail != title {
 				myui.Text(detail).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
@@ -603,7 +907,7 @@ func compactErrorState(title, detail, retryLabel string, busy func() bool, onRet
 		s.Padding(8, 12), s.Gap(6),
 	).Children(func() {
 		errorIconBadge(28, 15, rheaRadiusControl)
-		myui.Column().Style(s.Align(s.Center), s.Gap(2), s.MaxWidth(246)).Children(func() {
+		liveAlert(myui.Column().Style(s.Align(s.Center), s.Gap(2), s.MaxWidth(246))).Children(func() {
 			myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
 			if detail != "" && detail != title {
 				myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxLines(2)).Tooltip(detail)
@@ -622,7 +926,7 @@ func inlineErrorRow(title, detail, retryLabel string, busy func() bool, onRetry 
 	).Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
 			errorIconBadge(24, 14, rheaRadiusKeycap)
-			myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			liveAlert(myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
 				myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MinWidth(0))
 				if detail != "" && detail != title {
 					myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.MinWidth(0))

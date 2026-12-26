@@ -244,7 +244,7 @@ func TestPickerDialogKeepsPresentationWhileKeyboardChanges(t *testing.T) {
 	tt := newUITester(t, func() {
 		a.ctx = myui.Current()
 		myui.Button("打开").OnClick(func() { open.Set(true) })
-		pickerDialog(open, "搜索", func(panel myui.Element) {
+		pickerDialog(open, "搜索", LangZH, func(panel myui.Element) {
 			myui.TextInputBase(query).Label("搜索项目").AutoFocus()
 		})
 	}, 1024, 768)

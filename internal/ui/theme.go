@@ -44,15 +44,15 @@ func LightTheme() *myui.Theme {
 		Border:          s.RGBA(10, 10, 10, 0.08),
 		BorderStrong:    s.RGBA(10, 10, 10, 0.14),
 		Text:            s.Hex("#0a0a0a"),
-		TextMuted:       s.Hex("#737373"),
+		TextMuted:       s.Hex("#636363"),
 		Accent:          s.Hex("#171717"),
 		AccentHover:     s.Hex("#2e2e2e"),
 		AccentPressed:   s.Hex("#0a0a0a"),
 		AccentText:      s.Hex("#fafafa"),
 		InactiveAccent:  s.Hex("#737373"),
-		Danger:          s.Hex("#dc2626"),
-		Warning:         s.Hex("#b4690e"),
-		Success:         s.Hex("#16a34a"),
+		Danger:          s.Hex("#b91c1c"),
+		Warning:         s.Hex("#8a4b08"),
+		Success:         s.Hex("#116932"),
 		Selection:       s.RGBA(110, 126, 168, 0.22),
 		Focus:           s.Hex("#525252"),
 		FocusRingWidth:  2,
@@ -89,7 +89,7 @@ func DarkTheme() *myui.Theme {
 		AccentPressed:   s.Hex("#d4d4d4"),
 		AccentText:      s.Hex("#171717"),
 		InactiveAccent:  s.Hex("#737373"),
-		Danger:          s.Hex("#ff6467"),
+		Danger:          s.Hex("#ff8587"),
 		Warning:         s.Hex("#f5b942"),
 		Success:         s.Hex("#34d399"),
 		Selection:       s.RGBA(146, 162, 198, 0.28),
@@ -134,12 +134,12 @@ var (
 	colHairline        = s.LightDark(s.RGBA(10, 10, 10, 0.08), s.RGBA(255, 255, 255, 0.10))
 	colHairlineFirm    = s.LightDark(s.RGBA(10, 10, 10, 0.14), s.RGBA(255, 255, 255, 0.16))
 	colTextSecondary   = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
-	colTextTertiary    = s.LightDark(s.Hex("#737373"), s.Hex("#737373"))
+	colTextTertiary    = s.LightDark(s.Hex("#636363"), s.Hex("#969696"))
 	colPrimaryBg       = s.LightDark(s.Hex("#171717"), s.Hex("#e5e5e5"))
 	colPrimaryHover    = s.LightDark(s.Hex("#2e2e2e"), s.Hex("#ffffff"))
 	colPrimaryInk      = s.LightDark(s.Hex("#fafafa"), s.Hex("#171717"))
 	colClaudeMark      = s.LightDark(s.Hex("#c96442"), s.Hex("#d97757"))
-	colAccentTint      = s.LightDark(s.Hex("#6d4aff"), s.Hex("#9375ff"))
+	colAccentTint      = s.LightDark(s.Hex("#5b37f0"), s.Hex("#a88fff"))
 	colKeycapBg        = s.LightDark(s.RGBA(10, 10, 10, 0.05), s.RGBA(255, 255, 255, 0.08))
 	colBackdrop        = s.LightDark(s.RGBA(0, 0, 0, 0.24), s.RGBA(0, 0, 0, 0.56))
 	colDangerWash      = s.LightDark(s.RGBA(220, 38, 38, 0.09), s.RGBA(255, 100, 103, 0.16))
@@ -154,9 +154,15 @@ var (
 	// colSpinner is the working indicator's own Shoal blue: the accent tint keeps
 	// tinting GitHub labels, the composer underline and sidebar highlights.
 	// colSpinnerPulse is what its stretched arc fades toward in each appearance.
-	colSpinner       = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
-	colSpinnerPulse  = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
-	colUnreadDot     = colSpinner
-	colFindMatchBg   = s.LightDark(s.RGBA(250, 204, 21, 0.34), s.RGBA(250, 204, 21, 0.24))
-	colFindCurrentBg = s.LightDark(s.RGBA(245, 158, 11, 0.50), s.RGBA(251, 146, 60, 0.50))
+	colSpinner      = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
+	colSpinnerPulse = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
+	colUnreadDot    = colSpinner
+	// Inline find highlights sit behind multicolored glyphs (body Text, blockquote
+	// TextMuted, and fenced code syntax tokens) without recoloring text. Keep them
+	// translucent like browser find-in-page and editor.DefaultTheme so all token
+	// colors stay legible; colPreviewLineHighlight is kept separate for full-line
+	// syntax-highlighted file preview jumps.
+	colFindMatchBg          = s.LightDark(s.RGBA(250, 204, 21, 0.34), s.RGBA(250, 204, 21, 0.24))
+	colFindCurrentBg        = s.LightDark(s.RGBA(245, 158, 11, 0.50), s.RGBA(249, 115, 22, 0.40))
+	colPreviewLineHighlight = s.LightDark(s.RGBA(245, 158, 11, 0.35), s.RGBA(251, 146, 60, 0.34))
 )

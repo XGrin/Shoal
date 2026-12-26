@@ -101,7 +101,13 @@ func (st *panelSessionState) openGitHub(url string) {
 func (p *workspacePanel) pullChip(c protocol.Revision) {
 	if url := c.PullURL; url != "" {
 		n := url[strings.LastIndex(url, "/")+1:]
-		myui.Row().Style(s.Align(s.Center), s.Gap(3), s.FontSize(11), s.TextColor(colAccentTint), s.Background(colRowSelected), s.Radius(rheaRadiusKeycap), s.Padding(2, 5), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(func() { p.state.openGitHub(url) }).Children(func() {
+		myui.Row().Style(
+			s.Align(s.Center), s.Justify(s.Center), s.Gap(3),
+			s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+			s.Background(colRowSelected), s.Radius(rheaRadiusKeycap), s.Padding(0, 5),
+			s.Hover(s.Background(colBarPressed)), s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer), s.NoShrink(true),
+		).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(func() { p.state.openGitHub(url) }).Children(func() {
 			glyph(icPull, 11, colAccentTint)
 			myui.Text(n).Style(s.FontSize(11), s.TextColor(colAccentTint))
 		})
@@ -247,14 +253,28 @@ func (a *App) watchLinkedStatuses() {
 
 func (p *workspacePanel) linkedItems() {
 	input := myui.NewSignal("")
+	urlErr := myui.NewSignal("")
+	var urlEl myui.Element
 	myui.Row().Style(s.Align(s.Center), s.Padding(4, 8), s.Gap(4)).Children(func() {
-		myui.TextInput(input).Placeholder(p.tr("GitHub 链接", "GitHub URL")).Label(p.tr("GitHub 链接", "GitHub URL")).Style(s.Grow(1), s.MinWidth(0), formField())
+		urlEl = bindFieldInvalid(
+			myui.TextInput(input).
+				Placeholder(p.tr("GitHub 链接", "GitHub URL")).
+				OnChange(func() {
+					if urlErr.Peek() != "" {
+						urlErr.Set("")
+					}
+				}).
+				Label(p.tr("GitHub 链接", "GitHub URL")).
+				Style(s.Grow(1), s.MinWidth(0), formField()),
+			func() bool { return urlErr.Get() != "" },
+		)
 		open := func(link bool) {
 			u, err := protocol.GitHubURL(input.Peek())
 			if err != nil {
-				p.setClientErr(err)
+				urlErr.Set(p.tr("请输入有效的 GitHub Issue 或 PR 链接", "Enter a valid GitHub issue or pull request URL"))
 				return
 			}
+			urlErr.Set("")
 			if link {
 				p.changeLink(u, false)
 			} else {
@@ -265,6 +285,11 @@ func (p *workspacePanel) linkedItems() {
 		if p.parent != "" {
 			sizedActionBtn(p.tr("关联", "Link"), toolbarControl, true, func() { open(true) })
 		}
+	})
+	myui.Show(func() bool { return urlErr.Get() != "" }, func() {
+		myui.Row().Style(s.Padding(0, 8, 4, 8)).Children(func() {
+			bindFieldError(formErrorText(urlErr), urlEl)
+		})
 	})
 	myui.Dynamic(func() {
 		ss := p.activeSess.Get()
@@ -539,7 +564,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 		myui.Show(func() bool { return item.Get() != nil }, func() {
 			comment := func() {
 				githubSection(p.tr("发表评论", "Write a comment"), false, func() {
-					myui.TextArea(note).Lines(3, 8).Placeholder(p.tr("发表评论", "Write a comment")).Disabled(busy.Get)
+					myui.TextArea(note).Lines(3, 8).Placeholder(p.tr("发表评论", "Write a comment")).Label(p.tr("发表评论", "Write a comment")).Disabled(busy.Get)
 					myui.Dynamic(func() {
 						v := item.Get()
 						myui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {

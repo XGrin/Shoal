@@ -220,7 +220,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 		groupSummaryView(row, counts, actionFade, over, a.noHover, a.lang.Peek())
 		if newSession {
 			label := a.strPeek().NewSession + " · " + displayName
-			iconBtn(icPlus, label, func() {
+			hitTarget(label, func() {
 				if folded {
 					a.toggleFold(g.key, false)
 				}
@@ -229,12 +229,18 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 				} else {
 					a.createSession(g.key.Host, g.key.Workspace, false)
 				}
-			}).Style(
+			}, func() {
+				myui.Row().Style(
+					s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+				).Children(func() {
+					glyph(icPlus, 15, colBarInk)
+				})
+			}).Tooltip(label).Style(
 				s.Dynamic(func() s.Attr {
 					if a.noHover() {
 						return s.Of(s.Width(36), s.Height(36), s.Radius(rheaRadiusControl))
 					}
-					return s.Of(s.Width(22), s.Height(22))
+					return s.Of(s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(rheaRadiusControl))
 				}),
 				s.Opacity(func() float32 {
 					if a.noHover() {
@@ -675,7 +681,7 @@ func (a *App) desktopSidebar() {
 						deleting := a.sessionDeletePending(sKey)
 						touch := a.noHover()
 						canArchive := !deleting && !a.sessionStopping(sKey) && section != "sleep" && !editing.Get()
-						renderArchiveBtn := func(size, radius float32) {
+						renderArchiveBtn := func(visualSize, targetSize, radius float32) {
 							tip := sideArchive[lang]
 							onClick := func() { a.archiveSession(rowData.Peek().session) }
 							if section == "archived" {
@@ -683,12 +689,18 @@ func (a *App) desktopSidebar() {
 								onClick = func() { a.placeSession(sKey, "") }
 							}
 							label := tip + " · " + displaySessionTitle(cp, sess.Title)
-							iconBtn(icArchive, label, onClick).Tooltip(tip).Style(s.Width(size), s.Height(size), s.Radius(radius))
+							hitTarget(label, onClick, func() {
+								myui.Row().Style(
+									s.Width(visualSize), s.Height(visualSize), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+								).Children(func() {
+									glyph(icArchive, 15, colBarInk)
+								})
+							}).Tooltip(tip).Style(s.Width(targetSize), s.Height(targetSize), s.Radius(radius))
 						}
 						if deleting {
 							myui.Text(sideDeleting[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
 						} else if !touch && hover.Get() && canArchive {
-							renderArchiveBtn(20, rheaRadiusKeycap)
+							renderArchiveBtn(20, minTargetSize, rheaRadiusKeycap)
 							return
 						}
 						effState := sidebarRowStatus(sess, d.subs, d.needsApproval)
@@ -710,7 +722,7 @@ func (a *App) desktopSidebar() {
 							}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
 						}
 						if touch && canArchive {
-							renderArchiveBtn(36, rheaRadiusControl)
+							renderArchiveBtn(36, 36, rheaRadiusControl)
 						}
 					})
 				})
@@ -1224,7 +1236,7 @@ func (a *App) mobileHomeView() {
 	if canRename {
 		myui.DynamicOn(a.lang.Get, func(lang Lang) {
 			cp := stringsFor(lang)
-			pickerSheet(renameOpen, cp.RenameHost, sheetActions, func(panel myui.Element) {
+			pickerSheet(renameOpen, cp.RenameHost, sheetActions, lang, func(panel myui.Element) {
 				panel.Style(s.Padding(4, 4, 8, 4), s.Gap(14))
 				commitRename := func() {
 					// MyGo keeps the closing sheet mounted for its exit animation.

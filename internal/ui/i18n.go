@@ -1036,6 +1036,9 @@ var (
 	sideGrouped                = [2]string{"分组", "Grouped"}
 	sideKeepActiveChatsVisible = [2]string{"折叠时显示活跃会话", "Keep active chats visible"}
 	sideLastUpdated            = [2]string{"上次更新", "Last updated"}
+	sideForkSession            = [2]string{"分叉会话", "Fork session"}
+	sideForkStreamingHint      = [2]string{"请等待当前回复完成后再分叉会话", "Wait for the current response to finish before forking"}
+	sideForkUnavailable        = [2]string{"当前客户端不支持分叉会话", "Forking sessions is unavailable on this client"}
 	sideLocation               = [2]string{"设备", "Device"}
 	sideMarkAllRead            = [2]string{"全部已读", "Mark all as read"}
 	sideMarkRead               = [2]string{"标为已读", "Mark as read"}
@@ -1142,7 +1145,13 @@ func groupSummaryText(c groupCounts, lang Lang) string {
 	return strings.Join(parts, " · ")
 }
 
-var branchSearchLabel = [2]string{"搜索分支", "Search branches"}
+var (
+	branchSearchLabel     = [2]string{"搜索分支", "Search branches"}
+	checkboxMixedDesc     = [2]string{"部分选中", "Partially checked"}
+	resizeSidebarLabel    = [2]string{"调整侧栏宽度", "Resize sidebar"}
+	resizeRightPanelLabel = [2]string{"调整右侧面板宽度", "Resize right panel"}
+	sheetGrabberLabel     = [2]string{"调整抽屉高度", "Resize sheet"}
+)
 
 func formatExitCode(code int, lang Lang) string {
 	if lang == LangEN {

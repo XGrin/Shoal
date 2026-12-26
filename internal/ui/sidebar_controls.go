@@ -117,28 +117,6 @@ func desktopPopoverActionRow(label string, icon *myui.SVG, onClick func()) {
 	})
 }
 
-func desktopSortChoice(label string, active bool, onClick func()) {
-	st := s.Of(
-		s.Height(22), s.Padding(0, 6), s.Radius(rheaRadiusControl-2),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Grow(1), s.MinWidth(0),
-		s.Cursor(s.CursorPointer),
-		colorMotion(),
-	)
-	fg := colTextSecondary
-	w := s.Regular
-	if active {
-		st = s.Of(st, s.Background(colTabActive), s.Shadow(colTabShadow))
-		fg = s.Palette.Text
-		w = s.Medium
-	} else {
-		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
-	}
-	choiceState(myui.Row().Style(st).Focusable().Label(label).OnClick(onClick), myui.RoleRadio, active).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
-	})
-}
-
 func (a *App) sidebarControls() {
 	a.bindShortcut(shortcutPinSession, func() {
 		key := a.activeKey.Peek()
@@ -170,7 +148,7 @@ func (a *App) sidebarControls() {
 	})
 
 	myui.DynamicOn(a.lang.Get, func(lang Lang) {
-		adaptivePicker(anchor, a.desktopViewOptions, sideSidebarViewOptions[lang], sheetList, func(panel myui.Element) {
+		adaptivePicker(anchor, a.desktopViewOptions, sideSidebarViewOptions[lang], sheetList, lang, func(panel myui.Element) {
 			compact := myui.Untrack(compactPicker())
 			if !compact {
 				panel.Style(pickerSurface(), s.Width(296), s.Padding(8), s.Gap(0))
@@ -210,19 +188,19 @@ func (a *App) sidebarControls() {
 							myui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 								desktopPopoverSectionLabel(sideSort[lang])
 								segmentedRadioTrack(true, func() {
-									desktopSortChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, func() {
+									segmentedRadioChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = false
 											next.ByTitle = false
 										})
 									})
-									desktopSortChoice(sideCreated[lang], p.ByCreated, func() {
+									segmentedRadioChoice(sideCreated[lang], p.ByCreated, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = true
 											next.ByTitle = false
 										})
 									})
-									desktopSortChoice(sideTitle[lang], p.ByTitle, func() {
+									segmentedRadioChoice(sideTitle[lang], p.ByTitle, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByTitle = true
 											next.ByCreated = false
@@ -442,7 +420,7 @@ func mobileSidebarOrganizeLabel(p client.SidebarPrefs, lang Lang) string {
 
 func (a *App) mobileViewOptionsSheet() {
 	myui.DynamicOn(a.lang.Get, func(lang Lang) {
-		pickerSheet(a.mobileViewOptions, sideSidebarViewOptions[lang], sheetList, func(panel myui.Element) {
+		pickerSheet(a.mobileViewOptions, sideSidebarViewOptions[lang], sheetList, lang, func(panel myui.Element) {
 			pickerPages(stringsFor(lang).Back, func(push func(string, func())) {
 				myui.Column().Style(s.Width(s.Fill)).Children(func() {
 					// Sheet title header

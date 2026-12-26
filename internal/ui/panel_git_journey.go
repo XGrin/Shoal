@@ -1116,7 +1116,7 @@ func (p *workspacePanel) renderNarrowJourneyStrip(
 				expandBtn := iconBtn(icChevDown, p.tr("查看完整 Git 旅程", "Show full Git journey"), func() {
 					chainMenuOpen.Update(func(v bool) bool { return !v })
 				}).Style(s.Width(20), s.Height(20), s.Radius(rheaRadiusKeycap))
-				adaptivePicker(expandBtn, chainMenuOpen, p.tr("Git 旅程", "Git journey"), sheetActions, func(panel myui.Element) {
+				adaptivePicker(expandBtn, chainMenuOpen, p.tr("Git 旅程", "Git journey"), sheetActions, p.panelTarget.lang, func(panel myui.Element) {
 					panel.Style(menuSurface(), s.Width(248), s.Padding(10), s.Gap(5)).Children(func() {
 						myui.Text(p.tr("从更改到合并", "Change to merge")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 						for _, step := range snap.Steps {

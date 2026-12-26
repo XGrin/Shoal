@@ -49,7 +49,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 								if _, canManageRemote := a.client.(client.RemoteHostManager); canManageRemote {
 									hostActionBtn(cp.AddRemoteHost, true, func() {
-										a.pairingErr.Set("")
+										a.clearPairingErr()
 										a.showManualPin.Set(false)
 										a.remoteAddFormOpen.Set(true)
 									})
@@ -821,7 +821,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						}
 						myui.Show(func() bool { return noticeTiming.Get() != "" }, func() {
 							myui.Text("·").Style(
-								s.FontSize(12), s.TextColor(colTextTertiary), s.Opacity(0.75), s.NoShrink(true),
+								s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true),
 							)
 							myui.Text(noticeTiming.Get).Style(
 								s.FontSize(12), s.TextColor(colTextTertiary),
@@ -1663,7 +1663,7 @@ func (a *App) renderToolOutput(r *transcriptRow, tc client.ToolCall, lang Lang, 
 				}
 			})
 			if len(lines) > 0 {
-				copied, copyOutput := newCopyFeedback()
+				copied, copyOutput := newCopyFeedback(func() string { return a.strPeek().Copied })
 				copyButton := myui.ButtonBase().Label(cp.CopyOutput).Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
 					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
@@ -1871,7 +1871,7 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 // On the final assistant message of a finished turn, the Engine-authoritative duration and finish time
 // remain visible at the start of the lane in place of the timestamp, followed by the copy action.
 func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
-	copied, triggerCopy := newCopyFeedback()
+	copied, triggerCopy := newCopyFeedback(func() string { return a.strPeek().Copied })
 	copyMessage := func() {
 		text := r.text.Peek()
 		if strings.TrimSpace(text) == "" {
@@ -1924,7 +1924,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 	).Children(func() {
 		myui.Show(hasTurnTiming, func() {
 			myui.Text(turnTimingText.Get).Style(
-				s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+				s.FontSize(12), s.TextColor(colTextSecondary),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
 		})
@@ -1944,7 +1944,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 					myui.Text(func() string {
 						return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
 					}).Style(
-						s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+						s.FontSize(12), s.TextColor(colTextSecondary),
 						s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 					)
 				})
@@ -1976,6 +1976,32 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 						})
 					})
 				})
+				if !alignEnd {
+					myui.Show(func() bool {
+						a.rows.Get()
+						if a.transcriptIndex.lastAssistant != r {
+							return false
+						}
+						sess := a.activeSess.Get()
+						return canForkSession(sess) && !a.forkBlocked(sess)
+					}, func() {
+						btn := myui.ButtonBase().
+							Label(func() string { return sideForkSession[a.lang.Get()] }).
+							Tooltip(func() string { return sideForkSession[a.lang.Get()] }).
+							OnClick(func() { a.forkSession(a.activeSess.Peek(), a.isMobileViewportPeek()) }).
+							Style(
+								s.Width(24), s.Height(24), s.Radius(rheaRadiusKeycap+2),
+								s.Align(s.Center), s.Justify(s.Center),
+								s.Background(s.Transparent),
+								s.Hover(s.Background(colRowHover)),
+								s.Pressed(s.Background(colBarPressed)),
+								s.Cursor(s.CursorPointer), s.NoShrink(true),
+							)
+						btn.Children(func() {
+							glyph(icGitBranch, 14, colTextSecondary)
+						})
+					})
+				}
 			})
 		})
 	})

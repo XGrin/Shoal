@@ -1201,7 +1201,18 @@ func (a *App) cargoView() {
 						if bm := a.compose.cachedThumb(f.Data, 0); bm != nil {
 							myui.Box().Style(s.Width(56), s.Height(40), s.Position(s.Relative), chipMotion()).Children(func() {
 								a.pictureTile(bm, f, 56, 40, viewerItems, strconv.FormatUint(id, 10))
-								iconBtn(icClose, label, remove).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(18), s.Height(18), s.Radius(9), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colControlBorder)).Tooltip(tip)
+								hitTarget(label, remove, func() {
+									myui.Row().Style(
+										s.Width(18), s.Height(18), s.Radius(9),
+										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+										s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colControlBorder),
+									).Children(func() {
+										glyph(icClose, 12, colBarInk)
+									})
+								}).Tooltip(tip).Style(
+									s.Position(s.Absolute), s.Top(0), s.Right(0),
+									s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(minTargetSize/2),
+								)
 							})
 							return
 						}
@@ -1554,11 +1565,9 @@ func (a *App) queueView() {
 						iconBtn(icReturn, sendNowLabel, func() { a.sendQueuedNow(id) }).
 							Disabled(!running || inFlight || a.compose.waiting[key] == queueInterrupting || a.compose.isSteering(key))
 						edit := [2]string{"编辑", "Edit"}[lang]
-						myui.Text(edit).Style(
-							s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
-							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-							s.Cursor(s.CursorPointer),
-						).Role(myui.RoleButton).Label(edit).Disabled(inFlight).OnClick(func() { a.editQueued(id) })
+						compactTextButton(edit, func() { a.editQueued(id) }, s.NoShrink(true)).Disabled(inFlight).Children(func() {
+							myui.Text(edit).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
+						})
 						iconBtn(icClose, [2]string{"撤回", "Remove from queue"}[lang], func() {
 							key, q, idx := findIdx()
 							if idx >= 0 && !a.compose.isSending(key) && !a.compose.isSteering(key) {

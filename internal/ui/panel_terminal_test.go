@@ -28,6 +28,18 @@ func TestTerminalThemeAndFontDefaults(t *testing.T) {
 	if lt.Background == dt.Background {
 		t.Fatal("expected distinct light and dark terminal backgrounds")
 	}
+	for _, hosted := range []bool{false, true} {
+		opts := panelTerminalOptions("", hosted, client.AppPrefs{})
+		if opts.MinimumContrast != 4.5 {
+			t.Fatalf("panelTerminalOptions(hosted=%v).MinimumContrast = %v, want 4.5", hosted, opts.MinimumContrast)
+		}
+		if opts.ShellIntegration != !hosted {
+			t.Fatalf("panelTerminalOptions(hosted=%v).ShellIntegration = %v, want %v", hosted, opts.ShellIntegration, !hosted)
+		}
+		if opts.NoExitMessage != hosted {
+			t.Fatalf("panelTerminalOptions(hosted=%v).NoExitMessage = %v, want %v", hosted, opts.NoExitMessage, hosted)
+		}
+	}
 }
 
 // remoteTerminalApp is a desktop over a remote host, its panel home showing, ready for a
