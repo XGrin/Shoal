@@ -90,6 +90,7 @@ type hostConn struct {
 	connectCancel    context.CancelFunc
 	connecting       bool
 	reconnecting     bool
+	lastInbox        *protocol.InboxListResult
 }
 
 // EngineClient is the production UI-free Client Core implementation talking to one or

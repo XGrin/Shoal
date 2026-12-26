@@ -273,3 +273,93 @@ func expireTurnApprovalsTx(tx *sql.Tx, sessionID, turnID, approvalID string, now
 	}
 	return events, nil
 }
+
+// ListApprovals returns persisted approvals across all sessions ordered pending first,
+// then newest first, up to limit.
+func (s *Store) ListApprovals(limit int) ([]protocol.Approval, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`
+SELECT id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at, resolved_at
+FROM approvals
+ORDER BY CASE WHEN status = ? THEN 0 ELSE 1 END ASC, created_at DESC
+LIMIT ?`,
+		string(protocol.ApprovalPending), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]protocol.Approval, 0)
+	for rows.Next() {
+		var ap protocol.Approval
+		var createdMS int64
+		var resolvedMS sql.NullInt64
+		if err := rows.Scan(
+			&ap.ID, &ap.SessionID, &ap.TurnID, &ap.ProviderCorrelation,
+			&ap.ToolName, &ap.Command, &ap.Reason, &ap.Risk, &ap.Status,
+			&createdMS, &resolvedMS,
+		); err != nil {
+			return nil, err
+		}
+		ap.CreatedAt = time.UnixMilli(createdMS).UTC()
+		if resolvedMS.Valid {
+			t := time.UnixMilli(resolvedMS.Int64).UTC()
+			ap.ResolvedAt = &t
+		}
+		out = append(out, ap)
+	}
+	return out, rows.Err()
+}
+
+// ListLatestAssistantSnippets returns the latest assistant message markdown snippet
+// per session for the given session IDs.
+func (s *Store) ListLatestAssistantSnippets(sessionIDs []string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make(map[string]string, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return out, nil
+	}
+
+	stmt, err := s.db.Prepare(`
+SELECT payload FROM items
+WHERE session_id = ? AND kind = ?
+ORDER BY seq_order DESC, created_at DESC
+LIMIT 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+
+	for _, sid := range sessionIDs {
+		if sid == "" {
+			continue
+		}
+		if _, seen := out[sid]; seen {
+			continue
+		}
+		var payload string
+		err := stmt.QueryRow(sid, string(protocol.ItemAssistantMessage)).Scan(&payload)
+		if errors.Is(err, sql.ErrNoRows) {
+			out[sid] = ""
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var mp protocol.MessagePayload
+		if json.Unmarshal([]byte(payload), &mp) == nil {
+			out[sid] = mp.Text
+		} else {
+			out[sid] = ""
+		}
+	}
+	return out, nil
+}

@@ -231,3 +231,9 @@ type WorktreeSetupManager interface {
 	RetryWorktreeSetup(ctx context.Context, key SessionKey) (protocol.WorktreeSetup, error)
 	SkipWorktreeSetup(ctx context.Context, key SessionKey) (protocol.WorktreeSetup, error)
 }
+
+// InboxClient aggregates cross-host pending approvals, deliveries, failures,
+// and resolved history for the Overview & Inbox workbench.
+type InboxClient interface {
+	ListInbox(ctx context.Context) (InboxSnapshot, error)
+}

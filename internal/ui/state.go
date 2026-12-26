@@ -247,6 +247,8 @@ type App struct {
 	inspectorExpanded           *myui.Signal[bool]
 	inspectorTab                *myui.Signal[int] // 0 Diff, 1 Host
 	settingsOpen                *myui.Signal[bool]
+	overviewOpen                *myui.Signal[bool]
+	overview                    overviewUI
 	settingsSection             *myui.Signal[int] // 0 Appearance, 1 Hosts, 2 Shortcuts
 	mobileInspector             *myui.Signal[bool]
 	mobileSettings              *myui.Signal[bool]
@@ -459,6 +461,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		inspectorExpanded:         myui.NewSignal(false),
 		inspectorTab:              myui.NewSignal(0),
 		settingsOpen:              myui.NewSignal(false),
+		overviewOpen:              myui.NewSignal(false),
+		overview:                  newOverviewUI(),
 		settingsSection:           myui.NewSignal(0),
 		mobileInspector:           myui.NewSignal(false),
 		mobileSettings:            myui.NewSignal(false),
@@ -840,6 +844,7 @@ func (a *App) Flush() {
 	if a == nil {
 		return
 	}
+	a.cancelAllOverviewPendingCommits()
 	a.flushLastSession()
 	a.githubCache.Flush()
 }

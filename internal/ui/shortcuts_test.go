@@ -316,6 +316,7 @@ func TestShortcutRegistryOverlayPolicies(t *testing.T) {
 		shortcutSplitBelow:      shortcutBlockAllOverlays,
 		shortcutCloseSplitPane:  shortcutBlockAllOverlays,
 		shortcutSettings:        shortcutAllowSettings,
+		shortcutOverview:        shortcutAllowSettings,
 		shortcutHistoryBack:     shortcutAllowSettings,
 		shortcutHistoryForward:  shortcutAllowSettings,
 		shortcutApproveAction:   shortcutBlockAllOverlays,

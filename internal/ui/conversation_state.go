@@ -495,7 +495,7 @@ func (a *App) setDiffEntries(diffs []client.DiffFile, preserveSelection bool) {
 }
 func (a *App) mountSession(key client.SessionKey, sess client.Session, items []client.Item, diffs []client.DiffFile, pushMobile bool) {
 	prev := a.activeKey.Peek()
-	if prev != key || a.settingsOpen.Peek() {
+	if prev != key || a.settingsOpen.Peek() || a.overviewOpen.Peek() {
 		a.recordNavigation()
 	}
 	a.pendingSidebarScroll = client.SessionKey{}
@@ -504,6 +504,9 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	keepSettings := a.autoSelecting && a.settingsOpen.Peek()
 	if !keepSettings {
 		a.settingsOpen.Set(false)
+	}
+	if !(a.autoSelecting && a.overviewOpen.Peek()) {
+		a.overviewOpen.Set(false)
 	}
 	a.activeHost.Set(key.HostID)
 	a.compose.switchDraft(prev, key)
@@ -664,7 +667,7 @@ func (a *App) enterDraft(host client.Host, workspaceID string, pushMobile bool) 
 // beginDraft opens an empty new-session draft targeted at (host, workspaceID) without
 // restoring what the host kept, for entries that supply their own content.
 func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) {
-	if a.activeKey.Peek().SessionID != "" || a.settingsOpen.Peek() || a.draft.Peek() != "" || len(a.compose.files.Peek()) > 0 {
+	if a.activeKey.Peek().SessionID != "" || a.settingsOpen.Peek() || a.overviewOpen.Peek() || a.draft.Peek() != "" || len(a.compose.files.Peek()) > 0 {
 		a.recordNavigation()
 	}
 	if prev := a.activeKey.Peek(); prev.SessionID != "" {
@@ -674,6 +677,7 @@ func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) 
 	a.pendingRestore = client.SessionKey{}
 	a.bannerErr.Set("")
 	a.settingsOpen.Set(false)
+	a.overviewOpen.Set(false)
 	a.activeHost.Set(host.ID)
 	a.draftWorkspaceID.Set(workspaceID)
 	a.draftLocation.Set(a.defaultLocationForWorkspace(host.ID, workspaceID))
@@ -1343,6 +1347,9 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 
 	case client.EventApprovalUpdate:
+		if a.lane == nil && a.overviewOpen.Peek() {
+			a.refreshOverviewInbox(false)
+		}
 		cur := a.activeKey.Peek()
 		if ev.HostID != cur.HostID || ev.SessionID != cur.SessionID || ev.Item == nil || ev.Item.Approval == nil {
 			return

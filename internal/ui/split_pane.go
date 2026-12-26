@@ -640,6 +640,9 @@ func (a *App) createSessionInFocusedPane(hostID, workspaceID string, pushMobile 
 			if shell.settingsOpen.Peek() {
 				shell.settingsOpen.Set(false)
 			}
+			if shell.overviewOpen.Peek() {
+				shell.overviewOpen.Set(false)
+			}
 			rt.app.bannerErr.Set("")
 			rt.app.activeHost.Set(host.ID)
 			rt.app.draftWorkspaceID.Set(workspaceID)
@@ -668,6 +671,9 @@ func (a *App) selectSessionInFocusedPane(key client.SessionKey, pushMobile bool)
 	}
 	if shell.settingsOpen.Peek() {
 		shell.settingsOpen.Set(false)
+	}
+	if shell.overviewOpen.Peek() {
+		shell.overviewOpen.Set(false)
 	}
 	rt.switchSession(key)
 }

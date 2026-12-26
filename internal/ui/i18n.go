@@ -71,6 +71,9 @@ type copySet struct {
 	Approved                 string
 	Denied                   string
 	AwaitingDecision         string
+	RiskSafe                 string
+	RiskRisky                string
+	RiskDestructive          string
 	RiskHigh                 string
 	RiskMedium               string
 	ToolRunning              string
@@ -332,6 +335,9 @@ var copyZH = copySet{
 	Approved:                 "已允许",
 	Denied:                   "已拒绝",
 	AwaitingDecision:         "等待你的确认…",
+	RiskSafe:                 "安全",
+	RiskRisky:                "风险",
+	RiskDestructive:          "破坏性",
 	RiskHigh:                 "高风险",
 	RiskMedium:               "中风险",
 	ToolRunning:              "运行中",
@@ -593,6 +599,9 @@ var copyEN = copySet{
 	Approved:                 "Allowed",
 	Denied:                   "Denied",
 	AwaitingDecision:         "Awaiting your answer…",
+	RiskSafe:                 "Safe",
+	RiskRisky:                "Risky",
+	RiskDestructive:          "Destructive",
 	RiskHigh:                 "High risk",
 	RiskMedium:               "Medium risk",
 	ToolRunning:              "Running",

@@ -353,7 +353,8 @@ func (a *App) desktopSidebar() {
 	).Children(func() {
 		// Compact Rhea sidebar top actions with keyboard shortcut chips.
 
-		myui.Column().Style(s.Padding(6, 6, 14, 6), s.Gap(2), s.NoShrink(true)).Children(func() {
+		myui.Column().Style(s.Padding(4, 6, 8, 6), s.Gap(1), s.NoShrink(true)).Children(func() {
+			a.sidebarOverviewEntry()
 			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, func() string { return a.effectiveShortcutKeycaps(shortcutNewSession) }, func() { a.createSession("", "", false) })
 			sidebarActionRow(icSearch, func() string { return a.str().Search }, func() string { return a.effectiveShortcutKeycaps(shortcutSearch) }, a.openSearchPalette)
 			sidebarActionRow(icPull, func() string { return sidePullRequests[a.lang.Get()] }, nil, func() {
@@ -365,7 +366,7 @@ func (a *App) desktopSidebar() {
 		})
 		// Unified session feed across all hosts (T3-style: no sidebar host switcher; host management lives in Settings)
 		selectedKey := myui.NewMemo(func() client.SessionKey {
-			if a.settingsOpen.Get() {
+			if a.settingsOpen.Get() || a.overviewOpen.Get() {
 				return client.SessionKey{}
 			}
 			focused := a.focusedConversation()
@@ -1120,6 +1121,52 @@ func (a *App) resolvedDarkPeek() bool {
 		}
 	}
 	return a.themeMode.Peek() == ThemeDark
+}
+
+func (a *App) sidebarOverviewEntry() {
+	active := func() bool { return a.overviewOpen.Get() && !a.settingsOpen.Get() }
+	label := func() string { return overviewTitleCopy[a.lang.Get()] }
+	r := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Height(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Gap(8),
+		s.Dynamic(func() s.Attr {
+			if active() {
+				return s.Of(s.Background(colRowSelected))
+			}
+			return s.Of(s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
+		}),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+		a.visitOverview()
+	})
+	r.Children(func() {
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+			glyph(icInbox, 15, s.Palette.Text)
+			myui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.MaxLines(1))
+		})
+		myui.Dynamic(func() {
+			count := a.overviewPendingCount()
+			if count == 0 {
+				// Fallback to live session attention count before first inbox fetch.
+				for _, list := range a.sessionsByH.Get() {
+					for _, sess := range list {
+						if sess.ParentSessionID == "" && (sess.State == client.SessionWaitingApproval || sess.State == client.SessionError) {
+							count++
+						}
+					}
+				}
+			}
+			if count > 0 {
+				myui.Row().Style(
+					s.MinWidth(18), s.Height(18), s.Padding(0, 5), s.Radius(9),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Background(colPrimaryBg), s.NoShrink(true),
+				).Children(func() {
+					myui.Text(fmt.Sprintf("%d", count)).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(colPrimaryInk), s.NoWrap(true))
+				})
+			}
+		})
+	})
 }
 
 func sidebarActionRow(ic *myui.SVG, label func() string, shortcut func() string, onClick func()) {

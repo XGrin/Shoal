@@ -176,6 +176,13 @@ func (a *App) View() {
 				a.visitSettings(mobileSettingsIndex)
 			}
 		})
+		a.bindShortcut(shortcutOverview, func() {
+			if a.overviewOpen.Peek() && !a.settingsOpen.Peek() {
+				a.leaveOverview()
+			} else {
+				a.visitOverview()
+			}
+		})
 		a.bindShortcut(shortcutNewSession, func() {
 			a.newSessionInFocusedPane(modeMemo.Peek() == layoutMobile)
 		})
@@ -411,6 +418,12 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					)
 					return
 				}
+				if a.overviewOpen.Get() {
+					myui.Text(overviewTitleCopy[a.lang.Get()]).Style(
+						s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+					)
+					return
+				}
 				focused := a.focusedConversation()
 				sess := focused.activeSess.Get()
 				if sess.ID == "" {
@@ -426,7 +439,18 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 
 		// Right: diff count pill + inspector panel controls
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-			myui.Show(func() bool { return !a.settingsOpen.Get() && len(a.focusedConversation().diffs.Get()) > 0 }, func() {
+			myui.Show(func() bool { return !a.settingsOpen.Get() && a.overviewOpen.Get() }, func() {
+				myui.Dynamic(func() {
+					n := a.overviewPendingCount()
+					if n <= 0 {
+						return
+					}
+					rheaPillBadge(fmt.Sprintf(overviewPendingPillFmt[a.lang.Get()], n), nil, colTextSecondary, colSurfaceSubtle, colHairline)
+				})
+			})
+			myui.Show(func() bool {
+				return !a.settingsOpen.Get() && !a.overviewOpen.Get() && len(a.focusedConversation().diffs.Get()) > 0
+			}, func() {
 				diffLabel := func() string {
 					return diffBadgeLabel(a.lang.Get(), len(a.focusedConversation().diffs.Get()))
 				}
@@ -445,7 +469,7 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					OnClick(func() { a.openDiffInspector(mode) })
 			})
 			myui.Show(func() bool {
-				return !a.settingsOpen.Get() && len(a.focusedConversation().rows.Get()) > 0
+				return !a.settingsOpen.Get() && !a.overviewOpen.Get() && len(a.focusedConversation().rows.Get()) > 0
 			}, func() {
 				isOpen := func() bool { return a.focusedConversation().find.open.Get() }
 				iconBtn(icSearch, func() string { return findTitleCopy[a.lang.Get()] }, func() {
@@ -453,7 +477,7 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 				}).Style(s.When(isOpen, s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colControlBorder)))
 			})
 			if mode == layoutDesktop {
-				myui.Show(func() bool { return !a.settingsOpen.Get() }, func() {
+				myui.Show(func() bool { return !a.settingsOpen.Get() && !a.overviewOpen.Get() }, func() {
 					atLimit := func() bool {
 						return a.splitRoot != nil && splitLeafCount(a.splitRoot.Get()) >= maxSplitPanes
 					}
@@ -468,7 +492,7 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					splitTitleBarBtn(icSplitRight, func() string { return splitRightActionCopy[a.lang.Get()] }, client.SplitRow)
 					splitTitleBarBtn(icSplitDown, func() string { return splitBelowActionCopy[a.lang.Get()] }, client.SplitCol)
 				})
-				myui.Show(func() bool { return a.inspectorOpen.Get() && !a.settingsOpen.Get() }, a.panelResizeButton)
+				myui.Show(func() bool { return a.inspectorOpen.Get() && !a.settingsOpen.Get() && !a.overviewOpen.Get() }, a.panelResizeButton)
 			}
 			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 				if a.settingsOpen.Peek() {
@@ -479,6 +503,10 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 						return
 					}
 					a.leaveSettings()
+				}
+				if a.overviewOpen.Peek() {
+					a.toggleOverviewContextDrawer()
+					return
 				}
 				a.toggleInspector(mode)
 			})
@@ -774,9 +802,15 @@ func (a *App) desktopMainAndPanel() {
 	rowSize := contentRow.Size()
 
 	myui.Watch(func() layoutInput {
+		panelOpen := a.inspectorOpen.Get()
+		panelExpanded := a.inspectorExpanded.Get()
+		if a.overviewOpen.Get() {
+			panelOpen = a.overview.drawerOpen.Get()
+			panelExpanded = false
+		}
 		return layoutInput{
-			open:     a.inspectorOpen.Get(),
-			expanded: a.inspectorExpanded.Get(),
+			open:     panelOpen,
+			expanded: panelExpanded,
 			dragging: dragging.Get(),
 			userW:    a.inspectorWidth.Get(),
 			rowW:     rowSize.Get().Width,
@@ -805,17 +839,30 @@ func (a *App) desktopMainAndPanel() {
 	var dragStartX, dragStartW float32
 	contentRow.Children(func() {
 		// Animate the clipping viewport while keeping Markdown at its split width.
-		a.mainPane = myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).IgnoreInput(a.inspectorExpanded.Get).AccessHidden(a.inspectorExpanded.Get)
+		a.mainPane = myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).IgnoreInput(func() bool {
+			return !a.overviewOpen.Get() && a.inspectorExpanded.Get()
+		}).AccessHidden(func() bool {
+			return !a.overviewOpen.Get() && a.inspectorExpanded.Get()
+		})
 		a.mainPane.Children(func() {
 			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.NoShrink(true), s.Dynamic(func() s.Attr {
 				rowW := rowSize.Get().Width
-				if a.inspectorOpen.Get() && rowW > 0 {
+				rightOpen := a.inspectorOpen.Get()
+				if a.overviewOpen.Get() {
+					rightOpen = a.overview.drawerOpen.Get()
+				}
+				if rightOpen && rowW > 0 {
 					split := clampPanelWidth(a.inspectorWidth.Get(), rowW)
 					return s.MinWidth(max(0, rowW-split-panelDividerWidth))
 				}
 				return s.MinWidth(0)
 			})).Children(func() {
-				a.desktopSplitWorkspace()
+				myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Hidden(a.overviewOpen.Get).Children(func() {
+					a.desktopSplitWorkspace()
+				})
+				myui.Show(a.overviewOpen.Get, func() {
+					a.framedSurface(func() { a.overviewWorkbench() })
+				})
 			})
 		})
 
@@ -823,6 +870,10 @@ func (a *App) desktopMainAndPanel() {
 		divider := myui.Row().Style(s.Dynamic(func() s.Attr {
 			open := a.inspectorOpen.Get()
 			expanded := a.inspectorExpanded.Get()
+			if a.overviewOpen.Get() {
+				open = a.overview.drawerOpen.Get()
+				expanded = false
+			}
 			w := panelAnim.Get()
 			if !open || expanded || w <= 1 || w > rowSize.Get().Width-panelDividerWidth {
 				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
@@ -879,9 +930,18 @@ func (a *App) desktopMainAndPanel() {
 			s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
 		).Children(func() {
 			myui.Show(func() bool {
+				if a.overviewOpen.Get() {
+					return a.overview.drawerOpen.Get() || panelAnim.Get() > 0.5
+				}
 				return a.inspectorOpen.Get() || panelAnim.Get() > 0.5
 			}, func() {
-				a.framedSurface(func() { a.inspectorView() })
+				myui.Dynamic(func() {
+					if a.overviewOpen.Get() {
+						a.framedSurface(func() { a.overviewContextDrawer() })
+						return
+					}
+					a.framedSurface(func() { a.inspectorView() })
+				})
 			})
 		})
 	})
@@ -898,6 +958,10 @@ func (a *App) tabletLayout() {
 				Children(func() {
 					a.sidebarShell(rail, 200, 300, 360, func() {
 						myui.Dynamic(func() {
+							if a.overviewOpen.Get() {
+								a.framedSurface(func() { a.overviewWorkbench() })
+								return
+							}
 							focused := a.focusedConversation()
 							a.framedSurface(func() { focused.transcriptPane(layoutTablet) })
 						})

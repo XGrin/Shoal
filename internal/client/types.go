@@ -203,8 +203,11 @@ type ToolCall struct {
 type ApprovalRisk string
 
 const (
-	RiskMedium ApprovalRisk = "medium"
-	RiskHigh   ApprovalRisk = "high"
+	RiskSafe        ApprovalRisk = "safe"
+	RiskRisky       ApprovalRisk = "risky"
+	RiskDestructive ApprovalRisk = "destructive"
+	RiskMedium      ApprovalRisk = "medium"
+	RiskHigh        ApprovalRisk = "high"
 )
 
 // ApprovalDecision records the lifecycle state of an approval request.
@@ -230,6 +233,8 @@ type Approval struct {
 	Reason        string
 	Risk          ApprovalRisk
 	Decision      ApprovalDecision
+	CreatedAt     time.Time
+	ResolvedAt    *time.Time
 }
 
 // StatusNotice communicates non-chat lifecycle notes (e.g. turn cancelled, catch-up).

@@ -13,6 +13,7 @@ import (
 type sidebarRoute struct {
 	key      client.SessionKey
 	settings bool
+	overview bool
 	section  int
 	draft    *homeDraft
 }
@@ -29,7 +30,16 @@ type homeDraft struct {
 }
 
 func (a *App) currentRoute() sidebarRoute {
-	r := sidebarRoute{key: a.activeKey.Peek(), settings: a.settingsOpen.Peek(), section: a.settingsSection.Peek()}
+	r := sidebarRoute{
+		key:      a.activeKey.Peek(),
+		settings: a.settingsOpen.Peek(),
+		overview: a.overviewOpen.Peek(),
+		section:  a.settingsSection.Peek(),
+	}
+	if r.overview {
+		r.key.HostID = a.activeHost.Peek()
+		return r
+	}
 	if r.key.SessionID == "" {
 		r.key.HostID = a.activeHost.Peek()
 		if a.historyDraft == nil {
@@ -47,11 +57,14 @@ func (a *App) currentRoute() sidebarRoute {
 }
 
 func (r sidebarRoute) same(other sidebarRoute) bool {
+	if r.overview || other.overview {
+		return r.overview == other.overview && r.settings == other.settings && (!r.settings || r.section == other.section)
+	}
 	return r.key == other.key && r.draft == other.draft && r.settings == other.settings && (!r.settings || r.section == other.section)
 }
 
 func pushRoute(stack []sidebarRoute, r sidebarRoute) []sidebarRoute {
-	if r.key.HostID == "" || len(stack) > 0 && stack[len(stack)-1].same(r) {
+	if (!r.overview && r.key.HostID == "") || len(stack) > 0 && stack[len(stack)-1].same(r) {
 		return stack
 	}
 	if len(stack) >= 64 {
@@ -66,7 +79,7 @@ func (a *App) recordNavigation() {
 		return
 	}
 	cur := a.currentRoute()
-	if cur.key.HostID == "" {
+	if !cur.overview && cur.key.HostID == "" {
 		return
 	}
 	a.sidebarBack = pushRoute(a.sidebarBack, cur)
@@ -248,8 +261,43 @@ func (a *App) visitSettingsForMode(section int, mobile bool) {
 		a.dismissWorkbenchTransients()
 	}
 	a.mobileSettings.Set(false)
+	a.overviewOpen.Set(false)
 	a.settingsSection.Set(section)
 	a.settingsOpen.Set(true)
+}
+
+func (a *App) visitOverview() {
+	if a.lane != nil {
+		a.lane.shell.visitOverview()
+		return
+	}
+	if a.isInWorktreeSettings() {
+		if !a.worktreeProjectGuard.guardLeave(func() {
+			a.visitOverview()
+		}) {
+			return
+		}
+	}
+	if !a.overviewOpen.Peek() || a.settingsOpen.Peek() {
+		a.recordNavigation()
+	}
+	a.dismissWorkbenchTransients()
+	a.mobileSettings.Set(false)
+	a.settingsOpen.Set(false)
+	a.overviewOpen.Set(true)
+	a.refreshOverviewInbox(true)
+}
+
+func (a *App) leaveOverview() {
+	if a.lane != nil {
+		a.lane.shell.leaveOverview()
+		return
+	}
+	if !a.overviewOpen.Peek() {
+		return
+	}
+	a.recordNavigation()
+	a.overviewOpen.Set(false)
 }
 
 func (a *App) visitSettings(section int) {
@@ -338,6 +386,9 @@ func (a *App) replaceDraft(key client.SessionKey, after func()) {
 }
 
 func (a *App) canVisit(r sidebarRoute) bool {
+	if r.overview {
+		return true
+	}
 	if r.draft != nil {
 		if a.hostByIDPeek(r.key.HostID).ID == "" {
 			return false
@@ -376,12 +427,15 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			}
 		}
 		finish := func() {
-			if r.settings && !a.settingsOpen.Peek() {
+			if (r.settings && !a.settingsOpen.Peek()) || (r.overview && !a.overviewOpen.Peek()) {
 				a.dismissWorkbenchTransients()
 			}
 			a.settingsSection.Set(r.section)
 			a.settingsOpen.Set(r.settings)
-			if !r.settings {
+			a.overviewOpen.Set(r.overview)
+			if r.overview {
+				a.refreshOverviewInbox(false)
+			} else if !r.settings {
 				a.acknowledgeActiveSessionError()
 				a.markVisibleSessionRead()
 			}
@@ -391,6 +445,10 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			}
 			*to = pushRoute(*to, cur)
 			a.historyRevision.Set(a.historyRevision.Peek() + 1)
+		}
+		if r.overview {
+			finish()
+			return
 		}
 		if d := r.draft; d != nil && (d != cur.draft || cur.key != r.key) {
 			if d.location.NoProject || d.workspace == "" {
@@ -422,8 +480,8 @@ func (a *App) navigationButtons() {
 			a.sessionsByH.Get()
 			a.workspacesByH.Get()
 			a.hosts.Get()
-			cur := sidebarRoute{key: a.activeKey.Get(), settings: a.settingsOpen.Get(), section: a.settingsSection.Get()}
-			if cur.key.SessionID == "" {
+			cur := sidebarRoute{key: a.activeKey.Get(), settings: a.settingsOpen.Get(), overview: a.overviewOpen.Get(), section: a.settingsSection.Get()}
+			if !cur.overview && cur.key.SessionID == "" {
 				cur.key.HostID = a.activeHost.Get()
 				cur.draft = a.historyDraft
 			}

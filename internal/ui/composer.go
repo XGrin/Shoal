@@ -682,11 +682,18 @@ func (a *App) approvalDock() {
 }
 
 func riskBadge(cp copySet, risk client.ApprovalRisk) {
-	if risk == client.RiskHigh {
+	switch risk {
+	case client.RiskSafe:
+		rheaPillBadge(cp.RiskSafe, icShieldCheck, s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.28))
+	case client.RiskDestructive:
+		rheaPillBadge(cp.RiskDestructive, icAlert, s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.28))
+	case client.RiskHigh:
 		rheaPillBadge(cp.RiskHigh, icAlert, s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.28))
-		return
+	case client.RiskRisky:
+		rheaPillBadge(cp.RiskRisky, icShield, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
+	default:
+		rheaPillBadge(cp.RiskMedium, icShield, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
 	}
-	rheaPillBadge(cp.RiskMedium, icShield, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
 }
 
 func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick func()) myui.Element {

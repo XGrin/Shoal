@@ -1710,10 +1710,18 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 	hasCommand := strings.TrimSpace(ap.Command) != ""
 	riskLabel := func() string {
 		cp := a.str()
-		if ap.Risk == client.RiskHigh {
+		switch ap.Risk {
+		case client.RiskSafe:
+			return cp.ApprovalRequired + " · " + cp.RiskSafe
+		case client.RiskDestructive:
+			return cp.ApprovalRequired + " · " + cp.RiskDestructive
+		case client.RiskHigh:
 			return cp.ApprovalRequired + " · " + cp.RiskHigh
+		case client.RiskRisky:
+			return cp.ApprovalRequired + " · " + cp.RiskRisky
+		default:
+			return cp.ApprovalRequired + " · " + cp.RiskMedium
 		}
-		return cp.ApprovalRequired + " · " + cp.RiskMedium
 	}
 	renderBadge := func() {
 		myui.Dynamic(func() {
@@ -1736,10 +1744,14 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 				ic = icAlert
 				label = "→ " + cp.Expired
 			default:
-				if ap.Risk == client.RiskHigh {
+				switch ap.Risk {
+				case client.RiskSafe:
+					fg, bg, border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.25)
+					ic = icShieldCheck
+				case client.RiskDestructive, client.RiskHigh:
 					fg, bg, border = s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.25)
 					ic = icAlert
-				} else {
+				default:
 					fg, bg, border = s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28)
 				}
 			}

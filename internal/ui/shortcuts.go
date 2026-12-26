@@ -21,6 +21,7 @@ const (
 	shortcutSplitBelow      = "split_below"
 	shortcutCloseSplitPane  = "close_split_pane"
 	shortcutSettings        = "settings"
+	shortcutOverview        = "overview"
 	shortcutHistoryBack     = "history_back"
 	shortcutHistoryForward  = "history_forward"
 	shortcutApproveAction   = "approve_action"
@@ -138,6 +139,12 @@ var shortcutRegistry = []shortcutSpec{
 		ID:            shortcutSettings,
 		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyComma},
 		Label:         func(l Lang) string { return stringsFor(l).Settings },
+		OverlayPolicy: shortcutAllowSettings,
+	},
+	{
+		ID:            shortcutOverview,
+		Default:       shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyO},
+		Label:         func(l Lang) string { return overviewTitleCopy[l] },
 		OverlayPolicy: shortcutAllowSettings,
 	},
 	{

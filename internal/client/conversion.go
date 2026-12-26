@@ -156,8 +156,17 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 
 func convertProtocolApproval(ap protocol.Approval, host Host, ws Workspace) Approval {
 	risk := RiskMedium
-	if strings.EqualFold(ap.Risk, "high") {
+	switch strings.ToLower(strings.TrimSpace(ap.Risk)) {
+	case "safe", "low":
+		risk = RiskSafe
+	case "risky":
+		risk = RiskRisky
+	case "destructive":
+		risk = RiskDestructive
+	case "high":
 		risk = RiskHigh
+	case "medium":
+		risk = RiskMedium
 	}
 	wsName := ws.Name
 	if wsName == "" {
@@ -175,6 +184,8 @@ func convertProtocolApproval(ap protocol.Approval, host Host, ws Workspace) Appr
 		Reason:        ap.Reason,
 		Risk:          risk,
 		Decision:      convertApprovalStatus(ap.Status),
+		CreatedAt:     ap.CreatedAt,
+		ResolvedAt:    ap.ResolvedAt,
 	}
 }
 

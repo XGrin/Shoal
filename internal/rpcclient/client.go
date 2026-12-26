@@ -422,6 +422,12 @@ func (c *Client) RespondApproval(ctx context.Context, params protocol.ApprovalRe
 	return out, err
 }
 
+func (c *Client) ListInbox(ctx context.Context, params protocol.InboxListParams) (protocol.InboxListResult, error) {
+	var out protocol.InboxListResult
+	err := c.Call(ctx, protocol.MethodInboxList, params, &out)
+	return out, err
+}
+
 func (c *Client) Subscribe(ctx context.Context, sessionID string, afterSeq int64) (protocol.SessionSubscribeResult, error) {
 	var out protocol.SessionSubscribeResult
 	err := c.Call(ctx, protocol.MethodSessionSubscribe, protocol.SessionSubscribeParams{

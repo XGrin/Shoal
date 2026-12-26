@@ -1478,6 +1478,21 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		}
 		c.sendResult(req.ID, protocol.ApprovalRespondResult{Approval: ap})
 
+	case protocol.MethodInboxList:
+		var p protocol.InboxListParams
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid inbox.list params")
+				return
+			}
+		}
+		res, err := c.srv.eng.ListInbox(c.ctx, p)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, res)
+
 	case protocol.MethodSessionSubscribe:
 		var p protocol.SessionSubscribeParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
