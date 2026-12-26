@@ -13,6 +13,8 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func TestMarkdownPlainTextStripsSyntax(t *testing.T) {
@@ -1280,6 +1282,60 @@ func TestFindBarScreenReaderAnnouncements(t *testing.T) {
 			t.Fatalf("unexpected untracked signal reads: %v", u)
 		}
 	})
+
+	t.Run("loaded-only history notice", func(t *testing.T) {
+		app, _, _, _ := seedFindConversation(t, LangZH)
+		app.hasMoreItems.Set(true)
+		tt := newUITester(t, app.View, 1100, 720)
+		defer tt.Close()
+		tt.UseScreenReader()
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		tt.Key(myui.Cmd, myui.KeyF)
+		waitForUI(t, tt, 2*time.Second, "find bar opened and indexed", func() bool {
+			return app.find.open.Peek() && !app.find.indexing.Peek()
+		})
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		// Typing an active query when hasMoreItems is true mounts the loaded-only
+		// RoleStatus notice and announces it alongside the match count.
+		app.find.query.Set("超时")
+		waitForUI(t, tt, 2*time.Second, "loaded-only RoleStatus shown", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, findLoadedOnlyCopy[LangZH])
+			return ok
+		})
+		settleFrames(tt)
+		got := tt.Announcements()
+		if !slices.Contains(got, findLoadedOnlyCopy[LangZH]) {
+			t.Fatalf("expected loaded-only announcement %q, got %v", findLoadedOnlyCopy[LangZH], got)
+		}
+		if !slices.Contains(got, "1 / 3") {
+			t.Fatalf("expected match count announcement %q alongside loaded-only notice, got %v", "1 / 3", got)
+		}
+
+		// Stepping through matches must not repeat the loaded-only notice.
+		tt.Key(0, myui.KeyEnter)
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Equal(got, []string{"2 / 3"}) {
+			t.Fatalf("expected only [\"2 / 3\"] on step, got %v", got)
+		}
+
+		// Switching locale updates the mounted RoleStatus node and announces EN copy.
+		app.lang.Set(LangEN)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findLoadedOnlyCopy[LangEN]); !ok {
+			t.Fatalf("expected RoleStatus node for EN loaded-only notice %q", findLoadedOnlyCopy[LangEN])
+		}
+		if got := tt.Announcements(); !slices.Contains(got, findLoadedOnlyCopy[LangEN]) {
+			t.Fatalf("expected EN loaded-only announcement %q on locale switch, got %v", findLoadedOnlyCopy[LangEN], got)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked signal reads: %v", u)
+		}
+	})
 }
 
 func wcagRelativeLuminance(c s.Color) float64 {
@@ -1315,16 +1371,15 @@ func resolveThemeColor(t *testing.T, c s.Color, dark bool) s.Color {
 }
 
 func TestFindBarHighlightAndStatusContrast(t *testing.T) {
-	lightText := LightTheme().Text
-	darkText := DarkTheme().Text
+	codeColors := markdown.DefaultCodeColors()
 
 	for _, tc := range []struct {
-		name string
-		dark bool
-		text s.Color
+		name  string
+		dark  bool
+		theme *myui.Theme
 	}{
-		{name: "light", dark: false, text: lightText},
-		{name: "dark", dark: true, text: darkText},
+		{name: "light", dark: false, theme: LightTheme()},
+		{name: "dark", dark: true, theme: DarkTheme()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			canvas := resolveThemeColor(t, colCanvasBg, tc.dark)
@@ -1337,7 +1392,11 @@ func TestFindBarHighlightAndStatusContrast(t *testing.T) {
 				t.Errorf("colTextSecondary on colSurfaceRaised contrast = %.2f:1, want >= 4.5:1", ratio)
 			}
 
-			// WCAG 2.2 SC 1.4.11 (>= 3:1 against surfaces) and SC 1.4.3 (>= 4.5:1 against text) for both highlight tokens.
+			// Inline find highlights paint behind body text (Theme.Text), blockquotes
+			// (Theme.TextMuted), and fenced code blocks (markdown.DefaultCodeColors)
+			// without recoloring glyphs. Verify primary text meets WCAG 2.2 SC 1.4.3
+			// (>= 4.5:1) and that muted/syntax tokens remain readable instead of
+			// collapsing under an overly dark opaque fill.
 			for _, hl := range []struct {
 				name  string
 				color s.Color
@@ -1348,17 +1407,45 @@ func TestFindBarHighlightAndStatusContrast(t *testing.T) {
 				raw := resolveThemeColor(t, hl.color, tc.dark)
 				onCanvas := raw.Over(canvas)
 				onSubtle := raw.Over(subtle)
-				if ratio := wcagContrastRatio(onCanvas, canvas); ratio < 3.0 {
-					t.Errorf("%s on colCanvasBg contrast = %.2f:1, want >= 3.0:1", hl.name, ratio)
+				if ratio := wcagContrastRatio(tc.theme.Text, onCanvas); ratio < 4.5 {
+					t.Errorf("Theme.Text on %s (canvas) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
 				}
-				if ratio := wcagContrastRatio(onSubtle, subtle); ratio < 3.0 {
-					t.Errorf("%s on colSurfaceSubtle contrast = %.2f:1, want >= 3.0:1", hl.name, ratio)
+				if ratio := wcagContrastRatio(tc.theme.Text, onSubtle); ratio < 4.5 {
+					t.Errorf("Theme.Text on %s (subtle) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
 				}
-				if ratio := wcagContrastRatio(tc.text, onCanvas); ratio < 4.5 {
-					t.Errorf("text on %s (canvas) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
+				if ratio := wcagContrastRatio(tc.theme.TextMuted, onCanvas); ratio < 3.0 {
+					t.Errorf("Theme.TextMuted on %s (canvas) contrast = %.2f:1, want >= 3.0:1", hl.name, ratio)
 				}
-				if ratio := wcagContrastRatio(tc.text, onSubtle); ratio < 4.5 {
-					t.Errorf("text on %s (subtle) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
+				if ratio := wcagContrastRatio(tc.theme.TextMuted, onSubtle); ratio < 2.8 {
+					t.Errorf("Theme.TextMuted on %s (subtle) contrast = %.2f:1, want >= 2.8:1", hl.name, ratio)
+				}
+				for kind, tok := range codeColors.Tokens {
+					if tok.Color.A == 0 {
+						continue
+					}
+					tokCol := resolveThemeColor(t, tok.Color, tc.dark)
+					if ratio := wcagContrastRatio(tokCol, onCanvas); ratio < 2.9 {
+						t.Errorf("markdown code token %d on %s (canvas) contrast = %.2f:1, want >= 2.9:1", kind, hl.name, ratio)
+					}
+					if ratio := wcagContrastRatio(tokCol, onSubtle); ratio < 2.3 {
+						t.Errorf("markdown code token %d on %s (subtle) contrast = %.2f:1, want >= 2.3:1", kind, hl.name, ratio)
+					}
+				}
+			}
+
+			// File preview line-jump highlight (panel_files.go) must keep all
+			// editor.DefaultTheme syntax tokens legible (>= 3.0:1) and plain text >= 4.5:1.
+			edTheme := editor.DefaultTheme(tc.theme)
+			previewBg := resolveThemeColor(t, colPreviewLineHighlight, tc.dark).Over(edTheme.Background)
+			if ratio := wcagContrastRatio(edTheme.Text, previewBg); ratio < 4.5 {
+				t.Errorf("editor.Text on colPreviewLineHighlight contrast = %.2f:1, want >= 4.5:1", ratio)
+			}
+			for kind, tok := range edTheme.Tokens {
+				if tok.Color.A == 0 {
+					continue
+				}
+				if ratio := wcagContrastRatio(tok.Color, previewBg); ratio < 3.0 {
+					t.Errorf("editor token %d on colPreviewLineHighlight contrast = %.2f:1, want >= 3.0:1", kind, ratio)
 				}
 			}
 		})

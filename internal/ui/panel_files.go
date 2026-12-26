@@ -526,7 +526,7 @@ func syncPreviewHighlight(ctx *myui.Context, fs *panelFilesState, preview *edito
 	preview.LineBackgrounds = []editor.LineBackground{{
 		First: first,
 		Last:  last,
-		Color: colFindCurrentBg,
+		Color: colPreviewLineHighlight,
 	}}
 	preview.Refresh()
 	if !hl.started {

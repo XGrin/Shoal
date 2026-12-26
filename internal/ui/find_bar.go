@@ -764,6 +764,7 @@ func (a *App) findBarView(mode layoutMode) {
 				myui.Show(func() bool {
 					return a.hasMoreItems.Get() && isFindQueryActive(normalizeFindQuery(a.find.query.Get()))
 				}, func() {
+					ctx.Announce(findLoadedOnlyCopy[a.lang.Peek()])
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 						s.Width(s.Fill), s.MinWidth(0),
@@ -771,7 +772,7 @@ func (a *App) findBarView(mode layoutMode) {
 						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 						s.Background(colSurfaceSubtle),
 					).Children(func() {
-						myui.Text(func() string { return findLoadedOnlyCopy[a.lang.Get()] }).Style(
+						myui.Text(func() string { return findLoadedOnlyCopy[a.lang.Get()] }).Role(myui.RoleStatus).Style(
 							s.FontSize(11), s.TextColor(colTextSecondary),
 							s.MinWidth(0), s.Shrink(1), s.MaxLines(1),
 						)
