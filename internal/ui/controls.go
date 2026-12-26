@@ -312,13 +312,9 @@ func hitTarget(label any, onClick func(), visual func()) myui.Element {
 	).Focusable().Role(myui.RoleButton).OnClick(onClick)
 	switch v := label.(type) {
 	case string:
-		if v != "" {
-			el.Label(v)
-		}
+		el.Label(v)
 	case func() string:
-		if v != nil {
-			el.Label(v)
-		}
+		el.Label(v)
 	}
 	if visual != nil {
 		el.Children(visual)
@@ -350,7 +346,7 @@ func segmentedChoice(label string, active, fill bool, onClick func()) {
 		colorMotion(),
 	)
 	if fill {
-		st = s.Of(st, s.Grow(1), s.MinWidth(minTargetSize))
+		st = s.Of(st, s.Grow(1))
 	} else {
 		st = s.Of(st, s.NoShrink(true))
 	}

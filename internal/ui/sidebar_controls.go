@@ -117,28 +117,6 @@ func desktopPopoverActionRow(label string, icon *myui.SVG, onClick func()) {
 	})
 }
 
-func desktopSortChoice(label string, active bool, onClick func()) {
-	st := s.Of(
-		s.Height(22), s.Padding(0, 6), s.Radius(rheaRadiusControl-2),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Grow(1), s.MinWidth(0),
-		s.Cursor(s.CursorPointer),
-		colorMotion(),
-	)
-	fg := colTextSecondary
-	w := s.Regular
-	if active {
-		st = s.Of(st, s.Background(colTabActive), s.Shadow(colTabShadow))
-		fg = s.Palette.Text
-		w = s.Medium
-	} else {
-		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
-	}
-	myui.Row().Style(st).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
-	})
-}
-
 func (a *App) sidebarControls() {
 	a.bindShortcut(shortcutPinSession, func() {
 		key := a.activeKey.Peek()
@@ -210,19 +188,19 @@ func (a *App) sidebarControls() {
 							myui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 								desktopPopoverSectionLabel(sideSort[lang])
 								segmentedTrack(true, func() {
-									desktopSortChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, func() {
+									segmentedChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = false
 											next.ByTitle = false
 										})
 									})
-									desktopSortChoice(sideCreated[lang], p.ByCreated, func() {
+									segmentedChoice(sideCreated[lang], p.ByCreated, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = true
 											next.ByTitle = false
 										})
 									})
-									desktopSortChoice(sideTitle[lang], p.ByTitle, func() {
+									segmentedChoice(sideTitle[lang], p.ByTitle, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByTitle = true
 											next.ByCreated = false

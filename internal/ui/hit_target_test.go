@@ -403,6 +403,15 @@ func TestHitTargetBreadcrumbsPullChipAndHistoryDetail(t *testing.T) {
 		t.Fatalf("missing history PR #42 chip; texts=%v", tt.Texts())
 	}
 	assertMinTarget(t, "history PR chip", prRect)
+	prBefore := tt.Image().At(int(prRect.X+2), int(prRect.Y+prRect.H/2))
+	if err := tt.Hover("PR #42"); err != nil {
+		t.Fatalf("hover PR #42: %v", err)
+	}
+	settleFrames(tt)
+	prAfter := tt.Image().At(int(prRect.X+2), int(prRect.Y+prRect.H/2))
+	if prBefore == prAfter {
+		t.Fatalf("expected PR #42 chip interior background to change on hover, pixel stayed %v", prBefore)
+	}
 
 	if err := tt.Click("Fix hit target sizing"); err != nil {
 		t.Fatalf("open revision detail: %v", err)
@@ -418,6 +427,15 @@ func TestHitTargetBreadcrumbsPullChipAndHistoryDetail(t *testing.T) {
 		t.Fatalf("missing Copy commit SHA button; texts=%v", tt.Texts())
 	}
 	assertMinTarget(t, "history detail Copy SHA", copySHA)
+	shaBefore := tt.Image().At(int(copySHA.X+3), int(copySHA.Y+copySHA.H/2))
+	if err := tt.Hover("Copy commit SHA"); err != nil {
+		t.Fatalf("hover Copy commit SHA: %v", err)
+	}
+	settleFrames(tt)
+	shaAfter := tt.Image().At(int(copySHA.X+3), int(copySHA.Y+copySHA.H/2))
+	if shaBefore == shaAfter {
+		t.Fatalf("expected Copy commit SHA chip interior background to change on hover, pixel stayed %v", shaBefore)
+	}
 
 	parentsRect, ok := tt.Find("2 parents")
 	if !ok {
@@ -425,6 +443,34 @@ func TestHitTargetBreadcrumbsPullChipAndHistoryDetail(t *testing.T) {
 	}
 	assertMinTarget(t, "history detail Parents trigger", parentsRect)
 
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+}
+
+func TestHitTargetSidebarSortSegmentedMinimumSize(t *testing.T) {
+	c := client.NewMockClient(client.MockOptions{})
+	a := NewApp(c, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatalf("open sidebar view options: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(sideGrouped[LangEN]); err != nil {
+		t.Fatalf("switch to Grouped mode: %v", err)
+	}
+	settleFrames(tt)
+
+	for _, label := range []string{sideLastUpdated[LangEN], sideCreated[LangEN], sideTitle[LangEN]} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing sidebar sort option %q; texts=%v", label, tt.Texts())
+		}
+		assertMinTarget(t, "sidebar sort "+label, r)
+	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked reads: %v", u)
 	}
