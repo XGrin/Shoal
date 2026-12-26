@@ -320,6 +320,14 @@ func segmentedRadioTrack(fill bool, children func()) {
 	segmentedTrackWithRole(fill, myui.RoleRadioGroup, children)
 }
 
+func choiceState[V myui.BoolValue](el myui.Element, role myui.AccessRole, active V) myui.Element {
+	el.Role(role)
+	if role == myui.RoleRadio {
+		return el.Checked(active)
+	}
+	return el.AccessSelected(active)
+}
+
 func segmentedChoiceWithRole(label string, active, fill bool, role myui.AccessRole, onClick func()) {
 	st := s.Of(
 		s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
@@ -341,12 +349,7 @@ func segmentedChoiceWithRole(label string, active, fill bool, role myui.AccessRo
 	} else {
 		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
 	}
-	el := myui.Row().Style(st).Focusable().Role(role).Label(label).OnClick(onClick)
-	if role == myui.RoleRadio {
-		el.Checked(active)
-	} else {
-		el.AccessSelected(active)
-	}
+	el := choiceState(myui.Row().Style(st).Focusable().Label(label).OnClick(onClick), role, active)
 	el.Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
 	})
@@ -381,7 +384,7 @@ func rheaSkeletonBar(width, height float32) {
 }
 
 func segmentedTabWithRole(label func() string, active func() bool, role myui.AccessRole, onClick func()) myui.Element {
-	el := myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
+	el := choiceState(myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
 				s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
@@ -396,12 +399,7 @@ func segmentedTabWithRole(label func() string, active func() bool, role myui.Acc
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		)
-	})).Focusable().Role(role).Label(label).OnClick(onClick)
-	if role == myui.RoleRadio {
-		el.Checked(active)
-	} else {
-		el.AccessSelected(active)
-	}
+	})).Focusable().Label(label).OnClick(onClick), role, active)
 	el.Children(func() {
 		myui.Text(label).Style(colorMotion(), s.Dynamic(func() s.Attr {
 			col := colTextSecondary

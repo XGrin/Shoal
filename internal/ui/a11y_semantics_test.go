@@ -3,12 +3,14 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -228,6 +230,26 @@ func TestA11yReasoningEffortSlider(t *testing.T) {
 	if slider.Now != 3 || slider.Value != "Max" {
 		t.Fatalf("updated slider = {Now:%v Value:%q}, want {3 Max}", slider.Now, slider.Value)
 	}
+
+	t.Run("empty_levels_uses_default_four_stops", func(t *testing.T) {
+		effortSig2 := myui.NewSignal(1.0)
+		emptyLevels := myui.NewMemo(func() string { return "" })
+		effortIdx2 := myui.NewMemo(func() int {
+			return effortIndexForLevels(effortSig2.Get(), []string{"low", "medium", "high", "max"})
+		})
+		tt2 := newUITester(t, func() {
+			a.reasoningEffortSection(effortSig2, effortIdx2, emptyLevels)
+		}, 360, 160)
+		defer tt2.Close()
+		settleFrames(tt2)
+		sl, ok := tt2.AccessByRole(myui.RoleSlider, "Reasoning effort slider")
+		if !ok || sl.Min != 0 || sl.Max != 3 || sl.Now != 1 || sl.Value != "Medium" {
+			t.Fatalf("empty-levels slider = ok:%v {Min:%v Max:%v Now:%v Value:%q}, want {0 3 1 Medium}", ok, sl.Min, sl.Max, sl.Now, sl.Value)
+		}
+		if !tt2.HasExactText("Medium") {
+			t.Fatalf("expected title text Medium when effortLevelsSig is empty, texts=%q", tt2.Texts())
+		}
+	})
 }
 
 func TestA11yCollapsibleDisclosures(t *testing.T) {
@@ -290,22 +312,184 @@ func TestA11yCollapsibleDisclosures(t *testing.T) {
 		}
 		p.state.sideExpanded.Set(true)
 		p.state.sideChats.Set([]client.Session{{ID: "sc-1", HostID: "local", ParentSessionID: "p1", Title: "Side 1"}})
+		groupKey := client.SidebarGroupKey{Host: "local", Workspace: "ws-1"}
 
-		tt := newUITester(t, p.sideList, 360, 320)
+		tt := newUITester(t, func() {
+			myui.Column().Style(s.Width(s.Fill)).Children(func() {
+				p.sideList()
+				p.sideGroup(groupKey, func() string { return "Project Group" }, 8, func() {
+					myui.Text("Project Group")
+				}, func() {
+					myui.Text("Group child")
+				})
+			})
+		}, 360, 360)
 		defer tt.Close()
 		settleFrames(tt)
 
-		groupBtn, ok := tt.AccessByRole(myui.RoleButton, "Side chat group")
-		if !ok || !groupBtn.Expanded {
-			t.Fatalf("Side chat group initially: ok=%v expanded=%v, want true", ok, groupBtn.Expanded)
+		for _, label := range []string{"Side chat group", "Project Group"} {
+			groupBtn, ok := tt.AccessByRole(myui.RoleButton, label)
+			if !ok || !groupBtn.Expanded {
+				t.Fatalf("%s initially: ok=%v expanded=%v, want true", label, ok, groupBtn.Expanded)
+			}
+			if err := tt.Click(label); err != nil {
+				t.Fatalf("click %s: %v", label, err)
+			}
+			tt.Advance(300 * time.Millisecond)
+			settleFrames(tt)
+			groupBtn, _ = tt.AccessByRole(myui.RoleButton, label)
+			if groupBtn.Expanded {
+				t.Fatalf("%s after click: expanded=%v, want false", label, groupBtn.Expanded)
+			}
 		}
-		if err := tt.Click("Side chat group"); err != nil {
-			t.Fatalf("click Side chat group: %v", err)
+	})
+
+	t.Run("sidebarGroupHeader", func(t *testing.T) {
+		a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+		key := client.SidebarGroupKey{Host: "local", Workspace: "ws-1"}
+		g := sidebarGroupLayout{key: key, name: "Shoal Repo"}
+		ws := client.Workspace{ID: "ws-1", HostID: "local", Name: "Shoal Repo"}
+		counts := myui.NewSignal(groupCounts{})
+
+		tt := newUITester(t, func() {
+			myui.Dynamic(func() {
+				prefs := a.sidebarPrefs.Get()
+				folded := slices.Contains(prefs.Folded, key)
+				a.sidebarGroupHeader(g, ws, prefs, counts, folded, 0, nil)
+			})
+		}, 320, 120)
+		defer tt.Close()
+		settleFrames(tt)
+
+		btn, ok := tt.AccessByRole(myui.RoleButton, "Shoal Repo")
+		if !ok || !btn.Expanded {
+			t.Fatalf("sidebarGroupHeader initially: ok=%v expanded=%v, want true", ok, btn.Expanded)
+		}
+		if err := tt.Click("Shoal Repo"); err != nil {
+			t.Fatalf("click sidebarGroupHeader to fold: %v", err)
 		}
 		settleFrames(tt)
-		groupBtn, _ = tt.AccessByRole(myui.RoleButton, "Side chat group")
-		if groupBtn.Expanded {
-			t.Fatalf("Side chat group after click: expanded=%v, want false", groupBtn.Expanded)
+		btn, _ = tt.AccessByRole(myui.RoleButton, "Shoal Repo")
+		if btn.Expanded {
+			t.Fatalf("sidebarGroupHeader after fold: expanded=%v, want false", btn.Expanded)
+		}
+		if err := tt.Click("Shoal Repo"); err != nil {
+			t.Fatalf("click sidebarGroupHeader to unfold: %v", err)
+		}
+		settleFrames(tt)
+		btn, _ = tt.AccessByRole(myui.RoleButton, "Shoal Repo")
+		if !btn.Expanded {
+			t.Fatalf("sidebarGroupHeader after unfold: expanded=%v, want true", btn.Expanded)
+		}
+	})
+
+	t.Run("foldMessage", func(t *testing.T) {
+		a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+		open := myui.NewSignal(false)
+		longText := strings.Repeat("Long message line for truncation testing.\n", 12)
+
+		tt := newUITester(t, func() {
+			myui.Column().Style(s.Width(s.Fill), s.Padding(8)).Children(func() {
+				body := myui.Text(longText).Style(s.Width(s.Fill), s.FontSize(13))
+				a.foldMessage(body, open, 2, 0, 0)
+			})
+		}, 320, 320)
+		defer tt.Close()
+		settleFrames(tt)
+
+		moreLabel := a.strPeek().ShowMoreLines
+		fewerLabel := a.strPeek().ShowFewerLines
+		btn, ok := tt.AccessByRole(myui.RoleButton, moreLabel)
+		if !ok || btn.Expanded {
+			t.Fatalf("foldMessage initially: ok=%v expanded=%v, want false", ok, btn.Expanded)
+		}
+		if err := tt.Click(moreLabel); err != nil {
+			t.Fatalf("click %s: %v", moreLabel, err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		settleFrames(tt)
+		btn, ok = tt.AccessByRole(myui.RoleButton, fewerLabel)
+		if !ok || !btn.Expanded {
+			t.Fatalf("foldMessage after expand: ok=%v expanded=%v, want true", ok, btn.Expanded)
+		}
+		if err := tt.Click(fewerLabel); err != nil {
+			t.Fatalf("click %s: %v", fewerLabel, err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		settleFrames(tt)
+		btn, ok = tt.AccessByRole(myui.RoleButton, moreLabel)
+		if !ok || btn.Expanded {
+			t.Fatalf("foldMessage after collapse: ok=%v expanded=%v, want false", ok, btn.Expanded)
+		}
+	})
+
+	t.Run("delegation_disclosures", func(t *testing.T) {
+		a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+		a.activeKey.Set(client.SessionKey{HostID: "local", SessionID: "parent-1"})
+		children := myui.NewMemoFunc(func() []subagentEntry {
+			return []subagentEntry{
+				{Session: client.Session{ID: "child-run", HostID: "local", ParentSessionID: "parent-1", Title: "Active worker", State: client.SessionRunning}},
+				{Session: client.Session{ID: "child-done", HostID: "local", ParentSessionID: "parent-1", Title: "Completed worker", State: client.SessionIdle}},
+			}
+		}, nil)
+		subSt := &subagentDockState{
+			open:     myui.NewSignal(true),
+			children: children,
+			visible:  func() bool { return true },
+		}
+		delRow := &transcriptRow{
+			id:     "del-1",
+			notice: myui.NewSignal(client.StatusNotice{ChildSessionID: "child-done", Title: "Completed worker"}),
+		}
+		delGroup := &delegationGroup{
+			id:      "dg-1",
+			turnID:  "t-1",
+			open:    myui.NewSignal(true),
+			members: myui.NewSignalFunc([]*transcriptRow{delRow}, nil),
+			header:  delRow,
+		}
+
+		tt := newUITester(t, func() {
+			a.ctx = myui.Current()
+			myui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Gap(12)).Children(func() {
+				a.subagentExpandedDrawer(subSt, layoutDesktop)
+				a.renderDelegationGroup(delGroup, layoutDesktop)
+			})
+		}, 600, 480)
+		defer tt.Close()
+		tt.Advance(300 * time.Millisecond)
+		settleFrames(tt)
+
+		// subagentDock finished toggle
+		finLabel := a.strPeek().SubagentFinished + " 1"
+		finBtn, ok := tt.AccessByRole(myui.RoleButton, finLabel)
+		if !ok || finBtn.Expanded {
+			t.Fatalf("subagent finished toggle initially: ok=%v expanded=%v, want false", ok, finBtn.Expanded)
+		}
+		if err := tt.Click(finLabel); err != nil {
+			t.Fatalf("click %s: %v", finLabel, err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		settleFrames(tt)
+		finBtn, _ = tt.AccessByRole(myui.RoleButton, finLabel)
+		if !finBtn.Expanded {
+			t.Fatalf("subagent finished toggle after click: expanded=%v, want true", finBtn.Expanded)
+		}
+
+		// renderDelegationGroup header
+		delLabel := "Delegated to a subagent"
+		delBtn, ok := tt.AccessByRole(myui.RoleButton, delLabel)
+		if !ok || !delBtn.Expanded {
+			t.Fatalf("delegation group header initially: ok=%v expanded=%v, want true", ok, delBtn.Expanded)
+		}
+		if err := tt.Click(delLabel); err != nil {
+			t.Fatalf("click %s: %v", delLabel, err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		settleFrames(tt)
+		delBtn, _ = tt.AccessByRole(myui.RoleButton, delLabel)
+		if delBtn.Expanded {
+			t.Fatalf("delegation group header after click: expanded=%v, want false", delBtn.Expanded)
 		}
 	})
 }

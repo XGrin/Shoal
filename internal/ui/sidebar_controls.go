@@ -134,7 +134,7 @@ func desktopSortChoice(label string, active bool, onClick func()) {
 	} else {
 		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
 	}
-	myui.Row().Style(st).Focusable().Role(myui.RoleRadio).Checked(active).Label(label).OnClick(onClick).Children(func() {
+	choiceState(myui.Row().Style(st).Focusable().Label(label).OnClick(onClick), myui.RoleRadio, active).Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
 	})
 }

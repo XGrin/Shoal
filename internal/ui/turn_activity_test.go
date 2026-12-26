@@ -516,6 +516,12 @@ func TestTurnEditsCardListsFilesAndOpensInFilesTab(t *testing.T) {
 	if tt.HasExactText("internal/ui/transcript.go") || tt.HasExactText("+8") {
 		t.Fatalf("edits card must start folded; texts=%q", tt.Texts())
 	}
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "编辑了 2 个文件"); !ok || !btn.Expanded {
+		t.Fatalf("activity header initially: ok=%v expanded=%v, want true", ok, btn.Expanded)
+	}
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "2 个文件有改动"); !ok || btn.Expanded {
+		t.Fatalf("edits card header initially: ok=%v expanded=%v, want false", ok, btn.Expanded)
+	}
 
 	// Folding the intermediate steps keeps the card.
 	if err := tt.Click("编辑了 2 个文件"); err != nil {
@@ -526,6 +532,9 @@ func TestTurnEditsCardListsFilesAndOpensInFilesTab(t *testing.T) {
 	if !tt.HasExactText("2 个文件有改动") {
 		t.Fatalf("folding the activity group removed the edits card; texts=%q", tt.Texts())
 	}
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "编辑了 2 个文件"); !ok || btn.Expanded {
+		t.Fatalf("activity header after collapse: ok=%v expanded=%v, want false", ok, btn.Expanded)
+	}
 
 	// Expanding lists each file once with the lines its calls added, relative to the workspace.
 	if err := tt.Click("2 个文件有改动"); err != nil {
@@ -533,6 +542,9 @@ func TestTurnEditsCardListsFilesAndOpensInFilesTab(t *testing.T) {
 	}
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "2 个文件有改动"); !ok || !btn.Expanded {
+		t.Fatalf("edits card header after expand: ok=%v expanded=%v, want true", ok, btn.Expanded)
+	}
 	for _, want := range []string{"internal/ui/transcript.go", "+8", "internal/ui/turn_activity.go", "+10"} {
 		if !tt.HasExactText(want) {
 			t.Fatalf("expanded edits card lacks %q; texts=%q", want, tt.Texts())
@@ -552,6 +564,9 @@ func TestTurnEditsCardListsFilesAndOpensInFilesTab(t *testing.T) {
 	settleFrames(tt)
 	if tt.HasExactText("internal/ui/transcript.go") || tt.HasExactText("+8") || !tt.HasExactText("2 个文件有改动") {
 		t.Fatalf("expected the edits card folded with its header kept; texts=%q", tt.Texts())
+	}
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "2 个文件有改动"); !ok || btn.Expanded {
+		t.Fatalf("edits card header after fold: ok=%v expanded=%v, want false", ok, btn.Expanded)
 	}
 
 	// Clicking a file opens it in the Files tab of the inspector.

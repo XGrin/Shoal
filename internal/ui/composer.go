@@ -1397,6 +1397,12 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 		}
 		return strings.Split(raw, ",")
 	}
+	levelsNow := func() []string {
+		if raw := effortLevelsSig.Get(); raw != "" {
+			return strings.Split(raw, ",")
+		}
+		return []string{"low", "medium", "high", "max"}
+	}
 	myui.Column().Style(
 		s.Width(s.Fill), s.Padding(10, 14, 12, 14), s.Gap(8), s.NoShrink(true),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
@@ -1405,8 +1411,7 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 			myui.Column().Style(s.Gap(1)).Children(func() {
 				myui.Text(func() string { return a.str().ReasoningEffort }).Style(s.FontSize(11), s.TextColor(colTextTertiary))
 				myui.Text(func() string {
-					levels := strings.Split(effortLevelsSig.Get(), ",")
-					return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
+					return formatEffortName(effortValueAt(levelsNow(), float64(effortIdx.Get())))
 				}).Style(s.FontSize(13.5), s.FontWeight(s.Semibold))
 			})
 			glyph(icBolt, 14, colTextTertiary)
@@ -1469,12 +1474,7 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 			Focusable().Role(myui.RoleSlider).Label("Reasoning effort slider").
 			Step(1).
 			Value(func() string {
-				raw := effortLevelsSig.Get()
-				levels := []string{"low", "medium", "high", "max"}
-				if raw != "" {
-					levels = strings.Split(raw, ",")
-				}
-				return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
+				return formatEffortName(effortValueAt(levelsNow(), float64(effortIdx.Get())))
 			}).
 			OnPointer(func(ev myui.PointerEvent) {
 				levels := getLevels()
@@ -1542,10 +1542,12 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 				s.Cursor(s.CursorPointer),
 			)
 
-		// Sync visual state when effort or model levels change externally.
+		// Sync visual and accessible slider state when effort or model levels change.
 		myui.Effect(func() {
-			_ = effortLevelsSig.Get()
+			levels := levelsNow()
 			ext := effortIdx.Get()
+			maxIdx := max(len(levels)-1, 1)
+			slider.Range(0, float64(maxIdx), float64(ext))
 			if !holding && ext != level {
 				t := nowTime()
 				from, _ = thumbAt(t)
@@ -1553,16 +1555,6 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 				movedAt = t
 				slider.Repaint()
 			}
-		})
-
-		myui.Effect(func() {
-			raw := effortLevelsSig.Get()
-			levels := []string{"low", "medium", "high", "max"}
-			if raw != "" {
-				levels = strings.Split(raw, ",")
-			}
-			maxIdx := max(len(levels)-1, 1)
-			slider.Range(0, float64(maxIdx), float64(effortIdx.Get()))
 		})
 
 		slider.Draw(func(p *myui.Painter, r myui.Rect) {
