@@ -407,8 +407,12 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 			}
 			return completionStatusKey{trigger: t.trigger, count: len(choices()), lang: a.lang.Get()}
 		}, func(cur, _ completionStatusKey) {
-			if cur.trigger == "" || cur.count == 0 {
+			if cur.trigger == "" {
 				announcer.Cancel()
+				return
+			}
+			if cur.count == 0 {
+				announcer.SayIfChanged([2]string{"没有匹配的选项", "No matches"}[cur.lang])
 				return
 			}
 			announcer.SayIfChanged(fmt.Sprintf([2]string{"%d 个匹配项", "%d matches"}[cur.lang], cur.count))

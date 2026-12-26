@@ -254,8 +254,9 @@ func (a *App) watchLinkedStatuses() {
 func (p *workspacePanel) linkedItems() {
 	input := myui.NewSignal("")
 	urlErr := myui.NewSignal("")
+	var urlEl myui.Element
 	myui.Row().Style(s.Align(s.Center), s.Padding(4, 8), s.Gap(4)).Children(func() {
-		bindFieldError(
+		urlEl = bindFieldInvalid(
 			myui.TextInput(input).
 				Placeholder(p.tr("GitHub 链接", "GitHub URL")).
 				OnChange(func() {
@@ -265,13 +266,12 @@ func (p *workspacePanel) linkedItems() {
 				}).
 				Label(p.tr("GitHub 链接", "GitHub URL")).
 				Style(s.Grow(1), s.MinWidth(0), formField()),
-			urlErr,
+			func() bool { return urlErr.Get() != "" },
 		)
 		open := func(link bool) {
 			u, err := protocol.GitHubURL(input.Peek())
 			if err != nil {
-				urlErr.Set(formatClientErr(p.strPeek(), err))
-				p.setClientErr(err)
+				urlErr.Set(p.tr("请输入有效的 GitHub Issue 或 PR 链接", "Enter a valid GitHub issue or pull request URL"))
 				return
 			}
 			urlErr.Set("")
@@ -288,7 +288,7 @@ func (p *workspacePanel) linkedItems() {
 	})
 	myui.Show(func() bool { return urlErr.Get() != "" }, func() {
 		myui.Row().Style(s.Padding(0, 8, 4, 8)).Children(func() {
-			formErrorText(urlErr)
+			bindFieldError(formErrorText(urlErr), urlEl)
 		})
 	})
 	myui.Dynamic(func() {

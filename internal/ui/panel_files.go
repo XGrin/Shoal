@@ -1531,7 +1531,9 @@ func (p *workspacePanel) renderFileSubToolbar(
 					}
 					rheaPillBadge(badgeText, icLock, colTextSecondary, colSurfaceSubtle, colHairline)
 				case tab.saving.Get():
-					liveStatus(rheaPillBadge(p.tr("保存中…", "Saving…"), nil, colTextSecondary, colSurfaceSubtle, colHairline))
+					savingText := p.tr("保存中…", "Saving…")
+					announceStatus(myui.Current(), savingText)
+					liveStatus(rheaPillBadge(savingText, nil, colTextSecondary, colSurfaceSubtle, colHairline))
 				case tab.isDirty():
 					rheaPillBadge(p.tr("未保存", "Unsaved"), nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.25))
 				}
@@ -1657,6 +1659,7 @@ func (p *workspacePanel) renderFileReadOnlyBanner(tab *openFileTab) {
 	if tab.readOnlyReason.Peek() == "unsupported" {
 		msg = p.tr("当前主机 Engine 版本不支持编辑保存，以只读模式打开。", "This host's Engine does not support editing and saving; opened read-only.")
 	}
+	announceStatus(myui.Current(), msg)
 	liveStatus(myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
 		s.Padding(7, 12), s.Gap(8), s.NoShrink(true),

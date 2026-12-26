@@ -23,10 +23,10 @@ func TestA11yFormAndLiveStatusSharedHelpers(t *testing.T) {
 
 	tt := newUITester(t, func() {
 		myui.Column().Children(func() {
-			bindFieldError(myui.TextInput(val).Label("Email"), errMsg)
+			emailEl := bindFieldInvalid(myui.TextInput(val).Label("Email"), func() bool { return errMsg.Get() != "" })
 			bindFieldInvalid(myui.TextInput(val).Label("Code"), invalidFlag)
 			myui.Show(func() bool { return errMsg.Get() != "" }, func() {
-				formErrorText(errMsg)
+				bindFieldError(formErrorText(errMsg), emailEl)
 			})
 			loadingMessage("Loading items…")
 			panelLoading("Loading panel…")
@@ -44,7 +44,8 @@ func TestA11yFormAndLiveStatusSharedHelpers(t *testing.T) {
 	_ = tt.Alerts()
 	_ = tt.Announcements()
 
-	// 1. bindFieldError + formErrorText expose Invalid + RoleAlert + Alert announcement.
+	// 1. bindFieldInvalid + bindFieldError(formErrorText) expose Invalid, ErrorMessage description,
+	// RoleAlert, and announce the message exactly once across Announcements() + Alerts().
 	email, ok := tt.AccessNamed("Email")
 	if !ok || email.Invalid {
 		t.Fatalf("Email initially: ok=%v invalid=%v, want ok=true invalid=false", ok, email.Invalid)
@@ -54,8 +55,8 @@ func TestA11yFormAndLiveStatusSharedHelpers(t *testing.T) {
 	settleFrames(tt)
 
 	email, ok = tt.AccessNamed("Email")
-	if !ok || !email.Invalid {
-		t.Fatalf("Email after error: ok=%v invalid=%v, want invalid=true", ok, email.Invalid)
+	if !ok || !email.Invalid || !strings.Contains(email.Description, "Enter a valid email") {
+		t.Fatalf("Email after error: ok=%v invalid=%v desc=%q, want invalid=true with error description", ok, email.Invalid, email.Description)
 	}
 	code, ok := tt.AccessNamed("Code")
 	if !ok || !code.Invalid {
@@ -64,8 +65,16 @@ func TestA11yFormAndLiveStatusSharedHelpers(t *testing.T) {
 	if _, ok := tt.AccessByRole(myui.RoleAlert, "Enter a valid email"); !ok {
 		t.Fatalf("expected RoleAlert for formErrorText")
 	}
-	if alerts := tt.Alerts(); !slices.Contains(alerts, "Enter a valid email") {
-		t.Fatalf("expected alert announcement for formErrorText, got %v", alerts)
+	alerts := tt.Alerts()
+	announcements := tt.Announcements()
+	spokenCount := 0
+	for _, msg := range append(announcements, alerts...) {
+		if msg == "Enter a valid email" {
+			spokenCount++
+		}
+	}
+	if spokenCount != 1 {
+		t.Fatalf("expected error to be spoken exactly once across Announcements=%v + Alerts=%v, got %d", announcements, alerts, spokenCount)
 	}
 
 	// 2. loadingMessage / panelLoading expose RoleStatus and Busy.
@@ -115,6 +124,14 @@ func TestA11yFormAndLiveStatusSharedHelpers(t *testing.T) {
 	settleFrames(tt)
 	if got := tt.Announcements(); len(got) != 0 {
 		t.Fatalf("expected SayIfChanged to suppress duplicate, got %v", got)
+	}
+	// Cancel resets lastSent so returning to the same message announces again.
+	announcer.Cancel()
+	announcer.SayIfChanged("Zoom 150%")
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if got := tt.Announcements(); !slices.Equal(got, []string{"Zoom 150%"}) {
+		t.Fatalf("expected SayIfChanged after Cancel to announce [Zoom 150%%], got %v", got)
 	}
 
 	// 5. Unmounting cancels any pending debounced announcement cleanly.
@@ -175,7 +192,9 @@ func TestA11yFormAndLiveStatusTextAreaLabels(t *testing.T) {
 }
 
 func TestA11yFormAndLiveStatusSettingsValidation(t *testing.T) {
-	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	a := NewApp(&gatedRemoteHostClient{
+		Client: client.NewMockClient(client.MockOptions{}),
+	}, Options{Lang: LangEN})
 	host := client.Host{
 		ID:                      "remote-1",
 		Name:                    "Build Box",
@@ -189,27 +208,51 @@ func TestA11yFormAndLiveStatusSettingsValidation(t *testing.T) {
 		myui.Column().Style(s.Width(480), s.Gap(16)).Children(func() {
 			myui.Dynamic(func() { a.remotePairingFields(false) })
 			a.certMismatchPanel(host, false)
+			a.hostDialogs()
 		})
 	}, 520, 720)
 	defer tt.Close()
 	tt.UseScreenReader()
 	settleFrames(tt)
 	_ = tt.Alerts()
+	_ = tt.Announcements()
 
-	// 1. Remote pairing code error binds .Error and renders RoleAlert.
-	a.pairingErr.Set("Invalid pairing code")
+	// 1. Remote pairing code validation marks only the failing field invalid and announces once.
+	a.addRemoteHost()
 	settleFrames(tt)
 	codeField, ok := tt.AccessByRole(myui.RoleTextField, "Pairing code")
 	if !ok || !codeField.Invalid {
 		t.Fatalf("Pairing code field: ok=%v invalid=%v, want invalid=true", ok, codeField.Invalid)
 	}
-	if _, ok := tt.AccessByRole(myui.RoleAlert, "Invalid pairing code"); !ok {
+	addrField, ok := tt.AccessByRole(myui.RoleTextField, "Pairing address")
+	if !ok || addrField.Invalid {
+		t.Fatalf("Pairing address field: ok=%v invalid=%v, want invalid=false", ok, addrField.Invalid)
+	}
+	if _, ok := tt.AccessByRole(myui.RoleAlert, a.strPeek().PairingFieldsRequired); !ok {
 		t.Fatalf("expected RoleAlert for pairingErr")
 	}
+	if got := append(tt.Announcements(), tt.Alerts()...); len(got) != 1 || got[0] != a.strPeek().PairingFieldsRequired {
+		t.Fatalf("expected single pairing validation alert, got %v", got)
+	}
 
-	// 2. Manual mode marks missing URL & Token invalid.
+	// 1b. RPC/network error in pairing code mode must NOT mark address or code inputs invalid.
+	a.clearPairingErr()
+	a.pairingCodeDraft.Set("shoal-pair:abc")
+	a.pairingErr.Set("dial tcp: connection refused")
+	settleFrames(tt)
+	addrField, _ = tt.AccessByRole(myui.RoleTextField, "Pairing address")
+	codeField, _ = tt.AccessByRole(myui.RoleTextField, "Pairing code")
+	if addrField.Invalid || codeField.Invalid {
+		t.Fatalf("RPC error must not mark pairing code fields invalid: addr=%v code=%v", addrField.Invalid, codeField.Invalid)
+	}
+	_ = tt.Alerts()
+	_ = tt.Announcements()
+
+	// 2. Manual mode empty submit marks missing URL & Token invalid; RPC error marks neither invalid.
+	a.clearPairingErr()
 	a.pairingMode.Set(1)
-	a.pairingErr.Set("Address and token are required")
+	settleFrames(tt)
+	a.addRemoteHost()
 	settleFrames(tt)
 	urlField, ok := tt.AccessByRole(myui.RoleTextField, "Remote WSS URL")
 	if !ok || !urlField.Invalid {
@@ -219,16 +262,46 @@ func TestA11yFormAndLiveStatusSettingsValidation(t *testing.T) {
 	if !ok || !tokField.Invalid {
 		t.Fatalf("Remote token field: ok=%v invalid=%v, want invalid=true", ok, tokField.Invalid)
 	}
+	_ = tt.Alerts()
+	_ = tt.Announcements()
 
-	// 3. Certificate mismatch error binds .Error and renders RoleAlert.
+	a.clearPairingErr()
+	a.remoteURL.Set("wss://example.com/rpc")
+	a.remoteToken.Set("secret-token")
+	a.pairingErr.Set("Unauthorized: token rejected")
+	settleFrames(tt)
+	urlField, _ = tt.AccessByRole(myui.RoleTextField, "Remote WSS URL")
+	tokField, _ = tt.AccessByRole(myui.RoleTextField, "Remote token")
+	if urlField.Invalid || tokField.Invalid {
+		t.Fatalf("RPC auth error must not mark manual fields invalid: url=%v token=%v", urlField.Invalid, tokField.Invalid)
+	}
+	_ = tt.Alerts()
+	_ = tt.Announcements()
+
+	// 3. Certificate mismatch error links ErrorMessage and announces once via RoleAlert.
 	a.certPinErrFor(host.ID).Set("Fingerprint does not match")
 	settleFrames(tt)
 	pinField, ok := tt.AccessByRole(myui.RoleTextField, "Confirm certificate fingerprint "+host.ID)
-	if !ok || !pinField.Invalid {
-		t.Fatalf("Cert pin field: ok=%v invalid=%v, want invalid=true", ok, pinField.Invalid)
+	if !ok || !pinField.Invalid || !strings.Contains(pinField.Description, "Fingerprint does not match") {
+		t.Fatalf("Cert pin field: ok=%v invalid=%v desc=%q, want invalid=true with error description", ok, pinField.Invalid, pinField.Description)
 	}
 	if _, ok := tt.AccessByRole(myui.RoleAlert, "Fingerprint does not match"); !ok {
 		t.Fatalf("expected RoleAlert for certPinErr")
+	}
+	if got := append(tt.Announcements(), tt.Alerts()...); len(got) != 1 || got[0] != "Fingerprint does not match" {
+		t.Fatalf("expected single cert pin alert, got %v", got)
+	}
+
+	// 4. Pairing code dialog sharingErr is form-level only and must not mark Device name invalid.
+	a.pairingDialogHostID.Set("local")
+	a.sharingErr.Set("host unreachable: timeout")
+	settleFrames(tt)
+	devField, ok := tt.AccessByRole(myui.RoleTextField, a.strPeek().DeviceName)
+	if !ok || devField.Invalid {
+		t.Fatalf("Device name field: ok=%v invalid=%v, want invalid=false", ok, devField.Invalid)
+	}
+	if got := append(tt.Announcements(), tt.Alerts()...); len(got) != 1 || got[0] != "host unreachable: timeout" {
+		t.Fatalf("expected single sharingErr alert, got %v", got)
 	}
 }
 
@@ -257,22 +330,27 @@ func TestA11yFormAndLiveStatusProjectEmojiAndGitHubURL(t *testing.T) {
 	tt.UseScreenReader()
 	settleFrames(tt)
 
-	// 1. Custom emoji invalid input triggers .Error + RoleAlert.
+	// 1. Custom emoji invalid input triggers Invalid + ErrorMessage + single RoleAlert announcement.
 	if err := tt.Click(projIconTabEmoji[LangEN]); err != nil {
 		t.Fatalf("click Emoji tab: %v", err)
 	}
 	settleFrames(tt)
+	_ = tt.Alerts()
+	_ = tt.Announcements()
 	if err := tt.Click(projIconCustomEmoji[LangEN]); err != nil {
 		t.Fatalf("focus custom emoji input: %v", err)
 	}
 	tt.Type(strings.Repeat("x", protocol.MaxWorkspaceIconEmojiB+2))
 	settleFrames(tt)
 	emojiInput, ok := tt.AccessByRole(myui.RoleTextField, projIconCustomEmoji[LangEN])
-	if !ok || !emojiInput.Invalid {
-		t.Fatalf("custom emoji input: ok=%v invalid=%v, want invalid=true", ok, emojiInput.Invalid)
+	if !ok || !emojiInput.Invalid || !strings.Contains(emojiInput.Description, "Enter a single valid emoji") {
+		t.Fatalf("custom emoji input: ok=%v invalid=%v desc=%q, want invalid=true with error description", ok, emojiInput.Invalid, emojiInput.Description)
 	}
 	if _, ok := tt.AccessByRole(myui.RoleAlert, "Enter a single valid emoji"); !ok {
 		t.Fatalf("expected RoleAlert for invalid custom emoji")
+	}
+	if got := append(tt.Announcements(), tt.Alerts()...); len(got) != 1 || got[0] != "Enter a single valid emoji" {
+		t.Fatalf("expected single custom emoji alert, got %v", got)
 	}
 
 	// Close project icon dialog so GitHub URL input is interactive.
@@ -282,8 +360,10 @@ func TestA11yFormAndLiveStatusProjectEmojiAndGitHubURL(t *testing.T) {
 		tt.Advance(250 * time.Millisecond)
 		settleFrames(tt)
 	}
+	_ = tt.Alerts()
+	_ = tt.Announcements()
 
-	// 2. Invalid GitHub URL marks field invalid and renders RoleAlert.
+	// 2. Invalid GitHub URL marks field invalid, uses specific copy, announces once, and sets no bannerErr.
 	if err := tt.Click("GitHub URL"); err != nil {
 		t.Fatalf("focus GitHub URL input: %v", err)
 	}
@@ -293,12 +373,19 @@ func TestA11yFormAndLiveStatusProjectEmojiAndGitHubURL(t *testing.T) {
 		t.Fatalf("click Open: %v", err)
 	}
 	settleFrames(tt)
+	const wantGHErr = "Enter a valid GitHub issue or pull request URL"
 	ghInput, ok := tt.AccessNamed("GitHub URL")
-	if !ok || !ghInput.Invalid {
-		t.Fatalf("GitHub URL input: ok=%v invalid=%v, want invalid=true", ok, ghInput.Invalid)
+	if !ok || !ghInput.Invalid || !strings.Contains(ghInput.Description, wantGHErr) {
+		t.Fatalf("GitHub URL input: ok=%v invalid=%v desc=%q, want invalid=true with specific error", ok, ghInput.Invalid, ghInput.Description)
 	}
-	if !hasAccessRole(tt, myui.RoleAlert) {
-		t.Fatalf("expected RoleAlert for invalid GitHub URL")
+	if _, ok := tt.AccessByRole(myui.RoleAlert, wantGHErr); !ok {
+		t.Fatalf("expected RoleAlert %q for invalid GitHub URL", wantGHErr)
+	}
+	if got := append(tt.Announcements(), tt.Alerts()...); len(got) != 1 || got[0] != wantGHErr {
+		t.Fatalf("expected single GitHub URL alert %q, got %v", wantGHErr, got)
+	}
+	if a.bannerErr.Peek() != "" {
+		t.Fatalf("expected no bannerErr for inline GitHub URL validation, got %q", a.bannerErr.Peek())
 	}
 }
 
@@ -517,5 +604,83 @@ func TestA11yFormAndLiveStatusAsyncContainers(t *testing.T) {
 	}
 	if reloadBtn, ok := tt.AccessByRole(myui.RoleButton, "Reload"); !ok || !reloadBtn.Busy {
 		t.Fatalf("Reload button while saving: ok=%v busy=%v, want busy=true", ok, reloadBtn.Busy)
+	}
+}
+
+func TestA11yFormAndLiveStatusZeroMatchesAndShowTransitions(t *testing.T) {
+	// 1. Command palette announces "No matches" on 0 results and re-announces when results return.
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	a.paletteOpen.Set(true)
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		a.renderSearchPaletteContent()
+	}, 640, 560)
+	defer tt.Close()
+	tt.UseScreenReader()
+	settleFrames(tt)
+	_ = tt.Announcements()
+
+	a.paletteQuery.Set("zzz-no-such-item")
+	tt.Advance(150 * time.Millisecond)
+	settleFrames(tt)
+	tt.Advance(220 * time.Millisecond)
+	settleFrames(tt)
+	if got := tt.Announcements(); !slices.Contains(got, a.strPeek().NoMatches) {
+		t.Fatalf("palette 0-match announcements=%v, want %q", got, a.strPeek().NoMatches)
+	}
+
+	// 2. Composer offline banner announces when host transitions Connected -> Offline.
+	aOff := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	aOff.hosts.Set([]client.Host{{ID: "h1", Name: "Local", ConnState: client.ConnConnected}})
+	aOff.activeHost.Set("h1")
+	aOff.activeKey.Set(client.SessionKey{HostID: "h1", SessionID: "s1"})
+	ttOff := newUITester(t, func() {
+		aOff.ctx = myui.Current()
+		aOff.composerView(layoutDesktop, false, nil)
+	}, 720, 480)
+	defer ttOff.Close()
+	ttOff.UseScreenReader()
+	settleFrames(ttOff)
+	_ = ttOff.Announcements()
+
+	aOff.hosts.Set([]client.Host{{ID: "h1", Name: "Local", ConnState: client.ConnOffline}})
+	settleFrames(ttOff)
+	if got := ttOff.Announcements(); !slices.Contains(got, aOff.strPeek().OfflineComposerTip) {
+		t.Fatalf("offline transition announcements=%v, want %q", got, aOff.strPeek().OfflineComposerTip)
+	}
+
+	// 3. File read-only banner announces when Show-gated RoleStatus mounts.
+	aFiles := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
+	p := &workspacePanel{
+		App:         aFiles,
+		panelTarget: panelTarget{lang: LangEN},
+	}
+	tab := &openFileTab{
+		path:           "binary.dat",
+		loading:        myui.NewSignal(false),
+		saving:         myui.NewSignal(false),
+		errMsg:         myui.NewSignal(""),
+		readOnly:       myui.NewSignal(false),
+		readOnlyReason: myui.NewSignal("encoding"),
+		diskConflict:   myui.NewSignal(false),
+		viewGen:        myui.NewSignal(uint64(0)),
+		position:       myui.NewSignal(editor.Pos{}),
+	}
+	ttFiles := newUITester(t, func() {
+		aFiles.ctx = myui.Current()
+		myui.Show(tab.readOnly.Get, func() {
+			p.renderFileReadOnlyBanner(tab)
+		})
+	}, 640, 200)
+	defer ttFiles.Close()
+	ttFiles.UseScreenReader()
+	settleFrames(ttFiles)
+	_ = ttFiles.Announcements()
+
+	tab.readOnly.Set(true)
+	settleFrames(ttFiles)
+	wantRO := "Non-UTF-8 file opened read-only. Editing and saving are disabled."
+	if got := ttFiles.Announcements(); !slices.Contains(got, wantRO) {
+		t.Fatalf("read-only banner announcements=%v, want %q", got, wantRO)
 	}
 }

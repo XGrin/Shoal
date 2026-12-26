@@ -669,14 +669,14 @@ func (a *App) projectIconDialog() {
 					inp := myui.TextInput(emojiSig).Placeholder(func() string {
 						return projIconCustomEmoji[a.lang.Get()]
 					})
-					bindFieldError(
+					emojiEl := bindFieldInvalid(
 						inp.Label(func() string { return projIconCustomEmoji[a.lang.Get()] }).Style(
 							s.Width(s.Fill), formField(), s.FontSize(13.5),
 						),
-						emojiErr,
+						func() bool { return emojiErr() != "" },
 					)
 					myui.Show(func() bool { return emojiErr() != "" }, func() {
-						formErrorText(emojiErr)
+						bindFieldError(formErrorText(emojiErr), emojiEl)
 					})
 					myui.Dynamic(func() {
 						cur := strings.TrimSpace(emojiSig.Get())

@@ -497,14 +497,18 @@ func formField() s.Attr {
 	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.FontSize(13))
 }
 
-// bindFieldError attaches accessible invalid + error-message semantics (WCAG 3.3.1)
-// to a form control so assistive technologies read the error reason when focused.
-func bindFieldError[V myui.StringValue](el myui.Element, errMsg V) myui.Element {
-	return el.Error(errMsg)
+// bindFieldError links one or more form controls to a rendered formErrorText
+// element via aria-errormessage (WCAG 3.3.1) so assistive technologies read the
+// error reason when focused without double-announcing alongside RoleAlert.
+func bindFieldError(errEl myui.Element, controls ...myui.Element) myui.Element {
+	for _, el := range controls {
+		el.ErrorMessage(errEl)
+	}
+	return errEl
 }
 
-// bindFieldInvalid marks a form control's value as invalid (WCAG 3.3.1) when a
-// shared form error message is rendered separately.
+// bindFieldInvalid marks a form control's value as invalid (WCAG 3.3.1) without
+// emitting a separate announcement when a formErrorText RoleAlert is rendered.
 func bindFieldInvalid[V myui.BoolValue](el myui.Element, invalid V) myui.Element {
 	return el.Invalid(invalid)
 }
@@ -590,7 +594,7 @@ func (a *statusAnnouncer) SayIfChanged(msg string) {
 	a.Say(msg)
 }
 
-// Cancel drops any pending debounced announcement.
+// Cancel drops any pending debounced announcement and resets deduplication state.
 func (a *statusAnnouncer) Cancel() {
 	if a == nil {
 		return
@@ -599,6 +603,7 @@ func (a *statusAnnouncer) Cancel() {
 		a.cancel()
 		a.cancel = nil
 	}
+	a.lastSent = ""
 }
 
 func clearSearch(query *myui.Signal[string], lang Lang) {

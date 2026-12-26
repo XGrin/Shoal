@@ -137,6 +137,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					a.subagentExpandedDrawer(subagentSt, mode)
 					a.queueView()
 					myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
+						announceStatus(myui.Current(), a.strPeek().OfflineComposerTip)
 						liveStatus(myui.Text(func() string { return a.str().OfflineComposerTip })).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2), dockRevealMotion())
 					})
 					a.composerAgentReadinessNotice(mode)
