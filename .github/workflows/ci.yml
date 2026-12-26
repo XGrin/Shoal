@@ -93,6 +93,7 @@ jobs:
           go vet ./...
           go tool mygo vet ./internal/ui
           bash scripts/ci/check-deps.sh
+          python3 -m unittest discover -s scripts/ci -p "*_test.py"
       - name: Check Go reachability
         run: |
           tools=$(mktemp -d)
@@ -106,7 +107,7 @@ jobs:
           go test -race -timeout 5m -json ./internal/... > "$RUNNER_TEMP/tests.json"
           status=$?
           set -e
-          python3 scripts/ci/test-summary.py "$RUNNER_TEMP/tests.json" --rerun || true
+          python3 scripts/ci/test-summary.py "$RUNNER_TEMP/tests.json" --rerun --exit-code "$status" || true
           exit "$status"
       - name: Cross-compile Engine and CLI
         run: |
@@ -130,7 +131,26 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/go
-      - run: go test -timeout 5m ./...
+      - name: Native tests with failure summary
+        run: |
+          out="${RUNNER_TEMP:-/tmp}/native-tests.json"
+          set +e
+          go test -timeout 5m -json ./... > "$out"
+          status=$?
+          set -e
+          python_cmd=""
+          for candidate in python3 python; do
+            if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
+              python_cmd="$candidate"
+              break
+            fi
+          done
+          if [[ -n "$python_cmd" ]]; then
+            "$python_cmd" scripts/ci/test-summary.py "$out" --exit-code "$status" || true
+          elif [[ "$status" -ne 0 ]]; then
+            echo "::error title=Go native tests failed::go test exited with status $status (python3/python unavailable for structured summary)"
+          fi
+          exit "$status"
       - run: go build ./cmd/shoal
       - if: runner.os == 'macOS'
         run: make mobile-check ios-simulator
@@ -183,7 +203,7 @@ jobs:
           go test -race -count=${{ matrix.count }} -cpu=1,4 -shuffle=on -timeout 25m -json "./internal/${{ matrix.package }}" > "$RUNNER_TEMP/stress.json"
           status=$?
           set -e
-          python3 scripts/ci/test-summary.py "$RUNNER_TEMP/stress.json" || true
+          python3 scripts/ci/test-summary.py "$RUNNER_TEMP/stress.json" --exit-code "$status" || true
           exit "$status"
   gate:
     name: CI Gate
