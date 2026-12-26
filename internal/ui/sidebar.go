@@ -1180,6 +1180,10 @@ func (a *App) mobileHomeView() {
 			pickerSheet(renameOpen, cp.RenameHost, sheetActions, func(panel myui.Element) {
 				panel.Style(s.Padding(4, 4, 8, 4), s.Gap(14))
 				commitRename := func() {
+					// MyGo keeps the closing sheet mounted for its exit animation.
+					if !renameOpen.Peek() {
+						return
+					}
 					key := renameTarget.Peek()
 					value := strings.TrimSpace(a.sessionRenameDraft.Peek())
 					if key.SessionID == "" || value == "" {
@@ -1193,6 +1197,9 @@ func (a *App) mobileHomeView() {
 					a.renameSession(renamer, key, value)
 				}
 				cancelRename := func() {
+					if !renameOpen.Peek() {
+						return
+					}
 					renameOpen.Set(false)
 				}
 				myui.Text(cp.RenameHost).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
@@ -1561,7 +1568,7 @@ func (a *App) mobileHomeView() {
 						}
 						myui.Column().Style(groupCard()).Children(func() {
 							myui.Row().Style(
-								s.Width(s.Fill), s.MinHeight(46), s.Padding(0, 8, 0, 12),
+								s.Width(s.Fill), s.MinHeight(46), s.Padding(0, 4, 0, 12),
 								s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
 							).Children(func() {
 								myui.Row().Style(
@@ -1600,7 +1607,7 @@ func (a *App) mobileHomeView() {
 									}
 									if !removedProject {
 										newLabel := cp.NewSession + " · " + displayName
-										iconBtn(icPlus, newLabel, func() {
+										mobileIconBtn(icPlus, newLabel, func() {
 											if projFolded {
 												a.toggleFold(proj.key, false)
 											}
@@ -1609,7 +1616,7 @@ func (a *App) mobileHomeView() {
 											} else {
 												a.createSession(proj.key.Host, proj.key.Workspace, true)
 											}
-										}).Style(s.Width(32), s.Height(32), s.Radius(8))
+										})
 									}
 								})
 							})

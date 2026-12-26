@@ -534,7 +534,15 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 		settleFrames(tt)
 
 		// Tapping '+' on a folded project card unfolds it and navigates to /draft for that project.
-		if err := tt.Click(stringsFor(LangEN).NewSession + " · infra-tools"); err != nil {
+		addInfraLabel := stringsFor(LangEN).NewSession + " · infra-tools"
+		addInfraRect, ok := tt.Find(addInfraLabel)
+		if !ok {
+			t.Fatalf("missing project card '+' button %q in %v", addInfraLabel, tt.Texts())
+		}
+		if addInfraRect.W < 44 || addInfraRect.H < 44 {
+			t.Fatalf("project card '+' button %q smaller than 44x44 DIP: %+v", addInfraLabel, addInfraRect)
+		}
+		if err := tt.Click(addInfraLabel); err != nil {
 			t.Fatalf("tap + on folded infra-tools card: %v", err)
 		}
 		tt.Advance(350 * time.Millisecond)
@@ -795,12 +803,20 @@ func TestMobileHomeSessionMoreButtonAndRename(t *testing.T) {
 			if err := tt.Click(cp.Save); err != nil {
 				t.Fatalf("click Save in rename sheet: %v", err)
 			}
+			// Repeated Save clicks while the closing sheet is still mounted during its
+			// exit animation must not trigger duplicate RenameSession RPCs.
+			for range 3 {
+				_ = tt.Click(cp.Save)
+			}
 			waitForUI(t, tt, 2*time.Second, "mobile session rename commit", func() bool {
 				return mc.count() == 1
 			})
 			tt.Advance(400 * time.Millisecond)
 			settleFrames(tt)
 
+			if mc.count() != 1 {
+				t.Fatalf("expected exactly 1 RenameSession call, got %d", mc.count())
+			}
 			gotKey, gotTitle := mc.last()
 			if gotKey != targetKey || gotTitle != "Renamed Mobile Title" {
 				t.Fatalf("RenameSession = (%+v, %q), want (%+v, %q)", gotKey, gotTitle, targetKey, "Renamed Mobile Title")
