@@ -450,6 +450,8 @@ func TestSidebarProjectNavigation(t *testing.T) {
 	const title = "WSS 证书轮换与断线补齐"
 	click("侧边栏显示选项")
 	click("动态")
+	tt.Advance(150 * time.Millisecond)
+	settleFrames(tt)
 	click("edge-gateway")
 	tt.Advance(350 * time.Millisecond)
 	if tt.HasText(title) {
@@ -650,10 +652,10 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 	if !tt.HasText("评审") || a.sidebarPrefs.Peek().Sections[0].Sessions[0] != key {
 		t.Fatal("lost section membership")
 	}
-	click("项目")
+	click("设备")
 	tt.Advance(350 * time.Millisecond)
 	row, _ = tt.Find(title)
-	main, _ := tt.Find("项目")
+	main, _ := tt.Find("设备")
 	tt.Drag(row.Center(), main.Center())
 	tt.Advance(350 * time.Millisecond)
 	if len(a.sidebarPrefs.Peek().Sections[0].Sessions) != 0 || !tt.HasText(title) || !tt.HasText("将会话拖到此处") {
@@ -675,7 +677,7 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 	settleFrames(tt)
 	tt.Advance(300 * time.Millisecond)
 	row, _ = tt.Find(title)
-	main, _ = tt.Find("项目")
+	main, _ = tt.Find("设备")
 	tt.Drag(row.Center(), main.Center())
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
@@ -907,12 +909,26 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 	}
 	menu := func(label string) { t.Helper(); click("侧边栏显示选项"); click(label) }
 	menu("动态")
-	click("项目")
+	// Default grouped order is device -> project.
+	if !tt.HasText("设备") || !tt.HasText("macOS") || !tt.HasText("edge-gateway") {
+		t.Fatalf("expected default device -> project grouping, got %v", tt.Texts())
+	}
+	macRect, ok1 := tt.Find("macOS")
+	shoalRect, ok2 := tt.Find("Shoal")
+	nasRect, ok3 := tt.Find("homelab-nas")
+	edgeRect, ok4 := tt.Find("edge-gateway")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		t.Fatalf("missing device/project headers: mac=%v shoal=%v nas=%v edge=%v", ok1, ok2, ok3, ok4)
+	}
+	if macRect.Y >= shoalRect.Y || nasRect.Y >= edgeRect.Y {
+		t.Fatalf("expected device headers above project headers: mac=%v shoal=%v nas=%v edge=%v", macRect, shoalRect, nasRect, edgeRect)
+	}
+	click("设备")
 	tt.Advance(350 * time.Millisecond)
 	if tt.HasText("edge-gateway") {
 		t.Fatal("heading did not fold")
 	}
-	click("项目")
+	click("设备")
 	tt.Advance(350 * time.Millisecond)
 	menu("按项目")
 	if !tt.HasText("设备") || tt.HasText("edge-gateway") {
@@ -927,22 +943,28 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 		t.Fatal("project only")
 	}
 	menu("按设备")
+	if !tt.HasText("设备") || !tt.HasText("edge-gateway") {
+		t.Fatal("device first restored")
+	}
 	click("侧边栏显示选项")
-	x, _ := tt.Find("按项目")
-	y, _ := tt.Find("按设备")
+	x, _ := tt.Find("按设备")
+	y, _ := tt.Find("按项目")
+	if x.Y >= y.Y {
+		t.Fatalf("expected '按设备' above '按项目' in Organize menu: device=%v project=%v", x, y)
+	}
 	tt.Drag(x.Center(), y.Center())
 	settleFrames(tt)
-	if !a.sidebarPrefs.Peek().DeviceFirst {
+	if !a.sidebarPrefs.Peek().ProjectFirst {
 		t.Fatal("level drag failed")
 	}
 	tt.Key(0, myui.KeyEscape)
 	settleFrames(tt)
-	if !tt.HasText("设备") || !tt.HasText("edge-gateway") {
-		t.Fatal("device first")
+	if !tt.HasText("项目") || !tt.HasText("edge-gateway") {
+		t.Fatal("project first")
 	}
 	menu("动态")
 	menu("动态")
-	if !tt.HasText("设备") {
+	if !tt.HasText("项目") {
 		t.Fatal("lost order")
 	}
 	menu("创建分区")
@@ -951,6 +973,59 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 	settleFrames(tt)
 	if !tt.HasText("新建分区") {
 		t.Fatal("escape failed")
+	}
+}
+
+func TestSidebarDeviceFirstGroupingStructure(t *testing.T) {
+	now := time.Now()
+	hosts := []client.Host{
+		{ID: "mac", Name: "MacBook"},
+		{ID: "nas", Name: "HomeNAS"},
+	}
+	workspaces := map[string][]client.Workspace{
+		"mac": {
+			{ID: "ws-a", HostID: "mac", Name: "Alpha"},
+			{ID: "ws-empty", HostID: "mac", Name: "EmptyProj"},
+		},
+		"nas": {
+			{ID: "ws-b", HostID: "nas", Name: "Beta"},
+		},
+	}
+	sessions := map[string][]client.Session{
+		"mac": {
+			{HostID: "mac", ID: "s1", WorkspaceID: "ws-a", Title: "Mac Session", UpdatedAt: now},
+		},
+		"nas": {
+			{HostID: "nas", ID: "s2", WorkspaceID: "ws-b", Title: "NAS Session", UpdatedAt: now.Add(-time.Minute)},
+		},
+	}
+
+	p := client.DefaultSidebarPrefs()
+	p.Recent = false
+	p.ShowEmpty = true
+	v := buildSidebar(hosts, workspaces, sessions, p, LangZH, now)
+	if len(v.groups) != 2 {
+		t.Fatalf("expected 2 device groups, got %d: %+v", len(v.groups), v.groups)
+	}
+	if v.groups[0].key != (client.SidebarGroupKey{Host: "mac", Section: "device"}) || len(v.groups[0].children) != 2 {
+		t.Fatalf("unexpected mac device group: %+v", v.groups[0])
+	}
+	if v.groups[0].children[0].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-a"}) ||
+		v.groups[0].children[1].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-empty"}) {
+		t.Fatalf("unexpected mac project children: %+v", v.groups[0].children)
+	}
+	if v.groups[1].key != (client.SidebarGroupKey{Host: "nas", Section: "device"}) || len(v.groups[1].children) != 1 ||
+		v.groups[1].children[0].key != (client.SidebarGroupKey{Host: "nas", Workspace: "ws-b"}) {
+		t.Fatalf("unexpected nas device group: %+v", v.groups[1])
+	}
+
+	// Explicit ProjectFirst still groups by project -> device.
+	p.ProjectFirst = true
+	p.ShowEmpty = false
+	vProj := buildSidebar(hosts, workspaces, sessions, p, LangZH, now)
+	if len(vProj.groups) != 2 || vProj.groups[0].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-a"}) ||
+		len(vProj.groups[0].children) != 1 || vProj.groups[0].children[0].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-a", Section: "device"}) {
+		t.Fatalf("unexpected project-first groups: %+v", vProj.groups)
 	}
 }
 
@@ -1473,20 +1548,20 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 		t.Fatalf("expected snoozed target %q visible after reveal", target.Title)
 	}
 
-	// 4. Grouped mode: folded heading + folded project + folded device + mismatched project filter -> clears filter and unfolds all ancestors.
+	// 4. Grouped mode (default device -> project): folded heading + folded device + folded project + mismatched project filter -> clears filter and unfolds all ancestors.
 	selectSessionAndWait(t, tt, a, activeBefore, false)
 	a.snooze(target.Key(), time.Time{})
 	p = a.sidebarPrefs.Peek()
 	p.Recent = false
 	p.HideDevice = false
-	p.DeviceFirst = false
+	p.ProjectFirst = false
 	p.SkipProject = false
 	p.ShowFilter = true
 	p.Filter = client.SidebarGroupKey{Host: "local-mac", Workspace: "ws-shoal"}
 	p.Folded = []client.SidebarGroupKey{
-		{Section: "heading:projects"},
+		{Section: "heading:devices"},
+		{Host: target.HostID, Section: "device"},
 		{Host: target.HostID, Workspace: target.WorkspaceID},
-		{Host: target.HostID, Workspace: target.WorkspaceID, Section: "device"},
 	}
 	a.saveSidebar(p)
 	tt.Advance(350 * time.Millisecond)
@@ -1510,6 +1585,36 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	if !tt.HasText(target.Title) {
 		t.Fatalf("expected grouped target %q visible after reveal", target.Title)
 	}
+
+	// 4b. Grouped mode (ProjectFirst): folded heading + folded project + folded device -> unfolds all ancestors.
+	selectSessionAndWait(t, tt, a, activeBefore, false)
+	p = a.sidebarPrefs.Peek()
+	p.ProjectFirst = true
+	p.ShowFilter = false
+	p.Folded = []client.SidebarGroupKey{
+		{Section: "heading:projects"},
+		{Host: target.HostID, Workspace: target.WorkspaceID},
+		{Host: target.HostID, Workspace: target.WorkspaceID, Section: "device"},
+	}
+	a.saveSidebar(p)
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	if tt.HasText(target.Title) {
+		t.Fatalf("expected project-first folded target %q to be hidden", target.Title)
+	}
+	a.openAndRevealSession(target.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "reveal project-first grouped target", func() bool {
+		return a.activeKey.Peek() == target.Key()
+	})
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	if len(a.sidebarPrefs.Peek().Folded) != 0 || !tt.HasText(target.Title) {
+		t.Fatalf("expected project-first folded target %q unfolded and visible, Folded=%+v", target.Title, a.sidebarPrefs.Peek().Folded)
+	}
+	p = a.sidebarPrefs.Peek()
+	p.ProjectFirst = false
+	a.saveSidebar(p)
+	settleFrames(tt)
 
 	// 5. Folded custom section and folded pinned group -> unfolds them.
 	selectSessionAndWait(t, tt, a, activeBefore, false)
@@ -3835,6 +3940,22 @@ func TestSidebarGroupSummary(t *testing.T) {
 	}
 	if err := tt.Click("infra-tools"); err != nil {
 		t.Fatalf("unfold infra-tools: %v", err)
+	}
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	// Folding the parent device aggregates its projects' summaries on the device header.
+	if err := tt.Click("macOS"); err != nil {
+		t.Fatalf("fold macOS device: %v", err)
+	}
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	const deviceSummary = "2 个等待确认 · 2 个运行中 · 1 个未读 · 1 个草稿"
+	if !tt.HasExactText(deviceSummary) {
+		t.Fatalf("folded device header missing aggregate summary %q: %v", deviceSummary, tt.Texts())
+	}
+	if err := tt.Click("macOS"); err != nil {
+		t.Fatalf("unfold macOS device: %v", err)
 	}
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)

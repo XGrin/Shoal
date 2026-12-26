@@ -88,7 +88,7 @@ func (a *App) sidebarControls() {
 		item(sideAddProject, icFolderPlus).OnClick(func() { a.openProjectPicker("", true, false) })
 		item(sideMarkAllRead, icCheckAll).OnClick(a.markAllSessionsRead)
 		heading(sideOrganize)
-		for _, device := range []bool{p.DeviceFirst, !p.DeviceFirst} {
+		for _, device := range []bool{!p.ProjectFirst, p.ProjectFirst} {
 			label, icon, hidden := sideByProject, icFolder, p.SkipProject
 			if device {
 				label, icon, hidden = sideByDevice, icLaptop, p.HideDevice
@@ -110,7 +110,7 @@ func (a *App) sidebarControls() {
 					myui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center)).Drag(sidebarLevel(device)).OnDrop(func(from sidebarLevel, _ myui.Point) {
 						if bool(from) != device {
 							next := a.sidebarPrefs.Peek()
-							next.DeviceFirst = !next.DeviceFirst
+							next.ProjectFirst = !next.ProjectFirst
 							a.saveSidebar(next)
 						}
 					}).Children(func() { choiceLabel(label[lang], !hidden) })
@@ -228,7 +228,7 @@ func mobileSidebarOrganizeLabel(p client.SidebarPrefs, lang Lang) string {
 	case p.SkipProject && p.HideDevice:
 		return sideNone[lang]
 	case !p.SkipProject && !p.HideDevice:
-		if p.DeviceFirst {
+		if !p.ProjectFirst {
 			return sideByDevice[lang] + " · " + sideByProject[lang]
 		}
 		return sideByProject[lang] + " · " + sideByDevice[lang]
@@ -388,26 +388,27 @@ func (a *App) mobileViewOptionsSheet() {
 								push(sideOrganize[lang], func() {
 									myui.Dynamic(func() {
 										cur := a.sidebarPrefs.Get()
-										mobileSheetOptionRow(sideByProject[lang], icFolder, cur.Recent, func() {
-											if !cur.SkipProject {
-												glyph(icCheck, 16, s.Palette.Text)
+										for _, device := range []bool{!cur.ProjectFirst, cur.ProjectFirst} {
+											device := device
+											label, icon, active := sideByProject[lang], icFolder, !cur.SkipProject
+											if device {
+												label, icon, active = sideByDevice[lang], icLaptop, !cur.HideDevice
 											}
-										}, func() {
-											next := a.sidebarPrefs.Peek()
-											next.SkipProject = !next.SkipProject
-											a.saveSidebar(next)
-										})
-										myui.Divider()
-										mobileSheetOptionRow(sideByDevice[lang], icLaptop, cur.Recent, func() {
-											if !cur.HideDevice {
-												glyph(icCheck, 16, s.Palette.Text)
-											}
-										}, func() {
-											next := a.sidebarPrefs.Peek()
-											next.HideDevice = !next.HideDevice
-											a.saveSidebar(next)
-										})
-										myui.Divider()
+											mobileSheetOptionRow(label, icon, cur.Recent, func() {
+												if active {
+													glyph(icCheck, 16, s.Palette.Text)
+												}
+											}, func() {
+												next := a.sidebarPrefs.Peek()
+												if device {
+													next.HideDevice = !next.HideDevice
+												} else {
+													next.SkipProject = !next.SkipProject
+												}
+												a.saveSidebar(next)
+											})
+											myui.Divider()
+										}
 										mobileSheetOptionRow(sideNone[lang], icArrowDown, cur.Recent, func() {
 											if cur.SkipProject && cur.HideDevice {
 												glyph(icCheck, 16, s.Palette.Text)

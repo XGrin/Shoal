@@ -723,7 +723,7 @@ type SidebarPrefs struct {
 	ByTitle      bool            `json:"byTitle"`
 	ByCreated    bool            `json:"byCreated"`
 	SkipProject  bool            `json:"skipProject"`
-	DeviceFirst  bool            `json:"deviceFirst"`
+	ProjectFirst bool            `json:"projectFirst"`
 	HideDevice   bool            `json:"hideDevice"`
 	HideProvider bool            `json:"hideProvider"`
 	HideProject  bool            `json:"hideProject"`

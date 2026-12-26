@@ -79,27 +79,28 @@ func TestAgentPrefsClone(t *testing.T) {
 func TestSidebarPrefsDefaultsAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	st := NewPrefsStore(dir)
-	for _, data := range []string{`{}`, `{"sidebar":{}}`, `{"sidebar":{"ByTitle":true}}`} {
+	for _, data := range []string{`{}`, `{"sidebar":{}}`, `{"sidebar":{"ByTitle":true}}`, `{"sidebar":{"deviceFirst":false}}`} {
 		if err := os.WriteFile(st.path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 		p := st.LoadSidebar()
-		if !p.ShowArchived || !p.Recent {
+		if !p.ShowArchived || !p.Recent || p.ProjectFirst {
 			t.Fatalf("lost defaults %+v", p)
 		}
 	}
 	k := SessionKey{HostID: "mac", SessionID: "one"}
 	k2 := SessionKey{HostID: "mac", SessionID: "two"}
 	p := SidebarPrefs{
-		Expanded:    true,
-		OpenShelves: []string{"archived"},
-		Folded:      []SidebarGroupKey{{Host: "mac", Section: "work"}},
-		ReadAt:      []SidebarRead{{Key: k, At: time.Unix(456, 0).UTC()}},
-		Unread:      []SessionKey{k2},
-		ByCreated:   true,
-		Sections:    []SidebarSection{{Name: "one", Sessions: []SessionKey{k}}},
-		Snoozed:     []SidebarSnooze{{Key: k, Until: time.Unix(123, 0).UTC()}},
-		Pinned:      []SessionKey{k},
+		Expanded:     true,
+		ProjectFirst: true,
+		OpenShelves:  []string{"archived"},
+		Folded:       []SidebarGroupKey{{Host: "mac", Section: "work"}},
+		ReadAt:       []SidebarRead{{Key: k, At: time.Unix(456, 0).UTC()}},
+		Unread:       []SessionKey{k2},
+		ByCreated:    true,
+		Sections:     []SidebarSection{{Name: "one", Sessions: []SessionKey{k}}},
+		Snoozed:      []SidebarSnooze{{Key: k, Until: time.Unix(123, 0).UTC()}},
+		Pinned:       []SessionKey{k},
 	}
 	if err := st.SaveSidebar(p); err != nil {
 		t.Fatal(err)

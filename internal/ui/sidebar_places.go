@@ -824,7 +824,7 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 				}
 			}
 		}
-		if !p.HideDevice && p.DeviceFirst {
+		if !p.HideDevice && !p.ProjectFirst {
 			if len(groups) > 0 {
 				device.children = groups
 				v.groups = append(v.groups, device)
@@ -1068,7 +1068,7 @@ func sidebarMainHeadingID(p client.SidebarPrefs) string {
 		return "activity"
 	case p.SkipProject && p.HideDevice:
 		return "sessions"
-	case p.SkipProject || (p.DeviceFirst && !p.HideDevice):
+	case p.SkipProject || (!p.ProjectFirst && !p.HideDevice):
 		return "devices"
 	default:
 		return "projects"
