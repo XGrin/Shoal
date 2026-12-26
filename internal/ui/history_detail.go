@@ -76,7 +76,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 						anchor := hitTarget(label, func() { open.Set(!open.Peek()) }, func() {
 							myui.Text(label).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoWrap(true))
 						}).Style(s.Padding(0, 4))
-						adaptivePicker(anchor, open, label, sheetActions, func(panel myui.Element) {
+						adaptivePicker(anchor, open, label, sheetActions, p.panelTarget.lang, func(panel myui.Element) {
 							locationPanel(panel, 160)
 							panel.Children(func() {
 								for _, id := range c.Parents {

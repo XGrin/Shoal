@@ -493,6 +493,172 @@ func destructiveButton(label string, click func()) myui.Element {
 	return button
 }
 
+// focusableButton creates a keyboard-focusable button row with pointer cursor
+// and button semantics so callers inherit Tab reachability by default.
+func focusableButton(label string, onClick func()) myui.Element {
+	return myui.Row().Style(s.Cursor(s.CursorPointer)).
+		Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
+}
+
+// compactTextButton creates a compact Rhea-styled focusable button (e.g. breadcrumbs
+// and inline queue actions) with consistent keycap radius, 24 DIP minimum target size,
+// and hover/pressed feedback.
+func compactTextButton(label string, onClick func(), attrs ...s.Attr) myui.Element {
+	btn := focusableButton(label, onClick).Style(
+		s.Align(s.Center), s.Justify(s.Center),
+		s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+		s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)),
+	)
+	if len(attrs) > 0 {
+		btn.Style(attrs...)
+	}
+	return btn
+}
+
+// tristateCheckbox renders a focusable 15x15 square checkbox centered inside a
+// 24x24 DIP hit target exposing RoleCheckBox, Checked, AccessMixed, and an
+// optional localized mixed-state description.
+func tristateCheckbox(checked, mixed bool, label, mixedDesc string, onClick func()) myui.Element {
+	box := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(minTargetSize), s.Height(minTargetSize),
+		s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleCheckBox).Checked(checked).AccessMixed(mixed).Label(label).OnClick(onClick)
+	if mixed && mixedDesc != "" {
+		box.Description(mixedDesc)
+	}
+	box.Children(func() {
+		myui.Row().Style(
+			s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
+			s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colControlBorder)),
+		).Children(func() {
+			if checked {
+				glyph(icCheck, 10, colPrimaryInk)
+			} else if mixed {
+				glyph(icMinus, 10, colPrimaryInk)
+			}
+		})
+	})
+	return box
+}
+
+// disclosureHeader renders a focusable collapsible section header exposing Expanded state.
+func disclosureHeader(label string, expanded func() bool, onToggle func(), attrs ...s.Attr) myui.Element {
+	el := focusableButton(label, onToggle).Expanded(expanded).Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		s.Width(s.Fill), s.NoShrink(true), s.Radius(rheaRadiusControl),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+	)
+	if len(attrs) > 0 {
+		el.Style(attrs...)
+	}
+	return el
+}
+
+type horizontalResizeDividerConfig struct {
+	width    float32
+	label    func() string
+	visible  func() bool
+	dragging *myui.Signal[bool]
+	invert   bool // true when the resized pane sits to the right of the divider
+	current  func() float32
+	minWidth float32
+	maxWidth func() float32
+	defaultW float32
+	clamp    func(w float32) float32
+	setWidth func(w float32)
+}
+
+// horizontalResizeDivider renders a keyboard-operable and pointer-draggable horizontal
+// resize splitter with RoleSplitter, Hidden visibility, and Left/Right/Home/End/Enter support.
+func horizontalResizeDivider(cfg horizontalResizeDividerConfig) {
+	divHovered := myui.NewSignal(false)
+	divFocused := myui.NewSignal(false)
+	isVisible := func() bool {
+		return cfg.visible == nil || cfg.visible()
+	}
+	sign := float32(1)
+	if cfg.invert {
+		sign = -1
+	}
+	var dragStartX, dragStartW float32
+	divider := myui.Row().Style(
+		s.Width(cfg.width), s.Height(s.Fill), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorResizeEW),
+	).Hidden(func() bool { return !isVisible() }).
+		Focusable().Role(myui.RoleSplitter).
+		Label(cfg.label).
+		OnHover(divHovered.Set).
+		OnFocus(divFocused.Set).
+		OnKey(func(ev myui.KeyEvent) bool {
+			if ev.Mods != 0 || !myui.Untrack(isVisible) {
+				return false
+			}
+			const step float32 = 16
+			cur := cfg.clamp(cfg.current())
+			switch ev.Key {
+			case myui.KeyLeft:
+				cfg.setWidth(cfg.clamp(cur - sign*step))
+				return true
+			case myui.KeyRight:
+				cfg.setWidth(cfg.clamp(cur + sign*step))
+				return true
+			case myui.KeyHome:
+				cfg.setWidth(cfg.clamp(cfg.minWidth))
+				return true
+			case myui.KeyEnd:
+				cfg.setWidth(cfg.clamp(cfg.maxWidth()))
+				return true
+			case myui.KeyEnter:
+				cfg.setWidth(cfg.clamp(cfg.defaultW))
+				return true
+			}
+			return false
+		}).
+		OnPointer(func(ev myui.PointerEvent) {
+			switch ev.Kind {
+			case myui.PointerPress:
+				if ev.Button != 0 || !myui.Untrack(isVisible) {
+					return
+				}
+				if ev.Clicks >= 2 {
+					cfg.setWidth(cfg.clamp(cfg.defaultW))
+					return
+				}
+				dragStartX = ev.Window.X
+				dragStartW = cfg.clamp(cfg.current())
+				cfg.dragging.Set(true)
+			case myui.PointerMove:
+				if !cfg.dragging.Peek() || !myui.Untrack(isVisible) {
+					return
+				}
+				cfg.setWidth(cfg.clamp(dragStartW + sign*(ev.Window.X-dragStartX)))
+			case myui.PointerRelease, myui.PointerCancel:
+				if cfg.dragging.Peek() {
+					cfg.dragging.Set(false)
+				}
+			}
+		})
+	divider.Children(func() {
+		myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
+			if cfg.dragging.Get() {
+				return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
+			}
+			if divHovered.Get() || divFocused.Get() {
+				return s.Of(s.Width(2), s.Height(40), s.Radius(1), s.Background(colHairlineFirm))
+			}
+			return s.Of(s.Width(0), s.Height(0))
+		}))
+	})
+}
+
 func formField() s.Attr {
 	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.FontSize(13))
 }

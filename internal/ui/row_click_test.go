@@ -12,20 +12,25 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-func rowControlBounds(t *testing.T, tt *myui.Tester, label string) myui.Rect {
+func rowControlBoundsByRole(t *testing.T, tt *myui.Tester, role myui.AccessRole, label string) myui.Rect {
 	t.Helper()
-	control, ok := tt.AccessByRole(myui.RoleButton, label)
+	control, ok := tt.AccessByRole(role, label)
 	if !ok || control.Offscreen {
-		t.Fatalf("missing visible button %q", label)
+		t.Fatalf("missing visible control role=%v %q", role, label)
 	}
 	return control.Bounds
+}
+
+func rowControlBounds(t *testing.T, tt *myui.Tester, label string) myui.Rect {
+	t.Helper()
+	return rowControlBoundsByRole(t, tt, myui.RoleButton, label)
 }
 
 func assertRowButtons(t *testing.T, tt *myui.Tester, area myui.Rect, want map[string]string) {
 	t.Helper()
 	got := make(map[string]string)
 	for _, node := range tt.AccessAll() {
-		if node.Role != myui.RoleButton || node.Offscreen || !area.Contains(node.Bounds.Center()) {
+		if (node.Role != myui.RoleButton && node.Role != myui.RoleCheckBox) || node.Offscreen || !area.Contains(node.Bounds.Center()) {
 			continue
 		}
 		if _, exists := got[node.Name]; exists {
@@ -116,7 +121,7 @@ func TestGitChangeRowClickTargets(t *testing.T) {
 	settleFrames(tt)
 
 	main := rowControlBounds(t, tt, file)
-	stage := rowControlBounds(t, tt, "Stage "+file)
+	stage := rowControlBoundsByRole(t, tt, myui.RoleCheckBox, "Stage "+file)
 	tt.MoveTo(main.Center())
 	discard := rowControlBounds(t, tt, "Discard changes "+file)
 	assertRowButtons(t, tt, myui.Rect{Y: main.Y, W: 360, H: main.H}, map[string]string{

@@ -266,8 +266,9 @@ func TestHitTargetPanelTabCloseOuterPadding(t *testing.T) {
 	settleFrames(tt)
 
 	closeRect, ok := tt.Find("Close tab")
-	if !ok || !rectInside(closeRect, tabRect) {
-		t.Fatalf("Close tab button not inside Git tab: ok=%v close=%+v tab=%+v", ok, closeRect, tabRect)
+	if !ok || closeRect.Y < tabRect.Y || closeRect.Y+closeRect.H > tabRect.Y+tabRect.H ||
+		closeRect.X < tabRect.X+tabRect.W || closeRect.X-(tabRect.X+tabRect.W) > 8 {
+		t.Fatalf("Close tab button not adjacent inside Git tab pill: ok=%v close=%+v tab=%+v", ok, closeRect, tabRect)
 	}
 	assertMinTarget(t, "panel tab close button", closeRect)
 

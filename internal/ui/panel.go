@@ -956,7 +956,7 @@ func (p *workspacePanel) tabStrip() {
 							hovered := myui.NewSignal(false)
 							isActive := func() bool { return p.state.activeTabID.Get() == tab.id }
 
-							pill := menuTriggerRow().Style(s.Dynamic(func() s.Attr {
+							pill := rowClickArea(menuTriggerRow().Style(s.Dynamic(func() s.Attr {
 								bg := s.Transparent
 								if isActive() {
 									bg = colRowSelected
@@ -967,11 +967,10 @@ func (p *workspacePanel) tabStrip() {
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 									s.Height(chipH), s.Padding(0, 2, 0, 9), s.Radius(rheaRadiusControl),
 									s.MaxWidth(168), s.NoShrink(true),
-									s.Background(bg), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+									s.Background(bg), s.Pressed(s.Background(colBarPressed)),
 								)
-							})).Focusable().Role(myui.RoleTab).AccessSelected(isActive).Label(func() string { return p.tabLabel(tab) }).
+							})).
 								OnHover(func(in bool) { hovered.Set(in) }).
-								OnClick(func() { p.state.activeTabID.Set(tab.id) }).
 								PopoverMenu(func(m *myui.Menu) {
 									styleActionMenu(m)
 									if tab.kind == tabSideChat && tab.sessionID != "" {
@@ -989,7 +988,7 @@ func (p *workspacePanel) tabStrip() {
 										m.Separator()
 									}
 									m.Item(p.tr("关闭标签页", "Close tab")).Icon(sidebarIcons[icClose]).OnClick(func() { p.closeTab(tab.id) })
-								})
+								}), func() { p.state.activeTabID.Set(tab.id) })
 
 							myui.Watch(func() float32 {
 								if !isActive() {
@@ -1002,27 +1001,33 @@ func (p *workspacePanel) tabStrip() {
 								}
 							})
 							pill.Children(func() {
-								p.tabIcon(tab)
-								if tab.kind == tabSideChat && tab.sideStatus != nil {
-									myui.Dynamic(func() {
-										st := tab.sideStatus.Get()
-										switch st {
-										case client.SessionRunning:
-											thinkingSpinnerSized(11)
-										case client.SessionWaitingApproval, client.SessionError:
-											agentStatusIcon(st, 11)
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Cursor(s.CursorPointer)).
+									Focusable().Role(myui.RoleTab).AccessSelected(isActive).Label(func() string { return p.tabLabel(tab) }).
+									OnClick(func() { p.state.activeTabID.Set(tab.id) }).
+									Children(func() {
+										p.tabIcon(tab)
+										if tab.kind == tabSideChat && tab.sideStatus != nil {
+											myui.Dynamic(func() {
+												st := tab.sideStatus.Get()
+												switch st {
+												case client.SessionRunning:
+													thinkingSpinnerSized(11)
+												case client.SessionWaitingApproval, client.SessionError:
+													agentStatusIcon(st, 11)
+												}
+											})
 										}
+										myui.Text(func() string { return p.tabLabel(tab) }).Style(s.Dynamic(func() s.Attr {
+											col := colTextSecondary
+											w := s.Regular
+											if isActive() {
+												col = s.Palette.Text
+												w = s.Medium
+											}
+											return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+										}))
 									})
-								}
-								myui.Text(func() string { return p.tabLabel(tab) }).Style(s.Dynamic(func() s.Attr {
-									col := colTextSecondary
-									w := s.Regular
-									if isActive() {
-										col = s.Palette.Text
-										w = s.Medium
-									}
-									return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
-								}))
+								closeFocused := myui.NewSignal(false)
 								hitTarget(p.tr("关闭标签页", "Close tab"), func() { p.closeTab(tab.id) }, func() {
 									myui.Row().Style(
 										s.Width(18), s.Height(18), s.Radius(rheaRadiusKeycap),
@@ -1030,11 +1035,11 @@ func (p *workspacePanel) tabStrip() {
 									).Children(func() {
 										glyph(icClose, 10, colTextSecondary)
 									})
-								}).Style(
+								}).OnFocus(closeFocused.Set).Style(
 									s.Width(minTargetSize), s.Height(minTargetSize),
 									hoverFadeMotion(),
 									s.Opacity(func() float32 {
-										if hovered.Get() || (isActive() && ctx.Preferences().NoHover) {
+										if hovered.Get() || closeFocused.Get() || (isActive() && ctx.Preferences().NoHover) {
 											return 1
 										}
 										return 0

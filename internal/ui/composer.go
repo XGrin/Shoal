@@ -968,7 +968,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 		})
 	})
 
-	adaptivePicker(anchor, a.permMenuOpen, permissionLabel(a.strPeek(), a.permission.Peek()), sheetActions, func(panel myui.Element) {
+	adaptivePicker(anchor, a.permMenuOpen, permissionLabel(a.strPeek(), a.permission.Peek()), sheetActions, a.lang.Peek(), func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.Width(284))
 		myui.Dynamic(func() {
 			cp := a.str()
@@ -1088,7 +1088,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 		})
 	})
 
-	adaptivePicker(anchor, a.modelMenuOpen, [2]string{"选择模型", "Choose model"}[a.lang.Peek()], sheetModels, func(panel myui.Element) {
+	adaptivePicker(anchor, a.modelMenuOpen, [2]string{"选择模型", "Choose model"}[a.lang.Peek()], sheetModels, a.lang.Peek(), func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.Width(316), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
 
 		resolveTab := func(tab string, groups []agentGroup) string {

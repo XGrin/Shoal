@@ -62,7 +62,7 @@ func (a *App) paletteOverlay() {
 	}
 	myui.DynamicOn(pickerPresentation(a.paletteOpen), func(compact bool) {
 		if compact {
-			pickerSheet(a.paletteOpen, a.strPeek().Search, sheetList, func(panel myui.Element) {
+			pickerSheet(a.paletteOpen, a.strPeek().Search, sheetList, a.lang.Peek(), func(panel myui.Element) {
 				myui.DynamicOn(a.paletteMode.Get, func(mode int) {
 					content(mode == 1)
 				})
