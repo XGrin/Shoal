@@ -4,13 +4,17 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func TestMarkdownPlainTextStripsSyntax(t *testing.T) {
@@ -1114,5 +1118,396 @@ func TestFindBarInlineLoadEarlier(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestFindBarScreenReaderAnnouncements(t *testing.T) {
+	t.Run("match counts stepping no-matches and reopen", func(t *testing.T) {
+		app, _, _, _ := seedFindConversation(t, LangZH)
+		tt := newUITester(t, app.View, 1200, 760)
+		defer tt.Close()
+		tt.UseScreenReader()
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		// Open find bar and wait for initial indexing to finish; empty query produces no match count announcement.
+		tt.Key(myui.Cmd, myui.KeyF)
+		waitForUI(t, tt, 2*time.Second, "find bar opened and indexed", func() bool {
+			return app.find.open.Peek() && !app.find.indexing.Peek() && app.find.inputEl != nil && app.find.inputEl.Focused()
+		})
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		// Typing a matching query politely announces "1 / 3" via RoleStatus without stealing focus.
+		tt.Type("超时")
+		waitForUI(t, tt, 2*time.Second, "match count 1 / 3", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3")
+			return ok
+		})
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Contains(got, "1 / 3") {
+			t.Fatalf("expected polite announcement %q after typing query, got %v", "1 / 3", got)
+		}
+		if app.find.inputEl == nil || !app.find.inputEl.Focused() {
+			t.Fatal("expected focus to remain on find input after status announcement")
+		}
+		// Subsequent idle frames must not repeat the same status announcement.
+		settleFrames(tt)
+		if got := tt.Announcements(); len(got) != 0 {
+			t.Fatalf("expected no duplicate announcements on idle frames, got %v", got)
+		}
+
+		// Stepping forward and backward announces each new match index once.
+		tt.Key(0, myui.KeyEnter)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, "2 / 3"); !ok {
+			t.Fatal("expected RoleStatus node with name '2 / 3'")
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{"2 / 3"}) {
+			t.Fatalf("expected single announcement [\"2 / 3\"] after Enter, got %v", got)
+		}
+
+		tt.Key(myui.Shift, myui.KeyEnter)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3"); !ok {
+			t.Fatal("expected RoleStatus node with name '1 / 3'")
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{"1 / 3"}) {
+			t.Fatalf("expected single announcement [\"1 / 3\"] after Shift+Enter, got %v", got)
+		}
+
+		// No-match state announces in ZH and EN via RoleStatus.
+		app.find.query.Set("不存在的词")
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findNoMatchesCopy[LangZH]); !ok {
+			t.Fatalf("expected RoleStatus node with name %q", findNoMatchesCopy[LangZH])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findNoMatchesCopy[LangZH]}) {
+			t.Fatalf("expected single ZH no-match announcement, got %v", got)
+		}
+
+		app.lang.Set(LangEN)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findNoMatchesCopy[LangEN]); !ok {
+			t.Fatalf("expected RoleStatus node with name %q", findNoMatchesCopy[LangEN])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findNoMatchesCopy[LangEN]}) {
+			t.Fatalf("expected single EN no-match announcement, got %v", got)
+		}
+
+		// Closing and reopening with a preserved query announces the restored status once on mount.
+		app.find.query.Set("超时")
+		settleFrames(tt)
+		_ = tt.Announcements()
+		app.closeFindBar(true)
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		tt.Key(myui.Cmd, myui.KeyF)
+		waitForUI(t, tt, 2*time.Second, "find bar reopened with preserved query", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3")
+			return app.find.open.Peek() && ok
+		})
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Equal(got, []string{"1 / 3"}) {
+			t.Fatalf("expected single mount-time announcement [\"1 / 3\"] on reopen, got %v", got)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked signal reads: %v", u)
+		}
+	})
+
+	t.Run("background indexing notice", func(t *testing.T) {
+		app, _, _, _ := seedFindConversation(t, LangZH)
+		release := make(chan struct{})
+		started := make(chan struct{}, 1)
+		app.find.beforeIndexBatch = func() {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+
+		tt := newUITester(t, app.View, 1100, 720)
+		defer tt.Close()
+		tt.UseScreenReader()
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		tt.Key(myui.Cmd, myui.KeyF)
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("background indexing goroutine did not start")
+		}
+		settleFrames(tt)
+
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findIndexingCopy[LangZH]); !ok {
+			t.Fatalf("expected RoleStatus node for ZH indexing notice %q", findIndexingCopy[LangZH])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findIndexingCopy[LangZH]}) {
+			t.Fatalf("expected single ZH indexing announcement on open, got %v", got)
+		}
+
+		// Switching locale while indexing updates RoleStatus and announces EN copy.
+		app.lang.Set(LangEN)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findIndexingCopy[LangEN]); !ok {
+			t.Fatalf("expected RoleStatus node for EN indexing notice %q", findIndexingCopy[LangEN])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findIndexingCopy[LangEN]}) {
+			t.Fatalf("expected single EN indexing announcement after locale switch, got %v", got)
+		}
+
+		// Typing a query while indexing stays silent until indexing finishes and populates matches.
+		app.find.query.Set("超时")
+		settleFrames(tt)
+		if got := tt.Announcements(); len(got) != 0 {
+			t.Fatalf("expected no match-count announcement while indexing has 0 matches yet, got %v", got)
+		}
+
+		close(release)
+		waitForUI(t, tt, 2*time.Second, "indexing finishes and populates 1 / 3", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3")
+			return !app.find.indexing.Peek() && ok
+		})
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Equal(got, []string{"1 / 3"}) {
+			t.Fatalf("expected single match-count announcement [\"1 / 3\"] after indexing completes, got %v", got)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked signal reads: %v", u)
+		}
+	})
+
+	t.Run("loaded-only history notice", func(t *testing.T) {
+		app, _, _, _ := seedFindConversation(t, LangZH)
+		app.hasMoreItems.Set(true)
+		tt := newUITester(t, app.View, 1100, 720)
+		defer tt.Close()
+		tt.UseScreenReader()
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		tt.Key(myui.Cmd, myui.KeyF)
+		waitForUI(t, tt, 2*time.Second, "find bar opened and indexed", func() bool {
+			return app.find.open.Peek() && !app.find.indexing.Peek()
+		})
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		// Typing an active query when hasMoreItems is true mounts the loaded-only
+		// RoleStatus notice and announces it alongside the match count.
+		app.find.query.Set("超时")
+		waitForUI(t, tt, 2*time.Second, "loaded-only RoleStatus shown", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, findLoadedOnlyCopy[LangZH])
+			return ok
+		})
+		settleFrames(tt)
+		got := tt.Announcements()
+		if !slices.Contains(got, findLoadedOnlyCopy[LangZH]) {
+			t.Fatalf("expected loaded-only announcement %q, got %v", findLoadedOnlyCopy[LangZH], got)
+		}
+		if !slices.Contains(got, "1 / 3") {
+			t.Fatalf("expected match count announcement %q alongside loaded-only notice, got %v", "1 / 3", got)
+		}
+
+		// Stepping through matches must not repeat the loaded-only notice.
+		tt.Key(0, myui.KeyEnter)
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Equal(got, []string{"2 / 3"}) {
+			t.Fatalf("expected only [\"2 / 3\"] on step, got %v", got)
+		}
+
+		// Switching locale updates the mounted RoleStatus node and announces EN copy.
+		app.lang.Set(LangEN)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findLoadedOnlyCopy[LangEN]); !ok {
+			t.Fatalf("expected RoleStatus node for EN loaded-only notice %q", findLoadedOnlyCopy[LangEN])
+		}
+		if got := tt.Announcements(); !slices.Contains(got, findLoadedOnlyCopy[LangEN]) {
+			t.Fatalf("expected EN loaded-only announcement %q on locale switch, got %v", findLoadedOnlyCopy[LangEN], got)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked signal reads: %v", u)
+		}
+	})
+}
+
+func wcagRelativeLuminance(c s.Color) float64 {
+	linearize := func(v uint8) float64 {
+		f := float64(v) / 255.0
+		if f <= 0.04045 {
+			return f / 12.92
+		}
+		return math.Pow((f+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linearize(c.R) + 0.7152*linearize(c.G) + 0.0722*linearize(c.B)
+}
+
+func wcagContrastRatio(a, b s.Color) float64 {
+	l1 := wcagRelativeLuminance(a)
+	l2 := wcagRelativeLuminance(b)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+func resolveThemeColor(t *testing.T, c s.Color, dark bool) s.Color {
+	t.Helper()
+	lightCol, darkCol, ok := c.Pair()
+	if !ok {
+		return c
+	}
+	if dark {
+		return darkCol
+	}
+	return lightCol
+}
+
+func tokenKindName(kind editor.TokenKind) string {
+	switch kind {
+	case editor.TokenText:
+		return "Text"
+	case editor.TokenKeyword:
+		return "Keyword"
+	case editor.TokenType:
+		return "Type"
+	case editor.TokenFunction:
+		return "Function"
+	case editor.TokenVariable:
+		return "Variable"
+	case editor.TokenProperty:
+		return "Property"
+	case editor.TokenConstant:
+		return "Constant"
+	case editor.TokenNumber:
+		return "Number"
+	case editor.TokenString:
+		return "String"
+	case editor.TokenEscape:
+		return "Escape"
+	case editor.TokenRegexp:
+		return "Regexp"
+	case editor.TokenComment:
+		return "Comment"
+	case editor.TokenOperator:
+		return "Operator"
+	case editor.TokenPunctuation:
+		return "Punctuation"
+	case editor.TokenTag:
+		return "Tag"
+	case editor.TokenAttribute:
+		return "Attribute"
+	case editor.TokenMeta:
+		return "Meta"
+	case editor.TokenHeading:
+		return "Heading"
+	case editor.TokenEmphasis:
+		return "Emphasis"
+	case editor.TokenStrong:
+		return "Strong"
+	case editor.TokenLink:
+		return "Link"
+	case editor.TokenCode:
+		return "Code"
+	case editor.TokenInserted:
+		return "Inserted"
+	case editor.TokenDeleted:
+		return "Deleted"
+	case editor.TokenInvalid:
+		return "Invalid"
+	default:
+		return fmt.Sprintf("TokenKind(%d)", kind)
+	}
+}
+
+func TestFindBarHighlightAndStatusContrast(t *testing.T) {
+	codeColors := markdown.DefaultCodeColors()
+
+	for _, tc := range []struct {
+		name  string
+		dark  bool
+		theme *myui.Theme
+	}{
+		{name: "light", dark: false, theme: LightTheme()},
+		{name: "dark", dark: true, theme: DarkTheme()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canvas := resolveThemeColor(t, colCanvasBg, tc.dark)
+			subtle := resolveThemeColor(t, colSurfaceSubtle, tc.dark)
+			raised := resolveThemeColor(t, colSurfaceRaised, tc.dark)
+			secText := resolveThemeColor(t, colTextSecondary, tc.dark)
+
+			// WCAG 2.2 SC 1.4.3: find bar status text (match count, no-match, short-query hint) >= 4.5:1 on colSurfaceRaised.
+			if ratio := wcagContrastRatio(secText.Over(raised), raised); ratio < 4.5 {
+				t.Errorf("colTextSecondary on colSurfaceRaised contrast = %.2f:1, want >= 4.5:1", ratio)
+			}
+
+			// Inline find highlights paint behind body text (Theme.Text), blockquotes
+			// (Theme.TextMuted), and fenced code blocks (markdown.DefaultCodeColors)
+			// without recoloring glyphs. Primary text must meet WCAG 2.2 SC 1.4.3
+			// (>= 4.5:1). Muted and syntax-token floors below are baseline regression
+			// guardrails (rounded to clean values with headroom for minor palette
+			// tweaks) to catch regressions back into the unreadable 1.3-1.9:1 range.
+			for _, hl := range []struct {
+				name  string
+				color s.Color
+			}{
+				{name: "colFindMatchBg", color: colFindMatchBg},
+				{name: "colFindCurrentBg", color: colFindCurrentBg},
+			} {
+				raw := resolveThemeColor(t, hl.color, tc.dark)
+				onCanvas := raw.Over(canvas)
+				onSubtle := raw.Over(subtle)
+				if ratio := wcagContrastRatio(tc.theme.Text, onCanvas); ratio < 4.5 {
+					t.Errorf("Theme.Text on %s (canvas) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
+				}
+				if ratio := wcagContrastRatio(tc.theme.Text, onSubtle); ratio < 4.5 {
+					t.Errorf("Theme.Text on %s (subtle) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
+				}
+				if ratio := wcagContrastRatio(tc.theme.TextMuted, onCanvas); ratio < 3.0 {
+					t.Errorf("Theme.TextMuted on %s (canvas) contrast = %.2f:1, want >= 3.0:1", hl.name, ratio)
+				}
+				if ratio := wcagContrastRatio(tc.theme.TextMuted, onSubtle); ratio < 2.5 {
+					t.Errorf("Theme.TextMuted on %s (subtle) contrast = %.2f:1, want >= 2.5:1", hl.name, ratio)
+				}
+				for kind, tok := range codeColors.Tokens {
+					if tok.Color.A == 0 {
+						continue
+					}
+					tokCol := resolveThemeColor(t, tok.Color, tc.dark)
+					name := tokenKindName(editor.TokenKind(kind))
+					if ratio := wcagContrastRatio(tokCol, onCanvas); ratio < 2.5 {
+						t.Errorf("markdown code token %s on %s (canvas) contrast = %.2f:1, want >= 2.5:1", name, hl.name, ratio)
+					}
+					if ratio := wcagContrastRatio(tokCol, onSubtle); ratio < 2.0 {
+						t.Errorf("markdown code token %s on %s (subtle) contrast = %.2f:1, want >= 2.0:1", name, hl.name, ratio)
+					}
+				}
+			}
+
+			// File preview line-jump highlight (panel_files.go) must keep all
+			// editor.DefaultTheme syntax tokens legible (>= 3.0:1) and plain text >= 4.5:1.
+			edTheme := editor.DefaultTheme(tc.theme)
+			previewBg := resolveThemeColor(t, colPreviewLineHighlight, tc.dark).Over(edTheme.Background)
+			if ratio := wcagContrastRatio(edTheme.Text, previewBg); ratio < 4.5 {
+				t.Errorf("editor.Text on colPreviewLineHighlight contrast = %.2f:1, want >= 4.5:1", ratio)
+			}
+			for kind, tok := range edTheme.Tokens {
+				if tok.Color.A == 0 {
+					continue
+				}
+				name := tokenKindName(editor.TokenKind(kind))
+				if ratio := wcagContrastRatio(tok.Color, previewBg); ratio < 3.0 {
+					t.Errorf("editor token %s on colPreviewLineHighlight contrast = %.2f:1, want >= 3.0:1", name, ratio)
+				}
+			}
+		})
 	}
 }

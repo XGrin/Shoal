@@ -145,18 +145,14 @@ func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func
 }
 
 func iconButtonBase(label any, onClick func()) myui.Element {
-	el := myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.NoShrink(true),
-		s.Hover(s.Background(colBarHover)),
-		s.Pressed(s.Background(colBarPressed)),
-		s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).OnClick(onClick)
+	el := hitTarget(label, onClick, nil).Style(
+		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl),
+	)
 	switch v := label.(type) {
 	case string:
-		el.Label(v).Tooltip(v)
+		el.Tooltip(v)
 	case func() string:
-		el.Label(v).Tooltip(v)
+		el.Tooltip(v)
 	}
 	return el
 }

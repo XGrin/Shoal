@@ -526,7 +526,7 @@ func syncPreviewHighlight(ctx *myui.Context, fs *panelFilesState, preview *edito
 	preview.LineBackgrounds = []editor.LineBackground{{
 		First: first,
 		Last:  last,
-		Color: colFindCurrentBg,
+		Color: colPreviewLineHighlight,
 	}}
 	preview.Refresh()
 	if !hl.started {
@@ -1251,11 +1251,14 @@ func (p *workspacePanel) filesView() {
 							w = s.Medium
 						}
 						btn := myui.Row().Style(
-							s.Padding(3, 6), s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+							s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
+							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 							s.Cursor(s.CursorPointer),
-							s.When(shrinkable, s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip)),
+							s.When(shrinkable, s.Shrink(1), s.Overflow(s.Clip)),
 							s.When(!shrinkable, s.NoShrink(true)),
-						).Role(myui.RoleButton).Label(label).OnClick(func() {
+						).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
 							loadDir(target)
 						})
 						btn.Children(func() {
