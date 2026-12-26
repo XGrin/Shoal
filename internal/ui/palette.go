@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
@@ -300,6 +301,52 @@ func (a *App) renderSearchPaletteContent() {
 		}
 	})
 
+	announcer := newStatusAnnouncer(180 * time.Millisecond)
+	type paletteStatusKey struct {
+		query string
+		scope int
+		count int
+		lang  Lang
+	}
+	watchReady := false
+	myui.Watch(func() paletteStatusKey {
+		q := strings.TrimSpace(debouncedQuery.Get())
+		cp := a.str()
+		lang := a.lang.Get()
+		scope := a.paletteScope.Get()
+		shell := a.shellApp()
+		desktop := classifyWidth(winSize.Get().Width) == layoutDesktop
+		multiPane := shell.splitRoot != nil && splitLeafCount(shell.splitRoot.Get()) > 1
+		cmds, sessions, projects, settingsItems := a.buildPaletteLists(
+			q, cp, lang, shell.appPrefs.Get(),
+			a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(), desktop, multiPane,
+		)
+		shown := 0
+		if scope == 0 || scope == 3 {
+			shown += len(cmds)
+		}
+		if scope == 0 || scope == 1 {
+			shown += len(sessions)
+		}
+		if scope == 0 || scope == 2 {
+			shown += len(projects)
+		}
+		if scope == 0 || scope == 4 {
+			shown += len(settingsItems)
+		}
+		return paletteStatusKey{query: q, scope: scope, count: shown, lang: lang}
+	}, func(cur, _ paletteStatusKey) {
+		if !watchReady {
+			watchReady = true
+			return
+		}
+		if cur.count == 0 {
+			announcer.Cancel()
+			return
+		}
+		announcer.SayIfChanged(fmt.Sprintf([2]string{"%d 个结果", "%d results"}[cur.lang], cur.count))
+	})
+
 	myui.Dynamic(func() {
 		cp := a.str()
 		lang := a.lang.Get()
@@ -346,7 +393,7 @@ func (a *App) renderSearchPaletteContent() {
 					shown += len(settingsItems)
 				}
 				if shown == 0 {
-					myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24, 12), s.Gap(6)).Children(func() {
+					liveStatus(myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24, 12), s.Gap(6))).Children(func() {
 						emptyMessage(icSearch, cp.NoMatches, "")
 					})
 				}

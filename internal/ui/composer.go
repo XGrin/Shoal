@@ -137,7 +137,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					a.subagentExpandedDrawer(subagentSt, mode)
 					a.queueView()
 					myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
-						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2), dockRevealMotion())
+						liveStatus(myui.Text(func() string { return a.str().OfflineComposerTip })).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2), dockRevealMotion())
 					})
 					a.composerAgentReadinessNotice(mode)
 					expanded := myui.NewSignal(centered)
@@ -559,7 +559,7 @@ func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, c
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1),
 		).Children(func() {
 			glyph(icInfo, 14, colTextTertiary)
-			myui.Text(msg).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(2))
+			liveStatus(myui.Text(msg)).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(2))
 		})
 		btn := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
@@ -599,7 +599,7 @@ func (a *App) composerOfflineAction(mode layoutMode, showLabels func() bool) {
 			s.Height(pickerDimension(26, 44)), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
-		).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(connLabel(cp, h.ConnState) + " · " + btnLabel).Disabled(busy).OnClick(onClick)
+		).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(connLabel(cp, h.ConnState) + " · " + btnLabel).Disabled(busy).Busy(busy).OnClick(onClick)
 		el.Children(func() {
 			statusDot(connColor(h.ConnState), 5.5)
 			if wide || busy {
@@ -634,7 +634,7 @@ func (a *App) approvalDock() {
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
 		).OnKey(a.localApprovalKey).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
+			liveAlert(myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true))).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MaxWidth(s.Fill)).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
 						statusDot(s.Palette.Warning, 6.5)
@@ -741,7 +741,7 @@ func (a *App) interruptedTurnDock() {
 				s.MinWidth(0), s.Grow(1),
 			).Children(func() {
 				statusDot(s.Palette.Warning, 6.5)
-				myui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1)).Children(func() {
+				liveAlert(myui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1))).Children(func() {
 					myui.Text(cp.InterruptedTitle).Style(
 						s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
 						s.MaxLines(1),
@@ -907,7 +907,7 @@ func (a *App) permissionPendingDock() {
 				s.MinWidth(0), s.Grow(1),
 			).Children(func() {
 				statusDot(s.Palette.Warning, 6.5)
-				myui.Text(fmt.Sprintf(permPendingDockFmt[lang], modeLabel)).Style(
+				liveStatus(myui.Text(fmt.Sprintf(permPendingDockFmt[lang], modeLabel))).Style(
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 					s.MinWidth(0), s.Grow(1),
 				)

@@ -394,6 +394,25 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 	myui.Show(func() bool {
 		return token.Get().trigger != "" && area.Focused() && anchor.Size().Get().Width > 0
 	}, func() {
+		announcer := newStatusAnnouncer(180 * time.Millisecond)
+		type completionStatusKey struct {
+			trigger string
+			count   int
+			lang    Lang
+		}
+		myui.Watch(func() completionStatusKey {
+			t := token.Get()
+			if t.trigger == "" {
+				return completionStatusKey{}
+			}
+			return completionStatusKey{trigger: t.trigger, count: len(choices()), lang: a.lang.Get()}
+		}, func(cur, _ completionStatusKey) {
+			if cur.trigger == "" || cur.count == 0 {
+				announcer.Cancel()
+				return
+			}
+			announcer.SayIfChanged(fmt.Sprintf([2]string{"%d 个匹配项", "%d matches"}[cur.lang], cur.count))
+		})
 		myui.AttachTo(anchor, myui.Placement{Side: myui.SideTop, Align: s.Start, Offset: 8, EdgeMargin: 8}, func(panel myui.Element) {
 			panel.Style(
 				s.Width(func() float32 { return min(float32(440), anchor.Size().Get().Width) }),
@@ -449,7 +468,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 					})
 				}
 				if len(items) == 0 {
-					myui.Text([2]string{"没有匹配的选项", "No matches"}[lang]).Style(s.Padding(8), s.FontSize(12), s.TextColor(colTextSecondary))
+					liveStatus(myui.Text([2]string{"没有匹配的选项", "No matches"}[lang])).Style(s.Padding(8), s.FontSize(12), s.TextColor(colTextSecondary))
 				} else {
 					first := min(max(0, index-visible+1), max(0, len(items)-visible))
 					for i := first; i < min(first+visible, len(items)); i++ {

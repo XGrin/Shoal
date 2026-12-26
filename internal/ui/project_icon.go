@@ -655,13 +655,29 @@ func (a *App) projectIconDialog() {
 
 			case 2:
 				// Emoji input + curated grid (6 columns x 4 rows)
+				emojiErr := func() string {
+					cur := strings.TrimSpace(emojiSig.Get())
+					if cur == "" {
+						return ""
+					}
+					if !protocol.ValidWorkspaceIcon(buildDraftIcon()) {
+						return [2]string{"请输入单个有效表情符号", "Enter a single valid emoji"}[a.lang.Get()]
+					}
+					return ""
+				}
 				myui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 					inp := myui.TextInput(emojiSig).Placeholder(func() string {
 						return projIconCustomEmoji[a.lang.Get()]
 					})
-					inp.Label("Custom project emoji").Style(
-						s.Width(s.Fill), formField(), s.FontSize(13.5),
+					bindFieldError(
+						inp.Label(func() string { return projIconCustomEmoji[a.lang.Get()] }).Style(
+							s.Width(s.Fill), formField(), s.FontSize(13.5),
+						),
+						emojiErr,
 					)
+					myui.Show(func() bool { return emojiErr() != "" }, func() {
+						formErrorText(emojiErr)
+					})
 					myui.Dynamic(func() {
 						cur := strings.TrimSpace(emojiSig.Get())
 						myui.Column().Style(s.Gap(5), s.Width(s.Fill)).Children(func() {

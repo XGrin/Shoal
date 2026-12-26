@@ -1663,7 +1663,7 @@ func (a *App) renderToolOutput(r *transcriptRow, tc client.ToolCall, lang Lang, 
 				}
 			})
 			if len(lines) > 0 {
-				copied, copyOutput := newCopyFeedback()
+				copied, copyOutput := newCopyFeedback(func() string { return a.strPeek().Copied })
 				copyButton := myui.ButtonBase().Label(cp.CopyOutput).Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
 					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
@@ -1859,7 +1859,7 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 // On the final assistant message of a finished turn, the Engine-authoritative duration and finish time
 // remain visible at the start of the lane in place of the timestamp, followed by the copy action.
 func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
-	copied, triggerCopy := newCopyFeedback()
+	copied, triggerCopy := newCopyFeedback(func() string { return a.strPeek().Copied })
 	copyMessage := func() {
 		text := r.text.Peek()
 		if strings.TrimSpace(text) == "" {

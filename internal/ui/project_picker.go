@@ -406,7 +406,7 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, er
 		}
 	})
 	if len(rows) == 0 {
-		myui.Column().Style(s.Height(height.Get), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		myui.Column().Busy(loading).Style(s.Height(height.Get), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			if loading {
 				panelLoading(empty)
 				return
@@ -417,7 +417,7 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, er
 				})
 				return
 			}
-			myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(6)).Children(func() { emptyMessage(icFolder, empty, "") })
+			liveStatus(myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(6))).Children(func() { emptyMessage(icFolder, empty, "") })
 		})
 		return nil
 	}

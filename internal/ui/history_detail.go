@@ -54,7 +54,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 					githubMeta(date)
 				})
 				myui.Row().Style(s.Align(s.Center), s.Gap(5), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-					copied, copyID := newCopyFeedback()
+					copied, copyID := newCopyFeedback(func() string { return p.tr("已复制", "Copied") })
 					myui.Text(func() string {
 						if copied.Get() {
 							return p.tr("已复制", "Copied")

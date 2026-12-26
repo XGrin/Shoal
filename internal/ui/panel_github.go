@@ -247,14 +247,28 @@ func (a *App) watchLinkedStatuses() {
 
 func (p *workspacePanel) linkedItems() {
 	input := myui.NewSignal("")
+	urlErr := myui.NewSignal("")
 	myui.Row().Style(s.Align(s.Center), s.Padding(4, 8), s.Gap(4)).Children(func() {
-		myui.TextInput(input).Placeholder(p.tr("GitHub 链接", "GitHub URL")).Label(p.tr("GitHub 链接", "GitHub URL")).Style(s.Grow(1), s.MinWidth(0), formField())
+		bindFieldError(
+			myui.TextInput(input).
+				Placeholder(p.tr("GitHub 链接", "GitHub URL")).
+				OnChange(func() {
+					if urlErr.Peek() != "" {
+						urlErr.Set("")
+					}
+				}).
+				Label(p.tr("GitHub 链接", "GitHub URL")).
+				Style(s.Grow(1), s.MinWidth(0), formField()),
+			urlErr,
+		)
 		open := func(link bool) {
 			u, err := protocol.GitHubURL(input.Peek())
 			if err != nil {
+				urlErr.Set(formatClientErr(p.strPeek(), err))
 				p.setClientErr(err)
 				return
 			}
+			urlErr.Set("")
 			if link {
 				p.changeLink(u, false)
 			} else {
@@ -265,6 +279,11 @@ func (p *workspacePanel) linkedItems() {
 		if p.parent != "" {
 			sizedActionBtn(p.tr("关联", "Link"), toolbarControl, true, func() { open(true) })
 		}
+	})
+	myui.Show(func() bool { return urlErr.Get() != "" }, func() {
+		myui.Row().Style(s.Padding(0, 8, 4, 8)).Children(func() {
+			formErrorText(urlErr)
+		})
 	})
 	myui.Dynamic(func() {
 		ss := p.activeSess.Get()
@@ -539,7 +558,7 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 		myui.Show(func() bool { return item.Get() != nil }, func() {
 			comment := func() {
 				githubSection(p.tr("发表评论", "Write a comment"), false, func() {
-					myui.TextArea(note).Lines(3, 8).Placeholder(p.tr("发表评论", "Write a comment")).Disabled(busy.Get)
+					myui.TextArea(note).Lines(3, 8).Placeholder(p.tr("发表评论", "Write a comment")).Label(p.tr("发表评论", "Write a comment")).Disabled(busy.Get)
 					myui.Dynamic(func() {
 						v := item.Get()
 						myui.Row().Style(s.Wrap(true), s.Gap(4)).Children(func() {
