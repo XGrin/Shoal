@@ -539,7 +539,7 @@ func (a *App) projectIconDialog() {
 			})
 		}
 
-		panel.Style(dialogSurface(368))
+		styleDialogPanel(panel, 368, func() string { return projIconDialogTitle[a.lang.Get()] })
 		// Header with live preview tile
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -549,7 +549,7 @@ func (a *App) projectIconDialog() {
 					projectTile(preview, 36)
 				})
 				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-					myui.Text(func() string { return projIconDialogTitle[a.lang.Get()] }).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+					dialogTitle(func() string { return projIconDialogTitle[a.lang.Get()] })
 					myui.Text(target.Name).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
 				})
 			})

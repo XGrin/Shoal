@@ -266,7 +266,7 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 				myui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(title).OnClick(toggleOpen).Children(func() {
+				).Focusable().Role(myui.RoleButton).Expanded(open.Get).Label(title).OnClick(toggleOpen).Children(func() {
 					glyph(icPencil, 13.5, colTextSecondary)
 					myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
 				})

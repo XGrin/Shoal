@@ -1467,6 +1467,15 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 
 		slider = myui.Box().
 			Focusable().Role(myui.RoleSlider).Label("Reasoning effort slider").
+			Step(1).
+			Value(func() string {
+				raw := effortLevelsSig.Get()
+				levels := []string{"low", "medium", "high", "max"}
+				if raw != "" {
+					levels = strings.Split(raw, ",")
+				}
+				return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
+			}).
 			OnPointer(func(ev myui.PointerEvent) {
 				levels := getLevels()
 				maxIdx := max(len(levels)-1, 1)
@@ -1544,6 +1553,16 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 				movedAt = t
 				slider.Repaint()
 			}
+		})
+
+		myui.Effect(func() {
+			raw := effortLevelsSig.Get()
+			levels := []string{"low", "medium", "high", "max"}
+			if raw != "" {
+				levels = strings.Split(raw, ",")
+			}
+			maxIdx := max(len(levels)-1, 1)
+			slider.Range(0, float64(maxIdx), float64(effortIdx.Get()))
 		})
 
 		slider.Draw(func(p *myui.Painter, r myui.Rect) {

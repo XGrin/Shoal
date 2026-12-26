@@ -134,7 +134,7 @@ func desktopSortChoice(label string, active bool, onClick func()) {
 	} else {
 		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
 	}
-	myui.Row().Style(st).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
+	myui.Row().Style(st).Focusable().Role(myui.RoleRadio).Checked(active).Label(label).OnClick(onClick).Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
 	})
 }
@@ -189,15 +189,15 @@ func (a *App) sidebarControls() {
 					}
 					myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 						// 1. Mode segmented control: Activity vs Grouped
-						segmentedTrack(true, func() {
-							segmentedChoice(sideActivity[lang], p.Recent, true, func() {
+						segmentedRadioTrack(true, func() {
+							segmentedRadioChoice(sideActivity[lang], p.Recent, true, func() {
 								if a.sidebarPrefs.Peek().Recent {
 									return
 								}
 								updatePref(func(next *client.SidebarPrefs) { next.Recent = true })
 								a.sweepAutoArchive(time.Now())
 							})
-							segmentedChoice(sideGrouped[lang], !p.Recent, true, func() {
+							segmentedRadioChoice(sideGrouped[lang], !p.Recent, true, func() {
 								if !a.sidebarPrefs.Peek().Recent {
 									return
 								}
@@ -209,7 +209,7 @@ func (a *App) sidebarControls() {
 						if !p.Recent {
 							myui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 								desktopPopoverSectionLabel(sideSort[lang])
-								segmentedTrack(true, func() {
+								segmentedRadioTrack(true, func() {
 									desktopSortChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = false

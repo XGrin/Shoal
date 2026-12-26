@@ -117,6 +117,10 @@ func (c *chatImages) show(refs, group []chatImage) {
 				open.Set(true)
 			}
 			myui.Show(func() bool { return pic.Get().src != nil }, func() {
+				alt := ref.alt
+				if alt == "" {
+					alt = [2]string{"图片", "Image"}[lang]
+				}
 				img := myui.Image(func() myui.ImageSource { return pic.Get().src }).Fit(myui.Contain)
 				img.Style(s.MaxWidth(s.Percent(100)), s.Radius(c.em*0.3), s.Dynamic(func() s.Attr {
 					if w, h := imageDims(pic.Get().src); w > 0 && h > 0 {
@@ -125,7 +129,7 @@ func (c *chatImages) show(refs, group []chatImage) {
 						return s.Of(s.Height(s.Auto), s.AspectRatio(w/h))
 					}
 					return s.Of()
-				})).Label(ref.alt).Focusable().OnClick(openAt)
+				})).Role(myui.RoleButton).Label(alt).Focusable().OnClick(openAt)
 				if ref.title != "" {
 					img.Tooltip(ref.title)
 				}
@@ -139,7 +143,7 @@ func (c *chatImages) show(refs, group []chatImage) {
 					if reason == "" {
 						// Its description shows until it loads.
 						myui.Row().Style(s.Padding(c.em*0.5, c.em*0.75), s.Radius(c.em*0.3), s.Background(colSurfaceSubtle)).
-							Role(myui.RoleImage).Label(ref.alt).Children(func() {
+							Role(myui.RoleImage).Label(text).Children(func() {
 							myui.Text(text).Style(s.TextColor(colTextSecondary), s.FontSize(c.em*0.875))
 						})
 						return
@@ -147,7 +151,7 @@ func (c *chatImages) show(refs, group []chatImage) {
 					// One that cannot show says why, and opens the viewer, which
 					// says it at length and locates its file.
 					myui.Row().Style(s.Padding(c.em*0.5, c.em*0.75), s.Radius(c.em*0.3), s.Background(colSurfaceSubtle), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover))).
-						Role(myui.RoleImage).Label(text + "，" + reason).Focusable().OnClick(openAt).Children(func() {
+						Role(myui.RoleButton).Label(text + "，" + reason).Focusable().OnClick(openAt).Children(func() {
 						glyph(icAlert, 14, colTextTertiary)
 						myui.Text(text+" · "+reason).Style(s.TextColor(colTextSecondary), s.FontSize(c.em*0.875))
 					})

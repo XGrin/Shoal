@@ -902,7 +902,7 @@ func githubSection[T myui.StringValue](label T, initial bool, body func()) {
 
 func githubSectionHeader[T myui.StringValue](label T, initial bool, leading, body func()) {
 	expanded := myui.NewSignal(initial)
-	myui.Row().Style(s.Gap(5), s.Align(s.Center), s.Padding(5, 0), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() { expanded.Set(!expanded.Peek()) }).Children(func() {
+	myui.Row().Style(s.Gap(5), s.Align(s.Center), s.Padding(5, 0), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(expanded.Get).Label(label).OnClick(func() { expanded.Set(!expanded.Peek()) }).Children(func() {
 		if leading != nil {
 			leading()
 		}

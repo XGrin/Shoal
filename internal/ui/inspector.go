@@ -21,7 +21,7 @@ func (a *App) sessionInspector() {
 			s.Height(44), s.Padding(0, 12), s.Gap(8), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
-			myui.Row().Style(segmentedTabsTrack()).Children(func() {
+			segmentedTrack(false, func() {
 				segmentedTab(func() string { return a.str().DiffTab }, func() bool { return a.inspectorTab.Get() == 0 }, func() {
 					a.inspectorTab.Set(0)
 				})
@@ -31,11 +31,11 @@ func (a *App) sessionInspector() {
 			})
 
 			myui.Show(func() bool { return a.inspectorTab.Get() == 0 && len(a.focusedConversation().diffs.Get()) > 0 }, func() {
-				myui.Row().Style(segmentedTabsTrack()).Children(func() {
-					segmentedTab(func() string { return a.str().DiffUnified }, func() bool { return a.diffLayout.Get() == 0 }, func() {
+				segmentedRadioTrack(false, func() {
+					segmentedRadio(func() string { return a.str().DiffUnified }, func() bool { return a.diffLayout.Get() == 0 }, func() {
 						a.setDiffLayout(0)
 					})
-					segmentedTab(func() string { return a.str().DiffSplit }, func() bool { return a.diffLayout.Get() == 1 }, func() {
+					segmentedRadio(func() string { return a.str().DiffSplit }, func() bool { return a.diffLayout.Get() == 1 }, func() {
 						a.setDiffLayout(1)
 					})
 				})

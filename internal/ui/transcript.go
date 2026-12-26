@@ -993,7 +993,7 @@ func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int,
 			return a.str().ShowMoreLines
 		}
 		const foldPadX float32 = 7
-		myui.ButtonBase().Label(label).Style(
+		myui.ButtonBase().Expanded(open.Get).Label(label).Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.AlignSelf(s.Start),
 			s.Height(22), s.Padding(0, foldPadX),
 			s.Margin(2, 0, bottom, max(indent-foldPadX, 0)),
@@ -1170,7 +1170,9 @@ func (a *App) renderActivityHeader(group *activityGroup) {
 	summary := myui.NewMemo(func() string {
 		return activitySummary(group.members.Get(), a.shellApp().currentPanelTarget(), a.lang.Get())
 	})
-	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(summary.Get).OnClick(func() {
+	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(func() bool {
+		return group.open(a.activeSess.Get(), a.shellApp().appPrefs.Get().AutoCollapseSteps)
+	}).Label(summary.Get).OnClick(func() {
 		a.holdTranscriptPlaceFor(activityFoldTime)
 		if group.open(a.activeSess.Peek(), a.shellApp().appPrefs.Peek().AutoCollapseSteps) {
 			a.collapseActivityGroup(group, myui.Current(), true)
@@ -1762,7 +1764,7 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 				myui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Wrap(true), s.Gap(6),
 					s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(riskLabel).OnClick(toggleOpen).Children(func() {
+				).Focusable().Role(myui.RoleButton).Expanded(open.Get).Label(riskLabel).OnClick(toggleOpen).Children(func() {
 					renderBadge()
 					myui.Text(riskLabel).Style(
 						s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
