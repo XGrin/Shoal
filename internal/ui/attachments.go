@@ -246,7 +246,11 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 	myui.DialogBase(open, func(back, panel myui.Element) {
 		back.Style(s.Background(colBackdrop))
 		compact, safe := compactPicker(), myui.Current().SafeArea()
-		panel.Style(
+		dialogLabel := name
+		if dialogLabel == "" {
+			dialogLabel = [2]string{"附件查看器", "Attachment viewer"}[lang]
+		}
+		panel.Label(dialogLabel).Style(
 			s.Dynamic(func() s.Attr {
 				if a.shownPicture(loaded.Get()) {
 					return viewerPanel(compact(), safe.Get())
@@ -269,7 +273,7 @@ func (a *App) messageAttachment(key client.SessionKey, turn string, index int, n
 					s.Padding(12, 16), s.Gap(10), s.Align(s.Center), s.NoShrink(true),
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 				).Children(func() {
-					myui.Text(name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+					myui.Text(name).Role(myui.RoleHeading).Level(2).Style(s.FontSize(14), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 					iconBtn(icClose, [2]string{"关闭附件", "Close attachment"}[lang], func() { open.Set(false) })
 				})
 				myui.Dynamic(func() {

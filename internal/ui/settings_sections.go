@@ -223,7 +223,7 @@ func settingsLinkRow(ic *myui.SVG, label func() string, trailing *myui.SVG, divi
 }
 
 func settingsSectionHeading(label func() string) {
-	myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
+	myui.Text(label).Role(myui.RoleHeading).Level(2).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
 }
 
 // settingsDynamicRow keeps the row (and any Switch inside trailing) mounted across

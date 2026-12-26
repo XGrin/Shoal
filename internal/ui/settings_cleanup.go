@@ -412,7 +412,7 @@ func (a *App) settingsWorktreesSection() {
 						s.Padding(11, 16), s.Gap(6),
 						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 						s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(func() string { return cleanupAdvanced[a.lang.Get()] }).
+					).Focusable().Role(myui.RoleButton).Expanded(advancedOpen.Get).Label(func() string { return cleanupAdvanced[a.lang.Get()] }).
 						OnClick(func() { advancedOpen.Set(!advancedOpen.Peek()) })
 					advBtn.Children(func() {
 						foldChevron(advancedOpen.Get, 12, colTextSecondary)

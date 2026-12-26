@@ -115,12 +115,12 @@ func (a *App) webLinkDialog() {
 		always := myui.NewSignal(false)
 		closeDialog := func() { a.pendingWebLink.Set(webLinkConfirm{}) }
 		btnH := pickerDimension(30, 38)
-		panel.Style(dialogSurface(420))
+		styleDialogPanel(panel, 420, func() string { return webLinkDialogTitle[a.lang.Get()] })
 		myui.Dynamic(func() {
 			lang := a.lang.Get()
 			cp := a.str()
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				myui.Text(webLinkDialogTitle[lang]).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+				dialogTitle(webLinkDialogTitle[lang])
 				iconBtn(icClose, cp.CloseHint, closeDialog)
 			})
 			myui.Text(webLinkDialogHint[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary))

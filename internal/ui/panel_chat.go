@@ -126,7 +126,7 @@ func (p *workspacePanel) sideChat(key client.SessionKey) (client.Session, bool) 
 func (p *workspacePanel) sideGroup(key client.SidebarGroupKey, label func() string, pad float32, header, children func()) {
 	folded := p.state.sideFolded
 	open := myui.NewMemo(func() bool { return !slices.Contains(folded.Get(), key) })
-	row := myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8, 0, pad), s.Align(s.Center), s.Gap(8), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+	row := myui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8, 0, pad), s.Align(s.Center), s.Gap(8), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(open.Get).Label(label).OnClick(func() {
 		if open.Peek() {
 			folded.Set(append(slices.Clone(folded.Peek()), key))
 		} else {
@@ -192,7 +192,7 @@ func (p *workspacePanel) sideList() {
 			myui.Row().Style(
 				s.Height(24), s.Align(s.Center), s.Padding(0, 6), s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 				s.Cursor(s.CursorPointer), s.Grow(1),
-			).Focusable().Role(myui.RoleButton).Label(p.tr("侧边对话分组", "Side chat group")).OnClick(func() {
+			).Focusable().Role(myui.RoleButton).Expanded(expanded.Get).Label(p.tr("侧边对话分组", "Side chat group")).OnClick(func() {
 				expanded.Set(!expanded.Peek())
 			}).Children(func() {
 				myui.Text(p.tr("侧边对话", "Side chats")).Style(s.Grow(1), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary))
