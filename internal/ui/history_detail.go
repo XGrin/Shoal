@@ -55,16 +55,27 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 				})
 				myui.Row().Style(s.Align(s.Center), s.Gap(5), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 					copied, copyID := newCopyFeedback()
-					myui.Text(func() string {
-						if copied.Get() {
-							return p.tr("已复制", "Copied")
-						}
-						return c.ID[:min(7, len(c.ID))]
-					}).Style(s.Font("monospace"), s.FontSize(11), s.Padding(2, 6), s.Radius(rheaRadiusKeycap), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Tooltip(c.ID).Focusable().Role(myui.RoleButton).Label(p.tr("复制提交 SHA", "Copy commit SHA")).OnClick(func() { copyID(c.ID) })
+					hitTarget(p.tr("复制提交 SHA", "Copy commit SHA"), func() { copyID(c.ID) }, func() {
+						myui.Row().Style(
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
+							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+							s.NoShrink(true),
+						).Children(func() {
+							myui.Text(func() string {
+								if copied.Get() {
+									return p.tr("已复制", "Copied")
+								}
+								return c.ID[:min(7, len(c.ID))]
+							}).Style(s.Font("monospace"), s.FontSize(11), s.NoWrap(true))
+						})
+					}).Tooltip(c.ID)
 					if len(c.Parents) > 0 {
 						open := myui.NewSignal(false)
 						label := p.tr(fmt.Sprintf("%d 个父提交", len(c.Parents)), gitPlural(len(c.Parents), "parent", "parents"))
-						anchor := myui.Text(label).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() { open.Set(!open.Peek()) })
+						anchor := hitTarget(label, func() { open.Set(!open.Peek()) }, func() {
+							myui.Text(label).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoWrap(true))
+						}).Style(s.Padding(0, 4))
 						adaptivePicker(anchor, open, label, sheetActions, func(panel myui.Element) {
 							locationPanel(panel, 160)
 							panel.Children(func() {

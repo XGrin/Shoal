@@ -363,11 +363,15 @@ func (a *App) setupToastViewport() {
 			})
 		}
 		t.CloseButton().Label("Dismiss notice").Style(
-			s.Width(22), s.Height(22), s.Radius(rheaRadiusKeycap),
+			s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+			s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(rheaRadiusKeycap),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Children(func() {
-			glyph(icClose, 11.5, colTextTertiary)
+			myui.Row().Style(s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+				glyph(icClose, 11.5, colTextTertiary)
+			})
 		})
 	})
 }
