@@ -409,8 +409,14 @@ func (a *App) mobileSettingsContent() {
 			return
 		}
 		pop := func() {
-			a.stopShortcutRecording()
-			a.mobileSettingsSection.Set(mobileSettingsIndex)
+			proceed := func() {
+				a.stopShortcutRecording()
+				a.mobileSettingsSection.Set(mobileSettingsIndex)
+			}
+			if sec == settingsSecWorktrees && !a.shellApp().worktreeProjectGuard.guardLeave(proceed) {
+				return
+			}
+			proceed()
 		}
 		myui.Column().Style(
 			s.Width(s.Fill), s.Gap(14),

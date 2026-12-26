@@ -291,13 +291,21 @@ func (a *App) View() {
 	a.projectIconDialog()
 
 	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, func(myui.Element) { a.inspectorView() })
-	pickerSheet(a.mobileSettings, a.strPeek().Settings, sheetList, func(panel myui.Element) {
+	pickerSheetWithDismiss(a.mobileSettings, a.strPeek().Settings, sheetList, func() bool {
+		if !a.isInWorktreeSettings() {
+			return true
+		}
+		return a.worktreeProjectGuard.guardLeave(func() {
+			a.leaveSettings()
+		})
+	}, func(panel myui.Element) {
 		panel.Style(s.Padding(4, 4, 20, 4))
 		a.mobileSettingsContent()
 	})
 	a.mobileViewOptionsSheet()
 	a.webLinkDialog()
 	a.sessionActionDialogs()
+	a.worktreeProjectDiscardDialog()
 }
 
 // setupToastViewport installs a restrained native floating toast layer anchored at the
@@ -462,6 +470,12 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 			}
 			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 				if a.settingsOpen.Peek() {
+					if a.isInWorktreeSettings() && !a.shellApp().worktreeProjectGuard.guardLeave(func() {
+						a.leaveSettings()
+						a.toggleInspector(mode)
+					}) {
+						return
+					}
 					a.leaveSettings()
 				}
 				a.toggleInspector(mode)
