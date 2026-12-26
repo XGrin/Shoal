@@ -96,7 +96,7 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 		r.notice = myui.NewSignal(*it.Notice)
 		r.delegation = it.Notice.ChildSessionID != ""
 	}
-	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage {
+	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage || it.Kind == client.ItemApproval {
 		r.expanded = myui.NewSignal(false)
 	}
 	if it.Kind == client.ItemAssistantMessage {
