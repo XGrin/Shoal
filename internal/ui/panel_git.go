@@ -314,22 +314,9 @@ func gitCheckboxGlyph(checked, mixed bool) {
 	})
 }
 
-// gitCheckbox renders a compact Zeron-style square checkbox (14x14) for staging/unstaging files.
-func gitCheckbox(checked, mixed bool, label string, onClick func()) {
-	box := myui.Row().Style(
-		s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
-		s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colHairlineFirm)),
-		s.Cursor(s.CursorPointer),
-	).Role(myui.RoleButton).Label(label).OnClick(onClick)
-	box.Children(func() {
-		if checked {
-			glyph(icCheck, 10, colPrimaryInk)
-		} else if mixed {
-			glyph(icMinus, 10, colPrimaryInk)
-		}
-	})
+// gitCheckbox renders a focusable 15x15 tri-state checkbox for staging/unstaging files.
+func gitCheckbox(checked, mixed bool, label string, lang Lang, onClick func()) {
+	tristateCheckbox(checked, mixed, label, checkboxMixedDesc[lang], onClick)
 }
 
 func stagedFiles(st *protocol.RepositoryResult) int {
@@ -368,7 +355,7 @@ func (p *workspacePanel) gitScopePicker(g *panelGitState, choose func(string, st
 			}
 		})
 	})
-	adaptivePicker(anchor, g.scopeMenu, p.tr("更改范围", "Change scope"), sheetActions, func(panel myui.Element) {
+	adaptivePicker(anchor, g.scopeMenu, p.tr("更改范围", "Change scope"), sheetActions, p.panelTarget.lang, func(panel myui.Element) {
 		locationPanel(panel, 280)
 		panel.Children(func() {
 			for _, o := range options {
@@ -723,7 +710,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		})
 	}
 	if history == nil {
-		pickerDialog(naming, p.tr("新建分支", "New branch"), func(panel myui.Element) {
+		pickerDialog(naming, p.tr("新建分支", "New branch"), p.panelTarget.lang, func(panel myui.Element) {
 			if myui.Untrack(compactPicker()) {
 				panel.Style(s.Padding(8), s.Gap(14))
 			} else {
@@ -895,7 +882,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		if history != nil {
 			popoverAlign = s.Start
 		}
-		adaptivePicker(branchAnchor, g.branchMenuOpen, p.tr("分支", "Branch"), sheetList, func(panel myui.Element) {
+		adaptivePicker(branchAnchor, g.branchMenuOpen, p.tr("分支", "Branch"), sheetList, p.panelTarget.lang, func(panel myui.Element) {
 			branchList(panel, false, func(name, ref string) {
 				g.branchMenuOpen.Set(false)
 				if history != nil {
@@ -972,7 +959,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						}).Style(s.FontSize(12), s.MaxLines(1), s.MinWidth(0))
 						glyph(icChevDown, 11, colTextTertiary)
 					})
-					adaptivePicker(base, g.baseMenu, p.tr("比较对象", "Compare against"), sheetList, func(panel myui.Element) {
+					adaptivePicker(base, g.baseMenu, p.tr("比较对象", "Compare against"), sheetList, p.panelTarget.lang, func(panel myui.Element) {
 						branchList(panel, true, func(_, ref string) { g.baseMenu.Set(false); changeScope("branch", ref) })
 					}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 4})
 				})
@@ -985,7 +972,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				moreAnchor := iconBtn(icMoreHoriz, p.tr("更多操作", "More actions"), func() {
 					g.moreMenuOpen.Update(func(v bool) bool { return !v })
 				})
-				adaptivePicker(moreAnchor, g.moreMenuOpen, p.tr("更多操作", "More actions"), sheetActions, func(panel myui.Element) {
+				adaptivePicker(moreAnchor, g.moreMenuOpen, p.tr("更多操作", "More actions"), sheetActions, p.panelTarget.lang, func(panel myui.Element) {
 					panel.Style(
 						menuSurface(), s.Width(232), s.Gap(1)).Children(func() {
 						gitMenuRow(icRefresh, p.tr("获取", "Fetch"), false, func() {
@@ -1092,7 +1079,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						if all {
 							action, label = "unstage", p.tr("全部取消暂存", "Unstage all")
 						}
-						gitCheckbox(all, !all && staged > 0, label, func() { runAction(protocol.RepositoryRequest{Action: action, Paths: paths}, nil) })
+						gitCheckbox(all, !all && staged > 0, label, p.panelTarget.lang, func() { runAction(protocol.RepositoryRequest{Action: action, Paths: paths}, nil) })
 					}
 					summary := p.tr(fmt.Sprintf("%d 个文件", len(rows)), gitPlural(len(rows), "file", "files"))
 					if len(dirs) > 1 {
@@ -1530,7 +1517,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 								glyph(icChevDown, 12, colPrimaryInk)
 							})
 
-							adaptivePicker(menuTrigger, g.commitMenuOpen, p.tr("提交", "Commit"), sheetActions, func(panel myui.Element) {
+							adaptivePicker(menuTrigger, g.commitMenuOpen, p.tr("提交", "Commit"), sheetActions, p.panelTarget.lang, func(panel myui.Element) {
 								panel.Style(
 									menuSurface(), s.Width(216), s.Gap(1)).Children(func() {
 									gitMenuRow(icUpload, p.tr("提交并推送", "Commit & Push"), false, func() {
@@ -1834,13 +1821,9 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 			return list
 		}, slices.Equal[[]string])
 		if dir != "." {
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-				s.Height(32), s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 6), s.Radius(rheaRadiusControl),
-				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-			).Role(myui.RoleButton).Label(dir).OnClick(func() {
+			disclosureHeader(dir, expanded.Get, func() {
 				expanded.Set(!expanded.Peek())
-			}).Children(func() {
+			}, s.Height(32), s.Padding(0, 6)).Children(func() {
 				foldChevron(expanded.Get, 12, colTextSecondary)
 				myui.Text(dir).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 				myui.Text(func() string { return fmt.Sprintf("%d", len(dirPaths.Get())) }).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
@@ -1916,7 +1899,7 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 								if f.Staged && !f.Partial {
 									label = p.tr("取消暂存", "Unstage")
 								}
-								gitCheckbox(f.Staged && !f.Partial, f.Partial, label+" "+f.Path, func() { onToggleStage(fileChange.Peek()) })
+								gitCheckbox(f.Staged && !f.Partial, f.Partial, label+" "+f.Path, p.panelTarget.lang, func() { onToggleStage(fileChange.Peek()) })
 							})
 							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).
 								Focusable().Role(myui.RoleButton).Label(filePath).

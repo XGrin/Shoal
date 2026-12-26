@@ -247,7 +247,7 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 		})
 	})
 
-	adaptivePicker(anchor, g.stashMenuOpen, p.tr("Stash 暂存", "Git Stash"), sheetList, func(panel myui.Element) {
+	adaptivePicker(anchor, g.stashMenuOpen, p.tr("Stash 暂存", "Git Stash"), sheetList, p.panelTarget.lang, func(panel myui.Element) {
 		locationPanel(panel, 340)
 		panel.Style(s.Padding(0), s.Gap(0)).Children(func() {
 			// Header

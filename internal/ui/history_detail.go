@@ -65,7 +65,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 						open := myui.NewSignal(false)
 						label := p.tr(fmt.Sprintf("%d 个父提交", len(c.Parents)), gitPlural(len(c.Parents), "parent", "parents"))
 						anchor := myui.Text(label).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() { open.Set(!open.Peek()) })
-						adaptivePicker(anchor, open, label, sheetActions, func(panel myui.Element) {
+						adaptivePicker(anchor, open, label, sheetActions, p.panelTarget.lang, func(panel myui.Element) {
 							locationPanel(panel, 160)
 							panel.Children(func() {
 								for _, id := range c.Parents {

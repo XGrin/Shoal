@@ -1761,7 +1761,7 @@ func (a *App) settingsHostSwitcherPillOnSelect(onSelect func(hostID string)) {
 			glyph(icChevDown, 12, colTextTertiary)
 		})
 
-		adaptivePicker(pill, a.hostFilterOpen, name, sheetActions, func(panel myui.Element) {
+		adaptivePicker(pill, a.hostFilterOpen, name, sheetActions, a.lang.Peek(), func(panel myui.Element) {
 			panel.Style(pickerSurface(), s.MinWidth(210))
 			cp := a.strPeek()
 			selectedID := a.settingsTargetHostPeek().ID

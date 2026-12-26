@@ -427,11 +427,14 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, er
 			return
 		}
 		item := rows[l.index]
-		row := myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Position(s.Relative))
+		rowStyle := s.Of(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 12), s.Gap(9), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Position(s.Relative))
+		var row myui.Element
 		if item.next != nil || item.add != "" || item.system {
-			row.Role(myui.RoleButton).Label(item.title).Style(s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).OnPointerMove(func(x, y float32) { active.Set(l.index) }).OnClick(func() { activate(item, ctx.Modifiers()&myui.Cmd != 0) })
+			row = focusableButton(item.title, func() { activate(item, ctx.Modifiers()&myui.Cmd != 0) }).
+				Style(rowStyle, s.Pressed(s.Background(colBarPressed))).
+				OnPointerMove(func(x, y float32) { active.Set(l.index) })
 		} else {
-			row.Style(s.Opacity(.55))
+			row = myui.Row().Style(rowStyle, s.Opacity(.55))
 		}
 		row.Children(func() {
 			myui.Show(func() bool { return active.Get() == l.index }, func() {

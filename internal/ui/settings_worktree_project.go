@@ -328,7 +328,7 @@ func (a *App) settingsWorktreeProjectPicker(wss []client.Workspace, selected cli
 		glyph(icChevDown, 12, colTextTertiary)
 	})
 
-	adaptivePicker(pill, open, wtProjSelectLabel[lang], sheetActions, func(panel myui.Element) {
+	adaptivePicker(pill, open, wtProjSelectLabel[lang], sheetActions, lang, func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.MinWidth(220))
 		for _, ws := range wss {
 			ws := ws

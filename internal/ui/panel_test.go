@@ -297,10 +297,10 @@ func TestWorkspacePanelNavigationAndExpand(t *testing.T) {
 		t.Fatal("expected file list to stay visible alongside diff in wide expanded mode")
 	}
 	tabRect, ok := tt.Find("新建标签页")
-	expandedChip, found := tt.Find("更改")
+	expandedClose, found := tt.Find("关闭标签页")
 	toolbarEnd, hasToolbar := tt.Find("更多操作")
-	if !ok || !found || tabRect.X-expandedChip.X-expandedChip.W > 10 || !hasToolbar || toolbarEnd.X+toolbarEnd.W < 1200 {
-		t.Fatalf("expected expanded panel to fill full right content area, new-tab rect=%+v", tabRect)
+	if !ok || !found || tabRect.X-expandedClose.X-expandedClose.W > 16 || !hasToolbar || toolbarEnd.X+toolbarEnd.W < 1200 {
+		t.Fatalf("expected expanded panel to fill full right content area, new-tab rect=%+v close rect=%+v", tabRect, expandedClose)
 	}
 
 	// Restore panel back to split width

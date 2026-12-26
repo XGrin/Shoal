@@ -1177,7 +1177,7 @@ func (a *App) mobileHomeView() {
 	if canRename {
 		myui.DynamicOn(a.lang.Get, func(lang Lang) {
 			cp := stringsFor(lang)
-			pickerSheet(renameOpen, cp.RenameHost, sheetActions, func(panel myui.Element) {
+			pickerSheet(renameOpen, cp.RenameHost, sheetActions, lang, func(panel myui.Element) {
 				panel.Style(s.Padding(4, 4, 8, 4), s.Gap(14))
 				commitRename := func() {
 					// MyGo keeps the closing sheet mounted for its exit animation.

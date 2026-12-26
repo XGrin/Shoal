@@ -290,13 +290,13 @@ func (a *App) View() {
 	a.hostDialogs()
 	a.projectIconDialog()
 
-	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, func(myui.Element) {
+	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, a.lang.Peek(), func(myui.Element) {
 		a.bindShortcut(shortcutSaveFile, func() {
 			a.saveActiveWorkspaceFile()
 		})
 		a.inspectorView()
 	})
-	pickerSheetWithDismiss(a.mobileSettings, a.strPeek().Settings, sheetList, func() bool {
+	pickerSheetWithDismiss(a.mobileSettings, a.strPeek().Settings, sheetList, a.lang.Peek(), func() bool {
 		if !a.isInWorktreeSettings() {
 			return true
 		}
@@ -671,82 +671,19 @@ func (a *App) sidebarShell(sideAnim *myui.Animated, minW, maxW, mainMinW float32
 }
 
 func (a *App) sidebarDivider(shellRow myui.Element, minW, maxW, mainMinW float32, visible func() bool, dragging *myui.Signal[bool]) {
-	divHovered := myui.NewSignal(false)
-	isVisible := func() bool {
-		return visible == nil || visible()
-	}
-	var dragStartX, dragStartW float32
-	divider := myui.Row().Style(
-		s.Width(sidebarDividerWidth), s.Height(s.Fill), s.NoShrink(true),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorResizeEW),
-	).Hidden(func() bool { return !isVisible() }).
-		Focusable().Role(myui.RoleSplitter).
-		Label(func() string { return [2]string{"调整侧栏宽度", "Resize sidebar"}[a.lang.Get()] }).
-		OnHover(func(in bool) {
-			divHovered.Set(in)
-		}).
-		OnKey(func(ev myui.KeyEvent) bool {
-			if !myui.Untrack(isVisible) {
-				return false
-			}
-			const step float32 = 16
-			rowW := shellRow.LayoutBounds().W
-			cur := clampSidebarWidth(a.sidebarWidth.Peek(), rowW, minW, maxW, mainMinW)
-			switch ev.Key {
-			case myui.KeyLeft:
-				a.sidebarWidth.Set(clampSidebarWidth(cur-step, rowW, minW, maxW, mainMinW))
-				return true
-			case myui.KeyRight:
-				a.sidebarWidth.Set(clampSidebarWidth(cur+step, rowW, minW, maxW, mainMinW))
-				return true
-			case myui.KeyHome:
-				a.sidebarWidth.Set(clampSidebarWidth(minW, rowW, minW, maxW, mainMinW))
-				return true
-			case myui.KeyEnd:
-				a.sidebarWidth.Set(clampSidebarWidth(maxW, rowW, minW, maxW, mainMinW))
-				return true
-			case myui.KeyEnter:
-				a.sidebarWidth.Set(clampSidebarWidth(sidebarDefaultWidth, rowW, minW, maxW, mainMinW))
-				return true
-			}
-			return false
-		}).
-		OnPointer(func(ev myui.PointerEvent) {
-			switch ev.Kind {
-			case myui.PointerPress:
-				if ev.Button != 0 || !myui.Untrack(isVisible) {
-					return
-				}
-				if ev.Clicks >= 2 {
-					a.sidebarWidth.Set(clampSidebarWidth(sidebarDefaultWidth, shellRow.LayoutBounds().W, minW, maxW, mainMinW))
-					return
-				}
-				dragStartX = ev.Window.X
-				dragStartW = clampSidebarWidth(a.sidebarWidth.Peek(), shellRow.LayoutBounds().W, minW, maxW, mainMinW)
-				dragging.Set(true)
-			case myui.PointerMove:
-				if !dragging.Peek() || !myui.Untrack(isVisible) {
-					return
-				}
-				next := clampSidebarWidth(dragStartW+(ev.Window.X-dragStartX), shellRow.LayoutBounds().W, minW, maxW, mainMinW)
-				a.sidebarWidth.Set(next)
-			case myui.PointerRelease, myui.PointerCancel:
-				if dragging.Peek() {
-					dragging.Set(false)
-				}
-			}
-		})
-	divider.Children(func() {
-		myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
-			if dragging.Get() {
-				return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
-			}
-			if divHovered.Get() {
-				return s.Of(s.Width(2), s.Height(40), s.Radius(1), s.Background(colHairlineFirm))
-			}
-			return s.Of(s.Width(0), s.Height(0))
-		}))
+	horizontalResizeDivider(horizontalResizeDividerConfig{
+		width:    sidebarDividerWidth,
+		label:    func() string { return resizeSidebarLabel[a.lang.Get()] },
+		visible:  visible,
+		dragging: dragging,
+		current:  a.sidebarWidth.Peek,
+		minWidth: minW,
+		maxWidth: func() float32 { return maxW },
+		defaultW: sidebarDefaultWidth,
+		clamp: func(w float32) float32 {
+			return clampSidebarWidth(w, shellRow.LayoutBounds().W, minW, maxW, mainMinW)
+		},
+		setWidth: a.sidebarWidth.Set,
 	})
 }
 
@@ -773,7 +710,6 @@ func (a *App) desktopMainAndPanel() {
 	}
 	slideAnim := myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(0.22, 1, 0.36, 1)}
 	dragging := myui.NewSignal(false)
-	divHovered := myui.NewSignal(false)
 
 	var initW float32
 	if a.inspectorOpen.Peek() {
@@ -816,7 +752,6 @@ func (a *App) desktopMainAndPanel() {
 		}
 	})
 
-	var dragStartX, dragStartW float32
 	contentRow.Children(func() {
 		// Animate the clipping viewport while keeping Markdown at its split width.
 		a.mainPane = myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip)).IgnoreInput(a.inspectorExpanded.Get).AccessHidden(a.inspectorExpanded.Get)
@@ -834,56 +769,26 @@ func (a *App) desktopMainAndPanel() {
 		})
 
 		// Interactive drag divider between main chat and right panel (hidden when closed or expanded).
-		divider := myui.Row().Style(s.Dynamic(func() s.Attr {
-			open := a.inspectorOpen.Get()
-			expanded := a.inspectorExpanded.Get()
-			w := panelAnim.Get()
-			if !open || expanded || w <= 1 || w > rowSize.Get().Width-panelDividerWidth {
-				return s.Of(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
-			}
-			return s.Of(
-				s.Width(panelDividerWidth), s.Height(s.Fill), s.NoShrink(true),
-				s.Align(s.Center), s.Justify(s.Center),
-				s.Cursor(s.CursorResizeEW),
-			)
-		})).OnHover(func(in bool) {
-			divHovered.Set(in)
-		}).OnPointer(func(ev myui.PointerEvent) {
-			switch ev.Kind {
-			case myui.PointerPress:
-				if ev.Button != 0 {
-					return
-				}
-				if ev.Clicks >= 2 {
-					a.inspectorWidth.Set(panelDefaultWidth)
-					return
-				}
-				dragStartX = ev.Window.X
-				dragStartW = clampPanelWidth(a.inspectorWidth.Peek(), contentRow.LayoutBounds().W)
-				dragging.Set(true)
-			case myui.PointerMove:
-				if !dragging.Peek() {
-					return
-				}
-				rowW := contentRow.LayoutBounds().W
-				next := clampPanelWidth(dragStartW+(dragStartX-ev.Window.X), rowW)
-				a.inspectorWidth.Set(next)
-			case myui.PointerRelease, myui.PointerCancel:
-				if dragging.Peek() {
-					dragging.Set(false)
-				}
-			}
-		})
-		divider.Children(func() {
-			myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
-				if dragging.Get() {
-					return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
-				}
-				if divHovered.Get() {
-					return s.Of(s.Width(2), s.Height(40), s.Radius(1), s.Background(colHairlineFirm))
-				}
-				return s.Of(s.Width(0), s.Height(0))
-			}))
+		horizontalResizeDivider(horizontalResizeDividerConfig{
+			width: panelDividerWidth,
+			label: func() string { return resizeRightPanelLabel[a.lang.Get()] },
+			visible: func() bool {
+				open := a.inspectorOpen.Get()
+				expanded := a.inspectorExpanded.Get()
+				w := panelAnim.Get()
+				rowW := rowSize.Get().Width
+				return open && !expanded && w > 1 && rowW > 0 && w <= rowW-panelDividerWidth
+			},
+			dragging: dragging,
+			invert:   true,
+			current:  a.inspectorWidth.Peek,
+			minWidth: panelMinWidth,
+			maxWidth: func() float32 { return contentRow.LayoutBounds().W },
+			defaultW: panelDefaultWidth,
+			clamp: func(w float32) float32 {
+				return clampPanelWidth(w, contentRow.LayoutBounds().W)
+			},
+			setWidth: a.inspectorWidth.Set,
 		})
 
 		// Right workspace panel: smoothly slides open/closed and expands to 100% content width.

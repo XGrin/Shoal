@@ -1250,14 +1250,13 @@ func (p *workspacePanel) filesView() {
 							col = s.Palette.Text
 							w = s.Medium
 						}
-						btn := myui.Row().Style(
-							s.Padding(3, 6), s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-							s.Cursor(s.CursorPointer),
+						btn := compactTextButton(label, func() {
+							loadDir(target)
+						},
+							s.Padding(3, 6),
 							s.When(shrinkable, s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip)),
 							s.When(!shrinkable, s.NoShrink(true)),
-						).Role(myui.RoleButton).Label(label).OnClick(func() {
-							loadDir(target)
-						})
+						)
 						btn.Children(func() {
 							myui.Text(label).Style(
 								s.FontSize(12), s.FontWeight(w), s.TextColor(col),

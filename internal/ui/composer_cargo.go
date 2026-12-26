@@ -1554,11 +1554,9 @@ func (a *App) queueView() {
 						iconBtn(icReturn, sendNowLabel, func() { a.sendQueuedNow(id) }).
 							Disabled(!running || inFlight || a.compose.waiting[key] == queueInterrupting || a.compose.isSteering(key))
 						edit := [2]string{"编辑", "Edit"}[lang]
-						myui.Text(edit).Style(
-							s.FontSize(12), s.TextColor(colTextSecondary), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
-							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-							s.Cursor(s.CursorPointer),
-						).Role(myui.RoleButton).Label(edit).Disabled(inFlight).OnClick(func() { a.editQueued(id) })
+						compactTextButton(edit, func() { a.editQueued(id) }, s.NoShrink(true)).Disabled(inFlight).Children(func() {
+							myui.Text(edit).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
+						})
 						iconBtn(icClose, [2]string{"撤回", "Remove from queue"}[lang], func() {
 							key, q, idx := findIdx()
 							if idx >= 0 && !a.compose.isSending(key) && !a.compose.isSteering(key) {

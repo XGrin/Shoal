@@ -1133,7 +1133,13 @@ func groupSummaryText(c groupCounts, lang Lang) string {
 	return strings.Join(parts, " · ")
 }
 
-var branchSearchLabel = [2]string{"搜索分支", "Search branches"}
+var (
+	branchSearchLabel     = [2]string{"搜索分支", "Search branches"}
+	checkboxMixedDesc     = [2]string{"部分选中", "Partially checked"}
+	resizeSidebarLabel    = [2]string{"调整侧栏宽度", "Resize sidebar"}
+	resizeRightPanelLabel = [2]string{"调整右侧面板宽度", "Resize right panel"}
+	sheetGrabberLabel     = [2]string{"调整抽屉高度", "Resize sheet"}
+)
 
 func formatExitCode(code int, lang Lang) string {
 	if lang == LangEN {

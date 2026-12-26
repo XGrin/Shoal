@@ -272,7 +272,7 @@ func (a *App) locationTrigger(showLabels func() bool) {
 			})
 		})
 		myui.DynamicOn(side.Get, func(preferred myui.Side) {
-			adaptivePicker(button, a.locationMenuOpen, [2]string{"工作位置", "Work location"}[a.lang.Peek()], sheetList, func(panel myui.Element) {
+			adaptivePicker(button, a.locationMenuOpen, [2]string{"工作位置", "Work location"}[a.lang.Peek()], sheetList, a.lang.Peek(), func(panel myui.Element) {
 				render := func(push func(string, func())) { a.locationPicker(state, branchErr, trees, refs.Get, retry, push) }
 				compact := myui.Untrack(compactPicker())
 				if !compact {
@@ -595,10 +595,6 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 		}
 		var cursor *myui.Signal[int]
 		search.OnTextKey(func(k myui.TextKey) bool {
-			if k.Key == myui.KeyTab {
-				a.locationMenuOpen.Set(false)
-				return true
-			}
 			if k.Mods != 0 {
 				return false
 			}
