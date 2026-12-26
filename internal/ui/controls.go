@@ -10,6 +10,7 @@ import (
 
 const (
 	pickerRowHeight      = 32
+	minTargetSize        = 24
 	compactControl       = 24
 	toolbarControl       = 28
 	mobileTouchTarget    = 44
@@ -296,10 +297,37 @@ func rheaKbd(label string, inverted bool) {
 	})
 }
 
+// hitTarget wraps a compact visual element inside a centered interactive
+// container of at least minTargetSize×minTargetSize (24×24 DIP) to satisfy
+// WCAG 2.2 SC 2.5.8 Target Size (Minimum) without enlarging visual chrome.
+// Accessibility role, label, focusability, and hover/pressed feedback stay on
+// the outer container so assistive tech and pointer hit-testing cover the full
+// 24×24 DIP region.
+func hitTarget(label any, onClick func(), visual func()) myui.Element {
+	el := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+		s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)),
+		s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleButton).OnClick(onClick)
+	switch v := label.(type) {
+	case string:
+		el.Label(v)
+	case func() string:
+		el.Label(v)
+	}
+	if visual != nil {
+		el.Children(visual)
+	}
+	return el
+}
+
 func segmentedTabsTrack() s.Attr {
 	return s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-		s.Height(30), s.Padding(3), s.Radius(rheaRadiusField),
+		s.Height(30), s.Padding(2), s.Radius(rheaRadiusField),
 		s.Background(colTabTrack), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
 	)
 }
@@ -330,13 +358,13 @@ func choiceState[V myui.BoolValue](el myui.Element, role myui.AccessRole, active
 
 func segmentedChoiceWithRole(label string, active, fill bool, role myui.AccessRole, onClick func()) {
 	st := s.Of(
-		s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+		s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		colorMotion(),
 	)
 	if fill {
-		st = s.Of(st, s.Grow(1), s.MinWidth(0))
+		st = s.Of(st, s.Grow(1))
 	} else {
 		st = s.Of(st, s.NoShrink(true))
 	}
@@ -387,14 +415,14 @@ func segmentedTabWithRole(label func() string, active func() bool, role myui.Acc
 	el := choiceState(myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
-				s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+				s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colTabActive), s.Shadow(colTabShadow),
 				s.Cursor(s.CursorPointer), s.NoShrink(true),
 			)
 		}
 		return s.Of(
-			s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+			s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),

@@ -154,9 +154,15 @@ var (
 	// colSpinner is the working indicator's own Shoal blue: the accent tint keeps
 	// tinting GitHub labels, the composer underline and sidebar highlights.
 	// colSpinnerPulse is what its stretched arc fades toward in each appearance.
-	colSpinner       = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
-	colSpinnerPulse  = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
-	colUnreadDot     = colSpinner
-	colFindMatchBg   = s.LightDark(s.RGBA(250, 204, 21, 0.34), s.RGBA(250, 204, 21, 0.24))
-	colFindCurrentBg = s.LightDark(s.RGBA(245, 158, 11, 0.50), s.RGBA(251, 146, 60, 0.50))
+	colSpinner      = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
+	colSpinnerPulse = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
+	colUnreadDot    = colSpinner
+	// Inline find highlights sit behind multicolored glyphs (body Text, blockquote
+	// TextMuted, and fenced code syntax tokens) without recoloring text. Keep them
+	// translucent like browser find-in-page and editor.DefaultTheme so all token
+	// colors stay legible; colPreviewLineHighlight is kept separate for full-line
+	// syntax-highlighted file preview jumps.
+	colFindMatchBg          = s.LightDark(s.RGBA(250, 204, 21, 0.34), s.RGBA(250, 204, 21, 0.24))
+	colFindCurrentBg        = s.LightDark(s.RGBA(245, 158, 11, 0.50), s.RGBA(249, 115, 22, 0.40))
+	colPreviewLineHighlight = s.LightDark(s.RGBA(245, 158, 11, 0.35), s.RGBA(251, 146, 60, 0.34))
 )

@@ -101,7 +101,13 @@ func (st *panelSessionState) openGitHub(url string) {
 func (p *workspacePanel) pullChip(c protocol.Revision) {
 	if url := c.PullURL; url != "" {
 		n := url[strings.LastIndex(url, "/")+1:]
-		myui.Row().Style(s.Align(s.Center), s.Gap(3), s.FontSize(11), s.TextColor(colAccentTint), s.Background(colRowSelected), s.Radius(rheaRadiusKeycap), s.Padding(2, 5), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(func() { p.state.openGitHub(url) }).Children(func() {
+		myui.Row().Style(
+			s.Align(s.Center), s.Justify(s.Center), s.Gap(3),
+			s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+			s.Background(colRowSelected), s.Radius(rheaRadiusKeycap), s.Padding(0, 5),
+			s.Hover(s.Background(colBarPressed)), s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer), s.NoShrink(true),
+		).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(func() { p.state.openGitHub(url) }).Children(func() {
 			glyph(icPull, 11, colAccentTint)
 			myui.Text(n).Style(s.FontSize(11), s.TextColor(colAccentTint))
 		})

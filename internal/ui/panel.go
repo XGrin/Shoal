@@ -965,7 +965,7 @@ func (p *workspacePanel) tabStrip() {
 								}
 								return s.Of(
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-									s.Height(chipH), s.Padding(0, 6, 0, 9), s.Radius(rheaRadiusControl),
+									s.Height(chipH), s.Padding(0, 2, 0, 9), s.Radius(rheaRadiusControl),
 									s.MaxWidth(168), s.NoShrink(true),
 									s.Background(bg), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 								)
@@ -1023,22 +1023,23 @@ func (p *workspacePanel) tabStrip() {
 									}
 									return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 								}))
-								myui.Row().Style(hoverFadeMotion(), s.Dynamic(func() s.Attr {
-									op := float32(0)
-									if hovered.Get() || (isActive() && ctx.Preferences().NoHover) {
-										op = 1
-									}
-									return s.Of(
+								hitTarget(p.tr("关闭标签页", "Close tab"), func() { p.closeTab(tab.id) }, func() {
+									myui.Row().Style(
 										s.Width(18), s.Height(18), s.Radius(rheaRadiusKeycap),
 										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-										s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-										s.Opacity(op), s.Cursor(s.CursorPointer),
-									)
-								})).Role(myui.RoleButton).Label(p.tr("关闭标签页", "Close tab")).
-									OnClick(func() { p.closeTab(tab.id) }).
-									Children(func() {
+									).Children(func() {
 										glyph(icClose, 10, colTextSecondary)
 									})
+								}).Style(
+									s.Width(minTargetSize), s.Height(minTargetSize),
+									hoverFadeMotion(),
+									s.Opacity(func() float32 {
+										if hovered.Get() || (isActive() && ctx.Preferences().NoHover) {
+											return 1
+										}
+										return 0
+									}),
+								)
 							})
 						}
 					})
