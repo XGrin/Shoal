@@ -285,7 +285,7 @@ func (a *App) mobileSettingsContent() {
 		myui.Row().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Height(44),
 			s.Padding(0, 8, 0, 12), s.Radius(rheaRadiusField),
-			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 		).Children(func() {
 			glyph(icSearch, 16, colTextTertiary)
 			myui.TextInputBase(a.settingsSearch).
@@ -555,7 +555,7 @@ func (a *App) settingsActivitySection() {
 					sel := menuTriggerRow().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 						s.Width(160), s.Height(32), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.NoShrink(true),
-						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
 						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(actArchiveLabel[lang]).PopoverMenuButton(func(m *myui.Menu) {
 						curLang := a.lang.Peek()
@@ -602,7 +602,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 		barInk = s.RGBA(255, 255, 255, 0.16)
 		cardBg = s.Hex("#171717")
 	}
-	edge := colHairline
+	edge := colControlBorder
 	if selected {
 		edge = colPrimaryBg
 	}
@@ -925,7 +925,7 @@ func dangerActionBtn(label string, onClick func()) {
 	b := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.NoShrink(true),
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.Hover(s.Background(colDangerWash)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	b.Children(func() {
@@ -959,7 +959,7 @@ func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func())
 func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, s.Color) {
 	bg := colSurfaceRaised
 	fg := s.Palette.Text
-	border := colHairlineFirm
+	border := colControlBorder
 	hover := colRowHover
 	pressed := s.Pressed(s.Background(colBarPressed))
 	if primary {
@@ -1751,7 +1751,7 @@ func (a *App) settingsHostSwitcherPillOnSelect(onSelect func(hostID string)) {
 		pill := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Focusable().Role(myui.RoleButton).Label(name).
 			OnClick(func() { a.hostFilterOpen.Set(!a.hostFilterOpen.Peek()) })

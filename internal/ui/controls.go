@@ -419,7 +419,7 @@ func destructiveButton(label string, click func()) myui.Element {
 }
 
 func formField() s.Attr {
-	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.FontSize(13))
+	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.FontSize(13))
 }
 
 func clearSearch(query *myui.Signal[string], lang Lang) {
@@ -429,7 +429,7 @@ func clearSearch(query *myui.Signal[string], lang Lang) {
 }
 
 func (a *App) settingsSearchField(query *myui.Signal[string], label func() string, width s.Attr) {
-	myui.Row().Style(width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() {
+	myui.Row().Style(width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder)).Children(func() {
 		glyph(icSearch, 14, colTextTertiary)
 		myui.TextInputBase(query).Placeholder(label).Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0), s.FontSize(13))
 		clearSearch(query, a.lang.Peek())

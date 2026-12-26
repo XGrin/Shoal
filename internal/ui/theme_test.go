@@ -98,6 +98,88 @@ func TestSpinnerStrokeMixesResolvedColors(t *testing.T) {
 	}
 }
 
+// compositeOver blends fg over an opaque bg in sRGB space.
+func compositeOver(fg, bg s.Color) s.Color {
+	if fg.A == 255 {
+		return fg
+	}
+	a := float64(fg.A) / 255
+	blend := func(f, b uint8) uint8 {
+		return uint8(math.Round(float64(f)*a + float64(b)*(1-a)))
+	}
+	return s.RGB(blend(fg.R, bg.R), blend(fg.G, bg.G), blend(fg.B, bg.B))
+}
+
+func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
+	type surface struct {
+		name  string
+		color s.Color
+	}
+	for _, tc := range []struct {
+		name      string
+		theme     *myui.Theme
+		wantFocus s.Color
+		surfaces  []surface
+	}{
+		{
+			name:      "light",
+			theme:     LightTheme(),
+			wantFocus: s.Hex("#525252"),
+			surfaces: []surface{
+				{"colCanvasBg", colCanvasBg},
+				{"colShellBg", colShellBg},
+				{"colSurfaceSubtle", colSurfaceSubtle},
+				{"colRowSelected", colRowSelected},
+			},
+		},
+		{
+			name:      "dark",
+			theme:     DarkTheme(),
+			wantFocus: s.Hex("#a3a3a3"),
+			surfaces: []surface{
+				{"colCanvasBg", colCanvasBg},
+				{"colShellBg", colShellBg},
+				{"colSurfaceSubtle", colSurfaceSubtle},
+				{"colTabActive", colTabActive},
+			},
+		},
+	} {
+		if tc.theme.Focus != tc.wantFocus || tc.theme.Focus.A != 255 {
+			t.Errorf("%s Theme.Focus = %s (A=%d), want opaque %s", tc.name, hexColor(tc.theme.Focus), tc.theme.Focus.A, hexColor(tc.wantFocus))
+		}
+		if tc.theme.FocusRingWidth != 2 || tc.theme.FocusRingOffset != 1 {
+			t.Errorf("%s focus ring geometry = width %v offset %v, want width 2 offset 1", tc.name, tc.theme.FocusRingWidth, tc.theme.FocusRingOffset)
+		}
+
+		// Decorative hairlines must remain softer than interactive control borders.
+		hairline := tc.theme.Resolve(colHairline)
+		hairlineFirm := tc.theme.Resolve(colHairlineFirm)
+		controlBorder := tc.theme.Resolve(colControlBorder)
+		if !(hairline.A < hairlineFirm.A && hairlineFirm.A < controlBorder.A) {
+			t.Errorf("%s border alpha hierarchy invalid: hairline=%d hairlineFirm=%d controlBorder=%d", tc.name, hairline.A, hairlineFirm.A, controlBorder.A)
+		}
+
+		tokens := []struct {
+			name  string
+			color s.Color
+		}{
+			{"Theme.Focus", tc.theme.Focus},
+			{"colFocusBorder", tc.theme.Resolve(colFocusBorder)},
+			{"colControlBorder", controlBorder},
+		}
+		for _, tok := range tokens {
+			for _, surf := range tc.surfaces {
+				bg := tc.theme.Resolve(surf.color)
+				eff := compositeOver(tok.color, bg)
+				if r := contrastRatio(eff, bg); r < 3.0 {
+					t.Errorf("%s %s (%s A=%d -> %s) on %s (%s) has contrast %.2f:1, want >= 3.0:1",
+						tc.name, tok.name, hexColor(tok.color), tok.color.A, hexColor(eff), surf.name, hexColor(bg), r)
+				}
+			}
+		}
+	}
+}
+
 func TestRheaThemeSurfaceHierarchyAndContrast(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
