@@ -821,7 +821,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						}
 						myui.Show(func() bool { return noticeTiming.Get() != "" }, func() {
 							myui.Text("·").Style(
-								s.FontSize(12), s.TextColor(colTextTertiary), s.Opacity(0.75), s.NoShrink(true),
+								s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true),
 							)
 							myui.Text(noticeTiming.Get).Style(
 								s.FontSize(12), s.TextColor(colTextTertiary),
