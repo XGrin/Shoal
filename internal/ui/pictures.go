@@ -272,21 +272,31 @@ func (a *App) userMessageBody(r *transcriptRow) {
 					a.foldMessage(body, r.expanded, 5, 15, 7)
 					cut := body.Truncated()
 					r.bodyTruncated = cut
+					ctx := myui.Current()
+					var cancelRecenter func()
 					myui.OnCleanup(func() {
+						if cancelRecenter != nil {
+							cancelRecenter()
+							cancelRecenter = nil
+						}
 						if r.bodyTruncated == cut {
 							r.bodyTruncated = nil
 						}
 					})
-					cutWatchReady := false
 					myui.Watch(cut.Get, func(isCut, _ bool) {
-						if !cutWatchReady {
-							cutWatchReady = true
-							return
-						}
 						if isCut && r.expandWhenCut && a.find.activeRowID.Peek() == r.id {
 							r.expandWhenCut = false
 							if !r.expanded.Peek() {
 								r.expanded.Set(true)
+								if cancelRecenter != nil {
+									cancelRecenter()
+								}
+								cancelRecenter = ctx.After(time.Millisecond, func() {
+									cancelRecenter = nil
+									if a.find.open.Peek() && a.find.activeRowID.Peek() == r.id {
+										a.scrollToFindRow(r.id)
+									}
+								})
 							}
 						}
 					})

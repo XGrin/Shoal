@@ -778,6 +778,116 @@ func TestFindBarAutoExpandsFoldedUserMessage(t *testing.T) {
 	}
 }
 
+func TestFindBarDeferredExpandOffscreenUserMessageRecenters(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := app.activeKey.Peek()
+	sess := app.activeSess.Peek()
+
+	var lines []string
+	for i := 1; i <= 40; i++ {
+		if i == 35 {
+			lines = append(lines, fmt.Sprintf("line %02d: 唯一命中 靶心词 位于折叠线下方深处", i))
+		} else {
+			lines = append(lines, fmt.Sprintf("line %02d: ordinary log entry payload seq=%d", i, i))
+		}
+	}
+	longUserLog := strings.Join(lines, "\n")
+
+	var items []client.Item
+	// Add lead-in replies before the folded user message so ScrollTo(i, s.Center) places the
+	// collapsed bubble near mid-viewport instead of clamping to scrollTop=0 (without re-centering,
+	// expanding downward would push line 35 below the 720px viewport).
+	for i := 1; i <= 20; i++ {
+		items = append(items, client.Item{
+			ID:       fmt.Sprintf("lead-asst-%02d", i),
+			TurnID:   fmt.Sprintf("t-lead-%d", i),
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("第 %d 条前置占位回复。", i),
+		})
+	}
+	items = append(items, client.Item{
+		ID:       "offscreen-folded-user",
+		TurnID:   "t-target",
+		Kind:     client.ItemUserMessage,
+		Markdown: longUserLog,
+	})
+	// Append enough replies after the folded user message to push it past visible rows + myui.List's
+	// Overscan(16) so it is unmounted (bodyTruncated == nil) before find scrolls to it.
+	for i := 1; i <= 40; i++ {
+		items = append(items, client.Item{
+			ID:       fmt.Sprintf("filler-asst-%02d", i),
+			TurnID:   fmt.Sprintf("t-%d", i),
+			Kind:     client.ItemAssistantMessage,
+			Markdown: fmt.Sprintf("第 %d 条占位回复，确保最早的折叠用户消息初始处于视口与 Overscan 之外。", i),
+		})
+	}
+	app.mountSession(key, sess, items, nil, false)
+
+	tt := newUITester(t, app.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	userRow := app.rowByID["offscreen-folded-user"]
+	if userRow == nil {
+		t.Fatal("expected offscreen-folded-user row")
+	}
+	if userRow.expanded.Peek() {
+		t.Fatal("expected off-screen folded user message to start collapsed")
+	}
+	if userRow.bodyTruncated != nil {
+		t.Fatal("expected off-screen folded user message to be unmounted (bodyTruncated == nil) before find")
+	}
+
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 2*time.Second, "find bar opened and indexed", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek()
+	})
+	tt.Type("靶心词")
+	waitForUI(t, tt, 2*time.Second, "deferred expand triggers on off-screen folded user message", func() bool {
+		return slices.Contains(tt.Texts(), "1 / 1") &&
+			app.find.activeRowID.Peek() == "offscreen-folded-user" &&
+			userRow.expanded.Peek()
+	})
+	// Advance past the deferred recenter timer (1ms) and foldMotionAnim (260ms).
+	tt.Advance(320 * time.Millisecond)
+	settleFrames(tt)
+
+	if !tt.HasText(app.str().ShowFewerLines) {
+		t.Fatalf("expected %q button after deferred auto-expand; texts=%v", app.str().ShowFewerLines, tt.Texts())
+	}
+	if !rowVisibleInList(app, "offscreen-folded-user") {
+		t.Fatal("expected expanded off-screen user message row to be visible in list")
+	}
+
+	imgHighlighted := tt.Image()
+
+	// Close the find bar without moving scroll position to capture an unhighlighted baseline.
+	app.closeFindBar(false)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	imgUnhighlighted := tt.Image()
+
+	userRect, okU := tt.Find(longUserLog)
+	if !okU {
+		t.Fatalf("expected expanded user message in tester; texts=%v", tt.Texts())
+	}
+	// Intersect userRect with the 1100x720 viewport to verify the match on line 35 is visible on screen.
+	vx0 := max(float32(0), userRect.X)
+	vy0 := max(float32(0), userRect.Y)
+	vx1 := min(float32(1100), userRect.X+userRect.W)
+	vy1 := min(float32(720), userRect.Y+userRect.H)
+	visibleUserRect := myui.Rect{X: vx0, Y: vy0, W: max(0, vx1-vx0), H: max(0, vy1-vy0)}
+	hlPixels := countWarmHighlightDeltaPixels(imgUnhighlighted, imgHighlighted, visibleUserRect)
+	t.Logf("off-screen deferred expand: userRect=%+v visibleUserRect=%+v hlPixels=%d", userRect, visibleUserRect, hlPixels)
+	if hlPixels == 0 {
+		t.Fatalf("expected visible inline highlight pixels for line-35 match inside viewport %+v (userRect=%+v), got 0", visibleUserRect, userRect)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
 func TestFindBarTitleBarAndSplitHeaderTriggers(t *testing.T) {
 	app, _, _, _ := seedFindConversation(t, LangEN)
 	tt := newUITester(t, app.View, 1200, 760)
