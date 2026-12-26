@@ -251,6 +251,7 @@ type App struct {
 	mobileSettings              *myui.Signal[bool]
 	mobileSettingsSection       *myui.Signal[int] // mobileSettingsIndex (-1) = index, >=0 = section detail
 	mobileViewOptions           *myui.Signal[bool]
+	desktopViewOptions          *myui.Signal[bool]
 	sidebarWidth                *myui.Signal[float32]
 	sidebarBack, sidebarForward []sidebarRoute
 	historyRevision             *myui.Signal[int]
@@ -461,6 +462,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		mobileSettings:            myui.NewSignal(false),
 		mobileSettingsSection:     myui.NewSignal(mobileSettingsIndex),
 		mobileViewOptions:         myui.NewSignal(false),
+		desktopViewOptions:        myui.NewSignal(false),
 		sidebarWidth:              myui.NewSignal(sidebarDefaultWidth),
 		inspectorWidth:            myui.NewSignal[float32](380),
 		panelListeners:            make(map[uint64]func(client.Event)),

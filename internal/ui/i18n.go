@@ -936,6 +936,7 @@ var (
 	sideDropSessions           = [2]string{"将会话拖到此处", "Drop sessions here"}
 	sideEmptyProjects          = [2]string{"空项目", "Empty projects"}
 	sideForward                = [2]string{"前进", "Forward"}
+	sideGrouped                = [2]string{"分组", "Grouped"}
 	sideKeepActiveChatsVisible = [2]string{"折叠时显示活跃会话", "Keep active chats visible"}
 	sideLastUpdated            = [2]string{"上次更新", "Last updated"}
 	sideLocation               = [2]string{"设备", "Device"}
@@ -947,6 +948,8 @@ var (
 	sideNewChat                = [2]string{"新建对话", "New chat"}
 	sideNoUnreadChats          = [2]string{"没有未读会话", "No unread chats"}
 	sideNone                   = [2]string{"无", "None"}
+	sideOrderDeviceFirst       = [2]string{"层级顺序：先按设备", "Order: Device first"}
+	sideOrderProjectFirst      = [2]string{"层级顺序：先按项目", "Order: Project first"}
 	sideOrganize               = [2]string{"整理", "Organize"}
 	sidePin                    = [2]string{"置顶", "Pin"}
 	sidePinned                 = [2]string{"已置顶", "Pinned"}
