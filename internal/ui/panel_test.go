@@ -800,13 +800,14 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	laneSess.State = client.SessionIdle
 	lane.setActiveSession(laneSess)
 
-	// 2. Expanded panel Key1 approves ONLY the visible expanded lane, NEVER the hidden main pane!
+	// 2. Expanded panel approval shortcut approves ONLY the visible expanded lane, NEVER the hidden main pane!
 	a.inspectorExpanded.Set(true)
 	settlePanelAnim(tt)
 	tt.Key(0, myui.Key1)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
 	settleFrames(tt)
 	if a.pendingApprovalPeek() == nil {
-		t.Fatal("Key1 while panel expanded must NOT approve the hidden main session's pending approval")
+		t.Fatal("approval shortcut while panel expanded must NOT approve the hidden main session's pending approval")
 	}
 	a.inspectorExpanded.Set(false)
 	settlePanelAnim(tt)

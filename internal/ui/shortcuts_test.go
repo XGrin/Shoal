@@ -318,6 +318,8 @@ func TestShortcutRegistryOverlayPolicies(t *testing.T) {
 		shortcutSettings:        shortcutAllowSettings,
 		shortcutHistoryBack:     shortcutAllowSettings,
 		shortcutHistoryForward:  shortcutAllowSettings,
+		shortcutApproveAction:   shortcutBlockAllOverlays,
+		shortcutDenyAction:      shortcutBlockAllOverlays,
 	}
 	if len(shortcutRegistry) != len(wantPolicy) {
 		t.Fatalf("shortcutRegistry has %d entries, wantPolicy has %d", len(shortcutRegistry), len(wantPolicy))
@@ -637,4 +639,202 @@ func TestSaveFileShortcutMobileInspectorAndDynamicTooltip(t *testing.T) {
 	settleFrames(tt)
 
 	assertNoReactiveViolations(t, tt)
+}
+
+func TestApprovalShortcutsRegistryRemapResetAndFocusScoping(t *testing.T) {
+	// 1. Default bindings, invalid/unmodified fallback, and conflict detection.
+	prefs := client.DefaultAppPrefs()
+	if got := effectiveBindingFromPrefs(prefs, shortcutApproveAction); got != (shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key1}) {
+		t.Fatalf("default approve binding = %+v, want Cmd+Shift+1", got)
+	}
+	if got := effectiveBindingFromPrefs(prefs, shortcutDenyAction); got != (shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key2}) {
+		t.Fatalf("default deny binding = %+v, want Cmd+Shift+2", got)
+	}
+	// Plain unmodified single-key overrides in prefs must be rejected and fall back to defaults.
+	prefs.Keybindings = map[string]string{
+		shortcutApproveAction: "1",
+		shortcutDenyAction:    "2",
+	}
+	if got := effectiveBindingFromPrefs(prefs, shortcutApproveAction); got != (shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key1}) {
+		t.Fatalf("unmodified approve override = %+v, want fallback Cmd+Shift+1", got)
+	}
+	if got := effectiveBindingFromPrefs(prefs, shortcutDenyAction); got != (shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key2}) {
+		t.Fatalf("unmodified deny override = %+v, want fallback Cmd+Shift+2", got)
+	}
+	if owner, ok := findShortcutConflict(prefs, shortcutApproveAction, shortcutBinding{Mods: myui.Cmd, Key: myui.Key1}, LangEN); !ok || owner != splitFocusPaneCopy[LangEN] {
+		t.Fatalf("expected Cmd+1 to conflict with %q, got ok=%v owner=%q", splitFocusPaneCopy[LangEN], ok, owner)
+	}
+	if owner, ok := findShortcutConflict(prefs, shortcutApproveAction, shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key2}, LangEN); !ok || owner != shortcutSpecByID[shortcutDenyAction].Label(LangEN) {
+		t.Fatalf("expected Cmd+Shift+2 to conflict with deny action, got ok=%v owner=%q", ok, owner)
+	}
+
+	// 2. Settings UI recording, live keycap badge update, dynamic rebind, and reset.
+	var savedPrefs client.AppPrefs
+	mock := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mock, Options{
+		Lang: LangZH,
+		SetAppPrefs: func(p client.AppPrefs) error {
+			savedPrefs = p.Clone()
+			return nil
+		},
+	})
+	tt := newUITester(t, app.View, 1280, 1400)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if app.pendingApprovalPeek() == nil {
+		t.Fatal("expected initial pending approval in mock client")
+	}
+
+	// Default keycaps appear on approvalDock buttons (not plain "1" / "2").
+	defaultApproveCaps := shortcutKeycaps(shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key1})
+	defaultDenyCaps := shortcutKeycaps(shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key2})
+	if !slices.Contains(tt.Texts(), defaultApproveCaps) || !slices.Contains(tt.Texts(), defaultDenyCaps) {
+		t.Fatalf("expected default approval keycaps %q / %q in texts=%v", defaultApproveCaps, defaultDenyCaps, tt.Texts())
+	}
+
+	// Unmodified 1 / 2 when focus is outside approvalDock must NOT resolve the approval.
+	tt.Key(0, myui.Key1)
+	tt.Key(0, myui.Key2)
+	settleFrames(tt)
+	if app.pendingApprovalPeek() == nil {
+		t.Fatal("unmodified 1/2 outside approvalDock must not resolve pending approval")
+	}
+
+	// Open Settings -> Shortcuts: approval shortcuts are customizable (no static "1 / 2" row).
+	app.visitSettings(settingsSecShortcuts)
+	settleFrames(tt)
+	if slices.Contains(tt.Texts(), "1 / 2") {
+		t.Fatalf("expected static '1 / 2' row removed from settings; texts=%v", tt.Texts())
+	}
+
+	// Record a custom shortcut (Cmd+Shift+Y) for Approve pending request.
+	approveLabel := shortcutSpecByID[shortcutApproveAction].Label(LangZH)
+	if err := tt.Click(approveLabel + " 快捷键"); err != nil {
+		t.Fatalf("click approve shortcut recorder: %v", err)
+	}
+	settleFrames(tt)
+	// Plain '1' is rejected.
+	tt.Key(0, myui.Key1)
+	settleFrames(tt)
+	if app.recordingShortcutID.Peek() != shortcutApproveAction {
+		t.Fatal("expected recorder to stay active after plain '1'")
+	}
+	// Conflicting deny combo Cmd+Shift+2 is rejected.
+	tt.Key(myui.Cmd|myui.Shift, myui.Key2)
+	settleFrames(tt)
+	if app.recordingShortcutID.Peek() != shortcutApproveAction {
+		t.Fatal("expected recorder to stay active after conflicting Cmd+Shift+2")
+	}
+	// Valid combo Cmd+Shift+Y is saved.
+	customApprove := shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyY}
+	tt.Key(customApprove.Mods, customApprove.Key)
+	settleFrames(tt)
+	if savedPrefs.Keybindings[shortcutApproveAction] != "cmd+shift+y" {
+		t.Fatalf("expected saved approve_action=cmd+shift+y, got %+v", savedPrefs.Keybindings)
+	}
+
+	// Leave settings: approvalDock keycap updates live, old Cmd+Shift+1 is ignored, new Cmd+Shift+Y approves.
+	app.leaveSettings()
+	settleFrames(tt)
+	customApproveCaps := shortcutKeycaps(customApprove)
+	if !slices.Contains(tt.Texts(), customApproveCaps) {
+		t.Fatalf("expected updated approval keycap %q in texts=%v", customApproveCaps, tt.Texts())
+	}
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
+	settleFrames(tt)
+	if app.pendingApprovalPeek() == nil {
+		t.Fatal("old Cmd+Shift+1 must not approve after remapping to Cmd+Shift+Y")
+	}
+	tt.Key(customApprove.Mods, customApprove.Key)
+	waitForUI(t, tt, 2*time.Second, "remapped approve shortcut resolves approval", func() bool {
+		return app.pendingApprovalPeek() == nil
+	})
+	settleFrames(tt)
+
+	// Resetting approve shortcut restores default binding.
+	app.visitSettings(settingsSecShortcuts)
+	settleFrames(tt)
+	if err := tt.Click("重置 " + approveLabel); err != nil {
+		t.Fatalf("click reset approve shortcut: %v", err)
+	}
+	settleFrames(tt)
+	if _, stillSet := app.appPrefs.Peek().Keybindings[shortcutApproveAction]; stillSet {
+		t.Fatalf("expected approve_action override cleared after reset, got %+v", app.appPrefs.Peek().Keybindings)
+	}
+
+	assertNoReactiveViolations(t, tt)
+}
+
+func TestApprovalDockAndProjectTrustFocusScopedSingleKeys(t *testing.T) {
+	t.Run("approvalDock responds to unmodified 1 only when focused", func(t *testing.T) {
+		mock := client.NewMockClient(client.MockOptions{})
+		app := NewApp(mock, Options{Lang: LangEN})
+		tt := newUITester(t, app.View, 1280, 820)
+		defer tt.Close()
+		settleFrames(tt)
+
+		if app.pendingApprovalPeek() == nil {
+			t.Fatal("expected initial pending approval")
+		}
+		// Focus outside approvalDock (e.g. composer or unfocused): unmodified 1/2 ignored.
+		if err := tt.Focus("Message composer"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		settleFrames(tt)
+		tt.Key(0, myui.Key1)
+		tt.Key(0, myui.Key2)
+		settleFrames(tt)
+		if app.pendingApprovalPeek() == nil {
+			t.Fatal("unmodified 1/2 in composer must not resolve approval")
+		}
+
+		// Move focus onto the approval card button: unmodified 1 now resolves approval.
+		if err := tt.Focus(app.strPeek().ApproveYes); err != nil {
+			t.Fatalf("focus ApproveYes: %v", err)
+		}
+		settleFrames(tt)
+		tt.Key(0, myui.Key1)
+		waitForUI(t, tt, 2*time.Second, "focused approvalDock Key1 approves", func() bool {
+			return app.pendingApprovalPeek() == nil
+		})
+		assertNoReactiveViolations(t, tt)
+	})
+
+	t.Run("projectTrustDock blocks unfocused 1/2 and accepts focused 2 or global Cmd+Shift+2", func(t *testing.T) {
+		mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+		app := NewApp(mock, Options{Lang: LangEN})
+		hostID := app.activeHost.Peek()
+		ws := app.workspacesByH.Peek()[hostID][0]
+		app.projectTrustAsk.Set(projectTrustAsk{
+			HostID:      hostID,
+			HostName:    "Local",
+			WorkspaceID: ws.ID,
+			Name:        ws.Name,
+			Path:        ws.RootPath,
+			Found:       "Found .pi/mcp.json",
+		})
+		tt := newUITester(t, app.View, 1280, 820)
+		defer tt.Close()
+		settleFrames(tt)
+
+		// Move focus outside projectTrustDock to composer: unmodified 1/2 must NOT resolve trust.
+		if err := tt.Focus("Message composer"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		settleFrames(tt)
+		tt.Key(0, myui.Key1)
+		tt.Key(0, myui.Key2)
+		settleFrames(tt)
+		if app.projectTrustAsk.Peek() == (projectTrustAsk{}) {
+			t.Fatal("unmodified 1/2 outside projectTrustDock must not resolve project trust")
+		}
+
+		// Global Cmd+Shift+2 resolves project trust even while focus is outside the card.
+		tt.Key(myui.Cmd|myui.Shift, myui.Key2)
+		waitForUI(t, tt, 2*time.Second, "global Cmd+Shift+2 resolves project trust", func() bool {
+			return app.projectTrustAsk.Peek() == (projectTrustAsk{})
+		})
+		assertNoReactiveViolations(t, tt)
+	})
 }

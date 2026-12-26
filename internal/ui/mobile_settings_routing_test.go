@@ -243,14 +243,16 @@ func TestMobileSettingsCloseDoesNotBlockApprovalOrEscapeKeys(t *testing.T) {
 			app.mobileSettings.Peek(), app.settingsOpen.Peek())
 	}
 
-	// Verify approvalKey(Key1) works unblocked.
+	// Verify unfocused Key1 does not trigger approval, while global Cmd+Shift+1 works unblocked.
 	if app.pendingApprovalPeek() == nil {
 		t.Fatal("expected pending approval row to be active")
 	}
-	if !app.approvalKey(myui.Key1) {
-		t.Fatalf("expected approvalKey(Key1) to succeed after closing mobile settings (focusTakesText=%v conn=%v)",
-			app.ctx.FocusTakesText(), app.chatTargetHostPeek().ConnState)
+	tt.Key(0, myui.Key1)
+	settleFrames(tt)
+	if app.pendingApprovalPeek() == nil {
+		t.Fatal("expected unfocused Key1 not to resolve pending approval")
 	}
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
 	waitForUI(t, tt, time.Second, "approval resolved", func() bool {
 		return app.pendingApprovalPeek() == nil
 	})

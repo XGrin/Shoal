@@ -23,6 +23,8 @@ const (
 	shortcutSettings        = "settings"
 	shortcutHistoryBack     = "history_back"
 	shortcutHistoryForward  = "history_forward"
+	shortcutApproveAction   = "approve_action"
+	shortcutDenyAction      = "deny_action"
 )
 
 // shortcutBinding is a comparable key combination used both as the DynamicOn
@@ -149,6 +151,18 @@ var shortcutRegistry = []shortcutSpec{
 		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyBracketRight},
 		Label:         func(l Lang) string { return sideForward[l] },
 		OverlayPolicy: shortcutAllowSettings,
+	},
+	{
+		ID:            shortcutApproveAction,
+		Default:       shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key1},
+		Label:         func(l Lang) string { return [2]string{"允许待审批操作", "Approve pending request"}[l] },
+		OverlayPolicy: shortcutBlockAllOverlays,
+	},
+	{
+		ID:            shortcutDenyAction,
+		Default:       shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.Key2},
+		Label:         func(l Lang) string { return [2]string{"拒绝待审批操作", "Deny pending request"}[l] },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 }
 

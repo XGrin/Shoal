@@ -408,10 +408,17 @@ func TestAsyncApprovalDisablesControlsBlocksDuplicatesAndHandlesErrorAndSuccess(
 		apID := row.approval.ID
 		key := a.activeKey.Peek()
 
-		// Trigger approval via keyboard shortcut '1'.
-		if !a.approvalKey(myui.Key1) {
-			t.Fatal("expected approvalKey(Key1) to accept pending approval")
+		// Unmodified '1' / '2' outside the approval card must NOT trigger approval.
+		tt.Key(0, myui.Key1)
+		tt.Key(0, myui.Key2)
+		settleFrames(tt)
+		if got := bc.calls.Load(); got != 0 {
+			t.Fatalf("unfocused 1/2 triggered %d ResolveApproval calls, want 0", got)
 		}
+
+		// Trigger approval via global keyboard shortcut Cmd+Shift+1.
+		tt.Key(myui.Cmd|myui.Shift, myui.Key1)
+		tt.Frame()
 		select {
 		case got := <-bc.started:
 			if got != apID {
@@ -428,9 +435,11 @@ func TestAsyncApprovalDisablesControlsBlocksDuplicatesAndHandlesErrorAndSuccess(
 		settleFrames(tt)
 
 		// Repeat key presses and button clicks must be ignored while in flight.
-		if a.approvalKey(myui.Key1) || a.approvalKey(myui.Key2) {
-			t.Fatal("expected repeat approvalKey presses to be ignored while pending")
+		if a.approveAction(true) || a.approveAction(false) {
+			t.Fatal("expected repeat approveAction calls to be ignored while pending")
 		}
+		tt.Key(myui.Cmd|myui.Shift, myui.Key1)
+		tt.Key(myui.Cmd|myui.Shift, myui.Key2)
 		_ = tt.Click(a.strPeek().ApproveYes)
 		_ = tt.Click(a.strPeek().ApproveNo)
 		tt.Frame()
@@ -445,12 +454,15 @@ func TestAsyncApprovalDisablesControlsBlocksDuplicatesAndHandlesErrorAndSuccess(
 		})
 		settleFrames(tt)
 
-		// Now retry with a succeeding RPC: clears bannerErr.
+		// Now retry with a succeeding RPC using card-local '1' when focused on approvalDock.
 		bc.err = nil
 		bc.release = make(chan struct{})
-		if !a.approvalKey(myui.Key1) {
-			t.Fatal("expected approvalKey(Key1) to work after failed attempt re-enabled controls")
+		if err := tt.Focus(a.strPeek().ApproveYes); err != nil {
+			t.Fatalf("focus ApproveYes: %v", err)
 		}
+		settleFrames(tt)
+		tt.Key(0, myui.Key1)
+		tt.Frame()
 		select {
 		case <-bc.started:
 		case <-time.After(2 * time.Second):

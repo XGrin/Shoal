@@ -5225,8 +5225,13 @@ func TestDesktopViewOptionsPopoverOneShotActionsAndGuards(t *testing.T) {
 	if !a.hasBlockingOverlay() {
 		t.Fatal("expected hasBlockingOverlay() to be true while desktopViewOptions is open")
 	}
-	if a.approvalKey(myui.Key1) {
-		t.Fatal("expected approvalKey(Key1) to be blocked while desktopViewOptions is open")
+	if a.approveAction(true) {
+		t.Fatal("expected approveAction(true) to be blocked while desktopViewOptions is open")
+	}
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
+	settleFrames(tt)
+	if a.pendingApprovalPeek() == nil {
+		t.Fatal("expected Cmd+Shift+1 to be blocked while desktopViewOptions is open")
 	}
 
 	// 2. Activity settings closes popover and opens Settings -> Activity.
