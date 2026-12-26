@@ -89,20 +89,6 @@ func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKin
 				sheetOpen.Set(on)
 			}
 		})
-		sheetWatchReady := false
-		myui.Watch(sheetOpen.Get, func(on, prev bool) {
-			if !sheetWatchReady {
-				sheetWatchReady = true
-				return
-			}
-			if prev && !on && open.Peek() {
-				if onDismiss() {
-					open.Set(false)
-				} else {
-					sheetOpen.Set(true)
-				}
-			}
-		})
 	}
 
 	myui.Watch(open.Get, func(on, _ bool) {
@@ -183,6 +169,27 @@ func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKin
 			}
 		})
 	})
+
+	// Register the dismiss bridge after mobile.Sheet so Sheet's own Watch(sheetOpen)
+	// processes the false transition first. Otherwise a panel-level drag release
+	// (which sets detent=closed before sheetOpen=false) would see sheetOpen snapped
+	// back to true before Sheet recomputes, leaving detent stuck off-screen.
+	if onDismiss != nil {
+		sheetWatchReady := false
+		myui.Watch(sheetOpen.Get, func(on, prev bool) {
+			if !sheetWatchReady {
+				sheetWatchReady = true
+				return
+			}
+			if prev && !on && open.Peek() {
+				if onDismiss() {
+					open.Set(false)
+				} else {
+					sheetOpen.Set(true)
+				}
+			}
+		})
+	}
 }
 
 // Keep the parent mounted while drilling down, including query and scroll position.

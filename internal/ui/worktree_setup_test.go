@@ -935,7 +935,34 @@ func TestSettingsWorktreeProjectLeaveGuardMobile(t *testing.T) {
 		t.Fatal("expected mobile settings sheet closed after confirming backdrop dismiss")
 	}
 
-	// 4. Clean mobile Worktrees allows Back, Escape, and backdrop dismiss directly without dialog.
+	// 4. Dragging the mobile sheet grabber row downward while dirty prompts;
+	// Cancel keeps sheet open and dirty edits intact; Confirm closes sheet.
+	openMobileWorktrees()
+	makeDirty()
+	dragGrabberDown := func(context string) {
+		t.Helper()
+		sheetR, ok := tt.Find(app.strPeek().Settings)
+		if !ok {
+			t.Fatalf("%s: mobile settings sheet not found", context)
+		}
+		tt.Drag(myui.Point{X: 195, Y: sheetR.Y + 22}, myui.Point{X: 195, Y: sheetR.Y + 422})
+	}
+	dragGrabberDown("mobile sheet grabber drag")
+	expectGuardDialog("mobile sheet grabber drag")
+	if !app.mobileSettings.Peek() || app.mobileSettingsSection.Peek() != settingsSecWorktrees {
+		t.Fatalf("expected mobile sheet still open after guarded grabber drag (open=%v sec=%d)",
+			app.mobileSettings.Peek(), app.mobileSettingsSection.Peek())
+	}
+	cancelGuard("mobile sheet grabber drag")
+
+	dragGrabberDown("mobile sheet grabber drag confirm")
+	expectGuardDialog("mobile sheet grabber drag confirm")
+	confirmLeave("mobile sheet grabber drag confirm")
+	if app.mobileSettings.Peek() {
+		t.Fatal("expected mobile settings sheet closed after confirming grabber drag")
+	}
+
+	// 5. Clean mobile Worktrees allows Back, Escape, and backdrop dismiss directly without dialog.
 	openMobileWorktrees()
 	if err := tt.Click(app.strPeek().Back); err != nil {
 		t.Fatalf("clean mobile Back: %v", err)

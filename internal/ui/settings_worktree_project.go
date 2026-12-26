@@ -86,7 +86,7 @@ func newWorktreeProjectGuard() *worktreeProjectGuard {
 }
 
 func (g *worktreeProjectGuard) isDirty() bool {
-	return g != nil && g.isDirtyPeek != nil && g.isDirtyPeek()
+	return g.isDirtyPeek != nil && g.isDirtyPeek()
 }
 
 func (g *worktreeProjectGuard) requestProjectSwitch(a *App, workspaceID, currentID string) {
@@ -126,7 +126,7 @@ func (g *worktreeProjectGuard) requestHostSwitch(a *App, hostID string) {
 // guardLeave returns true when the caller may leave immediately. When there are
 // unsaved changes, it stores proceed, opens the confirmation dialog, and returns false.
 func (g *worktreeProjectGuard) guardLeave(proceed func()) bool {
-	if g == nil || g.bypass || !g.isDirty() {
+	if g.bypass || !g.isDirty() {
 		return true
 	}
 	g.pendingAction = proceed
@@ -139,17 +139,11 @@ func (g *worktreeProjectGuard) guardLeave(proceed func()) bool {
 }
 
 func (g *worktreeProjectGuard) cancelDiscard() {
-	if g == nil {
-		return
-	}
 	g.pendingAction = nil
 	g.pendingSwitch.Set(worktreeProjectPendingSwitch{})
 }
 
 func (g *worktreeProjectGuard) confirmDiscard(a *App) {
-	if g == nil {
-		return
-	}
 	p := g.pendingSwitch.Peek()
 	action := g.pendingAction
 	g.pendingAction = nil
@@ -171,9 +165,6 @@ func (g *worktreeProjectGuard) confirmDiscard(a *App) {
 
 func (a *App) worktreeProjectDiscardDialog() {
 	guard := a.shellApp().worktreeProjectGuard
-	if guard == nil {
-		return
-	}
 	myui.DialogFor(guard.pendingSwitch, func(p worktreeProjectPendingSwitch, panel myui.Element) {
 		lang := a.lang.Peek()
 		cp := a.strPeek()
