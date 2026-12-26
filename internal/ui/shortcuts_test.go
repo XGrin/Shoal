@@ -303,9 +303,6 @@ func TestShortcutRegistryOverlayPolicies(t *testing.T) {
 	if got := shortcutOverlayPolicy(0); got != shortcutBlockAllOverlays {
 		t.Fatalf("zero-value shortcutOverlayPolicy = %v, want shortcutBlockAllOverlays", got)
 	}
-	if len(shortcutRegistry) != 14 {
-		t.Fatalf("expected 14 registered shortcuts, got %d", len(shortcutRegistry))
-	}
 	wantPolicy := map[string]shortcutOverlayPolicy{
 		shortcutSearch:          shortcutBlockAllOverlays,
 		shortcutFind:            shortcutBlockAllOverlays,
@@ -321,6 +318,9 @@ func TestShortcutRegistryOverlayPolicies(t *testing.T) {
 		shortcutSettings:        shortcutAllowSettings,
 		shortcutHistoryBack:     shortcutAllowSettings,
 		shortcutHistoryForward:  shortcutAllowSettings,
+	}
+	if len(shortcutRegistry) != len(wantPolicy) {
+		t.Fatalf("shortcutRegistry has %d entries, wantPolicy has %d", len(shortcutRegistry), len(wantPolicy))
 	}
 	for _, spec := range shortcutRegistry {
 		want, ok := wantPolicy[spec.ID]
@@ -394,6 +394,16 @@ func TestShortcutsBlockedByBlockingModals(t *testing.T) {
 			name:  "remoteAddFormOpen",
 			open:  func() { app.remoteAddFormOpen.Set(true) },
 			close: func() { app.remoteAddFormOpen.Set(false) },
+		},
+		{
+			name:  "hostFilterOpen",
+			open:  func() { app.hostFilterOpen.Set(true) },
+			close: func() { app.hostFilterOpen.Set(false) },
+		},
+		{
+			name:  "renamingHostID",
+			open:  func() { app.renamingHostID.Set(firstKey.HostID) },
+			close: func() { app.renamingHostID.Set("") },
 		},
 	}
 
@@ -486,19 +496,37 @@ func TestShortcutsInSettingsAndSecondaryModal(t *testing.T) {
 		t.Fatal("expected sidebar/inspector/search shortcuts to be blocked while settings is open")
 	}
 
-	// Secondary blocking modal over settings must block even shortcutSettings and history back.
+	// Secondary blocking overlays over settings (both modal-layer and non-modal
+	// popover like hostFilterOpen) must block even shortcutSettings and history back.
 	sess := app.activeSess.Peek()
-	app.deleteConfirm.Set(&sess)
-	settleFrames(tt)
-	tt.Key(myui.Cmd, myui.KeyComma)
-	tt.Key(myui.Cmd, myui.KeyBracketLeft)
-	tt.Key(0, myui.KeyBack)
-	settleFrames(tt)
-	if !app.settingsOpen.Peek() {
-		t.Fatal("expected secondary deleteConfirm modal to block settings close and history back")
+	for _, overlay := range []struct {
+		name  string
+		open  func()
+		close func()
+	}{
+		{
+			name:  "deleteConfirm",
+			open:  func() { app.deleteConfirm.Set(&sess) },
+			close: func() { app.deleteConfirm.Set(nil) },
+		},
+		{
+			name:  "hostFilterOpen",
+			open:  func() { app.hostFilterOpen.Set(true) },
+			close: func() { app.hostFilterOpen.Set(false) },
+		},
+	} {
+		overlay.open()
+		settleFrames(tt)
+		tt.Key(myui.Cmd, myui.KeyComma)
+		tt.Key(myui.Cmd, myui.KeyBracketLeft)
+		tt.Key(0, myui.KeyBack)
+		settleFrames(tt)
+		if !app.settingsOpen.Peek() {
+			t.Fatalf("expected secondary %s overlay to block settings close and history back", overlay.name)
+		}
+		overlay.close()
+		settleFrames(tt)
 	}
-	app.deleteConfirm.Set(nil)
-	settleFrames(tt)
 
 	// While recording a shortcut in settings, shortcutSettings and history back must also be blocked.
 	app.recordingShortcutID.Set(shortcutSearch)

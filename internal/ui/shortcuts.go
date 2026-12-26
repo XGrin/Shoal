@@ -40,9 +40,16 @@ const (
 	shortcutBlockAllOverlays shortcutOverlayPolicy = iota
 	// shortcutAllowSettings allows the shortcut when only the settings overlay
 	// is open (still blocked by high-priority modals, mobile inspector, or recording).
+	// Note: MyGo modal layers (such as mobile.Sheet) suspend window shortcuts
+	// registered on lower layers (View() root / sidebar), so any shortcut that
+	// should also work inside mobileSettings (e.g. shortcutSettings) must be
+	// explicitly bound inside that sheet; history shortcuts apply to desktop/tablet
+	// settings only.
 	shortcutAllowSettings
 	// shortcutAllowMobileInspector allows the shortcut when the mobile inspector
 	// sheet is open (still blocked by high-priority modals, settings, or recording).
+	// Because mobileInspector is a modal sheet, shortcuts using this policy must
+	// also be bound inside the mobileInspector sheet subtree.
 	shortcutAllowMobileInspector
 )
 
