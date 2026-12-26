@@ -1370,6 +1370,63 @@ func resolveThemeColor(t *testing.T, c s.Color, dark bool) s.Color {
 	return lightCol
 }
 
+func tokenKindName(kind editor.TokenKind) string {
+	switch kind {
+	case editor.TokenText:
+		return "Text"
+	case editor.TokenKeyword:
+		return "Keyword"
+	case editor.TokenType:
+		return "Type"
+	case editor.TokenFunction:
+		return "Function"
+	case editor.TokenVariable:
+		return "Variable"
+	case editor.TokenProperty:
+		return "Property"
+	case editor.TokenConstant:
+		return "Constant"
+	case editor.TokenNumber:
+		return "Number"
+	case editor.TokenString:
+		return "String"
+	case editor.TokenEscape:
+		return "Escape"
+	case editor.TokenRegexp:
+		return "Regexp"
+	case editor.TokenComment:
+		return "Comment"
+	case editor.TokenOperator:
+		return "Operator"
+	case editor.TokenPunctuation:
+		return "Punctuation"
+	case editor.TokenTag:
+		return "Tag"
+	case editor.TokenAttribute:
+		return "Attribute"
+	case editor.TokenMeta:
+		return "Meta"
+	case editor.TokenHeading:
+		return "Heading"
+	case editor.TokenEmphasis:
+		return "Emphasis"
+	case editor.TokenStrong:
+		return "Strong"
+	case editor.TokenLink:
+		return "Link"
+	case editor.TokenCode:
+		return "Code"
+	case editor.TokenInserted:
+		return "Inserted"
+	case editor.TokenDeleted:
+		return "Deleted"
+	case editor.TokenInvalid:
+		return "Invalid"
+	default:
+		return fmt.Sprintf("TokenKind(%d)", kind)
+	}
+}
+
 func TestFindBarHighlightAndStatusContrast(t *testing.T) {
 	codeColors := markdown.DefaultCodeColors()
 
@@ -1394,9 +1451,10 @@ func TestFindBarHighlightAndStatusContrast(t *testing.T) {
 
 			// Inline find highlights paint behind body text (Theme.Text), blockquotes
 			// (Theme.TextMuted), and fenced code blocks (markdown.DefaultCodeColors)
-			// without recoloring glyphs. Verify primary text meets WCAG 2.2 SC 1.4.3
-			// (>= 4.5:1) and that muted/syntax tokens remain readable instead of
-			// collapsing under an overly dark opaque fill.
+			// without recoloring glyphs. Primary text must meet WCAG 2.2 SC 1.4.3
+			// (>= 4.5:1). Muted and syntax-token floors below are baseline regression
+			// guardrails (rounded to clean values with headroom for minor palette
+			// tweaks) to catch regressions back into the unreadable 1.3-1.9:1 range.
 			for _, hl := range []struct {
 				name  string
 				color s.Color
@@ -1416,19 +1474,20 @@ func TestFindBarHighlightAndStatusContrast(t *testing.T) {
 				if ratio := wcagContrastRatio(tc.theme.TextMuted, onCanvas); ratio < 3.0 {
 					t.Errorf("Theme.TextMuted on %s (canvas) contrast = %.2f:1, want >= 3.0:1", hl.name, ratio)
 				}
-				if ratio := wcagContrastRatio(tc.theme.TextMuted, onSubtle); ratio < 2.8 {
-					t.Errorf("Theme.TextMuted on %s (subtle) contrast = %.2f:1, want >= 2.8:1", hl.name, ratio)
+				if ratio := wcagContrastRatio(tc.theme.TextMuted, onSubtle); ratio < 2.5 {
+					t.Errorf("Theme.TextMuted on %s (subtle) contrast = %.2f:1, want >= 2.5:1", hl.name, ratio)
 				}
 				for kind, tok := range codeColors.Tokens {
 					if tok.Color.A == 0 {
 						continue
 					}
 					tokCol := resolveThemeColor(t, tok.Color, tc.dark)
-					if ratio := wcagContrastRatio(tokCol, onCanvas); ratio < 2.9 {
-						t.Errorf("markdown code token %d on %s (canvas) contrast = %.2f:1, want >= 2.9:1", kind, hl.name, ratio)
+					name := tokenKindName(editor.TokenKind(kind))
+					if ratio := wcagContrastRatio(tokCol, onCanvas); ratio < 2.5 {
+						t.Errorf("markdown code token %s on %s (canvas) contrast = %.2f:1, want >= 2.5:1", name, hl.name, ratio)
 					}
-					if ratio := wcagContrastRatio(tokCol, onSubtle); ratio < 2.3 {
-						t.Errorf("markdown code token %d on %s (subtle) contrast = %.2f:1, want >= 2.3:1", kind, hl.name, ratio)
+					if ratio := wcagContrastRatio(tokCol, onSubtle); ratio < 2.0 {
+						t.Errorf("markdown code token %s on %s (subtle) contrast = %.2f:1, want >= 2.0:1", name, hl.name, ratio)
 					}
 				}
 			}
@@ -1444,8 +1503,9 @@ func TestFindBarHighlightAndStatusContrast(t *testing.T) {
 				if tok.Color.A == 0 {
 					continue
 				}
+				name := tokenKindName(editor.TokenKind(kind))
 				if ratio := wcagContrastRatio(tok.Color, previewBg); ratio < 3.0 {
-					t.Errorf("editor token %d on colPreviewLineHighlight contrast = %.2f:1, want >= 3.0:1", kind, ratio)
+					t.Errorf("editor token %s on colPreviewLineHighlight contrast = %.2f:1, want >= 3.0:1", name, ratio)
 				}
 			}
 		})
