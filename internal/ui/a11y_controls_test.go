@@ -228,8 +228,27 @@ func TestA11yWorkspacePanelTabCloseKeyboardAndVisibility(t *testing.T) {
 
 	mainKey := a.activeKey.Peek()
 	st := a.panelSessionFor("sess|" + mainKey.HostID + "|" + mainKey.SessionID)
-	if got := len(st.tabs.Peek()); got != 2 {
-		t.Fatalf("expected 2 tabs before keyboard close, got %d (texts=%v)", got, tt.Texts())
+	tabs := st.tabs.Peek()
+	if len(tabs) != 2 {
+		t.Fatalf("expected 2 tabs before keyboard close, got %d (texts=%v)", len(tabs), tt.Texts())
+	}
+	filesTabID, historyTabID := tabs[0].id, tabs[1].id
+	if got := st.activeTabID.Peek(); got != historyTabID {
+		t.Fatalf("expected History tab active initially, got %q want %q", got, historyTabID)
+	}
+
+	// Verify the inner RoleTab row is independently focusable and activates via Enter/Space.
+	tabUntilFocused(t, tt, myui.RoleTab, "文件", false, 80)
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if got := st.activeTabID.Peek(); got != filesTabID {
+		t.Fatalf("expected Enter on RoleTab '文件' to switch activeTabID to %q, got %q", filesTabID, got)
+	}
+	tabUntilFocused(t, tt, myui.RoleTab, "历史", false, 10)
+	tt.Key(0, myui.KeySpace)
+	settleFrames(tt)
+	if got := st.activeTabID.Peek(); got != historyTabID {
+		t.Fatalf("expected Space on RoleTab '历史' to switch activeTabID to %q, got %q", historyTabID, got)
 	}
 
 	closeInfo, ok := findAccess(tt, myui.RoleButton, "关闭标签页")
@@ -367,6 +386,22 @@ func TestA11yResizeDividersKeyboard(t *testing.T) {
 	if got := a.inspectorWidth.Peek(); got != startW+16 {
 		t.Fatalf("right splitter KeyLeft width = %.1f, want %.1f", got, startW+16)
 	}
+	// Modified keys (Alt/Cmd/Shift + Left, Cmd + Enter) must not resize or reset the splitter.
+	for _, tc := range []struct {
+		mods myui.Modifiers
+		key  myui.Key
+	}{
+		{myui.Alt, myui.KeyLeft},
+		{myui.Cmd, myui.KeyLeft},
+		{myui.Shift, myui.KeyLeft},
+		{myui.Cmd, myui.KeyEnter},
+	} {
+		tt.Key(tc.mods, tc.key)
+		settleFrames(tt)
+		if got := a.inspectorWidth.Peek(); got != startW+16 {
+			t.Fatalf("modified key mods=%v key=%v changed right splitter width to %.1f, want %.1f", tc.mods, tc.key, got, startW+16)
+		}
+	}
 	tt.Key(0, myui.KeyRight)
 	settleFrames(tt)
 	if got := a.inspectorWidth.Peek(); got != startW {
@@ -468,6 +503,53 @@ func TestA11yMobileSheetGrabberKeyboard(t *testing.T) {
 	settleFrames(tt)
 	if a.modelMenuOpen.Peek() {
 		t.Fatal("expected KeyEscape on grabber to dismiss sheet")
+	}
+}
+
+func TestA11yMobileSheetSubpageEscapeFromGrabber(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 390, 844)
+	defer tt.Close()
+	tt.SetInsets(48, 0, 24, 0)
+	settleFrames(tt)
+
+	a.mobileViewOptions.Set(true)
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+
+	if err := tt.Click("全部项目"); err != nil {
+		t.Fatalf("open Projects subpage: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasExactText("返回") {
+		t.Fatalf("expected subpage back button visible (texts=%v)", tt.Texts())
+	}
+
+	// Move focus from the subpage back button to the sheet grabber via Shift+Tab.
+	if err := tt.Focus("返回"); err != nil {
+		t.Fatalf("focus subpage back button: %v", err)
+	}
+	settleFrames(tt)
+	tabUntilFocused(t, tt, myui.RoleButton, sheetGrabberLabel[LangZH], true, 5)
+
+	// Escape while grabber is focused on a subpage must pop back to root instead of closing the sheet.
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if !a.mobileViewOptions.Peek() {
+		t.Fatal("expected Escape on subpage grabber to return to root page, not dismiss sheet")
+	}
+	if tt.HasExactText("返回") {
+		t.Fatal("expected subpage to pop after Escape")
+	}
+
+	// Escape on the root page still dismisses the sheet.
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	if a.mobileViewOptions.Peek() {
+		t.Fatal("expected Escape on root page to dismiss sheet")
 	}
 }
 

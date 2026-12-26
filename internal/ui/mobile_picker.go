@@ -151,9 +151,6 @@ func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKin
 						dismiss()
 					}
 					return true
-				case myui.KeyEscape:
-					dismiss()
-					return true
 				}
 				return false
 			}).

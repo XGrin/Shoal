@@ -777,7 +777,7 @@ func (a *App) desktopMainAndPanel() {
 				expanded := a.inspectorExpanded.Get()
 				w := panelAnim.Get()
 				rowW := rowSize.Get().Width
-				return open && !expanded && w > 1 && rowW > 0 && w <= rowW-panelDividerWidth
+				return open && !expanded && w > 1 && w <= rowW-panelDividerWidth
 			},
 			dragging: dragging,
 			invert:   true,

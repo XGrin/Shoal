@@ -512,7 +512,7 @@ func horizontalResizeDivider(cfg horizontalResizeDividerConfig) {
 		OnHover(divHovered.Set).
 		OnFocus(divFocused.Set).
 		OnKey(func(ev myui.KeyEvent) bool {
-			if !myui.Untrack(isVisible) {
+			if ev.Mods != 0 || !myui.Untrack(isVisible) {
 				return false
 			}
 			const step float32 = 16
