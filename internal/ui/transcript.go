@@ -1000,17 +1000,9 @@ func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int,
 			s.Radius(rheaRadiusKeycap), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
 			s.Pressed(s.Background(colBarPressed)),
 		).OnClick(func() {
-			wasOpen := open.Peek()
-
-			a.holdTranscriptPlaceFor(foldMotionAnim.Duration)
-			if wasOpen {
-				if delta := expandedH - collapsedH; delta > 0.5 {
-					a.absorbFoldDelta(delta, foldMotionAnim)
-				}
-			} else {
-				a.absorbFoldDelta(0, foldMotionAnim)
-			}
-			open.Set(!wasOpen)
+			a.toggleTranscriptFold(open, foldMotionAnim, foldMotionAnim, func() float32 {
+				return expandedH - collapsedH
+			})
 		}).Children(func() {
 			myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 		})
@@ -1052,6 +1044,46 @@ var (
 	toolRevealExpandAnim   = myui.Animation{Duration: 260 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
 	toolRevealCollapseAnim = myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
 )
+
+// toggleTranscriptFold flips open while holding the transcript scroll anchor
+// and absorbing the collapsed height delta over the matching animation duration.
+func (a *App) toggleTranscriptFold(open *myui.Signal[bool], expandAnim, collapseAnim myui.Animation, collapseDelta func() float32) {
+	wasOpen := open.Peek()
+	anim := expandAnim
+	if wasOpen {
+		anim = collapseAnim
+	}
+	a.holdTranscriptPlaceFor(anim.Duration)
+	if wasOpen {
+		if delta := collapseDelta(); delta > 0.5 {
+			a.absorbFoldDelta(delta, anim)
+		}
+	} else {
+		a.absorbFoldDelta(0, anim)
+	}
+	open.Set(!wasOpen)
+}
+
+// revealToggle returns an OnClick handler for cards expanded with animatedReveal,
+// keeping scroll-anchor timing synced with toolRevealExpandAnim/toolRevealCollapseAnim.
+func (a *App) revealToggle(open *myui.Signal[bool], detailH *float32) func() {
+	return func() {
+		a.toggleTranscriptFold(open, toolRevealExpandAnim, toolRevealCollapseAnim, func() float32 {
+			return *detailH
+		})
+	}
+}
+
+// trackElementHeight records the latest positive laid-out height of el into dst
+// so revealToggle can absorb the exact collapse delta when hiding the panel.
+func trackElementHeight(el myui.Element, dst *float32) {
+	sz := el.Size()
+	myui.Watch(sz.Get, func(cur, _ myui.Size) {
+		if cur.Height > 0 {
+			*dst = cur.Height
+		}
+	})
+}
 
 // Keep the virtual rows mounted just until their exit animation finishes.
 // Reopening cancels the pending removal, including on a rapid double click.
@@ -1379,23 +1411,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			var row myui.Element
 			if hasDetails {
 				co := myui.CollapsibleBase(r.expanded)
-				row = co.Trigger.OnClick(func() {
-					wasOpen := r.expanded.Peek()
-
-					anim := toolRevealExpandAnim
-					if wasOpen {
-						anim = toolRevealCollapseAnim
-					}
-					a.holdTranscriptPlaceFor(anim.Duration)
-					if wasOpen {
-						if detailH > 0.5 {
-							a.absorbFoldDelta(detailH, anim)
-						}
-					} else {
-						a.absorbFoldDelta(0, anim)
-					}
-					r.expanded.Set(!wasOpen)
-				}).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
+				row = co.Trigger.OnClick(a.revealToggle(r.expanded, &detailH)).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
 			} else {
 				row = myui.Row()
 			}
@@ -1504,12 +1520,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			}
 			animatedReveal(r.expanded.Get, true, func() {
 				panel := myui.Column()
-				psz := panel.Size()
-				myui.Watch(psz.Get, func(sz, _ myui.Size) {
-					if sz.Height > 0 {
-						detailH = sz.Height
-					}
-				})
+				trackElementHeight(panel, &detailH)
 				panel.Children(func() {
 					panel.Style(
 						s.Width(s.Fill), s.Margin(0), s.Padding(0), s.Gap(0),
@@ -1694,9 +1705,6 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 	}
 	ap := r.approval
 	open := r.expanded
-	if open == nil {
-		open = myui.NewSignal(false)
-	}
 	hasCommand := strings.TrimSpace(ap.Command) != ""
 	riskLabel := func() string {
 		cp := a.str()
@@ -1738,22 +1746,7 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 	}
 
 	var detailH float32
-	toggleOpen := func() {
-		wasOpen := open.Peek()
-		anim := toolRevealExpandAnim
-		if wasOpen {
-			anim = toolRevealCollapseAnim
-		}
-		a.holdTranscriptPlaceFor(anim.Duration)
-		if wasOpen {
-			if detailH > 0.5 {
-				a.absorbFoldDelta(detailH, anim)
-			}
-		} else {
-			a.absorbFoldDelta(0, anim)
-		}
-		open.Set(!wasOpen)
-	}
+	toggleOpen := a.revealToggle(open, &detailH)
 
 	myui.Column().Style(
 		s.Width(s.Fill), s.Margin(4, 0), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
@@ -1799,12 +1792,7 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 					s.Background(colSurfaceRaised),
 				)
-				psz := panel.Size()
-				myui.Watch(psz.Get, func(sz, _ myui.Size) {
-					if sz.Height > 0 {
-						detailH = sz.Height
-					}
-				})
+				trackElementHeight(panel, &detailH)
 				panel.Children(func() {
 					myui.Text(ap.Command).Selectable().Style(
 						s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
