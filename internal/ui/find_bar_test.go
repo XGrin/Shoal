@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"slices"
@@ -167,14 +168,41 @@ func TestFindBarWorkflowAndNavigation(t *testing.T) {
 	})
 	settleFrames(tt)
 
-	// Fewer than 2 characters must not search (test both 1 CJK rune and 1 ASCII rune).
-	tt.Type("超")
+	// 1 ASCII character shows the short-query hint and does not search (Prev/Next stay disabled).
+	tt.Type("a")
 	settleFrames(tt)
 	if len(app.find.matches.Peek()) != 0 || app.find.activeRowID.Peek() != "" {
-		t.Fatalf("1 CJK character should not trigger search; matches=%v active=%q", app.find.matches.Peek(), app.find.activeRowID.Peek())
+		t.Fatalf("1 ASCII character should not trigger search; matches=%v active=%q", app.find.matches.Peek(), app.find.activeRowID.Peek())
 	}
-	if slices.Contains(tt.Texts(), "没有找到") || slices.Contains(tt.Texts(), "1 / 3") {
-		t.Fatalf("1-character query should not show match status; texts=%v", tt.Texts())
+	if !slices.Contains(tt.Texts(), "至少输入 2 个字符") {
+		t.Fatalf("1 ASCII character should show ZH short-query hint; texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangEN)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "Type 2+ chars") {
+		t.Fatalf("1 ASCII character should show EN short-query hint; texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangZH)
+	settleFrames(tt)
+	// Clicking disabled Next/Prev must be a no-op.
+	_ = tt.Click("下一个")
+	settleFrames(tt)
+	if app.find.activeRowID.Peek() != "" {
+		t.Fatalf("clicking disabled Next should not select a match; active=%q", app.find.activeRowID.Peek())
+	}
+
+	// 1 CJK character immediately triggers search, updates count to 1 / 3, and enables navigation.
+	app.find.query.Set("")
+	settleFrames(tt)
+	tt.Key(myui.Cmd, myui.KeyF)
+	settleFrames(tt)
+	tt.Type("超")
+	waitForUI(t, tt, 2*time.Second, "1-rune CJK match count 1 / 3", func() bool {
+		return slices.Contains(tt.Texts(), "1 / 3")
+	})
+	settleFrames(tt)
+	if got := app.find.activeRowID.Peek(); got != hitIDs[0] {
+		t.Fatalf("1-rune CJK first match activeRowID = %q, want %q", got, hitIDs[0])
 	}
 
 	// Complete the 2-character Chinese query "超时" -> 3 hits (tool card & thinking block excluded).
@@ -647,6 +675,319 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	}
 	if got := countWarmHighlightDeltaPixels(imgBeforeOpen, imgClosed, asstRect); got != 0 {
 		t.Fatalf("expected 0 highlight pixels in assistant message after closing find bar, got %d", got)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestIsFindQueryActiveScripts(t *testing.T) {
+	cases := []struct {
+		query string
+		want  bool
+	}{
+		{"", false},
+		{"   ", false},
+		{"a", false},
+		{"1", false},
+		{"a ", false},
+		{"ab", true},
+		{"12", true},
+		{"超", true},
+		{"超 ", true},
+		{"あ", true},
+		{"ア", true},
+		{"한", true},
+		{"超时", true},
+	}
+	for _, tc := range cases {
+		got := isFindQueryActive(normalizeFindQuery(tc.query))
+		if got != tc.want {
+			t.Errorf("isFindQueryActive(normalizeFindQuery(%q)) = %v, want %v", tc.query, got, tc.want)
+		}
+	}
+}
+
+func TestFindBarAutoExpandsFoldedUserMessage(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := app.activeKey.Peek()
+	sess := app.activeSess.Peek()
+
+	longUserLog := strings.Join([]string{
+		"line 01: connecting to wss://api.shoal.dev/v1/stream",
+		"line 02: handshake complete (101 Switching Protocols)",
+		"line 03: heartbeat ping sent (seq=14)",
+		"line 04: heartbeat ping sent (seq=15)",
+		"line 05: warn: pong timeout exceeded (10000ms)",
+		"line 06: closing socket code=1006 reason=\"abnormal closure\"",
+		"line 07: retry_error: 连接超时 (attempt=1, backoff=1000ms)",
+		"line 08: scheduling reconnect in 1000ms...",
+		"line 09: reconnect backoff jitter applied",
+		"line 10: awaiting next heartbeat",
+	}, "\n")
+
+	app.mountSession(key, sess, []client.Item{
+		{ID: "folded-user-1", TurnID: "t-1", Kind: client.ItemUserMessage, Markdown: longUserLog},
+		{ID: "asst-1", TurnID: "t-1", Kind: client.ItemAssistantMessage, Markdown: "收到日志，我来检查重连退避逻辑。"},
+	}, nil, false)
+
+	tt := newUITester(t, app.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	userRow := app.rowByID["folded-user-1"]
+	if userRow == nil {
+		t.Fatal("expected folded-user-1 row")
+	}
+	if userRow.expanded.Peek() {
+		t.Fatal("expected long user message to start collapsed")
+	}
+
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 2*time.Second, "find bar opened and indexed", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek()
+	})
+	tt.Type("超")
+	waitForUI(t, tt, 2*time.Second, "1-rune CJK match expands folded user message", func() bool {
+		return slices.Contains(tt.Texts(), "1 / 1") && app.find.activeRowID.Peek() == "folded-user-1"
+	})
+	settleFrames(tt)
+
+	if !userRow.expanded.Peek() {
+		t.Fatal("expected scrollToFindRow to auto-expand folded user message")
+	}
+	if !rowVisibleInList(app, "folded-user-1") {
+		t.Fatal("expected expanded user message row to be visible in list")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestFindBarTitleBarAndSplitHeaderTriggers(t *testing.T) {
+	app, _, _, _ := seedFindConversation(t, LangEN)
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Single-pane desktop: title bar Find button is visible and opens & focuses find bar.
+	if _, ok := tt.Find(findTitleCopy[LangEN]); !ok {
+		t.Fatalf("expected title bar %q button in single-pane desktop", findTitleCopy[LangEN])
+	}
+	if err := tt.Click(findTitleCopy[LangEN]); err != nil {
+		t.Fatalf("click title bar Find button: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "find bar opened via title bar button", func() bool {
+		return app.find.open.Peek() && app.find.inputEl != nil && app.find.inputEl.Focused()
+	})
+	app.closeFindBar(false)
+	settleFrames(tt)
+
+	// When settings are open, title bar Find button must be hidden.
+	app.visitSettings(mobileSettingsIndex)
+	settleFrames(tt)
+	if _, ok := tt.Find(findTitleCopy[LangEN]); ok {
+		t.Fatalf("expected title bar %q button hidden while settings are open", findTitleCopy[LangEN])
+	}
+	app.leaveSettings()
+	settleFrames(tt)
+
+	// When conversation has no rows (draft), title bar Find button must be hidden.
+	origRows := app.rows.Peek()
+	app.setTranscriptRows(nil)
+	settleFrames(tt)
+	if _, ok := tt.Find(findTitleCopy[LangEN]); ok {
+		t.Fatalf("expected title bar %q button hidden when conversation has no rows", findTitleCopy[LangEN])
+	}
+	app.setTranscriptRows(origRows)
+	settleFrames(tt)
+
+	// Multi-pane split: each pane header has a Find button that opens that pane's find bar.
+	app.splitFocusedPane(client.SplitRow)
+	waitForUI(t, tt, 2*time.Second, "split pane ready", func() bool {
+		if app.splitRoot == nil || splitLeafCount(app.splitRoot.Peek()) != 2 {
+			return false
+		}
+		for id, rt := range app.splitPanes {
+			if id != app.splitPrimaryID && rt != nil && rt.ready.Peek() {
+				return true
+			}
+		}
+		return false
+	})
+	settleFrames(tt)
+
+	var secondaryID string
+	var secondaryApp *App
+	for id, rt := range app.splitPanes {
+		if id != app.splitPrimaryID && rt != nil {
+			secondaryID = id
+			secondaryApp = rt.app
+			break
+		}
+	}
+	if secondaryApp == nil {
+		t.Fatal("expected secondary split pane app")
+	}
+	// Focus primary pane so secondary pane is unfocused.
+	app.activateSplitPane(app.splitPrimaryID)
+	settleFrames(tt)
+
+	// Find all "Find in conversation" buttons; the right-most one in the split headers belongs to the right split pane.
+	var rects []myui.Rect
+	for _, info := range tt.AccessAll() {
+		if info.Role == myui.RoleButton && info.Name == findTitleCopy[LangEN] {
+			rects = append(rects, info.Bounds)
+		}
+	}
+	if len(rects) < 3 {
+		t.Fatalf("expected title bar + 2 split pane header Find buttons, got %d: %+v", len(rects), rects)
+	}
+	// Split pane headers sit below the 35-40px title bar; pick the right-most split header Find button.
+	var rightMost myui.Rect
+	foundHeader := false
+	for _, rc := range rects {
+		if rc.Y > 36 && (!foundHeader || rc.X > rightMost.X) {
+			rightMost = rc
+			foundHeader = true
+		}
+	}
+	if !foundHeader {
+		t.Fatalf("expected split pane header Find buttons below title bar, got %+v", rects)
+	}
+	tt.ClickAt(myui.Point{X: rightMost.X + rightMost.W/2, Y: rightMost.Y + rightMost.H/2})
+	waitForUI(t, tt, 2*time.Second, "secondary pane find bar opened via split header button", func() bool {
+		return app.splitFocusedID.Peek() == secondaryID &&
+			secondaryApp.find.open.Peek() &&
+			secondaryApp.find.inputEl != nil &&
+			secondaryApp.find.inputEl.Focused()
+	})
+	if app.find.open.Peek() {
+		t.Fatal("primary pane find bar should remain closed when clicking secondary pane header Find button")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+
+	// Tablet width (800 DIP): title bar Find button also opens & focuses find bar.
+	tabApp, _, _, _ := seedFindConversation(t, LangZH)
+	ttt := newUITester(t, tabApp.View, 800, 760)
+	defer ttt.Close()
+	settleFrames(ttt)
+	if err := ttt.Click(findTitleCopy[LangZH]); err != nil {
+		t.Fatalf("click tablet title bar Find button: %v", err)
+	}
+	waitForUI(t, ttt, 2*time.Second, "tablet find bar opened via title bar button", func() bool {
+		return tabApp.find.open.Peek() && tabApp.find.inputEl != nil && tabApp.find.inputEl.Focused()
+	})
+}
+
+type findBarEarlierClient struct {
+	client.Client
+	started chan struct{}
+	release chan struct{}
+	earlier []client.Item
+	hasMore bool
+}
+
+func (c *findBarEarlierClient) LoadEarlierItems(ctx context.Context, key client.SessionKey) ([]client.Item, bool, error) {
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-c.release:
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+	return c.earlier, c.hasMore, nil
+}
+
+func TestFindBarInlineLoadEarlier(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	stub := &findBarEarlierClient{
+		Client:  mc,
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		earlier: []client.Item{
+			{
+				ID:       "earlier-hit-1",
+				TurnID:   "t-old",
+				Kind:     client.ItemUserMessage,
+				Markdown: "更早一页的报错：连接超时导致重试失败。",
+			},
+		},
+		hasMore: false,
+	}
+	app := NewApp(stub, Options{Lang: LangZH, Theme: ThemeLight})
+	key := app.activeKey.Peek()
+	sess := app.activeSess.Peek()
+	app.mountSession(key, sess, []client.Item{
+		{ID: "recent-1", TurnID: "t-1", Kind: client.ItemUserMessage, Markdown: "当前页普通消息一。"},
+		{ID: "recent-2", TurnID: "t-1", Kind: client.ItemAssistantMessage, Markdown: "当前页普通回复二。"},
+	}, nil, false)
+	app.hasMoreItems.Set(true)
+
+	tt := newUITester(t, app.View, 1100, 720)
+	defer tt.Close()
+	settleFrames(tt)
+
+	tt.Key(myui.Cmd, myui.KeyF)
+	waitForUI(t, tt, 2*time.Second, "find bar opened", func() bool {
+		return app.find.open.Peek() && !app.find.indexing.Peek()
+	})
+	settleFrames(tt)
+
+	// Empty query or 1-rune ASCII query must NOT show the unloaded-history footer strip.
+	if slices.Contains(tt.Texts(), "仅搜索已加载消息") {
+		t.Fatalf("did not expect unloaded-history strip before query is active; texts=%v", tt.Texts())
+	}
+	tt.Type("a")
+	settleFrames(tt)
+	if slices.Contains(tt.Texts(), "仅搜索已加载消息") {
+		t.Fatalf("did not expect unloaded-history strip for inactive 1-rune ASCII query; texts=%v", tt.Texts())
+	}
+
+	// Active query with 0 matches in loaded page shows "仅搜索已加载消息" + "加载更早" (and English equivalents).
+	app.find.query.Set("超时")
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "没有找到") || !slices.Contains(tt.Texts(), "仅搜索已加载消息") || !slices.Contains(tt.Texts(), "加载更早") {
+		t.Fatalf("expected no-match + ZH unloaded-history strip; texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangEN)
+	settleFrames(tt)
+	if !slices.Contains(tt.Texts(), "Only loaded messages searched") || !slices.Contains(tt.Texts(), "Load earlier") {
+		t.Fatalf("expected EN unloaded-history strip; texts=%v", tt.Texts())
+	}
+	app.lang.Set(LangZH)
+	settleFrames(tt)
+
+	// Clicking "加载更早" starts loading and shows loading state.
+	if err := tt.Click("加载更早"); err != nil {
+		t.Fatalf("click 加载更早: %v", err)
+	}
+	select {
+	case <-stub.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("LoadEarlierItems did not start")
+	}
+	settleFrames(tt)
+	if !app.loadingEarlier.Peek() || !slices.Contains(tt.Texts(), "正在加载…") {
+		t.Fatalf("expected loading indicator while loading earlier items; loading=%v texts=%v", app.loadingEarlier.Peek(), tt.Texts())
+	}
+
+	// Release earlier page -> prepends row, re-indexes in place, finds 1 / 1, and hides strip since hasMore=false.
+	close(stub.release)
+	waitForUI(t, tt, 2*time.Second, "earlier page prepended and indexed", func() bool {
+		return !app.loadingEarlier.Peek() && !app.hasMoreItems.Peek() && slices.Contains(tt.Texts(), "1 / 1")
+	})
+	settleFrames(tt)
+	if got := app.find.activeRowID.Peek(); got != "earlier-hit-1" {
+		t.Fatalf("expected activeRowID = earlier-hit-1 after loading earlier items, got %q", got)
+	}
+	if slices.Contains(tt.Texts(), "仅搜索已加载消息") {
+		t.Fatalf("expected unloaded-history strip to hide once hasMoreItems is false; texts=%v", tt.Texts())
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked signal reads: %v", u)
