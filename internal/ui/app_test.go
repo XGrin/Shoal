@@ -1143,7 +1143,9 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 		t.Fatalf("expected AutoStartOnLaunch toggled to false, got %+v", engPrefs)
 	}
 
-	// 3. Open in-app Project Picker via Cmd+Shift+N, select local host, verify directory browser renders.
+	// 3. Leave Settings and open in-app Project Picker via Cmd+Shift+N, select local host, verify directory browser renders.
+	app.leaveSettings()
+	tt.Frame()
 	tt.Key(myui.Cmd|myui.Shift, myui.KeyN)
 	tt.Frame()
 	if !app.paletteOpen.Peek() || app.paletteMode.Peek() != 1 {
@@ -1169,14 +1171,14 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	tt.Frame()
 	app.setClientErr(errors.New("demo transient toast"))
 	tt.Frame()
-	if !tt.HasText("demo transient toast") {
+	if !tt.HasText(copyZH.ErrUnexpected) || tt.HasText("demo transient toast") {
 		t.Fatalf("expected floating toast text for transient error; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Dismiss notice"); err != nil {
 		t.Fatalf("dismiss floating toast: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("demo transient toast") {
+	if tt.HasText(copyZH.ErrUnexpected) {
 		t.Fatalf("expected floating toast dismissed after close click")
 	}
 

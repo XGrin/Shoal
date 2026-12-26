@@ -931,3 +931,82 @@ func TestEngineClientHostedTerminalConnectionDropEndsAllItsTerminals(t *testing.
 	}
 	readUntil(t, third, "THIRD-OPEN")
 }
+
+// A second concurrent OpenTerminal queued behind an in-flight open on the same host
+// returns ctx.Err() immediately when its context is canceled, rather than blocking
+// on the host's terminal-open semaphore until the first request finishes or RPCTimeout.
+func TestEngineClientHostedTerminalQueuedOpenHonorsContextCancel(t *testing.T) {
+	firstInFlight := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	defer func() {
+		select {
+		case <-releaseFirst:
+		default:
+			close(releaseFirst)
+		}
+	}()
+	var f *fakeTerminalServer
+	f = &fakeTerminalServer{reply: func(method string) (json.RawMessage, []protocol.RPCMessage, []protocol.RPCMessage) {
+		result, _, _ := terminalReplies(method)
+		if method == protocol.MethodTerminalOpen {
+			close(firstInFlight)
+			<-releaseFirst
+			return json.RawMessage(`{"terminal_id":"term-first","cols":80,"rows":24}`), nil, nil
+		}
+		return result, nil, nil
+	}}
+	ec, hostID := connectFakeTerminalServer(t, f)
+
+	type openRes struct {
+		tc  client.TerminalConn
+		err error
+	}
+	firstDone := make(chan openRes, 1)
+	go func() {
+		tc, err := ec.OpenTerminal(context.Background(), hostID, "sess-1", "/work")
+		firstDone <- openRes{tc, err}
+	}()
+
+	select {
+	case <-firstInFlight:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first OpenTerminal did not reach the fake server")
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	secondDone := make(chan openRes, 1)
+	go func() {
+		tc, err := ec.OpenTerminal(ctx2, hostID, "sess-2", "/work")
+		secondDone <- openRes{tc, err}
+	}()
+
+	// Give the second caller a moment to queue on termOpenSem, then cancel it.
+	time.Sleep(25 * time.Millisecond)
+	start := time.Now()
+	cancel2()
+
+	select {
+	case r := <-secondDone:
+		if r.tc != nil || !errors.Is(r.err, context.Canceled) {
+			t.Fatalf("queued OpenTerminal = (%v, %v), want (nil, context.Canceled)", r.tc, r.err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("queued OpenTerminal took %v after cancel, expected immediate return", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued OpenTerminal did not return after context cancellation")
+	}
+
+	// Only the first request reached the server, and releasing it succeeds cleanly.
+	close(releaseFirst)
+	r1 := <-firstDone
+	if r1.err != nil || r1.tc == nil {
+		t.Fatalf("first OpenTerminal = (%v, %v), want live TerminalConn", r1.tc, r1.err)
+	}
+	if err := r1.tc.Close(); err != nil {
+		t.Fatalf("Close first terminal: %v", err)
+	}
+	if calls := f.calls(protocol.MethodTerminalOpen); len(calls) != 1 {
+		t.Fatalf("terminal.open calls = %d, want 1", len(calls))
+	}
+}
