@@ -120,8 +120,8 @@ var (
 	colSurfaceRaised   = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
 	colSurfaceSubtle   = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
 	colComposerBg      = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
-	colComposerEdge    = s.LightDark(s.RGBA(10, 10, 10, 0.11), s.RGBA(255, 255, 255, 0.12))
-	colFocusBorder     = s.LightDark(s.RGBA(10, 10, 10, 0.50), s.RGBA(255, 255, 255, 0.42))
+	colComposerEdge    = s.Palette.BorderStrong
+	colFocusBorder     = s.Palette.Focus
 	colControlBorder   = s.LightDark(s.RGBA(10, 10, 10, 0.46), s.RGBA(255, 255, 255, 0.38))
 	colUserBubble      = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
 	selectionLight     = s.Hex("#e9e9ec")
@@ -131,10 +131,10 @@ var (
 	colBarHover        = colRowHover
 	colBarPressed      = s.LightDark(s.RGBA(10, 10, 10, 0.09), s.RGBA(255, 255, 255, 0.11))
 	colBarInk          = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
-	colHairline        = s.LightDark(s.RGBA(10, 10, 10, 0.08), s.RGBA(255, 255, 255, 0.10))
-	colHairlineFirm    = s.LightDark(s.RGBA(10, 10, 10, 0.14), s.RGBA(255, 255, 255, 0.16))
+	colHairline        = s.Palette.Border
+	colHairlineFirm    = s.Palette.BorderStrong
 	colTextSecondary   = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
-	colTextTertiary    = s.LightDark(s.Hex("#737373"), s.Hex("#737373"))
+	colTextTertiary    = s.Palette.TextMuted
 	colPrimaryBg       = s.LightDark(s.Hex("#171717"), s.Hex("#e5e5e5"))
 	colPrimaryHover    = s.LightDark(s.Hex("#2e2e2e"), s.Hex("#ffffff"))
 	colPrimaryInk      = s.LightDark(s.Hex("#fafafa"), s.Hex("#171717"))
