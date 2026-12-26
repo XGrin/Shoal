@@ -454,11 +454,11 @@ func TestReplyPictureThatCannotShowSaysWhy(t *testing.T) {
 		return tt.HasText(tooBig) && tt.HasText(noFormat)
 	})
 	waitForUI(t, tt, 3*time.Second, "the picture that loads to show", func() bool {
-		info, ok := tt.AccessByRole(myui.RoleImage, "Fine")
+		info, ok := tt.AccessByRole(myui.RoleButton, "Fine")
 		return ok && info.Bounds.W > 0 && sampleImageCenter(tt, 1400, info) == viewerRed
 	})
 	// The viewer says it at length, with the file locatable.
-	if info, ok := tt.AccessByRole(myui.RoleImage, tooBig); !ok {
+	if info, ok := tt.AccessByRole(myui.RoleButton, tooBig); !ok {
 		t.Fatalf("no placeholder labelled %q", tooBig)
 	} else {
 		tt.ClickAt(myui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
@@ -517,7 +517,7 @@ func TestReplyImageOpensViewerAndLocatesItsFile(t *testing.T) {
 		var diagram myui.AccessInfo
 		waitForUI(t, tt, 3*time.Second, "reply picture", func() bool {
 			var ok bool
-			diagram, ok = tt.AccessByRole(myui.RoleImage, "Diagram")
+			diagram, ok = tt.AccessByRole(myui.RoleButton, "Diagram")
 			return ok && diagram.Bounds.W > 0 && sampleImageCenter(tt, winW, diagram) == viewerRed
 		})
 		tt.ClickAt(myui.Point{X: diagram.Bounds.X + diagram.Bounds.W/2, Y: diagram.Bounds.Y + diagram.Bounds.H/2})

@@ -1205,7 +1205,7 @@ func (a *App) cargoView() {
 									myui.Row().Style(
 										s.Width(18), s.Height(18), s.Radius(9),
 										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-										s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+										s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colControlBorder),
 									).Children(func() {
 										glyph(icClose, 12, colBarInk)
 									})

@@ -310,7 +310,7 @@ func TestTranscriptRendersLocalImageAndBlocksOutsideAndRemote(t *testing.T) {
 
 	// Local image inside workspace renders its bitmap pixels; escaped and remote images keep alt text.
 	waitForUI(t, tt, 3*time.Second, "local workspace PNG rendered", func() bool {
-		info, ok := tt.AccessByRole(myui.RoleImage, "Inside Image")
+		info, ok := tt.AccessByRole(myui.RoleButton, "Inside Image")
 		if !ok || info.Bounds.W <= 0 {
 			return false
 		}
@@ -341,7 +341,7 @@ func TestTranscriptRendersLocalImageAndBlocksOutsideAndRemote(t *testing.T) {
 	}
 	settlePanelAnim(tt)
 	waitForUI(t, tt, 3*time.Second, "side chat PNG rendered", func() bool {
-		info, ok := tt.AccessByRole(myui.RoleImage, "Side Inside")
+		info, ok := tt.AccessByRole(myui.RoleButton, "Side Inside")
 		if !ok || info.Bounds.W <= 0 {
 			return false
 		}
@@ -357,7 +357,7 @@ func TestTranscriptRendersLocalImageAndBlocksOutsideAndRemote(t *testing.T) {
 	a.selectSession(localKey2, false)
 	settleFrames(tt)
 	waitForUI(t, tt, 3*time.Second, "second workspace a.png rendered", func() bool {
-		info, ok := tt.AccessByRole(myui.RoleImage, "Second Workspace Image")
+		info, ok := tt.AccessByRole(myui.RoleButton, "Second Workspace Image")
 		if !ok || info.Bounds.W <= 0 {
 			return false
 		}

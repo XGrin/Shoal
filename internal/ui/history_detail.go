@@ -59,7 +59,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 						s.Align(s.Center), s.Justify(s.Center),
 						s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
 						s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
-						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 						s.Cursor(s.CursorPointer), s.NoShrink(true),
 					).Tooltip(c.ID).Focusable().Role(myui.RoleButton).Label(p.tr("复制提交 SHA", "Copy commit SHA")).OnClick(func() { copyID(c.ID) }).Children(func() {

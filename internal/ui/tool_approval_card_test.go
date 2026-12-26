@@ -304,6 +304,9 @@ func TestApprovalRecordCompactExpandCopyAndCollapse(t *testing.T) {
 	if !tt.HasText("已允许") || !tt.HasText("等待审批 · 高风险") {
 		t.Fatalf("expected compact approval badge and risk label, texts=%q", tt.Texts())
 	}
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "等待审批 · 高风险"); !ok || btn.Expanded {
+		t.Fatalf("approval header initially: ok=%v expanded=%v, want false", ok, btn.Expanded)
+	}
 
 	// Copy button copies full command verbatim without expanding.
 	if err := tt.Click("复制命令"); err != nil {
@@ -326,6 +329,9 @@ func TestApprovalRecordCompactExpandCopyAndCollapse(t *testing.T) {
 	if !row.expanded.Peek() {
 		t.Fatal("expected approval record to expand on header click")
 	}
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "等待审批 · 高风险"); !ok || !btn.Expanded {
+		t.Fatalf("approval header after expand: ok=%v expanded=%v, want true", ok, btn.Expanded)
+	}
 	if !strings.Contains(strings.Join(tt.Texts(), "\n"), longCmd) {
 		t.Fatalf("expected full command visible when expanded, texts=%q", tt.Texts())
 	}
@@ -338,6 +344,9 @@ func TestApprovalRecordCompactExpandCopyAndCollapse(t *testing.T) {
 	settleFrames(tt)
 	if row.expanded.Peek() {
 		t.Fatal("expected approval record to collapse on second header click")
+	}
+	if btn, ok := tt.AccessByRole(myui.RoleButton, "等待审批 · 高风险"); !ok || btn.Expanded {
+		t.Fatalf("approval header after collapse: ok=%v expanded=%v, want false", ok, btn.Expanded)
 	}
 }
 

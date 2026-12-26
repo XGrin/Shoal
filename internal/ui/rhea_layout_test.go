@@ -272,18 +272,25 @@ func TestRheaApprovalDockNarrowViewportWrapping(t *testing.T) {
 				setHostConn(client.ConnOffline)
 				_ = tt.Click(cp.ApproveYes)
 				settleFrames(tt)
-				if app.approvalKey(myui.Key1) {
+				if app.approveAction(true) {
 					t.Fatal("offline host accepted keyboard approval")
 				}
 				if app.pendingApprovalPeek() == nil {
 					t.Fatal("offline approval unexpectedly resolved")
 				}
 
-				// Reconnecting restores keyboard approval ('1' -> approve).
+				// Reconnecting: unfocused '1' does nothing, focused card '1' approves.
 				setHostConn(client.ConnConnected)
-				if !app.approvalKey(myui.Key1) {
-					t.Fatal("online host rejected keyboard approval key 1")
+				tt.Key(0, myui.Key1)
+				settleFrames(tt)
+				if app.pendingApprovalPeek() == nil {
+					t.Fatal("unfocused key 1 unexpectedly resolved approval")
 				}
+				if err := tt.Focus(cp.ApproveYes); err != nil {
+					t.Fatalf("focus ApproveYes: %v", err)
+				}
+				settleFrames(tt)
+				tt.Key(0, myui.Key1)
 				waitForUI(t, tt, time.Second, "approval resolved", func() bool {
 					_, items, _, err := mc.SessionDetail(app.activeKey.Peek())
 					if err != nil {
@@ -340,7 +347,10 @@ func TestRheaProjectTrustDockNarrowViewportWrapping(t *testing.T) {
 					myui.Column().Style(
 						s.Width(s.Fill), s.Height(s.Fill), s.Padding(14),
 						s.Justify(s.End),
-					).Children(app.projectTrustDock)
+					).Children(func() {
+						myui.Button("Outside focus")
+						app.projectTrustDock()
+					})
 				}, width, 568)
 				defer tt.Close()
 				settleFrames(tt)
@@ -382,18 +392,35 @@ func TestRheaProjectTrustDockNarrowViewportWrapping(t *testing.T) {
 				setHostConn(client.ConnOffline)
 				_ = tt.Click(trustAndSend[lang])
 				settleFrames(tt)
-				if app.approvalKey(myui.Key1) {
+				if app.approveAction(true) {
 					t.Fatal("offline host accepted keyboard project trust")
 				}
 				if app.projectTrustAsk.Peek() == (projectTrustAsk{}) {
 					t.Fatal("offline project trust ask cleared unexpectedly")
 				}
 
-				// Online host accepts keyboard '2' (decline & send without).
+				// Online host: projectTrustDock auto-focuses on mount/reconnect; moving focus
+				// outside it ensures unmodified '2' does nothing, while focusing the card lets '2' decline & send without.
 				setHostConn(client.ConnConnected)
-				if !app.approvalKey(myui.Key2) {
-					t.Fatal("online host rejected keyboard trust key 2")
+				if err := tt.Focus("Outside focus"); err != nil {
+					t.Fatalf("focus outside control: %v", err)
 				}
+				settleFrames(tt)
+				tt.Key(0, myui.Key2)
+				settleFrames(tt)
+				if app.projectTrustAsk.Peek() == (projectTrustAsk{}) {
+					t.Fatal("unfocused key 2 unexpectedly resolved project trust")
+				}
+				for _, w := range mc.Workspaces(hostID) {
+					if w.ID == wss[0].ID && w.PiTrust != "" {
+						t.Fatalf("unfocused key 2 unexpectedly updated project trust to %q", w.PiTrust)
+					}
+				}
+				if err := tt.Focus(trustAndSend[lang]); err != nil {
+					t.Fatalf("focus trustAndSend: %v", err)
+				}
+				settleFrames(tt)
+				tt.Key(0, myui.Key2)
 				waitForUI(t, tt, 2*time.Second, "trust resolved", func() bool {
 					return app.projectTrustAsk.Peek() == (projectTrustAsk{})
 				})

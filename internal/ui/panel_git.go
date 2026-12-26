@@ -304,7 +304,7 @@ func gitCheckboxGlyph(checked, mixed bool) {
 		s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
-		s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colHairlineFirm)),
+		s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colControlBorder)),
 	).Children(func() {
 		if checked {
 			glyph(icCheck, 10, colPrimaryInk)

@@ -167,15 +167,15 @@ func (a *App) sidebarControls() {
 					}
 					myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 						// 1. Mode segmented control: Activity vs Grouped
-						segmentedTrack(true, func() {
-							segmentedChoice(sideActivity[lang], p.Recent, true, func() {
+						segmentedRadioTrack(true, func() {
+							segmentedRadioChoice(sideActivity[lang], p.Recent, true, func() {
 								if a.sidebarPrefs.Peek().Recent {
 									return
 								}
 								updatePref(func(next *client.SidebarPrefs) { next.Recent = true })
 								a.sweepAutoArchive(time.Now())
 							})
-							segmentedChoice(sideGrouped[lang], !p.Recent, true, func() {
+							segmentedRadioChoice(sideGrouped[lang], !p.Recent, true, func() {
 								if !a.sidebarPrefs.Peek().Recent {
 									return
 								}
@@ -187,20 +187,20 @@ func (a *App) sidebarControls() {
 						if !p.Recent {
 							myui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 								desktopPopoverSectionLabel(sideSort[lang])
-								segmentedTrack(true, func() {
-									segmentedChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, true, func() {
+								segmentedRadioTrack(true, func() {
+									segmentedRadioChoice(sideLastUpdated[lang], !p.ByCreated && !p.ByTitle, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = false
 											next.ByTitle = false
 										})
 									})
-									segmentedChoice(sideCreated[lang], p.ByCreated, true, func() {
+									segmentedRadioChoice(sideCreated[lang], p.ByCreated, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByCreated = true
 											next.ByTitle = false
 										})
 									})
-									segmentedChoice(sideTitle[lang], p.ByTitle, true, func() {
+									segmentedRadioChoice(sideTitle[lang], p.ByTitle, true, func() {
 										updatePref(func(next *client.SidebarPrefs) {
 											next.ByTitle = true
 											next.ByCreated = false

@@ -234,7 +234,9 @@ func settingsHeader() s.Attr {
 }
 
 func settingsTitle(label string) {
-	myui.Row().Style(s.MinHeight(32), s.Align(s.Center)).Children(func() { myui.Text(label).Style(s.FontSize(20), s.FontWeight(s.Semibold), s.MaxLines(1)) })
+	myui.Row().Style(s.MinHeight(32), s.Align(s.Center)).Children(func() {
+		myui.Text(label).Role(myui.RoleHeading).Level(1).Style(s.FontSize(20), s.FontWeight(s.Semibold), s.MaxLines(1))
+	})
 }
 
 func deviceBadge(label string) {
@@ -330,15 +332,31 @@ func segmentedTabsTrack() s.Attr {
 	)
 }
 
-func segmentedTrack(fill bool, children func()) {
+func segmentedTrackWithRole(fill bool, role myui.AccessRole, children func()) {
 	st := segmentedTabsTrack()
 	if fill {
 		st = s.Of(st, s.Width(s.Fill))
 	}
-	myui.Row().Style(st).Children(children)
+	myui.Row().Style(st).Role(role).Children(children)
 }
 
-func segmentedChoice(label string, active, fill bool, onClick func()) {
+func segmentedTrack(fill bool, children func()) {
+	segmentedTrackWithRole(fill, myui.RoleTabList, children)
+}
+
+func segmentedRadioTrack(fill bool, children func()) {
+	segmentedTrackWithRole(fill, myui.RoleRadioGroup, children)
+}
+
+func choiceState[V myui.BoolValue](el myui.Element, role myui.AccessRole, active V) myui.Element {
+	el.Role(role)
+	if role == myui.RoleRadio {
+		return el.Checked(active)
+	}
+	return el.AccessSelected(active)
+}
+
+func segmentedChoiceWithRole(label string, active, fill bool, role myui.AccessRole, onClick func()) {
 	st := s.Of(
 		s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 		s.Align(s.Center), s.Justify(s.Center),
@@ -359,9 +377,18 @@ func segmentedChoice(label string, active, fill bool, onClick func()) {
 	} else {
 		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
 	}
-	myui.Row().Style(st).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
+	el := choiceState(myui.Row().Style(st).Focusable().Label(label).OnClick(onClick), role, active)
+	el.Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
 	})
+}
+
+func segmentedChoice(label string, active, fill bool, onClick func()) {
+	segmentedChoiceWithRole(label, active, fill, myui.RoleTab, onClick)
+}
+
+func segmentedRadioChoice(label string, active, fill bool, onClick func()) {
+	segmentedChoiceWithRole(label, active, fill, myui.RoleRadio, onClick)
 }
 
 func rheaSkeletonBar(width, height float32) {
@@ -384,10 +411,8 @@ func rheaSkeletonBar(width, height float32) {
 	})
 }
 
-// segmentedTab is one choice of a segmented track, active as active says; its role
-// is a tab's, which a caller with another kind of choice changes.
-func segmentedTab(label func() string, active func() bool, onClick func()) myui.Element {
-	el := myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
+func segmentedTabWithRole(label func() string, active func() bool, role myui.AccessRole, onClick func()) myui.Element {
+	el := choiceState(myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
 				s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
@@ -402,7 +427,7 @@ func segmentedTab(label func() string, active func() bool, onClick func()) myui.
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		)
-	})).Focusable().Role(myui.RoleTab).Label(label).OnClick(onClick)
+	})).Focusable().Label(label).OnClick(onClick), role, active)
 	el.Children(func() {
 		myui.Text(label).Style(colorMotion(), s.Dynamic(func() s.Attr {
 			col := colTextSecondary
@@ -415,6 +440,16 @@ func segmentedTab(label func() string, active func() bool, onClick func()) myui.
 		}))
 	})
 	return el
+}
+
+// segmentedTab is one choice of a segmented tab track, active as active says.
+func segmentedTab(label func() string, active func() bool, onClick func()) myui.Element {
+	return segmentedTabWithRole(label, active, myui.RoleTab, onClick)
+}
+
+// segmentedRadio is one radio-style choice of a segmented radio track, active as active says.
+func segmentedRadio(label func() string, active func() bool, onClick func()) myui.Element {
+	return segmentedTabWithRole(label, active, myui.RoleRadio, onClick)
 }
 
 func addButton(label string, height float32, click func()) {
@@ -438,6 +473,17 @@ func dialogSurface(width float32) s.Attr {
 	}), s.Padding(20), s.Radius(rheaRadiusPane), s.Gap(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow), dialogMotion())
 }
 
+// styleDialogPanel applies the shared Rhea dialog surface and accessible name
+// to a DialogBase or DialogFor panel so RoleDialog always exposes a non-empty Name.
+func styleDialogPanel[V myui.StringValue](panel myui.Element, width float32, label V) myui.Element {
+	return panel.Style(dialogSurface(width)).Label(label)
+}
+
+// dialogTitle renders a modal dialog heading with RoleHeading (level 2).
+func dialogTitle[V myui.StringValue](label V) myui.Element {
+	return myui.Text(label).Role(myui.RoleHeading).Level(2).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+}
+
 func destructiveButton(label string, click func()) myui.Element {
 	button := myui.Row().Style(s.Height(30), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger), s.Hover(s.Opacity(.9)), s.Pressed(s.Opacity(.78)), s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click)
 	button.Children(func() {
@@ -447,7 +493,7 @@ func destructiveButton(label string, click func()) myui.Element {
 }
 
 func formField() s.Attr {
-	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.FontSize(13))
+	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.FontSize(13))
 }
 
 func clearSearch(query *myui.Signal[string], lang Lang) {
@@ -457,7 +503,7 @@ func clearSearch(query *myui.Signal[string], lang Lang) {
 }
 
 func (a *App) settingsSearchField(query *myui.Signal[string], label func() string, width s.Attr) {
-	myui.Row().Style(width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline)).Children(func() {
+	myui.Row().Style(width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder)).Children(func() {
 		glyph(icSearch, 14, colTextTertiary)
 		myui.TextInputBase(query).Placeholder(label).Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0), s.FontSize(13))
 		clearSearch(query, a.lang.Peek())

@@ -246,7 +246,23 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 	}
 	baseline := ringSample(tt.Image())
 
-	// Pointer open + Escape close must not paint a keyboard focus ring around the trigger.
+	// Pointer open + click outside must not leave a spurious focus ring on the trigger.
+	tt.ClickAt(trigRect.Center())
+	settleFrames(tt)
+	if !a.locationMenuOpen.Peek() {
+		t.Fatal("expected location menu open")
+	}
+	tt.ClickAt(myui.Point{X: 10, Y: 10})
+	tt.Advance(450 * time.Millisecond)
+	settleFrames(tt)
+	if a.locationMenuOpen.Peek() {
+		t.Fatal("expected outside click to close location menu")
+	}
+	if got := ringSample(tt.Image()); got != baseline {
+		t.Fatalf("pointer-opened location trigger painted spurious focus ring after outside click: got %v, baseline %v", got, baseline)
+	}
+
+	// Pointer open + keyboard Escape must restore a visible focus ring on the focused trigger (WCAG 2.4.7).
 	tt.ClickAt(trigRect.Center())
 	settleFrames(tt)
 	if !a.locationMenuOpen.Peek() {
@@ -255,8 +271,11 @@ func TestLocationTriggerSuppressesFocusRingAfterPointerOpen(t *testing.T) {
 	tt.Key(0, myui.KeyEscape)
 	tt.Advance(450 * time.Millisecond)
 	settleFrames(tt)
-	if got := ringSample(tt.Image()); got != baseline {
-		t.Fatalf("pointer-opened location trigger painted stuck focus ring: got %v, baseline %v", got, baseline)
+	if a.locationMenuOpen.Peek() {
+		t.Fatal("expected Escape to close location menu")
+	}
+	if got := ringSample(tt.Image()); got == baseline {
+		t.Fatalf("expected Escape dismissal of pointer-opened location trigger to restore visible focus ring, got %v", got)
 	}
 
 	// Move focus away (click background), focus via keyboard, open with Enter, close with Escape:

@@ -285,7 +285,7 @@ func (a *App) mobileSettingsContent() {
 		myui.Row().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Height(44),
 			s.Padding(0, 8, 0, 12), s.Radius(rheaRadiusField),
-			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 		).Children(func() {
 			glyph(icSearch, 16, colTextTertiary)
 			myui.TextInputBase(a.settingsSearch).
@@ -555,7 +555,7 @@ func (a *App) settingsActivitySection() {
 					sel := menuTriggerRow().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 						s.Width(160), s.Height(32), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.NoShrink(true),
-						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
 						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 					).Focusable().Role(myui.RoleButton).Label(actArchiveLabel[lang]).PopoverMenuButton(func(m *myui.Menu) {
 						curLang := a.lang.Peek()
@@ -602,7 +602,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 		barInk = s.RGBA(255, 255, 255, 0.16)
 		cardBg = s.Hex("#171717")
 	}
-	edge := colHairline
+	edge := colControlBorder
 	if selected {
 		edge = colPrimaryBg
 	}
@@ -925,7 +925,7 @@ func dangerActionBtn(label string, onClick func()) {
 	b := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.NoShrink(true),
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.Hover(s.Background(colDangerWash)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	b.Children(func() {
@@ -959,7 +959,7 @@ func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func())
 func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, s.Color) {
 	bg := colSurfaceRaised
 	fg := s.Palette.Text
-	border := colHairlineFirm
+	border := colControlBorder
 	hover := colRowHover
 	pressed := s.Pressed(s.Background(colBarPressed))
 	if primary {
@@ -985,8 +985,9 @@ func (a *App) hostDialogs() {
 		h := a.hostByIDPeek(id)
 		lang := a.lang.Peek()
 		closeDialog := func() { a.removingHostID.Set("") }
-		panel.Style(dialogSurface(380))
-		myui.Text(fmt.Sprintf([2]string{"移除主机“%s”？", "Remove host “%s”?"}[lang], h.Name)).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+		title := fmt.Sprintf([2]string{"移除主机“%s”？", "Remove host “%s”?"}[lang], h.Name)
+		styleDialogPanel(panel, 380, title)
+		dialogTitle(title)
 		myui.Text([2]string{"将清除此设备上该主机的连接信息和本地草稿。", "This clears the host’s connection details and local drafts on this device."}[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 		myui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
 			sizedActionBtn(a.strPeek().Cancel, 30, false, closeDialog)
@@ -1001,11 +1002,11 @@ func (a *App) hostDialogs() {
 	// 1. Add Remote Host modal dialog
 	myui.DialogBase(a.remoteAddFormOpen, func(backdrop, panel myui.Element) {
 		backdrop.Style(s.Background(colBackdrop), s.Padding(20))
-		panel.Style(dialogSurface(420))
+		styleDialogPanel(panel, 420, func() string { return a.str().AddRemoteHost })
 		myui.Dynamic(func() {
 			cp := a.str()
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				myui.Text(cp.AddRemoteHost).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+				dialogTitle(cp.AddRemoteHost)
 				iconBtn(icClose, cp.CloseHint, func() {
 					a.pairingErr.Set("")
 					a.remoteAddFormOpen.Set(false)
@@ -1017,11 +1018,11 @@ func (a *App) hostDialogs() {
 
 	// 2. Rename Host modal dialog
 	myui.DialogFor(a.renamingHostID, func(hostID string, panel myui.Element) {
-		panel.Style(dialogSurface(380))
+		styleDialogPanel(panel, 380, func() string { return a.str().RenameHost })
 		myui.Dynamic(func() {
 			cp := a.str()
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				myui.Text(cp.RenameHost).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+				dialogTitle(cp.RenameHost)
 				iconBtn(icClose, cp.CloseHint, a.cancelRenameHost)
 			})
 			myui.Column().Style(s.Gap(6)).Children(func() {
@@ -1041,9 +1042,9 @@ func (a *App) hostDialogs() {
 
 	// 3. Agent Configuration modal dialog (executable path, install fallback, per-model switches, custom models)
 	myui.DialogFor(a.configProviderID, func(rawProv string, panel myui.Element) {
-		panel.Style(dialogSurface(440))
 		prov := client.Provider(rawProv)
 		spec := providerSpecFor(prov)
+		styleDialogPanel(panel, 440, spec.name)
 
 		type headerKey struct {
 			lang      Lang
@@ -1078,7 +1079,7 @@ func (a *App) hostDialogs() {
 					).Children(func() {
 						agentMark(prov, 16)
 					})
-					myui.Text(spec.name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(1))
+					dialogTitle(spec.name).Style(s.MaxLines(1))
 					statusLbl := cp.ProviderNotInstalled
 					dotCol := colTextTertiary
 					if key.installed {
@@ -1262,7 +1263,7 @@ func (a *App) hostDialogs() {
 
 	// 4. Create Pairing Code modal dialog (device label -> generated shoal-pair code + Copy)
 	myui.DialogFor(a.pairingDialogHostID, func(hostID string, panel myui.Element) {
-		panel.Style(dialogSurface(420))
+		styleDialogPanel(panel, 420, func() string { return a.str().CreatePairingCode })
 		myui.Dynamic(func() {
 			cp := a.str()
 			code := a.sharingCode.Get()
@@ -1275,7 +1276,7 @@ func (a *App) hostDialogs() {
 			}
 
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				myui.Text(cp.CreatePairingCode).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+				dialogTitle(cp.CreatePairingCode)
 				iconBtn(icClose, cp.CloseHint, a.closePairingDialog)
 			})
 
@@ -1751,7 +1752,7 @@ func (a *App) settingsHostSwitcherPillOnSelect(onSelect func(hostID string)) {
 		pill := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Focusable().Role(myui.RoleButton).Label(name).
 			OnClick(func() { a.hostFilterOpen.Set(!a.hostFilterOpen.Peek()) })
@@ -2055,8 +2056,7 @@ func (a *App) settingsShortcutsSection() {
 		})
 
 		myui.Column().Style(groupCard()).Children(func() {
-			shortcutRow(splitFocusPaneCopy[lang], mod+" 1–9", true)
-			shortcutRow([2]string{"允许 / 拒绝待审批操作", "Approve / deny pending request"}[lang], "1 / 2", false)
+			shortcutRow(splitFocusPaneCopy[lang], mod+" 1–9", false)
 		})
 	})
 }
@@ -2231,13 +2231,13 @@ func settingsGroupRow(title, subtitle string, divider bool, trailing func()) {
 	})
 }
 
-// segmentedPillTrack draws Rhea's inset segmented control track.
+// segmentedPillTrack draws Rhea's inset segmented radio-group track.
 func segmentedPillTrack(children func()) {
-	segmentedTrack(false, children)
+	segmentedRadioTrack(false, children)
 }
 
 func segmentedPillChoice(label string, active bool, onClick func()) {
-	segmentedChoice(label, active, false, onClick)
+	segmentedRadioChoice(label, active, false, onClick)
 }
 
 func shortcutRow(title, keys string, divider bool) {

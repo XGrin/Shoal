@@ -227,50 +227,36 @@ func (a *App) View() {
 				a.focusSplitPaneByIndex(paneIdx)
 			})
 		}
-		// A registered window shortcut consumes the native text event even if
-		// its callback returns early. Let focused editors receive the key.
-		approveKey := func(key myui.Key) bool {
+		approveGlobal := func(allow bool) {
 			if a.inspectorOpen.Peek() {
 				if a.inspectorExpanded.Peek() {
 					if lane := a.visibleLane; lane != nil {
-						return lane.approvalKey(key)
+						lane.approveAction(allow)
 					}
-					return false
+					return
+				}
+				if lane := a.visibleLane; lane != nil && lane.lanePane.Valid() && myui.Untrack(lane.lanePane.FocusWithin) {
+					lane.approveAction(allow)
+					return
 				}
 				if !a.mainPane.Valid() || !myui.Untrack(a.mainPane.FocusWithin) {
-					return false
+					return
 				}
 			}
 			if modeMemo.Peek() == layoutMobile && !strings.HasPrefix(a.router.Path(), "/session/") {
-				return false
+				return
 			}
-			return a.focusedConversationPeek().approvalKey(key)
+			a.focusedConversationPeek().approveAction(allow)
 		}
-		root.OnKey(func(k myui.KeyEvent) bool {
-			return k.Mods == 0 && !k.Repeat && approveKey(k.Key)
+		a.bindShortcut(shortcutApproveAction, func() {
+			if !c.ShortcutRepeated() {
+				approveGlobal(true)
+			}
 		})
-		myui.Show(func() bool {
-			if root.FocusWithin() || a.settingsOpen.Get() || a.mobileSettings.Get() || a.mobileViewOptions.Get() || a.desktopViewOptions.Get() || a.mobileInspector.Get() ||
-				a.paletteOpen.Get() || a.remoteAddFormOpen.Get() || a.renamingHostID.Get() != "" ||
-				a.iconPickingProject.Get().WorkspaceID != "" || a.removingProject.Get().WorkspaceID != "" ||
-				a.pendingWebLink.Get() != (webLinkConfirm{}) ||
-				a.locationMenuOpen.Get() || a.modelMenuOpen.Get() || a.permMenuOpen.Get() {
-				return false
+		a.bindShortcut(shortcutDenyAction, func() {
+			if !c.ShortcutRepeated() {
+				approveGlobal(false)
 			}
-			if a.inspectorOpen.Get() {
-				if !a.inspectorExpanded.Get() {
-					return false
-				}
-				lane := a.activePanelLane()
-				return lane != nil && lane.pendingApproval() != nil &&
-					!lane.paletteOpen.Get() && !lane.locationMenuOpen.Get() && !lane.modelMenuOpen.Get() && !lane.permMenuOpen.Get()
-			}
-			focused := a.focusedConversation()
-			return focused != nil && focused.pendingApproval() != nil &&
-				!focused.paletteOpen.Get() && !focused.locationMenuOpen.Get() && !focused.modelMenuOpen.Get() && !focused.permMenuOpen.Get()
-		}, func() {
-			myui.Shortcut(0, myui.Key1, func() { approveKey(myui.Key1) })
-			myui.Shortcut(0, myui.Key2, func() { approveKey(myui.Key2) })
 		})
 
 		myui.Dynamic(func() {
@@ -356,7 +342,7 @@ func (a *App) setupToastViewport() {
 		if t.Action != "" {
 			t.ActionButton().Style(
 				s.Padding(4, 9), s.Radius(rheaRadiusControl),
-				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 				s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 			).Children(func() {
 				myui.Text(t.Action).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
@@ -465,7 +451,7 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 				isOpen := func() bool { return a.focusedConversation().find.open.Get() }
 				iconBtn(icSearch, func() string { return findTitleCopy[a.lang.Get()] }, func() {
 					a.focusedConversationPeek().openFindBar()
-				}).Style(s.When(isOpen, s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colHairlineFirm)))
+				}).Style(s.When(isOpen, s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colControlBorder)))
 			})
 			if mode == layoutDesktop {
 				myui.Show(func() bool { return !a.settingsOpen.Get() }, func() {
@@ -936,7 +922,7 @@ func (a *App) framedSurface(content func()) {
 
 func (a *App) mobileBackButton() {
 	mobileIconBtn(icChevLeft, func() string { return a.str().Back }, func() { a.router.Back() }).Style(
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.Shadow(colTabShadow),
 	)
 }
@@ -1005,7 +991,7 @@ func (a *App) mobileLayout() {
 
 					mobileIconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 						a.mobileInspector.Set(true)
-					}).Style(s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colTabShadow))
+					}).Style(s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder), s.Shadow(colTabShadow))
 				})
 				a.transcriptPane(layoutMobile)
 			})
@@ -1025,22 +1011,29 @@ func (a *App) watchConversationDraft() {
 	})
 }
 
-func (a *App) approvalKey(key myui.Key) bool {
-	if key != myui.Key1 && key != myui.Key2 || a.ctx.FocusTakesText() {
+func (a *App) localApprovalKey(k myui.KeyEvent) bool {
+	if k.Mods != 0 || k.Repeat || (k.Key != myui.Key1 && k.Key != myui.Key2) {
 		return false
 	}
+	if a.ctx != nil && a.ctx.FocusTakesText() {
+		return false
+	}
+	return a.approveAction(k.Key == myui.Key1)
+}
+
+func (a *App) approveAction(allow bool) bool {
 	shell := a.shellApp()
-	if shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileViewOptions.Peek() || shell.desktopViewOptions.Peek() || shell.mobileInspector.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" || shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" || a.chatTargetHostPeek().ConnState != client.ConnConnected {
+	if shell.shortcutBlockedByOverlay(shortcutBlockAllOverlays) || shell.mobileViewOptions.Peek() || a.chatTargetHostPeek().ConnState != client.ConnConnected {
 		return false
 	}
-	for _, pane := range []*App{shell, shell.visibleLane} {
+	for _, pane := range []*App{shell, shell.visibleLane, a} {
 		if pane != nil && (pane.paletteOpen.Peek() || pane.locationMenuOpen.Peek() || pane.modelMenuOpen.Peek() || pane.permMenuOpen.Peek()) {
 			return false
 		}
 	}
-	// The project trust question waits above the composer as an approval does, with the same keys.
+	// The project trust question waits above the composer as an approval does, with the same shortcuts.
 	if ask := a.projectTrustAsk.Peek(); ask != (projectTrustAsk{}) {
-		a.resolveProjectTrust(ask, key == myui.Key1)
+		a.resolveProjectTrust(ask, allow)
 		return true
 	}
 	row := a.pendingApprovalPeek()
@@ -1050,6 +1043,6 @@ func (a *App) approvalKey(key myui.Key) bool {
 	if a.approvalResolvingPeek(a.activeKey.Peek(), row.approval.ID) {
 		return false
 	}
-	a.resolveApproval(row.approval.ID, key == myui.Key1)
+	a.resolveApproval(row.approval.ID, allow)
 	return true
 }

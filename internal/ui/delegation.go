@@ -255,7 +255,7 @@ func (a *App) subagentExpandedDrawer(st *subagentDockState, mode layoutMode) {
 								return
 							}
 							toggleLabel := fmt.Sprintf("%s %d", cp.SubagentFinished, len(finished))
-							myui.ButtonBase().Label(toggleLabel).OnClick(func() {
+							myui.ButtonBase().Expanded(showFinished.Get).Label(toggleLabel).OnClick(func() {
 								showFinished.Update(func(v bool) bool { return !v })
 							}).Style(
 								s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(rheaRadiusControl),
@@ -540,7 +540,7 @@ func (a *App) renderDelegationGroup(group *delegationGroup, mode layoutMode) {
 		myui.Show(func() bool { return len(snap.Get().children) > 0 }, func() {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Height(delHeaderH), s.Cursor(s.CursorPointer),
-			).Focusable().Role(myui.RoleButton).Label(func() string { return snap.Get().headerText }).
+			).Focusable().Role(myui.RoleButton).Expanded(group.open.Get).Label(func() string { return snap.Get().headerText }).
 				OnHover(func(in bool) { headerHovered.Set(in) }).
 				OnClick(func() { group.open.Set(!group.open.Peek()) }).
 				Children(func() {

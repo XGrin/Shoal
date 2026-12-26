@@ -312,7 +312,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 								chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
 								return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
 							}, func(v, _ bool) { expanded.Set(v) })
-							addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+							addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
 							addBtn.Children(func() { glyph(icPlus, 16, s.Palette.Text) })
 							myui.Row().Style(s.Position(s.Absolute), s.Right(controlInset), s.Bottom(controlInset), s.When(mode == layoutMobile, s.MaxWidth(s.Percent(80))), s.Gap(6), s.Align(s.Center)).Children(func() {
 								if mode == layoutMobile && centered {
@@ -564,7 +564,7 @@ func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, c
 		btn := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 			s.Height(pickerDimension(26, 36)), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.NoShrink(true),
-			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 		).Focusable().Role(myui.RoleButton).Label(cp.OpenAgentSettings).
 			OnClick(func() { a.openAgentSettings(mode) })
@@ -625,13 +625,15 @@ func (a *App) approvalDock() {
 		ap := row.approval
 		cp := a.str()
 		disabled := a.chatTargetHost().ConnState != client.ConnConnected || a.approvalResolving(a.activeKey.Get(), ap.ID)
+		approveKeycaps := a.effectiveShortcutKeycaps(shortcutApproveAction)
+		denyKeycaps := a.effectiveShortcutKeycaps(shortcutDenyAction)
 
 		myui.Column().Style(
 			s.Width(s.Fill), s.Padding(13, 15), s.Radius(rheaRadiusPane), s.Gap(10),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
-		).Children(func() {
+		).OnKey(a.localApprovalKey).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MaxWidth(s.Fill)).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -668,10 +670,10 @@ func (a *App) approvalDock() {
 			})
 
 			myui.Column().Style(s.Gap(6)).Children(func() {
-				approvalChoiceRow(cp.ApproveYes, "1", true, disabled, func() {
+				approvalChoiceRow(cp.ApproveYes, approveKeycaps, true, disabled, func() {
 					a.resolveApproval(ap.ID, true)
 				})
-				approvalChoiceRow(cp.ApproveNo, "2", false, disabled, func() {
+				approvalChoiceRow(cp.ApproveNo, denyKeycaps, false, disabled, func() {
 					a.resolveApproval(ap.ID, false)
 				})
 			})
@@ -689,10 +691,10 @@ func riskBadge(cp copySet, risk client.ApprovalRisk) {
 
 func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick func()) myui.Element {
 	style := s.Of(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		s.Height(34), s.Padding(0, 12), s.Radius(rheaRadiusField),
 		s.Background(colSurfaceSubtle),
-		s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
 		s.Cursor(s.CursorPointer),
@@ -700,7 +702,7 @@ func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick fun
 	ink := s.Palette.Text
 	if primary {
 		style = s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 			s.Height(34), s.Padding(0, 12), s.Radius(rheaRadiusField),
 			s.Background(colPrimaryBg),
 			s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.84)),
@@ -711,7 +713,7 @@ func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick fun
 	}
 	r := myui.Row().Style(style).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick)
 	r.Children(func() {
-		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(ink))
+		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(ink), s.MinWidth(0), s.MaxLines(1))
 		rheaKbd(keycap, primary)
 	})
 	return r
@@ -767,7 +769,7 @@ func interruptedActionButton(label string, primary bool, onClick func()) myui.El
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Height(28), s.Padding(0, 11), s.Radius(rheaRadiusField),
 		s.Background(colComposerBg),
-		s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+		s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer),
 	)
@@ -1397,6 +1399,12 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 		}
 		return strings.Split(raw, ",")
 	}
+	levelsNow := func() []string {
+		if raw := effortLevelsSig.Get(); raw != "" {
+			return strings.Split(raw, ",")
+		}
+		return []string{"low", "medium", "high", "max"}
+	}
 	myui.Column().Style(
 		s.Width(s.Fill), s.Padding(10, 14, 12, 14), s.Gap(8), s.NoShrink(true),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
@@ -1405,8 +1413,7 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 			myui.Column().Style(s.Gap(1)).Children(func() {
 				myui.Text(func() string { return a.str().ReasoningEffort }).Style(s.FontSize(11), s.TextColor(colTextTertiary))
 				myui.Text(func() string {
-					levels := strings.Split(effortLevelsSig.Get(), ",")
-					return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
+					return formatEffortName(effortValueAt(levelsNow(), float64(effortIdx.Get())))
 				}).Style(s.FontSize(13.5), s.FontWeight(s.Semibold))
 			})
 			glyph(icBolt, 14, colTextTertiary)
@@ -1467,6 +1474,10 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 
 		slider = myui.Box().
 			Focusable().Role(myui.RoleSlider).Label("Reasoning effort slider").
+			Step(1).
+			Value(func() string {
+				return formatEffortName(effortValueAt(levelsNow(), float64(effortIdx.Get())))
+			}).
 			OnPointer(func(ev myui.PointerEvent) {
 				levels := getLevels()
 				maxIdx := max(len(levels)-1, 1)
@@ -1533,10 +1544,12 @@ func (a *App) reasoningEffortSection(effortSig *myui.Signal[float64], effortIdx 
 				s.Cursor(s.CursorPointer),
 			)
 
-		// Sync visual state when effort or model levels change externally.
+		// Sync visual and accessible slider state when effort or model levels change.
 		myui.Effect(func() {
-			_ = effortLevelsSig.Get()
+			levels := levelsNow()
 			ext := effortIdx.Get()
+			maxIdx := max(len(levels)-1, 1)
+			slider.Range(0, float64(maxIdx), float64(ext))
 			if !holding && ext != level {
 				t := nowTime()
 				from, _ = thumbAt(t)
