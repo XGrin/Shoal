@@ -790,13 +790,6 @@ func (p *workspacePanel) refreshGitAfterFileSave() {
 	}
 }
 
-func saveShortcutLabel() string {
-	if myui.Cmd == myui.Super {
-		return "⌘S"
-	}
-	return "Ctrl+S"
-}
-
 type fileEditorBodyKey struct {
 	path    string
 	loading bool
@@ -1506,7 +1499,10 @@ func (p *workspacePanel) renderFileSubToolbar(
 		}
 		loadFileTab(tab, tab.position.Peek())
 	})
-	saveTip := p.tr("保存 ("+saveShortcutLabel()+")", "Save ("+saveShortcutLabel()+")")
+	saveTip := func() string {
+		keycaps := p.effectiveShortcutKeycaps(shortcutSaveFile)
+		return p.tr("保存 ("+keycaps+")", "Save ("+keycaps+")")
+	}
 
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),

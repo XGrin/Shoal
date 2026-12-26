@@ -1143,7 +1143,9 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 		t.Fatalf("expected AutoStartOnLaunch toggled to false, got %+v", engPrefs)
 	}
 
-	// 3. Open in-app Project Picker via Cmd+Shift+N, select local host, verify directory browser renders.
+	// 3. Leave Settings and open in-app Project Picker via Cmd+Shift+N, select local host, verify directory browser renders.
+	app.leaveSettings()
+	tt.Frame()
 	tt.Key(myui.Cmd|myui.Shift, myui.KeyN)
 	tt.Frame()
 	if !app.paletteOpen.Peek() || app.paletteMode.Peek() != 1 {

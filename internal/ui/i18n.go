@@ -55,7 +55,6 @@ type copySet struct {
 	Reconnect                string
 	CachedBanner             string
 	OfflineComposerTip       string
-	EmptySessionBody         string
 	ComposerHint             string
 	ComposerHintShort        string
 	Send                     string
@@ -317,7 +316,6 @@ var copyZH = copySet{
 	Reconnect:                "重新连接",
 	CachedBanner:             "显示缓存快照 · 写入与审批已暂停，草稿已保留",
 	OfflineComposerTip:       "主机未连接，草稿已保存在本机。",
-	EmptySessionBody:         "选择模型与权限策略，按 Cmd/Ctrl+Enter 发送。",
 	ComposerHint:             "随便问…",
 	ComposerHintShort:        "发消息…",
 	Send:                     "发送",
@@ -579,7 +577,6 @@ var copyEN = copySet{
 	Reconnect:                "Reconnect",
 	CachedBanner:             "Cached snapshot · Writes & approvals paused, drafts preserved",
 	OfflineComposerTip:       "Host disconnected — draft preserved locally.",
-	EmptySessionBody:         "Choose a model and access mode, then press Cmd/Ctrl+Enter.",
 	ComposerHint:             "Do anything…",
 	ComposerHintShort:        "Message",
 	Send:                     "Send",

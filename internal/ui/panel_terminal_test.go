@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"runtime"
 	"slices"
