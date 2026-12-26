@@ -532,12 +532,59 @@ func (a *App) attachFindHighlight(el myui.Element, rowID string) {
 	})
 }
 
+func (a *App) findStatusText() string {
+	return formatFindStatus(
+		a.find.query.Get(),
+		a.find.matches.Get(),
+		a.find.current.Get(),
+		a.find.indexing.Get(),
+		a.lang.Get(),
+	)
+}
+
+func (a *App) findStatusTextPeek() string {
+	return formatFindStatus(
+		a.find.query.Peek(),
+		a.find.matches.Peek(),
+		a.find.current.Peek(),
+		a.find.indexing.Peek(),
+		a.lang.Peek(),
+	)
+}
+
+func formatFindStatus(rawQuery string, matches []string, current int, indexing bool, lang Lang) string {
+	q := normalizeFindQuery(rawQuery)
+	if q == "" {
+		return ""
+	}
+	if !isFindQueryActive(q) {
+		return findMinCharsCopy[lang]
+	}
+	if len(matches) == 0 {
+		if indexing {
+			return ""
+		}
+		return findNoMatchesCopy[lang]
+	}
+	if current < 0 || current >= len(matches) {
+		current = 0
+	}
+	return fmt.Sprintf("%d / %d", current+1, len(matches))
+}
+
 func (a *App) findBarView(mode layoutMode) {
 	if mode == layoutMobile {
 		return
 	}
 	myui.Show(a.find.open.Get, func() {
 		ctx := myui.Current()
+		if a.find.indexing.Peek() {
+			ctx.Announce(findIndexingCopy[a.lang.Peek()])
+		}
+		if status := a.findStatusTextPeek(); status != "" {
+			ctx.Announce(status)
+		}
+
 		watchReady := false
 		myui.Watch(a.find.query.Get, func(_, _ string) {
 			if !watchReady {
@@ -545,6 +592,16 @@ func (a *App) findBarView(mode layoutMode) {
 				return
 			}
 			a.recomputeFindMatches(true)
+		})
+		indexingWatchReady := false
+		myui.Watch(a.find.indexing.Get, func(indexing, prev bool) {
+			if !indexingWatchReady {
+				indexingWatchReady = true
+				return
+			}
+			if indexing && !prev {
+				ctx.Announce(findIndexingCopy[a.lang.Peek()])
+			}
 		})
 
 		var composingJustEnded bool
@@ -647,42 +704,19 @@ func (a *App) findBarView(mode layoutMode) {
 						}
 					})
 
-					// Match count, no-match label, or short-query hint
-					myui.Show(func() bool {
-						q := normalizeFindQuery(a.find.query.Get())
-						if q == "" {
-							return false
-						}
-						if !isFindQueryActive(q) {
-							return true
-						}
-						return len(a.find.matches.Get()) > 0 || !a.find.indexing.Get()
-					}, func() {
-						myui.Text(func() string {
-							q := normalizeFindQuery(a.find.query.Get())
-							if !isFindQueryActive(q) {
-								return findMinCharsCopy[a.lang.Get()]
+					// Match count, no-match label, or short-query hint. Keep the RoleStatus
+					// node mounted while the find bar is open so MyGo liveRegions politely
+					// announces subsequent text updates without stealing focus.
+					myui.Text(a.findStatusText).Role(myui.RoleStatus).Style(
+						s.FontSize(11.5), s.NoWrap(true), s.NoShrink(true),
+						s.TextColor(colTextSecondary),
+						s.Dynamic(func() s.Attr {
+							if a.findStatusText() == "" {
+								return s.Padding(0, 0)
 							}
-							matches := a.find.matches.Get()
-							if len(matches) == 0 {
-								return findNoMatchesCopy[a.lang.Get()]
-							}
-							cur := a.find.current.Get()
-							if cur < 0 || cur >= len(matches) {
-								cur = 0
-							}
-							return fmt.Sprintf("%d / %d", cur+1, len(matches))
-						}).Style(
-							s.FontSize(11.5), s.NoWrap(true), s.NoShrink(true),
-							s.Padding(0, 4),
-							s.Dynamic(func() s.Attr {
-								if len(a.find.matches.Get()) == 0 {
-									return s.TextColor(colTextTertiary)
-								}
-								return s.TextColor(colTextSecondary)
-							}),
-						)
-					})
+							return s.Padding(0, 4)
+						}),
+					)
 
 					// Hairline separator between status and action buttons
 					myui.Box().Style(
@@ -720,7 +754,7 @@ func (a *App) findBarView(mode layoutMode) {
 						s.Background(colSurfaceSubtle),
 					).Children(func() {
 						myui.Spinner().Style(s.Width(11), s.Height(11), s.NoShrink(true))
-						myui.Text(func() string { return findIndexingCopy[a.lang.Get()] }).Style(
+						myui.Text(func() string { return findIndexingCopy[a.lang.Get()] }).Role(myui.RoleStatus).Style(
 							s.FontSize(11), s.TextColor(colTextSecondary),
 							s.MinWidth(0), s.Shrink(1),
 						)

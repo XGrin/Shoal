@@ -156,6 +156,6 @@ var (
 	colSpinner       = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
 	colSpinnerPulse  = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
 	colUnreadDot     = colSpinner
-	colFindMatchBg   = s.LightDark(s.RGBA(250, 204, 21, 0.34), s.RGBA(250, 204, 21, 0.24))
-	colFindCurrentBg = s.LightDark(s.RGBA(245, 158, 11, 0.50), s.RGBA(251, 146, 60, 0.50))
+	colFindMatchBg   = s.LightDark(s.Hex("#ac8400"), s.Hex("#8e6d00"))
+	colFindCurrentBg = s.LightDark(s.Hex("#d46a00"), s.Hex("#b85400"))
 )

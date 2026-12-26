@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -1114,5 +1116,251 @@ func TestFindBarInlineLoadEarlier(t *testing.T) {
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestFindBarScreenReaderAnnouncements(t *testing.T) {
+	t.Run("match counts stepping no-matches and reopen", func(t *testing.T) {
+		app, _, _, _ := seedFindConversation(t, LangZH)
+		tt := newUITester(t, app.View, 1200, 760)
+		defer tt.Close()
+		tt.UseScreenReader()
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		// Open find bar and wait for initial indexing to finish; empty query produces no match count announcement.
+		tt.Key(myui.Cmd, myui.KeyF)
+		waitForUI(t, tt, 2*time.Second, "find bar opened and indexed", func() bool {
+			return app.find.open.Peek() && !app.find.indexing.Peek() && app.find.inputEl != nil && app.find.inputEl.Focused()
+		})
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		// Typing a matching query politely announces "1 / 3" via RoleStatus without stealing focus.
+		tt.Type("超时")
+		waitForUI(t, tt, 2*time.Second, "match count 1 / 3", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3")
+			return ok
+		})
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Contains(got, "1 / 3") {
+			t.Fatalf("expected polite announcement %q after typing query, got %v", "1 / 3", got)
+		}
+		if app.find.inputEl == nil || !app.find.inputEl.Focused() {
+			t.Fatal("expected focus to remain on find input after status announcement")
+		}
+		// Subsequent idle frames must not repeat the same status announcement.
+		settleFrames(tt)
+		if got := tt.Announcements(); len(got) != 0 {
+			t.Fatalf("expected no duplicate announcements on idle frames, got %v", got)
+		}
+
+		// Stepping forward and backward announces each new match index once.
+		tt.Key(0, myui.KeyEnter)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, "2 / 3"); !ok {
+			t.Fatal("expected RoleStatus node with name '2 / 3'")
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{"2 / 3"}) {
+			t.Fatalf("expected single announcement [\"2 / 3\"] after Enter, got %v", got)
+		}
+
+		tt.Key(myui.Shift, myui.KeyEnter)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3"); !ok {
+			t.Fatal("expected RoleStatus node with name '1 / 3'")
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{"1 / 3"}) {
+			t.Fatalf("expected single announcement [\"1 / 3\"] after Shift+Enter, got %v", got)
+		}
+
+		// No-match state announces in ZH and EN via RoleStatus.
+		app.find.query.Set("不存在的词")
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findNoMatchesCopy[LangZH]); !ok {
+			t.Fatalf("expected RoleStatus node with name %q", findNoMatchesCopy[LangZH])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findNoMatchesCopy[LangZH]}) {
+			t.Fatalf("expected single ZH no-match announcement, got %v", got)
+		}
+
+		app.lang.Set(LangEN)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findNoMatchesCopy[LangEN]); !ok {
+			t.Fatalf("expected RoleStatus node with name %q", findNoMatchesCopy[LangEN])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findNoMatchesCopy[LangEN]}) {
+			t.Fatalf("expected single EN no-match announcement, got %v", got)
+		}
+
+		// Closing and reopening with a preserved query announces the restored status once on mount.
+		app.find.query.Set("超时")
+		settleFrames(tt)
+		_ = tt.Announcements()
+		app.closeFindBar(true)
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		tt.Key(myui.Cmd, myui.KeyF)
+		waitForUI(t, tt, 2*time.Second, "find bar reopened with preserved query", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3")
+			return app.find.open.Peek() && ok
+		})
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Equal(got, []string{"1 / 3"}) {
+			t.Fatalf("expected single mount-time announcement [\"1 / 3\"] on reopen, got %v", got)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked signal reads: %v", u)
+		}
+	})
+
+	t.Run("background indexing notice", func(t *testing.T) {
+		app, _, _, _ := seedFindConversation(t, LangZH)
+		release := make(chan struct{})
+		started := make(chan struct{}, 1)
+		app.find.beforeIndexBatch = func() {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+
+		tt := newUITester(t, app.View, 1100, 720)
+		defer tt.Close()
+		tt.UseScreenReader()
+		settleFrames(tt)
+		_ = tt.Announcements()
+
+		tt.Key(myui.Cmd, myui.KeyF)
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("background indexing goroutine did not start")
+		}
+		settleFrames(tt)
+
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findIndexingCopy[LangZH]); !ok {
+			t.Fatalf("expected RoleStatus node for ZH indexing notice %q", findIndexingCopy[LangZH])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findIndexingCopy[LangZH]}) {
+			t.Fatalf("expected single ZH indexing announcement on open, got %v", got)
+		}
+
+		// Switching locale while indexing updates RoleStatus and announces EN copy.
+		app.lang.Set(LangEN)
+		settleFrames(tt)
+		if _, ok := tt.AccessByRole(myui.RoleStatus, findIndexingCopy[LangEN]); !ok {
+			t.Fatalf("expected RoleStatus node for EN indexing notice %q", findIndexingCopy[LangEN])
+		}
+		if got := tt.Announcements(); !slices.Equal(got, []string{findIndexingCopy[LangEN]}) {
+			t.Fatalf("expected single EN indexing announcement after locale switch, got %v", got)
+		}
+
+		// Typing a query while indexing stays silent until indexing finishes and populates matches.
+		app.find.query.Set("超时")
+		settleFrames(tt)
+		if got := tt.Announcements(); len(got) != 0 {
+			t.Fatalf("expected no match-count announcement while indexing has 0 matches yet, got %v", got)
+		}
+
+		close(release)
+		waitForUI(t, tt, 2*time.Second, "indexing finishes and populates 1 / 3", func() bool {
+			_, ok := tt.AccessByRole(myui.RoleStatus, "1 / 3")
+			return !app.find.indexing.Peek() && ok
+		})
+		settleFrames(tt)
+		if got := tt.Announcements(); !slices.Equal(got, []string{"1 / 3"}) {
+			t.Fatalf("expected single match-count announcement [\"1 / 3\"] after indexing completes, got %v", got)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked signal reads: %v", u)
+		}
+	})
+}
+
+func wcagRelativeLuminance(c s.Color) float64 {
+	linearize := func(v uint8) float64 {
+		f := float64(v) / 255.0
+		if f <= 0.04045 {
+			return f / 12.92
+		}
+		return math.Pow((f+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linearize(c.R) + 0.7152*linearize(c.G) + 0.0722*linearize(c.B)
+}
+
+func wcagContrastRatio(a, b s.Color) float64 {
+	l1 := wcagRelativeLuminance(a)
+	l2 := wcagRelativeLuminance(b)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+func resolveThemeColor(t *testing.T, c s.Color, dark bool) s.Color {
+	t.Helper()
+	lightCol, darkCol, ok := c.Pair()
+	if !ok {
+		return c
+	}
+	if dark {
+		return darkCol
+	}
+	return lightCol
+}
+
+func TestFindBarHighlightAndStatusContrast(t *testing.T) {
+	lightText := LightTheme().Text
+	darkText := DarkTheme().Text
+
+	for _, tc := range []struct {
+		name string
+		dark bool
+		text s.Color
+	}{
+		{name: "light", dark: false, text: lightText},
+		{name: "dark", dark: true, text: darkText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canvas := resolveThemeColor(t, colCanvasBg, tc.dark)
+			subtle := resolveThemeColor(t, colSurfaceSubtle, tc.dark)
+			raised := resolveThemeColor(t, colSurfaceRaised, tc.dark)
+			secText := resolveThemeColor(t, colTextSecondary, tc.dark)
+
+			// WCAG 2.2 SC 1.4.3: find bar status text (match count, no-match, short-query hint) >= 4.5:1 on colSurfaceRaised.
+			if ratio := wcagContrastRatio(secText.Over(raised), raised); ratio < 4.5 {
+				t.Errorf("colTextSecondary on colSurfaceRaised contrast = %.2f:1, want >= 4.5:1", ratio)
+			}
+
+			// WCAG 2.2 SC 1.4.11 (>= 3:1 against surfaces) and SC 1.4.3 (>= 4.5:1 against text) for both highlight tokens.
+			for _, hl := range []struct {
+				name  string
+				color s.Color
+			}{
+				{name: "colFindMatchBg", color: colFindMatchBg},
+				{name: "colFindCurrentBg", color: colFindCurrentBg},
+			} {
+				raw := resolveThemeColor(t, hl.color, tc.dark)
+				onCanvas := raw.Over(canvas)
+				onSubtle := raw.Over(subtle)
+				if ratio := wcagContrastRatio(onCanvas, canvas); ratio < 3.0 {
+					t.Errorf("%s on colCanvasBg contrast = %.2f:1, want >= 3.0:1", hl.name, ratio)
+				}
+				if ratio := wcagContrastRatio(onSubtle, subtle); ratio < 3.0 {
+					t.Errorf("%s on colSurfaceSubtle contrast = %.2f:1, want >= 3.0:1", hl.name, ratio)
+				}
+				if ratio := wcagContrastRatio(tc.text, onCanvas); ratio < 4.5 {
+					t.Errorf("text on %s (canvas) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
+				}
+				if ratio := wcagContrastRatio(tc.text, onSubtle); ratio < 4.5 {
+					t.Errorf("text on %s (subtle) contrast = %.2f:1, want >= 4.5:1", hl.name, ratio)
+				}
+			}
+		})
 	}
 }
