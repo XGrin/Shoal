@@ -473,9 +473,6 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 				p.App.visibleLane = nil
 			}
 		})
-		pane.OnKey(func(k myui.KeyEvent) bool {
-			return k.Mods == 0 && !k.Repeat && a.approvalKey(k.Key)
-		})
 		pane.Children(func() { a.transcriptPane(layoutDesktop) })
 		a.paletteOverlay()
 	})

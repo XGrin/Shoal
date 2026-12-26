@@ -2055,8 +2055,7 @@ func (a *App) settingsShortcutsSection() {
 		})
 
 		myui.Column().Style(groupCard()).Children(func() {
-			shortcutRow(splitFocusPaneCopy[lang], mod+" 1–9", true)
-			shortcutRow([2]string{"允许 / 拒绝待审批操作", "Approve / deny pending request"}[lang], "1 / 2", false)
+			shortcutRow(splitFocusPaneCopy[lang], mod+" 1–9", false)
 		})
 	})
 }

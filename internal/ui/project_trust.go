@@ -167,6 +167,8 @@ func (a *App) projectTrustDock() {
 		}
 		lang := a.lang.Get()
 		offline := hostByID(a.hosts.Get(), ask.HostID).ConnState != client.ConnConnected
+		approveKeycaps := a.effectiveShortcutKeycaps(shortcutApproveAction)
+		denyKeycaps := a.effectiveShortcutKeycaps(shortcutDenyAction)
 		// Escape puts the question away; the draft stays and asking again brings it back.
 		myui.Shortcut(0, myui.KeyEscape, func() { a.projectTrustAsk.Set(projectTrustAsk{}) })
 		myui.Column().Style(
@@ -174,7 +176,7 @@ func (a *App) projectTrustDock() {
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
-		).Children(func() {
+		).OnKey(a.localApprovalKey).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MaxWidth(s.Fill)).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -205,8 +207,8 @@ func (a *App) projectTrustDock() {
 
 			myui.Column().Style(s.Gap(6)).Children(func() {
 				// Focused as it appears, so the keys answer and the composer stops typing.
-				approvalChoiceRow(trustAndSend[lang], "1", true, offline, func() { a.resolveProjectTrust(ask, true) }).AutoFocus()
-				approvalChoiceRow(trustSendWithout[lang], "2", false, offline, func() { a.resolveProjectTrust(ask, false) })
+				approvalChoiceRow(trustAndSend[lang], approveKeycaps, true, offline, func() { a.resolveProjectTrust(ask, true) }).AutoFocus()
+				approvalChoiceRow(trustSendWithout[lang], denyKeycaps, false, offline, func() { a.resolveProjectTrust(ask, false) })
 			})
 		})
 	})

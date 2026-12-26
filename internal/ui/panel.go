@@ -394,30 +394,6 @@ func (a *App) migrateDraftPanelSession(hostID, wsID, dir string, key client.Sess
 	delete(a.panelSessions, from)
 }
 
-func (a *App) activePanelLane() *App {
-	if !a.inspectorOpen.Get() || a.panelSessions == nil {
-		return nil
-	}
-	ss := a.focusedConversation().activeSess.Get()
-	if ss.ID == "" {
-		return nil
-	}
-	st := a.panelSessions["sess|"+ss.HostID+"|"+ss.ID]
-	if st == nil {
-		return nil
-	}
-	activeID := st.activeTabID.Get()
-	if activeID == "" {
-		return nil
-	}
-	for _, tab := range st.tabs.Get() {
-		if tab.id == activeID && tab.kind == tabSideChat && tab.conversation != nil && tab.conversation.lane != nil && tab.conversation.lane.ready.Get() {
-			return tab.conversation
-		}
-	}
-	return nil
-}
-
 func (a *App) pruneSessionFromPanels(key client.SessionKey) {
 	if a.panelSessions == nil || key.HostID == "" || key.SessionID == "" {
 		return
