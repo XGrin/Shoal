@@ -911,7 +911,7 @@ func (p *workspacePanel) filesView() {
 					fs.syncActiveMirrors()
 				}
 				p.refreshGitAfterFileSave()
-				if force {
+				if force && onSaved == nil {
 					p.notifyToast(p.tr("已保存并保留当前编辑", "Saved and kept your edits"), "info")
 				}
 				if onSaved != nil && !tab.isDirtyPeek() {

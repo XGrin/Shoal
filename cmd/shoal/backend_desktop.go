@@ -67,7 +67,61 @@ func registerBackendFlags() backendFlags {
 	}
 }
 
-func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **mygo.Window, pendingAlwaysOnTop *bool, getApp func() *shoalui.App) {
+type quitGuardApp interface {
+	ShouldConfirmQuit() bool
+	UnsavedFileCount() int
+	ActiveRunningCount() int
+	CurrentLang() shoalui.Lang
+}
+
+type desktopQuitGuard struct {
+	mu        sync.Mutex
+	confirmed bool
+	prompt    func(parent *mygo.Window, title, msg, detail string, buttons []string) bool
+}
+
+func (g *desktopQuitGuard) handleBeforeQuit(app quitGuardApp, parent *mygo.Window, sessionEnding bool) bool {
+	if sessionEnding {
+		g.mu.Lock()
+		g.confirmed = true
+		g.mu.Unlock()
+		return false
+	}
+	return g.confirmOrPrevent(app, parent)
+}
+
+func (g *desktopQuitGuard) handleWindowClose(app quitGuardApp, win *mygo.Window) bool {
+	return g.confirmOrPrevent(app, win)
+}
+
+func (g *desktopQuitGuard) reset() {
+	g.mu.Lock()
+	g.confirmed = false
+	g.mu.Unlock()
+}
+
+func (g *desktopQuitGuard) confirmOrPrevent(app quitGuardApp, parent *mygo.Window) bool {
+	g.mu.Lock()
+	alreadyConfirmed := g.confirmed
+	g.mu.Unlock()
+	if alreadyConfirmed || app == nil {
+		return false
+	}
+	unsaved := app.UnsavedFileCount()
+	if !app.ShouldConfirmQuit() && unsaved == 0 {
+		return false
+	}
+	title, msg, detail, buttons := quitConfirmPrompt(app.CurrentLang(), app.ActiveRunningCount(), unsaved)
+	if !g.prompt(parent, title, msg, detail, buttons) {
+		return true
+	}
+	g.mu.Lock()
+	g.confirmed = true
+	g.mu.Unlock()
+	return false
+}
+
+func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **mygo.Window, pendingAlwaysOnTop *bool, getApp func() *shoalui.App) func(*mygo.Window) {
 	opts.SetAlwaysOnTop = func(on bool) {
 		winMu.Lock()
 		*pendingAlwaysOnTop = on
@@ -77,35 +131,47 @@ func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **
 			w.SetAlwaysOnTop(on)
 		}
 	}
+	guard := &desktopQuitGuard{
+		prompt: func(parent *mygo.Window, title, msg, detail string, buttons []string) bool {
+			res, err := mygo.Dialog.Message(mygo.MessageOptions{
+				Parent:        parent,
+				Title:         title,
+				Message:       msg,
+				Detail:        detail,
+				Buttons:       buttons,
+				DefaultButton: 1,
+				CancelButton:  1,
+			})
+			return err == nil && res.Button == 0
+		},
+	}
+	mygo.App.OnQuitCanceled(guard.reset)
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if e.SessionEnding {
-			return
+		var app quitGuardApp
+		if a := getApp(); a != nil {
+			app = a
 		}
-		app := getApp()
-		if app == nil {
-			return
-		}
-		unsaved := app.UnsavedFileCount()
-		if !app.ShouldConfirmQuit() && unsaved == 0 {
-			return
-		}
-		title, msg, detail, buttons := quitConfirmPrompt(app.CurrentLang(), app.ActiveRunningCount(), unsaved)
 		winMu.Lock()
 		parent := *mainWin
 		winMu.Unlock()
-		res, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent:        parent,
-			Title:         title,
-			Message:       msg,
-			Detail:        detail,
-			Buttons:       buttons,
-			DefaultButton: 1,
-			CancelButton:  1,
-		})
-		if err != nil || res.Button != 0 {
+		if guard.handleBeforeQuit(app, parent, e.SessionEnding) {
 			e.PreventDefault()
 		}
 	})
+	return func(w *mygo.Window) {
+		if w == nil {
+			return
+		}
+		w.OnClose(func(e *mygo.CloseEvent) {
+			var app quitGuardApp
+			if a := getApp(); a != nil {
+				app = a
+			}
+			if guard.handleWindowClose(app, e.Window) {
+				e.PreventDefault()
+			}
+		})
+	}
 }
 
 func quitConfirmPrompt(lang shoalui.Lang, running, unsaved int) (title, msg, detail string, buttons []string) {

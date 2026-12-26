@@ -868,6 +868,25 @@ func TestFilesPanelRevertConfirmCancelAndConfirm(t *testing.T) {
 		t.Fatalf("confirming revert did not reset buffer: dirty=%v content=%q", tab.isDirtyPeek(), tab.preview.Buffer.String())
 	}
 
+	// Disk conflict scenario: revert confirmation warns that the disk version will be loaded,
+	// and confirming reloads the external disk content.
+	editFileTabText(tab, "// conflicted local edit\n")
+	ec.setDiskFile("note.go", "package note\n\n// external disk version\nfunc N() {}\n")
+	tab.diskConflict.Set(true)
+	settleFrames(tt)
+
+	click("撤销改动")
+	waitForUI(t, tt, 2*time.Second, "conflict revert dialog copy shown", func() bool {
+		return fs.revertConfirmOpen.Peek() &&
+			tt.HasText("将放弃你的修改并载入磁盘上的版本，并清空撤销历史。此操作无法撤销。")
+	})
+	click("撤销")
+	waitForUI(t, tt, 2*time.Second, "conflict revert reloads disk version", func() bool {
+		return !tab.isDirtyPeek() &&
+			!tab.diskConflict.Peek() &&
+			strings.Contains(tab.preview.Buffer.String(), "// external disk version")
+	})
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads: %v", u)
 	}
@@ -916,6 +935,10 @@ func TestFilesPanelDiskConflictCloseConfirmOverwriteSave(t *testing.T) {
 	waitForUI(t, tt, 2*time.Second, "conflict.go force-saved and closed", func() bool {
 		return fs.tabByPath("conflict.go") == nil && strings.Contains(ec.diskContent("conflict.go"), "// local edit")
 	})
+	settleFrames(tt)
+	if tt.HasText("已保存并保留当前编辑") {
+		t.Fatalf("closing tab via overwrite save must not show conflict-banner toast; texts=%v", tt.Texts())
+	}
 	writes := ec.writes()
 	if len(writes) != 1 || !writes[0].Force {
 		t.Fatalf("expected single force write RPC, got %+v", writes)
@@ -942,6 +965,10 @@ func TestFilesPanelDiskConflictCloseConfirmOverwriteSave(t *testing.T) {
 	waitForUI(t, tt, 2*time.Second, "EN conflict.go force-saved and closed", func() bool {
 		return fs.tabByPath("conflict.go") == nil && strings.Contains(ec.diskContent("conflict.go"), "// en edit")
 	})
+	settleFrames(tt)
+	if tt.HasText("Saved and kept your edits") {
+		t.Fatalf("closing tab via EN overwrite save must not show conflict-banner toast; texts=%v", tt.Texts())
+	}
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads: %v", u)

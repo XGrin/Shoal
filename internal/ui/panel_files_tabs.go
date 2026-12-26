@@ -346,10 +346,15 @@ func (p *workspacePanel) renderFileDialogs(
 	// Revert changes confirmation dialog (native modal, never resets buffer without confirmation).
 	myui.Dialog(fs.revertConfirmOpen, func(panel myui.Element) {
 		rel := fs.revertConfirmPath.Peek()
+		tab := fs.tabByPath(rel)
 		name := path.Base(rel)
+		conflict := tab != nil && tab.diskConflict.Peek()
 		panel.Style(dialogSurface(380)).Children(func() {
 			title := fmt.Sprintf(p.tr("撤销对“%s”的改动？", "Revert changes to \"%s\"?"), name)
 			body := p.tr("文件将恢复到上次保存的内容，并清空撤销历史。此操作无法撤销。", "The file will be restored to its last saved content and undo history will be cleared. This cannot be undone.")
+			if conflict {
+				body = p.tr("将放弃你的修改并载入磁盘上的版本，并清空撤销历史。此操作无法撤销。", "Your edits will be discarded and the version on disk will be loaded, clearing undo history. This cannot be undone.")
+			}
 			myui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 			myui.Row().Style(
