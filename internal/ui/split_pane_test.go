@@ -1696,6 +1696,21 @@ func TestSplitPaneSplitterRangeSemanticsHomeEndAndHeadings(t *testing.T) {
 
 	tt.Click(splitResizeHorizLabel[LangEN])
 	settleFrames(tt)
+	tt.Key(0, myui.KeyRight)
+	settleFrames(tt)
+	hAfterRight, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeHorizLabel[LangEN])
+	if want := hInfo.Now + hInfo.Step; hAfterRight.Now != want || hAfterRight.Value != fmt.Sprintf("%.0f%%", want) {
+		t.Fatalf("horizontal splitter after KeyRight: now=%v value=%q, want %v / %q (step=%v)",
+			hAfterRight.Now, hAfterRight.Value, want, fmt.Sprintf("%.0f%%", want), hInfo.Step)
+	}
+	tt.Key(0, myui.KeyLeft)
+	settleFrames(tt)
+	hAfterLeft, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeHorizLabel[LangEN])
+	if hAfterLeft.Now != hInfo.Now || hAfterLeft.Value != hInfo.Value {
+		t.Fatalf("horizontal splitter after KeyLeft: now=%v value=%q, want %v / %q",
+			hAfterLeft.Now, hAfterLeft.Value, hInfo.Now, hInfo.Value)
+	}
+
 	tt.Key(0, myui.KeyHome)
 	settleFrames(tt)
 	homeRatio := hRatioSig.Peek()
@@ -1741,6 +1756,21 @@ func TestSplitPaneSplitterRangeSemanticsHomeEndAndHeadings(t *testing.T) {
 	}
 	tt.Click(splitResizeVertLabel[LangEN])
 	settleFrames(tt)
+	tt.Key(0, myui.KeyDown)
+	settleFrames(tt)
+	vAfterDown, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeVertLabel[LangEN])
+	if want := vInfo.Now + vInfo.Step; vAfterDown.Now != want || vAfterDown.Value != fmt.Sprintf("%.0f%%", want) {
+		t.Fatalf("vertical splitter after KeyDown: now=%v value=%q, want %v / %q (step=%v)",
+			vAfterDown.Now, vAfterDown.Value, want, fmt.Sprintf("%.0f%%", want), vInfo.Step)
+	}
+	tt.Key(0, myui.KeyUp)
+	settleFrames(tt)
+	vAfterUp, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeVertLabel[LangEN])
+	if vAfterUp.Now != vInfo.Now || vAfterUp.Value != vInfo.Value {
+		t.Fatalf("vertical splitter after KeyUp: now=%v value=%q, want %v / %q",
+			vAfterUp.Now, vAfterUp.Value, vInfo.Now, vInfo.Value)
+	}
+
 	tt.Key(0, myui.KeyHome)
 	settleFrames(tt)
 	if vRatioSig.Peek() >= splitDefaultRatio {

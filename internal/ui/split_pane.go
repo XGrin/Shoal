@@ -9,6 +9,8 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+const splitKeyStepPercent = 5
+
 var (
 	splitOpenRightCopy       = [2]string{"在右侧分屏打开", "Open in split right"}
 	splitOpenBelowCopy       = [2]string{"在下方分屏打开", "Open in split below"}
@@ -899,7 +901,7 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 				return splitResizeVertLabel[a.lang.Get()]
 			}).
 			Range(0, 100, splitPercent).
-			Step(5).
+			Step(splitKeyStepPercent).
 			Value(func() string {
 				return fmt.Sprintf("%.0f%%", splitPercent())
 			}).
@@ -915,11 +917,7 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 				} else {
 					avail, m1, m2 = b.H, minH1, minH2
 				}
-				usable := avail - splitDividerSize
-				step := float32(0.05)
-				if usable > 0 {
-					step = 24 / usable
-				}
+				const step = float32(splitKeyStepPercent) / 100
 				cur := clampSplitRatio(ratioSig.Peek(), avail, m1, m2)
 				switch k.Key {
 				case myui.KeyLeft:
