@@ -573,6 +573,7 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	if err := tt.Click("Tasks 1/3"); err != nil {
 		t.Fatalf("expand plan panel: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	settleFrames(tt)
 	headerRect, ok := tt.Find("Tasks 1/3")
 	if !ok {
@@ -616,6 +617,7 @@ func TestPlanSpinnerStopsWhenSessionNotRunning(t *testing.T) {
 	if err := tt.Click("Tasks 1/3"); err != nil {
 		t.Fatalf("re-expand idle plan panel: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	settleFrames(tt)
 	idleHeaderRect, ok := tt.Find("Tasks 1/3 stopped")
 	if !ok {
@@ -827,6 +829,7 @@ func TestPlanTrayStoppedAndErroredAutoCollapseAndCounter(t *testing.T) {
 	if err := tt.Click("Tasks 2/5"); err != nil {
 		t.Fatalf("re-expand stopped plan tray: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	settleFrames(tt)
 	if !tt.HasText("2/5 stopped") {
 		t.Fatalf("expected stopped counter '2/5 stopped', texts=%v", tt.Texts())
@@ -894,6 +897,7 @@ func TestPlanTrayStoppedAndErroredAutoCollapseAndCounter(t *testing.T) {
 	if err := tt.Click("Tasks 2/5"); err != nil {
 		t.Fatalf("re-expand errored plan tray: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	settleFrames(tt)
 	if !tt.HasText("2/5 failed") {
 		t.Fatalf("expected failed counter '2/5 failed', texts=%v", tt.Texts())

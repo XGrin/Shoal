@@ -1948,12 +1948,12 @@ func animatedReveal(open func() bool, together bool, body, closed func()) {
 	opacity := myui.NewAnimated(initial, myui.Animation{})
 	myui.Watch(open, func(on, _ bool) {
 		target := float32(0)
-		h := myui.Animation{Duration: 240 * time.Millisecond, Delay: 90 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
+		h := toolRevealCollapseAnim
+		h.Delay = 90 * time.Millisecond
 		o := myui.Animation{Duration: 90 * time.Millisecond}
 		if on {
 			target = 1
-			h.Duration = 260 * time.Millisecond
-			h.Delay = 0
+			h = toolRevealExpandAnim
 			o.Duration = 180 * time.Millisecond
 			o.Delay = 140 * time.Millisecond
 		}

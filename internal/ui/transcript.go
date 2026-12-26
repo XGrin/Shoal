@@ -1000,17 +1000,9 @@ func (a *App) foldMessage(body myui.Element, open *myui.Signal[bool], lines int,
 			s.Radius(rheaRadiusKeycap), s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover)),
 			s.Pressed(s.Background(colBarPressed)),
 		).OnClick(func() {
-			wasOpen := open.Peek()
-
-			a.holdTranscriptPlaceFor(foldMotionAnim.Duration)
-			if wasOpen {
-				if delta := expandedH - collapsedH; delta > 0.5 {
-					a.absorbFoldDelta(delta, foldMotionAnim)
-				}
-			} else {
-				a.absorbFoldDelta(0, foldMotionAnim)
-			}
-			open.Set(!wasOpen)
+			a.toggleTranscriptFold(open, foldMotionAnim, foldMotionAnim, func() float32 {
+				return expandedH - collapsedH
+			})
 		}).Children(func() {
 			myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 		})
@@ -1052,6 +1044,46 @@ var (
 	toolRevealExpandAnim   = myui.Animation{Duration: 260 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
 	toolRevealCollapseAnim = myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
 )
+
+// toggleTranscriptFold flips open while holding the transcript scroll anchor
+// and absorbing the collapsed height delta over the matching animation duration.
+func (a *App) toggleTranscriptFold(open *myui.Signal[bool], expandAnim, collapseAnim myui.Animation, collapseDelta func() float32) {
+	wasOpen := open.Peek()
+	anim := expandAnim
+	if wasOpen {
+		anim = collapseAnim
+	}
+	a.holdTranscriptPlaceFor(anim.Duration)
+	if wasOpen {
+		if delta := collapseDelta(); delta > 0.5 {
+			a.absorbFoldDelta(delta, anim)
+		}
+	} else {
+		a.absorbFoldDelta(0, anim)
+	}
+	open.Set(!wasOpen)
+}
+
+// revealToggle returns an OnClick handler for cards expanded with animatedReveal,
+// keeping scroll-anchor timing synced with toolRevealExpandAnim/toolRevealCollapseAnim.
+func (a *App) revealToggle(open *myui.Signal[bool], detailH *float32) func() {
+	return func() {
+		a.toggleTranscriptFold(open, toolRevealExpandAnim, toolRevealCollapseAnim, func() float32 {
+			return *detailH
+		})
+	}
+}
+
+// trackElementHeight records the latest positive laid-out height of el into dst
+// so revealToggle can absorb the exact collapse delta when hiding the panel.
+func trackElementHeight(el myui.Element, dst *float32) {
+	sz := el.Size()
+	myui.Watch(sz.Get, func(cur, _ myui.Size) {
+		if cur.Height > 0 {
+			*dst = cur.Height
+		}
+	})
+}
 
 // Keep the virtual rows mounted just until their exit animation finishes.
 // Reopening cancels the pending removal, including on a rapid double click.
@@ -1358,41 +1390,28 @@ func visibleCommandOutput(lines []string, running, expanded bool) (string, int) 
 	return strings.Join(lines, "\n"), 0
 }
 
-// renderToolActivity renders a borderless Zeron-style collapsible tree row
-// instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
+func toolHasDetails(tc client.ToolCall) bool {
+	return strings.TrimSpace(tc.Output) != "" ||
+		strings.TrimSpace(tc.FilePath) != "" ||
+		(tc.Command != "" && tc.Status != client.ToolRunning)
+}
+
+// renderToolActivity renders a collapsible tool row that expands into a unified Rhea card.
+// All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
 	command := func() string { return r.tool.Get().Command }
 	myui.Column().Style(s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)), s.Radius(rheaRadiusField), s.Overflow(s.Clip), chatMotion,
-		s.When(func() bool { return r.expanded.Get() && command() != "" },
+		s.When(func() bool { return r.expanded.Get() && toolHasDetails(r.tool.Get()) },
 			s.Background(colSurfaceSubtle), s.BorderColor(colHairline)),
 	).Children(func() {
 		myui.DynamicOn(func() bool {
-			tc := r.tool.Get()
-			return strings.TrimSpace(tc.Output) != "" ||
-				strings.TrimSpace(tc.FilePath) != "" ||
-				(tc.Command != "" && tc.Status != client.ToolRunning)
+			return toolHasDetails(r.tool.Get())
 		}, func(hasDetails bool) {
 			var detailH float32
 			var row myui.Element
 			if hasDetails {
 				co := myui.CollapsibleBase(r.expanded)
-				row = co.Trigger.OnClick(func() {
-					wasOpen := r.expanded.Peek()
-
-					anim := toolRevealExpandAnim
-					if wasOpen {
-						anim = toolRevealCollapseAnim
-					}
-					a.holdTranscriptPlaceFor(anim.Duration)
-					if wasOpen {
-						if detailH > 0.5 {
-							a.absorbFoldDelta(detailH, anim)
-						}
-					} else {
-						a.absorbFoldDelta(0, anim)
-					}
-					r.expanded.Set(!wasOpen)
-				}).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
+				row = co.Trigger.OnClick(a.revealToggle(r.expanded, &detailH)).Style(s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer))
 			} else {
 				row = myui.Row()
 			}
@@ -1403,7 +1422,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
 					s.Width(s.Fill), s.Height(26), s.Padding(0, 7), s.Radius(rheaRadiusControl), chatMotion,
-					s.When(func() bool { return r.expanded.Get() && command() != "" },
+					s.When(func() bool { return r.expanded.Get() && hasDetails },
 						s.Background(colComposerBg), s.Radius(0)),
 				).Children(func() {
 				myui.Dynamic(func() {
@@ -1499,120 +1518,169 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			if !hasDetails {
 				return
 			}
-			// Vertical tree-line detail block (matches Zeron mobile-tools.png)
 			animatedReveal(r.expanded.Get, true, func() {
 				panel := myui.Column()
-				psz := panel.Size()
-				myui.Watch(psz.Get, func(sz, _ myui.Size) {
-					if sz.Height > 0 {
-						detailH = sz.Height
-					}
-				})
+				trackElementHeight(panel, &detailH)
 				panel.Children(func() {
 					panel.Style(
-						s.Margin(2, 0, 4, 10), s.Padding(4, 0, 4, 14), s.Gap(4),
-						s.BorderWidth(0, 0, 0, 1), s.BorderColor(colHairlineFirm),
-						s.When(func() bool { return command() != "" }, s.Margin(0), s.Padding(0), s.Gap(0), s.BorderWidth(1, 0, 0, 0), s.Width(s.Fill)),
+						s.Width(s.Fill), s.Margin(0), s.Padding(0), s.Gap(0),
+						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 					)
 					myui.Dynamic(func() {
 						tc := r.tool.Get()
 						lang := a.lang.Get()
-						cp := stringsFor(lang)
-						if tc.FilePath != "" {
-							myui.Text(tc.FilePath).Selectable().Style(
-								s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-							)
+						outputExpanded := r.outputExpanded != nil && r.outputExpanded.Get()
+						isCommand := tc.Command != ""
+						hasLines := len(splitCommandOutput(tc.Output)) > 0
+						hasOutput := hasLines || (isCommand && tc.Status != client.ToolRunning)
+						if strings.TrimSpace(tc.FilePath) != "" {
+							displayPath, openable := a.workspaceFileLink(tc.FilePath)
+							a.renderToolFilePath(tc.FilePath, displayPath, openable, hasOutput)
 						}
-						if tc.Command != "" {
-							lines := splitCommandOutput(tc.Output)
-							completed := tc.Status != client.ToolRunning
-							if len(lines) > 0 {
-								outputExpanded := r.outputExpanded != nil && r.outputExpanded.Get()
-								displayText, hidden := visibleCommandOutput(lines, !completed, outputExpanded)
-								if hidden > 0 {
-									label := formatEarlierLines(hidden, lang)
-									myui.ButtonBase().Label(label).Style(
-										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-										s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)), s.Padding(4, 12),
-										s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
-										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-										s.Cursor(s.CursorPointer),
-									).OnClick(func() {
-										a.holdTranscriptPlaceFor(0)
-										if r.outputExpanded != nil {
-											r.outputExpanded.Set(true)
-										}
-									}).Children(func() {
-										glyph(icChevUp, 12, colTextTertiary)
-										myui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-									})
-								}
-								myui.Text(displayText).Selectable().Style(
-									s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
-									s.Padding(10, 12),
-								)
-							} else if completed {
-								myui.Text(cp.NoOutput).Style(
-									s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(10, 12),
-								)
-							}
-							showExitCode := completed && tc.ExitCode != nil
-							if len(lines) > 0 || showExitCode {
-								myui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(6),
-									s.Width(s.Fill), s.Padding(4, 10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-								).Children(func() {
-									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-										if showExitCode {
-											code := *tc.ExitCode
-											exitCol := colTextTertiary
-											if code != 0 {
-												exitCol = s.Palette.Danger
-											}
-											myui.Text(formatExitCode(code, lang)).Style(
-												s.FontSize(11.5), s.TextColor(exitCol), s.NoShrink(true),
-											)
-										}
-										if showExitCode && len(lines) > 0 {
-											myui.Text("·").Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoShrink(true))
-										}
-										if len(lines) > 0 {
-											myui.Text(formatOutputLines(len(lines), lang)).Style(
-												s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoShrink(true),
-											)
-										}
-									})
-									if len(lines) > 0 {
-										copied, copyOutput := newCopyFeedback()
-										copyButton := myui.ButtonBase().Label(cp.CopyOutput).Style(
-											s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
-											s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-											s.Cursor(s.CursorPointer),
-										).OnClick(func() { copyOutput(tc.Output) })
-										copyButton.Children(func() {
-											myui.DynamicOn(copied.Get, func(isCopied bool) {
-												if isCopied {
-													glyph(icCheck, 12, colTextSecondary)
-													myui.Text(cp.Copied).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
-												} else {
-													glyph(icCopy, 12, colTextTertiary)
-													myui.Text(cp.Copy).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
-												}
-											})
-										})
-									}
-								})
-							}
-						} else if tc.Output != "" {
-							myui.Text(strings.TrimSuffix(tc.Output, "\n")).Selectable().Style(
-								s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
-							)
+						if isCommand || hasLines {
+							a.renderToolOutput(r, tc, lang, outputExpanded, isCommand)
 						}
 					})
 				})
 			}, nil)
 		})
 	})
+}
+
+func (a *App) workspaceFileLink(raw string) (string, bool) {
+	shell := a.shellApp()
+	if _, ok := shell.client.(repositoryClient); !ok {
+		return raw, false
+	}
+	target := shell.currentPanelTarget()
+	if !target.hasCheckout() {
+		return raw, false
+	}
+	rel := workspaceLinkTarget(raw, target.dir).rel
+	if rel == "" {
+		return raw, false
+	}
+	return rel, true
+}
+
+func (a *App) renderToolFilePath(raw, displayPath string, openable, hasOutput bool) {
+	if !openable {
+		row := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(6, 12),
+		)
+		if hasOutput {
+			row.Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
+		}
+		row.Children(func() {
+			myui.Text(raw).Selectable().Style(
+				s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+				s.MinWidth(0), s.Grow(1),
+			)
+		})
+		return
+	}
+	row := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+		s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)), s.Padding(4, 12),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+	).Focusable().Role(myui.RoleButton).Label(displayPath).OnClick(func() {
+		a.openWorkspaceFile(raw)
+	})
+	if hasOutput {
+		row.Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
+	}
+	row.Children(func() {
+		glyph(icFile, 13, colTextTertiary)
+		myui.Text(displayPath).Style(
+			s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+			s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+		)
+		glyph(icExternal, 12, colTextTertiary)
+	})
+}
+
+func (a *App) renderToolOutput(r *transcriptRow, tc client.ToolCall, lang Lang, outputExpanded, isCommand bool) {
+	cp := stringsFor(lang)
+	lines := splitCommandOutput(tc.Output)
+	completed := tc.Status != client.ToolRunning
+	if len(lines) > 0 {
+		displayText, hidden := visibleCommandOutput(lines, !completed, outputExpanded)
+		if hidden > 0 {
+			label := formatEarlierLines(hidden, lang)
+			myui.ButtonBase().Label(label).Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
+				s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)), s.Padding(4, 12),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+				s.Cursor(s.CursorPointer),
+			).OnClick(func() {
+				a.holdTranscriptPlaceFor(0)
+				if r.outputExpanded != nil {
+					r.outputExpanded.Set(true)
+				}
+			}).Children(func() {
+				glyph(icChevUp, 12, colTextTertiary)
+				myui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+			})
+		}
+		myui.Text(displayText).Selectable().Style(
+			s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
+			s.Padding(10, 12),
+		)
+	} else if isCommand && completed {
+		myui.Text(cp.NoOutput).Style(
+			s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(10, 12),
+		)
+	}
+	showExitCode := isCommand && completed && tc.ExitCode != nil
+	if len(lines) > 0 || showExitCode {
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(6),
+			s.Width(s.Fill), s.Padding(4, 10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+		).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+				if showExitCode {
+					code := *tc.ExitCode
+					exitCol := colTextTertiary
+					if code != 0 {
+						exitCol = s.Palette.Danger
+					}
+					myui.Text(formatExitCode(code, lang)).Style(
+						s.FontSize(11.5), s.TextColor(exitCol), s.NoShrink(true),
+					)
+				}
+				if showExitCode && len(lines) > 0 {
+					myui.Text("·").Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoShrink(true))
+				}
+				if len(lines) > 0 {
+					myui.Text(formatOutputLines(len(lines), lang)).Style(
+						s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoShrink(true),
+					)
+				}
+			})
+			if len(lines) > 0 {
+				copied, copyOutput := newCopyFeedback()
+				copyButton := myui.ButtonBase().Label(cp.CopyOutput).Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
+					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+					s.Cursor(s.CursorPointer),
+				).OnClick(func() { copyOutput(tc.Output) })
+				copyButton.Children(func() {
+					myui.DynamicOn(copied.Get, func(isCopied bool) {
+						if isCopied {
+							glyph(icCheck, 12, colTextSecondary)
+							myui.Text(cp.Copied).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
+						} else {
+							glyph(icCopy, 12, colTextTertiary)
+							myui.Text(cp.Copy).Style(s.FontSize(11.5), s.TextColor(colTextSecondary))
+						}
+					})
+				})
+			}
+		})
+	}
 }
 
 // canRunCommand reports whether a command card's command can run in a terminal from where
@@ -1636,11 +1704,16 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 		return
 	}
 	ap := r.approval
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Wrap(true), s.Gap(6),
-		s.Width(s.Fill), s.Margin(4, 0), s.Padding(7, 11), s.Radius(rheaRadiusField),
-		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-	).Children(func() {
+	open := r.expanded
+	hasCommand := strings.TrimSpace(ap.Command) != ""
+	riskLabel := func() string {
+		cp := a.str()
+		if ap.Risk == client.RiskHigh {
+			return cp.ApprovalRequired + " · " + cp.RiskHigh
+		}
+		return cp.ApprovalRequired + " · " + cp.RiskMedium
+	}
+	renderBadge := func() {
 		myui.Dynamic(func() {
 			cp := a.str()
 			dec := r.decision.Get()
@@ -1670,20 +1743,72 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 			}
 			rheaPillBadge(label, ic, fg, bg, border)
 		})
-		myui.Text(func() string {
-			cp := a.str()
-			if ap.Risk == client.RiskHigh {
-				return cp.ApprovalRequired + " · " + cp.RiskHigh
-			}
-			return cp.ApprovalRequired + " · " + cp.RiskMedium
-		}).Style(
-			s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
-			s.MaxWidth(s.Fill), s.NoShrink(true),
+	}
+
+	var detailH float32
+	toggleOpen := a.revealToggle(open, &detailH)
+
+	myui.Column().Style(
+		s.Width(s.Fill), s.Margin(4, 0), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
+		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+	).Children(func() {
+		headerRow := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+			s.Width(s.Fill), s.MinHeight(pickerDimension(36, 44)), s.Padding(6, 10),
 		)
-		myui.Text(ap.Command).Style(
-			s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary),
-			s.MaxLines(1), s.MinWidth(100), s.MaxWidth(s.Fill), s.Grow(1),
-		)
+		if hasCommand {
+			headerRow.Style(s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
+			rowClickArea(headerRow, toggleOpen).Children(func() {
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Wrap(true), s.Gap(6),
+					s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer),
+				).Focusable().Role(myui.RoleButton).Label(riskLabel).OnClick(toggleOpen).Children(func() {
+					renderBadge()
+					myui.Text(riskLabel).Style(
+						s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+						s.MaxWidth(s.Fill), s.NoShrink(true),
+					)
+					myui.Show(func() bool { return !open.Get() }, func() {
+						myui.Text(ap.Command).Style(
+							s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary),
+							s.MaxLines(1), s.MinWidth(0), s.MaxWidth(s.Fill), s.Grow(1),
+						)
+					})
+				})
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					copyIconBtn(
+						func() string { return a.str().CopyCommand },
+						func() string { return a.str().Copied },
+						func() string { return ap.Command },
+					)
+					myui.Row().Style(s.Padding(0, 2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						foldChevronDown(open.Get, 12, colTextTertiary)
+					})
+				})
+			})
+			animatedReveal(open.Get, true, func() {
+				panel := myui.Column().Style(
+					s.Width(s.Fill), s.Padding(9, 12),
+					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+					s.Background(colSurfaceRaised),
+				)
+				trackElementHeight(panel, &detailH)
+				panel.Children(func() {
+					myui.Text(ap.Command).Selectable().Style(
+						s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
+						s.Width(s.Fill), s.MinWidth(0),
+					)
+				})
+			}, nil)
+		} else {
+			headerRow.Style(s.Wrap(true)).Children(func() {
+				renderBadge()
+				myui.Text(riskLabel).Style(
+					s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+					s.MaxWidth(s.Fill), s.NoShrink(true),
+				)
+			})
+		}
 	})
 }
 

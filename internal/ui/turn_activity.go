@@ -252,22 +252,7 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 			return activityPhrase{"%d 个文件有改动", "%d file changed", "%d files changed"}.format(len(edits.Get()), a.lang.Get())
 		}
 		var listH float32
-		toggleOpen := func() {
-			wasOpen := open.Peek()
-			anim := toolRevealExpandAnim
-			if wasOpen {
-				anim = toolRevealCollapseAnim
-			}
-			a.holdTranscriptPlaceFor(anim.Duration)
-			if wasOpen {
-				if listH > 0.5 {
-					a.absorbFoldDelta(listH, anim)
-				}
-			} else {
-				a.absorbFoldDelta(0, anim)
-			}
-			open.Set(!wasOpen)
-		}
+		toggleOpen := a.revealToggle(open, &listH)
 		myui.Column().Style(
 			s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
 			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
@@ -314,12 +299,7 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 			})
 			animatedReveal(open.Get, true, func() {
 				panel := myui.Column().Style(s.Width(s.Fill), s.Padding(4, 6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline))
-				psz := panel.Size()
-				myui.Watch(psz.Get, func(sz, _ myui.Size) {
-					if sz.Height > 0 {
-						listH = sz.Height
-					}
-				})
+				trackElementHeight(panel, &listH)
 				panel.Children(func() {
 					myui.For(edits.Get, func(e fileEdit) string { return e.path }, a.renderTurnEditRow)
 				})
