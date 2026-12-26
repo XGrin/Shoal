@@ -1146,3 +1146,282 @@ func TestSplitPaneSecondaryPendingPermissionAndQueueSync(t *testing.T) {
 		t.Fatalf("unexpected untracked signal reads: %v", u)
 	}
 }
+
+func TestSplitPaneClickComposerTextLinkAndEmptyAreaFocus(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 2 {
+		t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+	}
+	s1, s2 := sessions[0], sessions[1]
+
+	a := NewApp(wc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool {
+		return a.activeKey.Peek() == s1.Key() && a.selectDoneGen == a.selectGen
+	})
+	if !a.openSessionInSplit(s2.Key(), client.SplitRow) {
+		t.Fatalf("openSessionInSplit(s2) failed")
+	}
+	waitForUI(t, tt, 2*time.Second, "pane 2 ready", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && !rt.loading.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	pane1ID := a.splitPrimaryID
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+
+	const (
+		pane1UserText = "Pane one user prompt for selectable focus test"
+		pane1Reply    = "Pane one assistant reply body for focus checks."
+		pane2UserText = "Pane two user prompt for selectable focus test"
+		pane2Reply    = "Pane two assistant reply body for focus checks.\n\n[docs link](https://example.com/docs)"
+	)
+	a.mountSession(s1.Key(), a.activeSess.Peek(), []client.Item{
+		{ID: "p1-u1", TurnID: "t1", Kind: client.ItemUserMessage, Markdown: pane1UserText},
+		{ID: "p1-a1", TurnID: "t1", Kind: client.ItemAssistantMessage, Markdown: pane1Reply},
+	}, nil, false)
+	pane2.app.mountSession(s2.Key(), pane2.app.activeSess.Peek(), []client.Item{
+		{ID: "p2-u1", TurnID: "t2", Kind: client.ItemUserMessage, Markdown: pane2UserText},
+		{ID: "p2-a1", TurnID: "t2", Kind: client.ItemAssistantMessage, Markdown: pane2Reply},
+	}, nil, false)
+	a.draft.Set("")
+	pane2.app.draft.Set("")
+	a.focusSplitPaneByIndex(1)
+	settleFrames(tt)
+
+	if got := a.splitFocusedID.Peek(); got != pane1ID {
+		t.Fatalf("initial focused pane = %q, want %q", got, pane1ID)
+	}
+
+	// 1. Click composer in unfocused pane 2: focuses pane 2, keeps composer focused, and accepts typing.
+	tt.ClickAt(pane2.app.composerEl.LayoutBounds().Center())
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane2ID {
+		t.Fatalf("after clicking pane 2 composer: focused pane = %q, want %q", got, pane2ID)
+	}
+	if !pane2.app.composerEl.Focused() {
+		t.Fatalf("expected pane 2 composer focused after clicking it")
+	}
+	if target := myui.Untrack(a.currentPanelTarget); target.parent != s2.ID {
+		t.Fatalf("inspector target after clicking pane 2 composer = %q, want %q", target.parent, s2.ID)
+	}
+	tt.Type("pane2-input")
+	settleFrames(tt)
+	if got := pane2.app.draft.Peek(); got != "pane2-input" {
+		t.Fatalf("pane 2 draft = %q, want %q", got, "pane2-input")
+	}
+	if got := a.draft.Peek(); got != "" {
+		t.Fatalf("pane 1 draft unexpectedly modified: %q", got)
+	}
+
+	// 2. Click composer in unfocused pane 1: focuses pane 1 and its composer.
+	tt.ClickAt(a.composerEl.LayoutBounds().Center())
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane1ID {
+		t.Fatalf("after clicking pane 1 composer: focused pane = %q, want %q", got, pane1ID)
+	}
+	if !a.composerEl.Focused() {
+		t.Fatalf("expected pane 1 composer focused after clicking it")
+	}
+
+	// 3. Click assistant Markdown text in unfocused pane 2: focuses pane 2 without stealing focus to composer.
+	p2ReplyRect, ok := tt.Find("Pane two assistant reply body for focus checks.")
+	if !ok {
+		t.Fatalf("pane 2 assistant reply not found; texts=%v", tt.Texts())
+	}
+	tt.ClickAt(myui.Point{X: p2ReplyRect.X + 12, Y: p2ReplyRect.Y + p2ReplyRect.H/2})
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane2ID {
+		t.Fatalf("after clicking pane 2 assistant text: focused pane = %q, want %q", got, pane2ID)
+	}
+	if pane2.app.composerEl.Focused() {
+		t.Fatalf("clicking pane 2 assistant text should not steal keyboard focus to composer")
+	}
+
+	// 4. Click user message selectable text in unfocused pane 1: focuses pane 1 without stealing focus to composer.
+	p1UserRect, ok := tt.Find(pane1UserText)
+	if !ok {
+		t.Fatalf("pane 1 user message not found; texts=%v", tt.Texts())
+	}
+	tt.ClickAt(p1UserRect.Center())
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane1ID {
+		t.Fatalf("after clicking pane 1 user text: focused pane = %q, want %q", got, pane1ID)
+	}
+	if a.composerEl.Focused() {
+		t.Fatalf("clicking pane 1 user text should not steal keyboard focus to composer")
+	}
+
+	// 5. Drag-select assistant Markdown text in unfocused pane 2: focuses pane 2 and preserves text selection.
+	p2ReplyRect, ok = tt.Find("Pane two assistant reply body for focus checks.")
+	if !ok {
+		t.Fatalf("pane 2 assistant reply not found before drag")
+	}
+	dragFrom := myui.Point{X: p2ReplyRect.X + 4, Y: p2ReplyRect.Y + p2ReplyRect.H/2}
+	dragTo := myui.Point{X: p2ReplyRect.X + min(p2ReplyRect.W-4, 160), Y: p2ReplyRect.Y + p2ReplyRect.H/2}
+	tt.Drag(dragFrom, dragTo)
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane2ID {
+		t.Fatalf("after drag-selecting pane 2 text: focused pane = %q, want %q", got, pane2ID)
+	}
+	if pane2.app.composerEl.Focused() {
+		t.Fatalf("drag-selecting pane 2 text should not steal keyboard focus to composer")
+	}
+	waitForUI(t, tt, 2*time.Second, "pane 2 quote selection registered", func() bool {
+		return pane2.app.quote.selection.Peek().rowID == "p2-a1" && pane2.app.quote.selection.Peek().text != ""
+	})
+
+	// 6. Click empty area in unfocused pane 1 (header title): focuses pane 1 AND focuses its composer.
+	p1HeaderRect, ok := tt.Find("1 · " + s1.Title)
+	if !ok {
+		t.Fatalf("pane 1 header title not found; texts=%v", tt.Texts())
+	}
+	tt.ClickAt(p1HeaderRect.Center())
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane1ID {
+		t.Fatalf("after clicking pane 1 header empty area: focused pane = %q, want %q", got, pane1ID)
+	}
+	if !a.composerEl.Focused() {
+		t.Fatalf("clicking empty area in pane 1 should focus pane 1 composer")
+	}
+
+	// 7. Click Markdown link in unfocused pane 2: focuses pane 2 AND activates the link.
+	linkRect, ok := tt.Find("docs link")
+	if !ok {
+		t.Fatalf("markdown link in pane 2 not found; texts=%v", tt.Texts())
+	}
+	tt.ClickAt(myui.Point{X: linkRect.X + 12, Y: linkRect.Y + linkRect.H/2})
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane2ID {
+		t.Fatalf("after clicking markdown link in pane 2: focused pane = %q, want %q", got, pane2ID)
+	}
+	if got := a.pendingWebLink.Peek().URL; got != "https://example.com/docs" {
+		t.Fatalf("expected clicking markdown link to open link confirm for https://example.com/docs, got %q", got)
+	}
+	a.pendingWebLink.Set(webLinkConfirm{})
+	settleFrames(tt)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitPaneCloseUnfocusedPreservesFocusAndLoadingSwitchBack(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	s1, s2 := sessions[0], sessions[1]
+	s3, err := mock.CreateSession(context.Background(), hostID, s1.WorkspaceID, client.ProviderClaude, "claude-sonnet-4")
+	if err != nil {
+		t.Fatalf("CreateSession s3: %v", err)
+	}
+
+	a := NewApp(wc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.openSessionInSplit(s2.Key(), client.SplitRow)
+	a.openSessionInSplit(s3.Key(), client.SplitCol)
+	waitForUI(t, tt, 2*time.Second, "3 panes ready", func() bool {
+		return splitLeafCount(a.splitRoot.Peek()) == 3 && a.focusedConversationPeek().activeKey.Peek() == s3.Key()
+	})
+	pane1ID := a.splitPrimaryID
+	pane3ID := a.splitFocusedID.Peek()
+
+	// Focus pane 1, then click the Close button on unfocused pane 3.
+	a.focusSplitPaneByIndex(1)
+	settleFrames(tt)
+	pane3Card := a.splitCards[pane3ID]
+	if !pane3Card.Valid() {
+		t.Fatalf("expected valid split card for %q", pane3ID)
+	}
+	pane3Bounds := pane3Card.LayoutBounds()
+	// Close button is the rightmost 24x24 button in the 36px header bar (10px right padding).
+	closeBtnPt := myui.Point{X: pane3Bounds.X + pane3Bounds.W - 22, Y: pane3Bounds.Y + 18}
+	tt.ClickAt(closeBtnPt)
+	settleFrames(tt)
+
+	if got := splitLeafCount(a.splitRoot.Peek()); got != 2 {
+		t.Fatalf("expected 2 panes after closing pane 3, got %d", got)
+	}
+	if got := a.splitFocusedID.Peek(); got != pane1ID {
+		t.Fatalf("closing unfocused pane 3 changed focused pane to %q, want %q", got, pane1ID)
+	}
+	if a.composerEl == nil || !a.composerEl.Focused() {
+		t.Fatalf("expected pane 1 composer to remain focused after closing unfocused pane 3")
+	}
+
+	// Switching via Cmd+2 to a still-loading pane (no composer yet) and clicking back on pane 1's composer
+	// must move focus cleanly back to pane 1, and finishing pane 2's load must not steal focus back.
+	gatedMock := client.NewMockClient(client.MockOptions{})
+	gSessions := gatedMock.Sessions(gatedMock.Hosts()[0].ID, "")
+	gs1, gs2 := gSessions[0], gSessions[1]
+	gate := make(chan struct{})
+	gc := &gatedSplitDetailClient{MockClient: gatedMock, target: gs2.Key(), gate: gate}
+	gApp := NewApp(gc, Options{Lang: LangEN})
+	gTT := newUITester(t, gApp.View, 1400, 840)
+	defer gTT.Close()
+	settleFrames(gTT)
+
+	gApp.selectSession(gs1.Key(), false)
+	waitForUI(t, gTT, 2*time.Second, "gs1 mounted", func() bool { return gApp.activeKey.Peek() == gs1.Key() })
+	if !gApp.openSessionInSplit(gs2.Key(), client.SplitRow) {
+		t.Fatalf("openSessionInSplit(gs2) failed")
+	}
+	settleFrames(gTT)
+	gPane1ID := gApp.splitPrimaryID
+	gPane2ID := gApp.splitFocusedID.Peek()
+	gPane2 := gApp.splitPanes[gPane2ID]
+
+	gTT.Key(myui.Cmd, myui.Key1)
+	settleFrames(gTT)
+	if !gApp.composerEl.Focused() {
+		t.Fatalf("expected pane 1 composer focused after Cmd+1")
+	}
+	gTT.Key(myui.Cmd, myui.Key2)
+	settleFrames(gTT)
+	if got := gApp.splitFocusedID.Peek(); got != gPane2ID {
+		t.Fatalf("after Cmd+2 to loading pane: focused = %q, want %q", got, gPane2ID)
+	}
+	if gApp.composerEl.Focused() {
+		t.Fatalf("expected keyboard focus to leave pane 1 composer after Cmd+2 to loading pane")
+	}
+
+	// Click pane 1 composer while pane 2 is still loading.
+	gTT.ClickAt(gApp.composerEl.LayoutBounds().Center())
+	settleFrames(gTT)
+	if got := gApp.splitFocusedID.Peek(); got != gPane1ID {
+		t.Fatalf("clicking pane 1 composer while pane 2 loading: focused = %q, want %q", got, gPane1ID)
+	}
+	if !gApp.composerEl.Focused() {
+		t.Fatalf("expected pane 1 composer focused after clicking it")
+	}
+
+	// Release pane 2 load: pane 2 becomes ready without stealing focus from pane 1.
+	close(gate)
+	waitForUI(t, gTT, 2*time.Second, "pane 2 ready", func() bool { return gPane2.ready.Peek() })
+	settleFrames(gTT)
+	if got := gApp.splitFocusedID.Peek(); got != gPane1ID {
+		t.Fatalf("pane 2 finishing load stole focused pane to %q, want %q", got, gPane1ID)
+	}
+	if !gApp.composerEl.Focused() {
+		t.Fatalf("pane 2 finishing load stole keyboard focus from pane 1 composer")
+	}
+	if u := gTT.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}

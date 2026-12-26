@@ -228,6 +228,7 @@ func (a *App) initSplitState(initAppPrefs client.AppPrefs) {
 	a.splitFocusedID = myui.NewSignal(a.splitPrimaryID)
 	a.splitPanes = make(map[string]*splitPaneRuntime)
 	a.splitRatios = make(map[string]*myui.Signal[float32])
+	a.splitCards = make(map[string]myui.Element)
 	if initAppPrefs.RestoreSplitLayout && initAppPrefs.SplitLayout != nil && splitLeafCount(initAppPrefs.SplitLayout.Root) > 1 {
 		a.splitPendingRestore = initAppPrefs.SplitLayout.Clone()
 	}
@@ -403,6 +404,9 @@ func (a *App) focusSplitPaneComposer(paneID string, remounting bool) {
 		return
 	}
 	paneApp.pendingComposerFocus = true
+	if card, ok := shell.splitCards[paneID]; ok && card.Valid() {
+		card.Focus()
+	}
 }
 
 func (a *App) openSessionInSplit(key client.SessionKey, axis client.SplitAxis) bool {
@@ -452,23 +456,30 @@ func (a *App) splitFocusedPane(axis client.SplitAxis) bool {
 	return shell.openSessionInSplit(key, axis)
 }
 
-func (a *App) focusSplitPane(paneID string) {
+func (a *App) activateSplitPane(paneID string) bool {
 	shell := a.shellApp()
 	if shell.splitRoot == nil || paneID == "" {
-		return
+		return false
 	}
 	if splitFindLeaf(shell.splitRoot.Peek(), paneID) == nil {
-		return
+		return false
 	}
 	if shell.splitFocusedID.Peek() == paneID {
-		return
+		return false
 	}
 	shell.splitFocusedID.Set(paneID)
 	if focused := shell.splitPaneApp(paneID); focused != nil {
 		focused.acknowledgeActiveSessionError()
 	}
-	shell.focusSplitPaneComposer(paneID, false)
 	shell.markVisibleSessionRead()
+	return true
+}
+
+func (a *App) focusSplitPane(paneID string) {
+	if !a.activateSplitPane(paneID) {
+		return
+	}
+	a.shellApp().focusSplitPaneComposer(paneID, false)
 }
 
 func (a *App) focusSplitPaneByIndex(index int) bool {
@@ -979,16 +990,35 @@ func (a *App) renderSplitLeaf(paneID string, multi bool, index int) {
 			}
 			return s.BorderColor(colHairline)
 		}),
-	).OnPointer(func(ev myui.PointerEvent) {
-		if ev.Kind == myui.PointerPress {
-			a.focusSplitPane(paneID)
+	).TabStop(false).FocusRing(false).OnPointer(func(ev myui.PointerEvent) {
+		if ev.Kind == myui.PointerPress && ev.Button == 0 {
+			a.activateSplitPane(paneID)
+			a.focusSplitPaneComposer(paneID, false)
 		}
 	})
+	if a.splitCards != nil {
+		a.splitCards[paneID] = card
+		myui.OnCleanup(func() {
+			if a.splitCards[paneID] == card {
+				delete(a.splitCards, paneID)
+			}
+		})
+	}
 	card.Children(func() {
 		a.renderSplitPaneHeader(paneID, paneApp, index, isFocused)
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			a.renderSplitLeafBody(paneID, paneApp, rt)
 		})
+	})
+	watchMounted := false
+	myui.Watch(card.FocusWithin, func(within, _ bool) {
+		if !watchMounted {
+			watchMounted = true
+			return
+		}
+		if within {
+			a.activateSplitPane(paneID)
+		}
 	})
 }
 
@@ -1101,12 +1131,12 @@ func (a *App) renderSplitPaneHeader(paneID string, paneApp *App, index int, isFo
 			})
 			splitHeaderBtn(icClose, func() string { return splitClosePaneCopy[a.lang.Get()] }, nil, func() {
 				a.closeSplitPane(paneID)
-			})
+			}).KeepFocus()
 		})
 	})
 }
 
-func splitHeaderBtn(ic *myui.SVG, label func() string, enabled func() bool, onClick func()) {
+func splitHeaderBtn(ic *myui.SVG, label func() string, enabled func() bool, onClick func()) myui.Element {
 	btn := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Width(24), s.Height(24), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
@@ -1120,4 +1150,5 @@ func splitHeaderBtn(ic *myui.SVG, label func() string, enabled func() bool, onCl
 	btn.Children(func() {
 		glyph(ic, 13.5, colTextSecondary)
 	})
+	return btn
 }
