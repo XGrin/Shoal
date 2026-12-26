@@ -287,17 +287,21 @@ func (p *workspacePanel) renderFileTabBar(
 func (p *workspacePanel) renderFileDialogs(
 	fs *panelFilesState,
 	saveFileTab func(*openFileTab, bool, func()),
+	revertFileTab func(*openFileTab),
 ) {
 	// Single-tab close confirmation dialog ("要保存吗").
 	myui.Dialog(fs.closeConfirmOpen, func(panel myui.Element) {
 		rel := fs.closeConfirmPath.Peek()
 		tab := fs.tabByPath(rel)
 		name := path.Base(rel)
+		conflict := tab != nil && tab.diskConflict.Peek()
 		panel.Style(dialogSurface(380)).Children(func() {
 			title := fmt.Sprintf(p.tr("要保存对“%s”的更改吗？", "Save changes to \"%s\"?"), name)
 			body := fmt.Sprintf(p.tr("如果不保存，你在 %s 中的未保存修改将会丢失。", "Your unsaved changes in %s will be lost if you don't save."), rel)
-			if tab != nil && tab.diskConflict.Peek() {
+			saveLabel := p.tr("保存", "Save")
+			if conflict {
 				body = fmt.Sprintf(p.tr("%s 在磁盘上也发生了更改。如果不保存，你的未保存修改将会丢失。", "%s also changed on disk. Your unsaved changes will be lost if you don't save."), rel)
+				saveLabel = p.tr("覆盖保存", "Overwrite & Save")
 			}
 			myui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
@@ -324,14 +328,49 @@ func (p *workspacePanel) renderFileDialogs(
 					sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() {
 						fs.closeConfirmOpen.Set(false)
 					})
-					sizedActionBtn(p.tr("保存", "Save"), 30, true, func() {
+					sizedActionBtn(saveLabel, 30, true, func() {
 						fs.closeConfirmOpen.Set(false)
-						if tab != nil {
-							saveFileTab(tab, false, func() {
-								fs.removeTabNow(rel)
-							})
+						cur := fs.tabByPath(rel)
+						if cur == nil || cur.saving.Peek() {
+							return
 						}
+						saveFileTab(cur, conflict, func() {
+							fs.removeTabNow(rel)
+						})
 					})
+				})
+			})
+		})
+	})
+
+	// Revert changes confirmation dialog (native modal, never resets buffer without confirmation).
+	myui.Dialog(fs.revertConfirmOpen, func(panel myui.Element) {
+		rel := fs.revertConfirmPath.Peek()
+		tab := fs.tabByPath(rel)
+		name := path.Base(rel)
+		conflict := tab != nil && tab.diskConflict.Peek()
+		panel.Style(dialogSurface(380)).Children(func() {
+			title := fmt.Sprintf(p.tr("撤销对“%s”的改动？", "Revert changes to \"%s\"?"), name)
+			body := p.tr("文件将恢复到上次保存的内容，并清空撤销历史。此操作无法撤销。", "The file will be restored to its last saved content and undo history will be cleared. This cannot be undone.")
+			if conflict {
+				body = p.tr("将放弃你的修改并载入磁盘上的版本，并清空撤销历史。此操作无法撤销。", "Your edits will be discarded and the version on disk will be loaded, clearing undo history. This cannot be undone.")
+			}
+			myui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
+				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
+			).Children(func() {
+				sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() {
+					fs.revertConfirmOpen.Set(false)
+				})
+				destructiveButton(p.tr("撤销", "Revert"), func() {
+					fs.revertConfirmOpen.Set(false)
+					cur := fs.tabByPath(rel)
+					if cur == nil || cur.saving.Peek() {
+						return
+					}
+					revertFileTab(cur)
 				})
 			})
 		})

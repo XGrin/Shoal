@@ -29,6 +29,7 @@ var (
 	icChevLeft   = parseIcon(`<polyline points="15 6 9 12 15 18"/>`)
 	icArrowDown  = parseIcon(`<line x1="12" y1="5" x2="12" y2="19"/><polyline points="6 13 12 19 18 13"/>`)
 	icArrowUp    = parseIcon(`<line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/>`)
+	icSwapVert   = parseIcon(`<path d="m7 20 0-16M3 8l4-4 4 4M17 4l0 16M13 16l4 4 4-4"/>`)
 	icStop       = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>`))
 	icTerminal   = parseIcon(`<rect x="3" y="4" width="18" height="16" rx="2.5"/><polyline points="7 9 10 12 7 15"/><line x1="13" y1="15" x2="17" y2="15"/>`)
 	icPlay       = parseIcon(`<polygon points="6 4 20 12 6 20 6 4"/>`)
@@ -112,6 +113,16 @@ func brandGlyph(ic *myui.SVG, size float32) myui.Element {
 func iconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
 	el := iconButtonBase(label, onClick)
 	el.Children(func() { glyph(ic, 15, colBarInk) })
+	return el
+}
+
+// mobileIconBtn draws a 44×44 DIP touch-friendly icon button with a 16 DIP Rhea glyph
+// and circular 22 DIP radius for mobile headers, capsules, sheets, and row actions.
+func mobileIconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
+	el := iconButtonBase(label, onClick).Style(
+		s.Width(mobileTouchTarget), s.Height(mobileTouchTarget), s.Radius(mobileTouchTarget/2),
+	)
+	el.Children(func() { glyph(ic, 16, colBarInk) })
 	return el
 }
 

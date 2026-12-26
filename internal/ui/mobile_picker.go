@@ -65,11 +65,32 @@ func adaptivePicker(anchor myui.Element, open *myui.Signal[bool], label string, 
 }
 
 func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, body func(myui.Element)) {
+	pickerSheetWithDismiss(open, label, kind, nil, body)
+}
+
+func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKind, onDismiss func() bool, body func(myui.Element)) {
 	ctx := myui.Current()
 	size, safe := ctx.Size(), ctx.SafeArea()
 	short := kind == sheetActions
 	expanded := myui.NewSignal(false)
 	contentHeight := myui.NewSignal[float32](0)
+
+	sheetOpen := open
+	if onDismiss != nil {
+		sheetOpen = myui.NewSignal(open.Peek())
+		openWatchReady := false
+		myui.Watch(open.Get, func(on, _ bool) {
+			if !openWatchReady {
+				openWatchReady = true
+				sheetOpen.Set(on)
+				return
+			}
+			if sheetOpen.Peek() != on {
+				sheetOpen.Set(on)
+			}
+		})
+	}
+
 	myui.Watch(open.Get, func(on, _ bool) {
 		if on {
 			expanded.Set(false)
@@ -77,7 +98,7 @@ func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, body fun
 	})
 	// MyGo translates the full-height sheet at intermediate detents. Resize
 	// its single detent instead so the scroll viewport ends above the keyboard.
-	mobile.Sheet(open, mobile.SheetOptions{Label: label, Background: colSurfaceRaised, NoGrabber: true, DetentsFunc: func() []float32 {
+	mobile.Sheet(sheetOpen, mobile.SheetOptions{Label: label, Background: colSurfaceRaised, NoGrabber: true, DetentsFunc: func() []float32 {
 		h := max(1, size.Get().Height)
 		in := safe.Get()
 		limit := max(1, min(.92*h, h-in.Top-4))
@@ -110,7 +131,7 @@ func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, body fun
 				} else if delta > 20 {
 					if expanded.Peek() && !short {
 						expanded.Set(false)
-					} else {
+					} else if onDismiss == nil || onDismiss() {
 						open.Set(false)
 					}
 				}
@@ -148,6 +169,27 @@ func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, body fun
 			}
 		})
 	})
+
+	// Register the dismiss bridge after mobile.Sheet so Sheet's own Watch(sheetOpen)
+	// processes the false transition first. Otherwise a panel-level drag release
+	// (which sets detent=closed before sheetOpen=false) would see sheetOpen snapped
+	// back to true before Sheet recomputes, leaving detent stuck off-screen.
+	if onDismiss != nil {
+		sheetWatchReady := false
+		myui.Watch(sheetOpen.Get, func(on, prev bool) {
+			if !sheetWatchReady {
+				sheetWatchReady = true
+				return
+			}
+			if prev && !on && open.Peek() {
+				if onDismiss() {
+					open.Set(false)
+				} else {
+					sheetOpen.Set(true)
+				}
+			}
+		})
+	}
 }
 
 // Keep the parent mounted while drilling down, including query and scroll position.
