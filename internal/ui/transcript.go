@@ -1984,6 +1984,31 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 							glyph(icQuote, 14, colTextSecondary)
 						})
 					})
+					myui.Show(func() bool {
+						a.rows.Get()
+						if a.transcriptIndex.lastAssistant != r {
+							return false
+						}
+						sess := a.activeSess.Get()
+						return canForkSession(sess) && !a.forkBlocked(sess)
+					}, func() {
+						forkBtn := myui.ButtonBase().
+							Label(func() string { return sideForkSession[a.lang.Get()] }).
+							Tooltip(func() string { return sideForkSession[a.lang.Get()] }).
+							OnClick(func() { a.forkSession(a.activeSess.Peek(), a.isMobileViewportPeek()) }).
+							Style(
+								focusRevealOpacity(stripRevealed),
+								s.Width(24), s.Height(24), s.Radius(rheaRadiusKeycap+2),
+								s.Align(s.Center), s.Justify(s.Center),
+								s.Background(s.Transparent),
+								s.Hover(s.Background(colRowHover)),
+								s.Pressed(s.Background(colBarPressed)),
+								s.Cursor(s.CursorPointer), s.NoShrink(true),
+							)
+						forkBtn.Children(func() {
+							glyph(icGitBranch, 14, colTextSecondary)
+						})
+					})
 				}
 			})
 		})

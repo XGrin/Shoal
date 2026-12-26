@@ -925,6 +925,14 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 		}
 	}
 	actions = append(actions, a.sessionReadAction(sess, lang))
+	if canForkSession(sess) {
+		actions = append(actions, pickerAction{
+			label:    sideForkSession[lang],
+			icon:     icGitBranch,
+			disabled: busy || a.forkBlockedPeek(sess),
+			run:      func() { a.forkSession(sess, a.isMobileViewportPeek()) },
+		})
+	}
 	copyText := func(text string) {
 		a.ctx.Clipboard().SetText(text)
 		a.notifyToast(a.strPeek().Copied, "success")

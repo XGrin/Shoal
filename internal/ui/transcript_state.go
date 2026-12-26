@@ -332,14 +332,18 @@ type turnIndexEntry struct {
 }
 
 type transcriptIndex struct {
-	turns      map[string]*turnIndexEntry
-	approvals  []*transcriptRow
-	noticeRows []*transcriptRow
+	turns         map[string]*turnIndexEntry
+	approvals     []*transcriptRow
+	noticeRows    []*transcriptRow
+	lastAssistant *transcriptRow
 }
 
 func (idx *transcriptIndex) addRow(r *transcriptRow) {
 	if r == nil {
 		return
+	}
+	if r.kind == client.ItemAssistantMessage {
+		idx.lastAssistant = r
 	}
 	if r.kind == client.ItemApproval && r.approval != nil && r.decision != nil {
 		idx.approvals = append(idx.approvals, r)
