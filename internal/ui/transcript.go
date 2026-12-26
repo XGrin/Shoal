@@ -1358,19 +1358,22 @@ func visibleCommandOutput(lines []string, running, expanded bool) (string, int) 
 	return strings.Join(lines, "\n"), 0
 }
 
-// renderToolActivity renders a borderless Zeron-style collapsible tree row
-// instead of heavy bordered boxes. All tool fields reactively update as real Agents stream output.
+func toolHasDetails(tc client.ToolCall) bool {
+	return strings.TrimSpace(tc.Output) != "" ||
+		strings.TrimSpace(tc.FilePath) != "" ||
+		(tc.Command != "" && tc.Status != client.ToolRunning)
+}
+
+// renderToolActivity renders a collapsible tool row that expands into a unified Rhea card.
+// All tool fields reactively update as real Agents stream output.
 func (a *App) renderToolActivity(r *transcriptRow) {
 	command := func() string { return r.tool.Get().Command }
 	myui.Column().Style(s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)), s.Radius(rheaRadiusField), s.Overflow(s.Clip), chatMotion,
-		s.When(func() bool { return r.expanded.Get() && command() != "" },
+		s.When(func() bool { return r.expanded.Get() && toolHasDetails(r.tool.Get()) },
 			s.Background(colSurfaceSubtle), s.BorderColor(colHairline)),
 	).Children(func() {
 		myui.DynamicOn(func() bool {
-			tc := r.tool.Get()
-			return strings.TrimSpace(tc.Output) != "" ||
-				strings.TrimSpace(tc.FilePath) != "" ||
-				(tc.Command != "" && tc.Status != client.ToolRunning)
+			return toolHasDetails(r.tool.Get())
 		}, func(hasDetails bool) {
 			var detailH float32
 			var row myui.Element
@@ -1403,7 +1406,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
 					s.Width(s.Fill), s.Height(26), s.Padding(0, 7), s.Radius(rheaRadiusControl), chatMotion,
-					s.When(func() bool { return r.expanded.Get() && command() != "" },
+					s.When(func() bool { return r.expanded.Get() && hasDetails },
 						s.Background(colComposerBg), s.Radius(0)),
 				).Children(func() {
 				myui.Dynamic(func() {
@@ -1499,7 +1502,6 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 			if !hasDetails {
 				return
 			}
-			// Vertical tree-line detail block (matches Zeron mobile-tools.png)
 			animatedReveal(r.expanded.Get, true, func() {
 				panel := myui.Column()
 				psz := panel.Size()
@@ -1510,27 +1512,22 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				})
 				panel.Children(func() {
 					panel.Style(
-						s.Margin(2, 0, 4, 10), s.Padding(4, 0, 4, 14), s.Gap(4),
-						s.BorderWidth(0, 0, 0, 1), s.BorderColor(colHairlineFirm),
-						s.When(func() bool { return command() != "" }, s.Margin(0), s.Padding(0), s.Gap(0), s.BorderWidth(1, 0, 0, 0), s.Width(s.Fill)),
+						s.Width(s.Fill), s.Margin(0), s.Padding(0), s.Gap(0),
+						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 					)
 					myui.Dynamic(func() {
 						tc := r.tool.Get()
 						lang := a.lang.Get()
 						outputExpanded := r.outputExpanded != nil && r.outputExpanded.Get()
+						isCommand := tc.Command != ""
+						hasLines := len(splitCommandOutput(tc.Output)) > 0
+						hasOutput := hasLines || (isCommand && tc.Status != client.ToolRunning)
 						if strings.TrimSpace(tc.FilePath) != "" {
 							displayPath, openable := a.workspaceFileLink(tc.FilePath)
-							a.renderToolFilePath(tc.FilePath, displayPath, openable)
+							a.renderToolFilePath(tc.FilePath, displayPath, openable, hasOutput)
 						}
-						if tc.Command != "" {
-							a.renderToolOutput(r, tc, lang, outputExpanded, true)
-						} else if len(splitCommandOutput(tc.Output)) > 0 {
-							myui.Column().Style(
-								s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-							).Children(func() {
-								a.renderToolOutput(r, tc, lang, outputExpanded, false)
-							})
+						if isCommand || hasLines {
+							a.renderToolOutput(r, tc, lang, outputExpanded, isCommand)
 						}
 					})
 				})
@@ -1555,26 +1552,41 @@ func (a *App) workspaceFileLink(raw string) (string, bool) {
 	return rel, true
 }
 
-func (a *App) renderToolFilePath(raw, displayPath string, openable bool) {
+func (a *App) renderToolFilePath(raw, displayPath string, openable, hasOutput bool) {
 	if !openable {
-		myui.Text(raw).Selectable().Style(
-			s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+		row := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(6, 12),
 		)
+		if hasOutput {
+			row.Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
+		}
+		row.Children(func() {
+			myui.Text(raw).Selectable().Style(
+				s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+				s.MinWidth(0), s.Grow(1),
+			)
+		})
 		return
 	}
-	myui.Row().Style(
+	row := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-		s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)), s.Padding(4, 8),
-		s.Radius(rheaRadiusControl), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)), s.Padding(4, 12),
+		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 	).Focusable().Role(myui.RoleButton).Label(displayPath).OnClick(func() {
 		a.openWorkspaceFile(raw)
-	}).Children(func() {
+	})
+	if hasOutput {
+		row.Style(s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
+	}
+	row.Children(func() {
 		glyph(icFile, 13, colTextTertiary)
 		myui.Text(displayPath).Style(
 			s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-			s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+			s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 		)
+		glyph(icExternal, 12, colTextTertiary)
 	})
 }
 
