@@ -269,6 +269,7 @@ type App struct {
 	splitSeq            uint64
 	splitPanes          map[string]*splitPaneRuntime
 	splitRatios         map[string]*myui.Signal[float32]
+	splitCards          map[string]myui.Element
 	splitPendingRestore *client.SplitLayoutState
 	splitRestoring      bool
 
