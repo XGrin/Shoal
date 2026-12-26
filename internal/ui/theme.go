@@ -114,6 +114,7 @@ func DarkTheme() *myui.Theme {
 var (
 	colShellBg         = s.LightDark(s.Hex(shellLight), s.Hex(shellDark))
 	colCanvasBg        = s.LightDark(s.Hex(canvasLight), s.Hex(canvasDark))
+	colGroupedCanvasBg = s.LightDark(s.Hex(shellLight), s.Hex(canvasDark))
 	colCanvasBgClear   = colCanvasBg.Alpha(0)
 	colCanvasBgMidFade = colCanvasBg.Alpha(0.86)
 	colSurfaceRaised   = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))

@@ -207,13 +207,22 @@ func TestMobileHomeViewOptionsSheetControls(t *testing.T) {
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
 
-	// Drill down into Organize and select None
+	// Drill down into Organize and verify default device -> project order before selecting None
+	wantOrgLabel := sideOrganize[LangEN] + ": " + sideByDevice[LangEN] + " · " + sideByProject[LangEN]
 	orgLabel := sideOrganize[LangEN] + ": " + mobileSidebarOrganizeLabel(app.sidebarPrefs.Peek(), LangEN)
+	if orgLabel != wantOrgLabel {
+		t.Fatalf("default organize label = %q, want %q", orgLabel, wantOrgLabel)
+	}
 	if err := tt.Click(orgLabel); err != nil {
 		t.Fatalf("open Organize subpage %q: %v (texts=%v)", orgLabel, err, tt.Texts())
 	}
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
+	devRect, okDev := tt.Find(sideByDevice[LangEN])
+	projRect, okProj := tt.Find(sideByProject[LangEN])
+	if !okDev || !okProj || devRect.Y >= projRect.Y {
+		t.Fatalf("expected By device above By project in mobile Organize subpage: dev=%v(%v) proj=%v(%v)", devRect, okDev, projRect, okProj)
+	}
 	if err := tt.Click(sideNone[LangEN]); err != nil {
 		t.Fatalf("select Organize None: %v", err)
 	}
@@ -451,6 +460,95 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 			t.Fatalf("expected empty project heading with muted hint %q, got %v", stringsFor(LangEN).NoSessionsYetHint, tt.Texts())
 		}
 	})
+
+	t.Run("device_first_grouped_renders_device_then_projects_and_empty_project", func(t *testing.T) {
+		mc := client.NewMockClient(client.MockOptions{})
+		app := NewApp(mc, Options{Lang: LangEN, Theme: ThemeLight})
+		hostID := app.hosts.Peek()[0].ID
+		emptyWS := client.Workspace{ID: "ws-empty-dev", HostID: hostID, Name: "DeviceEmptyProj", RootPath: "/tmp/dev-empty"}
+		wsMap := app.workspacesByH.Peek()
+		wsMap[hostID] = append(slices.Clone(wsMap[hostID]), emptyWS)
+		app.workspacesByH.Set(wsMap)
+
+		prefs := app.sidebarPrefs.Peek()
+		prefs.Recent = false
+		prefs.SkipProject = false
+		prefs.HideDevice = false
+		prefs.ShowEmpty = true
+		app.setSidebarPrefs(prefs)
+
+		tt := newUITester(t, app.View, 390, 844)
+		defer tt.Close()
+		tt.SetInsets(59, 0, 34, 0)
+		settleFrames(tt)
+
+		macRect, okMac := tt.Find("macOS")
+		infraRect, okInfra := tt.Find("infra-tools")
+		emptyRect, okEmpty := tt.Find("DeviceEmptyProj")
+		nasRect, okNas := tt.Find("homelab-nas")
+		edgeRect, okEdge := tt.Find("edge-gateway")
+		if !okMac || !okInfra || !okEmpty || !okNas || !okEdge {
+			t.Fatalf("missing device/project headings: mac=%v infra=%v empty=%v nas=%v edge=%v texts=%v", okMac, okInfra, okEmpty, okNas, okEdge, tt.Texts())
+		}
+		if !(macRect.Y < infraRect.Y && infraRect.Y < emptyRect.Y && emptyRect.Y < nasRect.Y && nasRect.Y < edgeRect.Y) {
+			t.Fatalf("expected device -> project order macOS < infra-tools < DeviceEmptyProj < homelab-nas < edge-gateway, got Y=%.1f, %.1f, %.1f, %.1f, %.1f", macRect.Y, infraRect.Y, emptyRect.Y, nasRect.Y, edgeRect.Y)
+		}
+		if !tt.HasText(stringsFor(LangEN).NoSessionsYetHint) {
+			t.Fatalf("expected empty project under device group with muted hint, got %v", tt.Texts())
+		}
+
+		// Sessions inside project cards must not repeat "project @ device".
+		for _, redundant := range []string{"Shoal @ macOS", "infra-tools @ macOS", "edge-gateway @ homelab-nas"} {
+			if tt.HasText(redundant) {
+				t.Fatalf("expected compact card rows without redundant %q, got %v", redundant, tt.Texts())
+			}
+		}
+
+		// Folding a project card hides its sessions and reveals its summary on the header.
+		if err := tt.Click("infra-tools"); err != nil {
+			t.Fatalf("fold infra-tools card: %v", err)
+		}
+		settleFrames(tt)
+		if tt.HasText("1000 条长会话虚拟化样本") {
+			t.Fatalf("folded infra-tools card still shows its session: %v", tt.Texts())
+		}
+		if !tt.HasText("1 unread") {
+			t.Fatalf("folded infra-tools card missing unread summary: %v", tt.Texts())
+		}
+
+		// Folding a device section collapses its project cards and shows aggregate summary.
+		if err := tt.Click("macOS"); err != nil {
+			t.Fatalf("fold macOS device section: %v", err)
+		}
+		settleFrames(tt)
+		if tt.HasText("infra-tools") || tt.HasText("DeviceEmptyProj") {
+			t.Fatalf("folded macOS device still shows project cards: %v", tt.Texts())
+		}
+		if !tt.HasText("1 awaiting approval") {
+			t.Fatalf("folded macOS device missing aggregate summary: %v", tt.Texts())
+		}
+		if err := tt.Click("macOS"); err != nil {
+			t.Fatalf("unfold macOS device section: %v", err)
+		}
+		settleFrames(tt)
+
+		// Tapping '+' on a folded project card unfolds it and navigates to /draft for that project.
+		if err := tt.Click(stringsFor(LangEN).NewSession + " · infra-tools"); err != nil {
+			t.Fatalf("tap + on folded infra-tools card: %v", err)
+		}
+		tt.Advance(350 * time.Millisecond)
+		settleFrames(tt)
+		if app.router.Path() != "/draft" || app.activeHost.Peek() != hostID || app.draftWorkspaceID.Peek() != "ws-infra" {
+			t.Fatalf("expected /draft for %s/ws-infra, got path=%q host=%q ws=%q", hostID, app.router.Path(), app.activeHost.Peek(), app.draftWorkspaceID.Peek())
+		}
+		if slices.Contains(app.sidebarPrefs.Peek().Folded, client.SidebarGroupKey{Host: hostID, Workspace: "ws-infra"}) {
+			t.Fatalf("expected infra-tools to unfold when tapping '+': Folded=%+v", app.sidebarPrefs.Peek().Folded)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+	})
 }
 
 func TestMobileHomeUntitledSessionFallback(t *testing.T) {
@@ -583,4 +681,27 @@ func TestMobileHomeVisualScreenshots(t *testing.T) {
 	app.setSidebarPrefs(prefs)
 	settleFrames(tt)
 	saveShot("mobile_home_empty_filtered_light.png", tt)
+
+	// 4. Light & Dark mode: Device -> Project grouped cards
+	for _, tc := range []struct {
+		name  string
+		theme ThemeMode
+		fold  bool
+	}{
+		{"mobile_home_grouped_light.png", ThemeLight, false},
+		{"mobile_home_grouped_dark.png", ThemeDark, true},
+	} {
+		gApp := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: tc.theme})
+		gp := gApp.sidebarPrefs.Peek()
+		gp.Recent = false
+		if tc.fold {
+			gp.Folded = []client.SidebarGroupKey{{Host: "local-mac", Workspace: "ws-infra"}}
+		}
+		gApp.setSidebarPrefs(gp)
+		gtt := newUITester(t, gApp.View, 390, 844)
+		gtt.SetInsets(44, 0, 24, 0)
+		settleFrames(gtt)
+		saveShot(tc.name, gtt)
+		gtt.Close()
+	}
 }
