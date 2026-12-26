@@ -79,7 +79,7 @@ func main() {
 	var winMu sync.Mutex
 	var mainWin *mygo.Window
 	var pendingAlwaysOnTop bool
-	wireDesktopWindowHooks(&opts, &winMu, &mainWin, &pendingAlwaysOnTop, func() *shoalui.App { return app })
+	attachMainWindow := wireDesktopWindowHooks(&opts, &winMu, &mainWin, &pendingAlwaysOnTop, func() *shoalui.App { return app })
 
 	var once sync.Once
 	runCleanup := func() {
@@ -125,6 +125,7 @@ func main() {
 		mainWin = w
 		onTop := pendingAlwaysOnTop
 		winMu.Unlock()
+		attachMainWindow(w)
 		if onTop {
 			w.SetAlwaysOnTop(true)
 		}

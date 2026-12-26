@@ -67,7 +67,61 @@ func registerBackendFlags() backendFlags {
 	}
 }
 
-func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **mygo.Window, pendingAlwaysOnTop *bool, getApp func() *shoalui.App) {
+type quitGuardApp interface {
+	ShouldConfirmQuit() bool
+	UnsavedFileCount() int
+	ActiveRunningCount() int
+	CurrentLang() shoalui.Lang
+}
+
+type desktopQuitGuard struct {
+	mu        sync.Mutex
+	confirmed bool
+	prompt    func(parent *mygo.Window, title, msg, detail string, buttons []string) bool
+}
+
+func (g *desktopQuitGuard) handleBeforeQuit(app quitGuardApp, parent *mygo.Window, sessionEnding bool) bool {
+	if sessionEnding {
+		g.mu.Lock()
+		g.confirmed = true
+		g.mu.Unlock()
+		return false
+	}
+	return g.confirmOrPrevent(app, parent)
+}
+
+func (g *desktopQuitGuard) handleWindowClose(app quitGuardApp, win *mygo.Window) bool {
+	return g.confirmOrPrevent(app, win)
+}
+
+func (g *desktopQuitGuard) reset() {
+	g.mu.Lock()
+	g.confirmed = false
+	g.mu.Unlock()
+}
+
+func (g *desktopQuitGuard) confirmOrPrevent(app quitGuardApp, parent *mygo.Window) bool {
+	g.mu.Lock()
+	alreadyConfirmed := g.confirmed
+	g.mu.Unlock()
+	if alreadyConfirmed || app == nil {
+		return false
+	}
+	unsaved := app.UnsavedFileCount()
+	if !app.ShouldConfirmQuit() && unsaved == 0 {
+		return false
+	}
+	title, msg, detail, buttons := quitConfirmPrompt(app.CurrentLang(), app.ActiveRunningCount(), unsaved)
+	if !g.prompt(parent, title, msg, detail, buttons) {
+		return true
+	}
+	g.mu.Lock()
+	g.confirmed = true
+	g.mu.Unlock()
+	return false
+}
+
+func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **mygo.Window, pendingAlwaysOnTop *bool, getApp func() *shoalui.App) func(*mygo.Window) {
 	opts.SetAlwaysOnTop = func(on bool) {
 		winMu.Lock()
 		*pendingAlwaysOnTop = on
@@ -77,46 +131,75 @@ func wireDesktopWindowHooks(opts *shoalui.Options, winMu *sync.Mutex, mainWin **
 			w.SetAlwaysOnTop(on)
 		}
 	}
+	guard := &desktopQuitGuard{
+		prompt: func(parent *mygo.Window, title, msg, detail string, buttons []string) bool {
+			res, err := mygo.Dialog.Message(mygo.MessageOptions{
+				Parent:        parent,
+				Title:         title,
+				Message:       msg,
+				Detail:        detail,
+				Buttons:       buttons,
+				DefaultButton: 1,
+				CancelButton:  1,
+			})
+			return err == nil && res.Button == 0
+		},
+	}
+	mygo.App.OnQuitCanceled(guard.reset)
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if e.SessionEnding {
-			return
-		}
-		app := getApp()
-		if app == nil || !app.ShouldConfirmQuit() {
-			return
-		}
-		lang := app.CurrentLang()
-		title := "退出 Shoal？"
-		msg := "确定要退出 Shoal 吗？"
-		detail := ""
-		buttons := []string{"退出", "取消"}
-		if running := app.ActiveRunningCount(); running > 0 {
-			detail = fmt.Sprintf("当前有 %d 个活跃会话仍在运行。", running)
-		}
-		if lang == shoalui.LangEN {
-			title = "Quit Shoal?"
-			msg = "Are you sure you want to quit Shoal?"
-			buttons = []string{"Quit", "Cancel"}
-			if running := app.ActiveRunningCount(); running > 0 {
-				detail = fmt.Sprintf("%d active session(s) are still running.", running)
-			}
+		var app quitGuardApp
+		if a := getApp(); a != nil {
+			app = a
 		}
 		winMu.Lock()
 		parent := *mainWin
 		winMu.Unlock()
-		res, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent:        parent,
-			Title:         title,
-			Message:       msg,
-			Detail:        detail,
-			Buttons:       buttons,
-			DefaultButton: 1,
-			CancelButton:  1,
-		})
-		if err != nil || res.Button != 0 {
+		if guard.handleBeforeQuit(app, parent, e.SessionEnding) {
 			e.PreventDefault()
 		}
 	})
+	return func(w *mygo.Window) {
+		if w == nil {
+			return
+		}
+		w.OnClose(func(e *mygo.CloseEvent) {
+			var app quitGuardApp
+			if a := getApp(); a != nil {
+				app = a
+			}
+			if guard.handleWindowClose(app, e.Window) {
+				e.PreventDefault()
+			}
+		})
+	}
+}
+
+func quitConfirmPrompt(lang shoalui.Lang, running, unsaved int) (title, msg, detail string, buttons []string) {
+	var details []string
+	if lang == shoalui.LangEN {
+		title = "Quit Shoal?"
+		msg = "Are you sure you want to quit Shoal?"
+		buttons = []string{"Quit", "Cancel"}
+		if running > 0 {
+			details = append(details, fmt.Sprintf("%d active session(s) are still running.", running))
+		}
+		if unsaved == 1 {
+			details = append(details, "1 unsaved file has changes that will be lost.")
+		} else if unsaved > 1 {
+			details = append(details, fmt.Sprintf("%d unsaved files have changes that will be lost.", unsaved))
+		}
+		return title, msg, strings.Join(details, "\n"), buttons
+	}
+	title = "退出 Shoal？"
+	msg = "确定要退出 Shoal 吗？"
+	buttons = []string{"退出", "取消"}
+	if running > 0 {
+		details = append(details, fmt.Sprintf("当前有 %d 个活跃会话仍在运行。", running))
+	}
+	if unsaved > 0 {
+		details = append(details, fmt.Sprintf("当前有 %d 个未保存的文件编辑，退出后将会丢失。", unsaved))
+	}
+	return title, msg, strings.Join(details, "\n"), buttons
 }
 
 func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) {

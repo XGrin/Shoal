@@ -66,6 +66,8 @@ var (
 	invWorktreeKeptShared         = [2]string{"工作树 %s 保留：还有其他会话在用它。", "Worktree %s kept: other sessions still use it."}
 	invWorktreeKeptPinned         = [2]string{"工作树 %s 保留：它正被使用。", "Worktree %s kept: it is in use."}
 	invWorktreeRemovalFailed      = [2]string{"工作树 %s 没能删除：%s", "Worktree %s was not deleted: %s"}
+	invUnsavedFilesOne            = [2]string{"编辑器中有 %d 个未保存的文件，删除后这些修改将会丢失。", "%d unsaved file in the editor will lose its changes."}
+	invUnsavedFilesMany           = [2]string{"编辑器中有 %d 个未保存的文件，删除后这些修改将会丢失。", "%d unsaved files in the editor will lose their changes."}
 )
 
 var (
@@ -82,11 +84,12 @@ const worktreeTimeout = 5 * time.Second
 // sessionInventory is what deleting or archiving a session stops or leaves behind,
 // read from the sidebar's own state as its confirmation opens.
 type sessionInventory struct {
-	running   bool               // a turn is in flight: running, or waiting on subagents or on the user
-	queued    int                // messages waiting behind the turn
-	subagents int                // child sessions still working
-	worktree  *worktreeInventory // the session's checkout lies outside its project's root
-	unknown   bool               // the host is not connected, so its running work cannot be confirmed
+	running      bool               // a turn is in flight: running, or waiting on subagents or on the user
+	queued       int                // messages waiting behind the turn
+	subagents    int                // child sessions still working
+	unsavedFiles int                // open file editor tabs with unsaved modifications
+	worktree     *worktreeInventory // the session's checkout lies outside its project's root
+	unknown      bool               // the host is not connected, so its running work cannot be confirmed
 }
 
 // worktreeInventory names a root session's checkout. Its uncommitted files come
@@ -119,9 +122,10 @@ func (a *App) sessionInventory(sess client.Session) sessionInventory {
 	sessions := a.sessionsByH.Peek()[key.HostID]
 	_, runningByParent := partitionSidebarSessions(sessions)
 	inv := sessionInventory{
-		running:   sidebarBusy(sess, 0),
-		queued:    len(a.compose.queues[key]),
-		subagents: runningByParent[sess.ID],
+		running:      sidebarBusy(sess, 0),
+		queued:       len(a.compose.queues[key]),
+		subagents:    runningByParent[sess.ID],
+		unsavedFiles: a.dirtyFileCountForSession(key),
 	}
 	if a.hostByIDPeek(key.HostID).ConnState != client.ConnConnected {
 		inv.unknown = true
@@ -350,11 +354,13 @@ func (a *App) confirmSessionAction(pending *myui.Signal[*client.Session], kind s
 					}
 					if kind == sessionDelete {
 						myui.Dynamic(func() {
-							inventoryLine(childrenText(tree.Get(), lang), false)
+							st := tree.Get()
+							inventoryLine(unsavedFilesText(a.unsavedFilesForTree(sess, inv.unsavedFiles, st.tree), lang), true)
+							inventoryLine(childrenText(st, lang), false)
 							// The subagents' own worktrees were not shown to the user: a choice keeps
 							// them, and the confirmation says so only where a choice can be made.
 							if choice {
-								inventoryLine(otherWorktreesText(a.otherWorktrees(sess, tree.Get().tree), lang), false)
+								inventoryLine(otherWorktreesText(a.otherWorktrees(sess, st.tree), lang), false)
 							}
 						})
 						if !choice {
@@ -502,6 +508,30 @@ func childrenText(status treeStatus, lang Lang) string {
 		return inventoryCount(len(status.tree)-1, invChildrenOne, invChildrenMany, lang)
 	}
 	return ""
+}
+
+func (a *App) unsavedFilesForTree(root client.Session, rootCount int, tree []client.Session) int {
+	if len(tree) == 0 {
+		return rootCount
+	}
+	seen := map[client.SessionKey]bool{root.Key(): true}
+	total := rootCount
+	for _, s := range tree {
+		k := s.Key()
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		total += a.dirtyFileCountForSession(k)
+	}
+	return total
+}
+
+func unsavedFilesText(n int, lang Lang) string {
+	if n <= 0 {
+		return ""
+	}
+	return inventoryCount(n, invUnsavedFilesOne, invUnsavedFilesMany, lang)
 }
 
 // otherWorktreesText names the subagents' worktrees that stay whatever the user
