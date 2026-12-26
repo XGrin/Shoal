@@ -12,6 +12,7 @@ const (
 	pickerRowHeight      = 32
 	compactControl       = 24
 	toolbarControl       = 28
+	mobileTouchTarget    = 44
 	settingsRowHeight    = 48
 	settingsDetailHeight = 56
 

@@ -103,7 +103,10 @@ func TestFilesPanelListToggleAndOpenMenu(t *testing.T) {
 	openErr = errors.New("no default app")
 	p.click("打开")
 	p.click("用默认应用打开")
-	p.wait("无法打开文件: no default app")
+	p.wait(copyZH.ErrOpenDefaultApp)
+	if p.has("no default app") {
+		t.Fatal("raw openPath error leaked to toast")
+	}
 	if !slices.Equal(opened, []string{file, file}) {
 		t.Fatalf("opened %v after the failed attempt", opened)
 	}

@@ -447,8 +447,12 @@ func TestFilesPanelEditSaveRevertInFlightAndGitRefresh(t *testing.T) {
 		t.Fatal("expected Revert button visible when dirty")
 	}
 
-	// Click Revert -> restores original content and hides Save/Revert buttons again.
+	// Click Revert -> opens confirmation dialog; confirming restores original content and hides Save/Revert buttons again.
 	click("撤销改动")
+	waitForUI(t, tt, 2*time.Second, "revert confirm dialog", func() bool {
+		return fs.revertConfirmOpen.Peek() && tt.HasText("撤销对“main.go”的改动？")
+	})
+	click("撤销")
 	settleFrames(tt)
 	if tab.isDirtyPeek() || strings.Contains(tab.preview.Buffer.String(), "// step 1") {
 		t.Fatalf("Revert did not restore original content: %q", tab.preview.Buffer.String())
@@ -786,5 +790,262 @@ func TestFilesPanelNonUTF8ReadOnlyAndUnsupportedEngine(t *testing.T) {
 	settleFrames(ttOld)
 	if len(ecOld.writes()) != 0 {
 		t.Fatalf("old Engine must not receive write RPC, got %d", len(ecOld.writes()))
+	}
+}
+
+func TestFilesPanelRevertConfirmCancelAndConfirm(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	ec := newEditableFilesClient(mc, map[string]*editableRepoFile{
+		"note.go": {content: "package note\n\nfunc N() {}\n"},
+	})
+	a := NewApp(ec, Options{Lang: LangZH, Theme: ThemeLight})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v\ntexts=%v", label, err, tt.Texts())
+		}
+		settlePanelAnim(tt)
+	}
+
+	a.openWorkspaceFile("note.go")
+	a.inspectorExpanded.Set(true)
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+	waitForUI(t, tt, 2*time.Second, "note.go loaded", func() bool {
+		tab := fs.tabByPath("note.go")
+		return tab != nil && !tab.loading.Peek() && tab.preview != nil
+	})
+	settleFrames(tt)
+
+	tab := fs.tabByPath("note.go")
+	editFileTabText(tab, "// keep or revert\n")
+	settleFrames(tt)
+
+	// Clicking Revert opens confirmation dialog; Cancel preserves edits.
+	click("撤销改动")
+	waitForUI(t, tt, 2*time.Second, "revert confirm dialog shown", func() bool {
+		return fs.revertConfirmOpen.Peek() &&
+			tt.HasText("撤销对“note.go”的改动？") &&
+			tt.HasText("文件将恢复到上次保存的内容，并清空撤销历史。此操作无法撤销。")
+	})
+	click("取消")
+	settleFrames(tt)
+	if fs.revertConfirmOpen.Peek() {
+		t.Fatal("Cancel should close revert confirmation dialog")
+	}
+	if !tab.isDirtyPeek() || !strings.Contains(tab.preview.Buffer.String(), "// keep or revert") {
+		t.Fatalf("Cancel must preserve unsaved edits: dirty=%v content=%q", tab.isDirtyPeek(), tab.preview.Buffer.String())
+	}
+
+	// Edge case: if tab enters saving state while dialog is open, confirming must safely close without reverting.
+	click("撤销改动")
+	waitForUI(t, tt, 2*time.Second, "revert confirm reopened", func() bool { return fs.revertConfirmOpen.Peek() })
+	tab.saving.Set(true)
+	settleFrames(tt)
+	click("撤销")
+	settleFrames(tt)
+	if fs.revertConfirmOpen.Peek() {
+		t.Fatal("confirming while saving should close dialog")
+	}
+	if !strings.Contains(tab.preview.Buffer.String(), "// keep or revert") {
+		t.Fatalf("confirming while saving must not reset buffer: %q", tab.preview.Buffer.String())
+	}
+	tab.saving.Set(false)
+	settleFrames(tt)
+
+	// Confirming Revert when idle resets buffer to saved content and clears dirty state.
+	click("撤销改动")
+	waitForUI(t, tt, 2*time.Second, "revert confirm reopened for confirm", func() bool { return fs.revertConfirmOpen.Peek() })
+	click("撤销")
+	settleFrames(tt)
+	if fs.revertConfirmOpen.Peek() {
+		t.Fatal("confirming revert should close dialog")
+	}
+	if tab.isDirtyPeek() || strings.Contains(tab.preview.Buffer.String(), "// keep or revert") {
+		t.Fatalf("confirming revert did not reset buffer: dirty=%v content=%q", tab.isDirtyPeek(), tab.preview.Buffer.String())
+	}
+
+	// Disk conflict scenario: revert confirmation warns that the disk version will be loaded,
+	// and confirming reloads the external disk content.
+	editFileTabText(tab, "// conflicted local edit\n")
+	ec.setDiskFile("note.go", "package note\n\n// external disk version\nfunc N() {}\n")
+	tab.diskConflict.Set(true)
+	settleFrames(tt)
+
+	click("撤销改动")
+	waitForUI(t, tt, 2*time.Second, "conflict revert dialog copy shown", func() bool {
+		return fs.revertConfirmOpen.Peek() &&
+			tt.HasText("将放弃你的修改并载入磁盘上的版本，并清空撤销历史。此操作无法撤销。")
+	})
+	click("撤销")
+	waitForUI(t, tt, 2*time.Second, "conflict revert reloads disk version", func() bool {
+		return !tab.isDirtyPeek() &&
+			!tab.diskConflict.Peek() &&
+			strings.Contains(tab.preview.Buffer.String(), "// external disk version")
+	})
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestFilesPanelDiskConflictCloseConfirmOverwriteSave(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	ec := newEditableFilesClient(mc, map[string]*editableRepoFile{
+		"conflict.go": {content: "package conflict\n// v1\n"},
+	})
+	a := NewApp(ec, Options{Lang: LangZH, Theme: ThemeLight})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v\ntexts=%v", label, err, tt.Texts())
+		}
+		settlePanelAnim(tt)
+	}
+
+	a.openWorkspaceFile("conflict.go")
+	a.inspectorExpanded.Set(true)
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+	waitForUI(t, tt, 2*time.Second, "conflict.go loaded", func() bool {
+		tab := fs.tabByPath("conflict.go")
+		return tab != nil && !tab.loading.Peek() && tab.preview != nil
+	})
+	settleFrames(tt)
+
+	tab := fs.tabByPath("conflict.go")
+	editFileTabText(tab, "// local edit\n")
+	ec.setDiskFile("conflict.go", "package conflict\n// external v2\n")
+	tab.diskConflict.Set(true)
+	settleFrames(tt)
+
+	// Closing a conflicted tab offers "覆盖保存" and force-saves + closes the tab.
+	click("关闭 conflict.go")
+	waitForUI(t, tt, 2*time.Second, "conflict close dialog shown", func() bool {
+		return fs.closeConfirmOpen.Peek() && tt.HasText("覆盖保存") && tt.HasText("在磁盘上也发生了更改")
+	})
+	click("覆盖保存")
+	waitForUI(t, tt, 2*time.Second, "conflict.go force-saved and closed", func() bool {
+		return fs.tabByPath("conflict.go") == nil && strings.Contains(ec.diskContent("conflict.go"), "// local edit")
+	})
+	settleFrames(tt)
+	if tt.HasText("已保存并保留当前编辑") {
+		t.Fatalf("closing tab via overwrite save must not show conflict-banner toast; texts=%v", tt.Texts())
+	}
+	writes := ec.writes()
+	if len(writes) != 1 || !writes[0].Force {
+		t.Fatalf("expected single force write RPC, got %+v", writes)
+	}
+
+	// Verify EN label ("Overwrite & Save") as well.
+	a.lang.Set(LangEN)
+	a.openWorkspaceFile("conflict.go")
+	waitForUI(t, tt, 2*time.Second, "conflict.go reopened", func() bool {
+		tab := fs.tabByPath("conflict.go")
+		return tab != nil && !tab.loading.Peek() && tab.preview != nil
+	})
+	tab = fs.tabByPath("conflict.go")
+	editFileTabText(tab, "// en edit\n")
+	ec.setDiskFile("conflict.go", "package conflict\n// external v3\n")
+	tab.diskConflict.Set(true)
+	settleFrames(tt)
+
+	click("Close conflict.go")
+	waitForUI(t, tt, 2*time.Second, "EN conflict close dialog", func() bool {
+		return fs.closeConfirmOpen.Peek() && tt.HasText("Overwrite & Save")
+	})
+	click("Overwrite & Save")
+	waitForUI(t, tt, 2*time.Second, "EN conflict.go force-saved and closed", func() bool {
+		return fs.tabByPath("conflict.go") == nil && strings.Contains(ec.diskContent("conflict.go"), "// en edit")
+	})
+	settleFrames(tt)
+	if tt.HasText("Saved and kept your edits") {
+		t.Fatalf("closing tab via EN overwrite save must not show conflict-banner toast; texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestUnsavedFileCountAndDirtyFileCountForSession(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	ec := newEditableFilesClient(mc, map[string]*editableRepoFile{
+		"a.go": {content: "package a\n"},
+		"b.go": {content: "package b\n"},
+		"c.go": {content: "package c\n"},
+	})
+	a := NewApp(ec, Options{Lang: LangZH, Theme: ThemeLight})
+	key1 := client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}
+	key2 := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	a.selectSession(key1, false)
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	waitForUI(t, tt, 2*time.Second, "session 1 ready", func() bool {
+		return a.activeSess.Peek().ID == key1.SessionID
+	})
+	settleFrames(tt)
+
+	if a.UnsavedFileCount() != 0 || a.dirtyFileCountForSession(key1) != 0 || a.dirtyFileCountForSession(key2) != 0 {
+		t.Fatalf("expected 0 unsaved files initially, got total=%d s1=%d s2=%d",
+			a.UnsavedFileCount(), a.dirtyFileCountForSession(key1), a.dirtyFileCountForSession(key2))
+	}
+
+	a.openWorkspaceFile("a.go")
+	a.openWorkspaceFile("b.go")
+	a.openWorkspaceFile("c.go")
+	fs1 := a.panelSessionFor("sess|" + key1.HostID + "|" + key1.SessionID).files
+	waitForUI(t, tt, 2*time.Second, "session 1 files loaded", func() bool {
+		return len(fs1.tabs.Peek()) == 3 &&
+			fs1.tabByPath("a.go").preview != nil &&
+			fs1.tabByPath("b.go").preview != nil &&
+			fs1.tabByPath("c.go").preview != nil
+	})
+	editFileTabText(fs1.tabByPath("a.go"), "// dirty a\n")
+	editFileTabText(fs1.tabByPath("b.go"), "// dirty b\n")
+	settleFrames(tt)
+
+	if got := a.dirtyFileCountForSession(key1); got != 2 {
+		t.Fatalf("expected 2 dirty files in session 1, got %d", got)
+	}
+	if got := a.UnsavedFileCount(); got != 2 {
+		t.Fatalf("expected 2 total unsaved files, got %d", got)
+	}
+
+	a.selectSession(key2, false)
+	waitForUI(t, tt, 2*time.Second, "session 2 ready", func() bool {
+		return a.activeSess.Peek().ID == key2.SessionID
+	})
+	a.openWorkspaceFile("c.go")
+	fs2 := a.panelSessionFor("sess|" + key2.HostID + "|" + key2.SessionID).files
+	waitForUI(t, tt, 2*time.Second, "session 2 c.go loaded", func() bool {
+		tab := fs2.tabByPath("c.go")
+		return tab != nil && tab.preview != nil
+	})
+	editFileTabText(fs2.tabByPath("c.go"), "// dirty c\n")
+	settleFrames(tt)
+
+	if got := a.dirtyFileCountForSession(key2); got != 1 {
+		t.Fatalf("expected 1 dirty file in session 2, got %d", got)
+	}
+	if got := a.UnsavedFileCount(); got != 3 {
+		t.Fatalf("expected 3 total unsaved files across sessions, got %d", got)
+	}
+
+	// Marking session 2 tab saved decrements both session and total counts.
+	fs2.tabByPath("c.go").preview.Buffer.MarkSaved()
+	if got := a.dirtyFileCountForSession(key2); got != 0 {
+		t.Fatalf("expected 0 dirty files in session 2 after save, got %d", got)
+	}
+	if got := a.UnsavedFileCount(); got != 2 {
+		t.Fatalf("expected 2 total unsaved files after save, got %d", got)
 	}
 }

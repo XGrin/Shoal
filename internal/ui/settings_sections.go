@@ -70,7 +70,7 @@ var (
 	genSleepRunning      = [2]string{"运行任务时", "While running"}
 	genSleepAlways       = [2]string{"始终", "Always"}
 	genQuitTitle         = [2]string{"退出前先询问", "Ask before quitting"}
-	genQuitSub           = [2]string{"关闭应用前弹出确认提示，避免误操作中断工作。", "Show a confirmation dialog before quitting Shoal."}
+	genQuitSub           = [2]string{"关闭应用前弹出确认提示，避免误操作中断工作。有未保存的文件时始终询问。", "Show a confirmation dialog before quitting Shoal. Always asks when there are unsaved files."}
 	genDataGroup         = [2]string{"数据与关于", "Data & about"}
 	genDataFolder        = [2]string{"数据文件夹", "Data folder"}
 	genOpenFolder        = [2]string{"打开文件夹", "Open folder"}

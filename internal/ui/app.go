@@ -296,7 +296,14 @@ func (a *App) View() {
 		})
 		a.inspectorView()
 	})
-	pickerSheet(a.mobileSettings, a.strPeek().Settings, sheetList, func(panel myui.Element) {
+	pickerSheetWithDismiss(a.mobileSettings, a.strPeek().Settings, sheetList, func() bool {
+		if !a.isInWorktreeSettings() {
+			return true
+		}
+		return a.worktreeProjectGuard.guardLeave(func() {
+			a.leaveSettings()
+		})
+	}, func(panel myui.Element) {
 		a.bindShortcut(shortcutSettings, func() {
 			a.leaveSettings()
 		})
@@ -306,6 +313,7 @@ func (a *App) View() {
 	a.mobileViewOptionsSheet()
 	a.webLinkDialog()
 	a.sessionActionDialogs()
+	a.worktreeProjectDiscardDialog()
 }
 
 // setupToastViewport installs a restrained native floating toast layer anchored at the
@@ -470,6 +478,12 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 			}
 			iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 				if a.settingsOpen.Peek() {
+					if a.isInWorktreeSettings() && !a.shellApp().worktreeProjectGuard.guardLeave(func() {
+						a.leaveSettings()
+						a.toggleInspector(mode)
+					}) {
+						return
+					}
 					a.leaveSettings()
 				}
 				a.toggleInspector(mode)
@@ -912,15 +926,10 @@ func (a *App) framedSurface(content func()) {
 }
 
 func (a *App) mobileBackButton() {
-	backCircle := myui.Row().Style(
-		s.Width(34), s.Height(34), s.Radius(17), s.Align(s.Center), s.Justify(s.Center),
+	mobileIconBtn(icChevLeft, func() string { return a.str().Back }, func() { a.router.Back() }).Style(
 		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 		s.Shadow(colTabShadow),
-		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(a.strPeek().Back).
-		OnClick(func() { a.router.Back() })
-	backCircle.Children(func() { glyph(icChevLeft, 16, s.Palette.Text) })
+	)
 }
 
 func (a *App) mobileLayout() {
@@ -985,9 +994,9 @@ func (a *App) mobileLayout() {
 						}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1))
 					})
 
-					iconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
+					mobileIconBtn(icPanelRight, func() string { return a.str().InspectorToggle }, func() {
 						a.mobileInspector.Set(true)
-					}).Style(s.Width(34), s.Height(34), s.Radius(17), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colTabShadow))
+					}).Style(s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colTabShadow))
 				})
 				a.transcriptPane(layoutMobile)
 			})

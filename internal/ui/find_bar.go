@@ -159,7 +159,8 @@ func (a *App) hasBlockingModal() bool {
 		shell.paletteOpen.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" ||
 		shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" ||
 		shell.pendingWebLink.Peek() != (webLinkConfirm{}) || shell.archiveConfirm.Peek() != nil ||
-		shell.deleteConfirm.Peek() != nil || shell.hostFilterOpen.Peek()
+		shell.deleteConfirm.Peek() != nil || shell.hostFilterOpen.Peek() ||
+		(shell.worktreeProjectGuard != nil && shell.worktreeProjectGuard.pendingSwitch.Peek() != (worktreeProjectPendingSwitch{}))
 }
 
 func (a *App) hasSettingsOverlay() bool {

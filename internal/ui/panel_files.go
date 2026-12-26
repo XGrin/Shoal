@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -96,13 +97,15 @@ type panelFilesState struct {
 	loadedOnce      bool
 
 	// Multi-file tab state (scoped per panelSessionState).
-	tabs             *myui.Signal[[]*openFileTab]
-	selected         *myui.Signal[string]
-	overflowOpen     *myui.Signal[bool]
-	closeConfirmOpen *myui.Signal[bool]
-	closeConfirmPath *myui.Signal[string]
-	statSeq          uint64
-	triggerSave      func()
+	tabs              *myui.Signal[[]*openFileTab]
+	selected          *myui.Signal[string]
+	overflowOpen      *myui.Signal[bool]
+	closeConfirmOpen  *myui.Signal[bool]
+	closeConfirmPath  *myui.Signal[string]
+	revertConfirmOpen *myui.Signal[bool]
+	revertConfirmPath *myui.Signal[string]
+	statSeq           uint64
+	triggerSave       func()
 
 	// Active-tab mirrors synced for callers and tests inspecting panelFilesState.
 	position    *myui.Signal[editor.Pos]
@@ -122,23 +125,25 @@ type fileLineHighlight struct {
 
 func newPanelFilesState() *panelFilesState {
 	return &panelFilesState{
-		pending:          myui.NewSignal(fileTarget{}),
-		position:         myui.NewSignal(editor.Pos{}),
-		curDir:           myui.NewSignal(""),
-		entries:          myui.NewSignalFunc([]protocol.Change(nil), nil),
-		selected:         myui.NewSignal(""),
-		fileContent:      myui.NewSignal(""),
-		loadingDir:       myui.NewSignal(false),
-		loadingFile:      myui.NewSignal(false),
-		listHidden:       myui.NewSignal(false),
-		listScroll:       myui.NewScrollState(),
-		wrap:             myui.NewSignal(false),
-		dirErr:           myui.NewSignal(""),
-		fileErr:          myui.NewSignal(""),
-		tabs:             myui.NewSignalFunc([]*openFileTab(nil), nil),
-		overflowOpen:     myui.NewSignal(false),
-		closeConfirmOpen: myui.NewSignal(false),
-		closeConfirmPath: myui.NewSignal(""),
+		pending:           myui.NewSignal(fileTarget{}),
+		position:          myui.NewSignal(editor.Pos{}),
+		curDir:            myui.NewSignal(""),
+		entries:           myui.NewSignalFunc([]protocol.Change(nil), nil),
+		selected:          myui.NewSignal(""),
+		fileContent:       myui.NewSignal(""),
+		loadingDir:        myui.NewSignal(false),
+		loadingFile:       myui.NewSignal(false),
+		listHidden:        myui.NewSignal(false),
+		listScroll:        myui.NewScrollState(),
+		wrap:              myui.NewSignal(false),
+		dirErr:            myui.NewSignal(""),
+		fileErr:           myui.NewSignal(""),
+		tabs:              myui.NewSignalFunc([]*openFileTab(nil), nil),
+		overflowOpen:      myui.NewSignal(false),
+		closeConfirmOpen:  myui.NewSignal(false),
+		closeConfirmPath:  myui.NewSignal(""),
+		revertConfirmOpen: myui.NewSignal(false),
+		revertConfirmPath: myui.NewSignal(""),
 	}
 }
 
@@ -900,7 +905,7 @@ func (p *workspacePanel) filesView() {
 					fs.syncActiveMirrors()
 				}
 				p.refreshGitAfterFileSave()
-				if force {
+				if force && onSaved == nil {
 					p.notifyToast(p.tr("已保存并保留当前编辑", "Saved and kept your edits"), "info")
 				}
 				if onSaved != nil && !tab.isDirtyPeek() {
@@ -1222,8 +1227,8 @@ func (p *workspacePanel) filesView() {
 		}))
 	}
 
-	// Render close confirmation dialog.
-	p.renderFileDialogs(fs, saveFileTab)
+	// Render close and revert confirmation dialogs.
+	p.renderFileDialogs(fs, saveFileTab, revertFileTab)
 
 	renderBreadcrumb := func() {
 		myui.Row().Style(
@@ -1394,7 +1399,7 @@ func (p *workspacePanel) filesView() {
 				}
 
 				// Action sub-toolbar
-				p.renderFileSubToolbar(fs, tab, showBack, saveFileTab, revertFileTab, loadFileTab, checkTabsDisk)
+				p.renderFileSubToolbar(fs, tab, showBack, saveFileTab, loadFileTab, checkTabsDisk)
 
 				// Inline disk conflict bar (independent sibling so editor never unmounts)
 				myui.Show(tab.diskConflict.Get, func() {
@@ -1483,7 +1488,6 @@ func (p *workspacePanel) renderFileSubToolbar(
 	tab *openFileTab,
 	narrow bool,
 	saveFileTab func(*openFileTab, bool, func()),
-	revertFileTab func(*openFileTab),
 	loadFileTab func(*openFileTab, editor.Pos),
 	checkTabsDisk func([]string),
 ) {
@@ -1538,7 +1542,11 @@ func (p *workspacePanel) renderFileSubToolbar(
 			}, func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true), toolbarGroupMotion()).Children(func() {
 					iconBtn(icDiscard, p.tr("撤销改动", "Revert changes"), func() {
-						revertFileTab(tab)
+						if tab.saving.Peek() {
+							return
+						}
+						fs.revertConfirmPath.Set(tab.path)
+						fs.revertConfirmOpen.Set(true)
 					}).Disabled(tab.saving.Get)
 
 					saveBtn := iconButtonBase(saveTip, func() {
@@ -1672,7 +1680,8 @@ func (p *workspacePanel) fileOpenMenu(file string) {
 				{label: showInFileManagerLabel(p.panelTarget.lang), icon: icFolder, run: func() { p.revealPath(abs) }},
 				{label: p.tr("用默认应用打开", "Open with default app"), icon: icExternal, run: func() {
 					if err := p.openPath(abs); err != nil {
-						p.notifyToast(p.tr("无法打开文件", "Couldn't open the file")+": "+err.Error(), "error")
+						slog.Warn("open file with default app failed", "file", file, "error", err)
+						p.notifyToast(formatOpenPathErr(stringsFor(p.panelTarget.lang), err), "error")
 					}
 				}},
 			})

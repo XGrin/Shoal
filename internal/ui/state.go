@@ -150,6 +150,7 @@ type App struct {
 	activeHost                *myui.Signal[string]
 	settingsHost              *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
 	settingsWorktreeProjectID *myui.Signal[string] // selected workspace inside Settings -> Worktrees -> Per-project settings
+	worktreeProjectGuard      *worktreeProjectGuard
 	draftWorkspaceID          *myui.Signal[string] // target workspace when composing an ephemeral new session
 	worktreeSetupDismissed    map[client.SessionKey]string
 	worktreeSetupDismissRev   *myui.Signal[int]
@@ -401,6 +402,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		activeHost:                myui.NewSignal(""),
 		settingsHost:              myui.NewSignal(""),
 		settingsWorktreeProjectID: myui.NewSignal(""),
+		worktreeProjectGuard:      newWorktreeProjectGuard(),
 		draftWorkspaceID:          myui.NewSignal(""),
 		draftLocation:             myui.NewSignal(client.SessionLocation{}),
 		locationMenuOpen:          myui.NewSignal(false),

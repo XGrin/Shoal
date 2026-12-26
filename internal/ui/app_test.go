@@ -1171,14 +1171,14 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	tt.Frame()
 	app.setClientErr(errors.New("demo transient toast"))
 	tt.Frame()
-	if !tt.HasText("demo transient toast") {
+	if !tt.HasText(copyZH.ErrUnexpected) || tt.HasText("demo transient toast") {
 		t.Fatalf("expected floating toast text for transient error; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Dismiss notice"); err != nil {
 		t.Fatalf("dismiss floating toast: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("demo transient toast") {
+	if tt.HasText(copyZH.ErrUnexpected) {
 		t.Fatalf("expected floating toast dismissed after close click")
 	}
 

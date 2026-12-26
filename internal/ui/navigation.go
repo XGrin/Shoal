@@ -194,10 +194,37 @@ func (a *App) dismissWorkbenchTransients() {
 
 const mobileSettingsIndex = -1
 
+func (a *App) isInWorktreeSettings() bool {
+	if a.mobileSettings.Peek() {
+		return a.mobileSettingsSection.Peek() == settingsSecWorktrees
+	}
+	return a.settingsOpen.Peek() && a.settingsSection.Peek() == settingsSecWorktrees
+}
+
+func (a *App) leavingWorktreeSettings(section int, mobile bool) bool {
+	if !a.isInWorktreeSettings() {
+		return false
+	}
+	if mobile {
+		return section != settingsSecWorktrees
+	}
+	if section < 0 {
+		section = a.settingsSection.Peek()
+	}
+	return section != settingsSecWorktrees
+}
+
 func (a *App) visitSettingsForMode(section int, mobile bool) {
 	if a.lane != nil {
 		a.lane.shell.visitSettingsForMode(section, mobile)
 		return
+	}
+	if a.leavingWorktreeSettings(section, mobile) {
+		if !a.worktreeProjectGuard.guardLeave(func() {
+			a.visitSettingsForMode(section, mobile)
+		}) {
+			return
+		}
 	}
 	if mobile {
 		if !a.mobileSettings.Peek() {
@@ -233,6 +260,13 @@ func (a *App) leaveSettings() {
 	if a.lane != nil {
 		a.lane.shell.leaveSettings()
 		return
+	}
+	if a.isInWorktreeSettings() {
+		if !a.worktreeProjectGuard.guardLeave(func() {
+			a.leaveSettings()
+		}) {
+			return
+		}
 	}
 	if a.mobileSettings.Peek() {
 		a.stopShortcutRecording()
@@ -333,6 +367,13 @@ func (a *App) stepSidebar(from, to *[]sidebarRoute) {
 			(*from)[i] = sidebarRoute{}
 			*from = (*from)[:i]
 			continue
+		}
+		if cur.settings && cur.section == settingsSecWorktrees && (!r.settings || r.section != settingsSecWorktrees) {
+			if !a.shellApp().worktreeProjectGuard.guardLeave(func() {
+				a.stepSidebar(from, to)
+			}) {
+				return
+			}
 		}
 		finish := func() {
 			if r.settings && !a.settingsOpen.Peek() {

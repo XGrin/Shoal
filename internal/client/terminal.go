@@ -251,14 +251,24 @@ func (c *EngineClient) OpenTerminal(ctx context.Context, hostID, sessionID, cwd 
 		c.mu.Unlock()
 		return nil, ErrHostNotFound
 	}
-	rpc, ctl := hc.rpc, hc.termCtl
+	rpc, ctl, openSem := hc.rpc, hc.termCtl, hc.termOpenSem
 	c.mu.Unlock()
 	if rpc == nil {
 		return nil, ErrHostOffline
 	}
 
-	hc.termOpenMu.Lock()
-	defer hc.termOpenMu.Unlock()
+	select {
+	case openSem <- struct{}{}:
+	default:
+		select {
+		case openSem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-rpc.Done():
+			return nil, ErrHostOffline
+		}
+	}
+	defer func() { <-openSem }()
 
 	// A loop ended with its connection receives nothing more: the terminal is refused, and
 	// one the Engine started meanwhile is left to its idle timeout.

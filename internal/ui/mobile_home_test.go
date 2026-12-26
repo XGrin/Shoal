@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -533,7 +534,15 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 		settleFrames(tt)
 
 		// Tapping '+' on a folded project card unfolds it and navigates to /draft for that project.
-		if err := tt.Click(stringsFor(LangEN).NewSession + " · infra-tools"); err != nil {
+		addInfraLabel := stringsFor(LangEN).NewSession + " · infra-tools"
+		addInfraRect, ok := tt.Find(addInfraLabel)
+		if !ok {
+			t.Fatalf("missing project card '+' button %q in %v", addInfraLabel, tt.Texts())
+		}
+		if addInfraRect.W < 44 || addInfraRect.H < 44 {
+			t.Fatalf("project card '+' button %q smaller than 44x44 DIP: %+v", addInfraLabel, addInfraRect)
+		}
+		if err := tt.Click(addInfraLabel); err != nil {
 			t.Fatalf("tap + on folded infra-tools card: %v", err)
 		}
 		tt.Advance(350 * time.Millisecond)
@@ -598,6 +607,361 @@ func TestMobileHomeUntitledSessionFallback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMobileHomeSessionBranchAndWorktreeStatus(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH} {
+		t.Run(fmt.Sprintf("lang_%d", lang), func(t *testing.T) {
+			mc := client.NewMockClient(client.MockOptions{})
+			app := NewApp(mc, Options{Lang: lang, Theme: ThemeLight})
+			hostID := app.hosts.Peek()[0].ID
+			ws := client.Workspace{
+				ID:       "ws-wt-branch",
+				HostID:   hostID,
+				Name:     "Shoal",
+				RootPath: "/tmp/shoal",
+				Branch:   "main",
+			}
+			app.workspacesByH.Set(map[string][]client.Workspace{hostID: {ws}})
+			now := time.Now()
+			app.sessionsByH.Set(map[string][]client.Session{
+				hostID: {
+					{
+						ID:          "sess-wt-1",
+						HostID:      hostID,
+						WorkspaceID: ws.ID,
+						Title:       "Worktree Alpha",
+						Branch:      "feat/mobile-touch",
+						Provider:    client.ProviderClaude,
+						State:       client.SessionIdle,
+						UpdatedAt:   now,
+					},
+					{
+						ID:          "sess-wt-2",
+						HostID:      hostID,
+						WorkspaceID: ws.ID,
+						Title:       "Worktree Beta",
+						Branch:      "fix/worktree-branch",
+						Provider:    client.ProviderCodex,
+						State:       client.SessionIdle,
+						UpdatedAt:   now.Add(-time.Minute),
+					},
+					{
+						ID:          "sess-wt-empty",
+						HostID:      hostID,
+						WorkspaceID: ws.ID,
+						Title:       "No Branch Session",
+						Branch:      "",
+						Provider:    client.ProviderClaude,
+						State:       client.SessionIdle,
+						UpdatedAt:   now.Add(-2 * time.Minute),
+					},
+					{
+						ID:          "sess-wt-setup",
+						HostID:      hostID,
+						WorkspaceID: ws.ID,
+						Title:       "Worktree Initializing",
+						Branch:      "feat/setup-pending",
+						Provider:    client.ProviderCodex,
+						State:       client.SessionIdle,
+						WorktreeSetup: &protocol.WorktreeSetup{
+							Status: protocol.WorktreeSetupRunning,
+						},
+						UpdatedAt: now.Add(-3 * time.Minute),
+					},
+				},
+			})
+
+			tt := newUITester(t, app.View, 390, 844)
+			defer tt.Close()
+			tt.SetInsets(59, 0, 34, 0)
+			settleFrames(tt)
+
+			if !tt.HasText("feat/mobile-touch") || !tt.HasText("fix/worktree-branch") {
+				t.Fatalf("expected each session to display its own sess.Branch, got %v", tt.Texts())
+			}
+			if tt.HasText("main") {
+				t.Fatalf("mobile session card must not fall back to ws.Branch 'main', got %v", tt.Texts())
+			}
+			if !tt.HasText(wtSetupSidebarSubtitle[lang]) {
+				t.Fatalf("expected worktree setup subtitle %q when worktreeSetupRunning, got %v", wtSetupSidebarSubtitle[lang], tt.Texts())
+			}
+			if tt.HasText("feat/setup-pending") {
+				t.Fatalf("expected running worktree setup to replace branch text, got %v", tt.Texts())
+			}
+
+			// Enabling HideBranch hides session branch names while keeping worktree setup status.
+			prefs := app.sidebarPrefs.Peek()
+			prefs.HideBranch = true
+			app.setSidebarPrefs(prefs)
+			settleFrames(tt)
+
+			if tt.HasText("feat/mobile-touch") || tt.HasText("fix/worktree-branch") {
+				t.Fatalf("expected HideBranch=true to hide session branches, got %v", tt.Texts())
+			}
+			if !tt.HasText(wtSetupSidebarSubtitle[lang]) {
+				t.Fatalf("expected worktree setup subtitle to remain visible when HideBranch=true, got %v", tt.Texts())
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Fatalf("unexpected untracked reads: %v", u)
+			}
+		})
+	}
+}
+
+func TestMobileHomeSessionMoreButtonAndRename(t *testing.T) {
+	for _, lang := range []Lang{LangEN, LangZH} {
+		t.Run(fmt.Sprintf("lang_%d", lang), func(t *testing.T) {
+			mc := &renameMockClient{Client: client.NewMockClient(client.MockOptions{})}
+			app := NewApp(mc, Options{Lang: lang, Theme: ThemeLight})
+			hostID := app.hosts.Peek()[0].ID
+			wsID := app.workspacesByH.Peek()[hostID][0].ID
+			targetKey := client.SessionKey{HostID: hostID, SessionID: "sess-mobile-rename"}
+			app.sessionsByH.Set(map[string][]client.Session{
+				hostID: {
+					{
+						ID:          targetKey.SessionID,
+						HostID:      hostID,
+						WorkspaceID: wsID,
+						Title:       "Original Mobile Title",
+						Branch:      "feat/mobile-touch",
+						Provider:    client.ProviderClaude,
+						State:       client.SessionIdle,
+						UpdatedAt:   time.Now(),
+					},
+				},
+			})
+
+			tt := newUITester(t, app.View, 390, 844)
+			defer tt.Close()
+			tt.SetInsets(59, 0, 34, 0)
+			settleFrames(tt)
+
+			cp := stringsFor(lang)
+			moreLabel := fmt.Sprintf("%s · %s", [2]string{"更多操作", "More actions"}[lang], "Original Mobile Title")
+			moreRect, ok := tt.Find(moreLabel)
+			if !ok {
+				t.Fatalf("missing visible more-actions button %q in %v", moreLabel, tt.Texts())
+			}
+			if moreRect.W < 44 || moreRect.H < 44 {
+				t.Fatalf("more-actions button %q smaller than 44x44 DIP: %+v", moreLabel, moreRect)
+			}
+
+			// Clicking more-actions opens actionSheet without navigating away from /hosts.
+			if err := tt.Click(moreLabel); err != nil {
+				t.Fatalf("click more-actions button: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+
+			if app.router.Path() != "/hosts" {
+				t.Fatalf("clicking more-actions must not navigate away from /hosts, got %q", app.router.Path())
+			}
+			if !tt.HasText(cp.RenameHost) {
+				t.Fatalf("expected %q in mobile action sheet, got %v", cp.RenameHost, tt.Texts())
+			}
+
+			// Choose Rename -> opens pickerSheet form with auto-focused input.
+			if err := tt.Click(cp.RenameHost); err != nil {
+				t.Fatalf("click Rename in action sheet: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+
+			if !tt.Focused(cp.FieldName) {
+				t.Fatalf("expected rename input %q to auto-focus on open", cp.FieldName)
+			}
+
+			// Cancel closes without calling sessionRenamer.
+			app.sessionRenameDraft.Set("Canceled Title")
+			settleFrames(tt)
+			if err := tt.Click(cp.Cancel); err != nil {
+				t.Fatalf("click Cancel in rename sheet: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+			if mc.count() != 0 {
+				t.Fatalf("expected Cancel not to call RenameSession, got count=%d", mc.count())
+			}
+
+			// Re-open Rename, submit new title, verify sessionRenamer called.
+			if err := tt.Click(moreLabel); err != nil {
+				t.Fatalf("re-click more-actions button: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+			if err := tt.Click(cp.RenameHost); err != nil {
+				t.Fatalf("re-click Rename in action sheet: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+
+			app.sessionRenameDraft.Set("Renamed Mobile Title")
+			settleFrames(tt)
+			if err := tt.Click(cp.Save); err != nil {
+				t.Fatalf("click Save in rename sheet: %v", err)
+			}
+			// Repeated Save clicks while the closing sheet is still mounted during its
+			// exit animation must not trigger duplicate RenameSession RPCs.
+			for range 3 {
+				_ = tt.Click(cp.Save)
+			}
+			waitForUI(t, tt, 2*time.Second, "mobile session rename commit", func() bool {
+				return mc.count() == 1
+			})
+			tt.Advance(400 * time.Millisecond)
+			settleFrames(tt)
+
+			if mc.count() != 1 {
+				t.Fatalf("expected exactly 1 RenameSession call, got %d", mc.count())
+			}
+			gotKey, gotTitle := mc.last()
+			if gotKey != targetKey || gotTitle != "Renamed Mobile Title" {
+				t.Fatalf("RenameSession = (%+v, %q), want (%+v, %q)", gotKey, gotTitle, targetKey, "Renamed Mobile Title")
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Fatalf("unexpected untracked reads: %v", u)
+			}
+		})
+	}
+}
+
+func TestMobileTouchTargetsAndNarrowViewports(t *testing.T) {
+	viewports := []struct {
+		name string
+		w, h float32
+	}{
+		{"360x800", 360, 800},
+		{"390x844", 390, 844},
+	}
+	for _, vp := range viewports {
+		for _, lang := range []Lang{LangEN, LangZH} {
+			t.Run(fmt.Sprintf("%s_lang_%d", vp.name, lang), func(t *testing.T) {
+				mc := client.NewMockClient(client.MockOptions{})
+				app := NewApp(mc, Options{Lang: lang, Theme: ThemeLight})
+				tt := newUITester(t, app.View, vp.w, vp.h)
+				defer tt.Close()
+				tt.SetInsets(44, 0, 24, 0)
+				settleFrames(tt)
+
+				cp := stringsFor(lang)
+
+				// 1. Mobile home header: title + 4 capsule buttons >= 44x44 DIP, >= 8 DIP gap, no overflow.
+				titleRect, ok := tt.Find("Shoal")
+				if !ok {
+					t.Fatalf("missing Shoal title in %v", tt.Texts())
+				}
+				if titleRect.X < 0 || titleRect.H > 28 {
+					t.Fatalf("Shoal title clipped or wrapped at %s: %+v", vp.name, titleRect)
+				}
+				headerLabels := []string{cp.Search, sideSidebarViewOptions[lang], cp.NewSession, cp.Settings}
+				prevRight := titleRect.X + titleRect.W
+				for i, label := range headerLabels {
+					r, ok := tt.Find(label)
+					if !ok {
+						t.Fatalf("missing header button %q at %s", label, vp.name)
+					}
+					if r.W < 44 || r.H < 44 {
+						t.Fatalf("header button %q size %.1fx%.1f < 44x44 at %s", label, r.W, r.H, vp.name)
+					}
+					if r.X+r.W > vp.w {
+						t.Fatalf("header button %q overflows viewport %.0f: %+v", label, vp.w, r)
+					}
+					if i == 0 {
+						// Capsule has 4px padding + 1px border on its left edge.
+						capsuleLeft := r.X - 5
+						if gap := capsuleLeft - (titleRect.X + titleRect.W); gap < 8 {
+							t.Fatalf("gap between Shoal title and right capsule %.1f < 8 DIP at %s (title=%+v firstBtn=%+v)", gap, vp.name, titleRect, r)
+						}
+					} else if r.X < prevRight-0.5 {
+						t.Fatalf("header button %q overlaps previous button at %s: rect=%+v prevRight=%.1f", label, vp.name, r, prevRight)
+					}
+					prevRight = r.X + r.W
+				}
+
+				// 2. Settings drawer close button >= 44x44 DIP.
+				if err := tt.Click(cp.Settings); err != nil {
+					t.Fatalf("open mobile settings at %s: %v", vp.name, err)
+				}
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+				closeLabel := [2]string{"关闭", "Close"}[lang]
+				closeRect, ok := tt.Find(closeLabel)
+				if !ok {
+					t.Fatalf("missing mobile settings close button %q at %s in %v", closeLabel, vp.name, tt.Texts())
+				}
+				if closeRect.W < 44 || closeRect.H < 44 || closeRect.X+closeRect.W > vp.w {
+					t.Fatalf("settings close button invalid at %s: %+v", vp.name, closeRect)
+				}
+				if err := tt.Click(closeLabel); err != nil {
+					t.Fatalf("close mobile settings at %s: %v", vp.name, err)
+				}
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+
+				// 3. Draft page mobileBackButton >= 44x44 DIP.
+				if err := tt.Click(cp.NewSession); err != nil {
+					t.Fatalf("open mobile draft at %s: %v", vp.name, err)
+				}
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+				draftBackRect, ok := tt.Find(cp.Back)
+				if !ok {
+					t.Fatalf("missing draft back button %q at %s", cp.Back, vp.name)
+				}
+				if draftBackRect.W < 44 || draftBackRect.H < 44 || draftBackRect.X < 0 || draftBackRect.X+draftBackRect.W > vp.w {
+					t.Fatalf("draft back button invalid at %s: %+v", vp.name, draftBackRect)
+				}
+				if err := tt.Click(cp.Back); err != nil {
+					t.Fatalf("click draft back button at %s: %v", vp.name, err)
+				}
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+
+				// 4. Session page mobileBackButton & InspectorToggle >= 44x44 DIP.
+				var targetKey client.SessionKey
+				for _, h := range app.hosts.Peek() {
+					for _, sess := range app.sessionsByH.Peek()[h.ID] {
+						if sess.ParentSessionID == "" {
+							targetKey = sess.Key()
+							break
+						}
+					}
+					if targetKey.SessionID != "" {
+						break
+					}
+				}
+				app.selectSession(targetKey, true)
+				wantPath := fmt.Sprintf("/session/%s/%s", targetKey.HostID, targetKey.SessionID)
+				waitForUI(t, tt, 2*time.Second, "mobile router navigated to session", func() bool {
+					return app.router.Path() == wantPath
+				})
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+
+				sessBackRect, ok := tt.Find(cp.Back)
+				if !ok {
+					t.Fatalf("missing session back button %q at %s", cp.Back, vp.name)
+				}
+				if sessBackRect.W < 44 || sessBackRect.H < 44 || sessBackRect.X < 0 {
+					t.Fatalf("session back button invalid at %s: %+v", vp.name, sessBackRect)
+				}
+				inspRect, ok := tt.Find(cp.InspectorToggle)
+				if !ok {
+					t.Fatalf("missing session inspector button %q at %s", cp.InspectorToggle, vp.name)
+				}
+				if inspRect.W < 44 || inspRect.H < 44 || inspRect.X+inspRect.W > vp.w {
+					t.Fatalf("session inspector button invalid at %s: %+v", vp.name, inspRect)
+				}
+
+				if u := tt.Untracked(); len(u) > 0 {
+					t.Fatalf("unexpected untracked reads: %v", u)
+				}
+			})
+		}
 	}
 }
 

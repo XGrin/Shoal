@@ -14,53 +14,68 @@ import (
 )
 
 var (
-	wtProjSectionTitle     = [2]string{"按项目配置", "Per-project settings"}
-	wtProjEmptyTitle       = [2]string{"此设备暂无项目", "No projects on this device"}
-	wtProjEmptyBody        = [2]string{"添加项目后，可在此配置工作树默认位置、要复制的文件与初始化命令。", "Add a project to configure default worktree mode, copied files, and setup commands."}
-	wtProjDefaultWsTitle   = [2]string{"新建会话默认工作区", "Default workspace for new sessions"}
-	wtProjDefaultWsSub     = [2]string{"覆盖全局默认，决定此项目新建会话时的起始位置。", "Overrides the global default for where new sessions start in this project."}
-	wtProjModeGlobal       = [2]string{"跟随全局", "Follow global"}
-	wtProjModeLocal        = [2]string{"本地目录", "Local folder"}
-	wtProjModeWorktree     = [2]string{"新工作树", "New worktree"}
-	wtProjBranchTmplTitle  = [2]string{"分支名模板", "Branch name template"}
-	wtProjBranchTmplSub    = [2]string{"留空使用默认 shoal/<id>，支持 {slug}、{type}、{issue} 变量。", "Leave blank for shoal/<id>. Supports {slug}, {type}, and {issue}."}
-	wtProjBranchTmplHint   = [2]string{"示例：%s", "Example: %s"}
-	wtProjCopyFilesTitle   = [2]string{"要复制的文件", "Files to copy"}
-	wtProjCopyFilesSub     = [2]string{"建好工作树后从项目根目录复制的忽略文件（每行一项，与仓库内 .worktreeinclude 合并生效）。", "Ignored files copied from the project root into each new worktree (one per line, merged with .worktreeinclude)."}
-	wtProjCopyFilesPlace   = [2]string{".env.local\n.env.test\nconfig/local.json", ".env.local\n.env.test\nconfig/local.json"}
-	wtProjIncludeBadgeFmt  = [2]string{"已检测到 .worktreeinclude · %d 项", ".worktreeinclude detected · %d"}
-	wtProjIncludeEmpty     = [2]string{"已检测到 .worktreeinclude", ".worktreeinclude detected"}
-	wtProjSetupCmdsTitle   = [2]string{"初始化命令", "Initialization commands"}
-	wtProjSetupCmdsSub     = [2]string{"每次新建工作树并复制文件后在该目录自动执行的命令（留空不执行）。", "Commands run automatically in each new worktree after copying files (leave blank to skip)."}
-	wtProjSetupCmdsPlace   = [2]string{"npm ci\nnpx prisma generate", "npm ci\nnpx prisma generate"}
-	wtProjRunsOnEngine     = [2]string{"在 Engine 主机运行", "Runs on Engine host"}
-	wtProjWaitTitle        = [2]string{"第一条消息等待工作树准备好", "Wait for worktree setup before first message"}
-	wtProjWaitSub          = [2]string{"新建工作树会话的首条消息等复制文件和初始化命令完成后再发给 Agent。", "Hold the first message until file copying and initialization commands finish."}
-	wtProjDirtyFooter      = [2]string{"已修改 · 仅作用于此项目", "Modified · applies to this project only"}
-	wtProjCleanFooter      = [2]string{"仅作用于此项目", "Applies to this project only"}
-	wtProjOfflineFooter    = [2]string{"设备离线，连接后可修改此项目配置", "Device offline · reconnect to edit"}
-	wtProjResetBtn         = [2]string{"重置", "Reset"}
-	wtProjSaveBtn          = [2]string{"保存", "Save"}
-	wtProjSavingBtn        = [2]string{"保存中…", "Saving…"}
-	wtProjSavedToast       = [2]string{"已保存工作树项目配置", "Saved project worktree settings"}
-	wtProjSaveFailed       = [2]string{"无法保存工作树项目配置", "Couldn't save project worktree settings"}
-	wtProjLoadFailed       = [2]string{"无法加载工作树项目配置", "Couldn't load project worktree settings"}
-	wtProjLoading          = [2]string{"正在加载项目工作树配置…", "Loading project worktree settings…"}
-	wtProjDiscardTitle     = [2]string{"放弃未保存的更改？", "Discard unsaved changes?"}
-	wtProjDiscardBody      = [2]string{"当前项目的配置有未保存的修改。切换后这些修改将会丢失。", "You have unsaved changes for the current project. Switching now will discard them."}
-	wtProjDiscardConfirm   = [2]string{"放弃并切换", "Discard & switch"}
-	wtProjMenuOpenSettings = [2]string{"工作树配置…", "Worktree settings…"}
-	wtProjSelectLabel      = [2]string{"选择项目", "Select project"}
+	wtProjSectionTitle        = [2]string{"按项目配置", "Per-project settings"}
+	wtProjEmptyTitle          = [2]string{"此设备暂无项目", "No projects on this device"}
+	wtProjEmptyBody           = [2]string{"添加项目后，可在此配置工作树默认位置、要复制的文件与初始化命令。", "Add a project to configure default worktree mode, copied files, and setup commands."}
+	wtProjDefaultWsTitle      = [2]string{"新建会话默认工作区", "Default workspace for new sessions"}
+	wtProjDefaultWsSub        = [2]string{"覆盖全局默认，决定此项目新建会话时的起始位置。", "Overrides the global default for where new sessions start in this project."}
+	wtProjModeGlobal          = [2]string{"跟随全局", "Follow global"}
+	wtProjModeLocal           = [2]string{"本地目录", "Local folder"}
+	wtProjModeWorktree        = [2]string{"新工作树", "New worktree"}
+	wtProjBranchTmplTitle     = [2]string{"分支名模板", "Branch name template"}
+	wtProjBranchTmplSub       = [2]string{"留空使用默认 shoal/<id>，支持 {slug}、{type}、{issue} 变量。", "Leave blank for shoal/<id>. Supports {slug}, {type}, and {issue}."}
+	wtProjBranchTmplHint      = [2]string{"示例：%s", "Example: %s"}
+	wtProjCopyFilesTitle      = [2]string{"要复制的文件", "Files to copy"}
+	wtProjCopyFilesSub        = [2]string{"建好工作树后从项目根目录复制的忽略文件（每行一项，与仓库内 .worktreeinclude 合并生效）。", "Ignored files copied from the project root into each new worktree (one per line, merged with .worktreeinclude)."}
+	wtProjCopyFilesPlace      = [2]string{".env.local\n.env.test\nconfig/local.json", ".env.local\n.env.test\nconfig/local.json"}
+	wtProjIncludeBadgeFmt     = [2]string{"已检测到 .worktreeinclude · %d 项", ".worktreeinclude detected · %d"}
+	wtProjIncludeEmpty        = [2]string{"已检测到 .worktreeinclude", ".worktreeinclude detected"}
+	wtProjSetupCmdsTitle      = [2]string{"初始化命令", "Initialization commands"}
+	wtProjSetupCmdsSub        = [2]string{"每次新建工作树并复制文件后在该目录自动执行的命令（留空不执行）。", "Commands run automatically in each new worktree after copying files (leave blank to skip)."}
+	wtProjSetupCmdsPlace      = [2]string{"npm ci\nnpx prisma generate", "npm ci\nnpx prisma generate"}
+	wtProjRunsOnEngine        = [2]string{"在 Engine 主机运行", "Runs on Engine host"}
+	wtProjWaitTitle           = [2]string{"第一条消息等待工作树准备好", "Wait for worktree setup before first message"}
+	wtProjWaitSub             = [2]string{"新建工作树会话的首条消息等复制文件和初始化命令完成后再发给 Agent。", "Hold the first message until file copying and initialization commands finish."}
+	wtProjDirtyFooter         = [2]string{"已修改 · 仅作用于此项目", "Modified · applies to this project only"}
+	wtProjCleanFooter         = [2]string{"仅作用于此项目", "Applies to this project only"}
+	wtProjOfflineFooter       = [2]string{"设备离线，连接后可修改此项目配置", "Device offline · reconnect to edit"}
+	wtProjResetBtn            = [2]string{"重置", "Reset"}
+	wtProjSaveBtn             = [2]string{"保存", "Save"}
+	wtProjSavingBtn           = [2]string{"保存中…", "Saving…"}
+	wtProjSavedToast          = [2]string{"已保存工作树项目配置", "Saved project worktree settings"}
+	wtProjSaveFailed          = [2]string{"无法保存工作树项目配置", "Couldn't save project worktree settings"}
+	wtProjLoadFailed          = [2]string{"无法加载工作树项目配置", "Couldn't load project worktree settings"}
+	wtProjLoading             = [2]string{"正在加载项目工作树配置…", "Loading project worktree settings…"}
+	wtProjDiscardTitle        = [2]string{"放弃未保存的更改？", "Discard unsaved changes?"}
+	wtProjDiscardBody         = [2]string{"当前项目的配置有未保存的修改。切换后这些修改将会丢失。", "You have unsaved changes for the current project. Switching now will discard them."}
+	wtProjDiscardConfirm      = [2]string{"放弃并切换", "Discard & switch"}
+	wtProjDiscardLeaveBody    = [2]string{"当前项目的配置有未保存的修改。离开后这些修改将会丢失。", "You have unsaved changes for the current project. Leaving now will discard them."}
+	wtProjDiscardLeaveConfirm = [2]string{"放弃并离开", "Discard & leave"}
+	wtProjMenuOpenSettings    = [2]string{"工作树配置…", "Worktree settings…"}
+	wtProjSelectLabel         = [2]string{"选择项目", "Select project"}
+)
+
+type worktreeProjectDiscardKind uint8
+
+const (
+	worktreeProjectDiscardNone worktreeProjectDiscardKind = iota
+	worktreeProjectDiscardSwitch
+	worktreeProjectDiscardLeave
 )
 
 type worktreeProjectPendingSwitch struct {
+	seq         uint64
+	kind        worktreeProjectDiscardKind
 	hostID      string
 	workspaceID string
 }
 
 type worktreeProjectGuard struct {
 	gen           int
+	seq           uint64
+	bypass        bool
 	isDirtyPeek   func() bool
+	pendingAction func()
 	pendingSwitch *myui.Signal[worktreeProjectPendingSwitch]
 }
 
@@ -79,7 +94,13 @@ func (g *worktreeProjectGuard) requestProjectSwitch(a *App, workspaceID, current
 		return
 	}
 	if g.isDirty() {
-		g.pendingSwitch.Set(worktreeProjectPendingSwitch{workspaceID: workspaceID})
+		g.pendingAction = nil
+		g.seq++
+		g.pendingSwitch.Set(worktreeProjectPendingSwitch{
+			seq:         g.seq,
+			kind:        worktreeProjectDiscardSwitch,
+			workspaceID: workspaceID,
+		})
 		return
 	}
 	a.settingsWorktreeProjectID.Set(workspaceID)
@@ -90,14 +111,42 @@ func (g *worktreeProjectGuard) requestHostSwitch(a *App, hostID string) {
 		return
 	}
 	if g.isDirty() {
-		g.pendingSwitch.Set(worktreeProjectPendingSwitch{hostID: hostID})
+		g.pendingAction = nil
+		g.seq++
+		g.pendingSwitch.Set(worktreeProjectPendingSwitch{
+			seq:    g.seq,
+			kind:   worktreeProjectDiscardSwitch,
+			hostID: hostID,
+		})
 		return
 	}
 	a.settingsHost.Set(hostID)
 }
 
+// guardLeave returns true when the caller may leave immediately. When there are
+// unsaved changes, it stores proceed, opens the confirmation dialog, and returns false.
+func (g *worktreeProjectGuard) guardLeave(proceed func()) bool {
+	if g.bypass || !g.isDirty() {
+		return true
+	}
+	g.pendingAction = proceed
+	g.seq++
+	g.pendingSwitch.Set(worktreeProjectPendingSwitch{
+		seq:  g.seq,
+		kind: worktreeProjectDiscardLeave,
+	})
+	return false
+}
+
+func (g *worktreeProjectGuard) cancelDiscard() {
+	g.pendingAction = nil
+	g.pendingSwitch.Set(worktreeProjectPendingSwitch{})
+}
+
 func (g *worktreeProjectGuard) confirmDiscard(a *App) {
 	p := g.pendingSwitch.Peek()
+	action := g.pendingAction
+	g.pendingAction = nil
 	g.pendingSwitch.Set(worktreeProjectPendingSwitch{})
 	if p.hostID != "" {
 		a.settingsHost.Set(p.hostID)
@@ -105,7 +154,42 @@ func (g *worktreeProjectGuard) confirmDiscard(a *App) {
 	}
 	if p.workspaceID != "" {
 		a.settingsWorktreeProjectID.Set(p.workspaceID)
+		return
 	}
+	if action != nil {
+		g.bypass = true
+		defer func() { g.bypass = false }()
+		action()
+	}
+}
+
+func (a *App) worktreeProjectDiscardDialog() {
+	guard := a.shellApp().worktreeProjectGuard
+	myui.DialogFor(guard.pendingSwitch, func(p worktreeProjectPendingSwitch, panel myui.Element) {
+		lang := a.lang.Peek()
+		cp := a.strPeek()
+		body := wtProjDiscardBody[lang]
+		confirm := wtProjDiscardConfirm[lang]
+		if p.kind == worktreeProjectDiscardLeave {
+			body = wtProjDiscardLeaveBody[lang]
+			confirm = wtProjDiscardLeaveConfirm[lang]
+		}
+		panel.Style(dialogSurface(380)).Children(func() {
+			myui.Text(wtProjDiscardTitle[lang]).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
+				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
+			).Children(func() {
+				sizedActionBtn(cp.Cancel, 30, false, func() {
+					guard.cancelDiscard()
+				})
+				destructiveButton(confirm, func() {
+					guard.confirmDiscard(a)
+				})
+			})
+		})
+	})
 }
 
 type worktreeProjectKey struct {
@@ -164,26 +248,6 @@ func (a *App) settingsWorktreeProjectSection(guard *worktreeProjectGuard) {
 	}
 
 	pickerOpen := myui.NewSignal(false)
-
-	myui.DialogFor(guard.pendingSwitch, func(_ worktreeProjectPendingSwitch, panel myui.Element) {
-		lang := a.lang.Peek()
-		cp := a.strPeek()
-		panel.Style(dialogSurface(380)).Children(func() {
-			myui.Text(wtProjDiscardTitle[lang]).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-			myui.Text(wtProjDiscardBody[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary))
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
-				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
-			).Children(func() {
-				sizedActionBtn(cp.Cancel, 30, false, func() {
-					guard.pendingSwitch.Set(worktreeProjectPendingSwitch{})
-				})
-				destructiveButton(wtProjDiscardConfirm[lang], func() {
-					guard.confirmDiscard(a)
-				})
-			})
-		})
-	})
 
 	myui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 		// Section header + project selector pill (rebuilds independently of the form card).

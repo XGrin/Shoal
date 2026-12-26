@@ -18,7 +18,8 @@ func maybeRunEngineDaemon() {}
 
 func registerBackendFlags() backendFlags { return backendFlags{} }
 
-func wireDesktopWindowHooks(*shoalui.Options, *sync.Mutex, **mygo.Window, *bool, func() *shoalui.App) {
+func wireDesktopWindowHooks(*shoalui.Options, *sync.Mutex, **mygo.Window, *bool, func() *shoalui.App) func(*mygo.Window) {
+	return func(*mygo.Window) {}
 }
 
 // Mobile clients never bundle Engine, SQLite, PTY, or local Agent subprocesses.

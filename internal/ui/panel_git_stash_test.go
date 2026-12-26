@@ -466,8 +466,9 @@ func TestGitPanelAICommitDraftFillCancelFailureAndCreatePRPill(t *testing.T) {
 	if err := tt.Click("AI 生成"); err != nil {
 		t.Fatalf("click AI 生成 (error): %v", err)
 	}
+	wantDetail := classifyGitError(errors.New("agent unavailable"), LangZH).detail
 	waitForUI(t, tt, 2*time.Second, "error toast displayed", func() bool {
-		return !g.commitDrafting.Peek() && tt.HasText("agent unavailable")
+		return !g.commitDrafting.Peek() && tt.HasText(wantDetail)
 	})
 	g.commitMsg.Set("manual fallback commit")
 	settleFrames(tt)
