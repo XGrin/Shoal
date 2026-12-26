@@ -221,7 +221,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 		groupSummaryView(row, counts, actionFade, revealed, a.noHover, a.lang.Peek())
 		if newSession {
 			label := a.strPeek().NewSession + " · " + displayName
-			iconBtn(icPlus, label, func() {
+			hitTarget(label, func() {
 				if folded {
 					a.toggleFold(g.key, false)
 				}
@@ -230,12 +230,18 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 				} else {
 					a.createSession(g.key.Host, g.key.Workspace, false)
 				}
-			}).Style(
+			}, func() {
+				myui.Row().Style(
+					s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+				).Children(func() {
+					glyph(icPlus, 15, colBarInk)
+				})
+			}).Tooltip(label).Style(
 				s.Dynamic(func() s.Attr {
 					if a.noHover() {
 						return s.Of(s.Width(36), s.Height(36), s.Radius(rheaRadiusControl))
 					}
-					return s.Of(s.Width(22), s.Height(22))
+					return s.Of(s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(rheaRadiusControl))
 				}),
 				s.Opacity(func() float32 {
 					if a.noHover() {
@@ -677,7 +683,7 @@ func (a *App) desktopSidebar() {
 						deleting := a.sessionDeletePending(sKey)
 						touch := a.noHover()
 						canArchive := !deleting && !a.sessionStopping(sKey) && section != "sleep" && !editing.Get()
-						renderArchiveBtn := func(size, radius float32, extra ...s.Attr) {
+						renderArchiveBtn := func(visualSize, targetSize, radius float32, extra ...s.Attr) {
 							tip := sideArchive[lang]
 							onClick := func() { a.archiveSession(rowData.Peek().session) }
 							if section == "archived" {
@@ -685,9 +691,15 @@ func (a *App) desktopSidebar() {
 								onClick = func() { a.placeSession(sKey, "") }
 							}
 							label := tip + " · " + displaySessionTitle(cp, sess.Title)
-							attrs := []s.Attr{s.Width(size), s.Height(size), s.Radius(radius)}
+							attrs := []s.Attr{s.Width(targetSize), s.Height(targetSize), s.Radius(radius)}
 							attrs = append(attrs, extra...)
-							iconBtn(icArchive, label, onClick).Tooltip(tip).Style(attrs...)
+							hitTarget(label, onClick, func() {
+								myui.Row().Style(
+									s.Width(visualSize), s.Height(visualSize), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+								).Children(func() {
+									glyph(icArchive, 15, colBarInk)
+								})
+							}).Tooltip(tip).Style(attrs...)
 						}
 						if deleting {
 							myui.Text(sideDeleting[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
@@ -715,10 +727,10 @@ func (a *App) desktopSidebar() {
 						}
 						if !touch && canArchive {
 							myui.Row().Style(
-								s.Position(s.Relative), s.Height(20), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
+								s.Position(s.Relative), s.Height(minTargetSize), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
 								s.MinWidth(func() float32 {
 									if archiveRevealed() {
-										return 20
+										return minTargetSize
 									}
 									return 0
 								}),
@@ -733,13 +745,13 @@ func (a *App) desktopSidebar() {
 										return 1
 									}),
 								).Children(renderStatus)
-								renderArchiveBtn(20, rheaRadiusKeycap, s.Position(s.Absolute), s.Right(0), s.Top(0), focusRevealOpacity(archiveRevealed))
+								renderArchiveBtn(20, minTargetSize, rheaRadiusKeycap, s.Position(s.Absolute), s.Right(0), s.Top(0), focusRevealOpacity(archiveRevealed))
 							})
 							return
 						}
 						renderStatus()
 						if touch && canArchive {
-							renderArchiveBtn(36, rheaRadiusControl)
+							renderArchiveBtn(36, 36, rheaRadiusControl)
 						}
 					})
 				})

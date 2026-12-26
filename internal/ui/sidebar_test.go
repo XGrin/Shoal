@@ -4832,7 +4832,7 @@ func TestSidebarHoverPreservedWhenNoHoverFalse(t *testing.T) {
 	tt.SetPreferences(myui.Preferences{NoHover: false})
 	settleFrames(tt)
 
-	// Header remains 30 DIP with 22x22 '+' button invisible until hovered.
+	// Header remains 30 DIP with 24x24 hit-target '+' button invisible until hovered.
 	shoalHeader, ok := tt.Find("Shoal")
 	if !ok {
 		t.Fatal("missing Shoal header")
@@ -4844,14 +4844,14 @@ func TestSidebarHoverPreservedWhenNoHoverFalse(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Shoal '+' button")
 	}
-	if shoalPlus.W != 22 || shoalPlus.H != 22 {
-		t.Fatalf("desktop Shoal '+' bounds = %+v, want 22x22", shoalPlus)
+	if shoalPlus.W != minTargetSize || shoalPlus.H != minTargetSize {
+		t.Fatalf("desktop Shoal '+' bounds = %+v, want %dx%d", shoalPlus, minTargetSize, minTargetSize)
 	}
 	if pixelsHaveVariation(captureButtonPixels(t, tt, "New session · Shoal")) {
 		t.Fatal("desktop Shoal '+' button should be hidden (opacity 0) before hover")
 	}
 
-	// Compact session row remains 30 DIP and keeps 20x20 Archive button in the focus tree (opacity 0 until hovered/focused).
+	// Compact session row remains 30 DIP and keeps 24x24 hit-target Archive button in the focus tree (opacity 0 until hovered/focused).
 	rowLabel := "Desktop Idle Session · codex · Idle"
 	rowBounds, ok := tt.Find(rowLabel)
 	if !ok {
@@ -4864,17 +4864,24 @@ func TestSidebarHoverPreservedWhenNoHoverFalse(t *testing.T) {
 	if !ok || !rectInside(archiveBtn, rowBounds) {
 		t.Fatalf("desktop session row should keep Archive button mounted in focus tree: ok=%v btn=%+v row=%+v", ok, archiveBtn, rowBounds)
 	}
-	if archiveBtn.W != 20 || archiveBtn.H != 20 {
-		t.Fatalf("desktop Archive button bounds = %+v, want 20x20", archiveBtn)
+	if archiveBtn.W != minTargetSize || archiveBtn.H != minTargetSize {
+		t.Fatalf("desktop Archive button bounds = %+v, want %dx%d", archiveBtn, minTargetSize, minTargetSize)
 	}
 	idleArchivePixels := captureButtonPixels(t, tt, "Archive · Desktop Idle Session")
 
-	// Hovering session row reveals 20x20 Archive button.
+	// Hovering session row reveals 24x24 hit-target Archive button.
 	if err := tt.Hover(rowLabel); err != nil {
 		t.Fatalf("hover desktop session row: %v", err)
 	}
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
+	archiveBtn, ok = tt.Find("Archive · Desktop Idle Session")
+	if !ok || !rectInside(archiveBtn, rowBounds) {
+		t.Fatalf("hovered desktop session row missing Archive button: ok=%v btn=%+v row=%+v", ok, archiveBtn, rowBounds)
+	}
+	if archiveBtn.W != minTargetSize || archiveBtn.H != minTargetSize {
+		t.Fatalf("desktop hovered Archive button bounds = %+v, want %dx%d", archiveBtn, minTargetSize, minTargetSize)
+	}
 	if slices.Equal(idleArchivePixels, captureButtonPixels(t, tt, "Archive · Desktop Idle Session")) {
 		t.Fatal("desktop Archive button pixels did not change on hover")
 	}
