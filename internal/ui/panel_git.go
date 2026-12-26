@@ -1935,15 +1935,17 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 									gitStats(f.Added, f.Deleted)
 								})
 							})
-							// Keep single-file discard as a focusable sibling button (never nested inside
-							// the row button) and expose it on hover or when expanded/selected on touch/wide.
+							// Keep single-file discard mounted in the focus tree as a sibling button (never
+							// nested inside the row button) and reveal it on hover, keyboard focus, NoHover,
+							// or when expanded inline.
 							myui.Show(func() bool {
-								if g.scope.Get() != "working" || fileChange.Get().Status == "U" {
-									return false
-								}
-								return hovered.Get() || (open.Get() && (cardExpanded() || p.ctx.Preferences().NoHover))
+								return g.scope.Get() == "working" && fileChange.Get().Status != "U"
 							}, func() {
+								discardRevealed := hoverFocusReveal(row, hovered.Get, func() bool {
+									return open.Get() && cardExpanded()
+								})
 								myui.Row().Style(
+									focusRevealOpacity(discardRevealed),
 									s.Height(20), s.Width(20), s.Align(s.Center), s.Justify(s.Center),
 									s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
 								).Focusable().Role(myui.RoleButton).Label(p.tr("放弃更改", "Discard changes") + " " + filePath).OnClick(func() {

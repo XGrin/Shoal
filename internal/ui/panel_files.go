@@ -680,6 +680,14 @@ func (p *workspacePanel) bindFileEditorHooks(tab *openFileTab, preview *editor.S
 				}
 				return true
 			}
+			if ev.Key == myui.KeyL && ev.Mods == (myui.Cmd|myui.Shift) && !ev.Repeat {
+				if !p.isMobileViewportPeek() {
+					if qsel, ok := extractEditorQuoteSelection(preview, true); ok {
+						p.openFileQuotePopup(preview, filePath, qsel, false)
+						return true
+					}
+				}
+			}
 		case editor.InputPointerDown:
 			if ev.Button == 0 {
 				pointerSelecting = true
@@ -1568,6 +1576,21 @@ func (p *workspacePanel) renderFileSubToolbar(
 				})
 			})
 
+			myui.Show(func() bool {
+				return !p.isMobileViewport() && !tab.loading.Get() && tab.errMsg.Get() == ""
+			}, func() {
+				iconBtn(icQuote, p.tr("引用当前行或选区", "Quote line or selection"), func() {
+					if tab.preview == nil {
+						return
+					}
+					if qsel, ok := extractEditorQuoteSelection(tab.preview, true); ok {
+						p.openFileQuotePopup(tab.preview, tab.path, qsel, false)
+					}
+				}).Disabled(func() bool {
+					focused := p.focusedConversation()
+					return focused == nil || focused.activeSessionProjectRemoved()
+				})
+			})
 			refreshFile()
 			// Refresh keeps every open document's place; rebuilding would jump back to the linked line.
 			iconBtn(icGitWrap, p.tr("自动换行", "Wrap lines"), func() {

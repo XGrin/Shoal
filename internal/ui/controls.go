@@ -647,3 +647,40 @@ func menuTriggerRow() myui.Element {
 		return &t
 	}).Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Background(s.Transparent))
 }
+
+// hoverFocusReveal returns a reactive reader that is true when hover-gated
+// controls inside container should be visible: on NoHover (touch) devices, when
+// hovered, when keyboard focus is within container, or when always (if non-nil)
+// returns true. It relies on Element.FocusWithin rather than OnFocus so it
+// never clobbers callers' OnFocus handlers.
+func hoverFocusReveal(container myui.Element, hovered func() bool, always func() bool) func() bool {
+	ctx := myui.Current()
+	return func() bool {
+		if ctx != nil && ctx.Preferences().NoHover {
+			return true
+		}
+		if always != nil && always() {
+			return true
+		}
+		if hovered != nil && hovered() {
+			return true
+		}
+		return container.Valid() && container.FocusWithin()
+	}
+}
+
+// focusRevealOpacity fades an always-mounted focusable control between 0 and 1
+// according to revealed, while ensuring s.FocusVisible(s.Opacity(1)) keeps the
+// control immediately visible whenever keyboard focus lands on it.
+func focusRevealOpacity(revealed func() bool) s.Attr {
+	return s.Of(
+		hoverFadeMotion(),
+		s.Opacity(func() float32 {
+			if revealed() {
+				return 1
+			}
+			return 0
+		}),
+		s.FocusVisible(s.Opacity(1)),
+	)
+}

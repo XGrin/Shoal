@@ -1323,6 +1323,40 @@ func (a *App) attachQuoteSelection(container, mdEl myui.Element, rowID string) {
 	})
 }
 
+var quoteReplyBtnCopy = [2]string{"引用回复", "Quote reply"}
+
+// openMessageQuoteReply opens the quote/reply popover for an assistant message
+// via keyboard or single-pointer button activation, preferring any active text
+// selection within mdEl and falling back to the full message text.
+func (a *App) openMessageQuoteReply(rowID, fallbackText string, mdEl, anchor myui.Element) {
+	if a.activeSessionProjectRemovedPeek() || !anchor.Valid() {
+		return
+	}
+	text := ""
+	sourceEl := anchor
+	if mdEl.Valid() {
+		if parts := mdEl.SelectedTexts(); len(parts) > 0 {
+			text = extractSelectedQuoteText(parts)
+			sourceEl = parts[0].Element
+		}
+	}
+	if text == "" {
+		text = strings.TrimSpace(fallbackText)
+	}
+	if text == "" {
+		return
+	}
+	a.quote.nextSelGen++
+	a.quote.replying.Set(false)
+	a.quote.selection.Set(activeQuoteSelection{
+		gen:      a.quote.nextSelGen,
+		rowID:    rowID,
+		text:     text,
+		anchor:   anchor,
+		sourceEl: sourceEl,
+	})
+}
+
 type inlineQuoteCardOpts struct {
 	draft       *myui.Signal[string]
 	header      func() string

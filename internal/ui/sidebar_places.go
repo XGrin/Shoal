@@ -895,6 +895,38 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 	} else {
 		actions = append(actions, pickerAction{label: sidePin[lang], icon: icPin, shortcut: a.effectiveShortcutKeycapsPeek(shortcutPinSession), run: func() { a.placeSession(key, "pinned") }})
 	}
+	if !p.Recent {
+		var sectionChildren []pickerAction
+		inCustomSection := false
+		for _, sec := range p.Sections {
+			if sec.Host != key.HostID {
+				continue
+			}
+			secName := sec.Name
+			inThis := slices.Contains(sec.Sessions, key) && !archived && !slices.Contains(p.Pinned, key)
+			if inThis {
+				inCustomSection = true
+			}
+			sectionChildren = append(sectionChildren, pickerAction{
+				label:    secName,
+				disabled: inThis,
+				run:      func() { a.assignSection(key, secName) },
+			})
+		}
+		if inCustomSection || inSidebarSection(p, key) {
+			sectionChildren = append(sectionChildren, pickerAction{
+				label: sideMoveToMainList[lang],
+				run:   func() { a.returnSessionToMain(key) },
+			})
+		}
+		if len(sectionChildren) > 0 {
+			actions = append(actions, pickerAction{
+				label:    sideMoveToSection[lang],
+				icon:     icFolder,
+				children: sectionChildren,
+			})
+		}
+	}
 	actions = append(actions, a.sessionReadAction(sess, lang))
 	copyText := func(text string) {
 		a.ctx.Clipboard().SetText(text)
