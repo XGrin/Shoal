@@ -396,12 +396,20 @@ func TestRheaProjectTrustDockNarrowViewportWrapping(t *testing.T) {
 					t.Fatal("offline project trust ask cleared unexpectedly")
 				}
 
-				// Online host: unfocused '2' does nothing, focused card '2' declines & sends without.
+				// Online host: projectTrustDock auto-focuses on mount/reconnect; blurring it
+				// ensures unmodified '2' does nothing, while focusing the card lets '2' decline & send without.
 				setHostConn(client.ConnConnected)
+				tt.ClickAt(myui.Point{X: 2, Y: 2})
+				settleFrames(tt)
 				tt.Key(0, myui.Key2)
 				settleFrames(tt)
 				if app.projectTrustAsk.Peek() == (projectTrustAsk{}) {
 					t.Fatal("unfocused key 2 unexpectedly resolved project trust")
+				}
+				for _, w := range mc.Workspaces(hostID) {
+					if w.ID == wss[0].ID && w.PiTrust != "" {
+						t.Fatalf("unfocused key 2 unexpectedly updated project trust to %q", w.PiTrust)
+					}
 				}
 				if err := tt.Focus(trustAndSend[lang]); err != nil {
 					t.Fatalf("focus trustAndSend: %v", err)
