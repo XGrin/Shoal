@@ -823,7 +823,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						}
 						myui.Show(func() bool { return noticeTiming.Get() != "" }, func() {
 							myui.Text("·").Style(
-								s.FontSize(12), s.TextColor(colTextTertiary), s.Opacity(0.75), s.NoShrink(true),
+								s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true),
 							)
 							myui.Text(noticeTiming.Get).Style(
 								s.FontSize(12), s.TextColor(colTextTertiary),
@@ -1914,7 +1914,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 	).Children(func() {
 		myui.Show(hasTurnTiming, func() {
 			myui.Text(turnTimingText.Get).Style(
-				s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+				s.FontSize(12), s.TextColor(colTextSecondary),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
 		})
@@ -1922,7 +1922,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 			myui.Text(func() string {
 				return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
 			}).Style(
-				s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+				s.FontSize(12), s.TextColor(colTextSecondary),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
 				myui.Animate(&myui.Transition{

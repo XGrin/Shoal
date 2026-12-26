@@ -183,26 +183,107 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 }
 
 func TestRheaThemeSurfaceHierarchyAndContrast(t *testing.T) {
-	for _, tc := range []struct {
+	type namedColor struct {
 		name  string
-		theme *myui.Theme
+		color s.Color
+	}
+	type washPair struct {
+		textName string
+		text     s.Color
+		washName string
+		wash     s.Color
+	}
+	totalChecked := 0
+	for _, tc := range []struct {
+		name     string
+		theme    *myui.Theme
+		surfaces []namedColor
 	}{
-		{"light", LightTheme()},
-		{"dark", DarkTheme()},
+		{
+			name:  "light",
+			theme: LightTheme(),
+			surfaces: []namedColor{
+				{"colCanvasBg", colCanvasBg},
+				{"colShellBg", colShellBg},
+				{"colSurfaceSubtle", colSurfaceSubtle},
+				{"colRowSelected", colRowSelected},
+			},
+		},
+		{
+			name:  "dark",
+			theme: DarkTheme(),
+			surfaces: []namedColor{
+				{"colCanvasBg", colCanvasBg},
+				{"colShellBg", colShellBg},
+				{"colSurfaceSubtle", colSurfaceSubtle},
+				{"colTabActive", colTabActive},
+			},
+		},
 	} {
 		shell := tc.theme.Resolve(colShellBg)
 		canvas := tc.theme.Resolve(colCanvasBg)
 		if shell == canvas {
 			t.Errorf("%s shell (%s) and inset canvas (%s) should stay tonally distinct", tc.name, hexColor(shell), hexColor(canvas))
 		}
-		if r := contrastRatio(tc.theme.Text, canvas); r < 10 {
-			t.Errorf("%s body text on canvas contrast = %.2f:1, want >= 10:1", tc.name, r)
+		primaryContrast := contrastRatio(tc.theme.Text, canvas)
+		if primaryContrast < 10 {
+			t.Errorf("%s body text on canvas contrast = %.2f:1, want >= 10:1", tc.name, primaryContrast)
 		}
 		if r := contrastRatio(tc.theme.Resolve(colPrimaryInk), tc.theme.Resolve(colPrimaryBg)); r < 10 {
 			t.Errorf("%s primary CTA text contrast = %.2f:1, want >= 10:1", tc.name, r)
 		}
-		if r := contrastRatio(tc.theme.Resolve(colTextSecondary), canvas); r < 4.5 {
-			t.Errorf("%s secondary text on canvas contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		secondary := tc.theme.Resolve(colTextSecondary)
+		tertiary := tc.theme.Resolve(colTextTertiary)
+		secondaryContrast := contrastRatio(secondary, canvas)
+		tertiaryContrast := contrastRatio(tertiary, canvas)
+		if !(primaryContrast > secondaryContrast && secondaryContrast > tertiaryContrast) {
+			t.Errorf("%s text hierarchy contrast invalid on canvas: Text=%.2f:1, colTextSecondary=%.2f:1, colTextTertiary=%.2f:1",
+				tc.name, primaryContrast, secondaryContrast, tertiaryContrast)
 		}
+		if !tc.theme.Dark && tc.theme.TextMuted != tertiary {
+			t.Errorf("light Theme.TextMuted = %s, want %s to match colTextTertiary", hexColor(tc.theme.TextMuted), hexColor(tertiary))
+		}
+
+		// WCAG 2.2 SC 1.4.3 Level AA: all 7 text tokens across all 4 base surfaces (56 pairs total).
+		textTokens := []namedColor{
+			{"Theme.Text", tc.theme.Text},
+			{"colTextSecondary", secondary},
+			{"colTextTertiary", tertiary},
+			{"Theme.Danger", tc.theme.Danger},
+			{"Theme.Warning", tc.theme.Warning},
+			{"Theme.Success", tc.theme.Success},
+			{"colAccentTint", tc.theme.Resolve(colAccentTint)},
+		}
+		for _, tok := range textTokens {
+			for _, surf := range tc.surfaces {
+				bg := tc.theme.Resolve(surf.color)
+				totalChecked++
+				if r := contrastRatio(tok.color, bg); r < 4.5 {
+					t.Errorf("%s %s (%s) on %s (%s) has contrast %.2f:1, want >= 4.5:1",
+						tc.name, tok.name, hexColor(tok.color), surf.name, hexColor(bg), r)
+				}
+			}
+		}
+
+		// Semantic text over translucent washes composited on each base surface (24 pairs total).
+		washes := []washPair{
+			{"Theme.Danger", tc.theme.Danger, "colDangerWash", tc.theme.Resolve(colDangerWash)},
+			{"Theme.Warning", tc.theme.Warning, "colWarnWash", tc.theme.Resolve(colWarnWash)},
+			{"Theme.Success", tc.theme.Success, "colSuccessWash", tc.theme.Resolve(colSuccessWash)},
+		}
+		for _, wp := range washes {
+			for _, surf := range tc.surfaces {
+				base := tc.theme.Resolve(surf.color)
+				effBg := compositeOver(wp.wash, base)
+				totalChecked++
+				if r := contrastRatio(wp.text, effBg); r < 4.5 {
+					t.Errorf("%s %s (%s) on %s over %s (%s) has contrast %.2f:1, want >= 4.5:1",
+						tc.name, wp.textName, hexColor(wp.text), wp.washName, surf.name, hexColor(effBg), r)
+				}
+			}
+		}
+	}
+	if totalChecked != 80 {
+		t.Fatalf("checked %d text-surface/wash contrast pairs, want 80", totalChecked)
 	}
 }
