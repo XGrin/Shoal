@@ -1912,7 +1912,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 	).Children(func() {
 		myui.Show(hasTurnTiming, func() {
 			myui.Text(turnTimingText.Get).Style(
-				s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+				s.FontSize(12), s.TextColor(colTextSecondary),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
 		})
@@ -1932,7 +1932,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 					myui.Text(func() string {
 						return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
 					}).Style(
-						s.FontSize(12), s.TextColor(colTextSecondary), s.Opacity(0.55),
+						s.FontSize(12), s.TextColor(colTextSecondary),
 						s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 					)
 				})
