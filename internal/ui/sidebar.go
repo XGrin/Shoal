@@ -170,7 +170,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 			}
 			return s.Height(30)
 		}),
-	).Focusable().Role(myui.RoleButton).Label(displayName).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
+	).Focusable().Role(myui.RoleButton).Expanded(!folded).Label(displayName).OnHover(over.Set).OnClick(func() { a.toggleFold(g.key, !folded) })
 	if strings.HasPrefix(g.key.Section, "custom:") {
 		row.PopoverMenu(func(m *myui.Menu) {
 			styleActionMenu(m)
@@ -1924,7 +1924,7 @@ func (a *App) sectionEditor(key client.SidebarGroupKey, name string) {
 }
 
 func sidebarHeading(title string, count int, open func() bool, toggle func()) {
-	myui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, 8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(title).OnClick(toggle).Children(func() {
+	myui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, 8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(open).Label(title).OnClick(toggle).Children(func() {
 		myui.Text(title).Style(s.Grow(1), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 		myui.Show(func() bool { return !open() }, func() { myui.Text(fmt.Sprint(count)).Style(s.FontSize(11), s.TextColor(colTextSecondary)) })
 	})

@@ -394,30 +394,6 @@ func (a *App) migrateDraftPanelSession(hostID, wsID, dir string, key client.Sess
 	delete(a.panelSessions, from)
 }
 
-func (a *App) activePanelLane() *App {
-	if !a.inspectorOpen.Get() || a.panelSessions == nil {
-		return nil
-	}
-	ss := a.focusedConversation().activeSess.Get()
-	if ss.ID == "" {
-		return nil
-	}
-	st := a.panelSessions["sess|"+ss.HostID+"|"+ss.ID]
-	if st == nil {
-		return nil
-	}
-	activeID := st.activeTabID.Get()
-	if activeID == "" {
-		return nil
-	}
-	for _, tab := range st.tabs.Get() {
-		if tab.id == activeID && tab.kind == tabSideChat && tab.conversation != nil && tab.conversation.lane != nil && tab.conversation.lane.ready.Get() {
-			return tab.conversation
-		}
-	}
-	return nil
-}
-
 func (a *App) pruneSessionFromPanels(key client.SessionKey) {
 	if a.panelSessions == nil || key.HostID == "" || key.SessionID == "" {
 		return
@@ -560,13 +536,13 @@ func (a *App) inspectorView() {
 			myui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 				p.tabStrip()
 				myui.DynamicOn(st.activeTabID.Get, func(activeID string) {
-					myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), viewFadeMotion()).Children(func() {
-						if activeID == "" {
-							p.home()
-							return
-						}
-						tab := st.findTabByID(activeID)
-						if tab == nil {
+					content := myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), viewFadeMotion())
+					tab := st.findTabByID(activeID)
+					if activeID != "" && tab != nil {
+						content.Role(myui.RoleTabPanel).Label(func() string { return p.tabLabel(tab) })
+					}
+					content.Children(func() {
+						if activeID == "" || tab == nil {
 							p.home()
 							return
 						}
@@ -957,7 +933,7 @@ func (p *workspacePanel) tabStrip() {
 				track := myui.Row().Style(
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 					s.Height(stripH), s.NoShrink(true),
-				)
+				).Role(myui.RoleTabList)
 				trackSize := track.Size()
 				strip.Style(s.Dynamic(func() s.Attr {
 					if w := trackSize.Get().Width; w > 0 {
@@ -1026,7 +1002,7 @@ func (p *workspacePanel) tabStrip() {
 							})
 							pill.Children(func() {
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Cursor(s.CursorPointer)).
-									Focusable().Role(myui.RoleTab).Label(func() string { return p.tabLabel(tab) }).
+									Focusable().Role(myui.RoleTab).AccessSelected(isActive).Label(func() string { return p.tabLabel(tab) }).
 									OnClick(func() { p.state.activeTabID.Set(tab.id) }).
 									Children(func() {
 										p.tabIcon(tab)
@@ -1252,7 +1228,7 @@ func shortDisplayPath(full string) string {
 }
 
 func panelHeading(title string) {
-	myui.Text(title).Style(
+	myui.Text(title).Role(myui.RoleHeading).Level(2).Style(
 		s.Padding(20, 8, 6, 8), s.FontSize(11), s.FontWeight(s.Semibold),
 		s.TextColor(colTextTertiary), s.NoShrink(true),
 	)

@@ -2,25 +2,31 @@ package ui
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
 
+const splitKeyStepPercent = 5
+
 var (
-	splitOpenRightCopy    = [2]string{"在右侧分屏打开", "Open in split right"}
-	splitOpenBelowCopy    = [2]string{"在下方分屏打开", "Open in split below"}
-	splitRightActionCopy  = [2]string{"向右分屏", "Split right"}
-	splitBelowActionCopy  = [2]string{"向下分屏", "Split below"}
-	splitClosePaneCopy    = [2]string{"关闭窗格", "Close pane"}
-	splitMaxPanesToast    = [2]string{"最多支持 9 个分屏窗格", "Up to 9 split panes"}
-	splitResizeHorizLabel = [2]string{"调整左右分屏比例", "Resize horizontal split"}
-	splitResizeVertLabel  = [2]string{"调整上下分屏比例", "Resize vertical split"}
-	splitFocusPaneCopy    = [2]string{"切换分屏窗格 1–9", "Focus split pane 1–9"}
-	splitRunningBadge     = [2]string{"运行中", "Running"}
-	splitApprovalBadge    = [2]string{"等待审批", "Awaiting Approval"}
-	splitErrorBadge       = [2]string{"错误", "Error"}
+	splitOpenRightCopy       = [2]string{"在右侧分屏打开", "Open in split right"}
+	splitOpenBelowCopy       = [2]string{"在下方分屏打开", "Open in split below"}
+	splitRightActionCopy     = [2]string{"向右分屏", "Split right"}
+	splitBelowActionCopy     = [2]string{"向下分屏", "Split below"}
+	splitClosePaneCopy       = [2]string{"关闭窗格", "Close pane"}
+	splitMaxPanesToast       = [2]string{"最多支持 9 个分屏窗格", "Up to 9 split panes"}
+	splitResizeHorizLabel    = [2]string{"调整左右分屏比例", "Resize horizontal split"}
+	splitResizeVertLabel     = [2]string{"调整上下分屏比例", "Resize vertical split"}
+	splitFocusPaneCopy       = [2]string{"切换分屏窗格 1–9", "Focus split pane 1–9"}
+	splitRunningBadge        = [2]string{"运行中", "Running"}
+	splitApprovalBadge       = [2]string{"等待审批", "Awaiting Approval"}
+	splitErrorBadge          = [2]string{"错误", "Error"}
+	splitPaneOpenedAnnounce  = [2]string{"已打开分屏窗格 %d：%s", "Opened split pane %d: %s"}
+	splitPaneFocusedAnnounce = [2]string{"已切换到分屏窗格 %d：%s", "Focused split pane %d: %s"}
+	splitPaneClosedAnnounce  = [2]string{"已关闭分屏窗格，当前为窗格 %d：%s", "Closed split pane, now on pane %d: %s"}
 )
 
 type splitPaneRuntime struct {
@@ -388,6 +394,43 @@ func (a *App) isDesktopLayoutPeek() bool {
 	return shell.ctx == nil || classifyWidth(shell.ctx.Size().Peek().Width) == layoutDesktop
 }
 
+func (a *App) splitPaneInfoPeek(paneID string) (index int, title string) {
+	shell := a.shellApp()
+	var leaf *client.SplitNode
+	if shell.splitRoot != nil {
+		for i, lf := range splitLeaves(shell.splitRoot.Peek()) {
+			if lf.ID == paneID {
+				index = i + 1
+				leaf = lf
+				break
+			}
+		}
+	}
+	cp := shell.strPeek()
+	title = cp.NewSession
+	if paneApp := shell.splitPaneApp(paneID); paneApp != nil {
+		if sess := paneApp.activeSess.Peek(); sess.ID != "" {
+			if leaf == nil || leaf.Session == nil || leaf.Session.SessionID == "" || sess.Key() == *leaf.Session {
+				return index, displaySessionTitle(cp, sess.Title)
+			}
+		}
+	}
+	if leaf != nil && leaf.Session != nil && leaf.Session.SessionID != "" {
+		if sess, ok := findSessionInList(shell.sessionsByH.Peek()[leaf.Session.HostID], leaf.Session.SessionID); ok {
+			return index, displaySessionTitle(cp, sess.Title)
+		}
+	}
+	return index, title
+}
+
+func (a *App) announceSplitStatus(msg string) {
+	shell := a.shellApp()
+	if shell.ctx == nil || msg == "" {
+		return
+	}
+	shell.ctx.Announce(msg)
+}
+
 func (a *App) focusSplitPaneComposer(paneID string, remounting bool) {
 	shell := a.shellApp()
 	paneApp := shell.splitPaneApp(paneID)
@@ -441,6 +484,8 @@ func (a *App) openSessionInSplit(key client.SessionKey, axis client.SplitAxis) b
 	}
 	shell.splitRoot.Set(next)
 	shell.splitFocusedID.Set(newPaneID)
+	idx, title := shell.splitPaneInfoPeek(newPaneID)
+	shell.announceSplitStatus(fmt.Sprintf(splitPaneOpenedAnnounce[shell.lang.Peek()], idx, title))
 	shell.focusSplitPaneComposer(newPaneID, true)
 	shell.persistSplitLayout()
 	return true
@@ -472,6 +517,8 @@ func (a *App) activateSplitPane(paneID string) bool {
 		focused.acknowledgeActiveSessionError()
 	}
 	shell.markVisibleSessionRead()
+	idx, title := shell.splitPaneInfoPeek(paneID)
+	shell.announceSplitStatus(fmt.Sprintf(splitPaneFocusedAnnounce[shell.lang.Peek()], idx, title))
 	return true
 }
 
@@ -542,6 +589,8 @@ func (a *App) closeSplitPane(paneID string) bool {
 		shell.splitFocusedID.Set(fallbackFocus)
 		targetFocus = fallbackFocus
 	}
+	idx, title := shell.splitPaneInfoPeek(targetFocus)
+	shell.announceSplitStatus(fmt.Sprintf(splitPaneClosedAnnounce[shell.lang.Peek()], idx, title))
 	shell.focusSplitPaneComposer(targetFocus, true)
 	shell.persistSplitLayout()
 	return true
@@ -782,7 +831,7 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 	}
 	boxSize := container.Size()
 
-	firstAxisSize := func() float32 {
+	clampedRatio := func() float32 {
 		sz := boxSize.Get()
 		var avail, m1, m2 float32
 		if isRow {
@@ -790,11 +839,23 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 		} else {
 			avail, m1, m2 = sz.Height, minH1, minH2
 		}
+		return clampSplitRatio(ratioSig.Get(), avail, m1, m2)
+	}
+	splitPercent := func() float64 {
+		return math.Round(float64(clampedRatio()) * 100)
+	}
+	firstAxisSize := func() float32 {
+		sz := boxSize.Get()
+		var avail float32
+		if isRow {
+			avail = sz.Width
+		} else {
+			avail = sz.Height
+		}
 		if avail <= splitDividerSize {
 			return 0
 		}
-		r := clampSplitRatio(ratioSig.Get(), avail, m1, m2)
-		return (avail - splitDividerSize) * r
+		return (avail - splitDividerSize) * clampedRatio()
 	}
 
 	var dragStartPos, dragStartRatio float32
@@ -839,6 +900,11 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 				}
 				return splitResizeVertLabel[a.lang.Get()]
 			}).
+			Range(0, 100, splitPercent).
+			Step(splitKeyStepPercent).
+			Value(func() string {
+				return fmt.Sprintf("%.0f%%", splitPercent())
+			}).
 			OnHover(divHovered.Set).
 			OnKey(func(k myui.KeyEvent) bool {
 				if k.Mods != 0 {
@@ -851,11 +917,7 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 				} else {
 					avail, m1, m2 = b.H, minH1, minH2
 				}
-				usable := avail - splitDividerSize
-				step := float32(0.05)
-				if usable > 0 {
-					step = 24 / usable
-				}
+				const step = float32(splitKeyStepPercent) / 100
 				cur := clampSplitRatio(ratioSig.Peek(), avail, m1, m2)
 				switch k.Key {
 				case myui.KeyLeft:
@@ -884,6 +946,14 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 						return false
 					}
 					ratioSig.Set(clampSplitRatio(cur+step, avail, m1, m2))
+					a.persistSplitLayout()
+					return true
+				case myui.KeyHome:
+					ratioSig.Set(clampSplitRatio(0, avail, m1, m2))
+					a.persistSplitLayout()
+					return true
+				case myui.KeyEnd:
+					ratioSig.Set(clampSplitRatio(1, avail, m1, m2))
 					a.persistSplitLayout()
 					return true
 				case myui.KeyEnter, myui.KeySpace:
@@ -1065,7 +1135,7 @@ func (a *App) renderSplitPaneHeader(paneID string, paneApp *App, index int, isFo
 					title = displaySessionTitle(cp, sess.Title)
 				}
 				return fmt.Sprintf("%d · %s", index, title)
-			}).Style(
+			}).Role(myui.RoleHeading).Level(2).Style(
 				s.FontSize(12.5), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				s.Dynamic(func() s.Attr {
 					if isFocused() {

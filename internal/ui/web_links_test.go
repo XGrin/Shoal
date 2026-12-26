@@ -191,15 +191,16 @@ func TestWebLinkDialogSuppressesApprovalShortcuts(t *testing.T) {
 		t.Fatal("expected pending approval")
 	}
 
-	// While the link confirmation dialog is open, pressing '1' must not approve the tool call.
+	// While the link confirmation dialog is open, pressing '1' or Cmd+Shift+1 must not approve the tool call.
 	a.mdOpts.OnLink("https://example.org/docs")
 	settleFrames(tt)
 	if !tt.HasText("打开链接？") {
 		t.Fatal("expected link confirmation dialog")
 	}
 	tt.Key(0, myui.Key1)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
 	settleFrames(tt)
 	if a.pendingApprovalPeek() == nil {
-		t.Fatal("pressing 1 while link confirmation dialog is open should not approve")
+		t.Fatal("pressing approval shortcut while link confirmation dialog is open should not approve")
 	}
 }

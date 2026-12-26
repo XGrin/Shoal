@@ -732,23 +732,28 @@ func TestUnfocusedWindowShortcutsAndApprovalScope(t *testing.T) {
 		t.Fatalf("expected second Cmd+B to reopen sidebar")
 	}
 
-	// Open settings with Cmd+, and press '2': hidden approval must NOT be resolved.
+	// Open settings with Cmd+, and press deny shortcut: hidden approval must NOT be resolved.
 	tt.Key(myui.Cmd, myui.KeyComma)
 	tt.Frame()
 	if !app.settingsOpen.Peek() {
 		t.Fatalf("expected Cmd+, to open settings without focus")
 	}
-	tt.Key(0, myui.Key2)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key2)
 	tt.Frame()
 	if app.pendingApprovalPeek() == nil {
-		t.Fatalf("approval shortcut '2' should be blocked while settings overlay is open")
+		t.Fatalf("approval shortcut Cmd+Shift+2 should be blocked while settings overlay is open")
 	}
 
-	// Close settings, then press '2' with no focused input -> denies the visible approval.
+	// Close settings: unfocused plain '2' must NOT deny, while global Cmd+Shift+2 denies the visible approval.
 	tt.Key(myui.Cmd, myui.KeyComma)
 	tt.Frame()
 	tt.Key(0, myui.Key2)
-	waitForUI(t, tt, 2*time.Second, "shortcut '2' denies visible pending approval", func() bool {
+	tt.Frame()
+	if app.pendingApprovalPeek() == nil {
+		t.Fatalf("unfocused plain '2' must not deny pending approval")
+	}
+	tt.Key(myui.Cmd|myui.Shift, myui.Key2)
+	waitForUI(t, tt, 2*time.Second, "shortcut Cmd+Shift+2 denies visible pending approval", func() bool {
 		return app.pendingApprovalPeek() == nil && tt.HasText("已拒绝")
 	})
 	settleFrames(tt)
@@ -2014,6 +2019,7 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 	app.inspectorExpanded.Set(true)
 	settlePanelAnim(tt)
 	tt.Key(0, myui.Key1)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
 	settleFrames(tt)
 	if app.pendingApprovalPeek() == nil {
 		t.Fatal("approved hidden conversation")
@@ -2022,11 +2028,12 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 	app.inspectorOpen.Set(false)
 	settlePanelAnim(tt)
 
-	// Opening remoteAddFormOpen (mounted outside root) must disable 1/2 approval shortcuts.
+	// Opening remoteAddFormOpen (mounted outside root) must disable approval shortcuts.
 	app.remoteAddFormOpen.Set(true)
 	tt.Frame()
 	for _, key := range []myui.Key{myui.Key1, myui.Key2} {
 		tt.Key(0, key)
+		tt.Key(myui.Cmd|myui.Shift, key)
 		tt.Frame()
 		if app.pendingApprovalPeek() == nil {
 			t.Fatalf("key %v resolved approval while remoteAddFormOpen was open", key)
@@ -2036,6 +2043,7 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 	app.permMenuOpen.Set(true)
 	tt.Frame()
 	tt.Key(0, myui.Key1)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
 	tt.Frame()
 	if app.pendingApprovalPeek() == nil {
 		t.Fatal("key 1 resolved approval while permMenuOpen was open")
@@ -2050,6 +2058,7 @@ func TestApprovalShortcutDisabledInDialogsAndSubagentLiveStatePrecedence(t *test
 	}
 	for _, key := range []myui.Key{myui.Key1, myui.Key2} {
 		tt.Key(0, key)
+		tt.Key(myui.Cmd|myui.Shift, key)
 		tt.Frame()
 		if app.pendingApprovalPeek() == nil {
 			t.Fatalf("key %v resolved approval behind project icon dialog", key)

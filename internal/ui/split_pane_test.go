@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -1423,5 +1425,367 @@ func TestSplitPaneCloseUnfocusedPreservesFocusAndLoadingSwitchBack(t *testing.T)
 	}
 	if u := gTT.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestSplitPaneTabFocusSyncAndShortcutRouting(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 2 {
+		t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+	}
+	s1, s2 := sessions[0], sessions[1]
+
+	a := NewApp(wc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	if !a.openSessionInSplit(s2.Key(), client.SplitRow) {
+		t.Fatalf("openSessionInSplit(s2) failed")
+	}
+	waitForUI(t, tt, 2*time.Second, "pane 2 ready", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	pane1ID := a.splitPrimaryID
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+
+	// Mount messages in both panes so Find (Cmd+F) is enabled.
+	a.mountSession(s1.Key(), a.activeSess.Peek(), []client.Item{
+		{ID: "tab-p1-u1", TurnID: "t1", Kind: client.ItemUserMessage, Markdown: "Pane one message"},
+	}, nil, false)
+	pane2.app.mountSession(s2.Key(), pane2.app.activeSess.Peek(), []client.Item{
+		{ID: "tab-p2-u1", TurnID: "t2", Kind: client.ItemUserMessage, Markdown: "Pane two message"},
+	}, nil, false)
+	a.focusSplitPaneByIndex(1)
+	settleFrames(tt)
+	if got := a.splitFocusedID.Peek(); got != pane1ID {
+		t.Fatalf("initial focused pane = %q, want %q", got, pane1ID)
+	}
+
+	// Tab forward from pane 1 until keyboard focus enters pane 2.
+	enteredPane2 := false
+	for i := 0; i < 40; i++ {
+		tt.Key(0, myui.KeyTab)
+		settleFrames(tt)
+		if a.splitFocusedID.Peek() == pane2ID {
+			enteredPane2 = true
+			break
+		}
+	}
+	if !enteredPane2 {
+		t.Fatalf("expected Tab navigation to enter pane 2 (%q), stayed on %q", pane2ID, a.splitFocusedID.Peek())
+	}
+	if pane2.app.composerEl != nil && pane2.app.composerEl.Focused() {
+		t.Fatalf("Tab entering pane 2 should keep focus on the reached control instead of stealing focus to composer")
+	}
+	if target := myui.Untrack(a.currentPanelTarget); target.parent != s2.ID {
+		t.Fatalf("inspector target after Tab into pane 2 = %q, want %q", target.parent, s2.ID)
+	}
+
+	// Cmd+F must target pane 2 (not pane 1).
+	tt.Key(myui.Cmd, myui.KeyF)
+	settleFrames(tt)
+	if !pane2.app.find.open.Peek() {
+		t.Fatalf("expected Cmd+F to open find bar in pane 2")
+	}
+	if a.find.open.Peek() {
+		t.Fatalf("did not expect Cmd+F to open find bar in pane 1")
+	}
+	pane2.app.closeFindBar(false)
+	settleFrames(tt)
+
+	// Shift+Tab back into pane 1 updates splitFocusedID without stealing focus to pane 1's composer.
+	enteredPane1 := false
+	for i := 0; i < 40; i++ {
+		tt.Key(myui.Shift, myui.KeyTab)
+		settleFrames(tt)
+		if a.splitFocusedID.Peek() == pane1ID {
+			enteredPane1 = true
+			break
+		}
+	}
+	if !enteredPane1 {
+		t.Fatalf("expected Shift+Tab navigation to return to pane 1 (%q), stayed on %q", pane1ID, a.splitFocusedID.Peek())
+	}
+
+	// Tab back into pane 2, then verify Cmd+D splits pane 2 and Cmd+W closes the focused pane.
+	for i := 0; i < 40 && a.splitFocusedID.Peek() != pane2ID; i++ {
+		tt.Key(0, myui.KeyTab)
+		settleFrames(tt)
+	}
+	if got := a.splitFocusedID.Peek(); got != pane2ID {
+		t.Fatalf("expected Tab to re-enter pane 2, got %q", got)
+	}
+	tt.Key(myui.Cmd, myui.KeyD)
+	settleFrames(tt)
+	if got := splitLeafCount(a.splitRoot.Peek()); got != 3 {
+		t.Fatalf("expected Cmd+D to split pane 2 to 3 panes, got %d", got)
+	}
+	if got := a.focusedConversationPeek().activeKey.Peek(); got != s2.Key() {
+		t.Fatalf("expected Cmd+D to clone pane 2's session %v, got %v", s2.Key(), got)
+	}
+	tt.Key(myui.Cmd, myui.KeyW)
+	settleFrames(tt)
+	if got := splitLeafCount(a.splitRoot.Peek()); got != 2 {
+		t.Fatalf("expected Cmd+W to close focused pane back to 2 panes, got %d", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitPaneAnnouncementsBilingualAndNilContextSafe(t *testing.T) {
+	// 1. Nil-context safety: all split lifecycle and focus methods must not panic when shell.ctx == nil.
+	nilMock := client.NewMockClient(client.MockOptions{})
+	nilSessions := nilMock.Sessions(nilMock.Hosts()[0].ID, "")
+	nilApp := NewApp(nilMock, Options{Lang: LangEN})
+	nilApp.selectSession(nilSessions[0].Key(), false)
+	if !nilApp.openSessionInSplit(nilSessions[1].Key(), client.SplitRow) {
+		t.Fatalf("openSessionInSplit with nil ctx failed")
+	}
+	nilApp.activateSplitPane(nilApp.splitPrimaryID)
+	nilApp.focusSplitPane(nilApp.splitPrimaryID)
+	nilApp.focusSplitPaneByIndex(2)
+	if !nilApp.closeFocusedSplitPane() {
+		t.Fatalf("closeFocusedSplitPane with nil ctx failed")
+	}
+
+	// 2. Bilingual screen-reader announcements via ctx.Announce.
+	for _, lang := range []Lang{LangEN, LangZH} {
+		name := "EN"
+		if lang == LangZH {
+			name = "ZH"
+		}
+		t.Run(name, func(t *testing.T) {
+			mock := client.NewMockClient(client.MockOptions{})
+			wc := newWatchCountingClient(mock)
+			hostID := mock.Hosts()[0].ID
+			sessions := mock.Sessions(hostID, "")
+			s1, s2 := sessions[0], sessions[1]
+
+			a := NewApp(wc, Options{Lang: lang})
+			tt := newUITester(t, a.View, 1400, 840)
+			defer tt.Close()
+			tt.UseScreenReader()
+			settleFrames(tt)
+
+			a.selectSession(s1.Key(), false)
+			waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+			settleFrames(tt)
+			_ = tt.Announcements() // clear any initial announcements
+
+			// Opening pane 2 announces opened pane index + title.
+			if !a.openSessionInSplit(s2.Key(), client.SplitRow) {
+				t.Fatalf("openSessionInSplit(s2) failed")
+			}
+			waitForUI(t, tt, 2*time.Second, "pane 2 ready", func() bool {
+				rt := a.splitPanes[a.splitFocusedID.Peek()]
+				return rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+			})
+			settleFrames(tt)
+			wantOpen := fmt.Sprintf(splitPaneOpenedAnnounce[lang], 2, displaySessionTitle(a.strPeek(), s2.Title))
+			if got := tt.Announcements(); !slices.Contains(got, wantOpen) {
+				t.Fatalf("expected open announcement %q, got %v", wantOpen, got)
+			}
+
+			// Cmd+1 switches to pane 1 and announces pane 1.
+			tt.Key(myui.Cmd, myui.Key1)
+			settleFrames(tt)
+			wantFocus1 := fmt.Sprintf(splitPaneFocusedAnnounce[lang], 1, displaySessionTitle(a.strPeek(), s1.Title))
+			if got := tt.Announcements(); !slices.Contains(got, wantFocus1) {
+				t.Fatalf("expected focus announcement %q, got %v", wantFocus1, got)
+			}
+
+			// Repeating Cmd+1 on already-focused pane 1 must not produce redundant announcements.
+			tt.Key(myui.Cmd, myui.Key1)
+			settleFrames(tt)
+			if got := tt.Announcements(); len(got) != 0 {
+				t.Fatalf("expected no redundant announcement on re-focusing active pane, got %v", got)
+			}
+
+			// Tab into pane 2 announces pane 2.
+			pane2ID := splitLeaves(a.splitRoot.Peek())[1].ID
+			for i := 0; i < 40 && a.splitFocusedID.Peek() != pane2ID; i++ {
+				tt.Key(0, myui.KeyTab)
+				settleFrames(tt)
+			}
+			if a.splitFocusedID.Peek() != pane2ID {
+				t.Fatalf("failed to Tab into pane 2")
+			}
+			wantFocus2 := fmt.Sprintf(splitPaneFocusedAnnounce[lang], 2, displaySessionTitle(a.strPeek(), s2.Title))
+			if got := tt.Announcements(); !slices.Contains(got, wantFocus2) {
+				t.Fatalf("expected Tab focus announcement %q, got %v", wantFocus2, got)
+			}
+
+			// Closing pane 2 announces fallback to pane 1.
+			if !a.closeFocusedSplitPane() {
+				t.Fatalf("closeFocusedSplitPane failed")
+			}
+			settleFrames(tt)
+			wantClose := fmt.Sprintf(splitPaneClosedAnnounce[lang], 1, displaySessionTitle(a.strPeek(), s1.Title))
+			if got := tt.Announcements(); !slices.Contains(got, wantClose) {
+				t.Fatalf("expected close announcement %q, got %v", wantClose, got)
+			}
+		})
+	}
+}
+
+func TestSplitPaneSplitterRangeSemanticsHomeEndAndHeadings(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 3 {
+		t.Fatalf("expected at least 3 mock sessions, got %d", len(sessions))
+	}
+	s1, s2, s3 := sessions[0], sessions[1], sessions[2]
+	store := client.NewPrefsStore(t.TempDir())
+
+	a := NewApp(wc, Options{
+		Lang:        LangEN,
+		GetAppPrefs: store.LoadAppPrefs,
+		SetAppPrefs: store.SaveAppPrefs,
+	})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.openSessionInSplit(s2.Key(), client.SplitRow)
+	a.openSessionInSplit(s3.Key(), client.SplitCol)
+	waitForUI(t, tt, 2*time.Second, "3 panes ready", func() bool {
+		return splitLeafCount(a.splitRoot.Peek()) == 3 && a.focusedConversationPeek().activeKey.Peek() == s3.Key()
+	})
+	settleFrames(tt)
+
+	// Verify each split pane title is exposed as RoleHeading with Level 2.
+	for i, sess := range []client.Session{s1, s2, s3} {
+		headingName := fmt.Sprintf("%d · %s", i+1, displaySessionTitle(a.strPeek(), sess.Title))
+		info, ok := tt.AccessByRole(myui.RoleHeading, headingName)
+		if !ok {
+			t.Fatalf("expected RoleHeading for %q; access=%+v", headingName, tt.AccessAll())
+		}
+		if info.Level != 2 {
+			t.Fatalf("heading %q Level = %d, want 2", headingName, info.Level)
+		}
+	}
+
+	// Verify horizontal splitter Range/Step/Value and Home/End shortcuts + persistence.
+	rootBranch := a.splitRoot.Peek()
+	hRatioSig := a.splitRatios[rootBranch.ID]
+	hInfo, ok := tt.AccessByRole(myui.RoleSplitter, splitResizeHorizLabel[LangEN])
+	if !ok {
+		t.Fatalf("horizontal splitter not found in accessibility tree")
+	}
+	if hInfo.Min != 0 || hInfo.Max != 100 || hInfo.Step != 5 || hInfo.Now != 50 || hInfo.Value != "50%" {
+		t.Fatalf("unexpected initial horizontal splitter semantics: min=%v max=%v step=%v now=%v value=%q",
+			hInfo.Min, hInfo.Max, hInfo.Step, hInfo.Now, hInfo.Value)
+	}
+
+	tt.Click(splitResizeHorizLabel[LangEN])
+	settleFrames(tt)
+	tt.Key(0, myui.KeyRight)
+	settleFrames(tt)
+	hAfterRight, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeHorizLabel[LangEN])
+	if want := hInfo.Now + hInfo.Step; hAfterRight.Now != want || hAfterRight.Value != fmt.Sprintf("%.0f%%", want) {
+		t.Fatalf("horizontal splitter after KeyRight: now=%v value=%q, want %v / %q (step=%v)",
+			hAfterRight.Now, hAfterRight.Value, want, fmt.Sprintf("%.0f%%", want), hInfo.Step)
+	}
+	tt.Key(0, myui.KeyLeft)
+	settleFrames(tt)
+	hAfterLeft, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeHorizLabel[LangEN])
+	if hAfterLeft.Now != hInfo.Now || hAfterLeft.Value != hInfo.Value {
+		t.Fatalf("horizontal splitter after KeyLeft: now=%v value=%q, want %v / %q",
+			hAfterLeft.Now, hAfterLeft.Value, hInfo.Now, hInfo.Value)
+	}
+
+	tt.Key(0, myui.KeyHome)
+	settleFrames(tt)
+	homeRatio := hRatioSig.Peek()
+	if homeRatio >= splitDefaultRatio {
+		t.Fatalf("expected KeyHome on horizontal splitter to shrink ratio below 0.5, got %v", homeRatio)
+	}
+	hInfo, _ = tt.AccessByRole(myui.RoleSplitter, splitResizeHorizLabel[LangEN])
+	wantHomePct := math.Round(float64(homeRatio) * 100)
+	if hInfo.Now != wantHomePct || hInfo.Value != fmt.Sprintf("%.0f%%", wantHomePct) {
+		t.Fatalf("horizontal splitter after KeyHome: now=%v value=%q, want %v / %q",
+			hInfo.Now, hInfo.Value, wantHomePct, fmt.Sprintf("%.0f%%", wantHomePct))
+	}
+	if saved := store.LoadAppPrefs().SplitLayout; saved == nil || saved.Root == nil || math.Abs(float64(saved.Root.Ratio-homeRatio)) > 1e-4 {
+		t.Fatalf("expected persisted root ratio %v after KeyHome, got %+v", homeRatio, saved)
+	}
+
+	tt.Key(0, myui.KeyEnd)
+	settleFrames(tt)
+	endRatio := hRatioSig.Peek()
+	if endRatio <= splitDefaultRatio {
+		t.Fatalf("expected KeyEnd on horizontal splitter to expand ratio above 0.5, got %v", endRatio)
+	}
+	hInfo, _ = tt.AccessByRole(myui.RoleSplitter, splitResizeHorizLabel[LangEN])
+	wantEndPct := math.Round(float64(endRatio) * 100)
+	if hInfo.Now != wantEndPct || hInfo.Value != fmt.Sprintf("%.0f%%", wantEndPct) {
+		t.Fatalf("horizontal splitter after KeyEnd: now=%v value=%q, want %v / %q",
+			hInfo.Now, hInfo.Value, wantEndPct, fmt.Sprintf("%.0f%%", wantEndPct))
+	}
+	if saved := store.LoadAppPrefs().SplitLayout; saved == nil || saved.Root == nil || math.Abs(float64(saved.Root.Ratio-endRatio)) > 1e-4 {
+		t.Fatalf("expected persisted root ratio %v after KeyEnd, got %+v", endRatio, saved)
+	}
+
+	// Verify vertical splitter Range/Step/Value and Home/End shortcuts.
+	subBranch := rootBranch.Second
+	vRatioSig := a.splitRatios[subBranch.ID]
+	vInfo, ok := tt.AccessByRole(myui.RoleSplitter, splitResizeVertLabel[LangEN])
+	if !ok {
+		t.Fatalf("vertical splitter not found in accessibility tree")
+	}
+	if vInfo.Min != 0 || vInfo.Max != 100 || vInfo.Step != 5 || vInfo.Now != 50 || vInfo.Value != "50%" {
+		t.Fatalf("unexpected initial vertical splitter semantics: min=%v max=%v step=%v now=%v value=%q",
+			vInfo.Min, vInfo.Max, vInfo.Step, vInfo.Now, vInfo.Value)
+	}
+	tt.Click(splitResizeVertLabel[LangEN])
+	settleFrames(tt)
+	tt.Key(0, myui.KeyDown)
+	settleFrames(tt)
+	vAfterDown, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeVertLabel[LangEN])
+	if want := vInfo.Now + vInfo.Step; vAfterDown.Now != want || vAfterDown.Value != fmt.Sprintf("%.0f%%", want) {
+		t.Fatalf("vertical splitter after KeyDown: now=%v value=%q, want %v / %q (step=%v)",
+			vAfterDown.Now, vAfterDown.Value, want, fmt.Sprintf("%.0f%%", want), vInfo.Step)
+	}
+	tt.Key(0, myui.KeyUp)
+	settleFrames(tt)
+	vAfterUp, _ := tt.AccessByRole(myui.RoleSplitter, splitResizeVertLabel[LangEN])
+	if vAfterUp.Now != vInfo.Now || vAfterUp.Value != vInfo.Value {
+		t.Fatalf("vertical splitter after KeyUp: now=%v value=%q, want %v / %q",
+			vAfterUp.Now, vAfterUp.Value, vInfo.Now, vInfo.Value)
+	}
+
+	tt.Key(0, myui.KeyHome)
+	settleFrames(tt)
+	if vRatioSig.Peek() >= splitDefaultRatio {
+		t.Fatalf("expected KeyHome on vertical splitter to shrink ratio below 0.5, got %v", vRatioSig.Peek())
+	}
+	tt.Key(0, myui.KeyEnd)
+	settleFrames(tt)
+	if vRatioSig.Peek() <= splitDefaultRatio {
+		t.Fatalf("expected KeyEnd on vertical splitter to expand ratio above 0.5, got %v", vRatioSig.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
 	}
 }

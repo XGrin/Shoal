@@ -800,16 +800,33 @@ func TestReviewFixesPanelApprovalQueuePruningAndOfflineNarrow(t *testing.T) {
 	laneSess.State = client.SessionIdle
 	lane.setActiveSession(laneSess)
 
-	// 2. Expanded panel Key1 approves ONLY the visible expanded lane, NEVER the hidden main pane!
+	// 2. Expanded panel approval shortcut approves ONLY the visible expanded lane, NEVER the hidden main pane!
 	a.inspectorExpanded.Set(true)
 	settlePanelAnim(tt)
 	tt.Key(0, myui.Key1)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
 	settleFrames(tt)
 	if a.pendingApprovalPeek() == nil {
-		t.Fatal("Key1 while panel expanded must NOT approve the hidden main session's pending approval")
+		t.Fatal("approval shortcut while panel expanded must NOT approve the hidden main session's pending approval")
 	}
 	a.inspectorExpanded.Set(false)
 	settlePanelAnim(tt)
+
+	// Non-expanded panel: focus inside the lane pane routes global approval shortcut to the lane,
+	// never approving the main session; moving focus back to main approves the main session.
+	lane.composerEl.Focus()
+	settleFrames(tt)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
+	settleFrames(tt)
+	if a.pendingApprovalPeek() == nil {
+		t.Fatal("approval shortcut while focus is in non-expanded panel lane must NOT approve main session")
+	}
+	a.composerEl.Focus()
+	settleFrames(tt)
+	tt.Key(myui.Cmd|myui.Shift, myui.Key1)
+	waitForUI(t, tt, 2*time.Second, "main approval resolved when main pane focused", func() bool {
+		return a.pendingApprovalPeek() == nil
+	})
 
 	// 3. Cross-scope deletion prunes side chat tab & list entry even after main switches away.
 	a.selectSession(side.Key(), false)

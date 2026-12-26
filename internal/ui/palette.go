@@ -69,7 +69,12 @@ func (a *App) paletteOverlay() {
 			return
 		}
 		myui.DialogBase(a.paletteOpen, func(backdrop, panel myui.Element) {
-			panel.Style(dialogMotion())
+			panel.Style(dialogMotion()).Label(func() string {
+				if a.paletteMode.Get() == 1 {
+					return a.str().AddProject
+				}
+				return [2]string{"命令面板", "Command palette"}[a.lang.Get()]
+			})
 			myui.DynamicOn(a.paletteMode.Get, func(mode int) {
 				project := mode == 1
 				width, top := float32(580), float32(68)

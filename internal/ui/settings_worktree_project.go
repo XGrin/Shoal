@@ -545,14 +545,14 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 				myui.Dynamic(func() {
 					lang := a.lang.Get()
 					cur := defaultWs.Get()
-					segmentedTrack(false, func() {
-						segmentedChoice(wtProjModeGlobal[lang], cur == protocol.WorktreeDefaultGlobal, false, func() {
+					segmentedRadioTrack(false, func() {
+						segmentedRadioChoice(wtProjModeGlobal[lang], cur == protocol.WorktreeDefaultGlobal, false, func() {
 							defaultWs.Set(protocol.WorktreeDefaultGlobal)
 						})
-						segmentedChoice(wtProjModeLocal[lang], cur == protocol.WorktreeDefaultLocal, false, func() {
+						segmentedRadioChoice(wtProjModeLocal[lang], cur == protocol.WorktreeDefaultLocal, false, func() {
 							defaultWs.Set(protocol.WorktreeDefaultLocal)
 						})
-						segmentedChoice(wtProjModeWorktree[lang], cur == protocol.WorktreeDefaultWorktree, false, func() {
+						segmentedRadioChoice(wtProjModeWorktree[lang], cur == protocol.WorktreeDefaultWorktree, false, func() {
 							defaultWs.Set(protocol.WorktreeDefaultWorktree)
 						})
 					})

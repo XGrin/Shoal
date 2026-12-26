@@ -87,7 +87,7 @@ func (a *App) imageViewer(open *myui.Signal[bool], items func() []viewerItem, st
 	myui.DialogBase(open, func(back, panel myui.Element) {
 		lang := a.lang.Peek()
 		back.Style(s.Background(colBackdrop))
-		panel.Style(s.Dynamic(func() s.Attr { return viewerPanel(compact(), safe.Get()) }), viewerSurface)
+		panel.Label([2]string{"图片查看器", "Image viewer"}[lang]).Style(s.Dynamic(func() s.Attr { return viewerPanel(compact(), safe.Get()) }), viewerSurface)
 		panel.Children(func() { a.viewerBody(panel, items, start, open, lang) })
 	})
 }
@@ -188,7 +188,7 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 			myui.Text(func() string { return fmt.Sprintf("%d / %d", index()+1, count()) }).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoShrink(true), s.MinWidth(38), s.TextAlign(s.Center))
 			iconBtn(icChevRight, [2]string{"下一个", "Next"}[lang], func() { step(1) }).Disabled(func() bool { return index() == count()-1 })
 		})
-		myui.Text(func() string { return current().name }).Style(s.FontSize(14), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+		myui.Text(func() string { return current().name }).Role(myui.RoleHeading).Level(2).Style(s.FontSize(14), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 		myui.Show(func() bool { w, h := imageDims(src.Get()); return w > 0 && h > 0 }, func() {
 			myui.Text(func() string { w, h := imageDims(src.Get()); return fmt.Sprintf("%d × %d", int(w), int(h)) }).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoShrink(true))
 		})
@@ -310,9 +310,9 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 			myui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(float64(factor()*100)))) }).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(42), s.TextAlign(s.Center), s.NoShrink(true))
 			iconBtn(icPlus, [2]string{"放大", "Zoom in"}[lang], func() { zoomBy(1.25) })
 			myui.Box().Style(s.Width(6))
-			segmentedTrack(false, func() {
-				segmentedTab(func() string { return [2]string{"适合", "Fit"}[lang] }, func() bool { return scale.Get() == 0 }, fitWindow).Role(myui.RoleRadio)
-				segmentedTab(func() string { return [2]string{"实际大小", "Actual size"}[lang] }, func() bool { return scale.Get() == 1 }, actualSize).Role(myui.RoleRadio)
+			segmentedRadioTrack(false, func() {
+				segmentedRadio(func() string { return [2]string{"适合", "Fit"}[lang] }, func() bool { return scale.Get() == 0 }, fitWindow)
+				segmentedRadio(func() string { return [2]string{"实际大小", "Actual size"}[lang] }, func() bool { return scale.Get() == 1 }, actualSize)
 			})
 		})
 		myui.Show(func() bool { return current().key != "" && shell.dataDir != "" }, func() {
