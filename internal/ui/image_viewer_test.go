@@ -573,6 +573,10 @@ func TestReplyImageOpensViewerAndLocatesItsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForUI(t, tt, time.Second, "viewer closed", func() bool { return !tt.HasText("关闭查看器") })
+	if tt.Animating() {
+		tt.Advance(250 * time.Millisecond)
+		settleFrames(tt)
+	}
 	// A file gone since it showed says so in the viewer.
 	if err := os.Remove(filepath.Join(ws, "a.png")); err != nil {
 		t.Fatal(err)
