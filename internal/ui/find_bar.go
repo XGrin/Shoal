@@ -470,7 +470,12 @@ func (a *App) scrollToFindRow(rowID string) {
 		return
 	}
 	if r := a.rowByID[rowID]; r != nil && r.kind == client.ItemUserMessage && !r.expanded.Peek() {
-		r.expanded.Set(true)
+		if r.bodyTruncated != nil && r.bodyTruncated.Peek() {
+			r.expandWhenCut = false
+			r.expanded.Set(true)
+		} else {
+			r.expandWhenCut = true
+		}
 	}
 	if a.listEl == nil || !a.listEl.Valid() {
 		return

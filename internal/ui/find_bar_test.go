@@ -599,6 +599,10 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	// Let the find bar enter transition settle before capturing the unhighlighted baseline.
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
+	asstRectBase, okABase := tt.Find("这是一段非常长的助手回复前缀说明文字用来验证只有搜索词本身高亮，末尾出现 靶心词。")
+	if !okABase {
+		t.Fatalf("expected assistant message before search; texts=%v", tt.Texts())
+	}
 	imgBase := tt.Image()
 
 	app.find.query.Set("靶心词")
@@ -610,12 +614,21 @@ func TestFindBarInlineHighlightOnly(t *testing.T) {
 	if !slices.Contains(tt.Texts(), "1 / 2") {
 		t.Fatalf("expected 1 / 2 matches; texts=%v", tt.Texts())
 	}
+	if app.rowByID["hl-user"].expanded.Peek() {
+		t.Fatalf("short non-truncated user message must not be marked expanded on find; texts=%v", tt.Texts())
+	}
+	if tt.HasText(app.str().ShowFewerLines) {
+		t.Fatalf("short non-truncated user message must not show %q button on find; texts=%v", app.str().ShowFewerLines, tt.Texts())
+	}
 
 	userRect, okU := tt.Find(userText)
 	asstRect, okA := tt.Find("这是一段非常长的助手回复前缀说明文字用来验证只有搜索词本身高亮，末尾出现 靶心词。")
 	closeRect, okC := tt.Find("关闭")
 	if !okU || !okA || !okC {
 		t.Fatalf("expected both message texts and find bar close button in tester; okU=%v okA=%v okC=%v texts=%v", okU, okA, okC, tt.Texts())
+	}
+	if asstRect.Y != asstRectBase.Y {
+		t.Fatalf("expected assistant message Y to stay at %v after highlighting short user message, got %v (delta=%v)", asstRectBase.Y, asstRect.Y, asstRect.Y-asstRectBase.Y)
 	}
 	if closeRect.Y+closeRect.H+16 >= userRect.Y {
 		t.Fatalf("expected user message %+v strictly below floating find bar close button %+v", userRect, closeRect)

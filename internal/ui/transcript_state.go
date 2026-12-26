@@ -63,6 +63,8 @@ type transcriptRow struct {
 	delGroup       *delegationGroup
 	measuredH      float32
 	listRowEl      myui.Element
+	bodyTruncated  myui.Reader[bool]
+	expandWhenCut  bool
 }
 
 func (r *transcriptRow) quoteExpandedSignal(idx int) *myui.Signal[bool] {

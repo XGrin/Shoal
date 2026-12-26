@@ -270,6 +270,26 @@ func (a *App) userMessageBody(r *transcriptRow) {
 					}
 					body := a.userText(bodyText).Style(s.Padding(topPad, 15, 9.5, 15), s.FontSize(a.messageFontSize), s.MinWidth(0))
 					a.foldMessage(body, r.expanded, 5, 15, 7)
+					cut := body.Truncated()
+					r.bodyTruncated = cut
+					myui.OnCleanup(func() {
+						if r.bodyTruncated == cut {
+							r.bodyTruncated = nil
+						}
+					})
+					cutWatchReady := false
+					myui.Watch(cut.Get, func(isCut, _ bool) {
+						if !cutWatchReady {
+							cutWatchReady = true
+							return
+						}
+						if isCut && r.expandWhenCut && a.find.activeRowID.Peek() == r.id {
+							r.expandWhenCut = false
+							if !r.expanded.Peek() {
+								r.expanded.Set(true)
+							}
+						}
+					})
 				}
 			})
 			a.attachFindHighlight(bubble, r.id)
