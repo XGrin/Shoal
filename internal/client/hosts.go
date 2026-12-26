@@ -59,9 +59,10 @@ func (c *EngineClient) AddHost(cfg HostConfig) {
 			CertFingerprint:  cfg.CertFingerprint,
 			SessionOnlyToken: cfg.SessionOnlyToken,
 		},
-		workspaces: make(map[string]Workspace),
-		sessions:   make(map[string]*sessionCache),
-		subs:       make(map[string]string),
+		workspaces:  make(map[string]Workspace),
+		sessions:    make(map[string]*sessionCache),
+		subs:        make(map[string]string),
+		termOpenSem: make(chan struct{}, 1),
 	}
 	hCopy := cloneHost(c.hosts[cfg.ID].host)
 	c.mu.Unlock()

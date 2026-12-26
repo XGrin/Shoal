@@ -361,3 +361,155 @@ func TestDesktopOpensEngineHostedTerminalEndToEnd(t *testing.T) {
 		t.Fatal(u)
 	}
 }
+
+func TestRemotePanelTerminalShowsLoadingAndCancelsOpen(t *testing.T) {
+	a, tt, host, _ := remoteTerminalApp(t)
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	host.holdOpens(release)
+
+	openRemoteTerminal(t, tt)
+	host.waitOpened(t, 0)
+	tab := terminalTab(a)
+	if tab == nil || tab.term == nil {
+		t.Fatal("no hosted terminal tab")
+	}
+	if !tab.term.opening.Peek() {
+		t.Fatal("expected opening=true while remote terminal open is in flight")
+	}
+	if !tt.HasText("正在连接 homelab-nas 终端…") {
+		t.Fatalf("expected host-aware connecting message; texts=%q", tt.Texts())
+	}
+	if !tt.HasExactText("取消") {
+		t.Fatalf("expected 取消 button while connecting; texts=%q", tt.Texts())
+	}
+
+	// Canceling aborts the in-flight OpenTerminal context and transitions to retryable state.
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("click 取消: %v", err)
+	}
+	settleFrames(tt)
+	waitForUI(t, tt, 5*time.Second, "open context canceled", func() bool {
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		return host.ctx != nil && errors.Is(host.ctx.Err(), context.Canceled)
+	})
+	if tab.term.opening.Peek() {
+		t.Fatal("expected opening=false after canceling")
+	}
+	if tt.HasText("正在连接 homelab-nas 终端…") || tt.HasExactText("取消") {
+		t.Fatalf("loading UI remained after cancel; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("已取消连接远程终端") || !tt.HasExactText("重试") {
+		t.Fatalf("expected canceled copy and 重试 button; texts=%q", tt.Texts())
+	}
+
+	// Clicking 重试 starts a fresh OpenTerminal and transitions to the live terminal.
+	host.holdOpens(nil)
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("click 重试: %v", err)
+	}
+	host.waitOpened(t, 1)
+	showOutput(t, tt, tab, host.conn(t, 0), "after retry\r\n", "after retry")
+	if tab.term.opening.Peek() {
+		t.Fatal("expected opening=false once terminal is connected")
+	}
+	if tt.HasText("已取消连接远程终端") || tt.HasText("正在连接") {
+		t.Fatalf("stale loading/canceled copy remained after connect; texts=%q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestRemotePanelTerminalCancelClearsPendingCommandAndReopensOnRun(t *testing.T) {
+	a, tt, host := remoteCommandApp(t)
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	host.holdOpens(release)
+
+	if err := tt.Click("运行"); err != nil {
+		t.Fatalf("click 运行: %v", err)
+	}
+	host.waitOpened(t, 0)
+	settleFrames(tt)
+	tab := terminalTab(a)
+	if tab == nil || tab.term == nil || !tab.term.opening.Peek() {
+		t.Fatal("expected hosted terminal in opening state after command card 运行")
+	}
+	if !tt.HasText("正在连接 homelab-nas 终端…") || !tt.HasExactText("取消") {
+		t.Fatalf("expected loading copy and 取消 button; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("click 取消: %v", err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("已取消连接远程终端") {
+		t.Fatalf("expected canceled message; texts=%q", tt.Texts())
+	}
+	if len(tab.term.pending) != 0 {
+		t.Fatalf("expected pending commands cleared on cancel, got %q", tab.term.pending)
+	}
+
+	// Triggering 运行 again from the canceled state restarts and runs the command once.
+	host.holdOpens(nil)
+	if err := tt.Click("运行"); err != nil {
+		t.Fatalf("click 运行 after cancel: %v", err)
+	}
+	host.waitOpened(t, 1)
+	waitHostedView(t, tt, tab)
+	if got := host.conn(t, 0).input(t, 5*time.Second, "\n"); got != remoteCommand+"\n" {
+		t.Fatalf("forwarded input = %q, want %q", got, remoteCommand+"\n")
+	}
+	if tab.term.opening.Peek() {
+		t.Fatal("expected opening=false once terminal is connected")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestLocalPanelTerminalDoesNotShowRemoteLoading(t *testing.T) {
+	host := newFakeTerminalHost()
+	c := &hostedPanelClient{panelTester: newPanelTester(client.NewMockClient(client.MockOptions{})), host: host}
+	a := NewApp(c, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	t.Cleanup(func() { tt.Close() })
+	settleFrames(tt)
+	a.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}, false)
+	settleFrames(tt)
+	if err := tt.Click("右侧边栏"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	if err := tt.Click("终端"); err != nil {
+		t.Fatalf("click 终端 on local host: %v", err)
+	}
+	settlePanelAnim(tt)
+	tab := a.panelSessionFor("sess|local-mac|sess-shoal-ui").findSingleton(tabTerminal)
+	if tab == nil || tab.term == nil {
+		t.Fatal("no local terminal tab")
+	}
+	if tab.term.opening.Peek() {
+		t.Fatal("local terminal must not enter remote opening state")
+	}
+	if tt.HasText("正在连接") {
+		t.Fatalf("local terminal must not show remote connecting copy; texts=%q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
