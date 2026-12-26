@@ -5445,6 +5445,12 @@ func (c *forkRecordingClient) callCount() int {
 	return len(c.calls)
 }
 
+func (c *forkRecordingClient) createdCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.created)
+}
+
 func (c *forkRecordingClient) lastCall() (forkCall, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -5552,7 +5558,8 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	noProjSess.CWD = "/tmp/scratch-chat"
 	a.forkSession(noProjSess, false)
 	waitForUI(t, tt, 2*time.Second, "no-project session forked", func() bool {
-		return fc.callCount() == 2
+		created, ok := fc.lastCreated()
+		return ok && fc.createdCount() == 2 && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	call2, ok := fc.lastCall()
@@ -5582,7 +5589,8 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	fc.gate = nil
 	fc.mu.Unlock()
 	waitForUI(t, tt, 2*time.Second, "deduplicated fork completed", func() bool {
-		return !a.sessionForkingPeek(dedupSess.Key())
+		created, ok := fc.lastCreated()
+		return ok && fc.createdCount() == 3 && !a.sessionForkingPeek(dedupSess.Key()) && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	if fc.callCount() != 3 {
@@ -5619,7 +5627,7 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	focusedSplit.forkSession(focusedSplit.activeSess.Peek(), false)
 	waitForUI(t, tt, 2*time.Second, "split-pane fork opened in secondary pane", func() bool {
 		created, ok := fc.lastCreated()
-		return ok && fc.callCount() == 4 && focusedSplit.activeKey.Peek() == created.Key()
+		return ok && fc.createdCount() == 4 && focusedSplit.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	forkedInSplit, _ := fc.lastCreated()
@@ -5732,7 +5740,8 @@ func TestSidebarMenuAndPaletteForkSession(t *testing.T) {
 	settleFrames(tt)
 	palFork.run()
 	waitForUI(t, tt, 2*time.Second, "palette fork completed", func() bool {
-		return fc.callCount() == 2 && !a.paletteOpen.Peek()
+		created, ok := fc.lastCreated()
+		return ok && fc.createdCount() == 2 && !a.paletteOpen.Peek() && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	if call, ok := fc.lastCall(); !ok || call.location.ForkFrom != current.ID {
