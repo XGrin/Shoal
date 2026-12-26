@@ -789,6 +789,14 @@ func TestApprovalDockAndProjectTrustFocusScopedSingleKeys(t *testing.T) {
 			t.Fatal("unmodified 1/2 in composer must not resolve approval")
 		}
 
+		// Repeated global approval shortcut must be ignored (prevents approving queued requests on key hold).
+		tt.KeyRepeat(myui.Cmd|myui.Shift, myui.Key1)
+		tt.KeyRepeat(myui.Cmd|myui.Shift, myui.Key2)
+		settleFrames(tt)
+		if app.pendingApprovalPeek() == nil {
+			t.Fatal("key-repeat on global approve/deny shortcut must not resolve approval")
+		}
+
 		// Move focus onto the approval card button: unmodified 1 now resolves approval.
 		if err := tt.Focus(app.strPeek().ApproveYes); err != nil {
 			t.Fatalf("focus ApproveYes: %v", err)

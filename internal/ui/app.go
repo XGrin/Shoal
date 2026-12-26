@@ -248,8 +248,16 @@ func (a *App) View() {
 			}
 			a.focusedConversationPeek().approveAction(allow)
 		}
-		a.bindShortcut(shortcutApproveAction, func() { approveGlobal(true) })
-		a.bindShortcut(shortcutDenyAction, func() { approveGlobal(false) })
+		a.bindShortcut(shortcutApproveAction, func() {
+			if !c.ShortcutRepeated() {
+				approveGlobal(true)
+			}
+		})
+		a.bindShortcut(shortcutDenyAction, func() {
+			if !c.ShortcutRepeated() {
+				approveGlobal(false)
+			}
+		})
 
 		myui.Dynamic(func() {
 			switch modeMemo.Get() {

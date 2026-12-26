@@ -347,7 +347,10 @@ func TestRheaProjectTrustDockNarrowViewportWrapping(t *testing.T) {
 					myui.Column().Style(
 						s.Width(s.Fill), s.Height(s.Fill), s.Padding(14),
 						s.Justify(s.End),
-					).Children(app.projectTrustDock)
+					).Children(func() {
+						myui.Button("Outside focus")
+						app.projectTrustDock()
+					})
 				}, width, 568)
 				defer tt.Close()
 				settleFrames(tt)
@@ -396,10 +399,12 @@ func TestRheaProjectTrustDockNarrowViewportWrapping(t *testing.T) {
 					t.Fatal("offline project trust ask cleared unexpectedly")
 				}
 
-				// Online host: projectTrustDock auto-focuses on mount/reconnect; blurring it
-				// ensures unmodified '2' does nothing, while focusing the card lets '2' decline & send without.
+				// Online host: projectTrustDock auto-focuses on mount/reconnect; moving focus
+				// outside it ensures unmodified '2' does nothing, while focusing the card lets '2' decline & send without.
 				setHostConn(client.ConnConnected)
-				tt.ClickAt(myui.Point{X: 2, Y: 2})
+				if err := tt.Focus("Outside focus"); err != nil {
+					t.Fatalf("focus outside control: %v", err)
+				}
 				settleFrames(tt)
 				tt.Key(0, myui.Key2)
 				settleFrames(tt)
