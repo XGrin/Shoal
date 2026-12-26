@@ -55,8 +55,6 @@ func (a *App) newSplitPaneRuntime(paneID string, key client.SessionKey) *splitPa
 	laneApp.agentPrefs = a.agentPrefs
 	laneApp.hosts, laneApp.workspacesByH, laneApp.sessionsByH = a.hosts, a.workspacesByH, a.sessionsByH
 	laneApp.seenErrorSessions = a.seenErrorSessions
-	laneApp.planDismissed = a.planDismissed
-	laneApp.planDismissRev = a.planDismissRev
 	laneApp.compose.shareWith(&a.compose)
 	laneApp.applyMarkdownPrefs(a.appPrefs.Peek())
 
@@ -923,7 +921,7 @@ func (a *App) renderSplitNode(node *client.SplitNode, multi bool, indexByID map[
 				}
 			})
 		divEl.Children(func() {
-			myui.Box().Style(s.Dynamic(func() s.Attr {
+			myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
 				bg := colHairlineFirm
 				if dragging.Get() {
 					bg = s.Palette.Accent
@@ -974,6 +972,7 @@ func (a *App) renderSplitLeaf(paneID string, multi bool, index int) {
 		s.Background(colCanvasBg),
 		s.BorderWidth(1),
 		s.Shadow(colPaneShadow),
+		colorMotion(),
 		s.Dynamic(func() s.Attr {
 			if isFocused() {
 				return s.BorderColor(colFocusBorder)

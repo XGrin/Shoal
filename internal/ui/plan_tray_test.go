@@ -37,7 +37,7 @@ func setActiveSessionPlan(app *App, plan *protocol.Plan) {
 	app.activeSess.Set(sess)
 }
 
-func TestPlanTrayCollapseExpandFoldAndDismiss(t *testing.T) {
+func TestPlanTrayCollapseExpandAndFold(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangEN})
 	tt := newUITester(t, app.View, 1100, 800)
 	defer tt.Close()
@@ -127,7 +127,7 @@ func TestPlanTrayCollapseExpandFoldAndDismiss(t *testing.T) {
 	}
 
 	// 5. Completing all steps auto-collapses to the compact All-Done pill, which can still
-	// expand for review or dismiss in one click.
+	// expand for review and never renders a dismiss button.
 	setActiveSessionPlan(app, &protocol.Plan{
 		Steps: []protocol.PlanStep{
 			{Step: "Step 1", Status: protocol.PlanStepCompleted},
@@ -141,6 +141,9 @@ func TestPlanTrayCollapseExpandFoldAndDismiss(t *testing.T) {
 	if tt.HasText("Step 1") {
 		t.Fatal("expected tray to auto-collapse upon completion")
 	}
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected no dismiss button on completed collapsed pill")
+	}
 	savePlanTrayShot(t, tt, "plan_tray_all_done_light.png")
 	if err := tt.Click("Tasks 2/2"); err != nil {
 		t.Fatalf("click completed plan pill to review: %v", err)
@@ -149,6 +152,9 @@ func TestPlanTrayCollapseExpandFoldAndDismiss(t *testing.T) {
 	if !tt.HasText("All tasks completed") || !tt.HasText("Step 1") {
 		t.Fatalf("expected completed plan panel to expand for review, texts=%v", tt.Texts())
 	}
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected no dismiss button on expanded completed plan header")
+	}
 	if err := tt.Click("Tasks 2/2 done"); err != nil {
 		t.Fatalf("collapse completed plan panel: %v", err)
 	}
@@ -156,15 +162,8 @@ func TestPlanTrayCollapseExpandFoldAndDismiss(t *testing.T) {
 	if tt.HasText("Step 1") {
 		t.Fatal("expected completed plan panel to collapse back to pill")
 	}
-	if err := tt.Click("Dismiss tasks"); err != nil {
-		t.Fatalf("click Dismiss tasks: %v", err)
-	}
-	settleFrames(tt)
-	if tt.HasText("Tasks") {
-		t.Fatal("expected dismissed completed plan tray to hide")
-	}
 
-	// 6. A fresh plan update re-shows the compact pill cleanly.
+	// 6. A fresh plan update updates the compact pill cleanly.
 	setActiveSessionPlan(app, &protocol.Plan{
 		Steps: []protocol.PlanStep{
 			{Step: "Fresh task", Status: protocol.PlanStepInProgress},
@@ -172,7 +171,7 @@ func TestPlanTrayCollapseExpandFoldAndDismiss(t *testing.T) {
 	})
 	settleFrames(tt)
 	if _, ok := tt.Find("Tasks 0/1"); !ok {
-		t.Fatalf("expected fresh plan to re-show collapsed pill 'Tasks 0/1', texts=%v", tt.Texts())
+		t.Fatalf("expected fresh plan to show collapsed pill 'Tasks 0/1', texts=%v", tt.Texts())
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked reads: %v", u)
@@ -751,7 +750,7 @@ func TestMobilePillRowNoJumpGhostOnMountOrDismiss(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
-func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
+func TestPlanTrayStoppedAndErroredAutoCollapseAndCounter(t *testing.T) {
 	unfinishedPlan := &protocol.Plan{
 		Steps: []protocol.PlanStep{
 			{Step: "Analyze legacy token parser", Status: protocol.PlanStepCompleted},
@@ -809,7 +808,7 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	}
 
 	// 2. Transitioning from SessionWaitingApproval -> SessionIdle with unfinished steps auto-collapses the tray
-	// and reveals Dismiss tasks on the collapsed pill.
+	// without rendering any dismiss button.
 	sess = app.activeSess.Peek()
 	sess.State = client.SessionIdle
 	sess.ActiveTurnID = ""
@@ -819,12 +818,12 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	if tt.HasText("Implement error recovery") {
 		t.Fatal("expected expanded plan tray to auto-collapse when running session becomes idle")
 	}
-	if _, found := tt.Find("Dismiss tasks"); !found {
-		t.Fatal("expected Dismiss tasks button on collapsed pill when session is idle")
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected no dismiss button on collapsed pill when session is idle")
 	}
 
 	// 3. User can manually re-expand the stopped tray; header shows "2/5 stopped", no spinner,
-	// no active row background highlight, and Dismiss tasks is available.
+	// no active row background highlight, and no dismiss button.
 	if err := tt.Click("Tasks 2/5"); err != nil {
 		t.Fatalf("re-expand stopped plan tray: %v", err)
 	}
@@ -832,8 +831,8 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	if !tt.HasText("2/5 stopped") {
 		t.Fatalf("expected stopped counter '2/5 stopped', texts=%v", tt.Texts())
 	}
-	if _, found := tt.Find("Dismiss tasks"); !found {
-		t.Fatal("expected Dismiss tasks button in expanded stopped header")
+	if _, found := tt.Find("Dismiss tasks"); found {
+		t.Fatal("expected no dismiss button in expanded stopped header")
 	}
 	headerRect, ok := tt.Find("Tasks 2/5 stopped")
 	if !ok {
@@ -874,7 +873,7 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	settleFrames(tt)
 
 	// 4. Transition from SessionRunning -> SessionError auto-collapses; re-expanding shows
-	// "2/5 failed", danger-colored icStatusFailed icon, zero blue spinner, and Dismiss tasks.
+	// "2/5 failed", danger-colored icStatusFailed icon, zero blue spinner, and no dismiss button.
 	sess = app.activeSess.Peek()
 	sess.State = client.SessionRunning
 	sess.ActiveTurnID = "turn-err-test"
@@ -928,24 +927,15 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	app.lang.Set(LangEN)
 	settleFrames(tt)
 
-	// 5. Clicking Dismiss tasks on an unfinished stopped/errored plan immediately hides the tray.
-	if err := tt.Click("Dismiss tasks"); err != nil {
-		t.Fatalf("click Dismiss tasks on unfinished errored plan: %v", err)
-	}
-	settleFrames(tt)
-	if tt.HasText("Tasks") {
-		t.Fatal("expected unfinished errored plan tray to hide immediately after clicking Dismiss tasks")
-	}
-
-	// 5b. Re-entering an active turn (running -> waiting_approval) with the same plan signature
-	// must stay visible and NOT flicker/hide at the approval boundary.
+	// 5. Re-entering an active turn (running -> waiting_approval) keeps the tray visible
+	// with no dismiss button at any point.
 	sess = app.activeSess.Peek()
 	sess.State = client.SessionRunning
 	sess.ActiveTurnID = "turn-retry-approval"
 	app.setActiveSession(sess)
 	settleFrames(tt)
 	if _, ok := tt.Find("Tasks 2/5"); !ok {
-		t.Fatalf("expected dismissed plan to re-show while running, texts=%v", tt.Texts())
+		t.Fatalf("expected plan visible while running, texts=%v", tt.Texts())
 	}
 	sess = app.activeSess.Peek()
 	sess.State = client.SessionWaitingApproval
@@ -955,10 +945,10 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 		t.Fatalf("expected plan tray to remain visible when entering waiting_approval, texts=%v", tt.Texts())
 	}
 	if _, found := tt.Find("Dismiss tasks"); found {
-		t.Fatal("expected Dismiss tasks to stay hidden during waiting_approval")
+		t.Fatal("expected no dismiss button during waiting_approval")
 	}
 
-	// 6. Sending a fresh plan with a different signature cleanly re-shows the tray.
+	// 6. Sending a fresh plan cleanly updates the tray.
 	sess = app.activeSess.Peek()
 	sess.State = client.SessionRunning
 	sess.ActiveTurnID = "turn-fresh"
@@ -970,110 +960,7 @@ func TestPlanTrayStoppedAndErroredAutoCollapseCounterAndDismiss(t *testing.T) {
 	app.setActiveSession(sess)
 	settleFrames(tt)
 	if _, ok := tt.Find("Tasks 0/1"); !ok {
-		t.Fatalf("expected fresh plan signature to re-show collapsed pill 'Tasks 0/1', texts=%v", tt.Texts())
-	}
-
-	if u := tt.Untracked(); len(u) > 0 {
-		t.Fatalf("unexpected untracked reads: %v", u)
-	}
-	assertNoFloatingOwnedWrites(t, tt)
-}
-
-func TestPlanTrayDismissSharedAcrossSplitPanes(t *testing.T) {
-	mock := client.NewMockClient(client.MockOptions{})
-	hostID := mock.Hosts()[0].ID
-	sessions := mock.Sessions(hostID, "")
-	if len(sessions) == 0 {
-		t.Fatalf("expected at least 1 mock session on %q", hostID)
-	}
-	key := sessions[0].Key()
-
-	app := NewApp(mock, Options{Lang: LangEN, Theme: ThemeLight})
-	tt := newUITester(t, app.View, 1400, 840)
-	defer tt.Close()
-	settleFrames(tt)
-
-	app.selectSession(key, false)
-	waitForUI(t, tt, 2*time.Second, "primary session mounted", func() bool {
-		return app.activeKey.Peek() == key
-	})
-
-	// Open the same session in a split pane.
-	if !app.openSessionInSplit(key, client.SplitRow) {
-		t.Fatal("openSessionInSplit returned false")
-	}
-	waitForUI(t, tt, 2*time.Second, "split pane ready", func() bool {
-		for _, rt := range app.splitPanes {
-			if rt.ready.Peek() && rt.app.activeKey.Peek() == key {
-				return true
-			}
-		}
-		return false
-	})
-	var paneApp *App
-	for _, rt := range app.splitPanes {
-		if rt.app.activeKey.Peek() == key {
-			paneApp = rt.app
-			break
-		}
-	}
-	if paneApp == nil {
-		t.Fatal("expected split pane app bound to same session key")
-	}
-
-	// Mount an identical stopped unfinished plan in both panes.
-	stoppedPlan := &protocol.Plan{
-		Steps: []protocol.PlanStep{
-			{Step: "Audit parser", Status: protocol.PlanStepCompleted},
-			{Step: "Patch handler", Status: protocol.PlanStepInProgress},
-			{Step: "Add regression tests", Status: protocol.PlanStepPending},
-		},
-	}
-	for _, target := range []*App{app, paneApp} {
-		s := target.activeSess.Peek()
-		s.State = client.SessionIdle
-		s.ActiveTurnID = ""
-		s.Plan = stoppedPlan.Clone()
-		target.setActiveSession(s)
-	}
-	settleFrames(tt)
-
-	if !app.activePlanVisible(app.activeSess.Peek()) || !paneApp.activePlanVisible(paneApp.activeSess.Peek()) {
-		t.Fatal("expected stopped plan to be visible in both panes before dismissal")
-	}
-	if _, ok := tt.Find("Tasks 1/3"); !ok {
-		t.Fatalf("expected collapsed plan pill 'Tasks 1/3' in split view, texts=%v", tt.Texts())
-	}
-
-	// Dismissing the plan in the split pane immediately hides it in the primary pane as well.
-	paneApp.dismissPlan(key, paneApp.activeSess.Peek().Plan)
-	settleFrames(tt)
-
-	if app.activePlanVisible(app.activeSess.Peek()) {
-		t.Fatal("expected primary pane to hide plan after split pane dismissed it")
-	}
-	if paneApp.activePlanVisible(paneApp.activeSess.Peek()) {
-		t.Fatal("expected split pane to hide plan after dismissing it")
-	}
-	if tt.HasText("Tasks") {
-		t.Fatalf("expected plan tray to be hidden across all split panes, texts=%v", tt.Texts())
-	}
-
-	// A fresh plan with a new signature re-appears in both panes.
-	freshPlan := &protocol.Plan{
-		Steps: []protocol.PlanStep{
-			{Step: "New task", Status: protocol.PlanStepInProgress},
-		},
-	}
-	for _, target := range []*App{app, paneApp} {
-		s := target.activeSess.Peek()
-		s.State = client.SessionRunning
-		s.Plan = freshPlan.Clone()
-		target.setActiveSession(s)
-	}
-	settleFrames(tt)
-	if !app.activePlanVisible(app.activeSess.Peek()) || !paneApp.activePlanVisible(paneApp.activeSess.Peek()) {
-		t.Fatal("expected fresh plan signature to re-appear in both panes")
+		t.Fatalf("expected fresh plan to show collapsed pill 'Tasks 0/1', texts=%v", tt.Texts())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

@@ -34,16 +34,16 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 			myui.Column().Style(s.Width(s.Fill), s.Padding(4, 10), s.Gap(9)).Children(func() {
 				myui.Text(c.Title).Style(s.Width(s.Fill), s.FontSize(14), s.FontWeight(s.Semibold))
 				if c.Body != "" {
-					myui.DynamicOn(h.full.Get, func(full bool) {
-						myui.Text(c.Body).Style(s.Width(s.Fill), s.FontSize(12.5), s.TextColor(colTextSecondary), s.When(!full, s.MaxLines(8)))
-						if len([]rune(c.Body)) > 96 || strings.Count(c.Body, "\n") >= 7 {
+					myui.Text(c.Body).Style(s.Width(s.Fill), s.FontSize(12.5), s.TextColor(colTextSecondary), s.When(func() bool { return !h.full.Get() }, s.MaxLines(8)), foldMotion)
+					if len([]rune(c.Body)) > 96 || strings.Count(c.Body, "\n") >= 7 {
+						myui.DynamicOn(h.full.Get, func(full bool) {
 							label := p.tr("显示完整信息", "Show full message")
 							if full {
 								label = p.tr("收起", "Collapse")
 							}
 							myui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() { panelButton(label, func() { h.full.Set(!full) }) })
-						}
-					})
+						})
+					}
 				}
 				myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 					githubAuthor(c.Author, p.historyAvatar(history, c.Avatar), 20)
@@ -113,21 +113,25 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 			myui.Dynamic(func() { p.patchControls(p.state.git) })
 		})
 		p.patchSearch(h.fileQuery, p.tr("筛选文件", "Filter files"))
+		filtered := myui.NewMemoFunc(func() []int {
+			q := strings.ToLower(strings.TrimSpace(h.fileQuery.Get()))
+			var out []int
+			for i, ch := range changes {
+				if q == "" || strings.Contains(strings.ToLower(ch.Path), q) {
+					out = append(out, i)
+				}
+			}
+			return out
+		}, nil)
 		myui.ScrollView().TrackScroll(h.scroll).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-			myui.Dynamic(func() {
-				q := strings.ToLower(strings.TrimSpace(h.fileQuery.Get()))
-				shown := 0
-				for i, ch := range changes {
-					if !strings.Contains(strings.ToLower(ch.Path), q) {
-						continue
-					}
-					shown++
-					open := h.expanded[ch.Path]
-					if open == nil {
-						open = myui.NewSignal(false)
-						h.expanded[ch.Path] = open
-					}
-					ch := ch
+			myui.For(filtered.Get, func(i int) string { return changes[i].Path }, func(i int) {
+				ch := changes[i]
+				open := h.expanded[ch.Path]
+				if open == nil {
+					open = myui.NewSignal(false)
+					h.expanded[ch.Path] = open
+				}
+				myui.Column().Style(s.Width(s.Fill)).Children(func() {
 					row := menuTriggerRow().Style(s.Width(s.Fill), s.Height(30), s.Align(s.Center), s.Padding(0, 10), s.Gap(7), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer))
 					rowClickArea(row, func() { open.Set(!open.Peek()) }).Children(func() {
 						myui.Row().Style(s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).
@@ -146,13 +150,7 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 								glyph(icFile, 13, colBarInk)
 							})
 						}
-						myui.DynamicOn(open.Get, func(on bool) {
-							ic := icChevDown
-							if on {
-								ic = icChevUp
-							}
-							glyph(ic, 12, colTextSecondary)
-						})
+						foldChevronDown(open.Get, 12, colTextSecondary)
 					})
 					if ch.Status != "D" {
 						row.PopoverMenu(func(m *myui.Menu) {
@@ -162,11 +160,15 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 							})
 						})
 					}
-					myui.Show(open.Get, func() { show(i) })
-				}
-				if shown == 0 {
-					panelEmptyCenter(icSearch, p.tr("没有匹配的文件", "No matching files"))
-				}
+					myui.Show(open.Get, func() {
+						myui.Column().Style(s.Width(s.Fill), collapseRevealMotion()).Children(func() {
+							show(i)
+						})
+					})
+				})
+			})
+			myui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
+				panelEmptyCenter(icSearch, p.tr("没有匹配的文件", "No matching files"))
 			})
 		})
 	})

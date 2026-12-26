@@ -1187,11 +1187,6 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				}
 				if fail := g.opFailure.Get(); fail != nil && fail.err != nil {
 					fe := classifyGitError(fail.err, p.panelTarget.lang)
-					st := g.status.Get()
-					branch, upstream := "", ""
-					if st != nil {
-						branch, upstream = st.Branch, st.Upstream
-					}
 					retryFn := fail.retry
 					if retryFn == nil {
 						retryFn = push
@@ -1219,6 +1214,10 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							runActionWith(protocol.RepositoryRequest{Action: "pull"}, func() bool { push(); return true })
 						},
 						onAskAgent: func() {
+							branch, upstream := "", ""
+							if st := g.status.Peek(); st != nil {
+								branch, upstream = st.Branch, st.Upstream
+							}
 							p.askAgentResolveDivergence(branch, upstream)
 						},
 						onStashAndContinue: stashAndContinue,

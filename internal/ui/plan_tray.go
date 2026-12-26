@@ -15,55 +15,8 @@ const (
 	planTrayMaxHeight = 180
 )
 
-func planSignature(p *protocol.Plan) string {
-	if p == nil || len(p.Steps) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString(p.Explanation)
-	for _, st := range p.Steps {
-		b.WriteByte('\x1f')
-		b.WriteString(st.Step)
-		b.WriteByte('=')
-		b.WriteString(string(st.Status))
-	}
-	return b.String()
-}
-
-func planCanDismiss(sess client.Session) bool {
-	return sess.Plan != nil && len(sess.Plan.Steps) > 0 && (sess.Plan.AllDone() || planSessionStopped(sess))
-}
-
-func (a *App) isPlanDismissed(sess client.Session) bool {
-	p := sess.Plan
-	if p == nil || len(p.Steps) == 0 {
-		return true
-	}
-	if !p.AllDone() && !planSessionStopped(sess) {
-		return false
-	}
-	if a.planDismissed == nil {
-		return false
-	}
-	return a.planDismissed[sess.Key()] == planSignature(p)
-}
-
-func (a *App) dismissPlan(key client.SessionKey, p *protocol.Plan) {
-	if p == nil || len(p.Steps) == 0 {
-		return
-	}
-	if a.planDismissed == nil {
-		a.planDismissed = make(map[client.SessionKey]string)
-	}
-	a.planDismissed[key] = planSignature(p)
-	a.planDismissRev.Set(a.planDismissRev.Peek() + 1)
-}
-
 func (a *App) activePlanVisible(sess client.Session) bool {
-	if sess.Plan == nil || len(sess.Plan.Steps) == 0 {
-		return false
-	}
-	return !a.isPlanDismissed(sess)
+	return sess.Plan != nil && len(sess.Plan.Steps) > 0
 }
 
 func isPlanUpdateTool(name string) bool {
@@ -200,16 +153,13 @@ func (a *App) newPlanTrayState() *planTrayState {
 
 	type planWatchState struct {
 		key     client.SessionKey
-		sig     string
 		allDone bool
 		hasPlan bool
 		stopped bool
 	}
 
 	visible := func() bool {
-		a.planDismissRev.Get()
-		sess := a.activeSess.Get()
-		return a.activePlanVisible(sess)
+		return a.activePlanVisible(a.activeSess.Get())
 	}
 
 	initialized := false
@@ -218,7 +168,6 @@ func (a *App) newPlanTrayState() *planTrayState {
 		p := sess.Plan
 		return planWatchState{
 			key:     sess.Key(),
-			sig:     planSignature(p),
 			allDone: p.AllDone(),
 			hasPlan: p != nil && len(p.Steps) > 0,
 			stopped: planSessionStopped(sess),
@@ -257,77 +206,43 @@ func (a *App) newPlanTrayState() *planTrayState {
 
 // planCollapsedPill renders the compact floating task pill in the shared dock pill row.
 func (a *App) planCollapsedPill(st *planTrayState, subagentOpen *myui.Signal[bool]) {
-	canDismiss := func() bool { return planCanDismiss(a.activeSess.Get()) }
-	myui.Row().Style(
-		dockPillBase(),
-		s.Padding(0), s.Gap(0), s.NoShrink(true), s.MaxWidth(s.Fill),
-	).Children(func() {
-		trigger := myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-			s.Height(s.Fill),
+	btn := myui.Row().Style(
+		dockPill(), s.NoShrink(true), s.MaxWidth(s.Fill),
+		pillEnterMotion(),
+	).Focusable().Role(myui.RoleButton).Label(func() string {
+		cp := a.str()
+		p := a.activeSess.Get().Plan
+		return fmt.Sprintf("%s %s", cp.PlanTasks, planCompactCounter(p))
+	}).OnClick(func() {
+		if subagentOpen != nil {
+			subagentOpen.Set(false)
+		}
+		st.expanded.Set(true)
+	})
+	btn.Children(func() {
+		myui.Dynamic(func() {
+			planHeaderStatusIcon(a.activeSess.Get())
+		})
+		myui.Text(func() string { return a.str().PlanTasks }).Style(
+			s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+			s.NoWrap(true), s.NoShrink(true),
+		)
+		myui.Text(func() string {
+			return planCompactCounter(a.activeSess.Get().Plan)
+		}).Style(
+			s.Font("monospace"), s.FontSize(11.5), s.NoWrap(true), s.NoShrink(true),
 			s.Dynamic(func() s.Attr {
-				if canDismiss() {
-					return s.Of(s.Padding(0, 5, 0, 12), s.Radius(floatingPillHeight/2-1, 0, 0, floatingPillHeight/2-1))
+				sess := a.activeSess.Get()
+				if sess.Plan.AllDone() {
+					return s.TextColor(s.Palette.Success)
 				}
-				return s.Of(s.Padding(0, 12), s.Radius(floatingPillHeight/2-1))
+				if sess.State == client.SessionError {
+					return s.TextColor(s.Palette.Danger)
+				}
+				return s.TextColor(colTextSecondary)
 			}),
-			s.Hover(s.Background(colSurfaceRaised)),
-			s.Pressed(s.Background(colBarPressed)),
-			s.Cursor(s.CursorPointer),
-		).Focusable().Role(myui.RoleButton).Label(func() string {
-			cp := a.str()
-			p := a.activeSess.Get().Plan
-			return fmt.Sprintf("%s %s", cp.PlanTasks, planCompactCounter(p))
-		}).OnClick(func() {
-			if subagentOpen != nil {
-				subagentOpen.Set(false)
-			}
-			st.expanded.Set(true)
-		})
-		trigger.Children(func() {
-			myui.Dynamic(func() {
-				planHeaderStatusIcon(a.activeSess.Get())
-			})
-			myui.Text(func() string { return a.str().PlanTasks }).Style(
-				s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
-				s.NoWrap(true), s.NoShrink(true),
-			)
-			myui.Text(func() string {
-				return planCompactCounter(a.activeSess.Get().Plan)
-			}).Style(
-				s.Font("monospace"), s.FontSize(11.5), s.NoWrap(true), s.NoShrink(true),
-				s.Dynamic(func() s.Attr {
-					sess := a.activeSess.Get()
-					if sess.Plan.AllDone() {
-						return s.TextColor(s.Palette.Success)
-					}
-					if sess.State == client.SessionError {
-						return s.TextColor(s.Palette.Danger)
-					}
-					return s.TextColor(colTextSecondary)
-				}),
-			)
-			myui.Show(func() bool { return !canDismiss() }, func() {
-				glyph(icChevUp, 12, colTextSecondary)
-			})
-		})
-		myui.Show(canDismiss, func() {
-			dismissBtn := myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-				s.Width(22), s.Height(22), s.Margin(0, 4, 0, 1), s.Radius(11), s.NoShrink(true),
-				s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-				s.Cursor(s.CursorPointer),
-			).Focusable().Role(myui.RoleButton).
-				Label(func() string { return a.str().PlanDismiss }).
-				Tooltip(func() string { return a.str().PlanDismiss }).
-				OnClick(func() {
-					sess := a.activeSess.Peek()
-					a.dismissPlan(sess.Key(), sess.Plan)
-				})
-			dismissBtn.Children(func() {
-				glyph(icClose, 12, colTextTertiary)
-			})
-		})
+		)
+		glyph(icChevUp, 12, colTextSecondary)
 	})
 }
 
@@ -344,10 +259,11 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 			s.Radius(rheaRadiusPane),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colComposerEdge),
-			s.Shadow(colPaneShadow),
+			s.Shadow(colComposerLift),
 			s.Overflow(s.Clip),
+			dockRevealMotion(),
 		).Children(func() {
-			// Header bar: status icon + "Tasks" + active step + counter + collapse chevron (+ dismiss when done).
+			// Header bar: status icon + "Tasks" + active step + counter + collapse chevron.
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
 				s.Gap(6), s.Padding(0, padX, 0, padX),
@@ -396,23 +312,6 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 							}),
 						)
 						glyph(icChevDown, 14, colTextSecondary)
-					})
-				})
-				myui.Show(func() bool { return planCanDismiss(a.activeSess.Get()) }, func() {
-					dismissBtn := myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-						s.Width(22), s.Height(22), s.Radius(rheaRadiusControl), s.NoShrink(true),
-						s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-						s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).
-						Label(func() string { return a.str().PlanDismiss }).
-						Tooltip(func() string { return a.str().PlanDismiss }).
-						OnClick(func() {
-							sess := a.activeSess.Peek()
-							a.dismissPlan(sess.Key(), sess.Plan)
-						})
-					dismissBtn.Children(func() {
-						glyph(icClose, 13, colTextTertiary)
 					})
 				})
 			})

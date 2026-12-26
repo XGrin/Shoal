@@ -83,6 +83,7 @@ type panelFilesState struct {
 	entries         *myui.Signal[[]protocol.Change]
 	loadingDir      *myui.Signal[bool]
 	listHidden      *myui.Signal[bool]
+	listScroll      *myui.ScrollState
 	wrap            *myui.Signal[bool]
 	dirErr          *myui.Signal[string]
 	dirSeq          uint64
@@ -130,6 +131,7 @@ func newPanelFilesState() *panelFilesState {
 		loadingDir:       myui.NewSignal(false),
 		loadingFile:      myui.NewSignal(false),
 		listHidden:       myui.NewSignal(false),
+		listScroll:       myui.NewScrollState(),
 		wrap:             myui.NewSignal(false),
 		dirErr:           myui.NewSignal(""),
 		fileErr:          myui.NewSignal(""),
@@ -807,6 +809,9 @@ func (p *workspacePanel) filesView() {
 	loadDir := func(dir string) {
 		fs.dirSeq++
 		seq := fs.dirSeq
+		if dir != fs.curDir.Peek() && fs.listScroll != nil {
+			fs.listScroll.ScrollTo(0, 0)
+		}
 		fs.curDir.Set(dir)
 		fs.loadingDir.Set(true)
 		fs.dirErr.Set("")
@@ -1296,7 +1301,7 @@ func (p *workspacePanel) filesView() {
 	renderList := func() {
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			renderBreadcrumb()
-			myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+			myui.ScrollView().TrackScroll(fs.listScroll).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 				myui.Dynamic(func() {
 					if fs.loadingDir.Get() && len(fs.entries.Get()) == 0 {
 						panelLoading(p.tr("正在加载…", "Loading…"))
@@ -1400,14 +1405,18 @@ func (p *workspacePanel) filesView() {
 
 				// Inline disk conflict bar (independent sibling so editor never unmounts)
 				myui.Show(tab.diskConflict.Get, func() {
-					p.renderFileConflictBanner(tab, showBack, saveFileTab, loadFileTab)
+					myui.Column().Style(s.Width(s.Fill), collapseRevealMotion()).Children(func() {
+						p.renderFileConflictBanner(tab, showBack, saveFileTab, loadFileTab)
+					})
 				})
 
 				// Inline read-only notice bar (independent sibling so editor never unmounts)
 				myui.Show(func() bool {
 					return tab.readOnly.Get() && !tab.loading.Get() && tab.errMsg.Get() == "" && !tab.diskConflict.Get()
 				}, func() {
-					p.renderFileReadOnlyBanner(tab)
+					myui.Column().Style(s.Width(s.Fill), collapseRevealMotion()).Children(func() {
+						p.renderFileReadOnlyBanner(tab)
+					})
 				})
 
 				// Editor body (only remounts when loading/error/preview identity changes)
@@ -1457,10 +1466,13 @@ func (p *workspacePanel) filesView() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				// The list yields its room to the preview only while a file is open;
 				// an empty preview keeps the picker reachable.
-				myui.Column().Style(
-					s.Width(260), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
-					s.BorderWidth(0, 1, 0, 0), s.BorderColor(colHairline),
-				).Hidden(func() bool { return fs.listHidden.Get() && fs.selected.Get() != "" }).Children(renderList)
+				myui.Show(func() bool { return !fs.listHidden.Get() || fs.selected.Get() == "" }, func() {
+					myui.Column().Style(
+						s.Width(260), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
+						s.BorderWidth(0, 1, 0, 0), s.BorderColor(colHairline),
+						collapseRevealMotion(),
+					).Children(renderList)
+				})
 				renderEditorPane(false)
 			})
 			return
@@ -1528,7 +1540,7 @@ func (p *workspacePanel) renderFileSubToolbar(
 			myui.Show(func() bool {
 				return !tab.readOnly.Get() && !tab.loading.Get() && tab.errMsg.Get() == "" && (tab.isDirty() || tab.saving.Get())
 			}, func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true), toolbarGroupMotion()).Children(func() {
 					iconBtn(icDiscard, p.tr("撤销改动", "Revert changes"), func() {
 						revertFileTab(tab)
 					}).Disabled(tab.saving.Get)

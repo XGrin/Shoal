@@ -129,10 +129,10 @@ func pictureButton(bm *myui.Bitmap, name string, w, h float32, click func()) {
 
 // pictureTile is a picture attached in the composer: a thumbnail that opens the
 // viewer at the picture keyed key, each time it is tapped.
-func (a *App) pictureTile(bm *myui.Bitmap, file protocol.Attachment, w, h float32, items []viewerItem, key string) {
+func (a *App) pictureTile(bm *myui.Bitmap, file protocol.Attachment, w, h float32, items func() []viewerItem, key string) {
 	open := myui.NewSignal(false)
 	pictureButton(bm, file.Name, w, h, func() { open.Set(true) })
-	a.imageViewer(open, func() []viewerItem { return items }, func() string { return key })
+	a.imageViewer(open, items, func() string { return key })
 }
 
 // attachmentCardKey makes a message's attachment card anew once its picture is

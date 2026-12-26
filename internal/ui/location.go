@@ -345,9 +345,7 @@ func suppressAutoFocusRing(trigger myui.Element, open *myui.Signal[bool]) func()
 }
 
 func locationPanel(panel myui.Element, width float32) {
-	panel.Style(s.Width(width), pickerSurface(),
-		s.Enter(s.Opacity(0), s.Y(-3), s.Scale(.985)), s.Exit(s.Opacity(0)),
-		myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.EaseOut}, ExitDuration: 100 * time.Millisecond}))
+	panel.Style(s.Width(width), pickerSurface())
 }
 
 func locationRow(icon *myui.SVG, title, detail string, selected bool, action func()) myui.Element {
@@ -477,6 +475,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 			myui.PopoverBase(row, open, func(panel myui.Element) {
 				panel.OnHover(hover)
 				locationPanel(panel, 260)
+				panel.Style(popoverMotionFor(myui.SideRight))
 				build()
 			}, myui.Placement{Side: myui.SideRight, Align: s.Start, Offset: 6})
 		}

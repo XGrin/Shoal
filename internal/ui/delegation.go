@@ -180,7 +180,7 @@ func (a *App) subagentCollapsedPill(st *subagentDockState, planExpanded *myui.Si
 			}
 			st.open.Set(true)
 		}).
-		Style(dockPill(), s.NoShrink(true), s.MaxWidth(s.Fill))
+		Style(dockPill(), s.NoShrink(true), s.MaxWidth(s.Fill), pillEnterMotion())
 	btn.Children(func() {
 		myui.DynamicOn(func() bool {
 			return pendingSubagentApprovalID(st.children.Get()) != ""
@@ -254,7 +254,6 @@ func (a *App) subagentExpandedDrawer(st *subagentDockState, mode layoutMode) {
 								}
 								return
 							}
-							expanded := showFinished.Get()
 							toggleLabel := fmt.Sprintf("%s %d", cp.SubagentFinished, len(finished))
 							myui.ButtonBase().Label(toggleLabel).OnClick(func() {
 								showFinished.Update(func(v bool) bool { return !v })
@@ -263,18 +262,18 @@ func (a *App) subagentExpandedDrawer(st *subagentDockState, mode layoutMode) {
 								s.Justify(s.Start), s.Gap(6), s.Cursor(s.CursorPointer),
 								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 							).Children(func() {
-								if expanded {
-									glyph(icChevDown, 11, colTextTertiary)
-								} else {
-									glyph(icChevRight, 11, colTextTertiary)
-								}
+								foldChevron(showFinished.Get, 11, colTextTertiary)
 								myui.Text(toggleLabel).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
 							})
-							if expanded {
-								for _, child := range finished {
-									a.subagentTrayRow(child, mode)
-								}
-							}
+							myui.Show(showFinished.Get, func() {
+								myui.Column().Style(s.Width(s.Fill), collapseRevealMotion()).Children(func() {
+									myui.Dynamic(func() {
+										for _, child := range finished {
+											a.subagentTrayRow(child, mode)
+										}
+									})
+								})
+							})
 						})
 					})
 				})

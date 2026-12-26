@@ -1801,324 +1801,342 @@ func (a *App) renderQuoteInlineEditor(q quoteItem, lang Lang) {
 }
 
 func (a *App) composerQuotesView(mode layoutMode) {
-	myui.Dynamic(func() {
-		ctx := myui.Current()
-		noHover := ctx != nil && ctx.Preferences().NoHover
-		quotes := a.compose.quotes.Get()
-		lang := a.lang.Get()
-		editingID := a.compose.editingQuoteID.Get()
-		if len(quotes) == 0 {
-			return
-		}
-		if len(quotes) == 1 {
-			q := quotes[0]
-			actionBtnSize := pickerDimension(24, 36)
-			if editingID == q.id {
-				myui.Column().Style(
-					s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Padding(6, 6, 6, 8),
-					s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
-					s.BorderWidth(1), s.BorderColor(colHairline),
-				).Children(func() {
-					a.renderQuoteInlineEditor(q, lang)
-				})
-				return
-			}
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(4),
-				s.Margin(0, 0, 8, 0), s.Padding(6, 6, 6, 8),
-				s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
-				s.BorderWidth(1), s.BorderColor(colHairline),
-				s.Enter(s.Y(4), s.Opacity(0)), chatMotion,
-			).Children(func() {
-				preview := q.preview()
-				btnLabel := preview
-				if q.isCodeQuote() && q.locationLabel() != "" {
-					btnLabel = q.locationLabel()
-				}
-				jumpBtn := myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-					s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(rheaRadiusControl-2),
-					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(q.sourceHint(lang)).OnClick(func() {
-					a.jumpToQuote(q)
-				})
-				jumpBtn.Children(func() {
-					myui.Box().Style(
-						s.Width(2.5), s.MinHeight(28), s.AlignSelf(s.Stretch), s.Radius(1.5), s.NoShrink(true),
-						s.Dynamic(func() s.Attr {
-							if a.quote.highlight.Get().quoteID == q.id {
-								return s.Background(s.Palette.Warning)
-							}
-							return s.Background(colHairlineFirm)
-						}),
-					)
-					if q.isCodeQuote() {
-						myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
-								glyph(icCode, 12.5, colTextSecondary)
-								myui.Text(q.locationLabel()).Style(
-									s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-									s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
-								)
-								if badge := q.diffBadgeLabel(); badge != "" {
-									myui.Row().Style(
-										s.Height(18), s.Padding(0, 5.5), s.Radius(rheaRadiusKeycap),
-										s.Align(s.Center), s.Justify(s.Center),
-										s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
-										s.NoShrink(true),
-									).Children(func() {
-										myui.Text(badge).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
-									})
-								}
-								myui.Text(q.sourceHint(lang)).Style(
-									s.FontSize(11), s.TextColor(colTextTertiary),
-									s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-								)
-							})
-							if preview != "" {
-								myui.Text(preview).Style(
-									s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
-									s.MaxLines(1), s.MinWidth(0),
-								)
-							}
-							if q.comment != "" {
-								myui.Text(q.comment).Style(
-									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-									s.MaxLines(2), s.MinWidth(0),
-								)
-							}
-						})
-					} else {
-						glyph(icQuote, 13, colTextTertiary)
-						myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							if q.comment != "" {
-								myui.Text(preview).Style(
-									s.FontSize(11.5), s.TextColor(colTextSecondary),
-									s.MaxLines(1), s.MinWidth(0),
-								)
-								myui.Text(q.comment).Style(
-									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-									s.MaxLines(2), s.MinWidth(0),
-								)
-								myui.Text(q.sourceHint(lang)).Style(
-									s.FontSize(11), s.TextColor(colTextTertiary),
-									s.MaxLines(1), s.MinWidth(0),
-								)
-							} else {
-								myui.Text(preview).Style(
-									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-									s.MaxLines(1), s.MinWidth(0),
-								)
-								myui.Text(q.sourceHint(lang)).Style(
-									s.FontSize(11), s.TextColor(colTextTertiary),
-									s.MaxLines(1), s.MinWidth(0),
-								)
-							}
-						})
+	myui.Show(func() bool { return len(a.compose.quotes.Get()) > 0 }, func() {
+		myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+			// Single-quote card.
+			myui.Show(func() bool { return len(a.compose.quotes.Get()) == 1 }, func() {
+				myui.Dynamic(func() {
+					ctx := myui.Current()
+					noHover := ctx != nil && ctx.Preferences().NoHover
+					quotes := a.compose.quotes.Get()
+					lang := a.lang.Get()
+					editingID := a.compose.editingQuoteID.Get()
+					if len(quotes) != 1 {
+						return
 					}
-				})
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					if noHover {
-						tipLabel := quoteJumpLabel[lang]
-						if q.isCodeQuote() {
-							tipLabel = quoteJumpFileLabel[lang]
+					q := quotes[0]
+					actionBtnSize := pickerDimension(24, 36)
+					if editingID == q.id {
+						myui.Column().Style(
+							s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Padding(6, 6, 6, 8),
+							s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
+							s.BorderWidth(1), s.BorderColor(colHairline),
+						).Children(func() {
+							a.renderQuoteInlineEditor(q, lang)
+						})
+						return
+					}
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(4),
+						s.Margin(0, 0, 8, 0), s.Padding(6, 6, 6, 8),
+						s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
+						s.BorderWidth(1), s.BorderColor(colHairline),
+					).Children(func() {
+						preview := q.preview()
+						btnLabel := preview
+						if q.isCodeQuote() && q.locationLabel() != "" {
+							btnLabel = q.locationLabel()
 						}
-						iconBtn(icExternal, tipLabel, func() {
-							a.jumpToQuote(q)
-						}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
-					}
-					iconBtn(icPencil, quoteEditCommentLabel[lang], func() {
-						a.compose.startQuoteEdit(q)
-					}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
-					iconBtn(icClose, quoteRemoveLabel[lang], func() {
-						a.compose.removeQuote(q.id)
-					}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
-				})
-			})
-			return
-		}
-
-		// Multi-quote merged tray (2+ quotes/comments).
-		expanded := a.quoteTrayOpen(mode)
-		btnSize := pickerDimension(24, 34)
-		rowBtnSize := pickerDimension(22, 36)
-		headerText := quoteMultiHeaderText(quotes, lang)
-		toggleLabel := quoteTrayToggleLabel(quotes, expanded, lang)
-		myui.Column().Style(
-			s.Width(s.Fill), s.Margin(0, 0, 8, 0),
-			s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-			s.Background(colSurfaceSubtle),
-			s.BorderWidth(1), s.BorderColor(colHairline),
-		).Children(func() {
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Width(s.Fill), s.MinHeight(pickerDimension(34, 44)),
-				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
-				s.Padding(4, 6, 4, 10),
-			).Children(func() {
-				headerBtn := myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-					s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(rheaRadiusKeycap),
-					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(headerText).Tooltip(toggleLabel).OnClick(func() {
-					a.toggleQuoteTray(mode)
-				})
-				headerBtn.Children(func() {
-					glyph(icQuote, 13, colTextSecondary)
-					myui.Text(headerText).Style(
-						s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-						s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-					)
-				})
-
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-					if expanded {
-						clearBtn := myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-							s.Height(btnSize), s.Padding(0, 7), s.Radius(rheaRadiusKeycap),
+						jumpBtn := myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+							s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(rheaRadiusControl-2),
 							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-							s.Cursor(s.CursorPointer), s.NoShrink(true),
-						).Focusable().Role(myui.RoleButton).Label(quoteClearAllCopy[lang]).Tooltip(quoteClearAllLabel[lang]).OnClick(func() {
-							a.compose.clearQuotes()
+							s.Cursor(s.CursorPointer),
+						).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(q.sourceHint(lang)).OnClick(func() {
+							a.jumpToQuote(q)
 						})
-						clearBtn.Children(func() {
-							myui.Text(quoteClearAllCopy[lang]).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.NoWrap(true))
-						})
-						iconBtn(icChevUp, toggleLabel, func() {
-							a.toggleQuoteTray(mode)
-						}).Style(s.Width(btnSize), s.Height(btnSize), s.Radius(rheaRadiusKeycap))
-					} else {
-						iconBtn(icChevDown, toggleLabel, func() {
-							a.toggleQuoteTray(mode)
-						}).Style(s.Width(btnSize), s.Height(btnSize), s.Radius(rheaRadiusKeycap))
-						iconBtn(icClose, quoteClearAllLabel[lang], func() {
-							a.compose.clearQuotes()
-						}).Style(s.Width(btnSize), s.Height(btnSize), s.Radius(rheaRadiusKeycap))
-					}
-				})
-			})
-
-			if expanded {
-				myui.ScrollView().Scrollbars(false).Style(
-					s.Width(s.Fill), s.MaxHeight(184),
-					s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-				).Children(func() {
-					myui.Column().Style(s.Width(s.Fill), s.Padding(4, 6), s.Gap(2)).Children(func() {
-						for _, q := range quotes {
-							q := q
-							if editingID == q.id {
-								a.renderQuoteInlineEditor(q, lang)
-								continue
-							}
-							preview := q.preview()
-							btnLabel := preview
-							tipLabel := quoteJumpLabel[lang]
-							if q.isCodeQuote() {
-								if loc := q.locationLabel(); loc != "" {
-									btnLabel = loc
-								}
-								tipLabel = quoteJumpFileLabel[lang]
-							}
-							rowHovered := myui.NewSignal(false)
-							row := myui.Row().Style(
-								s.Direction(s.Horizontal), s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)),
-								s.Align(s.Center), s.Gap(4), s.Padding(2, 2, 2, 4),
-								s.Radius(rheaRadiusControl-2),
-								s.Hover(s.Background(colRowHover)),
-							).OnHover(func(inside bool) { rowHovered.Set(inside) })
-							row.Children(func() {
-								jumpBtn := myui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-									s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(rheaRadiusKeycap),
-									s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-								).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(tipLabel).OnClick(func() {
-									a.jumpToQuote(q)
-								})
-								jumpBtn.Children(func() {
-									barMinH := float32(16)
-									if q.comment != "" || q.isCodeQuote() {
-										barMinH = 28
+						jumpBtn.Children(func() {
+							myui.Box().Style(
+								s.Width(2.5), s.MinHeight(28), s.AlignSelf(s.Stretch), s.Radius(1.5), s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									if a.quote.highlight.Get().quoteID == q.id {
+										return s.Background(s.Palette.Warning)
 									}
-									myui.Box().Style(
-										s.Width(2.5), s.MinHeight(barMinH), s.AlignSelf(s.Stretch), s.Radius(1.5), s.NoShrink(true),
-										s.Dynamic(func() s.Attr {
-											if a.quote.highlight.Get().quoteID == q.id {
-												return s.Background(s.Palette.Warning)
-											}
-											return s.Background(colHairlineFirm)
-										}),
-									)
-									if q.isCodeQuote() {
-										myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
-												glyph(icCode, 12, colTextSecondary)
-												myui.Text(q.locationLabel()).Style(
-													s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-													s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
-												)
-												if badge := q.diffBadgeLabel(); badge != "" {
-													myui.Row().Style(
-														s.Height(17), s.Padding(0, 5), s.Radius(rheaRadiusKeycap),
-														s.Align(s.Center), s.Justify(s.Center),
-														s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
-														s.NoShrink(true),
-													).Children(func() {
-														myui.Text(badge).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
-													})
-												}
+									return s.Background(colHairlineFirm)
+								}),
+							)
+							if q.isCodeQuote() {
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
+										glyph(icCode, 12.5, colTextSecondary)
+										myui.Text(q.locationLabel()).Style(
+											s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+											s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+										)
+										if badge := q.diffBadgeLabel(); badge != "" {
+											myui.Row().Style(
+												s.Height(18), s.Padding(0, 5.5), s.Radius(rheaRadiusKeycap),
+												s.Align(s.Center), s.Justify(s.Center),
+												s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+												s.NoShrink(true),
+											).Children(func() {
+												myui.Text(badge).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
 											})
-											if preview != "" {
-												myui.Text(preview).Style(
-													s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
-													s.MaxLines(1), s.MinWidth(0),
-												)
-											}
-											if q.comment != "" {
-												myui.Text(q.comment).Style(
-													s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-													s.MaxLines(2), s.MinWidth(0),
-												)
-											}
-										})
-									} else if q.comment != "" {
-										myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1.5)).Children(func() {
-											myui.Text(preview).Style(
-												s.FontSize(11.5), s.TextColor(colTextSecondary),
-												s.MaxLines(1), s.MinWidth(0),
-											)
-											myui.Text(q.comment).Style(
-												s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-												s.MaxLines(2), s.MinWidth(0),
-											)
-										})
-									} else {
-										myui.Text(preview).Style(
-											s.FontSize(12.5), s.TextColor(s.Palette.Text),
+										}
+										myui.Text(q.sourceHint(lang)).Style(
+											s.FontSize(11), s.TextColor(colTextTertiary),
 											s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+										)
+									})
+									if preview != "" {
+										myui.Text(preview).Style(
+											s.Font("monospace"), s.FontSize(12), s.TextColor(colTextSecondary),
+											s.MaxLines(1), s.MinWidth(0),
+										)
+									}
+									if q.comment != "" {
+										myui.Text(q.comment).Style(
+											s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+											s.MaxLines(2), s.MinWidth(0),
 										)
 									}
 								})
-								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-									myui.Show(func() bool {
-										return noHover || rowHovered.Get() || a.quote.highlight.Get().quoteID == q.id
-									}, func() {
-										iconBtn(icExternal, tipLabel, func() {
-											a.jumpToQuote(q)
-										}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
-									})
-									iconBtn(icPencil, quoteEditCommentLabel[lang], func() {
-										a.compose.startQuoteEdit(q)
-									}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
-									iconBtn(icClose, quoteRemoveLabel[lang], func() {
-										a.compose.removeQuote(q.id)
-									}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
+							} else {
+								glyph(icQuote, 13, colTextTertiary)
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									if q.comment != "" {
+										myui.Text(preview).Style(
+											s.FontSize(11.5), s.TextColor(colTextSecondary),
+											s.MaxLines(1), s.MinWidth(0),
+										)
+										myui.Text(q.comment).Style(
+											s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+											s.MaxLines(2), s.MinWidth(0),
+										)
+										myui.Text(q.sourceHint(lang)).Style(
+											s.FontSize(11), s.TextColor(colTextTertiary),
+											s.MaxLines(1), s.MinWidth(0),
+										)
+									} else {
+										myui.Text(preview).Style(
+											s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+											s.MaxLines(1), s.MinWidth(0),
+										)
+										myui.Text(q.sourceHint(lang)).Style(
+											s.FontSize(11), s.TextColor(colTextTertiary),
+											s.MaxLines(1), s.MinWidth(0),
+										)
+									}
 								})
-							})
-						}
+							}
+						})
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+							if noHover {
+								tipLabel := quoteJumpLabel[lang]
+								if q.isCodeQuote() {
+									tipLabel = quoteJumpFileLabel[lang]
+								}
+								iconBtn(icExternal, tipLabel, func() {
+									a.jumpToQuote(q)
+								}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
+							}
+							iconBtn(icPencil, quoteEditCommentLabel[lang], func() {
+								a.compose.startQuoteEdit(q)
+							}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
+							iconBtn(icClose, quoteRemoveLabel[lang], func() {
+								a.compose.removeQuote(q.id)
+							}).Style(s.Width(actionBtnSize), s.Height(actionBtnSize), s.Radius(rheaRadiusKeycap))
+						})
 					})
 				})
-			}
+			})
+
+			// Multi-quote merged tray (2+ quotes/comments). Keep the outer shell and expanded Show
+			// wrapper outside Dynamic so adding/editing quotes never replays Enter/Exit.
+			myui.Show(func() bool { return len(a.compose.quotes.Get()) > 1 }, func() {
+				isExpanded := func() bool { return a.quoteTrayOpen(mode) }
+				btnSize := pickerDimension(24, 34)
+				rowBtnSize := pickerDimension(22, 36)
+				headerTextFn := func() string { return quoteMultiHeaderText(a.compose.quotes.Get(), a.lang.Get()) }
+				toggleLabelFn := func() string { return quoteTrayToggleLabel(a.compose.quotes.Get(), isExpanded(), a.lang.Get()) }
+				clearAllCopyFn := func() string { return quoteClearAllCopy[a.lang.Get()] }
+				clearAllLabelFn := func() string { return quoteClearAllLabel[a.lang.Get()] }
+
+				myui.Column().Style(
+					s.Width(s.Fill), s.Margin(0, 0, 8, 0),
+					s.Radius(rheaRadiusField), s.Overflow(s.Clip),
+					s.Background(colSurfaceSubtle),
+					s.BorderWidth(1), s.BorderColor(colHairline),
+				).Children(func() {
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Width(s.Fill), s.MinHeight(pickerDimension(34, 44)),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+						s.Padding(4, 6, 4, 10),
+					).Children(func() {
+						headerBtn := myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+							s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(rheaRadiusKeycap),
+							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Cursor(s.CursorPointer),
+						).Focusable().Role(myui.RoleButton).Label(headerTextFn).Tooltip(toggleLabelFn).OnClick(func() {
+							a.toggleQuoteTray(mode)
+						})
+						headerBtn.Children(func() {
+							glyph(icQuote, 13, colTextSecondary)
+							myui.Text(headerTextFn).Style(
+								s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+								s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+							)
+						})
+
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+							myui.Show(isExpanded, func() {
+								clearBtn := myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+									s.Height(btnSize), s.Padding(0, 7), s.Radius(rheaRadiusKeycap),
+									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+									s.Cursor(s.CursorPointer), s.NoShrink(true),
+								).Focusable().Role(myui.RoleButton).Label(clearAllCopyFn).Tooltip(clearAllLabelFn).OnClick(func() {
+									a.compose.clearQuotes()
+								})
+								clearBtn.Children(func() {
+									myui.Text(clearAllCopyFn).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.NoWrap(true))
+								})
+							})
+							toggleBtn := iconButtonBase(toggleLabelFn, func() {
+								a.toggleQuoteTray(mode)
+							}).Style(s.Width(btnSize), s.Height(btnSize), s.Radius(rheaRadiusKeycap))
+							toggleBtn.Children(func() {
+								foldChevronDown(isExpanded, 14, colBarInk)
+							})
+							myui.Show(func() bool { return !isExpanded() }, func() {
+								iconBtn(icClose, clearAllLabelFn, func() {
+									a.compose.clearQuotes()
+								}).Style(s.Width(btnSize), s.Height(btnSize), s.Radius(rheaRadiusKeycap))
+							})
+						})
+					})
+
+					myui.Show(isExpanded, func() {
+						myui.ScrollView().Scrollbars(false).Style(
+							s.Width(s.Fill), s.MaxHeight(184),
+							s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+							dockRevealMotion(),
+						).Children(func() {
+							myui.Dynamic(func() {
+								ctx := myui.Current()
+								noHover := ctx != nil && ctx.Preferences().NoHover
+								quotes := a.compose.quotes.Get()
+								lang := a.lang.Get()
+								editingID := a.compose.editingQuoteID.Get()
+								myui.Column().Style(s.Width(s.Fill), s.Padding(4, 6), s.Gap(2)).Children(func() {
+									for _, q := range quotes {
+										q := q
+										if editingID == q.id {
+											a.renderQuoteInlineEditor(q, lang)
+											continue
+										}
+										preview := q.preview()
+										btnLabel := preview
+										tipLabel := quoteJumpLabel[lang]
+										if q.isCodeQuote() {
+											if loc := q.locationLabel(); loc != "" {
+												btnLabel = loc
+											}
+											tipLabel = quoteJumpFileLabel[lang]
+										}
+										rowHovered := myui.NewSignal(false)
+										row := myui.Row().Style(
+											s.Direction(s.Horizontal), s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)),
+											s.Align(s.Center), s.Gap(4), s.Padding(2, 2, 2, 4),
+											s.Radius(rheaRadiusControl-2),
+											s.Hover(s.Background(colRowHover)),
+										).OnHover(func(inside bool) { rowHovered.Set(inside) })
+										row.Children(func() {
+											jumpBtn := myui.Row().Style(
+												s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+												s.Grow(1), s.MinWidth(0), s.Padding(3, 4), s.Radius(rheaRadiusKeycap),
+												s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+											).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(tipLabel).OnClick(func() {
+												a.jumpToQuote(q)
+											})
+											jumpBtn.Children(func() {
+												barMinH := float32(16)
+												if q.comment != "" || q.isCodeQuote() {
+													barMinH = 28
+												}
+												myui.Box().Style(
+													s.Width(2.5), s.MinHeight(barMinH), s.AlignSelf(s.Stretch), s.Radius(1.5), s.NoShrink(true),
+													s.Dynamic(func() s.Attr {
+														if a.quote.highlight.Get().quoteID == q.id {
+															return s.Background(s.Palette.Warning)
+														}
+														return s.Background(colHairlineFirm)
+													}),
+												)
+												if q.isCodeQuote() {
+													myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+														myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.MinWidth(0), s.Width(s.Fill)).Children(func() {
+															glyph(icCode, 12, colTextSecondary)
+															myui.Text(q.locationLabel()).Style(
+																s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+																s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+															)
+															if badge := q.diffBadgeLabel(); badge != "" {
+																myui.Row().Style(
+																	s.Height(17), s.Padding(0, 5), s.Radius(rheaRadiusKeycap),
+																	s.Align(s.Center), s.Justify(s.Center),
+																	s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+																	s.NoShrink(true),
+																).Children(func() {
+																	myui.Text(badge).Style(s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+																})
+															}
+														})
+														if preview != "" {
+															myui.Text(preview).Style(
+																s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
+																s.MaxLines(1), s.MinWidth(0),
+															)
+														}
+														if q.comment != "" {
+															myui.Text(q.comment).Style(
+																s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+																s.MaxLines(2), s.MinWidth(0),
+															)
+														}
+													})
+												} else if q.comment != "" {
+													myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1.5)).Children(func() {
+														myui.Text(preview).Style(
+															s.FontSize(11.5), s.TextColor(colTextSecondary),
+															s.MaxLines(1), s.MinWidth(0),
+														)
+														myui.Text(q.comment).Style(
+															s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+															s.MaxLines(2), s.MinWidth(0),
+														)
+													})
+												} else {
+													myui.Text(preview).Style(
+														s.FontSize(12.5), s.TextColor(s.Palette.Text),
+														s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+													)
+												}
+											})
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+												myui.Show(func() bool {
+													return noHover || rowHovered.Get() || a.quote.highlight.Get().quoteID == q.id
+												}, func() {
+													iconBtn(icExternal, tipLabel, func() {
+														a.jumpToQuote(q)
+													}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
+												})
+												iconBtn(icPencil, quoteEditCommentLabel[lang], func() {
+													a.compose.startQuoteEdit(q)
+												}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
+												iconBtn(icClose, quoteRemoveLabel[lang], func() {
+													a.compose.removeQuote(q.id)
+												}).Style(s.Width(rowBtnSize), s.Height(rowBtnSize), s.Radius(rheaRadiusKeycap))
+											})
+										})
+									}
+								})
+							})
+						})
+					})
+				})
+			})
 		})
 	})
 }

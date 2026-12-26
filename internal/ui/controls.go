@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"math"
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -20,6 +23,205 @@ const (
 	rheaRadiusPane     float32 = 16
 	rheaRadiusComposer float32 = 20
 )
+
+// Shared Rhea overlay motion tokens. Each transition tracks only paint/pose
+// properties (plus Position on stacked toasts) so ReduceMotion automatically
+// suppresses movement/scaling while keeping fade-in/fade-out crisp.
+var rheaEaseOut = myui.CubicBezier(.165, .84, .44, 1)
+
+func dialogMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Opacity(0), s.Scale(.97)),
+		s.Exit(s.Opacity(0), s.Scale(.97)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Animation:    myui.Animation{Duration: 170 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 110 * time.Millisecond,
+		}),
+	)
+}
+
+func popoverMotionFor(side myui.Side) s.Attr {
+	enterShift, exitShift := s.Y(-4), s.Y(-3)
+	switch side {
+	case myui.SideTop:
+		enterShift, exitShift = s.Y(4), s.Y(3)
+	case myui.SideRight:
+		enterShift, exitShift = s.X(-4), s.X(-3)
+	case myui.SideLeft:
+		enterShift, exitShift = s.X(4), s.X(3)
+	}
+	return s.Of(
+		s.Enter(s.Opacity(0), enterShift, s.Scale(.98)),
+		s.Exit(s.Opacity(0), exitShift, s.Scale(.98)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Flip:         true,
+			Animation:    myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 100 * time.Millisecond,
+		}),
+	)
+}
+
+func popoverMotion() s.Attr {
+	return popoverMotionFor(myui.SideBottom)
+}
+
+func toastMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Opacity(0), s.Y(10), s.Scale(.97)),
+		s.Exit(s.Opacity(0), s.Y(6), s.Scale(.97)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Position:     true,
+			Animation:    myui.Animation{Duration: 180 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 120 * time.Millisecond,
+		}),
+	)
+}
+
+func tooltipMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Opacity(0), s.Y(3), s.Scale(.97)),
+		s.Exit(s.Opacity(0)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Flip:         true,
+			Animation:    myui.Animation{Duration: 120 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 80 * time.Millisecond,
+		}),
+	)
+}
+
+func dockRevealMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4)),
+		s.Exit(s.Collapse(true), s.Opacity(0), s.Y(4)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Animation:    myui.Animation{Duration: 200 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 150 * time.Millisecond,
+		}),
+	)
+}
+
+func collapseRevealMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Opacity(0), s.Collapse(true)),
+		s.Exit(s.Opacity(0), s.Collapse(true)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Animation:    myui.Animation{Duration: 220 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 160 * time.Millisecond,
+		}),
+	)
+}
+
+// pillEnterMotion animates pills appearing in a centered flex row.
+// Omit s.Exit here: MyGo keeps an exiting node painting at its pre-removal rect
+// while immediately re-centering sibling pills on top of it.
+func pillEnterMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Y(6), s.Opacity(0)),
+		myui.Animate(&myui.Transition{
+			Opacity:   true,
+			Pose:      true,
+			Animation: myui.Animation{Duration: 200 * time.Millisecond, Ease: rheaEaseOut},
+		}),
+	)
+}
+
+func queueItemMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4)),
+		s.Exit(s.Collapse(true), s.Opacity(0)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Position:     true,
+			Animation:    myui.Animation{Duration: 180 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 130 * time.Millisecond,
+		}),
+	)
+}
+
+func chipMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Scale(.9), s.Opacity(0)),
+		s.Exit(s.Scale(.9), s.Opacity(0)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Position:     true,
+			Animation:    myui.Animation{Duration: 180 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 120 * time.Millisecond,
+		}),
+	)
+}
+
+func viewFadeMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Opacity(0)),
+		myui.Animate(&myui.Transition{
+			Opacity:   true,
+			Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut},
+		}),
+	)
+}
+
+func drilldownPageMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.X(32), s.Opacity(0)),
+		s.Exit(s.X(32), s.Opacity(0)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Animation:    myui.Snappy,
+			ExitDuration: 140 * time.Millisecond,
+		}),
+	)
+}
+
+func hoverFadeMotion() s.Attr {
+	return myui.Animate(&myui.Transition{
+		Opacity:   true,
+		Animation: myui.Animation{Duration: 140 * time.Millisecond, Ease: rheaEaseOut},
+	})
+}
+
+func colorMotion() s.Attr {
+	return myui.Animate(&myui.Transition{
+		Colors:    true,
+		Shadow:    true,
+		Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut},
+	})
+}
+
+func splitterHandleMotion() s.Attr {
+	return myui.Animate(&myui.Transition{
+		Colors:    true,
+		Size:      true,
+		Animation: myui.Animation{Duration: 140 * time.Millisecond, Ease: rheaEaseOut},
+	})
+}
+
+func toolbarGroupMotion() s.Attr {
+	return s.Of(
+		s.Enter(s.Opacity(0), s.Scale(.95)),
+		s.Exit(s.Opacity(0), s.Scale(.95)),
+		myui.Animate(&myui.Transition{
+			Opacity:      true,
+			Pose:         true,
+			Animation:    myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut},
+			ExitDuration: 100 * time.Millisecond,
+		}),
+	)
+}
 
 func groupCard() s.Attr {
 	return s.Of(s.Width(s.Fill), s.Radius(rheaRadiusPopover), s.Overflow(s.Clip), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline))
@@ -112,6 +314,7 @@ func segmentedChoice(label string, active, fill bool, onClick func()) {
 		s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
+		colorMotion(),
 	)
 	if fill {
 		st = s.Of(st, s.Grow(1), s.MinWidth(0))
@@ -128,24 +331,34 @@ func segmentedChoice(label string, active, fill bool, onClick func()) {
 		st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
 	}
 	myui.Row().Style(st).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true))
+		myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true), colorMotion())
 	})
 }
 
 func rheaSkeletonBar(width, height float32) {
-	st := s.Of(s.Height(height), s.Radius(min(rheaRadiusKeycap, height/2)), s.Background(colSurfaceSubtle), s.MaxWidth(s.Fill))
+	radius := min(rheaRadiusKeycap, height/2)
+	st := s.Of(s.Height(height), s.MaxWidth(s.Fill))
 	if width > 0 {
 		st = s.Of(st, s.Width(width))
 	} else {
 		st = s.Of(st, s.Width(s.Fill))
 	}
-	myui.Box().Style(st)
+	myui.Box().Style(st).Draw(func(p *myui.Painter, r myui.Rect) {
+		alpha := float32(1)
+		if !p.ReduceMotion() {
+			const period = float64(1500 * time.Millisecond)
+			phase := float64(p.Now().UnixNano()%int64(period)) / period * 2 * math.Pi
+			alpha = 0.55 + 0.45*float32(0.5+0.5*math.Cos(phase))
+			p.RepaintAfter(33 * time.Millisecond)
+		}
+		p.Fill(r, colSurfaceSubtle.Alpha(alpha), radius)
+	})
 }
 
 // segmentedTab is one choice of a segmented track, active as active says; its role
 // is a tab's, which a caller with another kind of choice changes.
 func segmentedTab(label func() string, active func() bool, onClick func()) myui.Element {
-	el := myui.Row().Style(s.Dynamic(func() s.Attr {
+	el := myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
 				s.Height(22), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
@@ -162,7 +375,7 @@ func segmentedTab(label func() string, active func() bool, onClick func()) myui.
 		)
 	})).Focusable().Role(myui.RoleTab).Label(label).OnClick(onClick)
 	el.Children(func() {
-		myui.Text(label).Style(s.Dynamic(func() s.Attr {
+		myui.Text(label).Style(colorMotion(), s.Dynamic(func() s.Attr {
 			col := colTextSecondary
 			w := s.Regular
 			if active() {
@@ -193,7 +406,7 @@ func dialogSurface(width float32) s.Attr {
 			return s.Of()
 		}
 		return s.Of(s.MinWidth(0), s.Width(min(width, max(1, size.Width-in.Left-in.Right-24))), s.MaxHeight(max(1, size.Height-in.Top-in.Bottom-24)), s.Overflow(s.Scroll), s.Y((in.Top-in.Bottom)/2))
-	}), s.Padding(20), s.Radius(rheaRadiusPane), s.Gap(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow))
+	}), s.Padding(20), s.Radius(rheaRadiusPane), s.Gap(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow), dialogMotion())
 }
 
 func destructiveButton(label string, click func()) myui.Element {

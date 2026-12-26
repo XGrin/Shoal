@@ -21,6 +21,7 @@ func (a *App) View() {
 	}
 
 	c.SetThemes(a.light, a.dark)
+	c.SetTooltipStyle(tooltipMotion())
 	a.setupToastViewport()
 
 	myui.Effect(func() {
@@ -321,6 +322,7 @@ func (a *App) setupToastViewport() {
 			s.Background(colSurfaceRaised),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colMenuShadow),
+			toastMotion(),
 		)
 		statusDot(dotCol, 6.5)
 		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -703,7 +705,7 @@ func (a *App) sidebarDivider(shellRow myui.Element, minW, maxW, mainMinW float32
 			}
 		})
 	divider.Children(func() {
-		myui.Box().Style(s.Dynamic(func() s.Attr {
+		myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
 			if dragging.Get() {
 				return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
 			}
@@ -840,7 +842,7 @@ func (a *App) desktopMainAndPanel() {
 			}
 		})
 		divider.Children(func() {
-			myui.Box().Style(s.Dynamic(func() s.Attr {
+			myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
 				if dragging.Get() {
 					return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
 				}

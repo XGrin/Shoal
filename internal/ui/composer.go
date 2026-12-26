@@ -85,11 +85,15 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				if subagentSt.visible() && !open.Get() {
 					return true
 				}
-				return planSt.visible() && !planSt.expanded.Get()
+				// Intentionally omit !planSt.expanded.Get() here (unlike composerPillRow's planPillVisible):
+				// planExpandedPanel floats above body, so reserving the pill-row slot keeps dockHeight
+				// constant and prevents transcript messages from shifting when expanding/collapsing Tasks.
+				return planSt.visible()
 			}
 			if !centered {
 				a.composerPillRow(mode, metrics, subagentSt, planSt, pillRowH)
 			}
+			a.planExpandedPanel(planSt, mode)
 
 			body := myui.Column().Style(s.Width(s.Fill), s.Gap(composerInnerGap))
 			if floating {
@@ -99,16 +103,24 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				// Zeron-style structured approval dock (supervised-approval.png), and the
 				// project trust question before a Pi conversation starts.
 				myui.Show(func() bool { return a.projectTrustAsk.Get() != (projectTrustAsk{}) }, func() {
-					a.projectTrustDock()
+					myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+						a.projectTrustDock()
+					})
 				})
 				myui.Show(func() bool { return a.pendingApproval() != nil }, func() {
-					a.approvalDock()
+					myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+						a.approvalDock()
+					})
 				})
 				myui.Show(func() bool { return a.pendingInterruptedNotice() != nil }, func() {
-					a.interruptedTurnDock()
+					myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+						a.interruptedTurnDock()
+					})
 				})
 				myui.Show(func() bool { return a.activePendingPermission() != "" }, func() {
-					a.permissionPendingDock()
+					myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+						a.permissionPendingDock()
+					})
 				})
 				a.worktreeSetupDock(mode)
 
@@ -125,10 +137,9 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					a.subagentExpandedDrawer(subagentSt, mode)
 					a.queueView()
 					myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
-						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2))
+						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2), dockRevealMotion())
 					})
 					a.composerAgentReadinessNotice(mode)
-					a.planExpandedPanel(planSt, mode)
 					expanded := myui.NewSignal(centered)
 					// Both controls remain mounted while the field opens, preserving the IME and selection.
 					trailing := myui.NewMemo(func() float32 {
@@ -450,6 +461,7 @@ func (a *App) composerPillRow(mode layoutMode, metrics *composerDockMetrics, sub
 			s.Direction(s.Horizontal), s.Width(s.Fill),
 			s.Justify(s.Center), s.Align(s.Center), s.Wrap(true),
 			s.Gap(pillGap),
+			pillEnterMotion(),
 		)
 		if rowHeight != nil {
 			rsz := row.Size()
@@ -461,13 +473,9 @@ func (a *App) composerPillRow(mode layoutMode, metrics *composerDockMetrics, sub
 		}
 		row.Children(func() {
 			myui.Show(jumpVisible, func() {
-				// Omit s.Exit inside this centered flex Row: MyGo keeps an exiting
-				// node painting at its pre-removal rect while immediately re-centering
-				// sibling pills on top of it.
 				pill := myui.Row().Style(
 					dockPill(), s.Gap(5), s.NoShrink(true), s.MaxWidth(s.Fill),
-					s.Enter(s.Y(6), s.Opacity(0)),
-					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}}),
+					pillEnterMotion(),
 				).Focusable().Role(myui.RoleButton).
 					Label(func() string { _, label := a.jumpToLatestCopy(mode == layoutMobile); return label }).
 					OnClick(func() {
@@ -493,7 +501,7 @@ func (a *App) composerPillRow(mode layoutMode, metrics *composerDockMetrics, sub
 					OnClick(func() {
 						a.openAndRevealSession(client.SessionKey{HostID: a.activeKey.Peek().HostID, SessionID: id}, false)
 					}).
-					Style(dockPill(), s.NoShrink(true), s.MaxWidth(s.Fill))
+					Style(dockPill(), s.NoShrink(true), s.MaxWidth(s.Fill), pillEnterMotion())
 				btn.Children(func() {
 					glyph(icArrowLeft, 14, colTextSecondary)
 					myui.Text(func() string { return a.str().ParentConversation }).Style(
@@ -522,8 +530,10 @@ func (a *App) composerAgentReadinessNotice(mode layoutMode) {
 		return h.ID != "" && h.ConnState == client.ConnConnected && !hostHasReadyAgent(h, a.agentsForHost(h.ID))
 	}
 	myui.Show(showNotice, func() {
-		myui.Dynamic(func() {
-			a.agentReadinessNotice(a.chatTargetHost(), a.str(), mode, false)
+		myui.Column().Style(s.Width(s.Fill), dockRevealMotion()).Children(func() {
+			myui.Dynamic(func() {
+				a.agentReadinessNotice(a.chatTargetHost(), a.str(), mode, false)
+			})
 		})
 	})
 }

@@ -124,7 +124,7 @@ func (a *App) contextMeter() {
 	myui.Show(func() bool { return card.Get() != contextCardClosed }, func() {
 		myui.Shortcut(0, myui.KeyEscape, hide)
 		myui.AttachTo(anchor, myui.Placement{Side: myui.SideTop, Align: s.End, Offset: 8, EdgeMargin: 8}, func(panel myui.Element) {
-			panel.KeepFocus().PassThrough(true).Style(menuSurface(), s.Width(248), s.Padding(10, 12), s.Gap(8))
+			panel.KeepFocus().PassThrough(true).Style(menuSurface(), s.Width(248), s.Padding(10, 12), s.Gap(8), popoverMotionFor(myui.SideTop))
 			myui.Dynamic(func() {
 				lang, u := a.lang.Get(), usage.Get()
 				primary, secondary := contextLines(u, lang)

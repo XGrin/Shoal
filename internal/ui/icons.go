@@ -179,6 +179,11 @@ func newCopyFeedback() (*myui.Signal[bool], func(text string)) {
 	return copied, trigger
 }
 
+var iconSwapMotion = s.Of(
+	s.Enter(s.Scale(.75), s.Opacity(0)),
+	myui.Animate(&myui.Transition{Opacity: true, Pose: true, Animation: myui.Animation{Duration: 140 * time.Millisecond, Ease: rheaEaseOut}}),
+)
+
 // copyIconBtn draws a borderless 28x28 copy icon button that flips to a checkmark for 1.2s on click.
 func copyIconBtn(label, copiedLabel func() string, textFn func() string) myui.Element {
 	copied, trigger := newCopyFeedback()
@@ -199,9 +204,9 @@ func copyIconBtn(label, copiedLabel func() string, textFn func() string) myui.El
 	el.Children(func() {
 		myui.DynamicOn(copied.Get, func(isCopied bool) {
 			if isCopied {
-				glyph(icCheck, 15, colBarInk)
+				glyph(icCheck, 15, colBarInk).Style(iconSwapMotion)
 			} else {
-				glyph(icCopy, 15, colBarInk)
+				glyph(icCopy, 15, colBarInk).Style(iconSwapMotion)
 			}
 		})
 	})
