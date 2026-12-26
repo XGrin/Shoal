@@ -391,7 +391,7 @@ func TestRemotePictureThumbnailRetryAfterFailure(t *testing.T) {
 	defer tt.Close()
 	close(c.started(t, tt).finish)
 	waitForUI(t, tt, time.Second, "retry", func() bool { return tt.HasText("重试") })
-	if !tt.HasText("engine away") || a.bannerErr.Peek() != "" || tt.HasExactText("图片") || len(a.compose.thumbCache) != 0 {
+	if !tt.HasText(copyZH.ErrUnexpected) || tt.HasText("engine away") || a.bannerErr.Peek() != "" || tt.HasExactText("图片") || len(a.compose.thumbCache) != 0 {
 		t.Fatalf("failed thumbnail: texts=%q banner=%q cache=%d", tt.Texts(), a.bannerErr.Peek(), len(a.compose.thumbCache))
 	}
 	if err := tt.Click("重试"); err != nil {

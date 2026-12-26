@@ -187,7 +187,7 @@ func TestCommandCardRunDropsTheCommandWhenTheOpenFails(t *testing.T) {
 		t.Fatalf("click 运行: %v", err)
 	}
 	host.waitOpened(t, 0)
-	waitForUI(t, tt, 5*time.Second, "the refusal", func() bool { return tt.HasText("not allowed to open terminals") })
+	waitForUI(t, tt, 5*time.Second, "the refusal", func() bool { return tt.HasText(copyZH.ErrPermission) })
 	if tab := terminalTab(a); tab == nil || tab.term.pending != nil {
 		t.Fatalf("the refused open kept the command: %v", tab)
 	}

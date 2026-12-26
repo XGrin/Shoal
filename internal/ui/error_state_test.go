@@ -3,6 +3,11 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -466,4 +471,364 @@ func TestLocationPickerBranchErrorStateRetry(t *testing.T) {
 	waitForUI(t, tt, 2*time.Second, "branches recovered", func() bool {
 		return tt.HasText("feature/error-states")
 	})
+}
+
+type stubNetErr struct {
+	msg     string
+	timeout bool
+}
+
+func (e stubNetErr) Error() string   { return e.msg }
+func (e stubNetErr) Timeout() bool   { return e.timeout }
+func (e stubNetErr) Temporary() bool { return false }
+
+func TestFormatClientErrCategories(t *testing.T) {
+	if got := formatClientErr(copyZH, nil); got != "" {
+		t.Fatalf("formatClientErr(nil) = %q, want empty", got)
+	}
+
+	cases := []struct {
+		name   string
+		err    error
+		wantZH string
+		wantEN string
+	}{
+		{
+			name:   "host offline sentinel",
+			err:    client.ErrHostOffline,
+			wantZH: copyZH.ErrHostOffline,
+			wantEN: copyEN.ErrHostOffline,
+		},
+		{
+			name:   "session busy sentinel",
+			err:    client.ErrSessionBusy,
+			wantZH: copyZH.ErrSessionBusy,
+			wantEN: copyEN.ErrSessionBusy,
+		},
+		{
+			name:   "host not found sentinel",
+			err:    client.ErrHostNotFound,
+			wantZH: copyZH.ErrNotFound,
+			wantEN: copyEN.ErrNotFound,
+		},
+		{
+			name:   "session not found sentinel",
+			err:    client.ErrSessionNotFound,
+			wantZH: copyZH.ErrNotFound,
+			wantEN: copyEN.ErrNotFound,
+		},
+		{
+			name:   "approval missing sentinel",
+			err:    client.ErrApprovalMissing,
+			wantZH: copyZH.ErrNotFound,
+			wantEN: copyEN.ErrNotFound,
+		},
+		{
+			name:   "provider unavailable sentinel",
+			err:    client.ErrProviderUnavailable,
+			wantZH: copyZH.ErrProviderUnavailable,
+			wantEN: copyEN.ErrProviderUnavailable,
+		},
+		{
+			name:   "workspace required sentinel",
+			err:    client.ErrWorkspaceRequired,
+			wantZH: copyZH.ErrWorkspaceRequired,
+			wantEN: copyEN.ErrWorkspaceRequired,
+		},
+		{
+			name:   "file conflict sentinel",
+			err:    client.ErrFileConflict,
+			wantZH: copyZH.ErrFileConflict,
+			wantEN: copyEN.ErrFileConflict,
+		},
+		{
+			name:   "context deadline exceeded",
+			err:    fmt.Errorf("rpc call failed: %w", context.DeadlineExceeded),
+			wantZH: copyZH.ErrTimeout,
+			wantEN: copyEN.ErrTimeout,
+		},
+		{
+			name:   "network timeout error",
+			err:    stubNetErr{msg: "dial tcp 10.0.0.2:7420: i/o timeout", timeout: true},
+			wantZH: copyZH.ErrTimeout,
+			wantEN: copyEN.ErrTimeout,
+		},
+		{
+			name:   "context canceled",
+			err:    fmt.Errorf("aborted: %w", context.Canceled),
+			wantZH: copyZH.ErrCanceled,
+			wantEN: copyEN.ErrCanceled,
+		},
+		{
+			name:   "network non-timeout error",
+			err:    stubNetErr{msg: "dial tcp 10.0.0.2:7420: connect: connection refused", timeout: false},
+			wantZH: copyZH.ErrNetwork,
+			wantEN: copyEN.ErrNetwork,
+		},
+		{
+			name:   "io EOF",
+			err:    fmt.Errorf("read frame: %w", io.EOF),
+			wantZH: copyZH.ErrNetwork,
+			wantEN: copyEN.ErrNetwork,
+		},
+		{
+			name:   "net closed",
+			err:    fmt.Errorf("write frame: %w", net.ErrClosed),
+			wantZH: copyZH.ErrNetwork,
+			wantEN: copyEN.ErrNetwork,
+		},
+		{
+			name:   "connection reset message",
+			err:    errors.New("read tcp 127.0.0.1:50000: connection reset by peer"),
+			wantZH: copyZH.ErrNetwork,
+			wantEN: copyEN.ErrNetwork,
+		},
+		{
+			name:   "file not exist",
+			err:    fmt.Errorf("stat /secret/path: %w", os.ErrNotExist),
+			wantZH: copyZH.ErrFileNotFound,
+			wantEN: copyEN.ErrFileNotFound,
+		},
+		{
+			name:   "permission denied",
+			err:    fmt.Errorf("open /etc/shadow: %w", os.ErrPermission),
+			wantZH: copyZH.ErrPermission,
+			wantEN: copyEN.ErrPermission,
+		},
+		{
+			name:   "arbitrary unknown error",
+			err:    errors.New("rpc code 500: internal sqlite constraint violation"),
+			wantZH: copyZH.ErrUnexpected,
+			wantEN: copyEN.ErrUnexpected,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := tc.err.Error()
+			gotZH := formatClientErr(copyZH, tc.err)
+			if gotZH != tc.wantZH {
+				t.Fatalf("ZH = %q, want %q", gotZH, tc.wantZH)
+			}
+			if strings.Contains(gotZH, raw) {
+				t.Fatalf("ZH output leaked raw error %q: %q", raw, gotZH)
+			}
+			gotEN := formatClientErr(copyEN, tc.err)
+			if gotEN != tc.wantEN {
+				t.Fatalf("EN = %q, want %q", gotEN, tc.wantEN)
+			}
+			if strings.Contains(gotEN, raw) {
+				t.Fatalf("EN output leaked raw error %q: %q", raw, gotEN)
+			}
+		})
+	}
+}
+
+type failingProviderClient struct {
+	*client.MockClient
+	configureErr error
+	installErr   error
+}
+
+func (c *failingProviderClient) ConfigureProvider(context.Context, string, client.Provider, string) (client.ProviderCapability, error) {
+	return client.ProviderCapability{}, c.configureErr
+}
+
+func (c *failingProviderClient) InstallProvider(context.Context, string, client.Provider) (client.ProviderCapability, error) {
+	return client.ProviderCapability{}, c.installErr
+}
+
+func (c *failingProviderClient) RefreshProviders(context.Context, string) ([]client.ProviderCapability, error) {
+	return nil, nil
+}
+
+func TestProviderConfigAndInstallErrorFormatting(t *testing.T) {
+	rawConfigErr := "rpc error 500: exec /bad/path failed"
+	rawInstallErr := "exit status 127: npm not found on host"
+	fc := &failingProviderClient{
+		MockClient:   client.NewMockClient(client.MockOptions{}),
+		configureErr: errors.New(rawConfigErr),
+		installErr:   fmt.Errorf("install timed out: %w", context.DeadlineExceeded),
+	}
+	a := NewApp(fc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.configBinPath.Set("/custom/bin/codex")
+	a.saveProviderBinaryPath(client.ProviderCodex)
+	waitForUI(t, tt, 2*time.Second, "configure provider error toast", func() bool {
+		return !a.configBinSaving.Peek() && tt.HasText(copyZH.ErrUnexpected)
+	})
+	if tt.HasText(rawConfigErr) {
+		t.Fatalf("raw ConfigureProvider error leaked to UI: %v", tt.Texts())
+	}
+
+	a.ctx.CloseToast("")
+	tt.Frame()
+
+	a.installProviderNow(client.ProviderCodex)
+	waitForUI(t, tt, 2*time.Second, "install provider timeout toast", func() bool {
+		return a.installingProvider.Peek() == "" && tt.HasText(copyZH.ErrTimeout)
+	})
+	if tt.HasText(rawInstallErr) || tt.HasText(context.DeadlineExceeded.Error()) {
+		t.Fatalf("raw InstallProvider error leaked to UI: %v", tt.Texts())
+	}
+}
+
+func TestFilesPanelOpenWithDefaultAppErrorFormatting(t *testing.T) {
+	cases := []struct {
+		name    string
+		openErr error
+		want    string
+	}{
+		{name: "not exist", openErr: fmt.Errorf("stat /tmp/missing: %w", os.ErrNotExist), want: copyEN.ErrFileNotFound},
+		{name: "permission", openErr: fmt.Errorf("open /tmp/locked: %w", os.ErrPermission), want: copyEN.ErrPermission},
+		{name: "default app launch failure", openErr: errors.New("exit status 1: xdg-open failed"), want: copyEN.ErrOpenDefaultApp},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewApp(newPanelTester(client.NewMockClient(client.MockOptions{})), Options{
+				Lang:       LangEN,
+				RevealPath: func(string) {},
+				OpenPath:   func(string) error { return tc.openErr },
+			})
+			tt := newUITester(t, a.View, 1400, 840)
+			defer tt.Close()
+			settleFrames(tt)
+
+			if err := tt.Click("Right sidebar"); err != nil {
+				t.Fatalf("open right sidebar: %v", err)
+			}
+			settlePanelAnim(tt)
+			if err := tt.Click("Files"); err != nil {
+				t.Fatalf("open files tab: %v", err)
+			}
+			settlePanelAnim(tt)
+			if err := tt.Click("Expand panel"); err != nil {
+				t.Fatalf("expand panel: %v", err)
+			}
+			settlePanelAnim(tt)
+			waitForUI(t, tt, 2*time.Second, "files loaded", func() bool { return tt.HasText("README.md") })
+			if err := tt.Click("README.md"); err != nil {
+				t.Fatalf("click README.md: %v", err)
+			}
+			waitForUI(t, tt, 2*time.Second, "open menu ready", func() bool { return tt.HasExactText("Open") })
+			if err := tt.Click("Open"); err != nil {
+				t.Fatalf("click Open: %v", err)
+			}
+			waitForUI(t, tt, 2*time.Second, "default app option", func() bool { return tt.HasText("Open with default app") })
+			if err := tt.Click("Open with default app"); err != nil {
+				t.Fatalf("click Open with default app: %v", err)
+			}
+			waitForUI(t, tt, 2*time.Second, "open error toast", func() bool { return tt.HasText(tc.want) })
+			if tt.HasText(tc.openErr.Error()) {
+				t.Fatalf("raw openPath error leaked to UI: %v", tt.Texts())
+			}
+		})
+	}
+}
+
+func TestTerminalOpenErrorFormatting(t *testing.T) {
+	host := newFakeTerminalHost()
+	mc := client.NewMockClient(client.MockOptions{})
+	c := &hostedPanelClient{panelTester: newPanelTester(mc), host: host}
+	a := NewApp(c, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1380, 860)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Select the remote session so the terminal tab uses hosted OpenTerminal.
+	a.selectSession(client.SessionKey{HostID: "nas-linux", SessionID: "sess-remote-edge"}, false)
+	settleFrames(tt)
+
+	rawErr := fmt.Errorf("rpc dial failed: %w", context.DeadlineExceeded)
+	host.refuse(rawErr)
+
+	if err := tt.Click("Right sidebar"); err != nil {
+		t.Fatalf("open right sidebar: %v", err)
+	}
+	settlePanelAnim(tt)
+	if err := tt.Click("Terminal"); err != nil {
+		t.Fatalf("open terminal tab: %v", err)
+	}
+	settlePanelAnim(tt)
+
+	waitForUI(t, tt, 3*time.Second, "terminal timeout error", func() bool {
+		return tt.HasText(copyEN.ErrTimeout) && tt.HasText("Retry")
+	})
+	if tt.HasText(rawErr.Error()) {
+		t.Fatalf("raw terminal open error leaked to UI: %v", tt.Texts())
+	}
+}
+
+type failingTrustSaveClient struct {
+	*client.MockClient
+	saveErr error
+}
+
+func (c *failingTrustSaveClient) SetWorkspacePiTrust(context.Context, string, string, protocol.ProjectTrust) (client.Workspace, error) {
+	return client.Workspace{}, c.saveErr
+}
+
+func TestProjectTrustSaveErrorFormatting(t *testing.T) {
+	rawErr := errors.New("rpc status 503: trust store locked")
+	fc := &failingTrustSaveClient{
+		MockClient: client.NewMockClient(client.MockOptions{}),
+		saveErr:    rawErr,
+	}
+	a := NewApp(fc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1180, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	want := trustSaveFailed[LangEN] + ": " + copyEN.ErrUnexpected
+	a.resolveProjectTrust(projectTrustAsk{HostID: "local-mac", WorkspaceID: "ws-1"}, true)
+	waitForUI(t, tt, 2*time.Second, "resolveProjectTrust error toast", func() bool {
+		return tt.HasText(want)
+	})
+	if tt.HasText(rawErr.Error()) {
+		t.Fatalf("raw resolveProjectTrust error leaked to UI: %v", tt.Texts())
+	}
+
+	a.ctx.CloseToast("")
+	tt.Frame()
+
+	fc.saveErr = context.DeadlineExceeded
+	wantTimeout := trustSaveFailed[LangEN] + ": " + copyEN.ErrTimeout
+	a.setProjectTrust("local-mac", "ws-1", protocol.ProjectTrustTrusted)
+	waitForUI(t, tt, 2*time.Second, "setProjectTrust timeout toast", func() bool {
+		return tt.HasText(wantTimeout)
+	})
+	if tt.HasText(context.DeadlineExceeded.Error()) {
+		t.Fatalf("raw setProjectTrust error leaked to UI: %v", tt.Texts())
+	}
+}
+
+func TestClassifyGitErrorOtherFriendlyDetail(t *testing.T) {
+	raw := "fatal: unknown git subsystem error 0xdeadbeef\nstack line 2"
+	err := errors.New(raw)
+
+	zh := classifyGitError(err, LangZH)
+	if zh.kind != gitErrOther {
+		t.Fatalf("ZH kind = %v, want gitErrOther", zh.kind)
+	}
+	if strings.Contains(zh.detail, "0xdeadbeef") || strings.Contains(zh.detail, "fatal:") {
+		t.Fatalf("ZH gitErrOther detail leaked raw error: %q", zh.detail)
+	}
+	if zh.raw != raw {
+		t.Fatalf("ZH gitErrOther raw = %q, want %q", zh.raw, raw)
+	}
+
+	en := classifyGitError(err, LangEN)
+	if en.kind != gitErrOther {
+		t.Fatalf("EN kind = %v, want gitErrOther", en.kind)
+	}
+	if strings.Contains(en.detail, "0xdeadbeef") || strings.Contains(en.detail, "fatal:") {
+		t.Fatalf("EN gitErrOther detail leaked raw error: %q", en.detail)
+	}
+	if en.raw != raw {
+		t.Fatalf("EN gitErrOther raw = %q, want %q", en.raw, raw)
+	}
 }

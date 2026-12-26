@@ -491,7 +491,7 @@ func TestSettingsWorktreeProjectDirtyGuardAndLoadStates(t *testing.T) {
 	// 2. Release with error -> persistent inline error bar + Retry button.
 	close(gate)
 	waitForUI(t, tt, 2*time.Second, "load error banner", func() bool {
-		return tt.HasText("无法加载工作树项目配置") && tt.HasText("engine unreachable")
+		return tt.HasText("无法加载工作树项目配置") && tt.HasText(copyZH.ErrUnexpected)
 	})
 	settleFrames(tt)
 
@@ -504,7 +504,7 @@ func TestSettingsWorktreeProjectDirtyGuardAndLoadStates(t *testing.T) {
 		t.Fatalf("click 重试: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "loaded after retry", func() bool {
-		return tt.HasText("已检测到 .worktreeinclude · 2 项") && !tt.HasText("重试")
+		return tt.HasText("已检测到 .worktreeinclude · 2 项") && !tt.HasExactText("重试")
 	})
 	settleFrames(tt)
 

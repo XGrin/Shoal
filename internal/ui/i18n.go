@@ -1,8 +1,13 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -124,6 +129,13 @@ type copySet struct {
 	ErrProviderUnavailable   string
 	ErrWorkspaceRequired     string
 	ErrFileConflict          string
+	ErrTimeout               string
+	ErrCanceled              string
+	ErrNetwork               string
+	ErrFileNotFound          string
+	ErrPermission            string
+	ErrOpenDefaultApp        string
+	ErrUnexpected            string
 	AddWorkspace             string
 	RemoveWorkspace          string
 	Workspaces               string
@@ -378,6 +390,13 @@ var copyZH = copySet{
 	ErrProviderUnavailable:   "当前主机未安装所选 Agent 运行时，请切换可用模型或在设置中检查路径。",
 	ErrWorkspaceRequired:     "请先添加一个项目目录，再新建会话。",
 	ErrFileConflict:          "文件已在磁盘上被更改。",
+	ErrTimeout:               "请求超时，请检查主机连接后重试。",
+	ErrCanceled:              "操作已取消。",
+	ErrNetwork:               "网络连接中断，请检查主机状态后重试。",
+	ErrFileNotFound:          "未找到指定的文件或目录。",
+	ErrPermission:            "没有权限执行此操作，请检查访问权限。",
+	ErrOpenDefaultApp:        "无法使用默认应用打开文件，请检查系统默认应用设置。",
+	ErrUnexpected:            "操作未能完成，请稍后重试。",
 	AddWorkspace:             "添加项目目录",
 	RemoveWorkspace:          "移除",
 	Workspaces:               "项目",
@@ -632,6 +651,13 @@ var copyEN = copySet{
 	ErrProviderUnavailable:   "Selected Agent runtime is not installed on this host.",
 	ErrWorkspaceRequired:     "Add a project workspace before creating a session.",
 	ErrFileConflict:          "File was modified on disk.",
+	ErrTimeout:               "Request timed out. Check the host connection and try again.",
+	ErrCanceled:              "Operation was canceled.",
+	ErrNetwork:               "Network connection interrupted. Check the host and try again.",
+	ErrFileNotFound:          "The specified file or folder was not found.",
+	ErrPermission:            "Permission denied. Check access permissions and try again.",
+	ErrOpenDefaultApp:        "Couldn't open the file with the default app.",
+	ErrUnexpected:            "Something went wrong. Please try again.",
 	AddWorkspace:             "Add folder",
 	RemoveWorkspace:          "Remove",
 	Workspaces:               "Projects",
@@ -803,6 +829,13 @@ func permissionLabel(cp copySet, mode string) string {
 }
 
 func formatClientErr(cp copySet, err error) string {
+	if err == nil {
+		return ""
+	}
+	var netErr net.Error
+	hasNetErr := errors.As(err, &netErr)
+	lower := strings.ToLower(err.Error())
+
 	switch {
 	case errors.Is(err, client.ErrHostOffline):
 		return cp.ErrHostOffline
@@ -818,8 +851,45 @@ func formatClientErr(cp copySet, err error) string {
 		return cp.ErrWorkspaceRequired
 	case errors.Is(err, client.ErrFileConflict):
 		return cp.ErrFileConflict
+	case errors.Is(err, context.DeadlineExceeded),
+		hasNetErr && netErr.Timeout(),
+		containsAny(lower, "context deadline exceeded", "i/o timeout", "timed out"):
+		return cp.ErrTimeout
+	case errors.Is(err, context.Canceled):
+		return cp.ErrCanceled
+	case hasNetErr,
+		errors.Is(err, io.EOF),
+		errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, net.ErrClosed),
+		containsAny(lower,
+			"connection refused",
+			"connection reset",
+			"broken pipe",
+			"network is unreachable",
+			"no such host",
+			"use of closed network connection",
+			"unexpected eof",
+		):
+		return cp.ErrNetwork
+	case errors.Is(err, os.ErrNotExist):
+		return cp.ErrFileNotFound
+	case errors.Is(err, os.ErrPermission),
+		containsAny(lower, "permission denied", "not allowed"):
+		return cp.ErrPermission
 	default:
-		return err.Error()
+		slog.Warn("unexpected client error", "error", err)
+		return cp.ErrUnexpected
+	}
+}
+
+func formatOpenPathErr(cp copySet, err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return cp.ErrFileNotFound
+	case errors.Is(err, os.ErrPermission):
+		return cp.ErrPermission
+	default:
+		return cp.ErrOpenDefaultApp
 	}
 }
 

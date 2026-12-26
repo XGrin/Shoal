@@ -254,7 +254,7 @@ func TestPhoneTerminalRefusalAllowanceDisconnectAndReopen(t *testing.T) {
 	if err := tt.Click("重新打开"); err != nil {
 		t.Fatal(err)
 	}
-	waitForUI(t, tt, 5*time.Second, "the refusal", func() bool { return tt.HasText("not allowed to open terminals") })
+	waitForUI(t, tt, 5*time.Second, "the refusal", func() bool { return tt.HasText(copyZH.ErrPermission) })
 	if !tt.HasText("重试") {
 		t.Fatal("no retry offered after a refused reopen")
 	}
@@ -266,7 +266,7 @@ func TestPhoneTerminalRefusalAllowanceDisconnectAndReopen(t *testing.T) {
 	}
 	host.waitOpened(t, 2)
 	showOutput(t, tt, tab, host.conn(t, 1), "second shell\r\n", "second shell")
-	if tt.HasText("终端连接已断开") || tt.HasText("not allowed") {
+	if tt.HasText("终端连接已断开") || tt.HasText(copyZH.ErrPermission) {
 		t.Fatal("an old message stayed over the reopened terminal")
 	}
 	if u := tt.Untracked(); len(u) > 0 {
@@ -352,7 +352,7 @@ func TestPhoneOpensEngineHostedTerminalAfterTheGrantEndToEnd(t *testing.T) {
 
 	// Without the right, the open is refused, and the panel says why.
 	openPhoneTerminal(t, tt)
-	waitForUI(t, tt, 10*time.Second, "the refusal", func() bool { return tt.HasText("not allowed to open terminals") })
+	waitForUI(t, tt, 10*time.Second, "the refusal", func() bool { return tt.HasText(copyZH.ErrPermission) })
 	tab := app.panelSessionFor("sess|mac|" + sess.ID).findSingleton(tabTerminal)
 	if tab == nil || tab.hosted == nil {
 		t.Fatal("no hosted terminal tab")

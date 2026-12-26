@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -1676,7 +1677,8 @@ func (p *workspacePanel) fileOpenMenu(file string) {
 				{label: showInFileManagerLabel(p.panelTarget.lang), icon: icFolder, run: func() { p.revealPath(abs) }},
 				{label: p.tr("用默认应用打开", "Open with default app"), icon: icExternal, run: func() {
 					if err := p.openPath(abs); err != nil {
-						p.notifyToast(p.tr("无法打开文件", "Couldn't open the file")+": "+err.Error(), "error")
+						slog.Warn("open file with default app failed", "file", file, "error", err)
+						p.notifyToast(formatOpenPathErr(stringsFor(p.panelTarget.lang), err), "error")
 					}
 				}},
 			})

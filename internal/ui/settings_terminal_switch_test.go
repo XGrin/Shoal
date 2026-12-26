@@ -77,7 +77,7 @@ func TestSettingsDeviceTerminalSwitchRollsBackWhenRefused(t *testing.T) {
 	if tt.Checked("iPhone · 允许开终端") || deviceRight(app, "c-phone") {
 		t.Fatal("a refused grant left the switch on or the list granted")
 	}
-	if !tt.HasText("device management requires local loopback admin credentials") {
+	if !tt.HasText(copyZH.ErrUnexpected) || tt.HasText("device management requires local loopback admin credentials") {
 		t.Fatalf("the refusal is not shown: %q", tt.Texts())
 	}
 	assertNoReactiveViolations(t, tt)
