@@ -139,8 +139,16 @@ type panelSessionState struct {
 	dirtyCount       *myui.Signal[int]
 	ahead            *myui.Signal[int]
 	behind           *myui.Signal[int]
+	summaryStatus    *myui.Signal[*protocol.RepositoryResult]
+	branchPR         *myui.Signal[*protocol.BranchPRSummary]
+	prProbeState     *myui.Signal[string]
+	prLoading        *myui.Signal[bool]
+	prSeq            uint64
+	lastFetchedAt    *myui.Signal[int64]
+	journeyClock     *myui.Signal[uint64]
 	branchFetched    bool
 	branchLoading    bool
+	autoFetching     bool
 	sideChats        *myui.Signal[[]client.Session]
 	sideChatsLoaded  bool
 	sideChatsLoading bool
@@ -152,19 +160,25 @@ type panelSessionState struct {
 
 func newPanelSessionState(diffWrap bool) *panelSessionState {
 	return &panelSessionState{
-		githubStates: myui.NewSignalFunc(map[string]string{}, nil),
-		sideExpanded: myui.NewSignal(true),
-		sideFolded:   myui.NewSignalFunc([]client.SidebarGroupKey(nil), nil),
-		tabs:         myui.NewSignalFunc([]*panelTab(nil), nil),
-		activeTabID:  myui.NewSignal(""),
-		branch:       myui.NewSignal(""),
-		dirtyCount:   myui.NewSignal(0),
-		ahead:        myui.NewSignal(0),
-		behind:       myui.NewSignal(0),
-		sideChats:    myui.NewSignalFunc([]client.Session(nil), nil),
-		git:          newPanelGitState(diffWrap),
-		history:      newPanelHistoryState(),
-		files:        newPanelFilesState(),
+		githubStates:  myui.NewSignalFunc(map[string]string{}, nil),
+		sideExpanded:  myui.NewSignal(true),
+		sideFolded:    myui.NewSignalFunc([]client.SidebarGroupKey(nil), nil),
+		tabs:          myui.NewSignalFunc([]*panelTab(nil), nil),
+		activeTabID:   myui.NewSignal(""),
+		branch:        myui.NewSignal(""),
+		dirtyCount:    myui.NewSignal(0),
+		ahead:         myui.NewSignal(0),
+		behind:        myui.NewSignal(0),
+		summaryStatus: myui.NewSignal[*protocol.RepositoryResult](nil),
+		branchPR:      myui.NewSignal[*protocol.BranchPRSummary](nil),
+		prProbeState:  myui.NewSignal(""),
+		prLoading:     myui.NewSignal(false),
+		lastFetchedAt: myui.NewSignal[int64](0),
+		journeyClock:  myui.NewSignal[uint64](0),
+		sideChats:     myui.NewSignalFunc([]client.Session(nil), nil),
+		git:           newPanelGitState(diffWrap),
+		history:       newPanelHistoryState(),
+		files:         newPanelFilesState(),
 	}
 }
 
@@ -590,11 +604,7 @@ func (p *workspacePanel) probeRepoSummary() {
 			if err != nil || p.state.branchFetched {
 				return
 			}
-			p.state.branchFetched = true
-			p.state.branch.Set(r.Branch)
-			p.state.dirtyCount.Set(len(r.Changes))
-			p.state.ahead.Set(r.Ahead)
-			p.state.behind.Set(r.Behind)
+			p.App.applyRepoStatusToSessionState(p.state, client.SessionKey{HostID: p.host, SessionID: p.parent}, &r, true)
 		})
 	}()
 }

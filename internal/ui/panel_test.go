@@ -908,8 +908,11 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	assertDisabled("提交选项", true)
 	st.git.status.Set(&protocol.RepositoryResult{Branch: "main", Upstream: "origin/main", Behind: 38})
 	settleFrames(tt)
-	if _, found := tt.AccessNamed("拉取"); tt.HasText("拉取 38") || found {
-		t.Fatal("unexpected second pull control")
+	if tt.HasExactText("拉取 38") {
+		t.Fatal("unexpected second pull control in commit dock")
+	}
+	if _, found := tt.AccessNamed("从 origin 拉取最新提交"); !found {
+		t.Fatal("expected journey bar pull next-step action when behind upstream")
 	}
 	if err := tt.Click("更多操作"); err != nil {
 		t.Fatal(err)

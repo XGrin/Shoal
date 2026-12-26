@@ -679,6 +679,12 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		_, err = git(args...)
 	case "fetch":
 		_, err = git("fetch", "--prune")
+		if err == nil {
+			r.LastFetchedAt = readLastFetchedAt(dir)
+			if r.LastFetchedAt == 0 {
+				r.LastFetchedAt = time.Now().Unix()
+			}
+		}
 	case "pull":
 		_, err = git("pull", "--ff-only", "--no-rebase")
 	case "push":
@@ -953,7 +959,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		r.Changes = parsed.changes
 		r.StashCount = parsed.stashCount
 
-		author, defaultRemote := parseStatusConfig(cfgOut)
+		author, defaultRemote, remoteURL := parseStatusConfigWithURL(cfgOut)
 		r.Author = author
 		if r.Upstream != "" {
 			if rem, _, ok := strings.Cut(r.Upstream, "/"); ok && rem != "" {
@@ -963,6 +969,11 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		if r.Remote == "" {
 			r.Remote = defaultRemote
 		}
+		if r.Remote != "" && r.Remote != defaultRemote {
+			remoteURL = remoteURLFromConfig(cfgOut, r.Remote)
+		}
+		r.GitHubOrigin = githubOrigin(remoteURL)
+		r.LastFetchedAt = readLastFetchedAt(dir)
 		if r.Upstream == "" && !r.Detached && parsed.headExists {
 			r.CanPublish = defaultRemote != ""
 		}
@@ -977,6 +988,12 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		r.BaseBranch = baseName
 		if r.DefaultBranch == "" && baseName != "" {
 			r.DefaultBranch = stripRemotePrefix(baseName, r.Remote)
+		}
+		if r.GitHubOrigin != "" && !r.Detached && r.Branch != "" && r.Branch != r.DefaultBranch {
+			if cached, state, ok := e.prStatusCache.get(r.GitHubOrigin, r.Branch, time.Now()); ok {
+				r.BranchPR = cached
+				r.PRProbeState = state
+			}
 		}
 
 		if scope == "branch" || scope == "turn" {
@@ -1223,6 +1240,8 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		return e.handlePRDraft(ctx, dir, p, git)
 	case "pr.create":
 		return e.handlePRCreate(ctx, dir, p, git)
+	case "pr.status":
+		return e.handlePRStatus(ctx, dir, p, git)
 	default:
 		err = panelError("未知操作")
 	}
@@ -1450,23 +1469,36 @@ func mergeStatusChange(changes *[]protocol.Change, byPath map[string]int, ch pro
 }
 
 func parseStatusConfig(out string) (author string, remote string) {
+	author, remote, _ = parseStatusConfigWithURL(out)
+	return author, remote
+}
+
+func parseStatusConfigWithURL(out string) (author string, remote string, remoteURL string) {
 	var remotes []string
+	urls := make(map[string]string)
 	seen := make(map[string]bool)
 	for _, entry := range strings.Split(out, "\x00") {
 		if entry == "" {
 			continue
 		}
 		key, val, _ := strings.Cut(entry, "\n")
+		val = strings.TrimSpace(val)
 		if key == "user.name" {
-			author = strings.TrimSpace(val)
+			author = val
 		} else if strings.HasPrefix(key, "remote.") && (strings.HasSuffix(key, ".url") || strings.HasSuffix(key, ".vcs")) {
-			if strings.TrimSpace(val) != "" {
+			if val != "" {
+				isURL := strings.HasSuffix(key, ".url")
 				name := strings.TrimPrefix(key, "remote.")
 				name = strings.TrimSuffix(name, ".url")
 				name = strings.TrimSuffix(name, ".vcs")
-				if name != "" && !seen[name] {
-					seen[name] = true
-					remotes = append(remotes, name)
+				if name != "" {
+					if isURL {
+						urls[name] = val
+					}
+					if !seen[name] {
+						seen[name] = true
+						remotes = append(remotes, name)
+					}
 				}
 			}
 		}
@@ -1474,13 +1506,30 @@ func parseStatusConfig(out string) (author string, remote string) {
 	sort.Strings(remotes)
 	for _, name := range remotes {
 		if name == "origin" {
-			return author, "origin"
+			return author, "origin", urls["origin"]
 		}
 	}
 	if len(remotes) > 0 {
-		return author, remotes[0]
+		return author, remotes[0], urls[remotes[0]]
 	}
-	return author, ""
+	return author, "", ""
+}
+
+func remoteURLFromConfig(out, remote string) string {
+	if remote == "" {
+		return ""
+	}
+	wantKey := "remote." + remote + ".url"
+	for _, entry := range strings.Split(out, "\x00") {
+		if entry == "" {
+			continue
+		}
+		key, val, _ := strings.Cut(entry, "\n")
+		if key == wantKey {
+			return strings.TrimSpace(val)
+		}
+	}
+	return ""
 }
 
 func parseDefaultBranch(out string) string {

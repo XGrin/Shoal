@@ -68,6 +68,7 @@ type Engine struct {
 	cleanupTargetedRefScans     atomic.Int64
 	cleanupDefaultBranchLookups atomic.Int64
 	githubCache                 *githubHistoryCache
+	prStatusCache               *branchPRCache
 	composerIndex               *composerFileIndexCache
 	branches                    branches // what each HEAD file last said, and the branch it names
 	dataDir                     string
@@ -179,6 +180,7 @@ func Open(cfg Config) (*Engine, error) {
 	e := &Engine{
 		inFlightWorktrees:        make(map[string]int),
 		githubCache:              newGitHubHistoryCache(filepath.Join(cfg.DataDir, "cache", "github")),
+		prStatusCache:            newBranchPRCache(),
 		composerIndex:            newComposerFileIndexCache(),
 		dataDir:                  cfg.DataDir,
 		engineID:                 engineID,
@@ -288,7 +290,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+		Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney},
 	}
 }
 

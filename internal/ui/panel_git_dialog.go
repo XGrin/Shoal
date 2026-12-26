@@ -737,6 +737,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 								p.state.openGitHub(canonical)
 							}
 						}
+						p.refreshJourneyPRStatus(viewCtx, created.Branch, true)
 					}
 					loadStatus()
 				}

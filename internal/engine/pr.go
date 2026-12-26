@@ -177,8 +177,9 @@ func (e *Engine) handlePRCreate(ctx context.Context, dir string, p protocol.Repo
 	}
 
 	remoteName := ""
+	remoteURL := ""
 	if cfgOut, cfgErr := git("config", "--null", "--get-regexp", `^(user\.name|remote\..+\.(url|vcs))$`); cfgErr == nil {
-		_, remoteName = parseStatusConfig(cfgOut)
+		_, remoteName, remoteURL = parseStatusConfigWithURL(cfgOut)
 	}
 	baseBranch := stripRemotePrefix(p.Base, remoteName)
 	if baseBranch == "" {
@@ -201,6 +202,9 @@ func (e *Engine) handlePRCreate(ctx context.Context, dir string, p protocol.Repo
 	r.BaseBranch = baseBranch
 	r.Remote = remoteName
 	r.PullURL, r.PullNumber = parsePullURLAndNumber(string(out))
+	if origin := githubOrigin(remoteURL); origin != "" {
+		e.prStatusCache.invalidate(origin, headBranch)
+	}
 	if r.PullURL != "" && p.SessionID != "" {
 		if ss, serr := e.store.GetSession(p.SessionID); serr == nil && ss.WorkspaceID == p.WorkspaceID {
 			_, _ = e.UpdateSession(protocol.SessionUpdateParams{
