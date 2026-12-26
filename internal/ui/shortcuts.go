@@ -32,10 +32,25 @@ type shortcutBinding struct {
 	Key  myui.Key
 }
 
+type shortcutOverlayPolicy uint8
+
+const (
+	// shortcutBlockAllOverlays is the default policy: block when any modal,
+	// settings page, mobile inspector, or shortcut recording is active.
+	shortcutBlockAllOverlays shortcutOverlayPolicy = iota
+	// shortcutAllowSettings allows the shortcut when only the settings overlay
+	// is open (still blocked by high-priority modals, mobile inspector, or recording).
+	shortcutAllowSettings
+	// shortcutAllowMobileInspector allows the shortcut when the mobile inspector
+	// sheet is open (still blocked by high-priority modals, settings, or recording).
+	shortcutAllowMobileInspector
+)
+
 type shortcutSpec struct {
-	ID      string
-	Default shortcutBinding
-	Label   func(Lang) string
+	ID            string
+	Default       shortcutBinding
+	Label         func(Lang) string
+	OverlayPolicy shortcutOverlayPolicy
 }
 
 type shortcutRecordFeedback struct {
@@ -45,74 +60,88 @@ type shortcutRecordFeedback struct {
 
 var shortcutRegistry = []shortcutSpec{
 	{
-		ID:      shortcutSearch,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyK},
-		Label:   func(l Lang) string { return stringsFor(l).Search },
+		ID:            shortcutSearch,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyK},
+		Label:         func(l Lang) string { return stringsFor(l).Search },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutFind,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyF},
-		Label:   func(l Lang) string { return findTitleCopy[l] },
+		ID:            shortcutFind,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyF},
+		Label:         func(l Lang) string { return findTitleCopy[l] },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutNewSession,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyN},
-		Label:   func(l Lang) string { return stringsFor(l).NewSession },
+		ID:            shortcutNewSession,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyN},
+		Label:         func(l Lang) string { return stringsFor(l).NewSession },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutAddProject,
-		Default: shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyN},
-		Label:   func(l Lang) string { return stringsFor(l).AddProject },
+		ID:            shortcutAddProject,
+		Default:       shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyN},
+		Label:         func(l Lang) string { return stringsFor(l).AddProject },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutPinSession,
-		Default: shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyP},
-		Label:   func(l Lang) string { return [2]string{"置顶当前会话", "Pin active session"}[l] },
+		ID:            shortcutPinSession,
+		Default:       shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyP},
+		Label:         func(l Lang) string { return [2]string{"置顶当前会话", "Pin active session"}[l] },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutToggleSidebar,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyB},
-		Label:   func(l Lang) string { return stringsFor(l).SidebarToggle },
+		ID:            shortcutToggleSidebar,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyB},
+		Label:         func(l Lang) string { return stringsFor(l).SidebarToggle },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutToggleInspector,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyI},
-		Label:   func(l Lang) string { return stringsFor(l).InspectorToggle },
+		ID:            shortcutToggleInspector,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyI},
+		Label:         func(l Lang) string { return stringsFor(l).InspectorToggle },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutSaveFile,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyS},
-		Label:   func(l Lang) string { return [2]string{"保存文件", "Save file"}[l] },
+		ID:            shortcutSaveFile,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyS},
+		Label:         func(l Lang) string { return [2]string{"保存文件", "Save file"}[l] },
+		OverlayPolicy: shortcutAllowMobileInspector,
 	},
 	{
-		ID:      shortcutSplitRight,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyD},
-		Label:   func(l Lang) string { return splitRightActionCopy[l] },
+		ID:            shortcutSplitRight,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyD},
+		Label:         func(l Lang) string { return splitRightActionCopy[l] },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutSplitBelow,
-		Default: shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyD},
-		Label:   func(l Lang) string { return splitBelowActionCopy[l] },
+		ID:            shortcutSplitBelow,
+		Default:       shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyD},
+		Label:         func(l Lang) string { return splitBelowActionCopy[l] },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutCloseSplitPane,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyW},
-		Label:   func(l Lang) string { return splitClosePaneCopy[l] },
+		ID:            shortcutCloseSplitPane,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyW},
+		Label:         func(l Lang) string { return splitClosePaneCopy[l] },
+		OverlayPolicy: shortcutBlockAllOverlays,
 	},
 	{
-		ID:      shortcutSettings,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyComma},
-		Label:   func(l Lang) string { return stringsFor(l).Settings },
+		ID:            shortcutSettings,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyComma},
+		Label:         func(l Lang) string { return stringsFor(l).Settings },
+		OverlayPolicy: shortcutAllowSettings,
 	},
 	{
-		ID:      shortcutHistoryBack,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyBracketLeft},
-		Label:   func(l Lang) string { return sideBack[l] },
+		ID:            shortcutHistoryBack,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyBracketLeft},
+		Label:         func(l Lang) string { return sideBack[l] },
+		OverlayPolicy: shortcutAllowSettings,
 	},
 	{
-		ID:      shortcutHistoryForward,
-		Default: shortcutBinding{Mods: myui.Cmd, Key: myui.KeyBracketRight},
-		Label:   func(l Lang) string { return sideForward[l] },
+		ID:            shortcutHistoryForward,
+		Default:       shortcutBinding{Mods: myui.Cmd, Key: myui.KeyBracketRight},
+		Label:         func(l Lang) string { return sideForward[l] },
+		OverlayPolicy: shortcutAllowSettings,
 	},
 }
 
@@ -454,13 +483,37 @@ func (a *App) resetAllShortcuts() {
 	})
 }
 
+// shortcutBlockedByOverlay reports whether a global shortcut governed by policy
+// must be suppressed due to active shortcut recording or an open overlay.
+func (a *App) shortcutBlockedByOverlay(policy shortcutOverlayPolicy) bool {
+	shell := a.shellApp()
+	if shell.recordingShortcutID.Peek() != "" {
+		return true
+	}
+	switch policy {
+	case shortcutAllowSettings:
+		return shell.hasBlockingModal() || shell.mobileInspector.Peek()
+	case shortcutAllowMobileInspector:
+		return shell.hasBlockingModal() || shell.hasSettingsOverlay()
+	default:
+		return shell.hasBlockingOverlay()
+	}
+}
+
 // bindShortcut registers a window shortcut for actionID that reactively
-// re-binds whenever the effective keybinding changes in AppPrefs.
+// re-binds whenever the effective keybinding changes in AppPrefs and enforces
+// the action's declared overlay policy.
 func (a *App) bindShortcut(actionID string, fn func()) {
 	shell := a.shellApp()
+	policy := shortcutSpecByID[actionID].OverlayPolicy
 	myui.DynamicOn(func() shortcutBinding {
 		return effectiveBindingFromPrefs(shell.appPrefs.Get(), actionID)
 	}, func(b shortcutBinding) {
-		myui.Shortcut(b.Mods, b.Key, fn)
+		myui.Shortcut(b.Mods, b.Key, func() {
+			if a.shortcutBlockedByOverlay(policy) {
+				return
+			}
+			fn()
+		})
 	})
 }

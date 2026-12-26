@@ -394,10 +394,16 @@ func (a *App) navigationButtons() {
 			return true
 		}
 		goThere := func() { a.stepSidebar(from, to) }
+		guardedGoThere := func() {
+			if a.shortcutBlockedByOverlay(shortcutAllowSettings) {
+				return
+			}
+			goThere()
+		}
 		a.bindShortcut(actionID, goThere)
-		myui.Shortcut(0, systemKey, goThere)
+		myui.Shortcut(0, systemKey, guardedGoThere)
 		if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
-			myui.Shortcut(myui.Alt, arrow, goThere)
+			myui.Shortcut(myui.Alt, arrow, guardedGoThere)
 		}
 		iconBtn(icon, func() string { return label[a.lang.Get()] }, goThere).Style(s.Width(24), s.Height(24)).Disabled(disabled)
 	}

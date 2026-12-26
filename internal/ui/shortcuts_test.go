@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	myui "github.com/egoist/mygo/ui"
@@ -294,6 +295,313 @@ func TestSettingsShortcutsRecordingClearedOnHistoryBack(t *testing.T) {
 	if !app.paletteOpen.Peek() {
 		t.Fatal("expected Cmd+K to open search palette after history back")
 	}
+
+	assertNoReactiveViolations(t, tt)
+}
+
+func TestShortcutRegistryOverlayPolicies(t *testing.T) {
+	if got := shortcutOverlayPolicy(0); got != shortcutBlockAllOverlays {
+		t.Fatalf("zero-value shortcutOverlayPolicy = %v, want shortcutBlockAllOverlays", got)
+	}
+	if len(shortcutRegistry) != 14 {
+		t.Fatalf("expected 14 registered shortcuts, got %d", len(shortcutRegistry))
+	}
+	wantPolicy := map[string]shortcutOverlayPolicy{
+		shortcutSearch:          shortcutBlockAllOverlays,
+		shortcutFind:            shortcutBlockAllOverlays,
+		shortcutNewSession:      shortcutBlockAllOverlays,
+		shortcutAddProject:      shortcutBlockAllOverlays,
+		shortcutPinSession:      shortcutBlockAllOverlays,
+		shortcutToggleSidebar:   shortcutBlockAllOverlays,
+		shortcutToggleInspector: shortcutBlockAllOverlays,
+		shortcutSaveFile:        shortcutAllowMobileInspector,
+		shortcutSplitRight:      shortcutBlockAllOverlays,
+		shortcutSplitBelow:      shortcutBlockAllOverlays,
+		shortcutCloseSplitPane:  shortcutBlockAllOverlays,
+		shortcutSettings:        shortcutAllowSettings,
+		shortcutHistoryBack:     shortcutAllowSettings,
+		shortcutHistoryForward:  shortcutAllowSettings,
+	}
+	for _, spec := range shortcutRegistry {
+		want, ok := wantPolicy[spec.ID]
+		if !ok {
+			t.Fatalf("unexpected shortcutRegistry entry %q", spec.ID)
+		}
+		if spec.OverlayPolicy != want {
+			t.Fatalf("shortcut %q OverlayPolicy = %v, want %v", spec.ID, spec.OverlayPolicy, want)
+		}
+	}
+}
+
+func TestShortcutsBlockedByBlockingModals(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	ec := newEditableFilesClient(mc, map[string]*editableRepoFile{
+		"main.go": {content: "package main\n\nfunc main() {}\n"},
+	})
+	app := NewApp(ec, Options{Lang: LangZH})
+	firstKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
+	app.selectSession(firstKey, false)
+
+	tt := newUITester(t, app.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Record a navigation route so history back/forward would have somewhere to go if unblocked.
+	app.visitSettings(settingsSecGeneral)
+	settleFrames(tt)
+	app.leaveSettings()
+	settleFrames(tt)
+	if len(app.sidebarBack) == 0 {
+		t.Fatal("expected non-empty sidebarBack history for test setup")
+	}
+
+	// Open and dirty a workspace file so Cmd+S would write if unblocked.
+	app.inspectorOpen.Set(true)
+	settleFrames(tt)
+	if !app.openWorkspaceFile("main.go") {
+		t.Fatal("openWorkspaceFile(main.go) failed")
+	}
+	fs := app.panelSessionFor(app.activePanelScopePeek()).files
+	waitForUI(t, tt, 2*time.Second, "main.go loaded", func() bool {
+		tab := fs.tabByPath("main.go")
+		return tab != nil && !tab.loading.Peek() && tab.preview != nil
+	})
+	editFileTabText(fs.tabByPath("main.go"), "// dirty\n")
+	settleFrames(tt)
+
+	sess := app.activeSess.Peek()
+	modalCases := []struct {
+		name  string
+		open  func()
+		close func()
+	}{
+		{
+			name:  "deleteConfirm",
+			open:  func() { app.deleteConfirm.Set(&sess) },
+			close: func() { app.deleteConfirm.Set(nil) },
+		},
+		{
+			name:  "archiveConfirm",
+			open:  func() { app.archiveConfirm.Set(&sess) },
+			close: func() { app.archiveConfirm.Set(nil) },
+		},
+		{
+			name:  "paletteOpen",
+			open:  func() { app.paletteOpen.Set(true) },
+			close: func() { app.paletteOpen.Set(false) },
+		},
+		{
+			name:  "remoteAddFormOpen",
+			open:  func() { app.remoteAddFormOpen.Set(true) },
+			close: func() { app.remoteAddFormOpen.Set(false) },
+		},
+	}
+
+	for _, tc := range modalCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.open()
+			settleFrames(tt)
+
+			sidebarBefore := app.sidebarOpen.Peek()
+			inspectorBefore := app.inspectorOpen.Peek()
+			activeKeyBefore := app.activeKey.Peek()
+			paletteBefore := app.paletteOpen.Peek()
+			settingsBefore := app.settingsOpen.Peek()
+			pinnedBefore := len(app.sidebarPrefs.Peek().Pinned)
+			writesBefore := len(ec.writes())
+			backBefore := len(app.sidebarBack)
+			forwardBefore := len(app.sidebarForward)
+
+			tt.Key(myui.Cmd, myui.KeyB)            // shortcutToggleSidebar
+			tt.Key(myui.Cmd, myui.KeyI)            // shortcutToggleInspector
+			tt.Key(myui.Cmd, myui.KeyN)            // shortcutNewSession
+			tt.Key(myui.Cmd|myui.Shift, myui.KeyN) // shortcutAddProject
+			tt.Key(myui.Cmd, myui.KeyK)            // shortcutSearch
+			tt.Key(myui.Cmd, myui.KeyS)            // shortcutSaveFile
+			tt.Key(myui.Cmd|myui.Shift, myui.KeyP) // shortcutPinSession
+			tt.Key(myui.Cmd, myui.KeyComma)        // shortcutSettings
+			tt.Key(myui.Cmd, myui.KeyBracketLeft)  // shortcutHistoryBack
+			tt.Key(myui.Cmd, myui.KeyBracketRight) // shortcutHistoryForward
+			tt.Key(0, myui.KeyBack)                // system history back
+			tt.Key(0, myui.KeyForward)             // system history forward
+			if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
+				tt.Key(myui.Alt, myui.KeyLeft)
+				tt.Key(myui.Alt, myui.KeyRight)
+			}
+			settleFrames(tt)
+
+			if app.sidebarOpen.Peek() != sidebarBefore {
+				t.Fatalf("%s: sidebarOpen changed", tc.name)
+			}
+			if app.inspectorOpen.Peek() != inspectorBefore {
+				t.Fatalf("%s: inspectorOpen changed", tc.name)
+			}
+			if app.activeKey.Peek() != activeKeyBefore {
+				t.Fatalf("%s: activeKey changed from %+v to %+v", tc.name, activeKeyBefore, app.activeKey.Peek())
+			}
+			if app.paletteOpen.Peek() != paletteBefore {
+				t.Fatalf("%s: paletteOpen changed", tc.name)
+			}
+			if app.settingsOpen.Peek() != settingsBefore {
+				t.Fatalf("%s: settingsOpen changed", tc.name)
+			}
+			if len(app.sidebarPrefs.Peek().Pinned) != pinnedBefore {
+				t.Fatalf("%s: pinned sessions changed", tc.name)
+			}
+			if len(ec.writes()) != writesBefore {
+				t.Fatalf("%s: file write triggered while modal open (writes=%d)", tc.name, len(ec.writes()))
+			}
+			if len(app.sidebarBack) != backBefore || len(app.sidebarForward) != forwardBefore {
+				t.Fatalf("%s: history stacks changed (back %d->%d, forward %d->%d)",
+					tc.name, backBefore, len(app.sidebarBack), forwardBefore, len(app.sidebarForward))
+			}
+
+			tc.close()
+			settleFrames(tt)
+		})
+	}
+
+	assertNoReactiveViolations(t, tt)
+}
+
+func TestShortcutsInSettingsAndSecondaryModal(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	app.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
+
+	tt := newUITester(t, app.View, 1240, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Open settings; non-exempt shortcuts must be blocked.
+	app.visitSettings(settingsSecShortcuts)
+	settleFrames(tt)
+
+	sidebarBefore := app.sidebarOpen.Peek()
+	inspectorBefore := app.inspectorOpen.Peek()
+	tt.Key(myui.Cmd, myui.KeyB)
+	tt.Key(myui.Cmd, myui.KeyI)
+	tt.Key(myui.Cmd, myui.KeyK)
+	settleFrames(tt)
+	if app.sidebarOpen.Peek() != sidebarBefore || app.inspectorOpen.Peek() != inspectorBefore || app.paletteOpen.Peek() {
+		t.Fatal("expected sidebar/inspector/search shortcuts to be blocked while settings is open")
+	}
+
+	// Secondary blocking modal over settings must block even shortcutSettings and history back.
+	sess := app.activeSess.Peek()
+	app.deleteConfirm.Set(&sess)
+	settleFrames(tt)
+	tt.Key(myui.Cmd, myui.KeyComma)
+	tt.Key(myui.Cmd, myui.KeyBracketLeft)
+	tt.Key(0, myui.KeyBack)
+	settleFrames(tt)
+	if !app.settingsOpen.Peek() {
+		t.Fatal("expected secondary deleteConfirm modal to block settings close and history back")
+	}
+	app.deleteConfirm.Set(nil)
+	settleFrames(tt)
+
+	// While recording a shortcut in settings, shortcutSettings and history back must also be blocked.
+	app.recordingShortcutID.Set(shortcutSearch)
+	settleFrames(tt)
+	tt.Key(myui.Cmd, myui.KeyComma)
+	tt.Key(myui.Cmd, myui.KeyBracketLeft)
+	settleFrames(tt)
+	if !app.settingsOpen.Peek() {
+		t.Fatal("expected recordingShortcutID to block shortcutSettings and shortcutHistoryBack")
+	}
+	app.stopShortcutRecording()
+	settleFrames(tt)
+
+	// With only settings open and not recording, Cmd+, closes settings.
+	tt.Key(myui.Cmd, myui.KeyComma)
+	settleFrames(tt)
+	if app.settingsOpen.Peek() {
+		t.Fatal("expected shortcutSettings (Cmd+,) to close settings when no modal/recording is active")
+	}
+
+	// Re-open settings and verify desktop Cmd+[ navigates back out of settings.
+	app.visitSettings(settingsSecShortcuts)
+	settleFrames(tt)
+	if !app.settingsOpen.Peek() {
+		t.Fatal("expected settingsOpen=true before history back")
+	}
+	tt.Key(myui.Cmd, myui.KeyBracketLeft)
+	settleFrames(tt)
+	if app.settingsOpen.Peek() {
+		t.Fatal("expected shortcutHistoryBack (Cmd+[) to leave settings on desktop")
+	}
+
+	assertNoReactiveViolations(t, tt)
+}
+
+func TestSaveFileShortcutMobileInspectorAndDynamicTooltip(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	ec := newEditableFilesClient(mc, map[string]*editableRepoFile{
+		"main.go": {content: "package main\n\nfunc main() {}\n"},
+	})
+	app := NewApp(ec, Options{Lang: LangZH, Theme: ThemeLight})
+	app.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
+
+	tt := newUITester(t, app.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	app.inspectorOpen.Set(true)
+	settleFrames(tt)
+	if !app.openWorkspaceFile("main.go") {
+		t.Fatal("openWorkspaceFile(main.go) failed")
+	}
+	fs := app.panelSessionFor(app.activePanelScopePeek()).files
+	waitForUI(t, tt, 2*time.Second, "main.go loaded", func() bool {
+		tab := fs.tabByPath("main.go")
+		return tab != nil && !tab.loading.Peek() && tab.preview != nil
+	})
+	tab := fs.tabByPath("main.go")
+	editFileTabText(tab, "// edited\n")
+	settleFrames(tt)
+
+	// Hover Save button to verify default keycap tooltip.
+	defaultTip := "保存 (" + shortcutKeycaps(shortcutBinding{Mods: myui.Cmd, Key: myui.KeyS}) + ")"
+	if err := tt.Hover("保存"); err != nil {
+		t.Fatalf("hover Save button: %v", err)
+	}
+	tt.Advance(800 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText(defaultTip) {
+		t.Fatalf("expected default save tooltip %q in texts=%v", defaultTip, tt.Texts())
+	}
+
+	// Rebind shortcutSaveFile to Cmd+Shift+S without reopening the file tab; tooltip must update live.
+	customBinding := shortcutBinding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyS}
+	app.setShortcutOverride(shortcutSaveFile, customBinding)
+	settleFrames(tt)
+	customTip := "保存 (" + shortcutKeycaps(customBinding) + ")"
+	if !tt.HasText(customTip) {
+		t.Fatalf("expected updated save tooltip %q after rebind; texts=%v", customTip, tt.Texts())
+	}
+
+	// Verify mobileInspector allows shortcutSaveFile, while mobileSettings/archiveConfirm block it.
+	app.inspectorOpen.Set(false)
+	app.mobileInspector.Set(true)
+	settleFrames(tt)
+
+	sess := app.activeSess.Peek()
+	app.archiveConfirm.Set(&sess)
+	settleFrames(tt)
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyS)
+	settleFrames(tt)
+	if got := len(ec.writes()); got != 0 {
+		t.Fatalf("expected archiveConfirm to block save in mobileInspector, got %d writes", got)
+	}
+	app.archiveConfirm.Set(nil)
+	settleFrames(tt)
+
+	// With only mobileInspector open, custom Cmd+Shift+S saves the active file.
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyS)
+	waitForUI(t, tt, 2*time.Second, "mobile inspector save write", func() bool {
+		return len(ec.writes()) == 1 && !tab.saving.Peek() && !tab.isDirtyPeek()
+	})
+	settleFrames(tt)
 
 	assertNoReactiveViolations(t, tt)
 }
