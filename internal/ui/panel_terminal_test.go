@@ -4,7 +4,6 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -132,9 +131,9 @@ func TestRemotePanelTerminalOpensOnTheEngine(t *testing.T) {
 // A terminal the Engine refuses shows why, and a retry asks again.
 func TestRemotePanelTerminalShowsOpenFailure(t *testing.T) {
 	a, tt, host, _ := remoteTerminalApp(t)
-	host.refuse(errors.New("this device is not allowed to open terminals"))
+	host.refuse(&protocol.RPCError{Code: protocol.ErrCodeUnauthorized, Message: "this device is not allowed to open terminals"})
 	openRemoteTerminal(t, tt)
-	waitForUI(t, tt, 5*time.Second, "the refusal", func() bool { return tt.HasText("not allowed to open terminals") })
+	waitForUI(t, tt, 5*time.Second, "the refusal", func() bool { return tt.HasText(copyZH.ErrPermission) })
 	if !tt.HasText("重试") {
 		t.Fatal("no retry offered after a refused open")
 	}

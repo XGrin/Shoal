@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -417,7 +418,8 @@ func (a *App) saveProviderBinaryPath(p client.Provider) {
 		return func() {
 			a.configBinSaving.Set(false)
 			if err != nil {
-				a.notifyToast(err.Error(), "error")
+				slog.Warn("configure provider failed", "host", h.ID, "provider", p, "error", err)
+				a.notifyToast(formatClientErr(a.strPeek(), err), "error")
 				return
 			}
 			if a.settingsTargetHostPeek().ID == h.ID && a.configProviderID.Peek() == string(p) {
@@ -450,7 +452,8 @@ func (a *App) installProviderNow(p client.Provider) {
 		return func() {
 			a.installingProvider.Set("")
 			if err != nil {
-				a.notifyToast(err.Error(), "error")
+				slog.Warn("install provider failed", "host", h.ID, "provider", p, "error", err)
+				a.notifyToast(formatClientErr(a.strPeek(), err), "error")
 				return
 			}
 			if a.settingsTargetHostPeek().ID == h.ID && a.configProviderID.Peek() == string(p) {

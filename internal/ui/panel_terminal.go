@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"strings"
 
@@ -191,7 +192,8 @@ func (t *panelTerminal) start(a *App, tab *panelTab) {
 		t.lineEnd = lineEnd(runtime.GOOS)
 		term, err := terminal.New(opts)
 		if err != nil {
-			t.fail(err.Error())
+			slog.Warn("start local terminal failed", "error", err)
+			t.fail(formatClientErr(a.strPeek(), err))
 			return
 		}
 		// The shell is there, and takes what is sent from now on; nothing waits for it, as
@@ -222,13 +224,15 @@ func (t *panelTerminal) startHosted(a *App, tab *panelTab, opts terminal.Options
 				return
 			}
 			if err != nil {
-				t.fail(err.Error())
+				slog.Warn("open hosted terminal failed", "host", src.hostID, "session", src.sessionID, "error", err)
+				t.fail(formatClientErr(a.strPeek(), err))
 				return
 			}
 			opts.Conn = conn
 			term, err := terminal.New(opts)
 			if err != nil {
-				t.fail(err.Error())
+				slog.Warn("init hosted terminal failed", "host", src.hostID, "session", src.sessionID, "error", err)
+				t.fail(formatClientErr(a.strPeek(), err))
 				go func() { _ = conn.Close() }()
 				return
 			}
