@@ -694,7 +694,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 				reveal = func(i int) { list.ScrollTo(i, 0) }
 				reveal(selectedIndex)
 			} else {
-				myui.Column().Style(s.MinHeight(branchEmptyHeight), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				myui.Column().Busy(func() bool { return state.Get() == branchesLoading }).Style(s.MinHeight(branchEmptyHeight), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 					title := [2]string{"没有分支", "No branches"}[lang]
 					hint := [2]string{"此项目的文件夹中还没有分支。", "This project's folder has none yet."}[lang]
 					switch status {
@@ -728,8 +728,10 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 var branchNoMatches = [2]string{"没有匹配的分支", "No matching branches"}
 
 func branchEmptyMessage(title, hint string) {
-	myui.Text(title).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
-	if hint != "" {
-		myui.Text(hint).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MaxWidth(246))
-	}
+	liveStatus(myui.Column().Style(s.Align(s.Center), s.Gap(4))).Children(func() {
+		myui.Text(title).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
+		if hint != "" {
+			myui.Text(hint).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MaxWidth(246))
+		}
+	})
 }

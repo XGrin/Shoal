@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
@@ -314,7 +315,19 @@ func (a *App) renderSearchPaletteContent() {
 		}
 	})
 
-	myui.Dynamic(func() {
+	type paletteListsSnapshot struct {
+		query         string
+		cp            copySet
+		lang          Lang
+		scope         int
+		cmds          []paletteItem
+		sessions      []paletteItem
+		projects      []paletteItem
+		settingsItems []paletteItem
+		shown         int
+	}
+	listsMemo := myui.NewMemo(func() *paletteListsSnapshot {
+		rawQuery := debouncedQuery.Get()
 		cp := a.str()
 		lang := a.lang.Get()
 		scope := a.paletteScope.Get()
@@ -325,9 +338,50 @@ func (a *App) renderSearchPaletteContent() {
 		activeSess := focused.activeSess.Get()
 		_ = focused.forkBlocked(activeSess)
 		cmds, sessions, projects, settingsItems := a.buildPaletteLists(
-			debouncedQuery.Get(), cp, lang, shell.appPrefs.Get(),
+			rawQuery, cp, lang, shell.appPrefs.Get(),
 			a.hosts.Get(), a.workspacesByH.Get(), a.sessionsByH.Get(), desktop, multiPane,
 		)
+		return &paletteListsSnapshot{
+			query:         strings.TrimSpace(rawQuery),
+			cp:            cp,
+			lang:          lang,
+			scope:         scope,
+			cmds:          cmds,
+			sessions:      sessions,
+			projects:      projects,
+			settingsItems: settingsItems,
+			shown:         paletteShownCount(cmds, sessions, projects, settingsItems, scope),
+		}
+	})
+
+	announcer := newStatusAnnouncer(180 * time.Millisecond)
+	type paletteStatusKey struct {
+		query string
+		scope int
+		count int
+		lang  Lang
+	}
+	watchReady := false
+	myui.Watch(func() paletteStatusKey {
+		snap := listsMemo.Get()
+		return paletteStatusKey{query: snap.query, scope: snap.scope, count: snap.shown, lang: snap.lang}
+	}, func(cur, _ paletteStatusKey) {
+		if !watchReady {
+			watchReady = true
+			return
+		}
+		if cur.count == 0 {
+			announcer.SayIfChanged(stringsFor(cur.lang).NoMatches)
+			return
+		}
+		announcer.SayIfChanged(fmt.Sprintf([2]string{"%d 个结果", "%d results"}[cur.lang], cur.count))
+	})
+
+	myui.Dynamic(func() {
+		snap := listsMemo.Get()
+		cp := snap.cp
+		scope := snap.scope
+		cmds, sessions, projects, settingsItems := snap.cmds, snap.sessions, snap.projects, snap.settingsItems
 
 		// Scope filter strip with counts
 		total := len(cmds) + len(sessions) + len(projects) + len(settingsItems)
@@ -345,25 +399,20 @@ func (a *App) renderSearchPaletteContent() {
 		// Scrollable grouped results
 		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(340)).Children(func() {
 			myui.Column().Style(s.Padding(8, 10, 10, 10), s.Gap(10)).Children(func() {
-				shown := 0
 				if (scope == 0 || scope == 3) && len(cmds) > 0 {
 					paletteGroup(cp.ScopeCommands, cmds)
-					shown += len(cmds)
 				}
 				if (scope == 0 || scope == 1) && len(sessions) > 0 {
 					paletteGroup(cp.Sessions, sessions)
-					shown += len(sessions)
 				}
 				if (scope == 0 || scope == 2) && len(projects) > 0 {
 					paletteGroup(cp.Workspaces, projects)
-					shown += len(projects)
 				}
 				if (scope == 0 || scope == 4) && len(settingsItems) > 0 {
 					paletteGroup(cp.Settings, settingsItems)
-					shown += len(settingsItems)
 				}
-				if shown == 0 {
-					myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24, 12), s.Gap(6)).Children(func() {
+				if snap.shown == 0 {
+					liveStatus(myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24, 12), s.Gap(6))).Children(func() {
 						emptyMessage(icSearch, cp.NoMatches, "")
 					})
 				}
@@ -386,6 +435,23 @@ func (a *App) renderSearchPaletteContent() {
 			})
 		})
 	})
+}
+
+func paletteShownCount(cmds, sessions, projects, settingsItems []paletteItem, scope int) int {
+	shown := 0
+	if scope == 0 || scope == 3 {
+		shown += len(cmds)
+	}
+	if scope == 0 || scope == 1 {
+		shown += len(sessions)
+	}
+	if scope == 0 || scope == 2 {
+		shown += len(projects)
+	}
+	if scope == 0 || scope == 4 {
+		shown += len(settingsItems)
+	}
+	return shown
 }
 
 func paletteScopeTab(label string, active bool, onClick func()) {

@@ -669,7 +669,7 @@ func (a *App) settingsHostsSection(mobileMode bool) {
 			settingsTitle(cp.Devices)
 			if canManageRemote && !(mobileMode && len(hosts) == 0) {
 				addButton(cp.AddRemoteHost, 30, func() {
-					a.pairingErr.Set("")
+					a.clearPairingErr()
 					a.showManualPin.Set(false)
 					a.remoteAddFormOpen.Set(true)
 				})
@@ -1008,7 +1008,7 @@ func (a *App) hostDialogs() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				dialogTitle(cp.AddRemoteHost)
 				iconBtn(icClose, cp.CloseHint, func() {
-					a.pairingErr.Set("")
+					a.clearPairingErr()
 					a.remoteAddFormOpen.Set(false)
 				})
 			})
@@ -1283,7 +1283,7 @@ func (a *App) hostDialogs() {
 			if code == "" {
 				dialogField(cp.DeviceName, a.sharingDeviceLabel, false, generate)
 				if errMsg != "" {
-					myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+					formErrorText(errMsg)
 				}
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
 					sizedActionBtn(cp.Cancel, 30, false, a.closePairingDialog)
@@ -1291,7 +1291,7 @@ func (a *App) hostDialogs() {
 					if busy {
 						genLbl = "…"
 					}
-					sizedActionBtn(genLbl, 30, true, generate)
+					sizedActionBtn(genLbl, 30, true, generate).Disabled(busy).Busy(busy)
 				})
 				return
 			}
@@ -1306,11 +1306,11 @@ func (a *App) hostDialogs() {
 				)
 			})
 			if errMsg != "" {
-				myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+				formErrorText(errMsg)
 			}
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
 				sizedActionBtn(cp.Done, 30, false, a.closePairingDialog)
-				copiedCode, copyCode := newCopyFeedback()
+				copiedCode, copyCode := newCopyFeedback(func() string { return a.strPeek().Copied })
 				copyBtn, _ := actionButtonBase(cp.Copy, 30, true, func() { copyCode(code) })
 				copyBtn.Style(s.Gap(5))
 				copyBtn.Children(func() {
@@ -1397,7 +1397,7 @@ func (a *App) settingsSharingSection(hostID string) {
 						return
 					}
 					myui.Row().Style(s.Padding(0, 16, 10, 16)).Children(func() {
-						myui.Text(errMsg).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+						formErrorText(errMsg)
 					})
 				})
 			})
@@ -1566,7 +1566,8 @@ func (a *App) remotePairingFields(showCancel bool) {
 	mode := a.pairingMode.Get()
 	showPin := a.showManualPin.Get() || strings.TrimSpace(a.remoteFingerprint.Peek()) != ""
 
-	field := func(label string, sig *myui.Signal[string], placeholder, accessLabel string, mono, password, submit bool) {
+	field := func(label string, sig *myui.Signal[string], placeholder, accessLabel string, mono, password, submit bool) myui.Element {
+		var el myui.Element
 		myui.Column().Style(s.Gap(5)).Children(func() {
 			myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 			in := myui.TextInput(sig)
@@ -1583,43 +1584,67 @@ func (a *App) remotePairingFields(showCancel bool) {
 			if mono {
 				st = s.Of(st, s.Font("monospace"), s.FontSize(12))
 			}
-			in.Label(accessLabel).Style(st)
+			el = in.Label(accessLabel).Style(st)
 		})
+		return el
 	}
 
 	myui.Column().Style(s.Gap(12)).Children(func() {
 		// Compact Rhea segmented switch: Pairing Code (1-field default) | Manual (3 clean fields)
 		segmentedTrack(true, func() {
 			segmentedChoice(cp.PairingCodeTab, mode == 0, true, func() {
-				a.pairingErr.Set("")
+				a.clearPairingErr()
 				a.pairingMode.Set(0)
 			})
 			segmentedChoice(cp.ManualTab, mode == 1, true, func() {
-				a.pairingErr.Set("")
+				a.clearPairingErr()
 				a.pairingMode.Set(1)
 			})
 		})
 
+		var errControls []myui.Element
 		if mode == 0 {
-			field(cp.FieldAddress, a.pairingAddrDraft, pairingAddressHint, "Pairing address", true, false, false)
-			field(cp.PairingCodeTab, a.pairingCodeDraft, "shoal-pair:...", "Pairing code", true, false, true)
+			addrEl := bindFieldInvalid(
+				field(cp.FieldAddress, a.pairingAddrDraft, pairingAddressHint, "Pairing address", true, false, false),
+				func() bool {
+					return a.pairingErr.Get() != "" && a.pairingInvalid.Get().pairAddr
+				},
+			)
+			codeEl := bindFieldInvalid(
+				field(cp.PairingCodeTab, a.pairingCodeDraft, "shoal-pair:...", "Pairing code", true, false, true),
+				func() bool {
+					return a.pairingErr.Get() != "" && a.pairingInvalid.Get().pairCode
+				},
+			)
+			errControls = []myui.Element{addrEl, codeEl}
 		} else {
 			field(cp.FieldName, a.remoteName, cp.HostNameHint, "Remote host name", false, false, false)
-			field(cp.FieldAddress, a.remoteURL, cp.HostURLHint, "Remote WSS URL", true, false, false)
-			field(cp.FieldToken, a.remoteToken, cp.HostTokenHint, "Remote token", true, true, !showPin)
+			urlEl := bindFieldInvalid(
+				field(cp.FieldAddress, a.remoteURL, cp.HostURLHint, "Remote WSS URL", true, false, false),
+				func() bool {
+					return a.pairingErr.Get() != "" && a.pairingInvalid.Get().url
+				},
+			)
+			tokEl := bindFieldInvalid(
+				field(cp.FieldToken, a.remoteToken, cp.HostTokenHint, "Remote token", true, true, !showPin),
+				func() bool {
+					return a.pairingErr.Get() != "" && a.pairingInvalid.Get().token
+				},
+			)
 			if showPin {
 				field(cp.FieldFingerprint, a.remoteFingerprint, cp.HostFingerprintHint, "Remote certificate fingerprint", true, false, true)
 			}
+			errControls = []myui.Element{urlEl, tokEl}
 		}
 
 		myui.Show(func() bool { return a.pairingErr.Get() != "" }, func() {
-			myui.Text(a.pairingErr).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			bindFieldError(formErrorText(a.pairingErr), errControls...)
 		})
 
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 			if showCancel {
 				sizedActionBtn(cp.Cancel, 30, false, func() {
-					a.pairingErr.Set("")
+					a.clearPairingErr()
 					a.remoteAddFormOpen.Set(false)
 				})
 			}
@@ -1628,7 +1653,7 @@ func (a *App) remotePairingFields(showCancel bool) {
 				if a.pairingBusy.Get() {
 					btnLabel = cp.Connecting
 				}
-				sizedActionBtn(btnLabel, 30, true, a.addRemoteHost).Disabled(a.pairingBusy.Get)
+				sizedActionBtn(btnLabel, 30, true, a.addRemoteHost).Disabled(a.pairingBusy.Get).Busy(a.pairingBusy.Get)
 			})
 		})
 	})
@@ -1660,19 +1685,23 @@ func (a *App) certMismatchPanel(h client.Host, divider bool) {
 		myui.Text(cp.ObservedCertLabel+": "+h.ObservedCertFingerprint).Selectable().Style(
 			s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text),
 		)
+		var pinEl myui.Element
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			pinIn := myui.TextInput(draftSig).
 				Placeholder(cp.ConfirmCertPinHint).
 				OnSubmit(func() { a.confirmHostCertPin(h.ID) })
-			pinIn.Label("Confirm certificate fingerprint "+h.ID).Style(
-				s.Grow(1), s.MinWidth(180), formField(), s.Font("monospace"), s.FontSize(12),
+			pinEl = bindFieldInvalid(
+				pinIn.Label("Confirm certificate fingerprint "+h.ID).Style(
+					s.Grow(1), s.MinWidth(180), formField(), s.Font("monospace"), s.FontSize(12),
+				),
+				func() bool { return errSig.Get() != "" },
 			)
 			quietActionPill(cp.ConfirmCertPin, true, func() {
 				a.confirmHostCertPin(h.ID)
-			}).Disabled(busySig.Get)
+			}).Disabled(busySig.Get).Busy(busySig.Get)
 		})
 		myui.Show(func() bool { return errSig.Get() != "" }, func() {
-			myui.Text(errSig).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			bindFieldError(formErrorText(errSig), pinEl)
 		})
 	})
 }
@@ -2089,7 +2118,7 @@ func (a *App) customizableShortcutRow(spec shortcutSpec, lang Lang, divider bool
 				return ""
 			}, func(msg string) {
 				if msg != "" {
-					myui.Text(msg).Style(s.FontSize(11.5), s.TextColor(s.Palette.Danger))
+					formErrorText(msg).Style(s.FontSize(11.5))
 				}
 			})
 		})

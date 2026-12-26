@@ -11,6 +11,13 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type pairingInvalidFields struct {
+	pairAddr bool
+	pairCode bool
+	url      bool
+	token    bool
+}
+
 type remotePairingUI struct {
 	pairingMode       *myui.Signal[int] // 0=Pairing Code, 1=Manual
 	pairingCodeDraft  *myui.Signal[string]
@@ -22,6 +29,7 @@ type remotePairingUI struct {
 	remoteFingerprint *myui.Signal[string]
 	pairingBusy       *myui.Signal[bool]
 	pairingErr        *myui.Signal[string]
+	pairingInvalid    *myui.Signal[pairingInvalidFields]
 	certPinDrafts     map[string]*myui.Signal[string]
 	certPinErrs       map[string]*myui.Signal[string]
 	certPinBusy       map[string]*myui.Signal[bool]
@@ -43,6 +51,7 @@ func newRemotePairingUI() remotePairingUI {
 		remoteFingerprint: myui.NewSignal(""),
 		pairingBusy:       myui.NewSignal(false),
 		pairingErr:        myui.NewSignal(""),
+		pairingInvalid:    myui.NewSignal(pairingInvalidFields{}),
 		certPinDrafts:     make(map[string]*myui.Signal[string]),
 		certPinErrs:       make(map[string]*myui.Signal[string]),
 		certPinBusy:       make(map[string]*myui.Signal[bool]),
@@ -51,6 +60,11 @@ func newRemotePairingUI() remotePairingUI {
 		renameHostDraft:   myui.NewSignal(""),
 		remoteAddFormOpen: myui.NewSignal(false),
 	}
+}
+
+func (a *App) clearPairingErr() {
+	a.pairingErr.Set("")
+	a.pairingInvalid.Set(pairingInvalidFields{})
 }
 
 func (a *App) supportsConnSimulation() bool {
@@ -171,11 +185,17 @@ func (a *App) addRemoteHost() {
 	if a.pairingMode.Peek() == 0 && (codeDraft != "" || (urlDraft == "" && tokDraft == "")) {
 		if codeDraft == "" {
 			a.pairingErr.Set(a.strPeek().PairingFieldsRequired)
+			a.pairingInvalid.Set(pairingInvalidFields{pairCode: true})
 			return
 		}
 		parsed, err := client.ParsePairingCode(codeDraft, a.pairingAddrDraft.Peek())
 		if err != nil {
 			a.pairingErr.Set(pairingCodeErr(a.strPeek(), err))
+			if errors.Is(err, protocol.ErrPairingAddressRequired) || errors.Is(err, protocol.ErrInvalidPairingAddress) {
+				a.pairingInvalid.Set(pairingInvalidFields{pairAddr: true})
+			} else {
+				a.pairingInvalid.Set(pairingInvalidFields{pairCode: true})
+			}
 			return
 		}
 		req = parsed
@@ -188,11 +208,15 @@ func (a *App) addRemoteHost() {
 		}
 		if req.URL == "" || req.Token == "" {
 			a.pairingErr.Set(a.strPeek().PairingFieldsRequired)
+			a.pairingInvalid.Set(pairingInvalidFields{
+				url:   req.URL == "",
+				token: req.Token == "",
+			})
 			return
 		}
 	}
 	a.pairingBusy.Set(true)
-	a.pairingErr.Set("")
+	a.clearPairingErr()
 	a.bannerErr.Set("")
 
 	finish := func(h client.Host, err error) {
@@ -200,6 +224,7 @@ func (a *App) addRemoteHost() {
 		if err != nil {
 			msg := formatClientErr(a.strPeek(), err)
 			a.pairingErr.Set(msg)
+			a.pairingInvalid.Set(pairingInvalidFields{})
 			// Only surface the manual fingerprint input on demand when a self-signed cert requires pinning.
 			low := strings.ToLower(err.Error())
 			if strings.Contains(low, "certificate") || strings.Contains(low, "x509") || strings.Contains(low, "fingerprint") || strings.Contains(low, "tls") {
@@ -215,7 +240,7 @@ func (a *App) addRemoteHost() {
 		a.remoteURL.Set("")
 		a.remoteToken.Set("")
 		a.remoteFingerprint.Set("")
-		a.pairingErr.Set("")
+		a.clearPairingErr()
 		a.bannerErr.Set("")
 		a.remoteAddFormOpen.Set(false)
 		a.refreshDirectory()
