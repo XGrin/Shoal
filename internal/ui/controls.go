@@ -684,7 +684,7 @@ func menuTriggerRow() myui.Element {
 func hoverFocusReveal(container myui.Element, hovered func() bool, always func() bool) func() bool {
 	ctx := myui.Current()
 	return func() bool {
-		if ctx != nil && ctx.Preferences().NoHover {
+		if ctx.Preferences().NoHover {
 			return true
 		}
 		if always != nil && always() {

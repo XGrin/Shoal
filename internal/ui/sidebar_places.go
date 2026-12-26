@@ -896,24 +896,21 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 		actions = append(actions, pickerAction{label: sidePin[lang], icon: icPin, shortcut: a.effectiveShortcutKeycapsPeek(shortcutPinSession), run: func() { a.placeSession(key, "pinned") }})
 	}
 	if !p.Recent {
+		now := time.Now()
 		var sectionChildren []pickerAction
-		inCustomSection := false
 		for _, sec := range p.Sections {
 			if sec.Host != key.HostID {
 				continue
 			}
 			secName := sec.Name
-			inThis := slices.Contains(sec.Sessions, key) && !archived && !slices.Contains(p.Pinned, key)
-			if inThis {
-				inCustomSection = true
-			}
+			inThis := activeInSidebarSection(p, key, secName, now)
 			sectionChildren = append(sectionChildren, pickerAction{
 				label:    secName,
 				disabled: inThis,
 				run:      func() { a.assignSection(key, secName) },
 			})
 		}
-		if inCustomSection || inSidebarSection(p, key) {
+		if inSidebarSection(p, key) {
 			sectionChildren = append(sectionChildren, pickerAction{
 				label: sideMoveToMainList[lang],
 				run:   func() { a.returnSessionToMain(key) },
@@ -1044,6 +1041,17 @@ func inSidebarSection(p client.SidebarPrefs, key client.SessionKey) bool {
 	return slices.ContainsFunc(p.Sections, func(sec client.SidebarSection) bool { return slices.Contains(sec.Sessions, key) })
 }
 
+func activeInSidebarSection(p client.SidebarPrefs, key client.SessionKey, name string, now time.Time) bool {
+	idx := sectionIndex(p.Sections, key.HostID, name)
+	if idx < 0 {
+		return false
+	}
+	return slices.Contains(p.Sections[idx].Sessions, key) &&
+		!slices.Contains(p.Pinned, key) &&
+		!slices.Contains(p.Archived, key) &&
+		!slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key && v.Until.After(now) })
+}
+
 // returnSessionToMain handles dropping a session onto the main sidebar list (or empty space below it),
 // returning sectioned, pinned, archived, or snoozed sessions to their regular group and revealing them.
 func (a *App) returnSessionToMain(key client.SessionKey) {
@@ -1071,12 +1079,7 @@ func (a *App) assignSection(key client.SessionKey, name string) {
 		if idx < 0 {
 			return
 		}
-		now := time.Now()
-		alreadyIn := slices.Contains(p.Sections[idx].Sessions, key) &&
-			!slices.Contains(p.Pinned, key) &&
-			!slices.Contains(p.Archived, key) &&
-			!slices.ContainsFunc(p.Snoozed, func(v client.SidebarSnooze) bool { return v.Key == key && v.Until.After(now) })
-		if alreadyIn {
+		if activeInSidebarSection(p, key, name, time.Now()) {
 			return
 		}
 		p.Sections = detachSection(p.Sections, key)

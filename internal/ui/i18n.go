@@ -1033,7 +1033,7 @@ var (
 	sideMarkUnread             = [2]string{"标为未读", "Mark as unread"}
 	sideMoveDown               = [2]string{"下移", "Move down"}
 	sideMoveToMainList         = [2]string{"移回主列表", "Move to main list"}
-	sideMoveToSection          = [2]string{"移动到分组", "Move to section"}
+	sideMoveToSection          = [2]string{"移动到分区", "Move to section"}
 	sideMoveUp                 = [2]string{"上移", "Move up"}
 	sideNewChat                = [2]string{"新建对话", "New chat"}
 	sideNoUnreadChats          = [2]string{"没有未读会话", "No unread chats"}

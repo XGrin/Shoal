@@ -367,7 +367,31 @@ func TestA11yDiffViewKeyboardRangeAndShiftClickGutterQuote(t *testing.T) {
 		t.Fatalf("unexpected diff quote from keyboard: %+v", qs)
 	}
 
-	// 2. Single-click line 1 gutter '+' then Shift+click line 3 gutter '+' selects 1..3 without dragging.
+	// 2. Keyboard Cmd/Ctrl+Shift+L inside DiffView bubbles past default SelectAllMatches
+	// binding, selects the caret line, and opens the quote popover.
+	if err := tt.Focus("New text"); err != nil {
+		t.Fatalf("refocus DiffView New text: %v", err)
+	}
+	settleFrames(tt)
+	d.SetSelectedLines(editor.DiffLineRange{}, false)
+	settleFrames(tt)
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyL)
+	waitForUI(t, tt, 2*time.Second, "diff quote popover from Cmd+Shift+L", func() bool {
+		return tt.HasText("src/demo.go:1 (new)") && tt.HasExactText("引用")
+	})
+	if sel, ok := d.SelectedLines(); !ok || sel.Side != editor.DiffNew || sel.Start != 0 || sel.End != 0 {
+		t.Fatalf("expected Cmd+Shift+L to select caret line 0..0, got %+v ok=%v", sel, ok)
+	}
+	if err := tt.Click("引用"); err != nil {
+		t.Fatalf("click 引用 after Cmd+Shift+L: %v", err)
+	}
+	settleFrames(tt)
+	qs = a.compose.quotes.Peek()
+	if len(qs) != 2 || qs[1].kind != quoteDiffLines || qs[1].startLine != 1 || qs[1].endLine != 1 {
+		t.Fatalf("unexpected diff quote from Cmd+Shift+L: %+v", qs)
+	}
+
+	// 3. Single-click line 1 gutter '+' then Shift+click line 3 gutter '+' selects 1..3 without dragging.
 	edRect, okEd := tt.Find("New text")
 	if !okEd {
 		t.Fatal("missing New text editor")
@@ -508,6 +532,36 @@ func TestA11ySidebarSessionMenuKeyboardSectionAndPinMove(t *testing.T) {
 	wantPins := []client.SessionKey{pinB.Key(), pinA.Key()}
 	if !slices.Equal(a.sidebarPrefs.Peek().Pinned, wantPins) {
 		t.Fatalf("pinned order = %+v, want %+v", a.sidebarPrefs.Peek().Pinned, wantPins)
+	}
+
+	// 4. A session in a section AND snoozed must keep that section's menu item enabled
+	// (matching assignSection's activeInSidebarSection predicate) so selecting it unsnoozes.
+	a.assignSection(mainSess.Key(), "Focus")
+	a.snooze(mainSess.Key(), time.Now().Add(time.Hour))
+	settleFrames(tt)
+	actions := a.sessionActions(mainSess, false, false, LangEN)
+	var focusItem *pickerAction
+	for i := range actions {
+		if actions[i].label == sideMoveToSection[LangEN] {
+			for j := range actions[i].children {
+				if actions[i].children[j].label == "Focus" {
+					focusItem = &actions[i].children[j]
+					break
+				}
+			}
+		}
+	}
+	if focusItem == nil {
+		t.Fatal("missing Focus section item in sessionActions for snoozed sectioned session")
+	}
+	if focusItem.disabled {
+		t.Fatal("Focus section item should stay enabled when session is snoozed")
+	}
+	focusItem.run()
+	settleFrames(tt)
+	after := a.sidebarPrefs.Peek()
+	if !activeInSidebarSection(after, mainSess.Key(), "Focus", time.Now()) {
+		t.Fatalf("expected Focus section action to unsnooze and keep session in Focus, prefs=%+v", after)
 	}
 }
 

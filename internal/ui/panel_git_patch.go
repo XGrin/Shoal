@@ -324,11 +324,15 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 	}
 
 	d.LineSelection = true
-	// Let Shift+Up and Shift+Down bubble to wrap.OnKey so keyboard users can
-	// select multi-line diff ranges and press Enter to open the quote popover.
+	// Let Shift+Up, Shift+Down, and Cmd/Ctrl+Shift+L bubble to wrap.OnKey so keyboard
+	// users can select multi-line diff ranges and open the quote popover.
 	d.Bindings = append(d.Bindings,
 		editor.Binding{Mods: myui.Shift, Key: myui.KeyUp, Command: editor.NoCommand},
 		editor.Binding{Mods: myui.Shift, Key: myui.KeyDown, Command: editor.NoCommand},
+		// The default keymap binds Cmd/Ctrl+Shift+L to SelectAllMatches, which is not an
+		// edit command, so a read-only DiffView still runs it and the key never reaches
+		// wrap.OnKey to open the quote popover.
+		editor.Binding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyL, Command: editor.NoCommand},
 	)
 	wrap.OnKey(func(ev myui.KeyEvent) bool {
 		if !mounted || a.isMobileViewportPeek() || open.Peek() {
