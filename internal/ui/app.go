@@ -458,6 +458,14 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					Tooltip(diffLabel).
 					OnClick(func() { a.openDiffInspector(mode) })
 			})
+			myui.Show(func() bool {
+				return !a.settingsOpen.Get() && len(a.focusedConversation().rows.Get()) > 0
+			}, func() {
+				isOpen := func() bool { return a.focusedConversation().find.open.Get() }
+				iconBtn(icSearch, func() string { return findTitleCopy[a.lang.Get()] }, func() {
+					a.focusedConversationPeek().openFindBar()
+				}).Style(s.When(isOpen, s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colHairlineFirm)))
+			})
 			if mode == layoutDesktop {
 				myui.Show(func() bool { return !a.settingsOpen.Get() }, func() {
 					atLimit := func() bool {

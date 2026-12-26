@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/client"
@@ -26,7 +27,11 @@ var (
 	findNextCopy        = [2]string{"下一个", "Next"}
 	findCloseCopy       = [2]string{"关闭", "Close"}
 	findNoMatchesCopy   = [2]string{"没有找到", "No matches"}
+	findMinCharsCopy    = [2]string{"至少输入 2 个字符", "Type 2+ chars"}
 	findIndexingCopy    = [2]string{"正在为对话建立索引，结果可能不全", "Indexing conversation, results may be incomplete"}
+	findLoadedOnlyCopy  = [2]string{"仅搜索已加载消息", "Only loaded messages searched"}
+	findLoadEarlierCopy = [2]string{"加载更早", "Load earlier"}
+	findLoadingCopy     = [2]string{"正在加载…", "Loading…"}
 )
 
 type findMatchKind uint8
@@ -92,8 +97,26 @@ func normalizeFindQuery(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
 }
 
+func isCJKFindRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) ||
+		unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) ||
+		unicode.Is(unicode.Hangul, r)
+}
+
 func isFindQueryActive(normalized string) bool {
-	return utf8.RuneCountInString(normalized) >= findMinQueryRunes
+	if normalized == "" {
+		return false
+	}
+	if utf8.RuneCountInString(normalized) >= findMinQueryRunes {
+		return true
+	}
+	for _, r := range normalized {
+		if isCJKFindRune(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func isFindableRow(r *transcriptRow) bool {
@@ -453,7 +476,18 @@ func (a *App) stepFindMatch(delta int) {
 }
 
 func (a *App) scrollToFindRow(rowID string) {
-	if rowID == "" || a.listEl == nil || !a.listEl.Valid() {
+	if rowID == "" {
+		return
+	}
+	if r := a.rowByID[rowID]; r != nil && r.kind == client.ItemUserMessage && !r.expanded.Peek() {
+		if r.bodyTruncated != nil && r.bodyTruncated.Peek() {
+			r.expandWhenCut = false
+			r.expanded.Set(true)
+		} else {
+			r.expandWhenCut = true
+		}
+	}
+	if a.listEl == nil || !a.listEl.Valid() {
 		return
 	}
 	a.clearFoldTail()
@@ -613,15 +647,22 @@ func (a *App) findBarView(mode layoutMode) {
 						}
 					})
 
-					// Match count or no-match label
+					// Match count, no-match label, or short-query hint
 					myui.Show(func() bool {
 						q := normalizeFindQuery(a.find.query.Get())
-						if !isFindQueryActive(q) {
+						if q == "" {
 							return false
+						}
+						if !isFindQueryActive(q) {
+							return true
 						}
 						return len(a.find.matches.Get()) > 0 || !a.find.indexing.Get()
 					}, func() {
 						myui.Text(func() string {
+							q := normalizeFindQuery(a.find.query.Get())
+							if !isFindQueryActive(q) {
+								return findMinCharsCopy[a.lang.Get()]
+							}
 							matches := a.find.matches.Get()
 							if len(matches) == 0 {
 								return findNoMatchesCopy[a.lang.Get()]
@@ -683,6 +724,56 @@ func (a *App) findBarView(mode layoutMode) {
 							s.FontSize(11), s.TextColor(colTextSecondary),
 							s.MinWidth(0), s.Shrink(1),
 						)
+					})
+				})
+
+				myui.Show(func() bool {
+					return a.hasMoreItems.Get() && isFindQueryActive(normalizeFindQuery(a.find.query.Get()))
+				}, func() {
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+						s.Width(s.Fill), s.MinWidth(0),
+						s.Padding(5, 8, 5, 10),
+						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+						s.Background(colSurfaceSubtle),
+					).Children(func() {
+						myui.Text(func() string { return findLoadedOnlyCopy[a.lang.Get()] }).Style(
+							s.FontSize(11), s.TextColor(colTextSecondary),
+							s.MinWidth(0), s.Shrink(1), s.MaxLines(1),
+						)
+						loadBtn := myui.ButtonBase().
+							Label(func() string { return findLoadEarlierCopy[a.lang.Get()] }).
+							Disabled(a.loadingEarlier.Get).
+							Style(
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(4),
+								s.Height(22), s.Padding(0, 8), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+								s.Background(colSurfaceRaised),
+								s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+								s.Hover(s.Background(colBarHover)),
+								s.Pressed(s.Background(colBarPressed)),
+								s.Disabled(s.Opacity(0.6), s.Cursor(s.CursorDefault)),
+								s.Cursor(s.CursorPointer),
+							).
+							OnClick(func() {
+								if inp := a.find.inputEl; inp != nil && inp.Valid() {
+									inp.Focus()
+								}
+								a.loadEarlierItems()
+							})
+						loadBtn.Children(func() {
+							myui.Show(a.loadingEarlier.Get, func() {
+								myui.Spinner().Style(s.Width(10), s.Height(10), s.NoShrink(true))
+							})
+							myui.Text(func() string {
+								if a.loadingEarlier.Get() {
+									return findLoadingCopy[a.lang.Get()]
+								}
+								return findLoadEarlierCopy[a.lang.Get()]
+							}).Style(
+								s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+								s.NoWrap(true),
+							)
+						})
 					})
 				})
 			})

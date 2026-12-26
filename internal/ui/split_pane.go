@@ -1119,8 +1119,17 @@ func (a *App) renderSplitPaneHeader(paneID string, paneApp *App, index int, isFo
 			})
 		})
 
-		// Right: split right, split below, close buttons
+		// Right: find, split right, split below, close buttons
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+			canFind := func() bool { return len(paneApp.rows.Get()) > 0 }
+			findOpen := func() bool { return paneApp.find.open.Get() }
+			splitHeaderBtn(icSearch, func() string { return findTitleCopy[a.lang.Get()] }, canFind, func() {
+				a.activateSplitPane(paneID)
+				paneApp.openFindBar()
+			}).Style(
+				s.When(func() bool { return !canFind() }, s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+				s.When(findOpen, s.Background(colRowSelected)),
+			)
 			splitHeaderBtn(icSplitRight, func() string { return splitRightActionCopy[a.lang.Get()] }, canSplit, func() {
 				a.focusSplitPane(paneID)
 				a.splitFocusedPane(client.SplitRow)
