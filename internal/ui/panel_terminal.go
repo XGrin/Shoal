@@ -58,6 +58,7 @@ type panelTerminal struct {
 	dir         string
 	instanceSeq int
 	gen         *myui.Signal[int]
+	opening     *myui.Signal[bool]
 	exited      *myui.Signal[bool]
 	exitCode    *myui.Signal[int]
 	dropped     *myui.Signal[bool] // ended with the connection, so the shell may live on
@@ -71,6 +72,7 @@ func newPanelTerminal(dir string) *panelTerminal {
 	return &panelTerminal{
 		dir:      dir,
 		gen:      myui.NewSignal(0),
+		opening:  myui.NewSignal(false),
 		exited:   myui.NewSignal(false),
 		exitCode: myui.NewSignal(0),
 		dropped:  myui.NewSignal(false),
@@ -209,6 +211,7 @@ func (t *panelTerminal) startHosted(a *App, tab *panelTab, opts terminal.Options
 	src := tab.hosted
 	ctx, cancel := context.WithCancel(context.Background())
 	t.openCancel = cancel
+	t.opening.Set(true)
 	go func() {
 		conn, err := src.client.OpenTerminal(ctx, src.hostID, src.sessionID, src.cwd)
 		a.postUI(func() {
@@ -229,6 +232,8 @@ func (t *panelTerminal) startHosted(a *App, tab *panelTab, opts terminal.Options
 				go func() { _ = conn.Close() }()
 				return
 			}
+			t.openCancel = nil
+			t.opening.Set(false)
 			t.conn = conn
 			t.term = term
 			// The view shows the terminal once it is there.
@@ -266,8 +271,29 @@ func (t *panelTerminal) flushPending() {
 // are dropped with it: the terminal's own 重试 opens a shell, and nothing runs in it
 // unasked; the card's 「运行」 sends a command again when asked.
 func (t *panelTerminal) fail(msg string) {
+	if t.openCancel != nil {
+		t.openCancel()
+		t.openCancel = nil
+	}
+	t.opening.Set(false)
 	t.errText.Set(msg)
 	t.pending = nil
+}
+
+// cancelOpen aborts an in-flight hosted terminal open, discards any late connection,
+// drops queued commands, and transitions to a retryable canceled state.
+func (t *panelTerminal) cancelOpen(msg string) {
+	if !t.opening.Peek() {
+		return
+	}
+	t.instanceSeq++
+	t.pending = nil
+	if t.openCancel != nil {
+		t.openCancel()
+		t.openCancel = nil
+	}
+	t.opening.Set(false)
+	t.errText.Set(msg)
 }
 
 // ended reports whether the terminal's shell has ended, by the terminal itself: exited is
@@ -308,6 +334,19 @@ func (a *App) hostGOOS(hostID string) string {
 
 func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
 	myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(colCanvasBg)).Children(func() {
+		myui.Show(t.opening.Get, func() {
+			myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(12)).Children(func() {
+				glyph(icTerminal, 24, colTextTertiary)
+				label := p.tr("正在连接远程终端…", "Connecting to remote terminal…")
+				if host := strings.TrimSpace(p.name); host != "" {
+					label = fmt.Sprintf(p.tr("正在连接 %s 终端…", "Connecting to %s terminal…"), host)
+				}
+				loadingMessage(label)
+				quietActionPill(p.tr("取消", "Cancel"), false, func() {
+					t.cancelOpen(p.tr("已取消连接远程终端", "Terminal connection canceled"))
+				})
+			})
+		})
 		myui.Show(func() bool { return t.errText.Get() != "" }, func() {
 			myui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(10)).Children(func() {
 				glyph(icTerminal, 24, colTextTertiary)
@@ -346,6 +385,7 @@ func (t *panelTerminal) close() {
 	t.instanceSeq++
 	// What waited for the shell does not outlive the terminal.
 	t.pending = nil
+	t.opening.Set(false)
 	if t.openCancel != nil {
 		t.openCancel()
 		t.openCancel = nil
