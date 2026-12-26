@@ -4,7 +4,6 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -250,7 +249,7 @@ func TestPhoneTerminalRefusalAllowanceDisconnectAndReopen(t *testing.T) {
 		t.Fatal("no way to reopen the terminal")
 	}
 	// The device's right was withdrawn meanwhile: reopening is refused, and says why.
-	host.refuse(errors.New("this device is not allowed to open terminals"))
+	host.refuse(&protocol.RPCError{Code: protocol.ErrCodeUnauthorized, Message: "this device is not allowed to open terminals"})
 	if err := tt.Click("重新打开"); err != nil {
 		t.Fatal(err)
 	}

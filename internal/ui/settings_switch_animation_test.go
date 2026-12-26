@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -77,7 +78,10 @@ func (f *fakeSharingClient) SetPairedCredentialTerminal(_ context.Context, _, id
 	defer f.mu.Unlock()
 	f.terminal = append(f.terminal, terminalGrant{id, enabled})
 	if f.failTerminal {
-		return client.PairedCredential{}, errors.New("device management requires local loopback admin credentials")
+		return client.PairedCredential{}, &protocol.RPCError{
+			Code:    protocol.ErrCodeUnauthorized,
+			Message: "device management requires local loopback admin credentials",
+		}
 	}
 	i := slices.IndexFunc(f.creds, func(c client.PairedCredential) bool { return c.ID == id })
 	if i < 0 {

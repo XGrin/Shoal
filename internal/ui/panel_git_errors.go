@@ -189,19 +189,10 @@ func classifyGitError(err error, lang Lang) gitFriendlyError {
 		return gitFriendlyError{
 			kind:   gitErrOther,
 			title:  tr("操作失败", "Operation failed"),
-			detail: tr("操作未能完成，请检查仓库状态后重试，或展开查看详情。", "The operation could not be completed. Check repository state and try again, or expand details."),
+			detail: tr("操作未能完成，请检查仓库状态后重试。", "The operation could not be completed. Check repository state and try again."),
 			raw:    raw,
 		}
 	}
-}
-
-func containsAny(s string, patterns ...string) bool {
-	for _, p := range patterns {
-		if strings.Contains(s, p) {
-			return true
-		}
-	}
-	return false
 }
 
 type gitErrorCardActions struct {

@@ -542,6 +542,36 @@ func TestFormatClientErrCategories(t *testing.T) {
 			wantEN: copyEN.ErrFileConflict,
 		},
 		{
+			name:   "request superseded sentinel",
+			err:    client.ErrRequestSuperseded,
+			wantZH: copyZH.ErrCanceled,
+			wantEN: copyEN.ErrCanceled,
+		},
+		{
+			name:   "rpc unauthorized admin credentials",
+			err:    &protocol.RPCError{Code: protocol.ErrCodeUnauthorized, Message: "device management requires local loopback admin credentials"},
+			wantZH: copyZH.ErrPermission,
+			wantEN: copyEN.ErrPermission,
+		},
+		{
+			name:   "rpc unauthorized terminal open",
+			err:    &protocol.RPCError{Code: protocol.ErrCodeUnauthorized, Message: "this device is not allowed to open terminals"},
+			wantZH: copyZH.ErrPermission,
+			wantEN: copyEN.ErrPermission,
+		},
+		{
+			name:   "rpc terminal limit",
+			err:    &protocol.RPCError{Code: protocol.ErrCodeTerminalLimit, Message: "terminal limit reached"},
+			wantZH: copyZH.ErrTerminalUnavailable,
+			wantEN: copyEN.ErrTerminalUnavailable,
+		},
+		{
+			name:   "rpc terminal busy",
+			err:    &protocol.RPCError{Code: protocol.ErrCodeTerminalBusy, Message: "terminal busy"},
+			wantZH: copyZH.ErrTerminalUnavailable,
+			wantEN: copyEN.ErrTerminalUnavailable,
+		},
+		{
 			name:   "context deadline exceeded",
 			err:    fmt.Errorf("rpc call failed: %w", context.DeadlineExceeded),
 			wantZH: copyZH.ErrTimeout,
@@ -817,6 +847,9 @@ func TestClassifyGitErrorOtherFriendlyDetail(t *testing.T) {
 	if strings.Contains(zh.detail, "0xdeadbeef") || strings.Contains(zh.detail, "fatal:") {
 		t.Fatalf("ZH gitErrOther detail leaked raw error: %q", zh.detail)
 	}
+	if strings.Contains(zh.detail, "展开查看详情") {
+		t.Fatalf("ZH gitErrOther detail should not mention expand details (also shown in toasts): %q", zh.detail)
+	}
 	if zh.raw != raw {
 		t.Fatalf("ZH gitErrOther raw = %q, want %q", zh.raw, raw)
 	}
@@ -827,6 +860,9 @@ func TestClassifyGitErrorOtherFriendlyDetail(t *testing.T) {
 	}
 	if strings.Contains(en.detail, "0xdeadbeef") || strings.Contains(en.detail, "fatal:") {
 		t.Fatalf("EN gitErrOther detail leaked raw error: %q", en.detail)
+	}
+	if strings.Contains(en.detail, "expand details") {
+		t.Fatalf("EN gitErrOther detail should not mention expand details (also shown in toasts): %q", en.detail)
 	}
 	if en.raw != raw {
 		t.Fatalf("EN gitErrOther raw = %q, want %q", en.raw, raw)

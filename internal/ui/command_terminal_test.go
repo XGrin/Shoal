@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"errors"
 	"runtime"
 	"strings"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -182,7 +182,7 @@ func TestCommandCardRunWaitsForTheHostedTerminalToOpen(t *testing.T) {
 // a shell that nothing runs in, and the card's 「运行」 sends the command again when asked.
 func TestCommandCardRunDropsTheCommandWhenTheOpenFails(t *testing.T) {
 	a, tt, host := remoteCommandApp(t)
-	host.refuse(errors.New("this device is not allowed to open terminals"))
+	host.refuse(&protocol.RPCError{Code: protocol.ErrCodeUnauthorized, Message: "this device is not allowed to open terminals"})
 	if err := tt.Click("运行"); err != nil {
 		t.Fatalf("click 运行: %v", err)
 	}
