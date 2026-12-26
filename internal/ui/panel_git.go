@@ -1164,7 +1164,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 		myui.Column().Style(
 			s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
 			s.Gap(8),
-			s.Background(colCanvasBg),
+			s.Background(colCanvasSubtle),
 			s.Dynamic(func() s.Attr {
 				if g.opFailure.Get() != nil {
 					return s.Of(s.Padding(6, 9, 10, 9), s.BorderWidth(0))
@@ -1483,40 +1483,53 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 
 						myui.Row().Style(
 							s.Height(28), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Overflow(s.Clip),
-							s.Background(colPrimaryBg), s.NoShrink(true),
-							s.Opacity(func() float32 {
+							s.BorderWidth(1), s.NoShrink(true),
+							s.Dynamic(func() s.Attr {
 								if commitDisabled() {
-									return 0.38
+									return s.Of(
+										s.Background(colPrimaryDisabledBg),
+										s.BorderColor(colPrimaryDisabledBorder),
+									)
 								}
-								return 1
+								return s.Of(
+									s.Background(colPrimaryBg),
+									s.BorderColor(colPrimaryBg),
+								)
 							}),
 						).Children(func() {
 							myui.Row().Style(
 								s.Height(s.Fill), s.Padding(0, 11), s.Align(s.Center),
-								s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
-								s.Disabled(s.Cursor(s.CursorDefault)),
+								s.TextColor(colPrimaryInk), s.FontWeight(s.Medium),
+								s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Background(colPrimaryPressed)),
+								s.Disabled(s.TextColor(colPrimaryDisabledInk), s.Cursor(s.CursorDefault)),
 								s.Cursor(s.CursorPointer), s.NoShrink(true),
-							).Disabled(commitDisabled).Focusable().Role(myui.RoleButton).Label(commitLabel).OnClick(func() {
+							).DimDisabled(false).Disabled(commitDisabled).Focusable().Role(myui.RoleButton).Label(commitLabel).OnClick(func() {
 								doCommit(false, false)
 							}).Children(func() {
-								myui.Text(commitLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+								myui.Text(commitLabel).Style(s.FontSize(12), s.NoWrap(true))
 							})
 
 							myui.Box().Style(
 								s.Width(1), s.Height(12), s.NoShrink(true),
-								s.Background(colPrimaryInk.Alpha(0.24)),
+								s.Dynamic(func() s.Attr {
+									if commitDisabled() {
+										return s.Background(colPrimaryDisabledBorder)
+									}
+									return s.Background(colPrimaryInk.Alpha(0.24))
+								}),
 							)
 
 							menuTrigger := myui.Row().Style(
 								s.Height(s.Fill), s.Width(24), s.Align(s.Center), s.Justify(s.Center),
-								s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
-								s.Disabled(s.Cursor(s.CursorDefault)),
+								s.TextColor(colPrimaryInk),
+								s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Background(colPrimaryPressed)),
+								s.Disabled(s.TextColor(colPrimaryDisabledInk), s.Cursor(s.CursorDefault)),
 								s.Cursor(s.CursorPointer), s.NoShrink(true),
-							).Disabled(commitDisabled).Focusable().Role(myui.RoleButton).Label(p.tr("提交选项", "Commit options")).OnClick(func() {
+							).DimDisabled(false).Disabled(commitDisabled).Focusable().Role(myui.RoleButton).Label(p.tr("提交选项", "Commit options")).OnClick(func() {
 								g.commitMenuOpen.Update(func(v bool) bool { return !v })
 							})
 							menuTrigger.Children(func() {
-								glyph(icChevDown, 12, colPrimaryInk)
+								glyph(icChevDown, 12, colPrimaryInk).Style(s.Disabled(s.TextColor(colPrimaryDisabledInk)))
 							})
 
 							adaptivePicker(menuTrigger, g.commitMenuOpen, p.tr("提交", "Commit"), sheetActions, func(panel myui.Element) {

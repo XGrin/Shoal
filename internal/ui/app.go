@@ -909,8 +909,8 @@ func (a *App) tabletLayout() {
 	})
 }
 
-// framedSurface wraps a major workbench pane in Rhea's soft 16px inset card
-// with a subtle 1px ring and elevation shadow over the outer neutral shell.
+// framedSurface wraps a major workbench pane in a crisp 14 DIP inset canvas
+// with a subtle 1px hairline ring and elevation shadow over the outer shell.
 func (a *App) framedSurface(content func()) {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Radius(rheaRadiusPane), s.Overflow(s.Clip),

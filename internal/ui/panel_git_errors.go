@@ -205,30 +205,11 @@ type gitErrorCardActions struct {
 }
 
 func gitErrorActionBtn(label string, primary bool, busy func() bool, onClick func()) myui.Element {
-	bg := s.LightDark(s.Hex("#ffffff"), s.Hex("#262626"))
-	fg := s.Palette.Text
-	edge := colHairlineFirm
-	hover := colRowHover
-	pressed := s.Pressed(s.Background(colBarPressed))
+	h := pickerDimension(26, 34)
 	if primary {
-		bg = colPrimaryBg
-		fg = colPrimaryInk
-		edge = colPrimaryBg
-		hover = colPrimaryHover
-		pressed = s.Pressed(s.Opacity(0.82))
+		return primaryButton(label, h, onClick).Disabled(busy)
 	}
-	el := myui.Row().Style(
-		s.Height(pickerDimension(26, 34)), s.Padding(0, 10), s.Radius(rheaRadiusKeycap+2),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(edge),
-		s.Hover(s.Background(hover)), pressed,
-		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).Disabled(busy).OnClick(onClick)
-	el.Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
-	})
-	return el
+	return secondaryButton(label, h, onClick).Disabled(busy)
 }
 
 func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDetails *myui.Signal[bool], act gitErrorCardActions) {

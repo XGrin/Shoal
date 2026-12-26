@@ -341,31 +341,17 @@ func (p *workspacePanel) renderConflictBanner(g *panelGitState, st *protocol.Rep
 			myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 				btnH := pickerDimension(28, 36)
 				resolveLabel := p.tr("让 Agent 解决冲突", "Ask Agent to resolve conflicts")
-				myui.Row().Style(
-					s.Height(btnH), s.Padding(0, 12), s.Gap(6), s.Radius(rheaRadiusKeycap+2),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
-					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(resolveLabel).OnClick(func() {
+				resolveBtn, resolveInk := uiButtonBase(btnPrimary, resolveLabel, btnH, func() {
 					p.askAgentResolveConflicts(conflictPaths)
-				}).Children(func() {
-					glyph(icSparkles, 13, colPrimaryInk)
-					myui.Text(resolveLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+				})
+				resolveBtn.Style(s.Gap(6)).Children(func() {
+					glyph(icSparkles, 13, resolveInk).Style(s.Disabled(s.TextColor(colPrimaryDisabledInk)))
+					uiButtonLabel(resolveLabel, 12)
 				})
 
 				refreshLabel := p.tr("刷新状态", "Refresh status")
-				myui.Row().Style(
-					s.Height(btnH), s.Padding(0, 11), s.Radius(rheaRadiusKeycap+2),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.LightDark(s.Hex("#ffffff"), s.Hex("#262626"))),
-					s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-					s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(refreshLabel).Disabled(func() bool {
+				secondaryButton(refreshLabel, btnH, loadStatus).Disabled(func() bool {
 					return g.busy.Get() || g.refreshing.Get()
-				}).OnClick(loadStatus).Children(func() {
-					myui.Text(refreshLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
 				})
 			})
 		})

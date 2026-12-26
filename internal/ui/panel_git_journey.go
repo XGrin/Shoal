@@ -849,48 +849,29 @@ func (p *workspacePanel) renderJourneyActionButton(
 		}
 		return act.Label
 	}
-	radius := rheaRadiusKeycap + 2
+	variant := btnSecondary
+	if primary {
+		variant = btnPrimary
+	}
+	btn, ink := uiButtonBase(variant, act.Label, height, func() {
+		p.executeJourneyAction(act, g, runAction, push, openNewBranch)
+	})
+	extra := []s.Attr{s.Gap(5), s.Padding(0, 10)}
 	if height >= 40 {
-		radius = rheaRadiusField
-	}
-	bg, ink, edge, hover := colPrimaryBg, colPrimaryInk, colPrimaryBg, colPrimaryHover
-	pressed := s.Pressed(s.Opacity(0.82))
-	if !primary {
-		bg = colSurfaceSubtle
-		ink = s.Palette.Text
-		edge = colHairlineFirm
-		hover = colRowHover
-		pressed = s.Pressed(s.Background(colBarPressed))
-	}
-	st := []s.Attr{
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
-		s.Height(height), s.Padding(0, 10), s.Radius(radius),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(edge),
-		s.Hover(s.Background(hover)),
-		pressed,
-		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer),
+		extra = append(extra, s.Radius(rheaRadiusField))
 	}
 	if fillWidth {
-		st = append(st, s.Width(s.Fill))
-	} else {
-		st = append(st, s.NoShrink(true))
+		extra = append(extra, s.Width(s.Fill))
 	}
-	btn := myui.Row().Style(st...).
-		Focusable().Role(myui.RoleButton).Label(act.Label).Tooltip(tip).
-		Disabled(disabled).
-		OnClick(func() {
-			p.executeJourneyAction(act, g, runAction, push, openNewBranch)
-		})
-	btn.Children(func() {
+	btn.Style(extra...).Tooltip(tip).Disabled(disabled).Children(func() {
 		if ic != nil {
-			glyph(ic, 12.5, ink)
+			glyph(ic, 12.5, ink).Style(s.Disabled(s.TextColor(colPrimaryDisabledInk)))
 		}
 		fontSize := float32(11.5)
 		if height >= 40 {
 			fontSize = 13.5
 		}
-		myui.Text(act.Label).Style(s.FontSize(fontSize), s.FontWeight(s.Medium), s.TextColor(ink), s.NoWrap(true))
+		uiButtonLabel(act.Label, fontSize)
 	})
 }
 

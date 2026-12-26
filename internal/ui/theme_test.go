@@ -127,6 +127,7 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 			wantFocus: s.Hex("#525252"),
 			surfaces: []surface{
 				{"colCanvasBg", colCanvasBg},
+				{"colCanvasSubtle", colCanvasSubtle},
 				{"colShellBg", colShellBg},
 				{"colSurfaceSubtle", colSurfaceSubtle},
 				{"colSurfaceRaised", colSurfaceRaised},
@@ -139,6 +140,7 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 			wantFocus: s.Hex("#a3a3a3"),
 			surfaces: []surface{
 				{"colCanvasBg", colCanvasBg},
+				{"colCanvasSubtle", colCanvasSubtle},
 				{"colShellBg", colShellBg},
 				{"colSurfaceSubtle", colSurfaceSubtle},
 				{"colSurfaceRaised", colSurfaceRaised},
@@ -183,6 +185,14 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 }
 
 func TestRheaThemeSurfaceHierarchyAndContrast(t *testing.T) {
+	// Verify tightened Linear × macOS corner radius ladder while keeping composer untouched.
+	if rheaRadiusKeycap != 5 || rheaRadiusControl != 7 || rheaRadiusField != 9 ||
+		rheaRadiusPopover != 12 || rheaRadiusPane != 14 || rheaRadiusComposer != 20 {
+		t.Errorf("radius scale = (%v,%v,%v,%v,%v,%v), want (5,7,9,12,14,20)",
+			rheaRadiusKeycap, rheaRadiusControl, rheaRadiusField,
+			rheaRadiusPopover, rheaRadiusPane, rheaRadiusComposer)
+	}
+
 	for _, tc := range []struct {
 		name  string
 		theme *myui.Theme
@@ -191,18 +201,208 @@ func TestRheaThemeSurfaceHierarchyAndContrast(t *testing.T) {
 		{"dark", DarkTheme()},
 	} {
 		shell := tc.theme.Resolve(colShellBg)
+		subtle := tc.theme.Resolve(colCanvasSubtle)
 		canvas := tc.theme.Resolve(colCanvasBg)
-		if shell == canvas {
-			t.Errorf("%s shell (%s) and inset canvas (%s) should stay tonally distinct", tc.name, hexColor(shell), hexColor(canvas))
+		raised := tc.theme.Resolve(colSurfaceRaised)
+		secBg := tc.theme.Resolve(colSecondaryBtnBg)
+		secBorder := tc.theme.Resolve(colSecondaryBtnBorder)
+		primBg := tc.theme.Resolve(colPrimaryBg)
+		primInk := tc.theme.Resolve(colPrimaryInk)
+		primDisBg := tc.theme.Resolve(colPrimaryDisabledBg)
+		primDisInk := tc.theme.Resolve(colPrimaryDisabledInk)
+		primDisBorder := tc.theme.Resolve(colPrimaryDisabledBorder)
+
+		if shell == canvas || shell == subtle || subtle == canvas {
+			t.Errorf("%s surface hierarchy must stay tonally distinct: shell=%s subtle=%s canvas=%s",
+				tc.name, hexColor(shell), hexColor(subtle), hexColor(canvas))
+		}
+		if tc.theme.Dark && (raised == canvas || raised == shell) {
+			t.Errorf("dark raised surface (%s) must stand out above canvas (%s) and shell (%s)",
+				hexColor(raised), hexColor(canvas), hexColor(shell))
+		}
+		if secBorder.A == 0 || primDisBorder.A == 0 {
+			t.Errorf("%s button borders must be visible: secondary=%d disabled=%d", tc.name, secBorder.A, primDisBorder.A)
+		}
+		if tc.theme.Resolve(colSecondaryBtnShadow.Color).A == 0 || colSecondaryBtnShadow.Blur <= 0 {
+			t.Errorf("%s secondary button shadow must be non-empty", tc.name)
+		}
+		if primDisBg == primBg || primDisInk == primInk {
+			t.Errorf("%s primary disabled tokens must differ from enabled primary tokens", tc.name)
+		}
+		hoverOverCanvas := compositeOver(tc.theme.Resolve(colRowHover), canvas)
+		if hoverOverCanvas == tc.theme.Resolve(colSurfaceSubtle) {
+			t.Errorf("%s colRowHover over canvas (%s) must remain visually distinct from colSurfaceSubtle", tc.name, hexColor(hoverOverCanvas))
 		}
 		if r := contrastRatio(tc.theme.Text, canvas); r < 10 {
 			t.Errorf("%s body text on canvas contrast = %.2f:1, want >= 10:1", tc.name, r)
 		}
-		if r := contrastRatio(tc.theme.Resolve(colPrimaryInk), tc.theme.Resolve(colPrimaryBg)); r < 10 {
+		if r := contrastRatio(tc.theme.Text, raised); r < 10 {
+			t.Errorf("%s body text on raised surface contrast = %.2f:1, want >= 10:1", tc.name, r)
+		}
+		if r := contrastRatio(tc.theme.Text, secBg); r < 10 {
+			t.Errorf("%s elevated secondary button text contrast = %.2f:1, want >= 10:1", tc.name, r)
+		}
+		if r := contrastRatio(primInk, primBg); r < 10 {
 			t.Errorf("%s primary CTA text contrast = %.2f:1, want >= 10:1", tc.name, r)
 		}
 		if r := contrastRatio(tc.theme.Resolve(colTextSecondary), canvas); r < 4.5 {
 			t.Errorf("%s secondary text on canvas contrast = %.2f:1, want >= 4.5:1", tc.name, r)
 		}
+		if r := contrastRatio(tc.theme.Resolve(colTextSecondary), subtle); r < 4.5 {
+			t.Errorf("%s secondary text on subtle canvas contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		}
+		if r := contrastRatio(primInk, tc.theme.Danger); r < 4.5 {
+			t.Errorf("%s solid destructive CTA text contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		}
+		dangerBg := compositeOver(tc.theme.Resolve(colDangerWash), raised)
+		if r := contrastRatio(tc.theme.Resolve(colDangerInk), dangerBg); r < 4.5 {
+			t.Errorf("%s soft destructive text contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		}
+	}
+}
+
+func TestButtonPrimitivesDedicatedDisabledSurfaceAndInteraction(t *testing.T) {
+	colorNear := func(gotR, gotG, gotB uint8, want s.Color) bool {
+		diff := func(a, b uint8) int {
+			d := int(a) - int(b)
+			if d < 0 {
+				return -d
+			}
+			return d
+		}
+		return diff(gotR, want.R) <= 4 && diff(gotG, want.G) <= 4 && diff(gotB, want.B) <= 4
+	}
+
+	for _, tc := range []struct {
+		name  string
+		theme *myui.Theme
+	}{
+		{"light", LightTheme()},
+		{"dark", DarkTheme()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clicks := 0
+			disabled := myui.NewSignal(true)
+			var ctx *myui.Context
+			tt := myui.NewTester(func() {
+				ctx = myui.Current()
+				ctx.SetTheme(tc.theme)
+				myui.Column().Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12),
+					s.Background(colCanvasBg),
+				).Children(func() {
+					primaryButton("Save Changes", 30, func() { clicks++ }).Disabled(disabled.Get)
+					secondaryButton("Retry Action", 30, func() { clicks++ }).Disabled(disabled.Get)
+					softDestructiveButton("Remove Item", 28, func() { clicks++ }).Disabled(disabled.Get)
+					ghostButton("Show More", 24, func() { clicks++ }).Disabled(disabled.Get)
+				})
+			}, 360, 260)
+			defer tt.Close()
+			tt.Frame()
+
+			// Disabled Primary must render the dedicated colPrimaryDisabledBg fill,
+			// never a half-opacity blend of colPrimaryBg over canvas.
+			wantDisBg := tc.theme.Resolve(colPrimaryDisabledBg)
+			bounds, ok := tt.Find("Save Changes")
+			if !ok {
+				t.Fatal("missing Save Changes button bounds")
+			}
+			img := tt.Image()
+			px := img.RGBAAt(int(bounds.X+3), int(bounds.Y+bounds.H/2))
+			if !colorNear(px.R, px.G, px.B, wantDisBg) {
+				t.Errorf("%s disabled primary face = #%02x%02x%02x, want %s",
+					tc.name, px.R, px.G, px.B, hexColor(wantDisBg))
+			}
+
+			// Disabled Secondary also switches cleanly to colPrimaryDisabledBg.
+			secBounds, ok := tt.Find("Retry Action")
+			if !ok {
+				t.Fatal("missing Retry Action button bounds")
+			}
+			secPx := img.RGBAAt(int(secBounds.X+3), int(secBounds.Y+secBounds.H/2))
+			if !colorNear(secPx.R, secPx.G, secPx.B, wantDisBg) {
+				t.Errorf("%s disabled secondary face = #%02x%02x%02x, want %s",
+					tc.name, secPx.R, secPx.G, secPx.B, hexColor(wantDisBg))
+			}
+
+			// Disabled buttons must ignore clicks.
+			tt.Click("Save Changes")
+			tt.Click("Retry Action")
+			tt.Click("Remove Item")
+			tt.Click("Show More")
+			tt.Frame()
+			if clicks != 0 {
+				t.Fatalf("disabled buttons fired %d clicks, want 0", clicks)
+			}
+
+			// Re-enable and verify enabled Primary and Elevated Secondary surfaces + clicks.
+			ctx.Post(func() { disabled.Set(false) })
+			tt.Frame()
+			tt.Frame()
+			img = tt.Image()
+			wantPrimBg := tc.theme.Resolve(colPrimaryBg)
+			px = img.RGBAAt(int(bounds.X+3), int(bounds.Y+bounds.H/2))
+			if !colorNear(px.R, px.G, px.B, wantPrimBg) {
+				t.Errorf("%s enabled primary face = #%02x%02x%02x, want %s",
+					tc.name, px.R, px.G, px.B, hexColor(wantPrimBg))
+			}
+			wantSecBg := tc.theme.Resolve(colSecondaryBtnBg)
+			secPx = img.RGBAAt(int(secBounds.X+3), int(secBounds.Y+secBounds.H/2))
+			if !colorNear(secPx.R, secPx.G, secPx.B, wantSecBg) {
+				t.Errorf("%s enabled secondary face = #%02x%02x%02x, want %s",
+					tc.name, secPx.R, secPx.G, secPx.B, hexColor(wantSecBg))
+			}
+
+			tt.Click("Save Changes")
+			tt.Click("Retry Action")
+			tt.Click("Remove Item")
+			tt.Click("Show More")
+			tt.Frame()
+			if clicks != 4 {
+				t.Fatalf("enabled buttons fired %d clicks, want 4", clicks)
+			}
+		})
+	}
+}
+
+func TestEmptyMessageIconBoxCentersInUnalignedColumn(t *testing.T) {
+	const width = 320
+	var container myui.Element
+	tt := myui.NewTester(func() {
+		ctx := myui.Current()
+		ctx.SetTheme(LightTheme())
+		container = myui.Column().Style(
+			s.Width(width), s.Height(200), s.Gap(12),
+			s.Background(colCanvasBg),
+		)
+		container.Children(func() {
+			emptyMessage(icSearch, "No matching settings", "Try another query")
+		})
+	}, width, 200)
+	defer tt.Close()
+	tt.Frame()
+
+	// Find the rendered colCanvasSubtle (#fafafa) 40×40 icon box pixels along y=20
+	// and verify the icon well is horizontally centered inside the 320 DIP column.
+	wantBg := LightTheme().Resolve(colCanvasSubtle)
+	img := tt.Image()
+	minX, maxX := width, -1
+	for x := 0; x < width; x++ {
+		px := img.RGBAAt(x, 20)
+		if px.R == wantBg.R && px.G == wantBg.G && px.B == wantBg.B {
+			if x < minX {
+				minX = x
+			}
+			if x > maxX {
+				maxX = x
+			}
+		}
+	}
+	if maxX < 0 {
+		t.Fatalf("expected colCanvasSubtle (%s) pixels for emptyMessage icon well at y=20", hexColor(wantBg))
+	}
+	center := float64(minX+maxX) / 2
+	if math.Abs(center-width/2.0) > 2.0 {
+		t.Fatalf("emptyMessage icon box x-span [%d..%d] center=%.1f, want centered near %.1f", minX, maxX, center, width/2.0)
 	}
 }

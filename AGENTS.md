@@ -60,8 +60,8 @@
 
 ### 界面
 
-- 全部 Shoal 界面统一采用 [shadcn/ui Rhea](https://ui.shadcn.com/docs/changelog/2026-05-rhea) 作为视觉基准，遵循其圆角、柔和层级、紧凑间距与控件密度。组件使用 Go 和 MyGo Native UI 实现，通过共享主题与控件统一桌面、平板和手机端的视觉表现，各端布局与触控尺寸遵循平台惯例。
-- 修改前先找同类界面。颜色、排版、尺寸、间距、圆角、图标和动效优先复用现有规范。[theme.go](internal/ui/theme.go) 定义主题与语义配色，[controls.go](internal/ui/controls.go) 提供共享控件，[icons.go](internal/ui/icons.go) 管理图标。新增跨页面规则时放进相应共享位置。
+- 全部 Shoal 界面采用 Linear × macOS 原生质感（基于 [shadcn/ui Rhea](https://ui.shadcn.com/docs/changelog/2026-05-rhea) Neutral 调色板演进）作为视觉基准，详见 [docs/DESIGN.md](docs/DESIGN.md)：遵循三层表面层级（Shell `colShellBg` → Subtle Canvas `colCanvasSubtle` → Canvas `colCanvasBg` / Elevated Surface `colSurfaceRaised`）、紧凑通用圆角阶梯（`5 / 7 / 9 / 12 / 14 DIP`，悬浮消息输入框卡片保留 `20 DIP`）与字重克制（常规正文/标签/次级按钮优先 `Regular`，仅主标题、当前分支、关键数字与实心主按钮用 `Medium`/`Semibold`）。组件使用 Go 和 MyGo Native UI 实现，通过共享主题与控件统一桌面、平板和手机端的视觉表现，各端布局与触控尺寸遵循平台惯例（移动端关键触控目标保持 `44–48 DIP`）。
+- 全站按钮统一收口到 [controls.go](internal/ui/controls.go) 的四类语义原语：**Ghost**（无边框悬停底色）、**Elevated Secondary**（白底/深灰抬升 + 微边 + 轻投影，常规操作默认形态）、**Primary**（深炭黑/亮白实心，配独立禁用态 Token 与 `DimDisabled(false)`，同一视口最多出现 1 个实心 Primary 按钮）与 **Destructive**（行内柔和红底 / 删除确认弹窗实心危险色）。颜色、排版、尺寸、间距、圆角、图标和动效优先复用现有规范，[theme.go](internal/ui/theme.go) 定义主题与语义配色，[controls.go](internal/ui/controls.go) 提供共享控件，[icons.go](internal/ui/icons.go) 管理图标；新增跨页面规则时放进相应共享位置。
 - 为实际可达的状态逐一设计和验证。加载时用与最终布局对应的骨架屏（Skeleton），短暂等待可复用 `loadingMessage`。空状态复用 `emptyMessage`，在有下一步时给出动作。错误状态交代发生了什么，能恢复时提供重试或恢复入口。
 - 交互控件要区分悬停、键盘焦点、按下、选中和禁用。焦点可见，禁用时无法触发操作，触控入口在没有悬停时仍可用。键鼠交互遵循平台惯例。
 - 瞬态错误与反馈统一走原生右下角 Toast（`ToastViewportBase` / `AddToast`）。界面不使用顶部全宽彩色警告横幅。多主机侧边栏和移动端首页展示全部会话，主机切换放在设置页。

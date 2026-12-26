@@ -600,7 +600,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 		shellBg = s.Hex(shellDark)
 		canvasBg = s.Hex(canvasDark)
 		barInk = s.RGBA(255, 255, 255, 0.16)
-		cardBg = s.Hex("#171717")
+		cardBg = s.Hex("#1d1d20")
 	}
 	edge := colControlBorder
 	if selected {
@@ -922,15 +922,7 @@ func hostActionBtn(label string, primary bool, onClick func()) {
 }
 
 func dangerActionBtn(label string, onClick func()) {
-	b := myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.NoShrink(true),
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
-		s.Hover(s.Background(colDangerWash)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
-	b.Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger), s.NoWrap(true))
-	})
+	softDestructiveButton(label, 28, onClick)
 }
 
 func modalInlineBtn(label string, primary bool, onClick func()) {
@@ -938,14 +930,15 @@ func modalInlineBtn(label string, primary bool, onClick func()) {
 }
 
 func sizedActionBtn(label string, height float32, primary bool, onClick func()) myui.Element {
-	b, fg := actionButtonBase(label, height, primary, onClick)
-	actionBtnChildren(b, fg, label, nil)
-	return b
+	if primary {
+		return primaryButton(label, height, onClick)
+	}
+	return secondaryButton(label, height, onClick)
 }
 
 // actionBtnChildren fills an actionButtonBase row with an optional leading
-// glyph/spinner followed by its 12pt medium label.
-func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func()) {
+// glyph/spinner followed by its label (inheriting color and weight from the button).
+func actionBtnChildren(b myui.Element, label string, leading func()) {
 	if leading != nil {
 		b.Style(s.Gap(6))
 	}
@@ -953,29 +946,17 @@ func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func())
 		if leading != nil {
 			leading()
 		}
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+		uiButtonLabel(label, 12)
 	})
 }
-func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, s.Color) {
-	bg := colSurfaceRaised
-	fg := s.Palette.Text
-	border := colControlBorder
-	hover := colRowHover
-	pressed := s.Pressed(s.Background(colBarPressed))
+
+func actionButtonBase(label string, height float32, primary bool, onClick func()) myui.Element {
+	variant := btnSecondary
 	if primary {
-		bg = colPrimaryBg
-		fg = colPrimaryInk
-		border = colPrimaryBg
-		hover = colPrimaryHover
-		pressed = s.Pressed(s.Opacity(0.8))
+		variant = btnPrimary
 	}
-	b := myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(height), s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)), s.Padding(0, 11), s.Radius(rheaRadiusControl), s.NoShrink(true),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
-		s.Hover(s.Background(hover)), pressed, s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
-	return b, fg
+	b, _ := uiButtonBase(variant, label, height, onClick)
+	return b
 }
 
 // hostDialogs registers native centered modal dialogs for adding remote hosts and renaming hosts
@@ -1311,7 +1292,7 @@ func (a *App) hostDialogs() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
 				sizedActionBtn(cp.Done, 30, false, a.closePairingDialog)
 				copiedCode, copyCode := newCopyFeedback()
-				copyBtn, _ := actionButtonBase(cp.Copy, 30, true, func() { copyCode(code) })
+				copyBtn := actionButtonBase(cp.Copy, 30, true, func() { copyCode(code) })
 				copyBtn.Style(s.Gap(5))
 				copyBtn.Children(func() {
 					myui.DynamicOn(copiedCode.Get, func(isCopied bool) {
