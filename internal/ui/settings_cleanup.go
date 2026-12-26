@@ -73,7 +73,7 @@ func cleanupResultToast(lang Lang, res client.WorktreeCleanupResult) string {
 
 func (a *App) settingsWorktreesSection() {
 	mgr, hasMgr := a.client.(client.WorktreeCleanupManager)
-	guard := newWorktreeProjectGuard()
+	guard := a.shellApp().worktreeProjectGuard
 
 	myui.Column().Style(s.Gap(20), s.Width(s.Fill)).Children(func() {
 		myui.Row().Style(settingsHeader()).Children(func() {

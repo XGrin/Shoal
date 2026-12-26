@@ -10,6 +10,7 @@ import (
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	myui "github.com/egoist/mygo/ui"
 )
 
 func TestWorktreeSetupDockRunningAndSkip(t *testing.T) {
@@ -606,4 +607,352 @@ func TestSettingsWorktreeProjectDirtyGuardAndLoadStates(t *testing.T) {
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("unexpected untracked reads: %v", u)
 	}
+}
+
+func TestSettingsWorktreeProjectLeaveGuardDesktop(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mc, Options{Lang: LangZH})
+
+	tt := newUITester(t, app.View, 1180, 900)
+	defer tt.Close()
+	settleFrames(tt)
+
+	openWorktrees := func() {
+		t.Helper()
+		app.visitSettings(settingsSecWorktrees)
+		waitForUI(t, tt, 2*time.Second, "worktree project settings loaded", func() bool {
+			return app.settingsOpen.Peek() &&
+				app.settingsSection.Peek() == settingsSecWorktrees &&
+				tt.HasExactText("仅作用于此项目") &&
+				!tt.HasText("正在加载项目工作树配置…")
+		})
+		settleFrames(tt)
+	}
+
+	makeDirty := func() {
+		t.Helper()
+		if err := tt.Click("新工作树"); err != nil {
+			t.Fatalf("click 新工作树: %v", err)
+		}
+		settleFrames(tt)
+		if !tt.HasText("已修改 · 仅作用于此项目") {
+			t.Fatalf("expected dirty footer text, got %v", tt.Texts())
+		}
+	}
+
+	expectGuardDialog := func(context string) {
+		t.Helper()
+		settleFrames(tt)
+		if !tt.HasText("放弃未保存的更改？") || !tt.HasText("放弃并离开") {
+			t.Fatalf("%s: expected leave confirmation dialog, got %v", context, tt.Texts())
+		}
+	}
+
+	cancelGuard := func(context string) {
+		t.Helper()
+		if err := tt.Click("取消"); err != nil {
+			t.Fatalf("%s: click 取消: %v", context, err)
+		}
+		settleFrames(tt)
+		if tt.HasText("放弃未保存的更改？") {
+			t.Fatalf("%s: expected confirmation dialog closed after 取消", context)
+		}
+		if !app.settingsOpen.Peek() || app.settingsSection.Peek() != settingsSecWorktrees {
+			t.Fatalf("%s: expected to remain on Worktrees settings after 取消 (open=%v sec=%d)",
+				context, app.settingsOpen.Peek(), app.settingsSection.Peek())
+		}
+		if !tt.HasText("已修改 · 仅作用于此项目") {
+			t.Fatalf("%s: expected dirty edits retained after 取消, got %v", context, tt.Texts())
+		}
+	}
+
+	confirmLeave := func(context string) {
+		t.Helper()
+		if err := tt.Click("放弃并离开"); err != nil {
+			t.Fatalf("%s: click 放弃并离开: %v", context, err)
+		}
+		settleFrames(tt)
+		if tt.HasText("放弃未保存的更改？") {
+			t.Fatalf("%s: expected confirmation dialog closed after 放弃并离开", context)
+		}
+	}
+
+	// 1. Switching settings tab while dirty prompts; Cancel keeps edits; Confirm switches tab.
+	openWorktrees()
+	makeDirty()
+	if err := tt.Click("外观"); err != nil {
+		t.Fatalf("click 外观: %v", err)
+	}
+	expectGuardDialog("switch settings tab")
+	cancelGuard("switch settings tab")
+
+	if err := tt.Click("外观"); err != nil {
+		t.Fatalf("click 外观 again: %v", err)
+	}
+	expectGuardDialog("switch settings tab confirm")
+	confirmLeave("switch settings tab confirm")
+	if !app.settingsOpen.Peek() || app.settingsSection.Peek() != settingsSecAppearance {
+		t.Fatalf("expected Appearance section after confirm, got open=%v sec=%d",
+			app.settingsOpen.Peek(), app.settingsSection.Peek())
+	}
+
+	// 2. Clicking "返回对话" while dirty prompts; Cancel keeps edits; Confirm closes settings.
+	openWorktrees()
+	makeDirty()
+	if err := tt.Click("返回对话"); err != nil {
+		t.Fatalf("click 返回对话: %v", err)
+	}
+	expectGuardDialog("back to chat")
+	cancelGuard("back to chat")
+
+	if err := tt.Click("返回对话"); err != nil {
+		t.Fatalf("click 返回对话 again: %v", err)
+	}
+	expectGuardDialog("back to chat confirm")
+	confirmLeave("back to chat confirm")
+	if app.settingsOpen.Peek() {
+		t.Fatal("expected settings closed after confirming 返回对话")
+	}
+
+	// 3. Pressing shortcutSettings (Cmd+,) while dirty prompts; Cancel keeps edits; Confirm closes settings.
+	openWorktrees()
+	makeDirty()
+	tt.Key(myui.Cmd, myui.KeyComma)
+	expectGuardDialog("shortcutSettings")
+	cancelGuard("shortcutSettings")
+
+	tt.Key(myui.Cmd, myui.KeyComma)
+	expectGuardDialog("shortcutSettings confirm")
+	confirmLeave("shortcutSettings confirm")
+	if app.settingsOpen.Peek() {
+		t.Fatal("expected settings closed after confirming shortcutSettings")
+	}
+
+	// 4. History back (stepSidebar) while dirty prompts without mutating history; Confirm steps back.
+	app.visitSettings(settingsSecAppearance)
+	settleFrames(tt)
+	openWorktrees()
+	makeDirty()
+	backLen := len(app.sidebarBack)
+	fwdLen := len(app.sidebarForward)
+	app.stepSidebar(&app.sidebarBack, &app.sidebarForward)
+	expectGuardDialog("stepSidebar back")
+	if len(app.sidebarBack) != backLen || len(app.sidebarForward) != fwdLen {
+		t.Fatalf("expected history stacks unchanged while guarded: back %d->%d fwd %d->%d",
+			backLen, len(app.sidebarBack), fwdLen, len(app.sidebarForward))
+	}
+	cancelGuard("stepSidebar back")
+
+	app.stepSidebar(&app.sidebarBack, &app.sidebarForward)
+	expectGuardDialog("stepSidebar back confirm")
+	confirmLeave("stepSidebar back confirm")
+	if !app.settingsOpen.Peek() || app.settingsSection.Peek() != settingsSecAppearance {
+		t.Fatalf("expected stepSidebar back to land on Appearance, got open=%v sec=%d",
+			app.settingsOpen.Peek(), app.settingsSection.Peek())
+	}
+
+	// 5. Titlebar inspector toggle button while dirty defers toggling inspector until confirmed.
+	openWorktrees()
+	makeDirty()
+	inspectorBefore := app.inspectorOpen.Peek()
+	if err := tt.Click(app.strPeek().InspectorToggle); err != nil {
+		t.Fatalf("click inspector toggle: %v", err)
+	}
+	expectGuardDialog("inspector toggle")
+	if app.inspectorOpen.Peek() != inspectorBefore {
+		t.Fatalf("expected inspectorOpen unchanged (%v) while guarded", inspectorBefore)
+	}
+	cancelGuard("inspector toggle")
+	if app.inspectorOpen.Peek() != inspectorBefore {
+		t.Fatalf("expected inspectorOpen unchanged (%v) after 取消", inspectorBefore)
+	}
+
+	if err := tt.Click(app.strPeek().InspectorToggle); err != nil {
+		t.Fatalf("click inspector toggle again: %v", err)
+	}
+	expectGuardDialog("inspector toggle confirm")
+	confirmLeave("inspector toggle confirm")
+	if app.settingsOpen.Peek() {
+		t.Fatal("expected settings closed after confirming inspector toggle")
+	}
+	if app.inspectorOpen.Peek() == inspectorBefore {
+		t.Fatal("expected inspectorOpen toggled after confirming inspector toggle")
+	}
+
+	// 6. Clean form and saved form allow all leave paths directly without dialog.
+	openWorktrees()
+	if err := tt.Click("外观"); err != nil {
+		t.Fatalf("clean click 外观: %v", err)
+	}
+	settleFrames(tt)
+	if tt.HasText("放弃未保存的更改？") || app.settingsSection.Peek() != settingsSecAppearance {
+		t.Fatalf("expected clean tab switch without dialog, sec=%d", app.settingsSection.Peek())
+	}
+
+	openWorktrees()
+	makeDirty()
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("click 保存: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "saved worktree settings", func() bool {
+		return tt.HasExactText("仅作用于此项目")
+	})
+	settleFrames(tt)
+	if err := tt.Click("返回对话"); err != nil {
+		t.Fatalf("click 返回对话 after save: %v", err)
+	}
+	settleFrames(tt)
+	if tt.HasText("放弃未保存的更改？") || app.settingsOpen.Peek() {
+		t.Fatalf("expected saved settings to close without dialog, open=%v", app.settingsOpen.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+}
+
+func TestSettingsWorktreeProjectLeaveGuardMobile(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mc, Options{Lang: LangZH})
+
+	tt := newUITester(t, app.View, 390, 844)
+	defer tt.Close()
+	settleFrames(tt)
+
+	openMobileWorktrees := func() {
+		t.Helper()
+		app.visitSettings(settingsSecWorktrees)
+		tt.Advance(400 * time.Millisecond)
+		waitForUI(t, tt, 2*time.Second, "mobile worktree project settings loaded", func() bool {
+			return app.mobileSettings.Peek() &&
+				app.mobileSettingsSection.Peek() == settingsSecWorktrees &&
+				tt.HasExactText("仅作用于此项目") &&
+				!tt.HasText("正在加载项目工作树配置…")
+		})
+		settleFrames(tt)
+	}
+
+	makeDirty := func() {
+		t.Helper()
+		if err := tt.Click("新工作树"); err != nil {
+			t.Fatalf("click 新工作树: %v", err)
+		}
+		settleFrames(tt)
+		if !tt.HasText("已修改 · 仅作用于此项目") {
+			t.Fatalf("expected dirty footer text on mobile, got %v", tt.Texts())
+		}
+	}
+
+	expectGuardDialog := func(context string) {
+		t.Helper()
+		settleFrames(tt)
+		if !tt.HasText("放弃未保存的更改？") || !tt.HasText("放弃并离开") {
+			t.Fatalf("%s: expected leave confirmation dialog on mobile, got %v", context, tt.Texts())
+		}
+	}
+
+	cancelGuard := func(context string) {
+		t.Helper()
+		if err := tt.Click("取消"); err != nil {
+			t.Fatalf("%s: click 取消: %v", context, err)
+		}
+		tt.Advance(50 * time.Millisecond)
+		settleFrames(tt)
+		if tt.HasText("放弃未保存的更改？") {
+			t.Fatalf("%s: expected confirmation dialog closed after 取消", context)
+		}
+		if !app.mobileSettings.Peek() || app.mobileSettingsSection.Peek() != settingsSecWorktrees {
+			t.Fatalf("%s: expected mobile settings to stay on Worktrees after 取消 (open=%v sec=%d)",
+				context, app.mobileSettings.Peek(), app.mobileSettingsSection.Peek())
+		}
+		if !tt.HasText("已修改 · 仅作用于此项目") {
+			t.Fatalf("%s: expected dirty edits retained on mobile after 取消, got %v", context, tt.Texts())
+		}
+	}
+
+	confirmLeave := func(context string) {
+		t.Helper()
+		if err := tt.Click("放弃并离开"); err != nil {
+			t.Fatalf("%s: click 放弃并离开: %v", context, err)
+		}
+		tt.Advance(450 * time.Millisecond)
+		settleFrames(tt)
+		if tt.HasText("放弃未保存的更改？") {
+			t.Fatalf("%s: expected confirmation dialog closed after 放弃并离开", context)
+		}
+	}
+
+	// 1. Mobile Back button while dirty prompts; Cancel retains edits; Confirm pops to index.
+	openMobileWorktrees()
+	makeDirty()
+	if err := tt.Click(app.strPeek().Back); err != nil {
+		t.Fatalf("click mobile Back: %v", err)
+	}
+	expectGuardDialog("mobile Back button")
+	cancelGuard("mobile Back button")
+
+	if err := tt.Click(app.strPeek().Back); err != nil {
+		t.Fatalf("click mobile Back again: %v", err)
+	}
+	expectGuardDialog("mobile Back confirm")
+	confirmLeave("mobile Back confirm")
+	if !app.mobileSettings.Peek() || app.mobileSettingsSection.Peek() != mobileSettingsIndex {
+		t.Fatalf("expected mobile settings index after Back confirm, got open=%v sec=%d",
+			app.mobileSettings.Peek(), app.mobileSettingsSection.Peek())
+	}
+
+	// 2. Pressing Escape in mobile detail view while dirty prompts; Cancel keeps edits; Confirm pops to index.
+	openMobileWorktrees()
+	makeDirty()
+	tt.Key(0, myui.KeyEscape)
+	expectGuardDialog("mobile Escape")
+	cancelGuard("mobile Escape")
+
+	tt.Key(0, myui.KeyEscape)
+	expectGuardDialog("mobile Escape confirm")
+	confirmLeave("mobile Escape confirm")
+	if !app.mobileSettings.Peek() || app.mobileSettingsSection.Peek() != mobileSettingsIndex {
+		t.Fatalf("expected mobile settings index after Escape confirm, got open=%v sec=%d",
+			app.mobileSettings.Peek(), app.mobileSettingsSection.Peek())
+	}
+
+	// 3. Dismissing mobile settings bottom sheet (tapping backdrop above sheet) while dirty prompts;
+	// Cancel keeps sheet open and dirty edits intact; Confirm closes sheet.
+	openMobileWorktrees()
+	makeDirty()
+	tt.ClickAt(myui.Point{X: 20, Y: 20})
+	expectGuardDialog("mobile sheet backdrop dismiss")
+	if !app.mobileSettings.Peek() || app.mobileSettingsSection.Peek() != settingsSecWorktrees {
+		t.Fatalf("expected mobile sheet still open while guarded (open=%v sec=%d)",
+			app.mobileSettings.Peek(), app.mobileSettingsSection.Peek())
+	}
+	cancelGuard("mobile sheet backdrop dismiss")
+
+	tt.ClickAt(myui.Point{X: 20, Y: 20})
+	expectGuardDialog("mobile sheet backdrop dismiss confirm")
+	confirmLeave("mobile sheet backdrop dismiss confirm")
+	if app.mobileSettings.Peek() {
+		t.Fatal("expected mobile settings sheet closed after confirming backdrop dismiss")
+	}
+
+	// 4. Clean mobile Worktrees allows Back, Escape, and backdrop dismiss directly without dialog.
+	openMobileWorktrees()
+	if err := tt.Click(app.strPeek().Back); err != nil {
+		t.Fatalf("clean mobile Back: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if tt.HasText("放弃未保存的更改？") || app.mobileSettingsSection.Peek() != mobileSettingsIndex {
+		t.Fatalf("expected clean mobile Back without dialog, sec=%d", app.mobileSettingsSection.Peek())
+	}
+
+	openMobileWorktrees()
+	tt.ClickAt(myui.Point{X: 20, Y: 20})
+	tt.Advance(450 * time.Millisecond)
+	settleFrames(tt)
+	if tt.HasText("放弃未保存的更改？") || app.mobileSettings.Peek() {
+		t.Fatalf("expected clean mobile sheet dismiss without dialog, open=%v", app.mobileSettings.Peek())
+	}
+
+	assertNoReactiveViolations(t, tt)
 }

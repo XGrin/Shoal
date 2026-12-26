@@ -409,6 +409,12 @@ func (a *App) mobileSettingsContent() {
 			return
 		}
 		pop := func() {
+			if sec == settingsSecWorktrees && !a.shellApp().worktreeProjectGuard.guardLeave(func() {
+				a.stopShortcutRecording()
+				a.mobileSettingsSection.Set(mobileSettingsIndex)
+			}) {
+				return
+			}
 			a.stopShortcutRecording()
 			a.mobileSettingsSection.Set(mobileSettingsIndex)
 		}
