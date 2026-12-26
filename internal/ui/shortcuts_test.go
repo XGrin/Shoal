@@ -396,6 +396,11 @@ func TestShortcutsBlockedByBlockingModals(t *testing.T) {
 			close: func() { app.remoteAddFormOpen.Set(false) },
 		},
 		{
+			name:  "desktopViewOptions",
+			open:  func() { app.desktopViewOptions.Set(true) },
+			close: func() { app.desktopViewOptions.Set(false) },
+		},
+		{
 			name:  "hostFilterOpen",
 			open:  func() { app.hostFilterOpen.Set(true) },
 			close: func() { app.hostFilterOpen.Set(false) },

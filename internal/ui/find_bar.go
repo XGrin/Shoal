@@ -151,11 +151,12 @@ func (f *transcriptFindUI) matchKind(rowID string) findMatchKind {
 }
 
 // hasBlockingModal reports whether a high-priority modal dialog or popover
-// overlay (confirmations, command palette, host/project forms, host filter) is
-// currently open and must block all global shortcuts.
+// overlay (confirmations, command palette, host/project forms, view options,
+// host filter) is currently open and must block all global shortcuts.
 func (a *App) hasBlockingModal() bool {
 	shell := a.shellApp()
-	return shell.paletteOpen.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" ||
+	return shell.desktopViewOptions.Peek() ||
+		shell.paletteOpen.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" ||
 		shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" ||
 		shell.pendingWebLink.Peek() != (webLinkConfirm{}) || shell.archiveConfirm.Peek() != nil ||
 		shell.deleteConfirm.Peek() != nil || shell.hostFilterOpen.Peek()
