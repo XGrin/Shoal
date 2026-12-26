@@ -1845,3 +1845,248 @@ func TestComposerAtCompletionIgnoresSupersededError(t *testing.T) {
 		t.Fatalf("ErrRequestSuperseded surfaced as bannerErr = %q, want empty", got)
 	}
 }
+
+type mobileOfflineRecoveryClient struct {
+	client.Client
+
+	mu           sync.Mutex
+	hostID       string
+	connState    client.ConnState
+	observedCert string
+
+	reconnectCalls chan string
+	resetCalls     chan string
+}
+
+func (c *mobileOfflineRecoveryClient) setHostState(state client.ConnState, observedCert string) {
+	c.mu.Lock()
+	c.connState = state
+	c.observedCert = observedCert
+	c.mu.Unlock()
+}
+
+func (c *mobileOfflineRecoveryClient) Hosts() []client.Host {
+	hosts := c.Client.Hosts()
+	c.mu.Lock()
+	id, st, cert := c.hostID, c.connState, c.observedCert
+	c.mu.Unlock()
+	for i := range hosts {
+		if hosts[i].ID == id {
+			hosts[i].ConnState = st
+			hosts[i].ObservedCertFingerprint = cert
+		}
+	}
+	return hosts
+}
+
+func (c *mobileOfflineRecoveryClient) ReconnectHost(_ context.Context, hostID string) error {
+	c.reconnectCalls <- hostID
+	return nil
+}
+
+func (c *mobileOfflineRecoveryClient) ResetHostIdentity(hostID string) {
+	c.resetCalls <- hostID
+}
+
+func assertMobileOfflineFooterRow(t *testing.T, tt *myui.Tester, width float32, actionLabel string, expectModelLabel bool) myui.Rect {
+	t.Helper()
+	perm, p := tt.Find("Permission")
+	loc, l := tt.Find("macOS  ›  Shoal  ›  main")
+	act, aOK := tt.Find(actionLabel)
+	model, m := tt.Find("Model")
+	meter, c := tt.Find("上下文窗口")
+	mid := func(r myui.Rect) float32 { return r.Y + r.H/2 }
+	if !p || !l || !aOK || !m || !c {
+		t.Fatalf("width=%v missing footer control: perm=%v(%v) loc=%v(%v) action=%q:%v(%v) model=%v(%v) meter=%v(%v) texts=%v",
+			width, p, perm, l, loc, actionLabel, aOK, act, m, model, c, meter, tt.Texts())
+	}
+	if act.H < 43.5 || act.H > 44.5 {
+		t.Fatalf("width=%v action %q height = %v, want 44 DIP", width, actionLabel, act.H)
+	}
+	if perm.X+perm.W > loc.X+1 || loc.X+loc.W > act.X+1 || act.X+act.W > model.X+1 ||
+		model.X+model.W > meter.X+1 || meter.X+meter.W > width+1 ||
+		math.Abs(float64(mid(perm)-mid(act))) > 1 || math.Abs(float64(mid(loc)-mid(act))) > 1 ||
+		math.Abs(float64(mid(model)-mid(act))) > 1 || math.Abs(float64(mid(meter)-mid(act))) > 1 {
+		t.Fatalf("width=%v footer overlap/wrap/overflow: perm=%v loc=%v act=%v model=%v meter=%v",
+			width, perm, loc, act, model, meter)
+	}
+	if expectModelLabel {
+		if !tt.HasExactText("GLM-5.3-Flash") {
+			t.Fatalf("width=%v expected model label visible, texts=%v", width, tt.Texts())
+		}
+	} else {
+		if model.W > 36 || tt.HasExactText("GLM-5.3-Flash") {
+			t.Fatalf("width=%v expected model collapsed to icon while offline, model=%v texts=%v", width, model, tt.Texts())
+		}
+	}
+	return act
+}
+
+func TestMobileComposerOfflineRecovery(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	hostID := mc.Hosts()[0].ID
+	stub := &mobileOfflineRecoveryClient{
+		Client:         mc,
+		hostID:         hostID,
+		connState:      client.ConnOffline,
+		reconnectCalls: make(chan string, 4),
+		resetCalls:     make(chan string, 4),
+	}
+	a := NewApp(stub, Options{Lang: LangZH})
+	a.model.Set("GLM-5.3-Flash")
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		a.composerView(layoutMobile, false, nil)
+	}, 500, 700)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. ConnOffline: 500 / 390 / 320 DIP layout + click triggers ReconnectHost.
+	for _, width := range []float32{500, 390, 320} {
+		tt.Resize(width, 700)
+		settleFrames(tt)
+		assertMobileOfflineFooterRow(t, tt, width, "重新连接", width >= 420)
+	}
+	if err := tt.Click("重新连接"); err != nil {
+		t.Fatalf("click 重新连接 failed: %v", err)
+	}
+	select {
+	case got := <-stub.reconnectCalls:
+		if got != hostID {
+			t.Fatalf("ReconnectHost hostID = %q, want %q", got, hostID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ReconnectHost on ConnOffline")
+	}
+	settleFrames(tt)
+
+	// 2. ConnAuthFailed: 500 / 390 / 320 DIP layout + click triggers repairHost (ResetHostIdentity + ReconnectHost).
+	stub.setHostState(client.ConnAuthFailed, "")
+	a.refreshDirectory()
+	for _, width := range []float32{500, 390, 320} {
+		tt.Resize(width, 700)
+		settleFrames(tt)
+		assertMobileOfflineFooterRow(t, tt, width, "重新配对", width >= 420)
+	}
+	if err := tt.Click("重新配对"); err != nil {
+		t.Fatalf("click 重新配对 failed: %v", err)
+	}
+	select {
+	case got := <-stub.resetCalls:
+		if got != hostID {
+			t.Fatalf("ResetHostIdentity hostID = %q, want %q", got, hostID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ResetHostIdentity on ConnAuthFailed")
+	}
+	select {
+	case got := <-stub.reconnectCalls:
+		if got != hostID {
+			t.Fatalf("ReconnectHost hostID = %q, want %q", got, hostID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ReconnectHost after ResetHostIdentity")
+	}
+	settleFrames(tt)
+
+	// 3. ConnTLSFailed with observed fingerprint: 500 / 390 / 320 DIP layout + click opens mobile host settings.
+	stub.setHostState(client.ConnTLSFailed, "sha256:"+strings.Repeat("ab", 32))
+	a.refreshDirectory()
+	a.settingsSection.Set(settingsSecAppearance)
+	a.mobileSettings.Set(false)
+	a.settingsOpen.Set(false)
+	for _, width := range []float32{500, 390, 320} {
+		tt.Resize(width, 700)
+		settleFrames(tt)
+		assertMobileOfflineFooterRow(t, tt, width, "核对新证书", width >= 420)
+	}
+	if err := tt.Click("核对新证书"); err != nil {
+		t.Fatalf("click 核对新证书 failed: %v", err)
+	}
+	settleFrames(tt)
+	if !a.mobileSettings.Peek() || a.settingsOpen.Peek() || a.settingsSection.Peek() != settingsSecHosts {
+		t.Fatalf("TLS recovery did not open mobile host settings: mobile=%v desktop=%v section=%d",
+			a.mobileSettings.Peek(), a.settingsOpen.Peek(), a.settingsSection.Peek())
+	}
+
+	// 4. ConnReconnecting: disabled state at 500 / 390 / 320 DIP, clicking must not trigger ReconnectHost.
+	stub.setHostState(client.ConnReconnecting, "")
+	a.refreshDirectory()
+	for _, width := range []float32{500, 390, 320} {
+		tt.Resize(width, 700)
+		settleFrames(tt)
+		act := assertMobileOfflineFooterRow(t, tt, width, "重新连接", width >= 420)
+		if !tt.HasExactText("重连中") {
+			t.Fatalf("width=%v expected 重连中 label while reconnecting, texts=%v", width, tt.Texts())
+		}
+		tt.ClickAt(act.Center())
+		settleFrames(tt)
+	}
+	select {
+	case got := <-stub.reconnectCalls:
+		t.Fatalf("disabled ConnReconnecting button unexpectedly triggered ReconnectHost(%q)", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
+
+func TestMobileDraftRouteShowsOfflineRecoveryAction(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	hostID := mc.Hosts()[0].ID
+	stub := &mobileOfflineRecoveryClient{
+		Client:         mc,
+		hostID:         hostID,
+		connState:      client.ConnOffline,
+		reconnectCalls: make(chan string, 2),
+		resetCalls:     make(chan string, 2),
+	}
+	a := NewApp(stub, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 390, 844)
+	defer tt.Close()
+	settleFrames(tt)
+
+	wsID := mc.Workspaces(hostID)[0].ID
+	a.beginDraft(a.hostByIDPeek(hostID), wsID, true)
+	settleFrames(tt)
+
+	act, ok := tt.Find("重新连接")
+	if !ok {
+		t.Fatalf("/draft route missing offline recovery button: texts=%v", tt.Texts())
+	}
+	if act.H < 43.5 || act.H > 44.5 || act.X+act.W > 390.5 {
+		t.Fatalf("/draft offline button geometry = %+v, want H=44 within 390 DIP", act)
+	}
+	if err := tt.Click("重新连接"); err != nil {
+		t.Fatalf("click 重新连接 on /draft failed: %v", err)
+	}
+	select {
+	case got := <-stub.reconnectCalls:
+		if got != hostID {
+			t.Fatalf("ReconnectHost hostID = %q, want %q", got, hostID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ReconnectHost on mobile /draft")
+	}
+	settleFrames(tt)
+
+	stub.setHostState(client.ConnTLSFailed, "sha256:"+strings.Repeat("cd", 32))
+	a.refreshDirectory()
+	settleFrames(tt)
+	a.settingsSection.Set(settingsSecAppearance)
+	a.mobileSettings.Set(false)
+	if err := tt.Click("核对新证书"); err != nil {
+		t.Fatalf("click 核对新证书 on /draft failed: %v", err)
+	}
+	settleFrames(tt)
+	if !a.mobileSettings.Peek() || a.settingsSection.Peek() != settingsSecHosts {
+		t.Fatalf("/draft TLS recovery did not open mobile host settings: mobile=%v section=%d",
+			a.mobileSettings.Peek(), a.settingsSection.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+}
