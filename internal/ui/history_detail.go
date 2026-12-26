@@ -60,7 +60,7 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 							return p.tr("已复制", "Copied")
 						}
 						return c.ID[:min(7, len(c.ID))]
-					}).Style(s.Font("monospace"), s.FontSize(11), s.Padding(2, 6), s.Radius(rheaRadiusKeycap), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Tooltip(c.ID).Focusable().Role(myui.RoleButton).Label(p.tr("复制提交 SHA", "Copy commit SHA")).OnClick(func() { copyID(c.ID) })
+					}).Style(s.Font("monospace"), s.FontSize(11), s.Padding(2, 6), s.Radius(rheaRadiusKeycap), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).Tooltip(c.ID).Focusable().Role(myui.RoleButton).Label(p.tr("复制提交 SHA", "Copy commit SHA")).OnClick(func() { copyID(c.ID) })
 					if len(c.Parents) > 0 {
 						open := myui.NewSignal(false)
 						label := p.tr(fmt.Sprintf("%d 个父提交", len(c.Parents)), gitPlural(len(c.Parents), "parent", "parents"))

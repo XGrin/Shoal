@@ -54,7 +54,7 @@ func LightTheme() *myui.Theme {
 		Warning:         s.Hex("#b4690e"),
 		Success:         s.Hex("#16a34a"),
 		Selection:       s.RGBA(110, 126, 168, 0.22),
-		Focus:           s.RGBA(161, 161, 161, 0.65),
+		Focus:           s.Hex("#525252"),
 		FocusRingWidth:  2,
 		FocusRingOffset: 1,
 		Scrollbar:       s.RGBA(10, 10, 10, 0.16),
@@ -93,7 +93,7 @@ func DarkTheme() *myui.Theme {
 		Warning:         s.Hex("#f5b942"),
 		Success:         s.Hex("#34d399"),
 		Selection:       s.RGBA(146, 162, 198, 0.28),
-		Focus:           s.RGBA(115, 115, 115, 0.72),
+		Focus:           s.Hex("#a3a3a3"),
 		FocusRingWidth:  2,
 		FocusRingOffset: 1,
 		Scrollbar:       s.RGBA(250, 250, 250, 0.18),
@@ -121,7 +121,8 @@ var (
 	colSurfaceSubtle   = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
 	colComposerBg      = s.LightDark(s.Hex("#ffffff"), s.Hex("#171717"))
 	colComposerEdge    = s.LightDark(s.RGBA(10, 10, 10, 0.11), s.RGBA(255, 255, 255, 0.12))
-	colFocusBorder     = s.LightDark(s.RGBA(10, 10, 10, 0.30), s.RGBA(255, 255, 255, 0.34))
+	colFocusBorder     = s.LightDark(s.RGBA(10, 10, 10, 0.50), s.RGBA(255, 255, 255, 0.42))
+	colControlBorder   = s.LightDark(s.RGBA(10, 10, 10, 0.46), s.RGBA(255, 255, 255, 0.38))
 	colUserBubble      = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262626"))
 	selectionLight     = s.Hex("#e9e9ec")
 	selectionDark      = s.Hex("#262626")
