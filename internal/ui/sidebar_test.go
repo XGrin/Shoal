@@ -5378,3 +5378,287 @@ func TestDesktopViewOptionsVisualScreenshots(t *testing.T) {
 	settleFrames(ttDark)
 	saveShot("desktop_view_options_grouped_dark_en.png", ttDark)
 }
+
+type forkCall struct {
+	hostID      string
+	workspaceID string
+	provider    client.Provider
+	model       string
+	location    client.SessionLocation
+}
+
+type forkRecordingClient struct {
+	client.Client
+	mu      sync.Mutex
+	calls   []forkCall
+	created []client.Session
+}
+
+func (c *forkRecordingClient) CreateSessionAt(ctx context.Context, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation) (client.Session, error) {
+	c.mu.Lock()
+	c.calls = append(c.calls, forkCall{
+		hostID:      hostID,
+		workspaceID: workspaceID,
+		provider:    provider,
+		model:       model,
+		location:    location,
+	})
+	c.mu.Unlock()
+
+	ws := workspaceID
+	if ws == "" {
+		if workspaces := c.Client.Workspaces(hostID); len(workspaces) > 0 {
+			ws = workspaces[0].ID
+		}
+	}
+	sess, err := c.Client.CreateSession(ctx, hostID, ws, provider, model)
+	if err != nil {
+		return client.Session{}, err
+	}
+	c.mu.Lock()
+	c.created = append(c.created, sess)
+	c.mu.Unlock()
+	return sess, nil
+}
+
+func (*forkRecordingClient) Worktrees(context.Context, string, string) ([]client.Worktree, error) {
+	return nil, nil
+}
+
+func (c *forkRecordingClient) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.calls)
+}
+
+func (c *forkRecordingClient) lastCall() (forkCall, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.calls) == 0 {
+		return forkCall{}, false
+	}
+	return c.calls[len(c.calls)-1], true
+}
+
+func (c *forkRecordingClient) lastCreated() (client.Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.created) == 0 {
+		return client.Session{}, false
+	}
+	return c.created[len(c.created)-1], true
+}
+
+func selectIdleTopSession(t *testing.T, a *App, tt *myui.Tester) client.Session {
+	t.Helper()
+	for _, list := range a.sessionsByH.Peek() {
+		for _, sess := range list {
+			if canForkSession(sess) && !sessionIsStreaming(sess) && sess.State == client.SessionIdle {
+				key := sess.Key()
+				a.selectSession(key, false)
+				waitForUI(t, tt, 2*time.Second, "idle session mounted", func() bool {
+					return a.activeKey.Peek() == key
+				})
+				settleFrames(tt)
+				return a.activeSess.Peek()
+			}
+		}
+	}
+	t.Fatal("expected an idle top-level session")
+	return client.Session{}
+}
+
+func TestSessionForkLocationsAndGuards(t *testing.T) {
+	// 1. Client without SessionLocationManager shows an error toast.
+	plain := client.NewMockClient(client.MockOptions{})
+	aPlain := NewApp(plain, Options{Lang: LangZH})
+	ttPlain := newUITester(t, aPlain.View, 1280, 820)
+	defer ttPlain.Close()
+	settleFrames(ttPlain)
+
+	orig := selectIdleTopSession(t, aPlain, ttPlain)
+	aPlain.forkSession(orig, false)
+	settleFrames(ttPlain)
+	if !ttPlain.HasText(sideForkUnavailable[LangZH]) {
+		t.Fatalf("expected unavailable toast %q, texts=%v", sideForkUnavailable[LangZH], ttPlain.Texts())
+	}
+
+	// 2. Client with SessionLocationManager forwards ForkFrom, WorktreePath, and NoProject.
+	fc := &forkRecordingClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(fc, Options{Lang: LangEN})
+	tt := newUITester(t, a.View, 1280, 820)
+	defer tt.Close()
+	settleFrames(tt)
+	idleSess := selectIdleTopSession(t, a, tt)
+
+	// Subagent and side-chat sessions cannot be forked.
+	subSess := idleSess
+	subSess.ParentSessionID = "parent-1"
+	a.forkSession(subSess, false)
+	sideSess := idleSess
+	sideSess.SideParentSessionID = "parent-1"
+	a.forkSession(sideSess, false)
+	// Streaming session cannot be forked and shows warning toast.
+	streamSess := idleSess
+	streamSess.ActiveTurnID = "turn-1"
+	a.forkSession(streamSess, false)
+	settleFrames(tt)
+	if fc.callCount() != 0 {
+		t.Fatalf("expected 0 fork calls for guarded sessions, got %d", fc.callCount())
+	}
+	if !tt.HasText(sideForkStreamingHint[LangEN]) {
+		t.Fatalf("expected streaming hint toast %q, texts=%v", sideForkStreamingHint[LangEN], tt.Texts())
+	}
+
+	// Project session with CWD sets WorktreePath and NoProject=false.
+	projSess := idleSess
+	projSess.WorkspaceID = "ws-1"
+	projSess.CWD = "/tmp/repo-worktree"
+	a.forkSession(projSess, false)
+	waitForUI(t, tt, 2*time.Second, "project session forked", func() bool {
+		created, ok := fc.lastCreated()
+		return ok && a.activeKey.Peek() == created.Key()
+	})
+	settleFrames(tt)
+	call, ok := fc.lastCall()
+	if !ok {
+		t.Fatal("expected recorded fork call")
+	}
+	if call.location.ForkFrom != projSess.ID || call.location.NoProject || call.location.WorktreePath != "/tmp/repo-worktree" {
+		t.Fatalf("unexpected project fork location: %+v", call.location)
+	}
+
+	// No-project session sets NoProject=true and empty WorktreePath.
+	noProjSess := a.activeSess.Peek()
+	noProjSess.WorkspaceID = ""
+	noProjSess.CWD = "/tmp/scratch-chat"
+	a.forkSession(noProjSess, false)
+	waitForUI(t, tt, 2*time.Second, "no-project session forked", func() bool {
+		return fc.callCount() == 2
+	})
+	settleFrames(tt)
+	call2, ok := fc.lastCall()
+	if !ok {
+		t.Fatal("expected second recorded fork call")
+	}
+	if call2.location.ForkFrom != noProjSess.ID || !call2.location.NoProject || call2.location.WorktreePath != "" {
+		t.Fatalf("unexpected no-project fork location: %+v", call2.location)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarMenuAndPaletteForkSession(t *testing.T) {
+	fc := &forkRecordingClient{Client: client.NewMockClient(client.MockOptions{})}
+	a := NewApp(fc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	orig := selectIdleTopSession(t, a, tt)
+
+	// Sidebar sessionActions includes enabled Fork session with icGitBranch for idle top-level session.
+	findAction := func(actions []pickerAction, label string) (pickerAction, bool) {
+		for _, act := range actions {
+			if act.label == label {
+				return act, true
+			}
+		}
+		return pickerAction{}, false
+	}
+
+	idleActions := a.sessionActions(orig, false, false, LangZH)
+	forkAct, ok := findAction(idleActions, sideForkSession[LangZH])
+	if !ok {
+		t.Fatalf("expected %q in sidebar sessionActions", sideForkSession[LangZH])
+	}
+	if forkAct.icon != icGitBranch || forkAct.disabled {
+		t.Fatalf("unexpected fork action state: iconMatch=%v disabled=%v", forkAct.icon == icGitBranch, forkAct.disabled)
+	}
+
+	// Busy or streaming session disables the sidebar fork action.
+	busyAct, ok := findAction(a.sessionActions(orig, true, false, LangZH), sideForkSession[LangZH])
+	if !ok || !busyAct.disabled {
+		t.Fatalf("expected fork action disabled when busy: ok=%v disabled=%v", ok, busyAct.disabled)
+	}
+	streaming := orig
+	streaming.ActiveTurnID = "turn-live"
+	streamAct, ok := findAction(a.sessionActions(streaming, false, false, LangZH), sideForkSession[LangZH])
+	if !ok || !streamAct.disabled {
+		t.Fatalf("expected fork action disabled when streaming: ok=%v disabled=%v", ok, streamAct.disabled)
+	}
+
+	// Subagent and side-chat sessions omit the fork action.
+	sub := orig
+	sub.ParentSessionID = "parent-x"
+	if _, ok := findAction(a.sessionActions(sub, false, false, LangZH), sideForkSession[LangZH]); ok {
+		t.Fatal("subagent session should not expose fork action")
+	}
+	side := orig
+	side.SideParentSessionID = "parent-x"
+	if _, ok := findAction(a.sessionActions(side, false, false, LangZH), sideForkSession[LangZH]); ok {
+		t.Fatal("side chat session should not expose fork action")
+	}
+
+	// Trigger fork from sidebar action.
+	forkAct.run()
+	waitForUI(t, tt, 2*time.Second, "sidebar fork completed", func() bool {
+		created, ok := fc.lastCreated()
+		return ok && a.activeKey.Peek() == created.Key()
+	})
+	settleFrames(tt)
+	if call, ok := fc.lastCall(); !ok || call.location.ForkFrom != orig.ID {
+		t.Fatalf("expected sidebar fork from %q, got %+v", orig.ID, call)
+	}
+
+	// Command palette includes Fork session for an active idle top-level session.
+	current := a.activeSess.Peek()
+	cmds, _, _, _ := a.buildPaletteLists("", a.strPeek(), LangZH, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), true, false)
+	var palFork *paletteItem
+	for i := range cmds {
+		if cmds[i].title == sideForkSession[LangZH] {
+			palFork = &cmds[i]
+			break
+		}
+	}
+	if palFork == nil {
+		t.Fatalf("expected %q in palette commands", sideForkSession[LangZH])
+	}
+	a.paletteOpen.Set(true)
+	settleFrames(tt)
+	palFork.run()
+	waitForUI(t, tt, 2*time.Second, "palette fork completed", func() bool {
+		return fc.callCount() == 2 && !a.paletteOpen.Peek()
+	})
+	settleFrames(tt)
+	if call, ok := fc.lastCall(); !ok || call.location.ForkFrom != current.ID {
+		t.Fatalf("expected palette fork from %q, got %+v", current.ID, call)
+	}
+
+	// Command palette omits Fork session when active session is streaming, a subagent, or a draft.
+	for name, sess := range map[string]client.Session{
+		"streaming": {HostID: current.HostID, ID: current.ID, ActiveTurnID: "turn-1"},
+		"subagent":  {HostID: current.HostID, ID: "child-1", ParentSessionID: current.ID},
+		"draft":     {},
+	} {
+		a.activeSess.Set(sess)
+		cmds, _, _, _ := a.buildPaletteLists("", a.strPeek(), LangZH, a.appPrefs.Peek(), a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), true, false)
+		for _, cmd := range cmds {
+			if cmd.title == sideForkSession[LangZH] {
+				t.Fatalf("palette should omit fork command for %s session", name)
+			}
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}

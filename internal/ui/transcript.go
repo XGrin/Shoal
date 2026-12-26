@@ -1964,6 +1964,28 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 						})
 					})
 				})
+				if !alignEnd {
+					myui.Show(func() bool {
+						sess := a.activeSess.Get()
+						return canForkSession(sess) && !sessionIsStreaming(sess)
+					}, func() {
+						btn := myui.ButtonBase().
+							Label(func() string { return sideForkSession[a.lang.Get()] }).
+							Tooltip(func() string { return sideForkSession[a.lang.Get()] }).
+							OnClick(func() { a.forkSession(a.activeSess.Peek(), false) }).
+							Style(
+								s.Width(24), s.Height(24), s.Radius(rheaRadiusKeycap+2),
+								s.Align(s.Center), s.Justify(s.Center),
+								s.Background(s.Transparent),
+								s.Hover(s.Background(colRowHover)),
+								s.Pressed(s.Background(colBarPressed)),
+								s.Cursor(s.CursorPointer), s.NoShrink(true),
+							)
+						btn.Children(func() {
+							glyph(icGitBranch, 14, colTextSecondary)
+						})
+					})
+				}
 			})
 		})
 	})

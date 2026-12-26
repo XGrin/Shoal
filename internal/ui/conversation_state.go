@@ -599,6 +599,55 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 	}
 }
 
+func canForkSession(sess client.Session) bool {
+	return sess.ID != "" && sess.HostID != "" && sess.ParentSessionID == "" && sess.SideParentSessionID == ""
+}
+
+func sessionIsStreaming(sess client.Session) bool {
+	return sess.ActiveTurnID != "" || sess.State == client.SessionRunning
+}
+
+// forkSession creates a new session forked from a top-level session's completed messages,
+// refreshes the catalog, and reveals/opens the newly forked session.
+func (a *App) forkSession(sess client.Session, pushMobile bool) {
+	if !canForkSession(sess) {
+		return
+	}
+	if sessionIsStreaming(sess) {
+		a.notifyToast(sideForkStreamingHint[a.lang.Peek()], "warning")
+		return
+	}
+	manager, ok := a.client.(client.SessionLocationManager)
+	if !ok {
+		a.notifyToast(sideForkUnavailable[a.lang.Peek()], "error")
+		return
+	}
+	loc := client.SessionLocation{
+		ForkFrom:  sess.ID,
+		NoProject: sess.WorkspaceID == "",
+	}
+	if sess.WorkspaceID != "" && sess.CWD != "" {
+		loc.WorktreePath = sess.CWD
+	}
+	shell := a.shellApp()
+	a.runAsync(func() func() {
+		created, err := manager.CreateSessionAt(context.Background(), sess.HostID, sess.WorkspaceID, sess.Provider, sess.Model, loc)
+		return func() {
+			if err != nil {
+				a.setClientErr(err)
+				return
+			}
+			shell.refreshDirectory()
+			if a.lane != nil && a.lane.splitPane != nil {
+				a.lane.splitPane.switchSession(created.Key())
+				shell.revealSessionInSidebar(created.Key())
+				return
+			}
+			shell.openAndRevealSession(created.Key(), pushMobile)
+		}
+	})
+}
+
 // createSession enters the new-session draft targeted at (hostID, workspaceID) without
 // persisting an empty session to SQLite until the user actually sends a message. A given
 // workspace targets that project; without one the host's kept draft returns to its own

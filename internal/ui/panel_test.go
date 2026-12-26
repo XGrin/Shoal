@@ -1993,3 +1993,215 @@ func TestGitQuietActionPillsDisabledWhileBusy(t *testing.T) {
 		t.Errorf("unexpected untracked signal reads: %v", u)
 	}
 }
+
+type forkPanelClient struct {
+	*panelTester
+	mu      sync.Mutex
+	calls   []forkCall
+	created []client.Session
+}
+
+func (c *forkPanelClient) CreateSessionAt(ctx context.Context, hostID, workspaceID string, provider client.Provider, model string, location client.SessionLocation) (client.Session, error) {
+	c.mu.Lock()
+	c.calls = append(c.calls, forkCall{
+		hostID:      hostID,
+		workspaceID: workspaceID,
+		provider:    provider,
+		model:       model,
+		location:    location,
+	})
+	c.mu.Unlock()
+	sess, err := c.panelTester.CreateSessionAt(ctx, hostID, workspaceID, provider, model, location)
+	if err != nil {
+		return client.Session{}, err
+	}
+	c.mu.Lock()
+	c.created = append(c.created, sess)
+	c.mu.Unlock()
+	return sess, nil
+}
+
+func (c *forkPanelClient) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.calls)
+}
+
+func (c *forkPanelClient) lastCall() (forkCall, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.calls) == 0 {
+		return forkCall{}, false
+	}
+	return c.calls[len(c.calls)-1], true
+}
+
+func (c *forkPanelClient) lastCreated() (client.Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.created) == 0 {
+		return client.Session{}, false
+	}
+	return c.created[len(c.created)-1], true
+}
+
+func TestForkSessionTitleBarReplyButtonAndPanelHome(t *testing.T) {
+	fc := &forkPanelClient{panelTester: newPanelTester(client.NewMockClient(client.MockOptions{}))}
+	a := NewApp(fc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	origSess := selectIdleTopSession(t, a, tt)
+	origKey := origSess.Key()
+
+	// 1. Desktop title bar exposes an enabled Fork session icon button beside the title.
+	info, ok := tt.AccessNamed(sideForkSession[LangZH])
+	if !ok || info.Disabled {
+		t.Fatalf("expected enabled title bar fork button %q, ok=%v disabled=%v", sideForkSession[LangZH], ok, info.Disabled)
+	}
+	if err := tt.Click(sideForkSession[LangZH]); err != nil {
+		t.Fatalf("click title bar fork button failed: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "title bar fork opened new session", func() bool {
+		created, ok := fc.lastCreated()
+		return ok && a.activeKey.Peek() == created.Key()
+	})
+	settleFrames(tt)
+	if call, ok := fc.lastCall(); !ok || call.location.ForkFrom != origKey.SessionID {
+		t.Fatalf("expected title bar fork from %q, got %+v", origKey.SessionID, call)
+	}
+
+	// 2. While streaming, title bar fork button is disabled and ignores clicks.
+	streaming := a.activeSess.Peek()
+	streaming.ActiveTurnID = "turn-streaming"
+	a.activeSess.Set(streaming)
+	settleFrames(tt)
+	info, ok = tt.AccessNamed(sideForkSession[LangZH])
+	if !ok || !info.Disabled {
+		t.Fatalf("expected disabled title bar fork button while streaming: ok=%v disabled=%v", ok, info.Disabled)
+	}
+	_ = tt.Click(sideForkSession[LangZH])
+	settleFrames(tt)
+	if fc.callCount() != 1 {
+		t.Fatalf("expected disabled title bar fork button to not trigger fork, calls=%d", fc.callCount())
+	}
+
+	// 3. Subagent sessions hide the title bar fork button.
+	sub := streaming
+	sub.ActiveTurnID = ""
+	sub.ParentSessionID = origKey.SessionID
+	a.activeSess.Set(sub)
+	settleFrames(tt)
+	if _, ok := tt.Find(sideForkSession[LangZH]); ok {
+		t.Fatal("expected title bar fork button hidden for subagent session")
+	}
+
+	// 4. Panel home still does not include the removed "分叉对话" entry.
+	a.selectSession(origKey, false)
+	waitForUI(t, tt, 2*time.Second, "orig session remounted", func() bool {
+		return a.activeKey.Peek() == origKey
+	})
+	settleFrames(tt)
+	if err := tt.Click("右侧边栏"); err != nil {
+		t.Fatalf("open right panel failed: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "panel home opened", func() bool {
+		return tt.HasText("侧边对话")
+	})
+	settlePanelAnim(tt)
+	if tt.HasText("分叉对话") {
+		t.Fatal("Fork chat entry should remain removed from panel home")
+	}
+
+	// 5. Completed assistant reply shows the fork button next to Copy message (mobile always-visible strip, no desktop title bar).
+	fcMob := &forkRecordingClient{Client: client.NewMockClient(client.MockOptions{})}
+	aMob := NewApp(fcMob, Options{Lang: LangEN})
+	ttMob := newUITester(t, aMob.View, 420, 840)
+	defer ttMob.Close()
+	settleFrames(ttMob)
+
+	var mobSess client.Session
+	for _, list := range aMob.sessionsByH.Peek() {
+		for _, sess := range list {
+			if canForkSession(sess) && !sessionIsStreaming(sess) && sess.State == client.SessionIdle {
+				key := sess.Key()
+				aMob.selectSession(key, true)
+				waitForUI(t, ttMob, 2*time.Second, "mobile idle session mounted", func() bool {
+					return aMob.activeKey.Peek() == key
+				})
+				ttMob.Advance(300 * time.Millisecond)
+				settleFrames(ttMob)
+				mobSess = aMob.activeSess.Peek()
+				break
+			}
+		}
+		if mobSess.ID != "" {
+			break
+		}
+	}
+	if mobSess.ID == "" {
+		t.Fatal("expected an idle session on mobile")
+	}
+	assistantRow := newTranscriptRow(client.Item{
+		ID:        "asst-fork-1",
+		Kind:      client.ItemAssistantMessage,
+		Markdown:  "Completed assistant reply ready to fork.",
+		CreatedAt: time.Now(),
+	})
+	assistantRow.done.Set(true)
+	aMob.rowByID = map[string]*transcriptRow{assistantRow.id: assistantRow}
+	aMob.setTranscriptRows([]*transcriptRow{assistantRow})
+	settleFrames(ttMob)
+
+	copyRect, hasCopy := ttMob.Find(aMob.strPeek().CopyMessage)
+	forkRect, hasFork := ttMob.Find(sideForkSession[LangEN])
+	if !hasCopy || !hasFork {
+		t.Fatalf("expected both copy (%v) and fork (%v) buttons on completed assistant reply; texts=%v", hasCopy, hasFork, ttMob.Texts())
+	}
+	if dy := forkRect.Y - copyRect.Y; dy < -2 || dy > 2 {
+		t.Fatalf("assistant reply fork button not aligned with copy button: copy=%+v fork=%+v", copyRect, forkRect)
+	}
+	if err := ttMob.Click(sideForkSession[LangEN]); err != nil {
+		t.Fatalf("click assistant reply fork button failed: %v", err)
+	}
+	waitForUI(t, ttMob, 2*time.Second, "assistant reply fork completed", func() bool {
+		created, ok := fcMob.lastCreated()
+		return ok && aMob.activeKey.Peek() == created.Key()
+	})
+	settleFrames(ttMob)
+	if call, ok := fcMob.lastCall(); !ok || call.location.ForkFrom != mobSess.ID {
+		t.Fatalf("expected assistant reply fork from %q, got %+v", mobSess.ID, call)
+	}
+
+	// User messages alone do not render the reply fork button.
+	userRow := newTranscriptRow(client.Item{
+		ID:        "user-only-1",
+		Kind:      client.ItemUserMessage,
+		Markdown:  "User prompt only",
+		CreatedAt: time.Now(),
+	})
+	userRow.done.Set(true)
+	aMob.rowByID = map[string]*transcriptRow{userRow.id: userRow}
+	aMob.setTranscriptRows([]*transcriptRow{userRow})
+	settleFrames(ttMob)
+	if _, ok := ttMob.Find(aMob.strPeek().CopyMessage); !ok {
+		t.Fatal("expected copy button on completed user message")
+	}
+	if _, ok := ttMob.Find(sideForkSession[LangEN]); ok {
+		t.Fatal("user message action strip should not render fork button")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads (desktop): %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes (desktop): %v", w)
+	}
+	if u := ttMob.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads (tablet): %v", u)
+	}
+	if w := ttMob.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes (tablet): %v", w)
+	}
+}
