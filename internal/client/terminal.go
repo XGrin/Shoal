@@ -345,6 +345,12 @@ func (c *EngineClient) OpenTerminal(ctx context.Context, hostID, sessionID, cwd 
 			return nil, ErrHostOffline
 		}
 	}
+	if ctx.Err() != nil {
+		if registered != nil {
+			go func() { _ = registered.Close() }()
+		}
+		return nil, ctx.Err()
+	}
 	if r.err != nil {
 		return nil, mapRPCError(r.err)
 	}
