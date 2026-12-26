@@ -197,19 +197,19 @@ func (a *App) View() {
 		// Desktop split-pane shortcuts: split right, split below,
 		// close focused pane when >1 pane open, Cmd+1..Cmd+9 (focus pane by index).
 		a.bindShortcut(shortcutSplitRight, func() {
-			if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
+			if modeMemo.Peek() != layoutDesktop {
 				return
 			}
 			a.splitFocusedPane(client.SplitRow)
 		})
 		a.bindShortcut(shortcutSplitBelow, func() {
-			if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
+			if modeMemo.Peek() != layoutDesktop {
 				return
 			}
 			a.splitFocusedPane(client.SplitCol)
 		})
 		a.bindShortcut(shortcutCloseSplitPane, func() {
-			if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
+			if modeMemo.Peek() != layoutDesktop {
 				return
 			}
 			a.closeFocusedSplitPane()
@@ -221,7 +221,7 @@ func (a *App) View() {
 		} {
 			paneIdx := idx + 1
 			myui.Shortcut(myui.Cmd, k, func() {
-				if modeMemo.Peek() != layoutDesktop || a.hasBlockingOverlay() {
+				if modeMemo.Peek() != layoutDesktop || a.shortcutBlockedByOverlay(shortcutBlockAllOverlays) {
 					return
 				}
 				a.focusSplitPaneByIndex(paneIdx)
@@ -290,7 +290,12 @@ func (a *App) View() {
 	a.hostDialogs()
 	a.projectIconDialog()
 
-	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, func(myui.Element) { a.inspectorView() })
+	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, func(myui.Element) {
+		a.bindShortcut(shortcutSaveFile, func() {
+			a.saveActiveWorkspaceFile()
+		})
+		a.inspectorView()
+	})
 	pickerSheetWithDismiss(a.mobileSettings, a.strPeek().Settings, sheetList, func() bool {
 		if !a.isInWorktreeSettings() {
 			return true
@@ -299,6 +304,9 @@ func (a *App) View() {
 			a.leaveSettings()
 		})
 	}, func(panel myui.Element) {
+		a.bindShortcut(shortcutSettings, func() {
+			a.leaveSettings()
+		})
 		panel.Style(s.Padding(4, 4, 20, 4))
 		a.mobileSettingsContent()
 	})

@@ -173,20 +173,30 @@ func (f *transcriptFindUI) matchKind(rowID string) findMatchKind {
 	return findMatchNone
 }
 
-func (a *App) hasBlockingOverlay() bool {
+// hasBlockingModal reports whether a high-priority modal dialog or popover
+// overlay (confirmations, command palette, host/project forms, view options,
+// host filter) is currently open and must block all global shortcuts.
+func (a *App) hasBlockingModal() bool {
 	shell := a.shellApp()
-	return shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileInspector.Peek() ||
-		shell.desktopViewOptions.Peek() ||
+	return shell.desktopViewOptions.Peek() ||
 		shell.paletteOpen.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" ||
 		shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" ||
 		shell.pendingWebLink.Peek() != (webLinkConfirm{}) || shell.archiveConfirm.Peek() != nil ||
-		shell.deleteConfirm.Peek() != nil || shell.hostFilterOpen.Peek()
+		shell.deleteConfirm.Peek() != nil || shell.hostFilterOpen.Peek() ||
+		(shell.worktreeProjectGuard != nil && shell.worktreeProjectGuard.pendingSwitch.Peek() != (worktreeProjectPendingSwitch{}))
+}
+
+func (a *App) hasSettingsOverlay() bool {
+	shell := a.shellApp()
+	return shell.settingsOpen.Peek() || shell.mobileSettings.Peek()
+}
+
+func (a *App) hasBlockingOverlay() bool {
+	shell := a.shellApp()
+	return shell.hasBlockingModal() || shell.hasSettingsOverlay() || shell.mobileInspector.Peek()
 }
 
 func (a *App) handleFindShortcut() {
-	if a.hasBlockingOverlay() {
-		return
-	}
 	target := a.focusedConversationPeek()
 	if a.inspectorOpen.Peek() {
 		if a.inspectorExpanded.Peek() {

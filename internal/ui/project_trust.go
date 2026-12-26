@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -133,7 +134,10 @@ func (a *App) askProjectTrust(hostID string, params protocol.ProjectTrustCheckPa
 				return
 			}
 			if err != nil {
-				a.setClientErr(fmt.Errorf("%s: %w", trustCheckFailed[a.lang.Peek()], err))
+				slog.Warn("check project trust failed", "host", hostID, "error", err)
+				msg := trustCheckFailed[a.lang.Peek()] + ": " + formatClientErr(a.strPeek(), err)
+				a.bannerErr.Set(msg)
+				a.notifyToast(msg, "error")
 				return
 			}
 			if st.Required {
@@ -226,7 +230,8 @@ func (a *App) resolveProjectTrust(ask projectTrustAsk, trust bool) {
 		_, err := a.client.SetWorkspacePiTrust(ctx, ask.HostID, ask.WorkspaceID, decision)
 		a.postUI(func() {
 			if err != nil {
-				a.notifyToast(trustSaveFailed[a.lang.Peek()]+": "+err.Error(), "error")
+				slog.Warn("save project trust failed", "host", ask.HostID, "workspace", ask.WorkspaceID, "error", err)
+				a.notifyToast(trustSaveFailed[a.lang.Peek()]+": "+formatClientErr(a.strPeek(), err), "error")
 				return
 			}
 			a.projectTrustAsk.Set(projectTrustAsk{})
@@ -240,7 +245,10 @@ func (a *App) setProjectTrust(hostID, workspaceID string, trust protocol.Project
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if _, err := a.client.SetWorkspacePiTrust(ctx, hostID, workspaceID, trust); err != nil {
-			a.postUI(func() { a.notifyToast(trustSaveFailed[a.lang.Peek()]+": "+err.Error(), "error") })
+			slog.Warn("save project trust failed", "host", hostID, "workspace", workspaceID, "error", err)
+			a.postUI(func() {
+				a.notifyToast(trustSaveFailed[a.lang.Peek()]+": "+formatClientErr(a.strPeek(), err), "error")
+			})
 		}
 	}()
 }

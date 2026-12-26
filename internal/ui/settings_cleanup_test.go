@@ -101,7 +101,7 @@ func TestSettingsCleanupSection(t *testing.T) {
 		t.Fatalf("click increase days during failure: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "save failure notice", func() bool {
-		return tt.HasText("无法保存清理设置: temporary save error")
+		return tt.HasText("无法保存清理设置: " + copyZH.ErrUnexpected)
 	})
 	settleFrames(tt)
 	if !tt.HasText("8 天") {
@@ -172,9 +172,9 @@ func TestSettingsCleanupLoadRetryAndOfflineHost(t *testing.T) {
 	if err := tt.Click("重试"); err != nil {
 		t.Fatalf("click retry: %v", err)
 	}
-	waitForUI(t, tt, 2*time.Second, "retry button cleared", func() bool { return !tt.HasText("重试") })
+	waitForUI(t, tt, 2*time.Second, "retry button cleared", func() bool { return !tt.HasExactText("重试") })
 	settleFrames(tt)
-	if tt.HasText("重试") {
+	if tt.HasExactText("重试") {
 		t.Fatalf("expected retry button cleared after recovery, got %v", tt.Texts())
 	}
 
@@ -184,7 +184,7 @@ func TestSettingsCleanupLoadRetryAndOfflineHost(t *testing.T) {
 	}
 	app.hosts.Set(hosts)
 	settleFrames(tt)
-	if tt.HasText("重试") {
+	if tt.HasExactText("重试") {
 		t.Fatal("offline host requested cleanup settings")
 	}
 }

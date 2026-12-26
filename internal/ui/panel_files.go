@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -789,13 +790,6 @@ func (p *workspacePanel) refreshGitAfterFileSave() {
 	}
 }
 
-func saveShortcutLabel() string {
-	if myui.Cmd == myui.Super {
-		return "⌘S"
-	}
-	return "Ctrl+S"
-}
-
 type fileEditorBodyKey struct {
 	path    string
 	loading bool
@@ -1505,7 +1499,10 @@ func (p *workspacePanel) renderFileSubToolbar(
 		}
 		loadFileTab(tab, tab.position.Peek())
 	})
-	saveTip := p.tr("保存 ("+saveShortcutLabel()+")", "Save ("+saveShortcutLabel()+")")
+	saveTip := func() string {
+		keycaps := p.effectiveShortcutKeycaps(shortcutSaveFile)
+		return p.tr("保存 ("+keycaps+")", "Save ("+keycaps+")")
+	}
 
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
@@ -1683,7 +1680,8 @@ func (p *workspacePanel) fileOpenMenu(file string) {
 				{label: showInFileManagerLabel(p.panelTarget.lang), icon: icFolder, run: func() { p.revealPath(abs) }},
 				{label: p.tr("用默认应用打开", "Open with default app"), icon: icExternal, run: func() {
 					if err := p.openPath(abs); err != nil {
-						p.notifyToast(p.tr("无法打开文件", "Couldn't open the file")+": "+err.Error(), "error")
+						slog.Warn("open file with default app failed", "file", file, "error", err)
+						p.notifyToast(formatOpenPathErr(stringsFor(p.panelTarget.lang), err), "error")
 					}
 				}},
 			})

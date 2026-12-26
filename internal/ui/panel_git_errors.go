@@ -186,29 +186,13 @@ func classifyGitError(err error, lang Lang) gitFriendlyError {
 		}
 
 	default:
-		summary := raw
-		if i := strings.IndexByte(summary, '\n'); i >= 0 {
-			summary = strings.TrimSpace(summary[:i])
-		}
-		if summary == "" {
-			summary = tr("请检查仓库状态后重试。", "Check repository state and try again.")
-		}
 		return gitFriendlyError{
 			kind:   gitErrOther,
 			title:  tr("操作失败", "Operation failed"),
-			detail: summary,
+			detail: tr("操作未能完成，请检查仓库状态后重试。", "The operation could not be completed. Check repository state and try again."),
 			raw:    raw,
 		}
 	}
-}
-
-func containsAny(s string, patterns ...string) bool {
-	for _, p := range patterns {
-		if strings.Contains(s, p) {
-			return true
-		}
-	}
-	return false
 }
 
 type gitErrorCardActions struct {
