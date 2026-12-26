@@ -176,6 +176,7 @@ func (f *transcriptFindUI) matchKind(rowID string) findMatchKind {
 func (a *App) hasBlockingOverlay() bool {
 	shell := a.shellApp()
 	return shell.settingsOpen.Peek() || shell.mobileSettings.Peek() || shell.mobileInspector.Peek() ||
+		shell.desktopViewOptions.Peek() ||
 		shell.paletteOpen.Peek() || shell.remoteAddFormOpen.Peek() || shell.renamingHostID.Peek() != "" ||
 		shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" ||
 		shell.pendingWebLink.Peek() != (webLinkConfirm{}) || shell.archiveConfirm.Peek() != nil ||

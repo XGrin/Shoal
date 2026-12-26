@@ -1170,6 +1170,59 @@ func hostDeviceIcon(kind client.HostKind) *myui.SVG {
 // mobileHomeView renders Shoal's Rhea mobile home list with floating action capsule.
 func (a *App) mobileHomeView() {
 	showActions := a.actionSheet(myui.NewSignal(false))
+	renamer, canRename := a.client.(sessionRenamer)
+	renameOpen := myui.NewSignal(false)
+	renameTarget := myui.NewSignal(client.SessionKey{})
+	renameOriginal := myui.NewSignal("")
+	if canRename {
+		myui.DynamicOn(a.lang.Get, func(lang Lang) {
+			cp := stringsFor(lang)
+			pickerSheet(renameOpen, cp.RenameHost, sheetActions, func(panel myui.Element) {
+				panel.Style(s.Padding(4, 4, 8, 4), s.Gap(14))
+				commitRename := func() {
+					// MyGo keeps the closing sheet mounted for its exit animation.
+					if !renameOpen.Peek() {
+						return
+					}
+					key := renameTarget.Peek()
+					value := strings.TrimSpace(a.sessionRenameDraft.Peek())
+					if key.SessionID == "" || value == "" {
+						return
+					}
+					orig := strings.TrimSpace(renameOriginal.Peek())
+					renameOpen.Set(false)
+					if value == orig {
+						return
+					}
+					a.renameSession(renamer, key, value)
+				}
+				cancelRename := func() {
+					if !renameOpen.Peek() {
+						return
+					}
+					renameOpen.Set(false)
+				}
+				myui.Text(cp.RenameHost).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+				field := myui.TextInput(a.sessionRenameDraft).
+					Placeholder(cp.FieldName).
+					OnSubmit(commitRename).
+					OnTextKey(func(k myui.TextKey) bool {
+						if k.Key != myui.KeyEscape {
+							return false
+						}
+						cancelRename()
+						return true
+					})
+				field.Label(cp.FieldName).AutoFocus().Style(s.Width(s.Fill), formField(), s.Height(mobileTouchTarget))
+				myui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
+					sizedActionBtn(cp.Cancel, mobileTouchTarget, false, cancelRename)
+					sizedActionBtn(cp.Save, mobileTouchTarget, true, commitRename).Disabled(func() bool {
+						return strings.TrimSpace(a.sessionRenameDraft.Get()) == ""
+					})
+				})
+			})
+		})
+	}
 	groupedSurface := myui.NewMemo(func() bool {
 		p := a.sidebarPrefs.Get()
 		return !p.Recent && (!p.SkipProject || !p.HideDevice)
@@ -1181,7 +1234,7 @@ func (a *App) mobileHomeView() {
 	).Children(func() {
 		// Unified header strip (all hosts' sessions shown together; host management in Settings)
 		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 			s.Padding(10, 14, 9, 14), s.NoShrink(true),
 			s.Background(colCanvasBg),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
@@ -1193,19 +1246,19 @@ func (a *App) mobileHomeView() {
 
 			// Right grouped action pill: [ search | view options | + | settings ]
 			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-				s.Height(34), s.Padding(0, 4), s.Radius(17), s.NoShrink(true),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+				s.Height(mobileTouchTarget), s.Padding(0, 4), s.Radius(mobileTouchTarget/2), s.NoShrink(true),
 				s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 				s.Shadow(colTabShadow),
 			).Children(func() {
-				iconBtn(icSearch, func() string { return a.str().Search }, a.openSearchPalette)
-				iconBtn(icPalette, func() string { return sideSidebarViewOptions[a.lang.Get()] }, func() {
+				mobileIconBtn(icSearch, func() string { return a.str().Search }, a.openSearchPalette)
+				mobileIconBtn(icPalette, func() string { return sideSidebarViewOptions[a.lang.Get()] }, func() {
 					a.mobileViewOptions.Set(true)
 				}).Style(s.When(a.mobileViewOptions.Get, s.Background(colRowSelected)))
-				iconBtn(icPlus, func() string { return a.str().NewSession }, func() {
+				mobileIconBtn(icPlus, func() string { return a.str().NewSession }, func() {
 					a.createSession("", "", true)
 				})
-				iconBtn(icSettings, func() string { return a.str().Settings }, func() {
+				mobileIconBtn(icSettings, func() string { return a.str().Settings }, func() {
 					a.visitSettingsForMode(mobileSettingsIndex, true)
 				})
 			})
@@ -1341,85 +1394,103 @@ func (a *App) mobileHomeView() {
 								}
 							}
 							actions := func() []pickerAction {
+								var out []pickerAction
+								if canRename {
+									out = append(out, pickerAction{
+										label: cp.RenameHost,
+										icon:  icPencil,
+										run: func() {
+											a.sessionRenameDraft.Set(sess.Title)
+											renameTarget.Set(sess.Key())
+											renameOriginal.Set(sess.Title)
+											renameOpen.Set(true)
+										},
+									})
+								}
 								if id == "sleep" {
-									return []pickerAction{
-										{label: sideWake[lang], run: func() { a.snooze(sess.Key(), time.Time{}) }},
+									return append(out,
+										pickerAction{label: sideWake[lang], run: func() { a.snooze(sess.Key(), time.Time{}) }},
 										a.sessionReadAction(sess, lang),
-									}
+									)
 								}
 								busy := sidebarBusy(sess, activeSubs) || a.sessionStoppingPeek(sess.Key())
-								return append(a.sessionActions(sess, busy, sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang),
-									pickerAction{}, a.sessionDeleteAction(sess, lang))
+								out = append(out, a.sessionActions(sess, busy, sidebarNeedsUser(sess, v.needsApproval[sess.Key()]), lang)...)
+								return append(out, pickerAction{}, a.sessionDeleteAction(sess, lang))
 							}
 							rowAttrs := []s.Attr{
-								s.Width(s.Fill),
+								s.Grow(1), s.MinWidth(0),
 								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer),
 							}
+							outerPad := s.Padding(0, 4, 0, 0)
 							if mode == mobileRowFull {
-								rowAttrs = append(rowAttrs, s.Padding(11, 10), s.Gap(4), s.Radius(rheaRadiusControl))
+								rowAttrs = append(rowAttrs, s.Padding(11, 4, 11, 10), s.Gap(4), s.Radius(rheaRadiusControl))
+								outerPad = s.Padding(0, 2, 0, 0)
 							} else {
-								rowAttrs = append(rowAttrs, s.Padding(11, 14), s.Gap(5), s.MinHeight(56))
+								rowAttrs = append(rowAttrs, s.Padding(11, 4, 11, 14), s.Gap(5), s.MinHeight(56))
 							}
-							row := myui.Column().Style(rowAttrs...).Focusable().Role(myui.RoleButton).
-								Label(fmt.Sprintf("%s · %s · %s", title, sess.Provider, sessionStatusText(cp, effState))).
-								OnClick(func() { a.selectSession(sess.Key(), true) }).
-								PopoverMenu(func(m *myui.Menu) {
-									styleActionMenu(m)
-									actionMenu(m, actions())
-								}).OnLongPress(func() { showActions(actions()) })
+							moreLabel := fmt.Sprintf("%s · %s", [2]string{"更多操作", "More actions"}[lang], title)
+							myui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), outerPad).Children(func() {
+								row := myui.Column().Style(rowAttrs...).Focusable().Role(myui.RoleButton).
+									Label(fmt.Sprintf("%s · %s · %s", title, sess.Provider, sessionStatusText(cp, effState))).
+									OnClick(func() { a.selectSession(sess.Key(), true) }).
+									PopoverMenu(func(m *myui.Menu) {
+										styleActionMenu(m)
+										actionMenu(m, actions())
+									}).OnLongPress(func() { showActions(actions()) })
 
-							row.Children(func() {
-								if mode == mobileRowFull {
-									// Line 1: workspace @ host  ...  status / elapsed
-									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
-											if ws.ID != "" {
-												projectTile(ws, 14)
-											}
-											myui.Text(fmt.Sprintf("%s @ %s", wsLabel, h.Name)).Style(
-												s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-											)
+								row.Children(func() {
+									if mode == mobileRowFull {
+										// Line 1: workspace @ host  ...  status / elapsed
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
+												if ws.ID != "" {
+													projectTile(ws, 14)
+												}
+												myui.Text(fmt.Sprintf("%s @ %s", wsLabel, h.Name)).Style(
+													s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+												)
+											})
+											renderStatusTrailing(sess, sKey, title, activeSubs, effState, false)
 										})
-										renderStatusTrailing(sess, sKey, title, activeSubs, effState, false)
-									})
 
-									// Line 2: crisp session title
-									myui.Text(title).Style(s.FontSize(15.5), s.FontWeight(s.Medium), s.MaxLines(1))
-								} else {
-									// Compact 2-line card row: title + status/unread/elapsed on line 1.
-									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-										myui.Text(title).Style(
-											s.FontSize(15), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-											s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-										)
-										renderStatusTrailing(sess, sKey, title, activeSubs, effState, true)
-									})
-								}
+										// Line 2: crisp session title
+										myui.Text(title).Style(s.FontSize(15.5), s.FontWeight(s.Medium), s.MaxLines(1))
+									} else {
+										// Compact 2-line card row: title + status/unread/elapsed on line 1.
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+											myui.Text(title).Style(
+												s.FontSize(15), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+												s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+											)
+											renderStatusTrailing(sess, sKey, title, activeSubs, effState, true)
+										})
+									}
 
-								// Metadata line: agent mark + optional project (device-only mode) + git branch + journey badge
-								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
-									agentMark(sess.Provider, 13)
-									if mode == mobileRowInDevice && wsLabel != "" {
-										if ws.ID != "" && !p.HideProject {
-											projectTile(ws, 13)
+									// Metadata line: agent mark + optional project (device-only mode) + git branch / worktree setup + journey badge
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
+										agentMark(sess.Provider, 13)
+										if mode == mobileRowInDevice && wsLabel != "" {
+											if ws.ID != "" && !p.HideProject {
+												projectTile(ws, 13)
+											}
+											myui.Text(wsLabel).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
 										}
-										myui.Text(wsLabel).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
-									}
-									branchLabel := sess.Branch
-									if branchLabel == "" {
-										branchLabel = ws.Branch
-									}
-									if branchLabel != "" {
-										glyph(icGitBranch, 12, colTextTertiary)
-										myui.Text(branchLabel).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
-									}
-									myui.Dynamic(func() {
-										if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
-											renderSidebarJourneyMark(info)
+										if worktreeSetupRunning(sess) {
+											glyph(icWorktree, 12, colTextTertiary)
+											myui.Text(wtSetupSidebarSubtitle[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+										} else if !p.HideBranch && sess.Branch != "" {
+											glyph(icGitBranch, 12, colTextTertiary)
+											myui.Text(sess.Branch).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
 										}
+										myui.Dynamic(func() {
+											if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
+												renderSidebarJourneyMark(info)
+											}
+										})
 									})
 								})
+								mobileIconBtn(icMoreHoriz, moreLabel, func() { showActions(actions()) })
 							})
 							if i < len(rows)-1 {
 								inset := float32(10)
@@ -1497,7 +1568,7 @@ func (a *App) mobileHomeView() {
 						}
 						myui.Column().Style(groupCard()).Children(func() {
 							myui.Row().Style(
-								s.Width(s.Fill), s.MinHeight(46), s.Padding(0, 8, 0, 12),
+								s.Width(s.Fill), s.MinHeight(46), s.Padding(0, 4, 0, 12),
 								s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
 							).Children(func() {
 								myui.Row().Style(
@@ -1536,7 +1607,7 @@ func (a *App) mobileHomeView() {
 									}
 									if !removedProject {
 										newLabel := cp.NewSession + " · " + displayName
-										iconBtn(icPlus, newLabel, func() {
+										mobileIconBtn(icPlus, newLabel, func() {
 											if projFolded {
 												a.toggleFold(proj.key, false)
 											}
@@ -1545,7 +1616,7 @@ func (a *App) mobileHomeView() {
 											} else {
 												a.createSession(proj.key.Host, proj.key.Workspace, true)
 											}
-										}).Style(s.Width(32), s.Height(32), s.Radius(8))
+										})
 									}
 								})
 							})

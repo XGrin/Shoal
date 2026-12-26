@@ -13,6 +13,7 @@ import (
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 // inventoryClient serves a session tree the way the Engine does: the directory lists
@@ -1310,5 +1311,70 @@ func TestStopFailureText(t *testing.T) {
 	}
 	if got := stopFailureText(client.ErrSessionBusy, sessionDelete, LangEN); !strings.Contains(got, "it was not deleted.") || strings.Contains(got, "The turns") {
 		t.Errorf("busy: %q", got)
+	}
+}
+
+func seedDirtyEditorTab(a *App, key client.SessionKey, rel, content, edit string) {
+	st := a.panelSessionFor("sess|" + key.HostID + "|" + key.SessionID)
+	tab := newOpenFileTab(rel, editor.Pos{})
+	tab.content.Set(content)
+	tab.preview = newFileEditor(rel, content, editor.Pos{}, false, false)
+	if edit != "" {
+		editFileTabText(tab, edit)
+	}
+	tabs := append(slices.Clone(st.files.tabs.Peek()), tab)
+	st.files.tabs.Set(tabs)
+}
+
+func TestSessionInventoryDeleteWarnsUnsavedEditorFiles(t *testing.T) {
+	for _, tc := range []struct {
+		lang       Lang
+		wantSingle string
+		wantTotal  string
+	}{
+		{
+			lang:       LangZH,
+			wantSingle: "编辑器中有 1 个未保存的文件，删除后这些修改将会丢失。",
+			wantTotal:  "编辑器中有 2 个未保存的文件，删除后这些修改将会丢失。",
+		},
+		{
+			lang:       LangEN,
+			wantSingle: "1 unsaved file in the editor will lose its changes.",
+			wantTotal:  "2 unsaved files in the editor will lose their changes.",
+		},
+	} {
+		// 1. Single unsaved file on root session (plus one clean tab that must not be counted).
+		c, parent := newInventoryClient(cleanWorktree)
+		a, tt := newSidebarApp(t, c, tc.lang)
+		seedDirtyEditorTab(a, parent.Key(), "main.go", "package main\n", "// dirty\n")
+		seedDirtyEditorTab(a, parent.Key(), "clean.go", "package clean\n", "")
+		if inv := a.sessionInventory(parent); inv.unsavedFiles != 1 {
+			t.Fatalf("lang %d: inv.unsavedFiles = %d, want 1", tc.lang, inv.unsavedFiles)
+		}
+		if err := tt.RightClick(rowLabel(parent, tc.lang)); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		if err := tt.Click(sideDelete[tc.lang]); err != nil {
+			t.Fatal(err)
+		}
+		waitText(t, tt, "single unsaved file warning", tc.wantSingle)
+
+		// 2. Unsaved file on both root session and child session in the delete tree.
+		c2, parent2 := newInventoryClient(cleanWorktree)
+		a2, tt2 := newSidebarApp(t, c2, tc.lang)
+		seedDirtyEditorTab(a2, parent2.Key(), "main.go", "package main\n", "// dirty root\n")
+		seedDirtyEditorTab(a2, invSide.Key(), "side.go", "package side\n", "// dirty child\n")
+		if err := tt2.RightClick(rowLabel(parent2, tc.lang)); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt2)
+		if err := tt2.Click(sideDelete[tc.lang]); err != nil {
+			t.Fatal(err)
+		}
+		waitText(t, tt2, "tree unsaved files warning", tc.wantTotal)
+		if u := tt2.Untracked(); len(u) > 0 {
+			t.Fatalf("lang %d: untracked reads: %v", tc.lang, u)
+		}
 	}
 }

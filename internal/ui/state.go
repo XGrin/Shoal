@@ -150,6 +150,7 @@ type App struct {
 	activeHost                *myui.Signal[string]
 	settingsHost              *myui.Signal[string] // independent host selector scoped strictly to Settings -> Agent / Workspaces
 	settingsWorktreeProjectID *myui.Signal[string] // selected workspace inside Settings -> Worktrees -> Per-project settings
+	worktreeProjectGuard      *worktreeProjectGuard
 	draftWorkspaceID          *myui.Signal[string] // target workspace when composing an ephemeral new session
 	worktreeSetupDismissed    map[client.SessionKey]string
 	worktreeSetupDismissRev   *myui.Signal[int]
@@ -251,6 +252,7 @@ type App struct {
 	mobileSettings              *myui.Signal[bool]
 	mobileSettingsSection       *myui.Signal[int] // mobileSettingsIndex (-1) = index, >=0 = section detail
 	mobileViewOptions           *myui.Signal[bool]
+	desktopViewOptions          *myui.Signal[bool]
 	sidebarWidth                *myui.Signal[float32]
 	sidebarBack, sidebarForward []sidebarRoute
 	historyRevision             *myui.Signal[int]
@@ -400,6 +402,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		activeHost:                myui.NewSignal(""),
 		settingsHost:              myui.NewSignal(""),
 		settingsWorktreeProjectID: myui.NewSignal(""),
+		worktreeProjectGuard:      newWorktreeProjectGuard(),
 		draftWorkspaceID:          myui.NewSignal(""),
 		draftLocation:             myui.NewSignal(client.SessionLocation{}),
 		locationMenuOpen:          myui.NewSignal(false),
@@ -461,6 +464,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		mobileSettings:            myui.NewSignal(false),
 		mobileSettingsSection:     myui.NewSignal(mobileSettingsIndex),
 		mobileViewOptions:         myui.NewSignal(false),
+		desktopViewOptions:        myui.NewSignal(false),
 		sidebarWidth:              myui.NewSignal(sidebarDefaultWidth),
 		inspectorWidth:            myui.NewSignal[float32](380),
 		panelListeners:            make(map[uint64]func(client.Event)),

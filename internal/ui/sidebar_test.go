@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image/png"
 	"maps"
 	"os"
 	"path/filepath"
@@ -449,8 +450,9 @@ func TestSidebarProjectNavigation(t *testing.T) {
 	}
 	const title = "WSS 证书轮换与断线补齐"
 	click("侧边栏显示选项")
-	click("动态")
-	tt.Advance(150 * time.Millisecond)
+	click("分组")
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
 	click("edge-gateway")
 	tt.Advance(350 * time.Millisecond)
@@ -459,11 +461,17 @@ func TestSidebarProjectNavigation(t *testing.T) {
 	}
 	click("侧边栏显示选项")
 	click("动态")
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
 	if !tt.HasText(title) {
 		t.Fatal("missing remote session")
 	}
 	click("侧边栏显示选项")
-	click("动态")
+	click("分组")
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
 	if tt.HasText(title) {
 		t.Fatal("lost collapse state")
 	}
@@ -505,9 +513,11 @@ func TestSidebarMenuAndRestoration(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleFrames(tt)
-	if err := tt.Click("动态"); err != nil {
+	if err := tt.Click("分组"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
 	if tt.HasText(title) || !tt.HasText("已归档") {
 		t.Fatal("missing archived session")
@@ -613,8 +623,7 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 	if tt.HasText("创建分区") {
 		t.Fatal("activity offered section creation")
 	}
-	click("动态")
-	click("侧边栏显示选项")
+	click("分组")
 	click("创建分区")
 	tt.Type("评")
 	// Simulate a background session update while typing; the inline editor must preserve input.
@@ -644,11 +653,17 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 	key := a.sidebarPrefs.Peek().Sections[0].Sessions[0]
 	click("侧边栏显示选项")
 	click("动态")
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
 	if tt.HasText("评审") || !tt.HasText(title) {
 		t.Fatal("activity must flatten sections")
 	}
 	click("侧边栏显示选项")
-	click("动态")
+	click("分组")
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
 	if !tt.HasText("评审") || a.sidebarPrefs.Peek().Sections[0].Sessions[0] != key {
 		t.Fatal("lost section membership")
 	}
@@ -907,8 +922,15 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 		}
 		settleFrames(tt)
 	}
-	menu := func(label string) { t.Helper(); click("侧边栏显示选项"); click(label) }
-	menu("动态")
+	menu := func(label string) {
+		t.Helper()
+		click("侧边栏显示选项")
+		click(label)
+		tt.Key(0, myui.KeyEscape)
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+	}
+	menu("分组")
 	// Default grouped order is device -> project.
 	if !tt.HasText("设备") || !tt.HasText("macOS") || !tt.HasText("edge-gateway") {
 		t.Fatalf("expected default device -> project grouping, got %v", tt.Texts())
@@ -947,27 +969,23 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 		t.Fatal("device first restored")
 	}
 	click("侧边栏显示选项")
-	x, _ := tt.Find("按设备")
-	y, _ := tt.Find("按项目")
-	if x.Y >= y.Y {
-		t.Fatalf("expected '按设备' above '按项目' in Organize menu: device=%v project=%v", x, y)
-	}
-	tt.Drag(x.Center(), y.Center())
-	settleFrames(tt)
+	click(sideOrderDeviceFirst[LangZH])
 	if !a.sidebarPrefs.Peek().ProjectFirst {
-		t.Fatal("level drag failed")
+		t.Fatal("hierarchy order toggle failed")
 	}
 	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
 	if !tt.HasText("项目") || !tt.HasText("edge-gateway") {
 		t.Fatal("project first")
 	}
 	menu("动态")
-	menu("动态")
+	menu("分组")
 	if !tt.HasText("项目") {
 		t.Fatal("lost order")
 	}
-	menu("创建分区")
+	click("侧边栏显示选项")
+	click("创建分区")
 	tt.Type("更改")
 	tt.Key(0, myui.KeyEscape)
 	settleFrames(tt)
@@ -2541,6 +2559,7 @@ func TestSidebarBranchOption(t *testing.T) {
 		if err := tt.Click("分支"); err != nil {
 			t.Fatal(err)
 		}
+		tt.Key(0, myui.KeyEscape)
 		settleFrames(tt)
 		tt.Advance(400 * time.Millisecond)
 		settleFrames(tt)
@@ -4949,4 +4968,408 @@ func TestSidebarNoHoverDropGap(t *testing.T) {
 	if w := tt.OwnedWrites(); len(w) > 0 {
 		t.Fatalf("unexpected owned writes: %v", w)
 	}
+}
+
+func TestDesktopViewOptionsPopoverActivityAndContinuousToggles(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangZH})
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Default SidebarPrefs starts in Activity mode (Recent: true).
+	if !a.sidebarPrefs.Peek().Recent {
+		t.Fatal("expected default sidebar prefs to start in Activity mode")
+	}
+
+	if err := tt.Click(sideSidebarViewOptions[LangZH]); err != nil {
+		t.Fatalf("open desktop view options popover: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+
+	if !a.desktopViewOptions.Peek() {
+		t.Fatal("expected desktopViewOptions popover to be open")
+	}
+
+	// Activity mode shows only relevant controls and 0 Grouped-only / disabled placeholders.
+	for _, want := range []string{
+		sideActivity[LangZH], sideGrouped[LangZH], sideShow[LangZH],
+		sideBranch[LangZH], sideProvider[LangZH], sideProjectIcon[LangZH],
+		sideLocation[LangZH], sideProjectFilter[LangZH], sideCompact[LangZH],
+		sideActivitySettings[LangZH], sideAddProject[LangZH], sideMarkAllRead[LangZH],
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Activity popover to contain %q, texts=%v", want, tt.Texts())
+		}
+	}
+	for _, hidden := range []string{
+		sideSort[LangZH], sideOrganize[LangZH], sideArchived[LangZH],
+		sideEmptyProjects[LangZH], sideKeepActiveChatsVisible[LangZH], sideCreateSection[LangZH],
+	} {
+		if tt.HasText(hidden) {
+			t.Fatalf("expected Activity popover to omit Grouped-only item %q", hidden)
+		}
+	}
+
+	// Verify compact height in Activity mode (significantly below old 700px+ menu).
+	topRect, okTop := tt.Find(sideActivity[LangZH])
+	botRect, okBot := tt.Find(sideMarkAllRead[LangZH])
+	if !okTop || !okBot {
+		t.Fatal("expected top and bottom items in Activity popover")
+	}
+	if span := (botRect.Y + botRect.H) - topRect.Y; span >= 460 {
+		t.Fatalf("expected compact Activity popover height < 460 DIP, got %.1f", span)
+	}
+
+	// Continuously click 4 display switches; popover must remain open and update prefs immediately.
+	toggles := []struct {
+		label string
+		check func(client.SidebarPrefs) bool
+	}{
+		{sideBranch[LangZH], func(p client.SidebarPrefs) bool { return p.HideBranch }},
+		{sideProvider[LangZH], func(p client.SidebarPrefs) bool { return p.HideProvider }},
+		{sideLocation[LangZH], func(p client.SidebarPrefs) bool { return p.HideLocation }},
+		{sideCompact[LangZH], func(p client.SidebarPrefs) bool { return p.Expanded }},
+	}
+	for _, tc := range toggles {
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("toggle %q: %v", tc.label, err)
+		}
+		settleFrames(tt)
+		if !a.desktopViewOptions.Peek() {
+			t.Fatalf("expected popover to remain open after toggling %q", tc.label)
+		}
+		if !tc.check(a.sidebarPrefs.Peek()) {
+			t.Fatalf("expected sidebarPrefs to update after toggling %q", tc.label)
+		}
+	}
+
+	// Escape dismisses the popover.
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if a.desktopViewOptions.Peek() {
+		t.Fatal("expected Escape to close desktopViewOptions popover")
+	}
+
+	// Reopen and verify clicking outside dismisses the popover.
+	if err := tt.Click(sideSidebarViewOptions[LangZH]); err != nil {
+		t.Fatalf("reopen desktop view options popover: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() {
+		t.Fatal("expected desktopViewOptions popover to reopen")
+	}
+	tt.ClickAt(myui.Point{X: 900, Y: 500})
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if a.desktopViewOptions.Peek() {
+		t.Fatal("expected outside click to close desktopViewOptions popover")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestDesktopViewOptionsPopoverGroupedModeAndKeyboardHierarchy(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangEN})
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatalf("open desktop view options popover: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+
+	// Switch from Activity to Grouped mode in place without closing popover.
+	if err := tt.Click(sideGrouped[LangEN]); err != nil {
+		t.Fatalf("switch to Grouped mode: %v", err)
+	}
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() {
+		t.Fatal("expected popover to remain open when switching to Grouped mode")
+	}
+	if a.sidebarPrefs.Peek().Recent {
+		t.Fatal("expected Recent=false after switching to Grouped mode")
+	}
+
+	// Grouped-only sections and switches are now visible.
+	for _, want := range []string{
+		sideSort[LangEN], sideLastUpdated[LangEN], sideCreated[LangEN], sideTitle[LangEN],
+		sideOrganize[LangEN], sideByProject[LangEN], sideByDevice[LangEN], sideNone[LangEN],
+		sideOrderDeviceFirst[LangEN], sideArchived[LangEN], sideEmptyProjects[LangEN],
+		sideKeepActiveChatsVisible[LangEN], sideCreateSection[LangEN],
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Grouped popover to contain %q, texts=%v", want, tt.Texts())
+		}
+	}
+	if tt.HasText(sideActivitySettings[LangEN]) {
+		t.Fatal("expected Activity settings action to be hidden in Grouped mode")
+	}
+
+	// Sort segmented choices update prefs without closing popover.
+	if err := tt.Click(sideCreated[LangEN]); err != nil {
+		t.Fatalf("select Created sort: %v", err)
+	}
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() || !a.sidebarPrefs.Peek().ByCreated || a.sidebarPrefs.Peek().ByTitle {
+		t.Fatalf("unexpected state after Created sort: open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
+	}
+	if err := tt.Click(sideTitle[LangEN]); err != nil {
+		t.Fatalf("select Title sort: %v", err)
+	}
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() || !a.sidebarPrefs.Peek().ByTitle || a.sidebarPrefs.Peek().ByCreated {
+		t.Fatalf("unexpected state after Title sort: open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
+	}
+	if err := tt.Click(sideLastUpdated[LangEN]); err != nil {
+		t.Fatalf("select Last updated sort: %v", err)
+	}
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() || a.sidebarPrefs.Peek().ByTitle || a.sidebarPrefs.Peek().ByCreated {
+		t.Fatalf("unexpected state after Last updated sort: open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
+	}
+
+	// Keyboard focus + Enter/Space toggles ProjectFirst when both Project and Device are enabled.
+	if err := tt.Focus(sideOrderDeviceFirst[LangEN]); err != nil {
+		t.Fatalf("focus hierarchy order button: %v", err)
+	}
+	tt.Key(0, myui.KeyEnter)
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() {
+		t.Fatal("expected popover to stay open after toggling hierarchy order with Enter")
+	}
+	if !a.sidebarPrefs.Peek().ProjectFirst {
+		t.Fatal("expected ProjectFirst=true after pressing Enter on hierarchy order button")
+	}
+	if !tt.HasText(sideOrderProjectFirst[LangEN]) {
+		t.Fatalf("expected label %q after Enter toggle", sideOrderProjectFirst[LangEN])
+	}
+
+	if err := tt.Focus(sideOrderProjectFirst[LangEN]); err != nil {
+		t.Fatalf("focus updated hierarchy order button: %v", err)
+	}
+	tt.Key(0, myui.KeySpace)
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() {
+		t.Fatal("expected popover to stay open after toggling hierarchy order with Space")
+	}
+	if a.sidebarPrefs.Peek().ProjectFirst {
+		t.Fatal("expected ProjectFirst=false after pressing Space on hierarchy order button")
+	}
+
+	// Disabling By device hides the hierarchy order toggle.
+	if err := tt.Click(sideByDevice[LangEN]); err != nil {
+		t.Fatalf("toggle By device off: %v", err)
+	}
+	settleFrames(tt)
+	if !a.sidebarPrefs.Peek().HideDevice {
+		t.Fatal("expected HideDevice=true")
+	}
+	if tt.HasText(sideOrderDeviceFirst[LangEN]) || tt.HasText(sideOrderProjectFirst[LangEN]) {
+		t.Fatal("expected hierarchy order button to hide when only one grouping level is active")
+	}
+
+	// Clicking None disables both grouping levels while keeping popover open.
+	if err := tt.Click(sideNone[LangEN]); err != nil {
+		t.Fatalf("click None organize option: %v", err)
+	}
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() || !a.sidebarPrefs.Peek().SkipProject || !a.sidebarPrefs.Peek().HideDevice {
+		t.Fatalf("expected SkipProject=true and HideDevice=true after None, open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
+	}
+
+	// Switching back to Activity mode updates Recent=true and keeps popover open.
+	if err := tt.Click(sideActivity[LangEN]); err != nil {
+		t.Fatalf("switch back to Activity mode: %v", err)
+	}
+	settleFrames(tt)
+	if !a.desktopViewOptions.Peek() || !a.sidebarPrefs.Peek().Recent {
+		t.Fatalf("expected Activity mode active and popover open, open=%v recent=%v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek().Recent)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestDesktopViewOptionsPopoverOneShotActionsAndGuards(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangEN})
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// 1. Open popover and verify overlay / approvalKey guards.
+	if err := tt.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatalf("open popover: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !a.hasBlockingOverlay() {
+		t.Fatal("expected hasBlockingOverlay() to be true while desktopViewOptions is open")
+	}
+	if a.approvalKey(myui.Key1) {
+		t.Fatal("expected approvalKey(Key1) to be blocked while desktopViewOptions is open")
+	}
+
+	// 2. Activity settings closes popover and opens Settings -> Activity.
+	if err := tt.Click(sideActivitySettings[LangEN]); err != nil {
+		t.Fatalf("click Activity settings: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if a.desktopViewOptions.Peek() {
+		t.Fatal("expected popover to close after clicking Activity settings")
+	}
+	if !a.settingsOpen.Peek() || a.settingsSection.Peek() != settingsSecActivity {
+		t.Fatalf("expected Activity settings open, open=%v sec=%d", a.settingsOpen.Peek(), a.settingsSection.Peek())
+	}
+	a.leaveSettings()
+	settleFrames(tt)
+
+	// 3. Add project closes popover and opens project picker palette.
+	if err := tt.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatalf("reopen popover for Add project: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if err := tt.Click(sideAddProject[LangEN]); err != nil {
+		t.Fatalf("click Add project: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if a.desktopViewOptions.Peek() {
+		t.Fatal("expected popover to close after clicking Add project")
+	}
+	if !a.paletteOpen.Peek() {
+		t.Fatal("expected project picker palette to open")
+	}
+	a.paletteOpen.Set(false)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+
+	// 4. Create section (in Grouped mode) closes popover and creates a section.
+	if err := tt.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatalf("reopen popover for Create section: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if err := tt.Click(sideGrouped[LangEN]); err != nil {
+		t.Fatalf("switch to Grouped mode: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(sideCreateSection[LangEN]); err != nil {
+		t.Fatalf("click Create section: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if a.desktopViewOptions.Peek() {
+		t.Fatal("expected popover to close after clicking Create section")
+	}
+	if len(a.sidebarPrefs.Peek().Sections) == 0 {
+		t.Fatal("expected Create section to add a sidebar section")
+	}
+
+	// 5. Constrained window height keeps popover scrollable within viewport bounds.
+	ttShort := newUITester(t, a.View, 1100, 500)
+	defer ttShort.Close()
+	settleFrames(ttShort)
+	if err := ttShort.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatalf("open popover on constrained window: %v", err)
+	}
+	ttShort.Advance(200 * time.Millisecond)
+	settleFrames(ttShort)
+	if !a.desktopViewOptions.Peek() {
+		t.Fatal("expected popover to open on constrained window height")
+	}
+	if !ttShort.HasText(sideSort[LangEN]) {
+		t.Fatalf("expected Grouped controls visible on constrained window, texts=%v", ttShort.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+	if u := ttShort.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads (short): %v", u)
+	}
+	if w := ttShort.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes (short): %v", w)
+	}
+}
+
+func TestDesktopViewOptionsVisualScreenshots(t *testing.T) {
+	outDir := os.Getenv("SHOAL_VIEW_OPTIONS_SHOT_DIR")
+	if outDir == "" {
+		return
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saveShot := func(name string, tt *myui.Tester) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Light theme, Activity mode (ZH)
+	mc := client.NewMockClient(client.MockOptions{})
+	aLight := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	ttLight := newUITester(t, aLight.View, 1280, 820)
+	defer ttLight.Close()
+	settleFrames(ttLight)
+	if err := ttLight.Click(sideSidebarViewOptions[LangZH]); err != nil {
+		t.Fatal(err)
+	}
+	ttLight.Advance(220 * time.Millisecond)
+	settleFrames(ttLight)
+	saveShot("desktop_view_options_activity_light_zh.png", ttLight)
+
+	// 2. Light theme, Grouped mode (ZH) with both Project & Device enabled
+	if err := ttLight.Click(sideGrouped[LangZH]); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(ttLight)
+	saveShot("desktop_view_options_grouped_light_zh.png", ttLight)
+
+	// 3. Dark theme, Grouped mode (EN)
+	aDark := NewApp(mc, Options{Lang: LangEN, Theme: ThemeDark})
+	p := aDark.sidebarPrefs.Peek()
+	p.Recent = false
+	p.ProjectFirst = true
+	aDark.sidebarPrefs.Set(p)
+	ttDark := newUITester(t, aDark.View, 1280, 820)
+	defer ttDark.Close()
+	settleFrames(ttDark)
+	if err := ttDark.Click(sideSidebarViewOptions[LangEN]); err != nil {
+		t.Fatal(err)
+	}
+	ttDark.Advance(220 * time.Millisecond)
+	settleFrames(ttDark)
+	saveShot("desktop_view_options_grouped_dark_en.png", ttDark)
 }
