@@ -258,7 +258,34 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 		panY.Set(0)
 		announceZoom(1)
 	}
+	const panStep float32 = 64
+	panBy := func(dx, dy float32) {
+		if scale.Peek() <= 0 {
+			return
+		}
+		panX.Set(panX.Peek() + dx)
+		panY.Set(panY.Peek() + dy)
+	}
+	centerPan := func() {
+		panX.Set(0)
+		panY.Set(0)
+	}
 	panel.Focusable().OnKey(func(k myui.KeyEvent) bool {
+		if k.Mods == myui.Shift && scale.Peek() > 0 {
+			switch k.Key {
+			case myui.KeyLeft:
+				panBy(panStep, 0)
+			case myui.KeyRight:
+				panBy(-panStep, 0)
+			case myui.KeyUp:
+				panBy(0, panStep)
+			case myui.KeyDown:
+				panBy(0, -panStep)
+			default:
+				return false
+			}
+			return true
+		}
 		if k.Mods != 0 {
 			return false
 		}
@@ -325,6 +352,15 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 
 	shell := a.shellApp()
 	myui.Row().Style(s.Padding(10, 16), s.Gap(10), s.Align(s.Center), s.Justify(s.End), s.Wrap(true), s.NoShrink(true), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline)).Children(func() {
+		myui.Show(func() bool { return scale.Get() > 0 }, func() {
+			myui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				iconBtn(icChevLeft, [2]string{"向左平移", "Pan left"}[lang], func() { panBy(panStep, 0) })
+				iconBtn(icChevUp, [2]string{"向上平移", "Pan up"}[lang], func() { panBy(0, panStep) })
+				iconBtn(icRefresh, [2]string{"复位居中", "Center image"}[lang], centerPan)
+				iconBtn(icChevDown, [2]string{"向下平移", "Pan down"}[lang], func() { panBy(0, -panStep) })
+				iconBtn(icChevRight, [2]string{"向右平移", "Pan right"}[lang], func() { panBy(-panStep, 0) })
+			})
+		})
 		myui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			iconBtn(icMinus, [2]string{"缩小", "Zoom out"}[lang], func() { zoomBy(1 / 1.25) })
 			myui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(float64(factor()*100)))) }).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(42), s.TextAlign(s.Center), s.NoShrink(true))

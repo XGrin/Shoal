@@ -204,20 +204,21 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 			sidebarProjectIcon(prefs, ws)
 		}
 		newSession := g.key.Section == "" && !removedProject
+		revealed := hoverFocusReveal(row, over.Get, nil)
 		myui.Text(displayName).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
 			// Beside a text summary the name keeps its width up to half the header, so the
-			// summary yields first; alone, in NoHover (compact dots), or under the pointer
+			// summary yields first; alone, in NoHover (compact dots), or under hover/focus
 			// as the summary gives way to the "+", it takes the remaining room.
-			if !a.noHover() && counts.Get() != (groupCounts{}) && !(newSession && over.Get()) {
+			if !a.noHover() && counts.Get() != (groupCounts{}) && !(newSession && revealed()) {
 				return s.Of(s.NoShrink(true), s.MaxWidth(s.Percent(50)))
 			}
 			return s.Grow(1)
 		}))
 		var actionFade *myui.Animated
 		if newSession {
-			actionFade = sidebarTween(over.Get, sidebarHoverMotion.Duration)
+			actionFade = sidebarTween(revealed, sidebarHoverMotion.Duration)
 		}
-		groupSummaryView(row, counts, actionFade, over, a.noHover, a.lang.Peek())
+		groupSummaryView(row, counts, actionFade, revealed, a.noHover, a.lang.Peek())
 		if newSession {
 			label := a.strPeek().NewSession + " · " + displayName
 			hitTarget(label, func() {
@@ -248,6 +249,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 					}
 					return actionFade.Get()
 				}),
+				s.FocusVisible(s.Opacity(1)),
 			)
 		}
 	})
@@ -264,7 +266,7 @@ const sidebarSummaryNarrowWidth float32 = 240
 // where the header has room for it, otherwise only the unread and waiting dots.
 // Where the header has a "+" that appears on hover, the summary gives way to it;
 // under NoHover, compact dots stay visible beside the persistent "+".
-func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionFade *myui.Animated, over *myui.Signal[bool], noHover func() bool, lang Lang) {
+func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionFade *myui.Animated, over func() bool, noHover func() bool, lang Lang) {
 	width := row.Size()
 	narrow := myui.NewMemo(func() bool { return width.Get().Width > 0 && width.Get().Width < sidebarSummaryNarrowWidth })
 	myui.Dynamic(func() {
@@ -282,7 +284,7 @@ func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionF
 			attrs = []s.Attr{s.NoShrink(true), s.Justify(s.End), s.Align(s.Center), s.Gap(4)}
 		} else if actionFade != nil {
 			attrs = append(attrs,
-				s.Collapse(over.Get),
+				s.Collapse(over),
 				s.Opacity(func() float32 { return 1 - actionFade.Get() }),
 				myui.Animate(&myui.Transition{Animation: sidebarHoverMotion}),
 			)
@@ -672,6 +674,7 @@ func (a *App) desktopSidebar() {
 							renderSidebarJourneyMark(info)
 						}
 					})
+					archiveRevealed := hoverFocusReveal(row, hover.Get, nil)
 					myui.Dynamic(func() {
 						d := rowData.Get()
 						sess := d.session
@@ -680,7 +683,7 @@ func (a *App) desktopSidebar() {
 						deleting := a.sessionDeletePending(sKey)
 						touch := a.noHover()
 						canArchive := !deleting && !a.sessionStopping(sKey) && section != "sleep" && !editing.Get()
-						renderArchiveBtn := func(visualSize, targetSize, radius float32) {
+						renderArchiveBtn := func(visualSize, targetSize, radius float32, extra ...s.Attr) {
 							tip := sideArchive[lang]
 							onClick := func() { a.archiveSession(rowData.Peek().session) }
 							if section == "archived" {
@@ -688,38 +691,65 @@ func (a *App) desktopSidebar() {
 								onClick = func() { a.placeSession(sKey, "") }
 							}
 							label := tip + " · " + displaySessionTitle(cp, sess.Title)
+							attrs := []s.Attr{s.Width(targetSize), s.Height(targetSize), s.Radius(radius)}
+							attrs = append(attrs, extra...)
 							hitTarget(label, onClick, func() {
 								myui.Row().Style(
 									s.Width(visualSize), s.Height(visualSize), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 								).Children(func() {
 									glyph(icArchive, 15, colBarInk)
 								})
-							}).Tooltip(tip).Style(s.Width(targetSize), s.Height(targetSize), s.Radius(radius))
+							}).Tooltip(tip).Style(attrs...)
 						}
 						if deleting {
 							myui.Text(sideDeleting[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
-						} else if !touch && hover.Get() && canArchive {
-							renderArchiveBtn(20, minTargetSize, rheaRadiusKeycap)
 							return
 						}
 						effState := sidebarRowStatus(sess, d.subs, d.needsApproval)
 						statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)
-						switch {
-						case statusState != client.SessionIdle:
-							myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
-								Tooltip(statusText).
-								Children(func() {
-									agentStatusIcon(statusState, 14)
-								})
-						case a.isUnread(sess):
-							sidebarUnreadDot(lang, displaySessionTitle(cp, sess.Title))
-						case !editing.Get() && a.hasDraft(sKey):
-							sidebarDraftBadge(lang)
-						default:
-							myui.Text(func() string {
-								return formatSessionElapsed(rowData.Get().session, elapsedClock.Get(), a.lang.Get())
-							}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
+						renderStatus := func() {
+							switch {
+							case statusState != client.SessionIdle:
+								myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+									Tooltip(statusText).
+									Children(func() {
+										agentStatusIcon(statusState, 14)
+									})
+							case a.isUnread(sess):
+								sidebarUnreadDot(lang, displaySessionTitle(cp, sess.Title))
+							case !editing.Get() && a.hasDraft(sKey):
+								sidebarDraftBadge(lang)
+							default:
+								myui.Text(func() string {
+									return formatSessionElapsed(rowData.Get().session, elapsedClock.Get(), a.lang.Get())
+								}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
+							}
 						}
+						if !touch && canArchive {
+							myui.Row().Style(
+								s.Position(s.Relative), s.Height(minTargetSize), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
+								s.MinWidth(func() float32 {
+									if archiveRevealed() {
+										return minTargetSize
+									}
+									return 0
+								}),
+							).Children(func() {
+								myui.Row().Style(
+									s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
+									hoverFadeMotion(),
+									s.Opacity(func() float32 {
+										if archiveRevealed() {
+											return 0
+										}
+										return 1
+									}),
+								).Children(renderStatus)
+								renderArchiveBtn(20, minTargetSize, rheaRadiusKeycap, s.Position(s.Absolute), s.Right(0), s.Top(0), focusRevealOpacity(archiveRevealed))
+							})
+							return
+						}
+						renderStatus()
 						if touch && canArchive {
 							renderArchiveBtn(36, 36, rheaRadiusControl)
 						}

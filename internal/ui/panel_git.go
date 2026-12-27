@@ -1927,14 +1927,15 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 									myui.Text(status).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(changeStatusColor(status)), s.Width(13), s.TextAlign(s.End), s.NoShrink(true))
 								})
 							})
-							// Keep single-file discard as a focusable sibling button (never nested inside
-							// the row button) and expose it on hover or when expanded/selected on touch/wide.
+							// Keep single-file discard mounted in the focus tree as a sibling button (never
+							// nested inside the row button) and reveal it on hover, keyboard focus, NoHover,
+							// or when expanded inline.
 							myui.Show(func() bool {
-								if g.scope.Get() != "working" || fileChange.Get().Status == "U" {
-									return false
-								}
-								return hovered.Get() || (open.Get() && (cardExpanded() || p.ctx.Preferences().NoHover))
+								return g.scope.Get() == "working" && fileChange.Get().Status != "U"
 							}, func() {
+								discardRevealed := hoverFocusReveal(row, hovered.Get, func() bool {
+									return open.Get() && cardExpanded()
+								})
 								hitTarget(p.tr("放弃更改", "Discard changes")+" "+filePath, func() {
 									onDiscard(fileChange.Peek())
 								}, func() {
@@ -1943,7 +1944,10 @@ func (p *workspacePanel) renderChangeGroup(g *panelGitState, filtered *myui.Memo
 									).Children(func() {
 										glyph(icDiscard, 13, colBarInk)
 									})
-								}).Style(s.Width(minTargetSize), s.Height(minTargetSize), s.Hover(s.Background(colBarPressed)))
+								}).Style(
+									focusRevealOpacity(discardRevealed),
+									s.Width(minTargetSize), s.Height(minTargetSize), s.Hover(s.Background(colBarPressed)),
+								)
 							})
 							if !wide {
 								glyph(icChevDown, 12, colTextSecondary).Style(s.When(open.Get, s.Rotate(180)), chatMotion)

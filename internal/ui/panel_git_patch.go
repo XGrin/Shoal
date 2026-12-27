@@ -208,6 +208,11 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 	draggingLine := myui.NewSignal(false)
 	var selGen uint64
 	var keepSelectionOnClose bool
+	var gutterAnchorLine *editor.DiffLineRange
+	var keyAnchorLine int
+	var keyFocusLine int
+	var keyAnchorSide editor.DiffSide
+	var hasKeyAnchor bool
 	mounted := true
 
 	wrap := myui.Box().Style(s.Position(s.Relative), viewStyle)
@@ -245,6 +250,7 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 	closeCard := func() {
 		open.Set(false)
 		note.Set("")
+		hasKeyAnchor = false
 		if !d.DraggingLines() && !draggingLine.Peek() {
 			d.SetSelectedLines(editor.DiffLineRange{}, false)
 		}
@@ -258,6 +264,7 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 		}
 		if prev && !isOpen {
 			note.Set("")
+			hasKeyAnchor = false
 			if keepSelectionOnClose {
 				keepSelectionOnClose = false
 				return
@@ -317,6 +324,87 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 	}
 
 	d.LineSelection = true
+	// Let Shift+Up, Shift+Down, and Cmd/Ctrl+Shift+L bubble to wrap.OnKey so keyboard
+	// users can select multi-line diff ranges and open the quote popover.
+	d.Bindings = append(d.Bindings,
+		editor.Binding{Mods: myui.Shift, Key: myui.KeyUp, Command: editor.NoCommand},
+		editor.Binding{Mods: myui.Shift, Key: myui.KeyDown, Command: editor.NoCommand},
+		// The default keymap binds Cmd/Ctrl+Shift+L to SelectAllMatches, which is not an
+		// edit command, so a read-only DiffView still runs it and the key never reaches
+		// wrap.OnKey to open the quote popover.
+		editor.Binding{Mods: myui.Cmd | myui.Shift, Key: myui.KeyL, Command: editor.NoCommand},
+	)
+	wrap.OnKey(func(ev myui.KeyEvent) bool {
+		if !mounted || a.isMobileViewportPeek() || open.Peek() {
+			return false
+		}
+		if focused := a.focusedConversationPeek(); focused == nil || focused.activeSessionProjectRemovedPeek() {
+			return false
+		}
+		if canAct != nil && !canAct() {
+			return false
+		}
+		sideBuf := func(side editor.DiffSide) *editor.Buffer {
+			if side == editor.DiffOld {
+				return d.Old
+			}
+			return d.New
+		}
+		switch {
+		case ev.Mods == myui.Shift && (ev.Key == myui.KeyUp || ev.Key == myui.KeyDown):
+			side := d.ActiveSide()
+			buf := sideBuf(side)
+			if buf == nil || buf.LineCount() == 0 {
+				return false
+			}
+			maxLine := buf.LineCount() - 1
+			if !hasKeyAnchor || keyAnchorSide != side {
+				if sel, ok := d.SelectedLines(); ok && sel.Side == side {
+					keyAnchorLine = sel.Start
+					keyFocusLine = sel.End
+				} else {
+					cur := max(0, min(d.CursorPos().Line, maxLine))
+					keyAnchorLine = cur
+					keyFocusLine = cur
+				}
+				keyAnchorSide = side
+				hasKeyAnchor = true
+			}
+			if ev.Key == myui.KeyUp {
+				keyFocusLine = max(0, keyFocusLine-1)
+			} else {
+				keyFocusLine = min(maxLine, keyFocusLine+1)
+			}
+			r := editor.DiffLineRange{
+				Side:  side,
+				Start: min(keyAnchorLine, keyFocusLine),
+				End:   max(keyAnchorLine, keyFocusLine),
+			}
+			d.SetSelectedLines(r, true)
+			return true
+		case (ev.Mods == 0 && ev.Key == myui.KeyEnter) || (ev.Mods == (myui.Cmd|myui.Shift) && ev.Key == myui.KeyL):
+			sel, ok := d.SelectedLines()
+			if !ok {
+				side := d.ActiveSide()
+				buf := sideBuf(side)
+				if buf == nil || buf.LineCount() == 0 {
+					return false
+				}
+				cur := max(0, min(d.CursorPos().Line, buf.LineCount()-1))
+				sel = editor.DiffLineRange{Side: side, Start: cur, End: cur}
+				d.SetSelectedLines(sel, true)
+			}
+			openPopoverFor(sel)
+			return true
+		case ev.Mods == 0 && ev.Key == myui.KeyEscape:
+			if _, ok := d.SelectedLines(); ok {
+				hasKeyAnchor = false
+				d.SetSelectedLines(editor.DiffLineRange{}, false)
+				return true
+			}
+		}
+		return false
+	})
 	d.OnLineSelection = func(_ editor.DiffLineRange) {
 		if !mounted || a.isMobileViewportPeek() {
 			return
@@ -366,6 +454,7 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 	}
 	var gutterBtnDragging bool
 	var gutterBtnMoved bool
+	var gutterBtnShift bool
 	var gutterBtnStart editor.DiffLineRange
 	var gutterBtnRange editor.DiffLineRange
 	var suppressGutterClick bool
@@ -384,6 +473,8 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 		if canAct != nil && !canAct() {
 			return
 		}
+		anchor := line
+		gutterAnchorLine = &anchor
 		if sel, ok := d.SelectedLines(); ok && sel.Side == line.Side && sel.Start <= line.Start && line.Start <= sel.End {
 			line = sel
 		}
@@ -401,6 +492,7 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 				}
 				gutterBtnDragging = true
 				gutterBtnMoved = false
+				gutterBtnShift = ev.Mods&myui.Shift != 0
 				gutterBtnStart = line
 				gutterBtnRange = line
 				suppressGutterClick = false
@@ -433,9 +525,18 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 				if !gutterBtnDragging {
 					return
 				}
-				moved, r := gutterBtnMoved, gutterBtnRange
+				moved, shift, r := gutterBtnMoved, gutterBtnShift, gutterBtnRange
 				gutterBtnDragging = false
 				gutterBtnMoved = false
+				gutterBtnShift = false
+				if !moved && shift && gutterAnchorLine != nil && gutterAnchorLine.Side == line.Side {
+					r = editor.DiffLineRange{
+						Side:  line.Side,
+						Start: min(gutterAnchorLine.Start, line.Start),
+						End:   max(gutterAnchorLine.Start, line.Start),
+					}
+					moved = true
+				}
 				if moved {
 					suppressGutterClick = true
 					if a.ctx != nil {
@@ -447,6 +548,7 @@ func (a *App) renderDiffViewWithQuotePopover(d *editor.DiffState, file string, v
 			case myui.PointerCancel:
 				gutterBtnDragging = false
 				gutterBtnMoved = false
+				gutterBtnShift = false
 			}
 		})
 	}

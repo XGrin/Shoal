@@ -752,7 +752,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 							myui.Text(capText).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true))
 						})
 					})
-					a.renderMessageActionStrip(r, true, hovered, nil, mode)
+					a.renderMessageActionStrip(wrap, r, true, hovered, nil, myui.Element{}, mode)
 				})
 
 			case client.ItemAssistantMessage:
@@ -767,15 +767,17 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				wrap.Children(func() {
 					myui.DynamicOn(a.shellApp().mdRevision.Get, func(_ int) {
 						var revealed myui.Reader[bool]
+						var mdEl myui.Element
 						mdCol := myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0))
 						mdCol.Children(func() {
 							md := markdown.Stream(r.text, r.done, a.chatMarkdownOpts())
+							mdEl = md.Element
 							a.attachFindHighlight(md.Element, r.id)
 							a.attachQuoteHighlight(md.Element, r.id)
 							a.attachQuoteSelection(mdCol, md.Element, r.id)
 							revealed = md.Revealed()
 						})
-						a.renderMessageActionStrip(r, false, hovered, revealed, mode)
+						a.renderMessageActionStrip(wrap, r, false, hovered, revealed, mdEl, mode)
 					})
 					a.renderTurnEdits(r)
 				})
@@ -1854,7 +1856,7 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 // and a 24x24 copy button with 1.2s checkmark feedback, hidden while streaming to avoid layout shift.
 // On the final assistant message of a finished turn, the Engine-authoritative duration and finish time
 // remain visible at the start of the lane in place of the timestamp, followed by the copy action.
-func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
+func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mdEl myui.Element, mode layoutMode) {
 	copied, triggerCopy := newCopyFeedback(func() string { return a.strPeek().Copied })
 	copyMessage := func() {
 		text := r.text.Peek()
@@ -1865,8 +1867,11 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 	}
 
 	// Touch devices (mobile, tablet/iPad split view, and iOS/Android builds) clear hover on tap-up,
-	// so keep the compact action strip visible there; desktop uses clean hover reveal.
+	// so keep the compact action strip visible there; desktop reveals on hover or keyboard focus.
 	alwaysVisible := mode != layoutDesktop || runtime.GOOS == "ios" || runtime.GOOS == "android"
+	stripRevealed := hoverFocusReveal(wrap, hovered.Get, func() bool {
+		return copied.Get() || alwaysVisible
+	})
 
 	justify := s.Start
 	if alignEnd {
@@ -1891,19 +1896,16 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 	hasTurnTiming := func() bool {
 		return turnTimingText.Get() != ""
 	}
-	showHoverControls := func() bool {
-		if !ready() {
-			return false
-		}
-		if strings.TrimSpace(r.text.Get()) == "" && (r.createdAt.IsZero() || hasTurnTiming()) {
-			return false
-		}
-		return hovered.Get() || copied.Get() || alwaysVisible
+	hasText := func() bool {
+		return ready() && strings.TrimSpace(r.text.Get()) != ""
+	}
+	showTimestamp := func() bool {
+		return ready() && !r.createdAt.IsZero() && !hasTurnTiming() && stripRevealed()
 	}
 
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
-		s.Height(30), s.Padding(6, 0, 0, 0),
+		s.Height(30), s.Padding(4, 0, 2, 0),
 		s.Align(s.Center), s.Justify(justify), s.Gap(6), s.Overflow(s.Clip),
 	).Children(func() {
 		myui.Show(hasTurnTiming, func() {
@@ -1912,55 +1914,65 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
 		})
-		myui.Show(showHoverControls, func() {
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-				s.MinWidth(0), s.Shrink(2), s.Overflow(s.Clip),
+		myui.Show(showTimestamp, func() {
+			myui.Text(func() string {
+				return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
+			}).Style(
+				s.FontSize(12), s.TextColor(colTextSecondary),
+				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
 				myui.Animate(&myui.Transition{
 					Animation: myui.Animation{Duration: 150 * time.Millisecond},
 					Opacity:   true,
 				}),
+			)
+		})
+		myui.Show(hasText, func() {
+			actionBtnStyle := s.Of(
+				focusRevealOpacity(stripRevealed),
+				s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusControl),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.Transparent),
+				s.Hover(s.Background(colRowHover)),
+				s.Pressed(s.Background(colBarPressed)),
+				s.Cursor(s.CursorPointer), s.NoShrink(true),
+			)
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
 			).Children(func() {
-				// The final reply is created in the minute its turn completes, so beside the finish
-				// time its own timestamp would only repeat the clock; that lane keeps one time.
-				myui.Show(func() bool { return !r.createdAt.IsZero() && !hasTurnTiming() }, func() {
-					myui.Text(func() string {
-						return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
-					}).Style(
-						s.FontSize(12), s.TextColor(colTextSecondary),
-						s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
-					)
-				})
-				myui.Show(func() bool { return strings.TrimSpace(r.text.Get()) != "" }, func() {
-					btn := myui.ButtonBase().
-						Label(func() string { return a.str().CopyMessage }).
-						Tooltip(func() string {
-							if copied.Get() {
-								return a.str().Copied
-							}
-							return a.str().CopyMessage
-						}).
-						OnClick(copyMessage).
-						Style(
-							s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
-							s.Align(s.Center), s.Justify(s.Center),
-							s.Background(s.Transparent),
-							s.Hover(s.Background(colRowHover)),
-							s.Pressed(s.Background(colBarPressed)),
-							s.Cursor(s.CursorPointer), s.NoShrink(true),
-						)
-					btn.Children(func() {
-						myui.DynamicOn(copied.Get, func(isCopied bool) {
-							if isCopied {
-								glyph(icCheck, 14, colTextSecondary)
-							} else {
-								glyph(icCopy, 14, colTextSecondary)
-							}
-						})
+				btn := myui.ButtonBase().
+					Label(func() string { return a.str().CopyMessage }).
+					Tooltip(func() string {
+						if copied.Get() {
+							return a.str().Copied
+						}
+						return a.str().CopyMessage
+					}).
+					OnClick(copyMessage).
+					Style(actionBtnStyle)
+				btn.Children(func() {
+					myui.DynamicOn(copied.Get, func(isCopied bool) {
+						if isCopied {
+							glyph(icCheck, 14, colTextSecondary)
+						} else {
+							glyph(icCopy, 14, colTextSecondary)
+						}
 					})
 				})
 				if !alignEnd {
+					myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
+						var quoteBtn myui.Element
+						quoteBtn = myui.ButtonBase().
+							Label(func() string { return quoteReplyBtnCopy[a.lang.Get()] }).
+							Tooltip(func() string { return quoteReplyBtnCopy[a.lang.Get()] }).
+							OnClick(func() {
+								a.openMessageQuoteReply(r.id, r.text.Peek(), mdEl, quoteBtn)
+							}).
+							Style(actionBtnStyle)
+						quoteBtn.Children(func() {
+							glyph(icQuote, 14, colTextSecondary)
+						})
+					})
 					myui.Show(func() bool {
 						a.rows.Get()
 						if a.transcriptIndex.lastAssistant != r {
@@ -1969,19 +1981,12 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 						sess := a.activeSess.Get()
 						return canForkSession(sess) && !a.forkBlocked(sess)
 					}, func() {
-						btn := myui.ButtonBase().
+						forkBtn := myui.ButtonBase().
 							Label(func() string { return sideForkSession[a.lang.Get()] }).
 							Tooltip(func() string { return sideForkSession[a.lang.Get()] }).
 							OnClick(func() { a.forkSession(a.activeSess.Peek(), a.isMobileViewportPeek()) }).
-							Style(
-								s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
-								s.Align(s.Center), s.Justify(s.Center),
-								s.Background(s.Transparent),
-								s.Hover(s.Background(colRowHover)),
-								s.Pressed(s.Background(colBarPressed)),
-								s.Cursor(s.CursorPointer), s.NoShrink(true),
-							)
-						btn.Children(func() {
+							Style(actionBtnStyle)
+						forkBtn.Children(func() {
 							glyph(icGitBranch, 14, colTextSecondary)
 						})
 					})

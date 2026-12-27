@@ -183,18 +183,14 @@ func (p *workspacePanel) renderFileTabBar(
 									return s.Of(s.FontSize(12), s.FontWeight(w), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Shrink(1), s.Y(-0.5))
 								}))
 								p.renderFileTabStatus(tab, false)
-								myui.Row().Style(hoverFadeMotion(), s.Dynamic(func() s.Attr {
-									op := float32(0)
-									if hovered.Get() || isActive() || ctx.Preferences().NoHover {
-										op = 1
-									}
-									return s.Of(
-										s.Width(16), s.Height(16), s.Radius(rheaRadiusKeycap),
-										s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-										s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
-										s.Opacity(op), s.Cursor(s.CursorPointer),
-									)
-								})).Focusable().Role(myui.RoleButton).Label(p.tr("关闭 "+displayName, "Close "+displayName)).
+								closeRevealed := hoverFocusReveal(pill, hovered.Get, isActive)
+								myui.Row().Style(
+									focusRevealOpacity(closeRevealed),
+									s.Width(16), s.Height(16), s.Radius(rheaRadiusKeycap),
+									s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+									s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+									s.Cursor(s.CursorPointer),
+								).Focusable().Role(myui.RoleButton).Label(p.tr("关闭 "+displayName, "Close "+displayName)).
 									OnClick(func() { closeFileTab(tab.path) }).
 									Children(func() {
 										glyph(icClose, 10, colTextSecondary)

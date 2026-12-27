@@ -3226,6 +3226,21 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 		t.Fatalf("expected timestamp %q on hovered cancelled/ended assistant row", wantStamp)
 	}
 
+	copyBtnBelow := func(anchor myui.Rect) (myui.Rect, bool) {
+		var best myui.Rect
+		found := false
+		for _, n := range tt.AccessAll() {
+			if n.Name != "Copy message" || n.Bounds.Y < anchor.Y {
+				continue
+			}
+			if !found || n.Bounds.Y < best.Y {
+				best = n.Bounds
+				found = true
+			}
+		}
+		return best, found
+	}
+
 	// 3. Hovering a completed assistant message reveals timestamp + Copy button; clicking copies full text
 	// and resets its Copied feedback cleanly via ctx.After (virtual clock, no stray goroutine timer).
 	doneRect, ok := tt.Find("Completed assistant reply body to copy.")
@@ -3238,9 +3253,11 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	if !tt.HasText(wantStamp) {
 		t.Fatalf("expected timestamp %q on hover of completed assistant message, texts=%v", wantStamp, tt.Texts())
 	}
-	if err := tt.Click("Copy message"); err != nil {
-		t.Fatalf("click Copy message failed: %v", err)
+	doneCopyRect, ok := copyBtnBelow(doneRect)
+	if !ok {
+		t.Fatal("missing Copy message button under hovered completed assistant message")
 	}
+	tt.ClickAt(doneCopyRect.Center())
 	settleFrames(tt)
 	if got := tt.Clipboard(); got != "Completed assistant reply body to copy." {
 		t.Fatalf("clipboard = %q, want completed assistant reply", got)
@@ -3256,16 +3273,14 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	tt.MoveTo(userRect.Center())
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	copyRect, ok := tt.Find("Copy message")
+	copyRect, ok := copyBtnBelow(userRect)
 	if !ok {
 		t.Fatal("missing Copy message button under hovered user message")
 	}
 	if copyRect.X < userRect.X {
 		t.Fatalf("expected user message action strip right-aligned under bubble: copy=%+v user=%+v", copyRect, userRect)
 	}
-	if err := tt.Click("Copy message"); err != nil {
-		t.Fatalf("click Copy message on user bubble failed: %v", err)
-	}
+	tt.ClickAt(copyRect.Center())
 	settleFrames(tt)
 	if got := tt.Clipboard(); got != "User question text" {
 		t.Fatalf("clipboard = %q, want user question text", got)
@@ -3279,7 +3294,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	tt.MoveTo(zeroRect.Center())
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	if _, ok := tt.Find("Copy message"); !ok {
+	if _, ok := copyBtnBelow(zeroRect); !ok {
 		t.Fatal("missing Copy message button on zero-timestamp message")
 	}
 

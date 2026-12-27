@@ -63,6 +63,11 @@ const (
 	contextCardPinned
 )
 
+const (
+	contextCardOpenDelay  = 150 * time.Millisecond
+	contextCardCloseDelay = 200 * time.Millisecond
+)
+
 func (a *App) contextMeter() {
 	usage := myui.NewMemoFunc(func() protocol.ContextUsage {
 		sess := a.activeSess.Get()
@@ -76,24 +81,52 @@ func (a *App) contextMeter() {
 	card := myui.NewSignal(contextCardClosed)
 	ctx := myui.Current()
 	var cancel func()
+	var anchorHovered, panelHovered bool
 	stopTimer := func() {
 		if cancel != nil {
 			cancel()
 			cancel = nil
 		}
 	}
-	hide := func() { stopTimer(); card.Set(contextCardClosed) }
+	hide := func() {
+		stopTimer()
+		panelHovered = false
+		card.Set(contextCardClosed)
+	}
+	scheduleClose := func() {
+		stopTimer()
+		if card.Peek() != contextCardHovered || anchorHovered || panelHovered {
+			return
+		}
+		cancel = ctx.After(contextCardCloseDelay, func() {
+			if card.Peek() == contextCardHovered && !anchorHovered && !panelHovered {
+				card.Set(contextCardClosed)
+			}
+		})
+	}
 	myui.OnCleanup(stopTimer)
 	myui.Watch(a.activeKey.Get, func(_, _ client.SessionKey) { hide() })
 	// A finger lifts right after its tap's click, ending hover: a card a
 	// click opened stays, and a click on a hovered one keeps it open.
+	// Moving the pointer from the trigger onto the card keeps it open (WCAG 1.4.13).
 	hover := func(inside bool) {
+		anchorHovered = inside
 		if card.Peek() == contextCardPinned {
 			return
 		}
-		hide()
+		stopTimer()
 		if inside {
-			cancel = ctx.After(150*time.Millisecond, func() { card.Set(contextCardHovered) })
+			if card.Peek() == contextCardClosed {
+				cancel = ctx.After(contextCardOpenDelay, func() {
+					if anchorHovered && card.Peek() == contextCardClosed {
+						card.Set(contextCardHovered)
+					}
+				})
+			}
+			return
+		}
+		if card.Peek() == contextCardHovered {
+			scheduleClose()
 		}
 	}
 	anchor := myui.Row().Style(s.Width(pickerDimension(26, mobileTouchTarget)), s.Height(pickerDimension(26, mobileTouchTarget)), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
@@ -124,7 +157,18 @@ func (a *App) contextMeter() {
 	myui.Show(func() bool { return card.Get() != contextCardClosed }, func() {
 		myui.Shortcut(0, myui.KeyEscape, hide)
 		myui.AttachTo(anchor, myui.Placement{Side: myui.SideTop, Align: s.End, Offset: 8, EdgeMargin: 8}, func(panel myui.Element) {
-			panel.KeepFocus().PassThrough(true).Style(menuSurface(), s.Width(248), s.Padding(10, 12), s.Gap(8), popoverMotionFor(myui.SideTop))
+			myui.OnCleanup(func() { panelHovered = false })
+			panel.KeepFocus().OnHover(func(inside bool) {
+				panelHovered = inside
+				if card.Peek() == contextCardPinned {
+					return
+				}
+				if inside {
+					stopTimer()
+				} else {
+					scheduleClose()
+				}
+			}).Style(menuSurface(), s.Width(248), s.Padding(10, 12), s.Gap(8), popoverMotionFor(myui.SideTop))
 			myui.Dynamic(func() {
 				lang, u := a.lang.Get(), usage.Get()
 				primary, secondary := contextLines(u, lang)
