@@ -592,15 +592,17 @@ func (a *App) settingsActivitySection() {
 }
 
 func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
+	// Fixed per-appearance values: a preview card shows the other theme too,
+	// so it must not resolve LightDark tokens against the window.
 	shellBg := s.Hex(shellLight)
 	canvasBg := s.Hex(canvasLight)
 	barInk := s.RGBA(10, 10, 10, 0.14)
-	cardBg := s.Hex("#ffffff")
+	cardBg := s.Hex(raisedLight)
 	if dark {
 		shellBg = s.Hex(shellDark)
 		canvasBg = s.Hex(canvasDark)
 		barInk = s.RGBA(255, 255, 255, 0.16)
-		cardBg = s.Hex("#171717")
+		cardBg = s.Hex(raisedDark)
 	}
 	edge := colControlBorder
 	if selected {

@@ -21,6 +21,8 @@ const (
 	shellDark   = "#101012"
 	canvasLight = "#ffffff"
 	canvasDark  = "#161618"
+	raisedLight = "#ffffff"
+	raisedDark  = "#1d1d20"
 	// WindowBackground keeps the native window chrome in sync with the outer shell.
 	WindowBackground = "light-dark(" + shellLight + ", " + shellDark + ")"
 )
@@ -119,7 +121,7 @@ var (
 	colGroupedCanvasBg       = s.LightDark(s.Hex(shellLight), s.Hex(canvasDark))
 	colCanvasBgClear         = colCanvasBg.Alpha(0)
 	colCanvasBgMidFade       = colCanvasBg.Alpha(0.86)
-	colSurfaceRaised         = s.LightDark(s.Hex("#ffffff"), s.Hex("#1d1d20"))
+	colSurfaceRaised         = s.LightDark(s.Hex(raisedLight), s.Hex(raisedDark))
 	colSurfaceSubtle         = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262628"))
 	colComposerBg            = s.LightDark(s.Hex("#ffffff"), s.Hex("#1d1d20"))
 	colComposerEdge          = s.Palette.BorderStrong
