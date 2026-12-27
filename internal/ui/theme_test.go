@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
+	"github.com/XGrin/Shoal/internal/client"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -127,9 +129,11 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 			wantFocus: s.Hex("#525252"),
 			surfaces: []surface{
 				{"colCanvasBg", colCanvasBg},
+				{"colCanvasSubtle", colCanvasSubtle},
 				{"colShellBg", colShellBg},
 				{"colSurfaceSubtle", colSurfaceSubtle},
 				{"colSurfaceRaised", colSurfaceRaised},
+				{"colSecondaryBtnBg", colSecondaryBtnBg},
 				{"colRowSelected", colRowSelected},
 			},
 		},
@@ -139,9 +143,11 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 			wantFocus: s.Hex("#a3a3a3"),
 			surfaces: []surface{
 				{"colCanvasBg", colCanvasBg},
+				{"colCanvasSubtle", colCanvasSubtle},
 				{"colShellBg", colShellBg},
 				{"colSurfaceSubtle", colSurfaceSubtle},
 				{"colSurfaceRaised", colSurfaceRaised},
+				{"colSecondaryBtnBg", colSecondaryBtnBg},
 				{"colTabActive", colTabActive},
 			},
 		},
@@ -282,8 +288,484 @@ func TestRheaThemeSurfaceHierarchyAndContrast(t *testing.T) {
 				}
 			}
 		}
+		if r := contrastRatio(tertiary, tc.theme.Resolve(colSurfaceRaised)); r < 4.5 {
+			t.Errorf("%s tertiary text on raised surface contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+		}
 	}
 	if totalChecked != 80 {
 		t.Fatalf("checked %d text-surface/wash contrast pairs, want 80", totalChecked)
+	}
+}
+
+func TestHighContrastPreferencesAdaptAllThemeModes(t *testing.T) {
+	cases := []struct {
+		name       string
+		mode       ThemeMode
+		systemDark bool
+		base       *myui.Theme
+	}{
+		{"light", ThemeLight, false, LightTheme()},
+		{"dark", ThemeDark, false, DarkTheme()},
+		{"system-light", ThemeSystem, false, LightTheme()},
+		{"system-dark", ThemeSystem, true, DarkTheme()},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mc := client.NewMockClient(client.MockOptions{})
+			app := NewApp(mc, Options{Lang: LangEN, Theme: tc.mode})
+			tt := newUITester(t, app.View, 1200, 800)
+			defer tt.Close()
+			tt.SetDark(tc.systemDark)
+			settleFrames(tt)
+
+			normalTheme := app.ctx.Theme()
+			if normalTheme.Dark != tc.base.Dark {
+				t.Fatalf("normal theme Dark = %v, want %v", normalTheme.Dark, tc.base.Dark)
+			}
+			normalCanvas := normalTheme.Resolve(colCanvasBg)
+			normalHairline := normalTheme.Resolve(colHairline)
+			normalHairlineFirm := normalTheme.Resolve(colHairlineFirm)
+			normalComposerEdge := normalTheme.Resolve(colComposerEdge)
+			normalTertiary := normalTheme.Resolve(colTextTertiary)
+
+			// Enable OS HighContrast and pass a vivid OS accent to confirm Shoal
+			// keeps its neutral monochrome primary accent.
+			tt.SetPreferences(myui.Preferences{
+				HighContrast: true,
+				TextScale:    1,
+				Accent:       s.Hex("#ff00aa"),
+			})
+			settleFrames(tt)
+
+			hcTheme := app.ctx.Theme()
+			if hcTheme.Dark != tc.base.Dark {
+				t.Fatalf("high-contrast theme Dark = %v, want %v", hcTheme.Dark, tc.base.Dark)
+			}
+			if hcTheme.Accent != tc.base.Accent {
+				t.Fatalf("expected neutral monochrome Accent %s to be preserved, got %s", hexColor(tc.base.Accent), hexColor(hcTheme.Accent))
+			}
+
+			hcCanvas := hcTheme.Resolve(colCanvasBg)
+			hcHairline := hcTheme.Resolve(colHairline)
+			hcHairlineFirm := hcTheme.Resolve(colHairlineFirm)
+			hcComposerEdge := hcTheme.Resolve(colComposerEdge)
+			hcTertiary := hcTheme.Resolve(colTextTertiary)
+
+			if hcHairline.A <= normalHairline.A {
+				t.Errorf("colHairline alpha not boosted under HighContrast: normal=%d hc=%d", normalHairline.A, hcHairline.A)
+			}
+			if hcHairlineFirm.A <= normalHairlineFirm.A {
+				t.Errorf("colHairlineFirm alpha not boosted under HighContrast: normal=%d hc=%d", normalHairlineFirm.A, hcHairlineFirm.A)
+			}
+			if hcComposerEdge.A <= normalComposerEdge.A {
+				t.Errorf("colComposerEdge alpha not boosted under HighContrast: normal=%d hc=%d", normalComposerEdge.A, hcComposerEdge.A)
+			}
+			normalTertiaryRatio := contrastRatio(compositeOver(normalTertiary, normalCanvas), normalCanvas)
+			hcTertiaryRatio := contrastRatio(compositeOver(hcTertiary, hcCanvas), hcCanvas)
+			if hcTertiaryRatio <= normalTertiaryRatio {
+				t.Errorf("colTextTertiary contrast not boosted under HighContrast: normal=%.2f:1 hc=%.2f:1", normalTertiaryRatio, hcTertiaryRatio)
+			}
+			if hcTertiaryRatio < 4.5 {
+				t.Errorf("colTextTertiary high-contrast ratio = %.2f:1, want >= 4.5:1 (WCAG 1.4.3)", hcTertiaryRatio)
+			}
+			for _, border := range []struct {
+				name string
+				col  s.Color
+			}{
+				{"colHairline", hcHairline},
+				{"colHairlineFirm", hcHairlineFirm},
+				{"colComposerEdge", hcComposerEdge},
+			} {
+				if r := contrastRatio(compositeOver(border.col, hcCanvas), hcCanvas); r < 3.0 {
+					t.Errorf("%s high-contrast ratio on canvas = %.2f:1, want >= 3.0:1 (WCAG 1.4.11)", border.name, r)
+				}
+			}
+
+			// Restoring default OS preferences returns cleanly to the standard Rhea Neutral palette.
+			tt.SetPreferences(myui.Preferences{HighContrast: false, TextScale: 1})
+			settleFrames(tt)
+
+			restored := app.ctx.Theme()
+			if restored.Resolve(colHairline) != normalHairline {
+				t.Errorf("colHairline not restored: got %+v want %+v", restored.Resolve(colHairline), normalHairline)
+			}
+			if restored.Resolve(colHairlineFirm) != normalHairlineFirm {
+				t.Errorf("colHairlineFirm not restored: got %+v want %+v", restored.Resolve(colHairlineFirm), normalHairlineFirm)
+			}
+			if restored.Resolve(colComposerEdge) != normalComposerEdge {
+				t.Errorf("colComposerEdge not restored: got %+v want %+v", restored.Resolve(colComposerEdge), normalComposerEdge)
+			}
+			if restored.Resolve(colTextTertiary) != normalTertiary {
+				t.Errorf("colTextTertiary not restored: got %+v want %+v", restored.Resolve(colTextTertiary), normalTertiary)
+			}
+			assertNoReactiveViolations(t, tt)
+		})
+	}
+}
+
+func TestTextScaleZoomCompositionAndSettingsPersistence(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	saved := client.DefaultAppPrefs()
+	app := NewApp(mc, Options{
+		Lang:        LangEN,
+		Theme:       ThemeLight,
+		GetAppPrefs: func() client.AppPrefs { return saved },
+		SetAppPrefs: func(p client.AppPrefs) error { saved = p; return nil },
+	})
+	app.visitSettings(settingsSecAppearance)
+
+	tt := newUITester(t, app.View, 1240, 900)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Setting OS TextScale to 1.5 immediately scales c.Zoom() without double-scaling Theme.FontSize.
+	tt.SetPreferences(myui.Preferences{TextScale: 1.5})
+	settleFrames(tt)
+	if got := app.ctx.Zoom(); got != 1.5 {
+		t.Fatalf("Zoom() with TextScale=1.5 = %v, want 1.5", got)
+	}
+	if got := app.ctx.Theme().FontSize; got != baseFontSize() {
+		t.Fatalf("Theme.FontSize = %v, want %v (must not double-scale)", got, baseFontSize())
+	}
+
+	// Adjusting user zoom in appPrefs composes with OS TextScale while persisting only user zoom.
+	app.updateAppPrefs(func(p *client.AppPrefs) {
+		p.Zoom = 1.25
+	})
+	settleFrames(tt)
+	if got := app.ctx.Zoom(); math.Abs(float64(got-1.875)) > 1e-4 {
+		t.Fatalf("Zoom() with userZoom=1.25 * TextScale=1.5 = %v, want 1.875", got)
+	}
+	if saved.Zoom != 1.25 {
+		t.Fatalf("saved.Zoom = %v, want 1.25", saved.Zoom)
+	}
+	if !tt.HasExactText("125%") {
+		t.Fatalf("expected Settings UI to keep displaying user zoom 125%%, texts=%v", tt.Texts())
+	}
+
+	// Non-positive TextScale safely falls back to 1.
+	tt.SetPreferences(myui.Preferences{TextScale: 0})
+	settleFrames(tt)
+	if got := app.ctx.Zoom(); got != 1.25 {
+		t.Fatalf("Zoom() with TextScale=0 fallback = %v, want 1.25", got)
+	}
+
+	// Restoring default TextScale=1 returns cleanly to userZoom.
+	tt.SetPreferences(myui.Preferences{TextScale: 1})
+	settleFrames(tt)
+	if got := app.ctx.Zoom(); got != 1.25 {
+		t.Fatalf("Zoom() after restoring TextScale=1 = %v, want 1.25", got)
+	}
+
+	// Non-positive userZoom safely falls back to 1 while preserving TextScale.
+	app.appPrefs.Set(client.AppPrefs{Zoom: 0})
+	tt.SetPreferences(myui.Preferences{TextScale: 1.5})
+	settleFrames(tt)
+	if got := app.ctx.Zoom(); got != 1.5 {
+		t.Fatalf("Zoom() with userZoom=0 fallback * TextScale=1.5 = %v, want 1.5", got)
+	}
+	assertNoReactiveViolations(t, tt)
+}
+
+func TestTextScale200ResponsiveBreakpointsAndInteractivity(t *testing.T) {
+	breakpoints := []struct {
+		name     string
+		w, h     float32
+		wantMode layoutMode
+	}{
+		{"desktop", 1920, 1080, layoutDesktop},
+		{"tablet", 1280, 800, layoutTablet},
+		{"mobile", 640, 844, layoutMobile},
+	}
+
+	for _, bp := range breakpoints {
+		t.Run(bp.name, func(t *testing.T) {
+			mc := client.NewMockClient(client.MockOptions{})
+			app := NewApp(mc, Options{Lang: LangEN, Theme: ThemeLight})
+			if bp.wantMode != layoutMobile {
+				app.visitSettings(settingsSecAppearance)
+			}
+
+			tt := newUITester(t, app.View, bp.w, bp.h)
+			defer tt.Close()
+			tt.SetPreferences(myui.Preferences{HighContrast: true, TextScale: 2.0})
+			settleFrames(tt)
+
+			if got := app.ctx.Zoom(); got != 2.0 {
+				t.Fatalf("%s: Zoom() = %v, want 2.0", bp.name, got)
+			}
+			if got := app.ctx.Theme().FontSize; got != baseFontSize() {
+				t.Fatalf("%s: Theme.FontSize = %v, want %v", bp.name, got, baseFontSize())
+			}
+			if gotMode := classifyWidth(app.ctx.Size().Get().Width); gotMode != bp.wantMode {
+				t.Fatalf("%s: classifyWidth(%.0f) = %v, want %v", bp.name, app.ctx.Size().Get().Width, gotMode, bp.wantMode)
+			}
+			if bp.wantMode == layoutMobile {
+				if err := tt.Click("Settings"); err != nil {
+					t.Fatalf("mobile: click Settings at 200%% zoom: %v", err)
+				}
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+				app.mobileSettingsSection.Set(settingsSecAppearance)
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+			}
+			// Interactive theme switch remains reachable and works at 200% zoom.
+			if err := tt.Click("Dark"); err != nil {
+				t.Fatalf("%s: click Dark at 200%% zoom: %v", bp.name, err)
+			}
+			settleFrames(tt)
+			if !app.ctx.Theme().Dark {
+				t.Fatalf("%s: expected Dark theme after clicking Dark at 200%% zoom", bp.name)
+			}
+			assertNoReactiveViolations(t, tt)
+		})
+	}
+}
+
+func TestLinearMacOSDesignSystemTokensAndRadiusScale(t *testing.T) {
+	// Tightened Linear × macOS corner radius ladder.
+	wantRadii := []struct {
+		name string
+		got  float32
+		want float32
+	}{
+		{"rheaRadiusKeycap", rheaRadiusKeycap, 5},
+		{"rheaRadiusControl", rheaRadiusControl, 7},
+		{"rheaRadiusField", rheaRadiusField, 9},
+		{"rheaRadiusPopover", rheaRadiusPopover, 12},
+		{"rheaRadiusPane", rheaRadiusPane, 14},
+		{"rheaRadiusComposer", rheaRadiusComposer, 16},
+		{"LightTheme.Radius", LightTheme().Radius, rheaRadiusControl},
+		{"DarkTheme.Radius", DarkTheme().Radius, rheaRadiusControl},
+	}
+	for _, r := range wantRadii {
+		if r.got != r.want {
+			t.Errorf("%s = %v, want %v", r.name, r.got, r.want)
+		}
+	}
+
+	// Surface depth ladder & button token contrast in Light and Dark appearances.
+	for _, tc := range []struct {
+		name             string
+		theme            *myui.Theme
+		wantShell        string
+		wantSubtle       string
+		wantCanvas       string
+		wantRaised       string
+		wantPrimaryBg    string
+		wantPrimaryDisBg string
+		wantPrimaryDisIn string
+		wantSecBg        string
+	}{
+		{
+			name:             "light",
+			theme:            LightTheme(),
+			wantShell:        "#f5f5f7",
+			wantSubtle:       "#fafafa",
+			wantCanvas:       "#ffffff",
+			wantRaised:       "#ffffff",
+			wantPrimaryBg:    "#18181b",
+			wantPrimaryDisBg: "#f4f4f5",
+			wantPrimaryDisIn: "#a1a1aa",
+			wantSecBg:        "#ffffff",
+		},
+		{
+			name:             "dark",
+			theme:            DarkTheme(),
+			wantShell:        "#101012",
+			wantSubtle:       "#121214",
+			wantCanvas:       "#161618",
+			wantRaised:       "#1d1d20",
+			wantPrimaryBg:    "#f4f4f5",
+			wantPrimaryDisBg: "#202024",
+			wantPrimaryDisIn: "#52525b",
+			wantSecBg:        "#222226",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shell := tc.theme.Resolve(colShellBg)
+			subtle := tc.theme.Resolve(colCanvasSubtle)
+			canvas := tc.theme.Resolve(colCanvasBg)
+			raised := tc.theme.Resolve(colSurfaceRaised)
+			if hexColor(shell) != tc.wantShell {
+				t.Errorf("colShellBg = %s, want %s", hexColor(shell), tc.wantShell)
+			}
+			if hexColor(subtle) != tc.wantSubtle {
+				t.Errorf("colCanvasSubtle = %s, want %s", hexColor(subtle), tc.wantSubtle)
+			}
+			if hexColor(canvas) != tc.wantCanvas {
+				t.Errorf("colCanvasBg = %s, want %s", hexColor(canvas), tc.wantCanvas)
+			}
+			if hexColor(raised) != tc.wantRaised {
+				t.Errorf("colSurfaceRaised = %s, want %s", hexColor(raised), tc.wantRaised)
+			}
+			if shell == subtle || subtle == canvas {
+				t.Errorf("surface ladder steps must stay distinct: shell=%s subtle=%s canvas=%s", hexColor(shell), hexColor(subtle), hexColor(canvas))
+			}
+			if tc.theme.Dark && canvas == raised {
+				t.Errorf("dark canvas (%s) and raised surface (%s) must stay distinct", hexColor(canvas), hexColor(raised))
+			}
+
+			// All text tokens must satisfy WCAG AA (>= 4.5:1) on colCanvasSubtle.
+			for _, tok := range []struct {
+				name string
+				col  s.Color
+			}{
+				{"Theme.Text", tc.theme.Text},
+				{"colTextSecondary", tc.theme.Resolve(colTextSecondary)},
+				{"colTextTertiary", tc.theme.Resolve(colTextTertiary)},
+				{"Theme.Danger", tc.theme.Danger},
+				{"Theme.Warning", tc.theme.Warning},
+				{"Theme.Success", tc.theme.Success},
+				{"colAccentTint", tc.theme.Resolve(colAccentTint)},
+			} {
+				if r := contrastRatio(tok.col, subtle); r < 4.5 {
+					t.Errorf("%s (%s) on colCanvasSubtle (%s) contrast = %.2f:1, want >= 4.5:1", tok.name, hexColor(tok.col), hexColor(subtle), r)
+				}
+			}
+
+			// Primary enabled & dedicated opaque disabled tokens.
+			primBg := tc.theme.Resolve(colPrimaryBg)
+			primHover := tc.theme.Resolve(colPrimaryHover)
+			primInk := tc.theme.Resolve(colPrimaryInk)
+			primDisBg := tc.theme.Resolve(colPrimaryDisabledBg)
+			primDisInk := tc.theme.Resolve(colPrimaryDisabledInk)
+			if hexColor(primBg) != tc.wantPrimaryBg {
+				t.Errorf("colPrimaryBg = %s, want %s", hexColor(primBg), tc.wantPrimaryBg)
+			}
+			if hexColor(primDisBg) != tc.wantPrimaryDisBg || primDisBg.A != 255 {
+				t.Errorf("colPrimaryDisabledBg = %s (A=%d), want opaque %s", hexColor(primDisBg), primDisBg.A, tc.wantPrimaryDisBg)
+			}
+			if hexColor(primDisInk) != tc.wantPrimaryDisIn || primDisInk.A != 255 {
+				t.Errorf("colPrimaryDisabledInk = %s (A=%d), want opaque %s", hexColor(primDisInk), primDisInk.A, tc.wantPrimaryDisIn)
+			}
+			if r := contrastRatio(primInk, primHover); r < 10 {
+				t.Errorf("colPrimaryInk on colPrimaryHover contrast = %.2f:1, want >= 10:1", r)
+			}
+
+			// Elevated Secondary button surfaces & micro-shadow.
+			secBg := tc.theme.Resolve(colSecondaryBtnBg)
+			secHover := tc.theme.Resolve(colSecondaryBtnHover)
+			secPressed := tc.theme.Resolve(colSecondaryBtnPressed)
+			if hexColor(secBg) != tc.wantSecBg {
+				t.Errorf("colSecondaryBtnBg = %s, want %s", hexColor(secBg), tc.wantSecBg)
+			}
+			if colSecondaryBtnShadow.Blur <= 0 || colSecondaryBtnShadow.Y <= 0 {
+				t.Errorf("colSecondaryBtnShadow = %+v, want positive Y and Blur", colSecondaryBtnShadow)
+			}
+			for _, st := range []struct {
+				name string
+				bg   s.Color
+			}{
+				{"colSecondaryBtnBg", secBg},
+				{"colSecondaryBtnHover", secHover},
+				{"colSecondaryBtnPressed", secPressed},
+			} {
+				if r := contrastRatio(tc.theme.Text, st.bg); r < 7.0 {
+					t.Errorf("Theme.Text on %s (%s) contrast = %.2f:1, want >= 7.0:1", st.name, hexColor(st.bg), r)
+				}
+			}
+
+			// Restrained Destructive wash states over canvas and raised card.
+			for _, wash := range []struct {
+				name string
+				col  s.Color
+			}{
+				{"colDangerWash", tc.theme.Resolve(colDangerWash)},
+				{"colDangerWashHover", tc.theme.Resolve(colDangerWashHover)},
+				{"colDangerWashPressed", tc.theme.Resolve(colDangerWashPressed)},
+			} {
+				for _, base := range []struct {
+					name string
+					col  s.Color
+				}{
+					{"colCanvasBg", canvas},
+					{"colSurfaceRaised", raised},
+				} {
+					eff := compositeOver(wash.col, base.col)
+					if r := contrastRatio(tc.theme.Danger, eff); r < 4.5 {
+						t.Errorf("Theme.Danger on %s over %s (%s) contrast = %.2f:1, want >= 4.5:1", wash.name, base.name, hexColor(eff), r)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUnifiedFourTierButtonPrimitives(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		th := LightTheme()
+		if dark {
+			name = "dark"
+			th = DarkTheme()
+		}
+		t.Run(name, func(t *testing.T) {
+			var ghostClicks, secClicks, primClicks, primDisClicks, destClicks int
+			tt := newUITester(t, func() {
+				c := myui.Current()
+				c.SetThemes(LightTheme(), DarkTheme())
+				c.SetTheme(th)
+				myui.Column().Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10),
+					s.Background(colCanvasBg),
+				).Children(func() {
+					myui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						panelButton("Ghost Action", func() { ghostClicks++ })
+						sizedActionBtn("Secondary Action", 30, false, func() { secClicks++ })
+						sizedActionBtn("Primary Action", 30, true, func() { primClicks++ })
+						sizedActionBtn("Primary Disabled", 30, true, func() { primDisClicks++ }).Disabled(true)
+						destructiveButton("Destructive Action", func() { destClicks++ })
+					})
+					myui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						quietActionPill("Quiet Secondary", false, func() {})
+						quietActionPill("Quiet Primary Disabled", true, func() { primDisClicks++ }).Disabled(true)
+					})
+				})
+			}, 720, 200)
+			defer tt.Close()
+			tt.SetDark(dark)
+			settleFrames(tt)
+
+			for _, label := range []string{"Ghost Action", "Secondary Action", "Primary Action", "Destructive Action"} {
+				if err := tt.Click(label); err != nil {
+					t.Fatalf("click %q: %v", label, err)
+				}
+			}
+			// Clicking disabled primary buttons must not fire callbacks.
+			_ = tt.Click("Primary Disabled")
+			_ = tt.Click("Quiet Primary Disabled")
+			settleFrames(tt)
+
+			if ghostClicks != 1 || secClicks != 1 || primClicks != 1 || destClicks != 1 {
+				t.Errorf("unexpected click counts: ghost=%d sec=%d prim=%d dest=%d", ghostClicks, secClicks, primClicks, destClicks)
+			}
+			if primDisClicks != 0 {
+				t.Errorf("disabled primary buttons fired %d clicks, want 0", primDisClicks)
+			}
+
+			// Verify disabled Primary button paints opaque colPrimaryDisabledBg
+			// at its interior edge (away from text glyphs) instead of dimmed primary black/white.
+			r, ok := tt.Find("Primary Disabled")
+			if !ok {
+				t.Fatal("missing bounds for Primary Disabled")
+			}
+			wantBg := th.Resolve(colPrimaryDisabledBg)
+			img := tt.Image()
+			px := img.RGBAAt(int(r.X+4), int(r.Y+r.H/2))
+			diff := func(a, b uint8) int {
+				if a > b {
+					return int(a - b)
+				}
+				return int(b - a)
+			}
+			if diff(px.R, wantBg.R) > 3 || diff(px.G, wantBg.G) > 3 || diff(px.B, wantBg.B) > 3 {
+				t.Errorf("Primary Disabled fill pixel = rgb(%d,%d,%d), want colPrimaryDisabledBg rgb(%d,%d,%d)",
+					px.R, px.G, px.B, wantBg.R, wantBg.G, wantBg.B)
+			}
+			assertNoReactiveViolations(t, tt)
+		})
 	}
 }

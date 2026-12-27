@@ -174,6 +174,7 @@ func (m *chatMath) displayBlock(tex string) {
 					return
 				}
 				c.WriteClipboard(tex)
+				announceStatus(c, a.strPeek().Copied)
 				copied.Set(true)
 				if cancelCopy != nil {
 					cancelCopy()

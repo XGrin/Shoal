@@ -158,8 +158,9 @@ func iconButtonBase(label any, onClick func()) myui.Element {
 }
 
 // newCopyFeedback returns a copied state signal and a copy trigger that writes to
-// the system clipboard and flips the button to a checkmark for 1.2s (matching Copy message).
-func newCopyFeedback() (*myui.Signal[bool], func(text string)) {
+// the system clipboard, announces confirmation to assistive technologies, and
+// flips the button to a checkmark for 1.2s (matching Copy message).
+func newCopyFeedback(copiedLabel func() string) (*myui.Signal[bool], func(text string)) {
 	ctx := myui.Current()
 	copied := myui.NewSignal(false)
 	var cancelReset func()
@@ -175,6 +176,9 @@ func newCopyFeedback() (*myui.Signal[bool], func(text string)) {
 		}
 		ctx.WriteClipboard(text)
 		copied.Set(true)
+		if copiedLabel != nil {
+			announceStatus(ctx, copiedLabel())
+		}
 		if cancelReset != nil {
 			cancelReset()
 		}
@@ -193,7 +197,7 @@ var iconSwapMotion = s.Of(
 
 // copyIconBtn draws a borderless 28x28 copy icon button that flips to a checkmark for 1.2s on click.
 func copyIconBtn(label, copiedLabel func() string, textFn func() string) myui.Element {
-	copied, trigger := newCopyFeedback()
+	copied, trigger := newCopyFeedback(copiedLabel)
 	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.NoShrink(true),

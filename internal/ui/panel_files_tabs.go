@@ -224,7 +224,7 @@ func (p *workspacePanel) renderFileTabBar(
 				})
 			}
 
-			adaptivePicker(overflowAnchor, fs.overflowOpen, p.tr("已打开的文件", "Open files"), sheetList, func(panel myui.Element) {
+			adaptivePicker(overflowAnchor, fs.overflowOpen, p.tr("已打开的文件", "Open files"), sheetList, p.panelTarget.lang, func(panel myui.Element) {
 				if !myui.Untrack(compactPicker()) {
 					panel.Style(menuSurface(), s.Width(260), s.Padding(0), s.Gap(0))
 				}

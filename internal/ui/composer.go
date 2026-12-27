@@ -137,7 +137,8 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 					a.subagentExpandedDrawer(subagentSt, mode)
 					a.queueView()
 					myui.Show(func() bool { return a.chatTargetHost().ConnState != client.ConnConnected }, func() {
-						myui.Text(func() string { return a.str().OfflineComposerTip }).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2), dockRevealMotion())
+						announceStatus(myui.Current(), a.strPeek().OfflineComposerTip)
+						liveStatus(myui.Text(func() string { return a.str().OfflineComposerTip })).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.Padding(0, 2), dockRevealMotion())
 					})
 					a.composerAgentReadinessNotice(mode)
 					expanded := myui.NewSignal(centered)
@@ -559,7 +560,7 @@ func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, c
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1),
 		).Children(func() {
 			glyph(icInfo, 14, colTextTertiary)
-			myui.Text(msg).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(2))
+			liveStatus(myui.Text(msg)).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(2))
 		})
 		btn := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
@@ -599,7 +600,7 @@ func (a *App) composerOfflineAction(mode layoutMode, showLabels func() bool) {
 			s.Height(pickerDimension(26, 44)), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.NoShrink(true),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
-		).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(connLabel(cp, h.ConnState) + " · " + btnLabel).Disabled(busy).OnClick(onClick)
+		).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(connLabel(cp, h.ConnState) + " · " + btnLabel).Disabled(busy).Busy(busy).OnClick(onClick)
 		el.Children(func() {
 			statusDot(connColor(h.ConnState), 5.5)
 			if wide || busy {
@@ -634,7 +635,7 @@ func (a *App) approvalDock() {
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
 		).OnKey(a.localApprovalKey).Children(func() {
-			myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
+			liveAlert(myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true))).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.MaxWidth(s.Fill)).Children(func() {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
 						statusDot(s.Palette.Warning, 6.5)
@@ -741,7 +742,7 @@ func (a *App) interruptedTurnDock() {
 				s.MinWidth(0), s.Grow(1),
 			).Children(func() {
 				statusDot(s.Palette.Warning, 6.5)
-				myui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1)).Children(func() {
+				liveAlert(myui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1))).Children(func() {
 					myui.Text(cp.InterruptedTitle).Style(
 						s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
 						s.MaxLines(1),
@@ -907,7 +908,7 @@ func (a *App) permissionPendingDock() {
 				s.MinWidth(0), s.Grow(1),
 			).Children(func() {
 				statusDot(s.Palette.Warning, 6.5)
-				myui.Text(fmt.Sprintf(permPendingDockFmt[lang], modeLabel)).Style(
+				liveStatus(myui.Text(fmt.Sprintf(permPendingDockFmt[lang], modeLabel))).Style(
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 					s.MinWidth(0), s.Grow(1),
 				)
@@ -967,7 +968,7 @@ func (a *App) permissionTrigger(showLabels func() bool) {
 		})
 	})
 
-	adaptivePicker(anchor, a.permMenuOpen, permissionLabel(a.strPeek(), a.permission.Peek()), sheetActions, func(panel myui.Element) {
+	adaptivePicker(anchor, a.permMenuOpen, permissionLabel(a.strPeek(), a.permission.Peek()), sheetActions, a.lang.Peek(), func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.Width(284))
 		myui.Dynamic(func() {
 			cp := a.str()
@@ -1087,7 +1088,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 		})
 	})
 
-	adaptivePicker(anchor, a.modelMenuOpen, [2]string{"选择模型", "Choose model"}[a.lang.Peek()], sheetModels, func(panel myui.Element) {
+	adaptivePicker(anchor, a.modelMenuOpen, [2]string{"选择模型", "Choose model"}[a.lang.Peek()], sheetModels, a.lang.Peek(), func(panel myui.Element) {
 		panel.Style(pickerSurface(), s.Width(316), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
 
 		resolveTab := func(tab string, groups []agentGroup) string {
@@ -1697,17 +1698,26 @@ func (a *App) sendCircleButton() {
 		waiting := func() bool {
 			return creatingDraft() || a.checkingProjectTrust() || a.preparingLocation.Get() || a.activeRefilling() || a.messageSending(a.activeKey.Get())
 		}
-		btn := myui.Row().Style(s.Dynamic(func() s.Attr {
-			op := float32(1)
-			if !canSend() && !waiting() {
-				op = 0.2
-			}
-			return s.Of(
-				s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
-				s.Opacity(op), s.Cursor(s.CursorPointer), s.NoShrink(true),
-			)
-		})).Focusable().Role(myui.RoleButton).
+		btn := myui.Row().Style(
+			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
+			s.BorderWidth(1), s.Cursor(s.CursorPointer), s.NoShrink(true), colorMotion(),
+			s.Dynamic(func() s.Attr {
+				if !canSend() && !waiting() {
+					return s.Of(
+						s.Background(colPrimaryDisabledBg),
+						s.BorderColor(colPrimaryDisabledBorder),
+						s.Disabled(s.Opacity(1), s.Cursor(s.CursorDefault)),
+					)
+				}
+				return s.Of(
+					s.Background(colPrimaryBg),
+					s.BorderColor(colPrimaryBg),
+					s.Hover(s.Background(colPrimaryHover), s.BorderColor(colPrimaryHover)),
+					s.Pressed(s.Opacity(0.82)),
+					s.Disabled(s.Opacity(1), s.Cursor(s.CursorDefault)),
+				)
+			}),
+		).Focusable().Role(myui.RoleButton).
 			Label(func() string { return a.str().Send }).
 			Disabled(func() bool { return !canSend() }).
 			OnClick(a.sendMessage)
@@ -1715,7 +1725,7 @@ func (a *App) sendCircleButton() {
 			myui.Show(waiting, func() {
 				sendSpinner()
 			}, func() {
-				glyph(icArrowUp, 14.5, colPrimaryInk)
+				glyph(icArrowUp, 14.5, colPrimaryInk).Style(s.Disabled(s.TextColor(colPrimaryDisabledInk)))
 			})
 		})
 	})

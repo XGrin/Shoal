@@ -51,7 +51,7 @@ const (
 )
 
 // Short action menus fit their content. List pickers can expand by dragging the grip.
-func adaptivePicker(anchor myui.Element, open *myui.Signal[bool], label string, kind sheetKind, body func(myui.Element), place myui.Placement) {
+func adaptivePicker(anchor myui.Element, open *myui.Signal[bool], label string, kind sheetKind, lang Lang, body func(myui.Element), place myui.Placement) {
 	myui.DynamicOn(pickerPresentation(open), func(compact bool) {
 		if !compact {
 			myui.Popover(anchor, open, func(panel myui.Element) {
@@ -60,15 +60,15 @@ func adaptivePicker(anchor myui.Element, open *myui.Signal[bool], label string, 
 			}, place)
 			return
 		}
-		pickerSheet(open, label, kind, body)
+		pickerSheet(open, label, kind, lang, body)
 	})
 }
 
-func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, body func(myui.Element)) {
-	pickerSheetWithDismiss(open, label, kind, nil, body)
+func pickerSheet(open *myui.Signal[bool], label string, kind sheetKind, lang Lang, body func(myui.Element)) {
+	pickerSheetWithDismiss(open, label, kind, lang, nil, body)
 }
 
-func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKind, onDismiss func() bool, body func(myui.Element)) {
+func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKind, lang Lang, onDismiss func() bool, body func(myui.Element)) {
 	ctx := myui.Current()
 	size, safe := ctx.Size(), ctx.SafeArea()
 	short := kind == sheetActions
@@ -112,6 +112,11 @@ func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKin
 	}}, func() {
 		// A modal focuses its first focusable element. Keep search opt-in by default
 		// (the search palette is an intentional exception and explicitly focuses its input on open).
+		dismiss := func() {
+			if onDismiss == nil || onDismiss() {
+				open.Set(false)
+			}
+		}
 		var start float32
 		myui.Row().Style(s.Height(func() float32 {
 			in := safe.Get()
@@ -120,23 +125,52 @@ func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKin
 			}
 			return 44
 		}), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).
-			Focusable().DragAxis(s.Vertical).OnPointer(func(e myui.PointerEvent) {
-			switch e.Kind {
-			case myui.PointerPress:
-				start = e.Window.Y
-			case myui.PointerRelease:
-				delta := e.Window.Y - start
-				if delta < -20 {
-					expanded.Set(true)
-				} else if delta > 20 {
+			Focusable().Role(myui.RoleButton).Label(sheetGrabberLabel[lang]).Expanded(expanded.Get).
+			DragAxis(s.Vertical).
+			OnKey(func(ev myui.KeyEvent) bool {
+				if !open.Peek() {
+					return false
+				}
+				switch ev.Key {
+				case myui.KeyUp:
+					if !short {
+						expanded.Set(true)
+					}
+					return true
+				case myui.KeyDown:
 					if expanded.Peek() && !short {
 						expanded.Set(false)
-					} else if onDismiss == nil || onDismiss() {
-						open.Set(false)
+					} else {
+						dismiss()
+					}
+					return true
+				case myui.KeyEnter, myui.KeySpace:
+					if !short {
+						expanded.Set(!expanded.Peek())
+					} else {
+						dismiss()
+					}
+					return true
+				}
+				return false
+			}).
+			OnPointer(func(e myui.PointerEvent) {
+				switch e.Kind {
+				case myui.PointerPress:
+					start = e.Window.Y
+				case myui.PointerRelease:
+					delta := e.Window.Y - start
+					if delta < -20 {
+						expanded.Set(true)
+					} else if delta > 20 {
+						if expanded.Peek() && !short {
+							expanded.Set(false)
+						} else {
+							dismiss()
+						}
 					}
 				}
-			}
-		}).Children(func() { myui.Box().Style(s.Width(36), s.Height(5), s.Radius(3), s.Background(colHairlineFirm)) })
+			}).Children(func() { myui.Box().Style(s.Width(36), s.Height(5), s.Radius(3), s.Background(colHairlineFirm)) })
 		if kind == sheetInspector {
 			panel := myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Dynamic(func() s.Attr { in := safe.Get(); return s.Padding(0, in.Right, 0, in.Left) }))
 			panel.Children(func() { body(panel) })
@@ -219,10 +253,10 @@ func pickerPages(back string, root func(func(string, func()))) {
 	})
 }
 
-func pickerDialog(open *myui.Signal[bool], label string, body func(myui.Element)) {
+func pickerDialog(open *myui.Signal[bool], label string, lang Lang, body func(myui.Element)) {
 	myui.DynamicOn(pickerPresentation(open), func(compact bool) {
 		if compact {
-			pickerSheet(open, label, sheetActions, body)
+			pickerSheet(open, label, sheetActions, lang, body)
 		} else {
 			myui.Dialog(open, body)
 		}
@@ -267,7 +301,7 @@ func actionMenu(m *myui.Menu, actions []pickerAction) {
 func (a *App) actionSheet(open *myui.Signal[bool]) func([]pickerAction) {
 	var actions []pickerAction
 	myui.DynamicOn(a.lang.Get, func(lang Lang) {
-		pickerSheet(open, [2]string{"操作", "Actions"}[lang], sheetActions, func(panel myui.Element) {
+		pickerSheet(open, [2]string{"操作", "Actions"}[lang], sheetActions, lang, func(panel myui.Element) {
 			pickerPages(stringsFor(lang).Back, func(push func(string, func())) {
 				var render func([]pickerAction)
 				render = func(items []pickerAction) {

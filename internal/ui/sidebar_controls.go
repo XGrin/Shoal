@@ -148,7 +148,7 @@ func (a *App) sidebarControls() {
 	})
 
 	myui.DynamicOn(a.lang.Get, func(lang Lang) {
-		adaptivePicker(anchor, a.desktopViewOptions, sideSidebarViewOptions[lang], sheetList, func(panel myui.Element) {
+		adaptivePicker(anchor, a.desktopViewOptions, sideSidebarViewOptions[lang], sheetList, lang, func(panel myui.Element) {
 			compact := myui.Untrack(compactPicker())
 			if !compact {
 				panel.Style(pickerSurface(), s.Width(296), s.Padding(8), s.Gap(0))
@@ -420,7 +420,7 @@ func mobileSidebarOrganizeLabel(p client.SidebarPrefs, lang Lang) string {
 
 func (a *App) mobileViewOptionsSheet() {
 	myui.DynamicOn(a.lang.Get, func(lang Lang) {
-		pickerSheet(a.mobileViewOptions, sideSidebarViewOptions[lang], sheetList, func(panel myui.Element) {
+		pickerSheet(a.mobileViewOptions, sideSidebarViewOptions[lang], sheetList, lang, func(panel myui.Element) {
 			pickerPages(stringsFor(lang).Back, func(push func(string, func())) {
 				myui.Column().Style(s.Width(s.Fill)).Children(func() {
 					// Sheet title header

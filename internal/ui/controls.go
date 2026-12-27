@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -17,13 +18,13 @@ const (
 	settingsRowHeight    = 48
 	settingsDetailHeight = 56
 
-	// Rhea corner radius scale (DIPs), mapped from shadcn/ui style-rhea.css.
-	rheaRadiusKeycap   float32 = 6
-	rheaRadiusControl  float32 = 10
-	rheaRadiusField    float32 = 12
-	rheaRadiusPopover  float32 = 14
-	rheaRadiusPane     float32 = 16
-	rheaRadiusComposer float32 = 20
+	// Linear × macOS corner radius scale (DIPs).
+	rheaRadiusKeycap   float32 = 5
+	rheaRadiusControl  float32 = 7
+	rheaRadiusField    float32 = 9
+	rheaRadiusPopover  float32 = 12
+	rheaRadiusPane     float32 = 14
+	rheaRadiusComposer float32 = 16
 )
 
 // Shared Rhea overlay motion tokens. Each transition tracks only paint/pose
@@ -226,7 +227,11 @@ func toolbarGroupMotion() s.Attr {
 }
 
 func groupCard() s.Attr {
-	return s.Of(s.Width(s.Fill), s.Radius(rheaRadiusPopover), s.Overflow(s.Clip), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline))
+	return s.Of(
+		s.Width(s.Fill), s.Radius(rheaRadiusPopover), s.Overflow(s.Clip),
+		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Shadow(colCardShadow),
+	)
 }
 
 func settingsHeader() s.Attr {
@@ -358,7 +363,7 @@ func choiceState[V myui.BoolValue](el myui.Element, role myui.AccessRole, active
 
 func segmentedChoiceWithRole(label string, active, fill bool, role myui.AccessRole, onClick func()) {
 	st := s.Of(
-		s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+		s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
 		colorMotion(),
@@ -415,14 +420,14 @@ func segmentedTabWithRole(label func() string, active func() bool, role myui.Acc
 	el := choiceState(myui.Row().Style(colorMotion(), s.Dynamic(func() s.Attr {
 		if active() {
 			return s.Of(
-				s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+				s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colTabActive), s.Shadow(colTabShadow),
 				s.Cursor(s.CursorPointer), s.NoShrink(true),
 			)
 		}
 		return s.Of(
-			s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+			s.MinWidth(minTargetSize), s.Height(minTargetSize), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
@@ -452,12 +457,140 @@ func segmentedRadio(label func() string, active func() bool, onClick func()) myu
 	return segmentedTabWithRole(label, active, myui.RoleRadio, onClick)
 }
 
+// buttonTier classifies Shoal's unified 4-tier button system:
+//   - buttonGhost: borderless chrome/inline lightweight actions
+//   - buttonSecondary: elevated white/dark-raised default workhorse actions
+//   - buttonPrimary: single solid CTA per viewport with dedicated disabled tokens
+//   - buttonDestructive: restrained danger-tinted actions
+type buttonTier int
+
+const (
+	buttonGhost buttonTier = iota
+	buttonSecondary
+	buttonPrimary
+	buttonDestructive
+)
+
+func buttonInkFor(tier buttonTier) s.Color {
+	switch tier {
+	case buttonGhost:
+		return colTextSecondary
+	case buttonPrimary:
+		return colPrimaryInk
+	case buttonDestructive:
+		return s.Palette.Danger
+	default:
+		return s.Palette.Text
+	}
+}
+
+func buttonTextAttr(tier buttonTier, fontSize float32) s.Attr {
+	fg := buttonInkFor(tier)
+	if tier == buttonPrimary {
+		return s.Of(
+			s.FontSize(fontSize), s.FontWeight(s.Medium), s.TextColor(fg),
+			s.Disabled(s.TextColor(colPrimaryDisabledInk)),
+			s.NoWrap(true),
+		)
+	}
+	return s.Of(s.FontSize(fontSize), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+}
+
+func buttonBase(tier buttonTier, label any, height float32, onClick func()) (myui.Element, s.Color) {
+	fg := buttonInkFor(tier)
+	attrs := []s.Attr{
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Radius(rheaRadiusControl), s.NoShrink(true),
+		s.Cursor(s.CursorPointer), colorMotion(),
+	}
+	if height > 0 {
+		attrs = append(attrs, s.Height(height), s.Padding(0, 11))
+	}
+	switch tier {
+	case buttonGhost:
+		attrs = append(attrs,
+			s.Background(s.Transparent),
+			s.Hover(s.Background(colRowHover)),
+			s.Pressed(s.Background(colBarPressed)),
+			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+		)
+	case buttonSecondary:
+		attrs = append(attrs,
+			s.Background(colSecondaryBtnBg),
+			s.BorderWidth(1), s.BorderColor(colSecondaryBtnBorder),
+			s.Shadow(colSecondaryBtnShadow),
+			s.Hover(s.Background(colSecondaryBtnHover)),
+			s.Pressed(s.Background(colSecondaryBtnPressed)),
+			s.Disabled(s.Opacity(0.48), s.Shadow(s.BoxShadow{}), s.Cursor(s.CursorDefault)),
+		)
+	case buttonPrimary:
+		// Opt out of MyGo's automatic 0.5 disabled dimming via s.Opacity(1) so
+		// disabled primary actions render with crisp dedicated neutral tokens.
+		attrs = append(attrs,
+			s.Background(colPrimaryBg),
+			s.BorderWidth(1), s.BorderColor(colPrimaryBg),
+			s.Hover(s.Background(colPrimaryHover), s.BorderColor(colPrimaryHover)),
+			s.Pressed(s.Opacity(0.84)),
+			s.Disabled(
+				s.Opacity(1),
+				s.Background(colPrimaryDisabledBg),
+				s.BorderColor(colPrimaryDisabledBorder),
+				s.Cursor(s.CursorDefault),
+			),
+		)
+	case buttonDestructive:
+		attrs = append(attrs,
+			s.Background(colDangerWash),
+			s.BorderWidth(1), s.BorderColor(colDangerBorder),
+			s.Hover(s.Background(colDangerWashHover), s.BorderColor(s.Palette.Danger.Alpha(0.40))),
+			s.Pressed(s.Background(colDangerWashPressed)),
+			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+		)
+	}
+	b := myui.Row().Style(attrs...).Focusable().Role(myui.RoleButton).OnClick(onClick)
+	switch v := label.(type) {
+	case string:
+		b.Label(v)
+	case func() string:
+		b.Label(v)
+	}
+	return b, fg
+}
+
+func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, buttonTier) {
+	tier := buttonSecondary
+	if primary {
+		tier = buttonPrimary
+	}
+	b, _ := buttonBase(tier, label, height, onClick)
+	return b, tier
+}
+
+// actionBtnChildren fills an actionButtonBase row with an optional leading
+// glyph/spinner followed by its 12pt medium label.
+func actionBtnChildren(b myui.Element, tier buttonTier, label string, leading func()) {
+	if leading != nil {
+		b.Style(s.Gap(6))
+	}
+	b.Children(func() {
+		if leading != nil {
+			leading()
+		}
+		myui.Text(label).Style(buttonTextAttr(tier, 12))
+	})
+}
+
+func sizedActionBtn(label string, height float32, primary bool, onClick func()) myui.Element {
+	b, tier := actionButtonBase(label, height, primary, onClick)
+	actionBtnChildren(b, tier, label, nil)
+	return b
+}
+
 func addButton(label string, height float32, click func()) {
-	myui.Row().Style(s.Align(s.Center), s.Gap(5), s.Height(height), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.NoShrink(true),
-		s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(.8)), s.Cursor(s.CursorPointer)).
-		Focusable().Role(myui.RoleButton).Label(label).OnClick(click).Children(func() {
-		glyph(icPlus, 14, colPrimaryInk)
-		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+	b, fg := buttonBase(buttonPrimary, label, height, click)
+	b.Style(s.Gap(5), s.Padding(0, 12)).Children(func() {
+		glyph(icPlus, 14, fg).Style(s.Disabled(s.TextColor(colPrimaryDisabledInk)))
+		myui.Text(label).Style(buttonTextAttr(buttonPrimary, 12.5))
 	})
 }
 
@@ -473,7 +606,7 @@ func dialogSurface(width float32) s.Attr {
 	}), s.Padding(20), s.Radius(rheaRadiusPane), s.Gap(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow), dialogMotion())
 }
 
-// styleDialogPanel applies the shared Rhea dialog surface and accessible name
+// styleDialogPanel applies the shared dialog surface and accessible name
 // to a DialogBase or DialogFor panel so RoleDialog always exposes a non-empty Name.
 func styleDialogPanel[V myui.StringValue](panel myui.Element, width float32, label V) myui.Element {
 	return panel.Style(dialogSurface(width)).Label(label)
@@ -485,15 +618,321 @@ func dialogTitle[V myui.StringValue](label V) myui.Element {
 }
 
 func destructiveButton(label string, click func()) myui.Element {
-	button := myui.Row().Style(s.Height(30), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger), s.Hover(s.Opacity(.9)), s.Pressed(s.Opacity(.78)), s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Focusable().Role(myui.RoleButton).Label(label).OnClick(click)
-	button.Children(func() {
-		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+	b, _ := buttonBase(buttonDestructive, label, 30, click)
+	b.Style(s.Padding(0, 12)).Children(func() {
+		myui.Text(label).Style(buttonTextAttr(buttonDestructive, 12.5))
 	})
-	return button
+	return b
+}
+
+func dangerActionBtn(label string, onClick func()) {
+	b, _ := buttonBase(buttonDestructive, label, 28, onClick)
+	b.Style(s.Padding(0, 10)).Children(func() {
+		myui.Text(label).Style(buttonTextAttr(buttonDestructive, 12))
+	})
+}
+
+func quietActionPill(label string, active bool, onClick func()) myui.Element {
+	tier := buttonSecondary
+	if active {
+		tier = buttonPrimary
+	}
+	el, _ := buttonBase(tier, label, 0, onClick)
+	el.Style(s.MinHeight(26), s.Padding(5, 11)).Children(func() {
+		myui.Text(label).Style(buttonTextAttr(tier, 12))
+	})
+	return el
+}
+
+func panelButton(label string, click func()) myui.Element {
+	el, _ := buttonBase(buttonGhost, label, 0, click)
+	el.Style(s.Padding(4, 10), s.MinHeight(compactControl)).Children(func() {
+		myui.Text(label).Style(buttonTextAttr(buttonGhost, 12))
+	})
+	return el
+}
+
+// focusableButton creates a keyboard-focusable button row with pointer cursor
+// and button semantics so callers inherit Tab reachability by default.
+func focusableButton(label string, onClick func()) myui.Element {
+	return myui.Row().Style(s.Cursor(s.CursorPointer)).
+		Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
+}
+
+// compactTextButton creates a compact Rhea-styled focusable button (e.g. breadcrumbs
+// and inline queue actions) with consistent keycap radius, 24 DIP minimum target size,
+// and hover/pressed feedback.
+func compactTextButton(label string, onClick func(), attrs ...s.Attr) myui.Element {
+	btn := focusableButton(label, onClick).Style(
+		s.Align(s.Center), s.Justify(s.Center),
+		s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
+		s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Disabled(s.Opacity(.45), s.Cursor(s.CursorDefault)),
+	)
+	if len(attrs) > 0 {
+		btn.Style(attrs...)
+	}
+	return btn
+}
+
+// tristateCheckbox renders a focusable 15x15 square checkbox centered inside a
+// 24x24 DIP hit target exposing RoleCheckBox, Checked, AccessMixed, and an
+// optional localized mixed-state description.
+func tristateCheckbox(checked, mixed bool, label, mixedDesc string, onClick func()) myui.Element {
+	box := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(minTargetSize), s.Height(minTargetSize),
+		s.Radius(rheaRadiusKeycap), s.NoShrink(true),
+		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)),
+		s.Cursor(s.CursorPointer),
+	).Focusable().Role(myui.RoleCheckBox).Checked(checked).AccessMixed(mixed).Label(label).OnClick(onClick)
+	if mixed && mixedDesc != "" {
+		box.Description(mixedDesc)
+	}
+	box.Children(func() {
+		myui.Row().Style(
+			s.Width(15), s.Height(15), s.Radius(4), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.When(checked || mixed, s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg)),
+			s.When(!checked && !mixed, s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(colControlBorder)),
+		).Children(func() {
+			if checked {
+				glyph(icCheck, 10, colPrimaryInk)
+			} else if mixed {
+				glyph(icMinus, 10, colPrimaryInk)
+			}
+		})
+	})
+	return box
+}
+
+// disclosureHeader renders a focusable collapsible section header exposing Expanded state.
+func disclosureHeader(label string, expanded func() bool, onToggle func(), attrs ...s.Attr) myui.Element {
+	el := focusableButton(label, onToggle).Expanded(expanded).Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+		s.Width(s.Fill), s.NoShrink(true), s.Radius(rheaRadiusControl),
+		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+	)
+	if len(attrs) > 0 {
+		el.Style(attrs...)
+	}
+	return el
+}
+
+type horizontalResizeDividerConfig struct {
+	width    float32
+	label    func() string
+	visible  func() bool
+	dragging *myui.Signal[bool]
+	invert   bool // true when the resized pane sits to the right of the divider
+	current  func() float32
+	minWidth float32
+	maxWidth func() float32
+	defaultW float32
+	clamp    func(w float32) float32
+	setWidth func(w float32)
+}
+
+// horizontalResizeDivider renders a keyboard-operable and pointer-draggable horizontal
+// resize splitter with RoleSplitter, Hidden visibility, and Left/Right/Home/End/Enter support.
+func horizontalResizeDivider(cfg horizontalResizeDividerConfig) {
+	divHovered := myui.NewSignal(false)
+	divFocused := myui.NewSignal(false)
+	isVisible := func() bool {
+		return cfg.visible == nil || cfg.visible()
+	}
+	sign := float32(1)
+	if cfg.invert {
+		sign = -1
+	}
+	var dragStartX, dragStartW float32
+	divider := myui.Row().Style(
+		s.Width(cfg.width), s.Height(s.Fill), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorResizeEW),
+	).Hidden(func() bool { return !isVisible() }).
+		Focusable().Role(myui.RoleSplitter).
+		Label(cfg.label).
+		OnHover(divHovered.Set).
+		OnFocus(divFocused.Set).
+		OnKey(func(ev myui.KeyEvent) bool {
+			if ev.Mods != 0 || !myui.Untrack(isVisible) {
+				return false
+			}
+			const step float32 = 16
+			cur := cfg.clamp(cfg.current())
+			switch ev.Key {
+			case myui.KeyLeft:
+				cfg.setWidth(cfg.clamp(cur - sign*step))
+				return true
+			case myui.KeyRight:
+				cfg.setWidth(cfg.clamp(cur + sign*step))
+				return true
+			case myui.KeyHome:
+				cfg.setWidth(cfg.clamp(cfg.minWidth))
+				return true
+			case myui.KeyEnd:
+				cfg.setWidth(cfg.clamp(cfg.maxWidth()))
+				return true
+			case myui.KeyEnter:
+				cfg.setWidth(cfg.clamp(cfg.defaultW))
+				return true
+			}
+			return false
+		}).
+		OnPointer(func(ev myui.PointerEvent) {
+			switch ev.Kind {
+			case myui.PointerPress:
+				if ev.Button != 0 || !myui.Untrack(isVisible) {
+					return
+				}
+				if ev.Clicks >= 2 {
+					cfg.setWidth(cfg.clamp(cfg.defaultW))
+					return
+				}
+				dragStartX = ev.Window.X
+				dragStartW = cfg.clamp(cfg.current())
+				cfg.dragging.Set(true)
+			case myui.PointerMove:
+				if !cfg.dragging.Peek() || !myui.Untrack(isVisible) {
+					return
+				}
+				cfg.setWidth(cfg.clamp(dragStartW + sign*(ev.Window.X-dragStartX)))
+			case myui.PointerRelease, myui.PointerCancel:
+				if cfg.dragging.Peek() {
+					cfg.dragging.Set(false)
+				}
+			}
+		})
+	divider.Children(func() {
+		myui.Box().Style(splitterHandleMotion(), s.Dynamic(func() s.Attr {
+			if cfg.dragging.Get() {
+				return s.Of(s.Width(2), s.Height(48), s.Radius(1), s.Background(s.Palette.Accent))
+			}
+			if divHovered.Get() || divFocused.Get() {
+				return s.Of(s.Width(2), s.Height(40), s.Radius(1), s.Background(colHairlineFirm))
+			}
+			return s.Of(s.Width(0), s.Height(0))
+		}))
+	})
 }
 
 func formField() s.Attr {
-	return s.Of(s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.FontSize(13))
+	return s.Of(
+		s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField),
+		s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
+		s.Focused(s.BorderColor(colFocusBorder)), s.FontSize(13),
+	)
+}
+
+// bindFieldError links one or more form controls to a rendered formErrorText
+// element via aria-errormessage (WCAG 3.3.1) so assistive technologies read the
+// error reason when focused without double-announcing alongside RoleAlert.
+func bindFieldError(errEl myui.Element, controls ...myui.Element) myui.Element {
+	for _, el := range controls {
+		el.ErrorMessage(errEl)
+	}
+	return errEl
+}
+
+// bindFieldInvalid marks a form control's value as invalid (WCAG 3.3.1) without
+// emitting a separate announcement when a formErrorText RoleAlert is rendered.
+func bindFieldInvalid[V myui.BoolValue](el myui.Element, invalid V) myui.Element {
+	return el.Invalid(invalid)
+}
+
+// liveStatus marks an element as a polite status live region (WCAG 4.1.3).
+func liveStatus(el myui.Element) myui.Element {
+	return el.Role(myui.RoleStatus)
+}
+
+// liveAlert marks an element as an assertive alert live region (WCAG 3.3.1 / 4.1.3).
+func liveAlert(el myui.Element) myui.Element {
+	return el.Role(myui.RoleAlert)
+}
+
+// formErrorText renders inline form validation copy with RoleAlert and Rhea danger styling.
+func formErrorText[V myui.StringValue](msg V) myui.Element {
+	return liveAlert(myui.Text(msg)).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+}
+
+// announceStatus asks assistive technologies to read a non-empty status message
+// politely without moving keyboard focus (WCAG 4.1.3).
+func announceStatus(ctx *myui.Context, msg string) {
+	msg = strings.TrimSpace(msg)
+	if ctx == nil || msg == "" {
+		return
+	}
+	ctx.Announce(msg)
+}
+
+// statusAnnouncer coalesces rapid continuous status updates (such as zoom or
+// live filtering) into a single polite screen-reader announcement after delay.
+type statusAnnouncer struct {
+	ctx      *myui.Context
+	delay    time.Duration
+	cancel   func()
+	lastSent string
+}
+
+func newStatusAnnouncer(delay time.Duration) *statusAnnouncer {
+	a := &statusAnnouncer{
+		ctx:   myui.Current(),
+		delay: delay,
+	}
+	myui.OnCleanup(a.Cancel)
+	return a
+}
+
+// Say schedules msg to be announced after the debounce delay, replacing any
+// previously queued message so rapid actions do not pile up stale announcements.
+func (a *statusAnnouncer) Say(msg string) {
+	if a == nil {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	if msg == "" || a.ctx == nil {
+		return
+	}
+	if a.delay <= 0 {
+		a.lastSent = msg
+		a.ctx.Announce(msg)
+		return
+	}
+	a.cancel = a.ctx.After(a.delay, func() {
+		a.cancel = nil
+		a.lastSent = msg
+		a.ctx.Announce(msg)
+	})
+}
+
+// SayIfChanged schedules msg only when it differs from the last announced text.
+func (a *statusAnnouncer) SayIfChanged(msg string) {
+	if a == nil {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	if msg == "" || msg == a.lastSent {
+		return
+	}
+	a.Say(msg)
+}
+
+// Cancel drops any pending debounced announcement and resets deduplication state.
+func (a *statusAnnouncer) Cancel() {
+	if a == nil {
+		return
+	}
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	a.lastSent = ""
 }
 
 func clearSearch(query *myui.Signal[string], lang Lang) {
@@ -503,7 +942,12 @@ func clearSearch(query *myui.Signal[string], lang Lang) {
 }
 
 func (a *App) settingsSearchField(query *myui.Signal[string], label func() string, width s.Attr) {
-	myui.Row().Style(width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder)).Children(func() {
+	myui.Row().Style(
+		width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9),
+		s.Radius(rheaRadiusField), s.Background(colCanvasSubtle),
+		s.BorderWidth(1), s.BorderColor(colControlBorder),
+		s.FocusWithin(s.BorderColor(colFocusBorder)),
+	).Children(func() {
 		glyph(icSearch, 14, colTextTertiary)
 		myui.TextInputBase(query).Placeholder(label).Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0), s.FontSize(13))
 		clearSearch(query, a.lang.Peek())
@@ -568,14 +1012,14 @@ func emptyMessage(icon *myui.SVG, title, detail string) {
 // loadingMessage marks a panel waiting on host data with the muted progress
 // spinner; the accent spinner is the running agent's mark.
 func loadingMessage(label string) {
-	myui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+	liveStatus(myui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Width(s.Fill)).Label(label)).Busy(true).Children(func() {
 		myui.Spinner().Label(label).Style(s.Width(16), s.Height(16))
 		myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 	})
 }
 
 func panelLoading(label string) {
-	myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(14)).Children(func() {
+	myui.Column().Busy(true).Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(14)).Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.MaxWidth(260), s.MinWidth(0), s.Gap(8)).Children(func() {
 			rheaSkeletonBar(120, 12)
 			rheaSkeletonBar(0, 10)
@@ -601,7 +1045,7 @@ func errorRetryPill(retryLabel string, busy func() bool, onRetry func()) {
 	}
 	btn := quietActionPill(retryLabel, false, onRetry)
 	if busy != nil {
-		btn.Disabled(busy)
+		btn.Disabled(busy).Busy(busy)
 	}
 }
 
@@ -613,7 +1057,7 @@ func panelErrorState(title, detail, retryLabel string, busy func() bool, onRetry
 		s.Padding(20), s.Gap(12),
 	).Children(func() {
 		errorIconBadge(40, 20, rheaRadiusField)
-		myui.Column().Style(s.Align(s.Center), s.Gap(4), s.MaxWidth(280)).Children(func() {
+		liveAlert(myui.Column().Style(s.Align(s.Center), s.Gap(4), s.MaxWidth(280))).Children(func() {
 			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
 			if detail != "" && detail != title {
 				myui.Text(detail).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
@@ -631,7 +1075,7 @@ func compactErrorState(title, detail, retryLabel string, busy func() bool, onRet
 		s.Padding(8, 12), s.Gap(6),
 	).Children(func() {
 		errorIconBadge(28, 15, rheaRadiusControl)
-		myui.Column().Style(s.Align(s.Center), s.Gap(2), s.MaxWidth(246)).Children(func() {
+		liveAlert(myui.Column().Style(s.Align(s.Center), s.Gap(2), s.MaxWidth(246))).Children(func() {
 			myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
 			if detail != "" && detail != title {
 				myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxLines(2)).Tooltip(detail)
@@ -650,7 +1094,7 @@ func inlineErrorRow(title, detail, retryLabel string, busy func() bool, onRetry 
 	).Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
 			errorIconBadge(24, 14, rheaRadiusKeycap)
-			myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			liveAlert(myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
 				myui.Text(title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MinWidth(0))
 				if detail != "" && detail != title {
 					myui.Text(detail).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.MinWidth(0))

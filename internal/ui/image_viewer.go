@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -167,6 +168,11 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 		}()
 	})
 	close := func() { open.Set(false) }
+	zoomAnnouncer := newStatusAnnouncer(200 * time.Millisecond)
+	announceZoom := func(z float32) {
+		pct := int(math.Round(float64(z * 100)))
+		zoomAnnouncer.Say(fmt.Sprintf([2]string{"缩放 %d%%", "Zoom %d%%"}[lang], pct))
+	}
 	// step moves by d among the pictures, read as they stand. Reaching an end
 	// disables its button, which would leave the focus nowhere; the panel takes
 	// it, keeping the keys.
@@ -176,6 +182,9 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 		next := min(max(i+d, 0), len(list)-1)
 		if next >= 0 {
 			shown.Set(list[next].key)
+			if next != i {
+				announceStatus(ctx, fmt.Sprintf([2]string{"第 %d / %d 张：%s", "Image %d of %d: %s"}[lang], next+1, len(list), list[next].name))
+			}
 		}
 		if next == 0 || next == len(list)-1 {
 			panel.Focus()
@@ -195,7 +204,7 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 		iconBtn(icClose, [2]string{"关闭查看器", "Close viewer"}[lang], close)
 	})
 	var viewport myui.Element
-	viewport = myui.Column().Style(
+	viewport = myui.Column().Busy(func() bool { return src.Get() == nil && failed.Get() == "" }).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(colSurfaceSubtle),
 		s.Dynamic(func() s.Attr {
@@ -234,10 +243,21 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 		scale.Set(next)
 		panX.Set(px - (px-cx)*next/z)
 		panY.Set(py - (py-cy)*next/z)
+		announceZoom(next)
 	}
 	zoomBy := func(f float32) { zoomAt(size.Get().Width/2, size.Get().Height/2, f) }
-	fitWindow := func() { scale.Set(0); panX.Set(0); panY.Set(0) }
-	actualSize := func() { scale.Set(1); panX.Set(0); panY.Set(0) }
+	fitWindow := func() {
+		scale.Set(0)
+		panX.Set(0)
+		panY.Set(0)
+		announceZoom(myui.Untrack(fit))
+	}
+	actualSize := func() {
+		scale.Set(1)
+		panX.Set(0)
+		panY.Set(0)
+		announceZoom(1)
+	}
 	const panStep float32 = 64
 	panBy := func(dx, dy float32) {
 		if scale.Peek() <= 0 {
@@ -324,7 +344,7 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 		// Made as a failure shows, which resets before each load, so its reason is
 		// the one shown.
 		myui.Show(func() bool { return failed.Get() != "" }, func() {
-			myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(8)).Children(func() {
+			liveAlert(myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(8))).Children(func() {
 				emptyMessage(icAlert, [2]string{"无法显示图片", "Could not show the picture"}[lang], failed.Peek())
 			})
 		})
@@ -357,7 +377,7 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 				item := myui.Untrack(current)
 				busy.Set(true)
 				a.saveViewerPicture(ctx, item, lang, func() { busy.Set(false) })
-			}).Disabled(busy.Get)
+			}).Disabled(busy.Get).Busy(busy.Get)
 		})
 		myui.Show(func() bool { item := current(); return item.key != "" && item.path != "" }, func() {
 			panelButton([2]string{"在文件面板中显示", "Show in Files panel"}[lang], func() {
@@ -380,6 +400,7 @@ func (a *App) saveViewerPicture(ctx *myui.Context, item viewerItem, lang Lang, d
 			case err != nil:
 				a.notifyToast([2]string{"另存失败", "Could not save the copy"}[lang], "error")
 			case shell.revealPath != nil:
+				announceStatus(ctx, fmt.Sprintf([2]string{"已另存到 %s", "Saved to %s"}[lang], filepath.Dir(path)))
 				shell.revealPath(path)
 			default:
 				a.notifyToast(fmt.Sprintf([2]string{"已另存到 %s", "Saved to %s"}[lang], filepath.Dir(path)), "success")

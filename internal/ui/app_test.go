@@ -3948,7 +3948,7 @@ func TestCommandCopyButtonsShowCheckmarkAndReset(t *testing.T) {
 	var copiedSig *myui.Signal[bool]
 	ttClean := newUITester(t, func() {
 		myui.Show(mounted.Get, func() {
-			copied, trigger := newCopyFeedback()
+			copied, trigger := newCopyFeedback(func() string { return "Copied" })
 			copiedSig = copied
 			myui.Button("CopyTemp").OnClick(func() { trigger("temp") })
 		})

@@ -5541,7 +5541,7 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	a.forkSession(projSess, false)
 	waitForUI(t, tt, 2*time.Second, "project session forked", func() bool {
 		created, ok := fc.lastCreated()
-		return ok && a.activeKey.Peek() == created.Key()
+		return ok && fc.createdCount() == 1 && !a.sessionForkingPeek(projSess.Key()) && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	call, ok := fc.lastCall()
@@ -5559,7 +5559,7 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	a.forkSession(noProjSess, false)
 	waitForUI(t, tt, 2*time.Second, "no-project session forked", func() bool {
 		created, ok := fc.lastCreated()
-		return ok && fc.createdCount() == 2 && a.activeKey.Peek() == created.Key()
+		return ok && fc.createdCount() == 2 && !a.sessionForkingPeek(noProjSess.Key()) && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	call2, ok := fc.lastCall()
@@ -5624,10 +5624,11 @@ func TestSessionForkLocationsAndGuards(t *testing.T) {
 	})
 	settleFrames(tt)
 	focusedSplit := a.focusedConversationPeek()
-	focusedSplit.forkSession(focusedSplit.activeSess.Peek(), false)
+	splitSource := focusedSplit.activeSess.Peek()
+	focusedSplit.forkSession(splitSource, false)
 	waitForUI(t, tt, 2*time.Second, "split-pane fork opened in secondary pane", func() bool {
 		created, ok := fc.lastCreated()
-		return ok && fc.createdCount() == 4 && focusedSplit.activeKey.Peek() == created.Key()
+		return ok && fc.createdCount() == 4 && !a.sessionForkingPeek(splitSource.Key()) && focusedSplit.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	forkedInSplit, _ := fc.lastCreated()
@@ -5716,7 +5717,7 @@ func TestSidebarMenuAndPaletteForkSession(t *testing.T) {
 	forkAct.run()
 	waitForUI(t, tt, 2*time.Second, "sidebar fork completed", func() bool {
 		created, ok := fc.lastCreated()
-		return ok && a.activeKey.Peek() == created.Key()
+		return ok && fc.createdCount() == 1 && !a.sessionForkingPeek(orig.Key()) && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	if call, ok := fc.lastCall(); !ok || call.location.ForkFrom != orig.ID {
@@ -5741,7 +5742,7 @@ func TestSidebarMenuAndPaletteForkSession(t *testing.T) {
 	palFork.run()
 	waitForUI(t, tt, 2*time.Second, "palette fork completed", func() bool {
 		created, ok := fc.lastCreated()
-		return ok && fc.createdCount() == 2 && !a.paletteOpen.Peek() && a.activeKey.Peek() == created.Key()
+		return ok && fc.createdCount() == 2 && !a.paletteOpen.Peek() && !a.sessionForkingPeek(current.Key()) && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	if call, ok := fc.lastCall(); !ok || call.location.ForkFrom != current.ID {
