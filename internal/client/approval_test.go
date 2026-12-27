@@ -58,3 +58,16 @@ func TestConvertProtocolToolPreservesCategory(t *testing.T) {
 		t.Fatalf("converted tool = %+v", *item.Tool)
 	}
 }
+
+func TestApprovalOptionsRequireFeature(t *testing.T) {
+	ap := protocol.Approval{ApprovalOptions: protocol.ApprovalOptions{CanNote: true, Session: true}, Risk: "medium"}
+	legacy := convertProtocolApproval(ap, Host{}, Workspace{})
+	if legacy.CanNote || legacy.Session || legacy.Risk != RiskRisky {
+		t.Fatalf("legacy: %+v", legacy)
+	}
+	ap.Risk = "high"
+	current := convertProtocolApproval(ap, Host{Features: []string{protocol.FeatureApprovalOptions}}, Workspace{})
+	if !current.CanNote || current.Risk != RiskDestructive {
+		t.Fatalf("current: %+v", current)
+	}
+}

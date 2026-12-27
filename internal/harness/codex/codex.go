@@ -550,7 +550,10 @@ func (s *session) Cancel(ctx context.Context) error {
 	return err
 }
 
-func (s *session) RespondApproval(_ context.Context, correlationID string, approve bool) error {
+func (s *session) RespondApproval(ctx context.Context, correlationID string, approve bool) error {
+	return s.RespondScoped(ctx, correlationID, approve, protocol.ApprovalAnswer{})
+}
+func (s *session) RespondScoped(ctx context.Context, correlationID string, approve bool, answer protocol.ApprovalAnswer) error {
 	s.mu.Lock()
 	pa, ok := s.pendingApprovals[correlationID]
 	delete(s.pendingApprovals, correlationID)
@@ -559,9 +562,20 @@ func (s *session) RespondApproval(_ context.Context, correlationID string, appro
 		return harness.ErrApprovalUnknown
 	}
 
-	decision := "decline"
+	var decision any = "decline"
+	scope := "turn"
 	if approve {
 		decision = "accept"
+		switch answer.Scope {
+		case protocol.ScopeSession:
+			decision = "acceptForSession"
+			scope = "session"
+		case protocol.ScopeAlways:
+			if !codexOptions(pa.method, pa.params).Always {
+				return harness.ErrApprovalUnknown
+			}
+			decision = map[string]any{"acceptWithExecpolicyAmendment": map[string]any{"execpolicy_amendment": pa.params["proposedExecpolicyAmendment"]}}
+		}
 	}
 	var reply any
 	switch pa.method {
@@ -572,7 +586,7 @@ func (s *session) RespondApproval(_ context.Context, correlationID string, appro
 				perms = p
 			}
 		}
-		reply = map[string]any{"permissions": perms, "scope": "turn"}
+		reply = map[string]any{"permissions": perms, "scope": scope}
 	default:
 		reply = map[string]any{"decision": decision}
 	}
@@ -641,6 +655,26 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 	}
 
 	switch method {
+	case "serverRequest/resolved":
+		var resolved struct {
+			ID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(raw, &resolved) != nil || len(resolved.ID) == 0 {
+			return
+		}
+		s.mu.Lock()
+		var correlation string
+		for key, p := range s.pendingApprovals {
+			if string(p.rpcID) == string(resolved.ID) {
+				correlation = key
+				delete(s.pendingApprovals, key)
+				break
+			}
+		}
+		s.mu.Unlock()
+		if correlation != "" {
+			s.emit(harness.Event{Kind: harness.EventApprovalWithdrawn, Approval: &harness.ApprovalRequest{CorrelationID: correlation}})
+		}
 	case "thread/tokenUsage/updated":
 		var report struct {
 			TurnID string `json:"turnId"`
@@ -949,7 +983,7 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 
 		toolName := "Command"
 		cmdStr := strField(params, "command")
-		risk := "high"
+		risk := strField(params, "risk")
 		if method == "item/fileChange/requestApproval" {
 			toolName = "File edit"
 			if cmdStr == "" {
@@ -963,11 +997,11 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 		s.emit(harness.Event{
 			Kind: harness.EventApprovalRequested,
 			Approval: &harness.ApprovalRequest{
-				CorrelationID: corrID,
-				ToolName:      toolName,
-				Command:       cmdStr,
-				Reason:        reason,
-				Risk:          risk,
+				ApprovalOptions: codexOptions(method, params), CorrelationID: corrID,
+				ToolName: toolName,
+				Command:  cmdStr,
+				Reason:   reason,
+				Risk:     risk,
 			},
 		})
 	default:
@@ -981,7 +1015,7 @@ func (s *session) emit(ev harness.Event) {
 	case s.events <- ev:
 	default:
 		// Bound memory under extreme burst; terminal events are always delivered by blocking briefly.
-		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested {
+		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested || ev.Kind == harness.EventApprovalWithdrawn {
 			s.events <- ev
 		}
 	}
@@ -1221,4 +1255,39 @@ func (s *session) Commands(ctx context.Context, root string) ([]protocol.Complet
 		}
 	}
 	return out, nil
+}
+
+func codexOptions(method string, p map[string]any) protocol.ApprovalOptions {
+	details, _ := json.MarshalIndent(p, "", "  ")
+	o := protocol.ApprovalOptions{Agent: "Codex", Details: string(details), CanNote: true}
+	o.Turn = method == "item/permissions/requestApproval"
+	o.Session = o.Turn || method == "item/fileChange/requestApproval"
+	if method == "item/commandExecution/requestApproval" {
+		if kind := strField(p, "kind"); kind != "" && kind != "command" {
+			return o
+		}
+		cmd := strField(p, "command")
+		// Execpolicy matches prefixes, so even an exact match can allow extra arguments.
+		rule, _ := p["proposedExecpolicyAmendment"].([]any)
+		o.Always = len(rule) == 1 && (cmd == "pwd" || cmd == "whoami") && rule[0] == cmd
+		o.Session = cmd != "" && protocol.ApprovalRisk("command", cmd, "") != protocol.RiskDestructive && p["networkApprovalContext"] == nil
+		if choices, ok := p["availableDecisions"].([]any); ok {
+			o.NoOnce = true
+			session, always := false, false
+			for _, v := range choices {
+				switch v {
+				case "accept":
+					o.NoOnce = false
+				case "acceptForSession":
+					session = true
+				}
+				if m, ok := v.(map[string]any); ok && m["acceptWithExecpolicyAmendment"] != nil {
+					always = true
+				}
+			}
+			o.Session = o.Session && session
+			o.Always = o.Always && always
+		}
+	}
+	return o
 }

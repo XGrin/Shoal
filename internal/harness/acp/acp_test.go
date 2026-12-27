@@ -2,10 +2,13 @@ package acp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,8 +211,8 @@ func TestACPAdapterPermissionNeverPicksAllowAlwaysCancelAndResume(t *testing.T) 
 		case ev := <-sess.Events():
 			switch ev.Kind {
 			case harness.EventApprovalRequested:
-				if ev.Approval.Risk != "high" {
-					t.Fatalf("expected execute tool risk=high, got %q", ev.Approval.Risk)
+				if ev.Approval.Risk != protocol.RiskSafe {
+					t.Fatalf("expected execute tool risk=safe, got %q", ev.Approval.Risk)
 				}
 				if err := sess.RespondApproval(ctx, ev.Approval.CorrelationID, true); err != nil {
 					t.Fatalf("RespondApproval: %v", err)
@@ -371,5 +374,64 @@ func TestACPPlanAndTodoWriteNormalization(t *testing.T) {
 	}
 	if !sawTool || !sawPlan {
 		t.Fatalf("expected both TodoWrite tool event and normalized plan event: sawTool=%v sawPlan=%v", sawTool, sawPlan)
+	}
+}
+
+type permissionWriter struct{ bytes.Buffer }
+
+func (*permissionWriter) Close() error { return nil }
+
+func TestScopedPermissionResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, scope, want string
+		approve                  bool
+	}{
+		{"once", "null", "", "once", true},
+		{"persistent", `{"path":"app.go"}`, protocol.ScopeAlways, "always", true},
+		{"deny", "{}", "", "deny", false},
+		{"cancel", "null", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out permissionWriter
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			rpc, _ := harness.NewStdioRPC(&out, reader)
+			s := &session{rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingPerm)}
+			opts := []permOption{{OptionID: "always", Kind: "allow_always"}, {OptionID: "once", Kind: "allow_once"}, {OptionID: "never", Kind: "reject_always"}}
+			if tc.want != "" {
+				opts = append(opts, permOption{OptionID: "deny", Kind: "reject_once"})
+			}
+			raw, err := json.Marshal(map[string]any{"options": opts, "toolCall": map[string]any{"kind": "edit", "rawInput": json.RawMessage(tc.input)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.handleServerRequest(json.RawMessage("1"), "session/request_permission", raw)
+			ap := (<-s.events).Approval
+			if tc.scope != "" {
+				if !ap.Always || !strings.Contains(ap.Details, "app.go") {
+					t.Fatalf("approval: %+v", ap)
+				}
+			} else if ap.Details != "" {
+				t.Fatalf("empty input rendered as %q", ap.Details)
+			}
+			if err := s.RespondScoped(t.Context(), ap.CorrelationID, tc.approve, protocol.ApprovalAnswer{Scope: tc.scope}); err != nil {
+				t.Fatal(err)
+			}
+			var response struct {
+				Result struct {
+					Outcome struct{ Outcome, OptionID string }
+				}
+			}
+			if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			want := "selected"
+			if tc.want == "" {
+				want = "cancelled"
+			}
+			if got := response.Result.Outcome; got.Outcome != want || got.OptionID != tc.want {
+				t.Fatalf("response: %+v", got)
+			}
+		})
 	}
 }

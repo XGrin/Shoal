@@ -305,9 +305,11 @@ func (s *session) Cancel(_ context.Context) error {
 	})
 }
 
-// RespondApproval follows Zeron's strict ACP permission selection:
-// Approve selects ONLY allow_once (never allow_always); Deny selects reject_once -> reject_always -> cancelled.
-func (s *session) RespondApproval(_ context.Context, correlationID string, approve bool) error {
+// Binary clients can select only single-use options.
+func (s *session) RespondApproval(ctx context.Context, correlationID string, approve bool) error {
+	return s.RespondScoped(ctx, correlationID, approve, protocol.ApprovalAnswer{})
+}
+func (s *session) RespondScoped(ctx context.Context, correlationID string, approve bool, answer protocol.ApprovalAnswer) error {
 	s.mu.Lock()
 	pp, ok := s.pendingApprovals[correlationID]
 	delete(s.pendingApprovals, correlationID)
@@ -315,33 +317,19 @@ func (s *session) RespondApproval(_ context.Context, correlationID string, appro
 	if !ok {
 		return harness.ErrApprovalUnknown
 	}
-	return s.rpc.Respond(pp.rpcID, selectPermissionOutcome(pp.options, approve))
-}
-
-func selectPermissionOutcome(options []permOption, allow bool) map[string]any {
-	var preferredKinds []string
-	if allow {
-		preferredKinds = []string{"allow_once"}
-	} else {
-		preferredKinds = []string{"reject_once", "reject_always"}
-	}
-	for _, want := range preferredKinds {
-		for _, opt := range options {
-			if opt.Kind == want && opt.OptionID != "" {
-				return map[string]any{
-					"outcome": map[string]any{
-						"outcome":  "selected",
-						"optionId": opt.OptionID,
-					},
-				}
-			}
+	kind := "reject_once"
+	if approve {
+		kind = "allow_once"
+		if answer.Scope == protocol.ScopeAlways {
+			kind = "allow_always"
 		}
 	}
-	return map[string]any{
-		"outcome": map[string]any{
-			"outcome": "cancelled",
-		},
+	for _, o := range pp.options {
+		if o.Kind == kind && o.OptionID != "" {
+			return s.rpc.Respond(pp.rpcID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}})
+		}
 	}
+	return s.rpc.Respond(pp.rpcID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 }
 
 func (s *session) Close() error {
@@ -586,11 +574,26 @@ func (s *session) handleServerRequest(id json.RawMessage, method string, raw jso
 	if target == "" {
 		target = req.ToolCall.Title
 	}
-	risk := "medium"
-	if req.ToolCall.Kind == "execute" || req.ToolCall.Kind == "delete" {
-		risk = "high"
+	risk := protocol.ApprovalRisk(req.ToolCall.Kind, target, "")
+	var details []byte
+	if len(req.ToolCall.RawInput) > 0 {
+		details, _ = json.MarshalIndent(req.ToolCall.RawInput, "", "  ")
+	}
+	opts := protocol.ApprovalOptions{CanNote: true, NoOnce: true, Details: string(details)}
+	for _, o := range req.Options {
+		if o.OptionID != "" {
+			switch o.Kind {
+			case "allow_once":
+				opts.NoOnce = false
+			case "allow_always":
+				opts.Always = req.ToolCall.Kind == "edit" || req.ToolCall.Kind == "read"
+			}
+		}
 	}
 	toolName := req.ToolCall.Title
+	if req.ToolCall.Kind == "execute" || req.ToolCall.Kind == "edit" {
+		toolName = req.ToolCall.Kind
+	}
 	if toolName == "" {
 		toolName = req.ToolCall.Kind
 	}
@@ -601,10 +604,10 @@ func (s *session) handleServerRequest(id json.RawMessage, method string, raw jso
 	s.emit(harness.Event{
 		Kind: harness.EventApprovalRequested,
 		Approval: &harness.ApprovalRequest{
-			CorrelationID: corrID,
-			ToolName:      toolName,
-			Command:       target,
-			Risk:          risk,
+			ApprovalOptions: opts, CorrelationID: corrID,
+			ToolName: toolName,
+			Command:  target,
+			Risk:     risk,
 		},
 	})
 }

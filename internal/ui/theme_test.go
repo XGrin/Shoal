@@ -847,7 +847,7 @@ func TestPhase3SinglePrimaryEnforcementAcrossDocks(t *testing.T) {
 			tt.SetDark(tc.dark)
 			settleFrames(tt)
 
-			// 1. Approval dock open: ApproveYes is Primary, ApproveNo is Elevated Secondary,
+			// 1. Approval dock open: ApproveYes is Primary, denial is a radio choice,
 			// and the composer's circular Stop button demotes to Elevated Secondary so only
 			// one solid Primary CTA exists in the viewport.
 			sess := app.activeSess.Peek()
@@ -867,8 +867,10 @@ func TestPhase3SinglePrimaryEnforcementAcrossDocks(t *testing.T) {
 			settleFrames(tt)
 
 			cp := app.strPeek()
-			assertFillColor(t, tt, tc.theme, cp.ApproveYes, colPrimaryBg, 6)
-			assertFillColor(t, tt, tc.theme, cp.ApproveNo, colSecondaryBtnBg, 6)
+			assertFillColor(t, tt, tc.theme, "Confirm "+cp.ApproveYes, colPrimaryBg, 6)
+			if _, ok := tt.AccessByRole(myui.RoleRadio, cp.ApproveNo); !ok {
+				t.Fatal("missing denial choice")
+			}
 			assertFillColor(t, tt, tc.theme, cp.Stop, colSecondaryBtnBg, 4)
 
 			// 2. Project trust dock open on an idle session with a non-empty draft:

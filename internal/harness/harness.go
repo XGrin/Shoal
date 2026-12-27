@@ -168,6 +168,7 @@ const (
 	EventToolStarted       EventKind = "tool_started"
 	EventToolUpdated       EventKind = "tool_updated"
 	EventToolCompleted     EventKind = "tool_completed"
+	EventApprovalWithdrawn EventKind = "approval_withdrawn"
 	EventApprovalRequested EventKind = "approval_requested"
 	EventTurnCompleted     EventKind = "turn_completed"
 	EventTurnCancelled     EventKind = "turn_cancelled"
@@ -190,13 +191,17 @@ type ToolInfo struct {
 	Status     string // "running", "completed", "failed"
 }
 
-// ApprovalRequest is a normalized server-to-client permission gate emitted by an adapter.
+// ScopedResponder accepts validated provider-specific choices.
+type ScopedResponder interface {
+	RespondScoped(context.Context, string, bool, protocol.ApprovalAnswer) error
+}
 type ApprovalRequest struct {
+	protocol.ApprovalOptions
 	CorrelationID string
 	ToolName      string
 	Command       string
 	Reason        string
-	Risk          string // "medium", "high"
+	Risk          string
 }
 
 // Event is a normalized event emitted by an Adapter Session.

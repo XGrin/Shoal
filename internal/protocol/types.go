@@ -715,6 +715,10 @@ type ToolPayload struct {
 
 // Approval represents an explicit user permission request persisted in SQLite.
 type Approval struct {
+	ApprovalOptions
+	ApprovalAnswer
+	EndReason           string         `json:"end_reason,omitempty"`
+	Delivery            string         `json:"delivery,omitempty"`
 	ID                  string         `json:"id"`
 	SessionID           string         `json:"session_id"`
 	TurnID              string         `json:"turn_id"`
@@ -959,6 +963,7 @@ type TurnDismissInterruptedParams struct {
 }
 
 type ApprovalRespondParams struct {
+	ApprovalAnswer
 	SessionID  string `json:"session_id"`
 	ApprovalID string `json:"approval_id"`
 	Approve    bool   `json:"approve"`

@@ -708,3 +708,44 @@ func TestCodexCrashWaitsForStderrDrain(t *testing.T) {
 	}
 	t.Fatal("expected EventTurnFailed on subprocess crash")
 }
+
+func TestApprovalAmendmentRequiresNarrowPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		cmd, prefix string
+		always      bool
+	}{{"git status", "git", false}, {"whoami", "whoami", true}, {"pwd && git reset --hard", "pwd", false}} {
+		p := map[string]any{"command": tc.cmd, "proposedExecpolicyAmendment": []any{tc.prefix}}
+		const method = "item/commandExecution/requestApproval"
+		if got := codexOptions(method, p); got.Always != tc.always {
+			t.Errorf("%s options: %+v", tc.cmd, got)
+		}
+		p["kind"] = "humanCommand"
+		if got := codexOptions(method, p); got.Always || got.Session {
+			t.Fatal("managed checkpoint must prompt each time")
+		}
+		delete(p, "kind")
+		p["availableDecisions"] = []any{"accept", "decline"}
+		if got := codexOptions(method, p); got.Session || got.Always || got.NoOnce {
+			t.Errorf("unsupported grant: %+v", got)
+		}
+	}
+}
+
+func TestServerRequestResolvedWithdrawsMatchingApproval(t *testing.T) {
+	s := &session{threadID: "main", events: make(chan harness.Event, 4), pendingApprovals: make(map[string]pendingApproval)}
+	s.handleRequest(json.RawMessage("42"), "item/commandExecution/requestApproval", json.RawMessage(`{"threadId":"main","command":"pwd"}`))
+	request := <-s.events
+	s.handleNotification("serverRequest/resolved", json.RawMessage(`{"threadId":"other","requestId":42}`))
+	if len(s.events) != 0 {
+		t.Fatal("other thread withdrew approval")
+	}
+	for range 2 {
+		s.handleNotification("serverRequest/resolved", json.RawMessage(`{"threadId":"main","requestId":42}`))
+	}
+	if len(s.events) != 1 || len(s.pendingApprovals) != 0 {
+		t.Fatal("expected exactly one withdrawal")
+	}
+	if ev := <-s.events; ev.Kind != harness.EventApprovalWithdrawn || ev.Approval.CorrelationID != request.Approval.CorrelationID {
+		t.Fatalf("withdrawal: %+v", ev)
+	}
+}

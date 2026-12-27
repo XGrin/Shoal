@@ -286,7 +286,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	waitForUI(t, tt1, 4*time.Second, "real approval dock", func() bool {
 		sess := app1.activeSess.Peek()
 		return sess.State == client.SessionWaitingApproval && sess.ActiveTurnID != "" &&
-			tt1.HasText("命令权限确认") && tt1.HasText("高风险") && tt1.HasText("Run go test ./internal/client")
+			tt1.HasText("Codex 想要运行命令") && tt1.HasText("破坏性 · 不可批量放行") && tt1.HasText("Run go test ./internal/client")
 	})
 
 	waitForUI(t, tt1, time.Second, "sent image tile", func() bool {
@@ -300,7 +300,11 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	tt1.Advance(350 * time.Millisecond)
 	settleFrames(tt1)
 	// Approve and verify streaming assistant reply + live tool completion output.
-	if err := tt1.Click("允许执行"); err != nil {
+	if err := tt1.Click("允许一次"); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt1)
+	if err := tt1.Click("确认允许一次"); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
 	waitForUI(t, tt1, 4*time.Second, "assistant completion", func() bool {
@@ -500,7 +504,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	// even when composerView mounted on an earlier frame than EventApprovalRequested.
 	tt2.Advance(250 * time.Millisecond)
 	settleFrames(tt2)
-	if err := tt2.Click("拒绝"); err != nil {
+	if err := tt2.Click("确认拒绝"); err != nil {
 		t.Fatal(err)
 	}
 	waitForUI(t, tt2, 4*time.Second, "projectless denial", func() bool { return a.activeSess.Peek().State == client.SessionIdle })
@@ -522,7 +526,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 		return a.activeSess.Peek().State == client.SessionIdle
 	})
 
-	if a.pendingApprovalPeek() != nil || tt2.HasText("命令权限确认") || tt2.HasText("允许执行") {
+	if a.pendingApprovalPeek() != nil || tt2.HasText("命令权限确认") || tt2.HasText("允许一次") {
 		t.Fatalf("cancelled turn left an actionable approval; texts=%q", tt2.Texts())
 	}
 
@@ -539,7 +543,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	waitForUI(t, tt3, 4*time.Second, "reopened cancelled turn", func() bool {
 		return app3.activeKey.Peek() == a.activeKey.Peek() && tt3.HasText("Turn cancelled")
 	})
-	if app3.pendingApprovalPeek() != nil || tt3.HasText("命令权限确认") || tt3.HasText("允许执行") || !tt3.HasText("→ 已过期") {
+	if app3.pendingApprovalPeek() != nil || tt3.HasText("命令权限确认") || tt3.HasText("允许一次") || !tt3.HasText("已取消（回合已结束）") {
 		t.Fatalf("reopened cancelled turn left an actionable approval; texts=%q", tt3.Texts())
 	}
 

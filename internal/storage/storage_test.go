@@ -229,7 +229,7 @@ func TestExpireTurnApprovalsUpdatesTranscript(t *testing.T) {
 		if item.Status != string(status) || ap.Status != status || ap.ResolvedAt == nil {
 			t.Errorf("approval item: status=%q payload=%+v; want %s with resolution time", item.Status, ap, status)
 		}
-		if ap.ToolName != "bash" || ap.Command == "" || ap.Reason != "Inspect attachment" || ap.Risk != "high" {
+		if ap.ToolName != "bash" || ap.Command == "" || ap.Reason != "Inspect attachment" || ap.Risk != protocol.RiskDestructive {
 			t.Errorf("approval details changed: %+v", ap)
 		}
 		delete(want, item.ID)

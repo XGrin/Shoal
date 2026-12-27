@@ -71,6 +71,8 @@ type copySet struct {
 	Approved                 string
 	Denied                   string
 	AwaitingDecision         string
+	RiskDestructive          string
+	RiskSafe                 string
 	RiskHigh                 string
 	RiskMedium               string
 	ToolRunning              string
@@ -327,13 +329,15 @@ var copyZH = copySet{
 	ContinuePrompt:           "请从上次中断的地方继续。",
 	ApproveEyebrow:           "命令权限确认",
 	ApprovalRequired:         "等待审批",
-	ApproveYes:               "允许执行",
+	ApproveYes:               "允许一次",
 	ApproveNo:                "拒绝",
 	Approved:                 "已允许",
 	Denied:                   "已拒绝",
 	AwaitingDecision:         "等待你的确认…",
+	RiskSafe:                 "安全",
 	RiskHigh:                 "高风险",
-	RiskMedium:               "中风险",
+	RiskDestructive:          "破坏性 · 不可批量放行",
+	RiskMedium:               "需谨慎",
 	ToolRunning:              "运行中",
 	ToolFailed:               "失败",
 	NoOutput:                 "没有输出",
@@ -588,13 +592,15 @@ var copyEN = copySet{
 	ContinuePrompt:           "Continue from where you left off.",
 	ApproveEyebrow:           "APPROVE COMMAND",
 	ApprovalRequired:         "Approval",
-	ApproveYes:               "Yes, allow command",
+	ApproveYes:               "Allow once",
 	ApproveNo:                "No, deny",
 	Approved:                 "Allowed",
 	Denied:                   "Denied",
 	AwaitingDecision:         "Awaiting your answer…",
+	RiskSafe:                 "Safe",
 	RiskHigh:                 "High risk",
-	RiskMedium:               "Medium risk",
+	RiskDestructive:          "Destructive · Individual only",
+	RiskMedium:               "Caution",
 	ToolRunning:              "Running",
 	ToolFailed:               "Failed",
 	NoOutput:                 "No output",

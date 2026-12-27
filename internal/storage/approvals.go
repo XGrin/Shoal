@@ -26,8 +26,10 @@ func (s *Store) CreateApprovalTx(ap protocol.Approval) (protocol.Approval, proto
 	if ap.ID == "" {
 		ap.ID = "apr-" + uuid.NewString()[:8]
 	}
-	if ap.Risk == "" {
-		ap.Risk = "medium"
+	ap.Risk = protocol.ApprovalRisk(ap.ToolName, ap.Command, ap.Risk)
+	if ap.Risk == protocol.RiskDestructive {
+		ap.Session = false
+		ap.Always = false
 	}
 	ap.Status = protocol.ApprovalPending
 	ap.CreatedAt = now
@@ -73,7 +75,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 
 // ResolveApprovalTx atomically resolves a pending approval (CAS on status='pending') so concurrent
 // clients can never double-resolve the same approval. Optional (clientID, requestID) enables idempotent retries.
-func (s *Store) ResolveApprovalTx(clientID, requestID, sessionID, approvalID string, approve bool) (protocol.Approval, protocol.SessionEvent, bool, error) {
+func (s *Store) ResolveApprovalTx(clientID, requestID, sessionID, approvalID string, approve bool, answers ...protocol.ApprovalAnswer) (protocol.Approval, protocol.SessionEvent, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -83,7 +85,11 @@ func (s *Store) ResolveApprovalTx(clientID, requestID, sessionID, approvalID str
 	}
 	defer tx.Rollback()
 
-	reqHash := hashRequest(map[string]any{"session_id": sessionID, "approval_id": approvalID, "approve": approve})
+	var answer protocol.ApprovalAnswer
+	if len(answers) > 0 {
+		answer = answers[0].Normalized()
+	}
+	reqHash := hashRequest(map[string]any{"session_id": sessionID, "approval_id": approvalID, "approve": approve, "answer": answer})
 	if requestID != "" {
 		var existingHash, resultJSON string
 		err := tx.QueryRow(
@@ -106,17 +112,11 @@ func (s *Store) ResolveApprovalTx(clientID, requestID, sessionID, approvalID str
 	}
 
 	var ap protocol.Approval
-	var createdMS int64
-	var resolvedMS sql.NullInt64
-	err = tx.QueryRow(`
-SELECT id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at, resolved_at
-FROM approvals WHERE id = ? AND session_id = ?`,
-		approvalID, sessionID,
-	).Scan(
-		&ap.ID, &ap.SessionID, &ap.TurnID, &ap.ProviderCorrelation,
-		&ap.ToolName, &ap.Command, &ap.Reason, &ap.Risk, &ap.Status,
-		&createdMS, &resolvedMS,
-	)
+	var raw string
+	err = tx.QueryRow("SELECT payload FROM items WHERE id=? AND session_id=?", "item-"+approvalID, sessionID).Scan(&raw)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &ap)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Approval{}, protocol.SessionEvent{}, false, ErrNotFound
 	}
@@ -145,7 +145,13 @@ FROM approvals WHERE id = ? AND session_id = ?`,
 	}
 
 	ap.Status = nextStatus
-	ap.CreatedAt = time.UnixMilli(createdMS).UTC()
+	if ap.ID != approvalID || !ap.Allows(approve, answer) {
+		return protocol.Approval{}, protocol.SessionEvent{}, false, ErrInvalidInput
+	}
+	ap.ApprovalAnswer = answer
+	if answer.Note != "" {
+		ap.Delivery = "pending"
+	}
 	ap.ResolvedAt = &now
 
 	apPayload, _ := json.Marshal(ap)
@@ -179,8 +185,8 @@ FROM approvals WHERE id = ? AND session_id = ?`,
 }
 
 // ExpireTurnApprovalsTx marks any still-pending approvals for a turn as expired (e.g. on cancel/failure).
-func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string) ([]protocol.SessionEvent, error) {
-	return s.expireApprovalsTx(sessionID, turnID, "")
+func (s *Store) ExpireTurnApprovalsTx(sessionID, turnID string, state ...protocol.TurnState) ([]protocol.SessionEvent, error) {
+	return s.expireApprovalsTx(sessionID, turnID, "", state...)
 }
 
 // ExpireApprovalTx expires one request without changing other requests' deadlines.
@@ -191,7 +197,14 @@ func (s *Store) ExpireApprovalTx(sessionID, turnID, approvalID string) ([]protoc
 	return s.expireApprovalsTx(sessionID, turnID, approvalID)
 }
 
-func (s *Store) expireApprovalsTx(sessionID, turnID, approvalID string) ([]protocol.SessionEvent, error) {
+func (s *Store) WithdrawApprovalTx(sessionID, turnID, approvalID string) ([]protocol.SessionEvent, error) {
+	if approvalID == "" {
+		return nil, ErrNotFound
+	}
+	return s.expireApprovalsTx(sessionID, turnID, approvalID, protocol.TurnRunning)
+}
+
+func (s *Store) expireApprovalsTx(sessionID, turnID, approvalID string, state ...protocol.TurnState) ([]protocol.SessionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -202,7 +215,7 @@ func (s *Store) expireApprovalsTx(sessionID, turnID, approvalID string) ([]proto
 	defer tx.Rollback()
 
 	now := time.Now().UTC()
-	events, err := expireTurnApprovalsTx(tx, sessionID, turnID, approvalID, now)
+	events, err := expireTurnApprovalsTx(tx, sessionID, turnID, approvalID, now, state...)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +239,13 @@ func resumeTurnAfterApprovalsTx(tx *sql.Tx, turnID string, nowMS int64) error {
 }
 
 // Keep the transcript payload in sync: snapshots decode it to restore approval actions.
-func expireTurnApprovalsTx(tx *sql.Tx, sessionID, turnID, approvalID string, now time.Time) ([]protocol.SessionEvent, error) {
+func expireTurnApprovalsTx(tx *sql.Tx, sessionID, turnID, approvalID string, now time.Time, state ...protocol.TurnState) ([]protocol.SessionEvent, error) {
+	reason := "unneeded"
+	if approvalID != "" && len(state) == 0 {
+		reason = "timeout"
+	} else if len(state) > 0 && state[0] == protocol.TurnCancelled {
+		reason = "cancelled"
+	}
 	query := `SELECT id FROM approvals WHERE session_id = ? AND turn_id = ? AND status = ?`
 	args := []any{sessionID, turnID, string(protocol.ApprovalPending)}
 	if approvalID != "" {
@@ -260,11 +279,11 @@ func expireTurnApprovalsTx(tx *sql.Tx, sessionID, turnID, approvalID string, now
 		}
 		itemID := "item-" + id
 		if _, err := tx.Exec(`UPDATE items SET status = ?,
-			payload = json_set(payload, '$.status', ?, '$.resolved_at', ?), updated_at = ? WHERE id = ?`,
-			string(protocol.ApprovalExpired), string(protocol.ApprovalExpired), now.Format(time.RFC3339Nano), nowMS, itemID); err != nil {
+			payload = json_set(payload, '$.end_reason', ?, '$.status', ?, '$.resolved_at', ?), updated_at = ? WHERE id = ?`,
+			string(protocol.ApprovalExpired), reason, string(protocol.ApprovalExpired), now.Format(time.RFC3339Nano), nowMS, itemID); err != nil {
 			return nil, err
 		}
-		payload, _ := json.Marshal(map[string]any{"approval_id": id, "status": protocol.ApprovalExpired})
+		payload, _ := json.Marshal(map[string]any{"end_reason": reason, "approval_id": id, "status": protocol.ApprovalExpired})
 		ev, err := appendEventTx(tx, sessionID, turnID, itemID, protocol.EventApprovalExpired, payload, now)
 		if err != nil {
 			return nil, err
@@ -272,4 +291,12 @@ func expireTurnApprovalsTx(tx *sql.Tx, sessionID, turnID, approvalID string, now
 		events = append(events, ev)
 	}
 	return events, nil
+}
+
+func (s *Store) ApprovalTurnState(ap protocol.Approval) (protocol.TurnState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var state protocol.TurnState
+	err := s.db.QueryRow("SELECT state FROM turns WHERE session_id=? AND id=?", ap.SessionID, ap.TurnID).Scan(&state)
+	return state, err
 }

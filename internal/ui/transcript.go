@@ -1705,9 +1705,18 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 	}
 	ap := r.approval
 	open := r.expanded
-	hasCommand := strings.TrimSpace(ap.Command) != ""
+	hasCommand := strings.TrimSpace(ap.Command) != "" || r.scopedApproval()
 	riskLabel := func() string {
 		cp := a.str()
+		if r.scopedApproval() {
+			risk := cp.RiskMedium
+			if ap.Risk == client.RiskSafe {
+				risk = cp.RiskSafe
+			} else if ap.Risk == client.RiskDestructive {
+				risk = cp.RiskDestructive
+			}
+			return risk + " · " + ap.ToolName
+		}
 		if ap.Risk == client.RiskHigh {
 			return cp.ApprovalRequired + " · " + cp.RiskHigh
 		}
@@ -1739,6 +1748,46 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 					ic = icAlert
 				} else {
 					fg, bg, border = s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.22)
+				}
+			}
+			if r.approvalDetail != nil {
+				info := r.approvalDetail.Get()
+				tr := a.lang.Get().approvalText
+				switch dec {
+				case client.ApprovalApproved:
+					label = tr("已允许一次", "Allowed once")
+					if info.Turn {
+						label = tr("本回合已允许", "Allowed for turn")
+					}
+					switch info.Scope {
+					case "session":
+						label = tr("本会话已始终允许", "Allowed for session")
+					case "always":
+						label = tr("已始终允许", "Always allowed")
+					}
+				case client.ApprovalDenied:
+					switch info.Delivery {
+					case "sent":
+						label += tr(" · 说明已发送", " · Note sent")
+					case "pending":
+						label += tr(" · 说明待发送", " · Note pending")
+					case "failed":
+						label += tr(" · 说明发送失败", " · Note failed")
+					}
+				case client.ApprovalExpired:
+					switch info.EndReason {
+					case "cancelled":
+						label = tr("已取消（回合已结束）", "Cancelled (turn ended)")
+					case "unneeded":
+						label = tr("已不再需要", "No longer needed")
+					}
+				case client.ApprovalPending:
+					if ap.Risk == client.RiskSafe {
+						fg, bg, border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.22)
+					}
+					if ap.Risk == client.RiskDestructive {
+						fg, bg, border, ic = s.Palette.Danger, colDangerWash, colDangerBorder, icAlert
+					}
 				}
 			}
 			rheaPillBadge(label, ic, fg, bg, border)
@@ -1794,6 +1843,12 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 				)
 				trackElementHeight(panel, &detailH)
 				panel.Children(func() {
+					if r.approvalDetail != nil {
+						myui.Text(func() string {
+							info := r.approvalDetail.Get()
+							return strings.TrimSpace(info.Note + "\n" + info.Reason + "\n" + info.Details)
+						}).Selectable().Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(colTextSecondary))
+					}
 					myui.Text(ap.Command).Selectable().Style(
 						s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
 						s.Width(s.Fill), s.MinWidth(0),

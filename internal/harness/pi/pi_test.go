@@ -724,7 +724,7 @@ const ctx = {
   cwd: ws,
   hasUI: true,
   ui: {
-    async confirm(title, message) {
+    async input(title, message) {
       calls.push({ title, message });
       return false;
     },
@@ -777,7 +777,21 @@ assert.equal(rSymDir?.block, true);
 const big = "x".repeat(4500);
 const rBig = await hook({ toolName: "bash", input: { command: big } }, ctx);
 assert.equal(rBig?.block, true);
-assert.match(calls[calls.length - 1].message, /more characters not shown \(sha256 [0-9a-f]{64}\)/);
+assert.match(JSON.parse(calls.at(-1).title.slice("shoal:approval ".length))[2], /more characters not shown \(sha256 [0-9a-f]{64}\)/);
+for (const raw of ["invalid", "null", "", undefined, "[]", '{"approve":true,"scope":"invalid"}']) {
+  ctx.ui.input = async () => raw;
+  const blocked = await hook({toolName:"bash",input:{command:"go test"}},ctx);
+  assert.equal(blocked?.block,true);
+  assert.ok(blocked.reason);
+}
+let decisions = 0;
+ctx.ui.input = async () => JSON.stringify(++decisions === 1 ? {approve:true, scope:"session"} : {approve:false, note:"review first"});
+const request = {toolName:"bash",input:{command:"go test"}};
+assert.equal(await hook(request,ctx), undefined);
+assert.equal(await hook(request,ctx), undefined);
+assert.equal(decisions,1);
+assert.equal((await hook(request,{...ctx,cwd:ws+"/sub"})).reason,"review first");
+assert.equal((await hook({...request,input:{command:"go test -v"}},ctx)).reason,"review first");
 `
 	if err := os.Symlink(outside, filepath.Join(ws, "symdir")); err != nil {
 		t.Fatalf("os.Symlink symdir: %v", err)

@@ -420,7 +420,7 @@ func (e *Engine) armCancelWatchdog(ls *liveSession, turnID string, ps harness.Se
 // RespondApproval commits a single-winner approval decision in SQLite (with optional request_id
 // idempotency), broadcasts approval.resolved, and forwards the decision to the live provider session.
 func (e *Engine) RespondApproval(ctx context.Context, clientID string, params protocol.ApprovalRespondParams) (protocol.Approval, error) {
-	ap, ev, dup, err := e.store.ResolveApprovalTx(clientID, params.RequestID, params.SessionID, params.ApprovalID, params.Approve)
+	ap, ev, dup, err := e.store.ResolveApprovalTx(clientID, params.RequestID, params.SessionID, params.ApprovalID, params.Approve, params.ApprovalAnswer)
 	if err != nil {
 		return protocol.Approval{}, err
 	}
@@ -441,12 +441,92 @@ func (e *Engine) RespondApproval(ctx context.Context, clientID string, params pr
 		delete(ls.approvalCorr, ap.ID)
 		ls.mu.Unlock()
 		if ps != nil && corrID != "" {
-			if err := ps.RespondApproval(ctx, corrID, params.Approve); err != nil {
-				return ap, fmt.Errorf("approval persisted but provider delivery failed: %w", err)
+			if scoped, ok := ps.(harness.ScopedResponder); ok {
+				err = scoped.RespondScoped(ctx, corrID, params.Approve, ap.ApprovalAnswer)
+			} else if ap.ApprovalAnswer == (protocol.ApprovalAnswer{}) {
+				err = ps.RespondApproval(ctx, corrID, params.Approve)
+			} else {
+				err = harness.ErrApprovalUnknown
+			}
+		} else {
+			err = harness.ErrApprovalUnknown
+		}
+	} else {
+		err = harness.ErrApprovalUnknown
+	}
+	if ap.Note != "" {
+		if err == nil && !ap.NativeNote {
+			if ap.Agent == "Codex" {
+				var result protocol.TurnSteerResult
+				result, err = e.SteerTurn(ctx, clientID, protocol.TurnSteerParams{SessionID: ap.SessionID, RequestID: "note-" + ap.ID, Input: protocol.TurnInput{Text: ap.Note}})
+				if errors.Is(err, ErrSteerUnsupported) || errors.Is(err, ErrSteerUnavailable) {
+					err = nil
+				}
+				if err == nil && result.Outcome == protocol.SteerOutcomeInjected {
+					return ap, e.recordDelivery(ap, nil)
+				}
+			}
+			if err == nil {
+				return ap, e.queueApprovalNote(ap)
 			}
 		}
+		return ap, e.recordDelivery(ap, err)
+	}
+	if err != nil {
+		return ap, fmt.Errorf("approval persisted but provider delivery failed: %w", err)
 	}
 	return ap, nil
+}
+
+func (e *Engine) recordDelivery(ap protocol.Approval, deliveryErr error) error {
+	ap.Delivery = "sent"
+	if deliveryErr != nil {
+		ap.Delivery = "failed"
+	}
+	raw, err := json.Marshal(ap)
+	if err != nil {
+		return err
+	}
+	ev, err := e.store.UpsertItemAndEventTx(protocol.Item{ID: "item-" + ap.ID, SessionID: ap.SessionID, TurnID: ap.TurnID, Kind: protocol.ItemApproval, Status: string(ap.Status), Payload: raw}, protocol.EventApprovalResolved, raw)
+	if err == nil {
+		e.publish(ev)
+	}
+	return errors.Join(deliveryErr, err)
+}
+
+// Serialize registration with turn completion. A provider can finish before RespondScoped returns.
+func (e *Engine) queueApprovalNote(ap protocol.Approval) error {
+	e.noteMu.Lock()
+	state, err := e.store.ApprovalTurnState(ap)
+	if err == nil && !state.IsTerminal() {
+		if e.approvalNotes == nil {
+			e.approvalNotes = make(map[string][]protocol.Approval)
+		}
+		e.approvalNotes[ap.TurnID] = append(e.approvalNotes[ap.TurnID], ap)
+		e.noteMu.Unlock()
+		return nil
+	}
+	e.noteMu.Unlock()
+	if err != nil {
+		return e.recordDelivery(ap, err)
+	}
+	if state != protocol.TurnCompleted {
+		return e.recordDelivery(ap, context.Canceled)
+	}
+	return e.sendApprovalNotes([]protocol.Approval{ap})
+}
+
+func (e *Engine) sendApprovalNotes(notes []protocol.Approval) error {
+	var texts []string
+	for _, ap := range notes {
+		texts = append(texts, ap.Note)
+	}
+	_, err := e.StartTurn(context.Background(), "approval", protocol.TurnStartParams{SessionID: notes[0].SessionID, RequestID: "note-" + notes[0].ID, Input: protocol.TurnInput{Text: strings.Join(texts, "\n")}})
+	var result error
+	for _, ap := range notes {
+		result = errors.Join(result, e.recordDelivery(ap, err))
+	}
+	return result
 }
 
 func (e *Engine) consumeCancelPending(turnID string) bool {
@@ -1213,11 +1293,42 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				e.publish(committed)
 			}
 
+		case harness.EventApprovalWithdrawn:
+			if ev.Approval == nil || turnID == "" {
+				continue
+			}
+			ls.mu.Lock()
+			id := ""
+			for key, corr := range ls.approvalCorr {
+				if corr == ev.Approval.CorrelationID {
+					id = key
+					break
+				}
+			}
+			ls.mu.Unlock()
+			if id == "" {
+				continue
+			}
+			events, err := e.store.WithdrawApprovalTx(ls.sessionID, turnID, id)
+			if err != nil {
+				slog.Error("withdraw approval", "error", err)
+				continue
+			}
+			if len(events) > 0 {
+				ls.mu.Lock()
+				delete(ls.approvalCorr, id)
+				ls.mu.Unlock()
+				for _, event := range events {
+					e.publish(event)
+				}
+				e.publishSubagentApproval(turnID)
+			}
 		case harness.EventApprovalRequested:
 			if turnID == "" || ev.Approval == nil {
 				continue
 			}
 			ap, committed, err := e.store.CreateApprovalTx(protocol.Approval{
+				ApprovalOptions:     ev.Approval.ApprovalOptions,
 				SessionID:           ls.sessionID,
 				TurnID:              turnID,
 				ProviderCorrelation: ev.Approval.CorrelationID,
@@ -1440,7 +1551,7 @@ func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnSta
 	if sessionID == "" {
 		return
 	}
-	if expEvs, err := e.store.ExpireTurnApprovalsTx(sessionID, turnID); err == nil {
+	if expEvs, err := e.store.ExpireTurnApprovalsTx(sessionID, turnID, state); err == nil {
 		for _, ev := range expEvs {
 			e.publish(ev)
 		}
@@ -1450,6 +1561,23 @@ func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnSta
 			e.publish(ev)
 			if ev.SessionID != sessionID {
 				e.clearWakeFailures(ev.SessionID)
+			}
+		}
+		e.noteMu.Lock()
+		notes := e.approvalNotes[turnID]
+		delete(e.approvalNotes, turnID)
+		e.noteMu.Unlock()
+		if len(notes) > 0 {
+			if state == protocol.TurnCompleted {
+				if err := e.sendApprovalNotes(notes); err != nil {
+					slog.Warn("approval follow-up failed", "turn", turnID)
+				}
+			} else {
+				for _, ap := range notes {
+					if err := e.recordDelivery(ap, context.Canceled); err != nil && !errors.Is(err, context.Canceled) {
+						slog.Warn("approval update failed", "turn", turnID)
+					}
+				}
 			}
 		}
 		if isWake {

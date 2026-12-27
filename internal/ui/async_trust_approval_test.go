@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -576,4 +577,91 @@ func TestHeadlessTrustAndApprovalRunSynchronously(t *testing.T) {
 	if len(a2.trustChecks) != 0 {
 		t.Fatalf("expected trustChecks to be empty after headless call, got %d", len(a2.trustChecks))
 	}
+}
+
+func TestScopedApprovalNoteAndSelection(t *testing.T) {
+	for _, sendNote := range []bool{false, true} {
+		app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+		tt := newUITester(t, app.View, 1180, 820)
+		row := app.pendingApprovalPeek()
+		settleFrames(tt)
+		choose, confirm, want := "始终允许", "确认始终允许", "已始终允许"
+		if sendNote {
+			choose, confirm, want = "+ 附带说明", "确认拒绝并发送说明", "说明已发送"
+		}
+		if err := tt.Click(choose); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+		if sendNote {
+			if err := tt.Focus("附带说明"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("先检查差异")
+			settleFrames(tt)
+		}
+		if app.pendingApprovalPeek() != row {
+			t.Fatal("selection committed before confirmation")
+		}
+		if err := tt.Click(confirm); err != nil {
+			t.Fatal(err)
+		}
+		waitForUI(t, tt, 2*time.Second, want, func() bool {
+			if app.pendingApprovalPeek() != nil {
+				return false
+			}
+			v := row.approvalDetail.Peek()
+			if sendNote {
+				return v.Note == "先检查差异" && v.Delivery == "sent"
+			}
+			return v.Scope == protocol.ScopeAlways
+		})
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		tt.Close()
+	}
+}
+
+func TestApprovalFormSurvivesQueueAndFailure(t *testing.T) {
+	bc := &blockingApprovalClient{MockClient: client.NewMockClient(client.MockOptions{}), err: errors.New("remote timeout")}
+	a := NewApp(bc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1180, 900)
+	defer tt.Close()
+	settleFrames(tt)
+	row := a.pendingApprovalPeek()
+	for _, label := range []string{"涉及的内容", "+ 附带说明"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		settleFrames(tt)
+	}
+	next := *row.approval
+	next.ID = "second"
+	second := newTranscriptRow(client.Item{ID: "item-second", TurnID: row.turnID, Kind: client.ItemApproval, Approval: &next})
+	a.setTranscriptRows(append(slices.Clone(a.rows.Peek()), second))
+	settleFrames(tt)
+	check := func() {
+		t.Helper()
+		details, ok := tt.AccessByRole(myui.RoleButton, "涉及的内容")
+		if !ok || !details.Expanded || !tt.HasText("附带说明") || !tt.HasText("确认拒绝") {
+			t.Fatal("approval form reset")
+		}
+	}
+	if !tt.HasText("还有 1 项") {
+		t.Fatal("queue count missing")
+	}
+	check()
+	second.decision.Set(client.ApprovalDenied)
+	settleFrames(tt)
+	if tt.HasText("还有 1 项") {
+		t.Fatal("stale queue count")
+	}
+	row.approvalNote.Set(" \t　")
+	if !a.approveAction(false) {
+		t.Fatal("shortcut ignored")
+	}
+	waitForUI(t, tt, 2*time.Second, "denial failed", func() bool { return bc.calls.Load() == 1 && a.bannerErr.Peek() != "" })
+	settleFrames(tt)
+	check()
 }

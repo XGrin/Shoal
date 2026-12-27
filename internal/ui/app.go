@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -975,6 +976,17 @@ func (a *App) approveAction(allow bool) bool {
 	if a.approvalResolvingPeek(a.activeKey.Peek(), row.approval.ID) {
 		return false
 	}
-	a.resolveApproval(row.approval.ID, allow)
+	if allow && row.approval.NoOnce {
+		return false
+	}
+	var note string
+	if !allow && row.approvalNote != nil {
+		note = strings.TrimSpace(row.approvalNote.Peek())
+	}
+	if note == "" {
+		a.resolveApproval(row.approval.ID, allow)
+	} else {
+		a.submitApproval(row.approval.ID, false, protocol.ApprovalAnswer{Note: note})
+	}
 	return true
 }
