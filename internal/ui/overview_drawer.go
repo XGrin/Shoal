@@ -124,20 +124,22 @@ func (a *App) overviewContextDrawer() {
 						parts = append(parts, t.hostName)
 					}
 					return strings.Join(parts, " · ")
-				}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+				}).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 
 				iconBtn(icClose, func() string { return [2]string{"关闭", "Close"}[a.lang.Get()] }, func() {
 					a.overview.drawerOpen.Set(false)
 				}).Style(s.Width(24), s.Height(24))
 			})
 
-			segmentedTrack(false, func() {
-				segmentedTab(func() string { return overviewDrawerDiffTab[a.lang.Get()] }, func() bool {
-					return a.overview.drawerTab.Get() == 0
-				}, func() { a.overview.drawerTab.Set(0) })
-				segmentedTab(func() string { return overviewDrawerThreadTab[a.lang.Get()] }, func() bool {
-					return a.overview.drawerTab.Get() == 1
-				}, func() { a.overview.drawerTab.Set(1) })
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center)).Children(func() {
+				segmentedTrack(false, func() {
+					segmentedTab(func() string { return overviewDrawerDiffTab[a.lang.Get()] }, func() bool {
+						return a.overview.drawerTab.Get() == 0
+					}, func() { a.overview.drawerTab.Set(0) })
+					segmentedTab(func() string { return overviewDrawerThreadTab[a.lang.Get()] }, func() bool {
+						return a.overview.drawerTab.Get() == 1
+					}, func() { a.overview.drawerTab.Set(1) })
+				})
 			})
 		})
 
@@ -145,8 +147,8 @@ func (a *App) overviewContextDrawer() {
 			lang := a.lang.Get()
 			target := a.overview.drawerTarget.Get()
 			if target.sessionKey.SessionID == "" {
-				myui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24)).Children(func() {
-					myui.Text(overviewDrawerEmptyCopy[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+				myui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).Children(func() {
+					emptyMessage(icPanelRight, overviewDrawerTitlePrefix[lang], overviewDrawerEmptyCopy[lang])
 				})
 				return
 			}
@@ -174,8 +176,8 @@ func (a *App) overviewDrawerDiffBody() {
 		cp := a.str()
 
 		if len(entries) == 0 {
-			myui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24)).Children(func() {
-				myui.Text(cp.NoDiffs).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
+			myui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).Children(func() {
+				emptyMessage(icFile, cp.NoDiffs, "")
 			})
 			return
 		}
@@ -257,8 +259,8 @@ func (a *App) overviewDrawerThreadBody(target overviewDrawerTarget) {
 			items := a.overview.drawerItems.Get()
 			lang := a.lang.Get()
 			if len(items) == 0 {
-				myui.Column().Style(s.Padding(24), s.Align(s.Center)).Children(func() {
-					myui.Text(overviewDrawerNoThread[lang]).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
+				myui.Column().Style(s.Padding(24), s.Align(s.Center), s.Gap(8)).Children(func() {
+					emptyMessage(icInbox, overviewDrawerNoThread[lang], "")
 				})
 				return
 			}
@@ -290,7 +292,7 @@ func (a *App) overviewDrawerThreadBody(target overviewDrawerTarget) {
 							if body == "" {
 								body = it.Tool.Summary
 							}
-							bg = colSurfaceSubtle
+							bg = colCanvasSubtle
 						}
 					case client.ItemApproval:
 						if it.Approval != nil {
@@ -305,10 +307,10 @@ func (a *App) overviewDrawerThreadBody(target overviewDrawerTarget) {
 						continue
 					}
 					myui.Column().Style(
-						s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusControl), s.Gap(3),
+						s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusField), s.Gap(3),
 						s.Background(bg), s.BorderWidth(1), s.BorderColor(colHairline),
 					).Children(func() {
-						myui.Text(roleLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary))
+						myui.Text(roleLabel).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 						myui.Text(body).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(6))
 					})
 				}

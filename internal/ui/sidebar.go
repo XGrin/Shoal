@@ -1141,6 +1141,7 @@ func (a *App) sidebarOverviewEntry() {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 		s.Height(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Gap(8),
+		colorMotion(),
 		s.Dynamic(func() s.Attr {
 			if active() {
 				return s.Of(s.Background(colRowSelected))
@@ -1148,13 +1149,24 @@ func (a *App) sidebarOverviewEntry() {
 			return s.Of(s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
 		}),
 		s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+	).Focusable().Role(myui.RoleButton).AccessSelected(active).Label(label).OnClick(func() {
 		a.visitOverview()
 	})
 	r.Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
-			glyph(icInbox, 15, s.Palette.Text)
-			myui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.MaxLines(1))
+			myui.Dynamic(func() {
+				iconCol := colBarInk
+				if active() {
+					iconCol = s.Palette.Text
+				}
+				glyph(icInbox, 14, iconCol)
+			})
+			myui.Text(label).Style(s.FontSize(13), s.Dynamic(func() s.Attr {
+				if active() {
+					return s.FontWeight(s.Medium)
+				}
+				return s.FontWeight(s.Regular)
+			}), s.TextColor(s.Palette.Text), s.MaxLines(1))
 		})
 		myui.Dynamic(func() {
 			count := a.overviewPendingCount()
@@ -1169,12 +1181,17 @@ func (a *App) sidebarOverviewEntry() {
 				}
 			}
 			if count > 0 {
+				badgeBg := colSurfaceSubtle
+				if active() {
+					badgeBg = colSurfaceRaised
+				}
 				myui.Row().Style(
-					s.MinWidth(18), s.Height(18), s.Padding(0, 5), s.Radius(9),
+					s.MinWidth(18), s.Height(18), s.Padding(0, 5.5), s.Radius(rheaRadiusKeycap),
 					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(colPrimaryBg), s.NoShrink(true),
+					s.Background(badgeBg), s.BorderWidth(1), s.BorderColor(colHairline),
+					s.NoShrink(true),
 				).Children(func() {
-					myui.Text(fmt.Sprintf("%d", count)).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(colPrimaryInk), s.NoWrap(true))
+					myui.Text(fmt.Sprintf("%d", count)).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
 				})
 			}
 		})

@@ -641,18 +641,26 @@ func (a *App) overviewHeaderRow() {
 }
 
 func overviewFilterPill(label string, active bool, onClick func()) {
-	bg, fg, border := colSurfaceSubtle, colTextSecondary, colHairline
-	if active {
-		bg, fg, border = colPrimaryBg, colPrimaryInk, colPrimaryBg
-	}
-	myui.Row().Style(
+	st := s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(26), s.Padding(0, 10), s.Radius(13),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
-		s.When(!active, s.Hover(s.Background(colRowHover))),
-		s.Pressed(s.Opacity(0.85)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+		s.Height(26), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+		s.BorderWidth(1), s.Cursor(s.CursorPointer), s.NoShrink(true),
+		colorMotion(),
+	)
+	fg := colTextSecondary
+	weight := s.Regular
+	if active {
+		st = s.Of(st, s.Background(colRowSelected), s.BorderColor(colHairlineFirm))
+		fg = s.Palette.Text
+		weight = s.Medium
+	} else {
+		st = s.Of(
+			st, s.Background(s.Transparent), s.BorderColor(s.Transparent),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+		)
+	}
+	myui.Row().Style(st).Focusable().Role(myui.RoleButton).AccessSelected(active).Label(label).OnClick(onClick).Children(func() {
+		myui.Text(label).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(fg), s.NoWrap(true))
 	})
 }
 
@@ -679,9 +687,7 @@ func (a *App) overviewReviewBody() {
 					myui.Column().Style(
 						s.Width(s.Fill), s.Padding(48, 24), s.Align(s.Center), s.Justify(s.Center), s.Gap(8),
 					).Children(func() {
-						glyph(icDone, 28, s.Palette.Success)
-						myui.Text(overviewAllClearCopy[lang]).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-						myui.Text(overviewAllClearSubCopy[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+						emptyMessage(icDone, overviewAllClearCopy[lang], overviewAllClearSubCopy[lang])
 					})
 					return
 				}
@@ -746,6 +752,7 @@ func (a *App) overviewBatchBar() {
 		}
 
 		allSafeSelected := safeCount > 0 && selectedCount == safeCount
+		mixedSafeSelected := selectedCount > 0 && selectedCount < safeCount
 		selectLabel := overviewSelectAllSafeCopy[lang]
 		if selectedCount > 0 {
 			selectLabel = fmt.Sprintf(overviewSelectedSafeFmt[lang], selectedCount)
@@ -753,36 +760,38 @@ func (a *App) overviewBatchBar() {
 
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Width(s.Fill), s.Padding(9, 16), s.Gap(10), s.Wrap(true), s.NoShrink(true),
-			s.Background(colSurfaceSubtle),
+			s.Width(s.Fill), s.Padding(8, 16), s.Gap(10), s.Wrap(true), s.NoShrink(true),
+			s.Background(colCanvasSubtle),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10)).Children(func() {
-				myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-					s.When(safeCount > 0, s.Cursor(s.CursorPointer)),
+				selectRow := myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
 					s.When(safeCount == 0, s.Opacity(0.5)),
-				).Focusable().Role(myui.RoleCheckBox).Checked(allSafeSelected).Label(selectLabel).
-					Disabled(safeCount == 0).
-					OnClick(func() { a.selectAllSafeApprovals() }).
-					Children(func() {
-						overviewCheckboxBox(allSafeSelected, safeCount == 0)
-						myui.Text(selectLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
-					})
+				)
+				if safeCount > 0 {
+					rowClickArea(selectRow, func() { a.selectAllSafeApprovals() })
+				}
+				selectRow.Children(func() {
+					tristateCheckbox(allSafeSelected, mixedSafeSelected, selectLabel, "", func() {
+						a.selectAllSafeApprovals()
+					}).Disabled(safeCount == 0)
+					myui.Text(selectLabel).Style(s.FontSize(12), s.FontWeight(s.Regular), s.TextColor(s.Palette.Text), s.NoWrap(true))
+				})
 
 				batchLabel := fmt.Sprintf(overviewBatchAllowFmt[lang], selectedCount)
 				overviewPrimaryBtn(batchLabel, selectedCount == 0, func() {
 					a.batchApproveSelectedSafe()
 				})
 			})
-			myui.Text(overviewBatchGuardHintCopy[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary))
+			myui.Text(overviewBatchGuardHintCopy[lang]).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
 		})
 	})
 }
 
 func (a *App) overviewSectionHeading(title string) {
 	myui.Text(title).Role(myui.RoleHeading).Level(2).Style(
-		s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+		s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
 	)
 }
 
@@ -794,41 +803,42 @@ func (a *App) overviewApprovalCard(cp copySet, lang Lang, item client.InboxAppro
 	isPreviewed := a.overview.drawerOpen.Peek() && a.overview.drawerTarget.Peek().sessionKey == item.SessionKey
 
 	borderCol := colHairline
-	borderW := float32(1)
 	cardBg := colSurfaceRaised
 	if isPendingCommit {
-		borderCol = s.Palette.Warning
-		borderW = 1.5
+		borderCol = s.Palette.Warning.Alpha(0.28)
 		cardBg = colWarnWash
 	} else if isPreviewed {
-		borderCol = colPrimaryBg
-		borderW = 1.5
-		cardBg = colSurfaceSubtle
+		borderCol = colFocusBorder
+		cardBg = colCanvasSubtle
 	}
 
 	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(12),
-		s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusField),
-		s.Background(cardBg), s.BorderWidth(borderW), s.BorderColor(borderCol),
+		s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(10),
+		s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusPopover),
+		s.Background(cardBg), s.BorderWidth(1), s.BorderColor(borderCol),
+		s.Shadow(colCardShadow),
 	).Children(func() {
 		// Left: Checkbox (only for safe eligible approvals) OR Lock badge (for risky/destructive).
 		if eligible {
-			myui.Row().Style(s.Padding(2, 0, 0, 0), s.Cursor(s.CursorPointer), s.NoShrink(true)).
-				Focusable().Role(myui.RoleCheckBox).Checked(checked).
-				Label(fmt.Sprintf("%s %s", overviewSelectAllSafeCopy[lang], item.Approval.Command)).
-				Disabled(isPendingCommit).
-				OnClick(func() { a.toggleSafeApprovalSelection(item) }).
-				Children(func() {
-					overviewCheckboxBox(checked, isPendingCommit)
-				})
+			tristateCheckbox(
+				checked, false,
+				fmt.Sprintf("%s %s", overviewSelectAllSafeCopy[lang], item.Approval.Command),
+				"",
+				func() { a.toggleSafeApprovalSelection(item) },
+			).Disabled(isPendingCommit)
 		} else {
 			myui.Row().Style(
-				s.MarginTop(2), s.Width(18), s.Height(18), s.Radius(5),
-				s.Align(s.Center), s.Justify(s.Center),
-				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-				s.NoShrink(true),
+				s.Width(minTargetSize), s.Height(minTargetSize),
+				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			).Tooltip(overviewLockTooltipCopy[lang]).Children(func() {
-				glyph(icLock, 11, colTextTertiary)
+				myui.Row().Style(
+					s.Width(18), s.Height(18), s.Radius(rheaRadiusKeycap),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+					s.NoShrink(true),
+				).Children(func() {
+					glyph(icLock, 11, colTextTertiary)
+				})
 			})
 		}
 
@@ -844,7 +854,7 @@ func (a *App) overviewApprovalCard(cp copySet, lang Lang, item client.InboxAppro
 				if lang == LangEN {
 					actionPrefix = fmt.Sprintf("%s wants to run ·", actor)
 				}
-				myui.Text(actionPrefix).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
+				myui.Text(actionPrefix).Style(s.FontSize(12.5), s.FontWeight(s.Regular), s.TextColor(colTextSecondary), s.NoWrap(true))
 
 				cmdCol := s.Palette.Text
 				if item.RiskTier == client.RiskDestructive {
@@ -856,7 +866,7 @@ func (a *App) overviewApprovalCard(cp copySet, lang Lang, item client.InboxAppro
 				}
 				myui.Row().Style(
 					s.Padding(2, 7), s.Radius(rheaRadiusKeycap),
-					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+					s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 					s.MinWidth(0), s.Shrink(1),
 				).Children(func() {
 					myui.Text(cmd).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(cmdCol), s.MaxLines(1))
@@ -865,7 +875,7 @@ func (a *App) overviewApprovalCard(cp copySet, lang Lang, item client.InboxAppro
 
 			if item.LastAssistant != "" {
 				myui.Text(item.LastAssistant).Style(
-					s.FontSize(11.5), s.TextColor(colTextSecondary), s.MaxLines(1),
+					s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1),
 				)
 			}
 
@@ -888,9 +898,9 @@ func (a *App) overviewApprovalCard(cp copySet, lang Lang, item client.InboxAppro
 					}
 				})
 
-				// Actions
+				// Actions: Ghost for inspect, Elevated Secondary for approve, restrained Destructive for deny.
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
-					overviewSecondaryBtn(overviewPreviewDiffCopy[lang], false, func() {
+					overviewGhostBtn(overviewPreviewDiffCopy[lang], false, func() {
 						a.openOverviewContextDrawer(overviewDrawerTarget{
 							sessionKey:   item.SessionKey,
 							sessionTitle: item.SessionTitle,
@@ -904,7 +914,7 @@ func (a *App) overviewApprovalCard(cp copySet, lang Lang, item client.InboxAppro
 							a.undoOverviewApprovalCommit(commitID)
 						})
 					} else {
-						overviewPrimaryBtn(overviewAllowOnceCopy[lang], item.HostOffline, func() {
+						overviewSecondaryBtn(overviewAllowOnceCopy[lang], item.HostOffline, func() {
 							a.enqueueOverviewApprovalCommit([]client.InboxApprovalItem{item}, true)
 						})
 						overviewDangerBtn(overviewDenyCopy[lang], item.HostOffline, func() {
@@ -920,23 +930,24 @@ func (a *App) overviewApprovalCard(cp copySet, lang Lang, item client.InboxAppro
 func (a *App) overviewDeliveryCard(lang Lang, d client.InboxDeliveryItem) {
 	isPreviewed := a.overview.drawerOpen.Peek() && a.overview.drawerTarget.Peek().sessionKey == d.SessionKey
 	borderCol := colHairline
-	borderW := float32(1)
+	cardBg := colSurfaceRaised
 	if isPreviewed {
-		borderCol = colPrimaryBg
-		borderW = 1.5
+		borderCol = colFocusBorder
+		cardBg = colCanvasSubtle
 	}
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusField), s.Gap(12), s.Wrap(true),
-		s.Background(colSurfaceRaised), s.BorderWidth(borderW), s.BorderColor(borderCol),
+		s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusPopover), s.Gap(12), s.Wrap(true),
+		s.Background(cardBg), s.BorderWidth(1), s.BorderColor(borderCol),
+		s.Shadow(colCardShadow),
 	).Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.MinWidth(0), s.Grow(1)).Children(func() {
 			myui.Row().Style(
-				s.Width(30), s.Height(30), s.Radius(8),
+				s.Width(28), s.Height(28), s.Radius(rheaRadiusControl),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colSuccessWash), s.NoShrink(true),
 			).Children(func() {
-				glyph(icDone, 16, s.Palette.Success)
+				glyph(icDone, 15, s.Palette.Success)
 			})
 			myui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(3)).Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
@@ -961,7 +972,7 @@ func (a *App) overviewDeliveryCard(lang Lang, d client.InboxDeliveryItem) {
 			})
 		})
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-			overviewSecondaryBtn(overviewPreviewDiffCopy[lang], false, func() {
+			overviewGhostBtn(overviewPreviewDiffCopy[lang], false, func() {
 				a.openOverviewContextDrawer(overviewDrawerTarget{
 					sessionKey:   d.SessionKey,
 					sessionTitle: d.SessionTitle,
@@ -969,10 +980,10 @@ func (a *App) overviewDeliveryCard(lang Lang, d client.InboxDeliveryItem) {
 					hostName:     d.HostName,
 				}, 0)
 			})
-			overviewPrimaryBtn(overviewMarkAcceptedCopy[lang], false, func() {
+			overviewSecondaryBtn(overviewMarkAcceptedCopy[lang], false, func() {
 				a.markDeliveryAccepted(d)
 			})
-			overviewSecondaryBtn(overviewOpenSessionCopy[lang], false, func() {
+			overviewGhostBtn(overviewOpenSessionCopy[lang], false, func() {
 				a.jumpFromOverviewToSession(d.SessionKey)
 			})
 		})
@@ -982,16 +993,17 @@ func (a *App) overviewDeliveryCard(lang Lang, d client.InboxDeliveryItem) {
 func (a *App) overviewFailureCard(lang Lang, f client.InboxFailureItem) {
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusField), s.Gap(12), s.Wrap(true),
+		s.Width(s.Fill), s.Padding(12, 14), s.Radius(rheaRadiusPopover), s.Gap(12), s.Wrap(true),
 		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Shadow(colCardShadow),
 	).Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10), s.MinWidth(0), s.Grow(1)).Children(func() {
 			myui.Row().Style(
-				s.Width(30), s.Height(30), s.Radius(8),
+				s.Width(28), s.Height(28), s.Radius(rheaRadiusControl),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colWarnWash), s.NoShrink(true),
 			).Children(func() {
-				glyph(icAlert, 16, s.Palette.Warning)
+				glyph(icAlert, 15, s.Palette.Warning)
 			})
 			myui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(3)).Children(func() {
 				title := displaySessionTitle(a.strPeek(), f.SessionTitle)
@@ -1008,10 +1020,10 @@ func (a *App) overviewFailureCard(lang Lang, f client.InboxFailureItem) {
 			})
 		})
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-			overviewPrimaryBtn(overviewRetryCopy[lang], f.HostOffline, func() {
+			overviewSecondaryBtn(overviewRetryCopy[lang], f.HostOffline, func() {
 				a.retryFailedSessionFromOverview(f)
 			})
-			overviewSecondaryBtn(overviewOpenSessionCopy[lang], false, func() {
+			overviewGhostBtn(overviewOpenSessionCopy[lang], false, func() {
 				a.jumpFromOverviewToSession(f.SessionKey)
 			})
 		})
@@ -1060,16 +1072,17 @@ func (a *App) overviewPanoramaBody() {
 			pendingCount := len(a.overviewVisibleApprovals(snap, hostFilter)) + len(deliveries) + len(a.overviewVisibleFailures(snap, hostFilter))
 
 			myui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(18)).Children(func() {
-				// Disconnected host alert rows
+				// Disconnected host alert rows (restrained raised card, avoiding full-width colored banners)
 				for _, h := range disconnected {
 					h := h
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-						s.Width(s.Fill), s.Padding(10, 14), s.Radius(rheaRadiusField), s.Gap(10),
-						s.Background(colDangerWash), s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.3)),
+						s.Width(s.Fill), s.Padding(10, 14), s.Radius(rheaRadiusPopover), s.Gap(10),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colDangerBorder),
+						s.Shadow(colCardShadow),
 					).Children(func() {
 						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
-							statusDot(s.Palette.Danger, 7)
+							errorIconBadge(24, 14, rheaRadiusKeycap)
 							myui.Text(fmt.Sprintf("%s · %s", h.Name, connLabel(cp, h.ConnState))).Style(
 								s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1),
 							)
@@ -1098,8 +1111,9 @@ func (a *App) overviewPanoramaBody() {
 							sess := sess
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.Width(s.Fill), s.Padding(10, 14), s.Radius(rheaRadiusField), s.Gap(10),
+								s.Width(s.Fill), s.Padding(10, 14), s.Radius(rheaRadiusPopover), s.Gap(10),
 								s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+								s.Shadow(colCardShadow),
 							).Children(func() {
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Grow(1)).Children(func() {
 									statusDot(colSpinner, 7)
@@ -1138,8 +1152,9 @@ func (a *App) overviewPanoramaBody() {
 
 func overviewStatCard(label, value string, accent s.Color) {
 	myui.Column().Style(
-		s.Grow(1), s.MinWidth(130), s.Padding(12, 14), s.Radius(rheaRadiusField), s.Gap(4),
+		s.Grow(1), s.MinWidth(130), s.Padding(12, 14), s.Radius(rheaRadiusPopover), s.Gap(4),
 		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Shadow(colCardShadow),
 	).Children(func() {
 		myui.Text(label).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
 		myui.Text(value).Style(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(accent))
@@ -1148,8 +1163,8 @@ func overviewStatCard(label, value string, accent s.Color) {
 
 func overviewDegradedCard(title, subtitle string) {
 	myui.Column().Style(
-		s.Grow(1), s.MinWidth(220), s.Padding(12, 14), s.Radius(rheaRadiusField), s.Gap(4),
-		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Grow(1), s.MinWidth(220), s.Padding(12, 14), s.Radius(rheaRadiusPopover), s.Gap(4),
+		s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 	).Children(func() {
 		myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 		myui.Text(subtitle).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
@@ -1250,9 +1265,9 @@ func (a *App) overviewResolvedBody() {
 			entries := a.mergedResolvedEntries(snap, hostFilter)
 			if len(entries) == 0 {
 				myui.Column().Style(
-					s.Width(s.Fill), s.Padding(48, 24), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+					s.Width(s.Fill), s.Padding(48, 24), s.Align(s.Center), s.Justify(s.Center), s.Gap(8),
 				).Children(func() {
-					myui.Text(overviewNoResolvedCopy[lang]).Style(s.FontSize(13), s.TextColor(colTextTertiary))
+					emptyMessage(icInbox, overviewNoResolvedCopy[lang], "")
 				})
 				return
 			}
@@ -1304,8 +1319,9 @@ func (a *App) overviewResolvedRow(cp copySet, lang Lang, e overviewResolvedEntry
 
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Width(s.Fill), s.Padding(10, 14), s.Radius(rheaRadiusField), s.Gap(10), s.Wrap(true),
+		s.Width(s.Fill), s.Padding(10, 14), s.Radius(rheaRadiusPopover), s.Gap(10), s.Wrap(true),
 		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Shadow(colCardShadow),
 	).Children(func() {
 		myui.Column().Style(s.MinWidth(0), s.Grow(1), s.Gap(4)).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
@@ -1319,7 +1335,7 @@ func (a *App) overviewResolvedRow(cp copySet, lang Lang, e overviewResolvedEntry
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1),
 				)
 				if e.hostOffline {
-					rheaPillBadge(overviewReadOnlyOfflineCopy[lang], nil, colTextTertiary, colSurfaceSubtle, colHairline)
+					rheaPillBadge(overviewReadOnlyOfflineCopy[lang], nil, colTextTertiary, colCanvasSubtle, colHairline)
 				}
 			})
 			timeStr := ""
@@ -1332,7 +1348,7 @@ func (a *App) overviewResolvedRow(cp copySet, lang Lang, e overviewResolvedEntry
 		})
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 			if e.isDelivery {
-				overviewSecondaryBtn(overviewReopenCopy[lang], false, func() {
+				overviewGhostBtn(overviewReopenCopy[lang], false, func() {
 					a.reopenAcceptedDelivery(e.sessionKey)
 				})
 			}
@@ -1343,61 +1359,27 @@ func (a *App) overviewResolvedRow(cp copySet, lang Lang, e overviewResolvedEntry
 	})
 }
 
-func overviewCheckboxBox(checked, disabled bool) {
-	bg, border := colSurfaceRaised, colControlBorder
-	if checked {
-		bg, border = colPrimaryBg, colPrimaryBg
-	}
-	myui.Row().Style(
-		s.Width(16), s.Height(16), s.Radius(4),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
-		s.When(disabled, s.Opacity(0.45)), s.NoShrink(true),
-	).Children(func() {
-		if checked {
-			glyph(icCheck, 11, colPrimaryInk)
-		}
+func overviewTierBtn(tier buttonTier, label string, disabled bool, onClick func()) {
+	b, _ := buttonBase(tier, label, toolbarControl, onClick)
+	b.Style(s.Padding(0, 10)).Disabled(disabled).Children(func() {
+		myui.Text(label).Style(buttonTextAttr(tier, 12))
 	})
 }
 
 func overviewPrimaryBtn(label string, disabled bool, onClick func()) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-		s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)),
-		s.Pressed(s.Opacity(0.85)),
-		s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
-	})
+	overviewTierBtn(buttonPrimary, label, disabled, onClick)
 }
 
 func overviewSecondaryBtn(label string, disabled bool, onClick func()) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
-	})
+	overviewTierBtn(buttonSecondary, label, disabled, onClick)
+}
+
+func overviewGhostBtn(label string, disabled bool, onClick func()) {
+	overviewTierBtn(buttonGhost, label, disabled, onClick)
 }
 
 func overviewDangerBtn(label string, disabled bool, onClick func()) {
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-		s.Hover(s.Background(colDangerWash), s.BorderColor(s.Palette.Danger.Alpha(0.35))),
-		s.Pressed(s.Opacity(0.85)),
-		s.Disabled(s.Opacity(0.4), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
-	})
+	overviewTierBtn(buttonDestructive, label, disabled, onClick)
 }
 
 func formatWaitDuration(lang Lang, createdAt time.Time) string {

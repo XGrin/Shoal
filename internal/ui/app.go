@@ -435,7 +435,7 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 				}
 				if a.overviewOpen.Get() {
 					myui.Text(overviewTitleCopy[a.lang.Get()]).Style(
-						s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+						s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 					)
 					return
 				}
