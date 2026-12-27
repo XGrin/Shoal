@@ -1731,3 +1731,49 @@ func TestHistoricalCodeQuoteSingleLongLineExpand(t *testing.T) {
 		t.Fatalf("untracked signal reads: %v", u)
 	}
 }
+
+func TestQuoteInlineCommentPopoverCancelClosesWithoutAdding(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	key := app.activeKey.Peek()
+	sess := app.activeSess.Peek()
+	app.mountSession(key, sess, []client.Item{
+		{
+			ID:       "asst-quote-cancel",
+			TurnID:   "t-cancel",
+			Kind:     client.ItemAssistantMessage,
+			Markdown: "引用批注浮条的取消按钮应关闭弹窗且不新增引用。",
+		},
+	}, nil, false)
+
+	tt := newUITester(t, app.View, 1200, 760)
+	defer tt.Close()
+	settleFrames(tt)
+
+	dragSelectParagraph(t, tt, "引用批注浮条的取消按钮应关闭弹窗且不新增引用。")
+	waitForUI(t, tt, 2*time.Second, "selection popover visible", func() bool {
+		return tt.HasText("引用") && tt.HasText("回复")
+	})
+	if err := tt.Click("回复"); err != nil {
+		t.Fatalf("click 回复: %v", err)
+	}
+	settleFrames(tt)
+
+	if !tt.HasText("取消") || !tt.HasText("加入") {
+		t.Fatalf("expected both 取消 and 加入 in inline comment card; texts=%v", tt.Texts())
+	}
+	tt.Type("不会提交的草稿")
+	settleFrames(tt)
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("click 取消: %v", err)
+	}
+	settleFrames(tt)
+
+	if app.quote.replying.Peek() || app.quote.selection.Peek().gen != 0 {
+		t.Fatalf("expected inline comment card to close after clicking 取消")
+	}
+	if got := len(app.compose.quotes.Peek()); got != 0 {
+		t.Fatalf("expected 0 quotes after cancel, got %d", got)
+	}
+	assertNoReactiveViolations(t, tt)
+}

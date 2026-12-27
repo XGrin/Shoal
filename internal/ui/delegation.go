@@ -192,7 +192,7 @@ func (a *App) subagentCollapsedPill(st *subagentDockState, planExpanded *myui.Si
 			}
 		})
 		myui.Text(func() string { return a.str().DelegatedAgents }).Style(
-			s.FontSize(12), s.FontWeight(s.Semibold), s.NoWrap(true),
+			s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true),
 		)
 		myui.Text(func() string {
 			active, finished := splitSubagents(st.children.Get())
@@ -222,7 +222,7 @@ func (a *App) subagentExpandedDrawer(st *subagentDockState, mode layoutMode) {
 					)
 				header.Children(func() {
 					glyph(icSubagent, 14, colTextSecondary)
-					myui.Text(func() string { return a.str().DelegatedAgents }).Style(s.FontSize(12), s.FontWeight(s.Semibold))
+					myui.Text(func() string { return a.str().DelegatedAgents }).Style(s.FontSize(12), s.FontWeight(s.Medium))
 					myui.Text(func() string {
 						active, finished := splitSubagents(st.children.Get())
 						if len(active) > 0 {
@@ -290,15 +290,15 @@ const (
 )
 
 func dockPill() s.Attr {
-	return s.Of(dockPillBase(), s.Hover(s.Background(colSurfaceRaised)), s.Pressed(s.Background(colBarPressed)))
+	return s.Of(dockPillBase(), s.Hover(s.Background(colSecondaryBtnHover)), s.Pressed(s.Background(colSecondaryBtnPressed)))
 }
 
 func dockPillBase() s.Attr {
 	return s.Of(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 		s.Height(floatingPillHeight), s.Padding(0, 12), s.Radius(floatingPillHeight/2),
-		s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-		s.Shadow(colComposerLift), s.Cursor(s.CursorPointer),
+		s.Background(colSecondaryBtnBg), s.BorderWidth(1), s.BorderColor(colSecondaryBtnBorder),
+		s.Shadow(colPaneShadow), s.Cursor(s.CursorPointer), colorMotion(),
 	)
 }
 
@@ -377,7 +377,7 @@ func (a *App) subagentTrayRow(child subagentEntry, mode layoutMode) {
 			if strings.TrimSpace(child.notice.ChildCommand) != "" {
 				myui.Column().Style(
 					s.Width(s.Fill), s.Padding(7, 10), s.Radius(rheaRadiusField),
-					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+					s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 				).Children(func() {
 					myui.Text(child.notice.ChildCommand).Selectable().Style(
 						s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text),
@@ -385,8 +385,11 @@ func (a *App) subagentTrayRow(child subagentEntry, mode layoutMode) {
 				})
 			}
 			myui.Row().Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-				quietActionPill(cp.SubagentDeny, false, func() { a.resolveSubagentApproval(child, false) })
-				quietActionPill(cp.SubagentAllowOnce, true, func() { a.resolveSubagentApproval(child, true) })
+				denyBtn, _ := buttonBase(buttonGhost, cp.SubagentDeny, 0, func() { a.resolveSubagentApproval(child, false) })
+				denyBtn.Style(s.MinHeight(26), s.Padding(5, 10)).Children(func() {
+					myui.Text(cp.SubagentDeny).Style(buttonTextAttr(buttonGhost, 12))
+				})
+				quietActionPill(cp.SubagentAllowOnce, false, func() { a.resolveSubagentApproval(child, true) })
 			})
 		})
 	}

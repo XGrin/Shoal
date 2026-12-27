@@ -751,7 +751,7 @@ func (a *App) findBarView(mode layoutMode) {
 						s.Width(s.Fill), s.MinWidth(0),
 						s.Padding(5, 10),
 						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-						s.Background(colSurfaceSubtle),
+						s.Background(colCanvasSubtle),
 					).Children(func() {
 						myui.Spinner().Style(s.Width(11), s.Height(11), s.NoShrink(true))
 						myui.Text(func() string { return findIndexingCopy[a.lang.Get()] }).Role(myui.RoleStatus).Style(
@@ -770,32 +770,26 @@ func (a *App) findBarView(mode layoutMode) {
 						s.Width(s.Fill), s.MinWidth(0),
 						s.Padding(5, 8, 5, 10),
 						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-						s.Background(colSurfaceSubtle),
+						s.Background(colCanvasSubtle),
 					).Children(func() {
 						myui.Text(func() string { return findLoadedOnlyCopy[a.lang.Get()] }).Role(myui.RoleStatus).Style(
 							s.FontSize(11), s.TextColor(colTextSecondary),
 							s.MinWidth(0), s.Shrink(1), s.MaxLines(1),
 						)
-						loadBtn := myui.ButtonBase().
-							Label(func() string { return findLoadEarlierCopy[a.lang.Get()] }).
-							Disabled(a.loadingEarlier.Get).
-							Style(
-								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(4),
-								s.Height(22), s.Padding(0, 8), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
-								s.Background(colSurfaceRaised),
-								s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-								s.Hover(s.Background(colBarHover)),
-								s.Pressed(s.Background(colBarPressed)),
-								s.Disabled(s.Opacity(0.6), s.Cursor(s.CursorDefault)),
-								s.Cursor(s.CursorPointer),
-							).
-							OnClick(func() {
+						loadBtn, _ := buttonBase(
+							buttonSecondary,
+							func() string { return findLoadEarlierCopy[a.lang.Get()] },
+							compactControl,
+							func() {
 								if inp := a.find.inputEl; inp != nil && inp.Valid() {
 									inp.Focus()
 								}
 								a.loadEarlierItems()
-							})
-						loadBtn.Children(func() {
+							},
+						)
+						loadBtn.Disabled(a.loadingEarlier.Get).Style(
+							s.Gap(4), s.Padding(0, 8), s.Radius(rheaRadiusKeycap),
+						).Children(func() {
 							myui.Show(a.loadingEarlier.Get, func() {
 								myui.Spinner().Style(s.Width(10), s.Height(10), s.NoShrink(true))
 							})
@@ -804,10 +798,7 @@ func (a *App) findBarView(mode layoutMode) {
 									return findLoadingCopy[a.lang.Get()]
 								}
 								return findLoadEarlierCopy[a.lang.Get()]
-							}).Style(
-								s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-								s.NoWrap(true),
-							)
+							}).Style(buttonTextAttr(buttonSecondary, 11))
 						})
 					})
 				})

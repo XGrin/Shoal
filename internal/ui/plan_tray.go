@@ -224,7 +224,7 @@ func (a *App) planCollapsedPill(st *planTrayState, subagentOpen *myui.Signal[boo
 			planHeaderStatusIcon(a.activeSess.Get())
 		})
 		myui.Text(func() string { return a.str().PlanTasks }).Style(
-			s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+			s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 			s.NoWrap(true), s.NoShrink(true),
 		)
 		myui.Text(func() string {
@@ -259,7 +259,7 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 			s.Radius(rheaRadiusPane),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colComposerEdge),
-			s.Shadow(colComposerLift),
+			s.Shadow(colPaneShadow),
 			s.Overflow(s.Clip),
 			dockRevealMotion(),
 		).Children(func() {
@@ -285,7 +285,7 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 							planHeaderStatusIcon(a.activeSess.Get())
 						})
 						myui.Text(func() string { return a.str().PlanTasks }).Style(
-							s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoShrink(true),
+							s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoShrink(true),
 						)
 						myui.Text("·").Style(s.FontSize(12.5), s.TextColor(colTextTertiary), s.NoShrink(true))
 						myui.Text(func() string {
@@ -342,7 +342,7 @@ func (a *App) planExpandedPanel(st *planTrayState, mode layoutMode) {
 									rowAttrs = append(rowAttrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline))
 								}
 								if running && step.Status == protocol.PlanStepInProgress {
-									rowAttrs = append(rowAttrs, s.Background(colSurfaceSubtle))
+									rowAttrs = append(rowAttrs, s.Background(colCanvasSubtle))
 								}
 								myui.Row().Style(rowAttrs...).Children(func() {
 									switch step.Status {
