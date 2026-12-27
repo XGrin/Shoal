@@ -333,25 +333,25 @@ func (a *App) hostGOOS(hostID string) string {
 }
 
 func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
+	btnH := pickerDimension(toolbarControl, mobileTouchTarget)
 	myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(colCanvasBg)).Children(func() {
 		myui.Show(t.opening.Get, func() {
 			myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(12)).Children(func() {
-				glyph(icTerminal, 24, colTextTertiary)
+				emptyIconBadge(icTerminal)
 				label := p.tr("正在连接远程终端…", "Connecting to remote terminal…")
 				if host := strings.TrimSpace(p.name); host != "" {
 					label = fmt.Sprintf(p.tr("正在连接 %s 终端…", "Connecting to %s terminal…"), host)
 				}
 				loadingMessage(label)
-				quietActionPill(p.tr("取消", "Cancel"), false, func() {
+				sizedActionBtn(p.tr("取消", "Cancel"), btnH, false, func() {
 					t.cancelOpen(p.tr("已取消连接远程终端", "Terminal connection canceled"))
 				})
 			})
 		})
 		myui.Show(func() bool { return t.errText.Get() != "" }, func() {
-			myui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(10)).Children(func() {
-				glyph(icTerminal, 24, colTextTertiary)
-				myui.Text(t.errText.Get).Style(s.FontSize(12.5), s.TextColor(colTextSecondary))
-				quietActionPill(p.tr("重试", "Retry"), false, func() { t.restart(p.App, tab) })
+			myui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(12)).Children(func() {
+				emptyMessage(icTerminal, t.errText.Get, "")
+				sizedActionBtn(p.tr("重试", "Retry"), btnH, false, func() { t.restart(p.App, tab) })
 			})
 		})
 		myui.DynamicOn(t.gen.Get, func(_ int) {
@@ -364,7 +364,7 @@ func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 				s.Padding(8, 12), s.Gap(8), s.NoShrink(true),
 				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-				s.Background(colSurfaceSubtle),
+				s.Background(colCanvasSubtle),
 			).Children(func() {
 				myui.Text(func() string {
 					if t.overrun.Get() {
@@ -374,8 +374,8 @@ func (t *panelTerminal) view(p *workspacePanel, tab *panelTab) {
 						return p.tr("终端连接已断开", "Terminal disconnected")
 					}
 					return fmt.Sprintf(p.tr("终端已退出 (状态码 %d)", "Terminal exited (code %d)"), t.exitCode.Get())
-				}).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-				quietActionPill(p.tr("重新打开", "Restart"), false, func() { t.restart(p.App, tab) })
+				}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(0), s.Grow(1))
+				sizedActionBtn(p.tr("重新打开", "Restart"), btnH, false, func() { t.restart(p.App, tab) })
 			})
 		})
 	})

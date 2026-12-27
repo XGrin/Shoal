@@ -458,9 +458,9 @@ func (p *workspacePanel) sideChatView(tab *panelTab) {
 		panelLoading(p.tr("正在加载对话…", "Loading conversation…"))
 	})
 	myui.Show(a.lane.failed.Get, func() {
-		myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(10)).Children(func() {
+		myui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(12)).Children(func() {
 			emptyMessage(icAlert, p.tr("无法加载侧边对话", "Couldn't load side chat"), "")
-			quietActionPill(p.tr("重试", "Retry"), false, a.lane.load).Disabled(a.lane.loading.Get)
+			sizedActionBtn(p.tr("重试", "Retry"), pickerDimension(toolbarControl, mobileTouchTarget), false, a.lane.load).Disabled(a.lane.loading.Get)
 		})
 	})
 	myui.Show(a.lane.ready.Get, func() {

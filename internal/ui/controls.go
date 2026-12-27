@@ -248,6 +248,27 @@ func deviceBadge(label string) {
 	rheaPillBadge(label, nil, colTextSecondary, colSurfaceSubtle, colHairline)
 }
 
+func softStatusBadge(label any, ic *myui.SVG, fg, bg s.Color) myui.Element {
+	el := myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+		s.Height(20), s.Padding(0, 7), s.Radius(rheaRadiusKeycap),
+		s.Background(bg),
+		s.NoShrink(true),
+	)
+	el.Children(func() {
+		if ic != nil {
+			glyph(ic, 11, fg)
+		}
+		switch v := label.(type) {
+		case string:
+			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+		case func() string:
+			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+		}
+	})
+	return el
+}
+
 func rheaPillBadge(label any, ic *myui.SVG, fg, bg, border s.Color) myui.Element {
 	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
@@ -1001,11 +1022,22 @@ func embeddedSearch(query *myui.Signal[string], label func() string, lang Lang, 
 	return field
 }
 
-func emptyMessage(icon *myui.SVG, title, detail string) {
-	glyph(icon, 22, colTextTertiary)
-	myui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.TextAlign(s.Center))
+func emptyIconBadge(icon *myui.SVG) {
+	myui.Row().Style(
+		s.Width(36), s.Height(36), s.Radius(rheaRadiusField),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.NoShrink(true),
+	).Children(func() {
+		glyph(icon, 16, colTextSecondary)
+	})
+}
+
+func emptyMessage[V myui.StringValue](icon *myui.SVG, title V, detail string) {
+	emptyIconBadge(icon)
+	myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.TextAlign(s.Center))
 	if detail != "" {
-		myui.Text(detail).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.TextAlign(s.Center))
+		myui.Text(detail).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.TextAlign(s.Center), s.MaxWidth(320))
 	}
 }
 
