@@ -313,8 +313,8 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 								chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
 								return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
 							}, func(v, _ bool) { expanded.Set(v) })
-							addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
-							addBtn.Children(func() { glyph(icPlus, 16, s.Palette.Text) })
+							addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Transparent), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer), colorMotion()).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)
+							addBtn.Children(func() { glyph(icPlus, 16, colBarInk) })
 							myui.Row().Style(s.Position(s.Absolute), s.Right(controlInset), s.Bottom(controlInset), s.When(mode == layoutMobile, s.MaxWidth(s.Percent(80))), s.Gap(6), s.Align(s.Center)).Children(func() {
 								if mode == layoutMobile && centered {
 									myui.Show(func() bool { return a.activeKey.Get().SessionID == "" }, func() { a.modelTrigger() })
@@ -550,7 +550,7 @@ func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, c
 	barStyle := s.Of(
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
 		s.Gap(10), s.Wrap(true), s.Padding(7, 12), s.Radius(rheaRadiusField),
-		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 	)
 	if centeredMaxWidth {
 		barStyle = s.Of(barStyle, s.MaxWidth(420), s.Margin(8, 0, 0, 0))
@@ -562,15 +562,11 @@ func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, c
 			glyph(icInfo, 14, colTextTertiary)
 			liveStatus(myui.Text(msg)).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(2))
 		})
-		btn := myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-			s.Height(pickerDimension(26, 36)), s.Padding(0, 10), s.Radius(rheaRadiusControl), s.NoShrink(true),
-			s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
-			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-		).Focusable().Role(myui.RoleButton).Label(cp.OpenAgentSettings).
-			OnClick(func() { a.openAgentSettings(mode) })
-		btn.Children(func() {
-			myui.Text(cp.OpenAgentSettings).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
+		btn, _ := buttonBase(buttonSecondary, cp.OpenAgentSettings, pickerDimension(26, 36), func() {
+			a.openAgentSettings(mode)
+		})
+		btn.Style(s.Padding(0, 10)).Children(func() {
+			myui.Text(cp.OpenAgentSettings).Style(buttonTextAttr(buttonSecondary, 12))
 		})
 	})
 }
@@ -645,12 +641,12 @@ func (a *App) approvalDock() {
 					})
 					riskBadge(cp, ap.Risk)
 				})
-				rheaWrappingPillBadge(fmt.Sprintf("%s @ %s", ap.WorkspaceName, ap.HostName), colTextSecondary, colSurfaceSubtle, colHairline)
+				rheaWrappingPillBadge(fmt.Sprintf("%s @ %s", ap.WorkspaceName, ap.HostName), colTextSecondary, colCanvasSubtle, colHairline)
 			})
 
 			myui.Column().Style(
 				s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+				s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 			).Children(func() {
 				myui.Row().Style(s.Width(s.Fill), s.Padding(9, 12)).Children(func() {
 					myui.Text(ap.Command).Selectable().Style(
@@ -684,38 +680,22 @@ func (a *App) approvalDock() {
 
 func riskBadge(cp copySet, risk client.ApprovalRisk) {
 	if risk == client.RiskHigh {
-		rheaPillBadge(cp.RiskHigh, icAlert, s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.28))
+		rheaPillBadge(cp.RiskHigh, icAlert, s.Palette.Danger, colDangerWash, colDangerBorder)
 		return
 	}
-	rheaPillBadge(cp.RiskMedium, icShield, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
+	rheaPillBadge(cp.RiskMedium, icShield, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.22))
 }
 
 func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick func()) myui.Element {
-	style := s.Of(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-		s.Height(34), s.Padding(0, 12), s.Radius(rheaRadiusField),
-		s.Background(colSurfaceSubtle),
-		s.BorderWidth(1), s.BorderColor(colControlBorder),
-		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer),
-	)
-	ink := s.Palette.Text
+	tier := buttonSecondary
 	if primary {
-		style = s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-			s.Height(34), s.Padding(0, 12), s.Radius(rheaRadiusField),
-			s.Background(colPrimaryBg),
-			s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.84)),
-			s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-			s.Cursor(s.CursorPointer),
-		)
-		ink = colPrimaryInk
+		tier = buttonPrimary
 	}
-	r := myui.Row().Style(style).Focusable().Role(myui.RoleButton).Label(label).Disabled(disabled).OnClick(onClick)
+	r, _ := buttonBase(tier, label, pickerDimension(34, mobileTouchTarget), onClick)
+	r.Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(0, 12)).Disabled(disabled)
 	r.Children(func() {
-		myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(ink), s.MinWidth(0), s.MaxLines(1))
-		rheaKbd(keycap, primary)
+		myui.Text(label).Style(buttonTextAttr(tier, 12.5), s.MinWidth(0), s.MaxLines(1))
+		rheaKbd(keycap, primary && !disabled)
 	})
 	return r
 }
@@ -733,9 +713,9 @@ func (a *App) interruptedTurnDock() {
 			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
 			s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true),
 			s.Padding(10, 14), s.Radius(rheaRadiusPane),
-			s.Background(colWarnWash),
-			s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.32)),
-			s.Shadow(colComposerLift),
+			s.Background(colComposerBg),
+			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+			s.Shadow(colPaneShadow),
 		).Children(func() {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
@@ -744,7 +724,7 @@ func (a *App) interruptedTurnDock() {
 				statusDot(s.Palette.Warning, 6.5)
 				liveAlert(myui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1))).Children(func() {
 					myui.Text(cp.InterruptedTitle).Style(
-						s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+						s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 						s.MaxLines(1),
 					)
 					myui.Text(cp.InterruptedDetail).Style(
@@ -754,10 +734,10 @@ func (a *App) interruptedTurnDock() {
 				})
 			})
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				interruptedActionButton(cp.Dismiss, false, func() {
+				interruptedActionButton(cp.Dismiss, buttonGhost, func() {
 					a.dismissInterruptedNotice(itemID)
 				})
-				interruptedActionButton(cp.ContinueTurn, true, func() {
+				interruptedActionButton(cp.ContinueTurn, buttonSecondary, func() {
 					a.continueInterruptedTurn()
 				})
 			})
@@ -765,29 +745,10 @@ func (a *App) interruptedTurnDock() {
 	})
 }
 
-func interruptedActionButton(label string, primary bool, onClick func()) myui.Element {
-	style := s.Of(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(28), s.Padding(0, 11), s.Radius(rheaRadiusField),
-		s.Background(colComposerBg),
-		s.BorderWidth(1), s.BorderColor(colControlBorder),
-		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Cursor(s.CursorPointer),
-	)
-	ink := s.Palette.Text
-	if primary {
-		style = s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-			s.Height(28), s.Padding(0, 12), s.Radius(rheaRadiusField),
-			s.Background(colPrimaryBg),
-			s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.84)),
-			s.Cursor(s.CursorPointer),
-		)
-		ink = colPrimaryInk
-	}
-	btn := myui.Row().Style(style).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
-	btn.Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ink), s.MaxLines(1))
+func interruptedActionButton(label string, tier buttonTier, onClick func()) myui.Element {
+	btn, _ := buttonBase(tier, label, pickerDimension(28, 36), onClick)
+	btn.Style(s.Padding(0, 11)).Children(func() {
+		myui.Text(label).Style(buttonTextAttr(tier, 12), s.MaxLines(1))
 	})
 	return btn
 }
@@ -901,7 +862,7 @@ func (a *App) permissionPendingDock() {
 			s.Padding(9, 14), s.Radius(rheaRadiusPane),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-			s.Shadow(colComposerLift),
+			s.Shadow(colPaneShadow),
 		).Children(func() {
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
@@ -913,7 +874,7 @@ func (a *App) permissionPendingDock() {
 					s.MinWidth(0), s.Grow(1),
 				)
 			})
-			interruptedActionButton(cp.Cancel, false, a.cancelPendingPermission)
+			interruptedActionButton(cp.Cancel, buttonSecondary, a.cancelPendingPermission)
 		})
 	})
 }
@@ -1674,19 +1635,44 @@ func (a *App) sendCircleButton() {
 		})
 		btn := myui.Row().Style(
 			s.Width(size), s.Height(size), s.Radius(size/2), s.Align(s.Center), s.Justify(s.Center),
-			s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
-			s.Cursor(s.CursorPointer), s.NoShrink(true),
+			s.BorderWidth(1), s.Cursor(s.CursorPointer), s.NoShrink(true), colorMotion(),
+			s.Dynamic(func() s.Attr {
+				// Demote Stop to Elevated Secondary while an approval card holds the single Primary CTA.
+				if a.pendingApproval() != nil {
+					return s.Of(
+						s.Background(colSecondaryBtnBg),
+						s.BorderColor(colSecondaryBtnBorder),
+						s.Shadow(colSecondaryBtnShadow),
+						s.Hover(s.Background(colSecondaryBtnHover)),
+						s.Pressed(s.Background(colSecondaryBtnPressed)),
+					)
+				}
+				return s.Of(
+					s.Background(colPrimaryBg),
+					s.BorderColor(colPrimaryBg),
+					s.Hover(s.Background(colPrimaryHover), s.BorderColor(colPrimaryHover)),
+					s.Pressed(s.Opacity(0.82)),
+				)
+			}),
 		).Focusable().Role(myui.RoleButton).
 			Label(func() string { return a.str().Stop }).
 			OnClick(a.cancelTurn)
 		btn.Children(func() {
-			myui.Box().Style(s.Width(10), s.Height(10), s.Radius(3), s.Background(colPrimaryInk))
+			myui.Box().Style(
+				s.Width(10), s.Height(10), s.Radius(3),
+				s.Dynamic(func() s.Attr {
+					if a.pendingApproval() != nil {
+						return s.Background(s.Palette.Text)
+					}
+					return s.Background(colPrimaryInk)
+				}),
+			)
 		})
 	}, func() {
 		creatingDraft := a.creatingDraftSession
 		canSend := func() bool {
 			h := a.chatTargetHost()
-			if h.ConnState != client.ConnConnected || !hostHasReadyAgent(h, a.agentsForHost(h.ID)) || !hasContent() || creatingDraft() || a.checkingProjectTrust() || a.activeRefilling() || a.messageSending(a.activeKey.Get()) {
+			if h.ConnState != client.ConnConnected || !hostHasReadyAgent(h, a.agentsForHost(h.ID)) || !hasContent() || creatingDraft() || a.checkingProjectTrust() || a.projectTrustAsk.Get() != (projectTrustAsk{}) || a.pendingApproval() != nil || a.activeRefilling() || a.messageSending(a.activeKey.Get()) {
 				return false
 			}
 			if a.activeKey.Get().SessionID == "" {

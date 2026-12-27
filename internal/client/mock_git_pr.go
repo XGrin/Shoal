@@ -212,6 +212,19 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 		branches:     []string{"feat/journey-mergeable", "main"},
 		remoteBranch: []string{"origin/main", "origin/feat/journey-mergeable"},
 	}
+	c.repoByDir["/Users/dev/shoal/.worktrees/synced"] = &mockRepoState{
+		branch:        "main",
+		defaultBranch: "main",
+		remote:        "origin",
+		upstream:      "origin/main",
+		githubOrigin:  "https://github.com/xgrin/shoal",
+		ahead:         0,
+		behind:        0,
+		lastFetchedAt: now.Add(-29 * time.Minute).Unix(),
+		prProbeState:  "none",
+		branches:      []string{"main", "feat/git-pr-flow"},
+		remoteBranch:  []string{"origin/main", "origin/feat/git-pr-flow"},
+	}
 	c.repoByDir["/Users/dev/shoal/.worktrees/merged"] = &mockRepoState{
 		branch:        "chore/cleanup-old",
 		defaultBranch: "main",

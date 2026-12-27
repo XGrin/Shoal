@@ -1449,3 +1449,140 @@ func TestRepositoryCommitDraft(t *testing.T) {
 		t.Fatalf("expected ErrSessionLocation when no AI adapter available, got %v", err)
 	}
 }
+
+func TestRepositoryStatusUnconfiguredUpstreamDetectsRemoteRef(t *testing.T) {
+	root := t.TempDir()
+	remote := t.TempDir()
+	other := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	git(remote, "init", "--bare", "-b", "main")
+	git(root, "init", "-b", "main")
+	git(root, "config", "core.autocrlf", "false")
+	git(root, "config", "user.name", "Tester")
+	git(root, "config", "user.email", "tester@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(root, "add", "-A")
+	git(root, "commit", "-m", "initial")
+	git(root, "remote", "add", "origin", remote)
+	// Push without -u (simulates jj colocated or manual push without branch.main.merge).
+	git(root, "push", "origin", "main")
+
+	e, err := Open(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "untracked-upstream", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	measure := func(req protocol.RepositoryRequest) (protocol.RepositoryResult, []string, error) {
+		t.Helper()
+		var (
+			mu   sync.Mutex
+			cmds []string
+		)
+		obs := func(dir string, args []string) {
+			if canonicalPathKey(dir) != canonicalPathKey(root) {
+				return
+			}
+			mu.Lock()
+			cmds = append(cmds, strings.Join(args, " "))
+			mu.Unlock()
+		}
+		prev := panelGitObserver.Swap(&obs)
+		defer panelGitObserver.Store(prev)
+		res, err := e.Repository(t.Context(), req)
+		return res, cmds, err
+	}
+
+	// 1. Synced without upstream config: refs/remotes/origin/main exists and matches HEAD -> CanPublish=false, Ahead=0, Behind=0, <= 3 subprocesses.
+	st, cmds, err := measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 3 {
+		t.Fatalf("synced untracked upstream spawned %d subprocesses (want <= 3): %v", len(cmds), cmds)
+	}
+	if st.Branch != "main" || st.Upstream != "" || st.CanPublish || st.Ahead != 0 || st.Behind != 0 {
+		t.Fatalf("expected synced untracked main with CanPublish=false, got %+v", st)
+	}
+
+	// 2. Local commit ahead of refs/remotes/origin/main without upstream config -> Ahead=1, Behind=0, CanPublish=false.
+	if err := os.WriteFile(filepath.Join(root, "local.txt"), []byte("ahead\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(root, "add", "-A")
+	git(root, "commit", "-m", "local ahead")
+	st, _, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CanPublish || st.Ahead != 1 || st.Behind != 0 {
+		t.Fatalf("expected Ahead=1 Behind=0 CanPublish=false, got %+v", st)
+	}
+
+	// 3. Remote advances via another clone -> diverged (Ahead=1, Behind=1, CanPublish=false).
+	git(other, "clone", remote, ".")
+	git(other, "config", "user.name", "Other")
+	git(other, "config", "user.email", "other@example.invalid")
+	if err := os.WriteFile(filepath.Join(other, "remote.txt"), []byte("remote\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(other, "add", "-A")
+	git(other, "commit", "-m", "remote commit")
+	git(other, "push", "origin", "main")
+	git(root, "fetch", "origin")
+
+	st, _, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CanPublish || st.Ahead != 1 || st.Behind != 1 {
+		t.Fatalf("expected diverged Ahead=1 Behind=1 CanPublish=false, got %+v", st)
+	}
+
+	// 4. Reset local main back to initial commit -> Behind=1, Ahead=0, CanPublish=false, and pull succeeds.
+	git(root, "reset", "--hard", "HEAD~1")
+	st, _, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CanPublish || st.Ahead != 0 || st.Behind != 1 {
+		t.Fatalf("expected Behind=1 Ahead=0 CanPublish=false, got %+v", st)
+	}
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "pull"}); err != nil {
+		t.Fatalf("pull without configured upstream failed: %v", err)
+	}
+	st, _, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CanPublish || st.Ahead != 0 || st.Behind != 0 {
+		t.Fatalf("expected synced after pull, got %+v", st)
+	}
+
+	// 5. Genuinely new local branch not on origin -> CanPublish=true, <= 3 subprocesses.
+	git(root, "checkout", "-b", "feat/unpublished-only")
+	st, cmds, err = measure(protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "status", Scope: "working"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) > 3 {
+		t.Fatalf("unpublished branch spawned %d subprocesses (want <= 3): %v", len(cmds), cmds)
+	}
+	if !st.CanPublish || st.Ahead != 0 || st.Behind != 0 {
+		t.Fatalf("expected CanPublish=true on genuinely unpublished branch, got %+v", st)
+	}
+}

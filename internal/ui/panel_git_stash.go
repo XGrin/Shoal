@@ -104,30 +104,23 @@ func (p *workspacePanel) renderCommitDraftButton(g *panelGitState, viewCtx conte
 		}
 		return p.tr("AI 生成", "AI Draft")
 	}
-	myui.Row().Style(
-		s.Height(22), s.Padding(0, 7), s.Gap(4), s.Align(s.Center), s.Justify(s.Center),
-		s.Radius(rheaRadiusKeycap+2),
-		s.Background(colSurfaceSubtle),
-		s.BorderWidth(1), s.BorderColor(colHairline),
-		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(btnLabel).Disabled(func() bool {
+	btn, _ := buttonBase(buttonGhost, btnLabel, compactControl, func() {
+		p.requestCommitDraft(g, viewCtx)
+	})
+	btn.Style(s.Padding(0, 7), s.Gap(4)).Disabled(func() bool {
 		if g.commitDrafting.Get() {
 			return false
 		}
 		return disabledFn()
-	}).OnClick(func() {
-		p.requestCommitDraft(g, viewCtx)
 	}).Children(func() {
 		myui.Dynamic(func() {
 			if g.commitDrafting.Get() {
 				myui.Spinner().Style(s.Width(11), s.Height(11))
 			} else {
-				glyph(icSparkles, 12, colAccentTint)
+				glyph(icSparkles, 12, colTextSecondary)
 			}
 		})
-		myui.Text(btnLabel).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+		myui.Text(btnLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
 	})
 }
 
@@ -208,15 +201,28 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 		return 0
 	}
 
+	stashTooltip := func() string {
+		n := stashCount()
+		if n > 0 {
+			return fmt.Sprintf("Stash (%d)", n)
+		}
+		return "Stash"
+	}
+
 	anchor := myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-		s.Height(26), s.Padding(0, 8), s.Radius(rheaRadiusControl),
-		s.Background(colSurfaceRaised),
-		s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Height(toolbarControl), s.MinWidth(toolbarControl), s.Radius(rheaRadiusControl),
+		s.Background(s.Transparent),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(p.tr("管理 Stash", "Manage stashes")).Disabled(g.busy.Get)
+		s.Cursor(s.CursorPointer), s.NoShrink(true), colorMotion(),
+		s.Dynamic(func() s.Attr {
+			if stashCount() > 0 {
+				return s.Of(s.Padding(0, 6), s.Gap(4))
+			}
+			return s.Of(s.Width(toolbarControl), s.Padding(0))
+		}),
+	).Focusable().Role(myui.RoleButton).Label(p.tr("管理 Stash", "Manage stashes")).Tooltip(stashTooltip).Disabled(g.busy.Get)
 	onStashActivate := suppressAutoFocusRing(anchor, g.stashMenuOpen)
 	anchor.OnClick(func() {
 		onStashActivate()
@@ -230,19 +236,18 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 		}
 	})
 	anchor.Children(func() {
-		glyph(icArchive, 13, colBarInk)
-		myui.Text("Stash").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
+		glyph(icArchive, 14, colBarInk)
 		myui.Dynamic(func() {
 			n := stashCount()
 			if n <= 0 {
 				return
 			}
 			myui.Row().Style(
-				s.Height(17), s.Padding(0, 5), s.Radius(4),
+				s.Height(16), s.MinWidth(16), s.Padding(0, 4.5), s.Radius(rheaRadiusKeycap),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(colSurfaceSubtle), s.NoShrink(true),
 			).Children(func() {
-				myui.Text(fmt.Sprintf("%d", n)).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.NoWrap(true))
+				myui.Text(fmt.Sprintf("%d", n)).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
 			})
 		})
 	})
@@ -319,8 +324,8 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 							entry := entry
 							myui.Column().Style(
 								s.Width(s.Fill), s.Padding(8, 10), s.Gap(6),
-								s.Radius(rheaRadiusControl),
-								s.Background(colSurfaceSubtle),
+								s.Radius(rheaRadiusField),
+								s.Background(colCanvasSubtle),
 								s.BorderWidth(1), s.BorderColor(colHairline),
 							).Children(func() {
 								title := entry.Message
@@ -340,20 +345,13 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 
 								myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 									stashRowBtn := func(label string, danger bool, onClick func()) {
-										fg := s.Palette.Text
+										tier := buttonSecondary
 										if danger {
-											fg = s.Palette.Danger
+											tier = buttonDestructive
 										}
-										myui.Row().Style(
-											s.Height(24), s.Padding(0, 8), s.Radius(rheaRadiusKeycap+1),
-											s.Align(s.Center), s.Justify(s.Center),
-											s.Background(colSurfaceRaised),
-											s.BorderWidth(1), s.BorderColor(colHairline),
-											s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-											s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-											s.Cursor(s.CursorPointer), s.NoShrink(true),
-										).Focusable().Role(myui.RoleButton).Label(label + " " + entry.Ref).Disabled(g.stashLoading.Get).OnClick(onClick).Children(func() {
-											myui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+										btn, _ := buttonBase(tier, label+" "+entry.Ref, pickerDimension(compactControl, 34), onClick)
+										btn.Style(s.Padding(0, 9)).Disabled(g.stashLoading.Get).Children(func() {
+											myui.Text(label).Style(buttonTextAttr(tier, 11.5))
 										})
 									}
 									stashRowBtn(p.tr("应用", "Apply"), false, func() {
@@ -387,8 +385,9 @@ func (p *workspacePanel) renderStashControl(g *panelGitState, viewCtx context.Co
 		if title == "" {
 			title = target.Ref
 		}
-		panel.Style(dialogSurface(360)).Children(func() {
-			myui.Text(p.tr("删除此 Stash 记录？", "Drop this stash?")).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+		dropTitle := p.tr("删除此 Stash 记录？", "Drop this stash?")
+		styleDialogPanel(panel, 360, dropTitle).Children(func() {
+			dialogTitle(dropTitle)
 			body := fmt.Sprintf(
 				p.tr("将永久删除 %s（%s）。此操作无法撤销。", "This will permanently drop %s (%s). This cannot be undone."),
 				target.Ref, title,

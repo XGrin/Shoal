@@ -185,12 +185,12 @@ func (a *App) projectTrustDock() {
 					})
 					agentBadge("Pi")
 				})
-				rheaWrappingPillBadge(fmt.Sprintf("%s @ %s", ask.Name, ask.HostName), colTextSecondary, colSurfaceSubtle, colHairline)
+				rheaWrappingPillBadge(fmt.Sprintf("%s @ %s", ask.Name, ask.HostName), colTextSecondary, colCanvasSubtle, colHairline)
 			})
 
 			myui.Column().Style(
 				s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+				s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 			).Children(func() {
 				myui.Row().Style(s.Width(s.Fill), s.Padding(9, 12)).Children(func() {
 					myui.Text(ask.Path).Selectable().Style(s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Medium), s.MinWidth(0), s.Grow(1))
@@ -216,7 +216,7 @@ func (a *App) projectTrustDock() {
 
 // agentBadge names the agent a confirmation is about, as a risk badge does.
 func agentBadge(label string) {
-	rheaPillBadge(label, nil, colTextSecondary, colSurfaceSubtle, colHairline)
+	rheaPillBadge(label, nil, colTextSecondary, colCanvasSubtle, colHairline)
 }
 
 // resolveProjectTrust saves the decision, closes the question and lets the

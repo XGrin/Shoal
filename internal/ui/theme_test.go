@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -765,6 +766,162 @@ func TestUnifiedFourTierButtonPrimitives(t *testing.T) {
 				t.Errorf("Primary Disabled fill pixel = rgb(%d,%d,%d), want colPrimaryDisabledBg rgb(%d,%d,%d)",
 					px.R, px.G, px.B, wantBg.R, wantBg.G, wantBg.B)
 			}
+			assertNoReactiveViolations(t, tt)
+		})
+	}
+}
+
+func TestSidebarSwitchTokensContrastAndRestraint(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		theme *myui.Theme
+	}{
+		{"light", LightTheme()},
+		{"dark", DarkTheme()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raised := tc.theme.Resolve(colSurfaceRaised)
+			primBg := tc.theme.Resolve(colPrimaryBg)
+			onTrack := tc.theme.Resolve(colSwitchTrackOn)
+			offTrack := tc.theme.Resolve(colSwitchTrackOff)
+			onThumb := tc.theme.Resolve(colSwitchThumbOn)
+			offThumb := tc.theme.Resolve(colSwitchThumbOff)
+
+			if onTrack == primBg {
+				t.Errorf("%s colSwitchTrackOn (%s) must stay softer than colPrimaryBg (%s)", tc.name, hexColor(onTrack), hexColor(primBg))
+			}
+			if onTrack == offTrack {
+				t.Errorf("%s switch ON and OFF tracks must differ (%s)", tc.name, hexColor(onTrack))
+			}
+			if r := contrastRatio(onTrack, raised); r < 3.0 {
+				t.Errorf("%s colSwitchTrackOn (%s) on colSurfaceRaised (%s) contrast = %.2f:1, want >= 3.0:1", tc.name, hexColor(onTrack), hexColor(raised), r)
+			}
+			if r := contrastRatio(onThumb, onTrack); r < 3.0 {
+				t.Errorf("%s colSwitchThumbOn (%s) on colSwitchTrackOn (%s) contrast = %.2f:1, want >= 3.0:1", tc.name, hexColor(onThumb), hexColor(onTrack), r)
+			}
+			if tc.theme.Dark {
+				if r := contrastRatio(offThumb, offTrack); r < 3.0 {
+					t.Errorf("dark colSwitchThumbOff (%s) on colSwitchTrackOff (%s) contrast = %.2f:1, want >= 3.0:1", hexColor(offThumb), hexColor(offTrack), r)
+				}
+			}
+		})
+	}
+}
+
+func TestPhase3SinglePrimaryEnforcementAcrossDocks(t *testing.T) {
+	absDiff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	assertFillColor := func(t *testing.T, tt *myui.Tester, th *myui.Theme, label string, wantTok s.Color, sampleInsetX float32) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing bounds for %q; texts=%v", label, tt.Texts())
+		}
+		want := th.Resolve(wantTok)
+		img := tt.Image()
+		px := img.RGBAAt(int(r.X+sampleInsetX), int(r.Y+r.H/2))
+		if absDiff(px.R, want.R) > 5 || absDiff(px.G, want.G) > 5 || absDiff(px.B, want.B) > 5 {
+			t.Errorf("%s fill pixel at (%.0f,%.0f) = rgb(%d,%d,%d), want rgb(%d,%d,%d) (%s)",
+				label, r.X+sampleInsetX, r.Y+r.H/2, px.R, px.G, px.B, want.R, want.G, want.B, hexColor(want))
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		mode  ThemeMode
+		dark  bool
+		theme *myui.Theme
+	}{
+		{"light", ThemeLight, false, LightTheme()},
+		{"dark", ThemeDark, true, DarkTheme()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mc := client.NewMockClient(client.MockOptions{})
+			app := NewApp(mc, Options{Lang: LangEN, Theme: tc.mode})
+			tt := newUITester(t, app.View, 1180, 760)
+			defer tt.Close()
+			tt.SetDark(tc.dark)
+			settleFrames(tt)
+
+			// 1. Approval dock open: ApproveYes is Primary, ApproveNo is Elevated Secondary,
+			// and the composer's circular Stop button demotes to Elevated Secondary so only
+			// one solid Primary CTA exists in the viewport.
+			sess := app.activeSess.Peek()
+			sess.State = client.SessionWaitingApproval
+			sess.ActiveTurnID = "turn-approval"
+			app.setActiveSession(sess)
+			apRow := &transcriptRow{
+				id:       "ap-phase3",
+				turnID:   "turn-approval",
+				kind:     client.ItemApproval,
+				approval: &client.Approval{ID: "ap-phase3", Command: "git status", Risk: client.RiskHigh, WorkspaceName: "Shoal", HostName: "Local"},
+				decision: myui.NewSignal(client.ApprovalPending),
+				expanded: myui.NewSignal(false),
+			}
+			app.setTranscriptRows(append(slices.Clone(app.rows.Peek()), apRow))
+			tt.Advance(320 * time.Millisecond)
+			settleFrames(tt)
+
+			cp := app.strPeek()
+			assertFillColor(t, tt, tc.theme, cp.ApproveYes, colPrimaryBg, 6)
+			assertFillColor(t, tt, tc.theme, cp.ApproveNo, colSecondaryBtnBg, 6)
+			assertFillColor(t, tt, tc.theme, cp.Stop, colSecondaryBtnBg, 4)
+
+			// 2. Project trust dock open on an idle session with a non-empty draft:
+			// Trust & Send is Primary, Send without trusting is Elevated Secondary,
+			// and the composer Send button renders in its dedicated opaque disabled state.
+			for _, row := range app.rows.Peek() {
+				if row.kind == client.ItemApproval && row.decision != nil {
+					row.decision.Set(client.ApprovalApproved)
+				}
+			}
+			sess.State = client.SessionIdle
+			sess.ActiveTurnID = ""
+			app.setActiveSession(sess)
+			app.draft.Set("run tests")
+			app.projectTrustAsk.Set(projectTrustAsk{
+				HostID:      sess.HostID,
+				HostName:    "Local",
+				WorkspaceID: sess.WorkspaceID,
+				Name:        "Shoal",
+				Path:        "/tmp/shoal",
+				Found:       "Found 1 Pi project item: .pi/mcp.json",
+			})
+			tt.Advance(320 * time.Millisecond)
+			settleFrames(tt)
+
+			assertFillColor(t, tt, tc.theme, trustAndSend[LangEN], colPrimaryBg, 6)
+			assertFillColor(t, tt, tc.theme, trustSendWithout[LangEN], colSecondaryBtnBg, 6)
+			assertFillColor(t, tt, tc.theme, cp.Send, colPrimaryDisabledBg, 4)
+
+			// Dismissing project trust re-enables Send as the sole Primary button.
+			app.projectTrustAsk.Set(projectTrustAsk{})
+			tt.Advance(320 * time.Millisecond)
+			settleFrames(tt)
+			assertFillColor(t, tt, tc.theme, cp.Send, colPrimaryBg, 4)
+
+			// 3. Interrupted turn dock: Continue is Elevated Secondary so it does not
+			// compete with the composer's Primary Send button.
+			noticeRow := &transcriptRow{
+				id:     "interrupted-phase3",
+				turnID: "turn-int",
+				kind:   client.ItemStatusNotice,
+				notice: myui.NewSignal(client.StatusNotice{
+					Title:       "Turn interrupted",
+					Detail:      "interrupted",
+					Interrupted: true,
+				}),
+			}
+			app.setTranscriptRows(append(slices.Clone(app.rows.Peek()), noticeRow))
+			tt.Advance(320 * time.Millisecond)
+			settleFrames(tt)
+
+			assertFillColor(t, tt, tc.theme, cp.ContinueTurn, colSecondaryBtnBg, 6)
+			assertFillColor(t, tt, tc.theme, cp.Send, colPrimaryBg, 4)
 			assertNoReactiveViolations(t, tt)
 		})
 	}

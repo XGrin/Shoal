@@ -55,20 +55,14 @@ func (p *workspacePanel) revisionDetails(h *panelHistoryState, det *protocol.Rep
 				})
 				myui.Row().Style(s.Align(s.Center), s.Gap(5), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 					copied, copyID := newCopyFeedback(func() string { return p.tr("已复制", "Copied") })
-					myui.Row().Style(
-						s.Align(s.Center), s.Justify(s.Center),
-						s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
-						s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
-						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
-						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-						s.Cursor(s.CursorPointer), s.NoShrink(true),
-					).Tooltip(c.ID).Focusable().Role(myui.RoleButton).Label(p.tr("复制提交 SHA", "Copy commit SHA")).OnClick(func() { copyID(c.ID) }).Children(func() {
+					shaBtn, _ := buttonBase(buttonSecondary, p.tr("复制提交 SHA", "Copy commit SHA"), minTargetSize, func() { copyID(c.ID) })
+					shaBtn.Style(s.MinWidth(minTargetSize), s.Padding(0, 7)).Tooltip(c.ID).Children(func() {
 						myui.Text(func() string {
 							if copied.Get() {
 								return p.tr("已复制", "Copied")
 							}
 							return c.ID[:min(7, len(c.ID))]
-						}).Style(s.Font("monospace"), s.FontSize(11), s.NoWrap(true))
+						}).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
 					})
 					if len(c.Parents) > 0 {
 						open := myui.NewSignal(false)
@@ -152,14 +146,11 @@ func (p *workspacePanel) changeList(h *panelHistoryState, changes []protocol.Cha
 							gitStats(ch.Added, ch.Deleted)
 						})
 						if ch.Status != "D" {
-							myui.Row().Style(
-								s.Height(20), s.Width(20), s.Align(s.Center), s.Justify(s.Center),
-								s.Radius(rheaRadiusKeycap), s.Hover(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-							).Focusable().Role(myui.RoleButton).Label(p.tr("打开文件", "Open file") + " " + ch.Path).Tooltip(p.tr("打开文件", "Open file")).OnClick(func() {
+							hitTarget(p.tr("打开文件", "Open file")+" "+ch.Path, func() {
 								p.openWorkspaceFile(ch.Path)
-							}).Children(func() {
+							}, func() {
 								glyph(icFile, 13, colBarInk)
-							})
+							}).Tooltip(p.tr("打开文件", "Open file")).Style(s.Radius(rheaRadiusControl))
 						}
 						foldChevronDown(open.Get, 12, colTextSecondary)
 					})

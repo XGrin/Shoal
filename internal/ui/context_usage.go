@@ -129,7 +129,7 @@ func (a *App) contextMeter() {
 			scheduleClose()
 		}
 	}
-	anchor := myui.Row().Style(s.Width(26), s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
+	anchor := myui.Row().Style(s.Width(pickerDimension(26, mobileTouchTarget)), s.Height(pickerDimension(26, mobileTouchTarget)), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
 		stopTimer()
 		if card.Peek() == contextCardPinned {
 			card.Set(contextCardClosed)

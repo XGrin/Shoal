@@ -29,6 +29,8 @@ type editableFilesClient struct {
 	files       map[string]*editableRepoFile
 	writeGate   chan struct{}
 	writeStart  chan protocol.RepositoryRequest
+	statGate    chan struct{}
+	statStart   chan protocol.RepositoryRequest
 	writeReqs   []protocol.RepositoryRequest
 	statusCount int
 	writeErr    error
@@ -182,7 +184,19 @@ func (c *editableFilesClient) Repository(ctx context.Context, host string, p pro
 				hashes[rel] = ""
 			}
 		}
+		gate := c.statGate
+		started := c.statStart
 		c.fmu.Unlock()
+		if started != nil {
+			started <- p
+		}
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return protocol.RepositoryResult{}, ctx.Err()
+			}
+		}
 		return protocol.RepositoryResult{FileHashes: hashes}, nil
 	case "write":
 		c.fmu.Lock()
@@ -870,9 +884,15 @@ func TestFilesPanelRevertConfirmCancelAndConfirm(t *testing.T) {
 
 	// Disk conflict scenario: revert confirmation warns that the disk version will be loaded,
 	// and confirming reloads the external disk content.
+	// Trigger conflict detection via the reload button so any in-flight stat from the prior revert
+	// is superseded by a fresh stat against the updated disk file.
 	editFileTabText(tab, "// conflicted local edit\n")
 	ec.setDiskFile("note.go", "package note\n\n// external disk version\nfunc N() {}\n")
-	tab.diskConflict.Set(true)
+	settleFrames(tt)
+	click("重新加载文件")
+	waitForUI(t, tt, 2*time.Second, "disk conflict detected on note.go", func() bool {
+		return tab.diskConflict.Peek()
+	})
 	settleFrames(tt)
 
 	click("撤销改动")
@@ -886,6 +906,88 @@ func TestFilesPanelRevertConfirmCancelAndConfirm(t *testing.T) {
 			!tab.diskConflict.Peek() &&
 			strings.Contains(tab.preview.Buffer.String(), "// external disk version")
 	})
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestFilesPanelStaleStatDoesNotClearSaveConflict(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true})
+	ec := newEditableFilesClient(mc, map[string]*editableRepoFile{
+		"stale.go": {content: "package stale\n"},
+		"other.go": {content: "package other\n"},
+	})
+	a := NewApp(ec, Options{Lang: LangZH, Theme: ThemeLight})
+	// Select an idle session so SendMessage runs a turn cleanly.
+	a.selectSession(client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}, false)
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v\ntexts=%v", label, err, tt.Texts())
+		}
+		settlePanelAnim(tt)
+	}
+
+	a.openWorkspaceFile("other.go")
+	a.openWorkspaceFile("stale.go")
+	a.inspectorExpanded.Set(true)
+	fs := a.panelSessionFor(a.activePanelScopePeek()).files
+	waitForUI(t, tt, 2*time.Second, "files loaded", func() bool {
+		t1, t2 := fs.tabByPath("stale.go"), fs.tabByPath("other.go")
+		return t1 != nil && !t1.loading.Peek() && t1.preview != nil &&
+			t2 != nil && !t2.loading.Peek() && t2.preview != nil
+	})
+	settleFrames(tt)
+
+	tabStale := fs.tabByPath("stale.go")
+	tabOther := fs.tabByPath("other.go")
+	editFileTabText(tabStale, "// local edit\n")
+	ec.setDiskFile("other.go", "package other\n// other v2\n")
+	settleFrames(tt)
+
+	// Start a batch stat that captures stale.go's pre-change hash and other.go's new hash,
+	// then hold its response until after Save hits ErrFileConflict on stale.go.
+	statGate := make(chan struct{})
+	statStart := make(chan protocol.RepositoryRequest, 2)
+	ec.fmu.Lock()
+	ec.statGate = statGate
+	ec.statStart = statStart
+	ec.fmu.Unlock()
+
+	if err := mc.SendMessage(context.Background(), a.activeKey.Peek(), "trigger stat", client.SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 2*time.Second, "batch stat RPC started", func() bool {
+		select {
+		case <-statStart:
+			return true
+		default:
+			return false
+		}
+	})
+
+	ec.setDiskFile("stale.go", "package stale\n// external v2\n")
+	click("保存")
+	waitForUI(t, tt, 2*time.Second, "save conflict shown", func() bool {
+		return tabStale.diskConflict.Peek() && tt.HasText("磁盘上的文件已更改")
+	})
+
+	// Release the stale stat; other.go's auto-reload proves the callback ran on the UI thread,
+	// while stale.go's saveSeq guard must keep the newer save conflict intact.
+	close(statGate)
+	waitForUI(t, tt, 2*time.Second, "batch stat callback processed via other.go reload", func() bool {
+		return strings.Contains(tabOther.preview.Buffer.String(), "// other v2")
+	})
+	settleFrames(tt)
+	if !tabStale.diskConflict.Peek() || !tt.HasText("磁盘上的文件已更改") {
+		t.Fatalf("stale stat cleared save conflict: diskConflict=%v texts=%v", tabStale.diskConflict.Peek(), tt.Texts())
+	}
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads: %v", u)

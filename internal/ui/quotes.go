@@ -1517,45 +1517,25 @@ func (a *App) renderInlineQuoteCard(opts inlineQuoteCardOpts) {
 			}
 		})
 
-		// Row 3: right-aligned primary "加入 / Add" button beneath the input.
+		// Row 3: right-aligned elevated secondary "加入 / Add" (plus Ghost "取消 / Cancel"
+		// when no header close button is shown) so the floating quote card does not compete
+		// with the composer's single Primary send button.
 		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End),
+			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(6),
 		).Children(func() {
-			addBtn := myui.Row().Style(s.Dynamic(func() s.Attr {
-				if canAdd() {
-					return s.Of(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-						s.Height(pickerDimension(28, 36)), s.Padding(0, 14),
-						s.Radius(rheaRadiusControl), s.NoShrink(true),
-						s.Background(colPrimaryBg),
-						s.Hover(s.Background(colPrimaryHover)),
-						s.Pressed(s.Opacity(0.84)),
-						s.Cursor(s.CursorPointer),
-					)
-				}
-				return s.Of(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-					s.Height(pickerDimension(28, 36)), s.Padding(0, 14),
-					s.Radius(rheaRadiusControl), s.NoShrink(true),
-					s.Background(colSurfaceSubtle),
-					s.BorderWidth(1), s.BorderColor(colHairline),
-					s.Cursor(s.CursorDefault),
-				)
-			})).Focusable().Role(myui.RoleButton).
-				Label(func() string { return quoteCommentAddCopy[a.lang.Get()] }).
+			ctrlH := pickerDimension(28, 36)
+			if !opts.showClose && opts.onClose != nil {
+				cancelBtn, _ := buttonBase(buttonGhost, func() string { return quoteCancelCopy[a.lang.Get()] }, ctrlH, opts.onClose)
+				cancelBtn.Style(s.Padding(0, 10)).Children(func() {
+					myui.Text(func() string { return quoteCancelCopy[a.lang.Get()] }).Style(buttonTextAttr(buttonGhost, 12.5))
+				})
+			}
+			addBtn, _ := buttonBase(buttonSecondary, func() string { return quoteCommentAddCopy[a.lang.Get()] }, ctrlH, submitAdd)
+			addBtn.Style(s.Padding(0, 14)).
 				Disabled(func() bool { return !canAdd() }).
-				OnClick(submitAdd)
-			addBtn.Children(func() {
-				myui.Text(func() string { return quoteCommentAddCopy[a.lang.Get()] }).Style(
-					s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true),
-					s.Dynamic(func() s.Attr {
-						if canAdd() {
-							return s.TextColor(colPrimaryInk)
-						}
-						return s.TextColor(colTextTertiary)
-					}),
-				)
-			})
+				Children(func() {
+					myui.Text(func() string { return quoteCommentAddCopy[a.lang.Get()] }).Style(buttonTextAttr(buttonSecondary, 12.5))
+				})
 		})
 	})
 }
@@ -1778,9 +1758,9 @@ func (a *App) renderQuoteInlineEditor(q quoteItem, lang Lang) {
 				inp.Label(inputLabel).
 					Style(
 						s.Grow(1), s.MinWidth(0), s.Height(ctrlH),
-						s.Padding(0, 10), s.Radius(rheaRadiusControl),
-						s.Background(colSurfaceRaised),
-						s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Padding(0, 10), s.Radius(rheaRadiusField),
+						s.Background(colCanvasSubtle),
+						s.BorderWidth(1), s.BorderColor(colControlBorder),
 						s.Focused(s.BorderColor(colFocusBorder)),
 						s.FontSize(12.5), s.TextColor(s.Palette.Text),
 					)
@@ -1803,31 +1783,14 @@ func (a *App) renderQuoteInlineEditor(q quoteItem, lang Lang) {
 					}
 				})
 
-				saveBtn := myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-					s.Height(ctrlH), s.Padding(0, 12), s.Radius(rheaRadiusControl), s.NoShrink(true),
-					s.Background(colPrimaryBg),
-					s.Hover(s.Background(colPrimaryHover)),
-					s.Pressed(s.Opacity(0.84)),
-					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(quoteSaveCopy[lang]).OnClick(save)
-				saveBtn.Children(func() {
-					myui.Text(quoteSaveCopy[lang]).Style(
-						s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true),
-					)
+				saveBtn, _ := buttonBase(buttonSecondary, quoteSaveCopy[lang], ctrlH, save)
+				saveBtn.Style(s.Padding(0, 12)).Children(func() {
+					myui.Text(quoteSaveCopy[lang]).Style(buttonTextAttr(buttonSecondary, 12))
 				})
 
-				cancelBtn := myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-					s.Height(ctrlH), s.Padding(0, 8), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
-					s.Hover(s.Background(colRowHover)),
-					s.Pressed(s.Background(colBarPressed)),
-					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(quoteCancelCopy[lang]).OnClick(cancel)
-				cancelBtn.Children(func() {
-					myui.Text(quoteCancelCopy[lang]).Style(
-						s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true),
-					)
+				cancelBtn, _ := buttonBase(buttonGhost, quoteCancelCopy[lang], ctrlH, cancel)
+				cancelBtn.Style(s.Padding(0, 8)).Children(func() {
+					myui.Text(quoteCancelCopy[lang]).Style(buttonTextAttr(buttonGhost, 12))
 				})
 			})
 		})
@@ -1853,7 +1816,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 					if editingID == q.id {
 						myui.Column().Style(
 							s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Padding(6, 6, 6, 8),
-							s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
+							s.Radius(rheaRadiusField), s.Background(colCanvasSubtle),
 							s.BorderWidth(1), s.BorderColor(colHairline),
 						).Children(func() {
 							a.renderQuoteInlineEditor(q, lang)
@@ -1863,7 +1826,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center), s.Gap(4),
 						s.Margin(0, 0, 8, 0), s.Padding(6, 6, 6, 8),
-						s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
+						s.Radius(rheaRadiusField), s.Background(colCanvasSubtle),
 						s.BorderWidth(1), s.BorderColor(colHairline),
 					).Children(func() {
 						preview := q.preview()
@@ -1873,7 +1836,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 						}
 						jumpBtn := myui.Row().Style(
 							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-							s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(rheaRadiusControl-2),
+							s.Grow(1), s.MinWidth(0), s.Padding(2, 4), s.Radius(rheaRadiusKeycap),
 							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 							s.Cursor(s.CursorPointer),
 						).Focusable().Role(myui.RoleButton).Label(btnLabel).Tooltip(q.sourceHint(lang)).OnClick(func() {
@@ -1989,7 +1952,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 				myui.Column().Style(
 					s.Width(s.Fill), s.Margin(0, 0, 8, 0),
 					s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-					s.Background(colSurfaceSubtle),
+					s.Background(colCanvasSubtle),
 					s.BorderWidth(1), s.BorderColor(colHairline),
 				).Children(func() {
 					myui.Row().Style(
@@ -2073,7 +2036,7 @@ func (a *App) composerQuotesView(mode layoutMode) {
 										row := myui.Row().Style(
 											s.Direction(s.Horizontal), s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)),
 											s.Align(s.Center), s.Gap(4), s.Padding(2, 2, 2, 4),
-											s.Radius(rheaRadiusControl-2),
+											s.Radius(rheaRadiusKeycap),
 											s.Hover(s.Background(colRowHover)),
 										).OnHover(func(inside bool) { rowHovered.Set(inside) })
 										row.Children(func() {
