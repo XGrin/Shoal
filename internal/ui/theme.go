@@ -150,6 +150,10 @@ var (
 	colSecondaryBtnPressed   = s.LightDark(s.Hex("#efeff2"), s.Hex("#323238"))
 	colSecondaryBtnBorder    = s.LightDark(s.RGBA(10, 10, 14, 0.10), s.RGBA(255, 255, 255, 0.10))
 	colSecondaryBtnShadow    = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(0, 0, 0, 0.28))}
+	colSwitchTrackOn         = s.LightDark(s.Hex("#52525b"), s.Hex("#a1a1aa"))
+	colSwitchTrackOff        = s.LightDark(s.Hex("#e4e4e7"), s.Hex("#27272a"))
+	colSwitchThumbOn         = s.LightDark(s.Hex("#ffffff"), s.Hex("#18181b"))
+	colSwitchThumbOff        = s.LightDark(s.Hex("#ffffff"), s.Hex("#8e8e96"))
 	colClaudeMark            = s.LightDark(s.Hex("#c96442"), s.Hex("#d97757"))
 	colAccentTint            = s.LightDark(s.Hex("#5b37f0"), s.Hex("#a88fff"))
 	colKeycapBg              = s.LightDark(s.RGBA(10, 10, 14, 0.05), s.RGBA(255, 255, 255, 0.08))

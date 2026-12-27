@@ -195,16 +195,16 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 	}
 	row.Children(func() {
 		if g.key.Section == "device" {
-			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected)).Children(func() { glyph(icLaptop, 12, colTextSecondary) })
+			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(rheaRadiusKeycap), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected)).Children(func() { glyph(icLaptop, 12, colTextSecondary) })
 		} else if g.key.Section == "pinned" {
 			glyph(icPin, 16, colTextSecondary)
 		} else if strings.HasPrefix(g.key.Section, "custom:") {
-			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icProjLayers, 10.5, colTextSecondary) })
+			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(rheaRadiusKeycap), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icProjLayers, 10.5, colTextSecondary) })
 		} else {
 			sidebarProjectIcon(prefs, ws)
 		}
 		newSession := g.key.Section == "" && !removedProject
-		myui.Text(displayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.MaxLines(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
+		myui.Text(displayName).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
 			// Beside a text summary the name keeps its width up to half the header, so the
 			// summary yields first; alone, in NoHover (compact dots), or under the pointer
 			// as the summary gives way to the "+", it takes the remaining room.
@@ -620,7 +620,7 @@ func (a *App) desktopSidebar() {
 							myui.Text(func() string {
 								return displaySessionTitle(a.str(), rowData.Get().session.Title)
 							}).Style(s.Dynamic(func() s.Attr {
-								return s.Of(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1), s.When(selectedKey.Get() == sKey, s.TextColor(s.Palette.Text), s.FontWeight(s.Semibold)))
+								return s.Of(s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(s.Palette.Text), s.MaxLines(1), s.When(selectedKey.Get() == sKey, s.FontWeight(s.Medium)))
 							}))
 							return
 						}
@@ -718,7 +718,7 @@ func (a *App) desktopSidebar() {
 						default:
 							myui.Text(func() string {
 								return formatSessionElapsed(rowData.Get().session, elapsedClock.Get(), a.lang.Get())
-							}).Style(s.FontSize(11), s.TextColor(colTextSecondary), s.NoShrink(true))
+							}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
 						}
 						if touch && canArchive {
 							renderArchiveBtn(36, 36, rheaRadiusControl)
@@ -1313,9 +1313,9 @@ func (a *App) mobileHomeView() {
 							s.Padding(64, 18), s.Gap(10),
 						).Children(func() {
 							emptyMessage(icServer, cp.MobileNoHostsTitle, cp.MobileNoHostsBody)
-							quietActionPill(cp.AddRemoteHost, true, func() {
+							quietActionPill(cp.AddRemoteHost, false, func() {
 								a.visitSettingsForMode(settingsSecHosts, true)
-							})
+							}).Style(s.MinHeight(pickerDimension(32, mobileTouchTarget)), s.Padding(6, 16))
 						})
 						return
 					}
@@ -1331,12 +1331,12 @@ func (a *App) mobileHomeView() {
 						).Children(func() {
 							if totalTopLevel == 0 {
 								emptyMessage(icInbox, cp.NoSessionsTitle, cp.NoSessionsBody)
-								quietActionPill(cp.NewSession, true, func() {
+								quietActionPill(cp.NewSession, false, func() {
 									a.createSession("", "", true)
-								})
+								}).Style(s.MinHeight(pickerDimension(32, mobileTouchTarget)), s.Padding(6, 16))
 							} else {
 								emptyMessage(icSearch, cp.MobileFilteredEmptyTitle, cp.MobileFilteredEmptyBody)
-								quietActionPill(cp.ResetFilters, true, a.resetMobileSidebarFilters)
+								quietActionPill(cp.ResetFilters, false, a.resetMobileSidebarFilters).Style(s.MinHeight(pickerDimension(32, mobileTouchTarget)), s.Padding(6, 16))
 							}
 						})
 						return
@@ -1358,9 +1358,9 @@ func (a *App) mobileHomeView() {
 							}
 							switch {
 							case effState == client.SessionWaitingApproval && pillStatus:
-								rheaPillBadge(sessionStatusText(cp, effState), icStatusApproval, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.32))
+								rheaPillBadge(sessionStatusText(cp, effState), icStatusApproval, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.22))
 							case effState == client.SessionError && pillStatus:
-								rheaPillBadge(sessionStatusText(cp, effState), icStatusFailed, s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.32))
+								rheaPillBadge(sessionStatusText(cp, effState), icStatusFailed, s.Palette.Danger, colDangerWash, colDangerBorder)
 							case effState != client.SessionIdle:
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
 									agentStatusIcon(effState, 14)
@@ -1547,7 +1547,7 @@ func (a *App) mobileHomeView() {
 							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
 								glyph(hostDeviceIcon(h.Kind), 13, colTextTertiary)
 								myui.Text(g.name).Style(
-									s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary),
+									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
 									s.MaxLines(1), s.MinWidth(0),
 								)
 							})
@@ -1594,14 +1594,14 @@ func (a *App) mobileHomeView() {
 											projectTile(ws, 18)
 										} else {
 											myui.Box().Style(
-												s.Width(18), s.Height(18), s.Radius(5),
+												s.Width(18), s.Height(18), s.Radius(rheaRadiusKeycap),
 												s.Align(s.Center), s.Justify(s.Center),
 												s.Background(colRowSelected), s.NoShrink(true),
 											).Children(func() { glyph(icFolder, 11, colTextSecondary) })
 										}
 									}
 									myui.Text(displayName).Style(
-										s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+										s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 										s.MaxLines(1), s.MinWidth(0),
 									)
 									if showHostSuffix {
@@ -1691,7 +1691,7 @@ func (a *App) mobileHomeView() {
 							continue
 						}
 						if g.name != "" {
-							myui.Text(g.name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary), s.Padding(10, 8, 4, 8))
+							myui.Text(g.name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextTertiary), s.Padding(10, 8, 4, 8))
 						}
 						rows := g.sessions
 						if len(rows) == 0 {
@@ -1751,7 +1751,7 @@ func firstTopLevelSession(sessions []client.Session) (client.Session, bool) {
 }
 
 func sidebarDraftBadge(lang Lang) {
-	rheaPillBadge(sideDraft[lang], nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28))
+	rheaPillBadge(sideDraft[lang], nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.20))
 }
 
 func sidebarUnreadDotLabel(lang Lang, title string) string {

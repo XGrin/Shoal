@@ -45,7 +45,7 @@ func sidebarProjectIcon(p client.SidebarPrefs, ws client.Workspace) {
 		projectTile(ws, 16)
 		return
 	}
-	myui.Box().Style(s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icFolder, 10, colTextSecondary) })
+	myui.Box().Style(s.Width(16), s.Height(16), s.Radius(rheaRadiusKeycap), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icFolder, 10, colTextSecondary) })
 }
 
 func desktopPopoverSectionLabel(label string) {
@@ -55,25 +55,29 @@ func desktopPopoverSectionLabel(label string) {
 	)
 }
 
-func desktopPopoverSwitchVisual(on bool) {
-	trackBg := colSurfaceSubtle
+func popoverSwitchVisual(on bool, width, height, thumb float32) {
+	trackBg := colSwitchTrackOff
 	trackBorder := colHairlineFirm
-	thumbBg := colSurfaceRaised
+	thumbBg := colSwitchThumbOff
 	justify := s.Start
 	if on {
-		trackBg = colPrimaryBg
-		trackBorder = colPrimaryBg
-		thumbBg = colPrimaryInk
+		trackBg = colSwitchTrackOn
+		trackBorder = colSwitchTrackOn
+		thumbBg = colSwitchThumbOn
 		justify = s.End
 	}
 	myui.Row().Style(
-		s.Width(28), s.Height(16), s.Radius(8), s.Padding(2),
+		s.Width(width), s.Height(height), s.Radius(height/2), s.Padding(2),
 		s.Align(s.Center), s.Justify(justify), s.NoShrink(true),
 		s.Background(trackBg), s.BorderWidth(1), s.BorderColor(trackBorder),
 		colorMotion(),
 	).Children(func() {
-		myui.Box().Style(s.Width(10), s.Height(10), s.Radius(5), s.Background(thumbBg))
+		myui.Box().Style(s.Width(thumb), s.Height(thumb), s.Radius(thumb/2), s.Background(thumbBg), s.Shadow(colTabShadow))
 	})
+}
+
+func desktopPopoverSwitchVisual(on bool) {
+	popoverSwitchVisual(on, 28, 16, 10)
 }
 
 func desktopPopoverCheckRow(label string, checked bool, onClick func()) {
@@ -228,16 +232,13 @@ func (a *App) sidebarControls() {
 									if p.ProjectFirst {
 										orderLabel = sideOrderProjectFirst[lang]
 									}
-									myui.Row().Style(
-										s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(pickerDimension(30, 44)),
-										s.Margin(3, 0, 0, 0), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-										s.Radius(rheaRadiusControl),
-										s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-										s.Cursor(s.CursorPointer), s.NoShrink(true),
-									).Focusable().Role(myui.RoleButton).Label(orderLabel).OnClick(func() {
+									orderBtn, _ := buttonBase(buttonSecondary, orderLabel, pickerDimension(30, 44), func() {
 										updatePref(func(next *client.SidebarPrefs) { next.ProjectFirst = !next.ProjectFirst })
-									}).Children(func() {
+									})
+									orderBtn.Style(
+										s.Width(s.Fill), s.Margin(3, 0, 0, 0), s.Padding(0, 10),
+										s.Justify(s.SpaceBetween), s.Gap(8),
+									).Children(func() {
 										myui.Text(orderLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 										glyph(icSwapVert, 14, colTextSecondary)
 									})
@@ -350,23 +351,7 @@ func (a *App) resetMobileSidebarFilters() {
 }
 
 func mobileSheetSwitchVisual(on bool) {
-	trackBg := colSurfaceSubtle
-	trackBorder := colHairlineFirm
-	thumbBg := colSurfaceRaised
-	justify := s.Start
-	if on {
-		trackBg = colPrimaryBg
-		trackBorder = colPrimaryBg
-		thumbBg = colPrimaryInk
-		justify = s.End
-	}
-	myui.Row().Style(
-		s.Width(36), s.Height(20), s.Radius(10), s.Padding(2),
-		s.Align(s.Center), s.Justify(justify), s.NoShrink(true),
-		s.Background(trackBg), s.BorderWidth(1), s.BorderColor(trackBorder),
-	).Children(func() {
-		myui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(thumbBg))
-	})
+	popoverSwitchVisual(on, 36, 20, 14)
 }
 
 func mobileSheetOptionRow(label string, leading *myui.SVG, disabled bool, trailing func(), onClick func()) {
