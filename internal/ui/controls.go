@@ -557,21 +557,18 @@ func buttonBase(tier buttonTier, label any, height float32, onClick func()) (myu
 	return b, fg
 }
 
-func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, s.Color) {
+func actionButtonBase(label string, height float32, primary bool, onClick func()) (myui.Element, buttonTier) {
 	tier := buttonSecondary
 	if primary {
 		tier = buttonPrimary
 	}
-	return buttonBase(tier, label, height, onClick)
+	b, _ := buttonBase(tier, label, height, onClick)
+	return b, tier
 }
 
 // actionBtnChildren fills an actionButtonBase row with an optional leading
 // glyph/spinner followed by its 12pt medium label.
-func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func()) {
-	tier := buttonSecondary
-	if fg == colPrimaryInk {
-		tier = buttonPrimary
-	}
+func actionBtnChildren(b myui.Element, tier buttonTier, label string, leading func()) {
 	if leading != nil {
 		b.Style(s.Gap(6))
 	}
@@ -584,8 +581,8 @@ func actionBtnChildren(b myui.Element, fg s.Color, label string, leading func())
 }
 
 func sizedActionBtn(label string, height float32, primary bool, onClick func()) myui.Element {
-	b, fg := actionButtonBase(label, height, primary, onClick)
-	actionBtnChildren(b, fg, label, nil)
+	b, tier := actionButtonBase(label, height, primary, onClick)
+	actionBtnChildren(b, tier, label, nil)
 	return b
 }
 
