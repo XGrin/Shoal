@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image/png"
 	"os"
 	"strings"
@@ -300,8 +301,8 @@ func TestOverviewRoutingHistoryAndDefaultTab(t *testing.T) {
 	settleFrames(tt)
 
 	// Enter Overview via sidebar entry
-	if err := tt.Click("总览与收件箱"); err != nil {
-		t.Fatalf("expected sidebar entry 总览与收件箱: %v", err)
+	if err := tt.Click("总览"); err != nil {
+		t.Fatalf("expected sidebar entry 总览: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "overview open with pending items", func() bool {
 		return app.overviewOpen.Peek() && len(app.overview.snapshot.Peek().Approvals) == 3
@@ -316,20 +317,35 @@ func TestOverviewRoutingHistoryAndDefaultTab(t *testing.T) {
 		t.Fatalf("expected 3-tier queue headings in Review view, texts=%v", tt.Texts())
 	}
 
-	// Host filter pill filters in real time.
-	if err := tt.Click("dev-linux-01 · 远程"); err != nil {
-		t.Fatalf("expected remote host filter pill: %v", err)
+	// Host filter dropdown filters in real time.
+	if err := tt.Click("全部主机 (3)"); err != nil {
+		t.Fatalf("expected host filter dropdown trigger: %v", err)
 	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if err := tt.Click("dev-linux-01"); err != nil {
+		t.Fatalf("expected remote host option dev-linux-01 in popover: %v", err)
+	}
+	tt.Advance(150 * time.Millisecond)
 	settleFrames(tt)
 	if !tt.HasText("阻塞待批 (1)") || !tt.HasText("rm -rf ./build/cache") || tt.HasText("go test ./internal/ui/...") {
 		t.Fatalf("host filter did not narrow queue to dev-linux-01")
 	}
 
-	// Reset to All hosts.
-	if err := tt.Click("全部主机"); err != nil {
-		t.Fatalf("expected 全部主机 filter pill: %v", err)
+	// Reset to All hosts via dropdown.
+	if err := tt.Click("dev-linux-01"); err != nil {
+		t.Fatalf("expected active host trigger pill dev-linux-01: %v", err)
 	}
+	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
+	if err := tt.Click("全部主机"); err != nil {
+		t.Fatalf("expected 全部主机 option in popover: %v", err)
+	}
+	tt.Advance(150 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText("阻塞待批 (3)") {
+		t.Fatalf("expected host filter reset to restore all 3 blocking approvals")
+	}
 
 	// Navigate to Settings, then Back -> Overview, then Back -> Session, then Forward -> Overview.
 	app.visitSettings(0)
@@ -506,6 +522,65 @@ func TestOverviewConflictConvergence(t *testing.T) {
 	})
 }
 
+func TestOverviewHostFilterManyHostsSearch(t *testing.T) {
+	stub := newOverviewStubClient()
+	for i := 1; i <= 7; i++ {
+		stub.hosts = append(stub.hosts, client.Host{
+			ID:        fmt.Sprintf("h-gpu-%02d", i),
+			Name:      fmt.Sprintf("gpu-node-%02d", i),
+			Kind:      client.HostRemote,
+			ConnState: client.ConnConnected,
+		})
+	}
+	app := NewApp(stub, Options{Lang: LangZH, Theme: ThemeLight})
+	tt := newUITester(t, app.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	app.visitOverview()
+	waitForUI(t, tt, 2*time.Second, "overview loaded", func() bool {
+		return app.overviewOpen.Peek() && len(app.hosts.Peek()) == 10
+	})
+	settleFrames(tt)
+
+	// Compact trigger pill shows total host count instead of flooding the header with 10 pills.
+	if !tt.HasText("全部主机 (10)") {
+		t.Fatalf("expected compact host trigger 全部主机 (10), texts=%v", tt.Texts())
+	}
+	if tt.HasText("gpu-node-07") {
+		t.Fatalf("did not expect unexpanded host list items in header")
+	}
+
+	// Open popover -> search bar appears when > 6 hosts.
+	if err := tt.Click("全部主机 (10)"); err != nil {
+		t.Fatalf("open host filter popover: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+
+	// Filter via search query to narrow down to gpu-node-07.
+	app.overview.hostSearch.Set("gpu-node-07")
+	settleFrames(tt)
+	if !tt.HasText("gpu-node-07") || tt.HasText("gpu-node-01") {
+		t.Fatalf("expected search to narrow host list to gpu-node-07, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("gpu-node-07"); err != nil {
+		t.Fatalf("select filtered host gpu-node-07: %v", err)
+	}
+	tt.Advance(150 * time.Millisecond)
+	settleFrames(tt)
+
+	if got := app.overview.hostFilter.Peek(); got != "h-gpu-07" {
+		t.Fatalf("expected hostFilter h-gpu-07, got %q", got)
+	}
+	if app.overview.hostMenuOpen.Peek() {
+		t.Fatalf("expected host filter popover to close after selection")
+	}
+	if !tt.HasText("gpu-node-07") {
+		t.Fatalf("expected trigger pill to display selected host gpu-node-07")
+	}
+}
+
 func TestOverviewScreenshots(t *testing.T) {
 	if os.Getenv("SHOAL_WRITE_OVERVIEW_SCREENSHOTS") == "" {
 		t.Skip("set SHOAL_WRITE_OVERVIEW_SCREENSHOTS=1 to capture screenshots")
@@ -560,4 +635,39 @@ func TestOverviewScreenshots(t *testing.T) {
 		f.Close()
 		tt.Close()
 	}
+
+	// Also capture the opened multi-host filter popover (10 hosts + search bar).
+	stub := newOverviewStubClient()
+	for i := 1; i <= 7; i++ {
+		stub.hosts = append(stub.hosts, client.Host{
+			ID:        fmt.Sprintf("h-gpu-%02d", i),
+			Name:      fmt.Sprintf("gpu-node-%02d", i),
+			Kind:      client.HostRemote,
+			ConnState: client.ConnConnected,
+		})
+	}
+	app := NewApp(stub, Options{Lang: LangZH, Theme: ThemeLight})
+	tt := newUITester(t, app.View, 1280, 800)
+	settleFrames(tt)
+	app.visitOverview()
+	waitForUI(t, tt, 2*time.Second, "overview loaded", func() bool {
+		return app.overviewOpen.Peek() && len(app.hosts.Peek()) == 10
+	})
+	settleFrames(tt)
+	if err := tt.Click("全部主机 (10)"); err != nil {
+		t.Fatalf("open host filter popover: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
+	img := tt.Image()
+	f, err := os.Create("/tmp/overview-hosts-popover.png")
+	if err != nil {
+		t.Fatalf("create popover screenshot: %v", err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatalf("encode popover screenshot: %v", err)
+	}
+	f.Close()
+	tt.Close()
 }

@@ -23,11 +23,16 @@ const (
 )
 
 var (
-	overviewTitleCopy           = [2]string{"总览与收件箱", "Overview & Inbox"}
+	overviewTitleCopy           = [2]string{"总览", "Overview"}
 	overviewTabReviewCopy       = [2]string{"待评审", "Review"}
 	overviewTabPanoramaCopy     = [2]string{"全景", "Panorama"}
 	overviewTabResolvedCopy     = [2]string{"已处理", "Resolved"}
 	overviewAllHostsCopy        = [2]string{"全部主机", "All hosts"}
+	overviewAllHostsCountFmt    = [2]string{"全部主机 (%d)", "All hosts (%d)"}
+	overviewHostFilterCopy      = [2]string{"筛选主机", "Filter host"}
+	overviewHostSearchCopy      = [2]string{"搜索主机…", "Search hosts…"}
+	overviewHostNoMatchCopy     = [2]string{"未找到匹配的主机", "No matching hosts"}
+	overviewOnlineSummaryFmt    = [2]string{"%d/%d 在线", "%d/%d online"}
 	overviewLocalCopy           = [2]string{"本地", "Local"}
 	overviewRemoteCopy          = [2]string{"远程", "Remote"}
 	overviewBlockingCopy        = [2]string{"阻塞待批", "Blocking approvals"}
@@ -97,11 +102,13 @@ type overviewDrawerTarget struct {
 }
 
 type overviewUI struct {
-	tab        *myui.Signal[int]
-	hostFilter *myui.Signal[string]
-	snapshot   *myui.Signal[client.InboxSnapshot]
-	loading    *myui.Signal[bool]
-	refreshGen uint64
+	tab          *myui.Signal[int]
+	hostFilter   *myui.Signal[string]
+	hostMenuOpen *myui.Signal[bool]
+	hostSearch   *myui.Signal[string]
+	snapshot     *myui.Signal[client.InboxSnapshot]
+	loading      *myui.Signal[bool]
+	refreshGen   uint64
 
 	// Safe-only batch selection state.
 	selectedSafe map[overviewApprovalKey]bool
@@ -135,6 +142,8 @@ func newOverviewUI() overviewUI {
 	return overviewUI{
 		tab:                myui.NewSignal(overviewTabReview),
 		hostFilter:         myui.NewSignal(""),
+		hostMenuOpen:       myui.NewSignal(false),
+		hostSearch:         myui.NewSignal(""),
 		snapshot:           myui.NewSignalFunc(client.InboxSnapshot{}, nil),
 		loading:            myui.NewSignal(false),
 		selectedSafe:       make(map[overviewApprovalKey]bool),
@@ -613,54 +622,173 @@ func (a *App) overviewHeaderRow() {
 			}, func() { a.overview.tab.Set(overviewTabResolved) })
 		})
 
-		// Right: Host filter pills
-		myui.Dynamic(func() {
-			hosts := a.hosts.Get()
-			curFilter := a.overview.hostFilter.Get()
-			lang := a.lang.Get()
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true),
-			).Children(func() {
-				overviewFilterPill(overviewAllHostsCopy[lang], curFilter == "", func() {
-					a.overview.hostFilter.Set("")
-				})
-				for _, h := range hosts {
-					h := h
-					kindTag := overviewLocalCopy[lang]
-					if h.Kind == client.HostRemote {
-						kindTag = overviewRemoteCopy[lang]
-					}
-					label := fmt.Sprintf("%s · %s", h.Name, kindTag)
-					overviewFilterPill(label, curFilter == h.ID, func() {
-						a.overview.hostFilter.Set(h.ID)
-					})
-				}
-			})
-		})
+		// Right: Compact host filter selector (scales cleanly to many hosts via popover/sheet + search)
+		a.overviewHostFilterPicker()
 	})
 }
 
-func overviewFilterPill(label string, active bool, onClick func()) {
-	st := s.Of(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Height(26), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-		s.BorderWidth(1), s.Cursor(s.CursorPointer), s.NoShrink(true),
-		colorMotion(),
-	)
-	fg := colTextSecondary
-	weight := s.Regular
-	if active {
-		st = s.Of(st, s.Background(colRowSelected), s.BorderColor(colHairlineFirm))
-		fg = s.Palette.Text
-		weight = s.Medium
-	} else {
-		st = s.Of(
-			st, s.Background(s.Transparent), s.BorderColor(s.Transparent),
-			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-		)
+const overviewHostSearchThreshold = 6
+
+func (a *App) overviewHostPendingCounts(snap client.InboxSnapshot) map[string]int {
+	counts := make(map[string]int)
+	for _, ap := range snap.Approvals {
+		counts[ap.SessionKey.HostID]++
 	}
-	myui.Row().Style(st).Focusable().Role(myui.RoleButton).AccessSelected(active).Label(label).OnClick(onClick).Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(weight), s.TextColor(fg), s.NoWrap(true))
+	for _, d := range snap.Deliveries {
+		if _, accepted := a.overview.acceptedDeliveries[d.SessionKey]; !accepted || a.overview.reopenedDeliveries[d.SessionKey] {
+			counts[d.SessionKey.HostID]++
+		}
+	}
+	for _, f := range snap.Failures {
+		counts[f.SessionKey.HostID]++
+	}
+	return counts
+}
+
+func (a *App) overviewHostFilterPicker() {
+	myui.Dynamic(func() {
+		hosts := a.hosts.Get()
+		curFilter := a.overview.hostFilter.Get()
+		lang := a.lang.Get()
+		if len(hosts) == 0 {
+			return
+		}
+
+		var selectedHost *client.Host
+		for i := range hosts {
+			if hosts[i].ID == curFilter {
+				selectedHost = &hosts[i]
+				break
+			}
+		}
+
+		// Single host: show a quiet static badge instead of a redundant dropdown.
+		if len(hosts) == 1 {
+			h := hosts[0]
+			hostIcon := icLaptop
+			if h.Kind == client.HostRemote {
+				hostIcon = icServer
+			}
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+				s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+				s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+				s.NoShrink(true),
+			).Children(func() {
+				glyph(hostIcon, 12.5, colTextSecondary)
+				myui.Text(h.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1))
+			})
+			return
+		}
+
+		active := selectedHost != nil
+		triggerIcon := icServer
+		triggerLabel := fmt.Sprintf(overviewAllHostsCountFmt[lang], len(hosts))
+		if active {
+			triggerLabel = selectedHost.Name
+			if selectedHost.Kind == client.HostLocal {
+				triggerIcon = icLaptop
+			}
+		}
+
+		bg, border, iconCol := colSurfaceSubtle, colControlBorder, colTextSecondary
+		if active {
+			bg, border, iconCol = colRowSelected, colHairlineFirm, s.Palette.Text
+		}
+		pill := myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+			s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+			s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer), s.NoShrink(true), colorMotion(),
+		).Focusable().Role(myui.RoleButton).Label(triggerLabel).Expanded(a.overview.hostMenuOpen.Get).
+			OnClick(func() {
+				next := !a.overview.hostMenuOpen.Peek()
+				if next {
+					a.overview.hostSearch.Set("")
+				}
+				a.overview.hostMenuOpen.Set(next)
+			})
+		pill.Children(func() {
+			glyph(triggerIcon, 12.5, iconCol)
+			myui.Text(triggerLabel).Style(
+				s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+				s.MaxLines(1), s.MaxWidth(160), s.NoWrap(true),
+			)
+			glyph(icChevDown, 12, colTextTertiary)
+		})
+
+		kind := sheetActions
+		showSearch := len(hosts) > overviewHostSearchThreshold
+		if showSearch {
+			kind = sheetList
+		}
+		adaptivePicker(pill, a.overview.hostMenuOpen, overviewHostFilterCopy[lang], kind, lang, func(panel myui.Element) {
+			panel.Style(pickerSurface(), s.MinWidth(240), s.MaxWidth(320))
+			if showSearch {
+				embeddedSearch(a.overview.hostSearch, func() string { return overviewHostSearchCopy[a.lang.Get()] }, lang, false)
+			}
+			myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(280)).Children(func() {
+				myui.Dynamic(func() {
+					allHosts := a.hosts.Get()
+					activeID := a.overview.hostFilter.Get()
+					snap := a.overview.snapshot.Get()
+					_ = a.overview.resolvedRev.Get()
+					curLang := a.lang.Get()
+					cp := a.str()
+					q := strings.ToLower(strings.TrimSpace(a.overview.hostSearch.Get()))
+
+					pendingByHost := a.overviewHostPendingCounts(snap)
+					onlineCount := 0
+					for _, h := range allHosts {
+						if h.ConnState == client.ConnConnected {
+							onlineCount++
+						}
+					}
+
+					myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						if q == "" {
+							allSub := fmt.Sprintf(overviewOnlineSummaryFmt[curLang], onlineCount, len(allHosts))
+							popOptionRow(overviewAllHostsCopy[curLang], allSub, activeID == "", func() {
+								a.overview.hostFilter.Set("")
+								a.overview.hostMenuOpen.Set(false)
+							})
+							myui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colHairline), s.Margin(2, 6))
+						}
+
+						matched := 0
+						for _, h := range allHosts {
+							h := h
+							kindTag := overviewLocalCopy[curLang]
+							if h.Kind == client.HostRemote {
+								kindTag = overviewRemoteCopy[curLang]
+							}
+							conn := connLabel(cp, h.ConnState)
+							if q != "" {
+								hay := strings.ToLower(h.Name + " " + h.OS + " " + kindTag + " " + conn)
+								if !strings.Contains(hay, q) {
+									continue
+								}
+							}
+							matched++
+							sub := kindTag + " · " + conn
+							if n := pendingByHost[h.ID]; n > 0 {
+								sub += " · " + fmt.Sprintf(overviewPendingPillFmt[curLang], n)
+							}
+							popOptionRow(h.Name, sub, activeID == h.ID, func() {
+								a.overview.hostFilter.Set(h.ID)
+								a.overview.hostMenuOpen.Set(false)
+							})
+						}
+						if matched == 0 && q != "" {
+							myui.Row().Style(s.Width(s.Fill), s.Padding(12, 10), s.Justify(s.Center)).Children(func() {
+								myui.Text(overviewHostNoMatchCopy[curLang]).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+							})
+						}
+					})
+				})
+			})
+		}, myui.Placement{Side: myui.SideBottom, Align: s.End, Offset: 4})
 	})
 }
 
