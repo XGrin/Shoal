@@ -993,13 +993,19 @@ func (p *workspacePanel) filesView() {
 		if len(paths) == 0 || !p.hostSupportsFileWrite() {
 			return
 		}
+		type tabStatSnap struct {
+			saveSeq uint64
+			loadSeq uint64
+		}
 		var checkPaths []string
+		snaps := make(map[string]tabStatSnap, len(paths))
 		for _, rel := range paths {
 			t := fs.tabByPath(rel)
 			if t == nil || t.loading.Peek() || t.saving.Peek() || t.diskHash == "" {
 				continue
 			}
 			checkPaths = append(checkPaths, rel)
+			snaps[rel] = tabStatSnap{saveSeq: t.saveSeq, loadSeq: t.loadSeq}
 		}
 		if len(checkPaths) == 0 {
 			return
@@ -1024,7 +1030,8 @@ func (p *workspacePanel) filesView() {
 				}
 				for rel, diskHash := range r.FileHashes {
 					t := fs.tabByPath(rel)
-					if t == nil || t.loading.Peek() || t.saving.Peek() || t.diskHash == "" {
+					snap, ok := snaps[rel]
+					if t == nil || !ok || t.loading.Peek() || t.saving.Peek() || t.diskHash == "" || t.saveSeq != snap.saveSeq || t.loadSeq != snap.loadSeq {
 						continue
 					}
 					if diskHash == t.diskHash {
