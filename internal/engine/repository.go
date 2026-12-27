@@ -47,6 +47,12 @@ var baseBranchRefSpecs = []string{
 	"refs/heads/master",
 }
 
+var statusRefSpecs = []string{
+	"refs/remotes",
+	"refs/heads/main",
+	"refs/heads/master",
+}
+
 var objectID = regexp.MustCompile("^[a-f0-9]{40}([a-f0-9]{24})?$")
 
 var ErrFileConflict = errors.New("file changed on disk")
@@ -686,6 +692,28 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			}
 		}
 	case "pull":
+		if _, upErr := git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); upErr != nil {
+			branch, bErr := git("symbolic-ref", "--short", "HEAD")
+			if bErr == nil && strings.TrimSpace(branch) != "" {
+				branch = strings.TrimSpace(branch)
+				if remotes, rErr := git("remote"); rErr == nil {
+					remList := strings.Fields(remotes)
+					if len(remList) > 0 {
+						remote := remList[0]
+						for _, cand := range remList {
+							if cand == "origin" {
+								remote = cand
+								break
+							}
+						}
+						if _, refErr := git("show-ref", "--verify", "--quiet", "refs/remotes/"+remote+"/"+branch); refErr == nil {
+							_, err = git("pull", "--ff-only", "--no-rebase", "--", remote, branch)
+							break
+						}
+					}
+				}
+			}
+		}
 		_, err = git("pull", "--ff-only", "--no-rebase")
 	case "push":
 		if _, upErr := git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); upErr != nil {
@@ -941,7 +969,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				refsOut, refsErr = groupGit(append([]string{"for-each-ref", "--format=%(refname)%09%(symref:short)"}, baseBranchRefSpecs...)...)
+				refsOut, refsErr = groupGit(append([]string{"for-each-ref", "--format=%(refname)%09%(symref:short)%09%(objectname)"}, statusRefSpecs...)...)
 			}()
 		}
 		wg.Wait()
@@ -974,8 +1002,28 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		}
 		r.GitHubOrigin = githubOrigin(remoteURL)
 		r.LastFetchedAt = readLastFetchedAt(dir)
-		if r.Upstream == "" && !r.Detached && parsed.headExists {
-			r.CanPublish = defaultRemote != ""
+		if r.Upstream == "" && !r.Detached && parsed.headExists && r.Branch != "" && r.Remote != "" {
+			wantRef := "refs/remotes/" + r.Remote + "/" + r.Branch
+			var (
+				remoteOID    string
+				remoteExists bool
+			)
+			if needBaseRefs && refsErr == nil {
+				remoteOID, remoteExists = findRemoteRefOID(refsOut, wantRef)
+			} else if out, e := git("rev-parse", "--verify", "--quiet", wantRef); e == nil {
+				remoteOID = strings.TrimSpace(out)
+				remoteExists = true
+			}
+			if remoteExists {
+				r.CanPublish = false
+				if remoteOID == "" || remoteOID != parsed.headSHA {
+					if e := tracking("HEAD", wantRef); e != nil {
+						return r, e
+					}
+				}
+			} else {
+				r.CanPublish = true
+			}
 		}
 
 		if needBaseRefs && refsErr == nil {
@@ -1532,6 +1580,21 @@ func remoteURLFromConfig(out, remote string) string {
 	return ""
 }
 
+func findRemoteRefOID(out, wantRef string) (string, bool) {
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		ref, rest, ok := strings.Cut(line, "\t")
+		if !ok || strings.TrimSpace(ref) != wantRef {
+			continue
+		}
+		_, oid, _ := strings.Cut(rest, "\t")
+		return strings.TrimSpace(oid), true
+	}
+	return "", false
+}
+
 func parseDefaultBranch(out string) string {
 	var originHead string
 	existing := make(map[string]bool, 5)
@@ -1539,7 +1602,8 @@ func parseDefaultBranch(out string) string {
 		if line == "" {
 			continue
 		}
-		ref, sym, _ := strings.Cut(line, "\t")
+		ref, rest, _ := strings.Cut(line, "\t")
+		sym, _, _ := strings.Cut(rest, "\t")
 		ref = strings.TrimSpace(ref)
 		sym = strings.TrimSpace(sym)
 		switch ref {
@@ -1586,7 +1650,8 @@ func parseBaseBranchCandidates(out, curBranch string) []string {
 		if line == "" {
 			continue
 		}
-		ref, sym, _ := strings.Cut(line, "\t")
+		ref, rest, _ := strings.Cut(line, "\t")
+		sym, _, _ := strings.Cut(rest, "\t")
 		ref = strings.TrimSpace(ref)
 		sym = strings.TrimSpace(sym)
 		switch ref {

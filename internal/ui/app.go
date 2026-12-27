@@ -449,7 +449,6 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					})
 				}
 				a.githubTitleLinks(sess, mode)
-				a.gitJourneyTitlePill(sess, mode)
 			})
 		})
 

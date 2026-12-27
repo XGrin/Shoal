@@ -929,8 +929,15 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	if tt.HasExactText("拉取 38") {
 		t.Fatal("unexpected second pull control in commit dock")
 	}
-	if _, found := tt.AccessNamed("从 origin 拉取最新提交"); !found {
-		t.Fatal("expected journey bar pull next-step action when behind upstream")
+	if _, found := tt.AccessNamed("拉取"); !found {
+		t.Fatal("expected context strip pull action when behind upstream")
+	}
+	// Clean working tree collapses the commit form and shows the quiet empty state + 36 DIP sync bar.
+	if _, hasInput := tt.AccessNamed("提交信息"); hasInput {
+		t.Fatal("commit input should be collapsed when working tree has no changes")
+	}
+	if !tt.HasText("没有未提交的更改") {
+		t.Fatalf("expected clean empty state title, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("更多操作"); err != nil {
 		t.Fatal(err)
@@ -944,11 +951,14 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	st.git.moreMenuOpen.Set(false)
 	settleFrames(tt)
 
-	// Typing expands the commit viewport to a fixed 3-line scrollable box upward
-	// without moving the centered empty state above it, and more lines stay capped at 3 lines.
-	emptyTitleBefore, ok := tt.Find("没有要提交的内容")
+	// Restore an uncommitted file so the commit dock is expanded, then verify typing
+	// expands the commit viewport smoothly from 1 line to a fixed 3-line scrollable box
+	// upward without shifting the file list above.
+	st.git.status.Set(&protocol.RepositoryResult{Branch: "main", Author: "xgrin", Changes: []protocol.Change{{Path: "demo.go", Status: "M"}}})
+	settleFrames(tt)
+	fileBeforeType, ok := tt.Find("demo.go")
 	if !ok {
-		t.Fatal("empty state title not found")
+		t.Fatal("demo.go row not found")
 	}
 	emptyInputRect, ok := tt.Find("提交信息")
 	if !ok {
@@ -976,12 +986,12 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	}
 	st.git.commitMsg.Set("feat: add test\n\nline 2\nline 3\nline 4\nline 5\nline 6")
 	settleFrames(tt)
-	emptyTitleAfter, ok := tt.Find("没有要提交的内容")
+	fileAfterType, ok := tt.Find("demo.go")
 	if !ok {
-		t.Fatal("empty state title missing after multi-line typing")
+		t.Fatal("demo.go row missing after multi-line typing")
 	}
-	if math.Abs(float64(emptyTitleAfter.Y-emptyTitleBefore.Y)) > 0.5 {
-		t.Fatalf("expanded commit input moved empty state above: before=%+v after=%+v", emptyTitleBefore, emptyTitleAfter)
+	if math.Abs(float64(fileAfterType.Y-fileBeforeType.Y)) > 0.5 {
+		t.Fatalf("expanded commit input moved file list above: before=%+v after=%+v", fileBeforeType, fileAfterType)
 	}
 	// Verify the commit box viewport stays fixed at 3 lines while scrolling content cleanly.
 	if multiInputRect, ok := tt.Find("提交信息"); !ok || multiInputRect.H <= 54 {
@@ -992,11 +1002,22 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 	settleFrames(tt)
 	assertDisabled("提交", true)
 	assertDisabled("提交选项", true)
-	staged := protocol.RepositoryResult{Branch: "main", Author: "xgrin", Changes: []protocol.Change{{Path: "a", Staged: true}}, Conflicts: 1}
+	staged := protocol.RepositoryResult{Branch: "main", Author: "xgrin", Changes: []protocol.Change{{Path: "a", Staged: true}}}
 	st.git.status.Set(&staged)
 	settleFrames(tt)
 	if !tt.HasExactText("X") {
 		t.Fatalf("expected author monogram initial X, texts=%v", tt.Texts())
+	}
+	// Conflicts hide the commit form and show the conflict sync footer notice.
+	conflicted := staged
+	conflicted.Conflicts = 1
+	st.git.status.Set(&conflicted)
+	settleFrames(tt)
+	if _, hasInput := tt.AccessNamed("提交信息"); hasInput {
+		t.Fatal("commit input should be hidden while conflicts exist")
+	}
+	if !tt.HasText("需要处理冲突后方可提交") {
+		t.Fatalf("expected conflict footer notice, texts=%v", tt.Texts())
 	}
 	// Branch and turn scopes must omit author info from the bottom dock.
 	st.git.scope.Set("branch")
@@ -1044,11 +1065,6 @@ func TestGitCommitButtonsDisabledWhenMessageEmpty(t *testing.T) {
 		t.Fatalf("status refresh tore down expanded inline diff, texts=%v", tt.Texts())
 	}
 	st.git.status.Set(&staged)
-	settleFrames(tt)
-	assertDisabled("提交", true)
-	ready := staged
-	ready.Conflicts = 0
-	st.git.status.Set(&ready)
 	settleFrames(tt)
 	assertDisabled("提交 1 个文件", false)
 	assertDisabled("提交选项", false)
@@ -1926,23 +1942,33 @@ func TestGitQuietActionPillsDisabledWhileBusy(t *testing.T) {
 	})
 	settleFrames(tt)
 
-	// Push pill disables and blocks clicks while g.busy is true.
+	// Use a clean ahead branch so the top context strip renders the single "推送" action.
+	st.git.status.Set(&protocol.RepositoryResult{
+		Branch:     "main",
+		BaseBranch: "origin/main",
+		Remote:     "origin",
+		Upstream:   "origin/main",
+		Ahead:      1,
+	})
+	settleFrames(tt)
+
+	// Push button disables and blocks clicks while g.busy is true.
 	st.git.busy.Set(true)
 	settleFrames(tt)
-	info, ok := tt.AccessNamed("推送 1")
+	info, ok := tt.AccessNamed("推送")
 	if !ok || !info.Disabled {
-		t.Fatalf("Push pill while busy: ok=%v disabled=%v", ok, info.Disabled)
+		t.Fatalf("Push button while busy: ok=%v disabled=%v", ok, info.Disabled)
 	}
-	_ = tt.Click("推送 1")
+	_ = tt.Click("推送")
 	settleFrames(tt)
 	if got := gt.pushCalls.Load(); got != 0 {
-		t.Fatalf("busy Push pill triggered request: calls=%d", got)
+		t.Fatalf("busy Push button triggered request: calls=%d", got)
 	}
 	st.git.busy.Set(false)
 	settleFrames(tt)
 
-	// Trigger rejected push so Retry and Pull-then-push pills appear.
-	if err := tt.Click("推送 1"); err != nil {
+	// Trigger rejected push so Retry and Pull-then-push recovery buttons appear.
+	if err := tt.Click("推送"); err != nil {
 		t.Fatal(err)
 	}
 	waitForUI(t, tt, 2*time.Second, "push error shown", func() bool {

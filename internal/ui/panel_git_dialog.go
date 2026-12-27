@@ -263,115 +263,6 @@ func (p *workspacePanel) askAgentResolveDivergence(branch, upstream string) {
 	)
 }
 
-// renderConflictBanner renders the warning card inside the Changes panel whenever
-// merge conflicts exist: states the product boundary ("Shoal does not merge for you"),
-// lists every conflicted file, and offers a one-click "Ask Agent to resolve conflicts" CTA.
-func (p *workspacePanel) renderConflictBanner(g *panelGitState, st *protocol.RepositoryResult, wide bool, loadStatus func()) {
-	if st == nil || st.Conflicts == 0 {
-		return
-	}
-	var conflicts []protocol.Change
-	var conflictPaths []string
-	for _, c := range st.Changes {
-		if c.Status == "U" {
-			conflicts = append(conflicts, c)
-			conflictPaths = append(conflictPaths, c.Path)
-		}
-	}
-	if len(conflicts) == 0 {
-		return
-	}
-	heading := p.tr(
-		fmt.Sprintf("发现 %d 个合并冲突 · Shoal 不替你合并", len(conflicts)),
-		fmt.Sprintf("%s · Shoal does not merge for you", gitPlural(len(conflicts), "merge conflict", "merge conflicts")),
-	)
-	subtitle := p.tr(
-		"为保证代码安全，Shoal 不会自动执行合并。请手动处理或交由当前 Agent 解决。",
-		"To keep your code safe, Shoal won't merge automatically. Resolve them manually or ask the active Agent.",
-	)
-
-	myui.Column().Style(
-		s.Width(s.Fill), s.Padding(10, 10, 6, 10), s.NoShrink(true),
-	).Children(func() {
-		myui.Column().Style(
-			s.Width(s.Fill), s.Padding(12), s.Gap(9),
-			s.Radius(rheaRadiusField),
-			s.Background(colWarnWash),
-			s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.28)),
-		).Children(func() {
-			myui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
-				myui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
-					glyph(icAlert, 15, s.Palette.Warning)
-				})
-				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					myui.Text(heading).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-					myui.Text(subtitle).Style(s.FontSize(11.5), s.LineHeight(1.38), s.TextColor(colTextSecondary))
-				})
-			})
-
-			myui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-				for _, c := range conflicts {
-					c := c
-					myui.Row().Style(
-						s.Width(s.Fill), s.Height(30), s.Padding(0, 9), s.Gap(8), s.Align(s.Center),
-						s.Radius(rheaRadiusKeycap+2),
-						s.Background(colCanvasBg),
-						s.BorderWidth(1), s.BorderColor(colHairline),
-						s.Hover(s.Background(colRowHover)),
-						s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(c.Path).OnClick(func() {
-						if wide {
-							g.selected.Set(c.Path)
-						} else if sig := g.expanded[c.Path]; sig != nil {
-							sig.Set(true)
-						}
-					}).Children(func() {
-						myui.Row().Style(
-							s.Width(17), s.Height(17), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-							s.Background(colWarnWash), s.NoShrink(true),
-						).Children(func() {
-							myui.Text("U").Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning))
-						})
-						myui.Text(c.Path).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
-						myui.Text(p.tr("有冲突", "Conflict")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Warning), s.NoShrink(true))
-					})
-				}
-			})
-
-			myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-				btnH := pickerDimension(28, 36)
-				resolveLabel := p.tr("让 Agent 解决冲突", "Ask Agent to resolve conflicts")
-				myui.Row().Style(
-					s.Height(btnH), s.Padding(0, 12), s.Gap(6), s.Radius(rheaRadiusKeycap+2),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(colPrimaryBg), s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.82)),
-					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(resolveLabel).OnClick(func() {
-					p.askAgentResolveConflicts(conflictPaths)
-				}).Children(func() {
-					glyph(icSparkles, 13, colPrimaryInk)
-					myui.Text(resolveLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
-				})
-
-				refreshLabel := p.tr("刷新状态", "Refresh status")
-				myui.Row().Style(
-					s.Height(btnH), s.Padding(0, 11), s.Radius(rheaRadiusKeycap+2),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.LightDark(s.Hex("#ffffff"), s.Hex("#262626"))),
-					s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-					s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(refreshLabel).Disabled(func() bool {
-					return g.busy.Get() || g.refreshing.Get()
-				}).OnClick(loadStatus).Children(func() {
-					myui.Text(refreshLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
-				})
-			})
-		})
-	})
-}
-
 func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.Context, loadStatus, loadBranches func()) {
 	requestPRDraft := func(force bool) {
 		if g.dialogDrafting.Peek() {
@@ -1073,7 +964,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 							}
 						}).Label(p.tr("提交对话框信息", "Dialog commit message")).Style(
 							s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusField),
-							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+							s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 							s.FocusWithin(s.BorderColor(colFocusBorder)),
 							s.FontSize(13), s.LineHeight(1.4),
 						)
@@ -1096,13 +987,13 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 					if compact {
 						prTabLabel = p.tr("提交并建 PR", "Commit & PR")
 					}
-					trackH := pickerDimension(32, 38)
-					itemH := pickerDimension(24, 30)
+					trackH := pickerDimension(30, 38)
+					itemH := pickerDimension(24, 32)
 					choice := func(label string, active bool, onClick func()) {
 						st := s.Of(
-							s.Height(itemH), s.Padding(0, 10), s.Radius(rheaRadiusControl-2),
+							s.Height(itemH), s.Padding(0, 10), s.Radius(rheaRadiusControl),
 							s.Align(s.Center), s.Justify(s.Center),
-							s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer),
+							s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer), colorMotion(),
 						)
 						fg := colTextSecondary
 						w := s.Regular
@@ -1119,7 +1010,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 					}
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-						s.Width(s.Fill), s.Height(trackH), s.Padding(3), s.Radius(rheaRadiusField),
+						s.Width(s.Fill), s.Height(trackH), s.Padding(2), s.Radius(rheaRadiusField),
 						s.Background(colTabTrack), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
 					).Children(func() {
 						choice(p.tr("提交", "Commit"), mode == commitModeCommit, func() {
@@ -1162,8 +1053,8 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 								}
 								myui.Row().Style(
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-									s.Height(pickerDimension(26, 30)), s.Padding(0, 9), s.Radius(rheaRadiusKeycap+2),
-									s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+									s.Height(pickerDimension(26, 32)), s.Padding(0, 9), s.Radius(rheaRadiusControl),
+									s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 									s.NoShrink(true),
 								).Children(func() {
 									glyph(icGitBranch, 12, colTextSecondary)
@@ -1172,12 +1063,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 							})
 							myui.Text("→").Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
 
-							baseAnchor := myui.Row().Style(
-								s.Height(pickerDimension(26, 30)), s.Padding(0, 9), s.Gap(5), s.Align(s.Center),
-								s.Radius(rheaRadiusKeycap+2), s.Background(colSurfaceSubtle),
-								s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-								s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-							).Focusable().Role(myui.RoleButton).Label(p.tr("目标分支", "Target branch")).Disabled(g.dialogRunning.Get).OnClick(func() {
+							baseAnchor, _ := buttonBase(buttonSecondary, p.tr("目标分支", "Target branch"), pickerDimension(26, 32), func() {
 								next := !g.dialogBaseMenuOpen.Peek()
 								g.dialogBaseMenuOpen.Set(next)
 								if next {
@@ -1185,6 +1071,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 									loadBranches()
 								}
 							})
+							baseAnchor.Style(s.Padding(0, 9), s.Gap(5)).Disabled(g.dialogRunning.Get)
 							baseAnchor.Children(func() {
 								myui.Text(func() string {
 									if b := g.dialogBaseBranch.Get(); b != "" {
@@ -1262,24 +1149,20 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 								}
 								return p.tr("AI 重新起草", "AI Redraft")
 							}
-							myui.Row().Style(
-								s.Height(pickerDimension(26, 30)), s.Padding(0, 8), s.Gap(5), s.Align(s.Center),
-								s.Radius(rheaRadiusKeycap+2), s.Hover(s.Background(colRowHover)),
-								s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-								s.Cursor(s.CursorPointer), s.NoShrink(true),
-							).Focusable().Role(myui.RoleButton).Label(draftBtnLabel).Disabled(func() bool {
-								return g.dialogDrafting.Get() || g.dialogRunning.Get()
-							}).OnClick(func() {
+							redraftBtn, _ := buttonBase(buttonGhost, draftBtnLabel, pickerDimension(26, 32), func() {
 								requestPRDraft(true)
+							})
+							redraftBtn.Style(s.Padding(0, 8), s.Gap(5)).Disabled(func() bool {
+								return g.dialogDrafting.Get() || g.dialogRunning.Get()
 							}).Children(func() {
 								myui.Dynamic(func() {
 									if g.dialogDrafting.Get() {
 										myui.Spinner().Style(s.Width(12), s.Height(12))
 									} else {
-										glyph(icSparkles, 13, colAccentTint)
+										glyph(icSparkles, 12.5, colTextSecondary)
 									}
 								})
-								myui.Text(draftBtnLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+								myui.Text(draftBtnLabel).Style(buttonTextAttr(buttonGhost, 12))
 							})
 						})
 
@@ -1319,20 +1202,10 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 									createBtnLabel := p.tr("+ 新建分支并继续", "+ Create branch & continue")
 									// Line the button up under the warning copy, not the card edge.
 									myui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 24)).Children(func() {
-										myui.Row().Style(
-											s.Height(pickerDimension(28, 36)), s.Padding(0, 11), s.Radius(rheaRadiusKeycap+2),
-											s.Align(s.Center), s.Justify(s.Center),
-											s.Background(s.LightDark(s.Hex("#ffffff"), s.Hex("#262626"))),
-											s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-											s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-											s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-											s.Cursor(s.CursorPointer), s.NoShrink(true),
-										).Focusable().Role(myui.RoleButton).Label(createBtnLabel).Disabled(g.dialogRunning.Get).OnClick(func() {
+										sizedActionBtn(createBtnLabel, pickerDimension(toolbarControl, 36), false, func() {
 											g.dialogNewBranchInput.Set("")
 											g.dialogNewBranchMode.Set(true)
-										}).Children(func() {
-											myui.Text(createBtnLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
-										})
+										}).Disabled(g.dialogRunning.Get)
 									})
 								} else {
 									myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -1369,7 +1242,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 								g.dialogPRDirty = true
 							}).Style(
 								s.Width(s.Fill), s.Height(pickerDimension(34, 40)), s.Padding(0, 10), s.Radius(rheaRadiusField),
-								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+								s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 								s.FocusWithin(s.BorderColor(colFocusBorder)), s.FontSize(13),
 							).Label(p.tr("PR 标题", "PR title"))
 						})
@@ -1383,7 +1256,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 								g.dialogPRDirty = true
 							}).Style(
 								s.Width(s.Fill), s.Padding(9, 10), s.Radius(rheaRadiusField),
-								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+								s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 								s.FocusWithin(s.BorderColor(colFocusBorder)),
 								s.FontSize(12.5), s.LineHeight(1.45),
 							).Label(p.tr("PR 描述", "PR description"))
@@ -1548,7 +1421,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 					}
 				}
 
-				btnH := pickerDimension(32, 42)
+				btnH := pickerDimension(32, 44)
 				myui.Row().Style(
 					s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
 					s.Padding(12, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline), s.NoShrink(true),

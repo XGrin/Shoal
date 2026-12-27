@@ -461,13 +461,16 @@ func TestGitConflictBannerAndAskAgentPreservesDraft(t *testing.T) {
 	if err := tt.Click("更改"); err != nil {
 		t.Fatalf("open Changes tab: %v", err)
 	}
-	waitForUI(t, tt, 3*time.Second, "conflict banner rendered", func() bool {
-		return tt.HasText("发现 2 个合并冲突 · Shoal 不替你合并") && tt.HasText("让 Agent 解决冲突")
+	waitForUI(t, tt, 3*time.Second, "conflict alert strip rendered", func() bool {
+		return tt.HasText("2 个文件存在冲突") && tt.HasText("Shoal 不替你合并") && tt.HasText("让 Agent 解决冲突") && tt.HasText("冲突文件 (2)")
 	})
 	settleFrames(tt)
-	// Conflicted files are grouped in the conflict banner and must not duplicate in the regular change tree below.
-	if tt.HasExactText("panel_git.go") || tt.HasExactText("repository.go") {
-		t.Fatalf("conflicted files should not duplicate below the conflict banner; texts=%v", tt.Texts())
+	// Conflicted files are grouped in the conflict list and must not duplicate as stageable rows below.
+	if _, dup := tt.AccessNamed("暂存 internal/ui/panel_git.go"); dup {
+		t.Fatalf("conflicted file should not appear as a stageable row below; texts=%v", tt.Texts())
+	}
+	if _, dup := tt.AccessNamed("暂存 internal/engine/repository.go"); dup {
+		t.Fatalf("conflicted file should not appear as a stageable row below; texts=%v", tt.Texts())
 	}
 
 	if err := tt.Click("让 Agent 解决冲突"); err != nil {
@@ -515,8 +518,8 @@ func TestGitPRDialogAndConflictEnglishCopy(t *testing.T) {
 	if err := tt.Click("Changes"); err != nil {
 		t.Fatalf("open Changes tab: %v", err)
 	}
-	waitForUI(t, tt, 3*time.Second, "English conflict banner", func() bool {
-		return tt.HasText("1 merge conflict · Shoal does not merge for you") && tt.HasText("Ask Agent to resolve conflicts")
+	waitForUI(t, tt, 3*time.Second, "English conflict alert strip", func() bool {
+		return tt.HasText("1 merge conflict detected") && tt.HasText("Shoal does not merge for you") && tt.HasText("Ask Agent to resolve conflicts")
 	})
 	settleFrames(tt)
 
