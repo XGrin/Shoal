@@ -23,7 +23,7 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 		wantAct      gitJourneyActionKind
 		wantLabelZH  string
 		wantLabelEN  string
-		wantTitleZH  string
+		wantStrip    bool
 		wantSideKind sidebarJourneyKind
 		wantUseAgent bool
 	}{
@@ -38,7 +38,7 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			wantAct:      journeyActAskAgentConflict,
 			wantLabelZH:  "让 Agent 解决冲突",
 			wantLabelEN:  "Ask Agent to resolve conflicts",
-			wantTitleZH:  "冲突 1",
+			wantStrip:    true,
 			wantSideKind: sideMarkNone,
 			wantUseAgent: true,
 		},
@@ -53,12 +53,12 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			wantAct:      journeyActAskAgentRebase,
 			wantLabelZH:  "让 Agent 变基",
 			wantLabelEN:  "Ask Agent to rebase",
-			wantTitleZH:  "已分叉 ↑2 ↓3",
+			wantStrip:    true,
 			wantSideKind: sideMarkNone,
 			wantUseAgent: true,
 		},
 		{
-			name: "uncommitted beats unpushed and behind",
+			name: "uncommitted beats unpushed and behind without top strip",
 			st: &protocol.RepositoryResult{
 				Branch: "feat/a", Remote: "origin", Upstream: "origin/feat/a",
 				Ahead: 1,
@@ -71,7 +71,7 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			wantAct:      journeyActCommit,
 			wantLabelZH:  "提交 2 个更改",
 			wantLabelEN:  "Commit 2 changes",
-			wantTitleZH:  "未提交 2",
+			wantStrip:    false,
 			wantSideKind: sideMarkNone,
 		},
 		{
@@ -81,25 +81,37 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			},
 			wantState:    journeyToPull,
 			wantAct:      journeyActPull,
-			wantLabelZH:  "从 origin 拉取最新提交",
-			wantLabelEN:  "Pull latest from origin",
-			wantTitleZH:  "↓4 待拉取",
+			wantLabelZH:  "拉取",
+			wantLabelEN:  "Pull",
+			wantStrip:    true,
 			wantSideKind: sideMarkNone,
 		},
 		{
-			name: "ahead of upstream suggests push with count",
+			name: "ahead of upstream suggests push",
 			st: &protocol.RepositoryResult{
 				Branch: "feat/a", Remote: "origin", Upstream: "origin/feat/a", Ahead: 3,
 			},
 			wantState:    journeyUnpushed,
 			wantAct:      journeyActPush,
-			wantLabelZH:  "推送 3 个提交到 origin",
-			wantLabelEN:  "Push 3 commits to origin",
-			wantTitleZH:  "↑3 未推送",
+			wantLabelZH:  "推送",
+			wantLabelEN:  "Push",
+			wantStrip:    true,
 			wantSideKind: sideMarkNone,
 		},
 		{
-			name: "pushed feature branch without PR suggests create PR",
+			name: "unpublished branch suggests publish branch",
+			st: &protocol.RepositoryResult{
+				Branch: "feat/new", Remote: "origin", CanPublish: true,
+			},
+			wantState:    journeyUnpushed,
+			wantAct:      journeyActPush,
+			wantLabelZH:  "发布分支",
+			wantLabelEN:  "Publish branch",
+			wantStrip:    true,
+			wantSideKind: sideMarkNone,
+		},
+		{
+			name: "pushed feature branch without PR suggests create PR without top strip",
 			st: &protocol.RepositoryResult{
 				Branch: "feat/a", DefaultBranch: "main", Remote: "origin", Upstream: "origin/feat/a",
 			},
@@ -108,7 +120,7 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			wantAct:      journeyActCreatePR,
 			wantLabelZH:  "创建 PR",
 			wantLabelEN:  "Create PR",
-			wantTitleZH:  "已推送",
+			wantStrip:    false,
 			wantSideKind: sideMarkNone,
 		},
 		{
@@ -123,9 +135,9 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			probe:        "found",
 			wantState:    journeyPRChecksFailed,
 			wantAct:      journeyActAskAgentFixChecks,
-			wantLabelZH:  "让 Agent 修复失败的检查",
-			wantLabelEN:  "Ask Agent to fix failed checks",
-			wantTitleZH:  "PR 检查失败 1/4",
+			wantLabelZH:  "让 Agent 修复",
+			wantLabelEN:  "Ask Agent to fix",
+			wantStrip:    true,
 			wantSideKind: sideMarkPRFailed,
 			wantUseAgent: true,
 		},
@@ -141,9 +153,9 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			probe:        "found",
 			wantState:    journeyMergeable,
 			wantAct:      journeyActMergeOnGitHub,
-			wantLabelZH:  "在 GitHub 上合并",
+			wantLabelZH:  "在 GitHub 合并",
 			wantLabelEN:  "Merge on GitHub",
-			wantTitleZH:  "可合并",
+			wantStrip:    true,
 			wantSideKind: sideMarkPRMergeable,
 		},
 		{
@@ -159,7 +171,7 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			wantAct:      journeyActSwitchDefault,
 			wantLabelZH:  "切回 main",
 			wantLabelEN:  "Switch to main",
-			wantTitleZH:  "已合并",
+			wantStrip:    true,
 			wantSideKind: sideMarkPRMerged,
 		},
 		{
@@ -171,7 +183,7 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			wantAct:      journeyActNewBranch,
 			wantLabelZH:  "新建分支",
 			wantLabelEN:  "New branch",
-			wantTitleZH:  "分离头指针",
+			wantStrip:    true,
 			wantSideKind: sideMarkNone,
 		},
 		{
@@ -181,7 +193,7 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			},
 			wantState:    journeyNoRemote,
 			wantAct:      journeyActNone,
-			wantTitleZH:  "仅本地",
+			wantStrip:    false,
 			wantSideKind: sideMarkNone,
 		},
 		{
@@ -191,7 +203,17 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			},
 			wantState:    journeySynced,
 			wantAct:      journeyActNone,
-			wantTitleZH:  "已同步",
+			wantStrip:    false,
+			wantSideKind: sideMarkNone,
+		},
+		{
+			name: "main branch with unconfigured upstream never suggests Create PR",
+			st: &protocol.RepositoryResult{
+				Branch: "main", Remote: "origin", Upstream: "", CanPublish: false,
+			},
+			wantState:    journeySynced,
+			wantAct:      journeyActNone,
+			wantStrip:    false,
 			wantSideKind: sideMarkNone,
 		},
 	}
@@ -212,17 +234,14 @@ func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
 			if en.NextAction.Label != tc.wantLabelEN {
 				t.Fatalf("EN NextAction.Label = %q, want %q", en.NextAction.Label, tc.wantLabelEN)
 			}
-			if zh.TitleBadge != tc.wantTitleZH {
-				t.Fatalf("ZH TitleBadge = %q, want %q", zh.TitleBadge, tc.wantTitleZH)
+			if gotStrip := shouldShowContextStrip(zh); gotStrip != tc.wantStrip {
+				t.Fatalf("shouldShowContextStrip = %v, want %v", gotStrip, tc.wantStrip)
 			}
 			if zh.SidebarKind != tc.wantSideKind {
 				t.Fatalf("SidebarKind = %v, want %v", zh.SidebarKind, tc.wantSideKind)
 			}
 			if zh.NextAction.UsesAgent != tc.wantUseAgent {
 				t.Fatalf("UsesAgent = %v, want %v", zh.NextAction.UsesAgent, tc.wantUseAgent)
-			}
-			if len(zh.Steps) != 8 {
-				t.Fatalf("expected 8 journey stages, got %d", len(zh.Steps))
 			}
 		})
 	}
@@ -279,32 +298,44 @@ func TestGitJourneyWideNarrowMobileAndActions(t *testing.T) {
 		t.Fatalf("expected non-PR sync arrows omitted from sidebar, texts=%v", tt.Texts())
 	}
 
-	// Select unpushed worktree -> title bar chip appears -> click chip opens Changes panel.
+	// State 1: Clean synced default branch -> NO title bar Git pill, NO commit form, NO Create PR, slim bottom sync bar.
+	syncedKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-synced"}
+	selectSessionAndWait(t, tt, a, syncedKey, false)
+	a.inspectorOpen.Set(true)
+	a.panelSessionFor("sess|" + syncedKey.HostID + "|" + syncedKey.SessionID).openChangesTab(LangZH)
+	settlePanelAnim(tt)
+	waitForUI(t, tt, 3*time.Second, "clean synced empty state and bottom sync bar", func() bool {
+		return tt.HasText("没有未提交的更改") && tt.HasText("与 origin/main 已同步")
+	})
+	if tt.HasExactText("已同步") || tt.HasExactText("待发布") || tt.HasExactText("创建 PR") || tt.HasExactText("推送并创建 PR") {
+		t.Fatalf("unexpected title pill or Create PR on clean main branch, texts=%v", tt.Texts())
+	}
+	if _, hasCommitInput := tt.AccessNamed("提交信息"); hasCommitInput {
+		t.Fatal("commit input should be collapsed on clean synced working tree")
+	}
+
+	// State 3: Ahead unpushed feature branch -> NO title bar pill, top strip Push + empty state Push & Create PR.
 	unpushedKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-journey-unpushed"}
 	selectSessionAndWait(t, tt, a, unpushedKey, false)
-	waitForUI(t, tt, 3*time.Second, "title bar unpushed chip", func() bool {
-		return tt.HasText("↑3 未推送")
+	a.panelSessionFor("sess|" + unpushedKey.HostID + "|" + unpushedKey.SessionID).openChangesTab(LangZH)
+	settlePanelAnim(tt)
+	waitForUI(t, tt, 3*time.Second, "ahead strip and push button", func() bool {
+		_, pushBtn := tt.AccessNamed("推送")
+		_, prBtn := tt.AccessNamed("推送并创建 PR")
+		return tt.HasText("3 个提交待推送") && pushBtn && prBtn
 	})
-	if err := tt.Click("↑3 未推送"); err != nil {
-		t.Fatalf("click title bar journey chip: %v", err)
+	if tt.HasExactText("↑3 未推送") {
+		t.Fatalf("title bar Git journey pill should be removed, texts=%v", tt.Texts())
 	}
-	settlePanelAnim(tt)
-
-	// Expand panel to wide mode -> full 8-stage horizontal chain + Push CTA.
-	a.inspectorExpanded.Set(true)
-	settlePanelAnim(tt)
-	waitForUI(t, tt, 3*time.Second, "wide journey chain and push button", func() bool {
-		_, pushBtn := tt.AccessNamed("推送 3 个提交到 origin")
-		return tt.HasText("未推送 3") && pushBtn
-	})
-	if err := tt.Click("推送 3 个提交到 origin"); err != nil {
+	if err := tt.Click("推送"); err != nil {
 		t.Fatalf("click push CTA: %v", err)
 	}
 	waitForUI(t, tt, 3*time.Second, "push completes and transitions to create PR", func() bool {
-		return tt.HasText("创建 PR")
+		_, prBtn := tt.AccessNamed("创建 PR")
+		return prBtn && !tt.HasText("3 个提交待推送")
 	})
 
-	// Switch to narrow panel (380 DIP) + Dark theme on PR-failed worktree.
+	// State 4: Dark theme narrow panel on PR-failed worktree -> danger alert strip + Ask Agent CTA.
 	a.inspectorExpanded.Set(false)
 	a.themeMode.Set(ThemeDark)
 	settlePanelAnim(tt)
@@ -312,26 +343,14 @@ func TestGitJourneyWideNarrowMobileAndActions(t *testing.T) {
 	selectSessionAndWait(t, tt, a, prFailKey, false)
 	a.panelSessionFor("sess|" + prFailKey.HostID + "|" + prFailKey.SessionID).openChangesTab(LangZH)
 	settleFrames(tt)
-	waitForUI(t, tt, 3*time.Second, "narrow PR failed card", func() bool {
-		_, fixBtn := tt.AccessNamed("让 Agent 修复失败的检查")
-		return tt.HasText("PR #118 · 1 项失败") && tt.HasText("ci/lint 失败") && fixBtn
+	waitForUI(t, tt, 3*time.Second, "narrow PR failed alert strip", func() bool {
+		_, fixBtn := tt.AccessNamed("让 Agent 修复")
+		return tt.HasText("PR #118 检查失败") && tt.HasText("ci/lint") && fixBtn
 	})
 
-	// Narrow full-chain popover trigger opens all 8 stages.
-	if err := tt.Click("查看完整 Git 旅程"); err != nil {
-		t.Fatalf("open narrow journey popover: %v", err)
-	}
-	waitForUI(t, tt, 2*time.Second, "narrow popover full chain", func() bool {
-		return tt.HasText("从更改到合并") && tt.HasText("可合并") && tt.HasText("已合并")
-	})
-	if err := tt.Click("查看完整 Git 旅程"); err != nil {
-		t.Fatalf("close narrow journey popover: %v", err)
-	}
-	settleFrames(tt)
-
-	// Clicking "让 Agent 修复失败的检查" dispatches a prompt with PreserveDraft=true.
+	// Clicking "让 Agent 修复" dispatches a prompt with PreserveDraft=true.
 	a.draft.Set("unsent note")
-	if err := tt.Click("让 Agent 修复失败的检查"); err != nil {
+	if err := tt.Click("让 Agent 修复"); err != nil {
 		t.Fatalf("click ask Agent fix checks: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "fix checks prompt sent", func() bool {
@@ -349,7 +368,7 @@ func TestGitJourneyWideNarrowMobileAndActions(t *testing.T) {
 		t.Fatalf("expected user draft preserved, got %q", gotDraft)
 	}
 
-	// Merged PR worktree offers "切回 main" and executes switch action.
+	// Merged PR worktree offers "切回 main" in context strip and executes switch action.
 	mergedKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-merged"}
 	selectSessionAndWait(t, tt, a, mergedKey, false)
 	a.panelSessionFor("sess|" + mergedKey.HostID + "|" + mergedKey.SessionID).openChangesTab(LangZH)
@@ -367,7 +386,7 @@ func TestGitJourneyWideNarrowMobileAndActions(t *testing.T) {
 		return slices.Contains(rc.repoActions, "switch:main")
 	})
 
-	// Mobile sheet viewport renders touch-friendly diverged card and 44 DIP rebase CTA.
+	// Mobile sheet viewport renders touch-friendly diverged strip and >=44 DIP rebase CTA.
 	tt.Resize(390, 844)
 	settleFrames(tt)
 	divergedKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-diverged"}
@@ -375,12 +394,12 @@ func TestGitJourneyWideNarrowMobileAndActions(t *testing.T) {
 	a.panelSessionFor("sess|" + divergedKey.HostID + "|" + divergedKey.SessionID).openChangesTab(LangZH)
 	a.mobileInspector.Set(true)
 	settlePanelAnim(tt)
-	waitForUI(t, tt, 3*time.Second, "mobile diverged journey card", func() bool {
+	waitForUI(t, tt, 3*time.Second, "mobile diverged alert strip", func() bool {
 		_, rebaseBtn := tt.AccessNamed("让 Agent 变基")
-		return tt.HasText("已分叉：2 待推 · 3 待拉") && rebaseBtn
+		return tt.HasText("分支已分叉（↑2 ↓3）") && rebaseBtn
 	})
 	rebaseRect, ok := tt.Find("让 Agent 变基")
-	if !ok || rebaseRect.H < 40 {
+	if !ok || rebaseRect.H < 44 {
 		t.Fatalf("expected touch-sized >=44 DIP rebase CTA on mobile, got rect=%+v ok=%v", rebaseRect, ok)
 	}
 
@@ -406,7 +425,7 @@ func TestGitJourneyAutoFetchAndAgentRunningDisabled(t *testing.T) {
 	a.panelSessionFor("sess|" + conflictKey.HostID + "|" + conflictKey.SessionID).openChangesTab(LangZH)
 	settlePanelAnim(tt)
 
-	waitForUI(t, tt, 3*time.Second, "conflict journey CTA", func() bool {
+	waitForUI(t, tt, 3*time.Second, "conflict alert strip CTA", func() bool {
 		_, ok := tt.AccessNamed("让 Agent 解决冲突")
 		return ok
 	})
@@ -448,8 +467,9 @@ func TestGitJourneyDegradesCleanlyWithoutFeature(t *testing.T) {
 	if err := tt.Click("更改"); err != nil {
 		t.Fatalf("open Changes tab: %v", err)
 	}
-	waitForUI(t, tt, 3*time.Second, "local journey bar without feature", func() bool {
-		return tt.HasText("提交 1 个更改") || tt.HasText("未提交 1")
+	waitForUI(t, tt, 3*time.Second, "changes panel loaded without journey feature", func() bool {
+		_, ok := tt.AccessNamed("提交信息")
+		return ok && tt.HasText("更改 (1)")
 	})
 	pt.mu.Lock()
 	for _, req := range pt.repoReqs {
