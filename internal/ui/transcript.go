@@ -39,7 +39,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						).Children(func() {
 							myui.Row().Style(
 								s.Width(44), s.Height(44), s.Radius(rheaRadiusField), s.Align(s.Center), s.Justify(s.Center),
-								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+								s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 							).Children(func() {
 								glyph(icServer, 20, colTextSecondary)
 							})
@@ -48,7 +48,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 							)
 							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 								if _, canManageRemote := a.client.(client.RemoteHostManager); canManageRemote {
-									hostActionBtn(cp.AddRemoteHost, true, func() {
+									hostActionBtn(cp.AddRemoteHost, false, func() {
 										a.clearPairingErr()
 										a.showManualPin.Set(false)
 										a.remoteAddFormOpen.Set(true)
@@ -60,7 +60,10 @@ func (a *App) transcriptPane(mode layoutMode) {
 										if a.localEngineBusy.Get() {
 											lbl = cp.Connecting
 										}
-										hostActionBtn(lbl, false, a.startLocalEngineNow)
+										btn, _ := buttonBase(buttonGhost, lbl, 28, a.startLocalEngineNow)
+										btn.Style(s.Padding(0, 12)).Children(func() {
+											myui.Text(lbl).Style(buttonTextAttr(buttonGhost, 12))
+										})
 									})
 								}
 							})
@@ -76,7 +79,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						).Children(func() {
 							myui.Row().Style(
 								s.Width(44), s.Height(44), s.Radius(rheaRadiusField), s.Align(s.Center), s.Justify(s.Center),
-								s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+								s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 							).Children(func() {
 								glyph(icFolder, 20, colTextSecondary)
 							})
@@ -93,28 +96,21 @@ func (a *App) transcriptPane(mode layoutMode) {
 									s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 									s.Gap(8), s.Wrap(true), s.Margin(4, 0, 0, 0),
 								).Children(func() {
-									addBtn := myui.Row().Style(
-										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-										s.Padding(7, 14), s.Radius(rheaRadiusControl),
-										s.Background(colPrimaryBg), s.BorderWidth(1), s.BorderColor(colPrimaryBg),
-										s.Hover(s.Background(colPrimaryHover)), s.Pressed(s.Opacity(0.85)), s.Cursor(s.CursorPointer),
-									).Focusable().Role(myui.RoleButton).Label(cp.AddProject).
-										OnClick(func() { a.openProjectPicker(h.ID, true, mode == layoutMobile) })
-									addBtn.Children(func() {
-										glyph(icFolderPlus, 13.5, colPrimaryInk)
-										myui.Text(cp.AddProject).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk))
+									btnH := pickerDimension(32, mobileTouchTarget)
+									addBtn, _ := buttonBase(buttonSecondary, cp.AddProject, btnH, func() {
+										a.openProjectPicker(h.ID, true, mode == layoutMobile)
+									})
+									addBtn.Style(s.Gap(6), s.Padding(0, 14)).Children(func() {
+										glyph(icFolderPlus, 13.5, colTextSecondary)
+										myui.Text(cp.AddProject).Style(buttonTextAttr(buttonSecondary, 13))
 									})
 
-									quickBtn := myui.Row().Style(
-										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
-										s.Padding(7, 14), s.Radius(rheaRadiusControl),
-										s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-										s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-									).Focusable().Role(myui.RoleButton).Label(cp.StartChatWithoutProject).
-										OnClick(func() { a.draftWithoutProject(h.ID, mode == layoutMobile) })
-									quickBtn.Children(func() {
+									quickBtn, _ := buttonBase(buttonGhost, cp.StartChatWithoutProject, btnH, func() {
+										a.draftWithoutProject(h.ID, mode == layoutMobile)
+									})
+									quickBtn.Style(s.Gap(6), s.Padding(0, 12)).Children(func() {
 										glyph(icChat, 13.5, colTextSecondary)
-										myui.Text(cp.StartChatWithoutProject).Style(s.FontSize(13), s.FontWeight(s.Medium))
+										myui.Text(cp.StartChatWithoutProject).Style(buttonTextAttr(buttonGhost, 13))
 									})
 								})
 								if !readyAgent {
@@ -667,10 +663,10 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					btn := myui.ButtonBase().Style(
 						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
 						s.Height(28), s.Padding(0, 12), s.Radius(14),
-						s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colHairline),
-						s.Shadow(colComposerLift), s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(colSurfaceRaised), s.BorderColor(colHairlineFirm)),
-						s.Pressed(s.Background(colBarPressed)),
+						s.Background(colSecondaryBtnBg), s.BorderWidth(1), s.BorderColor(colSecondaryBtnBorder),
+						s.Shadow(colSecondaryBtnShadow), s.Cursor(s.CursorPointer), colorMotion(),
+						s.Hover(s.Background(colSecondaryBtnHover)),
+						s.Pressed(s.Background(colSecondaryBtnPressed)),
 					).Label(func() string { return a.str().LoadEarlier }).Disabled(a.loadingEarlier.Get).OnClick(a.loadEarlierItems)
 					btn.Children(func() {
 						myui.Show(a.loadingEarlier.Get, func() {
@@ -1404,7 +1400,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 	command := func() string { return r.tool.Get().Command }
 	myui.Column().Style(s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)), s.Radius(rheaRadiusField), s.Overflow(s.Clip), chatMotion,
 		s.When(func() bool { return r.expanded.Get() && toolHasDetails(r.tool.Get()) },
-			s.Background(colSurfaceSubtle), s.BorderColor(colHairline)),
+			s.Background(colCanvasSubtle), s.BorderColor(colHairline)),
 	).Children(func() {
 		myui.DynamicOn(func() bool {
 			return toolHasDetails(r.tool.Get())
@@ -1425,7 +1421,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
 					s.Width(s.Fill), s.Height(26), s.Padding(0, 7), s.Radius(rheaRadiusControl), chatMotion,
 					s.When(func() bool { return r.expanded.Get() && hasDetails },
-						s.Background(colComposerBg), s.Radius(0)),
+						s.Background(colCanvasBg), s.Radius(0)),
 				).Children(func() {
 				myui.Dynamic(func() {
 					tc := r.tool.Get()
@@ -1732,27 +1728,27 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 			label := cp.AwaitingDecision
 			switch dec {
 			case client.ApprovalApproved:
-				fg, bg, border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.25)
+				fg, bg, border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.22)
 				ic = icCheck
 				label = "→ " + cp.Approved
 			case client.ApprovalDenied:
-				fg, bg, border = s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.25)
+				fg, bg, border = s.Palette.Danger, colDangerWash, colDangerBorder
 				ic = icClose
 				label = "→ " + cp.Denied
 			case client.ApprovalExpired:
-				fg, bg, border = s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.25)
+				fg, bg, border = s.Palette.Danger, colDangerWash, colDangerBorder
 				ic = icAlert
 				label = "→ " + cp.Expired
 			default:
 				switch ap.Risk {
 				case client.RiskSafe:
-					fg, bg, border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.25)
+					fg, bg, border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.22)
 					ic = icShieldCheck
 				case client.RiskDestructive, client.RiskHigh:
-					fg, bg, border = s.Palette.Danger, colDangerWash, s.Palette.Danger.Alpha(0.25)
+					fg, bg, border = s.Palette.Danger, colDangerWash, colDangerBorder
 					ic = icAlert
 				default:
-					fg, bg, border = s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.28)
+					fg, bg, border = s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.22)
 				}
 			}
 			rheaPillBadge(label, ic, fg, bg, border)
@@ -1764,7 +1760,7 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 
 	myui.Column().Style(
 		s.Width(s.Fill), s.Margin(4, 0), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-		s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+		s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 	).Children(func() {
 		headerRow := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
@@ -1959,7 +1955,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 						}).
 						OnClick(copyMessage).
 						Style(
-							s.Width(24), s.Height(24), s.Radius(rheaRadiusKeycap+2),
+							s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(s.Transparent),
 							s.Hover(s.Background(colRowHover)),
@@ -1990,7 +1986,7 @@ func (a *App) renderMessageActionStrip(r *transcriptRow, alignEnd bool, hovered 
 							Tooltip(func() string { return sideForkSession[a.lang.Get()] }).
 							OnClick(func() { a.forkSession(a.activeSess.Peek(), a.isMobileViewportPeek()) }).
 							Style(
-								s.Width(24), s.Height(24), s.Radius(rheaRadiusKeycap+2),
+								s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
 								s.Align(s.Center), s.Justify(s.Center),
 								s.Background(s.Transparent),
 								s.Hover(s.Background(colRowHover)),

@@ -237,27 +237,3 @@ func kvRow(label, value string, divider bool) {
 		myui.Text(value).Selectable().Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary), s.TextAlign(s.End), s.MinWidth(0), s.Grow(1))
 	})
 }
-
-func quietActionPill(label string, active bool, onClick func()) myui.Element {
-	bg := colSurfaceSubtle
-	ink := s.Palette.Text
-	edge := colHairlineFirm
-	hover := colRowHover
-	pressed := s.Pressed(s.Background(colBarPressed))
-	if active {
-		bg = colPrimaryBg
-		ink = colPrimaryInk
-		edge = colPrimaryBg
-		hover = colPrimaryHover
-		pressed = s.Pressed(s.Opacity(0.8))
-	}
-	el := myui.Row().Style(
-		s.Padding(5, 11), s.Radius(rheaRadiusControl),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(edge),
-		s.Hover(s.Background(hover)), pressed, s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
-	el.Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ink))
-	})
-	return el
-}

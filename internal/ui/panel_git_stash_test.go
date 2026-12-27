@@ -245,8 +245,9 @@ func TestGitPanelStashPopoverAndLifecycle(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 
-	waitForUI(t, tt, 3*time.Second, "Stash button with count 2 rendered", func() bool {
-		return tt.HasExactText("Stash") && tt.HasExactText("2")
+	waitForUI(t, tt, 3*time.Second, "Stash ghost icon button with count 2 rendered", func() bool {
+		_, ok := tt.AccessNamed("管理 Stash")
+		return ok && tt.HasExactText("2") && !tt.HasExactText("Stash")
 	})
 
 	// Open Stash popover.
@@ -420,8 +421,8 @@ func TestGitPanelAICommitDraftFillCancelFailureAndCreatePRPill(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 
-	waitForUI(t, tt, 3*time.Second, "dock AI Draft and Create PR pill ready", func() bool {
-		return tt.HasExactText("AI 生成") && tt.HasExactText("创建 PR")
+	waitForUI(t, tt, 3*time.Second, "dock AI Draft and single Primary Commit button ready", func() bool {
+		return tt.HasExactText("AI 生成") && tt.HasExactText("提交 2 个文件") && !tt.HasExactText("创建 PR")
 	})
 
 	// 1. Click AI 生成 -> fills commit input.
@@ -480,9 +481,16 @@ func TestGitPanelAICommitDraftFillCancelFailureAndCreatePRPill(t *testing.T) {
 	}
 	settleFrames(tt)
 
-	// 4. Bottom dock "创建 PR" pill opens PR dialog and submits pr.create with SessionID for Engine-side linking.
-	if err := tt.Click("创建 PR"); err != nil {
-		t.Fatalf("click 创建 PR: %v", err)
+	// 4. Open PR dialog via the Commit options dropdown (single Primary split button, no duplicate dock pill)
+	// and submit pr.create with SessionID for Engine-side linking.
+	if err := tt.Click("提交选项"); err != nil {
+		t.Fatalf("click 提交选项: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "commit menu PR action visible", func() bool {
+		return tt.HasExactText("提交、推送并创建 PR")
+	})
+	if err := tt.Click("提交、推送并创建 PR"); err != nil {
+		t.Fatalf("click 提交、推送并创建 PR: %v", err)
 	}
 	waitForUI(t, tt, 3*time.Second, "PR dialog opened with AI draft", func() bool {
 		return g.commitDialogOpen.Peek() && tt.HasText("AI 已起草")
@@ -535,7 +543,8 @@ func TestGitPanelStashAndPRVisualScreenshots(t *testing.T) {
 		tt := newUITester(t, a.View, 1360, 860)
 		settleFrames(tt)
 		waitForUI(t, tt, 3*time.Second, "changes panel loaded", func() bool {
-			return tt.HasExactText("Stash") && tt.HasExactText("AI 生成")
+			_, hasStash := tt.AccessNamed("管理 Stash")
+			return hasStash && tt.HasExactText("AI 生成")
 		})
 		settleFrames(tt)
 
@@ -557,11 +566,17 @@ func TestGitPanelStashAndPRVisualScreenshots(t *testing.T) {
 		}
 		_ = f1.Close()
 
-		// Screenshot 2: Close Stash popover and open Create PR dialog
+		// Screenshot 2: Close Stash popover and open Create PR dialog via Commit options menu
 		g.stashMenuOpen.Set(false)
 		settleFrames(tt)
-		if err := tt.Click("创建 PR"); err != nil {
-			t.Fatalf("click 创建 PR (%s): %v", tc.name, err)
+		if err := tt.Click("提交选项"); err != nil {
+			t.Fatalf("click 提交选项 (%s): %v", tc.name, err)
+		}
+		waitForUI(t, tt, 2*time.Second, "commit options menu visible", func() bool {
+			return tt.HasExactText("提交、推送并创建 PR")
+		})
+		if err := tt.Click("提交、推送并创建 PR"); err != nil {
+			t.Fatalf("click 提交、推送并创建 PR (%s): %v", tc.name, err)
 		}
 		waitForUI(t, tt, 3*time.Second, "PR dialog visible", func() bool {
 			return g.commitDialogOpen.Peek() && tt.HasText("AI 已起草")

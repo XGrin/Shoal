@@ -93,7 +93,7 @@ func (a *App) fetchSessionPRStatus(
 	}()
 }
 
-// watchGitJourneySync keeps the active session's title-bar Git journey chip
+// watchGitJourneySync keeps the active session's Git status and PR summary
 // populated without duplicating panel home's summary probe, and performs a
 // read-only background `git fetch` every 5 minutes while visible and idle.
 func (a *App) watchGitJourneySync() {
@@ -176,7 +176,7 @@ func (a *App) watchGitJourneySync() {
 			}()
 		}
 
-		// Populate the title-bar chip once per session, sharing branchLoading/branchFetched
+		// Populate the session Git status once per session, sharing branchLoading/branchFetched
 		// with panel home's probeRepoSummary so only one status call is ever issued.
 		if !st.branchFetched && !st.branchLoading {
 			refreshSummary(false, false)

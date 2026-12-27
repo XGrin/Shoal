@@ -20,29 +20,43 @@ func (a *App) View() {
 		}
 	}
 
-	c.SetThemes(a.light, a.dark)
 	c.SetTooltipStyle(tooltipMotion())
 	a.setupToastViewport()
 
 	myui.Effect(func() {
 		mode := a.themeMode.Get()
+		prefs := c.Preferences()
+		// TextScale is composed into Context.SetZoom below so fixed-height controls
+		// and Markdown scale uniformly without double-scaling Theme.FontSize.
+		prefs.TextScale = 1
+		// Keep Shoal's Rhea Neutral monochrome accent rather than adopting OS accent colors.
+		prefs.Accent = s.Color{}
+		light := a.light.WithPreferences(prefs)
+		dark := a.dark.WithPreferences(prefs)
+		c.SetThemes(light, dark)
 		if a.onThemeChange != nil {
 			a.onThemeChange(mode)
 		}
 		switch mode {
 		case ThemeLight:
-			c.SetTheme(a.light)
+			c.SetTheme(light)
 		case ThemeDark:
-			c.SetTheme(a.dark)
+			c.SetTheme(dark)
 		default:
 			c.SetTheme(nil)
 		}
 	})
 	myui.Effect(func() {
 		p := a.appPrefs.Get()
-		if p.Zoom > 0 && c.Zoom() != p.Zoom {
-			c.SetZoom(p.Zoom)
+		userZoom := p.Zoom
+		if userZoom <= 0 {
+			userZoom = 1
 		}
+		textScale := c.Preferences().TextScale
+		if textScale <= 0 {
+			textScale = 1
+		}
+		c.SetZoom(userZoom * textScale)
 		if p.ReduceMotion == "always" {
 			c.SetMotion(myui.MotionReduced)
 		} else {
@@ -448,7 +462,6 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 					})
 				}
 				a.githubTitleLinks(sess, mode)
-				a.gitJourneyTitlePill(sess, mode)
 			})
 		})
 
@@ -892,8 +905,8 @@ func (a *App) tabletLayout() {
 	})
 }
 
-// framedSurface wraps a major workbench pane in Rhea's soft 16px inset card
-// with a subtle 1px ring and elevation shadow over the outer neutral shell.
+// framedSurface wraps a major workbench pane in a crisp 14px inset card
+// with a subtle 1px hairline ring and elevation shadow over the outer shell.
 func (a *App) framedSurface(content func()) {
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Radius(rheaRadiusPane), s.Overflow(s.Clip),
@@ -905,8 +918,8 @@ func (a *App) framedSurface(content func()) {
 
 func (a *App) mobileBackButton() {
 	mobileIconBtn(icChevLeft, func() string { return a.str().Back }, func() { a.router.Back() }).Style(
-		s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colControlBorder),
-		s.Shadow(colTabShadow),
+		s.Background(colSecondaryBtnBg), s.BorderWidth(1), s.BorderColor(colSecondaryBtnBorder),
+		s.Shadow(colSecondaryBtnShadow),
 	)
 }
 

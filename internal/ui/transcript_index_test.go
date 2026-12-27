@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -786,65 +787,69 @@ func TestHiddenAppendDoesNotInvalidateListAndAllocatesConstant(t *testing.T) {
 	}
 
 	// 4. Verify streaming 2000-row session allocates constant bytes/allocs independent of history size.
+	// Use a fixed iteration count rather than testing.Benchmark: appending to the same live activity
+	// group clones g.members on each step (O(i) per op), so differing b.N values chosen by wall-clock
+	// calibration under CI load would otherwise scale B/op independently of historyCount.
 	measureStreamBytes := func(historyCount int) int64 {
-		res := testing.Benchmark(func(b *testing.B) {
-			a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangEN})
-			k := a.activeKey.Peek()
-			hist := make([]*transcriptRow, 0, historyCount+32)
-			byID := make(map[string]*transcriptRow, historyCount+32)
-			for i := range historyCount {
-				kind := client.ItemUserMessage
-				if i%2 == 1 {
-					kind = client.ItemAssistantMessage
-				}
-				r := newTranscriptRow(client.Item{
-					ID:        fmt.Sprintf("h-%d", i),
-					TurnID:    fmt.Sprintf("turn-%d", i/2),
-					Kind:      kind,
-					Markdown:  "history",
-					CreatedAt: now,
-				})
-				hist = append(hist, r)
-				byID[r.id] = r
+		const streamOps = 64
+		a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangEN})
+		k := a.activeKey.Peek()
+		hist := make([]*transcriptRow, 0, historyCount+streamOps+32)
+		byID := make(map[string]*transcriptRow, historyCount+streamOps+32)
+		for i := range historyCount {
+			kind := client.ItemUserMessage
+			if i%2 == 1 {
+				kind = client.ItemAssistantMessage
 			}
-			a.rowByID = byID
-			a.setTranscriptRows(hist)
-			s := a.activeSess.Peek()
-			s.State = client.SessionRunning
-			s.ActiveTurnID = "live-turn"
-			a.setActiveSession(s)
-			// Warm cache and output buffers.
+			r := newTranscriptRow(client.Item{
+				ID:        fmt.Sprintf("h-%d", i),
+				TurnID:    fmt.Sprintf("turn-%d", i/2),
+				Kind:      kind,
+				Markdown:  "history",
+				CreatedAt: now,
+			})
+			hist = append(hist, r)
+			byID[r.id] = r
+		}
+		a.rowByID = byID
+		a.setTranscriptRows(hist)
+		s := a.activeSess.Peek()
+		s.State = client.SessionRunning
+		s.ActiveTurnID = "live-turn"
+		a.setActiveSession(s)
+		// Warm cache and output buffers.
+		_ = myui.Untrack(a.displayRows)
+		for w := range 3 {
+			a.appendTranscriptRow(newTranscriptRow(client.Item{
+				ID: fmt.Sprintf("warm-%d", w), TurnID: "live-turn", Kind: client.ItemThinking, Markdown: "warm", CreatedAt: now,
+			}))
 			_ = myui.Untrack(a.displayRows)
-			for w := range 3 {
-				a.appendTranscriptRow(newTranscriptRow(client.Item{
-					ID: fmt.Sprintf("warm-%d", w), TurnID: "live-turn", Kind: client.ItemThinking, Markdown: "warm", CreatedAt: now,
-				}))
-				_ = myui.Untrack(a.displayRows)
-			}
+		}
 
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := range b.N {
-				it := client.Item{
-					ID:        fmt.Sprintf("stream-%d", i),
-					SessionID: k.SessionID,
-					TurnID:    "live-turn",
-					Kind:      client.ItemThinking,
-					Markdown:  "thinking",
-					Streaming: true,
-					CreatedAt: now,
-				}
-				a.applyEvent(client.Event{
-					Kind:      client.EventItemAdded,
-					HostID:    k.HostID,
-					SessionID: k.SessionID,
-					Seq:       a.activeSeq + 1,
-					Item:      &it,
-				})
-				_ = myui.Untrack(a.displayRows)
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for i := range streamOps {
+			it := client.Item{
+				ID:        fmt.Sprintf("stream-%d", i),
+				SessionID: k.SessionID,
+				TurnID:    "live-turn",
+				Kind:      client.ItemThinking,
+				Markdown:  "thinking",
+				Streaming: true,
+				CreatedAt: now,
 			}
-		})
-		return res.AllocedBytesPerOp()
+			a.applyEvent(client.Event{
+				Kind:      client.EventItemAdded,
+				HostID:    k.HostID,
+				SessionID: k.SessionID,
+				Seq:       a.activeSeq + 1,
+				Item:      &it,
+			})
+			_ = myui.Untrack(a.displayRows)
+		}
+		runtime.ReadMemStats(&after)
+		return int64(after.TotalAlloc-before.TotalAlloc) / streamOps
 	}
 
 	smallBytes := measureStreamBytes(100)

@@ -204,31 +204,8 @@ type gitErrorCardActions struct {
 	onClose            func()
 }
 
-func gitErrorActionBtn(label string, primary bool, busy func() bool, onClick func()) myui.Element {
-	bg := s.LightDark(s.Hex("#ffffff"), s.Hex("#262626"))
-	fg := s.Palette.Text
-	edge := colHairlineFirm
-	hover := colRowHover
-	pressed := s.Pressed(s.Background(colBarPressed))
-	if primary {
-		bg = colPrimaryBg
-		fg = colPrimaryInk
-		edge = colPrimaryBg
-		hover = colPrimaryHover
-		pressed = s.Pressed(s.Opacity(0.82))
-	}
-	el := myui.Row().Style(
-		s.Height(pickerDimension(26, 34)), s.Padding(0, 10), s.Radius(rheaRadiusKeycap+2),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Background(bg), s.BorderWidth(1), s.BorderColor(edge),
-		s.Hover(s.Background(hover)), pressed,
-		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
-	).Focusable().Role(myui.RoleButton).Label(label).Disabled(busy).OnClick(onClick)
-	el.Children(func() {
-		myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
-	})
-	return el
+func gitErrorActionBtn(label string, busy func() bool, onClick func()) myui.Element {
+	return sizedActionBtn(label, pickerDimension(26, 36), false, onClick).Disabled(busy)
 }
 
 func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDetails *myui.Signal[bool], act gitErrorCardActions) {
@@ -242,7 +219,7 @@ func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDe
 		s.Width(s.Fill), s.Padding(11, 12), s.Gap(9),
 		s.Radius(rheaRadiusField),
 		s.Background(colDangerWash),
-		s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.26)),
+		s.BorderWidth(1), s.BorderColor(colDangerBorder),
 	).Children(func() {
 		myui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
 			myui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
@@ -255,7 +232,7 @@ func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDe
 				}
 			})
 			if act.onClose != nil {
-				iconBtn(icClose, tr("关闭", "Close"), act.onClose).Style(s.Width(22), s.Height(22), s.Radius(rheaRadiusKeycap))
+				iconBtn(icClose, tr("关闭", "Close"), act.onClose).Style(s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(rheaRadiusKeycap))
 			}
 		})
 
@@ -263,22 +240,22 @@ func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDe
 			switch fe.kind {
 			case gitErrRejected:
 				if act.onPullThenPush != nil {
-					gitErrorActionBtn(tr("先拉取，再推送", "Pull then push"), true, busy, act.onPullThenPush)
+					gitErrorActionBtn(tr("先拉取，再推送", "Pull then push"), busy, act.onPullThenPush)
 				}
 			case gitErrDiverged:
 				if act.onAskAgent != nil {
-					gitErrorActionBtn(tr("让 Agent 解决", "Ask Agent to help"), true, busy, act.onAskAgent)
+					gitErrorActionBtn(tr("让 Agent 解决", "Ask Agent to help"), busy, act.onAskAgent)
 				}
 			case gitErrLocalOverwrite:
 				if act.onStashAndContinue != nil {
-					gitErrorActionBtn(tr("一键 Stash 并继续", "Stash & continue"), true, busy, act.onStashAndContinue)
+					gitErrorActionBtn(tr("一键 Stash 并继续", "Stash & continue"), busy, act.onStashAndContinue)
 				}
 				if act.onOpenCommitModal != nil {
-					gitErrorActionBtn(tr("先提交更改", "Commit changes"), act.onStashAndContinue == nil, busy, act.onOpenCommitModal)
+					gitErrorActionBtn(tr("先提交更改", "Commit changes"), busy, act.onOpenCommitModal)
 				}
 			}
 			if act.onRetry != nil {
-				gitErrorActionBtn(tr("重试", "Retry"), false, busy, act.onRetry)
+				gitErrorActionBtn(tr("重试", "Retry"), busy, act.onRetry)
 			}
 			if fe.raw != "" && showDetails != nil {
 				detailLabel := func() string {
@@ -287,14 +264,11 @@ func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDe
 					}
 					return tr("查看详情", "Show details")
 				}
-				myui.Row().Style(
-					s.Height(pickerDimension(26, 34)), s.Padding(0, 8), s.Gap(4), s.Align(s.Center), s.Radius(rheaRadiusKeycap+2),
-					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(detailLabel).OnClick(func() {
+				detailBtn, _ := buttonBase(buttonGhost, detailLabel, pickerDimension(26, 36), func() {
 					showDetails.Update(func(v bool) bool { return !v })
-				}).Children(func() {
-					myui.Text(detailLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+				})
+				detailBtn.Style(s.Padding(0, 8), s.Gap(4)).Children(func() {
+					myui.Text(detailLabel).Style(buttonTextAttr(buttonGhost, 12))
 					foldChevron(showDetails.Get, 10, colTextTertiary)
 				})
 			}
@@ -303,7 +277,7 @@ func renderGitErrorCard(fe gitFriendlyError, lang Lang, busy func() bool, showDe
 		if fe.raw != "" && showDetails != nil {
 			myui.Show(showDetails.Get, func() {
 				myui.Column().Style(
-					s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusKeycap+2),
+					s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusControl),
 					s.Background(colCanvasBg),
 					s.BorderWidth(1), s.BorderColor(colHairline),
 					collapseRevealMotion(),

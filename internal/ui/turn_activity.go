@@ -255,7 +255,7 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 		toggleOpen := a.revealToggle(open, &listH)
 		myui.Column().Style(
 			s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-			s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+			s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 		).Children(func() {
 			headerRow := myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Height(36),
@@ -279,18 +279,12 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 						}
 						return "Commit & PR"
 					}
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-						s.Height(24), s.Padding(0, 9), s.Radius(rheaRadiusKeycap+2), s.NoShrink(true),
-						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
-						s.Shadow(colTabShadow),
-						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-						s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(prLabel).OnClick(func() {
+					prBtn, _ := buttonBase(buttonSecondary, prLabel, compactControl, func() {
 						a.openCommitPRFromTurnEdits(edits.Peek())
-					}).Children(func() {
+					})
+					prBtn.Style(s.Gap(5), s.Padding(0, 9)).Children(func() {
 						glyph(icPull, 12, colTextSecondary)
-						myui.Text(prLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
+						myui.Text(prLabel).Style(buttonTextAttr(buttonSecondary, 11.5))
 					})
 				})
 				myui.Row().Style(s.Padding(0, 0, 0, 2), s.Align(s.Center), s.NoShrink(true)).Children(func() {

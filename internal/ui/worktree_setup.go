@@ -86,14 +86,14 @@ func worktreeSetupCopyText(st *protocol.WorktreeSetup) string {
 }
 
 func worktreeSetupActionBtn(label string, height float32, primary, spinning bool, onClick func()) myui.Element {
-	b, fg := actionButtonBase(label, height, primary, onClick)
+	b, tier := actionButtonBase(label, height, primary, onClick)
 	var leading func()
 	if spinning {
 		leading = func() {
 			myui.Spinner().Label(label).Style(s.Width(12), s.Height(12))
 		}
 	}
-	actionBtnChildren(b, fg, label, leading)
+	actionBtnChildren(b, tier, label, leading)
 	return b
 }
 
@@ -752,11 +752,11 @@ func (a *App) worktreeSetupDock(mode layoutMode) {
 									if hasMgr {
 										btnH := pickerDimension(30, 44)
 										settingsBtn := func(grow bool) {
-											b, fg := actionButtonBase(wtSetupOpenSettingsBtn[lang], btnH, false, openProjectSettings)
+											b, tier := actionButtonBase(wtSetupOpenSettingsBtn[lang], btnH, false, openProjectSettings)
 											if grow {
 												b.Style(s.Width(s.Fill))
 											}
-											actionBtnChildren(b, fg, wtSetupOpenSettingsBtn[lang], func() {
+											actionBtnChildren(b, tier, wtSetupOpenSettingsBtn[lang], func() {
 												glyph(icSettings, 13, colTextSecondary)
 											})
 										}

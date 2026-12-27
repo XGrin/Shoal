@@ -2447,6 +2447,42 @@ func (m *MockClient) seed() {
 		)
 		addSess(
 			&Session{
+				ID:                "sess-git-synced",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				CWD:               "/Users/dev/shoal/.worktrees/synced",
+				Branch:            "main",
+				Title:             "main (已同步)",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-git-synced",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionIdle,
+				CreatedAt:         now.Add(-40 * time.Minute),
+				UpdatedAt:         now.Add(-4 * time.Minute),
+			},
+			[]*Item{
+				{
+					ID:        "it-gitsy-u1",
+					SessionID: "sess-git-synced",
+					TurnID:    "t-gitsy-1",
+					Kind:      ItemUserMessage,
+					Markdown:  "检查主分支同步状态与更改面板空态。",
+					CreatedAt: now.Add(-6 * time.Minute),
+				},
+				{
+					ID:        "it-gitsy-a1",
+					SessionID: "sess-git-synced",
+					TurnID:    "t-gitsy-1",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "工作区干净且与 `origin/main` 已保持同步。",
+					CreatedAt: now.Add(-4 * time.Minute),
+				},
+			},
+			nil,
+		)
+		addSess(
+			&Session{
 				ID:                "sess-git-merged",
 				HostID:            "local-mac",
 				WorkspaceID:       "ws-shoal",
