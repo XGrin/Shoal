@@ -110,8 +110,8 @@
 
 - **画布与卡片**：`framedSurface`（`Radius(14)` 内嵌画布）、`groupCard`（`Radius(12)` + `colCardShadow` 分组卡片）、`menuSurface` / `pickerSurface`（`Radius(12)` 浮层菜单与选择器）、`dialogSurface`（`Radius(14)` 自适应模态对话框）。
 - **分段控件**：`segmentedTabsTrack` + `segmentedTab`（动态标签）、`segmentedTrack` + `segmentedChoice`（通用紧凑/撑满分段切换），外轨 `Radius(9)` 配同心内块 `Radius(7)`，复用 `colTabTrack`、`colTabActive`、`colTabShadow`。
-- **四档统一按钮原语**：全部按钮统一由 `controls.go` 的 `buttonBase(tier, label, height, onClick)` 驱动（`buttonGhost` / `buttonSecondary` / `buttonPrimary` / `buttonDestructive`），既有调用入口统一收口于 `controls.go`：
-  - Ghost：`panelButton`、`iconBtn` / `iconButtonBase`、`copyIconBtn`、`compactTextButton`
+- **四档统一按钮原语**：文本按钮统一由 `controls.go` 的 `buttonBase(tier, label, height, onClick)` 驱动（`buttonGhost` / `buttonSecondary` / `buttonPrimary` / `buttonDestructive`），既有文本按钮入口已收口至 `controls.go`：
+  - Ghost：`panelButton`（经 `buttonBase`）；`icons.go` 的 `iconBtn` / `iconButtonBase` / `copyIconBtn` 与 `compactTextButton` 语义同属 Ghost，保留各自实现，后续 Phase 收口
   - Elevated Secondary：`sizedActionBtn(..., false, ...)`、`quietActionPill(..., false, ...)`、`actionButtonBase(..., false, ...)`
   - Primary：`sizedActionBtn(..., true, ...)`、`quietActionPill(..., true, ...)`、`addButton`（禁用时通过 `s.Disabled(s.Opacity(1), s.Background(colPrimaryDisabledBg), ...)` + 子节点 `s.Disabled(s.TextColor(colPrimaryDisabledInk))` 切换为独立净色禁用态）
   - Destructive：`destructiveButton`、`dangerActionBtn`
