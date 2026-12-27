@@ -1593,7 +1593,9 @@ func (p *workspacePanel) renderFileSubToolbar(
 					if qsel, ok := extractEditorQuoteSelection(tab.preview, true); ok {
 						p.openFileQuotePopup(tab.preview, tab.path, qsel, false)
 					}
-				}).Disabled(func() bool {
+				}).Style(
+					s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+				).Disabled(func() bool {
 					focused := p.focusedConversation()
 					return focused == nil || focused.activeSessionProjectRemoved()
 				})

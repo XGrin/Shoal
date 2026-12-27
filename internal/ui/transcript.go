@@ -1928,6 +1928,15 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 			)
 		})
 		myui.Show(hasText, func() {
+			actionBtnStyle := s.Of(
+				focusRevealOpacity(stripRevealed),
+				s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusControl),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.Transparent),
+				s.Hover(s.Background(colRowHover)),
+				s.Pressed(s.Background(colBarPressed)),
+				s.Cursor(s.CursorPointer), s.NoShrink(true),
+			)
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
 			).Children(func() {
@@ -1940,15 +1949,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 						return a.str().CopyMessage
 					}).
 					OnClick(copyMessage).
-					Style(
-						focusRevealOpacity(stripRevealed),
-						s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(s.Transparent),
-						s.Hover(s.Background(colRowHover)),
-						s.Pressed(s.Background(colBarPressed)),
-						s.Cursor(s.CursorPointer), s.NoShrink(true),
-					)
+					Style(actionBtnStyle)
 				btn.Children(func() {
 					myui.DynamicOn(copied.Get, func(isCopied bool) {
 						if isCopied {
@@ -1967,15 +1968,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 							OnClick(func() {
 								a.openMessageQuoteReply(r.id, r.text.Peek(), mdEl, quoteBtn)
 							}).
-							Style(
-								focusRevealOpacity(stripRevealed),
-								s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
-								s.Align(s.Center), s.Justify(s.Center),
-								s.Background(s.Transparent),
-								s.Hover(s.Background(colRowHover)),
-								s.Pressed(s.Background(colBarPressed)),
-								s.Cursor(s.CursorPointer), s.NoShrink(true),
-							)
+							Style(actionBtnStyle)
 						quoteBtn.Children(func() {
 							glyph(icQuote, 14, colTextSecondary)
 						})
@@ -1992,15 +1985,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 							Label(func() string { return sideForkSession[a.lang.Get()] }).
 							Tooltip(func() string { return sideForkSession[a.lang.Get()] }).
 							OnClick(func() { a.forkSession(a.activeSess.Peek(), a.isMobileViewportPeek()) }).
-							Style(
-								focusRevealOpacity(stripRevealed),
-								s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
-								s.Align(s.Center), s.Justify(s.Center),
-								s.Background(s.Transparent),
-								s.Hover(s.Background(colRowHover)),
-								s.Pressed(s.Background(colBarPressed)),
-								s.Cursor(s.CursorPointer), s.NoShrink(true),
-							)
+							Style(actionBtnStyle)
 						forkBtn.Children(func() {
 							glyph(icGitBranch, 14, colTextSecondary)
 						})
