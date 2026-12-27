@@ -640,15 +640,8 @@ func (p *workspacePanel) openFileQuotePopup(preview *editor.State, filePath stri
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.Padding(3),
 			).Children(func() {
 				actionBtn := func(ic *myui.SVG, label string, onClick func()) {
-					btn := myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-						s.Gap(5), s.Height(28), s.Padding(0, 10),
-						s.Radius(rheaRadiusControl), s.NoShrink(true),
-						s.Hover(s.Background(colRowHover)),
-						s.Pressed(s.Background(colBarPressed)),
-						s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
-					btn.Children(func() {
+					btn, _ := buttonBase(buttonGhost, label, toolbarControl, onClick)
+					btn.Style(s.Gap(5), s.Padding(0, 10)).Children(func() {
 						glyph(ic, 13, colTextSecondary)
 						myui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
 					})
@@ -1531,13 +1524,13 @@ func (p *workspacePanel) renderFileSubToolbar(
 					if tab.readOnlyReason.Get() == "unsupported" {
 						badgeText = p.tr("只读", "Read-only")
 					}
-					rheaPillBadge(badgeText, icLock, colTextSecondary, colSurfaceSubtle, colHairline)
+					softStatusBadge(badgeText, icLock, colTextSecondary, colSurfaceSubtle)
 				case tab.saving.Get():
 					savingText := p.tr("保存中…", "Saving…")
 					announceStatus(myui.Current(), savingText)
-					liveStatus(rheaPillBadge(savingText, nil, colTextSecondary, colSurfaceSubtle, colHairline))
+					liveStatus(softStatusBadge(savingText, nil, colTextSecondary, colSurfaceSubtle))
 				case tab.isDirty():
-					rheaPillBadge(p.tr("未保存", "Unsaved"), nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.25))
+					softStatusBadge(p.tr("未保存", "Unsaved"), nil, s.Palette.Warning, colWarnWash)
 				}
 			})
 		})
@@ -1611,6 +1604,7 @@ func (p *workspacePanel) renderFileConflictBanner(
 	busy := func() bool { return tab.saving.Get() || tab.loading.Get() }
 	onReload := func() { loadFileTab(tab, tab.position.Peek()) }
 	onKeep := func() { saveFileTab(tab, true, nil) }
+	btnH := pickerDimension(toolbarControl, mobileTouchTarget)
 
 	if narrow {
 		myui.Column().Style(
@@ -1625,8 +1619,8 @@ func (p *workspacePanel) renderFileConflictBanner(
 				)
 			})
 			myui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.Width(s.Fill)).Children(func() {
-				quietActionPill(p.tr("重新载入", "Reload"), false, onReload).Disabled(busy).Busy(busy).Style(s.Grow(1), s.Justify(s.Center))
-				quietActionPill(p.tr("保留我的", "Keep mine"), true, onKeep).Disabled(busy).Busy(busy).Style(s.Grow(1), s.Justify(s.Center))
+				sizedActionBtn(p.tr("重新载入", "Reload"), btnH, false, onReload).Disabled(busy).Busy(busy).Style(s.Grow(1))
+				sizedActionBtn(p.tr("保留我的", "Keep mine"), btnH, true, onKeep).Disabled(busy).Busy(busy).Style(s.Grow(1))
 			})
 		})
 		return
@@ -1642,7 +1636,7 @@ func (p *workspacePanel) renderFileConflictBanner(
 			glyph(icAlert, 15, s.Palette.Warning)
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Wrap(true), s.MinWidth(0), s.Grow(1)).Children(func() {
 				myui.Text(p.tr("磁盘上的文件已更改", "File changed on disk")).Style(
-					s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true),
+					s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true),
 				)
 				myui.Text(p.tr("Agent 或外部进程更新了此文件，请选择重新载入或保留当前编辑。", "Updated by the Agent or an external process. Reload or keep your edits.")).Style(
 					s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(0), s.Shrink(1),
@@ -1650,8 +1644,8 @@ func (p *workspacePanel) renderFileConflictBanner(
 			})
 		})
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-			quietActionPill(p.tr("重新载入", "Reload"), false, onReload).Disabled(busy).Busy(busy)
-			quietActionPill(p.tr("保留我的", "Keep mine"), true, onKeep).Disabled(busy).Busy(busy)
+			sizedActionBtn(p.tr("重新载入", "Reload"), btnH, false, onReload).Disabled(busy).Busy(busy)
+			sizedActionBtn(p.tr("保留我的", "Keep mine"), btnH, true, onKeep).Disabled(busy).Busy(busy)
 		})
 	})
 }
@@ -1665,7 +1659,7 @@ func (p *workspacePanel) renderFileReadOnlyBanner(tab *openFileTab) {
 	liveStatus(myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
 		s.Padding(7, 12), s.Gap(8), s.NoShrink(true),
-		s.Background(colSurfaceSubtle),
+		s.Background(colCanvasSubtle),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 	)).Children(func() {
 		glyph(icLock, 13, colTextSecondary)

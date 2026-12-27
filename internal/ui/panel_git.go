@@ -1764,12 +1764,17 @@ var (
 )
 
 func gitStats(add, del int) {
-	if add > 0 {
-		myui.Text(fmt.Sprintf("+%d", add)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Success), s.NoShrink(true))
+	if add <= 0 && del <= 0 {
+		return
 	}
-	if del > 0 {
-		myui.Text(fmt.Sprintf("−%d", del)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.NoShrink(true))
-	}
+	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+		if add > 0 {
+			myui.Text(fmt.Sprintf("+%d", add)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Success), s.NoWrap(true), s.NoShrink(true))
+		}
+		if del > 0 {
+			myui.Text(fmt.Sprintf("−%d", del)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.NoWrap(true), s.NoShrink(true))
+		}
+	})
 }
 
 var gitChangeStatusLabels = map[string][2]string{

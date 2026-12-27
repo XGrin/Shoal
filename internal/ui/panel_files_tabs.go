@@ -133,6 +133,7 @@ func (p *workspacePanel) renderFileTabBar(
 									s.Height(chipH), s.Padding(0, 6, 0, 8), s.Radius(rheaRadiusControl),
 									s.MaxWidth(188), s.NoShrink(true),
 									s.Background(bg), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+									colorMotion(),
 								)
 							})).Focusable().Role(myui.RoleTab).Label(displayName).Tooltip(tab.path).
 								OnHover(func(in bool) { hovered.Set(in) }).
@@ -207,20 +208,14 @@ func (p *workspacePanel) renderFileTabBar(
 			// Open files overflow / switcher trigger
 			var overflowAnchor myui.Element
 			if showBack {
-				overflowAnchor = myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-					s.Height(chipH), s.Padding(0, 8), s.Gap(3), s.Radius(rheaRadiusControl), s.NoShrink(true),
-					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(p.tr("已打开的文件", "Open files")).OnClick(func() {
+				overflowAnchor, _ = buttonBase(buttonGhost, p.tr("已打开的文件", "Open files"), toolbarControl, func() {
 					fs.overflowOpen.Update(func(v bool) bool { return !v })
 				})
-				overflowAnchor.Children(func() {
+				overflowAnchor.Style(s.Padding(0, 7), s.Gap(3)).Children(func() {
 					myui.Text(func() string { return fmt.Sprintf("%d", len(fs.tabs.Get())) }).Style(
-						s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true),
+						s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true),
 					)
-					glyph(icChevDown, 11, colTextSecondary)
+					glyph(icChevDown, 11, colBarInk)
 				})
 			} else {
 				overflowAnchor = iconBtn(icChevDown, p.tr("已打开的文件", "Open files"), func() {
@@ -295,40 +290,31 @@ func (p *workspacePanel) renderFileDialogs(
 		tab := fs.tabByPath(rel)
 		name := path.Base(rel)
 		conflict := tab != nil && tab.diskConflict.Peek()
-		panel.Style(dialogSurface(380)).Children(func() {
-			title := fmt.Sprintf(p.tr("要保存对“%s”的更改吗？", "Save changes to \"%s\"?"), name)
-			body := fmt.Sprintf(p.tr("如果不保存，你在 %s 中的未保存修改将会丢失。", "Your unsaved changes in %s will be lost if you don't save."), rel)
-			saveLabel := p.tr("保存", "Save")
-			if conflict {
-				body = fmt.Sprintf(p.tr("%s 在磁盘上也发生了更改。如果不保存，你的未保存修改将会丢失。", "%s also changed on disk. Your unsaved changes will be lost if you don't save."), rel)
-				saveLabel = p.tr("覆盖保存", "Overwrite & Save")
-			}
-			myui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+		title := fmt.Sprintf(p.tr("要保存对“%s”的更改吗？", "Save changes to \"%s\"?"), name)
+		body := fmt.Sprintf(p.tr("如果不保存，你在 %s 中的未保存修改将会丢失。", "Your unsaved changes in %s will be lost if you don't save."), rel)
+		saveLabel := p.tr("保存", "Save")
+		if conflict {
+			body = fmt.Sprintf(p.tr("%s 在磁盘上也发生了更改。如果不保存，你的未保存修改将会丢失。", "%s also changed on disk. Your unsaved changes will be lost if you don't save."), rel)
+			saveLabel = p.tr("覆盖保存", "Overwrite & Save")
+		}
+		btnH := pickerDimension(30, mobileTouchTarget)
+		styleDialogPanel(panel, 380, title).Children(func() {
+			dialogTitle(title)
 			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
+				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8), s.Wrap(true),
 			).Children(func() {
-				dontSave := myui.Row().Style(
-					s.Height(30), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-					s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-					s.Hover(s.Background(colDangerWash)), s.Pressed(s.Opacity(0.8)),
-					s.Cursor(s.CursorPointer),
-				).Focusable().Role(myui.RoleButton).Label(p.tr("不保存", "Don't Save")).OnClick(func() {
+				destructiveButton(p.tr("不保存", "Don't Save"), func() {
 					fs.closeConfirmOpen.Set(false)
 					fs.removeTabNow(rel)
-				})
-				dontSave.Children(func() {
-					myui.Text(p.tr("不保存", "Don't Save")).Style(
-						s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger), s.NoWrap(true),
-					)
-				})
+				}).Style(s.Height(btnH))
 
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-					sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() {
+					sizedActionBtn(p.tr("取消", "Cancel"), btnH, false, func() {
 						fs.closeConfirmOpen.Set(false)
 					})
-					sizedActionBtn(saveLabel, 30, true, func() {
+					sizedActionBtn(saveLabel, btnH, true, func() {
 						fs.closeConfirmOpen.Set(false)
 						cur := fs.tabByPath(rel)
 						if cur == nil || cur.saving.Peek() {
@@ -349,19 +335,20 @@ func (p *workspacePanel) renderFileDialogs(
 		tab := fs.tabByPath(rel)
 		name := path.Base(rel)
 		conflict := tab != nil && tab.diskConflict.Peek()
-		panel.Style(dialogSurface(380)).Children(func() {
-			title := fmt.Sprintf(p.tr("撤销对“%s”的改动？", "Revert changes to \"%s\"?"), name)
-			body := p.tr("文件将恢复到上次保存的内容，并清空撤销历史。此操作无法撤销。", "The file will be restored to its last saved content and undo history will be cleared. This cannot be undone.")
-			if conflict {
-				body = p.tr("将放弃你的修改并载入磁盘上的版本，并清空撤销历史。此操作无法撤销。", "Your edits will be discarded and the version on disk will be loaded, clearing undo history. This cannot be undone.")
-			}
-			myui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+		title := fmt.Sprintf(p.tr("撤销对“%s”的改动？", "Revert changes to \"%s\"?"), name)
+		body := p.tr("文件将恢复到上次保存的内容，并清空撤销历史。此操作无法撤销。", "The file will be restored to its last saved content and undo history will be cleared. This cannot be undone.")
+		if conflict {
+			body = p.tr("将放弃你的修改并载入磁盘上的版本，并清空撤销历史。此操作无法撤销。", "Your edits will be discarded and the version on disk will be loaded, clearing undo history. This cannot be undone.")
+		}
+		btnH := pickerDimension(30, mobileTouchTarget)
+		styleDialogPanel(panel, 380, title).Children(func() {
+			dialogTitle(title)
 			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
-				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
+				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8), s.Wrap(true),
 			).Children(func() {
-				sizedActionBtn(p.tr("取消", "Cancel"), 30, false, func() {
+				sizedActionBtn(p.tr("取消", "Cancel"), btnH, false, func() {
 					fs.revertConfirmOpen.Set(false)
 				})
 				destructiveButton(p.tr("撤销", "Revert"), func() {
@@ -371,7 +358,7 @@ func (p *workspacePanel) renderFileDialogs(
 						return
 					}
 					revertFileTab(cur)
-				})
+				}).Style(s.Height(btnH))
 			})
 		})
 	})

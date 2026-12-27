@@ -15,10 +15,10 @@ func (a *App) sessionInspector() {
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(colCanvasBg),
 	).Children(func() {
-		// Rhea segmented tab header
+		// Segmented tab header aligned with the 40 DIP workspace panel tab strip
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Height(44), s.Padding(0, 12), s.Gap(8), s.NoShrink(true),
+			s.Height(40), s.Padding(0, 10), s.Gap(8), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			segmentedTrack(false, func() {
@@ -56,11 +56,7 @@ func (a *App) diffInspectorTab() {
 		cp := a.str()
 
 		if len(entries) == 0 {
-			myui.Column().Style(
-				s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24),
-			).Children(func() {
-				myui.Text(cp.NoDiffs).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
-			})
+			panelEmptyCenter(icPanelChanges, cp.NoDiffs)
 			return
 		}
 
@@ -149,13 +145,18 @@ func (a *App) hostInspectorTab() {
 			ws := a.currentWorkspace()
 			cp := a.str()
 
+			btnH := pickerDimension(toolbarControl, mobileTouchTarget)
 			myui.Column().Style(s.Padding(14), s.Gap(14)).Children(func() {
 				// Grouped key-value card
-				myui.Column().Style(
-					s.Radius(rheaRadiusPopover), s.Background(colSurfaceRaised),
-					s.BorderWidth(1), s.BorderColor(colHairline),
-				).Children(func() {
-					kvRow(h.Name, connLabel(cp, h.ConnState), true)
+				myui.Column().Style(groupCard()).Children(func() {
+					kvRowCustom(h.Name, true, func() {
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+							statusDot(connColor(h.ConnState), 6)
+							myui.Text(connLabel(cp, h.ConnState)).Style(
+								s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true),
+							)
+						})
+					})
 					kvRow("OS", h.OS, true)
 					if h.Kind == client.HostRemote && h.Address != "" {
 						kvRow("Endpoint", h.Address, true)
@@ -170,16 +171,15 @@ func (a *App) hostInspectorTab() {
 				if len(h.Providers) > 0 {
 					myui.Column().Style(s.Gap(6)).Children(func() {
 						myui.Text(cp.Agents).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary))
-						myui.Column().Style(
-							s.Radius(rheaRadiusPopover), s.Background(colSurfaceRaised),
-							s.BorderWidth(1), s.BorderColor(colHairline),
-						).Children(func() {
+						myui.Column().Style(groupCard()).Children(func() {
 							for i, p := range h.Providers {
-								status := cp.Unavailable
+								status, fg, bg := cp.Unavailable, colTextTertiary, colSurfaceSubtle
 								if p.Available {
-									status = cp.Available
+									status, fg, bg = cp.Available, s.Palette.Success, colSuccessWash
 								}
-								kvRow(string(p.Provider), status, i < len(h.Providers)-1)
+								kvRowCustom(string(p.Provider), i < len(h.Providers)-1, func() {
+									softStatusBadge(status, nil, fg, bg)
+								})
 							}
 						})
 					})
@@ -190,16 +190,16 @@ func (a *App) hostInspectorTab() {
 					myui.Column().Style(s.Gap(6)).Children(func() {
 						myui.Text(cp.Devices).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary))
 						myui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
-							quietActionPill(cp.SimulateOffline, false, func() {
+							sizedActionBtn(cp.SimulateOffline, btnH, false, func() {
 								a.setHostState(h.ID, client.ConnOffline, "network unreachable")
 							})
-							quietActionPill(cp.SimulateReconnect, false, func() {
+							sizedActionBtn(cp.SimulateReconnect, btnH, false, func() {
 								a.setHostState(h.ID, client.ConnReconnecting, "catching up")
 							})
-							quietActionPill(cp.SimulateAuthErr, false, func() {
+							sizedActionBtn(cp.SimulateAuthErr, btnH, false, func() {
 								a.setHostState(h.ID, client.ConnAuthFailed, "token revoked")
 							})
-							quietActionPill(cp.RestoreOnline, true, func() {
+							sizedActionBtn(cp.RestoreOnline, btnH, false, func() {
 								a.reconnectHost(h.ID)
 							})
 						})
@@ -207,11 +207,11 @@ func (a *App) hostInspectorTab() {
 					myui.Text(cp.PrototypeNote).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
 				} else {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Gap(6), s.Wrap(true)).Children(func() {
-						quietActionPill(cp.Reconnect, h.ConnState != client.ConnConnected, func() {
+						sizedActionBtn(cp.Reconnect, btnH, false, func() {
 							a.reconnectHost(h.ID)
 						}).Disabled(h.ConnState == client.ConnConnecting || h.ConnState == client.ConnReconnecting)
 						if h.ConnState == client.ConnConnected {
-							quietActionPill(cp.AddWorkspace, false, func() {
+							sizedActionBtn(cp.AddWorkspace, btnH, false, func() {
 								a.pickAndAddWorkspace(h.ID, false, false)
 							})
 						}
@@ -223,7 +223,7 @@ func (a *App) hostInspectorTab() {
 	})
 }
 
-func kvRow(label, value string, divider bool) {
+func kvRowCustom(label string, divider bool, trailing func()) {
 	bw := float32(0)
 	if divider {
 		bw = 1
@@ -234,6 +234,12 @@ func kvRow(label, value string, divider bool) {
 		s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 	).Children(func() {
 		myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoShrink(true))
+		trailing()
+	})
+}
+
+func kvRow(label, value string, divider bool) {
+	kvRowCustom(label, divider, func() {
 		myui.Text(value).Selectable().Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary), s.TextAlign(s.End), s.MinWidth(0), s.Grow(1))
 	})
 }

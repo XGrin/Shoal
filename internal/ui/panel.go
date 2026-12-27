@@ -922,6 +922,7 @@ func (p *workspacePanel) tabStrip() {
 			s.Direction(s.Horizontal), s.Align(s.Center),
 			s.Height(stripH), s.Padding(0, inset), s.Gap(4), s.NoShrink(true),
 			s.Background(colCanvasBg),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			strip := myui.ScrollView().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center),
@@ -968,6 +969,7 @@ func (p *workspacePanel) tabStrip() {
 									s.Height(chipH), s.Padding(0, 2, 0, 9), s.Radius(rheaRadiusControl),
 									s.MaxWidth(168), s.NoShrink(true),
 									s.Background(bg), s.Pressed(s.Background(colBarPressed)),
+									colorMotion(),
 								)
 							})).
 								OnHover(func(in bool) { hovered.Set(in) }).
@@ -1063,7 +1065,7 @@ func (p *workspacePanel) tabStrip() {
 					s.Background(bg),
 					s.Hover(s.Background(colBarHover)),
 					s.Pressed(s.Background(colBarPressed)),
-					s.Cursor(s.CursorPointer),
+					s.Cursor(s.CursorPointer), colorMotion(),
 				)
 			})).Focusable().Role(myui.RoleButton).Label(p.tr("新建标签页", "New tab")).
 				OnClick(func() {
@@ -1113,58 +1115,60 @@ func (p *workspacePanel) home() {
 	myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 		myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(36, 16, 28, 16)).Children(func() {
 			myui.Column().Style(s.Width(s.Fill), s.MaxWidth(440), s.Gap(2)).Children(func() {
-				// Context metadata: Device, Project (with real icon tile), Git branch.
-				if p.name != "" {
-					panelCustomRow(func() {
-						glyph(icLaptop, 16, colBarInk)
-					}, p.name, func() string {
-						if p.conn != client.ConnConnected && p.conn != "" {
-							return connLabel(stringsFor(p.panelTarget.lang), p.conn)
-						}
-						return ""
-					}(), "", func() { p.openHostTab() })
-				}
-
-				myui.Dynamic(func() {
-					ws := p.workspaceFor(p.host, p.workspace)
-					projectName := ws.Name
-					if projectName == "" {
-						projectName = p.project
+				// Context metadata card: Device, Project (with real icon tile), Git branch.
+				myui.Column().Style(groupCard(), s.Padding(4), s.Gap(1)).Children(func() {
+					if p.name != "" {
+						panelCustomRow(func() {
+							glyph(icLaptop, 16, colBarInk)
+						}, p.name, func() string {
+							if p.conn != client.ConnConnected && p.conn != "" {
+								return connLabel(stringsFor(p.panelTarget.lang), p.conn)
+							}
+							return ""
+						}(), "", func() { p.openHostTab() })
 					}
-					var projectClick func()
-					if ws.ID != "" {
-						projectClick = func() { p.state.openFilesTab(p.panelTarget.lang) }
-					}
-					panelCustomRow(func() {
-						if ws.ID != "" {
-							projectTile(ws, 18)
-						} else {
-							glyph(icFolder, 16, colBarInk)
-						}
-					}, projectName, shortDisplayPath(p.dir), "", projectClick)
-				})
 
-				// Keep the action rows stationary while the checkout status loads.
-				if p.workspace != "" {
 					myui.Dynamic(func() {
-						br := p.state.branch.Get()
-						dirty := p.state.dirtyCount.Get()
-						if br == "" && p.dir == p.root {
-							ws := p.workspaceFor(p.host, p.workspace)
-							br, dirty = ws.Branch, ws.DirtyCount
+						ws := p.workspaceFor(p.host, p.workspace)
+						projectName := ws.Name
+						if projectName == "" {
+							projectName = p.project
 						}
-						icon := func() { glyph(icGitBranch, 15, colBarInk) }
-						if br == "" {
-							panelCustomRow(icon, "", "", "", nil)
-							return
+						var projectClick func()
+						if ws.ID != "" {
+							projectClick = func() { p.state.openFilesTab(p.panelTarget.lang) }
 						}
-						badge := ""
-						if dirty > 0 {
-							badge = fmt.Sprintf("%d", dirty)
-						}
-						panelCustomRow(icon, br, "", badge, func() { p.openChangesTab() })
+						panelCustomRow(func() {
+							if ws.ID != "" {
+								projectTile(ws, 18)
+							} else {
+								glyph(icFolder, 16, colBarInk)
+							}
+						}, projectName, shortDisplayPath(p.dir), "", projectClick)
 					})
-				}
+
+					// Keep the action rows stationary while the checkout status loads.
+					if p.workspace != "" {
+						myui.Dynamic(func() {
+							br := p.state.branch.Get()
+							dirty := p.state.dirtyCount.Get()
+							if br == "" && p.dir == p.root {
+								ws := p.workspaceFor(p.host, p.workspace)
+								br, dirty = ws.Branch, ws.DirtyCount
+							}
+							icon := func() { glyph(icGitBranch, 15, colBarInk) }
+							if br == "" {
+								panelCustomRow(icon, "", "", "", nil)
+								return
+							}
+							badge := ""
+							if dirty > 0 {
+								badge = fmt.Sprintf("%d", dirty)
+							}
+							panelCustomRow(icon, br, "", badge, func() { p.openChangesTab() })
+						})
+					}
+				})
 
 				panelHeading(p.tr("打开", "Open"))
 				type homeChoice struct {
