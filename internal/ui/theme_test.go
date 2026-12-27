@@ -129,9 +129,11 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 			wantFocus: s.Hex("#525252"),
 			surfaces: []surface{
 				{"colCanvasBg", colCanvasBg},
+				{"colCanvasSubtle", colCanvasSubtle},
 				{"colShellBg", colShellBg},
 				{"colSurfaceSubtle", colSurfaceSubtle},
 				{"colSurfaceRaised", colSurfaceRaised},
+				{"colSecondaryBtnBg", colSecondaryBtnBg},
 				{"colRowSelected", colRowSelected},
 			},
 		},
@@ -141,9 +143,11 @@ func TestFocusAndControlBorderNonTextContrast(t *testing.T) {
 			wantFocus: s.Hex("#a3a3a3"),
 			surfaces: []surface{
 				{"colCanvasBg", colCanvasBg},
+				{"colCanvasSubtle", colCanvasSubtle},
 				{"colShellBg", colShellBg},
 				{"colSurfaceSubtle", colSurfaceSubtle},
 				{"colSurfaceRaised", colSurfaceRaised},
+				{"colSecondaryBtnBg", colSecondaryBtnBg},
 				{"colTabActive", colTabActive},
 			},
 		},
@@ -514,6 +518,252 @@ func TestTextScale200ResponsiveBreakpointsAndInteractivity(t *testing.T) {
 			settleFrames(tt)
 			if !app.ctx.Theme().Dark {
 				t.Fatalf("%s: expected Dark theme after clicking Dark at 200%% zoom", bp.name)
+			}
+			assertNoReactiveViolations(t, tt)
+		})
+	}
+}
+
+func TestLinearMacOSDesignSystemTokensAndRadiusScale(t *testing.T) {
+	// Tightened Linear × macOS corner radius ladder.
+	wantRadii := []struct {
+		name string
+		got  float32
+		want float32
+	}{
+		{"rheaRadiusKeycap", rheaRadiusKeycap, 5},
+		{"rheaRadiusControl", rheaRadiusControl, 7},
+		{"rheaRadiusField", rheaRadiusField, 9},
+		{"rheaRadiusPopover", rheaRadiusPopover, 12},
+		{"rheaRadiusPane", rheaRadiusPane, 14},
+		{"rheaRadiusComposer", rheaRadiusComposer, 16},
+		{"LightTheme.Radius", LightTheme().Radius, rheaRadiusControl},
+		{"DarkTheme.Radius", DarkTheme().Radius, rheaRadiusControl},
+	}
+	for _, r := range wantRadii {
+		if r.got != r.want {
+			t.Errorf("%s = %v, want %v", r.name, r.got, r.want)
+		}
+	}
+
+	// Surface depth ladder & button token contrast in Light and Dark appearances.
+	for _, tc := range []struct {
+		name             string
+		theme            *myui.Theme
+		wantShell        string
+		wantSubtle       string
+		wantCanvas       string
+		wantRaised       string
+		wantPrimaryBg    string
+		wantPrimaryDisBg string
+		wantPrimaryDisIn string
+		wantSecBg        string
+	}{
+		{
+			name:             "light",
+			theme:            LightTheme(),
+			wantShell:        "#f5f5f7",
+			wantSubtle:       "#fafafa",
+			wantCanvas:       "#ffffff",
+			wantRaised:       "#ffffff",
+			wantPrimaryBg:    "#18181b",
+			wantPrimaryDisBg: "#f4f4f5",
+			wantPrimaryDisIn: "#a1a1aa",
+			wantSecBg:        "#ffffff",
+		},
+		{
+			name:             "dark",
+			theme:            DarkTheme(),
+			wantShell:        "#101012",
+			wantSubtle:       "#121214",
+			wantCanvas:       "#161618",
+			wantRaised:       "#1d1d20",
+			wantPrimaryBg:    "#f4f4f5",
+			wantPrimaryDisBg: "#202024",
+			wantPrimaryDisIn: "#52525b",
+			wantSecBg:        "#222226",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shell := tc.theme.Resolve(colShellBg)
+			subtle := tc.theme.Resolve(colCanvasSubtle)
+			canvas := tc.theme.Resolve(colCanvasBg)
+			raised := tc.theme.Resolve(colSurfaceRaised)
+			if hexColor(shell) != tc.wantShell {
+				t.Errorf("colShellBg = %s, want %s", hexColor(shell), tc.wantShell)
+			}
+			if hexColor(subtle) != tc.wantSubtle {
+				t.Errorf("colCanvasSubtle = %s, want %s", hexColor(subtle), tc.wantSubtle)
+			}
+			if hexColor(canvas) != tc.wantCanvas {
+				t.Errorf("colCanvasBg = %s, want %s", hexColor(canvas), tc.wantCanvas)
+			}
+			if hexColor(raised) != tc.wantRaised {
+				t.Errorf("colSurfaceRaised = %s, want %s", hexColor(raised), tc.wantRaised)
+			}
+			if shell == subtle || subtle == canvas {
+				t.Errorf("surface ladder steps must stay distinct: shell=%s subtle=%s canvas=%s", hexColor(shell), hexColor(subtle), hexColor(canvas))
+			}
+			if tc.theme.Dark && canvas == raised {
+				t.Errorf("dark canvas (%s) and raised surface (%s) must stay distinct", hexColor(canvas), hexColor(raised))
+			}
+
+			// All text tokens must satisfy WCAG AA (>= 4.5:1) on colCanvasSubtle.
+			for _, tok := range []struct {
+				name string
+				col  s.Color
+			}{
+				{"Theme.Text", tc.theme.Text},
+				{"colTextSecondary", tc.theme.Resolve(colTextSecondary)},
+				{"colTextTertiary", tc.theme.Resolve(colTextTertiary)},
+				{"Theme.Danger", tc.theme.Danger},
+				{"Theme.Warning", tc.theme.Warning},
+				{"Theme.Success", tc.theme.Success},
+				{"colAccentTint", tc.theme.Resolve(colAccentTint)},
+			} {
+				if r := contrastRatio(tok.col, subtle); r < 4.5 {
+					t.Errorf("%s (%s) on colCanvasSubtle (%s) contrast = %.2f:1, want >= 4.5:1", tok.name, hexColor(tok.col), hexColor(subtle), r)
+				}
+			}
+
+			// Primary enabled & dedicated opaque disabled tokens.
+			primBg := tc.theme.Resolve(colPrimaryBg)
+			primHover := tc.theme.Resolve(colPrimaryHover)
+			primInk := tc.theme.Resolve(colPrimaryInk)
+			primDisBg := tc.theme.Resolve(colPrimaryDisabledBg)
+			primDisInk := tc.theme.Resolve(colPrimaryDisabledInk)
+			if hexColor(primBg) != tc.wantPrimaryBg {
+				t.Errorf("colPrimaryBg = %s, want %s", hexColor(primBg), tc.wantPrimaryBg)
+			}
+			if hexColor(primDisBg) != tc.wantPrimaryDisBg || primDisBg.A != 255 {
+				t.Errorf("colPrimaryDisabledBg = %s (A=%d), want opaque %s", hexColor(primDisBg), primDisBg.A, tc.wantPrimaryDisBg)
+			}
+			if hexColor(primDisInk) != tc.wantPrimaryDisIn || primDisInk.A != 255 {
+				t.Errorf("colPrimaryDisabledInk = %s (A=%d), want opaque %s", hexColor(primDisInk), primDisInk.A, tc.wantPrimaryDisIn)
+			}
+			if r := contrastRatio(primInk, primHover); r < 10 {
+				t.Errorf("colPrimaryInk on colPrimaryHover contrast = %.2f:1, want >= 10:1", r)
+			}
+
+			// Elevated Secondary button surfaces & micro-shadow.
+			secBg := tc.theme.Resolve(colSecondaryBtnBg)
+			secHover := tc.theme.Resolve(colSecondaryBtnHover)
+			secPressed := tc.theme.Resolve(colSecondaryBtnPressed)
+			if hexColor(secBg) != tc.wantSecBg {
+				t.Errorf("colSecondaryBtnBg = %s, want %s", hexColor(secBg), tc.wantSecBg)
+			}
+			if colSecondaryBtnShadow.Blur <= 0 || colSecondaryBtnShadow.Y <= 0 {
+				t.Errorf("colSecondaryBtnShadow = %+v, want positive Y and Blur", colSecondaryBtnShadow)
+			}
+			for _, st := range []struct {
+				name string
+				bg   s.Color
+			}{
+				{"colSecondaryBtnBg", secBg},
+				{"colSecondaryBtnHover", secHover},
+				{"colSecondaryBtnPressed", secPressed},
+			} {
+				if r := contrastRatio(tc.theme.Text, st.bg); r < 7.0 {
+					t.Errorf("Theme.Text on %s (%s) contrast = %.2f:1, want >= 7.0:1", st.name, hexColor(st.bg), r)
+				}
+			}
+
+			// Restrained Destructive wash states over canvas and raised card.
+			for _, wash := range []struct {
+				name string
+				col  s.Color
+			}{
+				{"colDangerWash", tc.theme.Resolve(colDangerWash)},
+				{"colDangerWashHover", tc.theme.Resolve(colDangerWashHover)},
+				{"colDangerWashPressed", tc.theme.Resolve(colDangerWashPressed)},
+			} {
+				for _, base := range []struct {
+					name string
+					col  s.Color
+				}{
+					{"colCanvasBg", canvas},
+					{"colSurfaceRaised", raised},
+				} {
+					eff := compositeOver(wash.col, base.col)
+					if r := contrastRatio(tc.theme.Danger, eff); r < 4.5 {
+						t.Errorf("Theme.Danger on %s over %s (%s) contrast = %.2f:1, want >= 4.5:1", wash.name, base.name, hexColor(eff), r)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUnifiedFourTierButtonPrimitives(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		th := LightTheme()
+		if dark {
+			name = "dark"
+			th = DarkTheme()
+		}
+		t.Run(name, func(t *testing.T) {
+			var ghostClicks, secClicks, primClicks, primDisClicks, destClicks int
+			tt := newUITester(t, func() {
+				c := myui.Current()
+				c.SetThemes(LightTheme(), DarkTheme())
+				c.SetTheme(th)
+				myui.Column().Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10),
+					s.Background(colCanvasBg),
+				).Children(func() {
+					myui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						panelButton("Ghost Action", func() { ghostClicks++ })
+						sizedActionBtn("Secondary Action", 30, false, func() { secClicks++ })
+						sizedActionBtn("Primary Action", 30, true, func() { primClicks++ })
+						sizedActionBtn("Primary Disabled", 30, true, func() { primDisClicks++ }).Disabled(true)
+						destructiveButton("Destructive Action", func() { destClicks++ })
+					})
+					myui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						quietActionPill("Quiet Secondary", false, func() {})
+						quietActionPill("Quiet Primary Disabled", true, func() { primDisClicks++ }).Disabled(true)
+					})
+				})
+			}, 720, 200)
+			defer tt.Close()
+			tt.SetDark(dark)
+			settleFrames(tt)
+
+			for _, label := range []string{"Ghost Action", "Secondary Action", "Primary Action", "Destructive Action"} {
+				if err := tt.Click(label); err != nil {
+					t.Fatalf("click %q: %v", label, err)
+				}
+			}
+			// Clicking disabled primary buttons must not fire callbacks.
+			_ = tt.Click("Primary Disabled")
+			_ = tt.Click("Quiet Primary Disabled")
+			settleFrames(tt)
+
+			if ghostClicks != 1 || secClicks != 1 || primClicks != 1 || destClicks != 1 {
+				t.Errorf("unexpected click counts: ghost=%d sec=%d prim=%d dest=%d", ghostClicks, secClicks, primClicks, destClicks)
+			}
+			if primDisClicks != 0 {
+				t.Errorf("disabled primary buttons fired %d clicks, want 0", primDisClicks)
+			}
+
+			// Verify disabled Primary button paints opaque colPrimaryDisabledBg
+			// at its interior edge (away from text glyphs) instead of dimmed primary black/white.
+			r, ok := tt.Find("Primary Disabled")
+			if !ok {
+				t.Fatal("missing bounds for Primary Disabled")
+			}
+			wantBg := th.Resolve(colPrimaryDisabledBg)
+			img := tt.Image()
+			px := img.RGBAAt(int(r.X+4), int(r.Y+r.H/2))
+			diff := func(a, b uint8) int {
+				if a > b {
+					return int(a - b)
+				}
+				return int(b - a)
+			}
+			if diff(px.R, wantBg.R) > 3 || diff(px.G, wantBg.G) > 3 || diff(px.B, wantBg.B) > 3 {
+				t.Errorf("Primary Disabled fill pixel = rgb(%d,%d,%d), want colPrimaryDisabledBg rgb(%d,%d,%d)",
+					px.R, px.G, px.B, wantBg.R, wantBg.G, wantBg.B)
 			}
 			assertNoReactiveViolations(t, tt)
 		})

@@ -447,22 +447,15 @@ func (a *App) settingsWorktreesSection() {
 									myui.Text(func() string { return cleanupRunTitle[a.lang.Get()] }).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
 									myui.Text(func() string { return cleanupRunDesc[a.lang.Get()] }).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 								})
-								btn := myui.Row().Style(
-									s.Height(30), s.Padding(0, 12), s.Radius(rheaRadiusControl),
-									s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-									s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-									s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer),
-								).Disabled(running.Get).Focusable().Role(myui.RoleButton).
-									Label(func() string { return cleanupRunBtn[a.lang.Get()] }).OnClick(runNow)
-								btn.Children(func() {
+								btn, _ := buttonBase(buttonSecondary, func() string { return cleanupRunBtn[a.lang.Get()] }, 30, runNow)
+								btn.Style(s.Padding(0, 12)).Disabled(running.Get).Children(func() {
 									myui.Text(func() string {
 										lang := a.lang.Get()
 										if running.Get() {
 											return cleanupRunningBtn[lang]
 										}
 										return cleanupRunBtn[lang]
-									}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
+									}).Style(buttonTextAttr(buttonSecondary, 12.5))
 								})
 							})
 						})
