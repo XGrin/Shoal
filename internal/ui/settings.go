@@ -167,7 +167,7 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 		a.sidebarDivider(shellRow, minW, maxW, mainMinW, nil, dragging)
 		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			a.framedSurface(func() {
-				myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				myui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(colCanvasSubtle)).Children(func() {
 					myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(32, 32)).Children(func() {
 						myui.Column().Style(s.Width(s.Fill), s.MaxWidth(620), s.Gap(20)).Children(func() {
 							myui.DynamicOn(a.settingsSection.Get, func(sec int) {
@@ -615,7 +615,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 		// Mini-window thumbnail matching Rhea sidebar-inset hierarchy
 		myui.Column().Style(
 			s.Width(s.Fill), s.Height(78), s.Radius(rheaRadiusField), s.Padding(6), s.Gap(5),
-			s.Background(shellBg), s.BorderWidth(1.5), s.BorderColor(edge),
+			s.Background(shellBg), s.BorderWidth(1), s.BorderColor(edge),
 		).Children(func() {
 			// Mini traffic dots
 			myui.Row().Style(s.Direction(s.Horizontal), s.Gap(3), s.Padding(0, 2)).Children(func() {
@@ -665,34 +665,41 @@ func (a *App) settingsHostsSection(mobileMode bool) {
 		remoteHosts = append(remoteHosts, h)
 	}
 
+	addRemote := func() {
+		addButton(cp.AddRemoteHost, 30, func() {
+			a.clearPairingErr()
+			a.showManualPin.Set(false)
+			a.remoteAddFormOpen.Set(true)
+		})
+	}
 	myui.Column().Style(s.Gap(20)).Children(func() {
-		// Consistent page header across all Settings pages: 20px title left + single primary CTA right
+		// Mobile first-run embeds the pairing form below.
 		myui.Row().Style(settingsHeader()).Children(func() {
 			settingsTitle(cp.Devices)
-			if canManageRemote && !(mobileMode && len(hosts) == 0) {
-				addButton(cp.AddRemoteHost, 30, func() {
-					a.clearPairingErr()
-					a.showManualPin.Set(false)
-					a.remoteAddFormOpen.Set(true)
-				})
+			if canManageRemote && !separateLocal && !(mobileMode && len(hosts) == 0) {
+				addRemote()
 			}
 		})
 		if separateLocal {
 			// Section 1: Bundled Local Engine (uniform 48px rows, aligned left & right edges)
 			a.settingsLocalEngineCard(localHost, hasLocal, canShareHost)
 
-			// Section 2: Added Remote Connections (only shown when remote hosts exist)
-			if len(remoteHosts) > 0 {
-				myui.Column().Style(s.Gap(8)).Children(func() {
-					myui.Text(cp.RemoteHosts).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
-					a.renderHostListCard(remoteHosts, canSim)
+			if canManageRemote || len(remoteHosts) > 0 {
+				myui.Column().Style(groupCard()).Children(func() {
+					myui.Row().Style(settingsHeader(), s.Padding(12, 16)).Children(func() {
+						myui.Text(cp.RemoteHosts).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+						if canManageRemote {
+							addRemote()
+						}
+					})
+					a.renderHostRows(remoteHosts, canSim)
 				})
 			}
 			return
 		}
 
 		if len(hosts) > 0 {
-			a.renderHostListCard(hosts, canSim)
+			myui.Column().Style(groupCard()).Children(func() { a.renderHostRows(hosts, canSim) })
 		}
 
 		if canShareHost && !mobileMode {
@@ -724,87 +731,86 @@ func (a *App) settingsHostsSection(mobileMode bool) {
 	})
 }
 
-func (a *App) renderHostListCard(hosts []client.Host, canSim bool) {
+func (a *App) renderHostRows(hosts []client.Host, canSim bool) {
 	cp := a.str()
-	myui.Column().Style(groupCard()).Children(func() {
-		for i, h := range hosts {
-			h := h
-			hasCertMismatch := !canSim && h.ConnState == client.ConnTLSFailed && h.ObservedCertFingerprint != ""
-			showDivider := i < len(hosts)-1 && !hasCertMismatch
-			bw := float32(0)
-			if showDivider {
-				bw = 1
+	for i, h := range hosts {
+		h := h
+		hasCertMismatch := !canSim && h.ConnState == client.ConnTLSFailed && h.ObservedCertFingerprint != ""
+		showDivider := i < len(hosts)-1 && !hasCertMismatch
+		bw := float32(0)
+		if showDivider {
+			bw = 1
+		}
+		hostIcon := icLaptop
+		if h.Kind == client.HostRemote {
+			hostIcon = icServer
+		}
+		meta := h.OS
+		if h.Kind == client.HostRemote && h.Address != "" {
+			if meta != "" {
+				meta += " · "
 			}
-			hostIcon := icLaptop
-			if h.Kind == client.HostRemote {
-				hostIcon = icServer
-			}
-			meta := h.OS
-			if h.Kind == client.HostRemote && h.Address != "" {
-				if meta != "" {
-					meta += " · "
-				}
-				meta += h.Address
-			}
+			meta += h.Address
+		}
 
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-				s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(12),
-				s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-			).Children(func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
-					myui.Row().Style(
-						s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
-						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
-					).Children(func() {
-						glyph(hostIcon, 15.5, colTextSecondary)
-					})
-					myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7)).Children(func() {
-							myui.Text(h.Name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1))
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-								statusDot(connColor(h.ConnState), 6)
-								myui.Text(connLabel(cp, h.ConnState)).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
-							})
-						})
-						if meta != "" {
-							myui.Text(meta).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
-						}
-					})
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(12),
+			s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
+		).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
+				myui.Row().Style(
+					s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
+				).Children(func() {
+					glyph(hostIcon, 15.5, colTextSecondary)
 				})
-
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-					iconBtn(icPencil, cp.RenameHost+" "+h.Name, func() {
-						a.startRenameHost(h)
-					}).Tooltip(cp.RenameHost)
-					if canSim {
-						if h.ConnState == client.ConnConnected {
-							hostActionBtn(cp.SimulateOffline, false, func() {
-								a.setHostState(h.ID, client.ConnOffline, "network unreachable")
-							})
-						} else {
-							hostActionBtn(cp.RestoreOnline, true, func() {
-								a.reconnectHost(h.ID)
-							})
-						}
-					} else {
-						hostActionBtn(cp.Reconnect, h.ConnState != client.ConnConnected, func() {
-							a.reconnectHost(h.ID)
+				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7)).Children(func() {
+						myui.Text(h.Name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1))
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+							statusDot(connColor(h.ConnState), 6)
+							myui.Text(connLabel(cp, h.ConnState)).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoWrap(true))
 						})
-						if h.Kind == client.HostRemote {
-							dangerActionBtn(cp.RemoveHost+"…", func() {
-								a.removingHostID.Set(h.ID)
-							})
-						}
+					})
+					if meta != "" {
+						myui.Text(meta).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
 					}
 				})
 			})
 
-			if hasCertMismatch {
-				a.certMismatchPanel(h, i < len(hosts)-1)
-			}
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				iconBtn(icPencil, cp.RenameHost+" "+h.Name, func() {
+					a.startRenameHost(h)
+				}).Tooltip(cp.RenameHost)
+				if canSim {
+					if h.ConnState == client.ConnConnected {
+						formAction(cp.SimulateOffline, false, func() {
+							a.setHostState(h.ID, client.ConnOffline, "network unreachable")
+						})
+					} else {
+						formAction(cp.RestoreOnline, false, func() {
+							a.reconnectHost(h.ID)
+						})
+					}
+				} else {
+					formAction(cp.Reconnect, false, func() {
+						a.reconnectHost(h.ID)
+					})
+					if h.Kind == client.HostRemote {
+						dangerActionBtn(cp.RemoveHost+"…", func() {
+							a.removingHostID.Set(h.ID)
+						})
+					}
+				}
+			})
+		})
+
+		if hasCertMismatch {
+			a.certMismatchPanel(h, i < len(hosts)-1)
 		}
-	})
+	}
+
 }
 
 // settingsLocalEngineCard separates the bundled desktop Engine (start/stop, launch/exit switches,
@@ -871,7 +877,7 @@ func (a *App) settingsLocalEngineCard(localHost client.Host, hasLocal, canShareH
 								}).Tooltip(cp.RenameHost)
 							}
 							if hasLocal && a.stopLocalEngine != nil {
-								hostActionBtn(cp.StopEngine, false, func() {
+								formAction(cp.StopEngine, false, func() {
 									if !busy {
 										a.stopLocalEngineNow()
 									}
@@ -881,7 +887,7 @@ func (a *App) settingsLocalEngineCard(localHost client.Host, hasLocal, canShareH
 								if busy {
 									lbl = cp.Connecting
 								}
-								hostActionBtn(lbl, false, func() {
+								formAction(lbl, false, func() {
 									if !busy {
 										a.startLocalEngineNow()
 									}
@@ -919,14 +925,6 @@ func (a *App) settingsLocalEngineCard(localHost client.Host, hasLocal, canShareH
 	})
 }
 
-func hostActionBtn(label string, primary bool, onClick func()) {
-	sizedActionBtn(label, 28, primary, onClick)
-}
-
-func modalInlineBtn(label string, primary bool, onClick func()) {
-	sizedActionBtn(label, 32, primary, onClick)
-}
-
 // hostDialogs registers native centered modal dialogs for adding remote hosts and renaming hosts
 // so major edits never mutate or expand inline inside the Settings page.
 func (a *App) hostDialogs() {
@@ -939,7 +937,7 @@ func (a *App) hostDialogs() {
 		dialogTitle(title)
 		myui.Text([2]string{"将清除此设备上该主机的连接信息和本地草稿。", "This clears the host’s connection details and local drafts on this device."}[lang]).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 		myui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-			sizedActionBtn(a.strPeek().Cancel, 30, false, closeDialog)
+			formAction(a.strPeek().Cancel, false, closeDialog)
 			destructiveButton([2]string{"移除主机", "Remove host"}[lang], func() {
 				closeDialog()
 				if a.hostByIDPeek(id).Kind == client.HostRemote {
@@ -983,8 +981,8 @@ func (a *App) hostDialogs() {
 				)
 			})
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
-				sizedActionBtn(cp.Cancel, 30, false, a.cancelRenameHost)
-				sizedActionBtn(cp.Save, 30, true, func() { a.commitRenameHost(hostID) })
+				formAction(cp.Cancel, false, a.cancelRenameHost)
+				formAction(cp.Save, true, func() { a.commitRenameHost(hostID) })
 			})
 		})
 	})
@@ -1076,7 +1074,7 @@ func (a *App) hostDialogs() {
 							if a.configBinSaving.Get() {
 								saveLbl = "…"
 							}
-							modalInlineBtn(saveLbl, false, func() { a.saveProviderBinaryPath(prov) })
+							formAction(saveLbl, false, func() { a.saveProviderBinaryPath(prov) })
 						})
 					})
 				}
@@ -1102,7 +1100,7 @@ func (a *App) hostDialogs() {
 								if a.installingProvider.Get() == rawProv {
 									instLbl = cp.Installing
 								}
-								hostActionBtn(instLbl, true, func() { a.installProviderNow(prov) })
+								formAction(instLbl, false, func() { a.installProviderNow(prov) })
 							})
 						}
 					})
@@ -1235,12 +1233,12 @@ func (a *App) hostDialogs() {
 					formErrorText(errMsg)
 				}
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
-					sizedActionBtn(cp.Cancel, 30, false, a.closePairingDialog)
+					formAction(cp.Cancel, false, a.closePairingDialog)
 					genLbl := cp.GeneratePairingCode
 					if busy {
 						genLbl = "…"
 					}
-					sizedActionBtn(genLbl, 30, true, generate).Disabled(busy).Busy(busy)
+					formAction(genLbl, false, generate).Disabled(busy).Busy(busy)
 				})
 				return
 			}
@@ -1258,17 +1256,17 @@ func (a *App) hostDialogs() {
 				formErrorText(errMsg)
 			}
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
-				sizedActionBtn(cp.Done, 30, false, a.closePairingDialog)
+				formAction(cp.Done, false, a.closePairingDialog)
 				copiedCode, copyCode := newCopyFeedback(func() string { return a.strPeek().Copied })
-				copyBtn, _ := actionButtonBase(cp.Copy, 30, true, func() { copyCode(code) })
+				copyBtn, ink := buttonBase(buttonSecondary, cp.Copy, pickerDimension(30, mobileTouchTarget), func() { copyCode(code) })
 				copyBtn.Style(s.Gap(5))
 				copyBtn.Children(func() {
 					myui.DynamicOn(copiedCode.Get, func(isCopied bool) {
 						if isCopied {
-							glyph(icCheck, 13, colPrimaryInk)
-							myui.Text(cp.Copied).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+							glyph(icCheck, 13, ink)
+							myui.Text(cp.Copied).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ink), s.NoWrap(true))
 						} else {
-							myui.Text(cp.Copy).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colPrimaryInk), s.NoWrap(true))
+							myui.Text(cp.Copy).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ink), s.NoWrap(true))
 						}
 					})
 				})
@@ -1592,7 +1590,7 @@ func (a *App) remotePairingFields(showCancel bool) {
 
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 			if showCancel {
-				sizedActionBtn(cp.Cancel, 30, false, func() {
+				formAction(cp.Cancel, false, func() {
 					a.clearPairingErr()
 					a.remoteAddFormOpen.Set(false)
 				})
@@ -1602,7 +1600,7 @@ func (a *App) remotePairingFields(showCancel bool) {
 				if a.pairingBusy.Get() {
 					btnLabel = cp.Connecting
 				}
-				sizedActionBtn(btnLabel, 30, true, a.addRemoteHost).Disabled(a.pairingBusy.Get).Busy(a.pairingBusy.Get)
+				formAction(btnLabel, true, a.addRemoteHost).Disabled(a.pairingBusy.Get).Busy(a.pairingBusy.Get)
 			})
 		})
 	})
@@ -1645,7 +1643,7 @@ func (a *App) certMismatchPanel(h client.Host, divider bool) {
 				),
 				func() bool { return errSig.Get() != "" },
 			)
-			quietActionPill(cp.ConfirmCertPin, true, func() {
+			formAction(cp.ConfirmCertPin, false, func() {
 				a.confirmHostCertPin(h.ID)
 			}).Disabled(busySig.Get).Busy(busySig.Get)
 		})
@@ -1936,7 +1934,7 @@ func (a *App) settingsProvidersSection() {
 											if a.installingProvider.Get() == string(spec.provider) {
 												btnLbl = cp.Installing
 											}
-											hostActionBtn(btnLbl, false, func() {
+											formAction(btnLbl, false, func() {
 												if a.installingProvider.Peek() == "" {
 													a.installProviderNow(spec.provider)
 												}
@@ -2022,7 +2020,7 @@ func (a *App) settingsShortcutsSection() {
 						}
 					})
 				})
-				quietActionPill([2]string{"恢复全部默认", "Reset all"}[lang], false, a.resetAllShortcuts).
+				formAction([2]string{"恢复全部默认", "Reset all"}[lang], false, a.resetAllShortcuts).
 					Disabled(func() bool { return customShortcutCountFromPrefs(shell.appPrefs.Get()) == 0 })
 			})
 
@@ -2042,23 +2040,14 @@ func (a *App) settingsShortcutsSection() {
 func (a *App) customizableShortcutRow(spec shortcutSpec, lang Lang, divider bool) {
 	shell := a.shellApp()
 	title := spec.Label(lang)
-	bw := float32(0)
-	if divider {
-		bw = 1
-	}
-
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.MinHeight(settingsRowHeight), s.Padding(10, 16), s.Gap(12), s.Wrap(true),
-		s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-	).Children(func() {
+	myui.Row().Style(settingsRow(false, divider)).Children(func() {
 		myui.OnCleanup(func() {
 			if shell.recordingShortcutID.Peek() == spec.ID {
 				a.stopShortcutRecording()
 			}
 		})
 		myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
-			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+			myui.Text(title).Style(s.FontSize(13.5))
 			myui.DynamicOn(func() string {
 				fb := shell.shortcutRecordHint.Get()
 				if fb.ActionID == spec.ID {
@@ -2077,18 +2066,7 @@ func (a *App) customizableShortcutRow(spec shortcutSpec, lang Lang, divider bool
 				return isShortcutCustomized(shell.appPrefs.Get(), spec.ID)
 			}, func() {
 				resetLabel := [2]string{"重置 " + title, "Reset " + title}[lang]
-				myui.Row().Style(
-					s.Height(24), s.Padding(0, 8), s.Radius(rheaRadiusKeycap),
-					s.Align(s.Center), s.Justify(s.Center),
-					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-					s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(resetLabel).OnClick(func() {
-					a.resetShortcut(spec.ID)
-				}).Children(func() {
-					myui.Text([2]string{"重置", "Reset"}[lang]).Style(
-						s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true),
-					)
-				})
+				formAction([2]string{"重置", "Reset"}[lang], false, func() { a.resetShortcut(spec.ID) }).Label(resetLabel)
 			})
 
 			recordLabel := [2]string{title + " 快捷键", title + " shortcut"}[lang]
@@ -2189,18 +2167,16 @@ func (a *App) customizableShortcutRow(spec shortcutSpec, lang Lang, divider bool
 	})
 }
 
+func settingsRow(detail, divider bool) s.Attr {
+	return s.Of(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(12),
+		s.MinHeight(settingsRowHeight), s.When(detail, s.MinHeight(settingsDetailHeight)),
+		s.Margin(0, 16), s.Padding(10, 0), s.When(divider, s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)))
+}
+
 func settingsGroupRow(title, subtitle string, divider bool, trailing func()) {
-	bw := float32(0)
-	if divider {
-		bw = 1
-	}
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.MinHeight(settingsRowHeight), s.When(subtitle != "", s.MinHeight(settingsDetailHeight)), s.Padding(10, 16), s.Gap(16), s.Wrap(true),
-		s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-	).Children(func() {
+	myui.Row().Style(settingsRow(subtitle != "", divider)).Children(func() {
 		myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
-			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+			myui.Text(title).Style(s.FontSize(13.5))
 			if subtitle != "" {
 				myui.Text(subtitle).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 			}

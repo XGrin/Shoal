@@ -45,6 +45,7 @@ type sheetKind uint8
 
 const (
 	sheetList sheetKind = iota
+	sheetSettings
 	sheetActions
 	sheetModels
 	sheetInspector
@@ -98,7 +99,11 @@ func pickerSheetWithDismiss(open *myui.Signal[bool], label string, kind sheetKin
 	})
 	// MyGo translates the full-height sheet at intermediate detents. Resize
 	// its single detent instead so the scroll viewport ends above the keyboard.
-	mobile.Sheet(sheetOpen, mobile.SheetOptions{Label: label, Background: colSurfaceRaised, NoGrabber: true, DetentsFunc: func() []float32 {
+	bg := colSurfaceRaised
+	if kind == sheetSettings {
+		bg = colCanvasSubtle
+	}
+	mobile.Sheet(sheetOpen, mobile.SheetOptions{Label: label, Background: bg, NoGrabber: true, DetentsFunc: func() []float32 {
 		h := max(1, size.Get().Height)
 		in := safe.Get()
 		limit := max(1, min(.92*h, h-in.Top-4))

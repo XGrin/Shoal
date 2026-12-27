@@ -607,11 +607,15 @@ func sizedActionBtn(label string, height float32, primary bool, onClick func()) 
 	return b
 }
 
+func formAction(label string, primary bool, click func()) myui.Element {
+	return sizedActionBtn(label, pickerDimension(30, mobileTouchTarget), primary, click)
+}
+
 func addButton(label string, height float32, click func()) {
-	b, fg := buttonBase(buttonPrimary, label, height, click)
+	b, fg := buttonBase(buttonSecondary, label, pickerDimension(height, mobileTouchTarget), click)
 	b.Style(s.Gap(5), s.Padding(0, 12)).Children(func() {
-		glyph(icPlus, 14, fg).Style(s.Disabled(s.TextColor(colPrimaryDisabledInk)))
-		myui.Text(label).Style(buttonTextAttr(buttonPrimary, 12.5))
+		glyph(icPlus, 14, fg)
+		myui.Text(label).Style(buttonTextAttr(buttonSecondary, 12.5))
 	})
 }
 
@@ -654,11 +658,7 @@ func dangerActionBtn(label string, onClick func()) {
 }
 
 func quietActionPill(label string, active bool, onClick func()) myui.Element {
-	tier := buttonSecondary
-	if active {
-		tier = buttonPrimary
-	}
-	el, _ := buttonBase(tier, label, 0, onClick)
+	el, tier := actionButtonBase(label, 0, active, onClick)
 	el.Style(s.MinHeight(26), s.Padding(5, 11)).Children(func() {
 		myui.Text(label).Style(buttonTextAttr(tier, 12))
 	})

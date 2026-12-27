@@ -89,10 +89,7 @@ func (a *App) paletteOverlay() {
 					s.Background(colBackdrop),
 				)
 				panel.Style(
-					s.Width(func() float32 { return min(width, max(0, size.Get().Width-24)) }), s.MaxWidth(width), s.Radius(rheaRadiusPane), s.Overflow(s.Clip),
-					s.Background(colSurfaceRaised),
-					s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-					s.Shadow(colMenuShadow),
+					s.Width(func() float32 { return min(width, max(0, size.Get().Width-24)) }), s.MaxWidth(width), pickerSurface(), s.Padding(0), s.Gap(0), s.Overflow(s.Clip),
 				)
 				content(project)
 			})
@@ -258,24 +255,15 @@ func (a *App) buildPaletteLists(rawQuery string, cp copySet, lang Lang, prefs cl
 	return cmds, sessions, projects, settingsItems
 }
 
-func paletteFirstRun(scope int, cmds, sessions, projects, settingsItems []paletteItem) func() {
-	lists := [][]paletteItem{cmds, sessions, projects, settingsItems}
-	switch scope {
-	case 1:
-		lists = [][]paletteItem{sessions}
-	case 2:
-		lists = [][]paletteItem{projects}
-	case 3:
-		lists = [][]paletteItem{cmds}
-	case 4:
-		lists = [][]paletteItem{settingsItems}
-	}
-	for _, l := range lists {
-		if len(l) > 0 {
-			return l[0].run
+// Display order also determines the default action on Enter.
+func paletteGroups(scope int, cmds, sessions, projects, settings []paletteItem) [4][]paletteItem {
+	groups := [4][]paletteItem{cmds, sessions, projects, settings}
+	for i, id := range [...]int{3, 1, 2, 4} {
+		if scope != 0 && scope != id {
+			groups[i] = nil
 		}
 	}
-	return nil
+	return groups
 }
 
 func (a *App) renderSearchPaletteContent() {
@@ -285,7 +273,7 @@ func (a *App) renderSearchPaletteContent() {
 	// Top search bar (mounted outside Dynamic so debounced rebuilds keep input focus)
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
-		s.Padding(12, 14),
+		s.Padding(8, 16),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 	).Children(func() {
 		glyph(icSearch, 14, colTextTertiary)
@@ -297,14 +285,17 @@ func (a *App) renderSearchPaletteContent() {
 				a.paletteQuery.Peek(), a.strPeek(), a.lang.Peek(), a.shellApp().appPrefs.Peek(),
 				a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), desktop, a.isSplitMultiPanePeek(),
 			)
-			if run := paletteFirstRun(a.paletteScope.Peek(), cmds, sessions, projects, settingsItems); run != nil {
-				run()
+			for _, group := range paletteGroups(a.paletteScope.Peek(), cmds, sessions, projects, settingsItems) {
+				if len(group) > 0 {
+					group[0].run()
+					return
+				}
 			}
 		})
 		clearSearch(a.paletteQuery, a.lang.Peek())
 		inp.Label("Command palette search").Style(
 			s.Grow(1), s.MinWidth(0), s.Height(pickerDimension(28, 44)),
-			s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(13),
+			s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0), s.FontSize(14),
 		)
 		if a.ctx != nil {
 			a.ctx.Post(func() {
@@ -399,17 +390,17 @@ func (a *App) renderSearchPaletteContent() {
 		// Scrollable grouped results
 		myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(340)).Children(func() {
 			myui.Column().Style(s.Padding(8, 10, 10, 10), s.Gap(10)).Children(func() {
-				if (scope == 0 || scope == 3) && len(cmds) > 0 {
-					paletteGroup(cp.ScopeCommands, cmds)
-				}
-				if (scope == 0 || scope == 1) && len(sessions) > 0 {
-					paletteGroup(cp.Sessions, sessions)
-				}
-				if (scope == 0 || scope == 2) && len(projects) > 0 {
-					paletteGroup(cp.Workspaces, projects)
-				}
-				if (scope == 0 || scope == 4) && len(settingsItems) > 0 {
-					paletteGroup(cp.Settings, settingsItems)
+				titles := [...]string{cp.ScopeCommands, cp.Sessions, cp.Workspaces, cp.Settings}
+				first := true
+				for i, group := range paletteGroups(scope, cmds, sessions, projects, settingsItems) {
+					if len(group) == 0 {
+						continue
+					}
+					if !first {
+						myui.Box().Style(s.Height(1), s.Background(colHairline), s.Margin(0, 8))
+					}
+					paletteGroup(titles[i], group, first)
+					first = false
 				}
 				if snap.shown == 0 {
 					liveStatus(myui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24, 12), s.Gap(6))).Children(func() {
@@ -419,6 +410,9 @@ func (a *App) renderSearchPaletteContent() {
 			})
 		})
 
+		if myui.Untrack(compactPicker()) {
+			return
+		}
 		// Footer hints
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
@@ -439,17 +433,8 @@ func (a *App) renderSearchPaletteContent() {
 
 func paletteShownCount(cmds, sessions, projects, settingsItems []paletteItem, scope int) int {
 	shown := 0
-	if scope == 0 || scope == 3 {
-		shown += len(cmds)
-	}
-	if scope == 0 || scope == 1 {
-		shown += len(sessions)
-	}
-	if scope == 0 || scope == 2 {
-		shown += len(projects)
-	}
-	if scope == 0 || scope == 4 {
-		shown += len(settingsItems)
+	for _, group := range paletteGroups(scope, cmds, sessions, projects, settingsItems) {
+		shown += len(group)
 	}
 	return shown
 }
@@ -464,7 +449,7 @@ func paletteScopeTab(label string, active bool, onClick func()) {
 		w = s.Medium
 	}
 	el := myui.Row().Style(
-		s.Height(26), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Align(s.Center),
+		s.Height(pickerDimension(26, 44)), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Align(s.Center),
 		selectableRow(active), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	el.Children(func() {
@@ -472,18 +457,18 @@ func paletteScopeTab(label string, active bool, onClick func()) {
 	})
 }
 
-func paletteGroup(title string, items []paletteItem) {
+func paletteGroup(title string, items []paletteItem, first bool) {
 	myui.Column().Style(s.Gap(2)).Children(func() {
 		myui.Text(title).Style(
-			s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary),
+			s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary),
 			s.Padding(2, 8, 4, 8),
 		)
-		for _, it := range items {
-			it := it
+		for i, it := range items {
+			selected := first && i == 0
 			row := myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-				s.Padding(7, 10), s.Radius(rheaRadiusControl), s.Gap(10),
-				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+				s.MinHeight(pickerDimension(36, 48)), s.Padding(7, 10), s.Radius(rheaRadiusControl), s.Gap(10),
+				selectableRow(selected), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 			).Focusable().Role(myui.RoleButton).Label(it.title).OnClick(it.run)
 			row.Children(func() {
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -495,13 +480,15 @@ func paletteGroup(title string, items []paletteItem) {
 						glyph(it.icon, 14, colTextSecondary)
 					}
 					myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-						myui.Text(it.title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.MaxLines(1))
+						myui.Text(it.title).Style(s.FontSize(13), s.MaxLines(1))
 						if it.subtitle != "" {
 							myui.Text(it.subtitle).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1))
 						}
 					})
 				})
-				if it.shortcut != "" {
+				if selected && !myui.Untrack(compactPicker()) {
+					keycapBadge("↵")
+				} else if it.shortcut != "" {
 					myui.Row().Style(s.Direction(s.Horizontal), s.Gap(4)).Children(func() {
 						for _, k := range strings.Fields(it.shortcut) {
 							keycapBadge(k)

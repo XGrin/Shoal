@@ -200,10 +200,17 @@ func (a *App) renderProjectPickerContent() {
 			reveal(i)
 			return true
 		}
-		myui.Row().Style(s.Width(s.Fill), s.Height(52), s.Padding(0, 14), s.Align(s.Center), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
+		compact := myui.Untrack(compactPicker())
+		if compact {
+			myui.Text([2]string{"选择目录", "Choose folder"}[lang]).Role(myui.RoleHeading).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.Padding(4, 0, 12))
+		}
+		myui.Row().Style(s.Width(s.Fill), s.Height(52), s.Padding(0, 14), s.Align(s.Center), s.Gap(8),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.When(compact, formField(), s.Height(46), s.Margin(0, 0, 12))).Children(func() {
 			glyph(icSearch, 14, colTextTertiary)
 			if p.parent == nil {
-				myui.Text(p.title).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+				if !compact {
+					myui.Text(p.title).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+				}
 			} else {
 				myui.Dynamic(func() {
 					var crumbs []*projectPage
@@ -421,6 +428,7 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, er
 		})
 		return nil
 	}
+	compact := myui.Untrack(compactPicker())
 	list := myui.List(lines, func(l line) line { return l }, func(l line, _ myui.ListRow) {
 		if l.heading != "" {
 			myui.Text(l.heading).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextTertiary), s.Padding(12, 12, 4))
@@ -440,6 +448,9 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, er
 			myui.Show(func() bool { return active.Get() == l.index }, func() {
 				myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(1), s.Bottom(1), s.Radius(rheaRadiusControl), s.Background(colRowSelected), s.BorderWidth(1), s.BorderColor(colHairline), pickerSlide)
 			})
+			if compact && l.index+1 < len(rows) && rows[l.index+1].section == item.section {
+				myui.Box().IgnoreInput(true).Style(s.Position(s.Absolute), s.Bottom(0), s.Left(12), s.Right(12), s.Height(1), s.Background(colHairline))
+			}
 			glyph(item.icon, 16, colTextSecondary)
 			myui.Text(item.title).Style(s.FontSize(13), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
 			if item.hint != "" {
@@ -449,6 +460,6 @@ func projectPickerRows(rows []projectChoice, active *myui.Signal[int], empty, er
 				glyph(icChevRight, 13, colTextTertiary)
 			}
 		})
-	}).RowHeight(rowHeight).RowStyle(s.Padding(0, 6)).Style(s.Width(s.Fill), s.Height(height.Get), s.Padding(6, 0), s.Background(s.Transparent))
+	}).RowHeight(rowHeight).RowStyle(s.Padding(0, 6)).Style(s.Width(s.Fill), s.Height(height.Get), s.Padding(6, 0), s.Background(s.Transparent), s.When(compact, groupCard()))
 	return func(i int) { list.ScrollTo(indices[i], 0) }
 }

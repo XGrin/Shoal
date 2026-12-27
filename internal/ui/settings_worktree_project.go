@@ -181,7 +181,7 @@ func (a *App) worktreeProjectDiscardDialog() {
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
 				s.Width(s.Fill), s.Padding(4, 0, 0, 0), s.Gap(8),
 			).Children(func() {
-				sizedActionBtn(cp.Cancel, 30, false, func() {
+				formAction(cp.Cancel, false, func() {
 					guard.cancelDiscard()
 				})
 				destructiveButton(confirm, func() {
@@ -533,11 +533,7 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 
 		myui.Column().Style(groupCard()).Disabled(isDisabled).Children(func() {
 			// Row 1: Default workspace mode
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-				s.MinHeight(settingsDetailHeight), s.Padding(12, 16), s.Gap(16), s.Wrap(true),
-				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
-			).Children(func() {
+			myui.Row().Style(settingsRow(true, true)).Children(func() {
 				myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
 					myui.Text(func() string { return wtProjDefaultWsTitle[a.lang.Get()] }).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
 					myui.Text(func() string { return wtProjDefaultWsSub[a.lang.Get()] }).Style(s.FontSize(12), s.TextColor(colTextSecondary))
@@ -639,11 +635,7 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 			})
 
 			// Row 5: First message waits for worktree setup
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-				s.MinHeight(settingsDetailHeight), s.Padding(12, 16), s.Gap(16), s.Wrap(true),
-				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
-			).Children(func() {
+			myui.Row().Style(settingsRow(true, true)).Children(func() {
 				myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
 					myui.Text(func() string { return wtProjWaitTitle[a.lang.Get()] }).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
 					myui.Text(func() string { return wtProjWaitSub[a.lang.Get()] }).Style(s.FontSize(12), s.TextColor(colTextSecondary))
@@ -682,9 +674,9 @@ func (a *App) settingsWorktreeProjectCard(mgr client.WorktreeSetupManager, key w
 						if isSaving {
 							saveLabel = wtProjSavingBtn[lang]
 						}
-						sizedActionBtn(wtProjResetBtn[lang], 30, false, resetDraft).
+						formAction(wtProjResetBtn[lang], false, resetDraft).
 							Disabled(!dirty || isSaving)
-						sizedActionBtn(saveLabel, 30, true, saveDraft).
+						formAction(saveLabel, dirty, saveDraft).
 							Disabled(!key.connected || !dirty || isSaving)
 					})
 				})
