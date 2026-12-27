@@ -719,12 +719,7 @@ func (a *App) projectIconDialog() {
 					s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 				).Children(func() {
 					pickLabel := projIconPickImage[a.lang.Peek()]
-					btn := myui.Row().Style(
-						s.Height(32), s.Padding(0, 14), s.Radius(rheaRadiusControl),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
-						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(pickLabel).Disabled(a.pickFiles == nil).OnClick(func() {
+					btn, _ := buttonBase(buttonSecondary, pickLabel, pickerDimension(32, 44), func() {
 						if a.pickFiles == nil {
 							return
 						}
@@ -748,7 +743,7 @@ func (a *App) projectIconDialog() {
 							a.postUI(post)
 						}()
 					})
-					btn.Children(func() {
+					btn.Disabled(a.pickFiles == nil).Children(func() {
 						myui.Text(func() string { return projIconPickImage[a.lang.Get()] }).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 					})
 				})
@@ -762,24 +757,15 @@ func (a *App) projectIconDialog() {
 			busy := busySig.Get()
 			draft := buildDraftIcon()
 			canSave := !busy && protocol.ValidWorkspaceIcon(draft) && (modeSig.Get() != 3 || draft != "")
-			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
 				if target.Icon != "" || draft != "" {
-					resetBtn := myui.Row().Style(
-						s.Height(28), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-					).Focusable().Role(myui.RoleButton).Label(projIconReset[lang]).Disabled(busy).OnClick(func() {
-						saveIcon("")
-					})
-					resetBtn.Children(func() {
-						myui.Text(projIconReset[lang]).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-					})
+					formAction(projIconReset[lang], false, func() { saveIcon("") }).Disabled(busy)
 				} else {
 					myui.Box()
 				}
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-					sizedActionBtn(cp.Cancel, 30, false, closeDialog)
-					sizedActionBtn(cp.Save, 30, true, func() {
+					formAction(cp.Cancel, false, closeDialog)
+					formAction(cp.Save, true, func() {
 						saveIcon(buildDraftIconPeek())
 					}).Disabled(!canSave)
 				})

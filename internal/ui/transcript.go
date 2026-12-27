@@ -48,7 +48,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 							)
 							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 								if _, canManageRemote := a.client.(client.RemoteHostManager); canManageRemote {
-									hostActionBtn(cp.AddRemoteHost, false, func() {
+									formAction(cp.AddRemoteHost, false, func() {
 										a.clearPairingErr()
 										a.showManualPin.Set(false)
 										a.remoteAddFormOpen.Set(true)

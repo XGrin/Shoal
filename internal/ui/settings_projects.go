@@ -236,11 +236,6 @@ func (a *App) settingsProjectsSection() {
 
 func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider bool, lang Lang, cp copySet, showActions func([]pickerAction)) {
 	key := projectKey(h.ID, ws.ID)
-	bw := float32(0)
-	if divider {
-		bw = 1
-	}
-
 	myui.DynamicOn(func() bool { return a.renamingProjectKey.Get() == key }, func(editing bool) {
 		if editing {
 			save := func() {
@@ -255,11 +250,7 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 				a.renamingProjectKey.Set("")
 			}
 			selectedInitial := false
-			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12),
-				s.Width(s.Fill), s.MinHeight(settingsDetailHeight), s.Padding(10, 16),
-				s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-			).Children(func() {
+			myui.Row().Style(settingsRow(true, divider), s.Wrap(false)).Children(func() {
 				projectTile(ws, 28)
 				var inp *myui.TextInputElement
 				inp = myui.TextInput(a.renameProjectDraft).
@@ -280,8 +271,8 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 					s.Grow(1), s.MinWidth(0), formField(),
 				)
 				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-					sizedActionBtn(cp.Save, 30, true, save).Disabled(func() bool { return strings.TrimSpace(a.renameProjectDraft.Get()) == "" })
-					sizedActionBtn(cp.Cancel, 30, false, cancel)
+					formAction(cp.Save, true, save).Disabled(func() bool { return strings.TrimSpace(a.renameProjectDraft.Get()) == "" })
+					formAction(cp.Cancel, false, cancel)
 				})
 			})
 			return
@@ -300,11 +291,7 @@ func (a *App) settingsProjectRow(h client.Host, ws client.Workspace, divider boo
 			}
 			return sub
 		}
-		myui.Row().Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-			s.Width(s.Fill), s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(12),
-			s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-		).Children(func() {
+		myui.Row().Style(settingsRow(true, divider), s.Wrap(false)).Children(func() {
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
 				iconTrigger := myui.Row().Style(
 					s.Radius(rheaRadiusControl), s.NoShrink(true),
@@ -453,7 +440,7 @@ func (a *App) projectRemoveDialog() {
 			})
 			myui.Text(strings.Join(parts, " ")).Style(s.FontSize(13), s.TextColor(colTextSecondary))
 			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End), s.Gap(8)).Children(func() {
-				sizedActionBtn(cp.Cancel, 30, false, func() {
+				formAction(cp.Cancel, false, func() {
 					if !busy {
 						a.removingProject.Set(projectRemoveTarget{})
 					}

@@ -229,17 +229,9 @@ func settingsSectionHeading(label func() string) {
 // settingsDynamicRow keeps the row (and any Switch inside trailing) mounted across
 // preference changes while still letting language changes update labels reactively.
 func settingsDynamicRow(title, subtitle func() string, divider bool, trailing func()) {
-	bw := float32(0)
-	if divider {
-		bw = 1
-	}
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.MinHeight(settingsDetailHeight), s.Padding(10, 16), s.Gap(16), s.Wrap(true),
-		s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
-	).Children(func() {
+	myui.Row().Style(settingsRow(subtitle != nil, divider)).Children(func() {
 		myui.Column().Style(s.Grow(1), s.MinWidth(180), s.Gap(2)).Children(func() {
-			myui.Text(title).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+			myui.Text(title).Style(s.FontSize(13.5))
 			if subtitle != nil {
 				myui.Text(subtitle).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 			}
@@ -500,7 +492,7 @@ func (a *App) settingsGeneralSection() {
 						func() {
 							if a.revealPath != nil {
 								myui.DynamicOn(a.lang.Get, func(lang Lang) {
-									sizedActionBtn(genOpenFolder[lang], 30, false, func() {
+									formAction(genOpenFolder[lang], false, func() {
 										a.revealPath(a.dataDir)
 									})
 								})
@@ -898,7 +890,7 @@ func (a *App) settingsNotificationsSection() {
 					false,
 					func() {
 						myui.DynamicOn(a.lang.Get, func(lang Lang) {
-							sizedActionBtn(notifPreviewBtn[lang], 30, false, a.sendTestNotification)
+							formAction(notifPreviewBtn[lang], false, a.sendTestNotification)
 						})
 					},
 				)
@@ -996,7 +988,7 @@ func (a *App) settingsDevToolsSection() {
 									s.Width(150), formField(), s.Font("monospace"), s.FontSize(12),
 								)
 								myui.DynamicOn(a.lang.Get, func(lang Lang) {
-									sizedActionBtn(stringsFor(lang).Save, 30, false, saveTermFont)
+									formAction(stringsFor(lang).Save, false, saveTermFont)
 								})
 							})
 						},

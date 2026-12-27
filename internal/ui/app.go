@@ -296,7 +296,7 @@ func (a *App) View() {
 		})
 		a.inspectorView()
 	})
-	pickerSheetWithDismiss(a.mobileSettings, a.strPeek().Settings, sheetList, a.lang.Peek(), func() bool {
+	pickerSheetWithDismiss(a.mobileSettings, a.strPeek().Settings, sheetSettings, a.lang.Peek(), func() bool {
 		if !a.isInWorktreeSettings() {
 			return true
 		}

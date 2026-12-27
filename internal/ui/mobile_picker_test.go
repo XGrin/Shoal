@@ -477,3 +477,20 @@ func TestPhoneProjectActions(t *testing.T) {
 		t.Fatalf("icon chooser close: %v %v", r, tt.Texts())
 	}
 }
+
+func TestCompactPaletteTouchTargets(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 390, 844)
+	defer tt.Close()
+	tt.SetInsets(44, 0, 34, 0)
+	settleFrames(tt)
+	a.openSearchPalette()
+	settleFrames(tt)
+	tt.Advance(time.Second)
+	settleFrames(tt)
+	for label, minHeight := range map[string]float32{"Command palette search": 44, a.strPeek().NewSession: 48} {
+		if r, ok := tt.Find(label); !ok || r.H < minHeight || r.W <= 0 {
+			t.Fatalf("%s touch target: %+v found=%v", label, r, ok)
+		}
+	}
+}
