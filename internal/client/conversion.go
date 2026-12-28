@@ -113,6 +113,7 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 				summary = tp.FilePath
 			}
 			it.Tool = &ToolCall{
+				Undone:     tp.Undone,
 				AddedLines: tp.AddedLines,
 				ExitCode:   tp.ExitCode,
 				Name:       name,

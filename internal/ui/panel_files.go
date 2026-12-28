@@ -1194,12 +1194,7 @@ func (p *workspacePanel) filesView() {
 	// Detect external Agent edits when the active turn finishes.
 	running := p.activeSess.Peek().State == client.SessionRunning
 	unsubTurn := p.subscribePanelEvents(func(ev client.Event) {
-		if ev.Kind != client.EventSessionUpdated || ev.HostID != p.host || ev.SessionID != p.parent || ev.Session == nil {
-			return
-		}
-		was := running
-		running = ev.Session.State == client.SessionRunning
-		if was && !running {
+		if p.turnFilesChanged(ev, &running) {
 			checkTabsDisk(allOpenPaths())
 		}
 	})

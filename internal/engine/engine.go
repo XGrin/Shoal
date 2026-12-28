@@ -295,7 +295,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney},
+		Features:      []string{protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney},
 	}
 }
 

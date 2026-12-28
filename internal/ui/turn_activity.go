@@ -257,8 +257,19 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 			s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
 			s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 		).Children(func() {
+			undone := func() bool {
+				a.rows.Get()
+				if entry := a.transcriptIndex.turns[r.turnID]; entry != nil {
+					for _, row := range entry.activityRows {
+						if row.tool != nil && row.tool.Get().Undone {
+							return true
+						}
+					}
+				}
+				return false
+			}
 			headerRow := myui.Row().Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Height(36),
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Height(pickerDimension(36, 46)),
 				s.Padding(0, 10),
 				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			)
@@ -270,8 +281,9 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 					glyph(icPencil, 13.5, colTextSecondary)
 					myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
 				})
+				myui.Show(undone, func() { undoBadge(a) }, func() { a.undoEntry(r.turnID) })
 				myui.Show(func() bool {
-					return a.canOpenCommitPR()
+					return !undone() && a.canOpenCommitPR()
 				}, func() {
 					prLabel := func() string {
 						if a.lang.Get() == LangZH {
@@ -279,7 +291,7 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 						}
 						return "Commit & PR"
 					}
-					prBtn, _ := buttonBase(buttonSecondary, prLabel, compactControl, func() {
+					prBtn, _ := buttonBase(buttonSecondary, prLabel, pickerDimension(compactControl, 44), func() {
 						a.openCommitPRFromTurnEdits(edits.Peek())
 					})
 					prBtn.Style(s.Gap(5), s.Padding(0, 9)).Children(func() {

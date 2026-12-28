@@ -414,7 +414,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 
 	switch p.Action {
-	case "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch", "pr.create", "stash.push", "stash.apply", "stash.pop", "stash.drop":
+	case "turn.undo_apply", "init", "stage", "unstage", "discard", "pull", "commit", "push", "fetch", "switch", "pr.create", "stash.push", "stash.apply", "stash.pop", "stash.drop":
 		release, e := e.store.BeginCheckoutAt(p.WorkspaceID, dir)
 		if e != nil {
 			return r, e
@@ -428,6 +428,9 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 	}
 	git := func(args ...string) (string, error) { return panelGit(ctx, dir, hooks, "", args...) }
 
+	if p.Action == "turn.undo_preview" || p.Action == "turn.undo_apply" {
+		return e.undoTurn(ctx, p, dir, hooks, root)
+	}
 	if p.Action == "probe" || p.Action == "init" {
 		// Git reports ordinary folders in the C locale set by panelGitEnv.
 		top, probeErr := git("rev-parse", "--show-toplevel")
@@ -503,7 +506,7 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 					turnTree = t.Tree
 				} else {
 					// Prune stale turn snapshot after git gc so the UI gracefully shows TurnMissing.
-					e.deleteTurnTrees([]string{p.SessionID})
+					e.pruneTurnTrees([]string{p.SessionID}, false)
 				}
 			}
 		}

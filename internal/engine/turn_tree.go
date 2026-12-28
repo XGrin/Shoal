@@ -11,8 +11,9 @@ import (
 )
 
 type turnTree struct {
-	Dir, Tree string
-	At        int64
+	Dir, Tree      string
+	Session, After string
+	At             int64
 }
 
 const turnTreesKey = "git.turnTrees"
@@ -26,7 +27,8 @@ func (e *Engine) turnTrees() (map[string]turnTree, error) {
 	return trees, err
 }
 
-func (e *Engine) deleteTurnTrees(ids []string) {
+func (e *Engine) deleteTurnTrees(ids []string) { e.pruneTurnTrees(ids, true) }
+func (e *Engine) pruneTurnTrees(ids []string, history bool) {
 	if len(ids) == 0 {
 		return
 	}
@@ -38,6 +40,12 @@ func (e *Engine) deleteTurnTrees(ids []string) {
 	}
 	changed := false
 	for _, id := range ids {
+		for key, t := range trees {
+			if history && t.Session == id {
+				delete(trees, key)
+				changed = true
+			}
+		}
 		if _, ok := trees[id]; ok {
 			delete(trees, id)
 			changed = true
@@ -162,7 +170,7 @@ func (e *Engine) worktreeTree(ctx context.Context, dir, hooks string) (string, e
 	return strings.TrimSpace(tree), err
 }
 
-func (e *Engine) captureTurnTree(ctx context.Context, id, dir string) error {
+func (e *Engine) captureTurnTree(ctx context.Context, id, dir string, turn ...string) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
@@ -185,7 +193,7 @@ func (e *Engine) captureTurnTree(ctx context.Context, id, dir string) error {
 	// A failed capture invalidates the previous turn, so it cannot be attributed to this one.
 	delete(trees, id)
 	if captureErr == nil {
-		if len(trees) >= 200 {
+		for len(trees) >= 199 {
 			oldest := ""
 			for key, t := range trees {
 				if oldest == "" || t.At < trees[oldest].At {
@@ -194,7 +202,10 @@ func (e *Engine) captureTurnTree(ctx context.Context, id, dir string) error {
 			}
 			delete(trees, oldest)
 		}
-		trees[id] = turnTree{dir, tree, now}
+		trees[id] = turnTree{Dir: dir, Tree: tree, At: now}
+		if len(turn) > 0 {
+			trees["undo:"+turn[0]] = turnTree{Dir: dir, Tree: tree, At: now, Session: id}
+		}
 	}
 	data, err := json.Marshal(trees)
 	if err != nil {

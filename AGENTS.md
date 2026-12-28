@@ -21,6 +21,7 @@
 - 对没有真实用户需要的功能说不。开关、回退分支、后台监视器几分钟就能加上，多出的状态却是代码腐化的头号来源：不加不必要的后台开销和新的系统权限，合理的默认值够用时不加设置项。从真实用户需求出发，不从只有开发者自己觉得聪明的点子出发。
 - 按 `go.mod` 使用锁定版本。使用 MyGo 或 Agent API 前查对应版本的源码和示例。框架缺陷先做最小复现，优先修上游。引入依赖前核对来源、维护状态和许可证。
   - `myui.Watch` 在挂载时会立即执行一次回调且首次 `prev` 为类型零值（如 `bool` 为 `false`）；仅监听挂载后跃迁的 `Watch` 须跳过首次回调，避免与 `ctx.After(0, ...)` 等初始加载叠加触发重复请求和意外的 `busy`/禁用窗口。同理，`myui.List.AtEnd()` 在首次布局前返回零值 `false`，监听其显隐「回到底部」胶囊时须跳过首次 `!atEnd`，且在 `Justify(s.Center)` 弹性行内的条件胶囊不可带 `s.Exit`（退场节点脱离流但仍在原位绘制，会与立即重新居中的兄弟胶囊重叠）。
+  - 分屏内的会话操作用本窗格的 `conversationPanelTarget()`。共享检查器的 `currentPanelTarget()` 跟随焦点，用它驱动窗格内的 `DynamicOn` 会在切焦时卸载弹窗和在途请求状态。
   - `myui.Show` 的 body 是构建回调而非绑定：其中直接读信号（如 `currentPanelTarget()`、`activeSess.Get()`）会被 `Tester.Untracked()` 报为未追踪读取。需要随变化重建的读取放进 predicate 或 `Dynamic`，body 里取同一结果用 `myui.Untrack(...)`（如 `activePanelScopePeek` 的写法）。
   - MyGo 弹性行溢出时带 `Grow` 的子元素先让出宽度（缩到自身最小），其余子元素随后才收缩；要让行尾标签先于 `Grow(1)` 的标题让位，标题在有标签时改 `NoShrink` + `MaxWidth` 上限，标签放进 `Grow(1)`、`MinWidth(0)` 的容器。
   - `Element.Disabled(true)` 作用在持有焦点的元素上时，MyGo 把焦点移到空处（没有 `Selectable` 作用域时），容器上的 `OnKey` 随即收不到按键；自身激活后会被禁用的控件（如到末尾的「下一个」）在禁用前把焦点交给持有按键的容器。
@@ -95,6 +96,7 @@
    - MyGo 的 `s.Enter(s.Collapse(true))`（如 `dockRevealMotion`、`collapseRevealMotion`）在父容器已挂载的后续帧进场时，会通过 `visiblePart` 按折叠高度同时裁剪绘制与命中测试，且其 `s.Opacity(0)` 在进场结束前会让浮层呈半透明、透出底层对话文本（在 Windows DirectWrite ClearType 下引入彩边污染像素断言）；异步测试在 `waitForUI` 返回后立即 `Click` 其内部按钮（快机可能因父子同帧首挂跳过进场而侥幸通过，慢速 CI 会在进场首帧因高度裁剪报错）或触发进场后调用 `tt.Image()` 前，须先用 `tt.Advance(...)` 越过进场时长再 `settleFrames`。同理，带 `s.Exit` 退场动画的弹层（如 `dialogMotion()`）在关闭后其无障碍文本会立即消失，但退场帧仍会覆盖底层画面直至动画结束，`-race` 下软件光栅化较慢时 `waitForUI` 内的 `tt.Image()` 像素轮询容易超时，关闭后在采样底层像素（如 `sampleImageCenter`）前须检查 `tt.Animating()` 并 `tt.Advance(...)` 越过退场时长再 `settleFrames`。
    - 审批卡的选择与展开状态须跟随审批记录保存，避免外层 `Dynamic` 在请求失败或队列刷新时重建并恢复默认授权。禁用态与队列计数用局部绑定，计数同时订阅行集合与各行决策。
    - 单选项与提交按钮若显示相同文案，MyGo Tester 按标签点击或采样可能命中单选项。给提交按钮独立的操作标签（如「确认允许一次」），测试分别验证选中和提交。
+   - 手机布局下 `selectSession(key, false)` 只更新会话数据，路由仍可能停在首页。测会话内控件时用 `selectSessionAndWait(t, tt, app, key, true)` 等待进入会话页。
    - `myui.Tester.Touch` 只把手指投递给 `OnTouch` 的元素，不合成指针事件；靠 `OnPointer` 跟随手指的拖动（Draggable 的方式，如图片查看器平移）在 Tester 里用 `Drag`/`PressButton` 验证，真机单指拖动另行验证；捏合用 `Tester.Pinch`。
    - 构造跨平台 `file://` URI 时不可直接拼接 `"file://" + filepath.ToSlash(abs)` 或把无前导 `/` 的路径传给 `url.URL.Path`（Windows 盘符 `C:/...` 会落入 authority `u.Host` 并在 `url.Parse` 后被拒绝），应先确保 `filepath.ToSlash` 路径以 `/` 开头再用 `(&url.URL{Scheme: "file", Path: p}).String()` 生成标准 `file:///...` URI。
    - Windows 上 `git worktree list` 等命令输出 `/` 分隔的展开路径，而原生路径与 `t.TempDir()` 使用 `\` 且可能含 8.3 短路径或大小写差异，不可直接拿原生路径对 Git 输出做 `strings.Contains`；核对 worktree 注册状态应通过 `worktrees`（`--porcelain -z` + `filepath.FromSlash`）并按 `canonicalPathKey`（`filepath.EvalSymlinks` + 大小写无关）比对。

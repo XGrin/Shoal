@@ -641,7 +641,7 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 			e.finishTurnByID(sessionID, turnID, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
 			return
 		}
-		if err := e.captureTurnTree(snapCtx, sess.ID, cwd); err != nil && snapCtx.Err() == nil {
+		if err := e.captureTurnTree(snapCtx, sess.ID, cwd, turnID); err != nil && snapCtx.Err() == nil {
 			slog.Warn("Git turn snapshot unavailable")
 		}
 		e.liveMu.Lock()
@@ -1557,6 +1557,7 @@ func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnSta
 	if sessionID == "" {
 		return
 	}
+	e.finishUndoTree(turnID)
 	if expEvs, err := e.store.ExpireTurnApprovalsTx(sessionID, turnID, state); err == nil {
 		for _, ev := range expEvs {
 			e.publish(ev)

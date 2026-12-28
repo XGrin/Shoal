@@ -2,141 +2,27 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/toolkind"
 )
 
-type toolClass uint8
+type toolClass = toolkind.Class
 
 const (
-	toolClassOther toolClass = iota
-	toolClassCommand
-	toolClassRead
-	toolClassEdit
-	toolClassSearch
-	toolClassWebSearch
-	toolClassWebFetch
-	toolClassPlan
-	toolClassCount
+	toolClassOther     = toolkind.ClassOther
+	toolClassCommand   = toolkind.ClassCommand
+	toolClassRead      = toolkind.ClassRead
+	toolClassEdit      = toolkind.ClassEdit
+	toolClassSearch    = toolkind.ClassSearch
+	toolClassWebSearch = toolkind.ClassWebSearch
+	toolClassWebFetch  = toolkind.ClassWebFetch
+	toolClassPlan      = toolkind.ClassPlan
+	toolClassCount     = toolkind.ClassCount
 )
 
-type toolTitlePrefix struct {
-	prefix string
-	class  toolClass
-}
-
-// toolKindTitles splits a shared tool category by title prefix before falling
-// back to toolClassTable (for example, ACP reports both WebSearch and WebFetch
-// under kind "fetch").
-var toolKindTitles = map[string][]toolTitlePrefix{
-	"fetch": {
-		{prefix: `search "`, class: toolClassWebSearch},
-		{prefix: "web search", class: toolClassWebSearch},
-		{prefix: "websearch", class: toolClassWebSearch},
-		{prefix: "web_search", class: toolClassWebSearch},
-	},
-	"search": {
-		{prefix: "web search", class: toolClassWebSearch},
-		{prefix: "websearch", class: toolClassWebSearch},
-		{prefix: "web_search", class: toolClassWebSearch},
-	},
-}
-
-// Single classification table shared across Category and Name lookups.
-var toolClassTable = map[string]toolClass{
-	// Command execution
-	"execute":  toolClassCommand,
-	"shell":    toolClassCommand,
-	"bash":     toolClassCommand,
-	"exec":     toolClassCommand,
-	"command":  toolClassCommand,
-	"run":      toolClassCommand,
-	"terminal": toolClassCommand,
-
-	// File reads
-	"read":      toolClassRead,
-	"read_file": toolClassRead,
-	"readfile":  toolClassRead,
-	"view":      toolClassRead,
-	"view_file": toolClassRead,
-	"file_read": toolClassRead,
-	"open_file": toolClassRead,
-	"cat":       toolClassRead,
-
-	// File edits / writes
-	"edit":               toolClassEdit,
-	"write":              toolClassEdit,
-	"edit_file":          toolClassEdit,
-	"write_file":         toolClassEdit,
-	"writefile":          toolClassEdit,
-	"patch":              toolClassEdit,
-	"apply_patch":        toolClassEdit,
-	"str_replace":        toolClassEdit,
-	"str_replace_editor": toolClassEdit,
-	"multiedit":          toolClassEdit,
-	"multi_edit":         toolClassEdit,
-	"notebookedit":       toolClassEdit,
-	"notebook_edit":      toolClassEdit,
-	"create_file":        toolClassEdit,
-	"delete_file":        toolClassEdit,
-	"delete":             toolClassEdit,
-	"move":               toolClassEdit,
-	"file_edit":          toolClassEdit,
-	"file_write":         toolClassEdit,
-
-	// Search / listing
-	"search":                toolClassSearch,
-	"grep":                  toolClassSearch,
-	"glob":                  toolClassSearch,
-	"find":                  toolClassSearch,
-	"rg":                    toolClassSearch,
-	"ripgrep":               toolClassSearch,
-	"ls":                    toolClassSearch,
-	"list_dir":              toolClassSearch,
-	"grep_search":           toolClassSearch,
-	"find_files":            toolClassSearch,
-	"find_by_name":          toolClassSearch,
-	"code_search":           toolClassSearch,
-	"shoal_sessions_search": toolClassSearch,
-
-	// Web search
-	"websearch":  toolClassWebSearch,
-	"web_search": toolClassWebSearch,
-
-	// Web fetch
-	"fetch":     toolClassWebFetch,
-	"webfetch":  toolClassWebFetch,
-	"web_fetch": toolClassWebFetch,
-	"open_url":  toolClassWebFetch,
-	"read_url":  toolClassWebFetch,
-
-	// Plan updates
-	"todo_write":  toolClassPlan,
-	"todowrite":   toolClassPlan,
-	"update_plan": toolClassPlan,
-	"plan":        toolClassPlan,
-	"write_plan":  toolClassPlan,
-}
-
-// classifyTool maps a tool call to a user-facing phase bucket: an explicit Command
-// always counts as command execution; otherwise Category title-prefix rules and
-// Category are checked before Name.
 func classifyTool(tc client.ToolCall) toolClass {
-	if strings.TrimSpace(tc.Command) != "" {
-		return toolClassCommand
-	}
-	cat := strings.ToLower(strings.TrimSpace(tc.Category))
-	name := strings.ToLower(strings.TrimSpace(tc.Name))
-	for _, rule := range toolKindTitles[cat] {
-		if strings.HasPrefix(name, rule.prefix) {
-			return rule.class
-		}
-	}
-	if cls := toolClassTable[cat]; cls != toolClassOther {
-		return cls
-	}
-	return toolClassTable[name]
+	return toolkind.Classify(tc.Category, tc.Name, tc.Command)
 }
 
 type turnPhaseKind uint8

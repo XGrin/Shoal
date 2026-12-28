@@ -189,6 +189,7 @@ const (
 
 // ToolCall holds collapsible structured details for an Agent tool execution.
 type ToolCall struct {
+	Undone     bool
 	AddedLines *int
 	ExitCode   *int
 	Name       string
