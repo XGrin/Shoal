@@ -1039,7 +1039,7 @@ func TestPiRegisteredToolSchemas(t *testing.T) {
 		if err := json.Unmarshal(out, &got); err != nil {
 			t.Fatal(err)
 		}
-		want, err := json.Marshal(opts.Tools())
+		want, err := json.Marshal(opts.PiTools())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1047,5 +1047,35 @@ func TestPiRegisteredToolSchemas(t *testing.T) {
 		if err != nil || string(actual) != string(want) {
 			t.Fatalf("registered tools differ: %s, %v", actual, err)
 		}
+	}
+}
+
+func TestQuestionReply(t *testing.T) {
+	in, w := io.Pipe()
+	r, out := io.Pipe()
+	rpc := newPiRPC(w, r)
+	defer rpc.Close()
+	defer in.Close()
+	defer out.Close()
+	s := &session{rpc: rpc, events: make(chan harness.Event, 1), sessionTools: &harness.SessionTools{}}
+	raw, _ := json.Marshal(map[string]string{"method": "input", "id": "pi-id", "title": `shoal:shoal_ask_user {"questions":[{"id":"f","question":"Platform","multiSelect":true}]}`})
+	s.handleExtensionUIRequest(raw)
+	if len(s.events) != 1 {
+		t.Fatal("missing question")
+	}
+	q := (<-s.events).Question
+	if !q.Questions[0].Multi {
+		t.Fatal(q)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- q.Reply(protocol.UserQuestion{Status: "resolved", QuestionResponse: protocol.QuestionResponse{Answers: map[string]protocol.Answer{"f": {Picks: []string{"Web", "Mac"}}}}})
+	}()
+	var response struct{ ID, Value string }
+	if err := json.NewDecoder(in).Decode(&response); err != nil || response.ID != "pi-id" || !strings.Contains(response.Value, `"answers":["Web","Mac"]`) {
+		t.Fatal(err, response)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

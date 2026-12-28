@@ -54,20 +54,20 @@ type EngineClientOptions struct {
 }
 
 type sessionCache struct {
-	session          Session
-	items            []*Item
-	itemByID         map[string]*Item
-	streamBuilders   map[string]*strings.Builder
-	loaded           bool
-	lastAppliedSeq   int64
-	titleSeq         int64 // Metadata replies can arrive ahead of the ordered transcript stream.
-	providerSeq      int64 // Highest seq tied to the cached ProviderSessionID or provider switch.
-	failedSeq        int64 // EventTurnFailed seq so host refreshes preserve unread error state.
-	failedUpTo       int64 // Highest seq (including metadata-only updates) still tied to failedSeq.
-	failedErr        string
-	oldestOrder      int64
-	hasMoreBefore    bool
-	pendingApprovals map[string]bool
+	session         Session
+	items           []*Item
+	itemByID        map[string]*Item
+	streamBuilders  map[string]*strings.Builder
+	loaded          bool
+	lastAppliedSeq  int64
+	titleSeq        int64 // Metadata replies can arrive ahead of the ordered transcript stream.
+	providerSeq     int64 // Highest seq tied to the cached ProviderSessionID or provider switch.
+	failedSeq       int64 // EventTurnFailed seq so host refreshes preserve unread error state.
+	failedUpTo      int64 // Highest seq (including metadata-only updates) still tied to failedSeq.
+	failedErr       string
+	oldestOrder     int64
+	hasMoreBefore   bool
+	pendingRequests map[string]bool
 }
 
 type hostConn struct {

@@ -328,6 +328,11 @@ func TestDelegatedWorktreeDisablesHooksAndDetachesUnderAsk(t *testing.T) {
 }
 
 func TestSubagentApprovalExpiryClearsParentNotice(t *testing.T) {
+	for _, kind := range []harness.EventKind{harness.EventApprovalRequested, harness.EventQuestionRequested} {
+		t.Run(string(kind), func(t *testing.T) { testSubagentRequestExpiry(t, kind) })
+	}
+}
+func testSubagentRequestExpiry(t *testing.T, kind harness.EventKind) {
 	ctx := context.Background()
 	parentAdapter := &scriptAdapter{provider: protocol.ProviderPi, opened: make(chan *scriptSession, 2), prompts: make(chan string, 2)}
 	childAdapter := &scriptAdapter{provider: protocol.ProviderCodex, opened: make(chan *scriptSession, 2), prompts: make(chan string, 2)}
@@ -362,15 +367,19 @@ func TestSubagentApprovalExpiryClearsParentNotice(t *testing.T) {
 	childProc := readSubagentTestValue(t, childAdapter.opened)
 	readSubagentTestValue(t, childAdapter.prompts)
 
-	childProc.events <- harness.Event{
-		Kind: harness.EventApprovalRequested,
-		Approval: &harness.ApprovalRequest{
-			CorrelationID: "corr-expire-1",
-			ToolName:      "Command",
-			Command:       "touch expired.txt",
-		},
-	}
+	if kind == harness.EventQuestionRequested {
+		childProc.events <- harness.Event{Kind: kind, Question: &harness.QuestionRequest{Questions: []protocol.Question{{ID: "a", Text: "Platform"}}, Reply: func(protocol.UserQuestion) error { return nil }}}
+	} else {
+		childProc.events <- harness.Event{
+			Kind: harness.EventApprovalRequested,
+			Approval: &harness.ApprovalRequest{
+				CorrelationID: "corr-expire-1",
+				ToolName:      "Command",
+				Command:       "touch expired.txt",
+			},
+		}
 
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	sawApproval := false
 	clearedApproval := false
@@ -383,7 +392,7 @@ func TestSubagentApprovalExpiryClearsParentNotice(t *testing.T) {
 				}
 				var n protocol.NoticePayload
 				if json.Unmarshal(it.Payload, &n) == nil && n.ChildSessionID == child.ID {
-					if n.ChildApprovalID != "" {
+					if n.Detail == string(protocol.TurnAwaitingUser) && (kind == harness.EventQuestionRequested || n.ChildApprovalID != "") {
 						sawApproval = true
 					} else if sawApproval && n.Detail == string(protocol.TurnRunning) {
 						clearedApproval = true

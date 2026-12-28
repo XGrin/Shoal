@@ -1465,6 +1465,18 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendResult(id, res)
 		}(req.ID, p)
 
+	case protocol.MethodQuestionRespond:
+		var p protocol.QuestionResponse
+		if json.Unmarshal(req.Params, &p) != nil || p.ID == "" || p.SessionID == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid question response")
+			return
+		}
+		q, err := c.srv.eng.RespondQuestion(c.clientID, p)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, q)
 	case protocol.MethodApprovalRespond:
 		var p protocol.ApprovalRespondParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
@@ -1639,7 +1651,7 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeSteerUnavailable, err.Error())
 	case errors.Is(err, engine.ErrFileConflict):
 		c.sendError(id, protocol.ErrCodeFileConflict, err.Error())
-	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, engine.ErrSteerUnsupported), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput):
+	case errors.Is(err, engine.ErrPermissionMode), errors.Is(err, engine.ErrSessionLocation), errors.Is(err, engine.ErrSteerUnsupported), errors.Is(err, storage.ErrDelegationPermission), errors.Is(err, storage.ErrInvalidInput), errors.Is(err, protocol.ErrQuestion):
 		c.sendError(id, protocol.ErrCodeInvalidParams, err.Error())
 	default:
 		// Never leak raw OS paths, subprocess stderr, or internal stack traces over RPC.

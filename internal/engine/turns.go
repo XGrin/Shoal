@@ -357,6 +357,7 @@ func (e *Engine) CancelTurn(ctx context.Context, sessionID, turnID string) (prot
 	cancelTurn := e.turnCancels[targetTurnID]
 	ls := e.live[sessionID]
 	e.liveMu.Unlock()
+	e.cancelQuestions(targetTurnID)
 	if cancelTurn != nil {
 		cancelTurn()
 	}
@@ -1293,6 +1294,10 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				e.publish(committed)
 			}
 
+		case harness.EventQuestionWithdrawn:
+			e.withdrawQuestion(ls.sessionID, turnID, ev.ItemID)
+		case harness.EventQuestionRequested:
+			e.askQuestion(ls.sessionID, turnID, ev.Question)
 		case harness.EventApprovalWithdrawn:
 			if ev.Approval == nil || turnID == "" {
 				continue
@@ -1546,6 +1551,7 @@ func (e *Engine) finishTurn(ls *liveSession, turnID string, state protocol.TurnS
 }
 
 func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnState, errMsg string, kind protocol.EventKind) {
+	e.cancelQuestions(turnID)
 	e.clearCancelPending(turnID)
 	isWake := e.takeWakeTurn(turnID)
 	if sessionID == "" {

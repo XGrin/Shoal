@@ -173,6 +173,7 @@ const (
 	ItemAssistantMessage ItemKind = "assistant_message"
 	ItemThinking         ItemKind = "thinking"
 	ItemToolCall         ItemKind = "tool_call"
+	ItemQuestion         ItemKind = "question"
 	ItemApproval         ItemKind = "approval"
 	ItemStatusNotice     ItemKind = "status_notice"
 )
@@ -274,6 +275,7 @@ type Item struct {
 	// Attachments names the files of a user message in order, when it carried any.
 	Attachments []string
 	Tool        *ToolCall
+	Question    *protocol.UserQuestion
 	Approval    *Approval
 	Notice      *StatusNotice
 	CreatedAt   time.Time

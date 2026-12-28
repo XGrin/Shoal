@@ -232,8 +232,9 @@ func (s *Store) expireApprovalsTx(sessionID, turnID, approvalID string, state ..
 
 func resumeTurnAfterApprovalsTx(tx *sql.Tx, turnID string, nowMS int64) error {
 	_, err := tx.Exec(`UPDATE turns SET state = ?, updated_at = ? WHERE id = ? AND state = ?
+		AND NOT EXISTS (SELECT 1 FROM items WHERE turn_id=? AND kind='question' AND status='pending')
 		AND NOT EXISTS (SELECT 1 FROM approvals WHERE turn_id = ? AND status = ?)`,
-		string(protocol.TurnRunning), nowMS, turnID, string(protocol.TurnAwaitingUser), turnID, string(protocol.ApprovalPending))
+		string(protocol.TurnRunning), nowMS, turnID, string(protocol.TurnAwaitingUser), turnID, turnID, string(protocol.ApprovalPending))
 	return err
 }
 
@@ -288,6 +289,13 @@ func expireTurnApprovalsTx(tx *sql.Tx, sessionID, turnID, approvalID string, now
 			return nil, err
 		}
 		events = append(events, ev)
+	}
+	if approvalID == "" {
+		more, err := expireQuestions(tx, sessionID, turnID, now)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, more...)
 	}
 	return events, nil
 }

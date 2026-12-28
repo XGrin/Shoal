@@ -1471,3 +1471,12 @@ func BenchmarkTerminalInputDuringSlowProviderProbe(b *testing.B) {
 		b.Fatalf("RefreshProviders: %v", err)
 	}
 }
+
+func TestInvalidQuestionResponseCode(t *testing.T) {
+	c := &clientConn{ctx: context.Background(), sendCh: make(chan []byte, 1)}
+	c.sendMappedError(json.RawMessage("1"), protocol.ErrQuestion)
+	var msg protocol.RPCMessage
+	if err := json.Unmarshal(<-c.sendCh, &msg); err != nil || msg.Error == nil || msg.Error.Code != protocol.ErrCodeInvalidParams {
+		t.Fatalf("invalid question: %v %+v", err, msg.Error)
+	}
+}

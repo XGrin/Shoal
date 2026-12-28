@@ -145,6 +145,7 @@ const (
 	phaseNone turnPhaseKind = iota
 	phaseWorktreeSetupFailed
 	phaseWaitingApproval
+	phaseWaitingAnswer
 	phaseWaitingSubagents
 	phaseRunningCommands
 	phaseReadingFiles
@@ -195,6 +196,9 @@ func rowMatchesActiveTurn(r *transcriptRow, sess client.Session) bool {
 // session, transcript, approval, and queue signals in strict priority order.
 func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptRow, waiting queueWait) turnPhaseState {
 	interrupting := waiting == queueInterrupting
+	if approval != nil && approval.question != nil {
+		return turnPhaseState{kind: phaseWaitingAnswer, interrupting: interrupting}
+	}
 	if approval != nil || sess.State == client.SessionWaitingApproval {
 		return turnPhaseState{kind: phaseWaitingApproval, interrupting: interrupting}
 	}
@@ -282,6 +286,8 @@ func phaseText(kind turnPhaseKind, n int, lang Lang) string {
 	switch kind {
 	case phaseWorktreeSetupFailed:
 		return wtSetupFailedTitle[lang]
+	case phaseWaitingAnswer:
+		return lang.approvalText("等待你的回答", "Waiting for your answer")
 	case phaseWaitingApproval:
 		return [2]string{"等待你的授权", "Waiting for approval"}[lang]
 	case phaseWaitingSubagents:
@@ -340,6 +346,8 @@ func (a *App) jumpToLatestCopy(short bool) (text, label string) {
 	phase := a.activeTurnPhase()
 	state := ""
 	switch {
+	case phase.kind == phaseWaitingAnswer:
+		state = phaseText(phase.kind, 0, lang)
 	case phase.kind == phaseWaitingApproval:
 		state = phaseText(phaseWaitingApproval, 0, lang)
 	case a.activeSess.Get().State == client.SessionError:
@@ -373,6 +381,8 @@ func composerPlaceholder(phase turnPhaseState, short bool, lang Lang) string {
 			return wtSetupComposerFailedMob[lang]
 		}
 		return wtSetupComposerFailed[lang]
+	case phaseWaitingAnswer:
+		return lang.approvalText("请在上方回答问题", "Answer the questions above")
 	case phaseWaitingApproval:
 		if lang == LangEN {
 			if short {
@@ -410,7 +420,7 @@ func phaseSessionState(kind turnPhaseKind, fallback client.SessionState) client.
 	switch kind {
 	case phaseWorktreeSetupFailed:
 		return client.SessionError
-	case phaseWaitingApproval:
+	case phaseWaitingAnswer, phaseWaitingApproval:
 		return client.SessionWaitingApproval
 	case phaseWaitingSubagents:
 		return client.SessionWaitingSubagents

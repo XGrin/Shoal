@@ -148,6 +148,10 @@ func collectSingleTurnTextWithID(ctx context.Context, sess harness.Session, turn
 				if strings.TrimSpace(ev.Text) != "" {
 					completed = ev.Text
 				}
+			case harness.EventQuestionRequested:
+				if ev.Question != nil {
+					_ = ev.Question.Reply(protocol.UserQuestion{Status: "cancelled"})
+				}
 			case harness.EventApprovalRequested:
 				if ev.Approval != nil {
 					_ = sess.RespondApproval(ctx, ev.Approval.CorrelationID, false)

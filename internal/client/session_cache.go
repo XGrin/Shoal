@@ -425,11 +425,11 @@ func (c *EngineClient) ListSideChats(ctx context.Context, parent SessionKey) ([]
 			sess = existing.mergeDirectorySession(sess, ps.LastSeq)
 		} else {
 			hc.sessions[ps.ID] = &sessionCache{
-				session:          sess,
-				itemByID:         make(map[string]*Item),
-				lastAppliedSeq:   ps.LastSeq,
-				titleSeq:         ps.LastSeq,
-				pendingApprovals: make(map[string]bool),
+				session:         sess,
+				itemByID:        make(map[string]*Item),
+				lastAppliedSeq:  ps.LastSeq,
+				titleSeq:        ps.LastSeq,
+				pendingRequests: make(map[string]bool),
 			}
 			// Subagent children are listed with their parent's side chats. A child first
 			// cached here joins the session order as a snapshot of an unknown session would
@@ -495,11 +495,11 @@ func (c *EngineClient) rememberCreatedSession(hostID string, psess protocol.Sess
 			hc.sessionOrder = append([]string{sess.ID}, hc.sessionOrder...)
 		}
 		hc.sessions[sess.ID] = &sessionCache{
-			session:          sess,
-			itemByID:         make(map[string]*Item),
-			loaded:           true,
-			lastAppliedSeq:   psess.LastSeq,
-			pendingApprovals: make(map[string]bool),
+			session:         sess,
+			itemByID:        make(map[string]*Item),
+			loaded:          true,
+			lastAppliedSeq:  psess.LastSeq,
+			pendingRequests: make(map[string]bool),
 		}
 	}
 	sCopy := sess
@@ -715,7 +715,7 @@ func (c *EngineClient) SendMessage(ctx context.Context, key SessionKey, content 
 		// Waiting on background subagents does not block the user from starting a new parent turn.
 		// A stable request ID may replay a request whose accepted response was lost;
 		// let the Engine's deduplication check run before rejecting its busy session.
-		if opts.RequestID == "" && (sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingApprovals) > 0) {
+		if opts.RequestID == "" && (sc.session.State == SessionRunning || sc.session.State == SessionWaitingApproval || len(sc.pendingRequests) > 0) {
 			return ErrSessionBusy
 		}
 		if opts.Provider != "" && opts.Provider != sc.session.Provider {
@@ -977,25 +977,30 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 	}
 
 	pending := make(map[string]bool, len(snap.PendingApprovals))
+	for _, it := range items {
+		if it.Question != nil && it.Question.Status == "pending" {
+			pending[it.ID] = true
+		}
+	}
 	for _, ap := range snap.PendingApprovals {
 		if ap.Status == protocol.ApprovalPending {
 			pending[ap.ID] = true
 		}
 	}
 	sc := &sessionCache{
-		session:          sess,
-		items:            items,
-		itemByID:         byID,
-		loaded:           true,
-		lastAppliedSeq:   snap.LastSeq,
-		titleSeq:         titleSeq,
-		providerSeq:      providerSeq,
-		failedSeq:        failedSeq,
-		failedUpTo:       failedUpTo,
-		failedErr:        failedErr,
-		oldestOrder:      oldestOrder,
-		hasMoreBefore:    hasMoreBefore,
-		pendingApprovals: pending,
+		session:         sess,
+		items:           items,
+		itemByID:        byID,
+		loaded:          true,
+		lastAppliedSeq:  snap.LastSeq,
+		titleSeq:        titleSeq,
+		providerSeq:     providerSeq,
+		failedSeq:       failedSeq,
+		failedUpTo:      failedUpTo,
+		failedErr:       failedErr,
+		oldestOrder:     oldestOrder,
+		hasMoreBefore:   hasMoreBefore,
+		pendingRequests: pending,
 	}
 	if len(pending) > 0 {
 		sc.session.State = SessionWaitingApproval
@@ -1020,10 +1025,10 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 			nextMap[ps.ID] = existing
 		} else {
 			nextMap[ps.ID] = &sessionCache{
-				session:          sess,
-				itemByID:         make(map[string]*Item),
-				lastAppliedSeq:   ps.LastSeq,
-				pendingApprovals: make(map[string]bool),
+				session:         sess,
+				itemByID:        make(map[string]*Item),
+				lastAppliedSeq:  ps.LastSeq,
+				pendingRequests: make(map[string]bool),
 			}
 		}
 	}

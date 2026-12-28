@@ -124,6 +124,11 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 				Output:     tp.Output,
 			}
 		}
+	case protocol.ItemQuestion:
+		var q protocol.UserQuestion
+		if json.Unmarshal(pit.Payload, &q) == nil {
+			it.Question = &q
+		}
 	case protocol.ItemApproval:
 		var ap protocol.Approval
 		if json.Unmarshal(pit.Payload, &ap) == nil {

@@ -1444,6 +1444,10 @@ func (a *App) applyEvent(ev client.Event) {
 			a.activeSeq = ev.Seq
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok {
+			if r.question != nil && ev.Item.Question != nil {
+				r.question.Set(ev.Item.Question)
+				r.form = nil
+			}
 			r.text.Set(ev.Item.Markdown)
 			r.done.Set(!ev.Item.Streaming)
 			if isFindableRow(r) {

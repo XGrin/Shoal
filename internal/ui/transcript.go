@@ -783,6 +783,8 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					a.renderTurnEdits(r)
 				})
 
+			case client.ItemQuestion:
+				a.questionRecord(r)
 			case client.ItemApproval:
 				a.renderApprovalRecord(r)
 

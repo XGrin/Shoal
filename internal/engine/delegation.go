@@ -269,7 +269,7 @@ func (e *Engine) waitForDelegation(ctx context.Context, child protocol.Session) 
 			}
 			switch event.Kind {
 			case protocol.EventTurnFinished, protocol.EventTurnFailed, protocol.EventTurnCancelled,
-				protocol.EventTurnInterrupted, protocol.EventApprovalRequested:
+				protocol.EventTurnInterrupted, protocol.EventQuestionRequested, protocol.EventApprovalRequested:
 				return nil
 			}
 		}

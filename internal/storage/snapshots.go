@@ -56,6 +56,16 @@ func (s *Store) GetSessionSnapshotWithParams(params protocol.SessionGetParams) (
 		oldestOrder   int64
 	)
 	if params.Tail || params.BeforeOrder > 0 {
+		// Keep the active turn’s oldest unanswered prompt reachable on reconnect.
+		if params.BeforeOrder == 0 && activeTurn != nil && activeTurn.State == protocol.TurnAwaitingUser {
+			var pending sql.NullInt64
+			if err := tx.QueryRow("SELECT MIN(seq_order) FROM items WHERE session_id=? AND turn_id=? AND kind IN ('question','approval') AND status='pending'", params.SessionID, activeTurn.ID).Scan(&pending); err != nil {
+				return protocol.SessionSnapshot{}, err
+			}
+			if pending.Valid {
+				itemLimit = max(itemLimit, totalItems-int(pending.Int64)+1)
+			}
+		}
 		var itemRows *sql.Rows
 		if params.BeforeOrder > 0 {
 			itemRows, err = tx.Query(`

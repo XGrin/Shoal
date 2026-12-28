@@ -84,3 +84,11 @@ func IsSessionTool(name string) bool {
 	}
 	return false
 }
+
+func (o StartOptions) PiTools() []ToolDefinition {
+	tools := o.Tools()
+	if o.SessionTools == nil {
+		return tools
+	}
+	return append(tools, ToolDefinition{Name: "shoal_ask_user", Description: "Ask one or more ordinary questions. Never request passwords, tokens or credentials. Use multiSelect for multiple choices and isOther for custom text. Missing answers are skipped.", InputSchema: json.RawMessage(`{"type":"object","required":["questions"],"additionalProperties":false,"properties":{"questions":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","required":["id","question"],"additionalProperties":false,"properties":{"id":{"type":"string"},"header":{"type":"string"},"question":{"type":"string"},"multiSelect":{"type":"boolean"},"isOther":{"type":"boolean"},"options":{"type":"array","items":{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"}}}}}}}}}`)})
+}

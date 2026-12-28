@@ -286,7 +286,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	waitForUI(t, tt1, 4*time.Second, "real approval dock", func() bool {
 		sess := app1.activeSess.Peek()
 		return sess.State == client.SessionWaitingApproval && sess.ActiveTurnID != "" &&
-			tt1.HasText("Codex 想要运行命令") && tt1.HasText("破坏性 · 不可批量放行") && tt1.HasText("Run go test ./internal/client")
+			tt1.HasText("请求运行命令") && tt1.HasText("破坏性 · 不可批量放行") && tt1.HasText("Run go test ./internal/client")
 	})
 
 	waitForUI(t, tt1, time.Second, "sent image tile", func() bool {

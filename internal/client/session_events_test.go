@@ -11,9 +11,9 @@ import (
 
 func TestSessionCacheStreamingAndCompletion(t *testing.T) {
 	sc := &sessionCache{
-		session:          Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{},
+		session:         Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{},
 	}
 	now := time.Now().UTC()
 
@@ -77,10 +77,10 @@ func TestSessionCacheDeferredDeltaMaterializationAndPanelSnapshot(t *testing.T) 
 	c.mu.Lock()
 	hc := c.hosts["h1"]
 	hc.sessions["s1"] = &sessionCache{
-		session:          Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{},
-		loaded:           true,
+		session:         Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{},
+		loaded:          true,
 	}
 	c.mu.Unlock()
 
@@ -159,12 +159,12 @@ func TestSessionCacheMergeDirectoryAndApprovalSettlement(t *testing.T) {
 			ErrorSeq:     10,
 			ErrorMessage: "boom",
 		},
-		titleSeq:         12,
-		failedSeq:        10,
-		failedUpTo:       11,
-		failedErr:        "boom",
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{"ap1": true},
+		titleSeq:        12,
+		failedSeq:       10,
+		failedUpTo:      11,
+		failedErr:       "boom",
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{"ap1": true},
 	}
 
 	// Older seq preserves newer title/GitHub, draft, and sticky failure state.
@@ -234,10 +234,10 @@ func TestSessionSummaryOrderingAndSideChatGuards(t *testing.T) {
 	c.mu.Lock()
 	hc := c.hosts["h1"]
 	hc.sessions["s1"] = &sessionCache{
-		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk},
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{},
-		lastAppliedSeq:   1,
+		session:         Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk},
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{},
+		lastAppliedSeq:  1,
 	}
 	c.mu.Unlock()
 
@@ -306,10 +306,10 @@ func TestReasoningEffortFollowsEventsAndSurvivesStaleDirectory(t *testing.T) {
 	c.mu.Lock()
 	hc := c.hosts["h1"]
 	hc.sessions["s1"] = &sessionCache{
-		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk, ReasoningEffort: "high"},
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{},
-		lastAppliedSeq:   1,
+		session:         Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", PermissionMode: PermAsk, ReasoningEffort: "high"},
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{},
+		lastAppliedSeq:  1,
 	}
 	c.mu.Unlock()
 
@@ -352,11 +352,11 @@ func TestProviderSessionIDFollowsEventsAndProviderSwitch(t *testing.T) {
 	c.mu.Lock()
 	hc := c.hosts["h1"]
 	hc.sessions["s1"] = &sessionCache{
-		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", Title: "Current Title"},
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{},
-		lastAppliedSeq:   4,
-		titleSeq:         4,
+		session:         Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Model: "gpt-5.4", Title: "Current Title"},
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{},
+		lastAppliedSeq:  4,
+		titleSeq:        4,
 	}
 	c.mu.Unlock()
 
@@ -429,11 +429,11 @@ func TestTurnTimingsSurviveMetadataAndDirectoryUpdates(t *testing.T) {
 		sessions: map[string]*sessionCache{},
 	}
 	hc.sessions["s1"] = &sessionCache{
-		session:          Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{},
-		loaded:           true,
-		lastAppliedSeq:   1,
+		session:         Session{ID: "s1", HostID: "h1", State: SessionRunning, ActiveTurnID: "t1"},
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{},
+		loaded:          true,
+		lastAppliedSeq:  1,
 	}
 	c.hosts["h1"] = hc
 	c.mu.Unlock()
@@ -487,11 +487,11 @@ func TestPlanUpdatesAndPreservationAcrossMerges(t *testing.T) {
 	c.mu.Lock()
 	hc := c.hosts["h1"]
 	hc.sessions["s1"] = &sessionCache{
-		session:          Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Title: "Plan Chat"},
-		itemByID:         map[string]*Item{},
-		pendingApprovals: map[string]bool{},
-		loaded:           true,
-		lastAppliedSeq:   1,
+		session:         Session{ID: "s1", HostID: "h1", Provider: ProviderCodex, Title: "Plan Chat"},
+		itemByID:        map[string]*Item{},
+		pendingRequests: map[string]bool{},
+		loaded:          true,
+		lastAppliedSeq:  1,
 	}
 	c.mu.Unlock()
 
@@ -598,5 +598,41 @@ func TestRememberCreatedSessionPreservesNewerWorktreeSetup(t *testing.T) {
 	list := c.Sessions("h1", "ws1")
 	if len(list) != 1 || list[0].WorktreeSetup == nil || list[0].WorktreeSetup.Status != protocol.WorktreeSetupFailed {
 		t.Fatalf("cached session regressed WorktreeSetup: %+v", list)
+	}
+}
+
+func TestQuestionReplayAfterApproval(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(HostConfig{ID: "host", Name: "Local", Kind: HostLocal})
+	q := protocol.UserQuestion{QuestionResponse: protocol.QuestionResponse{ID: "q", SessionID: "s"}, Questions: []protocol.Question{{ID: "a", Text: "Platform"}}, Status: "pending"}
+	payload, _ := json.Marshal(q)
+	c.mu.Lock()
+	hc := c.hosts["host"]
+	c.applySnapshotLocked(hc, protocol.SessionSnapshot{Session: protocol.Session{ID: "s", ActiveTurnID: "t"}, ActiveTurn: &protocol.Turn{ID: "t", State: protocol.TurnAwaitingUser}, Items: []protocol.Item{{ID: "q", Kind: protocol.ItemQuestion, Payload: payload, SessionID: "s", TurnID: "t"}}, PendingApprovals: []protocol.Approval{{ID: "ap", Status: protocol.ApprovalPending}}, LastSeq: 1})
+	c.mu.Unlock()
+	evs, resync := c.applyProtocolEvent("host", nil, protocol.SessionEvent{SessionID: "s", TurnID: "t", Seq: 2, Kind: protocol.EventApprovalResolved, Payload: json.RawMessage(`{"id":"ap","status":"approved"}`)})
+	if resync || len(evs) == 0 || evs[len(evs)-1].Session.State != SessionWaitingApproval {
+		t.Fatal("lost waiting state", evs)
+	}
+	q.Status = "resolved"
+	q.Answers = map[string]protocol.Answer{"a": {Custom: "macOS"}}
+	payload, _ = json.Marshal(q)
+	evs, resync = c.applyProtocolEvent("host", nil, protocol.SessionEvent{SessionID: "s", TurnID: "t", ItemID: "q", Seq: 3, Kind: protocol.EventQuestionResolved, Payload: payload})
+	if resync || len(evs) != 2 || evs[0].Kind != EventItemCompleted || evs[0].Item.Question.Answers["a"].Custom != "macOS" || evs[1].Session.State != SessionRunning {
+		t.Fatal("resolution", evs)
+	}
+}
+
+func TestExpiredQuestionWithoutActiveTurn(t *testing.T) {
+	c := NewEngineClient(EngineClientOptions{})
+	defer c.Close()
+	c.AddHost(HostConfig{ID: "h", Name: "Local", Kind: HostLocal})
+	c.mu.Lock()
+	c.hosts["h"].sessions["s"] = &sessionCache{loaded: true, session: Session{ID: "s", HostID: "h", State: SessionWaitingApproval}, itemByID: map[string]*Item{}, pendingRequests: map[string]bool{"q": true}}
+	c.mu.Unlock()
+	events, resync := c.applyProtocolEvent("h", nil, protocol.SessionEvent{SessionID: "s", ItemID: "q", Seq: 1, Kind: protocol.EventQuestionExpired, Payload: json.RawMessage(`{"question_id":"q","status":"expired"}`)})
+	if resync || len(events) != 2 || events[1].Session.State != SessionIdle {
+		t.Fatalf("expected idle after expiry: %v", events)
 	}
 }
