@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -1755,15 +1756,15 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 				tr := a.lang.Get().approvalText
 				switch dec {
 				case client.ApprovalApproved:
-					label = tr("已允许一次", "Allowed once")
-					if info.Turn {
-						label = tr("本回合已允许", "Allowed for turn")
-					}
-					switch info.Scope {
-					case "session":
+					switch {
+					case info.Scope == protocol.ScopeSession:
 						label = tr("本会话已始终允许", "Allowed for session")
-					case "always":
-						label = tr("已始终允许", "Always allowed")
+					case info.Scope != "":
+						label = cp.Approved
+					case info.Turn:
+						label = tr("本回合已允许", "Allowed for turn")
+					default:
+						label = tr("已允许一次", "Allowed once")
 					}
 				case client.ApprovalDenied:
 					switch info.Delivery {

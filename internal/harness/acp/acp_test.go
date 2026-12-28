@@ -438,3 +438,51 @@ func TestScopedPermissionResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestACPApprovalSessionBoundary(t *testing.T) {
+	const edit = "Yes, allow all edits during this session"
+	for _, tc := range []struct {
+		name                string
+		provider            protocol.Provider
+		kind, label, target string
+		session             bool
+	}{
+		{"other", protocol.ProviderACP, "edit", edit, "app.go", false},
+		{"settings", protocol.ProviderClaude, "edit", "Yes, and allow Claude to edit its own settings for this session", "settings.json", false},
+		{"persistent", protocol.ProviderClaude, "edit", "Always allow", "app.go", false},
+		{"read", protocol.ProviderClaude, "read", "Yes, during this session", "app.go", true},
+		{"danger", protocol.ProviderClaude, "edit", edit, "rm -rf build", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out permissionWriter
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			rpc, _ := harness.NewStdioRPC(&out, reader)
+			s := &session{provider: tc.provider, rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingPerm)}
+			raw, err := json.Marshal(map[string]any{"toolCall": map[string]string{"title": tc.target, "kind": tc.kind}, "options": []permOption{{OptionID: "allow-with-updates", Kind: "allow_always", Name: tc.label}, {OptionID: "deny", Kind: "reject_once"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.handleServerRequest(json.RawMessage("1"), "session/request_permission", raw)
+			ap := (<-s.events).Approval
+			if ap.Session != tc.session || !ap.NoOnce {
+				t.Fatalf("options: %+v", ap.ApprovalOptions)
+			}
+			invalid := []string{"always", ""}
+			if !tc.session {
+				invalid = append(invalid, protocol.ScopeSession)
+			}
+			for _, scope := range invalid {
+				if err := s.RespondScoped(t.Context(), ap.CorrelationID, true, protocol.ApprovalAnswer{Scope: scope}); err != harness.ErrApprovalUnknown || out.Len() != 0 {
+					t.Fatalf("scope %q: %v, wire=%s", scope, err, out.String())
+				}
+			}
+			if err := s.RespondApproval(t.Context(), ap.CorrelationID, false); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), `"optionId":"deny"`) {
+				t.Fatal(out.String())
+			}
+		})
+	}
+}

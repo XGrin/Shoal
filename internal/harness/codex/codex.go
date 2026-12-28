@@ -351,9 +351,10 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 }
 
 type pendingApproval struct {
-	rpcID  json.RawMessage
-	method string
-	params map[string]any
+	options protocol.ApprovalOptions
+	rpcID   json.RawMessage
+	method  string
+	params  map[string]any
 }
 
 type session struct {
@@ -556,24 +557,18 @@ func (s *session) RespondApproval(ctx context.Context, correlationID string, app
 func (s *session) RespondScoped(ctx context.Context, correlationID string, approve bool, answer protocol.ApprovalAnswer) error {
 	s.mu.Lock()
 	pa, ok := s.pendingApprovals[correlationID]
-	delete(s.pendingApprovals, correlationID)
-	s.mu.Unlock()
-	if !ok {
+	if !ok || !pa.options.Allows(approve, answer) {
+		s.mu.Unlock()
 		return harness.ErrApprovalUnknown
 	}
+	delete(s.pendingApprovals, correlationID)
+	s.mu.Unlock()
 
 	decision, scope := "decline", "turn"
 	if approve {
-		switch answer.Scope {
-		case "":
-			decision = "accept"
-		case protocol.ScopeSession:
-			if !codexOptions(pa.method, pa.params).Session {
-				return harness.ErrApprovalUnknown
-			}
-			decision, scope = "acceptForSession", "session"
-		default:
-			return harness.ErrApprovalUnknown
+		decision = "accept"
+		if answer.Scope == protocol.ScopeSession {
+			decision, scope = "acceptForSession", protocol.ScopeSession
 		}
 	}
 	var reply any
@@ -971,12 +966,14 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 				return
 			}
 		}
+		options := codexOptions(method, params)
 		corrID := fmt.Sprintf("codex-apr-%d", s.nextCorrID.Add(1))
 		s.mu.Lock()
 		s.pendingApprovals[corrID] = pendingApproval{
-			rpcID:  id,
-			method: method,
-			params: params,
+			options: options,
+			rpcID:   id,
+			method:  method,
+			params:  params,
 		}
 		s.mu.Unlock()
 
@@ -988,7 +985,9 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 			if cmdStr == "" {
 				cmdStr = firstChangePath(params)
 			}
-			risk = "medium"
+			if risk == "" {
+				risk = "medium"
+			}
 		} else if method == "item/permissions/requestApproval" {
 			toolName = "Permissions"
 		}
@@ -996,11 +995,12 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 		s.emit(harness.Event{
 			Kind: harness.EventApprovalRequested,
 			Approval: &harness.ApprovalRequest{
-				ApprovalOptions: codexOptions(method, params), CorrelationID: corrID,
-				ToolName: toolName,
-				Command:  cmdStr,
-				Reason:   reason,
-				Risk:     risk,
+				ApprovalOptions: options,
+				CorrelationID:   corrID,
+				ToolName:        toolName,
+				Command:         cmdStr,
+				Reason:          reason,
+				Risk:            risk,
 			},
 		})
 	default:
@@ -1260,26 +1260,29 @@ func codexOptions(method string, p map[string]any) protocol.ApprovalOptions {
 	details, _ := json.MarshalIndent(p, "", "  ")
 	o := protocol.ApprovalOptions{Agent: "Codex", Details: string(details), CanNote: true}
 	o.Turn = method == "item/permissions/requestApproval"
-	o.Session = o.Turn || method == "item/fileChange/requestApproval"
-	if method == "item/commandExecution/requestApproval" {
-		if kind := strField(p, "kind"); kind != "" && kind != "command" {
-			return o
-		}
-		cmd := strField(p, "command")
-		o.Session = cmd != "" && protocol.ApprovalRisk("command", cmd, "") != protocol.RiskDestructive && p["networkApprovalContext"] == nil
-		if choices, ok := p["availableDecisions"].([]any); ok {
-			o.NoOnce = true
-			session := false
-			for _, v := range choices {
-				switch v {
-				case "accept":
-					o.NoOnce = false
-				case "acceptForSession":
-					session = true
-				}
-			}
-			o.Session = o.Session && session
+	risk := strField(p, "risk")
+	if method != "item/commandExecution/requestApproval" {
+		o.Session = (o.Turn || method == "item/fileChange/requestApproval") && protocol.ApprovalRisk("", strField(p, "command"), risk) != protocol.RiskDestructive
+		return o
+	}
+	// Command approvals need explicit support on this request.
+	choices, ok := p["availableDecisions"].([]any)
+	if !ok {
+		return o
+	}
+	o.NoOnce = true
+	for _, choice := range choices {
+		switch choice {
+		case "accept":
+			o.NoOnce = false
+		case "acceptForSession":
+			o.Session = true
 		}
 	}
+	cmd := strings.TrimSpace(strField(p, "command"))
+	kind := strField(p, "kind")
+	o.Session = o.Session && (kind == "" || kind == "command") && cmd != "" &&
+		p["additionalPermissions"] == nil && p["networkApprovalContext"] == nil &&
+		protocol.ApprovalRisk("command", cmd, risk) != protocol.RiskDestructive
 	return o
 }

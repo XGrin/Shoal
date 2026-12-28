@@ -239,6 +239,10 @@ type pendingPerm struct {
 	onceID, sessionOptionID, rejectID string
 }
 
+func (p pendingPerm) approvalOptions() protocol.ApprovalOptions {
+	return protocol.ApprovalOptions{CanNote: true, NoOnce: p.onceID == "", Session: p.sessionOptionID != ""}
+}
+
 type session struct {
 	provider       protocol.Provider
 	commands       []protocol.Completion
@@ -314,20 +318,17 @@ func (s *session) RespondApproval(ctx context.Context, correlationID string, app
 func (s *session) RespondScoped(ctx context.Context, correlationID string, approve bool, answer protocol.ApprovalAnswer) error {
 	s.mu.Lock()
 	pp, ok := s.pendingApprovals[correlationID]
-	delete(s.pendingApprovals, correlationID)
-	s.mu.Unlock()
-	if !ok {
+	if !ok || !pp.approvalOptions().Allows(approve, answer) {
+		s.mu.Unlock()
 		return harness.ErrApprovalUnknown
 	}
+	delete(s.pendingApprovals, correlationID)
+	s.mu.Unlock()
 	id := pp.rejectID
 	if approve {
-		switch answer.Scope {
-		case "":
-			id = pp.onceID
-		case protocol.ScopeSession:
+		id = pp.onceID
+		if answer.Scope == protocol.ScopeSession {
 			id = pp.sessionOptionID
-		default:
-			return harness.ErrApprovalUnknown
 		}
 	}
 	if id != "" {
@@ -598,7 +599,8 @@ func (s *session) handleServerRequest(id json.RawMessage, method string, raw jso
 			}
 		}
 	}
-	opts := protocol.ApprovalOptions{CanNote: true, NoOnce: pending.onceID == "", Session: pending.sessionOptionID != "", Details: string(details)}
+	opts := pending.approvalOptions()
+	opts.Details = string(details)
 	s.mu.Lock()
 	s.pendingApprovals[corrID] = pending
 	s.mu.Unlock()

@@ -743,3 +743,55 @@ func TestServerRequestResolvedWithdrawsMatchingApproval(t *testing.T) {
 		t.Fatalf("withdrawal: %+v", ev)
 	}
 }
+
+func TestApprovalScopeRetry(t *testing.T) {
+	const command = "item/commandExecution/requestApproval"
+	const sessionChoices = `"availableDecisions":["accept","acceptForSession","decline"]`
+	for _, tc := range []struct {
+		name, method, params, want string
+		session                    bool
+	}{
+		{"missing", command, `{"command":"pwd"}`, "accept", false},
+		{"once", command, `{"command":"pwd","availableDecisions":["accept","decline"]}`, "accept", false},
+		{"additional", command, `{"command":"pwd","additionalPermissions":{},` + sessionChoices + `}`, "accept", false},
+		{"network", command, `{"command":"pwd","networkApprovalContext":{},` + sessionChoices + `}`, "accept", false},
+		{"high", command, `{"command":"pwd","risk":"high",` + sessionChoices + `}`, "accept", false},
+		{"empty", command, `{"command":" ",` + sessionChoices + `}`, "accept", false},
+		{"command", command, `{"command":"pwd",` + sessionChoices + `}`, "acceptForSession", true},
+		{"file", "item/fileChange/requestApproval", `{"path":"a.go"}`, "acceptForSession", true},
+		{"permissions", "item/permissions/requestApproval", `{"permissions":{"network":{}}}`, "session", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			rpc, _ := harness.NewStdioRPC(&writeCloserBuf{Builder: &out}, strings.NewReader(""))
+			s := &session{rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingApproval)}
+			s.handleRequest(json.RawMessage("1"), tc.method, json.RawMessage(tc.params))
+			ap := (<-s.events).Approval
+			if ap.Session != tc.session {
+				t.Errorf("session=%v, want %v", ap.Session, tc.session)
+			}
+			respond := func(scope string) error {
+				return s.RespondScoped(t.Context(), ap.CorrelationID, true, protocol.ApprovalAnswer{Scope: scope})
+			}
+			bad, valid := protocol.ScopeSession, ""
+			if tc.session {
+				bad, valid = "always", protocol.ScopeSession
+			}
+			if err := respond(bad); err != harness.ErrApprovalUnknown || out.Len() != 0 {
+				t.Fatalf("invalid grant: %v, wire=%s", err, out.String())
+			}
+			if err := respond(valid); err != nil {
+				t.Fatal(err)
+			}
+			var msg struct {
+				Result struct{ Decision, Scope string }
+			}
+			if err := json.Unmarshal([]byte(out.String()), &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Result.Decision+msg.Result.Scope != tc.want {
+				t.Fatal(out.String())
+			}
+		})
+	}
+}

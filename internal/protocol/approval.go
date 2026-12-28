@@ -11,7 +11,6 @@ const (
 	RiskRisky              = "risky"
 	RiskDestructive        = "destructive"
 	ScopeSession           = "session"
-	ScopeTurn              = "turn"
 )
 
 type ApprovalOptions struct {
@@ -58,7 +57,15 @@ func (answer ApprovalAnswer) Normalized() ApprovalAnswer {
 	answer.Note = strings.TrimSpace(answer.Note)
 	return answer
 }
+
 func (a Approval) Allows(approve bool, answer ApprovalAnswer) bool {
+	if answer.Scope != "" && (a.Risk == RiskDestructive || a.Risk == "high") {
+		return false
+	}
+	return a.ApprovalOptions.Allows(approve, answer)
+}
+
+func (a ApprovalOptions) Allows(approve bool, answer ApprovalAnswer) bool {
 	answer = answer.Normalized()
 	if !approve {
 		return answer.Scope == "" && (answer.Note == "" || a.CanNote && len(answer.Note) <= 4096)
@@ -68,9 +75,6 @@ func (a Approval) Allows(approve bool, answer ApprovalAnswer) bool {
 	}
 	if answer.Scope == "" {
 		return !a.NoOnce
-	}
-	if a.Risk == RiskDestructive || a.Risk == "high" {
-		return false
 	}
 	return answer.Scope == ScopeSession && a.Session
 }
