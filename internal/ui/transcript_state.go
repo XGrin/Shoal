@@ -56,6 +56,9 @@ type transcriptRow struct {
 	durationMS     *myui.Signal[int64] // a thought's time, set once it completes
 	outputExpanded *myui.Signal[bool]
 	approval       *client.Approval
+	approvalDetail *myui.Signal[client.Approval]
+	approvalNote   *myui.Signal[string]
+	approvalForm   *approvalForm
 	decision       *myui.Signal[client.ApprovalDecision]
 	notice         *myui.Signal[client.StatusNotice]
 	delegation     bool
@@ -116,6 +119,8 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 	if it.Approval != nil {
 		ap := *it.Approval
 		r.approval = &ap
+		r.approvalDetail = myui.NewSignal(ap)
+		r.approvalNote = myui.NewSignal("")
 		r.decision = myui.NewSignal(ap.Decision)
 	}
 	return r
@@ -588,6 +593,9 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 				existing.notice.Set(*it.Notice)
 			}
 			if it.Approval != nil && existing.decision != nil {
+				if existing.approvalDetail != nil {
+					existing.approvalDetail.Set(*it.Approval)
+				}
 				existing.decision.Set(it.Approval.Decision)
 			}
 			rows[i] = existing
@@ -650,7 +658,7 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 			delegationTurns[row.turnID] && isCompletedDelegationCall(row.tool.Peek()) {
 			continue
 		}
-		if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved {
+		if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved && !row.scopedApproval() {
 			continue
 		}
 		if row.delegation {
@@ -828,7 +836,7 @@ func (a *App) appendTranscriptRow(r *transcriptRow) {
 
 	skip := (r.kind == client.ItemToolCall && r.tool != nil && r.turnID != "" &&
 		gs.delegationTurns[r.turnID] && isCompletedDelegationCall(r.tool.Peek())) ||
-		(r.kind == client.ItemApproval && r.decision != nil && r.decision.Peek() == client.ApprovalApproved)
+		(r.kind == client.ItemApproval && r.decision != nil && r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval())
 
 	invalidateCache := false
 	if !skip {
@@ -1034,7 +1042,7 @@ func (a *App) appendRowToDisplayCache(r *transcriptRow, wasEmpty bool) {
 	} else if r.kind == client.ItemToolCall {
 		// Hidden tool call without payload or superseded completed delegation call.
 	} else if r.kind == client.ItemApproval {
-		hidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved
+		hidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval()
 		if c.approvalHidden == nil {
 			c.approvalHidden = make(map[*transcriptRow]bool)
 		}
@@ -1176,9 +1184,9 @@ func (a *App) applyApprovalUpdate(r *transcriptRow, decision client.ApprovalDeci
 	if r == nil || r.decision == nil {
 		return
 	}
-	wasApproved := r.decision.Peek() == client.ApprovalApproved
+	wasApproved := r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval()
 	r.decision.Set(decision)
-	nowApproved := decision == client.ApprovalApproved
+	nowApproved := decision == client.ApprovalApproved && !r.scopedApproval()
 	if wasApproved == nowApproved {
 		return
 	}
@@ -1259,7 +1267,7 @@ func (a *App) rebuildDisplayCache(rows []*transcriptRow, sess client.Session, au
 			// A historical record may have no decodable tool payload, or a completed delegation call superseded by a delegation block.
 			continue
 		} else if row.kind == client.ItemApproval {
-			hidden := row.decision != nil && row.decision.Peek() == client.ApprovalApproved
+			hidden := row.decision != nil && row.decision.Peek() == client.ApprovalApproved && !row.scopedApproval()
 			if c.approvalHidden == nil {
 				c.approvalHidden = make(map[*transcriptRow]bool)
 			}
@@ -1387,7 +1395,7 @@ func (a *App) displayRows() []*transcriptRow {
 	key := a.displayCacheKeyFor(sess, autoCollapse)
 	if a.displayCache.valid && len(a.displayCache.approvalHidden) > 0 {
 		for r, wasHidden := range a.displayCache.approvalHidden {
-			nowHidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved
+			nowHidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval()
 			if nowHidden != wasHidden {
 				a.displayCache.valid = false
 				break
@@ -1600,7 +1608,7 @@ func (a *App) risenTurnSignature() string {
 			}
 		} else if row.kind == client.ItemToolCall {
 			continue
-		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Get() == client.ApprovalApproved {
+		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Get() == client.ApprovalApproved && !row.scopedApproval() {
 			continue
 		}
 		b.WriteString(row.id)
@@ -1667,7 +1675,7 @@ func (a *App) syncRisenContentHeight() {
 			}
 		} else if row.kind == client.ItemToolCall {
 			continue
-		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved {
+		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved && !row.scopedApproval() {
 			continue
 		}
 		if row.measuredH > 0 {

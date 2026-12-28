@@ -212,6 +212,7 @@ export default function shoalPermissionGate(pi) {
     return { trusted: "undecided" };
   });
 
+  const rules = new Set();
   pi.on("tool_call", async (event, ctx) => {
     if (mode === "full-access") {
       return;
@@ -239,14 +240,28 @@ export default function shoalPermissionGate(pi) {
     ) {
       return;
     }
-    if (!ctx?.hasUI || !ctx?.ui?.confirm) {
+    if (!ctx?.hasUI || !ctx?.ui?.input) {
       return { block: true, reason: "Approval UI unavailable for Shoal permission gate" };
     }
-    const detail = summarizeCall(tool, input);
-    const ok = await ctx.ui.confirm(tool + ": " + detail, toolInputSummary(input), {signal: ctx.signal});
-    if (!ok) {
-      return { block: true, reason: rawName + " was declined in Shoal." };
+    const key = JSON.stringify([ctx.cwd, rawName, input]);
+    if (rules.has(key)) return;
+    const summary = JSON.stringify([rawName, summarizeCall(tool, input), toolInputSummary(input)]);
+    const invalid = { block: true, reason: "Invalid Shoal approval response" };
+    let answer;
+    try {
+      const raw = await ctx.ui.input("shoal:approval " + summary, "", {signal: ctx.signal});
+      if (typeof raw !== "string") return invalid;
+      answer = JSON.parse(raw);
+    } catch {
+      return invalid;
     }
+    if (!answer || typeof answer !== "object" || Array.isArray(answer) ||
+        typeof answer.approve !== "boolean" ||
+        ![undefined, "", "session"].includes(answer.scope) ||
+        (answer.note !== undefined && typeof answer.note !== "string")) return invalid;
+    if (!answer.approve) return { block: true, reason: answer.note || rawName + " was declined in Shoal." };
+    if (answer.note) return invalid;
+    if (answer.scope === "session") rules.add(key);
   });
 }
 `
@@ -899,6 +914,9 @@ func (s *session) Cancel(ctx context.Context) error {
 }
 
 func (s *session) RespondApproval(ctx context.Context, correlationID string, approve bool) error {
+	return s.RespondScoped(ctx, correlationID, approve, protocol.ApprovalAnswer{})
+}
+func (s *session) RespondScoped(ctx context.Context, correlationID string, approve bool, answer protocol.ApprovalAnswer) error {
 	s.mu.Lock()
 	_, ok := s.pendingApprovals[correlationID]
 	if ok {
@@ -908,7 +926,9 @@ func (s *session) RespondApproval(ctx context.Context, correlationID string, app
 	if !ok {
 		return harness.ErrApprovalUnknown
 	}
+	value, _ := json.Marshal(map[string]any{"approve": approve, "scope": answer.Scope, "note": answer.Note})
 	return s.rpc.Send(ctx, map[string]any{
+		"value":     string(value),
 		"type":      "extension_ui_response",
 		"id":        correlationID,
 		"confirmed": approve,
@@ -1266,6 +1286,24 @@ func (s *session) handleExtensionUIRequest(raw json.RawMessage) {
 	}
 	if json.Unmarshal(raw, &req) != nil || req.ID == "" {
 		return
+	}
+	if req.Method == "input" && strings.HasPrefix(req.Title, "shoal:approval ") {
+		rawInput := strings.TrimPrefix(req.Title, "shoal:approval ")
+		var args []string
+		if json.Unmarshal([]byte(rawInput), &args) == nil && len(args) == 3 {
+			name, cmd := args[0], args[1]
+			s.mu.Lock()
+			s.pendingApprovals[req.ID] = struct{}{}
+			s.mu.Unlock()
+			s.emit(harness.Event{
+				Kind: harness.EventApprovalRequested,
+				Approval: &harness.ApprovalRequest{
+					CorrelationID: req.ID, ToolName: name, Command: cmd,
+					ApprovalOptions: protocol.ApprovalOptions{Agent: "Pi", Details: args[2], Session: true, CanNote: true, NativeNote: true},
+				},
+			})
+			return
+		}
 	}
 	if req.Method == "input" && (s.delegation != nil || s.sessionTools != nil) {
 		if name, args, found := strings.Cut(req.Title, " "); found && strings.HasPrefix(name, "shoal:shoal_") {

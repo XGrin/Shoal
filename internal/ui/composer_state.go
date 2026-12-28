@@ -837,6 +837,9 @@ func (a *App) cancelTurnForKey(key client.SessionKey) {
 }
 
 func (a *App) resolveApproval(approvalID string, approve bool) {
+	a.submitApproval(approvalID, approve, protocol.ApprovalAnswer{})
+}
+func (a *App) submitApproval(approvalID string, approve bool, answer protocol.ApprovalAnswer) {
 	key := a.activeKey.Peek()
 	if key.SessionID == "" {
 		return
@@ -849,7 +852,14 @@ func (a *App) resolveApproval(approvalID string, approve bool) {
 	a.resolvingApprovals[pending] = true
 	a.approvalRevision.Set(a.approvalRevision.Peek() + 1)
 	a.runAsync(func() func() {
-		err := a.client.ResolveApproval(context.Background(), key, approvalID, approve)
+		var err error
+		if answer == (protocol.ApprovalAnswer{}) {
+			err = a.client.ResolveApproval(context.Background(), key, approvalID, approve)
+		} else if c, ok := a.client.(client.ApprovalResponder); ok {
+			err = c.ResolveScoped(context.Background(), key, approvalID, approve, answer)
+		} else {
+			err = fmt.Errorf("scoped approvals unavailable")
+		}
 		return func() {
 			delete(a.resolvingApprovals, pending)
 			a.approvalRevision.Set(a.approvalRevision.Peek() + 1)

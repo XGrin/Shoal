@@ -2,10 +2,13 @@ package acp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,8 +211,8 @@ func TestACPAdapterPermissionNeverPicksAllowAlwaysCancelAndResume(t *testing.T) 
 		case ev := <-sess.Events():
 			switch ev.Kind {
 			case harness.EventApprovalRequested:
-				if ev.Approval.Risk != "high" {
-					t.Fatalf("expected execute tool risk=high, got %q", ev.Approval.Risk)
+				if ev.Approval.Risk != protocol.RiskSafe {
+					t.Fatalf("expected execute tool risk=safe, got %q", ev.Approval.Risk)
 				}
 				if err := sess.RespondApproval(ctx, ev.Approval.CorrelationID, true); err != nil {
 					t.Fatalf("RespondApproval: %v", err)
@@ -371,5 +374,115 @@ func TestACPPlanAndTodoWriteNormalization(t *testing.T) {
 	}
 	if !sawTool || !sawPlan {
 		t.Fatalf("expected both TodoWrite tool event and normalized plan event: sawTool=%v sawPlan=%v", sawTool, sawPlan)
+	}
+}
+
+type permissionWriter struct{ bytes.Buffer }
+
+func (*permissionWriter) Close() error { return nil }
+
+func TestScopedPermissionResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, scope, want string
+		approve                  bool
+	}{
+		{"once", "null", "", "once", true},
+		{"session", `{"path":"app.go"}`, protocol.ScopeSession, "allow-with-updates", true},
+		{"deny", "{}", "", "deny", false},
+		{"cancel", "null", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out permissionWriter
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			rpc, _ := harness.NewStdioRPC(&out, reader)
+			s := &session{provider: protocol.ProviderClaude, rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingPerm)}
+			opts := []permOption{{OptionID: "always", Kind: "allow_always"}, {OptionID: "once", Kind: "allow_once"}, {OptionID: "never", Kind: "reject_always"}}
+			if tc.scope != "" {
+				opts = append(opts, permOption{Kind: "allow_always", OptionID: "allow-with-updates", Name: "Yes, allow all edits during this session"})
+			}
+			if tc.want != "" {
+				opts = append(opts, permOption{OptionID: "deny", Kind: "reject_once"})
+			}
+			raw, err := json.Marshal(map[string]any{"options": opts, "toolCall": map[string]any{"kind": "edit", "rawInput": json.RawMessage(tc.input)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.handleServerRequest(json.RawMessage("1"), "session/request_permission", raw)
+			ap := (<-s.events).Approval
+			if tc.scope != "" {
+				if !ap.Session || !strings.Contains(ap.Details, "app.go") {
+					t.Fatalf("approval: %+v", ap)
+				}
+			} else if ap.Session || ap.Details != "" {
+				t.Fatalf("empty input rendered as %q", ap.Details)
+			}
+			if err := s.RespondScoped(t.Context(), ap.CorrelationID, tc.approve, protocol.ApprovalAnswer{Scope: tc.scope}); err != nil {
+				t.Fatal(err)
+			}
+			var response struct {
+				Result struct {
+					Outcome struct{ Outcome, OptionID string }
+				}
+			}
+			if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			want := "selected"
+			if tc.want == "" {
+				want = "cancelled"
+			}
+			if got := response.Result.Outcome; got.Outcome != want || got.OptionID != tc.want {
+				t.Fatalf("response: %+v", got)
+			}
+		})
+	}
+}
+
+func TestACPApprovalSessionBoundary(t *testing.T) {
+	const edit = "Yes, allow all edits during this session"
+	for _, tc := range []struct {
+		name                string
+		provider            protocol.Provider
+		kind, label, target string
+		session             bool
+	}{
+		{"other", protocol.ProviderACP, "edit", edit, "app.go", false},
+		{"settings", protocol.ProviderClaude, "edit", "Yes, and allow Claude to edit its own settings for this session", "settings.json", false},
+		{"persistent", protocol.ProviderClaude, "edit", "Always allow", "app.go", false},
+		{"read", protocol.ProviderClaude, "read", "Yes, during this session", "app.go", true},
+		{"danger", protocol.ProviderClaude, "edit", edit, "rm -rf build", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out permissionWriter
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			rpc, _ := harness.NewStdioRPC(&out, reader)
+			s := &session{provider: tc.provider, rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingPerm)}
+			raw, err := json.Marshal(map[string]any{"toolCall": map[string]string{"title": tc.target, "kind": tc.kind}, "options": []permOption{{OptionID: "allow-with-updates", Kind: "allow_always", Name: tc.label}, {OptionID: "deny", Kind: "reject_once"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.handleServerRequest(json.RawMessage("1"), "session/request_permission", raw)
+			ap := (<-s.events).Approval
+			if ap.Session != tc.session || !ap.NoOnce {
+				t.Fatalf("options: %+v", ap.ApprovalOptions)
+			}
+			invalid := []string{"always", ""}
+			if !tc.session {
+				invalid = append(invalid, protocol.ScopeSession)
+			}
+			for _, scope := range invalid {
+				if err := s.RespondScoped(t.Context(), ap.CorrelationID, true, protocol.ApprovalAnswer{Scope: scope}); err != harness.ErrApprovalUnknown || out.Len() != 0 {
+					t.Fatalf("scope %q: %v, wire=%s", scope, err, out.String())
+				}
+			}
+			if err := s.RespondApproval(t.Context(), ap.CorrelationID, false); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), `"optionId":"deny"`) {
+				t.Fatal(out.String())
+			}
+		})
 	}
 }

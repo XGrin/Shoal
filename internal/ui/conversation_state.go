@@ -1468,6 +1468,9 @@ func (a *App) applyEvent(ev client.Event) {
 			a.activeSeq = ev.Seq
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok && r.decision != nil {
+			if r != nil && r.approvalDetail != nil {
+				r.approvalDetail.Set(*ev.Item.Approval)
+			}
 			a.applyApprovalUpdate(r, ev.Item.Approval.Decision)
 		}
 	}

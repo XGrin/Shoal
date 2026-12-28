@@ -1100,6 +1100,9 @@ func (m *MockClient) DismissInterruptedNotice(_ context.Context, key SessionKey,
 }
 
 func (m *MockClient) ResolveApproval(_ context.Context, key SessionKey, approvalID string, approve bool) error {
+	return m.ResolveScoped(context.Background(), key, approvalID, approve, protocol.ApprovalAnswer{})
+}
+func (m *MockClient) ResolveScoped(_ context.Context, key SessionKey, approvalID string, approve bool, answer protocol.ApprovalAnswer) error {
 	m.mu.Lock()
 	host, ok := m.hostLocked(key.HostID)
 	if !ok {
@@ -1128,6 +1131,10 @@ func (m *MockClient) ResolveApproval(_ context.Context, key SessionKey, approval
 		return ErrApprovalMissing
 	}
 
+	target.Approval.ApprovalAnswer = answer
+	if answer.Note != "" {
+		target.Approval.Delivery = "sent"
+	}
 	if approve {
 		target.Approval.Decision = ApprovalApproved
 	} else {
@@ -1388,7 +1395,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1401,7 +1408,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,
@@ -1545,11 +1552,10 @@ func (m *MockClient) seed() {
 					HostName:      "macOS",
 					WorkspaceName: "Shoal",
 					WorkspacePath: "/Users/dev/workspace/Shoal",
-					ToolName:      "Shell",
-					Command:       "go test -race ./... && go tool mygo build -platform darwin/arm64 -skip-dmg",
-					Reason:        "需要写入临时构建目录并执行竞态检测，验证原生 UI 回归。",
-					Risk:          RiskMedium,
-					Decision:      ApprovalPending,
+					ToolName:      "Edit", Command: "internal/ui/theme.go",
+					Reason: "调整浅色和深色主题的审批配色。",
+					Risk:   RiskRisky, ApprovalOptions: protocol.ApprovalOptions{Agent: "Claude Code", Session: true, CanNote: true},
+					Decision: ApprovalPending,
 				},
 				CreatedAt: now.Add(-2 * time.Minute),
 			},

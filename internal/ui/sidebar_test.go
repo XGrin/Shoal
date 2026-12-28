@@ -3436,6 +3436,10 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	if err := tt.Click(rowLong); err != nil {
 		t.Fatalf("open long session: %v", err)
 	}
+	waitForUI(t, tt, 2*time.Second, "long session opened", func() bool {
+		return a.activeKey.Peek() == keyLong
+	})
+	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	settleFrames(tt)
 	if hasUnreadDot(tt, LangZH, titleLong) {
 		t.Fatalf("expected long session read after click")

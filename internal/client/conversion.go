@@ -155,26 +155,30 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 }
 
 func convertProtocolApproval(ap protocol.Approval, host Host, ws Workspace) Approval {
-	risk := RiskMedium
-	if strings.EqualFold(ap.Risk, "high") {
-		risk = RiskHigh
+	risk := ApprovalRisk(protocol.ApprovalRisk(ap.ToolName, ap.Command, ap.Risk))
+	if !slices.Contains(host.Features, protocol.FeatureApprovalOptions) {
+		ap.ApprovalOptions = protocol.ApprovalOptions{}
 	}
 	wsName := ws.Name
 	if wsName == "" {
 		wsName = "workspace"
 	}
 	return Approval{
-		ID:            ap.ID,
-		SessionID:     ap.SessionID,
-		HostID:        host.ID,
-		HostName:      host.Name,
-		WorkspaceName: wsName,
-		WorkspacePath: ws.RootPath,
-		ToolName:      ap.ToolName,
-		Command:       ap.Command,
-		Reason:        ap.Reason,
-		Risk:          risk,
-		Decision:      convertApprovalStatus(ap.Status),
+		ApprovalOptions: ap.ApprovalOptions,
+		ApprovalAnswer:  ap.ApprovalAnswer,
+		Delivery:        ap.Delivery,
+		EndReason:       ap.EndReason,
+		ID:              ap.ID,
+		SessionID:       ap.SessionID,
+		HostID:          host.ID,
+		HostName:        host.Name,
+		WorkspaceName:   wsName,
+		WorkspacePath:   ws.RootPath,
+		ToolName:        ap.ToolName,
+		Command:         ap.Command,
+		Reason:          ap.Reason,
+		Risk:            risk,
+		Decision:        convertApprovalStatus(ap.Status),
 	}
 }
 

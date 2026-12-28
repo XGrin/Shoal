@@ -166,7 +166,7 @@ FROM items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
 	}
 
 	apRows, err := tx.Query(`
-SELECT id, session_id, turn_id, provider_correlation, tool_name, command, reason, risk, status, created_at
+SELECT (SELECT payload FROM items WHERE id = 'item-' || approvals.id)
 FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
 		params.SessionID, string(protocol.ApprovalPending),
 	)
@@ -176,15 +176,15 @@ FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
 	approvals := make([]protocol.Approval, 0)
 	for apRows.Next() {
 		var ap protocol.Approval
-		var createdMS int64
-		if err := apRows.Scan(
-			&ap.ID, &ap.SessionID, &ap.TurnID, &ap.ProviderCorrelation,
-			&ap.ToolName, &ap.Command, &ap.Reason, &ap.Risk, &ap.Status, &createdMS,
-		); err != nil {
+		var raw string
+		if err := apRows.Scan(&raw); err != nil {
 			apRows.Close()
 			return protocol.SessionSnapshot{}, err
 		}
-		ap.CreatedAt = time.UnixMilli(createdMS).UTC()
+		if err := json.Unmarshal([]byte(raw), &ap); err != nil {
+			apRows.Close()
+			return protocol.SessionSnapshot{}, err
+		}
 		approvals = append(approvals, ap)
 	}
 	apRows.Close()

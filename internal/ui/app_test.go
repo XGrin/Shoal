@@ -421,17 +421,17 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 	mock := client.NewMockClient(client.MockOptions{InstantStreaming: true})
 	app := NewApp(mock, Options{Theme: ThemeLight, Lang: LangZH})
 
-	tt := newUITester(t, app.View, 1280, 800)
+	tt := newUITester(t, app.View, 1280, 1024)
 	defer tt.Close()
 	tt.Frame()
 
 	if !tt.HasText("macOS") {
 		t.Fatalf("expected active host in sidebar; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("命令权限确认") {
+	if !tt.HasText("Claude Code 想要编辑文件") {
 		t.Fatalf("expected structured approval dock; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("中风险") {
+	if !tt.HasText("需谨慎") {
 		t.Fatalf("expected explicit risk badge on approval dock; texts=%q", tt.Texts())
 	}
 
@@ -453,16 +453,16 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 		t.Fatalf("expected expanded tool detail; texts=%q", tt.Texts())
 	}
 
-	// Approve pending command via tactile option row: dock closes and approved entry stays hidden in transcript (Zeron alignment).
-	if err := tt.Click("允许执行"); err != nil {
+	// The confirmed scope remains in the transcript.
+	if err := tt.Click("确认允许一次"); err != nil {
 		t.Fatalf("click approve: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "pending approval cleared after click", func() bool {
 		return app.pendingApprovalPeek() == nil
 	})
 	settleFrames(tt)
-	if tt.HasText("已允许") || tt.HasText("允许执行") {
-		t.Fatalf("approved permission entry should be hidden from transcript; texts=%q", tt.Texts())
+	if !tt.HasText("已允许一次") || tt.HasText("确认允许一次") {
+		t.Fatalf("approved permission entry missing from transcript; texts=%q", tt.Texts())
 	}
 
 	// Type into composer and submit.
@@ -552,7 +552,7 @@ func TestResponsiveMobileRouterAndSafeArea(t *testing.T) {
 		t.Fatalf("tap session on mobile: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "approval dock on mobile session detail", func() bool {
-		return tt.HasText("命令权限确认")
+		return tt.HasText("Claude Code 想要编辑文件")
 	})
 
 	// Simulate soft keyboard opening.
@@ -3777,7 +3777,7 @@ func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 	if !ok {
 		t.Fatal("approval dock header not found for oversized Pi approval reason")
 	}
-	approveRect, ok := tt.Find("允许执行")
+	approveRect, ok := tt.Find("允许一次")
 	if !ok {
 		t.Fatal("approval choice button not found for oversized Pi approval reason")
 	}

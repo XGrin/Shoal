@@ -117,6 +117,16 @@ func (sc *sessionCache) settleApproval(hostID string, ev protocol.SessionEvent, 
 	}
 	var out []Event
 	if existing, ok := sc.itemByID[itemID]; ok && existing.Approval != nil {
+		var info struct {
+			protocol.ApprovalAnswer
+			Delivery  string `json:"delivery"`
+			EndReason string `json:"end_reason"`
+		}
+		if json.Unmarshal(ev.Payload, &info) == nil {
+			existing.Approval.ApprovalAnswer = info.ApprovalAnswer
+			existing.Approval.Delivery = info.Delivery
+			existing.Approval.EndReason = info.EndReason
+		}
 		existing.Approval.Decision = decision
 		cp := cloneItem(existing)
 		out = append(out, Event{Kind: EventApprovalUpdate, HostID: hostID, SessionID: ev.SessionID, ItemID: itemID, Item: &cp})

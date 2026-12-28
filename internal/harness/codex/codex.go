@@ -351,9 +351,10 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 }
 
 type pendingApproval struct {
-	rpcID  json.RawMessage
-	method string
-	params map[string]any
+	options protocol.ApprovalOptions
+	rpcID   json.RawMessage
+	method  string
+	params  map[string]any
 }
 
 type session struct {
@@ -550,18 +551,25 @@ func (s *session) Cancel(ctx context.Context) error {
 	return err
 }
 
-func (s *session) RespondApproval(_ context.Context, correlationID string, approve bool) error {
+func (s *session) RespondApproval(ctx context.Context, correlationID string, approve bool) error {
+	return s.RespondScoped(ctx, correlationID, approve, protocol.ApprovalAnswer{})
+}
+func (s *session) RespondScoped(ctx context.Context, correlationID string, approve bool, answer protocol.ApprovalAnswer) error {
 	s.mu.Lock()
 	pa, ok := s.pendingApprovals[correlationID]
-	delete(s.pendingApprovals, correlationID)
-	s.mu.Unlock()
-	if !ok {
+	if !ok || !pa.options.Allows(approve, answer) {
+		s.mu.Unlock()
 		return harness.ErrApprovalUnknown
 	}
+	delete(s.pendingApprovals, correlationID)
+	s.mu.Unlock()
 
-	decision := "decline"
+	decision, scope := "decline", "turn"
 	if approve {
 		decision = "accept"
+		if answer.Scope == protocol.ScopeSession {
+			decision, scope = "acceptForSession", protocol.ScopeSession
+		}
 	}
 	var reply any
 	switch pa.method {
@@ -572,7 +580,7 @@ func (s *session) RespondApproval(_ context.Context, correlationID string, appro
 				perms = p
 			}
 		}
-		reply = map[string]any{"permissions": perms, "scope": "turn"}
+		reply = map[string]any{"permissions": perms, "scope": scope}
 	default:
 		reply = map[string]any{"decision": decision}
 	}
@@ -641,6 +649,26 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 	}
 
 	switch method {
+	case "serverRequest/resolved":
+		var resolved struct {
+			ID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(raw, &resolved) != nil || len(resolved.ID) == 0 {
+			return
+		}
+		s.mu.Lock()
+		var correlation string
+		for key, p := range s.pendingApprovals {
+			if string(p.rpcID) == string(resolved.ID) {
+				correlation = key
+				delete(s.pendingApprovals, key)
+				break
+			}
+		}
+		s.mu.Unlock()
+		if correlation != "" {
+			s.emit(harness.Event{Kind: harness.EventApprovalWithdrawn, Approval: &harness.ApprovalRequest{CorrelationID: correlation}})
+		}
 	case "thread/tokenUsage/updated":
 		var report struct {
 			TurnID string `json:"turnId"`
@@ -938,24 +966,28 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 				return
 			}
 		}
+		options := codexOptions(method, params)
 		corrID := fmt.Sprintf("codex-apr-%d", s.nextCorrID.Add(1))
 		s.mu.Lock()
 		s.pendingApprovals[corrID] = pendingApproval{
-			rpcID:  id,
-			method: method,
-			params: params,
+			options: options,
+			rpcID:   id,
+			method:  method,
+			params:  params,
 		}
 		s.mu.Unlock()
 
 		toolName := "Command"
 		cmdStr := strField(params, "command")
-		risk := "high"
+		risk := strField(params, "risk")
 		if method == "item/fileChange/requestApproval" {
 			toolName = "File edit"
 			if cmdStr == "" {
 				cmdStr = firstChangePath(params)
 			}
-			risk = "medium"
+			if risk == "" {
+				risk = "medium"
+			}
 		} else if method == "item/permissions/requestApproval" {
 			toolName = "Permissions"
 		}
@@ -963,11 +995,12 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 		s.emit(harness.Event{
 			Kind: harness.EventApprovalRequested,
 			Approval: &harness.ApprovalRequest{
-				CorrelationID: corrID,
-				ToolName:      toolName,
-				Command:       cmdStr,
-				Reason:        reason,
-				Risk:          risk,
+				ApprovalOptions: options,
+				CorrelationID:   corrID,
+				ToolName:        toolName,
+				Command:         cmdStr,
+				Reason:          reason,
+				Risk:            risk,
 			},
 		})
 	default:
@@ -981,7 +1014,7 @@ func (s *session) emit(ev harness.Event) {
 	case s.events <- ev:
 	default:
 		// Bound memory under extreme burst; terminal events are always delivered by blocking briefly.
-		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested {
+		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested || ev.Kind == harness.EventApprovalWithdrawn {
 			s.events <- ev
 		}
 	}
@@ -1221,4 +1254,35 @@ func (s *session) Commands(ctx context.Context, root string) ([]protocol.Complet
 		}
 	}
 	return out, nil
+}
+
+func codexOptions(method string, p map[string]any) protocol.ApprovalOptions {
+	details, _ := json.MarshalIndent(p, "", "  ")
+	o := protocol.ApprovalOptions{Agent: "Codex", Details: string(details), CanNote: true}
+	o.Turn = method == "item/permissions/requestApproval"
+	risk := strField(p, "risk")
+	if method != "item/commandExecution/requestApproval" {
+		o.Session = (o.Turn || method == "item/fileChange/requestApproval") && protocol.ApprovalRisk("", strField(p, "command"), risk) != protocol.RiskDestructive
+		return o
+	}
+	// Command approvals need explicit support on this request.
+	choices, ok := p["availableDecisions"].([]any)
+	if !ok {
+		return o
+	}
+	o.NoOnce = true
+	for _, choice := range choices {
+		switch choice {
+		case "accept":
+			o.NoOnce = false
+		case "acceptForSession":
+			o.Session = true
+		}
+	}
+	cmd := strings.TrimSpace(strField(p, "command"))
+	kind := strField(p, "kind")
+	o.Session = o.Session && (kind == "" || kind == "command") && cmd != "" &&
+		p["additionalPermissions"] == nil && p["networkApprovalContext"] == nil &&
+		protocol.ApprovalRisk("command", cmd, risk) != protocol.RiskDestructive
+	return o
 }

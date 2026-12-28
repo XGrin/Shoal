@@ -786,6 +786,9 @@ func (c *EngineClient) DismissInterruptedNotice(ctx context.Context, key Session
 }
 
 func (c *EngineClient) ResolveApproval(ctx context.Context, key SessionKey, approvalID string, approve bool) error {
+	return c.ResolveScoped(ctx, key, approvalID, approve, protocol.ApprovalAnswer{})
+}
+func (c *EngineClient) ResolveScoped(ctx context.Context, key SessionKey, approvalID string, approve bool, answer protocol.ApprovalAnswer) error {
 	rpc, err := c.connectedRPC(key.HostID)
 	if err != nil {
 		return err
@@ -793,12 +796,25 @@ func (c *EngineClient) ResolveApproval(ctx context.Context, key SessionKey, appr
 	callCtx, cancel := withDefaultTimeout(ctx, c.opts.RPCTimeout)
 	defer cancel()
 
-	_, err = rpc.RespondApproval(callCtx, protocol.ApprovalRespondParams{
+	answer = answer.Normalized()
+	if answer != (protocol.ApprovalAnswer{}) {
+		c.mu.Lock()
+		hc := c.hosts[key.HostID]
+		ok := hc != nil && hc.rpc == rpc && slices.Contains(hc.host.Features, protocol.FeatureApprovalOptions)
+		c.mu.Unlock()
+		if !ok {
+			return fmt.Errorf("engine does not support scoped approvals")
+		}
+	}
+	result, err := rpc.RespondApproval(callCtx, protocol.ApprovalRespondParams{ApprovalAnswer: answer,
 		SessionID:  key.SessionID,
 		ApprovalID: approvalID,
 		Approve:    approve,
 		RequestID:  "apr-" + uuid.NewString(),
 	})
+	if err == nil && answer != (protocol.ApprovalAnswer{}) && result.Approval.ApprovalAnswer != answer {
+		return fmt.Errorf("engine did not confirm approval details")
+	}
 	return mapRPCError(err)
 }
 

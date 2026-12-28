@@ -620,6 +620,10 @@ func (a *App) approvalDock() {
 			return
 		}
 		ap := row.approval
+		if row.scopedApproval() {
+			a.scopedDock(row)
+			return
+		}
 		cp := a.str()
 		disabled := a.chatTargetHost().ConnState != client.ConnConnected || a.approvalResolving(a.activeKey.Get(), ap.ID)
 		approveKeycaps := a.effectiveShortcutKeycaps(shortcutApproveAction)
@@ -679,6 +683,14 @@ func (a *App) approvalDock() {
 }
 
 func riskBadge(cp copySet, risk client.ApprovalRisk) {
+	if risk == client.RiskSafe {
+		rheaPillBadge(cp.RiskSafe, icShield, s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.22))
+		return
+	}
+	if risk == client.RiskDestructive {
+		rheaPillBadge(cp.RiskDestructive, icAlert, s.Palette.Danger, colDangerWash, colDangerBorder)
+		return
+	}
 	if risk == client.RiskHigh {
 		rheaPillBadge(cp.RiskHigh, icAlert, s.Palette.Danger, colDangerWash, colDangerBorder)
 		return

@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -445,11 +446,15 @@ VALUES (?, ?, ?, 'bash', 'echo hi', ?, ?)`,
 					b.Fatalf("insert approval: %v", err)
 				}
 				if apID == targetApprovalID {
+					payload, err := json.Marshal(protocol.Approval{ID: apID, SessionID: sessID, TurnID: turnID, ToolName: "bash", Command: "echo hi", Risk: protocol.RiskRisky, Status: protocol.ApprovalPending, CreatedAt: time.UnixMilli(turnTS).UTC()})
+					if err != nil {
+						b.Fatal(err)
+					}
 					seqOrder++
 					if _, err := tx.Exec(`
 INSERT INTO items(id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at)
-VALUES (?, ?, ?, 'approval', 'pending', '{}', ?, ?, ?)`,
-						"item-"+apID, sessID, turnID, seqOrder, turnTS, turnTS,
+VALUES (?, ?, ?, 'approval', 'pending', ?, ?, ?, ?)`,
+						"item-"+apID, sessID, turnID, string(payload), seqOrder, turnTS, turnTS,
 					); err != nil {
 						_ = tx.Rollback()
 						b.Fatalf("insert approval item: %v", err)
@@ -492,7 +497,11 @@ func BenchmarkListSessionsByParams(b *testing.B) {
 
 func BenchmarkResolveApprovalTx(b *testing.B) {
 	seeded := seedMultiSessionBenchDB(b)
-
+	itemID := "item-" + seeded.approvalID
+	var pending string
+	if err := seeded.store.db.QueryRow("SELECT payload FROM items WHERE id=?", itemID).Scan(&pending); err != nil {
+		b.Fatal(err)
+	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if _, _, _, err := seeded.store.ResolveApprovalTx("", "", seeded.sessionID, seeded.approvalID, true); err != nil {
@@ -504,6 +513,9 @@ func BenchmarkResolveApprovalTx(b *testing.B) {
 			string(protocol.ApprovalPending), seeded.approvalID,
 		); err != nil {
 			b.Fatalf("reset approval: %v", err)
+		}
+		if _, err := seeded.store.db.Exec("UPDATE items SET status=?,payload=? WHERE id=?", protocol.ApprovalPending, pending, itemID); err != nil {
+			b.Fatal(err)
 		}
 		if _, err := seeded.store.db.Exec(
 			`UPDATE turns SET state = ? WHERE id = ?`,

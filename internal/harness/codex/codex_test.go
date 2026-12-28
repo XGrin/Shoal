@@ -708,3 +708,90 @@ func TestCodexCrashWaitsForStderrDrain(t *testing.T) {
 	}
 	t.Fatal("expected EventTurnFailed on subprocess crash")
 }
+
+func TestCommandApprovalSessionScope(t *testing.T) {
+	const method = "item/commandExecution/requestApproval"
+	p := map[string]any{"command": "pwd", "proposedExecpolicyAmendment": []any{"pwd"}, "availableDecisions": []any{"accept", "decline", map[string]any{"acceptWithExecpolicyAmendment": map[string]any{}}}}
+	if got := codexOptions(method, p); got.Session || got.NoOnce {
+		t.Fatalf("unexpected choices: %+v", got)
+	}
+	p["availableDecisions"] = []any{"accept", "acceptForSession", "decline"}
+	if !codexOptions(method, p).Session {
+		t.Fatal("session choice missing")
+	}
+	p["kind"] = "humanCommand"
+	if codexOptions(method, p).Session {
+		t.Fatal("managed checkpoint must prompt each time")
+	}
+}
+
+func TestServerRequestResolvedWithdrawsMatchingApproval(t *testing.T) {
+	s := &session{threadID: "main", events: make(chan harness.Event, 4), pendingApprovals: make(map[string]pendingApproval)}
+	s.handleRequest(json.RawMessage("42"), "item/commandExecution/requestApproval", json.RawMessage(`{"threadId":"main","command":"pwd"}`))
+	request := <-s.events
+	s.handleNotification("serverRequest/resolved", json.RawMessage(`{"threadId":"other","requestId":42}`))
+	if len(s.events) != 0 {
+		t.Fatal("other thread withdrew approval")
+	}
+	for range 2 {
+		s.handleNotification("serverRequest/resolved", json.RawMessage(`{"threadId":"main","requestId":42}`))
+	}
+	if len(s.events) != 1 || len(s.pendingApprovals) != 0 {
+		t.Fatal("expected exactly one withdrawal")
+	}
+	if ev := <-s.events; ev.Kind != harness.EventApprovalWithdrawn || ev.Approval.CorrelationID != request.Approval.CorrelationID {
+		t.Fatalf("withdrawal: %+v", ev)
+	}
+}
+
+func TestApprovalScopeRetry(t *testing.T) {
+	const command = "item/commandExecution/requestApproval"
+	const sessionChoices = `"availableDecisions":["accept","acceptForSession","decline"]`
+	for _, tc := range []struct {
+		name, method, params, want string
+		session                    bool
+	}{
+		{"missing", command, `{"command":"pwd"}`, "accept", false},
+		{"once", command, `{"command":"pwd","availableDecisions":["accept","decline"]}`, "accept", false},
+		{"additional", command, `{"command":"pwd","additionalPermissions":{},` + sessionChoices + `}`, "accept", false},
+		{"network", command, `{"command":"pwd","networkApprovalContext":{},` + sessionChoices + `}`, "accept", false},
+		{"high", command, `{"command":"pwd","risk":"high",` + sessionChoices + `}`, "accept", false},
+		{"empty", command, `{"command":" ",` + sessionChoices + `}`, "accept", false},
+		{"command", command, `{"command":"pwd",` + sessionChoices + `}`, "acceptForSession", true},
+		{"file", "item/fileChange/requestApproval", `{"path":"a.go"}`, "acceptForSession", true},
+		{"permissions", "item/permissions/requestApproval", `{"permissions":{"network":{}}}`, "session", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			rpc, _ := harness.NewStdioRPC(&writeCloserBuf{Builder: &out}, strings.NewReader(""))
+			s := &session{rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingApproval)}
+			s.handleRequest(json.RawMessage("1"), tc.method, json.RawMessage(tc.params))
+			ap := (<-s.events).Approval
+			if ap.Session != tc.session {
+				t.Errorf("session=%v, want %v", ap.Session, tc.session)
+			}
+			respond := func(scope string) error {
+				return s.RespondScoped(t.Context(), ap.CorrelationID, true, protocol.ApprovalAnswer{Scope: scope})
+			}
+			bad, valid := protocol.ScopeSession, ""
+			if tc.session {
+				bad, valid = "always", protocol.ScopeSession
+			}
+			if err := respond(bad); err != harness.ErrApprovalUnknown || out.Len() != 0 {
+				t.Fatalf("invalid grant: %v, wire=%s", err, out.String())
+			}
+			if err := respond(valid); err != nil {
+				t.Fatal(err)
+			}
+			var msg struct {
+				Result struct{ Decision, Scope string }
+			}
+			if err := json.Unmarshal([]byte(out.String()), &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Result.Decision+msg.Result.Scope != tc.want {
+				t.Fatal(out.String())
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"time"
 
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -218,18 +219,30 @@ const (
 )
 
 // Approval describes an explicit user permission gate before a host action runs.
+const (
+	RiskSafe        ApprovalRisk = protocol.RiskSafe
+	RiskRisky       ApprovalRisk = protocol.RiskRisky
+	RiskDestructive ApprovalRisk = protocol.RiskDestructive
+)
+
+type ApprovalResponder interface {
+	ResolveScoped(context.Context, SessionKey, string, bool, protocol.ApprovalAnswer) error
+}
 type Approval struct {
-	ID            string
-	SessionID     string
-	HostID        string
-	HostName      string
-	WorkspaceName string
-	WorkspacePath string
-	ToolName      string
-	Command       string
-	Reason        string
-	Risk          ApprovalRisk
-	Decision      ApprovalDecision
+	protocol.ApprovalOptions
+	protocol.ApprovalAnswer
+	Delivery, EndReason string
+	ID                  string
+	SessionID           string
+	HostID              string
+	HostName            string
+	WorkspaceName       string
+	WorkspacePath       string
+	ToolName            string
+	Command             string
+	Reason              string
+	Risk                ApprovalRisk
+	Decision            ApprovalDecision
 }
 
 // StatusNotice communicates non-chat lifecycle notes (e.g. turn cancelled, catch-up).
