@@ -1466,13 +1466,13 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 						if tc.Name == tc.Summary && strings.HasPrefix(tc.Name, "shoal_") {
 							return ""
 						}
-						if tc.FilePath != "" && tc.FilePath == tc.Summary {
+						if tc.FilePath != "" && (tc.Undone || tc.FilePath == tc.Summary) {
 							return toolFileName(tc.FilePath)
 						}
 						return tc.Summary
 					}).Style(s.Font("monospace"), s.FontSize(12.5), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
 				})
-				myui.Show(func() bool { return r.tool.Get().AddedLines != nil }, func() {
+				myui.Show(func() bool { return !r.tool.Get().Undone && r.tool.Get().AddedLines != nil }, func() {
 					myui.Text(func() string {
 						n := r.tool.Get().AddedLines
 						if n == nil {
@@ -1482,6 +1482,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 					}).Style(s.Font("monospace"), s.TextColor(s.Palette.Success), s.FontSize(12), s.NoShrink(true), s.NoWrap(true))
 				})
 				myui.Box().Style(s.Grow(1), s.When(func() bool { return r.expanded.Get() && command() != "" }, s.Grow(0)))
+				myui.Show(func() bool { return r.tool.Get().Undone }, func() { undoBadge(a) })
 				myui.Show(func() bool { return a.canRunCommand(r) }, func() {
 					// The predicate tracks the panel; the body is built untracked.
 					p := myui.Untrack(a.commandPanel)

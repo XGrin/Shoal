@@ -18,7 +18,15 @@ const FeatureRepositoryCommitDraft = "repository.commit_draft"
 // (LastFetchedAt, BranchPR, PRProbeState) and the "pr.status" action.
 const FeatureRepositoryJourney = "repository.journey"
 
+const FeatureTurnUndo = "turn.undo_edits"
+
+type UndoFile struct {
+	Path     string `json:"path"`
+	Action   string `json:"action,omitempty"`
+	Conflict string `json:"conflict,omitempty"`
+}
 type RepositoryRequest struct {
+	TurnID           string   `json:"turn_id,omitempty"`
 	RefreshGitHub    bool     `json:"refresh_github,omitempty"`
 	GitHubURL        string   `json:"github_url,omitempty"`
 	SessionID        string   `json:"session_id,omitempty"`
@@ -104,6 +112,9 @@ type BranchPRSummary struct {
 }
 
 type RepositoryResult struct {
+	UndoFiles      []UndoFile        `json:"undo_files,omitempty"`
+	UndoToken      string            `json:"undo_token,omitempty"`
+	Undone         bool              `json:"undone,omitempty"`
 	GitHubRefs     []GitHubReference `json:"github_refs,omitempty"`
 	GitState       GitState          `json:"git_state,omitempty"`
 	GitRoot        string            `json:"git_root,omitempty"`

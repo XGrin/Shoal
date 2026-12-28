@@ -126,6 +126,7 @@ type hostedSource struct {
 // panelSessionState persists open tabs, live PTY terminals, and Git/Files/History
 // UI state per session scope across tab switches and panel open/close cycles.
 type panelSessionState struct {
+	undoRepo         *myui.Signal[bool]
 	githubStates     *myui.Signal[map[string]string]
 	linkedURLs       []string
 	linkedAt         time.Time
@@ -279,9 +280,12 @@ func (st *panelSessionState) closeTab(id string) (closed, wasActive bool) {
 }
 
 func (a *App) currentPanelTarget() panelTarget {
-	focused := a.focusedConversation()
-	h, w, ss := focused.chatTargetHost(), focused.currentWorkspace(), focused.activeSess.Get()
-	dir := focused.draftLocation.Get().WorktreePath
+	return a.focusedConversation().conversationPanelTarget()
+}
+
+func (a *App) conversationPanelTarget() panelTarget {
+	h, w, ss := a.chatTargetHost(), a.currentWorkspace(), a.activeSess.Get()
+	dir := a.draftLocation.Get().WorktreePath
 	if ss.ID != "" {
 		dir = ss.CWD
 	}

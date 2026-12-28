@@ -48,7 +48,7 @@ func NewMockGitPRClient(opts MockOptions) *MockGitPRClient {
 	mc := NewMockClient(opts)
 	for i := range mc.hosts {
 		if !slices.Contains(mc.hosts[i].Features, protocol.FeatureRepositoryJourney) {
-			mc.hosts[i].Features = append(mc.hosts[i].Features, protocol.FeatureRepositoryJourney)
+			mc.hosts[i].Features = append(mc.hosts[i].Features, protocol.FeatureRepositoryJourney, protocol.FeatureTurnUndo)
 		}
 	}
 	c := &MockGitPRClient{
@@ -256,7 +256,10 @@ func (c *MockGitPRClient) repoStateLocked(checkout string) *mockRepoState {
 	return c.repoByDir["/Users/dev/shoal"]
 }
 
-func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+func (c *MockGitPRClient) Repository(_ context.Context, host string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	if p.Action == "turn.undo_preview" || p.Action == "turn.undo_apply" {
+		return c.mockUndo(host, p), nil
+	}
 	c.repoMu.Lock()
 	defer c.repoMu.Unlock()
 	st := c.repoStateLocked(p.Checkout)
@@ -529,4 +532,33 @@ func (c *MockGitPRClient) Repository(_ context.Context, _ string, p protocol.Rep
 	default:
 		return protocol.RepositoryResult{}, nil
 	}
+}
+
+func (c *MockGitPRClient) mockUndo(host string, p protocol.RepositoryRequest) protocol.RepositoryResult {
+	key := SessionKey{HostID: host, SessionID: p.SessionID}
+	r := protocol.RepositoryResult{UndoToken: p.TurnID}
+	var events []Event
+	c.mu.Lock()
+	for _, it := range c.items[key] {
+		if it.TurnID != p.TurnID || it.Tool == nil || it.Tool.Name != "Edit" {
+			continue
+		}
+		f := protocol.UndoFile{Path: strings.TrimPrefix(it.Tool.FilePath, p.Checkout+"/"), Action: []string{"modify", "create", "delete"}[len(r.UndoFiles)%3]}
+		if strings.HasSuffix(p.Checkout, "/conflict") {
+			f.Conflict = "changed"
+			r.UndoToken = ""
+		}
+		r.UndoFiles = append(r.UndoFiles, f)
+		if p.Action == "turn.undo_apply" && r.UndoToken != "" && p.ExpectedHash == r.UndoToken {
+			it.Tool.Undone = true
+			r.Undone = true
+			cp := cloneItem(it)
+			events = append(events, Event{Kind: EventItemCompleted, HostID: host, SessionID: p.SessionID, ItemID: cp.ID, Item: &cp})
+		}
+	}
+	c.mu.Unlock()
+	for _, ev := range events {
+		c.emit(ev)
+	}
+	return r
 }

@@ -701,6 +701,7 @@ type MessagePayload struct {
 
 // ToolPayload is the structured payload for tool_call items.
 type ToolPayload struct {
+	Undone     bool   `json:"undone,omitempty"`
 	AddedLines *int   `json:"added_lines,omitempty"`
 	ExitCode   *int   `json:"exit_code,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
