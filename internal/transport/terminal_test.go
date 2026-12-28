@@ -779,11 +779,17 @@ func TestRevokingACredentialClosesItsTerminals(t *testing.T) {
 	waitUntil(t, "the other device's shell", func() bool { return otherLog.output() != "" })
 
 	// The revoked device's connection ends with the revocation, which is how a terminal it
-	// had there ends for it.
+	// had there ends for it. Drain any in-flight frames already queued before the close
+	// (such as the terminal.input reply or split output bytes after ARMED) until Read fails.
 	closed := make(chan error, 1)
 	go func() {
-		_, _, err := dev.c.Read(r.ctx)
-		closed <- err
+		for {
+			_, _, err := dev.c.Read(r.ctx)
+			if err != nil {
+				closed <- err
+				return
+			}
+		}
 	}()
 	started := time.Now()
 	if err := r.admin.RevokeToken(r.ctx, r.device.ID); err != nil {
@@ -791,8 +797,8 @@ func TestRevokingACredentialClosesItsTerminals(t *testing.T) {
 	}
 	select {
 	case err := <-closed:
-		if err == nil {
-			t.Fatal("the revoked device's connection is still open")
+		if r.ctx.Err() != nil {
+			t.Fatalf("test context ended before revoked connection closed: %v", err)
 		}
 	case <-time.After(killGrace):
 		t.Fatal("the revoked device's connection was not closed")
