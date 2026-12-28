@@ -106,6 +106,7 @@ func (s *Store) startTurnTx(
 	if sess.ActiveTurnID != "" || checkoutLocked {
 		return res, nil, false, ErrSessionBusy
 	}
+
 	if origin.wakePrompt != nil && sess.Status != protocol.SessionReady {
 		return res, nil, false, ErrNotFound
 	}
@@ -134,6 +135,9 @@ func (s *Store) startTurnTx(
 		return res, nil, false, err
 	}
 
+	if err = finalizeHistory(tx, sess, turn, origin.wakePrompt != nil); err != nil {
+		return res, nil, false, err
+	}
 	if origin.wakePrompt != nil {
 		prompt, err := claimSubagentResults(tx, sess.ID, turn.ID)
 		if err != nil {

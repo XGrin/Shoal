@@ -79,6 +79,7 @@ type MockOptions struct {
 // MockClient is an in-memory implementation of Client with realistic multi-host
 // workspaces, streaming Markdown, tool events, approvals, and a 1,000-item session.
 type MockClient struct {
+	hidden            map[SessionKey][]*Item
 	mu                sync.Mutex
 	opts              MockOptions
 	hosts             []Host
@@ -101,7 +102,7 @@ func NewMockClient(opts MockOptions) *MockClient {
 	if opts.StreamInterval <= 0 {
 		opts.StreamInterval = 32 * time.Millisecond
 	}
-	m := &MockClient{
+	m := &MockClient{hidden: make(map[SessionKey][]*Item),
 		opts:              opts,
 		workspaces:        make(map[string][]Workspace),
 		sessions:          make(map[SessionKey]*Session),
@@ -785,6 +786,8 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 			s.Title = trimmed
 		}
 	}
+	s.Rewind = nil
+	delete(m.hidden, key)
 	if !opts.PreserveDraft {
 		s.Draft = ""
 	}
@@ -1411,7 +1414,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1424,7 +1427,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,

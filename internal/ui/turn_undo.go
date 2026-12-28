@@ -33,6 +33,7 @@ func undoBadge(a *App) {
 }
 
 var undoLabels = map[string][2]string{
+	"busy":   {"任务运行中，暂时无法退回文件", "Files cannot be reverted while tasks are running"},
 	"modify": {"恢复修改", "Restore changes"}, "delete": {"恢复删除文件", "Restore deleted file"}, "create": {"删除新建文件", "Remove new file"},
 	"missing": {"缺少本轮快照", "Snapshot unavailable"}, "unknown": {"无法确定改动范围", "Unclear edit scope"},
 	"changed": {"本轮结束后文件已修改", "File changed since this turn"}, "occupied": {"原路径已被占用", "Path occupied"},

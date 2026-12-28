@@ -103,8 +103,13 @@ func TestHelperFakeCodex(t *testing.T) {
 				archivedOnce = false
 				write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32000, "message": "thread is archived"}})
 			} else {
-				write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"thread": map[string]any{"id": tid}}})
+				write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"thread": map[string]any{"id": tid, "turns": []map[string]string{{"id": "turn-1"}, {"id": "turn-2"}}}}})
 			}
+		case "thread/revert":
+			if params["beforeTurnId"] != "turn-2" || params["threadId"] != "th-1" {
+				return
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"thread": map[string]any{"id": "th-1"}}})
 		case "thread/unarchive":
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "turn/start":
@@ -814,5 +819,17 @@ func TestUserQuestionResponseAndWithdrawal(t *testing.T) {
 	s.handleNotification("serverRequest/resolved", json.RawMessage(`{"requestId":2}`))
 	if len(s.events) != 1 || (<-s.events).Kind != harness.EventQuestionWithdrawn {
 		t.Fatal("withdrawal missing")
+	}
+}
+
+func TestCodexRewind(t *testing.T) {
+	ad := fakeCodexAdapter(t)
+	ps, err := ad.Resume(t.Context(), harness.ResumeOptions{StartOptions: harness.StartOptions{CWD: t.TempDir(), ExtraEnv: []string{"GO_WANT_FAKE_CODEX=1"}, RewindCursor: "turn-2"}, ProviderSessionID: "th-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ps.Close()
+	if ps.ProviderSessionID() != "th-1" {
+		t.Fatal("thread changed")
 	}
 }

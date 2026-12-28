@@ -23,9 +23,10 @@ func (a *App) transcriptPane(mode layoutMode) {
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 		s.Background(colCanvasBg),
 	).Children(func() {
+		a.rewindDialog(mode)
 		// Main transcript or Zeron-style centered empty/new-chat canvas
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Position(s.Relative)).Children(func() {
-			myui.Show(func() bool { return len(a.rows.Get()) == 0 }, func() {
+			myui.Show(func() bool { return len(a.rows.Get()) == 0 && a.activeSess.Get().Rewind == nil }, func() {
 				myui.Dynamic(func() {
 					hosts := a.hosts.Get()
 					h := a.chatTargetHost()
@@ -1956,7 +1957,11 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 		return turnTimingText.Get() != ""
 	}
 	hasText := func() bool {
-		return ready() && strings.TrimSpace(r.text.Get()) != ""
+		return ready() && (strings.TrimSpace(r.text.Get()) != "" || alignEnd && len(r.attachments) > 0)
+	}
+	stripHeight := float32(30)
+	if alignEnd && alwaysVisible {
+		stripHeight = 50
 	}
 	showTimestamp := func() bool {
 		return ready() && !r.createdAt.IsZero() && !hasTurnTiming() && stripRevealed()
@@ -1964,7 +1969,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
-		s.Height(30), s.Padding(4, 0, 2, 0),
+		s.Height(stripHeight), s.Padding(4, 0, 2, 0),
 		s.Align(s.Center), s.Justify(justify), s.Gap(6), s.Overflow(s.Clip),
 	).Children(func() {
 		myui.Show(hasTurnTiming, func() {
@@ -1999,25 +2004,37 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
 			).Children(func() {
-				btn := myui.ButtonBase().
-					Label(func() string { return a.str().CopyMessage }).
-					Tooltip(func() string {
-						if copied.Get() {
-							return a.str().Copied
-						}
-						return a.str().CopyMessage
-					}).
-					OnClick(copyMessage).
-					Style(actionBtnStyle)
-				btn.Children(func() {
-					myui.DynamicOn(copied.Get, func(isCopied bool) {
-						if isCopied {
-							glyph(icCheck, 14, colTextSecondary)
-						} else {
-							glyph(icCopy, 14, colTextSecondary)
-						}
+				if strings.TrimSpace(r.text.Peek()) != "" {
+					btn := myui.ButtonBase().
+						Label(func() string { return a.str().CopyMessage }).
+						Tooltip(func() string {
+							if copied.Get() {
+								return a.str().Copied
+							}
+							return a.str().CopyMessage
+						}).
+						OnClick(copyMessage).
+						Style(actionBtnStyle)
+					btn.Children(func() {
+						myui.DynamicOn(copied.Get, func(isCopied bool) {
+							if isCopied {
+								glyph(icCheck, 14, colTextSecondary)
+							} else {
+								glyph(icCopy, 14, colTextSecondary)
+							}
+						})
 					})
-				})
+				}
+				if alignEnd && r.turnID != "" {
+					myui.Show(func() bool { return a.canRewind(r) }, func() {
+						label := func() string { return rewindTitle[a.lang.Get()] }
+						btn := myui.ButtonBase().Label(label).Tooltip(label).OnClick(func() { a.rewindTarget.Set(rewindTarget{a.activeKey.Peek(), r.turnID}) }).Style(actionBtnStyle)
+						if alwaysVisible {
+							btn.Style(s.Width(44), s.Height(44))
+						}
+						btn.Children(func() { glyph(icPencil, 14, colTextSecondary) })
+					})
+				}
 				if !alignEnd {
 					myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
 						var quoteBtn myui.Element

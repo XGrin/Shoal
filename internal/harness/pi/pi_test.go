@@ -3,6 +3,7 @@ package pi
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,7 @@ func TestHelperFakePi(t *testing.T) {
 	activeModelProv := "magpie"
 	activeModelID := "nas/codex/gpt-6.2-sol"
 	activeThinking := "high"
+	sessionFile := "/tmp/pi-sess-1.jsonl"
 	confirmCh := make(chan bool, 1)
 
 	for sc.Scan() {
@@ -48,11 +50,21 @@ func TestHelperFakePi(t *testing.T) {
 		switch typ {
 		case "get_session_stats":
 			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"contextUsage": map[string]any{"tokens": 14399, "contextWindow": 400000}}})
+		case "get_fork_messages":
+			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"messages": []map[string]string{{"entryId": "1", "text": "one"}, {"entryId": "2", "text": "two"}}}})
+		case "get_entries":
+			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"leafId": "3", "entries": []map[string]string{{"id": "2", "parentId": "1"}, {"id": "3", "parentId": "2", "type": os.Getenv("PI_TEST_END")}}}})
+		case "fork":
+			if msg["entryId"] != "2" {
+				return
+			}
+			sessionFile = "/tmp/pi-fork.jsonl"
+			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"cancelled": false}})
 		case "get_state":
 			write(map[string]any{
 				"id": id, "type": "response", "command": "get_state", "success": true,
 				"data": map[string]any{
-					"sessionFile":   "/tmp/pi-sess-1.jsonl",
+					"sessionFile":   sessionFile,
 					"sessionId":     "pi-sess-1",
 					"thinkingLevel": activeThinking,
 					"model":         map[string]any{"provider": activeModelProv, "id": activeModelID},
@@ -1077,5 +1089,23 @@ func TestQuestionReply(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPiRewind(t *testing.T) {
+	ad := fakePiAdapter(t)
+	opts := harness.ResumeOptions{StartOptions: harness.StartOptions{CWD: t.TempDir(), ExtraEnv: []string{"GO_WANT_FAKE_PI=1"}, RewindCursor: fmt.Sprintf("%x", sha256.Sum256([]byte("two")))}, ProviderSessionID: "/tmp/pi-sess-1.jsonl"}
+	ps, err := ad.Resume(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ps.Close()
+	if ps.ProviderSessionID() != "/tmp/pi-fork.jsonl" {
+		t.Fatal("missing fork")
+	}
+	opts.ExtraEnv = append(opts.ExtraEnv, "PI_TEST_END=compaction")
+	if bad, err := ad.Resume(t.Context(), opts); err == nil {
+		bad.Close()
+		t.Fatal("crossed compaction")
 	}
 }

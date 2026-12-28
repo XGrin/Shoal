@@ -45,7 +45,7 @@ func TestRejectOtherSchemaWithoutChangingFile(t *testing.T) {
 	}
 }
 
-func TestMigrateSchemaV18ToV19(t *testing.T) {
+func TestMigrateSchemaV18ToCurrent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine-v18.db")
 
 	// Build a realistic v18 database by stripping the three v19 composite indexes from schemaSQL.
@@ -97,9 +97,9 @@ func TestMigrateSchemaV18ToV19(t *testing.T) {
 		_ = st.Close()
 		t.Fatalf("read user_version: %v", err)
 	}
-	if version != 19 {
+	if version != schemaVersion {
 		_ = st.Close()
-		t.Fatalf("expected schema version 19 after migration, got %d", version)
+		t.Fatalf("expected current schema version after migration, got %d", version)
 	}
 
 	expectedIndexes := []string{

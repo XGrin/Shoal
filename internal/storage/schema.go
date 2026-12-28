@@ -6,7 +6,14 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 19
+const schemaVersion = 20
+const historySQL = `
+CREATE TABLE history_versions(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
+CREATE TABLE native_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, thread TEXT NOT NULL, cursor TEXT NOT NULL, seen INTEGER NOT NULL, replacement TEXT UNIQUE REFERENCES turns(id) ON DELETE SET NULL);
+CREATE TABLE rewind_points(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, state TEXT NOT NULL);
+CREATE TABLE hidden_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, pending INTEGER NOT NULL);
+CREATE VIEW visible_items AS SELECT * FROM items WHERE NOT EXISTS(SELECT 1 FROM hidden_turns WHERE hidden_turns.turn_id=items.turn_id);
+`
 
 const migrateV18ToV19SQL = `
 CREATE INDEX IF NOT EXISTS idx_turns_session_state_created ON turns(session_id, state, created_at DESC);
@@ -33,15 +40,15 @@ func prepareSchema(db *sql.DB) error {
 	}
 	switch {
 	case empty && version == 0:
-		if _, err := tx.Exec(schemaSQL); err != nil {
+		if _, err := tx.Exec(schemaSQL + historySQL); err != nil {
 			return fmt.Errorf("create schema: %w", err)
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return fmt.Errorf("set schema version: %w", err)
 		}
-	case !empty && version == 18:
-		if _, err := tx.Exec(migrateV18ToV19SQL); err != nil {
-			return fmt.Errorf("migrate schema v18 to v%d: %w", schemaVersion, err)
+	case !empty && (version == 18 || version == 19):
+		if _, err := tx.Exec(migrateV18ToV19SQL + historySQL); err != nil {
+			return fmt.Errorf("migrate schema v%d to v%d: %w", version, schemaVersion, err)
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return fmt.Errorf("set schema version: %w", err)

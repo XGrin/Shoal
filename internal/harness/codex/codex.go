@@ -344,6 +344,22 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 	if tid == "" {
 		tid = resumeThreadID
 	}
+	if opts.RewindCursor != "" {
+		if tid != resumeThreadID || tid == "" || !canRevert(threadRaw, opts.RewindCursor) {
+			_ = s.Close()
+			return nil, fmt.Errorf("codex rewind thread changed")
+		}
+		raw, x := rpc.Request(initCtx, "thread/revert", map[string]any{"threadId": tid, "beforeTurnId": opts.RewindCursor})
+		var reverted struct {
+			Thread struct {
+				ID string `json:"id"`
+			} `json:"thread"`
+		}
+		if x != nil || json.Unmarshal(raw, &reverted) != nil || reverted.Thread.ID != tid {
+			_ = s.Close()
+			return nil, fmt.Errorf("codex rewind unavailable")
+		}
+	}
 	s.threadID = tid
 
 	go s.consumeLoop(incoming)
@@ -356,6 +372,40 @@ type pendingApproval struct {
 	rpcID   json.RawMessage
 	method  string
 	params  map[string]any
+}
+
+// A compacted suffix no longer has a reliable prompt boundary.
+func canRevert(raw json.RawMessage, cursor string) bool {
+	var loaded struct {
+		Thread struct {
+			Turns []struct {
+				ID    string `json:"id"`
+				Items []struct {
+					Kind string `json:"type"`
+				} `json:"items"`
+			} `json:"turns"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(raw, &loaded) != nil {
+		return false
+	}
+	found := false
+	for i, turn := range loaded.Thread.Turns {
+		if turn.ID == cursor {
+			if i == 0 {
+				return false
+			}
+			found = true
+		}
+		if found {
+			for _, item := range turn.Items {
+				if item.Kind == "contextCompaction" {
+					return false
+				}
+			}
+		}
+	}
+	return found
 }
 
 type session struct {
@@ -441,6 +491,9 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	tid := resp.Turn.ID
 	if tid == "" {
 		tid = resp.TurnID
+	}
+	if input.RecordCursor != nil && tid != "" {
+		input.RecordCursor(tid)
 	}
 	s.mu.Lock()
 	if tid != "" && s.activeTurnID == "" {

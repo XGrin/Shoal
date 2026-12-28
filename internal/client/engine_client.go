@@ -54,6 +54,7 @@ type EngineClientOptions struct {
 }
 
 type sessionCache struct {
+	historySeq      int64
 	session         Session
 	items           []*Item
 	itemByID        map[string]*Item

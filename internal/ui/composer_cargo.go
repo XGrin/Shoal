@@ -1000,11 +1000,10 @@ func (a *App) activeRefilling() bool {
 	return a.compose.isRefilling(a.activeKey.Get())
 }
 
-func (a *App) refillTurnAttachments(key client.SessionKey, turnID string, names []string, hadText bool) {
+func (a *App) refillAttachments(key client.SessionKey, turnID string, names []string, hadText bool, rec *sentTurnAttachments) {
 	if len(names) == 0 || key.SessionID == "" {
 		return
 	}
-	rec := a.compose.sentAttachmentsFor(key, turnID)
 	reader, hasReader := a.client.(client.AttachmentReader)
 	namesCopy := slices.Clone(names)
 	refillCtx, cancel := context.WithCancel(context.Background())

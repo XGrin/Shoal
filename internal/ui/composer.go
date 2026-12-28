@@ -100,6 +100,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 				body.PassThrough(true)
 			}
 			body.Children(func() {
+				a.rewindDock(mode)
 				// Zeron-style structured approval dock (supervised-approval.png), and the
 				// project trust question before a Pi conversation starts.
 				myui.Show(func() bool { return a.projectTrustAsk.Get() != (projectTrustAsk{}) }, func() {

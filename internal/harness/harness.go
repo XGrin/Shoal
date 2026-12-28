@@ -36,6 +36,7 @@ var (
 
 // StartOptions configures a new provider session subprocess.
 type StartOptions struct {
+	RewindCursor   string // Only set on a resumed thread after the replacement turn commits.
 	CWD            string
 	Model          string
 	PermissionMode protocol.PermissionMode
@@ -67,6 +68,7 @@ type ResumeOptions struct {
 
 // PromptInput carries user input for a single turn.
 type PromptInput struct {
+	RecordCursor    func(string) // Associates the accepted native prompt with its Shoal turn.
 	RequestTitle    bool
 	TurnID          string
 	Images          []protocol.Attachment

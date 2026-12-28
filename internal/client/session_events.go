@@ -347,6 +347,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 		return nil, true
 	}
+	if ev.Kind == protocol.EventHistoryChanged {
+		return nil, true
+	}
 	sc.lastAppliedSeq = ev.Seq
 	if ev.Kind != protocol.EventContextUsage && ev.Kind != protocol.EventPlanUpdated {
 		sc.session.UpdatedAt = ev.Timestamp
@@ -382,6 +385,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 
 	case protocol.EventTurnAccepted:
+		sc.session.Rewind = nil
 		var p struct {
 			Turn            protocol.Turn           `json:"turn"`
 			Title           string                  `json:"title"`

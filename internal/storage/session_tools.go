@@ -119,8 +119,8 @@ SELECT
 	` + waitingSubagentSQL + `,
 	COALESCE(CASE WHEN w.id = ? THEN '' ELSE w.name END, ''),
 	COALESCE(CASE WHEN w.id = ? THEN '' ELSE w.root_path END, ''),
-	(SELECT COUNT(*) FROM items i WHERE i.session_id = s.id),
-	(SELECT COUNT(*) FROM items i WHERE i.session_id = s.id AND i.kind IN ('user_message', 'assistant_message'))
+	(SELECT COUNT(*) FROM visible_items i WHERE i.session_id = s.id),
+	(SELECT COUNT(*) FROM visible_items i WHERE i.session_id = s.id AND i.kind IN ('user_message', 'assistant_message'))
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
 ` + activeTurnJoin
@@ -321,8 +321,8 @@ SELECT
 	p.active_turn_id, p.active_turn_state,
 	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = p.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL),
 	p.ws_name, p.ws_path,
-	(SELECT COUNT(*) FROM items i WHERE i.session_id = p.id),
-	(SELECT COUNT(*) FROM items i WHERE i.session_id = p.id AND i.kind IN ('user_message', 'assistant_message'))
+	(SELECT COUNT(*) FROM visible_items i WHERE i.session_id = p.id),
+	(SELECT COUNT(*) FROM visible_items i WHERE i.session_id = p.id AND i.kind IN ('user_message', 'assistant_message'))
 FROM page p
 ORDER BY p.updated_at DESC, p.id ASC`
 	pageArgs = append(pageArgs, limit, offset)
@@ -451,7 +451,7 @@ WITH timeline AS (
 	SELECT
 		ROW_NUMBER() OVER (ORDER BY seq_order ASC, id ASC) - 1 AS pos,
 		id, session_id, turn_id, kind, status, payload, created_at, updated_at
-	FROM items
+	FROM visible_items
 	WHERE session_id = ?
 )`
 
@@ -564,7 +564,7 @@ func hasMatchingItemTx(tx *sql.Tx, sessionID, viewFilter string, pos int, after 
 	query := `
 WITH timeline AS (
 	SELECT ROW_NUMBER() OVER (ORDER BY seq_order ASC, id ASC) - 1 AS pos, kind
-	FROM items WHERE session_id = ?
+	FROM visible_items WHERE session_id = ?
 )
 SELECT EXISTS(SELECT 1 FROM timeline WHERE pos ` + op + ` ?`
 	if viewFilter != "" {
@@ -828,7 +828,7 @@ LEFT JOIN workspaces w ON w.id = s.workspace_id`
 
 func (s *Store) querySearchItemsBatch(sessionIDs []string, asciiTerms []string, rowLimit int) ([]rawSearchItem, error) {
 	var q strings.Builder
-	q.WriteString(`SELECT session_id, id, kind, payload, seq_order, created_at FROM items WHERE session_id IN (`)
+	q.WriteString(`SELECT session_id, id, kind, payload, seq_order, created_at FROM visible_items WHERE session_id IN (`)
 	args := make([]any, 0, len(sessionIDs)+len(asciiTerms)+1)
 	for i, id := range sessionIDs {
 		if i > 0 {
@@ -853,7 +853,7 @@ func (s *Store) querySearchItemsBatch(sessionIDs []string, asciiTerms []string, 
 
 func (s *Store) querySearchItemsSingle(sessionID string, asciiTerms []string, rowLimit int) ([]rawSearchItem, error) {
 	var q strings.Builder
-	q.WriteString(`SELECT session_id, id, kind, payload, seq_order, created_at FROM items WHERE session_id = ? AND kind IN ('user_message', 'assistant_message')`)
+	q.WriteString(`SELECT session_id, id, kind, payload, seq_order, created_at FROM visible_items WHERE session_id = ? AND kind IN ('user_message', 'assistant_message')`)
 	args := make([]any, 0, 2+len(asciiTerms))
 	args = append(args, sessionID)
 	for _, t := range asciiTerms {
@@ -974,8 +974,8 @@ func itemCanonicalPositionTx(tx *sql.Tx, sessionID string, seqOrder int64, itemI
 	var pos int
 	err := tx.QueryRow(`
 SELECT
-	(SELECT COUNT(*) FROM items WHERE session_id = ? AND seq_order < ?) +
-	(SELECT COUNT(*) FROM items WHERE session_id = ? AND seq_order = ? AND id < ?)`,
+	(SELECT COUNT(*) FROM visible_items WHERE session_id = ? AND seq_order < ?) +
+	(SELECT COUNT(*) FROM visible_items WHERE session_id = ? AND seq_order = ? AND id < ?)`,
 		sessionID, seqOrder, sessionID, seqOrder, itemID,
 	).Scan(&pos)
 	return pos, err
