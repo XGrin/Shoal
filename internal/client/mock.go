@@ -806,6 +806,9 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 		Attachments: protocol.AttachmentNames(opts.Attachments),
 		CreatedAt:   now,
 	}
+	if trimmed == "演示问答" {
+		return m.startMockQuestion(key, s, userItem)
+	}
 	toolItem := &Item{
 		ID:        fmt.Sprintf("item-%d", m.nextID.Add(1)),
 		SessionID: key.SessionID,
@@ -1054,6 +1057,13 @@ func (m *MockClient) markCancelled(key SessionKey, turnID, toolID, replyID strin
 
 func (m *MockClient) CancelTurn(_ context.Context, key SessionKey) error {
 	m.mu.Lock()
+	for _, it := range m.items[key] {
+		if it.Question != nil && it.Question.Status == "pending" {
+			id := it.ID
+			m.mu.Unlock()
+			return m.finishQuestion(key, protocol.QuestionResponse{ID: id}, "cancelled")
+		}
+	}
 	cancel, ok := m.activeCancel[key]
 	m.mu.Unlock()
 	if ok {
@@ -1277,6 +1287,9 @@ func (m *MockClient) emit(ev Event) {
 
 func (m *MockClient) hasPendingApprovalLocked(key SessionKey) bool {
 	for _, it := range m.items[key] {
+		if it.Question != nil && it.Question.Status == "pending" {
+			return true
+		}
 		if it.Kind == ItemApproval && it.Approval != nil && it.Approval.Decision == ApprovalPending {
 			return true
 		}
@@ -1386,6 +1399,9 @@ func (m *MockClient) seed() {
 		},
 	}
 
+	for i := range defaultProviders {
+		defaultProviders[i].UserQuestions = true
+	}
 	m.hosts = []Host{
 		{
 			ID:            "local-mac",
@@ -1395,7 +1411,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1408,7 +1424,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,

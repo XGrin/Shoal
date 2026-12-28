@@ -326,7 +326,7 @@ const (
 func IsLifecycleEvent(kind EventKind) bool {
 	switch kind {
 	case EventTurnAccepted, EventTurnStarted, EventTurnFinished, EventTurnCancelled,
-		EventTurnFailed, EventTurnInterrupted, EventApprovalRequested, EventApprovalResolved,
+		EventTurnFailed, EventTurnInterrupted, EventQuestionRequested, EventQuestionResolved, EventQuestionExpired, EventApprovalRequested, EventApprovalResolved,
 		EventApprovalExpired:
 		return true
 	}
@@ -351,6 +351,8 @@ type Capabilities struct {
 	BinaryPath      string           `json:"binary_path,omitempty"`
 	Resume          bool             `json:"resume"`
 	Cancel          bool             `json:"cancel"`
+	UserQuestions   bool             `json:"user_questions"`
+	SecretInput     bool             `json:"secret_input"`
 	Approvals       bool             `json:"approvals"`
 	PermissionModes []PermissionMode `json:"permission_modes"`
 	Streaming       bool             `json:"streaming"`

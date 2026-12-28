@@ -109,8 +109,18 @@ func (sc *sessionCache) applyProtocolItem(hostID string, ev protocol.SessionEven
 	return ci, Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &em}, true
 }
 
+func (sc *sessionCache) resumeAfterRequests() {
+	if len(sc.pendingRequests) == 0 {
+		if sc.session.ActiveTurnID != "" {
+			sc.session.State = SessionRunning
+		} else {
+			sc.session.State = SessionIdle
+		}
+	}
+}
+
 func (sc *sessionCache) settleApproval(hostID string, ev protocol.SessionEvent, approvalID string, decision ApprovalDecision) []Event {
-	delete(sc.pendingApprovals, approvalID)
+	delete(sc.pendingRequests, approvalID)
 	itemID := ev.ItemID
 	if itemID == "" {
 		itemID = "item-" + approvalID
@@ -131,13 +141,7 @@ func (sc *sessionCache) settleApproval(hostID string, ev protocol.SessionEvent, 
 		cp := cloneItem(existing)
 		out = append(out, Event{Kind: EventApprovalUpdate, HostID: hostID, SessionID: ev.SessionID, ItemID: itemID, Item: &cp})
 	}
-	if len(sc.pendingApprovals) == 0 {
-		if sc.session.ActiveTurnID != "" {
-			sc.session.State = SessionRunning
-		} else {
-			sc.session.State = SessionIdle
-		}
-	}
+	sc.resumeAfterRequests()
 	sCopy := sc.session
 	out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
 	return out
@@ -185,7 +189,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 		sc := hc.sessions[ps.ID]
 		if sc == nil {
-			sc = &sessionCache{session: convertProtocolSession(hostID, ps), itemByID: map[string]*Item{}, pendingApprovals: map[string]bool{}}
+			sc = &sessionCache{session: convertProtocolSession(hostID, ps), itemByID: map[string]*Item{}, pendingRequests: map[string]bool{}}
 			hc.sessions[ps.ID] = sc
 			if ps.SideParentSessionID == "" {
 				hc.sessionOrder = append([]string{ps.ID}, hc.sessionOrder...)
@@ -424,7 +428,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		if ev.TurnID != "" {
 			sc.session.ActiveTurnID = ev.TurnID
 		}
-		if len(sc.pendingApprovals) == 0 {
+		if len(sc.pendingRequests) == 0 {
 			sc.session.State = SessionRunning
 		}
 		sc.clearFailure()
@@ -442,7 +446,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
 		}
 		sc.session.ActiveTurnID = ""
-		sc.pendingApprovals = make(map[string]bool)
+		sc.pendingRequests = make(map[string]bool)
 		sc.session.State = SessionIdle
 		if p.WaitingForSubagents {
 			sc.session.State = SessionWaitingSubagents
@@ -467,7 +471,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
 		}
 		sc.session.ActiveTurnID = ""
-		sc.pendingApprovals = make(map[string]bool)
+		sc.pendingRequests = make(map[string]bool)
 		sc.session.State = SessionError
 		sc.session.ErrorMessage = p.Error
 		if p.WaitingForSubagents {
@@ -545,6 +549,32 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			out = append(out, itemEv)
 		}
 
+	case protocol.EventQuestionRequested, protocol.EventQuestionResolved, protocol.EventQuestionExpired:
+		var q protocol.UserQuestion
+		if json.Unmarshal(ev.Payload, &q) != nil || q.ID != ev.ItemID {
+			break
+		}
+		if q.Status == "pending" {
+			sc.pendingRequests[q.ID] = true
+			sc.session.State = SessionWaitingApproval
+		} else {
+			delete(sc.pendingRequests, q.ID)
+			if sc.session.State == SessionWaitingApproval {
+				sc.resumeAfterRequests()
+			}
+		}
+		kind := EventItemAdded
+		it := sc.itemByID[q.ID]
+		if it == nil {
+			sc.appendItem(Item{ID: q.ID, TurnID: ev.TurnID, SessionID: ev.SessionID, CreatedAt: ev.Timestamp, Kind: ItemQuestion, Question: &q})
+			it = sc.itemByID[q.ID]
+		} else {
+			it.Question = &q
+			kind = EventItemCompleted
+		}
+		cp := cloneItem(it)
+		sess := sc.session
+		out = append(out, Event{Kind: kind, HostID: hostID, SessionID: ev.SessionID, ItemID: q.ID, Item: &cp}, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sess})
 	case protocol.EventApprovalRequested:
 		var ap protocol.Approval
 		if json.Unmarshal(ev.Payload, &ap) == nil && ap.ID != "" {
@@ -553,7 +583,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				itemID = "item-" + ap.ID
 			}
 			capVal := convertProtocolApproval(ap, hc.host, ws)
-			sc.pendingApprovals[ap.ID] = true
+			sc.pendingRequests[ap.ID] = true
 			sc.session.State = SessionWaitingApproval
 
 			if existing, ok := sc.itemByID[itemID]; ok {

@@ -80,6 +80,7 @@ func (a *Adapter) staticCapabilities(bin string) protocol.Capabilities {
 		BinaryPath:      binPath,
 		Resume:          true,
 		Cancel:          true,
+		UserQuestions:   true,
 		Approvals:       true,
 		PermissionModes: []protocol.PermissionMode{protocol.PermAsk},
 		Streaming:       true,
@@ -164,7 +165,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 			"name":    "shoal",
 			"version": "0.1.0",
 		},
-		"clientCapabilities": map[string]any{},
+		"clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
 	})
 	if err != nil {
 		_ = s.Close()
@@ -547,6 +548,10 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 }
 
 func (s *session) handleServerRequest(id json.RawMessage, method string, raw json.RawMessage) {
+	if method == "session/create_elicitation" {
+		s.elicit(id, raw)
+		return
+	}
 	if method != "session/request_permission" {
 		_ = s.rpc.RespondError(id, -32601, "unsupported server request: "+method)
 		return
@@ -630,7 +635,7 @@ func (s *session) emit(ev harness.Event) {
 	select {
 	case s.events <- ev:
 	default:
-		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested || ev.Kind == harness.EventPlanUpdated {
+		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventQuestionRequested || ev.Kind == harness.EventApprovalRequested || ev.Kind == harness.EventPlanUpdated {
 			s.events <- ev
 		}
 	}

@@ -21,20 +21,17 @@ func (l Lang) approvalText(zh, en string) string {
 	return en
 }
 
-func approvalTitle(l Lang, ap *client.Approval, agent string) string {
+func approvalTitle(l Lang, tool string) string {
 	tr := l.approvalText
-	if ap.Agent != "" {
-		agent = ap.Agent
-	}
-	switch strings.ToLower(ap.ToolName) {
+	switch strings.ToLower(tool) {
 	case "run", "command", "bash", "shell", "powershell", "execute":
-		return agent + tr(" 想要运行命令", " wants to run a command")
+		return tr("请求运行命令", "Request to run a command")
 	case "file edit", "edit", "write":
-		return agent + tr(" 想要编辑文件", " wants to edit a file")
-	case "permissions":
-		return agent + tr(" 请求权限", " requests permissions")
+		return tr("请求编辑文件", "Request to edit files")
+	case "permissions", "":
+		return tr("请求授权", "Permission request")
 	}
-	return agent + tr(" 想要使用 ", " wants to use ") + ap.ToolName
+	return tr("请求使用工具 ", "Request to use ") + tool
 }
 
 type approvalForm struct {
@@ -47,7 +44,7 @@ func (a *App) scopedDock(row *transcriptRow) {
 	lang := a.lang.Get()
 	tr := lang.approvalText
 	cp := a.str()
-	title := func() string { return approvalTitle(lang, ap, providerDisplayName(a.activeSess.Get().Provider)) }
+	title := func() string { return approvalTitle(lang, ap.ToolName) }
 	disabled := func() bool {
 		return a.chatTargetHost().ConnState != client.ConnConnected || a.approvalResolving(a.activeKey.Get(), ap.ID)
 	}

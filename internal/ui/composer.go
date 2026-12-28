@@ -616,6 +616,10 @@ func (a *App) composerOfflineAction(mode layoutMode, showLabels func() bool) {
 func (a *App) approvalDock() {
 	myui.Dynamic(func() {
 		row := a.pendingApproval()
+		if row != nil && row.question != nil {
+			a.questionDock(row)
+			return
+		}
 		if row == nil || row.approval == nil {
 			return
 		}

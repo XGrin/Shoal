@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -55,6 +56,8 @@ type transcriptRow struct {
 	editsExpanded  *myui.Signal[bool]  // an assistant reply's edits card
 	durationMS     *myui.Signal[int64] // a thought's time, set once it completes
 	outputExpanded *myui.Signal[bool]
+	question       *myui.Signal[*protocol.UserQuestion]
+	form           *questionForm
 	approval       *client.Approval
 	approvalDetail *myui.Signal[client.Approval]
 	approvalNote   *myui.Signal[string]
@@ -115,6 +118,10 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 	}
 	if it.Tool != nil {
 		r.tool = myui.NewSignal(*it.Tool)
+	}
+	if it.Question != nil {
+		r.question = myui.NewSignal(it.Question)
+		r.expanded = myui.NewSignal(false)
 	}
 	if it.Approval != nil {
 		ap := *it.Approval
@@ -338,6 +345,7 @@ type turnIndexEntry struct {
 
 type transcriptIndex struct {
 	turns         map[string]*turnIndexEntry
+	requests      []*transcriptRow
 	approvals     []*transcriptRow
 	noticeRows    []*transcriptRow
 	lastAssistant *transcriptRow
@@ -349,6 +357,9 @@ func (idx *transcriptIndex) addRow(r *transcriptRow) {
 	}
 	if r.kind == client.ItemAssistantMessage {
 		idx.lastAssistant = r
+	}
+	if r.question != nil || r.decision != nil {
+		idx.requests = append(idx.requests, r)
 	}
 	if r.kind == client.ItemApproval && r.approval != nil && r.decision != nil {
 		idx.approvals = append(idx.approvals, r)
@@ -390,8 +401,8 @@ func (idx *transcriptIndex) addRow(r *transcriptRow) {
 
 func (a *App) computePendingApproval() *transcriptRow {
 	a.rows.Get()
-	for _, r := range a.transcriptIndex.approvals {
-		if r.decision.Get() == client.ApprovalPending {
+	for _, r := range a.transcriptIndex.requests {
+		if r.question != nil && r.question.Get().Status == "pending" || r.decision != nil && r.decision.Get() == client.ApprovalPending {
 			return r
 		}
 	}
@@ -403,8 +414,8 @@ func (a *App) pendingApproval() *transcriptRow {
 }
 
 func (a *App) pendingApprovalPeek() *transcriptRow {
-	for _, r := range a.transcriptIndex.approvals {
-		if r.decision.Peek() == client.ApprovalPending {
+	for _, r := range a.transcriptIndex.requests {
+		if r.question != nil && r.question.Peek().Status == "pending" || r.decision != nil && r.decision.Peek() == client.ApprovalPending {
 			return r
 		}
 	}
@@ -591,6 +602,9 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 			a.applyRowExpandPrefs(existing)
 			if it.Notice != nil && existing.notice != nil {
 				existing.notice.Set(*it.Notice)
+			}
+			if it.Question != nil && existing.question != nil {
+				existing.question.Set(it.Question)
 			}
 			if it.Approval != nil && existing.decision != nil {
 				if existing.approvalDetail != nil {

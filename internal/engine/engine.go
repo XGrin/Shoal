@@ -57,6 +57,8 @@ type Config struct {
 // Engine is the authoritative Headless Shoal service managing SQLite state,
 // Agent subprocess lifecycles, and ordered per-session event fanout.
 type Engine struct {
+	questionMu                  sync.Mutex
+	questions                   map[string]liveQuestion
 	noteMu                      sync.Mutex
 	approvalNotes               map[string][]protocol.Approval
 	turnTreeMu                  sync.Mutex
@@ -235,6 +237,7 @@ func (e *Engine) Close() error {
 	e.admitWG.Wait()
 
 	e.baseCancel()
+	e.cancelQuestions("")
 	e.cancelAllWorktreeSetups()
 
 	e.liveMu.Lock()
@@ -292,7 +295,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney},
+		Features:      []string{protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney},
 	}
 }
 

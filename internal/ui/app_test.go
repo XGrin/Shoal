@@ -428,7 +428,7 @@ func TestDesktopSendToolApprovalAndDiffFlow(t *testing.T) {
 	if !tt.HasText("macOS") {
 		t.Fatalf("expected active host in sidebar; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Claude Code 想要编辑文件") {
+	if !tt.HasText("请求编辑文件") {
 		t.Fatalf("expected structured approval dock; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("需谨慎") {
@@ -552,7 +552,7 @@ func TestResponsiveMobileRouterAndSafeArea(t *testing.T) {
 		t.Fatalf("tap session on mobile: %v", err)
 	}
 	waitForUI(t, tt, 2*time.Second, "approval dock on mobile session detail", func() bool {
-		return tt.HasText("Claude Code 想要编辑文件")
+		return tt.HasText("请求编辑文件")
 	})
 
 	// Simulate soft keyboard opening.

@@ -71,12 +71,13 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		binPath = override
 	}
 	caps := protocol.Capabilities{
-		Provider:   protocol.ProviderCodex,
-		Available:  bin != "",
-		BinaryPath: binPath,
-		Resume:     true,
-		Cancel:     true,
-		Approvals:  true,
+		Provider:      protocol.ProviderCodex,
+		Available:     bin != "",
+		BinaryPath:    binPath,
+		Resume:        true,
+		Cancel:        true,
+		UserQuestions: true,
+		Approvals:     true,
 		PermissionModes: []protocol.PermissionMode{
 			protocol.PermReadOnly,
 			protocol.PermAsk,
@@ -375,6 +376,7 @@ type session struct {
 	activeTurnID     string
 	turnActive       bool
 	turnIDReady      chan struct{}
+	questionIDs      sync.Map
 	pendingApprovals map[string]pendingApproval
 	completedItems   map[string]struct{}
 	completedTurns   map[string]struct{}
@@ -668,6 +670,8 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 		s.mu.Unlock()
 		if correlation != "" {
 			s.emit(harness.Event{Kind: harness.EventApprovalWithdrawn, Approval: &harness.ApprovalRequest{CorrelationID: correlation}})
+		} else if _, ok := s.questionIDs.LoadAndDelete(string(resolved.ID)); ok {
+			s.emit(harness.Event{Kind: harness.EventQuestionWithdrawn, ItemID: string(resolved.ID)})
 		}
 	case "thread/tokenUsage/updated":
 		var report struct {
@@ -945,6 +949,20 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 	_ = json.Unmarshal(raw, &params)
 
 	switch method {
+	case "item/tool/requestUserInput":
+		if tid := strField(params, "threadId", "thread_id"); tid != "" && s.threadID != "" && tid != s.threadID {
+			_ = s.rpc.Respond(id, map[string]any{"answers": map[string]any{}})
+			return
+		}
+		s.questionIDs.Store(string(id), struct{}{})
+		event := harness.QuestionEvent(raw, func(q protocol.UserQuestion) error {
+			if _, pending := s.questionIDs.LoadAndDelete(string(id)); !pending {
+				return nil
+			}
+			return s.rpc.Respond(id, map[string]any{"answers": harness.AnswerValues(q)})
+		})
+		event.Question.CorrelationID = string(id)
+		s.emit(event)
 	case "item/tool/call":
 		s.mu.Lock()
 		if !s.closed {
@@ -1014,7 +1032,7 @@ func (s *session) emit(ev harness.Event) {
 	case s.events <- ev:
 	default:
 		// Bound memory under extreme burst; terminal events are always delivered by blocking briefly.
-		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventApprovalRequested || ev.Kind == harness.EventApprovalWithdrawn {
+		if ev.Kind == harness.EventTurnCompleted || ev.Kind == harness.EventTurnFailed || ev.Kind == harness.EventTurnCancelled || ev.Kind == harness.EventQuestionWithdrawn || ev.Kind == harness.EventQuestionRequested || ev.Kind == harness.EventApprovalRequested || ev.Kind == harness.EventApprovalWithdrawn {
 			s.events <- ev
 		}
 	}

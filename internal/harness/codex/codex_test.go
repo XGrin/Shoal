@@ -795,3 +795,24 @@ func TestApprovalScopeRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestUserQuestionResponseAndWithdrawal(t *testing.T) {
+	var out strings.Builder
+	rpc, _ := harness.NewStdioRPC(&writeCloserBuf{Builder: &out}, strings.NewReader(""))
+	s := &session{rpc: rpc, threadID: "main", events: make(chan harness.Event, 4)}
+	raw := json.RawMessage(`{"threadId":"main","isBlocking":false,"autoResolutionMs":1000,"questions":[{"id":"f","header":"UI","question":"Framework","isOther":true,"options":[{"label":"Vue","description":"Fast"}]}]}`)
+	s.handleRequest(json.RawMessage("1"), "item/tool/requestUserInput", raw)
+	req := (<-s.events).Question
+	if req.Timeout != time.Second || !req.Questions[0].Other || req.Questions[0].Options[0].Description != "Fast" {
+		t.Fatal(req)
+	}
+	if err := req.Reply(protocol.UserQuestion{QuestionResponse: protocol.QuestionResponse{Answers: map[string]protocol.Answer{"f": {Custom: "Svelte"}}}}); err != nil || !strings.Contains(out.String(), `"answers":{"f":{"answers":["Svelte"]}}`) {
+		t.Fatal(out.String(), err)
+	}
+	s.handleRequest(json.RawMessage("2"), "item/tool/requestUserInput", raw)
+	<-s.events
+	s.handleNotification("serverRequest/resolved", json.RawMessage(`{"requestId":2}`))
+	if len(s.events) != 1 || (<-s.events).Kind != harness.EventQuestionWithdrawn {
+		t.Fatal("withdrawal missing")
+	}
+}

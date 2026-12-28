@@ -345,12 +345,13 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 		binPath = override
 	}
 	caps := protocol.Capabilities{
-		Provider:   protocol.ProviderPi,
-		Available:  bin != "",
-		BinaryPath: binPath,
-		Resume:     true,
-		Cancel:     true,
-		Approvals:  true,
+		Provider:      protocol.ProviderPi,
+		Available:     bin != "",
+		BinaryPath:    binPath,
+		Resume:        true,
+		Cancel:        true,
+		UserQuestions: true,
+		Approvals:     true,
 		PermissionModes: []protocol.PermissionMode{
 			protocol.PermReadOnly,
 			protocol.PermAsk,
@@ -554,7 +555,7 @@ func normalizePiPermMode(mode protocol.PermissionMode) (protocol.PermissionMode,
 }
 
 func writePermissionGateExtension(opts harness.StartOptions) (dir, filePath string, err error) {
-	definitions, err := json.Marshal(opts.Tools())
+	definitions, err := json.Marshal(opts.PiTools())
 	if err != nil {
 		return "", "", fmt.Errorf("encode Pi tools: %w", err)
 	}
@@ -573,7 +574,7 @@ func writePermissionGateExtension(opts harness.StartOptions) (dir, filePath stri
 
 func piReadOnlyToolsArg(opts harness.StartOptions) string {
 	tools := []string{"read", "grep", "find", "ls"}
-	for _, tool := range opts.Tools() {
+	for _, tool := range opts.PiTools() {
 		tools = append(tools, tool.Name)
 	}
 	return strings.Join(tools, ",")
@@ -1304,6 +1305,15 @@ func (s *session) handleExtensionUIRequest(raw json.RawMessage) {
 			})
 			return
 		}
+	}
+	if req.Method == "input" && s.sessionTools != nil && strings.HasPrefix(req.Title, "shoal:shoal_ask_user ") {
+		s.emit(harness.QuestionEvent(json.RawMessage(strings.TrimPrefix(req.Title, "shoal:shoal_ask_user ")), func(q protocol.UserQuestion) error {
+			value, _ := json.Marshal(map[string]any{"status": q.Status, "answers": harness.AnswerValues(q)})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return s.rpc.Send(ctx, map[string]any{"type": "extension_ui_response", "id": req.ID, "value": string(value)})
+		}))
+		return
 	}
 	if req.Method == "input" && (s.delegation != nil || s.sessionTools != nil) {
 		if name, args, found := strings.Cut(req.Title, " "); found && strings.HasPrefix(name, "shoal:shoal_") {

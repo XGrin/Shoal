@@ -213,6 +213,7 @@ type Event struct {
 	ItemID            string
 	Text              string
 	Tool              *ToolInfo
+	Question          *QuestionRequest
 	Approval          *ApprovalRequest
 	Plan              *protocol.Plan
 	Error             string
@@ -382,4 +383,36 @@ func ProbeBinaryVersion(bin string) string {
 	versionCache[bin] = versionCacheEntry{modTime: modTime, version: ver}
 	versionCacheMu.Unlock()
 	return ver
+}
+
+const EventQuestionWithdrawn EventKind = "question_withdrawn"
+const EventQuestionRequested EventKind = "question_requested"
+
+type QuestionRequest struct {
+	CorrelationID string
+	Questions     []protocol.Question
+	Timeout       time.Duration
+	Reply         func(protocol.UserQuestion) error
+}
+
+func QuestionEvent(raw json.RawMessage, reply func(protocol.UserQuestion) error) Event {
+	var req struct {
+		Questions        []protocol.Question
+		AutoResolutionMS int64
+	}
+	if json.Unmarshal(raw, &req) != nil {
+		req.Questions = nil
+	}
+	var timeout time.Duration
+	if req.AutoResolutionMS > 0 && req.AutoResolutionMS <= 86400000 {
+		timeout = time.Duration(req.AutoResolutionMS) * time.Millisecond
+	}
+	return Event{Kind: EventQuestionRequested, Question: &QuestionRequest{Questions: req.Questions, Timeout: timeout, Reply: reply}}
+}
+func AnswerValues(q protocol.UserQuestion) map[string]protocol.Answer {
+	out := map[string]protocol.Answer{}
+	for k, v := range q.Answers {
+		out[k] = protocol.Answer{Picks: v.Values()}
+	}
+	return out
 }
