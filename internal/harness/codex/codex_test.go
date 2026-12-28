@@ -709,25 +709,19 @@ func TestCodexCrashWaitsForStderrDrain(t *testing.T) {
 	t.Fatal("expected EventTurnFailed on subprocess crash")
 }
 
-func TestApprovalAmendmentRequiresNarrowPrefix(t *testing.T) {
-	for _, tc := range []struct {
-		cmd, prefix string
-		always      bool
-	}{{"git status", "git", false}, {"whoami", "whoami", true}, {"pwd && git reset --hard", "pwd", false}} {
-		p := map[string]any{"command": tc.cmd, "proposedExecpolicyAmendment": []any{tc.prefix}}
-		const method = "item/commandExecution/requestApproval"
-		if got := codexOptions(method, p); got.Always != tc.always {
-			t.Errorf("%s options: %+v", tc.cmd, got)
-		}
-		p["kind"] = "humanCommand"
-		if got := codexOptions(method, p); got.Always || got.Session {
-			t.Fatal("managed checkpoint must prompt each time")
-		}
-		delete(p, "kind")
-		p["availableDecisions"] = []any{"accept", "decline"}
-		if got := codexOptions(method, p); got.Session || got.Always || got.NoOnce {
-			t.Errorf("unsupported grant: %+v", got)
-		}
+func TestCommandApprovalSessionScope(t *testing.T) {
+	const method = "item/commandExecution/requestApproval"
+	p := map[string]any{"command": "pwd", "proposedExecpolicyAmendment": []any{"pwd"}, "availableDecisions": []any{"accept", "decline", map[string]any{"acceptWithExecpolicyAmendment": map[string]any{}}}}
+	if got := codexOptions(method, p); got.Session || got.NoOnce {
+		t.Fatalf("unexpected choices: %+v", got)
+	}
+	p["availableDecisions"] = []any{"accept", "acceptForSession", "decline"}
+	if !codexOptions(method, p).Session {
+		t.Fatal("session choice missing")
+	}
+	p["kind"] = "humanCommand"
+	if codexOptions(method, p).Session {
+		t.Fatal("managed checkpoint must prompt each time")
 	}
 }
 

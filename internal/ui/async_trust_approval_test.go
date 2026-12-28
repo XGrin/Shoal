@@ -585,7 +585,7 @@ func TestScopedApprovalNoteAndSelection(t *testing.T) {
 		tt := newUITester(t, app.View, 1180, 820)
 		row := app.pendingApprovalPeek()
 		settleFrames(tt)
-		choose, confirm, want := "始终允许", "确认始终允许", "已始终允许"
+		choose, confirm, want := "本会话始终允许", "确认本会话始终允许", "本会话已始终允许"
 		if sendNote {
 			choose, confirm, want = "+ 附带说明", "确认拒绝并发送说明", "说明已发送"
 		}
@@ -614,7 +614,7 @@ func TestScopedApprovalNoteAndSelection(t *testing.T) {
 			if sendNote {
 				return v.Note == "先检查差异" && v.Delivery == "sent"
 			}
-			return v.Scope == protocol.ScopeAlways
+			return v.Scope == protocol.ScopeSession
 		})
 		if u := tt.Untracked(); len(u) > 0 {
 			t.Errorf("untracked reads: %v", u)

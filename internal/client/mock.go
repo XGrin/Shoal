@@ -1554,7 +1554,7 @@ func (m *MockClient) seed() {
 					WorkspacePath: "/Users/dev/workspace/Shoal",
 					ToolName:      "Edit", Command: "internal/ui/theme.go",
 					Reason: "调整浅色和深色主题的审批配色。",
-					Risk:   RiskRisky, ApprovalOptions: protocol.ApprovalOptions{Agent: "Claude Code", Always: true, CanNote: true},
+					Risk:   RiskRisky, ApprovalOptions: protocol.ApprovalOptions{Agent: "Claude Code", Session: true, CanNote: true},
 					Decision: ApprovalPending,
 				},
 				CreatedAt: now.Add(-2 * time.Minute),

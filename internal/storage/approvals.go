@@ -29,7 +29,6 @@ func (s *Store) CreateApprovalTx(ap protocol.Approval) (protocol.Approval, proto
 	ap.Risk = protocol.ApprovalRisk(ap.ToolName, ap.Command, ap.Risk)
 	if ap.Risk == protocol.RiskDestructive {
 		ap.Session = false
-		ap.Always = false
 	}
 	ap.Status = protocol.ApprovalPending
 	ap.CreatedAt = now

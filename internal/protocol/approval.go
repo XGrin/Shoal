@@ -11,7 +11,6 @@ const (
 	RiskRisky              = "risky"
 	RiskDestructive        = "destructive"
 	ScopeSession           = "session"
-	ScopeAlways            = "always"
 	ScopeTurn              = "turn"
 )
 
@@ -19,7 +18,6 @@ type ApprovalOptions struct {
 	Agent      string `json:"agent,omitempty"`
 	Details    string `json:"details,omitempty"`
 	Session    bool   `json:"session,omitempty"`
-	Always     bool   `json:"always,omitempty"`
 	Turn       bool   `json:"turn,omitempty"`
 	NoOnce     bool   `json:"no_once,omitempty"`
 	CanNote    bool   `json:"can_note,omitempty"`
@@ -74,5 +72,5 @@ func (a Approval) Allows(approve bool, answer ApprovalAnswer) bool {
 	if a.Risk == RiskDestructive || a.Risk == "high" {
 		return false
 	}
-	return answer.Scope == ScopeSession && a.Session || answer.Scope == ScopeAlways && a.Always
+	return answer.Scope == ScopeSession && a.Session
 }

@@ -11,13 +11,11 @@ func TestApprovalRiskAndScope(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %s, want %s", command, got, want)
 		}
-		ap := Approval{Risk: got, ApprovalOptions: ApprovalOptions{Session: true, Always: true, CanNote: true}}
-		for _, scope := range []string{ScopeSession, ScopeAlways} {
-			if ap.Allows(true, ApprovalAnswer{Scope: scope}) != (want != RiskDestructive) {
-				t.Errorf("wrong scope %s for %s", scope, command)
-			}
+		ap := Approval{Risk: got, ApprovalOptions: ApprovalOptions{Session: true, CanNote: true}}
+		if ap.Allows(true, ApprovalAnswer{Scope: ScopeSession}) != (want != RiskDestructive) || ap.Allows(true, ApprovalAnswer{Scope: "always"}) {
+			t.Errorf("wrong grant for %s", command)
 		}
-		if ap.Allows(true, ApprovalAnswer{Note: "no"}) || !ap.Allows(false, ApprovalAnswer{Note: "no"}) || ap.Allows(false, ApprovalAnswer{Scope: ScopeAlways}) {
+		if ap.Allows(true, ApprovalAnswer{Note: "no"}) || !ap.Allows(false, ApprovalAnswer{Note: "no"}) || ap.Allows(false, ApprovalAnswer{Scope: ScopeSession}) {
 			t.Fatal("invalid decision validation")
 		}
 	}

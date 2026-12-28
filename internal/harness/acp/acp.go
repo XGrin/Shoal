@@ -147,6 +147,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 
 	rpc, incoming := harness.NewStdioRPC(stdin, stdout)
 	s := &session{
+		provider:         a.Provider(),
 		proc:             mp,
 		rpc:              rpc,
 		stderr:           stderrTail,
@@ -234,11 +235,12 @@ type permOption struct {
 }
 
 type pendingPerm struct {
-	rpcID   json.RawMessage
-	options []permOption
+	rpcID                             json.RawMessage
+	onceID, sessionOptionID, rejectID string
 }
 
 type session struct {
+	provider       protocol.Provider
 	commands       []protocol.Completion
 	proc           *platform.ManagedProcess
 	rpc            *harness.StdioRPC
@@ -317,17 +319,19 @@ func (s *session) RespondScoped(ctx context.Context, correlationID string, appro
 	if !ok {
 		return harness.ErrApprovalUnknown
 	}
-	kind := "reject_once"
+	id := pp.rejectID
 	if approve {
-		kind = "allow_once"
-		if answer.Scope == protocol.ScopeAlways {
-			kind = "allow_always"
+		switch answer.Scope {
+		case "":
+			id = pp.onceID
+		case protocol.ScopeSession:
+			id = pp.sessionOptionID
+		default:
+			return harness.ErrApprovalUnknown
 		}
 	}
-	for _, o := range pp.options {
-		if o.Kind == kind && o.OptionID != "" {
-			return s.rpc.Respond(pp.rpcID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}})
-		}
+	if id != "" {
+		return s.rpc.Respond(pp.rpcID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}})
 	}
 	return s.rpc.Respond(pp.rpcID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 }
@@ -559,13 +563,6 @@ func (s *session) handleServerRequest(id json.RawMessage, method string, raw jso
 	_ = json.Unmarshal(raw, &req)
 
 	corrID := fmt.Sprintf("acp-apr-%d", s.nextCorrID.Add(1))
-	s.mu.Lock()
-	s.pendingApprovals[corrID] = pendingPerm{
-		rpcID:   id,
-		options: req.Options,
-	}
-	s.mu.Unlock()
-
 	cmdStr, filePath := extractRawInput(req.ToolCall.RawInput)
 	target := cmdStr
 	if target == "" {
@@ -579,17 +576,32 @@ func (s *session) handleServerRequest(id json.RawMessage, method string, raw jso
 	if len(req.ToolCall.RawInput) > 0 {
 		details, _ = json.MarshalIndent(req.ToolCall.RawInput, "", "  ")
 	}
-	opts := protocol.ApprovalOptions{CanNote: true, NoOnce: true, Details: string(details)}
+	pending := pendingPerm{rpcID: id}
 	for _, o := range req.Options {
-		if o.OptionID != "" {
-			switch o.Kind {
-			case "allow_once":
-				opts.NoOnce = false
-			case "allow_always":
-				opts.Always = req.ToolCall.Kind == "edit" || req.ToolCall.Kind == "read"
+		if o.OptionID == "" {
+			continue
+		}
+		switch o.Kind {
+		case "allow_once":
+			pending.onceID = o.OptionID
+		case "reject_once":
+			pending.rejectID = o.OptionID
+		case "allow_always":
+			// Claude ACP uses the same ID for session changes and local settings.
+			// Restrict this to the session labels in src/permissions/options/filesystem.ts.
+			if s.provider != protocol.ProviderClaude || o.OptionID != "allow-with-updates" || risk == protocol.RiskDestructive {
+				continue
+			}
+			if (req.ToolCall.Kind == "edit" && o.Name == "Yes, allow all edits during this session") ||
+				(req.ToolCall.Kind == "read" && o.Name == "Yes, during this session") {
+				pending.sessionOptionID = o.OptionID
 			}
 		}
 	}
+	opts := protocol.ApprovalOptions{CanNote: true, NoOnce: pending.onceID == "", Session: pending.sessionOptionID != "", Details: string(details)}
+	s.mu.Lock()
+	s.pendingApprovals[corrID] = pending
+	s.mu.Unlock()
 	toolName := req.ToolCall.Title
 	if req.ToolCall.Kind == "execute" || req.ToolCall.Kind == "edit" {
 		toolName = req.ToolCall.Kind

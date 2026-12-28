@@ -562,19 +562,18 @@ func (s *session) RespondScoped(ctx context.Context, correlationID string, appro
 		return harness.ErrApprovalUnknown
 	}
 
-	var decision any = "decline"
-	scope := "turn"
+	decision, scope := "decline", "turn"
 	if approve {
-		decision = "accept"
 		switch answer.Scope {
+		case "":
+			decision = "accept"
 		case protocol.ScopeSession:
-			decision = "acceptForSession"
-			scope = "session"
-		case protocol.ScopeAlways:
-			if !codexOptions(pa.method, pa.params).Always {
+			if !codexOptions(pa.method, pa.params).Session {
 				return harness.ErrApprovalUnknown
 			}
-			decision = map[string]any{"acceptWithExecpolicyAmendment": map[string]any{"execpolicy_amendment": pa.params["proposedExecpolicyAmendment"]}}
+			decision, scope = "acceptForSession", "session"
+		default:
+			return harness.ErrApprovalUnknown
 		}
 	}
 	var reply any
@@ -1267,13 +1266,10 @@ func codexOptions(method string, p map[string]any) protocol.ApprovalOptions {
 			return o
 		}
 		cmd := strField(p, "command")
-		// Execpolicy matches prefixes, so even an exact match can allow extra arguments.
-		rule, _ := p["proposedExecpolicyAmendment"].([]any)
-		o.Always = len(rule) == 1 && (cmd == "pwd" || cmd == "whoami") && rule[0] == cmd
 		o.Session = cmd != "" && protocol.ApprovalRisk("command", cmd, "") != protocol.RiskDestructive && p["networkApprovalContext"] == nil
 		if choices, ok := p["availableDecisions"].([]any); ok {
 			o.NoOnce = true
-			session, always := false, false
+			session := false
 			for _, v := range choices {
 				switch v {
 				case "accept":
@@ -1281,12 +1277,8 @@ func codexOptions(method string, p map[string]any) protocol.ApprovalOptions {
 				case "acceptForSession":
 					session = true
 				}
-				if m, ok := v.(map[string]any); ok && m["acceptWithExecpolicyAmendment"] != nil {
-					always = true
-				}
 			}
 			o.Session = o.Session && session
-			o.Always = o.Always && always
 		}
 	}
 	return o

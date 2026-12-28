@@ -387,7 +387,7 @@ func TestScopedPermissionResponse(t *testing.T) {
 		approve                  bool
 	}{
 		{"once", "null", "", "once", true},
-		{"persistent", `{"path":"app.go"}`, protocol.ScopeAlways, "always", true},
+		{"session", `{"path":"app.go"}`, protocol.ScopeSession, "allow-with-updates", true},
 		{"deny", "{}", "", "deny", false},
 		{"cancel", "null", "", "", false},
 	} {
@@ -396,8 +396,11 @@ func TestScopedPermissionResponse(t *testing.T) {
 			reader, writer := io.Pipe()
 			defer writer.Close()
 			rpc, _ := harness.NewStdioRPC(&out, reader)
-			s := &session{rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingPerm)}
+			s := &session{provider: protocol.ProviderClaude, rpc: rpc, events: make(chan harness.Event, 1), pendingApprovals: make(map[string]pendingPerm)}
 			opts := []permOption{{OptionID: "always", Kind: "allow_always"}, {OptionID: "once", Kind: "allow_once"}, {OptionID: "never", Kind: "reject_always"}}
+			if tc.scope != "" {
+				opts = append(opts, permOption{Kind: "allow_always", OptionID: "allow-with-updates", Name: "Yes, allow all edits during this session"})
+			}
 			if tc.want != "" {
 				opts = append(opts, permOption{OptionID: "deny", Kind: "reject_once"})
 			}
@@ -408,10 +411,10 @@ func TestScopedPermissionResponse(t *testing.T) {
 			s.handleServerRequest(json.RawMessage("1"), "session/request_permission", raw)
 			ap := (<-s.events).Approval
 			if tc.scope != "" {
-				if !ap.Always || !strings.Contains(ap.Details, "app.go") {
+				if !ap.Session || !strings.Contains(ap.Details, "app.go") {
 					t.Fatalf("approval: %+v", ap)
 				}
-			} else if ap.Details != "" {
+			} else if ap.Session || ap.Details != "" {
 				t.Fatalf("empty input rendered as %q", ap.Details)
 			}
 			if err := s.RespondScoped(t.Context(), ap.CorrelationID, tc.approve, protocol.ApprovalAnswer{Scope: tc.scope}); err != nil {

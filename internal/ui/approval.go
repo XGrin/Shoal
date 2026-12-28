@@ -76,9 +76,6 @@ func (a *App) scopedDock(row *transcriptRow) {
 	if !danger && ap.Session {
 		choices = append(choices, choice{protocol.ScopeSession, tr("本会话始终允许", "Allow for session"), tr("本会话内匹配的操作不再询问", "Matching requests in this session only")})
 	}
-	if !danger && ap.Always {
-		choices = append(choices, choice{protocol.ScopeAlways, tr("始终允许", "Always allow"), tr("今后匹配此规则时不再询问", "Remember this rule for future requests")})
-	}
 	deny := choice{"deny", cp.ApproveNo, tr("阻止此次操作", "Block this operation")}
 	choices = append(choices, deny)
 	yesKey, noKey := a.effectiveShortcutKeycaps(shortcutApproveAction), a.effectiveShortcutKeycaps(shortcutDenyAction)
