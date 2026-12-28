@@ -316,6 +316,15 @@ func (s *Store) TakeSubagentResult(parentID, childID string) (string, error) {
 // StopSubagentsTx closes admission from the active parent turn and discards
 // pending results before the Engine cancels each child's process.
 func (s *Store) StopSubagentsTx(parentID, turnID string) (StoppedSubagents, error) {
+	return s.stopSubagents(parentID, turnID, false)
+}
+
+// StopHistoryTasks dismisses even earlier turns' undelivered results before cancellation can wake the parent.
+func (s *Store) StopHistoryTasks(parentID, turnID string) (StoppedSubagents, error) {
+	return s.stopSubagents(parentID, turnID, true)
+}
+
+func (s *Store) stopSubagents(parentID, turnID string, all bool) (StoppedSubagents, error) {
 	var stopped StoppedSubagents
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -339,6 +348,8 @@ func (s *Store) StopSubagentsTx(parentID, turnID string) (StoppedSubagents, erro
 		if _, err := tx.Exec(`UPDATE turns SET subagents_stopped = 1 WHERE id = ?`, parent.ActiveTurnID); err != nil {
 			return stopped, err
 		}
+	}
+	if parent.ActiveTurnID != "" && !all {
 		rows, err = tx.Query(`SELECT child_session_id FROM subagent_tasks
 			WHERE parent_session_id = ? AND parent_turn_id = ? AND dismissed = 0 AND outcome = ''`,
 			parentID, parent.ActiveTurnID)
@@ -360,7 +371,7 @@ func (s *Store) StopSubagentsTx(parentID, turnID string) (StoppedSubagents, erro
 	if err := rows.Err(); err != nil {
 		return stopped, err
 	}
-	if parent.ActiveTurnID != "" {
+	if parent.ActiveTurnID != "" && !all {
 		if _, err := tx.Exec(`UPDATE subagent_tasks SET dismissed = 1
 			WHERE parent_session_id = ? AND parent_turn_id = ? AND delivered_turn_id IS NULL`,
 			parentID, parent.ActiveTurnID); err != nil {

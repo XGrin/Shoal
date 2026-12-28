@@ -164,6 +164,7 @@ type App struct {
 	resolvingApprovals        map[pendingApprovalKey]bool
 	approvalRevision          *myui.Signal[int]
 	activeKey                 *myui.Signal[client.SessionKey]
+	rewindTarget              *myui.Signal[rewindTarget]
 	activeSess                *myui.Signal[client.Session]
 	activeSeq                 int64
 	rows                      *myui.Signal[[]*transcriptRow]
@@ -418,6 +419,7 @@ func newConversationState(c client.Client, opts Options) *App {
 		activeKey:                 myui.NewSignal(client.SessionKey{}),
 		historyRevision:           myui.NewSignal(0),
 		homeDrafts:                make(map[string]*homeDraft),
+		rewindTarget:              myui.NewSignal(rewindTarget{}),
 		activeSess:                myui.NewSignalFunc(client.Session{}, nil),
 		rows:                      myui.NewSignalFunc[[]*transcriptRow](nil, nil),
 		rowByID:                   make(map[string]*transcriptRow),

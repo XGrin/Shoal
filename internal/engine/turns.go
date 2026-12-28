@@ -703,6 +703,11 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 
 	prompt.TurnID = turnID
 	prompt.Text = text
+	prompt.RecordCursor = func(cursor string) {
+		if x := e.store.RecordTurnCursor(turnID, ps.ProviderSessionID(), cursor, seenOrder); x != nil {
+			slog.Warn("Could not save native rewind position", "error", x)
+		}
+	}
 	if err := ps.Prompt(e.baseCtx, prompt); err != nil {
 		if e.isWakeTurn(turnID) {
 			_ = e.store.ReleaseSubagentDelivery(turnID)
@@ -775,9 +780,18 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 	if err != nil {
 		return nil, err
 	}
+	cut, err := e.store.NativeCut(sess.ActiveTurnID, sess.Provider)
+	if err != nil {
+		return nil, err
+	}
+	if cut.Cursor != "" {
+		nativeID = cut.Thread
+	}
 	if nativeID != "" && harness.SupportsResume(ad) {
+		resumeOpts := startOpts
+		resumeOpts.RewindCursor = cut.Cursor
 		ps, err = ad.Resume(e.baseCtx, harness.ResumeOptions{
-			StartOptions:      startOpts,
+			StartOptions:      resumeOpts,
 			ProviderSessionID: nativeID,
 		})
 		if err != nil {
@@ -793,7 +807,13 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 		return nil, err
 	}
 
-	if pid := ps.ProviderSessionID(); fresh || (pid != "" && pid != nativeID) {
+	if cut.Cursor != "" && !fresh {
+		if err := e.store.RecordCutThread(sess.ID, sess.Provider, ps.ProviderSessionID(), cut.Seen); err != nil {
+			_ = ps.Close()
+			return nil, err
+		}
+		e.publishProviderSession(sess.ID)
+	} else if pid := ps.ProviderSessionID(); fresh || (pid != "" && pid != nativeID) {
 		if err := e.store.RecordProviderThread(sess.ID, sess.Provider, pid, fresh); err != nil {
 			_ = ps.Close()
 			return nil, fmt.Errorf("record Agent thread: %w", err)

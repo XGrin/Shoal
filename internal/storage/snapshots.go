@@ -46,7 +46,7 @@ func (s *Store) GetSessionSnapshotWithParams(params protocol.SessionGetParams) (
 	}
 
 	var totalItems int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM items WHERE session_id = ?`, params.SessionID).Scan(&totalItems); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM visible_items WHERE session_id = ?`, params.SessionID).Scan(&totalItems); err != nil {
 		return protocol.SessionSnapshot{}, err
 	}
 
@@ -59,7 +59,7 @@ func (s *Store) GetSessionSnapshotWithParams(params protocol.SessionGetParams) (
 		// Keep the active turn’s oldest unanswered prompt reachable on reconnect.
 		if params.BeforeOrder == 0 && activeTurn != nil && activeTurn.State == protocol.TurnAwaitingUser {
 			var pending sql.NullInt64
-			if err := tx.QueryRow("SELECT MIN(seq_order) FROM items WHERE session_id=? AND turn_id=? AND kind IN ('question','approval') AND status='pending'", params.SessionID, activeTurn.ID).Scan(&pending); err != nil {
+			if err := tx.QueryRow("SELECT MIN(seq_order) FROM visible_items WHERE session_id=? AND turn_id=? AND kind IN ('question','approval') AND status='pending'", params.SessionID, activeTurn.ID).Scan(&pending); err != nil {
 				return protocol.SessionSnapshot{}, err
 			}
 			if pending.Valid {
@@ -70,13 +70,13 @@ func (s *Store) GetSessionSnapshotWithParams(params protocol.SessionGetParams) (
 		if params.BeforeOrder > 0 {
 			itemRows, err = tx.Query(`
 SELECT id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at
-FROM items WHERE session_id = ? AND seq_order < ? ORDER BY seq_order DESC LIMIT ?`,
+FROM visible_items WHERE session_id = ? AND seq_order < ? ORDER BY seq_order DESC LIMIT ?`,
 				params.SessionID, params.BeforeOrder, itemLimit+1,
 			)
 		} else {
 			itemRows, err = tx.Query(`
 SELECT id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at
-FROM items WHERE session_id = ? ORDER BY seq_order DESC LIMIT ?`,
+FROM visible_items WHERE session_id = ? ORDER BY seq_order DESC LIMIT ?`,
 				params.SessionID, itemLimit+1,
 			)
 		}
@@ -119,7 +119,7 @@ FROM items WHERE session_id = ? ORDER BY seq_order DESC LIMIT ?`,
 	} else {
 		itemRows, err := tx.Query(`
 SELECT id, session_id, turn_id, kind, status, payload, seq_order, created_at, updated_at
-FROM items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
+FROM visible_items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
 			params.SessionID, itemLimit, itemOffset,
 		)
 		if err != nil {
@@ -176,7 +176,7 @@ FROM items WHERE session_id = ? ORDER BY seq_order ASC LIMIT ? OFFSET ?`,
 	}
 
 	apRows, err := tx.Query(`
-SELECT (SELECT payload FROM items WHERE id = 'item-' || approvals.id)
+SELECT (SELECT payload FROM visible_items WHERE id = 'item-' || approvals.id)
 FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
 		params.SessionID, string(protocol.ApprovalPending),
 	)
@@ -255,7 +255,7 @@ ORDER BY created_at ASC`,
 	var planRaw string
 	if err := tx.QueryRow(`
 SELECT payload FROM events
-WHERE session_id = ? AND kind = ?
+WHERE session_id = ? AND kind = ? AND NOT EXISTS (SELECT 1 FROM hidden_turns h WHERE h.turn_id=events.turn_id)
 ORDER BY seq DESC LIMIT 1`,
 		params.SessionID, string(protocol.EventPlanUpdated),
 	).Scan(&planRaw); err == nil && planRaw != "" {
@@ -267,7 +267,16 @@ ORDER BY seq DESC LIMIT 1`,
 		return protocol.SessionSnapshot{}, err
 	}
 
+	var version int64
+	if err = tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM history_versions WHERE session_id=?", sess.ID).Scan(&version); err != nil {
+		return protocol.SessionSnapshot{}, err
+	}
+	point, err := rewindPoint(tx, sess.ID)
+	if err != nil {
+		return protocol.SessionSnapshot{}, err
+	}
 	return protocol.SessionSnapshot{
+		HistorySeq: version, Rewind: point,
 		Session:          sess,
 		ActiveTurn:       activeTurn,
 		Turns:            turns,

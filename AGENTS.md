@@ -20,6 +20,7 @@
 - 按功能组织代码，先找现有调用链和复用点，从标准库、MyGo 现有组件和成熟的窄用途库中选择。只在真实差异边界引入接口。避免无需求的微服务、插件平台、泛化框架、复杂依赖注入和多层转发。
 - 对没有真实用户需要的功能说不。开关、回退分支、后台监视器几分钟就能加上，多出的状态却是代码腐化的头号来源：不加不必要的后台开销和新的系统权限，合理的默认值够用时不加设置项。从真实用户需求出发，不从只有开发者自己觉得聪明的点子出发。
 - 按 `go.mod` 使用锁定版本。使用 MyGo 或 Agent API 前查对应版本的源码和示例。框架缺陷先做最小复现，优先修上游。引入依赖前核对来源、维护状态和许可证。
+  - MyGo `mobile.Sheet` 按最大 detent 排版，较低档位通过平移露出顶部。底部固定确认按钮的抽屉使用单档高度，或按可见高度布局并在初始档位验证按钮能点击。
   - `myui.Watch` 在挂载时会立即执行一次回调且首次 `prev` 为类型零值（如 `bool` 为 `false`）；仅监听挂载后跃迁的 `Watch` 须跳过首次回调，避免与 `ctx.After(0, ...)` 等初始加载叠加触发重复请求和意外的 `busy`/禁用窗口。同理，`myui.List.AtEnd()` 在首次布局前返回零值 `false`，监听其显隐「回到底部」胶囊时须跳过首次 `!atEnd`，且在 `Justify(s.Center)` 弹性行内的条件胶囊不可带 `s.Exit`（退场节点脱离流但仍在原位绘制，会与立即重新居中的兄弟胶囊重叠）。
   - 分屏内的会话操作用本窗格的 `conversationPanelTarget()`。共享检查器的 `currentPanelTarget()` 跟随焦点，用它驱动窗格内的 `DynamicOn` 会在切焦时卸载弹窗和在途请求状态。
   - `myui.Show` 的 body 是构建回调而非绑定：其中直接读信号（如 `currentPanelTarget()`、`activeSess.Get()`）会被 `Tester.Untracked()` 报为未追踪读取。需要随变化重建的读取放进 predicate 或 `Dynamic`，body 里取同一结果用 `myui.Untrack(...)`（如 `activePanelScopePeek` 的写法）。
@@ -34,7 +35,7 @@
   - MyGo 终端插件的 libghostty-vt 在 iOS/Android 没有构建（v1.0.0-beta.13/14，上游 PR egoist/mygo#3286 跟进）：`mygo build -platform android/ios` 会按 Go 依赖图检查 `mygo-plugin.json`，只要移动端导入 `github.com/egoist/mygo/plugins/terminal` 就在构建期失败；在上游补齐移动端构建前，须用 `//go:build !ios && !android` 隔离 `plugins/terminal` 导入，移动端保持无插件 stub，且用 `GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -deps ./cmd/shoal` 确认不含该插件。
   - `rpcclient` 的通知 channel（`Events`、`TerminalEvents`）由 `readLoop` 阻塞投递，EngineClient 每条连接都要常驻消费循环；漏消费会让 channel 填满、`readLoop` 停住，会话事件跟着停滞。Engine 在 `Start` 后即开读 PTY，`terminal.output` 可能先于 `terminal.open` 响应到达，客户端要为在途 open 缓存通知再按 id 认领，并在 `readLoop` 收到 `terminal.open` 响应帧时同步排空已入队通知并完成注册后再读后续帧（`OpenTerminalWithHook`），避免前后通知与注册控制消息乱序。
 - 遵循惯用 Go 的命名、错误处理和并发方式。注释用来说明原因及调用方依赖。修改范围围绕任务，修复指向根因，检查失败时保留真实错误和验证结果。
-  - Engine 的 `DeleteSession` 会以 `ErrSessionBusy` 拒绝树内任何仍有活动回合或子代理任务的会话树；父会话 `CancelTurn` 只停当前回合启动的子代理，前几回合留下的后台子代理要按 `ListSideChats` 列出的树逐个取消。UI 的停止流程先清空队列并等在途发送落地，再取消并按 busy 重试删除；侧聊不在目录列表里，盘点删除树要用 `ListSideChats` 递归查询。
+  - Engine 的 `DeleteSession` 会以 `ErrSessionBusy` 拒绝树内任何仍有活动回合或子代理任务的会话树；回退须在取消前用 `StopHistoryTasks` 关闭派发并丢弃全部未投递结果，否则旧任务结束会唤醒父会话。父会话 `CancelTurn` 只停当前回合启动的子代理，前几回合留下的后台子代理要按 `ListSideChats` 列出的树逐个取消。UI 的停止流程先清空队列并等在途发送落地，再取消并按 busy 重试删除；侧聊不在目录列表里，盘点删除树要用 `ListSideChats` 递归查询。
   - 审批适配器按本次请求声明的可选范围生成并保存审批选项，展示与响应共用这份选项。校验通过后再从待处理表移除请求，避免非法范围消耗合法重试机会。
   - 协议版本之外的 Engine 能力在 `HelloResult.Features` 里声明（如 `session.delete_worktree`）。旧 Engine 会忽略请求里它不认识的可选字段并照常回答成功，所以带可选项的请求发送前先查主机 `Features`，并核对结果里确实带有该项的回报；客户端缺对应接口时返回错误，不要静默退回普通调用。
   - 停止会话树前先等在途发送落地、再清空并暂存队列：发送回调只从当前队列移除已送达的队首，先清空会让失败恢复时把已送达的那条也放回；该发送刚开启的回合要无条件取消（列表里的运行状态可能还没到），归档的空闲分支同样要先过这道等待。

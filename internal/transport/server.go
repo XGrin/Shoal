@@ -1373,6 +1373,18 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			c.sendResult(reqID, sess)
 		})
 
+	case protocol.FeatureRewind:
+		var p protocol.RewindRequest
+		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" || p.TurnID == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid rewind request")
+			return
+		}
+		result, err := c.srv.eng.Rewind(c.ctx, p)
+		if err != nil {
+			c.sendMappedError(req.ID, err)
+			return
+		}
+		c.sendResult(req.ID, result)
 	case protocol.MethodSessionGet:
 		var p protocol.SessionGetParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {

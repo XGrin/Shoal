@@ -132,6 +132,7 @@ type TurnTiming struct {
 
 // Session summarizes an Agent conversation owned by a Host and Workspace.
 type Session struct {
+	Rewind              *protocol.Rewind
 	GitHub              []string
 	Usage               protocol.ContextUsage
 	Plan                *protocol.Plan

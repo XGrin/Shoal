@@ -3,12 +3,14 @@ package pi
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -690,6 +692,12 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
+	if opts.RewindCursor != "" {
+		if err := rpc.forkBefore(initCtx, opts.RewindCursor); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+	}
 	stateRaw, err := rpc.Call(initCtx, map[string]any{"type": "get_state"})
 	if err != nil {
 		_ = s.Close()
@@ -714,6 +722,10 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 			s.activeModel = formatPiModelID(st.Model.Provider, st.Model.ID)
 		}
 		s.activeEffort = strings.TrimSpace(st.ThinkingLevel)
+	}
+	if opts.RewindCursor != "" && (s.sessionRef == "" || s.sessionRef == resumeSession) {
+		_ = s.Close()
+		return nil, fmt.Errorf("pi fork did not change session")
 	}
 	if s.sessionRef == "" {
 		s.sessionRef = resumeSession
@@ -850,6 +862,9 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 		s.turnActive = false
 		s.mu.Unlock()
 		return s.wrapErr("pi prompt", err)
+	}
+	if input.RecordCursor != nil {
+		input.RecordCursor(fmt.Sprintf("%x", sha256.Sum256([]byte(input.AgentText()))))
 	}
 	return nil
 }
@@ -1892,4 +1907,70 @@ func readPiCommands(ctx context.Context, rpc *piRPC) ([]protocol.Completion, err
 		out = append(out, protocol.Completion{Value: strings.TrimPrefix(c.Name, "skill:"), Detail: c.Description, Skill: c.Source == "skill"})
 	}
 	return out, nil
+}
+
+// Pi assigns the entry ID asynchronously. Match only a unique prompt on the
+// active branch and reject positions on the far side of a compaction.
+func (c *piRPC) forkBefore(ctx context.Context, digest string) error {
+	unavailable := fmt.Errorf("pi rewind position unavailable")
+	raw, err := c.Call(ctx, map[string]any{"type": "get_fork_messages"})
+	if err != nil {
+		return unavailable
+	}
+	var list struct {
+		Messages []struct {
+			EntryID string `json:"entryId"`
+			Text    string `json:"text"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(raw, &list) != nil {
+		return unavailable
+	}
+	var target string
+	for i, m := range list.Messages {
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(m.Text))) == digest {
+			if i == 0 || target != "" {
+				return unavailable
+			}
+			target = m.EntryID
+		}
+	}
+	if target == "" {
+		return unavailable
+	}
+	raw, err = c.Call(ctx, map[string]any{"type": "get_entries"})
+	var tree struct {
+		Leaf    string `json:"leafId"`
+		Entries []struct {
+			ID     string `json:"id"`
+			Parent string `json:"parentId"`
+			Kind   string `json:"type"`
+		} `json:"entries"`
+	}
+	if err != nil || json.Unmarshal(raw, &tree) != nil {
+		return unavailable
+	}
+	cursor := tree.Leaf
+	for _, entry := range slices.Backward(tree.Entries) {
+		if cursor == target {
+			break
+		}
+		if entry.ID == cursor {
+			if entry.Kind == "compaction" {
+				return unavailable
+			}
+			cursor = entry.Parent
+		}
+	}
+	if cursor != target {
+		return unavailable
+	}
+	raw, err = c.Call(ctx, map[string]any{"type": "fork", "entryId": target})
+	var response struct {
+		Cancelled *bool `json:"cancelled"`
+	}
+	if err != nil || json.Unmarshal(raw, &response) != nil || response.Cancelled == nil || *response.Cancelled {
+		return unavailable
+	}
+	return nil
 }

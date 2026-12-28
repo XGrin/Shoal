@@ -2397,3 +2397,87 @@ func TestDismissInterruptedNoticeLiveAndPersisted(t *testing.T) {
 		t.Fatalf("reloaded notice not dismissed: %+v", reloaded)
 	}
 }
+
+func TestRewindAcrossClients(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	prompts := make(chan string, 3)
+	ad := &fakeAdapter{provider: protocol.ProviderPi, onPrompt: func(_ context.Context, s *fakeSession, text string) {
+		prompts <- text
+		s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "answer", Text: "reply"})
+		s.emit(harness.Event{Kind: harness.EventTurnCompleted})
+	}}
+	_, _, url, token := startTestEngineServer(t, ad)
+	connect := func() *client.EngineClient {
+		c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+		t.Cleanup(func() { c.Close() })
+		c.AddHost(client.HostConfig{ID: "local", Name: "test", Kind: client.HostLocal, URL: url, Token: token})
+		if err := c.ConnectHost(ctx, "local"); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := connect()
+	ws, err := c.AddWorkspace(ctx, "local", "test", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, err := c.CreateSession(ctx, "local", ws.ID, client.ProviderPi, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ss.Key()
+	other := connect()
+	if _, _, _, err = other.SessionDetail(key); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(n int, rewound bool) []client.Item {
+		t.Helper()
+		var items []client.Item
+		waitFor(t, 4*time.Second, "remote history", func() bool {
+			s, rows, _, x := other.PanelSnapshot(key)
+			items = rows
+			return x == nil && len(rows) == n && s.ActiveTurnID == "" && (s.Rewind != nil) == rewound
+		})
+		return items
+	}
+	send := func(text string) string {
+		if err := c.SendMessage(ctx, key, text, client.SendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-prompts:
+			return got
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return ""
+		}
+	}
+	send("keep-prefix")
+	wait(2, false)
+	send("discard-suffix")
+	rows := wait(4, false)
+	p := protocol.RewindRequest{TurnID: rows[2].TurnID}
+	call := func(action string) {
+		t.Helper()
+		p.Action = action
+		r, x := c.Rewind(ctx, key, p)
+		if x != nil {
+			t.Fatal(action, x)
+		}
+		p.Token = r.Token
+	}
+	call("preview")
+	call("apply")
+	wait(2, true)
+	call("restore")
+	wait(4, false)
+	call("preview")
+	call("apply")
+	wait(2, true)
+	got := send("replacement")
+	if strings.Contains(got, "discard-suffix") || !strings.Contains(got, "keep-prefix") {
+		t.Fatal("incorrect handoff")
+	}
+	wait(4, false)
+}

@@ -325,7 +325,7 @@ const (
 // Subscribers of the session receive the same events through their subscription.
 func IsLifecycleEvent(kind EventKind) bool {
 	switch kind {
-	case EventTurnAccepted, EventTurnStarted, EventTurnFinished, EventTurnCancelled,
+	case EventHistoryChanged, EventTurnAccepted, EventTurnStarted, EventTurnFinished, EventTurnCancelled,
 		EventTurnFailed, EventTurnInterrupted, EventQuestionRequested, EventQuestionResolved, EventQuestionExpired, EventApprovalRequested, EventApprovalResolved,
 		EventApprovalExpired:
 		return true
@@ -894,6 +894,8 @@ type SessionGetParams struct {
 }
 
 type SessionSnapshot struct {
+	HistorySeq       int64      `json:"history_seq,omitempty"`
+	Rewind           *Rewind    `json:"rewind,omitempty"`
 	Session          Session    `json:"session"`
 	ActiveTurn       *Turn      `json:"active_turn,omitempty"`
 	Turns            []Turn     `json:"turns,omitempty"`

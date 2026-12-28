@@ -811,7 +811,7 @@ func (a *App) cancelTurn() {
 				}
 			}
 			if len(restoredRow.attachments) > 0 {
-				a.refillTurnAttachments(key, restoredRow.turnID, restoredRow.attachments, hadText)
+				a.refillAttachments(key, restoredRow.turnID, restoredRow.attachments, hadText, a.compose.sentAttachmentsFor(key, restoredRow.turnID))
 			}
 		}
 	}

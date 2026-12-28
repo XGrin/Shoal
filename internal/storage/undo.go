@@ -10,7 +10,7 @@ import (
 func (s *Store) TurnTools(session, turn string) ([]protocol.Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query("SELECT seq_order,id,session_id,turn_id,kind,status,payload,created_at,updated_at FROM items WHERE session_id=? AND turn_id=? AND kind=? ORDER BY seq_order", session, turn, protocol.ItemToolCall)
+	rows, err := s.db.Query("SELECT seq_order,id,session_id,turn_id,kind,status,payload,created_at,updated_at FROM visible_items WHERE session_id=? AND turn_id=? AND kind=? ORDER BY seq_order", session, turn, protocol.ItemToolCall)
 	if err != nil {
 		return nil, err
 	}

@@ -139,7 +139,7 @@ VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
 		// Freeze completed text at the fork point. Attachments and provider threads belong to the source.
 		if _, err := tx.Exec(`INSERT INTO items(id,session_id,kind,status,payload,seq_order,created_at,updated_at)
  SELECT lower(hex(randomblob(16))),?,kind,status,json_object('text',json_extract(payload,'$.text')),
- row_number() OVER (ORDER BY seq_order),created_at,updated_at FROM items
+ row_number() OVER (ORDER BY seq_order),created_at,updated_at FROM visible_items
  WHERE session_id=? AND status <> 'streaming' AND kind IN (?,?) AND json_type(payload,'$.text')='text'`,
 			sess.ID, params.ForkFrom, protocol.ItemUserMessage, protocol.ItemAssistantMessage); err != nil {
 			return protocol.Session{}, err
@@ -578,6 +578,12 @@ func (s *Store) ProviderThread(sessionID string, provider protocol.Provider) (na
 // RecordProviderThread binds the adapter's native thread to its provider.
 // Starting fresh resets its checkpoint even if the adapter has not supplied an ID yet.
 func (s *Store) RecordProviderThread(sessionID string, provider protocol.Provider, nativeID string, fresh bool) error {
+	return s.recordThread(sessionID, provider, nativeID, fresh, 0)
+}
+func (s *Store) RecordCutThread(sessionID string, provider protocol.Provider, nativeID string, seen int64) error {
+	return s.recordThread(sessionID, provider, nativeID, true, seen)
+}
+func (s *Store) recordThread(sessionID string, provider protocol.Provider, nativeID string, fresh bool, seen int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -586,11 +592,11 @@ func (s *Store) RecordProviderThread(sessionID string, provider protocol.Provide
 	}
 	defer tx.Rollback()
 	if _, err = tx.Exec(`
-INSERT INTO provider_threads(session_id, provider, native_id) VALUES (?, ?, ?)
+INSERT INTO provider_threads(session_id, provider, native_id,seen_order,seen_delegations) VALUES (?, ?, ?,?,?)
 ON CONFLICT(session_id, provider) DO UPDATE SET native_id = excluded.native_id,
-	seen_order = CASE WHEN ? OR provider_threads.native_id <> excluded.native_id THEN 0 ELSE provider_threads.seen_order END,
-	seen_delegations = CASE WHEN ? OR provider_threads.native_id <> excluded.native_id THEN 0 ELSE provider_threads.seen_delegations END`,
-		sessionID, provider, nativeID, fresh, fresh); err != nil {
+	seen_order = CASE WHEN ? OR provider_threads.native_id <> excluded.native_id THEN excluded.seen_order ELSE provider_threads.seen_order END,
+	seen_delegations = CASE WHEN ? OR provider_threads.native_id <> excluded.native_id THEN excluded.seen_delegations ELSE provider_threads.seen_delegations END`,
+		sessionID, provider, nativeID, seen, seen, fresh, fresh); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`UPDATE sessions SET provider_session_id = ? WHERE id = ? AND provider = ?`,
@@ -612,7 +618,7 @@ SELECT id, kind, CASE WHEN kind = ? THEN json_object(
 	'file_path', substr(json_extract(payload, '$.file_path'), 1, 512))
 	ELSE json_object('text', substr(body,1,CASE WHEN length(body)>4096 THEN 3584 ELSE 4096 END), 'tail', CASE WHEN length(body)>4096 THEN substr(body,-512) END,
 	'attachments', json_extract(payload, '$.attachments')) END
-FROM (SELECT id,kind,payload,seq_order, COALESCE(json_extract(payload, '$.text'), json_extract(payload, '$.delegation_result')) AS body FROM items
+FROM (SELECT id,kind,payload,seq_order, COALESCE(json_extract(payload, '$.text'), json_extract(payload, '$.delegation_result')) AS body FROM visible_items
 WHERE session_id = ? AND (? = '' OR turn_id <> ?)
   AND json_valid(payload) AND status <> 'streaming'
   AND ((kind IN (?, ?, ?) AND seq_order > ?) OR
@@ -647,7 +653,7 @@ func (s *Store) EarlierRequests(sessionID, beforeID string, after int64) ([]prot
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows, err := s.db.Query(`SELECT id,json_object('text',substr(json_extract(payload,'$.text'),1,240),'excerpt',length(json_extract(payload,'$.text'))>240)
- FROM items WHERE session_id=? AND kind=? AND seq_order>? AND seq_order<(SELECT seq_order FROM items WHERE id=?)
+ FROM visible_items WHERE session_id=? AND kind=? AND seq_order>? AND seq_order<(SELECT seq_order FROM visible_items WHERE id=?)
  AND status <> 'streaming' AND json_valid(payload) ORDER BY seq_order DESC LIMIT 4`, sessionID, protocol.ItemUserMessage, after, beforeID)
 	if err != nil {
 		return nil, err

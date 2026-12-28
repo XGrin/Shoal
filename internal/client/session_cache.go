@@ -263,6 +263,10 @@ func (c *EngineClient) LoadEarlierItems(ctx context.Context, key SessionKey) ([]
 		c.mu.Unlock()
 		return nil, false, ErrSessionNotFound
 	}
+	if sc.historySeq != snap.HistorySeq || hc.rpc != rpc {
+		c.mu.Unlock()
+		return nil, false, fmt.Errorf("session history changed")
+	}
 	prepended := make([]*Item, 0, len(snap.Items))
 	out := make([]Item, 0, len(snap.Items))
 	for _, pit := range snap.Items {
@@ -862,6 +866,7 @@ func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
 	if seq >= sc.titleSeq {
 		sc.titleSeq = seq
 	}
+	sess.Rewind = sc.session.Rewind
 	sess.Draft = sc.session.Draft
 	if sess.Plan == nil && sc.session.Plan != nil {
 		sess.Plan = sc.session.Plan.Clone()
@@ -921,7 +926,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 	var failedErr string
 	existing := hc.sessions[snap.Session.ID]
 	if existing != nil {
-		if existing.loaded && existing.oldestOrder > 0 && snap.OldestOrder > existing.oldestOrder {
+		if existing.loaded && existing.historySeq == snap.HistorySeq && existing.oldestOrder > 0 && snap.OldestOrder > existing.oldestOrder {
 			prevItems = existing.items
 			prevOldest = existing.oldestOrder
 			prevHasMore = existing.hasMoreBefore
@@ -939,6 +944,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		hc.sessionOrder = append([]string{snap.Session.ID}, hc.sessionOrder...)
 	}
 	sess.TurnTimings, _ = mergeTurnTimings(sess.TurnTimings, snap.Turns)
+	sess.Rewind = snap.Rewind
 	sess.Plan = snap.Plan.Clone()
 
 	ws := hc.workspaces[sess.WorkspaceID]
@@ -988,11 +994,11 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		}
 	}
 	sc := &sessionCache{
-		session:         sess,
-		items:           items,
-		itemByID:        byID,
-		loaded:          true,
-		lastAppliedSeq:  snap.LastSeq,
+		session:    sess,
+		items:      items,
+		itemByID:   byID,
+		loaded:     true,
+		historySeq: snap.HistorySeq, lastAppliedSeq: snap.LastSeq,
 		titleSeq:        titleSeq,
 		providerSeq:     providerSeq,
 		failedSeq:       failedSeq,

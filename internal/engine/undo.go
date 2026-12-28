@@ -141,18 +141,45 @@ func (e *Engine) undoTurn(ctx context.Context, p protocol.RepositoryRequest, dir
 	if err != nil {
 		return r, err
 	}
-	git := func(args ...string) (string, error) {
-		return panelGitEnv(ctx, dir, hooks, "", []string{"GIT_NO_REPLACE_OBJECTS=1"}, args...)
-	}
 	if ok, _ := isLikelyGitRoot(root); !ok || ss.WorkspaceID != p.WorkspaceID || ss.CWD != "" && ss.CWD != dir || p.TurnID == "" {
 		return r, panelError("invalid undo target")
 	}
 	if ss.ActiveTurnID != "" || ss.WaitingForSubagents {
 		return r, storage.ErrSessionBusy
 	}
-	items, err := e.store.TurnTools(ss.ID, p.TurnID)
+	changes, edits, token, err := e.undoChanges(ctx, ss, p.TurnID, dir, hooks, root)
+	if errors.Is(err, errUndone) {
+		return protocol.RepositoryResult{Undone: true}, nil
+	}
 	if err != nil {
 		return r, err
+	}
+	for _, c := range changes {
+		r.UndoFiles = append(r.UndoFiles, c.UndoFile)
+	}
+	if slices.ContainsFunc(changes, func(c *undoChange) bool { return c.Conflict != "" }) {
+		return r, nil
+	}
+	r.UndoToken = token
+	if p.Action == "turn.undo_preview" {
+		return r, nil
+	}
+	if p.ExpectedHash != r.UndoToken {
+		return r, panelError("preview expired")
+	}
+	return e.applyUndo(ctx, root, changes, r, func(swap func() error) ([]protocol.SessionEvent, error) { return e.store.CommitUndo(ss, edits, swap) })
+}
+
+var errNoEdits = panelError("no edits")
+var errUndone = errors.New("already undone")
+
+func (e *Engine) undoChanges(ctx context.Context, ss protocol.Session, turn, dir, hooks string, root *os.Root) ([]*undoChange, []protocol.Item, string, error) {
+	git := func(args ...string) (string, error) {
+		return panelGitEnv(ctx, dir, hooks, "", []string{"GIT_NO_REPLACE_OBJECTS=1"}, args...)
+	}
+	items, err := e.store.TurnTools(ss.ID, turn)
+	if err != nil {
+		return nil, nil, "", err
 	}
 	var edits []protocol.Item
 	paths := map[string]*undoChange{}
@@ -160,10 +187,10 @@ func (e *Engine) undoTurn(ctx context.Context, p protocol.RepositoryRequest, dir
 	for _, it := range items {
 		var tc protocol.ToolPayload
 		if err = json.Unmarshal(it.Payload, &tc); err != nil {
-			return r, err
+			return nil, nil, "", err
 		}
 		if tc.Undone {
-			return protocol.RepositoryResult{Undone: true}, nil
+			return nil, nil, "", errUndone
 		}
 		class := undoToolClass(tc)
 		if class == toolkind.ClassCommand {
@@ -194,13 +221,13 @@ func (e *Engine) undoTurn(ctx context.Context, p protocol.RepositoryRequest, dir
 		edits = append(edits, it)
 	}
 	if len(edits) == 0 {
-		return r, panelError("no edits")
+		return nil, nil, "", errNoEdits
 	}
 	trees, err := e.turnTrees()
 	if err != nil {
-		return r, err
+		return nil, nil, "", err
 	}
-	t := trees["undo:"+p.TurnID]
+	t := trees["undo:"+turn]
 	var total int
 	if t.Session == ss.ID && t.Dir == dir && objectID.MatchString(t.Tree) && objectID.MatchString(t.After) {
 		raw, x := git("diff-tree", "-r", "--no-commit-id", "--raw", "-z", "--no-renames", "--no-abbrev", t.Tree, t.After)
@@ -266,7 +293,9 @@ func (e *Engine) undoTurn(ctx context.Context, p protocol.RepositoryRequest, dir
 						c.Conflict = "unknown"
 						continue
 					}
-					c.Conflict = c.check(root)
+					if root != nil {
+						c.Conflict = c.check(root)
+					}
 				}
 			}
 		}
@@ -276,29 +305,20 @@ func (e *Engine) undoTurn(ctx context.Context, p protocol.RepositoryRequest, dir
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	blocked := false
+
 	var changes []*undoChange
 	for _, name := range names {
 		c := paths[name]
 		if uncertain && c.Conflict == "" {
 			c.Conflict = "unknown"
 		}
-		if c.Conflict != "" {
-			blocked = true
-		}
+
 		changes = append(changes, c)
-		r.UndoFiles = append(r.UndoFiles, c.UndoFile)
 	}
-	if blocked {
-		return r, nil
-	}
-	r.UndoToken = sha256Hex([]byte(ss.ID + "\x00" + p.TurnID + "\x00" + t.Tree + t.After))
-	if p.Action == "turn.undo_preview" {
-		return r, nil
-	}
-	if p.ExpectedHash != r.UndoToken {
-		return r, panelError("preview expired")
-	}
+	return changes, edits, sha256Hex([]byte(ss.ID + "\x00" + turn + "\x00" + t.Tree + t.After)), nil
+}
+
+func (e *Engine) applyUndo(ctx context.Context, root *os.Root, changes []*undoChange, r protocol.RepositoryResult, commit func(func() error) ([]protocol.SessionEvent, error)) (out protocol.RepositoryResult, err error) {
 	if err = ctx.Err(); err != nil {
 		return r, err
 	}
@@ -342,7 +362,7 @@ func (e *Engine) undoTurn(ctx context.Context, p protocol.RepositoryRequest, dir
 			return r, x
 		}
 	}
-	events, err := e.store.CommitUndo(ss, edits, func() error {
+	events, err := commit(func() error {
 		for _, c := range changes {
 			if why := c.check(root); why != "" {
 				return fmt.Errorf("undo conflict: %s", why)
