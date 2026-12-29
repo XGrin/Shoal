@@ -184,6 +184,10 @@ type App struct {
 	pendingThinkRow           *transcriptRow
 	runwayRow                 *transcriptRow
 	turnObservedAt            *myui.Signal[time.Time]
+	lastTurnActivityAt        *myui.Signal[time.Time]
+	modelSilent               *myui.Signal[bool]
+	modelSilentCancel         func()
+	modelSilentThreshold      time.Duration
 	hasMoreItems              *myui.Signal[bool]
 	loadingEarlier            *myui.Signal[bool]
 	loadingEarlierGen         uint64
@@ -429,6 +433,9 @@ func newConversationState(c client.Client, opts Options) *App {
 		pendingThinkRow:           &transcriptRow{id: "__thinking_pending__"},
 		runwayRow:                 &transcriptRow{id: "__send_runway__"},
 		turnObservedAt:            myui.NewSignal(time.Time{}),
+		lastTurnActivityAt:        myui.NewSignal(time.Time{}),
+		modelSilent:               myui.NewSignal(false),
+		modelSilentThreshold:      defaultModelSilentThreshold,
 		hasMoreItems:              myui.NewSignal(false),
 		loadingEarlier:            myui.NewSignal(false),
 		diffs:                     myui.NewSignalFunc[[]*diffEntry](nil, nil),
@@ -661,6 +668,21 @@ func turnTimingEqual(a, b client.TurnTiming) bool {
 	return a.State == b.State && a.CreatedAt.Equal(b.CreatedAt) && a.CompletedAt.Equal(b.CompletedAt)
 }
 
+func modelRetryEqual(a, b *protocol.ModelRetryStatus) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.SessionID == b.SessionID &&
+		a.TurnID == b.TurnID &&
+		a.Active == b.Active &&
+		a.Attempt == b.Attempt &&
+		a.MaxAttempts == b.MaxAttempts &&
+		a.NextRetryAt.Equal(b.NextRetryAt) &&
+		a.StartedAt.Equal(b.StartedAt) &&
+		a.LastError == b.LastError &&
+		a.Revision == b.Revision
+}
+
 func sessionEqual(a, b client.Session) bool {
 	return a.ID == b.ID &&
 		a.HostID == b.HostID &&
@@ -677,6 +699,8 @@ func sessionEqual(a, b client.Session) bool {
 		a.ReasoningEffort == b.ReasoningEffort &&
 		a.State == b.State &&
 		a.ActiveTurnID == b.ActiveTurnID &&
+		a.Compacting == b.Compacting &&
+		modelRetryEqual(a.ModelRetry, b.ModelRetry) &&
 		a.ElapsedLabel == b.ElapsedLabel &&
 		a.CreatedAt.Equal(b.CreatedAt) &&
 		a.UpdatedAt.Equal(b.UpdatedAt) &&

@@ -108,6 +108,11 @@ type Engine struct {
 	setupMu        sync.Mutex
 	worktreeSetups map[string]*worktreeSetupEntry
 
+	retryMu      sync.Mutex
+	retryRev     atomic.Uint64
+	modelRetries map[string]*protocol.ModelRetryStatus
+	compacting   map[string]bool
+
 	installMu sync.Mutex // serializes host-wide global package installs
 
 	termMu              sync.Mutex
@@ -295,7 +300,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney},
+		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents},
 	}
 }
 

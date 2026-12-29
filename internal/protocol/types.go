@@ -327,7 +327,7 @@ func IsLifecycleEvent(kind EventKind) bool {
 	switch kind {
 	case EventHistoryChanged, EventTurnAccepted, EventTurnStarted, EventTurnFinished, EventTurnCancelled,
 		EventTurnFailed, EventTurnInterrupted, EventQuestionRequested, EventQuestionResolved, EventQuestionExpired, EventApprovalRequested, EventApprovalResolved,
-		EventApprovalExpired:
+		EventApprovalExpired, EventCompactionUpdated:
 		return true
 	}
 	return false
@@ -641,28 +641,30 @@ func (p *Plan) ActiveStep() (PlanStep, bool) {
 // model, permission mode and reasoning effort (the level last picked for Model; an empty
 // value means the model's default).
 type Session struct {
-	GitHub              []string       `json:"github,omitempty"`
-	Usage               ContextUsage   `json:"context_usage,omitzero"`
-	ID                  string         `json:"id"`
-	WorkspaceID         string         `json:"workspace_id"`
-	CWD                 string         `json:"cwd,omitempty"`
-	Branch              string         `json:"branch,omitempty"`
-	ParentSessionID     string         `json:"parent_session_id,omitempty"`
-	SideParentSessionID string         `json:"side_parent_session_id,omitempty"`
-	Provider            Provider       `json:"provider"`
-	ProviderSessionID   string         `json:"provider_session_id,omitempty"`
-	Model               string         `json:"model,omitempty"`
-	PermissionMode      PermissionMode `json:"permission_mode"`
-	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
-	Title               string         `json:"title"`
-	Status              SessionStatus  `json:"status"`
-	ActiveTurnID        string         `json:"active_turn_id,omitempty"`
-	ActiveTurnState     TurnState      `json:"active_turn_state,omitempty"`
-	WaitingForSubagents bool           `json:"waiting_for_subagents,omitempty"`
-	WorktreeSetup       *WorktreeSetup `json:"worktree_setup,omitempty"`
-	LastSeq             int64          `json:"last_seq"`
-	CreatedAt           time.Time      `json:"created_at"`
-	UpdatedAt           time.Time      `json:"updated_at"`
+	GitHub              []string          `json:"github,omitempty"`
+	Usage               ContextUsage      `json:"context_usage,omitzero"`
+	ID                  string            `json:"id"`
+	WorkspaceID         string            `json:"workspace_id"`
+	CWD                 string            `json:"cwd,omitempty"`
+	Branch              string            `json:"branch,omitempty"`
+	ParentSessionID     string            `json:"parent_session_id,omitempty"`
+	SideParentSessionID string            `json:"side_parent_session_id,omitempty"`
+	Provider            Provider          `json:"provider"`
+	ProviderSessionID   string            `json:"provider_session_id,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	PermissionMode      PermissionMode    `json:"permission_mode"`
+	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	Title               string            `json:"title"`
+	Status              SessionStatus     `json:"status"`
+	ActiveTurnID        string            `json:"active_turn_id,omitempty"`
+	ActiveTurnState     TurnState         `json:"active_turn_state,omitempty"`
+	WaitingForSubagents bool              `json:"waiting_for_subagents,omitempty"`
+	Compacting          bool              `json:"compacting,omitempty"`
+	ModelRetry          *ModelRetryStatus `json:"model_retry,omitempty"`
+	WorktreeSetup       *WorktreeSetup    `json:"worktree_setup,omitempty"`
+	LastSeq             int64             `json:"last_seq"`
+	CreatedAt           time.Time         `json:"created_at"`
+	UpdatedAt           time.Time         `json:"updated_at"`
 }
 
 // Turn records a single user-submitted execution lifecycle within a Session.

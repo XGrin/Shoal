@@ -1053,9 +1053,14 @@ func (a *App) setActiveSession(sess client.Session) {
 	if prev.Key() == sess.Key() && prev.Provider == sess.Provider && prev.Model != sess.Model && a.provider.Peek() == string(prev.Provider) && (a.model.Peek() == a.sessionModel(prev) || a.model.Peek() == "") {
 		a.model.Set(a.sessionModel(sess))
 	}
-	if sess.ActiveTurnID != "" && (sess.ActiveTurnID != prev.ActiveTurnID || sess.Key() != prev.Key()) {
+	newTurnOrSession := sess.ActiveTurnID != "" && (sess.ActiveTurnID != prev.ActiveTurnID || sess.Key() != prev.Key())
+	if newTurnOrSession {
 		// The local monotonic clock also works for an Engine on a different host.
-		a.turnObservedAt.Set(time.Now())
+		now := time.Now()
+		a.turnObservedAt.Set(now)
+		if a.lastTurnActivityAt != nil {
+			a.lastTurnActivityAt.Set(now)
+		}
 	}
 	if prev.Key() != sess.Key() {
 		a.clearFoldTail()
@@ -1084,6 +1089,12 @@ func (a *App) setActiveSession(sess client.Session) {
 		}
 	}
 	a.activeSess.Set(sess)
+	switch {
+	case sess.State != client.SessionRunning || sess.ActiveTurnID == "":
+		a.clearModelSilence()
+	case newTurnOrSession || prev.State != client.SessionRunning:
+		a.noteTurnActivity()
+	}
 	if prev.Key() == sess.Key() && prev.ActiveTurnID != "" && sess.ActiveTurnID == "" {
 		a.applyPendingPermission(sess.Key(), sess, true)
 	}
@@ -1401,6 +1412,12 @@ func (a *App) applyEvent(ev client.Event) {
 		a.applyRowExpandPrefs(r)
 		a.rowByID[r.id] = r
 		a.appendTranscriptRow(r)
+		if r.kind == client.ItemGitEvent {
+			a.refreshPanelGitForSession(cur)
+		}
+		if a.activeSess.Peek().State == client.SessionRunning && (r.kind == client.ItemAssistantMessage || r.kind == client.ItemThinking || r.kind == client.ItemToolCall || r.kind == client.ItemCompaction) {
+			a.noteTurnActivity()
+		}
 		if isFindableRow(r) {
 			a.onFindRowsChanged()
 		}
@@ -1427,6 +1444,9 @@ func (a *App) applyEvent(ev client.Event) {
 		}
 		if r, ok := a.rowByID[ev.ItemID]; ok {
 			r.text.Set(ev.Item.Markdown)
+			if a.activeSess.Peek().State == client.SessionRunning {
+				a.noteTurnActivity()
+			}
 			if isFindableRow(r) {
 				a.onFindRowsChanged()
 			}
@@ -1459,8 +1479,26 @@ func (a *App) applyEvent(ev client.Event) {
 			if ev.Item.Notice != nil && r.notice != nil {
 				r.notice.Set(*ev.Item.Notice)
 			}
+			if ev.Item.Compaction != nil {
+				if r.compaction == nil {
+					r.compaction = myui.NewSignal(*ev.Item.Compaction.Clone())
+					r.compactionExpanded = myui.NewSignal(false)
+				} else {
+					r.compaction.Set(*ev.Item.Compaction.Clone())
+				}
+			}
+			if ev.Item.GitEvent != nil {
+				if r.gitEvent == nil {
+					r.gitEvent = myui.NewSignal(*ev.Item.GitEvent.Clone())
+				} else {
+					r.gitEvent.Set(*ev.Item.GitEvent.Clone())
+				}
+			}
 			a.applyToolCompletion(r, ev.Item.Tool)
 			a.applyRowExpandPrefs(r)
+			if a.activeSess.Peek().State == client.SessionRunning {
+				a.noteTurnActivity()
+			}
 		}
 
 	case client.EventApprovalUpdate:

@@ -42,6 +42,8 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 	}
 	return Session{
 		Usage:               ps.Usage,
+		Compacting:          ps.Compacting,
+		ModelRetry:          ps.ModelRetry.Clone(),
 		WorktreeSetup:       ps.WorktreeSetup.Clone(),
 		ID:                  ps.ID,
 		HostID:              hostID,
@@ -155,6 +157,19 @@ func convertProtocolItem(pit protocol.Item, host Host, ws Workspace) Item {
 				Interrupted:     np.Interrupted,
 				Dismissed:       np.Dismissed,
 			}
+		}
+	case protocol.ItemCompaction:
+		var cp protocol.CompactionPayload
+		if json.Unmarshal(pit.Payload, &cp) == nil {
+			if cp.Status == "" {
+				cp.Status = protocol.CompactionStatus(pit.Status)
+			}
+			it.Compaction = cp.Clone()
+		}
+	case protocol.ItemGitEvent:
+		var gp protocol.GitEventPayload
+		if json.Unmarshal(pit.Payload, &gp) == nil {
+			it.GitEvent = gp.Clone()
 		}
 	}
 	return it

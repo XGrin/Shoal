@@ -92,6 +92,8 @@ func (e *Engine) fillBranches(sessions []protocol.Session) {
 	read := map[string]string{}
 	for i := range sessions {
 		sessions[i].WorktreeSetup = e.sessionWorktreeSetup(sessions[i].ID)
+		sessions[i].ModelRetry = e.sessionModelRetry(sessions[i].ID)
+		sessions[i].Compacting = e.sessionCompacting(sessions[i].ID)
 		dir := sessions[i].CWD
 		if dir == "" {
 			root, known := roots[sessions[i].WorkspaceID]
