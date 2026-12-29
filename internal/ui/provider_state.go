@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -17,11 +18,15 @@ type providerConfigUI struct {
 	providerEnableSigs  map[client.Provider]*myui.Signal[bool]
 	modelEnableSigs     map[string]*myui.Signal[bool]
 	installingProvider  *myui.Signal[string]
+	installFailedErr    *myui.Signal[map[client.Provider]string]
 	refreshingProviders *myui.Signal[bool]
 	configProviderID    *myui.Signal[string]
 	configBinPath       *myui.Signal[string]
 	configBinSaving     *myui.Signal[bool]
 	configNewModel      *myui.Signal[string]
+	loginGuideOpen      *myui.Signal[bool]
+	loginGuideTarget    *myui.Signal[loginGuideTarget]
+	loginGuideStatus    *myui.Signal[string]
 }
 
 func newProviderConfigUI() providerConfigUI {
@@ -30,17 +35,23 @@ func newProviderConfigUI() providerConfigUI {
 		providerEnableSigs:  make(map[client.Provider]*myui.Signal[bool]),
 		modelEnableSigs:     make(map[string]*myui.Signal[bool]),
 		installingProvider:  myui.NewSignal(""),
+		installFailedErr:    myui.NewSignalFunc(map[client.Provider]string{}, nil),
 		refreshingProviders: myui.NewSignal(false),
 		configProviderID:    myui.NewSignal(""),
 		configBinPath:       myui.NewSignal(""),
 		configBinSaving:     myui.NewSignal(false),
 		configNewModel:      myui.NewSignal(""),
+		loginGuideOpen:      myui.NewSignal(false),
+		loginGuideTarget:    myui.NewSignal(loginGuideTarget{}),
+		loginGuideStatus:    myui.NewSignal(""),
 	}
 }
 
 type agentGroup struct {
-	spec   providerSpec
-	models []client.ModelInfo
+	spec      providerSpec
+	cap       client.ProviderCapability
+	models    []client.ModelInfo
+	needsAuth bool
 }
 
 func collectAgentGroups(h client.Host, prefs client.AgentPrefs) []agentGroup {
@@ -53,9 +64,13 @@ func collectAgentGroups(h client.Host, prefs client.AgentPrefs) []agentGroup {
 		if !cap.Available {
 			continue
 		}
+		if providerNeedsAuth(cap) {
+			groups = append(groups, agentGroup{spec: spec, cap: cap, needsAuth: true})
+			continue
+		}
 		enabled := prefs.EnabledModels(cap)
 		if len(enabled) > 0 {
-			groups = append(groups, agentGroup{spec: spec, models: enabled})
+			groups = append(groups, agentGroup{spec: spec, cap: cap, models: enabled})
 		}
 	}
 	return groups
@@ -64,9 +79,13 @@ func collectAgentGroups(h client.Host, prefs client.AgentPrefs) []agentGroup {
 // providerReady reports whether cap is an enabled, available provider that can run on its host.
 // An empty model catalog (e.g., when model/list probing failed) does not mean the agent is
 // unavailable, so a provider with no known models still counts as ready, matching the selection
-// rule shared with syncDefaultProviderForHost.
+// rule shared with syncDefaultProviderForHost. Explicit unauthenticated/unconfigured/expired
+// states block readiness, while unknown remains non-blocking.
 func providerReady(cap client.ProviderCapability, prefs client.AgentPrefs) bool {
 	if !cap.Available || !prefs.IsProviderEnabled(cap.Provider) {
+		return false
+	}
+	if cap.AuthState.NeedsAuth() {
 		return false
 	}
 	return len(prefs.EnabledModels(cap)) > 0 || len(prefs.ModelsFor(cap)) == 0
@@ -444,6 +463,7 @@ func (a *App) installProviderNow(p client.Provider) {
 		a.notifyToast(a.strPeek().InstallCommand, "info")
 		return
 	}
+	a.setInstallFailed(p, "")
 	a.installingProvider.Set(string(p))
 	a.runAsync(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -453,9 +473,12 @@ func (a *App) installProviderNow(p client.Provider) {
 			a.installingProvider.Set("")
 			if err != nil {
 				slog.Warn("install provider failed", "host", h.ID, "provider", p, "error", err)
-				a.notifyToast(formatClientErr(a.strPeek(), err), "error")
+				formatted := formatClientErr(a.strPeek(), err)
+				a.setInstallFailed(p, formatted)
+				a.notifyToast(formatted, "error")
 				return
 			}
+			a.setInstallFailed(p, "")
 			if a.settingsTargetHostPeek().ID == h.ID && a.configProviderID.Peek() == string(p) {
 				a.configBinPath.Set(cap.BinaryPath)
 			}
@@ -468,24 +491,179 @@ func (a *App) installProviderNow(p client.Provider) {
 	})
 }
 
-func (a *App) refreshProvidersNow(hostID string) {
-	if hostID == "" || a.refreshingProviders.Peek() {
+func (a *App) setInstallFailed(p client.Provider, msg string) {
+	shell := a.shellApp()
+	cur := shell.installFailedErr.Peek()
+	next := make(map[client.Provider]string, len(cur)+1)
+	for k, v := range cur {
+		next[k] = v
+	}
+	if msg == "" {
+		delete(next, p)
+	} else {
+		next[p] = msg
+	}
+	shell.installFailedErr.Set(next)
+}
+
+func (a *App) openLoginGuide(hostID string, p client.Provider, expired bool) {
+	shell := a.shellApp()
+	if hostID == "" {
+		hostID = a.chatTargetHostPeek().ID
+	}
+	shell.loginGuideStatus.Set("")
+	shell.loginGuideTarget.Set(loginGuideTarget{hostID: hostID, provider: p, expired: expired})
+	shell.loginGuideOpen.Set(true)
+}
+
+func (a *App) closeLoginGuide() {
+	shell := a.shellApp()
+	shell.loginGuideOpen.Set(false)
+	shell.loginGuideTarget.Set(loginGuideTarget{})
+	shell.loginGuideStatus.Set("")
+}
+
+func (a *App) loginTerminalPanel(h client.Host) *workspacePanel {
+	if !terminalAvailable() || h.ID == "" {
+		return nil
+	}
+	shell := a.shellApp()
+	if p := a.commandPanel(); p != nil && p.host == h.ID && p.canOpenTerminal() {
+		return p
+	}
+	tgt := myui.Untrack(shell.currentPanelTarget)
+	if tgt.host == h.ID {
+		p := &workspacePanel{App: shell, panelTarget: tgt, state: shell.panelSessionFor(tgt.scopeKey())}
+		if p.canOpenTerminal() {
+			return p
+		}
+	}
+	return nil
+}
+
+func (a *App) canOpenLoginTerminal(h client.Host) bool {
+	return a.loginTerminalPanel(h) != nil
+}
+
+func (a *App) openLoginInTerminal(hostID, cmd string) {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
 		return
 	}
-	pm, ok := a.client.(client.ProviderManager)
+	shell := a.shellApp()
+	h := hostByID(shell.hosts.Peek(), hostID)
+	p := a.loginTerminalPanel(h)
+	if p == nil {
+		shell.notifyToast(shell.strPeek().ErrTerminalUnavailable, "error")
+		return
+	}
+	a.closeLoginGuide()
+	if shell.settingsOpen.Peek() {
+		shell.leaveSettings()
+	}
+	p.runInTerminal(cmd)
+}
+
+func (a *App) recheckProviderAuth(hostID string, p client.Provider) {
+	shell := a.shellApp()
+	if hostID == "" || shell.refreshingProviders.Peek() {
+		return
+	}
+	pm, ok := shell.client.(client.ProviderManager)
 	if !ok {
-		a.reconnectHost(hostID)
+		shell.reconnectHost(hostID)
+		cap := shell.hostByIDPeek(hostID).Capability(p)
+		if cap.Available && !providerNeedsAuth(cap) {
+			shell.closeLoginGuide()
+			shell.notifyToast(fmt.Sprintf(authDialogReadyToastFmt[shell.lang.Peek()], providerDisplayName(p)), "success")
+		} else {
+			shell.loginGuideStatus.Set(authDialogStillUnauth[shell.lang.Peek()])
+		}
 		return
 	}
-	a.refreshingProviders.Set(true)
-	a.runAsync(func() func() {
+	shell.loginGuideStatus.Set("")
+	shell.refreshingProviders.Set(true)
+	shell.runAsync(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		caps, err := pm.RefreshProviders(ctx, hostID)
+		return func() {
+			shell.refreshingProviders.Set(false)
+			if err != nil {
+				shell.notifyToast(formatClientErr(shell.strPeek(), err), "error")
+				return
+			}
+			var found client.ProviderCapability
+			for _, c := range caps {
+				if c.Provider == p {
+					found = c
+					break
+				}
+			}
+			if found.Provider == "" {
+				found = shell.hostByIDPeek(hostID).Capability(p)
+			}
+			if found.Available && !providerNeedsAuth(found) {
+				shell.closeLoginGuide()
+				shell.syncDefaultProviderForHost(shell.hostByIDPeek(hostID))
+				shell.notifyToast(fmt.Sprintf(authDialogReadyToastFmt[shell.lang.Peek()], providerDisplayName(p)), "success")
+				return
+			}
+			shell.loginGuideStatus.Set(authDialogStillUnauth[shell.lang.Peek()])
+		}
+	})
+}
+
+func (a *App) retryAuthFailedTurn(turnID string) {
+	key := a.activeKey.Peek()
+	if key.SessionID == "" || a.chatTargetHostPeek().ConnState != client.ConnConnected {
+		return
+	}
+	st := a.activeSess.Peek().State
+	if st == client.SessionRunning || st == client.SessionWaitingApproval || a.compose.isSending(key) {
+		return
+	}
+	var promptText string
+	rows := a.rows.Peek()
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if r.kind == client.ItemUserMessage && (turnID == "" || r.turnID == turnID) {
+			promptText = strings.TrimSpace(r.text.Peek())
+			if promptText != "" {
+				break
+			}
+		}
+	}
+	if promptText == "" {
+		promptText = a.strPeek().ContinuePrompt
+	}
+	opts := a.composerSendOptions(key.HostID)
+	a.dispatchMessage(key, promptText, "", opts, func(err error) {
+		if err != nil {
+			a.setClientErr(err)
+		}
+	})
+}
+
+func (a *App) refreshProvidersNow(hostID string) {
+	shell := a.shellApp()
+	if hostID == "" || shell.refreshingProviders.Peek() {
+		return
+	}
+	pm, ok := shell.client.(client.ProviderManager)
+	if !ok {
+		shell.reconnectHost(hostID)
+		return
+	}
+	shell.refreshingProviders.Set(true)
+	shell.runAsync(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_, err := pm.RefreshProviders(ctx, hostID)
 		return func() {
-			a.refreshingProviders.Set(false)
+			shell.refreshingProviders.Set(false)
 			if err != nil {
-				a.reconnectHost(hostID)
+				shell.reconnectHost(hostID)
 			}
 		}
 	})

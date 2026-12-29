@@ -289,6 +289,7 @@ func (a *App) View() {
 	})
 
 	a.hostDialogs()
+	a.agentLoginGuideOverlay()
 	a.projectIconDialog()
 
 	pickerSheet(a.mobileInspector, "Workspace inspector", sheetInspector, a.lang.Peek(), func(myui.Element) {

@@ -78,6 +78,11 @@ type MockOptions struct {
 	// (#182), model wait/retry backoff (#183), and durable Git milestone rows (#184)
 	// without altering the default mock dataset.
 	IncludeMilestoneFixtures bool
+	// IncludeAuthFixtures configures mock providers with mixed auth/update states
+	// (Codex ready + update available, Claude Code unauthenticated, Pi unconfigured)
+	// and an auth-expired session so -mock verification can inspect all #190 states
+	// without altering the default mock dataset.
+	IncludeAuthFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -1372,13 +1377,23 @@ func buildMockReply(host Host, s *Session, prompt string) string {
 func (m *MockClient) seed() {
 	now := time.Now()
 
+	codexSpec := protocol.ProviderDefaults(ProviderCodex)
+	claudeSpec := protocol.ProviderDefaults(ProviderClaude)
+	piSpec := protocol.ProviderDefaults(ProviderPi)
+
 	defaultProviders := []ProviderCapability{
 		{
-			Provider:  ProviderCodex,
-			Available: true,
-
-			PermissionModes: []PermissionMode{PermReadOnly, PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess},
-			ReasoningEffort: true,
+			Provider:           ProviderCodex,
+			Available:          true,
+			Version:            codexSpec.RecommendedVersion,
+			AuthState:          protocol.AuthAuthenticated,
+			AuthLabel:          "ChatGPT",
+			LoginCommand:       codexSpec.LoginCommand,
+			LogoutCommand:      codexSpec.LogoutCommand,
+			DeviceLoginCommand: codexSpec.DeviceLoginCommand,
+			RecommendedVersion: codexSpec.RecommendedVersion,
+			PermissionModes:    []PermissionMode{PermReadOnly, PermAsk, PermWorkspaceWrite, PermAuto, PermFullAccess},
+			ReasoningEffort:    true,
 			ModelCatalog: []ModelInfo{
 				{ID: "gpt-5.4", DisplayName: "gpt-5.4", IsDefault: true, SupportedReasoningEffort: []string{"low", "medium", "high", "max"}, DefaultReasoningEffort: "high"},
 				{ID: "gpt-5.4-mini", DisplayName: "gpt-5.4-mini", SupportedReasoningEffort: []string{"low", "medium", "high", "max"}, DefaultReasoningEffort: "medium"},
@@ -1386,19 +1401,27 @@ func (m *MockClient) seed() {
 			Detail: "codex app-server",
 		},
 		{
-			Provider:        ProviderClaude,
-			Available:       true,
-			PermissionModes: []PermissionMode{PermAsk},
-			ModelCatalog:    protocol.ClaudeModels(),
-			Detail:          "claude-agent-acp",
+			Provider:           ProviderClaude,
+			Available:          true,
+			Version:            claudeSpec.RecommendedVersion,
+			AuthState:          protocol.AuthAuthenticated,
+			AuthLabel:          "Claude",
+			LoginCommand:       claudeSpec.LoginCommand,
+			LogoutCommand:      claudeSpec.LogoutCommand,
+			RecommendedVersion: claudeSpec.RecommendedVersion,
+			PermissionModes:    []PermissionMode{PermAsk},
+			ModelCatalog:       protocol.ClaudeModels(),
+			Detail:             "claude-agent-acp",
 		},
 		{
-			Provider:  ProviderPi,
-			Available: true,
-			Version:   "v1.9.1",
-
-			PermissionModes: []PermissionMode{PermReadOnly, PermAsk, PermWorkspaceWrite, PermFullAccess},
-			ReasoningEffort: true,
+			Provider:           ProviderPi,
+			Available:          true,
+			Version:            piSpec.RecommendedVersion,
+			AuthState:          protocol.AuthAuthenticated,
+			LoginCommand:       piSpec.LoginCommand,
+			RecommendedVersion: piSpec.RecommendedVersion,
+			PermissionModes:    []PermissionMode{PermReadOnly, PermAsk, PermWorkspaceWrite, PermFullAccess},
+			ReasoningEffort:    true,
 			ModelCatalog: []ModelInfo{
 				{ID: "magpie/nas/zhipu/glm-5.4", DisplayName: "GLM-5.4", Provider: "magpie", IsDefault: true, SupportedReasoningEffort: []string{"low", "high", "max"}, DefaultReasoningEffort: "high"},
 			},
@@ -1409,6 +1432,29 @@ func (m *MockClient) seed() {
 	for i := range defaultProviders {
 		defaultProviders[i].UserQuestions = true
 	}
+	localProviders := cloneProviders(defaultProviders)
+	remoteProviders := cloneProviders(defaultProviders)
+	if m.opts.IncludeAuthFixtures {
+		localProviders[0].Version = "v0.174.0"
+		localProviders[0].UpdateAvailable = true
+		localProviders[0].AuthState = protocol.AuthAuthenticated
+		localProviders[0].AuthLabel = "ChatGPT"
+
+		localProviders[1].AuthState = protocol.AuthUnauthenticated
+		localProviders[1].AuthLabel = ""
+
+		localProviders[2].AuthState = protocol.AuthUnconfigured
+		localProviders[2].AuthLabel = ""
+		localProviders[2].ModelCatalog = nil
+
+		remoteProviders[0].AuthState = protocol.AuthUnauthenticated
+		remoteProviders[0].AuthLabel = ""
+		remoteProviders[1].AuthState = protocol.AuthAuthenticated
+		remoteProviders[1].AuthLabel = "Claude"
+		remoteProviders[2].AuthState = protocol.AuthUnconfigured
+		remoteProviders[2].AuthLabel = ""
+		remoteProviders[2].ModelCatalog = nil
+	}
 	m.hosts = []Host{
 		{
 			ID:            "local-mac",
@@ -1418,10 +1464,10 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
-			Providers:     defaultProviders,
+			Providers:     localProviders,
 		},
 		{
 			ID:            "nas-linux",
@@ -1431,10 +1477,10 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
-			Providers:     defaultProviders,
+			Providers:     remoteProviders,
 		},
 	}
 
@@ -2320,6 +2366,51 @@ func (m *MockClient) seed() {
 						Status:       protocol.CompactionRunning,
 					},
 					CreatedAt: now.Add(-8 * time.Second),
+				},
+			},
+			nil,
+		)
+	}
+
+	if m.opts.IncludeAuthFixtures {
+		addSess(
+			&Session{
+				ID:                "sess-auth-expired",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "main",
+				Title:             "修复 OAuth 回调竞态",
+				Provider:          ProviderCodex,
+				ProviderSessionID: "thread_auth_expired",
+				Model:             "gpt-5.4",
+				PermissionMode:    PermWorkspaceWrite,
+				State:             SessionError,
+				ErrorMessage:      "401 Unauthorized: token expired",
+				ElapsedLabel:      "2m",
+				CreatedAt:         now.Add(-2 * time.Minute),
+				UpdatedAt:         now.Add(-2 * time.Minute),
+			},
+			[]*Item{
+				{
+					ID:        "it-auth-1",
+					SessionID: "sess-auth-expired",
+					TurnID:    "t-auth-1",
+					Kind:      ItemUserMessage,
+					Markdown:  "请检查 `src/auth/oauth_callback.ts` 中的状态校验逻辑，并发回调时似乎会触发两次 token exchange。",
+					CreatedAt: now.Add(-2*time.Minute - 10*time.Second),
+				},
+				{
+					ID:        "it-auth-2",
+					SessionID: "sess-auth-expired",
+					TurnID:    "t-auth-1",
+					Kind:      ItemStatusNotice,
+					Notice: &StatusNotice{
+						Provider: ProviderCodex,
+						Title:    "Turn failed",
+						Detail:   "401 Unauthorized: token expired",
+						IsError:  true,
+					},
+					CreatedAt: now.Add(-2 * time.Minute),
 				},
 			},
 			nil,

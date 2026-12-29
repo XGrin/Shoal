@@ -214,6 +214,7 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 			IncludeWorktreeSetupFixtures: os.Getenv("SHOAL_MOCK_WORKTREE_SETUP") == "1",
 			IncludePlanFixtures:          os.Getenv("SHOAL_MOCK_PLAN") == "1",
 			IncludeMilestoneFixtures:     os.Getenv("SHOAL_MOCK_MILESTONES") == "1",
+			IncludeAuthFixtures:          os.Getenv("SHOAL_MOCK_AUTH") == "1",
 		}
 		if os.Getenv("SHOAL_MOCK_GIT_PR") == "1" {
 			return client.NewMockGitPRClient(mockOpts), nil

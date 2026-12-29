@@ -298,6 +298,7 @@ type Adapter struct {
 	mu              sync.RWMutex
 	cfg             Config
 	catalog         harness.ModelCatalogCache
+	auth            harness.AuthStatusCache
 	commandMu       sync.Mutex
 	commandCache    map[piCommandCacheKey]piCommandCacheEntry
 	commandInflight map[piCommandCacheKey]*piCommandCall
@@ -326,9 +327,18 @@ func (a *Adapter) SetBinaryOverride(path string) {
 
 func (a *Adapter) InvalidateCache() {
 	a.catalog.Invalidate()
+	a.auth.Invalidate()
 	a.commandMu.Lock()
 	a.commandCache = nil
 	a.commandMu.Unlock()
+}
+
+func (a *Adapter) UpdateAuthState(state protocol.AuthState, label string) {
+	a.auth.SetOverride(state, label)
+}
+
+func (a *Adapter) ClearExpiredAuth() {
+	a.auth.ClearExpiredOverride()
 }
 
 func (a *Adapter) resolveBin() string {
@@ -346,14 +356,20 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 	if binPath == "" {
 		binPath = override
 	}
+	spec := protocol.ProviderDefaults(protocol.ProviderPi)
 	caps := protocol.Capabilities{
-		Provider:      protocol.ProviderPi,
-		Available:     bin != "",
-		BinaryPath:    binPath,
-		Resume:        true,
-		Cancel:        true,
-		UserQuestions: true,
-		Approvals:     true,
+		Provider:           protocol.ProviderPi,
+		Available:          bin != "",
+		BinaryPath:         binPath,
+		AuthState:          protocol.AuthUnknown,
+		LoginCommand:       spec.LoginCommand,
+		LogoutCommand:      spec.LogoutCommand,
+		DeviceLoginCommand: spec.DeviceLoginCommand,
+		RecommendedVersion: spec.RecommendedVersion,
+		Resume:             true,
+		Cancel:             true,
+		UserQuestions:      true,
+		Approvals:          true,
 		PermissionModes: []protocol.PermissionMode{
 			protocol.PermReadOnly,
 			protocol.PermAsk,
@@ -374,6 +390,7 @@ func (a *Adapter) Capabilities() protocol.Capabilities {
 	bin := a.resolveBin()
 	caps := a.StaticCapabilities()
 	caps.Version = harness.ProbeBinaryVersion(bin)
+	caps.UpdateAvailable = protocol.IsUpdateAvailable(caps.Version, caps.RecommendedVersion)
 	if bin == "" {
 		return caps
 	}
@@ -381,9 +398,21 @@ func (a *Adapter) Capabilities() protocol.Capabilities {
 	hasCustomArgs := len(a.cfg.Args) > 0
 	a.mu.RUnlock()
 	if !hasCustomArgs {
-		caps.ModelCatalog = a.catalog.Load(bin, func(ctx context.Context, bin string) ([]protocol.ModelInfo, error) {
+		catalog, probedOK := a.catalog.LoadWithStatus(bin, func(ctx context.Context, bin string) ([]protocol.ModelInfo, error) {
 			return probePiModels(ctx, bin, nil, nil)
 		})
+		caps.ModelCatalog = catalog
+		if probedOK {
+			if len(catalog) > 0 {
+				caps.AuthState = protocol.AuthAuthenticated
+			} else {
+				caps.AuthState = protocol.AuthUnconfigured
+			}
+		}
+	}
+	if ov, ok := a.auth.Override(); ok {
+		caps.AuthState = ov.State
+		caps.AuthLabel = ov.Label
 	}
 	return caps
 }

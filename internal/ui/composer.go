@@ -544,8 +544,12 @@ func (a *App) composerAgentReadinessNotice(mode layoutMode) {
 }
 
 func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, centeredMaxWidth bool) {
+	lang := a.lang.Get()
+	needingAuth := hostProvidersNeedingAuth(h, a.agentsForHost(h.ID))
 	msg := cp.NoReadyAgent
-	if name := strings.TrimSpace(h.Name); name != "" {
+	if len(needingAuth) > 0 {
+		msg = sidebarAuthReminderLabel(needingAuth, lang)
+	} else if name := strings.TrimSpace(h.Name); name != "" {
 		msg = fmt.Sprintf(cp.NoReadyAgentOnHostFmt, name)
 	}
 	barStyle := s.Of(
@@ -560,14 +564,30 @@ func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, c
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0), s.Grow(1),
 		).Children(func() {
-			glyph(icInfo, 14, colTextTertiary)
+			if len(needingAuth) > 0 {
+				statusDot(s.Palette.Warning, 6)
+			} else {
+				glyph(icInfo, 14, colTextTertiary)
+			}
 			liveStatus(myui.Text(msg)).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(2))
 		})
-		btn, _ := buttonBase(buttonSecondary, cp.OpenAgentSettings, pickerDimension(26, 36), func() {
-			a.openAgentSettings(mode)
-		})
-		btn.Style(s.Padding(0, 10)).Children(func() {
-			myui.Text(cp.OpenAgentSettings).Style(buttonTextAttr(buttonSecondary, 12))
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+			if len(needingAuth) > 0 {
+				first := needingAuth[0]
+				cap := h.Capability(first.provider)
+				btn, _ := buttonBase(buttonSecondary, authBtnLoginGuide[lang], pickerDimension(26, 36), func() {
+					a.openLoginGuide(h.ID, first.provider, cap.AuthState.Normalized() == protocol.AuthExpired)
+				})
+				btn.Style(s.Padding(0, 10)).Children(func() {
+					myui.Text(authBtnLoginGuide[lang]).Style(buttonTextAttr(buttonSecondary, 12))
+				})
+			}
+			btn, _ := buttonBase(buttonSecondary, cp.OpenAgentSettings, pickerDimension(26, 36), func() {
+				a.openAgentSettings(mode)
+			})
+			btn.Style(s.Padding(0, 10)).Children(func() {
+				myui.Text(cp.OpenAgentSettings).Style(buttonTextAttr(buttonSecondary, 12))
+			})
 		})
 	})
 }
@@ -1042,14 +1062,24 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 
 	anchor.Children(func() {
 		myui.Dynamic(func() {
-			agentMark(client.Provider(a.provider.Get()), 13.5)
+			prov := client.Provider(a.provider.Get())
+			cap := a.chatTargetHost().Capability(prov)
+			if providerNeedsAuth(cap) {
+				statusDot(s.Palette.Warning, 6)
+				return
+			}
+			agentMark(prov, 13.5)
 		})
 		myui.Show(showLabels, func() {
 			myui.Text(func() string {
 				prov := client.Provider(a.provider.Get())
+				h := a.chatTargetHost()
+				if providerNeedsAuth(h.Capability(prov)) {
+					return providerDisplayName(prov)
+				}
 				m := a.model.Get()
 				if m != "" {
-					mi := a.modelInfoFor(a.chatTargetHost(), prov, m)
+					mi := a.modelInfoFor(h, prov, m)
 					if mi.DisplayName != "" {
 						return mi.DisplayName
 					}
@@ -1057,7 +1087,10 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 				}
 				return providerDisplayName(prov)
 			}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
-			myui.Show(supportsEffort.Get, func() {
+			myui.Show(func() bool {
+				prov := client.Provider(a.provider.Get())
+				return !providerNeedsAuth(a.chatTargetHost().Capability(prov)) && supportsEffort.Get()
+			}, func() {
 				myui.Text(func() string {
 					levels := strings.Split(effortLevelsSig.Get(), ",")
 					return formatEffortName(effortValueAt(levels, float64(effortIdx.Get())))
@@ -1067,7 +1100,12 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 	})
 
 	adaptivePicker(anchor, a.modelMenuOpen, [2]string{"选择模型", "Choose model"}[a.lang.Peek()], sheetModels, a.lang.Peek(), func(panel myui.Element) {
-		panel.Style(pickerSurface(), s.Width(316), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
+		isCompact := myui.Untrack(compactPicker())
+		if isCompact {
+			panel.Style(pickerSurface(), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
+		} else {
+			panel.Style(pickerSurface(), s.Width(364), s.Padding(0), s.Gap(0), s.Overflow(s.Clip))
+		}
 
 		resolveTab := func(tab string, groups []agentGroup) string {
 			if tab == "favorites" {
@@ -1084,183 +1122,346 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 			return "favorites"
 		}
 
-		// 1. Zeron-style top Agent icon tab bar (☆ Favorites | Codex | Pi | Claude) with purple active underline.
-		myui.Dynamic(func() {
+		selectedGroupNeedsAuth := myui.NewMemo(func() bool {
 			h := a.chatTargetHost()
 			prefs := a.agentsForHost(h.ID)
-			cp := a.str()
 			groups := collectAgentGroups(h, prefs)
 			if len(groups) == 0 {
-				return
+				return false
 			}
-			activeTab := resolveTab(a.modelPickerTab.Get(), groups)
-
-			tabBtn := func(tabID, label string, active bool, icon func()) {
-				barCol := s.Transparent
-				if active {
-					barCol = colAccentTint
+			tab := resolveTab(a.modelPickerTab.Get(), groups)
+			for _, g := range groups {
+				if string(g.spec.provider) == tab {
+					return g.needsAuth
 				}
-				btn := myui.Column().Style(
-					s.Width(pickerDimension(38, 48)), s.Height(pickerDimension(40, 48)), s.Align(s.Center), s.Justify(s.SpaceBetween),
-					s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
-				).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
-					a.modelPickerTab.Set(tabID)
-				})
-				btn.Children(func() {
-					myui.Box().Style(s.Height(2))
-					myui.Row().Style(s.Align(s.Center), s.Justify(s.Center)).Children(icon)
-					myui.Box().Style(s.Width(22), s.Height(2), s.Radius(1), s.Background(barCol))
-				})
 			}
-
-			myui.ScrollView().Scrollbars(false).Style(
-				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-				s.Width(s.Fill), s.Height(pickerDimension(40, 48)), s.NoShrink(true), s.Padding(0, 10),
-				s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
-			).Children(func() {
-				tabBtn("favorites", cp.Favorites, activeTab == "favorites", func() {
-					col := colTextTertiary
-					if activeTab == "favorites" {
-						col = s.Palette.Text
-					}
-					glyph(icStar, 15.5, col)
-				})
-				for _, g := range groups {
-					g := g
-					id := string(g.spec.provider)
-					tabBtn(id, g.spec.name, activeTab == id, func() {
-						agentMark(g.spec.provider, 16)
-					})
-				}
-			})
+			return false
+		})
+		hasGroups := myui.NewMemo(func() bool {
+			h := a.chatTargetHost()
+			return len(collectAgentGroups(h, a.agentsForHost(h.ID))) > 0
 		})
 
-		// 2. Zeron-style model search bar (stays mounted across tab switches so typing never loses focus).
-		embeddedSearch(a.modelSearchQuery, func() string {
-			cp := a.str()
-			groups := collectAgentGroups(a.chatTargetHost(), a.agentsForHost(a.chatTargetHost().ID))
-			tab := resolveTab(a.modelPickerTab.Get(), groups)
-			if tab == "favorites" {
-				return cp.SearchFavModels
-			}
-			return fmt.Sprintf(cp.SearchModelsFmt, providerDisplayName(client.Provider(tab)))
-		}, a.lang.Peek(), false)
-
-		// 3. Scrollable model list for the selected Agent tab (kept separate from the effort slider
-		// so dragging the slider NEVER tears down or rebuilds the slider element mid-drag).
 		debouncedModelQuery := debouncedString(a.modelSearchQuery, searchDebounceDelay)
-		listStyle := s.MaxHeight(252)
-		if myui.Untrack(compactPicker()) {
-			listStyle = s.Of(s.Grow(1), s.MinHeight(48))
-		}
-		myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), listStyle).Children(func() {
+
+		renderContentPane := func() {
+			// Top contextual header when an Agent tab needing auth is selected.
 			myui.Dynamic(func() {
-				curProv := client.Provider(a.provider.Get())
-				curModel := a.model.Get()
-				activeSess := a.activeSess.Get()
 				h := a.chatTargetHost()
 				prefs := a.agentsForHost(h.ID)
-				cp := a.str()
-				q := strings.ToLower(strings.TrimSpace(debouncedModelQuery.Get()))
-				modelTab := a.modelPickerTab.Get()
-
-				pickModel := func(prov client.Provider, mi client.ModelInfo) {
-					prevLevels := a.effortLevelsFor(h, curProv, curModel)
-					prevName := effortValueAt(prevLevels, a.reasoningEffort.Peek())
-					a.provider.Set(string(prov))
-					a.model.Set(mi.ID)
-					if curProv != prov {
-						curPerm := client.PermissionMode(a.permission.Peek())
-						if nextPerm := a.resolveComposerPermission(h, prov, activeSess, curPerm); nextPerm != curPerm {
-							a.permission.Set(string(nextPerm))
-						}
-					}
-					nextLevels := a.effortLevelsFor(h, prov, mi.ID)
-					if len(nextLevels) > 0 {
-						idx := resolveEffortIndexForModel(nextLevels, prevName, mi.DefaultReasoningEffort)
-						a.reasoningEffort.Set(float64(idx))
-					}
-					a.modelMenuOpen.Set(false)
-					a.persistComposerSettings()
+				groups := collectAgentGroups(h, prefs)
+				if len(groups) == 0 {
+					return
 				}
-
-				myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
-					if len(h.Providers) == 0 && !a.supportsConnSimulation() {
-						label := providerDisplayName(curProv)
-						if label == "" {
-							label = cp.Agents
+				tab := resolveTab(a.modelPickerTab.Get(), groups)
+				lang := a.lang.Get()
+				for _, g := range groups {
+					if string(g.spec.provider) == tab && g.needsAuth {
+						statusTag := authStatusNeedLogin[lang]
+						if g.cap.AuthState.Normalized() == protocol.AuthUnconfigured {
+							statusTag = authStatusUnconfigured[lang]
 						}
-						compactDisabledModelRow(curProv, label, connLabel(cp, h.ConnState))
+						myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill),
+							s.Padding(9, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+						).Children(func() {
+							myui.Text(g.spec.name+" · "+statusTag).Style(
+								s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1),
+							)
+						})
+						return
+					}
+				}
+			})
+
+			// Search bar stays mounted when browsing models so typing never loses focus.
+			myui.Show(func() bool { return !selectedGroupNeedsAuth.Get() && hasGroups.Get() }, func() {
+				embeddedSearch(a.modelSearchQuery, func() string {
+					cp := a.str()
+					groups := collectAgentGroups(a.chatTargetHost(), a.agentsForHost(a.chatTargetHost().ID))
+					tab := resolveTab(a.modelPickerTab.Get(), groups)
+					if tab == "favorites" {
+						return cp.SearchFavModels
+					}
+					return fmt.Sprintf(cp.SearchModelsFmt, providerDisplayName(client.Provider(tab)))
+				}, a.lang.Peek(), false)
+			})
+
+			// Main scrollable content: model list OR centered auth guide.
+			listStyle := s.MaxHeight(264)
+			if isCompact {
+				listStyle = s.Of(s.Grow(1), s.MinHeight(48))
+			}
+			myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), listStyle).Children(func() {
+				myui.Dynamic(func() {
+					curProv := client.Provider(a.provider.Get())
+					curModel := a.model.Get()
+					activeSess := a.activeSess.Get()
+					h := a.chatTargetHost()
+					prefs := a.agentsForHost(h.ID)
+					lang := a.lang.Get()
+					cp := stringsFor(lang)
+					q := strings.ToLower(strings.TrimSpace(debouncedModelQuery.Get()))
+					modelTab := a.modelPickerTab.Get()
+
+					pickModel := func(prov client.Provider, mi client.ModelInfo) {
+						prevLevels := a.effortLevelsFor(h, curProv, curModel)
+						prevName := effortValueAt(prevLevels, a.reasoningEffort.Peek())
+						a.provider.Set(string(prov))
+						a.model.Set(mi.ID)
+						if curProv != prov {
+							curPerm := client.PermissionMode(a.permission.Peek())
+							if nextPerm := a.resolveComposerPermission(h, prov, activeSess, curPerm); nextPerm != curPerm {
+								a.permission.Set(string(nextPerm))
+							}
+						}
+						nextLevels := a.effortLevelsFor(h, prov, mi.ID)
+						if len(nextLevels) > 0 {
+							idx := resolveEffortIndexForModel(nextLevels, prevName, mi.DefaultReasoningEffort)
+							a.reasoningEffort.Set(float64(idx))
+						}
+						a.modelMenuOpen.Set(false)
+						a.persistComposerSettings()
+					}
+
+					if len(h.Providers) == 0 && !a.supportsConnSimulation() {
+						myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
+							label := providerDisplayName(curProv)
+							if label == "" {
+								label = cp.Agents
+							}
+							compactDisabledModelRow(curProv, label, connLabel(cp, h.ConnState))
+						})
 						return
 					}
 
 					groups := collectAgentGroups(h, prefs)
 					if len(groups) == 0 {
-						compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", false, false, func() {
-							a.modelMenuOpen.Set(false)
-							a.visitSettings(settingsSecProviders)
-						}, nil)
+						myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
+							compactModelRow(client.ProviderCodex, cp.OpenAgentSettings, "", false, false, func() {
+								a.modelMenuOpen.Set(false)
+								a.visitSettings(settingsSecProviders)
+							}, nil)
+						})
 						return
 					}
 
 					activeTab := resolveTab(modelTab, groups)
-					type rowEntry struct {
-						prov client.Provider
-						mi   client.ModelInfo
-					}
-					var visible []rowEntry
 					for _, g := range groups {
-						if activeTab != "favorites" && string(g.spec.provider) != activeTab {
-							continue
+						if string(g.spec.provider) == activeTab && g.needsAuth {
+							a.renderPickerAuthGuide(h, g.spec, g.cap, cp, lang)
+							return
 						}
-						for _, mi := range g.models {
-							if activeTab == "favorites" && !prefs.IsModelFavorite(g.spec.provider, mi.ID) {
+					}
+
+					myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
+						type rowEntry struct {
+							prov client.Provider
+							mi   client.ModelInfo
+						}
+						var visible []rowEntry
+						for _, g := range groups {
+							if g.needsAuth {
 								continue
 							}
-							if q != "" {
-								hay := strings.ToLower(mi.DisplayName + " " + mi.ID + " " + mi.Provider + " " + g.spec.name)
-								if !strings.Contains(hay, q) {
+							if activeTab != "favorites" && string(g.spec.provider) != activeTab {
+								continue
+							}
+							for _, mi := range g.models {
+								if activeTab == "favorites" && !prefs.IsModelFavorite(g.spec.provider, mi.ID) {
 									continue
 								}
+								if q != "" {
+									hay := strings.ToLower(mi.DisplayName + " " + mi.ID + " " + mi.Provider + " " + g.spec.name)
+									if !strings.Contains(hay, q) {
+										continue
+									}
+								}
+								visible = append(visible, rowEntry{prov: g.spec.provider, mi: mi})
 							}
-							visible = append(visible, rowEntry{prov: g.spec.provider, mi: mi})
 						}
-					}
 
-					if len(visible) == 0 {
-						emptyTxt := cp.NoMatchingModels
-						if activeTab == "favorites" && q == "" {
-							emptyTxt = cp.NoFavoriteModels
+						if len(visible) == 0 {
+							emptyTxt := cp.NoMatchingModels
+							if activeTab == "favorites" && q == "" {
+								emptyTxt = cp.NoFavoriteModels
+							}
+							myui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(18, 8)).Children(func() {
+								myui.Text(emptyTxt).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
+							})
+							return
 						}
-						myui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(18, 8)).Children(func() {
-							myui.Text(emptyTxt).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
+
+						for _, ent := range visible {
+							ent := ent
+							checked := curProv == ent.prov && curModel == ent.mi.ID
+							title := ent.mi.DisplayName
+							if title == "" {
+								title = ent.mi.ID
+							}
+							subProv := formatSubProvider(ent.mi.Provider)
+							fav := prefs.IsModelFavorite(ent.prov, ent.mi.ID)
+							compactModelRow(ent.prov, title, subProv, checked, fav, func() {
+								pickModel(ent.prov, ent.mi)
+							}, func() {
+								a.toggleFavoriteModel(ent.prov, ent.mi.ID)
+							})
+						}
+					})
+				})
+			})
+
+			// Reasoning effort slider (hidden when viewing an unauthenticated/unconfigured agent tab).
+			myui.Show(func() bool { return supportsEffort.Get() && !selectedGroupNeedsAuth.Get() }, func() {
+				a.reasoningEffortSection(a.reasoningEffort, effortIdx, effortLevelsSig)
+			})
+		}
+
+		if isCompact {
+			// Compact bottom sheet: top horizontal Agent tab bar with status dots so full width
+			// stays available for model rows and the sheet grip handle sits directly above the tabs.
+			myui.Dynamic(func() {
+				h := a.chatTargetHost()
+				prefs := a.agentsForHost(h.ID)
+				cp := a.str()
+				groups := collectAgentGroups(h, prefs)
+				if len(groups) == 0 {
+					return
+				}
+				activeTab := resolveTab(a.modelPickerTab.Get(), groups)
+				tabBtn := func(tabID, label string, active bool, dotCol *s.Color, icon func()) {
+					barCol := s.Transparent
+					if active {
+						barCol = s.Palette.Text
+					}
+					btn := myui.Column().Style(
+						s.Width(48), s.Height(48), s.Align(s.Center), s.Justify(s.SpaceBetween),
+						s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+					).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+						a.modelPickerTab.Set(tabID)
+					})
+					btn.Children(func() {
+						myui.Box().Style(s.Height(2))
+						myui.Box().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.Position(s.Relative)).Children(func() {
+							icon()
+							if dotCol != nil {
+								myui.Box().Style(
+									s.Position(s.Absolute), s.Top(2), s.Right(2),
+									s.Width(6), s.Height(6), s.Radius(3),
+									s.Background(*dotCol),
+								)
+							}
 						})
-						return
-					}
-
-					for _, ent := range visible {
-						ent := ent
-						checked := curProv == ent.prov && curModel == ent.mi.ID
-						title := ent.mi.DisplayName
-						if title == "" {
-							title = ent.mi.ID
+						myui.Box().Style(s.Width(22), s.Height(2), s.Radius(1), s.Background(barCol))
+					})
+				}
+				myui.ScrollView().Scrollbars(false).Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
+					s.Width(s.Fill), s.Height(48), s.NoShrink(true), s.Padding(0, 10),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+				).Children(func() {
+					tabBtn("favorites", cp.Favorites, activeTab == "favorites", nil, func() {
+						col := colTextTertiary
+						if activeTab == "favorites" {
+							col = s.Palette.Text
 						}
-						subProv := formatSubProvider(ent.mi.Provider)
-						fav := prefs.IsModelFavorite(ent.prov, ent.mi.ID)
-						compactModelRow(ent.prov, title, subProv, checked, fav, func() {
-							pickModel(ent.prov, ent.mi)
-						}, func() {
-							a.toggleFavoriteModel(ent.prov, ent.mi.ID)
+						glyph(icStar, 15.5, col)
+					})
+					for _, g := range groups {
+						g := g
+						id := string(g.spec.provider)
+						dot := s.Palette.Success
+						if g.needsAuth {
+							dot = s.Palette.Warning
+						}
+						tabBtn(id, g.spec.name, activeTab == id, &dot, func() {
+							agentMark(g.spec.provider, 16)
 						})
 					}
 				})
 			})
-		})
+			renderContentPane()
+			return
+		}
 
-		// 4. Stable Zeron-style GPU-painted draggable Reasoning Effort Slider (never rebuilt on drag;
-		// hidden automatically for providers that do not support reasoning effort).
-		myui.Show(supportsEffort.Get, func() {
-			a.reasoningEffortSection(a.reasoningEffort, effortIdx, effortLevelsSig)
+		// Desktop/Tablet popover: Kettu-style narrow left Agent icon rail (48 DIP) + right content column.
+		myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+			myui.Show(hasGroups.Get, func() {
+				myui.Column().Style(
+					s.Width(48), s.Padding(8, 0), s.Gap(4), s.Align(s.Center), s.NoShrink(true),
+					s.Background(colCanvasSubtle),
+					s.BorderWidth(0, 1, 0, 0), s.BorderColor(colHairline),
+				).Children(func() {
+					myui.Dynamic(func() {
+						h := a.chatTargetHost()
+						prefs := a.agentsForHost(h.ID)
+						cp := a.str()
+						groups := collectAgentGroups(h, prefs)
+						activeTab := resolveTab(a.modelPickerTab.Get(), groups)
+
+						railBtn := func(tabID, label string, active bool, dotCol *s.Color, icon func()) {
+							barCol := s.Transparent
+							bg := s.Transparent
+							if active {
+								barCol = s.Palette.Text
+								bg = colRowSelected
+							}
+							btn := myui.Row().Style(
+								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+								s.Width(s.Fill), s.Height(36), s.Position(s.Relative),
+								s.Cursor(s.CursorPointer), s.NoShrink(true),
+							).Focusable().Role(myui.RoleButton).Label(label).Tooltip(label).OnClick(func() {
+								a.modelPickerTab.Set(tabID)
+							})
+							btn.Children(func() {
+								myui.Box().Style(
+									s.Position(s.Absolute), s.Left(0), s.Width(2.5), s.Height(18), s.Radius(1.5),
+									s.Background(barCol),
+								)
+								myui.Box().Style(
+									s.Width(32), s.Height(32),
+									s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
+									s.Position(s.Relative), s.Background(bg),
+									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+								).Children(func() {
+									icon()
+									if dotCol != nil {
+										myui.Box().Style(
+											s.Position(s.Absolute), s.Top(3), s.Right(3),
+											s.Width(6), s.Height(6), s.Radius(3),
+											s.Background(*dotCol),
+										)
+									}
+								})
+							})
+						}
+
+						favCol := colTextTertiary
+						if activeTab == "favorites" {
+							favCol = s.Palette.Text
+						}
+						railBtn("favorites", cp.Favorites, activeTab == "favorites", nil, func() {
+							glyph(icStar, 15.5, favCol)
+						})
+
+						myui.Box().Style(s.Width(22), s.Height(1), s.Margin(3, 0), s.Background(colHairline))
+
+						for _, g := range groups {
+							g := g
+							id := string(g.spec.provider)
+							dot := s.Palette.Success
+							if g.needsAuth {
+								dot = s.Palette.Warning
+							}
+							railBtn(id, g.spec.name, activeTab == id, &dot, func() {
+								agentMark(g.spec.provider, 16)
+							})
+						}
+					})
+				})
+			})
+
+			myui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(renderContentPane)
 		})
 	}, myui.Placement{Side: myui.SideTop, Align: s.End, Offset: 8})
 }

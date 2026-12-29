@@ -25,8 +25,9 @@ type Config struct {
 
 // Adapter implements harness.Adapter over ACP v1 JSON-RPC stdio (modeled on Zeron's ACP harness).
 type Adapter struct {
-	mu  sync.RWMutex
-	cfg Config
+	mu   sync.RWMutex
+	cfg  Config
+	auth harness.AuthStatusCache
 }
 
 func NewClaudeAdapter(binary string) *Adapter {
@@ -53,6 +54,19 @@ func (a *Adapter) SetBinaryOverride(path string) {
 	a.mu.Lock()
 	a.cfg.Binary = strings.TrimSpace(path)
 	a.mu.Unlock()
+	a.InvalidateCache()
+}
+
+func (a *Adapter) InvalidateCache() {
+	a.auth.Invalidate()
+}
+
+func (a *Adapter) UpdateAuthState(state protocol.AuthState, label string) {
+	a.auth.SetOverride(state, label)
+}
+
+func (a *Adapter) ClearExpiredAuth() {
+	a.auth.ClearExpiredOverride()
 }
 
 func (a *Adapter) resolveBin() string {
@@ -74,17 +88,23 @@ func (a *Adapter) staticCapabilities(bin string) protocol.Capabilities {
 	if binPath == "" {
 		binPath = override
 	}
+	spec := protocol.ProviderDefaults(a.cfg.Provider)
 	caps := protocol.Capabilities{
-		Provider:        a.cfg.Provider,
-		Available:       bin != "",
-		BinaryPath:      binPath,
-		Resume:          true,
-		Cancel:          true,
-		UserQuestions:   true,
-		Approvals:       true,
-		PermissionModes: []protocol.PermissionMode{protocol.PermAsk},
-		Streaming:       true,
-		ModelCatalog:    protocol.ClaudeModels(),
+		Provider:           a.cfg.Provider,
+		Available:          bin != "",
+		BinaryPath:         binPath,
+		AuthState:          protocol.AuthUnknown,
+		LoginCommand:       spec.LoginCommand,
+		LogoutCommand:      spec.LogoutCommand,
+		DeviceLoginCommand: spec.DeviceLoginCommand,
+		RecommendedVersion: spec.RecommendedVersion,
+		Resume:             true,
+		Cancel:             true,
+		UserQuestions:      true,
+		Approvals:          true,
+		PermissionModes:    []protocol.PermissionMode{protocol.PermAsk},
+		Streaming:          true,
+		ModelCatalog:       protocol.ClaudeModels(),
 	}
 	if bin == "" {
 		caps.Detail = "ACP binary not found (configure claude-agent-acp or SHOAL_ACP_BIN)"
@@ -101,6 +121,25 @@ func (a *Adapter) Capabilities() protocol.Capabilities {
 	bin := a.resolveBin()
 	caps := a.staticCapabilities(bin)
 	caps.Version = harness.ProbeBinaryVersion(bin)
+	caps.UpdateAvailable = protocol.IsUpdateAvailable(caps.Version, caps.RecommendedVersion)
+	if bin == "" || a.cfg.Provider != protocol.ProviderClaude {
+		return caps
+	}
+	a.mu.RLock()
+	hasCustomArgs := len(a.cfg.Args) > 0
+	a.mu.RUnlock()
+	var claudeBin string
+	if !hasCustomArgs {
+		claudeBin = resolveClaudeCLI()
+	}
+	if claudeBin != "" {
+		authRes := a.auth.Load(claudeBin, probeClaudeAuth)
+		caps.AuthState = authRes.State
+		caps.AuthLabel = authRes.Label
+	} else if ov, ok := a.auth.Override(); ok {
+		caps.AuthState = ov.State
+		caps.AuthLabel = ov.Label
+	}
 	return caps
 }
 
@@ -387,8 +426,19 @@ func (s *session) consumeLoop(incoming <-chan harness.IncomingMsg, replay int) {
 		replay--
 		switch msg.Kind {
 		case harness.IncomingNotification:
-			if msg.Method == "session/update" {
+			switch msg.Method {
+			case "session/update":
 				s.handleSessionUpdate(msg.Params, replay >= 0)
+			case "_auth/status_update", "auth/status_update":
+				if replay < 0 {
+					if res := parseClaudeAuthJSON(msg.Params); res.State != protocol.AuthUnknown {
+						s.emit(harness.Event{
+							Kind:      harness.EventAuthStatusUpdated,
+							AuthState: res.State,
+							AuthLabel: res.Label,
+						})
+					}
+				}
 			}
 		case harness.IncomingRequest:
 			s.handleServerRequest(msg.ID, msg.Method, msg.Params)
@@ -694,6 +744,20 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 			return
 		}
 		s.handleCompactionUpdate(env.Update)
+
+	case "auth_status_update":
+		if replay {
+			return
+		}
+		if rawUpdate, err := json.Marshal(env.Update); err == nil {
+			if res := parseClaudeAuthJSON(rawUpdate); res.State != protocol.AuthUnknown {
+				s.emit(harness.Event{
+					Kind:      harness.EventAuthStatusUpdated,
+					AuthState: res.State,
+					AuthLabel: res.Label,
+				})
+			}
+		}
 
 	case "compaction_summary_chunk":
 		if replay {

@@ -1073,6 +1073,7 @@ func (a *App) desktopSidebar() {
 				})
 			})
 		}
+		a.sidebarAuthNotice(false)
 		a.sidebarFooterBar()
 	})
 }
@@ -1305,6 +1306,8 @@ func (a *App) mobileHomeView() {
 				})
 			})
 		})
+
+		a.sidebarAuthNotice(true)
 
 		// Clean Rhea mobile session feed (all hosts unified)
 		mobileElapsedClock := intervalClock(30 * time.Second)

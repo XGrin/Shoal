@@ -345,21 +345,28 @@ type ModelInfo struct {
 
 // Capabilities advertises what a provider adapter supports on this Engine.
 type Capabilities struct {
-	Provider        Provider         `json:"provider"`
-	Available       bool             `json:"available"`
-	Version         string           `json:"version,omitempty"`
-	BinaryPath      string           `json:"binary_path,omitempty"`
-	Resume          bool             `json:"resume"`
-	Cancel          bool             `json:"cancel"`
-	UserQuestions   bool             `json:"user_questions"`
-	SecretInput     bool             `json:"secret_input"`
-	Approvals       bool             `json:"approvals"`
-	PermissionModes []PermissionMode `json:"permission_modes"`
-	Streaming       bool             `json:"streaming"`
-	Steering        bool             `json:"steering,omitempty"`
-	ReasoningEffort bool             `json:"reasoning_effort,omitempty"`
-	ModelCatalog    ModelCatalog     `json:"model_catalog,omitempty"`
-	Detail          string           `json:"detail,omitempty"`
+	Provider           Provider         `json:"provider"`
+	Available          bool             `json:"available"`
+	Version            string           `json:"version,omitempty"`
+	BinaryPath         string           `json:"binary_path,omitempty"`
+	AuthState          AuthState        `json:"auth_state,omitempty"`
+	AuthLabel          string           `json:"auth_label,omitempty"`
+	LoginCommand       string           `json:"login_command,omitempty"`
+	LogoutCommand      string           `json:"logout_command,omitempty"`
+	DeviceLoginCommand string           `json:"device_login_command,omitempty"`
+	RecommendedVersion string           `json:"recommended_version,omitempty"`
+	UpdateAvailable    bool             `json:"update_available,omitempty"`
+	Resume             bool             `json:"resume"`
+	Cancel             bool             `json:"cancel"`
+	UserQuestions      bool             `json:"user_questions"`
+	SecretInput        bool             `json:"secret_input"`
+	Approvals          bool             `json:"approvals"`
+	PermissionModes    []PermissionMode `json:"permission_modes"`
+	Streaming          bool             `json:"streaming"`
+	Steering           bool             `json:"steering,omitempty"`
+	ReasoningEffort    bool             `json:"reasoning_effort,omitempty"`
+	ModelCatalog       ModelCatalog     `json:"model_catalog,omitempty"`
+	Detail             string           `json:"detail,omitempty"`
 }
 
 // SupportsPermissionMode checks the adapter's explicit execution capabilities.
