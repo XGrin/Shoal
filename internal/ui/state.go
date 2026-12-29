@@ -119,6 +119,7 @@ type App struct {
 	setBadgeCount       func(int)
 	startLocalEngine    func(context.Context) error
 	stopLocalEngine     func(context.Context) error
+	nowFunc             func() time.Time
 	ctx                 *myui.Context
 
 	// Preferences

@@ -123,12 +123,45 @@ func (a *App) transcriptPane(mode layoutMode) {
 						return
 					}
 
-					// Zeron-style vertically centered draft / empty-session composer (zeron-06-project-empty.png)
-					myui.Column().Style(
-						s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
-						s.Gap(14),
-					).Children(func() {
-						a.composerView(mode, true, nil)
+					// Vertically centered draft / empty-session canvas with a scrollable wrapper so
+					// short viewports, mobile keyboards, or tall multi-line drafts never push the
+					// composer out of reach. Justify(Center) sits directly on ScrollView so the first
+					// frame lays out centered without waiting for a post-present Size() readback.
+					winSize := myui.Current().Size()
+					outer := myui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+					outerSize := outer.Size()
+					viewportH := func() float32 {
+						if h := outerSize.Get().Height; h > 0 {
+							return h
+						}
+						return winSize.Get().Height
+					}
+					compact := func() bool {
+						h := viewportH()
+						return h > 0 && h < 380
+					}
+					hideSubtitle := func() bool {
+						h := viewportH()
+						return h > 0 && h < 240
+					}
+					outer.Children(func() {
+						myui.ScrollView().Style(
+							s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Dynamic(func() s.Attr {
+								if compact() {
+									return s.Of(s.Padding(10, 0), s.Gap(12))
+								}
+								return s.Of(s.Padding(16, 0), s.Gap(20))
+							}),
+						).Children(func() {
+							if !a.isSideChat() {
+								myui.Show(func() bool { return a.activeSess.Get().ID == "" }, func() {
+									a.newSessionGreetingView(mode, compact, hideSubtitle)
+								})
+							}
+							a.composerView(mode, true, nil)
+						})
 					})
 				})
 			}, func() {
