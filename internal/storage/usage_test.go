@@ -12,7 +12,7 @@ import (
 
 func TestMigrateSchemaV20ToCurrent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine-v20.db")
-	v20Schema := schemaSQL
+	v20Schema := strings.ReplaceAll(schemaSQL, "\r\n", "\n")
 	for _, stmt := range []string{
 		"    context_detail TEXT NOT NULL DEFAULT '',\n",
 		"    cache_tokens INTEGER,\n",

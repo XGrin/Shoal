@@ -49,7 +49,7 @@ func TestMigrateSchemaV18ToCurrent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine-v18.db")
 
 	// Build a realistic v18 database by stripping the three v19 composite indexes and v21 columns from schemaSQL.
-	v18Schema := schemaSQL
+	v18Schema := strings.ReplaceAll(schemaSQL, "\r\n", "\n")
 	for _, stmt := range []string{
 		"CREATE INDEX IF NOT EXISTS idx_turns_session_state_created ON turns(session_id, state, created_at DESC);",
 		"CREATE INDEX IF NOT EXISTS idx_items_session_turn_order ON items(session_id, turn_id, seq_order);",
