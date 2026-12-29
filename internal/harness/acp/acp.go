@@ -149,6 +149,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 	rpc, incoming := harness.NewStdioRPC(stdin, stdout)
 	s := &session{
 		provider:         a.Provider(),
+		activeModel:      strings.TrimSpace(opts.Model),
 		proc:             mp,
 		rpc:              rpc,
 		stderr:           stderrTail,
@@ -265,6 +266,7 @@ type session struct {
 	nextCompactionSeq atomic.Int64
 
 	mu                 sync.Mutex
+	activeModel        string
 	activePromptID     int64
 	curMsgID           string
 	curMsgBuf          strings.Builder
@@ -273,6 +275,11 @@ type session struct {
 	compactionBuf      strings.Builder
 	nativeCompaction   bool
 	retryAttempt       int
+	lastCtxWindow      int64
+	lastCtxTokens      *int64
+	lastCall           *protocol.TokenBreakdown
+	turnCalls          int
+	turnAccum          protocol.TokenBreakdown
 	pendingApprovals   map[string]pendingPerm
 	closed             bool
 }
@@ -300,6 +307,14 @@ func (s *session) Prompt(_ context.Context, input harness.PromptInput) error {
 	s.compactionBuf.Reset()
 	s.nativeCompaction = false
 	s.retryAttempt = 0
+	if mdl := strings.TrimSpace(input.Model); mdl != "" {
+		if !strings.EqualFold(s.activeModel, mdl) {
+			s.lastCall = nil
+		}
+		s.activeModel = mdl
+	}
+	s.turnCalls = 0
+	s.turnAccum = protocol.TokenBreakdown{}
 	s.mu.Unlock()
 
 	// Send session/prompt as a barrier request with pre-assigned ID so its response is handled
@@ -408,6 +423,9 @@ func (s *session) handlePromptResponse(msg harness.IncomingMsg) {
 	s.retryAttempt = 0
 	msgID := s.curMsgID
 	fullText := s.curMsgBuf.String()
+	activeModel := s.activeModel
+	turnCalls := s.turnCalls
+	turnAccum := s.turnAccum.CloneValue()
 	s.mu.Unlock()
 
 	if msg.Err != nil {
@@ -418,9 +436,73 @@ func (s *session) handlePromptResponse(msg harness.IncomingMsg) {
 		s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: msgID, Text: fullText})
 	}
 	var resp struct {
-		StopReason string `json:"stopReason"`
+		StopReason string         `json:"stopReason"`
+		Usage      *acpRawUsage   `json:"usage"`
+		Meta       map[string]any `json:"_meta"`
 	}
 	_ = json.Unmarshal(msg.Result, &resp)
+
+	var respTokens protocol.TokenBreakdown
+	if resp.Usage != nil && resp.Usage.hasAny() {
+		respTokens = normalizeACPUsage(*resp.Usage, s.provider)
+	} else if qTok, ok := parseACPQuotaTokenCount(resp.Meta, s.provider); ok {
+		respTokens = qTok
+	}
+
+	models := parseACPModelUsage(resp.Meta, s.provider, activeModel)
+	var modelsSum protocol.TokenBreakdown
+	for _, m := range models {
+		modelsSum.Add(m.Tokens)
+	}
+
+	var turnUsage protocol.TurnUsage
+	turnUsage.Models = models
+
+	// claude-agent-acp's _meta.quota.model_usage covers all models (main loop + subagents + auxiliary),
+	// so its sum can be broader than PromptResponse.usage (main loop only). Prefer the fuller
+	// multi-model total when present so header totals, breakdown rows, and model rows stay consistent.
+	// Never add PromptResponse.usage on top of call-level turnAccum (PromptResponse.usage is already
+	// the turn total).
+	switch {
+	case len(models) > 0 && modelsSum.HasData():
+		mTot, _ := modelsSum.TotalTokens()
+		rTot, _ := respTokens.TotalTokens()
+		if !respTokens.HasData() || len(models) > 1 || mTot > rTot {
+			turnUsage.Tokens = modelsSum
+		} else {
+			turnUsage.Tokens = respTokens
+		}
+	case respTokens.HasData():
+		turnUsage.Tokens = respTokens
+	case turnAccum.HasData():
+		turnUsage.Tokens = turnAccum
+	}
+
+	if turnUsage.Tokens.HasData() {
+		// Keep Calls=0 (unknown) unless call-level token_usage events or explicit model call counts
+		// were observed; never fabricate "1 call" for a multi-step tool loop.
+		calls := turnCalls
+		var modelCalls int
+		for _, m := range turnUsage.Models {
+			modelCalls += m.Calls
+		}
+		if modelCalls > calls {
+			calls = modelCalls
+		}
+		turnUsage.Calls = calls
+		if len(turnUsage.Models) == 0 && activeModel != "" {
+			turnUsage.Models = []protocol.ModelUsage{{
+				Model:  activeModel,
+				Role:   "primary",
+				Calls:  calls,
+				Tokens: turnUsage.Tokens.CloneValue(),
+			}}
+		}
+	}
+
+	if turnUsage.HasData() {
+		s.emit(harness.Event{Kind: harness.EventTurnUsage, TurnUsage: &turnUsage})
+	}
 	if resp.StopReason == "cancelled" {
 		s.emit(harness.Event{Kind: harness.EventTurnCancelled})
 	} else {
@@ -457,16 +539,133 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 		}
 		var report struct {
 			Update struct {
-				Used *int64 `json:"used"`
-				Size int64  `json:"size"`
+				Used       *int64         `json:"used"`
+				Size       int64          `json:"size"`
+				Usage      *acpRawUsage   `json:"usage"`
+				TokenUsage *acpRawUsage   `json:"tokenUsage"`
+				Meta       map[string]any `json:"_meta"`
 			} `json:"update"`
 		}
 		if json.Unmarshal(raw, &report) != nil {
 			return
 		}
+		now := time.Now().UTC()
 		u := protocol.ContextUsage{Tokens: report.Update.Used, Window: report.Update.Size}
+		rawBreak := report.Update.Usage
+		if rawBreak == nil {
+			rawBreak = report.Update.TokenUsage
+		}
+		var norm protocol.TokenBreakdown
+		hasBreak := rawBreak != nil && rawBreak.hasAny()
+		if hasBreak {
+			norm = normalizeACPUsage(*rawBreak, s.provider)
+			if norm.HasBreakdown() {
+				u.LastCall = &norm
+				applyCacheFromBreakdown(&u, norm, now)
+			}
+		}
+		s.mu.Lock()
+		if m, ok := report.Update.Meta["_claude/model"].(string); ok && strings.TrimSpace(m) != "" && s.activeModel == "" {
+			s.activeModel = strings.TrimSpace(m)
+		}
+		if report.Update.Size > 0 {
+			s.lastCtxWindow = report.Update.Size
+		}
+		if report.Update.Used != nil {
+			s.lastCtxTokens = protocol.Int64Ptr(*report.Update.Used)
+		}
+		if hasBreak && norm.HasBreakdown() {
+			s.lastCall = norm.Clone()
+		} else if s.lastCall != nil && report.Update.Used != nil {
+			if tot, ok := s.lastCall.TotalTokens(); ok && tot == *report.Update.Used {
+				u.LastCall = s.lastCall.Clone()
+			}
+		}
+		s.mu.Unlock()
 		if u.Valid() {
 			s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: u})
+		}
+
+	case "token_usage":
+		s.mu.Lock()
+		active := s.turnActive
+		s.mu.Unlock()
+		if replay || !active {
+			return
+		}
+		var report struct {
+			Update struct {
+				acpRawUsage
+				Usage *acpRawUsage `json:"usage"`
+				Used  *int64       `json:"used"`
+				Size  int64        `json:"size"`
+			} `json:"update"`
+		}
+		if json.Unmarshal(raw, &report) != nil {
+			return
+		}
+		rawBreak := report.Update.acpRawUsage
+		if report.Update.Usage != nil && report.Update.Usage.hasAny() {
+			rawBreak = *report.Update.Usage
+		}
+		if !rawBreak.hasAny() {
+			return
+		}
+		now := time.Now().UTC()
+		norm := normalizeACPUsage(rawBreak, s.provider)
+		if !norm.HasData() {
+			return
+		}
+		s.mu.Lock()
+		win := report.Update.Size
+		if win == 0 {
+			win = s.lastCtxWindow
+		} else {
+			s.lastCtxWindow = win
+		}
+		tokens := report.Update.Used
+		if tokens == nil {
+			if tot, ok := norm.TotalTokens(); ok {
+				tokens = protocol.Int64Ptr(tot)
+			} else if s.lastCtxTokens != nil {
+				tokens = protocol.Int64Ptr(*s.lastCtxTokens)
+			}
+		}
+		if tokens != nil {
+			s.lastCtxTokens = protocol.Int64Ptr(*tokens)
+		}
+		if norm.HasBreakdown() {
+			s.lastCall = norm.Clone()
+		}
+		s.turnCalls++
+		s.turnAccum.Add(norm)
+		tu := protocol.TurnUsage{
+			Calls:  s.turnCalls,
+			Tokens: s.turnAccum.CloneValue(),
+		}
+		if s.activeModel != "" {
+			tu.Models = []protocol.ModelUsage{{
+				Model:  s.activeModel,
+				Role:   "primary",
+				Calls:  s.turnCalls,
+				Tokens: s.turnAccum.CloneValue(),
+			}}
+		}
+		s.mu.Unlock()
+
+		ctxUsage := protocol.ContextUsage{
+			Tokens: tokens,
+			Window: win,
+		}
+		if norm.HasBreakdown() {
+			ctxUsage.LastCall = &norm
+			applyCacheFromBreakdown(&ctxUsage, norm, now)
+		}
+		if ctxUsage.Valid() {
+			s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: ctxUsage})
+		}
+		if tu.HasData() {
+			s.emit(harness.Event{Kind: harness.EventTurnUsage, TurnUsage: &tu})
 		}
 	case "available_commands_update":
 		var commands []protocol.Completion

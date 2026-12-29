@@ -155,6 +155,7 @@ type Session struct {
 	State               SessionState
 	ActiveTurnID        string
 	TurnTimings         map[string]TurnTiming
+	TurnUsages          map[string]protocol.TurnUsage
 	ElapsedLabel        string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time

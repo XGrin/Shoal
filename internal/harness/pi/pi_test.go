@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,13 +28,22 @@ func TestHelperFakePi(t *testing.T) {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	enc := json.NewEncoder(os.Stdout)
-	write := func(v any) { _ = enc.Encode(v) }
+	var fakeMu sync.Mutex
+	write := func(v any) {
+		fakeMu.Lock()
+		defer fakeMu.Unlock()
+		_ = enc.Encode(v)
+	}
 
 	activeModelProv := "magpie"
 	activeModelID := "nas/codex/gpt-6.2-sol"
 	activeThinking := "high"
 	sessionFile := "/tmp/pi-sess-1.jsonl"
 	confirmCh := make(chan bool, 1)
+	statsMode := os.Getenv("FAKE_PI_STATS_MODE")
+	statsCalls := 0
+	var cumInput, cumOutput, cumTotal int64
+	var heldStatsID string
 
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -49,7 +59,71 @@ func TestHelperFakePi(t *testing.T) {
 
 		switch typ {
 		case "get_session_stats":
-			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"contextUsage": map[string]any{"tokens": 14399, "contextWindow": 400000}}})
+			statsCalls++
+			switch statsMode {
+			case "missing-tokens":
+				switch statsCalls {
+				case 1:
+					write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": 1500, "contextWindow": 200000},
+					}})
+				case 2:
+					write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": 3500, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": 2500, "output": 1000, "totalTokens": 3500},
+					}})
+				default:
+					write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": 4700, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": 3300, "output": 1400, "totalTokens": 4700},
+					}})
+				}
+			case "timeout-first":
+				switch statsCalls {
+				case 1:
+					// Intentionally drop first stats response to exercise RPC timeout invalidation.
+				case 2:
+					write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": 3500, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": 2500, "output": 1000, "totalTokens": 3500},
+					}})
+				default:
+					write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": 4700, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": 3300, "output": 1400, "totalTokens": 4700},
+					}})
+				}
+			case "tooluse-backlog":
+				fakeMu.Lock()
+				in, out, tot := cumInput, cumOutput, cumTotal
+				fakeMu.Unlock()
+				// Drop mid-turn toolUse stats queries (before Turn 1 finishes), then answer
+				// post-turn stats queries immediately with live session-cumulative counters.
+				if tot > 0 {
+					write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": tot, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": in, "output": out, "totalTokens": tot},
+					}})
+				}
+			case "late-final-after-turn2", "late-final-with-msg-usage":
+				if statsCalls == 1 {
+					// Hold Turn 1's final stats until AFTER Turn 2 has already added its tokens,
+					// simulating a delayed response carrying contaminated session totals.
+					fakeMu.Lock()
+					heldStatsID = id
+					fakeMu.Unlock()
+				} else {
+					fakeMu.Lock()
+					in, out, tot := cumInput, cumOutput, cumTotal
+					fakeMu.Unlock()
+					write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": tot, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": in, "output": out, "totalTokens": tot},
+					}})
+				}
+			default:
+				write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"contextUsage": map[string]any{"tokens": 14399, "contextWindow": 400000}}})
+			}
 		case "get_fork_messages":
 			write(map[string]any{"id": id, "type": "response", "command": typ, "success": true, "data": map[string]any{"messages": []map[string]string{{"entryId": "1", "text": "one"}, {"entryId": "2", "text": "two"}}}})
 		case "get_entries":
@@ -185,6 +259,151 @@ func TestHelperFakePi(t *testing.T) {
 					write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_end", "content": reply}})
 					write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
 				}()
+			case "usage-cache-hit":
+				write(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   activeModelProv,
+						"model":      activeModelID,
+						"stopReason": "stop",
+						"usage": map[string]any{
+							"input":       300,
+							"cacheRead":   1000,
+							"output":      200,
+							"totalTokens": 1500,
+						},
+					},
+				})
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "usage-cache-hit-b":
+				write(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   activeModelProv,
+						"model":      activeModelID,
+						"stopReason": "stop",
+						"usage": map[string]any{
+							"input":       100,
+							"cacheRead":   600,
+							"output":      150,
+							"totalTokens": 850,
+						},
+					},
+				})
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "usage-no-cache":
+				write(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   activeModelProv,
+						"model":      activeModelID,
+						"stopReason": "stop",
+						"usage": map[string]any{
+							"input":       500,
+							"output":      200,
+							"totalTokens": 700,
+						},
+					},
+				})
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "backlog-turn1":
+				go func() {
+					write(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "stopReason": "toolUse"}})
+					time.Sleep(25 * time.Millisecond)
+					write(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "stopReason": "toolUse"}})
+					time.Sleep(25 * time.Millisecond)
+					fakeMu.Lock()
+					cumInput += 1000
+					cumOutput += 500
+					cumTotal += 1500
+					fakeMu.Unlock()
+					write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+				}()
+			case "backlog-turn2":
+				fakeMu.Lock()
+				cumInput += 1500
+				cumOutput += 500
+				cumTotal += 2000
+				fakeMu.Unlock()
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "live-turn-1500":
+				fakeMu.Lock()
+				cumInput += 1000
+				cumOutput += 500
+				cumTotal += 1500
+				fakeMu.Unlock()
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "live-turn-2000":
+				fakeMu.Lock()
+				cumInput += 1500
+				cumOutput += 500
+				cumTotal += 2000
+				in, out, tot := cumInput, cumOutput, cumTotal
+				held := heldStatsID
+				heldStatsID = ""
+				fakeMu.Unlock()
+				if held != "" {
+					write(map[string]any{"id": held, "type": "response", "command": "get_session_stats", "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": tot, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": in, "output": out, "totalTokens": tot},
+					}})
+				}
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "live-turn-1200":
+				fakeMu.Lock()
+				cumInput += 800
+				cumOutput += 400
+				cumTotal += 1200
+				fakeMu.Unlock()
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "msg-turn-1500":
+				fakeMu.Lock()
+				cumInput += 1000
+				cumOutput += 500
+				cumTotal += 1500
+				fakeMu.Unlock()
+				write(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   activeModelProv,
+						"model":      activeModelID,
+						"stopReason": "stop",
+						"usage":      map[string]any{"input": 1000, "output": 500, "totalTokens": 1500},
+					},
+				})
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "msg-turn-2000":
+				fakeMu.Lock()
+				cumInput += 1400
+				cumOutput += 600
+				cumTotal += 2000
+				in, out, tot := cumInput, cumOutput, cumTotal
+				held := heldStatsID
+				heldStatsID = ""
+				fakeMu.Unlock()
+				if held != "" {
+					write(map[string]any{"id": held, "type": "response", "command": "get_session_stats", "success": true, "data": map[string]any{
+						"contextUsage": map[string]any{"tokens": tot, "contextWindow": 200000},
+						"tokens":       map[string]any{"input": in, "output": out, "totalTokens": tot},
+					}})
+				}
+				write(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   activeModelProv,
+						"model":      activeModelID,
+						"stopReason": "stop",
+						"usage":      map[string]any{"input": 1400, "output": 600, "totalTokens": 2000},
+					},
+				})
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
+			case "usage-basic":
+				write(map[string]any{"type": "agent_end", "messages": []map[string]any{{"role": "assistant", "stopReason": "stop"}}})
 			default:
 				reply := fmt.Sprintf("pi:%s:%s", activeModelID, activeThinking)
 				write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": reply}})

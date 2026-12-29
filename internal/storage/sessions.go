@@ -537,9 +537,10 @@ func (s *Store) UpdateSessionValidated(params protocol.SessionUpdateParams, vali
 		sess.UpdatedAt = now
 	}
 
+	ctxDetail, cacheTokens, cacheTouchedMS := marshalContextUsageColumns(sess.Usage)
 	if _, err := tx.Exec(
-		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, reasoning_effort = ?, updated_at = ?, context_tokens = ?, context_window = ? WHERE id = ?`,
-		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.ReasoningEffort, sess.UpdatedAt.UnixMilli(), sess.Usage.Tokens, sess.Usage.Window, sess.ID,
+		`UPDATE sessions SET title = ?, status = ?, model = ?, permission_mode = ?, reasoning_effort = ?, updated_at = ?, context_tokens = ?, context_window = ?, context_detail = ?, cache_tokens = ?, cache_touched_at = ? WHERE id = ?`,
+		sess.Title, string(sess.Status), sess.Model, string(sess.PermissionMode), sess.ReasoningEffort, sess.UpdatedAt.UnixMilli(), sess.Usage.Tokens, sess.Usage.Window, ctxDetail, cacheTokens, cacheTouchedMS, sess.ID,
 	); err != nil {
 		return protocol.Session{}, nil, err
 	}
@@ -705,7 +706,7 @@ func (s *Store) ListSessionsByParams(params protocol.SessionListParams) ([]proto
 	const selectPrefix = `
 SELECT
 	s.id, s.workspace_id, s.cwd, COALESCE(s.parent_session_id, ''), COALESCE(s.side_parent_session_id, ''), s.provider, s.provider_session_id,
-	s.model, s.permission_mode, s.reasoning_effort, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window, s.github,
+	s.model, s.permission_mode, s.reasoning_effort, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window, s.context_detail, s.cache_tokens, s.cache_touched_at, s.github,
 	COALESCE(t.id, ''),
 	COALESCE(t.state, ''),
 	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL)
@@ -760,13 +761,15 @@ LEFT JOIN turns t ON t.id = (
 func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
+	var ctxDetail string
+	var cacheTokens, cacheTouchedMS sql.NullInt64
 	err := tx.QueryRow(`
-SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, reasoning_effort, title, status, last_seq, created_at, updated_at, context_tokens, context_window, github
+SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, reasoning_effort, title, status, last_seq, created_at, updated_at, context_tokens, context_window, context_detail, cache_tokens, cache_touched_at, github
 FROM sessions WHERE id = ?`, sessionID,
 	).Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.ReasoningEffort, &sess.Title, &sess.Status,
-		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, (*linkList)(&sess.GitHub),
+		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, &ctxDetail, &cacheTokens, &cacheTouchedMS, (*linkList)(&sess.GitHub),
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Session{}, ErrNotFound
@@ -774,6 +777,7 @@ FROM sessions WHERE id = ?`, sessionID,
 	if err != nil {
 		return protocol.Session{}, err
 	}
+	applyContextUsageColumns(&sess.Usage, ctxDetail, cacheTokens, cacheTouchedMS)
 	if sess.WorkspaceID == scratchWorkspaceID {
 		sess.WorkspaceID = ""
 	}
@@ -809,16 +813,19 @@ func checkChildPermission(sess protocol.Session, mode protocol.PermissionMode) e
 func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 	var sess protocol.Session
 	var createdMS, updatedMS int64
+	var ctxDetail string
+	var cacheTokens, cacheTouchedMS sql.NullInt64
 	var activeTurnID, activeTurnState string
 	var waiting bool
 	if err := rows.Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.ReasoningEffort, &sess.Title, &sess.Status,
-		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, (*linkList)(&sess.GitHub),
+		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, &ctxDetail, &cacheTokens, &cacheTouchedMS, (*linkList)(&sess.GitHub),
 		&activeTurnID, &activeTurnState, &waiting,
 	); err != nil {
 		return protocol.Session{}, err
 	}
+	applyContextUsageColumns(&sess.Usage, ctxDetail, cacheTokens, cacheTouchedMS)
 	if sess.WorkspaceID == scratchWorkspaceID {
 		sess.WorkspaceID = ""
 	}
@@ -831,4 +838,45 @@ func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 		sess.WaitingForSubagents = waiting
 	}
 	return sess, nil
+}
+
+type persistedContextDetail struct {
+	LastCall    *protocol.TokenBreakdown      `json:"last_call,omitempty"`
+	Definitions *protocol.DefinitionsEstimate `json:"definitions,omitempty"`
+}
+
+func marshalContextUsageColumns(u protocol.ContextUsage) (detail string, cacheTokens any, cacheTouchedMS any) {
+	if u.LastCall != nil || u.Definitions != nil {
+		if raw, err := json.Marshal(persistedContextDetail{
+			LastCall:    u.LastCall,
+			Definitions: u.Definitions,
+		}); err == nil {
+			detail = string(raw)
+		}
+	}
+	if u.CacheTokens != nil {
+		cacheTokens = *u.CacheTokens
+	}
+	if u.CacheTouchedAt != nil && !u.CacheTouchedAt.IsZero() {
+		cacheTouchedMS = u.CacheTouchedAt.UTC().UnixMilli()
+	}
+	return detail, cacheTokens, cacheTouchedMS
+}
+
+func applyContextUsageColumns(u *protocol.ContextUsage, detail string, cacheTokens, cacheTouchedMS sql.NullInt64) {
+	if detail != "" {
+		var d persistedContextDetail
+		if json.Unmarshal([]byte(detail), &d) == nil {
+			u.LastCall = d.LastCall
+			u.Definitions = d.Definitions
+		}
+	}
+	if cacheTokens.Valid {
+		v := cacheTokens.Int64
+		u.CacheTokens = &v
+	}
+	if cacheTouchedMS.Valid {
+		ts := time.UnixMilli(cacheTouchedMS.Int64).UTC()
+		u.CacheTouchedAt = &ts
+	}
 }

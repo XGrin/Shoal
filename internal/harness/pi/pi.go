@@ -738,6 +738,23 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		}
 	}
 
+	if resumeSession == "" {
+		s.statsBaselineKnown = true
+	} else {
+		// Seed pre-resume cumulative session stats so a stats-only resumed turn
+		// computes only its own delta instead of billing prior session history.
+		if statsRaw, err := rpc.Call(initCtx, map[string]any{"type": "get_session_stats"}); err == nil {
+			var stats struct {
+				Tokens *piRawUsage `json:"tokens"`
+			}
+			if json.Unmarshal(statsRaw, &stats) == nil && stats.Tokens != nil && stats.Tokens.hasAny() {
+				norm := normalizePiBreakdown(*stats.Tokens)
+				s.lastStatsTokens = norm.Clone()
+				s.statsBaselineKnown = true
+			}
+		}
+	}
+
 	// consumeLoop is the sole sender and closer of s.events, eliminating any send-on-closed race.
 	go s.consumeLoop()
 	return s, nil
@@ -757,28 +774,63 @@ type session struct {
 	cancel       context.CancelFunc
 	delegationWG sync.WaitGroup
 
-	mu                 sync.Mutex
-	activeModel        string
-	activeEffort       string
-	turnActive         bool
-	cancelRequested    bool
-	pendingSteers      int
-	turnSeq            int64
-	usageTurnID        string
-	msgSeq             int64
-	lastErrMsg         string
-	lastStopReason     string
-	activeCompactionID string
-	nextCompactionSeq  atomic.Int64
-	retryActive        bool
-	pendingApprovals   map[string]struct{}
-	toolArgs           map[string]map[string]any
-	startedBlocks      map[string]bool
-	closed             bool
+	mu                       sync.Mutex
+	activeModel              string
+	activeEffort             string
+	turnActive               bool
+	cancelRequested          bool
+	pendingSteers            int
+	turnSeq                  int64
+	usageTurnID              string
+	msgSeq                   int64
+	lastErrMsg               string
+	lastStopReason           string
+	activeCompactionID       string
+	nextCompactionSeq        atomic.Int64
+	retryActive              bool
+	lastCall                 *protocol.TokenBreakdown
+	lastCacheTokens          *int64
+	lastCacheTouched         *time.Time
+	turnUsageCalls           int
+	turnUsageTokens          protocol.TokenBreakdown
+	turnUsageModels          map[string]*piModelAcc
+	turnUsageModelOrder      []string
+	turnUsageByMsg           bool
+	statsBaselineKnown       bool
+	lastStatsTokens          *protocol.TokenBreakdown
+	turnStats                map[string]*piTurnStats
+	turnStatsOrder           []string
+	lastStartedTurnID        string
+	pendingFinalStats        chan struct{}
+	pendingFinalStatsCount   int
+	statsTimeoutOverride     time.Duration
+	statsWaitTimeoutOverride time.Duration
+	activeStatsSeq           uint64
+	activeStatsCancel        context.CancelFunc
+	activeStatsKind          piStatsKind
+	activeStatsTurnID        string
+	pendingApprovals         map[string]struct{}
+	toolArgs                 map[string]map[string]any
+	startedBlocks            map[string]bool
+	closed                   bool
 }
 
 func (s *session) ProviderSessionID() string    { return s.sessionRef }
 func (s *session) Events() <-chan harness.Event { return s.events }
+
+func (s *session) statsQueryTimeout() time.Duration {
+	if s.statsTimeoutOverride > 0 {
+		return s.statsTimeoutOverride
+	}
+	return time.Second
+}
+
+func (s *session) statsWaitTimeout() time.Duration {
+	if s.statsWaitTimeoutOverride > 0 {
+		return s.statsWaitTimeoutOverride
+	}
+	return s.statsQueryTimeout() + 200*time.Millisecond
+}
 
 func (s *session) applyModel(ctx context.Context, fullModel string) error {
 	prov, mid := splitPiModelID(fullModel)
@@ -793,6 +845,11 @@ func (s *session) applyModel(ctx context.Context, fullModel string) error {
 		return s.wrapErr("pi set_model", err)
 	}
 	s.mu.Lock()
+	if !strings.EqualFold(s.activeModel, fullModel) {
+		s.lastCall = nil
+		s.lastCacheTokens = nil
+		s.lastCacheTouched = nil
+	}
 	s.activeModel = fullModel
 	// Pi resets thinking level to the newly selected model's default; invalidate cached effort
 	// so the next Prompt always applies the requested level explicitly.
@@ -802,11 +859,30 @@ func (s *session) applyModel(ctx context.Context, fullModel string) error {
 }
 
 func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
+	// Wait briefly for the previous turn's final get_session_stats to settle before
+	// switching models or sending the next prompt, so Turn N's stats stay under Turn N's
+	// model and Turn N+1 starts with a confirmed boundary baseline.
+	s.mu.Lock()
+	waitStats := s.pendingFinalStats
+	waitTimeout := s.statsWaitTimeout()
+	s.mu.Unlock()
+	if waitStats != nil {
+		timer := time.NewTimer(waitTimeout)
+		select {
+		case <-waitStats:
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+		timer.Stop()
+	}
+
 	if mdl := strings.TrimSpace(input.Model); mdl != "" {
 		s.mu.Lock()
 		cur := s.activeModel
 		s.mu.Unlock()
-		if mdl != cur {
+		if !strings.EqualFold(mdl, cur) {
 			if err := s.applyModel(ctx, mdl); err != nil {
 				return err
 			}
@@ -852,6 +928,12 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	s.lastStopReason = ""
 	s.activeCompactionID = ""
 	s.retryActive = false
+	s.turnUsageCalls = 0
+	s.turnUsageTokens = protocol.TokenBreakdown{}
+	s.turnUsageModels = nil
+	s.turnUsageModelOrder = nil
+	s.turnUsageByMsg = false
+	s.beginTurnStatsLocked(input.TurnID)
 	s.mu.Unlock()
 
 	params := map[string]any{"type": "prompt", "message": input.AgentText()}
@@ -865,6 +947,9 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	if _, err := s.rpc.Call(ctx, params); err != nil {
 		s.mu.Lock()
 		s.turnActive = false
+		if ts := s.turnStats[input.TurnID]; ts != nil {
+			ts.settled = true
+		}
 		s.mu.Unlock()
 		return s.wrapErr("pi prompt", err)
 	}
@@ -997,27 +1082,79 @@ func (s *session) wrapErr(op string, err error) error {
 }
 
 // Keep the stdout consumer free to drain events while Pi computes its stats.
-// One pending refresh suffices because each response is a full measurement.
-func (s *session) usageLoop(ctx context.Context, requests <-chan string, done chan<- struct{}) {
+// Final agent_end requests are queued in order so consecutive turns never drop a
+// turn's final delta; mid-turn toolUse refreshes coalesce when idle.
+func (s *session) usageLoop(ctx context.Context, requests <-chan piStatsRequest, done chan<- struct{}) {
 	defer close(done)
+	defer func() {
+		s.mu.Lock()
+		s.pendingFinalStatsCount = 0
+		if s.pendingFinalStats != nil {
+			close(s.pendingFinalStats)
+			s.pendingFinalStats = nil
+		}
+		s.mu.Unlock()
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case id := <-requests:
-			query, cancel := context.WithTimeout(ctx, time.Second)
-			data, err := s.rpc.Call(query, map[string]any{"type": "get_session_stats"})
-			cancel()
-			var stats struct {
-				Usage protocol.ContextUsage `json:"contextUsage"`
-			}
-			if err != nil || json.Unmarshal(data, &stats) != nil || !stats.Usage.Valid() {
+		case req := <-requests:
+			s.mu.Lock()
+			if s.skipStaleStatsRequestLocked(req) {
+				if req.kind == piStatsAgentEnd {
+					s.finishPendingFinalStatsLocked()
+				}
+				s.mu.Unlock()
 				continue
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case s.events <- harness.Event{Kind: harness.EventContextUsage, Usage: stats.Usage, UsageTurnID: id}:
+			query, cancel := context.WithTimeout(ctx, s.statsQueryTimeout())
+			s.activeStatsSeq++
+			mySeq := s.activeStatsSeq
+			s.activeStatsCancel = cancel
+			s.activeStatsKind = req.kind
+			s.activeStatsTurnID = req.turnID
+			s.mu.Unlock()
+
+			data, err := s.rpc.Call(query, map[string]any{"type": "get_session_stats"})
+			var stats struct {
+				Usage  protocol.ContextUsage `json:"contextUsage"`
+				Tokens *piRawUsage           `json:"tokens"`
+			}
+			validResp := err == nil && json.Unmarshal(data, &stats) == nil
+			var ctxUsage protocol.ContextUsage
+			var fallbackTurnUsage *protocol.TurnUsage
+			s.mu.Lock()
+			if s.activeStatsSeq == mySeq {
+				s.activeStatsCancel = nil
+				s.activeStatsTurnID = ""
+			}
+			if validResp {
+				ctxUsage, fallbackTurnUsage = s.applySessionStatsLocked(req, stats)
+			} else {
+				s.handleFailedSessionStatsLocked(req)
+			}
+			if req.kind == piStatsAgentEnd {
+				s.finishPendingFinalStatsLocked()
+			}
+			s.mu.Unlock()
+			cancel()
+			if !validResp {
+				continue
+			}
+			if ctxUsage.Valid() {
+				select {
+				case <-ctx.Done():
+					return
+				case s.events <- harness.Event{Kind: harness.EventContextUsage, Usage: ctxUsage, UsageTurnID: req.turnID}:
+				}
+			}
+			if fallbackTurnUsage != nil && fallbackTurnUsage.HasData() {
+				select {
+				case <-ctx.Done():
+					return
+				case s.events <- harness.Event{Kind: harness.EventTurnUsage, TurnUsage: fallbackTurnUsage, UsageTurnID: req.turnID}:
+				}
 			}
 		}
 	}
@@ -1030,7 +1167,7 @@ func (s *session) consumeLoop() {
 		}
 		close(s.events)
 	}()
-	requests := make(chan string, 1)
+	requests := make(chan piStatsRequest, 8)
 	done := make(chan struct{})
 	ctx, stop := context.WithCancel(s.ctx)
 	go s.usageLoop(ctx, requests, done)
@@ -1072,6 +1209,9 @@ func (s *session) consumeLoop() {
 		case "auto_retry_end", "summarization_retry_finished":
 			s.handleRetryEnd(raw)
 		case "message_end":
+			if tu, turnID := s.recordMessageEndUsage(raw); tu != nil && tu.HasData() {
+				s.emit(harness.Event{Kind: harness.EventTurnUsage, TurnUsage: tu, UsageTurnID: turnID})
+			}
 			var end struct {
 				Message struct {
 					StopReason string `json:"stopReason"`
@@ -1084,18 +1224,43 @@ func (s *session) consumeLoop() {
 		case "agent_end", "compaction_end", "auto_compaction_end":
 			s.mu.Lock()
 			id := s.usageTurnID
-			s.mu.Unlock()
-			if env.Type == "agent_end" {
+			kind := piStatsToolUse
+			switch env.Type {
+			case "agent_end":
 				lastAgent = id
+				kind = piStatsAgentEnd
+				if ts := s.turnStats[id]; ts != nil {
+					ts.ended = true
+				}
+				// Abort any in-flight mid-turn toolUse stats query so this turn's final
+				// get_session_stats does not queue behind stale tool-use refreshes.
+				if s.activeStatsCancel != nil && s.activeStatsKind == piStatsToolUse {
+					s.activeStatsCancel()
+				}
+				s.pendingFinalStatsCount++
+				if s.pendingFinalStats == nil {
+					s.pendingFinalStats = make(chan struct{})
+				}
+			case "compaction_end", "auto_compaction_end":
+				kind = piStatsCompaction
+				if lastAgent != "" {
+					id = lastAgent
+				}
 			}
-			if (env.Type == "compaction_end" || env.Type == "auto_compaction_end") && lastAgent != "" {
-				id = lastAgent
+			s.mu.Unlock()
+			req := piStatsRequest{turnID: id, kind: kind}
+			if kind == piStatsToolUse {
+				// Non-final mid-turn refresh is best-effort and never blocks or evicts a final stats request.
+				select {
+				case requests <- req:
+				default:
+				}
+			} else {
+				select {
+				case requests <- req:
+				case <-ctx.Done():
+				}
 			}
-			select {
-			case <-requests:
-			default:
-			}
-			requests <- id
 			if env.Type == "agent_end" {
 				s.handleAgentEnd(raw)
 			} else if env.Type == "compaction_end" || env.Type == "auto_compaction_end" {

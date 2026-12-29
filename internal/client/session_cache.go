@@ -29,6 +29,8 @@ func (c *EngineClient) Sessions(hostID, workspaceID string) []Session {
 			continue
 		}
 		s := sc.session
+		s.Usage = sc.session.Usage.Clone()
+		s.TurnUsages = cloneTurnUsages(sc.session.TurnUsages)
 		s.Plan = sc.session.Plan.Clone()
 		s.ModelRetry = sc.session.ModelRetry.Clone()
 		s.WorktreeSetup = sc.session.WorktreeSetup.Clone()
@@ -160,6 +162,8 @@ func (c *EngineClient) PanelSnapshot(key SessionKey) (Session, []Item, []DiffFil
 		items[i] = cloneItem(it)
 	}
 	s := sc.session
+	s.Usage = sc.session.Usage.Clone()
+	s.TurnUsages = cloneTurnUsages(sc.session.TurnUsages)
 	s.Plan = sc.session.Plan.Clone()
 	s.ModelRetry = sc.session.ModelRetry.Clone()
 	s.WorktreeSetup = sc.session.WorktreeSetup.Clone()
@@ -290,9 +294,20 @@ func (c *EngineClient) LoadEarlierItems(ctx context.Context, key SessionKey) ([]
 	sc.hasMoreBefore = snap.HasMoreBefore
 	hasMore := sc.hasMoreBefore
 	var updatedSess *Session
+	timingsChanged := false
 	if nextTimings, changed := mergeTurnTimings(sc.session.TurnTimings, snap.Turns); changed {
 		sc.session.TurnTimings = nextTimings
+		timingsChanged = true
+	}
+	usagesChanged := false
+	if nextUsages, changed := mergeTurnUsages(sc.session.TurnUsages, snap.Turns); changed {
+		sc.session.TurnUsages = nextUsages
+		usagesChanged = true
+	}
+	if timingsChanged || usagesChanged {
 		sCopy := sc.session
+		sCopy.Usage = sc.session.Usage.Clone()
+		sCopy.TurnUsages = cloneTurnUsages(sc.session.TurnUsages)
 		updatedSess = &sCopy
 	}
 	c.mu.Unlock()
@@ -878,6 +893,9 @@ func (sc *sessionCache) mergeDirectorySession(sess Session, seq int64) Session {
 	if len(sess.TurnTimings) == 0 && len(sc.session.TurnTimings) > 0 {
 		sess.TurnTimings = sc.session.TurnTimings
 	}
+	if len(sess.TurnUsages) == 0 && len(sc.session.TurnUsages) > 0 {
+		sess.TurnUsages = cloneTurnUsages(sc.session.TurnUsages)
+	}
 	if sc.failedSeq > 0 && sess.State == SessionIdle && seq <= sc.failedUpTo {
 		sess.State = SessionError
 		sess.ErrorSeq = sc.failedSeq
@@ -947,6 +965,7 @@ func (c *EngineClient) applySnapshotLocked(hc *hostConn, snap protocol.SessionSn
 		hc.sessionOrder = append([]string{snap.Session.ID}, hc.sessionOrder...)
 	}
 	sess.TurnTimings, _ = mergeTurnTimings(sess.TurnTimings, snap.Turns)
+	sess.TurnUsages, _ = mergeTurnUsages(sess.TurnUsages, snap.Turns)
 	sess.Rewind = snap.Rewind
 	sess.Plan = snap.Plan.Clone()
 

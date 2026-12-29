@@ -534,8 +534,12 @@ type Worktree struct {
 // ContextUsage is the last reported occupancy, not cumulative billing usage.
 // A nil token count is distinct from a reported empty context.
 type ContextUsage struct {
-	Tokens *int64 `json:"tokens,omitempty"`
-	Window int64  `json:"contextWindow,omitempty"`
+	Tokens         *int64               `json:"tokens,omitempty"`
+	Window         int64                `json:"contextWindow,omitempty"`
+	LastCall       *TokenBreakdown      `json:"last_call,omitempty"`
+	CacheTokens    *int64               `json:"cache_tokens,omitempty"`
+	CacheTouchedAt *time.Time           `json:"cache_touched_at,omitempty"`
+	Definitions    *DefinitionsEstimate `json:"definitions,omitempty"`
 }
 
 func (u ContextUsage) Valid() bool {
@@ -675,6 +679,7 @@ type Turn struct {
 	State       TurnState  `json:"state"`
 	RequestID   string     `json:"request_id,omitempty"`
 	Error       string     `json:"error,omitempty"`
+	Usage       *TurnUsage `json:"usage,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
 	CompletedAt *time.Time `json:"completed_at,omitempty"`

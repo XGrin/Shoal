@@ -267,6 +267,8 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 		delegation:       opts.Delegation,
 		sessionTools:     opts.SessionTools,
 		permissionMode:   opts.PermissionMode,
+		activeModel:      strings.TrimSpace(opts.Model),
+		resumed:          resumeThreadID != "",
 		ctx:              sessCtx,
 		cancel:           sessCancel,
 	}
@@ -424,6 +426,13 @@ type session struct {
 
 	mu                sync.Mutex
 	activeTurnID      string
+	activeModel       string
+	resumed           bool
+	hasBaselineTotal  bool
+	turnStartTotal    codexRawUsage
+	lastSeenTotal     codexRawUsage
+	turnCalls         int
+	turnAccumLast     protocol.TokenBreakdown
 	turnActive        bool
 	turnIDReady       chan struct{}
 	questionIDs       sync.Map
@@ -466,6 +475,12 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	s.startedThinking = make(map[string]bool)
 	s.compactedThisTurn = false
 	s.retryAttempt = 0
+	if mdl := strings.TrimSpace(input.Model); mdl != "" {
+		s.activeModel = mdl
+	}
+	s.turnStartTotal = s.lastSeenTotal
+	s.turnCalls = 0
+	s.turnAccumLast = protocol.TokenBreakdown{}
 	s.mu.Unlock()
 
 	turnParams := map[string]any{
@@ -735,21 +750,62 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 		var report struct {
 			TurnID string `json:"turnId"`
 			Usage  struct {
-				Last struct {
-					Total *int64 `json:"totalTokens"`
-				} `json:"last"`
-				Window int64 `json:"modelContextWindow"`
+				Last   codexRawUsage `json:"last"`
+				Total  codexRawUsage `json:"total"`
+				Window int64         `json:"modelContextWindow"`
 			} `json:"tokenUsage"`
 		}
 		if json.Unmarshal(raw, &report) != nil {
 			return
 		}
+		now := time.Now().UTC()
+		ctxUsage := buildCodexContextUsage(report.Usage.Last, report.Usage.Window, now)
+		lastNorm := normalizeCodexBreakdown(report.Usage.Last)
+
 		s.mu.Lock()
 		current := s.turnActive && s.activeTurnID != "" && s.activeTurnID == report.TurnID
+		var turnUsage *protocol.TurnUsage
+		if current {
+			var turnNorm protocol.TokenBreakdown
+			if report.Usage.Total.hasAny() {
+				// On the first report of a resumed Codex thread, Total includes prior turns.
+				// Recover the pre-turn baseline as (Total - Last) so only this turn's delta is billed.
+				if s.resumed && !s.hasBaselineTotal && report.Usage.Total.Total != nil && report.Usage.Last.Total != nil && *report.Usage.Total.Total > *report.Usage.Last.Total {
+					s.turnStartTotal = subtractCodexRaw(report.Usage.Total, report.Usage.Last)
+				}
+				s.hasBaselineTotal = true
+				s.lastSeenTotal = report.Usage.Total
+				turnNorm = normalizeCodexBreakdown(subtractCodexRaw(report.Usage.Total, s.turnStartTotal))
+			} else if lastNorm.HasData() {
+				s.turnAccumLast.Add(lastNorm)
+				turnNorm = s.turnAccumLast.CloneValue()
+			}
+			if turnNorm.HasData() {
+				s.turnCalls++
+				tu := protocol.TurnUsage{
+					Calls:  s.turnCalls,
+					Tokens: turnNorm,
+				}
+				if s.activeModel != "" {
+					tu.Models = []protocol.ModelUsage{{
+						Model:  s.activeModel,
+						Role:   "primary",
+						Calls:  s.turnCalls,
+						Tokens: turnNorm.CloneValue(),
+					}}
+				}
+				turnUsage = &tu
+			}
+		} else if report.Usage.Total.hasAny() {
+			s.hasBaselineTotal = true
+			s.lastSeenTotal = report.Usage.Total
+		}
 		s.mu.Unlock()
-		u := protocol.ContextUsage{Tokens: report.Usage.Last.Total, Window: report.Usage.Window}
-		if current && u.Valid() {
-			s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: u})
+
+		if current && ctxUsage.Valid() {
+			s.emit(harness.Event{Kind: harness.EventContextUsage, Usage: ctxUsage, TurnUsage: turnUsage})
+		} else if current && turnUsage != nil && turnUsage.HasData() {
+			s.emit(harness.Event{Kind: harness.EventTurnUsage, TurnUsage: turnUsage})
 		}
 	case "turn/started":
 		if tid := nestedTurnID(params); tid != "" {

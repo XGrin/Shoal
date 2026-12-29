@@ -181,9 +181,18 @@ func (s *Store) startTurnTx(
 		`UPDATE sessions SET title = ?, model = ?, permission_mode = ?, reasoning_effort = ?, updated_at = ?, provider = ?,
 		 context_tokens=CASE WHEN provider=? AND model=? THEN context_tokens END,
 		 context_window=CASE WHEN provider=? AND model=? THEN context_window ELSE 0 END,
+		 context_detail=CASE WHEN provider=? AND model=? THEN context_detail ELSE '' END,
+		 cache_tokens=CASE WHEN provider=? AND model=? THEN cache_tokens END,
+		 cache_touched_at=CASE WHEN provider=? AND model=? THEN cache_touched_at END,
 		 provider_session_id = COALESCE((SELECT native_id FROM provider_threads WHERE session_id = ? AND provider = ?), '')
 		 WHERE id = ?`,
-		newTitle, newModel, string(newPerm), newEffort, nowMS, provider, provider, newModel, provider, newModel, sess.ID, provider, sess.ID,
+		newTitle, newModel, string(newPerm), newEffort, nowMS, provider,
+		provider, newModel,
+		provider, newModel,
+		provider, newModel,
+		provider, newModel,
+		provider, newModel,
+		sess.ID, provider, sess.ID,
 	); err != nil {
 		return res, nil, false, err
 	}
@@ -788,10 +797,11 @@ func getTurnTx(tx *sql.Tx, turnID string) (protocol.Turn, error) {
 	var t protocol.Turn
 	var createdMS, updatedMS int64
 	var completedMS sql.NullInt64
+	var usageJSON string
 	err := tx.QueryRow(`
-SELECT id, session_id, provider, state, request_id, error, created_at, updated_at, completed_at
+SELECT id, session_id, provider, state, request_id, error, created_at, updated_at, completed_at, usage_json
 FROM turns WHERE id = ?`, turnID,
-	).Scan(&t.ID, &t.SessionID, &t.Provider, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS)
+	).Scan(&t.ID, &t.SessionID, &t.Provider, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS, &usageJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Turn{}, ErrNotFound
 	}
@@ -804,6 +814,12 @@ FROM turns WHERE id = ?`, turnID,
 		ct := time.UnixMilli(completedMS.Int64).UTC()
 		t.CompletedAt = &ct
 	}
+	if usageJSON != "" {
+		var u protocol.TurnUsage
+		if json.Unmarshal([]byte(usageJSON), &u) == nil && u.HasData() {
+			t.Usage = &u
+		}
+	}
 	return t, nil
 }
 
@@ -811,7 +827,8 @@ FROM turns WHERE id = ?`, turnID,
 // without treating a measurement as user activity.
 func (s *Store) RecordContextUsage(sessionID, turnID, model string, usage protocol.ContextUsage) (protocol.SessionEvent, error) {
 	var zero protocol.SessionEvent
-	if !usage.Valid() && usage != (protocol.ContextUsage{}) {
+	isReset := usage == (protocol.ContextUsage{})
+	if !usage.Valid() && !isReset {
 		return zero, errors.New("invalid context usage")
 	}
 	s.mu.Lock()
@@ -821,12 +838,29 @@ func (s *Store) RecordContextUsage(sessionID, turnID, model string, usage protoc
 		return zero, err
 	}
 	defer tx.Rollback()
+
+	effective := usage.Clone()
+	if !isReset && effective.CacheTokens == nil && effective.CacheTouchedAt == nil {
+		var prevCacheTokens, prevCacheTouchedMS sql.NullInt64
+		if err := tx.QueryRow(`SELECT cache_tokens, cache_touched_at FROM sessions WHERE id = ?`, sessionID).Scan(&prevCacheTokens, &prevCacheTouchedMS); err == nil {
+			if prevCacheTokens.Valid {
+				v := prevCacheTokens.Int64
+				effective.CacheTokens = &v
+			}
+			if prevCacheTouchedMS.Valid {
+				ts := time.UnixMilli(prevCacheTouchedMS.Int64).UTC()
+				effective.CacheTouchedAt = &ts
+			}
+		}
+	}
+
+	ctxDetail, cacheTokens, cacheTouchedMS := marshalContextUsageColumns(effective)
 	// Pi can compact after completion. Only the newest turn of this model
 	// may report, even when an older asynchronous request finishes later.
-	res, err := tx.Exec(`UPDATE sessions SET context_tokens=?, context_window=?
+	res, err := tx.Exec(`UPDATE sessions SET context_tokens=?, context_window=?, context_detail=?, cache_tokens=?, cache_touched_at=?
 	WHERE id=? AND model=? AND ? = (SELECT CASE WHEN provider=sessions.provider THEN id END
 	FROM turns WHERE session_id=sessions.id ORDER BY rowid DESC LIMIT 1)`,
-		usage.Tokens, usage.Window, sessionID, model, turnID)
+		effective.Tokens, effective.Window, ctxDetail, cacheTokens, cacheTouchedMS, sessionID, model, turnID)
 	if err != nil {
 		return zero, err
 	}
@@ -837,11 +871,48 @@ func (s *Store) RecordContextUsage(sessionID, turnID, model string, usage protoc
 	if n == 0 {
 		return zero, ErrNotFound
 	}
-	payload, err := json.Marshal(usage)
+	payload, err := json.Marshal(effective)
 	if err != nil {
 		return zero, err
 	}
 	ev, err := appendEventWithTouchTx(tx, sessionID, turnID, "", protocol.EventContextUsage, payload, time.Now().UTC(), false)
+	if err != nil {
+		return zero, err
+	}
+	return ev, tx.Commit()
+}
+
+// RecordTurnUsage persists cumulative billing usage on a turn and appends a turn.usage
+// event without treating the measurement as user activity.
+func (s *Store) RecordTurnUsage(sessionID, turnID string, usage protocol.TurnUsage) (protocol.SessionEvent, error) {
+	var zero protocol.SessionEvent
+	if sessionID == "" || turnID == "" || !usage.HasData() {
+		return zero, ErrInvalidInput
+	}
+	payload, err := json.Marshal(usage)
+	if err != nil {
+		return zero, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return zero, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`UPDATE turns SET usage_json = ? WHERE id = ? AND session_id = ?`, string(payload), turnID, sessionID)
+	if err != nil {
+		return zero, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return zero, err
+	}
+	if n == 0 {
+		return zero, ErrNotFound
+	}
+	ev, err := appendEventWithTouchTx(tx, sessionID, turnID, "", protocol.EventTurnUsageUpdated, payload, time.Now().UTC(), false)
 	if err != nil {
 		return zero, err
 	}

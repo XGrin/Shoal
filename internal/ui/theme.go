@@ -185,4 +185,11 @@ var (
 	colFindMatchBg          = s.LightDark(s.RGBA(250, 204, 21, 0.34), s.RGBA(250, 204, 21, 0.24))
 	colFindCurrentBg        = s.LightDark(s.RGBA(245, 158, 11, 0.50), s.RGBA(249, 115, 22, 0.40))
 	colPreviewLineHighlight = s.LightDark(s.RGBA(245, 158, 11, 0.35), s.RGBA(251, 146, 60, 0.26))
+	// Token telemetry segment tones: restrained architectural hues matched to
+	// Rhea Neutral surfaces (light contrast >= 4.5:1 for cache-hit ink).
+	colUsageInput      = s.LightDark(s.Hex("#27272a"), s.Hex("#e4e4e7"))
+	colUsageCacheRead  = s.LightDark(s.Hex("#1b7a52"), s.Hex("#3ec48f"))
+	colUsageCacheWrite = s.LightDark(s.Hex("#a1a1aa"), s.Hex("#63636c"))
+	colUsageOutput     = s.LightDark(s.Hex("#3b6fd8"), s.Hex("#6b9eff"))
+	colUsageReasoning  = s.LightDark(s.Hex("#7b68cc"), s.Hex("#a899f0"))
 )

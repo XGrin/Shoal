@@ -813,7 +813,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 					})
 					myui.Row().Style(
 						s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
-						s.Align(s.Center), s.Gap(6), s.Padding(2, 0), s.Overflow(s.Clip),
+						s.Align(s.Center), s.Gap(6), s.Padding(2, 0), s.Wrap(mode != layoutDesktop),
 					).Children(func() {
 						myui.Text(notice.Title).Style(
 							s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol),
@@ -834,6 +834,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 								s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 							)
 						})
+						a.renderTurnUsageFooterEntry(r, nil, func() bool { return true }, mode != layoutDesktop || runtime.GOOS == "ios" || runtime.GOOS == "android")
 					})
 				}
 			}
@@ -1973,21 +1974,30 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 	if alignEnd && alwaysVisible {
 		stripHeight = 50
 	}
+	stripStyle := s.Of(
+		s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
+		s.MinHeight(stripHeight), s.Padding(4, 0, 2, 0),
+		s.Align(s.Center), s.Justify(justify), s.Gap(6),
+	)
+	if alwaysVisible && !alignEnd {
+		stripStyle = s.Of(stripStyle, s.Wrap(true))
+	} else {
+		stripStyle = s.Of(stripStyle, s.Height(stripHeight), s.Overflow(s.Clip))
+	}
 	showTimestamp := func() bool {
 		return ready() && !r.createdAt.IsZero() && !hasTurnTiming() && stripRevealed()
 	}
 
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Width(s.Fill), s.MinWidth(0),
-		s.Height(stripHeight), s.Padding(4, 0, 2, 0),
-		s.Align(s.Center), s.Justify(justify), s.Gap(6), s.Overflow(s.Clip),
-	).Children(func() {
+	myui.Row().Style(stripStyle).Children(func() {
 		myui.Show(hasTurnTiming, func() {
 			myui.Text(turnTimingText.Get).Style(
 				s.FontSize(12), s.TextColor(colTextSecondary),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
 		})
+		if !alignEnd {
+			a.renderTurnUsageFooterEntry(r, ready, hasTurnTiming, alwaysVisible)
+		}
 		myui.Show(showTimestamp, func() {
 			myui.Text(func() string {
 				return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())

@@ -162,6 +162,7 @@ const (
 	EventSessionReady        EventKind = "session_ready"
 	EventSessionTitle        EventKind = "session_title"
 	EventContextUsage        EventKind = "context_usage"
+	EventTurnUsage           EventKind = "turn_usage"
 	EventPlanUpdated         EventKind = "plan_updated"
 	EventMessageDelta        EventKind = "message_delta"
 	EventMessageCompleted    EventKind = "message_completed"
@@ -236,6 +237,7 @@ type RetryInfo struct {
 type Event struct {
 	UsageTurnID       string // Origin of delayed provider statistics.
 	Usage             protocol.ContextUsage
+	TurnUsage         *protocol.TurnUsage
 	Kind              EventKind
 	ProviderSessionID string
 	ItemID            string

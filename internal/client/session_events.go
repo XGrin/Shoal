@@ -268,7 +268,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 		sc.session.ReasoningEffort = ps.ReasoningEffort
 		sc.session.Branch = ps.Branch
-		sc.session.Usage = ps.Usage
+		sc.session.Usage = ps.Usage.Clone()
 		sc.session.Compacting = ps.Compacting
 		sc.session.ModelRetry = mergeModelRetry(sc.session.ModelRetry, ps.ModelRetry)
 		sc.session.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, ps.WorktreeSetup)
@@ -393,7 +393,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		return nil, true
 	}
 	sc.lastAppliedSeq = ev.Seq
-	if ev.Kind != protocol.EventContextUsage && ev.Kind != protocol.EventPlanUpdated {
+	if ev.Kind != protocol.EventContextUsage && ev.Kind != protocol.EventTurnUsageUpdated && ev.Kind != protocol.EventPlanUpdated {
 		sc.session.UpdatedAt = ev.Timestamp
 		sc.session.ElapsedLabel = formatElapsed(ev.Timestamp)
 	}
@@ -405,11 +405,27 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 	case protocol.EventContextUsage:
 		var u protocol.ContextUsage
 		if json.Unmarshal(ev.Payload, &u) == nil && (u.Valid() || u == (protocol.ContextUsage{})) {
-			sc.session.Usage = u
+			sc.session.Usage = u.Clone()
 			if sc.failedSeq > 0 && ev.Seq > sc.failedUpTo {
 				sc.failedUpTo = ev.Seq
 			}
 			copy := sc.session
+			copy.Usage = sc.session.Usage.Clone()
+			copy.TurnUsages = cloneTurnUsages(sc.session.TurnUsages)
+			copy.Plan = sc.session.Plan.Clone()
+			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &copy})
+		}
+
+	case protocol.EventTurnUsageUpdated:
+		var u protocol.TurnUsage
+		if ev.TurnID != "" && json.Unmarshal(ev.Payload, &u) == nil && u.HasData() {
+			sc.session.TurnUsages = withTurnUsage(sc.session.TurnUsages, ev.TurnID, u)
+			if sc.failedSeq > 0 && ev.Seq > sc.failedUpTo {
+				sc.failedUpTo = ev.Seq
+			}
+			copy := sc.session
+			copy.Usage = sc.session.Usage.Clone()
+			copy.TurnUsages = cloneTurnUsages(sc.session.TurnUsages)
 			copy.Plan = sc.session.Plan.Clone()
 			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &copy})
 		}
@@ -490,6 +506,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		_ = json.Unmarshal(ev.Payload, &p)
 		if p.Turn != nil {
 			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
+			if p.Turn.Usage != nil && p.Turn.Usage.HasData() {
+				sc.session.TurnUsages = withTurnUsage(sc.session.TurnUsages, p.Turn.ID, *p.Turn.Usage)
+			}
 		}
 		sc.session.ActiveTurnID = ""
 		sc.session.Compacting = false
@@ -517,6 +536,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		_ = json.Unmarshal(ev.Payload, &p)
 		if p.Turn != nil {
 			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
+			if p.Turn.Usage != nil && p.Turn.Usage.HasData() {
+				sc.session.TurnUsages = withTurnUsage(sc.session.TurnUsages, p.Turn.ID, *p.Turn.Usage)
+			}
 		}
 		sc.session.ActiveTurnID = ""
 		sc.session.Compacting = false
@@ -724,6 +746,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				updated := sc.preserveNewerMeta(convertProtocolSession(hostID, ps), ev.Seq)
 				updated.Draft = sc.session.Draft
 				updated.TurnTimings = sc.session.TurnTimings
+				updated.TurnUsages = cloneTurnUsages(sc.session.TurnUsages)
 				updated.Plan = sc.session.Plan.Clone()
 				updated.ModelRetry = mergeModelRetry(sc.session.ModelRetry, updated.ModelRetry)
 				updated.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, updated.WorktreeSetup)

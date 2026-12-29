@@ -1029,7 +1029,7 @@ func TestComposerContextMeter(t *testing.T) {
 	}
 	tt.Advance(100 * time.Millisecond)
 	settleFrames(tt)
-	for _, label := range []string{"4%", "14,399 / 400,000 tokens", "剩余 385,601 tokens"} {
+	for _, label := range []string{"4%", "14,399 / 400,000 Token", "剩余 385,601 Token"} {
 		if !tt.HasExactText(label) {
 			t.Fatalf("missing %q, session model %q selection %q", label, sess.Model, a.model.Peek())
 		}
@@ -1067,10 +1067,10 @@ func TestContextUsagePartialReports(t *testing.T) {
 		u                  protocol.ContextUsage
 		primary, secondary string
 	}{
-		{protocol.ContextUsage{Tokens: &zero, Window: 100}, "0 / 100 tokens", "剩余 100 tokens"},
-		{protocol.ContextUsage{Tokens: &used, Window: 100}, "101 / 100 tokens", "剩余 0 tokens"},
-		{protocol.ContextUsage{Tokens: &used}, "已用 101 tokens", "未报告上下文上限"},
-		{protocol.ContextUsage{Window: 100}, "容量 100 tokens", "正在等待上下文用量"},
+		{protocol.ContextUsage{Tokens: &zero, Window: 100}, "0 / 100 Token", "剩余 100 Token"},
+		{protocol.ContextUsage{Tokens: &used, Window: 100}, "101 / 100 Token", "剩余 0 Token"},
+		{protocol.ContextUsage{Tokens: &used}, "已用 101 Token", "未报告上下文上限"},
+		{protocol.ContextUsage{Window: 100}, "容量 100 Token", "正在等待上下文用量"},
 	} {
 		first, second := contextLines(tc.u, LangZH)
 		if first != tc.primary || second != tc.secondary || contextFraction(tc.u) > 1 {
@@ -1161,13 +1161,13 @@ func TestContextMeterTouch(t *testing.T) {
 	}
 	shown := func() bool {
 		settleFrames(tt)
-		return tt.HasText("4%") && tt.HasExactText("14,399 / 400,000 tokens") && tt.HasExactText("剩余 385,601 tokens")
+		return tt.HasText("4%") && tt.HasExactText("14,399 / 400,000 Token") && tt.HasExactText("剩余 385,601 Token")
 	}
 	tap(ring.Center())
 	if !shown() {
 		t.Fatalf("tap did not open the card: %v", tt.Texts())
 	}
-	if r, ok := tt.Find("14,399 / 400,000 tokens"); !ok || r.X < 0 || r.X+r.W > 390 || r.Y < 0 || r.Y > 844 {
+	if r, ok := tt.Find("14,399 / 400,000 Token"); !ok || r.X < 0 || r.X+r.W > 390 || r.Y < 0 || r.Y > 844 {
 		t.Fatalf("card is not within the phone window: ok=%v rect=%+v", ok, r)
 	}
 	tap(ring.Center())

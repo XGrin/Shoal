@@ -12,7 +12,17 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-var contextHeading = [2]string{"上下文窗口", "Context window"}
+var (
+	contextHeading         = [2]string{"上下文窗口", "Context window"}
+	contextLastCallHeading = [2]string{"最近一次调用", "Last call"}
+	contextDefsHeading     = [2]string{"可加载定义估算", "Loadable definitions est."}
+	usageLabelInput        = [2]string{"非缓存输入", "Non-cached input"}
+	usageLabelCacheRead    = [2]string{"缓存读取", "Cache read"}
+	usageLabelCacheWrite   = [2]string{"缓存写入", "Cache write"}
+	usageLabelOutput       = [2]string{"输出", "Output"}
+	usageLabelReasoning    = [2]string{"推理", "Reasoning"}
+	usageRetryUnknownCopy  = [2]string{"正在等待模型重试", "Waiting for model retry"}
+)
 
 func groupedTokens(n int64) string {
 	digits := strconv.FormatInt(n, 10)
@@ -22,16 +32,55 @@ func groupedTokens(n int64) string {
 	return digits
 }
 
+func formatSharePercent(part, total int64) string {
+	if total <= 0 || part <= 0 {
+		return ""
+	}
+	pct := float64(part) * 100 / float64(total)
+	if pct < 0.5 {
+		return "<1%"
+	}
+	return fmt.Sprintf("%d%%", int(math.Round(pct)))
+}
+
+func breakdownTotalForShare(b protocol.TokenBreakdown) int64 {
+	if total, ok := b.TotalTokens(); ok && total > 0 {
+		return total
+	}
+	return ptrInt64Val(b.Input) + ptrInt64Val(b.CacheRead) + ptrInt64Val(b.CacheWrite) + ptrInt64Val(b.Output) + ptrInt64Val(b.Reasoning)
+}
+
 func contextLines(u protocol.ContextUsage, lang Lang) (string, string) {
 	switch {
 	case !u.Valid():
 		return [2]string{"此智能体尚未报告上下文用量", "Context usage not reported by this agent yet"}[lang], ""
 	case u.Tokens == nil:
-		return fmt.Sprintf([2]string{"容量 %s tokens", "%s token capacity"}[lang], groupedTokens(u.Window)), [2]string{"正在等待上下文用量", "Waiting for context usage"}[lang]
+		return fmt.Sprintf([2]string{"容量 %s Token", "%s Token capacity"}[lang], groupedTokens(u.Window)), [2]string{"正在等待上下文用量", "Waiting for context usage"}[lang]
 	case u.Window == 0:
-		return fmt.Sprintf([2]string{"已用 %s tokens", "%s tokens used"}[lang], groupedTokens(*u.Tokens)), [2]string{"未报告上下文上限", "Context limit not reported"}[lang]
+		return fmt.Sprintf([2]string{"已用 %s Token", "%s Token used"}[lang], groupedTokens(*u.Tokens)), [2]string{"未报告上下文上限", "Context limit not reported"}[lang]
 	default:
-		return groupedTokens(*u.Tokens) + " / " + groupedTokens(u.Window) + " tokens", fmt.Sprintf([2]string{"剩余 %s tokens", "%s tokens remaining"}[lang], groupedTokens(max(0, u.Window-*u.Tokens)))
+		return groupedTokens(*u.Tokens) + " / " + groupedTokens(u.Window) + " Token", fmt.Sprintf([2]string{"剩余 %s Token", "%s Token remaining"}[lang], groupedTokens(max(0, u.Window-*u.Tokens)))
+	}
+}
+
+func contextRetryBannerText(u protocol.ContextUsage, lang Lang) string {
+	if u.Valid() && u.Tokens != nil && u.Window > 0 {
+		pct := int(math.Round(contextFraction(u) * 100))
+		return fmt.Sprintf([2]string{"上次读取的 %d%%，正在重试", "Last read %d%%, retrying"}[lang], pct)
+	}
+	return usageRetryUnknownCopy[lang]
+}
+
+func contextDefinitionsSubtitle(d protocol.DefinitionsEstimate, lang Lang) string {
+	switch {
+	case d.SkillCount > 0 && d.MCPServerCount > 0:
+		return fmt.Sprintf([2]string{"技能目录 · %d 个 MCP 服务", "Skills catalog · %d MCP servers"}[lang], d.MCPServerCount)
+	case d.SkillCount > 0:
+		return fmt.Sprintf([2]string{"技能目录（%d 项）", "Skills catalog (%d)"}[lang], d.SkillCount)
+	case d.MCPServerCount > 0:
+		return fmt.Sprintf([2]string{"%d 个 MCP 服务", "%d MCP servers"}[lang], d.MCPServerCount)
+	default:
+		return ""
 	}
 }
 
@@ -48,6 +97,13 @@ func contextInk(f float64) s.Color {
 	}
 	if f >= .75 {
 		return s.Palette.Warning
+	}
+	return colTextSecondary
+}
+
+func cacheHitInk(rate float64) s.Color {
+	if rate > 0 {
+		return colUsageCacheRead
 	}
 	return colTextSecondary
 }
@@ -76,7 +132,14 @@ func (a *App) contextMeter() {
 		}
 		return sess.Usage
 	}, func(x, y protocol.ContextUsage) bool {
-		return x.Window == y.Window && (x.Tokens == y.Tokens || x.Tokens != nil && y.Tokens != nil && *x.Tokens == *y.Tokens)
+		return x.Equal(y)
+	})
+	retrying := myui.NewMemo(func() bool {
+		sess := a.activeSess.Get()
+		if sess.ID == "" || sess.Key() != a.activeKey.Get() {
+			return false
+		}
+		return sess.ModelRetry != nil && sess.ModelRetry.Active
 	})
 	card := myui.NewSignal(contextCardClosed)
 	ctx := myui.Current()
@@ -129,7 +192,14 @@ func (a *App) contextMeter() {
 			scheduleClose()
 		}
 	}
-	anchor := myui.Row().Style(s.Width(pickerDimension(26, mobileTouchTarget)), s.Height(pickerDimension(26, mobileTouchTarget)), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed))).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
+	anchor := myui.Row().Style(
+		s.Width(pickerDimension(26, mobileTouchTarget)),
+		s.Height(pickerDimension(26, mobileTouchTarget)),
+		s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Radius(rheaRadiusControl),
+		s.Hover(s.Background(colRowHover)),
+		s.Pressed(s.Background(colBarPressed)),
+	).Focusable().Role(myui.RoleButton).Label(func() string { return contextHeading[a.lang.Get()] }).OnHover(hover).OnClick(func() {
 		stopTimer()
 		if card.Peek() == contextCardPinned {
 			card.Set(contextCardClosed)
@@ -144,12 +214,17 @@ func (a *App) contextMeter() {
 	anchor.Children(func() {
 		myui.Dynamic(func() {
 			f := contextFraction(usage.Get())
+			isRetry := retrying.Get()
 			myui.Box().Style(s.Width(12), s.Height(12), s.Rotate(-90)).DrawOver(func(p *myui.Painter, r myui.Rect) {
 				var ring myui.Path
 				ring.Circle(r.X+6, r.Y+6, 5.25)
 				p.StrokePath(&ring, 1.5, colHairlineFirm)
 				if f > 0 {
-					p.StrokePath(ring.Trim(0, float32(f)).Cap(myui.RoundCap), 1.5, contextInk(f))
+					ink := contextInk(f)
+					if isRetry && f < .9 {
+						ink = s.Palette.Warning
+					}
+					p.StrokePath(ring.Trim(0, float32(f)).Cap(myui.RoundCap), 1.5, ink)
 				}
 			})
 		})
@@ -168,30 +243,185 @@ func (a *App) contextMeter() {
 				} else {
 					scheduleClose()
 				}
-			}).Style(menuSurface(), s.Width(248), s.Padding(10, 12), s.Gap(8), popoverMotionFor(myui.SideTop))
+			}).Style(menuSurface(), s.Padding(0), s.Gap(0), popoverMotionFor(myui.SideTop))
 			myui.Dynamic(func() {
-				lang, u := a.lang.Get(), usage.Get()
+				lang, u, isRetry := a.lang.Get(), usage.Get(), retrying.Get()
 				primary, secondary := contextLines(u, lang)
 				known := u.Valid() && u.Tokens != nil && u.Window > 0
+				hasLastCall := u.LastCall != nil && u.LastCall.HasBreakdown()
+				hasDefs := u.Definitions != nil && u.Definitions.EstimatedTokens > 0
 				f := contextFraction(u)
-				myui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-					myui.Text(contextHeading[lang]).Style(s.Grow(1), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-					if known {
-						myui.Text(fmt.Sprintf("%d%%", int(math.Round(f*100)))).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(contextInk(f)))
-					}
-				})
-				if known {
-					myui.Row().Style(s.Width(s.Fill), s.Height(3), s.Radius(2), s.Background(colRowSelected)).Children(func() {
-						myui.Box().Style(s.Width(s.Percent(float32(f*100))), s.Height(3), s.Radius(2), s.Background(contextInk(f)))
-					})
+
+				popWidth := float32(256)
+				if known || hasLastCall || hasDefs || isRetry {
+					popWidth = 300
 				}
-				myui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
-					myui.Text(primary).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-					if secondary != "" {
-						myui.Text(secondary).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+
+				myui.Column().Style(
+					s.Width(popWidth), s.Radius(rheaRadiusPopover-1), s.Overflow(s.Clip),
+				).Children(func() {
+					if isRetry {
+						myui.Row().Style(
+							s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+							s.Padding(8, 16),
+							s.Background(colWarnWash),
+							s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Warning.Alpha(0.18)),
+						).Children(func() {
+							glyph(icRefresh, 12.5, s.Palette.Warning)
+							myui.Text(contextRetryBannerText(u, lang)).Style(
+								s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Warning),
+								s.FontFeatures("tnum"), s.MinWidth(0), s.Shrink(1),
+							)
+						})
+					}
+
+					myui.Column().Style(s.Width(s.Fill), s.Padding(14, 16, 13, 16), s.Gap(9)).Children(func() {
+						if known {
+							myui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+								myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									myui.Text(contextHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+									if secondary != "" {
+										myui.Text(secondary).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.FontFeatures("tnum"), s.NoWrap(true))
+									}
+								})
+								myui.Row().Style(s.Width(s.Fill), s.Align(s.End), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									pctCol := s.Palette.Text
+									if f >= .75 {
+										pctCol = contextInk(f)
+									}
+									myui.Text(fmt.Sprintf("%d%%", int(math.Round(f*100)))).Style(
+										s.FontSize(22), s.FontWeight(s.Semibold), s.LetterSpacing(-0.5),
+										s.FontFeatures("tnum"), s.TextColor(pctCol), s.NoWrap(true),
+									)
+									myui.Text(primary).Style(
+										s.FontSize(11.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"),
+										s.TextColor(colTextSecondary), s.Margin(0, 0, 2, 0), s.NoWrap(true),
+									)
+								})
+							})
+							barCol := contextInk(f)
+							if f < .75 {
+								barCol = colUsageInput
+							}
+							myui.Box().Style(s.Width(s.Fill), s.Height(5), s.Radius(2.5)).Draw(func(p *myui.Painter, r myui.Rect) {
+								p.Clip(r, 2.5, func() {
+									p.Fill(r, colSurfaceSubtle, 0)
+									w := r.W * float32(f)
+									if w > 0 {
+										p.Fill(myui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barCol, 0)
+									}
+								})
+							})
+						} else {
+							myui.Text(contextHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+							myui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
+								myui.Text(primary).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text))
+								if secondary != "" {
+									myui.Text(secondary).Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(colTextSecondary))
+								}
+							})
+						}
+					})
+
+					if hasLastCall {
+						renderUsageDivider()
+						renderContextLastCallSection(*u.LastCall, lang)
+					}
+
+					if hasDefs {
+						renderContextDefinitionsFooter(*u.Definitions, lang)
 					}
 				})
 			})
 		})
+	})
+}
+
+func renderUsageDivider() {
+	myui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colHairline))
+}
+
+func renderInsetUsageDivider(inset float32) {
+	myui.Row().Style(s.Width(s.Fill), s.Padding(0, inset)).Children(func() {
+		myui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colHairline))
+	})
+}
+
+func renderBreakdownSwatch(col s.Color, size float32) {
+	myui.Box().Style(s.Width(size), s.Height(size), s.Radius(2), s.Background(col), s.NoShrink(true))
+}
+
+func renderContextLastCallSection(b protocol.TokenBreakdown, lang Lang) {
+	total := breakdownTotalForShare(b)
+	myui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 13, 16), s.Gap(8)).Children(func() {
+		myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			myui.Text(contextLastCallHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+			if rate, ok := b.CacheHitRate(); ok {
+				pct := int(math.Round(rate * 100))
+				hitLabel := fmt.Sprintf([2]string{"缓存命中 %d%%", "Cache hit %d%%"}[lang], pct)
+				myui.Text(hitLabel).Style(
+					s.FontSize(11.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"),
+					s.TextColor(cacheHitInk(rate)), s.NoWrap(true),
+				)
+			}
+		})
+		renderTokenBreakdownBar(b, 4.5)
+		myui.Column().Style(s.Width(s.Fill), s.Gap(5.5)).Children(func() {
+			renderDesktopBreakdownRow(usageLabelInput[lang], b.Input, total, colUsageInput)
+			renderDesktopBreakdownRow(usageLabelCacheRead[lang], b.CacheRead, total, colUsageCacheRead)
+			renderDesktopBreakdownRow(usageLabelCacheWrite[lang], b.CacheWrite, total, colUsageCacheWrite)
+			renderDesktopBreakdownRow(usageLabelOutput[lang], b.Output, total, colUsageOutput)
+			renderDesktopBreakdownRow(usageLabelReasoning[lang], b.Reasoning, total, colUsageReasoning)
+		})
+	})
+}
+
+func renderDesktopBreakdownRow(label string, val *int64, total int64, dotCol s.Color) {
+	if val == nil {
+		return
+	}
+	share := formatSharePercent(*val, total)
+	myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		myui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+			renderBreakdownSwatch(dotCol, 6)
+			myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.NoShrink(true))
+		})
+		myui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+			myui.Text(groupedTokens(*val)).Style(
+				s.FontSize(12), s.FontWeight(s.Medium), s.FontFeatures("tnum"),
+				s.TextColor(s.Palette.Text), s.NoWrap(true),
+			)
+			if total > 0 {
+				myui.Row().Style(s.Width(32), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+					if share != "" {
+						myui.Text(share).Style(
+							s.FontSize(11), s.FontFeatures("tnum"),
+							s.TextColor(colTextTertiary), s.NoWrap(true),
+						)
+					}
+				})
+			}
+		})
+	})
+}
+
+func renderContextDefinitionsFooter(d protocol.DefinitionsEstimate, lang Lang) {
+	sub := contextDefinitionsSubtitle(d, lang)
+	myui.Row().Style(
+		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+		s.Padding(10, 16, 11, 16),
+		s.Background(colCanvasSubtle),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+	).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1.5)).Children(func() {
+			myui.Text(contextDefsHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+			if sub != "" {
+				myui.Text(sub).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0))
+			}
+		})
+		myui.Text("~"+formatCompactTokens(d.EstimatedTokens)+" Token").Style(
+			s.FontSize(12), s.FontWeight(s.Medium), s.FontFeatures("tnum"),
+			s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true),
+		)
 	})
 }
