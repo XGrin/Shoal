@@ -192,7 +192,7 @@ func finalizeHistory(tx *sql.Tx, ss protocol.Session, turn protocol.Turn, wake b
 		"UPDATE hidden_turns SET pending=0 WHERE pending=1 AND turn_id IN (SELECT id FROM turns WHERE session_id=?)",
 		"DELETE FROM rewind_points WHERE session_id=?",
 		"DELETE FROM provider_threads WHERE session_id=?",
-		"UPDATE sessions SET provider_session_id='',context_tokens=NULL,context_window=0 WHERE id=?",
+		"UPDATE sessions SET provider_session_id='',context_tokens=NULL,context_window=0,context_detail='',cache_tokens=NULL,cache_touched_at=NULL WHERE id=?",
 	} {
 		if _, err = tx.Exec(q, id); err != nil {
 			return err

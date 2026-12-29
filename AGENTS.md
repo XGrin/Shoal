@@ -105,6 +105,8 @@
    - Windows DirectWrite ClearType 3x1 RGB 次像素抗锯齿会在浅色背景文字笔画边缘产生暖色/冷色彩边，`myui.Tester` 像素颜色断言须与未高亮基准帧做差分，不可直接对原始 RGB 阈值计数；纯图标像素采样区须严格限定在图标自身宽度内（留出与相邻文本的间距），跨平台文本区域像素断言须避开悬浮层（如右上角查找栏文本更新会在重叠区引入新的 ClearType 彩边差分）且勿依赖字体度量与隐式 CJK 自动折行点，应通过前置占位、显式换行（`\n`）或明确前缀区域隔离未命中区。
    - `myui.Tester` 里触发全选/复制/粘贴/撤销等平台快捷键须用 `myui.Cmd`（macOS/iOS 为 `Super`、其余平台为 `Ctrl`），不可硬编码 `myui.Ctrl`（macOS 上 `Ctrl+A` 会走 Emacs 行首移动导致文本替换与清空测试失败）。
    - 读取 Engine `terminal.output` 的原始 WebSocket 测试客户端须显式调用 `SetReadLimit(rpcclient.MaxFrameBytes)`，因单块 32 KiB PTY 输出经 base64 封装后会超过 `coder/websocket` 默认 32 KiB 上限；此外 `rpcclient.Dial` 在 HTTP 101 写出后即返回，早于服务端 `handleRPC` 将连接登记进 `s.conns`，多连接测试中等待广播的连接在另一连接触发事件前须先完成一次同步 RPC（如 `Hello`），避免错过首批广播；原始 WebSocket 连接验证服务端主动断开时须循环 `Read` 排空此前在途的响应或分帧通知直至返回错误，不可用单次 `Read` 判定连接是否已关闭。
+   - Windows Git 检出默认将文本文件换行转为 `\r\n`，导致 `//go:embed` 嵌入的文本（如 `schema.sql`）含 CRLF；测试对嵌入文本做含 `\n` 的子串匹配或替换前，须先 `strings.ReplaceAll(s, "\r\n", "\n")` 归一化换行。
+   - 多 `EngineClient` 连接共享同一会话的测试中，各客户端通过独立订阅异步接收 `EventTurnFinished`，而 `SendMessage` 会按发送端本地缓存状态拒绝 `SessionRunning`；再次发送前须同时等发送端自身快照进入 `SessionIdle` 且 `ActiveTurnID == ""`（连同预期条目数/状态），不可只等待另一客户端观测到回合结束。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
 4. PR 按[仓库模板](.github/pull_request_template.md)记录关联 Issue、改动范围、实际命令、结果和测试覆盖。
 5. 工作区已有 `docs/STATUS.md` 时，更新完成项、验证结果、风险与下一步。改变已批准的架构时记录 ADR。

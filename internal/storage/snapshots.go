@@ -220,7 +220,7 @@ FROM approvals WHERE session_id = ? AND status = ? ORDER BY created_at ASC`,
 			args = append(args, params.SessionID)
 			args = append(args, turnIDs...)
 			turnRows, err := tx.Query(`
-SELECT id, session_id, provider, state, request_id, error, created_at, updated_at, completed_at
+SELECT id, session_id, provider, state, request_id, error, created_at, updated_at, completed_at, usage_json
 FROM turns WHERE session_id = ? AND id IN (`+placeholders+`) AND completed_at IS NOT NULL
 ORDER BY created_at ASC`,
 				args...,
@@ -232,7 +232,8 @@ ORDER BY created_at ASC`,
 				var t protocol.Turn
 				var createdMS, updatedMS int64
 				var completedMS sql.NullInt64
-				if err := turnRows.Scan(&t.ID, &t.SessionID, &t.Provider, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS); err != nil {
+				var usageJSON string
+				if err := turnRows.Scan(&t.ID, &t.SessionID, &t.Provider, &t.State, &t.RequestID, &t.Error, &createdMS, &updatedMS, &completedMS, &usageJSON); err != nil {
 					turnRows.Close()
 					return protocol.SessionSnapshot{}, err
 				}
@@ -241,6 +242,12 @@ ORDER BY created_at ASC`,
 				if completedMS.Valid {
 					ct := time.UnixMilli(completedMS.Int64).UTC()
 					t.CompletedAt = &ct
+				}
+				if usageJSON != "" {
+					var u protocol.TurnUsage
+					if json.Unmarshal([]byte(usageJSON), &u) == nil && u.HasData() {
+						t.Usage = &u
+					}
 				}
 				turns = append(turns, t)
 			}

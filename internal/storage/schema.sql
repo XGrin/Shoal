@@ -33,6 +33,9 @@ CREATE TABLE sessions (
     parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
     context_tokens INTEGER,
     context_window INTEGER NOT NULL DEFAULT 0,
+    context_detail TEXT NOT NULL DEFAULT '',
+    cache_tokens INTEGER,
+    cache_touched_at INTEGER,
     side_parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
     github TEXT NOT NULL DEFAULT '[]'
 );
@@ -49,7 +52,8 @@ CREATE TABLE turns (
     completed_at INTEGER,
     provider TEXT NOT NULL DEFAULT '',
     context_before_order INTEGER NOT NULL DEFAULT 0,
-    subagents_stopped INTEGER NOT NULL DEFAULT 0
+    subagents_stopped INTEGER NOT NULL DEFAULT 0,
+    usage_json TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX idx_turns_session_created ON turns(session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_turns_session_state_created ON turns(session_id, state, created_at DESC);

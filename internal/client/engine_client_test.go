@@ -2427,6 +2427,9 @@ func TestRewindAcrossClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := ss.Key()
+	if _, _, _, err = c.SessionDetail(key); err != nil {
+		t.Fatal(err)
+	}
 	other := connect()
 	if _, _, _, err = other.SessionDetail(key); err != nil {
 		t.Fatal(err)
@@ -2435,13 +2438,16 @@ func TestRewindAcrossClients(t *testing.T) {
 		t.Helper()
 		var items []client.Item
 		waitFor(t, 4*time.Second, "remote history", func() bool {
+			cs, crows, _, cx := c.PanelSnapshot(key)
 			s, rows, _, x := other.PanelSnapshot(key)
 			items = rows
-			return x == nil && len(rows) == n && s.ActiveTurnID == "" && (s.Rewind != nil) == rewound
+			return cx == nil && len(crows) == n && cs.ActiveTurnID == "" && cs.State == client.SessionIdle && (cs.Rewind != nil) == rewound &&
+				x == nil && len(rows) == n && s.ActiveTurnID == "" && s.State == client.SessionIdle && (s.Rewind != nil) == rewound
 		})
 		return items
 	}
 	send := func(text string) string {
+		t.Helper()
 		if err := c.SendMessage(ctx, key, text, client.SendOptions{}); err != nil {
 			t.Fatal(err)
 		}

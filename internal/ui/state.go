@@ -655,13 +655,11 @@ func workspacesByHostEqual(a, b map[string][]client.Workspace) bool {
 }
 
 func contextUsageEqual(a, b protocol.ContextUsage) bool {
-	if a.Window != b.Window {
-		return false
-	}
-	if a.Tokens == nil || b.Tokens == nil {
-		return a.Tokens == b.Tokens
-	}
-	return *a.Tokens == *b.Tokens
+	return a.Equal(b)
+}
+
+func turnUsageEqual(a, b protocol.TurnUsage) bool {
+	return a.Equal(b)
 }
 
 func turnTimingEqual(a, b client.TurnTiming) bool {
@@ -709,7 +707,8 @@ func sessionEqual(a, b client.Session) bool {
 		a.ErrorSeq == b.ErrorSeq &&
 		contextUsageEqual(a.Usage, b.Usage) &&
 		slices.Equal(a.GitHub, b.GitHub) &&
-		maps.EqualFunc(a.TurnTimings, b.TurnTimings, turnTimingEqual)
+		maps.EqualFunc(a.TurnTimings, b.TurnTimings, turnTimingEqual) &&
+		maps.EqualFunc(a.TurnUsages, b.TurnUsages, turnUsageEqual)
 }
 
 func (a *App) workspaceForPeek(hostID, wsID string) client.Workspace {

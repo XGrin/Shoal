@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const schemaVersion = 20
+const schemaVersion = 21
 const historySQL = `
 CREATE TABLE history_versions(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE native_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE, thread TEXT NOT NULL, cursor TEXT NOT NULL, seen INTEGER NOT NULL, replacement TEXT UNIQUE REFERENCES turns(id) ON DELETE SET NULL);
@@ -19,6 +19,13 @@ const migrateV18ToV19SQL = `
 CREATE INDEX IF NOT EXISTS idx_turns_session_state_created ON turns(session_id, state, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_items_session_turn_order ON items(session_id, turn_id, seq_order);
 CREATE INDEX IF NOT EXISTS idx_approvals_turn_status ON approvals(turn_id, status);
+`
+
+const migrateV20ToV21SQL = `
+ALTER TABLE sessions ADD COLUMN context_detail TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN cache_tokens INTEGER;
+ALTER TABLE sessions ADD COLUMN cache_touched_at INTEGER;
+ALTER TABLE turns ADD COLUMN usage_json TEXT NOT NULL DEFAULT '';
 `
 
 //go:embed schema.sql
@@ -47,7 +54,14 @@ func prepareSchema(db *sql.DB) error {
 			return fmt.Errorf("set schema version: %w", err)
 		}
 	case !empty && (version == 18 || version == 19):
-		if _, err := tx.Exec(migrateV18ToV19SQL + historySQL); err != nil {
+		if _, err := tx.Exec(migrateV18ToV19SQL + historySQL + migrateV20ToV21SQL); err != nil {
+			return fmt.Errorf("migrate schema v%d to v%d: %w", version, schemaVersion, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	case !empty && version == 20:
+		if _, err := tx.Exec(migrateV20ToV21SQL); err != nil {
 			return fmt.Errorf("migrate schema v%d to v%d: %w", version, schemaVersion, err)
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {

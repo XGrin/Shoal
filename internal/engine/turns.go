@@ -37,6 +37,7 @@ type liveSession struct {
 	done             chan struct{}
 	activeTurnID     string
 	usageModel       string
+	definitions      *protocol.DefinitionsEstimate
 	msgItemIDs       map[string]string
 	msgBuffers       map[string]*strings.Builder
 	msgCheckpoints   map[string]streamCheckpoint
@@ -683,9 +684,11 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 		return
 	}
 
+	defs := estimateSessionDefinitions(cwd, sess.Provider)
 	ls.mu.Lock()
 	ls.activeTurnID = turnID
 	ls.usageModel = sess.Model
+	ls.definitions = defs
 	ls.cancelRequested = false
 	ls.msgItemIDs = make(map[string]string)
 	ls.msgBuffers = make(map[string]*strings.Builder)
@@ -947,6 +950,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 		ls.mu.Lock()
 		turnID := ls.activeTurnID
 		model := ls.usageModel
+		defs := ls.definitions
 		ls.mu.Unlock()
 
 		switch ev.Kind {
@@ -975,18 +979,26 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			if ev.UsageTurnID != "" {
 				turnID = ev.UsageTurnID
 			}
-			if turnID == "" || !ev.Usage.Valid() {
-				continue
+			if turnID != "" && ev.Usage.Valid() {
+				usage := enrichContextUsage(ev.Usage, defs, time.Now().UTC())
+				committed, err := e.store.RecordContextUsage(ls.sessionID, turnID, model, usage)
+				if err != nil && !errors.Is(err, storage.ErrNotFound) {
+					slog.Error("save context usage", "error", err)
+				} else if err == nil {
+					e.publish(committed)
+				}
 			}
-			committed, err := e.store.RecordContextUsage(ls.sessionID, turnID, model, ev.Usage)
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
+			if turnID != "" && ev.TurnUsage != nil && ev.TurnUsage.HasData() {
+				e.recordTurnUsage(ls.sessionID, turnID, model, *ev.TurnUsage)
 			}
-			if err != nil {
-				slog.Error("save context usage", "error", err)
-				continue
+
+		case harness.EventTurnUsage:
+			if ev.UsageTurnID != "" {
+				turnID = ev.UsageTurnID
 			}
-			e.publish(committed)
+			if turnID != "" && ev.TurnUsage != nil && ev.TurnUsage.HasData() {
+				e.recordTurnUsage(ls.sessionID, turnID, model, *ev.TurnUsage)
+			}
 
 		case harness.EventPlanUpdated:
 			if ev.Plan == nil {

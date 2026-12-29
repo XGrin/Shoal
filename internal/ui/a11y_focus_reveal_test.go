@@ -656,7 +656,7 @@ func TestA11yContextUsagePopoverHoverableAndEscape(t *testing.T) {
 	}
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	cardRect, ok := tt.Find("14,399 / 400,000 tokens")
+	cardRect, ok := tt.Find("14,399 / 400,000 Token")
 	if !ok {
 		t.Fatal("context usage card did not open on hover")
 	}
@@ -665,14 +665,14 @@ func TestA11yContextUsagePopoverHoverableAndEscape(t *testing.T) {
 	tt.MoveTo(cardRect.Center())
 	tt.Advance(500 * time.Millisecond)
 	settleFrames(tt)
-	if !tt.HasExactText("14,399 / 400,000 tokens") {
+	if !tt.HasExactText("14,399 / 400,000 Token") {
 		t.Fatal("context usage popover dismissed when pointer moved onto card (Failure F95)")
 	}
 
 	// Escape immediately dismisses the hovered card.
 	tt.Key(0, myui.KeyEscape)
 	settleFrames(tt)
-	if tt.HasText("14,399 / 400,000 tokens") {
+	if tt.HasText("14,399 / 400,000 Token") {
 		t.Fatal("Escape did not dismiss hovered context usage popover")
 	}
 
@@ -682,13 +682,13 @@ func TestA11yContextUsagePopoverHoverableAndEscape(t *testing.T) {
 	}
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	if !tt.HasText("14,399 / 400,000 tokens") {
+	if !tt.HasText("14,399 / 400,000 Token") {
 		t.Fatal("context usage card did not reopen on hover")
 	}
 	tt.MoveTo(myui.Point{X: 10, Y: 10})
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
-	if tt.HasText("14,399 / 400,000 tokens") {
+	if tt.HasText("14,399 / 400,000 Token") {
 		t.Fatal("context usage card did not close after pointer left both trigger and card")
 	}
 }

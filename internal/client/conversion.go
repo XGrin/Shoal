@@ -41,7 +41,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		state = SessionRunning
 	}
 	return Session{
-		Usage:               ps.Usage,
+		Usage:               ps.Usage.Clone(),
 		Compacting:          ps.Compacting,
 		ModelRetry:          ps.ModelRetry.Clone(),
 		WorktreeSetup:       ps.WorktreeSetup.Clone(),
@@ -345,6 +345,55 @@ func mergeTurnTimings(existing map[string]TurnTiming, turns []protocol.Turn) (ma
 			maps.Copy(next, existing)
 		}
 		next[t.ID] = timing
+	}
+	if next == nil {
+		return existing, false
+	}
+	return next, true
+}
+
+func cloneTurnUsages(in map[string]protocol.TurnUsage) map[string]protocol.TurnUsage {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]protocol.TurnUsage, len(in))
+	for k, v := range in {
+		out[k] = v.CloneValue()
+	}
+	return out
+}
+
+func withTurnUsage(existing map[string]protocol.TurnUsage, turnID string, usage protocol.TurnUsage) map[string]protocol.TurnUsage {
+	if turnID == "" || !usage.HasData() {
+		return existing
+	}
+	next := make(map[string]protocol.TurnUsage, len(existing)+1)
+	for k, v := range existing {
+		next[k] = v.CloneValue()
+	}
+	next[turnID] = usage.CloneValue()
+	return next
+}
+
+func mergeTurnUsages(existing map[string]protocol.TurnUsage, turns []protocol.Turn) (map[string]protocol.TurnUsage, bool) {
+	if len(turns) == 0 {
+		return existing, false
+	}
+	var next map[string]protocol.TurnUsage
+	for _, t := range turns {
+		if t.ID == "" || t.Usage == nil || !t.Usage.HasData() {
+			continue
+		}
+		if cur, ok := existing[t.ID]; ok && cur.Equal(*t.Usage) {
+			continue
+		}
+		if next == nil {
+			next = make(map[string]protocol.TurnUsage, len(existing)+len(turns))
+			for k, v := range existing {
+				next[k] = v.CloneValue()
+			}
+		}
+		next[t.ID] = t.Usage.CloneValue()
 	}
 	if next == nil {
 		return existing, false
