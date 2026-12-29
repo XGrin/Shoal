@@ -757,21 +757,24 @@ type session struct {
 	cancel       context.CancelFunc
 	delegationWG sync.WaitGroup
 
-	mu               sync.Mutex
-	activeModel      string
-	activeEffort     string
-	turnActive       bool
-	cancelRequested  bool
-	pendingSteers    int
-	turnSeq          int64
-	usageTurnID      string
-	msgSeq           int64
-	lastErrMsg       string
-	lastStopReason   string
-	pendingApprovals map[string]struct{}
-	toolArgs         map[string]map[string]any
-	startedBlocks    map[string]bool
-	closed           bool
+	mu                 sync.Mutex
+	activeModel        string
+	activeEffort       string
+	turnActive         bool
+	cancelRequested    bool
+	pendingSteers      int
+	turnSeq            int64
+	usageTurnID        string
+	msgSeq             int64
+	lastErrMsg         string
+	lastStopReason     string
+	activeCompactionID string
+	nextCompactionSeq  atomic.Int64
+	retryActive        bool
+	pendingApprovals   map[string]struct{}
+	toolArgs           map[string]map[string]any
+	startedBlocks      map[string]bool
+	closed             bool
 }
 
 func (s *session) ProviderSessionID() string    { return s.sessionRef }
@@ -847,6 +850,8 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	s.startedBlocks = make(map[string]bool)
 	s.lastErrMsg = ""
 	s.lastStopReason = ""
+	s.activeCompactionID = ""
+	s.retryActive = false
 	s.mu.Unlock()
 
 	params := map[string]any{"type": "prompt", "message": input.AgentText()}
@@ -1049,8 +1054,10 @@ func (s *session) consumeLoop() {
 		case "message_start":
 			s.handleMessageStart(raw)
 		case "message_update":
+			s.clearRetry()
 			s.handleMessageUpdate(raw)
 		case "tool_execution_start":
+			s.clearRetry()
 			s.handleToolStart(raw)
 		case "tool_execution_update":
 			s.handleToolUpdate(raw)
@@ -1058,6 +1065,12 @@ func (s *session) consumeLoop() {
 			s.handleToolEnd(raw)
 		case "extension_ui_request":
 			s.handleExtensionUIRequest(raw)
+		case "compaction_start", "auto_compaction_start":
+			s.handleCompactionStart(raw)
+		case "auto_retry_start", "summarization_retry_scheduled":
+			s.handleRetryStart(raw)
+		case "auto_retry_end", "summarization_retry_finished":
+			s.handleRetryEnd(raw)
 		case "message_end":
 			var end struct {
 				Message struct {
@@ -1085,6 +1098,8 @@ func (s *session) consumeLoop() {
 			requests <- id
 			if env.Type == "agent_end" {
 				s.handleAgentEnd(raw)
+			} else if env.Type == "compaction_end" || env.Type == "auto_compaction_end" {
+				s.handleCompactionEnd(raw)
 			}
 		}
 	}
@@ -1392,7 +1407,170 @@ func (s *session) handleExtensionUIRequest(raw json.RawMessage) {
 	}
 }
 
+func (s *session) clearRetry() {
+	s.mu.Lock()
+	had := s.retryActive
+	s.retryActive = false
+	s.mu.Unlock()
+	if had {
+		s.emit(harness.Event{Kind: harness.EventModelRetryCleared})
+	}
+}
+
+func (s *session) handleCompactionStart(raw json.RawMessage) {
+	var msg struct {
+		ID           string `json:"id"`
+		CompactionID string `json:"compactionId"`
+		Reason       string `json:"reason"`
+		TokensBefore *int64 `json:"tokensBefore"`
+	}
+	_ = json.Unmarshal(raw, &msg)
+
+	cid := strings.TrimSpace(msg.CompactionID)
+	if cid == "" {
+		cid = strings.TrimSpace(msg.ID)
+	}
+	if cid == "" {
+		cid = fmt.Sprintf("pi-compact-%d", s.nextCompactionSeq.Add(1))
+	}
+	s.mu.Lock()
+	s.activeCompactionID = cid
+	s.mu.Unlock()
+
+	s.emit(harness.Event{
+		Kind:   harness.EventCompactionStarted,
+		ItemID: cid,
+		Compaction: &harness.CompactionInfo{
+			CompactionID: cid,
+			Status:       protocol.CompactionRunning,
+			Reason:       strings.TrimSpace(msg.Reason),
+			TokensBefore: msg.TokensBefore,
+		},
+	})
+}
+
+func (s *session) handleCompactionEnd(raw json.RawMessage) {
+	var msg struct {
+		ID           string `json:"id"`
+		CompactionID string `json:"compactionId"`
+		Reason       string `json:"reason"`
+		Aborted      bool   `json:"aborted"`
+		WillRetry    bool   `json:"willRetry"`
+		ErrorMessage string `json:"errorMessage"`
+		Error        string `json:"error"`
+		Summary      string `json:"summary"`
+		TokensBefore *int64 `json:"tokensBefore"`
+		TokensAfter  *int64 `json:"tokensAfter"`
+		Result       *struct {
+			Summary              string `json:"summary"`
+			TokensBefore         *int64 `json:"tokensBefore"`
+			EstimatedTokensAfter *int64 `json:"estimatedTokensAfter"`
+			TokensAfter          *int64 `json:"tokensAfter"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &msg)
+
+	s.mu.Lock()
+	cid := strings.TrimSpace(msg.CompactionID)
+	if cid == "" {
+		cid = strings.TrimSpace(msg.ID)
+	}
+	if cid == "" {
+		cid = s.activeCompactionID
+	}
+	if cid == "" {
+		cid = fmt.Sprintf("pi-compact-%d", s.nextCompactionSeq.Add(1))
+	}
+	s.activeCompactionID = ""
+	s.mu.Unlock()
+
+	summary := strings.TrimSpace(msg.Summary)
+	before := msg.TokensBefore
+	after := msg.TokensAfter
+	if msg.Result != nil {
+		if summary == "" {
+			summary = strings.TrimSpace(msg.Result.Summary)
+		}
+		if before == nil {
+			before = msg.Result.TokensBefore
+		}
+		if after == nil {
+			after = msg.Result.EstimatedTokensAfter
+		}
+		if after == nil {
+			after = msg.Result.TokensAfter
+		}
+	}
+	errMsg := strings.TrimSpace(msg.ErrorMessage)
+	if errMsg == "" {
+		errMsg = strings.TrimSpace(msg.Error)
+	}
+	status := protocol.CompactionCompleted
+	switch {
+	case msg.Aborted:
+		status = protocol.CompactionCancelled
+	case errMsg != "":
+		status = protocol.CompactionFailed
+	}
+
+	s.emit(harness.Event{
+		Kind:   harness.EventCompactionCompleted,
+		ItemID: cid,
+		Compaction: &harness.CompactionInfo{
+			CompactionID: cid,
+			Status:       status,
+			Reason:       strings.TrimSpace(msg.Reason),
+			Summary:      summary,
+			TokensBefore: before,
+			TokensAfter:  after,
+			Error:        errMsg,
+		},
+	})
+}
+
+func (s *session) handleRetryStart(raw json.RawMessage) {
+	var msg struct {
+		Attempt      int    `json:"attempt"`
+		MaxAttempts  int    `json:"maxAttempts"`
+		DelayMS      int64  `json:"delayMs"`
+		RetryAfterMS int64  `json:"retryAfterMs"`
+		ErrorMessage string `json:"errorMessage"`
+		Error        string `json:"error"`
+	}
+	if json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	if msg.Attempt <= 0 {
+		msg.Attempt = 1
+	}
+	delayMS := msg.DelayMS
+	if delayMS <= 0 {
+		delayMS = msg.RetryAfterMS
+	}
+	errMsg := strings.TrimSpace(msg.ErrorMessage)
+	if errMsg == "" {
+		errMsg = strings.TrimSpace(msg.Error)
+	}
+	s.mu.Lock()
+	s.retryActive = true
+	s.mu.Unlock()
+	s.emit(harness.Event{
+		Kind: harness.EventModelRetry,
+		Retry: &harness.RetryInfo{
+			Attempt:     msg.Attempt,
+			MaxAttempts: msg.MaxAttempts,
+			DelayMS:     delayMS,
+			Error:       errMsg,
+		},
+	})
+}
+
+func (s *session) handleRetryEnd(_ json.RawMessage) {
+	s.clearRetry()
+}
+
 func (s *session) handleAgentEnd(raw json.RawMessage) {
+	s.clearRetry()
 	var msg struct {
 		Messages []struct {
 			Role         string `json:"role"`

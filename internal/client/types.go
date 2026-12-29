@@ -136,6 +136,8 @@ type Session struct {
 	GitHub              []string
 	Usage               protocol.ContextUsage
 	Plan                *protocol.Plan
+	Compacting          bool
+	ModelRetry          *protocol.ModelRetryStatus
 	WorktreeSetup       *protocol.WorktreeSetup
 	ID                  string
 	HostID              string
@@ -177,6 +179,8 @@ const (
 	ItemQuestion         ItemKind = "question"
 	ItemApproval         ItemKind = "approval"
 	ItemStatusNotice     ItemKind = "status_notice"
+	ItemCompaction       ItemKind = "compaction"
+	ItemGitEvent         ItemKind = "git_event"
 )
 
 // ToolStatus represents the lifecycle of a single tool invocation.
@@ -280,6 +284,8 @@ type Item struct {
 	Question    *protocol.UserQuestion
 	Approval    *Approval
 	Notice      *StatusNotice
+	Compaction  *protocol.CompactionPayload
+	GitEvent    *protocol.GitEventPayload
 	CreatedAt   time.Time
 }
 
@@ -354,6 +360,12 @@ func cloneItem(it *Item) Item {
 	if it.Notice != nil {
 		n := *it.Notice
 		cp.Notice = &n
+	}
+	if it.Compaction != nil {
+		cp.Compaction = it.Compaction.Clone()
+	}
+	if it.GitEvent != nil {
+		cp.GitEvent = it.GitEvent.Clone()
 	}
 	return cp
 }

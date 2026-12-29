@@ -74,6 +74,10 @@ type MockOptions struct {
 	// IncludeGitPRFixtures adds sessions with turn edit cards, conflicts, and
 	// same-branch setups for -mock verification of the commit/push/PR flow.
 	IncludeGitPRFixtures bool
+	// IncludeMilestoneFixtures adds sessions showcasing context compaction states
+	// (#182), model wait/retry backoff (#183), and durable Git milestone rows (#184)
+	// without altering the default mock dataset.
+	IncludeMilestoneFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -1414,7 +1418,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     defaultProviders,
@@ -1427,7 +1431,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     defaultProviders,
@@ -1951,6 +1955,246 @@ func (m *MockClient) seed() {
 					Kind:      ItemUserMessage,
 					Markdown:  "帮我跑一下 auth 模块的集成测试，看看 token 刷新为什么超时。",
 					CreatedAt: now.Add(-18 * time.Second),
+				},
+			},
+			nil,
+		)
+	}
+
+	if m.opts.IncludeMilestoneFixtures {
+		before1 := int64(118000)
+		after1 := int64(24000)
+		before2 := int64(94000)
+		after2 := int64(19000)
+		pushTwo := 2
+		addSess(
+			&Session{
+				ID:                "sess-milestone-retry",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "feat/fix-login",
+				Title:             "修复登录鉴权竞态",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-milestone-retry",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionRunning,
+				ActiveTurnID:      "t-ms-retry",
+				ModelRetry: &protocol.ModelRetryStatus{
+					SessionID:   "sess-milestone-retry",
+					TurnID:      "t-ms-retry",
+					Active:      true,
+					Attempt:     2,
+					MaxAttempts: 5,
+					NextRetryAt: now.Add(45 * time.Second),
+					StartedAt:   now.Add(-22 * time.Second),
+					LastError:   "HTTP 429 Too Many Requests: Rate limit reached for requests per minute. Automatic exponential backoff scheduled (attempt 2/5).",
+					Revision:    2,
+				},
+				ElapsedLabel: "刚刚",
+				CreatedAt:    now.Add(-5 * time.Minute),
+				UpdatedAt:    now,
+			},
+			[]*Item{
+				{
+					ID:        "it-ms-1",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemUserMessage,
+					Markdown:  "修复登录鉴权竞态，补齐单测，提交并创建 PR",
+					CreatedAt: now.Add(-5 * time.Minute),
+				},
+				{
+					ID:        "it-ms-2",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemToolCall,
+					Tool: &ToolCall{
+						Name:     "Read",
+						Category: "read",
+						Summary:  "auth.go",
+						FilePath: "auth.go",
+						Status:   ToolDone,
+					},
+					CreatedAt: now.Add(-4*time.Minute - 40*time.Second),
+				},
+				{
+					ID:        "it-ms-3",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemToolCall,
+					Tool: &ToolCall{
+						Name:     "Bash",
+						Category: "execute",
+						Summary:  "go test -race ./...",
+						Command:  "go test -race ./...",
+						Status:   ToolDone,
+					},
+					CreatedAt: now.Add(-4*time.Minute - 20*time.Second),
+				},
+				{
+					ID:        "it-ms-4",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemGitEvent,
+					GitEvent: &protocol.GitEventPayload{
+						Action:        protocol.GitEventSwitch,
+						Branch:        "feat/fix-login",
+						CreatedBranch: true,
+					},
+					CreatedAt: now.Add(-4 * time.Minute),
+				},
+				{
+					ID:        "it-ms-5",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemGitEvent,
+					GitEvent: &protocol.GitEventPayload{
+						Action:        protocol.GitEventCommit,
+						CommitSHA:     "abc1234deadbeef0123456789abcdef012345678",
+						ShortSHA:      "abc1234",
+						CommitMessage: "修复登录鉴权竞态并补充单元测试",
+						Branch:        "feat/fix-login",
+					},
+					CreatedAt: now.Add(-3*time.Minute - 45*time.Second),
+				},
+				{
+					ID:        "it-ms-6",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemGitEvent,
+					GitEvent: &protocol.GitEventPayload{
+						Action:    protocol.GitEventPush,
+						Remote:    "origin/feat/fix-login",
+						Branch:    "feat/fix-login",
+						PushCount: &pushTwo,
+					},
+					CreatedAt: now.Add(-3*time.Minute - 30*time.Second),
+				},
+				{
+					ID:        "it-ms-7",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemGitEvent,
+					GitEvent: &protocol.GitEventPayload{
+						Action:   protocol.GitEventPRCreate,
+						PRNumber: 182,
+						PRTitle:  "fix(auth): resolve login race condition",
+						PRURL:    "https://github.com/XGrin/Shoal/pull/182",
+					},
+					CreatedAt: now.Add(-3*time.Minute - 15*time.Second),
+				},
+				{
+					ID:        "it-ms-8",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemCompaction,
+					Compaction: &protocol.CompactionPayload{
+						CompactionID: "cmp-1",
+						Status:       protocol.CompactionCompleted,
+						Reason:       "threshold",
+						TokensBefore: &before1,
+						TokensAfter:  &after1,
+						Summary:      "- 已保留：登录态并发锁改造方案、3 处关键文件变更与单测边界条件\n- auth.go：引入基于 sync.RWMutex 的会话令牌刷新互斥保护\n- session_test.go：新增 100 并发 goroutine 竞态压测用例，已通过 go test -race",
+					},
+					CreatedAt: now.Add(-3 * time.Minute),
+				},
+				{
+					ID:        "it-ms-9",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-done",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "已完成登录鉴权模块的并发竞态修复：在 `auth.go` 中为令牌刷新路径添加了细粒度锁保护，避免高并发场景下的重复签发与状态覆盖；同时在 `session_test.go` 补齐了并发单元测试并验证通过，变更已提交并推送至 PR #182。",
+					CreatedAt: now.Add(-2*time.Minute - 30*time.Second),
+				},
+				{
+					ID:        "it-ms-10",
+					SessionID: "sess-milestone-retry",
+					TurnID:    "t-ms-retry",
+					Kind:      ItemCompaction,
+					Compaction: &protocol.CompactionPayload{
+						CompactionID: "cmp-2",
+						Status:       protocol.CompactionCompleted,
+					},
+					CreatedAt: now.Add(-40 * time.Second),
+				},
+			},
+			nil,
+		)
+		addSess(
+			&Session{
+				ID:                "sess-milestone-compacting",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				Branch:            "feat/context-compact",
+				Title:             "长对话架构重构",
+				Provider:          ProviderPi,
+				ProviderSessionID: "pi-milestone-compacting",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermAuto,
+				State:             SessionRunning,
+				ActiveTurnID:      "t-ms-compact",
+				Compacting:        true,
+				ElapsedLabel:      "刚刚",
+				CreatedAt:         now.Add(-3 * time.Minute),
+				UpdatedAt:         now,
+			},
+			[]*Item{
+				{
+					ID:        "it-mc-1",
+					SessionID: "sess-milestone-compacting",
+					TurnID:    "t-ms-compact",
+					Kind:      ItemUserMessage,
+					Markdown:  "继续梳理长对话上下文压缩状态与失败回退场景",
+					CreatedAt: now.Add(-2 * time.Minute),
+				},
+				{
+					ID:        "it-mc-2",
+					SessionID: "sess-milestone-compacting",
+					TurnID:    "t-ms-compact",
+					Kind:      ItemGitEvent,
+					GitEvent: &protocol.GitEventPayload{
+						Action: protocol.GitEventPush,
+						Remote: "origin/main",
+					},
+					CreatedAt: now.Add(-90 * time.Second),
+				},
+				{
+					ID:        "it-mc-3",
+					SessionID: "sess-milestone-compacting",
+					TurnID:    "t-ms-compact",
+					Kind:      ItemCompaction,
+					Compaction: &protocol.CompactionPayload{
+						CompactionID: "cmp-ok",
+						Status:       protocol.CompactionCompleted,
+						TokensBefore: &before2,
+						TokensAfter:  &after2,
+						Summary:      "保留了存储事务约束、协议字段定义与跨平台回归列表。",
+					},
+					CreatedAt: now.Add(-60 * time.Second),
+				},
+				{
+					ID:        "it-mc-4",
+					SessionID: "sess-milestone-compacting",
+					TurnID:    "t-ms-compact",
+					Kind:      ItemCompaction,
+					Compaction: &protocol.CompactionPayload{
+						CompactionID: "cmp-fail",
+						Status:       protocol.CompactionFailed,
+						Error:        "上游摘要请求超时，已保留原上下文",
+					},
+					CreatedAt: now.Add(-30 * time.Second),
+				},
+				{
+					ID:        "it-mc-5",
+					SessionID: "sess-milestone-compacting",
+					TurnID:    "t-ms-compact",
+					Kind:      ItemCompaction,
+					Compaction: &protocol.CompactionPayload{
+						CompactionID: "cmp-run",
+						Status:       protocol.CompactionRunning,
+					},
+					CreatedAt: now.Add(-8 * time.Second),
 				},
 			},
 			nil,

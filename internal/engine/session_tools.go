@@ -608,6 +608,32 @@ func decodeItemForTool(it protocol.Item) (text string, attachments []string, too
 				text = n.Detail
 			}
 		}
+	case protocol.ItemCompaction:
+		var c protocol.CompactionPayload
+		if json.Unmarshal(it.Payload, &c) == nil {
+			toolStatus = string(c.Status)
+			if c.Summary != "" {
+				text = c.Summary
+			} else if c.Error != "" {
+				text = c.Error
+			} else {
+				text = string(c.Status)
+			}
+		}
+	case protocol.ItemGitEvent:
+		var g protocol.GitEventPayload
+		if json.Unmarshal(it.Payload, &g) == nil {
+			switch g.Action {
+			case protocol.GitEventCommit:
+				text = strings.TrimSpace(g.ShortSHA + " " + g.CommitMessage)
+			case protocol.GitEventPush:
+				text = g.Remote
+			case protocol.GitEventSwitch:
+				text = g.Branch
+			case protocol.GitEventPRCreate:
+				text = strings.TrimSpace(g.PRURL + " " + g.PRTitle)
+			}
+		}
 	}
 	return text, attachments, toolName, toolStatus, command, filePath
 }

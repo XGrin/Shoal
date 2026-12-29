@@ -159,22 +159,27 @@ type SteerableSession interface {
 type EventKind string
 
 const (
-	EventSessionReady      EventKind = "session_ready"
-	EventSessionTitle      EventKind = "session_title"
-	EventContextUsage      EventKind = "context_usage"
-	EventPlanUpdated       EventKind = "plan_updated"
-	EventMessageDelta      EventKind = "message_delta"
-	EventMessageCompleted  EventKind = "message_completed"
-	EventThinkingDelta     EventKind = "thinking_delta"
-	EventThinkingCompleted EventKind = "thinking_completed"
-	EventToolStarted       EventKind = "tool_started"
-	EventToolUpdated       EventKind = "tool_updated"
-	EventToolCompleted     EventKind = "tool_completed"
-	EventApprovalWithdrawn EventKind = "approval_withdrawn"
-	EventApprovalRequested EventKind = "approval_requested"
-	EventTurnCompleted     EventKind = "turn_completed"
-	EventTurnCancelled     EventKind = "turn_cancelled"
-	EventTurnFailed        EventKind = "turn_failed"
+	EventSessionReady        EventKind = "session_ready"
+	EventSessionTitle        EventKind = "session_title"
+	EventContextUsage        EventKind = "context_usage"
+	EventPlanUpdated         EventKind = "plan_updated"
+	EventMessageDelta        EventKind = "message_delta"
+	EventMessageCompleted    EventKind = "message_completed"
+	EventThinkingDelta       EventKind = "thinking_delta"
+	EventThinkingCompleted   EventKind = "thinking_completed"
+	EventToolStarted         EventKind = "tool_started"
+	EventToolUpdated         EventKind = "tool_updated"
+	EventToolCompleted       EventKind = "tool_completed"
+	EventCompactionStarted   EventKind = "compaction_started"
+	EventCompactionUpdated   EventKind = "compaction_updated"
+	EventCompactionCompleted EventKind = "compaction_completed"
+	EventModelRetry          EventKind = "model_retry"
+	EventModelRetryCleared   EventKind = "model_retry_cleared"
+	EventApprovalWithdrawn   EventKind = "approval_withdrawn"
+	EventApprovalRequested   EventKind = "approval_requested"
+	EventTurnCompleted       EventKind = "turn_completed"
+	EventTurnCancelled       EventKind = "turn_cancelled"
+	EventTurnFailed          EventKind = "turn_failed"
 )
 
 // ToolInfo is normalized structured tool metadata.
@@ -206,6 +211,27 @@ type ApprovalRequest struct {
 	Risk          string
 }
 
+// CompactionInfo carries normalized context compaction progress or completion data.
+type CompactionInfo struct {
+	CompactionID string
+	Status       protocol.CompactionStatus
+	Reason       string
+	Summary      string
+	SummaryDelta string
+	TokensBefore *int64
+	TokensAfter  *int64
+	Error        string
+}
+
+// RetryInfo carries transient upstream model retry/backoff metadata.
+type RetryInfo struct {
+	Attempt     int
+	MaxAttempts int
+	DelayMS     int64
+	RetryAt     time.Time
+	Error       string
+}
+
 // Event is a normalized event emitted by an Adapter Session.
 type Event struct {
 	UsageTurnID       string // Origin of delayed provider statistics.
@@ -215,6 +241,8 @@ type Event struct {
 	ItemID            string
 	Text              string
 	Tool              *ToolInfo
+	Compaction        *CompactionInfo
+	Retry             *RetryInfo
 	Question          *QuestionRequest
 	Approval          *ApprovalRequest
 	Plan              *protocol.Plan

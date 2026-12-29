@@ -42,35 +42,38 @@ func newTranscriptRiseUI() transcriptRiseUI {
 }
 
 type transcriptRow struct {
-	live           bool
-	createdAt      time.Time
-	turnID         string
-	id             string
-	kind           client.ItemKind
-	text           *myui.Signal[string]
-	done           *myui.Signal[bool]
-	attachments    []string
-	tool           *myui.Signal[client.ToolCall]
-	expanded       *myui.Signal[bool]
-	quoteExpanded  map[int]*myui.Signal[bool]
-	editsExpanded  *myui.Signal[bool]  // an assistant reply's edits card
-	durationMS     *myui.Signal[int64] // a thought's time, set once it completes
-	outputExpanded *myui.Signal[bool]
-	question       *myui.Signal[*protocol.UserQuestion]
-	form           *questionForm
-	approval       *client.Approval
-	approvalDetail *myui.Signal[client.Approval]
-	approvalNote   *myui.Signal[string]
-	approvalForm   *approvalForm
-	decision       *myui.Signal[client.ApprovalDecision]
-	notice         *myui.Signal[client.StatusNotice]
-	delegation     bool
-	group          *activityGroup
-	delGroup       *delegationGroup
-	measuredH      float32
-	listRowEl      myui.Element
-	bodyTruncated  myui.Reader[bool]
-	expandWhenCut  bool
+	live               bool
+	createdAt          time.Time
+	turnID             string
+	id                 string
+	kind               client.ItemKind
+	text               *myui.Signal[string]
+	done               *myui.Signal[bool]
+	attachments        []string
+	tool               *myui.Signal[client.ToolCall]
+	expanded           *myui.Signal[bool]
+	quoteExpanded      map[int]*myui.Signal[bool]
+	editsExpanded      *myui.Signal[bool]  // an assistant reply's edits card
+	durationMS         *myui.Signal[int64] // a thought's time, set once it completes
+	outputExpanded     *myui.Signal[bool]
+	question           *myui.Signal[*protocol.UserQuestion]
+	form               *questionForm
+	approval           *client.Approval
+	approvalDetail     *myui.Signal[client.Approval]
+	approvalNote       *myui.Signal[string]
+	approvalForm       *approvalForm
+	decision           *myui.Signal[client.ApprovalDecision]
+	notice             *myui.Signal[client.StatusNotice]
+	compaction         *myui.Signal[protocol.CompactionPayload]
+	compactionExpanded *myui.Signal[bool]
+	gitEvent           *myui.Signal[protocol.GitEventPayload]
+	delegation         bool
+	group              *activityGroup
+	delGroup           *delegationGroup
+	measuredH          float32
+	listRowEl          myui.Element
+	bodyTruncated      myui.Reader[bool]
+	expandWhenCut      bool
 }
 
 func (r *transcriptRow) quoteExpandedSignal(idx int) *myui.Signal[bool] {
@@ -103,6 +106,13 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 	if it.Notice != nil {
 		r.notice = myui.NewSignal(*it.Notice)
 		r.delegation = it.Notice.ChildSessionID != ""
+	}
+	if it.Compaction != nil {
+		r.compaction = myui.NewSignal(*it.Compaction.Clone())
+		r.compactionExpanded = myui.NewSignal(false)
+	}
+	if it.GitEvent != nil {
+		r.gitEvent = myui.NewSignal(*it.GitEvent.Clone())
 	}
 	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage || it.Kind == client.ItemApproval {
 		r.expanded = myui.NewSignal(false)
@@ -382,6 +392,10 @@ func (idx *transcriptIndex) addRow(r *transcriptRow) {
 		e.activityRows = append(e.activityRows, r)
 	}
 	switch r.kind {
+	case client.ItemCompaction:
+		if r.compaction != nil {
+			e.phaseRows = append(e.phaseRows, r)
+		}
 	case client.ItemToolCall:
 		if r.tool != nil {
 			e.phaseRows = append(e.phaseRows, r)
@@ -602,6 +616,21 @@ func (a *App) reconcileRows(sess client.Session, items []client.Item) {
 			a.applyRowExpandPrefs(existing)
 			if it.Notice != nil && existing.notice != nil {
 				existing.notice.Set(*it.Notice)
+			}
+			if it.Compaction != nil {
+				if existing.compaction == nil {
+					existing.compaction = myui.NewSignal(*it.Compaction.Clone())
+					existing.compactionExpanded = myui.NewSignal(false)
+				} else {
+					existing.compaction.Set(*it.Compaction.Clone())
+				}
+			}
+			if it.GitEvent != nil {
+				if existing.gitEvent == nil {
+					existing.gitEvent = myui.NewSignal(*it.GitEvent.Clone())
+				} else {
+					existing.gitEvent.Set(*it.GitEvent.Clone())
+				}
 			}
 			if it.Question != nil && existing.question != nil {
 				existing.question.Set(it.Question)
