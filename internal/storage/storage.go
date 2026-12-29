@@ -201,6 +201,9 @@ WHERE state IN (?, ?, ?)`,
 		if _, err := expireTurnApprovalsTx(tx, st.sessionID, st.id, "", now); err != nil {
 			return 0, err
 		}
+		if err := cancelRunningCompactionsTx(tx, st.sessionID, st.id, now); err != nil {
+			return 0, err
+		}
 
 		if _, err := tx.Exec(
 			`UPDATE turns SET state = ?, error = ?, updated_at = ?, completed_at = ? WHERE id = ?`,
@@ -435,6 +438,50 @@ func (s *Store) appendEventPreparedTx(tx *sql.Tx, sessionID, turnID, itemID stri
 		SchemaVersion: protocol.EventSchemaV1,
 		Timestamp:     now,
 	}, nil
+}
+
+func cancelRunningCompactionsTx(tx *sql.Tx, sessionID, turnID string, now time.Time) error {
+	rows, err := tx.Query(
+		`SELECT id, payload FROM items WHERE session_id = ? AND turn_id = ? AND kind = ? AND status = ?`,
+		sessionID, turnID, string(protocol.ItemCompaction), string(protocol.CompactionRunning),
+	)
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		id      string
+		payload string
+	}
+	var list []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.payload); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	nowMS := now.UnixMilli()
+	for _, p := range list {
+		var cp protocol.CompactionPayload
+		_ = json.Unmarshal([]byte(p.payload), &cp)
+		cp.Status = protocol.CompactionCancelled
+		if cp.Error == "" {
+			cp.Error = "Engine restarted while compacting context."
+		}
+		raw, _ := json.Marshal(cp)
+		if _, err := tx.Exec(
+			`UPDATE items SET status = ?, payload = ?, updated_at = ? WHERE id = ?`,
+			string(protocol.CompactionCancelled), string(raw), nowMS, p.id,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func marshalItem(it protocol.Item) json.RawMessage {

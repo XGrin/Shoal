@@ -788,6 +788,10 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				a.questionRecord(r)
 			case client.ItemApproval:
 				a.renderApprovalRecord(r)
+			case client.ItemCompaction:
+				a.renderCompactionRow(r, mode)
+			case client.ItemGitEvent:
+				a.renderGitEventRow(r, mode)
 
 			case client.ItemStatusNotice:
 				if r.notice != nil {
@@ -910,40 +914,46 @@ func secondClock() *myui.Signal[time.Time] {
 }
 
 func (a *App) renderTurnProgress() {
-	now := secondClock()
-	elapsed := func() int {
-		start := a.turnObservedAt.Get()
-		if start.IsZero() {
-			return 0
+	myui.DynamicOn(func() bool { return a.activeTurnPhase().kind == phaseWaitingModel }, func(waitingModel bool) {
+		if waitingModel {
+			a.renderModelWaitProgress()
+			return
 		}
-		return max(0, int(now.Get().Sub(start).Seconds()))
-	}
-	phaseLabel := func() string {
-		p := a.activeTurnPhase()
-		if text := phaseText(p.kind, p.count, a.lang.Get()); text != "" {
-			return text
-		}
-		return phaseText(phaseThinking, 0, a.lang.Get())
-	}
-	myui.Row().Style(s.Width(s.Fill), s.Height(26), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-		myui.DynamicOn(func() bool { return a.activeTurnPhase().kind == phaseWaitingApproval }, func(waitingApproval bool) {
-			if waitingApproval {
-				glyph(icStatusApproval, 15, s.Palette.Warning)
-				return
+		now := secondClock()
+		elapsed := func() int {
+			start := a.turnObservedAt.Get()
+			if start.IsZero() {
+				return 0
 			}
-			thinkingSpinner()
-		})
-		myui.DynamicOn(phaseLabel, func(label string) {
-			myui.Text(label).Style(
-				s.FontSize(13), s.TextColor(colTextSecondary),
-				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
-				s.Enter(s.Y(3), s.Opacity(0)),
-				myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.22, 1, .36, 1)}}),
+			return max(0, int(now.Get().Sub(start).Seconds()))
+		}
+		phaseLabel := func() string {
+			p := a.activeTurnPhase()
+			if text := phaseText(p.kind, p.count, a.lang.Get()); text != "" {
+				return text
+			}
+			return phaseText(phaseThinking, 0, a.lang.Get())
+		}
+		myui.Row().Style(s.Width(s.Fill), s.Height(26), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+			myui.DynamicOn(func() bool { return a.activeTurnPhase().kind == phaseWaitingApproval }, func(waitingApproval bool) {
+				if waitingApproval {
+					glyph(icStatusApproval, 15, s.Palette.Warning)
+					return
+				}
+				thinkingSpinner()
+			})
+			myui.DynamicOn(phaseLabel, func(label string) {
+				myui.Text(label).Style(
+					s.FontSize(13), s.TextColor(colTextSecondary),
+					s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+					s.Enter(s.Y(3), s.Opacity(0)),
+					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.22, 1, .36, 1)}}),
+				)
+			})
+			myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(
+				s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true), s.MaxLines(1),
 			)
 		})
-		myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(
-			s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true), s.MaxLines(1),
-		)
 	})
 }
 

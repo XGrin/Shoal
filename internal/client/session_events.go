@@ -147,6 +147,22 @@ func (sc *sessionCache) settleApproval(hostID string, ev protocol.SessionEvent, 
 	return out
 }
 
+func mergeModelRetry(existing, incoming *protocol.ModelRetryStatus) *protocol.ModelRetryStatus {
+	if incoming == nil {
+		return existing.Clone()
+	}
+	if !incoming.Active {
+		if existing != nil && incoming.Revision > 0 && incoming.Revision < existing.Revision {
+			return existing.Clone()
+		}
+		return nil
+	}
+	if existing != nil && incoming.Revision > 0 && incoming.Revision < existing.Revision {
+		return existing.Clone()
+	}
+	return incoming.Clone()
+}
+
 func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, ev protocol.SessionEvent) ([]Event, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -154,6 +170,29 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 	hc, ok := c.hosts[hostID]
 	if !ok || hc.rpc != rpc {
 		return nil, false
+	}
+	if ev.Kind == protocol.EventModelRetryUpdated {
+		var retry protocol.ModelRetryStatus
+		if json.Unmarshal(ev.Payload, &retry) != nil || retry.SessionID == "" {
+			return nil, false
+		}
+		sc, ok := hc.sessions[retry.SessionID]
+		if !ok {
+			return nil, false
+		}
+		if sc.session.ModelRetry != nil && retry.Revision > 0 && retry.Revision < sc.session.ModelRetry.Revision {
+			return nil, false
+		}
+		if retry.Active {
+			sc.session.ModelRetry = retry.Clone()
+		} else {
+			sc.session.ModelRetry = nil
+		}
+		sCopy := sc.session
+		sCopy.Plan = sc.session.Plan.Clone()
+		sCopy.WorktreeSetup = sc.session.WorktreeSetup.Clone()
+		sCopy.ModelRetry = sc.session.ModelRetry.Clone()
+		return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: retry.SessionID, Session: &sCopy}}, false
 	}
 	if ev.Kind == protocol.EventWorktreeSetupUpdated {
 		var setup protocol.WorktreeSetup
@@ -230,6 +269,8 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		sc.session.ReasoningEffort = ps.ReasoningEffort
 		sc.session.Branch = ps.Branch
 		sc.session.Usage = ps.Usage
+		sc.session.Compacting = ps.Compacting
+		sc.session.ModelRetry = mergeModelRetry(sc.session.ModelRetry, ps.ModelRetry)
 		sc.session.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, ps.WorktreeSetup)
 		if ps.UpdatedAt.After(sc.session.UpdatedAt) {
 			sc.session.UpdatedAt = ps.UpdatedAt
@@ -237,6 +278,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 		copy := sc.session
 		copy.WorktreeSetup = sc.session.WorktreeSetup.Clone()
+		copy.ModelRetry = sc.session.ModelRetry.Clone()
 		return []Event{{Kind: EventSessionUpdated, HostID: hostID, SessionID: ps.ID, Session: &copy}}, false
 	}
 	if ev.Kind == protocol.EventReadThrough {
@@ -450,6 +492,8 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
 		}
 		sc.session.ActiveTurnID = ""
+		sc.session.Compacting = false
+		sc.session.ModelRetry = nil
 		sc.pendingRequests = make(map[string]bool)
 		sc.session.State = SessionIdle
 		if p.WaitingForSubagents {
@@ -475,6 +519,8 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			sc.session.TurnTimings = withTurnTiming(sc.session.TurnTimings, *p.Turn)
 		}
 		sc.session.ActiveTurnID = ""
+		sc.session.Compacting = false
+		sc.session.ModelRetry = nil
 		sc.pendingRequests = make(map[string]bool)
 		sc.session.State = SessionError
 		sc.session.ErrorMessage = p.Error
@@ -549,6 +595,38 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		if _, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, false, func(existing *Item, next Item) {
 			existing.Tool = next.Tool
 			existing.Streaming = next.Streaming
+		}); ok {
+			out = append(out, itemEv)
+		}
+
+	case protocol.EventCompactionUpdated:
+		var pit protocol.Item
+		if json.Unmarshal(ev.Payload, &pit) == nil && pit.ID != "" {
+			ci := convertProtocolItem(pit, hc.host, ws)
+			compacting := ci.Compaction != nil && ci.Compaction.Status == protocol.CompactionRunning
+			sc.session.Compacting = compacting
+			if sc.loaded {
+				if existing, ok := sc.itemByID[ci.ID]; ok {
+					existing.Compaction = ci.Compaction.Clone()
+					existing.Streaming = ci.Streaming
+					cp := cloneItem(existing)
+					out = append(out, Event{Kind: EventItemCompleted, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &cp})
+				} else {
+					em := sc.appendItem(ci)
+					out = append(out, Event{Kind: EventItemAdded, HostID: hostID, SessionID: ev.SessionID, ItemID: ci.ID, Item: &em})
+				}
+			}
+			sCopy := sc.session
+			sCopy.Plan = sc.session.Plan.Clone()
+			sCopy.WorktreeSetup = sc.session.WorktreeSetup.Clone()
+			sCopy.ModelRetry = sc.session.ModelRetry.Clone()
+			out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Session: &sCopy})
+		}
+
+	case protocol.EventGitEventRecorded:
+		if _, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, true, func(existing *Item, next Item) {
+			existing.GitEvent = next.GitEvent.Clone()
+			existing.Streaming = false
 		}); ok {
 			out = append(out, itemEv)
 		}
@@ -647,6 +725,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 				updated.Draft = sc.session.Draft
 				updated.TurnTimings = sc.session.TurnTimings
 				updated.Plan = sc.session.Plan.Clone()
+				updated.ModelRetry = mergeModelRetry(sc.session.ModelRetry, updated.ModelRetry)
 				updated.WorktreeSetup = mergeWorktreeSetup(sc.session.WorktreeSetup, updated.WorktreeSetup)
 				if sc.failedSeq > 0 && updated.State == SessionIdle {
 					if ev.Seq > sc.failedUpTo {

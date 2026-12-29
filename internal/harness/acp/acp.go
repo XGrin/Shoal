@@ -165,7 +165,13 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 			"name":    "shoal",
 			"version": "0.1.0",
 		},
-		"clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
+		"clientCapabilities": map[string]any{
+			"elicitation": map[string]any{"form": map[string]any{}},
+			"session": map[string]any{
+				"compaction": map[string]any{},
+				"notices":    map[string]any{},
+			},
+		},
 	})
 	if err != nil {
 		_ = s.Close()
@@ -245,25 +251,30 @@ func (p pendingPerm) approvalOptions() protocol.ApprovalOptions {
 }
 
 type session struct {
-	provider       protocol.Provider
-	commands       []protocol.Completion
-	proc           *platform.ManagedProcess
-	rpc            *harness.StdioRPC
-	stderr         *harness.StderrTail
-	sessionID      string
-	canLoadSession bool
-	canPromptImage bool
-	events         chan harness.Event
-	nextCorrID     atomic.Int64
-	nextMsgSeq     atomic.Int64
+	provider          protocol.Provider
+	commands          []protocol.Completion
+	proc              *platform.ManagedProcess
+	rpc               *harness.StdioRPC
+	stderr            *harness.StderrTail
+	sessionID         string
+	canLoadSession    bool
+	canPromptImage    bool
+	events            chan harness.Event
+	nextCorrID        atomic.Int64
+	nextMsgSeq        atomic.Int64
+	nextCompactionSeq atomic.Int64
 
-	mu               sync.Mutex
-	activePromptID   int64
-	curMsgID         string
-	curMsgBuf        strings.Builder
-	turnActive       bool
-	pendingApprovals map[string]pendingPerm
-	closed           bool
+	mu                 sync.Mutex
+	activePromptID     int64
+	curMsgID           string
+	curMsgBuf          strings.Builder
+	turnActive         bool
+	activeCompactionID string
+	compactionBuf      strings.Builder
+	nativeCompaction   bool
+	retryAttempt       int
+	pendingApprovals   map[string]pendingPerm
+	closed             bool
 }
 
 func (s *session) ProviderSessionID() string    { return s.sessionID }
@@ -285,6 +296,10 @@ func (s *session) Prompt(_ context.Context, input harness.PromptInput) error {
 	s.activePromptID = reqID
 	s.curMsgID = fmt.Sprintf("acp-msg-%d", s.nextMsgSeq.Add(1))
 	s.curMsgBuf.Reset()
+	s.activeCompactionID = ""
+	s.compactionBuf.Reset()
+	s.nativeCompaction = false
+	s.retryAttempt = 0
 	s.mu.Unlock()
 
 	// Send session/prompt as a barrier request with pre-assigned ID so its response is handled
@@ -390,6 +405,7 @@ func (s *session) handlePromptResponse(msg harness.IncomingMsg) {
 	}
 	s.turnActive = false
 	s.activePromptID = 0
+	s.retryAttempt = 0
 	msgID := s.curMsgID
 	fullText := s.curMsgBuf.String()
 	s.mu.Unlock()
@@ -474,11 +490,30 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 			s.emit(harness.Event{Kind: harness.EventPlanUpdated, Plan: &plan})
 		}
 
+	case "compaction_update":
+		if replay {
+			return
+		}
+		s.handleCompactionUpdate(env.Update)
+
+	case "compaction_summary_chunk":
+		if replay {
+			return
+		}
+		s.handleCompactionSummaryChunk(env.Update)
+
+	case "notice":
+		if replay {
+			return
+		}
+		s.handleNoticeUpdate(env.Update)
+
 	case "agent_message_chunk":
 		text := extractContentText(env.Update["content"])
 		if text == "" {
 			return
 		}
+		s.clearRetry()
 		s.mu.Lock()
 		if s.curMsgID == "" {
 			s.curMsgID = fmt.Sprintf("acp-msg-%d", s.nextMsgSeq.Add(1))
@@ -495,6 +530,18 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 		rawStatus, _ := env.Update["status"].(string)
 		out, trunc := extractToolOutput(env.Update["content"])
 		cmdStr, filePath := extractRawInput(env.Update["rawInput"])
+		if !replay && isSyntheticCompactionTool(title, toolKind) {
+			s.mu.Lock()
+			native := s.nativeCompaction
+			s.mu.Unlock()
+			if !native {
+				s.emitSyntheticCompaction(callID, rawStatus, out)
+				return
+			}
+		}
+		if !replay {
+			s.clearRetry()
+		}
 
 		evKind := harness.EventToolUpdated
 		status := "running"
@@ -781,4 +828,354 @@ func (s *session) Commands(context.Context, string) ([]protocol.Completion, erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.commands, nil
+}
+
+func (s *session) clearRetry() {
+	s.mu.Lock()
+	had := s.retryAttempt > 0
+	s.retryAttempt = 0
+	s.mu.Unlock()
+	if had {
+		s.emit(harness.Event{Kind: harness.EventModelRetryCleared})
+	}
+}
+
+func acpStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func acpInt64(m map[string]any, keys ...string) *int64 {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			n := int64(v)
+			return &n
+		case int64:
+			n := v
+			return &n
+		case int:
+			n := int64(v)
+			return &n
+		}
+	}
+	return nil
+}
+
+func isSyntheticCompactionTool(title, toolKind string) bool {
+	if strings.EqualFold(strings.TrimSpace(toolKind), "compaction") {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(title))
+	return t == "compact conversation" || t == "compacting conversation" || t == "context compaction"
+}
+
+func (s *session) emitSyntheticCompaction(callID, rawStatus, output string) {
+	cid := callID
+	if cid == "" {
+		cid = fmt.Sprintf("acp-compact-%d", s.nextCompactionSeq.Add(1))
+	}
+	switch strings.ToLower(strings.TrimSpace(rawStatus)) {
+	case "completed", "done", "succeeded":
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionCompleted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionCompleted,
+				Summary:      strings.TrimSpace(output),
+			},
+		})
+	case "failed", "error":
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionCompleted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionFailed,
+				Error:        strings.TrimSpace(output),
+			},
+		})
+	case "cancelled", "canceled", "aborted":
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionCompleted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionCancelled,
+				Error:        strings.TrimSpace(output),
+			},
+		})
+	default:
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionStarted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionRunning,
+			},
+		})
+	}
+}
+
+func extractACPContentBlocks(raw any) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	switch v := raw.(type) {
+	case string:
+		t := strings.TrimSpace(v)
+		return t, t == ""
+	case map[string]any:
+		t := strings.TrimSpace(extractContentText(v))
+		return t, t == ""
+	case []any:
+		if len(v) == 0 {
+			return "", true
+		}
+		var parts []string
+		for _, el := range v {
+			switch item := el.(type) {
+			case string:
+				if t := strings.TrimSpace(item); t != "" {
+					parts = append(parts, t)
+				}
+			default:
+				if t := strings.TrimSpace(extractContentText(item)); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		if len(parts) == 0 {
+			return "", true
+		}
+		return strings.Join(parts, "\n"), false
+	default:
+		return "", false
+	}
+}
+
+func (s *session) handleCompactionUpdate(update map[string]any) {
+	s.mu.Lock()
+	s.nativeCompaction = true
+	cid := acpStr(update, "compactionId", "compaction_id", "id")
+	if cid == "" {
+		cid = s.activeCompactionID
+	}
+	if cid == "" {
+		cid = fmt.Sprintf("acp-compact-%d", s.nextCompactionSeq.Add(1))
+	}
+	s.activeCompactionID = cid
+	buffered := s.compactionBuf.String()
+	s.mu.Unlock()
+
+	rawStatus := strings.ToLower(acpStr(update, "status", "state", "phase"))
+	var summary string
+	if rawSummary, hasSummary := update["summary"]; hasSummary {
+		parsed, explicitEmpty := extractACPContentBlocks(rawSummary)
+		if !explicitEmpty {
+			summary = parsed
+		}
+	} else {
+		summary = strings.TrimSpace(extractContentText(update["content"]))
+		if summary == "" {
+			summary = strings.TrimSpace(buffered)
+		}
+	}
+	errMsg := acpStr(update, "error", "errorMessage", "error_message", "message")
+	if rawStatus != "failed" && rawStatus != "error" && rawStatus != "cancelled" && rawStatus != "canceled" && rawStatus != "aborted" {
+		errMsg = acpStr(update, "error", "errorMessage", "error_message")
+	}
+	before := acpInt64(update, "tokensBefore", "tokens_before", "beforeTokens")
+	after := acpInt64(update, "tokensAfter", "tokens_after", "estimatedTokensAfter", "afterTokens")
+	reason := acpStr(update, "reason")
+
+	switch rawStatus {
+	case "", "started", "running", "in_progress", "compacting", "pending":
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionStarted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionRunning,
+				Reason:       reason,
+				Summary:      summary,
+				TokensBefore: before,
+				TokensAfter:  after,
+			},
+		})
+	case "failed", "error":
+		s.mu.Lock()
+		s.activeCompactionID = ""
+		s.compactionBuf.Reset()
+		s.mu.Unlock()
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionCompleted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionFailed,
+				Reason:       reason,
+				Summary:      summary,
+				TokensBefore: before,
+				TokensAfter:  after,
+				Error:        errMsg,
+			},
+		})
+	case "cancelled", "canceled", "aborted":
+		s.mu.Lock()
+		s.activeCompactionID = ""
+		s.compactionBuf.Reset()
+		s.mu.Unlock()
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionCompleted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionCancelled,
+				Reason:       reason,
+				Summary:      summary,
+				TokensBefore: before,
+				TokensAfter:  after,
+				Error:        errMsg,
+			},
+		})
+	default:
+		s.mu.Lock()
+		s.activeCompactionID = ""
+		s.compactionBuf.Reset()
+		s.mu.Unlock()
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionCompleted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionCompleted,
+				Reason:       reason,
+				Summary:      summary,
+				TokensBefore: before,
+				TokensAfter:  after,
+			},
+		})
+	}
+}
+
+func (s *session) handleCompactionSummaryChunk(update map[string]any) {
+	delta := extractContentText(update["content"])
+	if delta == "" {
+		if v, ok := update["delta"].(string); ok {
+			delta = v
+		} else if v, ok := update["text"].(string); ok {
+			delta = v
+		}
+	}
+	if delta == "" {
+		return
+	}
+	s.mu.Lock()
+	s.nativeCompaction = true
+	cid := acpStr(update, "compactionId", "compaction_id", "id")
+	if cid == "" {
+		cid = s.activeCompactionID
+	}
+	if cid == "" {
+		cid = fmt.Sprintf("acp-compact-%d", s.nextCompactionSeq.Add(1))
+	}
+	s.activeCompactionID = cid
+	s.compactionBuf.WriteString(delta)
+	full := s.compactionBuf.String()
+	s.mu.Unlock()
+
+	s.emit(harness.Event{
+		Kind:   harness.EventCompactionUpdated,
+		ItemID: cid,
+		Compaction: &harness.CompactionInfo{
+			CompactionID: cid,
+			Status:       protocol.CompactionRunning,
+			Summary:      full,
+			SummaryDelta: delta,
+		},
+	})
+}
+
+func (s *session) handleNoticeUpdate(update map[string]any) {
+	kind := strings.ToLower(acpStr(update, "kind", "type", "code", "category"))
+	level := strings.ToLower(acpStr(update, "severity", "level"))
+	title := acpStr(update, "title")
+	desc := acpStr(update, "description")
+	fallback := acpStr(update, "message", "text", "detail")
+	var msgParts []string
+	if title != "" {
+		msgParts = append(msgParts, title)
+	}
+	if desc != "" && desc != title {
+		msgParts = append(msgParts, desc)
+	}
+	msg := strings.Join(msgParts, " — ")
+	if msg == "" {
+		msg = fallback
+	}
+	if msg == "" {
+		msg = extractContentText(update["content"])
+	}
+	willRetry, _ := update["willRetry"].(bool)
+	if !willRetry {
+		willRetry, _ = update["will_retry"].(bool)
+	}
+	attemptPtr := acpInt64(update, "attempt", "retryAttempt", "retry_attempt")
+	maxPtr := acpInt64(update, "maxAttempts", "max_attempts")
+	delayPtr := acpInt64(update, "delayMs", "delay_ms", "retryAfterMs", "retry_after_ms")
+
+	if kind == "retry_cleared" || kind == "retry_finished" || kind == "recovered" || strings.Contains(kind, "retry_end") {
+		s.clearRetry()
+		return
+	}
+
+	lowerMsg := strings.ToLower(msg)
+	isRetry := willRetry ||
+		attemptPtr != nil ||
+		delayPtr != nil ||
+		strings.Contains(kind, "retry") ||
+		strings.Contains(kind, "rate_limit") ||
+		strings.Contains(kind, "overload") ||
+		(level == "warning" || level == "error") && (strings.Contains(lowerMsg, "retry") ||
+			strings.Contains(lowerMsg, "rate limit") ||
+			strings.Contains(lowerMsg, "429") ||
+			strings.Contains(lowerMsg, "overloaded"))
+	if !isRetry {
+		return
+	}
+
+	s.mu.Lock()
+	var attempt int
+	if attemptPtr != nil && *attemptPtr > 0 {
+		attempt = int(*attemptPtr)
+		s.retryAttempt = attempt
+	} else {
+		s.retryAttempt++
+		attempt = s.retryAttempt
+	}
+	s.mu.Unlock()
+
+	var maxAttempts int
+	if maxPtr != nil && *maxPtr > 0 {
+		maxAttempts = int(*maxPtr)
+	}
+	var delayMS int64
+	if delayPtr != nil && *delayPtr > 0 {
+		delayMS = *delayPtr
+	}
+	s.emit(harness.Event{
+		Kind: harness.EventModelRetry,
+		Retry: &harness.RetryInfo{
+			Attempt:     attempt,
+			MaxAttempts: maxAttempts,
+			DelayMS:     delayMS,
+			Error:       msg,
+		},
+	})
 }

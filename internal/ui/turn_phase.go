@@ -2,10 +2,14 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/internal/toolkind"
 )
+
+const defaultModelSilentThreshold = 15 * time.Second
 
 type toolClass = toolkind.Class
 
@@ -33,6 +37,8 @@ const (
 	phaseWaitingApproval
 	phaseWaitingAnswer
 	phaseWaitingSubagents
+	phaseCompacting
+	phaseWaitingModel
 	phaseRunningCommands
 	phaseReadingFiles
 	phaseEditingFiles
@@ -81,6 +87,10 @@ func rowMatchesActiveTurn(r *transcriptRow, sess client.Session) bool {
 // turnPhase derives the current turn's user-facing activity phase from existing
 // session, transcript, approval, and queue signals in strict priority order.
 func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptRow, waiting queueWait) turnPhaseState {
+	return turnPhaseWithSilence(sess, rows, approval, waiting, false)
+}
+
+func turnPhaseWithSilence(sess client.Session, rows []*transcriptRow, approval *transcriptRow, waiting queueWait, silent bool) turnPhaseState {
 	interrupting := waiting == queueInterrupting
 	if approval != nil && approval.question != nil {
 		return turnPhaseState{kind: phaseWaitingAnswer, interrupting: interrupting}
@@ -100,11 +110,16 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 
 	var counts [phaseCount]int
 	replying := false
+	compacting := sess.Compacting
 	for _, r := range rows {
 		if r == nil || !rowMatchesActiveTurn(r, sess) {
 			continue
 		}
 		switch r.kind {
+		case client.ItemCompaction:
+			if r.compaction != nil && r.compaction.Get().Status == protocol.CompactionRunning {
+				compacting = true
+			}
 		case client.ItemToolCall:
 			if r.tool != nil {
 				tc := r.tool.Get()
@@ -123,6 +138,12 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 		}
 	}
 
+	if compacting {
+		return turnPhaseState{kind: phaseCompacting, interrupting: interrupting}
+	}
+	if sess.ModelRetry != nil && sess.ModelRetry.Active {
+		return turnPhaseState{kind: phaseWaitingModel, count: sess.ModelRetry.Attempt, interrupting: interrupting}
+	}
 	for _, pk := range runningPhaseOrder {
 		if counts[pk] > 0 {
 			return turnPhaseState{kind: pk, count: counts[pk], interrupting: interrupting}
@@ -130,6 +151,9 @@ func turnPhase(sess client.Session, rows []*transcriptRow, approval *transcriptR
 	}
 	if replying {
 		return turnPhaseState{kind: phaseReplying, interrupting: interrupting}
+	}
+	if silent {
+		return turnPhaseState{kind: phaseWaitingModel, interrupting: interrupting}
 	}
 	return turnPhaseState{kind: phaseThinking, interrupting: interrupting}
 }
@@ -159,7 +183,8 @@ func (a *App) computeActiveTurnPhase() turnPhaseState {
 			rows = nil
 		}
 	}
-	st := turnPhase(sess, rows, approval, waiting)
+	silent := a.modelSilent != nil && a.modelSilent.Get()
+	st := turnPhaseWithSilence(sess, rows, approval, waiting, silent)
 	st.steering = steering
 	return st
 }
@@ -178,6 +203,10 @@ func phaseText(kind turnPhaseKind, n int, lang Lang) string {
 		return [2]string{"等待你的授权", "Waiting for approval"}[lang]
 	case phaseWaitingSubagents:
 		return [2]string{"等待后台任务", "Waiting for background tasks"}[lang]
+	case phaseCompacting:
+		return [2]string{"正在压缩上下文", "Compacting context"}[lang]
+	case phaseWaitingModel:
+		return [2]string{"等待模型响应", "Waiting for model"}[lang]
 	case phaseRunningCommands:
 		if lang == LangEN {
 			if n == 1 {
@@ -317,15 +346,58 @@ func phaseSessionState(kind turnPhaseKind, fallback client.SessionState) client.
 	}
 }
 
+// sidebarRetryShortLabel returns the compact retry label for sidebar row trailing badges.
+func sidebarRetryShortLabel(retry *protocol.ModelRetryStatus, lang Lang) string {
+	if retry == nil || !retry.Active {
+		return ""
+	}
+	n := max(1, retry.Attempt)
+	if lang == LangEN {
+		return fmt.Sprintf("Retry %d", n)
+	}
+	return fmt.Sprintf("第 %d 次重试", n)
+}
+
+// sidebarSessionLiveSummary formats the detailed live status for a running session
+// in sidebar tooltips and mobile trailing rows (compacting or waiting/retrying).
+func sidebarSessionLiveSummary(sess client.Session, lang Lang) (text string, isRetry bool, isCompacting bool) {
+	if sess.State != client.SessionRunning {
+		return "", false, false
+	}
+	if sess.Compacting {
+		return phaseText(phaseCompacting, 0, lang), false, true
+	}
+	if sess.ModelRetry != nil && sess.ModelRetry.Active {
+		base := phaseText(phaseWaitingModel, 0, lang)
+		short := sidebarRetryShortLabel(sess.ModelRetry, lang)
+		if short != "" {
+			return base + " · " + short, true, false
+		}
+		return base, true, false
+	}
+	return "", false, false
+}
+
 // sidebarRowTooltipStatus resolves the hover tooltip text and icon state for a
 // desktop sidebar row without adding inline text that crowds the session title.
-// The active session uses the detailed turnPhase copy; other sessions keep the
-// coarse sidebarRowStatus state.
+// The active session uses the detailed turnPhase copy; other sessions report live
+// compaction/retry summaries before falling back to coarse sidebarRowStatus state.
 func (a *App) sidebarRowTooltipStatus(key client.SessionKey, effState client.SessionState, cp copySet, lang Lang) (string, client.SessionState) {
 	if a.activeKey.Get() == key {
 		p := a.activeTurnPhase()
+		if p.kind == phaseWaitingModel {
+			sess := a.activeSess.Get()
+			if sess.ModelRetry != nil && sess.ModelRetry.Active {
+				return phaseText(phaseWaitingModel, 0, lang) + " · " + sidebarRetryShortLabel(sess.ModelRetry, lang), client.SessionRunning
+			}
+		}
 		if t := phaseText(p.kind, p.count, lang); t != "" {
 			return t, phaseSessionState(p.kind, effState)
+		}
+	}
+	if sess, ok := findSessionInList(a.sessionsByH.Get()[key.HostID], key.SessionID); ok {
+		if text, _, _ := sidebarSessionLiveSummary(sess, lang); text != "" && effState == client.SessionRunning {
+			return text, client.SessionRunning
 		}
 	}
 	if effState != client.SessionIdle {

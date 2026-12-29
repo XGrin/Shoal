@@ -422,16 +422,19 @@ type session struct {
 	cancel         context.CancelFunc
 	delegationWG   sync.WaitGroup
 
-	mu               sync.Mutex
-	activeTurnID     string
-	turnActive       bool
-	turnIDReady      chan struct{}
-	questionIDs      sync.Map
-	pendingApprovals map[string]pendingApproval
-	completedItems   map[string]struct{}
-	completedTurns   map[string]struct{}
-	startedThinking  map[string]bool
-	closed           bool
+	mu                sync.Mutex
+	activeTurnID      string
+	turnActive        bool
+	turnIDReady       chan struct{}
+	questionIDs       sync.Map
+	pendingApprovals  map[string]pendingApproval
+	completedItems    map[string]struct{}
+	completedTurns    map[string]struct{}
+	startedThinking   map[string]bool
+	compactedThisTurn bool
+	retryAttempt      int
+	nextCompactionSeq atomic.Int64
+	closed            bool
 }
 
 func (s *session) signalTurnIDReadyLocked() {
@@ -461,6 +464,8 @@ func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 		s.completedTurns = make(map[string]struct{})
 	}
 	s.startedThinking = make(map[string]bool)
+	s.compactedThisTurn = false
+	s.retryAttempt = 0
 	s.mu.Unlock()
 
 	turnParams := map[string]any{
@@ -751,9 +756,42 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 			s.mu.Lock()
 			s.activeTurnID = tid
 			s.turnActive = true
+			s.compactedThisTurn = false
+			s.retryAttempt = 0
 			s.signalTurnIDReadyLocked()
 			s.mu.Unlock()
 		}
+
+	case "thread/compacted":
+		s.mu.Lock()
+		alreadyCompacted := s.compactedThisTurn
+		if !alreadyCompacted {
+			s.compactedThisTurn = true
+		}
+		turnID := s.activeTurnID
+		s.mu.Unlock()
+		if alreadyCompacted {
+			return
+		}
+		cid := strField(params, "itemId", "item_id", "compactionId", "compaction_id")
+		if cid == "" {
+			if turnID != "" {
+				cid = "codex-compact-" + turnID
+			} else {
+				cid = fmt.Sprintf("codex-compact-%d", s.nextCompactionSeq.Add(1))
+			}
+		}
+		s.emit(harness.Event{
+			Kind:   harness.EventCompactionCompleted,
+			ItemID: cid,
+			Compaction: &harness.CompactionInfo{
+				CompactionID: cid,
+				Status:       protocol.CompactionCompleted,
+				Summary:      strField(params, "summary"),
+				TokensBefore: int64Field(params, "tokensBefore", "tokens_before"),
+				TokensAfter:  int64Field(params, "tokensAfter", "tokens_after", "estimatedTokensAfter"),
+			},
+		})
 
 	case "turn/plan/updated":
 		if plan, ok := extractCodexPlan(params); ok {
@@ -775,6 +813,7 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 		if itemID != "" && done {
 			return
 		}
+		s.clearRetry()
 		s.emit(harness.Event{Kind: harness.EventThinkingDelta, ItemID: itemID, Text: delta})
 
 	case "item/reasoning/summaryPartAdded":
@@ -802,6 +841,7 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 		if itemID != "" && done {
 			return
 		}
+		s.clearRetry()
 		s.emit(harness.Event{Kind: harness.EventMessageDelta, ItemID: itemID, Text: delta})
 
 	case "item/started", "item/completed":
@@ -812,7 +852,64 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 		phaseCompleted := method == "item/completed"
 		itemID := strField(item, "id")
 		itemType := strField(item, "type")
+		s.clearRetry()
 		switch itemType {
+		case "contextCompaction", "context_compaction":
+			cid := itemID
+			if cid == "" {
+				cid = fmt.Sprintf("codex-compact-%d", s.nextCompactionSeq.Add(1))
+			}
+			rawStatus := strings.ToLower(strings.TrimSpace(strField(item, "status")))
+			errMsg := strField(item, "error", "errorMessage", "error_message")
+			if errMsg == "" {
+				if errObj, ok := item["error"].(map[string]any); ok {
+					errMsg = strField(errObj, "message")
+				}
+			}
+			summary := strField(item, "summary", "text")
+			before := int64Field(item, "tokensBefore", "tokens_before")
+			after := int64Field(item, "tokensAfter", "tokens_after", "estimatedTokensAfter")
+			reason := strField(item, "reason")
+			if !phaseCompleted {
+				s.emit(harness.Event{
+					Kind:   harness.EventCompactionStarted,
+					ItemID: cid,
+					Compaction: &harness.CompactionInfo{
+						CompactionID: cid,
+						Status:       protocol.CompactionRunning,
+						Reason:       reason,
+						TokensBefore: before,
+					},
+				})
+				return
+			}
+			s.mu.Lock()
+			s.compactedThisTurn = true
+			s.mu.Unlock()
+			status := protocol.CompactionCompleted
+			switch rawStatus {
+			case "failed", "error":
+				status = protocol.CompactionFailed
+			case "cancelled", "canceled", "aborted", "interrupted":
+				status = protocol.CompactionCancelled
+			default:
+				if errMsg != "" {
+					status = protocol.CompactionFailed
+				}
+			}
+			s.emit(harness.Event{
+				Kind:   harness.EventCompactionCompleted,
+				ItemID: cid,
+				Compaction: &harness.CompactionInfo{
+					CompactionID: cid,
+					Status:       status,
+					Reason:       reason,
+					Summary:      summary,
+					TokensBefore: before,
+					TokensAfter:  after,
+					Error:        errMsg,
+				},
+			})
 		case "reasoning":
 			if phaseCompleted {
 				var hadPrior bool
@@ -957,6 +1054,8 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 			s.completedTurns[tid] = struct{}{}
 		}
 		s.turnActive = false
+		s.retryAttempt = 0
+		s.compactedThisTurn = false
 		s.signalTurnIDReadyLocked()
 		s.mu.Unlock()
 
@@ -983,14 +1082,38 @@ func (s *session) handleNotification(method string, raw json.RawMessage) {
 	case "error":
 		// Codex app-server emits transient error notifications with willRetry=true during backoff.
 		if retry, _ := params["willRetry"].(bool); retry {
+			s.mu.Lock()
+			s.retryAttempt++
+			attempt := s.retryAttempt
+			s.mu.Unlock()
+
+			msg := extractCodexErrorMessage(params)
+			var maxAttempts int
+			if v := intField(params, "maxAttempts", "max_attempts"); v != nil && *v > 0 {
+				maxAttempts = *v
+			}
+			var delayMS int64
+			if v := int64Field(params, "delayMs", "delay_ms", "retryAfterMs", "retry_after_ms"); v != nil && *v > 0 {
+				delayMS = *v
+			}
+			s.emit(harness.Event{
+				Kind: harness.EventModelRetry,
+				Retry: &harness.RetryInfo{
+					Attempt:     attempt,
+					MaxAttempts: maxAttempts,
+					DelayMS:     delayMS,
+					Error:       msg,
+				},
+			})
 			return
 		}
-		msg := strField(params, "message")
+		msg := extractCodexErrorMessage(params)
 		if msg == "" {
 			msg = "codex error"
 		}
 		s.mu.Lock()
 		s.turnActive = false
+		s.retryAttempt = 0
 		s.signalTurnIDReadyLocked()
 		s.mu.Unlock()
 		s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: msg})
@@ -1286,6 +1409,56 @@ func intField(m map[string]any, keys ...string) *int {
 		}
 	}
 	return nil
+}
+
+func int64Field(m map[string]any, keys ...string) *int64 {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			if !math.IsNaN(v) && !math.IsInf(v, 0) && v == math.Trunc(v) {
+				n := int64(v)
+				return &n
+			}
+		case int:
+			n := int64(v)
+			return &n
+		case int64:
+			n := v
+			return &n
+		}
+	}
+	return nil
+}
+
+func (s *session) clearRetry() {
+	s.mu.Lock()
+	had := s.retryAttempt > 0
+	s.retryAttempt = 0
+	s.mu.Unlock()
+	if had {
+		s.emit(harness.Event{Kind: harness.EventModelRetryCleared})
+	}
+}
+
+func extractCodexErrorMessage(params map[string]any) string {
+	var parts []string
+	if errObj, ok := params["error"].(map[string]any); ok {
+		if m := strField(errObj, "message"); m != "" {
+			parts = append(parts, m)
+		}
+		if d := strField(errObj, "additionalDetails", "additional_details"); d != "" && d != strings.Join(parts, "") {
+			parts = append(parts, d)
+		}
+	}
+	if len(parts) == 0 {
+		if m := strField(params, "message"); m != "" {
+			parts = append(parts, m)
+		}
+		if d := strField(params, "additionalDetails", "additional_details"); d != "" && d != strings.Join(parts, "") {
+			parts = append(parts, d)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, " — "))
 }
 
 func cloneMap(in map[string]any) map[string]any {

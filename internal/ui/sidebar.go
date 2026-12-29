@@ -707,8 +707,31 @@ func (a *App) desktopSidebar() {
 						}
 						effState := sidebarRowStatus(sess, d.subs, d.needsApproval)
 						statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)
+						liveSummary, liveRetry, liveCompacting := sidebarSessionLiveSummary(sess, lang)
 						renderStatus := func() {
 							switch {
+							case effState == client.SessionRunning && liveRetry:
+								shortRetry := sidebarRetryShortLabel(sess.ModelRetry, lang)
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+									s.Padding(2, 6), s.Radius(rheaRadiusKeycap),
+									s.Background(colWarnWash), s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.22)),
+									s.NoShrink(true),
+								).Tooltip(liveSummary).Children(func() {
+									glyph(icAlert, 11.5, s.Palette.Warning)
+									myui.Text(shortRetry).Style(
+										s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Warning), s.NoWrap(true),
+									)
+								})
+							case effState == client.SessionRunning && liveCompacting:
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true),
+								).Tooltip(liveSummary).Children(func() {
+									agentStatusIcon(client.SessionRunning, 13)
+									myui.Text(liveSummary).Style(
+										s.FontSize(11), s.TextColor(colTextSecondary), s.NoWrap(true),
+									)
+								})
 							case statusState != client.SessionIdle:
 								myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
 									Tooltip(statusText).
@@ -1382,6 +1405,7 @@ func (a *App) mobileHomeView() {
 					}
 
 					renderStatusTrailing := func(sess client.Session, sKey client.SessionKey, title string, activeSubs int, effState client.SessionState, pillStatus bool) {
+						liveSummary, liveRetry, liveCompacting := sidebarSessionLiveSummary(sess, lang)
 						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 							if activeSubs > 0 {
 								sidebarSubagentBadge(activeSubs)
@@ -1391,6 +1415,13 @@ func (a *App) mobileHomeView() {
 								rheaPillBadge(sessionStatusText(cp, effState), icStatusApproval, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.22))
 							case effState == client.SessionError && pillStatus:
 								rheaPillBadge(sessionStatusText(cp, effState), icStatusFailed, s.Palette.Danger, colDangerWash, colDangerBorder)
+							case effState == client.SessionRunning && liveRetry:
+								rheaPillBadge(liveSummary, icAlert, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.22))
+							case effState == client.SessionRunning && liveCompacting:
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+									agentStatusIcon(effState, 14)
+									myui.Text(liveSummary).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colSpinner))
+								})
 							case effState != client.SessionIdle:
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
 									agentStatusIcon(effState, 14)

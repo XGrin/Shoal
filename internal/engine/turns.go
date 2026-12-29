@@ -47,6 +47,9 @@ type liveSession struct {
 	thinkStartedAt   map[string]time.Time
 	thinkCompleted   map[string]bool
 	toolItemIDs      map[string]string
+	compactions      map[string]*activeCompaction
+	gitSnapshots     map[string]gitBeforeSnapshot
+	lastGitState     map[string]gitRepoBaseline
 	approvalCorr     map[string]string // approvalID -> provider correlationID
 	cancelRequested  bool
 }
@@ -694,8 +697,11 @@ func (e *Engine) executeTurn(sessionID, turnID string, prompt harness.PromptInpu
 	ls.thinkStartedAt = make(map[string]time.Time)
 	ls.thinkCompleted = make(map[string]bool)
 	ls.toolItemIDs = make(map[string]string)
+	ls.compactions = make(map[string]*activeCompaction)
+	ls.gitSnapshots = make(map[string]gitBeforeSnapshot)
 	ps := ls.providerSess
 	ls.mu.Unlock()
+	e.seedGitBaseline(ls)
 
 	if ev, err := e.store.TransitionTurnTx(sessionID, turnID, protocol.TurnRunning, "", protocol.EventTurnStarted); err == nil {
 		e.publish(ev)
@@ -870,6 +876,8 @@ func (e *Engine) ensureLiveSession(sess protocol.Session, cwd string) (*liveSess
 		thinkStartedAt:   make(map[string]time.Time),
 		thinkCompleted:   make(map[string]bool),
 		toolItemIDs:      make(map[string]string),
+		compactions:      make(map[string]*activeCompaction),
+		gitSnapshots:     make(map[string]gitBeforeSnapshot),
 		approvalCorr:     make(map[string]string),
 	}
 
@@ -988,10 +996,24 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				slog.Error("save plan update", "error", err)
 			}
 
+		case harness.EventCompactionStarted, harness.EventCompactionUpdated, harness.EventCompactionCompleted:
+			e.clearModelRetry(ls.sessionID, turnID)
+			e.handleCompactionEvent(ls, turnID, ev)
+
+		case harness.EventModelRetry:
+			if turnID == "" || ev.Retry == nil {
+				continue
+			}
+			e.setModelRetry(ls.sessionID, turnID, ev.Retry)
+
+		case harness.EventModelRetryCleared:
+			e.clearModelRetry(ls.sessionID, turnID)
+
 		case harness.EventThinkingDelta:
 			if turnID == "" || ev.Text == "" {
 				continue
 			}
+			e.clearModelRetry(ls.sessionID, turnID)
 			key := ev.ItemID
 			if key == "" {
 				key = turnID + "-think"
@@ -1132,6 +1154,7 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			if turnID == "" || ev.Text == "" {
 				continue
 			}
+			e.clearModelRetry(ls.sessionID, turnID)
 			key := ev.ItemID
 			if key == "" {
 				key = turnID + "-msg"
@@ -1267,12 +1290,18 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			if turnID == "" || ev.Tool == nil || ev.Tool.Name == "shoal_suggest_title" {
 				continue
 			}
+			if ev.Kind == harness.EventToolStarted {
+				e.clearModelRetry(ls.sessionID, turnID)
+			}
 			key := ev.Tool.ToolCallID
 			if key == "" {
 				key = ev.ItemID
 			}
 			if key == "" {
 				key = uuid.NewString()[:8]
+			}
+			if ev.Kind == harness.EventToolStarted {
+				e.onToolStartedForGitEvents(ls, key, ev.Tool)
 			}
 			ls.mu.Lock()
 			itemID, ok := ls.toolItemIDs[key]
@@ -1312,6 +1341,9 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				Payload:   payload,
 			}, evKind, nil); err == nil {
 				e.publish(committed)
+			}
+			if ev.Kind == harness.EventToolCompleted {
+				e.onToolCompletedForGitEvents(ls, turnID, key, ev.Tool)
 			}
 
 		case harness.EventQuestionWithdrawn:
@@ -1399,18 +1431,28 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 	ls.mu.Unlock()
 	if leftoverTurn != "" {
 		e.finalizeOpenStreamingItems(ls, leftoverTurn)
+		var leftoverState protocol.TurnState
+		var leftoverErr string
+		var leftoverKind protocol.EventKind
+		if cancelReq || e.consumeCancelPending(leftoverTurn) {
+			leftoverState = protocol.TurnCancelled
+			leftoverKind = protocol.EventTurnCancelled
+		} else if e.baseCtx.Err() != nil {
+			leftoverState = protocol.TurnInterrupted
+			leftoverErr = "engine shutting down"
+			leftoverKind = protocol.EventTurnInterrupted
+		} else {
+			leftoverState = protocol.TurnFailed
+			leftoverErr = "agent process exited unexpectedly"
+			leftoverKind = protocol.EventTurnFailed
+		}
+		e.finalizeOpenCompactions(ls, leftoverTurn, leftoverState, leftoverErr)
 		ls.mu.Lock()
 		if ls.activeTurnID == leftoverTurn {
 			ls.activeTurnID = ""
 		}
 		ls.mu.Unlock()
-		if cancelReq || e.consumeCancelPending(leftoverTurn) {
-			e.finishTurnByID(ls.sessionID, leftoverTurn, protocol.TurnCancelled, "", protocol.EventTurnCancelled)
-		} else if e.baseCtx.Err() != nil {
-			e.finishTurnByID(ls.sessionID, leftoverTurn, protocol.TurnInterrupted, "engine shutting down", protocol.EventTurnInterrupted)
-		} else {
-			e.finishTurnByID(ls.sessionID, leftoverTurn, protocol.TurnFailed, "agent process exited unexpectedly", protocol.EventTurnFailed)
-		}
+		e.finishTurnByID(ls.sessionID, leftoverTurn, leftoverState, leftoverErr, leftoverKind)
 	}
 }
 
@@ -1560,6 +1602,7 @@ func (e *Engine) finishTurn(ls *liveSession, turnID string, state protocol.TurnS
 	sessionID := ""
 	if ls != nil {
 		e.finalizeOpenStreamingItems(ls, turnID)
+		e.finalizeOpenCompactions(ls, turnID, state, errMsg)
 		sessionID = ls.sessionID
 		ls.mu.Lock()
 		if ls.activeTurnID == turnID {
@@ -1573,6 +1616,8 @@ func (e *Engine) finishTurn(ls *liveSession, turnID string, state protocol.TurnS
 func (e *Engine) finishTurnByID(sessionID, turnID string, state protocol.TurnState, errMsg string, kind protocol.EventKind) {
 	e.cancelQuestions(turnID)
 	e.clearCancelPending(turnID)
+	e.clearModelRetry(sessionID, turnID)
+	e.setCompacting(sessionID, false)
 	isWake := e.takeWakeTurn(turnID)
 	if sessionID == "" {
 		return
@@ -1694,6 +1739,7 @@ func (e *Engine) recordWakeFailure(parentID string) {
 func (e *Engine) failTurn(ls *liveSession, sessionID, turnID, errMsg string) {
 	if ls != nil {
 		e.finalizeOpenStreamingItems(ls, turnID)
+		e.finalizeOpenCompactions(ls, turnID, protocol.TurnFailed, errMsg)
 		ls.mu.Lock()
 		if ls.activeTurnID == turnID {
 			ls.activeTurnID = ""
@@ -1709,4 +1755,6 @@ func (e *Engine) dropLiveSession(sessionID string, ls *liveSession) {
 		delete(e.live, sessionID)
 	}
 	e.liveMu.Unlock()
+	e.clearModelRetry(sessionID, "")
+	e.setCompacting(sessionID, false)
 }
