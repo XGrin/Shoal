@@ -37,12 +37,15 @@ const (
 )
 
 var (
-	ErrProviderUnavailable = errors.New("provider adapter is not available on this engine")
-	ErrPermissionMode      = errors.New("permission mode is unsupported by the selected Agent")
-	ErrNoActiveTurn        = errors.New("session has no active turn")
-	ErrSteerUnsupported    = errors.New("provider does not support mid-turn steering")
-	ErrSteerUnavailable    = errors.New("active turn is temporarily unavailable for mid-turn steering")
-	ErrWorkspaceRemoved    = storage.ErrWorkspaceRemoved
+	ErrProviderUnavailable   = errors.New("provider adapter is not available on this engine")
+	ErrProviderAuth          = errors.New("selected Agent is not signed in or its login expired")
+	ErrEmptyConversation     = errors.New("session has no messages to summarize")
+	ErrTitleRegenerateFailed = errors.New("could not generate a valid session title")
+	ErrPermissionMode        = errors.New("permission mode is unsupported by the selected Agent")
+	ErrNoActiveTurn          = errors.New("session has no active turn")
+	ErrSteerUnsupported      = errors.New("provider does not support mid-turn steering")
+	ErrSteerUnavailable      = errors.New("active turn is temporarily unavailable for mid-turn steering")
+	ErrWorkspaceRemoved      = storage.ErrWorkspaceRemoved
 )
 
 // Config configures a Headless Engine instance.
@@ -122,6 +125,7 @@ type Engine struct {
 	pubMu          sync.Mutex
 	attachmentDirs map[string][]string // turn ID -> staged file directories, guarded by pubMu
 	pendingTitles  map[string]string   // first turn ID -> provisional label, guarded by pubMu
+	titleEditGen   map[string]uint64   // session ID -> monotonic title edit generation, guarded by pubMu
 	subs           map[string]map[string]*subscriber
 	organizationMu sync.Mutex
 	nextHostHookID uint64
@@ -211,6 +215,7 @@ func Open(cfg Config) (*Engine, error) {
 		live:                     make(map[string]*liveSession),
 		attachmentDirs:           make(map[string][]string),
 		pendingTitles:            make(map[string]string),
+		titleEditGen:             make(map[string]uint64),
 		cancelPending:            make(map[string]bool),
 		turnCancels:              make(map[string]context.CancelFunc),
 		worktreeSetups:           make(map[string]*worktreeSetupEntry),
@@ -300,7 +305,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
+		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureSessionRegenerateTitle, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
 	}
 }
 

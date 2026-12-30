@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -155,7 +156,14 @@ func (a *Adapter) Resume(ctx context.Context, opts harness.ResumeOptions) (harne
 }
 
 func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSessionID string) (*session, error) {
-	if opts.PermissionMode != "" && opts.PermissionMode != protocol.PermAsk {
+	if opts.DisableTools {
+		if a.cfg.Provider != protocol.ProviderClaude {
+			return nil, fmt.Errorf("%w: %s", harness.ErrToolIsolationUnsupported, a.cfg.Provider)
+		}
+		if opts.PermissionMode != "" && opts.PermissionMode != protocol.PermAsk && opts.PermissionMode != protocol.PermReadOnly {
+			return nil, fmt.Errorf("acp unsupported permission mode: %q", opts.PermissionMode)
+		}
+	} else if opts.PermissionMode != "" && opts.PermissionMode != protocol.PermAsk {
 		return nil, fmt.Errorf("acp unsupported permission mode: %q", opts.PermissionMode)
 	}
 	bin := a.resolveBin()
@@ -188,6 +196,7 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 	rpc, incoming := harness.NewStdioRPC(stdin, stdout)
 	s := &session{
 		provider:         a.Provider(),
+		disableTools:     opts.DisableTools,
 		activeModel:      strings.TrimSpace(opts.Model),
 		proc:             mp,
 		rpc:              rpc,
@@ -235,29 +244,57 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		cwd = "."
 	}
 
+	var sessionSetupRaw json.RawMessage
+	requestedModel := strings.TrimSpace(opts.Model)
 	if resumeSessionID != "" {
 		if !s.canLoadSession {
 			_ = s.Close()
 			return nil, harness.ErrResumeUnsupported
 		}
-		if _, err := rpc.Request(initCtx, "session/load", map[string]any{
+		loadRaw, err := rpc.Request(initCtx, "session/load", map[string]any{
 			"sessionId":  resumeSessionID,
-			"cwd":        cwd,
-			"mcpServers": []any{},
-		}); err != nil {
-			_ = s.Close()
-			return nil, s.wrapErr("acp session/load", err)
-		}
-		s.sessionID = resumeSessionID
-	} else {
-		newRaw, err := rpc.Request(initCtx, "session/new", map[string]any{
 			"cwd":        cwd,
 			"mcpServers": []any{},
 		})
 		if err != nil {
 			_ = s.Close()
+			return nil, s.wrapErr("acp session/load", err)
+		}
+		sessionSetupRaw = loadRaw
+		s.sessionID = resumeSessionID
+	} else {
+		newParams := map[string]any{
+			"cwd":        cwd,
+			"mcpServers": []any{},
+		}
+		if a.cfg.Provider == protocol.ProviderClaude && (opts.DisableTools || requestedModel != "") {
+			ccOpts := map[string]any{}
+			if opts.DisableTools {
+				ccOpts["tools"] = []string{}
+				ccOpts["settingSources"] = []string{}
+				ccOpts["strictMcpConfig"] = true
+				ccOpts["persistSession"] = false
+				ccOpts["allowDangerouslySkipPermissions"] = false
+			}
+			if requestedModel != "" {
+				ccOpts["model"] = requestedModel
+			}
+			meta := map[string]any{
+				"claudeCode": map[string]any{
+					"options": ccOpts,
+				},
+			}
+			if opts.DisableTools {
+				meta["disableBuiltInTools"] = true
+			}
+			newParams["_meta"] = meta
+		}
+		newRaw, err := rpc.Request(initCtx, "session/new", newParams)
+		if err != nil {
+			_ = s.Close()
 			return nil, s.wrapErr("acp session/new", err)
 		}
+		sessionSetupRaw = newRaw
 		var newResp struct {
 			SessionID string `json:"sessionId"`
 		}
@@ -269,10 +306,122 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeSe
 		s.sessionID = newResp.SessionID
 	}
 
+	if requestedModel != "" {
+		if err := s.ensureModel(initCtx, requestedModel, sessionSetupRaw); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+	}
+
 	// Notifications queued before the load response describe replayed history.
 	go s.consumeLoop(incoming, len(incoming))
 	s.emit(harness.Event{Kind: harness.EventSessionReady, ProviderSessionID: s.sessionID})
 	return s, nil
+}
+
+type acpSessionModelPayload struct {
+	ConfigOptions []struct {
+		ID           string `json:"id"`
+		CurrentValue any    `json:"currentValue"`
+	} `json:"configOptions"`
+	Models *struct {
+		CurrentModelID string `json:"currentModelId"`
+	} `json:"models"`
+}
+
+func extractACPReportedModel(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var payload acpSessionModelPayload
+	if json.Unmarshal(raw, &payload) != nil {
+		return "", false
+	}
+	for _, opt := range payload.ConfigOptions {
+		if opt.ID == "model" {
+			if v, ok := opt.CurrentValue.(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), true
+			}
+		}
+	}
+	if payload.Models != nil && strings.TrimSpace(payload.Models.CurrentModelID) != "" {
+		return strings.TrimSpace(payload.Models.CurrentModelID), true
+	}
+	return "", false
+}
+
+var (
+	acpContextHintRe = regexp.MustCompile(`(?i)(?:\[\d+[mk]\]|-\d+[mk])$`)
+	acpFamilyVerRe   = regexp.MustCompile(`\b(\d+)(?:[-.](\d+))?\b`)
+)
+
+func acpModelMatches(requested, actual string) bool {
+	req := acpContextHintRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(requested)), "")
+	act := acpContextHintRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(actual)), "")
+	if req == "" || act == "" {
+		return false
+	}
+	if req == act {
+		return true
+	}
+	if act == "default" {
+		return false
+	}
+	for _, fam := range []string{"opus", "sonnet", "haiku"} {
+		if strings.Contains(req, fam) && strings.Contains(act, fam) {
+			reqVer := acpFamilyVerRe.FindStringSubmatch(req)
+			actVer := acpFamilyVerRe.FindStringSubmatch(act)
+			if reqVer != nil && actVer != nil {
+				return reqVer[1] == actVer[1] && reqVer[2] == actVer[2]
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// ensureModel confirms that the ACP session adopted requestedModel; if the initial
+// session setup response did not already confirm it, it explicitly invokes
+// session/set_config_option (falling back to legacy session/set_model on -32601)
+// and fails closed if the agent refuses or silently keeps a different model.
+func (s *session) ensureModel(ctx context.Context, requestedModel string, setupRaw json.RawMessage) error {
+	if reported, ok := extractACPReportedModel(setupRaw); ok && acpModelMatches(requestedModel, reported) {
+		s.mu.Lock()
+		s.activeModel = requestedModel
+		s.mu.Unlock()
+		return nil
+	}
+	return s.applySessionModel(ctx, requestedModel)
+}
+
+func (s *session) applySessionModel(ctx context.Context, requestedModel string) error {
+	raw, err := s.rpc.Request(ctx, "session/set_config_option", map[string]any{
+		"sessionId": s.sessionID,
+		"configId":  "model",
+		"value":     requestedModel,
+	})
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "-32601") || strings.Contains(lower, "method not found") {
+			raw, err = s.rpc.Request(ctx, "session/set_model", map[string]any{
+				"sessionId": s.sessionID,
+				"modelId":   requestedModel,
+			})
+		}
+		if err != nil {
+			return s.wrapErr("acp select model "+requestedModel, err)
+		}
+	}
+	if reported, ok := extractACPReportedModel(raw); ok && !acpModelMatches(requestedModel, reported) {
+		return fmt.Errorf("acp agent refused model %q (kept %q)", requestedModel, reported)
+	}
+	s.mu.Lock()
+	if !strings.EqualFold(s.activeModel, requestedModel) {
+		s.lastCall = nil
+	}
+	s.activeModel = requestedModel
+	s.mu.Unlock()
+	return nil
 }
 
 type permOption struct {
@@ -292,6 +441,7 @@ func (p pendingPerm) approvalOptions() protocol.ApprovalOptions {
 
 type session struct {
 	provider          protocol.Provider
+	disableTools      bool
 	commands          []protocol.Completion
 	proc              *platform.ManagedProcess
 	rpc               *harness.StdioRPC
@@ -326,11 +476,28 @@ type session struct {
 func (s *session) ProviderSessionID() string    { return s.sessionID }
 func (s *session) Events() <-chan harness.Event { return s.events }
 
-func (s *session) Prompt(_ context.Context, input harness.PromptInput) error {
+func (s *session) Prompt(ctx context.Context, input harness.PromptInput) error {
 	// Agents without image prompt blocks still reach every image: the Engine stages
 	// attachments as files and lists their paths in the text.
 	if len(input.Images) > 0 && !s.canPromptImage {
 		input.Images = nil
+	}
+	if mdl := strings.TrimSpace(input.Model); mdl != "" {
+		s.mu.Lock()
+		changed := !strings.EqualFold(s.activeModel, mdl)
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return fmt.Errorf("acp session closed")
+		}
+		if changed {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if err := s.applySessionModel(ctx, mdl); err != nil {
+				return err
+			}
+		}
 	}
 	reqID := s.rpc.ReserveID()
 	s.mu.Lock()
@@ -859,6 +1026,10 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, replay bool) {
 
 func (s *session) handleServerRequest(id json.RawMessage, method string, raw json.RawMessage) {
 	if method == "session/create_elicitation" {
+		if s.disableTools {
+			_ = s.rpc.Respond(id, map[string]any{"action": "cancel"})
+			return
+		}
 		s.elicit(id, raw)
 		return
 	}
@@ -877,6 +1048,17 @@ func (s *session) handleServerRequest(id json.RawMessage, method string, raw jso
 		Options []permOption `json:"options"`
 	}
 	_ = json.Unmarshal(raw, &req)
+
+	if s.disableTools {
+		for _, o := range req.Options {
+			if o.OptionID != "" && o.Kind == "reject_once" {
+				_ = s.rpc.Respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}})
+				return
+			}
+		}
+		_ = s.rpc.Respond(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+		return
+	}
 
 	corrID := fmt.Sprintf("acp-apr-%d", s.nextCorrID.Add(1))
 	cmdStr, filePath := extractRawInput(req.ToolCall.RawInput)

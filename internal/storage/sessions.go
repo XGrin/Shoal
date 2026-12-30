@@ -137,12 +137,16 @@ VALUES (?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, '', ?, ?, ?, ?, 0, 0, ?, ?)`,
 	}
 	if params.ForkFrom != "" {
 		// Freeze completed text at the fork point. Attachments and provider threads belong to the source.
-		if _, err := tx.Exec(`INSERT INTO items(id,session_id,kind,status,payload,seq_order,created_at,updated_at)
+		res, err := tx.Exec(`INSERT INTO items(id,session_id,kind,status,payload,seq_order,created_at,updated_at)
  SELECT lower(hex(randomblob(16))),?,kind,status,json_object('text',json_extract(payload,'$.text')),
  row_number() OVER (ORDER BY seq_order),created_at,updated_at FROM visible_items
  WHERE session_id=? AND status <> 'streaming' AND kind IN (?,?) AND json_type(payload,'$.text')='text'`,
-			sess.ID, params.ForkFrom, protocol.ItemUserMessage, protocol.ItemAssistantMessage); err != nil {
+			sess.ID, params.ForkFrom, protocol.ItemUserMessage, protocol.ItemAssistantMessage)
+		if err != nil {
 			return protocol.Session{}, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			sess.HasMessages = true
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -709,7 +713,8 @@ SELECT
 	s.model, s.permission_mode, s.reasoning_effort, s.title, s.status, s.last_seq, s.created_at, s.updated_at, s.context_tokens, s.context_window, s.context_detail, s.cache_tokens, s.cache_touched_at, s.github,
 	COALESCE(t.id, ''),
 	COALESCE(t.state, ''),
-	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL)
+	EXISTS (SELECT 1 FROM subagent_tasks d WHERE d.parent_session_id = s.id AND d.dismissed = 0 AND d.delivered_turn_id IS NULL),
+	EXISTS (SELECT 1 FROM visible_items vi WHERE vi.session_id = s.id AND vi.kind IN ('user_message', 'assistant_message'))
 FROM sessions s
 LEFT JOIN turns t ON t.id = (
 	SELECT t2.id FROM turns t2
@@ -764,12 +769,14 @@ func getSessionTx(tx *sql.Tx, sessionID string) (protocol.Session, error) {
 	var ctxDetail string
 	var cacheTokens, cacheTouchedMS sql.NullInt64
 	err := tx.QueryRow(`
-SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, reasoning_effort, title, status, last_seq, created_at, updated_at, context_tokens, context_window, context_detail, cache_tokens, cache_touched_at, github
+SELECT id, workspace_id, cwd, COALESCE(parent_session_id, ''), COALESCE(side_parent_session_id, ''), provider, provider_session_id, model, permission_mode, reasoning_effort, title, status, last_seq, created_at, updated_at, context_tokens, context_window, context_detail, cache_tokens, cache_touched_at, github,
+	EXISTS (SELECT 1 FROM visible_items vi WHERE vi.session_id = sessions.id AND vi.kind IN ('user_message', 'assistant_message'))
 FROM sessions WHERE id = ?`, sessionID,
 	).Scan(
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.ReasoningEffort, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, &ctxDetail, &cacheTokens, &cacheTouchedMS, (*linkList)(&sess.GitHub),
+		&sess.HasMessages,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Session{}, ErrNotFound
@@ -821,7 +828,7 @@ func scanSessionRow(rows *sql.Rows) (protocol.Session, error) {
 		&sess.ID, &sess.WorkspaceID, &sess.CWD, &sess.ParentSessionID, &sess.SideParentSessionID, &sess.Provider, &sess.ProviderSessionID,
 		&sess.Model, &sess.PermissionMode, &sess.ReasoningEffort, &sess.Title, &sess.Status,
 		&sess.LastSeq, &createdMS, &updatedMS, &sess.Usage.Tokens, &sess.Usage.Window, &ctxDetail, &cacheTokens, &cacheTouchedMS, (*linkList)(&sess.GitHub),
-		&activeTurnID, &activeTurnState, &waiting,
+		&activeTurnID, &activeTurnState, &waiting, &sess.HasMessages,
 	); err != nil {
 		return protocol.Session{}, err
 	}

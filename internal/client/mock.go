@@ -20,8 +20,13 @@ var (
 	ErrSessionBusy           = errors.New("session already has an active turn")
 	ErrApprovalMissing       = errors.New("approval not found or already resolved")
 	ErrProviderUnavailable   = errors.New("provider adapter is not available on this host")
-	ErrWorkspaceRequired     = errors.New("add a project workspace before creating a session")
-	ErrEngineIdentityChanged = errors.New("engine identity changed; re-pair required")
+	ErrProviderAuth          = errors.New("selected Agent is not signed in or its login expired")
+	ErrEmptyConversation     = errors.New("session has no messages to summarize")
+	ErrTitleRegenerateFailed = errors.New("could not generate a valid session title")
+	// ErrTitleRegenerateUnsupported: the Engine does not advertise session.regenerate_title.
+	ErrTitleRegenerateUnsupported = errors.New("engine does not support regenerating session titles")
+	ErrWorkspaceRequired          = errors.New("add a project workspace before creating a session")
+	ErrEngineIdentityChanged      = errors.New("engine identity changed; re-pair required")
 	// ErrWorktreeChoiceUnsupported: the Engine does not advertise choosing a
 	// worktree's fate when deleting, so the choice was not sent; nothing was deleted.
 	ErrWorktreeChoiceUnsupported = errors.New("engine does not support choosing what becomes of the worktree")
@@ -365,6 +370,15 @@ func (m *MockClient) Workspaces(hostID string) []Workspace {
 	return out
 }
 
+func (m *MockClient) sessionHasMessagesLocked(key SessionKey) bool {
+	for _, it := range m.items[key] {
+		if it != nil && (it.Kind == ItemUserMessage || it.Kind == ItemAssistantMessage) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *MockClient) Sessions(hostID, workspaceID string) []Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -380,7 +394,9 @@ func (m *MockClient) Sessions(hostID, workspaceID string) []Session {
 		if workspaceID != "" && s.WorkspaceID != workspaceID {
 			continue
 		}
-		out = append(out, *s)
+		cp := *s
+		cp.HasMessages = cp.HasMessages || m.sessionHasMessagesLocked(key)
+		out = append(out, cp)
 	}
 	return out
 }
@@ -400,7 +416,81 @@ func (m *MockClient) SessionDetail(key SessionKey) (Session, []Item, []DiffFile,
 	rawDiffs := m.diffs[key]
 	diffs := make([]DiffFile, len(rawDiffs))
 	copy(diffs, rawDiffs)
-	return *s, items, diffs, nil
+	cp := *s
+	cp.HasMessages = cp.HasMessages || m.sessionHasMessagesLocked(key)
+	return cp, items, diffs, nil
+}
+
+func (m *MockClient) RegenerateSessionTitle(_ context.Context, key SessionKey) (protocol.SessionRegenerateTitleResult, error) {
+	m.mu.Lock()
+	if err := m.requireConnectedHostLocked(key.HostID); err != nil {
+		m.mu.Unlock()
+		return protocol.SessionRegenerateTitleResult{}, err
+	}
+	host, _ := m.hostLocked(key.HostID)
+	hasFeature := false
+	for _, f := range host.Features {
+		if f == protocol.FeatureSessionRegenerateTitle {
+			hasFeature = true
+			break
+		}
+	}
+	if !hasFeature {
+		m.mu.Unlock()
+		return protocol.SessionRegenerateTitleResult{}, ErrTitleRegenerateUnsupported
+	}
+	s, ok := m.sessions[key]
+	if !ok {
+		m.mu.Unlock()
+		return protocol.SessionRegenerateTitleResult{}, ErrSessionNotFound
+	}
+	if !m.sessionHasMessagesLocked(key) {
+		m.mu.Unlock()
+		return protocol.SessionRegenerateTitleResult{}, ErrEmptyConversation
+	}
+	var lastUser string
+	for i := len(m.items[key]) - 1; i >= 0; i-- {
+		it := m.items[key][i]
+		if it != nil && it.Kind == ItemUserMessage && strings.TrimSpace(it.Markdown) != "" {
+			lastUser = strings.TrimSpace(it.Markdown)
+			break
+		}
+	}
+	newTitle := strings.TrimSpace(s.Title)
+	if lastUser != "" {
+		firstLine := strings.SplitN(strings.ReplaceAll(lastUser, "\r\n", "\n"), "\n", 2)[0]
+		runes := []rune(strings.TrimSpace(firstLine))
+		if len(runes) > 36 {
+			runes = runes[:36]
+		}
+		if cand := strings.TrimSpace(string(runes)); cand != "" && cand != newTitle {
+			newTitle = cand
+		}
+	}
+	if newTitle == "" || newTitle == strings.TrimSpace(s.Title) {
+		newTitle = strings.TrimSpace(s.Title) + "（已整理）"
+		if len([]rune(newTitle)) > 64 {
+			newTitle = string([]rune(newTitle)[:64])
+		}
+	}
+	s.Title = newTitle
+	s.HasMessages = true
+	cp := *s
+	m.mu.Unlock()
+	m.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &cp})
+	return protocol.SessionRegenerateTitleResult{
+		Session: protocol.Session{
+			ID:          cp.ID,
+			WorkspaceID: cp.WorkspaceID,
+			Title:       cp.Title,
+			Provider:    cp.Provider,
+			Model:       cp.Model,
+			HasMessages: true,
+		},
+		Title:   cp.Title,
+		Updated: true,
+		Model:   cp.Model,
+	}, nil
 }
 
 func (m *MockClient) ActivateSession(SessionKey) {}
@@ -801,6 +891,7 @@ func (m *MockClient) SendMessage(_ context.Context, key SessionKey, content stri
 		s.Draft = ""
 	}
 	now := time.Now()
+	s.HasMessages = true
 	s.State = SessionRunning
 	s.ElapsedLabel = "运行中"
 	s.UpdatedAt = now
@@ -1464,7 +1555,7 @@ func (m *MockClient) seed() {
 			OS:            "darwin/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureSessionRegenerateTitle, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
 			LatencyMS:     1,
 			LastSyncedAt:  now,
 			Providers:     localProviders,
@@ -1477,7 +1568,7 @@ func (m *MockClient) seed() {
 			OS:            "linux/arm64",
 			ConnState:     ConnConnected,
 			EngineVersion: "0.1.0-phase1",
-			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
+			Features:      []string{protocol.FeatureRewind, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureSessionRegenerateTitle, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
 			LatencyMS:     24,
 			LastSyncedAt:  now.Add(-12 * time.Second),
 			Providers:     remoteProviders,
