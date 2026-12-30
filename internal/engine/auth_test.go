@@ -194,10 +194,14 @@ func TestEngineHelloAdvertisesProviderAuthAndSyncsAuthUpdates(t *testing.T) {
 	}
 	waitAuthState(protocol.AuthExpired)
 
-	// Verify stored error notice carries provider attribution for the 401 card.
+	// Verify stored error notice carries provider attribution for the 401 card
+	// and that turn persistence completed before EventProvidersUpdated was broadcast.
 	snap, err := eng.GetSessionSnapshot(protocol.SessionGetParams{SessionID: sess.ID})
 	if err != nil {
 		t.Fatalf("GetSessionSnapshot: %v", err)
+	}
+	if snap.Session.ActiveTurnID != "" {
+		t.Fatalf("expected ActiveTurnID cleared before AuthExpired broadcast, got %q", snap.Session.ActiveTurnID)
 	}
 	foundNotice := false
 	for _, it := range snap.Items {
