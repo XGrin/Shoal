@@ -23,12 +23,13 @@ type sessionCreationTarget struct {
 }
 
 type composerDraftSnapshot struct {
-	githubURL string
-	text      string
-	files     []protocol.Attachment
-	filePaths []string
-	chats     []chatMention
-	quotes    []quoteItem
+	githubURL   string
+	githubLinks []string
+	text        string
+	files       []protocol.Attachment
+	filePaths   []string
+	chats       []chatMention
+	quotes      []quoteItem
 	// draft is the new-session page the content came from, nil for a session's composer.
 	draft *homeDraft
 }
@@ -44,7 +45,9 @@ func (a *App) creatingDraftSession() bool {
 
 func (a *App) composerDraftSnapshot() composerDraftSnapshot {
 	url := a.compose.pendingGitHub[a.activeKey.Peek()]
+	draftText := a.draft.Peek()
 	var from *homeDraft
+	var extraLinks []string
 	if a.activeKey.Peek().SessionID == "" {
 		// The page's navigation object identifies this draft once the user moves on.
 		if a.historyDraft == nil {
@@ -52,22 +55,53 @@ func (a *App) composerDraftSnapshot() composerDraftSnapshot {
 		}
 		from = a.historyDraft
 		url = from.githubURL
+		for _, l := range from.githubLinks {
+			if l.url == "" || l.url == url || slices.Contains(extraLinks, l.url) {
+				continue
+			}
+			if draftContainsGitHubToken(draftText, l.token) {
+				extraLinks = append(extraLinks, l.url)
+			}
+		}
 	}
 	if url != "" {
 		// Editing the issue number can leave the original URL as a prefix.
-		if _, tail, found := strings.Cut(a.draft.Peek(), url); !found || (tail != "" && tail[0] >= '0' && tail[0] <= '9') {
+		if _, tail, found := strings.Cut(draftText, url); !found || (tail != "" && tail[0] >= '0' && tail[0] <= '9') {
 			url = ""
 		}
 	}
 	return composerDraftSnapshot{
-		githubURL: url,
-		text:      a.draft.Peek(),
-		files:     slices.Clone(a.compose.files.Peek()),
-		filePaths: a.compose.currentFilePaths(),
-		chats:     slices.Clone(a.compose.chats.Peek()),
-		quotes:    slices.Clone(a.compose.quotes.Peek()),
-		draft:     from,
+		githubURL:   url,
+		githubLinks: extraLinks,
+		text:        draftText,
+		files:       slices.Clone(a.compose.files.Peek()),
+		filePaths:   a.compose.currentFilePaths(),
+		chats:       slices.Clone(a.compose.chats.Peek()),
+		quotes:      slices.Clone(a.compose.quotes.Peek()),
+		draft:       from,
 	}
+}
+
+func draftContainsGitHubToken(draft, token string) bool {
+	if token == "" || draft == "" {
+		return false
+	}
+	off := 0
+	for off < len(draft) {
+		idx := strings.Index(draft[off:], token)
+		if idx < 0 {
+			return false
+		}
+		lo := off + idx
+		hi := lo + len(token)
+		leftOK := lo == 0 || draft[lo-1] == ' ' || draft[lo-1] == '\t' || draft[lo-1] == '\n' || draft[lo-1] == '(' || draft[lo-1] == '[' || draft[lo-1] == '{' || draft[lo-1] == '>'
+		rightOK := hi == len(draft) || draft[hi] < '0' || draft[hi] > '9'
+		if leftOK && rightOK && !inCodeFence(draft[:lo]) {
+			return true
+		}
+		off = lo + 1
+	}
+	return false
 }
 
 func (s composerDraftSnapshot) matches(a *App) bool {
@@ -136,6 +170,10 @@ func (a *App) messageSending(key client.SessionKey) bool {
 }
 
 func (a *App) dispatchMessage(key client.SessionKey, text, githubURL string, opts client.SendOptions, done func(error)) bool {
+	return a.dispatchMessageWithAutoLinks(key, text, githubURL, nil, opts, done)
+}
+
+func (a *App) dispatchMessageWithAutoLinks(key client.SessionKey, text, githubURL string, autoLinks []string, opts client.SendOptions, done func(error)) bool {
 	if a.compose.isSending(key) || a.sessionStoppingPeek(key) {
 		return false
 	}
@@ -191,31 +229,60 @@ func (a *App) dispatchMessage(key client.SessionKey, text, githubURL string, opt
 		finish(err)
 		return err == nil
 	}
-	if githubURL == "" {
+	var filteredAutoLinks []string
+	for _, u := range autoLinks {
+		if u != "" && u != githubURL && !slices.Contains(filteredAutoLinks, u) {
+			filteredAutoLinks = append(filteredAutoLinks, u)
+		}
+	}
+	if githubURL == "" && len(filteredAutoLinks) == 0 {
 		return send()
 	}
-	// Keep the association across retries after the draft becomes a session.
-	a.compose.pendingGitHub[key] = githubURL
-	link := func() error {
+	if githubURL != "" {
+		// Keep the association across retries after the draft becomes a session.
+		a.compose.pendingGitHub[key] = githubURL
+	}
+	runLinks := func() (primaryErr error, failedAuto []string, firstAutoErr error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		return a.changeGitHubLink(ctx, key, protocol.LinkChange{URL: githubURL})
+		if githubURL != "" {
+			if err := a.changeGitHubLink(ctx, key, protocol.LinkChange{URL: githubURL}); err != nil {
+				return err, nil, nil
+			}
+		}
+		for _, u := range filteredAutoLinks {
+			if err := a.changeGitHubLink(ctx, key, protocol.LinkChange{URL: u}); err != nil {
+				failedAuto = append(failedAuto, u)
+				if firstAutoErr == nil {
+					firstAutoErr = err
+				}
+			}
+		}
+		return nil, failedAuto, firstAutoErr
 	}
 	if a.ctx == nil {
-		if err := link(); err != nil {
-			finish(err)
+		primaryErr, failedAuto, firstAutoErr := runLinks()
+		if primaryErr != nil {
+			finish(primaryErr)
 			return false
 		}
-		return send()
+		ok := send()
+		if len(failedAuto) > 0 {
+			a.reportGitHubAutoLinkFailures(key, failedAuto, len(filteredAutoLinks), firstAutoErr)
+		}
+		return ok
 	}
 	go func() {
-		err := link()
+		primaryErr, failedAuto, firstAutoErr := runLinks()
 		a.postUI(func() {
-			if err != nil {
-				finish(err)
+			if primaryErr != nil {
+				finish(primaryErr)
 				return
 			}
 			send()
+			if len(failedAuto) > 0 {
+				a.reportGitHubAutoLinkFailures(key, failedAuto, len(filteredAutoLinks), firstAutoErr)
+			}
 		})
 	}()
 	return true
@@ -455,7 +522,7 @@ func (a *App) sendPrepared(key client.SessionKey, text string, opts client.SendO
 func (a *App) sendPreparedWithSnapshot(key client.SessionKey, text string, opts client.SendOptions, snapshot composerDraftSnapshot) bool {
 	// The UI owns draft cleanup so edits made during the RPC remain intact.
 	opts.PreserveDraft = true
-	return a.dispatchMessage(key, text, snapshot.githubURL, opts, func(err error) {
+	return a.dispatchMessageWithAutoLinks(key, text, snapshot.githubURL, snapshot.githubLinks, opts, func(err error) {
 		if err != nil {
 			a.setClientErr(err)
 			return
@@ -671,12 +738,27 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 			return
 		}
 		linkFailed := false
+		var failedAutoLinks []string
+		var firstAutoLinkErr error
+		autoLinkTotal := 0
 		if err == nil {
 			if snapshot.githubURL != "" {
 				err = a.changeGitHubLink(ctx, sess.Key(), protocol.LinkChange{URL: snapshot.githubURL})
 				linkFailed = err != nil
 			}
 			if err == nil {
+				for _, u := range snapshot.githubLinks {
+					if u == "" || u == snapshot.githubURL {
+						continue
+					}
+					autoLinkTotal++
+					if lerr := a.changeGitHubLink(ctx, sess.Key(), protocol.LinkChange{URL: u}); lerr != nil {
+						failedAutoLinks = append(failedAutoLinks, u)
+						if firstAutoLinkErr == nil {
+							firstAutoLinkErr = lerr
+						}
+					}
+				}
 				err = a.client.SendMessage(ctx, sess.Key(), text, opts)
 			}
 			if err != nil {
@@ -715,8 +797,96 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 			if err != nil {
 				a.setClientErr(err)
 			}
+			if len(failedAutoLinks) > 0 && sess.ID != "" {
+				a.reportGitHubAutoLinkFailures(sess.Key(), failedAutoLinks, autoLinkTotal, firstAutoLinkErr)
+			}
 		})
 	}()
+}
+
+// applyGitHubAutoLinksAsync links completion-selected GitHub URLs onto targetKey
+// in the background and surfaces any per-item failures with a targeted Retry
+// action that only retries failed URLs on targetKey without re-sending messages.
+func (a *App) applyGitHubAutoLinksAsync(targetKey client.SessionKey, urls []string) {
+	if targetKey.SessionID == "" || len(urls) == 0 {
+		return
+	}
+	list := slices.Clone(urls)
+	if a.ctx == nil {
+		var failed []string
+		var firstErr error
+		for _, u := range list {
+			if err := a.changeGitHubLink(context.Background(), targetKey, protocol.LinkChange{URL: u}); err != nil {
+				failed = append(failed, u)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		if len(failed) > 0 {
+			a.reportGitHubAutoLinkFailures(targetKey, failed, len(list), firstErr)
+		}
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var failed []string
+		var firstErr error
+		for _, u := range list {
+			if err := a.changeGitHubLink(ctx, targetKey, protocol.LinkChange{URL: u}); err != nil {
+				failed = append(failed, u)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		a.postUI(func() {
+			if len(failed) > 0 {
+				a.reportGitHubAutoLinkFailures(targetKey, failed, len(list), firstErr)
+			} else if strings.Contains(a.bannerErr.Peek(), "GitHub") {
+				a.bannerErr.Set("")
+			}
+		})
+	}()
+}
+
+func (a *App) reportGitHubAutoLinkFailures(targetKey client.SessionKey, failedURLs []string, total int, firstErr error) {
+	if len(failedURLs) == 0 || targetKey.SessionID == "" {
+		return
+	}
+	lang := a.lang.Peek()
+	refs := make([]string, 0, len(failedURLs))
+	for _, u := range failedURLs {
+		refs = append(refs, githubShortURL(u))
+	}
+	partial := total > len(failedURLs)
+	title := [2]string{"GitHub 自动关联失败", "GitHub auto-link failed"}[lang]
+	if partial {
+		title = [2]string{"部分 GitHub 自动关联失败", "Some GitHub links failed"}[lang]
+	}
+	detail := strings.Join(refs, ", ")
+	if firstErr != nil {
+		if msg := formatClientErr(a.strPeek(), firstErr); msg != "" {
+			detail += " · " + msg
+		}
+	}
+	a.bannerErr.Set(title + ": " + detail)
+	if a.ctx == nil {
+		return
+	}
+	retryList := slices.Clone(failedURLs)
+	a.ctx.AddToast(myui.Toast{
+		ID:          "github-autolink-fail:" + targetKey.HostID + ":" + targetKey.SessionID,
+		Title:       title,
+		Description: detail,
+		Type:        "warning",
+		Timeout:     10 * time.Second,
+		Action:      [2]string{"重试关联", "Retry link"}[lang],
+		OnAction: func() {
+			a.applyGitHubAutoLinksAsync(targetKey, retryList)
+		},
+	})
 }
 
 const imeEscapeGuardWindow = 50 * time.Millisecond

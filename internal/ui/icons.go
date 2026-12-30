@@ -100,6 +100,7 @@ var (
 	icInfo           = parseIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	icCompaction     = parseIcon(`<path d="M4 14h16"/><path d="M4 10h16"/><polyline points="9 5 12 8 15 5"/><polyline points="15 19 12 16 9 19"/>`)
 	icGitCommit      = parseIcon(`<circle cx="12" cy="12" r="3"/><line x1="3" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="21" y2="12"/>`)
+	icRepo           = parseIcon(`<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>`)
 )
 
 func glyph(ic *myui.SVG, size float32, col s.Color) myui.Element {

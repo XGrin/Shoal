@@ -226,7 +226,7 @@ func TestPrefsStoreAppPrefsRoundTripDefaultsAndCoexistence(t *testing.T) {
 	if loaded.TextSize != "large" || loaded.Zoom != 1.0 || loaded.TerminalFontSize != 13 || loaded.NotifyTiming != "background" {
 		t.Fatalf("normalization failed on partial JSON: %+v", loaded)
 	}
-	if !loaded.RestoreLastSession || !loaded.WrapCodeBlocks || !loaded.AutoCollapseSteps || !loaded.NotifyApproval {
+	if !loaded.RestoreLastSession || !loaded.WrapCodeBlocks || !loaded.AutoCollapseSteps || !loaded.AutoLinkGitHubCompletion || !loaded.NotifyApproval {
 		t.Fatalf("boolean true defaults lost on partial JSON: %+v", loaded)
 	}
 
@@ -247,6 +247,7 @@ func TestPrefsStoreAppPrefsRoundTripDefaultsAndCoexistence(t *testing.T) {
 	custom.PreventSleep = "running"
 	custom.RunningSend = "steer"
 	custom.RestoreOnCancel = true
+	custom.AutoLinkGitHubCompletion = false
 	custom.ConversationWidth = "wide"
 	custom.WrapCodeBlocks = false
 	custom.ThinkingDefault = "expanded"

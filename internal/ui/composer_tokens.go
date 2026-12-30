@@ -10,17 +10,18 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// Chat tokens are self-delimiting. Provider commands and paths complete on whitespace.
-var completedReference = regexp.MustCompile(`(^|[\s(\[{>])(?:(@「[^」\n]+」)|(@(?:"(?:[^"\\\n]|\\.)+"|[^\s]+)|\$[\pL_][\pL\pN._:-]*|/[\pL][\pL\pN._:-]*)[ \t])`)
+// Chat tokens are self-delimiting. Provider commands, paths, and GitHub #N / owner/repo#N references complete on whitespace.
+var completedReference = regexp.MustCompile(`(^|[\s(\[{>])(?:(@「[^」\n]+」)|(@(?:"(?:[^"\\\n]|\\.)+"|[^\s]+)|\$[\pL_][\pL\pN._:-]*|/[\pL][\pL\pN._:-]*|(?:[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100})?#[1-9][0-9]{0,9})[ \t])`)
 
 type referenceRange struct {
 	start, end, after int
 	file              string
 	chat              bool
+	github            bool
 }
 
 func referenceRanges(text string) []referenceRange {
-	if !strings.ContainsAny(text, "@$/") {
+	if !strings.ContainsAny(text, "@$/#") {
 		return nil
 	}
 	var refs []referenceRange
@@ -38,13 +39,15 @@ func referenceRanges(text string) []referenceRange {
 		start := pos + utf8.RuneCountInString(text[offset:lo])
 		end := start + utf8.RuneCountInString(text[lo:hi])
 		if !strings.ContainsAny(text[:lo], "`~") || !inCodeFence(text[:lo]) {
+			tok := text[lo:hi]
 			ref := referenceRange{start: start, end: end, after: end, chat: group == 4}
 			if hi < len(text) && (text[hi] == ' ' || text[hi] == '\t') {
 				ref.after++
 			}
 			if text[lo] == '@' {
-
 				ref.file = strings.Trim(text[lo+1:hi], "\"")
+			} else if strings.ContainsRune(tok, '#') {
+				ref.github = true
 			}
 			refs = append(refs, ref)
 		}
@@ -77,7 +80,9 @@ func (a *App) bindReferences(area *myui.TextAreaElement) func(myui.TextKey) bool
 				box.Background = chatBackground
 				box.Radius = chatRadius
 			}
-			if ref.file == "" {
+			if ref.github {
+				box.Color = colAccentTint
+			} else if ref.file == "" {
 				box.Color = s.LightDark(s.RGB(51, 84, 177), s.RGB(162, 190, 255))
 			}
 			out = append(out, box)
