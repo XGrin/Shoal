@@ -183,6 +183,7 @@ func (a *App) hasBlockingModal() bool {
 		shell.iconPickingProject.Peek().WorkspaceID != "" || shell.removingProject.Peek().WorkspaceID != "" ||
 		shell.pendingWebLink.Peek() != (webLinkConfirm{}) || shell.archiveConfirm.Peek() != nil ||
 		shell.deleteConfirm.Peek() != nil || shell.hostFilterOpen.Peek() ||
+		shell.loginGuideOpen.Peek() ||
 		(shell.worktreeProjectGuard != nil && shell.worktreeProjectGuard.pendingSwitch.Peek() != (worktreeProjectPendingSwitch{}))
 }
 

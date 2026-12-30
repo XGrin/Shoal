@@ -28,6 +28,7 @@ type Adapter struct {
 	mu      sync.RWMutex
 	cfg     Config
 	catalog harness.ModelCatalogCache
+	auth    harness.AuthStatusCache
 }
 
 func NewAdapter(cfg Config) *Adapter {
@@ -53,6 +54,15 @@ func (a *Adapter) SetBinaryOverride(path string) {
 
 func (a *Adapter) InvalidateCache() {
 	a.catalog.Invalidate()
+	a.auth.Invalidate()
+}
+
+func (a *Adapter) UpdateAuthState(state protocol.AuthState, label string) {
+	a.auth.SetOverride(state, label)
+}
+
+func (a *Adapter) ClearExpiredAuth() {
+	a.auth.ClearExpiredOverride()
 }
 
 func (a *Adapter) resolveBin() string {
@@ -70,14 +80,20 @@ func (a *Adapter) StaticCapabilities() protocol.Capabilities {
 	if binPath == "" {
 		binPath = override
 	}
+	spec := protocol.ProviderDefaults(protocol.ProviderCodex)
 	caps := protocol.Capabilities{
-		Provider:      protocol.ProviderCodex,
-		Available:     bin != "",
-		BinaryPath:    binPath,
-		Resume:        true,
-		Cancel:        true,
-		UserQuestions: true,
-		Approvals:     true,
+		Provider:           protocol.ProviderCodex,
+		Available:          bin != "",
+		BinaryPath:         binPath,
+		AuthState:          protocol.AuthUnknown,
+		LoginCommand:       spec.LoginCommand,
+		LogoutCommand:      spec.LogoutCommand,
+		DeviceLoginCommand: spec.DeviceLoginCommand,
+		RecommendedVersion: spec.RecommendedVersion,
+		Resume:             true,
+		Cancel:             true,
+		UserQuestions:      true,
+		Approvals:          true,
 		PermissionModes: []protocol.PermissionMode{
 			protocol.PermReadOnly,
 			protocol.PermAsk,
@@ -99,6 +115,7 @@ func (a *Adapter) Capabilities() protocol.Capabilities {
 	bin := a.resolveBin()
 	caps := a.StaticCapabilities()
 	caps.Version = harness.ProbeBinaryVersion(bin)
+	caps.UpdateAvailable = protocol.IsUpdateAvailable(caps.Version, caps.RecommendedVersion)
 	if bin == "" {
 		return caps
 	}
@@ -106,9 +123,15 @@ func (a *Adapter) Capabilities() protocol.Capabilities {
 	hasCustomArgs := len(a.cfg.Args) > 0
 	a.mu.RUnlock()
 	if !hasCustomArgs {
+		authRes := a.auth.Load(bin, probeCodexAuth)
+		caps.AuthState = authRes.State
+		caps.AuthLabel = authRes.Label
 		caps.ModelCatalog = a.catalog.Load(bin, func(ctx context.Context, bin string) ([]protocol.ModelInfo, error) {
 			return probeCodexModels(ctx, bin, nil, nil)
 		})
+	} else if ov, ok := a.auth.Override(); ok {
+		caps.AuthState = ov.State
+		caps.AuthLabel = ov.Label
 	}
 	return caps
 }

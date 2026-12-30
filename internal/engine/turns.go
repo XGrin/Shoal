@@ -1415,10 +1415,16 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 				e.armApprovalDeadline(ls, ps, turnID, ap.ID, ev.Approval.CorrelationID)
 			}
 
+		case harness.EventAuthStatusUpdated:
+			if ev.AuthState.Normalized() != protocol.AuthUnknown {
+				e.updateProviderAuthAsync(ls.provider, ev.AuthState, ev.AuthLabel)
+			}
+
 		case harness.EventTurnCompleted:
 			if turnID == "" {
 				continue
 			}
+			e.clearProviderExpiredAuthAsync(ls.provider)
 			e.finishTurn(ls, turnID, protocol.TurnCompleted, "", protocol.EventTurnFinished)
 
 		case harness.EventTurnCancelled:
@@ -1430,6 +1436,9 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 		case harness.EventTurnFailed:
 			if turnID == "" {
 				continue
+			}
+			if protocol.IsAuthFailureError(ev.Error) {
+				e.updateProviderAuthAsync(ls.provider, protocol.AuthExpired, "")
 			}
 			e.finishTurn(ls, turnID, protocol.TurnFailed, ev.Error, protocol.EventTurnFailed)
 		}
@@ -1749,7 +1758,9 @@ func (e *Engine) recordWakeFailure(parentID string) {
 }
 
 func (e *Engine) failTurn(ls *liveSession, sessionID, turnID, errMsg string) {
+	var prov protocol.Provider
 	if ls != nil {
+		prov = ls.provider
 		e.finalizeOpenStreamingItems(ls, turnID)
 		e.finalizeOpenCompactions(ls, turnID, protocol.TurnFailed, errMsg)
 		ls.mu.Lock()
@@ -1757,6 +1768,13 @@ func (e *Engine) failTurn(ls *liveSession, sessionID, turnID, errMsg string) {
 			ls.activeTurnID = ""
 		}
 		ls.mu.Unlock()
+	} else if sessionID != "" {
+		if sess, err := e.store.GetSession(sessionID); err == nil {
+			prov = sess.Provider
+		}
+	}
+	if prov != "" && protocol.IsAuthFailureError(errMsg) {
+		e.updateProviderAuthAsync(prov, protocol.AuthExpired, "")
 	}
 	e.finishTurnByID(sessionID, turnID, protocol.TurnFailed, errMsg, protocol.EventTurnFailed)
 }

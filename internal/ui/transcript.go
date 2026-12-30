@@ -833,6 +833,10 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						a.renderProviderSwitch(from, to)
 						return
 					}
+					if notice.IsError && protocol.IsAuthFailureError(notice.Detail) {
+						a.renderAuthFailureNotice(r, notice, mode)
+						return
+					}
 					textCol := colTextTertiary
 					if notice.IsError {
 						textCol = s.Palette.Danger

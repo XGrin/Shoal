@@ -548,9 +548,11 @@ WHERE session_id = ? AND provider = (SELECT provider FROM turns WHERE id = ?)`, 
 		"state":   next,
 		"error":   errMsg,
 	}
+	var turnProvider protocol.Provider
 	if next.IsTerminal() {
 		if turn, err := getTurnTx(tx, turnID); err == nil {
 			payloadMap["turn"] = turn
+			turnProvider = turn.Provider
 		}
 		waiting, err := waitingForSubagents(tx, sessionID)
 		if err != nil {
@@ -569,9 +571,10 @@ WHERE session_id = ? AND provider = (SELECT provider FROM turns WHERE id = ?)`, 
 		}
 		if next == protocol.TurnFailed {
 			np = protocol.NoticePayload{
-				Title:   "Turn failed",
-				Detail:  errMsg,
-				IsError: true,
+				Provider: turnProvider,
+				Title:    "Turn failed",
+				Detail:   errMsg,
+				IsError:  true,
 			}
 		}
 		noticeBytes, _ := json.Marshal(np)

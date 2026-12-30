@@ -113,6 +113,13 @@ type CacheInvalidator interface {
 	InvalidateCache()
 }
 
+// AuthStateUpdater is optionally implemented by adapters that can record live
+// authentication state transitions (e.g. ACP _auth/status_update or 401 expiry).
+type AuthStateUpdater interface {
+	UpdateAuthState(state protocol.AuthState, label string)
+	ClearExpiredAuth()
+}
+
 // FastCapabilitiesProvider is optionally implemented by adapters that can report static
 // capabilities (such as Resume/Cancel/Approvals) without spawning a live model-discovery subprocess.
 type FastCapabilitiesProvider interface {
@@ -181,6 +188,7 @@ const (
 	EventTurnCompleted       EventKind = "turn_completed"
 	EventTurnCancelled       EventKind = "turn_cancelled"
 	EventTurnFailed          EventKind = "turn_failed"
+	EventAuthStatusUpdated   EventKind = "auth_status_updated"
 )
 
 // ToolInfo is normalized structured tool metadata.
@@ -248,6 +256,8 @@ type Event struct {
 	Question          *QuestionRequest
 	Approval          *ApprovalRequest
 	Plan              *protocol.Plan
+	AuthState         protocol.AuthState
+	AuthLabel         string
 	Error             string
 }
 

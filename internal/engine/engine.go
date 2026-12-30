@@ -300,7 +300,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown},
+		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
 	}
 }
 
@@ -394,6 +394,9 @@ func (e *Engine) ConfigureProvider(params protocol.ProviderConfigureParams) (pro
 		return protocol.Capabilities{}, fmt.Errorf("persist provider path: %w", err)
 	}
 	ca.SetBinaryOverride(cleanPath)
+	if inv, ok := ad.(harness.CacheInvalidator); ok {
+		inv.InvalidateCache()
+	}
 	cap := ad.Capabilities()
 	e.publishProvidersUpdated(e.ListProviders())
 	return cap, nil
@@ -406,15 +409,9 @@ func (e *Engine) InstallProvider(ctx context.Context, provider protocol.Provider
 	if !ok {
 		return protocol.Capabilities{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, provider)
 	}
-	var npmPackages []string
-	switch provider {
-	case protocol.ProviderCodex:
-		npmPackages = []string{"@openai/codex@0.177.0"}
-	case protocol.ProviderClaude:
-		npmPackages = []string{"@anthropic-ai/claude-code@2.1.337", "@agentclientprotocol/claude-agent-acp@0.116.0"}
-	case protocol.ProviderPi:
-		npmPackages = []string{"@earendil-works/pi-coding-agent@1.9.1"}
-	default:
+	spec := protocol.ProviderDefaults(provider)
+	npmPackages := spec.NPMPackages
+	if len(npmPackages) == 0 {
 		return protocol.Capabilities{}, fmt.Errorf("one-click install is not supported for provider %s", provider)
 	}
 
@@ -474,9 +471,58 @@ func (e *Engine) InstallProvider(ctx context.Context, provider protocol.Provider
 		}
 		return protocol.Capabilities{}, fmt.Errorf("install %s failed: %w", provider, err)
 	}
+	if inv, ok := ad.(harness.CacheInvalidator); ok {
+		inv.InvalidateCache()
+	}
 	cap := ad.Capabilities()
 	e.publishProvidersUpdated(e.ListProviders())
 	return cap, nil
+}
+
+func (e *Engine) updateProviderAuthAsync(provider protocol.Provider, state protocol.AuthState, label string) {
+	ad, ok := e.adapters[provider]
+	if !ok {
+		return
+	}
+	updater, ok := ad.(harness.AuthStateUpdater)
+	if !ok {
+		return
+	}
+	updater.UpdateAuthState(state, label)
+	if e.baseCtx.Err() != nil {
+		return
+	}
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		if e.baseCtx.Err() != nil {
+			return
+		}
+		e.publishProvidersUpdated(e.ListProviders())
+	}()
+}
+
+func (e *Engine) clearProviderExpiredAuthAsync(provider protocol.Provider) {
+	ad, ok := e.adapters[provider]
+	if !ok {
+		return
+	}
+	updater, ok := ad.(harness.AuthStateUpdater)
+	if !ok {
+		return
+	}
+	updater.ClearExpiredAuth()
+	if e.baseCtx.Err() != nil {
+		return
+	}
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		if e.baseCtx.Err() != nil {
+			return
+		}
+		e.publishProvidersUpdated(e.ListProviders())
+	}()
 }
 
 func (e *Engine) publishProvidersUpdated(providers []protocol.Capabilities) {

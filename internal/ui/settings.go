@@ -1665,19 +1665,19 @@ var supportedProvidersCatalog = []providerSpec{
 		provider:   client.ProviderCodex,
 		name:       "Codex",
 		defaultBin: "codex",
-		installCmd: "npm install -g @openai/codex@0.177.0",
-	},
-	{
-		provider:   client.ProviderPi,
-		name:       "Pi",
-		defaultBin: "pi",
-		installCmd: "npm install -g @earendil-works/pi-coding-agent@1.9.1",
+		installCmd: protocol.ProviderDefaults(client.ProviderCodex).InstallCommand,
 	},
 	{
 		provider:   client.ProviderClaude,
 		name:       "Claude Code",
 		defaultBin: "claude-agent-acp",
-		installCmd: "npm install -g @anthropic-ai/claude-code@2.1.337 @agentclientprotocol/claude-agent-acp@0.116.0",
+		installCmd: protocol.ProviderDefaults(client.ProviderClaude).InstallCommand,
+	},
+	{
+		provider:   client.ProviderPi,
+		name:       "Pi",
+		defaultBin: "pi",
+		installCmd: protocol.ProviderDefaults(client.ProviderPi).InstallCommand,
 	},
 }
 
@@ -1833,22 +1833,44 @@ func (a *App) settingsProvidersSection() {
 				})
 			})
 
-			// Installed Agents — one sleek Zeron-style rounded card per installed Agent
-			if len(installedList) > 0 {
-				myui.Column().Style(s.Gap(12)).Children(func() {
-					for _, spec := range installedList {
-						spec := spec
-						sig := a.providerEnableSig(spec.provider)
-						myui.Watch(sig.Get, func(on, _ bool) {
-							if on != a.agentPrefs.Peek().IsProviderEnabled(spec.provider) {
-								a.setProviderEnabled(spec.provider, on)
-							}
-						})
+			// Empty state guide when no Agents are installed on this host yet.
+			if len(installedList) == 0 {
+				myui.Column().Style(
+					groupCard(), s.Padding(16), s.Gap(4),
+				).Children(func() {
+					myui.Text(authNoAgentsTitle[key.lang]).Style(
+						s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+					)
+					myui.Text(authNoAgentsBody[key.lang]).Style(
+						s.FontSize(12.5), s.TextColor(colTextSecondary),
+					)
+				})
+			}
 
-						myui.Column().Style(groupCard()).Children(func() {
+			// Installed Agents — Kettu-style single grouped rounded card with hairline row dividers.
+			if len(installedList) > 0 {
+				myui.Column().Style(s.Gap(8)).Children(func() {
+					myui.Text(authInstalledHeading[key.lang]).Style(
+						s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2),
+					)
+					myui.Column().Style(groupCard()).Children(func() {
+						for i, spec := range installedList {
+							spec := spec
+							bw := float32(0)
+							if i < len(installedList)-1 {
+								bw = 1
+							}
+							sig := a.providerEnableSig(spec.provider)
+							myui.Watch(sig.Get, func(on, _ bool) {
+								if on != a.agentPrefs.Peek().IsProviderEnabled(spec.provider) {
+									a.setProviderEnabled(spec.provider, on)
+								}
+							})
+
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.MinHeight(58), s.Padding(12, 16), s.Gap(12),
+								s.MinHeight(62), s.Padding(12, 16), s.Gap(12),
+								s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 							).Children(func() {
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
 									myui.Row().Style(
@@ -1864,41 +1886,146 @@ func (a *App) settingsProvidersSection() {
 									).Children(func() {
 										agentMark(spec.provider, 17)
 									})
-									myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-										myui.Text(spec.name).Style(
-											s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1),
-											s.Dynamic(func() s.Attr {
-												if !a.agentPrefs.Get().IsProviderEnabled(spec.provider) {
-													return s.TextColor(colTextTertiary)
+									myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
+											myui.Text(spec.name).Style(
+												s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1),
+												s.Dynamic(func() s.Attr {
+													if !a.agentPrefs.Get().IsProviderEnabled(spec.provider) {
+														return s.TextColor(colTextTertiary)
+													}
+													return s.TextColor(s.Palette.Text)
+												}),
+											)
+											myui.DynamicOn(func() string {
+												return a.settingsTargetHost().Capability(spec.provider).Version
+											}, func(ver string) {
+												if ver != "" {
+													myui.Text(ver).Style(
+														s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true),
+													)
 												}
-												return s.TextColor(s.Palette.Text)
-											}),
-										)
-										myui.Text(func() string {
-											if !a.agentPrefs.Get().IsProviderEnabled(spec.provider) {
-												return cp.AgentDisabled
-											}
-											if ver := a.settingsTargetHost().Capability(spec.provider).Version; ver != "" {
-												return ver
-											}
-											return cp.AgentReady
-										}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
+											})
+										})
+										rowStatus := func() agentRowStatusView {
+											h := a.settingsTargetHost()
+											cap := h.Capability(spec.provider)
+											enabled := a.agentPrefs.Get().IsProviderEnabled(spec.provider)
+											installing := a.installingProvider.Get() == string(spec.provider)
+											errMsg := a.installFailedErr.Get()[spec.provider]
+											return buildAgentRowStatus(cap, enabled, installing, errMsg, cp, key.lang)
+										}
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+											myui.Box().Style(
+												s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+												s.Dynamic(func() s.Attr {
+													return s.Background(rowStatus().dotCol)
+												}),
+											)
+											myui.Text(func() string { return rowStatus().text }).Style(
+												s.FontSize(12), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+												s.Dynamic(func() s.Attr {
+													if rowStatus().isErr {
+														return s.TextColor(s.Palette.Danger)
+													}
+													return s.TextColor(colTextSecondary)
+												}),
+											)
+										})
 									})
 								})
 
+								type agentActionKey struct {
+									hostID  string
+									kind    string // "", "retry", "login", "expired", "configure", "update"
+									primary bool
+									busy    bool
+								}
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+									myui.DynamicOn(func() agentActionKey {
+										h := a.settingsTargetHost()
+										prefs := a.agentPrefs.Get()
+										if !prefs.IsProviderEnabled(spec.provider) {
+											return agentActionKey{}
+										}
+										cap := h.Capability(spec.provider)
+										authSt := cap.AuthState.Normalized()
+										installing := a.installingProvider.Get() == string(spec.provider)
+										errMsg := a.installFailedErr.Get()[spec.provider]
+
+										// Keep at most 1 Primary CTA in the Agents viewport: assign Primary
+										// only to the first enabled installed agent requiring login.
+										isFirstPrimaryLogin := false
+										if authSt == protocol.AuthUnauthenticated || authSt == protocol.AuthExpired {
+											isFirstPrimaryLogin = true
+											for _, prev := range installedList {
+												if prev.provider == spec.provider {
+													break
+												}
+												if prefs.IsProviderEnabled(prev.provider) {
+													pst := h.Capability(prev.provider).AuthState.Normalized()
+													if pst == protocol.AuthUnauthenticated || pst == protocol.AuthExpired {
+														isFirstPrimaryLogin = false
+														break
+													}
+												}
+											}
+										}
+
+										switch {
+										case errMsg != "" && key.isLocalHost:
+											return agentActionKey{hostID: h.ID, kind: "retry"}
+										case authSt == protocol.AuthUnauthenticated:
+											return agentActionKey{hostID: h.ID, kind: "login", primary: isFirstPrimaryLogin}
+										case authSt == protocol.AuthExpired:
+											return agentActionKey{hostID: h.ID, kind: "expired", primary: isFirstPrimaryLogin}
+										case authSt == protocol.AuthUnconfigured:
+											return agentActionKey{hostID: h.ID, kind: "configure"}
+										case cap.UpdateAvailable && key.isLocalHost:
+											return agentActionKey{hostID: h.ID, kind: "update", busy: installing}
+										default:
+											return agentActionKey{}
+										}
+									}, func(act agentActionKey) {
+										switch act.kind {
+										case "retry":
+											formAction(authBtnRetryInstall[key.lang], false, func() {
+												if a.installingProvider.Peek() == "" {
+													a.installProviderNow(spec.provider)
+												}
+											})
+										case "login", "expired":
+											formAction(authBtnLogin[key.lang], act.primary, func() {
+												a.openLoginGuide(act.hostID, spec.provider, act.kind == "expired")
+											})
+										case "configure":
+											formAction(authBtnConfigure[key.lang], false, func() {
+												a.openLoginGuide(act.hostID, spec.provider, false)
+											})
+										case "update":
+											lbl := authBtnUpdate[key.lang]
+											if act.busy {
+												lbl = authBtnUpdating[key.lang]
+											}
+											formAction(lbl, false, func() {
+												if a.installingProvider.Peek() == "" {
+													a.installProviderNow(spec.provider)
+												}
+											}).Disabled(act.busy)
+										}
+									})
 									iconBtn(icPalette, cp.Configure+" "+spec.name, func() {
 										a.openProviderConfig(spec.provider)
 									}).Tooltip(cp.Configure)
 									myui.Switch(sig, "").Label(spec.name)
 								})
 							})
-						})
-					}
+						}
+					})
 				})
 			}
 
-			// More Agents — clean Zeron-style single grouped card for uninstalled Agents
+			// More Agents — clean single grouped card for uninstalled Agents with one-line descriptions.
 			if len(uninstalledList) > 0 {
 				myui.Column().Style(s.Gap(8)).Children(func() {
 					myui.Text(cp.MoreAgents).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
@@ -1911,7 +2038,7 @@ func (a *App) settingsProvidersSection() {
 							}
 							myui.Row().Style(
 								s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.MinHeight(56), s.Padding(12, 16), s.Gap(12),
+								s.MinHeight(60), s.Padding(12, 16), s.Gap(12),
 								s.BorderWidth(0, 0, bw, 0), s.BorderColor(colHairline),
 							).Children(func() {
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -1921,7 +2048,21 @@ func (a *App) settingsProvidersSection() {
 									).Children(func() {
 										agentMark(spec.provider, 17)
 									})
-									myui.Text(spec.name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1))
+									myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.MinWidth(0)).Children(func() {
+											myui.Text(spec.name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.MaxLines(1))
+											myui.Dynamic(func() {
+												if errMsg := a.installFailedErr.Get()[spec.provider]; errMsg != "" {
+													myui.Text(authStatusInstallFailed[key.lang]+" · "+errMsg).Style(
+														s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+													)
+												}
+											})
+										})
+										if desc := providerTagline(spec.provider, key.lang); desc != "" {
+											myui.Text(desc).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1))
+										}
+									})
 								})
 
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
@@ -1930,20 +2071,40 @@ func (a *App) settingsProvidersSection() {
 									}).Tooltip(cp.Configure)
 									if key.isLocalHost {
 										myui.Dynamic(func() {
+											installing := a.installingProvider.Get() == string(spec.provider)
+											errMsg := a.installFailedErr.Get()[spec.provider]
 											btnLbl := cp.Install
-											if a.installingProvider.Get() == string(spec.provider) {
+											if installing {
 												btnLbl = cp.Installing
+											} else if errMsg != "" {
+												btnLbl = authBtnRetryInstall[key.lang]
 											}
 											formAction(btnLbl, false, func() {
 												if a.installingProvider.Peek() == "" {
 													a.installProviderNow(spec.provider)
 												}
-											})
+											}).Disabled(installing)
 										})
 									}
 								})
 							})
 						}
+					})
+				})
+			}
+
+			// Borderless Kettu footer hint + Re-check action.
+			if key.hostID != "" {
+				myui.Row().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+					s.Width(s.Fill), s.Padding(4, 2, 0, 2), s.Gap(10), s.Wrap(true),
+				).Children(func() {
+					myui.Text(authFooterHint[key.lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary))
+					recheckBtn, _ := buttonBase(buttonGhost, authBtnRecheck[key.lang], 28, func() {
+						a.refreshProvidersNow(key.hostID)
+					})
+					recheckBtn.Disabled(a.refreshingProviders.Get).Style(s.Padding(0, 8)).Children(func() {
+						myui.Text(authBtnRecheck[key.lang]).Style(buttonTextAttr(buttonGhost, 12.5))
 					})
 				})
 			}
