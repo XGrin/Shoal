@@ -1421,7 +1421,7 @@ func (a *App) modelPickerButton(showLabels func() bool) {
 							})
 							btn.Children(func() {
 								myui.Box().Style(
-									s.Position(s.Absolute), s.Left(0), s.Width(2.5), s.Height(18), s.Radius(1.5),
+									s.Position(s.Absolute), s.Left(0), s.Top(9), s.Width(2.5), s.Height(18), s.Radius(1.5),
 									s.Background(barCol),
 								)
 								myui.Box().Style(

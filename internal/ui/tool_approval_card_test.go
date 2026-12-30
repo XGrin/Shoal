@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -356,18 +357,23 @@ func TestApprovalRecordThemesAndMobileViewports(t *testing.T) {
 		theme     ThemeMode
 		lang      Lang
 		w, h      float32
-		riskLabel string
+		summary   string
+		rowLabel  string
 		copyLabel string
 	}{
-		{name: "desktop-light-zh", theme: ThemeLight, lang: LangZH, w: 680, h: 480, riskLabel: "等待审批 · 高风险", copyLabel: "复制命令"},
-		{name: "desktop-dark-en", theme: ThemeDark, lang: LangEN, w: 680, h: 480, riskLabel: "Approval · High risk", copyLabel: "Copy"},
-		{name: "mobile-light-zh", theme: ThemeLight, lang: LangZH, w: 390, h: 640, riskLabel: "等待审批 · 高风险", copyLabel: "复制命令"},
-		{name: "mobile-dark-en", theme: ThemeDark, lang: LangEN, w: 390, h: 640, riskLabel: "Approval · High risk", copyLabel: "Copy"},
+		{name: "desktop-light-zh", theme: ThemeLight, lang: LangZH, w: 680, h: 480, summary: "1 条已处理审批", rowLabel: "已处理审批 rm -rf /tmp/shoal-demo && git status --short", copyLabel: "复制命令"},
+		{name: "desktop-dark-en", theme: ThemeDark, lang: LangEN, w: 680, h: 480, summary: "1 resolved approval", rowLabel: "Resolved approval rm -rf /tmp/shoal-demo && git status --short", copyLabel: "Copy"},
+		{name: "mobile-light-zh", theme: ThemeLight, lang: LangZH, w: 390, h: 640, summary: "1 条已处理审批", rowLabel: "已处理审批 rm -rf /tmp/shoal-demo && git status --short", copyLabel: "复制命令"},
+		{name: "mobile-dark-en", theme: ThemeDark, lang: LangEN, w: 390, h: 640, summary: "1 resolved approval", rowLabel: "Resolved approval rm -rf /tmp/shoal-demo && git status --short", copyLabel: "Copy"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: tc.theme, Lang: tc.lang})
+			sess := app.activeSess.Peek()
+			sess.State = client.SessionIdle
+			sess.ActiveTurnID = ""
+			app.setActiveSession(sess)
 			cmd := "rm -rf /tmp/shoal-demo && git status --short"
 			row := newTranscriptRow(client.Item{
 				ID: "ap-vp", TurnID: "t-1", Kind: client.ItemApproval,
@@ -378,33 +384,238 @@ func TestApprovalRecordThemesAndMobileViewports(t *testing.T) {
 					Decision: client.ApprovalDenied,
 				},
 			})
-
-			var tt *myui.Tester
+			app.setTranscriptRows([]*transcriptRow{row})
+			mode := layoutDesktop
 			if tc.w < 640 {
-				app.setTranscriptRows([]*transcriptRow{row})
-				tt = newUITester(t, func() { app.transcriptPane(layoutMobile) }, tc.w, tc.h)
-			} else {
-				tt = newUITester(t, func() { app.renderApprovalRecord(row) }, tc.w, tc.h)
+				mode = layoutMobile
 			}
+			tt := newUITester(t, func() { app.transcriptPane(mode) }, tc.w, tc.h)
 			defer tt.Close()
 			settleFrames(tt)
 
+			if err := tt.Click(tc.summary); err != nil {
+				t.Fatalf("click activity summary %q: %v", tc.summary, err)
+			}
+			tt.Advance(activityFoldTime + 50*time.Millisecond)
+			settleFrames(tt)
+			if err := tt.Click(tc.rowLabel); err != nil {
+				t.Fatalf("click approval activity row %q: %v", tc.rowLabel, err)
+			}
+			tt.Advance(300 * time.Millisecond)
+			settleFrames(tt)
+			if !row.expanded.Peek() {
+				t.Fatal("expected approval activity row to expand")
+			}
 			if err := tt.Click(tc.copyLabel); err != nil {
 				t.Fatalf("click copy button %q: %v", tc.copyLabel, err)
 			}
 			if got := tt.Clipboard(); got != cmd {
 				t.Fatalf("clipboard=%q, want %q", got, cmd)
 			}
-			if err := tt.Click(tc.riskLabel); err != nil {
-				t.Fatalf("click approval header %q: %v", tc.riskLabel, err)
-			}
-			tt.Advance(300 * time.Millisecond)
-			settleFrames(tt)
-			if !row.expanded.Peek() {
-				t.Fatal("expected approval record to expand")
-			}
 		})
 	}
+}
+
+func TestResolvedApprovalsInActivitySummaryAndStructuredDetails(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeLight, Lang: LangZH})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionWaitingApproval
+	sess.ActiveTurnID = "t-live"
+	app.setActiveSession(sess)
+
+	rawJSON := `{"tool":"Bash","command":"rm -rf ./dist && ./scripts/release.sh","risk":"destructive"}`
+	rows := []*transcriptRow{
+		// Turn 1: only resolved approvals (standalone summary "5 条已处理审批")
+		newTranscriptRow(client.Item{ID: "u1", TurnID: "t-only", Kind: client.ItemUserMessage, Markdown: "同步配置并检查权限"}),
+		newTranscriptRow(client.Item{ID: "ap-o1", TurnID: "t-only", Kind: client.ItemApproval, Approval: &client.Approval{ID: "o1", ToolName: "Bash", Command: "cmd-1", Risk: client.RiskSafe, Decision: client.ApprovalApproved}}),
+		newTranscriptRow(client.Item{ID: "ap-o2", TurnID: "t-only", Kind: client.ItemApproval, Approval: &client.Approval{ID: "o2", ToolName: "Bash", Command: "cmd-2", Risk: client.RiskSafe, Decision: client.ApprovalApproved}}),
+		newTranscriptRow(client.Item{ID: "ap-o3", TurnID: "t-only", Kind: client.ItemApproval, Approval: &client.Approval{ID: "o3", ToolName: "Bash", Command: "cmd-3", Risk: client.RiskRisky, Decision: client.ApprovalApproved}}),
+		newTranscriptRow(client.Item{ID: "ap-o4", TurnID: "t-only", Kind: client.ItemApproval, Approval: &client.Approval{ID: "o4", ToolName: "Bash", Command: "cmd-4", Risk: client.RiskRisky, Decision: client.ApprovalDenied}}),
+		newTranscriptRow(client.Item{ID: "ap-o5", TurnID: "t-only", Kind: client.ItemApproval, Approval: &client.Approval{ID: "o5", ToolName: "Bash", Command: "cmd-5", Risk: client.RiskRisky, Decision: client.ApprovalExpired, EndReason: "cancelled"}}),
+		newTranscriptRow(client.Item{ID: "a1", TurnID: "t-only", Kind: client.ItemAssistantMessage, Markdown: "已完成权限核验。"}),
+
+		// Turn 2 (active): command + 3 resolved approvals (approved session, denied with note+JSON, expired) + 1 pending approval
+		newTranscriptRow(client.Item{ID: "u2", TurnID: "t-live", Kind: client.ItemUserMessage, Markdown: "清理旧产物并验证发布脚本"}),
+		toolRow("cmd-live", "t-live", bashTool("go test ./internal/engine/...")),
+		newTranscriptRow(client.Item{
+			ID: "ap-allow-sess", TurnID: "t-live", Kind: client.ItemApproval,
+			Approval: &client.Approval{
+				ID: "ap-allow-sess", ToolName: "Bash", Command: "git status --short",
+				Risk:           client.RiskSafe,
+				ApprovalAnswer: protocol.ApprovalAnswer{Scope: protocol.ScopeSession},
+				Decision:       client.ApprovalApproved,
+			},
+		}),
+		newTranscriptRow(client.Item{
+			ID: "ap-deny-note", TurnID: "t-live", Kind: client.ItemApproval,
+			Approval: &client.Approval{
+				ID: "ap-deny-note", ToolName: "Bash", Command: "rm -rf ./dist && ./scripts/release.sh",
+				Risk:            client.RiskDestructive,
+				Reason:          "清理构建目录并打包发布",
+				ApprovalOptions: protocol.ApprovalOptions{Agent: "Codex", Details: rawJSON, CanNote: true},
+				ApprovalAnswer:  protocol.ApprovalAnswer{Note: "请改用 trash 清理构建产物，不要直接 rm -rf"},
+				Delivery:        "sent",
+				Decision:        client.ApprovalDenied,
+			},
+		}),
+		newTranscriptRow(client.Item{
+			ID: "ap-pending", TurnID: "t-live", Kind: client.ItemApproval,
+			Approval: &client.Approval{
+				ID: "ap-pending", ToolName: "Bash", Command: "./scripts/package-macos.sh --sign",
+				Risk:            client.RiskRisky,
+				ApprovalOptions: protocol.ApprovalOptions{Agent: "Codex", Session: true, CanNote: true},
+				Decision:        client.ApprovalPending,
+			},
+		}),
+	}
+	app.setTranscriptRows(rows)
+	// Collapse the live activity group so we can verify pending stays actionable while resolved items fold.
+	liveGroup := app.activityGroups["activity-turn:t-live"]
+	if liveGroup == nil {
+		t.Fatal("expected activity-turn:t-live group")
+	}
+	liveGroup.choice.Set(activityCollapsed)
+
+	tt := newUITester(t, app.View, 1200, 1120)
+	defer tt.Close()
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	// 1. Standalone resolved approvals fold into "5 条已处理审批"; mixed turn folds into "运行了 1 条命令 · 2 条已处理审批".
+	if !tt.HasText("5 条已处理审批") {
+		t.Fatalf("expected standalone resolved approval summary, texts=%q", tt.Texts())
+	}
+	if !tt.HasText("运行了 1 条命令 · 2 条已处理审批") {
+		t.Fatalf("expected mixed activity + resolved approval summary, texts=%q", tt.Texts())
+	}
+	// Resolved commands are hidden while their activity group is collapsed.
+	if tt.HasText("rm -rf ./dist && ./scripts/release.sh") {
+		t.Fatalf("expected collapsed resolved approval command hidden, texts=%q", tt.Texts())
+	}
+	// Pending approval remains prominent in the elevated dock and actionable.
+	if !tt.HasText("请求运行命令") || !tt.HasText("确认允许一次") {
+		t.Fatalf("expected pending approval dock visible while activity group is collapsed, texts=%q", tt.Texts())
+	}
+
+	// 2. Expand the mixed activity group and inspect structured details of the denied approval.
+	if err := tt.Click("运行了 1 条命令 · 2 条已处理审批"); err != nil {
+		t.Fatalf("expand live activity group: %v", err)
+	}
+	tt.Advance(activityFoldTime + 50*time.Millisecond)
+	settleFrames(tt)
+
+	if !tt.HasText("已允许 · 本会话始终允许") || !tt.HasText("已拒绝 · 说明已发送") {
+		t.Fatalf("expected resolved approval badges after group expand, texts=%q", tt.Texts())
+	}
+	// Expand the denied approval row.
+	if err := tt.Click("已处理审批 rm -rf ./dist && ./scripts/release.sh"); err != nil {
+		t.Fatalf("expand denied approval row: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+
+	// Structured details: command, result & risk, denial note are shown; raw JSON stays collapsed behind on-demand toggle.
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{
+		"操作命令",
+		"rm -rf ./dist && ./scripts/release.sh",
+		"结果：已拒绝 · 说明已发送 · 风险：破坏性 · 工具：Bash",
+		"说明：清理构建目录并打包发布",
+		"拒绝备注：请改用 trash 清理构建产物，不要直接 rm -rf",
+		"查看原始请求 JSON",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in expanded approval details; texts=%q", want, tt.Texts())
+		}
+	}
+	if strings.Contains(joined, `"risk": "destructive"`) || strings.Contains(joined, `"risk":"destructive"`) {
+		t.Fatalf("raw request JSON must remain collapsed until requested; texts=%q", tt.Texts())
+	}
+
+	// Copy command works from inside expanded structured card.
+	if err := tt.Click("复制命令"); err != nil {
+		t.Fatalf("click copy command: %v", err)
+	}
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "rm -rf ./dist && ./scripts/release.sh" {
+		t.Fatalf("clipboard = %q, want denied command", got)
+	}
+
+	// On-demand raw JSON toggle opens and closes cleanly.
+	if err := tt.Click("查看原始请求 JSON"); err != nil {
+		t.Fatalf("expand raw request JSON: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText("隐藏原始请求 JSON") || !strings.Contains(strings.Join(tt.Texts(), "\n"), `"risk": "destructive"`) {
+		t.Fatalf("expected formatted raw request JSON after toggle; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("隐藏原始请求 JSON"); err != nil {
+		t.Fatalf("collapse raw request JSON: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if strings.Contains(strings.Join(tt.Texts(), "\n"), `"risk": "destructive"`) {
+		t.Fatalf("expected raw request JSON hidden after second toggle; texts=%q", tt.Texts())
+	}
+
+	// Expanding an approval without Details omits the raw JSON toggle and shows authorization scope.
+	if err := tt.Click("已处理审批 git status --short"); err != nil {
+		t.Fatalf("expand allowed session approval row: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "结果：已允许 · 授权范围：本会话始终允许 · 风险：安全 · 工具：Bash") {
+		t.Fatalf("expected structured scope & risk for session approval; texts=%q", tt.Texts())
+	}
+
+	// 3. Resolving the pending approval moves it into the activity group live.
+	apPending := app.rowByID["ap-pending"]
+	if apPending == nil {
+		apPending = rows[len(rows)-1]
+	}
+	app.applyApprovalUpdate(apPending, client.ApprovalApproved)
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText("运行了 1 条命令 · 3 条已处理审批") {
+		t.Fatalf("expected newly resolved approval to join turn activity summary; texts=%q", tt.Texts())
+	}
+
+	// 4. Reopening historical items via reconcileRows keeps all resolved approvals grouped and inspectable.
+	histItems := make([]client.Item, 0, len(rows))
+	for _, r := range rows {
+		it := client.Item{ID: r.id, TurnID: r.turnID, Kind: r.kind, Markdown: r.text.Peek()}
+		if r.tool != nil {
+			tc := r.tool.Peek()
+			it.Tool = &tc
+		}
+		if r.approval != nil {
+			ap := *r.approval
+			if r.approvalDetail != nil {
+				ap = r.approvalDetail.Peek()
+			}
+			ap.Decision = r.decision.Peek()
+			it.Approval = &ap
+		}
+		histItems = append(histItems, it)
+	}
+	reopened := NewApp(client.NewMockClient(client.MockOptions{}), Options{Theme: ThemeDark, Lang: LangZH})
+	idleSess := sess
+	idleSess.State = client.SessionIdle
+	idleSess.ActiveTurnID = ""
+	reopened.setActiveSession(idleSess)
+	reopened.reconcileRows(idleSess, histItems)
+	if reopened.activityGroups["activity-turn:t-only"] == nil || reopened.activityGroups["activity-turn:t-live"] == nil {
+		t.Fatalf("reopened historical session lost resolved approval activity groups: %v", reopened.activityGroups)
+	}
+	if got := activitySummary(reopened.activityGroups["activity-turn:t-live"].members.Peek(), panelTarget{}, LangZH); got != "运行了 1 条命令 · 3 条已处理审批" {
+		t.Fatalf("reopened live turn summary = %q", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
 }
 
 func TestToolAndApprovalCardVisualScreenshots(t *testing.T) {
@@ -484,7 +695,7 @@ func TestToolAndApprovalCardVisualScreenshots(t *testing.T) {
 		editsSessionPointsTo(t, tt, app, tc.mob)
 		app.setTranscriptRows(buildRows())
 		settleFrames(tt)
-		if err := tt.Click("Read transcript.go"); err != nil {
+		if err := tt.Click("Read transcript.go · 2 resolved approvals"); err != nil {
 			t.Fatalf("%s expand activity group: %v", tc.name, err)
 		}
 		tt.Advance(300 * time.Millisecond)
@@ -501,7 +712,7 @@ func TestToolAndApprovalCardVisualScreenshots(t *testing.T) {
 		}
 		saveShot(tc.name, tt)
 		if tc.name == "desktop-light.png" {
-			if err := tt.Click("Approval · High risk"); err != nil {
+			if err := tt.Click("Resolved approval git push origin main --force-with-lease"); err != nil {
 				t.Fatalf("%s expand approval record: %v", tc.name, err)
 			}
 			tt.Advance(300 * time.Millisecond)

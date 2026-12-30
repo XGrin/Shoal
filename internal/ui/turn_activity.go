@@ -27,14 +27,15 @@ type fileEdit struct {
 // order first seen, and the pathless counts are the succeeded calls that named no file,
 // as a patch or a change whose details had not arrived yet.
 type turnStats struct {
-	calls         [toolClassCount]int
-	failed        int
-	thinking      int
-	thinkMS       int64
-	readFiles     []string
-	pathlessReads int
-	edits         []fileEdit
-	pathlessEdits int
+	calls             [toolClassCount]int
+	failed            int
+	thinking          int
+	thinkMS           int64
+	resolvedApprovals int
+	readFiles         []string
+	pathlessReads     int
+	edits             []fileEdit
+	pathlessEdits     int
 }
 
 // turnToolStats gathers turnStats from the activity rows; turnID "" takes the rows of
@@ -55,6 +56,12 @@ func turnToolStats(rows []*transcriptRow, turnID string, ws panelTarget) turnSta
 		if r.kind == client.ItemThinking {
 			st.thinking++
 			st.thinkMS += r.durationMS.Get()
+			continue
+		}
+		if r.kind == client.ItemApproval {
+			if r.decision != nil && r.decision.Get() != client.ApprovalPending {
+				st.resolvedApprovals++
+			}
 			continue
 		}
 		tc := r.tool.Get()
@@ -180,6 +187,9 @@ func activitySummary(rows []*transcriptRow, ws panelTarget, lang Lang) string {
 		parts = append(parts, activityPhrase{"等 %d 项", "%d more", "%d more"}.format(len(phrases)-activitySummaryMaxPhrases, lang))
 	} else {
 		parts = phrases
+	}
+	if st.resolvedApprovals > 0 {
+		parts = append(parts, activityPhrase{"%d 条已处理审批", "%d resolved approval", "%d resolved approvals"}.format(st.resolvedApprovals, lang))
 	}
 	if st.failed > 0 {
 		parts = append(parts, activityPhrase{"%d 个失败", "%d failed", "%d failed"}.format(st.failed, lang))

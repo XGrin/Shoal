@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,11 +144,14 @@ func (s *titleRegenTestSession) Close() error {
 	return nil
 }
 
+var seedConversationTurnSeq atomic.Uint64
+
 func seedConversationTurn(t *testing.T, eng *Engine, sessionID, userText, assistantText string) {
 	t.Helper()
+	seq := seedConversationTurnSeq.Add(1)
 	res, _, _, _, err := eng.Store().StartUserTurn("test-client", protocol.TurnStartParams{
 		SessionID: sessionID,
-		RequestID: fmt.Sprintf("req-%d", time.Now().UnixNano()),
+		RequestID: fmt.Sprintf("req-%d", seq),
 		Input:     protocol.TurnInput{Text: userText},
 	})
 	if err != nil {
@@ -155,7 +159,7 @@ func seedConversationTurn(t *testing.T, eng *Engine, sessionID, userText, assist
 	}
 	payload, _ := json.Marshal(protocol.MessagePayload{Text: assistantText})
 	if _, err := eng.Store().UpsertItemAndEventTx(protocol.Item{
-		ID:        fmt.Sprintf("item-%d", time.Now().UnixNano()),
+		ID:        fmt.Sprintf("item-%d", seq),
 		SessionID: sessionID,
 		TurnID:    res.Turn.ID,
 		Kind:      protocol.ItemAssistantMessage,

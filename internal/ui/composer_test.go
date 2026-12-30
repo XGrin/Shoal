@@ -835,6 +835,89 @@ func TestComposerCatalogAndMentionSearch(t *testing.T) {
 	assertNoFloatingOwnedWrites(t, tt)
 }
 
+func TestModelPickerLeftRailIndicatorCentered(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	sess := a.activeSess.Peek()
+	sess.State = client.SessionIdle
+	sess.ActiveTurnID = ""
+	a.setActiveSession(sess)
+
+	const winW, winH = 1160, 760
+	tt := newUITester(t, a.View, winW, winH)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click("Model"); err != nil {
+		t.Fatalf("open model picker: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
+
+	measureIndicator := func(btn myui.Rect) (minY, maxY float32, found bool) {
+		img := tt.Image()
+		scale := float32(img.Bounds().Dx()) / winW
+		px := int(math.Round(float64((btn.X + 1.0) * scale)))
+		yStart := int(math.Floor(float64(btn.Y * scale)))
+		yEnd := int(math.Ceil(float64((btn.Y + btn.H) * scale)))
+		for py := yStart; py < yEnd; py++ {
+			c := img.RGBAAt(px, py)
+			if c.R < 100 && c.G < 100 && c.B < 100 {
+				dipY := float32(py) / scale
+				if !found {
+					minY = dipY
+					found = true
+				}
+				maxY = dipY
+			}
+		}
+		return minY, maxY, found
+	}
+
+	tabs := []string{"收藏", "Codex", "Claude Code"}
+	rects := make(map[string]myui.Rect, len(tabs))
+	for _, label := range tabs {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing model picker rail tab %q; texts=%v", label, tt.Texts())
+		}
+		rects[label] = r
+	}
+
+	for _, active := range tabs {
+		if err := tt.Click(active); err != nil {
+			t.Fatalf("select rail tab %q: %v", active, err)
+		}
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+
+		btn := rects[active]
+		minY, maxY, found := measureIndicator(btn)
+		if !found {
+			t.Fatalf("tab %q: missing active left indicator bar inside %+v", active, btn)
+		}
+		barH := maxY - minY
+		if barH < 15 || barH > 21 {
+			t.Fatalf("tab %q: indicator bar height = %.2f, want ~18 (minY=%.2f maxY=%.2f btn=%+v)", active, barH, minY, maxY, btn)
+		}
+		barCenter := (minY + maxY) / 2
+		btnCenter := btn.Y + btn.H/2
+		if diff := math.Abs(float64(barCenter - btnCenter)); diff > 1.5 {
+			t.Fatalf("tab %q: indicator center %.2f not aligned with button center %.2f (minY=%.2f maxY=%.2f btn=%+v)", active, barCenter, btnCenter, minY, maxY, btn)
+		}
+		if minY < btn.Y+4 {
+			t.Fatalf("tab %q: indicator top %.2f too close to or above selected pill top %.2f", active, minY, btn.Y+2)
+		}
+
+		for _, other := range tabs {
+			if other == active {
+				continue
+			}
+			if oMin, oMax, oFound := measureIndicator(rects[other]); oFound {
+				t.Fatalf("when %q is active, inactive tab %q still shows indicator [%.2f..%.2f]", active, other, oMin, oMax)
+			}
+		}
+	}
+}
 func TestChatMentionDelivery(t *testing.T) {
 	c := &recordingComposer{Client: client.NewMockClient(client.MockOptions{})}
 	a := NewApp(c, Options{})

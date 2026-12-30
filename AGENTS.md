@@ -109,6 +109,7 @@
    - 读取 Engine `terminal.output` 的原始 WebSocket 测试客户端须显式调用 `SetReadLimit(rpcclient.MaxFrameBytes)`，因单块 32 KiB PTY 输出经 base64 封装后会超过 `coder/websocket` 默认 32 KiB 上限；此外 `rpcclient.Dial` 在 HTTP 101 写出后即返回，早于服务端 `handleRPC` 将连接登记进 `s.conns`，多连接测试中等待广播的连接在另一连接触发事件前须先完成一次同步 RPC（如 `Hello`），避免错过首批广播；原始 WebSocket 连接验证服务端主动断开时须循环 `Read` 排空此前在途的响应或分帧通知直至返回错误，不可用单次 `Read` 判定连接是否已关闭。
    - Windows Git 检出默认将文本文件换行转为 `\r\n`，导致 `//go:embed` 嵌入的文本（如 `schema.sql`）含 CRLF；测试对嵌入文本做含 `\n` 的子串匹配或替换前，须先 `strings.ReplaceAll(s, "\r\n", "\n")` 归一化换行。
    - 多 `EngineClient` 连接共享同一会话的测试中，各客户端通过独立订阅异步接收 `EventTurnFinished`，而 `SendMessage` 会按发送端本地缓存状态拒绝 `SessionRunning`；再次发送前须同时等发送端自身快照进入 `SessionIdle` 且 `ActiveTurnID == ""`（连同预期条目数/状态），不可只等待另一客户端观测到回合结束。
+   - Windows 的 `time.Now().UnixNano()` 时钟分辨率较粗，快速循环里拿它拼接 `RequestID`、`Item.ID` 等唯一键会在同一 tick 撞车（触发幂等冲突或静默覆盖）；测试内生成唯一标识改用单调递增计数器（如 `atomic.Uint64`）或循环索引。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
 4. PR 按[仓库模板](.github/pull_request_template.md)记录关联 Issue、改动范围、实际命令、结果和测试覆盖。
 5. 工作区已有 `docs/STATUS.md` 时，更新完成项、验证结果、风险与下一步。改变已批准的架构时记录 ADR。

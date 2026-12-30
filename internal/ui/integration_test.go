@@ -312,7 +312,7 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	})
 
 	// Expand the completed tool row and confirm live output updated reactively.
-	if err := tt1.Click("运行了 1 条命令 · 编辑了 1 个文件"); err != nil {
+	if err := tt1.Click("运行了 1 条命令 · 编辑了 1 个文件 · 1 条已处理审批"); err != nil {
 		t.Fatal(err)
 	}
 	tt1.Advance(activityFoldTime)
@@ -543,8 +543,25 @@ func TestDesktopUIWithRealEngineFlowPaginationAndReopen(t *testing.T) {
 	waitForUI(t, tt3, 4*time.Second, "reopened cancelled turn", func() bool {
 		return app3.activeKey.Peek() == a.activeKey.Peek() && tt3.HasText("Turn cancelled")
 	})
-	if app3.pendingApprovalPeek() != nil || tt3.HasText("命令权限确认") || tt3.HasText("允许一次") || !tt3.HasText("已取消（回合已结束）") {
-		t.Fatalf("reopened cancelled turn left an actionable approval; texts=%q", tt3.Texts())
+	if app3.pendingApprovalPeek() != nil || tt3.HasText("命令权限确认") || tt3.HasText("允许一次") || !tt3.HasText("运行了 1 条命令 · 1 条已处理审批") {
+		t.Fatalf("reopened cancelled turn left an actionable approval or missed resolved approval summary; texts=%q", tt3.Texts())
+	}
+	var lastActBtn myui.Rect
+	foundLastAct := false
+	for _, n := range tt3.AccessAll() {
+		if n.Role == myui.RoleButton && n.Name == "运行了 1 条命令 · 1 条已处理审批" {
+			lastActBtn = n.Bounds
+			foundLastAct = true
+		}
+	}
+	if !foundLastAct {
+		t.Fatalf("missing reopened cancelled turn activity button; texts=%q", tt3.Texts())
+	}
+	tt3.ClickAt(lastActBtn.Center())
+	tt3.Advance(activityFoldTime + 50*time.Millisecond)
+	settleFrames(tt3)
+	if !tt3.HasText("已取消（回合已结束）") {
+		t.Fatalf("reopened cancelled turn missing expired approval record; texts=%q", tt3.Texts())
 	}
 
 	if u := tt2.Untracked(); len(u) > 0 {

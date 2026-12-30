@@ -174,12 +174,12 @@ func TestA11yTranscriptCopyAndQuoteReplyKeyboard(t *testing.T) {
 	tt.Advance(500 * time.Millisecond)
 	settleFrames(tt)
 
-	// Idle desktop hides Copy and Quote reply visually while keeping them in focus tree.
+	// Idle desktop hides Copy visually while keeping it in focus tree, and omits the whole-reply Quote button.
 	if pixelsHaveVariation(captureButtonPixels(t, tt, "Copy message")) {
 		t.Fatal("Copy message button should be invisible when idle on desktop")
 	}
-	if pixelsHaveVariation(captureButtonPixels(t, tt, "Quote reply")) {
-		t.Fatal("Quote reply button should be invisible when idle on desktop")
+	if _, ok := tt.Find("Quote reply"); ok {
+		t.Fatal("whole-reply Quote reply button should not appear in message action strip")
 	}
 
 	// Keyboard focus reveals Copy message and Enter copies the message text.
@@ -195,29 +195,6 @@ func TestA11yTranscriptCopyAndQuoteReplyKeyboard(t *testing.T) {
 	settleFrames(tt)
 	if got := tt.Clipboard(); got != "Keyboard accessible assistant response." {
 		t.Fatalf("clipboard = %q, want assistant response", got)
-	}
-
-	// Keyboard focus reveals Quote reply, Enter opens quoteSelectionPopover, and Quote adds chip.
-	if err := tt.Focus("Quote reply"); err != nil {
-		t.Fatalf("focus Quote reply: %v", err)
-	}
-	tt.Advance(200 * time.Millisecond)
-	settleFrames(tt)
-	if !pixelsHaveVariation(captureButtonPixels(t, tt, "Quote reply")) {
-		t.Fatal("Quote reply button should become visible on keyboard focus")
-	}
-	tt.Key(0, myui.KeyEnter)
-	waitForUI(t, tt, 2*time.Second, "quote selection popover open", func() bool {
-		return tt.HasExactText("Quote") && tt.HasExactText("Reply")
-	})
-	if err := tt.Focus("Quote"); err != nil {
-		t.Fatalf("focus Quote button in popover: %v", err)
-	}
-	tt.Key(0, myui.KeyEnter)
-	settleFrames(tt)
-	qs := a.compose.quotes.Peek()
-	if len(qs) != 1 || qs[0].kind != quoteReply || qs[0].text != "Keyboard accessible assistant response." {
-		t.Fatalf("expected quoteReply chip from keyboard Quote reply, got %+v", qs)
 	}
 }
 
@@ -578,20 +555,19 @@ func TestA11yImageViewerKeyboardAndSinglePointerPan(t *testing.T) {
 	if err := tt.Click("a.png"); err != nil {
 		t.Fatalf("open image viewer: %v", err)
 	}
-	viewerPicture(t, tt, "a.png", "8 × 6", "1 / 2")
+	fitted := viewerPicture(t, tt, "a.png", "8 × 6", "1 / 2")
 
-	// Pan controls are hidden while fitted (scale == 0).
-	if _, ok := tt.Find("Pan left"); ok {
-		t.Fatal("pan buttons should not show while image is fitted")
-	}
-
-	// Switch to actual size (scale == 1, pan == 0,0); pan controls appear.
+	// Switch to actual size (scale == 1, pan == 0,0); toolbar stays streamlined without pan/center buttons.
 	tt.Key(0, myui.Key1)
 	settleFrames(tt)
-	waitForUI(t, tt, 2*time.Second, "pan buttons visible when zoomed", func() bool {
-		_, ok := tt.Find("Pan left")
-		return ok && tt.HasText("Center image")
+	waitForUI(t, tt, 2*time.Second, "actual size active", func() bool {
+		return tt.HasText("100%")
 	})
+	for _, removed := range []string{"Pan left", "Pan up", "Center image", "Pan down", "Pan right"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Fatalf("streamlined viewer toolbar must not render %q", removed)
+		}
+	}
 
 	imgRect := func() myui.Rect {
 		t.Helper()
@@ -603,7 +579,7 @@ func TestA11yImageViewerKeyboardAndSinglePointerPan(t *testing.T) {
 	}
 	base := imgRect()
 
-	// Keyboard Shift+Left and Shift+Up pan without stepping to b.png.
+	// Keyboard Shift+Arrow pans without stepping to b.png, and reverse keys restore base.
 	tt.Key(myui.Shift, myui.KeyLeft)
 	tt.Key(myui.Shift, myui.KeyUp)
 	settleFrames(tt)
@@ -615,32 +591,26 @@ func TestA11yImageViewerKeyboardAndSinglePointerPan(t *testing.T) {
 		t.Fatalf("Shift+Left/Up did not pan image: base=%+v shifted=%+v", base, shifted)
 	}
 
-	// Single-pointer Pan right and Pan down reverse the shift, and Center image resets to base.
-	if err := tt.Click("Pan right"); err != nil {
-		t.Fatalf("click Pan right: %v", err)
-	}
-	if err := tt.Click("Pan down"); err != nil {
-		t.Fatalf("click Pan down: %v", err)
-	}
+	tt.Key(myui.Shift, myui.KeyRight)
+	tt.Key(myui.Shift, myui.KeyDown)
 	settleFrames(tt)
-	afterBtns := imgRect()
-	if afterBtns.X != base.X || afterBtns.Y != base.Y {
-		t.Fatalf("Pan right/down did not return to base: base=%+v got=%+v", base, afterBtns)
+	afterReverse := imgRect()
+	if afterReverse.X != base.X || afterReverse.Y != base.Y {
+		t.Fatalf("Shift+Right/Down did not return to base: base=%+v got=%+v", base, afterReverse)
 	}
 
-	if err := tt.Click("Pan left"); err != nil {
-		t.Fatalf("click Pan left: %v", err)
-	}
+	// Fit button restores the centered fitted image after panning.
+	tt.Key(myui.Shift, myui.KeyLeft)
 	settleFrames(tt)
 	if imgRect().X == base.X {
-		t.Fatal("Pan left button did not move image")
+		t.Fatal("Shift+Left did not move image")
 	}
-	if err := tt.Click("Center image"); err != nil {
-		t.Fatalf("click Center image: %v", err)
+	if err := tt.Click("Fit"); err != nil {
+		t.Fatalf("click Fit: %v", err)
 	}
 	settleFrames(tt)
-	if got := imgRect(); got.X != base.X || got.Y != base.Y {
-		t.Fatalf("Center image did not reset pan: base=%+v got=%+v", base, got)
+	if got := imgRect(); got != fitted {
+		t.Fatalf("Fit did not restore centered fitted view: got=%+v want=%+v", got, fitted)
 	}
 }
 

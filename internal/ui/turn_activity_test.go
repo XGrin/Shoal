@@ -117,6 +117,41 @@ func TestActivitySummaryByToolClass(t *testing.T) {
 			en: "1 failed",
 		},
 		{
+			name: "resolved approvals alone",
+			rows: []*transcriptRow{
+				newTranscriptRow(client.Item{ID: "ap1", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a1", Command: "ls", Decision: client.ApprovalApproved}}),
+				newTranscriptRow(client.Item{ID: "ap2", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a2", Command: "rm", Decision: client.ApprovalDenied}}),
+				newTranscriptRow(client.Item{ID: "ap3", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a3", Command: "make", Decision: client.ApprovalExpired}}),
+				newTranscriptRow(client.Item{ID: "ap4", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a4", Command: "go test", Decision: client.ApprovalApproved}}),
+				newTranscriptRow(client.Item{ID: "ap5", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a5", Command: "git status", Decision: client.ApprovalApproved}}),
+			},
+			zh: "5 条已处理审批",
+			en: "5 resolved approvals",
+		},
+		{
+			name: "one resolved approval with reads and commands",
+			rows: []*transcriptRow{
+				toolRow("r1", "t", readTool("Makefile")),
+				toolRow("c1", "t", bashTool("go test ./...")),
+				newTranscriptRow(client.Item{ID: "ap1", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a1", Command: "go test ./...", Decision: client.ApprovalApproved}}),
+			},
+			zh: "读取了 Makefile · 运行了 1 条命令 · 1 条已处理审批",
+			en: "Read Makefile · Ran 1 command · 1 resolved approval",
+		},
+		{
+			name: "resolved approvals stay visible past three tool classes",
+			rows: []*transcriptRow{
+				toolRow("r1", "t", readTool("a.go")),
+				toolRow("c1", "t", bashTool("go test")),
+				toolRow("e1", "t", editTool("a.go", intPtr(2))),
+				toolRow("s1", "t", client.ToolCall{Name: "Grep", Status: client.ToolDone}),
+				newTranscriptRow(client.Item{ID: "ap1", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a1", Command: "go test", Decision: client.ApprovalApproved}}),
+				newTranscriptRow(client.Item{ID: "ap2", TurnID: "t", Kind: client.ItemApproval, Approval: &client.Approval{ID: "a2", Command: "rm -rf dist", Decision: client.ApprovalDenied}}),
+			},
+			zh: "读取了 a.go · 运行了 1 条命令 · 编辑了 1 个文件 · 等 1 项 · 2 条已处理审批",
+			en: "Read a.go · Ran 1 command · Edited 1 file · 1 more · 2 resolved approvals",
+		},
+		{
 			name: "one command",
 			rows: []*transcriptRow{toolRow("c1", "t", bashTool("ls"))},
 			zh:   "运行了 1 条命令",
