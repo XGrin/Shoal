@@ -19,8 +19,8 @@ var (
 	}
 	convPageTitle   = [2]string{"对话", "Conversation"}
 	convSearchTerms = [2]string{
-		"对话 输入框 发送快捷键 回车 运行中 加入队列 立即发送 打断 回填 会话宽度 代码块 换行 思考 工具调用 展开 折叠 默认 Agent 权限 工作区 工作树 链接 外部链接 浏览器 网站 域名 信任 清除",
-		"conversation composer send key enter running queue steer interrupt restore prompt width code wrap thinking tools expand collapse default agent permission workspace worktree links external browser site host domain trusted allowed clear",
+		"对话 输入框 发送快捷键 回车 运行中 加入队列 立即发送 打断 回填 # 补全 自动关联 GitHub Issue PR 会话宽度 代码块 换行 思考 工具调用 展开 折叠 默认 Agent 权限 工作区 工作树 链接 外部链接 浏览器 网站 域名 信任 清除",
+		"conversation composer send key enter running queue steer interrupt restore prompt # completion auto link github issue pr width code wrap thinking tools expand collapse default agent permission workspace worktree links external browser site host domain trusted allowed clear",
 	}
 	notifPageTitle   = [2]string{"通知", "Notifications"}
 	notifSearchTerms = [2]string{
@@ -83,15 +83,17 @@ var (
 	genReportIssue       = [2]string{"报告问题", "Report an issue"}
 
 	// Conversation copy
-	convComposerGroup    = [2]string{"输入框", "Composer"}
-	convSendWithTitle    = [2]string{"发送快捷键", "Send with"}
-	convSendWithSub      = [2]string{"选择发送消息的按键方式，另一组合用于换行。", "Choose how to submit messages; the other shortcut inserts a new line."}
-	convRunningSendTitle = [2]string{"运行中发送消息", "While a turn is running"}
-	convRunningSendSub   = [2]string{"决定回复进行中再发消息时是排队等待，还是直接引导当前回合（不支持时打断并立即发送）。", "Queue follow-ups until the turn finishes, or steer the active turn (interrupts and resends when unsupported)."}
-	convRunningQueue     = [2]string{"加入队列", "Queue"}
-	convRunningSteer     = [2]string{"引导 / 立即发送", "Steer / Send now"}
-	convRestoreTitle     = [2]string{"打断输出后回填上一条提示词", "Restore last prompt after interrupting"}
-	convRestoreSub       = [2]string{"停止正在生成的回复且输入框为空时，自动填回刚发出的提示词。", "Put your interrupted prompt back in the composer when it is empty."}
+	convComposerGroup       = [2]string{"输入框", "Composer"}
+	convSendWithTitle       = [2]string{"发送快捷键", "Send with"}
+	convSendWithSub         = [2]string{"选择发送消息的按键方式，另一组合用于换行。", "Choose how to submit messages; the other shortcut inserts a new line."}
+	convRunningSendTitle    = [2]string{"运行中发送消息", "While a turn is running"}
+	convRunningSendSub      = [2]string{"决定回复进行中再发消息时是排队等待，还是直接引导当前回合（不支持时打断并立即发送）。", "Queue follow-ups until the turn finishes, or steer the active turn (interrupts and resends when unsupported)."}
+	convRunningQueue        = [2]string{"加入队列", "Queue"}
+	convRunningSteer        = [2]string{"引导 / 立即发送", "Steer / Send now"}
+	convRestoreTitle        = [2]string{"打断输出后回填上一条提示词", "Restore last prompt after interrupting"}
+	convRestoreSub          = [2]string{"停止正在生成的回复且输入框为空时，自动填回刚发出的提示词。", "Put your interrupted prompt back in the composer when it is empty."}
+	convAutoLinkGitHubTitle = [2]string{"# 补全自动关联 GitHub", "Auto-link GitHub on # completion"}
+	convAutoLinkGitHubSub   = [2]string{"通过 # 补全回车插入 Issue 或 PR 时，自动将其关联到当前会话。", "Automatically link the Issue or PR to the current session when inserting via # completion."}
 
 	convDisplayGroup   = [2]string{"消息显示", "Message display"}
 	convWidthTitle     = [2]string{"会话宽度", "Conversation width"}
@@ -548,6 +550,9 @@ func (a *App) settingsConversationSection() {
 			a.updateAppPrefs(func(p *client.AppPrefs) { p.RestoreOnCancel = on })
 		}
 	})
+	myui.Watch(a.autoLinkGitHubSig.Get, func(on, _ bool) {
+		a.setAutoLinkGitHub(on)
+	})
 	myui.Watch(a.wrapCodeSig.Get, func(on, _ bool) {
 		if on != a.appPrefs.Peek().WrapCodeBlocks {
 			a.updateAppPrefs(func(p *client.AppPrefs) { p.WrapCodeBlocks = on })
@@ -612,9 +617,18 @@ func (a *App) settingsConversationSection() {
 				settingsDynamicRow(
 					func() string { return convRestoreTitle[a.lang.Get()] },
 					func() string { return convRestoreSub[a.lang.Get()] },
-					false,
+					true,
 					func() {
 						myui.Switch(a.restoreOnCancelSig, "").Label(func() string { return convRestoreTitle[a.lang.Get()] })
+					},
+				)
+
+				settingsDynamicRow(
+					func() string { return convAutoLinkGitHubTitle[a.lang.Get()] },
+					func() string { return convAutoLinkGitHubSub[a.lang.Get()] },
+					false,
+					func() {
+						myui.Switch(a.autoLinkGitHubSig, "").Label(func() string { return convAutoLinkGitHubTitle[a.lang.Get()] })
 					},
 				)
 			})

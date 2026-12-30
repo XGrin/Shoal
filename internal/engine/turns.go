@@ -1424,8 +1424,8 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			if turnID == "" {
 				continue
 			}
-			e.clearProviderExpiredAuthAsync(ls.provider)
 			e.finishTurn(ls, turnID, protocol.TurnCompleted, "", protocol.EventTurnFinished)
+			e.clearProviderExpiredAuthAsync(ls.provider)
 
 		case harness.EventTurnCancelled:
 			if turnID == "" {
@@ -1437,10 +1437,10 @@ func (e *Engine) consumeProviderEvents(ls *liveSession, ps harness.Session) {
 			if turnID == "" {
 				continue
 			}
+			e.finishTurn(ls, turnID, protocol.TurnFailed, ev.Error, protocol.EventTurnFailed)
 			if protocol.IsAuthFailureError(ev.Error) {
 				e.updateProviderAuthAsync(ls.provider, protocol.AuthExpired, "")
 			}
-			e.finishTurn(ls, turnID, protocol.TurnFailed, ev.Error, protocol.EventTurnFailed)
 		}
 	}
 
@@ -1773,10 +1773,10 @@ func (e *Engine) failTurn(ls *liveSession, sessionID, turnID, errMsg string) {
 			prov = sess.Provider
 		}
 	}
+	e.finishTurnByID(sessionID, turnID, protocol.TurnFailed, errMsg, protocol.EventTurnFailed)
 	if prov != "" && protocol.IsAuthFailureError(errMsg) {
 		e.updateProviderAuthAsync(prov, protocol.AuthExpired, "")
 	}
-	e.finishTurnByID(sessionID, turnID, protocol.TurnFailed, errMsg, protocol.EventTurnFailed)
 }
 
 func (e *Engine) dropLiveSession(sessionID string, ls *liveSession) {

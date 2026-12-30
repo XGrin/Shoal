@@ -1229,7 +1229,7 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 			return
 		}
 		reqID := req.ID
-		if p.Trigger == "@" {
+		if p.Trigger == "@" || p.Trigger == "#" {
 			reqCtx, finish := c.beginAtCompletion()
 			if !c.runAsync(reqID, func() {
 				defer finish()

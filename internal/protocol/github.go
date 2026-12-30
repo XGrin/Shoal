@@ -13,6 +13,27 @@ type LinkChange struct {
 
 var githubItem = regexp.MustCompile(`^https://github\.com/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_.-]{1,100}/(issues|pull)/[1-9][0-9]{0,9}$`)
 
+var (
+	githubOwnerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+	githubRepoRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
+)
+
+// ParseGitHubRepo validates an "owner/repo" string against strict GitHub naming
+// rules and rejects traversal or flag-like repository names.
+func ParseGitHubRepo(raw string) (owner, name string, ok bool) {
+	owner, name, found := strings.Cut(strings.TrimSpace(raw), "/")
+	if !found || strings.Contains(name, "/") {
+		return "", "", false
+	}
+	if !githubOwnerRe.MatchString(owner) || !githubRepoRe.MatchString(name) {
+		return "", "", false
+	}
+	if name == "." || name == ".." || strings.HasPrefix(name, "-") {
+		return "", "", false
+	}
+	return owner, name, true
+}
+
 func GitHubURL(raw string) (string, error) {
 	u := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), "/")
 	if !githubItem.MatchString(u) || strings.Contains(u, "/../") || strings.Contains(u, "/./") {

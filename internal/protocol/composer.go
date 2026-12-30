@@ -67,6 +67,24 @@ func ValidateAttachments(files []Attachment) error {
 	return nil
 }
 
+// FeatureComposerGitHubComplete advertises that composer.complete supports the
+// "#" trigger for searching GitHub Issues and PRs (current workspace repo or
+// cross-repo owner/repo#) with structured metadata and degraded status items.
+const FeatureComposerGitHubComplete = "composer.github_complete"
+
+// Structured status values returned on a sentinel Completion item for "#"
+// queries so clients can distinguish empty matches from missing/unauthenticated
+// gh CLI, missing GitHub remote, timeout, or errors without fragile text matching.
+const (
+	CompletionStatusEmpty             = "empty"
+	CompletionStatusGHMissing         = "gh_missing"
+	CompletionStatusGHUnauthenticated = "gh_unauthenticated"
+	CompletionStatusNoRemote          = "no_remote"
+	CompletionStatusInvalidRepo       = "invalid_repo"
+	CompletionStatusTimeout           = "timeout"
+	CompletionStatusError             = "error"
+)
+
 type CompletionParams struct {
 	WorktreePath string   `json:"worktree_path,omitempty"`
 	WorkspaceID  string   `json:"workspace_id"`
@@ -74,11 +92,19 @@ type CompletionParams struct {
 	Provider     Provider `json:"provider"`
 	Trigger      string   `json:"trigger"`
 	Query        string   `json:"query"`
+	Repo         string   `json:"repo,omitempty"`
 }
 type Completion struct {
 	Value  string `json:"value"`
 	Detail string `json:"detail,omitempty"`
 	Skill  bool   `json:"skill,omitempty"`
+
+	Kind   string `json:"kind,omitempty"`   // "issue" | "pr"
+	Number int    `json:"number,omitempty"` // GitHub issue/PR number
+	State  string `json:"state,omitempty"`  // "OPEN" | "CLOSED" | "MERGED" | "DRAFT"
+	URL    string `json:"url,omitempty"`    // canonical https://github.com/owner/repo/(issues|pull)/N
+	Repo   string `json:"repo,omitempty"`   // owner/repo (display casing when available)
+	Status string `json:"status,omitempty"` // non-empty for status sentinel items
 }
 
 func (p Provider) SkillPrefix() string {
