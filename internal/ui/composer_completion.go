@@ -520,11 +520,11 @@ func compactAutoLinkSwitch(sig *myui.Signal[bool], lang Lang, mobile bool) {
 		track := myui.Box().KeepFocus().Style(s.Width(trackW), s.Height(trackH), s.NoShrink(true))
 		track.Draw(func(p *myui.Painter, r myui.Rect) {
 			on := sig.Peek()
-			bg := colHairlineFirm
-			thumb := colSwitchThumbOff
+			bg := s.LightDark(s.Hex("#d4d4d8"), s.Hex("#323238"))
+			thumb := s.LightDark(s.RGB(255, 255, 255), s.Hex("#a1a1aa"))
 			if on {
-				bg = s.LightDark(s.Hex("#71717a"), s.Hex("#a1a1aa"))
-				thumb = colSwitchThumbOn
+				bg = s.LightDark(s.Hex("#3f3f46"), s.Hex("#52525b"))
+				thumb = s.RGB(255, 255, 255)
 			}
 			p.Fill(r, bg, r.H/2)
 			const inset = 2
@@ -534,7 +534,7 @@ func compactAutoLinkSwitch(sig *myui.Signal[bool], lang Lang, mobile bool) {
 				x = r.X + r.W - inset - d
 			}
 			knob := myui.Rect{X: x, Y: r.Y + inset, W: d, H: d}
-			p.Shadow(knob, d/2, 0, 1, 2, 0, s.RGBA(0, 0, 0, 0.18))
+			p.Shadow(knob, d/2, 0, 1, 2, 0, s.RGBA(0, 0, 0, 0.22))
 			p.Fill(knob, thumb, d/2)
 		})
 		myui.Effect(func() {
@@ -950,7 +950,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				if t.trigger == "@" {
 					myui.Row().KeepFocus().Style(
 						s.Width(s.Fill), s.Align(s.Center), s.Gap(4),
-						s.Padding(6, 10), s.Background(colCanvasSubtle),
+						s.Padding(6, 10),
 						s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 					).Children(func() {
 						for i, label := range [2][]string{{"全部", "文件", "会话", "附件"}, {"All", "Files", "Chats", "Attachments"}}[lang] {
@@ -984,7 +984,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 								renderAtFileRow(t, v, i == index, rowHeight, width, choose)
 								continue
 							}
-							myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(9), s.Align(s.Center), s.Radius(rheaRadiusControl), selectableRow(i == index), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.label).OnClick(func() { choose(t, v) }).Children(func() {
+							myui.Row().Style(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(9), s.Align(s.Center), s.Radius(rheaRadiusControl), selectableRow(i == index), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).KeepFocus().Role(myui.RoleButton).Label(v.label).OnClick(func() { choose(t, v) }).Children(func() {
 								label := v.label
 								if v.scope == 2 {
 									glyph(icChat, 14, colTextTertiary)
@@ -1008,7 +1008,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 					}
 					myui.Row().KeepFocus().Style(
 						s.Width(s.Fill),
-						s.Padding(7, 12), s.Background(colCanvasSubtle),
+						s.Padding(7, 12),
 						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 					).Children(func() {
 						myui.Text(hint).KeepFocus().Style(
@@ -1107,7 +1107,7 @@ func renderAtFileRow(t composerToken, v suggestion, selected bool, rowHeight, wi
 	myui.Row().Style(
 		s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(9), s.Align(s.Center),
 		s.Radius(rheaRadiusControl), selectableRow(selected), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-	).KeepFocus().Role(myui.RoleButton).Label(v.label).Tooltip(v.path).OnClick(func() { choose(t, v) }).Children(func() {
+	).KeepFocus().Role(myui.RoleButton).Label(v.label).OnClick(func() { choose(t, v) }).Children(func() {
 		glyph(icon, 14, iconColor)
 		myui.Spans(completionPathNameSpans(v.path, v.name, t.query, v.scopedDir)).Style(
 			s.MaxLines(1), s.MaxWidth(nameMaxW), s.NoShrink(true), s.FontSize(13),
@@ -1172,7 +1172,7 @@ func renderGitHubCompletionPanel(
 		}
 		myui.Row().KeepFocus().Style(
 			s.Width(s.Fill), s.MinHeight(headerMinH), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-			headerPad, s.Background(colCanvasSubtle),
+			headerPad,
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			myui.Row().KeepFocus().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -1207,7 +1207,7 @@ func renderGitHubCompletionPanel(
 		})
 		if showHint {
 			myui.Row().KeepFocus().Style(
-				s.Width(s.Fill), s.Padding(7, 12), s.Background(colCanvasSubtle),
+				s.Width(s.Fill), s.Padding(7, 12),
 				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 			).Children(func() {
 				myui.Text(completionGitHubSearching[lang]).KeepFocus().Style(s.FontSize(11), s.TextColor(colTextTertiary))
@@ -1239,7 +1239,7 @@ func renderGitHubCompletionPanel(
 		})
 		if showHint {
 			myui.Row().KeepFocus().Style(
-				s.Width(s.Fill), s.Padding(7, 12), s.Background(colCanvasSubtle),
+				s.Width(s.Fill), s.Padding(7, 12),
 				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 			).Children(func() {
 				myui.Text(completionHintEscOnly[lang]).KeepFocus().Style(s.FontSize(11), s.TextColor(colTextTertiary))
@@ -1267,13 +1267,12 @@ func renderGitHubCompletionPanel(
 			stateLabel := githubState(v.ghState, lang)
 			icon, iconCol := githubStatusStyle(v.ghURL, v.ghState)
 			accessLabel := fmt.Sprintf("%s %s · %s", numLabel, v.detail, stateLabel)
-			tooltip := fmt.Sprintf("%s · %s", numLabel, stateLabel)
 
 			if mobile {
 				myui.Row().Style(
 					s.Width(s.Fill), s.MinHeight(46), s.Padding(7, 10), s.Gap(10), s.Align(s.Center),
 					s.Radius(rheaRadiusControl), selectableRow(i == index), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-				).KeepFocus().Role(myui.RoleButton).Label(accessLabel).Tooltip(tooltip).OnClick(func() { choose(t, v) }).Children(func() {
+				).KeepFocus().Role(myui.RoleButton).Label(accessLabel).OnClick(func() { choose(t, v) }).Children(func() {
 					glyph(icon, 15, iconCol)
 					myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						myui.Spans(completionSpans(v.detail, t.query)).Style(s.FontSize(13), s.MaxLines(1), s.TextColor(s.Palette.Text))
@@ -1286,7 +1285,7 @@ func renderGitHubCompletionPanel(
 			myui.Row().Style(
 				s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, 10), s.Gap(9), s.Align(s.Center),
 				s.Radius(rheaRadiusControl), selectableRow(i == index), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-			).KeepFocus().Role(myui.RoleButton).Label(accessLabel).Tooltip(tooltip).OnClick(func() { choose(t, v) }).Children(func() {
+			).KeepFocus().Role(myui.RoleButton).Label(accessLabel).OnClick(func() { choose(t, v) }).Children(func() {
 				glyph(icon, 14, iconCol)
 				myui.Spans(completionSpans(v.detail, t.query)).Style(s.FontSize(13), s.MaxLines(1), s.Width(0), s.Grow(1), s.MinWidth(0))
 				myui.Spans(completionSpans(numLabel, t.query)).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
@@ -1297,7 +1296,7 @@ func renderGitHubCompletionPanel(
 	if showHint {
 		myui.Row().KeepFocus().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-			s.Padding(6, 12), s.Background(colCanvasSubtle),
+			s.Padding(6, 12),
 			s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 		).Children(func() {
 			myui.Text(func() string {

@@ -499,6 +499,17 @@ func TestGitHubCompletionMobileLayoutAndTouchTargets(t *testing.T) {
 	if row.H < 44 {
 		t.Fatalf("mobile GitHub completion row height = %.1f, want >= 44 DIP", row.H)
 	}
+	// Mobile popover must span the composer card instead of being indented by desktop textInset.
+	if row.X > 28 || row.W < 320 {
+		t.Fatalf("mobile GitHub completion row should align with composer card, got rect=%+v", row)
+	}
+	// Hovering a completion row must not pop a floating tooltip over the popover header.
+	tt.MoveTo(row.Center())
+	tt.Advance(800 * time.Millisecond)
+	settleFrames(tt)
+	if tt.HasText("#195 · 开放中") {
+		t.Fatalf("unexpected floating tooltip rendered over completion popover: %v", tt.Texts())
+	}
 
 	// Mobile auto-link switch touch target must be >= 44 DIP tall and wide,
 	// and clicking its top and bottom edges must toggle without stealing composer focus.
