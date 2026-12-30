@@ -45,6 +45,7 @@ func convertProtocolSession(hostID string, ps protocol.Session) Session {
 		Compacting:          ps.Compacting,
 		ModelRetry:          ps.ModelRetry.Clone(),
 		WorktreeSetup:       ps.WorktreeSetup.Clone(),
+		HasMessages:         ps.HasMessages,
 		ID:                  ps.ID,
 		HostID:              hostID,
 		WorkspaceID:         ps.WorkspaceID,
@@ -231,6 +232,14 @@ func mapRPCError(err error) error {
 			return fmt.Errorf("%w: %s", ErrApprovalMissing, rpcErr.Message)
 		case protocol.ErrCodeProviderUnavailable:
 			return fmt.Errorf("%w: %s", ErrProviderUnavailable, rpcErr.Message)
+		case protocol.ErrCodeProviderAuth:
+			return fmt.Errorf("%w: %s", ErrProviderAuth, rpcErr.Message)
+		case protocol.ErrCodeEmptyConversation:
+			return fmt.Errorf("%w: %s", ErrEmptyConversation, rpcErr.Message)
+		case protocol.ErrCodeTitleRegenerateFailed:
+			return fmt.Errorf("%w: %s", ErrTitleRegenerateFailed, rpcErr.Message)
+		case protocol.ErrCodeTimeout:
+			return fmt.Errorf("%w: %s", context.DeadlineExceeded, rpcErr.Message)
 		case protocol.ErrCodeSessionChanged:
 			return ErrSessionTreeChanged
 		case protocol.ErrCodeWorktreeNotInTree:

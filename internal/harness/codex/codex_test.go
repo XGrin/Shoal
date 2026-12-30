@@ -4,8 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -61,9 +67,25 @@ func TestHelperFakeCodex(t *testing.T) {
 
 		switch method {
 		case "initialize":
-			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"serverInfo": map[string]any{"name": "fake-codex"}}})
+			res := map[string]any{"serverInfo": map[string]any{"name": "fake-codex"}}
+			if ua := os.Getenv("FAKE_CODEX_USER_AGENT"); ua != "" {
+				res["userAgent"] = ua
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": res})
 		case "initialized":
 			// notification
+		case "config/read":
+			mcps := map[string]any{}
+			if names := os.Getenv("FAKE_CODEX_MCP_SERVERS"); names != "" {
+				for name := range strings.SplitSeq(names, ",") {
+					if name = strings.TrimSpace(name); name != "" {
+						mcps[name] = map[string]any{"command": "/usr/bin/false"}
+					}
+				}
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
+				"config": map[string]any{"mcp_servers": mcps},
+			}})
 		case "model/list":
 			write(map[string]any{
 				"jsonrpc": "2.0", "id": id,
@@ -91,6 +113,10 @@ func TestHelperFakeCodex(t *testing.T) {
 			if f := os.Getenv("FAKE_CODEX_START_LOG"); f != "" {
 				b, _ := json.Marshal(params)
 				_ = os.WriteFile(f, b, 0o600)
+			}
+			if errMsg := os.Getenv("FAKE_CODEX_FAIL_START"); errMsg != "" {
+				write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32600, "message": errMsg}})
+				continue
 			}
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"thread": map[string]any{"id": "th-1"}}})
 		case "thread/resume":
@@ -831,5 +857,282 @@ func TestCodexRewind(t *testing.T) {
 	defer ps.Close()
 	if ps.ProviderSessionID() != "th-1" {
 		t.Fatal("thread changed")
+	}
+}
+
+func TestCodexDisableToolsStartAndAutoDecline(t *testing.T) {
+	ad := fakeCodexAdapter(t)
+	startLog := t.TempDir() + "/start.json"
+	ps, err := ad.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		Model:          "gpt-5-mini",
+		PermissionMode: protocol.PermFullAccess, // must be forced down to read-only when DisableTools=true
+		DisableTools:   true,
+		SessionTools:   &harness.SessionTools{},
+		Delegation:     &harness.DelegationTools{},
+		ExtraEnv:       []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_START_LOG=" + startLog, "FAKE_CODEX_MCP_SERVERS=user_mcp"},
+	})
+	if err != nil {
+		t.Fatalf("codex Start(DisableTools): %v", err)
+	}
+	defer ps.Close()
+
+	raw, err := os.ReadFile(startLog)
+	if err != nil {
+		t.Fatalf("read thread/start log: %v", err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatalf("unmarshal thread/start params: %v", err)
+	}
+	if params["ephemeral"] != true {
+		t.Fatalf("expected ephemeral=true, got %v", params["ephemeral"])
+	}
+	if params["sandbox"] != "read-only" || params["approvalPolicy"] != "untrusted" {
+		t.Fatalf("expected read-only/untrusted, got sandbox=%v approvalPolicy=%v", params["sandbox"], params["approvalPolicy"])
+	}
+	if _, hasDyn := params["dynamicTools"]; hasDyn {
+		t.Fatalf("expected no dynamicTools when DisableTools=true, got %v", params["dynamicTools"])
+	}
+	cfg, _ := params["config"].(map[string]any)
+	if cfg == nil || cfg["web_search"] != "disabled" {
+		t.Fatalf("expected config.web_search=disabled, got %v", params["config"])
+	}
+	toolsCfg, _ := cfg["tools"].(map[string]any)
+	if reqUI, _ := toolsCfg["experimental_request_user_input"].(map[string]any); reqUI == nil || reqUI["enabled"] != false {
+		t.Fatalf("expected config.tools.experimental_request_user_input.enabled=false, got %v", toolsCfg)
+	}
+	if updPlan, _ := toolsCfg["update_plan"].(map[string]any); updPlan == nil || updPlan["enabled"] != false {
+		t.Fatalf("expected config.tools.update_plan.enabled=false, got %v", toolsCfg)
+	}
+	mcpCfg, _ := cfg["mcp_servers"].(map[string]any)
+	if entry, _ := mcpCfg["user_mcp"].(map[string]any); entry == nil || entry["enabled"] != false {
+		t.Fatalf("expected discovered user_mcp disabled in config.mcp_servers, got %v", mcpCfg)
+	}
+	features, _ := cfg["features"].(map[string]any)
+	for _, key := range []string{"shell_tool", "unified_exec", "apps", "browser_use", "computer_use", "goals", "multi_agent", "model_catalog_lookup"} {
+		if features[key] != false {
+			t.Fatalf("expected config.features.%s=false, got %v", key, features[key])
+		}
+	}
+
+	// Older Codex CLI versions that cannot disable built-in tools must fail closed with ErrToolIsolationUnsupported.
+	if _, err := ad.Start(t.Context(), harness.StartOptions{
+		CWD:          t.TempDir(),
+		DisableTools: true,
+		ExtraEnv:     []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_USER_AGENT=shoal/0.175.0 (Mac OS)"},
+	}); !errors.Is(err, harness.ErrToolIsolationUnsupported) {
+		t.Fatalf("expected ErrToolIsolationUnsupported for old Codex version, got %v", err)
+	}
+	if _, err := ad.Start(t.Context(), harness.StartOptions{
+		CWD:          t.TempDir(),
+		DisableTools: true,
+		ExtraEnv:     []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_FAIL_START=unknown field experimental_request_user_input"},
+	}); !errors.Is(err, harness.ErrToolIsolationUnsupported) {
+		t.Fatalf("expected ErrToolIsolationUnsupported when thread/start rejects isolation config, got %v", err)
+	}
+	if _, err := ad.Start(t.Context(), harness.StartOptions{
+		CWD:          t.TempDir(),
+		DisableTools: true,
+		ExtraEnv:     []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_FAIL_START=failed to load configuration: invalid type in tools.update_plan"},
+	}); !errors.Is(err, harness.ErrToolIsolationUnsupported) {
+		t.Fatalf("expected ErrToolIsolationUnsupported on configuration load failure, got %v", err)
+	}
+
+	// Model unavailability, generic startup errors, and auth errors must NOT be misclassified
+	// as ErrToolIsolationUnsupported so lightweight-model fallback and auth detection work properly.
+	for _, errMsg := range []string{
+		"model gpt-5-mini is unavailable",
+		"transient upstream 503 error",
+		"401 Unauthorized: invalid API key",
+	} {
+		_, err := ad.Start(t.Context(), harness.StartOptions{
+			CWD:          t.TempDir(),
+			Model:        "gpt-5-mini",
+			DisableTools: true,
+			ExtraEnv:     []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_FAIL_START=" + errMsg},
+		})
+		if err == nil {
+			t.Fatalf("expected Start error for %q", errMsg)
+		}
+		if errors.Is(err, harness.ErrToolIsolationUnsupported) {
+			t.Fatalf("error %q must not map to ErrToolIsolationUnsupported, got %v", errMsg, err)
+		}
+	}
+
+	// Verify handleRequest auto-declines all tool/approval requests when disableTools=true
+	// without emitting EventApprovalRequested.
+	var out strings.Builder
+	rpc, _ := harness.NewStdioRPC(&writeCloserBuf{Builder: &out}, strings.NewReader(""))
+	s := &session{
+		rpc:              rpc,
+		threadID:         "th-1",
+		disableTools:     true,
+		permissionMode:   protocol.PermReadOnly,
+		events:           make(chan harness.Event, 4),
+		pendingApprovals: make(map[string]pendingApproval),
+	}
+	s.handleRequest(json.RawMessage("1"), "item/commandExecution/requestApproval", json.RawMessage(`{"command":"cat /etc/passwd"}`))
+	s.handleRequest(json.RawMessage("2"), "item/fileChange/requestApproval", json.RawMessage(`{"changes":[{"path":"README.md"}]}`))
+	s.handleRequest(json.RawMessage("3"), "item/tool/call", json.RawMessage(`{"tool":"shoal_sessions_read"}`))
+	if len(s.events) != 0 {
+		t.Fatalf("disableTools session must not emit approval/tool events, got %d", len(s.events))
+	}
+	wire := out.String()
+	if !strings.Contains(wire, `"decision":"decline"`) || !strings.Contains(wire, `"tools are disabled for this session"`) {
+		t.Fatalf("expected auto-decline wire responses, got %s", wire)
+	}
+
+	// Verify normal session still registers dynamicTools and emits approval requests.
+	normLog := t.TempDir() + "/normal.json"
+	normSess, err := ad.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermAsk,
+		SessionTools:   &harness.SessionTools{},
+		ExtraEnv:       []string{"GO_WANT_FAKE_CODEX=1", "FAKE_CODEX_START_LOG=" + normLog},
+	})
+	if err != nil {
+		t.Fatalf("codex Start(normal): %v", err)
+	}
+	defer normSess.Close()
+	normRaw, _ := os.ReadFile(normLog)
+	var normParams map[string]any
+	_ = json.Unmarshal(normRaw, &normParams)
+	if _, hasDyn := normParams["dynamicTools"]; !hasDyn {
+		t.Fatalf("normal session lost dynamicTools: %s", normRaw)
+	}
+	if _, hasCfg := normParams["config"]; hasCfg {
+		t.Fatalf("normal session should not inject tool-disable config: %s", normRaw)
+	}
+}
+
+// TestCodexRealAppServerDisableToolsZeroModelTools exercises the real installed
+// `codex app-server --stdio` binary against a loopback-only mock Responses endpoint
+// to prove that DisableTools=true sends zero tools (tools=[] or omitted) to the model
+// even when user config defines MCP servers, while normal sessions remain unaffected.
+func TestCodexRealAppServerDisableToolsZeroModelTools(t *testing.T) {
+	bin, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("codex binary not installed")
+	}
+
+	type capturedReq struct {
+		Model string            `json:"model"`
+		Tools []json.RawMessage `json:"tools"`
+	}
+	var (
+		mu       sync.Mutex
+		captured []capturedReq
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req capturedReq
+		_ = json.Unmarshal(body, &req)
+		mu.Lock()
+		captured = append(captured, req)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		events := []string{
+			`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`,
+			`{"type":"response.output_text.delta","delta":"Isolated Title"}`,
+			`{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Isolated Title"}]}]}}`,
+		}
+		for _, ev := range events {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", ev)
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgContent := fmt.Sprintf(`model = "gpt-5.4"
+model_provider = "localmock"
+
+[model_providers.localmock]
+name = "LocalMock"
+base_url = "%s/v1"
+wire_api = "responses"
+env_key = "OPENAI_API_KEY"
+
+[mcp_servers.dummy]
+command = "/usr/bin/false"
+`, srv.URL)
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ad := &Adapter{cfg: Config{Binary: bin}}
+	env := []string{
+		"HOME=" + home,
+		"CODEX_HOME=" + codexHome,
+		"OPENAI_API_KEY=sk-local-test-only",
+	}
+
+	runTurn := func(disableTools bool, model string) capturedReq {
+		t.Helper()
+		mu.Lock()
+		before := len(captured)
+		mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		sess, err := ad.Start(ctx, harness.StartOptions{
+			CWD:            t.TempDir(),
+			Model:          model,
+			PermissionMode: protocol.PermReadOnly,
+			DisableTools:   disableTools,
+			ExtraEnv:       env,
+		})
+		if err != nil {
+			t.Fatalf("codex Start(disableTools=%v, model=%q): %v", disableTools, model, err)
+		}
+		defer sess.Close()
+		if err := sess.Prompt(ctx, harness.PromptInput{TurnID: "t1", Text: "Summarize this chat."}); err != nil {
+			t.Fatalf("codex Prompt: %v", err)
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for codex turn (disableTools=%v)", disableTools)
+			case ev, ok := <-sess.Events():
+				if !ok {
+					t.Fatalf("events closed before completion (disableTools=%v)", disableTools)
+				}
+				if ev.Kind == harness.EventTurnCompleted {
+					goto done
+				}
+				if ev.Kind == harness.EventTurnFailed {
+					t.Fatalf("turn failed (disableTools=%v): %s", disableTools, ev.Error)
+				}
+			}
+		}
+	done:
+		mu.Lock()
+		defer mu.Unlock()
+		if len(captured) <= before {
+			t.Fatalf("expected mock /v1/responses request (disableTools=%v)", disableTools)
+		}
+		return captured[len(captured)-1]
+	}
+
+	// Both lightweight and fallback models with DisableTools=true must send zero tools to /v1/responses.
+	for _, mdl := range []string{"gpt-5-mini", "gpt-5.4"} {
+		req := runTurn(true, mdl)
+		if req.Model != mdl {
+			t.Fatalf("expected model %q on /v1/responses, got %q", mdl, req.Model)
+		}
+		if len(req.Tools) != 0 {
+			t.Fatalf("expected zero model tools for DisableTools=true (model=%q), got %d tools: %s", mdl, len(req.Tools), req.Tools)
+		}
+	}
+
+	// Normal session (DisableTools=false) continues to expose normal Codex tools.
+	normReq := runTurn(false, "gpt-5.4")
+	if len(normReq.Tools) == 0 {
+		t.Fatal("expected normal Codex session (DisableTools=false) to retain tools")
 	}
 }

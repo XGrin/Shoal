@@ -268,6 +268,9 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		}
 		sc.session.ReasoningEffort = ps.ReasoningEffort
 		sc.session.Branch = ps.Branch
+		if ps.HasMessages {
+			sc.session.HasMessages = true
+		}
 		sc.session.Usage = ps.Usage.Clone()
 		sc.session.Compacting = ps.Compacting
 		sc.session.ModelRetry = mergeModelRetry(sc.session.ModelRetry, ps.ModelRetry)
@@ -481,6 +484,7 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 			sc.session.ActiveTurnID = p.Turn.ID
 		}
 		sc.session.State = SessionRunning
+		sc.session.HasMessages = true
 		sc.session.ErrorMessage = ""
 		sc.clearFailure()
 		sCopy := sc.session
@@ -562,9 +566,12 @@ func (c *EngineClient) applyProtocolEvent(hostID string, rpc *rpcclient.Client, 
 		out = append(out, Event{Kind: EventSessionUpdated, HostID: hostID, SessionID: ev.SessionID, Seq: ev.Seq, Session: &sCopy})
 
 	case protocol.EventMessageCreated:
-		if _, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, false, func(existing *Item, next Item) {
+		if ci, itemEv, ok := sc.applyProtocolItem(hostID, ev, hc.host, ws, false, func(existing *Item, next Item) {
 			*existing = next
 		}); ok {
+			if ci.Kind == ItemUserMessage || ci.Kind == ItemAssistantMessage {
+				sc.session.HasMessages = true
+			}
 			out = append(out, itemEv)
 		}
 

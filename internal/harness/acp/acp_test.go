@@ -59,7 +59,36 @@ func TestHelperFakeACP(t *testing.T) {
 				},
 			})
 		case "session/new":
-			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"sessionId": "acp-s1"}})
+			if f := os.Getenv("FAKE_ACP_NEW_LOG"); f != "" {
+				b, _ := json.Marshal(params)
+				_ = os.WriteFile(f, b, 0o600)
+			}
+			res := map[string]any{"sessionId": "acp-s1"}
+			if rep := os.Getenv("FAKE_ACP_NEW_REPORT_MODEL"); rep != "" {
+				res["configOptions"] = []map[string]any{
+					{"id": "model", "type": "select", "currentValue": rep},
+				}
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": res})
+		case "session/set_config_option":
+			if f := os.Getenv("FAKE_ACP_MODEL_LOG"); f != "" {
+				b, _ := json.Marshal(params)
+				_ = os.WriteFile(f, b, 0o600)
+			}
+			val, _ := params["value"].(string)
+			if rej := os.Getenv("FAKE_ACP_REJECT_MODEL"); rej != "" && rej == val {
+				write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32602, "message": "model not available: " + val}})
+				continue
+			}
+			current := val
+			if forced := os.Getenv("FAKE_ACP_FORCE_MODEL"); forced != "" {
+				current = forced
+			}
+			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{
+				"configOptions": []map[string]any{
+					{"id": "model", "type": "select", "currentValue": current},
+				},
+			}})
 		case "session/load":
 			write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 		case "session/cancel":
@@ -484,5 +513,204 @@ func TestACPApprovalSessionBoundary(t *testing.T) {
 				t.Fatal(out.String())
 			}
 		})
+	}
+}
+
+func TestACPDisableToolsIsolationAndUnsupportedProvider(t *testing.T) {
+	// 1. Generic non-Claude ACP provider cannot guarantee tool-free isolation -> fail closed.
+	generic := &Adapter{cfg: Config{
+		Provider: protocol.ProviderACP,
+		Binary:   os.Args[0],
+		Args:     []string{"-test.run=TestHelperFakeACP"},
+	}}
+	if _, err := generic.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermReadOnly,
+		DisableTools:   true,
+		ExtraEnv:       []string{"GO_WANT_FAKE_ACP=1"},
+	}); !errors.Is(err, harness.ErrToolIsolationUnsupported) {
+		t.Fatalf("expected ErrToolIsolationUnsupported for generic ACP provider, got %v", err)
+	}
+
+	// 2. Claude ACP sends explicit tool-disabling session/new _meta options and auto-denies permissions.
+	claude := &Adapter{cfg: Config{
+		Provider: protocol.ProviderClaude,
+		Binary:   os.Args[0],
+		Args:     []string{"-test.run=TestHelperFakeACP"},
+	}}
+	newLog := t.TempDir() + "/acp-new.json"
+	ps, err := claude.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		Model:          "claude-3-5-haiku-latest",
+		PermissionMode: protocol.PermReadOnly,
+		DisableTools:   true,
+		ExtraEnv:       []string{"GO_WANT_FAKE_ACP=1", "FAKE_ACP_NEW_LOG=" + newLog},
+	})
+	if err != nil {
+		t.Fatalf("claude ACP Start(DisableTools): %v", err)
+	}
+	defer ps.Close()
+
+	raw, err := os.ReadFile(newLog)
+	if err != nil {
+		t.Fatalf("read session/new log: %v", err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatalf("unmarshal session/new params: %v", err)
+	}
+	meta, _ := params["_meta"].(map[string]any)
+	if meta == nil || meta["disableBuiltInTools"] != true {
+		t.Fatalf("expected _meta.disableBuiltInTools=true, got %s", raw)
+	}
+	cc, _ := meta["claudeCode"].(map[string]any)
+	ccOpts, _ := cc["options"].(map[string]any)
+	toolsArr, ok := ccOpts["tools"].([]any)
+	if !ok || len(toolsArr) != 0 {
+		t.Fatalf("expected empty claudeCode.options.tools, got %v", ccOpts["tools"])
+	}
+	sourcesArr, ok := ccOpts["settingSources"].([]any)
+	if !ok || len(sourcesArr) != 0 {
+		t.Fatalf("expected empty claudeCode.options.settingSources, got %v", ccOpts["settingSources"])
+	}
+	if ccOpts["strictMcpConfig"] != true || ccOpts["persistSession"] != false || ccOpts["allowDangerouslySkipPermissions"] != false {
+		t.Fatalf("unexpected claudeCode.options isolation flags: %+v", ccOpts)
+	}
+
+	// Verify disableTools session immediately rejects a workspace read permission request.
+	var out permissionWriter
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	rpc, _ := harness.NewStdioRPC(&out, reader)
+	s := &session{
+		provider:         protocol.ProviderClaude,
+		disableTools:     true,
+		rpc:              rpc,
+		events:           make(chan harness.Event, 2),
+		pendingApprovals: make(map[string]pendingPerm),
+	}
+	reqRaw, _ := json.Marshal(map[string]any{
+		"toolCall": map[string]string{"title": "Read private.env", "kind": "read"},
+		"options":  []permOption{{OptionID: "allow", Kind: "allow_once"}, {OptionID: "deny", Kind: "reject_once"}},
+	})
+	s.handleServerRequest(json.RawMessage("1"), "session/request_permission", reqRaw)
+	if len(s.events) != 0 {
+		t.Fatalf("disableTools ACP session should not emit approval events, got %d", len(s.events))
+	}
+	if !strings.Contains(out.String(), `"optionId":"deny"`) {
+		t.Fatalf("expected immediate reject_once response, got %s", out.String())
+	}
+
+	// 3. Normal Claude ACP session does not inject _meta tool-disabling overrides and keeps PermAsk boundary.
+	normLog := t.TempDir() + "/acp-norm.json"
+	normSess, err := claude.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermAsk,
+		ExtraEnv:       []string{"GO_WANT_FAKE_ACP=1", "FAKE_ACP_NEW_LOG=" + normLog},
+	})
+	if err != nil {
+		t.Fatalf("claude ACP Start(normal): %v", err)
+	}
+	defer normSess.Close()
+	normRaw, _ := os.ReadFile(normLog)
+	var normParams map[string]any
+	_ = json.Unmarshal(normRaw, &normParams)
+	if _, hasMeta := normParams["_meta"]; hasMeta {
+		t.Fatalf("normal ACP session should not set disable-tools _meta: %s", normRaw)
+	}
+	if _, err := claude.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		PermissionMode: protocol.PermReadOnly,
+		ExtraEnv:       []string{"GO_WANT_FAKE_ACP=1"},
+	}); err == nil {
+		t.Fatal("normal ACP session should still reject unsupported PermReadOnly")
+	}
+}
+
+func TestACPModelSelectionAdoptedAndRejected(t *testing.T) {
+	claude := &Adapter{cfg: Config{
+		Provider: protocol.ProviderClaude,
+		Binary:   os.Args[0],
+		Args:     []string{"-test.run=TestHelperFakeACP"},
+	}}
+
+	// 1. Non-default model (claude-opus-4-6) is passed via _meta.claudeCode.options.model
+	// and explicitly confirmed via session/set_config_option when session/new does not confirm it.
+	newLog := t.TempDir() + "/new.json"
+	modelLog := t.TempDir() + "/model.json"
+	ps, err := claude.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		Model:          "claude-opus-4-6",
+		PermissionMode: protocol.PermReadOnly,
+		DisableTools:   true,
+		ExtraEnv: []string{
+			"GO_WANT_FAKE_ACP=1",
+			"FAKE_ACP_NEW_LOG=" + newLog,
+			"FAKE_ACP_MODEL_LOG=" + modelLog,
+			"FAKE_ACP_NEW_REPORT_MODEL=claude-sonnet-4-6",
+		},
+	})
+	if err != nil {
+		t.Fatalf("claude Start with non-default model: %v", err)
+	}
+	defer ps.Close()
+
+	newRaw, err := os.ReadFile(newLog)
+	if err != nil {
+		t.Fatalf("read session/new log: %v", err)
+	}
+	var newParams map[string]any
+	_ = json.Unmarshal(newRaw, &newParams)
+	meta, _ := newParams["_meta"].(map[string]any)
+	cc, _ := meta["claudeCode"].(map[string]any)
+	ccOpts, _ := cc["options"].(map[string]any)
+	if ccOpts["model"] != "claude-opus-4-6" {
+		t.Fatalf("expected _meta.claudeCode.options.model=claude-opus-4-6, got %s", newRaw)
+	}
+
+	modelRaw, err := os.ReadFile(modelLog)
+	if err != nil {
+		t.Fatalf("expected session/set_config_option call: %v", err)
+	}
+	var setParams map[string]any
+	_ = json.Unmarshal(modelRaw, &setParams)
+	if setParams["configId"] != "model" || setParams["value"] != "claude-opus-4-6" {
+		t.Fatalf("unexpected session/set_config_option params: %s", modelRaw)
+	}
+
+	// 2. When ACP rejects the requested model, Start must fail explicitly instead of falling back silently.
+	if _, err := claude.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		Model:          "claude-opus-4-6",
+		PermissionMode: protocol.PermReadOnly,
+		DisableTools:   true,
+		ExtraEnv: []string{
+			"GO_WANT_FAKE_ACP=1",
+			"FAKE_ACP_REJECT_MODEL=claude-opus-4-6",
+		},
+	}); err == nil {
+		t.Fatal("expected Start to fail when ACP rejects requested model")
+	}
+
+	// 3. When ACP silently ignores the switch and keeps default Sonnet, Start must detect and fail.
+	if _, err := claude.Start(t.Context(), harness.StartOptions{
+		CWD:            t.TempDir(),
+		Model:          "claude-opus-4-6",
+		PermissionMode: protocol.PermReadOnly,
+		DisableTools:   true,
+		ExtraEnv: []string{
+			"GO_WANT_FAKE_ACP=1",
+			"FAKE_ACP_FORCE_MODEL=claude-sonnet-4-6",
+		},
+	}); err == nil {
+		t.Fatal("expected Start to fail when ACP silently retains a different model")
+	}
+
+	// 4. Model matching helper distinguishes aliases from mismatched families/versions.
+	if !acpModelMatches("claude-opus-4-6", "opus") || !acpModelMatches("claude-opus-4-6", "claude-opus-4-6[1m]") {
+		t.Fatal("expected opus family/context alias to match")
+	}
+	if acpModelMatches("claude-opus-4-6", "claude-sonnet-4-6") || acpModelMatches("claude-opus-4-6", "default") || acpModelMatches("claude-opus-4-6", "claude-opus-4-5") {
+		t.Fatal("mismatched model family, default, or version must not match")
 	}
 }

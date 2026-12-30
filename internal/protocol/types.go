@@ -48,6 +48,7 @@ const (
 	MethodSessionCreate             = "session.create"
 	MethodSessionDelegate           = "session.delegate"
 	MethodSessionUpdate             = "session.update"
+	MethodSessionRegenerateTitle    = "session.regenerate_title"
 	MethodSessionDelete             = "session.delete"
 	MethodTurnStart                 = "turn.start"
 	MethodTurnSteer                 = "turn.steer"
@@ -93,6 +94,14 @@ const (
 	// ErrCodeRequestSuperseded: the request was canceled on the server because a
 	// newer request of the same kind on the connection superseded it.
 	ErrCodeRequestSuperseded = -32017
+	// ErrCodeProviderAuth: the selected provider is not signed in or its login expired.
+	ErrCodeProviderAuth = -32018
+	// ErrCodeEmptyConversation: the session has no messages available to summarize.
+	ErrCodeEmptyConversation = -32019
+	// ErrCodeTitleRegenerateFailed: the isolated AI turn could not produce a valid title.
+	ErrCodeTitleRegenerateFailed = -32020
+	// ErrCodeTimeout: the engine operation timed out before completing.
+	ErrCodeTimeout = -32021
 )
 
 // RPCMessage is a JSON-RPC 2.0 envelope (request, response, or notification).
@@ -402,6 +411,12 @@ type HelloResult struct {
 // deleted session's worktrees by its cleanup settings alone.
 const FeatureSessionDeleteWorktree = "session.delete_worktree"
 
+// FeatureSessionRegenerateTitle: session.regenerate_title summarizes the
+// conversation in a read-only, tool-free isolated turn (preferring a
+// lightweight model and falling back to the session's own model) and updates
+// the session title without overwriting concurrent manual renames.
+const FeatureSessionRegenerateTitle = "session.regenerate_title"
+
 // FeatureTurnSteer: turn.steer injects follow-up user input into an active turn
 // without cancelling in-flight provider work, returning prompt_required if the
 // turn ended before injection.
@@ -673,6 +688,7 @@ type Session struct {
 	Compacting          bool              `json:"compacting,omitempty"`
 	ModelRetry          *ModelRetryStatus `json:"model_retry,omitempty"`
 	WorktreeSetup       *WorktreeSetup    `json:"worktree_setup,omitempty"`
+	HasMessages         bool              `json:"has_messages,omitempty"`
 	LastSeq             int64             `json:"last_seq"`
 	CreatedAt           time.Time         `json:"created_at"`
 	UpdatedAt           time.Time         `json:"updated_at"`
@@ -1117,4 +1133,21 @@ type WorktreeCleanupResult struct {
 	Removed       int `json:"removed"`
 	SkippedDirty  int `json:"skipped_dirty,omitempty"`
 	SkippedActive int `json:"skipped_active,omitempty"`
+}
+
+// SessionRegenerateTitleParams asks the Engine to regenerate a session's title
+// from its existing conversation messages using an isolated read-only turn.
+type SessionRegenerateTitleParams struct {
+	SessionID string `json:"session_id"`
+}
+
+// SessionRegenerateTitleResult reports the outcome of session.regenerate_title.
+// Updated is false when a concurrent manual rename or deletion occurred while
+// generation was in flight so the user's change is preserved without error.
+type SessionRegenerateTitleResult struct {
+	Session      Session `json:"session"`
+	Title        string  `json:"title"`
+	Updated      bool    `json:"updated"`
+	UsedFallback bool    `json:"used_fallback,omitempty"`
+	Model        string  `json:"model,omitempty"`
 }

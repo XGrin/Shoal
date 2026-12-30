@@ -162,6 +162,8 @@ type App struct {
 	creatingRevision          *myui.Signal[int]
 	forkingSessions           map[client.SessionKey]struct{}
 	forkingSignal             *myui.Signal[map[client.SessionKey]struct{}]
+	regeneratingTitleSessions map[client.SessionKey]struct{}
+	regeneratingTitleSignal   *myui.Signal[map[client.SessionKey]struct{}]
 	resolvingApprovals        map[pendingApprovalKey]bool
 	approvalRevision          *myui.Signal[int]
 	activeKey                 *myui.Signal[client.SessionKey]
@@ -419,6 +421,8 @@ func newConversationState(c client.Client, opts Options) *App {
 		creatingRevision:          myui.NewSignal(0),
 		forkingSessions:           make(map[client.SessionKey]struct{}),
 		forkingSignal:             myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
+		regeneratingTitleSessions: make(map[client.SessionKey]struct{}),
+		regeneratingTitleSignal:   myui.NewSignalFunc(map[client.SessionKey]struct{}{}, nil),
 		resolvingApprovals:        make(map[pendingApprovalKey]bool),
 		approvalRevision:          myui.NewSignal(0),
 		activeKey:                 myui.NewSignal(client.SessionKey{}),
@@ -698,6 +702,7 @@ func sessionEqual(a, b client.Session) bool {
 		a.ReasoningEffort == b.ReasoningEffort &&
 		a.State == b.State &&
 		a.ActiveTurnID == b.ActiveTurnID &&
+		a.HasMessages == b.HasMessages &&
 		a.Compacting == b.Compacting &&
 		modelRetryEqual(a.ModelRetry, b.ModelRetry) &&
 		a.ElapsedLabel == b.ElapsedLabel &&

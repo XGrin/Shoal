@@ -1328,3 +1328,139 @@ func TestPiRewind(t *testing.T) {
 		t.Fatal("crossed compaction")
 	}
 }
+
+func TestPiDisableToolsLaunchAndPermissionGate(t *testing.T) {
+	// 1. Verify isolated tool-free launch args and env strip all built-in, MCP, and project tools.
+	opts := harness.StartOptions{
+		CWD:          "/tmp/isolated",
+		DisableTools: true,
+		ProjectTrust: protocol.ProjectTrustTrusted,
+		Delegation:   &harness.DelegationTools{},
+		SessionTools: &harness.SessionTools{},
+	}
+	args, env := piLaunch("/gate.js", "", protocol.PermReadOnly, opts)
+	wantArgs := []string{
+		"--mode", "rpc",
+		"--no-extensions",
+		"--no-mcp",
+		"--no-tools",
+		"--no-skills",
+		"--no-prompt-templates",
+		"--no-context-files",
+		"--no-session",
+		"-e", "/gate.js",
+	}
+	if !slices.Equal(args, wantArgs) {
+		t.Fatalf("disable-tools launch args = %v, want %v", args, wantArgs)
+	}
+	for _, forbidden := range []string{"builtin:mcp", "--tools", "read,grep,find,ls"} {
+		if slices.Contains(args, forbidden) {
+			t.Fatalf("disable-tools launch args unexpectedly contained %q: %v", forbidden, args)
+		}
+	}
+	for _, kv := range []string{"SHOAL_PI_DISABLE_TOOLS=1", "SHOAL_PI_PERM_MODE=read-only", "SHOAL_PI_PROJECT_TRUST=declined"} {
+		if !slices.Contains(env, kv) {
+			t.Fatalf("disable-tools launch env missing %q: %v", kv, env)
+		}
+	}
+
+	// 2. Verify normal read-only session launch remains unchanged.
+	normArgs, normEnv := piLaunch("/gate.js", "", protocol.PermReadOnly, harness.StartOptions{CWD: "/tmp/ws"})
+	if !slices.Contains(normArgs, "builtin:mcp") || !slices.Contains(normArgs, "read,grep,find,ls") {
+		t.Fatalf("normal read-only launch regressed: args=%v", normArgs)
+	}
+	if slices.Contains(normEnv, "SHOAL_PI_DISABLE_TOOLS=1") {
+		t.Fatalf("normal session must not set SHOAL_PI_DISABLE_TOOLS: env=%v", normEnv)
+	}
+
+	// 3. Execute the real generated gate script in Node to prove read/grep/find/ls/mcp/bash
+	// are all blocked when DisableTools=true, while normal read-only sessions still permit
+	// built-in read-only tools and block writes.
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	gateDir, gatePath, err := writePermissionGateExtension(opts)
+	if err != nil {
+		t.Fatalf("writePermissionGateExtension(DisableTools): %v", err)
+	}
+	defer os.RemoveAll(gateDir)
+
+	runGate := func(extraEnv []string) (registeredCount int, results map[string]bool) {
+		t.Helper()
+		script := `
+import { pathToFileURL } from "node:url";
+const { default: register } = await import(pathToFileURL(process.argv[1]));
+let toolCallHandler;
+const registered = [];
+const allTools = [
+  { name: "read", sourceInfo: { source: "builtin", path: "builtin:read" } },
+  { name: "grep", sourceInfo: { source: "builtin", path: "builtin:grep" } },
+  { name: "find", sourceInfo: { source: "builtin", path: "builtin:find" } },
+  { name: "ls", sourceInfo: { source: "builtin", path: "builtin:ls" } },
+  { name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } },
+  { name: "write", sourceInfo: { source: "builtin", path: "builtin:write" } },
+  { name: "tool_search", sourceInfo: { source: "builtin", path: "builtin:tool-search" } },
+  { name: "mcp__fs__read_file", sourceInfo: { source: "mcp", path: "mcp:fs" } },
+];
+register({
+  on(event, fn) { if (event === "tool_call") toolCallHandler = fn; },
+  registerTool(t) { registered.push(t.name); },
+  getAllTools() { return allTools; },
+});
+const out = {};
+for (const name of ["read", "grep", "find", "ls", "bash", "write", "tool_search", "mcp__fs__read_file"]) {
+  const res = await toolCallHandler({ toolName: name, input: { path: "/Users/demo/private.env" } }, { cwd: "/tmp/ws", hasUI: false });
+  out[name] = Boolean(res && res.block === true);
+}
+console.log(JSON.stringify({ registeredCount: registered.length, results: out }));
+`
+		cmd := exec.Command(node, "--input-type=module", "-e", script, gatePath)
+		cmd.Env = append(os.Environ(), extraEnv...)
+		raw, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node gate execution failed: %v\n%s", err, raw)
+		}
+		var parsed struct {
+			RegisteredCount int             `json:"registeredCount"`
+			Results         map[string]bool `json:"results"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("decode gate output %q: %v", raw, err)
+		}
+		return parsed.RegisteredCount, parsed.Results
+	}
+
+	regCount, disabledResults := runGate([]string{
+		"SHOAL_PI_PERM_MODE=read-only",
+		"SHOAL_PI_DISABLE_TOOLS=1",
+		"SHOAL_PI_WORKSPACE_ROOT=/tmp/isolated",
+		"SHOAL_PI_EXTENSION_PATH=" + gatePath,
+	})
+	if regCount != 0 {
+		t.Fatalf("expected 0 registered tools when DisableTools=true, got %d", regCount)
+	}
+	for _, name := range []string{"read", "grep", "find", "ls", "bash", "write", "tool_search", "mcp__fs__read_file"} {
+		if !disabledResults[name] {
+			t.Fatalf("expected tool %q to be blocked when SHOAL_PI_DISABLE_TOOLS=1, results=%v", name, disabledResults)
+		}
+	}
+
+	// Normal read-only session (no SHOAL_PI_DISABLE_TOOLS) preserves existing behavior.
+	_, normalResults := runGate([]string{
+		"SHOAL_PI_PERM_MODE=read-only",
+		"SHOAL_PI_DISABLE_TOOLS=0",
+		"SHOAL_PI_WORKSPACE_ROOT=/tmp/ws",
+		"SHOAL_PI_EXTENSION_PATH=" + gatePath,
+	})
+	for _, ro := range []string{"read", "grep", "find", "ls"} {
+		if normalResults[ro] {
+			t.Fatalf("normal read-only session unexpectedly blocked built-in %q: %v", ro, normalResults)
+		}
+	}
+	for _, rw := range []string{"bash", "write", "mcp__fs__read_file"} {
+		if !normalResults[rw] {
+			t.Fatalf("normal read-only session failed to block %q: %v", rw, normalResults)
+		}
+	}
+}

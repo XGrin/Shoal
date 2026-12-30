@@ -290,10 +290,16 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 		delegation:       opts.Delegation,
 		sessionTools:     opts.SessionTools,
 		permissionMode:   opts.PermissionMode,
+		disableTools:     opts.DisableTools,
 		activeModel:      strings.TrimSpace(opts.Model),
 		resumed:          resumeThreadID != "",
 		ctx:              sessCtx,
 		cancel:           sessCancel,
+	}
+	if opts.DisableTools {
+		s.delegation = nil
+		s.sessionTools = nil
+		s.permissionMode = protocol.PermReadOnly
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -306,10 +312,11 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 			"version": "0.1.0",
 		},
 	}
-	if opts.Delegation != nil || opts.SessionTools != nil {
+	if !opts.DisableTools && (opts.Delegation != nil || opts.SessionTools != nil) {
 		initParams["capabilities"] = map[string]any{"experimentalApi": true}
 	}
-	if _, err := rpc.Request(initCtx, "initialize", initParams); err != nil {
+	initRaw, err := rpc.Request(initCtx, "initialize", initParams)
+	if err != nil {
 		_ = s.Close()
 		return nil, s.wrapErr("codex initialize", err)
 	}
@@ -319,9 +326,28 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 	}
 
 	startParams := map[string]any{
-		"approvalPolicy":    approvalPolicyFor(opts.PermissionMode),
-		"approvalsReviewer": approvalsReviewerFor(opts.PermissionMode),
-		"sandbox":           sandboxFor(opts.PermissionMode),
+		"approvalPolicy":    approvalPolicyFor(s.permissionMode),
+		"approvalsReviewer": approvalsReviewerFor(s.permissionMode),
+		"sandbox":           sandboxFor(s.permissionMode),
+	}
+	if opts.DisableTools {
+		if err := checkCodexDisableToolsSupport(initRaw); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		mcpDisable, err := readCodexMCPServersToDisable(initCtx, rpc)
+		if err != nil {
+			_ = s.Close()
+			if protocol.IsAuthFailureError(err.Error()) || ctx.Err() != nil {
+				return nil, s.wrapErr("codex config/read", err)
+			}
+			if isCodexIsolationConfigError(err) || strings.Contains(strings.ToLower(err.Error()), "-32601") || strings.Contains(strings.ToLower(err.Error()), "method not found") {
+				return nil, fmt.Errorf("%w: %v", harness.ErrToolIsolationUnsupported, err)
+			}
+			return nil, s.wrapErr("codex config/read", err)
+		}
+		startParams["ephemeral"] = true
+		startParams["config"] = codexDisabledToolsConfig(mcpDisable)
 	}
 	if opts.CWD != "" {
 		startParams["cwd"] = opts.CWD
@@ -345,12 +371,17 @@ func (a *Adapter) spawn(ctx context.Context, opts harness.StartOptions, resumeTh
 			return nil, s.wrapErr("codex thread/resume", err)
 		}
 	} else {
-		if dynTools := opts.Tools(); len(dynTools) > 0 {
-			startParams["dynamicTools"] = dynTools
+		if !opts.DisableTools {
+			if dynTools := opts.Tools(); len(dynTools) > 0 {
+				startParams["dynamicTools"] = dynTools
+			}
 		}
 		threadRaw, err = rpc.Request(initCtx, "thread/start", startParams)
 		if err != nil {
 			_ = s.Close()
+			if opts.DisableTools && !protocol.IsAuthFailureError(err.Error()) && ctx.Err() == nil && isCodexIsolationConfigError(err) {
+				return nil, fmt.Errorf("%w: %v", harness.ErrToolIsolationUnsupported, err)
+			}
 			return nil, s.wrapErr("codex thread/start", err)
 		}
 	}
@@ -443,6 +474,7 @@ type session struct {
 	delegation     *harness.DelegationTools
 	sessionTools   *harness.SessionTools
 	permissionMode protocol.PermissionMode
+	disableTools   bool
 	ctx            context.Context
 	cancel         context.CancelFunc
 	delegationWG   sync.WaitGroup
@@ -1205,6 +1237,10 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 
 	switch method {
 	case "item/tool/requestUserInput":
+		if s.disableTools {
+			_ = s.rpc.Respond(id, map[string]any{"answers": map[string]any{}})
+			return
+		}
 		if tid := strField(params, "threadId", "thread_id"); tid != "" && s.threadID != "" && tid != s.threadID {
 			_ = s.rpc.Respond(id, map[string]any{"answers": map[string]any{}})
 			return
@@ -1219,6 +1255,10 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 		event.Question.CorrelationID = string(id)
 		s.emit(event)
 	case "item/tool/call":
+		if s.disableTools {
+			_ = s.rpc.RespondError(id, -32601, "tools are disabled for this session")
+			return
+		}
 		s.mu.Lock()
 		if !s.closed {
 			s.delegationWG.Add(1)
@@ -1229,6 +1269,15 @@ func (s *session) handleRequest(id json.RawMessage, method string, raw json.RawM
 		}
 		s.mu.Unlock()
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval":
+		if s.disableTools {
+			switch method {
+			case "item/permissions/requestApproval":
+				_ = s.rpc.Respond(id, map[string]any{"permissions": map[string]any{}, "scope": "turn"})
+			default:
+				_ = s.rpc.Respond(id, map[string]any{"decision": "decline"})
+			}
+			return
+		}
 		if s.permissionMode == protocol.PermReadOnly {
 			switch method {
 			case "item/fileChange/requestApproval":
@@ -1330,6 +1379,123 @@ func sandboxFor(mode protocol.PermissionMode) string {
 	default:
 		// PermAsk and PermReadOnly keep the workspace sandbox read-only by default.
 		return "read-only"
+	}
+}
+
+// minCodexToolIsolationVersion is the minimum Codex CLI version known to support
+// disabling all built-in model tools (including experimental_request_user_input,
+// update_plan, multi_agent, goals, and model_catalog_lookup) via thread/start config.
+const minCodexToolIsolationVersion = "0.177.0"
+
+func checkCodexDisableToolsSupport(initRaw json.RawMessage) error {
+	var resp struct {
+		UserAgent string `json:"userAgent"`
+	}
+	if json.Unmarshal(initRaw, &resp) != nil || strings.TrimSpace(resp.UserAgent) == "" {
+		return nil
+	}
+	// userAgent typically starts with "<client>/<semver> (...)" (e.g. "shoal/0.180.0 (...)").
+	first := strings.Fields(resp.UserAgent)[0]
+	if _, ver, ok := strings.Cut(first, "/"); ok {
+		if cmp, valid := protocol.CompareSemver(ver, minCodexToolIsolationVersion); valid && cmp < 0 {
+			return fmt.Errorf("%w: codex %s is older than %s", harness.ErrToolIsolationUnsupported, ver, minCodexToolIsolationVersion)
+		}
+	}
+	return nil
+}
+
+// isCodexIsolationConfigError reports whether an error from config/read or
+// thread/start indicates that this Codex runtime rejected the tool-isolation
+// configuration itself (as opposed to model unavailability, auth, or transient
+// startup errors that should remain retryable/fallback-eligible).
+func isCodexIsolationConfigError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"failed to load configuration",
+		"unknown field",
+		"unknown variant",
+		"unknown feature",
+		"unrecognized feature",
+		"invalid config",
+		"experimental_request_user_input",
+		"update_plan",
+		"mcp_servers",
+		"web_search",
+		"shell_tool",
+		"unified_exec",
+		"model_catalog_lookup",
+		"defer_goal_tools",
+		"in_app_",
+		"tools.",
+		"features.",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// readCodexMCPServersToDisable reads any configured MCP servers from the running
+// app-server so thread/start can explicitly set enabled=false for each one (Codex
+// deep-merges config.mcp_servers rather than replacing user-configured entries).
+func readCodexMCPServersToDisable(ctx context.Context, rpc *harness.StdioRPC) (map[string]any, error) {
+	raw, err := rpc.Request(ctx, "config/read", map[string]any{"includeLayers": false})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Config struct {
+			MCPServers map[string]any `json:"mcp_servers"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	out := make(map[string]any, len(resp.Config.MCPServers))
+	for name := range resp.Config.MCPServers {
+		out[name] = map[string]any{"enabled": false}
+	}
+	return out, nil
+}
+
+func codexDisabledToolsConfig(mcpDisable map[string]any) map[string]any {
+	if mcpDisable == nil {
+		mcpDisable = map[string]any{}
+	}
+	return map[string]any{
+		"web_search":  "disabled",
+		"mcp_servers": mcpDisable,
+		"tools": map[string]any{
+			"experimental_request_user_input": map[string]any{"enabled": false},
+			"update_plan":                     map[string]any{"enabled": false},
+		},
+		"features": map[string]any{
+			"apps":                    false,
+			"browser_use":             false,
+			"computer_use":            false,
+			"defer_goal_tools":        false,
+			"goals":                   false,
+			"hooks":                   false,
+			"image_generation":        false,
+			"in_app_browser":          false,
+			"in_app_chat":             false,
+			"in_app_dictation":        false,
+			"in_app_local_automation": false,
+			"in_app_updates":          false,
+			"in_app_voice":            false,
+			"model_catalog_lookup":    false,
+			"multi_agent":             false,
+			"plugins":                 false,
+			"shell_tool":              false,
+			"sleep_tool":              false,
+			"tool_suggest":            false,
+			"unified_exec":            false,
+			"view_image":              false,
+		},
 	}
 }
 

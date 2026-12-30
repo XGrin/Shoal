@@ -70,6 +70,9 @@ func (e *Engine) UpdateSession(params protocol.SessionUpdateParams) (protocol.Se
 	if err != nil {
 		return protocol.Session{}, err
 	}
+	if params.Title != nil {
+		e.bumpTitleEditGen(params.SessionID)
+	}
 	for _, ev := range events {
 		e.publish(ev)
 	}
@@ -267,6 +270,7 @@ func (e *Engine) removeSessionTree(sessionID string, expect []string) (deletedID
 			stoppedSubs = append(stoppedSubs, sub)
 		}
 		delete(e.subs, id)
+		delete(e.titleEditGen, id)
 	}
 	e.pubMu.Unlock()
 	for _, sub := range stoppedSubs {

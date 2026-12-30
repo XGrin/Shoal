@@ -38,6 +38,7 @@ import path from "node:path";
 import url from "node:url";
 
 const mode = (process.env.SHOAL_PI_PERM_MODE || "ask").trim().toLowerCase();
+const disableTools = (process.env.SHOAL_PI_DISABLE_TOOLS || "").trim() === "1";
 const rawRoot = (process.env.SHOAL_PI_WORKSPACE_ROOT || process.cwd()).trim();
 const extensionPath = (process.env.SHOAL_PI_EXTENSION_PATH || "").trim();
 const readOnlyTools = new Set(["read", "grep", "find", "ls"]);
@@ -216,6 +217,9 @@ export default function shoalPermissionGate(pi) {
 
   const rules = new Set();
   pi.on("tool_call", async (event, ctx) => {
+    if (disableTools) {
+      return { block: true, reason: "Tools are disabled for this isolated Shoal request" };
+    }
     if (mode === "full-access") {
       return;
     }
@@ -586,7 +590,13 @@ func normalizePiPermMode(mode protocol.PermissionMode) (protocol.PermissionMode,
 }
 
 func writePermissionGateExtension(opts harness.StartOptions) (dir, filePath string, err error) {
-	definitions, err := json.Marshal(opts.PiTools())
+	piTools := []harness.ToolDefinition{}
+	if !opts.DisableTools {
+		if list := opts.PiTools(); len(list) > 0 {
+			piTools = list
+		}
+	}
+	definitions, err := json.Marshal(piTools)
 	if err != nil {
 		return "", "", fmt.Errorf("encode Pi tools: %w", err)
 	}
@@ -616,16 +626,37 @@ func piReadOnlyToolsArg(opts harness.StartOptions) string {
 // the environment the gate reads. Project trust is left to Pi's own
 // resolution, which the gate answers from SHOAL_PI_PROJECT_TRUST.
 func piLaunch(gatePath, resumeSession string, permMode protocol.PermissionMode, opts harness.StartOptions) (args, env []string) {
+	wsRoot := opts.CWD
+	if wsRoot == "" {
+		wsRoot, _ = os.Getwd()
+	}
+	if opts.DisableTools {
+		args = []string{
+			"--mode", "rpc",
+			"--no-extensions",
+			"--no-mcp",
+			"--no-tools",
+			"--no-skills",
+			"--no-prompt-templates",
+			"--no-context-files",
+			"--no-session",
+			"-e", gatePath,
+		}
+		env = []string{
+			"SHOAL_PI_PERM_MODE=" + string(protocol.PermReadOnly),
+			"SHOAL_PI_DISABLE_TOOLS=1",
+			"SHOAL_PI_WORKSPACE_ROOT=" + wsRoot,
+			"SHOAL_PI_EXTENSION_PATH=" + gatePath,
+			"SHOAL_PI_PROJECT_TRUST=" + string(protocol.ProjectTrustDeclined),
+		}
+		return args, env
+	}
 	args = []string{"--mode", "rpc", "--no-extensions", "-e", "builtin:mcp", "-e", gatePath}
 	if resumeSession != "" {
 		args = append(args, "--session", resumeSession)
 	}
 	if permMode == protocol.PermReadOnly {
 		args = append(args, "--tools", piReadOnlyToolsArg(opts))
-	}
-	wsRoot := opts.CWD
-	if wsRoot == "" {
-		wsRoot, _ = os.Getwd()
 	}
 	env = []string{
 		"SHOAL_PI_PERM_MODE=" + string(permMode),
