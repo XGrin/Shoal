@@ -274,11 +274,17 @@ func TestA11yFileEditorKeyboardAndToolbarQuote(t *testing.T) {
 
 	a.openWorkspaceFile("main.go")
 	waitForUI(t, tt, 2*time.Second, "main.go toolbar ready", func() bool {
-		return tt.HasText("Quote line or selection")
+		return tt.HasText("More file actions")
 	})
 	settleFrames(tt)
 
-	// 1. Single-pointer toolbar button opens file quote popup for caret line and submits quote.
+	// 1. Single-pointer More menu item opens file quote popup for caret line and submits quote.
+	if err := tt.Click("More file actions"); err != nil {
+		t.Fatalf("click More file actions: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "quote menu item ready", func() bool {
+		return tt.HasText("Quote line or selection")
+	})
 	if err := tt.Click("Quote line or selection"); err != nil {
 		t.Fatalf("click Quote line or selection: %v", err)
 	}

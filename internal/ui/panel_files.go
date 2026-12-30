@@ -5,10 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -37,6 +35,10 @@ type openFileTab struct {
 	viewGen        *myui.Signal[uint64]
 	diskHash       string
 	preview        *editor.State
+	closeFind      func()
+	closeGoTo      func()
+	findBarGen     uint64
+	goToGen        uint64
 	loadSeq        uint64
 	saveSeq        uint64
 }
@@ -97,15 +99,20 @@ type panelFilesState struct {
 	loadedOnce      bool
 
 	// Multi-file tab state (scoped per panelSessionState).
-	tabs              *myui.Signal[[]*openFileTab]
-	selected          *myui.Signal[string]
-	overflowOpen      *myui.Signal[bool]
-	closeConfirmOpen  *myui.Signal[bool]
-	closeConfirmPath  *myui.Signal[string]
-	revertConfirmOpen *myui.Signal[bool]
-	revertConfirmPath *myui.Signal[string]
-	statSeq           uint64
-	triggerSave       func()
+	tabs               *myui.Signal[[]*openFileTab]
+	selected           *myui.Signal[string]
+	overflowOpen       *myui.Signal[bool]
+	moreSheetOpen      *myui.Signal[bool]
+	closeConfirmOpen   *myui.Signal[bool]
+	closeConfirmPath   *myui.Signal[string]
+	revertConfirmOpen  *myui.Signal[bool]
+	revertConfirmPath  *myui.Signal[string]
+	blockedCloseOpen   *myui.Signal[bool]
+	blockedCloseTabs   *myui.Signal[[]blockedFileTab]
+	blockedCloseClosed *myui.Signal[int]
+	statSeq            uint64
+	triggerSave        func()
+	editorEl           myui.Element
 
 	// Active-tab mirrors synced for callers and tests inspecting panelFilesState.
 	position    *myui.Signal[editor.Pos]
@@ -125,25 +132,29 @@ type fileLineHighlight struct {
 
 func newPanelFilesState() *panelFilesState {
 	return &panelFilesState{
-		pending:           myui.NewSignal(fileTarget{}),
-		position:          myui.NewSignal(editor.Pos{}),
-		curDir:            myui.NewSignal(""),
-		entries:           myui.NewSignalFunc([]protocol.Change(nil), nil),
-		selected:          myui.NewSignal(""),
-		fileContent:       myui.NewSignal(""),
-		loadingDir:        myui.NewSignal(false),
-		loadingFile:       myui.NewSignal(false),
-		listHidden:        myui.NewSignal(false),
-		listScroll:        myui.NewScrollState(),
-		wrap:              myui.NewSignal(false),
-		dirErr:            myui.NewSignal(""),
-		fileErr:           myui.NewSignal(""),
-		tabs:              myui.NewSignalFunc([]*openFileTab(nil), nil),
-		overflowOpen:      myui.NewSignal(false),
-		closeConfirmOpen:  myui.NewSignal(false),
-		closeConfirmPath:  myui.NewSignal(""),
-		revertConfirmOpen: myui.NewSignal(false),
-		revertConfirmPath: myui.NewSignal(""),
+		pending:            myui.NewSignal(fileTarget{}),
+		position:           myui.NewSignal(editor.Pos{}),
+		curDir:             myui.NewSignal(""),
+		entries:            myui.NewSignalFunc([]protocol.Change(nil), nil),
+		selected:           myui.NewSignal(""),
+		fileContent:        myui.NewSignal(""),
+		loadingDir:         myui.NewSignal(false),
+		loadingFile:        myui.NewSignal(false),
+		listHidden:         myui.NewSignal(false),
+		listScroll:         myui.NewScrollState(),
+		wrap:               myui.NewSignal(false),
+		dirErr:             myui.NewSignal(""),
+		fileErr:            myui.NewSignal(""),
+		tabs:               myui.NewSignalFunc([]*openFileTab(nil), nil),
+		overflowOpen:       myui.NewSignal(false),
+		moreSheetOpen:      myui.NewSignal(false),
+		closeConfirmOpen:   myui.NewSignal(false),
+		closeConfirmPath:   myui.NewSignal(""),
+		revertConfirmOpen:  myui.NewSignal(false),
+		revertConfirmPath:  myui.NewSignal(""),
+		blockedCloseOpen:   myui.NewSignal(false),
+		blockedCloseTabs:   myui.NewSignalFunc([]blockedFileTab(nil), nil),
+		blockedCloseClosed: myui.NewSignal(0),
 	}
 }
 
@@ -245,6 +256,49 @@ func (fs *panelFilesState) removeTabNow(rel string) bool {
 	}
 	fs.syncActiveMirrors()
 	return true
+}
+
+func (fs *panelFilesState) removeTabsNow(closeSet map[string]bool, fallbackSelect string) int {
+	if fs == nil || len(closeSet) == 0 {
+		return 0
+	}
+	cur := fs.tabs.Peek()
+	kept := make([]*openFileTab, 0, len(cur))
+	removed := 0
+	for _, t := range cur {
+		if closeSet[t.path] {
+			removed++
+			if fs.activeHighlight.rel == t.path {
+				clearPreviewHighlight(fs)
+			}
+			if t.preview != nil && t.preview.PopupShown() {
+				t.preview.ClosePopup()
+			}
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if removed == 0 {
+		return 0
+	}
+	fs.tabs.Set(kept)
+	if closeSet[fs.selected.Peek()] {
+		nextSel := ""
+		if fallbackSelect != "" {
+			for _, t := range kept {
+				if t.path == fallbackSelect {
+					nextSel = fallbackSelect
+					break
+				}
+			}
+		}
+		if nextSel == "" && len(kept) > 0 {
+			nextSel = kept[len(kept)-1].path
+		}
+		fs.selected.Set(nextSel)
+	}
+	fs.syncActiveMirrors()
+	return removed
 }
 
 type fileTarget struct {
@@ -389,6 +443,35 @@ func (a *App) saveActiveWorkspaceFile() bool {
 	}
 	st.files.triggerSave()
 	return true
+}
+
+// handleFileEditorFindShortcut routes Cmd+F / custom shortcutFind to the active
+// file editor only when the workspace panel is open on the Files tab and the
+// editor subtree (including its built-in find/go-to-line bar) holds focus.
+func (a *App) handleFileEditorFindShortcut() bool {
+	a = a.shellApp()
+	if !a.inspectorOpen.Peek() && !a.mobileInspector.Peek() {
+		return false
+	}
+	if a.panelSessions == nil {
+		return false
+	}
+	st := a.panelSessions[a.activePanelScopePeek()]
+	if st == nil || st.files == nil {
+		return false
+	}
+	tab := st.findTabByID(st.activeTabID.Peek())
+	if tab == nil || tab.kind != tabFiles {
+		return false
+	}
+	active := st.files.activeTabPeek()
+	if active == nil || active.preview == nil || active.loading.Peek() || active.errMsg.Peek() != "" {
+		return false
+	}
+	if !st.files.editorEl.Valid() || !myui.Untrack(st.files.editorEl.FocusWithin) {
+		return false
+	}
+	return runFileEditorCommand(active, editor.Find)
 }
 
 type editorQuoteSelection struct {
@@ -673,6 +756,17 @@ func (p *workspacePanel) bindFileEditorHooks(tab *openFileTab, preview *editor.S
 				}
 				return true
 			}
+			if ev.Key == myui.KeyG && ev.Mods == myui.Ctrl && !ev.Repeat {
+				if tab.closeFind != nil {
+					tab.closeFind()
+				}
+			}
+			if (ev.Key == myui.KeyF && (ev.Mods == myui.Cmd || ev.Mods == (myui.Cmd|myui.Alt))) ||
+				(ev.Key == myui.KeyH && (ev.Mods == myui.Ctrl || ev.Mods == (myui.Cmd|myui.Shift))) {
+				if !ev.Repeat && tab.closeGoTo != nil {
+					tab.closeGoTo()
+				}
+			}
 			if ev.Key == myui.KeyL && ev.Mods == (myui.Cmd|myui.Shift) && !ev.Repeat {
 				if !p.isMobileViewportPeek() {
 					if qsel, ok := extractEditorQuoteSelection(preview, true); ok {
@@ -728,6 +822,7 @@ func (p *workspacePanel) bindFileEditorHooks(tab *openFileTab, preview *editor.S
 			p.openFileQuotePopup(preview, filePath, qsel, true)
 		})
 	}
+	p.bindFileEditorBars(tab, preview)
 }
 
 func goToCharPos(st *editor.State, pos editor.Pos) {
@@ -1157,6 +1252,23 @@ func (p *workspacePanel) filesView() {
 		fs.removeTabNow(rel)
 	}
 
+	closeBatchTabs := func(targetPath string, mode tabCloseMode) {
+		closable, blocked := partitionClosableTabs(fs.tabs.Peek(), targetPath, mode)
+		closedCount := 0
+		if len(closable) > 0 {
+			closeSet := make(map[string]bool, len(closable))
+			for _, t := range closable {
+				closeSet[t.path] = true
+			}
+			closedCount = fs.removeTabsNow(closeSet, targetPath)
+		}
+		if len(blocked) > 0 {
+			fs.blockedCloseTabs.Set(blocked)
+			fs.blockedCloseClosed.Set(closedCount)
+			fs.blockedCloseOpen.Set(true)
+		}
+	}
+
 	fs.triggerSave = func() {
 		if active := fs.activeTabPeek(); active != nil {
 			saveFileTab(active, false, nil)
@@ -1166,6 +1278,7 @@ func (p *workspacePanel) filesView() {
 		if existing.preview != nil {
 			existing := existing
 			p.bindFileEditorHooks(existing, existing.preview, func() { saveFileTab(existing, false, nil) })
+			existing.preview.Refresh()
 		}
 	}
 
@@ -1217,6 +1330,7 @@ func (p *workspacePanel) filesView() {
 	myui.OnCleanup(func() {
 		unsubTurn()
 		fs.overflowOpen.Set(false)
+		fs.moreSheetOpen.Set(false)
 		if fs.viewGen == viewGen {
 			fs.triggerSave = nil
 			clearPreviewHighlight(fs)
@@ -1230,8 +1344,8 @@ func (p *workspacePanel) filesView() {
 		}))
 	}
 
-	// Render close and revert confirmation dialogs.
-	p.renderFileDialogs(fs, saveFileTab, revertFileTab)
+	// Render close, revert, and batch-close blocked confirmation dialogs.
+	p.renderFileDialogs(fs, saveFileTab, revertFileTab, activateTab)
 
 	renderBreadcrumb := func() {
 		myui.Row().Style(
@@ -1387,7 +1501,7 @@ func (p *workspacePanel) filesView() {
 
 	renderEditorPane := func(showBack bool) {
 		myui.Column().Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-			p.renderFileTabBar(fs, showBack, activateTab, closeFileTab)
+			p.renderFileTabBar(fs, showBack, activateTab, closeFileTab, closeBatchTabs)
 			myui.DynamicOn(fs.selected.Get, func(sel string) {
 				if sel == "" {
 					panelEmptyCenter(icFile, p.tr("选择一个文件以预览", "Select a file to view"))
@@ -1400,7 +1514,7 @@ func (p *workspacePanel) filesView() {
 				}
 
 				// Action sub-toolbar
-				p.renderFileSubToolbar(fs, tab, showBack, saveFileTab, loadFileTab, checkTabsDisk)
+				p.renderFileSubToolbar(fs, tab, showBack, saveFileTab, loadFileTab, checkTabsDisk, closeBatchTabs)
 
 				// Inline disk conflict bar (independent sibling so editor never unmounts)
 				myui.Show(tab.diskConflict.Get, func() {
@@ -1448,13 +1562,15 @@ func (p *workspacePanel) filesView() {
 					fs.previewMountGen++
 					mountGen := fs.previewMountGen
 					fs.preview = preview
+					edEl := editor.View(preview).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+					fs.editorEl = edEl
 					myui.OnCleanup(func() {
 						if fs.previewMountGen == mountGen {
 							fs.preview = nil
+							fs.editorEl = myui.Element{}
 						}
 					})
 					syncPreviewHighlight(p.ctx, fs, preview, tab.path)
-					editor.View(preview).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 				})
 			})
 		})
@@ -1491,126 +1607,115 @@ func (p *workspacePanel) renderFileSubToolbar(
 	saveFileTab func(*openFileTab, bool, func()),
 	loadFileTab func(*openFileTab, editor.Pos),
 	checkTabsDisk func([]string),
+	closeBatchTabs func(string, tabCloseMode),
 ) {
 	sel := tab.path
-	refreshFile := newRefreshButton(p.tr("重新加载文件", "Reload file"), tab.loading, func() {
-		if tab.isDirtyPeek() {
-			checkTabsDisk([]string{tab.path})
-			return
-		}
-		loadFileTab(tab, tab.position.Peek())
-	})
 	saveTip := func() string {
 		keycaps := p.effectiveShortcutKeycaps(shortcutSaveFile)
 		return p.tr("保存 ("+keycaps+")", "Save ("+keycaps+")")
 	}
+	findTip := func() string {
+		keycaps := p.effectiveShortcutKeycaps(shortcutFind)
+		return p.tr("查找 ("+keycaps+")", "Find ("+keycaps+")")
+	}
 
-	myui.Row().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Height(36), s.Padding(0, 10), s.Gap(6), s.NoShrink(true),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
-	).Children(func() {
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(s.Fill), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
-			displayPath := sel
-			if narrow {
-				displayPath = shortDisplayPath(sel)
-			}
-			myui.Text(displayPath).Style(
-				s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium),
-				s.MaxLines(1), s.MinWidth(0), s.Shrink(1), s.Y(-1),
-			).Tooltip(sel)
-
-			myui.Dynamic(func() {
-				switch {
-				case tab.readOnly.Get() && !tab.loading.Get() && tab.errMsg.Get() == "":
-					badgeText := p.tr("只读 · 非 UTF-8", "Read-only · Non-UTF-8")
-					if tab.readOnlyReason.Get() == "unsupported" {
-						badgeText = p.tr("只读", "Read-only")
-					}
-					softStatusBadge(badgeText, icLock, colTextSecondary, colSurfaceSubtle)
-				case tab.saving.Get():
-					savingText := p.tr("保存中…", "Saving…")
-					announceStatus(myui.Current(), savingText)
-					liveStatus(softStatusBadge(savingText, nil, colTextSecondary, colSurfaceSubtle))
-				case tab.isDirty():
-					softStatusBadge(p.tr("未保存", "Unsaved"), nil, s.Palette.Warning, colWarnWash)
+	myui.DynamicOn(p.isMobileViewport, func(mobile bool) {
+		barH := float32(36)
+		if mobile {
+			barH = 48
+		}
+		myui.Row().Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Height(barH), s.Padding(0, 10), s.Gap(8), s.NoShrink(true),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+		).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(s.Fill), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
+				displayPath := sel
+				if narrow || mobile {
+					displayPath = shortDisplayPath(sel)
 				}
-			})
-		})
+				myui.Text(displayPath).Style(
+					s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Medium),
+					s.MaxLines(1), s.MinWidth(0), s.Shrink(1), s.Y(-1),
+				).Tooltip(sel)
 
-		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(s.Fill), s.Gap(4), s.NoShrink(true)).Children(func() {
-			// Show Revert + Save + divider ONLY when editable and unsaved (or currently saving).
-			myui.Show(func() bool {
-				return !tab.readOnly.Get() && !tab.loading.Get() && tab.errMsg.Get() == "" && (tab.isDirty() || tab.saving.Get())
-			}, func() {
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true), toolbarGroupMotion()).Children(func() {
-					iconBtn(icDiscard, p.tr("撤销改动", "Revert changes"), func() {
-						if tab.saving.Peek() {
-							return
+				myui.Dynamic(func() {
+					switch {
+					case tab.readOnly.Get() && !tab.loading.Get() && tab.errMsg.Get() == "":
+						badgeText := p.tr("只读 · 非 UTF-8", "Read-only · Non-UTF-8")
+						if tab.readOnlyReason.Get() == "unsupported" {
+							badgeText = p.tr("只读", "Read-only")
 						}
-						fs.revertConfirmPath.Set(tab.path)
-						fs.revertConfirmOpen.Set(true)
-					}).Disabled(tab.saving.Get)
+						softStatusBadge(badgeText, icLock, colTextSecondary, colSurfaceSubtle)
+					case tab.saving.Get():
+						savingText := p.tr("保存中…", "Saving…")
+						announceStatus(myui.Current(), savingText)
+						liveStatus(softStatusBadge(savingText, nil, colTextSecondary, colSurfaceSubtle))
+					case tab.isDirty():
+						softStatusBadge(p.tr("未保存", "Unsaved"), nil, s.Palette.Warning, colWarnWash)
+					}
+				})
+			})
 
-					saveBtn := iconButtonBase(saveTip, func() {
-						saveFileTab(tab, false, nil)
-					}).Style(
-						s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-					).Disabled(tab.saving.Get).Busy(tab.saving.Get).Label(p.tr("保存", "Save"))
-					saveBtn.Children(func() {
-						myui.DynamicOn(tab.saving.Get, func(saving bool) {
-							if saving {
-								myui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(colBarInk))
-							} else {
-								glyph(icSave, 15, colBarInk)
-							}
+			myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(s.Fill), s.Gap(2), s.NoShrink(true)).Children(func() {
+				// Edit actions (Revert + Save + hairline divider) appear only when unsaved or saving.
+				myui.Show(func() bool {
+					return !tab.readOnly.Get() && !tab.loading.Get() && tab.errMsg.Get() == "" && (tab.isDirty() || tab.saving.Get())
+				}, func() {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true), toolbarGroupMotion()).Children(func() {
+						if !mobile {
+							iconBtn(icDiscard, p.tr("撤销改动", "Revert changes"), func() {
+								if tab.saving.Peek() {
+									return
+								}
+								fs.revertConfirmPath.Set(tab.path)
+								fs.revertConfirmOpen.Set(true)
+							}).Disabled(tab.saving.Get)
+						}
+
+						saveBtn := iconButtonBase(saveTip, func() {
+							saveFileTab(tab, false, nil)
+						}).Style(
+							s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+						).Disabled(tab.saving.Get).Busy(tab.saving.Get).Label(p.tr("保存", "Save"))
+						if mobile {
+							saveBtn.Style(s.Width(mobileTouchTarget), s.Height(mobileTouchTarget), s.Radius(mobileTouchTarget/2))
+						}
+						saveBtn.Children(func() {
+							myui.DynamicOn(tab.saving.Get, func(saving bool) {
+								if saving {
+									myui.Spinner().Style(s.Width(14), s.Height(14), s.TextColor(colBarInk))
+								} else {
+									glyph(icSave, 15, colBarInk)
+								}
+							})
 						})
+
+						if !mobile {
+							myui.Box().Style(s.Width(1), s.Height(14), s.Background(colHairline), s.Margin(0, 4), s.NoShrink(true))
+						}
 					})
+				})
 
-					myui.Box().Style(s.Width(1), s.Height(16), s.Background(colHairline), s.Margin(0, 2), s.NoShrink(true))
+				// Minimal, uncluttered toolbar: Find + More (far right).
+				// Secondary & contextual utilities (Quote, Wrap, Reload, Copy path, Open in Finder/app) live in More.
+				myui.Show(func() bool {
+					return !tab.loading.Get() && tab.errMsg.Get() == ""
+				}, func() {
+					myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+						if mobile {
+							mobileIconBtn(icSearch, p.tr("查找", "Find"), func() {
+								runFileEditorCommand(tab, editor.Find)
+							})
+						} else {
+							iconBtn(icSearch, findTip, func() {
+								runFileEditorCommand(tab, editor.Find)
+							}).Label(p.tr("查找", "Find"))
+						}
+						p.renderFileMoreMenu(fs, tab, mobile, loadFileTab, checkTabsDisk, closeBatchTabs)
+					})
 				})
 			})
-
-			myui.Show(func() bool {
-				return !p.isMobileViewport() && !tab.loading.Get() && tab.errMsg.Get() == ""
-			}, func() {
-				iconBtn(icQuote, p.tr("引用当前行或选区", "Quote line or selection"), func() {
-					if tab.preview == nil {
-						return
-					}
-					if qsel, ok := extractEditorQuoteSelection(tab.preview, true); ok {
-						p.openFileQuotePopup(tab.preview, tab.path, qsel, false)
-					}
-				}).Style(
-					s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-				).Disabled(func() bool {
-					focused := p.focusedConversation()
-					return focused == nil || focused.activeSessionProjectRemoved()
-				})
-			})
-			refreshFile()
-			// Refresh keeps every open document's place; rebuilding would jump back to the linked line.
-			iconBtn(icGitWrap, p.tr("自动换行", "Wrap lines"), func() {
-				on := !fs.wrap.Peek()
-				fs.wrap.Set(on)
-				for _, t := range fs.tabs.Peek() {
-					if t.preview != nil {
-						t.preview.SoftWrap = on
-						t.preview.Refresh()
-					}
-				}
-			}).Style(s.Dynamic(func() s.Attr { return selectableRow(fs.wrap.Get()) }))
-
-			if !narrow {
-				copyIconBtn(
-					func() string { return p.tr("复制路径", "Copy path") },
-					func() string { return p.tr("已复制", "Copied") },
-					func() string { return sel },
-				)
-				if p.local && p.revealPath != nil && p.openPath != nil {
-					p.fileOpenMenu(sel)
-				}
-			}
 		})
 	})
 }
@@ -1685,30 +1790,6 @@ func (p *workspacePanel) renderFileReadOnlyBanner(tab *openFileTab) {
 		glyph(icLock, 13, colTextSecondary)
 		myui.Text(msg).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(0), s.Grow(1))
 	})
-}
-
-// fileOpenMenu hands a local Engine's file to this device's file manager or
-// default app; remote files exist on another machine, so it stays local only.
-func (p *workspacePanel) fileOpenMenu(file string) {
-	abs := filepath.Join(p.dir, filepath.FromSlash(file))
-	menuTriggerRow().Style(
-		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
-		s.Width(toolbarControl), s.Height(toolbarControl), s.Radius(rheaRadiusControl), s.NoShrink(true),
-		s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
-	).Focusable().Role(myui.RoleButton).Label(p.tr("打开", "Open")).
-		PopoverMenuButton(func(m *myui.Menu) {
-			styleActionMenu(m)
-			actionMenu(m, []pickerAction{
-				{label: showInFileManagerLabel(p.panelTarget.lang), icon: icFolder, run: func() { p.revealPath(abs) }},
-				{label: p.tr("用默认应用打开", "Open with default app"), icon: icExternal, run: func() {
-					if err := p.openPath(abs); err != nil {
-						slog.Warn("open file with default app failed", "file", file, "error", err)
-						p.notifyToast(formatOpenPathErr(stringsFor(p.panelTarget.lang), err), "error")
-					}
-				}},
-			})
-		}, myui.PopoverMenuButtonOptions{Placement: myui.Placement{Align: s.End}}).
-		Children(func() { glyph(icExternal, 15, colBarInk) })
 }
 
 func panelEmptyCenter(ic *myui.SVG, text string) {

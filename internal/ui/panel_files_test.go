@@ -90,7 +90,7 @@ func TestFilesPanelListToggleAndOpenMenu(t *testing.T) {
 
 	file := filepath.Join(a.currentPanelTarget().dir, "README.md")
 	revealLabel := showInFileManagerLabel(LangZH)
-	p.click("打开")
+	p.click("更多文件操作")
 	p.wait("用默认应用打开")
 	if !p.has(revealLabel) {
 		t.Fatalf("open menu lacks %q", revealLabel)
@@ -101,7 +101,7 @@ func TestFilesPanelListToggleAndOpenMenu(t *testing.T) {
 	}
 	// A default app that cannot open the file reports through a toast.
 	openErr = errors.New("no default app")
-	p.click("打开")
+	p.click("更多文件操作")
 	p.click("用默认应用打开")
 	p.wait(copyZH.ErrOpenDefaultApp)
 	if p.has("no default app") {
@@ -111,7 +111,7 @@ func TestFilesPanelListToggleAndOpenMenu(t *testing.T) {
 		t.Fatalf("opened %v after the failed attempt", opened)
 	}
 	a.ctx.CloseToast("")
-	p.click("打开")
+	p.click("更多文件操作")
 	p.click(revealLabel)
 	if !slices.Equal(revealed, []string{file}) {
 		t.Fatalf("revealed %v, want %q", revealed, file)
@@ -138,6 +138,7 @@ func TestFilesPanelWrapToggle(t *testing.T) {
 	if first == nil || first.SoftWrap {
 		t.Fatalf("preview should start unwrapped: %+v", first)
 	}
+	p.click("更多文件操作")
 	p.click("自动换行")
 	if !fs.wrap.Peek() || !fs.preview.SoftWrap {
 		t.Fatal("wrap toggle ignored")
@@ -145,12 +146,14 @@ func TestFilesPanelWrapToggle(t *testing.T) {
 	if fs.preview != first {
 		t.Fatal("wrap toggle rebuilt the preview instead of refreshing it")
 	}
+	p.click("更多文件操作")
 	p.click("自动换行")
 	if fs.preview.SoftWrap {
 		t.Fatal("wrap toggle did not turn wrapping off")
 	}
 
 	// The choice carries over to the next file opened.
+	p.click("更多文件操作")
 	p.click("自动换行")
 	p.click(".agents")
 	p.wait("skills")
