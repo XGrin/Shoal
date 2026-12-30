@@ -2048,12 +2048,6 @@ func (c *forkPanelClient) CreateSessionAt(ctx context.Context, hostID, workspace
 	return sess, nil
 }
 
-func (c *forkPanelClient) callCount() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.calls)
-}
-
 func (c *forkPanelClient) lastCall() (forkCall, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2082,55 +2076,85 @@ func TestForkSessionTitleBarReplyButtonAndPanelHome(t *testing.T) {
 	origSess := selectIdleTopSession(t, a, tt)
 	origKey := origSess.Key()
 
-	// 1. Desktop title bar exposes an enabled Fork session icon button beside the title.
+	// 1. Desktop title bar no longer renders a duplicate Fork session icon beside the title (#207).
+	// Only the last completed assistant reply's action bar exposes Fork session.
+	titleBarHasFork := func() bool {
+		for _, n := range tt.AccessAll() {
+			if n.Name == sideForkSession[LangZH] && n.Bounds.Y < 48 {
+				return true
+			}
+		}
+		return false
+	}
+	if titleBarHasFork() {
+		t.Fatal("desktop title bar must not render duplicate Fork session button")
+	}
+	lastReplyText := "最后一条已完成回复，可用于分叉。"
+	lastAsst := newTranscriptRow(client.Item{
+		ID:        "desk-fork-asst-1",
+		TurnID:    "desk-fork-turn-1",
+		Kind:      client.ItemAssistantMessage,
+		Markdown:  lastReplyText,
+		CreatedAt: time.Now(),
+	})
+	lastAsst.done.Set(true)
+	a.rowByID = map[string]*transcriptRow{lastAsst.id: lastAsst}
+	a.setTranscriptRows([]*transcriptRow{lastAsst})
+	settleFrames(tt)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+
+	if titleBarHasFork() {
+		t.Fatal("desktop title bar must remain free of Fork session button with completed assistant reply")
+	}
+	replyRect, ok := tt.Find(lastReplyText)
+	if !ok {
+		t.Fatalf("missing completed assistant reply %q", lastReplyText)
+	}
+	tt.MoveTo(replyRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
 	info, ok := tt.AccessNamed(sideForkSession[LangZH])
-	if !ok || info.Disabled {
-		t.Fatalf("expected enabled title bar fork button %q, ok=%v disabled=%v", sideForkSession[LangZH], ok, info.Disabled)
+	if !ok || info.Disabled || info.Bounds.Y < 48 {
+		t.Fatalf("expected enabled reply action bar fork button %q below title bar, ok=%v disabled=%v bounds=%+v", sideForkSession[LangZH], ok, info.Disabled, info.Bounds)
 	}
 	if err := tt.Click(sideForkSession[LangZH]); err != nil {
-		t.Fatalf("click title bar fork button failed: %v", err)
+		t.Fatalf("click reply action bar fork button failed: %v", err)
 	}
-	waitForUI(t, tt, 2*time.Second, "title bar fork opened new session", func() bool {
+	waitForUI(t, tt, 2*time.Second, "reply fork opened new session", func() bool {
 		created, ok := fc.lastCreated()
 		return ok && a.activeKey.Peek() == created.Key()
 	})
 	settleFrames(tt)
 	if call, ok := fc.lastCall(); !ok || call.location.ForkFrom != origKey.SessionID {
-		t.Fatalf("expected title bar fork from %q, got %+v", origKey.SessionID, call)
+		t.Fatalf("expected reply fork from %q, got %+v", origKey.SessionID, call)
 	}
 
-	// 2. While streaming or waiting for subagents, title bar fork button is disabled and ignores clicks.
+	// 2. While streaming or waiting for subagents, neither title bar nor reply bar renders Fork session.
 	streaming := a.activeSess.Peek()
 	streaming.ActiveTurnID = "turn-streaming"
 	a.activeSess.Set(streaming)
 	settleFrames(tt)
-	info, ok = tt.AccessNamed(sideForkSession[LangZH])
-	if !ok || !info.Disabled {
-		t.Fatalf("expected disabled title bar fork button while streaming: ok=%v disabled=%v", ok, info.Disabled)
-	}
-	_ = tt.Click(sideForkSession[LangZH])
-	settleFrames(tt)
-	if fc.callCount() != 1 {
-		t.Fatalf("expected disabled title bar fork button to not trigger fork, calls=%d", fc.callCount())
+	if _, ok := tt.Find(sideForkSession[LangZH]); ok {
+		t.Fatal("expected no fork button while streaming")
 	}
 	waitingSub := streaming
 	waitingSub.ActiveTurnID = ""
 	waitingSub.State = client.SessionWaitingSubagents
 	a.activeSess.Set(waitingSub)
 	settleFrames(tt)
-	info, ok = tt.AccessNamed(sideForkSession[LangZH])
-	if !ok || !info.Disabled {
-		t.Fatalf("expected disabled title bar fork button while waiting for subagents: ok=%v disabled=%v", ok, info.Disabled)
+	if _, ok := tt.Find(sideForkSession[LangZH]); ok {
+		t.Fatal("expected no fork button while waiting for subagents")
 	}
 
-	// 3. Subagent sessions hide the title bar fork button.
+	// 3. Subagent sessions also show no fork button.
 	sub := streaming
 	sub.ActiveTurnID = ""
 	sub.ParentSessionID = origKey.SessionID
 	a.activeSess.Set(sub)
 	settleFrames(tt)
 	if _, ok := tt.Find(sideForkSession[LangZH]); ok {
-		t.Fatal("expected title bar fork button hidden for subagent session")
+		t.Fatal("expected fork button hidden for subagent session")
 	}
 
 	// 4. Panel home still does not include the removed "分叉对话" entry.
@@ -2201,7 +2225,7 @@ func TestForkSessionTitleBarReplyButtonAndPanelHome(t *testing.T) {
 	var copyRects, forkRects []myui.Rect
 	for _, n := range ttMob.AccessAll() {
 		switch n.Name {
-		case aMob.strPeek().CopyMessage:
+		case aMob.strPeek().CopyTurnReply:
 			copyRects = append(copyRects, n.Bounds)
 		case sideForkSession[LangEN]:
 			forkRects = append(forkRects, n.Bounds)

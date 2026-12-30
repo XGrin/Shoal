@@ -31,6 +31,7 @@ type homeDraft struct {
 	files                                        []protocol.Attachment
 	filePaths                                    []string
 	chats                                        []chatMention
+	githubRefs                                   []githubMention
 	quotes                                       []quoteItem
 }
 
@@ -46,7 +47,7 @@ func (a *App) currentRoute() sidebarRoute {
 			githubURL: r.draft.githubURL, githubLinks: r.draft.githubLinks,
 			workspace: a.draftWorkspaceID.Peek(), location: a.draftLocation.Peek(), text: a.draft.Peek(),
 			provider: a.provider.Peek(), model: a.model.Peek(), permission: a.permission.Peek(), effort: a.reasoningEffort.Peek(),
-			files: a.compose.files.Peek(), filePaths: a.compose.currentFilePaths(), chats: a.compose.chats.Peek(), quotes: a.compose.quotes.Peek(),
+			files: a.compose.files.Peek(), filePaths: a.compose.currentFilePaths(), chats: a.compose.chats.Peek(), githubRefs: a.compose.githubRefs.Peek(), quotes: a.compose.quotes.Peek(),
 		}
 	}
 	return r
@@ -115,6 +116,7 @@ func (a *App) showHomeDraft(d *homeDraft) {
 	a.syncActiveModelAfterPrefChange()
 	a.compose.setFiles(d.files, d.filePaths)
 	a.compose.chats.Set(d.chats)
+	a.compose.setGitHubRefsForDraft(d.text, d.githubRefs)
 	a.compose.setQuotes(d.quotes)
 	a.draft.Set(d.text)
 }
@@ -138,7 +140,7 @@ func (a *App) retireSentDraft(s composerDraftSnapshot, key client.SessionKey) {
 	}
 	a.retainHomeDraft()
 	sent := func(e *homeDraft) bool {
-		return e == d && s.matchesContent(e.text, e.files, e.chats, e.quotes)
+		return e == d && s.matchesContent(e.text, e.files, e.chats, e.githubRefs, e.quotes)
 	}
 	if sent(a.homeDrafts[key.HostID]) {
 		delete(a.homeDrafts, key.HostID)
@@ -156,6 +158,7 @@ func (a *App) retireSentDraft(s composerDraftSnapshot, key client.SessionKey) {
 	if a.historyDraft == d && s.matches(a) {
 		a.draft.Set("")
 		a.compose.chats.Set(nil)
+		a.compose.clearGitHubRefs()
 		a.compose.clearQuotes()
 		a.compose.setFiles(nil, nil)
 	}

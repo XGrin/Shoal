@@ -82,6 +82,9 @@ func assertTranscriptParity(t *testing.T, inc, full *App) {
 			t.Fatalf("turn %q index mismatch: got (la=%q, ltn=%q, hasA=%v), want (la=%q, ltn=%q, hasA=%v)",
 				turnID, gotLA, gotLTN, gotEntry.hasAssistant, wantLA, wantLTN, wantEntry.hasAssistant)
 		}
+		if !slices.Equal(rowIDs(gotEntry.assistantRows), rowIDs(wantEntry.assistantRows)) {
+			t.Fatalf("turn %q assistantRows mismatch: got %v, want %v", turnID, rowIDs(gotEntry.assistantRows), rowIDs(wantEntry.assistantRows))
+		}
 		if !slices.Equal(rowIDs(gotEntry.activityRows), rowIDs(wantEntry.activityRows)) {
 			t.Fatalf("turn %q activityRows mismatch: got %v, want %v", turnID, rowIDs(gotEntry.activityRows), rowIDs(wantEntry.activityRows))
 		}

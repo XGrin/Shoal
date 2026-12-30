@@ -436,20 +436,6 @@ func (a *App) desktopTitleBar(mode layoutMode, rail *myui.Animated) {
 				myui.Text(displaySessionTitle(cp, sess.Title)).Style(
 					s.FontSize(12.5), s.FontWeight(s.Medium), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				)
-				if canForkSession(sess) {
-					blocked := func() bool {
-						return focused.forkBlocked(sess)
-					}
-					btn := iconButtonBase(func() string { return sideForkSession[a.lang.Get()] }, func() {
-						focused.forkSession(sess, false)
-					}).Disabled(blocked).Style(
-						s.Width(24), s.Height(24), s.Radius(rheaRadiusControl),
-						s.When(blocked, s.Opacity(0.45), s.Cursor(s.CursorDefault)),
-					)
-					btn.Children(func() {
-						glyph(icGitBranch, 13.5, colTextSecondary)
-					})
-				}
 				a.githubTitleLinks(sess, mode)
 			})
 		})

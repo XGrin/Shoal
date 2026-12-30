@@ -213,6 +213,7 @@ type copySet struct {
 	InstallCommand         string
 	CopyCommand            string
 	CopyMessage            string
+	CopyTurnReply          string
 	Copied                 string
 	RecheckRuntime         string
 	RuntimeEnvHint         string
@@ -480,6 +481,7 @@ var copyZH = copySet{
 	InstallCommand:         "安装命令",
 	CopyCommand:            "复制命令",
 	CopyMessage:            "复制消息",
+	CopyTurnReply:          "复制本轮回复",
 	Copied:                 "已复制",
 	RecheckRuntime:         "重新检测",
 	RuntimeEnvHint:         "自定义路径环境变量",
@@ -747,6 +749,7 @@ var copyEN = copySet{
 	InstallCommand:         "Install command",
 	CopyCommand:            "Copy",
 	CopyMessage:            "Copy message",
+	CopyTurnReply:          "Copy turn reply",
 	Copied:                 "Copied",
 	RecheckRuntime:         "Re-check",
 	RuntimeEnvHint:         "Custom binary env var",

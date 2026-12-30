@@ -175,21 +175,21 @@ func TestA11yTranscriptCopyAndQuoteReplyKeyboard(t *testing.T) {
 	settleFrames(tt)
 
 	// Idle desktop hides Copy visually while keeping it in focus tree, and omits the whole-reply Quote button.
-	if pixelsHaveVariation(captureButtonPixels(t, tt, "Copy message")) {
-		t.Fatal("Copy message button should be invisible when idle on desktop")
+	if pixelsHaveVariation(captureButtonPixels(t, tt, "Copy turn reply")) {
+		t.Fatal("Copy turn reply button should be invisible when idle on desktop")
 	}
 	if _, ok := tt.Find("Quote reply"); ok {
 		t.Fatal("whole-reply Quote reply button should not appear in message action strip")
 	}
 
-	// Keyboard focus reveals Copy message and Enter copies the message text.
-	if err := tt.Focus("Copy message"); err != nil {
-		t.Fatalf("focus Copy message: %v", err)
+	// Keyboard focus reveals Copy turn reply and Enter copies the turn reply text.
+	if err := tt.Focus("Copy turn reply"); err != nil {
+		t.Fatalf("focus Copy turn reply: %v", err)
 	}
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	if !pixelsHaveVariation(captureButtonPixels(t, tt, "Copy message")) {
-		t.Fatal("Copy message button should become visible on keyboard focus")
+	if !pixelsHaveVariation(captureButtonPixels(t, tt, "Copy turn reply")) {
+		t.Fatal("Copy turn reply button should become visible on keyboard focus")
 	}
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)
