@@ -17,8 +17,14 @@ type sidebarRoute struct {
 	draft    *homeDraft
 }
 
+type draftGitHubLink struct {
+	token string
+	url   string
+}
+
 type homeDraft struct {
 	githubURL                                    string
+	githubLinks                                  []draftGitHubLink
 	workspace, text, provider, model, permission string
 	location                                     client.SessionLocation
 	effort                                       float64
@@ -37,7 +43,7 @@ func (a *App) currentRoute() sidebarRoute {
 		}
 		r.draft = a.historyDraft
 		*r.draft = homeDraft{
-			githubURL: r.draft.githubURL,
+			githubURL: r.draft.githubURL, githubLinks: r.draft.githubLinks,
 			workspace: a.draftWorkspaceID.Peek(), location: a.draftLocation.Peek(), text: a.draft.Peek(),
 			provider: a.provider.Peek(), model: a.model.Peek(), permission: a.permission.Peek(), effort: a.reasoningEffort.Peek(),
 			files: a.compose.files.Peek(), filePaths: a.compose.currentFilePaths(), chats: a.compose.chats.Peek(), quotes: a.compose.quotes.Peek(),

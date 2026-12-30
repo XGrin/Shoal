@@ -351,14 +351,47 @@ func buildComposerWalkIndex(ctx context.Context, root string, maxEntries int) ([
 }
 
 func matchComposerEntries(entries []composerIndexEntry, q string) []protocol.Completion {
-	var out []protocol.Completion
-	for _, entry := range entries {
-		if strings.Contains(entry.lower, q) {
-			out = append(out, protocol.Completion{Value: entry.value})
-			if len(out) >= composerMaxResults {
-				break
+	scopedDir := protocol.ResolveComposerDirScope(q, func(dirPrefix string) bool {
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.lower, dirPrefix) {
+				return true
 			}
 		}
+		return false
+	})
+	type scoredEntry struct {
+		value string
+		score int
+	}
+	var matched []scoredEntry
+	for _, entry := range entries {
+		score, ok := protocol.ScoreComposerPath(entry.value, entry.lower, q, scopedDir)
+		if !ok {
+			continue
+		}
+		matched = append(matched, scoredEntry{value: entry.value, score: score})
+	}
+	slices.SortFunc(matched, func(a, b scoredEntry) int {
+		if a.score != b.score {
+			if a.score > b.score {
+				return -1
+			}
+			return 1
+		}
+		if len(a.value) != len(b.value) {
+			if len(a.value) < len(b.value) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.value, b.value)
+	})
+	if len(matched) > composerMaxResults {
+		matched = matched[:composerMaxResults]
+	}
+	out := make([]protocol.Completion, len(matched))
+	for i, m := range matched {
+		out[i] = protocol.Completion{Value: m.value}
 	}
 	return out
 }
@@ -370,10 +403,14 @@ type commandSource interface {
 // Resolve paths from registered Engine objects only. The client supplies a
 // search term, never a directory to enumerate.
 func (e *Engine) Complete(ctx context.Context, p protocol.CompletionParams) ([]protocol.Completion, error) {
-	if len(p.Query) > 1024 || (p.Trigger != "@" && p.Trigger != "/" && p.Trigger != "$") {
+	if len(p.Query) > 1024 || (p.Trigger != "@" && p.Trigger != "/" && p.Trigger != "$" && p.Trigger != "#") {
 		return nil, errors.New("invalid completion query")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	timeout := 2 * time.Second
+	if p.Trigger == "#" {
+		timeout = composerGitHubTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var root string
 	var source commandSource
@@ -416,6 +453,9 @@ func (e *Engine) Complete(ctx context.Context, p protocol.CompletionParams) ([]p
 	}
 	var out []protocol.Completion
 	q := strings.ToLower(p.Query)
+	if p.Trigger == "#" {
+		return e.completeGitHub(ctx, root, p)
+	}
 	if p.Trigger == "@" {
 		if root == "" {
 			return nil, nil

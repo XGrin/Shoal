@@ -195,18 +195,19 @@ type AppPrefs struct {
 	PreventSleep       string            `json:"prevent_sleep,omitempty"`
 
 	// Conversation & Composer
-	RunningSend        string            `json:"running_send,omitempty"`
-	RestoreOnCancel    bool              `json:"restore_on_cancel,omitempty"`
-	ConversationWidth  string            `json:"conversation_width,omitempty"`
-	WrapCodeBlocks     bool              `json:"wrap_code_blocks"`
-	ThinkingDefault    string            `json:"thinking_default,omitempty"`
-	AutoExpandTools    string            `json:"auto_expand_tools,omitempty"`
-	AutoCollapseSteps  bool              `json:"auto_collapse_steps"`
-	DefaultAgent       string            `json:"default_agent,omitempty"`
-	DefaultPermission  string            `json:"default_permission,omitempty"`
-	DefaultWorkspace   string            `json:"default_workspace,omitempty"`
-	LastWorkspaceModes map[string]string `json:"last_workspace_modes,omitempty"`
-	AllowedLinkHosts   []string          `json:"allowed_link_hosts,omitempty"`
+	RunningSend              string            `json:"running_send,omitempty"`
+	RestoreOnCancel          bool              `json:"restore_on_cancel,omitempty"`
+	AutoLinkGitHubCompletion bool              `json:"auto_link_github_completion"`
+	ConversationWidth        string            `json:"conversation_width,omitempty"`
+	WrapCodeBlocks           bool              `json:"wrap_code_blocks"`
+	ThinkingDefault          string            `json:"thinking_default,omitempty"`
+	AutoExpandTools          string            `json:"auto_expand_tools,omitempty"`
+	AutoCollapseSteps        bool              `json:"auto_collapse_steps"`
+	DefaultAgent             string            `json:"default_agent,omitempty"`
+	DefaultPermission        string            `json:"default_permission,omitempty"`
+	DefaultWorkspace         string            `json:"default_workspace,omitempty"`
+	LastWorkspaceModes       map[string]string `json:"last_workspace_modes,omitempty"`
+	AllowedLinkHosts         []string          `json:"allowed_link_hosts,omitempty"`
 
 	// Notifications
 	NotifyTiming       string `json:"notify_timing,omitempty"`
@@ -243,16 +244,17 @@ func DefaultAppPrefs() AppPrefs {
 		ConfirmQuit:        false,
 		PreventSleep:       "off",
 
-		RunningSend:       "queue",
-		RestoreOnCancel:   false,
-		ConversationWidth: "standard",
-		WrapCodeBlocks:    true,
-		ThinkingDefault:   "collapsed",
-		AutoExpandTools:   "none",
-		AutoCollapseSteps: true,
-		DefaultAgent:      "",
-		DefaultPermission: string(PermAsk),
-		DefaultWorkspace:  "local",
+		RunningSend:              "queue",
+		RestoreOnCancel:          false,
+		AutoLinkGitHubCompletion: true,
+		ConversationWidth:        "standard",
+		WrapCodeBlocks:           true,
+		ThinkingDefault:          "collapsed",
+		AutoExpandTools:          "none",
+		AutoCollapseSteps:        true,
+		DefaultAgent:             "",
+		DefaultPermission:        string(PermAsk),
+		DefaultWorkspace:         "local",
 
 		NotifyTiming:       "background",
 		NotifyApproval:     true,

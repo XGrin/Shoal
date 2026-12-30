@@ -74,6 +74,7 @@ type Engine struct {
 	githubCache                 *githubHistoryCache
 	prStatusCache               *branchPRCache
 	composerIndex               *composerFileIndexCache
+	composerGitHub              *composerGitHubCache
 	branches                    branches // what each HEAD file last said, and the branch it names
 	dataDir                     string
 	engineID                    string
@@ -191,6 +192,7 @@ func Open(cfg Config) (*Engine, error) {
 		githubCache:              newGitHubHistoryCache(filepath.Join(cfg.DataDir, "cache", "github")),
 		prStatusCache:            newBranchPRCache(),
 		composerIndex:            newComposerFileIndexCache(),
+		composerGitHub:           newComposerGitHubCache(),
 		dataDir:                  cfg.DataDir,
 		engineID:                 engineID,
 		hostname:                 hostname,
@@ -300,7 +302,7 @@ func (e *Engine) Hello() protocol.HelloResult {
 		ProtocolMajor: protocol.ProtocolMajor,
 		ProtocolMinor: protocol.ProtocolMinor,
 		Providers:     e.ListProviders(),
-		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth},
+		Features:      []string{protocol.FeatureRewind, protocol.FeatureTurnUndo, protocol.FeatureUserQuestions, protocol.FeatureApprovalOptions, protocol.FeatureSessionDeleteWorktree, protocol.FeatureTurnSteer, protocol.FeatureWorktreeSetup, protocol.FeatureRepositoryWrite, protocol.FeatureRepositoryPR, protocol.FeatureRepositoryStash, protocol.FeatureRepositoryCommitDraft, protocol.FeatureRepositoryJourney, protocol.FeatureCompaction, protocol.FeatureModelRetry, protocol.FeatureGitEvents, protocol.FeatureUsageBreakdown, protocol.FeatureProviderAuth, protocol.FeatureComposerGitHubComplete},
 	}
 }
 

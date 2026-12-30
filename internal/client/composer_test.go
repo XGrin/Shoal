@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,9 @@ func TestComposerAcrossEngine(t *testing.T) {
 	c.AddHost(client.HostConfig{ID: "local", Kind: client.HostLocal, URL: url, Token: token})
 	if err := c.ConnectHost(ctx, "local"); err != nil {
 		t.Fatal(err)
+	}
+	if hosts := c.Hosts(); len(hosts) != 1 || !slices.Contains(hosts[0].Features, protocol.FeatureComposerGitHubComplete) {
+		t.Fatalf("expected %q in host features, got %+v", protocol.FeatureComposerGitHubComplete, hosts)
 	}
 	root := t.TempDir()
 	for _, path := range []string{"src/消息.go", ".agents/skills/review/SKILL.md", ".git/private.go"} {
@@ -59,6 +63,16 @@ func TestComposerAcrossEngine(t *testing.T) {
 	matches, err = c.Complete(ctx, "local", p)
 	if err != nil || len(matches) != 1 || matches[0].Value != "review" || !matches[0].Skill {
 		t.Fatalf("skills: %v %v", matches, err)
+	}
+	// "#" completion in a non-git workspace returns structured no_remote sentinel over RPC.
+	ghNoRemote, err := c.Complete(ctx, "local", protocol.CompletionParams{WorkspaceID: ws.ID, SessionID: sess.ID, Provider: protocol.ProviderPi, Trigger: "#", Query: "auth"})
+	if err != nil || len(ghNoRemote) != 1 || ghNoRemote[0].Status != protocol.CompletionStatusNoRemote {
+		t.Fatalf("expected no_remote sentinel over RPC, got %+v err=%v", ghNoRemote, err)
+	}
+	// Invalid owner/repo returns structured invalid_repo sentinel over RPC.
+	ghBadRepo, err := c.Complete(ctx, "local", protocol.CompletionParams{WorkspaceID: ws.ID, SessionID: sess.ID, Provider: protocol.ProviderPi, Trigger: "#", Repo: "../evil", Query: "1"})
+	if err != nil || len(ghBadRepo) != 1 || ghBadRepo[0].Status != protocol.CompletionStatusInvalidRepo {
+		t.Fatalf("expected invalid_repo sentinel over RPC, got %+v err=%v", ghBadRepo, err)
 	}
 	if _, err = c.Complete(ctx, "local", protocol.CompletionParams{Trigger: "@", WorkspaceID: ws.ID, WorktreePath: t.TempDir()}); err == nil {
 		t.Fatal("unregistered directory accepted")

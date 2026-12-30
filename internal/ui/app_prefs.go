@@ -23,6 +23,7 @@ type appPrefsUI struct {
 	restoreSplitLayoutSig *myui.Signal[bool]
 	confirmQuitSig        *myui.Signal[bool]
 	restoreOnCancelSig    *myui.Signal[bool]
+	autoLinkGitHubSig     *myui.Signal[bool]
 	wrapCodeSig           *myui.Signal[bool]
 	autoCollapseStepsSig  *myui.Signal[bool]
 	notifyApprovalSig     *myui.Signal[bool]
@@ -54,6 +55,7 @@ func newAppPrefsUI(p client.AppPrefs, openAtLogin bool) appPrefsUI {
 		restoreSplitLayoutSig: myui.NewSignal(p.RestoreSplitLayout),
 		confirmQuitSig:        myui.NewSignal(p.ConfirmQuit),
 		restoreOnCancelSig:    myui.NewSignal(p.RestoreOnCancel),
+		autoLinkGitHubSig:     myui.NewSignal(p.AutoLinkGitHubCompletion),
 		wrapCodeSig:           myui.NewSignal(p.WrapCodeBlocks),
 		autoCollapseStepsSig:  myui.NewSignal(p.AutoCollapseSteps),
 		notifyApprovalSig:     myui.NewSignal(p.NotifyApproval),
@@ -105,6 +107,9 @@ func (a *App) syncAppPrefSignals(p client.AppPrefs) {
 	if a.restoreOnCancelSig.Peek() != p.RestoreOnCancel {
 		a.restoreOnCancelSig.Set(p.RestoreOnCancel)
 	}
+	if a.autoLinkGitHubSig.Peek() != p.AutoLinkGitHubCompletion {
+		a.autoLinkGitHubSig.Set(p.AutoLinkGitHubCompletion)
+	}
 	if a.wrapCodeSig.Peek() != p.WrapCodeBlocks {
 		a.wrapCodeSig.Set(p.WrapCodeBlocks)
 	}
@@ -149,6 +154,16 @@ func (a *App) setLang(lang Lang) {
 	a.updateAppPrefs(func(p *client.AppPrefs) {
 		p.Language = langToString(lang)
 	})
+}
+
+func (a *App) setAutoLinkGitHub(on bool) {
+	shell := a.shellApp()
+	if shell.autoLinkGitHubSig.Peek() != on {
+		shell.autoLinkGitHubSig.Set(on)
+	}
+	if on != shell.appPrefs.Peek().AutoLinkGitHubCompletion {
+		shell.updateAppPrefs(func(p *client.AppPrefs) { p.AutoLinkGitHubCompletion = on })
+	}
 }
 
 func (a *App) setOpenAtLogin(on bool) {
