@@ -379,7 +379,7 @@ func TestFilesPanelMultiTabsEntriesDisambiguationAndSessionScope(t *testing.T) {
 	})
 	settleFrames(tt)
 
-	// Narrow viewport (390px) -> shows open-files count switcher pill and overflow popover (without batch close rows).
+	// Narrow viewport (390px) -> shows open-files count switcher pill and overflow sheet with batch close items.
 	tt.Resize(390, 760)
 	a.mobileInspector.Set(true)
 	settleFrames(tt)
@@ -389,8 +389,8 @@ func TestFilesPanelMultiTabsEntriesDisambiguationAndSessionScope(t *testing.T) {
 	if !tt.HasText("sub2/cfg.go") {
 		t.Fatalf("overflow popover missing open tabs; texts=%v", tt.Texts())
 	}
-	if tt.HasText("关闭其他") || tt.HasText("关闭右侧") {
-		t.Fatalf("overflow popover should not render batch close items; texts=%v", tt.Texts())
+	if !tt.HasText("关闭其他标签页") || !tt.HasText("关闭右侧标签页") {
+		t.Fatalf("overflow popover should render batch close items; texts=%v", tt.Texts())
 	}
 
 	// Switch to EN + Dark theme and verify clean rendering with zero untracked reads.
@@ -889,6 +889,7 @@ func TestFilesPanelRevertConfirmCancelAndConfirm(t *testing.T) {
 	editFileTabText(tab, "// conflicted local edit\n")
 	ec.setDiskFile("note.go", "package note\n\n// external disk version\nfunc N() {}\n")
 	settleFrames(tt)
+	click("更多文件操作")
 	click("重新加载文件")
 	waitForUI(t, tt, 2*time.Second, "disk conflict detected on note.go", func() bool {
 		return tab.diskConflict.Peek()

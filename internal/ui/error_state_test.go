@@ -271,10 +271,14 @@ func TestFilesPanelErrorStateRetryAndPreviewRefresh(t *testing.T) {
 		return !fs.loadingFile.Peek() && fs.fileContent.Peek() == "# First version\n"
 	})
 
-	// Update file content and reload via preview header refresh button.
+	// Update file content and reload via More file actions menu.
 	c.mu.Lock()
 	c.readText = "# Updated version\n"
 	c.mu.Unlock()
+	if err := tt.Click("More file actions"); err != nil {
+		t.Fatalf("click More file actions: %v\ntexts=%v", err, tt.Texts())
+	}
+	settlePanelAnim(tt)
 	if err := tt.Click("Reload file"); err != nil {
 		t.Fatalf("click Reload file: %v\ntexts=%v", err, tt.Texts())
 	}
@@ -744,9 +748,9 @@ func TestFilesPanelOpenWithDefaultAppErrorFormatting(t *testing.T) {
 			if err := tt.Click("README.md"); err != nil {
 				t.Fatalf("click README.md: %v", err)
 			}
-			waitForUI(t, tt, 2*time.Second, "open menu ready", func() bool { return tt.HasExactText("Open") })
-			if err := tt.Click("Open"); err != nil {
-				t.Fatalf("click Open: %v", err)
+			waitForUI(t, tt, 2*time.Second, "more menu ready", func() bool { return tt.HasExactText("More file actions") })
+			if err := tt.Click("More file actions"); err != nil {
+				t.Fatalf("click More file actions: %v", err)
 			}
 			waitForUI(t, tt, 2*time.Second, "default app option", func() bool { return tt.HasText("Open with default app") })
 			if err := tt.Click("Open with default app"); err != nil {

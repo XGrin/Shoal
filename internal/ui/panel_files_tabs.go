@@ -9,6 +9,107 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type tabCloseMode uint8
+
+const (
+	tabCloseOthers tabCloseMode = iota
+	tabCloseRight
+)
+
+type tabCloseBlockReason uint8
+
+const (
+	tabBlockNone tabCloseBlockReason = iota
+	tabBlockSaving
+	tabBlockConflict
+	tabBlockDirty
+)
+
+type blockedFileTab struct {
+	path   string
+	reason tabCloseBlockReason
+}
+
+func tabCloseBlockReasonFor(tab *openFileTab) tabCloseBlockReason {
+	if tab == nil {
+		return tabBlockNone
+	}
+	switch {
+	case tab.saving.Peek():
+		return tabBlockSaving
+	case tab.diskConflict.Peek():
+		return tabBlockConflict
+	case tab.isDirtyPeek():
+		return tabBlockDirty
+	default:
+		return tabBlockNone
+	}
+}
+
+func partitionClosableTabs(tabs []*openFileTab, targetPath string, mode tabCloseMode) (closable []*openFileTab, blocked []blockedFileTab) {
+	targetIdx := -1
+	for i, t := range tabs {
+		if t != nil && t.path == targetPath {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return nil, nil
+	}
+	for i, t := range tabs {
+		if t == nil {
+			continue
+		}
+		if mode == tabCloseOthers && i == targetIdx {
+			continue
+		}
+		if mode == tabCloseRight && i <= targetIdx {
+			continue
+		}
+		if reason := tabCloseBlockReasonFor(t); reason != tabBlockNone {
+			blocked = append(blocked, blockedFileTab{path: t.path, reason: reason})
+		} else {
+			closable = append(closable, t)
+		}
+	}
+	return closable, blocked
+}
+
+func batchCloseTargetCount(tabs []*openFileTab, targetPath string, mode tabCloseMode) int {
+	targetIdx := -1
+	for i, t := range tabs {
+		if t != nil && t.path == targetPath {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return 0
+	}
+	if mode == tabCloseRight {
+		return len(tabs) - 1 - targetIdx
+	}
+	return len(tabs) - 1
+}
+
+func hasBatchCloseTargets(tabs []*openFileTab, targetPath string, mode tabCloseMode) bool {
+	return batchCloseTargetCount(tabs, targetPath, mode) > 0
+}
+
+func blockedTabReasonCopy(reason tabCloseBlockReason, lang Lang) string {
+	switch reason {
+	case tabBlockSaving:
+		return [2]string{"正在保存中", "Saving…"}[lang]
+	case tabBlockConflict:
+		return [2]string{"存在磁盘冲突，请先处理", "Disk conflict; resolve first"}[lang]
+	case tabBlockDirty:
+		return [2]string{"有未保存的更改", "Has unsaved changes"}[lang]
+	default:
+		return ""
+	}
+}
+
 func fileTabDisplayLabels(tabs []*openFileTab) map[string]string {
 	baseCounts := make(map[string]int, len(tabs))
 	for _, t := range tabs {
@@ -63,6 +164,7 @@ func (p *workspacePanel) renderFileTabBar(
 	showBack bool,
 	activateTab func(string, bool),
 	closeFileTab func(string),
+	closeBatchTabs func(string, tabCloseMode),
 ) {
 	ctx := myui.Current()
 	const (
@@ -140,7 +242,16 @@ func (p *workspacePanel) renderFileTabBar(
 								OnClick(func() { activateTab(tab.path, true) }).
 								PopoverMenu(func(m *myui.Menu) {
 									styleActionMenu(m)
+									tabsSnap := fs.tabs.Peek()
+									canCloseOthers := hasBatchCloseTargets(tabsSnap, tab.path, tabCloseOthers)
+									canCloseRight := hasBatchCloseTargets(tabsSnap, tab.path, tabCloseRight)
 									m.Item(p.tr("关闭", "Close")).Icon(sidebarIcons[icClose]).OnClick(func() { closeFileTab(tab.path) })
+									m.Item(p.tr("关闭其他标签页", "Close other tabs")).Icon(sidebarIcons[icCloseOthers]).Disabled(!canCloseOthers).OnClick(func() {
+										closeBatchTabs(tab.path, tabCloseOthers)
+									})
+									m.Item(p.tr("关闭右侧标签页", "Close tabs to the right")).Icon(sidebarIcons[icChevRight]).Disabled(!canCloseRight).OnClick(func() {
+										closeBatchTabs(tab.path, tabCloseRight)
+									})
 									m.Separator()
 									m.Item(p.tr("复制路径", "Copy path")).Icon(sidebarIcons[icCopy]).OnClick(func() {
 										ctx.WriteClipboard(tab.path)
@@ -269,6 +380,42 @@ func (p *workspacePanel) renderFileTabBar(
 							})
 						})
 					})
+					myui.Dynamic(func() {
+						tabs := fs.tabs.Get()
+						sel := fs.selected.Get()
+						canCloseOthers := hasBatchCloseTargets(tabs, sel, tabCloseOthers)
+						canCloseRight := hasBatchCloseTargets(tabs, sel, tabCloseRight)
+						rowH := pickerDimension(pickerRowHeight, 48)
+						myui.Column().Style(
+							s.Width(s.Fill), s.Padding(4), s.Gap(2),
+							s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+						).Children(func() {
+							batchRow := func(icon *myui.SVG, label string, enabled bool, mode tabCloseMode) {
+								myui.Row().Style(
+									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+									s.Width(s.Fill), s.Height(rowH),
+									s.Padding(0, 10), s.Radius(rheaRadiusControl),
+									s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+									s.Disabled(s.Opacity(0.42), s.Cursor(s.CursorDefault)),
+									s.Cursor(s.CursorPointer),
+								).Focusable().Role(myui.RoleButton).Label(label).Disabled(!enabled).OnClick(func() {
+									if !enabled {
+										return
+									}
+									fs.overflowOpen.Set(false)
+									closeBatchTabs(sel, mode)
+								}).Children(func() {
+									glyph(icon, 14, colTextSecondary)
+									myui.Text(label).Style(
+										s.FontSize(12.5), s.TextColor(s.Palette.Text),
+										s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+									)
+								})
+							}
+							batchRow(icCloseOthers, p.tr("关闭其他标签页", "Close other tabs"), canCloseOthers, tabCloseOthers)
+							batchRow(icChevRight, p.tr("关闭右侧标签页", "Close tabs to the right"), canCloseRight, tabCloseRight)
+						})
+					})
 				})
 			}, myui.Placement{Side: myui.SideBottom, Align: s.End, Offset: 4})
 		})
@@ -279,6 +426,7 @@ func (p *workspacePanel) renderFileDialogs(
 	fs *panelFilesState,
 	saveFileTab func(*openFileTab, bool, func()),
 	revertFileTab func(*openFileTab),
+	activateTab func(string, bool),
 ) {
 	// Single-tab close confirmation dialog ("要保存吗").
 	myui.Dialog(fs.closeConfirmOpen, func(panel myui.Element) {
@@ -355,6 +503,130 @@ func (p *workspacePanel) renderFileDialogs(
 					}
 					revertFileTab(cur)
 				}).Style(s.Height(btnH))
+			})
+		})
+	})
+
+	// Batch-close blocked tabs reason list dialog.
+	myui.Dialog(fs.blockedCloseOpen, func(panel myui.Element) {
+		blocked := fs.blockedCloseTabs.Peek()
+		closedCount := fs.blockedCloseClosed.Peek()
+		lang := p.panelTarget.lang
+		title := p.tr("无法关闭的标签页", "Tabs that couldn't be closed")
+		if closedCount > 0 {
+			title = p.tr("部分标签页无法关闭", "Some tabs couldn't be closed")
+		}
+		var body string
+		if lang == LangZH {
+			if closedCount > 0 {
+				body = fmt.Sprintf("已关闭 %d 个可安全关闭的标签页，以下 %d 个标签页已保留。点击条目可切换至对应文件处理：", closedCount, len(blocked))
+			} else {
+				body = fmt.Sprintf("以下 %d 个标签页无法关闭，已保留。点击条目可切换至对应文件处理：", len(blocked))
+			}
+		} else {
+			keptNoun := "tabs"
+			if len(blocked) == 1 {
+				keptNoun = "tab"
+			}
+			if closedCount > 0 {
+				closedNoun := "tabs"
+				if closedCount == 1 {
+					closedNoun = "tab"
+				}
+				body = fmt.Sprintf("Closed %d clean %s; kept the following %d %s. Click an item to switch to it:", closedCount, closedNoun, len(blocked), keptNoun)
+			} else {
+				body = fmt.Sprintf("The following %d %s couldn't be closed and were kept open. Click an item to switch to it:", len(blocked), keptNoun)
+			}
+		}
+		btnH := pickerDimension(30, mobileTouchTarget)
+		rowH := pickerDimension(42, 48)
+		isCompact := myui.Untrack(compactPicker())
+		styleDialogPanel(panel, 480, title).Children(func() {
+			dialogTitle(title)
+			myui.Text(body).Style(s.FontSize(13), s.TextColor(colTextSecondary))
+			myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(240)).Children(func() {
+				myui.Column().Style(
+					s.Width(s.Fill), s.Radius(rheaRadiusPopover), s.Overflow(s.Clip),
+					s.Background(colCanvasSubtle),
+					s.BorderWidth(1), s.BorderColor(colHairline),
+				).Children(func() {
+					for i, item := range blocked {
+						item := item
+						base := path.Base(item.path)
+						dir := path.Dir(item.path)
+						if dir == "." {
+							dir = ""
+						}
+						reasonText := blockedTabReasonCopy(item.reason, lang)
+						borderBottom := float32(0)
+						if i < len(blocked)-1 {
+							borderBottom = 1
+						}
+						myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+							s.Width(s.Fill), s.MinHeight(rowH), s.Padding(8, 12),
+							s.BorderWidth(0, 0, borderBottom, 0), s.BorderColor(colHairline),
+							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+							s.Cursor(s.CursorPointer),
+						).Focusable().Role(myui.RoleButton).Label(item.path + " · " + reasonText).Tooltip(item.path).OnClick(func() {
+							fs.blockedCloseOpen.Set(false)
+							activateTab(item.path, false)
+						}).Children(func() {
+							myui.Row().Style(s.Width(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+								switch item.reason {
+								case tabBlockSaving:
+									thinkingSpinnerSized(13)
+								case tabBlockConflict:
+									glyph(icAlert, 14, s.Palette.Warning)
+								default:
+									glyph(icFile, 14, colTextSecondary)
+								}
+							})
+							if isCompact {
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									myui.Text(base).Style(
+										s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+										s.MaxLines(1), s.MinWidth(0),
+									)
+									if dir != "" {
+										myui.Text(dir).Style(
+											s.FontSize(11.5), s.TextColor(colTextTertiary),
+											s.MaxLines(1), s.MinWidth(0),
+										)
+									}
+								})
+							} else {
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.Grow(1), s.MinWidth(0)).Children(func() {
+									myui.Text(base).Style(
+										s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+										s.MaxLines(1), s.NoShrink(true), s.MaxWidth(160),
+									)
+									if dir != "" {
+										myui.Text(dir).Style(
+											s.FontSize(11.5), s.TextColor(colTextTertiary),
+											s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+										)
+									}
+								})
+							}
+							switch item.reason {
+							case tabBlockSaving:
+								softStatusBadge(reasonText, nil, colTextSecondary, colSurfaceSubtle)
+							default:
+								softStatusBadge(reasonText, nil, s.Palette.Warning, colWarnWash)
+							}
+							glyph(icChevRight, 13, colTextTertiary)
+						})
+					}
+				})
+			})
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.End),
+				s.Width(s.Fill), s.Padding(4, 0, 0, 0),
+			).Children(func() {
+				sizedActionBtn(p.tr("知道了", "Got it"), btnH, true, func() {
+					fs.blockedCloseOpen.Set(false)
+				})
 			})
 		})
 	})
