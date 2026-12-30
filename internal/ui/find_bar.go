@@ -198,6 +198,9 @@ func (a *App) hasBlockingOverlay() bool {
 }
 
 func (a *App) handleFindShortcut() {
+	if a.handleFileEditorFindShortcut() {
+		return
+	}
 	target := a.focusedConversationPeek()
 	if a.inspectorOpen.Peek() {
 		if a.inspectorExpanded.Peek() {
