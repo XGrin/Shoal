@@ -3230,11 +3230,11 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 		t.Fatalf("expected timestamp %q on hovered cancelled/ended assistant row", wantStamp)
 	}
 
-	copyBtnBelow := func(anchor myui.Rect) (myui.Rect, bool) {
+	copyBtnBelow := func(anchor myui.Rect, label string) (myui.Rect, bool) {
 		var best myui.Rect
 		found := false
 		for _, n := range tt.AccessAll() {
-			if n.Name != "Copy message" || n.Bounds.Y < anchor.Y {
+			if n.Name != label || n.Bounds.Y < anchor.Y {
 				continue
 			}
 			if !found || n.Bounds.Y < best.Y {
@@ -3245,7 +3245,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 		return best, found
 	}
 
-	// 3. Hovering a completed assistant message reveals timestamp + Copy button; clicking copies full text
+	// 3. Hovering a completed assistant message reveals timestamp + Copy turn reply button; clicking copies full text
 	// and resets its Copied feedback cleanly via ctx.After (virtual clock, no stray goroutine timer).
 	doneRect, ok := tt.Find("Completed assistant reply body to copy.")
 	if !ok {
@@ -3257,9 +3257,9 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	if !tt.HasText(wantStamp) {
 		t.Fatalf("expected timestamp %q on hover of completed assistant message, texts=%v", wantStamp, tt.Texts())
 	}
-	doneCopyRect, ok := copyBtnBelow(doneRect)
+	doneCopyRect, ok := copyBtnBelow(doneRect, "Copy turn reply")
 	if !ok {
-		t.Fatal("missing Copy message button under hovered completed assistant message")
+		t.Fatal("missing Copy turn reply button under hovered completed assistant message")
 	}
 	tt.ClickAt(doneCopyRect.Center())
 	settleFrames(tt)
@@ -3269,7 +3269,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	tt.Advance(1250 * time.Millisecond)
 	settleFrames(tt)
 
-	// 4. Hovering a user message reveals right-aligned timestamp + Copy button; clicking copies user text.
+	// 4. Hovering a user message reveals right-aligned timestamp + Copy message button; clicking copies user text.
 	userRect, ok := tt.Find("User question text")
 	if !ok {
 		t.Fatal("missing user message")
@@ -3277,7 +3277,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	tt.MoveTo(userRect.Center())
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	copyRect, ok := copyBtnBelow(userRect)
+	copyRect, ok := copyBtnBelow(userRect, "Copy message")
 	if !ok {
 		t.Fatal("missing Copy message button under hovered user message")
 	}
@@ -3290,7 +3290,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 		t.Fatalf("clipboard = %q, want user question text", got)
 	}
 
-	// 5. Hovering a zero-timestamp message still shows Copy button without rendering a timestamp.
+	// 5. Hovering a zero-timestamp message still shows Copy turn reply button without rendering a timestamp.
 	zeroRect, ok := tt.Find("Message with zero timestamp.")
 	if !ok {
 		t.Fatal("missing zero-timestamp assistant message")
@@ -3298,8 +3298,8 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	tt.MoveTo(zeroRect.Center())
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	if _, ok := copyBtnBelow(zeroRect); !ok {
-		t.Fatal("missing Copy message button on zero-timestamp message")
+	if _, ok := copyBtnBelow(zeroRect, "Copy turn reply"); !ok {
+		t.Fatal("missing Copy turn reply button on zero-timestamp message")
 	}
 
 	// 6. Tablet / iPadOS width (760pt -> layoutTablet) always shows action strip without requiring hover.
@@ -3338,9 +3338,11 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 		newTranscriptRow(client.Item{ID: "u-single", TurnID: "turn-single", Kind: client.ItemUserMessage, Markdown: "单段提问", CreatedAt: tSingle}),
 		newTranscriptRow(client.Item{ID: "a-single", TurnID: "turn-single", Kind: client.ItemAssistantMessage, Markdown: "单段最终回复内容。", CreatedAt: tSingle}),
 		newTranscriptRow(client.Item{ID: "u-multi", TurnID: "turn-multi", Kind: client.ItemUserMessage, Markdown: "排查测试并修复", CreatedAt: t1}),
+		newTranscriptRow(client.Item{ID: "think-1", TurnID: "turn-multi", Kind: client.ItemThinking, Markdown: "内部推理内容不应被复制", CreatedAt: t1}),
 		newTranscriptRow(client.Item{ID: "a-mid-1", TurnID: "turn-multi", Kind: client.ItemAssistantMessage, Markdown: "第一段中间进度：先检查构建脚本与依赖。", CreatedAt: t1}),
 		newTranscriptRow(client.Item{ID: "tool-1", TurnID: "turn-multi", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "Bash", Command: "go test ./internal/ui", Status: client.ToolDone}, CreatedAt: t2}),
-		newTranscriptRow(client.Item{ID: "a-mid-2", TurnID: "turn-multi", Kind: client.ItemAssistantMessage, Markdown: "第二段中间进度：测试定位完毕，正在验证修复。", CreatedAt: t2}),
+		newTranscriptRow(client.Item{ID: "ap-1", TurnID: "turn-multi", Kind: client.ItemApproval, Approval: &client.Approval{ID: "ap-1", ToolName: "Bash", Command: "rm -rf /tmp/x", Decision: client.ApprovalApproved}, CreatedAt: t2}),
+		newTranscriptRow(client.Item{ID: "a-mid-2", TurnID: "turn-multi", Kind: client.ItemAssistantMessage, Markdown: "第二段中间进度：测试定位完毕，正在验证修复。\n\n- 已核对用例", CreatedAt: t2}),
 		newTranscriptRow(client.Item{ID: "a-final", TurnID: "turn-multi", Kind: client.ItemAssistantMessage, Markdown: "最终答复：所有单元测试均已通过。", CreatedAt: t3}),
 	}
 	app.setTranscriptRows(rows)
@@ -3351,10 +3353,10 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 	tt.Advance(500 * time.Millisecond)
 	settleFrames(tt)
 
-	copyButtons := func() []myui.AccessInfo {
+	buttonsNamed := func(name string) []myui.AccessInfo {
 		var out []myui.AccessInfo
 		for _, n := range tt.AccessAll() {
-			if n.Role == myui.RoleButton && n.Name == app.strPeek().CopyMessage {
+			if n.Role == myui.RoleButton && n.Name == name {
 				out = append(out, n)
 			}
 		}
@@ -3362,9 +3364,12 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 	}
 
 	// While turn-multi is still active, none of its assistant messages mount a footer.
-	// Only the two user messages and the single finished assistant turn mount Copy buttons.
-	if got := len(copyButtons()); got != 3 {
-		t.Fatalf("while turn-multi active, copy button count = %d, want 3 (2 user + 1 finished single turn)", got)
+	// User messages keep CopyMessage ("复制消息"); the single finished assistant turn mounts CopyTurnReply ("复制本轮回复").
+	if got := len(buttonsNamed(app.strPeek().CopyMessage)); got != 2 {
+		t.Fatalf("while turn-multi active, user copy button count = %d, want 2", got)
+	}
+	if got := len(buttonsNamed(app.strPeek().CopyTurnReply)); got != 1 {
+		t.Fatalf("while turn-multi active, assistant turn copy button count = %d, want 1 (finished single turn)", got)
 	}
 	for _, midText := range []string{"第一段中间进度：先检查构建脚本与依赖。", "第二段中间进度：测试定位完毕，正在验证修复。", "最终答复：所有单元测试均已通过。"} {
 		r, ok := tt.Find(midText)
@@ -3379,7 +3384,7 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 		}
 	}
 
-	// Finish turn-multi: only the final assistant reply gains timestamp + Copy.
+	// Finish turn-multi: only the final assistant reply gains timestamp + CopyTurnReply.
 	idleSess := sess
 	idleSess.State = client.SessionIdle
 	idleSess.ActiveTurnID = ""
@@ -3387,8 +3392,11 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 	tt.Advance(500 * time.Millisecond)
 	settleFrames(tt)
 
-	if got := len(copyButtons()); got != 4 {
-		t.Fatalf("after turn-multi ends, copy button count = %d, want 4 (2 user + 2 turn-end assistant replies)", got)
+	if got := len(buttonsNamed(app.strPeek().CopyMessage)); got != 2 {
+		t.Fatalf("after turn-multi ends, user copy button count = %d, want 2", got)
+	}
+	if got := len(buttonsNamed(app.strPeek().CopyTurnReply)); got != 2 {
+		t.Fatalf("after turn-multi ends, assistant turn copy button count = %d, want 2 (2 turn-end assistant replies)", got)
 	}
 	if _, ok := tt.Find("引用回复"); ok {
 		t.Fatal("whole-reply 引用回复 button must not be rendered")
@@ -3414,7 +3422,8 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 		}
 	}
 
-	// Hovering the final reply reveals its timestamp and Copy copies the final reply.
+	// Hovering the final reply reveals its timestamp and CopyTurnReply copies all visible
+	// assistant paragraphs in turn-multi in display order (excluding thinking, tool, approval, and other turns).
 	finalRect, ok := tt.Find("最终答复：所有单元测试均已通过。")
 	if !ok {
 		t.Fatal("missing final reply")
@@ -3427,7 +3436,7 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 	}
 	var finalCopy myui.Rect
 	foundFinalCopy := false
-	for _, b := range copyButtons() {
+	for _, b := range buttonsNamed(app.strPeek().CopyTurnReply) {
 		if b.Bounds.Y >= finalRect.Y {
 			finalCopy = b.Bounds
 			foundFinalCopy = true
@@ -3435,15 +3444,16 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 		}
 	}
 	if !foundFinalCopy {
-		t.Fatal("missing Copy button under final reply")
+		t.Fatal("missing CopyTurnReply button under final reply")
 	}
 	tt.ClickAt(finalCopy.Center())
 	settleFrames(tt)
-	if got := tt.Clipboard(); got != "最终答复：所有单元测试均已通过。" {
-		t.Fatalf("clipboard = %q, want final reply", got)
+	wantTurnMulti := "第一段中间进度：先检查构建脚本与依赖。\n\n第二段中间进度：测试定位完毕，正在验证修复。\n\n- 已核对用例\n\n最终答复：所有单元测试均已通过。"
+	if got := tt.Clipboard(); got != wantTurnMulti {
+		t.Fatalf("clipboard = %q, want full turn reply %q", got, wantTurnMulti)
 	}
 
-	// Single-message finished turn also displays its footer on hover.
+	// Single-message finished turn displays its footer on hover and copies only that turn.
 	singleRect, ok := tt.Find("单段最终回复内容。")
 	if !ok {
 		t.Fatal("missing single-message reply")
@@ -3453,6 +3463,49 @@ func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
 	settleFrames(tt)
 	if !tt.HasText(stampSingle) {
 		t.Fatalf("expected single-message reply timestamp %q on hover", stampSingle)
+	}
+	var singleCopy myui.Rect
+	foundSingleCopy := false
+	for _, b := range buttonsNamed(app.strPeek().CopyTurnReply) {
+		if b.Bounds.Y >= singleRect.Y && b.Bounds.Y < finalRect.Y {
+			singleCopy = b.Bounds
+			foundSingleCopy = true
+			break
+		}
+	}
+	if !foundSingleCopy {
+		t.Fatal("missing CopyTurnReply button under single-message reply")
+	}
+	tt.ClickAt(singleCopy.Center())
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "单段最终回复内容。" {
+		t.Fatalf("single-turn clipboard = %q, want %q", got, "单段最终回复内容。")
+	}
+
+	// User message copy button still copies only that user message.
+	userMultiRect, ok := tt.Find("排查测试并修复")
+	if !ok {
+		t.Fatal("missing user message")
+	}
+	tt.MoveTo(userMultiRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	var userCopy myui.Rect
+	foundUserCopy := false
+	for _, b := range buttonsNamed(app.strPeek().CopyMessage) {
+		if b.Bounds.Y >= userMultiRect.Y {
+			userCopy = b.Bounds
+			foundUserCopy = true
+			break
+		}
+	}
+	if !foundUserCopy {
+		t.Fatal("missing CopyMessage button under user message")
+	}
+	tt.ClickAt(userCopy.Center())
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "排查测试并修复" {
+		t.Fatalf("user clipboard = %q, want %q", got, "排查测试并修复")
 	}
 
 	// Text selection quoting still works on intermediate progress paragraphs (#104).
@@ -3612,8 +3665,8 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 	if clocks != 1 {
 		t.Fatalf("expected the %s clock once on the hovered final reply, got %d: %v", clock, clocks, tt.Texts())
 	}
-	if _, ok := tt.Find(app.strPeek().CopyMessage); !ok {
-		t.Fatalf("missing Copy message button on the final reply with turn timing, texts=%v", tt.Texts())
+	if _, ok := tt.Find(app.strPeek().CopyTurnReply); !ok {
+		t.Fatalf("missing Copy turn reply button on the final reply with turn timing, texts=%v", tt.Texts())
 	}
 
 	// 3. Narrow mobile and dark theme checks on the longest line (a turn from an earlier year):
@@ -3662,9 +3715,9 @@ func TestTurnTimingDisplayAndLayout(t *testing.T) {
 			if mtt.HasExactText(formatMessageTimestamp(pastEnd, time.Now(), tc.lang)) {
 				t.Fatalf("final reply repeated its timestamp beside turn timing in %s, texts=%v", tc.name, mtt.Texts())
 			}
-			copyRect, ok := mtt.Find(mApp.strPeek().CopyMessage)
+			copyRect, ok := mtt.Find(mApp.strPeek().CopyTurnReply)
 			if !ok {
-				t.Fatalf("missing copy button in %s", tc.name)
+				t.Fatalf("missing copy turn reply button in %s", tc.name)
 			}
 			if copyRect.X+copyRect.W > tc.w+0.5 {
 				t.Fatalf("copy button overflowed viewport %.0f: rect=%+v", tc.w, copyRect)

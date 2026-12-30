@@ -242,6 +242,13 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							}))
 							referenceKey := a.bindReferences(area)
 							complete := a.completionMenu(area, anchor, centered)
+							area.OnChange(func() {
+								caret, selEnd := area.TextSelection()
+								if caret != selEnd {
+									caret = -1
+								}
+								a.compose.syncGitHubRefsForDraft(a.draft.Peek(), caret)
+							})
 							// Every paste (keyboard, menu, a held finger's edit menu) offers Paste for
 							// an image too, which the composer attaches.
 							area.OnPaste(func(string) bool { return a.pasteClipboardImage() })

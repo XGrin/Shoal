@@ -265,6 +265,7 @@ func (a *App) selectFallbackHostAfterRemoval(removedHostID string, keepSavedWhen
 	// so nothing of it is kept under the next host's name and the next host's own draft stays.
 	a.draft.Set("")
 	a.compose.chats.Set(nil)
+	a.compose.clearGitHubRefs()
 	a.compose.clearQuotes()
 	a.compose.setFiles(nil, nil)
 	a.historyDraft = nil
@@ -370,6 +371,7 @@ func (a *App) stopLocalEngineNow() {
 			if a.hostByIDPeek(curActive).ID == "" {
 				if curActive != "" {
 					a.compose.purgeHost(curActive)
+					a.purgeGitHubPreviewsForHost(curActive)
 					if a.pendingRestore.HostID == curActive {
 						a.pendingRestore = client.SessionKey{}
 					}
@@ -430,6 +432,7 @@ func (a *App) removeRemoteHost(hostID string) {
 		}
 	}
 	a.compose.purgeHost(hostID)
+	a.purgeGitHubPreviewsForHost(hostID)
 	a.deletePictures(client.SessionKey{HostID: hostID})
 	a.githubCache.Forget(client.SessionKey{HostID: hostID}, a.githubCacheError)
 	delete(a.organizations, hostID)

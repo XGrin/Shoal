@@ -128,6 +128,7 @@ type hostedSource struct {
 type panelSessionState struct {
 	undoRepo         *myui.Signal[bool]
 	githubStates     *myui.Signal[map[string]string]
+	githubTitles     *myui.Signal[map[string]string]
 	linkedURLs       []string
 	linkedAt         time.Time
 	sideExpanded     *myui.Signal[bool]
@@ -162,6 +163,7 @@ type panelSessionState struct {
 func newPanelSessionState(diffWrap bool) *panelSessionState {
 	return &panelSessionState{
 		githubStates:  myui.NewSignalFunc(map[string]string{}, nil),
+		githubTitles:  myui.NewSignalFunc(map[string]string{}, nil),
 		sideExpanded:  myui.NewSignal(true),
 		sideFolded:    myui.NewSignalFunc([]client.SidebarGroupKey(nil), nil),
 		tabs:          myui.NewSignalFunc([]*panelTab(nil), nil),

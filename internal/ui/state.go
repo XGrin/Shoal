@@ -270,6 +270,9 @@ type App struct {
 	panelListeners              map[uint64]func(client.Event)
 	panelSessions               map[string]*panelSessionState
 	githubAvatars               map[string]githubBitmap
+	githubPreviews              map[githubPreviewKey]*myui.Signal[githubPreviewEntry]
+	githubPreviewLoading        map[githubPreviewKey]bool
+	githubPreviewHostGen        map[string]uint64
 	inspectorWidth              *myui.Signal[float32]
 	router                      *myui.Router
 	listEl                      *myui.ListElement[*transcriptRow, string]
@@ -488,6 +491,9 @@ func newConversationState(c client.Client, opts Options) *App {
 		panelListeners:            make(map[uint64]func(client.Event)),
 		panelSessions:             make(map[string]*panelSessionState),
 		githubAvatars:             make(map[string]githubBitmap),
+		githubPreviews:            make(map[githubPreviewKey]*myui.Signal[githubPreviewEntry]),
+		githubPreviewLoading:      make(map[githubPreviewKey]bool),
+		githubPreviewHostGen:      make(map[string]uint64),
 		router:                    myui.NewRouter("/hosts"),
 		unseenSinceScroll:         myui.NewSignal(0),
 		bannerErr:                 myui.NewSignal(""),

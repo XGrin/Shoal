@@ -48,17 +48,26 @@ func (a *App) githubTitleLinks(ss client.Session, mode layoutMode) {
 			break
 		}
 		state := st.githubStates.Get()[u]
-		label, tip := githubLabel(u), githubShortURL(u)
+		label := githubLabel(u)
 		if state != "" {
-			suffix := " · " + githubState(state, a.lang.Get())
-			label += suffix
-			tip += suffix
+			label += " · " + githubState(state, a.lang.Get())
 		}
-		myui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true), s.Height(24), s.Padding(0, 7), s.Radius(rheaRadiusKeycap), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).
-			Focusable().Role(myui.RoleButton).Label(label).Tooltip(tip).OnClick(func() { st.openGitHub(u); a.showInspector(mode) }).Children(func() {
+		openItem := func() { st.openGitHub(u); a.showInspector(mode) }
+		pill := myui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true), s.Height(24), s.Padding(0, 7), s.Radius(rheaRadiusKeycap), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer)).
+			Focusable().Role(myui.RoleButton).Label(label).OnClick(openItem)
+		pill.Children(func() {
 			githubStatusIcon(u, state)
 			myui.Text("#"+u[strings.LastIndex(u, "/")+1:]).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 		})
+		a.attachGitHubPreviewCard(pill, githubPreviewMeta{
+			hostID:      ss.HostID,
+			workspaceID: ss.WorkspaceID,
+			sessionID:   ss.ID,
+			checkout:    ss.CWD,
+			scope:       (panelTarget{host: ss.HostID, parent: ss.ID}).scopeKey(),
+			url:         u,
+			state:       state,
+		}, myui.SideBottom, s.Start, openItem)
 	}
 }
 
@@ -101,16 +110,26 @@ func (st *panelSessionState) openGitHub(url string) {
 func (p *workspacePanel) pullChip(c protocol.Revision) {
 	if url := c.PullURL; url != "" {
 		n := url[strings.LastIndex(url, "/")+1:]
-		myui.Row().Style(
+		openPR := func() { p.state.openGitHub(url) }
+		chip := myui.Row().Style(
 			s.Align(s.Center), s.Justify(s.Center), s.Gap(3),
 			s.MinWidth(minTargetSize), s.MinHeight(minTargetSize),
 			s.Background(colRowSelected), s.Radius(rheaRadiusKeycap), s.Padding(0, 5),
 			s.Hover(s.Background(colBarPressed)), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
-		).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(func() { p.state.openGitHub(url) }).Children(func() {
+		).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(openPR)
+		chip.Children(func() {
 			glyph(icPull, 11, colAccentTint)
 			myui.Text(n).Style(s.FontSize(11), s.TextColor(colAccentTint))
 		})
+		p.attachGitHubPreviewCard(chip, githubPreviewMeta{
+			hostID:      p.host,
+			workspaceID: p.workspace,
+			sessionID:   p.parent,
+			checkout:    p.dir,
+			scope:       p.panelTarget.scopeKey(),
+			url:         url,
+		}, myui.SideBottom, s.End, openPR)
 	}
 }
 
@@ -230,12 +249,19 @@ func (a *App) watchLinkedStatuses() {
 					}
 					reportedFailure = false
 					states := maps.Clone(st.githubStates.Peek())
+					titles := maps.Clone(st.githubTitles.Peek())
 					for _, u := range ss.GitHub {
 						states[u] = "UNAVAILABLE"
 					}
 					for _, ref := range r.GitHubRefs {
-						states[ref.URL] = githubStatus(ref.State, ref.StateReason, ref.IsDraft)
+						stVal := githubStatus(ref.State, ref.StateReason, ref.IsDraft)
+						states[ref.URL] = stVal
+						if t := strings.TrimSpace(ref.Title); t != "" {
+							titles[ref.URL] = t
+						}
+						a.seedGitHubPreview(ss.HostID, ref.URL, "", ref.Title, stVal)
 					}
+					st.githubTitles.Set(titles)
 					a.storeGitHubStates(st, ss.Key(), states)
 					st.linkedURLs, st.linkedAt = slices.Clone(ss.GitHub), time.Now()
 				})
@@ -451,11 +477,22 @@ func (p *workspacePanel) githubView(tab *panelTab) {
 							p.setClientErr(fmt.Errorf("%s", r.GitHub.TimelineError))
 						}
 						states := maps.Clone(p.state.githubStates.Peek())
+						titles := maps.Clone(p.state.githubTitles.Peek())
 						v := r.GitHub
+						p.storeGitHubPreviewItem(p.host, u, v)
 						states[u] = githubStatus(v.State, v.StateReason, v.IsDraft)
-						for _, ref := range v.Related {
-							states[ref.URL] = githubStatus(ref.State, ref.StateReason, ref.IsDraft)
+						if t := strings.TrimSpace(v.Title); t != "" {
+							titles[u] = t
 						}
+						for _, ref := range v.Related {
+							refState := githubStatus(ref.State, ref.StateReason, ref.IsDraft)
+							states[ref.URL] = refState
+							if t := strings.TrimSpace(ref.Title); t != "" {
+								titles[ref.URL] = t
+							}
+							p.seedGitHubPreview(p.host, ref.URL, "", ref.Title, refState)
+						}
+						p.state.githubTitles.Set(titles)
 						p.storeGitHubStates(p.state, client.SessionKey{HostID: p.host, SessionID: p.parent}, states)
 					}
 				case "diff":

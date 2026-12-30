@@ -540,6 +540,7 @@ func (a *App) mountSession(key client.SessionKey, sess client.Session, items []c
 		}
 	}
 	a.draft.Set(sess.Draft)
+	a.compose.bindGitHubRefsDraft(sess.Draft)
 	a.compose.cancelRefillIfCleared(key, sess.Draft, len(a.compose.files.Peek()) > 0 || len(a.compose.chats.Peek()) > 0 || len(a.compose.quotes.Peek()) > 0)
 	if notice := a.compose.takeRefillNotice(key); notice != "" {
 		a.notifyToast(notice, "warning")
@@ -1090,6 +1091,7 @@ func (a *App) finishDeleteSession(key client.SessionKey, sessions []client.Sessi
 	deletedActiveOrParent := sessionBelongsToDeletionRoot(curKey, curSess, key)
 	if deletedActiveOrParent {
 		a.compose.chats.Set(nil)
+		a.compose.clearGitHubRefs()
 		a.compose.clearQuotes()
 		a.compose.setFiles(nil, nil)
 		if first, ok := firstTopLevelSession(a.sessionsByH.Peek()[key.HostID]); ok {
@@ -1138,6 +1140,7 @@ func (a *App) clearActiveSession() {
 	a.sessionMDOpts = nil
 	a.activeSeq = 0
 	a.draft.Set("")
+	a.compose.bindGitHubRefsDraft("")
 	a.rowByID = make(map[string]*transcriptRow)
 	a.setTranscriptRows(nil)
 	a.hasMoreItems.Set(false)
@@ -1311,6 +1314,7 @@ func (a *App) applyEvent(ev client.Event) {
 			a.compose.pruneSessions(ev.HostID, keepIDs)
 			if !stillExists {
 				a.compose.chats.Set(nil)
+				a.compose.clearGitHubRefs()
 				a.compose.clearQuotes()
 				a.compose.setFiles(nil, nil)
 				a.activeKey.Set(client.SessionKey{})

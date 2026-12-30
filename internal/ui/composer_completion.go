@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -216,6 +218,7 @@ func (a *App) runComposerCommand(text string) bool {
 		if a.activeKey.Peek().SessionID == "" && a.lane == nil {
 			// The host keeps its unsent draft until cleared; /new clears all of it.
 			a.compose.chats.Set(nil)
+			a.compose.clearGitHubRefs()
 			a.compose.clearQuotes()
 			a.compose.setFiles(nil, nil)
 		}
@@ -815,20 +818,47 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 			a.insertChat(area, client.SessionKey{HostID: a.chatTargetHostPeek().ID, SessionID: v.insert}, t.start, t.end)
 			return
 		}
+		prevDraft := a.draft.Peek()
+		insertRunes := utf8.RuneCountInString(v.insert)
+		a.compose.suppressGitHubSync = true
 		area.ReplaceText(t.start, t.end, v.insert)
-		if t.trigger == "#" && v.ghURL != "" && autoLinkSig.Peek() {
-			key := a.activeKey.Peek()
-			if key.SessionID != "" {
-				if !slices.Contains(a.activeSess.Peek().GitHub, v.ghURL) {
-					a.applyGitHubAutoLinksAsync(key, []string{v.ghURL})
-				}
-			} else {
-				if a.historyDraft == nil {
-					a.historyDraft = &homeDraft{}
-				}
-				refToken := strings.TrimSpace(v.insert)
-				if !slices.ContainsFunc(a.historyDraft.githubLinks, func(l draftGitHubLink) bool { return l.url == v.ghURL }) {
-					a.historyDraft.githubLinks = append(a.historyDraft.githubLinks, draftGitHubLink{token: refToken, url: v.ghURL})
+		a.compose.suppressGitHubSync = false
+		nextDraft := a.draft.Peek()
+		a.compose.applyGitHubRefsSplice(prevDraft, nextDraft, t.start, t.end, t.start+insertRunes)
+		if t.trigger == "#" && v.ghURL != "" {
+			refToken := strings.TrimSpace(v.insert)
+			repo := v.ghRepo
+			if repo == "" {
+				repo = t.repo
+			}
+			a.compose.addGitHubRefAt(nextDraft, t.start, t.start+utf8.RuneCountInString(refToken), refToken, repo, v.detail, v.ghURL)
+			hostID := a.chatTargetHostPeek().ID
+			a.seedGitHubPreview(hostID, v.ghURL, repo, v.detail, v.ghState)
+			if autoLinkSig.Peek() {
+				key := a.activeKey.Peek()
+				if key.SessionID != "" {
+					if st := a.shellApp().panelSessionFor((panelTarget{host: key.HostID, parent: key.SessionID}).scopeKey()); st != nil {
+						if v.detail != "" && st.githubTitles.Peek()[v.ghURL] == "" {
+							titles := maps.Clone(st.githubTitles.Peek())
+							titles[v.ghURL] = v.detail
+							st.githubTitles.Set(titles)
+						}
+						if v.ghState != "" && st.githubStates.Peek()[v.ghURL] == "" {
+							states := maps.Clone(st.githubStates.Peek())
+							states[v.ghURL] = v.ghState
+							st.githubStates.Set(states)
+						}
+					}
+					if !slices.Contains(a.activeSess.Peek().GitHub, v.ghURL) {
+						a.applyGitHubAutoLinksAsync(key, []string{v.ghURL})
+					}
+				} else {
+					if a.historyDraft == nil {
+						a.historyDraft = &homeDraft{}
+					}
+					if !slices.ContainsFunc(a.historyDraft.githubLinks, func(l draftGitHubLink) bool { return l.url == v.ghURL }) {
+						a.historyDraft.githubLinks = append(a.historyDraft.githubLinks, draftGitHubLink{token: refToken, url: v.ghURL})
+					}
 				}
 			}
 		}

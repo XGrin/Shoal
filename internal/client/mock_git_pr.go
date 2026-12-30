@@ -317,8 +317,10 @@ func (c *MockGitPRClient) Repository(_ context.Context, host string, p protocol.
 		}, nil
 	case "github.status":
 		var refs []protocol.GitHubReference
+		seen := make(map[string]bool)
 		for _, rs := range c.repoByDir {
 			if rs.branchPR != nil && rs.branchPR.URL != "" {
+				seen[strings.ToLower(rs.branchPR.URL)] = true
 				refs = append(refs, protocol.GitHubReference{
 					URL:     rs.branchPR.URL,
 					Title:   rs.branchPR.Title,
@@ -326,6 +328,27 @@ func (c *MockGitPRClient) Repository(_ context.Context, host string, p protocol.
 					IsDraft: rs.branchPR.IsDraft,
 				})
 			}
+		}
+		for _, e := range mockGitHubEntries {
+			seg := "issues"
+			if e.kind == "pr" {
+				seg = "pull"
+			}
+			u := fmt.Sprintf("https://github.com/%s/%s/%d", strings.ToLower(e.repo), seg, e.number)
+			if seen[u] {
+				continue
+			}
+			state := e.state
+			draft := state == "DRAFT"
+			if draft {
+				state = "OPEN"
+			}
+			refs = append(refs, protocol.GitHubReference{
+				URL:     u,
+				Title:   e.title,
+				State:   state,
+				IsDraft: draft,
+			})
 		}
 		return protocol.RepositoryResult{GitHubRefs: refs}, nil
 	case "github.view":
@@ -338,6 +361,11 @@ func (c *MockGitPRClient) Repository(_ context.Context, host string, p protocol.
 				for _, failed := range rs.branchPR.FailedChecks {
 					checks = append(checks, protocol.GitHubCheck{Name: failed, Conclusion: "FAILURE"})
 				}
+				createdAt := time.Now().Add(-3 * time.Hour).UTC().Format(time.RFC3339)
+				var mergedAt string
+				if rs.branchPR.State == "MERGED" {
+					mergedAt = time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+				}
 				return protocol.RepositoryResult{
 					GitHub: &protocol.GitHubItem{
 						Title:             rs.branchPR.Title,
@@ -346,10 +374,63 @@ func (c *MockGitPRClient) Repository(_ context.Context, host string, p protocol.
 						IsDraft:           rs.branchPR.IsDraft,
 						HeadRefName:       rs.branch,
 						BaseRefName:       rs.defaultBranch,
+						CreatedAt:         createdAt,
+						MergedAt:          mergedAt,
+						ChangedFiles:      3,
+						Additions:         84,
+						Deletions:         19,
 						Author:            protocol.GitHubActor{Login: "developer"},
 						StatusCheckRollup: checks,
 					},
 				}, nil
+			}
+		}
+		for _, e := range mockGitHubEntries {
+			seg := "issues"
+			if e.kind == "pr" {
+				seg = "pull"
+			}
+			u := fmt.Sprintf("https://github.com/%s/%s/%d", strings.ToLower(e.repo), seg, e.number)
+			if strings.EqualFold(u, p.GitHubURL) {
+				state := e.state
+				draft := state == "DRAFT"
+				if draft {
+					state = "OPEN"
+				}
+				owner, _, _ := strings.Cut(e.repo, "/")
+				if owner == "" {
+					owner = "developer"
+				}
+				createdAt := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
+				item := &protocol.GitHubItem{
+					Title:     e.title,
+					Body:      fmt.Sprintf("Mock GitHub details for %s #%d.", e.repo, e.number),
+					State:     state,
+					IsDraft:   draft,
+					CreatedAt: createdAt,
+					Author:    protocol.GitHubActor{Login: owner},
+				}
+				if e.kind == "pr" {
+					item.HeadRefName = fmt.Sprintf("feat/pr-%d", e.number)
+					item.BaseRefName = "main"
+					item.ChangedFiles = 6
+					item.Additions = 248
+					item.Deletions = 36
+					if state == "MERGED" {
+						item.MergedAt = time.Now().Add(-6 * time.Hour).UTC().Format(time.RFC3339)
+					} else if state == "OPEN" && !draft {
+						item.StatusCheckRollup = []protocol.GitHubCheck{
+							{Name: "ci/build", Conclusion: "SUCCESS"},
+							{Name: "ci/test", Conclusion: "SUCCESS"},
+						}
+					}
+				} else {
+					item.Labels = []struct{ Name string }{{Name: "enhancement"}, {Name: "ui"}}
+					item.Comments = []protocol.GitHubActivity{
+						{Author: protocol.GitHubActor{Login: "developer"}, Body: "Mock follow-up comment.", CreatedAt: createdAt},
+					}
+				}
+				return protocol.RepositoryResult{GitHub: item}, nil
 			}
 		}
 		return protocol.RepositoryResult{}, errors.New("not found")

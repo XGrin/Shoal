@@ -2339,6 +2339,73 @@ func (a *App) showAssistantTurnFooter(r *transcriptRow) bool {
 	return entry != nil && entry.lastAssistant == r
 }
 
+// assistantTurnCopyText joins all non-blank assistant messages in r's turn in
+// display order, preserving Markdown formatting with clear paragraph breaks.
+// Legacy assistant rows without a turn ID copy only that single row.
+func (a *App) assistantTurnCopyText(r *transcriptRow) string {
+	if r == nil {
+		return ""
+	}
+	if r.turnID == "" {
+		return r.text.Peek()
+	}
+	entry := a.transcriptIndex.turns[r.turnID]
+	if entry == nil || len(entry.assistantRows) == 0 {
+		return r.text.Peek()
+	}
+	var parts []string
+	for _, row := range entry.assistantRows {
+		if row == nil || row.text == nil {
+			continue
+		}
+		if text := row.text.Peek(); strings.TrimSpace(text) != "" {
+			parts = append(parts, text)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	var b strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			part = strings.TrimLeft(part, "\r\n")
+		}
+		if i < len(parts)-1 {
+			part = strings.TrimRight(part, "\r\n")
+		}
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+// assistantTurnHasCopyText reports whether r's turn has any non-blank assistant
+// text to copy, subscribing to row and text signals for reactive visibility.
+func (a *App) assistantTurnHasCopyText(r *transcriptRow) bool {
+	if r == nil {
+		return false
+	}
+	if r.turnID == "" {
+		return strings.TrimSpace(r.text.Get()) != ""
+	}
+	a.rows.Get()
+	entry := a.transcriptIndex.turns[r.turnID]
+	if entry == nil || len(entry.assistantRows) == 0 {
+		return strings.TrimSpace(r.text.Get()) != ""
+	}
+	for _, row := range entry.assistantRows {
+		if row != nil && row.text != nil && strings.TrimSpace(row.text.Get()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // renderMessageActionStrip renders Zeron's hover-revealed message footer lane (ds/transcript.luau `strip`):
 // a fixed-height lane below user and assistant messages containing the muted timestamp (55% opacity)
 // and a 24x24 copy button with 1.2s checkmark feedback, hidden while streaming to avoid layout shift.
@@ -2347,7 +2414,12 @@ func (a *App) showAssistantTurnFooter(r *transcriptRow) bool {
 func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
 	copied, triggerCopy := newCopyFeedback(func() string { return a.strPeek().Copied })
 	copyMessage := func() {
-		text := r.text.Peek()
+		var text string
+		if alignEnd {
+			text = r.text.Peek()
+		} else {
+			text = a.assistantTurnCopyText(r)
+		}
 		if strings.TrimSpace(text) == "" {
 			return
 		}
@@ -2384,8 +2456,14 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 	hasTurnTiming := func() bool {
 		return turnTimingText.Get() != ""
 	}
+	hasCopyableText := func() bool {
+		if alignEnd {
+			return strings.TrimSpace(r.text.Get()) != ""
+		}
+		return a.assistantTurnHasCopyText(r)
+	}
 	hasText := func() bool {
-		return ready() && (strings.TrimSpace(r.text.Get()) != "" || alignEnd && len(r.attachments) > 0)
+		return ready() && (hasCopyableText() || alignEnd && len(r.attachments) > 0)
 	}
 	stripHeight := float32(30)
 	if alignEnd && alwaysVisible {
@@ -2441,14 +2519,20 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 			myui.Row().Style(
 				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), s.NoShrink(true),
 			).Children(func() {
-				if strings.TrimSpace(r.text.Peek()) != "" {
+				copyLabel := func() string {
+					if alignEnd {
+						return a.str().CopyMessage
+					}
+					return a.str().CopyTurnReply
+				}
+				myui.Show(hasCopyableText, func() {
 					btn := myui.ButtonBase().
-						Label(func() string { return a.str().CopyMessage }).
+						Label(copyLabel).
 						Tooltip(func() string {
 							if copied.Get() {
 								return a.str().Copied
 							}
-							return a.str().CopyMessage
+							return copyLabel()
 						}).
 						OnClick(copyMessage).
 						Style(actionBtnStyle)
@@ -2461,7 +2545,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 							}
 						})
 					})
-				}
+				})
 				if alignEnd && r.turnID != "" {
 					myui.Show(func() bool { return a.canRewind(r) }, func() {
 						label := func() string { return rewindTitle[a.lang.Get()] }

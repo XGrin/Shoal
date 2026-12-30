@@ -356,6 +356,7 @@ type turnIndexEntry struct {
 	lastAssistant      *transcriptRow
 	lastTerminalNotice *transcriptRow
 	hasAssistant       bool
+	assistantRows      []*transcriptRow
 	activityRows       []*transcriptRow
 	phaseRows          []*transcriptRow
 }
@@ -410,6 +411,7 @@ func (idx *transcriptIndex) addRow(r *transcriptRow) {
 	case client.ItemAssistantMessage:
 		e.hasAssistant = true
 		e.lastAssistant = r
+		e.assistantRows = append(e.assistantRows, r)
 		e.phaseRows = append(e.phaseRows, r)
 	case client.ItemStatusNotice:
 		if !r.delegation {

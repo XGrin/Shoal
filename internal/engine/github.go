@@ -195,7 +195,7 @@ func githubLinkedStatuses(ctx context.Context, links []string) ([]protocol.GitHu
 		if parts[2] == "pull" {
 			kind, field = "PullRequest", "isDraft"
 		}
-		fmt.Fprintf(&q, " r%d:repository(owner:%q,name:%q){item:issueOrPullRequest(number:%s){... on %s{state %s}}}", i, parts[0], parts[1], parts[3], kind, field)
+		fmt.Fprintf(&q, " r%d:repository(owner:%q,name:%q){item:issueOrPullRequest(number:%s){... on %s{title state %s}}}", i, parts[0], parts[1], parts[3], kind, field)
 	}
 	q.WriteString("}")
 	data, err := runGH(ctx, "", "api", "graphql", "-f", "query="+q.String())

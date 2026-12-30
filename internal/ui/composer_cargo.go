@@ -55,12 +55,13 @@ func sendFingerprint(text string, opts client.SendOptions) [32]byte {
 }
 
 type queuedMessage struct {
-	id        uint64
-	chats     []chatMention
-	quotes    []quoteItem
-	text      string
-	filePaths []string
-	opts      client.SendOptions
+	id         uint64
+	chats      []chatMention
+	githubRefs []githubMention
+	quotes     []quoteItem
+	text       string
+	filePaths  []string
+	opts       client.SendOptions
 }
 
 // queueWait is how the head of a session's queue waits to go out.
@@ -125,6 +126,10 @@ type composerState struct {
 	*composerShared
 	chats                 *myui.Signal[[]chatMention]
 	savedChats            map[client.SessionKey][]chatMention
+	githubRefs            *myui.Signal[[]githubMention]
+	githubRefsDraft       string
+	suppressGitHubSync    bool
+	savedGitHubRefs       map[client.SessionKey][]githubMention
 	quotes                *myui.Signal[[]quoteItem]
 	savedQuotes           map[client.SessionKey][]quoteItem
 	quoteTrayMode         *myui.Signal[quoteTrayDisclosure]
@@ -164,6 +169,8 @@ func newComposerState() composerState {
 		},
 		chats:             myui.NewSignalFunc[[]chatMention](nil, nil),
 		savedChats:        make(map[client.SessionKey][]chatMention),
+		githubRefs:        myui.NewSignalFunc[[]githubMention](nil, nil),
+		savedGitHubRefs:   make(map[client.SessionKey][]githubMention),
 		quotes:            myui.NewSignalFunc[[]quoteItem](nil, slices.Equal),
 		savedQuotes:       make(map[client.SessionKey][]quoteItem),
 		quoteTrayMode:     myui.NewSignal(quoteTrayAuto),
@@ -584,6 +591,13 @@ func (c *composerState) switchDraft(prev, next client.SessionKey) {
 			delete(c.savedChats, prev)
 			changed = true
 		}
+		if ghRefs := c.githubRefs.Peek(); len(ghRefs) > 0 {
+			c.savedGitHubRefs[prev] = ghRefs
+			changed = true
+		} else if _, ok := c.savedGitHubRefs[prev]; ok {
+			delete(c.savedGitHubRefs, prev)
+			changed = true
+		}
 		if quotes := c.quotes.Peek(); len(quotes) > 0 {
 			c.savedQuotes[prev] = quotes
 			changed = true
@@ -604,6 +618,9 @@ func (c *composerState) switchDraft(prev, next client.SessionKey) {
 	if _, ok := c.savedChats[next]; ok {
 		changed = true
 	}
+	if _, ok := c.savedGitHubRefs[next]; ok {
+		changed = true
+	}
 	if _, ok := c.savedQuotes[next]; ok {
 		changed = true
 	}
@@ -612,6 +629,8 @@ func (c *composerState) switchDraft(prev, next client.SessionKey) {
 	}
 	c.chats.Set(c.savedChats[next])
 	delete(c.savedChats, next)
+	c.githubRefs.Set(c.savedGitHubRefs[next])
+	delete(c.savedGitHubRefs, next)
 	c.quoteTrayMode.Set(quoteTrayAuto)
 	c.setQuotes(c.savedQuotes[next])
 	delete(c.savedQuotes, next)
@@ -753,6 +772,7 @@ func (c *composerState) purgeSession(key client.SessionKey) {
 	delete(c.saved, key)
 	delete(c.savedPaths, key)
 	delete(c.savedChats, key)
+	delete(c.savedGitHubRefs, key)
 	delete(c.savedQuotes, key)
 	delete(c.savedText, key)
 	c.cancelRefill(key)
@@ -860,6 +880,11 @@ func (c *composerState) pruneSessions(hostID string, live map[string]bool) {
 		if k.HostID == hostID && !live[k.SessionID] {
 			delete(c.savedChats, k)
 			draftChanged = true
+		}
+	}
+	for k := range c.savedGitHubRefs {
+		if k.HostID == hostID && !live[k.SessionID] {
+			delete(c.savedGitHubRefs, k)
 		}
 	}
 	for k := range c.savedQuotes {
@@ -1331,7 +1356,7 @@ func (a *App) sendQueuedFor(key client.SessionKey, sess client.Session) {
 		return
 	}
 	queuedID := q[0].id
-	text, opts := prepareChats(key.HostID, q[0].text, q[0].chats, q[0].opts)
+	text, opts := prepareComposerMentions(key.HostID, q[0].text, q[0].chats, q[0].githubRefs, q[0].opts)
 	text, opts = a.prepareQuotedSend(text, q[0].quotes, opts)
 	host := a.hostByIDPeek(key.HostID)
 	prov := opts.Provider
@@ -1402,7 +1427,7 @@ func (a *App) sendQueuedNow(id uint64) {
 	host := a.hostByIDPeek(key.HostID)
 	if steerer, ok := a.client.(client.TurnSteerer); ok && sess.State == client.SessionRunning && a.canSteerSession(host, sess.Provider) {
 		m := q[idx]
-		bodyText, opts := prepareChats(key.HostID, m.text, m.chats, m.opts)
+		bodyText, opts := prepareComposerMentions(key.HostID, m.text, m.chats, m.githubRefs, m.opts)
 		text, opts := a.prepareQuotedSend(bodyText, m.quotes, opts)
 		opts.PreserveDraft = true
 		opts.RequestID = a.compose.requestID(key, text, opts)
@@ -1496,6 +1521,7 @@ func (a *App) editQueued(id uint64) {
 	a.compose.setQueue(key, slices.Delete(slices.Clone(q), idx, idx+1))
 	a.draft.Set(m.text)
 	a.compose.chats.Set(m.chats)
+	a.compose.setGitHubRefsForDraft(m.text, m.githubRefs)
 	a.compose.setQuotes(m.quotes)
 	a.compose.setFiles(m.opts.Attachments, m.filePaths)
 	if a.composerEl != nil && a.composerEl.Valid() {

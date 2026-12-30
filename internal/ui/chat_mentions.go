@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -96,19 +97,124 @@ func prepareChats(host, draft string, refs []chatMention, opts client.SendOption
 	return b.String(), opts
 }
 
+// prepareComposerMentions expands explicit chat mentions and position-tracked
+// GitHub references against the original draft's rune offsets in one pass so
+// neither replacement shifts or corrupts the other.
+func prepareComposerMentions(host, draft string, chats []chatMention, githubRefs []githubMention, opts client.SendOptions) (string, client.SendOptions) {
+	if len(chats) == 0 && len(githubRefs) == 0 {
+		return draft, opts
+	}
+	if len(githubRefs) == 0 {
+		return prepareChats(host, draft, chats, opts)
+	}
+	if len(chats) == 0 {
+		return prepareGitHubRefs(draft, githubRefs), opts
+	}
+	var reps []mentionReplacement
+	if len(chats) > 0 {
+		runes := []rune(draft)
+		for _, r := range referenceRanges(draft) {
+			if !r.chat {
+				continue
+			}
+			for _, ref := range chats {
+				if ref.key.HostID != host || string(runes[r.start:r.end]) != ref.token {
+					continue
+				}
+				reps = append(reps, mentionReplacement{start: r.start, end: r.end, value: ref.link})
+				break
+			}
+		}
+	}
+	if ghReps := collectGitHubRefReplacements(draft, githubRefs); len(ghReps) > 0 {
+		reps = append(reps, ghReps...)
+	}
+	if len(reps) == 0 {
+		return draft, opts
+	}
+	slices.SortFunc(reps, func(a, b mentionReplacement) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return a.end - b.end
+	})
+	runes := []rune(draft)
+	var b strings.Builder
+	prev := 0
+	for _, rep := range reps {
+		if rep.start < prev {
+			continue
+		}
+		b.WriteString(string(runes[prev:rep.start]))
+		b.WriteString(rep.value)
+		prev = rep.end
+	}
+	b.WriteString(string(runes[prev:]))
+	return b.String(), opts
+}
+
 func (a *App) userText(text string) myui.Element {
-	if !chatLink.MatchString(text) {
+	hasChat := chatLink.MatchString(text)
+	hasGitHub := githubRefLink.MatchString(text)
+	if !hasChat && !hasGitHub {
 		return myui.Text(text).Selectable()
 	}
+	type inlineRefMatch struct {
+		start, end int
+		kind       uint8 // 0 = chatLink, 1 = githubRefLink
+		sub        []int
+	}
+	skipRanges := codeSpanRanges(text)
+	var matches []inlineRefMatch
+	if hasChat {
+		for _, m := range chatLink.FindAllStringSubmatchIndex(text, -1) {
+			if !offsetInRanges(m[0], skipRanges) {
+				matches = append(matches, inlineRefMatch{start: m[0], end: m[1], kind: 0, sub: m})
+			}
+		}
+	}
+	if hasGitHub {
+		for _, m := range githubRefLink.FindAllStringSubmatchIndex(text, -1) {
+			if !offsetInRanges(m[0], skipRanges) {
+				matches = append(matches, inlineRefMatch{start: m[0], end: m[1], kind: 1, sub: m})
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return myui.Text(text).Selectable()
+	}
+	slices.SortFunc(matches, func(x, y inlineRefMatch) int {
+		if x.start != y.start {
+			return x.start - y.start
+		}
+		return x.end - y.end
+	})
 	host := a.activeKey.Peek().HostID
 	return myui.RichText(func() {
 		pos := 0
-		for _, m := range chatLink.FindAllStringSubmatchIndex(text, -1) {
-			if inCodeFence(text[:m[0]]) {
+		for _, item := range matches {
+			if item.start < pos {
 				continue
 			}
+			m := item.sub
 			if pos < m[0] {
 				myui.Text(text[pos:m[0]])
+			}
+			if item.kind == 1 {
+				canonical, err := protocol.GitHubURL(text[m[4]:m[5]])
+				if err != nil {
+					myui.Text(text[m[0]:m[1]])
+					pos = m[1]
+					continue
+				}
+				display := text[m[2]:m[3]]
+				rawTip := ""
+				if m[6] >= 0 {
+					rawTip = unescapeGitHubLinkTitle.Replace(text[m[6]:m[7]])
+				}
+				a.renderGitHubRefLink(display, canonical, rawTip)
+				pos = m[1]
+				continue
 			}
 			key := client.SessionKey{HostID: host, SessionID: text[m[4]:m[5]]}
 			if m[6] >= 0 {
