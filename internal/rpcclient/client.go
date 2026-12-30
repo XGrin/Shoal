@@ -369,6 +369,12 @@ func (c *Client) UpdateSession(ctx context.Context, params protocol.SessionUpdat
 	return out, err
 }
 
+func (c *Client) RegenerateSessionTitle(ctx context.Context, params protocol.SessionRegenerateTitleParams) (protocol.SessionRegenerateTitleResult, error) {
+	var out protocol.SessionRegenerateTitleResult
+	err := c.Call(ctx, protocol.MethodSessionRegenerateTitle, params, &out)
+	return out, err
+}
+
 func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	return c.Call(ctx, protocol.MethodSessionDelete, protocol.SessionDeleteParams{SessionID: sessionID}, nil)
 }

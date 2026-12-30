@@ -139,6 +139,7 @@ type Session struct {
 	Compacting          bool
 	ModelRetry          *protocol.ModelRetryStatus
 	WorktreeSetup       *protocol.WorktreeSetup
+	HasMessages         bool
 	ID                  string
 	HostID              string
 	WorkspaceID         string

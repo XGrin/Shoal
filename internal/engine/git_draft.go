@@ -89,21 +89,8 @@ func (e *Engine) runIsolatedDraftTurn(
 			fallbackModel = preferredModel
 		}
 		useModel := pickLightweightModel(caps, fallbackModel)
-		perm := protocol.NormalizePermissionMode(protocol.PermReadOnly, caps.PermissionModes)
-		sess, err := ad.Start(draftCtx, harness.StartOptions{
-			CWD:            dir,
-			Model:          useModel,
-			PermissionMode: perm,
-		})
+		raw, _, err := runIsolatedDraftAttempt(draftCtx, ad, dir, useModel, turnID, prompt)
 		if err != nil {
-			if !allowCrossProviderFallback {
-				return false
-			}
-			continue
-		}
-		raw, ok := collectSingleTurnTextWithID(draftCtx, sess, turnID, prompt)
-		_ = sess.Close()
-		if !ok {
 			if !allowCrossProviderFallback {
 				return false
 			}
@@ -119,12 +106,52 @@ func (e *Engine) runIsolatedDraftTurn(
 	return false
 }
 
-func collectSingleTurnTextWithID(ctx context.Context, sess harness.Session, turnID, prompt string) (string, bool) {
+// runIsolatedDraftAttempt executes a single read-only, tool-free turn on ad
+// without touching user history or provider threads.
+func runIsolatedDraftAttempt(ctx context.Context, ad harness.Adapter, dir, model, turnID, prompt string) (raw string, errMsg string, err error) {
+	return runIsolatedDraftAttemptWithOptions(ctx, ad, dir, model, turnID, prompt, false)
+}
+
+// runIsolatedDraftAttemptWithOptions executes a single isolated turn on ad.
+// When disableTools is true, the adapter must enforce tool-free execution at its
+// runtime boundary (StartOptions.DisableTools=true) and any unexpected tool
+// execution event cancels and fails the turn.
+func runIsolatedDraftAttemptWithOptions(ctx context.Context, ad harness.Adapter, dir, model, turnID, prompt string, disableTools bool) (raw string, errMsg string, err error) {
+	caps := ad.Capabilities()
+	perm := protocol.NormalizePermissionMode(protocol.PermReadOnly, caps.PermissionModes)
+	startOpts := harness.StartOptions{
+		CWD:            dir,
+		Model:          model,
+		PermissionMode: perm,
+		DisableTools:   disableTools,
+	}
+	if disableTools {
+		startOpts.ProjectTrust = protocol.ProjectTrustDeclined
+	}
+	sess, err := ad.Start(ctx, startOpts)
+	if err != nil {
+		return "", err.Error(), err
+	}
+	defer func() { _ = sess.Close() }()
+	out, turnErr, ok := collectSingleTurnTextWithDiag(ctx, sess, turnID, prompt, disableTools)
+	if !ok {
+		if ctx.Err() != nil {
+			return "", turnErr, ctx.Err()
+		}
+		if turnErr != "" {
+			return "", turnErr, fmt.Errorf("%s", turnErr)
+		}
+		return "", "", fmt.Errorf("isolated draft turn returned no text")
+	}
+	return out, "", nil
+}
+
+func collectSingleTurnTextWithDiag(ctx context.Context, sess harness.Session, turnID, prompt string, disableTools bool) (string, string, bool) {
 	if err := sess.Prompt(ctx, harness.PromptInput{
 		TurnID: turnID,
 		Text:   prompt,
 	}); err != nil {
-		return "", false
+		return "", err.Error(), false
 	}
 	var delta strings.Builder
 	var completed string
@@ -132,14 +159,14 @@ func collectSingleTurnTextWithID(ctx context.Context, sess harness.Session, turn
 		select {
 		case <-ctx.Done():
 			_ = sess.Cancel(context.Background())
-			return "", false
+			return "", "", false
 		case ev, ok := <-sess.Events():
 			if !ok {
 				out := strings.TrimSpace(completed)
 				if out == "" {
 					out = strings.TrimSpace(delta.String())
 				}
-				return out, out != ""
+				return out, "", out != ""
 			}
 			switch ev.Kind {
 			case harness.EventMessageDelta:
@@ -147,6 +174,11 @@ func collectSingleTurnTextWithID(ctx context.Context, sess harness.Session, turn
 			case harness.EventMessageCompleted:
 				if strings.TrimSpace(ev.Text) != "" {
 					completed = ev.Text
+				}
+			case harness.EventToolStarted:
+				if disableTools {
+					_ = sess.Cancel(context.Background())
+					return "", "unexpected tool execution in tool-free turn", false
 				}
 			case harness.EventQuestionRequested:
 				if ev.Question != nil {
@@ -161,9 +193,11 @@ func collectSingleTurnTextWithID(ctx context.Context, sess harness.Session, turn
 				if out == "" {
 					out = strings.TrimSpace(delta.String())
 				}
-				return out, out != ""
-			case harness.EventTurnFailed, harness.EventTurnCancelled:
-				return "", false
+				return out, "", out != ""
+			case harness.EventTurnFailed:
+				return "", strings.TrimSpace(ev.Error), false
+			case harness.EventTurnCancelled:
+				return "", "", false
 			}
 		}
 	}

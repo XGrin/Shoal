@@ -1077,6 +1077,55 @@ func (c *EngineClient) mergeSessionsLocked(hc *hostConn, list []protocol.Session
 func (c *EngineClient) RenameSession(ctx context.Context, key SessionKey, title string) error {
 	return c.updateMetadata(ctx, key, protocol.SessionUpdateParams{SessionID: key.SessionID, Title: &title})
 }
+
+// RegenerateSessionTitle asks the session's Engine to regenerate its title from
+// its conversation history via an isolated read-only turn.
+func (c *EngineClient) RegenerateSessionTitle(ctx context.Context, key SessionKey) (protocol.SessionRegenerateTitleResult, error) {
+	c.mu.Lock()
+	hc, ok := c.hosts[key.HostID]
+	if !ok {
+		c.mu.Unlock()
+		return protocol.SessionRegenerateTitleResult{}, ErrHostNotFound
+	}
+	if hc.rpc == nil || hc.host.ConnState != ConnConnected {
+		c.mu.Unlock()
+		return protocol.SessionRegenerateTitleResult{}, ErrHostOffline
+	}
+	if !slices.Contains(hc.host.Features, protocol.FeatureSessionRegenerateTitle) {
+		c.mu.Unlock()
+		return protocol.SessionRegenerateTitleResult{}, ErrTitleRegenerateUnsupported
+	}
+	rpc := hc.rpc
+	c.mu.Unlock()
+
+	timeout := max(c.opts.RPCTimeout, 45*time.Second)
+	callCtx, cancel := withDefaultTimeout(ctx, timeout)
+	defer cancel()
+
+	res, err := rpc.RegenerateSessionTitle(callCtx, protocol.SessionRegenerateTitleParams{SessionID: key.SessionID})
+	if err != nil {
+		return protocol.SessionRegenerateTitleResult{}, mapRPCError(err)
+	}
+	if res.Updated && res.Session.ID != "" {
+		c.mu.Lock()
+		hc := c.hosts[key.HostID]
+		if hc != nil && hc.rpc == rpc {
+			if sc := hc.sessions[key.SessionID]; sc != nil && res.Session.LastSeq > max(sc.lastAppliedSeq, sc.titleSeq) {
+				sc.titleSeq = res.Session.LastSeq
+				sc.session.Title = res.Session.Title
+				if sc.failedSeq > 0 && res.Session.LastSeq > sc.failedUpTo {
+					sc.failedUpTo = res.Session.LastSeq
+				}
+				sess := sc.session
+				c.mu.Unlock()
+				c.emit(Event{Kind: EventSessionUpdated, HostID: key.HostID, SessionID: key.SessionID, Session: &sess})
+				return res, nil
+			}
+		}
+		c.mu.Unlock()
+	}
+	return res, nil
+}
 func (c *EngineClient) ChangeGitHubLink(ctx context.Context, key SessionKey, change protocol.LinkChange) error {
 	return c.updateMetadata(ctx, key, protocol.SessionUpdateParams{SessionID: key.SessionID, GitHub: &change})
 }

@@ -29,9 +29,10 @@ const (
 )
 
 var (
-	ErrNotInstalled      = errors.New("agent binary not found")
-	ErrResumeUnsupported = errors.New("provider does not support session resume")
-	ErrApprovalUnknown   = errors.New("unknown or already answered approval correlation")
+	ErrNotInstalled             = errors.New("agent binary not found")
+	ErrResumeUnsupported        = errors.New("provider does not support session resume")
+	ErrApprovalUnknown          = errors.New("unknown or already answered approval correlation")
+	ErrToolIsolationUnsupported = errors.New("provider adapter cannot guarantee tool-free execution")
 )
 
 // StartOptions configures a new provider session subprocess.
@@ -40,6 +41,10 @@ type StartOptions struct {
 	CWD            string
 	Model          string
 	PermissionMode protocol.PermissionMode
+	// DisableTools requires the adapter to run a strictly tool-free, ephemeral
+	// session (no built-in file/shell tools, no MCP/extensions, no dynamic tools).
+	// Adapters that cannot enforce this boundary must return ErrToolIsolationUnsupported.
+	DisableTools bool
 	// ProjectTrust is the project's recorded decision on loading its Pi
 	// resources; undecided leaves it to the agent.
 	ProjectTrust protocol.ProjectTrust

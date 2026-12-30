@@ -877,6 +877,19 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 	p := a.sidebarPrefs.Peek()
 	archived := slices.Contains(p.Archived, key)
 	var actions []pickerAction
+	if a.canRegenerateSessionTitle(sess) {
+		regenerating := a.sessionRegeneratingTitlePeek(key)
+		label := sideRegenerateTitle[lang]
+		if regenerating {
+			label = sideRegeneratingTitle[lang]
+		}
+		actions = append(actions, pickerAction{
+			label:    label,
+			icon:     icSparkles,
+			disabled: a.regenerateTitleBlockedPeek(sess, busy),
+			run:      func() { a.regenerateSessionTitle(sess) },
+		})
+	}
 	if idx := slices.Index(p.Pinned, key); idx >= 0 {
 		actions = append(actions, pickerAction{label: sideUnpin[lang], icon: icPin, run: func() { a.placeSession(key, "") }})
 		for _, step := range []int{-1, 1} {

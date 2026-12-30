@@ -216,6 +216,12 @@ type SessionTreeDeleter interface {
 	DeleteSessionTree(ctx context.Context, key SessionKey, worktreePath string, worktree protocol.WorktreeDisposition) (protocol.SessionDeleteResult, error)
 }
 
+// SessionTitleRegenerator asks an Engine to regenerate a session's title
+// from its conversation messages using an isolated read-only AI turn.
+type SessionTitleRegenerator interface {
+	RegenerateSessionTitle(ctx context.Context, key SessionKey) (protocol.SessionRegenerateTitleResult, error)
+}
+
 // WorktreeCleanupManager configures and triggers Engine-side worktree cleanup policies.
 type WorktreeCleanupManager interface {
 	WorktreeCleanupSettings(ctx context.Context, hostID string) (WorktreeCleanupSettings, error)

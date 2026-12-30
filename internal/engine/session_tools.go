@@ -851,6 +851,7 @@ func (e *Engine) applySuggestedTitle(id, title string) (string, error) {
 			return unchanged
 		}
 		delete(e.pendingTitles, s.ActiveTurnID)
+		e.titleEditGen[id]++
 		return nil
 	})
 	if errors.Is(err, unchanged) {

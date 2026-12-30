@@ -1337,6 +1337,23 @@ func (c *clientConn) dispatch(req protocol.RPCMessage, frameBytes int) {
 		}
 		c.sendResult(req.ID, sess)
 
+	case protocol.MethodSessionRegenerateTitle:
+		var p protocol.SessionRegenerateTitleParams
+		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.SessionID) == "" {
+			c.sendError(req.ID, protocol.ErrCodeInvalidParams, "invalid session.regenerate_title params")
+			return
+		}
+		reqID := req.ID
+		sessionID := p.SessionID
+		c.runAsync(reqID, func() {
+			res, err := c.srv.eng.RegenerateSessionTitle(c.ctx, sessionID)
+			if err != nil {
+				c.sendMappedError(reqID, err)
+				return
+			}
+			c.sendResult(reqID, res)
+		})
+
 	case protocol.MethodSessionDelete:
 		var p protocol.SessionDeleteParams
 		if err := json.Unmarshal(req.Params, &p); err != nil {
@@ -1655,6 +1672,14 @@ func (c *clientConn) sendMappedError(id json.RawMessage, err error) {
 		c.sendError(id, protocol.ErrCodeCursorExpired, err.Error())
 	case errors.Is(err, engine.ErrProviderUnavailable):
 		c.sendError(id, protocol.ErrCodeProviderUnavailable, err.Error())
+	case errors.Is(err, engine.ErrProviderAuth):
+		c.sendError(id, protocol.ErrCodeProviderAuth, err.Error())
+	case errors.Is(err, engine.ErrEmptyConversation):
+		c.sendError(id, protocol.ErrCodeEmptyConversation, err.Error())
+	case errors.Is(err, engine.ErrTitleRegenerateFailed):
+		c.sendError(id, protocol.ErrCodeTitleRegenerateFailed, err.Error())
+	case errors.Is(err, context.DeadlineExceeded):
+		c.sendError(id, protocol.ErrCodeTimeout, "operation timed out")
 	case errors.Is(err, storage.ErrSessionTreeChanged):
 		c.sendError(id, protocol.ErrCodeSessionChanged, "the session tree changed since it was confirmed; confirm again")
 	case errors.Is(err, engine.ErrWorktreeNotInTree):

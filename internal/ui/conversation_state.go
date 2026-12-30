@@ -669,6 +669,116 @@ func (a *App) forkBlockedPeek(sess client.Session) bool {
 	return sessionForkBlocked(sess) || shell.sessionStoppingPeek(key) || shell.sessionForkingPeek(key)
 }
 
+func (a *App) sessionRegeneratingTitlePeek(key client.SessionKey) bool {
+	if key.SessionID == "" {
+		return false
+	}
+	shell := a.shellApp()
+	if shell.regeneratingTitleSignal == nil {
+		return false
+	}
+	_, ok := shell.regeneratingTitleSignal.Peek()[key]
+	return ok
+}
+
+func (a *App) setSessionRegeneratingTitle(key client.SessionKey, active bool) {
+	shell := a.shellApp()
+	if shell.regeneratingTitleSessions == nil {
+		shell.regeneratingTitleSessions = make(map[client.SessionKey]struct{})
+	}
+	if active {
+		shell.regeneratingTitleSessions[key] = struct{}{}
+	} else {
+		delete(shell.regeneratingTitleSessions, key)
+	}
+	if shell.regeneratingTitleSignal != nil {
+		snapshot := make(map[client.SessionKey]struct{}, len(shell.regeneratingTitleSessions))
+		for k := range shell.regeneratingTitleSessions {
+			snapshot[k] = struct{}{}
+		}
+		shell.regeneratingTitleSignal.Set(snapshot)
+	}
+}
+
+func (a *App) canRegenerateSessionTitle(sess client.Session) bool {
+	if sess.ID == "" || sess.HostID == "" || sess.ParentSessionID != "" {
+		return false
+	}
+	if _, ok := a.client.(client.SessionTitleRegenerator); !ok {
+		return false
+	}
+	host := a.shellApp().hostByIDPeek(sess.HostID)
+	return slices.Contains(host.Features, protocol.FeatureSessionRegenerateTitle)
+}
+
+func (a *App) regenerateTitleBlockedPeek(sess client.Session, busy bool) bool {
+	shell := a.shellApp()
+	key := sess.Key()
+	if !sess.HasMessages || busy || sessionForkBlocked(sess) {
+		return true
+	}
+	if shell.sessionRegeneratingTitlePeek(key) || shell.sessionStoppingPeek(key) {
+		return true
+	}
+	if shell.deletingSignal != nil {
+		if _, deleting := shell.deletingSignal.Peek()[key]; deleting {
+			return true
+		}
+	}
+	host := shell.hostByIDPeek(sess.HostID)
+	return host.ID == "" || host.ConnState != client.ConnConnected
+}
+
+func (a *App) regenerateSessionTitle(sess client.Session) {
+	if !a.canRegenerateSessionTitle(sess) {
+		return
+	}
+	key := sess.Key()
+	if a.regenerateTitleBlockedPeek(sess, false) {
+		return
+	}
+	regen, ok := a.client.(client.SessionTitleRegenerator)
+	if !ok {
+		return
+	}
+	shell := a.shellApp()
+	lang := a.lang.Peek()
+	a.setSessionRegeneratingTitle(key, true)
+	shell.notifyToast(sideRegenTitleRunning[lang], "info")
+	a.runAsync(func() func() {
+		res, err := regen.RegenerateSessionTitle(context.Background(), key)
+		return func() {
+			a.setSessionRegeneratingTitle(key, false)
+			curLang := a.lang.Peek()
+			if err != nil {
+				shell.notifyToast(formatClientErr(stringsFor(curLang), err), "error")
+				return
+			}
+			if !res.Updated {
+				// Session was deleted or manually renamed during generation.
+				if _, exists := shell.findSessionPeek(key); exists {
+					shell.notifyToast(sideRegenTitleKeptManual[curLang], "info")
+				}
+				return
+			}
+			if res.UsedFallback {
+				shell.notifyToast(sideRegenTitleFallback[curLang], "info")
+				return
+			}
+			shell.notifyToast(sideRegenTitleDone[curLang], "success")
+		}
+	})
+}
+
+func (a *App) findSessionPeek(key client.SessionKey) (client.Session, bool) {
+	for _, s := range a.sessionsByH.Peek()[key.HostID] {
+		if s.ID == key.SessionID {
+			return s, true
+		}
+	}
+	return client.Session{}, false
+}
+
 // forkSession creates a new session forked from a top-level session's completed messages,
 // refreshes the catalog, and reveals/opens the newly forked session.
 func (a *App) forkSession(sess client.Session, pushMobile bool) {
