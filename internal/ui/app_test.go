@@ -1810,7 +1810,7 @@ func TestActivityProjectionKeepsTurnOrderAndDisclosure(t *testing.T) {
 		{ID: "thought", TurnID: "t2", Kind: client.ItemThinking},
 		{ID: "progress", TurnID: "t2", Kind: client.ItemAssistantMessage},
 		{ID: "run", TurnID: "t2", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "Shell", Status: client.ToolRunning}},
-		{ID: "approval", TurnID: "t2", Kind: client.ItemApproval},
+		{ID: "approval", TurnID: "t2", Kind: client.ItemApproval, Approval: &client.Approval{ID: "ap-1", Command: "git status", Decision: client.ApprovalPending}},
 	}
 	var rows []*transcriptRow
 	for _, item := range items {
@@ -1828,17 +1828,21 @@ func TestActivityProjectionKeepsTurnOrderAndDisclosure(t *testing.T) {
 			t.Fatalf("projection = %q, want %q", got, want)
 		}
 	}
+	// Pending approval stays outside the collapsed activity group so it remains immediately visible.
 	check("activity-turn:t1 user activity-turn:t2 thought progress run approval __thinking_pending__")
 	app.setActiveSession(client.Session{State: client.SessionIdle})
 	check("activity-turn:t1 user activity-turn:t2 progress approval")
 	rows[2].group.choice.Set(activityExpanded)
 	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
-	// Approving the permission row hides it from displayRows (matching Zeron), while denied remains visible.
-	rows[5].decision = myui.NewSignal(client.ApprovalApproved)
-	check("activity-turn:t1 user activity-turn:t2 thought progress run")
-	rows[5].decision.Set(client.ApprovalDenied)
+	// Resolving the approval folds it into the turn's activity group and summary.
+	rows[2].group.choice.Set(activityCollapsed)
+	app.applyApprovalUpdate(rows[5], client.ApprovalApproved)
+	check("activity-turn:t1 user activity-turn:t2 progress")
+	rows[2].group.choice.Set(activityExpanded)
 	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
-	if got := activitySummary(rows[2:], panelTarget{}, LangEN); got != "Ran 1 command · Thought 1 time" {
+	app.applyApprovalUpdate(rows[5], client.ApprovalDenied)
+	check("activity-turn:t1 user activity-turn:t2 thought progress run approval")
+	if got := activitySummary(rows[2:], panelTarget{}, LangEN); got != "Ran 1 command · Thought 1 time · 1 resolved approval" {
 		t.Fatal(got)
 	}
 }
@@ -3160,7 +3164,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	})
 	completedRow := newTranscriptRow(client.Item{
 		ID:        "asst-done",
-		TurnID:    "t-strip",
+		TurnID:    "t-strip-done",
 		Kind:      client.ItemAssistantMessage,
 		Markdown:  "Completed assistant reply body to copy.",
 		Streaming: false,
@@ -3168,7 +3172,7 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	})
 	zeroTimeRow := newTranscriptRow(client.Item{
 		ID:        "asst-zero-time",
-		TurnID:    "t-strip",
+		TurnID:    "t-strip-zero",
 		Kind:      client.ItemAssistantMessage,
 		Markdown:  "Message with zero timestamp.",
 		Streaming: false,
@@ -3305,6 +3309,164 @@ func TestMessageActionStripTimestampAndCopy(t *testing.T) {
 	settleFrames(tt)
 	if !tt.HasText(wantStamp) {
 		t.Fatalf("expected timestamp %q always visible in tablet layout without hover", wantStamp)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestAssistantFooterOnlyAtTurnEndAndSelectionQuote(t *testing.T) {
+	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, Theme: ThemeLight})
+	sess := app.activeSess.Peek()
+	sess.State = client.SessionRunning
+	sess.ActiveTurnID = "turn-multi"
+	app.setActiveSession(sess)
+
+	now := time.Now()
+	t1 := time.Date(now.Year(), 12, 12, 14, 10, 0, 0, time.Local)
+	t2 := t1.Add(30 * time.Second)
+	t3 := t1.Add(65 * time.Second)
+	tSingle := t1.Add(-5 * time.Minute)
+	stamp1 := formatMessageTimestamp(t1, now, LangZH)
+	stamp2 := formatMessageTimestamp(t2, now, LangZH)
+	stamp3 := formatMessageTimestamp(t3, now, LangZH)
+	stampSingle := formatMessageTimestamp(tSingle, now, LangZH)
+
+	rows := []*transcriptRow{
+		newTranscriptRow(client.Item{ID: "u-single", TurnID: "turn-single", Kind: client.ItemUserMessage, Markdown: "单段提问", CreatedAt: tSingle}),
+		newTranscriptRow(client.Item{ID: "a-single", TurnID: "turn-single", Kind: client.ItemAssistantMessage, Markdown: "单段最终回复内容。", CreatedAt: tSingle}),
+		newTranscriptRow(client.Item{ID: "u-multi", TurnID: "turn-multi", Kind: client.ItemUserMessage, Markdown: "排查测试并修复", CreatedAt: t1}),
+		newTranscriptRow(client.Item{ID: "a-mid-1", TurnID: "turn-multi", Kind: client.ItemAssistantMessage, Markdown: "第一段中间进度：先检查构建脚本与依赖。", CreatedAt: t1}),
+		newTranscriptRow(client.Item{ID: "tool-1", TurnID: "turn-multi", Kind: client.ItemToolCall, Tool: &client.ToolCall{Name: "Bash", Command: "go test ./internal/ui", Status: client.ToolDone}, CreatedAt: t2}),
+		newTranscriptRow(client.Item{ID: "a-mid-2", TurnID: "turn-multi", Kind: client.ItemAssistantMessage, Markdown: "第二段中间进度：测试定位完毕，正在验证修复。", CreatedAt: t2}),
+		newTranscriptRow(client.Item{ID: "a-final", TurnID: "turn-multi", Kind: client.ItemAssistantMessage, Markdown: "最终答复：所有单元测试均已通过。", CreatedAt: t3}),
+	}
+	app.setTranscriptRows(rows)
+
+	tt := newUITester(t, app.View, 1160, 820)
+	defer tt.Close()
+	settleFrames(tt)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+
+	copyButtons := func() []myui.AccessInfo {
+		var out []myui.AccessInfo
+		for _, n := range tt.AccessAll() {
+			if n.Role == myui.RoleButton && n.Name == app.strPeek().CopyMessage {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+
+	// While turn-multi is still active, none of its assistant messages mount a footer.
+	// Only the two user messages and the single finished assistant turn mount Copy buttons.
+	if got := len(copyButtons()); got != 3 {
+		t.Fatalf("while turn-multi active, copy button count = %d, want 3 (2 user + 1 finished single turn)", got)
+	}
+	for _, midText := range []string{"第一段中间进度：先检查构建脚本与依赖。", "第二段中间进度：测试定位完毕，正在验证修复。", "最终答复：所有单元测试均已通过。"} {
+		r, ok := tt.Find(midText)
+		if !ok {
+			t.Fatalf("missing %q", midText)
+		}
+		tt.MoveTo(r.Center())
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		if tt.HasText(stamp1) || tt.HasText(stamp2) || tt.HasText(stamp3) {
+			t.Fatalf("active turn assistant reply %q must not reveal timestamp", midText)
+		}
+	}
+
+	// Finish turn-multi: only the final assistant reply gains timestamp + Copy.
+	idleSess := sess
+	idleSess.State = client.SessionIdle
+	idleSess.ActiveTurnID = ""
+	app.setActiveSession(idleSess)
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+
+	if got := len(copyButtons()); got != 4 {
+		t.Fatalf("after turn-multi ends, copy button count = %d, want 4 (2 user + 2 turn-end assistant replies)", got)
+	}
+	if _, ok := tt.Find("引用回复"); ok {
+		t.Fatal("whole-reply 引用回复 button must not be rendered")
+	}
+
+	// Hovering either intermediate progress paragraph shows no timestamp or action bar.
+	for _, tc := range []struct {
+		text  string
+		stamp string
+	}{
+		{"第一段中间进度：先检查构建脚本与依赖。", stamp1},
+		{"第二段中间进度：测试定位完毕，正在验证修复。", stamp2},
+	} {
+		r, ok := tt.Find(tc.text)
+		if !ok {
+			t.Fatalf("missing intermediate reply %q", tc.text)
+		}
+		tt.MoveTo(r.Center())
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		if tt.HasText(tc.stamp) {
+			t.Fatalf("hovering intermediate reply %q must not show timestamp %q", tc.text, tc.stamp)
+		}
+	}
+
+	// Hovering the final reply reveals its timestamp and Copy copies the final reply.
+	finalRect, ok := tt.Find("最终答复：所有单元测试均已通过。")
+	if !ok {
+		t.Fatal("missing final reply")
+	}
+	tt.MoveTo(finalRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText(stamp3) {
+		t.Fatalf("expected final reply timestamp %q on hover, texts=%v", stamp3, tt.Texts())
+	}
+	var finalCopy myui.Rect
+	foundFinalCopy := false
+	for _, b := range copyButtons() {
+		if b.Bounds.Y >= finalRect.Y {
+			finalCopy = b.Bounds
+			foundFinalCopy = true
+			break
+		}
+	}
+	if !foundFinalCopy {
+		t.Fatal("missing Copy button under final reply")
+	}
+	tt.ClickAt(finalCopy.Center())
+	settleFrames(tt)
+	if got := tt.Clipboard(); got != "最终答复：所有单元测试均已通过。" {
+		t.Fatalf("clipboard = %q, want final reply", got)
+	}
+
+	// Single-message finished turn also displays its footer on hover.
+	singleRect, ok := tt.Find("单段最终回复内容。")
+	if !ok {
+		t.Fatal("missing single-message reply")
+	}
+	tt.MoveTo(singleRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !tt.HasText(stampSingle) {
+		t.Fatalf("expected single-message reply timestamp %q on hover", stampSingle)
+	}
+
+	// Text selection quoting still works on intermediate progress paragraphs (#104).
+	dragSelectParagraph(t, tt, "第一段中间进度：先检查构建脚本与依赖。")
+	waitForUI(t, tt, 2*time.Second, "selection quote popover on intermediate reply", func() bool {
+		return tt.HasText("引用") && tt.HasText("回复")
+	})
+	if err := tt.Click("引用"); err != nil {
+		t.Fatalf("click 引用: %v", err)
+	}
+	settleFrames(tt)
+	qs := app.compose.quotes.Peek()
+	if len(qs) != 1 || qs[0].sourceRow != "a-mid-1" || strings.TrimSpace(qs[0].text) == "" {
+		t.Fatalf("expected partial selection quote from intermediate row a-mid-1, got %+v", qs)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

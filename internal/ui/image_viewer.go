@@ -238,11 +238,14 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 			return
 		}
 		z, vw, vh, fitted := factor(), size.Get().Width, size.Get().Height, fit()
+		if z <= 0 || vw <= 0 || vh <= 0 {
+			return
+		}
 		next := min(max(z*f, min(0.1, fitted/10)), max(16, fitted*10))
 		cx, cy := vw/2+panX.Get(), vh/2+panY.Get()
 		scale.Set(next)
-		panX.Set(px - (px-cx)*next/z)
-		panY.Set(py - (py-cy)*next/z)
+		panX.Set(px - vw/2 - (px-cx)*next/z)
+		panY.Set(py - vh/2 - (py-cy)*next/z)
 		announceZoom(next)
 	}
 	zoomBy := func(f float32) { zoomAt(size.Get().Width/2, size.Get().Height/2, f) }
@@ -265,10 +268,6 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 		}
 		panX.Set(panX.Peek() + dx)
 		panY.Set(panY.Peek() + dy)
-	}
-	centerPan := func() {
-		panX.Set(0)
-		panY.Set(0)
 	}
 	panel.Focusable().OnKey(func(k myui.KeyEvent) bool {
 		if k.Mods == myui.Shift && scale.Peek() > 0 {
@@ -352,15 +351,6 @@ func (a *App) viewerBody(panel myui.Element, items func() []viewerItem, start fu
 
 	shell := a.shellApp()
 	myui.Row().Style(s.Padding(10, 16), s.Gap(10), s.Align(s.Center), s.Justify(s.End), s.Wrap(true), s.NoShrink(true), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline)).Children(func() {
-		myui.Show(func() bool { return scale.Get() > 0 }, func() {
-			myui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-				iconBtn(icChevLeft, [2]string{"向左平移", "Pan left"}[lang], func() { panBy(panStep, 0) })
-				iconBtn(icChevUp, [2]string{"向上平移", "Pan up"}[lang], func() { panBy(0, panStep) })
-				iconBtn(icRefresh, [2]string{"复位居中", "Center image"}[lang], centerPan)
-				iconBtn(icChevDown, [2]string{"向下平移", "Pan down"}[lang], func() { panBy(0, -panStep) })
-				iconBtn(icChevRight, [2]string{"向右平移", "Pan right"}[lang], func() { panBy(-panStep, 0) })
-			})
-		})
 		myui.Row().Style(s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			iconBtn(icMinus, [2]string{"缩小", "Zoom out"}[lang], func() { zoomBy(1 / 1.25) })
 			myui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(float64(factor()*100)))) }).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(42), s.TextAlign(s.Center), s.NoShrink(true))

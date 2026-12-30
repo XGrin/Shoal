@@ -257,6 +257,83 @@ func TestViewerZoomAndPan(t *testing.T) {
 	}
 }
 
+func TestViewerCenterZoomAndSimplifiedToolbar(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		width float32
+	}{
+		{"phone", 390},
+		{"desktop", 1100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := []protocol.Attachment{{Name: "wide.png", MIME: "image/png", Data: halfPNG(t, 2000, 1200)}}
+			a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+			tt, _ := mountPictures(t, a, files, tc.width)
+			if err := tt.Click("wide.png"); err != nil {
+				t.Fatal(err)
+			}
+			fitted := viewerPicture(t, tt, "wide.png", "2000 × 1200", "")
+			center := fitted.Center()
+
+			// Zooming out from Fit keeps the picture centered and completely visible inside the viewport.
+			for step := 1; step <= 3; step++ {
+				if err := tt.Click("缩小"); err != nil {
+					t.Fatalf("zoom out step %d: %v", step, err)
+				}
+				settleFrames(tt)
+				box := viewerPicture(t, tt, "wide.png", "2000 × 1200", "")
+				if !nearly(box.Center().X, center.X, 1.5) || !nearly(box.Center().Y, center.Y, 1.5) {
+					t.Fatalf("zoom out step %d drifted off center: box=%v center=%v want=%v", step, box, box.Center(), center)
+				}
+				if box.X < fitted.X-1 || box.X+box.W > fitted.X+fitted.W+1 || box.Y < fitted.Y-1 || box.Y+box.H > fitted.Y+fitted.H+1 {
+					t.Fatalf("zoom out step %d escaped fitted viewport area: box=%v fitted=%v", step, box, fitted)
+				}
+				if c := viewerPixel(tt, tc.width, center.X-10, center.Y); c != viewerRed {
+					t.Fatalf("zoom out step %d left of center pixel = %v, want red", step, c)
+				}
+				if c := viewerPixel(tt, tc.width, center.X+10, center.Y); c != viewerBlue {
+					t.Fatalf("zoom out step %d right of center pixel = %v, want blue", step, c)
+				}
+			}
+
+			// Removed toolbar pan/center buttons never appear even when manually zoomed.
+			for _, removed := range []string{"向左平移", "向上平移", "复位居中", "向下平移", "向右平移"} {
+				if _, ok := tt.Find(removed); ok {
+					t.Fatalf("toolbar still renders removed pan control %q", removed)
+				}
+			}
+
+			// Zooming back in past Fit stays centered about the viewport center.
+			for step := 1; step <= 5; step++ {
+				if err := tt.Click("放大"); err != nil {
+					t.Fatalf("zoom in step %d: %v", step, err)
+				}
+				settleFrames(tt)
+				box := viewerPicture(t, tt, "wide.png", "2000 × 1200", "")
+				if !nearly(box.Center().X, center.X, 1.5) || !nearly(box.Center().Y, center.Y, 1.5) {
+					t.Fatalf("zoom in step %d drifted off center: box=%v center=%v want=%v", step, box, box.Center(), center)
+				}
+			}
+
+			// Keyboard Shift+Arrow panning still works after zooming, and Fit restores exact centered view.
+			if c := viewerPixel(tt, tc.width, center.X+25, center.Y); c != viewerBlue {
+				t.Fatalf("before Shift+Left, right of center pixel = %v, want blue", c)
+			}
+			tt.Key(myui.Shift, myui.KeyLeft)
+			waitForUI(t, tt, 2*time.Second, "keyboard panned right", func() bool {
+				return viewerPixel(tt, tc.width, center.X+25, center.Y) == viewerRed
+			})
+			if err := tt.Click("适合"); err != nil {
+				t.Fatal(err)
+			}
+			settleFrames(tt)
+			if restored := viewerPicture(t, tt, "wide.png", "2000 × 1200", ""); !nearly(restored.Center().X, center.X, 1) || !nearly(restored.Center().Y, center.Y, 1) {
+				t.Fatalf("Fit did not restore centered view: got=%v want center=%v", restored, center)
+			}
+		})
+	}
+}
+
 func TestComposerPictureTileOpensViewer(t *testing.T) {
 	files := viewerPictures(t)
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})

@@ -63,6 +63,7 @@ type transcriptRow struct {
 	approvalNote       *myui.Signal[string]
 	approvalForm       *approvalForm
 	decision           *myui.Signal[client.ApprovalDecision]
+	rawJSONExpanded    *myui.Signal[bool]
 	notice             *myui.Signal[client.StatusNotice]
 	compaction         *myui.Signal[protocol.CompactionPayload]
 	compactionExpanded *myui.Signal[bool]
@@ -116,6 +117,9 @@ func newTranscriptRow(it client.Item) *transcriptRow {
 	}
 	if it.Kind == client.ItemThinking || it.Kind == client.ItemToolCall || it.Kind == client.ItemUserMessage || it.Kind == client.ItemApproval {
 		r.expanded = myui.NewSignal(false)
+	}
+	if it.Kind == client.ItemApproval {
+		r.rawJSONExpanded = myui.NewSignal(false)
 	}
 	if it.Kind == client.ItemAssistantMessage {
 		r.editsExpanded = myui.NewSignal(false)
@@ -224,8 +228,12 @@ func (r *transcriptRow) belongsToActiveTurn(sess client.Session) bool {
 	return r.turnID != "" && r.turnID == sess.ActiveTurnID
 }
 
+func (r *transcriptRow) isResolvedApprovalPeek() bool {
+	return r != nil && r.kind == client.ItemApproval && r.approval != nil && r.decision != nil && r.decision.Peek() != client.ApprovalPending
+}
+
 func (r *transcriptRow) isActivity() bool {
-	return r.kind == client.ItemThinking || (r.kind == client.ItemToolCall && r.tool != nil)
+	return r.kind == client.ItemThinking || (r.kind == client.ItemToolCall && r.tool != nil) || r.isResolvedApprovalPeek()
 }
 
 // updateTool reports when a tool becomes renderable or its delegation visibility changes.
@@ -276,7 +284,6 @@ type transcriptDisplayCache struct {
 	baseGen        uint64
 	baseRebuildGen uint64
 	emittedGroups  map[*activityGroup]bool
-	approvalHidden map[*transcriptRow]bool
 
 	risenCheckedID string
 	risenBaseGen   uint64
@@ -701,9 +708,6 @@ func (a *App) setTranscriptRows(rows []*transcriptRow) {
 			delegationTurns[row.turnID] && isCompletedDelegationCall(row.tool.Peek()) {
 			continue
 		}
-		if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved && !row.scopedApproval() {
-			continue
-		}
 		if row.delegation {
 			if row.turnID != "" {
 				// Any activity appearing after this delegation in the same turn starts a new activity block (Zeron parity).
@@ -877,9 +881,8 @@ func (a *App) appendTranscriptRow(r *transcriptRow) {
 		gs.delSegCount = make(map[string]int)
 	}
 
-	skip := (r.kind == client.ItemToolCall && r.tool != nil && r.turnID != "" &&
-		gs.delegationTurns[r.turnID] && isCompletedDelegationCall(r.tool.Peek())) ||
-		(r.kind == client.ItemApproval && r.decision != nil && r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval())
+	skip := r.kind == client.ItemToolCall && r.tool != nil && r.turnID != "" &&
+		gs.delegationTurns[r.turnID] && isCompletedDelegationCall(r.tool.Peek())
 
 	invalidateCache := false
 	if !skip {
@@ -1084,15 +1087,6 @@ func (a *App) appendRowToDisplayCache(r *transcriptRow, wasEmpty bool) {
 		}
 	} else if r.kind == client.ItemToolCall {
 		// Hidden tool call without payload or superseded completed delegation call.
-	} else if r.kind == client.ItemApproval {
-		hidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval()
-		if c.approvalHidden == nil {
-			c.approvalHidden = make(map[*transcriptRow]bool)
-		}
-		c.approvalHidden[r] = hidden
-		if !hidden {
-			appendVisible(r)
-		}
 	} else {
 		appendVisible(r)
 	}
@@ -1227,40 +1221,15 @@ func (a *App) applyApprovalUpdate(r *transcriptRow, decision client.ApprovalDeci
 	if r == nil || r.decision == nil {
 		return
 	}
-	wasApproved := r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval()
+	wasResolved := r.isResolvedApprovalPeek()
 	r.decision.Set(decision)
-	nowApproved := decision == client.ApprovalApproved && !r.scopedApproval()
-	if wasApproved == nowApproved {
+	nowResolved := r.isResolvedApprovalPeek()
+	if wasResolved == nowResolved {
 		return
 	}
-	// If an approval sits between two mergeable legacy or delegation runs, hiding/unhiding it
-	// can merge or split those runs; fall back to full regrouping in that rare case.
-	rows := a.rows.Peek()
-	idx := -1
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i] == r {
-			idx = i
-			break
-		}
-	}
-	if idx >= 0 && idx+1 < len(rows) {
-		if r.turnID == "" {
-			a.setTranscriptRows(rows)
-			return
-		}
-		if idx > 0 && rows[idx-1].delegation && rows[idx+1].delegation && rows[idx-1].turnID == rows[idx+1].turnID {
-			a.setTranscriptRows(rows)
-			return
-		}
-	}
-	if a.displayCache.approvalHidden != nil {
-		a.displayCache.approvalHidden[r] = nowApproved
-	}
-	if nowApproved {
-		a.removeRowsFromDisplayCache(r)
-	} else {
-		a.invalidateDisplayCache()
-	}
+	// Moving between pending (standalone) and resolved (activity group) regroups
+	// the transcript while reusing existing *activityGroup instances by key.
+	a.setTranscriptRows(a.rows.Peek())
 }
 
 func (a *App) rebuildDisplayCache(rows []*transcriptRow, sess client.Session, autoCollapse bool, key displayCacheKey) {
@@ -1274,9 +1243,6 @@ func (a *App) rebuildDisplayCache(rows []*transcriptRow, sess client.Session, au
 		c.emittedGroups = make(map[*activityGroup]bool, len(a.activityGroups))
 	} else {
 		clear(c.emittedGroups)
-	}
-	if c.approvalHidden != nil {
-		clear(c.approvalHidden)
 	}
 
 	risenID := c.risenCheckedID
@@ -1309,16 +1275,6 @@ func (a *App) rebuildDisplayCache(rows []*transcriptRow, sess client.Session, au
 		} else if row.kind == client.ItemToolCall {
 			// A historical record may have no decodable tool payload, or a completed delegation call superseded by a delegation block.
 			continue
-		} else if row.kind == client.ItemApproval {
-			hidden := row.decision != nil && row.decision.Peek() == client.ApprovalApproved && !row.scopedApproval()
-			if c.approvalHidden == nil {
-				c.approvalHidden = make(map[*transcriptRow]bool)
-			}
-			c.approvalHidden[row] = hidden
-			if hidden {
-				// Hide approved permission rows from the transcript (executed tool calls already live in the activity block), matching Zeron.
-				continue
-			}
 		}
 		c.base = append(c.base, row)
 		if risenID != "" && row.id == risenID {
@@ -1436,15 +1392,6 @@ func (a *App) displayRows() []*transcriptRow {
 	rows := a.rows.Peek()
 
 	key := a.displayCacheKeyFor(sess, autoCollapse)
-	if a.displayCache.valid && len(a.displayCache.approvalHidden) > 0 {
-		for r, wasHidden := range a.displayCache.approvalHidden {
-			nowHidden := r.decision != nil && r.decision.Peek() == client.ApprovalApproved && !r.scopedApproval()
-			if nowHidden != wasHidden {
-				a.displayCache.valid = false
-				break
-			}
-		}
-	}
 	if !a.displayCache.valid || a.displayCache.key != key {
 		a.rebuildDisplayCache(rows, sess, autoCollapse, key)
 	}
@@ -1651,8 +1598,6 @@ func (a *App) risenTurnSignature() string {
 			}
 		} else if row.kind == client.ItemToolCall {
 			continue
-		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Get() == client.ApprovalApproved && !row.scopedApproval() {
-			continue
 		}
 		b.WriteString(row.id)
 		b.WriteByte('\n')
@@ -1717,8 +1662,6 @@ func (a *App) syncRisenContentHeight() {
 				continue
 			}
 		} else if row.kind == client.ItemToolCall {
-			continue
-		} else if row.kind == client.ItemApproval && row.decision != nil && row.decision.Peek() == client.ApprovalApproved && !row.scopedApproval() {
 			continue
 		}
 		if row.measuredH > 0 {

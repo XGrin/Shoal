@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
 	"path"
@@ -292,7 +294,12 @@ func (a *App) transcriptPane(mode layoutMode) {
 						return currentRiseRunwayH()
 					}
 					metrics.foldTail = foldTailH
-					list := myui.List(visibleRows.Get, func(r *transcriptRow) string { return r.id }, func(r *transcriptRow, _ myui.ListRow) {
+					list := myui.List(visibleRows.Get, func(r *transcriptRow) string {
+						if r.kind == client.ItemApproval && r.group != nil {
+							return r.id + ":activity"
+						}
+						return r.id
+					}, func(r *transcriptRow, _ myui.ListRow) {
 						if r == a.pendingThinkRow {
 							myui.Show(func() bool {
 								return !stretchWithProgress.Get()
@@ -743,15 +750,18 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						var line myui.Path
 						x := rc.X + 8
 						line.MoveTo(x, rc.Y).LineTo(x, rc.Y+rc.H)
-						if r.kind == client.ItemToolCall {
+						if r.kind == client.ItemToolCall || r.kind == client.ItemApproval {
 							y := rc.Y + 15
 							line.MoveTo(x, y-6).QuadTo(x, y, x+6, y).LineTo(x+12, y)
 						}
 						p.StrokePath(&line, 1, colHairlineFirm)
 					})
-					if r.kind == client.ItemThinking {
+					switch r.kind {
+					case client.ItemThinking:
 						a.renderThought(r)
-					} else {
+					case client.ItemApproval:
+						a.renderApprovalActivity(r)
+					default:
 						a.renderToolActivity(r)
 					}
 				})
@@ -787,7 +797,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 							myui.Text(capText).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true))
 						})
 					})
-					a.renderMessageActionStrip(wrap, r, true, hovered, nil, myui.Element{}, mode)
+					a.renderMessageActionStrip(wrap, r, true, hovered, nil, mode)
 				})
 
 			case client.ItemAssistantMessage:
@@ -802,17 +812,20 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 				wrap.Children(func() {
 					myui.DynamicOn(a.shellApp().mdRevision.Get, func(_ int) {
 						var revealed myui.Reader[bool]
-						var mdEl myui.Element
-						mdCol := myui.Column().Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0))
+						mdCol := myui.Column().Style(
+							s.Width(s.Fill), s.Padding(6, 0, 0, 0),
+							s.When(func() bool { return !a.showAssistantTurnFooter(r) }, s.Padding(6, 0, 4, 0)),
+						)
 						mdCol.Children(func() {
 							md := markdown.Stream(r.text, r.done, a.chatMarkdownOpts())
-							mdEl = md.Element
 							a.attachFindHighlight(md.Element, r.id)
 							a.attachQuoteHighlight(md.Element, r.id)
 							a.attachQuoteSelection(mdCol, md.Element, r.id)
 							revealed = md.Revealed()
 						})
-						a.renderMessageActionStrip(wrap, r, false, hovered, revealed, mdEl, mode)
+						myui.Show(func() bool { return a.showAssistantTurnFooter(r) }, func() {
+							a.renderMessageActionStrip(wrap, r, false, hovered, revealed, mode)
+						})
 					})
 					a.renderTurnEdits(r)
 				})
@@ -1750,6 +1763,344 @@ func (a *App) canRunCommand(r *transcriptRow) bool {
 	return p != nil && p.canOpenTerminal()
 }
 
+type approvalDecisionMeta struct {
+	badge     string
+	result    string
+	scope     string
+	risk      string
+	rowIcon   *myui.SVG
+	badgeIcon *myui.SVG
+	fg        s.Color
+	bg        s.Color
+	border    s.Color
+}
+
+func approvalRiskText(risk client.ApprovalRisk, cp copySet, lang Lang) string {
+	tr := lang.approvalText
+	switch risk {
+	case client.RiskSafe:
+		return cp.RiskSafe
+	case client.RiskDestructive:
+		return tr("破坏性", "Destructive")
+	case client.RiskHigh:
+		return cp.RiskHigh
+	case client.RiskRisky, client.RiskMedium:
+		return cp.RiskMedium
+	default:
+		return ""
+	}
+}
+
+func approvalScopeText(dec client.ApprovalDecision, info client.Approval, lang Lang) string {
+	tr := lang.approvalText
+	switch {
+	case info.Scope == protocol.ScopeSession:
+		return tr("本会话始终允许", "Allow for session")
+	case info.Scope != "":
+		return info.Scope
+	case dec == client.ApprovalApproved && info.Turn:
+		return tr("本回合允许", "Allow for turn")
+	case dec == client.ApprovalApproved:
+		return tr("仅本次操作", "Once")
+	default:
+		return ""
+	}
+}
+
+func approvalDecisionInfo(dec client.ApprovalDecision, info client.Approval, cp copySet, lang Lang) approvalDecisionMeta {
+	tr := lang.approvalText
+	m := approvalDecisionMeta{
+		risk:      approvalRiskText(info.Risk, cp, lang),
+		scope:     approvalScopeText(dec, info, lang),
+		rowIcon:   icShield,
+		badgeIcon: icShield,
+		fg:        colTextSecondary,
+		bg:        colSurfaceRaised,
+		border:    colHairline,
+	}
+	switch dec {
+	case client.ApprovalApproved:
+		m.rowIcon = icShieldCheck
+		m.badgeIcon = icCheck
+		m.fg, m.bg, m.border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.22)
+		m.result = cp.Approved
+		switch {
+		case info.Scope == protocol.ScopeSession:
+			m.badge = tr("已允许 · 本会话始终允许", "Allowed · Session")
+		case info.Scope != "":
+			m.badge = cp.Approved + " · " + info.Scope
+		case info.Turn:
+			m.badge = tr("已允许 · 本回合允许", "Allowed · Turn")
+		default:
+			m.badge = tr("已允许一次", "Allowed once")
+		}
+	case client.ApprovalDenied:
+		m.rowIcon = icShieldOff
+		m.badgeIcon = icClose
+		m.fg, m.bg, m.border = s.Palette.Danger, colDangerWash, colDangerBorder
+		suffix := ""
+		switch info.Delivery {
+		case "sent":
+			suffix = tr(" · 说明已发送", " · Note sent")
+		case "pending":
+			suffix = tr(" · 说明待发送", " · Note pending")
+		case "failed":
+			suffix = tr(" · 说明发送失败", " · Note failed")
+		}
+		m.badge = cp.Denied + suffix
+		m.result = m.badge
+	case client.ApprovalExpired:
+		m.rowIcon = icAlert
+		m.badgeIcon = icAlert
+		m.fg, m.bg, m.border = s.Palette.Danger, colDangerWash, colDangerBorder
+		switch info.EndReason {
+		case "cancelled":
+			m.badge = tr("已取消（回合已结束）", "Cancelled (turn ended)")
+		case "unneeded":
+			m.badge = tr("已不再需要", "No longer needed")
+		default:
+			m.badge = cp.Expired
+		}
+		m.result = m.badge
+	default:
+		m.badge = cp.AwaitingDecision
+		m.result = cp.AwaitingDecision
+		switch info.Risk {
+		case client.RiskSafe:
+			m.fg, m.bg, m.border = s.Palette.Success, colSuccessWash, s.Palette.Success.Alpha(0.22)
+		case client.RiskHigh, client.RiskDestructive:
+			m.rowIcon = icAlert
+			m.badgeIcon = icAlert
+			m.fg, m.bg, m.border = s.Palette.Danger, colDangerWash, colDangerBorder
+		default:
+			m.fg, m.bg, m.border = s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.22)
+		}
+	}
+	return m
+}
+
+func formatApprovalRawJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var buf bytes.Buffer
+	if json.Indent(&buf, []byte(trimmed), "", "  ") == nil {
+		return buf.String()
+	}
+	return trimmed
+}
+
+func (a *App) renderApprovalRawJSONSection(rawOpen *myui.Signal[bool], details func() string) {
+	myui.Show(func() bool { return strings.TrimSpace(details()) != "" }, func() {
+		var jsonH float32
+		toggleJSON := a.revealToggle(rawOpen, &jsonH)
+		label := func() string {
+			tr := a.lang.Get().approvalText
+			if rawOpen.Get() {
+				return tr("隐藏原始请求 JSON", "Hide raw request JSON")
+			}
+			return tr("查看原始请求 JSON", "View raw request JSON")
+		}
+		myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+				s.MinHeight(pickerDimension(24, 40)), s.Padding(2, 6),
+				s.Radius(rheaRadiusControl), s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			).Focusable().Role(myui.RoleButton).Expanded(rawOpen.Get).Label(label).OnClick(toggleJSON).Children(func() {
+				foldChevron(rawOpen.Get, 11, colTextTertiary)
+				myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+			})
+			animatedReveal(rawOpen.Get, true, func() {
+				box := myui.Column().Style(
+					s.Width(s.Fill), s.Padding(8, 10),
+					s.Background(colSurfaceSubtle), s.Radius(rheaRadiusControl),
+					s.BorderWidth(1), s.BorderColor(colHairline),
+				)
+				trackElementHeight(box, &jsonH)
+				box.Children(func() {
+					myui.Text(func() string { return formatApprovalRawJSON(details()) }).Selectable().Style(
+						s.Width(s.Fill), s.MinWidth(0),
+						s.Font("monospace"), s.FontSize(11.5), s.TextColor(colTextSecondary),
+					)
+				})
+			}, nil)
+		})
+	})
+}
+
+// renderApprovalActivity renders a resolved approval inside a turn's activity group:
+// a compact single-line summary row that expands into structured action, outcome,
+// denial note, and an independent on-demand raw request JSON disclosure.
+func (a *App) renderApprovalActivity(r *transcriptRow) {
+	if r == nil || r.approval == nil {
+		return
+	}
+	ap := r.approval
+	open := r.expanded
+	if open == nil {
+		open = myui.NewSignal(false)
+	}
+	rawOpen := r.rawJSONExpanded
+	if rawOpen == nil {
+		rawOpen = myui.NewSignal(false)
+	}
+	compact := compactPicker()
+	approvalInfo := func() client.Approval {
+		if r.approvalDetail != nil {
+			return r.approvalDetail.Get()
+		}
+		return *ap
+	}
+	decision := func() client.ApprovalDecision {
+		if r.decision != nil {
+			return r.decision.Get()
+		}
+		return ap.Decision
+	}
+	actionPreview := strings.TrimSpace(ap.Command)
+	if actionPreview == "" {
+		actionPreview = strings.TrimSpace(ap.ToolName)
+	}
+	rowLabel := func() string {
+		prefix := a.lang.Get().approvalText("已处理审批", "Resolved approval")
+		if actionPreview != "" {
+			return prefix + " " + actionPreview
+		}
+		return prefix
+	}
+
+	var detailH float32
+	toggleOpen := a.revealToggle(open, &detailH)
+
+	myui.Column().Style(
+		s.Width(s.Fill), s.BorderWidth(1), s.BorderColor(s.RGBA(0, 0, 0, 0)),
+		s.Radius(rheaRadiusField), s.Overflow(s.Clip), chatMotion,
+		s.When(open.Get, s.Background(colCanvasSubtle), s.BorderColor(colHairline)),
+	).Children(func() {
+		co := myui.CollapsibleBase(open)
+		co.Trigger.OnClick(toggleOpen).Label(rowLabel).Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
+			s.Width(s.Fill), s.MinHeight(pickerDimension(26, 44)), s.Padding(3, 7),
+			s.Radius(rheaRadiusControl), s.Cursor(s.CursorPointer), chatMotion,
+			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+			s.When(open.Get, s.Background(colCanvasBg), s.Radius(0)),
+		).Children(func() {
+			myui.Dynamic(func() {
+				meta := approvalDecisionInfo(decision(), approvalInfo(), a.str(), a.lang.Get())
+				glyph(meta.rowIcon, 15, meta.fg)
+			})
+			myui.Show(func() bool { return !compact() }, func() {
+				myui.Text(func() string {
+					return a.lang.Get().approvalText("已处理审批", "Approval")
+				}).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoShrink(true))
+			})
+			if actionPreview != "" {
+				myui.Text(actionPreview).Style(
+					s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
+					s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+				)
+			}
+			myui.Dynamic(func() {
+				meta := approvalDecisionInfo(decision(), approvalInfo(), a.str(), a.lang.Get())
+				rheaPillBadge(meta.badge, nil, meta.fg, meta.bg, meta.border)
+			})
+			myui.Box().Style(s.Grow(1), s.MinWidth(0))
+			foldChevron(open.Get, 12, colTextTertiary)
+		})
+
+		animatedReveal(open.Get, true, func() {
+			panel := myui.Column().Style(
+				s.Width(s.Fill), s.Padding(10, 12), s.Gap(8),
+				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
+			)
+			trackElementHeight(panel, &detailH)
+			panel.Children(func() {
+				cmdText := strings.TrimSpace(ap.Command)
+				toolText := strings.TrimSpace(ap.ToolName)
+				if cmdText != "" || toolText != "" {
+					myui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						myui.Text(func() string {
+							tr := a.lang.Get().approvalText
+							if cmdText != "" {
+								return tr("操作命令", "Command")
+							}
+							return tr("操作", "Action")
+						}).Style(s.FontSize(11.5), s.TextColor(colTextTertiary))
+						myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+							s.Width(s.Fill), s.Padding(7, 10),
+							s.Background(colSurfaceSubtle), s.Radius(rheaRadiusControl),
+							s.BorderWidth(1), s.BorderColor(colHairline),
+						).Children(func() {
+							body := cmdText
+							if body == "" {
+								body = toolText
+							}
+							myui.Text(body).Selectable().Style(
+								s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text),
+								s.Grow(1), s.MinWidth(0),
+							)
+							if cmdText != "" {
+								copyIconBtn(
+									func() string { return a.str().CopyCommand },
+									func() string { return a.str().Copied },
+									func() string { return ap.Command },
+								)
+							}
+						})
+					})
+				}
+
+				myui.Text(func() string {
+					lang := a.lang.Get()
+					tr := lang.approvalText
+					info := approvalInfo()
+					meta := approvalDecisionInfo(decision(), info, a.str(), lang)
+					parts := []string{tr("结果：", "Result: ") + meta.result}
+					if meta.scope != "" {
+						parts = append(parts, tr("授权范围：", "Scope: ")+meta.scope)
+					}
+					if meta.risk != "" {
+						parts = append(parts, tr("风险：", "Risk: ")+meta.risk)
+					}
+					if toolText != "" && cmdText != "" {
+						parts = append(parts, tr("工具：", "Tool: ")+toolText)
+					}
+					return strings.Join(parts, " · ")
+				}).Selectable().Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(colTextSecondary))
+
+				myui.Show(func() bool { return strings.TrimSpace(approvalInfo().Reason) != "" }, func() {
+					myui.Text(func() string {
+						tr := a.lang.Get().approvalText
+						return tr("说明：", "Reason: ") + strings.TrimSpace(approvalInfo().Reason)
+					}).Selectable().Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(colTextSecondary))
+				})
+
+				myui.Show(func() bool { return strings.TrimSpace(approvalInfo().Note) != "" }, func() {
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Stretch), s.Width(s.Fill),
+						s.Background(colSurfaceRaised), s.Radius(rheaRadiusControl),
+						s.BorderWidth(1), s.BorderColor(colHairline), s.Overflow(s.Clip),
+					).Children(func() {
+						myui.Box().Style(s.Width(3), s.Background(s.Palette.Danger), s.NoShrink(true))
+						myui.Text(func() string {
+							tr := a.lang.Get().approvalText
+							return tr("拒绝备注：", "Denial note: ") + strings.TrimSpace(approvalInfo().Note)
+						}).Selectable().Style(
+							s.Padding(7, 10), s.FontSize(12), s.TextColor(s.Palette.Text),
+							s.Grow(1), s.MinWidth(0),
+						)
+					})
+				})
+
+				a.renderApprovalRawJSONSection(rawOpen, func() string { return approvalInfo().Details })
+			})
+		}, nil)
+	})
+}
+
 // renderApprovalRecord renders a compact Rhea status pill in the transcript
 // while pending actions live in the elevated approval dock above the composer.
 func (a *App) renderApprovalRecord(r *transcriptRow) {
@@ -1896,16 +2247,26 @@ func (a *App) renderApprovalRecord(r *transcriptRow) {
 				)
 				trackElementHeight(panel, &detailH)
 				panel.Children(func() {
-					if r.approvalDetail != nil {
-						myui.Text(func() string {
-							info := r.approvalDetail.Get()
-							return strings.TrimSpace(info.Note + "\n" + info.Reason + "\n" + info.Details)
-						}).Selectable().Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(colTextSecondary))
-					}
 					myui.Text(ap.Command).Selectable().Style(
 						s.Font("monospace"), s.FontSize(12.5), s.TextColor(s.Palette.Text),
 						s.Width(s.Fill), s.MinWidth(0),
 					)
+					if r.approvalDetail != nil {
+						myui.Show(func() bool {
+							info := r.approvalDetail.Get()
+							return strings.TrimSpace(info.Note) != "" || strings.TrimSpace(info.Reason) != ""
+						}, func() {
+							myui.Text(func() string {
+								info := r.approvalDetail.Get()
+								return strings.TrimSpace(strings.Join([]string{info.Note, info.Reason}, "\n"))
+							}).Selectable().Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(colTextSecondary))
+						})
+						rawOpen := r.rawJSONExpanded
+						if rawOpen == nil {
+							rawOpen = myui.NewSignal(false)
+						}
+						a.renderApprovalRawJSONSection(rawOpen, func() string { return r.approvalDetail.Get().Details })
+					}
 				})
 			}, nil)
 		} else {
@@ -1959,12 +2320,31 @@ func (a *App) turnTimingForRow(r *transcriptRow) (client.TurnTiming, bool) {
 	}
 }
 
+// showAssistantTurnFooter reports whether an assistant message owns its turn's
+// footer strip: only after the turn finishes and only on its final assistant reply.
+// Legacy messages without a turn ID retain their footer directly.
+func (a *App) showAssistantTurnFooter(r *transcriptRow) bool {
+	if r == nil {
+		return false
+	}
+	if r.turnID == "" {
+		return true
+	}
+	sess := a.activeSess.Get()
+	if r.turnID == sess.ActiveTurnID {
+		return false
+	}
+	a.rows.Get()
+	entry := a.transcriptIndex.turns[r.turnID]
+	return entry != nil && entry.lastAssistant == r
+}
+
 // renderMessageActionStrip renders Zeron's hover-revealed message footer lane (ds/transcript.luau `strip`):
 // a fixed-height lane below user and assistant messages containing the muted timestamp (55% opacity)
 // and a 24x24 copy button with 1.2s checkmark feedback, hidden while streaming to avoid layout shift.
 // On the final assistant message of a finished turn, the Engine-authoritative duration and finish time
 // remain visible at the start of the lane in place of the timestamp, followed by the copy action.
-func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mdEl myui.Element, mode layoutMode) {
+func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alignEnd bool, hovered *myui.Signal[bool], revealed myui.Reader[bool], mode layoutMode) {
 	copied, triggerCopy := newCopyFeedback(func() string { return a.strPeek().Copied })
 	copyMessage := func() {
 		text := r.text.Peek()
@@ -2093,19 +2473,6 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 					})
 				}
 				if !alignEnd {
-					myui.Show(func() bool { return !a.activeSessionProjectRemoved() }, func() {
-						var quoteBtn myui.Element
-						quoteBtn = myui.ButtonBase().
-							Label(func() string { return quoteReplyBtnCopy[a.lang.Get()] }).
-							Tooltip(func() string { return quoteReplyBtnCopy[a.lang.Get()] }).
-							OnClick(func() {
-								a.openMessageQuoteReply(r.id, r.text.Peek(), mdEl, quoteBtn)
-							}).
-							Style(actionBtnStyle)
-						quoteBtn.Children(func() {
-							glyph(icQuote, 14, colTextSecondary)
-						})
-					})
 					myui.Show(func() bool {
 						a.rows.Get()
 						if a.transcriptIndex.lastAssistant != r {
