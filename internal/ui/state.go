@@ -284,6 +284,7 @@ type App struct {
 	splitPanes          map[string]*splitPaneRuntime
 	splitRatios         map[string]*myui.Signal[float32]
 	splitCards          map[string]myui.Element
+	splitDrag           *myui.Signal[splitDragState]
 	splitPendingRestore *client.SplitLayoutState
 	splitRestoring      bool
 
@@ -594,6 +595,11 @@ func sessionBelongsToDeletionRoot(key client.SessionKey, sess client.Session, ro
 
 func (a *App) sessionDeletePending(key client.SessionKey) bool {
 	_, ok := a.deletingSignal.Get()[key]
+	return ok
+}
+
+func (a *App) sessionDeletePendingPeek(key client.SessionKey) bool {
+	_, ok := a.deletingSignal.Peek()[key]
 	return ok
 }
 

@@ -434,6 +434,11 @@ func (a *App) removeRemoteHost(hostID string) {
 	a.githubCache.Forget(client.SessionKey{HostID: hostID}, a.githubCacheError)
 	delete(a.organizations, hostID)
 	delete(a.homeDrafts, hostID)
+	for _, rt := range a.splitPanes {
+		if rt != nil && rt.app != nil {
+			delete(rt.app.homeDrafts, hostID)
+		}
+	}
 	a.forgetSidebarScope(hostID, "")
 	delete(a.certPinDrafts, hostID)
 	delete(a.certPinErrs, hostID)

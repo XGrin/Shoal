@@ -79,9 +79,10 @@ func splitFindLeaf(n *client.SplitNode, paneID string) *client.SplitNode {
 	return nil
 }
 
-// splitSplitLeaf splits targetID along axis, placing a new leaf in Second.
+// splitSplitLeaf splits targetID along axis, placing the new leaf in First
+// when insertFirst is true (left/top drop) or in Second otherwise (right/bottom drop).
 // Returns (nextRoot, true) on success, or (root, false) if the 9-pane cap is reached or targetID is missing.
-func splitSplitLeaf(root *client.SplitNode, targetID string, axis client.SplitAxis, newPaneID, newBranchID string, session client.SessionKey) (*client.SplitNode, bool) {
+func splitSplitLeaf(root *client.SplitNode, targetID string, axis client.SplitAxis, insertFirst bool, newPaneID, newBranchID string, session client.SessionKey) (*client.SplitNode, bool) {
 	if root == nil || targetID == "" || (axis != client.SplitRow && axis != client.SplitCol) {
 		return root, false
 	}
@@ -104,12 +105,18 @@ func splitSplitLeaf(root *client.SplitNode, targetID string, axis client.SplitAx
 			return cur.Clone()
 		}
 		didSplit = true
+		existing := cur.Clone()
+		created := newSingleSplitRoot(newPaneID, session)
+		first, second := existing, created
+		if insertFirst {
+			first, second = created, existing
+		}
 		return &client.SplitNode{
 			ID:     newBranchID,
 			Axis:   axis,
 			Ratio:  splitDefaultRatio,
-			First:  cur.Clone(),
-			Second: newSingleSplitRoot(newPaneID, session),
+			First:  first,
+			Second: second,
 		}
 	}
 	next := replace(root)
@@ -117,6 +124,42 @@ func splitSplitLeaf(root *client.SplitNode, targetID string, axis client.SplitAx
 		return root, false
 	}
 	return next, true
+}
+
+// splitSwapLeaves swaps the positions of two distinct leaf panes in the split tree
+// while preserving all branch IDs, axes, and ratios.
+func splitSwapLeaves(root *client.SplitNode, paneA, paneB string) (*client.SplitNode, bool) {
+	if root == nil || paneA == "" || paneB == "" || paneA == paneB {
+		return root, false
+	}
+	leafA := splitFindLeaf(root, paneA)
+	leafB := splitFindLeaf(root, paneB)
+	if leafA == nil || leafB == nil {
+		return root, false
+	}
+	cloneA := leafA.Clone()
+	cloneB := leafB.Clone()
+	var walk func(*client.SplitNode) *client.SplitNode
+	walk = func(cur *client.SplitNode) *client.SplitNode {
+		if cur == nil {
+			return nil
+		}
+		if isSplitBranch(cur) {
+			cp := *cur
+			cp.First = walk(cur.First)
+			cp.Second = walk(cur.Second)
+			return &cp
+		}
+		switch cur.ID {
+		case paneA:
+			return cloneB.Clone()
+		case paneB:
+			return cloneA.Clone()
+		default:
+			return cur.Clone()
+		}
+	}
+	return walk(root), true
 }
 
 func firstLeafIDOf(n *client.SplitNode) string {

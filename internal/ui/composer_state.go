@@ -446,7 +446,7 @@ func (a *App) sendMessage() {
 			a.setClientErr(err)
 			return
 		}
-		a.refreshDirectory()
+		a.shellApp().refreshDirectory()
 		a.replaceDraft(sess.Key(), func() {
 			a.compose.chats.Set(chats)
 			a.compose.setQuotes(quotes)
@@ -475,7 +475,7 @@ func (a *App) createAndSendMessage(asyncCreator client.AsyncSessionCreator, host
 				a.setClientErr(err)
 				return
 			}
-			a.refreshDirectory()
+			a.shellApp().refreshDirectory()
 			// The page still showing this very draft at the same target is the one that sent it.
 			currentHost, currentWorkspace, currentLocation := a.draftTargetPeek()
 			stillDraftTarget := snapshot.draft != nil && a.historyDraft == snapshot.draft && a.activeKey.Peek().SessionID == "" &&
@@ -778,7 +778,7 @@ func (a *App) sendAtLocation(manager client.SessionLocationManager, hostID, work
 				a.compose.savedPaths[sess.Key()] = snapshot.filePaths
 				a.compose.bumpDraftRevision()
 			}
-			a.refreshDirectory()
+			a.shellApp().refreshDirectory()
 			if sess.ID != "" && snapshot.draft != nil && a.historyDraft == snapshot.draft &&
 				a.activeKey.Peek().SessionID == "" && a.activeHost.Peek() == hostID &&
 				myui.Untrack(a.currentWorkspace).ID == workspaceID && a.draftLocation.Peek() == location {

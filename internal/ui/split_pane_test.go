@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -83,7 +84,7 @@ func TestSplitTreePureOperationsAndCap(t *testing.T) {
 		}
 		newID := fmt.Sprintf("pane-%d", i)
 		branchID := fmt.Sprintf("split-%d", i)
-		next, ok := splitSplitLeaf(root, lastID, axis, newID, branchID, client.SessionKey{HostID: "local", SessionID: fmt.Sprintf("s%d", i)})
+		next, ok := splitSplitLeaf(root, lastID, axis, false, newID, branchID, client.SessionKey{HostID: "local", SessionID: fmt.Sprintf("s%d", i)})
 		if !ok {
 			t.Fatalf("expected split %d to succeed", i)
 		}
@@ -93,7 +94,7 @@ func TestSplitTreePureOperationsAndCap(t *testing.T) {
 	if splitLeafCount(root) != maxSplitPanes {
 		t.Fatalf("expected %d leaves, got %d", maxSplitPanes, splitLeafCount(root))
 	}
-	if _, ok := splitSplitLeaf(root, lastID, client.SplitRow, "pane-10", "split-10", s1); ok {
+	if _, ok := splitSplitLeaf(root, lastID, client.SplitRow, false, "pane-10", "split-10", s1); ok {
 		t.Fatalf("expected 10th split to be rejected")
 	}
 
@@ -110,7 +111,7 @@ func TestSplitTreePureOperationsAndCap(t *testing.T) {
 	}
 
 	// Minimum size & ratio clamping (320x220 DIP per leaf).
-	twoCol, _ := splitSplitLeaf(newSingleSplitRoot("p1", s1), "p1", client.SplitRow, "p2", "b1", s1)
+	twoCol, _ := splitSplitLeaf(newSingleSplitRoot("p1", s1), "p1", client.SplitRow, false, "p2", "b1", s1)
 	minW, minH := splitMinSize(twoCol)
 	if minW != splitPaneMinWidth*2+splitDividerSize || minH != splitPaneMinHeight {
 		t.Fatalf("unexpected 2-col minSize: (%v, %v)", minW, minH)
@@ -1787,5 +1788,1016 @@ func TestSplitPaneSplitterRangeSemanticsHomeEndAndHeadings(t *testing.T) {
 	}
 	if se := tt.StaticEffects(); len(se) > 0 {
 		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitTreeSideInsertSwapLeavesAndDropZone(t *testing.T) {
+	s1 := client.SessionKey{HostID: "h1", SessionID: "s1"}
+	s2 := client.SessionKey{HostID: "h1", SessionID: "s2"}
+	s3 := client.SessionKey{HostID: "h1", SessionID: "s3"}
+
+	root := newSingleSplitRoot("pane-1", s1)
+
+	// Left insert puts new leaf in First.
+	leftRoot, ok := splitSplitLeaf(root, "pane-1", client.SplitRow, true, "pane-2", "split-1", s2)
+	if !ok || leftRoot.Axis != client.SplitRow || leftRoot.First.ID != "pane-2" || leftRoot.Second.ID != "pane-1" {
+		t.Fatalf("unexpected left insert tree: ok=%v root=%+v", ok, leftRoot)
+	}
+
+	// Top insert on pane-1 puts pane-3 above pane-1.
+	topRoot, ok := splitSplitLeaf(leftRoot, "pane-1", client.SplitCol, true, "pane-3", "split-2", s3)
+	if !ok || topRoot.Second.Axis != client.SplitCol || topRoot.Second.First.ID != "pane-3" || topRoot.Second.Second.ID != "pane-1" {
+		t.Fatalf("unexpected top insert tree: ok=%v root=%+v", ok, topRoot)
+	}
+	topRoot.Ratio = 0.35
+	topRoot.Second.Ratio = 0.65
+
+	// Swap pane-2 and pane-1 across nested branches; ratios and branch IDs stay intact.
+	swapped, ok := splitSwapLeaves(topRoot, "pane-2", "pane-1")
+	if !ok {
+		t.Fatalf("expected splitSwapLeaves to succeed")
+	}
+	if swapped.ID != "split-1" || swapped.Ratio != 0.35 || swapped.Second.ID != "split-2" || swapped.Second.Ratio != 0.65 {
+		t.Fatalf("expected branch IDs and ratios preserved after swap: %+v", swapped)
+	}
+	leaves := splitLeaves(swapped)
+	if len(leaves) != 3 || leaves[0].ID != "pane-1" || leaves[1].ID != "pane-3" || leaves[2].ID != "pane-2" {
+		t.Fatalf("unexpected leaf order after swap: %v, %v, %v", leaves[0].ID, leaves[1].ID, leaves[2].ID)
+	}
+	if leaves[0].Session == nil || *leaves[0].Session != s1 || leaves[2].Session == nil || *leaves[2].Session != s2 {
+		t.Fatalf("expected leaf session bindings to follow swapped panes")
+	}
+
+	// Invalid swaps return false.
+	if _, ok := splitSwapLeaves(swapped, "pane-1", "pane-1"); ok {
+		t.Fatalf("self swap must fail")
+	}
+	if _, ok := splitSwapLeaves(swapped, "pane-1", "missing"); ok {
+		t.Fatalf("swap with missing pane must fail")
+	}
+
+	// Drop zone geometry mapping.
+	box := myui.Rect{X: 300, Y: 40, W: 800, H: 600}
+	cases := []struct {
+		name string
+		pt   myui.Point
+		want splitDropZone
+	}{
+		{"right", myui.Point{X: 1020, Y: 340}, splitDropRight},
+		{"left", myui.Point{X: 360, Y: 340}, splitDropLeft},
+		{"bottom", myui.Point{X: 700, Y: 590}, splitDropBottom},
+		{"top", myui.Point{X: 700, Y: 80}, splitDropTop},
+		{"center tie -> right", myui.Point{X: 700, Y: 340}, splitDropRight},
+		{"bottom-right bottom", myui.Point{X: 980, Y: 620}, splitDropBottom},
+		{"bottom-right right", myui.Point{X: 1080, Y: 540}, splitDropRight},
+	}
+	for _, tc := range cases {
+		if got := splitDropZoneForPoint(box, tc.pt); got != tc.want {
+			t.Errorf("%s: splitDropZoneForPoint(%+v) = %v, want %v", tc.name, tc.pt, got, tc.want)
+		}
+	}
+	if got := splitDropZoneForPoint(myui.Rect{}, myui.Point{X: 10, Y: 10}); got != splitDropNone {
+		t.Fatalf("degenerate bounds should return splitDropNone, got %v", got)
+	}
+}
+
+func TestSplitPaneSidebarDragToSplitPreviewAndDrop(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 3 {
+		t.Fatalf("expected at least 3 mock sessions, got %d", len(sessions))
+	}
+	s1, s2, s3 := sessions[0], sessions[1], sessions[2]
+	workspaces := mock.Workspaces(hostID)
+	s4, err := mock.CreateSession(context.Background(), hostID, workspaces[0].ID, client.ProviderClaude, "")
+	if err != nil {
+		t.Fatalf("create 4th session: %v", err)
+	}
+
+	a := NewApp(wc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	settleFrames(tt)
+
+	rowCenter := func(key client.SessionKey) myui.Point {
+		el, ok := a.sidebarRows[key]
+		if !ok || !el.Valid() {
+			t.Fatalf("sidebar row not found for %v", key)
+		}
+		return el.LayoutBounds().Center()
+	}
+
+	// 1. From single pane, drag s2 across all 4 edges to verify preview zones, then drop on right edge.
+	pane1Rect := a.splitCards[a.splitPrimaryID].LayoutBounds()
+	if pane1Rect.W <= 0 || pane1Rect.H <= 0 {
+		t.Fatalf("invalid primary pane rect: %+v", pane1Rect)
+	}
+	fromS2 := rowCenter(s2.Key())
+	tt.Press(fromS2, 0)
+	tt.MoveTo(myui.Point{X: fromS2.X + 12, Y: fromS2.Y})
+	settleFrames(tt)
+
+	rightPt := myui.Point{X: pane1Rect.X + pane1Rect.W*0.86, Y: pane1Rect.Y + pane1Rect.H*0.50}
+	tt.MoveTo(rightPt)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragSidebar || st.zone != splitDropRight || st.targetPaneID != a.splitPrimaryID {
+		t.Fatalf("expected right drop preview state, got %+v", st)
+	}
+	if tt.HasText(splitOpenRightCopy[LangZH]) {
+		t.Fatalf("unexpected text badge %q in drop preview overlay", splitOpenRightCopy[LangZH])
+	}
+
+	bottomPt := myui.Point{X: pane1Rect.X + pane1Rect.W*0.50, Y: pane1Rect.Y + pane1Rect.H*0.88}
+	tt.MoveTo(bottomPt)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.zone != splitDropBottom || st.targetPaneID != a.splitPrimaryID {
+		t.Fatalf("expected bottom drop preview state, got %+v", st)
+	}
+
+	leftPt := myui.Point{X: pane1Rect.X + pane1Rect.W*0.12, Y: pane1Rect.Y + pane1Rect.H*0.50}
+	tt.MoveTo(leftPt)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.zone != splitDropLeft || st.targetPaneID != a.splitPrimaryID {
+		t.Fatalf("expected left drop preview state, got %+v", st)
+	}
+
+	topPt := myui.Point{X: pane1Rect.X + pane1Rect.W*0.50, Y: pane1Rect.Y + pane1Rect.H*0.12}
+	tt.MoveTo(topPt)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.zone != splitDropTop || st.targetPaneID != a.splitPrimaryID {
+		t.Fatalf("expected top drop preview state, got %+v", st)
+	}
+
+	// Release on right edge -> 2 panes: [s1 | s2].
+	tt.MoveTo(rightPt)
+	settleFrames(tt)
+	tt.Release(rightPt)
+	waitForUI(t, tt, 2*time.Second, "s2 opened on right split", func() bool {
+		if splitLeafCount(a.splitRoot.Peek()) != 2 {
+			return false
+		}
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragIdle {
+		t.Fatalf("expected drag state reset to idle after drop, got %+v", st)
+	}
+	if a.activeKey.Peek() != s1.Key() {
+		t.Fatalf("expected primary pane to keep s1, got %v", a.activeKey.Peek())
+	}
+	root := a.splitRoot.Peek()
+	if root.Axis != client.SplitRow || root.First.ID != a.splitPrimaryID {
+		t.Fatalf("expected horizontal split with primary pane on left, got %+v", root)
+	}
+	pane2ID := root.Second.ID
+
+	// 2. Drag s3 to the bottom edge of pane 2 -> pane 2 splits vertically into [s2 / s3].
+	pane2Rect := a.splitCards[pane2ID].LayoutBounds()
+	fromS3 := rowCenter(s3.Key())
+	tt.Press(fromS3, 0)
+	tt.MoveTo(myui.Point{X: fromS3.X + 12, Y: fromS3.Y})
+	dropBelow := myui.Point{X: pane2Rect.X + pane2Rect.W*0.50, Y: pane2Rect.Y + pane2Rect.H*0.86}
+	tt.MoveTo(dropBelow)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.targetPaneID != pane2ID || st.zone != splitDropBottom {
+		t.Fatalf("expected bottom drop preview on pane 2, got %+v", st)
+	}
+	tt.Release(dropBelow)
+	waitForUI(t, tt, 2*time.Second, "s3 opened below pane 2", func() bool {
+		if splitLeafCount(a.splitRoot.Peek()) != 3 {
+			return false
+		}
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s3.Key()
+	})
+	settleFrames(tt)
+	root = a.splitRoot.Peek()
+	if root.Second == nil || root.Second.Axis != client.SplitCol || root.Second.First.ID != pane2ID {
+		t.Fatalf("expected vertical split on right branch with pane2 above pane3, got %+v", root.Second)
+	}
+
+	// 3. Drag s4 to left edge of primary pane -> insertFirst puts s4 to the left of primary pane.
+	pane1Rect = a.splitCards[a.splitPrimaryID].LayoutBounds()
+	fromS4 := rowCenter(s4.Key())
+	dropLeft := myui.Point{X: pane1Rect.X + pane1Rect.W*0.12, Y: pane1Rect.Y + pane1Rect.H*0.50}
+	tt.Drag(fromS4, dropLeft)
+	waitForUI(t, tt, 2*time.Second, "s4 opened left of pane 1", func() bool {
+		if splitLeafCount(a.splitRoot.Peek()) != 4 {
+			return false
+		}
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s4.Key()
+	})
+	settleFrames(tt)
+	leaves := splitLeaves(a.splitRoot.Peek())
+	if leaves[0].Session == nil || *leaves[0].Session != s4.Key() || leaves[1].ID != a.splitPrimaryID {
+		t.Fatalf("expected s4 placed left of primary pane, got leaves=%v", leaves)
+	}
+
+	// 4. At 9-pane cap, dragging sidebar session shows no preview and dropping caps at 9 panes with toast.
+	for splitLeafCount(a.splitRoot.Peek()) < maxSplitPanes {
+		if !a.splitFocusedPane(client.SplitRow) {
+			t.Fatalf("failed to fill up to %d panes", maxSplitPanes)
+		}
+	}
+	settleFrames(tt)
+	pane1Rect = a.splitCards[a.splitPrimaryID].LayoutBounds()
+	fromS2 = rowCenter(s2.Key())
+	tt.Press(fromS2, 0)
+	tt.MoveTo(myui.Point{X: fromS2.X + 12, Y: fromS2.Y})
+	dropCap := myui.Point{X: pane1Rect.X + pane1Rect.W*0.85, Y: pane1Rect.Y + pane1Rect.H*0.50}
+	tt.MoveTo(dropCap)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.zone != splitDropNone {
+		t.Fatalf("expected no drop preview when at 9-pane cap, got %+v", st)
+	}
+	tt.Release(dropCap)
+	settleFrames(tt)
+	if got := splitLeafCount(a.splitRoot.Peek()); got != maxSplitPanes {
+		t.Fatalf("expected pane count capped at %d, got %d", maxSplitPanes, got)
+	}
+	if !tt.HasText(splitMaxPanesToast[LangZH]) {
+		t.Fatalf("expected %q toast when dropping at 9-pane cap", splitMaxPanesToast[LangZH])
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitPaneHeaderDragSwapPreservesStateAndCancelsCleanly(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 2 {
+		t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+	}
+	s1, s2 := sessions[0], sessions[1]
+	store := client.NewPrefsStore(t.TempDir())
+
+	a := NewApp(wc, Options{Lang: LangZH, GetAppPrefs: store.LoadAppPrefs, SetAppPrefs: store.SaveAppPrefs})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.openSessionInSplit(s2.Key(), client.SplitRow)
+	waitForUI(t, tt, 2*time.Second, "pane 2 ready", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+
+	// Add a 3rd pane in new-session draft mode so we verify draft-pane preservation too.
+	a.openSessionInSplit(client.SessionKey{}, client.SplitCol)
+	waitForUI(t, tt, 2*time.Second, "pane 3 draft ready", func() bool {
+		return splitLeafCount(a.splitRoot.Peek()) == 3
+	})
+	pane3ID := a.splitFocusedID.Peek()
+	pane3 := a.splitPanes[pane3ID]
+	settleFrames(tt)
+
+	const (
+		draft1 = "primary unsent draft"
+		draft2 = "secondary unsent draft"
+		draft3 = "new-session pane draft"
+	)
+	a.draft.Set(draft1)
+	pane2.app.draft.Set(draft2)
+	pane3.app.draft.Set(draft3)
+	rootBranchID := a.splitRoot.Peek().ID
+	a.splitRatios[rootBranchID].Set(0.62)
+	settleFrames(tt)
+
+	// 1. Drag pane 2 header over pane 1 -> shows swap preview -> Escape cancels cleanly without swapping.
+	pane2Heading := fmt.Sprintf("2 · %s", displaySessionTitle(a.strPeek(), s2.Title))
+	h2Rect, ok := tt.Find(pane2Heading)
+	if !ok {
+		t.Fatalf("expected heading %q in pane 2 header", pane2Heading)
+	}
+	pane1Rect := a.splitCards[a.splitPrimaryID].LayoutBounds()
+
+	tt.Press(h2Rect.Center(), 0)
+	tt.MoveTo(myui.Point{X: h2Rect.Center().X - 12, Y: h2Rect.Center().Y})
+	tt.MoveTo(pane1Rect.Center())
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragPane || st.sourcePaneID != pane2ID || st.targetPaneID != a.splitPrimaryID || st.zone != splitDropSwap {
+		t.Fatalf("expected swap preview state, got %+v", st)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Release(pane1Rect.Center())
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragIdle {
+		t.Fatalf("expected drag state idle after Escape, got %+v", st)
+	}
+	if splitLeaves(a.splitRoot.Peek())[0].ID != a.splitPrimaryID {
+		t.Fatalf("Escape cancel must not swap panes")
+	}
+
+	// 2. Window blur mid-drag clears drag state cleanly.
+	h2Rect, _ = tt.Find(pane2Heading)
+	tt.Press(h2Rect.Center(), 0)
+	tt.MoveTo(myui.Point{X: h2Rect.Center().X - 12, Y: h2Rect.Center().Y})
+	tt.MoveTo(pane1Rect.Center())
+	settleFrames(tt)
+	if a.splitDrag.Peek().kind != splitDragPane {
+		t.Fatalf("expected active pane drag before blur")
+	}
+	tt.SetWindowActive(false)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragIdle {
+		t.Fatalf("expected drag state cleared on window blur, got %+v", st)
+	}
+	tt.SetWindowActive(true)
+	tt.Release(pane1Rect.Center())
+	settleFrames(tt)
+
+	// 3. Complete pane 2 -> pane 1 swap by dropping on pane 1.
+	h2Rect, _ = tt.Find(pane2Heading)
+	pane1Rect = a.splitCards[a.splitPrimaryID].LayoutBounds()
+	tt.Press(h2Rect.Center(), 0)
+	tt.MoveTo(myui.Point{X: h2Rect.Center().X - 12, Y: h2Rect.Center().Y})
+	tt.MoveTo(pane1Rect.Center())
+	settleFrames(tt)
+	tt.Release(pane1Rect.Center())
+	settleFrames(tt)
+
+	leaves := splitLeaves(a.splitRoot.Peek())
+	if len(leaves) != 3 || leaves[0].ID != pane2ID || leaves[1].ID != a.splitPrimaryID || leaves[2].ID != pane3ID {
+		t.Fatalf("unexpected leaf order after swap: got [%s, %s, %s]", leaves[0].ID, leaves[1].ID, leaves[2].ID)
+	}
+	if a.activeKey.Peek() != s1.Key() || a.draft.Peek() != draft1 {
+		t.Fatalf("primary pane state altered after swap: key=%v draft=%q", a.activeKey.Peek(), a.draft.Peek())
+	}
+	if pane2.app.activeKey.Peek() != s2.Key() || pane2.app.draft.Peek() != draft2 {
+		t.Fatalf("pane 2 state altered after swap: key=%v draft=%q", pane2.app.activeKey.Peek(), pane2.app.draft.Peek())
+	}
+	if pane3.app.activeKey.Peek().SessionID != "" || pane3.app.draft.Peek() != draft3 {
+		t.Fatalf("pane 3 draft state altered after swap: key=%v draft=%q", pane3.app.activeKey.Peek(), pane3.app.draft.Peek())
+	}
+	if got := a.splitRatios[rootBranchID].Peek(); math.Abs(float64(got-0.62)) > 1e-4 {
+		t.Fatalf("expected root ratio 0.62 preserved after swap, got %v", got)
+	}
+	if a.splitFocusedID.Peek() != pane2ID {
+		t.Fatalf("expected focus to follow dragged pane %q, got %q", pane2ID, a.splitFocusedID.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitPaneDividerPointerDragHorizontalAndVertical(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 3 {
+		t.Fatalf("expected at least 3 mock sessions, got %d", len(sessions))
+	}
+	s1, s2, s3 := sessions[0], sessions[1], sessions[2]
+	store := client.NewPrefsStore(t.TempDir())
+
+	a := NewApp(wc, Options{Lang: LangEN, GetAppPrefs: store.LoadAppPrefs, SetAppPrefs: store.SaveAppPrefs})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.openSessionInSplit(s2.Key(), client.SplitRow)
+	a.openSessionInSplit(s3.Key(), client.SplitCol)
+	waitForUI(t, tt, 2*time.Second, "3 panes ready", func() bool {
+		return splitLeafCount(a.splitRoot.Peek()) == 3 && a.focusedConversationPeek().activeKey.Peek() == s3.Key()
+	})
+	settleFrames(tt)
+
+	rootBranch := a.splitRoot.Peek()
+	hRatio := a.splitRatios[rootBranch.ID]
+	vRatio := a.splitRatios[rootBranch.Second.ID]
+
+	// Drag horizontal divider right -> ratio increases above 0.5 and persists.
+	hRect, ok := tt.Find(splitResizeHorizLabel[LangEN])
+	if !ok {
+		t.Fatalf("horizontal splitter not found")
+	}
+	hCenter := hRect.Center()
+	tt.Drag(hCenter, myui.Point{X: hCenter.X + 90, Y: hCenter.Y})
+	settleFrames(tt)
+	if got := hRatio.Peek(); got <= splitDefaultRatio {
+		t.Fatalf("expected horizontal divider drag right to increase ratio > 0.5, got %v", got)
+	}
+	if saved := store.LoadAppPrefs().SplitLayout; saved == nil || math.Abs(float64(saved.Root.Ratio-hRatio.Peek())) > 1e-4 {
+		t.Fatalf("expected persisted horizontal ratio %v, got %+v", hRatio.Peek(), saved)
+	}
+
+	// Drag vertical divider down -> ratio increases above 0.5 and persists.
+	vRect, ok := tt.Find(splitResizeVertLabel[LangEN])
+	if !ok {
+		t.Fatalf("vertical splitter not found")
+	}
+	vCenter := vRect.Center()
+	tt.Drag(vCenter, myui.Point{X: vCenter.X, Y: vCenter.Y + 70})
+	settleFrames(tt)
+	if got := vRatio.Peek(); got <= splitDefaultRatio {
+		t.Fatalf("expected vertical divider drag down to increase ratio > 0.5, got %v", got)
+	}
+	if saved := store.LoadAppPrefs().SplitLayout; saved == nil || saved.Root.Second == nil || math.Abs(float64(saved.Root.Second.Ratio-vRatio.Peek())) > 1e-4 {
+		t.Fatalf("expected persisted vertical ratio %v, got %+v", vRatio.Peek(), saved)
+	}
+
+	// Drag vertical divider up -> ratio decreases below 0.5.
+	vRect, _ = tt.Find(splitResizeVertLabel[LangEN])
+	vCenter = vRect.Center()
+	tt.Drag(vCenter, myui.Point{X: vCenter.X, Y: vCenter.Y - 140})
+	settleFrames(tt)
+	if got := vRatio.Peek(); got >= splitDefaultRatio {
+		t.Fatalf("expected vertical divider drag up to decrease ratio < 0.5, got %v", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitPaneSidebarNewSessionInFocusedPaneAndFirstMessage(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 2 {
+		t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+	}
+	s1, s2 := sessions[0], sessions[1]
+
+	a := NewApp(wc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.openSessionInSplit(s2.Key(), client.SplitRow)
+	waitForUI(t, tt, 2*time.Second, "pane 2 mounted with s2", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+	settleFrames(tt)
+
+	// 1. Click pane 2 to activate it, then click sidebar "新建会话" -> draft opens in pane 2; pane 1 keeps s1.
+	a.activateSplitPane(a.splitPrimaryID)
+	settleFrames(tt)
+	pane2Rect := a.splitCards[pane2ID].LayoutBounds()
+	tt.ClickAt(myui.Point{X: pane2Rect.X + pane2Rect.W*0.5, Y: pane2Rect.Y + pane2Rect.H*0.5})
+	settleFrames(tt)
+	if a.splitFocusedID.Peek() != pane2ID {
+		t.Fatalf("clicking pane 2 should activate pane 2, got %q", a.splitFocusedID.Peek())
+	}
+	tt.Click(sideNewChat[LangZH])
+	settleFrames(tt)
+	if pane2.app.activeKey.Peek().SessionID != "" {
+		t.Fatalf("expected pane 2 to open new-session draft, got %v", pane2.app.activeKey.Peek())
+	}
+	if a.activeKey.Peek() != s1.Key() {
+		t.Fatalf("expected pane 1 to stay on s1, got %v", a.activeKey.Peek())
+	}
+
+	// Send first message from pane 2's draft -> new session stays in pane 2, pane 1 keeps s1.
+	const msg2 = "hello from focused pane 2"
+	pane2.app.draft.Set(msg2)
+	settleFrames(tt)
+	pane2.app.sendMessage()
+	waitForUI(t, tt, 3*time.Second, "new session created and mounted in pane 2", func() bool {
+		k := pane2.app.activeKey.Peek()
+		return k.SessionID != "" && k != s1.Key() && k != s2.Key() && len(pane2.app.rows.Peek()) > 0
+	})
+	settleFrames(tt)
+	created2 := pane2.app.activeKey.Peek()
+	if a.activeKey.Peek() != s1.Key() {
+		t.Fatalf("sending first message in pane 2 disturbed pane 1: got %v, want %v", a.activeKey.Peek(), s1.Key())
+	}
+	if pane2.sessionKey != created2 {
+		t.Fatalf("expected pane 2 runtime bound to %v, got %v", created2, pane2.sessionKey)
+	}
+	if _, ok := findSessionInList(a.sessionsByH.Peek()[created2.HostID], created2.SessionID); !ok {
+		t.Fatalf("expected newly created session %v in sidebar directory", created2)
+	}
+
+	// 2. Click pane 1 to activate it, then click sidebar "新建会话" -> draft opens in pane 1; pane 2 keeps created2.
+	pane1Rect := a.splitCards[a.splitPrimaryID].LayoutBounds()
+	tt.ClickAt(myui.Point{X: pane1Rect.X + pane1Rect.W*0.5, Y: pane1Rect.Y + pane1Rect.H*0.5})
+	settleFrames(tt)
+	if a.splitFocusedID.Peek() != a.splitPrimaryID {
+		t.Fatalf("clicking pane 1 should activate pane 1, got %q", a.splitFocusedID.Peek())
+	}
+	tt.Click(sideNewChat[LangZH])
+	settleFrames(tt)
+	if a.activeKey.Peek().SessionID != "" {
+		t.Fatalf("expected pane 1 to open new-session draft, got %v", a.activeKey.Peek())
+	}
+	if pane2.app.activeKey.Peek() != created2 {
+		t.Fatalf("expected pane 2 to stay on %v, got %v", created2, pane2.app.activeKey.Peek())
+	}
+
+	// Send first message from pane 1's draft -> new session stays in pane 1, pane 2 keeps created2.
+	const msg1 = "hello from focused pane 1"
+	a.draft.Set(msg1)
+	settleFrames(tt)
+	a.sendMessage()
+	waitForUI(t, tt, 3*time.Second, "new session created and mounted in pane 1", func() bool {
+		k := a.activeKey.Peek()
+		return k.SessionID != "" && k != s1.Key() && k != s2.Key() && k != created2 && len(a.rows.Peek()) > 0
+	})
+	settleFrames(tt)
+	created1 := a.activeKey.Peek()
+	if pane2.app.activeKey.Peek() != created2 {
+		t.Fatalf("sending first message in pane 1 disturbed pane 2: got %v, want %v", pane2.app.activeKey.Peek(), created2)
+	}
+
+	// 3. Activate pane 2 and click project header '+' button -> opens draft in pane 2 without disturbing pane 1.
+	a.activateSplitPane(pane2ID)
+	settleFrames(tt)
+	workspaces := mock.Workspaces(hostID)
+	if len(workspaces) > 0 {
+		projPlusLabel := a.strPeek().NewSession + " · " + workspaces[0].Name
+		if _, ok := tt.Find(projPlusLabel); ok {
+			tt.Click(projPlusLabel)
+			settleFrames(tt)
+			if pane2.app.activeKey.Peek().SessionID != "" || pane2.app.draftWorkspaceID.Peek() != workspaces[0].ID {
+				t.Fatalf("expected project '+' to open draft for %q in pane 2, got key=%v ws=%q", workspaces[0].ID, pane2.app.activeKey.Peek(), pane2.app.draftWorkspaceID.Peek())
+			}
+			if a.activeKey.Peek() != created1 {
+				t.Fatalf("expected project '+' in pane 2 not to disturb pane 1 (%v), got %v", created1, a.activeKey.Peek())
+			}
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitPaneSecondaryNewSessionDraftRetentionAndRecovery(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hosts := mock.Hosts()
+	if len(hosts) < 2 {
+		t.Fatalf("expected at least 2 mock hosts, got %d", len(hosts))
+	}
+	localHost, remoteHost := hosts[0].ID, hosts[1].ID
+	localWS := mock.Workspaces(localHost)
+	remoteWS := mock.Workspaces(remoteHost)
+	if len(localWS) < 2 || len(remoteWS) < 1 {
+		t.Fatalf("expected >=2 local workspaces and >=1 remote workspace, got %d and %d", len(localWS), len(remoteWS))
+	}
+	sessions := mock.Sessions(localHost, "")
+	if len(sessions) < 2 {
+		t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+	}
+	s1, s2 := sessions[0], sessions[1]
+
+	a := NewApp(wc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.openSessionInSplit(s2.Key(), client.SplitRow)
+	waitForUI(t, tt, 2*time.Second, "pane 2 mounted with s2", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+	settleFrames(tt)
+
+	// Give pane 1 its own distinct draft for localHost, then return pane 1 to s1 so we verify pane isolation.
+	a.activateSplitPane(a.splitPrimaryID)
+	settleFrames(tt)
+	a.createSession(localHost, localWS[0].ID, false)
+	a.draft.Set("pane 1 private draft")
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "pane 1 back on s1", func() bool { return a.activeKey.Peek() == s1.Key() })
+	settleFrames(tt)
+
+	// 1. Activate pane 2, click sidebar "新建对话", populate text/attachments/chats/quotes/location,
+	//    then click sidebar "新建对话" repeatedly -> all draft state and target must survive intact.
+	a.activateSplitPane(pane2ID)
+	settleFrames(tt)
+	tt.Click(sideNewChat[LangZH])
+	settleFrames(tt)
+
+	const (
+		localText = "hello from focused pane 2"
+		wtPath    = "/tmp/pane2-wt"
+	)
+	att := []protocol.Attachment{{Name: "note.txt", MIME: protocol.FileMIME, Data: []byte("abc")}}
+	chats := []chatMention{{key: s2.Key(), token: "@s2"}}
+	quotes := []quoteItem{{id: 1, text: "quoted snippet"}}
+	pane2.app.draftWorkspaceID.Set(localWS[0].ID)
+	pane2.app.draftLocation.Set(client.SessionLocation{WorktreePath: wtPath})
+	pane2.app.draft.Set(localText)
+	pane2.app.compose.setFiles(att, []string{"/tmp/note.txt"})
+	pane2.app.compose.chats.Set(chats)
+	pane2.app.compose.setQuotes(quotes)
+	settleFrames(tt)
+
+	assertPane2LocalDraft := func(stage, wantWS string, wantLoc client.SessionLocation) {
+		t.Helper()
+		if pane2.app.activeKey.Peek().SessionID != "" {
+			t.Fatalf("%s: expected pane 2 in draft mode, got %v", stage, pane2.app.activeKey.Peek())
+		}
+		if got := pane2.app.draft.Peek(); got != localText {
+			t.Fatalf("%s: draft text = %q, want %q", stage, got, localText)
+		}
+		if files := pane2.app.compose.files.Peek(); len(files) != 1 || files[0].Name != "note.txt" {
+			t.Fatalf("%s: attachments = %+v, want note.txt", stage, files)
+		}
+		if gotChats := pane2.app.compose.chats.Peek(); len(gotChats) != 1 || gotChats[0].token != "@s2" {
+			t.Fatalf("%s: chats = %+v, want @s2", stage, gotChats)
+		}
+		if gotQuotes := pane2.app.compose.quotes.Peek(); len(gotQuotes) != 1 || gotQuotes[0].text != "quoted snippet" {
+			t.Fatalf("%s: quotes = %+v, want quoted snippet", stage, gotQuotes)
+		}
+		if gotHost := pane2.app.activeHost.Peek(); gotHost != localHost {
+			t.Fatalf("%s: activeHost = %q, want %q", stage, gotHost, localHost)
+		}
+		if gotWS := pane2.app.draftWorkspaceID.Peek(); gotWS != wantWS {
+			t.Fatalf("%s: workspace = %q, want %q", stage, gotWS, wantWS)
+		}
+		if gotLoc := pane2.app.draftLocation.Peek(); gotLoc != wantLoc {
+			t.Fatalf("%s: location = %+v, want %+v", stage, gotLoc, wantLoc)
+		}
+		if a.activeKey.Peek() != s1.Key() {
+			t.Fatalf("%s: pane 1 disturbed: got %v, want %v", stage, a.activeKey.Peek(), s1.Key())
+		}
+	}
+
+	// Repeated click on sidebar "新建对话".
+	tt.Click(sideNewChat[LangZH])
+	settleFrames(tt)
+	assertPane2LocalDraft("repeated sidebar new chat", localWS[0].ID, client.SessionLocation{WorktreePath: wtPath})
+
+	// Same project '+' keeps text, attachments, quotes, and custom location.
+	a.createSessionInFocusedPane(localHost, localWS[0].ID, false)
+	settleFrames(tt)
+	assertPane2LocalDraft("same project '+'", localWS[0].ID, client.SessionLocation{WorktreePath: wtPath})
+
+	// Different project '+' retargets workspace while keeping host's unsent draft.
+	a.createSessionInFocusedPane(localHost, localWS[1].ID, false)
+	settleFrames(tt)
+	assertPane2LocalDraft("other project '+'", localWS[1].ID, pane2.app.defaultLocationForWorkspace(localHost, localWS[1].ID))
+
+	// No-project entry retargets to NoProject while keeping unsent draft; repeated no-project click keeps it too.
+	a.draftWithoutProjectInFocusedPane(localHost, false)
+	settleFrames(tt)
+	assertPane2LocalDraft("no-project entry", "", client.SessionLocation{NoProject: true})
+	a.draftWithoutProjectInFocusedPane(localHost, false)
+	settleFrames(tt)
+	assertPane2LocalDraft("repeated no-project entry", "", client.SessionLocation{NoProject: true})
+
+	// 2. Switching pane 2 to a different host saves localHost draft under localHost and opens a separate remoteHost draft.
+	a.createSessionInFocusedPane(remoteHost, remoteWS[0].ID, false)
+	settleFrames(tt)
+	if pane2.app.activeHost.Peek() != remoteHost || pane2.app.draft.Peek() != "" || len(pane2.app.compose.files.Peek()) != 0 {
+		t.Fatalf("remote host draft leaked local draft: host=%q text=%q files=%d", pane2.app.activeHost.Peek(), pane2.app.draft.Peek(), len(pane2.app.compose.files.Peek()))
+	}
+	const remoteText = "remote host draft in pane 2"
+	pane2.app.draft.Set(remoteText)
+	settleFrames(tt)
+
+	// Return pane 2 to localHost (generic entry restores its saved no-project target + content).
+	a.createSessionInFocusedPane(localHost, "", false)
+	settleFrames(tt)
+	assertPane2LocalDraft("return to localHost after remoteHost", "", client.SessionLocation{NoProject: true})
+
+	// Switch pane 2 back to remoteHost -> remote draft is still preserved.
+	a.createSessionInFocusedPane(remoteHost, "", false)
+	settleFrames(tt)
+	if pane2.app.activeHost.Peek() != remoteHost || pane2.app.draft.Peek() != remoteText {
+		t.Fatalf("expected remote host draft restored as %q, got host=%q text=%q", remoteText, pane2.app.activeHost.Peek(), pane2.app.draft.Peek())
+	}
+
+	// 3. Switch pane 2 from draft to existing session s2, then back via sidebar "新建对话" -> restores pane 2's kept local draft.
+	a.createSessionInFocusedPane(localHost, localWS[0].ID, false)
+	settleFrames(tt)
+	a.selectSessionInFocusedPane(s2.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "pane 2 switched to s2", func() bool { return pane2.app.activeKey.Peek() == s2.Key() })
+	settleFrames(tt)
+	tt.Click(sideNewChat[LangZH])
+	settleFrames(tt)
+	assertPane2LocalDraft("restore after visiting s2", localWS[0].ID, pane2.app.defaultLocationForWorkspace(localHost, localWS[0].ID))
+
+	// Pane 1's kept draft for localHost must remain untouched by pane 2's edits.
+	if got := a.homeDrafts[localHost]; got == nil || got.text != "pane 1 private draft" {
+		t.Fatalf("pane 1 homeDraft disturbed by pane 2: got %+v", got)
+	}
+
+	// 4. Send the first message from pane 2 -> new session mounts in pane 2, pane 1 keeps s1,
+	//    and clicking "新建对话" again does NOT resurrect the sent draft content.
+	pane2.app.sendMessage()
+	waitForUI(t, tt, 3*time.Second, "new session mounted in pane 2", func() bool {
+		k := pane2.app.activeKey.Peek()
+		return k.SessionID != "" && k != s1.Key() && k != s2.Key() && len(pane2.app.rows.Peek()) > 0
+	})
+	settleFrames(tt)
+	if a.activeKey.Peek() != s1.Key() {
+		t.Fatalf("sending in pane 2 disturbed pane 1: got %v, want %v", a.activeKey.Peek(), s1.Key())
+	}
+	tt.Click(sideNewChat[LangZH])
+	settleFrames(tt)
+	if pane2.app.activeKey.Peek().SessionID != "" {
+		t.Fatalf("expected fresh draft in pane 2 after sending, got %v", pane2.app.activeKey.Peek())
+	}
+	if pane2.app.draft.Peek() != "" || len(pane2.app.compose.files.Peek()) != 0 || len(pane2.app.compose.chats.Peek()) != 0 || len(pane2.app.compose.quotes.Peek()) != 0 {
+		t.Fatalf("sent draft content resurrected in pane 2: text=%q files=%d chats=%d quotes=%d",
+			pane2.app.draft.Peek(), len(pane2.app.compose.files.Peek()), len(pane2.app.compose.chats.Peek()), len(pane2.app.compose.quotes.Peek()))
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+type gatedAddWorkspaceClient struct {
+	*watchCountingClient
+	mu      sync.Mutex
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *gatedAddWorkspaceClient) AddWorkspace(ctx context.Context, hostID, name, rootPath string) (client.Workspace, error) {
+	c.mu.Lock()
+	started, release := c.started, c.release
+	c.mu.Unlock()
+	if started != nil {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+	}
+	if release != nil {
+		<-release
+	}
+	return c.watchCountingClient.AddWorkspace(ctx, hostID, name, rootPath)
+}
+
+func TestSplitPaneSecondaryNewSessionProjectPickerRouting(t *testing.T) {
+	// 1. Local host with zero projects: pane-2 clicks sidebar "新建对话", adds project via picker,
+	//    draft binds to new project in pane-2, pane-1 keeps s1, and first message stays in pane-2.
+	t.Run("local sync add keeps target on secondary pane", func(t *testing.T) {
+		mock := client.NewMockClient(client.MockOptions{})
+		wc := newWatchCountingClient(mock)
+		hostID := mock.Hosts()[0].ID
+		sessions := mock.Sessions(hostID, "")
+		if len(sessions) < 2 {
+			t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+		}
+		s1, s2 := sessions[0], sessions[1]
+
+		a := NewApp(wc, Options{Lang: LangZH})
+		tt := newUITester(t, a.View, 1400, 840)
+		defer tt.Close()
+		settleFrames(tt)
+
+		a.selectSession(s1.Key(), false)
+		waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+		a.openSessionInSplit(s2.Key(), client.SplitRow)
+		waitForUI(t, tt, 2*time.Second, "pane 2 mounted", func() bool {
+			rt := a.splitPanes[a.splitFocusedID.Peek()]
+			return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+		})
+		pane2ID := a.splitFocusedID.Peek()
+		pane2 := a.splitPanes[pane2ID]
+
+		for _, ws := range mock.Workspaces(hostID) {
+			if err := mock.RemoveWorkspace(context.Background(), hostID, ws.ID); err != nil {
+				t.Fatalf("RemoveWorkspace(%q): %v", ws.ID, err)
+			}
+		}
+		a.refreshDirectory()
+		waitForUI(t, tt, 2*time.Second, "workspaces cleared", func() bool {
+			return len(a.workspacesByH.Peek()[hostID]) == 0
+		})
+		settleFrames(tt)
+
+		a.activateSplitPane(pane2ID)
+		settleFrames(tt)
+		tt.Click(sideNewChat[LangZH])
+		settleFrames(tt)
+
+		if !a.paletteOpen.Peek() || a.paletteMode.Peek() != 1 || a.pickerHostID.Peek() != hostID || !a.pickerAutoSession {
+			t.Fatalf("expected project picker open on shell for %q with autoSession: open=%v mode=%d host=%q auto=%v",
+				hostID, a.paletteOpen.Peek(), a.paletteMode.Peek(), a.pickerHostID.Peek(), a.pickerAutoSession)
+		}
+
+		// Simulate project picker selection -> addWorkspacePath.
+		newDir := t.TempDir()
+		a.paletteOpen.Set(false)
+		a.addWorkspacePath(hostID, newDir, a.pickerAutoSession, a.pickerPushMobile)
+		settleFrames(tt)
+
+		addedWS := a.workspacesByH.Peek()[hostID]
+		if len(addedWS) != 1 {
+			t.Fatalf("expected 1 newly added workspace, got %+v", addedWS)
+		}
+		if a.activeKey.Peek() != s1.Key() {
+			t.Fatalf("pane 1 session overwritten after project add: got %v, want %v", a.activeKey.Peek(), s1.Key())
+		}
+		if pane2.app.activeKey.Peek().SessionID != "" || pane2.app.draftWorkspaceID.Peek() != addedWS[0].ID {
+			t.Fatalf("expected pane 2 draft bound to %q, got key=%v ws=%q", addedWS[0].ID, pane2.app.activeKey.Peek(), pane2.app.draftWorkspaceID.Peek())
+		}
+		if a.splitFocusedID.Peek() != pane2ID {
+			t.Fatalf("expected focus to remain on %q, got %q", pane2ID, a.splitFocusedID.Peek())
+		}
+
+		// First message stays in pane 2 and leaves pane 1 untouched.
+		pane2.app.draft.Set("first message after adding project in pane 2")
+		settleFrames(tt)
+		pane2.app.sendMessage()
+		waitForUI(t, tt, 3*time.Second, "new session in pane 2", func() bool {
+			k := pane2.app.activeKey.Peek()
+			return k.SessionID != "" && k != s1.Key() && k != s2.Key() && len(pane2.app.rows.Peek()) > 0
+		})
+		settleFrames(tt)
+		if a.activeKey.Peek() != s1.Key() {
+			t.Fatalf("sending first message in pane 2 disturbed pane 1: got %v, want %v", a.activeKey.Peek(), s1.Key())
+		}
+		if gotWS := pane2.app.activeSess.Peek().WorkspaceID; gotWS != addedWS[0].ID {
+			t.Fatalf("new session workspace = %q, want %q", gotWS, addedWS[0].ID)
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked signal reads: %v", u)
+		}
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Fatalf("unexpected static effects: %v", se)
+		}
+	})
+
+	// 2. Remote host async AddWorkspace:
+	//    (a) completes normally -> opens draft in pane-2, pane-1 untouched;
+	//    (b) pane-2 closed while async add in flight -> must not overwrite pane-1;
+	//    (c) pane-2 switched to another session while async add in flight -> must not overwrite pane-2 or pane-1.
+	for _, tc := range []struct {
+		name      string
+		midFlight func(a *App, tt *myui.Tester, pane2ID string, other client.SessionKey)
+		verify    func(t *testing.T, a *App, pane2 *splitPaneRuntime, s1, other client.SessionKey, addedWSID string)
+	}{
+		{
+			name: "remote async completes on originating secondary pane",
+			verify: func(t *testing.T, a *App, pane2 *splitPaneRuntime, s1, _ client.SessionKey, addedWSID string) {
+				if a.activeKey.Peek() != s1 {
+					t.Fatalf("pane 1 disturbed: got %v, want %v", a.activeKey.Peek(), s1)
+				}
+				if pane2.app.activeKey.Peek().SessionID != "" || pane2.app.draftWorkspaceID.Peek() != addedWSID {
+					t.Fatalf("expected pane 2 draft bound to %q, got key=%v ws=%q", addedWSID, pane2.app.activeKey.Peek(), pane2.app.draftWorkspaceID.Peek())
+				}
+			},
+		},
+		{
+			name: "remote async does not overwrite primary pane if secondary pane closes",
+			midFlight: func(a *App, tt *myui.Tester, pane2ID string, _ client.SessionKey) {
+				a.closeSplitPane(pane2ID)
+				settleFrames(tt)
+			},
+			verify: func(t *testing.T, a *App, _ *splitPaneRuntime, s1, _ client.SessionKey, _ string) {
+				if a.activeKey.Peek() != s1 {
+					t.Fatalf("closing pane 2 mid-add overwrote pane 1: got %v, want %v", a.activeKey.Peek(), s1)
+				}
+			},
+		},
+		{
+			name: "remote async does not overwrite secondary pane if it switched sessions",
+			midFlight: func(a *App, tt *myui.Tester, pane2ID string, other client.SessionKey) {
+				a.activateSplitPane(pane2ID)
+				a.selectSessionInFocusedPane(other, false)
+				waitForUI(t, tt, 2*time.Second, "pane 2 switched to other session", func() bool {
+					return a.splitPanes[pane2ID].app.activeKey.Peek() == other
+				})
+				settleFrames(tt)
+			},
+			verify: func(t *testing.T, a *App, pane2 *splitPaneRuntime, s1, other client.SessionKey, _ string) {
+				if a.activeKey.Peek() != s1 {
+					t.Fatalf("pane 1 disturbed: got %v, want %v", a.activeKey.Peek(), s1)
+				}
+				if pane2.app.activeKey.Peek() != other {
+					t.Fatalf("pane 2 switched session overwritten: got %v, want %v", pane2.app.activeKey.Peek(), other)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := client.NewMockClient(client.MockOptions{})
+			gc := &gatedAddWorkspaceClient{
+				watchCountingClient: newWatchCountingClient(mock),
+				started:             make(chan struct{}),
+				release:             make(chan struct{}),
+			}
+			hosts := mock.Hosts()
+			if len(hosts) < 2 {
+				t.Fatalf("expected >=2 mock hosts")
+			}
+			localHost, remoteHost := hosts[0].ID, hosts[1].ID
+			localSessions := mock.Sessions(localHost, "")
+			remoteSessions := mock.Sessions(remoteHost, "")
+			if len(localSessions) < 2 || len(remoteSessions) < 1 {
+				t.Fatalf("expected local and remote mock sessions")
+			}
+			s1, otherLocal, sRemote := localSessions[0], localSessions[1], remoteSessions[0]
+
+			a := NewApp(gc, Options{Lang: LangZH})
+			tt := newUITester(t, a.View, 1400, 840)
+			defer tt.Close()
+			settleFrames(tt)
+
+			a.selectSession(s1.Key(), false)
+			waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+			a.openSessionInSplit(sRemote.Key(), client.SplitRow)
+			waitForUI(t, tt, 2*time.Second, "pane 2 mounted remote session", func() bool {
+				rt := a.splitPanes[a.splitFocusedID.Peek()]
+				return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == sRemote.Key()
+			})
+			pane2ID := a.splitFocusedID.Peek()
+			pane2 := a.splitPanes[pane2ID]
+
+			for _, ws := range mock.Workspaces(remoteHost) {
+				if err := mock.RemoveWorkspace(context.Background(), remoteHost, ws.ID); err != nil {
+					t.Fatalf("RemoveWorkspace(%q): %v", ws.ID, err)
+				}
+			}
+			a.refreshDirectory()
+			waitForUI(t, tt, 2*time.Second, "remote workspaces cleared", func() bool {
+				return len(a.workspacesByH.Peek()[remoteHost]) == 0
+			})
+			settleFrames(tt)
+
+			a.activateSplitPane(pane2ID)
+			settleFrames(tt)
+			tt.Click(sideNewChat[LangZH])
+			settleFrames(tt)
+
+			if !a.paletteOpen.Peek() || a.pickerHostID.Peek() != remoteHost || !a.pickerAutoSession {
+				t.Fatalf("expected remote project picker open for %q, got open=%v host=%q auto=%v",
+					remoteHost, a.paletteOpen.Peek(), a.pickerHostID.Peek(), a.pickerAutoSession)
+			}
+
+			a.paletteOpen.Set(false)
+			a.addWorkspacePath(remoteHost, "/srv/new-remote-repo", a.pickerAutoSession, a.pickerPushMobile)
+			select {
+			case <-gc.started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for async AddWorkspace to start")
+			}
+
+			if tc.midFlight != nil {
+				tc.midFlight(a, tt, pane2ID, otherLocal.Key())
+			}
+
+			close(gc.release)
+			waitForUI(t, tt, 2*time.Second, "remote workspace added", func() bool {
+				return len(a.workspacesByH.Peek()[remoteHost]) == 1
+			})
+			settleFrames(tt)
+
+			addedWSID := a.workspacesByH.Peek()[remoteHost][0].ID
+			tc.verify(t, a, pane2, s1.Key(), otherLocal.Key(), addedWSID)
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Fatalf("unexpected untracked signal reads: %v", u)
+			}
+			if se := tt.StaticEffects(); len(se) > 0 {
+				t.Fatalf("unexpected static effects: %v", se)
+			}
+		})
 	}
 }
