@@ -21,6 +21,7 @@ const (
 	gitErrRemoteNotFound
 	gitErrTimeout
 	gitErrBusy
+	gitErrBranchConflict
 )
 
 type gitFriendlyError struct {
@@ -110,6 +111,28 @@ func classifyGitError(err error, lang Lang) gitFriendlyError {
 			kind:   gitErrLocalOverwrite,
 			title:  tr("本地更改会被覆盖", "Local changes would be overwritten"),
 			detail: tr("当前未提交的本地更改会与该操作冲突，已为你中止。请先提交或处理本地更改。", "Uncommitted local changes would be overwritten. Commit or resolve them first."),
+			raw:    raw,
+		}
+
+	case containsAny(lower,
+		"already tracks ",
+		"already exists without tracking ",
+	):
+		return gitFriendlyError{
+			kind:   gitErrBranchConflict,
+			title:  tr("分支跟踪目标冲突", "Branch tracking conflict"),
+			detail: tr("同名本地分支已存在且未跟踪所选远程分支，已保留现有分支和 upstream。", "A local branch with that name already exists and does not track the selected remote branch. Existing branch and upstream were kept."),
+			raw:    raw,
+		}
+
+	case containsAny(lower,
+		"already used by worktree",
+		"already checked out at",
+	):
+		return gitFriendlyError{
+			kind:   gitErrBranchConflict,
+			title:  tr("分支已被其他工作树占用", "Branch in use by another worktree"),
+			detail: tr("该分支已在另一工作树检出，Git 不允许在多个工作树同时检出同一本地分支。", "This branch is already checked out in another worktree. Git does not allow checking out the same local branch in two worktrees."),
 			raw:    raw,
 		}
 

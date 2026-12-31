@@ -152,11 +152,12 @@ type SessionLocation struct {
 }
 
 type Worktree struct {
-	Head       string
-	Repository string
-	Branches   []string
-	Path       string
-	Branch     string
+	Head           string
+	Repository     string
+	Branches       []string
+	RemoteBranches []string
+	Path           string
+	Branch         string
 }
 
 // SessionLocationManager exposes Engine-side directory and checkout selection.

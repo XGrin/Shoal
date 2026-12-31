@@ -173,7 +173,14 @@ func (c *EngineClient) Worktrees(ctx context.Context, hostID, workspaceID string
 	}
 	out := make([]Worktree, len(trees))
 	for i, tree := range trees {
-		out[i] = Worktree{Head: tree.Head, Repository: tree.Repository, Path: tree.Path, Branch: tree.Branch, Branches: tree.Branches}
+		out[i] = Worktree{
+			Head:           tree.Head,
+			Repository:     tree.Repository,
+			Path:           tree.Path,
+			Branch:         tree.Branch,
+			Branches:       tree.Branches,
+			RemoteBranches: tree.RemoteBranches,
+		}
 	}
 	return out, nil
 }

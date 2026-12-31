@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2486,4 +2488,54 @@ func TestRewindAcrossClients(t *testing.T) {
 		t.Fatal("incorrect handoff")
 	}
 	wait(4, false)
+}
+
+func TestEngineClientWorktreesRemoteBranches(t *testing.T) {
+	originBare := t.TempDir()
+	root := t.TempDir()
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git -C %s %v: %v\n%s", dir, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit(originBare, "init", "--bare")
+	runGit(root, "init", "-b", "main")
+	runGit(root, "config", "user.name", "Test")
+	runGit(root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(root, "add", "a.txt")
+	runGit(root, "commit", "-m", "init")
+	runGit(root, "remote", "add", "origin", originBare)
+	runGit(root, "push", "-u", "origin", "main")
+	runGit(root, "switch", "-c", "feature/demo")
+	runGit(root, "push", "origin", "feature/demo")
+	runGit(root, "switch", "main")
+	runGit(root, "branch", "-D", "feature/demo")
+	runGit(root, "fetch", "--all", "--prune")
+
+	_, _, url, token := startTestEngineServer(t, &fakeAdapter{provider: protocol.ProviderPi})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := client.NewEngineClient(client.EngineClientOptions{DeltaCoalesce: -1})
+	defer c.Close()
+	c.AddHost(client.HostConfig{ID: "local", Name: "Test", Kind: client.HostLocal, URL: url, Token: token})
+	if err := c.ConnectHost(ctx, "local"); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := c.AddWorkspace(ctx, "local", "test", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trees, err := c.Worktrees(ctx, "local", ws.ID)
+	if err != nil || len(trees) == 0 {
+		t.Fatalf("Worktrees: trees=%+v err=%v", trees, err)
+	}
+	if !slices.Contains(trees[0].RemoteBranches, "origin/main") || !slices.Contains(trees[0].RemoteBranches, "origin/feature/demo") {
+		t.Fatalf("expected RemoteBranches forwarded over RPC, got %+v", trees[0].RemoteBranches)
+	}
 }

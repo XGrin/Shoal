@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -1475,27 +1476,29 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 	}
 	waitCond("demo.go", func() bool { return tt.HasText("demo.go") })
 
-	// Open branch switcher dropdown and verify local tags, remote-only entry, and pinned footer.
+	// Open branch switcher dropdown and verify local tags, full remote names (including same-name origin/main), and pinned footer.
 	if err := tt.Click("切换分支"); err != nil {
 		t.Fatal(err)
 	}
-	waitCond("branch list", func() bool { return tt.HasText("feat/ui") && tt.HasText("release") && tt.HasText("新建分支") })
-	if !tt.HasText("当前") || !tt.HasText("↑2") || !tt.HasText("origin") {
-		t.Fatalf("expected current/ahead/origin tags in branch switcher, texts=%v", tt.Texts())
+	waitCond("branch list", func() bool {
+		return tt.HasText("feat/ui") && tt.HasText("origin/main") && tt.HasText("origin/release") && tt.HasText("新建分支")
+	})
+	if !tt.HasText("当前") || !tt.HasText("↑2") {
+		t.Fatalf("expected current/ahead tags in branch switcher, texts=%v", tt.Texts())
 	}
 
-	// Filter branches via search input.
+	// Filter branches via full remote/branch search input.
 	if err := tt.Focus("搜索分支"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Type("release")
+	tt.Type("origin/release")
 	settleFrames(tt)
-	if !tt.HasText("release") || tt.HasText("feat/ui") {
-		t.Fatalf("expected filter to keep only release, texts=%v", tt.Texts())
+	if !tt.HasText("origin/release") || tt.HasText("feat/ui") || tt.HasText("origin/main") {
+		t.Fatalf("expected filter to keep only origin/release, texts=%v", tt.Texts())
 	}
 
-	// Clicking a remote-only branch issues a tracking switch request.
-	if err := tt.Click("release"); err != nil {
+	// Clicking a remote branch issues a tracking switch request with short local name and TrackRef.
+	if err := tt.Click("origin/release"); err != nil {
 		t.Fatal(err)
 	}
 	waitCond("remote track switch", func() bool {
@@ -1548,6 +1551,133 @@ func TestPanelGitBranchSwitcher(t *testing.T) {
 		}
 		return false
 	})
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+type multiRemoteBranchTester struct {
+	*panelTester
+	fetched bool
+}
+
+func (c *multiRemoteBranchTester) Repository(ctx context.Context, host string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	c.mu.Lock()
+	c.repoReqs = append(c.repoReqs, p)
+	switch p.Action {
+	case "branches":
+		remotes := []string{"origin/main", "upstream/main", "origin/remote-only", "origin/feature/HEAD"}
+		if c.fetched {
+			remotes = append(remotes, "upstream/feat/fetched-now")
+		}
+		c.mu.Unlock()
+		return protocol.RepositoryResult{
+			Branch:         "main",
+			Branches:       []string{"main", "feat/ui"},
+			RemoteBranches: remotes,
+		}, nil
+	case "fetch":
+		c.fetched = true
+		c.mu.Unlock()
+		return protocol.RepositoryResult{LastFetchedAt: time.Now().Unix()}, nil
+	case "switch":
+		c.mu.Unlock()
+		if p.TrackRef == "refs/remotes/upstream/main" {
+			return protocol.RepositoryResult{}, errors.New(`invalid conversation location: branch "main" already tracks "origin/main" (conflicts with "upstream/main")`)
+		}
+		return protocol.RepositoryResult{Branch: p.Branch}, nil
+	}
+	c.mu.Unlock()
+	return c.panelTester.Repository(ctx, host, p)
+}
+
+func TestPanelGitMultiRemoteBranchSearchConflictAndFetch(t *testing.T) {
+	mt := &multiRemoteBranchTester{
+		panelTester: newPanelTester(client.NewMockClient(client.MockOptions{})),
+	}
+	a := NewApp(mt, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	if err := tt.Click("右侧边栏"); err != nil {
+		t.Fatal(err)
+	}
+	settlePanelAnim(tt)
+	if err := tt.Click("更改"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "demo.go", func() bool { return tt.HasText("demo.go") })
+
+	// 1. Open switcher and verify main, origin/main, upstream/main, origin/remote-only, and origin/feature/HEAD all appear.
+	if err := tt.Click("切换分支"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "multi-remote branches", func() bool {
+		return tt.HasText("origin/main") && tt.HasText("upstream/main") && tt.HasText("origin/remote-only") && tt.HasText("origin/feature/HEAD")
+	})
+
+	// 2. Search "origin/feature/HEAD" and "origin/main" isolate each target; search "upstream/main" isolates upstream/main.
+	if err := tt.Focus("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("origin/feature/HEAD")
+	settleFrames(tt)
+	if !tt.HasText("origin/feature/HEAD") || tt.HasText("origin/main") || tt.HasText("upstream/main") {
+		t.Fatalf("search origin/feature/HEAD unexpected texts=%v", tt.Texts())
+	}
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Type("origin/main")
+	settleFrames(tt)
+	if !tt.HasText("origin/main") || tt.HasText("upstream/main") || tt.HasText("feat/ui") {
+		t.Fatalf("search origin/main unexpected texts=%v", tt.Texts())
+	}
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Type("upstream/main")
+	settleFrames(tt)
+	if !tt.HasText("upstream/main") || tt.HasText("origin/main") {
+		t.Fatalf("search upstream/main unexpected texts=%v", tt.Texts())
+	}
+
+	// 3. Selecting upstream/main while local main tracks origin/main sends TrackRef and displays conflict card.
+	if err := tt.Click("upstream/main"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "branch tracking conflict card", func() bool {
+		return !a.panelSessionFor(a.activePanelScopePeek()).git.busy.Peek() && tt.HasText("分支跟踪目标冲突")
+	})
+	if !tt.HasText("同名本地分支已存在且未跟踪所选远程分支，已保留现有分支和 upstream。") {
+		t.Fatalf("missing conflict detail text, texts=%v", tt.Texts())
+	}
+
+	// 4. Trigger Fetch, then reopen branch switcher and search for newly fetched remote branch.
+	if err := tt.Click("更多操作"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 2*time.Second, "fetch menu item", func() bool { return tt.HasText("获取") })
+	if err := tt.Click("获取"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "fetch idle", func() bool {
+		return !a.panelSessionFor(a.activePanelScopePeek()).git.busy.Peek() &&
+			slices.Contains(a.panelSessionFor(a.activePanelScopePeek()).git.remoteBranches.Peek(), "upstream/feat/fetched-now")
+	})
+	if err := tt.Click("切换分支"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 2*time.Second, "fetched remote branch in switcher", func() bool {
+		return tt.HasText("upstream/feat/fetched-now")
+	})
+	if err := tt.Focus("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("upstream/feat/fetched-now")
+	settleFrames(tt)
+	if !tt.HasText("upstream/feat/fetched-now") || tt.HasText("origin/main") {
+		t.Fatalf("expected newly fetched remote branch matched, texts=%v", tt.Texts())
+	}
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatal(u)

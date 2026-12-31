@@ -2331,6 +2331,136 @@ func TestLocationMenuStaysAnchoredDuringLoad(t *testing.T) {
 	}
 }
 
+func TestLocationRemoteBranchesSearchAndModes(t *testing.T) {
+	c := &delayedLocationClient{Client: client.NewMockClient(client.MockOptions{}), reply: make(chan []client.Worktree, 1)}
+	defer close(c.reply)
+	a := NewApp(c, Options{Lang: LangZH})
+	a.createSession("local-mac", "", false)
+	ws := a.currentWorkspace()
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		myui.Column().Style(s.Width(420)).Children(func() {
+			a.composerLocationButton()
+		})
+	}, 800, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	c.reply <- []client.Worktree{{
+		Path:           ws.RootPath,
+		Branch:         "main",
+		Branches:       []string{"main", "feature/local"},
+		RemoteBranches: []string{"origin/main", "upstream/main", "origin/feature/demo", "upstream/feature/demo", "origin/feature/HEAD"},
+	}}
+
+	openPicker := func() {
+		t.Helper()
+		tt.ClickAt(locationTriggerRect(t, tt).Center())
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		waitForUI(t, tt, 2*time.Second, "location menu open", func() bool { return tt.HasText("工作位置") })
+	}
+
+	// 1. Open picker and verify local and full remote names across remotes are searchable.
+	openPicker()
+	waitForUI(t, tt, 2*time.Second, "remote branches loaded", func() bool {
+		return tt.HasText("origin/feature/demo")
+	})
+	settleFrames(tt)
+	if !tt.HasText("origin/main") || !tt.HasText("upstream/main") || !tt.HasText("origin/feature/demo") || !tt.HasText("upstream/feature/demo") || !tt.HasText("origin/feature/HEAD") {
+		t.Fatalf("expected all remote branches visible, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("origin/feature/demo")
+	tt.Advance(searchDebounceDelay)
+	settleFrames(tt)
+	if !tt.HasText("origin/feature/demo") || tt.HasText("upstream/feature/demo") || tt.HasText("feature/local") {
+		t.Fatalf("remote search filter unexpected texts=%v", tt.Texts())
+	}
+
+	// 2. Selecting remote branch in Local checkout mode sets refs/remotes/... and renders in trigger label.
+	if err := tt.Click("origin/feature/demo"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if got := a.draftLocation.Peek(); got.NewWorktree || got.WorktreeBase != "refs/remotes/origin/feature/demo" {
+		t.Fatalf("local remote branch pick = %+v", got)
+	}
+	if !tt.HasText(a.chatTargetHostPeek().Name + "  ›  " + ws.Name + "  ›  origin/feature/demo") {
+		t.Fatalf("trigger label missing remote branch, texts=%v", tt.Texts())
+	}
+
+	// 3. Toggling Local checkout -> Worktree -> Local checkout preserves remote WorktreeBase and updates trigger label.
+	switchMode := func(from, to string, wantTree bool) {
+		t.Helper()
+		openPicker()
+		if err := tt.Click(from); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		if err := tt.Click(to); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		if got := a.draftLocation.Peek(); got.NewWorktree != wantTree || got.WorktreeBase != "refs/remotes/origin/feature/demo" {
+			t.Fatalf("mode %s lost remote base: %+v", to, got)
+		}
+	}
+	switchMode("本地检出", "工作树", true)
+	if !tt.HasText(a.chatTargetHostPeek().Name + "  ›  " + ws.Name + "  ›  工作树 · origin/feature/demo") {
+		t.Fatalf("worktree trigger label missing remote branch, texts=%v", tt.Texts())
+	}
+
+	// 4. Selecting upstream/feature/demo while in Worktree mode targets upstream explicitly.
+	openPicker()
+	if err := tt.Click("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("upstream/feature/demo")
+	tt.Advance(searchDebounceDelay)
+	settleFrames(tt)
+	if err := tt.Click("upstream/feature/demo"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if got := a.draftLocation.Peek(); !got.NewWorktree || got.WorktreeBase != "refs/remotes/upstream/feature/demo" {
+		t.Fatalf("worktree upstream pick = %+v", got)
+	}
+	if !tt.HasText(a.chatTargetHostPeek().Name + "  ›  " + ws.Name + "  ›  工作树 · upstream/feature/demo") {
+		t.Fatalf("worktree trigger label missing upstream branch, texts=%v", tt.Texts())
+	}
+
+	// 5. Nested remote branch origin/feature/HEAD is searchable and selectable in Work location.
+	openPicker()
+	if err := tt.Click("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("origin/feature/HEAD")
+	tt.Advance(searchDebounceDelay)
+	settleFrames(tt)
+	if !tt.HasText("origin/feature/HEAD") || tt.HasText("origin/feature/demo") {
+		t.Fatalf("expected origin/feature/HEAD matched, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("origin/feature/HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if got := a.draftLocation.Peek(); !got.NewWorktree || got.WorktreeBase != "refs/remotes/origin/feature/HEAD" {
+		t.Fatalf("worktree origin/feature/HEAD pick = %+v", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
 func TestAddedProjectKeepsEmptyDraftOnHostRefresh(t *testing.T) {
 	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	first := a.activeKey.Peek()

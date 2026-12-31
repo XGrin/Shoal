@@ -70,10 +70,17 @@ func checkoutRef(tree client.Worktree) string {
 	return "HEAD"
 }
 
+func isNamedBranchRef(ref string) bool {
+	return strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/remotes/")
+}
+
 func locationRef(paths locationPaths, ws client.Workspace, loc client.SessionLocation, trees []client.Worktree, lang Lang) string {
 	if loc.NewWorktree {
 		label := [2]string{"工作树", "Worktree"}[lang]
 		if branch, ok := strings.CutPrefix(loc.WorktreeBase, "refs/heads/"); ok {
+			return label + " · " + branch
+		}
+		if branch, ok := strings.CutPrefix(loc.WorktreeBase, "refs/remotes/"); ok {
 			return label + " · " + branch
 		}
 		if loc.WorktreeBase != "" {
@@ -87,6 +94,9 @@ func locationRef(paths locationPaths, ws client.Workspace, loc client.SessionLoc
 		return label
 	}
 	if branch, ok := strings.CutPrefix(loc.WorktreeBase, "refs/heads/"); ok {
+		return branch
+	}
+	if branch, ok := strings.CutPrefix(loc.WorktreeBase, "refs/remotes/"); ok {
 		return branch
 	}
 	path := loc.WorktreePath
@@ -116,32 +126,47 @@ const (
 )
 
 type locationBranch struct {
-	name, path string
-	current    bool
+	name, ref, path string
+	current, remote bool
 }
 
 // A checked-out ref also appears in the repository's branch list. Prefer its checkout.
 func locationBranches(paths locationPaths, root string, trees []client.Worktree) []locationBranch {
 	var refs []locationBranch
 	seen := make(map[string]bool)
-	add := func(name, path string, current bool) {
-		if name == "" || seen[name] {
+	addLocal := func(name, path string, current bool) {
+		if name == "" {
 			return
 		}
-		seen[name] = true
-		refs = append(refs, locationBranch{name, path, current})
+		ref := "refs/heads/" + name
+		if seen[ref] {
+			return
+		}
+		seen[ref] = true
+		refs = append(refs, locationBranch{name: name, ref: ref, path: path, current: current})
 	}
 	for _, tree := range trees {
 		if paths.same(tree.Path, root) {
-			add(tree.Branch, tree.Path, true)
+			addLocal(tree.Branch, tree.Path, true)
 		}
 	}
 	for _, tree := range trees {
-		add(tree.Branch, tree.Path, false)
+		addLocal(tree.Branch, tree.Path, false)
 	}
 	if len(trees) > 0 {
 		for _, name := range trees[0].Branches {
-			add(name, "", false)
+			addLocal(name, "", false)
+		}
+		for _, name := range trees[0].RemoteBranches {
+			if name == "" || !strings.Contains(name, "/") {
+				continue
+			}
+			ref := "refs/remotes/" + name
+			if seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			refs = append(refs, locationBranch{name: name, ref: ref, remote: true})
 		}
 	}
 	return refs
@@ -574,7 +599,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 						break
 					}
 				}
-				if !newTree && !strings.HasPrefix(base, "refs/heads/") {
+				if !newTree && !isNamedBranchRef(base) {
 					base = ""
 				}
 				choose(client.SessionLocation{NewWorktree: newTree, WorktreeBase: base})
@@ -594,13 +619,13 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 			loc := a.draftLocation.Peek()
 			switch {
 			case loc.NewWorktree:
-				choose(client.SessionLocation{NewWorktree: true, WorktreeBase: "refs/heads/" + ref.name})
+				choose(client.SessionLocation{NewWorktree: true, WorktreeBase: ref.ref})
 			case ref.current:
 				choose(client.SessionLocation{})
 			case ref.path != "":
 				choose(client.SessionLocation{WorktreePath: ref.path})
 			default:
-				choose(client.SessionLocation{WorktreeBase: "refs/heads/" + ref.name})
+				choose(client.SessionLocation{WorktreeBase: ref.ref})
 			}
 		}
 		var cursor *myui.Signal[int]
@@ -652,17 +677,17 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 			filter := strings.ToLower(term)
 			rows = nil
 			selectedIndex := 0
-			selectedName := ""
+			selectedRef := ""
 			for _, ref := range list {
-				name, path, root := ref.name, ref.path, ref.current
-				if !strings.Contains(strings.ToLower(name), filter) {
+				if !strings.Contains(strings.ToLower(ref.name), filter) {
 					continue
 				}
-				base := "refs/heads/" + name
-				selected := curLoc.WorktreeBase == base || paths.same(path, curLoc.WorktreePath) || (root && curLoc.WorktreePath == "" && curLoc.WorktreeBase == "")
+				selected := curLoc.WorktreeBase == ref.ref ||
+					(!ref.remote && paths.same(ref.path, curLoc.WorktreePath)) ||
+					(ref.current && curLoc.WorktreePath == "" && curLoc.WorktreeBase == "")
 				index := len(rows)
 				if selected {
-					selectedName = name
+					selectedRef = ref.ref
 					if filter == "" {
 						selectedIndex = index
 					}
@@ -672,10 +697,14 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 			cursor = myui.NewSignal(selectedIndex)
 			if len(rows) > 0 {
 				rowHeight := pickerDimension(pickerRowHeight, 48)
-				list := myui.List(rows, func(r locationBranch) string { return r.name }, func(ref locationBranch, r myui.ListRow) {
-					row := locationRow(icGitBranch, ref.name, "", false, func() { pick(ref) })
+				list := myui.List(rows, func(r locationBranch) string { return r.ref }, func(ref locationBranch, r myui.ListRow) {
+					icon := icGitBranch
+					if ref.remote {
+						icon = icCloud
+					}
+					row := locationRow(icon, ref.name, "", false, func() { pick(ref) })
 					row.Style(s.Dynamic(func() s.Attr { return selectableRow(cursor.Get() == r.Index()) })).OnPointerMove(func(x, y float32) { cursor.Set(r.Index()) })
-					if ref.name == selectedName {
+					if ref.ref == selectedRef {
 						row.Children(func() { glyph(icCheck, 14, colBarInk) })
 					}
 					if ref.path != "" {

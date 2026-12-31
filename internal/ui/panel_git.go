@@ -529,13 +529,16 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 				}
 				if p.mounted {
 					loadStatus()
+					if origReq.Action == "fetch" {
+						loadBranches()
+					}
 					if history == nil && (origReq.Action == "fetch" || origReq.Action == "push" || origReq.Action == "pull" || origReq.Action == "switch") {
 						br := res.Branch
+						if br == "" && origReq.Action == "switch" && origReq.Branch != "" {
+							br = origReq.Branch
+						}
 						if br == "" {
 							br = p.state.branch.Peek()
-						}
-						if origReq.Action == "switch" && origReq.Branch != "" {
-							br = origReq.Branch
 						}
 						p.refreshJourneyPRStatus(viewCtx, br, true)
 					}
@@ -797,17 +800,10 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 							show(br, br, tag, icGitBranch)
 						}
 						for _, br := range remote {
-							origin, name, ok := strings.Cut(br, "/")
-							if !ok {
+							if !strings.Contains(br, "/") {
 								continue
 							}
-							if compare {
-								name = br
-								origin = ""
-							} else if slices.Contains(local, name) {
-								continue
-							}
-							show(name, "refs/remotes/"+br, origin, icCloud)
+							show(br, "refs/remotes/"+br, "", icCloud)
 						}
 						if count == 0 && query != "" {
 							myui.Column().Style(s.Width(s.Fill), s.Height(branchEmptyHeight), s.Align(s.Center), s.Justify(s.Center)).Children(func() { branchEmptyMessage(branchNoMatches[p.panelTarget.lang], "") })
@@ -898,14 +894,18 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 					}
 					return
 				}
+				if strings.HasPrefix(ref, "refs/remotes/") {
+					_, shortName, ok := strings.Cut(strings.TrimPrefix(ref, "refs/remotes/"), "/")
+					if !ok || shortName == "" {
+						return
+					}
+					runAction(protocol.RepositoryRequest{Action: "switch", Branch: shortName, TrackRef: ref}, nil)
+					return
+				}
 				if st := g.status.Peek(); st != nil && !st.Detached && st.Branch == name {
 					return
 				}
-				req := protocol.RepositoryRequest{Action: "switch", Branch: name}
-				if ref != name {
-					req.TrackRef = ref
-				}
-				runAction(req, nil)
+				runAction(protocol.RepositoryRequest{Action: "switch", Branch: name}, nil)
 			})
 		}, myui.Placement{Side: myui.SideBottom, Align: popoverAlign, Offset: 4})
 	}

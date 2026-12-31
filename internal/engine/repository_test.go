@@ -1586,3 +1586,208 @@ func TestRepositoryStatusUnconfiguredUpstreamDetectsRemoteRef(t *testing.T) {
 		t.Fatalf("expected CanPublish=true on genuinely unpublished branch, got %+v", st)
 	}
 }
+
+func TestRepositoryMultiRemoteBranchesSwitchAndFetch(t *testing.T) {
+	originBare := t.TempDir()
+	upstreamBare := t.TempDir()
+	root := t.TempDir()
+	pusher := t.TempDir()
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git -C %s %v: %v\n%s", dir, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit(originBare, "init", "--bare")
+	runGit(upstreamBare, "init", "--bare")
+	runGit(root, "init", "-b", "main")
+	runGit(root, "config", "user.name", "Test")
+	runGit(root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(root, "add", "a.txt")
+	runGit(root, "commit", "-m", "init")
+	runGit(root, "remote", "add", "origin", originBare)
+	runGit(root, "remote", "add", "upstream", upstreamBare)
+	runGit(root, "push", "-u", "origin", "main")
+	runGit(root, "push", "upstream", "main")
+	runGit(root, "switch", "-c", "local-no-up")
+	runGit(root, "push", "origin", "local-no-up")
+	runGit(root, "switch", "-c", "remote-only")
+	runGit(root, "push", "origin", "remote-only")
+	runGit(root, "switch", "-c", "feature/HEAD")
+	if err := os.WriteFile(filepath.Join(root, "head-branch.txt"), []byte("head\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(root, "add", "head-branch.txt")
+	runGit(root, "commit", "-m", "nested feature/HEAD")
+	runGit(root, "push", "origin", "feature/HEAD")
+	runGit(root, "switch", "main")
+	runGit(root, "branch", "-D", "remote-only", "feature/HEAD")
+	runGit(root, "fetch", "--all", "--prune")
+	runGit(root, "remote", "set-head", "origin", "main")
+	runGit(root, "remote", "set-head", "upstream", "main")
+
+	e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{&fakeAdapter{provider: protocol.ProviderPi}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "MultiRemoteRepo", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Branches action returns all fetched remote branches (including origin/main, upstream/main, and nested origin/feature/HEAD)
+	// while excluding symbolic remote HEAD pointers.
+	br, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "branches"})
+	if err != nil {
+		t.Fatalf("branches: %v", err)
+	}
+	for _, want := range []string{"origin/main", "upstream/main", "origin/remote-only", "origin/feature/HEAD"} {
+		if !slices.Contains(br.RemoteBranches, want) {
+			t.Fatalf("missing %q in RemoteBranches: %+v", want, br.RemoteBranches)
+		}
+	}
+	for _, unwanted := range []string{"origin/HEAD", "upstream/HEAD"} {
+		if slices.Contains(br.RemoteBranches, unwanted) {
+			t.Fatalf("unexpected symbolic HEAD %q in RemoteBranches: %+v", unwanted, br.RemoteBranches)
+		}
+	}
+
+	// 2. Switching to origin/main when local main already tracks origin/main reuses local main.
+	runGit(root, "switch", "local-no-up")
+	res, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "switch",
+		Branch:      "main",
+		TrackRef:    "refs/remotes/origin/main",
+	})
+	if err != nil {
+		t.Fatalf("reuse matching tracking branch origin/main: %v", err)
+	}
+	if res.Branch != "main" || runGit(root, "branch", "--show-current") != "main" {
+		t.Fatalf("expected branch main, res=%+v current=%q", res, runGit(root, "branch", "--show-current"))
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/main"); got != "refs/remotes/origin/main" {
+		t.Fatalf("upstream changed unexpectedly: %q", got)
+	}
+
+	// 3. Switching to upstream/main when local main tracks origin/main fails with conflict and preserves main + upstream.
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "switch",
+		Branch:      "main",
+		TrackRef:    "refs/remotes/upstream/main",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "already tracks") {
+		t.Fatalf("expected upstream conflict error for upstream/main, got %v", err)
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/main"); got != "refs/remotes/origin/main" {
+		t.Fatalf("upstream altered after conflict: %q", got)
+	}
+
+	// 4. Switching to origin/local-no-up when local branch has no upstream fails with conflict and preserves it.
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "switch",
+		Branch:      "local-no-up",
+		TrackRef:    "refs/remotes/origin/local-no-up",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "already exists without tracking") {
+		t.Fatalf("expected no-upstream conflict error, got %v", err)
+	}
+	if got := runGit(root, "branch", "--show-current"); got != "main" {
+		t.Fatalf("current branch changed after conflict: %q", got)
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/local-no-up"); got != "" {
+		t.Fatalf("local-no-up upstream altered: %q", got)
+	}
+
+	// 4b. Tracking checkout of nested remote branch origin/feature/HEAD succeeds and sets upstream,
+	// while symbolic origin/HEAD remains rejected.
+	res, err = e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "switch",
+		Branch:      "feature/HEAD",
+		TrackRef:    "refs/remotes/origin/feature/HEAD",
+	})
+	if err != nil {
+		t.Fatalf("switch --track origin/feature/HEAD: %v", err)
+	}
+	if res.Branch != "feature/HEAD" || runGit(root, "branch", "--show-current") != "feature/HEAD" {
+		t.Fatalf("expected branch feature/HEAD, res=%+v current=%q", res, runGit(root, "branch", "--show-current"))
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/feature/HEAD"); got != "refs/remotes/origin/feature/HEAD" {
+		t.Fatalf("feature/HEAD upstream = %q, want refs/remotes/origin/feature/HEAD", got)
+	}
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{
+		WorkspaceID: w.ID,
+		Action:      "switch",
+		Branch:      "HEAD",
+		TrackRef:    "refs/remotes/origin/HEAD",
+	}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("expected symbolic origin/HEAD switch rejected, got %v", err)
+	}
+	runGit(root, "switch", "main")
+
+	// 5. Push new branches to both origin and upstream, run fetch, and verify RemoteBranches matches local remote refs.
+	runGit(pusher, "clone", originBare, ".")
+	runGit(pusher, "config", "user.name", "Pusher")
+	runGit(pusher, "config", "user.email", "pusher@example.invalid")
+	runGit(pusher, "remote", "add", "upstream", upstreamBare)
+	runGit(pusher, "switch", "-c", "feat/new-origin")
+	if err := os.WriteFile(filepath.Join(pusher, "o.txt"), []byte("o\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(pusher, "add", "o.txt")
+	runGit(pusher, "commit", "-m", "origin new")
+	runGit(pusher, "push", "origin", "feat/new-origin")
+
+	runGit(pusher, "switch", "-c", "feat/new-upstream")
+	if err := os.WriteFile(filepath.Join(pusher, "u.txt"), []byte("u\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(pusher, "add", "u.txt")
+	runGit(pusher, "commit", "-m", "upstream new")
+	runGit(pusher, "push", "upstream", "feat/new-upstream")
+
+	if _, err := e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "fetch"}); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	br, err = e.Repository(t.Context(), protocol.RepositoryRequest{WorkspaceID: w.ID, Action: "branches"})
+	if err != nil {
+		t.Fatalf("branches after fetch: %v", err)
+	}
+	// Independently build the expected non-symbolic remote-tracking branch list from git without calling parseRemoteBranches.
+	rawRefs := runGit(root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=2)\t%(symref)", "refs/remotes")
+	var gitNonSymbolic []string
+	for _, line := range strings.Split(rawRefs, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		name, sym, _ := strings.Cut(line, "\t")
+		if strings.TrimSpace(sym) == "" {
+			gitNonSymbolic = append(gitNonSymbolic, strings.TrimSpace(name))
+		}
+	}
+	if !slices.Equal(br.RemoteBranches, gitNonSymbolic) {
+		t.Fatalf("RemoteBranches after fetch = %+v, want %+v", br.RemoteBranches, gitNonSymbolic)
+	}
+	wantSet := []string{
+		"origin/feat/new-origin",
+		"origin/feature/HEAD",
+		"origin/local-no-up",
+		"origin/main",
+		"origin/remote-only",
+		"upstream/feat/new-upstream",
+		"upstream/main",
+	}
+	gotSorted := slices.Clone(br.RemoteBranches)
+	slices.Sort(gotSorted)
+	if !slices.Equal(gotSorted, wantSet) {
+		t.Fatalf("sorted RemoteBranches = %+v, want exact set %+v", gotSorted, wantSet)
+	}
+}
