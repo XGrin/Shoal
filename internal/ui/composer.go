@@ -32,6 +32,15 @@ func setFloatIfChanged(sig *myui.Signal[float32], v float32) {
 	}
 }
 
+// composerBaseHeight reserves the single-line card, footer and bottom padding
+// before layout. The send button stays at the bottom as the card grows.
+func composerBaseHeight(touch bool) float32 {
+	if touch {
+		return 128
+	}
+	return 94
+}
+
 // composerView renders Zeron-inspired approval prompt dock (when pending), the floating rounded
 // composer card, and the quiet contextual metadata + selector strip directly underneath it.
 func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDockMetrics) {

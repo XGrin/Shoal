@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -411,4 +412,98 @@ func TestSettingsTitleModelPickerDesktopAndMobile(t *testing.T) {
 		}
 		assertNoFloatingOwnedWrites(t, tt)
 	})
+}
+
+func TestTitleToastContextMeter(t *testing.T) {
+	for _, tc := range []struct {
+		width float32
+		slow  bool
+		usage int64
+	}{{1200, false, 50}, {1200, true, 50}, {900, false, 80}, {390, false, 80}} {
+		slow := tc.slow
+		t.Run(fmt.Sprintf("width=%g/slow=%t", tc.width, slow), func(t *testing.T) {
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			stub := &titleRegenStubClient{MockClient: client.NewMockClient(client.MockOptions{InstantStreaming: true})}
+			stub.fn = func(context.Context, client.SessionKey) (protocol.SessionRegenerateTitleResult, error) {
+				if slow {
+					<-release
+				}
+				return protocol.SessionRegenerateTitleResult{Updated: true, Title: "新标题"}, nil
+			}
+			a := NewApp(stub, Options{Lang: LangZH, Theme: ThemeLight})
+			tt := myui.NewTester(a.View, tc.width, 800)
+			defer tt.Close()
+			settleFrames(tt)
+			sess := selectIdleTopSession(t, a, tt)
+			if classifyWidth(tc.width) == layoutMobile {
+				selectSessionAndWait(t, tt, a, sess.Key(), true)
+				tt.Advance(500 * time.Millisecond)
+				sess = a.activeSess.Peek()
+			}
+			n := tc.usage
+			sess.Usage = protocol.ContextUsage{Tokens: &n, Window: 100}
+			a.activeSess.Set(sess)
+			check := func(running, done bool) {
+				t.Helper()
+				tt.Advance(400 * time.Millisecond)
+				settleFrames(tt)
+				if tt.HasText(sideRegenTitleRunning[LangZH]) != running || tt.HasText(sideRegenTitleDone[LangZH]) != done {
+					t.Fatalf("expected running=%t done=%t", running, done)
+				}
+				r := rowControlBounds(t, tt, contextHeading[LangZH])
+				m := rowControlBounds(t, tt, "Model")
+				c := r.Center()
+				if math.Abs(float64(c.Y-m.Center().Y)) > .5 || r.X < m.X+m.W-0.5 {
+					t.Fatalf("meter %v misaligned with model %v", r, m)
+				}
+				send := rowControlBounds(t, tt, copyZH.Send)
+				for title, visible := range map[string]bool{sideRegenTitleRunning[LangZH]: running, sideRegenTitleDone[LangZH]: done} {
+					if visible {
+						toast := rowControlBoundsByRole(t, tt, myui.RoleStatus, title)
+						if toast.Y+toast.H > min(r.Y, send.Y) {
+							t.Fatalf("toast %v overlaps controls: meter %v send %v", toast, r, send)
+						}
+					}
+				}
+				// The arc crosses three o'clock at both loads and nine o'clock only at 80%.
+				im := tt.Image()
+				x, y := int(c.X), int(c.Y)
+				for _, dy := range []int{-4, 0, 4} {
+					darkest := im.RGBAAt(x, y).B
+					for dx := 1; dx <= 6; dx++ {
+						darkest = min(darkest, im.RGBAAt(x+dx, y+dy).B)
+					}
+					if int(im.RGBAAt(x, y).B)-int(darkest) < 50 {
+						t.Fatalf("missing progress arc at %v offset %d", c, dy)
+					}
+				}
+				if (int(im.RGBAAt(x, y).B)-int(im.RGBAAt(x-6, y).B) > 50) != (n == 80) {
+					t.Fatal("unexpected progress at nine o’clock")
+				}
+				tt.ClickAt(c)
+				settleFrames(tt)
+				if !tt.HasExactText(fmt.Sprintf("%d / 100 Token", n)) {
+					t.Fatal("click on ring did not open usage")
+				}
+				tt.Key(0, myui.KeyEscape)
+				tt.MoveTo(myui.Point{X: 10, Y: 10})
+				settleFrames(tt)
+			}
+			check(false, false)
+			a.regenerateSessionTitle(sess)
+			if slow {
+				check(true, false)
+				tt.Advance(10 * time.Second)
+				check(false, false)
+				unblock()
+			}
+			waitForUI(t, tt, 2*time.Second, "title", func() bool { return tt.HasText(sideRegenTitleDone[LangZH]) })
+			check(!slow, true)
+			tt.Advance(10 * time.Second)
+			check(false, false)
+			noUntrackedReads(t, tt)
+		})
+	}
 }
