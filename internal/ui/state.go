@@ -273,6 +273,7 @@ type App struct {
 	githubPreviews              map[githubPreviewKey]*myui.Signal[githubPreviewEntry]
 	githubPreviewLoading        map[githubPreviewKey]bool
 	githubPreviewHostGen        map[string]uint64
+	ghCompletionCache           *ghCompletionCache
 	inspectorWidth              *myui.Signal[float32]
 	router                      *myui.Router
 	listEl                      *myui.ListElement[*transcriptRow, string]
