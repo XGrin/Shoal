@@ -215,16 +215,24 @@ func (a *App) contextMeter() {
 		myui.Dynamic(func() {
 			f := contextFraction(usage.Get())
 			isRetry := retrying.Get()
-			myui.Box().Style(s.Width(12), s.Height(12), s.Rotate(-90)).DrawOver(func(p *myui.Painter, r myui.Rect) {
+			myui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).DrawOver(func(p *myui.Painter, r myui.Rect) {
+				center := r.Center()
 				var ring myui.Path
-				ring.Circle(r.X+6, r.Y+6, 5.25)
+				ring.Circle(center.X, center.Y, 5.25)
 				p.StrokePath(&ring, 1.5, colHairlineFirm)
 				if f > 0 {
 					ink := contextInk(f)
 					if isRetry && f < .9 {
 						ink = s.Palette.Warning
 					}
-					p.StrokePath(ring.Trim(0, float32(f)).Cap(myui.RoundCap), 1.5, ink)
+					// Circle starts at three o'clock. Start at noon without rotating the element.
+					const start = .75
+					ring.Cap(myui.RoundCap)
+					p.StrokePath(ring.Trim(start, start+float32(f)), 1.5, ink)
+					// Trim clamps at 1, so wrap the remainder to the start of the path.
+					if rest := float32(f) - (1 - start); rest > 0 {
+						p.StrokePath(ring.Trim(0, rest), 1.5, ink)
+					}
 				}
 			})
 		})

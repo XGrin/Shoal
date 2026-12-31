@@ -339,8 +339,25 @@ func (a *App) View() {
 // bottom-right corner so transient errors and action feedback never inject full-width alert cards.
 func (a *App) setupToastViewport() {
 	myui.ToastViewportBase(func(v myui.Element) {
+		touch := compactPicker()
 		v.Style(
-			s.Position(s.Absolute), s.Bottom(16), s.Right(16),
+			s.Position(s.Absolute), s.Right(16),
+			s.Bottom(func() float32 {
+				// The outer margin also clears the toast's 10 DIP entry motion.
+				const margin = 16
+				mode := classifyWidth(a.ctx.Size().Get().Width)
+				if mode == layoutMobile {
+					if !strings.HasPrefix(a.router.Path(), "/session/") {
+						return margin
+					}
+					return margin + composerBaseHeight(true)
+				}
+				// New-session drafts are centered in the canvas.
+				if a.focusedConversation().activeKey.Get().SessionID == "" {
+					return margin
+				}
+				return margin + frameInset + composerBaseHeight(touch())
+			}),
 			s.Gap(8), s.Align(s.End), s.MaxWidth(360),
 		)
 	}, func(t myui.ToastParts) {

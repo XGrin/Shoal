@@ -181,10 +181,9 @@ func (a *App) transcriptPane(mode layoutMode) {
 				})
 				pane.Children(func() {
 					padX := float32(28)
-					defaultBase := float32(94)
+					defaultBase := composerBaseHeight(mode == layoutMobile)
 					if mode == layoutMobile {
 						padX = 14
-						defaultBase = 128
 					}
 					metrics := &composerDockMetrics{
 						dockHeight:   myui.NewSignal(defaultBase),
