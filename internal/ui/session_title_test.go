@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -176,7 +177,43 @@ func TestRegenerateSessionTitleFlowsAndToasts(t *testing.T) {
 	})
 
 	close(release)
-	waitForUI(t, tt, 2*time.Second, "fallback toast visible", func() bool {
+	wantAutoFB := fmt.Sprintf(sideRegenTitleFallbackWithModel[LangZH], "gpt-5.4")
+	waitForUI(t, tt, 2*time.Second, "auto fallback toast with model name visible", func() bool {
+		return !a.sessionRegeneratingTitlePeek(orig.Key()) && tt.HasText(wantAutoFB)
+	})
+
+	// 1b. Configured title model unavailable -> fallback toast names the actual session model DisplayName.
+	prefs := a.agentPrefs.Peek().Clone()
+	prefs.TitleModel = &protocol.TitleModelChoice{Provider: string(orig.Provider), Model: "unavailable-title-model"}
+	a.agentPrefs.Set(prefs)
+	stub.fn = func(_ context.Context, key client.SessionKey) (protocol.SessionRegenerateTitleResult, error) {
+		return protocol.SessionRegenerateTitleResult{
+			Title:        "配置模型回退标题",
+			Updated:      true,
+			UsedFallback: true,
+			Model:        "gpt-5.4",
+		}, nil
+	}
+	a.regenerateSessionTitle(orig)
+	wantCfgFB := fmt.Sprintf(sideRegenTitleConfiguredFallback[LangZH], "gpt-5.4")
+	waitForUI(t, tt, 2*time.Second, "configured fallback toast with model name visible", func() bool {
+		return !a.sessionRegeneratingTitlePeek(orig.Key()) && tt.HasText(wantCfgFB)
+	})
+
+	// 1c. Auto fallback with empty model name falls back to generic copy.
+	prefs = a.agentPrefs.Peek().Clone()
+	prefs.TitleModel = nil
+	a.agentPrefs.Set(prefs)
+	stub.fn = func(_ context.Context, key client.SessionKey) (protocol.SessionRegenerateTitleResult, error) {
+		return protocol.SessionRegenerateTitleResult{
+			Title:        "无模型名回退标题",
+			Updated:      true,
+			UsedFallback: true,
+			Model:        "",
+		}, nil
+	}
+	a.regenerateSessionTitle(orig)
+	waitForUI(t, tt, 2*time.Second, "generic fallback toast visible", func() bool {
 		return !a.sessionRegeneratingTitlePeek(orig.Key()) && tt.HasText(sideRegenTitleFallback[LangZH])
 	})
 
@@ -257,5 +294,121 @@ func TestMobileSessionActionsIncludeRegenerateTitle(t *testing.T) {
 		}
 		cur, ok := a.findSessionPeek(target.Key())
 		return ok && cur.Title != origTitle
+	})
+}
+
+func TestSettingsTitleModelPickerDesktopAndMobile(t *testing.T) {
+	t.Run("desktop_kettu_picker_rail_search_unavailable_and_reset_auto", func(t *testing.T) {
+		mc := client.NewMockClient(client.MockOptions{})
+		a := NewApp(mc, Options{Lang: LangZH})
+		tt := newUITester(t, a.View, 1280, 860)
+		defer tt.Close()
+		settleFrames(tt)
+
+		origModel := a.model.Peek()
+		a.visitSettings(settingsSecProviders)
+		settleFrames(tt)
+
+		if !tt.HasText(titleModelHeading[LangZH]) {
+			t.Fatalf("expected %q row in Settings -> Agents, texts=%v", titleModelHeading[LangZH], tt.Texts())
+		}
+
+		// Open single-row Kettu-style title model picker.
+		if err := tt.Click(titleModelSelectLabel[LangZH]); err != nil {
+			t.Fatalf("open title model picker: %v", err)
+		}
+		settleFrames(tt)
+		if !tt.HasText("优先匹配轻量模型") || !tt.HasText("gpt-5.4-mini") {
+			t.Fatalf("expected Auto bar and Codex gpt-5.4-mini in Kettu picker, texts=%v", tt.Texts())
+		}
+
+		// Switch Agent tab via the left Kettu icon rail to Claude Code and pick claude-sonnet-4.6.
+		if err := tt.Click("Claude Code"); err != nil {
+			t.Fatalf("switch left Agent rail to Claude Code: %v", err)
+		}
+		settleFrames(tt)
+		if !tt.HasText("claude-sonnet-4.6") {
+			t.Fatalf("expected claude-sonnet-4.6 after switching Agent rail, texts=%v", tt.Texts())
+		}
+		if err := tt.Click("claude-sonnet-4.6"); err != nil {
+			t.Fatalf("select claude-sonnet-4.6: %v", err)
+		}
+		settleFrames(tt)
+
+		if gotProv, gotModel := a.agentPrefs.Peek().TitleModelChoice(); gotProv != client.ProviderClaude || gotModel != "claude-sonnet-4.6" {
+			t.Fatalf("expected (claude, claude-sonnet-4.6) saved, got (%q, %q)", gotProv, gotModel)
+		}
+		// Selecting a title generation model must not alter the active conversation's model.
+		if a.model.Peek() != origModel {
+			t.Fatalf("regular composer model changed from %q to %q", origModel, a.model.Peek())
+		}
+
+		// Simulate a previously saved model that is unavailable on the current host -> gentle warning shown.
+		prefs := a.agentPrefs.Peek().Clone()
+		prefs.TitleModel = &protocol.TitleModelChoice{Provider: string(client.ProviderClaude), Model: "claude-removed-v0"}
+		a.agentPrefs.Set(prefs)
+		settleFrames(tt)
+		if !tt.HasText(titleModelUnavailableSub[LangZH]) {
+			t.Fatalf("expected unavailable warning subtitle, texts=%v", tt.Texts())
+		}
+
+		// Reopen picker -> unavailable model shows warning badge, then click Auto -> warning clears.
+		if err := tt.Click(titleModelSelectLabel[LangZH]); err != nil {
+			t.Fatalf("reopen title model picker: %v", err)
+		}
+		settleFrames(tt)
+		if !tt.HasText(titleModelUnavailableBadge[LangZH]) {
+			t.Fatalf("expected unavailable badge inside picker, texts=%v", tt.Texts())
+		}
+		if err := tt.Click(titleModelAuto[LangZH]); err != nil {
+			t.Fatalf("reset to Auto: %v", err)
+		}
+		settleFrames(tt)
+		if gotProv, gotModel := a.agentPrefs.Peek().TitleModelChoice(); gotProv != "" || gotModel != "" {
+			t.Fatalf("expected Auto (empty), got (%q, %q)", gotProv, gotModel)
+		}
+		if tt.HasText(titleModelUnavailableSub[LangZH]) {
+			t.Fatalf("unavailable warning should disappear after resetting to Auto")
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads: %v", u)
+		}
+		assertNoFloatingOwnedWrites(t, tt)
+	})
+
+	t.Run("mobile_kettu_picker_sheet", func(t *testing.T) {
+		mc := client.NewMockClient(client.MockOptions{})
+		a := NewApp(mc, Options{Lang: LangZH})
+		tt := newUITester(t, a.View, 390, 844)
+		defer tt.Close()
+		settleFrames(tt)
+
+		a.visitSettings(settingsSecProviders)
+		tt.Advance(350 * time.Millisecond)
+		settleFrames(tt)
+
+		if !tt.HasText(titleModelHeading[LangZH]) {
+			t.Fatalf("expected %q on mobile Agents settings, texts=%v", titleModelHeading[LangZH], tt.Texts())
+		}
+		if err := tt.Click(titleModelSelectLabel[LangZH]); err != nil {
+			t.Fatalf("open mobile title model sheet: %v", err)
+		}
+		tt.Advance(350 * time.Millisecond)
+		settleFrames(tt)
+		if !tt.HasText("由 Engine 优先选择轻量模型") || !tt.HasText("gpt-5.4-mini") {
+			t.Fatalf("expected mobile sheet Auto + gpt-5.4-mini options, texts=%v", tt.Texts())
+		}
+		if err := tt.Click("gpt-5.4-mini"); err != nil {
+			t.Fatalf("select gpt-5.4-mini in mobile sheet: %v", err)
+		}
+		tt.Advance(350 * time.Millisecond)
+		settleFrames(tt)
+		if gotProv, gotModel := a.agentPrefs.Peek().TitleModelChoice(); gotProv != client.ProviderCodex || gotModel != "gpt-5.4-mini" {
+			t.Fatalf("expected (codex, gpt-5.4-mini) saved on mobile, got (%q, %q)", gotProv, gotModel)
+		}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("unexpected untracked reads (mobile): %v", u)
+		}
+		assertNoFloatingOwnedWrites(t, tt)
 	})
 }

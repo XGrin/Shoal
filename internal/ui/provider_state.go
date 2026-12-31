@@ -254,6 +254,19 @@ func (a *App) toggleFavoriteModel(p client.Provider, model string) {
 	a.shellApp().persistAgentPrefs(host, prefs)
 }
 
+func (a *App) setTitleModel(p client.Provider, model string) {
+	host := a.settingsTargetHostPeek().ID
+	prefs := a.agentsForHostPeek(host).Clone()
+	prov := strings.TrimSpace(string(p))
+	model = strings.TrimSpace(model)
+	if prov == "" || model == "" {
+		prefs.TitleModel = nil
+	} else {
+		prefs.TitleModel = &protocol.TitleModelChoice{Provider: prov, Model: model}
+	}
+	a.shellApp().persistAgentPrefs(host, prefs)
+}
+
 func (a *App) addCustomModel(p client.Provider, raw string) {
 	mdl := strings.TrimSpace(raw)
 	if mdl == "" {

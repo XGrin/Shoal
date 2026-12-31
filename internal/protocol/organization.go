@@ -31,11 +31,17 @@ type Organization struct {
 	ReadThrough      map[string]int64     `json:"read_through,omitempty"`
 }
 
+type TitleModelChoice struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
 type AgentPreferences struct {
 	DisabledProviders map[string]bool     `json:"disabled_providers,omitempty"`
 	DisabledModels    map[string]bool     `json:"disabled_models,omitempty"`
 	FavoriteModels    map[string]bool     `json:"favorite_models,omitempty"`
 	CustomModels      map[string][]string `json:"custom_models,omitempty"`
+	TitleModel        *TitleModelChoice   `json:"title_model,omitempty"`
 }
 
 type ReadUpdate struct {

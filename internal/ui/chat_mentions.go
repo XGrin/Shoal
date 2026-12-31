@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/client"
-	"github.com/XGrin/Shoal/internal/protocol"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -155,29 +155,55 @@ func prepareComposerMentions(host, draft string, chats []chatMention, githubRefs
 
 func (a *App) userText(text string) myui.Element {
 	hasChat := chatLink.MatchString(text)
-	hasGitHub := githubRefLink.MatchString(text)
-	if !hasChat && !hasGitHub {
+	hasGitHubMD := githubMarkdownLink.MatchString(text)
+	hasGitHubBare := strings.Contains(strings.ToLower(text), "github.com/") && githubBareItemURL.MatchString(text)
+	if !hasChat && !hasGitHubMD && !hasGitHubBare {
 		return myui.Text(text).Selectable()
 	}
 	type inlineRefMatch struct {
 		start, end int
-		kind       uint8 // 0 = chatLink, 1 = githubRefLink
+		kind       uint8 // 0 = chatLink, 1 = githubMarkdownLink, 2 = bare GitHub URL
 		sub        []int
 	}
 	skipRanges := codeSpanRanges(text)
 	var matches []inlineRefMatch
+	var mdRanges [][2]int
 	if hasChat {
 		for _, m := range chatLink.FindAllStringSubmatchIndex(text, -1) {
 			if !offsetInRanges(m[0], skipRanges) {
 				matches = append(matches, inlineRefMatch{start: m[0], end: m[1], kind: 0, sub: m})
+				mdRanges = append(mdRanges, [2]int{m[0], m[1]})
 			}
 		}
 	}
-	if hasGitHub {
-		for _, m := range githubRefLink.FindAllStringSubmatchIndex(text, -1) {
+	if hasGitHubMD {
+		for _, m := range githubMarkdownLink.FindAllStringSubmatchIndex(text, -1) {
 			if !offsetInRanges(m[0], skipRanges) {
 				matches = append(matches, inlineRefMatch{start: m[0], end: m[1], kind: 1, sub: m})
+				mdRanges = append(mdRanges, [2]int{m[0], m[1]})
 			}
+		}
+	}
+	if hasGitHubBare {
+		mdRanges = mergeByteRanges(append(mdRanges, markdownLinkRanges(text, skipRanges)...))
+		for _, m := range githubBareItemURL.FindAllStringIndex(text, -1) {
+			if offsetInRanges(m[0], skipRanges) || offsetInRanges(m[0], mdRanges) {
+				continue
+			}
+			if m[0] > 0 {
+				if prevRune, _ := utf8.DecodeLastRuneInString(text[:m[0]]); isBareURLLeftDisallowedRune(prevRune) {
+					continue
+				}
+			}
+			raw := trimTrailingURLPunctuation(text[m[0]:m[1]])
+			if raw == "" {
+				continue
+			}
+			if _, ok := parseGitHubItemURL(raw); !ok {
+				continue
+			}
+			end := m[0] + len(raw)
+			matches = append(matches, inlineRefMatch{start: m[0], end: end, kind: 2, sub: []int{m[0], end}})
 		}
 	}
 	if len(matches) == 0 {
@@ -201,18 +227,24 @@ func (a *App) userText(text string) myui.Element {
 				myui.Text(text[pos:m[0]])
 			}
 			if item.kind == 1 {
-				canonical, err := protocol.GitHubURL(text[m[4]:m[5]])
-				if err != nil {
+				rawURL := text[m[4]:m[5]]
+				if _, ok := parseGitHubItemURL(rawURL); !ok {
 					myui.Text(text[m[0]:m[1]])
 					pos = m[1]
 					continue
 				}
-				display := text[m[2]:m[3]]
+				display := unescapeChat.Replace(text[m[2]:m[3]])
 				rawTip := ""
 				if m[6] >= 0 {
 					rawTip = unescapeGitHubLinkTitle.Replace(text[m[6]:m[7]])
 				}
-				a.renderGitHubRefLink(display, canonical, rawTip)
+				a.renderGitHubRefLink(display, rawURL, rawTip)
+				pos = m[1]
+				continue
+			}
+			if item.kind == 2 {
+				rawURL := text[m[0]:m[1]]
+				a.renderGitHubRefLink("", rawURL, "")
 				pos = m[1]
 				continue
 			}
@@ -235,14 +267,14 @@ func (a *App) userText(text string) myui.Element {
 				}
 			}).Children(func() {
 				glyph(icChat, chatIconSize, colTextSecondary)
-				myui.Text(chatLabel(title)).Style(s.FontSize(14), s.MinWidth(0), s.MaxLines(1))
+				myui.Text(chatLabel(title)).Style(s.AlignSelf(s.Baseline), s.FontSize(14), s.MinWidth(0), s.MaxLines(1))
 			})
 			pos = m[1]
 		}
 		if pos < len(text) {
 			myui.Text(text[pos:])
 		}
-	}).Selectable()
+	}).Style(s.LineHeight(1.65)).Selectable()
 }
 
 func (a *App) insertChat(area *myui.TextAreaElement, key client.SessionKey, start, end int) {

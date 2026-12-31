@@ -213,7 +213,7 @@ func settingsSectionMatches(cp copySet, lang Lang, q string, sec int) bool {
 	case settingsSecHosts:
 		return matches(cp.Devices, cp.AddRemoteHost, "devices", "hosts", "remote", "wss")
 	case settingsSecProviders:
-		return matches(cp.Agents, "claude", "codex", "providers", "runtime")
+		return matches(cp.Agents, "claude", "codex", "providers", "runtime", titleModelHeading[LangZH], titleModelHeading[LangEN], "标题", "title model", "title generation")
 	case settingsSecWorkspaces:
 		return matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
 	case settingsSecWorktrees:
@@ -2023,6 +2023,9 @@ func (a *App) settingsProvidersSection() {
 						}
 					})
 				})
+
+				// Title generation model — independent grouped card right below Installed Agents.
+				a.settingsTitleModelCard(installedList, key.lang)
 			}
 
 			// More Agents — clean single grouped card for uninstalled Agents with one-line descriptions.
@@ -2108,6 +2111,458 @@ func (a *App) settingsProvidersSection() {
 					})
 				})
 			}
+		})
+	})
+}
+
+// settingsTitleModelCard renders a single-row "Title generation model" setting
+// inside Settings -> Agents, using Shoal's Kettu-style model picker (left Agent
+// icon rail + search bar + compact model list + Auto bar; mobile bottom Sheet
+// with horizontal Agent tabs).
+func (a *App) settingsTitleModelCard(installedList []providerSpec, lang Lang) {
+	pickerOpen := myui.NewSignal(false)
+	pickerTab := myui.NewSignal("")
+	searchQuery := myui.NewSignal("")
+	debouncedQuery := debouncedString(searchQuery, searchDebounceDelay)
+
+	resolveTab := func(tab string, prefs client.AgentPrefs) string {
+		if tab == "favorites" {
+			return "favorites"
+		}
+		for _, spec := range installedList {
+			if string(spec.provider) == tab {
+				return tab
+			}
+		}
+		if selProv, selModel := prefs.TitleModelChoice(); selProv != "" && selModel != "" {
+			for _, spec := range installedList {
+				if spec.provider == selProv {
+					return string(selProv)
+				}
+			}
+		}
+		if len(installedList) > 0 {
+			return string(installedList[0].provider)
+		}
+		return "favorites"
+	}
+
+	type titleModelSelectionView struct {
+		prov        client.Provider
+		model       string
+		label       string
+		unavailable bool
+	}
+
+	selectionInfo := func() titleModelSelectionView {
+		h := a.settingsTargetHost()
+		prefs := a.agentPrefs.Get()
+		selProv, selModel := prefs.TitleModelChoice()
+		if selProv == "" || selModel == "" {
+			return titleModelSelectionView{label: titleModelAuto[lang]}
+		}
+		cap := h.Capability(selProv)
+		models := prefs.ModelsFor(cap)
+		found := false
+		displayLabel := selModel
+		for _, m := range models {
+			if m.ID == selModel {
+				found = true
+				if name := strings.TrimSpace(m.DisplayName); name != "" {
+					displayLabel = name
+				}
+				break
+			}
+		}
+		unavailable := !cap.Available || cap.AuthState.Normalized().NeedsAuth() || (len(cap.ModelCatalog) > 0 && !found)
+		return titleModelSelectionView{
+			prov:        selProv,
+			model:       selModel,
+			label:       displayLabel,
+			unavailable: unavailable,
+		}
+	}
+
+	myui.Column().Style(s.Gap(8)).Children(func() {
+		myui.Text(titleModelGroup[lang]).Style(
+			s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2),
+		)
+		myui.Column().Style(groupCard()).Children(func() {
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+				s.MinHeight(62), s.Padding(12, 16), s.Gap(12),
+			).Children(func() {
+				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+					myui.Text(titleModelHeading[lang]).Style(
+						s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1),
+					)
+					myui.Text(func() string {
+						if selectionInfo().unavailable {
+							return titleModelUnavailableSub[lang]
+						}
+						return titleModelDesc[lang]
+					}).Style(
+						s.FontSize(12), s.MaxLines(2), s.MinWidth(0),
+						s.Dynamic(func() s.Attr {
+							if selectionInfo().unavailable {
+								return s.TextColor(s.Palette.Warning)
+							}
+							return s.TextColor(colTextSecondary)
+						}),
+					)
+				})
+
+				trigger := menuTriggerRow().Style(
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+					s.MinWidth(116), s.MaxWidth(240), s.Height(32), s.Padding(0, 10, 0, 10),
+					s.Radius(rheaRadiusControl), s.Gap(6), s.NoShrink(true),
+					s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+				).Focusable().Role(myui.RoleButton).Label(titleModelSelectLabel[lang]).OnClick(func() {
+					nextOpen := !pickerOpen.Peek()
+					if nextOpen {
+						searchQuery.Set("")
+						prefs := a.agentPrefs.Peek()
+						pickerTab.Set(resolveTab("", prefs))
+					}
+					pickerOpen.Set(nextOpen)
+				})
+				trigger.Children(func() {
+					myui.DynamicOn(selectionInfo, func(info titleModelSelectionView) {
+						if info.prov != "" && info.model != "" {
+							agentMark(info.prov, 14)
+						} else {
+							glyph(icSparkles, 13, colTextSecondary)
+						}
+						col := s.Palette.Text
+						if info.unavailable {
+							col = s.Palette.Warning
+						}
+						myui.Text(info.label).Style(
+							s.FontSize(13), s.TextColor(col), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+						)
+					})
+					glyph(icChevDown, 13, colTextSecondary)
+				})
+
+				adaptivePicker(trigger, pickerOpen, titleModelHeading[lang], sheetModels, lang, func(panel myui.Element) {
+					isCompact := compactPicker()
+					panel.Style(s.Dynamic(func() s.Attr {
+						if isCompact() {
+							return s.Of(s.Width(s.Fill), s.Padding(0, 0, 12, 0), s.Gap(0))
+						}
+						return s.Of(pickerSurface(), s.Width(356), s.Padding(0))
+					})).Children(func() {
+						myui.DynamicOn(isCompact, func(compact bool) {
+							renderAutoRow := func() {
+								myui.Dynamic(func() {
+									curLang := a.lang.Get()
+									selProv, selModel := a.agentPrefs.Get().TitleModelChoice()
+									isAuto := selProv == "" || selModel == ""
+									padY, padX := float32(9), float32(12)
+									minH := float32(38)
+									sub := titleModelAutoSub[curLang]
+									if compact {
+										padY, padX = 11, 16
+										minH = 48
+										sub = titleModelAutoSubLong[curLang]
+									}
+									myui.Row().Style(
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+										s.Width(s.Fill), s.MinHeight(minH), s.Padding(padY, padX), s.Gap(8),
+										selectableRow(isAuto), s.Pressed(s.Background(colBarPressed)),
+										s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+										s.Cursor(s.CursorPointer), s.NoShrink(true),
+									).Focusable().Role(myui.RoleButton).Label(titleModelAuto[curLang]).OnClick(func() {
+										a.setTitleModel("", "")
+										pickerOpen.Set(false)
+									}).Children(func() {
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+											glyph(icSparkles, 14, colTextSecondary)
+											myui.Text(titleModelAuto[curLang]).Style(
+												s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true),
+											)
+											myui.Text(sub).Style(
+												s.FontSize(11.5), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+											)
+										})
+										if isAuto {
+											glyph(icCheck, 14, colBarInk)
+										}
+									})
+								})
+							}
+
+							renderModelPane := func() {
+								embeddedSearch(searchQuery, func() string {
+									cp := a.str()
+									prefs := a.agentPrefs.Get()
+									tab := resolveTab(pickerTab.Get(), prefs)
+									if tab == "favorites" {
+										return cp.SearchFavModels
+									}
+									return fmt.Sprintf(cp.SearchModelsFmt, providerDisplayName(client.Provider(tab)))
+								}, a.lang.Peek(), false)
+
+								listStyle := s.MaxHeight(252)
+								if compact {
+									listStyle = s.Of(s.Grow(1), s.MinHeight(120), s.MaxHeight(340))
+								}
+								myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), listStyle).Children(func() {
+									myui.Dynamic(func() {
+										curLang := a.lang.Get()
+										cp := stringsFor(curLang)
+										h := a.settingsTargetHost()
+										prefs := a.agentPrefs.Get()
+										activeTab := resolveTab(pickerTab.Get(), prefs)
+										selProv, selModel := prefs.TitleModelChoice()
+										q := strings.ToLower(strings.TrimSpace(debouncedQuery.Get()))
+
+										type rowEntry struct {
+											prov client.Provider
+											mi   client.ModelInfo
+										}
+										var visible []rowEntry
+										selectedInCatalog := false
+										for _, spec := range installedList {
+											cap := h.Capability(spec.provider)
+											models := prefs.ModelsFor(cap)
+											for _, mi := range models {
+												if selProv == spec.provider && selModel == mi.ID {
+													selectedInCatalog = true
+												}
+												if activeTab == "favorites" {
+													if !prefs.IsModelFavorite(spec.provider, mi.ID) {
+														continue
+													}
+												} else if string(spec.provider) != activeTab {
+													continue
+												}
+												if q != "" {
+													hay := strings.ToLower(mi.DisplayName + " " + mi.ID + " " + mi.Provider + " " + spec.name)
+													if !strings.Contains(hay, q) {
+														continue
+													}
+												}
+												visible = append(visible, rowEntry{prov: spec.provider, mi: mi})
+											}
+										}
+
+										myui.Column().Style(s.Padding(6, 8), s.Gap(2)).Children(func() {
+											if selProv != "" && selModel != "" && !selectedInCatalog &&
+												(activeTab == string(selProv) || activeTab == "favorites") &&
+												(q == "" || strings.Contains(strings.ToLower(selModel), q)) {
+												myui.Row().Style(
+													s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+													s.Height(pickerDimension(32, 48)), s.Padding(0, 10), s.Gap(8),
+													s.Radius(rheaRadiusControl), s.Background(colRowSelected),
+												).Children(func() {
+													myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+														agentMark(selProv, 14.5)
+														myui.Text(selModel).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Warning), s.MaxLines(1), s.MinWidth(0))
+														myui.Text(titleModelUnavailableBadge[curLang]).Style(s.FontSize(11.5), s.TextColor(s.Palette.Warning), s.NoWrap(true), s.NoShrink(true))
+													})
+													glyph(icCheck, 14, s.Palette.Warning)
+												})
+											}
+
+											if len(visible) == 0 {
+												emptyTxt := cp.NoMatchingModels
+												if activeTab == "favorites" && q == "" {
+													emptyTxt = cp.NoFavoriteModels
+												}
+												myui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(18, 8)).Children(func() {
+													myui.Text(emptyTxt).Style(s.FontSize(12.5), s.TextColor(colTextTertiary))
+												})
+												return
+											}
+
+											for _, ent := range visible {
+												ent := ent
+												checked := selProv == ent.prov && selModel == ent.mi.ID
+												title := strings.TrimSpace(ent.mi.DisplayName)
+												if title == "" {
+													title = ent.mi.ID
+												}
+												subProv := formatSubProvider(ent.mi.Provider)
+												compactModelRow(ent.prov, title, subProv, checked, false, func() {
+													a.setTitleModel(ent.prov, ent.mi.ID)
+													pickerOpen.Set(false)
+												}, nil)
+											}
+										})
+									})
+								})
+							}
+
+							if compact {
+								// Mobile bottom Sheet header
+								myui.Dynamic(func() {
+									curLang := a.lang.Get()
+									h := a.settingsTargetHost()
+									myui.Row().Style(
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+										s.Width(s.Fill), s.Padding(0, 16, 10, 16), s.Gap(8),
+										s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+									).Children(func() {
+										myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+											myui.Text(titleModelHeading[curLang]).Style(
+												s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.MaxLines(1),
+											)
+											if hostName := strings.TrimSpace(h.Name); hostName != "" {
+												myui.Text(fmt.Sprintf(titleModelSheetHost[curLang], hostName)).Style(
+													s.FontSize(12.5), s.TextColor(colTextSecondary), s.MaxLines(1),
+												)
+											}
+										})
+										iconBtn(icClose, stringsFor(curLang).CloseHint, func() { pickerOpen.Set(false) }).Style(
+											s.Width(32), s.Height(32), s.Radius(16), s.Background(colSurfaceSubtle),
+										)
+									})
+								})
+								renderAutoRow()
+								// Horizontal Agent tab bar (matching composer mobile model sheet)
+								myui.Dynamic(func() {
+									cp := a.str()
+									h := a.settingsTargetHost()
+									prefs := a.agentPrefs.Get()
+									activeTab := resolveTab(pickerTab.Get(), prefs)
+									tabBtn := func(tabID, label string, active bool, dotCol *s.Color, icon func()) {
+										barCol := s.Transparent
+										if active {
+											barCol = s.Palette.Text
+										}
+										btn := myui.Column().Style(
+											s.Width(48), s.Height(48), s.Align(s.Center), s.Justify(s.SpaceBetween),
+											s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer), s.NoShrink(true),
+										).Focusable().Role(myui.RoleButton).Label(label).OnClick(func() {
+											pickerTab.Set(tabID)
+										})
+										btn.Children(func() {
+											myui.Box().Style(s.Height(2))
+											myui.Box().Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.Position(s.Relative)).Children(func() {
+												icon()
+												if dotCol != nil {
+													myui.Box().Style(
+														s.Position(s.Absolute), s.Top(2), s.Right(2),
+														s.Width(6), s.Height(6), s.Radius(3),
+														s.Background(*dotCol),
+													)
+												}
+											})
+											myui.Box().Style(s.Width(22), s.Height(2), s.Radius(1), s.Background(barCol))
+										})
+									}
+									myui.ScrollView().Scrollbars(false).Style(
+										s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
+										s.Width(s.Fill), s.Height(48), s.NoShrink(true), s.Padding(0, 10),
+										s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+									).Children(func() {
+										tabBtn("favorites", cp.Favorites, activeTab == "favorites", nil, func() {
+											col := colTextTertiary
+											if activeTab == "favorites" {
+												col = s.Palette.Text
+											}
+											glyph(icStar, 15.5, col)
+										})
+										for _, spec := range installedList {
+											spec := spec
+											id := string(spec.provider)
+											cap := h.Capability(spec.provider)
+											dot := s.Palette.Success
+											if cap.AuthState.Normalized().NeedsAuth() {
+												dot = s.Palette.Warning
+											}
+											tabBtn(id, spec.name, activeTab == id, &dot, func() {
+												agentMark(spec.provider, 16)
+											})
+										}
+									})
+								})
+								renderModelPane()
+								myui.Text(func() string { return titleModelSheetFooter[a.lang.Get()] }).Style(
+									s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(6, 16, 4, 16),
+								)
+								return
+							}
+
+							// Desktop/Tablet: Top Auto bar + Kettu-style left Agent icon rail (48 DIP) + right search & models.
+							renderAutoRow()
+							myui.Row().Style(s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+								myui.Column().Style(
+									s.Width(48), s.Padding(8, 0), s.Gap(4), s.Align(s.Center), s.NoShrink(true),
+									s.Background(colCanvasSubtle),
+									s.BorderWidth(0, 1, 0, 0), s.BorderColor(colHairline),
+								).Children(func() {
+									myui.Dynamic(func() {
+										cp := a.str()
+										h := a.settingsTargetHost()
+										prefs := a.agentPrefs.Get()
+										activeTab := resolveTab(pickerTab.Get(), prefs)
+										railBtn := func(tabID, label string, active bool, dotCol *s.Color, icon func()) {
+											barCol := s.Transparent
+											bg := s.Transparent
+											if active {
+												barCol = s.Palette.Text
+												bg = colRowSelected
+											}
+											btn := myui.Row().Style(
+												s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+												s.Width(s.Fill), s.Height(36), s.Position(s.Relative),
+												s.Cursor(s.CursorPointer), s.NoShrink(true),
+											).Focusable().Role(myui.RoleButton).Label(label).Tooltip(label).OnClick(func() {
+												pickerTab.Set(tabID)
+											})
+											btn.Children(func() {
+												myui.Box().Style(
+													s.Position(s.Absolute), s.Left(0), s.Top(9), s.Width(2.5), s.Height(18), s.Radius(1.5),
+													s.Background(barCol),
+												)
+												myui.Box().Style(
+													s.Width(32), s.Height(32),
+													s.Radius(rheaRadiusControl), s.Align(s.Center), s.Justify(s.Center),
+													s.Position(s.Relative), s.Background(bg),
+													s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
+												).Children(func() {
+													icon()
+													if dotCol != nil {
+														myui.Box().Style(
+															s.Position(s.Absolute), s.Top(3), s.Right(3),
+															s.Width(6), s.Height(6), s.Radius(3),
+															s.Background(*dotCol),
+														)
+													}
+												})
+											})
+										}
+
+										favCol := colTextTertiary
+										if activeTab == "favorites" {
+											favCol = s.Palette.Text
+										}
+										railBtn("favorites", cp.Favorites, activeTab == "favorites", nil, func() {
+											glyph(icStar, 15.5, favCol)
+										})
+										for _, spec := range installedList {
+											spec := spec
+											id := string(spec.provider)
+											cap := h.Capability(spec.provider)
+											dot := s.Palette.Success
+											if cap.AuthState.Normalized().NeedsAuth() {
+												dot = s.Palette.Warning
+											}
+											railBtn(id, spec.name, activeTab == id, &dot, func() {
+												agentMark(spec.provider, 16)
+											})
+										}
+									})
+								})
+								myui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(renderModelPane)
+							})
+						})
+					})
+				}, myui.Placement{Side: myui.SideBottom, Align: s.End, Offset: 6, EdgeMargin: 8})
+			})
 		})
 	})
 }

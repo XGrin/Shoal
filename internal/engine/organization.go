@@ -95,6 +95,13 @@ func (e *Engine) commitOrganization(old, o protocol.Organization) (protocol.Orga
 			}
 		}
 	}
+	if tm := o.Agents.TitleModel; tm != nil {
+		prov := strings.TrimSpace(tm.Provider)
+		mdl := strings.TrimSpace(tm.Model)
+		if prov == "" || len(prov) > 128 || mdl == "" || len(mdl) > 512 {
+			return old, storage.ErrInvalidInput
+		}
+	}
 	o.Revision = old.Revision + 1
 	o.LastEdit = o.Revision
 	return e.persistOrganization(old, o, nil)

@@ -204,3 +204,40 @@ func TestWebLinkDialogSuppressesApprovalShortcuts(t *testing.T) {
 		t.Fatal("pressing approval shortcut while link confirmation dialog is open should not approve")
 	}
 }
+
+func TestOpenWebLinkPreservesGitHubSubpathQueryAndFragment(t *testing.T) {
+	mc := client.NewMockGitPRClient(client.MockOptions{InstantStreaming: true})
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1320, 840)
+	defer tt.Close()
+	settleFrames(tt)
+
+	_ = selectIdleTopSession(t, a, tt)
+
+	preserveCases := []string{
+		"https://github.com/XGrin/Shoal/pull/218/files#diff-abc",
+		"https://github.com/XGrin/Shoal/issues/215#issuecomment-42",
+		"https://github.com/XGrin/Shoal/pull/188?w=1",
+		"https://www.github.com/XGrin/Shoal/issues/215#issuecomment-42",
+	}
+	for _, raw := range preserveCases {
+		a.openWebLink(raw)
+		settleFrames(tt)
+		if a.inspectorOpen.Peek() {
+			t.Fatalf("openWebLink(%q) unexpectedly intercepted into internal GitHub panel", raw)
+		}
+		if got := a.pendingWebLink.Peek().URL; got != raw {
+			t.Fatalf("openWebLink(%q) pendingWebLink.URL = %q, want %q", raw, got, raw)
+		}
+		a.pendingWebLink.Set(webLinkConfirm{})
+		settleFrames(tt)
+	}
+
+	// Canonical GitHub item URL without subpath/query/fragment still opens inside the internal panel.
+	a.openWebLink("https://github.com/XGrin/Shoal/issues/195")
+	settleFrames(tt)
+	st := a.panelSessionFor(a.activePanelScopePeek())
+	if !a.inspectorOpen.Peek() || st.activeTabID.Peek() != "https://github.com/xgrin/shoal/issues/195" {
+		t.Fatalf("canonical GitHub URL should open internal panel: open=%v tab=%q", a.inspectorOpen.Peek(), st.activeTabID.Peek())
+	}
+}

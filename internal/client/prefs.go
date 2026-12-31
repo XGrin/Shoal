@@ -654,6 +654,20 @@ func (p AgentPrefs) IsModelFavorite(prov Provider, model string) bool {
 	return p.FavoriteModels[ModelPrefKey(prov, model)]
 }
 
+// TitleModelChoice returns the host's configured title-generation (Provider, Model)
+// pair, or ("", "") when set to Auto.
+func (p AgentPrefs) TitleModelChoice() (Provider, string) {
+	if p.TitleModel == nil {
+		return "", ""
+	}
+	prov := Provider(strings.TrimSpace(p.TitleModel.Provider))
+	mdl := strings.TrimSpace(p.TitleModel.Model)
+	if prov == "" || mdl == "" {
+		return "", ""
+	}
+	return prov, mdl
+}
+
 // Clone returns a deep copy safe for immutable signal updates.
 func (p AgentPrefs) Clone() AgentPrefs {
 	out := DefaultAgentPrefs()
@@ -678,6 +692,9 @@ func (p AgentPrefs) Clone() AgentPrefs {
 			copy(cp, list)
 			out.CustomModels[k] = cp
 		}
+	}
+	if prov, mdl := p.TitleModelChoice(); prov != "" && mdl != "" {
+		out.TitleModel = &protocol.TitleModelChoice{Provider: string(prov), Model: mdl}
 	}
 	return out
 }

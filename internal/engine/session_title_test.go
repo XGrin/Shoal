@@ -1208,3 +1208,178 @@ func TestRegenerateSessionTitleErrorsAndBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestRegenerateSessionTitleConfiguredModelPersistenceAndFallback(t *testing.T) {
+	dataDir := t.TempDir()
+	newClaudeAdapter := func(failModel string) *titleRegenTestAdapter {
+		ad := &titleRegenTestAdapter{
+			provider:  protocol.ProviderClaude,
+			available: true,
+			models: protocol.ModelCatalog{
+				{ID: "claude-opus-4-6", DisplayName: "Claude Opus 4.6", IsDefault: true},
+				{ID: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5"},
+				{ID: "claude-haiku-4-5", DisplayName: "Claude Haiku 4.5"},
+			},
+		}
+		ad.onStart = func(_ context.Context, opts harness.StartOptions) (harness.Session, error) {
+			if failModel != "" && opts.Model == failModel {
+				return &titleRegenTestSession{
+					adapter: ad,
+					events:  make(chan harness.Event, 4),
+					failErr: "model temporarily unavailable",
+				}, nil
+			}
+			return &titleRegenTestSession{
+				adapter: ad,
+				events:  make(chan harness.Event, 4),
+				reply:   "Title from " + opts.Model,
+			}, nil
+		}
+		return ad
+	}
+	newCodexAdapter := func(failModel string) *titleRegenTestAdapter {
+		ad := &titleRegenTestAdapter{
+			provider:  protocol.ProviderCodex,
+			available: true,
+			models: protocol.ModelCatalog{
+				{ID: "gpt-5.4", DisplayName: "gpt-5.4", IsDefault: true},
+				{ID: "gpt-5.4-mini", DisplayName: "gpt-5.4-mini"},
+			},
+		}
+		ad.onStart = func(_ context.Context, opts harness.StartOptions) (harness.Session, error) {
+			if failModel != "" && opts.Model == failModel {
+				return &titleRegenTestSession{
+					adapter: ad,
+					events:  make(chan harness.Event, 4),
+					failErr: "codex model unavailable",
+				}, nil
+			}
+			return &titleRegenTestSession{
+				adapter: ad,
+				events:  make(chan harness.Event, 4),
+				reply:   "Title from " + opts.Model,
+			}, nil
+		}
+		return ad
+	}
+
+	claude1 := newClaudeAdapter("")
+	codex1 := newCodexAdapter("")
+	eng1, err := Open(Config{DataDir: dataDir, Adapters: []harness.Adapter{claude1, codex1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := eng1.AddWorkspace(protocol.WorkspaceAddParams{Name: "demo", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := eng1.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID: ws.ID,
+		Provider:    protocol.ProviderClaude,
+		Model:       "claude-opus-4-6",
+		Title:       "initial",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedConversationTurn(t, eng1, sess.ID, "Refactor title generation model settings", "Done.")
+
+	// Reject invalid empty model ID in TitleModel.
+	org, err := eng1.Organization()
+	if err != nil {
+		t.Fatal(err)
+	}
+	org.Agents.TitleModel = &protocol.TitleModelChoice{Provider: string(protocol.ProviderClaude), Model: "   "}
+	if _, err := eng1.SetOrganization(org); !errors.Is(err, storage.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for empty title model, got %v", err)
+	}
+
+	// 1. Configure a cross-Agent lightweight model (Codex gpt-5.4-mini) for a Claude session:
+	// used instead of auto haiku, while session's regular provider/model remain untouched.
+	org, _ = eng1.Organization()
+	org.Agents.TitleModel = &protocol.TitleModelChoice{Provider: string(protocol.ProviderCodex), Model: "gpt-5.4-mini"}
+	if _, err := eng1.SetOrganization(org); err != nil {
+		t.Fatalf("SetOrganization: %v", err)
+	}
+	res, err := eng1.RegenerateSessionTitle(t.Context(), sess.ID)
+	if err != nil {
+		t.Fatalf("RegenerateSessionTitle (configured): %v", err)
+	}
+	if !res.Updated || res.UsedFallback || res.Model != "gpt-5.4-mini" || res.Title != "Title from gpt-5.4-mini" {
+		t.Fatalf("unexpected configured result: %+v", res)
+	}
+	if gotSess, err := eng1.store.GetSession(sess.ID); err != nil || gotSess.Provider != protocol.ProviderClaude || gotSess.Model != "claude-opus-4-6" {
+		t.Fatalf("session regular provider/model must remain claude/claude-opus-4-6, got %q/%q err=%v", gotSess.Provider, gotSess.Model, err)
+	}
+	eng1.Close()
+
+	// 2. Reopen Engine on same DataDir -> configured title model persists.
+	claude2 := newClaudeAdapter("")
+	codex2 := newCodexAdapter("")
+	eng2, err := Open(Config{DataDir: dataDir, Adapters: []harness.Adapter{claude2, codex2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng2.Close()
+
+	persistedOrg, err := eng2.Organization()
+	if err != nil || persistedOrg.Agents.TitleModel == nil || persistedOrg.Agents.TitleModel.Provider != string(protocol.ProviderCodex) || persistedOrg.Agents.TitleModel.Model != "gpt-5.4-mini" {
+		t.Fatalf("expected persisted title model after reopen, got %+v err=%v", persistedOrg.Agents.TitleModel, err)
+	}
+	resReopen, err := eng2.RegenerateSessionTitle(t.Context(), sess.ID)
+	if err != nil || !resReopen.Updated || resReopen.UsedFallback || resReopen.Model != "gpt-5.4-mini" {
+		t.Fatalf("unexpected result after reopen: res=%+v err=%v", resReopen, err)
+	}
+
+	// 3. Configured model not in host catalog -> skips unavailable model and falls back to session model.
+	org, _ = eng2.Organization()
+	org.Agents.TitleModel = &protocol.TitleModelChoice{Provider: string(protocol.ProviderClaude), Model: "claude-legacy-removed"}
+	if _, err := eng2.SetOrganization(org); err != nil {
+		t.Fatalf("SetOrganization (unavailable): %v", err)
+	}
+	startsBefore := len(claude2.snapshotStarts())
+	resUnavail, err := eng2.RegenerateSessionTitle(t.Context(), sess.ID)
+	if err != nil {
+		t.Fatalf("RegenerateSessionTitle (unavailable): %v", err)
+	}
+	if !resUnavail.Updated || !resUnavail.UsedFallback || resUnavail.Model != "claude-opus-4-6" {
+		t.Fatalf("expected fallback to session model claude-opus-4-6, got %+v", resUnavail)
+	}
+	if gotStarts := claude2.snapshotStarts()[startsBefore:]; len(gotStarts) != 1 || gotStarts[0].Model != "claude-opus-4-6" {
+		t.Fatalf("expected single fallback start on claude-opus-4-6, got %+v", gotStarts)
+	}
+
+	// 4. Configured cross-agent model fails at runtime -> falls back to session's own agent & model.
+	codexFail := newCodexAdapter("gpt-5.4-mini")
+	eng2.adapters[protocol.ProviderCodex] = codexFail
+	org, _ = eng2.Organization()
+	org.Agents.TitleModel = &protocol.TitleModelChoice{Provider: string(protocol.ProviderCodex), Model: "gpt-5.4-mini"}
+	if _, err := eng2.SetOrganization(org); err != nil {
+		t.Fatalf("SetOrganization (runtime fail): %v", err)
+	}
+	claudeBefore := len(claude2.snapshotStarts())
+	resRuntimeFB, err := eng2.RegenerateSessionTitle(t.Context(), sess.ID)
+	if err != nil {
+		t.Fatalf("RegenerateSessionTitle (runtime fail): %v", err)
+	}
+	if !resRuntimeFB.Updated || !resRuntimeFB.UsedFallback || resRuntimeFB.Model != "claude-opus-4-6" {
+		t.Fatalf("expected runtime fallback to claude-opus-4-6, got %+v", resRuntimeFB)
+	}
+	if len(codexFail.snapshotStarts()) != 1 || len(claude2.snapshotStarts()[claudeBefore:]) != 1 {
+		t.Fatalf("expected attempt on codex then fallback on claude, got codex=%d claude=%d", len(codexFail.snapshotStarts()), len(claude2.snapshotStarts()[claudeBefore:]))
+	}
+
+	// 5. Switch back to Auto (nil) -> resumes lightweight model selection on session's agent (claude-haiku-4-5).
+	org, _ = eng2.Organization()
+	org.Agents.TitleModel = nil
+	if _, err := eng2.SetOrganization(org); err != nil {
+		t.Fatalf("SetOrganization (auto): %v", err)
+	}
+	resAuto, err := eng2.RegenerateSessionTitle(t.Context(), sess.ID)
+	if err != nil {
+		t.Fatalf("RegenerateSessionTitle (auto): %v", err)
+	}
+	if !resAuto.Updated || resAuto.UsedFallback || resAuto.Model != "claude-haiku-4-5" {
+		t.Fatalf("expected auto lightweight model claude-haiku-4-5, got %+v", resAuto)
+	}
+}

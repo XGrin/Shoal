@@ -128,6 +128,7 @@ type composerState struct {
 	savedChats            map[client.SessionKey][]chatMention
 	githubRefs            *myui.Signal[[]githubMention]
 	githubRefsDraft       string
+	ghLastRepo            string
 	suppressGitHubSync    bool
 	savedGitHubRefs       map[client.SessionKey][]githubMention
 	quotes                *myui.Signal[[]quoteItem]

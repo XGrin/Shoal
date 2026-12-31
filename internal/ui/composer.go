@@ -250,8 +250,14 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 								a.compose.syncGitHubRefsForDraft(a.draft.Peek(), caret)
 							})
 							// Every paste (keyboard, menu, a held finger's edit menu) offers Paste for
-							// an image too, which the composer attaches.
-							area.OnPaste(func(string) bool { return a.pasteClipboardImage() })
+							// an image too, which the composer attaches. Standalone GitHub Issue/PR URLs
+							// are recognized immediately and shown as typed inline chips.
+							area.OnPaste(func(pasted string) bool {
+								if a.pasteClipboardImage() {
+									return true
+								}
+								return a.pasteGitHubURLs(area, pasted)
+							})
 							area.OnTextKey(func(k myui.TextKey) bool {
 								if complete(k) || referenceKey(k) {
 									return true
@@ -276,7 +282,8 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							})
 							area.Label("Message composer").Style(
 								s.Width(s.Fill), s.MinHeight(func() float32 { return 24 + 32*progress.Get() }), s.MaxHeight(240),
-								s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14))
+								s.Background(s.Transparent), s.BorderWidth(0), s.Padding(2, 0), s.FontSize(14),
+								s.When(func() bool { return len(a.compose.githubRefs.Get()) > 0 }, s.LineHeight(1.7)))
 							a.composerEl = area
 							ctx := myui.Current()
 							myui.Watch(area.Composing, func(composing, prev bool) {
@@ -324,7 +331,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 								if expanded.Peek() {
 									room -= 32
 								}
-								chipExtra := float32(len(referenceRanges(text)) * 2 * chipPad)
+								chipExtra := composerReferencesExtraWidth(text, a.compose.githubRefs.Get())
 								return myui.Current().ShapeText(text, s.FontSize(14), 0).Width+chipExtra > room
 							}, func(v, _ bool) { expanded.Set(v) })
 							addBtn := myui.Row().Style(s.Position(s.Absolute), s.Left(controlInset), s.Bottom(controlInset), s.Width(controlSize), s.Height(controlSize), s.Radius(controlSize/2), s.Align(s.Center), s.Justify(s.Center), s.Background(s.Transparent), s.Hover(s.Background(colBarHover)), s.Pressed(s.Background(colBarPressed)), s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)), s.Cursor(s.CursorPointer), colorMotion()).Focusable().Role(myui.RoleButton).Label(func() string { return [2]string{"添加附件", "Attach files"}[a.lang.Get()] }).Disabled(a.pickFiles == nil).OnClick(a.pickAttachments)

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/XGrin/Shoal/internal/protocol"
 )
 
 func TestPrefsStoreLocalEngineAndInputPrefsCoexist(t *testing.T) {
@@ -56,10 +58,12 @@ func TestAgentPrefsClone(t *testing.T) {
 	ap.DisabledModels[ModelPrefKey(ProviderCodex, "gpt-5.4-mini")] = true
 	ap.FavoriteModels[ModelPrefKey(ProviderPi, "magpie/deepseek-v4.1-flash")] = true
 	ap.CustomModels[string(ProviderCodex)] = []string{"gpt-5.4-codex"}
+	ap.TitleModel = &protocol.TitleModelChoice{Provider: string(ProviderClaude), Model: "claude-haiku-4-5"}
 	ap2 := ap.Clone()
 	clear(ap.DisabledProviders)
 	clear(ap.DisabledModels)
 	clear(ap.FavoriteModels)
+	ap.TitleModel.Model = "mutated"
 	ap.CustomModels[string(ProviderCodex)][0] = "changed"
 	if ap2.IsProviderEnabled(ProviderClaude) || !ap2.IsProviderEnabled(ProviderCodex) {
 		t.Fatalf("provider enabled state mismatch: %+v", ap2)
@@ -72,6 +76,9 @@ func TestAgentPrefsClone(t *testing.T) {
 	}
 	if len(ap2.CustomModels[string(ProviderCodex)]) != 1 || ap2.CustomModels[string(ProviderCodex)][0] != "gpt-5.4-codex" {
 		t.Fatalf("custom models mismatch: %+v", ap2.CustomModels)
+	}
+	if gotProv, gotModel := ap2.TitleModelChoice(); gotProv != ProviderClaude || gotModel != "claude-haiku-4-5" {
+		t.Fatalf("title model choice mismatch: got (%q, %q)", gotProv, gotModel)
 	}
 
 }

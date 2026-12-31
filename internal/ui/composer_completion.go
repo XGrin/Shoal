@@ -817,6 +817,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		if baseTarget != lastGHBaseTarget {
 			lastGHBaseTarget = baseTarget
 			ghLastRepo.Set("")
+			a.compose.ghLastRepo = ""
 		}
 		scopeKey := makeGHWorkspaceScope(r.host, r.params)
 		repoLower := strings.ToLower(r.params.Repo)
@@ -824,6 +825,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		hit := cache.lookup(r.host, scopeKey, r.params.Repo, r.params.Query, a.now())
 		if r.params.Repo == "" && hit.displayRepo != "" {
 			ghLastRepo.Set(hit.displayRepo)
+			a.compose.ghLastRepo = hit.displayRepo
 		}
 		ghDisplay.Set(ghDisplayState{
 			hostID:    r.host,
@@ -900,6 +902,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 					ghLoading.Set(false)
 					if r.params.Repo == "" && resolvedRepo != "" {
 						ghLastRepo.Set(resolvedRepo)
+						a.compose.ghLastRepo = resolvedRepo
 					}
 					cur := ghDisplay.Peek()
 					if st, isStatus := githubCompletionStatusItem(displayItems); isStatus &&
