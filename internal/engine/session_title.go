@@ -37,23 +37,6 @@ func (e *Engine) bumpTitleEditGen(sessionID string) {
 	e.titleEditGen[sessionID]++
 }
 
-func modelAvailableForTitle(caps protocol.Capabilities, org protocol.Organization, prov protocol.Provider, model string) bool {
-	if len(caps.ModelCatalog) == 0 {
-		return true
-	}
-	for _, m := range caps.ModelCatalog {
-		if strings.TrimSpace(m.ID) == model {
-			return true
-		}
-	}
-	for _, custom := range org.Agents.CustomModels[string(prov)] {
-		if strings.TrimSpace(custom) == model {
-			return true
-		}
-	}
-	return false
-}
-
 // RegenerateSessionTitle summarizes the session's conversation history in an
 // isolated, read-only, tool-free single turn and updates the session title
 // without writing to user chat history or overwriting concurrent manual edits.
@@ -79,12 +62,9 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return res, err
 	}
 
-	org, _ := e.Organization()
-	var configuredProv protocol.Provider
-	var configuredModel string
-	if tm := org.Agents.TitleModel; tm != nil {
-		configuredProv = protocol.Provider(strings.TrimSpace(tm.Provider))
-		configuredModel = strings.TrimSpace(tm.Model)
+	titleAd, configuredModel, err := e.configuredLightweightModel()
+	if err != nil {
+		return res, err
 	}
 
 	sessAd, _ := e.adapters[initialSess.Provider]
@@ -102,19 +82,7 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return sessAd, caps, nil
 	}
 
-	var titleAd harness.Adapter
-	titleAdReady := false
-	if configuredProv != "" && configuredModel != "" {
-		if cand, ok := e.adapters[configuredProv]; ok && cand != nil {
-			candCaps := cand.Capabilities()
-			if candCaps.Available && !candCaps.AuthState.Normalized().NeedsAuth() &&
-				modelAvailableForTitle(candCaps, org, configuredProv, configuredModel) {
-				titleAd = cand
-				titleAdReady = true
-			}
-		}
-	}
-	if !titleAdReady {
+	if titleAd == nil {
 		if _, _, err := requireSessionAdapter(); err != nil {
 			return res, err
 		}
@@ -198,14 +166,7 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 	}
 
 	runPreferredWithFallback := func(preferredAd harness.Adapter, preferredModel string) error {
-		// Leave headroom for fallback if the preferred model stalls.
-		tryCtx := draftCtx
-		tryCancel := func() {}
-		if deadline, hasDeadline := draftCtx.Deadline(); hasDeadline {
-			if rem := time.Until(deadline); rem >= 2*time.Second {
-				tryCtx, tryCancel = context.WithTimeout(draftCtx, rem*3/5)
-			}
-		}
+		tryCtx, tryCancel := preferredDraftContext(draftCtx)
 		matched, attemptErr := runAttempt(tryCtx, preferredAd, preferredModel)
 		tryCancel()
 		if matched {
@@ -228,13 +189,13 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return runSessionFallback(true, "")
 	}
 
-	if configuredProv != "" && configuredModel != "" {
-		if !titleAdReady {
+	if configuredModel != "" {
+		if titleAd == nil {
 			// Configured title agent/model is unavailable on this host -> fall back immediately to session model.
 			if err := runSessionFallback(true, ""); err != nil {
 				return res, err
 			}
-		} else if configuredProv == initialSess.Provider && configuredModel == initialSess.Model {
+		} else if titleAd.Provider() == initialSess.Provider && configuredModel == initialSess.Model {
 			if err := runSessionFallback(false, configuredModel); err != nil {
 				return res, err
 			}

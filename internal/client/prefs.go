@@ -654,7 +654,7 @@ func (p AgentPrefs) IsModelFavorite(prov Provider, model string) bool {
 	return p.FavoriteModels[ModelPrefKey(prov, model)]
 }
 
-// TitleModelChoice returns the host's configured title-generation (Provider, Model)
+// TitleModelChoice returns the host's configured lightweight (Provider, Model)
 // pair, or ("", "") when set to Auto.
 func (p AgentPrefs) TitleModelChoice() (Provider, string) {
 	if p.TitleModel == nil {

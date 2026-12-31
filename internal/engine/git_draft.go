@@ -15,6 +15,57 @@ const (
 	commitDraftMaxTTL = 30 * time.Second
 )
 
+// The persisted title_model preference is shared by titles, commits and PRs.
+// An empty model means automatic selection. A nil adapter with a model means
+// the explicit choice is unavailable and only the session model may substitute.
+func (e *Engine) configuredLightweightModel() (harness.Adapter, string, error) {
+	org, err := e.Organization()
+	if err != nil {
+		return nil, "", err
+	}
+	choice := org.Agents.TitleModel
+	if choice == nil {
+		return nil, "", nil
+	}
+	provider := protocol.Provider(strings.TrimSpace(choice.Provider))
+	model := strings.TrimSpace(choice.Model)
+	ad := e.adapters[provider]
+	if ad != nil {
+		caps := ad.Capabilities()
+		if caps.Available && !caps.AuthState.Normalized().NeedsAuth() && lightweightModelAvailable(caps, org, provider, model) {
+			return ad, model, nil
+		}
+	}
+	return nil, model, nil
+}
+
+func lightweightModelAvailable(caps protocol.Capabilities, org protocol.Organization, prov protocol.Provider, model string) bool {
+	if len(caps.ModelCatalog) == 0 {
+		return true
+	}
+	for _, m := range caps.ModelCatalog {
+		if strings.TrimSpace(m.ID) == model {
+			return true
+		}
+	}
+	for _, custom := range org.Agents.CustomModels[string(prov)] {
+		if strings.TrimSpace(custom) == model {
+			return true
+		}
+	}
+	return false
+}
+
+// Reserve part of the overall deadline for the session model.
+func preferredDraftContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem >= 2*time.Second {
+			return context.WithTimeout(ctx, rem*3/5)
+		}
+	}
+	return context.WithCancel(ctx)
+}
+
 // pickLightweightModel selects a fast/lightweight model from the adapter's
 // advertised catalog when available so commit/PR drafting stays snappy.
 func pickLightweightModel(caps protocol.Capabilities, fallback string) string {
@@ -30,10 +81,8 @@ func pickLightweightModel(caps protocol.Capabilities, fallback string) string {
 	return fallback
 }
 
-// runIsolatedDraftTurn runs a one-shot, read-only, tool-free AI session against
-// an available adapter without persisting anything to user chat history.
-// When allowCrossProviderFallback is false, only the session's preferred provider
-// is tried (or, if no preferred provider is set, at most the first available adapter).
+// Automatic selection retains the existing per-action provider policy.
+// An explicit selection only permits fallback to the originating session.
 func (e *Engine) runIsolatedDraftTurn(
 	ctx context.Context,
 	dir string,
@@ -48,6 +97,39 @@ func (e *Engine) runIsolatedDraftTurn(
 	if len(e.adapters) == 0 {
 		return false
 	}
+	configured, model, err := e.configuredLightweightModel()
+	if err != nil {
+		return false
+	}
+	draftCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	attempt := func(ctx context.Context, ad harness.Adapter, model string) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		raw, _, err := runIsolatedDraftAttempt(ctx, ad, dir, model, turnID, prompt)
+		return err == nil && parse(raw)
+	}
+	if model != "" {
+		session := e.adapters[preferred]
+		if configured != nil {
+			if session == nil || (configured.Provider() == preferred && model == preferredModel) {
+				return attempt(draftCtx, configured, model)
+			}
+			tryCtx, stop := preferredDraftContext(draftCtx)
+			ok := attempt(tryCtx, configured, model)
+			stop()
+			if ok {
+				return true
+			}
+		}
+		if session == nil {
+			return false
+		}
+		caps := session.Capabilities()
+		return caps.Available && !caps.AuthState.Normalized().NeedsAuth() && attempt(draftCtx, session, preferredModel)
+	}
+
 	var candidates []harness.Adapter
 	if !allowCrossProviderFallback && preferred != "" {
 		if ad, ok := e.adapters[preferred]; ok && ad != nil {
@@ -73,9 +155,6 @@ func (e *Engine) runIsolatedDraftTurn(
 		}
 	}
 
-	draftCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	for _, ad := range candidates {
 		if draftCtx.Err() != nil {
 			return false
@@ -89,14 +168,7 @@ func (e *Engine) runIsolatedDraftTurn(
 			fallbackModel = preferredModel
 		}
 		useModel := pickLightweightModel(caps, fallbackModel)
-		raw, _, err := runIsolatedDraftAttempt(draftCtx, ad, dir, useModel, turnID, prompt)
-		if err != nil {
-			if !allowCrossProviderFallback {
-				return false
-			}
-			continue
-		}
-		if parse(raw) {
+		if attempt(draftCtx, ad, useModel) {
 			return true
 		}
 		if !allowCrossProviderFallback {

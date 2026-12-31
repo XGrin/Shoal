@@ -1791,3 +1791,60 @@ func TestRepositoryMultiRemoteBranchesSwitchAndFetch(t *testing.T) {
 		t.Fatalf("sorted RemoteBranches = %+v, want exact set %+v", gotSorted, wantSet)
 	}
 }
+
+func TestRepositorySharedLightweightModel(t *testing.T) {
+	dir, _ := initTestRepoWithOrigin(t)
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("change for draft\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	session := &commitDraftTestAdapter{provider: protocol.ProviderClaude, models: protocol.ModelCatalog{{ID: "claude-sonnet"}, {ID: "claude-haiku"}}}
+	chosen := &commitDraftTestAdapter{provider: protocol.ProviderCodex, models: protocol.ModelCatalog{{ID: "codex-mini"}, {ID: "codex-selected"}}}
+	e, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{session, chosen}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	w, err := e.AddWorkspace(protocol.WorkspaceAddParams{Name: "draft", RootPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := e.CreateSession(protocol.SessionCreateParams{WorkspaceID: w.ID, Provider: session.provider, Model: "claude-sonnet", Title: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"git.draft_commit", "pr.draft"} {
+		reply := "feat: update README"
+		if action == "pr.draft" {
+			reply = `{"title":"Update README","body":"Documentation"}`
+		}
+		for _, tc := range []struct{ name, model, chosenReply, wantChosen, wantSession string }{
+			{"selected", "codex-selected", reply, "codex-selected", ""},
+			{"missing", "removed", reply, "", "claude-sonnet"},
+			{"failed", "codex-selected", "", "codex-selected", "claude-sonnet"},
+			{"auto", "", reply, "", "claude-haiku"},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				org, err := e.Organization()
+				if err != nil {
+					t.Fatal(err)
+				}
+				org.Agents.TitleModel = nil
+				if tc.model != "" {
+					org.Agents.TitleModel = &protocol.TitleModelChoice{Provider: string(chosen.provider), Model: tc.model}
+				}
+				if _, err := e.SetOrganization(org); err != nil {
+					t.Fatal(err)
+				}
+				session.reply, chosen.reply = reply, tc.chosenReply
+				session.lastModel, chosen.lastModel = "", ""
+				res, err := e.Repository(t.Context(), protocol.RepositoryRequest{Action: action, WorkspaceID: w.ID, SessionID: sess.ID, Base: "main"})
+				if err != nil || res.DraftSource != "ai" {
+					t.Fatalf("source=%q, err=%v", res.DraftSource, err)
+				}
+				if chosen.lastModel != tc.wantChosen || session.lastModel != tc.wantSession {
+					t.Fatalf("Codex=%q Claude=%q, want %q and %q", chosen.lastModel, session.lastModel, tc.wantChosen, tc.wantSession)
+				}
+			})
+		}
+	}
+}
