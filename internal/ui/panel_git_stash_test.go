@@ -492,10 +492,16 @@ func TestGitPanelAICommitDraftFillCancelFailureAndCreatePRPill(t *testing.T) {
 	if err := tt.Click("提交、推送并创建 PR"); err != nil {
 		t.Fatalf("click 提交、推送并创建 PR: %v", err)
 	}
-	waitForUI(t, tt, 3*time.Second, "PR dialog opened with AI draft", func() bool {
-		return g.commitDialogOpen.Peek() && tt.HasText("AI 已起草")
+	waitForUI(t, tt, 3*time.Second, "PR dialog opened", func() bool {
+		return g.commitDialogOpen.Peek() && tt.HasText("AI 起草 PR")
 	})
-	if err := tt.Click("提交、推送并创建 PR → origin/main"); err != nil {
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	if err := tt.Click("AI 起草 PR"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "draft ready", func() bool { return tt.HasText("AI 已起草") })
+	if err := tt.Click("确认创建 PR"); err != nil {
 		t.Fatalf("click submit PR: %v", err)
 	}
 	waitForUI(t, tt, 3*time.Second, "pr.create sent with session ID and PR opened", func() bool {
@@ -579,7 +585,7 @@ func TestGitPanelStashAndPRVisualScreenshots(t *testing.T) {
 			t.Fatalf("click 提交、推送并创建 PR (%s): %v", tc.name, err)
 		}
 		waitForUI(t, tt, 3*time.Second, "PR dialog visible", func() bool {
-			return g.commitDialogOpen.Peek() && tt.HasText("AI 已起草")
+			return g.commitDialogOpen.Peek() && tt.HasText("AI 起草 PR")
 		})
 		settleFrames(tt)
 		f2, err := os.Create(filepath.Join(outDir, fmt.Sprintf("shoal-git-pr-%s.png", tc.name)))

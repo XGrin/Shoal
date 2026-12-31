@@ -67,6 +67,7 @@ type panelGitState struct {
 	dialogPRDirty         bool
 	dialogRunning         *myui.Signal[bool]
 	dialogStageLabel      *myui.Signal[string]
+	dialogCommittedMsg    string
 	dialogCommitDone      *myui.Signal[bool]
 	dialogPushDone        *myui.Signal[bool]
 	dialogFailure         *myui.Signal[*gitOpFailure]

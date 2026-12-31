@@ -104,7 +104,7 @@ func (p *workspacePanel) renderCommitDraftButton(g *panelGitState, viewCtx conte
 		}
 		return p.tr("AI 生成", "AI Draft")
 	}
-	btn, _ := buttonBase(buttonGhost, btnLabel, compactControl, func() {
+	btn, _ := buttonBase(buttonGhost, btnLabel, pickerDimension(compactControl, 44), func() {
 		p.requestCommitDraft(g, viewCtx)
 	})
 	btn.Style(s.Padding(0, 7), s.Gap(4)).Disabled(func() bool {
