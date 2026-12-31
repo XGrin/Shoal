@@ -215,7 +215,7 @@ func (a *App) runComposerCommand(text string) bool {
 		a.modelPickerTab.Set(a.provider.Peek())
 		a.modelMenuOpen.Set(true)
 	case "/new":
-		if a.activeKey.Peek().SessionID == "" && a.lane == nil {
+		if a.activeKey.Peek().SessionID == "" && (a.lane == nil || a.lane.splitPane != nil) {
 			// The host keeps its unsent draft until cleared; /new clears all of it.
 			a.compose.chats.Set(nil)
 			a.compose.clearGitHubRefs()
@@ -226,7 +226,7 @@ func (a *App) runComposerCommand(text string) bool {
 		if a.lane != nil && a.lane.panel != nil {
 			a.lane.panel.openDraftSideChatTab()
 		} else if a.lane != nil && a.lane.splitPane != nil {
-			a.lane.splitPane.switchSession(client.SessionKey{})
+			a.createSession("", "", false)
 		} else if a.lane != nil {
 			a.lane.shell.createSession("", "", mobile)
 		} else {

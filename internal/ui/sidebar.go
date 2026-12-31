@@ -226,9 +226,9 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 					a.toggleFold(g.key, false)
 				}
 				if g.key.Workspace == "" {
-					a.draftWithoutProject(g.key.Host, false)
+					a.draftWithoutProjectInFocusedPane(g.key.Host, false)
 				} else {
-					a.createSession(g.key.Host, g.key.Workspace, false)
+					a.createSessionInFocusedPane(g.key.Host, g.key.Workspace, false)
 				}
 			}, func() {
 				myui.Row().Style(
@@ -362,7 +362,7 @@ func (a *App) desktopSidebar() {
 		// Compact Rhea sidebar top actions with keyboard shortcut chips.
 
 		myui.Column().Style(s.Padding(6, 6, 14, 6), s.Gap(2), s.NoShrink(true)).Children(func() {
-			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, func() string { return a.effectiveShortcutKeycaps(shortcutNewSession) }, func() { a.createSession("", "", false) })
+			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, func() string { return a.effectiveShortcutKeycaps(shortcutNewSession) }, func() { a.newSessionInFocusedPane(false) })
 			sidebarActionRow(icSearch, func() string { return a.str().Search }, func() string { return a.effectiveShortcutKeycaps(shortcutSearch) }, a.openSearchPalette)
 			sidebarActionRow(icPull, func() string { return sidePullRequests[a.lang.Get()] }, nil, func() {
 				a.openProjectReviews()
@@ -483,6 +483,7 @@ func (a *App) desktopSidebar() {
 		render := func(sKey client.SessionKey, section string, depth int, isLast func() bool) {
 			rowData := a.sidebarSessionSignal(sKey)
 			hover := myui.NewSignal(false)
+			draggingRow := myui.NewSignal(false)
 			editing := myui.NewMemo(func() bool { return canRename && a.sessionRenaming.Get() == sKey })
 			pad := 8 + float32(depth)*21
 			rowProvider := myui.NewMemo(func() client.Provider { return rowData.Get().session.Provider })
@@ -503,7 +504,7 @@ func (a *App) desktopSidebar() {
 					if touch {
 						rightPad = 4
 					}
-					return s.Of(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, rightPad, 0, pad), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Gap(7), selectableRow(selectedKey.Get() == sKey), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer))
+					return s.Of(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, rightPad, 0, pad), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Gap(7), selectableRow(selectedKey.Get() == sKey), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.When(draggingRow.Get, s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow)))
 				}),
 			).Focusable().Role(myui.RoleButton).Label(func() string {
 				d := rowData.Get()
@@ -516,9 +517,15 @@ func (a *App) desktopSidebar() {
 				}
 				return sKey
 			}).OnDragging(func(on bool) {
+				draggingRow.Set(on)
 				d := rowData.Peek()
 				busy := sidebarBusy(d.session, d.subs) || a.sessionBusyPeek(sKey)
 				archiveDrag.Set(on && !busy && section != "archived")
+				if on {
+					a.beginSidebarSplitDrag(sKey)
+				} else {
+					a.endSidebarSplitDrag(sKey)
+				}
 			}).OnHover(hover.Set).OnClick(func() {
 				if a.sessionRenaming.Peek() == sKey {
 					return

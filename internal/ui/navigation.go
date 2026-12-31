@@ -256,6 +256,7 @@ func (a *App) visitSettingsForMode(section int, mobile bool) {
 	if !a.settingsOpen.Peek() {
 		a.dismissWorkbenchTransients()
 	}
+	a.clearSplitDrag()
 	a.mobileSettings.Set(false)
 	a.settingsSection.Set(section)
 	a.settingsOpen.Set(true)
@@ -328,10 +329,36 @@ func (a *App) replaceDraftWithSnapshot(key client.SessionKey, sess client.Sessio
 func (a *App) replaceDraft(key client.SessionKey, after func()) {
 	a.selectGen++
 	gen := a.selectGen
+	var releaseWatch func()
+	if a.lane != nil && a.lane.splitPane != nil {
+		if w, ok := a.client.(panelSessionWatcher); ok {
+			releaseWatch = w.WatchPanelSession(key)
+		}
+	}
 	a.runAsync(func() func() {
-		sess, items, diffs, err := a.client.SessionDetail(key)
+		var (
+			sess  client.Session
+			items []client.Item
+			diffs []client.DiffFile
+			err   error
+		)
+		if a.lane != nil && a.lane.splitPane != nil {
+			if sc, ok := a.client.(sideClient); ok {
+				_, _, err = sc.PanelDetail(key)
+				if err == nil {
+					sess, items, diffs, err = a.conversationSnapshot(key)
+				}
+			} else {
+				sess, items, diffs, err = a.client.SessionDetail(key)
+			}
+		} else {
+			sess, items, diffs, err = a.client.SessionDetail(key)
+		}
 		return func() {
-			if gen != a.selectGen {
+			if releaseWatch != nil {
+				defer releaseWatch()
+			}
+			if gen != a.selectGen || (a.lane != nil && a.lane.closed) {
 				return
 			}
 			if err != nil {

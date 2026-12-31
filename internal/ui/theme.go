@@ -174,9 +174,11 @@ var (
 	// colSpinner is the working indicator's own Shoal blue: the accent tint keeps
 	// tinting GitHub labels, the composer underline and sidebar highlights.
 	// colSpinnerPulse is what its stretched arc fades toward in each appearance.
-	colSpinner      = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
-	colSpinnerPulse = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
-	colUnreadDot    = colSpinner
+	colSpinner         = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
+	colSpinnerPulse    = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
+	colUnreadDot       = colSpinner
+	colSplitDropWash   = s.LightDark(s.RGBA(37, 99, 235, 0.10), s.RGBA(106, 166, 255, 0.14))
+	colSplitDropBorder = colSpinner
 	// Inline find highlights sit behind multicolored glyphs (body Text, blockquote
 	// TextMuted, and fenced code syntax tokens) without recoloring text. Keep them
 	// translucent like browser find-in-page and editor.DefaultTheme so all token

@@ -914,7 +914,9 @@ func (a *App) beginDraft(host client.Host, workspaceID string, pushMobile bool) 
 	if workspaceID == "" {
 		a.paletteOpen.Set(false)
 	} else if !a.sidebarStepping && a.composerEl != nil && a.composerEl.Valid() {
-		a.composerEl.Focus()
+		if a.lane == nil || a.lane.splitPane == nil || (a.shellApp().splitFocusedID != nil && a.shellApp().splitFocusedID.Peek() == a.lane.splitPane.paneID) {
+			a.composerEl.Focus()
+		}
 	}
 }
 

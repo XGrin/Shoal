@@ -81,12 +81,26 @@ func (a *App) View() {
 			a.markVisibleSessionRead()
 		}
 	})
+	myui.Watch(a.paletteOpen.Get, func(open, prev bool) {
+		if prev && !open {
+			if gen := a.pickerTarget.gen; gen != 0 {
+				a.postUI(func() {
+					if a.pickerTarget.gen == gen {
+						a.pickerTarget = projectPickerTarget{}
+					}
+				})
+			}
+		}
+	})
 	winActive, winHidden := c.WindowActive(), c.WindowHidden()
 	winWatchReady := false
 	myui.Watch(func() bool { return winActive.Get() && !winHidden.Get() }, func(on, prev bool) {
 		if !winWatchReady {
 			winWatchReady = true
 			return
+		}
+		if !on {
+			a.clearSplitDrag()
 		}
 		if on && !prev {
 			a.markVisibleSessionRead()
@@ -151,6 +165,9 @@ func (a *App) View() {
 		if !modeWatchReady {
 			modeWatchReady = true
 			return
+		}
+		if mode != layoutDesktop {
+			a.clearSplitDrag()
 		}
 		if mode == layoutMobile {
 			a.closeFindBar(false)
