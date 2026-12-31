@@ -256,7 +256,7 @@ func (a *App) userMessageBody(r *transcriptRow) {
 		myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(bubbleTopPad, 0, 0, 0)).Children(func() {
 			bubble := myui.Column().Style(
 				s.Radius(18), s.Background(colUserBubble),
-				s.BorderWidth(1), s.BorderColor(colHairline),
+				s.BorderWidth(1), s.BorderColor(colUserBubbleBorder),
 				s.MaxWidth(s.Percent(80)), s.MinWidth(0), foldMotion,
 			)
 			bubble.Children(func() {
@@ -268,7 +268,18 @@ func (a *App) userMessageBody(r *transcriptRow) {
 					if len(quotes) > 0 {
 						topPad = 7.5
 					}
-					body := a.userText(bodyText).Style(s.Padding(topPad, 15, 9.5, 15), s.FontSize(a.messageFontSize), s.MinWidth(0))
+					bodyStyle := s.Of(
+						s.Padding(topPad, 15, 9.5, 15),
+						s.FontSize(a.messageFontSize),
+						s.FontWeight(s.Regular),
+						s.LineHeight(transcriptBodyLineHeight),
+						s.TextColor(colTranscriptBody),
+						s.MinWidth(0),
+					)
+					if f := transcriptBodyFont(); f != "" {
+						bodyStyle = s.Of(bodyStyle, s.Font(f))
+					}
+					body := a.userText(bodyText).Style(bodyStyle)
 					a.foldMessage(body, r.expanded, 5, 15, 7)
 					cut := body.Truncated()
 					r.bodyTruncated = cut

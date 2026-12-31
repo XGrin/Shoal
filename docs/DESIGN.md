@@ -65,7 +65,10 @@
 | `colSurfaceRaised` | 抬升表面 | `#ffffff` | `#1d1d20` | 分组卡片、输入框卡片、审批卡、搜索面板、浮层菜单与 Sheet |
 | `colSurfaceSubtle` | 次级柔灰底 | `#f4f4f5` | `#262628` | 代码块、骨架屏、轻量徽章底 |
 | `colTabTrack` / `colTabActive` | 分段轨道 / 活动滑块 | `#f4f4f5` / `#ffffff` | `#141417` / `#2a2a2f` | 设置外观/语言/配对/项目图标/检查器/Diff 分段控件 |
-| `colUserBubble` | 用户消息气泡 | `#f4f4f5` | `#262628` | 用户消息气泡、附件卡片 |
+| `colUserBubble` / `colUserBubbleBorder` | 用户消息气泡 / 边环 | `#eff1f5` / `rgba(15,23,42,0.08)` | `#23262e` / `rgba(255,255,255,0.10)` | 用户消息微冷中性气泡与细边环、附件卡片 |
+| `colTranscriptBody` | 对话正文墨色 | `#17171a` | `#e6e6e9` | 用户气泡与助手 Markdown 常规正文（与 `Palette.Text` 标题/加粗分层） |
+| `colInlineCodeBg` | 行内代码底色 | `#f0f2f6` | `#272a32` | 对话 Markdown 行内代码胶囊底色 |
+| `colTranscriptMeta` | 对话辅助元信息 | `#6b6b73` | `#8a8a93` | 工具摘要折叠头、底部耗时/时间/Token 用量（WCAG AA >= 4.5:1） |
 | `colRowSelected` | 选中行底 | `#e9e9ec` | `#26262a` | 侧栏、列表、菜单与标签选中态 |
 | `colRowHover` / `colBarHover` | 悬停态 | `rgba(10,10,14,0.05)` | `rgba(255,255,255,0.06)` | 列表行、Ghost 按钮与分段未选项悬停 |
 | `colBarPressed` | 按下态 | `rgba(10,10,14,0.09)` | `rgba(255,255,255,0.11)` | 可点击行项与 Ghost 按钮按压反馈 |

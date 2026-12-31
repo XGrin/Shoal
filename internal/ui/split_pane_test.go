@@ -2801,3 +2801,336 @@ func TestSplitPaneSecondaryNewSessionProjectPickerRouting(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitPaneHeaderOmitsIdleAgentBadgeAndKeepsStatusBadges(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	workspaces := mock.Workspaces(hostID)
+	if len(workspaces) == 0 {
+		t.Fatal("expected at least 1 mock workspace")
+	}
+	wsID := workspaces[0].ID
+	sCodex, err := mock.CreateSession(context.Background(), hostID, wsID, client.ProviderCodex, "gpt-5-codex")
+	if err != nil {
+		t.Fatalf("create codex session: %v", err)
+	}
+	sClaude, err := mock.CreateSession(context.Background(), hostID, wsID, client.ProviderClaude, "claude-sonnet-4")
+	if err != nil {
+		t.Fatalf("create claude session: %v", err)
+	}
+
+	a := NewApp(wc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1360, 820)
+	defer tt.Close()
+	settleFrames(tt)
+
+	a.selectSession(sCodex.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "codex session mounted", func() bool {
+		return a.activeKey.Peek() == sCodex.Key()
+	})
+	a.openSessionInSplit(sClaude.Key(), client.SplitRow)
+	waitForUI(t, tt, 2*time.Second, "claude pane mounted", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == sClaude.Key()
+	})
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+
+	sess1 := a.activeSess.Peek()
+	sess1.Title = "排查分屏窗格标题被冗余标签挤压的长标题会话"
+	a.setActiveSession(sess1)
+	sess2 := pane2.app.activeSess.Peek()
+	sess2.Title = "核对窄窗格标题完整空间展示的长标题会话"
+	pane2.app.setActiveSession(sess2)
+	settleFrames(tt)
+
+	// Idle panes must not render provider name pills ("Codex" / "Claude") in the 36px header bar.
+	headerBottom := a.splitCards[a.splitPrimaryID].LayoutBounds().Y + 40
+	for _, label := range []string{providerDisplayName(client.ProviderCodex), providerDisplayName(client.ProviderClaude)} {
+		for _, node := range tt.AccessAll() {
+			if node.Name == label && node.Bounds.W > 0 && node.Bounds.Y < headerBottom {
+				t.Fatalf("unexpected idle agent badge %q inside split pane header at %+v (headerBottom=%.1f)", label, node.Bounds, headerBottom)
+			}
+		}
+	}
+
+	// Narrowing the window keeps both headings inside their headers with reclaimed width.
+	tt.Resize(980, 760)
+	settleFrames(tt)
+	h1Text := fmt.Sprintf("1 · %s", a.activeSess.Peek().Title)
+	h1Rect, ok := tt.Find(h1Text)
+	if !ok {
+		t.Fatalf("expected primary heading %q in narrowed split view", h1Text)
+	}
+	pane1Rect := a.splitCards[a.splitPrimaryID].LayoutBounds()
+	if h1Rect.W < 100 || h1Rect.X+h1Rect.W > pane1Rect.X+pane1Rect.W {
+		t.Fatalf("unexpected narrowed heading geometry: h1=%+v pane1=%+v", h1Rect, pane1Rect)
+	}
+
+	// Active/attention status badges remain visible in the header when session state changes.
+	for _, tc := range []struct {
+		state client.SessionState
+		badge string
+	}{
+		{client.SessionRunning, splitRunningBadge[LangZH]},
+		{client.SessionWaitingApproval, splitApprovalBadge[LangZH]},
+		{client.SessionError, splitErrorBadge[LangZH]},
+	} {
+		sess := pane2.app.activeSess.Peek()
+		sess.State = tc.state
+		pane2.app.setActiveSession(sess)
+		settleFrames(tt)
+		if !tt.HasText(tc.badge) {
+			t.Fatalf("expected header status badge %q for state %v; texts=%v", tc.badge, tc.state, tt.Texts())
+		}
+	}
+
+	// Returning to idle clears the status pill without re-introducing any agent pill.
+	sess := pane2.app.activeSess.Peek()
+	sess.State = client.SessionIdle
+	pane2.app.setActiveSession(sess)
+	settleFrames(tt)
+	for _, badge := range []string{splitRunningBadge[LangZH], splitApprovalBadge[LangZH], splitErrorBadge[LangZH]} {
+		if tt.HasText(badge) {
+			t.Fatalf("expected status badge %q cleared on idle", badge)
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
+
+func TestSplitTreeMoveLeafAndPaneDropZone(t *testing.T) {
+	s1 := client.SessionKey{HostID: "h1", SessionID: "s1"}
+	s2 := client.SessionKey{HostID: "h1", SessionID: "s2"}
+	s3 := client.SessionKey{HostID: "h1", SessionID: "s3"}
+
+	// Drop zone geometry for existing-pane drags: center swaps, edges split directionally.
+	box := myui.Rect{X: 200, Y: 40, W: 800, H: 600}
+	for _, tc := range []struct {
+		name string
+		pt   myui.Point
+		want splitDropZone
+	}{
+		{"center -> swap", box.Center(), splitDropSwap},
+		{"inner top-left -> swap", myui.Point{X: box.X + box.W*0.35, Y: box.Y + box.H*0.35}, splitDropSwap},
+		{"inner bottom-right -> swap", myui.Point{X: box.X + box.W*0.65, Y: box.Y + box.H*0.65}, splitDropSwap},
+		{"right edge -> right", myui.Point{X: box.X + box.W*0.88, Y: box.Y + box.H*0.50}, splitDropRight},
+		{"left edge -> left", myui.Point{X: box.X + box.W*0.10, Y: box.Y + box.H*0.50}, splitDropLeft},
+		{"top edge -> top", myui.Point{X: box.X + box.W*0.50, Y: box.Y + box.H*0.10}, splitDropTop},
+		{"bottom edge -> bottom", myui.Point{X: box.X + box.W*0.50, Y: box.Y + box.H*0.90}, splitDropBottom},
+	} {
+		if got := splitPaneDropZoneForPoint(box, tc.pt); got != tc.want {
+			t.Errorf("%s: splitPaneDropZoneForPoint(%+v) = %v, want %v", tc.name, tc.pt, got, tc.want)
+		}
+	}
+	if got := splitPaneDropZoneForPoint(myui.Rect{}, myui.Point{X: 10, Y: 10}); got != splitDropNone {
+		t.Fatalf("degenerate bounds should return splitDropNone, got %v", got)
+	}
+
+	// Start vertical [pane-1 / pane-2].
+	root := newSingleSplitRoot("pane-1", s1)
+	colRoot, ok := splitSplitLeaf(root, "pane-1", client.SplitCol, false, "pane-2", "split-1", s2)
+	if !ok {
+		t.Fatal("failed to build initial vertical split")
+	}
+
+	// Move pane-2 to the right of pane-1 -> horizontal [pane-1 | pane-2].
+	rowRoot, ok := splitMoveLeaf(colRoot, "pane-2", "pane-1", client.SplitRow, false, "split-2")
+	if !ok || rowRoot.Axis != client.SplitRow || rowRoot.First.ID != "pane-1" || rowRoot.Second.ID != "pane-2" {
+		t.Fatalf("expected [pane-1 | pane-2], got ok=%v root=%+v", ok, rowRoot)
+	}
+	if *rowRoot.First.Session != s1 || *rowRoot.Second.Session != s2 {
+		t.Fatalf("sessions not preserved after col->row move")
+	}
+
+	// Dropping pane-2 on the right edge of pane-1 again is a clean no-op preserving ratio.
+	rowRoot.Ratio = 0.63
+	if same, moved := splitMoveLeaf(rowRoot, "pane-2", "pane-1", client.SplitRow, false, "split-noop"); moved || same.Ratio != 0.63 {
+		t.Fatalf("expected no-op when already direct siblings in target order, got moved=%v ratio=%v", moved, same.Ratio)
+	}
+
+	// Move pane-2 to the left of pane-1 -> horizontal [pane-2 | pane-1].
+	flipped, ok := splitMoveLeaf(rowRoot, "pane-2", "pane-1", client.SplitRow, true, "split-3")
+	if !ok || flipped.Axis != client.SplitRow || flipped.First.ID != "pane-2" || flipped.Second.ID != "pane-1" {
+		t.Fatalf("expected [pane-2 | pane-1], got ok=%v root=%+v", ok, flipped)
+	}
+
+	// Move pane-2 below pane-1 -> back to vertical [pane-1 / pane-2].
+	backCol, ok := splitMoveLeaf(rowRoot, "pane-2", "pane-1", client.SplitCol, false, "split-4")
+	if !ok || backCol.Axis != client.SplitCol || backCol.First.ID != "pane-1" || backCol.Second.ID != "pane-2" {
+		t.Fatalf("expected [pane-1 / pane-2], got ok=%v root=%+v", ok, backCol)
+	}
+
+	// 3-pane nested move: [pane-1 | [pane-2 / pane-3]] -> move pane-3 below pane-1 -> [[pane-1 / pane-3] | pane-2].
+	three, ok := splitSplitLeaf(rowRoot, "pane-2", client.SplitCol, false, "pane-3", "split-5", s3)
+	if !ok {
+		t.Fatal("failed to build 3-pane tree")
+	}
+	three.Ratio = 0.42
+	rearranged, ok := splitMoveLeaf(three, "pane-3", "pane-1", client.SplitCol, false, "split-6")
+	if !ok || rearranged.Axis != client.SplitRow || rearranged.Ratio != 0.42 {
+		t.Fatalf("expected preserved root SplitRow ratio 0.42, got ok=%v root=%+v", ok, rearranged)
+	}
+	if rearranged.First.Axis != client.SplitCol || rearranged.First.First.ID != "pane-1" || rearranged.First.Second.ID != "pane-3" || rearranged.Second.ID != "pane-2" {
+		t.Fatalf("unexpected 3-pane rearranged topology: %+v", rearranged)
+	}
+
+	// Moving an existing leaf still succeeds at the 9-pane cap without changing leaf count.
+	full := newSingleSplitRoot("pane-1", s1)
+	for i := 2; i <= maxSplitPanes; i++ {
+		var splitOK bool
+		full, splitOK = splitSplitLeaf(full, fmt.Sprintf("pane-%d", i-1), client.SplitRow, false, fmt.Sprintf("pane-%d", i), fmt.Sprintf("s-%d", i), s2)
+		if !splitOK {
+			t.Fatalf("failed building full tree at %d", i)
+		}
+	}
+	movedFull, ok := splitMoveLeaf(full, fmt.Sprintf("pane-%d", maxSplitPanes), "pane-1", client.SplitCol, false, "s-move-full")
+	if !ok || splitLeafCount(movedFull) != maxSplitPanes {
+		t.Fatalf("expected move at %d-pane cap to succeed and keep count, got ok=%v count=%d", maxSplitPanes, ok, splitLeafCount(movedFull))
+	}
+
+	// Invalid moves return false.
+	if _, ok := splitMoveLeaf(rowRoot, "pane-1", "pane-1", client.SplitCol, false, "s-self"); ok {
+		t.Fatal("self move must fail")
+	}
+	if _, ok := splitMoveLeaf(rowRoot, "missing", "pane-1", client.SplitCol, false, "s-missing"); ok {
+		t.Fatal("missing source move must fail")
+	}
+}
+
+func TestSplitPaneHeaderDragRearrangesDirectionAndPreservesDrafts(t *testing.T) {
+	mock := client.NewMockClient(client.MockOptions{})
+	wc := newWatchCountingClient(mock)
+	hostID := mock.Hosts()[0].ID
+	sessions := mock.Sessions(hostID, "")
+	if len(sessions) < 2 {
+		t.Fatalf("expected at least 2 mock sessions, got %d", len(sessions))
+	}
+	s1, s2 := sessions[0], sessions[1]
+	store := client.NewPrefsStore(t.TempDir())
+
+	a := NewApp(wc, Options{Lang: LangZH, GetAppPrefs: store.LoadAppPrefs, SetAppPrefs: store.SaveAppPrefs})
+	tt := newUITester(t, a.View, 1400, 860)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Start with two vertically stacked panes: s1 on top, s2 on bottom.
+	a.selectSession(s1.Key(), false)
+	waitForUI(t, tt, 2*time.Second, "s1 mounted", func() bool { return a.activeKey.Peek() == s1.Key() })
+	a.openSessionInSplit(s2.Key(), client.SplitCol)
+	waitForUI(t, tt, 2*time.Second, "pane 2 ready below pane 1", func() bool {
+		rt := a.splitPanes[a.splitFocusedID.Peek()]
+		return splitLeafCount(a.splitRoot.Peek()) == 2 && rt != nil && rt.ready.Peek() && rt.app.activeKey.Peek() == s2.Key()
+	})
+	pane1ID := a.splitPrimaryID
+	pane2ID := a.splitFocusedID.Peek()
+	pane2 := a.splitPanes[pane2ID]
+	settleFrames(tt)
+
+	const (
+		draft1 = "上方窗格未发送草稿"
+		draft2 = "下方窗格未发送草稿"
+	)
+	a.draft.Set(draft1)
+	pane2.app.draft.Set(draft2)
+	settleFrames(tt)
+
+	// 1. Drag bottom pane (pane 2) to the right edge of top pane (pane 1) -> preview Right, drop -> horizontal [pane1 | pane2].
+	pane2Heading := fmt.Sprintf("2 · %s", displaySessionTitle(a.strPeek(), s2.Title))
+	h2Rect, ok := tt.Find(pane2Heading)
+	if !ok {
+		t.Fatalf("missing pane 2 heading %q", pane2Heading)
+	}
+	pane1Rect := a.splitCards[pane1ID].LayoutBounds()
+	rightPt := myui.Point{X: pane1Rect.X + pane1Rect.W*0.88, Y: pane1Rect.Y + pane1Rect.H*0.50}
+
+	tt.Press(h2Rect.Center(), 0)
+	tt.MoveTo(myui.Point{X: h2Rect.Center().X + 12, Y: h2Rect.Center().Y})
+	tt.MoveTo(rightPt)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragPane || st.sourcePaneID != pane2ID || st.targetPaneID != pane1ID || st.zone != splitDropRight {
+		t.Fatalf("expected right-split drag preview on pane 1, got %+v", st)
+	}
+	tt.Release(rightPt)
+	settleFrames(tt)
+
+	root := a.splitRoot.Peek()
+	if root.Axis != client.SplitRow || root.First.ID != pane1ID || root.Second.ID != pane2ID || splitLeafCount(root) != 2 {
+		t.Fatalf("expected horizontal [pane1 | pane2] after dragging bottom pane to right edge, got %+v", root)
+	}
+	if a.activeKey.Peek() != s1.Key() || a.draft.Peek() != draft1 {
+		t.Fatalf("pane 1 session/draft changed after col->row rearrange: key=%v draft=%q", a.activeKey.Peek(), a.draft.Peek())
+	}
+	if pane2.app.activeKey.Peek() != s2.Key() || pane2.app.draft.Peek() != draft2 {
+		t.Fatalf("pane 2 session/draft changed after col->row rearrange: key=%v draft=%q", pane2.app.activeKey.Peek(), pane2.app.draft.Peek())
+	}
+	if saved := store.LoadAppPrefs().SplitLayout; saved == nil || saved.Root.Axis != client.SplitRow {
+		t.Fatalf("expected persisted split layout to record SplitRow, got %+v", saved)
+	}
+
+	// 2. Drag right pane (pane 2) to the bottom edge of left pane (pane 1) -> preview Bottom, drop -> vertical [pane1 / pane2].
+	h2Rect, ok = tt.Find(pane2Heading)
+	if !ok {
+		t.Fatalf("missing pane 2 heading %q after horizontal move", pane2Heading)
+	}
+	pane1Rect = a.splitCards[pane1ID].LayoutBounds()
+	bottomPt := myui.Point{X: pane1Rect.X + pane1Rect.W*0.50, Y: pane1Rect.Y + pane1Rect.H*0.88}
+
+	tt.Press(h2Rect.Center(), 0)
+	tt.MoveTo(myui.Point{X: h2Rect.Center().X - 12, Y: h2Rect.Center().Y})
+	tt.MoveTo(bottomPt)
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragPane || st.sourcePaneID != pane2ID || st.targetPaneID != pane1ID || st.zone != splitDropBottom {
+		t.Fatalf("expected bottom-split drag preview on pane 1, got %+v", st)
+	}
+	tt.Release(bottomPt)
+	settleFrames(tt)
+
+	root = a.splitRoot.Peek()
+	if root.Axis != client.SplitCol || root.First.ID != pane1ID || root.Second.ID != pane2ID || splitLeafCount(root) != 2 {
+		t.Fatalf("expected vertical [pane1 / pane2] after dragging right pane to bottom edge, got %+v", root)
+	}
+	if a.activeKey.Peek() != s1.Key() || a.draft.Peek() != draft1 {
+		t.Fatalf("pane 1 session/draft changed after row->col rearrange: key=%v draft=%q", a.activeKey.Peek(), a.draft.Peek())
+	}
+	if pane2.app.activeKey.Peek() != s2.Key() || pane2.app.draft.Peek() != draft2 {
+		t.Fatalf("pane 2 session/draft changed after row->col rearrange: key=%v draft=%q", pane2.app.activeKey.Peek(), pane2.app.draft.Peek())
+	}
+
+	// 3. Drag bottom pane (pane 2) to the center of top pane (pane 1) -> preview Swap, drop -> swaps within vertical split.
+	h2Rect, ok = tt.Find(pane2Heading)
+	if !ok {
+		t.Fatalf("missing pane 2 heading %q before center swap", pane2Heading)
+	}
+	pane1Rect = a.splitCards[pane1ID].LayoutBounds()
+	tt.Press(h2Rect.Center(), 0)
+	tt.MoveTo(myui.Point{X: h2Rect.Center().X + 12, Y: h2Rect.Center().Y})
+	tt.MoveTo(pane1Rect.Center())
+	settleFrames(tt)
+	if st := a.splitDrag.Peek(); st.kind != splitDragPane || st.sourcePaneID != pane2ID || st.targetPaneID != pane1ID || st.zone != splitDropSwap {
+		t.Fatalf("expected center swap preview on pane 1, got %+v", st)
+	}
+	tt.Release(pane1Rect.Center())
+	settleFrames(tt)
+
+	root = a.splitRoot.Peek()
+	if root.Axis != client.SplitCol || root.First.ID != pane2ID || root.Second.ID != pane1ID {
+		t.Fatalf("expected swapped vertical [pane2 / pane1] after center drop, got %+v", root)
+	}
+	if a.draft.Peek() != draft1 || pane2.app.draft.Peek() != draft2 {
+		t.Fatalf("drafts lost after center swap: d1=%q d2=%q", a.draft.Peek(), pane2.app.draft.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+}
