@@ -687,7 +687,16 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 		args = append(args, "-m", p.Message)
 		_, err = git(args...)
 	case "fetch":
-		_, err = git("fetch", "--prune")
+		remotes, rErr := git("remote")
+		if rErr != nil {
+			err = rErr
+			break
+		}
+		if len(strings.Fields(remotes)) == 0 {
+			_, err = git("fetch", "--prune")
+		} else {
+			_, err = git("fetch", "--all", "--prune")
+		}
 		if err == nil {
 			r.LastFetchedAt = readLastFetchedAt(dir)
 			if r.LastFetchedAt == 0 {
@@ -775,35 +784,38 @@ func (e *Engine) Repository(ctx context.Context, p protocol.RepositoryRequest) (
 				r.Branches = append(r.Branches, name)
 			}
 		}
-		remotes, e := git("for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=2)", "refs/remotes")
+		remotes, e := git("for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=2)%09%(symref)", "refs/remotes")
 		if e != nil {
 			return r, e
 		}
-		for _, name := range strings.Fields(remotes) {
-			if !strings.HasSuffix(name, "/HEAD") {
-				r.RemoteBranches = append(r.RemoteBranches, name)
-			}
-		}
+		r.RemoteBranches = parseRemoteBranches(remotes, configuredGitRemotes(git))
 	case "switch":
 		name := strings.TrimSpace(p.Branch)
+		if p.TrackRef != "" {
+			if derived, dErr := localBranchForRemoteRef(git, p.TrackRef); dErr == nil {
+				_, naiveBranch, _ := strings.Cut(strings.TrimPrefix(p.TrackRef, "refs/remotes/"), "/")
+				if name == "" || (name == naiveBranch && derived != naiveBranch) {
+					name = derived
+				}
+			}
+			if err = switchToTrackingBranch(git, name, p.TrackRef); err == nil {
+				r.Branch = name
+			}
+			break
+		}
 		if name == "" || strings.HasPrefix(name, "-") || name == "@" || name == "HEAD" {
 			return r, panelError("无效分支名")
 		}
 		if _, e := git("check-ref-format", "refs/heads/"+name); e != nil {
 			return r, panelError("无效分支名")
 		}
-		if p.TrackRef != "" {
-			if !strings.HasPrefix(p.TrackRef, "refs/remotes/") {
-				return r, panelError("无效远程分支")
-			}
-			if _, e := git("show-ref", "--verify", "--quiet", p.TrackRef); e != nil {
-				return r, panelError("远程分支不存在")
-			}
-			_, err = git("switch", "--no-overwrite-ignore", "--no-recurse-submodules", "--track", "-c", name, p.TrackRef)
-		} else if p.CreateBranch {
+		if p.CreateBranch {
 			_, err = git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "-c", name)
 		} else {
 			_, err = git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name)
+		}
+		if err == nil {
+			r.Branch = name
 		}
 	case "history":
 		if p.Scope == "github" && len(p.Paths) > 0 {

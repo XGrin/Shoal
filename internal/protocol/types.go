@@ -546,11 +546,12 @@ func validIconToken(s string) bool {
 }
 
 type Worktree struct {
-	Head       string   `json:"head,omitempty"`
-	Repository string   `json:"repository,omitempty"`
-	Branches   []string `json:"branches,omitempty"`
-	Path       string   `json:"path"`
-	Branch     string   `json:"branch,omitempty"`
+	Head           string   `json:"head,omitempty"`
+	Repository     string   `json:"repository,omitempty"`
+	Branches       []string `json:"branches,omitempty"`
+	RemoteBranches []string `json:"remote_branches,omitempty"`
+	Path           string   `json:"path"`
+	Branch         string   `json:"branch,omitempty"`
 }
 
 // ContextUsage is the last reported occupancy, not cumulative billing usage.

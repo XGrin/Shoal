@@ -36,6 +36,16 @@ func (e *Engine) Worktrees(ctx context.Context, workspaceID string) ([]protocol.
 		return nil, fmt.Errorf("%w: cannot read Git branches", ErrSessionLocation)
 	}
 	trees[0].Branches = strings.Fields(string(refs))
+	remoteRefs, err := exec.CommandContext(ctx, "git", "-C", workspace.RootPath,
+		"for-each-ref", "--sort=-committerdate", "--format=%(refname:strip=2)%09%(symref)", "refs/remotes").Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot read Git branches", ErrSessionLocation)
+	}
+	var configuredRemotes []string
+	if out, rErr := exec.CommandContext(ctx, "git", "-C", workspace.RootPath, "remote").Output(); rErr == nil {
+		configuredRemotes = parseGitRemotes(string(out))
+	}
+	trees[0].RemoteBranches = parseRemoteBranches(string(remoteRefs), configuredRemotes)
 	// Repositories without an origin still have usable worktrees.
 	if origin, err := exec.CommandContext(ctx, "git", "-C", workspace.RootPath, "remote", "get-url", "origin").Output(); err == nil {
 		trees[0].Repository = reviewRepository(strings.TrimSpace(string(origin)))
@@ -90,28 +100,188 @@ func (e *Engine) emptyHooksDir() (string, error) {
 	return dir, nil
 }
 
-// Only a named local ref may change the project checkout. Git protects
-// conflicting edits, ignored files and branches in use by other worktrees.
-func (e *Engine) switchLocalBranch(ctx context.Context, root, ref string) error {
-	name, ok := strings.CutPrefix(ref, "refs/heads/")
-	if !ok || name == "" || strings.HasPrefix(name, "-") || name == "HEAD" {
-		return ErrSessionLocation
+func parseGitRemotes(out string) []string {
+	var list []string
+	for _, line := range strings.Split(out, "\n") {
+		if r := strings.TrimSpace(line); r != "" {
+			list = append(list, r)
+		}
 	}
+	return list
+}
+
+func configuredGitRemotes(git func(...string) (string, error)) []string {
+	out, err := git("remote")
+	if err != nil {
+		return nil
+	}
+	return parseGitRemotes(out)
+}
+
+// parseRemoteBranches extracts fetched remote-tracking branch names (e.g.
+// "origin/main", "upstream/feature/demo", "origin/feature/HEAD") from
+// `git for-each-ref --format=%(refname:strip=2)%09%(symref) refs/remotes`,
+// excluding symbolic refs and remote HEAD pointers (e.g. "origin/HEAD")
+// while preserving legitimate nested branches whose last path segment is "HEAD".
+func parseRemoteBranches(out string, configuredRemotes []string) []string {
+	var list []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		name, symref, _ := strings.Cut(line, "\t")
+		name = strings.TrimSpace(name)
+		symref = strings.TrimSpace(symref)
+		if name == "" || symref != "" {
+			continue
+		}
+		if _, _, ok := splitRemoteTrackingRef("refs/remotes/"+name, configuredRemotes); !ok {
+			continue
+		}
+		list = append(list, name)
+	}
+	return list
+}
+
+// splitRemoteTrackingRef splits a "refs/remotes/<remote>/<branch>" reference
+// into its remote name and short branch name. Configured remotes are matched
+// by longest prefix so remote names containing "/" resolve accurately.
+// A ref whose parsed branch name is literally "HEAD" (e.g. "refs/remotes/origin/HEAD")
+// is rejected, while nested branches such as "refs/remotes/origin/feature/HEAD"
+// resolve to branch "feature/HEAD".
+func splitRemoteTrackingRef(ref string, configuredRemotes []string) (remote, branch string, ok bool) {
+	rest, ok := strings.CutPrefix(ref, "refs/remotes/")
+	if !ok || rest == "" {
+		return "", "", false
+	}
+	bestRemote := ""
+	for _, r := range configuredRemotes {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		if strings.HasPrefix(rest, r+"/") && len(r) > len(bestRemote) {
+			bestRemote = r
+		}
+	}
+	if bestRemote != "" {
+		br := strings.TrimPrefix(rest, bestRemote+"/")
+		if br != "" && br != "HEAD" {
+			return bestRemote, br, true
+		}
+		return "", "", false
+	}
+	remote, branch, ok = strings.Cut(rest, "/")
+	if !ok || remote == "" || branch == "" || branch == "HEAD" {
+		return "", "", false
+	}
+	return remote, branch, true
+}
+
+func localBranchForRemoteRef(git func(...string) (string, error), trackRef string) (string, error) {
+	if !strings.HasPrefix(trackRef, "refs/remotes/") {
+		return "", panelError("无效远程分支")
+	}
+	if _, err := git("check-ref-format", trackRef); err != nil {
+		return "", panelError("无效远程分支")
+	}
+	_, branch, ok := splitRemoteTrackingRef(trackRef, configuredGitRemotes(git))
+	if !ok || branch == "" || strings.HasPrefix(branch, "-") || branch == "@" || branch == "HEAD" {
+		return "", panelError("无效远程分支")
+	}
+	if _, err := git("check-ref-format", "refs/heads/"+branch); err != nil {
+		return "", panelError("无效分支名")
+	}
+	return branch, nil
+}
+
+// switchToTrackingBranch checks out local branch name tracking trackRef.
+// If local branch name already exists and tracks trackRef, it is reused safely;
+// if it tracks a different upstream or has no upstream, the operation is
+// rejected without altering the existing branch or upstream configuration.
+func switchToTrackingBranch(git func(...string) (string, error), name, trackRef string) error {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.HasPrefix(name, "-") || name == "@" || name == "HEAD" {
+		return panelError("无效分支名")
+	}
+	if _, err := git("check-ref-format", "refs/heads/"+name); err != nil {
+		return panelError("无效分支名")
+	}
+	if !strings.HasPrefix(trackRef, "refs/remotes/") {
+		return panelError("无效远程分支")
+	}
+	if _, err := git("check-ref-format", trackRef); err != nil {
+		return panelError("无效远程分支")
+	}
+	if _, _, ok := splitRemoteTrackingRef(trackRef, configuredGitRemotes(git)); !ok {
+		return panelError("无效远程分支")
+	}
+	if _, err := git("show-ref", "--verify", "--quiet", trackRef); err != nil {
+		return panelError("远程分支不存在")
+	}
+	if _, err := git("symbolic-ref", "--quiet", trackRef); err == nil {
+		return panelError("无效远程分支")
+	}
+	localRef := "refs/heads/" + name
+	if _, err := git("show-ref", "--verify", "--quiet", localRef); err == nil {
+		upstreamOut, upErr := git("for-each-ref", "--format=%(upstream)", localRef)
+		if upErr != nil {
+			return upErr
+		}
+		existingUpstream := strings.TrimSpace(upstreamOut)
+		if existingUpstream != trackRef {
+			targetShort := strings.TrimPrefix(trackRef, "refs/remotes/")
+			if existingUpstream != "" {
+				existingShort := strings.TrimPrefix(existingUpstream, "refs/remotes/")
+				existingShort = strings.TrimPrefix(existingShort, "refs/heads/")
+				return panelError(fmt.Sprintf("branch %q already tracks %q (conflicts with %q)", name, existingShort, targetShort))
+			}
+			return panelError(fmt.Sprintf("branch %q already exists without tracking %q", name, targetShort))
+		}
+		if head, err := git("symbolic-ref", "--quiet", "HEAD"); err == nil && strings.TrimSpace(head) == localRef {
+			return nil
+		}
+		_, err := git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name)
+		return err
+	}
+	_, err := git("switch", "--no-overwrite-ignore", "--no-recurse-submodules", "--track", "-c", name, trackRef)
+	return err
+}
+
+// Only a named local or remote-tracking ref may change the project checkout.
+// Git protects conflicting edits, ignored files, upstream conflicts, and
+// branches in use by other worktrees.
+func (e *Engine) switchLocalBranch(ctx context.Context, root, ref string) error {
 	hooks, err := e.emptyHooksDir()
 	if err != nil {
 		return err
 	}
-	git := func(args ...string) *exec.Cmd {
-		return exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false"}, args...)...)
+	git := func(args ...string) (string, error) {
+		return panelGit(ctx, root, hooks, "", args...)
 	}
-	if err := git("show-ref", "--verify", "--quiet", ref).Run(); err != nil {
+	if strings.HasPrefix(ref, "refs/remotes/") {
+		name, err := localBranchForRemoteRef(git, ref)
+		if err != nil {
+			return err
+		}
+		return switchToTrackingBranch(git, name, ref)
+	}
+	name, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok || name == "" || strings.HasPrefix(name, "-") || name == "@" || name == "HEAD" {
+		return ErrSessionLocation
+	}
+	if _, err := git("check-ref-format", ref); err != nil {
+		return ErrSessionLocation
+	}
+	if _, err := git("show-ref", "--verify", "--quiet", ref); err != nil {
 		return fmt.Errorf("%w: local branch unavailable", ErrSessionLocation)
 	}
-	if head, err := git("symbolic-ref", "--quiet", "HEAD").Output(); err == nil && strings.TrimSpace(string(head)) == ref {
+	if head, err := git("symbolic-ref", "--quiet", "HEAD"); err == nil && strings.TrimSpace(head) == ref {
 		return nil
 	}
-	if err := git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name).Run(); err != nil {
-		return fmt.Errorf("%w: cannot switch branch; check local changes and other worktrees", ErrSessionLocation)
+	if _, err := git("switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", name); err != nil {
+		return err
 	}
 	return nil
 }
@@ -303,6 +473,9 @@ func (e *Engine) uniqueLocalBranch(ctx context.Context, repoRoot, candidate, fal
 
 func (e *Engine) resolveWorktreeBaseLabel(workspaceID, worktreeBase string) string {
 	if b, ok := strings.CutPrefix(worktreeBase, "refs/heads/"); ok && b != "" {
+		return b
+	}
+	if b, ok := strings.CutPrefix(worktreeBase, "refs/remotes/"); ok && b != "" {
 		return b
 	}
 	if worktreeBase != "" {
