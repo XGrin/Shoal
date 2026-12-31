@@ -279,17 +279,13 @@ func (a *App) suggestions(t composerToken, remote []protocol.Completion, scope i
 			if c.Status != "" || c.Number <= 0 || c.Detail == "" {
 				continue
 			}
-			val := c.Value
-			if val == "" {
-				if t.repo != "" {
-					repo := c.Repo
-					if repo == "" {
-						repo = t.repo
-					}
-					val = fmt.Sprintf("%s#%d", repo, c.Number)
-				} else {
-					val = fmt.Sprintf("#%d", c.Number)
+			val := fmt.Sprintf("#%d", c.Number)
+			if t.repo != "" {
+				repo := c.Repo
+				if repo == "" {
+					repo = t.repo
 				}
+				val = fmt.Sprintf("%s#%d", repo, c.Number)
 			}
 			out = append(out, suggestion{
 				label:    fmt.Sprintf("#%d %s", c.Number, c.Detail),
@@ -555,12 +551,28 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		shell.setAutoLinkGitHub(on)
 	})
 
+	type ghDisplayState struct {
+		hostID    string
+		scope     ghWorkspaceScope
+		repoLower string // empty for implicit repo
+		items     []protocol.Completion
+	}
+	ghDisplayMatches := func(st ghDisplayState, hostID string, scope ghWorkspaceScope, explicitRepo string) bool {
+		if st.hostID == "" || st.hostID != hostID {
+			return false
+		}
+		if explicitRepo != "" {
+			return st.repoLower == strings.ToLower(explicitRepo)
+		}
+		return st.repoLower == "" && st.scope == scope
+	}
+
 	token := myui.NewSignal(composerToken{})
 	scope := myui.NewSignal(0)
 	active := myui.NewSignal(0)
 	files := myui.NewSignalFunc[[]protocol.Completion](nil, nil)
 	commands := myui.NewSignalFunc[[]protocol.Completion](nil, nil)
-	ghItems := myui.NewSignalFunc[[]protocol.Completion](nil, nil)
+	ghDisplay := myui.NewSignalFunc(ghDisplayState{}, nil)
 	ghLoading := myui.NewSignal(false)
 	ghLastRepo := myui.NewSignal("")
 
@@ -598,16 +610,22 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		}
 		return request{host.ID, params}
 	})
+	ghRawItems := func() []protocol.Completion {
+		t := token.Get()
+		r := target.Get()
+		st := ghDisplay.Get()
+		if !ghDisplayMatches(st, r.host, makeGHWorkspaceScope(r.host, r.params), t.repo) {
+			return nil
+		}
+		return st.items
+	}
 	choices := func() []suggestion {
 		t := token.Get()
 		switch t.trigger {
 		case "@":
 			return a.suggestions(t, files.Get(), scope.Get())
 		case "#":
-			if ghLoading.Get() {
-				return nil
-			}
-			return a.suggestions(t, ghItems.Get(), 0)
+			return a.suggestions(t, ghRawItems(), 0)
 		default:
 			return a.suggestions(t, commands.Get(), 0)
 		}
@@ -620,16 +638,28 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 			active.Set(n - 1)
 		}
 	}
+	preserveOrClampActive := func(prevItems, nextItems []protocol.Completion) {
+		curIdx := active.Peek()
+		if curIdx > 0 && curIdx < len(prevItems) {
+			prevKey := ghItemKey(prevItems[curIdx])
+			if prevKey != "" {
+				for i, it := range nextItems {
+					if ghItemKey(it) == prevKey {
+						active.Set(i)
+						return
+					}
+				}
+			}
+		}
+		clampActive()
+	}
 	// A watch owns its timer and response. Never cancel an in-flight write on the shared WebSocket.
-	load := func(r request, dst *myui.Signal[[]protocol.Completion], delay time.Duration, clear, silent bool, onLoaded func([]protocol.Completion), onError func(error)) {
+	load := func(r request, dst *myui.Signal[[]protocol.Completion], delay time.Duration, clear, silent bool, onLoaded func([]protocol.Completion)) {
 		if clear && len(dst.Peek()) > 0 {
 			dst.Set(nil)
 		}
 		c, ok := a.client.(completionClient)
 		if !ok || r.host == "" {
-			if onError != nil {
-				onError(nil)
-			}
 			return
 		}
 		mounted := true
@@ -644,10 +674,6 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 					}
 					if err != nil {
 						if errors.Is(err, client.ErrRequestSuperseded) {
-							return
-						}
-						if onError != nil {
-							onError(err)
 							return
 						}
 						if !silent {
@@ -681,7 +707,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		s := a.activeSess.Get()
 		return catalogKey{target.Get(), s.ActiveTurnID, s.State}
 	}, func(k, prev catalogKey) {
-		load(k.request, commands, 0, k.request != prev.request, true, nil, nil)
+		load(k.request, commands, 0, k.request != prev.request, true, nil)
 	})
 	myui.Watch(token.Get, func(t, prev composerToken) {
 		if t.trigger != prev.trigger || t.start != prev.start {
@@ -738,12 +764,29 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				query:     qLower,
 				truncated: len(items) >= maxFileCompletionResults,
 			}
-		}, nil)
+		})
 	})
 
-	// GitHub "#" completion watch: debounced (250ms), feature-gated, honest degraded states.
+	// GitHub "#" completion watch: cache-first with local filtering, debounced
+	// background refresh / remote fallback, feature-gated, honest degraded states.
 	const ghDebounceDelay = 250 * time.Millisecond
-	var lastGHBaseTarget request
+	var (
+		ghReqGen         uint64
+		lastGHBaseTarget request
+		ghTimerCancel    func()
+	)
+	cancelGHTimer := func() {
+		if ghTimerCancel != nil {
+			ghTimerCancel()
+			ghTimerCancel = nil
+		}
+	}
+	menuAlive := true
+	myui.OnCleanup(func() {
+		menuAlive = false
+		ghReqGen++
+		cancelGHTimer()
+	})
 	myui.Watch(func() request {
 		t := token.Get()
 		if t.trigger != "#" || !area.Focused() || !hostSupportsGitHubComplete() {
@@ -758,10 +801,13 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 		r.params.Repo = t.repo
 		return r
 	}, func(r, _ request) {
+		cancelGHTimer()
+		ghReqGen++
+		myGen := ghReqGen
 		if r.host == "" {
 			ghLoading.Set(false)
-			if len(ghItems.Peek()) > 0 {
-				ghItems.Set(nil)
+			if len(ghDisplay.Peek().items) > 0 {
+				ghDisplay.Set(ghDisplayState{})
 			}
 			return
 		}
@@ -772,33 +818,106 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 			lastGHBaseTarget = baseTarget
 			ghLastRepo.Set("")
 		}
+		scopeKey := makeGHWorkspaceScope(r.host, r.params)
+		repoLower := strings.ToLower(r.params.Repo)
+		cache := a.githubCompletionCache()
+		hit := cache.lookup(r.host, scopeKey, r.params.Repo, r.params.Query, a.now())
+		if r.params.Repo == "" && hit.displayRepo != "" {
+			ghLastRepo.Set(hit.displayRepo)
+		}
+		ghDisplay.Set(ghDisplayState{
+			hostID:    r.host,
+			scope:     scopeKey,
+			repoLower: repoLower,
+			items:     hit.items,
+		})
+		clampActive()
+		if !hit.needsRemote {
+			ghLoading.Set(false)
+			return
+		}
+		c, ok := a.client.(completionClient)
+		if !ok {
+			ghLoading.Set(false)
+			return
+		}
 		ghLoading.Set(true)
-		load(r, ghItems, ghDebounceDelay, false, true, func(items []protocol.Completion) {
-			ghLoading.Set(false)
-			for _, it := range items {
-				if it.Repo != "" {
-					if r.params.Repo == "" {
-						ghLastRepo.Set(it.Repo)
-					}
-					break
-				}
-			}
-		}, func(err error) {
-			ghLoading.Set(false)
-			if err == nil {
+		capturedHostGen := cache.hostGeneration(r.host)
+		ghTimerCancel = ctx.After(ghDebounceDelay, func() {
+			ghTimerCancel = nil
+			if !menuAlive || myGen != ghReqGen || !area.Valid() {
 				return
 			}
-			status := protocol.CompletionStatusError
-			detail := err.Error()
-			if errors.Is(err, context.DeadlineExceeded) {
-				status = protocol.CompletionStatusTimeout
-				detail = ""
-			}
-			ghItems.Set([]protocol.Completion{{
-				Status: status,
-				Repo:   r.params.Repo,
-				Detail: detail,
-			}})
+			go func() {
+				call, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				defer cancel()
+				items, err := c.Complete(call, r.host, r.params)
+				ctx.Post(func() {
+					if cache.hostGeneration(r.host) != capturedHostGen {
+						return
+					}
+					if err != nil {
+						if errors.Is(err, client.ErrRequestSuperseded) {
+							if menuAlive && myGen == ghReqGen && area.Valid() {
+								ghLoading.Set(false)
+							}
+							return
+						}
+						if !menuAlive || myGen != ghReqGen || !area.Valid() {
+							return
+						}
+						ghLoading.Set(false)
+						cur := ghDisplay.Peek()
+						if ghDisplayMatches(cur, r.host, scopeKey, r.params.Repo) && hasValidGHCompletions(cur.items) {
+							return
+						}
+						status := protocol.CompletionStatusError
+						detail := err.Error()
+						if errors.Is(err, context.DeadlineExceeded) {
+							status = protocol.CompletionStatusTimeout
+							detail = ""
+						}
+						ghDisplay.Set(ghDisplayState{
+							hostID:    r.host,
+							scope:     scopeKey,
+							repoLower: repoLower,
+							items: []protocol.Completion{{
+								Status: status,
+								Repo:   r.params.Repo,
+								Detail: detail,
+							}},
+						})
+						clampActive()
+						return
+					}
+
+					// Always update this request's own host/repo/query cache bucket so
+					// background fetches warm future queries without leaking across targets.
+					displayItems, resolvedRepo := cache.record(r.host, scopeKey, r.params.Repo, r.params.Query, items, a.now())
+					if !menuAlive || myGen != ghReqGen || !area.Valid() {
+						return
+					}
+					ghLoading.Set(false)
+					if r.params.Repo == "" && resolvedRepo != "" {
+						ghLastRepo.Set(resolvedRepo)
+					}
+					cur := ghDisplay.Peek()
+					if st, isStatus := githubCompletionStatusItem(displayItems); isStatus &&
+						(st.Status == protocol.CompletionStatusTimeout || st.Status == protocol.CompletionStatusError) &&
+						ghDisplayMatches(cur, r.host, scopeKey, r.params.Repo) &&
+						hasValidGHCompletions(cur.items) {
+						return
+					}
+					prevItems := cur.items
+					ghDisplay.Set(ghDisplayState{
+						hostID:    r.host,
+						scope:     scopeKey,
+						repoLower: repoLower,
+						items:     displayItems,
+					})
+					preserveOrClampActive(prevItems, displayItems)
+				})
+			}()
 		})
 	})
 
@@ -892,14 +1011,16 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				return completionStatusKey{}
 			}
 			if t.trigger == "#" {
-				loading := ghLoading.Get()
+				raw := ghRawItems()
+				count := len(a.suggestions(t, raw, 0))
+				loading := ghLoading.Get() && count == 0
 				status := ""
 				if !loading {
-					if st, ok := githubCompletionStatusItem(ghItems.Get()); ok {
+					if st, ok := githubCompletionStatusItem(raw); ok {
 						status = st.Status
 					}
 				}
-				return completionStatusKey{trigger: t.trigger, loading: loading, status: status, count: len(choices()), lang: a.lang.Get()}
+				return completionStatusKey{trigger: t.trigger, loading: loading, status: status, count: count, lang: a.lang.Get()}
 			}
 			return completionStatusKey{trigger: t.trigger, count: len(choices()), lang: a.lang.Get()}
 		}, func(cur, _ completionStatusKey) {
@@ -961,7 +1082,8 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				}
 
 				if t.trigger == "#" {
-					renderGitHubCompletionPanel(t, ghItems.Get(), choices(), ghLoading.Get(), ghLastRepo.Get(), active.Get(), width, available, lang, mobile, showHint, autoLinkSig, choose)
+					raw := ghRawItems()
+					renderGitHubCompletionPanel(t, raw, a.suggestions(t, raw, 0), ghLoading.Get(), ghLastRepo.Get(), active.Get(), width, available, lang, mobile, showHint, autoLinkSig, choose)
 					return
 				}
 
@@ -1182,7 +1304,7 @@ func renderGitHubCompletionPanel(
 			repoLabel = lastRepo
 		}
 	}
-	hideHeader := !loading && hasStatus && (statusItem.Status == protocol.CompletionStatusGHMissing ||
+	hideHeader := !(loading && len(items) == 0) && hasStatus && (statusItem.Status == protocol.CompletionStatusGHMissing ||
 		statusItem.Status == protocol.CompletionStatusGHUnauthenticated ||
 		statusItem.Status == protocol.CompletionStatusNoRemote ||
 		statusItem.Status == protocol.CompletionStatusInvalidRepo)
@@ -1222,7 +1344,7 @@ func renderGitHubCompletionPanel(
 		})
 	}
 
-	if loading {
+	if loading && len(items) == 0 {
 		myui.Column().KeepFocus().Style(s.Width(s.Fill), s.Gap(4), s.Padding(8, 12)).Children(func() {
 			barWidths := [3]float32{width * 0.56, width * 0.64, width * 0.44}
 			for _, bw := range barWidths {

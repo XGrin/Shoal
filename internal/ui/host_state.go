@@ -372,6 +372,7 @@ func (a *App) stopLocalEngineNow() {
 				if curActive != "" {
 					a.compose.purgeHost(curActive)
 					a.purgeGitHubPreviewsForHost(curActive)
+					a.purgeGitHubCompletionsForHost(curActive)
 					if a.pendingRestore.HostID == curActive {
 						a.pendingRestore = client.SessionKey{}
 					}
@@ -433,6 +434,7 @@ func (a *App) removeRemoteHost(hostID string) {
 	}
 	a.compose.purgeHost(hostID)
 	a.purgeGitHubPreviewsForHost(hostID)
+	a.purgeGitHubCompletionsForHost(hostID)
 	a.deletePictures(client.SessionKey{HostID: hostID})
 	a.githubCache.Forget(client.SessionKey{HostID: hostID}, a.githubCacheError)
 	delete(a.organizations, hostID)
