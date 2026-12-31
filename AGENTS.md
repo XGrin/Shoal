@@ -102,6 +102,7 @@
    - 审批卡的选择与展开状态须跟随审批记录保存，避免外层 `Dynamic` 在请求失败或队列刷新时重建并恢复默认授权。禁用态与队列计数用局部绑定，计数同时订阅行集合与各行决策。
    - 单选项与提交按钮若显示相同文案，MyGo Tester 按标签点击或采样可能命中单选项。给提交按钮独立的操作标签（如「确认允许一次」），测试分别验证选中和提交。
    - 手机布局下 `selectSession(key, false)` 只更新会话数据，路由仍可能停在首页。测会话内控件时用 `selectSessionAndWait(t, tt, app, key, true)` 等待进入会话页。
+   - 窄屏/移动端可滚动弹窗（`ScrollView`）中的中文表单在 Linux 无 CJK 字体下会因 Pango 缺字 hexbox 折行与行高差异而被推至可视底边以下（macOS 下可能侥幸露出）；点击其中靠下按钮前须先瞄准滚动区留白（避开内层 `TextArea`）滚动将其带入视口再点击。
    - `myui.Tester.Touch` 只把手指投递给 `OnTouch` 的元素，不合成指针事件；靠 `OnPointer` 跟随手指的拖动（Draggable 的方式，如图片查看器平移）在 Tester 里用 `Drag`/`PressButton` 验证，真机单指拖动另行验证；捏合用 `Tester.Pinch`。
    - 构造跨平台 `file://` URI 时不可直接拼接 `"file://" + filepath.ToSlash(abs)` 或把无前导 `/` 的路径传给 `url.URL.Path`（Windows 盘符 `C:/...` 会落入 authority `u.Host` 并在 `url.Parse` 后被拒绝），应先确保 `filepath.ToSlash` 路径以 `/` 开头再用 `(&url.URL{Scheme: "file", Path: p}).String()` 生成标准 `file:///...` URI。
    - Windows 上 `git worktree list` 等命令输出 `/` 分隔的展开路径，而原生路径与 `t.TempDir()` 使用 `\` 且可能含 8.3 短路径或大小写差异，不可直接拿原生路径对 Git 输出做 `strings.Contains`；核对 worktree 注册状态应通过 `worktrees`（`--porcelain -z` + `filepath.FromSlash`）并按 `canonicalPathKey`（`filepath.EvalSymlinks` + 大小写无关）比对。

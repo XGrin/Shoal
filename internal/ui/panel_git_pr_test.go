@@ -13,6 +13,7 @@ import (
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	myui "github.com/egoist/mygo/ui"
 )
 
 func TestClassifyGitErrorAllSevenCategories(t *testing.T) {
@@ -521,17 +522,36 @@ func TestCommitPRDialogSameBranchBlockAndNarrowLayout(t *testing.T) {
 		t.Fatalf("expected primary CTA disabled on same branch: ok=%v disabled=%v", ok, info.Disabled)
 	}
 
-	// Switching to a long feature branch lifts the block.
-	if err := tt.Click("+ 新建分支并继续"); err != nil {
-		t.Fatal(err)
+	// Switching to a long feature branch lifts the block. In narrow viewports the
+	// PR section sits below the commit message inside the dialog's ScrollView; on
+	// Linux without CJK fonts, wider hexbox wrapping pushes the warning card's
+	// buttons below the fold, so scroll them into view before clicking.
+	scrollDialogClick := func(label string) {
+		t.Helper()
+		dlg, ok := tt.AccessNamed("提交更改")
+		if !ok {
+			t.Fatalf("commit dialog not found before clicking %q", label)
+		}
+		// Aim inside the dialog body's ScrollView padding so a nested TextArea
+		// cannot intercept the wheel event.
+		scrollPt := myui.Point{X: dlg.Bounds.X + 6, Y: dlg.Bounds.Y + dlg.Bounds.H/2}
+		for range 12 {
+			if err := tt.Click(label); err == nil {
+				return
+			}
+			tt.Scroll(scrollPt, 0, 160)
+			settleFrames(tt)
+		}
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q in narrow dialog: %v", label, err)
+		}
 	}
+	scrollDialogClick("+ 新建分支并继续")
 	settleFrames(tt)
 	longBranch := "worktree/" + strings.Repeat("commit-dialog-", 6) + "mobile-pr"
 	st.git.dialogNewBranchInput.Set(longBranch)
 	settleFrames(tt)
-	if err := tt.Click("创建并切换"); err != nil {
-		t.Fatal(err)
-	}
+	scrollDialogClick("创建并切换")
 	waitForUI(t, tt, 3*time.Second, "same-branch warning cleared after switch", func() bool {
 		return !tt.HasText("源分支与目标分支均为 main，无法直接创建 PR。")
 	})
