@@ -213,7 +213,7 @@ func settingsSectionMatches(cp copySet, lang Lang, q string, sec int) bool {
 	case settingsSecHosts:
 		return matches(cp.Devices, cp.AddRemoteHost, "devices", "hosts", "remote", "wss")
 	case settingsSecProviders:
-		return matches(cp.Agents, "claude", "codex", "providers", "runtime", titleModelHeading[LangZH], titleModelHeading[LangEN], "标题", "title model", "title generation")
+		return matches(cp.Agents, "claude", "codex", "providers", "runtime", titleModelHeading[LangZH], titleModelHeading[LangEN], "标题", "title model", "title generation", "提交信息", "起草", "commit", "PR")
 	case settingsSecWorkspaces:
 		return matches(cp.Workspaces, cp.AddProject, "项目", "文件夹", "重命名", "移除", "workspaces", "projects", "folders", "rename", "remove")
 	case settingsSecWorktrees:
@@ -2024,7 +2024,7 @@ func (a *App) settingsProvidersSection() {
 					})
 				})
 
-				// Title generation model — independent grouped card right below Installed Agents.
+				// Lightweight model — independent grouped card right below Installed Agents.
 				a.settingsTitleModelCard(installedList, key.lang)
 			}
 
@@ -2115,7 +2115,7 @@ func (a *App) settingsProvidersSection() {
 	})
 }
 
-// settingsTitleModelCard renders a single-row "Title generation model" setting
+// settingsTitleModelCard renders a single-row "Lightweight model" setting
 // inside Settings -> Agents, using Shoal's Kettu-style model picker (left Agent
 // icon rail + search bar + compact model list + Auto bar; mobile bottom Sheet
 // with horizontal Agent tabs).
@@ -2480,7 +2480,7 @@ func (a *App) settingsTitleModelCard(installedList []providerSpec, lang Lang) {
 									})
 								})
 								renderModelPane()
-								myui.Text(func() string { return titleModelSheetFooter[a.lang.Get()] }).Style(
+								myui.Text(func() string { return titleModelDesc[a.lang.Get()] }).Style(
 									s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(6, 16, 4, 16),
 								)
 								return

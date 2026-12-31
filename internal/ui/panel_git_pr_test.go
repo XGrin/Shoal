@@ -13,6 +13,7 @@ import (
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	myui "github.com/egoist/mygo/ui"
 )
 
 func TestClassifyGitErrorAllSevenCategories(t *testing.T) {
@@ -257,6 +258,8 @@ func (s *prFlowStub) Repository(_ context.Context, _ string, p protocol.Reposito
 func TestTurnEditsCardCommitPREntryOpensDialogAndAIDrafts(t *testing.T) {
 	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true, IncludeGitPRFixtures: true})
 	stub := newPRFlowStub(mc)
+	longPath := "internal/" + strings.Repeat("workspace/dialog/", 5) + "panel_git_dialog.go"
+	stub.changes[3].Path = longPath
 	a := NewApp(stub, Options{Lang: LangZH})
 	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-pr-flow"}
 	a.selectSession(key, false)
@@ -271,31 +274,122 @@ func TestTurnEditsCardCommitPREntryOpensDialogAndAIDrafts(t *testing.T) {
 	})
 	settleFrames(tt)
 
-	// Clicking the sibling button opens Changes + Commit/PR dialog in PR mode and drafts title/body.
+	// Clicking the sibling button opens Changes + Commit/PR dialog in PR mode with blank PR fields.
 	if err := tt.Click("提交并创建 PR"); err != nil {
 		t.Fatalf("click 提交并创建 PR: %v", err)
 	}
+	waitForUI(t, tt, 3*time.Second, "manual PR draft action", func() bool { return tt.HasText("AI 起草 PR") && tt.HasText("已选 3/7 个文件") })
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	if stub.draftCalls.Load() != 0 {
+		t.Fatal("unexpected automatic draft")
+	}
+	if err := tt.Click(longPath); err != nil {
+		t.Fatal(err)
+	}
+	settleFrames(tt)
+	if !tt.HasText("已选 3/7 个文件") {
+		t.Fatal("path expansion changed selection")
+	}
+	for _, label := range []string{"提交", "选择 internal/ui/panel_git.go", "提交并推送", "创建 PR", "目标分支"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+	}
+	g := a.panelSessionFor("sess|" + key.HostID + "|" + key.SessionID).git
+	if !tt.HasText("仓库默认分支") || !tt.HasText("其他分支") {
+		t.Fatal("missing branch groups")
+	}
+	g.dialogBaseFilter.Set("RELEASE")
+	settleFrames(tt)
+	if tt.HasText("仓库默认分支") {
+		t.Fatal("unmatched default still shown")
+	}
+	if err := tt.Click("release/v1"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if stub.draftCalls.Load() != 0 || g.dialogDrafting.Peek() {
+		t.Fatal("mode, files or branch triggered drafting")
+	}
+	if err := tt.Click("AI 起草 PR"); err != nil {
+		t.Fatal(err)
+	}
 	waitForUI(t, tt, 3*time.Second, "commit dialog opened with selection count and AI draft", func() bool {
-		return tt.HasText("已选 3/7 个文件") && tt.HasText("AI 已起草") && stub.draftCalls.Load() >= 1
+		return tt.HasText("已选 2/7 个文件") && tt.HasText("AI 已起草") && stub.draftCalls.Load() == 1
 	})
 	settleFrames(tt)
 
-	// Primary CTA explicitly names remote and target branch.
-	if !tt.HasText("提交、推送并创建 PR → origin/main") {
-		t.Fatalf("expected explicit remote/branch CTA, texts=%v", tt.Texts())
+	if !tt.HasText("推送到 origin/feat/git-pr-flow") || !tt.HasText("请填写提交信息") {
+		t.Fatal("missing destination or required message hint")
 	}
-
-	// Toggling Draft PR updates primary button to clearly state draft PR target.
-	if err := tt.Click("作为草稿创建 (Draft PR)"); err != nil {
+	if err := tt.Click("创建草稿 PR"); err != nil {
 		t.Fatalf("toggle draft PR: %v", err)
 	}
 	settleFrames(tt)
-	if !tt.HasText("提交、推送并创建草稿 PR → origin/main") {
-		t.Fatalf("expected draft PR target CTA, texts=%v", tt.Texts())
+	if info, ok := tt.AccessNamed("确认创建草稿 PR"); !ok || !info.Disabled {
+		t.Fatal("missing message must block draft PR")
 	}
-
+	g.commitMsg.Set("test: dialog")
+	g.dialogPRTitle.Set("Edited title")
+	settleFrames(tt)
+	if err := tt.Click("确认创建草稿 PR"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "draft PR created", func() bool { return !g.commitDialogOpen.Peek() })
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.changes) != 5 || stub.changes[0].Path != "internal/ui/panel_git.go" {
+		t.Fatal("wrong committed files")
+	}
+	if !slices.ContainsFunc(stub.reqs, func(req protocol.RepositoryRequest) bool {
+		return req.Action == "pr.create" && req.Draft && req.Title == "Edited title" && req.Base == "release/v1" && req.Body == stub.draftBody
+	}) {
+		t.Fatal("wrong draft PR request")
+	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("unexpected untracked signal reads: %v", u)
+	}
+}
+
+func TestCommitPRLocalAndPush(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		push  int32
+	}{{"提交", 0}, {"提交并推送", 1}} {
+		t.Run(tc.label, func(t *testing.T) {
+			stub := newPRFlowStub(client.NewMockClient(client.MockOptions{InstantStreaming: true, IncludeGitPRFixtures: true}))
+			a := NewApp(stub, Options{Lang: LangZH})
+			key := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-pr-flow"}
+			a.selectSession(key, false)
+			tt := newUITester(t, a.View, 1360, 860)
+			defer tt.Close()
+			waitForUI(t, tt, 3*time.Second, "turn edits", func() bool { return tt.HasExactText("提交并创建 PR") })
+			if err := tt.Click("提交并创建 PR"); err != nil {
+				t.Fatal(err)
+			}
+			waitForUI(t, tt, 3*time.Second, "file selection", func() bool { return tt.HasText("已选 3/7 个文件") })
+			tt.Advance(500 * time.Millisecond)
+			settleFrames(tt)
+			if err := tt.Click(tc.label); err != nil {
+				t.Fatal(err)
+			}
+			g := a.panelSessionFor("sess|" + key.HostID + "|" + key.SessionID).git
+			g.commitMsg.Set("test: partial commit")
+			settleFrames(tt)
+			if err := tt.Click("确认" + tc.label); err != nil {
+				t.Fatal(err)
+			}
+			waitForUI(t, tt, 3*time.Second, "dialog closed", func() bool { return !g.commitDialogOpen.Peek() })
+			stub.mu.Lock()
+			defer stub.mu.Unlock()
+			if len(stub.changes) != 4 || stub.commitCalls.Load() != 1 || stub.pushCalls.Load() != tc.push || stub.prCalls.Load() != 0 || stub.draftCalls.Load() != 0 {
+				t.Fatal("unexpected commit scope or steps")
+			}
+		})
 	}
 }
 
@@ -319,6 +413,15 @@ func TestCommitPRFlowResumesFromFailedPushAndFailedPRWithoutDuplicateCommit(t *t
 	if err := tt.Click("提交并创建 PR"); err != nil {
 		t.Fatal(err)
 	}
+	waitForUI(t, tt, 3*time.Second, "manual PR draft action", func() bool { return tt.HasText("AI 起草 PR") && tt.HasText("已选 3/7 个文件") })
+	tt.Advance(500 * time.Millisecond)
+	settleFrames(tt)
+	if stub.draftCalls.Load() != 0 {
+		t.Fatal("unexpected automatic draft")
+	}
+	if err := tt.Click("AI 起草 PR"); err != nil {
+		t.Fatal(err)
+	}
 	waitForUI(t, tt, 3*time.Second, "AI draft populated", func() bool {
 		return tt.HasText("已选 3/7 个文件") && tt.HasText("AI 已起草")
 	})
@@ -329,7 +432,7 @@ func TestCommitPRFlowResumesFromFailedPushAndFailedPRWithoutDuplicateCommit(t *t
 	st.git.commitMsg.Set("feat(git): add commit and PR flow")
 	settleFrames(tt)
 
-	if err := tt.Click("提交、推送并创建 PR → origin/main"); err != nil {
+	if err := tt.Click("确认创建 PR"); err != nil {
 		t.Fatalf("click primary CTA: %v", err)
 	}
 
@@ -381,7 +484,7 @@ func TestCommitPRFlowResumesFromFailedPushAndFailedPRWithoutDuplicateCommit(t *t
 	}
 }
 
-func TestCommitPRDialogSameBranchBlockAndMobileSheet(t *testing.T) {
+func TestCommitPRDialogSameBranchBlockAndNarrowLayout(t *testing.T) {
 	mc := client.NewMockClient(client.MockOptions{InstantStreaming: true, IncludeGitPRFixtures: true})
 	stub := newPRFlowStub(mc)
 	stub.branch = "main"
@@ -391,7 +494,7 @@ func TestCommitPRDialogSameBranchBlockAndMobileSheet(t *testing.T) {
 	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-same-branch"}
 	a.selectSession(key, false)
 
-	// Narrow mobile viewport exercises pickerSheet layout and same-branch guard.
+	// Narrow mobile viewport exercises the fixed footer and same-branch guard.
 	tt := newUITester(t, a.View, 390, 844)
 	defer tt.Close()
 	settleFrames(tt)
@@ -412,29 +515,57 @@ func TestCommitPRDialogSameBranchBlockAndMobileSheet(t *testing.T) {
 
 	// Primary button must be disabled while source == target.
 	st := a.panelSessionFor("sess|" + key.HostID + "|" + key.SessionID)
+	st.git.dialogPRTitle.Set("Mobile PR")
 	st.git.commitMsg.Set("fix: mobile test")
 	settleFrames(tt)
-	if info, ok := tt.AccessNamed("提交并建 PR → origin/main"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("确认创建 PR"); !ok || !info.Disabled {
 		t.Fatalf("expected primary CTA disabled on same branch: ok=%v disabled=%v", ok, info.Disabled)
 	}
 
-	// Inline create branch switches to feat/mobile-pr and lifts the block.
-	if err := tt.Click("+ 新建分支并继续"); err != nil {
-		t.Fatal(err)
+	// Switching to a long feature branch lifts the block. In narrow viewports the
+	// PR section sits below the commit message inside the dialog's ScrollView; on
+	// Linux without CJK fonts, wider hexbox wrapping pushes the warning card's
+	// buttons below the fold, so scroll them into view before clicking.
+	scrollDialogClick := func(label string) {
+		t.Helper()
+		dlg, ok := tt.AccessNamed("提交更改")
+		if !ok {
+			t.Fatalf("commit dialog not found before clicking %q", label)
+		}
+		// Aim inside the dialog body's ScrollView padding so a nested TextArea
+		// cannot intercept the wheel event.
+		scrollPt := myui.Point{X: dlg.Bounds.X + 6, Y: dlg.Bounds.Y + dlg.Bounds.H/2}
+		for range 12 {
+			if err := tt.Click(label); err == nil {
+				return
+			}
+			tt.Scroll(scrollPt, 0, 160)
+			settleFrames(tt)
+		}
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q in narrow dialog: %v", label, err)
+		}
 	}
+	scrollDialogClick("+ 新建分支并继续")
 	settleFrames(tt)
-	st.git.dialogNewBranchInput.Set("feat/mobile-pr")
+	longBranch := "worktree/" + strings.Repeat("commit-dialog-", 6) + "mobile-pr"
+	st.git.dialogNewBranchInput.Set(longBranch)
 	settleFrames(tt)
-	if err := tt.Click("创建并切换"); err != nil {
-		t.Fatal(err)
-	}
+	scrollDialogClick("创建并切换")
 	waitForUI(t, tt, 3*time.Second, "same-branch warning cleared after switch", func() bool {
 		return !tt.HasText("源分支与目标分支均为 main，无法直接创建 PR。")
 	})
 	settleFrames(tt)
-	if info, ok := tt.AccessNamed("提交并建 PR → origin/main"); !ok || info.Disabled {
+	if info, ok := tt.AccessNamed("确认创建 PR"); !ok || info.Disabled {
 		t.Fatalf("expected primary CTA enabled after switching to feature branch: ok=%v disabled=%v", ok, info.Disabled)
 	}
+	if !tt.HasText("推送到 origin/" + longBranch) {
+		t.Fatal("incomplete push destination")
+	}
+	if err := tt.Click("确认创建 PR"); err != nil {
+		t.Fatal(err)
+	}
+	waitForUI(t, tt, 3*time.Second, "narrow PR submission", func() bool { return !st.git.commitDialogOpen.Peek() && stub.prCalls.Load() == 1 })
 }
 
 func TestGitConflictBannerAndAskAgentPreservesDraft(t *testing.T) {

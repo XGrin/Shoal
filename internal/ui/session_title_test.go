@@ -309,7 +309,7 @@ func TestSettingsTitleModelPickerDesktopAndMobile(t *testing.T) {
 		a.visitSettings(settingsSecProviders)
 		settleFrames(tt)
 
-		if !tt.HasText(titleModelHeading[LangZH]) {
+		if !tt.HasText("轻量模型") || !tt.HasText("起草提交信息和 PR") {
 			t.Fatalf("expected %q row in Settings -> Agents, texts=%v", titleModelHeading[LangZH], tt.Texts())
 		}
 
@@ -387,7 +387,7 @@ func TestSettingsTitleModelPickerDesktopAndMobile(t *testing.T) {
 		tt.Advance(350 * time.Millisecond)
 		settleFrames(tt)
 
-		if !tt.HasText(titleModelHeading[LangZH]) {
+		if !tt.HasText("轻量模型") || !tt.HasText("起草提交信息和 PR") {
 			t.Fatalf("expected %q on mobile Agents settings, texts=%v", titleModelHeading[LangZH], tt.Texts())
 		}
 		if err := tt.Click(titleModelSelectLabel[LangZH]); err != nil {

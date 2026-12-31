@@ -3,10 +3,10 @@ package ui
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
@@ -64,6 +64,7 @@ func (g *panelGitState) requestCommitDialog(mode commitDialogMode, preselect []s
 	g.commitDialogMode.Set(mode)
 	g.dialogPreselectHint = slices.Clone(preselect)
 	g.dialogSelectionInit = false
+	g.dialogCommittedMsg = ""
 	g.dialogAmend.Set(false)
 	g.dialogCommitDone.Set(false)
 	g.dialogPushDone.Set(false)
@@ -75,6 +76,7 @@ func (g *panelGitState) requestCommitDialog(mode commitDialogMode, preselect []s
 	g.dialogBaseMenuOpen.Set(false)
 	g.dialogFilesExpanded.Set(false)
 	g.dialogPRDirty = false
+	g.dialogDraftSource.Set("")
 	if st := g.status.Peek(); st != nil {
 		g.syncDialogSelection(st)
 	}
@@ -264,11 +266,8 @@ func (p *workspacePanel) askAgentResolveDivergence(branch, upstream string) {
 }
 
 func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.Context, loadStatus, loadBranches func()) {
-	requestPRDraft := func(force bool) {
-		if g.dialogDrafting.Peek() {
-			return
-		}
-		if !force && (strings.TrimSpace(g.dialogPRTitle.Peek()) != "" || strings.TrimSpace(g.dialogPRBody.Peek()) != "") {
+	requestPRDraft := func() {
+		if g.dialogDrafting.Peek() || g.dialogRunning.Peek() {
 			return
 		}
 		if !p.hasRepositoryPRFeature() {
@@ -276,6 +275,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 		}
 		g.dialogDraftSeq++
 		seq := g.dialogDraftSeq
+		g.dialogPRDirty = false
 		g.dialogDrafting.Set(true)
 		langStr := "zh"
 		if p.panelTarget.lang == LangEN {
@@ -301,28 +301,26 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 				}
 				g.dialogDrafting.Set(false)
 				if err != nil {
-					if force && p.mounted {
+					if p.mounted {
 						p.notifyToast(classifyGitError(err, p.panelTarget.lang).title, "error")
 					}
 					return
 				}
-				if !force && g.dialogPRDirty {
+				if g.dialogPRDirty || !g.commitDialogOpen.Peek() || g.commitDialogMode.Peek() != commitModePR ||
+					req.Message != strings.TrimSpace(g.commitMsg.Peek()) || req.Base != g.dialogBaseBranch.Peek() ||
+					!slices.Equal(req.Paths, g.dialogSelectedPaths.Peek()) {
 					return
 				}
 				if res.PRTitle != "" {
 					g.dialogPRTitle.Set(res.PRTitle)
 				}
-				if res.PRBody != "" || force {
-					g.dialogPRBody.Set(res.PRBody)
-				}
+				g.dialogPRBody.Set(res.PRBody)
 				g.dialogDraftSource.Set(res.DraftSource)
 				g.dialogPRDirty = false
 			})
 		}()
 	}
 
-	// Trigger status/branches refresh and initial AI PR draft when the dialog opens
-	// or switches into PR mode.
 	openWatchReady := false
 	myui.Watch(g.commitDialogOpen.Get, func(open, prev bool) {
 		if !openWatchReady {
@@ -339,22 +337,16 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 			if g.status.Peek() == nil && !g.busy.Peek() && !g.refreshing.Peek() {
 				loadStatus()
 			}
-			if g.commitDialogMode.Peek() == commitModePR {
-				requestPRDraft(false)
+		}
+		if !open {
+			if g.commitDrafting.Peek() {
+				p.cancelCommitDraft(g)
 			}
+			g.dialogDraftSeq++
+			g.dialogDrafting.Set(false)
 		}
 	})
-	modeWatchReady := false
-	myui.Watch(g.commitDialogMode.Get, func(mode, prev commitDialogMode) {
-		if !modeWatchReady {
-			modeWatchReady = true
-			return
-		}
-		if mode != prev && g.commitDialogOpen.Peek() && mode == commitModePR {
-			requestPRDraft(false)
-		}
-	})
-
+	myui.OnCleanup(func() { g.dialogDraftSeq++; g.dialogDrafting.Set(false) })
 	createBranchInline := func() {
 		name := strings.TrimSpace(g.dialogNewBranchInput.Peek())
 		if name == "" || g.dialogRunning.Peek() || g.busy.Peek() {
@@ -385,7 +377,6 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 				g.dialogCommitDone.Set(false)
 				g.dialogPushDone.Set(false)
 				if p.mounted {
-					p.notifyToast(fmt.Sprintf(p.tr("已切换到新分支 %s", "Switched to new branch %s"), name), "info")
 					loadStatus()
 					loadBranches()
 				}
@@ -395,7 +386,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 
 	var runCommitPRFlow func()
 	runCommitPRFlow = func() {
-		if g.dialogRunning.Peek() {
+		if g.dialogRunning.Peek() || g.dialogDrafting.Peek() || g.commitDrafting.Peek() || g.status.Peek() == nil {
 			return
 		}
 		st := g.status.Peek()
@@ -539,6 +530,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 					return
 				}
 				p.postUI(func() {
+					g.dialogCommittedMsg = msg
 					g.dialogCommitDone.Set(true)
 					if strings.TrimSpace(g.commitMsg.Peek()) == msg {
 						g.commitMsg.Set("")
@@ -666,492 +658,265 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 		}()
 	}
 
-	pickerDialog(g.commitDialogOpen, p.tr("提交更改", "Commit changes"), p.panelTarget.lang, func(panel myui.Element) {
-		compact := myui.Untrack(compactPicker())
-		if compact {
-			panel.Style(s.Padding(2, 2, 10, 2), s.Gap(12))
-		} else {
-			panel.Style(dialogSurface(540), s.MaxHeight(740))
-		}
+	myui.Dialog(g.commitDialogOpen, func(panel myui.Element) {
+		ctx := myui.Current()
+		narrow := func() bool { return ctx.Size().Get().Width < 760 }
+		panel.Label(p.tr("提交更改", "Commit changes")).Style(dialogSurface(860), s.Padding(0), s.Gap(0), s.Dynamic(func() s.Attr {
+			size, in := ctx.Size().Get(), ctx.SafeArea().Get()
+			w := float32(740)
+			if g.commitDialogMode.Get() == commitModePR {
+				w = 860
+			}
+			return s.Of(s.Width(min(w, size.Width-in.Left-in.Right-24)), s.MaxHeight(min(760, size.Height-in.Top-in.Bottom-24)), s.Overflow(s.Clip))
+		}))
 		panel.Children(func() {
-			// Header: Title + Branch pill + Remote Host pill (only for remote hosts) + Close button
-			myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-				myui.Text(func() string {
-					if g.commitDialogMode.Get() == commitModePR && compact {
-						return p.tr("提交并创建 PR", "Commit & create PR")
-					}
-					return p.tr("提交更改", "Commit changes")
-				}).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.NoShrink(true))
-
-				myui.Dynamic(func() {
-					st := g.status.Get()
-					if st != nil && !st.Detached && st.Branch != "" {
-						rheaPillBadge(st.Branch, icGitBranch, colTextSecondary, colSurfaceSubtle, colHairline)
-					}
-				})
-
-				if !p.local && p.name != "" {
-					rheaPillBadge(p.name+p.tr(" (远端)", " (Remote)"), nil, colTextSecondary, colSurfaceSubtle, colHairline)
+			myui.DynamicOn(narrow, func(compact bool) {
+				header := myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(14, 20), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.NoShrink(true))
+				if compact {
+					header.Style(s.Direction(s.Vertical), s.Align(s.Start), s.Gap(8), s.Padding(10, 12))
 				}
-
-				myui.Box().Style(s.Grow(1))
-				if !compact {
-					iconBtn(icClose, p.tr("关闭", "Close"), func() {
-						if !g.dialogRunning.Peek() {
-							g.commitDialogOpen.Set(false)
+				header.Children(func() {
+					myui.Text(p.tr("提交更改", "Commit changes")).Style(s.FontSize(16), s.FontWeight(s.Semibold))
+					track := myui.Row().Style(segmentedTabsTrack(), s.Width(312), s.Height(pickerDimension(32, 48))).Role(myui.RoleTabList)
+					if compact {
+						track.Style(s.Width(s.Fill))
+					}
+					track.Children(func() {
+						choice := func(mode commitDialogMode, title string) {
+							segmentedTab(func() string { return title }, func() bool { return g.commitDialogMode.Get() == mode }, func() { g.commitDialogMode.Set(mode) }).Disabled(g.dialogRunning.Get).Style(s.Height(pickerDimension(26, 44)), s.Padding(0, 5), s.Grow(1), s.NoShrink(false))
 						}
-					}).Disabled(g.dialogRunning.Get)
-				}
-			})
-
-			// Scrollable body for desktop (mobile pickerSheet already wraps body in a ScrollView).
-			renderDialogBody := func() {
-				// 1. Committed/pushed status notice.
-				myui.Show(g.dialogCommitDone.Get, func() {
-					myui.Row().Style(
-						s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
-						s.Radius(rheaRadiusField), s.Background(colSuccessWash),
-						s.BorderWidth(1), s.BorderColor(s.Palette.Success.Alpha(0.28)),
-					).Children(func() {
-						glyph(icDone, 14, s.Palette.Success)
-						myui.Text(func() string {
-							if g.dialogPushDone.Get() {
-								return p.tr("提交与推送已完成，继续操作将仅创建 PR。", "Commit and push succeeded; continuing will only create the PR.")
-							}
-							return p.tr("本地更改已提交，继续操作将跳过提交步骤。", "Changes are already committed; continuing will skip committing.")
-						}).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+						choice(commitModeCommit, p.tr("提交", "Commit"))
+						choice(commitModePush, p.tr("提交并推送", "Commit & Push"))
+						choice(commitModePR, p.tr("创建 PR", "Create PR"))
 					})
 				})
-
-				// 2. Clean working tree with existing ahead/publishable commits notice.
-				myui.Show(func() bool {
-					if g.dialogCommitDone.Get() {
-						return false
-					}
-					st := g.status.Get()
-					return len(nonConflictChanges(st)) == 0 && st != nil && (st.Ahead > 0 || st.CanPublish)
-				}, func() {
-					myui.Row().Style(
-						s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
-						s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
-						s.BorderWidth(1), s.BorderColor(colHairline),
-					).Children(func() {
-						glyph(icUpload, 14, colTextSecondary)
-						myui.Text(func() string {
-							ahead := 0
-							if st := g.status.Get(); st != nil {
-								ahead = st.Ahead
-							}
-							return p.tr(
-								fmt.Sprintf("工作区没有待提交的文件，将直接推送已有提交（领先 %d 个提交）。", ahead),
-								fmt.Sprintf("No uncommitted files; will push existing commits (%d ahead).", ahead),
-							)
-						}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Grow(1), s.MinWidth(0))
-					})
-				})
-
-				// 3. File selection section: keep the compact Show(dialogFilesExpanded) wrapper
-				// outside selection/status Dynamics so toggling checkboxes or refreshing status
-				// never replays collapseRevealMotion.
-				hasChanges := func() bool {
-					if g.dialogCommitDone.Get() {
-						return false
-					}
-					return len(nonConflictChanges(g.status.Get())) > 0
+				hint := func(when func() bool, label string) {
+					myui.Show(when, func() { myui.Text(label).Style(s.FontSize(12), s.TextColor(colTextSecondary)) })
 				}
-				myui.Show(hasChanges, func() {
-					type dialogSelStats struct {
-						total, selected, added, deleted int
-						all, mixed                      bool
+				files := func() {
+					// Keep the compact Show(dialogFilesExpanded) wrapper
+					// outside selection/status Dynamics so toggling checkboxes or refreshing status
+					// never replays collapseRevealMotion.
+					hasChanges := func() bool {
+						if g.dialogCommitDone.Get() {
+							return false
+						}
+						return len(nonConflictChanges(g.status.Get())) > 0
 					}
-					selStats := myui.NewMemo(func() dialogSelStats {
-						changes := nonConflictChanges(g.status.Get())
-						selected := g.dialogSelectedPaths.Get()
-						selSet := make(map[string]bool, len(selected))
-						for _, pth := range selected {
-							selSet[pth] = true
+					myui.Show(hasChanges, func() {
+						type dialogSelStats struct {
+							total, selected, added, deleted int
+							all, mixed                      bool
 						}
-						st := dialogSelStats{total: len(changes)}
-						for _, c := range changes {
-							if selSet[c.Path] {
-								st.selected++
-								st.added += c.Added
-								st.deleted += c.Deleted
+						selStats := myui.NewMemo(func() dialogSelStats {
+							changes := nonConflictChanges(g.status.Get())
+							selected := g.dialogSelectedPaths.Get()
+							selSet := make(map[string]bool, len(selected))
+							for _, pth := range selected {
+								selSet[pth] = true
 							}
-						}
-						st.all = st.selected == st.total && st.total > 0
-						st.mixed = st.selected > 0 && st.selected < st.total
-						return st
-					})
-					selSummaryFn := func() string {
-						st := selStats.Get()
-						return p.tr(
-							fmt.Sprintf("已选 %d/%d 个文件", st.selected, st.total),
-							fmt.Sprintf("%d/%d files selected", st.selected, st.total),
-						)
-					}
-					toggleAll := func() {
-						if g.dialogRunning.Peek() {
-							return
-						}
-						changes := nonConflictChanges(g.status.Peek())
-						selected := g.dialogSelectedPaths.Peek()
-						selSet := make(map[string]bool, len(selected))
-						for _, pth := range selected {
-							selSet[pth] = true
-						}
-						selCount := 0
-						for _, c := range changes {
-							if selSet[c.Path] {
-								selCount++
-							}
-						}
-						if selCount == len(changes) && len(changes) > 0 {
-							g.dialogSelectedPaths.Set(nil)
-						} else {
-							all := make([]string, 0, len(changes))
+							st := dialogSelStats{total: len(changes)}
 							for _, c := range changes {
-								all = append(all, c.Path)
+								if selSet[c.Path] {
+									st.selected++
+									st.added += c.Added
+									st.deleted += c.Deleted
+								}
 							}
-							g.dialogSelectedPaths.Set(all)
+							st.all = st.selected == st.total && st.total > 0
+							st.mixed = st.selected > 0 && st.selected < st.total
+							return st
+						})
+						selSummaryFn := func() string {
+							st := selStats.Get()
+							return p.tr(
+								fmt.Sprintf("已选 %d/%d 个文件", st.selected, st.total),
+								fmt.Sprintf("%d/%d files selected", st.selected, st.total),
+							)
 						}
-					}
+						toggleAll := func() {
+							if g.dialogRunning.Peek() {
+								return
+							}
+							changes := nonConflictChanges(g.status.Peek())
+							selected := g.dialogSelectedPaths.Peek()
+							selSet := make(map[string]bool, len(selected))
+							for _, pth := range selected {
+								selSet[pth] = true
+							}
+							selCount := 0
+							for _, c := range changes {
+								if selSet[c.Path] {
+									selCount++
+								}
+							}
+							if selCount == len(changes) && len(changes) > 0 {
+								g.dialogSelectedPaths.Set(nil)
+							} else {
+								all := make([]string, 0, len(changes))
+								for _, c := range changes {
+									all = append(all, c.Path)
+								}
+								g.dialogSelectedPaths.Set(all)
+							}
+						}
 
-					renderList := func() {
-						listBody := func() {
-							myui.Dynamic(func() {
-								changes := nonConflictChanges(g.status.Get())
-								myui.Column().Style(s.Width(s.Fill)).Children(func() {
-									for i, c := range changes {
-										c := c
-										toggleFile := func() {
-											if g.dialogRunning.Peek() {
-												return
+						renderList := func() {
+							listBody := func() {
+								myui.Dynamic(func() {
+									changes := nonConflictChanges(g.status.Get())
+									myui.Column().Style(s.Width(s.Fill)).Children(func() {
+										for _, c := range changes {
+											c := c
+											toggleFile := func() {
+												if g.dialogRunning.Peek() {
+													return
+												}
+												cur := slices.Clone(g.dialogSelectedPaths.Peek())
+												if idx := slices.Index(cur, c.Path); idx >= 0 {
+													cur = slices.Delete(cur, idx, idx+1)
+												} else {
+													cur = append(cur, c.Path)
+												}
+												g.dialogSelectedPaths.Set(cur)
 											}
-											cur := slices.Clone(g.dialogSelectedPaths.Peek())
-											if idx := slices.Index(cur, c.Path); idx >= 0 {
-												cur = slices.Delete(cur, idx, idx+1)
-											} else {
-												cur = append(cur, c.Path)
-											}
-											g.dialogSelectedPaths.Set(cur)
-										}
-										stCode := c.Status
-										if stCode == "?" {
-											stCode = "A"
-										}
-										rowStyle := []s.Attr{
-											s.Width(s.Fill), s.Height(pickerDimension(30, 44)), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
-											s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
-										}
-										if i < len(changes)-1 {
-											rowStyle = append(rowStyle, s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline))
-										}
-										myui.Row().Style(rowStyle...).Focusable().Role(myui.RoleButton).Label(p.tr("选择 ", "Select ") + c.Path).OnClick(toggleFile).Children(func() {
-											myui.Dynamic(func() {
-												gitCheckboxGlyph(slices.Contains(g.dialogSelectedPaths.Get(), c.Path), false)
+
+											rowStyle := []s.Attr{s.Width(s.Fill), s.MinHeight(pickerDimension(38, 44)), s.Padding(4), s.Gap(8), s.Align(s.Center), s.Radius(rheaRadiusControl), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer)}
+											myui.Row().Style(rowStyle...).Focusable().Role(myui.RoleButton).Label(p.tr("选择 ", "Select ") + c.Path).OnClick(toggleFile).Children(func() {
+												myui.Dynamic(func() {
+													gitCheckboxGlyph(slices.Contains(g.dialogSelectedPaths.Get(), c.Path), false)
+												})
+
+												myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+													myui.Text(path.Base(c.Path)).Style(s.FontSize(13))
+													if dir := path.Dir(c.Path); dir != "." {
+														expanded := myui.NewSignal(false)
+														myui.Text(dir).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.Dynamic(func() s.Attr {
+															if expanded.Get() {
+																return s.Of()
+															}
+															return s.MaxLines(1)
+														})).Focusable().Role(myui.RoleButton).Label(c.Path).OnClick(func() { expanded.Update(func(v bool) bool { return !v }) })
+													}
+												})
 											})
-											myui.Text(stCode).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(changeStatusColor(stCode)), s.Width(13), s.NoShrink(true))
-											myui.Text(c.Path).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
-											gitStats(c.Added, c.Deleted)
-										})
-									}
+										}
+									})
 								})
-							})
+							}
+
+							myui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(225)).Children(listBody)
 						}
 						if compact {
-							myui.Column().Style(
-								s.Width(s.Fill), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-								s.Background(colCanvasBg), s.BorderWidth(1), s.BorderColor(colHairline),
-							).Children(listBody)
-						} else {
-							myui.ScrollView().Style(
-								s.Width(s.Fill), s.MaxHeight(124), s.Radius(rheaRadiusField), s.Overflow(s.Clip),
-								s.Background(colCanvasBg), s.BorderWidth(1), s.BorderColor(colHairline),
-							).Children(listBody)
+							myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+								myui.Row().Style(
+									s.Width(s.Fill), s.MinHeight(44), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
+									s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
+									s.BorderWidth(1), s.BorderColor(colHairline),
+									s.Cursor(s.CursorPointer),
+								).Focusable().Role(myui.RoleButton).Label(selSummaryFn).OnClick(func() {
+									g.dialogFilesExpanded.Update(func(v bool) bool { return !v })
+								}).Children(func() {
+									glyph(icPanelChanges, 15, colTextSecondary)
+									myui.Text(selSummaryFn).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+									myui.Dynamic(func() {
+										st := selStats.Get()
+										gitStats(st.added, st.deleted)
+									})
+									foldChevron(g.dialogFilesExpanded.Get, 13, colTextTertiary)
+								})
+								myui.Show(g.dialogFilesExpanded.Get, func() {
+									myui.Column().Style(s.Width(s.Fill), s.Gap(6), collapseRevealMotion()).Children(func() {
+										myui.Row().Style(s.Width(s.Fill), s.MinHeight(44), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("全选", "Select all")).OnClick(toggleAll).Children(func() {
+											myui.Dynamic(func() {
+												st := selStats.Get()
+												gitCheckboxGlyph(st.all, st.mixed)
+											})
+											myui.Text(p.tr("全选", "Select all")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+										})
+										renderList()
+									})
+								})
+							})
+							return
 						}
-					}
 
-					if compact {
 						myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							myui.Row().Style(
-								s.Width(s.Fill), s.MinHeight(44), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
-								s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
-								s.BorderWidth(1), s.BorderColor(colHairline),
-								s.Cursor(s.CursorPointer),
-							).Focusable().Role(myui.RoleButton).Label(selSummaryFn).OnClick(func() {
-								g.dialogFilesExpanded.Update(func(v bool) bool { return !v })
-							}).Children(func() {
-								glyph(icPanelChanges, 15, colTextSecondary)
-								myui.Text(selSummaryFn).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+							myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								myui.Text(selSummaryFn).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 								myui.Dynamic(func() {
 									st := selStats.Get()
 									gitStats(st.added, st.deleted)
 								})
-								foldChevron(g.dialogFilesExpanded.Get, 13, colTextTertiary)
-							})
-							myui.Show(g.dialogFilesExpanded.Get, func() {
-								myui.Column().Style(s.Width(s.Fill), s.Gap(6), collapseRevealMotion()).Children(func() {
-									myui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("全选", "Select all")).OnClick(toggleAll).Children(func() {
-										myui.Dynamic(func() {
-											st := selStats.Get()
-											gitCheckboxGlyph(st.all, st.mixed)
-										})
-										myui.Text(p.tr("全选", "Select all")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+								myui.Box().Style(s.Grow(1))
+								myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("全选", "Select all")).OnClick(toggleAll).Children(func() {
+									myui.Dynamic(func() {
+										st := selStats.Get()
+										gitCheckboxGlyph(st.all, st.mixed)
 									})
-									renderList()
+									myui.Text(p.tr("全选", "Select all")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 								})
 							})
+							renderList()
 						})
-						return
-					}
-
-					myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							myui.Text(selSummaryFn).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-							myui.Dynamic(func() {
-								st := selStats.Get()
-								gitStats(st.added, st.deleted)
-							})
-							myui.Box().Style(s.Grow(1))
-							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(p.tr("全选", "Select all")).OnClick(toggleAll).Children(func() {
-								myui.Dynamic(func() {
-									st := selStats.Get()
-									gitCheckboxGlyph(st.all, st.mixed)
-								})
-								myui.Text(p.tr("全选", "Select all")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-							})
-						})
-						renderList()
 					})
-				})
-
-				// Commit message & Amend section (shown when commit step is still pending and needed)
-				myui.Show(func() bool {
-					if g.dialogCommitDone.Get() {
-						return false
-					}
-					st := g.status.Get()
-					return len(nonConflictChanges(st)) > 0 || g.dialogAmend.Get()
-				}, func() {
-					myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						// Label rows share one height so the label-to-field gap matches the PR fields.
-						myui.Row().Style(s.Width(s.Fill), s.Height(22), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-							myui.Text(p.tr("提交信息", "Commit message")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				}
+				message := func() {
+					myui.Show(g.dialogCommitDone.Get, func() {
+						myui.Text(p.tr("已提交", "Committed")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+						myui.Text(g.dialogCommittedMsg).Style(s.Width(s.Fill), s.FontSize(13))
+					})
+					myui.Show(func() bool {
+						if g.dialogCommitDone.Get() {
+							return false
+						}
+						st := g.status.Get()
+						return len(nonConflictChanges(st)) > 0 || g.dialogAmend.Get()
+					}, func() {
+						myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							// Label rows share one height so the label-to-field gap matches the PR fields.
+							myui.Row().Style(s.Width(s.Fill), s.MinHeight(pickerDimension(26, 44)), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+								myui.Text(p.tr("提交信息", "Commit message")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 								p.renderCommitDraftButton(g, viewCtx, func() bool {
 									return g.dialogRunning.Get()
 								})
-								myui.Text(func() string {
-									line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
-									return fmt.Sprintf("%d/50", utf8.RuneCountInString(line))
-								}).Style(s.FontSize(11), s.Dynamic(func() s.Attr {
-									line, _, _ := strings.Cut(g.commitMsg.Get(), "\n")
-									n := utf8.RuneCountInString(line)
-									if n > 72 {
-										return s.TextColor(s.Palette.Danger)
-									}
-									if n > 50 {
-										return s.TextColor(s.Palette.Warning)
-									}
-									return s.TextColor(colTextTertiary)
-								}))
 							})
-						})
-						myui.TextAreaBase(g.commitMsg).Lines(1, 3).Placeholder(p.tr("改了什么，为什么", "What changed and why")).Disabled(g.dialogRunning.Get).OnChange(func() {
-							if g.commitDrafting.Peek() {
-								p.cancelCommitDraft(g)
-							}
-						}).Label(p.tr("提交对话框信息", "Dialog commit message")).Style(
-							s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusField),
-							s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
-							s.FocusWithin(s.BorderColor(colFocusBorder)),
-							s.FontSize(13), s.LineHeight(1.4),
-						)
-						amendLabel := p.tr("修改上一次提交 (Amend)", "Amend last commit")
-						myui.Row().Style(s.Align(s.Center), s.Gap(7), s.Height(pickerDimension(24, 36)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(amendLabel).Disabled(g.dialogRunning.Get).OnClick(func() {
-							g.dialogAmend.Update(func(v bool) bool { return !v })
-						}).Children(func() {
-							myui.Dynamic(func() {
-								gitCheckboxGlyph(g.dialogAmend.Get(), false)
+							myui.TextAreaBase(g.commitMsg).Lines(6, 9).Placeholder(p.tr("简述本次更改", "What changed and why")).Disabled(g.dialogRunning.Get).OnChange(func() {
+								if g.commitDrafting.Peek() {
+									p.cancelCommitDraft(g)
+								}
+							}).Label(p.tr("提交对话框信息", "Dialog commit message")).Style(
+								s.Width(s.Fill), s.Padding(8, 10), s.Radius(rheaRadiusField),
+								s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
+								s.FocusWithin(s.BorderColor(colFocusBorder)),
+								s.FontSize(13), s.LineHeight(1.4),
+							)
+
+							hint(func() bool { return strings.TrimSpace(g.commitMsg.Get()) == "" }, p.tr("请填写提交信息", "Enter a commit message"))
+							hint(func() bool { return !g.dialogAmend.Get() && len(g.dialogSelectedPaths.Get()) == 0 }, p.tr("请选择要提交的文件", "Select files to commit"))
+							amendLabel := p.tr("修改上一次提交 (Amend)", "Amend last commit")
+							myui.Row().Style(s.Align(s.Center), s.Gap(7), s.Height(pickerDimension(24, 44)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(amendLabel).Disabled(g.dialogRunning.Get).OnClick(func() {
+								g.dialogAmend.Update(func(v bool) bool { return !v })
+							}).Children(func() {
+								myui.Dynamic(func() {
+									gitCheckboxGlyph(g.dialogAmend.Get(), false)
+								})
+								myui.Text(amendLabel).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 							})
-							myui.Text(amendLabel).Style(s.FontSize(12), s.TextColor(colTextSecondary))
 						})
 					})
-				})
-
-				// 3-mode segmented selector: Commit / Commit & Push / Commit, Push & PR
-				myui.Dynamic(func() {
-					mode := g.commitDialogMode.Get()
-					prTabLabel := p.tr("提交、推送并创建 PR", "Commit, Push & PR")
-					if compact {
-						prTabLabel = p.tr("提交并建 PR", "Commit & PR")
-					}
-					trackH := pickerDimension(30, 38)
-					itemH := pickerDimension(24, 32)
-					choice := func(label string, active bool, onClick func()) {
-						st := s.Of(
-							s.Height(itemH), s.Padding(0, 10), s.Radius(rheaRadiusControl),
-							s.Align(s.Center), s.Justify(s.Center),
-							s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer), colorMotion(),
-						)
-						fg := colTextSecondary
-						w := s.Regular
-						if active {
-							st = s.Of(st, s.Background(colTabActive), s.Shadow(colTabShadow))
-							fg = s.Palette.Text
-							w = s.Medium
-						} else {
-							st = s.Of(st, s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)))
-						}
-						myui.Row().Style(st).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-							myui.Text(label).Style(s.FontSize(12), s.FontWeight(w), s.TextColor(fg), s.NoWrap(true))
-						})
-					}
-					myui.Row().Style(
-						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2),
-						s.Width(s.Fill), s.Height(trackH), s.Padding(2), s.Radius(rheaRadiusField),
-						s.Background(colTabTrack), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true),
-					).Children(func() {
-						choice(p.tr("提交", "Commit"), mode == commitModeCommit, func() {
-							if !g.dialogRunning.Peek() {
-								g.commitDialogMode.Set(commitModeCommit)
-							}
-						})
-						choice(p.tr("提交并推送", "Commit & Push"), mode == commitModePush, func() {
-							if !g.dialogRunning.Peek() {
-								g.commitDialogMode.Set(commitModePush)
-							}
-						})
-						choice(prTabLabel, mode == commitModePR, func() {
-							if !g.dialogRunning.Peek() {
-								g.commitDialogMode.Set(commitModePR)
-							}
-						})
-					})
-				})
-
-				// PR configuration section, flat and full width under a hairline rule
-				myui.Show(func() bool { return g.commitDialogMode.Get() == commitModePR }, func() {
-					// Flat section on both layouts: a card here indents its fields past the
-					// commit form above and leaves one dialog with two form columns.
-					prSectionStyle := s.Of(
-						s.Width(s.Fill), s.Padding(10, 0, 0, 0), s.Gap(10),
-						s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
-						collapseRevealMotion(),
-					)
-					myui.Column().Style(prSectionStyle).Children(func() {
-						// Source -> Target branch row + AI redraft button
-						myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-							myui.Dynamic(func() {
-								head := ""
-								if st := g.status.Get(); st != nil {
-									head = st.Branch
-								}
-								if head == "" {
-									head = p.tr("无分支", "Detached")
-								}
-								myui.Row().Style(
-									s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5),
-									s.Height(pickerDimension(26, 32)), s.Padding(0, 9), s.Radius(rheaRadiusControl),
-									s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-									s.NoShrink(true),
-								).Children(func() {
-									glyph(icGitBranch, 12, colTextSecondary)
-									myui.Text(head).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
-								})
-							})
-							myui.Text("→").Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
-
-							baseAnchor, _ := buttonBase(buttonSecondary, p.tr("目标分支", "Target branch"), pickerDimension(26, 32), func() {
-								next := !g.dialogBaseMenuOpen.Peek()
-								g.dialogBaseMenuOpen.Set(next)
-								if next {
-									g.dialogBaseFilter.Set("")
-									loadBranches()
-								}
-							})
-							baseAnchor.Style(s.Padding(0, 9), s.Gap(5)).Disabled(g.dialogRunning.Get)
-							baseAnchor.Children(func() {
-								myui.Text(func() string {
-									if b := g.dialogBaseBranch.Get(); b != "" {
-										return b
-									}
-									return p.tr("选择目标分支", "Choose target")
-								}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true))
-								glyph(icChevDown, 11, colTextTertiary)
-							})
-
-							adaptivePicker(baseAnchor, g.dialogBaseMenuOpen, p.tr("选择目标分支", "Target branch"), sheetList, p.panelTarget.lang, func(menuPanel myui.Element) {
-								locationPanel(menuPanel, 240)
-								menuPanel.Style(s.Padding(0), s.Gap(0)).Children(func() {
-									embeddedSearch(g.dialogBaseFilter, func() string { return p.tr("筛选分支", "Filter branches") }, p.panelTarget.lang, false)
-									myui.ScrollView().Scrollbars(false).Style(s.MaxHeight(200), s.Width(s.Fill)).Children(func() {
-										myui.Dynamic(func() {
-											q := strings.ToLower(strings.TrimSpace(g.dialogBaseFilter.Get()))
-											curBase := g.dialogBaseBranch.Get()
-											st := g.status.Get()
-											remoteName := ""
-											if st != nil {
-												remoteName = st.Remote
-											}
-											// Deduplicate candidate short names across default, local, and remote branches.
-											var cands []string
-											addCand := func(name string) {
-												name = normalizeBaseShortName(name, remoteName)
-												if name == "" || slices.Contains(cands, name) {
-													return
-												}
-												cands = append(cands, name)
-											}
-											if st != nil {
-												addCand(st.DefaultBranch)
-												addCand(st.BaseBranch)
-											}
-											for _, b := range g.branches.Get() {
-												addCand(b)
-											}
-											for _, rb := range g.remoteBranches.Get() {
-												addCand(rb)
-											}
-											myui.Column().Style(s.Width(s.Fill), s.Padding(4), s.Gap(2)).Children(func() {
-												for _, name := range cands {
-													name := name
-													if q != "" && !strings.Contains(strings.ToLower(name), q) {
-														continue
-													}
-													sel := name == curBase
-													myui.Row().Style(
-														s.Width(s.Fill), s.Height(pickerDimension(30, 44)), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
-														s.Radius(rheaRadiusControl), selectableRow(sel), s.Cursor(s.CursorPointer),
-													).Focusable().Role(myui.RoleButton).Label(name).OnClick(func() {
-														g.dialogBaseBranch.Set(name)
-														g.dialogBaseMenuOpen.Set(false)
-													}).Children(func() {
-														glyph(icGitBranch, 13, colTextSecondary)
-														myui.Text(name).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-														if sel {
-															glyph(icCheck, 13, colBarInk)
-														}
-													})
-												}
-											})
-										})
-									})
-								})
-							}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 4})
-
-							myui.Box().Style(s.Grow(1))
-
+				}
+				prFields := func() {
+					myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						myui.Text("PR").Style(s.FontSize(13), s.FontWeight(s.Medium))
+						if p.hasRepositoryPRFeature() {
 							draftBtnLabel := func() string {
 								if g.dialogDrafting.Get() {
 									return p.tr("起草中…", "Drafting…")
 								}
-								return p.tr("AI 重新起草", "AI Redraft")
+								return p.tr("AI 起草 PR", "AI Draft PR")
 							}
-							redraftBtn, _ := buttonBase(buttonGhost, draftBtnLabel, pickerDimension(26, 32), func() {
-								requestPRDraft(true)
-							})
+							redraftBtn, _ := buttonBase(buttonGhost, draftBtnLabel, pickerDimension(26, 44), requestPRDraft)
 							redraftBtn.Style(s.Padding(0, 8), s.Gap(5)).Disabled(func() bool {
 								return g.dialogDrafting.Get() || g.dialogRunning.Get()
 							}).Children(func() {
@@ -1164,282 +929,429 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 								})
 								myui.Text(draftBtnLabel).Style(buttonTextAttr(buttonGhost, 12))
 							})
-						})
+						}
+					})
+					myui.Text(func() string {
+						if st := g.status.Get(); st != nil && !st.Detached && st.Branch != "" {
+							return p.tr("从 ", "From ") + st.Branch
+						}
+						return p.tr("无分支", "Detached")
+					}).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(colTextSecondary))
+					myui.Text(p.tr("合入目标", "Merge into")).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+					baseAnchor, _ := buttonBase(buttonSecondary, p.tr("目标分支", "Target branch"), pickerDimension(34, 44), func() {
+						next := !g.dialogBaseMenuOpen.Peek()
+						g.dialogBaseMenuOpen.Set(next)
+						if next {
+							g.dialogBaseFilter.Set("")
+							loadBranches()
+						}
+					})
+					baseAnchor.Style(s.Width(s.Fill), s.MinHeight(pickerDimension(34, 44)), s.Height(s.Auto), s.Padding(0, 9), s.Gap(5)).Disabled(g.dialogRunning.Get)
+					baseAnchor.Children(func() {
+						glyph(icGitBranch, 13, colTextSecondary)
+						myui.Text(func() string {
+							if b := g.dialogBaseBranch.Get(); b != "" {
+								return b
+							}
+							return p.tr("选择目标分支", "Choose target")
+						}).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+						glyph(icChevDown, 11, colTextTertiary)
+					})
 
-						// Same-branch block warning card
-						myui.Dynamic(func() {
-							st := g.status.Get()
-							head := ""
-							if st != nil && !st.Detached {
-								head = st.Branch
-							}
-							base := strings.TrimSpace(g.dialogBaseBranch.Get())
-							if head == "" || base == "" || head != base {
-								return
-							}
-							newBranchMode := g.dialogNewBranchMode.Get()
-							myui.Column().Style(
-								s.Width(s.Fill), s.Padding(10, 12), s.Gap(8),
-								s.Radius(rheaRadiusField), s.Background(colWarnWash),
-								s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.35)),
-							).Children(func() {
-								myui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
-									myui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
-										glyph(icAlert, 15, s.Palette.Warning)
-									})
-									myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-										myui.Text(fmt.Sprintf(
-											p.tr("源分支与目标分支均为 %s，无法直接创建 PR。", "Source and target branches are both %s; cannot create a PR."),
-											head,
-										)).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-										myui.Text(p.tr(
-											"请切换目标分支，或先从当前更改新建功能分支。",
-											"Choose a different target branch, or create a feature branch from your changes.",
-										)).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+					adaptivePicker(baseAnchor, g.dialogBaseMenuOpen, p.tr("选择目标分支", "Target branch"), sheetList, p.panelTarget.lang, func(menuPanel myui.Element) {
+						locationPanel(menuPanel, 340)
+						menuPanel.Style(s.Padding(0), s.Gap(0)).Children(func() {
+							embeddedSearch(g.dialogBaseFilter, func() string { return p.tr("搜索分支", "Filter branches") }, p.panelTarget.lang, false)
+							myui.ScrollView().Scrollbars(false).Style(s.MaxHeight(200), s.Width(s.Fill)).Children(func() {
+								myui.Dynamic(func() {
+									q := strings.ToLower(strings.TrimSpace(g.dialogBaseFilter.Get()))
+									curBase := g.dialogBaseBranch.Get()
+									st := g.status.Get()
+									remoteName := ""
+									if st != nil {
+										remoteName = st.Remote
+									}
+									// Deduplicate candidate short names across default, local, and remote branches.
+									var cands []string
+									addCand := func(name string) {
+										name = normalizeBaseShortName(name, remoteName)
+										if name == "" || slices.Contains(cands, name) {
+											return
+										}
+										cands = append(cands, name)
+									}
+									if st != nil {
+										addCand(st.DefaultBranch)
+										addCand(st.BaseBranch)
+									}
+									for _, b := range g.branches.Get() {
+										addCand(b)
+									}
+									for _, rb := range g.remoteBranches.Get() {
+										addCand(rb)
+									}
+									myui.Column().Style(s.Width(s.Fill), s.Padding(4), s.Gap(2)).Children(func() {
+
+										def := ""
+										if st != nil {
+											def = normalizeBaseShortName(st.DefaultBranch, remoteName)
+										}
+										other, found := false, false
+										for _, name := range cands {
+											name := name
+											if q != "" && !strings.Contains(strings.ToLower(name), q) {
+												continue
+											}
+
+											found = true
+											if name == def || !other {
+												title := p.tr("仓库默认分支", "Repository default")
+												if name != def {
+													other = true
+													title = p.tr("其他分支", "Other branches")
+												}
+												myui.Text(title).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.Padding(6, 10))
+											}
+											sel := name == curBase
+											myui.Row().Style(
+												s.Width(s.Fill), s.MinHeight(pickerDimension(32, 44)), s.Padding(6, 10), s.Gap(8), s.Align(s.Center),
+												s.Radius(rheaRadiusControl), selectableRow(sel), s.Cursor(s.CursorPointer),
+											).Focusable().Role(myui.RoleButton).Label(name).OnClick(func() {
+												g.dialogBaseBranch.Set(name)
+												g.dialogBaseMenuOpen.Set(false)
+											}).Children(func() {
+												glyph(icGitBranch, 13, colTextSecondary)
+												myui.Text(name).Style(s.FontSize(12.5), s.Grow(1), s.MinWidth(0))
+												if sel {
+													glyph(icCheck, 13, colBarInk)
+												}
+											})
+										}
+
+										if !found {
+											emptyMessage(icSearch, p.tr("没有匹配的分支", "No matching branches"), "")
+										}
 									})
 								})
-								if !newBranchMode {
-									createBtnLabel := p.tr("+ 新建分支并继续", "+ Create branch & continue")
-									// Line the button up under the warning copy, not the card edge.
-									myui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 24)).Children(func() {
-										sizedActionBtn(createBtnLabel, pickerDimension(toolbarControl, 36), false, func() {
-											g.dialogNewBranchInput.Set("")
-											g.dialogNewBranchMode.Set(true)
-										}).Disabled(g.dialogRunning.Get)
+							})
+						})
+					}, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 4})
+
+					// Same-branch block warning card
+					myui.Dynamic(func() {
+						st := g.status.Get()
+						head := ""
+						if st != nil && !st.Detached {
+							head = st.Branch
+						}
+						base := strings.TrimSpace(g.dialogBaseBranch.Get())
+						if head == "" || base == "" || head != base {
+							return
+						}
+						newBranchMode := g.dialogNewBranchMode.Get()
+						myui.Column().Style(
+							s.Width(s.Fill), s.Padding(10, 12), s.Gap(8),
+							s.Radius(rheaRadiusField), s.Background(colWarnWash),
+							s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.35)),
+						).Children(func() {
+							myui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
+								myui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+									glyph(icAlert, 15, s.Palette.Warning)
+								})
+								myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+									myui.Text(fmt.Sprintf(
+										p.tr("源分支与目标分支均为 %s，无法直接创建 PR。", "Source and target branches are both %s; cannot create a PR."),
+										head,
+									)).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+									myui.Text(p.tr(
+										"请切换目标分支，或先从当前更改新建功能分支。",
+										"Choose a different target branch, or create a feature branch from your changes.",
+									)).Style(s.FontSize(12), s.TextColor(colTextSecondary))
+								})
+							})
+							if !newBranchMode {
+								createBtnLabel := p.tr("+ 新建分支并继续", "+ Create branch & continue")
+								// Line the button up under the warning copy, not the card edge.
+								myui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 24)).Children(func() {
+									sizedActionBtn(createBtnLabel, pickerDimension(toolbarControl, 44), false, func() {
+										g.dialogNewBranchInput.Set("")
+										g.dialogNewBranchMode.Set(true)
+									}).Disabled(g.dialogRunning.Get)
+								})
+							} else {
+								myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+									myui.TextInput(g.dialogNewBranchInput).Placeholder("feat/my-change").OnSubmit(createBranchInline).AutoFocus().Style(s.Grow(1), s.MinWidth(0), formField()).Label(p.tr("新分支名称", "New branch name"))
+									sizedActionBtn(p.tr("创建并切换", "Create & switch"), pickerDimension(30, 44), false, createBranchInline).Disabled(func() bool {
+										return g.dialogRunning.Get() || strings.TrimSpace(g.dialogNewBranchInput.Get()) == ""
 									})
-								} else {
-									myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-										myui.TextInput(g.dialogNewBranchInput).Placeholder("feat/my-change").OnSubmit(createBranchInline).AutoFocus().Style(s.Grow(1), s.MinWidth(0), formField()).Label(p.tr("新分支名称", "New branch name"))
-										sizedActionBtn(p.tr("创建并切换", "Create & switch"), pickerDimension(30, 38), true, createBranchInline).Disabled(func() bool {
-											return g.dialogRunning.Get() || strings.TrimSpace(g.dialogNewBranchInput.Get()) == ""
-										})
-										sizedActionBtn(p.tr("取消", "Cancel"), pickerDimension(30, 38), false, func() {
-											g.dialogNewBranchMode.Set(false)
-										}).Disabled(g.dialogRunning.Get)
-									})
+									sizedActionBtn(p.tr("取消", "Cancel"), pickerDimension(30, 44), false, func() {
+										g.dialogNewBranchMode.Set(false)
+									}).Disabled(g.dialogRunning.Get)
+								})
+							}
+						})
+					})
+
+					// PR Title + Draft badge
+					myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						myui.Row().Style(s.Height(18), s.Align(s.Center), s.Gap(7)).Children(func() {
+							myui.Text(p.tr("PR 标题", "PR title")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+							myui.Dynamic(func() {
+								if g.dialogDrafting.Get() {
+									rheaPillBadge(p.tr("AI 起草中…", "AI drafting…"), icSparkles, colAccentTint, colSurfaceRaised, colHairline)
+									return
+								}
+								switch g.dialogDraftSource.Get() {
+								case "ai":
+									rheaPillBadge(p.tr("AI 已起草", "AI drafted"), icSparkles, colAccentTint, colSurfaceRaised, colHairline)
+								case "commits":
+									rheaPillBadge(p.tr("基于提交起草", "From commits"), nil, colTextSecondary, colSurfaceRaised, colHairline)
 								}
 							})
 						})
+						myui.TextInput(g.dialogPRTitle).Placeholder(p.tr("输入 PR 标题", "Enter PR title")).Disabled(g.dialogRunning.Get).OnChange(func() {
+							g.dialogPRDirty = true
+							g.dialogDraftSource.Set("")
+						}).Style(
+							s.Width(s.Fill), s.Height(pickerDimension(34, 44)), s.Padding(0, 10), s.Radius(rheaRadiusField),
+							s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
+							s.FocusWithin(s.BorderColor(colFocusBorder)), s.FontSize(13),
+						).Label(p.tr("PR 标题", "PR title"))
+					})
 
-						// PR Title + Draft badge
-						myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							myui.Row().Style(s.Height(18), s.Align(s.Center), s.Gap(7)).Children(func() {
-								myui.Text(p.tr("PR 标题", "PR title")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-								myui.Dynamic(func() {
-									if g.dialogDrafting.Get() {
-										rheaPillBadge(p.tr("AI 起草中…", "AI drafting…"), icSparkles, colAccentTint, colSurfaceRaised, colHairline)
-										return
+					hint(func() bool { return strings.TrimSpace(g.dialogPRTitle.Get()) == "" }, p.tr("请填写 PR 标题", "Enter a PR title"))
+					myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						myui.Row().Style(s.Height(18), s.Align(s.Center)).Children(func() {
+							myui.Text(p.tr("PR 描述", "PR description")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+						})
+						myui.TextAreaBase(g.dialogPRBody).Lines(3, 6).Placeholder(p.tr("补充改动摘要与验证说明", "Summary of changes and verification")).Disabled(g.dialogRunning.Get).OnChange(func() {
+							g.dialogPRDirty = true
+							g.dialogDraftSource.Set("")
+						}).Style(
+							s.Width(s.Fill), s.Padding(9, 10), s.Radius(rheaRadiusField),
+							s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
+							s.FocusWithin(s.BorderColor(colFocusBorder)),
+							s.FontSize(12.5), s.LineHeight(1.45),
+						).Label(p.tr("PR 描述", "PR description"))
+					})
+
+					// Draft PR checkbox
+					draftLabel := p.tr("创建草稿 PR", "Create as draft PR")
+					myui.Row().Style(s.Align(s.Center), s.Gap(7), s.Height(pickerDimension(24, 44)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(draftLabel).Disabled(g.dialogRunning.Get).OnClick(func() {
+						g.dialogPRDraft.Update(func(v bool) bool { return !v })
+					}).Children(func() {
+						myui.Dynamic(func() {
+							gitCheckboxGlyph(g.dialogPRDraft.Get(), false)
+						})
+						myui.Text(draftLabel).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text))
+					})
+				}
+				myui.ScrollView().Style(s.Width(s.Fill), s.MinHeight(0)).Children(func() {
+					myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						myui.Show(func() bool {
+							st := g.status.Get()
+							return st != nil && !g.dialogCommitDone.Get() && len(nonConflictChanges(st)) == 0 && g.commitDialogMode.Get() == commitModeCommit
+						}, func() { emptyMessage(icPanelChanges, p.tr("没有可提交的更改", "No changes to commit"), "") })
+						myui.Show(func() bool { return g.status.Get() == nil }, func() { loadingMessage(p.tr("正在读取更改…", "Loading changes…")) })
+						// Committed/pushed status notice.
+						myui.Show(g.dialogCommitDone.Get, func() {
+							myui.Row().Style(
+								s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
+								s.Radius(rheaRadiusField), s.Background(colSuccessWash),
+								s.BorderWidth(1), s.BorderColor(s.Palette.Success.Alpha(0.28)),
+							).Children(func() {
+								glyph(icDone, 14, s.Palette.Success)
+								myui.Text(func() string {
+									if g.dialogPushDone.Get() {
+										return p.tr("提交与推送已完成，继续操作将仅创建 PR。", "Commit and push succeeded; continuing will only create the PR.")
 									}
-									switch g.dialogDraftSource.Get() {
-									case "ai":
-										rheaPillBadge(p.tr("AI 已起草", "AI drafted"), icSparkles, colAccentTint, colSurfaceRaised, colHairline)
-									case "commits":
-										rheaPillBadge(p.tr("基于提交起草", "From commits"), nil, colTextSecondary, colSurfaceRaised, colHairline)
+									return p.tr("本地更改已提交，继续操作将跳过提交步骤。", "Changes are already committed; continuing will skip committing.")
+								}).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
+							})
+						})
+
+						// Clean working tree with existing ahead/publishable commits notice.
+						myui.Show(func() bool {
+							if g.dialogCommitDone.Get() {
+								return false
+							}
+							st := g.status.Get()
+							return g.commitDialogMode.Get() != commitModeCommit && len(nonConflictChanges(st)) == 0 && st != nil && (st.Ahead > 0 || st.CanPublish)
+						}, func() {
+							myui.Row().Style(
+								s.Width(s.Fill), s.Padding(8, 10), s.Gap(8), s.Align(s.Center),
+								s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle),
+								s.BorderWidth(1), s.BorderColor(colHairline),
+							).Children(func() {
+								glyph(icUpload, 14, colTextSecondary)
+								myui.Text(func() string {
+									ahead := 0
+									if st := g.status.Get(); st != nil {
+										ahead = st.Ahead
+									}
+									return p.tr(
+										fmt.Sprintf("工作区没有待提交的文件，将直接推送已有提交（领先 %d 个提交）。", ahead),
+										fmt.Sprintf("No uncommitted files; will push existing commits (%d ahead).", ahead),
+									)
+								}).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.Grow(1), s.MinWidth(0))
+							})
+						})
+
+						myui.DynamicOn(func() bool { return g.commitDialogMode.Get() == commitModePR }, func(pr bool) {
+							layout := myui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch))
+							if compact {
+								layout.Style(s.Direction(s.Vertical))
+							}
+							layout.Children(func() {
+								left := myui.Column().Style(s.Width(260), s.Padding(18), s.Gap(14))
+								if pr {
+									left.Style(s.Width(0), s.Grow(1))
+								}
+								if compact {
+									left.Style(s.Width(s.Fill), s.Grow(0), s.Padding(12))
+								}
+								left.Children(func() {
+									files()
+									if pr {
+										message()
 									}
 								})
+								right := myui.Column().Style(s.Width(0), s.Grow(1), s.Padding(18), s.Gap(10), s.BorderWidth(0, 0, 0, 1), s.BorderColor(colHairline))
+								if compact {
+									right.Style(s.Width(s.Fill), s.Grow(0), s.Padding(12), s.BorderWidth(1, 0, 0, 0))
+								}
+								if pr {
+									right.Children(prFields)
+								} else {
+									right.Children(message)
+								}
 							})
-							myui.TextInput(g.dialogPRTitle).Placeholder(p.tr("输入 PR 标题", "Enter PR title")).Disabled(g.dialogRunning.Get).OnChange(func() {
-								g.dialogPRDirty = true
-							}).Style(
-								s.Width(s.Fill), s.Height(pickerDimension(34, 40)), s.Padding(0, 10), s.Radius(rheaRadiusField),
-								s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
-								s.FocusWithin(s.BorderColor(colFocusBorder)), s.FontSize(13),
-							).Label(p.tr("PR 标题", "PR title"))
 						})
-
-						// PR Description
-						myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							myui.Row().Style(s.Height(18), s.Align(s.Center)).Children(func() {
-								myui.Text(p.tr("PR 描述", "PR description")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+						myui.Dynamic(func() {
+							if g.dialogRunning.Get() {
+								return
+							}
+							fail := g.dialogFailure.Get()
+							if fail == nil || fail.err == nil {
+								return
+							}
+							fe := classifyGitError(fail.err, p.panelTarget.lang)
+							renderGitErrorCard(fe, p.panelTarget.lang, g.dialogRunning.Get, g.dialogFailureDetails, gitErrorCardActions{
+								onRetry:        runCommitPRFlow,
+								onPullThenPush: pullThenResumeFlow,
+								onAskAgent: func() {
+									g.commitDialogOpen.Set(false)
+									branch, upstream := "", ""
+									if st := g.status.Peek(); st != nil {
+										branch, upstream = st.Branch, st.Upstream
+									}
+									p.askAgentResolveDivergence(branch, upstream)
+								},
+								onClose: func() {
+									g.dialogFailure.Set(nil)
+									g.dialogFailureDetails.Set(false)
+								},
 							})
-							myui.TextAreaBase(g.dialogPRBody).Lines(3, 6).Placeholder(p.tr("补充改动摘要与验证说明", "Summary of changes and verification")).Disabled(g.dialogRunning.Get).OnChange(func() {
-								g.dialogPRDirty = true
-							}).Style(
-								s.Width(s.Fill), s.Padding(9, 10), s.Radius(rheaRadiusField),
-								s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
-								s.FocusWithin(s.BorderColor(colFocusBorder)),
-								s.FontSize(12.5), s.LineHeight(1.45),
-							).Label(p.tr("PR 描述", "PR description"))
-						})
-
-						// Draft PR checkbox
-						draftLabel := p.tr("作为草稿创建 (Draft PR)", "Create as draft PR")
-						myui.Row().Style(s.Align(s.Center), s.Gap(7), s.Height(pickerDimension(24, 36)), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Label(draftLabel).Disabled(g.dialogRunning.Get).OnClick(func() {
-							g.dialogPRDraft.Update(func(v bool) bool { return !v })
-						}).Children(func() {
-							myui.Dynamic(func() {
-								gitCheckboxGlyph(g.dialogPRDraft.Get(), false)
-							})
-							myui.Text(draftLabel).Style(s.FontSize(12.5), s.TextColor(s.Palette.Text))
 						})
 					})
 				})
-
-				// In-dialog running progress or human-readable failure card
 				myui.Dynamic(func() {
-					if g.dialogRunning.Get() {
-						if stage := g.dialogStageLabel.Get(); stage != "" {
-							myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(6, 10), s.Radius(rheaRadiusField), s.Background(colSurfaceSubtle)).Children(func() {
-								myui.Spinner().Style(s.Width(14), s.Height(14))
-								myui.Text(stage).Style(s.FontSize(12), s.TextColor(colTextSecondary))
-							})
+					st := g.status.Get()
+					mode := g.commitDialogMode.Get()
+					changes := nonConflictChanges(st)
+					selected := g.dialogSelectedPaths.Get()
+					commitDone := g.dialogCommitDone.Get()
+					amend := g.dialogAmend.Get()
+					draft := g.dialogPRDraft.Get()
+					msg := strings.TrimSpace(g.commitMsg.Get())
+					prTitle := strings.TrimSpace(g.dialogPRTitle.Get())
+					baseBranch := strings.TrimSpace(g.dialogBaseBranch.Get())
+					headBranch := ""
+					remoteName := "origin"
+					hasConflicts := false
+					detached := false
+					if st != nil {
+						detached = st.Detached
+						if !st.Detached {
+							headBranch = st.Branch
 						}
-						return
+						if st.Remote != "" {
+							remoteName = st.Remote
+						}
+						hasConflicts = st.Conflicts > 0
 					}
-					fail := g.dialogFailure.Get()
-					if fail == nil || fail.err == nil {
-						return
+
+					needCommit := !commitDone && (len(changes) > 0 || amend)
+					sameBranch := mode == commitModePR && headBranch != "" && baseBranch != "" && headBranch == baseBranch
+
+					disabled := st == nil || g.dialogDrafting.Get() || g.commitDrafting.Get() || g.dialogRunning.Get() || hasConflicts || sameBranch
+					if needCommit && (msg == "" || (!amend && len(selected) == 0)) {
+						disabled = true
 					}
-					fe := classifyGitError(fail.err, p.panelTarget.lang)
-					renderGitErrorCard(fe, p.panelTarget.lang, g.dialogRunning.Get, g.dialogFailureDetails, gitErrorCardActions{
-						onRetry:        runCommitPRFlow,
-						onPullThenPush: pullThenResumeFlow,
-						onAskAgent: func() {
-							g.commitDialogOpen.Set(false)
-							branch, upstream := "", ""
-							if st := g.status.Peek(); st != nil {
-								branch, upstream = st.Branch, st.Upstream
-							}
-							p.askAgentResolveDivergence(branch, upstream)
-						},
-						onClose: func() {
-							g.dialogFailure.Set(nil)
-							g.dialogFailureDetails.Set(false)
-						},
-					})
-				})
-			}
-
-			if compact {
-				myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(renderDialogBody)
-			} else {
-				myui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					myui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(0, 2, 2, 0)).Children(renderDialogBody)
-				})
-			}
-
-			// Footer: Explicit remote/branch/draft target + Cancel & Primary CTA
-			myui.Dynamic(func() {
-				st := g.status.Get()
-				mode := g.commitDialogMode.Get()
-				changes := nonConflictChanges(st)
-				selected := g.dialogSelectedPaths.Get()
-				commitDone := g.dialogCommitDone.Get()
-				pushDone := g.dialogPushDone.Get()
-				amend := g.dialogAmend.Get()
-				draft := g.dialogPRDraft.Get()
-				msg := strings.TrimSpace(g.commitMsg.Get())
-				prTitle := strings.TrimSpace(g.dialogPRTitle.Get())
-				baseBranch := strings.TrimSpace(g.dialogBaseBranch.Get())
-				headBranch := ""
-				remoteName := "origin"
-				hasConflicts := false
-				detached := false
-				if st != nil {
-					detached = st.Detached
-					if !st.Detached {
-						headBranch = st.Branch
+					if mode == commitModePush && g.dialogPushDone.Get() {
+						disabled = true
 					}
-					if st.Remote != "" {
-						remoteName = st.Remote
+					if mode == commitModeCommit && !needCommit {
+						disabled = true
 					}
-					hasConflicts = st.Conflicts > 0
-				}
-
-				needCommit := !commitDone && (len(changes) > 0 || amend)
-				sameBranch := mode == commitModePR && headBranch != "" && baseBranch != "" && headBranch == baseBranch
-
-				disabled := g.dialogRunning.Get() || hasConflicts || sameBranch
-				if needCommit && (msg == "" || (!amend && len(selected) == 0)) {
-					disabled = true
-				}
-				if mode == commitModeCommit && !needCommit {
-					disabled = true
-				}
-				if (mode == commitModePush || mode == commitModePR) && detached {
-					disabled = true
-				}
-				if mode == commitModePR && (prTitle == "" || baseBranch == "" || headBranch == "") {
-					disabled = true
-				}
-
-				// Build explicit target & primary button label (always names remote/branch/draft).
-				var targetHint, primaryLabel string
-				switch mode {
-				case commitModeCommit:
-					if headBranch != "" {
-						targetHint = fmt.Sprintf(p.tr("当前分支：%s", "Branch: %s"), headBranch)
+					if (mode == commitModePush || mode == commitModePR) && detached {
+						disabled = true
 					}
+					if mode == commitModePR && (prTitle == "" || baseBranch == "" || headBranch == "") {
+						disabled = true
+					}
+
+					targetHint, primaryLabel := headBranch, p.tr("提交", "Commit")
 					if amend {
-						primaryLabel = p.tr("修改上一次提交", "Amend commit")
-					} else {
-						primaryLabel = fmt.Sprintf(p.tr("提交 %d 个文件", "Commit %d files"), len(selected))
+						primaryLabel = p.tr("修改提交", "Amend")
 					}
-				case commitModePush:
-					pushDest := remoteName
-					if headBranch != "" {
-						pushDest = remoteName + "/" + headBranch
-					}
-					targetHint = fmt.Sprintf(p.tr("远端目标：%s", "Remote target: %s"), pushDest)
-					if needCommit {
-						primaryLabel = fmt.Sprintf(p.tr("提交并推送 → %s", "Commit & Push → %s"), pushDest)
-					} else {
-						primaryLabel = fmt.Sprintf(p.tr("推送 → %s", "Push → %s"), pushDest)
-					}
-				case commitModePR:
-					prDest := baseBranch
-					if prDest == "" {
-						prDest = "…"
-					}
-					fullDest := remoteName + "/" + prDest
-					targetHint = fmt.Sprintf(p.tr("远端目标：%s · %s", "Remote target: %s · %s"), remoteName, prDest)
-					switch {
-					case pushDone:
-						if draft {
-							primaryLabel = fmt.Sprintf(p.tr("创建草稿 PR → %s", "Create Draft PR → %s"), fullDest)
-						} else {
-							primaryLabel = fmt.Sprintf(p.tr("创建 PR → %s", "Create PR → %s"), fullDest)
+					if mode != commitModeCommit {
+						targetHint = p.tr("推送到 ", "Push to ") + remoteName + "/" + headBranch
+						if g.dialogPushDone.Get() {
+							targetHint = p.tr("已推送到 ", "Pushed to ") + remoteName + "/" + headBranch
 						}
-					case !needCommit:
-						if draft {
-							primaryLabel = fmt.Sprintf(p.tr("推送并创建草稿 PR → %s", "Push & Draft PR → %s"), fullDest)
-						} else {
-							primaryLabel = fmt.Sprintf(p.tr("推送并创建 PR → %s", "Push & Create PR → %s"), fullDest)
+						primaryLabel = p.tr("推送", "Push")
+						if needCommit {
+							primaryLabel = p.tr("提交并推送", "Commit & Push")
 						}
-					default:
+					}
+					if mode == commitModePR {
+						primaryLabel = p.tr("创建 PR", "Create PR")
+						if draft {
+							primaryLabel = p.tr("创建草稿 PR", "Create draft PR")
+						}
+					}
+					stage := g.dialogStageLabel.Get()
+					footer := myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(14, 20), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline), s.NoShrink(true))
+					if compact {
+						footer.Style(s.Direction(s.Vertical), s.Padding(10, 12))
+					}
+					footer.Children(func() {
+						dest := myui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1))
 						if compact {
-							if draft {
-								primaryLabel = fmt.Sprintf(p.tr("提交并建草稿 PR → %s", "Draft PR → %s"), fullDest)
+							dest.Style(s.Width(s.Fill), s.Grow(0))
+						}
+						dest.Children(func() {
+							if stage != "" {
+								myui.Spinner().Style(s.Width(14), s.Height(14))
+								targetHint = stage
 							} else {
-								primaryLabel = fmt.Sprintf(p.tr("提交并建 PR → %s", "Create PR → %s"), fullDest)
+								glyph(icGitBranch, 13, colTextSecondary)
 							}
-						} else if draft {
-							primaryLabel = fmt.Sprintf(p.tr("提交、推送并创建草稿 PR → %s", "Commit, Push & Draft PR → %s"), fullDest)
-						} else {
-							primaryLabel = fmt.Sprintf(p.tr("提交、推送并创建 PR → %s", "Commit, Push & PR → %s"), fullDest)
-						}
-					}
-				}
-
-				btnH := pickerDimension(32, 44)
-				myui.Row().Style(
-					s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-					s.Padding(12, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline), s.NoShrink(true),
-				).Children(func() {
-					if !compact && targetHint != "" {
-						myui.Text(targetHint).Style(s.FontSize(11.5), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
-					}
-					myui.Row().Style(s.Align(s.Center), s.Gap(8), s.When(func() bool { return compact }, s.Width(s.Fill))).Children(func() {
-						sizedActionBtn(p.tr("取消", "Cancel"), btnH, false, func() {
-							if !g.dialogRunning.Peek() {
-								g.commitDialogOpen.Set(false)
+							myui.Text(targetHint).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MinWidth(0), s.Grow(1))
+						})
+						myui.Row().Style(s.Align(s.Center), s.Gap(8), s.When(func() bool { return compact }, s.Width(s.Fill))).Children(func() {
+							formAction(p.tr("取消", "Cancel"), false, func() {
+								if !g.dialogRunning.Peek() {
+									g.commitDialogOpen.Set(false)
+								}
+							}).Disabled(g.dialogRunning.Get)
+							btn := formAction(primaryLabel, true, runCommitPRFlow).Disabled(func() bool { return disabled })
+							btn.Label(p.tr("确认", "Confirm ") + primaryLabel).Style(s.Padding(0, 14))
+							if compact {
+								btn.Style(s.Grow(1), s.MinWidth(0))
 							}
-						}).Disabled(g.dialogRunning.Get)
-						btn := sizedActionBtn(primaryLabel, btnH, true, runCommitPRFlow).Disabled(func() bool { return disabled })
-						btn.Style(s.Padding(0, 14))
-						if compact {
-							btn.Style(s.Grow(1), s.MinWidth(0))
-						}
+						})
 					})
 				})
 			})

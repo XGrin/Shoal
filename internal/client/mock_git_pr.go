@@ -573,8 +573,8 @@ func (c *MockGitPRClient) Repository(_ context.Context, host string, p protocol.
 			Branch:      st.branch,
 			BaseBranch:  st.defaultBranch,
 			Remote:      st.remote,
-			PRTitle:     "feat(git): 改动卡片一键提交、推送并创建 PR",
-			PRBody:      "- 新增提交对话框与三档操作切换（提交 / 提交并推送 / 提交、推送并创建 PR）\n- 集成 AI 自动起草 PR 标题与描述，支持目标分支选择与草稿 PR\n- 新增合并冲突「让 Agent 解决冲突」入口与 7 类人话失败原因卡片",
+			PRTitle:     "feat(git): 优化提交与创建 PR 对话框",
+			PRBody:      "- 新增提交对话框与三档操作切换（提交 / 提交并推送 / 创建 PR）\n- 点击 AI 起草 PR 标题与描述，支持目标分支选择与草稿 PR\n- 新增合并冲突「让 Agent 解决冲突」入口与 7 类人话失败原因卡片",
 			DraftSource: "ai",
 		}, nil
 	case "pr.create":
