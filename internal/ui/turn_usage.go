@@ -174,7 +174,7 @@ func (a *App) renderTurnUsageFooterEntry(r *transcriptRow, ready func() bool, sh
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 			if showDot != nil {
 				myui.Show(showDot, func() {
-					myui.Text("·").Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
+					myui.Text("·").Style(s.FontSize(11.5), s.TextColor(colTranscriptMeta), s.NoShrink(true))
 				})
 			}
 			btnHeight := float32(compactControl)
@@ -200,12 +200,12 @@ func (a *App) renderTurnUsageFooterEntry(r *transcriptRow, ready func() bool, sh
 				)
 			trigger.Children(func() {
 				myui.Text(triggerLabel).Style(
-					s.FontSize(12), s.FontFeatures("tnum"),
-					s.TextColor(colTextSecondary),
+					s.FontSize(11.5), s.FontWeight(s.Regular), s.FontFeatures("tnum"),
+					s.TextColor(colTranscriptMeta),
 					s.When(open.Get, s.TextColor(s.Palette.Text)),
 					s.NoWrap(true),
 				)
-				glyph(icChevDown, 11, colTextTertiary).Style(
+				glyph(icChevDown, 10.5, colTranscriptMeta).Style(
 					s.When(open.Get, s.Rotate(180), s.TextColor(colTextSecondary)),
 				)
 			})

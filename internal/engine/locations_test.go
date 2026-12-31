@@ -293,3 +293,319 @@ func TestRemovedWorkspaceAndScratchSessionContinue(t *testing.T) {
 		t.Fatalf("expected regular file replacing scratch dir to be rejected")
 	}
 }
+
+func TestRemoteBranchConversationLocations(t *testing.T) {
+	originBare := t.TempDir()
+	upstreamBare := t.TempDir()
+	root := t.TempDir()
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git -C %s %v: %v\n%s", dir, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit(originBare, "init", "--bare")
+	runGit(upstreamBare, "init", "--bare")
+	runGit(root, "init", "-b", "main")
+	runGit(root, "config", "user.name", "Shoal Test")
+	runGit(root, "config", "user.email", "test@example.invalid")
+	file := filepath.Join(root, "demo.txt")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("base\n")
+	runGit(root, "add", "demo.txt")
+	runGit(root, "commit", "-m", "base")
+	runGit(root, "remote", "add", "origin", originBare)
+	runGit(root, "remote", "add", "upstream", upstreamBare)
+	runGit(root, "push", "-u", "origin", "main")
+	runGit(root, "push", "upstream", "main")
+
+	// Prepare distinct commits on origin/feature/demo and upstream/feature/demo with no local feature/demo.
+	runGit(root, "switch", "-c", "feature/demo")
+	write("from-origin\n")
+	runGit(root, "commit", "-am", "origin demo")
+	originDemoSHA := runGit(root, "rev-parse", "HEAD")
+	runGit(root, "push", "origin", "feature/demo")
+
+	write("from-upstream\n")
+	runGit(root, "commit", "-am", "upstream demo")
+	upstreamDemoSHA := runGit(root, "rev-parse", "HEAD")
+	runGit(root, "push", "upstream", "feature/demo")
+
+	// Also prepare a legitimate nested branch ending with /HEAD (feature/HEAD) on origin only.
+	runGit(root, "switch", "main")
+	runGit(root, "switch", "-c", "feature/HEAD")
+	write("nested-head-branch\n")
+	runGit(root, "commit", "-am", "nested feature/HEAD")
+	nestedHeadSHA := runGit(root, "rev-parse", "HEAD")
+	runGit(root, "push", "origin", "feature/HEAD")
+
+	// Also prepare a branch that will exist locally without upstream and one checked out in another worktree.
+	runGit(root, "switch", "main")
+	runGit(root, "branch", "-D", "feature/demo", "feature/HEAD")
+	runGit(root, "switch", "-c", "local-no-up")
+	write("no-up\n")
+	runGit(root, "commit", "-am", "no-up")
+	runGit(root, "push", "origin", "local-no-up")
+	runGit(root, "switch", "-c", "wt-busy")
+	write("wt-busy\n")
+	runGit(root, "commit", "-am", "wt-busy")
+	runGit(root, "push", "-u", "origin", "wt-busy")
+	runGit(root, "switch", "main")
+	runGit(root, "fetch", "--all", "--prune")
+	runGit(root, "remote", "set-head", "origin", "main")
+	runGit(root, "remote", "set-head", "upstream", "main")
+	otherWT := filepath.Join(t.TempDir(), "wt-busy-checkout")
+	runGit(root, "worktree", "add", otherWT, "wt-busy")
+
+	eng, err := Open(Config{DataDir: t.TempDir(), Adapters: []harness.Adapter{&fakeAdapter{provider: protocol.ProviderPi}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	ws, err := eng.AddWorkspace(protocol.WorkspaceAddParams{Name: "MultiRemote", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Worktrees returns fetched remote branches across remotes (including nested feature/HEAD) and omits symbolic remote HEAD pointers.
+	trees, err := eng.Worktrees(context.Background(), ws.ID)
+	if err != nil || len(trees) == 0 {
+		t.Fatalf("Worktrees: trees=%+v err=%v", trees, err)
+	}
+	for _, want := range []string{"origin/main", "upstream/main", "origin/feature/demo", "upstream/feature/demo", "origin/feature/HEAD"} {
+		if !slices.Contains(trees[0].RemoteBranches, want) {
+			t.Fatalf("missing %q in RemoteBranches: %+v", want, trees[0].RemoteBranches)
+		}
+	}
+	for _, unwanted := range []string{"origin/HEAD", "upstream/HEAD"} {
+		if slices.Contains(trees[0].RemoteBranches, unwanted) {
+			t.Fatalf("unexpected symbolic HEAD %q in RemoteBranches: %+v", unwanted, trees[0].RemoteBranches)
+		}
+	}
+
+	// 2. Worktree mode creates isolated checkouts from each remote ref's exact commit, leaving root on main.
+	if got := eng.resolveWorktreeBaseLabel(ws.ID, "refs/remotes/origin/feature/demo"); got != "origin/feature/demo" {
+		t.Fatalf("resolveWorktreeBaseLabel = %q, want origin/feature/demo", got)
+	}
+	wtOrigin, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		NewWorktree:  true,
+		WorktreeBase: "refs/remotes/origin/feature/demo",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession worktree origin/feature/demo: %v", err)
+	}
+	if got := runGit(wtOrigin.CWD, "rev-parse", "HEAD"); got != originDemoSHA {
+		t.Fatalf("origin worktree HEAD = %s, want %s", got, originDemoSHA)
+	}
+	if got := runGit(root, "branch", "--show-current"); got != "main" {
+		t.Fatalf("root branch changed during worktree create: %q", got)
+	}
+
+	wtUpstream, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		NewWorktree:  true,
+		WorktreeBase: "refs/remotes/upstream/feature/demo",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession worktree upstream/feature/demo: %v", err)
+	}
+	if got := runGit(wtUpstream.CWD, "rev-parse", "HEAD"); got != upstreamDemoSHA {
+		t.Fatalf("upstream worktree HEAD = %s, want %s", got, upstreamDemoSHA)
+	}
+	if got := runGit(root, "branch", "--show-current"); got != "main" {
+		t.Fatalf("root branch changed during upstream worktree create: %q", got)
+	}
+
+	// 3. Local checkout protects uncommitted edits and does not create a stray local branch.
+	write("uncommitted-draft\n")
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/origin/feature/demo",
+	}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("expected dirty checkout error, got %v", err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "uncommitted-draft\n" {
+		t.Fatalf("local edits lost: %q %v", data, err)
+	}
+	if runGit(root, "branch", "--show-current") != "main" {
+		t.Fatalf("expected root still on main after dirty failure")
+	}
+	if err := exec.Command("git", "-C", root, "show-ref", "--verify", "--quiet", "refs/heads/feature/demo").Run(); err == nil {
+		t.Fatalf("dirty checkout must not leave a created feature/demo branch")
+	}
+	runGit(root, "checkout", "--", "demo.txt")
+
+	// 4. Local checkout creates tracking branch from origin/feature/demo with upstream set.
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/origin/feature/demo",
+	}); err != nil {
+		t.Fatalf("local checkout origin/feature/demo: %v", err)
+	}
+	if got := runGit(root, "branch", "--show-current"); got != "feature/demo" {
+		t.Fatalf("root branch = %q, want feature/demo", got)
+	}
+	if got := runGit(root, "rev-parse", "HEAD"); got != originDemoSHA {
+		t.Fatalf("HEAD = %s, want %s", got, originDemoSHA)
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/feature/demo"); got != "refs/remotes/origin/feature/demo" {
+		t.Fatalf("upstream = %q, want refs/remotes/origin/feature/demo", got)
+	}
+
+	// 5. Same-name local branch tracking a DIFFERENT remote (upstream/feature/demo) is rejected with conflict,
+	// preserving existing branch, commit, and upstream.
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/upstream/feature/demo",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "already tracks") {
+		t.Fatalf("expected tracking conflict error, got %v", err)
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/feature/demo"); got != "refs/remotes/origin/feature/demo" {
+		t.Fatalf("upstream altered on conflict: %q", got)
+	}
+
+	// 6. Same-name local branch already tracking the SAME remote is reused cleanly (including from another branch).
+	runGit(root, "switch", "main")
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/origin/feature/demo",
+	}); err != nil {
+		t.Fatalf("reuse matching tracking branch: %v", err)
+	}
+	if got := runGit(root, "branch", "--show-current"); got != "feature/demo" {
+		t.Fatalf("expected reused feature/demo, got %q", got)
+	}
+
+	// 7. Existing local branch without upstream is rejected without modifying it.
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/origin/local-no-up",
+	}); !errors.Is(err, ErrSessionLocation) || !strings.Contains(err.Error(), "already exists without tracking") {
+		t.Fatalf("expected no-upstream conflict error, got %v", err)
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/local-no-up"); got != "" {
+		t.Fatalf("expected local-no-up upstream to remain empty, got %q", got)
+	}
+
+	// 8. Branch already checked out in another worktree is rejected by Git protection.
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/origin/wt-busy",
+	}); !errors.Is(err, ErrSessionLocation) {
+		t.Fatalf("expected worktree-in-use error, got %v", err)
+	}
+
+	// 9. Deleting local feature/demo allows checking out upstream/feature/demo locally with upstream set.
+	runGit(root, "switch", "main")
+	runGit(root, "branch", "-D", "feature/demo")
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/upstream/feature/demo",
+	}); err != nil {
+		t.Fatalf("local checkout upstream/feature/demo: %v", err)
+	}
+	if got := runGit(root, "rev-parse", "HEAD"); got != upstreamDemoSHA {
+		t.Fatalf("HEAD = %s, want %s", got, upstreamDemoSHA)
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/feature/demo"); got != "refs/remotes/upstream/feature/demo" {
+		t.Fatalf("upstream = %q, want refs/remotes/upstream/feature/demo", got)
+	}
+
+	// 10. Nested remote branch ending in /HEAD (origin/feature/HEAD) works in both worktree and local tracking checkout modes.
+	runGit(root, "switch", "main")
+	wtNestedHead, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		NewWorktree:  true,
+		WorktreeBase: "refs/remotes/origin/feature/HEAD",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession worktree origin/feature/HEAD: %v", err)
+	}
+	if got := runGit(wtNestedHead.CWD, "rev-parse", "HEAD"); got != nestedHeadSHA {
+		t.Fatalf("nested feature/HEAD worktree HEAD = %s, want %s", got, nestedHeadSHA)
+	}
+	if got := runGit(root, "branch", "--show-current"); got != "main" {
+		t.Fatalf("root branch changed during nested feature/HEAD worktree create: %q", got)
+	}
+	if _, err := eng.CreateSession(protocol.SessionCreateParams{
+		WorkspaceID:  ws.ID,
+		Provider:     protocol.ProviderPi,
+		WorktreeBase: "refs/remotes/origin/feature/HEAD",
+	}); err != nil {
+		t.Fatalf("local checkout origin/feature/HEAD: %v", err)
+	}
+	if got := runGit(root, "branch", "--show-current"); got != "feature/HEAD" {
+		t.Fatalf("root branch = %q, want feature/HEAD", got)
+	}
+	if got := runGit(root, "rev-parse", "HEAD"); got != nestedHeadSHA {
+		t.Fatalf("HEAD = %s, want %s", got, nestedHeadSHA)
+	}
+	if got := runGit(root, "for-each-ref", "--format=%(upstream)", "refs/heads/feature/HEAD"); got != "refs/remotes/origin/feature/HEAD" {
+		t.Fatalf("upstream = %q, want refs/remotes/origin/feature/HEAD", got)
+	}
+
+	// 11. Invalid remote refs (including symbolic origin/HEAD) are rejected cleanly.
+	for _, bad := range []string{
+		"refs/remotes/origin/HEAD",
+		"refs/remotes/upstream/HEAD",
+		"refs/remotes/origin",
+		"refs/remotes/origin/does-not-exist",
+		"refs/remotes/origin/--detach",
+	} {
+		if _, err := eng.CreateSession(protocol.SessionCreateParams{
+			WorkspaceID:  ws.ID,
+			Provider:     protocol.ProviderPi,
+			WorktreeBase: bad,
+		}); !errors.Is(err, ErrSessionLocation) {
+			t.Fatalf("expected ErrSessionLocation for %q, got %v", bad, err)
+		}
+	}
+}
+
+func TestParseRemoteBranchesAndSplitRef(t *testing.T) {
+	remotes := []string{"origin", "team/origin"}
+	out := strings.Join([]string{
+		"origin/HEAD\trefs/remotes/origin/main",
+		"origin/main\t",
+		"origin/feature/HEAD\t",
+		"team/origin/HEAD\t",
+		"team/origin/feature/HEAD\t",
+		"stale/HEAD\t",
+		"stale/nested/HEAD\t",
+	}, "\n")
+	got := parseRemoteBranches(out, remotes)
+	want := []string{
+		"origin/main",
+		"origin/feature/HEAD",
+		"team/origin/feature/HEAD",
+		"stale/nested/HEAD",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("parseRemoteBranches = %+v, want %+v", got, want)
+	}
+	if r, b, ok := splitRemoteTrackingRef("refs/remotes/team/origin/feature/HEAD", remotes); !ok || r != "team/origin" || b != "feature/HEAD" {
+		t.Fatalf("splitRemoteTrackingRef team/origin/feature/HEAD = (%q, %q, %v)", r, b, ok)
+	}
+	if _, _, ok := splitRemoteTrackingRef("refs/remotes/team/origin/HEAD", remotes); ok {
+		t.Fatal("expected team/origin/HEAD rejected")
+	}
+}

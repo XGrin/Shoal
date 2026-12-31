@@ -141,6 +141,10 @@ type copySet struct {
 	ErrPermission                 string
 	ErrTerminalUnavailable        string
 	ErrOpenDefaultApp             string
+	ErrBranchTrackingConflict     string
+	ErrBranchLocalChanges         string
+	ErrBranchWorktreeInUse        string
+	ErrBranchSwitchFailed         string
 	ErrUnexpected                 string
 	AddWorkspace                  string
 	RemoveWorkspace               string
@@ -409,6 +413,10 @@ var copyZH = copySet{
 	ErrPermission:                 "没有权限执行此操作，请检查访问权限。",
 	ErrTerminalUnavailable:        "当前无法打开终端，终端可能正被占用或已达到数量上限。",
 	ErrOpenDefaultApp:             "无法使用默认应用打开文件，请检查系统默认应用设置。",
+	ErrBranchTrackingConflict:     "同名本地分支已存在且未跟踪所选远程分支，已保留现有分支和 upstream。",
+	ErrBranchLocalChanges:         "本地未提交更改会被覆盖，无法切换分支。请先提交或暂存更改。",
+	ErrBranchWorktreeInUse:        "该分支已被其他工作树占用，无法在项目目录检出。",
+	ErrBranchSwitchFailed:         "无法切换分支，请检查本地未提交更改或其他工作树占用。",
 	ErrUnexpected:                 "操作未能完成，请稍后重试。",
 	AddWorkspace:                  "添加项目目录",
 	RemoveWorkspace:               "移除",
@@ -677,6 +685,10 @@ var copyEN = copySet{
 	ErrPermission:                 "Permission denied. Check access permissions and try again.",
 	ErrTerminalUnavailable:        "Unable to open terminal. It may be in use or the terminal limit has been reached.",
 	ErrOpenDefaultApp:             "Couldn't open the file with the default app.",
+	ErrBranchTrackingConflict:     "A local branch with that name already exists and does not track the selected remote branch. Existing branch and upstream were kept.",
+	ErrBranchLocalChanges:         "Uncommitted local changes would be overwritten. Commit or stash them before switching branches.",
+	ErrBranchWorktreeInUse:        "That branch is already checked out in another worktree.",
+	ErrBranchSwitchFailed:         "Couldn't switch branch. Check uncommitted changes or other worktrees.",
 	ErrUnexpected:                 "Something went wrong. Please try again.",
 	AddWorkspace:                  "Add folder",
 	RemoveWorkspace:               "Remove",
@@ -909,6 +921,24 @@ func formatClientErr(cp copySet, err error) string {
 			"unexpected eof",
 		):
 		return cp.ErrNetwork
+	case containsAny(lower,
+		"already tracks ",
+		"already exists without tracking ",
+	):
+		return cp.ErrBranchTrackingConflict
+	case containsAny(lower,
+		"would be overwritten by",
+		"please commit your changes or stash them",
+		"overwritten by checkout",
+	):
+		return cp.ErrBranchLocalChanges
+	case containsAny(lower,
+		"already used by worktree",
+		"already checked out at",
+	):
+		return cp.ErrBranchWorktreeInUse
+	case containsAny(lower, "cannot switch branch"):
+		return cp.ErrBranchSwitchFailed
 	case errors.Is(err, os.ErrNotExist):
 		return cp.ErrFileNotFound
 	case errors.Is(err, os.ErrPermission),

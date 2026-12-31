@@ -630,6 +630,30 @@ func TestFormatClientErrCategories(t *testing.T) {
 			wantEN: copyEN.ErrPermission,
 		},
 		{
+			name:   "branch tracking conflict",
+			err:    errors.New(`invalid conversation location: branch "main" already tracks "origin/main" (conflicts with "upstream/main")`),
+			wantZH: copyZH.ErrBranchTrackingConflict,
+			wantEN: copyEN.ErrBranchTrackingConflict,
+		},
+		{
+			name:   "branch exists without upstream",
+			err:    errors.New(`invalid conversation location: branch "demo" already exists without tracking "origin/demo"`),
+			wantZH: copyZH.ErrBranchTrackingConflict,
+			wantEN: copyEN.ErrBranchTrackingConflict,
+		},
+		{
+			name:   "branch local changes overwrite",
+			err:    errors.New("error: Your local changes to the following files would be overwritten by checkout"),
+			wantZH: copyZH.ErrBranchLocalChanges,
+			wantEN: copyEN.ErrBranchLocalChanges,
+		},
+		{
+			name:   "branch used by worktree",
+			err:    errors.New("fatal: 'main' is already used by worktree at '/tmp/wt'"),
+			wantZH: copyZH.ErrBranchWorktreeInUse,
+			wantEN: copyEN.ErrBranchWorktreeInUse,
+		},
+		{
 			name:   "arbitrary unknown error",
 			err:    errors.New("rpc code 500: internal sqlite constraint violation"),
 			wantZH: copyZH.ErrUnexpected,
@@ -870,5 +894,41 @@ func TestClassifyGitErrorOtherFriendlyDetail(t *testing.T) {
 	}
 	if en.raw != raw {
 		t.Fatalf("EN gitErrOther raw = %q, want %q", en.raw, raw)
+	}
+}
+
+func TestClassifyGitErrorBranchConflicts(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       error
+		wantTitle [2]string
+	}{
+		{
+			name:      "upstream tracking mismatch",
+			err:       errors.New(`invalid conversation location: branch "main" already tracks "origin/main" (conflicts with "upstream/main")`),
+			wantTitle: [2]string{"分支跟踪目标冲突", "Branch tracking conflict"},
+		},
+		{
+			name:      "local branch without upstream",
+			err:       errors.New(`invalid conversation location: branch "main" already exists without tracking "upstream/main"`),
+			wantTitle: [2]string{"分支跟踪目标冲突", "Branch tracking conflict"},
+		},
+		{
+			name:      "checked out in another worktree",
+			err:       errors.New("fatal: 'main' is already used by worktree at '/repo/.worktrees/wt1'"),
+			wantTitle: [2]string{"分支已被其他工作树占用", "Branch in use by another worktree"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			zh := classifyGitError(tc.err, LangZH)
+			if zh.kind != gitErrBranchConflict || zh.title != tc.wantTitle[0] {
+				t.Fatalf("ZH = %+v, want kind=gitErrBranchConflict title=%q", zh, tc.wantTitle[0])
+			}
+			en := classifyGitError(tc.err, LangEN)
+			if en.kind != gitErrBranchConflict || en.title != tc.wantTitle[1] {
+				t.Fatalf("EN = %+v, want kind=gitErrBranchConflict title=%q", en, tc.wantTitle[1])
+			}
+		})
 	}
 }

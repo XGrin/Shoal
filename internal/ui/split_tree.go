@@ -162,6 +162,82 @@ func splitSwapLeaves(root *client.SplitNode, paneA, paneB string) (*client.Split
 	return walk(root), true
 }
 
+func splitAreDirectSiblingsInOrder(n *client.SplitNode, sourceID, targetID string, axis client.SplitAxis, insertFirst bool) bool {
+	if n == nil || !isSplitBranch(n) {
+		return false
+	}
+	if n.Axis == axis && n.First != nil && !isSplitBranch(n.First) && n.Second != nil && !isSplitBranch(n.Second) {
+		if insertFirst && n.First.ID == sourceID && n.Second.ID == targetID {
+			return true
+		}
+		if !insertFirst && n.First.ID == targetID && n.Second.ID == sourceID {
+			return true
+		}
+	}
+	return splitAreDirectSiblingsInOrder(n.First, sourceID, targetID, axis, insertFirst) ||
+		splitAreDirectSiblingsInOrder(n.Second, sourceID, targetID, axis, insertFirst)
+}
+
+// splitMoveLeaf moves an existing leaf (sourceID) out of its current branch and
+// splits targetID along axis, placing sourceID in First when insertFirst is true
+// (left/top drop) or in Second otherwise (right/bottom drop). Preserves sourceID's
+// node ID, session binding, and total leaf count (works even at maxSplitPanes).
+func splitMoveLeaf(root *client.SplitNode, sourceID, targetID string, axis client.SplitAxis, insertFirst bool, newBranchID string) (*client.SplitNode, bool) {
+	if root == nil || sourceID == "" || targetID == "" || sourceID == targetID {
+		return root, false
+	}
+	if axis != client.SplitRow && axis != client.SplitCol {
+		return root, false
+	}
+	sourceLeaf := splitFindLeaf(root, sourceID)
+	targetLeaf := splitFindLeaf(root, targetID)
+	if sourceLeaf == nil || targetLeaf == nil {
+		return root, false
+	}
+	if splitAreDirectSiblingsInOrder(root, sourceID, targetID, axis, insertFirst) {
+		return root, false
+	}
+	moved := sourceLeaf.Clone()
+	pruned, _, removed := splitCloseLeaf(root, sourceID)
+	if !removed || pruned == nil {
+		return root, false
+	}
+	var didInsert bool
+	var replace func(*client.SplitNode) *client.SplitNode
+	replace = func(cur *client.SplitNode) *client.SplitNode {
+		if cur == nil {
+			return nil
+		}
+		if isSplitBranch(cur) {
+			cp := *cur
+			cp.First = replace(cur.First)
+			cp.Second = replace(cur.Second)
+			return &cp
+		}
+		if cur.ID != targetID {
+			return cur.Clone()
+		}
+		didInsert = true
+		existing := cur.Clone()
+		first, second := existing, moved.Clone()
+		if insertFirst {
+			first, second = moved.Clone(), existing
+		}
+		return &client.SplitNode{
+			ID:     newBranchID,
+			Axis:   axis,
+			Ratio:  splitDefaultRatio,
+			First:  first,
+			Second: second,
+		}
+	}
+	next := replace(pruned)
+	if !didInsert {
+		return root, false
+	}
+	return next, true
+}
+
 func firstLeafIDOf(n *client.SplitNode) string {
 	if n == nil {
 		return ""

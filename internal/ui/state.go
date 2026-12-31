@@ -11,6 +11,7 @@ import (
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -273,6 +274,7 @@ type App struct {
 	githubPreviews              map[githubPreviewKey]*myui.Signal[githubPreviewEntry]
 	githubPreviewLoading        map[githubPreviewKey]bool
 	githubPreviewHostGen        map[string]uint64
+	ghCompletionCache           *ghCompletionCache
 	inspectorWidth              *myui.Signal[float32]
 	router                      *myui.Router
 	listEl                      *myui.ListElement[*transcriptRow, string]
@@ -514,7 +516,31 @@ func newConversationState(c client.Client, opts Options) *App {
 	// Chat Markdown loads only local images confined to the active workspace
 	// via chatMarkdownOpts; remote/data images stay as alt text, and external links confirm before opening.
 	a.mdOpts = markdown.Options{
-		Theme:    &markdown.Theme{FontSize: textSizeDIP(initAppPrefs.TextSize), CodeSize: codeSizeEm(initAppPrefs.CodeSize), InlineCodeSize: codeSizeEm(initAppPrefs.CodeSize), LineHeight: 1.48, CodeLineHeight: 1.38, CodeBlockRadius: rheaRadiusField, CodeBlockBackground: colSurfaceSubtle, CodeBlockBorder: colHairline, CodeBackground: colSurfaceSubtle},
+		Theme: &markdown.Theme{
+			Font:                transcriptBodyFont(),
+			FontSize:            textSizeDIP(initAppPrefs.TextSize),
+			CodeSize:            codeSizeEm(initAppPrefs.CodeSize),
+			InlineCodeSize:      codeSizeEm(initAppPrefs.CodeSize),
+			LineHeight:          transcriptBodyLineHeight,
+			CodeLineHeight:      1.40,
+			Text:                colTranscriptBody,
+			Muted:               colTranscriptMeta,
+			Strong:              s.Palette.Text,
+			StrongWeight:        s.Semibold,
+			Code:                s.Palette.Text,
+			CodeBackground:      colInlineCodeBg,
+			CodeBlockRadius:     rheaRadiusField,
+			CodeBlockBackground: colSurfaceSubtle,
+			CodeBlockBorder:     colHairline,
+			Headings: [6]markdown.HeadingStyle{
+				{Color: s.Palette.Text},
+				{Color: s.Palette.Text},
+				{Color: s.Palette.Text},
+				{Color: s.Palette.Text},
+				{Color: s.Palette.Text},
+				{Color: colTextSecondary},
+			},
+		},
 		WrapCode: initAppPrefs.WrapCodeBlocks,
 		Reveal:   &markdown.Reveal{Unit: markdown.ByWord},
 		OnLink:   a.openMarkdownLink,
