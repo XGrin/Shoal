@@ -779,6 +779,7 @@ func (a *App) completionMenu(area *myui.TextAreaElement, anchor myui.Element, ce
 				if it.Repo != "" {
 					if r.params.Repo == "" {
 						ghLastRepo.Set(it.Repo)
+						a.compose.ghLastRepo = it.Repo
 					}
 					break
 				}

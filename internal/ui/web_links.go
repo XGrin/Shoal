@@ -46,11 +46,20 @@ func (a *App) openWebLink(raw string) {
 		a.notifyToast(stringsFor(a.lang.Peek()).InvalidWebLink, "error")
 		return
 	}
-	if strings.EqualFold(u.Host, "github.com") && u.User == nil {
-		if link, err := protocol.GitHubURL("https://github.com" + u.EscapedPath()); err == nil {
-			a.panelSessionFor(a.activePanelScopePeek()).openGitHub(link)
-			a.showInspector(classifyWidth(a.ctx.Size().Peek().Width))
-			return
+	if (strings.EqualFold(u.Host, "github.com") || strings.EqualFold(u.Host, "www.github.com")) &&
+		u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+		if _, ok := a.client.(repositoryClient); ok {
+			if scope := a.activePanelScopePeek(); scope != "" {
+				if link, err := protocol.GitHubURL("https://github.com" + u.EscapedPath()); err == nil {
+					mode := layoutDesktop
+					if a.ctx != nil {
+						mode = classifyWidth(a.ctx.Size().Peek().Width)
+					}
+					a.panelSessionFor(scope).openGitHub(link)
+					a.showInspector(mode)
+					return
+				}
+			}
 		}
 	}
 	host := client.NormalizeLinkHost(u)

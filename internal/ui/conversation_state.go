@@ -730,6 +730,23 @@ func (a *App) regenerateTitleBlockedPeek(sess client.Session, busy bool) bool {
 	return host.ID == "" || host.ConnState != client.ConnConnected
 }
 
+func (a *App) modelDisplayNamePeek(hostID string, prov client.Provider, modelID string) string {
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return ""
+	}
+	cap := a.shellApp().hostByIDPeek(hostID).Capability(prov)
+	for _, m := range cap.ModelCatalog {
+		if m.ID == modelID {
+			if name := strings.TrimSpace(m.DisplayName); name != "" {
+				return name
+			}
+			return modelID
+		}
+	}
+	return modelID
+}
+
 func (a *App) regenerateSessionTitle(sess client.Session) {
 	if !a.canRegenerateSessionTitle(sess) {
 		return
@@ -744,6 +761,7 @@ func (a *App) regenerateSessionTitle(sess client.Session) {
 	}
 	shell := a.shellApp()
 	lang := a.lang.Peek()
+	_, configuredModel := shell.agentsForHostPeek(sess.HostID).TitleModelChoice()
 	a.setSessionRegeneratingTitle(key, true)
 	shell.notifyToast(sideRegenTitleRunning[lang], "info")
 	a.runAsync(func() func() {
@@ -763,6 +781,19 @@ func (a *App) regenerateSessionTitle(sess client.Session) {
 				return
 			}
 			if res.UsedFallback {
+				modelLabel := shell.modelDisplayNamePeek(sess.HostID, sess.Provider, res.Model)
+				if configuredModel != "" {
+					if modelLabel != "" {
+						shell.notifyToast(fmt.Sprintf(sideRegenTitleConfiguredFallback[curLang], modelLabel), "info")
+					} else {
+						shell.notifyToast(sideRegenTitleConfiguredFallbackNoModel[curLang], "info")
+					}
+					return
+				}
+				if modelLabel != "" {
+					shell.notifyToast(fmt.Sprintf(sideRegenTitleFallbackWithModel[curLang], modelLabel), "info")
+					return
+				}
 				shell.notifyToast(sideRegenTitleFallback[curLang], "info")
 				return
 			}

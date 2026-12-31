@@ -37,6 +37,23 @@ func (e *Engine) bumpTitleEditGen(sessionID string) {
 	e.titleEditGen[sessionID]++
 }
 
+func modelAvailableForTitle(caps protocol.Capabilities, org protocol.Organization, prov protocol.Provider, model string) bool {
+	if len(caps.ModelCatalog) == 0 {
+		return true
+	}
+	for _, m := range caps.ModelCatalog {
+		if strings.TrimSpace(m.ID) == model {
+			return true
+		}
+	}
+	for _, custom := range org.Agents.CustomModels[string(prov)] {
+		if strings.TrimSpace(custom) == model {
+			return true
+		}
+	}
+	return false
+}
+
 // RegenerateSessionTitle summarizes the session's conversation history in an
 // isolated, read-only, tool-free single turn and updates the session title
 // without writing to user chat history or overwriting concurrent manual edits.
@@ -62,16 +79,45 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return res, err
 	}
 
-	ad, ok := e.adapters[initialSess.Provider]
-	if !ok || ad == nil {
-		return res, fmt.Errorf("%w: %s", ErrProviderUnavailable, initialSess.Provider)
+	org, _ := e.Organization()
+	var configuredProv protocol.Provider
+	var configuredModel string
+	if tm := org.Agents.TitleModel; tm != nil {
+		configuredProv = protocol.Provider(strings.TrimSpace(tm.Provider))
+		configuredModel = strings.TrimSpace(tm.Model)
 	}
-	caps := ad.Capabilities()
-	if !caps.Available {
-		return res, fmt.Errorf("%w: %s", ErrProviderUnavailable, initialSess.Provider)
+
+	sessAd, _ := e.adapters[initialSess.Provider]
+	requireSessionAdapter := func() (harness.Adapter, protocol.Capabilities, error) {
+		if sessAd == nil {
+			return nil, protocol.Capabilities{}, fmt.Errorf("%w: %s", ErrProviderUnavailable, initialSess.Provider)
+		}
+		caps := sessAd.Capabilities()
+		if !caps.Available {
+			return nil, caps, fmt.Errorf("%w: %s", ErrProviderUnavailable, initialSess.Provider)
+		}
+		if caps.AuthState.Normalized().NeedsAuth() {
+			return nil, caps, fmt.Errorf("%w: %s", ErrProviderAuth, initialSess.Provider)
+		}
+		return sessAd, caps, nil
 	}
-	if caps.AuthState.Normalized().NeedsAuth() {
-		return res, fmt.Errorf("%w: %s", ErrProviderAuth, initialSess.Provider)
+
+	var titleAd harness.Adapter
+	titleAdReady := false
+	if configuredProv != "" && configuredModel != "" {
+		if cand, ok := e.adapters[configuredProv]; ok && cand != nil {
+			candCaps := cand.Capabilities()
+			if candCaps.Available && !candCaps.AuthState.Normalized().NeedsAuth() &&
+				modelAvailableForTitle(candCaps, org, configuredProv, configuredModel) {
+				titleAd = cand
+				titleAdReady = true
+			}
+		}
+	}
+	if !titleAdReady {
+		if _, _, err := requireSessionAdapter(); err != nil {
+			return res, err
+		}
 	}
 
 	// Run in a fresh empty temporary directory so the subprocess never sits inside
@@ -96,19 +142,18 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return true
 	}
 
-	lightModel := pickLightweightModel(caps, "")
 	usedFallback := false
-	usedModel := lightModel
+	usedModel := ""
 
-	runAttempt := func(attemptCtx context.Context, model string) (bool, error) {
-		raw, errMsg, attemptErr := runIsolatedDraftAttemptWithOptions(attemptCtx, ad, dir, model, "title-regen", prompt, true)
+	runAttempt := func(attemptCtx context.Context, targetAd harness.Adapter, model string) (bool, error) {
+		raw, errMsg, attemptErr := runIsolatedDraftAttemptWithOptions(attemptCtx, targetAd, dir, model, "title-regen", prompt, true)
 		if attemptErr != nil {
 			if errors.Is(attemptErr, harness.ErrToolIsolationUnsupported) {
 				return false, attemptErr
 			}
 			if protocol.IsAuthFailureError(errMsg) || protocol.IsAuthFailureError(attemptErr.Error()) {
-				e.updateProviderAuthAsync(ad.Provider(), protocol.AuthExpired, "")
-				return false, fmt.Errorf("%w: %s", ErrProviderAuth, ad.Provider())
+				e.updateProviderAuthAsync(targetAd.Provider(), protocol.AuthExpired, "")
+				return false, fmt.Errorf("%w: %s", ErrProviderAuth, targetAd.Provider())
 			}
 			return false, attemptErr
 		}
@@ -118,8 +163,42 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return false, ErrTitleRegenerateFailed
 	}
 
-	if lightModel != "" && lightModel != initialSess.Model {
-		// Leave headroom for fallback if the lightweight model stalls.
+	runSessionFallback := func(flagFallback bool, modelOverride string) error {
+		ad, caps, err := requireSessionAdapter()
+		if err != nil {
+			return err
+		}
+		modelToRun := initialSess.Model
+		if modelOverride != "" {
+			modelToRun = modelOverride
+		}
+		reported := modelToRun
+		if reported == "" {
+			reported = caps.ModelCatalog.DefaultID()
+		}
+		usedFallback = flagFallback
+		usedModel = reported
+		matched, attemptErr := runAttempt(draftCtx, ad, modelToRun)
+		if !matched {
+			if errors.Is(attemptErr, harness.ErrToolIsolationUnsupported) {
+				return ErrTitleRegenerateFailed
+			}
+			if errors.Is(attemptErr, ErrProviderAuth) {
+				return attemptErr
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if draftCtx.Err() != nil {
+				return draftCtx.Err()
+			}
+			return ErrTitleRegenerateFailed
+		}
+		return nil
+	}
+
+	runPreferredWithFallback := func(preferredAd harness.Adapter, preferredModel string) error {
+		// Leave headroom for fallback if the preferred model stalls.
 		tryCtx := draftCtx
 		tryCancel := func() {}
 		if deadline, hasDeadline := draftCtx.Deadline(); hasDeadline {
@@ -127,60 +206,59 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 				tryCtx, tryCancel = context.WithTimeout(draftCtx, rem*3/5)
 			}
 		}
-		matched, attemptErr := runAttempt(tryCtx, lightModel)
+		matched, attemptErr := runAttempt(tryCtx, preferredAd, preferredModel)
 		tryCancel()
 		if matched {
 			usedFallback = false
-			usedModel = lightModel
+			usedModel = preferredModel
+			return nil
+		}
+		if errors.Is(attemptErr, harness.ErrToolIsolationUnsupported) && preferredAd.Provider() == initialSess.Provider {
+			return ErrTitleRegenerateFailed
+		}
+		if errors.Is(attemptErr, ErrProviderAuth) && preferredAd.Provider() == initialSess.Provider {
+			return attemptErr
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if draftCtx.Err() != nil {
+			return draftCtx.Err()
+		}
+		return runSessionFallback(true, "")
+	}
+
+	if configuredProv != "" && configuredModel != "" {
+		if !titleAdReady {
+			// Configured title agent/model is unavailable on this host -> fall back immediately to session model.
+			if err := runSessionFallback(true, ""); err != nil {
+				return res, err
+			}
+		} else if configuredProv == initialSess.Provider && configuredModel == initialSess.Model {
+			if err := runSessionFallback(false, configuredModel); err != nil {
+				return res, err
+			}
 		} else {
-			if errors.Is(attemptErr, harness.ErrToolIsolationUnsupported) {
-				return res, ErrTitleRegenerateFailed
-			}
-			if errors.Is(attemptErr, ErrProviderAuth) {
-				return res, attemptErr
-			}
-			if ctx.Err() != nil {
-				return res, ctx.Err()
-			}
-			if draftCtx.Err() != nil {
-				return res, draftCtx.Err()
-			}
-			usedFallback = true
-			usedModel = initialSess.Model
-			fbMatched, fbErr := runAttempt(draftCtx, initialSess.Model)
-			if !fbMatched {
-				if errors.Is(fbErr, ErrProviderAuth) {
-					return res, fbErr
-				}
-				if ctx.Err() != nil {
-					return res, ctx.Err()
-				}
-				if draftCtx.Err() != nil {
-					return res, draftCtx.Err()
-				}
-				return res, ErrTitleRegenerateFailed
+			if err := runPreferredWithFallback(titleAd, configuredModel); err != nil {
+				return res, err
 			}
 		}
 	} else {
-		// No lightweight model in catalog -> fall back to the session's own model and flag UsedFallback.
-		// If the session is already configured to the lightweight model itself, keep UsedFallback false.
-		usedFallback = lightModel == ""
-		usedModel = initialSess.Model
-		if lightModel != "" {
-			usedModel = lightModel
+		ad, caps, err := requireSessionAdapter()
+		if err != nil {
+			return res, err
 		}
-		matched, attemptErr := runAttempt(draftCtx, usedModel)
-		if !matched {
-			if errors.Is(attemptErr, ErrProviderAuth) {
-				return res, attemptErr
+		lightModel := pickLightweightModel(caps, "")
+		if lightModel != "" && lightModel != initialSess.Model {
+			if err := runPreferredWithFallback(ad, lightModel); err != nil {
+				return res, err
 			}
-			if ctx.Err() != nil {
-				return res, ctx.Err()
+		} else {
+			// No lightweight model in catalog -> fall back to the session's own model and flag UsedFallback.
+			// If the session is already configured to the lightweight model itself, keep UsedFallback false.
+			if err := runSessionFallback(lightModel == "", lightModel); err != nil {
+				return res, err
 			}
-			if draftCtx.Err() != nil {
-				return res, draftCtx.Err()
-			}
-			return res, ErrTitleRegenerateFailed
 		}
 	}
 

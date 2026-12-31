@@ -238,24 +238,34 @@ func (a *App) chatMarkdownOpts() *markdown.Options {
 	if a.sessionMDOpts == nil || a.sessionMDKey != key {
 		mermaid := newChatMermaid(a)
 		math := newChatMath(a, fontSize)
+		ghMD := newChatGitHubMarkdown(a, math)
 		opts := &markdown.Options{
 			Theme:      shell.mdOpts.Theme,
 			Extensions: parser.Default | parser.ExtDollarMath,
 			WrapCode:   shell.mdOpts.WrapCode,
 			Reveal:     shell.mdOpts.Reveal,
 			OnLink:     a.openMarkdownLink,
+			LinkIcon:   ghMD.linkIcon,
+			Preview:    ghMD.preview,
 			Code: map[string]func(*markdown.CodeBlockView){
 				"mermaid": mermaid.codeBlock,
 			},
 			Math:       math.displayBlock,
 			InlineMath: math.inlineObject,
+			Block:      ghMD.block,
 		}
 		if root != "" {
 			dir := root
+			imgs := newChatImages(a, dir, fontSize)
 			opts.LoadImage = func(raw string) (myui.ImageSource, error) {
 				return loadWorkspaceImage(dir, raw)
 			}
-			opts.Block = newChatImages(a, dir, fontSize).block
+			opts.Block = func(d *parser.Document, i int) bool {
+				if imgs.block(d, i) {
+					return true
+				}
+				return ghMD.block(d, i)
+			}
 		}
 		a.sessionMDOpts = opts
 		a.sessionMDKey = key

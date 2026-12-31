@@ -829,7 +829,19 @@ func TestMarkdownLinkRouting(t *testing.T) {
 		st := a.panelSessionFor(a.activePanelScopePeek())
 		for _, item := range []string{"issues/31", "pull/326"} {
 			u := "https://github.com/a/b/" + item
-			open(u + "?test=1#issuecomment-123")
+			withFrag := u + "?test=1#issuecomment-123"
+			open(withFrag)
+			settleFrames(tt)
+			if st.findTabByID(u) != nil {
+				t.Fatalf("width=%v query/fragment URL %q must not be stripped into internal panel tab", width, withFrag)
+			}
+			if got := a.pendingWebLink.Peek().URL; got != withFrag {
+				t.Fatalf("width=%v query/fragment URL = %q, want %q", width, got, withFrag)
+			}
+			a.pendingWebLink.Set(webLinkConfirm{})
+			settleFrames(tt)
+
+			open("https://github.com/A/B/" + item + "/")
 			tab := st.findTabByID(u)
 			open(u)
 			if tab == nil || st.findTabByID(u) != tab || st.activeTabID.Peek() != u {
@@ -837,7 +849,7 @@ func TestMarkdownLinkRouting(t *testing.T) {
 			}
 		}
 		if tt.HasText("打开链接？") {
-			t.Fatalf("width=%v github issue/PR link should bypass confirmation dialog", width)
+			t.Fatalf("width=%v canonical github issue/PR link should bypass confirmation dialog", width)
 		}
 		if width == 1400 && !a.inspectorOpen.Peek() || width == 390 && !a.mobileInspector.Peek() {
 			t.Fatal("inspector hidden")

@@ -233,6 +233,37 @@ func TestEngineClientRegenerateSessionTitleBroadcastAndFallback(t *testing.T) {
 		t.Fatalf("unexpected fallback regen result: %+v", res2)
 	}
 	waitTitle("回退模型生成的新标题")
+
+	// 3. Configure an explicit title model via SetOrganization, verify it survives a fresh client reconnect
+	// and is used for title regeneration without changing the session's regular model.
+	ad.mu.Lock()
+	ad.failMini = false
+	ad.reply = "指定模型生成的新标题"
+	ad.mu.Unlock()
+
+	org := ecA.Organization("h1")
+	org.Agents.TitleModel = &protocol.TitleModelChoice{Provider: string(protocol.ProviderCodex), Model: "gpt-5.4"}
+	if _, err := ecA.SetOrganization(ctx, "h1", org); err != nil {
+		t.Fatalf("SetOrganization (title model): %v", err)
+	}
+
+	ecC := client.NewEngineClient(client.EngineClientOptions{RPCTimeout: 5 * time.Second})
+	defer ecC.Close()
+	ecC.AddHost(client.HostConfig{ID: "h1", Name: "Engine", Kind: client.HostLocal, URL: wsURL, Token: tok})
+	if err := ecC.ConnectHost(ctx, "h1"); err != nil {
+		t.Fatalf("ConnectHost C: %v", err)
+	}
+	if gotProv, gotMdl := client.AgentPrefs(ecC.Organization("h1").Agents).TitleModelChoice(); gotProv != client.ProviderCodex || gotMdl != "gpt-5.4" {
+		t.Fatalf("reconnected client lost TitleModelChoice: got (%q, %q)", gotProv, gotMdl)
+	}
+	res3, err := ecC.RegenerateSessionTitle(ctx, sess.Key())
+	if err != nil {
+		t.Fatalf("RegenerateSessionTitle (configured): %v", err)
+	}
+	if !res3.Updated || res3.UsedFallback || res3.Model != "gpt-5.4" || res3.Title != "指定模型生成的新标题" {
+		t.Fatalf("unexpected configured regen result: %+v", res3)
+	}
+	waitTitle("指定模型生成的新标题")
 }
 
 func TestEngineClientRegenerateSessionTitleOldEngineRejected(t *testing.T) {
