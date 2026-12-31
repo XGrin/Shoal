@@ -877,10 +877,10 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 						}
 						myui.Show(func() bool { return noticeTiming.Get() != "" }, func() {
 							myui.Text("·").Style(
-								s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true),
+								s.FontSize(11.5), s.TextColor(colTranscriptMeta), s.NoShrink(true),
 							)
 							myui.Text(noticeTiming.Get).Style(
-								s.FontSize(12), s.TextColor(colTextTertiary),
+								s.FontSize(11.5), s.FontWeight(s.Regular), s.TextColor(colTranscriptMeta),
 								s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 							)
 						})
@@ -1233,9 +1233,10 @@ func (a *App) renderActivityHeader(group *activityGroup) {
 	summary := myui.NewMemo(func() string {
 		return activitySummary(group.members.Get(), a.shellApp().currentPanelTarget(), a.lang.Get())
 	})
-	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0), s.Height(26), s.Gap(8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(func() bool {
+	hovered := myui.NewSignal(false)
+	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0), s.Height(26), s.Gap(7), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(func() bool {
 		return group.open(a.activeSess.Get(), a.shellApp().appPrefs.Get().AutoCollapseSteps)
-	}).Label(summary.Get).OnClick(func() {
+	}).Label(summary.Get).OnHover(hovered.Set).OnClick(func() {
 		a.holdTranscriptPlaceFor(activityFoldTime)
 		if group.open(a.activeSess.Peek(), a.shellApp().appPrefs.Peek().AutoCollapseSteps) {
 			a.collapseActivityGroup(group, myui.Current(), true)
@@ -1247,9 +1248,14 @@ func (a *App) renderActivityHeader(group *activityGroup) {
 			sess := a.activeSess.Get()
 			return sess.State == client.SessionRunning && group.header.belongsToActiveTurn(sess)
 		}, thinkingSpinner, func() {
-			foldChevron(func() bool { return group.open(a.activeSess.Get(), a.shellApp().appPrefs.Get().AutoCollapseSteps) }, 14, colTextSecondary)
+			foldChevron(func() bool { return group.open(a.activeSess.Get(), a.shellApp().appPrefs.Get().AutoCollapseSteps) }, 12.5, colTranscriptMeta)
 		})
-		myui.Text(summary.Get).Style(s.FontSize(13), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+		myui.Text(summary.Get).Style(
+			s.FontSize(12.5), s.FontWeight(s.Regular),
+			s.TextColor(colTranscriptMeta),
+			s.When(hovered.Get, s.TextColor(colTextSecondary)),
+			s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+		)
 	})
 }
 
@@ -1569,14 +1575,14 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 					}
 					return tc.Duration
 				}).Style(s.Dynamic(func() s.Attr {
-					col := colTextTertiary
+					col := colTranscriptMeta
 					if toolEffectiveStatus(r.tool.Get()) == client.ToolFailed {
 						col = s.Palette.Danger
 					}
 					return s.Of(s.FontSize(11.5), s.TextColor(col), s.NoShrink(true))
 				}))
 				if hasDetails {
-					foldChevron(r.expanded.Get, 12, colTextTertiary)
+					foldChevron(r.expanded.Get, 12, colTranscriptMeta)
 				}
 
 			})
@@ -2486,7 +2492,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 	myui.Row().Style(stripStyle).Children(func() {
 		myui.Show(hasTurnTiming, func() {
 			myui.Text(turnTimingText.Get).Style(
-				s.FontSize(12), s.TextColor(colTextSecondary),
+				s.FontSize(11.5), s.FontWeight(s.Regular), s.TextColor(colTranscriptMeta),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
 		})
@@ -2497,7 +2503,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 			myui.Text(func() string {
 				return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
 			}).Style(
-				s.FontSize(12), s.TextColor(colTextSecondary),
+				s.FontSize(11.5), s.FontWeight(s.Regular), s.TextColor(colTranscriptMeta),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
 				myui.Animate(&myui.Transition{
@@ -2541,7 +2547,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 							if isCopied {
 								glyph(icCheck, 14, colTextSecondary)
 							} else {
-								glyph(icCopy, 14, colTextSecondary)
+								glyph(icCopy, 14, colTranscriptMeta)
 							}
 						})
 					})
@@ -2553,7 +2559,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 						if alwaysVisible {
 							btn.Style(s.Width(44), s.Height(44))
 						}
-						btn.Children(func() { glyph(icPencil, 14, colTextSecondary) })
+						btn.Children(func() { glyph(icPencil, 14, colTranscriptMeta) })
 					})
 				}
 				if !alignEnd {
@@ -2571,7 +2577,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 							OnClick(func() { a.forkSession(a.activeSess.Peek(), a.isMobileViewportPeek()) }).
 							Style(actionBtnStyle)
 						forkBtn.Children(func() {
-							glyph(icGitBranch, 14, colTextSecondary)
+							glyph(icGitBranch, 14, colTranscriptMeta)
 						})
 					})
 				}

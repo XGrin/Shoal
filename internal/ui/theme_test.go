@@ -928,3 +928,160 @@ func TestPhase3SinglePrimaryEnforcementAcrossDocks(t *testing.T) {
 		})
 	}
 }
+
+func TestTranscriptColorHierarchyAndTypography(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		theme *myui.Theme
+	}{
+		{"light", LightTheme()},
+		{"dark", DarkTheme()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canvas := tc.theme.Resolve(colCanvasBg)
+			subtle := tc.theme.Resolve(colCanvasSubtle)
+			bubble := tc.theme.Resolve(colUserBubble)
+			inlineCode := tc.theme.Resolve(colInlineCodeBg)
+			strong := tc.theme.Text
+			body := tc.theme.Resolve(colTranscriptBody)
+			secondary := tc.theme.Resolve(colTextSecondary)
+			meta := tc.theme.Resolve(colTranscriptMeta)
+
+			// User bubble must stand apart from canvas and generic subtle surface.
+			if bubble == canvas || bubble == tc.theme.Resolve(colSurfaceSubtle) {
+				t.Errorf("%s colUserBubble (%s) should stay distinct from canvas (%s) and colSurfaceSubtle", tc.name, hexColor(bubble), hexColor(canvas))
+			}
+
+			// Clear four-tier contrast ladder on canvas: Strong/Heading > Body > Secondary > Meta.
+			cStrong := contrastRatio(strong, canvas)
+			cBody := contrastRatio(body, canvas)
+			cSecondary := contrastRatio(secondary, canvas)
+			cMeta := contrastRatio(meta, canvas)
+			if !(cStrong > cBody && cBody > cSecondary && cSecondary > cMeta) {
+				t.Errorf("%s transcript contrast ladder invalid on canvas: strong=%.2f body=%.2f secondary=%.2f meta=%.2f",
+					tc.name, cStrong, cBody, cSecondary, cMeta)
+			}
+			// WCAG AA compliance for all transcript roles.
+			if cBody < 10 {
+				t.Errorf("%s colTranscriptBody on canvas contrast = %.2f:1, want >= 10:1", tc.name, cBody)
+			}
+			if r := contrastRatio(body, bubble); r < 10 {
+				t.Errorf("%s colTranscriptBody on colUserBubble contrast = %.2f:1, want >= 10:1", tc.name, r)
+			}
+			if r := contrastRatio(strong, inlineCode); r < 10 {
+				t.Errorf("%s Theme.Text on colInlineCodeBg contrast = %.2f:1, want >= 10:1", tc.name, r)
+			}
+			if cMeta < 4.5 {
+				t.Errorf("%s colTranscriptMeta on canvas contrast = %.2f:1, want >= 4.5:1", tc.name, cMeta)
+			}
+			if r := contrastRatio(meta, subtle); r < 4.5 {
+				t.Errorf("%s colTranscriptMeta on colCanvasSubtle contrast = %.2f:1, want >= 4.5:1", tc.name, r)
+			}
+		})
+	}
+
+	// Verify markdown theme defaults wire up the hierarchy tokens cleanly.
+	mc := client.NewMockClient(client.MockOptions{})
+	app := NewApp(mc, Options{Lang: LangZH, Theme: ThemeLight})
+	th := app.mdOpts.Theme
+	if th == nil {
+		t.Fatal("mdOpts.Theme must be initialized")
+	}
+	if th.Text != colTranscriptBody {
+		t.Errorf("mdOpts.Theme.Text = %v, want colTranscriptBody", th.Text)
+	}
+	if th.Strong != s.Palette.Text || th.StrongWeight != s.Semibold {
+		t.Errorf("mdOpts.Theme.Strong/StrongWeight = (%v, %v), want (Palette.Text, Semibold)", th.Strong, th.StrongWeight)
+	}
+	if th.Muted != colTranscriptMeta {
+		t.Errorf("mdOpts.Theme.Muted = %v, want colTranscriptMeta", th.Muted)
+	}
+	if th.CodeBackground != colInlineCodeBg {
+		t.Errorf("mdOpts.Theme.CodeBackground = %v, want colInlineCodeBg", th.CodeBackground)
+	}
+	if th.LineHeight != transcriptBodyLineHeight {
+		t.Errorf("mdOpts.Theme.LineHeight = %v, want %v", th.LineHeight, transcriptBodyLineHeight)
+	}
+	if th.Font != transcriptBodyFont() {
+		t.Errorf("mdOpts.Theme.Font = %q, want %q", th.Font, transcriptBodyFont())
+	}
+	for i := 0; i < 5; i++ {
+		if th.Headings[i].Color != s.Palette.Text {
+			t.Errorf("mdOpts.Theme.Headings[%d].Color = %v, want Palette.Text", i, th.Headings[i].Color)
+		}
+	}
+
+	// Render a mixed Chinese/English transcript across light, dark, and narrow viewports.
+	for _, vp := range []struct {
+		name  string
+		mode  ThemeMode
+		dark  bool
+		theme *myui.Theme
+		w, h  float32
+	}{
+		{"desktop-light", ThemeLight, false, LightTheme(), 1160, 760},
+		{"desktop-dark", ThemeDark, true, DarkTheme(), 1160, 760},
+		{"narrow-light", ThemeLight, false, LightTheme(), 390, 780},
+	} {
+		t.Run(vp.name, func(t *testing.T) {
+			mc := client.NewMockClient(client.MockOptions{})
+			a := NewApp(mc, Options{Lang: LangZH, Theme: vp.mode})
+			tt := newUITester(t, a.View, vp.w, vp.h)
+			defer tt.Close()
+			tt.SetDark(vp.dark)
+			settleFrames(tt)
+
+			if vp.w < 640 {
+				key := mc.Sessions(mc.Hosts()[0].ID, "")[0].Key()
+				selectSessionAndWait(t, tt, a, key, true)
+			}
+
+			sess := a.activeSess.Peek()
+			now := time.Now()
+			if sess.TurnTimings == nil {
+				sess.TurnTimings = map[string]client.TurnTiming{}
+			}
+			sess.TurnTimings["t-typo"] = client.TurnTiming{CreatedAt: now.Add(-12 * time.Second), CompletedAt: now}
+			a.setActiveSession(sess)
+
+			userMsg := "请对比浅色与深色主题下的中文长段落、English 混排和行内代码。"
+			assistantMD := "## 配色与字重层级\n\n在 `internal/ui/theme.go` 中调整 **正文墨色** 与行高，让中文长段落与辅助信息在扫读时层次清晰。"
+			a.mountSession(sess.Key(), sess, []client.Item{
+				{
+					ID:        "u-typo",
+					TurnID:    "t-typo",
+					Kind:      client.ItemUserMessage,
+					Markdown:  userMsg,
+					CreatedAt: now.Add(-14 * time.Second),
+				},
+				{
+					ID:     "tool-typo",
+					TurnID: "t-typo",
+					Kind:   client.ItemToolCall,
+					Tool: &client.ToolCall{
+						Name:     "Read",
+						Summary:  "internal/ui/theme.go",
+						FilePath: "internal/ui/theme.go",
+						Status:   client.ToolDone,
+						Duration: "0.2s",
+					},
+					CreatedAt: now.Add(-10 * time.Second),
+				},
+				{
+					ID:        "a-typo",
+					TurnID:    "t-typo",
+					Kind:      client.ItemAssistantMessage,
+					Markdown:  assistantMD,
+					CreatedAt: now,
+				},
+			}, nil, false)
+			tt.Advance(350 * time.Millisecond)
+			settleFrames(tt)
+
+			if !tt.HasText(userMsg) || !tt.HasText("配色与字重层级") {
+				t.Fatalf("%s: expected rendered user bubble and assistant heading; texts=%v", vp.name, tt.Texts())
+			}
+			assertNoReactiveViolations(t, tt)
+		})
+	}
+}

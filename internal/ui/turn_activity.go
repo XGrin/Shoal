@@ -288,8 +288,8 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 					s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Expanded(open.Get).Label(title).OnClick(toggleOpen).Children(func() {
-					glyph(icPencil, 13.5, colTextSecondary)
-					myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+					glyph(icPencil, 13, colTranscriptMeta)
+					myui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Regular), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
 				})
 				myui.Show(undone, func() { undoBadge(a) }, func() { a.undoEntry(r.turnID) })
 				myui.Show(func() bool {
@@ -310,7 +310,7 @@ func (a *App) renderTurnEdits(r *transcriptRow) {
 					})
 				})
 				myui.Row().Style(s.Padding(0, 0, 0, 2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					foldChevron(open.Get, 12, colTextTertiary)
+					foldChevron(open.Get, 12, colTranscriptMeta)
 				})
 			})
 			animatedReveal(open.Get, true, func() {

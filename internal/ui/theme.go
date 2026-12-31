@@ -27,11 +27,25 @@ const (
 	WindowBackground = "light-dark(" + shellLight + ", " + shellDark + ")"
 )
 
+const transcriptBodyLineHeight float32 = 1.55
+
 func baseFontSize() float32 {
 	if runtime.GOOS == "darwin" {
 		return 13
 	}
 	return 14
+}
+
+// transcriptBodyFont returns the font stack for transcript prose (user bubbles
+// and assistant Markdown). On macOS, appending "PingFang SC" after "system-ui"
+// keeps Latin glyphs on San Francisco Regular while steering Han fallback to
+// PingFangSC-Regular instead of the optically heavier .PingFangUITextSC-Regular
+// UI-label face, keeping Regular prose visibly lighter than Semibold emphasis.
+func transcriptBodyFont() string {
+	if runtime.GOOS == "darwin" {
+		return "system-ui, PingFang SC"
+	}
+	return ""
 }
 
 // LightTheme builds Shoal's Linear × macOS Neutral light palette: crisp white
@@ -127,7 +141,11 @@ var (
 	colComposerEdge          = s.Palette.BorderStrong
 	colFocusBorder           = s.LightDark(s.RGBA(10, 10, 14, 0.50), s.RGBA(255, 255, 255, 0.42))
 	colControlBorder         = s.LightDark(s.RGBA(10, 10, 14, 0.46), s.RGBA(255, 255, 255, 0.38))
-	colUserBubble            = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#262628"))
+	colUserBubble            = s.LightDark(s.Hex("#eff1f5"), s.Hex("#23262e"))
+	colUserBubbleBorder      = s.LightDark(s.RGBA(15, 23, 42, 0.08), s.RGBA(255, 255, 255, 0.10))
+	colTranscriptBody        = s.LightDark(s.Hex("#17171a"), s.Hex("#e6e6e9"))
+	colInlineCodeBg          = s.LightDark(s.Hex("#f0f2f6"), s.Hex("#272a32"))
+	colTranscriptMeta        = s.LightDark(s.Hex("#6b6b73"), s.Hex("#8a8a93"))
 	selectionLight           = s.Hex("#e9e9ec")
 	selectionDark            = s.Hex("#26262a")
 	colRowSelected           = s.LightDark(selectionLight, selectionDark)

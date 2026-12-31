@@ -28,6 +28,7 @@ var (
 	splitPaneFocusedAnnounce = [2]string{"已切换到分屏窗格 %d：%s", "Focused split pane %d: %s"}
 	splitPaneClosedAnnounce  = [2]string{"已关闭分屏窗格，当前为窗格 %d：%s", "Closed split pane, now on pane %d: %s"}
 	splitPaneSwappedAnnounce = [2]string{"已交换窗格位置", "Swapped split panes"}
+	splitPaneMovedAnnounce   = [2]string{"已移动窗格位置", "Moved split pane"}
 )
 
 type splitDragKind uint8
@@ -98,6 +99,32 @@ func splitDropZoneForPoint(bounds myui.Rect, at myui.Point) splitDropZone {
 		zone = splitDropTop
 	}
 	return zone
+}
+
+// splitPaneDropZoneForPoint maps a window-space pointer position inside a target
+// pane during an existing-pane drag: the inner band maps to swap while the four
+// outer edges map to directional split rearrangement (left/right/top/bottom).
+func splitPaneDropZoneForPoint(bounds myui.Rect, at myui.Point) splitDropZone {
+	if bounds.W <= 0 || bounds.H <= 0 {
+		return splitDropNone
+	}
+	nx := (at.X - bounds.X) / bounds.W
+	ny := (at.Y - bounds.Y) / bounds.H
+	if nx < 0 {
+		nx = 0
+	} else if nx > 1 {
+		nx = 1
+	}
+	if ny < 0 {
+		ny = 0
+	} else if ny > 1 {
+		ny = 1
+	}
+	const edgeBand = float32(0.28)
+	if nx >= edgeBand && nx <= 1-edgeBand && ny >= edgeBand && ny <= 1-edgeBand {
+		return splitDropSwap
+	}
+	return splitDropZoneForPoint(bounds, at)
 }
 
 type splitPaneRuntime struct {
@@ -725,6 +752,45 @@ func (a *App) swapSplitPanes(paneA, paneB string) bool {
 	shell.splitFocusedID.Set(paneA)
 	shell.announceSplitStatus(splitPaneSwappedAnnounce[shell.lang.Peek()])
 	shell.focusSplitPaneComposer(paneA, true)
+	shell.persistSplitLayout()
+	return true
+}
+
+func (a *App) moveSplitPane(sourceID, targetID string, zone splitDropZone) bool {
+	shell := a.shellApp()
+	if shell.splitRoot == nil || !shell.isDesktopLayoutPeek() {
+		return false
+	}
+	shell.clearSplitDrag()
+	var axis client.SplitAxis
+	var insertFirst bool
+	switch zone {
+	case splitDropLeft:
+		axis, insertFirst = client.SplitRow, true
+	case splitDropRight:
+		axis, insertFirst = client.SplitRow, false
+	case splitDropTop:
+		axis, insertFirst = client.SplitCol, true
+	case splitDropBottom:
+		axis, insertFirst = client.SplitCol, false
+	default:
+		return false
+	}
+	cur := shell.splitRoot.Peek()
+	if shell.splitPrimaryID != "" {
+		cur = splitSetLeafSession(cur, shell.splitPrimaryID, shell.activeKey.Peek())
+	}
+	newBranchID := shell.nextSplitID("split")
+	next, ok := splitMoveLeaf(cur, sourceID, targetID, axis, insertFirst, newBranchID)
+	if !ok {
+		return false
+	}
+	shell.splitRatioSignal(newBranchID, splitDefaultRatio)
+	shell.pruneUnusedSplitRatios(next)
+	shell.splitRoot.Set(next)
+	shell.splitFocusedID.Set(sourceID)
+	shell.announceSplitStatus(splitPaneMovedAnnounce[shell.lang.Peek()])
+	shell.focusSplitPaneComposer(sourceID, true)
 	shell.persistSplitLayout()
 	return true
 }
@@ -1379,23 +1445,29 @@ func (a *App) attachSplitDropTarget(card myui.Element, paneID string, allowPaneS
 	card.OnDragOver(func(p splitPaneDragPayload, over bool) {
 		if !over {
 			a.clearSplitDragTarget(paneID)
-			return
 		}
-		if !a.isDesktopLayoutPeek() || a.settingsOpen.Peek() || p.paneID == "" || p.paneID == paneID {
-			return
-		}
-		a.updatePaneSplitDragTarget(p.paneID, paneID, splitDropSwap)
-	}).OnDragMove(func(p splitPaneDragPayload, _ myui.Point) {
+	}).OnDragMove(func(p splitPaneDragPayload, at myui.Point) {
 		if !a.isDesktopLayoutPeek() || a.settingsOpen.Peek() || p.paneID == "" || p.paneID == paneID {
 			a.clearSplitDragTarget(paneID)
 			return
 		}
-		a.updatePaneSplitDragTarget(p.paneID, paneID, splitDropSwap)
-	}).OnDrop(func(p splitPaneDragPayload, _ myui.Point) {
-		a.clearSplitDrag()
-		if p.paneID != "" && p.paneID != paneID {
-			a.swapSplitPanes(p.paneID, paneID)
+		zone := splitPaneDropZoneForPoint(card.LayoutBounds(), at)
+		if zone == splitDropNone {
+			a.clearSplitDragTarget(paneID)
+			return
 		}
+		a.updatePaneSplitDragTarget(p.paneID, paneID, zone)
+	}).OnDrop(func(p splitPaneDragPayload, at myui.Point) {
+		zone := splitPaneDropZoneForPoint(card.LayoutBounds(), at)
+		a.clearSplitDrag()
+		if p.paneID == "" || p.paneID == paneID || zone == splitDropNone {
+			return
+		}
+		if zone == splitDropSwap {
+			a.swapSplitPanes(p.paneID, paneID)
+			return
+		}
+		a.moveSplitPane(p.paneID, paneID, zone)
 	})
 }
 
@@ -1502,7 +1574,7 @@ func (a *App) renderSplitPaneHeader(paneID string, paneApp *App, index int, isFo
 		s.Background(colCanvasBg),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 	).Children(func() {
-		// Left: draggable header grip + "<index> · <title>" + provider/status pill
+		// Left: draggable header grip + "<index> · <title>" + active status pill
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
 			s.Grow(1), s.MinWidth(0), s.Height(26), s.Padding(0, 6), s.Radius(rheaRadiusControl),
@@ -1578,17 +1650,6 @@ func (a *App) renderSplitPaneHeader(paneID string, paneApp *App, index int, isFo
 					).Children(func() {
 						myui.Text(splitErrorBadge[lang]).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger), s.NoWrap(true))
 					})
-				default:
-					if sess.Provider != "" {
-						provLabel := providerDisplayName(sess.Provider)
-						myui.Row().Style(
-							s.Direction(s.Horizontal), s.Align(s.Center),
-							s.Padding(2, 6), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
-							s.Background(colSurfaceSubtle),
-						).Children(func() {
-							myui.Text(provLabel).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
-						})
-					}
 				}
 			})
 		})
