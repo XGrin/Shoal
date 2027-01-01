@@ -1264,16 +1264,19 @@ func githubStatusBadgeBg(url, state string) s.Color {
 	}
 }
 
+type githubCheckCounts struct{ total, passed, failed, pending int }
+
 type githubPreviewMeta struct {
-	hostID      string
-	workspaceID string
-	sessionID   string
-	checkout    string
-	scope       string
-	url         string
-	repo        string
-	title       string
-	state       string
+	branchChecks githubCheckCounts
+	hostID       string
+	workspaceID  string
+	sessionID    string
+	checkout     string
+	scope        string
+	url          string
+	repo         string
+	title        string
+	state        string
 }
 
 func (a *App) resolveGitHubPreviewMeta(meta githubPreviewMeta, cached githubPreviewEntry) (repo, number string, isPR bool, title, state string, item *protocol.GitHubItem) {
@@ -1366,33 +1369,44 @@ func githubPreviewCheckSummary(checks []protocol.GitHubCheck, lang Lang) (icon *
 			failed++
 		}
 	}
+	return formatPreviewChecks(len(checks), passed, failed, result, lang)
+}
+
+func formatPreviewChecks(total, passed, failed int, result checkResult, lang Lang) (icon *myui.SVG, color s.Color, text string, ok bool) {
 	switch result {
 	case checkPassed:
 		icon, color = issueDoneIcon, s.Palette.Success
 		text = [2]string{
-			fmt.Sprintf("%d 项检查通过", len(checks)),
-			fmt.Sprintf("%d/%d checks passed", passed, len(checks)),
+			fmt.Sprintf("%d 项检查通过", total),
+			fmt.Sprintf("%d/%d checks passed", passed, total),
 		}[lang]
 	case checkFailed:
 		icon, color = icClose, s.Palette.Danger
 		text = [2]string{
-			fmt.Sprintf("%d 项检查失败 · %d/%d 通过", failed, passed, len(checks)),
-			fmt.Sprintf("%d failed · %d/%d passed", failed, passed, len(checks)),
+			fmt.Sprintf("%d 项检查失败 · %d/%d 通过", failed, passed, total),
+			fmt.Sprintf("%d failed · %d/%d passed", failed, passed, total),
 		}[lang]
 	case checkPending:
 		icon, color = icClock, s.Palette.Warning
 		text = [2]string{
-			fmt.Sprintf("检查运行中 · %d/%d 通过", passed, len(checks)),
-			fmt.Sprintf("Checks running · %d/%d passed", passed, len(checks)),
+			fmt.Sprintf("检查运行中 · %d/%d 通过", passed, total),
+			fmt.Sprintf("Checks running · %d/%d passed", passed, total),
 		}[lang]
 	default:
 		icon, color = icMinus, colTextTertiary
 		text = [2]string{
-			fmt.Sprintf("%d/%d 项检查通过", passed, len(checks)),
-			fmt.Sprintf("%d/%d checks passed", passed, len(checks)),
+			fmt.Sprintf("%d/%d 项检查通过", passed, total),
+			fmt.Sprintf("%d/%d checks passed", passed, total),
 		}[lang]
 	}
 	return icon, color, text, true
+}
+
+func previewCheckRow(ic *myui.SVG, fg s.Color, summary string) {
+	myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+		glyph(ic, 12, fg)
+		myui.Text(summary).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
+	})
 }
 
 func githubPreviewPill(label string, ic *myui.SVG, fg, bg s.Color) {
@@ -1489,6 +1503,19 @@ func (a *App) renderGitHubPreviewCardBody(panel myui.Element, meta githubPreview
 				})
 			}
 
+			if c := meta.branchChecks; c.total > 0 && (item == nil || len(item.StatusCheckRollup) == 0) && (state == "OPEN" || state == "DRAFT") {
+				result := checkSkipped
+				switch {
+				case c.failed > 0:
+					result = checkFailed
+				case c.pending > 0:
+					result = checkPending
+				case c.passed == c.total:
+					result = checkPassed
+				}
+				ic, fg, summary, _ := formatPreviewChecks(c.total, c.passed, c.failed, result, lang)
+				previewCheckRow(ic, fg, summary)
+			}
 			if item == nil {
 				return
 			}
@@ -1510,10 +1537,7 @@ func (a *App) renderGitHubPreviewCardBody(panel myui.Element, meta githubPreview
 				}
 				if state == "OPEN" || state == "DRAFT" {
 					if ic, fg, summary, ok := githubPreviewCheckSummary(item.StatusCheckRollup, lang); ok {
-						myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-							glyph(ic, 12, fg)
-							myui.Text(summary).Style(s.FontSize(12), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0))
-						})
+						previewCheckRow(ic, fg, summary)
 					}
 				}
 			} else if len(item.Labels) > 0 {

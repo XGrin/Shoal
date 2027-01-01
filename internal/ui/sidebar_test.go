@@ -2176,7 +2176,9 @@ func TestLocationBranchPickerDetached(t *testing.T) {
 	ws := a.currentWorkspace()
 	list := myui.NewSignalFunc([]client.Worktree{{Path: ws.RootPath, Head: "112233445566"}, {Path: "/private/independent-checkout", Head: "abcdef334455"}}, nil)
 	tt := newUITester(t, func() {
-		a.locationPicker(myui.NewSignal(branchesReady), myui.NewSignal(""), list, func() []locationBranch { return locationBranches(locationPaths{}, ws.RootPath, list.Get()) }, nil, nil)
+		a.locationPicker(myui.NewSignal(branchesReady), myui.NewSignal(""), list, func() []locationBranch {
+			return locationBranches(locationPaths{}, ws.RootPath, list.Get(), a.draftLocation.Get().NewWorktree)
+		}, nil, nil)
 	}, 350, 500)
 	defer tt.Close()
 	settleFrames(tt)
@@ -2360,7 +2362,43 @@ func TestLocationRemoteBranchesSearchAndModes(t *testing.T) {
 		waitForUI(t, tt, 2*time.Second, "location menu open", func() bool { return tt.HasText("工作位置") })
 	}
 
-	// 1. Open picker and verify local and full remote names across remotes are searchable.
+	switchMode := func(from, to string, wantTree bool) {
+		t.Helper()
+		openPicker()
+		if err := tt.Click(from); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		if err := tt.Click(to); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(200 * time.Millisecond)
+		settleFrames(tt)
+		if got := a.draftLocation.Peek(); got.NewWorktree != wantTree || got.WorktreeBase != "" {
+			t.Fatalf("mode %s: %+v", to, got)
+		}
+	}
+	openPicker()
+	waitForUI(t, tt, 2*time.Second, "local branches", func() bool { return tt.HasText("feature/local") })
+	if tt.HasText("origin/main") || !tt.HasText("main") {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("搜索分支"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("origin/main")
+	tt.Key(0, myui.KeyEnter)
+	tt.Advance(searchDebounceDelay)
+	settleFrames(tt)
+	if a.draftLocation.Peek() != (client.SessionLocation{}) || !tt.HasText(branchNoMatches[LangZH]) {
+		t.Fatalf("local search: %+v %v", a.draftLocation.Peek(), tt.Texts())
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(300 * time.Millisecond)
+	settleFrames(tt)
+	switchMode("本地检出", "工作树", true)
+
 	openPicker()
 	waitForUI(t, tt, 2*time.Second, "remote branches loaded", func() bool {
 		return tt.HasText("origin/feature/demo")
@@ -2379,43 +2417,21 @@ func TestLocationRemoteBranchesSearchAndModes(t *testing.T) {
 		t.Fatalf("remote search filter unexpected texts=%v", tt.Texts())
 	}
 
-	// 2. Selecting remote branch in Local checkout mode sets refs/remotes/... and renders in trigger label.
 	if err := tt.Click("origin/feature/demo"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(200 * time.Millisecond)
 	settleFrames(tt)
-	if got := a.draftLocation.Peek(); got.NewWorktree || got.WorktreeBase != "refs/remotes/origin/feature/demo" {
-		t.Fatalf("local remote branch pick = %+v", got)
+	if got := a.draftLocation.Peek(); !got.NewWorktree || got.WorktreeBase != "refs/remotes/origin/feature/demo" {
+		t.Fatalf("worktree remote branch pick = %+v", got)
 	}
-	if !tt.HasText(a.chatTargetHostPeek().Name + "  ›  " + ws.Name + "  ›  origin/feature/demo") {
-		t.Fatalf("trigger label missing remote branch, texts=%v", tt.Texts())
-	}
-
-	// 3. Toggling Local checkout -> Worktree -> Local checkout preserves remote WorktreeBase and updates trigger label.
-	switchMode := func(from, to string, wantTree bool) {
-		t.Helper()
-		openPicker()
-		if err := tt.Click(from); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(200 * time.Millisecond)
-		settleFrames(tt)
-		if err := tt.Click(to); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(200 * time.Millisecond)
-		settleFrames(tt)
-		if got := a.draftLocation.Peek(); got.NewWorktree != wantTree || got.WorktreeBase != "refs/remotes/origin/feature/demo" {
-			t.Fatalf("mode %s lost remote base: %+v", to, got)
-		}
-	}
-	switchMode("本地检出", "工作树", true)
 	if !tt.HasText(a.chatTargetHostPeek().Name + "  ›  " + ws.Name + "  ›  工作树 · origin/feature/demo") {
 		t.Fatalf("worktree trigger label missing remote branch, texts=%v", tt.Texts())
 	}
 
-	// 4. Selecting upstream/feature/demo while in Worktree mode targets upstream explicitly.
+	switchMode("工作树", "本地检出", false)
+	switchMode("本地检出", "工作树", true)
+	// Selecting upstream/feature/demo while in Worktree mode targets upstream explicitly.
 	openPicker()
 	if err := tt.Click("搜索分支"); err != nil {
 		t.Fatal(err)
@@ -2435,7 +2451,7 @@ func TestLocationRemoteBranchesSearchAndModes(t *testing.T) {
 		t.Fatalf("worktree trigger label missing upstream branch, texts=%v", tt.Texts())
 	}
 
-	// 5. Nested remote branch origin/feature/HEAD is searchable and selectable in Work location.
+	// Nested remote branch origin/feature/HEAD is searchable and selectable in Work location.
 	openPicker()
 	if err := tt.Click("搜索分支"); err != nil {
 		t.Fatal(err)
@@ -5072,6 +5088,9 @@ func TestSidebarNoHoverDropGap(t *testing.T) {
 	tt.SetPreferences(myui.Preferences{NoHover: true})
 	settleFrames(tt)
 
+	// Measure the settled row after the touch header changes the slot position.
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
 	pinnedLabel := "Pinned Touch Session · codex · Idle"
 	dragLabel := "Dragged Touch Session · codex · Idle"
 	beforeRect, ok := tt.Find(pinnedLabel)
@@ -5905,4 +5924,73 @@ func TestSidebarMenuAndPaletteForkSession(t *testing.T) {
 	if w := tt.OwnedWrites(); len(w) > 0 {
 		t.Fatalf("unexpected owned writes: %v", w)
 	}
+}
+
+func TestPinnedBusyRowDuringFold(t *testing.T) {
+	a := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
+	p := a.sidebarPrefs.Peek()
+	p.Pinned = []client.SessionKey{{HostID: "nas-linux", SessionID: "sess-remote-edge"}, a.activeKey.Peek()}
+	a.setSidebarPrefs(p)
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+	pos := func() float32 {
+		r, ok := tt.Find("原生界面主题与自适应布局 · claude · 待审批")
+		if !ok {
+			t.Fatal("busy row disappeared")
+		}
+		return r.Y
+	}
+	for _, fold := range []bool{true, false} {
+		before := pos()
+		a.toggleFold(client.SidebarGroupKey{Section: "pinned"}, fold)
+		var middle float32
+		for i := 0; i < 40; i++ {
+			tt.Frame()
+			y := pos()
+			if i == 6 {
+				middle = y
+			}
+		}
+		after := pos()
+		if !(min(before, after) < middle && middle < max(before, after)) {
+			t.Fatalf("fold %v: %v %v %v", fold, before, middle, after)
+		}
+	}
+	// With a trailing idle row, only the expanded tree continues below the busy row.
+	p.Pinned = []client.SessionKey{p.Pinned[1], p.Pinned[0]}
+	a.setSidebarPrefs(p)
+	tt.Advance(time.Second)
+	settleFrames(tt)
+	continues := func() bool {
+		r, ok := tt.Find("原生界面主题与自适应布局 · claude · 待审批")
+		if !ok {
+			t.Fatal("missing busy row")
+		}
+		img := tt.Image()
+		x, y := int(r.X), int(r.Y+r.H*0.75)
+		for dx := 10; dx < 20; dx++ {
+			if img.RGBAAt(x+dx, y) != img.RGBAAt(x+8, y) {
+				return true
+			}
+		}
+		return false
+	}
+	if !continues() {
+		t.Fatal("missing connector to idle row")
+	}
+	tt.SetReduceMotion(true)
+	a.toggleFold(client.SidebarGroupKey{Section: "pinned"}, true)
+	settleFrames(tt)
+	pos()
+	if tt.HasText("WSS 证书轮换与断线补齐") {
+		t.Fatal("idle row still shown")
+	}
+	if continues() {
+		t.Fatal("connector extends below last visible pin")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
 }

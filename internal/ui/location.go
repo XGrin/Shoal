@@ -70,10 +70,6 @@ func checkoutRef(tree client.Worktree) string {
 	return "HEAD"
 }
 
-func isNamedBranchRef(ref string) bool {
-	return strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/remotes/")
-}
-
 func locationRef(paths locationPaths, ws client.Workspace, loc client.SessionLocation, trees []client.Worktree, lang Lang) string {
 	if loc.NewWorktree {
 		label := [2]string{"工作树", "Worktree"}[lang]
@@ -131,7 +127,7 @@ type locationBranch struct {
 }
 
 // A checked-out ref also appears in the repository's branch list. Prefer its checkout.
-func locationBranches(paths locationPaths, root string, trees []client.Worktree) []locationBranch {
+func locationBranches(paths locationPaths, root string, trees []client.Worktree, includeRemote bool) []locationBranch {
 	var refs []locationBranch
 	seen := make(map[string]bool)
 	addLocal := func(name, path string, current bool) {
@@ -156,6 +152,9 @@ func locationBranches(paths locationPaths, root string, trees []client.Worktree)
 	if len(trees) > 0 {
 		for _, name := range trees[0].Branches {
 			addLocal(name, "", false)
+		}
+		if !includeRemote {
+			return refs
 		}
 		for _, name := range trees[0].RemoteBranches {
 			if name == "" || !strings.Contains(name, "/") {
@@ -188,7 +187,9 @@ func (a *App) locationTrigger(showLabels func() bool) {
 		state := myui.NewSignal(initial)
 		branchErr := myui.NewSignal("")
 		trees := myui.NewSignalFunc[[]client.Worktree](nil, nil)
-		refs := myui.NewMemoFunc(func() []locationBranch { return locationBranches(key.paths, key.root, trees.Get()) }, nil)
+		refs := myui.NewMemoFunc(func() []locationBranch {
+			return locationBranches(key.paths, key.root, trees.Get(), a.draftLocation.Get().NewWorktree)
+		}, nil)
 		mounted := true
 		myui.OnCleanup(func() { mounted = false })
 		var reqSeq uint64
@@ -599,7 +600,7 @@ func (a *App) locationPicker(state *myui.Signal[branchState], branchErr *myui.Si
 						break
 					}
 				}
-				if !newTree && !isNamedBranchRef(base) {
+				if !newTree && !strings.HasPrefix(base, "refs/heads/") {
 					base = ""
 				}
 				choose(client.SessionLocation{NewWorktree: newTree, WorktreeBase: base})
