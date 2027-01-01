@@ -818,9 +818,9 @@ func (p *workspacePanel) renderGitSyncFooterBar(
 }
 
 type sidebarJourneyInfo struct {
-	kind  sidebarJourneyKind
-	label string
-	tip   string
+	kind    sidebarJourneyKind
+	label   string
+	preview githubPreviewMeta
 }
 
 func (a *App) sidebarJourneySignal(key client.SessionKey) *myui.Signal[sidebarJourneyInfo] {
@@ -840,72 +840,18 @@ func (a *App) updateSessionJourneyBadge(key client.SessionKey, repoSt *protocol.
 		return
 	}
 	snap := computeGitJourney(repoSt, pr, prProbe, a.lang.Peek())
-	tip := snap.SidebarBadge
-	if snap.Summary != "" && snap.Summary != tip {
-		if tip != "" {
-			tip += " · " + snap.Summary
-		} else {
-			tip = snap.Summary
-		}
+	info := sidebarJourneyInfo{kind: snap.SidebarKind, label: snap.SidebarBadge}
+	if pr := snap.PR; pr != nil && info.kind != sideMarkNone {
+		info.preview = githubPreviewMeta{url: pr.URL, title: pr.Title, state: githubStatus(pr.State, "", pr.IsDraft),
+			branchChecks: githubCheckCounts{total: pr.ChecksTotal, passed: pr.ChecksPassed, failed: pr.ChecksFailed, pending: pr.ChecksPending}}
 	}
-	if snap.HighlightSuffix != "" {
-		tip += " · " + snap.HighlightSuffix
-	}
-	a.sidebarJourneySignal(key).Set(sidebarJourneyInfo{
-		kind:  snap.SidebarKind,
-		label: snap.SidebarBadge,
-		tip:   tip,
-	})
+	a.sidebarJourneySignal(key).Set(info)
 }
 
-// renderSidebarJourneyMark renders a single restrained PR icon on sidebar rows
-// (matching Kettu's PrBadge), keeping non-PR local sync states out of the sidebar.
-func renderSidebarJourneyMark(info sidebarJourneyInfo) {
-	if info.kind == sideMarkNone {
-		return
-	}
-	switch info.kind {
-	case sideMarkPRFailed:
-		myui.Row().Style(
-			s.Position(s.Relative), s.Width(15), s.Height(15),
-			s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		).Role(myui.RoleImage).Label(info.label).Tooltip(info.tip).Children(func() {
-			glyph(icPull, 13, colTextSecondary)
-			myui.Box().Style(
-				s.Position(s.Absolute), s.Top(0), s.Right(0),
-				s.Width(5), s.Height(5), s.Radius(2.5),
-				s.Background(s.Palette.Danger),
-			)
-		})
-	case sideMarkPRPending:
-		myui.Row().Style(
-			s.Position(s.Relative), s.Width(15), s.Height(15),
-			s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		).Role(myui.RoleImage).Label(info.label).Tooltip(info.tip).Children(func() {
-			glyph(icPull, 13, colTextSecondary)
-			myui.Box().Style(
-				s.Position(s.Absolute), s.Top(0), s.Right(0),
-				s.Width(5), s.Height(5), s.Radius(2.5),
-				s.Background(s.Palette.Warning),
-			)
-		})
-	case sideMarkPRDraft:
-		myui.Row().Style(
-			s.Width(15), s.Height(15), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		).Role(myui.RoleImage).Label(info.label).Tooltip(info.tip).Children(func() {
-			glyph(pullDraftIcon, 13, colTextTertiary)
-		})
-	case sideMarkPRMergeable:
-		myui.Row().Style(
-			s.Width(15), s.Height(15), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		).Role(myui.RoleImage).Label(info.label).Tooltip(info.tip).Children(func() {
-			glyph(icPull, 13, s.Palette.Success)
-		})
-	case sideMarkPRMerged:
-		myui.Row().Style(
-			s.Width(15), s.Height(15), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		).Role(myui.RoleImage).Label(info.label).Tooltip(info.tip).Children(func() {
-			glyph(pullMergedIcon, 13, colAccentTint)
-		})
-	}
+func (a *App) renderSidebarJourneyMark(info sidebarJourneyInfo) {
+	meta := info.preview
+	ic, fg := githubStatusStyle(meta.url, meta.state)
+	trigger := myui.Row().Style(s.Width(15), s.Height(15), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Role(myui.RoleImage).Label(info.label)
+	trigger.Children(func() { glyph(ic, 13, fg) })
+	a.attachGitHubPreviewCard(trigger, meta, myui.SideRight, s.Center, nil)
 }

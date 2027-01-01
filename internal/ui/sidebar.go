@@ -623,7 +623,14 @@ func (a *App) desktopSidebar() {
 						})
 					}
 				})
-				myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				titleArea := myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1))
+				myui.PreviewCardBase(titleArea, func(panel myui.Element) {
+					d := rowData.Peek().session
+					ws := a.workspaceForPeek(d.HostID, d.WorkspaceID)
+					host := a.hostByIDPeek(d.HostID)
+					a.sessionCard(panel, d, ws, host, elapsedClock.Get)
+				}, myui.PreviewCardOptions{Placement: myui.Placement{Side: myui.SideRight, Offset: 8}})
+				titleArea.Children(func() {
 					myui.Dynamic(func() {
 						if !editing.Get() {
 							myui.Text(func() string {
@@ -678,7 +685,7 @@ func (a *App) desktopSidebar() {
 					})
 					myui.Dynamic(func() {
 						if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
-							renderSidebarJourneyMark(info)
+							a.renderSidebarJourneyMark(info)
 						}
 					})
 					archiveRevealed := hoverFocusReveal(row, hover.Get, nil)
@@ -769,14 +776,6 @@ func (a *App) desktopSidebar() {
 					row.ScrollIntoView(myui.ScrollIntoViewOptions{})
 				}
 			}
-			// Where the session lives, for whoever rests on the row: a preview card, which
-			// waits for the pointer on its way in and goes on a press elsewhere.
-			myui.PreviewCardBase(row, func(panel myui.Element) {
-				d := rowData.Peek().session
-				ws := a.workspaceForPeek(d.HostID, d.WorkspaceID)
-				host := a.hostByIDPeek(d.HostID)
-				a.sessionCard(panel, d, ws, host, elapsedClock.Get)
-			}, myui.PreviewCardOptions{Placement: myui.Placement{Side: myui.SideRight, Offset: 8}})
 		}
 		sectionSlot := func(gk client.SidebarGroupKey, groupMemo *myui.Memo[sidebarGroupLayout], body func()) {
 			sectionName := strings.TrimPrefix(gk.Section, "custom:")
@@ -793,10 +792,13 @@ func (a *App) desktopSidebar() {
 			})
 			slot.Children(body)
 		}
-		renderRows := func(keys *myui.Memo[[]client.SessionKey], gk client.SidebarGroupKey, groupMemo *myui.Memo[sidebarGroupLayout], section string, depth int) {
+		renderRows := func(keys *myui.Memo[[]client.SessionKey], gk client.SidebarGroupKey, groupMemo *myui.Memo[sidebarGroupLayout], section string, depth int, visible func() *myui.Memo[[]client.SessionKey]) {
 			myui.For(keys.Get, func(k client.SessionKey) client.SessionKey { return k }, func(sKey client.SessionKey) {
 				isLast := func() bool {
 					list := keys.Peek()
+					if visible != nil {
+						list = myui.Untrack(visible).Peek()
+					}
 					return len(list) > 0 && list[len(list)-1] == sKey
 				}
 				drawRow := func() { render(sKey, section, depth, isLast) }
@@ -808,6 +810,7 @@ func (a *App) desktopSidebar() {
 					drawRow()
 					return
 				}
+
 				slot := myui.Column().Style(
 					s.Width(s.Fill), s.NoShrink(true),
 					myui.Animate(&myui.Transition{Position: true, Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.CubicBezier(.25, .1, .25, 1)}}),
@@ -828,7 +831,11 @@ func (a *App) desktopSidebar() {
 					}
 					return -1
 				})
-				slot.Children(drawRow)
+				slot.Children(func() {
+					animatedReveal(func() bool { rows := visible(); return rows == keys || slices.Contains(rows.Get(), sKey) }, true, func() {
+						myui.Column().Style(s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(drawRow)
+					}, nil)
+				})
 			})
 		}
 		var drawGroup func(*myui.Memo[sidebarGroupLayout], client.SidebarGroupKey, int, func() bool)
@@ -841,7 +848,7 @@ func (a *App) desktopSidebar() {
 				return groupMemo.Get().sessions
 			}, slices.Equal[[]client.SessionKey])
 			if gk == (client.SidebarGroupKey{}) {
-				renderRows(sessionKeys, gk, groupMemo, section, depth)
+				renderRows(sessionKeys, gk, groupMemo, section, depth, nil)
 				return
 			}
 			open := myui.NewMemo(func() bool { return !slices.Contains(a.sidebarPrefs.Get().Folded, gk) })
@@ -890,6 +897,17 @@ func (a *App) desktopSidebar() {
 				}
 				return active
 			}, slices.Equal[[]client.SessionKey])
+			if section == "pinned" {
+				// Keep busy rows mounted while their idle neighbours collapse.
+				visible := func() *myui.Memo[[]client.SessionKey] {
+					if open.Get() {
+						return sessionKeys
+					}
+					return activeKeys
+				}
+				renderRows(sessionKeys, gk, groupMemo, section, depth+1, visible)
+				return
+			}
 			revealBody := func() {
 				animatedReveal(open.Get, false, func() {
 					myui.Show(func() bool { return len(childKeys.Get()) == 0 }, func() {
@@ -900,7 +918,7 @@ func (a *App) desktopSidebar() {
 								})
 							})
 						}
-						renderRows(sessionKeys, gk, groupMemo, section, depth+1)
+						renderRows(sessionKeys, gk, groupMemo, section, depth+1, nil)
 					}, func() {
 						myui.For(childKeys.Get, func(k client.SidebarGroupKey) client.SidebarGroupKey { return k }, func(ck client.SidebarGroupKey) {
 							childMemo := myui.NewMemoFunc(func() sidebarGroupLayout {
@@ -915,7 +933,7 @@ func (a *App) desktopSidebar() {
 						})
 					})
 				}, func() {
-					renderRows(activeKeys, gk, groupMemo, section, depth+1)
+					renderRows(activeKeys, gk, groupMemo, section, depth+1, nil)
 				})
 			}
 			if depth > 0 {
@@ -986,7 +1004,7 @@ func (a *App) desktopSidebar() {
 					}, sidebarGroupLayoutEqual)
 					wrap := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(2))
 					if gk.Section == "pinned" {
-						wrap.OnDrop(func(source client.SessionKey, _ myui.Point) {
+						wrap.Style(s.Gap(0)).OnDrop(func(source client.SessionKey, _ myui.Point) {
 							if !slices.Contains(a.sidebarPrefs.Peek().Pinned, source) {
 								a.placeSession(source, "pinned")
 							}
@@ -1537,7 +1555,7 @@ func (a *App) mobileHomeView() {
 										}
 										myui.Dynamic(func() {
 											if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
-												renderSidebarJourneyMark(info)
+												a.renderSidebarJourneyMark(info)
 											}
 										})
 									})

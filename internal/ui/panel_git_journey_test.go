@@ -11,6 +11,7 @@ import (
 
 	"github.com/XGrin/Shoal/internal/client"
 	"github.com/XGrin/Shoal/internal/protocol"
+	myui "github.com/egoist/mygo/ui"
 )
 
 func TestComputeGitJourneyPrecedenceAndAllStates(t *testing.T) {
@@ -482,6 +483,78 @@ func TestGitJourneyDegradesCleanlyWithoutFeature(t *testing.T) {
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatal(u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestSidebarJourneyPreview(t *testing.T) {
+	a := NewApp(client.NewMockGitPRClient(client.MockOptions{}), Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1400, 860)
+	defer tt.Close()
+	const badge = "PR #118 · 1 项检查失败"
+	waitForUI(t, tt, 3*time.Second, "PR mark", func() bool { return tt.HasText(badge) })
+	hover := func(label string) {
+		if err := tt.Hover(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		settleFrames(tt)
+		tt.Advance(300 * time.Millisecond)
+		settleFrames(tt)
+	}
+	hover(badge)
+	for _, label := range []string{"xgrin/shoal #118", "fix(git): retry failed PR checks from journey bar", "1 项检查失败 · 3/4 通过"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing %s", label)
+		}
+	}
+	titleCount := countTextOccurrences(tt.Texts(), "fix/pr-check-retry")
+	hover("fix/pr-check-retry")
+	if countTextOccurrences(tt.Texts(), "fix/pr-check-retry") <= titleCount {
+		t.Fatal("missing session card")
+	}
+	if tt.HasText("xgrin/shoal #118") {
+		t.Fatal("PR card still open")
+	}
+
+	hover("PR #112 已合并")
+	if !tt.HasText("xgrin/shoal #112") || !tt.HasText(githubState("MERGED", LangZH)) {
+		t.Fatal("missing merged preview")
+	}
+	key := client.SessionKey{HostID: "local-mac", SessionID: "sess-git-pr-failed"}
+	a.updateSessionJourneyBadge(key, &protocol.RepositoryResult{Branch: "fix/pr-check-retry", Remote: "origin", Upstream: "origin/fix/pr-check-retry", BranchPR: &protocol.BranchPRSummary{
+		URL: "https://github.com/xgrin/shoal/pull/118", Number: 118, Title: "Draft checks", State: "OPEN", IsDraft: true, ChecksTotal: 6, ChecksPassed: 3, ChecksPending: 3,
+	}}, nil, "found")
+	meta := a.sidebarJourneySignal(key).Peek().preview
+	if icon, _ := githubStatusStyle(meta.url, meta.state); icon != pullDraftIcon || meta.title != "Draft checks" {
+		t.Fatalf("repository PR preview: %+v", meta)
+	}
+	settleFrames(tt)
+	hover("PR #118 · 检查进行中 (3/6)")
+	if !tt.HasText("检查运行中 · 3/6 通过") || !tt.HasText(githubState("DRAFT", LangZH)) {
+		t.Fatal("missing draft checks")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestPreviewPrefersItemChecks(t *testing.T) {
+	a := NewApp(client.NewMockGitPRClient(client.MockOptions{}), Options{Lang: LangZH})
+	meta := githubPreviewMeta{hostID: "local-mac", url: "https://github.com/xgrin/shoal/pull/118", branchChecks: githubCheckCounts{total: 6, passed: 3, pending: 3}}
+	a.storeGitHubPreviewItem(meta.hostID, meta.url, &protocol.GitHubItem{State: "OPEN", StatusCheckRollup: []protocol.GitHubCheck{{Conclusion: "SUCCESS", Status: "COMPLETED"}}})
+	tt := newUITester(t, func() {
+		a.ctx = myui.Current()
+		a.renderGitHubPreviewCardBody(myui.Column(), meta, myui.SideRight, myui.NewSignal(true), nil)
+	}, 800, 600)
+	defer tt.Close()
+	settleFrames(tt)
+	if !tt.HasText("1 项检查通过") || tt.HasText("检查运行中 · 3/6 通过") {
+		t.Fatalf("preview checks: %v", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
 }

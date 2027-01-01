@@ -21,6 +21,7 @@
 - 对没有真实用户需要的功能说不。开关、回退分支、后台监视器几分钟就能加上，多出的状态却是代码腐化的头号来源：不加不必要的后台开销和新的系统权限，合理的默认值够用时不加设置项。从真实用户需求出发，不从只有开发者自己觉得聪明的点子出发。
 - 按 `go.mod` 使用锁定版本。使用 MyGo 或 Agent API 前查对应版本的源码和示例。框架缺陷先做最小复现，优先修上游。引入依赖前核对来源、维护状态和许可证。
   - MyGo `mobile.Sheet` 按最大 detent 排版，较低档位通过平移露出顶部。底部固定确认按钮的抽屉使用单档高度，或按可见高度布局并在初始档位验证按钮能点击。
+  - MyGo 的 `PreviewCardBase` 会把触发节点的子树也视为悬停区域。同一行里需要互斥的预览卡应分别绑定到并列的目标节点，避免整行与子图标同时触发。
   - `myui.Watch` 在挂载时会立即执行一次回调且首次 `prev` 为类型零值（如 `bool` 为 `false`）；仅监听挂载后跃迁的 `Watch` 须跳过首次回调，避免与 `ctx.After(0, ...)` 等初始加载叠加触发重复请求和意外的 `busy`/禁用窗口。同理，`myui.List.AtEnd()` 在首次布局前返回零值 `false`，监听其显隐「回到底部」胶囊时须跳过首次 `!atEnd`，且在 `Justify(s.Center)` 弹性行内的条件胶囊不可带 `s.Exit`（退场节点脱离流但仍在原位绘制，会与立即重新居中的兄弟胶囊重叠）。
   - 分屏内的会话操作用本窗格的 `conversationPanelTarget()`。共享检查器的 `currentPanelTarget()` 跟随焦点，用它驱动窗格内的 `DynamicOn` 会在切焦时卸载弹窗和在途请求状态。
   - `myui.Show` 的 body 是构建回调而非绑定：其中直接读信号（如 `currentPanelTarget()`、`activeSess.Get()`）会被 `Tester.Untracked()` 报为未追踪读取。需要随变化重建的读取放进 predicate 或 `Dynamic`，body 里取同一结果用 `myui.Untrack(...)`（如 `activePanelScopePeek` 的写法）。
