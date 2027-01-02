@@ -115,9 +115,9 @@ func (p *workspacePanel) renderCommitDraftButton(g *panelGitState, viewCtx conte
 	}).Children(func() {
 		myui.Dynamic(func() {
 			if g.commitDrafting.Get() {
-				myui.Spinner().Style(s.Width(11), s.Height(11))
+				myui.Spinner().Style(s.Width(12), s.Height(12))
 			} else {
-				glyph(icSparkles, 12, colTextSecondary)
+				glyph(icPencil, 14, colTextSecondary)
 			}
 		})
 		myui.Text(btnLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))

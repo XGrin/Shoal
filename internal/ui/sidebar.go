@@ -282,7 +282,7 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 }
 
 // sidebarHoverMotion times a project header's hover swap of its summary for the "+".
-var sidebarHoverMotion = myui.Animation{Duration: 160 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
+var sidebarHoverMotion = myui.Animation{Duration: 160 * time.Millisecond, Ease: rheaEaseOut}
 
 // Below this header width the text summary leaves no room for the name, so the
 // header shows only the dots that ask for the user.
@@ -366,7 +366,7 @@ func summaryCountBadge(count int, label string, textCol s.Color, icon func()) {
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2.5), s.NoShrink(true),
 	).Role(myui.RoleImage).Label(label).Tooltip(label).Children(func() {
 		icon()
-		myui.Text(fmt.Sprint(count)).Style(s.FontSize(10.5), s.FontWeight(s.Regular), s.TextColor(textCol), s.NoWrap(true))
+		myui.Text(fmt.Sprint(count)).Style(s.FontSize(10.5), s.FontWeight(s.Regular), s.FontFeatures("tnum"), s.TextColor(textCol), s.NoWrap(true))
 	})
 }
 
@@ -393,7 +393,7 @@ func sidebarDropGap(target myui.Element, expanded *myui.Animated, noHover func()
 		if over {
 			to = (sidebarSessionRowHeight(expanded.Peek(), myui.Untrack(noHover)) + 2) * float32(direction(source))
 		}
-		gap.Animate(to, myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)})
+		gap.Animate(to, myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut})
 	}).Style(s.Dynamic(func() s.Attr { v := gap.Get(); return s.Padding(max(0, -v), 0, max(0, v), 0) }))
 }
 
@@ -582,7 +582,7 @@ func (a *App) desktopSidebar() {
 				padX = sidebarRowFlatPadX - 4
 			}
 			row := menuTriggerRow().Style(
-				myui.Animate(&myui.Transition{Position: true, Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: layout.Peek().slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}),
+				myui.Animate(&myui.Transition{Position: true, Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: layout.Peek().slideDuration, Ease: rheaEaseOut}}),
 				s.Dynamic(func() s.Attr {
 					touch := a.noHover()
 					rightPad := padX
@@ -809,7 +809,7 @@ func (a *App) desktopSidebar() {
 						default:
 							myui.Text(func() string {
 								return formatSessionElapsed(rowData.Get().session, elapsedClock.Get(), a.lang.Get())
-							}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
+							}).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(colTextTertiary), s.NoShrink(true))
 						}
 					}
 					if !touch && canArchive {
@@ -1065,7 +1065,7 @@ func (a *App) desktopSidebar() {
 
 				slot := myui.Column().Style(
 					s.Width(s.Fill), s.NoShrink(true),
-					myui.Animate(&myui.Transition{Position: true, Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.CubicBezier(.25, .1, .25, 1)}}),
+					myui.Animate(&myui.Transition{Position: true, Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut}}),
 				).OnDrop(func(source client.SessionKey, _ myui.Point) {
 					if source.HostID != sKey.HostID && !slices.Contains(a.sidebarPrefs.Peek().Pinned, source) {
 						a.placeSession(source, "pinned")
@@ -1263,7 +1263,7 @@ func (a *App) desktopSidebar() {
 		myui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).OnDrop(func(source client.SessionKey, _ myui.Point) {
 			a.returnSessionToMain(source)
 		}).Children(func() {
-			myui.Column().Style(s.Padding(0, 6, 8, 6), s.Gap(2)).Children(func() {
+			myui.Column().Style(s.Padding(0, 8, 8, 8), s.Gap(2)).Children(func() {
 				myui.For(topGroupKeys.Get, func(k client.SidebarGroupKey) client.SidebarGroupKey { return k }, func(gk client.SidebarGroupKey) {
 					groupMemo := myui.NewMemoFunc(func() sidebarGroupLayout {
 						g, _ := findGroupLayout(layout.Get().topGroups, gk)
@@ -1401,7 +1401,7 @@ func (a *App) sidebarFooterBar() {
 			Tooltip(func() string { return a.str().Settings }).
 			OnClick(func() { a.visitSettings(a.settingsSection.Peek()) })
 		settingsBtn.Children(func() {
-			glyph(icSettings, 15, colBarInk)
+			glyph(icSettings, 16, colBarInk)
 			myui.Show(func() bool {
 				for _, h := range a.hosts.Get() {
 					if h.ConnState != client.ConnConnected {
@@ -1443,9 +1443,9 @@ func (a *App) sidebarFooterBar() {
 		themeBtn.Children(func() {
 			myui.Dynamic(func() {
 				if a.resolvedDark() {
-					glyph(icSun, 14.5, colBarInk)
+					glyph(icSun, 16, colBarInk)
 				} else {
-					glyph(icMoon, 14.5, colBarInk)
+					glyph(icMoon, 16, colBarInk)
 				}
 			})
 		})
@@ -1479,7 +1479,9 @@ func sidebarActionRow(ic *myui.SVG, label func() string, shortcut func() string,
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	r.Children(func() {
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
-			glyph(ic, 14, colBarInk)
+			myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+				glyph(ic, 16, colBarInk)
+			})
 			myui.Text(label).Style(s.FontSize(13), s.When(ic == icPlus, s.FontWeight(s.Medium)), s.TextColor(s.Palette.Text), s.MaxLines(1))
 		})
 		if shortcut != nil {
@@ -1895,7 +1897,7 @@ func (a *App) mobileHomeView() {
 		// Unified header strip (all hosts' sessions shown together; host management in Settings)
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-			s.Padding(10, 14, 9, 14), s.NoShrink(true),
+			s.Padding(8, 16), s.NoShrink(true),
 			s.Background(colCanvasBg),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
 		).Children(func() {
@@ -2013,7 +2015,7 @@ func (a *App) mobileHomeView() {
 				outerPad := s.Padding(10, 12, 24, 12)
 				outerGap := s.Gap(8)
 				if isGroupedCards {
-					outerPad = s.Padding(12, 14, 28, 14)
+					outerPad = s.Padding(12, 16, 28, 16)
 					outerGap = s.Gap(12)
 				}
 
@@ -2092,7 +2094,7 @@ func (a *App) mobileHomeView() {
 									} else {
 										myui.Text(func() string {
 											return formatSessionElapsed(sess, mobileElapsedClock.Get(), a.lang.Get())
-										}).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.NoShrink(true))
+										}).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(colTextTertiary), s.NoShrink(true))
 									}
 								})
 							}
@@ -2484,11 +2486,11 @@ func sidebarSubagentBadge(count int) {
 	}
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Height(16), s.Padding(0, 5), s.Radius(8), s.NoShrink(true),
+		s.Height(18), s.Padding(0, 6), s.Radius(rheaRadiusKeycap), s.NoShrink(true),
 		s.Background(colAccentTint.Alpha(0.11)),
 	).Children(func() {
 		statusDot(colAccentTint, 5)
-		myui.Text(label).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colAccentTint))
+		myui.Text(label).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(colAccentTint))
 	})
 }
 
@@ -2649,7 +2651,9 @@ func (a *App) sectionEditor(key client.SidebarGroupKey, name string) {
 func sidebarHeading(title string, count int, open func() bool, toggle func()) {
 	myui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, sidebarRowFlatPadX), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(open).Label(title).OnClick(toggle).Children(func() {
 		myui.Text(title).Style(s.Grow(1), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
-		myui.Show(func() bool { return !open() }, func() { myui.Text(fmt.Sprint(count)).Style(s.FontSize(11), s.TextColor(colTextSecondary)) })
+		myui.Show(func() bool { return !open() }, func() {
+			myui.Text(fmt.Sprint(count)).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(colTextSecondary))
+		})
 	})
 }
 
@@ -2659,7 +2663,7 @@ func sidebarTween(on func() bool, duration time.Duration) *myui.Animated {
 			return 1
 		}
 		return 0
-	}, myui.Animation{Duration: duration, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)})
+	}, myui.Animation{Duration: duration, Ease: rheaEaseOut})
 }
 
 func animatedReveal(open func() bool, together bool, body, closed func()) {
@@ -2685,7 +2689,7 @@ func animatedReveal(open func() bool, together bool, body, closed func()) {
 			o.Duration = h.Duration
 			o.Delay = 0
 		}
-		o.Ease = myui.CubicBezier(1.0/3, 1, 2.0/3, 1)
+		o.Ease = rheaEaseOut
 		height.Animate(target, h)
 		opacity.Animate(target, o)
 	})

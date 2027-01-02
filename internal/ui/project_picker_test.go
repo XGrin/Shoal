@@ -180,7 +180,7 @@ func TestRemoteProjectPickerTouch(t *testing.T) {
 	}
 	tap("Mac")
 	tap("Projects")
-	tap("搜索文件夹…")
+	tap("搜索文件夹")
 	tt.Type("amp")
 	settleFrames(tt)
 	tap("example")

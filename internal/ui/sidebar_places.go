@@ -936,7 +936,7 @@ func (a *App) sessionActions(sess client.Session, busy, needsUser bool, lang Lan
 		}
 		actions = append(actions, pickerAction{
 			label:    label,
-			icon:     icSparkles,
+			icon:     icRefresh,
 			disabled: a.regenerateTitleBlockedPeek(sess, busy),
 			run:      func() { a.regenerateSessionTitle(sess) },
 		})

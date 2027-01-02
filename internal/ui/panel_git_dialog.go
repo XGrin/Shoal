@@ -924,7 +924,7 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 									if g.dialogDrafting.Get() {
 										myui.Spinner().Style(s.Width(12), s.Height(12))
 									} else {
-										glyph(icSparkles, 12.5, colTextSecondary)
+										glyph(icPencil, 14, colTextSecondary)
 									}
 								})
 								myui.Text(draftBtnLabel).Style(buttonTextAttr(buttonGhost, 12))
@@ -1098,12 +1098,12 @@ func (p *workspacePanel) renderCommitPRDialog(g *panelGitState, viewCtx context.
 							myui.Text(p.tr("PR 标题", "PR title")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 							myui.Dynamic(func() {
 								if g.dialogDrafting.Get() {
-									rheaPillBadge(p.tr("AI 起草中…", "AI drafting…"), icSparkles, colAccentTint, colSurfaceRaised, colHairline)
+									rheaPillBadge(p.tr("AI 起草中…", "AI drafting…"), nil, colAccentTint, colSurfaceRaised, colHairline)
 									return
 								}
 								switch g.dialogDraftSource.Get() {
 								case "ai":
-									rheaPillBadge(p.tr("AI 已起草", "AI drafted"), icSparkles, colAccentTint, colSurfaceRaised, colHairline)
+									rheaPillBadge(p.tr("AI 已起草", "AI drafted"), nil, colAccentTint, colSurfaceRaised, colHairline)
 								case "commits":
 									rheaPillBadge(p.tr("基于提交起草", "From commits"), nil, colTextSecondary, colSurfaceRaised, colHairline)
 								}

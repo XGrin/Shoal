@@ -114,15 +114,15 @@ func (a *App) diffInspectorTab() {
 									s.MaxLines(1), s.MinWidth(0), s.Grow(1),
 								)
 							})
-							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 								if e.file.Additions > 0 {
 									myui.Text(fmt.Sprintf("+%d", e.file.Additions)).Style(
-										s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Success), s.NoWrap(true),
+										s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(s.Palette.Success), s.NoWrap(true),
 									)
 								}
 								if e.file.Deletions > 0 {
 									myui.Text(fmt.Sprintf("-%d", e.file.Deletions)).Style(
-										s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.Palette.Danger), s.NoWrap(true),
+										s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(s.Palette.Danger), s.NoWrap(true),
 									)
 								}
 							})

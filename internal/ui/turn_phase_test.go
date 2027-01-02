@@ -389,9 +389,9 @@ func TestTurnPhasePriorityAndCopy(t *testing.T) {
 		want   string
 		hasEsc bool
 	}{
-		{turnPhaseState{kind: phaseNone}, false, LangZH, "随便问…", false},
-		{turnPhaseState{kind: phaseNone}, true, LangZH, "发消息…", false},
-		{turnPhaseState{kind: phaseNone}, false, LangEN, "Do anything…", false},
+		{turnPhaseState{kind: phaseNone}, false, LangZH, "在 Shoal 中提问、编辑或运行", false},
+		{turnPhaseState{kind: phaseNone}, true, LangZH, "发消息", false},
+		{turnPhaseState{kind: phaseNone}, false, LangEN, "Ask, edit, or run in Shoal", false},
 		{turnPhaseState{kind: phaseNone}, true, LangEN, "Message", false},
 		{turnPhaseState{kind: phaseThinking}, false, LangZH, "排队一条消息 · Esc 停止", true},
 		{turnPhaseState{kind: phaseThinking}, true, LangZH, "排队一条消息", false},
@@ -401,10 +401,10 @@ func TestTurnPhasePriorityAndCopy(t *testing.T) {
 		{turnPhaseState{kind: phaseRunningCommands, count: 2, interrupting: true}, true, LangZH, "立即发送 · 打断当前回合", false},
 		{turnPhaseState{kind: phaseRunningCommands, count: 2, interrupting: true}, false, LangEN, "Send now · interrupts turn · Esc to stop", true},
 		{turnPhaseState{kind: phaseRunningCommands, count: 2, interrupting: true}, true, LangEN, "Send now · interrupts turn", false},
-		{turnPhaseState{kind: phaseWaitingSubagents}, false, LangZH, "回复… · Esc 停止", true},
-		{turnPhaseState{kind: phaseWaitingSubagents}, true, LangZH, "回复…", false},
-		{turnPhaseState{kind: phaseWaitingSubagents}, false, LangEN, "Reply… · Esc to stop", true},
-		{turnPhaseState{kind: phaseWaitingSubagents}, true, LangEN, "Reply…", false},
+		{turnPhaseState{kind: phaseWaitingSubagents}, false, LangZH, "回复 · Esc 停止", true},
+		{turnPhaseState{kind: phaseWaitingSubagents}, true, LangZH, "回复", false},
+		{turnPhaseState{kind: phaseWaitingSubagents}, false, LangEN, "Reply · Esc to stop", true},
+		{turnPhaseState{kind: phaseWaitingSubagents}, true, LangEN, "Reply", false},
 		{turnPhaseState{kind: phaseWaitingApproval}, false, LangZH, "处理上方授权，或直接回复", false},
 		{turnPhaseState{kind: phaseWaitingApproval}, true, LangZH, "处理上方授权，或直接回复", false},
 		{turnPhaseState{kind: phaseWaitingApproval}, false, LangEN, "Handle approval above, or reply", false},
@@ -436,8 +436,8 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	// Switch to an idle session and verify default placeholder.
 	idleKey := client.SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}
 	selectSessionAndWait(t, tt, a, idleKey, false)
-	if got := composerPlaceholderOf(t, tt); got != "随便问…" {
-		t.Fatalf("idle placeholder = %q, want 随便问…", got)
+	if got := composerPlaceholderOf(t, tt); got != "在 Shoal 中提问、编辑或运行" {
+		t.Fatalf("idle placeholder = %q, want 在 Shoal 中提问、编辑或运行", got)
 	}
 
 	// Start a running turn with 2 running commands -> both transcript bottom and active sidebar row show "正在运行 2 条命令".
@@ -615,17 +615,17 @@ func TestTurnPhaseLiveTransitionsInUI(t *testing.T) {
 	if tip, st := a.sidebarRowTooltipStatus(idleKey, client.SessionWaitingSubagents, stringsFor(LangZH), LangZH); tip != "等待后台任务" || st != client.SessionWaitingSubagents {
 		t.Fatalf("subagents sidebar tooltip = (%q, %s)", tip, st)
 	}
-	if got := composerPlaceholderOf(t, tt); got != "回复… · Esc 停止" {
+	if got := composerPlaceholderOf(t, tt); got != "回复 · Esc 停止" {
 		t.Fatalf("waiting subagents placeholder = %q", got)
 	}
 
-	// Finish turn -> placeholder restores to "随便问…" and progress text disappears.
+	// Finish turn -> placeholder restores to default and progress text disappears.
 	sess.State = client.SessionIdle
 	sess.ActiveTurnID = ""
 	a.applyEvent(client.Event{Kind: client.EventSessionUpdated, HostID: sess.HostID, SessionID: sess.ID, Session: &sess})
 	settleFrames(tt)
-	if got := composerPlaceholderOf(t, tt); got != "随便问…" {
-		t.Fatalf("post-turn idle placeholder = %q, want 随便问…", got)
+	if got := composerPlaceholderOf(t, tt); got != "在 Shoal 中提问、编辑或运行" {
+		t.Fatalf("post-turn idle placeholder = %q, want 在 Shoal 中提问、编辑或运行", got)
 	}
 	if tt.HasText("等待后台任务") || tt.HasText("等待你的授权") || tt.HasText("正在运行 2 条命令") || tt.HasText("正在回复") {
 		t.Fatal("stale phase text remained after turn finished")
@@ -757,17 +757,17 @@ func TestTurnPhaseNarrowMobileAndThemesNoOverflow(t *testing.T) {
 		activeSess.State = client.SessionWaitingSubagents
 		a.setActiveSession(activeSess)
 		settleFrames(tt)
-		if got := composerPlaceholderOf(t, tt); got != "回复…" || strings.Contains(got, "Esc") {
-			t.Fatalf("mobile waiting subagents placeholder = %q, want 回复…", got)
+		if got := composerPlaceholderOf(t, tt); got != "回复" || strings.Contains(got, "Esc") {
+			t.Fatalf("mobile waiting subagents placeholder = %q, want 回复", got)
 		}
 
-		// Idle on mobile uses ComposerHintShort ("发消息…").
+		// Idle on mobile uses ComposerHintShort ("发消息").
 		activeSess.State = client.SessionIdle
 		activeSess.ActiveTurnID = ""
 		a.setActiveSession(activeSess)
 		settleFrames(tt)
-		if got := composerPlaceholderOf(t, tt); got != "发消息…" {
-			t.Fatalf("mobile idle placeholder = %q, want 发消息…", got)
+		if got := composerPlaceholderOf(t, tt); got != "发消息" {
+			t.Fatalf("mobile idle placeholder = %q, want 发消息", got)
 		}
 
 		if u := tt.Untracked(); len(u) > 0 {

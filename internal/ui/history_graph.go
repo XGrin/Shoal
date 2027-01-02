@@ -170,7 +170,7 @@ func graphColors(track int) string {
 }
 
 func graphMotion() s.Attr {
-	return myui.Animate(&myui.Transition{Opacity: true, Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.EaseOut}})
+	return myui.Animate(&myui.Transition{Opacity: true, Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut}})
 }
 
 // focusTrack is -1 for the plain picture, else the track drawn emphasized.

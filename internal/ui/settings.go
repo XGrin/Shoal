@@ -57,16 +57,16 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 			}),
 			s.NoShrink(true), s.Height(s.Fill),
 		).Children(func() {
-			myui.Column().Style(s.Padding(6, 6, 12, 6), s.Gap(10), s.Grow(1), s.MinHeight(0)).Children(func() {
+			myui.Column().Style(s.Padding(8, 8, 12, 8), s.Gap(12), s.Grow(1), s.MinHeight(0)).Children(func() {
 				// Top "← Back to chat" button
 				backRow := myui.Row().Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-					s.Height(32), s.Padding(0, 9), s.Radius(rheaRadiusControl),
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+					s.Height(32), s.Padding(0, 8), s.Radius(rheaRadiusControl),
 					s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
 				).Focusable().Role(myui.RoleButton).Label(func() string { return a.str().Back }).
 					OnClick(func() { a.leaveSettings() })
 				backRow.Children(func() {
-					glyph(icArrowLeft, 14, colTextSecondary)
+					glyph(icArrowLeft, 16, colTextSecondary)
 					myui.Text(func() string { return a.str().BackToChat }).Style(
 						s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
 					)
@@ -81,7 +81,7 @@ func (a *App) desktopSettingsView(minW, maxW, mainMinW float32) {
 						lang := a.lang.Get()
 						q := strings.ToLower(strings.TrimSpace(debouncedSettingsSearch.Get()))
 
-						myui.Column().Style(s.Gap(14), s.Padding(4, 0)).Children(func() {
+						myui.Column().Style(s.Gap(16), s.Padding(4, 0)).Children(func() {
 							showApp := settingsSectionMatches(cp, lang, q, settingsSecAppearance)
 							showGeneral := settingsSectionMatches(cp, lang, q, settingsSecGeneral)
 							showConv := settingsSectionMatches(cp, lang, q, settingsSecConversation)
@@ -254,8 +254,8 @@ func (a *App) renderSettingsSection(sec int, mobile bool) {
 
 func settingsGroupLabel(title string) {
 	myui.Text(title).Style(
-		s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary),
-		s.Padding(2, 10, 4, 10),
+		s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary),
+		s.Padding(4, 8, 4, 8),
 	)
 }
 
@@ -342,7 +342,7 @@ func (a *App) mobileSettingsContent() {
 				}
 				myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 					myui.Text(heading).Style(
-						s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(colTextTertiary),
+						s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextTertiary),
 						s.Padding(0, 4),
 					)
 					myui.Column().Style(groupCard()).Children(func() {
@@ -364,7 +364,7 @@ func (a *App) mobileSettingsContent() {
 							})
 							row.Children(func() {
 								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(12), s.MinWidth(0), s.Grow(1)).Children(func() {
-									glyph(settingsIcons[it.sec], 17, colBarInk)
+									glyph(settingsIcons[it.sec], 16, colBarInk)
 									myui.Text(it.title).Style(
 										s.FontSize(15), s.FontWeight(s.Regular), s.TextColor(s.Palette.Text),
 										s.MaxLines(1), s.MinWidth(0),
@@ -435,14 +435,14 @@ func (a *App) mobileSettingsContent() {
 func settingsNavRow(ic *myui.SVG, label func() string, active func() bool, onClick func()) {
 	r := myui.Row().Style(s.Dynamic(func() s.Attr {
 		return s.Of(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(9),
-			s.Height(30), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+			s.Height(32), s.Padding(0, 8), s.Radius(rheaRadiusControl),
 			selectableRow(active()), s.Pressed(s.Background(colBarPressed)),
 			s.Cursor(s.CursorPointer),
 		)
 	})).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
 	r.Children(func() {
-		glyph(ic, 14, colBarInk)
+		glyph(ic, 16, colBarInk)
 		myui.Text(label).Style(s.Dynamic(func() s.Attr {
 			col := colTextSecondary
 			w := s.Regular
@@ -475,7 +475,7 @@ func (a *App) settingsAppearanceSection() {
 
 			// Live native Light / Dark visual preview thumbnails
 			myui.Row().Style(
-				s.Direction(s.Horizontal), s.Padding(14, 16), s.Gap(12), s.Wrap(true),
+				s.Direction(s.Horizontal), s.Padding(16), s.Gap(12), s.Wrap(true),
 			).Children(func() {
 				themePreviewCard(cp.ThemeLight, false, curTheme == ThemeLight, func() { a.setThemeMode(ThemeLight) })
 				themePreviewCard(cp.ThemeDark, true, curTheme == ThemeDark, func() { a.setThemeMode(ThemeDark) })
@@ -606,7 +606,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 	}
 	edge := colControlBorder
 	if selected {
-		edge = colPrimaryBg
+		edge = colAccentTint
 	}
 	card := myui.Column().Style(
 		s.Grow(1), s.MinWidth(140), s.Gap(8), s.Hover(s.Opacity(0.92)), s.Pressed(s.Opacity(0.8)), s.Cursor(s.CursorPointer),
@@ -614,7 +614,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 	card.Children(func() {
 		// Mini-window thumbnail matching Rhea sidebar-inset hierarchy
 		myui.Column().Style(
-			s.Width(s.Fill), s.Height(78), s.Radius(rheaRadiusField), s.Padding(6), s.Gap(5),
+			s.Width(s.Fill), s.Height(80), s.Radius(rheaRadiusField), s.Padding(6), s.Gap(4),
 			s.Background(shellBg), s.BorderWidth(1), s.BorderColor(edge),
 		).Children(func() {
 			// Mini traffic dots
@@ -624,7 +624,7 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 				myui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(barInk))
 			})
 			// Mini sidebar on outer shell + inset workbench canvas
-			myui.Row().Style(s.Direction(s.Horizontal), s.Grow(1), s.Gap(5)).Children(func() {
+			myui.Row().Style(s.Direction(s.Horizontal), s.Grow(1), s.Gap(4)).Children(func() {
 				myui.Column().Style(s.Width(38), s.Height(s.Fill), s.Padding(4), s.Gap(4)).Children(func() {
 					myui.Box().Style(s.Width(s.Fill), s.Height(4), s.Radius(2), s.Background(barInk))
 					myui.Box().Style(s.Width(22), s.Height(4), s.Radius(2), s.Background(barInk))
@@ -635,9 +635,13 @@ func themePreviewCard(label string, dark bool, selected bool, onClick func()) {
 			})
 		})
 		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(0, 2)).Children(func() {
-			myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
+			lblCol := colTextSecondary
 			if selected {
-				glyph(icCheck, 12.5, s.Palette.Text)
+				lblCol = s.Palette.Text
+			}
+			myui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(lblCol))
+			if selected {
+				glyph(icCheck, 14, colAccentTint)
 			}
 		})
 	})
@@ -2232,7 +2236,7 @@ func (a *App) settingsTitleModelCard(installedList []providerSpec, lang Lang) {
 						if info.prov != "" && info.model != "" {
 							agentMark(info.prov, 14)
 						} else {
-							glyph(icSparkles, 13, colTextSecondary)
+							glyph(icCpu, 14, colTextSecondary)
 						}
 						col := s.Palette.Text
 						if info.unavailable {
@@ -2278,7 +2282,7 @@ func (a *App) settingsTitleModelCard(installedList []providerSpec, lang Lang) {
 										pickerOpen.Set(false)
 									}).Children(func() {
 										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
-											glyph(icSparkles, 14, colTextSecondary)
+											glyph(icCpu, 14, colTextSecondary)
 											myui.Text(titleModelAuto[curLang]).Style(
 												s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.NoWrap(true),
 											)
@@ -2786,7 +2790,7 @@ func (a *App) customizableShortcutRow(spec shortcutSpec, lang Lang, divider bool
 func settingsRow(detail, divider bool) s.Attr {
 	return s.Of(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(12),
 		s.MinHeight(settingsRowHeight), s.When(detail, s.MinHeight(settingsDetailHeight)),
-		s.Margin(0, 16), s.Padding(10, 0), s.When(divider, s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)))
+		s.Margin(0, 16), s.Padding(12, 0), s.When(divider, s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline)))
 }
 
 func settingsGroupRow(title, subtitle string, divider bool, trailing func()) {

@@ -119,8 +119,8 @@ func (p *workspacePanel) pullChip(c protocol.Revision) {
 			s.Cursor(s.CursorPointer), s.NoShrink(true),
 		).Focusable().Role(myui.RoleButton).Label("PR #" + n).OnClick(openPR)
 		chip.Children(func() {
-			glyph(icPull, 11, colAccentTint)
-			myui.Text(n).Style(s.FontSize(11), s.TextColor(colAccentTint))
+			glyph(icPull, 12, colAccentTint)
+			myui.Text(n).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(colAccentTint))
 		})
 		p.attachGitHubPreviewCard(chip, githubPreviewMeta{
 			hostID:      p.host,
@@ -155,9 +155,9 @@ func (p *workspacePanel) historyToolbar(h *panelHistoryState, reload func()) {
 				fmt.Sprintf("相对 %s：领先 %d，落后 %d", r.BaseBranch, r.Ahead, r.Behind),
 				fmt.Sprintf("%d ahead, %d behind %s", r.Ahead, r.Behind, r.BaseBranch),
 			)
-			myui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(22), s.Radius(rheaRadiusControl), s.Padding(0, 8), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true)).Tooltip(tip).Children(func() {
-				myui.Text(fmt.Sprintf("↑%d", r.Ahead)).Style(s.FontSize(11), s.TextColor(colAccentTint))
-				myui.Text(fmt.Sprintf("↓%d", r.Behind)).Style(s.FontSize(11), s.TextColor(s.Palette.Warning))
+			myui.Row().Style(s.Align(s.Center), s.Gap(4), s.Height(22), s.Radius(rheaRadiusKeycap), s.Padding(0, 8), s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline), s.NoShrink(true)).Tooltip(tip).Children(func() {
+				myui.Text(fmt.Sprintf("↑%d", r.Ahead)).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(colAccentTint))
+				myui.Text(fmt.Sprintf("↓%d", r.Behind)).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.Warning))
 			})
 		})
 		allBtn := iconButtonBase(p.tr("所有分支", "All branches"), func() {

@@ -95,10 +95,10 @@ func TestPhoneModelBounds(t *testing.T) {
 				}
 			}
 			pickerTap(t, tt, "Codex")
-			if tt.Focused("搜索 Codex 模型…") {
+			if tt.Focused("搜索 Codex 模型") {
 				t.Fatal("automatic focus")
 			}
-			pickerTap(t, tt, "搜索 Codex 模型…")
+			pickerTap(t, tt, "搜索 Codex 模型")
 			tt.SetInsets(48, 0, 200, 0)
 			settleFrames(tt)
 			tt.Type("mini")

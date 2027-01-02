@@ -11,7 +11,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-var chatMotion = myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}})
+var chatMotion = myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 240 * time.Millisecond, Ease: rheaEaseOut}})
 
 // Locally cached pictures render immediately. Other devices read originals from
 // the Engine when opening a card, using its position to distinguish equal names.

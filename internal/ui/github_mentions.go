@@ -1442,7 +1442,7 @@ func (a *App) renderGitHubPreviewCardBody(panel myui.Element, meta githubPreview
 		s.Enter(s.Opacity(0), s.Y(enterY), s.Scale(.985)),
 		s.Exit(s.Opacity(0), s.Scale(.985)),
 		myui.Animate(&myui.Transition{
-			Animation:    myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.EaseOut},
+			Animation:    myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut},
 			ExitDuration: 100 * time.Millisecond,
 		}),
 	).Children(func() {

@@ -283,9 +283,9 @@ func (a *App) contextMeter() {
 						})
 					}
 
-					myui.Column().Style(s.Width(s.Fill), s.Padding(14, 16, 13, 16), s.Gap(9)).Children(func() {
+					myui.Column().Style(s.Width(s.Fill), s.Padding(16, 16, 12, 16), s.Gap(8)).Children(func() {
 						if known {
-							myui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+							myui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 								myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 									myui.Text(contextHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 									if secondary != "" {
@@ -298,7 +298,7 @@ func (a *App) contextMeter() {
 										pctCol = contextInk(f)
 									}
 									myui.Text(fmt.Sprintf("%d%%", int(math.Round(f*100)))).Style(
-										s.FontSize(22), s.FontWeight(s.Semibold), s.LetterSpacing(-0.5),
+										s.FontSize(22), s.FontWeight(s.Semibold),
 										s.FontFeatures("tnum"), s.TextColor(pctCol), s.NoWrap(true),
 									)
 									myui.Text(primary).Style(
@@ -311,8 +311,8 @@ func (a *App) contextMeter() {
 							if f < .75 {
 								barCol = colUsageInput
 							}
-							myui.Box().Style(s.Width(s.Fill), s.Height(5), s.Radius(2.5)).Draw(func(p *myui.Painter, r myui.Rect) {
-								p.Clip(r, 2.5, func() {
+							myui.Box().Style(s.Width(s.Fill), s.Height(6), s.Radius(3)).Draw(func(p *myui.Painter, r myui.Rect) {
+								p.Clip(r, 3, func() {
 									p.Fill(r, colSurfaceSubtle, 0)
 									w := r.W * float32(f)
 									if w > 0 {
@@ -361,7 +361,7 @@ func renderBreakdownSwatch(col s.Color, size float32) {
 
 func renderContextLastCallSection(b protocol.TokenBreakdown, lang Lang) {
 	total := breakdownTotalForShare(b)
-	myui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 13, 16), s.Gap(8)).Children(func() {
+	myui.Column().Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(8)).Children(func() {
 		myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			myui.Text(contextLastCallHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 			if rate, ok := b.CacheHitRate(); ok {
@@ -373,8 +373,8 @@ func renderContextLastCallSection(b protocol.TokenBreakdown, lang Lang) {
 				)
 			}
 		})
-		renderTokenBreakdownBar(b, 4.5)
-		myui.Column().Style(s.Width(s.Fill), s.Gap(5.5)).Children(func() {
+		renderTokenBreakdownBar(b, 6)
+		myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			renderDesktopBreakdownRow(usageLabelInput[lang], b.Input, total, colUsageInput)
 			renderDesktopBreakdownRow(usageLabelCacheRead[lang], b.CacheRead, total, colUsageCacheRead)
 			renderDesktopBreakdownRow(usageLabelCacheWrite[lang], b.CacheWrite, total, colUsageCacheWrite)
@@ -416,12 +416,12 @@ func renderDesktopBreakdownRow(label string, val *int64, total int64, dotCol s.C
 func renderContextDefinitionsFooter(d protocol.DefinitionsEstimate, lang Lang) {
 	sub := contextDefinitionsSubtitle(d, lang)
 	myui.Row().Style(
-		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-		s.Padding(10, 16, 11, 16),
+		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+		s.Padding(12, 16),
 		s.Background(colCanvasSubtle),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 	).Children(func() {
-		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1.5)).Children(func() {
+		myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			myui.Text(contextDefsHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 			if sub != "" {
 				myui.Text(sub).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0))

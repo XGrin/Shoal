@@ -9,7 +9,7 @@ import (
 )
 
 func parseIcon(body string) *myui.SVG {
-	return myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
+	return myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
 }
 
 var (
@@ -83,10 +83,10 @@ var (
 	icMoon       = parseIcon(`<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`)
 	icStar       = parseIcon(`<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>`)
 	icStarFilled = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`))
-	// Zeron-aligned Agent status glyphs (stroke-width 2 for crisp 14px rendering).
-	icStatusApproval = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>`))
-	icStatusFailed   = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`))
-	icStatusDone     = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>`))
+	// Agent status glyphs sharing the uniform 1.5 stroke weight.
+	icStatusApproval = parseIcon(`<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>`)
+	icStatusFailed   = parseIcon(`<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>`)
+	icStatusDone     = parseIcon(`<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>`)
 	icMoreHoriz      = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>`))
 	icPanelCollapse  = parseIcon(`<path d="M4 14h6v6M10 14l-6 6M20 10h-6V4m0 6 6-6"/>`)
 	icDiscard        = parseIcon(`<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>`)
@@ -96,7 +96,6 @@ var (
 	icTag            = parseIcon(`<path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>`)
 	icCloud          = parseIcon(`<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/>`)
 	icUpload         = parseIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>`)
-	icSparkles       = parseIcon(`<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/>`)
 	icBell           = parseIcon(`<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>`)
 	icInfo           = parseIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	icCompaction     = parseIcon(`<path d="M4 14h16"/><path d="M4 10h16"/><polyline points="9 5 12 8 15 5"/><polyline points="15 19 12 16 9 19"/>`)
@@ -121,7 +120,7 @@ func brandGlyph(ic *myui.SVG, size float32) myui.Element {
 // iconBtn draws a quiet borderless chrome button (hover wash only, zero borders).
 func iconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
 	el := iconButtonBase(label, onClick)
-	el.Children(func() { glyph(ic, 15, colBarInk) })
+	el.Children(func() { glyph(ic, 16, colBarInk) })
 	return el
 }
 
@@ -138,7 +137,7 @@ func mobileIconBtn(ic *myui.SVG, label any, onClick func()) myui.Element {
 // Keep the angle outside the result view so a fast response cannot cut a turn short.
 func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func() {
 	turns := myui.NewSignal(0)
-	angle := myui.AnimateTo(func() float32 { return float32(turns.Get()) * 360 }, myui.Animation{Duration: 460 * time.Millisecond, Ease: myui.CubicBezier(.3, 0, .2, 1)})
+	angle := myui.AnimateTo(func() float32 { return float32(turns.Get()) * 360 }, myui.Animation{Duration: 460 * time.Millisecond, Ease: rheaEaseOut})
 	return func() {
 		el := iconButtonBase(label, func() {
 			if busy.Peek() {
@@ -148,7 +147,7 @@ func newRefreshButton(label string, busy *myui.Signal[bool], reload func()) func
 			reload()
 		}).Disabled(busy.Get)
 		el.Children(func() {
-			glyph(icRefresh, 15, colBarInk).Style(s.Rotate(angle.Get), s.When(busy.Get, s.TextColor(colTextTertiary)))
+			glyph(icRefresh, 16, colBarInk).Style(s.Rotate(angle.Get), s.When(busy.Get, s.TextColor(colTextTertiary)))
 		})
 	}
 }
@@ -224,9 +223,9 @@ func copyIconBtn(label, copiedLabel func() string, textFn func() string) myui.El
 	el.Children(func() {
 		myui.DynamicOn(copied.Get, func(isCopied bool) {
 			if isCopied {
-				glyph(icCheck, 15, colBarInk).Style(iconSwapMotion)
+				glyph(icCheck, 16, colBarInk).Style(iconSwapMotion)
 			} else {
-				glyph(icCopy, 15, colBarInk).Style(iconSwapMotion)
+				glyph(icCopy, 16, colBarInk).Style(iconSwapMotion)
 			}
 		})
 	})

@@ -18,19 +18,21 @@ const (
 	settingsRowHeight    = 48
 	settingsDetailHeight = 56
 
-	// Linear × macOS corner radius scale (DIPs).
-	rheaRadiusKeycap   float32 = 5
-	rheaRadiusControl  float32 = 7
-	rheaRadiusField    float32 = 9
+	// Concentric Linear × macOS corner radius ladder (DIPs):
+	// segmented track (10) - pad (2) = control (8);
+	// menu/picker popover (12) - pad (4) = control (8).
+	rheaRadiusKeycap   float32 = 6
+	rheaRadiusControl  float32 = 8
+	rheaRadiusField    float32 = 10
 	rheaRadiusPopover  float32 = 12
 	rheaRadiusPane     float32 = 14
 	rheaRadiusComposer float32 = 16
 )
 
-// Shared Rhea overlay motion tokens. Each transition tracks only paint/pose
-// properties (plus Position on stacked toasts) so ReduceMotion automatically
-// suppresses movement/scaling while keeping fade-in/fade-out crisp.
-var rheaEaseOut = myui.CubicBezier(.165, .84, .44, 1)
+// Shared Rhea overlay motion tokens. All UI transitions share one ease-out
+// curve and track only paint/pose properties (plus Position on stacked toasts)
+// so ReduceMotion suppresses movement/scaling while keeping fades crisp.
+var rheaEaseOut = myui.CubicBezier(0.22, 1, 0.36, 1)
 
 func dialogMotion() s.Attr {
 	return s.Of(
@@ -184,7 +186,7 @@ func drilldownPageMotion() s.Attr {
 		myui.Animate(&myui.Transition{
 			Opacity:      true,
 			Pose:         true,
-			Animation:    myui.Snappy,
+			Animation:    myui.Animation{Duration: 220 * time.Millisecond, Ease: rheaEaseOut},
 			ExitDuration: 140 * time.Millisecond,
 		}),
 	)
@@ -251,19 +253,19 @@ func deviceBadge(label string) {
 func softStatusBadge(label any, ic *myui.SVG, fg, bg s.Color) myui.Element {
 	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Height(20), s.Padding(0, 7), s.Radius(rheaRadiusKeycap),
+		s.Height(20), s.Padding(0, 8), s.Radius(rheaRadiusKeycap),
 		s.Background(bg),
 		s.NoShrink(true),
 	)
 	el.Children(func() {
 		if ic != nil {
-			glyph(ic, 11, fg)
+			glyph(ic, 12, fg)
 		}
 		switch v := label.(type) {
 		case string:
-			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(fg), s.NoWrap(true))
 		case func() string:
-			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(fg), s.NoWrap(true))
 		}
 	})
 	return el
@@ -272,30 +274,30 @@ func softStatusBadge(label any, ic *myui.SVG, fg, bg s.Color) myui.Element {
 func rheaPillBadge(label any, ic *myui.SVG, fg, bg, border s.Color) myui.Element {
 	el := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
-		s.Height(20), s.Padding(0, 7.5), s.Radius(10),
+		s.Height(20), s.Padding(0, 8), s.Radius(rheaRadiusKeycap),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
 		s.NoShrink(true),
 	)
 	el.Children(func() {
 		if ic != nil {
-			glyph(ic, 11, fg)
+			glyph(ic, 12, fg)
 		}
 		switch v := label.(type) {
 		case string:
-			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(fg), s.NoWrap(true))
 		case func() string:
-			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
+			myui.Text(v).Style(s.FontSize(11), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(fg), s.NoWrap(true))
 		}
 	})
 	return el
 }
 
-// rheaWrappingPillBadge keeps the Rhea pill styling while allowing long
+// rheaWrappingPillBadge keeps the Rhea status-badge styling while allowing long
 // identity text (such as "project @ host") to wrap cleanly inside narrow cards.
 func rheaWrappingPillBadge(label string, fg, bg, border s.Color) {
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center),
-		s.MinHeight(20), s.Padding(2.5, 8), s.Radius(rheaRadiusControl),
+		s.MinHeight(20), s.Padding(2, 8), s.Radius(rheaRadiusKeycap),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
 		s.MaxWidth(s.Fill), s.MinWidth(0),
 	).Children(func() {
@@ -314,12 +316,12 @@ func rheaKbd(label string, inverted bool) {
 		ink = colPrimaryInk
 	}
 	myui.Row().Style(
-		s.MinWidth(20), s.Height(20), s.Padding(0, 5.5), s.Radius(rheaRadiusKeycap),
+		s.MinWidth(20), s.Height(20), s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Background(bg), s.BorderWidth(1), s.BorderColor(edge),
 		s.NoShrink(true),
 	).Children(func() {
-		myui.Text(label).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(ink), s.NoWrap(true))
+		myui.Text(label).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.TextColor(ink), s.NoWrap(true))
 	})
 }
 
@@ -525,7 +527,7 @@ func buttonBase(tier buttonTier, label any, height float32, onClick func()) (myu
 		s.Cursor(s.CursorPointer), colorMotion(),
 	}
 	if height > 0 {
-		attrs = append(attrs, s.Height(height), s.Padding(0, 11))
+		attrs = append(attrs, s.Height(height), s.Padding(0, 12))
 	}
 	switch tier {
 	case buttonGhost:
@@ -613,7 +615,7 @@ func formAction(label string, primary bool, click func()) myui.Element {
 
 func addButton(label string, height float32, click func()) {
 	b, fg := buttonBase(buttonSecondary, label, pickerDimension(height, mobileTouchTarget), click)
-	b.Style(s.Gap(5), s.Padding(0, 12)).Children(func() {
+	b.Style(s.Gap(6), s.Padding(0, 12)).Children(func() {
 		glyph(icPlus, 14, fg)
 		myui.Text(label).Style(buttonTextAttr(buttonSecondary, 12.5))
 	})
@@ -628,7 +630,7 @@ func dialogSurface(width float32) s.Attr {
 			return s.Of()
 		}
 		return s.Of(s.MinWidth(0), s.Width(min(width, max(1, size.Width-in.Left-in.Right-24))), s.MaxHeight(max(1, size.Height-in.Top-in.Bottom-24)), s.Overflow(s.Scroll), s.Y((in.Top-in.Bottom)/2))
-	}), s.Padding(20), s.Radius(rheaRadiusPane), s.Gap(14), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow), dialogMotion())
+	}), s.Padding(20), s.Radius(rheaRadiusPane), s.Gap(16), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow), dialogMotion())
 }
 
 // styleDialogPanel applies the shared dialog surface and accessible name
@@ -652,14 +654,14 @@ func destructiveButton(label string, click func()) myui.Element {
 
 func dangerActionBtn(label string, onClick func()) {
 	b, _ := buttonBase(buttonDestructive, label, 28, onClick)
-	b.Style(s.Padding(0, 10)).Children(func() {
+	b.Style(s.Padding(0, 12)).Children(func() {
 		myui.Text(label).Style(buttonTextAttr(buttonDestructive, 12))
 	})
 }
 
 func quietActionPill(label string, active bool, onClick func()) myui.Element {
 	el, tier := actionButtonBase(label, 0, active, onClick)
-	el.Style(s.MinHeight(26), s.Padding(5, 11)).Children(func() {
+	el.Style(s.MinHeight(28), s.Padding(4, 12)).Children(func() {
 		myui.Text(label).Style(buttonTextAttr(tier, 12))
 	})
 	return el
@@ -667,7 +669,7 @@ func quietActionPill(label string, active bool, onClick func()) myui.Element {
 
 func panelButton(label string, click func()) myui.Element {
 	el, _ := buttonBase(buttonGhost, label, 0, click)
-	el.Style(s.Padding(4, 10), s.MinHeight(compactControl)).Children(func() {
+	el.Style(s.Padding(4, 8), s.MinHeight(compactControl)).Children(func() {
 		myui.Text(label).Style(buttonTextAttr(buttonGhost, 12))
 	})
 	return el
@@ -841,7 +843,7 @@ func horizontalResizeDivider(cfg horizontalResizeDividerConfig) {
 
 func formField() s.Attr {
 	return s.Of(
-		s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusField),
+		s.Height(32), s.Padding(0, 12), s.Radius(rheaRadiusField),
 		s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.Focused(s.BorderColor(colFocusBorder)), s.FontSize(13),
 	)
@@ -964,7 +966,7 @@ func clearSearch(query *myui.Signal[string], lang Lang) {
 
 func (a *App) settingsSearchField(query *myui.Signal[string], label func() string, width s.Attr) {
 	myui.Row().Style(
-		width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 9),
+		width, s.Align(s.Center), s.Gap(8), s.Height(32), s.Padding(0, 4, 0, 8),
 		s.Radius(rheaRadiusField), s.Background(colCanvasSubtle),
 		s.BorderWidth(1), s.BorderColor(colControlBorder),
 		s.FocusWithin(s.BorderColor(colFocusBorder)),
@@ -979,7 +981,7 @@ func menuSurface() s.Attr {
 	return s.Of(s.Radius(rheaRadiusPopover), s.Padding(4), s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow))
 }
 func pickerSurface() s.Attr {
-	return s.Of(menuSurface(), s.Padding(5), s.Gap(2))
+	return s.Of(menuSurface(), s.Padding(4), s.Gap(2))
 }
 func selectableRow(selected bool) s.Attr {
 	if selected {
@@ -996,7 +998,7 @@ func rowClickArea(row myui.Element, activate func()) myui.Element {
 }
 
 func actionRowStyle() s.Attr {
-	return s.Of(s.Height(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.FontSize(13))
+	return s.Of(s.Height(32), s.Padding(0, 8), s.Radius(rheaRadiusControl), s.FontSize(13))
 }
 
 func embeddedSearch(query *myui.Signal[string], label func() string, lang Lang, topRule bool) *myui.TextInputElement {
@@ -1005,7 +1007,7 @@ func embeddedSearch(query *myui.Signal[string], label func() string, lang Lang, 
 	if topRule {
 		top = 1
 	}
-	myui.Row().Style(s.Align(s.Center), s.Height(pickerDimension(37, 48)), s.Width(s.Fill), s.NoShrink(true), s.Gap(8), s.Padding(0, 6, 0, 12), s.BorderWidth(top, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
+	myui.Row().Style(s.Align(s.Center), s.Height(pickerDimension(36, 48)), s.Width(s.Fill), s.NoShrink(true), s.Gap(8), s.Padding(0, 8, 0, 12), s.BorderWidth(top, 0, 1, 0), s.BorderColor(colHairline)).Children(func() {
 		glyph(icSearch, 14, colTextTertiary)
 		field = myui.TextInputBase(query).Placeholder(label)
 		field.Label(label).Style(s.Grow(1), s.MinWidth(0), s.Height(pickerDimension(28, 44)), s.Padding(0), s.FontSize(13))

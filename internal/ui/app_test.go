@@ -901,7 +901,7 @@ func TestZeronPaletteModelSelectorAndSeparatedSettings(t *testing.T) {
 	if !tt.HasText("gpt-5.4") || !tt.HasText("gpt-5.4-mini") || tt.HasText("claude-opus-4.6") {
 		t.Fatalf("expected Codex tab to list only Codex models; texts=%q", tt.Texts())
 	}
-	if err := tt.Focus("搜索 Codex 模型…"); err != nil {
+	if err := tt.Focus("搜索 Codex 模型"); err != nil {
 		t.Fatalf("focus Search models input: %v", err)
 	}
 	tt.Type("mini")
@@ -3852,7 +3852,7 @@ func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 			t.Fatalf("expected Pi permission popover to include %q", want)
 		}
 	}
-	if tt.HasText("沙箱内自动审核并批准常规操作。") {
+	if tt.HasText("沙箱内自动审核并批准常规操作") {
 		t.Fatal("Pi permission popover must not show 自动 mode")
 	}
 
@@ -3871,10 +3871,10 @@ func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 	}
 	app.permMenuOpen.Set(true)
 	settleFrames(tt)
-	if !tt.HasText("执行命令和修改文件前询问。") {
+	if !tt.HasText("执行命令和修改文件前询问") {
 		t.Fatal("expected Claude permission popover to include 需审批")
 	}
-	if tt.HasText("自动批准编辑，其他操作前询问。") || tt.HasText("允许执行命令和编辑，无需确认。") {
+	if tt.HasText("自动批准编辑，其他操作前询问") || tt.HasText("允许执行命令和编辑，无需确认") {
 		t.Fatal("Claude ACP permission popover must only expose 需审批")
 	}
 
@@ -3896,7 +3896,7 @@ func TestPerProviderPermissionModesAndDowngradeInComposer(t *testing.T) {
 			t.Fatalf("expected Codex child permission popover to include %q", want)
 		}
 	}
-	if tt.HasText("沙箱内自动审核并批准常规操作。") || tt.HasText("允许执行命令和编辑，无需确认。") {
+	if tt.HasText("沙箱内自动审核并批准常规操作") || tt.HasText("允许执行命令和编辑，无需确认") {
 		t.Fatal("Codex child in workspace-write must not expose 自动 or 完全访问")
 	}
 

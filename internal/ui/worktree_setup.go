@@ -32,7 +32,7 @@ var (
 	wtSetupStepSkipped       = [2]string{"已跳过", "Skipped"}
 	wtSetupStepFailed        = [2]string{"失败", "Failed"}
 	wtSetupWaitHint          = [2]string{"第一条消息会等工作树准备好再发", "First message waits until the worktree is ready"}
-	wtSetupFailedHint        = [2]string{"可修复环境后重试，或跳过初始化直接发送第一条消息。", "Fix the environment and retry, or skip setup to send the first message now."}
+	wtSetupFailedHint        = [2]string{"可修复环境后重试，或跳过初始化直接发送第一条消息", "Fix the environment and retry, or skip setup to send the first message now"}
 	wtSetupOpenSettingsBtn   = [2]string{"项目工作树设置", "Project worktree settings"}
 	wtSetupSkipBtn           = [2]string{"跳过并继续", "Skip & continue"}
 	wtSetupSkippingBtn       = [2]string{"正在跳过…", "Skipping…"}
@@ -42,10 +42,10 @@ var (
 	wtSetupWaitBubbleCap     = [2]string{"等待工作树就绪", "Waiting for worktree setup"}
 	wtSetupUnsentBubbleCap   = [2]string{"首条消息尚未发出", "First message not sent yet"}
 	wtSetupSidebarSubtitle   = [2]string{"准备工作树", "Preparing worktree"}
-	wtSetupComposerHint      = [2]string{"工作树就绪后自动发送首条消息，可继续输入…", "First message sends once worktree is ready…"}
-	wtSetupComposerHintMob   = [2]string{"等待工作树就绪…", "Waiting for worktree…"}
-	wtSetupComposerFailed    = [2]string{"工作树准备失败，请在上方重试、调整配置或跳过…", "Worktree setup failed — retry, adjust settings, or skip above…"}
-	wtSetupComposerFailedMob = [2]string{"工作树准备失败，请在上方处理…", "Worktree setup failed — resolve above…"}
+	wtSetupComposerHint      = [2]string{"工作树就绪后自动发送首条消息，可继续输入", "First message sends once worktree is ready"}
+	wtSetupComposerHintMob   = [2]string{"等待工作树就绪", "Waiting for worktree"}
+	wtSetupComposerFailed    = [2]string{"工作树准备失败，请在上方重试、调整配置或跳过", "Worktree setup failed — retry, adjust settings, or skip above"}
+	wtSetupComposerFailedMob = [2]string{"工作树准备失败，请在上方处理", "Worktree setup failed — resolve above"}
 	wtSetupOutputTruncated   = [2]string{"输出过长，仅保留最新部分日志", "Output truncated, showing latest logs only"}
 	wtSetupCopyLogHint       = [2]string{"复制日志", "Copy log"}
 	wtSetupToggleDetailHint  = [2]string{"展开或收起准备详情", "Toggle worktree setup details"}

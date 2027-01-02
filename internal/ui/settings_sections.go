@@ -40,32 +40,32 @@ var (
 	// Appearance extra copy
 	appZoomTextGroup  = [2]string{"缩放与文字", "Zoom & text"}
 	appZoomTitle      = [2]string{"界面缩放", "Interface zoom"}
-	appZoomSub        = [2]string{"按比例缩放整个工作台界面。", "Scale the entire workbench interface."}
+	appZoomSub        = [2]string{"按比例缩放整个工作台界面", "Scale panels, toolbars, and controls"}
 	appTextSizeTitle  = [2]string{"消息文字大小", "Message text size"}
-	appTextSizeSub    = [2]string{"调整对话正文与思考过程的文字大小。", "Adjust the text size for replies and thinking blocks."}
+	appTextSizeSub    = [2]string{"调整对话正文与思考过程的文字大小", "Adjust conversation transcript legibility"}
 	appCodeSizeTitle  = [2]string{"代码字号", "Code size"}
-	appCodeSizeSub    = [2]string{"调整消息中代码块与行内代码的字号。", "Adjust code block and inline code sizing."}
+	appCodeSizeSub    = [2]string{"调整消息中代码块与行内代码的字号", "Applies to code blocks and inline diffs"}
 	appSizeSmall      = [2]string{"小", "Small"}
 	appSizeDefault    = [2]string{"默认", "Default"}
 	appSizeLarge      = [2]string{"大", "Large"}
 	appWindowGroup    = [2]string{"窗口与动态效果", "Window & motion"}
 	appAlwaysTopTitle = [2]string{"窗口置顶", "Always on top"}
-	appAlwaysTopSub   = [2]string{"让 Shoal 窗口保持在其他窗口之上。", "Keep the Shoal window above other windows."}
+	appAlwaysTopSub   = [2]string{"让 Shoal 窗口保持在其他窗口之上", "Keep Shoal floating above other windows"}
 	appMotionTitle    = [2]string{"减弱动态效果", "Reduce motion"}
-	appMotionSub      = [2]string{"减少过渡和展开动画，或跟随系统设置。", "Minimize transitions and animations, or follow system preference."}
+	appMotionSub      = [2]string{"减少过渡和展开动画，或跟随系统设置", "Minimize panel transitions and animations"}
 	appMotionSystem   = [2]string{"跟随系统", "System"}
 	appMotionAlways   = [2]string{"始终", "Always"}
 
 	// General copy
 	genStartupGroup      = [2]string{"启动与退出", "Startup & exit"}
 	genRestoreTitle      = [2]string{"启动时恢复上次的会话", "Restore the last session on launch"}
-	genRestoreSub        = [2]string{"重新打开 Shoal 时自动回到上次正在查看的对话。", "Reopen the conversation you were viewing last time."}
+	genRestoreSub        = [2]string{"重新打开 Shoal 时自动回到上次正在查看的对话", "Reopen the conversation you were viewing last time"}
 	genRestoreSplitTitle = [2]string{"启动时恢复分屏布局", "Restore split layout on launch"}
-	genRestoreSplitSub   = [2]string{"重新打开 Shoal 时恢复上次的桌面多窗格分屏布局。", "Reopen your saved desktop split-pane layout on launch."}
+	genRestoreSplitSub   = [2]string{"重新打开 Shoal 时恢复上次的桌面多窗格分屏布局", "Reopen your saved desktop split-pane layout on launch"}
 	genLoginTitle        = [2]string{"开机自启动", "Open at login"}
-	genLoginSub          = [2]string{"登录系统后自动启动 Shoal。", "Launch Shoal automatically when you sign in."}
+	genLoginSub          = [2]string{"登录系统后自动启动 Shoal", "Launch Shoal automatically when you sign in"}
 	genSleepTitle        = [2]string{"防止系统空闲休眠", "Prevent idle sleep"}
-	genSleepSub          = [2]string{"防止电脑在 Agent 执行长任务期间自动休眠。", "Keep this computer awake during long Agent runs."}
+	genSleepSub          = [2]string{"防止电脑在 Agent 执行长任务期间自动休眠", "Keep this computer awake during long Agent runs"}
 	genSleepOff          = [2]string{"关闭", "Off"}
 	genSleepRunning      = [2]string{"运行任务时", "While running"}
 	genSleepAlways       = [2]string{"始终", "Always"}
@@ -85,43 +85,43 @@ var (
 	// Conversation copy
 	convComposerGroup       = [2]string{"输入框", "Composer"}
 	convSendWithTitle       = [2]string{"发送快捷键", "Send with"}
-	convSendWithSub         = [2]string{"选择发送消息的按键方式，另一组合用于换行。", "Choose how to submit messages; the other shortcut inserts a new line."}
+	convSendWithSub         = [2]string{"选择发送消息的按键方式，另一组合用于换行", "Choose how to submit messages; the other shortcut inserts a new line"}
 	convRunningSendTitle    = [2]string{"运行中发送消息", "While a turn is running"}
-	convRunningSendSub      = [2]string{"决定回复进行中再发消息时是排队等待，还是直接引导当前回合（不支持时打断并立即发送）。", "Queue follow-ups until the turn finishes, or steer the active turn (interrupts and resends when unsupported)."}
+	convRunningSendSub      = [2]string{"决定回复进行中再发消息时是排队等待，还是直接引导当前回合（不支持时打断并立即发送）", "Queue follow-ups until the turn finishes, or steer the active turn (interrupts and resends when unsupported)"}
 	convRunningQueue        = [2]string{"加入队列", "Queue"}
 	convRunningSteer        = [2]string{"引导 / 立即发送", "Steer / Send now"}
 	convRestoreTitle        = [2]string{"打断输出后回填上一条提示词", "Restore last prompt after interrupting"}
-	convRestoreSub          = [2]string{"停止正在生成的回复且输入框为空时，自动填回刚发出的提示词。", "Put your interrupted prompt back in the composer when it is empty."}
+	convRestoreSub          = [2]string{"停止正在生成的回复且输入框为空时，自动填回刚发出的提示词", "Put your interrupted prompt back in the composer when it is empty"}
 	convAutoLinkGitHubTitle = [2]string{"# 补全自动关联 GitHub", "Auto-link GitHub on # completion"}
-	convAutoLinkGitHubSub   = [2]string{"通过 # 补全回车插入 Issue 或 PR 时，自动将其关联到当前会话。", "Automatically link the Issue or PR to the current session when inserting via # completion."}
+	convAutoLinkGitHubSub   = [2]string{"通过 # 补全回车插入 Issue 或 PR 时，自动将其关联到当前会话", "Automatically link the Issue or PR to the current session when inserting via # completion"}
 
 	convDisplayGroup   = [2]string{"消息显示", "Message display"}
 	convWidthTitle     = [2]string{"会话宽度", "Conversation width"}
-	convWidthSub       = [2]string{"选择对话内容与输入框的最大显示宽度。", "Choose the maximum reading width of the transcript and composer."}
+	convWidthSub       = [2]string{"选择对话内容与输入框的最大显示宽度", "Choose the maximum reading width of the transcript and composer"}
 	convWidthStandard  = [2]string{"标准", "Standard"}
 	convWidthWide      = [2]string{"宽版", "Wide"}
 	convWrapCodeTitle  = [2]string{"代码块默认自动换行", "Wrap code blocks by default"}
-	convWrapCodeSub    = [2]string{"关闭时超长代码行将横向滚动。", "When off, long code lines scroll horizontally."}
+	convWrapCodeSub    = [2]string{"关闭时超长代码行将横向滚动", "When off, long code lines scroll horizontally"}
 	convThinkTitle     = [2]string{"思考过程默认状态", "Thinking blocks"}
-	convThinkSub       = [2]string{"控制思考过程文本默认折叠还是展开显示。", "Choose whether reasoning blocks start collapsed or expanded."}
+	convThinkSub       = [2]string{"控制思考过程文本默认折叠还是展开显示", "Choose whether reasoning blocks start collapsed or expanded"}
 	convThinkCollapsed = [2]string{"折叠", "Collapsed"}
 	convThinkExpanded  = [2]string{"展开", "Expanded"}
 	convToolsTitle     = [2]string{"工具调用默认展开", "Auto-expand tool calls"}
-	convToolsSub       = [2]string{"控制命令与工具输出详情的默认展开策略。", "Choose which tool call outputs expand automatically."}
+	convToolsSub       = [2]string{"控制命令与工具输出详情的默认展开策略", "Choose which tool call outputs expand automatically"}
 	convToolsNone      = [2]string{"无", "None"}
 	convToolsFailed    = [2]string{"失败项", "Failed"}
 	convToolsAll       = [2]string{"全部", "All"}
 	convCollapseTitle  = [2]string{"回合完成后自动折叠中间步骤", "Auto-collapse intermediate steps after turn"}
-	convCollapseSub    = [2]string{"回复结束后收起思考与工具调用分组，保持对话整洁。", "Fold thinking and tool groups once a turn finishes."}
+	convCollapseSub    = [2]string{"回复结束后收起思考与工具调用分组，保持对话整洁", "Fold thinking and tool groups once a turn finishes"}
 
 	convDefaultsGroup = [2]string{"新会话默认项", "New session defaults"}
 	convDefAgentTitle = [2]string{"默认 Agent", "Default Agent"}
-	convDefAgentSub   = [2]string{"新建会话时优先选用的已启用 Agent。", "Preferred enabled Agent for newly created sessions."}
+	convDefAgentSub   = [2]string{"新建会话时优先选用的已启用 Agent", "Preferred enabled Agent for newly created sessions"}
 	convDefAgentAuto  = [2]string{"自动", "Auto"}
 	convDefPermTitle  = [2]string{"默认权限模式", "Default permission mode"}
-	convDefPermSub    = [2]string{"新建会话的初始审批策略（不支持时按 Agent 能力自动调整）。", "Starting approval policy for new sessions, adjusted per Agent capability."}
+	convDefPermSub    = [2]string{"新建会话的初始审批策略（不支持时按 Agent 能力自动调整）", "Starting approval policy for new sessions, adjusted per Agent capability"}
 	convDefWsTitle    = [2]string{"新建项目会话默认工作区", "Default workspace for new sessions"}
-	convDefWsSub      = [2]string{"新建项目会话时默认在本地目录还是独立 Git 工作树中运行。", "Start new project sessions in the local folder or a new Git worktree."}
+	convDefWsSub      = [2]string{"新建项目会话时默认在本地目录还是独立 Git 工作树中运行", "Start new project sessions in the local folder or a new Git worktree"}
 	convDefWsLocal    = [2]string{"本地目录", "Local folder"}
 	convDefWsWorktree = [2]string{"新工作树", "New worktree"}
 	convDefWsRemember = [2]string{"记住上次", "Remember"}
@@ -129,43 +129,43 @@ var (
 	// Notifications copy
 	notifDeliveryGroup = [2]string{"提醒方式", "Delivery"}
 	notifTimingTitle   = [2]string{"通知触发时机", "When to notify"}
-	notifTimingSub     = [2]string{"控制何时推送系统桌面通知。", "Choose when desktop notifications are delivered."}
+	notifTimingSub     = [2]string{"控制何时推送系统桌面通知", "Choose when desktop notifications are delivered"}
 	notifTimingBg      = [2]string{"仅后台时", "Background"}
 	notifTimingAlways  = [2]string{"始终", "Always"}
 	notifTimingOff     = [2]string{"关闭", "Off"}
 	notifSoundTitle    = [2]string{"播放提示音", "Play notification sound"}
-	notifSoundSub      = [2]string{"系统通知送达时伴随系统默认提示音。", "Play the system sound when a notification arrives."}
+	notifSoundSub      = [2]string{"系统通知送达时伴随系统默认提示音", "Play the system sound when a notification arrives"}
 	notifBadgeTitle    = [2]string{"在应用图标上显示角标", "Show badge count on app icon"}
-	notifBadgeSub      = [2]string{"当有会话等待审批或出错时显示未处理计数。", "Display pending approval and error counts on the app icon."}
+	notifBadgeSub      = [2]string{"当有会话等待审批或出错时显示未处理计数", "Display pending approval and error counts on the app icon"}
 	notifPreviewTitle  = [2]string{"通知预览", "Test notification"}
-	notifPreviewSub    = [2]string{"立即发送一条示例通知，确认系统权限与效果。", "Send a sample notification to verify permissions and sound."}
+	notifPreviewSub    = [2]string{"立即发送一条示例通知，确认系统权限与效果", "Send a sample notification to verify permissions and sound"}
 	notifPreviewBtn    = [2]string{"发送测试", "Send test"}
 
 	notifEventsGroup = [2]string{"提醒我", "Notify me"}
 	notifApproval    = [2]string{"需要审批", "Needs approval"}
-	notifApprovalSub = [2]string{"当 Agent 请求执行命令或文件操作授权时提醒。", "Alert when an Agent pauses for command or edit approval."}
+	notifApprovalSub = [2]string{"当 Agent 请求执行命令或文件操作授权时提醒", "Alert when an Agent pauses for command or edit approval"}
 	notifFinished    = [2]string{"本轮对话已完成", "Turn finished"}
-	notifFinishedSub = [2]string{"当运行中的会话完成回复并回到空闲状态时提醒。", "Alert when a running turn finishes."}
+	notifFinishedSub = [2]string{"当运行中的会话完成回复并回到空闲状态时提醒", "Alert when a running turn finishes"}
 	notifError       = [2]string{"错误", "Errors"}
-	notifErrorSub    = [2]string{"当会话运行出错或中断时提醒。", "Alert when a session encounters an error."}
+	notifErrorSub    = [2]string{"当会话运行出错或中断时提醒", "Alert when a session encounters an error"}
 
 	// DevTools (Terminal & Diff) copy
 	devTermGroup       = [2]string{"内置终端", "Built-in terminal"}
 	devTermFontTitle   = [2]string{"终端字体", "Terminal font"}
-	devTermFontSub     = [2]string{"留空使用系统默认等宽字体，实时应用于已打开终端。", "Leave blank for system monospace. Applies live to open terminals."}
+	devTermFontSub     = [2]string{"留空使用系统默认等宽字体，实时应用于已打开终端", "Leave blank for system monospace. Applies live to open terminals."}
 	devTermSizeTitle   = [2]string{"终端字号", "Terminal font size"}
-	devTermSizeSub     = [2]string{"调整内置终端的文字大小（11 – 18 pt）。", "Adjust built-in terminal font size (11 – 18 pt)."}
+	devTermSizeSub     = [2]string{"调整内置终端的文字大小（11 – 18 pt）", "Adjust built-in terminal font size (11 – 18 pt)"}
 	devTermCopyTitle   = [2]string{"选中即复制", "Copy on select"}
-	devTermCopySub     = [2]string{"在终端中拖选文本后自动写入剪贴板（新开终端生效）。", "Automatically copy selected terminal text to the clipboard (new terminals)."}
+	devTermCopySub     = [2]string{"在终端中拖选文本后自动写入剪贴板（新开终端生效）", "Automatically copy selected terminal text to the clipboard (new terminals)"}
 	devTermOptAltTitle = [2]string{"将 Option 键作为 Alt", "Use Option as Alt"}
-	devTermOptAltSub   = [2]string{"在 macOS 终端中将 Option 键作为 Meta/Alt 修饰键发送。", "Send macOS Option key combinations as Meta/Alt in the terminal."}
+	devTermOptAltSub   = [2]string{"在 macOS 终端中将 Option 键作为 Meta/Alt 修饰键发送", "Send macOS Option key combinations as Meta/Alt in the terminal"}
 	devTermDecSize     = [2]string{"减小终端字号", "Decrease terminal font size"}
 	devTermIncSize     = [2]string{"增大终端字号", "Increase terminal font size"}
 	devDiffGroup       = [2]string{"变更对比", "Diff viewer"}
 	devDiffLayoutTitle = [2]string{"默认 Diff 视图", "Default diff layout"}
-	devDiffLayoutSub   = [2]string{"选择右侧变更面板的默认展示方式。", "Choose the default presentation in the Changes inspector."}
+	devDiffLayoutSub   = [2]string{"选择右侧变更面板的默认展示方式", "Choose the default presentation in the Changes inspector"}
 	devDiffWrapTitle   = [2]string{"Diff 自动换行", "Wrap diff lines"}
-	devDiffWrapSub     = [2]string{"自动折行显示较长的差异代码行，减少横向滚动。", "Wrap long diff lines instead of scrolling horizontally."}
+	devDiffWrapSub     = [2]string{"自动折行显示较长的差异代码行，减少横向滚动", "Wrap long diff lines instead of scrolling horizontally"}
 )
 
 var zoomChoices = []struct {
@@ -225,7 +225,7 @@ func settingsLinkRow(ic *myui.SVG, label func() string, trailing *myui.SVG, divi
 }
 
 func settingsSectionHeading(label func() string) {
-	myui.Text(label).Role(myui.RoleHeading).Level(2).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(colTextSecondary), s.Padding(0, 2))
+	myui.Text(label).Role(myui.RoleHeading).Level(2).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.Padding(0, 2))
 }
 
 // settingsDynamicRow keeps the row (and any Switch inside trailing) mounted across
@@ -253,8 +253,8 @@ func settingsMenuSelect(label, value func() string, width float32, populate func
 		populate(m)
 	})
 	sel.Children(func() {
-		myui.Text(value).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.NoWrap(true))
-		glyph(icChevDown, 13, colTextSecondary)
+		myui.Text(value).Style(s.FontSize(13), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true))
+		glyph(icChevDown, 12, colTextSecondary)
 	})
 }
 
@@ -1030,7 +1030,7 @@ func (a *App) settingsDevToolsSection() {
 
 								myui.Text(func() string {
 									return fmt.Sprintf("%.0f pt", a.appPrefs.Get().TerminalFontSize)
-								}).Style(s.MinWidth(48), s.TextAlign(s.Center), s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true))
+								}).Style(s.MinWidth(48), s.TextAlign(s.Center), s.FontSize(12.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"), s.NoWrap(true))
 
 								incBtn := myui.Row().Style(
 									s.Width(compactControl), s.Height(compactControl), s.Radius(rheaRadiusKeycap),

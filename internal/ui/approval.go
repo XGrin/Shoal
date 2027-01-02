@@ -76,7 +76,7 @@ func (a *App) scopedDock(row *transcriptRow) {
 	deny := choice{"deny", cp.ApproveNo, tr("阻止此次操作", "Block this operation")}
 	choices = append(choices, deny)
 	yesKey, noKey := a.effectiveShortcutKeycaps(shortcutApproveAction), a.effectiveShortcutKeycaps(shortcutDenyAction)
-	myui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(7), s.Background(colComposerBg), s.Radius(rheaRadiusPane), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colComposerLift)).OnKey(a.localApprovalKey).Children(func() {
+	myui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(8), s.Background(colComposerBg), s.Radius(rheaRadiusPane), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colComposerLift)).OnKey(a.localApprovalKey).Children(func() {
 		liveAlert(myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true))).Children(func() {
 			myui.Text(title).Style(s.Grow(1), s.MinWidth(0), s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 			myui.Dynamic(func() {

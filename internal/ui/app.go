@@ -649,7 +649,7 @@ func clampSidebarWidth(w, rowW, minW, maxW, mainMinW float32) float32 {
 	return w
 }
 
-var sidebarSlide = myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(0.22, 1, 0.36, 1)}
+var sidebarSlide = myui.Animation{Duration: 220 * time.Millisecond, Ease: rheaEaseOut}
 
 // sidebarShell keeps the main conversation and right workspace panel mounted across
 // sidebar toggles, smoothly sliding the left sidebar rail in/out without tearing down
@@ -758,7 +758,7 @@ func (a *App) desktopMainAndPanel() {
 		open, expanded, dragging bool
 		userW, rowW              float32
 	}
-	slideAnim := myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(0.22, 1, 0.36, 1)}
+	slideAnim := myui.Animation{Duration: 220 * time.Millisecond, Ease: rheaEaseOut}
 	dragging := myui.NewSignal(false)
 
 	var initW float32

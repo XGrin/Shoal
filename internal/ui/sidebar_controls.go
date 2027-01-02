@@ -26,7 +26,7 @@ var (
 	icUnreadDot  = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="4.5"/></svg>`))
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icPencil, icSparkles, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icFile, icLaptop, icServer, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff, icDone, icCheckAll, icUnreadDot, icSplitRight, icSplitDown, icSearch, icSwapVert, icGoToLine, icFoldToggle, icFoldVertical, icUnfoldVertical, icCloseOthers, icChevRight, icGitWrap, icRefresh, icQuote} {
+		for _, svg := range []*myui.SVG{icPencil, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icFile, icLaptop, icServer, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff, icDone, icCheckAll, icUnreadDot, icSplitRight, icSplitDown, icSearch, icSwapVert, icGoToLine, icFoldToggle, icFoldVertical, icUnfoldVertical, icCloseOthers, icChevRight, icGitWrap, icRefresh, icQuote} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)
@@ -116,7 +116,7 @@ func desktopPopoverActionRow(label string, icon *myui.SVG, onClick func()) {
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer), s.NoShrink(true),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
-		glyph(icon, 14.5, colTextSecondary)
+		glyph(icon, 16, colTextSecondary)
 		myui.Text(label).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
 	})
 }
@@ -137,7 +137,7 @@ func (a *App) sidebarControls() {
 		a.desktopViewOptions.Update(func(v bool) bool { return !v })
 	})
 	anchor.Children(func() {
-		glyph(icDots, 15, colTextSecondary)
+		glyph(icDots, 16, colTextSecondary)
 	})
 
 	myui.DynamicOn(a.lang.Get, func(lang Lang) {

@@ -1027,7 +1027,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 	renderFileListPane := func(wide bool) {
 		paneStyle := []s.Attr{
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-			s.Enter(s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 120 * time.Millisecond, Ease: myui.EaseOut}}),
+			s.Enter(s.Opacity(0)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 120 * time.Millisecond, Ease: rheaEaseOut}}),
 		}
 		if wide {
 			paneStyle = append(paneStyle, groupCard())
@@ -1312,7 +1312,7 @@ func (p *workspacePanel) gitWorkspaceView(history *panelHistoryState, onHistoryR
 						return 1
 					}
 					return 0
-				}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)})
+				}, myui.Animation{Duration: 180 * time.Millisecond, Ease: rheaEaseOut})
 				var ta *myui.TextAreaElement
 				myui.Column().Style(
 					s.Width(s.Fill), s.Radius(rheaRadiusField), s.Padding(8, 11, 6, 11), s.Gap(6),
@@ -1763,12 +1763,12 @@ func gitStats(add, del int) {
 	if add <= 0 && del <= 0 {
 		return
 	}
-	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+	myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 		if add > 0 {
-			myui.Text(fmt.Sprintf("+%d", add)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Success), s.NoWrap(true), s.NoShrink(true))
+			myui.Text(fmt.Sprintf("+%d", add)).Style(s.Font("monospace"), s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.Success), s.NoWrap(true), s.NoShrink(true))
 		}
 		if del > 0 {
-			myui.Text(fmt.Sprintf("−%d", del)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.NoWrap(true), s.NoShrink(true))
+			myui.Text(fmt.Sprintf("−%d", del)).Style(s.Font("monospace"), s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.Danger), s.NoWrap(true), s.NoShrink(true))
 		}
 	})
 }

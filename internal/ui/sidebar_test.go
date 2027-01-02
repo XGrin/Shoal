@@ -1039,7 +1039,7 @@ func TestSidebarRevealMotion(t *testing.T) {
 		full := y()
 		open.Set(false)
 		tt.Frame()
-		if frame1 := y(); frame1 < full-20 {
+		if frame1 := y(); frame1 < full-30 {
 			t.Fatalf("collapse flickered on frame 1 (together=%v full=%v frame1=%v)", together, full, frame1)
 		}
 		tt.Advance(155 * time.Millisecond)
