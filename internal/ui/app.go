@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,6 +71,7 @@ func (a *App) View() {
 
 	a.watchConversationDraft()
 	a.watchLinkedStatuses()
+	a.watchSidebarLinkedStatuses()
 	a.watchGitJourneySync()
 	a.watchSidebarJourneyProbes()
 	myui.Watch(a.mobileSettings.Get, func(open, prev bool) {
@@ -216,6 +218,18 @@ func (a *App) View() {
 		})
 		a.bindShortcut(shortcutSearch, func() {
 			a.openSearchPalette()
+		})
+		a.bindShortcut(shortcutPinSession, func() {
+			focused := a.focusedConversationPeek()
+			key := focused.activeKey.Peek()
+			if key.SessionID == "" || focused.activeSess.Peek().ParentSessionID != "" {
+				return
+			}
+			if slices.Contains(a.sidebarPrefs.Peek().Pinned, key) {
+				a.placeSession(key, "")
+			} else {
+				a.placeSession(key, "pinned")
+			}
 		})
 		a.bindShortcut(shortcutFind, func() {
 			if modeMemo.Peek() == layoutMobile {

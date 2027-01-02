@@ -848,10 +848,23 @@ func (a *App) updateSessionJourneyBadge(key client.SessionKey, repoSt *protocol.
 	a.sidebarJourneySignal(key).Set(info)
 }
 
-func (a *App) renderSidebarJourneyMark(info sidebarJourneyInfo) {
+func (a *App) renderSidebarJourneyMark(key client.SessionKey, info sidebarJourneyInfo) {
 	meta := info.preview
 	ic, fg := githubStatusStyle(meta.url, meta.state)
-	trigger := myui.Row().Style(s.Width(15), s.Height(15), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Role(myui.RoleImage).Label(info.label)
+	var onOpen func()
+	if meta.url != "" && key.HostID != "" && key.SessionID != "" {
+		onOpen = func() {
+			a.openSidebarGitHubItem(client.Session{HostID: key.HostID, ID: key.SessionID}, meta.url)
+		}
+	}
+	trigger := myui.Row().Style(
+		s.Width(16), s.Height(16), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+	).Label(info.label)
+	if onOpen != nil {
+		trigger.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(colRowHover))).Focusable().Role(myui.RoleButton).OnClick(onOpen)
+	} else {
+		trigger.Role(myui.RoleImage)
+	}
 	trigger.Children(func() { glyph(ic, 13, fg) })
-	a.attachGitHubPreviewCard(trigger, meta, myui.SideRight, s.Center, nil)
+	a.attachGitHubPreviewCard(trigger, meta, myui.SideRight, s.Center, onOpen)
 }

@@ -98,6 +98,9 @@ func (a *App) forgetSidebarScope(host, workspace string) {
 	if matches(p.Filter) {
 		p.Filter = client.SidebarGroupKey{}
 	}
+	if workspace == "" && p.HostFilter == host {
+		p.HostFilter = ""
+	}
 	p.Folded = slices.DeleteFunc(slices.Clone(p.Folded), matches)
 	if workspace == "" {
 		gone := func(k client.SessionKey) bool { return k.HostID == host }
@@ -502,14 +505,15 @@ type sidebarGroupLayout struct {
 	key      client.SidebarGroupKey
 	name     string
 	sessions []client.SessionKey
-	children []sidebarGroupLayout
 }
 
 type sidebarLayout struct {
 	slideDuration              time.Duration
 	prefs                      client.SidebarPrefs
 	lang                       Lang
+	multiHost                  bool
 	names                      map[string]string
+	hostKinds                  map[string]client.HostKind
 	ws                         map[client.SidebarGroupKey]client.Workspace
 	topGroups                  []sidebarGroupLayout
 	mainGroups                 []sidebarGroupLayout
@@ -528,18 +532,11 @@ func sessionKeysOf(list []client.Session) []client.SessionKey {
 }
 
 func toSidebarGroupLayout(g sidebarGroup) sidebarGroupLayout {
-	out := sidebarGroupLayout{
+	return sidebarGroupLayout{
 		key:      g.key,
 		name:     g.name,
 		sessions: sessionKeysOf(g.sessions),
 	}
-	if len(g.children) > 0 {
-		out.children = make([]sidebarGroupLayout, len(g.children))
-		for i, c := range g.children {
-			out.children[i] = toSidebarGroupLayout(c)
-		}
-	}
-	return out
 }
 
 func toSidebarLayout(v sidebarView) sidebarLayout {
@@ -547,7 +544,9 @@ func toSidebarLayout(v sidebarView) sidebarLayout {
 		slideDuration: v.slideDuration,
 		prefs:         v.prefs,
 		lang:          v.lang,
+		multiHost:     v.multiHost,
 		names:         v.names,
+		hostKinds:     v.hostKinds,
 		ws:            v.ws,
 		working:       sessionKeysOf(v.working),
 		archive:       sessionKeysOf(v.archive),
@@ -570,14 +569,15 @@ func toSidebarLayout(v sidebarView) sidebarLayout {
 func sidebarGroupLayoutEqual(a, b sidebarGroupLayout) bool {
 	return a.key == b.key &&
 		a.name == b.name &&
-		slices.Equal(a.sessions, b.sessions) &&
-		slices.EqualFunc(a.children, b.children, sidebarGroupLayoutEqual)
+		slices.Equal(a.sessions, b.sessions)
 }
 
 func sidebarLayoutEqual(a, b sidebarLayout) bool {
 	return a.lang == b.lang &&
+		a.multiHost == b.multiHost &&
 		reflect.DeepEqual(a.prefs, b.prefs) &&
 		maps.Equal(a.names, b.names) &&
+		maps.Equal(a.hostKinds, b.hostKinds) &&
 		maps.Equal(a.ws, b.ws) &&
 		slices.EqualFunc(a.topGroups, b.topGroups, sidebarGroupLayoutEqual) &&
 		slices.EqualFunc(a.mainGroups, b.mainGroups, sidebarGroupLayoutEqual) &&
@@ -713,12 +713,60 @@ func sidebarRowStatus(sess client.Session, subs int, childNeedsApproval bool) cl
 	}
 }
 
+type sidebarSubtitleInput struct {
+	section        string
+	inProjectGroup bool
+	prefs          client.SidebarPrefs
+	session        client.Session
+	ws             client.Workspace
+	lang           Lang
+}
+
+// sidebarRowMeta holds structured, deduplicated metadata lines for a non-compact
+// sidebar session row. Device origin is controlled by the sidebar device switcher
+// rather than repeated as text in each row, leaving full line width for project
+// and branch/worktree information.
+type sidebarRowMeta struct {
+	project       string
+	branch        string
+	worktreeSetup string
+}
+
+// computeSidebarRowMeta computes deduplicated non-compact metadata lines for a
+// sidebar session row. Inside a project group, only incremental info (branch or
+// worktree setup status) is returned; cross-project lists keep project on its
+// own line and branch/worktree on the next line according to visibility toggles.
+func computeSidebarRowMeta(in sidebarSubtitleInput) sidebarRowMeta {
+	wtRunning := worktreeSetupRunning(in.session)
+	if in.inProjectGroup {
+		if wtRunning {
+			return sidebarRowMeta{worktreeSetup: wtSetupSidebarSubtitle[in.lang]}
+		}
+		if !in.prefs.HideBranch && in.session.Branch != "" {
+			return sidebarRowMeta{branch: in.session.Branch}
+		}
+		return sidebarRowMeta{}
+	}
+	var m sidebarRowMeta
+	if in.ws.Name != "" && !in.prefs.HideProject {
+		m.project = in.ws.Name
+	}
+	if wtRunning {
+		m.worktreeSetup = wtSetupSidebarSubtitle[in.lang]
+	} else if !in.prefs.HideBranch && in.session.Branch != "" {
+		m.branch = in.session.Branch
+	}
+	return m
+}
+
 type sidebarView struct {
 	slideDuration              time.Duration
 	prefs                      client.SidebarPrefs
 	cp                         copySet
 	lang                       Lang
+	multiHost                  bool
 	names                      map[string]string
+	hostKinds                  map[string]client.HostKind
 	ws                         map[client.SidebarGroupKey]client.Workspace
 	subs                       map[client.SessionKey]int
 	needsApproval              map[client.SessionKey]bool
@@ -726,16 +774,40 @@ type sidebarView struct {
 	working, archive, sleeping []client.Session
 }
 
+func activeSidebarHostFilter(hosts []client.Host, hostFilter string) string {
+	if hostFilter == "" {
+		return ""
+	}
+	for _, h := range hosts {
+		if h.ID == hostFilter {
+			return hostFilter
+		}
+	}
+	return ""
+}
+
 func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace, sessions map[string][]client.Session, p client.SidebarPrefs, lang Lang, now time.Time) sidebarView {
-	v := sidebarView{prefs: p, lang: lang, cp: stringsFor(lang), names: map[string]string{}, ws: map[client.SidebarGroupKey]client.Workspace{}, subs: map[client.SessionKey]int{}, needsApproval: map[client.SessionKey]bool{}}
+	hostFilter := activeSidebarHostFilter(hosts, p.HostFilter)
+	v := sidebarView{
+		prefs:         p,
+		lang:          lang,
+		cp:            stringsFor(lang),
+		multiHost:     len(hosts) > 1 && hostFilter == "",
+		names:         map[string]string{},
+		hostKinds:     map[string]client.HostKind{},
+		ws:            map[client.SidebarGroupKey]client.Workspace{},
+		subs:          map[client.SessionKey]int{},
+		needsApproval: map[client.SessionKey]bool{},
+	}
 	for _, h := range hosts {
 		v.names[h.ID] = h.Name
+		v.hostKinds[h.ID] = h.Kind
 		for _, ws := range workspaces[h.ID] {
 			v.ws[client.SidebarGroupKey{Host: h.ID, Workspace: ws.ID}] = ws
 		}
 	}
 	_, valid := v.ws[p.Filter]
-	filter := p.ShowFilter && valid
+	filter := p.ShowFilter && valid && (hostFilter == "" || p.Filter.Host == hostFilter)
 	pins := sidebarGroup{key: client.SidebarGroupKey{Section: "pinned"}, name: sidePinned[lang]}
 	order := map[client.SessionKey]int{}
 	for i, k := range p.Pinned {
@@ -753,17 +825,24 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 	}
 	sections := map[client.SessionKey]int{}
 	if !p.Recent {
-		for i, sec := range p.Sections {
+		for _, sec := range p.Sections {
+			if hostFilter != "" && sec.Host != "" && sec.Host != hostFilter {
+				continue
+			}
+			idx := len(v.groups)
 			v.groups = append(v.groups, sidebarGroup{key: sectionKey(sec.Host, sec.Name), name: sec.Name})
 			for _, k := range sec.Sessions {
-				if sec.Host == "" || sec.Host == k.HostID {
-					sections[k] = i
+				if (sec.Host == "" || sec.Host == k.HostID) && (hostFilter == "" || k.HostID == hostFilter) {
+					sections[k] = idx
 				}
 			}
 		}
 	}
 	var flat []client.Session
 	for _, h := range hosts {
+		if hostFilter != "" && h.ID != hostFilter {
+			continue
+		}
 		top, counts := partitionSidebarSessions(sessions[h.ID])
 		needsApproval := parentNeedsApprovalMap(sessions[h.ID])
 		regular := top[:0]
@@ -795,20 +874,13 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 				v.working = append(v.working, sess)
 			case custom:
 				v.groups[idx].sessions = append(v.groups[idx].sessions, sess)
-			case p.Recent || (p.SkipProject && p.HideDevice):
+			case p.Recent || p.SkipProject:
 				flat = append(flat, sess)
 			default:
 				regular = append(regular, sess)
 			}
 		}
-		if p.Recent || (p.SkipProject && p.HideDevice) {
-			continue
-		}
-		device := sidebarGroup{key: client.SidebarGroupKey{Host: h.ID, Section: "device"}, name: h.Name, sessions: regular}
-		if p.SkipProject {
-			if len(regular) > 0 {
-				v.groups = append(v.groups, device)
-			}
+		if p.Recent || p.SkipProject {
 			continue
 		}
 		groups := sidebarGroups(h.ID, workspaces[h.ID], regular, sideChats[lang])
@@ -824,25 +896,7 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 				}
 			}
 		}
-		if !p.HideDevice && !p.ProjectFirst {
-			if len(groups) > 0 {
-				device.children = groups
-				v.groups = append(v.groups, device)
-			}
-		} else {
-			if !p.HideDevice {
-				for i, g := range groups {
-					if len(g.sessions) == 0 {
-						continue
-					}
-					child := device
-					child.key.Workspace = g.key.Workspace
-					child.sessions = g.sessions
-					groups[i].children = []sidebarGroup{child}
-				}
-			}
-			v.groups = append(v.groups, groups...)
-		}
+		v.groups = append(v.groups, groups...)
 	}
 	if len(flat) > 0 {
 		v.groups = append(v.groups, sidebarGroup{sessions: flat})
@@ -858,9 +912,6 @@ func buildSidebar(hosts []client.Host, workspaces map[string][]client.Workspace,
 	}
 	for _, g := range v.groups {
 		slices.SortStableFunc(g.sessions, compare)
-		for _, child := range g.children {
-			slices.SortStableFunc(child.sessions, compare)
-		}
 	}
 	slices.SortStableFunc(v.working, compare)
 	slices.SortStableFunc(v.archive, compare)
@@ -1122,10 +1173,8 @@ func sidebarMainHeadingID(p client.SidebarPrefs) string {
 	switch {
 	case p.Recent:
 		return "activity"
-	case p.SkipProject && p.HideDevice:
+	case p.SkipProject:
 		return "sessions"
-	case p.SkipProject || (!p.ProjectFirst && !p.HideDevice):
-		return "devices"
 	default:
 		return "projects"
 	}
@@ -1141,17 +1190,6 @@ func findSessionInList(list []client.Session, id string) (client.Session, bool) 
 }
 
 func findSessionFoldPath(g sidebarGroup, target client.SessionKey) ([]client.SidebarGroupKey, bool) {
-	if len(g.children) > 0 {
-		for _, child := range g.children {
-			if path, ok := findSessionFoldPath(child, target); ok {
-				if g.name != "" {
-					return append([]client.SidebarGroupKey{g.key}, path...), true
-				}
-				return path, true
-			}
-		}
-		return nil, false
-	}
 	if slices.ContainsFunc(g.sessions, func(s client.Session) bool { return s.Key() == target }) {
 		if g.name != "" {
 			return []client.SidebarGroupKey{g.key}, true
@@ -1201,7 +1239,11 @@ func (a *App) revealSessionInSidebar(key client.SessionKey) {
 	workspaces := a.workspacesByH.Peek()
 	changed := false
 
-	// Clear active project filter if it hides the navigated session.
+	// Clear active device or project filter if it hides the navigated session.
+	if activeSidebarHostFilter(hosts, p.HostFilter) != "" && p.HostFilter != sess.HostID {
+		p.HostFilter = ""
+		changed = true
+	}
 	if p.ShowFilter && p.Filter.Host != "" {
 		wsValid := slices.ContainsFunc(workspaces[p.Filter.Host], func(ws client.Workspace) bool {
 			return ws.ID == p.Filter.Workspace

@@ -210,11 +210,12 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		opts.SetOpenAtLogin = func(on bool) error { mockOpenAtLogin = on; return nil }
 		opts.SetKeepAwake = func(bool) {}
 		mockOpts := client.MockOptions{
-			IncludeResumeFixtures:        os.Getenv("SHOAL_MOCK_RESUME_STATES") == "1",
-			IncludeWorktreeSetupFixtures: os.Getenv("SHOAL_MOCK_WORKTREE_SETUP") == "1",
-			IncludePlanFixtures:          os.Getenv("SHOAL_MOCK_PLAN") == "1",
-			IncludeMilestoneFixtures:     os.Getenv("SHOAL_MOCK_MILESTONES") == "1",
-			IncludeAuthFixtures:          os.Getenv("SHOAL_MOCK_AUTH") == "1",
+			IncludeResumeFixtures:          os.Getenv("SHOAL_MOCK_RESUME_STATES") == "1",
+			IncludeWorktreeSetupFixtures:   os.Getenv("SHOAL_MOCK_WORKTREE_SETUP") == "1",
+			IncludePlanFixtures:            os.Getenv("SHOAL_MOCK_PLAN") == "1",
+			IncludeMilestoneFixtures:       os.Getenv("SHOAL_MOCK_MILESTONES") == "1",
+			IncludeAuthFixtures:            os.Getenv("SHOAL_MOCK_AUTH") == "1",
+			IncludeSidebarShowcaseFixtures: os.Getenv("SHOAL_MOCK_SIDEBAR_SHOWCASE") == "1",
 		}
 		if os.Getenv("SHOAL_MOCK_GIT_PR") == "1" {
 			return client.NewMockGitPRClient(mockOpts), nil
@@ -222,6 +223,9 @@ func initClient(bf backendFlags, opts *shoalui.Options) (client.Client, func()) 
 		mc := client.NewMockClient(mockOpts)
 		if os.Getenv("SHOAL_MOCK_FILES") == "1" {
 			return client.WithMockRepository(mc, os.Getenv("SHOAL_MOCK_FILES_CONFLICT") == "1"), nil
+		}
+		if mockOpts.IncludeSidebarShowcaseFixtures {
+			return client.WithMockSidebarShowcase(mc), nil
 		}
 		return mc, nil
 	}

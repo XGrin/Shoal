@@ -252,6 +252,8 @@ type App struct {
 	sidebarSessionsSyncGen      uint64
 	sessionJourney              map[client.SessionKey]*myui.Signal[sidebarJourneyInfo]
 	journeyProbed               map[string]time.Time
+	sidebarGitHubLoading        map[client.SessionKey]sidebarGitHubInFlight
+	sidebarGitHubReqSeq         uint64
 	pendingSidebarScroll        client.SessionKey
 	sidebarScrollCancel         func()
 	inspectorOpen               *myui.Signal[bool]

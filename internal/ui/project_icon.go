@@ -32,22 +32,24 @@ type projectIconTarget struct {
 }
 
 type projectColorPreset struct {
-	key   string
-	solid s.Color
-	tint  s.Color
+	key    string
+	solid  s.Color
+	tint   s.Color
+	ink    s.Color
+	border s.Color
 }
 
 var projectColorPresets = [...]projectColorPreset{
-	{key: "orange", solid: s.RGB(217, 119, 6), tint: s.RGBA(217, 119, 6, 0.16)},
-	{key: "blue", solid: s.RGB(37, 99, 235), tint: s.RGBA(37, 99, 235, 0.16)},
-	{key: "sky", solid: s.RGB(14, 165, 233), tint: s.RGBA(14, 165, 233, 0.18)},
-	{key: "indigo", solid: s.RGB(79, 70, 229), tint: s.RGBA(79, 70, 229, 0.16)},
-	{key: "violet", solid: s.RGB(124, 58, 237), tint: s.RGBA(124, 58, 237, 0.16)},
-	{key: "rose", solid: s.RGB(225, 29, 72), tint: s.RGBA(225, 29, 72, 0.16)},
-	{key: "emerald", solid: s.RGB(5, 150, 105), tint: s.RGBA(5, 150, 105, 0.16)},
-	{key: "teal", solid: s.RGB(13, 148, 136), tint: s.RGBA(13, 148, 136, 0.16)},
-	{key: "amber", solid: s.RGB(202, 138, 4), tint: s.RGBA(202, 138, 4, 0.17)},
-	{key: "slate", solid: s.RGB(71, 85, 105), tint: s.RGBA(100, 116, 139, 0.16)},
+	{key: "orange", solid: s.RGB(217, 119, 6), tint: s.LightDark(s.RGBA(217, 119, 6, 0.11), s.RGBA(251, 146, 60, 0.15)), ink: s.LightDark(s.Hex("#b45309"), s.Hex("#fdba74")), border: s.LightDark(s.RGBA(217, 119, 6, 0.18), s.RGBA(251, 146, 60, 0.24))},
+	{key: "blue", solid: s.RGB(37, 99, 235), tint: s.LightDark(s.RGBA(37, 99, 235, 0.10), s.RGBA(96, 165, 250, 0.15)), ink: s.LightDark(s.Hex("#1d4ed8"), s.Hex("#93c5fd")), border: s.LightDark(s.RGBA(37, 99, 235, 0.17), s.RGBA(96, 165, 250, 0.24))},
+	{key: "sky", solid: s.RGB(14, 165, 233), tint: s.LightDark(s.RGBA(2, 132, 199, 0.10), s.RGBA(56, 189, 248, 0.15)), ink: s.LightDark(s.Hex("#0369a1"), s.Hex("#7dd3fc")), border: s.LightDark(s.RGBA(2, 132, 199, 0.17), s.RGBA(56, 189, 248, 0.24))},
+	{key: "indigo", solid: s.RGB(79, 70, 229), tint: s.LightDark(s.RGBA(79, 70, 229, 0.10), s.RGBA(129, 140, 248, 0.16)), ink: s.LightDark(s.Hex("#4338ca"), s.Hex("#a5b4fc")), border: s.LightDark(s.RGBA(79, 70, 229, 0.17), s.RGBA(129, 140, 248, 0.24))},
+	{key: "violet", solid: s.RGB(124, 58, 237), tint: s.LightDark(s.RGBA(124, 58, 237, 0.10), s.RGBA(167, 139, 250, 0.16)), ink: s.LightDark(s.Hex("#6d28d9"), s.Hex("#c4b5fd")), border: s.LightDark(s.RGBA(124, 58, 237, 0.17), s.RGBA(167, 139, 250, 0.24))},
+	{key: "rose", solid: s.RGB(225, 29, 72), tint: s.LightDark(s.RGBA(225, 29, 72, 0.10), s.RGBA(251, 113, 133, 0.15)), ink: s.LightDark(s.Hex("#be123c"), s.Hex("#fda4af")), border: s.LightDark(s.RGBA(225, 29, 72, 0.17), s.RGBA(251, 113, 133, 0.24))},
+	{key: "emerald", solid: s.RGB(5, 150, 105), tint: s.LightDark(s.RGBA(5, 150, 105, 0.10), s.RGBA(52, 211, 153, 0.15)), ink: s.LightDark(s.Hex("#047857"), s.Hex("#6ee7b7")), border: s.LightDark(s.RGBA(5, 150, 105, 0.18), s.RGBA(52, 211, 153, 0.24))},
+	{key: "teal", solid: s.RGB(13, 148, 136), tint: s.LightDark(s.RGBA(13, 148, 136, 0.10), s.RGBA(45, 212, 191, 0.15)), ink: s.LightDark(s.Hex("#0f766e"), s.Hex("#5eead4")), border: s.LightDark(s.RGBA(13, 148, 136, 0.18), s.RGBA(45, 212, 191, 0.24))},
+	{key: "amber", solid: s.RGB(202, 138, 4), tint: s.LightDark(s.RGBA(202, 138, 4, 0.11), s.RGBA(250, 204, 21, 0.15)), ink: s.LightDark(s.Hex("#a16207"), s.Hex("#fde047")), border: s.LightDark(s.RGBA(202, 138, 4, 0.19), s.RGBA(250, 204, 21, 0.24))},
+	{key: "slate", solid: s.RGB(71, 85, 105), tint: s.LightDark(s.RGBA(71, 85, 105, 0.10), s.RGBA(148, 163, 184, 0.15)), ink: s.LightDark(s.Hex("#334155"), s.Hex("#cbd5e1")), border: s.LightDark(s.RGBA(71, 85, 105, 0.17), s.RGBA(148, 163, 184, 0.24))},
 }
 
 type projectGlyphPreset struct {
@@ -286,23 +288,23 @@ func projectTile(ws client.Workspace, size float32) {
 			myui.Row().Style(
 				s.Width(size), s.Height(size), s.Radius(rad),
 				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-				s.Background(col.solid),
+				s.Background(col.tint), s.BorderWidth(1), s.BorderColor(col.border),
 			).Children(func() {
-				glyph(svg, glyphSz, s.RGB(255, 255, 255))
+				glyph(svg, glyphSz, col.ink)
 			})
 			return
 		}
 	}
 
 	col := projectColorByKey(spec.colorKey, defColor)
-	fontSz := max(9.5, size*0.52)
+	fontSz := max(9, size*0.54)
 	myui.Row().Style(
 		s.Width(size), s.Height(size), s.Radius(rad),
 		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		s.Background(col.solid),
+		s.Background(col.tint), s.BorderWidth(1), s.BorderColor(col.border),
 	).Children(func() {
 		myui.Text(projectTileInitial(ws.Name)).Style(
-			s.FontSize(fontSz), s.FontWeight(s.Semibold), s.TextColor(s.RGB(255, 255, 255)), s.NoWrap(true),
+			s.FontSize(fontSz), s.FontWeight(s.Semibold), s.TextColor(col.ink), s.NoWrap(true),
 		)
 	})
 }
