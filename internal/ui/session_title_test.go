@@ -278,11 +278,7 @@ func TestMobileSessionActionsIncludeRegenerateTitle(t *testing.T) {
 		t.Fatal("expected an idle top-level mock session with messages")
 	}
 	origTitle := target.Title
-	moreLabel := "更多操作 · " + displaySessionTitle(copyZH, target.Title)
-	if err := tt.Click(moreLabel); err != nil {
-		t.Fatalf("open mobile actions sheet (%q): %v", moreLabel, err)
-	}
-	settleFrames(tt)
+	longPressMobileRow(t, tt, displaySessionTitle(copyZH, target.Title))
 	if !tt.HasText(sideRegenerateTitle[LangZH]) {
 		t.Fatalf("expected mobile action sheet to show %q, texts=%v", sideRegenerateTitle[LangZH], tt.Texts())
 	}

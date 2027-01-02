@@ -88,6 +88,10 @@ type MockOptions struct {
 	// and an auth-expired session so -mock verification can inspect all #190 states
 	// without altering the default mock dataset.
 	IncludeAuthFixtures bool
+	// IncludeSidebarShowcaseFixtures enriches mock sessions with linked GitHub
+	// PR/Issue references and idle time-only sessions so -mock verification can
+	// inspect all sidebar card states without altering the default mock dataset.
+	IncludeSidebarShowcaseFixtures bool
 }
 
 // MockClient is an in-memory implementation of Client with realistic multi-host
@@ -3082,6 +3086,91 @@ func (m *MockClient) seed() {
 					Kind:      ItemAssistantMessage,
 					Markdown:  "PR #112 已合入 `main`，可点击「切回 main」返回主分支。",
 					CreatedAt: now.Add(-5 * time.Minute),
+				},
+			},
+			nil,
+		)
+	}
+
+	if m.opts.IncludeSidebarShowcaseFixtures {
+		if s, ok := m.sessions[SessionKey{HostID: "local-mac", SessionID: "sess-shoal-ui"}]; ok {
+			s.GitHub = []string{"https://github.com/xgrin/shoal/issues/231"}
+		}
+		if s, ok := m.sessions[SessionKey{HostID: "local-mac", SessionID: "sess-codex-stream"}]; ok {
+			s.GitHub = []string{"https://github.com/xgrin/shoal/pull/119"}
+		}
+		if s, ok := m.sessions[SessionKey{HostID: "nas-linux", SessionID: "sess-remote-edge"}]; ok {
+			s.GitHub = []string{"https://github.com/xgrin/shoal/pull/214", "https://github.com/xgrin/shoal/issues/208"}
+		}
+		addSess(
+			&Session{
+				ID:                "sess-showcase-pr-time",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-shoal",
+				CWD:               "/Users/dev/workspace/Shoal",
+				Branch:            "feat/sidebar-grid",
+				Title:             "侧边栏对齐网格与分组卡片",
+				Provider:          ProviderClaude,
+				ProviderSessionID: "claude-showcase-pr",
+				Model:             "claude-sonnet-4.6",
+				PermissionMode:    PermWorkspaceWrite,
+				State:             SessionIdle,
+				GitHub:            []string{"https://github.com/xgrin/shoal/pull/229"},
+				CreatedAt:         now.Add(-90 * time.Minute),
+				UpdatedAt:         now.Add(-35 * time.Minute),
+			},
+			[]*Item{
+				{
+					ID:        "it-show-pr-u1",
+					SessionID: "sess-showcase-pr-time",
+					TurnID:    "t-show-pr-1",
+					Kind:      ItemUserMessage,
+					Markdown:  "核对非紧凑侧边栏卡片的行高节奏、项目卡片包裹以及关联 PR 图标显示。",
+					CreatedAt: now.Add(-40 * time.Minute),
+				},
+				{
+					ID:        "it-show-pr-a1",
+					SessionID: "sess-showcase-pr-time",
+					TurnID:    "t-show-pr-1",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "已完成侧边栏卡片布局与项目分组包裹容器调整，并在 PR #229 中补充了行为回归测试。",
+					CreatedAt: now.Add(-35 * time.Minute),
+				},
+			},
+			nil,
+		)
+		addSess(
+			&Session{
+				ID:                "sess-showcase-time-only",
+				HostID:            "local-mac",
+				WorkspaceID:       "ws-infra",
+				CWD:               "/Users/dev/workspace/infra-tools",
+				Branch:            "perf/list-scroll",
+				Title:             "优化长列表虚拟化滚动帧率",
+				Provider:          ProviderCodex,
+				ProviderSessionID: "codex-showcase-time",
+				Model:             "gpt-5.4",
+				PermissionMode:    PermWorkspaceWrite,
+				State:             SessionIdle,
+				CreatedAt:         now.Add(-4 * time.Hour),
+				UpdatedAt:         now.Add(-2 * time.Hour),
+			},
+			[]*Item{
+				{
+					ID:        "it-show-t-u1",
+					SessionID: "sess-showcase-time-only",
+					TurnID:    "t-show-t-1",
+					Kind:      ItemUserMessage,
+					Markdown:  "排查 1000 条消息滚动时的重排开销并记录帧间隔基线。",
+					CreatedAt: now.Add(-2*time.Hour - 5*time.Minute),
+				},
+				{
+					ID:        "it-show-t-a1",
+					SessionID: "sess-showcase-time-only",
+					TurnID:    "t-show-t-1",
+					Kind:      ItemAssistantMessage,
+					Markdown:  "已将行高测量缓存下沉并消除滚动过程中的重复文本塑形，长列表滚动稳定在 120Hz。",
+					CreatedAt: now.Add(-2 * time.Hour),
 				},
 			},
 			nil,

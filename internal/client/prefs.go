@@ -742,8 +742,6 @@ type SidebarPrefs struct {
 	ByTitle      bool            `json:"byTitle"`
 	ByCreated    bool            `json:"byCreated"`
 	SkipProject  bool            `json:"skipProject"`
-	ProjectFirst bool            `json:"projectFirst"`
-	HideDevice   bool            `json:"hideDevice"`
 	HideProvider bool            `json:"hideProvider"`
 	HideProject  bool            `json:"hideProject"`
 	HideActive   bool            `json:"hideActive"`
@@ -753,6 +751,7 @@ type SidebarPrefs struct {
 	ShowEmpty    bool            `json:"showEmpty"`
 	ShowFilter   bool            `json:"showFilter"`
 	Filter       SidebarGroupKey `json:"filter"`
+	HostFilter   string          `json:"hostFilter,omitempty"`
 
 	OpenShelves []string          `json:"openShelves"`
 	Folded      []SidebarGroupKey `json:"folded"`

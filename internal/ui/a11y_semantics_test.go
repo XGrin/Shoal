@@ -355,7 +355,7 @@ func TestA11yCollapsibleDisclosures(t *testing.T) {
 			myui.Dynamic(func() {
 				prefs := a.sidebarPrefs.Get()
 				folded := slices.Contains(prefs.Folded, key)
-				a.sidebarGroupHeader(g, ws, prefs, counts, folded, 0, nil)
+				a.sidebarGroupHeader(g, ws, prefs, "Local", client.HostLocal, false, counts, folded, false, true)
 			})
 		}, 320, 120)
 		defer tt.Close()

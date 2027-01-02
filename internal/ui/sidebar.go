@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/XGrin/Shoal/internal/client"
+	"github.com/XGrin/Shoal/internal/protocol"
 	"github.com/XGrin/Shoal/resources"
 	s "github.com/egoist/mygo/style"
 	myui "github.com/egoist/mygo/ui"
@@ -70,8 +71,44 @@ func statusDot(col s.Color, size float32) {
 
 var icArchive = parseIcon(`<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/>`)
 
+const (
+	sidebarStatusSlotWidth float32 = 26
+	sidebarAgentSlotWidth  float32 = 14
+	sidebarRowLeadGap      float32 = 6
+	sidebarRowFlatPadX     float32 = 8
+)
+
+func sidebarRowSelection(selected bool) s.Attr {
+	if selected {
+		return s.Of(
+			s.Background(colSidebarRowSelectedBg),
+			s.BorderWidth(1), s.BorderColor(colSidebarRowSelectedBorder),
+			s.Shadow(colSidebarRowSelectedShadow),
+		)
+	}
+	return s.Of(
+		s.Background(s.Transparent),
+		s.BorderWidth(1), s.BorderColor(s.Transparent),
+		s.Hover(s.Background(colRowHover)),
+	)
+}
+
+func sidebarCardSurface(selected bool) s.Attr {
+	if selected {
+		return s.Of(
+			s.Background(colSidebarRowSelectedBg),
+			s.BorderWidth(1), s.BorderColor(colSidebarRowSelectedBorder),
+			s.Shadow(colSidebarRowSelectedShadow),
+		)
+	}
+	return s.Of(
+		s.Background(colSidebarCardBg),
+		s.BorderWidth(1), s.BorderColor(colSidebarCardBorder),
+		s.Hover(s.Background(colSidebarCardHoverBg)),
+	)
+}
+
 type sidebarGroup struct {
-	children []sidebarGroup
 	key      client.SidebarGroupKey
 	name     string
 	sessions []client.Session
@@ -107,35 +144,6 @@ func sidebarGroups(host string, workspaces []client.Workspace, sessions []client
 	return groups
 }
 
-func sidebarTree(el myui.Element, pad float32, last bool) {
-	sidebarTreeFunc(el, pad, func() bool { return last })
-}
-
-func sidebarTreeFunc(el myui.Element, pad float32, isLast func() bool) {
-	el.DrawOver(func(p *myui.Painter, r myui.Rect) {
-		x, y := r.X+pad-14, r.Y+r.H/2
-		var line myui.Path
-		line.MoveTo(x, r.Y-1).LineTo(x, y-6)
-		line.QuadTo(x, y, x+6, y).LineTo(x+10, y)
-		if isLast == nil || !isLast() {
-			line.MoveTo(x, y-6).LineTo(x, r.Y+r.H+1)
-		}
-		p.StrokePath(&line, 1, colHairline)
-	})
-}
-
-func sidebarTreeTrunkFunc(el myui.Element, pad float32, isLast func() bool) {
-	el.DrawOver(func(p *myui.Painter, r myui.Rect) {
-		if r.H <= 0 || (isLast != nil && isLast()) {
-			return
-		}
-		x := r.X + pad - 14
-		var line myui.Path
-		line.MoveTo(x, r.Y-1).LineTo(x, r.Y+r.H+1)
-		p.StrokePath(&line, 1, colHairline)
-	})
-}
-
 func (a *App) toggleFold(key client.SidebarGroupKey, value bool) {
 	p := a.sidebarPrefs.Peek()
 	p.Folded = withoutKey(p.Folded, key)
@@ -149,8 +157,7 @@ func (a *App) noHover() bool {
 	return a.ctx != nil && a.ctx.Preferences().NoHover
 }
 
-func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, prefs client.SidebarPrefs, counts myui.Reader[groupCounts], folded bool, depth int, isLast func() bool) {
-	pad := float32(5 + depth*21)
+func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, prefs client.SidebarPrefs, hostName string, hostKind client.HostKind, multiHost bool, counts myui.Reader[groupCounts], folded bool, activeGroup bool, expanded bool) {
 	if strings.HasPrefix(g.key.Section, "custom:") && a.sectionEditing.Get() == g.key {
 		a.sectionEditor(g.key, g.name)
 		return
@@ -160,10 +167,19 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 	if removedProject {
 		displayName = projRemovedLabel[a.lang.Peek()]
 	}
+	isProjectGroup := g.key.Section == ""
+	padX := sidebarRowFlatPadX
+	rowRadius := rheaRadiusControl
+	headerBg := s.Transparent
+	if isProjectGroup {
+		padX = sidebarRowFlatPadX - 1
+		rowRadius = 0
+		headerBg = colSidebarGroupHeaderBg
+	}
 	over := myui.NewSignal(false)
 	row := menuTriggerRow().Style(
-		s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, pad), s.Radius(rheaRadiusControl),
-		s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
+		s.Position(s.Relative), s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(0, padX), s.Radius(rowRadius),
+		s.Background(headerBg), s.Hover(s.Background(colRowHover)), s.Cursor(s.CursorPointer),
 		s.Dynamic(func() s.Attr {
 			if a.noHover() {
 				return s.Height(40)
@@ -190,14 +206,11 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 			})
 		})
 	}
-	if pad > 5 {
-		sidebarTreeFunc(row, pad, isLast)
-	}
 	row.Children(func() {
-		if g.key.Section == "device" {
-			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(rheaRadiusKeycap), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected)).Children(func() { glyph(icLaptop, 12, colTextSecondary) })
-		} else if g.key.Section == "pinned" {
-			glyph(icPin, 16, colTextSecondary)
+		if g.key.Section == "pinned" {
+			myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+				glyph(icPin, 13.5, colTextSecondary)
+			})
 		} else if strings.HasPrefix(g.key.Section, "custom:") {
 			myui.Box().Style(s.Width(16), s.Height(16), s.Radius(rheaRadiusKeycap), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() { glyph(icProjLayers, 10.5, colTextSecondary) })
 		} else {
@@ -205,15 +218,28 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 		}
 		newSession := g.key.Section == "" && !removedProject
 		revealed := hoverFocusReveal(row, over.Get, nil)
-		myui.Text(displayName).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
-			// Beside a text summary the name keeps its width up to half the header, so the
-			// summary yields first; alone, in NoHover (compact dots), or under hover/focus
-			// as the summary gives way to the "+", it takes the remaining room.
+		// Compact mode omits host device icons from rows and group headers to reduce
+		// visual clutter (hover detail card shows the full device info).
+		showHostIcon := isProjectGroup && multiHost && expanded && !prefs.HideLocation
+		nameCol := colTextSecondary
+		if activeGroup {
+			nameCol = s.Palette.Text
+		}
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.MinWidth(0), s.Dynamic(func() s.Attr {
+			// Compact icon+number summary badges stay narrow, leaving generous room for the
+			// project name while still letting badges stay fully visible beside it.
 			if !a.noHover() && counts.Get() != (groupCounts{}) && !(newSession && revealed()) {
-				return s.Of(s.NoShrink(true), s.MaxWidth(s.Percent(50)))
+				return s.Of(s.NoShrink(true), s.MaxWidth(s.Percent(68)))
 			}
 			return s.Grow(1)
-		}))
+		})).Children(func() {
+			myui.Text(displayName).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(nameCol), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+			if showHostIcon {
+				myui.Row().Style(s.Width(13), s.Height(13), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Tooltip(hostName).Children(func() {
+					glyph(hostDeviceIcon(hostKind), 11, colTextTertiary)
+				})
+			}
+		})
 		var actionFade *myui.Animated
 		if newSession {
 			actionFade = sidebarTween(revealed, sidebarHoverMotion.Duration)
@@ -234,14 +260,14 @@ func (a *App) sidebarGroupHeader(g sidebarGroupLayout, ws client.Workspace, pref
 				myui.Row().Style(
 					s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 				).Children(func() {
-					glyph(icPlus, 15, colBarInk)
+					glyph(icPlus, 14, colBarInk)
 				})
 			}).Tooltip(label).Style(
 				s.Dynamic(func() s.Attr {
 					if a.noHover() {
 						return s.Of(s.Width(36), s.Height(36), s.Radius(rheaRadiusControl))
 					}
-					return s.Of(s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(rheaRadiusControl))
+					return s.Of(s.Position(s.Absolute), s.Right(padX), s.Top(3), s.Width(minTargetSize), s.Height(minTargetSize), s.Radius(rheaRadiusControl))
 				}),
 				s.Opacity(func() float32 {
 					if a.noHover() {
@@ -262,10 +288,10 @@ var sidebarHoverMotion = myui.Animation{Duration: 160 * time.Millisecond, Ease: 
 // header shows only the dots that ask for the user.
 const sidebarSummaryNarrowWidth float32 = 240
 
-// groupSummaryView shows a header's counts at the end of its name: a text line
-// where the header has room for it, otherwise only the unread and waiting dots.
-// Where the header has a "+" that appears on hover, the summary gives way to it;
-// under NoHover, compact dots stay visible beside the persistent "+".
+// groupSummaryView shows compact, scannable status indicators (icon/dot + count)
+// at the end of a group header with full tooltips, never middle-dot sentences
+// that truncate in a narrow sidebar. Under narrow width or NoHover, only the
+// waiting and unread dots are shown so the project name keeps full breathing room.
 func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionFade *myui.Animated, over func() bool, noHover func() bool, lang Lang) {
 	width := row.Size()
 	narrow := myui.NewMemo(func() bool { return width.Get().Width > 0 && width.Get().Width < sidebarSummaryNarrowWidth })
@@ -279,7 +305,7 @@ func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionF
 		if touch && c.needs == 0 && c.unread == 0 {
 			return
 		}
-		attrs := []s.Attr{s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(4)}
+		attrs := []s.Attr{s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip)}
 		if touch {
 			attrs = []s.Attr{s.NoShrink(true), s.Justify(s.End), s.Align(s.Center), s.Gap(4)}
 		} else if actionFade != nil {
@@ -290,22 +316,62 @@ func groupSummaryView(row myui.Element, counts myui.Reader[groupCounts], actionF
 			)
 		}
 		myui.Row().Style(attrs...).Children(func() {
-			if dots {
-				if c.needs > 0 {
-					summaryDot(s.Palette.Warning, fmt.Sprintf("%d %s", c.needs, sideSummaryNeeds[lang]))
-				}
-				if c.unread > 0 {
-					summaryDot(colUnreadDot, fmt.Sprintf("%d %s", c.unread, sideSummaryUnread[lang]))
-				}
-				return
-			}
-			myui.Text(groupSummaryText(c, lang)).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0))
+			groupSummaryBadges(c, lang, dots)
 		})
 	})
 }
 
+func groupSummaryBadges(c groupCounts, lang Lang, dotsOnly bool) {
+	if dotsOnly {
+		if c.needs > 0 {
+			summaryDot(s.Palette.Warning, fmt.Sprintf("%d %s", c.needs, sideSummaryNeeds[lang]))
+		}
+		if c.unread > 0 {
+			summaryDot(colUnreadDot, fmt.Sprintf("%d %s", c.unread, sideSummaryUnread[lang]))
+		}
+		return
+	}
+	if c.needs > 0 {
+		label := fmt.Sprintf("%d %s", c.needs, sideSummaryNeeds[lang])
+		summaryCountBadge(c.needs, label, s.Palette.Warning, func() {
+			glyph(icStatusApproval, 10.5, s.Palette.Warning)
+		})
+	}
+	if c.working > 0 {
+		label := fmt.Sprintf("%d %s", c.working, sideSummaryWorking[lang])
+		summaryCountBadge(c.working, label, colSpinner, func() {
+			myui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.BorderWidth(1.5), s.BorderColor(colSpinner), s.NoShrink(true))
+		})
+	}
+	if c.unread > 0 {
+		label := fmt.Sprintf("%d %s", c.unread, sideSummaryUnread[lang])
+		summaryCountBadge(c.unread, label, colTextTertiary, func() {
+			statusDot(colUnreadDot, 5)
+		})
+	}
+	if c.drafts > 0 {
+		noun := sideSummaryDraft[lang]
+		if lang == LangEN && c.drafts > 1 {
+			noun = "drafts"
+		}
+		label := fmt.Sprintf("%d %s", c.drafts, noun)
+		summaryCountBadge(c.drafts, label, colTextTertiary, func() {
+			glyph(icPencil, 10, colTextTertiary)
+		})
+	}
+}
+
+func summaryCountBadge(count int, label string, textCol s.Color, icon func()) {
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2.5), s.NoShrink(true),
+	).Role(myui.RoleImage).Label(label).Tooltip(label).Children(func() {
+		icon()
+		myui.Text(fmt.Sprint(count)).Style(s.FontSize(10.5), s.FontWeight(s.Regular), s.TextColor(textCol), s.NoWrap(true))
+	})
+}
+
 func summaryDot(col s.Color, label string) {
-	myui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Role(myui.RoleImage).Label(label).Children(func() {
+	myui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Role(myui.RoleImage).Label(label).Tooltip(label).Children(func() {
 		statusDot(col, 7)
 	})
 }
@@ -313,11 +379,10 @@ func summaryDot(col s.Color, label string) {
 type sidebarMatch client.SessionKey
 
 func sidebarSessionRowHeight(expanded float32, noHover bool) float32 {
-	h := 30 + 16*expanded
 	if noHover {
-		return max(h, 44)
+		return 44 + 18*expanded
 	}
-	return h
+	return 30 + 20*expanded
 }
 
 // Keep the gap inside the drop target so moving a row never uncovers the pointer.
@@ -360,7 +425,6 @@ func (a *App) desktopSidebar() {
 		s.Background(colShellBg),
 	).Children(func() {
 		// Compact Rhea sidebar top actions with keyboard shortcut chips.
-
 		myui.Column().Style(s.Padding(6, 6, 14, 6), s.Gap(2), s.NoShrink(true)).Children(func() {
 			sidebarActionRow(icPlus, func() string { return sideNewChat[a.lang.Get()] }, func() string { return a.effectiveShortcutKeycaps(shortcutNewSession) }, func() { a.newSessionInFocusedPane(false) })
 			sidebarActionRow(icSearch, func() string { return a.str().Search }, func() string { return a.effectiveShortcutKeycaps(shortcutSearch) }, a.openSearchPalette)
@@ -399,9 +463,17 @@ func (a *App) desktopSidebar() {
 					styleActionMenu(m)
 					set := func(k client.SidebarGroupKey) { next := a.sidebarPrefs.Peek(); next.Filter = k; a.saveSidebar(next) }
 					m.Item(sideAllProjects[lang]).OnClick(func() { set(client.SidebarGroupKey{}) })
+					hostFilter := activeSidebarHostFilter(hosts, prefs.HostFilter)
 					for _, h := range hosts {
+						if hostFilter != "" && h.ID != hostFilter {
+							continue
+						}
 						for _, ws := range workspaces[h.ID] {
-							m.Item(ws.Name + " · " + h.Name).OnClick(func() { set(client.SidebarGroupKey{Host: h.ID, Workspace: ws.ID}) })
+							itemLabel := ws.Name
+							if len(hosts) > 1 && hostFilter == "" {
+								itemLabel = ws.Name + " (" + h.Name + ")"
+							}
+							m.Item(itemLabel).OnClick(func() { set(client.SidebarGroupKey{Host: h.ID, Workspace: ws.ID}) })
 						}
 					}
 				}).Children(func() {
@@ -457,10 +529,9 @@ func (a *App) desktopSidebar() {
 		})
 		// Share layout progress across rows, including rows remounted during a refresh.
 		expanded := sidebarTween(func() bool { return a.sidebarPrefs.Get().Expanded }, 260*time.Millisecond)
+		isExpanded := myui.NewMemo(func() bool { return a.sidebarPrefs.Get().Expanded })
 		provider := sidebarTween(func() bool { return !a.sidebarPrefs.Get().HideProvider }, 260*time.Millisecond)
 		providerMounted := myui.NewMemo(func() bool { return provider.Get() > 0 })
-		compactLead := myui.NewMemo(func() bool { return expanded.Get() < 1 })
-		detailsMounted := myui.NewMemo(func() bool { return expanded.Get() > 0 })
 		listPrefs := myui.NewMemoFunc(func() client.SidebarPrefs {
 			p := a.sidebarPrefs.Get()
 			p.Folded, p.OpenShelves, p.Unarchived = nil, nil, nil
@@ -480,31 +551,84 @@ func (a *App) desktopSidebar() {
 			return toSidebarLayout(v)
 		}, sidebarLayoutEqual)
 		archiveDrag := myui.NewSignal(false)
-		render := func(sKey client.SessionKey, section string, depth int, isLast func() bool) {
+		render := func(sKey client.SessionKey, section string, inProjectGroup bool) {
 			rowData := a.sidebarSessionSignal(sKey)
 			hover := myui.NewSignal(false)
 			draggingRow := myui.NewSignal(false)
 			editing := myui.NewMemo(func() bool { return canRename && a.sessionRenaming.Get() == sKey })
-			pad := 8 + float32(depth)*21
 			rowProvider := myui.NewMemo(func() client.Provider { return rowData.Get().session.Provider })
 			wsMemo := myui.NewMemo(func() client.Workspace {
 				d := rowData.Get().session
 				return a.workspaceFor(d.HostID, d.WorkspaceID)
 			})
-			looseMemo := myui.NewMemo(func() bool {
-				prefs := listPrefs.Get()
-				return section != "" || prefs.Recent || (prefs.SkipProject && prefs.HideDevice)
+			metaMemo := myui.NewMemo(func() sidebarRowMeta {
+				l := layout.Get()
+				d := rowData.Get().session
+				ws := wsMemo.Get()
+				return computeSidebarRowMeta(sidebarSubtitleInput{
+					section:        section,
+					inProjectGroup: inProjectGroup,
+					prefs:          l.prefs,
+					session:        d,
+					ws:             ws,
+					lang:           l.lang,
+				})
 			})
+			// Align every row's inner content to the exact sidebarRowFlatPadX (8 DIP) left/right grid:
+			// inside a wrapped project card (1px border + 3px body padding), row padding is 4 DIP;
+			// outside project cards (1px row border), row padding is 7 DIP.
+			padX := sidebarRowFlatPadX - 1
+			if inProjectGroup {
+				padX = sidebarRowFlatPadX - 4
+			}
 			row := menuTriggerRow().Style(
 				myui.Animate(&myui.Transition{Position: true, Match: sidebarMatch(sKey), Animation: myui.Animation{Duration: layout.Peek().slideDuration, Ease: myui.CubicBezier(.25, .1, .25, 1)}}),
 				s.Dynamic(func() s.Attr {
 					touch := a.noHover()
-					rowHeight := sidebarSessionRowHeight(expanded.Get(), touch)
-					rightPad := float32(8)
+					rightPad := padX
 					if touch {
-						rightPad = 4
+						rightPad = 3
 					}
-					return s.Of(s.Width(s.Fill), s.Height(rowHeight), s.Padding(0, rightPad, 0, pad), s.Radius(rheaRadiusControl), s.Align(s.Center), s.Gap(7), selectableRow(selectedKey.Get() == sKey), s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer), s.When(draggingRow.Get, s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow)))
+					sel := selectedKey.Get() == sKey
+					if isExpanded.Get() {
+						minH := float32(0)
+						if touch {
+							minH = mobileTouchTarget
+						}
+						if inProjectGroup {
+							return s.Of(
+								s.Width(s.Fill), s.MinHeight(minH), s.Padding(6, rightPad, 6, padX),
+								s.Radius(rheaRadiusControl), s.Align(s.Center), s.Gap(0),
+								selectableRow(sel),
+								s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+								s.When(draggingRow.Get, s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow)),
+							)
+						}
+						return s.Of(
+							s.Width(s.Fill), s.MinHeight(minH), s.Padding(6, rightPad, 5, padX),
+							s.Radius(rheaRadiusField), s.Align(s.Center), s.Gap(0),
+							sidebarCardSurface(sel),
+							s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+							s.When(draggingRow.Get, s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow)),
+						)
+					}
+					rowHeight := float32(30)
+					padY := float32(2)
+					if touch {
+						rowHeight = mobileTouchTarget
+						padY = 3
+					}
+					rowSurface := sidebarRowSelection(sel)
+					if inProjectGroup {
+						rowSurface = selectableRow(sel)
+					}
+					return s.Of(
+						s.Width(s.Fill), s.Height(rowHeight), s.Padding(padY, rightPad, padY, padX),
+						s.Radius(rheaRadiusControl), s.Align(s.Center), s.Gap(0),
+						rowSurface,
+						s.Pressed(s.Background(colBarPressed)), s.Cursor(s.CursorPointer),
+						s.When(draggingRow.Get, s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm), s.Shadow(colMenuShadow)),
+					)
 				}),
 			).Focusable().Role(myui.RoleButton).Label(func() string {
 				d := rowData.Get()
@@ -577,9 +701,6 @@ func (a *App) desktopSidebar() {
 				})
 			}
 
-			if depth > 0 {
-				sidebarTreeFunc(row, pad, isLast)
-			}
 			if a.sidebarRows == nil {
 				a.sidebarRows = make(map[client.SessionKey]myui.Element)
 			}
@@ -589,184 +710,322 @@ func (a *App) desktopSidebar() {
 					delete(a.sidebarRows, sKey)
 				}
 			})
-			row.Children(func() {
-				myui.Dynamic(func() {
-					if !providerMounted.Get() {
-						return
-					}
-					prov := rowProvider.Get()
-					myui.Row().Style(s.Overflow(s.Clip), s.NoShrink(true), s.Dynamic(func() s.Attr {
-						return s.Of(s.Width(14*provider.Get()), s.Margin(0, 6*(provider.Get()-1), 0, 0), s.Opacity(provider.Get()))
-					})).Children(func() {
-						agentMark(prov, 14)
-					})
-				})
-				myui.Dynamic(func() {
-					prefs := listPrefs.Get()
-					loose := looseMemo.Get()
-					ws := wsMemo.Get()
-					if !loose && (depth == 0 || prefs.SkipProject) {
-						sidebarProjectIcon(prefs, ws)
-					}
-					if loose && !prefs.HideProject {
-						// The tile gives way to the second line when Compact is off.
-						myui.Dynamic(func() {
-							if !compactLead.Get() {
-								return
-							}
-							myui.Row().Style(s.Overflow(s.Clip), s.NoShrink(true), s.Dynamic(func() s.Attr {
-								lead := 1 - expanded.Get()
-								return s.Of(s.Width(16*lead), s.Margin(0, 6*(lead-1), 0, 0), s.Opacity(lead))
-							})).Children(func() {
-								sidebarProjectIcon(prefs, ws)
-							})
-						})
-					}
-				})
-				titleArea := myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1))
-				myui.PreviewCardBase(titleArea, func(panel myui.Element) {
+			firstRowH := func() float32 {
+				if a.noHover() {
+					return 36
+				}
+				return minTargetSize
+			}
+			archiveRevealed := hoverFocusReveal(row, hover.Get, nil)
+			renderTitleSlot := func(h func() float32) {
+				titleSlot := myui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(h), s.Align(s.Center))
+				myui.PreviewCardBase(titleSlot, func(panel myui.Element) {
 					d := rowData.Peek().session
 					ws := a.workspaceForPeek(d.HostID, d.WorkspaceID)
 					host := a.hostByIDPeek(d.HostID)
 					a.sessionCard(panel, d, ws, host, elapsedClock.Get)
 				}, myui.PreviewCardOptions{Placement: myui.Placement{Side: myui.SideRight, Offset: 8}})
-				titleArea.Children(func() {
+				titleSlot.Children(func() {
 					myui.Dynamic(func() {
 						if !editing.Get() {
 							myui.Text(func() string {
 								return displaySessionTitle(a.str(), rowData.Get().session.Title)
 							}).Style(s.Dynamic(func() s.Attr {
-								return s.Of(s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(s.Palette.Text), s.MaxLines(1), s.When(selectedKey.Get() == sKey, s.FontWeight(s.Medium)))
+								return s.Of(s.FontSize(13), s.FontWeight(s.Regular), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Grow(1), s.When(selectedKey.Get() == sKey, s.FontWeight(s.Medium)))
 							}))
 							return
 						}
 						a.sessionTitleEditor(renamer, sKey, rowData.Peek().session.Title)
 					})
-					myui.Dynamic(func() {
-						if !detailsMounted.Get() {
-							return
-						}
-						prefs := listPrefs.Get()
-						loose := looseMemo.Get()
-						ws := wsMemo.Get()
-						d := rowData.Get().session
-						hostName := layout.Get().names[d.HostID]
-						if hostName == "" {
-							hostName = a.hostByIDPeek(d.HostID).Name
-						}
-						details := make([]string, 0, 4)
-						if ws.Name != "" && !prefs.HideProject {
-							details = append(details, ws.Name)
-						}
-						if worktreeSetupRunning(d) {
-							details = append(details, wtSetupSidebarSubtitle[a.lang.Get()])
-						} else {
-							if !prefs.HideLocation {
-								details = append(details, hostName)
-							}
-							if !prefs.HideBranch && d.Branch != "" {
-								details = append(details, d.Branch)
-							}
-						}
-						detailsText := strings.Join(details, " · ")
-						myui.Row().Style(s.Gap(4), s.Align(s.Center), s.Dynamic(func() s.Attr { return s.Of(s.Opacity(expanded.Get()), s.Height(15*expanded.Get())) })).Children(func() {
-							if loose && ws.ID != "" && !prefs.HideProject {
-								projectTile(ws, 14)
-							}
-							myui.Text(detailsText).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0))
+				})
+			}
+			renderFlowBadges := func(padRight float32) {
+				myui.DynamicOn(func() int { return rowData.Get().subs }, func(subs int) {
+					if subs > 0 {
+						myui.Row().Style(s.Padding(0, padRight, 0, 0), s.NoShrink(true)).Children(func() {
+							sidebarSubagentBadge(subs)
 						})
+					}
+				})
+				myui.DynamicOn(func() sidebarJourneyInfo { return a.sidebarJourneySignal(sKey).Get() }, func(info sidebarJourneyInfo) {
+					if info.kind == sideMarkNone {
+						return
+					}
+					myui.Row().Style(s.Padding(0, padRight, 0, 0), s.NoShrink(true)).Children(func() {
+						a.renderSidebarJourneyMark(sKey, info)
 					})
 				})
-				myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-					myui.DynamicOn(func() int { return rowData.Get().subs }, func(subs int) {
-						if subs > 0 {
-							sidebarSubagentBadge(subs)
+			}
+			renderStatusOrArchive := func() {
+				myui.Dynamic(func() {
+					d := rowData.Get()
+					sess := d.session
+					lang := a.lang.Get()
+					cp := stringsFor(lang)
+					deleting := a.sessionDeletePending(sKey)
+					touch := a.noHover()
+					isEditing := editing.Get()
+					canArchive := !deleting && !a.sessionStopping(sKey) && section != "sleep" && !isEditing
+					renderArchiveBtn := func(visualSize, targetSize, radius float32, extra ...s.Attr) {
+						tip := sideArchive[lang]
+						onClick := func() { a.archiveSession(rowData.Peek().session) }
+						if section == "archived" {
+							tip = sideUnarchive[lang]
+							onClick = func() { a.placeSession(sKey, "") }
 						}
-					})
-					myui.Dynamic(func() {
-						if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
-							a.renderSidebarJourneyMark(info)
-						}
-					})
-					archiveRevealed := hoverFocusReveal(row, hover.Get, nil)
-					myui.Dynamic(func() {
-						d := rowData.Get()
-						sess := d.session
-						lang := a.lang.Get()
-						cp := stringsFor(lang)
-						deleting := a.sessionDeletePending(sKey)
-						touch := a.noHover()
-						canArchive := !deleting && !a.sessionStopping(sKey) && section != "sleep" && !editing.Get()
-						renderArchiveBtn := func(visualSize, targetSize, radius float32, extra ...s.Attr) {
-							tip := sideArchive[lang]
-							onClick := func() { a.archiveSession(rowData.Peek().session) }
-							if section == "archived" {
-								tip = sideUnarchive[lang]
-								onClick = func() { a.placeSession(sKey, "") }
-							}
-							label := tip + " · " + displaySessionTitle(cp, sess.Title)
-							attrs := []s.Attr{s.Width(targetSize), s.Height(targetSize), s.Radius(radius)}
-							attrs = append(attrs, extra...)
-							hitTarget(label, onClick, func() {
-								myui.Row().Style(
-									s.Width(visualSize), s.Height(visualSize), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-								).Children(func() {
-									glyph(icArchive, 15, colBarInk)
-								})
-							}).Tooltip(tip).Style(attrs...)
-						}
-						if deleting {
-							myui.Text(sideDeleting[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
-							return
-						}
-						effState := sidebarRowStatus(sess, d.subs, d.needsApproval)
-						statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)
-						renderStatus := func() {
-							switch {
-							case statusState != client.SessionIdle:
-								myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
-									Tooltip(statusText).
-									Children(func() {
-										agentStatusIcon(statusState, 14)
-									})
-							case a.isUnread(sess):
-								sidebarUnreadDot(lang, displaySessionTitle(cp, sess.Title))
-							case !editing.Get() && a.hasDraft(sKey):
-								sidebarDraftBadge(lang)
-							default:
-								myui.Text(func() string {
-									return formatSessionElapsed(rowData.Get().session, elapsedClock.Get(), a.lang.Get())
-								}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
-							}
-						}
-						if !touch && canArchive {
+						label := tip + " · " + displaySessionTitle(cp, sess.Title)
+						attrs := []s.Attr{s.Width(targetSize), s.Height(targetSize), s.Radius(radius)}
+						attrs = append(attrs, extra...)
+						hitTarget(label, onClick, func() {
 							myui.Row().Style(
-								s.Position(s.Relative), s.Height(minTargetSize), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
-								s.MinWidth(func() float32 {
-									if archiveRevealed() {
-										return minTargetSize
-									}
-									return 0
-								}),
+								s.Width(visualSize), s.Height(visualSize), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 							).Children(func() {
-								myui.Row().Style(
-									s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
-									hoverFadeMotion(),
-									s.Opacity(func() float32 {
-										if archiveRevealed() {
-											return 0
-										}
-										return 1
-									}),
-								).Children(renderStatus)
-								renderArchiveBtn(20, minTargetSize, rheaRadiusKeycap, s.Position(s.Absolute), s.Right(0), s.Top(0), focusRevealOpacity(archiveRevealed))
+								glyph(icArchive, 15, colBarInk)
 							})
-							return
+						}).Tooltip(tip).Style(attrs...)
+					}
+					if deleting {
+						myui.Row().Style(s.MinWidth(sidebarStatusSlotWidth), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+							myui.Text(sideDeleting[lang]).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
+						})
+						return
+					}
+					effState := sidebarRowStatus(sess, d.subs, d.needsApproval)
+					statusText, statusState := a.sidebarRowTooltipStatus(sKey, effState, cp, lang)
+					unread := statusState == client.SessionIdle && a.isUnread(sess)
+					hasDraft := statusState == client.SessionIdle && !unread && !isEditing && a.hasDraft(sKey)
+					renderStatus := func() {
+						switch {
+						case statusState != client.SessionIdle:
+							myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+								Tooltip(statusText).
+								Children(func() {
+									agentStatusIcon(statusState, 14)
+								})
+						case unread:
+							sidebarUnreadDot(lang, displaySessionTitle(cp, sess.Title))
+						case hasDraft:
+							sidebarDraftBadge(lang)
+						default:
+							myui.Text(func() string {
+								return formatSessionElapsed(rowData.Get().session, elapsedClock.Get(), a.lang.Get())
+							}).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.NoShrink(true))
 						}
-						renderStatus()
-						if touch && canArchive {
-							renderArchiveBtn(36, 36, rheaRadiusControl)
-						}
+					}
+					if !touch && canArchive {
+						myui.Row().Style(
+							s.Position(s.Relative), s.MinWidth(sidebarStatusSlotWidth), s.Height(minTargetSize),
+							s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
+						).Children(func() {
+							myui.Row().Style(
+								s.Align(s.Center), s.Justify(s.End), s.NoShrink(true),
+								hoverFadeMotion(),
+								s.Opacity(func() float32 {
+									if archiveRevealed() {
+										return 0
+									}
+									return 1
+								}),
+							).Children(renderStatus)
+							renderArchiveBtn(20, minTargetSize, rheaRadiusKeycap, s.Position(s.Absolute), s.Right(0), s.Top(0), focusRevealOpacity(archiveRevealed))
+						})
+						return
+					}
+					myui.Row().Style(s.MinWidth(sidebarStatusSlotWidth), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(renderStatus)
+					if touch && canArchive {
+						renderArchiveBtn(36, 36, rheaRadiusControl, s.Margin(0, 0, 0, 4))
+					}
+				})
+			}
+
+			renderAgentSlot := func(slotWidth, padRight float32) {
+				myui.Dynamic(func() {
+					if !providerMounted.Get() {
+						return
+					}
+					prov := rowProvider.Get()
+					myui.Row().Style(
+						s.Overflow(s.Clip), s.NoShrink(true),
+						s.Align(s.Center), s.Justify(s.Center), s.Height(16),
+						s.Dynamic(func() s.Attr {
+							v := provider.Get()
+							return s.Of(
+								s.Width(slotWidth*v),
+								s.Margin(0, padRight*v, 0, 0),
+								s.Opacity(v),
+							)
+						}),
+					).Children(func() {
+						agentMark(prov, 14)
+					})
+				})
+			}
+
+			row.Children(func() {
+				myui.Dynamic(func() {
+					if !isExpanded.Get() {
+						// Compact single-line mode: single leading mark (project icon in cross-project
+						// lists, agent icon inside project groups or when project icon is hidden),
+						// full-width title, and the primary status/time/archive anchor at the far right edge.
+						myui.Row().Style(s.Width(s.Fill), s.Height(firstRowH), s.Align(s.Center), s.Gap(0)).Children(func() {
+							myui.Dynamic(func() {
+								prefs := listPrefs.Get()
+								if !inProjectGroup && !prefs.HideProject {
+									ws := wsMemo.Get()
+									myui.Row().Style(
+										s.Padding(0, sidebarRowLeadGap, 0, 0), s.NoShrink(true),
+										s.Align(s.Center), s.Height(firstRowH),
+									).Children(func() {
+										sidebarProjectIcon(prefs, ws)
+									})
+									return
+								}
+								renderAgentSlot(sidebarAgentSlotWidth, sidebarRowLeadGap)
+							})
+							myui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(firstRowH), s.Align(s.Center), s.Gap(6)).Children(func() {
+								renderTitleSlot(firstRowH)
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+									renderFlowBadges(5)
+									renderStatusOrArchive()
+								})
+							})
+						})
+						return
+					}
+
+					// Non-compact structured card mode:
+					// - Row 1: Agent icon + Session title (left) | Status/time/hover-archive (far right)
+					// - Cross-project Row 2: Project (left) | Device pill (far right, multi-host All devices)
+					// - Cross-project Row 3 (when present): Git branch/worktree (left) | Git PR/Issue & subagents (far right)
+					// - Project-grouped Row 2 (when present): Git branch/worktree (left) | Git PR/Issue & subagents (far right)
+					myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						// Row 1: [Agent mark] + Title | Primary status / time / hover-archive
+						myui.Row().Style(s.Width(s.Fill), s.MinHeight(minTargetSize), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+							myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								renderAgentSlot(sidebarAgentSlotWidth, sidebarRowLeadGap)
+								renderTitleSlot(firstRowH)
+							})
+							renderStatusOrArchive()
+						})
+
+						myui.Dynamic(func() {
+							m := metaMemo.Get()
+							d := rowData.Get()
+							sess := d.session
+							subs := d.subs
+							journey := a.sidebarJourneySignal(sKey).Get()
+							hasGitLinks := journey.kind != sideMarkNone || len(sess.GitHub) > 0
+
+							if inProjectGroup {
+								// Row 2 (Project-grouped): Branch/worktree (left) | Subagents & Git PR/Issue badges (far right)
+								if m.worktreeSetup == "" && m.branch == "" && subs == 0 && !hasGitLinks {
+									return
+								}
+								gitRowH := s.Height(18)
+								if a.noHover() {
+									gitRowH = s.MinHeight(18)
+								}
+								myui.Row().Style(s.Width(s.Fill), gitRowH, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
+										if m.worktreeSetup != "" {
+											myui.Row().Style(s.Align(s.Center), s.Gap(3.5), s.MinWidth(0), s.Grow(1)).Tooltip(m.worktreeSetup).Children(func() {
+												glyph(icWorktree, 11, colTextTertiary)
+												myui.Text(m.worktreeSetup).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+											})
+										} else if m.branch != "" {
+											myui.Row().Style(s.Align(s.Center), s.Gap(3.5), s.MinWidth(0), s.Grow(1)).Tooltip(m.branch).Children(func() {
+												glyph(icGitBranch, 11, colTextTertiary)
+												myui.Text(m.branch).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+											})
+										}
+									})
+									if subs > 0 || hasGitLinks {
+										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+											if subs > 0 {
+												sidebarSubagentBadge(subs)
+											}
+											if hasGitLinks {
+												a.renderSidebarGitHubMarks(sess, journey)
+											}
+										})
+									}
+								})
+								return
+							}
+
+							// Row 2 (Cross-project): Project (left) | Device pill (far right)
+							ws := wsMemo.Get()
+							l := layout.Get()
+							hostKind := l.hostKinds[sess.HostID]
+							hostName := l.names[sess.HostID]
+							showHost := l.multiHost && !l.prefs.HideLocation && hostName != ""
+							if m.project != "" || showHost {
+								myui.Row().Style(s.Width(s.Fill), s.Height(19), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4.5), s.Grow(1), s.MinWidth(0)).Children(func() {
+										if m.project != "" {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4.5), s.MinWidth(0), s.Shrink(1)).Tooltip(m.project).Children(func() {
+												if ws.ID != "" {
+													projectTile(ws, 14)
+												} else {
+													myui.Row().Style(s.Width(14), s.Height(14), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() {
+														glyph(icFolder, 9, colTextSecondary)
+													})
+												}
+												myui.Text(m.project).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+											})
+										}
+									})
+									if showHost {
+										myui.Row().Style(
+											s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3), s.MaxWidth(104), s.MinWidth(0), s.Shrink(1),
+											s.Height(17), s.Padding(0, 5), s.Radius(4),
+											s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+										).Tooltip(hostName).Children(func() {
+											glyph(hostDeviceIcon(hostKind), 9.5, colTextTertiary)
+											myui.Text(hostName).Style(s.FontSize(10.5), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+										})
+									}
+								})
+							}
+
+							// Row 3 (Cross-project Git row): Branch/worktree (left) | PR/Issue & subagent badges (far right)
+							hasGitRow := m.worktreeSetup != "" || m.branch != "" || subs > 0 || hasGitLinks
+							if !hasGitRow {
+								return
+							}
+							gitRowH := s.Height(18)
+							if a.noHover() {
+								gitRowH = s.MinHeight(18)
+							}
+							myui.Row().Style(
+								s.Width(s.Fill), gitRowH, s.Margin(1, 0, 0, 0),
+								s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+							).Children(func() {
+								myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3.5), s.Grow(1), s.MinWidth(0)).Children(func() {
+									if m.worktreeSetup != "" {
+										myui.Row().Style(s.Align(s.Center), s.Gap(3.5), s.MinWidth(0), s.Grow(1)).Tooltip(m.worktreeSetup).Children(func() {
+											glyph(icWorktree, 11, colTextTertiary)
+											myui.Text(m.worktreeSetup).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+										})
+									} else if m.branch != "" {
+										myui.Row().Style(s.Align(s.Center), s.Gap(3.5), s.MinWidth(0), s.Grow(1)).Tooltip(m.branch).Children(func() {
+											glyph(icGitBranch, 11, colTextTertiary)
+											myui.Text(m.branch).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+										})
+									}
+								})
+								if subs > 0 || hasGitLinks {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+										if subs > 0 {
+											sidebarSubagentBadge(subs)
+										}
+										if hasGitLinks {
+											a.renderSidebarGitHubMarks(sess, journey)
+										}
+									})
+								}
+							})
+						})
 					})
 				})
 			})
@@ -792,16 +1051,9 @@ func (a *App) desktopSidebar() {
 			})
 			slot.Children(body)
 		}
-		renderRows := func(keys *myui.Memo[[]client.SessionKey], gk client.SidebarGroupKey, groupMemo *myui.Memo[sidebarGroupLayout], section string, depth int, visible func() *myui.Memo[[]client.SessionKey]) {
+		renderRows := func(keys *myui.Memo[[]client.SessionKey], gk client.SidebarGroupKey, groupMemo *myui.Memo[sidebarGroupLayout], section string, inProjectGroup bool, visible func() *myui.Memo[[]client.SessionKey]) {
 			myui.For(keys.Get, func(k client.SessionKey) client.SessionKey { return k }, func(sKey client.SessionKey) {
-				isLast := func() bool {
-					list := keys.Peek()
-					if visible != nil {
-						list = myui.Untrack(visible).Peek()
-					}
-					return len(list) > 0 && list[len(list)-1] == sKey
-				}
-				drawRow := func() { render(sKey, section, depth, isLast) }
+				drawRow := func() { render(sKey, section, inProjectGroup) }
 				if strings.HasPrefix(section, "custom:") {
 					sectionSlot(gk, groupMemo, drawRow)
 					return
@@ -838,51 +1090,41 @@ func (a *App) desktopSidebar() {
 				})
 			})
 		}
-		var drawGroup func(*myui.Memo[sidebarGroupLayout], client.SidebarGroupKey, int, func() bool)
-		drawGroup = func(groupMemo *myui.Memo[sidebarGroupLayout], gk client.SidebarGroupKey, depth int, isLast func() bool) {
+		drawGroup := func(groupMemo *myui.Memo[sidebarGroupLayout], gk client.SidebarGroupKey) {
 			section := gk.Section
-			if section == "device" {
-				section = ""
-			}
 			sessionKeys := myui.NewMemoFunc(func() []client.SessionKey {
 				return groupMemo.Get().sessions
 			}, slices.Equal[[]client.SessionKey])
 			if gk == (client.SidebarGroupKey{}) {
-				renderRows(sessionKeys, gk, groupMemo, section, depth, nil)
+				myui.Column().Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+					if isExpanded.Get() {
+						return s.Gap(5)
+					}
+					return s.Gap(2)
+				})).Children(func() {
+					renderRows(sessionKeys, gk, groupMemo, section, false, nil)
+				})
 				return
 			}
+			inProjectGroup := gk.Section == ""
 			open := myui.NewMemo(func() bool { return !slices.Contains(a.sidebarPrefs.Get().Folded, gk) })
 			counts := myui.NewMemo(func() groupCounts {
-				// A device header nested under a project repeats the project's sessions,
-				// and an expanded device header with project children delegates counts to those projects.
-				if gk.Section == "device" && (depth > 0 || (open.Get() && len(groupMemo.Get().children) > 0)) {
-					return groupCounts{}
-				}
 				return a.groupSummaryKeys(sessionKeys.Get())
+			})
+			groupSelected := myui.NewMemo(func() bool {
+				if !inProjectGroup {
+					return false
+				}
+				sel := selectedKey.Get()
+				return sel != (client.SessionKey{}) && slices.Contains(sessionKeys.Get(), sel)
 			})
 			header := func() {
 				myui.Dynamic(func() {
 					g := groupMemo.Get()
 					l := layout.Get()
-					a.sidebarGroupHeader(g, l.ws[gk], l.prefs, counts, !open.Get(), depth, isLast)
+					a.sidebarGroupHeader(g, l.ws[gk], l.prefs, l.names[gk.Host], l.hostKinds[gk.Host], l.multiHost, counts, !open.Get(), groupSelected.Get(), isExpanded.Get())
 				})
 			}
-			if strings.HasPrefix(gk.Section, "custom:") {
-				sectionSlot(gk, groupMemo, header)
-			} else {
-				header()
-			}
-			childKeys := myui.NewMemoFunc(func() []client.SidebarGroupKey {
-				children := groupMemo.Get().children
-				if len(children) == 0 {
-					return nil
-				}
-				out := make([]client.SidebarGroupKey, len(children))
-				for i, c := range children {
-					out[i] = c.key
-				}
-				return out
-			}, slices.Equal[[]client.SidebarGroupKey])
 			activeKeys := myui.NewMemoFunc(func() []client.SessionKey {
 				if listPrefs.Get().HideActive {
 					return nil
@@ -897,52 +1139,79 @@ func (a *App) desktopSidebar() {
 				}
 				return active
 			}, slices.Equal[[]client.SessionKey])
-			if section == "pinned" {
-				// Keep busy rows mounted while their idle neighbours collapse.
-				visible := func() *myui.Memo[[]client.SessionKey] {
-					if open.Get() {
-						return sessionKeys
-					}
-					return activeKeys
+			renderGroupContents := func() {
+				if strings.HasPrefix(gk.Section, "custom:") {
+					sectionSlot(gk, groupMemo, header)
+				} else {
+					header()
 				}
-				renderRows(sessionKeys, gk, groupMemo, section, depth+1, visible)
-				return
-			}
-			revealBody := func() {
+				if section == "pinned" {
+					// Keep busy rows mounted while their idle neighbours collapse.
+					visible := func() *myui.Memo[[]client.SessionKey] {
+						if open.Get() {
+							return sessionKeys
+						}
+						return activeKeys
+					}
+					renderRows(sessionKeys, gk, groupMemo, section, false, visible)
+					return
+				}
 				animatedReveal(open.Get, false, func() {
-					myui.Show(func() bool { return len(childKeys.Get()) == 0 }, func() {
+					bodyAttrs := []s.Attr{s.Width(s.Fill)}
+					if inProjectGroup {
+						bodyAttrs = append(bodyAttrs, s.Padding(3), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline), s.Gap(2))
+					} else {
+						bodyAttrs = append(bodyAttrs, s.Dynamic(func() s.Attr {
+							if isExpanded.Get() {
+								return s.Gap(5)
+							}
+							return s.Gap(1)
+						}))
+					}
+					myui.Column().Style(bodyAttrs...).Children(func() {
 						if strings.HasPrefix(gk.Section, "custom:") {
 							myui.Show(func() bool { return len(sessionKeys.Get()) == 0 }, func() {
-								myui.Row().Style(s.Width(s.Fill), s.Height(40), s.NoShrink(true), s.Padding(0, 8), s.Align(s.Center)).Children(func() {
+								myui.Row().Style(s.Width(s.Fill), s.Height(40), s.NoShrink(true), s.Padding(0, sidebarRowFlatPadX), s.Align(s.Center)).Children(func() {
 									myui.Text(func() string { return sideDropSessions[a.lang.Get()] }).Style(s.FontSize(12), s.TextColor(colTextTertiary))
 								})
 							})
 						}
-						renderRows(sessionKeys, gk, groupMemo, section, depth+1, nil)
-					}, func() {
-						myui.For(childKeys.Get, func(k client.SidebarGroupKey) client.SidebarGroupKey { return k }, func(ck client.SidebarGroupKey) {
-							childMemo := myui.NewMemoFunc(func() sidebarGroupLayout {
-								g, _ := findGroupLayout(groupMemo.Get().children, ck)
-								return g
-							}, sidebarGroupLayoutEqual)
-							childLast := func() bool {
-								list := childKeys.Peek()
-								return len(list) > 0 && list[len(list)-1] == ck
-							}
-							drawGroup(childMemo, ck, depth+1, childLast)
-						})
+						renderRows(sessionKeys, gk, groupMemo, section, inProjectGroup, nil)
 					})
 				}, func() {
-					renderRows(activeKeys, gk, groupMemo, section, depth+1, nil)
+					myui.Show(func() bool { return len(activeKeys.Get()) > 0 }, func() {
+						bodyAttrs := []s.Attr{s.Width(s.Fill)}
+						if inProjectGroup {
+							bodyAttrs = append(bodyAttrs, s.Padding(3), s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline), s.Gap(2))
+						} else {
+							bodyAttrs = append(bodyAttrs, s.Dynamic(func() s.Attr {
+								if isExpanded.Get() {
+									return s.Gap(5)
+								}
+								return s.Gap(1)
+							}))
+						}
+						myui.Column().Style(bodyAttrs...).Children(func() {
+							renderRows(activeKeys, gk, groupMemo, section, inProjectGroup, nil)
+						})
+					})
 				})
 			}
-			if depth > 0 {
-				branch := myui.Column().Style(s.Width(s.Fill), s.NoShrink(true))
-				sidebarTreeTrunkFunc(branch, float32(5+depth*21), isLast)
-				branch.Children(revealBody)
-			} else {
-				revealBody()
+			if inProjectGroup {
+				myui.Column().Style(
+					s.Width(s.Fill), s.NoShrink(true), s.Gap(0), s.Margin(0, 0, 8, 0),
+					s.Radius(10), s.Background(colSidebarGroupCardBg), s.BorderWidth(1),
+					s.Shadow(colCardShadow), s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						if groupSelected.Get() {
+							return s.BorderColor(colSidebarActiveGroupBorder)
+						}
+						return s.BorderColor(colSidebarGroupCardBorder)
+					}),
+				).Children(renderGroupContents)
+				return
 			}
+			renderGroupContents()
 		}
 		topGroupKeys := myui.NewMemoFunc(func() []client.SidebarGroupKey {
 			groups := layout.Get().topGroups
@@ -980,8 +1249,6 @@ func (a *App) desktopSidebar() {
 				title = sideActivity[l.lang]
 			case "sessions":
 				title = [2]string{"会话", "Sessions"}[l.lang]
-			case "devices":
-				title = [2]string{"设备", "Devices"}[l.lang]
 			}
 			count := len(l.mainGroups)
 			if count == 1 && l.mainGroups[0].name == "" {
@@ -1017,12 +1284,25 @@ func (a *App) desktopSidebar() {
 							}
 						})
 					}
-					wrap.Children(func() { drawGroup(groupMemo, gk, 0, func() bool { return true }) })
+					wrap.Children(func() { drawGroup(groupMemo, gk) })
 				})
-				myui.Dynamic(func() {
-					h := mainHeading.Get()
-					key := client.SidebarGroupKey{Section: "heading:" + h.id}
-					sidebarHeading(h.title, h.count, mainOpen.Get, func() { a.toggleFold(key, mainOpen.Peek()) })
+				myui.Row().Style(
+					s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
+					s.Padding(0, sidebarRowFlatPadX), s.Gap(6), s.NoShrink(true),
+				).Children(func() {
+					myui.Dynamic(func() {
+						h := mainHeading.Get()
+						key := client.SidebarGroupKey{Section: "heading:" + h.id}
+						myui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Align(s.Center), s.Gap(5), s.Cursor(s.CursorPointer)).
+							Focusable().Role(myui.RoleButton).Expanded(mainOpen.Get).Label(h.title).
+							OnClick(func() { a.toggleFold(key, mainOpen.Peek()) }).Children(func() {
+							myui.Text(h.title).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.MaxLines(1))
+							myui.Show(func() bool { return !mainOpen.Get() }, func() {
+								myui.Text(fmt.Sprint(h.count)).Style(s.FontSize(11), s.TextColor(colTextTertiary))
+							})
+						})
+					})
+					a.desktopDeviceScopeTrigger()
 				})
 				animatedReveal(mainOpen.Get, true, func() {
 					myui.For(mainGroupKeys.Get, func(k client.SidebarGroupKey) client.SidebarGroupKey { return k }, func(gk client.SidebarGroupKey) {
@@ -1030,7 +1310,7 @@ func (a *App) desktopSidebar() {
 							g, _ := findGroupLayout(layout.Get().mainGroups, gk)
 							return g
 						}, sidebarGroupLayoutEqual)
-						drawGroup(groupMemo, gk, 0, func() bool { return true })
+						drawGroup(groupMemo, gk)
 					})
 					myui.Show(func() bool { return len(mainGroupKeys.Get()) == 0 }, func() {
 						myui.Text(func() string { return a.str().NoSessionsYetHint }).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(8, 10))
@@ -1080,7 +1360,7 @@ func (a *App) desktopSidebar() {
 						case "sleep":
 							title = sideSnoozed[lang]
 						}
-						myui.Column().Style(s.Padding(0, 8), s.Width(s.Fill)).Children(func() {
+						myui.Column().Style(s.Padding(0, 6), s.Width(s.Fill)).Children(func() {
 							sidebarHeading(title, count, expanded, func() {
 								a.toggleShelf(id)
 							})
@@ -1088,9 +1368,9 @@ func (a *App) desktopSidebar() {
 					})
 					animatedReveal(expanded, false, func() {
 						myui.ScrollView().Style(s.MaxHeight(func() float32 { return min(180, a.ctx.Size().Get().Height*.17) }), s.Width(s.Fill)).Children(func() {
-							myui.Column().Style(s.Padding(0, 8), s.Gap(2)).Children(func() {
+							myui.Column().Style(s.Padding(0, 6), s.Gap(2)).Children(func() {
 								myui.For(shelfKeys.Get, func(k client.SessionKey) client.SessionKey { return k }, func(sKey client.SessionKey) {
-									render(sKey, id, 0, nil)
+									render(sKey, id, false)
 								})
 							})
 						})
@@ -1106,10 +1386,10 @@ func (a *App) desktopSidebar() {
 func (a *App) sidebarFooterBar() {
 	myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Height(42), s.Padding(0, 8), s.Gap(4), s.NoShrink(true),
+		s.Height(42), s.Padding(0, 8), s.Gap(6), s.NoShrink(true),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 	).Children(func() {
-		// Left: single Settings icon (keeps Hosts / Agents / Workspaces cleanly inside Settings)
+		// Left: Settings icon
 		settingsBtn := myui.Row().Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
 			s.Width(28), s.Height(28), s.Radius(rheaRadiusControl), s.NoShrink(true),
@@ -1193,7 +1473,7 @@ func (a *App) resolvedDarkPeek() bool {
 func sidebarActionRow(ic *myui.SVG, label func() string, shortcut func() string, onClick func()) {
 	r := myui.Row().Style(
 		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Height(30), s.Padding(0, 9), s.Radius(rheaRadiusControl), s.Gap(8),
+		s.Height(30), s.Padding(0, sidebarRowFlatPadX), s.Radius(rheaRadiusControl), s.Gap(8),
 		s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 		s.Cursor(s.CursorPointer),
 	).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick)
@@ -1225,8 +1505,323 @@ type mobileRowMode int
 const (
 	mobileRowFull mobileRowMode = iota
 	mobileRowInProject
-	mobileRowInDevice
 )
+
+// desktopDeviceScopeTrigger renders the inline device-scope switcher on the
+// right side of the sidebar section heading ("Activity" / "Projects").
+func (a *App) desktopDeviceScopeTrigger() {
+	open := myui.NewSignal(false)
+	myui.Dynamic(func() {
+		hosts := a.hosts.Get()
+		if len(hosts) <= 1 {
+			return
+		}
+		lang := a.lang.Get()
+		activeID := activeSidebarHostFilter(hosts, a.sidebarPrefs.Get().HostFilter)
+		activeLabel := sideAllDevices[lang]
+		var activeIcon *myui.SVG
+		for _, h := range hosts {
+			if h.ID == activeID {
+				activeLabel = h.Name
+				activeIcon = hostDeviceIcon(h.Kind)
+				break
+			}
+		}
+		scoped := activeID != ""
+		attrs := []s.Attr{
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4),
+			s.Height(22), s.Padding(0, 6), s.Radius(rheaRadiusKeycap),
+			s.MaxWidth(138), s.MinWidth(0), s.Shrink(1),
+			s.BorderWidth(1),
+			s.Pressed(s.Background(colBarPressed)),
+			s.Cursor(s.CursorPointer),
+		}
+		textCol := colTextTertiary
+		if scoped {
+			attrs = append(attrs,
+				s.Background(colSurfaceRaised), s.BorderColor(colHairline), s.Shadow(colTabShadow),
+				s.Hover(s.Background(colSecondaryBtnHover)),
+			)
+			textCol = s.Palette.Text
+		} else {
+			attrs = append(attrs,
+				s.Background(s.Transparent), s.BorderColor(s.Transparent),
+				s.Hover(s.Background(colRowHover)),
+			)
+		}
+		btn := myui.Row().Style(attrs...).Focusable().Role(myui.RoleButton).
+			Label(sideDeviceScope[lang]).Tooltip(activeLabel).
+			OnClick(func() { open.Set(!open.Peek()) })
+		btn.Children(func() {
+			if activeIcon != nil {
+				glyph(activeIcon, 10.5, colBarInk)
+			}
+			myui.Text(activeLabel).Style(
+				s.FontSize(11), s.When(func() bool { return scoped }, s.FontWeight(s.Medium)),
+				s.TextColor(textCol), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+			)
+			glyph(icChevDown, 9.5, colTextTertiary)
+		})
+		a.renderDeviceScopePicker(btn, open, lang, myui.Placement{Side: myui.SideBottom, Align: s.End, Offset: 4})
+	})
+}
+
+// renderDeviceScopePicker attaches a shared adaptive device-scope selector
+// (Popover on desktop, bottom Sheet on mobile) that scales smoothly to any
+// number of configured hosts with vertical scrolling and search when >= 5 hosts.
+func (a *App) renderDeviceScopePicker(anchor myui.Element, open *myui.Signal[bool], lang Lang, place myui.Placement) {
+	query := myui.NewSignal("")
+	myui.Watch(open.Get, func(on, _ bool) {
+		if on {
+			query.Set("")
+		}
+	})
+	adaptivePicker(anchor, open, sideDeviceScope[lang], sheetList, lang, func(panel myui.Element) {
+		compact := myui.Untrack(compactPicker())
+		if !compact {
+			panel.Style(s.Of(menuSurface(), s.Width(240), s.Padding(6), s.Gap(4)))
+		} else {
+			panel.Style(s.Padding(0, 4, 8, 4), s.Gap(8))
+		}
+		setHost := func(id string) {
+			next := a.sidebarPrefs.Peek()
+			next.HostFilter = id
+			if id != "" && next.Filter.Host != "" && next.Filter.Host != id {
+				next.Filter = client.SidebarGroupKey{}
+			}
+			a.saveSidebar(next)
+			open.Set(false)
+		}
+		myui.Show(func() bool { return len(a.hosts.Get()) >= 5 }, func() {
+			embeddedSearch(query, func() string { return stringsFor(a.lang.Get()).Search }, lang, false)
+		})
+		rowH := pickerDimension(30, 48)
+		listAttrs := []s.Attr{s.Width(s.Fill), s.MaxHeight(280)}
+		if compact {
+			listAttrs = []s.Attr{s.Width(s.Fill), s.Grow(1), s.MinHeight(0)}
+		}
+		myui.ScrollView().Style(listAttrs...).Children(func() {
+			myui.Dynamic(func() {
+				hosts := a.hosts.Get()
+				sessMap := a.sessionsByH.Get()
+				curLang := a.lang.Get()
+				activeID := activeSidebarHostFilter(hosts, a.sidebarPrefs.Get().HostFilter)
+				q := strings.ToLower(strings.TrimSpace(query.Get()))
+
+				totalSessions := 0
+				hostCounts := make(map[string]int, len(hosts))
+				for _, h := range hosts {
+					top, _ := partitionSidebarSessions(sessMap[h.ID])
+					hostCounts[h.ID] = len(top)
+					totalSessions += len(top)
+				}
+
+				renderOption := func(label string, icon *myui.SVG, statusCol *s.Color, statusText string, count int, selected bool, onClick func()) {
+					myui.Row().Style(
+						s.Width(s.Fill), s.Height(rowH), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+						s.Cursor(s.CursorPointer),
+						selectableRow(selected),
+						s.Pressed(s.Background(colBarPressed)),
+					).Focusable().Role(myui.RoleButton).Label(label).OnClick(onClick).Children(func() {
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+							glyph(icon, 14, colBarInk)
+							myui.Text(label).Style(
+								s.FontSize(13), s.When(func() bool { return selected }, s.FontWeight(s.Medium)),
+								s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+							)
+						})
+						myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+							dotSlot := myui.Row().Style(s.Width(8), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
+							if statusCol != nil {
+								if statusText != "" {
+									dotSlot.Role(myui.RoleImage).Label(label + " · " + statusText).Tooltip(statusText)
+								}
+								dotSlot.Children(func() { statusDot(*statusCol, 6) })
+							}
+							myui.Row().Style(s.MinWidth(20), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+								myui.Text(fmt.Sprint(count)).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoWrap(true))
+							})
+							myui.Row().Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+								if selected {
+									glyph(icCheck, 13, s.Palette.Text)
+								}
+							})
+						})
+					})
+				}
+
+				cp := stringsFor(curLang)
+				myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					if q == "" || strings.Contains(strings.ToLower(sideAllDevices[curLang]), q) {
+						renderOption(sideAllDevices[curLang], icProjLayers, nil, "", totalSessions, activeID == "", func() { setHost("") })
+						myui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(3, 6), s.Background(colHairline))
+					}
+					matched := 0
+					for _, h := range hosts {
+						h := h
+						if q != "" && !strings.Contains(strings.ToLower(h.Name), q) {
+							continue
+						}
+						matched++
+						c := connColor(h.ConnState)
+						renderOption(h.Name, hostDeviceIcon(h.Kind), &c, connLabel(cp, h.ConnState), hostCounts[h.ID], activeID == h.ID, func() { setHost(h.ID) })
+					}
+					if matched == 0 && q != "" {
+						myui.Text(findNoMatchesCopy[curLang]).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(12, 10))
+					}
+				})
+			})
+		})
+	}, place)
+}
+
+// renderSidebarGitHubMarks renders branch PR journey marks and linked GitHub
+// PR/Issue pills (status-colored, clickable, with hover preview cards) for
+// expanded desktop and mobile cards.
+func (a *App) renderSidebarGitHubMarks(sess client.Session, journey sidebarJourneyInfo) {
+	const maxMarks = 2
+	myui.Dynamic(func() {
+		lang := a.lang.Get()
+		isNarrow := a.ctx != nil && classifyWidth(a.ctx.Size().Get().Width) == layoutMobile
+		previewSide, previewAlign := myui.SideRight, s.Center
+		if isNarrow {
+			previewSide, previewAlign = myui.SideBottom, s.End
+		}
+		type markItem struct {
+			url   string
+			state string
+			label string
+			num   string
+			meta  githubPreviewMeta
+		}
+		marks := make([]markItem, 0, maxMarks)
+		seenURL := ""
+		if journey.kind != sideMarkNone && journey.preview.url != "" {
+			u := journey.preview.url
+			seenURL = u
+			if c, err := protocol.GitHubURL(u); err == nil {
+				seenURL = c
+			}
+			state := journey.preview.state
+			label := githubLabel(u)
+			if state != "" {
+				label += " · " + githubState(state, lang)
+			} else if journey.label != "" {
+				label = journey.label
+			}
+			num := ""
+			if idx := strings.LastIndex(u, "/"); idx >= 0 && idx+1 < len(u) {
+				num = "#" + u[idx+1:]
+			}
+			meta := journey.preview
+			if meta.hostID == "" {
+				meta.hostID = sess.HostID
+			}
+			if meta.workspaceID == "" {
+				meta.workspaceID = sess.WorkspaceID
+			}
+			if meta.sessionID == "" {
+				meta.sessionID = sess.ID
+			}
+			if meta.checkout == "" {
+				meta.checkout = sess.CWD
+			}
+			if meta.scope == "" {
+				meta.scope = (panelTarget{host: sess.HostID, parent: sess.ID}).scopeKey()
+			}
+			marks = append(marks, markItem{url: u, state: state, label: label, num: num, meta: meta})
+		}
+		for _, u := range sess.GitHub {
+			if u == "" || len(marks) >= maxMarks {
+				continue
+			}
+			canonical := u
+			if c, err := protocol.GitHubURL(u); err == nil {
+				canonical = c
+			}
+			if canonical == seenURL {
+				continue
+			}
+			state := a.resolveSidebarGitHubState(sess, u)
+			label := githubLabel(canonical)
+			if state != "" {
+				label += " · " + githubState(state, lang)
+			}
+			num := ""
+			if idx := strings.LastIndex(canonical, "/"); idx >= 0 && idx+1 < len(canonical) {
+				num = "#" + canonical[idx+1:]
+			}
+			meta := githubPreviewMeta{
+				hostID:      sess.HostID,
+				workspaceID: sess.WorkspaceID,
+				sessionID:   sess.ID,
+				checkout:    sess.CWD,
+				scope:       (panelTarget{host: sess.HostID, parent: sess.ID}).scopeKey(),
+				url:         canonical,
+				state:       state,
+			}
+			marks = append(marks, markItem{url: canonical, state: state, label: label, num: num, meta: meta})
+		}
+		if len(marks) == 0 {
+			return
+		}
+		touch := a.noHover()
+		rowGap := float32(5)
+		if touch {
+			rowGap = 4
+		}
+		myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(rowGap), s.NoShrink(true)).Children(func() {
+			for _, m := range marks {
+				m := m
+				ic, fg := githubStatusStyle(m.url, m.state)
+				openItem := func() { a.openSidebarGitHubItem(sess, m.url) }
+				var trigger myui.Element
+				if touch {
+					// Preserve compact 18 DIP visual pill while providing an independent
+					// >= 44x44 DIP touch hit area for each PR/Issue action.
+					trigger = myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+						s.MinWidth(mobileTouchTarget), s.MinHeight(mobileTouchTarget),
+						s.Radius(rheaRadiusControl),
+						s.Pressed(s.Background(colBarPressed)),
+						s.Cursor(s.CursorPointer),
+					).Focusable().Role(myui.RoleButton).Label(m.label).OnClick(openItem)
+					trigger.Children(func() {
+						myui.Row().Style(
+							s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3), s.NoShrink(true),
+							s.Height(18), s.Padding(0, 5), s.Radius(rheaRadiusKeycap),
+							s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+						).Children(func() {
+							glyph(ic, 11.5, fg)
+							if m.num != "" {
+								myui.Text(m.num).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+							}
+						})
+					})
+				} else {
+					trigger = myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3), s.NoShrink(true),
+						s.Height(18), s.Padding(0, 5), s.Radius(rheaRadiusKeycap),
+						s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+						s.Hover(s.Background(colRowHover)),
+						s.Pressed(s.Background(colBarPressed)),
+						s.Cursor(s.CursorPointer),
+					).Focusable().Role(myui.RoleButton).Label(m.label).OnClick(openItem)
+					trigger.Children(func() {
+						glyph(ic, 11.5, fg)
+						if m.num != "" {
+							myui.Text(m.num).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary), s.NoWrap(true))
+						}
+					})
+				}
+				if !touch {
+					a.attachGitHubPreviewCard(trigger, m.meta, previewSide, previewAlign, openItem)
+				}
+			}
+		})
+	})
+}
 
 func hostDeviceIcon(kind client.HostKind) *myui.SVG {
 	if kind == client.HostLocal {
@@ -1291,10 +1886,7 @@ func (a *App) mobileHomeView() {
 			})
 		})
 	}
-	groupedSurface := myui.NewMemo(func() bool {
-		p := a.sidebarPrefs.Get()
-		return !p.Recent && (!p.SkipProject || !p.HideDevice)
-	})
+	// Mobile home uses a soft canvas backdrop for both Activity session cards and Grouped project cards.
 
 	myui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
@@ -1334,16 +1926,77 @@ func (a *App) mobileHomeView() {
 
 		a.sidebarAuthNotice(true)
 
-		// Clean Rhea mobile session feed (all hosts unified)
+		// Compact multi-host device scope bar with native picker sheet (hidden on single host).
+		mobileScopeOpen := myui.NewSignal(false)
+		myui.Dynamic(func() {
+			hosts := a.hosts.Get()
+			if len(hosts) <= 1 {
+				return
+			}
+			lang := a.lang.Get()
+			activeID := activeSidebarHostFilter(hosts, a.sidebarPrefs.Get().HostFilter)
+			activeLabel := sideAllDevices[lang]
+			activeIcon := icProjLayers
+			var activeConn *s.Color
+			for _, h := range hosts {
+				if h.ID == activeID {
+					activeLabel = h.Name
+					activeIcon = hostDeviceIcon(h.Kind)
+					c := connColor(h.ConnState)
+					activeConn = &c
+					break
+				}
+			}
+			sessMap := a.sessionsByH.Get()
+			visibleCount := 0
+			for _, h := range hosts {
+				if activeID != "" && h.ID != activeID {
+					continue
+				}
+				top, _ := partitionSidebarSessions(sessMap[h.ID])
+				visibleCount += len(top)
+			}
+			countText := fmt.Sprintf([2]string{"%d 个会话", "%d sessions"}[lang], visibleCount)
+			if lang == LangEN && visibleCount == 1 {
+				countText = "1 session"
+			}
+			myui.Row().Style(
+				s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+				s.Width(s.Fill), s.Height(mobileTouchTarget+2), s.Padding(0, 14), s.NoShrink(true),
+				s.Background(colCanvasBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline),
+			).Children(func() {
+				trigger := myui.Row().Style(
+					s.Height(mobileTouchTarget), s.Align(s.Center), s.MinWidth(0), s.Shrink(1),
+					s.Cursor(s.CursorPointer), s.Pressed(s.Opacity(0.75)),
+				).Focusable().Role(myui.RoleButton).Label(sideDeviceScope[lang]).OnClick(func() {
+					mobileScopeOpen.Set(!mobileScopeOpen.Peek())
+				})
+				trigger.Children(func() {
+					myui.Row().Style(
+						s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6),
+						s.Height(32), s.Padding(0, 10), s.Radius(rheaRadiusControl),
+						s.MinWidth(0), s.Shrink(1),
+						s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairlineFirm),
+						s.Shadow(colTabShadow),
+					).Children(func() {
+						glyph(activeIcon, 13, colBarInk)
+						myui.Text(activeLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+						if activeConn != nil {
+							statusDot(*activeConn, 6)
+						}
+						glyph(icChevDown, 11, colTextTertiary)
+					})
+				})
+				a.renderDeviceScopePicker(trigger, mobileScopeOpen, lang, myui.Placement{Side: myui.SideBottom, Align: s.Start, Offset: 4})
+				myui.Text(countText).Style(s.FontSize(11.5), s.TextColor(colTextTertiary), s.NoShrink(true))
+			})
+		})
+
+		// Clean Rhea mobile session feed (all hosts unified or scoped by device switcher)
 		mobileElapsedClock := intervalClock(30 * time.Second)
 		myui.ScrollView().Style(
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-			s.Dynamic(func() s.Attr {
-				if groupedSurface.Get() {
-					return s.Background(colGroupedCanvasBg)
-				}
-				return s.Background(colCanvasBg)
-			}),
+			s.Background(colGroupedCanvasBg),
 		).Children(func() {
 			myui.Dynamic(func() {
 				hosts := a.hosts.Get()
@@ -1356,9 +2009,9 @@ func (a *App) mobileHomeView() {
 				for _, h := range hosts {
 					hostByID[h.ID] = h
 				}
-				isGroupedCards := !p.Recent && (!p.SkipProject || !p.HideDevice)
-				outerPad := s.Padding(8, 12, 24, 12)
-				outerGap := s.Gap(2)
+				isGroupedCards := !p.Recent && !p.SkipProject
+				outerPad := s.Padding(10, 12, 24, 12)
+				outerGap := s.Gap(8)
 				if isGroupedCards {
 					outerPad = s.Padding(12, 14, 28, 14)
 					outerGap = s.Gap(12)
@@ -1488,86 +2141,145 @@ func (a *App) mobileHomeView() {
 								return append(out, pickerAction{}, a.sessionDeleteAction(sess, lang))
 							}
 							rowAttrs := []s.Attr{
-								s.Grow(1), s.MinWidth(0),
+								s.Width(s.Fill),
 								s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 								s.Cursor(s.CursorPointer),
 							}
-							outerPad := s.Padding(0, 4, 0, 0)
 							if mode == mobileRowFull {
-								rowAttrs = append(rowAttrs, s.Padding(11, 4, 11, 10), s.Gap(4), s.Radius(rheaRadiusControl))
-								outerPad = s.Padding(0, 2, 0, 0)
+								// Activity / flat / shelf cards mirror the desktop structured card aesthetic.
+								rowAttrs = append(rowAttrs,
+									s.Padding(11, 13, 11, 13), s.Gap(5), s.MinHeight(56),
+									s.Radius(rheaRadiusPopover),
+									s.Background(colSurfaceRaised), s.BorderWidth(1), s.BorderColor(colHairline),
+									s.Shadow(colCardShadow), s.Overflow(s.Clip),
+								)
 							} else {
-								rowAttrs = append(rowAttrs, s.Padding(11, 4, 11, 14), s.Gap(5), s.MinHeight(56))
+								rowAttrs = append(rowAttrs, s.Padding(11, 14, 11, 14), s.Gap(5), s.MinHeight(56))
 							}
-							moreLabel := fmt.Sprintf("%s · %s", [2]string{"更多操作", "More actions"}[lang], title)
-							myui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(2), outerPad).Children(func() {
-								row := myui.Column().Style(rowAttrs...).Focusable().Role(myui.RoleButton).
-									Label(fmt.Sprintf("%s · %s · %s", title, sess.Provider, sessionStatusText(cp, effState))).
-									OnClick(func() { a.selectSession(sess.Key(), true) }).
-									PopoverMenu(func(m *myui.Menu) {
-										styleActionMenu(m)
-										actionMenu(m, actions())
-									}).OnLongPress(func() { showActions(actions()) })
+							row := myui.Column().Style(rowAttrs...).Focusable().Role(myui.RoleButton).
+								Label(fmt.Sprintf("%s · %s · %s", title, sess.Provider, sessionStatusText(cp, effState))).
+								OnClick(func() { a.selectSession(sess.Key(), true) }).
+								PopoverMenu(func(m *myui.Menu) {
+									styleActionMenu(m)
+									actionMenu(m, actions())
+								}).OnLongPress(func() { showActions(actions()) })
 
-								row.Children(func() {
-									if mode == mobileRowFull {
-										// Line 1: workspace @ host  ...  status / elapsed
-										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
-												if ws.ID != "" {
-													projectTile(ws, 14)
-												}
-												myui.Text(fmt.Sprintf("%s @ %s", wsLabel, h.Name)).Style(
-													s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-												)
+							row.Children(func() {
+								// Row 1 (both Activity cards and Project-grouped rows): [Agent icon] + Title (left) | Primary status/time (far right)
+								myui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7), s.Grow(1), s.MinWidth(0)).Children(func() {
+										if !p.HideProvider {
+											myui.Row().Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+												agentMark(sess.Provider, 15)
 											})
-											renderStatusTrailing(sess, sKey, title, activeSubs, effState, false)
-										})
+										}
+										myui.Text(title).Style(
+											s.FontSize(14.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
+											s.MaxLines(1), s.MinWidth(0), s.Grow(1),
+										)
+									})
+									renderStatusTrailing(sess, sKey, title, 0, effState, true)
+								})
 
-										// Line 2: crisp session title
-										myui.Text(title).Style(s.FontSize(15.5), s.FontWeight(s.Medium), s.MaxLines(1))
-									} else {
-										// Compact 2-line card row: title + status/unread/elapsed on line 1.
-										myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-											myui.Text(title).Style(
-												s.FontSize(15), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
-												s.MaxLines(1), s.MinWidth(0), s.Grow(1),
-											)
-											renderStatusTrailing(sess, sKey, title, activeSubs, effState, true)
+								hasBranch := !p.HideBranch && sess.Branch != ""
+								hasWT := worktreeSetupRunning(sess)
+
+								if mode == mobileRowFull {
+									// Row 2 (Cross-project card): Project (left) | Device pill (far right)
+									showHost := v.multiHost && !p.HideLocation && h.Name != ""
+									if !p.HideProject || showHost {
+										myui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5), s.MinWidth(0), s.Grow(1)).Children(func() {
+												if !p.HideProject {
+													if ws.ID != "" {
+														projectTile(ws, 15)
+													} else {
+														myui.Row().Style(s.Width(15), s.Height(15), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Background(colRowSelected), s.NoShrink(true)).Children(func() {
+															glyph(icFolder, 9.5, colTextSecondary)
+														})
+													}
+													myui.Text(wsLabel).Style(
+														s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
+														s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
+													)
+												}
+											})
+											if showHost {
+												myui.Row().Style(
+													s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(3.5), s.MaxWidth(130), s.MinWidth(0), s.Shrink(1),
+													s.Height(18), s.Padding(0, 6), s.Radius(4),
+													s.Background(colSurfaceSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
+												).Children(func() {
+													glyph(hostDeviceIcon(h.Kind), 10, colTextTertiary)
+													myui.Text(h.Name).Style(s.FontSize(11), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+												})
+											}
 										})
 									}
 
-									// Metadata line: agent mark + optional project (device-only mode) + git branch / worktree setup + journey badge
-									myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
-										agentMark(sess.Provider, 13)
-										if mode == mobileRowInDevice && wsLabel != "" {
-											if ws.ID != "" && !p.HideProject {
-												projectTile(ws, 13)
-											}
-											myui.Text(wsLabel).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
+									// Row 3 (Cross-project card Git row, when present): Branch/worktree (left) | Git PR/Issue & subagents (far right)
+									myui.Dynamic(func() {
+										journey := a.sidebarJourneySignal(sKey).Get()
+										hasGitLinks := journey.kind != sideMarkNone || len(sess.GitHub) > 0
+										if !hasWT && !hasBranch && activeSubs == 0 && !hasGitLinks {
+											return
 										}
-										if worktreeSetupRunning(sess) {
-											glyph(icWorktree, 12, colTextTertiary)
-											myui.Text(wtSetupSidebarSubtitle[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
-										} else if !p.HideBranch && sess.Branch != "" {
-											glyph(icGitBranch, 12, colTextTertiary)
-											myui.Text(sess.Branch).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Shrink(1))
-										}
-										myui.Dynamic(func() {
-											if info := a.sidebarJourneySignal(sKey).Get(); info.kind != sideMarkNone {
-												a.renderSidebarJourneyMark(info)
+										myui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
+												if hasWT {
+													glyph(icWorktree, 12, colTextTertiary)
+													myui.Text(wtSetupSidebarSubtitle[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+												} else if hasBranch {
+													glyph(icGitBranch, 12, colTextTertiary)
+													myui.Text(sess.Branch).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+												}
+											})
+											if activeSubs > 0 || hasGitLinks {
+												myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+													if activeSubs > 0 {
+														sidebarSubagentBadge(activeSubs)
+													}
+													if hasGitLinks {
+														a.renderSidebarGitHubMarks(sess, journey)
+													}
+												})
 											}
 										})
 									})
-								})
-								mobileIconBtn(icMoreHoriz, moreLabel, func() { showActions(actions()) })
-							})
-							if i < len(rows)-1 {
-								inset := float32(10)
-								if mode != mobileRowFull {
-									inset = 14
+								} else {
+									// Row 2 (Project-grouped card row): Branch/worktree (left) | Subagents & Git PR/Issue badges (far right)
+									myui.Dynamic(func() {
+										journey := a.sidebarJourneySignal(sKey).Get()
+										hasGitLinks := journey.kind != sideMarkNone || len(sess.GitHub) > 0
+										if !hasWT && !hasBranch && activeSubs == 0 && !hasGitLinks {
+											return
+										}
+										myui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+											myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
+												if hasWT {
+													glyph(icWorktree, 12, colTextTertiary)
+													myui.Text(wtSetupSidebarSubtitle[lang]).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+												} else if hasBranch {
+													glyph(icGitBranch, 12, colTextTertiary)
+													myui.Text(sess.Branch).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MinWidth(0), s.Grow(1))
+												}
+											})
+											if activeSubs > 0 || hasGitLinks {
+												myui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+													if activeSubs > 0 {
+														sidebarSubagentBadge(activeSubs)
+													}
+													if hasGitLinks {
+														a.renderSidebarGitHubMarks(sess, journey)
+													}
+												})
+											}
+										})
+									})
 								}
-								myui.Box().Style(s.Width(s.Fill), s.Padding(0, inset)).Children(func() {
+							})
+							if mode != mobileRowFull && i < len(rows)-1 {
+								myui.Box().Style(s.Width(s.Fill), s.Padding(0, 14)).Children(func() {
 									myui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(colHairline))
 								})
 							}
@@ -1581,45 +2293,15 @@ func (a *App) mobileHomeView() {
 							if c == (groupCounts{}) {
 								return
 							}
-							myui.Text(groupSummaryText(c, lang)).Style(
-								s.FontSize(11.5), s.TextColor(colTextTertiary), s.MaxLines(1), s.NoShrink(true),
-							)
-						})
-					}
-
-					renderDeviceHeader := func(g sidebarGroup, folded bool) {
-						h := hostByID[g.key.Host]
-						chev := icChevDown
-						if folded {
-							chev = icChevRight
-						}
-						myui.Row().Style(
-							s.Width(s.Fill), s.MinHeight(34), s.Padding(2, 4),
-							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-							s.Radius(rheaRadiusControl),
-							s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
-							s.Cursor(s.CursorPointer),
-						).Focusable().Role(myui.RoleButton).Label(g.name).OnClick(func() {
-							a.toggleFold(g.key, !folded)
-						}).Children(func() {
-							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0), s.Grow(1)).Children(func() {
-								glyph(hostDeviceIcon(h.Kind), 13, colTextTertiary)
-								myui.Text(g.name).Style(
-									s.FontSize(12.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary),
-									s.MaxLines(1), s.MinWidth(0),
-								)
-							})
 							myui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-								if folded {
-									renderFoldSummary(g.sessions)
-								}
-								glyph(chev, 13, colTextTertiary)
+								groupSummaryBadges(c, lang, false)
 							})
 						})
 					}
 
-					renderProjectCard := func(proj sidebarGroup, showHostSuffix bool) {
+					renderProjectCard := func(proj sidebarGroup) {
 						ws := v.ws[proj.key]
+						h := hostByID[proj.key.Host]
 						removedProject := proj.key.Section == "" && proj.key.Workspace != "" && ws.ID == ""
 						displayName := proj.name
 						if removedProject {
@@ -1631,11 +2313,6 @@ func (a *App) mobileHomeView() {
 							chev = icChevRight
 						}
 						rows := proj.sessions
-						if len(rows) == 0 {
-							for _, child := range proj.children {
-								rows = append(rows, child.sessions...)
-							}
-						}
 						myui.Column().Style(groupCard()).Children(func() {
 							myui.Row().Style(
 								s.Width(s.Fill), s.MinHeight(46), s.Padding(0, 4, 0, 12),
@@ -1662,12 +2339,8 @@ func (a *App) mobileHomeView() {
 										s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 										s.MaxLines(1), s.MinWidth(0),
 									)
-									if showHostSuffix {
-										if hostName := hostByID[proj.key.Host].Name; hostName != "" {
-											myui.Text("· "+hostName).Style(
-												s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.NoShrink(true),
-											)
-										}
+									if v.multiHost && !p.HideLocation {
+										glyph(hostDeviceIcon(h.Kind), 13, colTextTertiary)
 									}
 									glyph(chev, 12, colTextTertiary)
 								})
@@ -1722,41 +2395,14 @@ func (a *App) mobileHomeView() {
 							})
 							continue
 						}
-						if id == "device" {
-							deviceFolded := slices.Contains(p.Folded, g.key)
-							myui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-								if g.name != "" {
-									renderDeviceHeader(g, deviceFolded)
-								}
-								if !deviceFolded {
-									if len(g.children) > 0 {
-										myui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-											for _, child := range g.children {
-												renderProjectCard(child, false)
-											}
-										})
-									} else if len(g.sessions) > 0 {
-										myui.Column().Style(groupCard()).Children(func() {
-											renderMobileRows("", g.sessions, mobileRowInDevice)
-										})
-									}
-								}
-							})
-							continue
-						}
 						if isGroupedCards && id == "" && g.name != "" {
-							renderProjectCard(g, !p.HideDevice)
+							renderProjectCard(g)
 							continue
 						}
 						if g.name != "" {
 							myui.Text(g.name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colTextTertiary), s.Padding(10, 8, 4, 8))
 						}
 						rows := g.sessions
-						if len(rows) == 0 {
-							for _, child := range g.children {
-								rows = append(rows, child.sessions...)
-							}
-						}
 						if len(rows) == 0 {
 							if g.name != "" {
 								myui.Text(cp.NoSessionsYetHint).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.Padding(2, 10, 8, 10))
@@ -1809,7 +2455,14 @@ func firstTopLevelSession(sessions []client.Session) (client.Session, bool) {
 }
 
 func sidebarDraftBadge(lang Lang) {
-	rheaPillBadge(sideDraft[lang], nil, s.Palette.Warning, colWarnWash, s.Palette.Warning.Alpha(0.20))
+	myui.Row().Style(
+		s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center),
+		s.Height(18), s.Padding(0, 4.5), s.Radius(rheaRadiusKeycap),
+		s.Background(colWarnWash), s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.22)),
+		s.NoShrink(true),
+	).Children(func() {
+		myui.Text(sideDraft[lang]).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Warning), s.NoWrap(true))
+	})
 }
 
 func sidebarUnreadDotLabel(lang Lang, title string) string {
@@ -1994,7 +2647,7 @@ func (a *App) sectionEditor(key client.SidebarGroupKey, name string) {
 }
 
 func sidebarHeading(title string, count int, open func() bool, toggle func()) {
-	myui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, 8), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(open).Label(title).OnClick(toggle).Children(func() {
+	myui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, sidebarRowFlatPadX), s.Cursor(s.CursorPointer)).Focusable().Role(myui.RoleButton).Expanded(open).Label(title).OnClick(toggle).Children(func() {
 		myui.Text(title).Style(s.Grow(1), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 		myui.Show(func() bool { return !open() }, func() { myui.Text(fmt.Sprint(count)).Style(s.FontSize(11), s.TextColor(colTextSecondary)) })
 	})

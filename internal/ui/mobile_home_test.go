@@ -208,8 +208,8 @@ func TestMobileHomeViewOptionsSheetControls(t *testing.T) {
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
 
-	// Drill down into Organize and verify default device -> project order before selecting None
-	wantOrgLabel := sideOrganize[LangEN] + ": " + sideByDevice[LangEN] + " · " + sideByProject[LangEN]
+	// Drill down into Organize and verify flat project grouping before selecting None
+	wantOrgLabel := sideOrganize[LangEN] + ": " + sideByProject[LangEN]
 	orgLabel := sideOrganize[LangEN] + ": " + mobileSidebarOrganizeLabel(app.sidebarPrefs.Peek(), LangEN)
 	if orgLabel != wantOrgLabel {
 		t.Fatalf("default organize label = %q, want %q", orgLabel, wantOrgLabel)
@@ -219,17 +219,17 @@ func TestMobileHomeViewOptionsSheetControls(t *testing.T) {
 	}
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
-	devRect, okDev := tt.Find(sideByDevice[LangEN])
 	projRect, okProj := tt.Find(sideByProject[LangEN])
-	if !okDev || !okProj || devRect.Y >= projRect.Y {
-		t.Fatalf("expected By device above By project in mobile Organize subpage: dev=%v(%v) proj=%v(%v)", devRect, okDev, projRect, okProj)
+	noneRect, okNone := tt.Find(sideNone[LangEN])
+	if !okProj || !okNone || projRect.Y >= noneRect.Y {
+		t.Fatalf("expected By project above None in mobile Organize subpage: proj=%v(%v) none=%v(%v)", projRect, okProj, noneRect, okNone)
 	}
 	if err := tt.Click(sideNone[LangEN]); err != nil {
 		t.Fatalf("select Organize None: %v", err)
 	}
 	settleFrames(tt)
-	if !app.sidebarPrefs.Peek().SkipProject || !app.sidebarPrefs.Peek().HideDevice {
-		t.Fatalf("expected SkipProject & HideDevice true, got %+v", app.sidebarPrefs.Peek())
+	if !app.sidebarPrefs.Peek().SkipProject {
+		t.Fatalf("expected SkipProject true, got %+v", app.sidebarPrefs.Peek())
 	}
 	if err := tt.Click("Back"); err != nil {
 		t.Fatalf("return from Organize subpage: %v", err)
@@ -448,7 +448,6 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 		prefs := app.sidebarPrefs.Peek()
 		prefs.Recent = false
 		prefs.SkipProject = false
-		prefs.HideDevice = true
 		prefs.ShowEmpty = true
 		app.setSidebarPrefs(prefs)
 
@@ -462,7 +461,7 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 		}
 	})
 
-	t.Run("device_first_grouped_renders_device_then_projects_and_empty_project", func(t *testing.T) {
+	t.Run("flat_project_grouped_renders_project_cards_and_empty_project", func(t *testing.T) {
 		mc := client.NewMockClient(client.MockOptions{})
 		app := NewApp(mc, Options{Lang: LangEN, Theme: ThemeLight})
 		hostID := app.hosts.Peek()[0].ID
@@ -474,7 +473,6 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 		prefs := app.sidebarPrefs.Peek()
 		prefs.Recent = false
 		prefs.SkipProject = false
-		prefs.HideDevice = false
 		prefs.ShowEmpty = true
 		app.setSidebarPrefs(prefs)
 
@@ -483,23 +481,53 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 		tt.SetInsets(59, 0, 34, 0)
 		settleFrames(tt)
 
-		macRect, okMac := tt.Find("macOS")
 		infraRect, okInfra := tt.Find("infra-tools")
 		emptyRect, okEmpty := tt.Find("DeviceEmptyProj")
-		nasRect, okNas := tt.Find("homelab-nas")
 		edgeRect, okEdge := tt.Find("edge-gateway")
-		if !okMac || !okInfra || !okEmpty || !okNas || !okEdge {
-			t.Fatalf("missing device/project headings: mac=%v infra=%v empty=%v nas=%v edge=%v texts=%v", okMac, okInfra, okEmpty, okNas, okEdge, tt.Texts())
+		if !okInfra || !okEmpty || !okEdge {
+			t.Fatalf("missing flat project cards: infra=%v empty=%v edge=%v texts=%v", okInfra, okEmpty, okEdge, tt.Texts())
 		}
-		if !(macRect.Y < infraRect.Y && infraRect.Y < emptyRect.Y && emptyRect.Y < nasRect.Y && nasRect.Y < edgeRect.Y) {
-			t.Fatalf("expected device -> project order macOS < infra-tools < DeviceEmptyProj < homelab-nas < edge-gateway, got Y=%.1f, %.1f, %.1f, %.1f, %.1f", macRect.Y, infraRect.Y, emptyRect.Y, nasRect.Y, edgeRect.Y)
+		if !(infraRect.Y < emptyRect.Y && emptyRect.Y < edgeRect.Y) {
+			t.Fatalf("expected project order infra-tools < DeviceEmptyProj < edge-gateway, got Y=%.1f, %.1f, %.1f", infraRect.Y, emptyRect.Y, edgeRect.Y)
 		}
 		if !tt.HasText(stringsFor(LangEN).NoSessionsYetHint) {
-			t.Fatalf("expected empty project under device group with muted hint, got %v", tt.Texts())
+			t.Fatalf("expected empty project card with muted hint, got %v", tt.Texts())
+		}
+		// Multi-host device scope bar appears above the list with a picker trigger defaulting to All devices.
+		if !tt.HasText(sideDeviceScope[LangEN]) || !tt.HasText(sideAllDevices[LangEN]) {
+			t.Fatalf("expected multi-host device switcher trigger, got %v", tt.Texts())
+		}
+		// Tapping the device switcher opens the adaptive sheet; picking homelab-nas filters to remote projects,
+		// and picking All devices restores all hosts.
+		if err := tt.Click(sideDeviceScope[LangEN]); err != nil {
+			t.Fatalf("open mobile device picker sheet: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if err := tt.Click("homelab-nas"); err != nil {
+			t.Fatalf("select homelab-nas device scope: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if tt.HasText("infra-tools") || !tt.HasText("edge-gateway") {
+			t.Fatalf("expected only homelab-nas projects when scoped, got %v", tt.Texts())
+		}
+		if err := tt.Click(sideDeviceScope[LangEN]); err != nil {
+			t.Fatalf("re-open mobile device picker sheet: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if err := tt.Click(sideAllDevices[LangEN]); err != nil {
+			t.Fatalf("restore All devices scope: %v", err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
+		if !tt.HasText("infra-tools") || !tt.HasText("edge-gateway") {
+			t.Fatalf("expected all hosts restored under All devices, got %v", tt.Texts())
 		}
 
-		// Sessions inside project cards must not repeat "project @ device".
-		for _, redundant := range []string{"Shoal @ macOS", "infra-tools @ macOS", "edge-gateway @ homelab-nas"} {
+		// Sessions inside project cards must not repeat "project @ device" or "project · device".
+		for _, redundant := range []string{"Shoal @ macOS", "infra-tools @ macOS", "edge-gateway @ homelab-nas", "Shoal · macOS"} {
 			if tt.HasText(redundant) {
 				t.Fatalf("expected compact card rows without redundant %q, got %v", redundant, tt.Texts())
 			}
@@ -516,22 +544,6 @@ func TestMobileHomeEmptyStatesAndResetFilters(t *testing.T) {
 		if !tt.HasText("1 unread") {
 			t.Fatalf("folded infra-tools card missing unread summary: %v", tt.Texts())
 		}
-
-		// Folding a device section collapses its project cards and shows aggregate summary.
-		if err := tt.Click("macOS"); err != nil {
-			t.Fatalf("fold macOS device section: %v", err)
-		}
-		settleFrames(tt)
-		if tt.HasText("infra-tools") || tt.HasText("DeviceEmptyProj") {
-			t.Fatalf("folded macOS device still shows project cards: %v", tt.Texts())
-		}
-		if !tt.HasText("1 awaiting approval") {
-			t.Fatalf("folded macOS device missing aggregate summary: %v", tt.Texts())
-		}
-		if err := tt.Click("macOS"); err != nil {
-			t.Fatalf("unfold macOS device section: %v", err)
-		}
-		settleFrames(tt)
 
 		// Tapping '+' on a folded project card unfolds it and navigates to /draft for that project.
 		addInfraLabel := stringsFor(LangEN).NewSession + " · infra-tools"
@@ -619,7 +631,7 @@ func TestMobileHomeSessionBranchAndWorktreeStatus(t *testing.T) {
 			ws := client.Workspace{
 				ID:       "ws-wt-branch",
 				HostID:   hostID,
-				Name:     "Shoal",
+				Name:     "ShoalRepo",
 				RootPath: "/tmp/shoal",
 				Branch:   "main",
 			}
@@ -681,6 +693,13 @@ func TestMobileHomeSessionBranchAndWorktreeStatus(t *testing.T) {
 			if !tt.HasText("feat/mobile-touch") || !tt.HasText("fix/worktree-branch") {
 				t.Fatalf("expected each session to display its own sess.Branch, got %v", tt.Texts())
 			}
+			// Activity card places title on Row 1, project on Row 2, and branch on Row 3.
+			wtTitle, okT := tt.Find("Worktree Alpha")
+			wtProj, okP := tt.Find("ShoalRepo")
+			wtBranch, okB := tt.Find("feat/mobile-touch")
+			if !okT || !okP || !okB || !(wtTitle.Y < wtProj.Y && wtProj.Y < wtBranch.Y) {
+				t.Fatalf("expected mobile activity card order title < project < branch: ok=(%v,%v,%v) title=%+v proj=%+v branch=%+v", okT, okP, okB, wtTitle, wtProj, wtBranch)
+			}
 			if tt.HasText("main") {
 				t.Fatalf("mobile session card must not fall back to ws.Branch 'main', got %v", tt.Texts())
 			}
@@ -711,7 +730,21 @@ func TestMobileHomeSessionBranchAndWorktreeStatus(t *testing.T) {
 	}
 }
 
-func TestMobileHomeSessionMoreButtonAndRename(t *testing.T) {
+func longPressMobileRow(t *testing.T, tt *myui.Tester, label string) {
+	t.Helper()
+	r, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("missing mobile row %q in %v", label, tt.Texts())
+	}
+	pt := r.Center()
+	tt.FingerDown(pt)
+	tt.Advance(650 * time.Millisecond)
+	tt.FingerUp(pt)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+}
+
+func TestMobileHomeSessionLongPressAndRename(t *testing.T) {
 	for _, lang := range []Lang{LangEN, LangZH} {
 		t.Run(fmt.Sprintf("lang_%d", lang), func(t *testing.T) {
 			mc := &renameMockClient{Client: client.NewMockClient(client.MockOptions{})}
@@ -741,23 +774,15 @@ func TestMobileHomeSessionMoreButtonAndRename(t *testing.T) {
 
 			cp := stringsFor(lang)
 			moreLabel := fmt.Sprintf("%s · %s", [2]string{"更多操作", "More actions"}[lang], "Original Mobile Title")
-			moreRect, ok := tt.Find(moreLabel)
-			if !ok {
-				t.Fatalf("missing visible more-actions button %q in %v", moreLabel, tt.Texts())
-			}
-			if moreRect.W < 44 || moreRect.H < 44 {
-				t.Fatalf("more-actions button %q smaller than 44x44 DIP: %+v", moreLabel, moreRect)
+			if _, ok := tt.Find(moreLabel); ok {
+				t.Fatalf("mobile session card should rely on long-press rather than rendering trailing ellipsis button %q", moreLabel)
 			}
 
-			// Clicking more-actions opens actionSheet without navigating away from /hosts.
-			if err := tt.Click(moreLabel); err != nil {
-				t.Fatalf("click more-actions button: %v", err)
-			}
-			tt.Advance(400 * time.Millisecond)
-			settleFrames(tt)
+			// Long-pressing the session card opens actionSheet without navigating away from /hosts.
+			longPressMobileRow(t, tt, "Original Mobile Title")
 
 			if app.router.Path() != "/hosts" {
-				t.Fatalf("clicking more-actions must not navigate away from /hosts, got %q", app.router.Path())
+				t.Fatalf("long-pressing session card must not navigate away from /hosts, got %q", app.router.Path())
 			}
 			if !tt.HasText(cp.RenameHost) {
 				t.Fatalf("expected %q in mobile action sheet, got %v", cp.RenameHost, tt.Texts())
@@ -786,12 +811,8 @@ func TestMobileHomeSessionMoreButtonAndRename(t *testing.T) {
 				t.Fatalf("expected Cancel not to call RenameSession, got count=%d", mc.count())
 			}
 
-			// Re-open Rename, submit new title, verify sessionRenamer called.
-			if err := tt.Click(moreLabel); err != nil {
-				t.Fatalf("re-click more-actions button: %v", err)
-			}
-			tt.Advance(400 * time.Millisecond)
-			settleFrames(tt)
+			// Re-open Rename via long-press, submit new title, verify sessionRenamer called.
+			longPressMobileRow(t, tt, "Original Mobile Title")
 			if err := tt.Click(cp.RenameHost); err != nil {
 				t.Fatalf("re-click Rename in action sheet: %v", err)
 			}

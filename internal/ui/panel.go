@@ -131,6 +131,9 @@ type panelSessionState struct {
 	githubTitles     *myui.Signal[map[string]string]
 	linkedURLs       []string
 	linkedAt         time.Time
+	linkedReqGen     uint64
+	linkedFailURLs   []string
+	linkedFailAt     time.Time
 	sideExpanded     *myui.Signal[bool]
 	sideFolded       *myui.Signal[[]client.SidebarGroupKey]
 	tabs             *myui.Signal[[]*panelTab]

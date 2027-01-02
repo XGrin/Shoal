@@ -86,20 +86,28 @@ func TestAgentPrefsClone(t *testing.T) {
 func TestSidebarPrefsDefaultsAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	st := NewPrefsStore(dir)
-	for _, data := range []string{`{}`, `{"sidebar":{}}`, `{"sidebar":{"ByTitle":true}}`, `{"sidebar":{"deviceFirst":false}}`} {
+	for _, data := range []string{`{}`, `{"sidebar":{}}`, `{"sidebar":{"ByTitle":true}}`, `{"sidebar":{"deviceFirst":false,"hideDevice":true,"projectFirst":true}}`} {
 		if err := os.WriteFile(st.path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 		p := st.LoadSidebar()
-		if !p.ShowArchived || !p.Recent || p.ProjectFirst {
+		if !p.ShowArchived || !p.Recent || p.SkipProject || p.HostFilter != "" {
 			t.Fatalf("lost defaults %+v", p)
 		}
+	}
+	if err := os.WriteFile(st.path, []byte(`{"sidebar":{"hideLocation":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if legacy := st.LoadSidebar(); !legacy.HideLocation || !legacy.Recent || !legacy.ShowArchived {
+		t.Fatalf("expected legacy hideLocation=true with defaults preserved, got %+v", legacy)
 	}
 	k := SessionKey{HostID: "mac", SessionID: "one"}
 	k2 := SessionKey{HostID: "mac", SessionID: "two"}
 	p := SidebarPrefs{
 		Expanded:     true,
-		ProjectFirst: true,
+		SkipProject:  true,
+		HideLocation: true,
+		HostFilter:   "mac",
 		OpenShelves:  []string{"archived"},
 		Folded:       []SidebarGroupKey{{Host: "mac", Section: "work"}},
 		ReadAt:       []SidebarRead{{Key: k, At: time.Unix(456, 0).UTC()}},

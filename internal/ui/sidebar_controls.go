@@ -26,7 +26,7 @@ var (
 	icUnreadDot  = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="4.5"/></svg>`))
 	sidebarIcons = func() map[*myui.SVG]*mygo.MenuIcon {
 		out := make(map[*myui.SVG]*mygo.MenuIcon)
-		for _, svg := range []*myui.SVG{icPencil, icSparkles, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icFile, icLaptop, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff, icDone, icCheckAll, icUnreadDot, icSplitRight, icSplitDown, icSearch, icSwapVert, icGoToLine, icFoldToggle, icFoldVertical, icUnfoldVertical, icCloseOthers, icChevRight, icGitWrap, icRefresh, icQuote} {
+		for _, svg := range []*myui.SVG{icPencil, icSparkles, icPin, icCopy, icMoon, settingsIcons[settingsSecActivity], icFolderPlus, icArchive, icTrash, icFolder, icFile, icLaptop, icServer, icPlus, icSettings, icGitBranch, icCpu, icEye, icArrowDown, icPointer, icPull, icProjPalette, icExternal, icClose, icMinus, icShieldCheck, icShieldOff, icDone, icCheckAll, icUnreadDot, icSplitRight, icSplitDown, icSearch, icSwapVert, icGoToLine, icFoldToggle, icFoldVertical, icUnfoldVertical, icCloseOthers, icChevRight, icGitWrap, icRefresh, icQuote} {
 			icon, err := mygo.NewMenuIconSVG(svg, true)
 			if err != nil {
 				panic(err)
@@ -122,17 +122,6 @@ func desktopPopoverActionRow(label string, icon *myui.SVG, onClick func()) {
 }
 
 func (a *App) sidebarControls() {
-	a.bindShortcut(shortcutPinSession, func() {
-		key := a.activeKey.Peek()
-		if key.SessionID == "" || a.activeSess.Peek().ParentSessionID != "" {
-			return
-		}
-		if slices.Contains(a.sidebarPrefs.Peek().Pinned, key) {
-			a.placeSession(key, "")
-		} else {
-			a.placeSession(key, "pinned")
-		}
-	})
 	anchor := myui.Row().Style(
 		s.Width(toolbarControl), s.Height(toolbarControl),
 		s.Align(s.Center), s.Justify(s.Center),
@@ -216,33 +205,11 @@ func (a *App) sidebarControls() {
 							myui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 								desktopPopoverSectionLabel(sideOrganize[lang])
 								desktopPopoverCheckRow(sideByProject[lang], !p.SkipProject, func() {
-									updatePref(func(next *client.SidebarPrefs) { next.SkipProject = !next.SkipProject })
+									updatePref(func(next *client.SidebarPrefs) { next.SkipProject = false })
 								})
-								desktopPopoverCheckRow(sideByDevice[lang], !p.HideDevice, func() {
-									updatePref(func(next *client.SidebarPrefs) { next.HideDevice = !next.HideDevice })
+								desktopPopoverCheckRow(sideNone[lang], p.SkipProject, func() {
+									updatePref(func(next *client.SidebarPrefs) { next.SkipProject = true })
 								})
-								desktopPopoverCheckRow(sideNone[lang], p.SkipProject && p.HideDevice, func() {
-									updatePref(func(next *client.SidebarPrefs) {
-										next.SkipProject = true
-										next.HideDevice = true
-									})
-								})
-								if !p.SkipProject && !p.HideDevice {
-									orderLabel := sideOrderDeviceFirst[lang]
-									if p.ProjectFirst {
-										orderLabel = sideOrderProjectFirst[lang]
-									}
-									orderBtn, _ := buttonBase(buttonSecondary, orderLabel, pickerDimension(30, 44), func() {
-										updatePref(func(next *client.SidebarPrefs) { next.ProjectFirst = !next.ProjectFirst })
-									})
-									orderBtn.Style(
-										s.Width(s.Fill), s.Margin(3, 0, 0, 0), s.Padding(0, 10),
-										s.Justify(s.SpaceBetween), s.Gap(8),
-									).Children(func() {
-										myui.Text(orderLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
-										glyph(icSwapVert, 14, colTextSecondary)
-									})
-								}
 							})
 						}
 
@@ -327,9 +294,6 @@ func mobileSidebarSessionCount(v sidebarView) int {
 	n := len(v.working) + len(v.sleeping) + len(v.archive)
 	for _, g := range v.groups {
 		n += len(g.sessions)
-		for _, child := range g.children {
-			n += len(child.sessions)
-		}
 	}
 	return n
 }
@@ -338,6 +302,7 @@ func (a *App) resetMobileSidebarFilters() {
 	next := a.sidebarPrefs.Peek()
 	next.ShowFilter = false
 	next.Filter = client.SidebarGroupKey{}
+	next.HostFilter = ""
 	if !next.Recent && !next.ShowArchived {
 		v := buildSidebar(a.hosts.Peek(), a.workspacesByH.Peek(), a.sessionsByH.Peek(), next, a.lang.Peek(), time.Now())
 		if mobileSidebarSessionCount(v) == 0 {
@@ -388,19 +353,10 @@ func mobileSidebarSortLabel(p client.SidebarPrefs, lang Lang) string {
 }
 
 func mobileSidebarOrganizeLabel(p client.SidebarPrefs, lang Lang) string {
-	switch {
-	case p.SkipProject && p.HideDevice:
+	if p.SkipProject {
 		return sideNone[lang]
-	case !p.SkipProject && !p.HideDevice:
-		if !p.ProjectFirst {
-			return sideByDevice[lang] + " · " + sideByProject[lang]
-		}
-		return sideByProject[lang] + " · " + sideByDevice[lang]
-	case !p.HideDevice:
-		return sideByDevice[lang]
-	default:
-		return sideByProject[lang]
 	}
+	return sideByProject[lang]
 }
 
 func (a *App) mobileViewOptionsSheet() {
@@ -552,39 +508,37 @@ func (a *App) mobileViewOptionsSheet() {
 								push(sideOrganize[lang], func() {
 									myui.Dynamic(func() {
 										cur := a.sidebarPrefs.Get()
-										for _, device := range []bool{!cur.ProjectFirst, cur.ProjectFirst} {
-											device := device
-											label, icon, active := sideByProject[lang], icFolder, !cur.SkipProject
-											if device {
-												label, icon, active = sideByDevice[lang], icLaptop, !cur.HideDevice
+										mobileSheetOptionRow(sideByProject[lang], icFolder, cur.Recent, func() {
+											if !cur.SkipProject {
+												glyph(icCheck, 16, s.Palette.Text)
 											}
-											mobileSheetOptionRow(label, icon, cur.Recent, func() {
-												if active {
-													glyph(icCheck, 16, s.Palette.Text)
-												}
-											}, func() {
-												next := a.sidebarPrefs.Peek()
-												if device {
-													next.HideDevice = !next.HideDevice
-												} else {
-													next.SkipProject = !next.SkipProject
-												}
-												a.saveSidebar(next)
-											})
-											myui.Divider()
-										}
+										}, func() {
+											next := a.sidebarPrefs.Peek()
+											next.SkipProject = false
+											a.saveSidebar(next)
+										})
+										myui.Divider()
 										mobileSheetOptionRow(sideNone[lang], icArrowDown, cur.Recent, func() {
-											if cur.SkipProject && cur.HideDevice {
+											if cur.SkipProject {
 												glyph(icCheck, 16, s.Palette.Text)
 											}
 										}, func() {
 											next := a.sidebarPrefs.Peek()
 											next.SkipProject = true
-											next.HideDevice = true
 											a.saveSidebar(next)
 										})
 									})
 								})
+							})
+							myui.Divider()
+
+							// Device label visibility
+							mobileSheetOptionRow(sideLocation[lang], nil, false, func() {
+								mobileSheetSwitchVisual(!p.HideLocation)
+							}, func() {
+								next := a.sidebarPrefs.Peek()
+								next.HideLocation = !next.HideLocation
+								a.saveSidebar(next)
 							})
 							myui.Divider()
 

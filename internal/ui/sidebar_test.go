@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -667,10 +668,10 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 	if !tt.HasText("评审") || a.sidebarPrefs.Peek().Sections[0].Sessions[0] != key {
 		t.Fatal("lost section membership")
 	}
-	click("设备")
+	click("项目")
 	tt.Advance(350 * time.Millisecond)
 	row, _ = tt.Find(title)
-	main, _ := tt.Find("设备")
+	main, _ := tt.Find("项目")
 	tt.Drag(row.Center(), main.Center())
 	tt.Advance(350 * time.Millisecond)
 	if len(a.sidebarPrefs.Peek().Sections[0].Sessions) != 0 || !tt.HasText(title) || !tt.HasText("将会话拖到此处") {
@@ -692,7 +693,7 @@ func TestSidebarSectionAndSnooze(t *testing.T) {
 	settleFrames(tt)
 	tt.Advance(300 * time.Millisecond)
 	row, _ = tt.Find(title)
-	main, _ = tt.Find("设备")
+	main, _ = tt.Find("项目")
 	tt.Drag(row.Center(), main.Center())
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
@@ -743,7 +744,7 @@ func TestSidebarGlobalFeedAndPins(t *testing.T) {
 	first := client.Session{HostID: "a", ID: "one", UpdatedAt: time.Unix(1, 0), CreatedAt: time.Unix(4, 0)}
 	second := client.Session{HostID: "b", ID: "one", UpdatedAt: time.Unix(3, 0), CreatedAt: time.Unix(2, 0)}
 	sessions := map[string][]client.Session{"a": {first}, "b": {second}}
-	p := client.SidebarPrefs{Recent: true, HideDevice: true}
+	p := client.SidebarPrefs{Recent: true}
 	check := func(want client.SessionKey) {
 		t.Helper()
 		v := buildSidebar(hosts, nil, sessions, p, LangZH, time.Now())
@@ -931,58 +932,32 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 		settleFrames(tt)
 	}
 	menu("分组")
-	// Default grouped order is device -> project.
-	if !tt.HasText("设备") || !tt.HasText("macOS") || !tt.HasText("edge-gateway") {
-		t.Fatalf("expected default device -> project grouping, got %v", tt.Texts())
+	// Default grouped mode is flat top-level projects without device tree wrapper.
+	if !tt.HasText("项目") || !tt.HasText("Shoal") || !tt.HasText("edge-gateway") {
+		t.Fatalf("expected default flat project grouping, got %v", tt.Texts())
 	}
-	macRect, ok1 := tt.Find("macOS")
-	shoalRect, ok2 := tt.Find("Shoal")
-	nasRect, ok3 := tt.Find("homelab-nas")
-	edgeRect, ok4 := tt.Find("edge-gateway")
-	if !ok1 || !ok2 || !ok3 || !ok4 {
-		t.Fatalf("missing device/project headers: mac=%v shoal=%v nas=%v edge=%v", ok1, ok2, ok3, ok4)
+	if tt.HasExactText("设备") {
+		t.Fatalf("unexpected legacy device heading in flat project grouping: %v", tt.Texts())
 	}
-	if macRect.Y >= shoalRect.Y || nasRect.Y >= edgeRect.Y {
-		t.Fatalf("expected device headers above project headers: mac=%v shoal=%v nas=%v edge=%v", macRect, shoalRect, nasRect, edgeRect)
-	}
-	click("设备")
+	click("项目")
 	tt.Advance(350 * time.Millisecond)
 	if tt.HasText("edge-gateway") {
 		t.Fatal("heading did not fold")
 	}
-	click("设备")
+	click("项目")
 	tt.Advance(350 * time.Millisecond)
-	menu("按项目")
-	if !tt.HasText("设备") || tt.HasText("edge-gateway") {
-		t.Fatal("device only")
-	}
-	menu("按设备")
+	menu("无")
 	if !tt.HasText("会话") {
-		t.Fatal("flat")
+		t.Fatal("flat sessions mode expected")
 	}
 	menu("按项目")
 	if !tt.HasText("项目") || !tt.HasText("edge-gateway") {
-		t.Fatal("project only")
-	}
-	menu("按设备")
-	if !tt.HasText("设备") || !tt.HasText("edge-gateway") {
-		t.Fatal("device first restored")
-	}
-	click("侧边栏显示选项")
-	click(sideOrderDeviceFirst[LangZH])
-	if !a.sidebarPrefs.Peek().ProjectFirst {
-		t.Fatal("hierarchy order toggle failed")
-	}
-	tt.Key(0, myui.KeyEscape)
-	tt.Advance(200 * time.Millisecond)
-	settleFrames(tt)
-	if !tt.HasText("项目") || !tt.HasText("edge-gateway") {
-		t.Fatal("project first")
+		t.Fatal("project grouping not restored")
 	}
 	menu("动态")
 	menu("分组")
 	if !tt.HasText("项目") {
-		t.Fatal("lost order")
+		t.Fatal("lost project grouping after switching back from activity")
 	}
 	click("侧边栏显示选项")
 	click("创建分区")
@@ -994,11 +969,11 @@ func TestSidebarOrganizeLevels(t *testing.T) {
 	}
 }
 
-func TestSidebarDeviceFirstGroupingStructure(t *testing.T) {
+func TestSidebarFlatProjectGroupingStructure(t *testing.T) {
 	now := time.Now()
 	hosts := []client.Host{
-		{ID: "mac", Name: "MacBook"},
-		{ID: "nas", Name: "HomeNAS"},
+		{ID: "mac", Name: "MacBook", Kind: client.HostLocal},
+		{ID: "nas", Name: "HomeNAS", Kind: client.HostRemote},
 	}
 	workspaces := map[string][]client.Workspace{
 		"mac": {
@@ -1022,28 +997,23 @@ func TestSidebarDeviceFirstGroupingStructure(t *testing.T) {
 	p.Recent = false
 	p.ShowEmpty = true
 	v := buildSidebar(hosts, workspaces, sessions, p, LangZH, now)
-	if len(v.groups) != 2 {
-		t.Fatalf("expected 2 device groups, got %d: %+v", len(v.groups), v.groups)
+	if !v.multiHost || v.hostKinds["mac"] != client.HostLocal || v.hostKinds["nas"] != client.HostRemote {
+		t.Fatalf("unexpected host metadata: multi=%v kinds=%+v", v.multiHost, v.hostKinds)
 	}
-	if v.groups[0].key != (client.SidebarGroupKey{Host: "mac", Section: "device"}) || len(v.groups[0].children) != 2 {
-		t.Fatalf("unexpected mac device group: %+v", v.groups[0])
+	if len(v.groups) != 3 {
+		t.Fatalf("expected 3 flat project groups, got %d: %+v", len(v.groups), v.groups)
 	}
-	if v.groups[0].children[0].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-a"}) ||
-		v.groups[0].children[1].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-empty"}) {
-		t.Fatalf("unexpected mac project children: %+v", v.groups[0].children)
-	}
-	if v.groups[1].key != (client.SidebarGroupKey{Host: "nas", Section: "device"}) || len(v.groups[1].children) != 1 ||
-		v.groups[1].children[0].key != (client.SidebarGroupKey{Host: "nas", Workspace: "ws-b"}) {
-		t.Fatalf("unexpected nas device group: %+v", v.groups[1])
+	if v.groups[0].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-a"}) ||
+		v.groups[1].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-empty"}) ||
+		v.groups[2].key != (client.SidebarGroupKey{Host: "nas", Workspace: "ws-b"}) {
+		t.Fatalf("unexpected flat project groups: %+v", v.groups)
 	}
 
-	// Explicit ProjectFirst still groups by project -> device.
-	p.ProjectFirst = true
-	p.ShowEmpty = false
-	vProj := buildSidebar(hosts, workspaces, sessions, p, LangZH, now)
-	if len(vProj.groups) != 2 || vProj.groups[0].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-a"}) ||
-		len(vProj.groups[0].children) != 1 || vProj.groups[0].children[0].key != (client.SidebarGroupKey{Host: "mac", Workspace: "ws-a", Section: "device"}) {
-		t.Fatalf("unexpected project-first groups: %+v", vProj.groups)
+	// SkipProject produces a single flat group.
+	p.SkipProject = true
+	vFlat := buildSidebar(hosts, workspaces, sessions, p, LangZH, now)
+	if len(vFlat.groups) != 1 || vFlat.groups[0].key != (client.SidebarGroupKey{}) || len(vFlat.groups[0].sessions) != 2 {
+		t.Fatalf("unexpected flat sessions group: %+v", vFlat.groups)
 	}
 }
 
@@ -1566,19 +1536,16 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 		t.Fatalf("expected snoozed target %q visible after reveal", target.Title)
 	}
 
-	// 4. Grouped mode (default device -> project): folded heading + folded device + folded project + mismatched project filter -> clears filter and unfolds all ancestors.
+	// 4. Grouped mode (flat projects): folded heading + folded project + mismatched project filter -> clears filter and unfolds all ancestors.
 	selectSessionAndWait(t, tt, a, activeBefore, false)
 	a.snooze(target.Key(), time.Time{})
 	p = a.sidebarPrefs.Peek()
 	p.Recent = false
-	p.HideDevice = false
-	p.ProjectFirst = false
 	p.SkipProject = false
 	p.ShowFilter = true
 	p.Filter = client.SidebarGroupKey{Host: "local-mac", Workspace: "ws-shoal"}
 	p.Folded = []client.SidebarGroupKey{
-		{Section: "heading:devices"},
-		{Host: target.HostID, Section: "device"},
+		{Section: "heading:projects"},
 		{Host: target.HostID, Workspace: target.WorkspaceID},
 	}
 	a.saveSidebar(p)
@@ -1603,36 +1570,6 @@ func TestSidebarRevealOnMentionAndNavigation(t *testing.T) {
 	if !tt.HasText(target.Title) {
 		t.Fatalf("expected grouped target %q visible after reveal", target.Title)
 	}
-
-	// 4b. Grouped mode (ProjectFirst): folded heading + folded project + folded device -> unfolds all ancestors.
-	selectSessionAndWait(t, tt, a, activeBefore, false)
-	p = a.sidebarPrefs.Peek()
-	p.ProjectFirst = true
-	p.ShowFilter = false
-	p.Folded = []client.SidebarGroupKey{
-		{Section: "heading:projects"},
-		{Host: target.HostID, Workspace: target.WorkspaceID},
-		{Host: target.HostID, Workspace: target.WorkspaceID, Section: "device"},
-	}
-	a.saveSidebar(p)
-	tt.Advance(350 * time.Millisecond)
-	settleFrames(tt)
-	if tt.HasText(target.Title) {
-		t.Fatalf("expected project-first folded target %q to be hidden", target.Title)
-	}
-	a.openAndRevealSession(target.Key(), false)
-	waitForUI(t, tt, 2*time.Second, "reveal project-first grouped target", func() bool {
-		return a.activeKey.Peek() == target.Key()
-	})
-	tt.Advance(350 * time.Millisecond)
-	settleFrames(tt)
-	if len(a.sidebarPrefs.Peek().Folded) != 0 || !tt.HasText(target.Title) {
-		t.Fatalf("expected project-first folded target %q unfolded and visible, Folded=%+v", target.Title, a.sidebarPrefs.Peek().Folded)
-	}
-	p = a.sidebarPrefs.Peek()
-	p.ProjectFirst = false
-	a.saveSidebar(p)
-	settleFrames(tt)
 
 	// 5. Folded custom section and folded pinned group -> unfolds them.
 	selectSessionAndWait(t, tt, a, activeBefore, false)
@@ -2581,43 +2518,61 @@ func TestSessionElapsedYearBoundary(t *testing.T) {
 	}
 }
 
-// Hiding the project must take its tile and the gap with it, on the title line under
-// Compact and on the second line otherwise.
+// Hiding the project removes the leading tile and gap under Compact (when provider
+// is also hidden, otherwise falls back to the 14pt agent mark), and omits the project
+// row segment in non-compact card mode while keeping the title's left edge fixed.
 func TestSidebarHideProjectRemovesTileAndGap(t *testing.T) {
 	app := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH})
 	tt := newUITester(t, app.View, 900, 520)
 	defer tt.Close()
 	settleFrames(tt)
 	const title = "WSS 证书轮换与断线补齐"
-	move := func(expanded bool, label string) float32 {
-		t.Helper()
-		settle := func() {
-			settleFrames(tt)
-			tt.Advance(400 * time.Millisecond)
-			settleFrames(tt)
-		}
-		prefs := app.sidebarPrefs.Peek()
-		prefs.Expanded, prefs.HideProject = expanded, false
-		app.setSidebarPrefs(prefs)
-		settle()
-		shown, ok := tt.Find(label)
-		if !ok {
-			t.Fatalf("expanded=%v: %q not shown", expanded, label)
-		}
-		prefs.HideProject = true
-		app.setSidebarPrefs(prefs)
-		settle()
-		hidden, ok := tt.Find(label)
-		if !ok {
-			t.Fatalf("expanded=%v: %q not shown with the project hidden", expanded, label)
-		}
-		return shown.X - hidden.X
+	settle := func() {
+		settleFrames(tt)
+		tt.Advance(400 * time.Millisecond)
+		settleFrames(tt)
 	}
-	if d := move(false, title); d < 20 || d > 24 {
+	// Compact: hiding both project and provider removes the leading 16pt tile + 6pt gap.
+	prefs := app.sidebarPrefs.Peek()
+	prefs.Expanded, prefs.HideProject, prefs.HideProvider = false, false, true
+	app.setSidebarPrefs(prefs)
+	settle()
+	shown, ok := tt.Find(title)
+	if !ok {
+		t.Fatalf("compact: %q not shown", title)
+	}
+	prefs.HideProject = true
+	app.setSidebarPrefs(prefs)
+	settle()
+	hidden, ok := tt.Find(title)
+	if !ok {
+		t.Fatalf("compact: %q not shown with project hidden", title)
+	}
+	if d := shown.X - hidden.X; d < 20 || d > 24 {
 		t.Fatalf("Compact: hiding the project moved the title %.1fpt, want the 16pt tile and its 6pt gap", d)
 	}
-	if d := move(true, title); d != 0 {
-		t.Fatalf("two lines: hiding the project moved the title %.1fpt, want it untouched", d)
+
+	// Non-compact card: project badge sits on Row 2 below the title; hiding project
+	// removes it while keeping the title's left edge unchanged.
+	prefs.Expanded, prefs.HideProject, prefs.HideProvider = true, false, false
+	app.setSidebarPrefs(prefs)
+	settle()
+	cardShown, ok := tt.Find(title)
+	if !ok || !tt.HasExactText("edge-gateway") {
+		t.Fatalf("non-compact: expected title and project row, ok=%v texts=%v", ok, tt.Texts())
+	}
+	prefs.HideProject = true
+	app.setSidebarPrefs(prefs)
+	settle()
+	cardHidden, ok := tt.Find(title)
+	if !ok {
+		t.Fatalf("non-compact: %q not shown with project hidden", title)
+	}
+	if tt.HasExactText("edge-gateway") {
+		t.Fatalf("non-compact: project label should be hidden when HideProject=true")
+	}
+	if absFloat32(cardShown.X-cardHidden.X) > 0.5 {
+		t.Fatalf("non-compact: hiding project shifted title X from %.1f to %.1f, want unchanged", cardShown.X, cardHidden.X)
 	}
 }
 
@@ -2630,7 +2585,7 @@ func TestSidebarSessionCard(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 	prefs := app.sidebarPrefs.Peek()
-	prefs.Recent, prefs.HideDevice = false, true
+	prefs.Recent = false
 	app.setSidebarPrefs(prefs)
 	settleFrames(tt)
 	tt.Advance(700 * time.Millisecond)
@@ -2688,13 +2643,17 @@ func TestSidebarBranchOption(t *testing.T) {
 	defer tt.Close()
 	settleFrames(tt)
 	prefs := app.sidebarPrefs.Peek()
-	prefs.Recent, prefs.HideDevice, prefs.Expanded = false, true, true
+	prefs.Recent, prefs.Expanded = false, true
 	app.setSidebarPrefs(prefs)
 	settleFrames(tt)
 	tt.Advance(700 * time.Millisecond)
 	settleFrames(tt)
-	if !tt.HasText("infra-tools · macOS · feat/ui") {
+	// Inside a project group, the second line is deduplicated to show only the branch (no repeated project/host).
+	if !tt.HasText("feat/ui") {
 		t.Fatal("the second line does not show the branch of the session's checkout")
+	}
+	if tt.HasText("infra-tools · macOS · feat/ui") {
+		t.Fatal("project-grouped second line should not repeat project and host names")
 	}
 	toggle := func() {
 		t.Helper()
@@ -2711,7 +2670,7 @@ func TestSidebarBranchOption(t *testing.T) {
 		settleFrames(tt)
 	}
 	toggle()
-	if tt.HasText("feat/ui") || !tt.HasText("infra-tools · macOS") {
+	if tt.HasText("feat/ui") {
 		t.Fatal("the branch option off left the branch on the row")
 	}
 	row, ok := tt.Find("1000 条长会话虚拟化样本")
@@ -2727,7 +2686,7 @@ func TestSidebarBranchOption(t *testing.T) {
 	tt.MoveTo(myui.Point{X: width - 10, Y: 10})
 	tt.Advance(400 * time.Millisecond)
 	toggle()
-	if !tt.HasText("infra-tools · macOS · feat/ui") {
+	if !tt.HasText("feat/ui") {
 		t.Fatal("the branch option on did not bring the branch back")
 	}
 }
@@ -3208,8 +3167,8 @@ func TestSidebarDraftBadgeNarrowAndMobileLayout(t *testing.T) {
 		if !ok || !rectInside(titleRect, row) {
 			t.Fatalf("mobile session title %q %+v not inside row %+v", title, titleRect, row)
 		}
-		if titleRect.Y < badge.Y+badge.H-1 {
-			t.Fatalf("expected mobile title on its own line below meta badge: title=%+v badge=%+v", titleRect, badge)
+		if absFloat32(badge.Center().Y-titleRect.Center().Y) > 3 || badge.X < titleRect.X+titleRect.W-1 {
+			t.Fatalf("expected mobile draft badge aligned trailing on Row 1 beside title: title=%+v badge=%+v", titleRect, badge)
 		}
 		if badge.X+badge.W > 390 {
 			t.Fatalf("mobile draft badge overflows viewport: %+v", badge)
@@ -3542,8 +3501,8 @@ func TestSidebarUnreadLifecycleAndMenus(t *testing.T) {
 	if diff := absFloat32(codexDot.Center().Y - codexRect.Center().Y); diff > 1.5 {
 		t.Fatalf("unread dot %+v is not vertically centered in row %+v (dy=%.2f)", codexDot, codexRect, diff)
 	}
-	// Trailing unread slot (width 16, right pad 8) aligns with the 16px trailing status icon slot.
-	wantCenterX := codexRect.X + codexRect.W - 8 - 8
+	// Trailing unread dot sits at the far right edge of the row (inside sidebarRowFlatPadX).
+	wantCenterX := codexRect.X + codexRect.W - sidebarRowFlatPadX - 8
 	if diff := absFloat32(codexDot.Center().X - wantCenterX); diff > 1.5 {
 		t.Fatalf("unread dot center X=%.2f, want %.2f (row=%+v, dot=%+v)", codexDot.Center().X, wantCenterX, codexRect, codexDot)
 	}
@@ -3961,8 +3920,8 @@ func TestSidebarUnreadNarrowAndMobileLayout(t *testing.T) {
 		if !ok || !rectInside(titleRect, row) {
 			t.Fatalf("mobile title %q %+v not inside row %+v", title, titleRect, row)
 		}
-		if titleRect.Y < dot.Y+dot.H-1 {
-			t.Fatalf("expected mobile title below meta line unread dot: title=%+v dot=%+v", titleRect, dot)
+		if absFloat32(dot.Center().Y-titleRect.Center().Y) > 3 || dot.X < titleRect.X+titleRect.W-1 {
+			t.Fatalf("expected mobile unread dot aligned trailing on Row 1 beside title: title=%+v dot=%+v", titleRect, dot)
 		}
 
 		// Opening the session marks it read; returning to mobile home removes the dot.
@@ -4056,29 +4015,25 @@ func TestSidebarGroupSummary(t *testing.T) {
 		}
 	}
 
-	// One waiting, one running, one unread: the exact line, once. The device header
-	// nested under the project repeats its sessions and adds no second line.
+	// One waiting, one running, one unread: compact semantic count badges (no middle-dot sentence) inside Shoal header.
 	set(approval, running, fresh)
 	a.markSessionUnread(fresh.Key())
 	settleFrames(tt)
-	const summary = "1 个等待确认 · 1 个运行中 · 1 个未读"
-	if got := countTextOccurrences(tt.Texts(), summary); got != 1 {
-		t.Fatalf("summary %q shown %d times, want once: %v", summary, got, tt.Texts())
-	}
 	shoalRow, ok := tt.Find("Shoal")
 	if !ok {
 		t.Fatal("missing Shoal header")
 	}
-	summaryRect, ok := tt.Find(summary)
-	if !ok || !rectInside(summaryRect, shoalRow) {
-		t.Fatalf("summary %+v not inside the Shoal header %+v", summaryRect, shoalRow)
+	for _, want := range []string{"1 个等待确认", "1 个运行中", "1 个未读"} {
+		badgeRect, ok := tt.Find(want)
+		if !ok || !rectInside(badgeRect, shoalRow) {
+			t.Fatalf("badge %q (%+v) not inside the Shoal header %+v: texts=%v", want, badgeRect, shoalRow, tt.Texts())
+		}
 	}
 
-	// A draft counts after the unread.
+	// A draft badge appears beside the unread badge.
 	set(approval, running, fresh, draft)
-	const full = "1 个等待确认 · 1 个运行中 · 1 个未读 · 1 个草稿"
-	if !tt.HasExactText(full) {
-		t.Fatalf("missing %q: %v", full, tt.Texts())
+	if !tt.HasExactText("1 个草稿") {
+		t.Fatalf("missing draft badge: %v", tt.Texts())
 	}
 
 	// Child sessions count where their parent sits, once, and get no row of their own.
@@ -4088,9 +4043,11 @@ func TestSidebarGroupSummary(t *testing.T) {
 		inInfra(client.Session{ID: "sum-parent-apr", Title: "子审批", State: client.SessionIdle}),
 		inInfra(client.Session{ID: "sum-child-apr", Title: "等待授权的子代理", State: client.SessionWaitingApproval, ParentSessionID: "sum-parent-apr"}),
 	)
-	const infra = "1 个等待确认 · 1 个运行中"
-	if got := countTextOccurrences(tt.Texts(), infra); got != 1 {
-		t.Fatalf("infra-tools summary %q shown %d times, want once: %v", infra, got, tt.Texts())
+	if got := countTextOccurrences(tt.Texts(), "1 个等待确认"); got != 2 {
+		t.Fatalf("waiting badge shown %d times, want 2 (Shoal + infra-tools): %v", got, tt.Texts())
+	}
+	if got := countTextOccurrences(tt.Texts(), "1 个运行中"); got != 2 {
+		t.Fatalf("running badge shown %d times, want 2 (Shoal + infra-tools): %v", got, tt.Texts())
 	}
 	for _, child := range []string{"运行中的子代理", "等待授权的子代理"} {
 		if tt.HasText(child) {
@@ -4098,14 +4055,14 @@ func TestSidebarGroupSummary(t *testing.T) {
 		}
 	}
 
-	// A folded group keeps its summary.
+	// A folded group keeps its summary badges.
 	if err := tt.Click("infra-tools"); err != nil {
 		t.Fatalf("fold infra-tools: %v", err)
 	}
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
-	if !tt.HasExactText(infra) {
-		t.Fatalf("folded group lost its summary: %v", tt.Texts())
+	if got := countTextOccurrences(tt.Texts(), "1 个等待确认"); got != 2 {
+		t.Fatalf("folded group lost its waiting summary badge: %v", tt.Texts())
 	}
 	if err := tt.Click("infra-tools"); err != nil {
 		t.Fatalf("unfold infra-tools: %v", err)
@@ -4113,42 +4070,27 @@ func TestSidebarGroupSummary(t *testing.T) {
 	tt.Advance(350 * time.Millisecond)
 	settleFrames(tt)
 
-	// Folding the parent device aggregates its projects' summaries on the device header.
-	if err := tt.Click("macOS"); err != nil {
-		t.Fatalf("fold macOS device: %v", err)
-	}
-	tt.Advance(350 * time.Millisecond)
-	settleFrames(tt)
-	const deviceSummary = "2 个等待确认 · 2 个运行中 · 1 个未读 · 1 个草稿"
-	if !tt.HasExactText(deviceSummary) {
-		t.Fatalf("folded device header missing aggregate summary %q: %v", deviceSummary, tt.Texts())
-	}
-	if err := tt.Click("macOS"); err != nil {
-		t.Fatalf("unfold macOS device: %v", err)
-	}
-	tt.Advance(350 * time.Millisecond)
-	settleFrames(tt)
-
-	// Hovering a project header gives the summary's room to its "+".
+	// Hovering a project header gives the summary badges' room to its "+".
+	shoalRow, _ = tt.Find("Shoal")
 	if err := tt.Hover("Shoal"); err != nil {
 		t.Fatalf("hover Shoal header: %v", err)
 	}
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
-	if r, ok := tt.Find(full); !ok || r.W > 0.5 {
-		t.Fatalf("summary %+v did not give way on hover", r)
+	if r, ok := tt.Find("1 个草稿"); !ok || (r.W > 0.5 && rectInside(r, shoalRow)) {
+		t.Fatalf("summary badge %+v did not give way on hover (header=%+v)", r, shoalRow)
 	}
 	tt.MoveTo(myui.Point{X: 800, Y: 400})
 	tt.Advance(300 * time.Millisecond)
 	settleFrames(tt)
-	if r, ok := tt.Find(full); !ok || r.W < 100 {
-		t.Fatalf("summary %+v did not return after hover", r)
+	if r, ok := tt.Find("1 个草稿"); !ok || r.W < 14 || !rectInside(r, shoalRow) {
+		t.Fatalf("summary badge %+v did not return inside header %+v after hover", r, shoalRow)
 	}
 
-	// A narrow sidebar has no room for the line: only the waiting and unread dots remain.
+	// A narrow sidebar shows only the waiting and unread dots (omitting draft/running counts).
 	a.sidebarWidth.Set(210)
 	settleFrames(tt)
-	for _, text := range []string{full, infra, "1 个草稿", "1 个运行中"} {
+	for _, text := range []string{"1 个草稿", "1 个运行中"} {
 		if tt.HasText(text) {
 			t.Fatalf("narrow sidebar still shows %q: %v", text, tt.Texts())
 		}
@@ -4168,12 +4110,14 @@ func TestSidebarGroupSummary(t *testing.T) {
 	a.sidebarWidth.Set(sidebarDefaultWidth)
 	a.lang.Set(LangEN)
 	settleFrames(tt)
-	if !tt.HasExactText("1 awaiting approval · 1 running · 1 unread · 1 draft") {
-		t.Fatalf("missing English summary: %v", tt.Texts())
+	for _, want := range []string{"1 awaiting approval", "1 running", "1 unread", "1 draft"} {
+		if !tt.HasExactText(want) {
+			t.Fatalf("missing English summary badge %q: %v", want, tt.Texts())
+		}
 	}
 	set(approval, running, fresh, draft, inShoal(client.Session{ID: "sum-draft-2", Title: "草稿二", State: client.SessionIdle, Draft: "另半句"}))
-	if !tt.HasExactText("1 awaiting approval · 1 running · 1 unread · 2 drafts") {
-		t.Fatalf("missing plural drafts summary: %v", tt.Texts())
+	if !tt.HasExactText("2 drafts") {
+		t.Fatalf("missing plural drafts summary badge: %v", tt.Texts())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -4761,7 +4705,6 @@ func TestSidebarNoHoverTouchActions(t *testing.T) {
 	}
 	a := NewApp(c, Options{Lang: LangEN})
 	a.sidebarPrefs.Set(client.SidebarPrefs{
-		HideDevice:   true,
 		ShowArchived: true,
 		OpenShelves:  []string{"sleep", "archived"},
 		Unread:       []client.SessionKey{unread.Key()},
@@ -4975,7 +4918,7 @@ func TestSidebarHoverPreservedWhenNoHoverFalse(t *testing.T) {
 	base := client.NewMockClient(client.MockOptions{})
 	c := &benchSidebarClient{Client: base, hostID: hostID, sessions: []client.Session{sess}}
 	a := NewApp(c, Options{Lang: LangEN})
-	a.sidebarPrefs.Set(client.SidebarPrefs{HideDevice: true})
+	a.sidebarPrefs.Set(client.SidebarPrefs{})
 
 	tt := newUITester(t, a.View, 1280, 800)
 	defer tt.Close()
@@ -5079,8 +5022,7 @@ func TestSidebarNoHoverDropGap(t *testing.T) {
 	c := &benchSidebarClient{Client: base, hostID: hostID, sessions: []client.Session{pinnedSess, dragSess}}
 	a := NewApp(c, Options{Lang: LangEN})
 	a.sidebarPrefs.Set(client.SidebarPrefs{
-		HideDevice: true,
-		Pinned:     []client.SessionKey{pinnedSess.Key()},
+		Pinned: []client.SessionKey{pinnedSess.Key()},
 	})
 
 	tt := newUITester(t, a.View, 820, 800)
@@ -5185,13 +5127,14 @@ func TestDesktopViewOptionsPopoverActivityAndContinuousToggles(t *testing.T) {
 		t.Fatalf("expected compact Activity popover height < 460 DIP, got %.1f", span)
 	}
 
-	// Continuously click 4 display switches; popover must remain open and update prefs immediately.
+	// Continuously click display switches; popover must remain open and update prefs immediately.
 	toggles := []struct {
 		label string
 		check func(client.SidebarPrefs) bool
 	}{
 		{sideBranch[LangZH], func(p client.SidebarPrefs) bool { return p.HideBranch }},
 		{sideProvider[LangZH], func(p client.SidebarPrefs) bool { return p.HideProvider }},
+		{sideProjectIcon[LangZH], func(p client.SidebarPrefs) bool { return p.HideProject }},
 		{sideLocation[LangZH], func(p client.SidebarPrefs) bool { return p.HideLocation }},
 		{sideCompact[LangZH], func(p client.SidebarPrefs) bool { return p.Expanded }},
 	}
@@ -5266,11 +5209,11 @@ func TestDesktopViewOptionsPopoverGroupedModeAndKeyboardHierarchy(t *testing.T) 
 		t.Fatal("expected Recent=false after switching to Grouped mode")
 	}
 
-	// Grouped-only sections and switches are now visible.
+	// Grouped-only sections and switches are now visible (flat project grouping, no legacy device-tree switches).
 	for _, want := range []string{
 		sideSort[LangEN], sideLastUpdated[LangEN], sideCreated[LangEN], sideTitle[LangEN],
-		sideOrganize[LangEN], sideByProject[LangEN], sideByDevice[LangEN], sideNone[LangEN],
-		sideOrderDeviceFirst[LangEN], sideArchived[LangEN], sideEmptyProjects[LangEN],
+		sideOrganize[LangEN], sideByProject[LangEN], sideNone[LangEN],
+		sideArchived[LangEN], sideEmptyProjects[LangEN],
 		sideKeepActiveChatsVisible[LangEN], sideCreateSection[LangEN],
 	} {
 		if !tt.HasText(want) {
@@ -5304,53 +5247,32 @@ func TestDesktopViewOptionsPopoverGroupedModeAndKeyboardHierarchy(t *testing.T) 
 		t.Fatalf("unexpected state after Last updated sort: open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
 	}
 
-	// Keyboard focus + Enter/Space toggles ProjectFirst when both Project and Device are enabled.
-	if err := tt.Focus(sideOrderDeviceFirst[LangEN]); err != nil {
-		t.Fatalf("focus hierarchy order button: %v", err)
+	// Keyboard focus + Enter selects None (flat) while keeping popover open; Space on By project restores project grouping.
+	if err := tt.Focus(sideNone[LangEN]); err != nil {
+		t.Fatalf("focus None organize option: %v", err)
 	}
 	tt.Key(0, myui.KeyEnter)
 	settleFrames(tt)
-	if !a.desktopViewOptions.Peek() {
-		t.Fatal("expected popover to stay open after toggling hierarchy order with Enter")
-	}
-	if !a.sidebarPrefs.Peek().ProjectFirst {
-		t.Fatal("expected ProjectFirst=true after pressing Enter on hierarchy order button")
-	}
-	if !tt.HasText(sideOrderProjectFirst[LangEN]) {
-		t.Fatalf("expected label %q after Enter toggle", sideOrderProjectFirst[LangEN])
+	if !a.desktopViewOptions.Peek() || !a.sidebarPrefs.Peek().SkipProject {
+		t.Fatalf("expected SkipProject=true after Enter on None, open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
 	}
 
-	if err := tt.Focus(sideOrderProjectFirst[LangEN]); err != nil {
-		t.Fatalf("focus updated hierarchy order button: %v", err)
+	if err := tt.Focus(sideByProject[LangEN]); err != nil {
+		t.Fatalf("focus By project organize option: %v", err)
 	}
 	tt.Key(0, myui.KeySpace)
 	settleFrames(tt)
-	if !a.desktopViewOptions.Peek() {
-		t.Fatal("expected popover to stay open after toggling hierarchy order with Space")
-	}
-	if a.sidebarPrefs.Peek().ProjectFirst {
-		t.Fatal("expected ProjectFirst=false after pressing Space on hierarchy order button")
+	if !a.desktopViewOptions.Peek() || a.sidebarPrefs.Peek().SkipProject {
+		t.Fatalf("expected SkipProject=false after Space on By project, open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
 	}
 
-	// Disabling By device hides the hierarchy order toggle.
-	if err := tt.Click(sideByDevice[LangEN]); err != nil {
-		t.Fatalf("toggle By device off: %v", err)
-	}
-	settleFrames(tt)
-	if !a.sidebarPrefs.Peek().HideDevice {
-		t.Fatal("expected HideDevice=true")
-	}
-	if tt.HasText(sideOrderDeviceFirst[LangEN]) || tt.HasText(sideOrderProjectFirst[LangEN]) {
-		t.Fatal("expected hierarchy order button to hide when only one grouping level is active")
-	}
-
-	// Clicking None disables both grouping levels while keeping popover open.
+	// Clicking None disables project grouping while keeping popover open.
 	if err := tt.Click(sideNone[LangEN]); err != nil {
 		t.Fatalf("click None organize option: %v", err)
 	}
 	settleFrames(tt)
-	if !a.desktopViewOptions.Peek() || !a.sidebarPrefs.Peek().SkipProject || !a.sidebarPrefs.Peek().HideDevice {
-		t.Fatalf("expected SkipProject=true and HideDevice=true after None, open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
+	if !a.desktopViewOptions.Peek() || !a.sidebarPrefs.Peek().SkipProject {
+		t.Fatalf("expected SkipProject=true after None, open=%v prefs=%+v", a.desktopViewOptions.Peek(), a.sidebarPrefs.Peek())
 	}
 
 	// Switching back to Activity mode updates Recent=true and keeps popover open.
@@ -5517,22 +5439,60 @@ func TestDesktopViewOptionsVisualScreenshots(t *testing.T) {
 	settleFrames(ttLight)
 	saveShot("desktop_view_options_activity_light_zh.png", ttLight)
 
-	// 2. Light theme, Grouped mode (ZH) with both Project & Device enabled
+	// 2. Light theme, Grouped mode (ZH)
 	if err := ttLight.Click(sideGrouped[LangZH]); err != nil {
 		t.Fatal(err)
 	}
+	ttLight.Advance(320 * time.Millisecond)
 	settleFrames(ttLight)
 	saveShot("desktop_view_options_grouped_light_zh.png", ttLight)
 
-	// 3. Dark theme, Grouped mode (EN)
+	// 2b. Light theme, Grouped compact (popover closed so full sidebar is visible)
+	ttLight.Key(0, myui.KeyEscape)
+	ttLight.Advance(400 * time.Millisecond)
+	settleFrames(ttLight)
+	saveShot("desktop_sidebar_grouped_compact_light_zh.png", ttLight)
+
+	// 2c. Light theme, Hover detail card on compact grouped row
+	if r, ok := ttLight.Find("WSS 证书轮换与断线补齐"); ok {
+		ttLight.MoveTo(r.Center())
+		ttLight.Advance(1200 * time.Millisecond)
+		settleFrames(ttLight)
+		saveShot("desktop_sidebar_hover_card_light_zh.png", ttLight)
+		ttLight.MoveTo(myui.Point{X: 900, Y: 400})
+		ttLight.Advance(400 * time.Millisecond)
+		settleFrames(ttLight)
+	}
+
+	// 2d. Light theme, Grouped non-compact (popover closed)
+	pLight := aLight.sidebarPrefs.Peek()
+	pLight.Recent = false
+	pLight.Expanded = true
+	aLight.setSidebarPrefs(pLight)
+	ttLight.Advance(400 * time.Millisecond)
+	settleFrames(ttLight)
+	saveShot("desktop_sidebar_grouped_expanded_light_zh.png", ttLight)
+
+	// 2e. Light theme, Activity non-compact (popover closed)
+	pLight.Recent = true
+	pLight.Expanded = true
+	aLight.setSidebarPrefs(pLight)
+	ttLight.Advance(400 * time.Millisecond)
+	settleFrames(ttLight)
+	saveShot("desktop_sidebar_activity_expanded_light_zh.png", ttLight)
+
+	// 3. Dark theme, Grouped non-compact (EN, popover closed)
 	aDark := NewApp(mc, Options{Lang: LangEN, Theme: ThemeDark})
 	p := aDark.sidebarPrefs.Peek()
 	p.Recent = false
-	p.ProjectFirst = true
+	p.Expanded = true
 	aDark.sidebarPrefs.Set(p)
 	ttDark := newUITester(t, aDark.View, 1280, 820)
 	defer ttDark.Close()
+	ttDark.Advance(400 * time.Millisecond)
 	settleFrames(ttDark)
+	saveShot("desktop_sidebar_grouped_expanded_dark_en.png", ttDark)
+
 	if err := ttDark.Click(sideSidebarViewOptions[LangEN]); err != nil {
 		t.Fatal(err)
 	}
@@ -5957,28 +5917,11 @@ func TestPinnedBusyRowDuringFold(t *testing.T) {
 			t.Fatalf("fold %v: %v %v %v", fold, before, middle, after)
 		}
 	}
-	// With a trailing idle row, only the expanded tree continues below the busy row.
+	// Folding pinned keeps busy row visible while hiding idle rows (no tree connectors).
 	p.Pinned = []client.SessionKey{p.Pinned[1], p.Pinned[0]}
 	a.setSidebarPrefs(p)
 	tt.Advance(time.Second)
 	settleFrames(tt)
-	continues := func() bool {
-		r, ok := tt.Find("原生界面主题与自适应布局 · claude · 待审批")
-		if !ok {
-			t.Fatal("missing busy row")
-		}
-		img := tt.Image()
-		x, y := int(r.X), int(r.Y+r.H*0.75)
-		for dx := 10; dx < 20; dx++ {
-			if img.RGBAAt(x+dx, y) != img.RGBAAt(x+8, y) {
-				return true
-			}
-		}
-		return false
-	}
-	if !continues() {
-		t.Fatal("missing connector to idle row")
-	}
 	tt.SetReduceMotion(true)
 	a.toggleFold(client.SidebarGroupKey{Section: "pinned"}, true)
 	settleFrames(tt)
@@ -5986,11 +5929,893 @@ func TestPinnedBusyRowDuringFold(t *testing.T) {
 	if tt.HasText("WSS 证书轮换与断线补齐") {
 		t.Fatal("idle row still shown")
 	}
-	if continues() {
-		t.Fatal("connector extends below last visible pin")
+	if !tt.HasText("原生界面主题与自适应布局") {
+		t.Fatal("busy pinned row hidden during fold")
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked reads: %v", u)
 	}
 	assertNoFloatingOwnedWrites(t, tt)
+}
+
+func TestSidebarRowSubtitleDeduplicationMatrix(t *testing.T) {
+	ws := client.Workspace{ID: "ws-shoal", HostID: "h1", Name: "Shoal"}
+	sessBranch := client.Session{ID: "s1", HostID: "h1", WorkspaceID: ws.ID, Branch: "feat/sidebar-grid"}
+	sessNoBranch := client.Session{ID: "s2", HostID: "h1", WorkspaceID: ws.ID}
+	sessWT := client.Session{
+		ID:            "s3",
+		HostID:        "h1",
+		WorkspaceID:   ws.ID,
+		Branch:        "feat/wt",
+		WorktreeSetup: &protocol.WorktreeSetup{Status: protocol.WorktreeSetupRunning},
+	}
+
+	cases := []struct {
+		name string
+		in   sidebarSubtitleInput
+		want sidebarRowMeta
+	}{
+		{
+			name: "in_project_group_keeps_branch_only",
+			in:   sidebarSubtitleInput{inProjectGroup: true, session: sessBranch, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{branch: "feat/sidebar-grid"},
+		},
+		{
+			name: "in_project_group_no_branch_returns_empty",
+			in:   sidebarSubtitleInput{inProjectGroup: true, session: sessNoBranch, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{},
+		},
+		{
+			name: "in_project_group_hide_branch_returns_empty",
+			in:   sidebarSubtitleInput{inProjectGroup: true, prefs: client.SidebarPrefs{HideBranch: true}, session: sessBranch, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{},
+		},
+		{
+			name: "in_project_group_worktree_running_even_when_branch_hidden",
+			in:   sidebarSubtitleInput{inProjectGroup: true, prefs: client.SidebarPrefs{HideBranch: true}, session: sessWT, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{worktreeSetup: wtSetupSidebarSubtitle[LangZH]},
+		},
+		{
+			name: "activity_keeps_project_and_branch",
+			in:   sidebarSubtitleInput{inProjectGroup: false, session: sessBranch, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{project: "Shoal", branch: "feat/sidebar-grid"},
+		},
+		{
+			name: "activity_respects_hide_project",
+			in:   sidebarSubtitleInput{inProjectGroup: false, prefs: client.SidebarPrefs{HideProject: true}, session: sessBranch, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{branch: "feat/sidebar-grid"},
+		},
+		{
+			name: "activity_respects_hide_branch",
+			in:   sidebarSubtitleInput{inProjectGroup: false, prefs: client.SidebarPrefs{HideBranch: true}, session: sessBranch, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{project: "Shoal"},
+		},
+		{
+			name: "activity_worktree_running_keeps_project_and_status",
+			in:   sidebarSubtitleInput{inProjectGroup: false, session: sessWT, ws: ws, lang: LangEN},
+			want: sidebarRowMeta{project: "Shoal", worktreeSetup: wtSetupSidebarSubtitle[LangEN]},
+		},
+		{
+			name: "archived_all_hidden_returns_empty",
+			in:   sidebarSubtitleInput{section: "archived", inProjectGroup: false, prefs: client.SidebarPrefs{HideProject: true, HideBranch: true}, session: sessBranch, ws: ws, lang: LangZH},
+			want: sidebarRowMeta{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := computeSidebarRowMeta(tc.in)
+			if got != tc.want {
+				t.Fatalf("computeSidebarRowMeta() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSidebarTopActionRowsAndTitleBarViewOptions(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	settleFrames(tt)
+
+	// Sidebar top area stacks New chat, Search, and Pull requests as full-width action rows.
+	newChatRect, okNew := tt.Find(sideNewChat[LangZH])
+	searchRect, okSearch := tt.Find(a.strPeek().Search)
+	prRect, okPR := tt.Find(sidePullRequests[LangZH])
+	optsRect, okOpts := tt.Find(sideSidebarViewOptions[LangZH])
+	if !okNew || !okSearch || !okPR || !okOpts {
+		t.Fatalf("missing top controls: newChat=%v search=%v pr=%v opts=%v", okNew, okSearch, okPR, okOpts)
+	}
+	if !(optsRect.Y < newChatRect.Y && newChatRect.Y < searchRect.Y && searchRect.Y < prRect.Y) {
+		t.Fatalf("expected titlebar viewOptions above stacked sidebar rows: opts=%+v newChat=%+v search=%+v pr=%+v", optsRect, newChatRect, searchRect, prRect)
+	}
+	if n := countTextOccurrences(tt.Texts(), sideSidebarViewOptions[LangZH]); n != 1 {
+		t.Fatalf("expected exactly 1 view options button, got %d", n)
+	}
+}
+
+func TestSidebarGridAlignmentAndDualRightAnchors(t *testing.T) {
+	now := time.Now()
+	base := client.NewMockClient(client.MockOptions{})
+	shoalA := client.Session{
+		ID: "grid-shoal-a", HostID: "local-mac", WorkspaceID: "ws-shoal",
+		Provider: client.ProviderClaude, State: client.SessionIdle,
+		Title: "Selected With Branch", Branch: "feat/grid-align", UpdatedAt: now,
+	}
+	shoalB := client.Session{
+		ID: "grid-shoal-b", HostID: "local-mac", WorkspaceID: "ws-shoal",
+		Provider: client.ProviderCodex, State: client.SessionIdle,
+		Title: "No Branch Session", UpdatedAt: now.Add(-2 * time.Hour),
+	}
+	infraA := client.Session{
+		ID: "grid-infra-a", HostID: "local-mac", WorkspaceID: "ws-infra",
+		Provider: client.ProviderClaude, State: client.SessionIdle,
+		Title: "Other Project Session", Branch: "fix/other", UpdatedAt: now.Add(-4 * time.Hour),
+	}
+	pinnedA := client.Session{
+		ID: "grid-pin-a", HostID: "local-mac", WorkspaceID: "ws-infra",
+		Provider: client.ProviderCodex, State: client.SessionIdle,
+		Title: "Pinned Grid Session", Branch: "main", UpdatedAt: now.Add(-6 * time.Hour),
+	}
+
+	c := &benchSidebarClient{
+		Client:   base,
+		hostID:   "local-mac",
+		sessions: []client.Session{shoalA, shoalB, infraA, pinnedA},
+	}
+	a := NewApp(c, Options{Lang: LangEN})
+	a.sidebarPrefs.Set(client.SidebarPrefs{
+		Recent:   false,
+		Expanded: false,
+		Pinned:   []client.SessionKey{pinnedA.Key()},
+		Unread:   []client.SessionKey{shoalB.Key(), infraA.Key(), pinnedA.Key()},
+	})
+	a.selectSession(shoalA.Key(), false)
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	// 1. Compact mode: all project-grouped session titles share one crisp vertical left axis,
+	//    and all rows use the uniform 30 DIP single-line height.
+	titleShoalA, ok1 := tt.Find(shoalA.Title)
+	titleShoalB, ok2 := tt.Find(shoalB.Title)
+	titleInfraA, ok3 := tt.Find(infraA.Title)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("missing session titles: %v %v %v", ok1, ok2, ok3)
+	}
+	if absFloat32(titleShoalA.X-titleShoalB.X) > 1 || absFloat32(titleShoalA.X-titleInfraA.X) > 1 {
+		t.Fatalf("project-grouped titles not aligned on single left axis: shoalA=%.1f shoalB=%.1f infraA=%.1f", titleShoalA.X, titleShoalB.X, titleInfraA.X)
+	}
+	rowShoalA, _ := tt.Find(shoalA.Title + " · claude · Idle")
+	if rowShoalA.H != 30 {
+		t.Fatalf("compact row height = %.1f, want 30", rowShoalA.H)
+	}
+
+	// 2. Compact mode: right dual anchors align across Pinned, active highlighted project group, and inactive group.
+	dotShoalB, okDS := tt.Find(sidebarUnreadDotLabel(LangEN, shoalB.Title))
+	dotInfraA, okDI := tt.Find(sidebarUnreadDotLabel(LangEN, infraA.Title))
+	dotPinned, okDP := tt.Find(sidebarUnreadDotLabel(LangEN, pinnedA.Title))
+	if !okDS || !okDI || !okDP {
+		t.Fatalf("missing unread dots: %v %v %v", okDS, okDI, okDP)
+	}
+	if absFloat32(dotShoalB.Center().X-dotInfraA.Center().X) > 1.5 || absFloat32(dotShoalB.Center().X-dotPinned.Center().X) > 1.5 {
+		t.Fatalf("right status anchor misaligned across groups: shoalB=%.1f infraA=%.1f pinned=%.1f", dotShoalB.Center().X, dotInfraA.Center().X, dotPinned.Center().X)
+	}
+
+	// 3. Compact mode: hovering a row swaps status for Archive in place with zero horizontal jitter.
+	archBefore, okArch := tt.Find("Archive · " + shoalA.Title)
+	if !okArch {
+		t.Fatal("missing archive button for shoalA")
+	}
+	titleBefore := titleShoalA
+	if err := tt.Hover(shoalA.Title + " · claude · Idle"); err != nil {
+		t.Fatalf("hover shoalA: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	archAfter, _ := tt.Find("Archive · " + shoalA.Title)
+	titleAfter, _ := tt.Find(shoalA.Title)
+	if absFloat32(archAfter.X-archBefore.X) > 0.5 || absFloat32(titleAfter.W-titleBefore.W) > 0.5 {
+		t.Fatalf("hover caused horizontal jitter: arch %+v->%+v title %+v->%+v", archBefore, archAfter, titleBefore, titleAfter)
+	}
+
+	// 4. Compact mode: hiding provider collapses the leading 14px agent slot + 6px gap inside
+	//    project groups while keeping the far-right status anchor fixed in place across all groups.
+	dotBeforeX := dotShoalB.Center().X
+	titleShoalBBeforeX := titleShoalB.X
+	prefs := a.sidebarPrefs.Peek()
+	prefs.HideProvider = true
+	a.setSidebarPrefs(prefs)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	dotShoalBAfter, _ := tt.Find(sidebarUnreadDotLabel(LangEN, shoalB.Title))
+	dotInfraAAfter, _ := tt.Find(sidebarUnreadDotLabel(LangEN, infraA.Title))
+	dotPinnedAfter, _ := tt.Find(sidebarUnreadDotLabel(LangEN, pinnedA.Title))
+	titleShoalBAfter, _ := tt.Find(shoalB.Title)
+	if absFloat32(dotShoalBAfter.Center().X-dotBeforeX) > 0.5 {
+		t.Fatalf("hiding provider moved far-right status anchor from %.1f to %.1f, want fixed", dotBeforeX, dotShoalBAfter.Center().X)
+	}
+	if leftShift := titleShoalBBeforeX - titleShoalBAfter.X; leftShift < 18 || leftShift > 22 {
+		t.Fatalf("hiding provider shifted grouped title left by %.1f, want ~20 (14 + 6)", leftShift)
+	}
+	if absFloat32(dotShoalBAfter.Center().X-dotInfraAAfter.Center().X) > 1.5 || absFloat32(dotShoalBAfter.Center().X-dotPinnedAfter.Center().X) > 1.5 {
+		t.Fatalf("right status anchor misaligned after HideProvider: shoalB=%.1f infraA=%.1f pinned=%.1f", dotShoalBAfter.Center().X, dotInfraAAfter.Center().X, dotPinnedAfter.Center().X)
+	}
+
+	// 5. Non-compact structured card mode:
+	//    - Row 1 keeps the session title on the left and agent icon at the far right.
+	//    - Project-grouped Row 2 places branch on the left and status/archive at the far right.
+	//    - Cross-project Row 2 places project + device on the left and status at the far right,
+	//      and Row 3 places branch on the left and Git badges at the far right.
+	prefs = a.sidebarPrefs.Peek()
+	prefs.Expanded = true
+	prefs.HideProvider = false
+	a.setSidebarPrefs(prefs)
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+
+	expTitleA, okEA := tt.Find(shoalA.Title)
+	expArchA, okEArch := tt.Find("Archive · " + shoalA.Title)
+	expBranchA, okEBr := tt.Find("feat/grid-align")
+	if !okEA || !okEArch || !okEBr {
+		t.Fatalf("missing expanded grouped elements: title=%v arch=%v branch=%v", okEA, okEArch, okEBr)
+	}
+	if expBranchA.Y <= expTitleA.Y+10 {
+		t.Fatalf("grouped card branch should sit on line 2 below title: title=%+v branch=%+v", expTitleA, expBranchA)
+	}
+	if absFloat32(expArchA.Center().Y-expTitleA.Center().Y) > 2 {
+		t.Fatalf("grouped card trailing status/archive Y=%.1f not aligned with Row 1 title Y=%.1f", expArchA.Center().Y, expTitleA.Center().Y)
+	}
+	// Far-right status anchor aligns uniformly across Pinned, active project group, and inactive project group.
+	expDotB, _ := tt.Find(sidebarUnreadDotLabel(LangEN, shoalB.Title))
+	expDotInfra, _ := tt.Find(sidebarUnreadDotLabel(LangEN, infraA.Title))
+	expDotPin, _ := tt.Find(sidebarUnreadDotLabel(LangEN, pinnedA.Title))
+	if absFloat32(expDotB.Center().X-expDotInfra.Center().X) > 1.5 || absFloat32(expDotB.Center().X-expDotPin.Center().X) > 1.5 {
+		t.Fatalf("non-compact right status anchor misaligned across groups: shoalB=%.1f infraA=%.1f pinned=%.1f", expDotB.Center().X, expDotInfra.Center().X, expDotPin.Center().X)
+	}
+	// Cross-project Pinned card aligns status on Row 1 with title, and places branch on Row 3 below.
+	expPinTitle, _ := tt.Find(pinnedA.Title)
+	expPinBranch, _ := tt.Find("main")
+	if absFloat32(expDotPin.Center().Y-expPinTitle.Center().Y) > 2 || expPinBranch.Y <= expPinTitle.Y+20 {
+		t.Fatalf("pinned card expected Row 1 title+status above Row 3 branch: title=%+v dot=%+v branch=%+v", expPinTitle, expDotPin, expPinBranch)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarDeviceScopeSwitcherAndStructuredExpandedCards(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangZH})
+	p := a.sidebarPrefs.Peek()
+	p.Recent = true
+	p.Expanded = true
+	a.setSidebarPrefs(p)
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+
+	// 1. Multi-host section heading ("动态") shows the device switcher aligned on its right edge,
+	//    leaving the sidebar footer clean (Settings left, Theme right).
+	headingRect, okHead := tt.Find(sideActivity[LangZH])
+	scopeRect, okScope := tt.Find(sideDeviceScope[LangZH])
+	if !okHead || !okScope {
+		t.Fatalf("missing section header controls: heading=%v scope=%v texts=%v", okHead, okScope, tt.Texts())
+	}
+	if absFloat32(headingRect.Center().Y-scopeRect.Center().Y) > 3 || scopeRect.X <= headingRect.X {
+		t.Fatalf("expected device switcher aligned right on Activity section heading: heading=%+v scope=%+v", headingRect, scopeRect)
+	}
+	if !tt.HasExactText(sideAllDevices[LangZH]) {
+		t.Fatalf("expected default All devices label in section header switcher, texts=%v", tt.Texts())
+	}
+
+	// 2. Activity + non-compact uses a structured 3-row card:
+	//    Row 1: Title | Status; Row 2: Project + Device | Agent; Row 3: Branch | Git badges.
+	edgeRow, okRow := tt.Find("WSS 证书轮换与断线补齐 · codex · 空闲")
+	edgeProj, okProj := tt.Find("edge-gateway")
+	edgeHost, okHost := tt.Find("homelab-nas")
+	edgeTitle, okTitle := tt.Find("WSS 证书轮换与断线补齐")
+	edgeBranch, okBr := tt.Find("release/2.4")
+	if !okRow || !okProj || !okHost || !okTitle || !okBr {
+		t.Fatalf("missing edge card elements: row=%v proj=%v host=%v title=%v branch=%v", okRow, okProj, okHost, okTitle, okBr)
+	}
+	if !(edgeTitle.Y < edgeProj.Y && edgeProj.Y < edgeBranch.Y) {
+		t.Fatalf("expected 3-row card order title < project < branch: title=%+v proj=%+v branch=%+v", edgeTitle, edgeProj, edgeBranch)
+	}
+	if absFloat32(edgeProj.Center().Y-edgeHost.Center().Y) > 2 || edgeHost.X <= edgeProj.X+edgeProj.W {
+		t.Fatalf("expected device badge beside project on Row 2: proj=%+v host=%+v", edgeProj, edgeHost)
+	}
+	if edgeRow.H < 66 || edgeRow.H > 84 {
+		t.Fatalf("3-row activity non-compact card height = %.1f, want 66..84", edgeRow.H)
+	}
+
+	// 2b. Compact mode omits host device badges completely from rows (hover card reveals full details).
+	pCompact := a.sidebarPrefs.Peek()
+	pCompact.Expanded = false
+	a.setSidebarPrefs(pCompact)
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	if tt.HasExactText("homelab-nas") {
+		t.Fatalf("compact mode should omit device labels from session rows, texts=%v", tt.Texts())
+	}
+	pCompact.Expanded = true
+	a.setSidebarPrefs(pCompact)
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	// 3. Switching device scope via footer menu filters sessions to that host.
+	if err := tt.Click(sideDeviceScope[LangZH]); err != nil {
+		t.Fatalf("open device scope menu: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click("homelab-nas"); err != nil {
+		t.Fatalf("select homelab-nas: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
+	if a.sidebarPrefs.Peek().HostFilter != "nas-linux" {
+		t.Fatalf("HostFilter = %q, want nas-linux", a.sidebarPrefs.Peek().HostFilter)
+	}
+	if !tt.HasText("WSS 证书轮换与断线补齐") || tt.HasText("1000 条长会话虚拟化样本") {
+		t.Fatalf("expected only homelab-nas sessions visible when scoped, texts=%v", tt.Texts())
+	}
+
+	// 4. Revealing a session on another host clears HostFilter back to All devices.
+	localTarget := client.SessionKey{HostID: "local-mac", SessionID: "sess-long-history"}
+	a.openAndRevealSession(localTarget, false)
+	waitForUI(t, tt, 2*time.Second, "reveal cross-host session clears HostFilter", func() bool {
+		return a.sidebarPrefs.Peek().HostFilter == "" && tt.HasText("1000 条长会话虚拟化样本")
+	})
+
+	// 5. Grouped mode renders compact pencil icon + count draft badge in header summary.
+	p = a.sidebarPrefs.Peek()
+	p.Recent = false
+	a.setSidebarPrefs(p)
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	wantDraft := fmt.Sprintf("%d %s", 1, sideSummaryDraft[LangZH])
+	if _, ok := tt.Find(wantDraft); !ok {
+		t.Fatalf("expected pencil draft summary badge %q in group header, texts=%v", wantDraft, tt.Texts())
+	}
+
+	// 6. Single-host setup hides the footer device switcher automatically.
+	a.hosts.Set(a.hosts.Peek()[:1])
+	settleFrames(tt)
+	if _, ok := tt.Find(sideDeviceScope[LangZH]); ok {
+		t.Fatal("expected device switcher to hide when only one host exists")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarShowcaseTimeLinkedGitHubAndWrappedGroups(t *testing.T) {
+	mc := client.WithMockSidebarShowcase(client.NewMockClient(client.MockOptions{IncludeSidebarShowcaseFixtures: true}))
+	a := NewApp(mc, Options{Lang: LangZH})
+	p := a.sidebarPrefs.Peek()
+	p.Recent = true
+	p.Expanded = true
+	a.setSidebarPrefs(p)
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+
+	// 1. Showcase fixtures include idle time-only sessions and status-resolved PR/Issue pills
+	//    across both active and non-active sidebar sessions (OPEN, MERGED, CLOSED, COMPLETED).
+	waitForUI(t, tt, 2*time.Second, "sidebar linked GitHub statuses resolved", func() bool {
+		return tt.HasText("Issue #231 · 开放中") &&
+			tt.HasText("PR #119 · 已合并") &&
+			tt.HasText("PR #229 · 开放中") &&
+			tt.HasText("PR #214 · 已关闭") &&
+			tt.HasText("Issue #208 · 已完成")
+	})
+	for _, want := range []string{"35分", "2时", "#231", "#119", "#229", "#214", "#208"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected showcase text %q in expanded activity sidebar, texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 2. Hovering a sidebar PR/Issue pill opens its native GitHub preview card with status & title.
+	pr229Rect, okPR := tt.Find("PR #229 · 开放中")
+	if !okPR {
+		t.Fatalf("missing PR #229 pill, texts=%v", tt.Texts())
+	}
+	tt.MoveTo(pr229Rect.Center())
+	tt.Advance(githubPreviewOpenDelay + 120*time.Millisecond)
+	waitForUI(t, tt, 2*time.Second, "PR #229 hover preview card loaded", func() bool {
+		return tt.HasText("feat(ui): 侧边栏分组卡片与关联 PR 徽标") && tt.HasText("xgrin/shoal #229") && tt.HasText("开放中")
+	})
+	tt.MoveTo(myui.Point{X: 5, Y: 5})
+	tt.Advance(githubPreviewCloseDelay + 150*time.Millisecond)
+	settleFrames(tt)
+
+	// 3. Clicking a linked PR pill on a non-active sidebar card selects that session and opens
+	//    the PR detail tab in the workspace inspector.
+	if err := tt.Click("PR #229 · 开放中"); err != nil {
+		t.Fatalf("click PR #229 pill: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "clicking PR #229 opens session and inspector tab", func() bool {
+		if !a.inspectorOpen.Peek() || a.activeKey.Peek().SessionID != "sess-showcase-pr-time" {
+			return false
+		}
+		st := a.panelSessionFor((panelTarget{host: "local-mac", parent: "sess-showcase-pr-time"}).scopeKey())
+		return st.activeTabID.Peek() == "https://github.com/xgrin/shoal/pull/229"
+	})
+	a.inspectorOpen.Set(false)
+	settleFrames(tt)
+
+	// 4. Non-compact Row 1 places the Agent icon ahead of the title (hiding provider shifts title left).
+	titleWithProvider, okTitle := tt.Find("优化长列表虚拟化滚动帧率")
+	if !okTitle {
+		t.Fatalf("missing showcase time-only session title, texts=%v", tt.Texts())
+	}
+	pHide := a.sidebarPrefs.Peek()
+	pHide.HideProvider = true
+	a.setSidebarPrefs(pHide)
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
+	titleWithoutProvider, okTitle2 := tt.Find("优化长列表虚拟化滚动帧率")
+	if !okTitle2 {
+		t.Fatal("missing showcase title after HideProvider")
+	}
+	if titleWithProvider.X <= titleWithoutProvider.X+10 {
+		t.Fatalf("expected leading Agent icon ahead of title: withProvider.X=%.1f withoutProvider.X=%.1f", titleWithProvider.X, titleWithoutProvider.X)
+	}
+	pHide.HideProvider = false
+	a.setSidebarPrefs(pHide)
+	tt.Advance(250 * time.Millisecond)
+	settleFrames(tt)
+
+	// 5. Cross-project Row 2 splits Project (left) and Device pill (far right).
+	edgeRow, okRow := tt.Find("WSS 证书轮换与断线补齐 · codex · 空闲")
+	edgeProj, okProj := tt.Find("edge-gateway")
+	edgeHost, okHost := tt.Find("homelab-nas")
+	if !okRow || !okProj || !okHost {
+		t.Fatalf("missing edge card row/proj/host: row=%v proj=%v host=%v", okRow, okProj, okHost)
+	}
+	if absFloat32(edgeProj.Center().Y-edgeHost.Center().Y) > 2 {
+		t.Fatalf("expected project and device on same Row 2: proj=%+v host=%+v", edgeProj, edgeHost)
+	}
+	if edgeHost.X <= edgeProj.X+edgeProj.W+12 {
+		t.Fatalf("expected device pill right-anchored away from project on Row 2: row=%+v proj=%+v host=%+v", edgeRow, edgeProj, edgeHost)
+	}
+
+	// 6. Grouped mode keeps project headers, wrapped sessions, elapsed time, and status-colored marks intact.
+	pGrouped := a.sidebarPrefs.Peek()
+	pGrouped.Recent = false
+	pGrouped.Expanded = true
+	a.setSidebarPrefs(pGrouped)
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+	for _, want := range []string{"Shoal", "infra-tools", "edge-gateway", "35分", "2时", "Issue #231 · 开放中", "PR #229 · 开放中"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in grouped wrapped-card sidebar, texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 7. Device scope picker aligns host status dots on the exact same vertical column regardless of host name length.
+	if err := tt.Click(sideDeviceScope[LangZH]); err != nil {
+		t.Fatalf("open device scope menu: %v", err)
+	}
+	settleFrames(tt)
+	dotMac, okMac := tt.Find("macOS · 已连接")
+	dotNAS, okNAS := tt.Find("homelab-nas · 已连接")
+	if !okMac || !okNAS {
+		t.Fatalf("missing host status dots in device scope menu: mac=%v nas=%v texts=%v", okMac, okNAS, tt.Texts())
+	}
+	if absFloat32(dotMac.Center().X-dotNAS.Center().X) > 1 {
+		t.Fatalf("host status dots must align vertically regardless of name length: mac=%+v nas=%+v", dotMac, dotNAS)
+	}
+	tt.Key(0, myui.KeyEscape)
+	settleFrames(tt)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestSidebarHideLocationPreferenceToggleAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	store := client.NewPrefsStore(dir)
+	seedPrefs := client.DefaultSidebarPrefs()
+	seedPrefs.Recent = true
+	seedPrefs.Expanded = true
+	seedPrefs.HideLocation = true
+	seedPrefs.Pinned = []client.SessionKey{{HostID: "nas-linux", SessionID: "sess-remote-edge"}}
+	seedPrefs.Archived = []client.SessionKey{{HostID: "local-mac", SessionID: "sess-codex-stream"}}
+	seedPrefs.OpenShelves = []string{"archived"}
+	if err := store.SaveSidebar(seedPrefs); err != nil {
+		t.Fatalf("seed legacy HideLocation prefs: %v", err)
+	}
+
+	// 1. Desktop loads persisted HideLocation=true: keeps all multi-host sessions visible
+	//    across Activity, Pinned, and Archived shelf while hiding device pills on cards.
+	mc := client.NewMockClient(client.MockOptions{})
+	a := NewApp(mc, Options{Lang: LangZH, SidebarStore: store})
+	defer a.Flush()
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	tt.Advance(350 * time.Millisecond)
+	settleFrames(tt)
+
+	if !a.sidebarPrefs.Peek().HideLocation {
+		t.Fatal("expected persisted HideLocation=true on startup")
+	}
+	for _, title := range []string{"原生界面主题与自适应布局", "WSS 证书轮换与断线补齐", "Codex 流式输出与取消验证"} {
+		if !tt.HasText(title) {
+			t.Fatalf("HideLocation must keep session %q visible across all hosts, texts=%v", title, tt.Texts())
+		}
+	}
+	if tt.HasExactText("homelab-nas") {
+		t.Fatalf("expected host badge hidden when HideLocation=true, texts=%v", tt.Texts())
+	}
+
+	// 2. Toggling sideLocation in desktop view options reveals host badges live, then hides again.
+	if err := tt.Click(sideSidebarViewOptions[LangZH]); err != nil {
+		t.Fatalf("open view options: %v", err)
+	}
+	settleFrames(tt)
+	if err := tt.Click(sideLocation[LangZH]); err != nil {
+		t.Fatalf("toggle location on: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if a.sidebarPrefs.Peek().HideLocation {
+		t.Fatal("expected HideLocation=false after toggling on")
+	}
+	if !tt.HasExactText("homelab-nas") {
+		t.Fatalf("expected homelab-nas device pill visible after enabling location, texts=%v", tt.Texts())
+	}
+	if err := tt.Click(sideLocation[LangZH]); err != nil {
+		t.Fatalf("toggle location off: %v", err)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
+	settleFrames(tt)
+	if !a.sidebarPrefs.Peek().HideLocation || tt.HasExactText("homelab-nas") {
+		t.Fatalf("expected HideLocation=true and host badge hidden again, pref=%v texts=%v", a.sidebarPrefs.Peek().HideLocation, tt.Texts())
+	}
+	a.Flush()
+
+	// 3. Restart on narrow/mobile home restores HideLocation=true: keeps all hosts' sessions, hides host badges.
+	a2 := NewApp(client.NewMockClient(client.MockOptions{}), Options{Lang: LangZH, SidebarStore: client.NewPrefsStore(dir)})
+	defer a2.Flush()
+	tt2 := newUITester(t, a2.View, 390, 844)
+	defer tt2.Close()
+	tt2.SetPreferences(myui.Preferences{NoHover: true})
+	tt2.Advance(350 * time.Millisecond)
+	settleFrames(tt2)
+
+	if !a2.sidebarPrefs.Peek().HideLocation {
+		t.Fatal("expected HideLocation=true persisted across restart")
+	}
+	if !tt2.HasText("WSS 证书轮换与断线补齐") || !tt2.HasText("原生界面主题与自适应布局") {
+		t.Fatalf("mobile home must retain all hosts' sessions when HideLocation=true, texts=%v", tt2.Texts())
+	}
+	if tt2.HasExactText("homelab-nas") {
+		t.Fatalf("mobile home must hide host pill when HideLocation=true, texts=%v", tt2.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("desktop untracked reads: %v", u)
+	}
+	if u := tt2.Untracked(); len(u) > 0 {
+		t.Fatalf("mobile untracked reads: %v", u)
+	}
+}
+
+func TestMobileHomeTouchGitHubTargetsIndependent44DIP(t *testing.T) {
+	mc := client.WithMockSidebarShowcase(client.NewMockClient(client.MockOptions{IncludeSidebarShowcaseFixtures: true}))
+	a := NewApp(mc, Options{Lang: LangZH})
+	tt := newUITester(t, a.View, 390, 844)
+	defer tt.Close()
+	tt.SetPreferences(myui.Preferences{NoHover: true})
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+
+	waitForUI(t, tt, 2*time.Second, "mobile home adjacent PR/Issue pills resolved", func() bool {
+		return tt.HasText("PR #214 · 已关闭") && tt.HasText("Issue #208 · 已完成")
+	})
+
+	r214, ok214 := tt.Find("PR #214 · 已关闭")
+	r208, ok208 := tt.Find("Issue #208 · 已完成")
+	if !ok214 || !ok208 {
+		t.Fatalf("missing adjacent pills: pr214=%v issue208=%v", ok214, ok208)
+	}
+	if r214.W < mobileTouchTarget || r214.H < mobileTouchTarget {
+		t.Fatalf("PR #214 touch target too small: %+v (want >= %d×%d)", r214, mobileTouchTarget, mobileTouchTarget)
+	}
+	if r208.W < mobileTouchTarget || r208.H < mobileTouchTarget {
+		t.Fatalf("Issue #208 touch target too small: %+v (want >= %d×%d)", r208, mobileTouchTarget, mobileTouchTarget)
+	}
+	if r214.X+r214.W > r208.X+0.5 {
+		t.Fatalf("adjacent PR/Issue touch targets must not overlap: r214=%+v r208=%+v", r214, r208)
+	}
+
+	// 1. Edge click on PR #214 enters sess-remote-edge and opens PR #214 in mobile inspector.
+	tt.ClickAt(myui.Point{X: r214.X + 2, Y: r214.Y + 2})
+	waitForUI(t, tt, 2*time.Second, "edge click PR #214 opens PR tab", func() bool {
+		if !a.mobileInspector.Peek() || a.activeKey.Peek().SessionID != "sess-remote-edge" {
+			return false
+		}
+		st := a.panelSessionFor((panelTarget{host: "nas-linux", parent: "sess-remote-edge"}).scopeKey())
+		return st.activeTabID.Peek() == "https://github.com/xgrin/shoal/pull/214"
+	})
+
+	// Return to home list and settle sheet/route exit transitions.
+	a.mobileInspector.Set(false)
+	a.router.Replace("/hosts")
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	r208, ok208 = tt.Find("Issue #208 · 已完成")
+	if !ok208 {
+		t.Fatal("missing Issue #208 after returning home")
+	}
+
+	// 2. Opposite-edge click on Issue #208 opens Issue #208 without hitting PR #214.
+	tt.ClickAt(myui.Point{X: r208.X + r208.W - 2, Y: r208.Y + r208.H - 2})
+	waitForUI(t, tt, 2*time.Second, "edge click Issue #208 opens Issue tab", func() bool {
+		if !a.mobileInspector.Peek() || a.activeKey.Peek().SessionID != "sess-remote-edge" {
+			return false
+		}
+		st := a.panelSessionFor((panelTarget{host: "nas-linux", parent: "sess-remote-edge"}).scopeKey())
+		return st.activeTabID.Peek() == "https://github.com/xgrin/shoal/issues/208"
+	})
+
+	// 3. Returning home and clicking the parent card opens conversation without opening inspector.
+	a.mobileInspector.Set(false)
+	a.router.Replace("/hosts")
+	tt.Advance(400 * time.Millisecond)
+	settleFrames(tt)
+	if err := tt.Click("WSS 证书轮换与断线补齐"); err != nil {
+		t.Fatalf("click parent card title: %v", err)
+	}
+	waitForUI(t, tt, 2*time.Second, "parent card click opens chat", func() bool {
+		return a.router.Path() == "/session/nas-linux/sess-remote-edge" && a.activeKey.Peek().SessionID == "sess-remote-edge"
+	})
+	if a.mobileInspector.Peek() {
+		t.Fatal("parent card click must not open mobile inspector")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+}
+
+type scriptedSidebarGitHubClient struct {
+	*client.MockClient
+	mu        sync.Mutex
+	states    map[string]string // url -> state (OPEN, MERGED, CLOSED)
+	reqCounts map[string]int    // sessionID -> count
+	blockSess string
+	blockedCh chan struct{}
+	releaseCh chan struct{}
+	blockOnce bool
+}
+
+func (c *scriptedSidebarGitHubClient) Repository(_ context.Context, _ string, p protocol.RepositoryRequest) (protocol.RepositoryResult, error) {
+	if p.Action != "github.status" {
+		return protocol.RepositoryResult{}, nil
+	}
+	var release <-chan struct{}
+	c.mu.Lock()
+	if c.reqCounts == nil {
+		c.reqCounts = make(map[string]int)
+	}
+	c.reqCounts[p.SessionID]++
+	// Snapshot states at request start so a delayed response returns the stale value captured before release.
+	var refs []protocol.GitHubReference
+	for u, st := range c.states {
+		refs = append(refs, protocol.GitHubReference{
+			URL:   u,
+			Title: "Item " + u[strings.LastIndex(u, "/")+1:],
+			State: st,
+		})
+	}
+	if p.SessionID == c.blockSess && !c.blockOnce {
+		c.blockOnce = true
+		if c.blockedCh != nil {
+			close(c.blockedCh)
+		}
+		release = c.releaseCh
+	}
+	c.mu.Unlock()
+
+	if release != nil {
+		<-release
+	}
+	return protocol.RepositoryResult{GitHubRefs: refs}, nil
+}
+
+func TestSidebarLinkedStatusesBatchingURLSwapHostSwitchAndStaleDiscard(t *testing.T) {
+	mc := client.NewMockClient(client.MockOptions{})
+	sc := &scriptedSidebarGitHubClient{
+		MockClient: mc,
+		states:     make(map[string]string),
+		reqCounts:  make(map[string]int),
+	}
+	a := NewApp(sc, Options{Lang: LangZH})
+
+	// Build 20 linked sessions on local-mac (> 16 batch cap) plus 1 linked session on nas-linux.
+	now := time.Now()
+	localSessions := make([]client.Session, 0, 20)
+	for i := 1; i <= 20; i++ {
+		u := fmt.Sprintf("https://github.com/xgrin/shoal/issues/%d", 100+i)
+		sc.states[u] = "OPEN"
+		localSessions = append(localSessions, client.Session{
+			ID:          fmt.Sprintf("sess-batch-%02d", i),
+			HostID:      "local-mac",
+			WorkspaceID: "ws-shoal",
+			Branch:      "main",
+			Title:       fmt.Sprintf("批量会话 %02d", i),
+			Provider:    client.ProviderClaude,
+			State:       client.SessionIdle,
+			GitHub:      []string{u},
+			CreatedAt:   now.Add(-time.Duration(i) * time.Minute),
+			UpdatedAt:   now.Add(-time.Duration(i) * time.Minute),
+		})
+	}
+	nasURL := "https://github.com/xgrin/shoal/pull/701"
+	sc.states[nasURL] = "MERGED"
+	nasSession := client.Session{
+		ID:          "sess-nas-linked",
+		HostID:      "nas-linux",
+		WorkspaceID: "ws-edge",
+		Branch:      "release/2.4",
+		Title:       "远端关联会话",
+		Provider:    client.ProviderCodex,
+		State:       client.SessionIdle,
+		GitHub:      []string{nasURL},
+		CreatedAt:   now.Add(-5 * time.Minute),
+		UpdatedAt:   now.Add(-5 * time.Minute),
+	}
+
+	// Start scoped to local-mac only so nas-linux is hidden initially.
+	p := a.sidebarPrefs.Peek()
+	p.Recent = true
+	p.Expanded = true
+	p.HostFilter = "local-mac"
+	a.setSidebarPrefs(p)
+
+	tt := newUITester(t, a.View, 1280, 800)
+	defer tt.Close()
+	a.sessionsByH.Set(map[string][]client.Session{
+		"local-mac": localSessions,
+		"nas-linux": {nasSession},
+	})
+	a.setActiveSession(localSessions[0])
+	a.activeKey.Set(localSessions[0].Key())
+	settleFrames(tt)
+
+	// 1. All 20 local-mac sessions (including #17..#20 past the 16-item batch size) resolve.
+	waitForUI(t, tt, 3*time.Second, "all 20 visible linked sessions resolved across batches", func() bool {
+		for i := 1; i <= 20; i++ {
+			id := fmt.Sprintf("sess-batch-%02d", i)
+			u := fmt.Sprintf("https://github.com/xgrin/shoal/issues/%d", 100+i)
+			st := a.panelSessionFor((panelTarget{host: "local-mac", parent: id}).scopeKey())
+			if st.githubStates.Peek()[u] != "OPEN" {
+				return false
+			}
+		}
+		return true
+	})
+	sc.mu.Lock()
+	nasReqsWhileHidden := sc.reqCounts["sess-nas-linked"]
+	sc.mu.Unlock()
+	if nasReqsWhileHidden != 0 {
+		t.Fatalf("hidden host session should not be probed while filtered out, got %d requests", nasReqsWhileHidden)
+	}
+
+	// 2. Same-count URL replacement (length stays 1) triggers immediate re-fetch for new URL.
+	swapURL := "https://github.com/xgrin/shoal/pull/902"
+	sc.mu.Lock()
+	sc.states[swapURL] = "CLOSED"
+	sc.mu.Unlock()
+	updatedLocal := slices.Clone(localSessions)
+	updatedLocal[1].GitHub = []string{swapURL}
+	a.sessionsByH.Set(map[string][]client.Session{
+		"local-mac": updatedLocal,
+		"nas-linux": {nasSession},
+	})
+	settleFrames(tt)
+	waitForUI(t, tt, 2*time.Second, "same-count URL replacement resolves new link", func() bool {
+		st := a.panelSessionFor((panelTarget{host: "local-mac", parent: "sess-batch-02"}).scopeKey())
+		return st.githubStates.Peek()[swapURL] == "CLOSED"
+	})
+
+	// 3. Switching device filter to nas-linux triggers fetch for newly visible nas-linux session.
+	p2 := a.sidebarPrefs.Peek()
+	p2.HostFilter = "nas-linux"
+	a.setSidebarPrefs(p2)
+	settleFrames(tt)
+	waitForUI(t, tt, 2*time.Second, "switching device scope resolves newly visible host session", func() bool {
+		st := a.panelSessionFor((panelTarget{host: "nas-linux", parent: "sess-nas-linked"}).scopeKey())
+		return st.githubStates.Peek()[nasURL] == "MERGED"
+	})
+
+	// 4. Stale background response is discarded if the session becomes active and receives fresher state.
+	staleURL := "https://github.com/xgrin/shoal/pull/888"
+	sc.mu.Lock()
+	sc.states[staleURL] = "OPEN"
+	sc.blockSess = "sess-nas-delayed"
+	sc.blockedCh = make(chan struct{})
+	sc.releaseCh = make(chan struct{})
+	sc.blockOnce = false
+	sc.mu.Unlock()
+	delayedSess := client.Session{
+		ID:          "sess-nas-delayed",
+		HostID:      "nas-linux",
+		WorkspaceID: "ws-edge",
+		Branch:      "feat/delayed",
+		Title:       "延迟响应校验",
+		Provider:    client.ProviderCodex,
+		State:       client.SessionIdle,
+		GitHub:      []string{staleURL},
+		CreatedAt:   now.Add(-2 * time.Minute),
+		UpdatedAt:   now.Add(-2 * time.Minute),
+	}
+	a.sessionsByH.Set(map[string][]client.Session{
+		"local-mac": updatedLocal,
+		"nas-linux": {nasSession, delayedSess},
+	})
+	settleFrames(tt)
+	select {
+	case <-sc.blockedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for background github.status request to start")
+	}
+
+	// Session becomes active while background request is still blocked, and active watcher gets MERGED.
+	sc.mu.Lock()
+	sc.states[staleURL] = "MERGED"
+	sc.mu.Unlock()
+	a.setActiveSession(delayedSess)
+	a.activeKey.Set(delayedSess.Key())
+	settleFrames(tt)
+	waitForUI(t, tt, 2*time.Second, "active watcher receives fresh MERGED state", func() bool {
+		st := a.panelSessionFor((panelTarget{host: "nas-linux", parent: "sess-nas-delayed"}).scopeKey())
+		return st.githubStates.Peek()[staleURL] == "MERGED"
+	})
+
+	// Release the older background request (returning OPEN); wait for its UI callback to finish,
+	// verify it releases its in-flight slot without overwriting MERGED, and confirm that after
+	// expiring cache and switching away from delayedSess the same URL refreshes to CLOSED.
+	close(sc.releaseCh)
+	waitForUI(t, tt, 2*time.Second, "stale background request releases sidebar in-flight slot", func() bool {
+		_, stillLoading := a.sidebarGitHubLoading[delayedSess.Key()]
+		return !stillLoading && len(a.sidebarGitHubLoading) == 0
+	})
+	stDelayed := a.panelSessionFor((panelTarget{host: "nas-linux", parent: "sess-nas-delayed"}).scopeKey())
+	if got := stDelayed.githubStates.Peek()[staleURL]; got != "MERGED" {
+		t.Fatalf("stale background response overwrote fresher active status: got %q, want MERGED", got)
+	}
+
+	sc.mu.Lock()
+	sc.states[staleURL] = "CLOSED"
+	sc.mu.Unlock()
+	stDelayed.linkedAt = time.Now().Add(-2 * time.Minute)
+	a.setActiveSession(nasSession)
+	a.activeKey.Set(nasSession.Key())
+	settleFrames(tt)
+	waitForUI(t, tt, 2*time.Second, "switching away refreshes same URL to CLOSED after cache expiry", func() bool {
+		return stDelayed.githubStates.Peek()[staleURL] == "CLOSED"
+	})
 }

@@ -123,6 +123,19 @@ func (p *workspacePanel) sideChat(key client.SessionKey) (client.Session, bool) 
 	return client.Session{}, false
 }
 
+func panelChatTree(el myui.Element, pad float32, last bool) {
+	el.DrawOver(func(p *myui.Painter, r myui.Rect) {
+		x, y := r.X+pad-14, r.Y+r.H/2
+		var line myui.Path
+		line.MoveTo(x, r.Y-1).LineTo(x, y-6)
+		line.QuadTo(x, y, x+6, y).LineTo(x+10, y)
+		if !last {
+			line.MoveTo(x, y-6).LineTo(x, r.Y+r.H+1)
+		}
+		p.StrokePath(&line, 1, colHairline)
+	})
+}
+
 func (p *workspacePanel) sideGroup(key client.SidebarGroupKey, label func() string, pad float32, header, children func()) {
 	folded := p.state.sideFolded
 	open := myui.NewMemo(func() bool { return !slices.Contains(folded.Get(), key) })
@@ -134,7 +147,7 @@ func (p *workspacePanel) sideGroup(key client.SidebarGroupKey, label func() stri
 		}
 	})
 	if key.Section == "device" {
-		sidebarTree(row, pad, true)
+		panelChatTree(row, pad, true)
 	}
 	row.Children(header)
 	animatedReveal(open.Get, false, children, nil)
@@ -271,7 +284,7 @@ func (p *workspacePanel) sideSessionRow(ss client.Session, last bool) {
 			p.deleteConfirm.Set(&ss)
 		})
 	})
-	sidebarTree(row, 48, last)
+	panelChatTree(row, 48, last)
 	row.Children(func() {
 		if ss.State == client.SessionRunning {
 			thinkingSpinnerSized(13)

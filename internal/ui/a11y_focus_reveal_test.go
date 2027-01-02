@@ -87,8 +87,6 @@ func TestA11ySidebarFocusRevealPlusAndArchive(t *testing.T) {
 	a := NewApp(c, Options{Lang: LangEN})
 	a.sidebarPrefs.Set(client.SidebarPrefs{
 		Recent:       false,
-		ProjectFirst: true,
-		HideDevice:   true,
 		ShowArchived: true,
 	})
 	a.selectSession(activeSess.Key(), false)
@@ -436,11 +434,9 @@ func TestA11ySidebarSessionMenuKeyboardSectionAndPinMove(t *testing.T) {
 	a.workspacesByH.Set(map[string][]client.Workspace{"local-mac": {shoalWS}})
 	a.sessionsByH.Set(map[string][]client.Session{"local-mac": {pinA, pinB, mainSess}})
 	a.sidebarPrefs.Set(client.SidebarPrefs{
-		Recent:       false,
-		ProjectFirst: true,
-		HideDevice:   true,
-		Pinned:       []client.SessionKey{pinA.Key(), pinB.Key()},
-		Sections:     []client.SidebarSection{{Host: "local-mac", Name: "Focus"}},
+		Recent:   false,
+		Pinned:   []client.SessionKey{pinA.Key(), pinB.Key()},
+		Sections: []client.SidebarSection{{Host: "local-mac", Name: "Focus"}},
 	})
 	a.activeKey.Set(pinA.Key())
 	a.activeSess.Set(pinA)

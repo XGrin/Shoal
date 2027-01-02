@@ -944,7 +944,7 @@ func TestBranchReachesTheSidebar(t *testing.T) {
 	prefs.Expanded = true
 	app.setSidebarPrefs(prefs)
 	waitForUI(t, tt, 4*time.Second, "second line with the branch", func() bool {
-		return tt.HasText("repo · Local · Test · main")
+		return tt.HasExactText("repo") && tt.HasExactText("main")
 	})
 
 	// A change to the session's details, heard over a subscription, keeps the branch on
@@ -957,7 +957,7 @@ func TestBranchReachesTheSidebar(t *testing.T) {
 		t.Fatalf("RenameSession: %v", err)
 	}
 	waitForUI(t, tt, 4*time.Second, "renamed session with its branch", func() bool {
-		return tt.HasText("分支仍在") && tt.HasText("repo · Local · Test · main")
+		return tt.HasText("分支仍在") && tt.HasExactText("repo") && tt.HasExactText("main")
 	})
 }
 

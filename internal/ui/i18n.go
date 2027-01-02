@@ -1064,12 +1064,12 @@ var (
 	sideActivitySettings                    = [2]string{"动态设置…", "Activity settings…"}
 	sideWorking                             = [2]string{"进行中", "Working"}
 	sideAddProject                          = [2]string{"添加项目", "Add project"}
+	sideAllDevices                          = [2]string{"全部设备", "All devices"}
 	sideAllProjects                         = [2]string{"全部项目", "All projects"}
 	sideArchive                             = [2]string{"归档", "Archive"}
 	sideArchived                            = [2]string{"已归档", "Archived"}
 	sideBack                                = [2]string{"后退", "Back"}
 	sideBranch                              = [2]string{"分支", "Branch"}
-	sideByDevice                            = [2]string{"按设备", "By device"}
 	sideByProject                           = [2]string{"按项目", "By project"}
 	sideChats                               = [2]string{"对话", "Chats"}
 	sideCompact                             = [2]string{"紧凑", "Compact"}
@@ -1086,6 +1086,7 @@ var (
 	sideGrouped                             = [2]string{"分组", "Grouped"}
 	sideKeepActiveChatsVisible              = [2]string{"折叠时显示活跃会话", "Keep active chats visible"}
 	sideLastUpdated                         = [2]string{"上次更新", "Last updated"}
+	sideLocation                            = [2]string{"设备", "Device"}
 	sideForkSession                         = [2]string{"分叉会话", "Fork session"}
 	sideForkStreamingHint                   = [2]string{"请等待当前回复完成后再分叉会话", "Wait for the current response to finish before forking"}
 	sideForkUnavailable                     = [2]string{"当前客户端不支持分叉会话", "Forking sessions is unavailable on this client"}
@@ -1108,7 +1109,7 @@ var (
 	titleModelAutoSub                       = [2]string{"优先匹配轻量模型", "Prefer a lightweight model"}
 	titleModelAutoSubLong                   = [2]string{"由 Engine 优先选择轻量模型", "Engine picks a lightweight model automatically"}
 	titleModelSheetHost                     = [2]string{"主机：%s", "Host: %s"}
-	sideLocation                            = [2]string{"设备", "Device"}
+	sideDeviceScope                         = [2]string{"切换设备", "Switch device"}
 	sideMarkAllRead                         = [2]string{"全部已读", "Mark all as read"}
 	sideMarkRead                            = [2]string{"标为已读", "Mark as read"}
 	sideMarkUnread                          = [2]string{"标为未读", "Mark as unread"}
@@ -1119,15 +1120,13 @@ var (
 	sideNewChat                             = [2]string{"新建对话", "New chat"}
 	sideNoUnreadChats                       = [2]string{"没有未读会话", "No unread chats"}
 	sideNone                                = [2]string{"无", "None"}
-	sideOrderDeviceFirst                    = [2]string{"层级顺序：先按设备", "Order: Device first"}
-	sideOrderProjectFirst                   = [2]string{"层级顺序：先按项目", "Order: Project first"}
 	sideOrganize                            = [2]string{"整理", "Organize"}
 	sidePin                                 = [2]string{"置顶", "Pin"}
 	sidePinned                              = [2]string{"已置顶", "Pinned"}
 	sideProjectFilter                       = [2]string{"项目筛选", "Project filter"}
 	sideProjectIcon                         = [2]string{"项目图标", "Project icon"}
 	sideProjects                            = [2]string{"项目", "Projects"}
-	sideProvider                            = [2]string{"提供方", "Provider"}
+	sideProvider                            = [2]string{"Agent 图标", "Agent icon"}
 	sidePullRequests                        = [2]string{"拉取请求", "Pull requests"}
 	sideRemoveSection                       = [2]string{"移除分区", "Remove section"}
 	sideResumeCommand                       = [2]string{"继续会话的命令", "Resume command"}
@@ -1152,7 +1151,7 @@ var (
 	// Activity (Feed) settings copy aligned with Zeron.
 	actSettingsDesc   = [2]string{"把需要你处理的会话放在一个列表里，最新的在最上面。进行中、休眠和已归档的会话收起在列表末尾。", "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end."}
 	actViewLabel      = [2]string{"动态侧边栏", "Activity sidebar"}
-	actViewDesc       = [2]string{"以动态方式显示侧边栏，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。", "Show the sidebar as Activity instead of grouped by project or device. Also in the sidebar's … menu."}
+	actViewDesc       = [2]string{"以动态方式显示侧边栏，而不是按项目分组。也可以在侧边栏的 … 菜单中开启。", "Show the sidebar as Activity instead of grouped by project. Also in the sidebar's … menu."}
 	actWorkingLabel   = [2]string{"将进行中的会话收进“进行中”", "Fold working chats into Working"}
 	actWorkingDesc    = [2]string{"代理运行时，或在等待会唤醒它的后台任务时，会话移入“进行中”；完成或需要你时，回到列表顶部。", "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it's done or needs you."}
 	actSleepLabel     = [2]string{"休眠", "Sleep"}
@@ -1190,30 +1189,6 @@ func markedAllReadToast(lang Lang, count int) string {
 		return fmt.Sprintf("Marked %d chats as read", count)
 	}
 	return fmt.Sprintf("已将 %d 个会话标为已读", count)
-}
-
-// groupSummaryText lists a group header's counts, non-zero items only, in a
-// fixed order from what needs the user to what can wait.
-func groupSummaryText(c groupCounts, lang Lang) string {
-	part := func(n int, noun [2]string) string { return fmt.Sprintf("%d %s", n, noun[lang]) }
-	var parts []string
-	if c.needs > 0 {
-		parts = append(parts, part(c.needs, sideSummaryNeeds))
-	}
-	if c.working > 0 {
-		parts = append(parts, part(c.working, sideSummaryWorking))
-	}
-	if c.unread > 0 {
-		parts = append(parts, part(c.unread, sideSummaryUnread))
-	}
-	if c.drafts > 0 {
-		if lang == LangEN && c.drafts > 1 {
-			parts = append(parts, fmt.Sprintf("%d drafts", c.drafts))
-		} else {
-			parts = append(parts, part(c.drafts, sideSummaryDraft))
-		}
-	}
-	return strings.Join(parts, " · ")
 }
 
 var (

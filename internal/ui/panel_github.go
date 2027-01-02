@@ -187,15 +187,86 @@ func (a *App) githubCacheError(err error) {
 
 func (a *App) storeGitHubStates(st *panelSessionState, key client.SessionKey, states map[string]string) {
 	st.githubStates.Set(states)
-	ss := a.activeSess.Peek()
-	if ss.Key() != key || a.githubCache == nil {
+	if a.githubCache == nil {
 		return
 	}
-	linked := make(map[string]string, len(ss.GitHub))
-	for _, u := range ss.GitHub {
+	var ghURLs []string
+	if ss := a.activeSess.Peek(); ss.Key() == key {
+		ghURLs = ss.GitHub
+	} else if d, ok := a.sidebarSessions[key]; ok {
+		ghURLs = d.Peek().session.GitHub
+	}
+	if len(ghURLs) == 0 {
+		return
+	}
+	linked := make(map[string]string, len(ghURLs))
+	for _, u := range ghURLs {
 		linked[u] = states[u]
 	}
 	a.githubCache.Update(a.hostByIDPeek(key.HostID).EngineID, key, linked, a.githubCacheError)
+}
+
+// resolveSidebarGitHubState resolves the latest known GitHub Issue/PR state for
+// a sidebar or hover-card item by checking reactive session state, shared host
+// preview state, and persisted disk cache in order.
+func (a *App) resolveSidebarGitHubState(sess client.Session, rawURL string) string {
+	shell := a.shellApp()
+	canonical := rawURL
+	if c, err := protocol.GitHubURL(rawURL); err == nil {
+		canonical = c
+	}
+	st := shell.panelSessionFor((panelTarget{host: sess.HostID, parent: sess.ID}).scopeKey())
+	ghStates := st.githubStates.Get()
+	state := ghStates[rawURL]
+	if state == "" && canonical != rawURL {
+		state = ghStates[canonical]
+	}
+	if (state == "" || state == "UNAVAILABLE") && sess.HostID != "" {
+		if prevState := shell.githubPreviewSignal(sess.HostID, canonical).Get().state; prevState != "" && prevState != "UNAVAILABLE" {
+			state = prevState
+		}
+	}
+	if state == "" && shell.githubCache != nil {
+		engine := shell.hostByIDPeek(sess.HostID).EngineID
+		if cached := shell.githubCache.Lookup(engine, sess.Key(), rawURL); cached != "" {
+			state = cached
+		} else if canonical != rawURL {
+			if cached := shell.githubCache.Lookup(engine, sess.Key(), canonical); cached != "" {
+				state = cached
+			}
+		}
+	}
+	return state
+}
+
+// openSidebarGitHubItem selects the owning session (if needed) and opens the
+// linked GitHub PR/Issue tab inside the workspace inspector, falling back to
+// the external browser when the host backend has no repository RPC.
+func (a *App) openSidebarGitHubItem(sess client.Session, rawURL string) {
+	shell := a.shellApp()
+	canonical, err := protocol.GitHubURL(rawURL)
+	if err != nil {
+		shell.openWebLink(rawURL)
+		return
+	}
+	if _, ok := shell.client.(repositoryClient); !ok {
+		shell.openWebLink(canonical)
+		return
+	}
+	mode := layoutDesktop
+	if shell.ctx != nil {
+		mode = classifyWidth(shell.ctx.Size().Peek().Width)
+	}
+	needSelect := shell.focusedConversationPeek().activeKey.Peek() != sess.Key()
+	if !needSelect && mode == layoutMobile && shell.router != nil && !strings.HasPrefix(shell.router.Path(), "/session/") {
+		needSelect = true
+	}
+	if needSelect {
+		shell.selectSessionInFocusedPane(sess.Key(), mode == layoutMobile)
+	}
+	scope := (panelTarget{host: sess.HostID, parent: sess.ID}).scopeKey()
+	shell.panelSessionFor(scope).openGitHub(canonical)
+	shell.showInspector(mode)
 }
 
 // The title bar and linked-items panel share one refresh loop for the visible session.
@@ -232,6 +303,8 @@ func (a *App) watchLinkedStatuses() {
 		var refresh func()
 		refresh = func() {
 			stop = a.ctx.After(githubStatusInterval, refresh)
+			st.linkedReqGen++
+			reqGen := st.linkedReqGen
 			go func() {
 				timed, done := context.WithTimeout(ctx, 30*time.Second)
 				defer done()
@@ -247,7 +320,11 @@ func (a *App) watchLinkedStatuses() {
 						}
 						return
 					}
+					if st.linkedReqGen != reqGen {
+						return
+					}
 					reportedFailure = false
+					st.linkedFailURLs, st.linkedFailAt = nil, time.Time{}
 					states := maps.Clone(st.githubStates.Peek())
 					titles := maps.Clone(st.githubTitles.Peek())
 					for _, u := range ss.GitHub {
@@ -256,6 +333,9 @@ func (a *App) watchLinkedStatuses() {
 					for _, ref := range r.GitHubRefs {
 						stVal := githubStatus(ref.State, ref.StateReason, ref.IsDraft)
 						states[ref.URL] = stVal
+						if c, err := protocol.GitHubURL(ref.URL); err == nil && c != ref.URL {
+							states[c] = stVal
+						}
 						if t := strings.TrimSpace(ref.Title); t != "" {
 							titles[ref.URL] = t
 						}
@@ -274,6 +354,292 @@ func (a *App) watchLinkedStatuses() {
 		}
 	}, func(a, b client.Session) bool {
 		return a.Key() == b.Key() && a.WorkspaceID == b.WorkspaceID && slices.Equal(a.GitHub, b.GitHub)
+	})
+}
+
+const sidebarLinkedBatchSize = 16
+
+type sidebarGitHubInFlight struct {
+	reqID uint64
+	urls  []string
+}
+
+type sidebarLinkedTarget struct {
+	key         client.SessionKey
+	workspaceID string
+	engineID    string
+	urls        []string
+}
+
+func sidebarLinkedTargetEqual(a, b sidebarLinkedTarget) bool {
+	return a.key == b.key &&
+		a.workspaceID == b.workspaceID &&
+		a.engineID == b.engineID &&
+		slices.Equal(a.urls, b.urls)
+}
+
+func collectVisibleSidebarLinkedTargets(
+	hosts []client.Host,
+	wsByH map[string][]client.Workspace,
+	sessByH map[string][]client.Session,
+	prefs client.SidebarPrefs,
+	lang Lang,
+	activeKey client.SessionKey,
+	now time.Time,
+) []sidebarLinkedTarget {
+	connByHost := make(map[string]client.Host, len(hosts))
+	for _, h := range hosts {
+		if h.ConnState == client.ConnConnected {
+			connByHost[h.ID] = h
+		}
+	}
+	if len(connByHost) == 0 {
+		return nil
+	}
+	v := buildSidebar(hosts, wsByH, sessByH, prefs, lang, now)
+	seen := make(map[client.SessionKey]bool)
+	var out []sidebarLinkedTarget
+	appendSess := func(ss client.Session) {
+		key := ss.Key()
+		if key == activeKey || ss.WorkspaceID == "" || len(ss.GitHub) == 0 || seen[key] {
+			return
+		}
+		h, ok := connByHost[ss.HostID]
+		if !ok {
+			return
+		}
+		seen[key] = true
+		out = append(out, sidebarLinkedTarget{
+			key:         key,
+			workspaceID: ss.WorkspaceID,
+			engineID:    h.EngineID,
+			urls:        slices.Clone(ss.GitHub),
+		})
+	}
+	for _, g := range v.groups {
+		folded := slices.Contains(prefs.Folded, g.key)
+		for _, ss := range g.sessions {
+			if folded {
+				if prefs.HideActive {
+					continue
+				}
+				if !sidebarBusy(ss, v.subs[ss.Key()]) && !sidebarNeedsUser(ss, v.needsApproval[ss.Key()]) {
+					continue
+				}
+			}
+			appendSess(ss)
+		}
+	}
+	if slices.Contains(prefs.OpenShelves, "working") {
+		for _, ss := range v.working {
+			appendSess(ss)
+		}
+	}
+	if slices.Contains(prefs.OpenShelves, "archived") {
+		for _, ss := range v.archive {
+			appendSess(ss)
+		}
+	}
+	if slices.Contains(prefs.OpenShelves, "sleep") {
+		for _, ss := range v.sleeping {
+			appendSess(ss)
+		}
+	}
+	return out
+}
+
+func (a *App) currentSessionForKeyPeek(key client.SessionKey) (client.Session, bool) {
+	if ss := a.activeSess.Peek(); ss.Key() == key {
+		return ss, true
+	}
+	for _, ss := range a.sessionsByH.Peek()[key.HostID] {
+		if ss.ID == key.SessionID {
+			return ss, true
+		}
+	}
+	return client.Session{}, false
+}
+
+// watchSidebarLinkedStatuses keeps linked GitHub Issue/PR statuses warm for
+// non-active visible sidebar sessions whenever expanded desktop cards or mobile
+// home cards display those pills, batching across all visible targets and
+// discarding stale or superseded responses.
+func (a *App) watchSidebarLinkedStatuses() {
+	repo, ok := a.client.(repositoryClient)
+	if !ok {
+		return
+	}
+	active, hidden := a.ctx.WindowActive(), a.ctx.WindowHidden()
+	probeCtx, cancelProbes := context.WithCancel(context.Background())
+	myui.OnCleanup(cancelProbes)
+
+	var currentTargets []sidebarLinkedTarget
+
+	var dispatchNext func()
+	dispatchNext = func() {
+		if probeCtx.Err() != nil {
+			return
+		}
+		if a.sidebarGitHubLoading == nil {
+			a.sidebarGitHubLoading = make(map[client.SessionKey]sidebarGitHubInFlight)
+		}
+		avail := sidebarLinkedBatchSize - len(a.sidebarGitHubLoading)
+		if avail <= 0 {
+			return
+		}
+		type batchReq struct {
+			target       sidebarLinkedTarget
+			gen          uint64
+			sidebarReqID uint64
+		}
+		var batch []batchReq
+		activeKey := a.activeKey.Peek()
+		for _, t := range currentTargets {
+			if t.key == activeKey {
+				continue
+			}
+			st := a.panelSessionFor((panelTarget{host: t.key.HostID, parent: t.key.SessionID}).scopeKey())
+			if a.githubCache != nil {
+				states := maps.Clone(st.githubStates.Peek())
+				for _, u := range t.urls {
+					if states[u] == "" {
+						if cached := a.githubCache.Lookup(t.engineID, t.key, u); cached != "" {
+							states[u] = cached
+						}
+					}
+				}
+				if !maps.Equal(states, st.githubStates.Peek()) {
+					st.githubStates.Set(states)
+				}
+			}
+			if cur, loading := a.sidebarGitHubLoading[t.key]; loading && slices.Equal(cur.urls, t.urls) {
+				continue
+			}
+			if slices.Equal(st.linkedURLs, t.urls) && time.Since(st.linkedAt) < githubFreshFor {
+				continue
+			}
+			if slices.Equal(st.linkedFailURLs, t.urls) && time.Since(st.linkedFailAt) < githubPreviewFailBackoff {
+				continue
+			}
+			a.sidebarGitHubReqSeq++
+			sidebarReqID := a.sidebarGitHubReqSeq
+			a.sidebarGitHubLoading[t.key] = sidebarGitHubInFlight{
+				reqID: sidebarReqID,
+				urls:  slices.Clone(t.urls),
+			}
+			st.linkedReqGen++
+			batch = append(batch, batchReq{target: t, gen: st.linkedReqGen, sidebarReqID: sidebarReqID})
+			if len(batch) >= avail {
+				break
+			}
+		}
+		if len(batch) == 0 {
+			return
+		}
+		go func(reqs []batchReq) {
+			for _, item := range reqs {
+				if probeCtx.Err() != nil {
+					break
+				}
+				t := item.target
+				timed, done := context.WithTimeout(probeCtx, 15*time.Second)
+				r, err := repo.Repository(timed, t.key.HostID, protocol.RepositoryRequest{
+					Action:      "github.status",
+					WorkspaceID: t.workspaceID,
+					SessionID:   t.key.SessionID,
+				})
+				done()
+				a.postUI(func() {
+					if probeCtx.Err() != nil {
+						return
+					}
+					if cur, ok := a.sidebarGitHubLoading[t.key]; ok && cur.reqID == item.sidebarReqID {
+						delete(a.sidebarGitHubLoading, t.key)
+					}
+					st := a.panelSessionFor((panelTarget{host: t.key.HostID, parent: t.key.SessionID}).scopeKey())
+					if st.linkedReqGen != item.gen {
+						// Superseded by a newer request (URL change or session became active).
+						dispatchNext()
+						return
+					}
+					if err != nil {
+						st.linkedFailURLs, st.linkedFailAt = slices.Clone(t.urls), time.Now()
+						dispatchNext()
+						return
+					}
+					// Discard response if session became active or its linked URLs/workspace changed in flight.
+					if a.activeKey.Peek() == t.key {
+						dispatchNext()
+						return
+					}
+					cur, exists := a.currentSessionForKeyPeek(t.key)
+					if !exists || cur.WorkspaceID != t.workspaceID || !slices.Equal(cur.GitHub, t.urls) {
+						dispatchNext()
+						return
+					}
+					st.linkedFailURLs, st.linkedFailAt = nil, time.Time{}
+					states := maps.Clone(st.githubStates.Peek())
+					titles := maps.Clone(st.githubTitles.Peek())
+					for _, u := range t.urls {
+						states[u] = "UNAVAILABLE"
+					}
+					for _, ref := range r.GitHubRefs {
+						stVal := githubStatus(ref.State, ref.StateReason, ref.IsDraft)
+						states[ref.URL] = stVal
+						if c, err := protocol.GitHubURL(ref.URL); err == nil && c != ref.URL {
+							states[c] = stVal
+						}
+						if title := strings.TrimSpace(ref.Title); title != "" {
+							titles[ref.URL] = title
+						}
+						a.seedGitHubPreview(t.key.HostID, ref.URL, "", ref.Title, stVal)
+					}
+					st.githubTitles.Set(titles)
+					a.storeGitHubStates(st, t.key, states)
+					st.linkedURLs, st.linkedAt = slices.Clone(t.urls), time.Now()
+					dispatchNext()
+				})
+			}
+			a.postUI(func() {
+				if probeCtx.Err() != nil {
+					return
+				}
+				for _, item := range reqs {
+					if cur, ok := a.sidebarGitHubLoading[item.target.key]; ok && cur.reqID == item.sidebarReqID {
+						delete(a.sidebarGitHubLoading, item.target.key)
+					}
+				}
+				dispatchNext()
+			})
+		}(batch)
+	}
+
+	myui.WatchFunc(func() []sidebarLinkedTarget {
+		if !active.Get() || hidden.Get() || a.settingsOpen.Get() || a.mobileSettings.Get() {
+			return nil
+		}
+		prefs := a.sidebarPrefs.Get()
+		show := prefs.Expanded || classifyWidth(a.ctx.Size().Get().Width) == layoutMobile
+		if !show {
+			return nil
+		}
+		return collectVisibleSidebarLinkedTargets(
+			a.hosts.Get(),
+			a.workspacesByH.Get(),
+			a.sessionsByH.Get(),
+			prefs,
+			a.lang.Get(),
+			a.activeKey.Get(),
+			time.Now(),
+		)
+	}, func(targets, _ []sidebarLinkedTarget) {
+		currentTargets = targets
+		if len(targets) == 0 {
+			return
+		}
+		dispatchNext()
+	}, func(a, b []sidebarLinkedTarget) bool {
+		return slices.EqualFunc(a, b, sidebarLinkedTargetEqual)
 	})
 }
 
