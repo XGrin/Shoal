@@ -1539,7 +1539,7 @@ func (a *App) quoteSelectionPopover() {
 				s.Shadow(colMenuShadow),
 				s.Enter(s.Y(4), s.Opacity(0)), s.Exit(s.Y(4), s.Opacity(0)),
 				myui.Animate(&myui.Transition{
-					Animation:    myui.Animation{Duration: 140 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)},
+					Animation:    myui.Animation{Duration: 140 * time.Millisecond, Ease: rheaEaseOut},
 					ExitDuration: 90 * time.Millisecond,
 				}),
 			)

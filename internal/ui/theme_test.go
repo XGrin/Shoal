@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,9 +40,9 @@ func contrastRatio(a, b s.Color) float64 {
 	return (la + 0.05) / (lb + 0.05)
 }
 
-// The working spinner is Shoal's blue in both appearances, with a value of its
-// own: the purple accent tint keeps coloring GitHub labels, the composer
-// underline and sidebar highlights.
+// The working spinner and colAccentTint share Shoal's ocean-blue accent family
+// in both appearances, using a darker light-mode ink step for colAccentTint so
+// text and links stay above WCAG AA 4.5:1 across all neutral surfaces.
 func TestSpinnerColorIsShoalBlueInBothAppearances(t *testing.T) {
 	light, dark, ok := colSpinner.Pair()
 	if !ok {
@@ -50,8 +51,12 @@ func TestSpinnerColorIsShoalBlueInBothAppearances(t *testing.T) {
 	if light != s.Hex("#2563eb") || dark != s.Hex("#6aa6ff") {
 		t.Fatalf("colSpinner = %s / %s, want #2563eb / #6aa6ff", hexColor(light), hexColor(dark))
 	}
-	if accentLight, accentDark, _ := colAccentTint.Pair(); light == accentLight || dark == accentDark {
-		t.Fatal("colSpinner must not share a side with colAccentTint")
+	accentLight, accentDark, accentOK := colAccentTint.Pair()
+	if !accentOK {
+		t.Fatal("colAccentTint must follow the window appearance")
+	}
+	if accentLight != s.Hex("#1d4ed8") || accentDark != s.Hex("#6aa6ff") {
+		t.Fatalf("colAccentTint = %s / %s, want #1d4ed8 / #6aa6ff", hexColor(accentLight), hexColor(accentDark))
 	}
 	// WCAG 1.4.11 asks 3:1 of graphical UI parts against their background.
 	for _, c := range []struct {
@@ -526,15 +531,15 @@ func TestTextScale200ResponsiveBreakpointsAndInteractivity(t *testing.T) {
 }
 
 func TestLinearMacOSDesignSystemTokensAndRadiusScale(t *testing.T) {
-	// Tightened Linear × macOS corner radius ladder.
+	// Concentric Linear × macOS corner radius ladder.
 	wantRadii := []struct {
 		name string
 		got  float32
 		want float32
 	}{
-		{"rheaRadiusKeycap", rheaRadiusKeycap, 5},
-		{"rheaRadiusControl", rheaRadiusControl, 7},
-		{"rheaRadiusField", rheaRadiusField, 9},
+		{"rheaRadiusKeycap", rheaRadiusKeycap, 6},
+		{"rheaRadiusControl", rheaRadiusControl, 8},
+		{"rheaRadiusField", rheaRadiusField, 10},
 		{"rheaRadiusPopover", rheaRadiusPopover, 12},
 		{"rheaRadiusPane", rheaRadiusPane, 14},
 		{"rheaRadiusComposer", rheaRadiusComposer, 16},
@@ -1083,5 +1088,78 @@ func TestTranscriptColorHierarchyAndTypography(t *testing.T) {
 			}
 			assertNoReactiveViolations(t, tt)
 		})
+	}
+}
+
+func TestDesignCraftInvariants(t *testing.T) {
+	// 1. Concentric corner radius math across tracks, menus, and controls.
+	if rheaRadiusField-2 != rheaRadiusControl {
+		t.Errorf("segmented track radius (%v) - pad (2) != control radius (%v)", rheaRadiusField, rheaRadiusControl)
+	}
+	if rheaRadiusPopover-4 != rheaRadiusControl {
+		t.Errorf("popover radius (%v) - pad (4) != control radius (%v)", rheaRadiusPopover, rheaRadiusControl)
+	}
+
+	// 2. Ocean-blue accent and coastal reasoning hue remain cool blue/cyan in both themes.
+	for _, tc := range []struct {
+		name  string
+		theme *myui.Theme
+	}{
+		{"light", LightTheme()},
+		{"dark", DarkTheme()},
+	} {
+		accent := tc.theme.Resolve(colAccentTint)
+		if !(accent.B > accent.R && accent.B > accent.G) {
+			t.Errorf("%s colAccentTint %s must stay in the ocean-blue family", tc.name, hexColor(accent))
+		}
+		reasoning := tc.theme.Resolve(colUsageReasoning)
+		if !(reasoning.B > reasoning.R && reasoning.G > reasoning.R) {
+			t.Errorf("%s colUsageReasoning %s must stay in the cool cyan family", tc.name, hexColor(reasoning))
+		}
+	}
+
+	// 3. Sentence-case English section/eyebrow labels.
+	for _, lbl := range []struct {
+		name, val string
+	}{
+		{"ApproveEyebrow", copyEN.ApproveEyebrow},
+		{"SettingsGroupPersonal", copyEN.SettingsGroupPersonal},
+		{"SettingsGroupDevices", copyEN.SettingsGroupDevices},
+	} {
+		if lbl.val == strings.ToUpper(lbl.val) {
+			t.Errorf("English label %s = %q must use sentence case", lbl.name, lbl.val)
+		}
+	}
+
+	// 4. Direct placeholders without trailing ellipses.
+	for _, ph := range []string{
+		copyZH.ComposerHint, copyZH.ComposerHintShort,
+		copyEN.ComposerHint, copyEN.ComposerHintShort,
+		copyZH.SearchPaletteHint, copyEN.SearchPaletteHint,
+		copyZH.SearchHostHint, copyEN.SearchHostHint,
+		copyZH.BrowseDirHint, copyEN.BrowseDirHint,
+		copyZH.SearchModelsFmt, copyEN.SearchModelsFmt,
+		copyZH.SearchFavModels, copyEN.SearchFavModels,
+		findPlaceholderCopy[LangZH], findPlaceholderCopy[LangEN],
+	} {
+		if strings.HasSuffix(ph, "…") || strings.HasSuffix(ph, "...") {
+			t.Errorf("placeholder %q must not end with an ellipsis", ph)
+		}
+	}
+
+	// 5. Concise single-clause setting subtitles end cleanly without trailing periods.
+	for _, sub := range []string{
+		copyZH.ThemeModeSub, copyEN.ThemeModeSub,
+		copyZH.LanguageSub, copyEN.LanguageSub,
+		copyZH.DevicesSub, copyEN.DevicesSub,
+		appZoomSub[LangZH], appZoomSub[LangEN],
+		appTextSizeSub[LangZH], appTextSizeSub[LangEN],
+		appCodeSizeSub[LangZH], appCodeSizeSub[LangEN],
+		appAlwaysTopSub[LangZH], appAlwaysTopSub[LangEN],
+		appMotionSub[LangZH], appMotionSub[LangEN],
+	} {
+		if strings.HasSuffix(sub, ".") || strings.HasSuffix(sub, "。") {
+			t.Errorf("short setting subtitle %q must not end with a trailing period", sub)
+		}
 	}
 }

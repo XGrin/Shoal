@@ -23,7 +23,7 @@ func (a *App) sessionCard(panel myui.Element, sess client.Session, ws client.Wor
 	panel.Style(
 		s.Of(menuSurface(), s.Width(296), s.Padding(0), s.Gap(0), s.Overflow(s.Clip)),
 		s.Enter(s.Opacity(0), s.Y(-3), s.Scale(.985)), s.Exit(s.Opacity(0)),
-		myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.EaseOut}, ExitDuration: 100 * time.Millisecond}),
+		myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut}, ExitDuration: 100 * time.Millisecond}),
 	).Children(func() {
 		// Top section: Title + Status pill + Agent & elapsed time
 		myui.Column().Style(s.Width(s.Fill), s.Padding(11, 13, 10, 13), s.Gap(7)).Children(func() {

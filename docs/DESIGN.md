@@ -48,7 +48,7 @@
    - 全站交互按钮统一收口至 `internal/ui/controls.go` 的四档原语：**Ghost**（透明无边框，悬停浮出轻底，用于工具栏与轻量行内动作）、**Elevated Secondary**（白底/暗色微抬升 + 细边 + 微投影，作为全站最主要的常规操作按钮）、**Primary**（深炭黑 `#18181b` / 亮灰白 `#f4f4f5` 实心，内置独立禁用态 `colPrimaryDisabledBg`/`colPrimaryDisabledInk`）、**Destructive**（克制的柔和危险洗底 + 细红边 + 危险文字）。
    - **同一视口最多出现 1 个实心 Primary 按钮**，仅用于当前唯一可执行的核心确认动作（如发送、提交、保存、新建确认）；其余操作统一降级为 Elevated Secondary 或 Ghost。
 4. **利落圆角阶梯与跨端触控尺度**：
-   - 桌面控件遵循紧凑高度（`24 / 28 / 30 / 32 DIP`）与收紧后的圆角阶梯（`5 / 7 / 9 / 12 / 14 / 16 DIP`）。
+   - 桌面控件遵循紧凑高度（`24 / 28 / 30 / 32 DIP`）与同心圆角阶梯（`6 / 8 / 10 / 12 / 14 / 16 DIP`）。
    - 手机与紧凑触控场景通过 `pickerDimension(desktop, touch)` 保证列表项与关键触发器达到 `44–48 DIP` 最小点击高度，并结合 `ctx.SafeArea()` 处理顶部刘海、底部指示条与软键盘避让。
 
 ---
@@ -89,15 +89,15 @@
 | `Palette.Warning` / `colWarnWash` | 审批/警告 | `#8a4b08` / `10%` | `#f5b942` / `15%` | 待审批、证书不匹配、中风险 |
 | `Palette.Success` / `colSuccessWash` | 成功/新增 | `#116932` / `10%` | `#34d399` / `15%` | 已连接、通过检查、Diff 新增 |
 | `colSpinner` | Shoal 工作态蓝 | `#2563eb` | `#6aa6ff` | 运行中旋转指示器 |
-| `colAccentTint` | 品牌点缀 | `#5b37f0` | `#a88fff` | GitHub 链接、子代理计数、收藏星标 |
+| `colAccentTint` | 海蓝单一强调色 | `#1d4ed8` | `#6aa6ff` | GitHub 链接、子代理计数、收藏星标与焦点点缀 |
 
 ### 3.2 圆角、尺寸与阴影 Token
 
 | Token | 数值（DIP） | 使用位置 |
 | --- | --- | --- |
-| `rheaRadiusKeycap` | `5` | 快捷键徽章（`rheaKbd`）、小标签、面包屑项、紧凑辅助图标按钮 |
-| `rheaRadiusControl` | `7` | 标准按钮、图标按钮、侧栏/设置/面板/选择器/移动端会话行、分段活动块 |
-| `rheaRadiusField` | `9` | 表单输入框、分段控件轨道、代码/命令块、附件芯片、状态微条 |
+| `rheaRadiusKeycap` | `6` | 快捷键徽章（`rheaKbd`）、状态微标、小标签、面包屑项、紧凑辅助图标按钮 |
+| `rheaRadiusControl` | `8` | 标准按钮、图标按钮、侧栏/设置/面板/选择器/移动端会话行、分段活动块（`10 - 2`、`12 - 4` 同心） |
+| `rheaRadiusField` | `10` | 表单输入框、分段控件轨道、代码/命令块、附件芯片、状态微条 |
 | `rheaRadiusPopover` | `12` | 分组卡片（`groupCard`）、下拉菜单、Popover、Toast、队列浮条 |
 | `rheaRadiusPane` | `14` | 内嵌工作区画布（`framedSurface`）、对话框（`dialogSurface`）、搜索面板 |
 | `rheaRadiusComposer` | `16` | 悬浮消息输入框卡片 |
@@ -112,13 +112,13 @@
 ## 4. 共享控件与状态规范（`internal/ui/controls.go`）
 
 - **画布与卡片**：`framedSurface`（`Radius(14)` 内嵌画布）、`groupCard`（`Radius(12)` + `colCardShadow` 分组卡片）、`menuSurface` / `pickerSurface`（`Radius(12)` 浮层菜单与选择器）、`dialogSurface`（`Radius(14)` 自适应模态对话框）。
-- **分段控件**：`segmentedTabsTrack` + `segmentedTab`（动态标签）、`segmentedTrack` + `segmentedChoice`（通用紧凑/撑满分段切换），外轨 `Radius(9)` 配同心内块 `Radius(7)`，复用 `colTabTrack`、`colTabActive`、`colTabShadow`。
+- **分段控件**：`segmentedTabsTrack` + `segmentedTab`（动态标签）、`segmentedTrack` + `segmentedChoice`（通用紧凑/撑满分段切换），外轨 `Radius(10)` 配同心内块 `Radius(8)`，复用 `colTabTrack`、`colTabActive`、`colTabShadow`。
 - **四档统一按钮原语**：文本按钮统一由 `controls.go` 的 `buttonBase(tier, label, height, onClick)` 驱动（`buttonGhost` / `buttonSecondary` / `buttonPrimary` / `buttonDestructive`），既有文本按钮入口已收口至 `controls.go`：
   - Ghost：`panelButton`（经 `buttonBase`）；`icons.go` 的 `iconBtn` / `iconButtonBase` / `copyIconBtn` 与 `compactTextButton` 语义同属 Ghost，保留各自实现，后续 Phase 收口
   - Elevated Secondary：`sizedActionBtn(..., false, ...)`、`quietActionPill(..., false, ...)`、`actionButtonBase(..., false, ...)`
   - Primary：`sizedActionBtn(..., true, ...)`、`quietActionPill(..., true, ...)`、`addButton`（禁用时通过 `s.Disabled(s.Opacity(1), s.Background(colPrimaryDisabledBg), ...)` + 子节点 `s.Disabled(s.TextColor(colPrimaryDisabledInk))` 切换为独立净色禁用态）
   - Destructive：`destructiveButton`、`dangerActionBtn`
-- **徽章与输入**：`rheaPillBadge`、`rheaWrappingPillBadge`、`rheaKbd` / `keycapBadge`、`formField`（`colCanvasSubtle` + `Radius(9)` + `colControlBorder` + `colFocusBorder`）、`settingsSearchField`、`embeddedSearch`、`clearSearch`。
+- **徽章与输入**：`rheaPillBadge`、`rheaWrappingPillBadge`（统一 `Radius(6)` 柔和矩形微标并启用 `tnum`）、`rheaKbd` / `keycapBadge`、`formField`（`colCanvasSubtle` + `Radius(10)` + `colControlBorder` + `colFocusBorder`）、`settingsSearchField`、`embeddedSearch`、`clearSearch`。
 - **可达状态与交互反馈**：
   - 所有交互控件区分 **悬停**、**按下**、**键盘焦点**（`FocusRingWidth: 2`）、**选中** 和 **禁用**（Primary 使用独立净色禁用 Token，其余档位使用清晰降权与 `CursorDefault` 并拦截点击）。
   - 加载态优先使用 `rheaSkeletonBar` 或 `loadingMessage` / `panelLoading`；空态统一复用 `emptyMessage` 并提供下一步动作；错误态明确说明原因并提供重试入口。

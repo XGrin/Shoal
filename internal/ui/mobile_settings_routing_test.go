@@ -298,17 +298,17 @@ func TestMobileSettingsIndexNavigationSearchAndTouchTargets(t *testing.T) {
 			mobileSettingsIndex, app.mobileSettingsSection.Peek())
 	}
 
-	// Verify DEVICE group is above PERSONAL group, and Hosts/Devices is first in DEVICE.
-	deviceGroupRect, ok := tt.Find("DEVICE")
+	// Verify Device group is above Personal group, and Hosts/Devices is first in Device.
+	deviceGroupRect, ok := tt.Find("Device")
 	if !ok {
-		t.Fatalf("missing DEVICE group label; texts=%q", tt.Texts())
+		t.Fatalf("missing Device group label; texts=%q", tt.Texts())
 	}
-	personalGroupRect, ok := tt.Find("PERSONAL")
+	personalGroupRect, ok := tt.Find("Personal")
 	if !ok {
-		t.Fatalf("missing PERSONAL group label; texts=%q", tt.Texts())
+		t.Fatalf("missing Personal group label; texts=%q", tt.Texts())
 	}
 	if deviceGroupRect.Y >= personalGroupRect.Y {
-		t.Fatalf("expected DEVICE group (Y=%.1f) above PERSONAL group (Y=%.1f)", deviceGroupRect.Y, personalGroupRect.Y)
+		t.Fatalf("expected Device group (Y=%.1f) above Personal group (Y=%.1f)", deviceGroupRect.Y, personalGroupRect.Y)
 	}
 	hostsRect, ok := tt.Find("Hosts")
 	if !ok {

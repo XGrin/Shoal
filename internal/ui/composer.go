@@ -164,7 +164,7 @@ func (a *App) composerView(mode layoutMode, centered bool, metrics *composerDock
 							return 1
 						}
 						return 0
-					}, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
+					}, myui.Animation{Duration: 180 * time.Millisecond, Ease: rheaEaseOut})
 					cardEl = myui.Column().Style(s.Width(s.Fill), s.Radius(rheaRadiusComposer), s.Background(colComposerBg), s.BorderWidth(1), s.BorderColor(colComposerEdge), s.FocusWithin(s.BorderColor(colFocusBorder)), s.Shadow(colComposerLift),
 						s.Dynamic(func() s.Attr {
 							if a.activeSessionProjectRemoved() {
@@ -583,7 +583,7 @@ func (a *App) agentReadinessNotice(h client.Host, cp copySet, mode layoutMode, c
 	}
 	barStyle := s.Of(
 		s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.Gap(10), s.Wrap(true), s.Padding(7, 12), s.Radius(rheaRadiusField),
+		s.Gap(12), s.Wrap(true), s.Padding(8, 12), s.Radius(rheaRadiusField),
 		s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
 	)
 	if centeredMaxWidth {
@@ -684,7 +684,7 @@ func (a *App) approvalDock() {
 		denyKeycaps := a.effectiveShortcutKeycaps(shortcutDenyAction)
 
 		myui.Column().Style(
-			s.Width(s.Fill), s.Padding(13, 15), s.Radius(rheaRadiusPane), s.Gap(10),
+			s.Width(s.Fill), s.Padding(16), s.Radius(rheaRadiusPane), s.Gap(12),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colComposerLift),
@@ -757,7 +757,7 @@ func approvalChoiceRow(label, keycap string, primary, disabled bool, onClick fun
 	if primary {
 		tier = buttonPrimary
 	}
-	r, _ := buttonBase(tier, label, pickerDimension(34, mobileTouchTarget), onClick)
+	r, _ := buttonBase(tier, label, pickerDimension(36, mobileTouchTarget), onClick)
 	r.Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(0, 12)).Disabled(disabled)
 	r.Children(func() {
 		myui.Text(label).Style(buttonTextAttr(tier, 12.5), s.MinWidth(0), s.MaxLines(1))
@@ -777,8 +777,8 @@ func (a *App) interruptedTurnDock() {
 
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-			s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true),
-			s.Padding(10, 14), s.Radius(rheaRadiusPane),
+			s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true),
+			s.Padding(12, 16), s.Radius(rheaRadiusPane),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colPaneShadow),
@@ -924,8 +924,8 @@ func (a *App) permissionPendingDock() {
 
 		myui.Row().Style(
 			s.Direction(s.Horizontal), s.Width(s.Fill), s.Align(s.Center),
-			s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true),
-			s.Padding(9, 14), s.Radius(rheaRadiusPane),
+			s.Justify(s.SpaceBetween), s.Gap(12), s.Wrap(true),
+			s.Padding(12, 16), s.Radius(rheaRadiusPane),
 			s.Background(colComposerBg),
 			s.BorderWidth(1), s.BorderColor(colHairlineFirm),
 			s.Shadow(colPaneShadow),
@@ -1558,7 +1558,7 @@ func compactModelRow(prov client.Provider, title, subProvider string, active, fa
 			s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
 		).Focusable().Role(myui.RoleButton).Label(title).Description(subProvider).OnClick(onClick)
 		body.Children(func() {
-			agentMark(prov, 14.5)
+			agentMark(prov, 14)
 			myui.Text(title).Style(s.FontSize(13), s.FontWeight(weight), s.MaxLines(1), s.NoShrink(false))
 			if subProvider != "" {
 				myui.Text(subProvider).Style(s.FontSize(12), s.TextColor(colTextTertiary), s.MaxLines(1), s.MaxWidth(s.Percent(35)), s.NoShrink(true))
@@ -1576,9 +1576,9 @@ func compactModelRow(prov client.Provider, title, subProvider string, active, fa
 			).Focusable().Role(myui.RoleButton).Label("Favorite " + title).OnClick(onToggleFav)
 			starBtn.Children(func() {
 				if favorite {
-					glyph(icStarFilled, 13, colAccentTint)
+					glyph(icStarFilled, 14, colAccentTint)
 				} else {
-					glyph(icStar, 13, colTextTertiary)
+					glyph(icStar, 14, colTextTertiary)
 				}
 			})
 		}

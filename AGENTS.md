@@ -69,7 +69,7 @@
 
 ### 界面
 
-- 全部 Shoal 界面统一采用 **Shoal Linear × macOS 原生质感** 作为视觉基准（基于 shadcn/ui Rhea Neutral 调校）：遵循克制的中性表面层级（Shell → Subtle Canvas → Main Canvas → Elevated Surface）、紧凑利落的圆角阶梯（`5 / 7 / 9 / 12 / 14 / 16 DIP`）、极细边环与轻量微投影；常规正文与标签优先 Regular 字重，仅主标题、当前分支、关键数字与主按钮使用 Medium/Semibold。组件使用 Go 和 MyGo Native UI 实现，通过共享主题与控件统一桌面、平板和手机端的视觉表现，移动端保持 `44–48 DIP` 最小触控目标与平台惯例。
+- 全部 Shoal 界面统一采用 **Shoal Linear × macOS 原生质感** 作为视觉基准（基于 shadcn/ui Rhea Neutral 调校）：遵循克制的中性表面层级（Shell → Subtle Canvas → Main Canvas → Elevated Surface）、同心圆角阶梯（`6 / 8 / 10 / 12 / 14 / 16 DIP`）、极细边环与轻量微投影；常规正文与标签优先 Regular 字重，仅主标题、当前分支、关键数字与主按钮使用 Medium/Semibold。组件使用 Go 和 MyGo Native UI 实现，通过共享主题与控件统一桌面、平板和手机端的视觉表现，移动端保持 `44–48 DIP` 最小触控目标与平台惯例。
 - 全站按钮严格收口为 `internal/ui/controls.go` 的四档共享原语（**Ghost / Elevated Secondary / Primary / Destructive**）：工具栏与轻量行内动作走 Ghost，常规操作统一走白底微投影 Elevated Secondary，危险动作走克制的柔和 Destructive，**同一视口最多出现 1 个实心 Primary 按钮**（仅用于当前唯一可执行的核心确认动作，禁用时切换至独立的 `colPrimaryDisabledBg`/`colPrimaryDisabledInk` 而非整块半透明）。
 - 修改前先找同类界面。颜色、排版、尺寸、间距、圆角、图标和动效优先复用现有规范。[theme.go](internal/ui/theme.go) 定义主题与语义配色，[controls.go](internal/ui/controls.go) 提供共享控件，[icons.go](internal/ui/icons.go) 管理图标。新增跨页面规则时放进相应共享位置。
 - 为实际可达的状态逐一设计和验证。加载时用与最终布局对应的骨架屏（Skeleton），短暂等待可复用 `loadingMessage`。空状态复用 `emptyMessage`，在有下一步时给出动作。错误状态交代发生了什么，能恢复时提供重试或恢复入口。
@@ -114,6 +114,7 @@
    - Windows Git 检出默认将文本文件换行转为 `\r\n`，导致 `//go:embed` 嵌入的文本（如 `schema.sql`）含 CRLF；测试对嵌入文本做含 `\n` 的子串匹配或替换前，须先 `strings.ReplaceAll(s, "\r\n", "\n")` 归一化换行。
    - 多 `EngineClient` 连接共享同一会话的测试中，各客户端通过独立订阅异步接收 `EventTurnFinished`，而 `SendMessage` 会按发送端本地缓存状态拒绝 `SessionRunning`；再次发送前须同时等发送端自身快照进入 `SessionIdle` 且 `ActiveTurnID == ""`（连同预期条目数/状态），不可只等待另一客户端观测到回合结束。
    - Windows 的 `time.Now().UnixNano()` 时钟分辨率较粗，快速循环里拿它拼接 `RequestID`、`Item.ID` 等唯一键会在同一 tick 撞车（触发幂等冲突或静默覆盖）；测试内生成唯一标识改用单调递增计数器（如 `atomic.Uint64`）或循环索引。
+   - `Engine.Close` 会先关闭 provider session 再等待回合协程退出，测试用假 `harness.Session` 在后台 `Prompt` 协程中发送事件时，不可先解锁再写 `events` channel（会与 `Close` 里的 `close(events)` 竞态并触发 send on closed channel）；应通过持有同一互斥锁的 `emit` 辅助方法在锁内完成 `!closed` 检查与缓冲发送。
 3. UI 改动运行真实应用，检查受影响场景的亮暗主题。布局变更补窄窗，移动端专属变更在对应模拟器或设备验证。用同尺寸、同测试数据制作变更前后的截图。桌面自动截图复用 `e2e` 构建的 MyGo Automation 和 `-mock`，对外截图只使用可公开的测试数据。
 4. PR 按[仓库模板](.github/pull_request_template.md)记录关联 Issue、改动范围、实际命令、结果和测试覆盖。
 5. 工作区已有 `docs/STATUS.md` 时，更新完成项、验证结果、风险与下一步。改变已批准的架构时记录 ADR。

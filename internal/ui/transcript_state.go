@@ -1526,7 +1526,7 @@ func (a *App) finishPendingRiseGlide(promptID string, ctx *myui.Context) {
 		if r.id == a.risenPromptID.Peek() {
 			a.listEl.ScrollTo(i, s.Start, myui.Animation{
 				Duration: 280 * time.Millisecond,
-				Ease:     myui.CubicBezier(.165, .84, .44, 1),
+				Ease:     rheaEaseOut,
 			})
 			a.stopRiseGlideTimer()
 			if ctx != nil {

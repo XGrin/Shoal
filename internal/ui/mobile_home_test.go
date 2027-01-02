@@ -743,7 +743,6 @@ func longPressMobileRow(t *testing.T, tt *myui.Tester, label string) {
 	tt.Advance(400 * time.Millisecond)
 	settleFrames(tt)
 }
-
 func TestMobileHomeSessionLongPressAndRename(t *testing.T) {
 	for _, lang := range []Lang{LangEN, LangZH} {
 		t.Run(fmt.Sprintf("lang_%d", lang), func(t *testing.T) {

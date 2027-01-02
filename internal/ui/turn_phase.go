@@ -308,9 +308,9 @@ func composerPlaceholder(phase turnPhaseState, short bool, lang Lang) string {
 		return "处理上方授权，或直接回复"
 	case phaseWaitingSubagents:
 		if short {
-			return [2]string{"回复…", "Reply…"}[lang]
+			return [2]string{"回复", "Reply"}[lang]
 		}
-		return [2]string{"回复… · Esc 停止", "Reply… · Esc to stop"}[lang]
+		return [2]string{"回复 · Esc 停止", "Reply · Esc to stop"}[lang]
 	default:
 		if phase.steering {
 			if short {

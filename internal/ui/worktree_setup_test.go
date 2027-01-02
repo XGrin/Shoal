@@ -81,7 +81,7 @@ func TestWorktreeSetupDockFailedMobileAndRetry(t *testing.T) {
 		"工作树准备失败",
 		"退出码 1",
 		"首条消息尚未发出",
-		"可修复环境后重试，或跳过初始化直接发送第一条消息。",
+		"可修复环境后重试，或跳过初始化直接发送第一条消息",
 		"跳过并继续",
 		"重试",
 	} {

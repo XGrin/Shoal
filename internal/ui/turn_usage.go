@@ -190,8 +190,8 @@ func (a *App) renderTurnUsageFooterEntry(r *transcriptRow, ready func() bool, sh
 				Expanded(open.Get).
 				OnClick(func() { open.Set(!open.Peek()) }).
 				Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(3),
-					s.Height(btnHeight), s.Padding(0, 7), s.Radius(rheaRadiusControl),
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(4),
+					s.Height(btnHeight), s.Padding(0, 8), s.Radius(rheaRadiusControl),
 					s.Background(s.Transparent),
 					s.When(open.Get, s.Background(colRowSelected)),
 					s.Hover(s.Background(colRowHover)),
@@ -205,7 +205,7 @@ func (a *App) renderTurnUsageFooterEntry(r *transcriptRow, ready func() bool, sh
 					s.When(open.Get, s.TextColor(s.Palette.Text)),
 					s.NoWrap(true),
 				)
-				glyph(icChevDown, 10.5, colTranscriptMeta).Style(
+				glyph(icChevDown, 12, colTranscriptMeta).Style(
 					s.When(open.Get, s.Rotate(180), s.TextColor(colTextSecondary)),
 				)
 			})
@@ -250,8 +250,8 @@ func renderTurnUsageDesktopPopover(u protocol.TurnUsage, lang Lang) {
 		s.Width(308), s.Radius(rheaRadiusPopover-1), s.Overflow(s.Clip),
 	).Children(func() {
 		// Hero telemetry block + segmented bar
-		myui.Column().Style(s.Width(s.Fill), s.Padding(14, 16, 12, 16), s.Gap(10)).Children(func() {
-			myui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+		myui.Column().Style(s.Width(s.Fill), s.Padding(16, 16, 12, 16), s.Gap(12)).Children(func() {
+			myui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				myui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 					myui.Text(turnUsageHeading[lang]).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(colTextSecondary))
 					if u.Calls > 0 {
@@ -262,9 +262,9 @@ func renderTurnUsageDesktopPopover(u protocol.TurnUsage, lang Lang) {
 
 				myui.Row().Style(s.Width(s.Fill), s.Align(s.End), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 					if hasTotal {
-						myui.Row().Style(s.Align(s.End), s.Gap(4.5), s.NoShrink(true)).Children(func() {
+						myui.Row().Style(s.Align(s.End), s.Gap(4), s.NoShrink(true)).Children(func() {
 							myui.Text(groupedTokens(total)).Style(
-								s.FontSize(21), s.FontWeight(s.Semibold), s.LetterSpacing(-0.5),
+								s.FontSize(22), s.FontWeight(s.Semibold),
 								s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true),
 							)
 							myui.Text("Token").Style(
@@ -275,14 +275,14 @@ func renderTurnUsageDesktopPopover(u protocol.TurnUsage, lang Lang) {
 					}
 					if rate, ok := u.Tokens.CacheHitRate(); ok {
 						pct := int(math.Round(rate * 100))
-						myui.Row().Style(s.Align(s.End), s.Gap(3.5), s.Margin(0, 0, 1.5, 0), s.NoShrink(true)).Children(func() {
+						myui.Row().Style(s.Align(s.End), s.Gap(4), s.Margin(0, 0, 2, 0), s.NoShrink(true)).Children(func() {
 							myui.Text(fmt.Sprintf("%d%%", pct)).Style(
 								s.FontSize(12.5), s.FontWeight(s.Semibold), s.FontFeatures("tnum"),
 								s.TextColor(cacheHitInk(rate)), s.NoWrap(true),
 							)
 							myui.Text([2]string{"缓存命中", "cache hit"}[lang]).Style(
 								s.FontSize(11), s.TextColor(colTextTertiary),
-								s.Margin(0, 0, 0.5, 0), s.NoWrap(true),
+								s.NoWrap(true),
 							)
 						})
 					}
@@ -290,13 +290,13 @@ func renderTurnUsageDesktopPopover(u protocol.TurnUsage, lang Lang) {
 			})
 
 			if u.Tokens.HasBreakdown() {
-				renderTokenBreakdownBar(u.Tokens, 5.5)
+				renderTokenBreakdownBar(u.Tokens, 6)
 			}
 		})
 
 		// Token breakdown ledger aligned to the right value + percentage grid
 		if u.Tokens.HasBreakdown() {
-			myui.Column().Style(s.Width(s.Fill), s.Padding(0, 16, 14, 16), s.Gap(6)).Children(func() {
+			myui.Column().Style(s.Width(s.Fill), s.Padding(0, 16, 16, 16), s.Gap(8)).Children(func() {
 				renderDesktopBreakdownRow(usageLabelInput[lang], u.Tokens.Input, shareTotal, colUsageInput)
 				renderDesktopBreakdownRow(usageLabelCacheRead[lang], u.Tokens.CacheRead, shareTotal, colUsageCacheRead)
 				renderDesktopBreakdownRow(usageLabelCacheWrite[lang], u.Tokens.CacheWrite, shareTotal, colUsageCacheWrite)
@@ -314,7 +314,7 @@ func renderTurnUsageDesktopPopover(u protocol.TurnUsage, lang Lang) {
 				}
 			}
 			myui.Column().Style(
-				s.Width(s.Fill), s.Padding(11, 16, 13, 16), s.Gap(7),
+				s.Width(s.Fill), s.Padding(12, 16), s.Gap(8),
 				s.Background(colCanvasSubtle),
 				s.BorderWidth(1, 0, 0, 0), s.BorderColor(colHairline),
 			).Children(func() {
@@ -383,9 +383,9 @@ func renderTurnUsageMobileSheet(u protocol.TurnUsage, lang Lang, onClose func())
 		myui.Column().Style(s.Width(s.Fill), s.Padding(0, 2, 2, 2), s.Gap(10)).Children(func() {
 			myui.Row().Style(s.Width(s.Fill), s.Align(s.End), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 				if hasTotal {
-					myui.Row().Style(s.Align(s.End), s.Gap(5), s.NoShrink(true)).Children(func() {
+					myui.Row().Style(s.Align(s.End), s.Gap(4), s.NoShrink(true)).Children(func() {
 						myui.Text(groupedTokens(total)).Style(
-							s.FontSize(28), s.FontWeight(s.Semibold), s.LetterSpacing(-0.6),
+							s.FontSize(28), s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true),
 						)
 						myui.Text("Token").Style(
@@ -396,14 +396,14 @@ func renderTurnUsageMobileSheet(u protocol.TurnUsage, lang Lang, onClose func())
 				}
 				if rate, ok := u.Tokens.CacheHitRate(); ok {
 					pct := int(math.Round(rate * 100))
-					myui.Row().Style(s.Align(s.End), s.Gap(4), s.Margin(0, 0, 3.5, 0), s.NoShrink(true)).Children(func() {
+					myui.Row().Style(s.Align(s.End), s.Gap(4), s.Margin(0, 0, 4, 0), s.NoShrink(true)).Children(func() {
 						myui.Text(fmt.Sprintf("%d%%", pct)).Style(
 							s.FontSize(14.5), s.FontWeight(s.Semibold), s.FontFeatures("tnum"),
 							s.TextColor(cacheHitInk(rate)), s.NoWrap(true),
 						)
 						myui.Text([2]string{"缓存命中", "cache hit"}[lang]).Style(
 							s.FontSize(12), s.TextColor(colTextTertiary),
-							s.Margin(0, 0, 0.5, 0), s.NoWrap(true),
+							s.NoWrap(true),
 						)
 					})
 				}
@@ -415,7 +415,7 @@ func renderTurnUsageMobileSheet(u protocol.TurnUsage, lang Lang, onClose func())
 				)
 			}
 			if u.Tokens.HasBreakdown() {
-				renderTokenBreakdownBar(u.Tokens, 7)
+				renderTokenBreakdownBar(u.Tokens, 8)
 			}
 		})
 
@@ -443,19 +443,19 @@ func renderTurnUsageMobileSheet(u protocol.TurnUsage, lang Lang, onClose func())
 				myui.Column().Style(
 					s.Width(s.Fill), s.Radius(rheaRadiusPopover), s.Overflow(s.Clip),
 					s.Background(colCanvasSubtle), s.BorderWidth(1), s.BorderColor(colHairline),
-					s.Padding(3, 0),
+					s.Padding(4, 0),
 				).Children(func() {
 					for i, item := range rows {
 						if i > 0 {
-							renderInsetUsageDivider(14)
+							renderInsetUsageDivider(16)
 						}
 						share := formatSharePercent(*item.val, shareTotal)
 						myui.Row().Style(
-							s.Width(s.Fill), s.MinHeight(36), s.Padding(7, 14),
-							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+							s.Width(s.Fill), s.MinHeight(36), s.Padding(8, 16),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
 						).Children(func() {
-							myui.Row().Style(s.Align(s.Center), s.Gap(9), s.MinWidth(0)).Children(func() {
-								renderBreakdownSwatch(item.col, 7)
+							myui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+								renderBreakdownSwatch(item.col, 8)
 								myui.Text(item.label).Style(s.FontSize(13.5), s.TextColor(colTextSecondary))
 							})
 							myui.Row().Style(s.Align(s.Center), s.Gap(12), s.NoShrink(true)).Children(func() {
@@ -497,7 +497,7 @@ func renderTurnUsageMobileSheet(u protocol.TurnUsage, lang Lang, onClose func())
 				).Children(func() {
 					for i, m := range u.Models {
 						if i > 0 {
-							renderInsetUsageDivider(14)
+							renderInsetUsageDivider(16)
 						}
 						toks, hasToks := m.Tokens.TotalTokens()
 						roleLabel := formatModelRoleLabel(m.Role, lang)
@@ -506,10 +506,10 @@ func renderTurnUsageMobileSheet(u protocol.TurnUsage, lang Lang, onClose func())
 							share = formatSharePercent(toks, modelSum)
 						}
 						myui.Row().Style(
-							s.Width(s.Fill), s.MinHeight(46), s.Padding(9, 14),
-							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+							s.Width(s.Fill), s.MinHeight(48), s.Padding(8, 16),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
 						).Children(func() {
-							myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1.5)).Children(func() {
+							myui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 								myui.Text(m.Model).Style(
 									s.FontSize(13.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text),
 									s.MaxLines(1), s.MinWidth(0),

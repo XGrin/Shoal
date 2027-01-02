@@ -89,6 +89,13 @@ func (s *authFakeSession) Cancel(context.Context) error { return nil }
 func (s *authFakeSession) RespondApproval(context.Context, string, bool) error {
 	return nil
 }
+func (s *authFakeSession) emit(ev harness.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.events <- ev
+	}
+}
 func (s *authFakeSession) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -100,27 +107,31 @@ func (s *authFakeSession) Close() error {
 }
 func (s *authFakeSession) Prompt(_ context.Context, input harness.PromptInput) error {
 	go func() {
-		s.mu.Lock()
-		closed := s.closed
-		s.mu.Unlock()
-		if closed {
-			return
-		}
 		switch input.Text {
 		case "trigger-401":
-			s.events <- harness.Event{Kind: harness.EventTurnFailed, Error: "401 Unauthorized: token expired"}
+			s.emit(harness.Event{Kind: harness.EventTurnFailed, Error: "401 Unauthorized: token expired"})
 		case "trigger-auth-push":
-			s.events <- harness.Event{
+			s.emit(harness.Event{
 				Kind:      harness.EventAuthStatusUpdated,
 				AuthState: protocol.AuthUnauthenticated,
-			}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		default:
-			s.events <- harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "ok"}
-			s.events <- harness.Event{Kind: harness.EventTurnCompleted}
+			s.emit(harness.Event{Kind: harness.EventMessageCompleted, ItemID: "m1", Text: "ok"})
+			s.emit(harness.Event{Kind: harness.EventTurnCompleted})
 		}
 	}()
 	return nil
+}
+
+func TestAuthFakeSessionDropsEventsEmittedAfterClose(t *testing.T) {
+	for range 64 {
+		s := &authFakeSession{id: "auth-sess-close", events: make(chan harness.Event, 16)}
+		if err := s.Prompt(context.Background(), harness.PromptInput{Text: "trigger-auth-push"}); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Close()
+	}
 }
 
 func TestEngineHelloAdvertisesProviderAuthAndSyncsAuthUpdates(t *testing.T) {

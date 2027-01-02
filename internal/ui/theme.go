@@ -159,7 +159,7 @@ var (
 	colSidebarActiveGroupBorder = s.LightDark(s.RGBA(10, 10, 14, 0.15), s.RGBA(255, 255, 255, 0.16))
 	colSidebarRowSelectedBg     = s.LightDark(s.Hex("#ffffff"), s.Hex("#222226"))
 	colSidebarRowSelectedBorder = s.LightDark(s.RGBA(10, 10, 14, 0.11), s.RGBA(255, 255, 255, 0.13))
-	colSidebarRowSelectedShadow = s.BoxShadow{Y: 1, Blur: 3, Color: s.LightDark(s.RGBA(0, 0, 0, 0.055), s.RGBA(0, 0, 0, 0.24))}
+	colSidebarRowSelectedShadow = s.BoxShadow{Y: 1, Blur: 3, Color: s.LightDark(s.RGBA(0, 0, 0, 0.055), s.RGBA(0, 0, 0, 0))}
 	colBarHover                 = colRowHover
 	colBarPressed               = s.LightDark(s.RGBA(10, 10, 14, 0.09), s.RGBA(255, 255, 255, 0.11))
 	colBarInk                   = s.LightDark(s.Hex("#525252"), s.Hex("#a3a3a3"))
@@ -177,31 +177,33 @@ var (
 	colSecondaryBtnHover        = s.LightDark(s.Hex("#f7f7f9"), s.Hex("#2a2a2f"))
 	colSecondaryBtnPressed      = s.LightDark(s.Hex("#efeff2"), s.Hex("#323238"))
 	colSecondaryBtnBorder       = s.LightDark(s.RGBA(10, 10, 14, 0.10), s.RGBA(255, 255, 255, 0.10))
-	colSecondaryBtnShadow       = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(0, 0, 0, 0.28))}
+	colSecondaryBtnShadow       = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(0, 0, 0, 0))}
 	colSwitchTrackOn            = s.LightDark(s.Hex("#52525b"), s.Hex("#a1a1aa"))
 	colSwitchTrackOff           = s.LightDark(s.Hex("#e4e4e7"), s.Hex("#27272a"))
 	colSwitchThumbOn            = s.LightDark(s.Hex("#ffffff"), s.Hex("#18181b"))
 	colSwitchThumbOff           = s.LightDark(s.Hex("#ffffff"), s.Hex("#8e8e96"))
 	colClaudeMark               = s.LightDark(s.Hex("#c96442"), s.Hex("#d97757"))
-	colAccentTint               = s.LightDark(s.Hex("#5b37f0"), s.Hex("#a88fff"))
-	colKeycapBg                 = s.LightDark(s.RGBA(10, 10, 14, 0.05), s.RGBA(255, 255, 255, 0.08))
-	colBackdrop                 = s.LightDark(s.RGBA(0, 0, 0, 0.24), s.RGBA(0, 0, 0, 0.56))
-	colDangerWash               = s.LightDark(s.RGBA(220, 38, 38, 0.09), s.RGBA(255, 100, 103, 0.16))
-	colDangerWashHover          = s.LightDark(s.RGBA(220, 38, 38, 0.14), s.RGBA(255, 100, 103, 0.22))
-	colDangerWashPressed        = s.LightDark(s.RGBA(220, 38, 38, 0.20), s.RGBA(255, 100, 103, 0.28))
-	colDangerBorder             = s.LightDark(s.RGBA(185, 28, 28, 0.24), s.RGBA(255, 133, 135, 0.28))
-	colWarnWash                 = s.LightDark(s.RGBA(180, 105, 14, 0.10), s.RGBA(245, 185, 66, 0.15))
-	colSuccessWash              = s.LightDark(s.RGBA(22, 163, 74, 0.10), s.RGBA(52, 211, 153, 0.15))
-	colTabTrack                 = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#141417"))
-	colTabActive                = s.LightDark(s.Hex("#ffffff"), s.Hex("#2a2a2f"))
-	colCardShadow               = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.03), s.RGBA(0, 0, 0, 0.22))}
-	colPaneShadow               = s.BoxShadow{Y: 1, Blur: 4, Color: s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(0, 0, 0, 0.35))}
-	colTabShadow                = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.07), s.RGBA(0, 0, 0, 0.42))}
-	colComposerLift             = s.BoxShadow{Y: 6, Blur: 20, Color: s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(0, 0, 0, 0.40))}
-	colMenuShadow               = s.BoxShadow{Y: 12, Blur: 32, Color: s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(0, 0, 0, 0.55))}
-	// colSpinner is the working indicator's own Shoal blue: the accent tint keeps
-	// tinting GitHub labels, the composer underline and sidebar highlights.
-	// colSpinnerPulse is what its stretched arc fades toward in each appearance.
+	// colAccentTint unifies Shoal's single ocean-blue accent family with colSpinner,
+	// using a darker ink step in light mode so text and links exceed WCAG AA 4.5:1
+	// across all neutral surfaces including colRowSelected (#e9e9ec).
+	colAccentTint        = s.LightDark(s.Hex("#1d4ed8"), s.Hex("#6aa6ff"))
+	colKeycapBg          = s.LightDark(s.RGBA(10, 10, 14, 0.05), s.RGBA(255, 255, 255, 0.08))
+	colBackdrop          = s.LightDark(s.RGBA(0, 0, 0, 0.24), s.RGBA(0, 0, 0, 0.56))
+	colDangerWash        = s.LightDark(s.RGBA(220, 38, 38, 0.09), s.RGBA(255, 100, 103, 0.16))
+	colDangerWashHover   = s.LightDark(s.RGBA(220, 38, 38, 0.14), s.RGBA(255, 100, 103, 0.22))
+	colDangerWashPressed = s.LightDark(s.RGBA(220, 38, 38, 0.20), s.RGBA(255, 100, 103, 0.28))
+	colDangerBorder      = s.LightDark(s.RGBA(185, 28, 28, 0.24), s.RGBA(255, 133, 135, 0.28))
+	colWarnWash          = s.LightDark(s.RGBA(180, 105, 14, 0.10), s.RGBA(245, 185, 66, 0.15))
+	colSuccessWash       = s.LightDark(s.RGBA(22, 163, 74, 0.10), s.RGBA(52, 211, 153, 0.15))
+	colTabTrack          = s.LightDark(s.Hex("#f4f4f5"), s.Hex("#141417"))
+	colTabActive         = s.LightDark(s.Hex("#ffffff"), s.Hex("#2a2a2f"))
+	colCardShadow        = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.03), s.RGBA(0, 0, 0, 0))}
+	colPaneShadow        = s.BoxShadow{Y: 1, Blur: 4, Color: s.LightDark(s.RGBA(0, 0, 0, 0.045), s.RGBA(0, 0, 0, 0))}
+	colTabShadow         = s.BoxShadow{Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.07), s.RGBA(0, 0, 0, 0.20))}
+	colComposerLift      = s.BoxShadow{Y: 6, Blur: 20, Color: s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(0, 0, 0, 0.28))}
+	colMenuShadow        = s.BoxShadow{Y: 12, Blur: 32, Color: s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(0, 0, 0, 0.36))}
+	// colSpinner is Shoal's ocean-blue working indicator; colSpinnerPulse is
+	// what its stretched arc fades toward in each appearance.
 	colSpinner         = s.LightDark(s.Hex("#2563eb"), s.Hex("#6aa6ff"))
 	colSpinnerPulse    = s.LightDark(s.Hex("#000000"), s.Hex("#ffffff"))
 	colUnreadDot       = colSpinner
@@ -215,11 +217,11 @@ var (
 	colFindMatchBg          = s.LightDark(s.RGBA(250, 204, 21, 0.34), s.RGBA(250, 204, 21, 0.24))
 	colFindCurrentBg        = s.LightDark(s.RGBA(245, 158, 11, 0.50), s.RGBA(249, 115, 22, 0.40))
 	colPreviewLineHighlight = s.LightDark(s.RGBA(245, 158, 11, 0.35), s.RGBA(251, 146, 60, 0.26))
-	// Token telemetry segment tones: restrained architectural hues matched to
+	// Token telemetry segment tones: restrained coastal hues matched to
 	// Rhea Neutral surfaces (light contrast >= 4.5:1 for cache-hit ink).
 	colUsageInput      = s.LightDark(s.Hex("#27272a"), s.Hex("#e4e4e7"))
 	colUsageCacheRead  = s.LightDark(s.Hex("#1b7a52"), s.Hex("#3ec48f"))
 	colUsageCacheWrite = s.LightDark(s.Hex("#a1a1aa"), s.Hex("#63636c"))
 	colUsageOutput     = s.LightDark(s.Hex("#3b6fd8"), s.Hex("#6b9eff"))
-	colUsageReasoning  = s.LightDark(s.Hex("#7b68cc"), s.Hex("#a899f0"))
+	colUsageReasoning  = s.LightDark(s.Hex("#0e7490"), s.Hex("#38bdf8"))
 )

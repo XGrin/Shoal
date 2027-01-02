@@ -324,7 +324,7 @@ func (a *App) transcriptPane(mode layoutMode) {
 						}
 					}).
 						FollowEnd().
-						MoveAnimation(myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}).
+						MoveAnimation(myui.Animation{Duration: 200 * time.Millisecond, Ease: rheaEaseOut}).
 						Overscan(16).
 						RowStyle(s.Padding(0, padX)).
 						Style(
@@ -742,7 +742,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 			if r.isActivity() {
 				inner := myui.Column().Style(s.Width(s.Fill), s.Position(s.Relative), s.Padding(1, 0, 1, 24))
 				if r.group == nil || !r.group.animateEnter {
-					inner.Style(s.Enter(s.Opacity(0), s.Y(-6)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 360 * time.Millisecond, Ease: myui.CubicBezier(.19, 1, .22, 1)}}))
+					inner.Style(s.Enter(s.Opacity(0), s.Y(-6)), myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 360 * time.Millisecond, Ease: rheaEaseOut}}))
 				}
 				inner.Children(func() {
 					myui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(21)).Draw(func(p *myui.Painter, rc myui.Rect) {
@@ -879,7 +879,7 @@ func (a *App) renderTranscriptRow(r *transcriptRow, metrics *composerDockMetrics
 								s.FontSize(11.5), s.TextColor(colTranscriptMeta), s.NoShrink(true),
 							)
 							myui.Text(noticeTiming.Get).Style(
-								s.FontSize(11.5), s.FontWeight(s.Regular), s.TextColor(colTranscriptMeta),
+								s.FontSize(11.5), s.FontWeight(s.Regular), s.FontFeatures("tnum"), s.TextColor(colTranscriptMeta),
 								s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 							)
 						})
@@ -997,18 +997,18 @@ func (a *App) renderTurnProgress(mode layoutMode) {
 					s.FontSize(13), s.TextColor(colTextSecondary),
 					s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 					s.Enter(s.Y(3), s.Opacity(0)),
-					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.22, 1, .36, 1)}}),
+					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: rheaEaseOut}}),
 				)
 			})
 			myui.Text(func() string { return workingElapsed(elapsed(), a.lang.Get()) }).Style(
-				s.FontSize(13), s.TextColor(colTextTertiary), s.NoShrink(true), s.MaxLines(1),
+				s.FontSize(13), s.FontFeatures("tnum"), s.TextColor(colTextTertiary), s.NoShrink(true), s.MaxLines(1),
 			)
 		})
 	})
 }
 
 var (
-	foldMotionAnim = myui.Animation{Duration: 260 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}
+	foldMotionAnim = myui.Animation{Duration: 260 * time.Millisecond, Ease: rheaEaseOut}
 	foldMotion     = myui.Animate(&myui.Transition{Height: true, Animation: foldMotionAnim})
 )
 
@@ -1102,9 +1102,9 @@ func (tr foldTrack) value() float32 {
 const activityFoldTime = 200 * time.Millisecond
 
 var (
-	activityFoldAnim       = myui.Animation{Duration: activityFoldTime, Ease: myui.CubicBezier(.165, .84, .44, 1)}
-	toolRevealExpandAnim   = myui.Animation{Duration: 260 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
-	toolRevealCollapseAnim = myui.Animation{Duration: 240 * time.Millisecond, Ease: myui.CubicBezier(1.0/3, 1, 2.0/3, 1)}
+	activityFoldAnim       = myui.Animation{Duration: activityFoldTime, Ease: rheaEaseOut}
+	toolRevealExpandAnim   = myui.Animation{Duration: 300 * time.Millisecond, Ease: rheaEaseOut}
+	toolRevealCollapseAnim = myui.Animation{Duration: 300 * time.Millisecond, Ease: rheaEaseOut}
 )
 
 // toggleTranscriptFold flips open while holding the transcript scroll anchor
@@ -1490,8 +1490,8 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 				return fmt.Sprintf("%s %s", tc.Name, tc.Summary)
 			}).
 				Style(
-					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-					s.Width(s.Fill), s.Height(26), s.Padding(0, 7), s.Radius(rheaRadiusControl), chatMotion,
+					s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+					s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Radius(rheaRadiusControl), chatMotion,
 					s.When(func() bool { return r.expanded.Get() && hasDetails },
 						s.Background(colCanvasBg), s.Radius(0)),
 				).Children(func() {
@@ -1546,7 +1546,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 							return ""
 						}
 						return fmt.Sprintf("+%d", *n)
-					}).Style(s.Font("monospace"), s.TextColor(s.Palette.Success), s.FontSize(12), s.NoShrink(true), s.NoWrap(true))
+					}).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.TextColor(s.Palette.Success), s.FontSize(12), s.NoShrink(true), s.NoWrap(true))
 				})
 				myui.Box().Style(s.Grow(1), s.When(func() bool { return r.expanded.Get() && command() != "" }, s.Grow(0)))
 				myui.Show(func() bool { return r.tool.Get().Undone }, func() { undoBadge(a) })
@@ -1578,7 +1578,7 @@ func (a *App) renderToolActivity(r *transcriptRow) {
 					if toolEffectiveStatus(r.tool.Get()) == client.ToolFailed {
 						col = s.Palette.Danger
 					}
-					return s.Of(s.FontSize(11.5), s.TextColor(col), s.NoShrink(true))
+					return s.Of(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(col), s.NoShrink(true))
 				}))
 				if hasDetails {
 					foldChevron(r.expanded.Get, 12, colTranscriptMeta)
@@ -1986,15 +1986,15 @@ func (a *App) renderApprovalActivity(r *transcriptRow) {
 	).Children(func() {
 		co := myui.CollapsibleBase(open)
 		co.Trigger.OnClick(toggleOpen).Label(rowLabel).Style(
-			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7),
-			s.Width(s.Fill), s.MinHeight(pickerDimension(26, 44)), s.Padding(3, 7),
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8),
+			s.Width(s.Fill), s.MinHeight(pickerDimension(28, 44)), s.Padding(4, 8),
 			s.Radius(rheaRadiusControl), s.Cursor(s.CursorPointer), chatMotion,
 			s.Hover(s.Background(colRowHover)), s.Pressed(s.Background(colBarPressed)),
 			s.When(open.Get, s.Background(colCanvasBg), s.Radius(0)),
 		).Children(func() {
 			myui.Dynamic(func() {
 				meta := approvalDecisionInfo(decision(), approvalInfo(), a.str(), a.lang.Get())
-				glyph(meta.rowIcon, 15, meta.fg)
+				glyph(meta.rowIcon, 16, meta.fg)
 			})
 			myui.Show(func() bool { return !compact() }, func() {
 				myui.Text(func() string {
@@ -2491,7 +2491,7 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 	myui.Row().Style(stripStyle).Children(func() {
 		myui.Show(hasTurnTiming, func() {
 			myui.Text(turnTimingText.Get).Style(
-				s.FontSize(11.5), s.FontWeight(s.Regular), s.TextColor(colTranscriptMeta),
+				s.FontSize(11.5), s.FontWeight(s.Regular), s.FontFeatures("tnum"), s.TextColor(colTranscriptMeta),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 			)
 		})
@@ -2502,11 +2502,11 @@ func (a *App) renderMessageActionStrip(wrap myui.Element, r *transcriptRow, alig
 			myui.Text(func() string {
 				return formatMessageTimestamp(r.createdAt, time.Now(), a.lang.Get())
 			}).Style(
-				s.FontSize(11.5), s.FontWeight(s.Regular), s.TextColor(colTranscriptMeta),
+				s.FontSize(11.5), s.FontWeight(s.Regular), s.FontFeatures("tnum"), s.TextColor(colTranscriptMeta),
 				s.MaxLines(1), s.MinWidth(0), s.Shrink(1),
 				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
 				myui.Animate(&myui.Transition{
-					Animation: myui.Animation{Duration: 150 * time.Millisecond},
+					Animation: myui.Animation{Duration: 150 * time.Millisecond, Ease: rheaEaseOut},
 					Opacity:   true,
 				}),
 			)

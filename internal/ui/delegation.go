@@ -236,7 +236,7 @@ func (a *App) subagentExpandedDrawer(st *subagentDockState, mode layoutMode) {
 				myui.Column().Style(
 					s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colHairline), s.Padding(2, 10, 8),
 					s.Enter(s.Collapse(true), s.Opacity(0), s.Y(4)), s.Exit(s.Collapse(true), s.Opacity(0), s.Y(4)),
-					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)}}),
+					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 220 * time.Millisecond, Ease: rheaEaseOut}}),
 				).Children(func() {
 					myui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
 						myui.Dynamic(func() {
@@ -560,7 +560,7 @@ func (a *App) renderDelegationGroup(group *delegationGroup, mode layoutMode) {
 				myui.Column().Style(
 					s.Width(s.Fill),
 					s.Enter(s.Opacity(0), s.Y(-3)), s.Exit(s.Opacity(0), s.Y(-3)),
-					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.CubicBezier(.23, 1, .32, 1)}}),
+					myui.Animate(&myui.Transition{Animation: myui.Animation{Duration: 180 * time.Millisecond, Ease: rheaEaseOut}}),
 				).Children(func() {
 					myui.Dynamic(func() {
 						cur := snap.Get()

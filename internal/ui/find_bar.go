@@ -22,7 +22,7 @@ const (
 
 var (
 	findTitleCopy       = [2]string{"在对话中查找", "Find in conversation"}
-	findPlaceholderCopy = [2]string{"在对话中查找…", "Find in conversation…"}
+	findPlaceholderCopy = [2]string{"在对话中查找", "Find in conversation"}
 	findPrevCopy        = [2]string{"上一个", "Previous"}
 	findNextCopy        = [2]string{"下一个", "Next"}
 	findCloseCopy       = [2]string{"关闭", "Close"}
@@ -634,7 +634,7 @@ func (a *App) findBarView(mode layoutMode) {
 				s.Shadow(colMenuShadow),
 				s.Enter(s.Y(-6), s.Opacity(0)), s.Exit(s.Y(-6), s.Opacity(0)),
 				myui.Animate(&myui.Transition{
-					Animation:    myui.Animation{Duration: 160 * time.Millisecond, Ease: myui.CubicBezier(.165, .84, .44, 1)},
+					Animation:    myui.Animation{Duration: 160 * time.Millisecond, Ease: rheaEaseOut},
 					ExitDuration: 100 * time.Millisecond,
 				}),
 			).OnKey(func(k myui.KeyEvent) bool {

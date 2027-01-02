@@ -59,17 +59,17 @@ func TestSessionActionsRegenerateTitleStates(t *testing.T) {
 		t.Fatal("expected seeded mock session to have HasMessages=true")
 	}
 
-	// 1. Idle top-level session with messages: enabled, icSparkles, first in sessionActions (right after Rename).
+	// 1. Idle top-level session with messages: enabled, icRefresh, first in sessionActions (right after Rename).
 	zhActions := a.sessionActions(orig, false, false, LangZH)
 	act, idx, ok := findPickerAction(zhActions, sideRegenerateTitle[LangZH])
 	if !ok {
 		t.Fatalf("expected %q in sessionActions", sideRegenerateTitle[LangZH])
 	}
-	if idx != 0 || act.icon != icSparkles || act.disabled {
-		t.Fatalf("unexpected regenerate action: idx=%d iconMatch=%v disabled=%v", idx, act.icon == icSparkles, act.disabled)
+	if idx != 0 || act.icon != icRefresh || act.disabled {
+		t.Fatalf("unexpected regenerate action: idx=%d iconMatch=%v disabled=%v", idx, act.icon == icRefresh, act.disabled)
 	}
-	if sidebarIcons[icSparkles] == nil {
-		t.Fatal("expected icSparkles registered in sidebarIcons for native desktop context menu")
+	if sidebarIcons[icRefresh] == nil {
+		t.Fatal("expected icRefresh registered in sidebarIcons for native desktop context menu")
 	}
 	enActions := a.sessionActions(orig, false, false, LangEN)
 	if _, _, ok := findPickerAction(enActions, sideRegenerateTitle[LangEN]); !ok {

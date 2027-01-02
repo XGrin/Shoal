@@ -56,7 +56,7 @@ func (a *App) renderProjectPickerContent() {
 		}
 	})
 	// Keep the interpolation alive across page changes and rapid searches.
-	height := myui.NewAnimated(0, myui.Animation{Duration: 140 * time.Millisecond, Ease: myui.EaseOut})
+	height := myui.NewAnimated(0, myui.Animation{Duration: 140 * time.Millisecond, Ease: rheaEaseOut})
 	myui.DynamicOn(page.Get, func(p *projectPage) {
 		h := a.hostByIDPeek(p.host)
 		remote := h.Kind == client.HostRemote
@@ -64,7 +64,7 @@ func (a *App) renderProjectPickerContent() {
 		if remote || p.dir != "" {
 			placeholder = cp.BrowseDirHint
 		} else if p.host != "" {
-			placeholder = [2]string{"搜索位置…", "Search locations…"}[lang]
+			placeholder = [2]string{"搜索位置", "Search locations"}[lang]
 		}
 		listing := myui.NewSignal[*projectListing](nil)
 		var cancelLoad context.CancelFunc
